@@ -1,0 +1,845 @@
+//! Core domain enums, bitflags, tuning constants, commands, match config, and FX events.
+
+use std::f32::consts::{PI, TAU};
+
+use serde::{Deserialize, Serialize};
+
+/// Fixed simulation tick rate (20 Hz -> 50 ms budget per tick).
+pub const SIM_TICK_HZ: u32 = 20;
+
+/// Fixed simulation delta time in seconds (`1.0 / 20.0`).
+pub const SIM_TICK_DT: f32 = 0.05;
+
+/// Default map width in tile units (`+X` axis).
+pub const DEFAULT_MAP_WIDTH: u32 = 256;
+
+/// Default map height in tile units (`+Z` axis).
+pub const DEFAULT_MAP_HEIGHT: u32 = 256;
+
+/// Default Phase 0 demo unit count.
+pub const DEFAULT_DEMO_UNITS: usize = 2000;
+
+/// Maximum supported players in a match (16v16 / 8v8v8v8).
+pub const MAX_PLAYERS: usize = 32;
+
+/// Maximum supported teams in a match.
+pub const MAX_TEAMS: usize = 8;
+
+/// Neutral team/owner sentinel ID.
+pub const NEUTRAL_ID: u8 = 255;
+
+/// Fixed passive credit income per player (credits/sec, DESIGN.md Section 3).
+pub const PASSIVE_INCOME_PER_SEC: f32 = 10.0;
+
+/// Starting credits per player (enough to immediately order a Barracks).
+pub const STARTING_CREDITS: f32 = 1500.0;
+
+/// Default per-player unit cap (scales cleanly for 32-player matches).
+pub const DEFAULT_UNIT_CAP: u16 = 50;
+
+/// Refund ratio for canceling an incomplete construction site (75% of unbuilt value).
+pub const BUILD_CANCEL_REFUND_RATIO: f32 = 0.75;
+
+/// Helicopter maximum rocket salvo capacity per Helipad reload.
+pub const HELI_MAX_ROCKETS: u8 = 8;
+
+/// Helipad full reload time in seconds.
+pub const HELIPAD_RELOAD_SEC: f32 = 4.0;
+
+/// Base hover altitude above ground/water for Helicopters (world Y units).
+pub const HELI_HOVER_ALTITUDE: f32 = 4.2;
+
+/// Infantry fortify dig-in duration (seconds).
+pub const FORTIFY_DIG_IN_SEC: f32 = 3.5;
+
+/// Infantry fortify pack-up duration (seconds).
+pub const FORTIFY_PACK_UP_SEC: f32 = 2.0;
+
+/// Damage multiplier while Infantry is fortified (~3x effective HP).
+pub const FORTIFY_DAMAGE_MULT: f32 = 0.34;
+
+/// Damage multiplier while Infantry is in Forest or Civilian Building cover.
+pub const COVER_DAMAGE_MULT: f32 = 0.60;
+
+/// Duration (seconds) a stealthed Infantry stays revealed after firing.
+pub const STEALTH_FIRE_REVEAL_SEC: f32 = 2.5;
+
+/// Close proximity detection radius (tiles) revealing stealthed Infantry.
+pub const STEALTH_DETECT_RADIUS: f32 = 3.2;
+
+/// Cooldown (seconds) before an eliminated player auto-respawns an Engineer at a teammate Barracks.
+pub const ENGINEER_RESPAWN_COOLDOWN_SEC: f32 = 12.0;
+
+/// Engineer channel duration to salvage a scrap pile (seconds).
+pub const ENGINEER_SALVAGE_SEC: f32 = 1.5;
+
+/// HP ratio of ejected Infantry when a garrisoned Civilian Building collapses.
+pub const COLLAPSE_EJECT_HP_RATIO: f32 = 0.25;
+
+/// True when `rts-sim` is compiled with `rayon` multi-threading enabled.
+#[cfg(feature = "parallel")]
+pub const PARALLEL_ENABLED: bool = true;
+
+/// False when `rts-sim` is compiled in single-threaded fallback mode.
+#[cfg(not(feature = "parallel"))]
+pub const PARALLEL_ENABLED: bool = false;
+
+// ---------------------------------------------------------------------------
+// Unit Status Bitflags (ABI v1 / v2)
+// ---------------------------------------------------------------------------
+
+pub const UNIT_FLAG_ALIVE: u32 = 0x0001;
+pub const UNIT_FLAG_MOVING: u32 = 0x0002;
+pub const UNIT_FLAG_SHOOTING: u32 = 0x0004;
+pub const UNIT_FLAG_FORTIFYING: u32 = 0x0008;
+pub const UNIT_FLAG_FORTIFIED: u32 = 0x0010;
+pub const UNIT_FLAG_STEALTH: u32 = 0x0020;
+pub const UNIT_FLAG_REVEALED: u32 = 0x0040;
+pub const UNIT_FLAG_GARRISONED: u32 = 0x0080;
+pub const UNIT_FLAG_SELECTED: u32 = 0x0100;
+pub const UNIT_FLAG_LOW_AMMO: u32 = 0x0200;
+pub const UNIT_FLAG_WORKING: u32 = 0x0400;
+
+// ---------------------------------------------------------------------------
+// Building Status Bitflags (ABI v1 / v2, low 16 bits)
+// ---------------------------------------------------------------------------
+
+pub const BLDG_FLAG_ALIVE: u16 = 0x0001;
+pub const BLDG_FLAG_UNDER_CONSTRUCTION: u16 = 0x0002;
+pub const BLDG_FLAG_PRODUCING: u16 = 0x0004;
+pub const BLDG_FLAG_RELOADING_HELI: u16 = 0x0008;
+pub const BLDG_FLAG_RUINED: u16 = 0x0010;
+pub const BLDG_FLAG_SELECTED: u16 = 0x0020;
+
+// ---------------------------------------------------------------------------
+// Scrap & Projectile Flags (ABI v1 / v2)
+// ---------------------------------------------------------------------------
+
+pub const SCRAP_FLAG_ACTIVE: u8 = 0x01;
+pub const SCRAP_FLAG_SALVAGING: u8 = 0x02;
+
+pub const PROJ_FLAG_ACTIVE: u16 = 0x0001;
+pub const PROJ_FLAG_IMPACTED: u16 = 0x0002;
+
+// ---------------------------------------------------------------------------
+// Snapshot Header Sim Flags (ABI v1 / v2)
+// ---------------------------------------------------------------------------
+
+pub const SIM_FLAG_PARALLEL: u32 = 0x0001;
+pub const SIM_FLAG_PAUSED: u32 = 0x0002;
+pub const SIM_FLAG_DEMO_WORLD: u32 = 0x0004;
+pub const SIM_FLAG_MATCH_OVER: u32 = 0x0008;
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+/// The 4 unit archetypes defined in DESIGN.md Section 4.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum UnitKind {
+    Engineer = 0,
+    Infantry = 1,
+    Tank = 2,
+    Helicopter = 3,
+}
+
+impl UnitKind {
+    #[inline]
+    pub fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Engineer),
+            1 => Some(Self::Infantry),
+            2 => Some(Self::Tank),
+            3 => Some(Self::Helicopter),
+            _ => None,
+        }
+    }
+
+    /// Baseline max HP from DESIGN.md Section 4.
+    #[inline]
+    pub const fn max_hp(self) -> f32 {
+        match self {
+            Self::Engineer => 60.0,
+            Self::Infantry => 80.0,
+            Self::Tank => 550.0,
+            Self::Helicopter => 260.0,
+        }
+    }
+
+    /// Baseline credit cost from DESIGN.md Section 4.
+    #[inline]
+    pub const fn credit_cost(self) -> u16 {
+        match self {
+            Self::Engineer => 100,
+            Self::Infantry => 80,
+            Self::Tank => 400,
+            Self::Helicopter => 650,
+        }
+    }
+
+    /// Baseline training/build time in seconds.
+    #[inline]
+    pub const fn build_time_sec(self) -> f32 {
+        match self {
+            Self::Engineer => 6.0,
+            Self::Infantry => 4.0,
+            Self::Tank => 12.0,
+            Self::Helicopter => 16.0,
+        }
+    }
+
+    /// 50% scrap wreckage value dropped on death.
+    #[inline]
+    pub const fn scrap_value(self) -> u16 {
+        self.credit_cost() / 2
+    }
+
+    /// Movement speed in tiles per second on open ground.
+    #[inline]
+    pub const fn move_speed(self) -> f32 {
+        match self {
+            Self::Engineer => 3.6,
+            Self::Infantry => 4.0,
+            Self::Tank => 5.4,
+            Self::Helicopter => 10.5,
+        }
+    }
+
+    /// Hull turn rate in radians per second.
+    #[inline]
+    pub const fn hull_turn_rate(self) -> f32 {
+        match self {
+            Self::Engineer => 8.0,
+            Self::Infantry => 9.0,
+            Self::Tank => 2.4,
+            Self::Helicopter => 3.8,
+        }
+    }
+
+    /// Independent turret turn rate in radians per second (Tanks only).
+    #[inline]
+    pub const fn turret_turn_rate(self) -> f32 {
+        match self {
+            Self::Tank => 3.4,
+            _ => self.hull_turn_rate(),
+        }
+    }
+
+    /// Vision radius in tile units.
+    #[inline]
+    pub const fn vision_radius(self) -> f32 {
+        match self {
+            Self::Engineer => 16.0,
+            Self::Infantry => 20.0,
+            Self::Tank => 22.0,
+            Self::Helicopter => 26.0,
+        }
+    }
+
+    /// Physical collision radius in tiles.
+    #[inline]
+    pub const fn radius(self) -> f32 {
+        match self {
+            Self::Engineer => 0.45,
+            Self::Infantry => 0.45,
+            Self::Tank => 0.95,
+            Self::Helicopter => 1.05,
+        }
+    }
+
+    /// Which production building trains this unit.
+    #[inline]
+    pub const fn producer_building(self) -> BuildingKind {
+        match self {
+            Self::Engineer | Self::Infantry => BuildingKind::Barracks,
+            Self::Tank => BuildingKind::Factory,
+            Self::Helicopter => BuildingKind::Helipad,
+        }
+    }
+
+    #[inline]
+    pub const fn is_air(self) -> bool {
+        matches!(self, Self::Helicopter)
+    }
+}
+
+/// The 3 player production buildings + 2 neutral destructible civilian archetypes.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BuildingKind {
+    Barracks = 0,
+    Factory = 1,
+    Helipad = 2,
+    CivilianSmall = 3,
+    CivilianLarge = 4,
+}
+
+impl BuildingKind {
+    #[inline]
+    pub fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Barracks),
+            1 => Some(Self::Factory),
+            2 => Some(Self::Helipad),
+            3 => Some(Self::CivilianSmall),
+            4 => Some(Self::CivilianLarge),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn max_hp(self) -> f32 {
+        match self {
+            Self::Barracks => 4000.0,
+            Self::Factory => 6000.0,
+            Self::Helipad => 5000.0,
+            Self::CivilianSmall => 900.0,
+            Self::CivilianLarge => 1800.0,
+        }
+    }
+
+    #[inline]
+    pub const fn credit_cost(self) -> u16 {
+        match self {
+            Self::Barracks => 1200,
+            Self::Factory => 2200,
+            Self::Helipad => 2000,
+            Self::CivilianSmall | Self::CivilianLarge => 0,
+        }
+    }
+
+    /// Solo Engineer build time in seconds (DESIGN.md Section 4).
+    #[inline]
+    pub const fn build_time_sec(self) -> f32 {
+        match self {
+            Self::Barracks => 25.0,
+            Self::Factory => 40.0,
+            Self::Helipad => 35.0,
+            Self::CivilianSmall | Self::CivilianLarge => 1.0,
+        }
+    }
+
+    #[inline]
+    pub const fn footprint(self) -> (u8, u8) {
+        match self {
+            Self::Barracks => (4, 4),
+            Self::Factory => (5, 5),
+            Self::Helipad => (4, 4),
+            Self::CivilianSmall => (3, 3),
+            Self::CivilianLarge => (5, 4),
+        }
+    }
+
+    #[inline]
+    pub const fn vision_radius(self) -> f32 {
+        match self {
+            Self::Barracks => 18.0,
+            Self::Factory => 18.0,
+            Self::Helipad => 20.0,
+            Self::CivilianSmall | Self::CivilianLarge => 14.0,
+        }
+    }
+
+    #[inline]
+    pub const fn garrison_capacity(self) -> u8 {
+        match self {
+            Self::CivilianSmall => 6,
+            Self::CivilianLarge => 12,
+            _ => 0,
+        }
+    }
+
+    #[inline]
+    pub const fn is_civilian(self) -> bool {
+        matches!(self, Self::CivilianSmall | Self::CivilianLarge)
+    }
+
+    #[inline]
+    pub const fn is_production(self) -> bool {
+        matches!(self, Self::Barracks | Self::Factory | Self::Helipad)
+    }
+
+    #[inline]
+    pub const fn can_produce(self, unit: UnitKind) -> bool {
+        matches!(
+            (self, unit),
+            (Self::Barracks, UnitKind::Engineer | UnitKind::Infantry)
+                | (Self::Factory, UnitKind::Tank)
+                | (Self::Helipad, UnitKind::Helicopter)
+        )
+    }
+}
+
+/// Terrain classification per map tile (ABI v1 / v2).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TerrainCell {
+    Open = 0,
+    Road = 1,
+    Forest = 2,
+    Cliff = 3,
+    Water = 4,
+    Bridge = 5,
+}
+
+impl TerrainCell {
+    #[inline]
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Open,
+            1 => Self::Road,
+            2 => Self::Forest,
+            3 => Self::Cliff,
+            4 => Self::Water,
+            5 => Self::Bridge,
+            _ => Self::Open,
+        }
+    }
+
+    /// Passability matrix matching DESIGN.md Section 5.
+    #[inline]
+    pub const fn is_passable(self, unit_kind: UnitKind) -> bool {
+        match unit_kind {
+            UnitKind::Helicopter => true,
+            UnitKind::Tank => matches!(self, Self::Open | Self::Road | Self::Bridge),
+            UnitKind::Engineer | UnitKind::Infantry => {
+                matches!(self, Self::Open | Self::Road | Self::Forest | Self::Bridge)
+            }
+        }
+    }
+
+    /// Movement speed modifier per terrain type.
+    #[inline]
+    pub const fn speed_multiplier(self, unit_kind: UnitKind) -> f32 {
+        match (self, unit_kind) {
+            (_, UnitKind::Helicopter) => 1.0,
+            (Self::Road | Self::Bridge, _) => 1.2,
+            (Self::Forest, UnitKind::Infantry | UnitKind::Engineer) => 0.85,
+            _ => 1.0,
+        }
+    }
+}
+
+/// Projectile / tracer kinds (ABI v1 / v2).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProjectileKind {
+    RifleTracer = 0,
+    HeliGunTracer = 1,
+    TankShell = 2,
+    Bazooka = 3,
+    HeliRocket = 4,
+}
+
+impl ProjectileKind {
+    #[inline]
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::RifleTracer,
+            1 => Self::HeliGunTracer,
+            2 => Self::TankShell,
+            3 => Self::Bazooka,
+            4 => Self::HeliRocket,
+            _ => Self::RifleTracer,
+        }
+    }
+}
+
+/// Per-tile Fog of War visibility state (ABI v1 / v2).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FowState {
+    Unexplored = 0,
+    Shroud = 1,
+    Visible = 2,
+}
+
+// ---------------------------------------------------------------------------
+// Match Configuration, Player State, Production Queues & Commands
+// ---------------------------------------------------------------------------
+
+/// Visual biome preset for data-driven map metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MapBiome {
+    TemperateTown,
+    DesertIndustrial,
+    SnowyAlpine,
+    UrbanRiver,
+}
+
+/// Configuration for a single player slot in a match.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerSlotConfig {
+    pub player_id: u8,
+    pub team_id: u8,
+    pub is_ai: bool,
+    pub name: String,
+}
+
+/// Complete match configuration (1v1 up to 16v16 and multi-team e.g. 4v4v4v4, 8v8v8v8).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchConfig {
+    pub seed: u64,
+    pub map_width: u32,
+    pub map_height: u32,
+    pub biome: MapBiome,
+    pub team_count: u8,
+    pub unit_cap_per_player: u16,
+    pub starting_credits: f32,
+    pub passive_income_per_sec: f32,
+    pub players: Vec<PlayerSlotConfig>,
+}
+
+impl MatchConfig {
+    /// Creates a standard symmetric match configuration with `player_count` players split
+    /// evenly across `team_count` teams (supports 2..=32 players and 2..=8 teams).
+    pub fn symmetric(seed: u64, player_count: u8, team_count: u8) -> Self {
+        let teams = team_count.clamp(2, MAX_TEAMS as u8);
+        let players_n = player_count.clamp(teams, MAX_PLAYERS as u8);
+        let unit_cap = if players_n <= 8 {
+            60
+        } else if players_n <= 16 {
+            50
+        } else {
+            45
+        };
+
+        let mut players = Vec::with_capacity(players_n as usize);
+        for p in 0..players_n {
+            let team = p % teams;
+            players.push(PlayerSlotConfig {
+                player_id: p,
+                team_id: team,
+                is_ai: p > 0,
+                name: format!("Player {}", p + 1),
+            });
+        }
+
+        Self {
+            seed,
+            map_width: DEFAULT_MAP_WIDTH,
+            map_height: DEFAULT_MAP_HEIGHT,
+            biome: MapBiome::TemperateTown,
+            team_count: teams,
+            unit_cap_per_player: unit_cap,
+            starting_credits: STARTING_CREDITS,
+            passive_income_per_sec: PASSIVE_INCOME_PER_SEC,
+            players,
+        }
+    }
+
+    /// 1v1 skirmish configuration (Player 0 human vs Player 1 AI).
+    pub fn skirmish_1v1(seed: u64) -> Self {
+        Self::symmetric(seed, 2, 2)
+    }
+
+    /// 16v16 (32-player) large-scale team battle configuration.
+    pub fn match_16v16(seed: u64) -> Self {
+        Self::symmetric(seed, 32, 2)
+    }
+
+    /// 8v8v8v8 (32-player, 4-team) battle configuration.
+    pub fn match_8v8v8v8(seed: u64) -> Self {
+        Self::symmetric(seed, 32, 4)
+    }
+}
+
+/// Live match win/loss outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MatchStatus {
+    InProgress,
+    Victory { winning_team: u8 },
+    Draw,
+}
+
+/// Per-player economy, unit cap, and Engineer auto-respawn state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerState {
+    pub player_id: u8,
+    pub team_id: u8,
+    pub credits: f32,
+    pub passive_income_per_sec: f32,
+    pub unit_count: u16,
+    pub unit_cap: u16,
+    /// Counts down from `ENGINEER_RESPAWN_COOLDOWN_SEC` when player has 0 Engineers & 0 Barracks.
+    pub engineer_respawn_timer: f32,
+    /// True once this player has owned at least one production building (for win-condition grace).
+    pub has_built_production: bool,
+    pub total_scrap_collected: u32,
+    pub units_killed: u32,
+    pub units_lost: u32,
+}
+
+/// Production queue stored per production building.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProductionQueue {
+    pub items: Vec<UnitKind>,
+    pub progress_sec: f32,
+    pub rally_x: f32,
+    pub rally_z: f32,
+}
+
+/// Individual order stored in a unit's shift-queue.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum UnitOrder {
+    Move { x: f32, z: f32 },
+    AttackMove { x: f32, z: f32 },
+    AttackEntity { target_id: u32 },
+    Fortify { enable: bool },
+    Garrison { building_id: u32 },
+    Build { kind: BuildingKind, x: f32, z: f32 },
+    RepairOrAssist { building_id: u32 },
+    CollectScrap { scrap_id: u32 },
+    AreaCollectScrap { center_x: f32, center_z: f32, radius: f32 },
+    HelipadReload { helipad_id: u32 },
+}
+
+/// Validated gameplay command shared across `rts-sim`, `rts-proto`, `rts-server`, `rts-ai`, and `rts-wasm`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PlayerCommand {
+    Move {
+        player_id: u8,
+        unit_ids: Vec<u32>,
+        x: f32,
+        z: f32,
+        shift_queue: bool,
+    },
+    FormationMove {
+        player_id: u8,
+        unit_ids: Vec<u32>,
+        center_x: f32,
+        center_z: f32,
+        facing_rad: f32,
+        spacing: f32,
+        shift_queue: bool,
+    },
+    AttackMove {
+        player_id: u8,
+        unit_ids: Vec<u32>,
+        x: f32,
+        z: f32,
+        shift_queue: bool,
+    },
+    AttackEntity {
+        player_id: u8,
+        unit_ids: Vec<u32>,
+        target_id: u32,
+        shift_queue: bool,
+    },
+    Stop {
+        player_id: u8,
+        unit_ids: Vec<u32>,
+    },
+    Fortify {
+        player_id: u8,
+        unit_ids: Vec<u32>,
+        /// `Some(true)` = dig in, `Some(false)` = pack up, `None` = toggle.
+        enable: Option<bool>,
+        shift_queue: bool,
+    },
+    Garrison {
+        player_id: u8,
+        unit_ids: Vec<u32>,
+        building_id: u32,
+        shift_queue: bool,
+    },
+    Ungarrison {
+        player_id: u8,
+        building_id: u32,
+    },
+    /// Specific Engineer ordered to build at `(x, z)` — site is NOT reserved or paid until arrival!
+    BuildOrder {
+        player_id: u8,
+        engineer_id: u32,
+        kind: BuildingKind,
+        x: f32,
+        z: f32,
+        shift_queue: bool,
+    },
+    RepairOrAssist {
+        player_id: u8,
+        engineer_ids: Vec<u32>,
+        building_id: u32,
+        shift_queue: bool,
+    },
+    CollectScrap {
+        player_id: u8,
+        engineer_ids: Vec<u32>,
+        /// Specific scrap pile ID, or `0` to area-collect around `(x, z)` within `radius`.
+        scrap_id: u32,
+        x: f32,
+        z: f32,
+        radius: f32,
+        shift_queue: bool,
+    },
+    EngineerAutoMode {
+        player_id: u8,
+        engineer_ids: Vec<u32>,
+        auto_repair: bool,
+        auto_reclaim: bool,
+        reclaim_center_x: f32,
+        reclaim_center_z: f32,
+        reclaim_radius: f32,
+    },
+    HelipadReload {
+        player_id: u8,
+        heli_ids: Vec<u32>,
+        /// Specific friendly Helipad ID, or `0` to pick nearest friendly Helipad.
+        helipad_id: u32,
+        shift_queue: bool,
+    },
+    QueueUnit {
+        player_id: u8,
+        building_id: u32,
+        kind: UnitKind,
+    },
+    CancelQueue {
+        player_id: u8,
+        building_id: u32,
+        slot: usize,
+    },
+    SetRally {
+        player_id: u8,
+        building_id: u32,
+        x: f32,
+        z: f32,
+    },
+}
+
+// ---------------------------------------------------------------------------
+// Fire-and-Forget Ballistic & Explosion FX Events (Cleared Each Tick)
+// ---------------------------------------------------------------------------
+
+/// Single-tick swept-ray small-arms shot FX (Infantry rifles & Helicopter autocannons).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ShotFxEvent {
+    pub origin: [f32; 3],
+    pub end: [f32; 3],
+    pub kind: ProjectileKind,
+    pub team: u8,
+}
+
+/// One-shot multi-tick ballistic ordnance spawn FX (Tank shells, Bazookas, Helicopter rockets).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FireBallisticEvent {
+    pub origin: [f32; 3],
+    pub velocity: [f32; 3],
+    pub kind: ProjectileKind,
+    pub team: u8,
+}
+
+/// Explosive impact / building collapse FX event.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ImpactEvent {
+    pub pos: [f32; 3],
+    pub radius: f32,
+    pub kind: ProjectileKind,
+    pub team: u8,
+    pub is_building_collapse: bool,
+}
+
+/// Per-tick queue of fire-and-forget combat & explosion FX events.
+#[derive(Debug, Clone, Default)]
+pub struct WorldFxQueue {
+    pub shots: Vec<ShotFxEvent>,
+    pub ballistics: Vec<FireBallisticEvent>,
+    pub impacts: Vec<ImpactEvent>,
+}
+
+impl WorldFxQueue {
+    pub fn clear(&mut self) {
+        self.shots.clear();
+        self.ballistics.clear();
+        self.impacts.clear();
+    }
+}
+
+/// Instrumentation counters verifying all DESIGN.md mechanics during matches & soak tests.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MechanicsCounters {
+    pub fortifies_completed: u64,
+    pub tank_crushes: u64,
+    pub garrisons_entered: u64,
+    pub civilian_collapses: u64,
+    pub ejected_infantry: u64,
+    pub heli_rockets_fired: u64,
+    pub heli_reloads_completed: u64,
+    pub friendly_fire_hits: u64,
+    pub scrap_spawned: u64,
+    pub scrap_collected: u64,
+    pub scrap_destroyed: u64,
+    pub engineer_respawns: u64,
+    pub buildings_constructed: u64,
+    pub buildings_destroyed: u64,
+}
+
+// ---------------------------------------------------------------------------
+// Angle & Deterministic RNG Utilities
+// ---------------------------------------------------------------------------
+
+/// Wraps an angle in radians to `[-PI, PI]`.
+#[inline]
+pub fn wrap_angle(mut rad: f32) -> f32 {
+    while rad > PI {
+        rad -= TAU;
+    }
+    while rad < -PI {
+        rad += TAU;
+    }
+    rad
+}
+
+/// Moves `current` angle toward `target` by at most `max_delta` radians.
+#[inline]
+pub fn turn_toward(current: f32, target: f32, max_delta: f32) -> f32 {
+    let diff = wrap_angle(target - current);
+    if diff.abs() <= max_delta {
+        wrap_angle(target)
+    } else {
+        wrap_angle(current + diff.signum() * max_delta)
+    }
+}
+
+/// Deterministic SplitMix64 PRNG (platform-independent across native & WASM).
+#[derive(Debug, Clone, Copy)]
+pub struct Rng {
+    state: u64,
+}
+
+impl Rng {
+    pub const fn new(seed: u64) -> Self {
+        let s = if seed == 0 {
+            0x9E37_79B9_7F4A_7C15
+        } else {
+            seed
+        };
+        Self { state: s }
+    }
+
+    #[inline]
+    pub fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    #[inline]
+    pub fn next_u32(&mut self) -> u32 {
+        (self.next_u64() >> 32) as u32
+    }
+
+    /// Returns a float in `[0.0, 1.0)`.
+    #[inline]
+    pub fn next_f32(&mut self) -> f32 {
+        ((self.next_u64() >> 40) as f32) * (1.0 / ((1u32 << 24) as f32))
+    }
+
+    /// Returns a float in `[min, max)`.
+    #[inline]
+    pub fn range_f32(&mut self, min: f32, max: f32) -> f32 {
+        min + (max - min) * self.next_f32()
+    }
+}

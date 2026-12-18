@@ -1,0 +1,611 @@
+//! Data-oriented Structure-of-Arrays (SoA) entity stores with O(1) ID lookup
+//! and swap-remove compaction for 20 Hz multi-core simulation.
+
+use std::collections::{HashMap, VecDeque};
+
+use crate::types::{
+    BuildingKind, ProductionQueue, ProjectileKind, UnitKind, UnitOrder, BLDG_FLAG_ALIVE,
+    BLDG_FLAG_UNDER_CONSTRUCTION, PROJ_FLAG_ACTIVE, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE,
+};
+
+/// Contiguous SoA storage for all mobile units (Engineer, Infantry, Tank, Helicopter).
+#[derive(Debug, Clone, Default)]
+pub struct UnitStore {
+    pub ids: Vec<u32>,
+    pub kind: Vec<u8>,
+    pub team: Vec<u8>,
+    pub owner: Vec<u8>,
+
+    pub pos_x: Vec<f32>,
+    pub pos_y: Vec<f32>,
+    pub pos_z: Vec<f32>,
+    pub vel_x: Vec<f32>,
+    pub vel_z: Vec<f32>,
+
+    pub hull_heading: Vec<f32>,
+    pub turret_heading: Vec<f32>,
+
+    pub hp: Vec<f32>,
+    pub max_hp: Vec<f32>,
+    pub flags: Vec<u32>,
+    pub rocket_count: Vec<u8>,
+
+    // Navigation & Phase 0/1 orders
+    pub target_x: Vec<f32>,
+    pub target_z: Vec<f32>,
+    pub home_x: Vec<f32>,
+    pub home_z: Vec<f32>,
+    pub phase: Vec<f32>,
+    pub has_manual_order: Vec<u8>,
+    pub order_queue: Vec<VecDeque<UnitOrder>>,
+
+    // Combat, stance, stealth, garrison, engineer & helipad timers
+    pub weapon_cd: Vec<f32>,
+    pub secondary_cd: Vec<f32>,
+    pub fortify_timer: Vec<f32>,
+    pub fortify_target: Vec<u8>, // 0 = unfortified, 1 = fortified
+    pub reveal_timer: Vec<f32>,
+    pub garrison_building_id: Vec<u32>,
+    pub auto_repair: Vec<u8>,
+    pub auto_reclaim: Vec<u8>,
+    pub reclaim_center_x: Vec<f32>,
+    pub reclaim_center_z: Vec<f32>,
+    pub reclaim_radius: Vec<f32>,
+    pub salvage_progress: Vec<f32>,
+    pub reload_progress: Vec<f32>,
+
+    id_to_index: HashMap<u32, usize>,
+}
+
+/// Parameters for spawning a unit into [`UnitStore`].
+#[derive(Debug, Clone, Copy)]
+pub struct UnitSpawn {
+    pub id: u32,
+    pub kind: UnitKind,
+    pub team: u8,
+    pub owner: u8,
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub pos_z: f32,
+    pub heading: f32,
+    pub target_x: f32,
+    pub target_z: f32,
+    pub rocket_count: u8,
+    pub extra_flags: u32,
+    pub phase: f32,
+}
+
+impl UnitStore {
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            ids: Vec::with_capacity(cap),
+            kind: Vec::with_capacity(cap),
+            team: Vec::with_capacity(cap),
+            owner: Vec::with_capacity(cap),
+            pos_x: Vec::with_capacity(cap),
+            pos_y: Vec::with_capacity(cap),
+            pos_z: Vec::with_capacity(cap),
+            vel_x: Vec::with_capacity(cap),
+            vel_z: Vec::with_capacity(cap),
+            hull_heading: Vec::with_capacity(cap),
+            turret_heading: Vec::with_capacity(cap),
+            hp: Vec::with_capacity(cap),
+            max_hp: Vec::with_capacity(cap),
+            flags: Vec::with_capacity(cap),
+            rocket_count: Vec::with_capacity(cap),
+            target_x: Vec::with_capacity(cap),
+            target_z: Vec::with_capacity(cap),
+            home_x: Vec::with_capacity(cap),
+            home_z: Vec::with_capacity(cap),
+            phase: Vec::with_capacity(cap),
+            has_manual_order: Vec::with_capacity(cap),
+            order_queue: Vec::with_capacity(cap),
+            weapon_cd: Vec::with_capacity(cap),
+            secondary_cd: Vec::with_capacity(cap),
+            fortify_timer: Vec::with_capacity(cap),
+            fortify_target: Vec::with_capacity(cap),
+            reveal_timer: Vec::with_capacity(cap),
+            garrison_building_id: Vec::with_capacity(cap),
+            auto_repair: Vec::with_capacity(cap),
+            auto_reclaim: Vec::with_capacity(cap),
+            reclaim_center_x: Vec::with_capacity(cap),
+            reclaim_center_z: Vec::with_capacity(cap),
+            reclaim_radius: Vec::with_capacity(cap),
+            salvage_progress: Vec::with_capacity(cap),
+            reload_progress: Vec::with_capacity(cap),
+            id_to_index: HashMap::with_capacity(cap),
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    #[inline]
+    pub fn index_of(&self, entity_id: u32) -> Option<usize> {
+        self.id_to_index.get(&entity_id).copied()
+    }
+
+    pub fn spawn(&mut self, spec: UnitSpawn) -> usize {
+        let idx = self.ids.len();
+        let max_hp = spec.kind.max_hp();
+        self.ids.push(spec.id);
+        self.kind.push(spec.kind as u8);
+        self.team.push(spec.team);
+        self.owner.push(spec.owner);
+        self.pos_x.push(spec.pos_x);
+        self.pos_y.push(spec.pos_y);
+        self.pos_z.push(spec.pos_z);
+        self.vel_x.push(0.0);
+        self.vel_z.push(0.0);
+        self.hull_heading.push(spec.heading);
+        self.turret_heading.push(spec.heading);
+        self.hp.push(max_hp);
+        self.max_hp.push(max_hp);
+        self.flags.push(UNIT_FLAG_ALIVE | spec.extra_flags);
+        self.rocket_count.push(spec.rocket_count);
+        self.target_x.push(spec.target_x);
+        self.target_z.push(spec.target_z);
+        self.home_x.push(spec.pos_x);
+        self.home_z.push(spec.pos_z);
+        self.phase.push(spec.phase);
+        self.has_manual_order.push(0);
+        self.order_queue.push(VecDeque::new());
+        self.weapon_cd.push(0.0);
+        self.secondary_cd.push(0.0);
+        self.fortify_timer.push(0.0);
+        self.fortify_target.push(0);
+        self.reveal_timer.push(0.0);
+        self.garrison_building_id.push(0);
+        self.auto_repair.push(0);
+        self.auto_reclaim.push(0);
+        self.reclaim_center_x.push(spec.pos_x);
+        self.reclaim_center_z.push(spec.pos_z);
+        self.reclaim_radius.push(24.0);
+        self.salvage_progress.push(0.0);
+        self.reload_progress.push(0.0);
+        self.id_to_index.insert(spec.id, idx);
+        idx
+    }
+
+    pub fn swap_remove(&mut self, idx: usize) -> u32 {
+        let removed_id = self.ids.swap_remove(idx);
+        self.id_to_index.remove(&removed_id);
+        self.kind.swap_remove(idx);
+        self.team.swap_remove(idx);
+        self.owner.swap_remove(idx);
+        self.pos_x.swap_remove(idx);
+        self.pos_y.swap_remove(idx);
+        self.pos_z.swap_remove(idx);
+        self.vel_x.swap_remove(idx);
+        self.vel_z.swap_remove(idx);
+        self.hull_heading.swap_remove(idx);
+        self.turret_heading.swap_remove(idx);
+        self.hp.swap_remove(idx);
+        self.max_hp.swap_remove(idx);
+        self.flags.swap_remove(idx);
+        self.rocket_count.swap_remove(idx);
+        self.target_x.swap_remove(idx);
+        self.target_z.swap_remove(idx);
+        self.home_x.swap_remove(idx);
+        self.home_z.swap_remove(idx);
+        self.phase.swap_remove(idx);
+        self.has_manual_order.swap_remove(idx);
+        self.order_queue.swap_remove(idx);
+        self.weapon_cd.swap_remove(idx);
+        self.secondary_cd.swap_remove(idx);
+        self.fortify_timer.swap_remove(idx);
+        self.fortify_target.swap_remove(idx);
+        self.reveal_timer.swap_remove(idx);
+        self.garrison_building_id.swap_remove(idx);
+        self.auto_repair.swap_remove(idx);
+        self.auto_reclaim.swap_remove(idx);
+        self.reclaim_center_x.swap_remove(idx);
+        self.reclaim_center_z.swap_remove(idx);
+        self.reclaim_radius.swap_remove(idx);
+        self.salvage_progress.swap_remove(idx);
+        self.reload_progress.swap_remove(idx);
+
+        if idx < self.ids.len() {
+            let moved_id = self.ids[idx];
+            self.id_to_index.insert(moved_id, idx);
+        }
+        removed_id
+    }
+}
+
+/// Contiguous SoA storage for production structures and destructible civilian buildings.
+#[derive(Debug, Clone, Default)]
+pub struct BuildingStore {
+    pub ids: Vec<u32>,
+    pub kind: Vec<u8>,
+    pub team: Vec<u8>,
+    pub owner: Vec<u8>,
+    pub pos_x: Vec<f32>,
+    pub pos_y: Vec<f32>,
+    pub pos_z: Vec<f32>,
+    pub hp: Vec<f32>,
+    pub max_hp: Vec<f32>,
+    pub build_progress: Vec<f32>,
+    pub garrison_count: Vec<u8>,
+    pub flags: Vec<u16>,
+    pub footprint_x: Vec<u8>,
+    pub footprint_z: Vec<u8>,
+    pub queue: Vec<ProductionQueue>,
+    pub garrison_units: Vec<Vec<u32>>,
+    pub reloading_heli_id: Vec<u32>,
+    pub engineers_working: Vec<u8>,
+
+    id_to_index: HashMap<u32, usize>,
+}
+
+impl BuildingStore {
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            ids: Vec::with_capacity(cap),
+            kind: Vec::with_capacity(cap),
+            team: Vec::with_capacity(cap),
+            owner: Vec::with_capacity(cap),
+            pos_x: Vec::with_capacity(cap),
+            pos_y: Vec::with_capacity(cap),
+            pos_z: Vec::with_capacity(cap),
+            hp: Vec::with_capacity(cap),
+            max_hp: Vec::with_capacity(cap),
+            build_progress: Vec::with_capacity(cap),
+            garrison_count: Vec::with_capacity(cap),
+            flags: Vec::with_capacity(cap),
+            footprint_x: Vec::with_capacity(cap),
+            footprint_z: Vec::with_capacity(cap),
+            queue: Vec::with_capacity(cap),
+            garrison_units: Vec::with_capacity(cap),
+            reloading_heli_id: Vec::with_capacity(cap),
+            engineers_working: Vec::with_capacity(cap),
+            id_to_index: HashMap::with_capacity(cap),
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    #[inline]
+    pub fn index_of(&self, entity_id: u32) -> Option<usize> {
+        self.id_to_index.get(&entity_id).copied()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn(
+        &mut self,
+        id: u32,
+        kind: BuildingKind,
+        team: u8,
+        owner: u8,
+        pos_x: f32,
+        pos_y: f32,
+        pos_z: f32,
+        build_progress: f32,
+        extra_flags: u16,
+    ) -> usize {
+        let idx = self.ids.len();
+        let max_hp = kind.max_hp();
+        let (fx, fz) = kind.footprint();
+        let clamped_progress = build_progress.clamp(0.0, 1.0);
+        let mut flags = BLDG_FLAG_ALIVE | extra_flags;
+        if clamped_progress < 1.0 {
+            flags |= BLDG_FLAG_UNDER_CONSTRUCTION;
+        }
+        self.ids.push(id);
+        self.kind.push(kind as u8);
+        self.team.push(team);
+        self.owner.push(owner);
+        self.pos_x.push(pos_x);
+        self.pos_y.push(pos_y);
+        self.pos_z.push(pos_z);
+        self.hp.push(max_hp * clamped_progress.clamp(0.05, 1.0));
+        self.max_hp.push(max_hp);
+        self.build_progress.push(clamped_progress);
+        self.garrison_count.push(0);
+        self.flags.push(flags);
+        self.footprint_x.push(fx);
+        self.footprint_z.push(fz);
+        self.queue.push(ProductionQueue {
+            items: Vec::new(),
+            progress_sec: 0.0,
+            rally_x: pos_x + (fx as f32) * 0.75 + 1.5,
+            rally_z: pos_z + (fz as f32) * 0.75 + 1.5,
+        });
+        self.garrison_units.push(Vec::new());
+        self.reloading_heli_id.push(0);
+        self.engineers_working.push(0);
+        self.id_to_index.insert(id, idx);
+        idx
+    }
+
+    pub fn swap_remove(&mut self, idx: usize) -> u32 {
+        let removed_id = self.ids.swap_remove(idx);
+        self.id_to_index.remove(&removed_id);
+        self.kind.swap_remove(idx);
+        self.team.swap_remove(idx);
+        self.owner.swap_remove(idx);
+        self.pos_x.swap_remove(idx);
+        self.pos_y.swap_remove(idx);
+        self.pos_z.swap_remove(idx);
+        self.hp.swap_remove(idx);
+        self.max_hp.swap_remove(idx);
+        self.build_progress.swap_remove(idx);
+        self.garrison_count.swap_remove(idx);
+        self.flags.swap_remove(idx);
+        self.footprint_x.swap_remove(idx);
+        self.footprint_z.swap_remove(idx);
+        self.queue.swap_remove(idx);
+        self.garrison_units.swap_remove(idx);
+        self.reloading_heli_id.swap_remove(idx);
+        self.engineers_working.swap_remove(idx);
+
+        if idx < self.ids.len() {
+            let moved_id = self.ids[idx];
+            self.id_to_index.insert(moved_id, idx);
+        }
+        removed_id
+    }
+}
+
+/// Contiguous SoA storage for salvageable battlefield scrap piles (50% unit wreckage).
+#[derive(Debug, Clone, Default)]
+pub struct ScrapStore {
+    pub ids: Vec<u32>,
+    pub pos_x: Vec<f32>,
+    pub pos_y: Vec<f32>,
+    pub pos_z: Vec<f32>,
+    pub rotation: Vec<f32>,
+    pub credit_value: Vec<u16>,
+    pub source_kind: Vec<u8>,
+    pub flags: Vec<u8>,
+
+    id_to_index: HashMap<u32, usize>,
+}
+
+impl ScrapStore {
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            ids: Vec::with_capacity(cap),
+            pos_x: Vec::with_capacity(cap),
+            pos_y: Vec::with_capacity(cap),
+            pos_z: Vec::with_capacity(cap),
+            rotation: Vec::with_capacity(cap),
+            credit_value: Vec::with_capacity(cap),
+            source_kind: Vec::with_capacity(cap),
+            flags: Vec::with_capacity(cap),
+            id_to_index: HashMap::with_capacity(cap),
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    #[inline]
+    pub fn index_of(&self, entity_id: u32) -> Option<usize> {
+        self.id_to_index.get(&entity_id).copied()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn(
+        &mut self,
+        id: u32,
+        pos_x: f32,
+        pos_y: f32,
+        pos_z: f32,
+        rotation: f32,
+        source_kind: UnitKind,
+    ) -> usize {
+        let idx = self.ids.len();
+        self.ids.push(id);
+        self.pos_x.push(pos_x);
+        self.pos_y.push(pos_y);
+        self.pos_z.push(pos_z);
+        self.rotation.push(rotation);
+        self.credit_value.push(source_kind.scrap_value());
+        self.source_kind.push(source_kind as u8);
+        self.flags.push(SCRAP_FLAG_ACTIVE);
+        self.id_to_index.insert(id, idx);
+        idx
+    }
+
+    pub fn swap_remove(&mut self, idx: usize) -> u32 {
+        let removed_id = self.ids.swap_remove(idx);
+        self.id_to_index.remove(&removed_id);
+        self.pos_x.swap_remove(idx);
+        self.pos_y.swap_remove(idx);
+        self.pos_z.swap_remove(idx);
+        self.rotation.swap_remove(idx);
+        self.credit_value.swap_remove(idx);
+        self.source_kind.swap_remove(idx);
+        self.flags.swap_remove(idx);
+
+        if idx < self.ids.len() {
+            let moved_id = self.ids[idx];
+            self.id_to_index.insert(moved_id, idx);
+        }
+        removed_id
+    }
+}
+
+/// Contiguous SoA storage for active physical ordnance and short-lived tracers.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectileStore {
+    pub pos_x: Vec<f32>,
+    pub pos_y: Vec<f32>,
+    pub pos_z: Vec<f32>,
+    pub prev_x: Vec<f32>,
+    pub prev_y: Vec<f32>,
+    pub prev_z: Vec<f32>,
+    pub vel_x: Vec<f32>,
+    pub vel_y: Vec<f32>,
+    pub vel_z: Vec<f32>,
+    pub kind: Vec<u8>,
+    pub team: Vec<u8>,
+    pub owner: Vec<u8>,
+    pub source_id: Vec<u32>,
+    pub damage: Vec<f32>,
+    pub splash_radius: Vec<f32>,
+    pub siege_mult: Vec<f32>,
+    pub hits_air: Vec<u8>,
+    pub flags: Vec<u16>,
+    pub age_sec: Vec<f32>,
+    pub max_age_sec: Vec<f32>,
+}
+
+/// Full specification for spawning physical ordnance.
+#[derive(Debug, Clone, Copy)]
+pub struct ProjectileSpawn {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub vz: f32,
+    pub kind: ProjectileKind,
+    pub team: u8,
+    pub owner: u8,
+    pub source_id: u32,
+    pub damage: f32,
+    pub splash_radius: f32,
+    pub siege_mult: f32,
+    pub hits_air: bool,
+    pub max_age_sec: f32,
+}
+
+impl ProjectileStore {
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            pos_x: Vec::with_capacity(cap),
+            pos_y: Vec::with_capacity(cap),
+            pos_z: Vec::with_capacity(cap),
+            prev_x: Vec::with_capacity(cap),
+            prev_y: Vec::with_capacity(cap),
+            prev_z: Vec::with_capacity(cap),
+            vel_x: Vec::with_capacity(cap),
+            vel_y: Vec::with_capacity(cap),
+            vel_z: Vec::with_capacity(cap),
+            kind: Vec::with_capacity(cap),
+            team: Vec::with_capacity(cap),
+            owner: Vec::with_capacity(cap),
+            source_id: Vec::with_capacity(cap),
+            damage: Vec::with_capacity(cap),
+            splash_radius: Vec::with_capacity(cap),
+            siege_mult: Vec::with_capacity(cap),
+            hits_air: Vec::with_capacity(cap),
+            flags: Vec::with_capacity(cap),
+            age_sec: Vec::with_capacity(cap),
+            max_age_sec: Vec::with_capacity(cap),
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.pos_x.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.pos_x.is_empty()
+    }
+
+    /// Spawns a purely visual tracer (used by Phase 0 demo mode).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn(
+        &mut self,
+        x: f32,
+        y: f32,
+        z: f32,
+        vx: f32,
+        vy: f32,
+        vz: f32,
+        kind: ProjectileKind,
+        team: u8,
+        max_age_sec: f32,
+    ) {
+        self.spawn_ordnance(ProjectileSpawn {
+            x,
+            y,
+            z,
+            vx,
+            vy,
+            vz,
+            kind,
+            team,
+            owner: 255,
+            source_id: 0,
+            damage: 0.0,
+            splash_radius: 0.0,
+            siege_mult: 1.0,
+            hits_air: false,
+            max_age_sec,
+        });
+    }
+
+    pub fn spawn_ordnance(&mut self, s: ProjectileSpawn) {
+        self.pos_x.push(s.x);
+        self.pos_y.push(s.y);
+        self.pos_z.push(s.z);
+        self.prev_x.push(s.x);
+        self.prev_y.push(s.y);
+        self.prev_z.push(s.z);
+        self.vel_x.push(s.vx);
+        self.vel_y.push(s.vy);
+        self.vel_z.push(s.vz);
+        self.kind.push(s.kind as u8);
+        self.team.push(s.team);
+        self.owner.push(s.owner);
+        self.source_id.push(s.source_id);
+        self.damage.push(s.damage);
+        self.splash_radius.push(s.splash_radius);
+        self.siege_mult.push(s.siege_mult);
+        self.hits_air.push(if s.hits_air { 1 } else { 0 });
+        self.flags.push(PROJ_FLAG_ACTIVE);
+        self.age_sec.push(0.0);
+        self.max_age_sec.push(s.max_age_sec);
+    }
+
+    pub fn swap_remove(&mut self, idx: usize) {
+        self.pos_x.swap_remove(idx);
+        self.pos_y.swap_remove(idx);
+        self.pos_z.swap_remove(idx);
+        self.prev_x.swap_remove(idx);
+        self.prev_y.swap_remove(idx);
+        self.prev_z.swap_remove(idx);
+        self.vel_x.swap_remove(idx);
+        self.vel_y.swap_remove(idx);
+        self.vel_z.swap_remove(idx);
+        self.kind.swap_remove(idx);
+        self.team.swap_remove(idx);
+        self.owner.swap_remove(idx);
+        self.source_id.swap_remove(idx);
+        self.damage.swap_remove(idx);
+        self.splash_radius.swap_remove(idx);
+        self.siege_mult.swap_remove(idx);
+        self.hits_air.swap_remove(idx);
+        self.flags.swap_remove(idx);
+        self.age_sec.swap_remove(idx);
+        self.max_age_sec.swap_remove(idx);
+    }
+}

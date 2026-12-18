@@ -1,0 +1,227 @@
+//! Authoritative game server CLI entry point for **Ochre Alert**.
+//!
+//! Usage:
+//! - Live WebSocket server (default 20 Hz):
+//!   `rts-server --bind 0.0.0.0:9001 --tick-hz 20 --max-players 32 --teams 2 --replay match.oareplay`
+//! - Verify & scrub a recorded Zstd replay:
+//!   `rts-server --verify-replay match.oareplay [--scrub-tick 200]`
+//! - Quick headless simulation benchmark:
+//!   `rts-server --benchmark --ticks 40 --units 2000`
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use rts_ai::{BotDifficulty, SkirmishBot};
+use rts_proto::{LobbyConfigData, PROTOCOL_VERSION};
+use rts_server::{GameServer, ReplayReader, ServerConfig};
+use rts_sim::{World, DEFAULT_DEMO_UNITS, SIM_TICK_HZ};
+
+#[tokio::main]
+async fn main() {
+    let mut bind_addr: SocketAddr = "0.0.0.0:9001".parse().expect("valid default bind");
+    let mut tick_hz: u32 = SIM_TICK_HZ;
+    let mut max_players: u8 = 32;
+    let mut team_count: u8 = 2;
+    let mut map_seed: u64 = 42;
+    let mut ai_backfill = true;
+    let mut replay_path: Option<PathBuf> = None;
+    let mut verify_replay: Option<PathBuf> = None;
+    let mut scrub_tick: Option<u32> = None;
+    let mut benchmark_mode = false;
+    let mut bench_ticks: u32 = 40;
+    let mut bench_units: usize = DEFAULT_DEMO_UNITS;
+
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--bind" => {
+                if let Some(v) = args.next().and_then(|s| s.parse().ok()) {
+                    bind_addr = v;
+                }
+            }
+            "--tick-hz" => {
+                if let Some(v) = args.next().and_then(|s| s.parse::<u32>().ok()) {
+                    tick_hz = v.clamp(1, 1000);
+                }
+            }
+            "--max-players" => {
+                if let Some(v) = args.next().and_then(|s| s.parse::<u8>().ok()) {
+                    max_players = v.clamp(2, 32);
+                }
+            }
+            "--teams" => {
+                if let Some(v) = args.next().and_then(|s| s.parse::<u8>().ok()) {
+                    team_count = v.clamp(2, 32);
+                }
+            }
+            "--seed" => {
+                if let Some(v) = args.next().and_then(|s| s.parse().ok()) {
+                    map_seed = v;
+                }
+            }
+            "--no-ai-backfill" => {
+                ai_backfill = false;
+            }
+            "--replay" => {
+                if let Some(v) = args.next() {
+                    replay_path = Some(PathBuf::from(v));
+                }
+            }
+            "--verify-replay" => {
+                if let Some(v) = args.next() {
+                    verify_replay = Some(PathBuf::from(v));
+                }
+            }
+            "--scrub-tick" => {
+                if let Some(v) = args.next().and_then(|s| s.parse().ok()) {
+                    scrub_tick = Some(v);
+                }
+            }
+            "--benchmark" => {
+                benchmark_mode = true;
+            }
+            "--ticks" => {
+                if let Some(v) = args.next().and_then(|s| s.parse().ok()) {
+                    bench_ticks = v;
+                }
+            }
+            "--units" => {
+                if let Some(v) = args.next().and_then(|s| s.parse().ok()) {
+                    bench_units = v;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(path) = verify_replay {
+        match ReplayReader::from_file(&path).and_then(|r| {
+            let summary = r.verify_integrity()?;
+            let scrubbed = if let Some(t) = scrub_tick {
+                Some(r.scrub_to_tick(t)?)
+            } else {
+                None
+            };
+            Ok((summary, scrubbed))
+        }) {
+            Ok((summary, scrubbed)) => {
+                println!(
+                    "Ochre Alert replay verified: {:?} | seed={} | map={}x{} | keyframes={} | deltas={} | cmds={} | ticks={}..={} | final_units={} | final_bldgs={} | ended={}",
+                    path,
+                    summary.map_seed,
+                    summary.map_width,
+                    summary.map_height,
+                    summary.keyframe_count,
+                    summary.delta_count,
+                    summary.command_count,
+                    summary.first_tick,
+                    summary.last_tick,
+                    summary.final_unit_count,
+                    summary.final_building_count,
+                    summary.match_ended,
+                );
+                if let Some(view) = scrubbed {
+                    println!(
+                        "  scrubbed tick={} | units={} | buildings={} | scrap={}",
+                        view.tick,
+                        view.units.len(),
+                        view.buildings.len(),
+                        view.scrap.len()
+                    );
+                }
+            }
+            Err(err) => {
+                eprintln!("Replay verification failed for {:?}: {}", path, err);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if benchmark_mode {
+        run_headless_benchmark(bench_ticks, bench_units);
+        return;
+    }
+
+    let cfg = ServerConfig {
+        bind_addr,
+        tick_interval: Duration::from_secs_f64(1.0 / (tick_hz as f64)),
+        default_lobby: LobbyConfigData {
+            map_seed,
+            team_count,
+            max_players,
+            ai_backfill,
+            ..LobbyConfigData::default()
+        },
+        record_replay: replay_path.is_some(),
+        replay_output_path: replay_path.clone(),
+        ..ServerConfig::default()
+    };
+
+    let handle = match GameServer::spawn(cfg).await {
+        Ok(h) => h,
+        Err(err) => {
+            eprintln!("Failed to start Ochre Alert server on {}: {}", bind_addr, err);
+            std::process::exit(1);
+        }
+    };
+
+    println!(
+        "Ochre Alert authoritative server listening on {} | proto=v{} | tick={}Hz | max_players={} | teams={} | parallel={}",
+        handle.ws_url(),
+        PROTOCOL_VERSION,
+        tick_hz,
+        max_players,
+        team_count,
+        rts_sim::PARALLEL_ENABLED,
+    );
+
+    let _ = tokio::signal::ctrl_c().await;
+    println!("Shutting down Ochre Alert server...");
+    let report = handle.shutdown().await;
+    println!(
+        "Stopped cleanly | ticks={} | p50={:.2}ms | p95={:.2}ms | p99={:.2}ms | sent={} B | reconnects={}",
+        report.metrics.ticks_executed,
+        report.metrics.p50_tick_ms(),
+        report.metrics.p95_tick_ms(),
+        report.metrics.p99_tick_ms(),
+        report.metrics.bytes_sent_total,
+        report.metrics.reconnects_completed,
+    );
+}
+
+fn run_headless_benchmark(ticks: u32, unit_count: usize) {
+    let mut world = World::new_phase0_demo(42, unit_count);
+    let mut bot = SkirmishBot::new(1, 1, BotDifficulty::Normal);
+
+    let start = Instant::now();
+    for _ in 0..ticks {
+        let cmds = bot.think_player_commands(&world);
+        for cmd in cmds {
+            world.apply_player_command(cmd);
+        }
+        world.step();
+    }
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let avg_ms = if ticks > 0 {
+        elapsed_ms / (ticks as f64)
+    } else {
+        0.0
+    };
+
+    println!(
+        "rts-server headless benchmark | proto=v{} | rate={}Hz | parallel={} | map={}x{} | units={} | buildings={} | scrap={} | ticks={} | total={:.2}ms | avg={:.3}ms/tick",
+        PROTOCOL_VERSION,
+        SIM_TICK_HZ,
+        rts_sim::PARALLEL_ENABLED,
+        world.terrain.width,
+        world.terrain.height,
+        world.units.len(),
+        world.buildings.len(),
+        world.scrap.len(),
+        ticks,
+        elapsed_ms,
+        avg_ms,
+    );
+}

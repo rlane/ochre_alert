@@ -1,0 +1,604 @@
+import * as THREE from 'three';
+import { BuildingKind } from '../bridge/abi';
+import type { LowPolyGeometrySet } from './geometries';
+
+export type PingKind = 'attack' | 'defend' | 'scrap' | 'repair';
+
+export interface ActivePing {
+  x: number;
+  z: number;
+  kind: PingKind;
+  colorHex: number;
+  age: number;
+  maxAge: number;
+}
+
+export interface ActiveDrawStroke {
+  points: Float32Array; // [x0, z0, x1, z1, ...]
+  pointCount: number;
+  colorHex: number;
+  age: number;
+  maxAge: number;
+}
+
+export interface BuildGhostState {
+  active: boolean;
+  kind: BuildingKind;
+  x: number;
+  z: number;
+  valid: boolean;
+}
+
+export interface RallyLineState {
+  active: boolean;
+  fromX: number;
+  fromY: number;
+  fromZ: number;
+  toX: number;
+  toY: number;
+  toZ: number;
+}
+
+interface ExplosionSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  age: number;
+  maxAge: number;
+  maxRadius: number;
+  colorHex: number;
+}
+
+const MAX_HEALTH_BARS = 2048;
+const MAX_EXPLOSIONS = 128;
+const MAX_DRAW_VERTS = 4096;
+
+/**
+ * Zero-allocation instanced VFX & tactical overlay layer:
+ * - World-space billboard HP & construction progress bars (single draw call)
+ * - Explosive shockwave rings & blast flashes (instanced pool)
+ * - Engineer Build Ghost footprint preview (Barracks / Factory / Helipad)
+ * - Production Building Rally Point line + beacon
+ * - Team Tactical Pings (Attack / Defend / Scrap / Repair) & Auto-Fading Freehand Drawings
+ */
+export class VfxLayer {
+  public readonly group = new THREE.Group();
+
+  // 1. GPU Instanced Health / Construction Progress Bars (1 draw call!)
+  private readonly barMesh: THREE.Mesh;
+  private readonly barGeo: THREE.InstancedBufferGeometry;
+  private readonly barMat: THREE.ShaderMaterial;
+  private readonly barPosBuf = new Float32Array(MAX_HEALTH_BARS * 3);
+  private readonly barMetaBuf = new Float32Array(MAX_HEALTH_BARS * 4); // [ratio, width, height, mode(0=hp,1=build,2=garrison)]
+  private readonly barPosAttr: THREE.InstancedBufferAttribute;
+  private readonly barMetaAttr: THREE.InstancedBufferAttribute;
+  private barCount = 0;
+
+  // 2. Explosion Rings & Core Flashes
+  private readonly explosions: ExplosionSlot[] = [];
+  private readonly shockRingMesh: THREE.InstancedMesh;
+  private readonly blastCoreMesh: THREE.InstancedMesh;
+
+  // 3. Build Ghost Preview
+  private readonly ghostGroup = new THREE.Group();
+  private readonly ghostBarracks: THREE.Mesh;
+  private readonly ghostFactory: THREE.Mesh;
+  private readonly ghostHelipad: THREE.Mesh;
+  private readonly ghostPad: THREE.Mesh;
+  private readonly ghostMat: THREE.MeshBasicMaterial;
+  private readonly ghostPadMat: THREE.MeshBasicMaterial;
+
+  // 4. Rally Point Line & Flag
+  private readonly rallyLinePositions = new Float32Array(6);
+  private readonly rallyLineGeo: THREE.BufferGeometry;
+  private readonly rallyLine: THREE.Line;
+  private readonly rallyBeacon: THREE.Mesh;
+
+  // 5. Team Pings (animated pulsing rings on ground)
+  public readonly pings: ActivePing[] = [];
+  private readonly pingRingMesh: THREE.InstancedMesh;
+  private readonly pingCoreMesh: THREE.InstancedMesh;
+  private readonly maxPings = 32;
+
+  // 6. Freehand Strategic Team Drawings (auto-fading polylines)
+  public readonly drawStrokes: ActiveDrawStroke[] = [];
+  private readonly drawPositions = new Float32Array(MAX_DRAW_VERTS * 3);
+  private readonly drawColors = new Float32Array(MAX_DRAW_VERTS * 3);
+  private readonly drawGeo: THREE.BufferGeometry;
+  private readonly drawLines: THREE.LineSegments;
+
+  // Scratch math
+  private readonly m4 = new THREE.Matrix4();
+  private readonly pos3 = new THREE.Vector3();
+  private readonly quat = new THREE.Quaternion();
+  private readonly scale3 = new THREE.Vector3();
+  private readonly colorScratch = new THREE.Color();
+  private readonly camRight = new THREE.Vector3();
+  private readonly camUp = new THREE.Vector3();
+
+  constructor(geos: LowPolyGeometrySet) {
+    // --- 1. Health / Progress Bars ---
+    const quad = new THREE.PlaneGeometry(1, 1);
+    this.barGeo = new THREE.InstancedBufferGeometry();
+    this.barGeo.index = quad.index;
+    this.barGeo.attributes.position = quad.attributes.position;
+    this.barGeo.attributes.uv = quad.attributes.uv;
+
+    this.barPosAttr = new THREE.InstancedBufferAttribute(this.barPosBuf, 3);
+    this.barPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.barMetaAttr = new THREE.InstancedBufferAttribute(this.barMetaBuf, 4);
+    this.barMetaAttr.setUsage(THREE.DynamicDrawUsage);
+    this.barGeo.setAttribute('aWorldPos', this.barPosAttr);
+    this.barGeo.setAttribute('aBarMeta', this.barMetaAttr);
+    this.barGeo.instanceCount = 0;
+
+    this.barMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uCamRight: { value: new THREE.Vector3(1, 0, 0) },
+        uCamUp: { value: new THREE.Vector3(0, 1, 0) },
+      },
+      vertexShader: /* glsl */ `
+        attribute vec3 aWorldPos;
+        attribute vec4 aBarMeta; // x=ratio, y=worldW, z=worldH, w=mode
+        uniform vec3 uCamRight;
+        uniform vec3 uCamUp;
+        varying vec2 vUv;
+        varying float vRatio;
+        varying float vMode;
+        void main() {
+          vUv = uv;
+          vRatio = clamp(aBarMeta.x, 0.0, 1.0);
+          vMode = aBarMeta.w;
+          vec3 wp = aWorldPos
+            + uCamRight * (position.x * aBarMeta.y)
+            + uCamUp * (position.y * aBarMeta.z);
+          gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        varying vec2 vUv;
+        varying float vRatio;
+        varying float vMode;
+        void main() {
+          // Dark crisp border
+          if (vUv.x < 0.05 || vUv.x > 0.95 || vUv.y < 0.16 || vUv.y > 0.84) {
+            gl_FragColor = vec4(0.05, 0.08, 0.12, 0.92);
+            return;
+          }
+          float innerX = (vUv.x - 0.05) / 0.9;
+          if (innerX > vRatio) {
+            gl_FragColor = vec4(0.12, 0.16, 0.22, 0.82);
+            return;
+          }
+          vec3 fillCol;
+          if (vMode > 1.5) {
+            // Garrison occupancy bar (cyan/white)
+            fillCol = vec3(0.35, 0.85, 1.0);
+          } else if (vMode > 0.5) {
+            // Construction progress bar (gold)
+            fillCol = vec3(0.95, 0.74, 0.24);
+          } else {
+            // HP color ramp: green -> amber -> crimson
+            fillCol = vRatio > 0.55
+              ? vec3(0.24, 0.88, 0.45)
+              : (vRatio > 0.28 ? vec3(0.96, 0.72, 0.18) : vec3(0.95, 0.24, 0.24));
+          }
+          gl_FragColor = vec4(fillCol, 0.95);
+        }
+      `,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    this.barMesh = new THREE.Mesh(this.barGeo, this.barMat);
+    this.barMesh.frustumCulled = false;
+    this.barMesh.renderOrder = 22;
+    this.group.add(this.barMesh);
+
+    // --- 2. Explosions ---
+    for (let i = 0; i < MAX_EXPLOSIONS; i++) {
+      this.explosions.push({
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        age: 0,
+        maxAge: 0.4,
+        maxRadius: 3,
+        colorHex: 0xff922b,
+      });
+    }
+
+    const shockGeo = new THREE.RingGeometry(0.68, 1.0, 20);
+    shockGeo.rotateX(-Math.PI * 0.5);
+    this.shockRingMesh = new THREE.InstancedMesh(
+      shockGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.82,
+        depthWrite: false,
+      }),
+      MAX_EXPLOSIONS
+    );
+    this.shockRingMesh.count = 0;
+    this.shockRingMesh.frustumCulled = false;
+    this.shockRingMesh.renderOrder = 16;
+
+    const coreGeo = new THREE.IcosahedronGeometry(0.75, 0);
+    this.blastCoreMesh = new THREE.InstancedMesh(
+      coreGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+      }),
+      MAX_EXPLOSIONS
+    );
+    this.blastCoreMesh.count = 0;
+    this.blastCoreMesh.frustumCulled = false;
+    this.blastCoreMesh.renderOrder = 17;
+    this.group.add(this.shockRingMesh, this.blastCoreMesh);
+
+    // --- 3. Engineer Build Ghost ---
+    this.ghostMat = new THREE.MeshBasicMaterial({
+      color: 0x4ef28e,
+      transparent: true,
+      opacity: 0.52,
+      wireframe: false,
+      depthWrite: false,
+    });
+    this.ghostPadMat = new THREE.MeshBasicMaterial({
+      color: 0x4ef28e,
+      transparent: true,
+      opacity: 0.25,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.ghostBarracks = new THREE.Mesh(geos.barracks, this.ghostMat);
+    this.ghostFactory = new THREE.Mesh(geos.factory, this.ghostMat);
+    this.ghostHelipad = new THREE.Mesh(geos.helipad, this.ghostMat);
+    const padGeo = new THREE.PlaneGeometry(1, 1);
+    padGeo.rotateX(-Math.PI * 0.5);
+    this.ghostPad = new THREE.Mesh(padGeo, this.ghostPadMat);
+    this.ghostPad.position.y = 0.08;
+    this.ghostGroup.add(this.ghostBarracks, this.ghostFactory, this.ghostHelipad, this.ghostPad);
+    this.ghostGroup.visible = false;
+    this.ghostGroup.renderOrder = 18;
+    this.group.add(this.ghostGroup);
+
+    // --- 4. Production Rally Point ---
+    this.rallyLineGeo = new THREE.BufferGeometry();
+    this.rallyLineGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(this.rallyLinePositions, 3)
+    );
+    this.rallyLine = new THREE.Line(
+      this.rallyLineGeo,
+      new THREE.LineBasicMaterial({ color: 0xffd43b, transparent: true, opacity: 0.85, depthTest: false })
+    );
+    this.rallyLine.visible = false;
+    this.rallyLine.frustumCulled = false;
+    this.rallyLine.renderOrder = 19;
+
+    const beaconGeo = new THREE.ConeGeometry(0.65, 2.2, 4);
+    beaconGeo.translate(0, 1.1, 0);
+    this.rallyBeacon = new THREE.Mesh(
+      beaconGeo,
+      new THREE.MeshBasicMaterial({ color: 0xffd43b, depthTest: false })
+    );
+    this.rallyBeacon.visible = false;
+    this.rallyBeacon.renderOrder = 19;
+    this.group.add(this.rallyLine, this.rallyBeacon);
+
+    // --- 5. Team Pings ---
+    const pingGeo = new THREE.RingGeometry(0.76, 1.0, 24);
+    pingGeo.rotateX(-Math.PI * 0.5);
+    this.pingRingMesh = new THREE.InstancedMesh(
+      pingGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.9,
+        depthTest: false,
+      }),
+      this.maxPings
+    );
+    this.pingRingMesh.count = 0;
+    this.pingRingMesh.frustumCulled = false;
+    this.pingRingMesh.renderOrder = 24;
+
+    const pingCoreGeo = new THREE.OctahedronGeometry(0.75, 0);
+    this.pingCoreMesh = new THREE.InstancedMesh(
+      pingCoreGeo,
+      new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false }),
+      this.maxPings
+    );
+    this.pingCoreMesh.count = 0;
+    this.pingCoreMesh.frustumCulled = false;
+    this.pingCoreMesh.renderOrder = 24;
+    this.group.add(this.pingRingMesh, this.pingCoreMesh);
+
+    // --- 6. Freehand Strategic Team Drawings ---
+    this.drawGeo = new THREE.BufferGeometry();
+    const drawPosAttr = new THREE.BufferAttribute(this.drawPositions, 3);
+    drawPosAttr.setUsage(THREE.DynamicDrawUsage);
+    const drawColAttr = new THREE.BufferAttribute(this.drawColors, 3);
+    drawColAttr.setUsage(THREE.DynamicDrawUsage);
+    this.drawGeo.setAttribute('position', drawPosAttr);
+    this.drawGeo.setAttribute('color', drawColAttr);
+    this.drawGeo.setDrawRange(0, 0);
+    this.drawLines = new THREE.LineSegments(
+      this.drawGeo,
+      new THREE.LineBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.92,
+        depthTest: false,
+      })
+    );
+    this.drawLines.frustumCulled = false;
+    this.drawLines.renderOrder = 26;
+    this.group.add(this.drawLines);
+  }
+
+  public beginBars(): void {
+    this.barCount = 0;
+  }
+
+  public pushBar(
+    x: number,
+    y: number,
+    z: number,
+    ratio: number,
+    worldW: number,
+    worldH: number,
+    mode: 0 | 1 | 2 = 0
+  ): void {
+    if (this.barCount >= MAX_HEALTH_BARS) return;
+    const i3 = this.barCount * 3;
+    this.barPosBuf[i3] = x;
+    this.barPosBuf[i3 + 1] = y;
+    this.barPosBuf[i3 + 2] = z;
+    const i4 = this.barCount * 4;
+    this.barMetaBuf[i4] = ratio;
+    this.barMetaBuf[i4 + 1] = worldW;
+    this.barMetaBuf[i4 + 2] = worldH;
+    this.barMetaBuf[i4 + 3] = mode;
+    this.barCount++;
+  }
+
+  public flushBars(camera: THREE.Camera): void {
+    this.barMesh.visible = this.barCount > 0;
+    if (this.barCount === 0) return;
+    camera.matrixWorld.extractBasis(this.camRight, this.camUp, this.pos3);
+    this.barMat.uniforms.uCamRight.value.copy(this.camRight);
+    this.barMat.uniforms.uCamUp.value.copy(this.camUp);
+    this.barGeo.instanceCount = this.barCount;
+    this.barPosAttr.needsUpdate = true;
+    this.barMetaAttr.needsUpdate = true;
+  }
+
+  public spawnExplosion(x: number, y: number, z: number, radius = 3.2, colorHex = 0xff922b): void {
+    for (let i = 0; i < MAX_EXPLOSIONS; i++) {
+      const slot = this.explosions[i];
+      if (!slot.active) {
+        slot.active = true;
+        slot.x = x;
+        slot.y = y;
+        slot.z = z;
+        slot.age = 0;
+        slot.maxAge = radius > 4 ? 0.55 : 0.34;
+        slot.maxRadius = radius;
+        slot.colorHex = colorHex;
+        return;
+      }
+    }
+  }
+
+  public addPing(x: number, z: number, kind: PingKind, colorHex?: number): void {
+    const defaultCol =
+      kind === 'attack'
+        ? 0xff4c4c
+        : kind === 'defend'
+          ? 0x3ba8ff
+          : kind === 'scrap'
+            ? 0xffd43b
+            : 0x4ef28e;
+    this.pings.push({
+      x,
+      z,
+      kind,
+      colorHex: colorHex ?? defaultCol,
+      age: 0,
+      maxAge: 7.5,
+    });
+    if (this.pings.length > this.maxPings) {
+      this.pings.shift();
+    }
+  }
+
+  public addDrawStroke(coords: number[], colorHex = 0x52c4ff): void {
+    if (coords.length < 4) return;
+    this.drawStrokes.push({
+      points: new Float32Array(coords),
+      pointCount: coords.length >> 1,
+      colorHex,
+      age: 0,
+      maxAge: 12.0,
+    });
+    if (this.drawStrokes.length > 48) {
+      this.drawStrokes.shift();
+    }
+  }
+
+  public update(
+    dt: number,
+    frustumHalfH: number,
+    sampleHeight: (x: number, z: number) => number,
+    buildGhost: BuildGhostState,
+    rallyLine: RallyLineState
+  ): void {
+    // 1. Step Explosions
+    let nExp = 0;
+    for (let i = 0; i < MAX_EXPLOSIONS; i++) {
+      const e = this.explosions[i];
+      if (!e.active) continue;
+      e.age += dt;
+      if (e.age >= e.maxAge) {
+        e.active = false;
+        continue;
+      }
+      const t = e.age / e.maxAge;
+      const ringR = e.maxRadius * (0.25 + t * 0.95);
+      const coreR = e.maxRadius * 0.52 * (1 - t);
+
+      this.pos3.set(e.x, e.y + 0.22, e.z);
+      this.quat.identity();
+      this.scale3.set(ringR, 1, ringR);
+      this.m4.compose(this.pos3, this.quat, this.scale3);
+      this.shockRingMesh.setMatrixAt(nExp, this.m4);
+      this.colorScratch.setHex(e.colorHex).multiplyScalar(1 - t * 0.55);
+      this.shockRingMesh.setColorAt(nExp, this.colorScratch);
+
+      this.pos3.set(e.x, e.y + 0.55 + t * 0.8, e.z);
+      this.scale3.set(coreR, coreR, coreR);
+      this.m4.compose(this.pos3, this.quat, this.scale3);
+      this.blastCoreMesh.setMatrixAt(nExp, this.m4);
+      this.colorScratch.setHex(t < 0.35 ? 0xfff3bf : e.colorHex);
+      this.blastCoreMesh.setColorAt(nExp, this.colorScratch);
+      nExp++;
+    }
+    this.shockRingMesh.count = nExp;
+    this.blastCoreMesh.count = nExp;
+    if (nExp > 0) {
+      this.shockRingMesh.instanceMatrix.needsUpdate = true;
+      this.blastCoreMesh.instanceMatrix.needsUpdate = true;
+      if (this.shockRingMesh.instanceColor) this.shockRingMesh.instanceColor.needsUpdate = true;
+      if (this.blastCoreMesh.instanceColor) this.blastCoreMesh.instanceColor.needsUpdate = true;
+    }
+
+    // 2. Build Ghost
+    if (buildGhost.active) {
+      const gy = sampleHeight(buildGhost.x, buildGhost.z);
+      this.ghostGroup.visible = true;
+      this.ghostGroup.position.set(buildGhost.x, gy, buildGhost.z);
+      this.ghostBarracks.visible = buildGhost.kind === BuildingKind.Barracks;
+      this.ghostFactory.visible = buildGhost.kind === BuildingKind.Factory;
+      this.ghostHelipad.visible = buildGhost.kind === BuildingKind.Helipad;
+      const fp = buildGhost.kind === BuildingKind.Factory ? 5.6 : 4.4;
+      this.ghostPad.scale.set(fp, 1, fp);
+      const col = buildGhost.valid ? 0x4ef28e : 0xff4c4c;
+      this.ghostMat.color.setHex(col);
+      this.ghostPadMat.color.setHex(col);
+    } else {
+      this.ghostGroup.visible = false;
+    }
+
+    // 3. Rally Point
+    if (rallyLine.active) {
+      this.rallyLinePositions[0] = rallyLine.fromX;
+      this.rallyLinePositions[1] = rallyLine.fromY + 1.4;
+      this.rallyLinePositions[2] = rallyLine.fromZ;
+      this.rallyLinePositions[3] = rallyLine.toX;
+      this.rallyLinePositions[4] = rallyLine.toY + 0.45;
+      this.rallyLinePositions[5] = rallyLine.toZ;
+      (this.rallyLineGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      this.rallyLine.visible = true;
+      this.rallyBeacon.visible = true;
+      this.rallyBeacon.position.set(rallyLine.toX, rallyLine.toY + 0.2, rallyLine.toZ);
+      const s = Math.max(1.0, frustumHalfH * 0.025);
+      this.rallyBeacon.scale.set(s, s, s);
+    } else {
+      this.rallyLine.visible = false;
+      this.rallyBeacon.visible = false;
+    }
+
+    // 4. Team Pings
+    let nPings = 0;
+    const pingBaseScale = Math.max(1.6, frustumHalfH * 0.048);
+    for (let i = this.pings.length - 1; i >= 0; i--) {
+      const p = this.pings[i];
+      p.age += dt;
+      if (p.age >= p.maxAge) {
+        this.pings.splice(i, 1);
+        continue;
+      }
+      const py = Math.max(0.5, sampleHeight(p.x, p.z)) + 0.6;
+      const pulse = 1.0 + ((p.age * 2.2) % 1.0) * 2.2;
+      const fade = Math.max(0.15, 1.0 - p.age / p.maxAge);
+
+      this.pos3.set(p.x, py, p.z);
+      this.quat.identity();
+      this.scale3.set(pingBaseScale * pulse, 1, pingBaseScale * pulse);
+      this.m4.compose(this.pos3, this.quat, this.scale3);
+      this.pingRingMesh.setMatrixAt(nPings, this.m4);
+      this.colorScratch.setHex(p.colorHex).multiplyScalar(fade);
+      this.pingRingMesh.setColorAt(nPings, this.colorScratch);
+
+      const bob = Math.sin(p.age * 6.0) * 0.6;
+      this.pos3.set(p.x, py + pingBaseScale * 0.65 + bob, p.z);
+      this.scale3.set(pingBaseScale * 0.45, pingBaseScale * 0.65, pingBaseScale * 0.45);
+      this.m4.compose(this.pos3, this.quat, this.scale3);
+      this.pingCoreMesh.setMatrixAt(nPings, this.m4);
+      this.pingCoreMesh.setColorAt(nPings, this.colorScratch);
+      nPings++;
+    }
+    this.pingRingMesh.count = nPings;
+    this.pingCoreMesh.count = nPings;
+    if (nPings > 0) {
+      this.pingRingMesh.instanceMatrix.needsUpdate = true;
+      this.pingCoreMesh.instanceMatrix.needsUpdate = true;
+      if (this.pingRingMesh.instanceColor) this.pingRingMesh.instanceColor.needsUpdate = true;
+      if (this.pingCoreMesh.instanceColor) this.pingCoreMesh.instanceColor.needsUpdate = true;
+    }
+
+    // 5. Freehand Team Drawings
+    let verts = 0;
+    for (let i = this.drawStrokes.length - 1; i >= 0; i--) {
+      const st = this.drawStrokes[i];
+      st.age += dt;
+      if (st.age >= st.maxAge) {
+        this.drawStrokes.splice(i, 1);
+        continue;
+      }
+      const fade = Math.min(1, (st.maxAge - st.age) / 2.5);
+      this.colorScratch.setHex(st.colorHex).multiplyScalar(0.35 + fade * 0.65);
+
+      for (let j = 0; j < st.pointCount - 1 && verts + 2 <= MAX_DRAW_VERTS; j++) {
+        const ax = st.points[j * 2];
+        const az = st.points[j * 2 + 1];
+        const bx = st.points[(j + 1) * 2];
+        const bz = st.points[(j + 1) * 2 + 1];
+        const ay = Math.max(0.8, sampleHeight(ax, az)) + 1.2;
+        const by = Math.max(0.8, sampleHeight(bx, bz)) + 1.2;
+
+        const o = verts * 3;
+        this.drawPositions[o] = ax;
+        this.drawPositions[o + 1] = ay;
+        this.drawPositions[o + 2] = az;
+        this.drawPositions[o + 3] = bx;
+        this.drawPositions[o + 4] = by;
+        this.drawPositions[o + 5] = bz;
+
+        this.drawColors[o] = this.colorScratch.r;
+        this.drawColors[o + 1] = this.colorScratch.g;
+        this.drawColors[o + 2] = this.colorScratch.b;
+        this.drawColors[o + 3] = this.colorScratch.r;
+        this.drawColors[o + 4] = this.colorScratch.g;
+        this.drawColors[o + 5] = this.colorScratch.b;
+        verts += 2;
+      }
+    }
+    this.drawGeo.setDrawRange(0, verts);
+    if (verts > 0) {
+      (this.drawGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      (this.drawGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+    }
+  }
+}

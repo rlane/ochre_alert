@@ -1,0 +1,326 @@
+//! Strict Fog-of-War-filtered world observation for `rts-ai` bots.
+//!
+//! Bots NEVER read hidden enemy units, unrevealed stealthed Infantry, hidden scrap,
+//! or enemy civilian garrison occupancy. The exact same `BotObservation` can be built
+//! from an in-process `&rts_sim::World` (server AI backfill / WASM offline skirmish)
+//! or from a remote client's `ClientViewState` + `TerrainGrid` (`rts-soak`).
+
+use rts_sim::types::{
+    BuildingKind, FowState, UnitKind, BLDG_FLAG_ALIVE, BLDG_FLAG_RELOADING_HELI,
+    BLDG_FLAG_UNDER_CONSTRUCTION, NEUTRAL_ID, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED,
+    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING,
+    UNIT_FLAG_SHOOTING, UNIT_FLAG_WORKING,
+};
+use rts_sim::{TerrainGrid, World};
+
+/// FoW-visible unit record exposed to the AI planner.
+#[derive(Debug, Clone, Copy)]
+pub struct ObservedUnit {
+    pub id: u32,
+    pub kind: UnitKind,
+    pub team: u8,
+    pub owner: u8,
+    pub x: f32,
+    pub z: f32,
+    pub hp: f32,
+    pub max_hp: f32,
+    pub flags: u32,
+    pub rocket_count: u8,
+    /// True if this unit currently has an active order (when known, e.g. own units).
+    pub is_busy: bool,
+    /// True if Engineer auto-repair / auto-reclaim has been enabled.
+    pub auto_mode_enabled: bool,
+}
+
+impl ObservedUnit {
+    #[inline]
+    pub fn is_fortified(&self) -> bool {
+        (self.flags & UNIT_FLAG_FORTIFIED) != 0
+    }
+
+    #[inline]
+    pub fn is_fortifying(&self) -> bool {
+        (self.flags & UNIT_FLAG_FORTIFYING) != 0
+    }
+
+    #[inline]
+    pub fn is_garrisoned(&self) -> bool {
+        (self.flags & UNIT_FLAG_GARRISONED) != 0
+    }
+
+    #[inline]
+    pub fn is_moving(&self) -> bool {
+        (self.flags & UNIT_FLAG_MOVING) != 0
+    }
+
+    #[inline]
+    pub fn is_working(&self) -> bool {
+        (self.flags & UNIT_FLAG_WORKING) != 0
+    }
+
+    #[inline]
+    pub fn is_shooting(&self) -> bool {
+        (self.flags & UNIT_FLAG_SHOOTING) != 0
+    }
+
+    #[inline]
+    pub fn is_low_ammo(&self) -> bool {
+        (self.flags & UNIT_FLAG_LOW_AMMO) != 0
+    }
+}
+
+/// FoW-visible (or explored-shroud) building record exposed to the AI planner.
+#[derive(Debug, Clone, Copy)]
+pub struct ObservedBuilding {
+    pub id: u32,
+    pub kind: BuildingKind,
+    pub team: u8,
+    pub owner: u8,
+    pub x: f32,
+    pub z: f32,
+    pub hp: f32,
+    pub max_hp: f32,
+    pub build_progress: f32,
+    /// Only populated for friendly/neutral civilian buildings; masked to 0 for enemies.
+    pub garrison_count: u8,
+    pub flags: u16,
+    pub footprint_x: u8,
+    pub footprint_z: u8,
+    /// Number of units currently queued in this building (own buildings only).
+    pub queue_len: usize,
+}
+
+impl ObservedBuilding {
+    #[inline]
+    pub fn is_complete(&self) -> bool {
+        (self.flags & BLDG_FLAG_UNDER_CONSTRUCTION) == 0 && self.build_progress >= 0.999
+    }
+
+    #[inline]
+    pub fn is_reloading_heli(&self) -> bool {
+        (self.flags & BLDG_FLAG_RELOADING_HELI) != 0
+    }
+
+    #[inline]
+    pub fn is_damaged(&self) -> bool {
+        self.is_complete() && self.hp < self.max_hp * 0.94
+    }
+}
+
+/// FoW-visible scrap pile record.
+#[derive(Debug, Clone, Copy)]
+pub struct ObservedScrap {
+    pub id: u32,
+    pub x: f32,
+    pub z: f32,
+    pub credit_value: u16,
+}
+
+/// Own player economy & cap state.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ObservedEconomy {
+    pub credits: f32,
+    pub unit_count: u16,
+    pub unit_cap: u16,
+    pub engineer_respawn_timer: f32,
+}
+
+/// Complete, strictly FoW-compliant observation snapshot for a single bot slot.
+pub struct BotObservation<'a> {
+    pub tick: u32,
+    pub player_id: u8,
+    pub team_id: u8,
+    pub team_count: u8,
+    pub map_width: u32,
+    pub map_height: u32,
+    pub terrain: &'a TerrainGrid,
+    /// Team FoW grid (`0=Unexplored`, `1=Shroud`, `2=Visible`), either tile-res or coarse.
+    pub fow_grid: &'a [u8],
+    pub fow_w: usize,
+    pub fow_h: usize,
+    pub economy: ObservedEconomy,
+    pub my_units: Vec<ObservedUnit>,
+    pub ally_units: Vec<ObservedUnit>,
+    pub enemy_units: Vec<ObservedUnit>,
+    pub my_buildings: Vec<ObservedBuilding>,
+    pub ally_buildings: Vec<ObservedBuilding>,
+    pub enemy_buildings: Vec<ObservedBuilding>,
+    pub civilian_buildings: Vec<ObservedBuilding>,
+    pub visible_scrap: Vec<ObservedScrap>,
+}
+
+impl<'a> BotObservation<'a> {
+    /// Queries this team's FoW state at world coordinates `(x, z)`.
+    #[inline]
+    pub fn fow_at(&self, x: f32, z: f32) -> FowState {
+        if self.fow_w == 0 || self.fow_h == 0 || self.fow_grid.len() < self.fow_w * self.fow_h {
+            return FowState::Unexplored;
+        }
+        let fx = ((x / (self.map_width.max(1) as f32)) * (self.fow_w as f32)).floor() as isize;
+        let fz = ((z / (self.map_height.max(1) as f32)) * (self.fow_h as f32)).floor() as isize;
+        let gx = fx.clamp(0, self.fow_w as isize - 1) as usize;
+        let gz = fz.clamp(0, self.fow_h as isize - 1) as usize;
+        match self.fow_grid[gz * self.fow_w + gx] {
+            2 => FowState::Visible,
+            1 => FowState::Shroud,
+            _ => FowState::Unexplored,
+        }
+    }
+
+    /// Builds a strictly FoW-filtered observation directly from an authoritative `&World`.
+    pub fn from_world(world: &'a World, player_id: u8, team_id: u8) -> Self {
+        let (fow_w, fow_h) = world.fow_grid_dims();
+        let fow_grid = world.team_fow_grid(team_id).unwrap_or(&[]);
+
+        let economy = world
+            .player_state(player_id)
+            .map(|ps| ObservedEconomy {
+                credits: ps.credits,
+                unit_count: ps.unit_count,
+                unit_cap: ps.unit_cap,
+                engineer_respawn_timer: ps.engineer_respawn_timer,
+            })
+            .unwrap_or_default();
+
+        let mut my_units = Vec::new();
+        let mut ally_units = Vec::new();
+        let mut enemy_units = Vec::new();
+
+        let u = &world.units;
+        for i in 0..u.len() {
+            if (u.flags[i] & UNIT_FLAG_ALIVE) == 0 {
+                continue;
+            }
+            let u_team = u.team[i];
+            let u_owner = u.owner[i];
+            if u_team != team_id && !world.is_unit_visible_to_team(i, team_id) {
+                // STRICT ANTI-MAPHACK: skip hidden / unrevealed stealthed enemy units!
+                continue;
+            }
+            let Some(kind) = UnitKind::from_u8(u.kind[i]) else {
+                continue;
+            };
+            let is_mine = u_owner == player_id;
+            let obs_u = ObservedUnit {
+                id: u.ids[i],
+                kind,
+                team: u_team,
+                owner: u_owner,
+                x: u.pos_x[i],
+                z: u.pos_z[i],
+                hp: u.hp[i],
+                max_hp: u.max_hp[i],
+                flags: u.flags[i],
+                rocket_count: if kind == UnitKind::Helicopter {
+                    u.rocket_count[i]
+                } else {
+                    0
+                },
+                is_busy: is_mine && (!u.order_queue[i].is_empty() || (u.flags[i] & UNIT_FLAG_WORKING) != 0),
+                auto_mode_enabled: is_mine && (u.auto_repair[i] != 0 || u.auto_reclaim[i] != 0),
+            };
+            if is_mine {
+                my_units.push(obs_u);
+            } else if u_team == team_id {
+                ally_units.push(obs_u);
+            } else {
+                enemy_units.push(obs_u);
+            }
+        }
+
+        let mut my_buildings = Vec::new();
+        let mut ally_buildings = Vec::new();
+        let mut enemy_buildings = Vec::new();
+        let mut civilian_buildings = Vec::new();
+
+        let b = &world.buildings;
+        for i in 0..b.len() {
+            if (b.flags[i] & BLDG_FLAG_ALIVE) == 0 {
+                continue;
+            }
+            let Some(kind) = BuildingKind::from_u8(b.kind[i]) else {
+                continue;
+            };
+            let b_team = b.team[i];
+            let b_owner = b.owner[i];
+            if b_team != team_id && !world.is_building_visible_to_team(i, team_id) {
+                continue;
+            }
+            let is_mine = b_owner == player_id;
+            let is_friendly = b_team == team_id;
+            let is_civ = kind.is_civilian();
+
+            // Mask enemy garrison count & enemy civilian ownership unless friendly
+            let (masked_team, masked_owner, masked_garrison) = if is_civ && !is_friendly {
+                (NEUTRAL_ID, NEUTRAL_ID, 0)
+            } else if !is_friendly {
+                (b_team, b_owner, 0)
+            } else {
+                (b_team, b_owner, b.garrison_count[i])
+            };
+
+            let obs_b = ObservedBuilding {
+                id: b.ids[i],
+                kind,
+                team: masked_team,
+                owner: masked_owner,
+                x: b.pos_x[i],
+                z: b.pos_z[i],
+                hp: b.hp[i],
+                max_hp: b.max_hp[i],
+                build_progress: b.build_progress[i],
+                garrison_count: masked_garrison,
+                flags: b.flags[i],
+                footprint_x: b.footprint_x[i],
+                footprint_z: b.footprint_z[i],
+                queue_len: if is_mine { b.queue[i].items.len() } else { 0 },
+            };
+
+            if is_civ {
+                civilian_buildings.push(obs_b);
+            } else if is_mine {
+                my_buildings.push(obs_b);
+            } else if is_friendly {
+                ally_buildings.push(obs_b);
+            } else {
+                enemy_buildings.push(obs_b);
+            }
+        }
+
+        let mut visible_scrap = Vec::new();
+        let s = &world.scrap;
+        for i in 0..s.len() {
+            if !world.is_scrap_visible_to_team(i, team_id) {
+                continue;
+            }
+            visible_scrap.push(ObservedScrap {
+                id: s.ids[i],
+                x: s.pos_x[i],
+                z: s.pos_z[i],
+                credit_value: s.credit_value[i],
+            });
+        }
+
+        Self {
+            tick: world.tick,
+            player_id,
+            team_id,
+            team_count: world.team_count,
+            map_width: world.terrain.width,
+            map_height: world.terrain.height,
+            terrain: &world.terrain,
+            fow_grid,
+            fow_w,
+            fow_h,
+            economy,
+            my_units,
+            ally_units,
+            enemy_units,
+            my_buildings,
+            ally_buildings,
+            enemy_buildings,
+            civilian_buildings,
+            visible_scrap,
+        }
+    }
+}

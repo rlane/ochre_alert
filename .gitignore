@@ -1,0 +1,5 @@
+/target
+/.vite
+/web/dist
+/web/public
+/web/node_modules

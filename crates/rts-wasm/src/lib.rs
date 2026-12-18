@@ -1,0 +1,294 @@
+//! WebAssembly client simulation runtime & zero-copy `SharedArrayBuffer` bridge for **Ochre Alert**.
+//!
+//! Exposes [`SimBridge`] to TypeScript matching `/home/rlane/rts/docs/WASM_BRIDGE_ABI.md` (v2)
+//! byte-for-byte with zero per-frame JS allocations.
+
+use wasm_bindgen::prelude::*;
+
+use rts_ai::{BotDifficulty, BotManager};
+use rts_sim::abi::{
+    CommandRingBuffer, CommandType, DoubleBufferedSnapshots, ABI_VERSION,
+    DEFAULT_COMMAND_RING_CAPACITY,
+};
+use rts_sim::{MatchConfig, World, DEFAULT_DEMO_UNITS, PARALLEL_ENABLED, SIM_TICK_DT};
+
+#[cfg(all(target_arch = "wasm32", feature = "parallel"))]
+pub use wasm_bindgen_rayon::init_thread_pool;
+
+/// Zero-copy WASM bridge owning the simulation [`World`], embedded offline skirmish
+/// AI bots ([`BotManager`]), double-buffered flat render snapshots, HUD telemetry,
+/// FX event buffer, and SPSC inbound command ring.
+#[wasm_bindgen]
+pub struct SimBridge {
+    world: World,
+    bots: BotManager,
+    snapshots: DoubleBufferedSnapshots,
+    command_ring: CommandRingBuffer,
+    accum_ms: f32,
+}
+
+fn build_skirmish_bots(config: &MatchConfig) -> BotManager {
+    let slots: Vec<(u8, u8, bool)> = config
+        .players
+        .iter()
+        .map(|p| (p.player_id, p.team_id, p.is_ai))
+        .collect();
+    BotManager::for_world_players(&slots, BotDifficulty::Normal, false)
+}
+
+#[wasm_bindgen]
+impl SimBridge {
+    /// Creates a Phase 0 demo simulation (`256x256` terrain + `unit_count` moving units)
+    /// and publishes the initial render snapshot immediately.
+    #[wasm_bindgen(constructor)]
+    pub fn new(seed: u32, unit_count: u32) -> Self {
+        let count = if unit_count == 0 {
+            DEFAULT_DEMO_UNITS
+        } else {
+            unit_count as usize
+        };
+        let world = World::new_phase0_demo(seed as u64, count);
+        let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(count);
+        snapshots.publish(&world, 0.0);
+
+        Self {
+            world,
+            bots: BotManager::default(),
+            snapshots,
+            command_ring: CommandRingBuffer::new(DEFAULT_COMMAND_RING_CAPACITY),
+            accum_ms: 0.0,
+        }
+    }
+
+    /// Creates a playable Phase 1+ offline skirmish match with embedded `rts-ai` bots
+    /// controlling all AI slots (`player_id > 0`).
+    pub fn new_skirmish(seed: u32, player_count: u8, team_count: u8) -> Self {
+        let config = MatchConfig::symmetric(seed as u64, player_count, team_count);
+        let bots = build_skirmish_bots(&config);
+        let world = World::new_match(config);
+        let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(DEFAULT_DEMO_UNITS);
+        snapshots.publish(&world, 0.0);
+
+        Self {
+            world,
+            bots,
+            snapshots,
+            command_ring: CommandRingBuffer::new(DEFAULT_COMMAND_RING_CAPACITY),
+            accum_ms: 0.0,
+        }
+    }
+
+    /// Switches the active world into a playable offline skirmish match with `rts-ai` opponents.
+    pub fn start_skirmish(&mut self, seed: u32, player_count: u8, team_count: u8) {
+        let config = MatchConfig::symmetric(seed as u64, player_count, team_count);
+        self.bots = build_skirmish_bots(&config);
+        self.world = World::new_match(config);
+        self.accum_ms = 0.0;
+        self.snapshots.publish(&self.world, 0.0);
+    }
+
+    /// Drains inbound commands from the SPSC ring buffer, steps embedded AI bots (in skirmish),
+    /// advances one fixed 20 Hz tick, writes into the inactive snapshot buffer, and swaps.
+    pub fn tick(&mut self) {
+        while let Some(cmd) = self.command_ring.pop() {
+            match cmd.cmd_type {
+                CommandType::StartSkirmish => {
+                    let seed = if cmd.param0 == 0 { 42 } else { cmd.param0 };
+                    let players = ((cmd.target_entity_id & 0xFF) as u8).max(2);
+                    let teams = (((cmd.target_entity_id >> 8) & 0xFF) as u8).max(2);
+                    self.start_skirmish(seed, players, teams);
+                }
+                CommandType::ResetDemo => {
+                    self.bots = BotManager::default();
+                    self.world.apply_command(cmd);
+                }
+                _ => {
+                    self.world.apply_command(cmd);
+                }
+            }
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let start = std::time::Instant::now();
+
+        if !self.world.demo_mode && !self.world.paused {
+            self.bots.step_world(&mut self.world);
+        }
+        self.world.step();
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let last_tick_ms = start.elapsed().as_secs_f32() * 1000.0;
+        #[cfg(target_arch = "wasm32")]
+        let last_tick_ms = 0.0_f32;
+
+        self.snapshots.publish(&self.world, last_tick_ms);
+    }
+
+    /// Fixed-timestep accumulator helper (50 ms per 20 Hz tick, capped at `max_steps`).
+    /// Returns the number of simulation ticks executed.
+    pub fn step_elapsed_ms(&mut self, elapsed_ms: f32, max_steps: u32) -> u32 {
+        let step_ms = SIM_TICK_DT * 1000.0;
+        let cap = max_steps.max(1);
+        let max_accum = step_ms * (cap as f32);
+        self.accum_ms = (self.accum_ms + elapsed_ms.max(0.0)).min(max_accum);
+
+        let mut executed = 0u32;
+        while self.accum_ms >= step_ms && executed < cap {
+            self.tick();
+            self.accum_ms -= step_ms;
+            executed += 1;
+        }
+        executed
+    }
+
+    /// Current front snapshot buffer index (`0` or `1`). Flips after every `tick()`.
+    pub fn front_buffer_index(&self) -> u32 {
+        self.snapshots.front_index()
+    }
+
+    /// Byte offset of `SnapshotHeader` (`16 x u32` = 64 B) in WASM linear memory.
+    pub fn snapshot_header_ptr(&self) -> usize {
+        self.snapshots.front().header.as_ptr() as usize
+    }
+
+    /// Byte offset of flat `UnitRenderRecord` array (`max_units * 12 x u32`) in WASM memory.
+    pub fn units_ptr(&self) -> usize {
+        self.snapshots.front().units.as_ptr() as usize
+    }
+
+    /// Byte offset of flat `BuildingRenderRecord` array (`max_buildings * 8 x u32`) in WASM memory.
+    pub fn buildings_ptr(&self) -> usize {
+        self.snapshots.front().buildings.as_ptr() as usize
+    }
+
+    /// Byte offset of flat `ScrapRenderRecord` array (`max_scrap * 6 x u32`) in WASM memory.
+    pub fn scrap_ptr(&self) -> usize {
+        self.snapshots.front().scrap.as_ptr() as usize
+    }
+
+    /// Byte offset of flat `ProjectileRenderRecord` array (`max_projectiles * 8 x u32`) in WASM memory.
+    pub fn projectiles_ptr(&self) -> usize {
+        self.snapshots.front().projectiles.as_ptr() as usize
+    }
+
+    /// Byte offset of `PlayerHudBuffer` (`16 x u32` = 64 B, ABI v2) in WASM memory.
+    pub fn hud_ptr(&self) -> usize {
+        self.snapshots.front().hud.as_ptr() as usize
+    }
+
+    /// Byte offset of flat `FxEventRecord` array (`max_fx_events * 8 x u32`, ABI v2) in WASM memory.
+    pub fn fx_events_ptr(&self) -> usize {
+        self.snapshots.front().fx_events.as_ptr() as usize
+    }
+
+    /// Byte offset of `terrain_heights` (`Float32Array`, `map_width * map_height`).
+    pub fn terrain_heights_ptr(&self) -> usize {
+        self.world.terrain.heights.as_ptr() as usize
+    }
+
+    /// Byte offset of `terrain_types` (`Uint8Array`, `map_width * map_height`).
+    pub fn terrain_types_ptr(&self) -> usize {
+        self.world.terrain.cells.as_ptr() as usize
+    }
+
+    /// Byte offset of `fow_grid` (`Uint8Array`, `map_width * map_height`).
+    pub fn fow_grid_ptr(&self) -> usize {
+        self.world.terrain.fow.as_ptr() as usize
+    }
+
+    /// Byte offset of `CommandRingHeader` (`4 x u32` = 16 B) in WASM memory.
+    pub fn command_ring_header_ptr(&self) -> usize {
+        self.command_ring.header_ptr() as usize
+    }
+
+    /// Byte offset of `CommandRecord` ring data (`capacity * 8 x u32`) in WASM memory.
+    pub fn command_ring_data_ptr(&self) -> usize {
+        self.command_ring.data_ptr() as usize
+    }
+
+    /// Updates `last_tick_ms` in the current front snapshot header (for JS `performance.now()` timing).
+    pub fn set_last_tick_ms(&mut self, ms: f32) {
+        self.snapshots.set_front_last_tick_ms(ms);
+    }
+
+    /// Returns ABI version (`2`).
+    pub fn abi_version(&self) -> u32 {
+        ABI_VERSION
+    }
+
+    /// True when compiled with multi-core `rayon` enabled.
+    pub fn parallel_enabled(&self) -> bool {
+        PARALLEL_ENABLED
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rts_sim::abi::{
+        CommandType, SimCommand, HDR_ABI_VERSION, HDR_TICK, HDR_UNIT_COUNT, HUD_CREDITS,
+        UNIT_FLAGS, UNIT_STRIDE_WORDS,
+    };
+    use rts_sim::types::UNIT_FLAG_SELECTED;
+
+    #[test]
+    fn bridge_initializes_swaps_buffers_and_processes_command_ring() {
+        let mut bridge = SimBridge::new(42, 256);
+        assert_eq!(bridge.abi_version(), ABI_VERSION);
+        assert_eq!(bridge.front_buffer_index(), 1);
+        assert_ne!(bridge.snapshot_header_ptr(), 0);
+        assert_ne!(bridge.units_ptr(), 0);
+        assert_ne!(bridge.buildings_ptr(), 0);
+        assert_ne!(bridge.scrap_ptr(), 0);
+        assert_ne!(bridge.projectiles_ptr(), 0);
+        assert_ne!(bridge.hud_ptr(), 0);
+        assert_ne!(bridge.fx_events_ptr(), 0);
+        assert_ne!(bridge.terrain_heights_ptr(), 0);
+        assert_ne!(bridge.terrain_types_ptr(), 0);
+        assert_ne!(bridge.fow_grid_ptr(), 0);
+        assert_ne!(bridge.command_ring_header_ptr(), 0);
+        assert_ne!(bridge.command_ring_data_ptr(), 0);
+
+        let pushed = bridge.command_ring.push(&SimCommand {
+            cmd_type: CommandType::SelectBox,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: 0,
+            param0: 0,
+            arg0: 0.0,
+            arg1: 0.0,
+            arg2: 256.0,
+            arg3: 256.0,
+        });
+        assert!(pushed);
+
+        let steps = bridge.step_elapsed_ms(110.0, 4);
+        assert_eq!(steps, 2);
+
+        let front = bridge.snapshots.front();
+        assert_eq!(front.header[HDR_ABI_VERSION], ABI_VERSION);
+        assert_eq!(front.header[HDR_TICK], 2);
+        assert_eq!(front.header[HDR_UNIT_COUNT], 256);
+
+        let flags0 = front.units[UNIT_FLAGS];
+        assert_ne!(flags0 & UNIT_FLAG_SELECTED, 0);
+        assert_eq!(front.units.len() % UNIT_STRIDE_WORDS, 0);
+    }
+
+    #[test]
+    fn bridge_skirmish_mode_populates_hud_fow_and_runs_ai() {
+        let mut bridge = SimBridge::new_skirmish(7, 2, 2);
+        let init_bldgs = bridge.world.buildings.len();
+        for _ in 0..160 {
+            bridge.tick();
+        }
+        let front = bridge.snapshots.front();
+        assert!(f32::from_bits(front.hud[HUD_CREDITS]) >= 1500.0);
+        assert!(front.header[HDR_UNIT_COUNT] >= 1);
+        assert!(
+            bridge.world.buildings.len() > init_bldgs,
+            "embedded rts-ai opponent should construct its opening Barracks in offline skirmish"
+        );
+    }
+}

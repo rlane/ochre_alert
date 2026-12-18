@@ -1,0 +1,1107 @@
+import * as THREE from 'three';
+import {
+  BUILDING_STRIDE_WORDS,
+  BuildingFlags,
+  BuildingKind,
+  BuildingWord,
+  FX_EVENT_STRIDE_WORDS,
+  FowState,
+  FxEventKind,
+  FxEventWord,
+  HeaderWord,
+  HudWord,
+  MAX_BUILDINGS,
+  MAX_PROJECTILES,
+  MAX_SCRAP,
+  MAX_UNITS,
+  PROJECTILE_STRIDE_WORDS,
+  ProjectileFlags,
+  ProjectileKind,
+  ProjectileWord,
+  SCRAP_STRIDE_WORDS,
+  ScrapWord,
+  UNIT_STRIDE_WORDS,
+  UnitFlags,
+  UnitKind,
+  UnitWord,
+} from '../bridge/abi';
+import type { SimBridge } from '../bridge/simBridge';
+import { StrategicIsoCamera } from './camera';
+import { FowOverlay } from './fowOverlay';
+import { createLowPolyGeometries, type LowPolyGeometrySet } from './geometries';
+import { ATLAS_GRID, IconIndex, createTacticalIconAtlas } from './iconAtlas';
+import {
+  AMMO_EMPTY_COLOR,
+  AMMO_LOADED_COLOR,
+  SCRAP_COLOR,
+  SELECTION_COLOR,
+  getIconTeamColor,
+  getTeamColor,
+} from './palette';
+import { buildTerrainVisuals } from './terrainMesh';
+import {
+  VfxLayer,
+  type BuildGhostState,
+  type RallyLineState,
+} from './vfxLayer';
+
+export interface FormationPreviewState {
+  active: boolean;
+  x0: number;
+  z0: number;
+  x1: number;
+  z1: number;
+  unitCount: number;
+}
+
+const MAX_ICONS = MAX_UNITS + MAX_BUILDINGS + 512;
+
+/**
+ * Low-Poly 3D Isometric WebGL2 Renderer using Three.js `InstancedMesh`,
+ * draped Fog of War overlay, GPU instanced HP/progress bars, explosion VFX,
+ * team pings/drawings, and single-draw-call Tactical Icon billboards.
+ *
+ * Strictly zero per-frame JS object allocations inside `render()`.
+ */
+export class SceneRenderer {
+  public readonly renderer: THREE.WebGLRenderer;
+  public readonly scene: THREE.Scene;
+  public readonly isoCamera: StrategicIsoCamera;
+  public readonly vfx: VfxLayer;
+  public fowOverlay: FowOverlay;
+  public omniscientView = false;
+
+  private readonly sim: SimBridge;
+  private readonly geos: LowPolyGeometrySet;
+
+  // Unit instanced meshes
+  private readonly engineerMesh: THREE.InstancedMesh;
+  private readonly infantryMesh: THREE.InstancedMesh;
+  private readonly sandbagMesh: THREE.InstancedMesh;
+  private readonly tankHullMesh: THREE.InstancedMesh;
+  private readonly tankTurretMesh: THREE.InstancedMesh;
+  private readonly heliBodyMesh: THREE.InstancedMesh;
+  private readonly heliRotorMesh: THREE.InstancedMesh;
+  private readonly heliShadowMesh: THREE.InstancedMesh;
+  private readonly heliAmmoMesh: THREE.InstancedMesh;
+
+  // Building & scrap instanced meshes
+  private readonly barracksMesh: THREE.InstancedMesh;
+  private readonly factoryMesh: THREE.InstancedMesh;
+  private readonly helipadMesh: THREE.InstancedMesh;
+  private readonly civSmallMesh: THREE.InstancedMesh;
+  private readonly civLargeMesh: THREE.InstancedMesh;
+  private readonly scrapMesh: THREE.InstancedMesh;
+
+  // Selection rings (tactical 3D units & buildings)
+  private readonly selectionRingMesh: THREE.InstancedMesh;
+
+  // Terrain group & trees reference
+  private terrainGroup: THREE.Group;
+  private treeMesh: THREE.InstancedMesh;
+
+  // 3D world groups for smooth LOD visibility toggling
+  private readonly units3DGroup = new THREE.Group();
+  private readonly buildings3DGroup = new THREE.Group();
+
+  // Single-draw-call GPU Instanced Tactical Icon Billboards
+  private readonly iconMesh: THREE.Mesh;
+  private readonly iconGeo: THREE.InstancedBufferGeometry;
+  private readonly iconMat: THREE.ShaderMaterial;
+  private readonly iconPosBuf = new Float32Array(MAX_ICONS * 3);
+  private readonly iconColorBuf = new Float32Array(MAX_ICONS * 3);
+  private readonly iconMetaBuf = new Float32Array(MAX_ICONS * 2);
+  private readonly iconPosAttr: THREE.InstancedBufferAttribute;
+  private readonly iconColorAttr: THREE.InstancedBufferAttribute;
+  private readonly iconMetaAttr: THREE.InstancedBufferAttribute;
+
+  // Dynamic projectile tracers (LineSegments)
+  private readonly tracerPositions = new Float32Array(MAX_PROJECTILES * 6);
+  private readonly tracerColors = new Float32Array(MAX_PROJECTILES * 6);
+  private readonly tracerGeo: THREE.BufferGeometry;
+  private readonly tracerLines: THREE.LineSegments;
+
+  // Dynamic selected-unit order lines (LineSegments)
+  private readonly orderPositions = new Float32Array(MAX_UNITS * 6);
+  private readonly orderGeo: THREE.BufferGeometry;
+  private readonly orderLines: THREE.LineSegments;
+
+  // Formation drag preview visuals
+  private readonly formationLinePositions = new Float32Array(6);
+  private readonly formationLineGeo: THREE.BufferGeometry;
+  private readonly formationLine: THREE.Line;
+  private readonly formationDotsMesh: THREE.InstancedMesh;
+  private readonly maxFormationDots = 128;
+
+  // Pre-allocated scratch math objects (zero GC per frame)
+  private readonly m4 = new THREE.Matrix4();
+  private readonly pos3 = new THREE.Vector3();
+  private readonly quat = new THREE.Quaternion();
+  private readonly scale3 = new THREE.Vector3();
+  private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly colorScratch = new THREE.Color();
+  private readonly camRight = new THREE.Vector3();
+  private readonly camUp = new THREE.Vector3();
+
+  private elapsedSec = 0;
+  private lastFxTick = -1;
+
+  constructor(canvas: HTMLCanvasElement, sim: SimBridge) {
+    this.sim = sim;
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: 'high-performance',
+      alpha: false,
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x0d1520);
+
+    const mapW = sim.getMapWidth();
+    const mapH = sim.getMapHeight();
+    this.isoCamera = new StrategicIsoCamera(mapW, mapH, window.innerWidth, window.innerHeight);
+
+    // Classic vibrant Red Alert 2 daylight lighting
+    const hemi = new THREE.HemisphereLight(0xd9ecff, 0x3b4a36, 0.95);
+    this.scene.add(hemi);
+
+    const sun = new THREE.DirectionalLight(0xfff4dd, 1.55);
+    sun.position.set(160, 220, 90);
+    this.scene.add(sun);
+
+    const rim = new THREE.DirectionalLight(0x7cb8ff, 0.45);
+    rim.position.set(-120, 100, -140);
+    this.scene.add(rim);
+
+    // Procedural low-poly geometries
+    this.geos = createLowPolyGeometries();
+
+    // Terrain + river water + instanced forest pines
+    const terrain = buildTerrainVisuals(
+      mapW,
+      mapH,
+      sim.views.terrainHeights,
+      sim.views.terrainTypes,
+      this.geos.tree
+    );
+    this.terrainGroup = terrain.group;
+    this.treeMesh = terrain.treeMesh;
+    this.scene.add(this.terrainGroup);
+
+    // Draped Fog of War overlay
+    this.fowOverlay = new FowOverlay(mapW, mapH, sim.views.terrainHeights);
+    this.scene.add(this.fowOverlay.mesh);
+
+    // VFX & Tactical Overlay layer (HP bars, explosions, build ghost, rally, pings, drawings)
+    this.vfx = new VfxLayer(this.geos);
+    this.scene.add(this.vfx.group);
+
+    // Shared crisp Lambert material using baked vertex colors * per-instance team color
+    const unitMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    const neutralMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    const shadowMat = new THREE.MeshBasicMaterial({
+      color: 0x05090e,
+      transparent: true,
+      opacity: 0.46,
+      depthWrite: false,
+    });
+    const ammoMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const selRingMat = new THREE.MeshBasicMaterial({
+      color: SELECTION_COLOR,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+
+    const makeInst = (geo: THREE.BufferGeometry, mat: THREE.Material, cap: number) => {
+      const m = new THREE.InstancedMesh(geo, mat, cap);
+      m.count = 0;
+      m.frustumCulled = false;
+      return m;
+    };
+
+    // Unit InstancedMeshes
+    this.engineerMesh = makeInst(this.geos.engineer, unitMat, 1024);
+    this.infantryMesh = makeInst(this.geos.infantry, unitMat, 2500);
+    this.sandbagMesh = makeInst(this.geos.sandbagRing, neutralMat, 2500);
+    this.tankHullMesh = makeInst(this.geos.tankHull, unitMat, 1600);
+    this.tankTurretMesh = makeInst(this.geos.tankTurret, unitMat, 1600);
+    this.heliBodyMesh = makeInst(this.geos.heliBody, unitMat, 1024);
+    this.heliRotorMesh = makeInst(this.geos.heliRotor, neutralMat, 1024);
+    this.heliShadowMesh = makeInst(this.geos.heliShadow, shadowMat, 1024);
+    this.heliAmmoMesh = makeInst(this.geos.heliAmmoPip, ammoMat, 1024);
+    this.selectionRingMesh = makeInst(this.geos.selectionRing, selRingMat, MAX_UNITS + 64);
+
+    this.units3DGroup.add(
+      this.engineerMesh,
+      this.infantryMesh,
+      this.sandbagMesh,
+      this.tankHullMesh,
+      this.tankTurretMesh,
+      this.heliBodyMesh,
+      this.heliRotorMesh,
+      this.heliShadowMesh,
+      this.heliAmmoMesh,
+      this.selectionRingMesh
+    );
+    this.scene.add(this.units3DGroup);
+
+    // Building & Scrap InstancedMeshes
+    this.barracksMesh = makeInst(this.geos.barracks, unitMat, 256);
+    this.factoryMesh = makeInst(this.geos.factory, unitMat, 256);
+    this.helipadMesh = makeInst(this.geos.helipad, unitMat, 256);
+    this.civSmallMesh = makeInst(this.geos.civilianSmall, neutralMat, 512);
+    this.civLargeMesh = makeInst(this.geos.civilianLarge, neutralMat, 512);
+    this.scrapMesh = makeInst(this.geos.scrap, neutralMat, MAX_SCRAP);
+
+    this.buildings3DGroup.add(
+      this.barracksMesh,
+      this.factoryMesh,
+      this.helipadMesh,
+      this.civSmallMesh,
+      this.civLargeMesh,
+      this.scrapMesh
+    );
+    this.scene.add(this.buildings3DGroup);
+
+    // GPU Instanced Tactical Icon Billboard layer (1 draw call for all 2,000+ icons!)
+    const baseQuad = new THREE.PlaneGeometry(1, 1);
+    this.iconGeo = new THREE.InstancedBufferGeometry();
+    this.iconGeo.index = baseQuad.index;
+    this.iconGeo.attributes.position = baseQuad.attributes.position;
+    this.iconGeo.attributes.uv = baseQuad.attributes.uv;
+
+    this.iconPosAttr = new THREE.InstancedBufferAttribute(this.iconPosBuf, 3);
+    this.iconPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.iconColorAttr = new THREE.InstancedBufferAttribute(this.iconColorBuf, 3);
+    this.iconColorAttr.setUsage(THREE.DynamicDrawUsage);
+    this.iconMetaAttr = new THREE.InstancedBufferAttribute(this.iconMetaBuf, 2);
+    this.iconMetaAttr.setUsage(THREE.DynamicDrawUsage);
+
+    this.iconGeo.setAttribute('aWorldPos', this.iconPosAttr);
+    this.iconGeo.setAttribute('aColor', this.iconColorAttr);
+    this.iconGeo.setAttribute('aMeta', this.iconMetaAttr);
+    this.iconGeo.instanceCount = 0;
+
+    const atlasTex = createTacticalIconAtlas();
+    this.iconMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uAtlas: { value: atlasTex },
+        uGrid: { value: ATLAS_GRID },
+        uOpacity: { value: 0.0 },
+        uCamRight: { value: new THREE.Vector3(1, 0, 0) },
+        uCamUp: { value: new THREE.Vector3(0, 1, 0) },
+      },
+      vertexShader: /* glsl */ `
+        attribute vec3 aWorldPos;
+        attribute vec3 aColor;
+        attribute vec2 aMeta;
+
+        uniform float uGrid;
+        uniform vec3 uCamRight;
+        uniform vec3 uCamUp;
+
+        varying vec2 vUv;
+        varying vec3 vColor;
+
+        void main() {
+          float idx = floor(aMeta.x + 0.5);
+          float col = mod(idx, uGrid);
+          float row = floor(idx / uGrid);
+          float cell = 1.0 / uGrid;
+
+          vUv = vec2(
+            (col + uv.x) * cell,
+            1.0 - (row + 1.0 - uv.y) * cell
+          );
+          vColor = aColor;
+
+          vec3 worldPos = aWorldPos
+            + uCamRight * (position.x * aMeta.y)
+            + uCamUp * (position.y * aMeta.y);
+          gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D uAtlas;
+        uniform float uOpacity;
+
+        varying vec2 vUv;
+        varying vec3 vColor;
+
+        void main() {
+          vec4 tex = texture2D(uAtlas, vUv);
+          if (tex.a < 0.08) discard;
+          vec3 rgb = tex.rgb * vColor;
+          gl_FragColor = vec4(rgb, tex.a * uOpacity);
+        }
+      `,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    this.iconMesh = new THREE.Mesh(this.iconGeo, this.iconMat);
+    this.iconMesh.frustumCulled = false;
+    this.iconMesh.renderOrder = 20;
+    this.scene.add(this.iconMesh);
+
+    // Ballistic tracers / shells
+    this.tracerGeo = new THREE.BufferGeometry();
+    const tracerPosAttr = new THREE.BufferAttribute(this.tracerPositions, 3);
+    tracerPosAttr.setUsage(THREE.DynamicDrawUsage);
+    const tracerColAttr = new THREE.BufferAttribute(this.tracerColors, 3);
+    tracerColAttr.setUsage(THREE.DynamicDrawUsage);
+    this.tracerGeo.setAttribute('position', tracerPosAttr);
+    this.tracerGeo.setAttribute('color', tracerColAttr);
+    this.tracerGeo.setDrawRange(0, 0);
+    this.tracerLines = new THREE.LineSegments(
+      this.tracerGeo,
+      new THREE.LineBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.9,
+      })
+    );
+    this.tracerLines.frustumCulled = false;
+    this.tracerLines.renderOrder = 10;
+    this.scene.add(this.tracerLines);
+
+    // Selected unit movement order lines
+    this.orderGeo = new THREE.BufferGeometry();
+    const orderPosAttr = new THREE.BufferAttribute(this.orderPositions, 3);
+    orderPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.orderGeo.setAttribute('position', orderPosAttr);
+    this.orderGeo.setDrawRange(0, 0);
+    this.orderLines = new THREE.LineSegments(
+      this.orderGeo,
+      new THREE.LineBasicMaterial({
+        color: 0x4ef28e,
+        transparent: true,
+        opacity: 0.72,
+      })
+    );
+    this.orderLines.frustumCulled = false;
+    this.orderLines.renderOrder = 12;
+    this.scene.add(this.orderLines);
+
+    // Right-drag formation line preview + slot dots
+    this.formationLineGeo = new THREE.BufferGeometry();
+    this.formationLineGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(this.formationLinePositions, 3)
+    );
+    this.formationLine = new THREE.Line(
+      this.formationLineGeo,
+      new THREE.LineBasicMaterial({ color: 0x52ffa0, depthTest: false })
+    );
+    this.formationLine.visible = false;
+    this.formationLine.frustumCulled = false;
+    this.formationLine.renderOrder = 25;
+    this.scene.add(this.formationLine);
+
+    const dotGeo = new THREE.CircleGeometry(0.62, 10);
+    dotGeo.rotateX(-Math.PI * 0.5);
+    this.formationDotsMesh = makeInst(
+      dotGeo,
+      new THREE.MeshBasicMaterial({ color: 0x52ffa0, depthTest: false }),
+      this.maxFormationDots
+    );
+    this.formationDotsMesh.renderOrder = 25;
+    this.scene.add(this.formationDotsMesh);
+  }
+
+  /**
+   * Rebuilds static terrain mesh & Fog of War draped geometry when map changes
+   * (e.g. starting a new skirmish seed, connecting to multiplayer, or loading replay).
+   */
+  public rebuildTerrain(): void {
+    this.scene.remove(this.terrainGroup);
+    this.scene.remove(this.fowOverlay.mesh);
+    this.fowOverlay.dispose();
+
+    const mapW = this.sim.getMapWidth();
+    const mapH = this.sim.getMapHeight();
+    const terrain = buildTerrainVisuals(
+      mapW,
+      mapH,
+      this.sim.views.terrainHeights,
+      this.sim.views.terrainTypes,
+      this.geos.tree
+    );
+    this.terrainGroup = terrain.group;
+    this.treeMesh = terrain.treeMesh;
+    this.scene.add(this.terrainGroup);
+
+    this.fowOverlay = new FowOverlay(mapW, mapH, this.sim.views.terrainHeights);
+    this.scene.add(this.fowOverlay.mesh);
+  }
+
+  public resize(width: number, height: number): void {
+    this.renderer.setSize(width, height, false);
+    this.isoCamera.resize(width, height);
+  }
+
+  private writeMatrix(
+    mesh: THREE.InstancedMesh,
+    idx: number,
+    x: number,
+    y: number,
+    z: number,
+    rotY: number,
+    sx = 1,
+    sy = 1,
+    sz = 1
+  ): void {
+    this.pos3.set(x, y, z);
+    this.euler.set(0, rotY, 0);
+    this.quat.setFromEuler(this.euler);
+    this.scale3.set(sx, sy, sz);
+    this.m4.compose(this.pos3, this.quat, this.scale3);
+    mesh.setMatrixAt(idx, this.m4);
+  }
+
+  private isCellVisible(x: number, z: number): boolean {
+    if (this.omniscientView || !this.fowOverlay.enabled) return true;
+    const w = this.sim.getMapWidth();
+    const h = this.sim.getMapHeight();
+    const ix = Math.max(0, Math.min(w - 1, x | 0));
+    const iz = Math.max(0, Math.min(h - 1, z | 0));
+    return this.sim.views.fowGrid[iz * w + ix] === FowState.Visible;
+  }
+
+  private isCellExplored(x: number, z: number): boolean {
+    if (this.omniscientView || !this.fowOverlay.enabled) return true;
+    const w = this.sim.getMapWidth();
+    const h = this.sim.getMapHeight();
+    const ix = Math.max(0, Math.min(w - 1, x | 0));
+    const iz = Math.max(0, Math.min(h - 1, z | 0));
+    return this.sim.views.fowGrid[iz * w + ix] >= FowState.Shroud;
+  }
+
+  private pushIcon(
+    idx: number,
+    x: number,
+    y: number,
+    z: number,
+    icon: IconIndex,
+    worldSize: number,
+    color: THREE.Color
+  ): number {
+    if (idx >= MAX_ICONS) return idx;
+    const p3 = idx * 3;
+    this.iconPosBuf[p3] = x;
+    this.iconPosBuf[p3 + 1] = y;
+    this.iconPosBuf[p3 + 2] = z;
+    this.iconColorBuf[p3] = color.r;
+    this.iconColorBuf[p3 + 1] = color.g;
+    this.iconColorBuf[p3 + 2] = color.b;
+    const p2 = idx * 2;
+    this.iconMetaBuf[p2] = icon;
+    this.iconMetaBuf[p2 + 1] = worldSize;
+    return idx + 1;
+  }
+
+  private updateWorldEntities(iconBlend: number): void {
+    const unitCount = this.sim.getUnitCount();
+    const f32 = this.sim.views.unitsF32;
+    const u32 = this.sim.views.unitsU32;
+    const frustumH = this.isoCamera.frustumHalfH;
+
+    const render3D = iconBlend < 0.92;
+    const renderBuildings3D = iconBlend < 0.96;
+    this.units3DGroup.visible = render3D;
+    this.buildings3DGroup.visible = renderBuildings3D;
+    this.treeMesh.visible = iconBlend < 0.88;
+
+    let nEng = 0;
+    let nInf = 0;
+    let nSandbag = 0;
+    let nTank = 0;
+    let nHeli = 0;
+    let nSelRing = 0;
+    let nIcons = 0;
+    let nOrderVerts = 0;
+
+    const showIcons = iconBlend > 0.02;
+    const baseIconScale = frustumH * 0.042;
+    const rotorAngle = this.elapsedSec * 19.0;
+    const orderTargetX = this.sim.orderTargetX;
+    const orderTargetZ = this.sim.orderTargetZ;
+    const hasPlayerOrder = this.sim.hasPlayerOrder;
+    const extrapDt = this.sim.interpolationDeltaSec;
+    const localTeam = this.sim.localTeamId;
+
+    this.vfx.beginBars();
+
+    // --- 1. Units ---
+    for (let i = 0; i < unitCount; i++) {
+      const base = i * UNIT_STRIDE_WORDS;
+      const flags = u32[base + UnitWord.Flags];
+      if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
+
+      const x = f32[base + UnitWord.PosX] + f32[base + UnitWord.VelX] * extrapDt;
+      const y = f32[base + UnitWord.PosY];
+      const z = f32[base + UnitWord.PosZ] + f32[base + UnitWord.VelZ] * extrapDt;
+      const meta = u32[base + UnitWord.MetaPacked];
+      const kind = (meta & 0xff) as UnitKind;
+      const team = (meta >>> 8) & 0xff;
+      const owner = (meta >>> 16) & 0xff;
+      const rockets = (meta >>> 24) & 0xff;
+      const hpRatio = f32[base + UnitWord.HpRatio];
+      const isSelected = (flags & UnitFlags.Selected) !== 0;
+
+      // Client-side FoW & stealth filter for enemy units (in addition to server FoW culling)
+      if (team !== localTeam && !this.omniscientView) {
+        if (!this.isCellVisible(x, z)) continue;
+        if ((flags & UnitFlags.Stealth) !== 0 && (flags & UnitFlags.Revealed) === 0) continue;
+      }
+
+      if (isSelected && hasPlayerOrder[i] && nOrderVerts + 2 <= MAX_UNITS * 2) {
+        const tx = orderTargetX[i];
+        const tz = orderTargetZ[i];
+        const oy = Math.max(y, 1.5) + 0.35;
+        const idx6 = nOrderVerts * 3;
+        this.orderPositions[idx6] = x;
+        this.orderPositions[idx6 + 1] = oy;
+        this.orderPositions[idx6 + 2] = z;
+        this.orderPositions[idx6 + 3] = tx;
+        this.orderPositions[idx6 + 4] = this.sim.sampleHeight(tx, tz) + 0.4;
+        this.orderPositions[idx6 + 5] = tz;
+        nOrderVerts += 2;
+      }
+
+      if (render3D) {
+        const hullHeading = f32[base + UnitWord.HullHeading];
+        const turretHeading = f32[base + UnitWord.TurretHeading];
+        getTeamColor(team, owner, this.colorScratch);
+        const rotY = -hullHeading;
+
+        if (kind === UnitKind.Engineer) {
+          this.writeMatrix(this.engineerMesh, nEng, x, y, z, rotY);
+          this.engineerMesh.setColorAt(nEng, this.colorScratch);
+          nEng++;
+        } else if (kind === UnitKind.Infantry) {
+          if (flags & UnitFlags.Stealth) {
+            this.colorScratch.multiplyScalar(0.72);
+          }
+          this.writeMatrix(this.infantryMesh, nInf, x, y, z, rotY);
+          this.infantryMesh.setColorAt(nInf, this.colorScratch);
+          nInf++;
+
+          if (flags & (UnitFlags.Fortified | UnitFlags.Fortifying)) {
+            const sc = flags & UnitFlags.Fortified ? 1.0 : 0.65;
+            this.writeMatrix(this.sandbagMesh, nSandbag, x, y, z, 0, sc, sc, sc);
+            nSandbag++;
+          }
+        } else if (kind === UnitKind.Tank) {
+          this.writeMatrix(this.tankHullMesh, nTank, x, y, z, rotY);
+          this.tankHullMesh.setColorAt(nTank, this.colorScratch);
+          this.writeMatrix(this.tankTurretMesh, nTank, x, y, z, -turretHeading);
+          this.tankTurretMesh.setColorAt(nTank, this.colorScratch);
+          nTank++;
+        } else if (kind === UnitKind.Helicopter) {
+          this.writeMatrix(this.heliBodyMesh, nHeli, x, y, z, rotY);
+          this.heliBodyMesh.setColorAt(nHeli, this.colorScratch);
+          this.writeMatrix(this.heliRotorMesh, nHeli, x, y, z, rotorAngle + i * 0.7);
+          const groundY = Math.max(0.32, this.sim.sampleHeight(x, z) + 0.08);
+          this.writeMatrix(this.heliShadowMesh, nHeli, x + 0.6, groundY, z + 0.6, 0);
+          const ammoRatio = Math.max(0.18, rockets / 8);
+          this.writeMatrix(this.heliAmmoMesh, nHeli, x, y + 1.45, z, rotY, 1, 1, ammoRatio);
+          this.heliAmmoMesh.setColorAt(
+            nHeli,
+            rockets > 0 ? AMMO_LOADED_COLOR : AMMO_EMPTY_COLOR
+          );
+          nHeli++;
+        }
+
+        if (isSelected) {
+          const ringScale = kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 1.45 : 0.9;
+          const ry =
+            kind === UnitKind.Helicopter
+              ? Math.max(0.35, this.sim.sampleHeight(x, z) + 0.14)
+              : y + 0.12;
+          this.writeMatrix(this.selectionRingMesh, nSelRing, x, ry, z, 0, ringScale, 1, ringScale);
+          nSelRing++;
+        }
+
+        // Show crisp world-space HP bar when selected or noticeably damaged in tactical/mid zoom
+        if ((isSelected || hpRatio < 0.85) && frustumH < 48) {
+          const barW = kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 2.1 : 1.25;
+          const barY = y + (kind === UnitKind.Helicopter ? 2.1 : kind === UnitKind.Tank ? 1.9 : 1.45);
+          this.vfx.pushBar(x, barY, z, hpRatio, barW, 0.28, 0);
+        }
+      }
+
+      if (showIcons) {
+        getIconTeamColor(team, this.colorScratch);
+        let iconIdx: IconIndex;
+        let sizeMult = 1.0;
+
+        if (kind === UnitKind.Engineer) {
+          iconIdx = IconIndex.Engineer;
+          sizeMult = 0.82;
+        } else if (kind === UnitKind.Infantry) {
+          iconIdx = flags & UnitFlags.Fortified ? IconIndex.InfantryFortified : IconIndex.Infantry;
+          sizeMult = flags & UnitFlags.Fortified ? 0.92 : 0.76;
+        } else if (kind === UnitKind.Tank) {
+          iconIdx = IconIndex.Tank;
+          sizeMult = 1.08;
+        } else {
+          iconIdx = rockets > 0 ? IconIndex.HeliLoaded : IconIndex.HeliEmpty;
+          sizeMult = 1.12;
+        }
+
+        nIcons = this.pushIcon(
+          nIcons,
+          x,
+          y + 2.2,
+          z,
+          iconIdx,
+          baseIconScale * sizeMult,
+          this.colorScratch
+        );
+        if (isSelected) {
+          nIcons = this.pushIcon(
+            nIcons,
+            x,
+            y + 2.4,
+            z,
+            IconIndex.SelectionBracket,
+            baseIconScale * sizeMult * 1.45,
+            SELECTION_COLOR
+          );
+        }
+      }
+    }
+
+    // --- 2. Buildings (live sync for construction progress, HP, ruins, selection & garrisons) ---
+    const bCount = this.sim.getBuildingCount();
+    const bf32 = this.sim.views.buildingsF32;
+    const bu32 = this.sim.views.buildingsU32;
+    let nBarracks = 0;
+    let nFactory = 0;
+    let nHelipad = 0;
+    let nCivSmall = 0;
+    let nCivLarge = 0;
+
+    for (let i = 0; i < bCount; i++) {
+      const b = i * BUILDING_STRIDE_WORDS;
+      const flagsSize = bu32[b + BuildingWord.FlagsSize];
+      const bFlags = flagsSize & 0xffff;
+      if ((bFlags & BuildingFlags.Alive) === 0 && (bFlags & BuildingFlags.Ruined) === 0) continue;
+
+      const x = bf32[b + BuildingWord.PosX];
+      const y = bf32[b + BuildingWord.PosY];
+      const z = bf32[b + BuildingWord.PosZ];
+      const hpRatio = bf32[b + BuildingWord.HpRatio];
+      const buildProg = bf32[b + BuildingWord.BuildProgress];
+      const entityId = bu32[b + BuildingWord.EntityId];
+      const meta = bu32[b + BuildingWord.MetaPacked];
+      const kind = (meta & 0xff) as BuildingKind;
+      const team = (meta >>> 8) & 0xff;
+      const owner = (meta >>> 16) & 0xff;
+      const garrison = (meta >>> 24) & 0xff;
+      const isSelected =
+        (bFlags & BuildingFlags.Selected) !== 0 || entityId === this.sim.selectedBuildingId;
+      const isRuined = (bFlags & BuildingFlags.Ruined) !== 0;
+
+      // Explored shroud keeps buildings visible; unexplored hides enemy structures
+      if (team !== localTeam && !this.isCellExplored(x, z)) continue;
+
+      if (renderBuildings3D) {
+        const yaw = ((entityId % 4) * Math.PI) * 0.5;
+        const heightScale = isRuined
+          ? 0.25
+          : bFlags & BuildingFlags.UnderConstruction
+            ? Math.max(0.22, buildProg)
+            : 1.0;
+
+        getTeamColor(team, owner, this.colorScratch);
+        if (isRuined) {
+          this.colorScratch.setHex(0x4b4843);
+        } else if (bFlags & BuildingFlags.UnderConstruction) {
+          this.colorScratch.multiplyScalar(0.75);
+        }
+
+        switch (kind) {
+          case BuildingKind.Barracks:
+            this.writeMatrix(this.barracksMesh, nBarracks, x, y, z, team === 1 ? Math.PI : 0, 1, heightScale, 1);
+            this.barracksMesh.setColorAt(nBarracks, this.colorScratch);
+            nBarracks++;
+            break;
+          case BuildingKind.Factory:
+            this.writeMatrix(this.factoryMesh, nFactory, x, y, z, team === 1 ? Math.PI : 0, 1, heightScale, 1);
+            this.factoryMesh.setColorAt(nFactory, this.colorScratch);
+            nFactory++;
+            break;
+          case BuildingKind.Helipad:
+            this.writeMatrix(this.helipadMesh, nHelipad, x, y, z, 0, 1, heightScale, 1);
+            this.helipadMesh.setColorAt(nHelipad, this.colorScratch);
+            nHelipad++;
+            break;
+          case BuildingKind.CivilianSmall:
+            this.writeMatrix(this.civSmallMesh, nCivSmall, x, y, z, yaw, 1, heightScale, 1);
+            nCivSmall++;
+            break;
+          case BuildingKind.CivilianLarge:
+            this.writeMatrix(this.civLargeMesh, nCivLarge, x, y, z, yaw, 1, heightScale, 1);
+            nCivLarge++;
+            break;
+        }
+
+        if (isSelected && render3D && nSelRing < MAX_UNITS + 64) {
+          const rScale = kind === BuildingKind.Factory ? 3.5 : 2.75;
+          this.writeMatrix(this.selectionRingMesh, nSelRing, x, y + 0.16, z, 0, rScale, 1, rScale);
+          nSelRing++;
+        }
+
+        // Building HP / Construction / Garrison bars
+        if (!isRuined && frustumH < 64) {
+          const barW = kind === BuildingKind.Factory ? 4.4 : 3.2;
+          if (isSelected || hpRatio < 0.98) {
+            this.vfx.pushBar(x, y + 3.8, z, hpRatio, barW, 0.36, 0);
+          }
+          if (bFlags & BuildingFlags.UnderConstruction) {
+            this.vfx.pushBar(x, y + 4.35, z, buildProg, barW, 0.32, 1);
+          }
+          if (garrison > 0 && (kind === BuildingKind.CivilianSmall || kind === BuildingKind.CivilianLarge)) {
+            const cap = kind === BuildingKind.CivilianLarge ? 10 : 5;
+            this.vfx.pushBar(x, y + 4.35, z, Math.min(1, garrison / cap), 2.6, 0.3, 2);
+          }
+        }
+      }
+
+      if (showIcons && !isRuined) {
+        getIconTeamColor(team, this.colorScratch);
+        let iconIdx = IconIndex.Civilian;
+        let mult = 1.15;
+        if (kind === BuildingKind.Barracks) {
+          iconIdx = IconIndex.Barracks;
+          mult = 1.65;
+        } else if (kind === BuildingKind.Factory) {
+          iconIdx = IconIndex.Factory;
+          mult = 1.85;
+        } else if (kind === BuildingKind.Helipad) {
+          iconIdx = IconIndex.Helipad;
+          mult = 1.65;
+        } else if (kind === BuildingKind.CivilianLarge) {
+          mult = 1.25;
+        } else {
+          mult = 0.95;
+        }
+        nIcons = this.pushIcon(
+          nIcons,
+          x,
+          y + 3.2,
+          z,
+          iconIdx,
+          baseIconScale * mult,
+          this.colorScratch
+        );
+        if (isSelected) {
+          nIcons = this.pushIcon(
+            nIcons,
+            x,
+            y + 3.4,
+            z,
+            IconIndex.SelectionBracket,
+            baseIconScale * mult * 1.35,
+            SELECTION_COLOR
+          );
+        }
+      }
+    }
+
+    // --- 3. Scrap Piles (live sync + FoW filter) ---
+    const sCount = this.sim.getScrapCount();
+    const sf32 = this.sim.views.scrapF32;
+    const su32 = this.sim.views.scrapU32;
+    let nScrap3D = 0;
+
+    for (let i = 0; i < sCount; i++) {
+      const b = i * SCRAP_STRIDE_WORDS;
+      const sx = sf32[b + ScrapWord.PosX];
+      const sy = sf32[b + ScrapWord.PosY];
+      const sz = sf32[b + ScrapWord.PosZ];
+      if (!this.isCellVisible(sx, sz)) continue;
+
+      if (renderBuildings3D) {
+        const rot = sf32[b + ScrapWord.Rotation];
+        const credits = su32[b + ScrapWord.ValuePacked] & 0xffff;
+        const sc = credits >= 250 ? 1.35 : credits >= 150 ? 1.05 : 0.72;
+        this.writeMatrix(this.scrapMesh, nScrap3D++, sx, sy, sz, rot, sc, sc, sc);
+      }
+
+      if (showIcons) {
+        nIcons = this.pushIcon(
+          nIcons,
+          sx,
+          sy + 1.5,
+          sz,
+          IconIndex.Scrap,
+          baseIconScale * 0.72,
+          SCRAP_COLOR
+        );
+      }
+    }
+
+    // Flush instanced meshes
+    const flush = (m: THREE.InstancedMesh, n: number, hasColor: boolean) => {
+      m.count = n;
+      m.instanceMatrix.needsUpdate = true;
+      if (hasColor && m.instanceColor) m.instanceColor.needsUpdate = true;
+    };
+
+    if (render3D) {
+      flush(this.engineerMesh, nEng, true);
+      flush(this.infantryMesh, nInf, true);
+      flush(this.sandbagMesh, nSandbag, false);
+      flush(this.tankHullMesh, nTank, true);
+      flush(this.tankTurretMesh, nTank, true);
+      flush(this.heliBodyMesh, nHeli, true);
+      flush(this.heliRotorMesh, nHeli, false);
+      flush(this.heliShadowMesh, nHeli, false);
+      flush(this.heliAmmoMesh, nHeli, true);
+      flush(this.selectionRingMesh, nSelRing, false);
+    }
+
+    if (renderBuildings3D) {
+      flush(this.barracksMesh, nBarracks, true);
+      flush(this.factoryMesh, nFactory, true);
+      flush(this.helipadMesh, nHelipad, true);
+      flush(this.civSmallMesh, nCivSmall, false);
+      flush(this.civLargeMesh, nCivLarge, false);
+      flush(this.scrapMesh, nScrap3D, false);
+    }
+
+    this.vfx.flushBars(this.isoCamera.camera);
+
+    // Update GPU tactical icon billboards
+    this.iconMesh.visible = showIcons && nIcons > 0;
+    if (this.iconMesh.visible) {
+      this.isoCamera.camera.matrixWorld.extractBasis(this.camRight, this.camUp, this.pos3);
+      this.iconMat.uniforms.uCamRight.value.copy(this.camRight);
+      this.iconMat.uniforms.uCamUp.value.copy(this.camUp);
+      this.iconMat.uniforms.uOpacity.value = iconBlend;
+      this.iconGeo.instanceCount = nIcons;
+      this.iconPosAttr.needsUpdate = true;
+      this.iconColorAttr.needsUpdate = true;
+      this.iconMetaAttr.needsUpdate = true;
+    }
+
+    // Update order lines
+    this.orderGeo.setDrawRange(0, nOrderVerts);
+    if (nOrderVerts > 0) {
+      (this.orderGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    }
+  }
+
+  private updateProjectiles(): void {
+    const count = this.sim.getProjectileCount();
+    const f32 = this.sim.views.projectilesF32;
+    const u32 = this.sim.views.projectilesU32;
+
+    let verts = 0;
+    for (let i = 0; i < count; i++) {
+      const pb = i * PROJECTILE_STRIDE_WORDS;
+      const meta = u32[pb + ProjectileWord.MetaPacked];
+      const kind = (meta & 0xff) as ProjectileKind;
+      const team = (meta >>> 8) & 0xff;
+      const pFlags = (meta >>> 16) & 0xffff;
+
+      const px = f32[pb + ProjectileWord.PosX];
+      const py = f32[pb + ProjectileWord.PosY];
+      const pz = f32[pb + ProjectileWord.PosZ];
+
+      // Spawn crisp explosion shockwaves on explosive impacts
+      if (
+        (pFlags & ProjectileFlags.ImpactedThisTick) !== 0 &&
+        (kind === ProjectileKind.TankShell ||
+          kind === ProjectileKind.HeliRocket ||
+          kind === ProjectileKind.Bazooka)
+      ) {
+        const radius =
+          kind === ProjectileKind.TankShell
+            ? 3.8
+            : kind === ProjectileKind.HeliRocket
+              ? 3.4
+              : 2.2;
+        const col = kind === ProjectileKind.TankShell ? 0xffb703 : 0xff6b35;
+        this.vfx.spawnExplosion(px, py, pz, radius, col);
+      }
+
+      const v6 = verts * 3;
+      this.tracerPositions[v6] = f32[pb + ProjectileWord.PrevX];
+      this.tracerPositions[v6 + 1] = f32[pb + ProjectileWord.PrevY];
+      this.tracerPositions[v6 + 2] = f32[pb + ProjectileWord.PrevZ];
+      this.tracerPositions[v6 + 3] = px;
+      this.tracerPositions[v6 + 4] = py;
+      this.tracerPositions[v6 + 5] = pz;
+
+      if (kind === ProjectileKind.TankShell) {
+        this.colorScratch.setHex(0xffd43b);
+      } else if (kind === ProjectileKind.HeliRocket || kind === ProjectileKind.Bazooka) {
+        this.colorScratch.setHex(0xff7b29);
+      } else {
+        this.colorScratch.setHex(team === 0 ? 0x7cd4ff : 0xff8a8a);
+      }
+
+      this.tracerColors[v6] = this.colorScratch.r;
+      this.tracerColors[v6 + 1] = this.colorScratch.g;
+      this.tracerColors[v6 + 2] = this.colorScratch.b;
+      this.tracerColors[v6 + 3] = 1.0;
+      this.tracerColors[v6 + 4] = 0.96;
+      this.tracerColors[v6 + 5] = 0.85;
+      verts += 2;
+    }
+
+    // Consume ABI v2 one-shot FxEventRecords (ShotTracer, ImpactExplosion, BuildingCollapse)
+    if (this.sim.views.headerU32[HeaderWord.AbiVersion] >= 2) {
+      const fxCount = this.sim.views.hudU32[HudWord.FxEventCount];
+      const curTick = this.sim.getTick();
+      const isNewTick = curTick !== this.lastFxTick;
+      this.lastFxTick = curTick;
+
+      const fxF32 = this.sim.views.fxEventsF32;
+      const fxU32 = this.sim.views.fxEventsU32;
+      for (let i = 0; i < fxCount; i++) {
+        const fb = i * FX_EVENT_STRIDE_WORDS;
+        const meta = fxU32[fb + FxEventWord.MetaPacked];
+        const fxKind = (meta & 0xff) as FxEventKind;
+        const projKind = ((meta >>> 8) & 0xff) as ProjectileKind;
+        const team = (meta >>> 16) & 0xff;
+
+        const ox = fxF32[fb + FxEventWord.PosX];
+        const oy = fxF32[fb + FxEventWord.PosY];
+        const oz = fxF32[fb + FxEventWord.PosZ];
+
+        if (fxKind === FxEventKind.ShotTracer && verts + 2 <= MAX_PROJECTILES * 2) {
+          const v6 = verts * 3;
+          this.tracerPositions[v6] = ox;
+          this.tracerPositions[v6 + 1] = oy;
+          this.tracerPositions[v6 + 2] = oz;
+          this.tracerPositions[v6 + 3] = fxF32[fb + FxEventWord.EndX];
+          this.tracerPositions[v6 + 4] = fxF32[fb + FxEventWord.EndY];
+          this.tracerPositions[v6 + 5] = fxF32[fb + FxEventWord.EndZ];
+          this.colorScratch.setHex(
+            projKind === ProjectileKind.HeliGunTracer
+              ? 0xffe066
+              : team === 0
+                ? 0x7cd4ff
+                : 0xff8a8a
+          );
+          this.tracerColors[v6] = this.colorScratch.r;
+          this.tracerColors[v6 + 1] = this.colorScratch.g;
+          this.tracerColors[v6 + 2] = this.colorScratch.b;
+          this.tracerColors[v6 + 3] = 1.0;
+          this.tracerColors[v6 + 4] = 0.96;
+          this.tracerColors[v6 + 5] = 0.85;
+          verts += 2;
+        } else if (
+          isNewTick &&
+          (fxKind === FxEventKind.ImpactExplosion || fxKind === FxEventKind.BuildingCollapse)
+        ) {
+          const radius = Math.max(1.8, fxF32[fb + FxEventWord.ScaleOrAge] || 3.2);
+          const col = fxKind === FxEventKind.BuildingCollapse ? 0xff4d4d : 0xff922b;
+          this.vfx.spawnExplosion(ox, oy, oz, radius, col);
+        }
+      }
+    }
+
+    this.tracerGeo.setDrawRange(0, verts);
+    if (verts > 0) {
+      (this.tracerGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      (this.tracerGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+    }
+  }
+
+  public updateFormationPreview(preview: FormationPreviewState): void {
+    if (!preview.active || preview.unitCount === 0) {
+      this.formationLine.visible = false;
+      this.formationDotsMesh.count = 0;
+      return;
+    }
+
+    const y0 = this.sim.sampleHeight(preview.x0, preview.z0) + 0.45;
+    const y1 = this.sim.sampleHeight(preview.x1, preview.z1) + 0.45;
+
+    this.formationLinePositions[0] = preview.x0;
+    this.formationLinePositions[1] = y0;
+    this.formationLinePositions[2] = preview.z0;
+    this.formationLinePositions[3] = preview.x1;
+    this.formationLinePositions[4] = y1;
+    this.formationLinePositions[5] = preview.z1;
+    (this.formationLineGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    this.formationLine.visible = true;
+
+    const dx = preview.x1 - preview.x0;
+    const dz = preview.z1 - preview.z0;
+    const len = Math.hypot(dx, dz);
+    const n = Math.min(preview.unitCount, this.maxFormationDots);
+    const dotScale = Math.max(0.8, this.isoCamera.frustumHalfH * 0.025);
+
+    if (len < 1.0) {
+      this.writeMatrix(this.formationDotsMesh, 0, preview.x0, y0, preview.z0, 0, dotScale, 1, dotScale);
+      this.formationDotsMesh.count = 1;
+    } else {
+      const ux = dx / len;
+      const uz = dz / len;
+      const px = -uz;
+      const pz = ux;
+      const perRow = Math.max(2, Math.min(n, 14));
+      for (let i = 0; i < n; i++) {
+        const row = (i / perRow) | 0;
+        const col = i % perRow;
+        const t = perRow === 1 ? 0.5 : col / (perRow - 1);
+        const fx = preview.x0 + dx * t - px * row * 2.5;
+        const fz = preview.z0 + dz * t - pz * row * 2.5;
+        const fy = this.sim.sampleHeight(fx, fz) + 0.42;
+        this.writeMatrix(this.formationDotsMesh, i, fx, fy, fz, 0, dotScale, 1, dotScale);
+      }
+      this.formationDotsMesh.count = n;
+    }
+    this.formationDotsMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  public render(
+    dt: number,
+    formationPreview: FormationPreviewState,
+    buildGhost: BuildGhostState,
+    rallyLine: RallyLineState
+  ): void {
+    this.elapsedSec += dt;
+    this.isoCamera.update(dt);
+
+    // Sync draped Fog of War texture
+    this.fowOverlay.sync(this.sim.views.fowGrid, this.omniscientView);
+
+    const iconBlend = this.isoCamera.getIconBlend();
+    this.updateWorldEntities(iconBlend);
+    this.updateProjectiles();
+    this.updateFormationPreview(formationPreview);
+
+    this.vfx.update(
+      dt,
+      this.isoCamera.frustumHalfH,
+      (x, z) => this.sim.sampleHeight(x, z),
+      buildGhost,
+      rallyLine
+    );
+
+    this.renderer.render(this.scene, this.isoCamera.camera);
+  }
+
+  public dispose(): void {
+    this.fowOverlay.dispose();
+    this.renderer.dispose();
+  }
+}

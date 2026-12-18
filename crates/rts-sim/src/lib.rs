@@ -1,0 +1,592 @@
+//! Shared platform-independent multi-core RTS simulation (`rts-sim`) for **Ochre Alert**.
+//!
+//! Powers both the native authoritative server (`rts-server`), AI bots (`rts-ai`),
+//! 32-player soak tests (`rts-soak`), and browser WebAssembly runtime (`rts-wasm`).
+
+pub mod abi;
+pub mod combat;
+pub mod demo;
+pub mod fow;
+pub mod pathfind;
+pub mod sim;
+pub mod soa;
+pub mod spatial;
+pub mod terrain;
+pub mod types;
+
+pub use abi::{
+    CommandRingBuffer, CommandType, DoubleBufferedSnapshots, RenderSnapshotBuffer, SimCommand,
+    ABI_VERSION,
+};
+pub use fow::FowSystem;
+pub use pathfind::{FlowFieldCache, NavLayer};
+pub use sim::World;
+pub use soa::{
+    BuildingStore, ProjectileSpawn, ProjectileStore, ScrapStore, UnitSpawn, UnitStore,
+};
+pub use spatial::SpatialHash;
+pub use terrain::{generate_procedural_map, CivilianPlacement, MapMetadata, SpawnRegion, TerrainGrid};
+pub use types::{
+    BuildingKind, FireBallisticEvent, FowState, ImpactEvent, MapBiome, MatchConfig, MatchStatus,
+    MechanicsCounters, PlayerCommand, PlayerSlotConfig, PlayerState, ProductionQueue,
+    ProjectileKind, ShotFxEvent, TerrainCell, UnitKind, UnitOrder, WorldFxQueue,
+    DEFAULT_DEMO_UNITS, DEFAULT_MAP_HEIGHT, DEFAULT_MAP_WIDTH, DEFAULT_UNIT_CAP,
+    ENGINEER_RESPAWN_COOLDOWN_SEC, HELIPAD_RELOAD_SEC, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS,
+    MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID, PARALLEL_ENABLED, PASSIVE_INCOME_PER_SEC, SIM_TICK_DT,
+    SIM_TICK_HZ, STARTING_CREDITS,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::abi::{
+        BLDG_FLAGS_SIZE, BLDG_META_PACKED, BUILDING_STRIDE_WORDS, HDR_ABI_VERSION,
+        HDR_BUILDING_COUNT, HDR_MAP_HEIGHT, HDR_MAP_WIDTH, HDR_SCRAP_COUNT, HDR_TICK,
+        HDR_UNIT_COUNT, SCRAP_STRIDE_WORDS, SCRAP_VALUE_PACKED, UNIT_ENTITY_ID, UNIT_FLAGS,
+        UNIT_HP_PACKED, UNIT_HULL_HEADING, UNIT_META_PACKED, UNIT_POS_X, UNIT_POS_Y, UNIT_POS_Z,
+        UNIT_STRIDE_WORDS, UNIT_TURRET_HEADING,
+    };
+    use crate::types::{
+        BLDG_FLAG_UNDER_CONSTRUCTION, UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED,
+        UNIT_FLAG_LOW_AMMO, UNIT_FLAG_SELECTED, UNIT_FLAG_STEALTH,
+    };
+
+    #[test]
+    fn phase0_demo_spawns_expected_world_and_2000_units() {
+        let world = World::new_phase0_demo(42, DEFAULT_DEMO_UNITS);
+        assert_eq!(world.terrain.width, 256);
+        assert_eq!(world.terrain.height, 256);
+        assert_eq!(world.units.len(), 2000);
+        assert!(world.buildings.len() >= 24);
+        assert!(world.scrap.len() >= 32);
+
+        let mut under_construction = 0usize;
+        for i in 0..world.buildings.len() {
+            let incomplete = world.buildings.build_progress[i] < 1.0;
+            let has_flag = (world.buildings.flags[i] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0;
+            assert_eq!(incomplete, has_flag, "building {i} construction flag mismatch");
+            if incomplete {
+                under_construction += 1;
+            }
+        }
+        assert!(under_construction >= 2);
+
+        let mut counts = [0usize; 4];
+        for &k in &world.units.kind {
+            counts[k as usize] += 1;
+        }
+        assert!(counts[UnitKind::Engineer as usize] > 100);
+        assert!(counts[UnitKind::Infantry as usize] > 500);
+        assert!(counts[UnitKind::Tank as usize] > 400);
+        assert!(counts[UnitKind::Helicopter as usize] > 200);
+
+        let mut cell_counts = [0usize; 6];
+        for &c in &world.terrain.cells {
+            cell_counts[c as usize] += 1;
+        }
+        assert!(cell_counts[TerrainCell::Open as usize] > 0);
+        assert!(cell_counts[TerrainCell::Road as usize] > 0);
+        assert!(cell_counts[TerrainCell::Forest as usize] > 0);
+        assert!(cell_counts[TerrainCell::Cliff as usize] > 0);
+        assert!(cell_counts[TerrainCell::Water as usize] > 0);
+        assert!(cell_counts[TerrainCell::Bridge as usize] > 0);
+    }
+
+    #[test]
+    fn ticks_advance_units_within_bounds_and_passability() {
+        let mut world = World::new_phase0_demo(123, DEFAULT_DEMO_UNITS);
+        let initial_x = world.units.pos_x.clone();
+        let initial_z = world.units.pos_z.clone();
+
+        for _ in 0..40 {
+            world.step();
+        }
+        assert_eq!(world.tick, 40);
+
+        let mut moved_units = 0usize;
+        let mut rotating_turrets = 0usize;
+        let mut fortified_stationary = 0usize;
+
+        for i in 0..world.units.len() {
+            let x = world.units.pos_x[i];
+            let y = world.units.pos_y[i];
+            let z = world.units.pos_z[i];
+            let kind = UnitKind::from_u8(world.units.kind[i]).unwrap();
+
+            assert!((1.5..=254.5).contains(&x), "unit {i} x out of bounds: {x}");
+            assert!((1.5..=254.5).contains(&z), "unit {i} z out of bounds: {z}");
+            assert!(y.is_finite(), "unit {i} non-finite y");
+
+            if !kind.is_air() {
+                assert!(
+                    world.terrain.is_passable(kind, x, z),
+                    "ground unit {i} ({kind:?}) on impassable cell {:?} at ({x},{z})",
+                    world.terrain.cell_at_world(x, z)
+                );
+            } else {
+                let ground = world.terrain.sample_height(x, z).max(0.0);
+                assert!(y >= ground + HELI_HOVER_ALTITUDE - 0.5);
+            }
+
+            let dist = ((x - initial_x[i]).powi(2) + (z - initial_z[i]).powi(2)).sqrt();
+            if (world.units.flags[i] & UNIT_FLAG_FORTIFIED) != 0 {
+                assert!(dist < 1e-4, "fortified infantry {i} should stay stationary");
+                fortified_stationary += 1;
+            } else if dist > 0.5 {
+                moved_units += 1;
+            }
+
+            if kind == UnitKind::Tank
+                && (world.units.turret_heading[i] - world.units.hull_heading[i]).abs() > 0.05
+            {
+                rotating_turrets += 1;
+            }
+        }
+
+        assert!(moved_units > 1200);
+        assert!(rotating_turrets > 100);
+        assert!(fortified_stationary > 20);
+    }
+
+    #[test]
+    fn simulation_is_deterministic() {
+        let mut a = World::new_phase0_demo(99, 512);
+        let mut b = World::new_phase0_demo(99, 512);
+        for _ in 0..25 {
+            a.step();
+            b.step();
+        }
+        assert_eq!(a.units.pos_x, b.units.pos_x);
+        assert_eq!(a.units.pos_z, b.units.pos_z);
+        assert_eq!(a.units.turret_heading, b.units.turret_heading);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn phase0_2000_unit_tick_meets_20hz_budget() {
+        let mut world = World::new_phase0_demo(7, DEFAULT_DEMO_UNITS);
+        let start = std::time::Instant::now();
+        let ticks = 20;
+        for _ in 0..ticks {
+            world.step();
+        }
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let avg_ms = elapsed_ms / (ticks as f64);
+        assert!(
+            avg_ms < 45.0,
+            "2000-unit tick exceeded 45ms budget: avg={avg_ms:.2}ms"
+        );
+    }
+
+    #[test]
+    fn snapshot_abi_packing_and_double_buffer_swap() {
+        let mut world = World::new_phase0_demo(42, 200);
+        world.step();
+
+        let mut snaps = DoubleBufferedSnapshots::with_default_capacities(200);
+        assert_eq!(snaps.front_index(), 0);
+        snaps.publish(&world, 1.25);
+        assert_eq!(snaps.front_index(), 1);
+
+        let front = snaps.front();
+        assert_eq!(front.header[HDR_ABI_VERSION], ABI_VERSION);
+        assert_eq!(front.header[HDR_TICK], 1);
+        assert_eq!(front.header[HDR_MAP_WIDTH], 256);
+        assert_eq!(front.header[HDR_MAP_HEIGHT], 256);
+        assert_eq!(front.header[HDR_UNIT_COUNT], 200);
+        assert_eq!(front.header[HDR_BUILDING_COUNT], world.buildings.len() as u32);
+        assert_eq!(front.header[HDR_SCRAP_COUNT], world.scrap.len() as u32);
+
+        let u0 = &front.units[0..UNIT_STRIDE_WORDS];
+        assert_eq!(f32::from_bits(u0[UNIT_POS_X]), world.units.pos_x[0]);
+        assert_eq!(f32::from_bits(u0[UNIT_POS_Y]), world.units.pos_y[0]);
+        assert_eq!(f32::from_bits(u0[UNIT_POS_Z]), world.units.pos_z[0]);
+        assert_eq!(
+            f32::from_bits(u0[UNIT_HULL_HEADING]),
+            world.units.hull_heading[0]
+        );
+        assert_eq!(
+            f32::from_bits(u0[UNIT_TURRET_HEADING]),
+            world.units.turret_heading[0]
+        );
+        assert_eq!(u0[UNIT_ENTITY_ID], world.units.ids[0]);
+        assert_eq!(u0[UNIT_FLAGS], world.units.flags[0]);
+
+        let meta = u0[UNIT_META_PACKED];
+        assert_eq!((meta & 0xFF) as u8, world.units.kind[0]);
+        assert_eq!(((meta >> 8) & 0xFF) as u8, world.units.team[0]);
+        assert_eq!(((meta >> 16) & 0xFF) as u8, world.units.owner[0]);
+        assert_eq!(((meta >> 24) & 0xFF) as u8, world.units.rocket_count[0]);
+
+        let hp_packed = u0[UNIT_HP_PACKED];
+        assert_eq!(hp_packed & 0xFFFF, world.units.hp[0].round() as u32);
+        assert_eq!((hp_packed >> 16) & 0xFFFF, world.units.max_hp[0].round() as u32);
+
+        let b0 = &front.buildings[0..BUILDING_STRIDE_WORDS];
+        assert_eq!((b0[BLDG_META_PACKED] & 0xFF) as u8, world.buildings.kind[0]);
+        assert_eq!(((b0[BLDG_FLAGS_SIZE] >> 16) & 0xFF) as u8, world.buildings.footprint_x[0]);
+        assert_eq!(((b0[BLDG_FLAGS_SIZE] >> 24) & 0xFF) as u8, world.buildings.footprint_z[0]);
+
+        let s0 = &front.scrap[0..SCRAP_STRIDE_WORDS];
+        assert_eq!((s0[SCRAP_VALUE_PACKED] & 0xFFFF) as u16, world.scrap.credit_value[0]);
+        assert_eq!(((s0[SCRAP_VALUE_PACKED] >> 16) & 0xFF) as u8, world.scrap.source_kind[0]);
+    }
+
+    #[test]
+    fn command_ring_spsc_roundtrip_and_selection_move() {
+        let ring = CommandRingBuffer::new(16);
+        let cmd = SimCommand {
+            cmd_type: CommandType::SelectBox,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: 0,
+            param0: 0,
+            arg0: 0.0,
+            arg1: 0.0,
+            arg2: 256.0,
+            arg3: 256.0,
+        };
+        assert!(ring.push(&cmd));
+        let popped = ring.pop().expect("command should pop");
+        assert_eq!(popped, cmd);
+        assert!(ring.pop().is_none());
+
+        let mut world = World::new_phase0_demo(42, 64);
+        world.apply_command(popped);
+        assert!(world
+            .units
+            .flags
+            .iter()
+            .all(|f| (*f & UNIT_FLAG_SELECTED) != 0));
+
+        world.apply_command(SimCommand {
+            cmd_type: CommandType::SetSimPaused,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: 0,
+            param0: 1,
+            arg0: 0.0,
+            arg1: 0.0,
+            arg2: 0.0,
+            arg3: 0.0,
+        });
+        world.step();
+        assert_eq!(world.tick, 0);
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 1-3 Mechanics Verification Tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn match_32p_16v16_and_8v8v8v8_and_map_serialization() {
+        let w16 = World::new_match(MatchConfig::match_16v16(42));
+        assert_eq!(w16.players.len(), 32);
+        assert_eq!(w16.units.len(), 32); // 1 Engineer per player
+        assert_eq!(w16.team_count, 2);
+
+        let w4t = World::new_match(MatchConfig::match_8v8v8v8(99));
+        assert_eq!(w4t.players.len(), 32);
+        assert_eq!(w4t.units.len(), 32);
+        assert_eq!(w4t.team_count, 4);
+
+        let meta = w4t.map_metadata.as_ref().unwrap();
+        let json = meta.to_json().unwrap();
+        let parsed = MapMetadata::from_json(&json).unwrap();
+        assert_eq!(parsed.team_count, 4);
+        assert_eq!(parsed.spawn_regions.len(), 4);
+
+        let bin = w4t.terrain.encode_binary_layers();
+        let decoded = TerrainGrid::decode_binary_layers(&bin).unwrap();
+        assert_eq!(decoded.width, w4t.terrain.width);
+        assert_eq!(decoded.cells, w4t.terrain.cells);
+    }
+
+    #[test]
+    fn engineer_build_on_arrival_cooperative_assist_and_queue_cancel() {
+        let mut world = World::new_match(MatchConfig::symmetric(7, 4, 2));
+        let eng0 = world.units.ids[0]; // player 0 (team 0)
+        let eng2 = world.units.ids[2]; // player 2 (team 0 teammate!)
+        let sx = world.units.pos_x[0];
+        let sz = world.units.pos_z[0];
+
+        // Order Engineer 0 to build a Barracks 12 tiles away: credits MUST NOT be deducted yet!
+        let build_x = sx + 12.0;
+        let build_z = sz;
+        world.apply_player_command(PlayerCommand::BuildOrder {
+            player_id: 0,
+            engineer_id: eng0,
+            kind: BuildingKind::Barracks,
+            x: build_x,
+            z: build_z,
+            shift_queue: false,
+        });
+        assert!((world.player_state(0).unwrap().credits - STARTING_CREDITS).abs() < 1e-3);
+        let init_bldgs = world.buildings.len();
+
+        // Step until Engineer arrives and lays foundation
+        let mut barrack_id = 0;
+        for _ in 0..120 {
+            world.step();
+            if world.buildings.len() > init_bldgs {
+                barrack_id = *world.buildings.ids.last().unwrap();
+                break;
+            }
+        }
+        assert_ne!(barrack_id, 0, "Engineer should lay foundation on arrival");
+        assert!(world.player_state(0).unwrap().credits < STARTING_CREDITS - 1000.0);
+
+        // Teammate Engineer 2 assists constructing Player 0's Barracks!
+        world.apply_player_command(PlayerCommand::RepairOrAssist {
+            player_id: 2,
+            engineer_ids: vec![eng2],
+            building_id: barrack_id,
+            shift_queue: false,
+        });
+        for _ in 0..420 {
+            world.step();
+            if let Some(bi) = world.buildings.index_of(barrack_id) {
+                if world.buildings.build_progress[bi] >= 1.0 {
+                    break;
+                }
+            }
+        }
+        let bi = world.buildings.index_of(barrack_id).unwrap();
+        assert_eq!(world.buildings.build_progress[bi], 1.0);
+        assert!(world.counters.buildings_constructed >= 1);
+
+        // Enqueue Infantry (80cr) then cancel -> 100% refund
+        let credits_before = world.player_state(0).unwrap().credits;
+        world.apply_player_command(PlayerCommand::QueueUnit {
+            player_id: 0,
+            building_id: barrack_id,
+            kind: UnitKind::Infantry,
+        });
+        assert!((world.player_state(0).unwrap().credits - (credits_before - 80.0)).abs() < 1e-2);
+        world.apply_player_command(PlayerCommand::CancelQueue {
+            player_id: 0,
+            building_id: barrack_id,
+            slot: 0,
+        });
+        assert!((world.player_state(0).unwrap().credits - credits_before).abs() < 1e-2);
+    }
+
+    #[test]
+    fn fortify_crush_immunity_tank_crush_scrap_and_salvage() {
+        let mut world = World::new_match(MatchConfig::skirmish_1v1(11));
+        let (x, z) = world.terrain.find_nearest_passable(UnitKind::Tank, 48.0, 208.0, 12);
+
+        let inf_fort = world.spawn_match_unit(UnitKind::Infantry, 1, 1, x + 4.0, z, 0.0);
+
+        // Fortify inf_fort and let it finish digging in (3.5s = 70 ticks) before Tank arrives
+        world.apply_player_command(PlayerCommand::Fortify {
+            player_id: 1,
+            unit_ids: vec![inf_fort],
+            enable: Some(true),
+            shift_queue: false,
+        });
+        for _ in 0..75 {
+            world.step();
+        }
+        assert!(world.counters.fortifies_completed >= 1);
+        let fort_idx = world.units.index_of(inf_fort).unwrap();
+        assert_ne!(world.units.flags[fort_idx] & UNIT_FLAG_FORTIFIED, 0);
+
+        // Now spawn unfortified infantry + Tank and roll Tank directly over both
+        let inf_open = world.spawn_match_unit(UnitKind::Infantry, 1, 1, x + 2.0, z, 0.0);
+        let tank = world.spawn_match_unit(UnitKind::Tank, 0, 0, x, z, 0.0);
+        // Put tank cannon on brief cooldown so we isolate pure tank crush mechanics
+        let ti = world.units.index_of(tank).unwrap();
+        world.units.weapon_cd[ti] = 5.0;
+
+        world.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![tank],
+            x: x + 8.0,
+            z,
+            shift_queue: false,
+        });
+        for _ in 0..35 {
+            world.step();
+        }
+        // Unfortified infantry crushed -> 50% scrap spawned; fortified infantry survives crush!
+        assert!(world.units.index_of(inf_open).is_none(), "unfortified infantry should be crushed");
+        assert!(world.units.index_of(inf_fort).is_some(), "fortified infantry is crush-immune");
+        assert!(world.counters.tank_crushes >= 1);
+        assert!(world.counters.scrap_spawned >= 1);
+        assert!(!world.scrap.is_empty());
+
+        // Clear enemy infantry and spawn a Player 0 Engineer nearby to salvage the dropped scrap
+        if let Some(fi) = world.units.index_of(inf_fort) {
+            world.units.hp[fi] = 0.0;
+        }
+        world.step();
+
+        let scrap_id = world.scrap.ids[0];
+        let sx = world.scrap.pos_x[0];
+        let sz = world.scrap.pos_z[0];
+        let eng0 = world.spawn_match_unit(UnitKind::Engineer, 0, 0, sx - 5.0, sz, 0.0);
+        world.apply_player_command(PlayerCommand::CollectScrap {
+            player_id: 0,
+            engineer_ids: vec![eng0],
+            scrap_id,
+            x: 0.0,
+            z: 0.0,
+            radius: 16.0,
+            shift_queue: false,
+        });
+        for _ in 0..160 {
+            world.step();
+            if world.counters.scrap_collected >= 1 {
+                break;
+            }
+        }
+        assert!(world.counters.scrap_collected >= 1);
+    }
+
+    #[test]
+    fn civilian_garrison_stealth_and_collapse_ejection() {
+        let mut world = World::new_match(MatchConfig::skirmish_1v1(13));
+        // Find a civilian building
+        let civ_bi = (0..world.buildings.len())
+            .find(|&i| BuildingKind::from_u8(world.buildings.kind[i]).unwrap().is_civilian())
+            .expect("map should have civilian buildings");
+        let civ_id = world.buildings.ids[civ_bi];
+        let cx = world.buildings.pos_x[civ_bi];
+        let cz = world.buildings.pos_z[civ_bi];
+
+        let inf = world.spawn_match_unit(UnitKind::Infantry, 0, 0, cx + 3.0, cz, 0.0);
+        world.apply_player_command(PlayerCommand::Garrison {
+            player_id: 0,
+            unit_ids: vec![inf],
+            building_id: civ_id,
+            shift_queue: false,
+        });
+        for _ in 0..25 {
+            world.step();
+        }
+        let ui = world.units.index_of(inf).unwrap();
+        assert_ne!(world.units.flags[ui] & UNIT_FLAG_GARRISONED, 0);
+        assert_ne!(world.units.flags[ui] & UNIT_FLAG_STEALTH, 0);
+        assert!(world.counters.garrisons_entered >= 1);
+
+        // Enemy Team 1 cannot see stealthed garrisoned Infantry (anti-maphack FoW!)
+        assert!(!world.is_unit_visible_to_team(ui, 1));
+
+        // Demolish civilian building -> surviving Infantry ejected at low HP (25%)
+        let bi = world.buildings.index_of(civ_id).unwrap();
+        world.buildings.hp[bi] = 0.0;
+        world.step();
+
+        assert!(world.buildings.index_of(civ_id).is_none());
+        assert_eq!(world.counters.civilian_collapses, 1);
+        assert_eq!(world.counters.ejected_infantry, 1);
+        let ui_after = world.units.index_of(inf).unwrap();
+        assert_eq!(world.units.flags[ui_after] & UNIT_FLAG_GARRISONED, 0);
+        assert!(world.units.hp[ui_after] <= UnitKind::Infantry.max_hp() * 0.3);
+    }
+
+    #[test]
+    fn helicopter_air_to_air_rockets_and_manual_helipad_reload() {
+        let mut world = World::new_match(MatchConfig::skirmish_1v1(19));
+        let (hx, hz) = world.terrain.find_nearest_passable(UnitKind::Tank, 46.0, 210.0, 12);
+        let pad_id = world.spawn_match_building(BuildingKind::Helipad, 0, 0, hx, hz, 1.0);
+        let heli0 = world.spawn_match_unit(UnitKind::Helicopter, 0, 0, hx + 8.0, hz, 0.0);
+        let enemy_heli = world.spawn_match_unit(UnitKind::Helicopter, 1, 1, hx + 18.0, hz, 0.0);
+        // Enemy helicopter has 0 rockets -> cannot engage air, so heli0 intercepts safely!
+        let ehi = world.units.index_of(enemy_heli).unwrap();
+        world.units.rocket_count[ehi] = 0;
+
+        // Let heli0 fire air-to-air rockets
+        for _ in 0..45 {
+            world.step();
+        }
+        assert!(world.counters.heli_rockets_fired >= 1);
+
+        // Remove enemy helicopter so heli0 doesn't immediately spend a newly reloaded rocket on the same tick
+        if let Some(ei) = world.units.index_of(enemy_heli) {
+            world.units.hp[ei] = 0.0;
+        }
+        world.step();
+
+        // Empty heli0 rockets and manually order return to Helipad
+        let hi = world.units.index_of(heli0).expect("heli0 should survive");
+        world.units.rocket_count[hi] = 0;
+        world.units.flags[hi] |= UNIT_FLAG_LOW_AMMO;
+        world.apply_player_command(PlayerCommand::HelipadReload {
+            player_id: 0,
+            heli_ids: vec![heli0],
+            helipad_id: pad_id,
+            shift_queue: false,
+        });
+        for _ in 0..160 {
+            world.step();
+            if world.counters.heli_reloads_completed >= 1 {
+                break;
+            }
+        }
+        assert!(world.counters.heli_reloads_completed >= 1);
+        let hi2 = world.units.index_of(heli0).unwrap();
+        assert_eq!(world.units.rocket_count[hi2], HELI_MAX_ROCKETS);
+        assert_eq!(world.units.flags[hi2] & UNIT_FLAG_LOW_AMMO, 0);
+    }
+
+    #[test]
+    fn full_friendly_fire_applies_to_splash_and_small_arms() {
+        let mut world = World::new_match(MatchConfig::skirmish_1v1(31));
+        let (x, z) = world.terrain.find_nearest_passable(UnitKind::Tank, 48.0, 208.0, 12);
+
+        // Friendly Infantry standing right next to enemy Tank while friendly Tank shells it
+        let _tank0 = world.spawn_match_unit(UnitKind::Tank, 0, 0, x, z, 0.0);
+        let ally_inf = world.spawn_match_unit(UnitKind::Infantry, 0, 0, x + 10.0, z + 0.5, 0.0);
+        let _enemy_tank = world.spawn_match_unit(UnitKind::Tank, 1, 1, x + 11.0, z, 0.0);
+
+        for _ in 0..50 {
+            world.step();
+            if world.counters.friendly_fire_hits >= 1 {
+                break;
+            }
+        }
+        assert!(
+            world.counters.friendly_fire_hits >= 1,
+            "allied unit in blast radius / line of fire should take friendly fire"
+        );
+        let _ = ally_inf;
+    }
+
+    #[test]
+    fn engineer_auto_respawn_and_victory_condition() {
+        // 2v2: Player 0 & Player 2 on Team 0; Player 1 & Player 3 on Team 1
+        let mut world = World::new_match(MatchConfig::symmetric(23, 4, 2));
+        let (bx0, bz0) = world.terrain.find_nearest_passable(UnitKind::Tank, 44.0, 212.0, 10);
+        let (bx1, bz1) = world.terrain.find_nearest_passable(UnitKind::Tank, 212.0, 44.0, 10);
+
+        // Teammate Player 2 has a Barracks on Team 0; Player 1 has a Barracks on Team 1
+        let _t0_barrack = world.spawn_match_building(BuildingKind::Barracks, 0, 2, bx0, bz0, 1.0);
+        let t1_barrack = world.spawn_match_building(BuildingKind::Barracks, 1, 1, bx1, bz1, 1.0);
+
+        // Kill Player 0's starting Engineer -> Player 0 has 0 Engineers & 0 Barracks -> auto-respawn!
+        let p0_eng_idx = (0..world.units.len())
+            .find(|&i| world.units.owner[i] == 0)
+            .unwrap();
+        world.units.hp[p0_eng_idx] = 0.0;
+
+        // 12 seconds = 240 ticks + margin
+        for _ in 0..260 {
+            world.step();
+        }
+        assert!(world.counters.engineer_respawns >= 1);
+        assert!(
+            world.units.owner.contains(&0),
+            "Player 0 should receive replacement Engineer at teammate Barracks"
+        );
+
+        // Destroy Team 1's only production building -> Team 0 wins!
+        let bi1 = world.buildings.index_of(t1_barrack).unwrap();
+        world.buildings.hp[bi1] = 0.0;
+        world.step();
+        assert_eq!(world.winner_team(), Some(0));
+    }
+}

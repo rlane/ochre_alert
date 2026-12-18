@@ -1,0 +1,15 @@
+[package]
+name = "rts-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+futures-util = "0.3"
+rts-ai = { path = "../rts-ai" }
+rts-proto = { path = "../rts-proto" }
+rts-sim = { path = "../rts-sim" }
+serde = { workspace = true }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal"] }
+tokio-tungstenite = "0.26"
+zstd = "0.14"

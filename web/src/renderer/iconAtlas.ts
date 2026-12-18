@@ -1,0 +1,273 @@
+import * as THREE from 'three';
+
+/**
+ * Procedural high-contrast Supreme Commander-style Tactical Icon Atlas.
+ *
+ * 4x4 grid of 128x128 crisp vector icons drawn in pure white with bold dark
+ * outlines so per-instance team colors tint them cleanly at full-map strategic zoom.
+ */
+
+export const ATLAS_GRID = 4;
+
+export const enum IconIndex {
+  Engineer = 0, // (0,0)
+  Infantry = 1, // (1,0)
+  InfantryFortified = 2, // (2,0)
+  Tank = 3, // (3,0)
+  HeliLoaded = 4, // (0,1)
+  HeliEmpty = 5, // (1,1)
+  Barracks = 6, // (2,1)
+  Factory = 7, // (3,1)
+  Helipad = 8, // (0,2)
+  Civilian = 9, // (1,2)
+  Scrap = 10, // (2,2)
+  SelectionBracket = 11, // (3,2)
+}
+
+export function createTacticalIconAtlas(): THREE.CanvasTexture {
+  const cell = 128;
+  const size = cell * ATLAS_GRID;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  const drawCell = (index: IconIndex, fn: (cx: number, cy: number, r: number) => void) => {
+    const col = index % ATLAS_GRID;
+    const row = Math.floor(index / ATLAS_GRID);
+    const cx = col * cell + cell * 0.5;
+    const cy = row * cell + cell * 0.5;
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    fn(cx, cy, cell * 0.38);
+    ctx.restore();
+  };
+
+  const fillAndOutline = (strokeWidth = 9) => {
+    ctx.lineWidth = strokeWidth;
+    ctx.strokeStyle = '#090d14';
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+  };
+
+  // 0: Engineer — crisp diamond with wrench/cross cutout
+  drawCell(IconIndex.Engineer, (cx, cy, r) => {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r);
+    ctx.lineTo(cx + r, cy);
+    ctx.lineTo(cx, cy + r);
+    ctx.lineTo(cx - r, cy);
+    ctx.closePath();
+    fillAndOutline(10);
+
+    // Cross detail
+    ctx.fillStyle = '#0e1520';
+    ctx.fillRect(cx - r * 0.45, cy - r * 0.14, r * 0.9, r * 0.28);
+    ctx.fillRect(cx - r * 0.14, cy - r * 0.45, r * 0.28, r * 0.9);
+  });
+
+  // 1: Infantry — bold chevron / upward triangle
+  drawCell(IconIndex.Infantry, (cx, cy, r) => {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r * 0.95);
+    ctx.lineTo(cx + r * 0.9, cy + r * 0.8);
+    ctx.lineTo(cx, cy + r * 0.45);
+    ctx.lineTo(cx - r * 0.9, cy + r * 0.8);
+    ctx.closePath();
+    fillAndOutline(10);
+  });
+
+  // 2: Fortified Infantry — armored shield/octagon with inner chevron
+  drawCell(IconIndex.InfantryFortified, (cx, cy, r) => {
+    const k = r * 0.45;
+    ctx.beginPath();
+    ctx.moveTo(cx - k, cy - r);
+    ctx.lineTo(cx + k, cy - r);
+    ctx.lineTo(cx + r, cy - k);
+    ctx.lineTo(cx + r, cy + k);
+    ctx.lineTo(cx + k, cy + r);
+    ctx.lineTo(cx - k, cy + r);
+    ctx.lineTo(cx - r, cy + k);
+    ctx.lineTo(cx - r, cy - k);
+    ctx.closePath();
+    fillAndOutline(10);
+
+    // Inner dark chevron indicating fortified stance
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r * 0.48);
+    ctx.lineTo(cx + r * 0.48, cy + r * 0.32);
+    ctx.lineTo(cx - r * 0.48, cy + r * 0.32);
+    ctx.closePath();
+    ctx.fillStyle = '#0c121b';
+    ctx.fill();
+  });
+
+  // 3: Tank — heavy armored rounded rectangle + cannon notch
+  drawCell(IconIndex.Tank, (cx, cy, r) => {
+    const w = r * 1.05;
+    const h = r * 0.78;
+    ctx.beginPath();
+    ctx.rect(cx - w, cy - h, w * 2, h * 2);
+    fillAndOutline(11);
+
+    // Inner turret circle + barrel stripe
+    ctx.beginPath();
+    ctx.arc(cx - r * 0.1, cy, r * 0.32, 0, Math.PI * 2);
+    ctx.fillStyle = '#0c121b';
+    ctx.fill();
+    ctx.fillRect(cx + r * 0.05, cy - r * 0.12, r * 0.82, r * 0.24);
+  });
+
+  // 4: Helicopter (Loaded Rockets) — swept wings + bright twin rocket dots
+  drawCell(IconIndex.HeliLoaded, (cx, cy, r) => {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r * 1.05);
+    ctx.lineTo(cx + r * 1.05, cy + r * 0.15);
+    ctx.lineTo(cx + r * 0.35, cy + r * 0.3);
+    ctx.lineTo(cx + r * 0.45, cy + r * 0.92);
+    ctx.lineTo(cx, cy + r * 0.65);
+    ctx.lineTo(cx - r * 0.45, cy + r * 0.92);
+    ctx.lineTo(cx - r * 0.35, cy + r * 0.3);
+    ctx.lineTo(cx - r * 1.05, cy + r * 0.15);
+    ctx.closePath();
+    fillAndOutline(10);
+
+    // Bright gold rocket pips on wings (signals loaded!)
+    ctx.fillStyle = '#ffd43b';
+    ctx.strokeStyle = '#090d14';
+    ctx.lineWidth = 4;
+    for (const sx of [-1, 1]) {
+      ctx.beginPath();
+      ctx.arc(cx + sx * r * 0.56, cy - r * 0.04, r * 0.18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  });
+
+  // 5: Helicopter (Empty / Low Ammo) — hollow outline signaling manual Helipad reload needed
+  drawCell(IconIndex.HeliEmpty, (cx, cy, r) => {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r * 1.05);
+    ctx.lineTo(cx + r * 1.05, cy + r * 0.15);
+    ctx.lineTo(cx + r * 0.35, cy + r * 0.3);
+    ctx.lineTo(cx + r * 0.45, cy + r * 0.92);
+    ctx.lineTo(cx, cy + r * 0.65);
+    ctx.lineTo(cx - r * 0.45, cy + r * 0.92);
+    ctx.lineTo(cx - r * 0.35, cy + r * 0.3);
+    ctx.lineTo(cx - r * 1.05, cy + r * 0.15);
+    ctx.closePath();
+    fillAndOutline(10);
+
+    // Dark hollow center so empty ammo reads instantly
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r * 0.58);
+    ctx.lineTo(cx + r * 0.52, cy + r * 0.12);
+    ctx.lineTo(cx, cy + r * 0.45);
+    ctx.lineTo(cx - r * 0.52, cy + r * 0.12);
+    ctx.closePath();
+    ctx.fillStyle = '#0b1018';
+    ctx.fill();
+  });
+
+  // 6: Barracks — fortified square with twin chevron bars
+  drawCell(IconIndex.Barracks, (cx, cy, r) => {
+    ctx.beginPath();
+    ctx.rect(cx - r, cy - r, r * 2, r * 2);
+    fillAndOutline(12);
+    ctx.fillStyle = '#0b1018';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r * 0.55);
+    ctx.lineTo(cx + r * 0.58, cy + r * 0.45);
+    ctx.lineTo(cx - r * 0.58, cy + r * 0.45);
+    ctx.closePath();
+    ctx.fill();
+  });
+
+  // 7: Factory — heavy industrial hexagon/gear block
+  drawCell(IconIndex.Factory, (cx, cy, r) => {
+    ctx.beginPath();
+    ctx.rect(cx - r * 1.05, cy - r * 1.05, r * 2.1, r * 2.1);
+    fillAndOutline(12);
+    ctx.fillStyle = '#0b1018';
+    ctx.fillRect(cx - r * 0.65, cy - r * 0.45, r * 1.3, r * 0.9);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(cx - r * 0.25, cy - r * 0.2, r * 0.5, r * 0.4);
+  });
+
+  // 8: Helipad — bold circle with 'H'
+  drawCell(IconIndex.Helipad, (cx, cy, r) => {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 1.02, 0, Math.PI * 2);
+    fillAndOutline(12);
+    ctx.fillStyle = '#0b1018';
+    ctx.fillRect(cx - r * 0.52, cy - r * 0.56, r * 0.26, r * 1.12);
+    ctx.fillRect(cx + r * 0.26, cy - r * 0.56, r * 0.26, r * 1.12);
+    ctx.fillRect(cx - r * 0.35, cy - r * 0.14, r * 0.7, r * 0.28);
+  });
+
+  // 9: Civilian Building — house pentagon
+  drawCell(IconIndex.Civilian, (cx, cy, r) => {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r * 0.95);
+    ctx.lineTo(cx + r * 0.9, cy - r * 0.1);
+    ctx.lineTo(cx + r * 0.75, cy - r * 0.1);
+    ctx.lineTo(cx + r * 0.75, cy + r * 0.85);
+    ctx.lineTo(cx - r * 0.75, cy + r * 0.85);
+    ctx.lineTo(cx - r * 0.75, cy - r * 0.1);
+    ctx.lineTo(cx - r * 0.9, cy - r * 0.1);
+    ctx.closePath();
+    fillAndOutline(10);
+  });
+
+  // 10: Scrap Pile — bright 6-point salvage star
+  drawCell(IconIndex.Scrap, (cx, cy, r) => {
+    ctx.beginPath();
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      const rad = i % 2 === 0 ? r * 0.85 : r * 0.38;
+      const px = cx + Math.cos(a) * rad;
+      const py = cy + Math.sin(a) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    fillAndOutline(9);
+  });
+
+  // 11: Selection Bracket (4 crisp corners)
+  drawCell(IconIndex.SelectionBracket, (cx, cy, r) => {
+    const s = r * 1.05;
+    const arm = r * 0.45;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    // TL
+    ctx.moveTo(cx - s, cy - s + arm);
+    ctx.lineTo(cx - s, cy - s);
+    ctx.lineTo(cx - s + arm, cy - s);
+    // TR
+    ctx.moveTo(cx + s - arm, cy - s);
+    ctx.lineTo(cx + s, cy - s);
+    ctx.lineTo(cx + s, cy - s + arm);
+    // BR
+    ctx.moveTo(cx + s, cy + s - arm);
+    ctx.lineTo(cx + s, cy + s);
+    ctx.lineTo(cx + s - arm, cy + s);
+    // BL
+    ctx.moveTo(cx - s + arm, cy + s);
+    ctx.lineTo(cx - s, cy + s);
+    ctx.lineTo(cx - s, cy + s - arm);
+    ctx.stroke();
+  });
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}

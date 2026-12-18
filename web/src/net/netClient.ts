@@ -1,0 +1,1228 @@
+import {
+  ABI_VERSION,
+  BUILDING_STRIDE_WORDS,
+  BuildingKind,
+  BuildingWord,
+  DEFAULT_MAP_HEIGHT,
+  DEFAULT_MAP_WIDTH,
+  HeaderWord,
+  PROJECTILE_STRIDE_WORDS,
+  ProjectileFlags,
+  ProjectileWord,
+  SCRAP_STRIDE_WORDS,
+  SIM_TICK_DT,
+  ScrapWord,
+  UNIT_STRIDE_WORDS,
+  UnitFlags,
+  UnitKind,
+  UnitWord,
+  createLocalSnapshotViews,
+  packBuildingFlagsSize,
+  packProjectileMeta,
+  packScrapValue,
+  packU16x2,
+  packU8x4,
+  type SnapshotViews,
+} from '../bridge/abi';
+import type {
+  ExternalCommandSink,
+  PlayerHudTelemetry,
+  ProductionQueueItem,
+} from '../bridge/simBridge';
+import type { PingKind } from '../renderer/vfxLayer';
+import {
+  BinaryReader,
+  BinaryWriter,
+  ClientOpcode,
+  NET_CMD_FLAG_SHIFT_QUEUE,
+  NET_PROTOCOL_VERSION,
+  NetCommandOpcode,
+  ServerOpcode,
+  decodeFowRle,
+  dequantizeBallisticVel,
+  dequantizeHeading,
+  dequantizeRatio,
+  dequantizeUnitVel,
+  dequantizeWorldXZ,
+  dequantizeWorldY,
+  pingCodeToKind,
+  pingKindToCode,
+  quantizeWorldXZ,
+  quantizeZoom,
+  readBuildingQueue,
+  readPlayerEconomy,
+  readQuantizedBuilding,
+  readQuantizedScrap,
+  readQuantizedUnit,
+  type LobbyPlayerSlot,
+  type LobbyStatePayload,
+  type MatchStartPayload,
+  type NetBuildingState,
+  type NetFireBallisticEvent,
+  type NetImpactEvent,
+  type NetScrapState,
+  type NetShotFxEvent,
+  type NetTeamDrawEvent,
+  type NetTeamPingEvent,
+  type NetUnitState,
+} from './netProtocol';
+
+export type ConnectionPhase =
+  | 'DISCONNECTED'
+  | 'CONNECTING'
+  | 'LOBBY'
+  | 'IN_MATCH'
+  | 'RECONNECTING';
+
+export interface NetClientCallbacks {
+  onPhaseChange?: (phase: ConnectionPhase, detail?: string) => void;
+  onLobbyState?: (lobby: LobbyStatePayload) => void;
+  onMatchStart?: (start: MatchStartPayload) => void;
+  onShotFx?: (fx: NetShotFxEvent) => void;
+  onImpact?: (impact: NetImpactEvent) => void;
+  onTeamPing?: (ping: NetTeamPingEvent) => void;
+  onTeamDraw?: (draw: NetTeamDrawEvent) => void;
+  onMatchEnded?: (winnerTeam: number) => void;
+  onEconomy?: (telemetry: Partial<PlayerHudTelemetry>) => void;
+  onProductionQueues?: (queues: Map<number, ProductionQueueItem[]>) => void;
+  onError?: (msg: string) => void;
+}
+
+interface InterpUnitSlot {
+  prevX: number;
+  prevY: number;
+  prevZ: number;
+  prevHull: number;
+  prevTurret: number;
+  cur: NetUnitState;
+  lastUpdateMs: number;
+}
+
+interface ActiveBallistic {
+  kind: number;
+  teamId: number;
+  x: number;
+  y: number;
+  z: number;
+  prevX: number;
+  prevY: number;
+  prevZ: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  maxAge: number;
+}
+
+/**
+ * Authoritative Multiplayer WebSocket Client implementing `/home/rlane/rts/docs/NET_PROTOCOL.md` (v1)
+ * byte-for-byte with:
+ * - Zero-copy SnapshotViews output (reuses the exact same WebGL2 instanced renderer!)
+ * - Smooth ~85 ms entity interpolation + client-side fire-and-forget ballistic stepping
+ * - FullBaselineSnapshot (RLE FoW + entities + economy + queues) & dirty-masked DeltaSnapshot
+ * - Automatic mid-match reconnection using `u64` `reconnect_token` + baseline restoration
+ * - Camera frustum interest reporting, spectator team view switching, & team pings/drawings
+ */
+export class NetClient implements ExternalCommandSink {
+  public readonly views: SnapshotViews;
+  public phase: ConnectionPhase = 'DISCONNECTED';
+  public serverUrl = 'ws://127.0.0.1:9001';
+  public playerName = 'Commander';
+  public requestedTeam = 0;
+  public isSpectator = false;
+  public localPlayerId = 0;
+  public localTeamId = 0;
+  public reconnectToken = 0n;
+  public rttMs = 0;
+  public lastAckedTick = 0;
+  public baselineCount = 0;
+  public deltaCount = 0;
+
+  private ws: WebSocket | null = null;
+  private readonly callbacks: NetClientCallbacks;
+  private reconnectAttempts = 0;
+  private reconnectTimer: number | null = null;
+  private pingTimer: number | null = null;
+  private intentionalDisconnect = false;
+  private clientSeq = 1;
+  private nextStrokeId = 1;
+
+  // Entity mirrors keyed by entityId
+  private readonly units = new Map<number, InterpUnitSlot>();
+  private readonly buildings = new Map<number, NetBuildingState>();
+  private readonly scrap = new Map<number, NetScrapState>();
+  private readonly selectedIds = new Set<number>();
+  private readonly queues = new Map<number, ProductionQueueItem[]>();
+  private readonly activeShots: Array<NetShotFxEvent & { age: number }> = [];
+  private readonly activeBallistics: ActiveBallistic[] = [];
+  private readonly interpWindowMs = 85;
+
+  constructor(callbacks: NetClientCallbacks = {}) {
+    this.callbacks = callbacks;
+    this.views = createLocalSnapshotViews(true);
+    this.views.headerU32[HeaderWord.AbiVersion] = ABI_VERSION;
+    this.views.headerF32[HeaderWord.TickDtSec] = SIM_TICK_DT;
+    this.views.headerU32[HeaderWord.MapWidth] = DEFAULT_MAP_WIDTH;
+    this.views.headerU32[HeaderWord.MapHeight] = DEFAULT_MAP_HEIGHT;
+  }
+
+  public connect(
+    url: string,
+    playerName: string,
+    teamId: number,
+    isSpectator: boolean,
+    reconnectToken = 0n
+  ): void {
+    this.closeSocketOnly();
+    this.intentionalDisconnect = false;
+    this.serverUrl = url;
+    this.playerName = playerName;
+    this.requestedTeam = teamId;
+    this.isSpectator = isSpectator;
+    if (reconnectToken !== 0n) {
+      this.reconnectToken = reconnectToken;
+    }
+
+    this.setPhase(
+      this.reconnectToken !== 0n ? 'RECONNECTING' : 'CONNECTING',
+      `Connecting to ${url}...`
+    );
+
+    try {
+      const ws = new WebSocket(url);
+      ws.binaryType = 'arraybuffer';
+      this.ws = ws;
+
+      ws.onopen = () => {
+        this.reconnectAttempts = 0;
+        this.sendJoinLobby();
+        this.startPingLoop();
+      };
+
+      ws.onmessage = (ev: MessageEvent) => {
+        if (ev.data instanceof ArrayBuffer) {
+          this.handleBinaryMessage(ev.data);
+        }
+      };
+
+      ws.onerror = () => {
+        this.callbacks.onError?.(`WebSocket error connecting to ${url}`);
+      };
+
+      ws.onclose = () => {
+        this.stopPingLoop();
+        this.ws = null;
+        if (!this.intentionalDisconnect && this.reconnectToken !== 0n) {
+          this.scheduleReconnect();
+        } else if (!this.intentionalDisconnect) {
+          this.setPhase('DISCONNECTED', 'Connection closed');
+        }
+      };
+    } catch (err) {
+      this.callbacks.onError?.(err instanceof Error ? err.message : 'Failed to open WebSocket');
+      this.setPhase('DISCONNECTED', 'Failed to connect');
+    }
+  }
+
+  /**
+   * Simulates an abrupt network drop (keeps reconnectToken intact so automatic
+   * mid-match reconnection triggers immediately!). Useful for verification tests.
+   */
+  public simulateNetworkDrop(): void {
+    this.intentionalDisconnect = false;
+    if (this.ws) {
+      this.ws.close();
+    }
+  }
+
+  public disconnect(clearToken = true): void {
+    this.intentionalDisconnect = true;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (clearToken) {
+      this.reconnectToken = 0n;
+    }
+    this.closeSocketOnly();
+    this.setPhase('DISCONNECTED');
+  }
+
+  private closeSocketOnly(): void {
+    this.stopPingLoop();
+    if (this.ws) {
+      this.ws.onclose = null;
+      this.ws.onerror = null;
+      this.ws.onmessage = null;
+      try {
+        this.ws.close();
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+  }
+
+  private scheduleReconnect(): void {
+    this.reconnectAttempts++;
+    const delayMs = Math.min(4000, 450 * Math.pow(1.5, this.reconnectAttempts - 1));
+    this.setPhase(
+      'RECONNECTING',
+      `Connection lost — reconnecting (attempt #${this.reconnectAttempts})...`
+    );
+    this.reconnectTimer = window.setTimeout(() => {
+      this.connect(
+        this.serverUrl,
+        this.playerName,
+        this.requestedTeam,
+        this.isSpectator,
+        this.reconnectToken
+      );
+    }, delayMs);
+  }
+
+  private setPhase(phase: ConnectionPhase, detail?: string): void {
+    this.phase = phase;
+    this.callbacks.onPhaseChange?.(phase, detail);
+  }
+
+  private startPingLoop(): void {
+    this.stopPingLoop();
+    this.pingTimer = window.setInterval(() => {
+      if (this.ws?.readyState === WebSocket.OPEN) {
+        const w = new BinaryWriter(16);
+        w.writeU8(ClientOpcode.Ping);
+        w.writeU64(BigInt(Math.round(performance.now())));
+        this.sendRaw(w.finish());
+      }
+    }, 2000);
+  }
+
+  private stopPingLoop(): void {
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+
+  private sendRaw(bytes: Uint8Array): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(bytes);
+    }
+  }
+
+  // --- Client -> Server Encoders (Section 4 of NET_PROTOCOL.md) ---
+
+  private sendJoinLobby(): void {
+    const w = new BinaryWriter(96);
+    w.writeU8(ClientOpcode.JoinLobby);
+    w.writeU16(NET_PROTOCOL_VERSION);
+    w.writeU8(this.isSpectator ? 1 : 0);
+    w.writeU8(this.requestedTeam & 0xff);
+    w.writeU64(this.reconnectToken);
+    w.writeShortString(this.playerName);
+    this.sendRaw(w.finish());
+  }
+
+  public sendLobbyConfig(
+    mapSeed: number,
+    teamCount: number,
+    aiBackfill: boolean,
+    startMatch: boolean,
+    maxPlayers = 32
+  ): void {
+    const w = new BinaryWriter(32);
+    w.writeU8(ClientOpcode.LobbyConfig);
+    w.writeU64(BigInt(mapSeed >>> 0));
+    w.writeU16(DEFAULT_MAP_WIDTH);
+    w.writeU16(DEFAULT_MAP_HEIGHT);
+    w.writeU8(teamCount);
+    w.writeU8(maxPlayers);
+    w.writeU16(0); // auto-scale unit cap
+    w.writeBool(aiBackfill);
+    w.writeU8(1); // Normal AI difficulty
+    w.writeBool(startMatch);
+    this.sendRaw(w.finish());
+  }
+
+  public sendSnapshotAck(ackTick: number): void {
+    const w = new BinaryWriter(8);
+    w.writeU8(ClientOpcode.SnapshotAck);
+    w.writeU32(ackTick);
+    this.sendRaw(w.finish());
+  }
+
+  public sendSetSpectatorView(teamId: number): void {
+    const w = new BinaryWriter(4);
+    w.writeU8(ClientOpcode.SetSpectatorView);
+    w.writeU8(teamId & 0xff);
+    this.sendRaw(w.finish());
+  }
+
+  public sendCameraInterest(
+    minX: number,
+    minZ: number,
+    maxX: number,
+    maxZ: number,
+    zoom: number
+  ): void {
+    if (this.phase !== 'IN_MATCH') return;
+    const w = new BinaryWriter(16);
+    w.writeU8(ClientOpcode.CameraInterest);
+    w.writeU16(quantizeWorldXZ(minX));
+    w.writeU16(quantizeWorldXZ(minZ));
+    w.writeU16(quantizeWorldXZ(maxX));
+    w.writeU16(quantizeWorldXZ(maxZ));
+    w.writeU16(quantizeZoom(zoom));
+    this.sendRaw(w.finish());
+  }
+
+  public sendTeamPing(x: number, z: number, kind: PingKind): void {
+    if (this.phase !== 'IN_MATCH') return;
+    const w = new BinaryWriter(12);
+    w.writeU8(ClientOpcode.TeamPing);
+    w.writeU8(pingKindToCode(kind));
+    w.writeU16(quantizeWorldXZ(x));
+    w.writeU16(quantizeWorldXZ(z));
+    this.sendRaw(w.finish());
+  }
+
+  public sendTeamDrawStroke(coords: number[]): void {
+    if (this.phase !== 'IN_MATCH' || coords.length < 4) return;
+    const ptCount = Math.min(64, coords.length >> 1);
+    const w = new BinaryWriter(8 + ptCount * 4);
+    w.writeU8(ClientOpcode.TeamDrawStroke);
+    w.writeU32(this.nextStrokeId++);
+    w.writeU8(ptCount);
+    for (let i = 0; i < ptCount; i++) {
+      w.writeU16(quantizeWorldXZ(coords[i * 2]));
+      w.writeU16(quantizeWorldXZ(coords[i * 2 + 1]));
+    }
+    this.sendRaw(w.finish());
+  }
+
+  private beginPlayerCommand(subOp: NetCommandOpcode, shiftQueue: boolean): BinaryWriter {
+    const w = new BinaryWriter(64);
+    w.writeU8(ClientOpcode.PlayerCommand);
+    w.writeU32(this.clientSeq++);
+    w.writeU8(shiftQueue ? NET_CMD_FLAG_SHIFT_QUEUE : 0);
+    w.writeU8(subOp);
+    return w;
+  }
+
+  // --- ExternalCommandSink implementation (exact 0x03 sub-opcodes) ---
+
+  public sendMove(
+    unitIds: number[],
+    x: number,
+    z: number,
+    attackMove: boolean,
+    shiftQueue: boolean
+  ): void {
+    const w = this.beginPlayerCommand(
+      attackMove ? NetCommandOpcode.AttackMove : NetCommandOpcode.Move,
+      shiftQueue
+    );
+    w.writeU32Vec(unitIds);
+    w.writeF32(x);
+    w.writeF32(z);
+    this.sendRaw(w.finish());
+  }
+
+  public sendFormationMove(
+    unitIds: number[],
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    shiftQueue: boolean
+  ): void {
+    const cx = (x0 + x1) * 0.5;
+    const cz = (z0 + z1) * 0.5;
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    const len = Math.hypot(dx, dz);
+    const facing = Math.atan2(dz, dx);
+    const spacing = Math.max(1.8, Math.min(4.5, len / Math.max(1, unitIds.length - 1)));
+    const w = this.beginPlayerCommand(NetCommandOpcode.FormationMove, shiftQueue);
+    w.writeU32Vec(unitIds);
+    w.writeF32(cx);
+    w.writeF32(cz);
+    w.writeF32(facing);
+    w.writeF32(spacing);
+    this.sendRaw(w.finish());
+  }
+
+  public sendAttackEntity(unitIds: number[], targetEntityId: number, shiftQueue: boolean): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.AttackEntity, shiftQueue);
+    w.writeU32Vec(unitIds);
+    w.writeU32(targetEntityId);
+    this.sendRaw(w.finish());
+  }
+
+  public sendStop(unitIds: number[]): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.Stop, false);
+    w.writeU32Vec(unitIds);
+    this.sendRaw(w.finish());
+  }
+
+  public sendFortify(unitIds: number[]): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.Fortify, false);
+    w.writeU32Vec(unitIds);
+    w.writeU8(0); // 0 = Toggle
+    this.sendRaw(w.finish());
+  }
+
+  public sendGarrison(unitIds: number[], buildingId: number, shiftQueue: boolean): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.Garrison, shiftQueue);
+    w.writeU32Vec(unitIds);
+    w.writeU32(buildingId);
+    this.sendRaw(w.finish());
+  }
+
+  public sendUngarrison(buildingId: number): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.Ungarrison, false);
+    w.writeU32(buildingId);
+    this.sendRaw(w.finish());
+  }
+
+  public sendBuildOrder(
+    engineerId: number,
+    kind: BuildingKind,
+    x: number,
+    z: number,
+    shiftQueue: boolean
+  ): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.BuildOrder, shiftQueue);
+    w.writeU32(engineerId);
+    w.writeU8(kind);
+    w.writeF32(x);
+    w.writeF32(z);
+    this.sendRaw(w.finish());
+  }
+
+  public sendRepairOrAssist(engineerIds: number[], buildingId: number, shiftQueue: boolean): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.RepairOrAssist, shiftQueue);
+    w.writeU32Vec(engineerIds);
+    w.writeU32(buildingId);
+    this.sendRaw(w.finish());
+  }
+
+  public sendCollectScrap(
+    engineerIds: number[],
+    scrapId: number,
+    x: number,
+    z: number,
+    shiftQueue: boolean
+  ): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.CollectScrap, shiftQueue);
+    w.writeU32Vec(engineerIds);
+    w.writeU32(scrapId);
+    w.writeF32(x);
+    w.writeF32(z);
+    this.sendRaw(w.finish());
+  }
+
+  public sendEngineerAutoMode(
+    engineerIds: number[],
+    autoRepair: boolean,
+    autoReclaim: boolean,
+    cx: number,
+    cz: number
+  ): void {
+    const w1 = this.beginPlayerCommand(NetCommandOpcode.ToggleAutoRepair, false);
+    w1.writeU32Vec(engineerIds);
+    w1.writeBool(autoRepair);
+    this.sendRaw(w1.finish());
+
+    const w2 = this.beginPlayerCommand(NetCommandOpcode.ToggleAreaCollect, false);
+    w2.writeU32Vec(engineerIds);
+    w2.writeBool(autoReclaim);
+    w2.writeF32(cx);
+    w2.writeF32(cz);
+    w2.writeF32(28.0);
+    this.sendRaw(w2.finish());
+  }
+
+  public sendReturnToHelipad(heliIds: number[], helipadId: number, shiftQueue: boolean): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.HelipadReload, shiftQueue);
+    w.writeU32Vec(heliIds);
+    w.writeU32(helipadId);
+    this.sendRaw(w.finish());
+  }
+
+  public sendQueueUnit(buildingId: number, unitKind: UnitKind): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.QueueUnit, false);
+    w.writeU32(buildingId);
+    w.writeU8(unitKind);
+    w.writeU8(1);
+    this.sendRaw(w.finish());
+  }
+
+  public sendCancelQueue(buildingId: number, slot: number): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.CancelQueue, false);
+    w.writeU32(buildingId);
+    w.writeU8(slot);
+    this.sendRaw(w.finish());
+  }
+
+  public sendSetRally(buildingId: number, x: number, z: number): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.SetRally, false);
+    w.writeU32(buildingId);
+    w.writeF32(x);
+    w.writeF32(z);
+    w.writeU32(0);
+    this.sendRaw(w.finish());
+  }
+
+  // --- Server -> Client Decoders (Section 5 & 6 of NET_PROTOCOL.md) ---
+
+  private handleBinaryMessage(data: ArrayBuffer): void {
+    if (data.byteLength < 1) return;
+    const r = new BinaryReader(data);
+    const opcode = r.readU8() as ServerOpcode;
+
+    switch (opcode) {
+      case ServerOpcode.LobbyState:
+        this.decodeLobbyState(r);
+        break;
+      case ServerOpcode.MatchStart:
+        this.decodeMatchStart(r);
+        break;
+      case ServerOpcode.FullBaselineSnapshot:
+        this.decodeFullBaseline(r);
+        break;
+      case ServerOpcode.DeltaSnapshot:
+        this.decodeDeltaSnapshot(r);
+        break;
+      case ServerOpcode.TeamPingBroadcast: {
+        const playerId = r.readU8();
+        const teamId = r.readU8();
+        const kind = pingCodeToKind(r.readU8());
+        const x = dequantizeWorldXZ(r.readU16());
+        const z = dequantizeWorldXZ(r.readU16());
+        const tick = r.readU32();
+        this.callbacks.onTeamPing?.({ playerId, teamId, kind, x, z, tick });
+        break;
+      }
+      case ServerOpcode.TeamDrawBroadcast: {
+        const playerId = r.readU8();
+        const teamId = r.readU8();
+        const strokeId = r.readU32();
+        const tick = r.readU32();
+        const ptCount = r.readU8();
+        const coords: number[] = [];
+        for (let i = 0; i < ptCount; i++) {
+          coords.push(dequantizeWorldXZ(r.readU16()), dequantizeWorldXZ(r.readU16()));
+        }
+        this.callbacks.onTeamDraw?.({ playerId, teamId, strokeId, tick, coords });
+        break;
+      }
+      case ServerOpcode.MatchEnded: {
+        r.readU32(); // tick
+        const winningTeam = r.readU8();
+        r.readU8(); // reason
+        this.callbacks.onMatchEnded?.(winningTeam);
+        break;
+      }
+      case ServerOpcode.Pong: {
+        const clientTimeMs = Number(r.readU64());
+        r.readU32(); // server_tick
+        this.rttMs = Math.max(1, Math.round(performance.now() - clientTimeMs));
+        break;
+      }
+      case ServerOpcode.Ping: {
+        const serverTimeMs = r.readU64();
+        const w = new BinaryWriter(12);
+        w.writeU8(ClientOpcode.Pong);
+        w.writeU64(serverTimeMs);
+        this.sendRaw(w.finish());
+        break;
+      }
+      case ServerOpcode.Error: {
+        const code = r.readU8();
+        const message = r.readMessageString();
+        this.callbacks.onError?.(`Server Error #${code}: ${message}`);
+        break;
+      }
+    }
+  }
+
+  private decodeLobbyState(r: BinaryReader): void {
+    const protocolVersion = r.readU16();
+    const yourPlayerId = r.readU8();
+    const yourTeamId = r.readU8();
+    const isHost = r.readBool();
+    const matchStarted = r.readBool();
+
+    const mapSeed = r.readU64();
+    const mapWidth = r.readU16();
+    const mapHeight = r.readU16();
+    const teamCount = r.readU8();
+    const maxPlayers = r.readU8();
+    const unitCapPerPlayer = r.readU16();
+    const aiBackfill = r.readBool();
+    const aiDifficulty = r.readU8();
+
+    const slotCount = r.readU8();
+    const players: LobbyPlayerSlot[] = [];
+    for (let i = 0; i < slotCount; i++) {
+      const playerId = r.readU8();
+      const teamId = r.readU8();
+      const isAi = r.readBool();
+      const isConnected = r.readBool();
+      const isSpectator = r.readBool();
+      const name = r.readShortString();
+      players.push({ playerId, teamId, isAi, isConnected, isSpectator, name });
+    }
+
+    this.localPlayerId = yourPlayerId;
+    this.localTeamId = yourTeamId;
+    if (!matchStarted) {
+      this.setPhase('LOBBY', `Connected (${players.length}/${maxPlayers} slots)`);
+    }
+
+    this.callbacks.onLobbyState?.({
+      protocolVersion,
+      yourPlayerId,
+      yourTeamId,
+      isHost,
+      matchStarted,
+      mapSeed,
+      mapWidth,
+      mapHeight,
+      teamCount,
+      maxPlayers,
+      unitCapPerPlayer,
+      aiBackfill,
+      aiDifficulty,
+      players,
+    });
+  }
+
+  private decodeMatchStart(r: BinaryReader): void {
+    const mapSeed = r.readU64();
+    const mapWidth = r.readU16();
+    const mapHeight = r.readU16();
+    const tickHz = r.readU16();
+    const localPlayerId = r.readU8();
+    const localTeamId = r.readU8();
+    const isSpectator = r.readBool();
+    const reconnectToken = r.readU64();
+    const unitCap = r.readU16();
+
+    const rosterCount = r.readU8();
+    const players: LobbyPlayerSlot[] = [];
+    for (let i = 0; i < rosterCount; i++) {
+      const playerId = r.readU8();
+      const teamId = r.readU8();
+      const isAi = r.readBool();
+      const name = r.readShortString();
+      players.push({
+        playerId,
+        teamId,
+        isAi,
+        isConnected: true,
+        isSpectator: false,
+        name,
+      });
+    }
+
+    this.localPlayerId = localPlayerId;
+    this.localTeamId = localTeamId;
+    this.isSpectator = isSpectator;
+    this.reconnectToken = reconnectToken;
+
+    this.views.headerU32[HeaderWord.MapWidth] = mapWidth;
+    this.views.headerU32[HeaderWord.MapHeight] = mapHeight;
+    this.setPhase('IN_MATCH', isSpectator ? 'Spectating Match' : 'Live Authoritative Match');
+
+    this.callbacks.onMatchStart?.({
+      mapSeed,
+      mapWidth,
+      mapHeight,
+      tickHz,
+      localPlayerId,
+      localTeamId,
+      isSpectator,
+      reconnectToken,
+      unitCap,
+      players,
+    });
+  }
+
+  private decodeFullBaseline(r: BinaryReader): void {
+    const tick = r.readU32();
+    const mapWidth = r.readU16();
+    const mapHeight = r.readU16();
+    r.readU8(); // viewer_team
+    const fowRle = r.readByteBlob();
+    decodeFowRle(fowRle, this.views.fowGrid, mapWidth * mapHeight);
+
+    const playerCount = r.readU8();
+    for (let i = 0; i < playerCount; i++) {
+      const eco = readPlayerEconomy(r);
+      if (eco.playerId === this.localPlayerId) {
+        this.callbacks.onEconomy?.({
+          credits: eco.credits,
+          incomePerSec: eco.incomePerSec,
+          unitCapUsed: eco.unitCount,
+          unitCapMax: eco.unitCap,
+          engineerRespawnSec: eco.engineerRespawnTicks / 20,
+        });
+      }
+    }
+
+    this.queues.clear();
+    const qCount = r.readU16();
+    for (let i = 0; i < qCount; i++) {
+      const bq = readBuildingQueue(r);
+      this.queues.set(
+        bq.buildingId,
+        bq.queue.map((uk, idx) => ({ unitKind: uk, progress: idx === 0 ? bq.progress : 0 }))
+      );
+    }
+    this.callbacks.onProductionQueues?.(this.queues);
+
+    this.units.clear();
+    const uCount = r.readU16();
+    const now = performance.now();
+    for (let i = 0; i < uCount; i++) {
+      const u = readQuantizedUnit(r);
+      this.units.set(u.entityId, {
+        prevX: u.x,
+        prevY: u.y,
+        prevZ: u.z,
+        prevHull: u.hullHeading,
+        prevTurret: u.turretHeading,
+        cur: u,
+        lastUpdateMs: now,
+      });
+    }
+
+    this.buildings.clear();
+    const bCount = r.readU16();
+    for (let i = 0; i < bCount; i++) {
+      const b = readQuantizedBuilding(r);
+      this.buildings.set(b.entityId, b);
+    }
+
+    this.scrap.clear();
+    const sCount = r.readU16();
+    for (let i = 0; i < sCount; i++) {
+      const s = readQuantizedScrap(r);
+      this.scrap.set(s.entityId, s);
+    }
+
+    this.lastAckedTick = tick;
+    this.baselineCount++;
+    this.views.headerU32[HeaderWord.Tick] = tick;
+    this.views.headerF32[HeaderWord.SimTimeSec] = tick * SIM_TICK_DT;
+    this.sendSnapshotAck(tick);
+  }
+
+  private decodeDeltaSnapshot(r: BinaryReader): void {
+    const tick = r.readU32();
+    r.readU32(); // base_tick
+
+    // 1. Economy updates
+    const pCount = r.readU8();
+    for (let i = 0; i < pCount; i++) {
+      const eco = readPlayerEconomy(r);
+      if (eco.playerId === this.localPlayerId) {
+        this.callbacks.onEconomy?.({
+          credits: eco.credits,
+          incomePerSec: eco.incomePerSec,
+          unitCapUsed: eco.unitCount,
+          unitCapMax: eco.unitCap,
+          engineerRespawnSec: eco.engineerRespawnTicks / 20,
+        });
+      }
+    }
+
+    // 2. Production queue updates
+    const qCount = r.readU16();
+    if (qCount > 0) {
+      for (let i = 0; i < qCount; i++) {
+        const bq = readBuildingQueue(r);
+        if (bq.queue.length === 0) {
+          this.queues.delete(bq.buildingId);
+        } else {
+          this.queues.set(
+            bq.buildingId,
+            bq.queue.map((uk, idx) => ({ unitKind: uk, progress: idx === 0 ? bq.progress : 0 }))
+          );
+        }
+      }
+      this.callbacks.onProductionQueues?.(this.queues);
+    }
+
+    // 3. FoW incremental patch runs
+    const fowPatchCount = r.readU16();
+    const fow = this.views.fowGrid;
+    for (let i = 0; i < fowPatchCount; i++) {
+      const startIdx = r.readU32();
+      const len = r.readU16();
+      const state = r.readU8();
+      const end = Math.min(fow.length, startIdx + len);
+      fow.fill(state, startIdx, end);
+    }
+
+    const now = performance.now();
+
+    // 4. Units created / updated / destroyed
+    const uCreated = r.readU16();
+    for (let i = 0; i < uCreated; i++) {
+      const u = readQuantizedUnit(r);
+      this.units.set(u.entityId, {
+        prevX: u.x,
+        prevY: u.y,
+        prevZ: u.z,
+        prevHull: u.hullHeading,
+        prevTurret: u.turretHeading,
+        cur: u,
+        lastUpdateMs: now,
+      });
+    }
+
+    const uUpdated = r.readU16();
+    for (let i = 0; i < uUpdated; i++) {
+      const entityId = r.readU32();
+      const mask = r.readU8();
+      const slot = this.units.get(entityId);
+      const u = slot?.cur;
+
+      let nx = u?.x ?? 0;
+      let nz = u?.z ?? 0;
+      let ny = u?.y ?? 0;
+      let vx = u?.vx ?? 0;
+      let vz = u?.vz ?? 0;
+      let hull = u?.hullHeading ?? 0;
+      let turret = u?.turretHeading ?? 0;
+      let hp = u?.hp ?? 100;
+      let flags = u?.flags ?? 0;
+      let rockets = u?.rockets ?? 0;
+
+      if (mask & 0x01) {
+        nx = dequantizeWorldXZ(r.readU16());
+        nz = dequantizeWorldXZ(r.readU16());
+      }
+      if (mask & 0x02) ny = dequantizeWorldY(r.readI16());
+      if (mask & 0x04) {
+        vx = dequantizeUnitVel(r.readI8());
+        vz = dequantizeUnitVel(r.readI8());
+      }
+      if (mask & 0x08) hull = dequantizeHeading(r.readU8());
+      if (mask & 0x10) turret = dequantizeHeading(r.readU8());
+      if (mask & 0x20) hp = r.readU16();
+      if (mask & 0x40) flags = r.readU16();
+      if (mask & 0x80) rockets = r.readU8();
+
+      if (slot && u) {
+        slot.prevX = u.x;
+        slot.prevY = u.y;
+        slot.prevZ = u.z;
+        slot.prevHull = u.hullHeading;
+        slot.prevTurret = u.turretHeading;
+        u.x = nx;
+        u.y = ny;
+        u.z = nz;
+        u.vx = vx;
+        u.vz = vz;
+        u.hullHeading = hull;
+        u.turretHeading = turret;
+        u.hp = hp;
+        u.maxHp = Math.max(u.maxHp, hp, 1);
+        u.hpRatio = Math.min(1, hp / u.maxHp);
+        u.flags = flags;
+        u.rockets = rockets;
+        slot.lastUpdateMs = now;
+      }
+    }
+
+    const uDestroyed = r.readU16();
+    for (let i = 0; i < uDestroyed; i++) {
+      const id = r.readU32();
+      this.units.delete(id);
+      this.selectedIds.delete(id);
+    }
+
+    // 5. Buildings created / updated / destroyed
+    const bCreated = r.readU16();
+    for (let i = 0; i < bCreated; i++) {
+      const b = readQuantizedBuilding(r);
+      this.buildings.set(b.entityId, b);
+    }
+
+    const bUpdated = r.readU16();
+    for (let i = 0; i < bUpdated; i++) {
+      const entityId = r.readU32();
+      const mask = r.readU8();
+      const b = this.buildings.get(entityId);
+      let hp = b?.hp ?? 1000;
+      let prog = b?.buildProgress ?? 1;
+      let gar = b?.garrisonCount ?? 0;
+      let flags = b?.flags ?? 0;
+      let team = b?.teamId ?? 0;
+      let owner = b?.ownerId ?? 0;
+
+      if (mask & 0x01) hp = r.readU16();
+      if (mask & 0x02) prog = dequantizeRatio(r.readU8());
+      if (mask & 0x04) gar = r.readU8();
+      if (mask & 0x08) flags = r.readU16();
+      if (mask & 0x10) {
+        team = r.readU8();
+        owner = r.readU8();
+      }
+      if (b) {
+        b.hp = hp;
+        b.maxHp = Math.max(b.maxHp, hp, 1);
+        b.hpRatio = Math.min(1, hp / b.maxHp);
+        b.buildProgress = prog;
+        b.garrisonCount = gar;
+        b.flags = flags;
+        b.teamId = team;
+        b.ownerId = owner;
+      }
+    }
+
+    const bDestroyed = r.readU16();
+    for (let i = 0; i < bDestroyed; i++) {
+      this.buildings.delete(r.readU32());
+    }
+
+    // 6. Scrap created / updated / destroyed
+    const sCreated = r.readU16();
+    for (let i = 0; i < sCreated; i++) {
+      const s = readQuantizedScrap(r);
+      this.scrap.set(s.entityId, s);
+    }
+
+    const sUpdated = r.readU16();
+    for (let i = 0; i < sUpdated; i++) {
+      const entityId = r.readU32();
+      const mask = r.readU8();
+      const s = this.scrap.get(entityId);
+      let credits = s?.credits ?? 0;
+      let flags = s?.flags ?? 0;
+      if (mask & 0x01) credits = r.readU16();
+      if (mask & 0x02) flags = r.readU8();
+      if (s) {
+        s.credits = credits;
+        s.flags = flags;
+      }
+    }
+
+    const sDestroyed = r.readU16();
+    for (let i = 0; i < sDestroyed; i++) {
+      this.scrap.delete(r.readU32());
+    }
+
+    // 7. Fire-and-forget Ballistic FX
+    const shotCount = r.readU16();
+    for (let i = 0; i < shotCount; i++) {
+      const fx: NetShotFxEvent = {
+        kind: r.readU8(),
+        teamId: r.readU8(),
+        x0: dequantizeWorldXZ(r.readU16()),
+        y0: dequantizeWorldY(r.readI16()),
+        z0: dequantizeWorldXZ(r.readU16()),
+        x1: dequantizeWorldXZ(r.readU16()),
+        y1: dequantizeWorldY(r.readI16()),
+        z1: dequantizeWorldXZ(r.readU16()),
+      };
+      this.activeShots.push({ ...fx, age: 0 });
+      if (this.activeShots.length > 256) this.activeShots.shift();
+      this.callbacks.onShotFx?.(fx);
+    }
+
+    const balCount = r.readU16();
+    for (let i = 0; i < balCount; i++) {
+      const ev: NetFireBallisticEvent = {
+        kind: r.readU8(),
+        teamId: r.readU8(),
+        x: dequantizeWorldXZ(r.readU16()),
+        y: dequantizeWorldY(r.readI16()),
+        z: dequantizeWorldXZ(r.readU16()),
+        vx: dequantizeBallisticVel(r.readI16()),
+        vy: dequantizeBallisticVel(r.readI16()),
+        vz: dequantizeBallisticVel(r.readI16()),
+      };
+      this.activeBallistics.push({
+        kind: ev.kind,
+        teamId: ev.teamId,
+        x: ev.x,
+        y: ev.y,
+        z: ev.z,
+        prevX: ev.x,
+        prevY: ev.y,
+        prevZ: ev.z,
+        vx: ev.vx,
+        vy: ev.vy,
+        vz: ev.vz,
+        age: 0,
+        maxAge: 0.9,
+      });
+      if (this.activeBallistics.length > 256) this.activeBallistics.shift();
+    }
+
+    const impactCount = r.readU16();
+    for (let i = 0; i < impactCount; i++) {
+      const imp: NetImpactEvent = {
+        kind: r.readU8(),
+        x: dequantizeWorldXZ(r.readU16()),
+        y: dequantizeWorldY(r.readI16()),
+        z: dequantizeWorldXZ(r.readU16()),
+        radius: r.readU8() / 16.0,
+        flags: r.readU8(),
+      };
+      this.callbacks.onImpact?.(imp);
+    }
+
+    this.lastAckedTick = tick;
+    this.deltaCount++;
+    this.views.headerU32[HeaderWord.Tick] = tick;
+    this.views.headerF32[HeaderWord.SimTimeSec] = tick * SIM_TICK_DT;
+    this.sendSnapshotAck(tick);
+  }
+
+  /**
+   * Preserves local unit selection flags across incoming multiplayer snapshot writes,
+   * interpolates units smoothly (~85 ms window), and steps visual ballistic arcs.
+   */
+  public stepInterpolation(dt: number): void {
+    const now = performance.now();
+    const uf32 = this.views.unitsF32;
+    const uu32 = this.views.unitsU32;
+
+    // Capture current local selection flags from previous frame
+    const prevCount = this.views.headerU32[HeaderWord.UnitCount];
+    this.selectedIds.clear();
+    for (let i = 0; i < prevCount; i++) {
+      const base = i * UNIT_STRIDE_WORDS;
+      if (uu32[base + UnitWord.Flags] & UnitFlags.Selected) {
+        this.selectedIds.add(uu32[base + UnitWord.EntityId]);
+      }
+    }
+
+    let uIdx = 0;
+    for (const slot of this.units.values()) {
+      const u = slot.cur;
+      const alpha = Math.max(0, Math.min(1, (now - slot.lastUpdateMs) / this.interpWindowMs));
+      const x = slot.prevX + (u.x - slot.prevX) * alpha;
+      const y = slot.prevY + (u.y - slot.prevY) * alpha;
+      const z = slot.prevZ + (u.z - slot.prevZ) * alpha;
+
+      const base = uIdx * UNIT_STRIDE_WORDS;
+      uf32[base + UnitWord.PosX] = x;
+      uf32[base + UnitWord.PosY] = y;
+      uf32[base + UnitWord.PosZ] = z;
+      uf32[base + UnitWord.VelX] = u.vx;
+      uf32[base + UnitWord.VelZ] = u.vz;
+      uf32[base + UnitWord.HullHeading] = u.hullHeading;
+      uf32[base + UnitWord.TurretHeading] = u.turretHeading;
+      uf32[base + UnitWord.HpRatio] = u.hpRatio;
+      uu32[base + UnitWord.EntityId] = u.entityId;
+      uu32[base + UnitWord.MetaPacked] = packU8x4(u.kind, u.teamId, u.ownerId, u.rockets);
+      const selBit = this.selectedIds.has(u.entityId) ? UnitFlags.Selected : 0;
+      uu32[base + UnitWord.Flags] = u.flags | UnitFlags.Alive | selBit;
+      uu32[base + UnitWord.HpPacked] = packU16x2(u.hp, u.maxHp);
+      uIdx++;
+    }
+    this.views.headerU32[HeaderWord.UnitCount] = uIdx;
+
+    // Pack buildings
+    const bf32 = this.views.buildingsF32;
+    const bu32 = this.views.buildingsU32;
+    let bIdx = 0;
+    for (const b of this.buildings.values()) {
+      const base = bIdx * BUILDING_STRIDE_WORDS;
+      bf32[base + BuildingWord.PosX] = b.x;
+      bf32[base + BuildingWord.PosY] = b.y;
+      bf32[base + BuildingWord.PosZ] = b.z;
+      bf32[base + BuildingWord.HpRatio] = b.hpRatio;
+      bf32[base + BuildingWord.BuildProgress] = b.buildProgress;
+      bu32[base + BuildingWord.EntityId] = b.entityId;
+      bu32[base + BuildingWord.MetaPacked] = packU8x4(b.kind, b.teamId, b.ownerId, b.garrisonCount);
+      bu32[base + BuildingWord.FlagsSize] = packBuildingFlagsSize(b.flags, b.fpX, b.fpZ);
+      bIdx++;
+    }
+    this.views.headerU32[HeaderWord.BuildingCount] = bIdx;
+
+    // Pack scrap
+    const sf32 = this.views.scrapF32;
+    const su32 = this.views.scrapU32;
+    let sIdx = 0;
+    for (const s of this.scrap.values()) {
+      const base = sIdx * SCRAP_STRIDE_WORDS;
+      sf32[base + ScrapWord.PosX] = s.x;
+      sf32[base + ScrapWord.PosY] = s.y;
+      sf32[base + ScrapWord.PosZ] = s.z;
+      sf32[base + ScrapWord.Rotation] = s.rotation;
+      su32[base + ScrapWord.EntityId] = s.entityId;
+      su32[base + ScrapWord.ValuePacked] = packScrapValue(s.credits, s.sourceKind, s.flags);
+      sIdx++;
+    }
+    this.views.headerU32[HeaderWord.ScrapCount] = sIdx;
+
+    // Pack transient small-arms shots & stepped ballistic ordnance
+    const pf32 = this.views.projectilesF32;
+    const pu32 = this.views.projectilesU32;
+    let pIdx = 0;
+
+    for (let i = this.activeShots.length - 1; i >= 0; i--) {
+      const st = this.activeShots[i];
+      st.age += dt;
+      if (st.age > 0.14) {
+        this.activeShots.splice(i, 1);
+        continue;
+      }
+      const pb = pIdx * PROJECTILE_STRIDE_WORDS;
+      pf32[pb + ProjectileWord.PrevX] = st.x0;
+      pf32[pb + ProjectileWord.PrevY] = st.y0;
+      pf32[pb + ProjectileWord.PrevZ] = st.z0;
+      pf32[pb + ProjectileWord.PosX] = st.x1;
+      pf32[pb + ProjectileWord.PosY] = st.y1;
+      pf32[pb + ProjectileWord.PosZ] = st.z1;
+      pu32[pb + ProjectileWord.MetaPacked] = packProjectileMeta(
+        st.kind,
+        st.teamId,
+        ProjectileFlags.Active
+      );
+      pf32[pb + ProjectileWord.AgeSec] = st.age;
+      pIdx++;
+    }
+
+    for (let i = this.activeBallistics.length - 1; i >= 0; i--) {
+      const b = this.activeBallistics[i];
+      b.age += dt;
+      b.prevX = b.x;
+      b.prevY = b.y;
+      b.prevZ = b.z;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.z += b.vz * dt;
+      b.vy -= 9.8 * dt;
+      if (b.age >= b.maxAge || b.y < -0.5) {
+        this.activeBallistics.splice(i, 1);
+        continue;
+      }
+      const pb = pIdx * PROJECTILE_STRIDE_WORDS;
+      pf32[pb + ProjectileWord.PrevX] = b.prevX;
+      pf32[pb + ProjectileWord.PrevY] = b.prevY;
+      pf32[pb + ProjectileWord.PrevZ] = b.prevZ;
+      pf32[pb + ProjectileWord.PosX] = b.x;
+      pf32[pb + ProjectileWord.PosY] = b.y;
+      pf32[pb + ProjectileWord.PosZ] = b.z;
+      pu32[pb + ProjectileWord.MetaPacked] = packProjectileMeta(
+        b.kind,
+        b.teamId,
+        ProjectileFlags.Active
+      );
+      pf32[pb + ProjectileWord.AgeSec] = b.age;
+      pIdx++;
+    }
+
+    this.views.headerU32[HeaderWord.ProjectileCount] = pIdx;
+  }
+}

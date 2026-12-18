@@ -1,0 +1,280 @@
+import type { ConnectionPhase } from '../net/netClient';
+import type { LobbyStatePayload } from '../net/netProtocol';
+
+export interface LobbyModalCallbacks {
+  onStartSkirmish: (seed: number, unitCount: number, teamCount: number) => void;
+  onConnectMultiplayer: (
+    url: string,
+    playerName: string,
+    teamId: number,
+    isSpectator: boolean
+  ) => void;
+  onDisconnectMultiplayer: () => void;
+  onStartMultiplayerMatch: (mapSeed: number, teamCount: number, aiBackfill: boolean) => void;
+  onStartLocalReplay: () => void;
+  onLoadReplayFile: (file: File) => void;
+}
+
+/**
+ * Mode Switcher & 32-Player Lobby Modal for Ochre Alert:
+ * - Offline Skirmish (WASM + AI bots)
+ * - Multiplayer Match (Connect to rts-server WebSocket, up to 32 slots, AI fill, Spectator)
+ * - Replay Viewer (Live captured match replay OR load .replay file)
+ */
+export class LobbyModal {
+  private readonly root: HTMLDivElement;
+  private readonly callbacks: LobbyModalCallbacks;
+
+  private activeTab: 'skirmish' | 'multiplayer' | 'replay' = 'skirmish';
+  private mpStatusEl!: HTMLElement;
+  private mpRosterEl!: HTMLElement;
+  private mpConnectBtn!: HTMLButtonElement;
+  private mpStartBtn!: HTMLButtonElement;
+  private replayInfoEl!: HTMLElement;
+
+  private isOpen = false;
+
+  constructor(parent: HTMLElement, callbacks: LobbyModalCallbacks) {
+    this.callbacks = callbacks;
+
+    this.root = document.createElement('div');
+    this.root.className = 'modal-backdrop hidden';
+    this.root.innerHTML = `
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <div class="modal-title">OCHRE ALERT · COMMAND LOBBY</div>
+            <div class="modal-subtitle">Up to 32-Player Isometric Combined-Arms RTS · WebAssembly + SharedArrayBuffer</div>
+          </div>
+          <button class="cmd-btn" id="lobby-close">✕ Close</button>
+        </div>
+
+        <div class="modal-tabs">
+          <button class="tab-btn active" data-tab="skirmish">Offline Skirmish</button>
+          <button class="tab-btn" data-tab="multiplayer">Multiplayer / Spectate</button>
+          <button class="tab-btn" data-tab="replay">Replay Viewer</button>
+        </div>
+
+        <div class="tab-pane" id="pane-skirmish">
+          <div class="form-grid">
+            <label class="form-field">
+              <span>Map Seed</span>
+              <input type="number" id="sk-seed" value="1337" min="1" max="999999" />
+            </label>
+            <label class="form-field">
+              <span>Team Layout</span>
+              <select id="sk-teams">
+                <option value="2" selected>2 Teams (1v1 – 16v16)</option>
+                <option value="4">4 Teams (4v4v4v4 / 8v8v8v8)</option>
+              </select>
+            </label>
+            <label class="form-field">
+              <span>Demo / Skirmish Scale</span>
+              <select id="sk-units">
+                <option value="2000" selected>2,000 Units (32-Player Benchmark)</option>
+                <option value="600">600 Units (Medium Battle)</option>
+                <option value="120">120 Units (Skirmish Start)</option>
+              </select>
+            </label>
+          </div>
+          <div class="modal-actions">
+            <button class="cmd-btn cmd-primary" id="sk-launch">Launch Offline WASM Skirmish</button>
+          </div>
+        </div>
+
+        <div class="tab-pane hidden" id="pane-multiplayer">
+          <div class="form-grid">
+            <label class="form-field">
+              <span>Server WebSocket URL</span>
+              <input type="text" id="mp-url" value="ws://127.0.0.1:9001" />
+            </label>
+            <label class="form-field">
+              <span>Commander Name</span>
+              <input type="text" id="mp-name" value="Commander-1" maxlength="24" />
+            </label>
+            <label class="form-field">
+              <span>Team Slot</span>
+              <select id="mp-team">
+                <option value="0">Team 1 (Allied Blue)</option>
+                <option value="1">Team 2 (Crimson Red)</option>
+                <option value="2">Team 3 (Ochre Gold)</option>
+                <option value="3">Team 4 (Emerald)</option>
+              </select>
+            </label>
+            <label class="form-field">
+              <span>Map Seed</span>
+              <input type="number" id="mp-seed" value="1337" />
+            </label>
+            <label class="form-field">
+              <span>Teams</span>
+              <select id="mp-team-count">
+                <option value="2" selected>2 Teams (up to 16v16)</option>
+                <option value="4">4 Teams (up to 8v8v8v8)</option>
+              </select>
+            </label>
+            <label class="form-check">
+              <input type="checkbox" id="mp-spec" />
+              <span>Join as Spectator (Omniscient / Team FoW)</span>
+            </label>
+            <label class="form-check">
+              <input type="checkbox" id="mp-ai" checked />
+              <span>Backfill Empty Slots with AI Bots</span>
+            </label>
+          </div>
+
+          <div class="mp-status-bar">
+            <span id="mp-status" class="metric-label">DISCONNECTED</span>
+            <div style="display:flex;gap:8px;">
+              <button class="cmd-btn cmd-primary" id="mp-connect">Connect</button>
+              <button class="cmd-btn" id="mp-start" disabled>Start Match</button>
+            </div>
+          </div>
+
+          <div class="roster-box" id="mp-roster">
+            Connect to an authoritative <code>rts-server</code> instance to view the 32-player lobby roster.
+          </div>
+        </div>
+
+        <div class="tab-pane hidden" id="pane-replay">
+          <div class="replay-panel-copy" id="replay-info">
+            Ochre Alert continuously buffers recent match keyframes in memory, or you can load a saved replay file to scrub across the entire battlefield.
+          </div>
+          <div class="modal-actions" style="justify-content:flex-start;">
+            <button class="cmd-btn cmd-primary" id="rp-watch-local">Watch Buffered Match Replay</button>
+            <label class="cmd-btn" style="display:inline-flex;align-items:center;gap:6px;">
+              <span>Load Replay File…</span>
+              <input type="file" id="rp-file" accept=".json,.oareplay,.zst" style="display:none;" />
+            </label>
+          </div>
+        </div>
+      </div>
+    `;
+
+    parent.appendChild(this.root);
+
+    this.mpStatusEl = this.root.querySelector('#mp-status')!;
+    this.mpRosterEl = this.root.querySelector('#mp-roster')!;
+    this.mpConnectBtn = this.root.querySelector('#mp-connect') as HTMLButtonElement;
+    this.mpStartBtn = this.root.querySelector('#mp-start') as HTMLButtonElement;
+    this.replayInfoEl = this.root.querySelector('#replay-info')!;
+
+    this.bindEvents();
+  }
+
+  private bindEvents(): void {
+    this.root.querySelector('#lobby-close')!.addEventListener('click', () => this.close());
+    this.root.addEventListener('click', (e) => {
+      if (e.target === this.root) this.close();
+    });
+
+    const tabs = this.root.querySelectorAll<HTMLButtonElement>('.tab-btn');
+    tabs.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.tab as 'skirmish' | 'multiplayer' | 'replay';
+        this.switchTab(tab);
+      });
+    });
+
+    this.root.querySelector('#sk-launch')!.addEventListener('click', () => {
+      const seed = Number((this.root.querySelector('#sk-seed') as HTMLInputElement).value) || 1337;
+      const units = Number((this.root.querySelector('#sk-units') as HTMLSelectElement).value) || 2000;
+      const teams = Number((this.root.querySelector('#sk-teams') as HTMLSelectElement).value) || 2;
+      this.callbacks.onStartSkirmish(seed, units, teams);
+      this.close();
+    });
+
+    this.mpConnectBtn.addEventListener('click', () => {
+      if (this.mpConnectBtn.dataset.connected === '1') {
+        this.callbacks.onDisconnectMultiplayer();
+        return;
+      }
+      const url = (this.root.querySelector('#mp-url') as HTMLInputElement).value.trim();
+      const name = (this.root.querySelector('#mp-name') as HTMLInputElement).value.trim() || 'Commander';
+      const team = Number((this.root.querySelector('#mp-team') as HTMLSelectElement).value) || 0;
+      const isSpec = (this.root.querySelector('#mp-spec') as HTMLInputElement).checked;
+      this.callbacks.onConnectMultiplayer(url, name, team, isSpec);
+    });
+
+    this.mpStartBtn.addEventListener('click', () => {
+      const seed = Number((this.root.querySelector('#mp-seed') as HTMLInputElement).value) || 1337;
+      const teams = Number((this.root.querySelector('#mp-team-count') as HTMLSelectElement).value) || 2;
+      const ai = (this.root.querySelector('#mp-ai') as HTMLInputElement).checked;
+      this.callbacks.onStartMultiplayerMatch(seed, teams, ai);
+    });
+
+    this.root.querySelector('#rp-watch-local')!.addEventListener('click', () => {
+      this.callbacks.onStartLocalReplay();
+      this.close();
+    });
+
+    const fileInput = this.root.querySelector('#rp-file') as HTMLInputElement;
+    fileInput.addEventListener('change', () => {
+      const f = fileInput.files?.[0];
+      if (f) {
+        this.callbacks.onLoadReplayFile(f);
+        this.close();
+      }
+    });
+  }
+
+  public switchTab(tab: 'skirmish' | 'multiplayer' | 'replay'): void {
+    this.activeTab = tab;
+    this.root.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === tab);
+    });
+    this.root.querySelector('#pane-skirmish')!.classList.toggle('hidden', tab !== 'skirmish');
+    this.root.querySelector('#pane-multiplayer')!.classList.toggle('hidden', tab !== 'multiplayer');
+    this.root.querySelector('#pane-replay')!.classList.toggle('hidden', tab !== 'replay');
+  }
+
+  public open(tab?: 'skirmish' | 'multiplayer' | 'replay'): void {
+    if (tab) this.switchTab(tab);
+    this.isOpen = true;
+    this.root.classList.remove('hidden');
+  }
+
+  public close(): void {
+    this.isOpen = false;
+    this.root.classList.add('hidden');
+  }
+
+  public get visible(): boolean {
+    return this.isOpen;
+  }
+
+  public updateConnectionStatus(phase: ConnectionPhase, detail?: string): void {
+    this.mpStatusEl.textContent = detail ? `${phase}: ${detail}` : phase;
+    const connected = phase === 'LOBBY' || phase === 'IN_MATCH' || phase === 'CONNECTING' || phase === 'RECONNECTING';
+    this.mpConnectBtn.dataset.connected = connected ? '1' : '0';
+    this.mpConnectBtn.textContent = connected ? 'Disconnect' : 'Connect';
+    this.mpStartBtn.disabled = phase !== 'LOBBY';
+  }
+
+  public updateLobbyRoster(lobby: LobbyStatePayload): void {
+    if (lobby.players.length === 0) {
+      this.mpRosterEl.textContent = 'Lobby connected — waiting for players...';
+      return;
+    }
+    const rows = lobby.players
+      .map(
+        (p) =>
+          `<div class="roster-row">
+            <span><strong>${p.name}</strong> ${p.isAi ? '[AI]' : p.isSpectator ? '[SPEC]' : ''}</span>
+            <span>Team ${p.teamId + 1} · ${p.isConnected ? 'ONLINE' : 'OFFLINE'}</span>
+          </div>`
+      )
+      .join('');
+    this.mpRosterEl.innerHTML = `<div class="roster-head">Slots: ${lobby.players.length}/${lobby.maxPlayers} · Seed #${lobby.mapSeed}</div>${rows}`;
+  }
+
+  public updateReplayCount(keyframes: number): void {
+    this.replayInfoEl.textContent =
+      keyframes > 0
+        ? `Buffered ${keyframes} live match keyframes in memory (ready for instant scrubbing), or load a saved replay file from disk.`
+        : 'Waiting for match keyframes to buffer, or load a saved replay file from disk.';
+  }
+
+  public getCurrentTab(): string {
+    return this.activeTab;
+  }
+}

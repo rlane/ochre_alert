@@ -1,0 +1,996 @@
+//! Combined-arms unit micro-controllers (Engineer, Infantry, Tank, Helicopter).
+//!
+//! Strictly consumes FoW-filtered [`BotObservation`] and emits validated [`PlayerCommand`]s.
+
+use std::collections::{HashMap, HashSet};
+
+use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind, HELI_MAX_ROCKETS, NEUTRAL_ID};
+
+use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
+use crate::planner::{desired_next_building, find_build_site, pick_exploration_target, TechFocus};
+
+/// Tracks an in-flight `BuildOrder` (remember: site is NOT reserved until Engineer arrives!).
+#[derive(Debug, Clone, Copy)]
+pub struct PendingBuild {
+    pub engineer_id: u32,
+    pub kind: BuildingKind,
+    pub x: f32,
+    pub z: f32,
+    pub issued_tick: u32,
+}
+
+/// Persistent tactical memory for a single bot across decision ticks.
+#[derive(Debug, Clone, Default)]
+pub struct TacticalMemory {
+    pub home_pos: Option<(f32, f32)>,
+    pub pending_build: Option<PendingBuild>,
+    pub build_retry_count: u32,
+    pub rallied_buildings: Vec<u32>,
+    /// Helicopters currently returning to / reloading at a friendly Helipad.
+    pub reloading_helis: HashSet<u32>,
+    /// Last-seen positions of enemy production buildings (remembered even in shroud).
+    pub remembered_enemy_buildings: Vec<(f32, f32)>,
+    /// Committed exploration/attack sector so armies don't oscillate mid-march.
+    pub committed_sector: Option<(f32, f32, u32)>,
+    /// Units already released into an active combined-arms assault wave (newly built units stage first!).
+    pub committed_attackers: HashSet<u32>,
+    pub wave_state_tick: u32,
+    /// Cooldown tick per unit ID to avoid spamming redundant orders every tick.
+    pub last_order_tick: HashMap<u32, u32>,
+    pub scout_phase: u32,
+}
+
+impl TacticalMemory {
+    /// Updates `home_pos`, prunes dead units/reloads, and refreshes remembered enemy structures.
+    pub fn refresh(&mut self, obs: &BotObservation<'_>) {
+        // 1. Anchor home_pos to our own Barracks/Factory/Helipad, or starting/respawned Engineer, or teammate Barracks.
+        if let Some(b) = obs.my_buildings.first() {
+            self.home_pos = Some((b.x, b.z));
+        } else if self.home_pos.is_none() || obs.my_units.iter().any(|u| u.kind == UnitKind::Engineer) {
+            if let Some(eng) = obs.my_units.iter().find(|u| u.kind == UnitKind::Engineer) {
+                // If we lost all buildings and respawned at a teammate Barracks, re-anchor!
+                if obs.my_buildings.is_empty() || self.home_pos.is_none() {
+                    self.home_pos = Some((eng.x, eng.z));
+                }
+            } else if let Some(ally_b) = obs.ally_buildings.first() {
+                self.home_pos = Some((ally_b.x, ally_b.z));
+            }
+        }
+
+        // 2. Clear pending_build once the foundation appears nearby, or if Engineer died / timed out
+        if let Some(pb) = self.pending_build {
+            let eng_alive = obs.my_units.iter().any(|u| u.id == pb.engineer_id);
+            let foundation_spawned = obs.my_buildings.iter().any(|b| {
+                b.kind == pb.kind && dist_sq(b.x, b.z, pb.x, pb.z) < 9.0 * 9.0
+            });
+            let timed_out = obs.tick.saturating_sub(pb.issued_tick) > 220;
+            if foundation_spawned {
+                self.pending_build = None;
+                self.build_retry_count = 0;
+            } else if !eng_alive || timed_out {
+                self.pending_build = None;
+                self.build_retry_count = self.build_retry_count.wrapping_add(1);
+            }
+        }
+
+        // 3. Prune reloading_helis once reloaded to full rockets or destroyed
+        self.reloading_helis.retain(|&hid| {
+            obs.my_units
+                .iter()
+                .find(|u| u.id == hid)
+                .is_some_and(|u| u.rocket_count < HELI_MAX_ROCKETS)
+        });
+
+        // 4. Prune dead units from last_order_tick periodically
+        if obs.tick.is_multiple_of(100) {
+            let alive: HashSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
+            self.last_order_tick.retain(|id, _| alive.contains(id));
+        }
+
+        // 5. Record visible enemy production buildings in memory, and remove cleared ones in live vision
+        for eb in &obs.enemy_buildings {
+            if eb.kind.is_production()
+                && !self
+                    .remembered_enemy_buildings
+                    .iter()
+                    .any(|&(rx, rz)| dist_sq(rx, rz, eb.x, eb.z) < 8.0 * 8.0)
+            {
+                self.remembered_enemy_buildings.push((eb.x, eb.z));
+            }
+        }
+        self.remembered_enemy_buildings.retain(|&(rx, rz)| {
+            // Keep if outside live vision (shrouded) or if an enemy building is still visibly there
+            if obs.fow_at(rx, rz) != rts_sim::FowState::Visible {
+                return true;
+            }
+            obs.enemy_buildings
+                .iter()
+                .any(|eb| eb.kind.is_production() && dist_sq(eb.x, eb.z, rx, rz) < 9.0 * 9.0)
+        });
+
+        // 6. Advance committed exploration sector only once actually scouted/cleared or timed out
+        if let Some((sx, sz, set_tick)) = self.committed_sector {
+            let cleared = obs.fow_at(sx, sz) == rts_sim::FowState::Visible
+                && !obs
+                    .enemy_buildings
+                    .iter()
+                    .any(|eb| eb.kind.is_production() && dist_sq(eb.x, eb.z, sx, sz) < 26.0 * 26.0)
+                && !obs
+                    .enemy_units
+                    .iter()
+                    .any(|eu| dist_sq(eu.x, eu.z, sx, sz) < 22.0 * 22.0);
+            let timed_out = obs.tick.saturating_sub(set_tick) > 450;
+            if cleared || timed_out {
+                self.committed_sector = None;
+                self.scout_phase = self.scout_phase.wrapping_add(1);
+            }
+        }
+        if self.committed_sector.is_none() {
+            let (hx, hz) = self.home(obs);
+            let (nx, nz) = pick_exploration_target(
+                obs,
+                hx,
+                hz,
+                &self.remembered_enemy_buildings,
+                self.scout_phase,
+                false,
+            );
+            self.committed_sector = Some((nx, nz, obs.tick));
+        }
+
+        // 7. Per-wave reserve release (prevents 1-by-1 trickle feeding!)
+        let alive_ids: HashSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
+        self.committed_attackers.retain(|id| alive_ids.contains(id));
+
+        let mut reserve_ids: Vec<u32> = Vec::new();
+        let mut reserve_power = 0usize;
+        let mut reserve_tanks = 0usize;
+        for u in &obs.my_units {
+            if self.committed_attackers.contains(&u.id) || u.is_garrisoned() {
+                continue;
+            }
+            match u.kind {
+                UnitKind::Infantry => {
+                    reserve_ids.push(u.id);
+                    reserve_power += 1;
+                }
+                UnitKind::Tank => {
+                    reserve_ids.push(u.id);
+                    reserve_power += 3;
+                    reserve_tanks += 1;
+                }
+                UnitKind::Helicopter if u.rocket_count > 0 => {
+                    reserve_ids.push(u.id);
+                    reserve_power += 3;
+                }
+                _ => {}
+            }
+        }
+        let waited_long = obs.tick.saturating_sub(self.wave_state_tick) >= 340;
+        let near_cap = (obs.economy.unit_count as usize) * 4 >= (obs.economy.unit_cap as usize) * 3;
+        let enough_for_wave = reserve_power >= 9
+            || reserve_tanks >= 3
+            || (near_cap && reserve_power >= 4)
+            || (waited_long && reserve_power >= 4);
+        if enough_for_wave {
+            for id in reserve_ids {
+                self.committed_attackers.insert(id);
+            }
+            self.wave_state_tick = obs.tick;
+        }
+    }
+
+    #[inline]
+    pub fn is_attacker(&self, unit_id: u32) -> bool {
+        self.committed_attackers.contains(&unit_id)
+    }
+
+    /// Forward staging point ~22 tiles toward map center from home base.
+    pub fn staging_point(&self, obs: &BotObservation<'_>) -> (f32, f32) {
+        let (hx, hz) = self.home(obs);
+        let cx = obs.map_width as f32 * 0.5;
+        let cz = obs.map_height as f32 * 0.5;
+        let dx = cx - hx;
+        let dz = cz - hz;
+        let d = (dx * dx + dz * dz).sqrt().max(1.0);
+        let sx = (hx + (dx / d) * 24.0).clamp(8.0, obs.map_width as f32 - 8.0);
+        let sz = (hz + (dz / d) * 24.0).clamp(8.0, obs.map_height as f32 - 8.0);
+        obs.terrain.find_nearest_passable(UnitKind::Tank, sx, sz, 10)
+    }
+
+    pub fn home(&self, obs: &BotObservation<'_>) -> (f32, f32) {
+        self.home_pos
+            .unwrap_or((obs.map_width as f32 * 0.5, obs.map_height as f32 * 0.5))
+    }
+}
+
+/// Runs Engineer micro: construction, cooperative teammate build/repair, 50% scrap salvage, auto-mode.
+pub fn micro_engineers(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    focus: TechFocus,
+    allow_full_tech: bool,
+    out_cmds: &mut Vec<PlayerCommand>,
+) {
+    let engineers: Vec<ObservedUnit> = obs
+        .my_units
+        .iter()
+        .copied()
+        .filter(|u| u.kind == UnitKind::Engineer)
+        .collect();
+    if engineers.is_empty() {
+        return;
+    }
+
+    let (home_x, home_z) = mem.home(obs);
+    let mut assigned: HashSet<u32> = HashSet::new();
+    let mut claimed_scrap: HashSet<u32> = HashSet::new();
+    if let Some(pb) = mem.pending_build {
+        assigned.insert(pb.engineer_id);
+    }
+
+    // 1. Construct needed production building (Barracks -> Factory -> Helipad)
+    if mem.pending_build.is_none() {
+        if let Some((bkind, min_credits)) = desired_next_building(obs, focus, allow_full_tech) {
+            if obs.economy.credits >= min_credits {
+                if let Some(builder) = engineers
+                    .iter()
+                    .filter(|e| !assigned.contains(&e.id))
+                    .min_by(|a, b| {
+                        let ba = a.is_working() as u8;
+                        let bb = b.is_working() as u8;
+                        ba.cmp(&bb).then_with(|| {
+                            dist_sq(a.x, a.z, home_x, home_z)
+                                .total_cmp(&dist_sq(b.x, b.z, home_x, home_z))
+                        })
+                    })
+                {
+                    if let Some((bx, bz)) = find_build_site(
+                        obs,
+                        bkind,
+                        home_x,
+                        home_z,
+                        obs.player_id,
+                        mem.build_retry_count,
+                    ) {
+                        out_cmds.push(PlayerCommand::BuildOrder {
+                            player_id: obs.player_id,
+                            engineer_id: builder.id,
+                            kind: bkind,
+                            x: bx,
+                            z: bz,
+                            shift_queue: false,
+                        });
+                        mem.pending_build = Some(PendingBuild {
+                            engineer_id: builder.id,
+                            kind: bkind,
+                            x: bx,
+                            z: bz,
+                            issued_tick: obs.tick,
+                        });
+                        mem.last_order_tick.insert(builder.id, obs.tick);
+                        assigned.insert(builder.id);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Cooperative assist on incomplete friendly OR teammate buildings + repair damaged structures
+    let mut repair_targets: Vec<&ObservedBuilding> = obs
+        .my_buildings
+        .iter()
+        .chain(obs.ally_buildings.iter())
+        .filter(|b| !b.is_complete() || b.is_damaged())
+        .collect();
+    repair_targets.sort_by(|a, b| {
+        // Prioritize incomplete own buildings, then damaged own, then teammate incomplete/damaged
+        let score = |x: &ObservedBuilding| -> f32 {
+            let own_bonus = if x.owner == obs.player_id { 0.0 } else { 18.0 };
+            let inc_bonus = if !x.is_complete() { 0.0 } else { 10.0 };
+            let hp_pct = (x.hp / x.max_hp.max(1.0)) * 20.0;
+            own_bonus + inc_bonus + hp_pct
+        };
+        score(a).total_cmp(&score(b))
+    });
+
+    for eng in &engineers {
+        if assigned.contains(&eng.id) {
+            continue;
+        }
+        // Let currently working Engineers finish unless idle
+        if eng.is_working() {
+            assigned.insert(eng.id);
+            continue;
+        }
+
+        // Check nearby incomplete or damaged friendly/teammate building
+        if let Some(target) = repair_targets
+            .iter()
+            .find(|b| dist_sq(eng.x, eng.z, b.x, b.z) <= 68.0 * 68.0)
+        {
+            if !eng.is_busy || obs.tick.saturating_sub(mem.last_order_tick.get(&eng.id).copied().unwrap_or(0)) >= 60 {
+                out_cmds.push(PlayerCommand::RepairOrAssist {
+                    player_id: obs.player_id,
+                    engineer_ids: vec![eng.id],
+                    building_id: target.id,
+                    shift_queue: false,
+                });
+                mem.last_order_tick.insert(eng.id, obs.tick);
+            }
+            assigned.insert(eng.id);
+            continue;
+        }
+
+        // 3. Reclaim nearby visible 50% scrap (avoiding scrap directly under enemy Tanks or already claimed)
+        let best_scrap = obs
+            .visible_scrap
+            .iter()
+            .filter(|s| {
+                if claimed_scrap.contains(&s.id) {
+                    return false;
+                }
+                let d2 = dist_sq(eng.x, eng.z, s.x, s.z);
+                if d2 > 68.0 * 68.0 {
+                    return false;
+                }
+                !obs.enemy_units.iter().any(|e| {
+                    e.kind == UnitKind::Tank && dist_sq(e.x, e.z, s.x, s.z) < 10.0 * 10.0
+                })
+            })
+            .min_by(|a, b| {
+                let sa = dist_sq(eng.x, eng.z, a.x, a.z) / (a.credit_value.max(20) as f32);
+                let sb = dist_sq(eng.x, eng.z, b.x, b.z) / (b.credit_value.max(20) as f32);
+                sa.total_cmp(&sb)
+            });
+
+        if let Some(scrap) = best_scrap {
+            claimed_scrap.insert(scrap.id);
+            if !eng.is_busy || obs.tick.saturating_sub(mem.last_order_tick.get(&eng.id).copied().unwrap_or(0)) >= 50 {
+                out_cmds.push(PlayerCommand::CollectScrap {
+                    player_id: obs.player_id,
+                    engineer_ids: vec![eng.id],
+                    scrap_id: scrap.id,
+                    x: scrap.x,
+                    z: scrap.z,
+                    radius: 28.0,
+                    shift_queue: false,
+                });
+                mem.last_order_tick.insert(eng.id, obs.tick);
+            }
+            assigned.insert(eng.id);
+            continue;
+        }
+
+        // 4. Enable Auto-Repair + Area Scrap Reclaim on idle Engineers
+        if !eng.auto_mode_enabled {
+            let cx = (home_x * 0.65 + (obs.map_width as f32 * 0.5) * 0.35)
+                .clamp(8.0, obs.map_width as f32 - 8.0);
+            let cz = (home_z * 0.65 + (obs.map_height as f32 * 0.5) * 0.35)
+                .clamp(8.0, obs.map_height as f32 - 8.0);
+            out_cmds.push(PlayerCommand::EngineerAutoMode {
+                player_id: obs.player_id,
+                engineer_ids: vec![eng.id],
+                auto_repair: true,
+                auto_reclaim: true,
+                reclaim_center_x: cx,
+                reclaim_center_z: cz,
+                reclaim_radius: 44.0,
+            });
+            mem.last_order_tick.insert(eng.id, obs.tick);
+        }
+    }
+}
+
+/// Runs Infantry micro: civilian building garrisoning, fortify vs tanks/frontlines, anti-air/anti-tank combat.
+pub fn micro_infantry(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    out_cmds: &mut Vec<PlayerCommand>,
+) {
+    let infantry: Vec<ObservedUnit> = obs
+        .my_units
+        .iter()
+        .copied()
+        .filter(|u| u.kind == UnitKind::Infantry && !u.is_garrisoned())
+        .collect();
+    if infantry.is_empty() {
+        return;
+    }
+
+    let (home_x, home_z) = mem.home(obs);
+    let mut garrison_candidates: HashMap<u32, u8> = HashMap::new();
+    for civ in &obs.civilian_buildings {
+        if civ.hp > civ.max_hp * 0.35
+            && (civ.team == NEUTRAL_ID || civ.team == obs.team_id)
+            && civ.garrison_count < civ.kind.garrison_capacity()
+        {
+            let slots = civ.kind.garrison_capacity().saturating_sub(civ.garrison_count).min(3);
+            garrison_candidates.insert(civ.id, slots);
+        }
+    }
+
+    let mut fortified_count = infantry.iter().filter(|u| u.is_fortified() || u.is_fortifying()).count();
+    let max_fortified = (infantry.len() / 3).clamp(1, 4);
+
+    let mut attack_group: Vec<u32> = Vec::new();
+    let mut staging_group: Vec<u32> = Vec::new();
+    let mut fortify_on: Vec<u32> = Vec::new();
+    let mut fortify_off: Vec<u32> = Vec::new();
+
+    for inf in &infantry {
+        let is_attacker = mem.is_attacker(inf.id);
+        // Check nearest enemy Tank & nearest any enemy
+        let nearest_tank_d2 = obs
+            .enemy_units
+            .iter()
+            .filter(|e| e.kind == UnitKind::Tank)
+            .map(|e| dist_sq(inf.x, inf.z, e.x, e.z))
+            .min_by(f32::total_cmp);
+        let nearest_enemy_d2 = obs
+            .enemy_units
+            .iter()
+            .map(|e| dist_sq(inf.x, inf.z, e.x, e.z))
+            .min_by(f32::total_cmp);
+
+        // 1. Fortify / Unfortify logic
+        if inf.is_fortified() || inf.is_fortifying() {
+            // Unfortify if coast is clear (no enemy within 30 tiles) and we're part of a wave or safe
+            let enemy_nearby = nearest_enemy_d2.is_some_and(|d2| d2 < 30.0 * 30.0);
+            let near_home = dist_sq(inf.x, inf.z, home_x, home_z) < 28.0 * 28.0;
+            let should_advance = !enemy_nearby && (is_attacker || !near_home || infantry.len() >= 5);
+            if should_advance && !inf.is_fortifying() {
+                fortify_off.push(inf.id);
+                fortified_count = fortified_count.saturating_sub(1);
+            }
+            continue;
+        }
+
+        // Anti-crush emergency fortify if an enemy Tank is closing in within 16 tiles!
+        let tank_closing = nearest_tank_d2.is_some_and(|d2| d2 < 16.0 * 16.0);
+        // Tactical frontline fortify when defending (don't stall an active assault wave!)
+        let frontline_hold = !is_attacker
+            && nearest_enemy_d2.is_some_and(|d2| (9.0 * 9.0..=21.0 * 21.0).contains(&d2));
+        // Proactive chokepoint/defensive fortify for 1-2 Infantry near staging/home
+        let guard_fortify = !is_attacker
+            && fortified_count < 2
+            && (inf.id % 4 == 0)
+            && dist_sq(inf.x, inf.z, home_x, home_z) > 12.0 * 12.0
+            && dist_sq(inf.x, inf.z, home_x, home_z) < 42.0 * 42.0
+            && !inf.is_moving();
+
+        if (tank_closing || frontline_hold || guard_fortify) && fortified_count < max_fortified {
+            fortify_on.push(inf.id);
+            fortified_count += 1;
+            continue;
+        }
+
+        // 2. Garrison nearby civilian buildings for cover + stealth ambush
+        if !inf.is_busy || !inf.is_moving() {
+            if let Some(civ) = obs
+                .civilian_buildings
+                .iter()
+                .filter(|c| {
+                    garrison_candidates.get(&c.id).copied().unwrap_or(0) > 0
+                        && dist_sq(inf.x, inf.z, c.x, c.z) < 46.0 * 46.0
+                })
+                .min_by(|a, b| {
+                    dist_sq(inf.x, inf.z, a.x, a.z).total_cmp(&dist_sq(inf.x, inf.z, b.x, b.z))
+                })
+            {
+                if let Some(slots) = garrison_candidates.get_mut(&civ.id) {
+                    *slots = slots.saturating_sub(1);
+                }
+                out_cmds.push(PlayerCommand::Garrison {
+                    player_id: obs.player_id,
+                    unit_ids: vec![inf.id],
+                    building_id: civ.id,
+                    shift_queue: false,
+                });
+                mem.last_order_tick.insert(inf.id, obs.tick);
+                continue;
+            }
+        }
+
+        // 2b. Focus-fire visible enemy production buildings with Bazookas when attacking & close
+        if is_attacker && nearest_enemy_d2.is_none_or(|d2| d2 > 18.0 * 18.0) {
+            if let Some(eb) = obs
+                .enemy_buildings
+                .iter()
+                .filter(|b| b.kind.is_production() && dist_sq(inf.x, inf.z, b.x, b.z) < 48.0 * 48.0)
+                .min_by(|a, b| {
+                    dist_sq(inf.x, inf.z, a.x, a.z).total_cmp(&dist_sq(inf.x, inf.z, b.x, b.z))
+                })
+            {
+                let last = mem.last_order_tick.get(&inf.id).copied().unwrap_or(0);
+                if !inf.is_busy || obs.tick.saturating_sub(last) >= 60 {
+                    out_cmds.push(PlayerCommand::AttackEntity {
+                        player_id: obs.player_id,
+                        unit_ids: vec![inf.id],
+                        target_id: eb.id,
+                        shift_queue: false,
+                    });
+                    mem.last_order_tick.insert(inf.id, obs.tick);
+                }
+                continue;
+            }
+        }
+
+        // 3. Collect mobile Infantry for coordinated attack wave or staging defense
+        let last = mem.last_order_tick.get(&inf.id).copied().unwrap_or(0);
+        if !inf.is_busy || obs.tick.saturating_sub(last) >= 120 {
+            if is_attacker {
+                attack_group.push(inf.id);
+            } else {
+                staging_group.push(inf.id);
+            }
+        }
+    }
+
+    if !fortify_on.is_empty() {
+        out_cmds.push(PlayerCommand::Fortify {
+            player_id: obs.player_id,
+            unit_ids: fortify_on,
+            enable: Some(true),
+            shift_queue: false,
+        });
+    }
+    if !fortify_off.is_empty() {
+        out_cmds.push(PlayerCommand::Fortify {
+            player_id: obs.player_id,
+            unit_ids: fortify_off,
+            enable: Some(false),
+            shift_queue: false,
+        });
+    }
+
+    if !attack_group.is_empty() {
+        let (tx, tz) = pick_ground_combat_target(obs, mem, false, true);
+        for &id in &attack_group {
+            mem.last_order_tick.insert(id, obs.tick);
+        }
+        out_cmds.push(PlayerCommand::AttackMove {
+            player_id: obs.player_id,
+            unit_ids: attack_group,
+            x: tx,
+            z: tz,
+            shift_queue: false,
+        });
+    }
+    if !staging_group.is_empty() {
+        let (tx, tz) = pick_ground_combat_target(obs, mem, false, false);
+        for &id in &staging_group {
+            mem.last_order_tick.insert(id, obs.tick);
+        }
+        if staging_group.len() >= 3 && obs.enemy_units.is_empty() {
+            let facing = (tz - home_z).atan2(tx - home_x);
+            out_cmds.push(PlayerCommand::FormationMove {
+                player_id: obs.player_id,
+                unit_ids: staging_group,
+                center_x: tx,
+                center_z: tz,
+                facing_rad: facing,
+                spacing: 2.8,
+                shift_queue: false,
+            });
+        } else {
+            out_cmds.push(PlayerCommand::AttackMove {
+                player_id: obs.player_id,
+                unit_ids: staging_group,
+                x: tx,
+                z: tz,
+                shift_queue: false,
+            });
+        }
+    }
+}
+
+/// Runs Tank micro: crush unfortified Infantry/Engineers, siege enemy buildings & contested towns, push to victory.
+pub fn micro_tanks(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    out_cmds: &mut Vec<PlayerCommand>,
+) {
+    let tanks: Vec<ObservedUnit> = obs
+        .my_units
+        .iter()
+        .copied()
+        .filter(|u| u.kind == UnitKind::Tank)
+        .collect();
+    if tanks.is_empty() {
+        return;
+    }
+
+    let (home_x, home_z) = mem.home(obs);
+    let mut attack_tanks: Vec<u32> = Vec::new();
+    let mut staging_tanks: Vec<u32> = Vec::new();
+
+    for tank in &tanks {
+        let is_attacker = mem.is_attacker(tank.id);
+        let last = mem.last_order_tick.get(&tank.id).copied().unwrap_or(0);
+
+        // 1. Opportunistic Tank Crush on nearby unfortified enemy Infantry or Engineers!
+        let crush_victim = obs
+            .enemy_units
+            .iter()
+            .filter(|e| {
+                matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer)
+                    && !e.is_fortified()
+                    && !e.is_garrisoned()
+                    && dist_sq(tank.x, tank.z, e.x, e.z) < 22.0 * 22.0
+                    && obs.terrain.is_terrain_passable(UnitKind::Tank, e.x, e.z)
+            })
+            .min_by(|a, b| {
+                dist_sq(tank.x, tank.z, a.x, a.z).total_cmp(&dist_sq(tank.x, tank.z, b.x, b.z))
+            });
+
+        if let Some(victim) = crush_victim {
+            if obs.tick.saturating_sub(last) >= 12 {
+                // Drive slightly past the victim so hull collides cleanly
+                let dx = victim.x - tank.x;
+                let dz = victim.z - tank.z;
+                let d = (dx * dx + dz * dz).sqrt().max(0.5);
+                let cx = (victim.x + (dx / d) * 2.0).clamp(4.0, obs.map_width as f32 - 4.0);
+                let cz = (victim.z + (dz / d) * 2.0).clamp(4.0, obs.map_height as f32 - 4.0);
+                out_cmds.push(PlayerCommand::Move {
+                    player_id: obs.player_id,
+                    unit_ids: vec![tank.id],
+                    x: cx,
+                    z: cz,
+                    shift_queue: false,
+                });
+                mem.last_order_tick.insert(tank.id, obs.tick);
+            }
+            continue;
+        }
+
+        // 2. Direct siege focus-fire on enemy production building when no enemy ground defenders
+        //    are contesting nearby (or finish off a critically damaged building <45% HP!).
+        let enemy_defender_near_tank = obs
+            .enemy_units
+            .iter()
+            .any(|e| !e.kind.is_air() && dist_sq(tank.x, tank.z, e.x, e.z) < 22.0 * 22.0);
+        let siege_bldg = obs
+            .enemy_buildings
+            .iter()
+            .filter(|b| {
+                let finishing_blow = b.hp < b.max_hp * 0.45;
+                b.kind.is_production()
+                    && (is_attacker || dist_sq(tank.x, tank.z, b.x, b.z) < 48.0 * 48.0)
+                    && (finishing_blow
+                        || (!enemy_defender_near_tank
+                            && !obs.enemy_units.iter().any(|e| {
+                                !e.kind.is_air() && dist_sq(e.x, e.z, b.x, b.z) < 16.0 * 16.0
+                            })))
+            })
+            .min_by(|a, b| {
+                let sa = dist_sq(tank.x, tank.z, a.x, a.z).sqrt() + (a.hp / a.max_hp.max(1.0)) * 30.0;
+                let sb = dist_sq(tank.x, tank.z, b.x, b.z).sqrt() + (b.hp / b.max_hp.max(1.0)) * 30.0;
+                sa.total_cmp(&sb)
+            });
+
+        if let Some(bldg) = siege_bldg {
+            if !tank.is_busy || obs.tick.saturating_sub(last) >= 65 {
+                out_cmds.push(PlayerCommand::AttackEntity {
+                    player_id: obs.player_id,
+                    unit_ids: vec![tank.id],
+                    target_id: bldg.id,
+                    shift_queue: false,
+                });
+                mem.last_order_tick.insert(tank.id, obs.tick);
+            }
+            continue;
+        }
+
+        // 3. Demolish contested civilian buildings when enemy fire comes from near them (urban siege!)
+        if !enemy_defender_near_tank {
+            let contested_civ = obs
+                .civilian_buildings
+                .iter()
+                .filter(|c| {
+                    c.team != obs.team_id
+                        && dist_sq(tank.x, tank.z, c.x, c.z) < 28.0 * 28.0
+                        && obs.enemy_units.iter().any(|e| dist_sq(e.x, e.z, c.x, c.z) < 16.0 * 16.0)
+                })
+                .min_by(|a, b| {
+                    dist_sq(tank.x, tank.z, a.x, a.z).total_cmp(&dist_sq(tank.x, tank.z, b.x, b.z))
+                });
+
+            if let Some(civ) = contested_civ {
+                if !tank.is_busy || obs.tick.saturating_sub(last) >= 45 {
+                    out_cmds.push(PlayerCommand::AttackEntity {
+                        player_id: obs.player_id,
+                        unit_ids: vec![tank.id],
+                        target_id: civ.id,
+                        shift_queue: false,
+                    });
+                    mem.last_order_tick.insert(tank.id, obs.tick);
+                }
+                continue;
+            }
+        }
+
+        if !tank.is_busy || obs.tick.saturating_sub(last) >= 110 {
+            if is_attacker {
+                attack_tanks.push(tank.id);
+            } else {
+                staging_tanks.push(tank.id);
+            }
+        }
+    }
+
+    if !attack_tanks.is_empty() {
+        let (tx, tz) = pick_ground_combat_target(obs, mem, true, true);
+        for &id in &attack_tanks {
+            mem.last_order_tick.insert(id, obs.tick);
+        }
+        out_cmds.push(PlayerCommand::AttackMove {
+            player_id: obs.player_id,
+            unit_ids: attack_tanks,
+            x: tx,
+            z: tz,
+            shift_queue: false,
+        });
+    }
+    if !staging_tanks.is_empty() {
+        let (tx, tz) = pick_ground_combat_target(obs, mem, true, false);
+        for &id in &staging_tanks {
+            mem.last_order_tick.insert(id, obs.tick);
+        }
+        if staging_tanks.len() >= 3 && obs.enemy_units.is_empty() && obs.enemy_buildings.is_empty() {
+            let facing = (tz - home_z).atan2(tx - home_x);
+            out_cmds.push(PlayerCommand::FormationMove {
+                player_id: obs.player_id,
+                unit_ids: staging_tanks,
+                center_x: tx,
+                center_z: tz,
+                facing_rad: facing,
+                spacing: 3.4,
+                shift_queue: false,
+            });
+        } else {
+            out_cmds.push(PlayerCommand::AttackMove {
+                player_id: obs.player_id,
+                unit_ids: staging_tanks,
+                x: tx,
+                z: tz,
+                shift_queue: false,
+            });
+        }
+    }
+}
+
+/// Runs Helicopter micro: **manual return to friendly Helipad to reload rockets**,
+/// air-to-air interception, anti-armor raids, and FoW recon sweeps.
+pub fn micro_helicopters(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    out_cmds: &mut Vec<PlayerCommand>,
+) {
+    let helis: Vec<ObservedUnit> = obs
+        .my_units
+        .iter()
+        .copied()
+        .filter(|u| u.kind == UnitKind::Helicopter)
+        .collect();
+    if helis.is_empty() {
+        return;
+    }
+
+    // All completed friendly + teammate Helipads (DESIGN.md: any friendly Helipad can reload!)
+    let friendly_pads: Vec<&ObservedBuilding> = obs
+        .my_buildings
+        .iter()
+        .chain(obs.ally_buildings.iter())
+        .filter(|b| b.kind == BuildingKind::Helipad && b.is_complete())
+        .collect();
+
+    let (home_x, home_z) = mem.home(obs);
+
+    for heli in &helis {
+        // 1. MANDATORY MANUAL HELIPAD RELOAD: pull back after spending most of a salvo
+        //    or taking anti-air fire after firing rockets so Helis survive the return trip!
+        let needs_reload = heli.rocket_count <= 3
+            || heli.is_low_ammo()
+            || (heli.rocket_count < HELI_MAX_ROCKETS && heli.hp < heli.max_hp * 0.80);
+        if needs_reload || mem.reloading_helis.contains(&heli.id) {
+            if heli.rocket_count >= HELI_MAX_ROCKETS {
+                mem.reloading_helis.remove(&heli.id);
+            } else if !friendly_pads.is_empty() {
+                let already_ordered = mem.reloading_helis.contains(&heli.id);
+                let at_helipad = friendly_pads
+                    .iter()
+                    .any(|p| dist_sq(heli.x, heli.z, p.x, p.z) <= 4.8 * 4.8);
+                let last = mem.last_order_tick.get(&heli.id).copied().unwrap_or(0);
+                // NEVER interrupt a Helicopter that is already hovering on a Helipad completing its 4s reload!
+                if !already_ordered || (!at_helipad && !heli.is_busy && obs.tick.saturating_sub(last) >= 180) {
+                    // Prefer an unoccupied nearby Helipad, else nearest friendly Helipad
+                    let pad = friendly_pads
+                        .iter()
+                        .min_by(|a, b| {
+                            let pa = if a.is_reloading_heli() { 900.0 } else { 0.0 }
+                                + dist_sq(heli.x, heli.z, a.x, a.z);
+                            let pb = if b.is_reloading_heli() { 900.0 } else { 0.0 }
+                                + dist_sq(heli.x, heli.z, b.x, b.z);
+                            pa.total_cmp(&pb)
+                        })
+                        .copied()
+                        .unwrap();
+                    out_cmds.push(PlayerCommand::HelipadReload {
+                        player_id: obs.player_id,
+                        heli_ids: vec![heli.id],
+                        helipad_id: pad.id,
+                        shift_queue: false,
+                    });
+                    mem.reloading_helis.insert(heli.id);
+                    mem.last_order_tick.insert(heli.id, obs.tick);
+                }
+                continue;
+            }
+        }
+
+        // 2. Loaded Helicopter combat targeting:
+        //    Priority: enemy Helicopters (air-to-air!) -> enemy Tanks -> enemy production buildings -> Engineers -> recon
+        let last = mem.last_order_tick.get(&heli.id).copied().unwrap_or(0);
+        if heli.is_busy && obs.tick.saturating_sub(last) < 40 {
+            continue;
+        }
+
+        let best_unit_target = obs
+            .enemy_units
+            .iter()
+            .min_by(|a, b| {
+                let score = |e: &ObservedUnit| -> f32 {
+                    let d = dist_sq(heli.x, heli.z, e.x, e.z).sqrt();
+                    let mult = match e.kind {
+                        UnitKind::Helicopter if heli.rocket_count > 0 => 0.45,
+                        UnitKind::Tank => 0.55,
+                        UnitKind::Engineer => 0.85,
+                        UnitKind::Infantry => 1.9, // Infantry rifles counter helis; avoid if better targets exist
+                        UnitKind::Helicopter => 99.0,
+                    };
+                    d * mult
+                };
+                score(a).total_cmp(&score(b))
+            });
+
+        if let Some(target) = best_unit_target {
+            out_cmds.push(PlayerCommand::AttackEntity {
+                player_id: obs.player_id,
+                unit_ids: vec![heli.id],
+                target_id: target.id,
+                shift_queue: false,
+            });
+            mem.last_order_tick.insert(heli.id, obs.tick);
+            continue;
+        }
+
+        let best_bldg = obs
+            .enemy_buildings
+            .iter()
+            .filter(|b| b.kind.is_production())
+            .min_by(|a, b| {
+                dist_sq(heli.x, heli.z, a.x, a.z).total_cmp(&dist_sq(heli.x, heli.z, b.x, b.z))
+            });
+
+        if let Some(bldg) = best_bldg {
+            out_cmds.push(PlayerCommand::AttackEntity {
+                player_id: obs.player_id,
+                unit_ids: vec![heli.id],
+                target_id: bldg.id,
+                shift_queue: false,
+            });
+            mem.last_order_tick.insert(heli.id, obs.tick);
+            continue;
+        }
+
+        // 3. Fast air recon sweep over unexplored/shrouded sectors
+        let (sx, sz) = pick_exploration_target(
+            obs,
+            home_x,
+            home_z,
+            &mem.remembered_enemy_buildings,
+            mem.scout_phase.wrapping_add(heli.id),
+            true,
+        );
+        out_cmds.push(PlayerCommand::AttackMove {
+            player_id: obs.player_id,
+            unit_ids: vec![heli.id],
+            x: sx,
+            z: sz,
+            shift_queue: false,
+        });
+        mem.last_order_tick.insert(heli.id, obs.tick);
+    }
+}
+
+/// Chooses the main ground objective (defend base -> visible enemy unit/building -> FoW exploration).
+fn pick_ground_combat_target(
+    obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
+    prefer_buildings: bool,
+    is_attacker: bool,
+) -> (f32, f32) {
+    let (home_x, home_z) = mem.home(obs);
+
+    // 1. Defend base if any enemy is close to our buildings
+    if let Some(threat) = obs
+        .enemy_units
+        .iter()
+        .filter(|e| {
+            (!prefer_buildings || !e.kind.is_air())
+                && dist_sq(e.x, e.z, home_x, home_z) < 52.0 * 52.0
+        })
+        .min_by(|a, b| {
+            dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))
+        })
+    {
+        return (threat.x, threat.z);
+    }
+
+    // 1b. If staging for a coordinated wave and base is safe, mass at forward staging point
+    if !is_attacker {
+        return mem.staging_point(obs);
+    }
+
+    // 2. Attack visible enemy production buildings (especially for Tanks)
+    if prefer_buildings {
+        if let Some(eb) = obs
+            .enemy_buildings
+            .iter()
+            .filter(|b| b.kind.is_production())
+            .min_by(|a, b| {
+                dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))
+            })
+        {
+            return (eb.x, eb.z);
+        }
+    }
+
+    // 3. Engage nearest visible enemy unit (ground-only for Tanks)
+    if let Some(enemy) = obs
+        .enemy_units
+        .iter()
+        .filter(|e| !prefer_buildings || !e.kind.is_air())
+        .min_by(|a, b| {
+            dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))
+        })
+    {
+        return (enemy.x, enemy.z);
+    }
+
+    // 4. Visible enemy buildings for Infantry as well
+    if let Some(eb) = obs
+        .enemy_buildings
+        .iter()
+        .filter(|b| b.kind.is_production())
+        .min_by(|a, b| {
+            dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))
+        })
+    {
+        return (eb.x, eb.z);
+    }
+
+    // 5. Push remembered enemy building or committed FoW exploration sector
+    if let Some(&(rx, rz)) = mem.remembered_enemy_buildings.first() {
+        return (rx, rz);
+    }
+    if let Some((sx, sz, _)) = mem.committed_sector {
+        return (sx, sz);
+    }
+    pick_exploration_target(
+        obs,
+        home_x,
+        home_z,
+        &mem.remembered_enemy_buildings,
+        mem.scout_phase,
+        false,
+    )
+}
+
+#[inline]
+fn dist_sq(ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
+    let dx = ax - bx;
+    let dz = az - bz;
+    dx * dx + dz * dz
+}

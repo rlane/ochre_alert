@@ -1,0 +1,359 @@
+//! Multi-layer LRU-cached Flow-Field Pathfinding (`InfantryLayer` & `TankLayer`).
+//!
+//! Uses a 2-tile coarse navigation grid (`128x128` for a 256x256 map) so Dijkstra
+//! integration takes < 0.3 ms and is shared across all units moving toward the same
+//! destination cell. Helicopters bypass flow fields with direct vector steering.
+
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
+
+use crate::terrain::TerrainGrid;
+use crate::types::{TerrainCell, UnitKind};
+
+/// Coarse navigation tile shift (`1 << 1` = 2 world tiles per flow cell).
+const NAV_SHIFT: u32 = 1;
+const MAX_CACHED_FIELDS: usize = 48;
+
+/// Distinct ground passability layers matching DESIGN.md Section 7.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NavLayer {
+    /// Open, Road, Bridge, Forest (Engineers & Infantry).
+    Infantry = 0,
+    /// Open, Road, Bridge ONLY — blocked by Forest, Cliff, Water (Tanks).
+    Tank = 1,
+}
+
+impl NavLayer {
+    #[inline]
+    pub fn for_unit(kind: UnitKind) -> Option<Self> {
+        match kind {
+            UnitKind::Engineer | UnitKind::Infantry => Some(Self::Infantry),
+            UnitKind::Tank => Some(Self::Tank),
+            UnitKind::Helicopter => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct FlowKey {
+    layer: NavLayer,
+    goal_x: u16,
+    goal_z: u16,
+}
+
+/// Precomputed 2D steering vector field over the coarse nav grid.
+#[derive(Debug, Clone)]
+pub struct FlowField {
+    pub nav_w: usize,
+    pub nav_h: usize,
+    /// Unit steering vectors `(dir_x, dir_z)` per coarse cell.
+    pub dir_x: Vec<f32>,
+    pub dir_z: Vec<f32>,
+    last_used_tick: u32,
+}
+
+/// LRU cache of multi-layer flow fields, automatically invalidated on obstacle changes.
+#[derive(Debug, Clone)]
+pub struct FlowFieldCache {
+    nav_w: usize,
+    nav_h: usize,
+    obstacle_version: u32,
+    entries: HashMap<FlowKey, FlowField>,
+}
+
+impl FlowFieldCache {
+    pub fn new(map_width: u32, map_height: u32) -> Self {
+        let nav_w = ((map_width as usize) >> NAV_SHIFT).max(1);
+        let nav_h = ((map_height as usize) >> NAV_SHIFT).max(1);
+        Self {
+            nav_w,
+            nav_h,
+            obstacle_version: 0,
+            entries: HashMap::with_capacity(MAX_CACHED_FIELDS),
+        }
+    }
+
+    #[inline]
+    pub fn to_nav_cell(&self, x: f32, z: f32) -> (u16, u16) {
+        let nx = ((x.max(0.0) as usize) >> NAV_SHIFT).min(self.nav_w - 1) as u16;
+        let nz = ((z.max(0.0) as usize) >> NAV_SHIFT).min(self.nav_h - 1) as u16;
+        (nx, nz)
+    }
+
+    /// Invalidates cached fields whenever building occupancy changes.
+    pub fn sync_obstacles(&mut self, terrain: &TerrainGrid) {
+        if self.obstacle_version != terrain.obstacle_version {
+            self.entries.clear();
+            self.obstacle_version = terrain.obstacle_version;
+        }
+    }
+
+    /// Ensures flow fields exist for a batch of `(layer, goal_x, goal_z)` requests.
+    /// Call before parallel unit stepping so steering lookups are lock-free and read-only!
+    pub fn ensure_fields(
+        &mut self,
+        terrain: &TerrainGrid,
+        requests: &[(NavLayer, f32, f32)],
+        tick: u32,
+    ) {
+        self.sync_obstacles(terrain);
+        for &(layer, gx, gz) in requests {
+            let (goal_x, goal_z) = self.to_nav_cell(gx, gz);
+            let key = FlowKey {
+                layer,
+                goal_x,
+                goal_z,
+            };
+            if let Some(entry) = self.entries.get_mut(&key) {
+                entry.last_used_tick = tick;
+                continue;
+            }
+            if self.entries.len() >= MAX_CACHED_FIELDS {
+                if let Some((&evict_key, _)) =
+                    self.entries.iter().min_by_key(|(_, ff)| ff.last_used_tick)
+                {
+                    self.entries.remove(&evict_key);
+                }
+            }
+            let ff = compute_flow_field(terrain, self.nav_w, self.nav_h, layer, goal_x, goal_z, tick);
+            self.entries.insert(key, ff);
+        }
+    }
+
+    /// Read-only steering lookup safe for parallel `rayon` worker threads.
+    #[inline]
+    pub fn sample_direction(
+        &self,
+        layer: NavLayer,
+        from_x: f32,
+        from_z: f32,
+        goal_x: f32,
+        goal_z: f32,
+    ) -> (f32, f32) {
+        let (gnx, gnz) = self.to_nav_cell(goal_x, goal_z);
+        let (fnx, fnz) = self.to_nav_cell(from_x, from_z);
+
+        // If already in the destination coarse cell, steer directly to exact coordinates
+        if fnx == gnx && fnz == gnz {
+            let dx = goal_x - from_x;
+            let dz = goal_z - from_z;
+            let len = (dx * dx + dz * dz).sqrt();
+            return if len > 1e-4 {
+                (dx / len, dz / len)
+            } else {
+                (0.0, 0.0)
+            };
+        }
+
+        let key = FlowKey {
+            layer,
+            goal_x: gnx,
+            goal_z: gnz,
+        };
+        if let Some(ff) = self.entries.get(&key) {
+            let idx = (fnz as usize) * ff.nav_w + (fnx as usize);
+            let vx = ff.dir_x[idx];
+            let vz = ff.dir_z[idx];
+            if vx * vx + vz * vz > 1e-4 {
+                return (vx, vz);
+            }
+        }
+
+        // Direct vector fallback if unreachable or uncached
+        let dx = goal_x - from_x;
+        let dz = goal_z - from_z;
+        let len = (dx * dx + dz * dz).sqrt();
+        if len > 1e-4 {
+            (dx / len, dz / len)
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
+    pub fn cached_count(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+fn nav_cell_cost(terrain: &TerrainGrid, layer: NavLayer, nx: usize, nz: usize) -> u16 {
+    let base_x = (nx << NAV_SHIFT) as u32;
+    let base_z = (nz << NAV_SHIFT) as u32;
+    let unit_kind = match layer {
+        NavLayer::Infantry => UnitKind::Infantry,
+        NavLayer::Tank => UnitKind::Tank,
+    };
+
+    let mut passable_sub = 0u32;
+    let mut best_cost = 255u16;
+
+    for oz in 0..(1u32 << NAV_SHIFT) {
+        for ox in 0..(1u32 << NAV_SHIFT) {
+            let tx = (base_x + ox).min(terrain.width - 1);
+            let tz = (base_z + oz).min(terrain.height - 1);
+            let cell = terrain.cell_at(tx, tz);
+            let bldg = terrain.building_at(tx, tz);
+            if bldg != 0 || !cell.is_passable(unit_kind) {
+                continue;
+            }
+            passable_sub += 1;
+            let c = match cell {
+                TerrainCell::Road | TerrainCell::Bridge => 8,
+                TerrainCell::Open => 10,
+                TerrainCell::Forest => 12,
+                TerrainCell::Cliff | TerrainCell::Water => 255,
+            };
+            if c < best_cost {
+                best_cost = c;
+            }
+        }
+    }
+
+    // Require at least half of sub-tiles passable for Tanks, or at least 1 for Infantry
+    let min_sub = match layer {
+        NavLayer::Infantry => 1,
+        NavLayer::Tank => 2,
+    };
+    if passable_sub >= min_sub {
+        best_cost
+    } else {
+        u16::MAX
+    }
+}
+
+fn compute_flow_field(
+    terrain: &TerrainGrid,
+    nav_w: usize,
+    nav_h: usize,
+    layer: NavLayer,
+    goal_x: u16,
+    goal_z: u16,
+    tick: u32,
+) -> FlowField {
+    let total = nav_w * nav_h;
+    let mut cell_costs = vec![0u16; total];
+    for nz in 0..nav_h {
+        let row = nz * nav_w;
+        for nx in 0..nav_w {
+            cell_costs[row + nx] = nav_cell_cost(terrain, layer, nx, nz);
+        }
+    }
+
+    // If goal cell is blocked (e.g., building center), snap to nearest passable nav cell
+    let mut gx = goal_x as usize;
+    let mut gz = goal_z as usize;
+    if cell_costs[gz * nav_w + gx] == u16::MAX {
+        'search: for r in 1..=8_i32 {
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    let nx = gx as i32 + dx;
+                    let nz = gz as i32 + dz;
+                    if nx >= 0 && nz >= 0 && (nx as usize) < nav_w && (nz as usize) < nav_h {
+                        let ux = nx as usize;
+                        let uz = nz as usize;
+                        if cell_costs[uz * nav_w + ux] != u16::MAX {
+                            gx = ux;
+                            gz = uz;
+                            break 'search;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut dist = vec![u32::MAX; total];
+    let mut heap: BinaryHeap<Reverse<(u32, usize)>> = BinaryHeap::with_capacity(512);
+    let goal_idx = gz * nav_w + gx;
+    dist[goal_idx] = 0;
+    heap.push(Reverse((0, goal_idx)));
+
+    const DIRS: [(i32, i32, u32); 8] = [
+        (1, 0, 10),
+        (-1, 0, 10),
+        (0, 1, 10),
+        (0, -1, 10),
+        (1, 1, 14),
+        (-1, 1, 14),
+        (1, -1, 14),
+        (-1, -1, 14),
+    ];
+
+    while let Some(Reverse((d, idx))) = heap.pop() {
+        if d > dist[idx] {
+            continue;
+        }
+        let cx = (idx % nav_w) as i32;
+        let cz = (idx / nav_w) as i32;
+
+        for &(ox, oz, step_mul) in &DIRS {
+            let nx = cx + ox;
+            let nz = cz + oz;
+            if nx < 0 || nz < 0 || (nx as usize) >= nav_w || (nz as usize) >= nav_h {
+                continue;
+            }
+            let nidx = (nz as usize) * nav_w + (nx as usize);
+            let cost = cell_costs[nidx];
+            if cost == u16::MAX {
+                continue;
+            }
+            // Prevent diagonal corner cutting through impassable walls/cliffs
+            if ox != 0 && oz != 0 {
+                let adj1 = (cz as usize) * nav_w + (nx as usize);
+                let adj2 = (nz as usize) * nav_w + (cx as usize);
+                if cell_costs[adj1] == u16::MAX || cell_costs[adj2] == u16::MAX {
+                    continue;
+                }
+            }
+            let nd = d.saturating_add((cost as u32) * step_mul / 10);
+            if nd < dist[nidx] {
+                dist[nidx] = nd;
+                heap.push(Reverse((nd, nidx)));
+            }
+        }
+    }
+
+    // Build smooth steering vector field pointing toward lowest-cost neighbor
+    let mut dir_x = vec![0.0_f32; total];
+    let mut dir_z = vec![0.0_f32; total];
+
+    for nz in 0..nav_h {
+        for nx in 0..nav_w {
+            let idx = nz * nav_w + nx;
+            let cur_d = dist[idx];
+            if cur_d == u32::MAX || cur_d == 0 {
+                continue;
+            }
+            let mut best_d = cur_d;
+            let mut best_dx = 0.0_f32;
+            let mut best_dz = 0.0_f32;
+
+            for &(ox, oz, _) in &DIRS {
+                let tx = nx as i32 + ox;
+                let tz = nz as i32 + oz;
+                if tx < 0 || tz < 0 || (tx as usize) >= nav_w || (tz as usize) >= nav_h {
+                    continue;
+                }
+                let nidx = (tz as usize) * nav_w + (tx as usize);
+                if dist[nidx] < best_d {
+                    best_d = dist[nidx];
+                    best_dx = ox as f32;
+                    best_dz = oz as f32;
+                }
+            }
+
+            let len = (best_dx * best_dx + best_dz * best_dz).sqrt();
+            if len > 1e-4 {
+                dir_x[idx] = best_dx / len;
+                dir_z[idx] = best_dz / len;
+            }
+        }
+    }
+
+    FlowField {
+        nav_w,
+        nav_h,
+        dir_x,
+        dir_z,
+        last_used_tick: tick,
+    }
+}

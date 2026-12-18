@@ -1,0 +1,201 @@
+# Ochre Alert — WASM Bridge ABI Specification (v2)
+
+This document defines the **zero-copy, flat typed-array memory layout** shared between the Rust/WASM simulation (`crates/rts-wasm`, backed by `crates/rts-sim`) and the TypeScript frontend (`web/src/bridge/`).
+
+All multi-byte values are **little-endian**. Every record consists exclusively of 32-bit words (`f32` / `u32`), guaranteeing **4-byte alignment**, **zero implicit struct padding**, and **zero per-frame JS object allocations**.
+
+> **ABI v2 Compatibility:** All v1 record layouts (`SnapshotHeader`, `UnitRenderRecord`, `BuildingRenderRecord`, `ScrapRenderRecord`, `ProjectileRenderRecord`, `CommandRingHeader`, `CommandRecord`, terrain/FoW arrays) are preserved **byte-for-byte**. ABI v2 adds `PlayerHudBuffer` (`hud_ptr()`), `FxEventRecord` (`fx_events_ptr()`), `SimBridge::new_skirmish` / `start_skirmish`, and command opcodes `14..=23`.
+
+---
+
+## 1. Constants & Coordinate System
+
+### ABI Version & Tick Rate
+| Constant | Value | Description |
+| :--- | :---: | :--- |
+| `ABI_VERSION` | `2` | Checked in `SnapshotHeader[0]` |
+| `SIM_TICK_HZ` | `20` | Fixed simulation step rate |
+| `SIM_TICK_DT` | `0.05` | Seconds per simulation tick (`1 / 20`) |
+| `DEFAULT_MAP_WIDTH` | `256` | Map width in tiles (`+X` axis) |
+| `DEFAULT_MAP_HEIGHT` | `256` | Map height in tiles (`+Z` axis) |
+
+### World Coordinate System (Right-Handed, Y-Up — Matches Three.js)
+- **`+X`**: East (`0.0 .. map_width`, 1.0 = 1 tile).
+- **`+Y`**: Up (terrain elevation + air altitude for Helicopters; `0.0` = water surface).
+- **`+Z`**: South (`0.0 .. map_height`, 1.0 = 1 tile).
+- **Heading (`hull_heading`, `turret_heading`)**: Radians in `[-π, π]`, defined as `atan2(dz, dx)`.
+
+### Buffer Capacities (Default)
+| Constant | Value | Record Stride | Buffer Size |
+| :--- | :---: | :---: | :---: |
+| `MAX_UNITS` | `4096` | 12 words (48 B) | 196,608 B |
+| `MAX_BUILDINGS` | `1024` | 8 words (32 B) | 32,768 B |
+| `MAX_SCRAP` | `2048` | 6 words (24 B) | 49,152 B |
+| `MAX_PROJECTILES` | `2048` | 8 words (32 B) | 65,536 B |
+| `MAX_FX_EVENTS` | `512` | 8 words (32 B) | 16,384 B |
+| `COMMAND_RING_CAPACITY` | `1024` | 8 words (32 B) | 32,768 B |
+
+---
+
+## 2. Enums & Bitflags
+
+### Unit Kind (`u8`)
+`0=Engineer`, `1=Infantry`, `2=Tank`, `3=Helicopter`.
+
+### Unit Status Flags (`u32`)
+`0x0001=ALIVE`, `0x0002=MOVING`, `0x0004=SHOOTING`, `0x0008=FORTIFYING`, `0x0010=FORTIFIED`, `0x0020=STEALTH`, `0x0040=REVEALED`, `0x0080=GARRISONED`, `0x0100=SELECTED`, `0x0200=LOW_AMMO`, `0x0400=WORKING`.
+
+### Building Kind (`u8`)
+`0=Barracks (4x4)`, `1=Factory (5x5)`, `2=Helipad (4x4)`, `3=CivilianSmall (3x3)`, `4=CivilianLarge (5x4)`.
+
+### Building Status Flags (`u16`, low 16 bits of word `[7]`)
+`0x0001=ALIVE`, `0x0002=UNDER_CONSTRUCTION`, `0x0004=PRODUCING`, `0x0008=RELOADING_HELI`, `0x0010=RUINED`, `0x0020=SELECTED`.
+
+### Terrain Cell Type (`u8`)
+`0=Open`, `1=Road`, `2=Forest`, `3=Cliff`, `4=Water`, `5=Bridge`.
+
+### Projectile / Tracer Kind (`u8`)
+`0=RifleTracer`, `1=HeliGunTracer`, `2=TankShell`, `3=Bazooka`, `4=HeliRocket`.
+
+### Fog of War Cell Value (`u8`)
+`0=Unexplored`, `1=Shroud`, `2=Visible`.
+
+---
+
+## 3. Outbound Render Snapshot Buffers
+
+### 3.1 `SnapshotHeader` — 16 words (64 B)
+| Word | Type | Field | Notes |
+| :---: | :---: | :--- | :--- |
+| `0` | `u32` | `abi_version` | `2` |
+| `1` | `u32` | `tick` | Monotonic 20 Hz tick |
+| `2` | `f32` | `sim_time_sec` | `tick * 0.05` |
+| `3` | `f32` | `tick_dt_sec` | `0.05` |
+| `4` | `u32` | `map_width` | `256` |
+| `5` | `u32` | `map_height` | `256` |
+| `6` | `u32` | `unit_count` | Active FoW-visible unit records |
+| `7` | `u32` | `building_count` | Active visible/explored building records |
+| `8` | `u32` | `scrap_count` | Active FoW-visible scrap records |
+| `9` | `u32` | `projectile_count` | Active physical projectiles |
+| `10..13` | `u32` | `max_units`, `max_buildings`, `max_scrap`, `max_projectiles` | Capacities |
+| `14` | `f32` | `last_tick_ms` | Last tick wall time (ms) |
+| `15` | `u32` | `sim_flags` | `bit 0`: parallel, `bit 1`: paused, `bit 2`: demo_world, `bit 3`: match_over |
+
+### 3.2 `UnitRenderRecord` — 12 words (48 B)
+`[0..2]=pos_x/y/z(f32)`, `[3..4]=vel_x/z(f32)`, `[5]=hull_heading(f32)`, `[6]=turret_heading(f32)`, `[7]=hp_ratio(f32)`, `[8]=entity_id(u32)`, `[9]=meta_packed(kind|team<<8|owner<<16|rockets<<24)`, `[10]=flags(u32)`, `[11]=hp_packed(hp_u16|max_hp_u16<<16)`.
+
+### 3.3 `BuildingRenderRecord` — 8 words (32 B)
+`[0..2]=pos_x/y/z(f32)`, `[3]=hp_ratio(f32)`, `[4]=build_progress(f32)`, `[5]=entity_id(u32)`, `[6]=meta_packed(kind|team<<8|owner<<16|garrison<<24)`, `[7]=flags_size(flags_u16|fp_x<<16|fp_z<<24)`.
+
+### 3.4 `ScrapRenderRecord` — 6 words (24 B)
+`[0..2]=pos_x/y/z(f32)`, `[3]=rotation(f32)`, `[4]=entity_id(u32)`, `[5]=value_packed(credits_u16|src_kind<<16|flags_u8<<24)`.
+
+### 3.5 `ProjectileRenderRecord` — 8 words (32 B)
+`[0..2]=pos_x/y/z(f32)`, `[3..5]=prev_x/y/z(f32)`, `[6]=meta_packed(kind|team<<8|flags_u16<<16)`, `[7]=age_sec(f32)`.
+
+### 3.6 `PlayerHudBuffer` — 16 words (64 B, NEW in ABI v2)
+Pointer: `sim.hud_ptr()`.
+
+| Word | Type | Field | Description |
+| :---: | :---: | :--- | :--- |
+| `0` | `u32` | `local_player_id` | Local player slot (`0..31`) |
+| `1` | `u32` | `local_team_id` | Local team ID (`0..7`) |
+| `2` | `f32` | `credits` | Live credit balance |
+| `3` | `f32` | `income_per_sec` | Passive income (`10.0`) |
+| `4` | `u32` | `unit_count` | Player's current live unit count |
+| `5` | `u32` | `unit_cap` | Player's per-player unit cap |
+| `6` | `u32` | `match_status` | `0=InProgress`, `1=Victory`, `2=Defeat`, `3=Draw` |
+| `7` | `u32` | `winning_team` | Winning team ID (`255` if none) |
+| `8` | `f32` | `engineer_respawn_sec` | Auto-respawn elapsed timer (`0.0` if inactive) |
+| `9` | `u32` | `selected_building_id` | Currently selected production building ID (`0` if none) |
+| `10` | `u32` | `selected_building_queue_len` | Queued unit count (`0..8`) |
+| `11` | `f32` | `selected_building_progress` | Front queued unit build ratio (`0.0..1.0`) |
+| `12` | `u32` | `selected_building_queue_packed0` | Queue slots `0..3` (`UnitKind` packed 1 byte each) |
+| `13` | `u32` | `selected_building_queue_packed1` | Queue slots `4..7` (`UnitKind` packed 1 byte each) |
+| `14` | `u32` | `fx_event_count` | Active FX events written for this tick (`0..max_fx_events`) |
+| `15` | `u32` | `max_fx_events` | Capacity (`512`) |
+
+### 3.7 `FxEventRecord` — 8 words (32 B, NEW in ABI v2)
+Pointer: `sim.fx_events_ptr()`. Dense array of `hud[14]` one-shot FX events emitted on the latest tick (FoW-culled to `local_team_id`).
+
+| Word | Type | Field | Description |
+| :---: | :---: | :--- | :--- |
+| `0..2` | `f32` | `pos_x, pos_y, pos_z` | Tracer origin or explosion center |
+| `3..5` | `f32` | `end_x, end_y, end_z` | Tracer endpoint (or `radius, 0, 0` for explosions) |
+| `6` | `u32` | `meta_packed` | `fx_kind \| (proj_kind << 8) \| (team_id << 16)` (`fx_kind`: `0=ShotTracer`, `1=ImpactExplosion`, `2=BuildingCollapse`) |
+| `7` | `f32` | `scale_or_age` | Explosion splash radius (tiles) or tracer lifetime (s) |
+
+### 3.8 Terrain & Fog of War Arrays
+Row-major (`z * map_width + x`): `terrain_heights` (`Float32Array`), `terrain_types` (`Uint8Array`), `fow_grid` (`Uint8Array`).
+
+---
+
+## 4. Inbound Command Ring Buffer (Main Thread → Simulation)
+
+### 4.1 `CommandRingHeader` — 4 words (16 B)
+`[0]=write_idx`, `[1]=read_idx`, `[2]=capacity(1024)`, `[3]=stride_words(8)`.
+
+### 4.2 `CommandRecord` — 8 words (32 B)
+`[0]=cmd_type`, `[1]=player_id|(team_id<<8)|(cmd_flags_u16<<16)`, `[2]=target_entity_id`, `[3]=param0`, `[4..7]=arg0..arg3(f32)`.
+
+### Command Type Enum (`cmd_type`)
+| Value | Name | Payload Usage |
+| :---: | :--- | :--- |
+| `0` | `Noop` | Ignored |
+| `1` | `Move` | `arg0=x, arg1=z, arg2=facing_rad, arg3=spacing` (`CMD_FLAG_FORMATION` for line drag) |
+| `2` | `AttackMove` | `arg0=x, arg1=z` |
+| `3` | `Stop` | Stops selected units |
+| `4` | `ToggleFortify` | Toggles Fortify on selected Infantry |
+| `5` | `SelectBox` | `arg0=min_x, arg1=min_z, arg2=max_x, arg3=max_z` |
+| `6` | `SelectEntity` | `target_entity_id` (selects unit or building) |
+| `7` | `ClearSelection` | Clears unit & building selection |
+| `8` | `BuildStructure` | `target_entity_id=engineer_id(0=first selected), param0=building_kind, arg0=x, arg1=z` |
+| `9` | `QueueUnit` | `target_entity_id=building_id(0=selected), param0=unit_kind` |
+| `10` | `ReturnToHelipad` | `target_entity_id=helipad_id(0=nearest friendly)` |
+| `11` | `SetCameraBounds` | `arg0=min_x, arg1=min_z, arg2=max_x, arg3=max_z` |
+| `12` | `SetSimPaused` | `param0=1` pause, `0` resume |
+| `13` | `ResetDemo` | `param0=seed, target_entity_id=unit_count(0=2000)` |
+| `14` | `AttackEntity` | `target_entity_id` (selected units focus target) |
+| `15` | `Garrison` | `target_entity_id=civilian_building_id` |
+| `16` | `Ungarrison` | `target_entity_id=civilian_building_id` |
+| `17` | `RepairOrAssist` | `target_entity_id=building_id` (selected Engineers) |
+| `18` | `CollectScrap` | `target_entity_id=scrap_id` (or `0` with `arg0=x, arg1=z, arg2=radius` for area-collect) |
+| `19` | `SetEngineerAuto` | `param0=bit0:auto_repair \| bit1:auto_reclaim, arg0=cx, arg1=cz, arg2=radius` |
+| `20` | `CancelQueue` | `target_entity_id=building_id(0=selected), param0=slot` |
+| `21` | `SetRally` | `target_entity_id=building_id(0=selected), arg0=x, arg1=z` |
+| `22` | `StartSkirmish` | `param0=seed, target_entity_id=player_count \| (team_count << 8)` |
+| `23` | `SelectBuilding` | `target_entity_id=building_id` |
+
+### Command Flags (`cmd_flags_u16`, upper 16 bits of word `[1]`)
+`0x0001=SHIFT_QUEUE`, `0x0002=ADDITIVE`, `0x0004=SUBTRACTIVE`, `0x0008=FORMATION`.
+
+---
+
+## 5. `rts-wasm` Exported API (`SimBridge`)
+
+```ts
+const demo = new SimBridge(seed: number, unitCount: number);
+const skirmish = SimBridge.new_skirmish(seed: number, playerCount: number, teamCount: number);
+sim.start_skirmish(seed: number, playerCount: number, teamCount: number): void;
+
+sim.tick(): void;
+sim.step_elapsed_ms(elapsedMs: number, maxSteps: number): number;
+sim.set_last_tick_ms(ms: number): void;
+
+sim.front_buffer_index(): number;
+sim.snapshot_header_ptr(): number;
+sim.units_ptr(): number;
+sim.buildings_ptr(): number;
+sim.scrap_ptr(): number;
+sim.projectiles_ptr(): number;
+sim.hud_ptr(): number;                // NEW in ABI v2 (16 words / 64 B)
+sim.fx_events_ptr(): number;          // NEW in ABI v2 (512 * 8 words)
+sim.terrain_heights_ptr(): number;
+sim.terrain_types_ptr(): number;
+sim.fow_grid_ptr(): number;
+sim.command_ring_header_ptr(): number;
+sim.command_ring_data_ptr(): number;
+
+sim.abi_version(): number;            // 2
+sim.parallel_enabled(): boolean;
+```

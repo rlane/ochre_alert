@@ -1,0 +1,1008 @@
+import {
+  BUILDING_STRIDE_WORDS,
+  BuildingKind,
+  BuildingWord,
+  COMMAND_RING_CAPACITY,
+  COMMAND_STRIDE_WORDS,
+  CommandFlags,
+  CommandRingHeaderWord,
+  CommandType,
+  CommandWord,
+  HeaderWord,
+  HudWord,
+  MAX_FX_EVENTS,
+  MAX_UNITS,
+  PLAYER_HUD_WORDS,
+  SIM_TICK_DT,
+  SNAPSHOT_HEADER_WORDS,
+  UNIT_STRIDE_WORDS,
+  UnitFlags,
+  UnitKind,
+  UnitWord,
+  attachSnapshotViews,
+  createLocalSnapshotViews,
+  packCommandSender,
+  type SnapshotViews,
+  type WasmBufferPointers,
+} from './abi';
+import { MockTypedArraySim } from './mockSim';
+import type { WorkerOutboundMessage } from './wasmWorker';
+
+declare const __HAS_WASM_PKG__: boolean;
+
+export type DataSourceMode =
+  | 'WASM_RAYON'
+  | 'WASM_LIVE'
+  | 'LOCAL_TYPED_ARRAY'
+  | 'MULTIPLAYER'
+  | 'SPECTATOR'
+  | 'REPLAY';
+
+export interface ProductionQueueItem {
+  unitKind: UnitKind;
+  progress: number; // 0..1
+}
+
+export interface PlayerHudTelemetry {
+  credits: number;
+  incomePerSec: number;
+  unitCapUsed: number;
+  unitCapMax: number;
+  engineerRespawnSec: number;
+  winnerTeam: number | null; // null = match in progress
+}
+
+export interface ExternalCommandSink {
+  sendMove(unitIds: number[], x: number, z: number, attackMove: boolean, shiftQueue: boolean): void;
+  sendFormationMove(unitIds: number[], x0: number, z0: number, x1: number, z1: number, shiftQueue: boolean): void;
+  sendAttackEntity(unitIds: number[], targetEntityId: number, shiftQueue: boolean): void;
+  sendStop(unitIds: number[]): void;
+  sendFortify(unitIds: number[]): void;
+  sendGarrison(unitIds: number[], buildingId: number, shiftQueue: boolean): void;
+  sendUngarrison(buildingId: number): void;
+  sendBuildOrder(engineerId: number, kind: BuildingKind, x: number, z: number, shiftQueue: boolean): void;
+  sendRepairOrAssist(engineerIds: number[], buildingId: number, shiftQueue: boolean): void;
+  sendCollectScrap(engineerIds: number[], scrapId: number, x: number, z: number, shiftQueue: boolean): void;
+  sendEngineerAutoMode(engineerIds: number[], autoRepair: boolean, autoReclaim: boolean, cx: number, cz: number): void;
+  sendReturnToHelipad(heliIds: number[], helipadId: number, shiftQueue: boolean): void;
+  sendQueueUnit(buildingId: number, unitKind: UnitKind): void;
+  sendCancelQueue(buildingId: number, slot: number): void;
+  sendSetRally(buildingId: number, x: number, z: number): void;
+}
+
+interface DirectWasmSim {
+  tick(): void;
+  step_elapsed_ms(elapsedMs: number, maxSteps: number): number;
+  front_buffer_index(): number;
+  snapshot_header_ptr(): number;
+  hud_ptr?(): number;
+  units_ptr(): number;
+  buildings_ptr(): number;
+  scrap_ptr(): number;
+  projectiles_ptr(): number;
+  fx_events_ptr?(): number;
+  terrain_heights_ptr(): number;
+  terrain_types_ptr(): number;
+  fow_grid_ptr(): number;
+  command_ring_header_ptr(): number;
+  command_ring_data_ptr(): number;
+  abi_version(): number;
+  parallel_enabled(): boolean;
+  set_last_tick_ms?(ms: number): void;
+}
+
+export const UNIT_COSTS: Record<UnitKind, number> = {
+  [UnitKind.Engineer]: 100,
+  [UnitKind.Infantry]: 80,
+  [UnitKind.Tank]: 400,
+  [UnitKind.Helicopter]: 650,
+};
+
+export const BUILDING_COSTS: Record<number, number> = {
+  [BuildingKind.Barracks]: 1200,
+  [BuildingKind.Factory]: 2200,
+  [BuildingKind.Helipad]: 2000,
+};
+
+/**
+ * Frontend zero-copy bridge to simulation snapshot buffers (`docs/WASM_BRIDGE_ABI.md`)
+ * and multiplayer / replay feeds.
+ */
+export class SimBridge {
+  public views: SnapshotViews;
+  public readonly selectedIndices = new Uint32Array(MAX_UNITS);
+  public selectedCount = 0;
+  public selectedBuildingId = 0;
+
+  public localPlayerId = 0;
+  public localTeamId = 0;
+
+  // Auxiliary order targets & rally points for crisp visual feedback
+  public readonly orderTargetX = new Float32Array(MAX_UNITS);
+  public readonly orderTargetZ = new Float32Array(MAX_UNITS);
+  public readonly hasPlayerOrder = new Uint8Array(MAX_UNITS);
+  public readonly buildingRallyPoints = new Map<number, { x: number; z: number }>();
+  public readonly buildingQueues = new Map<number, ProductionQueueItem[]>();
+  public engineerAutoRepair = false;
+  public engineerAutoReclaim = false;
+
+  public telemetry: PlayerHudTelemetry = {
+    credits: 1500,
+    incomePerSec: 10,
+    unitCapUsed: 0,
+    unitCapMax: 50,
+    engineerRespawnSec: 0,
+    winnerTeam: null,
+  };
+
+  private externalSink: ExternalCommandSink | null = null;
+  private externalStepHook: ((dt: number) => void) | null = null;
+
+  private mockSim: MockTypedArraySim | null = null;
+  private directWasmSim: DirectWasmSim | null = null;
+  private directWasmMemory: WebAssembly.Memory | null = null;
+  private worker: Worker | null = null;
+
+  private wasmViewCache: [SnapshotViews | null, SnapshotViews | null] = [null, null];
+  private wasmViewBacking: ArrayBufferLike | null = null;
+
+  private sourceMode: DataSourceMode = 'LOCAL_TYPED_ARRAY';
+  private parallelEnabled = false;
+  private statusReason = 'Initializing simulation...';
+  private accumulator = 0;
+  private measuredTickMs = 0;
+  private subTickSec = 0;
+  private creditsFloat = 1500;
+
+  constructor() {
+    this.views = createLocalSnapshotViews(true);
+  }
+
+  public async init(
+    seed = 1337,
+    unitCount = 2000,
+    skirmishPlayers?: number,
+    skirmishTeams?: number
+  ): Promise<void> {
+    this.detachExternalMode();
+    this.disposeWasm();
+
+    const hasWasmPkg = typeof __HAS_WASM_PKG__ !== 'undefined' ? __HAS_WASM_PKG__ : false;
+    if (!hasWasmPkg) {
+      this.activateLocalFallback('Local ABI v2 TypedArray Sim (WASM binary not built)');
+      return;
+    }
+
+    const workerOutcome = await this.tryBootWasmWorker(
+      seed,
+      unitCount,
+      skirmishPlayers,
+      skirmishTeams
+    );
+    if (workerOutcome === 'shared_ready') {
+      return;
+    }
+    if (workerOutcome === 'use_main_thread_wasm') {
+      const ok = await this.tryBootDirectWasm(seed, unitCount, skirmishPlayers, skirmishTeams);
+      if (ok) return;
+    }
+
+    this.activateLocalFallback('Local ABI v2 TypedArray Sim (WASM fallback)');
+  }
+
+  /**
+   * Switches this bridge to consume snapshots written by `NetClient` or `ReplayPlayer`
+   * directly into `this.views`, reusing the exact same zero-copy WebGL2 renderer!
+   */
+  public attachExternalMode(
+    mode: 'MULTIPLAYER' | 'SPECTATOR' | 'REPLAY',
+    views: SnapshotViews,
+    sink: ExternalCommandSink | null,
+    stepHook: (dt: number) => void,
+    statusNote: string
+  ): void {
+    this.disposeWasm();
+    this.mockSim = null;
+    this.sourceMode = mode;
+    this.parallelEnabled = false;
+    this.statusReason = statusNote;
+    this.views = views;
+    this.externalSink = sink;
+    this.externalStepHook = stepHook;
+    this.selectedCount = 0;
+    this.selectedBuildingId = 0;
+    this.buildingQueues.clear();
+    this.buildingRallyPoints.clear();
+  }
+
+  public detachExternalMode(): void {
+    this.externalSink = null;
+    this.externalStepHook = null;
+  }
+
+  private disposeWasm(): void {
+    this.worker?.terminate();
+    this.worker = null;
+    this.directWasmSim = null;
+    this.directWasmMemory = null;
+    this.wasmViewCache = [null, null];
+    this.wasmViewBacking = null;
+  }
+
+  private activateLocalFallback(reason: string): void {
+    this.sourceMode = 'LOCAL_TYPED_ARRAY';
+    this.parallelEnabled = false;
+    this.statusReason = reason;
+    this.views = createLocalSnapshotViews(true);
+    this.mockSim = new MockTypedArraySim(this.views);
+  }
+
+  private tryBootWasmWorker(
+    seed: number,
+    unitCount: number,
+    skirmishPlayers?: number,
+    skirmishTeams?: number
+  ): Promise<'shared_ready' | 'use_main_thread_wasm' | 'fallback'> {
+    if (typeof Worker === 'undefined') {
+      return Promise.resolve('use_main_thread_wasm');
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (outcome: 'shared_ready' | 'use_main_thread_wasm' | 'fallback') => {
+        if (settled) return;
+        settled = true;
+        resolve(outcome);
+      };
+
+      const timeout = window.setTimeout(() => {
+        this.worker?.terminate();
+        this.worker = null;
+        finish('fallback');
+      }, 6000);
+
+      try {
+        this.worker = new Worker(new URL('./wasmWorker.ts', import.meta.url), {
+          type: 'module',
+        });
+
+        this.worker.onmessage = (ev: MessageEvent<WorkerOutboundMessage>) => {
+          const msg = ev.data;
+          if (msg.type === 'shared_ready') {
+            window.clearTimeout(timeout);
+            this.sourceMode = msg.parallelEnabled ? 'WASM_RAYON' : 'WASM_LIVE';
+            this.parallelEnabled = msg.parallelEnabled;
+            this.statusReason = msg.parallelEnabled
+              ? 'rts-wasm (rayon SharedArrayBuffer)'
+              : 'rts-wasm (worker SharedArrayBuffer)';
+            this.bindWasmViews(msg.memoryBuffer, true, msg.frontIndex, msg.ptrs);
+            finish('shared_ready');
+          } else if (msg.type === 'swap') {
+            this.measuredTickMs = msg.lastTickMs;
+            this.subTickSec = 0;
+            this.bindWasmViews(msg.memoryBuffer, true, msg.frontIndex, msg.ptrs);
+          } else if (msg.type === 'use_main_thread_wasm') {
+            window.clearTimeout(timeout);
+            this.worker?.terminate();
+            this.worker = null;
+            finish('use_main_thread_wasm');
+          } else {
+            window.clearTimeout(timeout);
+            this.worker?.terminate();
+            this.worker = null;
+            finish('fallback');
+          }
+        };
+
+        this.worker.onerror = () => {
+          window.clearTimeout(timeout);
+          this.worker?.terminate();
+          this.worker = null;
+          finish('use_main_thread_wasm');
+        };
+
+        this.worker.postMessage({
+          type: 'init',
+          seed,
+          unitCount,
+          skirmishPlayers,
+          skirmishTeams,
+        });
+      } catch {
+        window.clearTimeout(timeout);
+        finish('use_main_thread_wasm');
+      }
+    });
+  }
+
+  private async tryBootDirectWasm(
+    seed: number,
+    unitCount: number,
+    skirmishPlayers?: number,
+    skirmishTeams?: number
+  ): Promise<boolean> {
+    try {
+      const wasmModuleUrl = new URL('/wasm/rts_wasm.js', globalThis.location.origin).href;
+      const mod = await import(/* @vite-ignore */ wasmModuleUrl);
+      const wasmExports = typeof mod.default === 'function' ? await mod.default() : null;
+      const memory: WebAssembly.Memory | undefined = wasmExports?.memory;
+      if (!memory || typeof mod.SimBridge !== 'function') {
+        return false;
+      }
+
+      const sim: DirectWasmSim =
+        skirmishPlayers && skirmishTeams && typeof mod.SimBridge.new_skirmish === 'function'
+          ? mod.SimBridge.new_skirmish(seed, skirmishPlayers, skirmishTeams)
+          : new mod.SimBridge(seed, unitCount);
+      this.directWasmSim = sim;
+      this.directWasmMemory = memory;
+      const isShared =
+        typeof SharedArrayBuffer !== 'undefined' && memory.buffer instanceof SharedArrayBuffer;
+
+      const ptrs = this.readDirectWasmPointers(sim, memory.buffer);
+      this.bindWasmViews(memory.buffer, isShared, sim.front_buffer_index(), ptrs);
+
+      this.parallelEnabled =
+        typeof sim.parallel_enabled === 'function' ? Boolean(sim.parallel_enabled()) : false;
+      this.sourceMode = this.parallelEnabled ? 'WASM_RAYON' : 'WASM_LIVE';
+      this.statusReason = 'rts-wasm (zero-copy linear memory)';
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private readDirectWasmPointers(
+    sim: DirectWasmSim,
+    memoryBuffer: ArrayBufferLike
+  ): WasmBufferPointers {
+    const headerPtr = sim.snapshot_header_ptr();
+    const hdr = new Uint32Array(memoryBuffer, headerPtr, SNAPSHOT_HEADER_WORDS);
+    const hudPtr = typeof sim.hud_ptr === 'function' ? sim.hud_ptr() : headerPtr;
+    const hud = new Uint32Array(memoryBuffer, hudPtr, PLAYER_HUD_WORDS);
+    const cmdHeaderPtr = sim.command_ring_header_ptr();
+    const cmdHdr = new Uint32Array(memoryBuffer, cmdHeaderPtr, 4);
+
+    return {
+      headerPtr,
+      hudPtr,
+      unitsPtr: sim.units_ptr(),
+      buildingsPtr: sim.buildings_ptr(),
+      scrapPtr: sim.scrap_ptr(),
+      projectilesPtr: sim.projectiles_ptr(),
+      fxEventsPtr: typeof sim.fx_events_ptr === 'function' ? sim.fx_events_ptr() : sim.projectiles_ptr(),
+      terrainHeightsPtr: sim.terrain_heights_ptr(),
+      terrainTypesPtr: sim.terrain_types_ptr(),
+      fowGridPtr: sim.fow_grid_ptr(),
+      cmdHeaderPtr,
+      cmdRingPtr: sim.command_ring_data_ptr(),
+      maxUnits: hdr[HeaderWord.MaxUnits],
+      maxBuildings: hdr[HeaderWord.MaxBuildings],
+      maxScrap: hdr[HeaderWord.MaxScrap],
+      maxProjectiles: hdr[HeaderWord.MaxProjectiles],
+      maxFxEvents: typeof sim.hud_ptr === 'function' ? (hud[HudWord.MaxFxEvents] || MAX_FX_EVENTS) : MAX_FX_EVENTS,
+      mapWidth: hdr[HeaderWord.MapWidth],
+      mapHeight: hdr[HeaderWord.MapHeight],
+      cmdCapacity: cmdHdr[2] || COMMAND_RING_CAPACITY,
+    };
+  }
+
+  private bindWasmViews(
+    backing: ArrayBufferLike,
+    isShared: boolean,
+    frontIndex: number,
+    ptrs: WasmBufferPointers
+  ): void {
+    const idx = frontIndex & 1;
+    if (this.wasmViewBacking !== backing) {
+      this.wasmViewBacking = backing;
+      this.wasmViewCache = [null, null];
+    }
+    let cached = this.wasmViewCache[idx];
+    if (!cached || cached.headerU32.byteOffset !== ptrs.headerPtr) {
+      cached = attachSnapshotViews(backing, isShared, ptrs);
+      this.wasmViewCache[idx] = cached;
+    }
+    this.views = cached;
+  }
+
+  public get dataSource(): DataSourceMode {
+    return this.sourceMode;
+  }
+
+  public get isParallelEnabled(): boolean {
+    return this.parallelEnabled;
+  }
+
+  public get statusNote(): string {
+    return this.statusReason;
+  }
+
+  public get isSharedArrayBufferActive(): boolean {
+    return (
+      typeof SharedArrayBuffer !== 'undefined' &&
+      globalThis.crossOriginIsolated === true &&
+      (this.views.isShared ||
+        this.sourceMode === 'WASM_RAYON' ||
+        this.sourceMode === 'WASM_LIVE')
+    );
+  }
+
+  public get isLinearMemoryShared(): boolean {
+    return this.views.isShared;
+  }
+
+  public get interpolationDeltaSec(): number {
+    return this.sourceMode === 'WASM_RAYON' || this.sourceMode === 'WASM_LIVE'
+      ? Math.min(this.subTickSec, SIM_TICK_DT)
+      : 0;
+  }
+
+  public step(frameDt: number): void {
+    const clampedDt = Math.min(frameDt, 0.05);
+
+    if (this.externalStepHook) {
+      this.externalStepHook(clampedDt);
+      this.refreshSelectedCache();
+      return;
+    }
+
+    this.creditsFloat += clampedDt * this.telemetry.incomePerSec;
+
+    if (this.sourceMode === 'LOCAL_TYPED_ARRAY' && this.mockSim) {
+      this.accumulator += clampedDt;
+      const subDt = SIM_TICK_DT * 0.5;
+      while (this.accumulator >= subDt) {
+        this.mockSim.step(subDt);
+        this.accumulator -= subDt;
+      }
+      this.telemetry.credits = this.mockSim.getCredits();
+    } else if (this.directWasmSim && this.directWasmMemory) {
+      this.subTickSec += clampedDt;
+      const t0 = performance.now();
+      const steps = this.directWasmSim.step_elapsed_ms(clampedDt * 1000, 4);
+      if (steps > 0) {
+        this.measuredTickMs = (performance.now() - t0) / steps;
+        if (typeof this.directWasmSim.set_last_tick_ms === 'function') {
+          this.directWasmSim.set_last_tick_ms(this.measuredTickMs);
+        }
+        this.subTickSec = 0;
+        const buf = this.directWasmMemory.buffer;
+        const isShared =
+          typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+        const ptrs = this.readDirectWasmPointers(this.directWasmSim, buf);
+        this.bindWasmViews(buf, isShared, this.directWasmSim.front_buffer_index(), ptrs);
+      }
+      this.telemetry.credits = Math.floor(this.creditsFloat);
+    } else {
+      this.subTickSec = Math.min(this.subTickSec + clampedDt, SIM_TICK_DT);
+      this.telemetry.credits = Math.floor(this.creditsFloat);
+    }
+
+    this.syncHudFromAbiV2();
+    this.refreshSelectedCache();
+  }
+
+  private syncHudFromAbiV2(): void {
+    if (this.sourceMode !== 'WASM_RAYON' && this.sourceMode !== 'WASM_LIVE') return;
+    if (this.views.headerU32[HeaderWord.AbiVersion] < 2) return;
+    const hu = this.views.hudU32;
+    const hf = this.views.hudF32;
+
+    this.localPlayerId = hu[HudWord.LocalPlayerId];
+    this.localTeamId = hu[HudWord.LocalTeamId];
+    this.telemetry.credits = Math.floor(hf[HudWord.Credits]);
+    this.telemetry.incomePerSec = hf[HudWord.IncomePerSec];
+    this.telemetry.unitCapUsed = hu[HudWord.UnitCount];
+    this.telemetry.unitCapMax = hu[HudWord.UnitCap] || 50;
+    this.telemetry.engineerRespawnSec = hf[HudWord.EngineerRespawnSec];
+
+    const winTeam = hu[HudWord.WinningTeam];
+    this.telemetry.winnerTeam = winTeam === 255 ? null : winTeam;
+
+    const selBldgId = hu[HudWord.SelectedBuildingId];
+    const qLen = Math.min(8, hu[HudWord.SelectedBuildingQueueLen]);
+    if (selBldgId > 0) {
+      const prog = hf[HudWord.SelectedBuildingProgress];
+      const p0 = hu[HudWord.SelectedBuildingQueuePacked0];
+      const p1 = hu[HudWord.SelectedBuildingQueuePacked1];
+      const items: ProductionQueueItem[] = [];
+      for (let i = 0; i < qLen; i++) {
+        const word = i < 4 ? p0 : p1;
+        const kind = ((word >>> ((i & 3) * 8)) & 0xff) as UnitKind;
+        items.push({ unitKind: kind, progress: i === 0 ? prog : 0 });
+      }
+      this.buildingQueues.set(selBldgId, items);
+    }
+  }
+
+  public refreshSelectedCache(): void {
+    const count = this.getUnitCount();
+    const u32 = this.views.unitsU32;
+    let n = 0;
+    let ownedUnits = 0;
+    for (let i = 0; i < count; i++) {
+      const base = i * UNIT_STRIDE_WORDS;
+      const flags = u32[base + UnitWord.Flags];
+      if (flags & UnitFlags.Selected) {
+        this.selectedIndices[n++] = i;
+      }
+      const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
+      if (owner === this.localPlayerId && (flags & UnitFlags.Alive) !== 0) {
+        ownedUnits++;
+      }
+    }
+    this.selectedCount = n;
+    if (this.sourceMode !== 'MULTIPLAYER') {
+      this.telemetry.unitCapUsed = ownedUnits;
+    }
+  }
+
+  public getSelectedEntityIds(): number[] {
+    const ids: number[] = [];
+    const u32 = this.views.unitsU32;
+    for (let i = 0; i < this.selectedCount; i++) {
+      const idx = this.selectedIndices[i];
+      const id = u32[idx * UNIT_STRIDE_WORDS + UnitWord.EntityId];
+      if (id > 0) ids.push(id);
+    }
+    return ids;
+  }
+
+  public getSelectedEntityIdsOfKind(kind: UnitKind): number[] {
+    const ids: number[] = [];
+    const u32 = this.views.unitsU32;
+    for (let i = 0; i < this.selectedCount; i++) {
+      const idx = this.selectedIndices[i];
+      const base = idx * UNIT_STRIDE_WORDS;
+      if (((u32[base + UnitWord.MetaPacked] & 0xff) as UnitKind) === kind) {
+        const id = u32[base + UnitWord.EntityId];
+        if (id > 0) ids.push(id);
+      }
+    }
+    return ids;
+  }
+
+  public findBuildingById(entityId: number): {
+    index: number;
+    kind: BuildingKind;
+    team: number;
+    owner: number;
+    x: number;
+    y: number;
+    z: number;
+    hpRatio: number;
+    buildProgress: number;
+    garrison: number;
+    flags: number;
+  } | null {
+    if (entityId === 0) return null;
+    const count = this.getBuildingCount();
+    const f32 = this.views.buildingsF32;
+    const u32 = this.views.buildingsU32;
+    for (let i = 0; i < count; i++) {
+      const b = i * BUILDING_STRIDE_WORDS;
+      if (u32[b + BuildingWord.EntityId] === entityId) {
+        const meta = u32[b + BuildingWord.MetaPacked];
+        return {
+          index: i,
+          kind: (meta & 0xff) as BuildingKind,
+          team: (meta >>> 8) & 0xff,
+          owner: (meta >>> 16) & 0xff,
+          garrison: (meta >>> 24) & 0xff,
+          x: f32[b + BuildingWord.PosX],
+          y: f32[b + BuildingWord.PosY],
+          z: f32[b + BuildingWord.PosZ],
+          hpRatio: f32[b + BuildingWord.HpRatio],
+          buildProgress: f32[b + BuildingWord.BuildProgress],
+          flags: u32[b + BuildingWord.FlagsSize] & 0xffff,
+        };
+      }
+    }
+    return null;
+  }
+
+  public getUnitCount(): number {
+    return this.views.headerU32[HeaderWord.UnitCount];
+  }
+
+  public getBuildingCount(): number {
+    return this.views.headerU32[HeaderWord.BuildingCount];
+  }
+
+  public getScrapCount(): number {
+    return this.views.headerU32[HeaderWord.ScrapCount];
+  }
+
+  public getProjectileCount(): number {
+    return this.views.headerU32[HeaderWord.ProjectileCount];
+  }
+
+  public getMapWidth(): number {
+    return this.views.headerU32[HeaderWord.MapWidth] || 256;
+  }
+
+  public getMapHeight(): number {
+    return this.views.headerU32[HeaderWord.MapHeight] || 256;
+  }
+
+  public getTick(): number {
+    return this.views.headerU32[HeaderWord.Tick];
+  }
+
+  public getSimTimeSec(): number {
+    return this.views.headerF32[HeaderWord.SimTimeSec];
+  }
+
+  public getLastTickMs(): number {
+    const hdrMs = this.views.headerF32[HeaderWord.LastTickMs];
+    return hdrMs > 0 ? hdrMs : this.measuredTickMs;
+  }
+
+  public getCredits(): number {
+    return this.telemetry.credits;
+  }
+
+  public sampleHeight(x: number, z: number): number {
+    const w = this.getMapWidth();
+    const h = this.getMapHeight();
+    const ix = Math.max(0, Math.min(w - 1, x | 0));
+    const iz = Math.max(0, Math.min(h - 1, z | 0));
+    return this.views.terrainHeights[iz * w + ix] ?? 0;
+  }
+
+  public pushCommand(
+    cmdType: CommandType,
+    cmdFlags = CommandFlags.None,
+    targetEntityId = 0,
+    param0 = 0,
+    arg0 = 0,
+    arg1 = 0,
+    arg2 = 0,
+    arg3 = 0
+  ): boolean {
+    const ch = this.views.cmdHeader;
+    const capacity = ch[CommandRingHeaderWord.Capacity] || COMMAND_RING_CAPACITY;
+    const writeIdx = this.views.isShared
+      ? Atomics.load(ch, CommandRingHeaderWord.WriteIdx)
+      : ch[CommandRingHeaderWord.WriteIdx];
+    const readIdx = this.views.isShared
+      ? Atomics.load(ch, CommandRingHeaderWord.ReadIdx)
+      : ch[CommandRingHeaderWord.ReadIdx];
+
+    if (((writeIdx - readIdx) >>> 0) >= capacity - 1) {
+      return false;
+    }
+
+    const slot = (writeIdx & (capacity - 1)) * COMMAND_STRIDE_WORDS;
+    const cu = this.views.cmdRingU32;
+    const cf = this.views.cmdRingF32;
+
+    cu[slot + CommandWord.CmdType] = cmdType;
+    cu[slot + CommandWord.SenderFlags] = packCommandSender(
+      this.localPlayerId,
+      this.localTeamId,
+      cmdFlags
+    );
+    cu[slot + CommandWord.TargetEntityId] = targetEntityId;
+    cu[slot + CommandWord.Param0] = param0;
+    cf[slot + CommandWord.Arg0] = arg0;
+    cf[slot + CommandWord.Arg1] = arg1;
+    cf[slot + CommandWord.Arg2] = arg2;
+    cf[slot + CommandWord.Arg3] = arg3;
+
+    const nextWrite = (writeIdx + 1) >>> 0;
+    if (this.views.isShared) {
+      Atomics.store(ch, CommandRingHeaderWord.WriteIdx, nextWrite);
+    } else {
+      ch[CommandRingHeaderWord.WriteIdx] = nextWrite;
+    }
+    return true;
+  }
+
+  public clearSelection(): void {
+    this.selectedBuildingId = 0;
+    if (!this.externalSink) {
+      this.pushCommand(CommandType.ClearSelection);
+    }
+    const count = this.getUnitCount();
+    const u32 = this.views.unitsU32;
+    for (let i = 0; i < count; i++) {
+      u32[i * UNIT_STRIDE_WORDS + UnitWord.Flags] &= ~UnitFlags.Selected;
+    }
+    this.selectedCount = 0;
+  }
+
+  public selectBuilding(buildingId: number): void {
+    this.clearSelection();
+    this.selectedBuildingId = buildingId;
+    if (!this.externalSink && buildingId > 0) {
+      this.pushCommand(CommandType.SelectBuilding, CommandFlags.None, buildingId);
+    }
+  }
+
+  public setUnitSelectedLocal(unitIndex: number, selected: boolean): void {
+    this.selectedBuildingId = 0;
+    const u32 = this.views.unitsU32;
+    const base = unitIndex * UNIT_STRIDE_WORDS;
+    const entityId = u32[base + UnitWord.EntityId];
+    if (selected) {
+      u32[base + UnitWord.Flags] |= UnitFlags.Selected;
+      if (!this.externalSink) {
+        this.pushCommand(CommandType.SelectEntity, CommandFlags.Additive, entityId);
+      }
+    } else {
+      u32[base + UnitWord.Flags] &= ~UnitFlags.Selected;
+      if (!this.externalSink) {
+        this.pushCommand(CommandType.SelectEntity, CommandFlags.Subtractive, entityId);
+      }
+    }
+  }
+
+  public issueMove(tx: number, tz: number, attackMove = false, shiftQueue = false): void {
+    if (this.selectedCount === 0) return;
+    for (let i = 0; i < this.selectedCount; i++) {
+      const idx = this.selectedIndices[i];
+      this.orderTargetX[idx] = tx;
+      this.orderTargetZ[idx] = tz;
+      this.hasPlayerOrder[idx] = 1;
+    }
+    if (this.externalSink) {
+      this.externalSink.sendMove(this.getSelectedEntityIds(), tx, tz, attackMove, shiftQueue);
+      return;
+    }
+    const flags = shiftQueue ? CommandFlags.ShiftQueue : CommandFlags.None;
+    this.pushCommand(
+      attackMove ? CommandType.AttackMove : CommandType.Move,
+      flags,
+      0,
+      0,
+      tx,
+      tz,
+      0,
+      2.4
+    );
+  }
+
+  public issueFormationLine(
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    shiftQueue = false
+  ): void {
+    if (this.selectedCount === 0) return;
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    const len = Math.hypot(dx, dz);
+    if (len < 1.5) {
+      this.issueMove(x0, z0, false, shiftQueue);
+      return;
+    }
+    const cx = (x0 + x1) * 0.5;
+    const cz = (z0 + z1) * 0.5;
+    const heading = Math.atan2(dz, dx);
+    const spacing = Math.max(1.8, Math.min(4.5, len / Math.max(1, this.selectedCount - 1)));
+    for (let i = 0; i < this.selectedCount; i++) {
+      const idx = this.selectedIndices[i];
+      const t = this.selectedCount === 1 ? 0.5 : i / (this.selectedCount - 1);
+      this.orderTargetX[idx] = x0 + dx * t;
+      this.orderTargetZ[idx] = z0 + dz * t;
+      this.hasPlayerOrder[idx] = 1;
+    }
+    if (this.externalSink) {
+      this.externalSink.sendFormationMove(this.getSelectedEntityIds(), x0, z0, x1, z1, shiftQueue);
+      return;
+    }
+    const flags = CommandFlags.Formation | (shiftQueue ? CommandFlags.ShiftQueue : 0);
+    this.pushCommand(CommandType.Move, flags, 0, 0, cx, cz, heading, spacing);
+  }
+
+  public issueAttackEntity(targetEntityId: number, x: number, z: number, shiftQueue = false): void {
+    if (this.selectedCount === 0) return;
+    for (let i = 0; i < this.selectedCount; i++) {
+      const idx = this.selectedIndices[i];
+      this.orderTargetX[idx] = x;
+      this.orderTargetZ[idx] = z;
+      this.hasPlayerOrder[idx] = 1;
+    }
+    if (this.externalSink) {
+      this.externalSink.sendAttackEntity(this.getSelectedEntityIds(), targetEntityId, shiftQueue);
+      return;
+    }
+    this.pushCommand(
+      CommandType.AttackEntity,
+      shiftQueue ? CommandFlags.ShiftQueue : CommandFlags.None,
+      targetEntityId,
+      0,
+      x,
+      z,
+      0,
+      0
+    );
+  }
+
+  public issueFortifyToggle(): void {
+    if (this.selectedCount === 0) return;
+    if (this.externalSink) {
+      this.externalSink.sendFortify(this.getSelectedEntityIdsOfKind(UnitKind.Infantry));
+      return;
+    }
+    this.pushCommand(CommandType.ToggleFortify);
+  }
+
+  public issueStop(): void {
+    if (this.selectedCount === 0) return;
+    for (let i = 0; i < this.selectedCount; i++) {
+      this.hasPlayerOrder[this.selectedIndices[i]] = 0;
+    }
+    if (this.externalSink) {
+      this.externalSink.sendStop(this.getSelectedEntityIds());
+      return;
+    }
+    this.pushCommand(CommandType.Stop);
+  }
+
+  public issueBuildOrder(kind: BuildingKind, x: number, z: number, shiftQueue = false): boolean {
+    const engineers = this.getSelectedEntityIdsOfKind(UnitKind.Engineer);
+    if (engineers.length === 0) return false;
+    const primaryEngId = engineers[0];
+    if (this.externalSink) {
+      this.externalSink.sendBuildOrder(primaryEngId, kind, x, z, shiftQueue);
+      return true;
+    }
+    return this.pushCommand(
+      CommandType.BuildStructure,
+      shiftQueue ? CommandFlags.ShiftQueue : CommandFlags.None,
+      primaryEngId,
+      kind,
+      x,
+      z,
+      0,
+      0
+    );
+  }
+
+  public issueRepairOrAssist(buildingId: number, x: number, z: number, shiftQueue = false): boolean {
+    const engineers = this.getSelectedEntityIdsOfKind(UnitKind.Engineer);
+    if (engineers.length === 0) return false;
+    if (this.externalSink) {
+      this.externalSink.sendRepairOrAssist(engineers, buildingId, shiftQueue);
+      return true;
+    }
+    return this.pushCommand(
+      CommandType.RepairOrAssist,
+      shiftQueue ? CommandFlags.ShiftQueue : CommandFlags.None,
+      buildingId,
+      0,
+      x,
+      z,
+      0,
+      0
+    );
+  }
+
+  public issueCollectScrap(scrapId: number, x: number, z: number, shiftQueue = false): boolean {
+    const engineers = this.getSelectedEntityIdsOfKind(UnitKind.Engineer);
+    if (engineers.length === 0) return false;
+    if (this.externalSink) {
+      this.externalSink.sendCollectScrap(engineers, scrapId, x, z, shiftQueue);
+      return true;
+    }
+    return this.pushCommand(
+      CommandType.CollectScrap,
+      shiftQueue ? CommandFlags.ShiftQueue : CommandFlags.None,
+      scrapId,
+      0,
+      x,
+      z,
+      24,
+      0
+    );
+  }
+
+  public issueToggleEngineerAuto(mode: 'repair' | 'reclaim', cx: number, cz: number): void {
+    if (mode === 'repair') this.engineerAutoRepair = !this.engineerAutoRepair;
+    else this.engineerAutoReclaim = !this.engineerAutoReclaim;
+    const engineers = this.getSelectedEntityIdsOfKind(UnitKind.Engineer);
+    if (this.externalSink && engineers.length > 0) {
+      this.externalSink.sendEngineerAutoMode(
+        engineers,
+        this.engineerAutoRepair,
+        this.engineerAutoReclaim,
+        cx,
+        cz
+      );
+      return;
+    }
+    const mask = (this.engineerAutoRepair ? 1 : 0) | (this.engineerAutoReclaim ? 2 : 0);
+    this.pushCommand(CommandType.SetEngineerAuto, CommandFlags.None, 0, mask, cx, cz, 28, 0);
+  }
+
+  public issueGarrison(buildingId: number, x: number, z: number, shiftQueue = false): boolean {
+    const inf = this.getSelectedEntityIdsOfKind(UnitKind.Infantry);
+    if (inf.length === 0) return false;
+    if (this.externalSink) {
+      this.externalSink.sendGarrison(inf, buildingId, shiftQueue);
+      return true;
+    }
+    return this.pushCommand(
+      CommandType.Garrison,
+      shiftQueue ? CommandFlags.ShiftQueue : CommandFlags.None,
+      buildingId,
+      0,
+      x,
+      z,
+      0,
+      0
+    );
+  }
+
+  public issueUngarrison(buildingId: number): void {
+    if (this.externalSink) {
+      this.externalSink.sendUngarrison(buildingId);
+      return;
+    }
+    this.pushCommand(CommandType.Ungarrison, CommandFlags.None, buildingId);
+  }
+
+  public issueReturnToHelipad(helipadId = 0, shiftQueue = false): boolean {
+    const helis = this.getSelectedEntityIdsOfKind(UnitKind.Helicopter);
+    if (helis.length === 0) return false;
+    if (this.externalSink) {
+      this.externalSink.sendReturnToHelipad(helis, helipadId, shiftQueue);
+      return true;
+    }
+    return this.pushCommand(
+      CommandType.ReturnToHelipad,
+      shiftQueue ? CommandFlags.ShiftQueue : CommandFlags.None,
+      helipadId
+    );
+  }
+
+  public issueQueueUnit(buildingId: number, unitKind: UnitKind): boolean {
+    if (buildingId === 0) return false;
+    if (this.externalSink) {
+      this.externalSink.sendQueueUnit(buildingId, unitKind);
+      return true;
+    }
+    // Optimistic local queue display for offline feedback
+    const cost = UNIT_COSTS[unitKind];
+    if (this.creditsFloat >= cost) {
+      this.creditsFloat -= cost;
+      const q = this.buildingQueues.get(buildingId) ?? [];
+      if (q.length < 5) {
+        q.push({ unitKind, progress: 0 });
+        this.buildingQueues.set(buildingId, q);
+      }
+    }
+    return this.pushCommand(CommandType.QueueUnit, CommandFlags.None, buildingId, unitKind);
+  }
+
+  public issueCancelQueue(buildingId: number, slot: number): void {
+    if (this.externalSink) {
+      this.externalSink.sendCancelQueue(buildingId, slot);
+      return;
+    }
+    this.pushCommand(CommandType.CancelQueue, CommandFlags.None, buildingId, slot);
+    const q = this.buildingQueues.get(buildingId);
+    if (q && slot >= 0 && slot < q.length) {
+      const [removed] = q.splice(slot, 1);
+      this.creditsFloat += UNIT_COSTS[removed.unitKind];
+    }
+  }
+
+  public issueSetRally(buildingId: number, x: number, z: number): void {
+    if (buildingId === 0) return;
+    this.buildingRallyPoints.set(buildingId, { x, z });
+    if (this.externalSink) {
+      this.externalSink.sendSetRally(buildingId, x, z);
+      return;
+    }
+    this.pushCommand(CommandType.SetRally, CommandFlags.None, buildingId, 0, x, z, 0, 0);
+  }
+
+  public dispose(): void {
+    this.disposeWasm();
+  }
+}

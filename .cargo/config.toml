@@ -1,0 +1,13 @@
+# Cargo workspace build configuration.
+#
+# Native multi-core test/benchmark (default `parallel` feature with `rayon`):
+#   cargo test --workspace
+#   cargo run --release -p rts-server -- --ticks 100
+#
+# Repeatable WASM build into `web/public/wasm/` (defaults to multi-core SharedArrayBuffer + rayon):
+#   ./scripts/build-wasm.sh            # multi-threaded (nightly + atomics + shared memory)
+#   ./scripts/build-wasm.sh --single   # single-threaded (stable fallback)
+
+[alias]
+wasm-single = "build -p rts-wasm --release --target wasm32-unknown-unknown"
+wasm-threads = "build -p rts-wasm --release --target wasm32-unknown-unknown --features parallel -Z build-std=panic_abort,std"

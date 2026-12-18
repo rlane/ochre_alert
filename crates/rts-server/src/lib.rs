@@ -1,0 +1,15 @@
+//! Authoritative multi-core multiplayer server library (`rts-server`) for **Ochre Alert**.
+//!
+//! Exposes [`GameServer::spawn`] so integration tests and `crates/rts-soak` can launch real
+//! WebSocket servers in-process on ephemeral ports (`127.0.0.1:0`), inspect authoritative state,
+//! verify FoW anti-leakage and mid-match reconnect parity, and verify Zstd replays.
+
+pub mod replay;
+pub mod server;
+pub mod sim_adapter;
+
+pub use replay::{
+    ReplayCommandEntry, ReplayError, ReplayHeader, ReplayMatchEnded, ReplayReader, ReplayRecorder,
+    ReplaySummary, REPLAY_MAGIC,
+};
+pub use server::{GameServer, ServerConfig, ServerHandle, ServerMetrics, ServerShutdownReport};

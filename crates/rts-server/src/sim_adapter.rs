@@ -1,0 +1,562 @@
+//! Adapter layer translating between `rts-sim::World` and `rts-proto` wire types.
+//!
+//! Keeping all simulation-to-protocol translation in this single module cleanly isolates
+//! `rts-server`'s async networking, lobbies, and replay engine from `rts-sim` internals.
+
+use std::collections::BTreeMap;
+
+use rts_proto::{
+    quantize_angle, quantize_ballistic_vel, quantize_coord, quantize_height, quantize_hp,
+    quantize_radius, quantize_ratio, quantize_vel, BuildingQueueState, FireBallisticEvent,
+    FortifyMode, ImpactEvent, LobbyConfigData, MatchEndReason, NetCommand, OmniscientTickView,
+    PlayerEconomyState, PlayerMatchStats, QuantizedBuilding, QuantizedScrap, QuantizedUnit,
+    ShotFxEvent, NET_CMD_FLAG_SHIFT_QUEUE,
+};
+use rts_sim::types::{
+    BuildingKind, MatchConfig, MatchStatus, PlayerCommand, PlayerSlotConfig, UnitKind,
+    BLDG_FLAG_ALIVE, PASSIVE_INCOME_PER_SEC, SCRAP_FLAG_ACTIVE, STARTING_CREDITS,
+    UNIT_FLAG_ALIVE,
+};
+use rts_sim::World;
+
+/// Player slot metadata needed to construct a `MatchConfig`.
+#[derive(Debug, Clone)]
+pub struct MatchSlotSpec {
+    pub player_id: u8,
+    pub team_id: u8,
+    pub is_ai: bool,
+    pub name: String,
+}
+
+/// Extracted omniscient view + per-team full-resolution FoW grids for one server tick.
+pub struct ExtractedTickData {
+    pub omniscient: OmniscientTickView,
+    pub team_fow: BTreeMap<u8, Vec<u8>>,
+}
+
+/// Builds a fresh authoritative `rts_sim::World` from lobby settings and slot roster.
+pub fn create_match_world(lobby: &LobbyConfigData, slots: &[MatchSlotSpec]) -> World {
+    let players: Vec<PlayerSlotConfig> = slots
+        .iter()
+        .map(|s| PlayerSlotConfig {
+            player_id: s.player_id,
+            team_id: s.team_id,
+            is_ai: s.is_ai,
+            name: s.name.clone(),
+        })
+        .collect();
+
+    let team_count = lobby.team_count.clamp(2, rts_sim::MAX_TEAMS as u8);
+    let unit_cap = if lobby.unit_cap_per_player == 0 {
+        if players.len() <= 8 {
+            60
+        } else if players.len() <= 16 {
+            50
+        } else {
+            45
+        }
+    } else {
+        lobby.unit_cap_per_player
+    };
+
+    let cfg = MatchConfig {
+        seed: lobby.map_seed,
+        map_width: (lobby.map_width as u32).clamp(64, 512),
+        map_height: (lobby.map_height as u32).clamp(64, 512),
+        biome: rts_sim::types::MapBiome::TemperateTown,
+        team_count,
+        unit_cap_per_player: unit_cap,
+        starting_credits: STARTING_CREDITS,
+        passive_income_per_sec: PASSIVE_INCOME_PER_SEC,
+        players,
+    };
+
+    World::new_match(cfg)
+}
+
+/// Translates a wire [`NetCommand`] into an authoritative [`PlayerCommand`] and applies it to `world`.
+pub fn apply_net_command(world: &mut World, player_id: u8, flags: u8, cmd: &NetCommand) {
+    let shift_queue = (flags & NET_CMD_FLAG_SHIFT_QUEUE) != 0;
+    match cmd {
+        NetCommand::Move { unit_ids, x, z } => {
+            world.apply_player_command(PlayerCommand::Move {
+                player_id,
+                unit_ids: unit_ids.clone(),
+                x: *x,
+                z: *z,
+                shift_queue,
+            });
+        }
+        NetCommand::FormationMove {
+            unit_ids,
+            x,
+            z,
+            facing_rad,
+            spacing,
+        } => {
+            world.apply_player_command(PlayerCommand::FormationMove {
+                player_id,
+                unit_ids: unit_ids.clone(),
+                center_x: *x,
+                center_z: *z,
+                facing_rad: *facing_rad,
+                spacing: *spacing,
+                shift_queue,
+            });
+        }
+        NetCommand::AttackMove { unit_ids, x, z } => {
+            world.apply_player_command(PlayerCommand::AttackMove {
+                player_id,
+                unit_ids: unit_ids.clone(),
+                x: *x,
+                z: *z,
+                shift_queue,
+            });
+        }
+        NetCommand::AttackEntity {
+            unit_ids,
+            target_entity_id,
+        } => {
+            world.apply_player_command(PlayerCommand::AttackEntity {
+                player_id,
+                unit_ids: unit_ids.clone(),
+                target_id: *target_entity_id,
+                shift_queue,
+            });
+        }
+        NetCommand::Stop { unit_ids } => {
+            world.apply_player_command(PlayerCommand::Stop {
+                player_id,
+                unit_ids: unit_ids.clone(),
+            });
+        }
+        NetCommand::Fortify { unit_ids, mode } => {
+            let enable = match mode {
+                FortifyMode::Toggle => None,
+                FortifyMode::Fortify => Some(true),
+                FortifyMode::Unfortify => Some(false),
+            };
+            world.apply_player_command(PlayerCommand::Fortify {
+                player_id,
+                unit_ids: unit_ids.clone(),
+                enable,
+                shift_queue,
+            });
+        }
+        NetCommand::Garrison {
+            unit_ids,
+            building_id,
+        } => {
+            world.apply_player_command(PlayerCommand::Garrison {
+                player_id,
+                unit_ids: unit_ids.clone(),
+                building_id: *building_id,
+                shift_queue,
+            });
+        }
+        NetCommand::Ungarrison { building_id } => {
+            world.apply_player_command(PlayerCommand::Ungarrison {
+                player_id,
+                building_id: *building_id,
+            });
+        }
+        NetCommand::BuildOrder {
+            engineer_id,
+            building_kind,
+            x,
+            z,
+        } => {
+            if let Some(kind) = BuildingKind::from_u8(*building_kind) {
+                world.apply_player_command(PlayerCommand::BuildOrder {
+                    player_id,
+                    engineer_id: *engineer_id,
+                    kind,
+                    x: *x,
+                    z: *z,
+                    shift_queue,
+                });
+            }
+        }
+        NetCommand::RepairOrAssist {
+            engineer_ids,
+            building_id,
+        } => {
+            world.apply_player_command(PlayerCommand::RepairOrAssist {
+                player_id,
+                engineer_ids: engineer_ids.clone(),
+                building_id: *building_id,
+                shift_queue,
+            });
+        }
+        NetCommand::CollectScrap {
+            engineer_ids,
+            scrap_id,
+            x,
+            z,
+        } => {
+            world.apply_player_command(PlayerCommand::CollectScrap {
+                player_id,
+                engineer_ids: engineer_ids.clone(),
+                scrap_id: *scrap_id,
+                x: *x,
+                z: *z,
+                radius: 24.0,
+                shift_queue,
+            });
+        }
+        NetCommand::ToggleAutoRepair {
+            engineer_ids,
+            enabled,
+        } => {
+            for &eid in engineer_ids {
+                if let Some(ui) = world.units.index_of(eid) {
+                    if world.units.owner[ui] == player_id {
+                        let auto_reclaim = world.units.auto_reclaim[ui] != 0;
+                        let rcx = world.units.reclaim_center_x[ui];
+                        let rcz = world.units.reclaim_center_z[ui];
+                        let rad = world.units.reclaim_radius[ui];
+                        world.apply_player_command(PlayerCommand::EngineerAutoMode {
+                            player_id,
+                            engineer_ids: vec![eid],
+                            auto_repair: *enabled,
+                            auto_reclaim,
+                            reclaim_center_x: rcx,
+                            reclaim_center_z: rcz,
+                            reclaim_radius: rad,
+                        });
+                    }
+                }
+            }
+        }
+        NetCommand::ToggleAreaCollect {
+            engineer_ids,
+            enabled,
+            center_x,
+            center_z,
+            radius,
+        } => {
+            for &eid in engineer_ids {
+                if let Some(ui) = world.units.index_of(eid) {
+                    if world.units.owner[ui] == player_id {
+                        let auto_repair = world.units.auto_repair[ui] != 0;
+                        world.apply_player_command(PlayerCommand::EngineerAutoMode {
+                            player_id,
+                            engineer_ids: vec![eid],
+                            auto_repair,
+                            auto_reclaim: *enabled,
+                            reclaim_center_x: *center_x,
+                            reclaim_center_z: *center_z,
+                            reclaim_radius: *radius,
+                        });
+                    }
+                }
+            }
+        }
+        NetCommand::HelipadReload {
+            unit_ids,
+            helipad_id,
+        } => {
+            world.apply_player_command(PlayerCommand::HelipadReload {
+                player_id,
+                heli_ids: unit_ids.clone(),
+                helipad_id: *helipad_id,
+                shift_queue,
+            });
+        }
+        NetCommand::QueueUnit {
+            building_id,
+            unit_kind,
+            count,
+        } => {
+            if let Some(kind) = UnitKind::from_u8(*unit_kind) {
+                let n = (*count).clamp(1, 16);
+                for _ in 0..n {
+                    world.apply_player_command(PlayerCommand::QueueUnit {
+                        player_id,
+                        building_id: *building_id,
+                        kind,
+                    });
+                }
+            }
+        }
+        NetCommand::CancelQueue {
+            building_id,
+            slot_index,
+        } => {
+            world.apply_player_command(PlayerCommand::CancelQueue {
+                player_id,
+                building_id: *building_id,
+                slot: *slot_index as usize,
+            });
+        }
+        NetCommand::CancelBuilding { building_id } => {
+            world.apply_player_command(PlayerCommand::CancelQueue {
+                player_id,
+                building_id: *building_id,
+                slot: usize::MAX,
+            });
+        }
+        NetCommand::SetRally {
+            building_id,
+            x,
+            z,
+            target_entity_id: _,
+        } => {
+            world.apply_player_command(PlayerCommand::SetRally {
+                player_id,
+                building_id: *building_id,
+                x: *x,
+                z: *z,
+            });
+        }
+    }
+}
+
+/// Extracts the omniscient quantized snapshot and per-team full-resolution FoW grids from `world`.
+pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
+    let w = world.terrain.width as u16;
+    let h = world.terrain.height as u16;
+    let cell_count = (w as usize) * (h as usize);
+
+    // 1. Units + authoritative per-team visibility bitmask
+    let u = &world.units;
+    let mut units = Vec::with_capacity(u.len());
+    let mut unit_team_vis_mask = Vec::with_capacity(u.len());
+    for i in 0..u.len() {
+        if (u.flags[i] & UNIT_FLAG_ALIVE) == 0 {
+            continue;
+        }
+        let mut vis_mask = 0u32;
+        for &team in team_ids {
+            if team < 32 && world.is_unit_visible_to_team(i, team) {
+                vis_mask |= 1u32 << team;
+            }
+        }
+        unit_team_vis_mask.push(vis_mask);
+        units.push(QuantizedUnit {
+            entity_id: u.ids[i],
+            kind: u.kind[i],
+            team: u.team[i],
+            owner: u.owner[i],
+            pos_x: quantize_coord(u.pos_x[i]),
+            pos_z: quantize_coord(u.pos_z[i]),
+            pos_y: quantize_height(u.pos_y[i]),
+            vel_x: quantize_vel(u.vel_x[i]),
+            vel_z: quantize_vel(u.vel_z[i]),
+            hull_heading: quantize_angle(u.hull_heading[i]),
+            turret_heading: quantize_angle(u.turret_heading[i]),
+            hp: quantize_hp(u.hp[i]),
+            flags: (u.flags[i] & 0xFFFF) as u16,
+            rocket_count: u.rocket_count[i],
+        });
+    }
+
+    // 2. Buildings + production queues + per-player building count
+    let b = &world.buildings;
+    let mut buildings = Vec::with_capacity(b.len());
+    let mut production_queues = Vec::new();
+    let mut bldg_counts: BTreeMap<u8, u8> = BTreeMap::new();
+
+    for i in 0..b.len() {
+        if (b.flags[i] & BLDG_FLAG_ALIVE) == 0 {
+            continue;
+        }
+        let kind = BuildingKind::from_u8(b.kind[i]).unwrap_or(BuildingKind::Barracks);
+        if kind.is_production() {
+            let e = bldg_counts.entry(b.owner[i]).or_insert(0);
+            *e = e.saturating_add(1);
+        }
+        buildings.push(QuantizedBuilding {
+            entity_id: b.ids[i],
+            kind: b.kind[i],
+            team: b.team[i],
+            owner: b.owner[i],
+            pos_x: quantize_coord(b.pos_x[i]),
+            pos_z: quantize_coord(b.pos_z[i]),
+            pos_y: quantize_height(b.pos_y[i]),
+            hp: quantize_hp(b.hp[i]),
+            build_progress: quantize_ratio(b.build_progress[i]),
+            garrison_count: b.garrison_count[i],
+            flags: b.flags[i],
+            footprint_x: b.footprint_x[i],
+            footprint_z: b.footprint_z[i],
+        });
+
+        let q = &b.queue[i];
+        if !q.items.is_empty() {
+            let first_time = q.items[0].build_time_sec().max(0.1);
+            let prog = (q.progress_sec / first_time).clamp(0.0, 1.0);
+            production_queues.push(BuildingQueueState {
+                building_id: b.ids[i],
+                progress_q8: quantize_ratio(prog),
+                queue: q.items.iter().map(|k| *k as u8).collect(),
+            });
+        }
+    }
+
+    // 3. Scrap + authoritative per-team visibility bitmask
+    let s = &world.scrap;
+    let mut scrap = Vec::with_capacity(s.len());
+    let mut scrap_team_vis_mask = Vec::with_capacity(s.len());
+    for i in 0..s.len() {
+        if (s.flags[i] & SCRAP_FLAG_ACTIVE) == 0 {
+            continue;
+        }
+        let mut vis_mask = 0u32;
+        for &team in team_ids {
+            if team < 32 && world.is_scrap_visible_to_team(i, team) {
+                vis_mask |= 1u32 << team;
+            }
+        }
+        scrap_team_vis_mask.push(vis_mask);
+        scrap.push(QuantizedScrap {
+            entity_id: s.ids[i],
+            pos_x: quantize_coord(s.pos_x[i]),
+            pos_y: quantize_height(s.pos_y[i]),
+            pos_z: quantize_coord(s.pos_z[i]),
+            rotation: quantize_angle(s.rotation[i]),
+            credit_value: s.credit_value[i],
+            source_kind: s.source_kind[i],
+            flags: s.flags[i],
+        });
+    }
+
+    // 4. Per-player economy states
+    let mut players = Vec::with_capacity(world.players.len());
+    for p in &world.players {
+        let bcount = *bldg_counts.get(&p.player_id).unwrap_or(&0);
+        let respawn_ticks = (p.engineer_respawn_timer.max(0.0) * (rts_sim::SIM_TICK_HZ as f32))
+            .round() as u16;
+        players.push(PlayerEconomyState {
+            player_id: p.player_id,
+            team_id: p.team_id,
+            credits: p.credits.max(0.0).round() as u32,
+            income_tenths_per_sec: (p.passive_income_per_sec.max(0.0) * 10.0).round() as u16,
+            unit_count: p.unit_count,
+            unit_cap: p.unit_cap,
+            engineer_respawn_ticks: respawn_ticks,
+            building_count: bcount,
+            alive: bcount > 0 || p.unit_count > 0 || !p.has_built_production,
+        });
+    }
+
+    // 5. Fire-and-forget ballistic & explosion FX from current tick
+    let shot_fx: Vec<ShotFxEvent> = world
+        .fx
+        .shots
+        .iter()
+        .map(|e| ShotFxEvent {
+            kind: e.kind as u8,
+            team: e.team,
+            origin_x: quantize_coord(e.origin[0]),
+            origin_y: quantize_height(e.origin[1]),
+            origin_z: quantize_coord(e.origin[2]),
+            end_x: quantize_coord(e.end[0]),
+            end_y: quantize_height(e.end[1]),
+            end_z: quantize_coord(e.end[2]),
+        })
+        .collect();
+
+    let ballistics: Vec<FireBallisticEvent> = world
+        .fx
+        .ballistics
+        .iter()
+        .map(|e| FireBallisticEvent {
+            kind: e.kind as u8,
+            team: e.team,
+            origin_x: quantize_coord(e.origin[0]),
+            origin_y: quantize_height(e.origin[1]),
+            origin_z: quantize_coord(e.origin[2]),
+            vel_x: quantize_ballistic_vel(e.velocity[0]),
+            vel_y: quantize_ballistic_vel(e.velocity[1]),
+            vel_z: quantize_ballistic_vel(e.velocity[2]),
+        })
+        .collect();
+
+    let impacts: Vec<ImpactEvent> = world
+        .fx
+        .impacts
+        .iter()
+        .map(|e| ImpactEvent {
+            kind: if e.is_building_collapse {
+                5
+            } else {
+                e.kind as u8
+            },
+            pos_x: quantize_coord(e.pos[0]),
+            pos_y: quantize_height(e.pos[1]),
+            pos_z: quantize_coord(e.pos[2]),
+            radius_q8: quantize_radius(e.radius),
+            flags: u8::from(e.is_building_collapse),
+        })
+        .collect();
+
+    // 6. Per-team full-resolution FoW grids
+    let mut team_fow = BTreeMap::new();
+    for &team in team_ids {
+        if team_fow.contains_key(&team) {
+            continue;
+        }
+        let mut grid = vec![0u8; cell_count];
+        world
+            .fow
+            .write_to_tile_grid(team, &mut grid, world.terrain.width, world.terrain.height);
+        team_fow.insert(team, grid);
+    }
+
+    ExtractedTickData {
+        omniscient: OmniscientTickView {
+            tick: world.tick,
+            map_width: w,
+            map_height: h,
+            units,
+            unit_team_vis_mask,
+            buildings,
+            scrap,
+            scrap_team_vis_mask,
+            players,
+            production_queues,
+            shot_fx,
+            ballistics,
+            impacts,
+        },
+        team_fow,
+    }
+}
+
+/// Checks if the authoritative match has reached victory or tick limit.
+pub fn check_match_end(
+    world: &World,
+    tick_limit: Option<u32>,
+) -> Option<(u8, MatchEndReason, Vec<PlayerMatchStats>)> {
+    let outcome = match world.match_status {
+        MatchStatus::Victory { winning_team } => Some((winning_team, MatchEndReason::Elimination)),
+        MatchStatus::Draw => Some((255, MatchEndReason::Elimination)),
+        MatchStatus::InProgress => {
+            if let Some(limit) = tick_limit {
+                if world.tick >= limit {
+                    Some((255, MatchEndReason::TickLimit))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+    }?;
+
+    let stats: Vec<PlayerMatchStats> = world
+        .players
+        .iter()
+        .map(|p| PlayerMatchStats {
+            player_id: p.player_id,
+            team_id: p.team_id,
+            units_produced: p.unit_count as u32 + p.units_lost,
+            units_lost: p.units_lost,
+            buildings_destroyed: p.units_killed,
+            scrap_collected: p.total_scrap_collected,
+        })
+        .collect();
+
+    Some((outcome.0, outcome.1, stats))
+}

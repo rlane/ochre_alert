@@ -1,0 +1,392 @@
+# Ochre Alert — Binary Network Protocol Specification (v1)
+
+This document defines the authoritative multiplayer binary wire protocol implemented in `crates/rts-proto` and served by `crates/rts-server` over WebSockets (and cleanly portable to WebTransport/WebRTC DataChannels).
+
+All multi-byte integers and floats are **little-endian** (matching x86_64, ARM64, `wasm32`, and JavaScript `DataView(..., true)`).
+
+---
+
+## 1. Framing & Versioning
+
+- **Transport:** Binary WebSocket messages (RFC 6455 opcode `0x02`). Each WebSocket binary frame contains **exactly one** protocol packet.
+- **Stream / Replay Framing:** When written to files or byte streams (e.g., Zstd replays), packets are prefixed with a `u32` LE byte length.
+- **Packet Envelope:**
+  - Byte `0`: `opcode: u8`
+    - `0x01 ..= 0x7F`: Client → Server (`ClientMessage`)
+    - `0x81 ..= 0xFF`: Server → Client (`ServerMessage`)
+  - Bytes `1 .. N`: Opcode-specific payload.
+- **Constants:**
+  - `PROTOCOL_VERSION: u16 = 1`
+  - `DEFAULT_TICK_HZ: u16 = 20` (`50 ms` per tick)
+  - `MAX_PLAYERS: u8 = 32`
+  - `OMNISCIENT_TEAM: u8 = 255`
+  - `AUTO_TEAM: u8 = 255`
+  - `NO_PLAYER: u8 = 255`
+
+### Common Primitive Encodings
+- `bool`: `u8` (`0 = false`, `1 = true`).
+- `String` (short): `len: u8` (max 64 bytes) followed by `len` UTF-8 bytes.
+- `String` (message): `len: u16` (max 1024 bytes) followed by `len` UTF-8 bytes.
+- `Vec<T>` (short, `u8` count): `count: u8` followed by `count` items.
+- `Vec<T>` (standard, `u16` count): `count: u16` followed by `count` items.
+- `Vec<u8>` (byte blob): `len: u32` followed by `len` bytes.
+
+---
+
+## 2. Quantization Math
+
+| Quantity | Wire Type | Formula (`encode`) | Formula (`decode`) | Range & Precision |
+| :--- | :---: | :--- | :--- | :--- |
+| World `x`, `z` | `u16` | `floor(clamp(v, 0.0, 1023.984) * 64.0)` | `q / 64.0` | `[0, 1023.984]` tiles, `0.0156` tile (tile-boundary preserving) |
+| World `y` (height) | `i16` | `round(clamp(v, -512.0, 511.984) * 64.0)` | `q / 64.0` | `[-512, 511.984]` tiles, `0.0156` tile |
+| Unit velocity `vx`, `vz` | `i8` | `round(clamp(v, -15.875, 15.875) * 8.0)` | `q / 8.0` | `[-15.875, 15.875]` tiles/s, `0.125` |
+| Ballistic velocity `vx,vy,vz` | `i16` | `round(clamp(v, -512.0, 511.984) * 64.0)` | `q / 64.0` | `[-512, 511.984]` tiles/s, `0.0156` |
+| Heading / Rotation (rad) | `u8` | `round(rem_euclid(rad, 2π) / 2π * 256) & 0xFF` | `q * (2π / 256.0)` | `[0, 2π)`, `0.0245 rad` (`~1.4°`) |
+| Normalized ratio (`0..1`) | `u8` | `round(clamp(r, 0.0, 1.0) * 255.0)` | `q / 255.0` | `[0.0, 1.0]`, `0.39%` |
+| Hit Points (`hp`, `max_hp`) | `u16` | `round(clamp(hp, 0.0, 65535.0))` | `q as f32` | `[0, 65535]`, exact integer |
+| Zoom level | `u16` | `round(clamp(z, 0.0, 1023.984) * 64.0)` | `q / 64.0` | `[0, 1023.984]` |
+
+---
+
+## 3. Fog of War Wire Encodings
+
+Per-tile FoW state values match `docs/WASM_BRIDGE_ABI.md`:
+- `0` = `Unexplored`
+- `1` = `Shroud` (explored, no live vision)
+- `2` = `Visible` (live shared team vision)
+
+### 3.1 Full Grid RLE (`encode_fow_rle` / `decode_fow_rle`)
+Used in `FullBaselineSnapshot` to compress `map_width * map_height` bytes (e.g., 65,536 bytes for 256×256) down to ~16 B – 3 KB.
+
+Stream of runs until `map_width * map_height` cells are decoded:
+- Read `header: u8`:
+  - `state = (header >> 6) & 0x03` (`0`, `1`, or `2`)
+  - `extended = (header & 0x20) != 0`
+  - If `!extended`: `run_len = (header & 0x1F) + 1` (`1 ..= 32` cells in **1 byte**)
+  - If `extended`: read `lo: u8`; `run_len = (((header & 0x1F) << 8) | lo) + 1` (`1 ..= 8192` cells in **2 bytes**)
+
+### 3.2 Incremental Patch (`FowPatchRun`)
+Used in `DeltaSnapshot` to send only cells whose FoW state changed since `base_tick`:
+- `start_idx: u32` (row-major tile index `z * map_width + x`)
+- `len: u16` (contiguous run length `>= 1`)
+- `state: u8` (`0`, `1`, or `2`)
+Total: **7 bytes per changed run**.
+
+---
+
+## 4. Client → Server Messages (`0x01 ..= 0x0A`)
+
+### `0x01 JoinLobby`
+Sent immediately after opening the WebSocket connection (for initial join, spectator join, or mid-match reconnect).
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `protocol_version` | `u16` | Must equal `PROTOCOL_VERSION` (`1`) |
+| `role` | `u8` | `0 = Player`, `1 = Spectator` |
+| `preferred_team` | `u8` | `0..=31`, or `255` (`AUTO_TEAM`) |
+| `reconnect_token` | `u64` | `0` for new session; non-zero token from previous `MatchStart` to seamlessly reconnect mid-match |
+| `player_name` | `ShortString` | Display name (`u8` len <= 32 + UTF-8) |
+
+### `0x02 LobbyConfig`
+Sent by the lobby host (or any player before start in open lobbies) to configure map/teams/AI and optionally start the match.
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `map_seed` | `u64` | Deterministic map generation seed |
+| `map_width` | `u16` | Map width in tiles (default `256`) |
+| `map_height` | `u16` | Map height in tiles (default `256`) |
+| `team_count` | `u8` | Number of teams (`2..=32`, e.g. `2` for 1v1..16v16, `4` for 4v4v4v4 / 8v8v8v8) |
+| `max_players` | `u8` | Total player slots (`2..=32`) |
+| `unit_cap_per_player` | `u16` | Per-player unit cap (`0` = auto-scale by lobby size) |
+| `ai_backfill` | `bool` | Fill empty player slots (and optionally disconnected slots) with AI bots |
+| `ai_difficulty` | `u8` | `0 = Easy`, `1 = Normal`, `2 = Hard` |
+| `start_match` | `bool` | `true` to transition lobby into active match |
+
+### `0x03 PlayerCommand`
+Authoritative gameplay order. The server validates entity ownership, credits, unit caps, and terrain before applying to `rts-sim::World`.
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `client_seq` | `u32` | Client-monotonic command sequence number |
+| `flags` | `u8` | Bit 0 (`0x01`): `NET_CMD_FLAG_SHIFT_QUEUE` |
+| `cmd_opcode` | `u8` | Sub-opcode (`0x01..=0x12`) |
+| `cmd_payload` | varies | Sub-opcode payload below |
+
+#### `NetCommand` Sub-Opcodes
+| Opcode | Name | Payload Fields |
+| :---: | :--- | :--- |
+| `0x01` | `Move` | `unit_ids: Vec<u32>` (`u16` len), `x: f32`, `z: f32` |
+| `0x02` | `FormationMove` | `unit_ids: Vec<u32>`, `x: f32`, `z: f32`, `facing_rad: f32`, `spacing: f32` |
+| `0x03` | `AttackMove` | `unit_ids: Vec<u32>`, `x: f32`, `z: f32` |
+| `0x04` | `AttackEntity` | `unit_ids: Vec<u32>`, `target_entity_id: u32` |
+| `0x05` | `Stop` | `unit_ids: Vec<u32>` |
+| `0x06` | `Fortify` | `unit_ids: Vec<u32>`, `mode: u8` (`0=Toggle`, `1=Fortify`, `2=Unfortify`) |
+| `0x07` | `Garrison` | `unit_ids: Vec<u32>`, `building_id: u32` |
+| `0x08` | `Ungarrison` | `building_id: u32` |
+| `0x09` | `BuildOrder` | `engineer_id: u32`, `building_kind: u8`, `x: f32`, `z: f32` |
+| `0x0A` | `RepairOrAssist` | `engineer_ids: Vec<u32>`, `building_id: u32` |
+| `0x0B` | `CollectScrap` | `engineer_ids: Vec<u32>`, `scrap_id: u32` (`0`=nearest to `(x,z)`), `x: f32`, `z: f32` |
+| `0x0C` | `ToggleAutoRepair` | `engineer_ids: Vec<u32>`, `enabled: bool` |
+| `0x0D` | `ToggleAreaCollect` | `engineer_ids: Vec<u32>`, `enabled: bool`, `center_x: f32`, `center_z: f32`, `radius: f32` |
+| `0x0E` | `HelipadReload` | `unit_ids: Vec<u32>`, `helipad_id: u32` (`0`=nearest friendly Helipad) |
+| `0x0F` | `QueueUnit` | `building_id: u32`, `unit_kind: u8`, `count: u8` (`1..=16`) |
+| `0x10` | `CancelQueue` | `building_id: u32`, `slot_index: u8` |
+| `0x11` | `CancelBuilding` | `building_id: u32` |
+| `0x12` | `SetRally` | `building_id: u32`, `x: f32`, `z: f32`, `target_entity_id: u32` (`0` if world point) |
+
+### `0x04 TeamPing`
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `ping_kind` | `u8` | `0=Attack`, `1=Defend`, `2=ScrapHere`, `3=NeedRepair`, `4=Alert` |
+| `x` | `u16` | Quantized world X |
+| `z` | `u16` | Quantized world Z |
+
+### `0x05 TeamDrawStroke`
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `stroke_id` | `u32` | Client-generated stroke identifier |
+| `points` | `Vec<(u16, u16)>` | `u8` count (max 64) of quantized `(x, z)` polyline vertices |
+
+### `0x06 CameraInterest`
+Sent periodically (~5–10 Hz when camera moves) to drive server interest/priority tiering.
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `min_x`, `min_z`, `max_x`, `max_z` | `u16 × 4` | Quantized visible world frustum AABB |
+| `zoom_level` | `u16` | Quantized camera altitude/zoom |
+
+### `0x07 SnapshotAck`
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `ack_tick` | `u32` | Highest snapshot tick received and applied by client |
+
+### `0x08 Ping`
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `client_time_ms` | `u64` | Client monotonic millisecond timestamp |
+
+### `0x09 Pong`
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `server_time_ms` | `u64` | Echoed timestamp from Server `0x89 Ping` |
+
+### `0x0A SetSpectatorView`
+Only valid for spectators; immediately triggers a fresh `FullBaselineSnapshot` for the selected view.
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `team_id` | `u8` | `255` (`OMNISCIENT_TEAM`) or `0..=31` to watch a specific team's FoW |
+
+---
+
+## 5. Server → Client Messages (`0x81 ..= 0x8F`)
+
+### `0x81 LobbyState`
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `protocol_version` | `u16` | Server protocol version (`1`) |
+| `your_player_id` | `u8` | Assigned player slot (`255` if spectator) |
+| `your_team_id` | `u8` | Assigned team (`255` if spectator) |
+| `is_host` | `bool` | Whether this client controls lobby config/start |
+| `match_started` | `bool` | Whether match is live |
+| `config` | `LobbyConfigData` | Same fields as `0x02 LobbyConfig` (excluding `start_match`) |
+| `slots` | `Vec<LobbySlotInfo>` | `u8` count of `(player_id: u8, team_id: u8, is_ai: bool, is_connected: bool, is_spectator: bool, name: ShortString)` |
+
+### `0x82 MatchStart`
+Sent on match start, spectator join, and mid-match reconnect before `FullBaselineSnapshot`.
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `map_seed` | `u64` | Deterministic terrain/map seed |
+| `map_width` | `u16` | Terrain grid width |
+| `map_height` | `u16` | Terrain grid height |
+| `tick_hz` | `u16` | Fixed tick rate (`20`) |
+| `your_player_id` | `u8` | Assigned player ID (`255` for spectator) |
+| `your_team_id` | `u8` | Assigned team ID (`255` for omniscient spectator) |
+| `is_spectator` | `bool` | `true` if spectator |
+| `reconnect_token` | `u64` | Secret session token used in `JoinLobby` to reconnect mid-match |
+| `unit_cap` | `u16` | Effective per-player unit cap |
+| `roster` | `Vec<PlayerRosterEntry>` | `u8` count of `(player_id: u8, team_id: u8, is_ai: bool, name: ShortString)` |
+
+### `0x83 FullBaselineSnapshot`
+Sent once on match start, on mid-match reconnect, on spectator view switch, or if a client falls past the server's delta history window. Strictly filtered to `viewer_team`'s Fog of War.
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `tick` | `u32` | Authoritative simulation tick |
+| `map_width` | `u16` | Map width |
+| `map_height` | `u16` | Map height |
+| `viewer_team` | `u8` | Team ID (`255` = omniscient) |
+| `fow_rle` | `ByteBlob` | RLE-encoded FoW grid (`u32` len + bytes) |
+| `players` | `Vec<PlayerEconomyState>` | `u8` count of economy/cap snapshots (own player, or all players for omniscient spectator) |
+| `production_queues` | `Vec<BuildingQueueState>` | `u16` count of active production queues (own buildings, or all for omniscient spectator) |
+| `units` | `Vec<QuantizedUnit>` | `u16` count of all currently visible units |
+| `buildings` | `Vec<QuantizedBuilding>` | `u16` count of visible + explored-shroud buildings |
+| `scrap` | `Vec<QuantizedScrap>` | `u16` count of all currently visible scrap piles |
+
+### `0x84 DeltaSnapshot`
+Sent every tick (or per interest tier) containing only FoW-culled creations, dirty-masked field updates, destructions, changed FoW runs, updated economy/queues, and fire-and-forget ballistic FX.
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `tick` | `u32` | Authoritative simulation tick |
+| `base_tick` | `u32` | Previous snapshot tick this delta applies on top of |
+| `players` | `Vec<PlayerEconomyState>` | `u8` count (only entries that changed since `base_tick`) |
+| `production_queues` | `Vec<BuildingQueueState>` | `u16` count (only queues that changed since `base_tick`) |
+| `fow_patch` | `Vec<FowPatchRun>` | `u16` count of changed FoW tile runs |
+| `units_created` | `Vec<QuantizedUnit>` | `u16` count of newly visible / spawned units |
+| `units_updated` | `Vec<UnitDelta>` | `u16` count of mutated visible units |
+| `units_destroyed` | `Vec<u32>` | `u16` count of entity IDs that died or left team vision |
+| `buildings_created` | `Vec<QuantizedBuilding>` | `u16` count |
+| `buildings_updated` | `Vec<BuildingDelta>` | `u16` count |
+| `buildings_destroyed` | `Vec<u32>` | `u16` count |
+| `scrap_created` | `Vec<QuantizedScrap>` | `u16` count |
+| `scrap_updated` | `Vec<ScrapDelta>` | `u16` count |
+| `scrap_destroyed` | `Vec<u32>` | `u16` count |
+| `shot_fx` | `Vec<ShotFxEvent>` | `u16` count of one-shot small-arms tracers (FoW culled) |
+| `ballistics` | `Vec<FireBallisticEvent>` | `u16` count of ordnance spawn events (FoW culled) |
+| `impacts` | `Vec<ImpactEvent>` | `u16` count of impact/explosion events (FoW culled) |
+
+### `0x85 TeamPingBroadcast`
+Delivered ONLY to teammates (and omniscient spectators).
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `sender_player_id` | `u8` | Player who sent ping |
+| `team_id` | `u8` | Team ID |
+| `ping_kind` | `u8` | Ping kind (`0..=4`) |
+| `x`, `z` | `u16 × 2` | Quantized world position |
+| `tick` | `u32` | Server tick |
+
+### `0x86 TeamDrawBroadcast`
+Delivered ONLY to teammates (and omniscient spectators).
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `sender_player_id` | `u8` | Player who drew stroke |
+| `team_id` | `u8` | Team ID |
+| `stroke_id` | `u32` | Stroke identifier |
+| `tick` | `u32` | Server tick |
+| `points` | `Vec<(u16, u16)>` | `u8` count of quantized `(x, z)` points |
+
+### `0x87 MatchEnded`
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `tick` | `u32` | Final tick |
+| `winning_team` | `u8` | Winning team ID (`255` = draw) |
+| `reason` | `u8` | `0=Elimination`, `1=TickLimit`, `2=Surrender` |
+| `stats` | `Vec<PlayerMatchStats>` | `u8` count of `(player_id: u8, team_id: u8, units_produced: u32, units_lost: u32, buildings_destroyed: u32, scrap_collected: u32)` |
+
+### `0x88 Pong`
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `client_time_ms` | `u64` | Echoed timestamp from Client `0x08 Ping` |
+| `server_tick` | `u32` | Current server tick |
+
+### `0x89 Ping`
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `server_time_ms` | `u64` | Server timestamp |
+
+### `0x8F Error`
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `code` | `u8` | `0=ProtocolMismatch`, `1=LobbyFull`, `2=InvalidToken`, `3=InvalidCommand`, `4=MatchAlreadyStarted`, `5=Unauthorized`, `6=Internal` |
+| `message` | `MessageString` | Human-readable error detail (`u16` len + UTF-8) |
+
+---
+
+## 6. Quantized Entity & Delta Layouts
+
+### 6.1 `QuantizedUnit` (21 bytes)
+| Field | Type | Size | Notes |
+| :--- | :---: | :---: | :--- |
+| `entity_id` | `u32` | 4 B | Stable entity ID |
+| `kind` | `u8` | 1 B | `0=Engineer, 1=Infantry, 2=Tank, 3=Helicopter` |
+| `team` | `u8` | 1 B | Team ID |
+| `owner` | `u8` | 1 B | Owner player ID |
+| `pos_x`, `pos_z` | `u16 × 2` | 4 B | Quantized (`* 64`) |
+| `pos_y` | `i16` | 2 B | Quantized height (`* 64`) |
+| `vel_x`, `vel_z` | `i8 × 2` | 2 B | Quantized velocity (`* 8`) |
+| `hull_heading` | `u8` | 1 B | `0..=255` |
+| `turret_heading` | `u8` | 1 B | `0..=255` |
+| `hp` | `u16` | 2 B | Exact rounded HP |
+| `flags` | `u16` | 2 B | Low 16 bits of ABI `UNIT_FLAG_*` (`UNIT_FLAG_SELECTED` cleared on wire) |
+| `rocket_count` | `u8` | 1 B | `0..=8` for Helicopter (masked `0` for non-heli) |
+
+*(Total: 22 bytes on creation)*
+
+### 6.2 `UnitDelta` (5 + changed fields bytes; typical moving unit = **10–13 bytes**)
+| Field | Type | Presence |
+| :--- | :---: | :--- |
+| `entity_id` | `u32` | Always (4 B) |
+| `dirty_mask` | `u8` | Always (1 B) |
+| `pos_x`, `pos_z` | `u16 × 2` | If `dirty_mask & 0x01` (4 B) |
+| `pos_y` | `i16` | If `dirty_mask & 0x02` (2 B) |
+| `vel_x`, `vel_z` | `i8 × 2` | If `dirty_mask & 0x04` (2 B) |
+| `hull_heading` | `u8` | If `dirty_mask & 0x08` (1 B) |
+| `turret_heading` | `u8` | If `dirty_mask & 0x10` (1 B) |
+| `hp` | `u16` | If `dirty_mask & 0x20` (2 B) |
+| `flags` | `u16` | If `dirty_mask & 0x40` (2 B) |
+| `rocket_count` | `u8` | If `dirty_mask & 0x80` (1 B) |
+
+### 6.3 `QuantizedBuilding` (21 bytes)
+| Field | Type | Size | Notes |
+| :--- | :---: | :---: | :--- |
+| `entity_id` | `u32` | 4 B | Stable entity ID |
+| `kind` | `u8` | 1 B | `0=Barracks, 1=Factory, 2=Helipad, 3=CivilianSmall, 4=CivilianLarge` |
+| `team` | `u8` | 1 B | Team ID (`255` for neutral/unoccupied civilian) |
+| `owner` | `u8` | 1 B | Owner player ID (`255` for neutral) |
+| `pos_x`, `pos_z` | `u16 × 2` | 4 B | Center world X/Z |
+| `pos_y` | `i16` | 2 B | Base terrain elevation |
+| `hp` | `u16` | 2 B | Current HP |
+| `build_progress` | `u8` | 1 B | `0..=255` (`255 = 1.0` complete) |
+| `garrison_count` | `u8` | 1 B | **Masked to `0` for opposing teams unless revealed** |
+| `flags` | `u16` | 2 B | ABI `BLDG_FLAG_*` (`BLDG_FLAG_SELECTED` cleared on wire) |
+| `footprint_x`, `footprint_z` | `u8 × 2` | 2 B | Tile footprint |
+
+### 6.4 `BuildingDelta` (5 + changed fields bytes)
+- `entity_id: u32`, `dirty_mask: u8`:
+  - `0x01`: `hp: u16`
+  - `0x02`: `build_progress: u8`
+  - `0x04`: `garrison_count: u8`
+  - `0x08`: `flags: u16`
+  - `0x10`: `team: u8`, `owner: u8` (e.g., civilian building garrison ownership change when revealed/friendly)
+
+### 6.5 `QuantizedScrap` (14 bytes)
+- `entity_id: u32`, `pos_x: u16`, `pos_y: i16`, `pos_z: u16`, `rotation: u8`, `credit_value: u16`, `source_kind: u8`, `flags: u8` (15 bytes).
+
+### 6.6 `ScrapDelta` (5 + changed fields bytes)
+- `entity_id: u32`, `dirty_mask: u8`:
+  - `0x01`: `credit_value: u16`
+  - `0x02`: `flags: u8`
+
+### 6.7 Fire-and-Forget Ballistic FX Events
+- **`ShotFxEvent` (14 bytes):** `kind: u8` (`0=RifleTracer, 1=HeliGunTracer`), `team: u8`, `origin_x: u16`, `origin_y: i16`, `origin_z: u16`, `end_x: u16`, `end_y: i16`, `end_z: u16`.
+- **`FireBallisticEvent` (14 bytes):** `kind: u8` (`2=TankShell, 3=Bazooka, 4=HeliRocket`), `team: u8`, `origin_x: u16`, `origin_y: i16`, `origin_z: u16`, `vel_x: i16`, `vel_y: i16`, `vel_z: i16`.
+- **`ImpactEvent` (10 bytes):** `kind: u8` (`ProjectileKind` or `5=BuildingCollapse`, `6=UnitDeath`), `pos_x: u16`, `pos_y: i16`, `pos_z: u16`, `radius_q8: u8` (`radius * 16.0`), `flags: u8`.
+
+### 6.8 `PlayerEconomyState` (16 bytes)
+- `player_id: u8`, `team_id: u8`, `credits: u32`, `income_per_sec: u16` (fixed-point `* 10`, e.g. `100` = `10.0/s`), `unit_count: u16`, `unit_cap: u16`, `engineer_respawn_ticks: u16`, `building_count: u8`, `alive: bool`.
+
+### 6.9 `BuildingQueueState` (6 + queue_len bytes)
+- `building_id: u32`, `progress_q8: u8`, `queue: Vec<u8>` (`u8` count of `UnitKind` values).
+
+---
+
+## 7. Security, Fog-of-War Anti-Leakage & Interest Tiers
+
+1. **Zero Hidden-Unit Leakage:** Before delta encoding, `rts-server` filters every entity through `FowFilter`:
+   - Enemy units are excluded unless their tile is `FowState::Visible (2)` for the viewer's team AND they are neither `UNIT_FLAG_GARRISONED` nor unrevealed `UNIT_FLAG_STEALTH`.
+   - Enemy civilian-building `garrison_count` is masked to `0` unless friendly or explicitly revealed.
+   - Scrap piles are excluded unless their tile is `FowState::Visible (2)` for the viewer's team.
+   - Unexplored buildings (`FowState::Unexplored`) are never sent; buildings in `Shroud` only reflect last-seen state (no live HP/build updates).
+   - Ballistic FX events are culled unless friendly or origin/impact lies within `FowState::Visible (2)`.
+2. **Interest / Priority Tiers:**
+   - **Tier 0 (Full 20 Hz):** All newly created/destroyed visible entities, all visible enemy entities, all friendly entities inside the client's `CameraInterest` bounds (+8-tile margin), and any entity actively shooting or taking HP/flag/rocket changes.
+   - **Tier 1 (Reduced ~6.7 Hz, every 3rd tick):** Off-screen friendly units whose only change is routine movement. Unsent updates remain dirty until flushed so client state never drifts.
+3. **Mid-Match Reconnection:**
+   - On `JoinLobby` with a valid non-zero `reconnect_token`, the server rebinds the WebSocket to the existing player slot, sends `MatchStart` + `FullBaselineSnapshot` (containing current team FoW explored shroud + live vision + all visible entities + current credits/queues), and resumes `DeltaSnapshot` streaming without interrupting other players.
+
+---
+
+## 8. Zstd Replay File Format (`.oareplay`)
+
+Recorded by `rts-server` as a Zstd-compressed binary stream:
+1. **Magic + Header:** `b"OAR1"` (4 bytes) + `protocol_version: u16` + `ReplayHeader` (`map_seed`, `map_width`, `map_height`, `tick_hz`, `keyframe_interval`, `roster`).
+2. **Records (repeated until EOF):**
+   - `record_type: u8` + `payload_len: u32` + `payload`:
+     - `0x01 Keyframe`: `FullBaselineSnapshot` (omniscient `viewer_team = 255`) for instant random-access scrubbing.
+     - `0x02 Delta`: `DeltaSnapshot` (omniscient `viewer_team = 255`) per tick between keyframes.
+     - `0x03 Command`: `(tick: u32, player_id: u8, flags: u8, NetCommand)` audit log of all executed commands.
+     - `0x04 MatchEnded`: final `MatchEnded` payload.

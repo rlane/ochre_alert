@@ -1,0 +1,532 @@
+//! Zstd-compressed omniscient replay recorder, reader, verifier, and keyframe scrubber.
+//!
+//! File format (`.oareplay`, matching `docs/NET_PROTOCOL.md` Section 8):
+//! Compressed with Zstd:
+//! - Magic: `b"OAR1"` (4 bytes)
+//! - `ReplayHeader`
+//! - Repeated records: `record_type: u8`, `payload_len: u32`, `payload: [u8; payload_len]`
+//!   - `0x01`: `FullBaselineSnapshot` (omniscient keyframe)
+//!   - `0x02`: `DeltaSnapshot` (omniscient per-tick delta)
+//!   - `0x03`: Executed command (`tick: u32, player_id: u8, flags: u8, NetCommand`)
+//!   - `0x04`: `MatchEnded` payload
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use rts_proto::{
+    ClientDeltaEncoder, ClientViewState, DeltaSnapshot, FullBaselineSnapshot, MatchEndReason,
+    NetCommand, OmniscientTickView, PlayerMatchStats, PlayerRosterEntry, ProtoError, WireReader,
+    WireWriter, NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION,
+};
+
+pub const REPLAY_MAGIC: [u8; 4] = *b"OAR1";
+
+const REC_KEYFRAME: u8 = 0x01;
+const REC_DELTA: u8 = 0x02;
+const REC_COMMAND: u8 = 0x03;
+const REC_MATCH_ENDED: u8 = 0x04;
+
+/// Replay encode/decode/verification errors.
+#[derive(Debug)]
+pub enum ReplayError {
+    Io(io::Error),
+    Proto(ProtoError),
+    InvalidMagic,
+    UnsupportedVersion(u16),
+    UnknownRecordType(u8),
+    NoKeyframeBeforeTick(u32),
+    EmptyReplay,
+}
+
+impl fmt::Display for ReplayError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "replay I/O error: {e}"),
+            Self::Proto(e) => write!(f, "replay protocol error: {e}"),
+            Self::InvalidMagic => write!(f, "invalid replay magic (expected OAR1)"),
+            Self::UnsupportedVersion(v) => write!(f, "unsupported replay protocol version {v}"),
+            Self::UnknownRecordType(t) => write!(f, "unknown replay record type 0x{t:02x}"),
+            Self::NoKeyframeBeforeTick(t) => write!(f, "no keyframe available at or before tick {t}"),
+            Self::EmptyReplay => write!(f, "replay contains no keyframes"),
+        }
+    }
+}
+
+impl std::error::Error for ReplayError {}
+
+impl From<io::Error> for ReplayError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+impl From<ProtoError> for ReplayError {
+    fn from(e: ProtoError) -> Self {
+        Self::Proto(e)
+    }
+}
+
+/// Replay file header metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayHeader {
+    pub protocol_version: u16,
+    pub map_seed: u64,
+    pub map_width: u16,
+    pub map_height: u16,
+    pub tick_hz: u16,
+    pub keyframe_interval: u32,
+    pub roster: Vec<PlayerRosterEntry>,
+}
+
+impl ReplayHeader {
+    fn encode(&self, w: &mut WireWriter) {
+        w.write_bytes(&REPLAY_MAGIC);
+        w.write_u16(self.protocol_version);
+        w.write_u64(self.map_seed);
+        w.write_u16(self.map_width);
+        w.write_u16(self.map_height);
+        w.write_u16(self.tick_hz);
+        w.write_u32(self.keyframe_interval);
+        let len = self.roster.len().min(u8::MAX as usize);
+        w.write_u8(len as u8);
+        for entry in &self.roster[..len] {
+            entry.encode(w);
+        }
+    }
+
+    fn decode(r: &mut WireReader<'_>) -> Result<Self, ReplayError> {
+        let magic = r.read_bytes(4)?;
+        if magic != REPLAY_MAGIC {
+            return Err(ReplayError::InvalidMagic);
+        }
+        let protocol_version = r.read_u16()?;
+        if protocol_version != PROTOCOL_VERSION {
+            return Err(ReplayError::UnsupportedVersion(protocol_version));
+        }
+        let map_seed = r.read_u64()?;
+        let map_width = r.read_u16()?;
+        let map_height = r.read_u16()?;
+        let tick_hz = r.read_u16()?;
+        let keyframe_interval = r.read_u32()?;
+        let len = r.read_u8()? as usize;
+        let mut roster = Vec::with_capacity(len);
+        for _ in 0..len {
+            roster.push(PlayerRosterEntry::decode(r)?);
+        }
+        Ok(Self {
+            protocol_version,
+            map_seed,
+            map_width,
+            map_height,
+            tick_hz,
+            keyframe_interval,
+            roster,
+        })
+    }
+}
+
+/// Logged command entry inside a replay.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplayCommandEntry {
+    pub tick: u32,
+    pub player_id: u8,
+    pub flags: u8,
+    pub command: NetCommand,
+}
+
+/// Logged match-ended record inside a replay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayMatchEnded {
+    pub tick: u32,
+    pub winning_team: u8,
+    pub reason: MatchEndReason,
+    pub stats: Vec<PlayerMatchStats>,
+}
+
+/// Summary returned by [`ReplayReader::verify_integrity`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplaySummary {
+    pub map_seed: u64,
+    pub map_width: u16,
+    pub map_height: u16,
+    pub keyframe_count: usize,
+    pub delta_count: usize,
+    pub command_count: usize,
+    pub first_tick: u32,
+    pub last_tick: u32,
+    pub final_unit_count: usize,
+    pub final_building_count: usize,
+    pub match_ended: bool,
+}
+
+/// Records omniscient keyframes, per-tick deltas, and executed commands into a Zstd replay stream.
+pub struct ReplayRecorder {
+    header: ReplayHeader,
+    encoder: ClientDeltaEncoder,
+    raw_stream: WireWriter,
+    has_initial_keyframe: bool,
+    last_keyframe_tick: u32,
+    zstd_level: i32,
+}
+
+impl ReplayRecorder {
+    pub fn new(header: ReplayHeader) -> Self {
+        let mut raw_stream = WireWriter::with_capacity(64 * 1024);
+        header.encode(&mut raw_stream);
+        Self {
+            header,
+            encoder: ClientDeltaEncoder::new(NO_PLAYER, OMNISCIENT_TEAM),
+            raw_stream,
+            has_initial_keyframe: false,
+            last_keyframe_tick: 0,
+            zstd_level: 3,
+        }
+    }
+
+    /// Sets Zstd compression level (default `3`).
+    pub fn with_zstd_level(mut self, level: i32) -> Self {
+        self.zstd_level = level;
+        self
+    }
+
+    /// Records an executed player/AI command at `tick`.
+    pub fn record_command(&mut self, tick: u32, player_id: u8, flags: u8, command: &NetCommand) {
+        let mut payload = WireWriter::with_capacity(64);
+        payload.write_u32(tick);
+        payload.write_u8(player_id);
+        payload.write_u8(flags);
+        command.encode(&mut payload);
+        self.write_record(REC_COMMAND, payload.as_slice());
+    }
+
+    /// Records the omniscient tick state as either a keyframe or incremental delta.
+    pub fn record_tick(&mut self, world: &OmniscientTickView) {
+        let interval = self.header.keyframe_interval.max(1);
+        let need_keyframe = !self.has_initial_keyframe
+            || world.tick.saturating_sub(self.last_keyframe_tick) >= interval;
+
+        if need_keyframe {
+            let kf = self.encoder.build_baseline(world, &[]);
+            let mut payload = WireWriter::with_capacity(4096);
+            kf.encode(&mut payload);
+            self.write_record(REC_KEYFRAME, payload.as_slice());
+            self.has_initial_keyframe = true;
+            self.last_keyframe_tick = world.tick;
+        } else {
+            let delta = self.encoder.build_delta(world, &[]);
+            let mut payload = WireWriter::with_capacity(1024);
+            delta.encode(&mut payload);
+            self.write_record(REC_DELTA, payload.as_slice());
+        }
+    }
+
+    /// Records the terminal match-ended event.
+    pub fn record_match_ended(
+        &mut self,
+        tick: u32,
+        winning_team: u8,
+        reason: MatchEndReason,
+        stats: &[PlayerMatchStats],
+    ) {
+        let mut payload = WireWriter::with_capacity(128);
+        payload.write_u32(tick);
+        payload.write_u8(winning_team);
+        payload.write_u8(reason as u8);
+        let len = stats.len().min(u8::MAX as usize);
+        payload.write_u8(len as u8);
+        for st in &stats[..len] {
+            st.encode(&mut payload);
+        }
+        self.write_record(REC_MATCH_ENDED, payload.as_slice());
+    }
+
+    /// Produces a compressed Zstd `.oareplay` byte buffer from everything recorded so far.
+    pub fn encode_zstd(&self) -> Result<Vec<u8>, ReplayError> {
+        let compressed = zstd::stream::encode_all(self.raw_stream.as_slice(), self.zstd_level)?;
+        Ok(compressed)
+    }
+
+    /// Compresses and writes the replay to `path`.
+    pub fn save_to_file(&self, path: &Path) -> Result<usize, ReplayError> {
+        let bytes = self.encode_zstd()?;
+        fs::write(path, &bytes)?;
+        Ok(bytes.len())
+    }
+
+    fn write_record(&mut self, rec_type: u8, payload: &[u8]) {
+        self.raw_stream.write_u8(rec_type);
+        self.raw_stream.write_u32(payload.len() as u32);
+        self.raw_stream.write_bytes(payload);
+    }
+}
+
+/// Decoded replay container supporting fast keyframe scrubbing and integrity verification.
+#[derive(Debug, Clone)]
+pub struct ReplayReader {
+    pub header: ReplayHeader,
+    pub keyframes: Vec<FullBaselineSnapshot>,
+    pub deltas: Vec<DeltaSnapshot>,
+    pub commands: Vec<ReplayCommandEntry>,
+    pub match_ended: Option<ReplayMatchEnded>,
+}
+
+impl ReplayReader {
+    /// Loads and decompresses a Zstd `.oareplay` file from disk.
+    pub fn from_file(path: &Path) -> Result<Self, ReplayError> {
+        let bytes = fs::read(path)?;
+        Self::from_zstd_bytes(&bytes)
+    }
+
+    /// Decompresses and parses a Zstd `.oareplay` byte slice.
+    pub fn from_zstd_bytes(bytes: &[u8]) -> Result<Self, ReplayError> {
+        let raw = zstd::stream::decode_all(bytes)?;
+        let mut r = WireReader::new(&raw);
+        let header = ReplayHeader::decode(&mut r)?;
+
+        let mut keyframes = Vec::new();
+        let mut deltas = Vec::new();
+        let mut commands = Vec::new();
+        let mut match_ended = None;
+
+        while r.remaining() > 0 {
+            let rec_type = r.read_u8()?;
+            let payload_len = r.read_u32()? as usize;
+            let payload = r.read_bytes(payload_len)?;
+            let mut pr = WireReader::new(payload);
+            match rec_type {
+                REC_KEYFRAME => {
+                    let kf = FullBaselineSnapshot::decode(&mut pr)?;
+                    pr.ensure_eof()?;
+                    keyframes.push(kf);
+                }
+                REC_DELTA => {
+                    let delta = DeltaSnapshot::decode(&mut pr)?;
+                    pr.ensure_eof()?;
+                    deltas.push(delta);
+                }
+                REC_COMMAND => {
+                    let tick = pr.read_u32()?;
+                    let player_id = pr.read_u8()?;
+                    let flags = pr.read_u8()?;
+                    let command = NetCommand::decode(&mut pr)?;
+                    pr.ensure_eof()?;
+                    commands.push(ReplayCommandEntry {
+                        tick,
+                        player_id,
+                        flags,
+                        command,
+                    });
+                }
+                REC_MATCH_ENDED => {
+                    let tick = pr.read_u32()?;
+                    let winning_team = pr.read_u8()?;
+                    let reason = MatchEndReason::from_u8(pr.read_u8()?)?;
+                    let len = pr.read_u8()? as usize;
+                    let mut stats = Vec::with_capacity(len);
+                    for _ in 0..len {
+                        stats.push(PlayerMatchStats::decode(&mut pr)?);
+                    }
+                    pr.ensure_eof()?;
+                    match_ended = Some(ReplayMatchEnded {
+                        tick,
+                        winning_team,
+                        reason,
+                        stats,
+                    });
+                }
+                other => return Err(ReplayError::UnknownRecordType(other)),
+            }
+        }
+
+        Ok(Self {
+            header,
+            keyframes,
+            deltas,
+            commands,
+            match_ended,
+        })
+    }
+
+    /// Returns the list of ticks that have omniscient keyframes.
+    pub fn keyframe_ticks(&self) -> Vec<u32> {
+        self.keyframes.iter().map(|k| k.tick).collect()
+    }
+
+    /// Returns the highest tick recorded in the replay.
+    pub fn last_tick(&self) -> Option<u32> {
+        let kf_max = self.keyframes.last().map(|k| k.tick);
+        let d_max = self.deltas.last().map(|d| d.tick);
+        match (kf_max, d_max) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Scrubs cleanly to `target_tick` by loading the latest keyframe `<= target_tick`
+    /// and replaying intermediate deltas up to `target_tick`.
+    pub fn scrub_to_tick(&self, target_tick: u32) -> Result<ClientViewState, ReplayError> {
+        let kf = self
+            .keyframes
+            .iter()
+            .rev()
+            .find(|k| k.tick <= target_tick)
+            .ok_or(ReplayError::NoKeyframeBeforeTick(target_tick))?;
+
+        let mut view = ClientViewState::default();
+        view.apply_baseline(kf)?;
+
+        for delta in &self.deltas {
+            if delta.tick <= kf.tick {
+                continue;
+            }
+            if delta.tick > target_tick {
+                break;
+            }
+            view.apply_delta(delta)?;
+        }
+        Ok(view)
+    }
+
+    /// Walks all keyframes and deltas from start to finish, asserting zero corruption or tick gaps.
+    pub fn verify_integrity(&self) -> Result<ReplaySummary, ReplayError> {
+        let first_kf = self.keyframes.first().ok_or(ReplayError::EmptyReplay)?;
+        let last_tick = self.last_tick().ok_or(ReplayError::EmptyReplay)?;
+
+        let mut kf_idx = 0usize;
+        let mut d_idx = 0usize;
+        let mut state = ClientViewState::default();
+
+        while kf_idx < self.keyframes.len() || d_idx < self.deltas.len() {
+            let next_kf_tick = self.keyframes.get(kf_idx).map(|k| k.tick);
+            let next_d_tick = self.deltas.get(d_idx).map(|d| d.tick);
+            let take_kf = match (next_kf_tick, next_d_tick) {
+                (Some(kt), Some(dt)) => kt <= dt,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => break,
+            };
+            if take_kf {
+                state.apply_baseline(&self.keyframes[kf_idx])?;
+                kf_idx += 1;
+            } else {
+                state.apply_delta(&self.deltas[d_idx])?;
+                d_idx += 1;
+            }
+        }
+
+        // Also verify scrubbing to the final tick produces the exact same view state!
+        let scrubbed_end = self.scrub_to_tick(last_tick)?;
+        if scrubbed_end.units != state.units
+            || scrubbed_end.buildings != state.buildings
+            || scrubbed_end.scrap != state.scrap
+        {
+            return Err(ReplayError::Proto(ProtoError::BaseTickMismatch {
+                expected: state.tick,
+                got: scrubbed_end.tick,
+            }));
+        }
+
+        Ok(ReplaySummary {
+            map_seed: self.header.map_seed,
+            map_width: self.header.map_width,
+            map_height: self.header.map_height,
+            keyframe_count: self.keyframes.len(),
+            delta_count: self.deltas.len(),
+            command_count: self.commands.len(),
+            first_tick: first_kf.tick,
+            last_tick,
+            final_unit_count: state.units.len(),
+            final_building_count: state.buildings.len(),
+            match_ended: self.match_ended.is_some(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rts_proto::{quantize_coord, QuantizedUnit, DEFAULT_TICK_HZ};
+    use rts_sim::types::{UnitKind, UNIT_FLAG_ALIVE};
+
+    #[test]
+    fn zstd_replay_record_verify_and_scrub() {
+        let header = ReplayHeader {
+            protocol_version: PROTOCOL_VERSION,
+            map_seed: 99,
+            map_width: 64,
+            map_height: 64,
+            tick_hz: DEFAULT_TICK_HZ,
+            keyframe_interval: 5,
+            roster: vec![PlayerRosterEntry {
+                player_id: 0,
+                team_id: 0,
+                is_ai: false,
+                name: "Tester".to_string(),
+            }],
+        };
+        let mut rec = ReplayRecorder::new(header);
+
+        let mut view = OmniscientTickView {
+            tick: 0,
+            map_width: 64,
+            map_height: 64,
+            units: vec![QuantizedUnit {
+                entity_id: 1,
+                kind: UnitKind::Tank as u8,
+                team: 0,
+                owner: 0,
+                pos_x: quantize_coord(10.0),
+                pos_z: quantize_coord(10.0),
+                pos_y: 0,
+                vel_x: 0,
+                vel_z: 0,
+                hull_heading: 0,
+                turret_heading: 0,
+                hp: 550,
+                flags: UNIT_FLAG_ALIVE as u16,
+                rocket_count: 0,
+            }],
+            ..Default::default()
+        };
+
+        for t in 0..=12u32 {
+            view.tick = t;
+            view.units[0].pos_x = quantize_coord(10.0 + (t as f32) * 0.5);
+            if t == 3 {
+                rec.record_command(
+                    t,
+                    0,
+                    0,
+                    &NetCommand::Move {
+                        unit_ids: vec![1],
+                        x: 20.0,
+                        z: 20.0,
+                    },
+                );
+            }
+            rec.record_tick(&view);
+        }
+        rec.record_match_ended(12, 0, MatchEndReason::Elimination, &[]);
+
+        let zstd_bytes = rec.encode_zstd().expect("encode zstd");
+        let reader = ReplayReader::from_zstd_bytes(&zstd_bytes).expect("decode zstd");
+        let summary = reader.verify_integrity().expect("verify integrity");
+        assert_eq!(summary.keyframe_count, 3); // ticks 0, 5, 10
+        assert_eq!(summary.delta_count, 10);
+        assert_eq!(summary.command_count, 1);
+        assert!(summary.match_ended);
+
+        let mid = reader.scrub_to_tick(7).expect("scrub tick 7");
+        assert_eq!(mid.tick, 7);
+        assert_eq!(mid.units[&1].pos_x, quantize_coord(13.5));
+
+        // Corrupt magic rejected cleanly
+        let bad = zstd::stream::encode_all(&b"NOPE0000"[..], 1).unwrap();
+        assert!(matches!(
+            ReplayReader::from_zstd_bytes(&bad),
+            Err(ReplayError::InvalidMagic)
+        ));
+    }
+}

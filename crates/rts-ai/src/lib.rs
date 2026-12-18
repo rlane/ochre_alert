@@ -1,0 +1,393 @@
+//! Tactical AI bot controller for **Ochre Alert** (`rts-ai`).
+//!
+//! Bots observe strictly their own team's Fog of War ([`BotObservation`]) and emit
+//! validated [`rts_sim::PlayerCommand`] payloads identical to human players.
+//! Usable across `rts-server` (multiplayer AI fill), `rts-wasm` (offline browser
+//! skirmish), and `rts-soak` (32-player live WebSocket clients).
+
+pub mod observe;
+pub mod planner;
+pub mod tactics;
+
+pub use observe::{BotObservation, ObservedBuilding, ObservedEconomy, ObservedScrap, ObservedUnit};
+pub use planner::TechFocus;
+pub use tactics::{PendingBuild, TacticalMemory};
+
+use rts_sim::abi::SimCommand;
+use rts_sim::{PlayerCommand, World};
+
+use crate::planner::{pick_exploration_target, plan_production};
+use crate::tactics::{micro_engineers, micro_helicopters, micro_infantry, micro_tanks};
+
+/// Bot tactical difficulty tier (controls decision cadence).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BotDifficulty {
+    Easy,
+    Normal,
+    Hard,
+}
+
+/// Tactical utility/state-machine bot controller bound to a single player slot.
+#[derive(Debug, Clone)]
+pub struct SkirmishBot {
+    pub player_id: u8,
+    pub team_id: u8,
+    pub difficulty: BotDifficulty,
+    pub focus: TechFocus,
+    decision_interval_ticks: u32,
+    last_decision_tick: u32,
+    initialized: bool,
+    memory: TacticalMemory,
+}
+
+impl SkirmishBot {
+    pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
+        let decision_interval_ticks = match difficulty {
+            BotDifficulty::Easy => 30,
+            BotDifficulty::Normal => 15,
+            BotDifficulty::Hard => 8,
+        };
+        Self {
+            player_id,
+            team_id,
+            difficulty,
+            focus: TechFocus::for_player(player_id),
+            decision_interval_ticks,
+            last_decision_tick: 0,
+            initialized: false,
+            memory: TacticalMemory::default(),
+        }
+    }
+
+    /// Evaluates the world strictly through this bot's team Fog of War and emits
+    /// validated [`PlayerCommand`]s.
+    pub fn think_player_commands(&mut self, world: &World) -> Vec<PlayerCommand> {
+        if world.demo_mode || world.winner_team().is_some() {
+            return Vec::new();
+        }
+        let obs = BotObservation::from_world(world, self.player_id, self.team_id);
+        self.think_observation(&obs)
+    }
+
+    /// Evaluates an externally-constructed FoW-filtered [`BotObservation`]
+    /// (for remote WebSocket clients in `rts-soak` that only have `ClientViewState`).
+    pub fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {
+        let tick = obs.tick;
+        // Stagger initial decision tick slightly by player_id so 32 bots don't spike on the same tick
+        if self.initialized
+            && tick.saturating_sub(self.last_decision_tick) < self.decision_interval_ticks
+        {
+            return Vec::new();
+        }
+        if !self.initialized && tick < (self.player_id as u32 % 5) {
+            return Vec::new();
+        }
+        self.initialized = true;
+        self.last_decision_tick = tick;
+
+        self.memory.refresh(obs);
+
+        let mut cmds = Vec::new();
+        let (home_x, home_z) = self.memory.home(obs);
+        let rally_target = pick_exploration_target(
+            obs,
+            home_x,
+            home_z,
+            &self.memory.remembered_enemy_buildings,
+            self.memory.scout_phase,
+            false,
+        );
+
+        // 1. Macro economy & unit production queues
+        plan_production(
+            obs,
+            self.focus,
+            self.difficulty != BotDifficulty::Easy,
+            rally_target,
+            &mut self.memory.rallied_buildings,
+            &mut cmds,
+        );
+
+        // 2. Engineer construction, cooperative repair/assist, 50% scrap reclamation
+        micro_engineers(
+            obs,
+            &mut self.memory,
+            self.focus,
+            self.difficulty != BotDifficulty::Easy,
+            &mut cmds,
+        );
+
+        // 3. Infantry garrisoning, fortify anti-crush/frontline, combined-arms combat
+        micro_infantry(obs, &mut self.memory, &mut cmds);
+
+        // 4. Tank crush, building siege, spread-concave push
+        micro_tanks(obs, &mut self.memory, &mut cmds);
+
+        // 5. Helicopter raids, air-to-air intercept, mandatory manual Helipad reload
+        micro_helicopters(obs, &mut self.memory, &mut cmds);
+
+        cmds
+    }
+
+    /// Legacy Phase 0 entry point kept for backwards compatibility with callers still expecting `SimCommand`.
+    /// Prefer [`Self::think_player_commands`] for full Phase 1-3 gameplay.
+    pub fn think(&mut self, world: &World) -> Vec<SimCommand> {
+        let tick = world.tick;
+        if tick.saturating_sub(self.last_decision_tick) < self.decision_interval_ticks {
+            return Vec::new();
+        }
+        self.last_decision_tick = tick;
+        Vec::new()
+    }
+
+    /// Exposes read-only tactical memory for diagnostics/tests.
+    pub fn memory(&self) -> &TacticalMemory {
+        &self.memory
+    }
+}
+
+/// Convenience manager for running multiple AI bots in an offline skirmish or server match.
+#[derive(Debug, Clone, Default)]
+pub struct BotManager {
+    pub bots: Vec<SkirmishBot>,
+}
+
+impl BotManager {
+    pub fn new(bots: Vec<SkirmishBot>) -> Self {
+        Self { bots }
+    }
+
+    /// Creates bots for all AI-flagged slots in a [`World`] (or all slots if `all_slots == true`).
+    pub fn for_world_players(
+        players: &[(u8, u8, bool)],
+        difficulty: BotDifficulty,
+        all_slots: bool,
+    ) -> Self {
+        let bots = players
+            .iter()
+            .filter(|(_, _, is_ai)| all_slots || *is_ai)
+            .map(|&(pid, tid, _)| SkirmishBot::new(pid, tid, difficulty))
+            .collect();
+        Self { bots }
+    }
+
+    /// Steps all managed bots and applies their validated `PlayerCommand`s to `world`.
+    pub fn step_world(&mut self, world: &mut World) -> usize {
+        let mut all_cmds = Vec::new();
+        for bot in &mut self.bots {
+            all_cmds.extend(bot.think_player_commands(world));
+        }
+        let count = all_cmds.len();
+        for cmd in all_cmds {
+            world.apply_player_command(cmd);
+        }
+        count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rts_sim::types::{
+        BuildingKind, MatchConfig, UnitKind, HELI_MAX_ROCKETS, UNIT_FLAG_LOW_AMMO,
+    };
+
+    #[test]
+    fn bot_observation_enforces_strict_fog_of_war_no_maphack() {
+        let mut world = World::new_match(MatchConfig::skirmish_1v1(42));
+
+        // Spawn an enemy Tank far across the map outside Team 0's live vision
+        let far_enemy = world.spawn_match_unit(UnitKind::Tank, 1, 1, 220.0, 36.0, 0.0);
+
+        // Spawn a stealthed enemy Infantry inside a civilian building near center
+        let civ_bi = (0..world.buildings.len())
+            .find(|&i| BuildingKind::from_u8(world.buildings.kind[i]).unwrap().is_civilian())
+            .unwrap();
+        let civ_id = world.buildings.ids[civ_bi];
+        let cx = world.buildings.pos_x[civ_bi];
+        let cz = world.buildings.pos_z[civ_bi];
+        let stealth_inf = world.spawn_match_unit(UnitKind::Infantry, 1, 1, cx + 2.0, cz, 0.0);
+        world.apply_player_command(PlayerCommand::Garrison {
+            player_id: 1,
+            unit_ids: vec![stealth_inf],
+            building_id: civ_id,
+            shift_queue: false,
+        });
+        for _ in 0..20 {
+            world.step();
+        }
+
+        let obs0 = BotObservation::from_world(&world, 0, 0);
+        assert!(
+            !obs0.enemy_units.iter().any(|u| u.id == far_enemy),
+            "BotObservation must NEVER leak enemy units outside team FoW"
+        );
+        assert!(
+            !obs0.enemy_units.iter().any(|u| u.id == stealth_inf),
+            "BotObservation must NEVER leak stealthed garrisoned enemy Infantry"
+        );
+        // Any visible enemy civilian building must have garrison_count masked to 0
+        for civ in &obs0.civilian_buildings {
+            if civ.id == civ_id {
+                assert_eq!(civ.garrison_count, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn bot_manually_reloads_empty_helicopter_at_helipad() {
+        let mut world = World::new_match(MatchConfig::skirmish_1v1(19));
+        let (hx, hz) = world.terrain.find_nearest_passable(UnitKind::Tank, 46.0, 210.0, 12);
+        let _pad = world.spawn_match_building(BuildingKind::Helipad, 0, 0, hx, hz, 1.0);
+        let heli = world.spawn_match_unit(UnitKind::Helicopter, 0, 0, hx + 14.0, hz, 0.0);
+        let hi = world.units.index_of(heli).unwrap();
+        world.units.rocket_count[hi] = 0;
+        world.units.flags[hi] |= UNIT_FLAG_LOW_AMMO;
+
+        let mut bot = SkirmishBot::new(0, 0, BotDifficulty::Hard);
+        for _ in 0..180 {
+            for cmd in bot.think_player_commands(&world) {
+                world.apply_player_command(cmd);
+            }
+            world.step();
+            if world.counters.heli_reloads_completed >= 1 {
+                break;
+            }
+        }
+        assert!(
+            world.counters.heli_reloads_completed >= 1,
+            "AI bot must manually return empty Helicopter to Helipad and complete reload"
+        );
+        let hi2 = world.units.index_of(heli).unwrap();
+        assert_eq!(world.units.rocket_count[hi2], HELI_MAX_ROCKETS);
+    }
+
+    #[test]
+    fn bot_opens_barracks_expands_and_handles_engineer_respawn() {
+        let mut world = World::new_match(MatchConfig::symmetric(77, 4, 2));
+        let mut bots: Vec<SkirmishBot> = world
+            .players
+            .iter()
+            .map(|p| SkirmishBot::new(p.player_id, p.team_id, BotDifficulty::Hard))
+            .collect();
+
+        // Run 600 ticks (30s): all 4 players should build Barracks & start training units
+        for _ in 0..600 {
+            for bot in &mut bots {
+                for cmd in bot.think_player_commands(&world) {
+                    world.apply_player_command(cmd);
+                }
+            }
+            world.step();
+        }
+        assert!(
+            world.counters.buildings_constructed >= 4,
+            "All 4 bots should construct opening Barracks, got {}",
+            world.counters.buildings_constructed
+        );
+
+        // Wipe Player 0's units & buildings while teammate Player 2 still has a Barracks
+        for i in 0..world.units.len() {
+            if world.units.owner[i] == 0 {
+                world.units.hp[i] = 0.0;
+                world.units.flags[i] &= !rts_sim::types::UNIT_FLAG_ALIVE;
+            }
+        }
+        for i in 0..world.buildings.len() {
+            if world.buildings.owner[i] == 0 {
+                world.buildings.hp[i] = 0.0;
+                world.buildings.flags[i] &= !rts_sim::types::BLDG_FLAG_ALIVE;
+            }
+        }
+        world.step();
+
+        // Advance 320 ticks (16s) -> Engineer auto-respawns for Player 0 and bot resumes playing!
+        for _ in 0..320 {
+            for bot in &mut bots {
+                for cmd in bot.think_player_commands(&world) {
+                    world.apply_player_command(cmd);
+                }
+            }
+            world.step();
+        }
+        assert!(
+            world.counters.engineer_respawns >= 1,
+            "expected engineer respawn: p0_units={} p0_respawn_timer={:.2} team0_barracks={} all_bldgs={:?}",
+            world.units.owner.iter().filter(|&&o| o == 0).count(),
+            world.player_state(0).unwrap().engineer_respawn_timer,
+            (0..world.buildings.len())
+                .filter(|&i| world.buildings.team[i] == 0
+                    && world.buildings.kind[i] == BuildingKind::Barracks as u8)
+                .count(),
+            (0..world.buildings.len())
+                .map(|i| (world.buildings.owner[i], world.buildings.team[i], world.buildings.kind[i], world.buildings.build_progress[i]))
+                .collect::<Vec<_>>()
+        );
+        assert!(world.units.owner.contains(&0));
+    }
+
+    #[test]
+    fn bots_play_1v1_match_to_decisive_victory_fairly() {
+        let mut cfg = MatchConfig::skirmish_1v1(101);
+        // Slightly faster economy in unit test so full combined-arms + victory runs fast in debug
+        cfg.passive_income_per_sec = 45.0;
+        let mut world = World::new_match(cfg);
+        let mut bots = vec![
+            SkirmishBot::new(0, 0, BotDifficulty::Hard),
+            SkirmishBot::new(1, 1, BotDifficulty::Easy),
+        ];
+
+        for _ in 0..12000 {
+            for bot in &mut bots {
+                for cmd in bot.think_player_commands(&world) {
+                    world.apply_player_command(cmd);
+                }
+            }
+            world.step();
+            if world.winner_team().is_some() {
+                break;
+            }
+        }
+
+        assert!(
+            world.counters.buildings_constructed >= 4,
+            "bots should construct production buildings"
+        );
+        assert!(
+            world.counters.scrap_spawned >= 10,
+            "bots should engage in combat and spawn scrap"
+        );
+        assert!(
+            world.counters.fortifies_completed >= 1,
+            "bots should use Infantry fortify"
+        );
+        assert_eq!(
+            world.winner_team(),
+            Some(0),
+            "Hard bot should decisively defeat Easy bot through fair FoW-only play (tick={}, counters={:?})",
+            world.tick,
+            world.counters
+        );
+    }
+
+    #[test]
+    fn multi_team_4v4v4v4_16_bots_expand_and_fight_cleanly() {
+        let mut cfg = MatchConfig::symmetric(55, 16, 4);
+        cfg.passive_income_per_sec = 35.0;
+        let mut world = World::new_match(cfg);
+        let mut mgr = BotManager::new(
+            world
+                .players
+                .iter()
+                .map(|p| SkirmishBot::new(p.player_id, p.team_id, BotDifficulty::Normal))
+                .collect(),
+        );
+
+        for _ in 0..1600 {
+            mgr.step_world(&mut world);
+            world.step();
+        }
+        assert!(world.counters.buildings_constructed >= 12);
+        assert!(world.counters.scrap_spawned >= 1);
+    }
+}

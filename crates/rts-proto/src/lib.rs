@@ -1,0 +1,876 @@
+//! Binary network protocol, quantization, Fog-of-War filtering, and delta snapshot codec
+//! for **Ochre Alert** (`docs/NET_PROTOCOL.md`).
+
+pub mod codec;
+pub mod delta;
+pub mod fow;
+pub mod messages;
+pub mod quant;
+
+pub use codec::{ProtoError, WireReader, WireWriter};
+pub use delta::{
+    building_fow_state, fow_at_quantized, is_scrap_visible, is_unit_visible,
+    sanitize_building_for_viewer, sanitize_unit_for_viewer, CameraViewport, ClientDeltaEncoder,
+    ClientViewState, FilteredTickView, OmniscientTickView,
+};
+pub use fow::{apply_fow_patch, compute_fow_patch, decode_fow_rle, encode_fow_rle, FowPatchRun};
+pub use messages::{
+    BuildingDelta, BuildingQueueState, ClientMessage, ClientRole, DeltaSnapshot, ErrorCode,
+    FireBallisticEvent, FortifyMode, FullBaselineSnapshot, ImpactEvent, LobbyConfigData,
+    LobbySlotInfo, MatchEndReason, NetCommand, PingKind, PlayerEconomyState, PlayerMatchStats,
+    PlayerRosterEntry, QuantizedBuilding, QuantizedScrap, QuantizedUnit, ScrapDelta, ServerMessage,
+    ShotFxEvent, UnitDelta, AUTO_TEAM, BLDG_DIRTY_FLAGS, BLDG_DIRTY_GARRISON, BLDG_DIRTY_HP,
+    BLDG_DIRTY_OWNER_TEAM, BLDG_DIRTY_PROGRESS, DEFAULT_TICK_HZ, MAX_PLAYERS,
+    NET_CMD_FLAG_SHIFT_QUEUE, NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION, SCRAP_DIRTY_FLAGS,
+    SCRAP_DIRTY_VALUE, UNIT_DIRTY_FLAGS, UNIT_DIRTY_HP, UNIT_DIRTY_HULL, UNIT_DIRTY_POS_XZ,
+    UNIT_DIRTY_POS_Y, UNIT_DIRTY_ROCKETS, UNIT_DIRTY_TURRET, UNIT_DIRTY_VEL_XZ,
+};
+pub use quant::{
+    dequantize_angle, dequantize_ballistic_vel, dequantize_coord, dequantize_height,
+    dequantize_radius, dequantize_ratio, dequantize_vel, quantize_angle, quantize_ballistic_vel,
+    quantize_coord, quantize_height, quantize_hp, quantize_radius, quantize_ratio, quantize_vel,
+    BALLISTIC_VEL_SCALE, COORD_SCALE, UNIT_VEL_SCALE,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rts_sim::types::{
+        BuildingKind, FowState, ProjectileKind, UnitKind, BLDG_FLAG_ALIVE, SCRAP_FLAG_ACTIVE,
+        UNIT_FLAG_ALIVE, UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED,
+        UNIT_FLAG_SELECTED, UNIT_FLAG_STEALTH,
+    };
+
+    fn make_unit(id: u32, kind: UnitKind, team: u8, x: f32, z: f32, flags: u32) -> QuantizedUnit {
+        QuantizedUnit {
+            entity_id: id,
+            kind: kind as u8,
+            team,
+            owner: team,
+            pos_x: quantize_coord(x),
+            pos_z: quantize_coord(z),
+            pos_y: quantize_height(1.5),
+            vel_x: quantize_vel(2.0),
+            vel_z: quantize_vel(-1.0),
+            hull_heading: quantize_angle(0.75),
+            turret_heading: quantize_angle(1.25),
+            hp: quantize_hp(kind.max_hp()),
+            flags: (flags & 0xFFFF) as u16,
+            rocket_count: if kind == UnitKind::Helicopter { 8 } else { 0 },
+        }
+    }
+
+    #[test]
+    fn quantization_roundtrip_accuracy() {
+        for &val in &[0.0_f32, 0.25, 12.5, 128.75, 255.9, 511.125] {
+            let back = dequantize_coord(quantize_coord(val));
+            assert!((val - back).abs() <= 0.016, "coord val={val} back={back}");
+        }
+        for &h in &[-12.5_f32, 0.0, 4.2, 42.75] {
+            let back = dequantize_height(quantize_height(h));
+            assert!((h - back).abs() <= 0.016, "height h={h} back={back}");
+        }
+        for &v in &[-10.5_f32, -3.6, 0.0, 5.4, 10.5] {
+            let back = dequantize_vel(quantize_vel(v));
+            assert!((v - back).abs() <= 0.07, "vel v={v} back={back}");
+        }
+        for &rad in &[
+            0.0_f32,
+            0.5,
+            std::f32::consts::FRAC_PI_2,
+            std::f32::consts::PI,
+            5.5,
+        ] {
+            let back = dequantize_angle(quantize_angle(rad));
+            assert!((rad - back).abs() <= 0.025, "angle rad={rad} back={back}");
+        }
+        for &r in &[0.0_f32, 0.25, 0.5, 0.99, 1.0] {
+            let back = dequantize_ratio(quantize_ratio(r));
+            assert!((r - back).abs() <= 0.005, "ratio r={r} back={back}");
+        }
+    }
+
+    #[test]
+    fn client_messages_full_roundtrip() {
+        let all_cmds = vec![
+            NetCommand::Move {
+                unit_ids: vec![1, 2, 3],
+                x: 45.5,
+                z: 99.25,
+            },
+            NetCommand::FormationMove {
+                unit_ids: vec![10, 11],
+                x: 120.0,
+                z: 80.0,
+                facing_rad: 1.5,
+                spacing: 2.5,
+            },
+            NetCommand::AttackMove {
+                unit_ids: vec![4],
+                x: 200.0,
+                z: 50.0,
+            },
+            NetCommand::AttackEntity {
+                unit_ids: vec![4, 5],
+                target_entity_id: 999,
+            },
+            NetCommand::Stop { unit_ids: vec![6] },
+            NetCommand::Fortify {
+                unit_ids: vec![7, 8],
+                mode: FortifyMode::Fortify,
+            },
+            NetCommand::Garrison {
+                unit_ids: vec![9],
+                building_id: 500,
+            },
+            NetCommand::Ungarrison { building_id: 500 },
+            NetCommand::BuildOrder {
+                engineer_id: 1,
+                building_kind: BuildingKind::Barracks as u8,
+                x: 32.0,
+                z: 40.0,
+            },
+            NetCommand::RepairOrAssist {
+                engineer_ids: vec![1, 2],
+                building_id: 501,
+            },
+            NetCommand::CollectScrap {
+                engineer_ids: vec![1],
+                scrap_id: 800,
+                x: 60.0,
+                z: 60.0,
+            },
+            NetCommand::ToggleAutoRepair {
+                engineer_ids: vec![1],
+                enabled: true,
+            },
+            NetCommand::ToggleAreaCollect {
+                engineer_ids: vec![1],
+                enabled: true,
+                center_x: 100.0,
+                center_z: 100.0,
+                radius: 18.0,
+            },
+            NetCommand::HelipadReload {
+                unit_ids: vec![30, 31],
+                helipad_id: 502,
+            },
+            NetCommand::QueueUnit {
+                building_id: 500,
+                unit_kind: UnitKind::Tank as u8,
+                count: 3,
+            },
+            NetCommand::CancelQueue {
+                building_id: 500,
+                slot_index: 1,
+            },
+            NetCommand::CancelBuilding { building_id: 503 },
+            NetCommand::SetRally {
+                building_id: 500,
+                x: 80.0,
+                z: 90.0,
+                target_entity_id: 0,
+            },
+        ];
+
+        let mut messages = vec![
+            ClientMessage::JoinLobby {
+                protocol_version: PROTOCOL_VERSION,
+                role: ClientRole::Player,
+                preferred_team: 2,
+                reconnect_token: 0xDEAD_BEEF_CAFE_1234,
+                player_name: "CommanderAlpha".to_string(),
+            },
+            ClientMessage::LobbyConfig {
+                config: LobbyConfigData {
+                    map_seed: 777,
+                    map_width: 256,
+                    map_height: 256,
+                    team_count: 4,
+                    max_players: 32,
+                    unit_cap_per_player: 45,
+                    ai_backfill: true,
+                    ai_difficulty: 2,
+                },
+                start_match: true,
+            },
+            ClientMessage::TeamPing {
+                ping_kind: PingKind::ScrapHere,
+                x: quantize_coord(128.5),
+                z: quantize_coord(64.25),
+            },
+            ClientMessage::TeamDrawStroke {
+                stroke_id: 42,
+                points: vec![(100, 200), (300, 400), (500, 600)],
+            },
+            ClientMessage::CameraInterest {
+                min_x: 100,
+                min_z: 200,
+                max_x: 5000,
+                max_z: 6000,
+                zoom_level: quantize_coord(48.0),
+            },
+            ClientMessage::SnapshotAck { ack_tick: 1234 },
+            ClientMessage::Ping {
+                client_time_ms: 987654321,
+            },
+            ClientMessage::Pong {
+                server_time_ms: 11223344,
+            },
+            ClientMessage::SetSpectatorView { team_id: 1 },
+        ];
+
+        for (seq, cmd) in all_cmds.into_iter().enumerate() {
+            messages.push(ClientMessage::PlayerCommand {
+                client_seq: seq as u32 + 1,
+                flags: if seq % 2 == 0 {
+                    NET_CMD_FLAG_SHIFT_QUEUE
+                } else {
+                    0
+                },
+                command: cmd,
+            });
+        }
+
+        for msg in &messages {
+            let encoded = msg.encode();
+            let decoded = ClientMessage::decode(&encoded).expect("client message decode");
+            assert_eq!(&decoded, msg);
+        }
+    }
+
+    #[test]
+    fn server_messages_full_roundtrip() {
+        let fow_grid = vec![FowState::Unexplored as u8; 64 * 64];
+        let baseline = FullBaselineSnapshot {
+            tick: 100,
+            map_width: 64,
+            map_height: 64,
+            viewer_team: 0,
+            fow_rle: encode_fow_rle(&fow_grid),
+            players: vec![PlayerEconomyState {
+                player_id: 0,
+                team_id: 0,
+                credits: 1500,
+                income_tenths_per_sec: 100,
+                unit_count: 5,
+                unit_cap: 50,
+                engineer_respawn_ticks: 0,
+                building_count: 2,
+                alive: true,
+            }],
+            production_queues: vec![BuildingQueueState {
+                building_id: 50,
+                progress_q8: 128,
+                queue: vec![UnitKind::Infantry as u8, UnitKind::Engineer as u8],
+            }],
+            units: vec![make_unit(1, UnitKind::Tank, 0, 12.0, 24.0, UNIT_FLAG_ALIVE)],
+            buildings: vec![QuantizedBuilding {
+                entity_id: 50,
+                kind: BuildingKind::Barracks as u8,
+                team: 0,
+                owner: 0,
+                pos_x: quantize_coord(10.0),
+                pos_z: quantize_coord(10.0),
+                pos_y: quantize_height(1.0),
+                hp: 4000,
+                build_progress: 255,
+                garrison_count: 0,
+                flags: BLDG_FLAG_ALIVE,
+                footprint_x: 4,
+                footprint_z: 4,
+            }],
+            scrap: vec![QuantizedScrap {
+                entity_id: 90,
+                pos_x: quantize_coord(20.0),
+                pos_y: quantize_height(0.5),
+                pos_z: quantize_coord(20.0),
+                rotation: 64,
+                credit_value: 200,
+                source_kind: UnitKind::Tank as u8,
+                flags: SCRAP_FLAG_ACTIVE,
+            }],
+        };
+
+        let delta = DeltaSnapshot {
+            tick: 101,
+            base_tick: 100,
+            players: baseline.players.clone(),
+            production_queues: baseline.production_queues.clone(),
+            fow_patch: vec![FowPatchRun {
+                start_idx: 10,
+                len: 5,
+                state: FowState::Visible as u8,
+            }],
+            units_created: vec![],
+            units_updated: vec![UnitDelta {
+                entity_id: 1,
+                dirty_mask: UNIT_DIRTY_POS_XZ | UNIT_DIRTY_HULL,
+                pos_x: quantize_coord(12.2),
+                pos_z: quantize_coord(24.1),
+                pos_y: 0,
+                vel_x: 0,
+                vel_z: 0,
+                hull_heading: 90,
+                turret_heading: 0,
+                hp: 0,
+                flags: 0,
+                rocket_count: 0,
+            }],
+            units_destroyed: vec![99],
+            buildings_created: vec![],
+            buildings_updated: vec![BuildingDelta {
+                entity_id: 50,
+                dirty_mask: BLDG_DIRTY_HP,
+                hp: 3900,
+                build_progress: 0,
+                garrison_count: 0,
+                flags: 0,
+                team: 0,
+                owner: 0,
+            }],
+            buildings_destroyed: vec![],
+            scrap_created: vec![],
+            scrap_updated: vec![ScrapDelta {
+                entity_id: 90,
+                dirty_mask: SCRAP_DIRTY_FLAGS,
+                credit_value: 0,
+                flags: 3,
+            }],
+            scrap_destroyed: vec![],
+            shot_fx: vec![ShotFxEvent {
+                kind: ProjectileKind::RifleTracer as u8,
+                team: 0,
+                origin_x: 100,
+                origin_y: 64,
+                origin_z: 100,
+                end_x: 200,
+                end_y: 64,
+                end_z: 200,
+            }],
+            ballistics: vec![FireBallisticEvent {
+                kind: ProjectileKind::TankShell as u8,
+                team: 0,
+                origin_x: 100,
+                origin_y: 64,
+                origin_z: 100,
+                vel_x: 1200,
+                vel_y: 20,
+                vel_z: -500,
+            }],
+            impacts: vec![ImpactEvent {
+                kind: ProjectileKind::TankShell as u8,
+                pos_x: 400,
+                pos_y: 64,
+                pos_z: 400,
+                radius_q8: quantize_radius(2.5),
+                flags: 1,
+            }],
+        };
+
+        let messages = vec![
+            ServerMessage::LobbyState {
+                protocol_version: PROTOCOL_VERSION,
+                your_player_id: 0,
+                your_team_id: 0,
+                is_host: true,
+                match_started: false,
+                config: LobbyConfigData::default(),
+                slots: vec![LobbySlotInfo {
+                    player_id: 0,
+                    team_id: 0,
+                    is_ai: false,
+                    is_connected: true,
+                    is_spectator: false,
+                    name: "Host".to_string(),
+                }],
+            },
+            ServerMessage::MatchStart {
+                map_seed: 42,
+                map_width: 256,
+                map_height: 256,
+                tick_hz: DEFAULT_TICK_HZ,
+                your_player_id: 0,
+                your_team_id: 0,
+                is_spectator: false,
+                reconnect_token: 123456789,
+                unit_cap: 50,
+                roster: vec![PlayerRosterEntry {
+                    player_id: 0,
+                    team_id: 0,
+                    is_ai: false,
+                    name: "Host".to_string(),
+                }],
+            },
+            ServerMessage::FullBaselineSnapshot(Box::new(baseline)),
+            ServerMessage::DeltaSnapshot(Box::new(delta)),
+            ServerMessage::TeamPingBroadcast {
+                sender_player_id: 1,
+                team_id: 0,
+                ping_kind: PingKind::Defend,
+                x: 500,
+                z: 600,
+                tick: 105,
+            },
+            ServerMessage::TeamDrawBroadcast {
+                sender_player_id: 1,
+                team_id: 0,
+                stroke_id: 7,
+                tick: 106,
+                points: vec![(10, 20), (30, 40)],
+            },
+            ServerMessage::MatchEnded {
+                tick: 5000,
+                winning_team: 0,
+                reason: MatchEndReason::Elimination,
+                stats: vec![PlayerMatchStats {
+                    player_id: 0,
+                    team_id: 0,
+                    units_produced: 40,
+                    units_lost: 12,
+                    buildings_destroyed: 3,
+                    scrap_collected: 1600,
+                }],
+            },
+            ServerMessage::Pong {
+                client_time_ms: 4200,
+                server_tick: 107,
+            },
+            ServerMessage::Ping {
+                server_time_ms: 8400,
+            },
+            ServerMessage::Error {
+                code: ErrorCode::InvalidToken,
+                message: "unknown reconnect token".to_string(),
+            },
+        ];
+
+        for msg in &messages {
+            let encoded = msg.encode();
+            let decoded = ServerMessage::decode(&encoded).expect("server message decode");
+            assert_eq!(&decoded, msg);
+        }
+    }
+
+    #[test]
+    fn fow_rle_compression_and_patch_roundtrip() {
+        let mut grid = vec![FowState::Unexplored as u8; 256 * 256];
+        // Mark a 32x32 visible base region and surrounding shroud
+        for z in 10..50 {
+            for x in 10..50 {
+                grid[z * 256 + x] = FowState::Shroud as u8;
+            }
+        }
+        for z in 18..42 {
+            for x in 18..42 {
+                grid[z * 256 + x] = FowState::Visible as u8;
+            }
+        }
+        let rle = encode_fow_rle(&grid);
+        assert!(
+            rle.len() < 512,
+            "expected massive RLE savings on 65536-tile FoW, got {} bytes",
+            rle.len()
+        );
+        let decoded = decode_fow_rle(&rle, grid.len()).expect("decode RLE");
+        assert_eq!(decoded, grid);
+
+        // Mutate a scout trail and verify incremental patch matches exact grid
+        let mut next = grid.clone();
+        for x in 42..70 {
+            next[30 * 256 + x] = FowState::Visible as u8;
+        }
+        let patch = compute_fow_patch(&grid, &next);
+        assert_eq!(patch.len(), 1);
+        let mut patched = grid.clone();
+        apply_fow_patch(&mut patched, &patch).expect("apply patch");
+        assert_eq!(patched, next);
+    }
+
+    #[test]
+    fn delta_compression_savings_400_moving_units() {
+        let w = 256u16;
+        let h = 256u16;
+        let fow = vec![FowState::Visible as u8; (w as usize) * (h as usize)];
+        let mut world = OmniscientTickView {
+            tick: 1,
+            map_width: w,
+            map_height: h,
+            ..Default::default()
+        };
+        for i in 0..400u32 {
+            world.units.push(make_unit(
+                i + 1,
+                UnitKind::Infantry,
+                0,
+                20.0 + (i % 40) as f32 * 2.0,
+                20.0 + (i / 40) as f32 * 2.0,
+                UNIT_FLAG_ALIVE | UNIT_FLAG_MOVING,
+            ));
+        }
+
+        let mut enc = ClientDeltaEncoder::new(0, 0);
+        let base_msg =
+            ServerMessage::FullBaselineSnapshot(Box::new(enc.build_baseline(&world, &fow)));
+        let base_bytes = base_msg.encode();
+
+        let mut client = ClientViewState::default();
+        if let ServerMessage::FullBaselineSnapshot(ref b) = base_msg {
+            client.apply_baseline(b).unwrap();
+        }
+
+        // Tick 2: all 400 units move slightly in X/Z and adjust heading
+        world.tick = 2;
+        for u in &mut world.units {
+            u.pos_x = u.pos_x.saturating_add(12);
+            u.hull_heading = u.hull_heading.wrapping_add(1);
+        }
+        let delta_msg = ServerMessage::DeltaSnapshot(Box::new(enc.build_delta(&world, &fow)));
+        let delta_bytes = delta_msg.encode();
+
+        if let ServerMessage::DeltaSnapshot(ref d) = delta_msg {
+            client.apply_delta(d).unwrap();
+        }
+
+        // Verify exact parity after delta
+        assert_eq!(client.units.len(), 400);
+        for u in &world.units {
+            assert_eq!(client.units[&u.entity_id], *u);
+        }
+
+        // Moving infantry delta is 10 bytes per unit -> ~4040 bytes vs ~8900 bytes baseline (>50% savings)
+        let bytes_per_unit = (delta_bytes.len() as f32) / 400.0;
+        assert!(
+            bytes_per_unit <= 12.0,
+            "expected <=12 bytes/unit in delta, got {:.2} B/unit (total={} vs base={})",
+            bytes_per_unit,
+            delta_bytes.len(),
+            base_bytes.len()
+        );
+        assert!(delta_bytes.len() * 2 < base_bytes.len());
+    }
+
+    #[test]
+    fn zero_leakage_fow_and_stealth_filtering() {
+        let w = 64u16;
+        let h = 64u16;
+        let mut fow = vec![FowState::Unexplored as u8; (w as usize) * (h as usize)];
+        // Team 0 has live vision in x=0..20, z=0..20 and shroud in x=20..30, z=0..20
+        for z in 0..20 {
+            for x in 0..20 {
+                fow[z * (w as usize) + x] = FowState::Visible as u8;
+            }
+            for x in 20..30 {
+                fow[z * (w as usize) + x] = FowState::Shroud as u8;
+            }
+        }
+
+        let world = OmniscientTickView {
+            tick: 10,
+            map_width: w,
+            map_height: h,
+            units: vec![
+                // Friendly unit (always visible, selection flag stripped)
+                make_unit(
+                    1,
+                    UnitKind::Infantry,
+                    0,
+                    5.0,
+                    5.0,
+                    UNIT_FLAG_ALIVE | UNIT_FLAG_SELECTED,
+                ),
+                // Visible enemy tank inside live vision
+                make_unit(2, UnitKind::Tank, 1, 10.0, 10.0, UNIT_FLAG_ALIVE),
+                // Hidden enemy tank in unexplored fog -> MUST NOT LEAK
+                make_unit(3, UnitKind::Tank, 1, 50.0, 50.0, UNIT_FLAG_ALIVE),
+                // Hidden enemy tank in shroud -> MUST NOT LEAK
+                make_unit(4, UnitKind::Tank, 1, 25.0, 10.0, UNIT_FLAG_ALIVE),
+                // Unrevealed stealthed enemy infantry in forest inside live vision -> MUST NOT LEAK
+                make_unit(
+                    5,
+                    UnitKind::Infantry,
+                    1,
+                    12.0,
+                    12.0,
+                    UNIT_FLAG_ALIVE | UNIT_FLAG_STEALTH,
+                ),
+                // Revealed stealthed enemy infantry (fired weapon) inside live vision -> visible
+                make_unit(
+                    6,
+                    UnitKind::Infantry,
+                    1,
+                    13.0,
+                    12.0,
+                    UNIT_FLAG_ALIVE | UNIT_FLAG_STEALTH | UNIT_FLAG_REVEALED,
+                ),
+                // Garrisoned enemy infantry inside live vision -> MUST NOT LEAK
+                make_unit(
+                    7,
+                    UnitKind::Infantry,
+                    1,
+                    14.0,
+                    14.0,
+                    UNIT_FLAG_ALIVE | UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED,
+                ),
+            ],
+            buildings: vec![
+                // Civilian building in live vision occupied by enemy -> visible, but garrison_count MUST be masked to 0!
+                QuantizedBuilding {
+                    entity_id: 100,
+                    kind: BuildingKind::CivilianSmall as u8,
+                    team: 1,
+                    owner: 1,
+                    pos_x: quantize_coord(14.0),
+                    pos_z: quantize_coord(14.0),
+                    pos_y: 0,
+                    hp: 900,
+                    build_progress: 255,
+                    garrison_count: 4,
+                    flags: BLDG_FLAG_ALIVE,
+                    footprint_x: 3,
+                    footprint_z: 3,
+                },
+                // Enemy barracks in unexplored fog -> MUST NOT LEAK
+                QuantizedBuilding {
+                    entity_id: 101,
+                    kind: BuildingKind::Barracks as u8,
+                    team: 1,
+                    owner: 1,
+                    pos_x: quantize_coord(55.0),
+                    pos_z: quantize_coord(55.0),
+                    pos_y: 0,
+                    hp: 4000,
+                    build_progress: 255,
+                    garrison_count: 0,
+                    flags: BLDG_FLAG_ALIVE,
+                    footprint_x: 4,
+                    footprint_z: 4,
+                },
+            ],
+            scrap: vec![
+                // Visible scrap inside live vision
+                QuantizedScrap {
+                    entity_id: 200,
+                    pos_x: quantize_coord(11.0),
+                    pos_y: 0,
+                    pos_z: quantize_coord(11.0),
+                    rotation: 0,
+                    credit_value: 200,
+                    source_kind: UnitKind::Tank as u8,
+                    flags: SCRAP_FLAG_ACTIVE,
+                },
+                // Hidden scrap in shroud -> MUST NOT LEAK
+                QuantizedScrap {
+                    entity_id: 201,
+                    pos_x: quantize_coord(25.0),
+                    pos_y: 0,
+                    pos_z: quantize_coord(10.0),
+                    rotation: 0,
+                    credit_value: 325,
+                    source_kind: UnitKind::Helicopter as u8,
+                    flags: SCRAP_FLAG_ACTIVE,
+                },
+            ],
+            shot_fx: vec![
+                // Enemy shot completely in unexplored fog -> MUST NOT LEAK
+                ShotFxEvent {
+                    kind: ProjectileKind::RifleTracer as u8,
+                    team: 1,
+                    origin_x: quantize_coord(50.0),
+                    origin_y: 0,
+                    origin_z: quantize_coord(50.0),
+                    end_x: quantize_coord(52.0),
+                    end_y: 0,
+                    end_z: quantize_coord(52.0),
+                },
+            ],
+            ..Default::default()
+        };
+
+        let mut enc = ClientDeltaEncoder::new(0, 0);
+        let snap = enc.build_baseline(&world, &fow);
+
+        let unit_ids: Vec<u32> = snap.units.iter().map(|u| u.entity_id).collect();
+        assert_eq!(unit_ids, vec![1, 2, 6]);
+        // Selection flag stripped on wire
+        assert_eq!(snap.units[0].flags & (UNIT_FLAG_SELECTED as u16), 0);
+
+        let bldg_ids: Vec<u32> = snap.buildings.iter().map(|b| b.entity_id).collect();
+        assert_eq!(bldg_ids, vec![100]);
+        assert_eq!(
+            snap.buildings[0].garrison_count, 0,
+            "enemy civilian garrison count MUST be masked to prevent stealth leak"
+        );
+        assert_eq!(snap.buildings[0].team, rts_sim::types::NEUTRAL_ID);
+
+        let scrap_ids: Vec<u32> = snap.scrap.iter().map(|s| s.entity_id).collect();
+        assert_eq!(scrap_ids, vec![200]);
+
+        // Also check delta FX culling
+        let mut world2 = world.clone();
+        world2.tick = 11;
+        let delta = enc.build_delta(&world2, &fow);
+        assert!(delta.shot_fx.is_empty(), "hidden enemy shot_fx leaked");
+    }
+
+    #[test]
+    fn interest_tiering_throttles_offscreen_friendly_and_flushes_cleanly() {
+        let w = 128u16;
+        let h = 128u16;
+        let fow = vec![FowState::Visible as u8; (w as usize) * (h as usize)];
+        let mut world = OmniscientTickView {
+            tick: 1,
+            map_width: w,
+            map_height: h,
+            units: vec![
+                // On-screen friendly unit
+                make_unit(1, UnitKind::Tank, 0, 15.0, 15.0, UNIT_FLAG_ALIVE),
+                // Off-screen friendly unit (far from viewport 0..30)
+                make_unit(2, UnitKind::Tank, 0, 100.0, 100.0, UNIT_FLAG_ALIVE),
+            ],
+            ..Default::default()
+        };
+
+        let mut enc = ClientDeltaEncoder::new(0, 0);
+        enc.camera = CameraViewport {
+            min_x: quantize_coord(0.0),
+            min_z: quantize_coord(0.0),
+            max_x: quantize_coord(30.0),
+            max_z: quantize_coord(30.0),
+            zoom_level: quantize_coord(32.0),
+        };
+        enc.offscreen_stride_ticks = 3;
+
+        let base = enc.build_baseline(&world, &fow);
+        let mut client = ClientViewState::default();
+        client.apply_baseline(&base).unwrap();
+
+        // Tick 2 (not multiple of 3): both move, only on-screen unit 1 updates!
+        world.tick = 2;
+        world.units[0].pos_x += 16;
+        world.units[1].pos_x += 16;
+        let d2 = enc.build_delta(&world, &fow);
+        assert_eq!(d2.units_updated.len(), 1);
+        assert_eq!(d2.units_updated[0].entity_id, 1);
+        client.apply_delta(&d2).unwrap();
+
+        // Tick 3 (multiple of 3): off-screen unit 2 flushes cleanly with exact parity!
+        world.tick = 3;
+        world.units[0].pos_x += 16;
+        world.units[1].pos_x += 16;
+        let d3 = enc.build_delta(&world, &fow);
+        assert_eq!(d3.units_updated.len(), 2);
+        client.apply_delta(&d3).unwrap();
+        assert_eq!(client.units[&1].pos_x, world.units[0].pos_x);
+        assert_eq!(client.units[&2].pos_x, world.units[1].pos_x);
+    }
+
+    #[test]
+    fn player_command_to_net_command_wire_roundtrip() {
+        let pcmds = [
+            rts_sim::PlayerCommand::BuildOrder {
+                player_id: 0,
+                engineer_id: 1,
+                kind: BuildingKind::Barracks,
+                x: 40.0,
+                z: 44.0,
+                shift_queue: true,
+            },
+            rts_sim::PlayerCommand::EngineerAutoMode {
+                player_id: 0,
+                engineer_ids: vec![1, 2],
+                auto_repair: true,
+                auto_reclaim: true,
+                reclaim_center_x: 50.0,
+                reclaim_center_z: 60.0,
+                reclaim_radius: 20.0,
+            },
+            rts_sim::PlayerCommand::HelipadReload {
+                player_id: 0,
+                heli_ids: vec![10],
+                helipad_id: 0,
+                shift_queue: false,
+            },
+        ];
+        for (i, pcmd) in pcmds.iter().enumerate() {
+            let converted = NetCommand::from_player_command(pcmd);
+            assert!(!converted.is_empty());
+            for (flags, ncmd) in converted {
+                let msg = ClientMessage::PlayerCommand {
+                    client_seq: i as u32 + 1,
+                    flags,
+                    command: ncmd,
+                };
+                let bytes = msg.encode();
+                let decoded = ClientMessage::decode(&bytes).expect("decode converted cmd");
+                assert_eq!(decoded, msg);
+            }
+        }
+    }
+
+    #[test]
+    fn subtile_boundary_quantization_never_leaks_fow() {
+        // 1. Tile-boundary preservation: 143.996 must stay in tile 143, never rounding into 144.
+        let q = quantize_coord(143.996);
+        let dq = dequantize_coord(q);
+        assert_eq!(dq.floor() as u32, 143, "143.996 rounded across tile edge to {dq}");
+        assert!((143.996 - dq).abs() <= 0.016);
+
+        // 2. Defense-in-depth intersection: even if an upstream vis mask bit is set for a unit or
+        // scrap whose quantized coordinate sits in Shroud (tile 144), ClientDeltaEncoder MUST NOT leak it.
+        let w = 256u16;
+        let h = 256u16;
+        let mut fow = vec![FowState::Shroud as u8; (w as usize) * (h as usize)];
+        // Tile (143, 115) is Visible; tile (144, 115) is Shroud
+        fow[115 * (w as usize) + 143] = FowState::Visible as u8;
+
+        let world = OmniscientTickView {
+            tick: 2798,
+            map_width: w,
+            map_height: h,
+            units: vec![
+                // Enemy at 143.996 -> quantizes into tile 143 (Visible) -> allowed
+                make_unit(10, UnitKind::Tank, 1, 143.996, 115.1, UNIT_FLAG_ALIVE),
+                // Enemy explicitly quantized to 144.0 (Shroud), even with stale vis mask bit set -> MUST NOT leak
+                QuantizedUnit {
+                    pos_x: quantize_coord(144.0),
+                    ..make_unit(23, UnitKind::Tank, 1, 144.0, 115.1, UNIT_FLAG_ALIVE)
+                },
+            ],
+            unit_team_vis_mask: vec![0b11, 0b11],
+            scrap: vec![
+                // Scrap at 143.996 -> quantizes into tile 143 (Visible) -> allowed
+                QuantizedScrap {
+                    entity_id: 491,
+                    pos_x: quantize_coord(143.996),
+                    pos_y: 0,
+                    pos_z: quantize_coord(115.1),
+                    rotation: 0,
+                    credit_value: 200,
+                    source_kind: UnitKind::Tank as u8,
+                    flags: SCRAP_FLAG_ACTIVE,
+                },
+                // Scrap at 144.0 (Shroud) with vis mask bit set -> MUST NOT leak
+                QuantizedScrap {
+                    entity_id: 492,
+                    pos_x: quantize_coord(144.0),
+                    pos_y: 0,
+                    pos_z: quantize_coord(115.1),
+                    rotation: 0,
+                    credit_value: 200,
+                    source_kind: UnitKind::Tank as u8,
+                    flags: SCRAP_FLAG_ACTIVE,
+                },
+            ],
+            scrap_team_vis_mask: vec![0b11, 0b11],
+            ..Default::default()
+        };
+
+        let mut enc = ClientDeltaEncoder::new(0, 0);
+        let snap = enc.build_baseline(&world, &fow);
+        let unit_ids: Vec<u32> = snap.units.iter().map(|u| u.entity_id).collect();
+        let scrap_ids: Vec<u32> = snap.scrap.iter().map(|s| s.entity_id).collect();
+        assert_eq!(unit_ids, vec![10], "unit 23 in Shroud must never leak");
+        assert_eq!(scrap_ids, vec![491], "scrap 492 in Shroud must never leak");
+    }
+}

@@ -1,0 +1,9 @@
+[package]
+name = "rts-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rts-sim = { path = "../rts-sim", default-features = false }
+serde = { workspace = true }

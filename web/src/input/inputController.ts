@@ -1,0 +1,884 @@
+import * as THREE from 'three';
+import {
+  BUILDING_STRIDE_WORDS,
+  BuildingFlags,
+  BuildingKind,
+  BuildingWord,
+  SCRAP_STRIDE_WORDS,
+  ScrapWord,
+  TerrainKind,
+  UNIT_STRIDE_WORDS,
+  UnitFlags,
+  UnitKind,
+  UnitWord,
+} from '../bridge/abi';
+import type { SimBridge } from '../bridge/simBridge';
+import type { StrategicIsoCamera } from '../renderer/camera';
+import type { FormationPreviewState } from '../renderer/sceneRenderer';
+import type { BuildGhostState, PingKind, RallyLineState } from '../renderer/vfxLayer';
+
+export interface InputCallbacks {
+  onTeamPing?: (x: number, z: number, kind: PingKind) => void;
+  onTeamDrawStroke?: (coords: number[]) => void;
+}
+
+/**
+ * Full Phase 1-3 RTS input controller with command parity across TACTICAL, MID,
+ * and STRATEGIC zoom levels:
+ * - WASD / Arrow / MMB camera pan, Wheel zoom-to-cursor
+ * - LMB click / double-click / drag box select (units AND buildings)
+ * - Context-sensitive RMB (Move, Formation drag, Attack, Repair/Assist, Scrap Collect,
+ *   Garrison civilian building, Helipad Reload, Set Building Rally) + Shift-queuing
+ * - Engineer Build Placement Ghost (B=Barracks, V=Factory, N=Helipad)
+ * - Tactical Pings & Freehand Strategic Drawing
+ * - Hotkeys: F=Fortify, U=Ungarrison, R=Heli Reload, E=Cycle Engineer, X=Stop, H=Base, Tab=Zoom
+ */
+export class InputController {
+  public readonly formationPreview: FormationPreviewState = {
+    active: false,
+    x0: 0,
+    z0: 0,
+    x1: 0,
+    z1: 0,
+    unitCount: 0,
+  };
+
+  public readonly buildGhost: BuildGhostState = {
+    active: false,
+    kind: BuildingKind.Barracks,
+    x: 0,
+    z: 0,
+    valid: true,
+  };
+
+  public readonly rallyLine: RallyLineState = {
+    active: false,
+    fromX: 0,
+    fromY: 0,
+    fromZ: 0,
+    toX: 0,
+    toY: 0,
+    toZ: 0,
+  };
+
+  public attackMoveArmed = false;
+  public activePingMode: PingKind | null = null;
+  public drawModeActive = false;
+
+  private readonly canvas: HTMLCanvasElement;
+  private readonly boxEl: HTMLDivElement;
+  private readonly isoCamera: StrategicIsoCamera;
+  private readonly sim: SimBridge;
+  private readonly callbacks: InputCallbacks;
+
+  private readonly keysDown = new Set<string>();
+  private readonly controlGroups = new Map<number, number[]>();
+
+  private isMiddlePanning = false;
+  private lastPanX = 0;
+  private lastPanY = 0;
+
+  private isLeftDragging = false;
+  private dragStartX = 0;
+  private dragStartY = 0;
+  private dragCurX = 0;
+  private dragCurY = 0;
+
+  private isRightDragging = false;
+  private rightShiftQueued = false;
+
+  private isFreehandDrawing = false;
+  private activeStrokeCoords: number[] = [];
+
+  private lastClickTime = 0;
+  private lastClickUnitIdx = -1;
+  private engineerCycleIdx = 0;
+
+  private readonly groundHit = new THREE.Vector3();
+  private readonly screenPt = { x: 0, y: 0 };
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    boxEl: HTMLDivElement,
+    isoCamera: StrategicIsoCamera,
+    sim: SimBridge,
+    callbacks: InputCallbacks = {}
+  ) {
+    this.canvas = canvas;
+    this.boxEl = boxEl;
+    this.isoCamera = isoCamera;
+    this.sim = sim;
+    this.callbacks = callbacks;
+
+    this.bindEvents();
+  }
+
+  private bindEvents(): void {
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
+    this.canvas.addEventListener('mousedown', this.onMouseDown);
+    window.addEventListener('mousemove', this.onMouseMove);
+    window.addEventListener('mouseup', this.onMouseUp);
+    this.canvas.addEventListener('contextmenu', this.onContextMenu);
+  }
+
+  public dispose(): void {
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    this.canvas.removeEventListener('wheel', this.onWheel);
+    this.canvas.removeEventListener('mousedown', this.onMouseDown);
+    window.removeEventListener('mousemove', this.onMouseMove);
+    window.removeEventListener('mouseup', this.onMouseUp);
+    this.canvas.removeEventListener('contextmenu', this.onContextMenu);
+  }
+
+  public startBuildPlacement(kind: BuildingKind): void {
+    if (this.sim.getSelectedEntityIdsOfKind(UnitKind.Engineer).length === 0) return;
+    this.cancelToolModes();
+    this.buildGhost.active = true;
+    this.buildGhost.kind = kind;
+    this.canvas.style.cursor = 'copy';
+  }
+
+  public setPingMode(kind: PingKind | null): void {
+    const next = this.activePingMode === kind ? null : kind;
+    this.cancelToolModes();
+    this.activePingMode = next;
+    this.canvas.style.cursor = next ? 'pointer' : 'crosshair';
+  }
+
+  public setDrawMode(enabled: boolean): void {
+    this.cancelToolModes();
+    this.drawModeActive = enabled;
+    this.canvas.style.cursor = enabled ? 'crosshair' : 'crosshair';
+  }
+
+  public cancelToolModes(): void {
+    this.attackMoveArmed = false;
+    this.buildGhost.active = false;
+    this.activePingMode = null;
+    this.drawModeActive = false;
+    this.isFreehandDrawing = false;
+    this.activeStrokeCoords.length = 0;
+    this.canvas.style.cursor = 'crosshair';
+  }
+
+  private isTypingInInput(e: KeyboardEvent): boolean {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  }
+
+  private readonly onContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
+  };
+
+  private readonly onKeyDown = (e: KeyboardEvent): void => {
+    if (this.isTypingInInput(e)) return;
+    const code = e.code;
+    this.keysDown.add(code);
+
+    if (code === 'Escape') {
+      if (this.buildGhost.active || this.attackMoveArmed || this.activePingMode || this.drawModeActive) {
+        this.cancelToolModes();
+      } else {
+        this.sim.clearSelection();
+      }
+    } else if (code === 'KeyF') {
+      this.sim.issueFortifyToggle();
+    } else if (code === 'KeyX') {
+      this.sim.issueStop();
+    } else if (code === 'KeyU') {
+      if (this.sim.selectedBuildingId > 0) {
+        this.sim.issueUngarrison(this.sim.selectedBuildingId);
+      }
+    } else if (code === 'KeyR') {
+      const helis = this.sim.getSelectedEntityIdsOfKind(UnitKind.Helicopter);
+      if (helis.length > 0) {
+        const padId = this.findNearestFriendlyHelipad();
+        this.sim.issueReturnToHelipad(padId, e.shiftKey);
+      }
+    } else if (code === 'KeyB') {
+      this.startBuildPlacement(BuildingKind.Barracks);
+    } else if (code === 'KeyV') {
+      this.startBuildPlacement(BuildingKind.Factory);
+    } else if (code === 'KeyN') {
+      this.startBuildPlacement(BuildingKind.Helipad);
+    } else if (code === 'KeyE') {
+      this.cycleFriendlyEngineer();
+    } else if (code === 'KeyA' && e.shiftKey) {
+      this.cancelToolModes();
+      this.attackMoveArmed = true;
+      this.canvas.style.cursor = 'cell';
+    } else if (code === 'KeyH') {
+      this.jumpToHomeBase();
+    } else if (code === 'Tab') {
+      e.preventDefault();
+      if (this.isoCamera.frustumHalfH < 70) {
+        this.isoCamera.desiredFrustumHalfH = 142;
+        this.isoCamera.desiredTargetX = this.isoCamera.mapWidth * 0.5;
+        this.isoCamera.desiredTargetZ = this.isoCamera.mapHeight * 0.5;
+      } else {
+        this.isoCamera.desiredFrustumHalfH = 22;
+      }
+    } else if (code.startsWith('Digit')) {
+      const digit = Number(code.slice(5));
+      if (digit >= 1 && digit <= 9) {
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          const saved: number[] = [];
+          for (let i = 0; i < this.sim.selectedCount; i++) {
+            saved.push(this.sim.selectedIndices[i]);
+          }
+          this.controlGroups.set(digit, saved);
+        } else {
+          const group = this.controlGroups.get(digit);
+          if (group && group.length > 0) {
+            this.sim.clearSelection();
+            for (let i = 0; i < group.length; i++) {
+              this.sim.setUnitSelectedLocal(group[i], true);
+            }
+            this.sim.refreshSelectedCache();
+          }
+        }
+      }
+    }
+  };
+
+  private readonly onKeyUp = (e: KeyboardEvent): void => {
+    this.keysDown.delete(e.code);
+  };
+
+  private readonly onWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    const rect = this.canvas.getBoundingClientRect();
+    this.isoCamera.zoomAtCursor(e.deltaY, e.clientX, e.clientY, rect);
+  };
+
+  private readonly onMouseDown = (e: MouseEvent): void => {
+    const rect = this.canvas.getBoundingClientRect();
+
+    if (e.button === 1) {
+      e.preventDefault();
+      this.isMiddlePanning = true;
+      this.lastPanX = e.clientX;
+      this.lastPanY = e.clientY;
+      this.canvas.style.cursor = 'grabbing';
+      return;
+    }
+
+    if (e.button === 0) {
+      // 1. Tactical Ping placement
+      if (this.activePingMode) {
+        if (this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) {
+          this.callbacks.onTeamPing?.(this.groundHit.x, this.groundHit.z, this.activePingMode);
+        }
+        this.cancelToolModes();
+        return;
+      }
+
+      // 2. Freehand Strategic Drawing (Draw toggle or Alt+LMB drag)
+      if (this.drawModeActive || e.altKey) {
+        if (this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) {
+          this.isFreehandDrawing = true;
+          this.activeStrokeCoords = [this.groundHit.x, this.groundHit.z];
+        }
+        return;
+      }
+
+      // 3. Engineer Build Placement confirmation
+      if (this.buildGhost.active) {
+        if (this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) {
+          this.updateBuildGhostAt(this.groundHit.x, this.groundHit.z);
+          if (this.buildGhost.valid) {
+            this.sim.issueBuildOrder(
+              this.buildGhost.kind,
+              this.buildGhost.x,
+              this.buildGhost.z,
+              e.shiftKey
+            );
+            if (!e.shiftKey) {
+              this.cancelToolModes();
+            }
+          }
+        }
+        return;
+      }
+
+      // 4. Armed Attack-Move click
+      if (this.attackMoveArmed) {
+        if (this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) {
+          this.sim.issueMove(this.groundHit.x, this.groundHit.z, true, e.shiftKey);
+        }
+        this.cancelToolModes();
+        return;
+      }
+
+      this.isLeftDragging = true;
+      this.dragStartX = e.clientX;
+      this.dragStartY = e.clientY;
+      this.dragCurX = e.clientX;
+      this.dragCurY = e.clientY;
+      return;
+    }
+
+    if (e.button === 2) {
+      // Cancel active placement/tool modes on RMB
+      if (this.buildGhost.active || this.attackMoveArmed || this.activePingMode || this.drawModeActive) {
+        this.cancelToolModes();
+        return;
+      }
+
+      if (!this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) return;
+
+      // Selected production building -> set rally point!
+      if (this.sim.selectedBuildingId > 0) {
+        const bldg = this.sim.findBuildingById(this.sim.selectedBuildingId);
+        if (
+          bldg &&
+          bldg.team === this.sim.localTeamId &&
+          (bldg.kind === BuildingKind.Barracks ||
+            bldg.kind === BuildingKind.Factory ||
+            bldg.kind === BuildingKind.Helipad)
+        ) {
+          this.sim.issueSetRally(this.sim.selectedBuildingId, this.groundHit.x, this.groundHit.z);
+        }
+        return;
+      }
+
+      if (this.sim.selectedCount === 0) return;
+
+      // Context-sensitive entity right-click check before starting formation drag
+      if (this.tryContextRightClick(e.clientX, e.clientY, rect, e.shiftKey)) {
+        return;
+      }
+
+      this.isRightDragging = true;
+      this.rightShiftQueued = e.shiftKey;
+      this.formationPreview.active = true;
+      this.formationPreview.x0 = this.groundHit.x;
+      this.formationPreview.z0 = this.groundHit.z;
+      this.formationPreview.x1 = this.groundHit.x;
+      this.formationPreview.z1 = this.groundHit.z;
+      this.formationPreview.unitCount = this.sim.selectedCount;
+    }
+  };
+
+  private readonly onMouseMove = (e: MouseEvent): void => {
+    const rect = this.canvas.getBoundingClientRect();
+
+    if (this.isMiddlePanning) {
+      const dx = e.clientX - this.lastPanX;
+      const dy = e.clientY - this.lastPanY;
+      this.lastPanX = e.clientX;
+      this.lastPanY = e.clientY;
+      this.isoCamera.panByPixels(dx, dy);
+      return;
+    }
+
+    if (this.isFreehandDrawing) {
+      if (this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) {
+        const n = this.activeStrokeCoords.length;
+        const lx = this.activeStrokeCoords[n - 2];
+        const lz = this.activeStrokeCoords[n - 1];
+        if (Math.hypot(this.groundHit.x - lx, this.groundHit.z - lz) >= 1.8) {
+          this.activeStrokeCoords.push(this.groundHit.x, this.groundHit.z);
+        }
+      }
+      return;
+    }
+
+    if (this.buildGhost.active) {
+      if (this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) {
+        this.updateBuildGhostAt(this.groundHit.x, this.groundHit.z);
+      }
+    }
+
+    if (this.isLeftDragging) {
+      this.dragCurX = e.clientX;
+      this.dragCurY = e.clientY;
+      const w = Math.abs(this.dragCurX - this.dragStartX);
+      const h = Math.abs(this.dragCurY - this.dragStartY);
+      if (w > 4 || h > 4) {
+        this.boxEl.classList.remove('hidden');
+        this.boxEl.style.left = `${Math.min(this.dragStartX, this.dragCurX)}px`;
+        this.boxEl.style.top = `${Math.min(this.dragStartY, this.dragCurY)}px`;
+        this.boxEl.style.width = `${w}px`;
+        this.boxEl.style.height = `${h}px`;
+      }
+      return;
+    }
+
+    if (this.isRightDragging) {
+      if (this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) {
+        this.formationPreview.x1 = this.groundHit.x;
+        this.formationPreview.z1 = this.groundHit.z;
+        this.formationPreview.unitCount = this.sim.selectedCount;
+      }
+    }
+  };
+
+  private readonly onMouseUp = (e: MouseEvent): void => {
+    if (e.button === 1 || this.isMiddlePanning) {
+      this.isMiddlePanning = false;
+      this.canvas.style.cursor = this.attackMoveArmed ? 'cell' : 'crosshair';
+    }
+
+    if (e.button === 0 && this.isFreehandDrawing) {
+      this.isFreehandDrawing = false;
+      if (this.activeStrokeCoords.length >= 4) {
+        this.callbacks.onTeamDrawStroke?.([...this.activeStrokeCoords]);
+      }
+      this.activeStrokeCoords.length = 0;
+      return;
+    }
+
+    if (e.button === 0 && this.isLeftDragging) {
+      this.isLeftDragging = false;
+      this.boxEl.classList.add('hidden');
+      const rect = this.canvas.getBoundingClientRect();
+      const dx = Math.abs(e.clientX - this.dragStartX);
+      const dy = Math.abs(e.clientY - this.dragStartY);
+      if (dx <= 5 && dy <= 5) {
+        this.performPointSelect(e.clientX, e.clientY, rect, e.shiftKey);
+      } else {
+        this.performBoxSelect(
+          Math.min(this.dragStartX, e.clientX),
+          Math.min(this.dragStartY, e.clientY),
+          Math.max(this.dragStartX, e.clientX),
+          Math.max(this.dragStartY, e.clientY),
+          rect,
+          e.shiftKey
+        );
+      }
+    }
+
+    if (e.button === 2 && this.isRightDragging) {
+      this.isRightDragging = false;
+      const p = this.formationPreview;
+      if (p.active) {
+        this.sim.issueFormationLine(p.x0, p.z0, p.x1, p.z1, this.rightShiftQueued);
+        p.active = false;
+      }
+    }
+  };
+
+  private updateBuildGhostAt(wx: number, wz: number): void {
+    const mapW = this.sim.getMapWidth();
+    const mapH = this.sim.getMapHeight();
+    const gx = Math.max(4, Math.min(mapW - 5, Math.round(wx)));
+    const gz = Math.max(4, Math.min(mapH - 5, Math.round(wz)));
+    this.buildGhost.x = gx;
+    this.buildGhost.z = gz;
+
+    const half = this.buildGhost.kind === BuildingKind.Factory ? 2 : 2;
+    const types = this.sim.views.terrainTypes;
+    let valid = true;
+    for (let dz = -half; dz <= half && valid; dz++) {
+      for (let dx = -half; dx <= half; dx++) {
+        const cell = types[(gz + dz) * mapW + (gx + dx)] as TerrainKind;
+        if (cell === TerrainKind.Water || cell === TerrainKind.Cliff || cell === TerrainKind.Forest) {
+          valid = false;
+          break;
+        }
+      }
+    }
+    this.buildGhost.valid = valid;
+  }
+
+  private tryContextRightClick(
+    clientX: number,
+    clientY: number,
+    rect: DOMRect,
+    shiftQueue: boolean
+  ): boolean {
+    const hasEngineer = this.sim.getSelectedEntityIdsOfKind(UnitKind.Engineer).length > 0;
+    const hasInfantry = this.sim.getSelectedEntityIdsOfKind(UnitKind.Infantry).length > 0;
+    const hasHeli = this.sim.getSelectedEntityIdsOfKind(UnitKind.Helicopter).length > 0;
+    const localTeam = this.sim.localTeamId;
+
+    // 1. Check Buildings under cursor
+    const bHit = this.pickBuildingAt(clientX, clientY, rect);
+    if (bHit) {
+      if (bHit.team === localTeam) {
+        if (
+          hasHeli &&
+          bHit.kind === BuildingKind.Helipad &&
+          (bHit.flags & BuildingFlags.UnderConstruction) === 0
+        ) {
+          this.sim.issueReturnToHelipad(bHit.entityId, shiftQueue);
+          return true;
+        }
+        if (
+          hasEngineer &&
+          (bHit.hpRatio < 0.99 || (bHit.flags & BuildingFlags.UnderConstruction) !== 0)
+        ) {
+          this.sim.issueRepairOrAssist(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+          return true;
+        }
+      }
+      if (
+        hasInfantry &&
+        (bHit.kind === BuildingKind.CivilianSmall || bHit.kind === BuildingKind.CivilianLarge) &&
+        (bHit.flags & BuildingFlags.Ruined) === 0
+      ) {
+        this.sim.issueGarrison(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+        return true;
+      }
+      if (bHit.team !== localTeam && bHit.team !== 255) {
+        this.sim.issueAttackEntity(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+        return true;
+      }
+    }
+
+    // 2. Check Scrap piles under cursor for Engineers
+    if (hasEngineer) {
+      const sCount = this.sim.getScrapCount();
+      const sf32 = this.sim.views.scrapF32;
+      const su32 = this.sim.views.scrapU32;
+      for (let i = 0; i < sCount; i++) {
+        const b = i * SCRAP_STRIDE_WORDS;
+        const sx = sf32[b + ScrapWord.PosX];
+        const sy = sf32[b + ScrapWord.PosY];
+        const sz = sf32[b + ScrapWord.PosZ];
+        this.isoCamera.worldToScreen(sx, sy, sz, rect, this.screenPt);
+        const dx = this.screenPt.x - clientX;
+        const dy = this.screenPt.y - clientY;
+        if (dx * dx + dy * dy < 20 * 20) {
+          this.sim.issueCollectScrap(su32[b + ScrapWord.EntityId], sx, sz, shiftQueue);
+          return true;
+        }
+      }
+    }
+
+    // 3. Check Enemy unit under cursor -> AttackEntity
+    const uCount = this.sim.getUnitCount();
+    const uf32 = this.sim.views.unitsF32;
+    const uu32 = this.sim.views.unitsU32;
+    for (let i = 0; i < uCount; i++) {
+      const base = i * UNIT_STRIDE_WORDS;
+      if ((uu32[base + UnitWord.Flags] & UnitFlags.Alive) === 0) continue;
+      const team = (uu32[base + UnitWord.MetaPacked] >>> 8) & 0xff;
+      if (team === localTeam) continue;
+      const ux = uf32[base + UnitWord.PosX];
+      const uy = uf32[base + UnitWord.PosY];
+      const uz = uf32[base + UnitWord.PosZ];
+      this.isoCamera.worldToScreen(ux, uy, uz, rect, this.screenPt);
+      const dx = this.screenPt.x - clientX;
+      const dy = this.screenPt.y - clientY;
+      if (dx * dx + dy * dy < 18 * 18) {
+        this.sim.issueAttackEntity(uu32[base + UnitWord.EntityId], ux, uz, shiftQueue);
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private pickBuildingAt(
+    clientX: number,
+    clientY: number,
+    rect: DOMRect
+  ): {
+    entityId: number;
+    kind: BuildingKind;
+    team: number;
+    x: number;
+    z: number;
+    hpRatio: number;
+    flags: number;
+  } | null {
+    const count = this.sim.getBuildingCount();
+    const bf32 = this.sim.views.buildingsF32;
+    const bu32 = this.sim.views.buildingsU32;
+    let best: {
+      entityId: number;
+      kind: BuildingKind;
+      team: number;
+      x: number;
+      z: number;
+      hpRatio: number;
+      flags: number;
+    } | null = null;
+    let bestD2 = 34 * 34;
+
+    for (let i = 0; i < count; i++) {
+      const b = i * BUILDING_STRIDE_WORDS;
+      const flags = bu32[b + BuildingWord.FlagsSize] & 0xffff;
+      if ((flags & BuildingFlags.Alive) === 0) continue;
+      const bx = bf32[b + BuildingWord.PosX];
+      const by = bf32[b + BuildingWord.PosY];
+      const bz = bf32[b + BuildingWord.PosZ];
+      this.isoCamera.worldToScreen(bx, by + 1.2, bz, rect, this.screenPt);
+      const dx = this.screenPt.x - clientX;
+      const dy = this.screenPt.y - clientY;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        const meta = bu32[b + BuildingWord.MetaPacked];
+        best = {
+          entityId: bu32[b + BuildingWord.EntityId],
+          kind: (meta & 0xff) as BuildingKind,
+          team: (meta >>> 8) & 0xff,
+          x: bx,
+          z: bz,
+          hpRatio: bf32[b + BuildingWord.HpRatio],
+          flags,
+        };
+      }
+    }
+    return best;
+  }
+
+  private findNearestFriendlyHelipad(): number {
+    const count = this.sim.getBuildingCount();
+    const bu32 = this.sim.views.buildingsU32;
+    for (let i = 0; i < count; i++) {
+      const b = i * BUILDING_STRIDE_WORDS;
+      const meta = bu32[b + BuildingWord.MetaPacked];
+      const kind = (meta & 0xff) as BuildingKind;
+      const team = (meta >>> 8) & 0xff;
+      if (kind === BuildingKind.Helipad && team === this.sim.localTeamId) {
+        return bu32[b + BuildingWord.EntityId];
+      }
+    }
+    return 0;
+  }
+
+  private cycleFriendlyEngineer(): void {
+    const count = this.sim.getUnitCount();
+    const uf32 = this.sim.views.unitsF32;
+    const uu32 = this.sim.views.unitsU32;
+    const engs: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const base = i * UNIT_STRIDE_WORDS;
+      if ((uu32[base + UnitWord.Flags] & UnitFlags.Alive) === 0) continue;
+      const meta = uu32[base + UnitWord.MetaPacked];
+      if ((meta & 0xff) === UnitKind.Engineer && ((meta >>> 8) & 0xff) === this.sim.localTeamId) {
+        engs.push(i);
+      }
+    }
+    if (engs.length === 0) return;
+    const pick = engs[this.engineerCycleIdx % engs.length];
+    this.engineerCycleIdx++;
+    this.sim.clearSelection();
+    this.sim.setUnitSelectedLocal(pick, true);
+    this.sim.refreshSelectedCache();
+    const base = pick * UNIT_STRIDE_WORDS;
+    this.isoCamera.desiredTargetX = uf32[base + UnitWord.PosX];
+    this.isoCamera.desiredTargetZ = uf32[base + UnitWord.PosZ];
+    this.isoCamera.desiredFrustumHalfH = Math.min(this.isoCamera.desiredFrustumHalfH, 28);
+  }
+
+  public jumpToHomeBase(): void {
+    const count = this.sim.getBuildingCount();
+    const bf32 = this.sim.views.buildingsF32;
+    const bu32 = this.sim.views.buildingsU32;
+    for (let i = 0; i < count; i++) {
+      const b = i * BUILDING_STRIDE_WORDS;
+      const team = (bu32[b + BuildingWord.MetaPacked] >>> 8) & 0xff;
+      if (team === this.sim.localTeamId) {
+        this.isoCamera.desiredTargetX = bf32[b + BuildingWord.PosX];
+        this.isoCamera.desiredTargetZ = bf32[b + BuildingWord.PosZ];
+        this.isoCamera.desiredFrustumHalfH = 26;
+        return;
+      }
+    }
+    this.isoCamera.desiredTargetX = 44;
+    this.isoCamera.desiredTargetZ = 46;
+    this.isoCamera.desiredFrustumHalfH = 26;
+  }
+
+  private performBoxSelect(
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number,
+    rect: DOMRect,
+    additive: boolean
+  ): void {
+    const count = this.sim.getUnitCount();
+    const f32 = this.sim.views.unitsF32;
+    const u32 = this.sim.views.unitsU32;
+    const localTeam = this.sim.localTeamId;
+
+    if (!additive) {
+      this.sim.clearSelection();
+    }
+
+    let friendlyHits = 0;
+    for (let i = 0; i < count; i++) {
+      const base = i * UNIT_STRIDE_WORDS;
+      const flags = u32[base + UnitWord.Flags];
+      if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
+      const team = (u32[base + UnitWord.MetaPacked] >>> 8) & 0xff;
+      if (team !== localTeam) continue;
+
+      this.isoCamera.worldToScreen(
+        f32[base + UnitWord.PosX],
+        f32[base + UnitWord.PosY],
+        f32[base + UnitWord.PosZ],
+        rect,
+        this.screenPt
+      );
+      if (
+        this.screenPt.x >= minX &&
+        this.screenPt.x <= maxX &&
+        this.screenPt.y >= minY &&
+        this.screenPt.y <= maxY
+      ) {
+        this.sim.setUnitSelectedLocal(i, true);
+        friendlyHits++;
+      }
+    }
+
+    if (friendlyHits === 0) {
+      for (let i = 0; i < count; i++) {
+        const base = i * UNIT_STRIDE_WORDS;
+        const flags = u32[base + UnitWord.Flags];
+        if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
+
+        this.isoCamera.worldToScreen(
+          f32[base + UnitWord.PosX],
+          f32[base + UnitWord.PosY],
+          f32[base + UnitWord.PosZ],
+          rect,
+          this.screenPt
+        );
+        if (
+          this.screenPt.x >= minX &&
+          this.screenPt.x <= maxX &&
+          this.screenPt.y >= minY &&
+          this.screenPt.y <= maxY
+        ) {
+          this.sim.setUnitSelectedLocal(i, true);
+        }
+      }
+    }
+
+    this.sim.refreshSelectedCache();
+  }
+
+  private performPointSelect(
+    clientX: number,
+    clientY: number,
+    rect: DOMRect,
+    additive: boolean
+  ): void {
+    const count = this.sim.getUnitCount();
+    const f32 = this.sim.views.unitsF32;
+    const u32 = this.sim.views.unitsU32;
+
+    let bestIdx = -1;
+    let bestDistSq = 22 * 22;
+
+    for (let i = 0; i < count; i++) {
+      const base = i * UNIT_STRIDE_WORDS;
+      const flags = u32[base + UnitWord.Flags];
+      if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
+      this.isoCamera.worldToScreen(
+        f32[base + UnitWord.PosX],
+        f32[base + UnitWord.PosY],
+        f32[base + UnitWord.PosZ],
+        rect,
+        this.screenPt
+      );
+      const dx = this.screenPt.x - clientX;
+      const dy = this.screenPt.y - clientY;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        bestIdx = i;
+      }
+    }
+
+    if (bestIdx === -1) {
+      // Check buildings if no unit was clicked!
+      const bHit = this.pickBuildingAt(clientX, clientY, rect);
+      if (bHit) {
+        this.sim.selectBuilding(bHit.entityId);
+        return;
+      }
+      if (!additive) this.sim.clearSelection();
+      this.sim.refreshSelectedCache();
+      return;
+    }
+
+    const now = performance.now();
+    const isDoubleClick =
+      bestIdx === this.lastClickUnitIdx && now - this.lastClickTime < 350;
+    this.lastClickTime = now;
+    this.lastClickUnitIdx = bestIdx;
+
+    if (!additive) {
+      this.sim.clearSelection();
+    }
+
+    if (isDoubleClick) {
+      const meta = u32[bestIdx * UNIT_STRIDE_WORDS + UnitWord.MetaPacked];
+      const targetKind = (meta & 0xff) as UnitKind;
+      const targetTeam = (meta >>> 8) & 0xff;
+      for (let i = 0; i < count; i++) {
+        const base = i * UNIT_STRIDE_WORDS;
+        const m = u32[base + UnitWord.MetaPacked];
+        if ((m & 0xff) !== targetKind || ((m >>> 8) & 0xff) !== targetTeam) continue;
+        this.isoCamera.worldToScreen(
+          f32[base + UnitWord.PosX],
+          f32[base + UnitWord.PosY],
+          f32[base + UnitWord.PosZ],
+          rect,
+          this.screenPt
+        );
+        if (
+          this.screenPt.x >= rect.left &&
+          this.screenPt.x <= rect.right &&
+          this.screenPt.y >= rect.top &&
+          this.screenPt.y <= rect.bottom
+        ) {
+          this.sim.setUnitSelectedLocal(i, true);
+        }
+      }
+    } else {
+      const alreadySelected =
+        (u32[bestIdx * UNIT_STRIDE_WORDS + UnitWord.Flags] & UnitFlags.Selected) !== 0;
+      this.sim.setUnitSelectedLocal(bestIdx, additive ? !alreadySelected : true);
+    }
+
+    this.sim.refreshSelectedCache();
+  }
+
+  public update(dt: number): void {
+    let panRight = 0;
+    let panUp = 0;
+    if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) panRight += 1;
+    if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) panRight -= 1;
+    if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) panUp += 1;
+    if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) panUp -= 1;
+
+    if (panRight !== 0 || panUp !== 0) {
+      const len = Math.hypot(panRight, panUp);
+      const speed = this.isoCamera.frustumHalfH * 1.65 * Math.min(dt, 0.05);
+      this.isoCamera.panByScreenAxes((panRight / len) * speed, (panUp / len) * speed);
+    }
+
+    // Update rally point visual when a production building with a rally is selected
+    const bId = this.sim.selectedBuildingId;
+    if (bId > 0) {
+      const b = this.sim.findBuildingById(bId);
+      const rally = this.sim.buildingRallyPoints.get(bId);
+      if (b && rally) {
+        this.rallyLine.active = true;
+        this.rallyLine.fromX = b.x;
+        this.rallyLine.fromY = b.y;
+        this.rallyLine.fromZ = b.z;
+        this.rallyLine.toX = rally.x;
+        this.rallyLine.toY = this.sim.sampleHeight(rally.x, rally.z);
+        this.rallyLine.toZ = rally.z;
+      } else {
+        this.rallyLine.active = false;
+      }
+    } else {
+      this.rallyLine.active = false;
+    }
+  }
+}

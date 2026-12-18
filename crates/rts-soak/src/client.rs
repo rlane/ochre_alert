@@ -1,0 +1,630 @@
+//! Async WebSocket client runner with two-way simulated network impairment
+//! (heterogeneous RTT, jitter, delay bursts, mid-match disconnects & token reconnects),
+//! live FoW-only `rts-ai` play, and live Spectator verification.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use rts_ai::{
+    BotDifficulty, BotObservation, ObservedBuilding, ObservedEconomy, ObservedScrap, ObservedUnit,
+    SkirmishBot,
+};
+use rts_proto::{
+    dequantize_coord, quantize_coord, ClientMessage, ClientRole, ClientViewState, LobbyConfigData,
+    NetCommand, ServerMessage, OMNISCIENT_TEAM, PROTOCOL_VERSION,
+};
+use rts_sim::terrain::generate_procedural_map;
+use rts_sim::types::{BuildingKind, MapBiome, UnitKind, NEUTRAL_ID, UNIT_FLAG_WORKING};
+use rts_sim::TerrainGrid;
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::impairment::{ClientLinkProfile, DelayQueue, DisconnectEvent};
+use crate::metrics::BandwidthTracker;
+use crate::verify::{audit_client_view, ReconnectBaselineRecord};
+
+/// Result emitted by each simulated player WebSocket client upon match end.
+#[derive(Debug, Clone)]
+pub struct SimulatedClientOutcome {
+    pub client_idx: usize,
+    pub player_id: u8,
+    pub team_id: u8,
+    pub bandwidth: BandwidthTracker,
+    pub fow_leaks: u64,
+    pub errors: Vec<String>,
+    pub reconnect_records: Vec<ReconnectBaselineRecord>,
+    pub highest_tick: u32,
+}
+
+/// Result emitted by the live Spectator WebSocket client.
+#[derive(Debug, Clone, Default)]
+pub struct SpectatorOutcome {
+    pub frames_received: u64,
+    pub switched_to_team_view: bool,
+    pub switched_back_omniscient: bool,
+    pub fow_leaks: u64,
+    pub errors: Vec<String>,
+}
+
+/// Converts a client's wire-replicated [`ClientViewState`] into a strictly FoW-compliant
+/// [`BotObservation`] so `rts-ai` plays exclusively from network-delivered data!
+pub fn client_view_to_observation<'a>(
+    view: &'a ClientViewState,
+    terrain: &'a TerrainGrid,
+    player_id: u8,
+    team_id: u8,
+    team_count: u8,
+) -> BotObservation<'a> {
+    let economy = view
+        .players
+        .get(&player_id)
+        .map(|p| ObservedEconomy {
+            credits: p.credits as f32,
+            unit_count: p.unit_count,
+            unit_cap: p.unit_cap,
+            engineer_respawn_timer: (p.engineer_respawn_ticks as f32) * rts_sim::SIM_TICK_DT,
+        })
+        .unwrap_or_default();
+
+    let mut my_units = Vec::new();
+    let mut ally_units = Vec::new();
+    let mut enemy_units = Vec::new();
+
+    for u in view.units.values() {
+        let Some(kind) = UnitKind::from_u8(u.kind) else {
+            continue;
+        };
+        let flags = u.flags as u32;
+        let obs = ObservedUnit {
+            id: u.entity_id,
+            kind,
+            team: u.team,
+            owner: u.owner,
+            x: dequantize_coord(u.pos_x),
+            z: dequantize_coord(u.pos_z),
+            hp: u.hp as f32,
+            max_hp: kind.max_hp(),
+            flags,
+            rocket_count: u.rocket_count,
+            is_busy: (flags & (rts_sim::types::UNIT_FLAG_MOVING | UNIT_FLAG_WORKING)) != 0,
+            auto_mode_enabled: false,
+        };
+        if u.owner == player_id {
+            my_units.push(obs);
+        } else if u.team == team_id {
+            ally_units.push(obs);
+        } else {
+            enemy_units.push(obs);
+        }
+    }
+
+    let mut my_buildings = Vec::new();
+    let mut ally_buildings = Vec::new();
+    let mut enemy_buildings = Vec::new();
+    let mut civilian_buildings = Vec::new();
+
+    for b in view.buildings.values() {
+        let Some(kind) = BuildingKind::from_u8(b.kind) else {
+            continue;
+        };
+        let queue_len = view
+            .production_queues
+            .get(&b.entity_id)
+            .map_or(0, |q| q.queue.len());
+        let obs = ObservedBuilding {
+            id: b.entity_id,
+            kind,
+            team: b.team,
+            owner: b.owner,
+            x: dequantize_coord(b.pos_x),
+            z: dequantize_coord(b.pos_z),
+            hp: b.hp as f32,
+            max_hp: kind.max_hp(),
+            build_progress: (b.build_progress as f32) / 255.0,
+            garrison_count: b.garrison_count,
+            flags: b.flags,
+            footprint_x: b.footprint_x,
+            footprint_z: b.footprint_z,
+            queue_len,
+        };
+        if kind.is_civilian() {
+            civilian_buildings.push(obs);
+        } else if b.owner == player_id {
+            my_buildings.push(obs);
+        } else if b.team == team_id {
+            ally_buildings.push(obs);
+        } else if b.team != NEUTRAL_ID {
+            enemy_buildings.push(obs);
+        }
+    }
+
+    let visible_scrap: Vec<ObservedScrap> = view
+        .scrap
+        .values()
+        .map(|s| ObservedScrap {
+            id: s.entity_id,
+            x: dequantize_coord(s.pos_x),
+            z: dequantize_coord(s.pos_z),
+            credit_value: s.credit_value,
+        })
+        .collect();
+
+    BotObservation {
+        tick: view.tick,
+        player_id,
+        team_id,
+        team_count,
+        map_width: view.map_width as u32,
+        map_height: view.map_height as u32,
+        terrain,
+        fow_grid: &view.fow_grid,
+        fow_w: view.map_width as usize,
+        fow_h: view.map_height as usize,
+        economy,
+        my_units,
+        ally_units,
+        enemy_units,
+        my_buildings,
+        ally_buildings,
+        enemy_buildings,
+        civilian_buildings,
+        visible_scrap,
+    }
+}
+
+/// Runs one real WebSocket player client with two-way simulated latency/jitter/delay bursts,
+/// scheduled mid-match disconnects + token reconnects, FoW anti-leakage audits, and live `rts-ai` play.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_simulated_player_client(
+    ws_url: String,
+    client_idx: usize,
+    preferred_team: u8,
+    team_count: u8,
+    difficulty: BotDifficulty,
+    link_profile: ClientLinkProfile,
+    mut disconnects: Vec<DisconnectEvent>,
+    is_host_start: Option<LobbyConfigData>,
+    stop_flag: Arc<AtomicBool>,
+) -> SimulatedClientOutcome {
+    disconnects.sort_by_key(|d| d.drop_at_tick);
+    let mut next_dc_idx = 0usize;
+
+    let mut outcome = SimulatedClientOutcome {
+        client_idx,
+        player_id: 255,
+        team_id: preferred_team,
+        bandwidth: BandwidthTracker::default(),
+        fow_leaks: 0,
+        errors: Vec::new(),
+        reconnect_records: Vec::new(),
+        highest_tick: 0,
+    };
+
+    let mut rng = rts_sim::types::Rng::new(
+        0x50A4_u64
+            ^ ((client_idx as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            ^ link_profile.base_up_ms,
+    );
+
+    let mut reconnect_token: u64 = 0;
+    let mut client_seq: u32 = 1;
+    let mut bot: Option<SkirmishBot> = None;
+    let mut terrain: Option<TerrainGrid> = None;
+    let mut view = ClientViewState::default();
+    let mut last_camera_tick: u32 = 0;
+    let mut last_ack_tick: u32 = 0;
+    let mut pending_reconnect_drop: Option<(u32, Vec<u8>)> = None;
+
+    'reconnect_loop: loop {
+        if stop_flag.load(Ordering::Relaxed) {
+            break;
+        }
+
+        let (ws_stream, _) = match tokio_tungstenite::connect_async(&ws_url).await {
+            Ok(pair) => pair,
+            Err(e) => {
+                outcome
+                    .errors
+                    .push(format!("client {client_idx} connect failed: {e}"));
+                break;
+            }
+        };
+        let (mut ws_sink, mut ws_read) = ws_stream.split();
+
+        // Send JoinLobby (with reconnect_token if reconnecting mid-match!)
+        let join_bytes = ClientMessage::JoinLobby {
+            protocol_version: PROTOCOL_VERSION,
+            role: ClientRole::Player,
+            preferred_team,
+            reconnect_token,
+            player_name: format!("SoakBot-{client_idx:02}"),
+        }
+        .encode();
+        outcome.bandwidth.bytes_up += join_bytes.len() as u64;
+        if let Err(e) = ws_sink.send(Message::Binary(join_bytes.into())).await {
+            outcome
+                .errors
+                .push(format!("client {client_idx} join send failed: {e}"));
+            break;
+        }
+
+        let mut uplink: DelayQueue<Vec<u8>> = DelayQueue::new();
+        let mut downlink: DelayQueue<ServerMessage> = DelayQueue::new();
+        let mut host_config_sent = false;
+        let mut awaiting_reconnect_baseline = pending_reconnect_drop.is_some();
+
+        loop {
+            if stop_flag.load(Ordering::Relaxed) {
+                break 'reconnect_loop;
+            }
+
+            // Determine next timer wakeup from uplink & downlink delay queues
+            let now = Instant::now();
+            let next_deadline = match (uplink.next_deadline(), downlink.next_deadline()) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let sleep_dur = next_deadline
+                .map(|d| d.saturating_duration_since(now))
+                .unwrap_or_else(|| Duration::from_millis(25));
+
+            tokio::select! {
+                maybe_msg = ws_read.next() => {
+                    match maybe_msg {
+                        Some(Ok(Message::Binary(bin))) => {
+                            outcome.bandwidth.bytes_down += bin.len() as u64;
+                            match ServerMessage::decode(&bin) {
+                                Ok(smsg) => {
+                                    // Control/handshake messages arrive after downlink latency too!
+                                    let delay = link_profile.sample_down_delay(&mut rng);
+                                    downlink.push(Instant::now(), delay, smsg);
+                                }
+                                Err(e) => {
+                                    outcome.errors.push(format!("client {client_idx} decode error: {e}"));
+                                    break 'reconnect_loop;
+                                }
+                            }
+                        }
+                        Some(Ok(Message::Ping(p))) => {
+                            let _ = ws_sink.send(Message::Pong(p)).await;
+                        }
+                        Some(Ok(Message::Close(_))) | None => {
+                            // Server closed connection (match ended or shutdown)
+                            break 'reconnect_loop;
+                        }
+                        Some(Err(e)) => {
+                            if !stop_flag.load(Ordering::Relaxed) {
+                                outcome.errors.push(format!("client {client_idx} ws read error: {e}"));
+                            }
+                            break 'reconnect_loop;
+                        }
+                        _ => {}
+                    }
+                }
+                _ = tokio::time::sleep(sleep_dur) => {}
+            }
+
+            let now = Instant::now();
+
+            // 1. Flush ready uplink packets over real WebSocket
+            while let Some(frame) = uplink.pop_ready(now) {
+                outcome.bandwidth.bytes_up += frame.len() as u64;
+                if let Err(e) = ws_sink.send(Message::Binary(frame.into())).await {
+                    if !stop_flag.load(Ordering::Relaxed) {
+                        outcome
+                            .errors
+                            .push(format!("client {client_idx} uplink send error: {e}"));
+                    }
+                    break 'reconnect_loop;
+                }
+            }
+
+            // 2. Process ready downlink messages (after simulated downlink RTT + jitter + bursts!)
+            let mut trigger_disconnect: Option<DisconnectEvent> = None;
+            while let Some(smsg) = downlink.pop_ready(now) {
+                match smsg {
+                    ServerMessage::LobbyState {
+                        is_host,
+                        match_started,
+                        ..
+                    } => {
+                        if !match_started && is_host && !host_config_sent {
+                            if let Some(cfg) = is_host_start.clone() {
+                                host_config_sent = true;
+                                let bytes = ClientMessage::LobbyConfig {
+                                    config: cfg,
+                                    start_match: true,
+                                }
+                                .encode();
+                                uplink.push(now, link_profile.sample_up_delay(&mut rng), bytes);
+                            }
+                        }
+                    }
+                    ServerMessage::MatchStart {
+                        map_seed,
+                        map_width,
+                        map_height,
+                        your_player_id,
+                        your_team_id,
+                        reconnect_token: tok,
+                        ..
+                    } => {
+                        outcome.player_id = your_player_id;
+                        outcome.team_id = your_team_id;
+                        reconnect_token = tok;
+                        if bot.is_none() {
+                            bot = Some(SkirmishBot::new(your_player_id, your_team_id, difficulty));
+                        }
+                        if terrain.is_none() {
+                            let (grid, _) = generate_procedural_map(
+                                map_seed,
+                                map_width as u32,
+                                map_height as u32,
+                                team_count,
+                                MapBiome::TemperateTown,
+                            );
+                            terrain = Some(grid);
+                        }
+                    }
+                    ServerMessage::FullBaselineSnapshot(snap) => {
+                        outcome.bandwidth.baseline_frames += 1;
+                        if let Err(e) = view.apply_baseline(&snap) {
+                            outcome
+                                .errors
+                                .push(format!("client {client_idx} apply_baseline error: {e}"));
+                            break 'reconnect_loop;
+                        }
+                        outcome.highest_tick = outcome.highest_tick.max(view.tick);
+                        let (leaks, mut errs) =
+                            audit_client_view(&view, outcome.player_id, outcome.team_id);
+                        outcome.fow_leaks += leaks;
+                        outcome.errors.append(&mut errs);
+
+                        if awaiting_reconnect_baseline {
+                            awaiting_reconnect_baseline = false;
+                            if let Some((drop_tick, pre_drop_fow)) = pending_reconnect_drop.take() {
+                                outcome.reconnect_records.push(ReconnectBaselineRecord {
+                                    player_id: outcome.player_id,
+                                    team_id: outcome.team_id,
+                                    drop_tick,
+                                    baseline_tick: view.tick,
+                                    pre_drop_fow,
+                                    restored_view: view.clone(),
+                                });
+                            }
+                        }
+                    }
+                    ServerMessage::DeltaSnapshot(delta) => {
+                        outcome.bandwidth.delta_frames += 1;
+                        if let Err(e) = view.apply_delta(&delta) {
+                            outcome
+                                .errors
+                                .push(format!("client {client_idx} apply_delta error: {e}"));
+                            break 'reconnect_loop;
+                        }
+                        outcome.highest_tick = outcome.highest_tick.max(view.tick);
+                        let (leaks, mut errs) =
+                            audit_client_view(&view, outcome.player_id, outcome.team_id);
+                        outcome.fow_leaks += leaks;
+                        outcome.errors.append(&mut errs);
+
+                        // Send SnapshotAck every few ticks
+                        if view.tick.saturating_sub(last_ack_tick) >= 4 {
+                            last_ack_tick = view.tick;
+                            let ack = ClientMessage::SnapshotAck {
+                                ack_tick: view.tick,
+                            }
+                            .encode();
+                            uplink.push(now, link_profile.sample_up_delay(&mut rng), ack);
+                        }
+
+                        // Send periodic CameraInterest around our own units so interest tiering is exercised
+                        if view.tick.saturating_sub(last_camera_tick) >= 20 {
+                            last_camera_tick = view.tick;
+                            let (cx, cz) = view
+                                .units
+                                .values()
+                                .find(|u| u.owner == outcome.player_id)
+                                .map(|u| (dequantize_coord(u.pos_x), dequantize_coord(u.pos_z)))
+                                .unwrap_or((
+                                    view.map_width as f32 * 0.5,
+                                    view.map_height as f32 * 0.5,
+                                ));
+                            let w = view.map_width as f32;
+                            let h = view.map_height as f32;
+                            let cam = ClientMessage::CameraInterest {
+                                min_x: quantize_coord((cx - 45.0).clamp(0.0, w)),
+                                min_z: quantize_coord((cz - 45.0).clamp(0.0, h)),
+                                max_x: quantize_coord((cx + 45.0).clamp(0.0, w)),
+                                max_z: quantize_coord((cz + 45.0).clamp(0.0, h)),
+                                zoom_level: quantize_coord(45.0),
+                            }
+                            .encode();
+                            uplink.push(now, link_profile.sample_up_delay(&mut rng), cam);
+                        }
+
+                        // Run tactical AI strictly from network-replicated ClientViewState!
+                        if let (Some(b), Some(terr)) = (bot.as_mut(), terrain.as_ref()) {
+                            let obs = client_view_to_observation(
+                                &view,
+                                terr,
+                                outcome.player_id,
+                                outcome.team_id,
+                                team_count,
+                            );
+                            let cmds = b.think_observation(&obs);
+                            for pcmd in cmds {
+                                for (flags, net_cmd) in NetCommand::from_player_command(&pcmd) {
+                                    let frame = ClientMessage::PlayerCommand {
+                                        client_seq,
+                                        flags,
+                                        command: net_cmd,
+                                    }
+                                    .encode();
+                                    client_seq = client_seq.wrapping_add(1);
+                                    outcome.bandwidth.command_frames += 1;
+                                    uplink.push(now, link_profile.sample_up_delay(&mut rng), frame);
+                                }
+                            }
+                        }
+
+                        // Check scheduled mid-match disconnect!
+                        if !awaiting_reconnect_baseline && next_dc_idx < disconnects.len() {
+                            let dc = disconnects[next_dc_idx];
+                            if view.tick >= dc.drop_at_tick && reconnect_token != 0 {
+                                next_dc_idx += 1;
+                                trigger_disconnect = Some(dc);
+                                break;
+                            }
+                        }
+                    }
+                    ServerMessage::Ping { server_time_ms } => {
+                        let pong = ClientMessage::Pong { server_time_ms }.encode();
+                        uplink.push(now, link_profile.sample_up_delay(&mut rng), pong);
+                    }
+                    ServerMessage::MatchEnded { .. } => {
+                        break 'reconnect_loop;
+                    }
+                    ServerMessage::Error { code, message } => {
+                        outcome.errors.push(format!(
+                            "client {client_idx} server error {code:?}: {message}"
+                        ));
+                        break 'reconnect_loop;
+                    }
+                    ServerMessage::TeamPingBroadcast { .. }
+                    | ServerMessage::TeamDrawBroadcast { .. }
+                    | ServerMessage::Pong { .. } => {}
+                }
+            }
+
+            // Execute abrupt mid-match disconnect + offline hold + token reconnect!
+            if let Some(dc) = trigger_disconnect {
+                pending_reconnect_drop = Some((view.tick, view.fow_grid.clone()));
+                uplink.clear();
+                downlink.clear();
+                drop(ws_sink);
+                drop(ws_read);
+                tokio::time::sleep(dc.offline_duration).await;
+                continue 'reconnect_loop;
+            }
+        }
+    }
+
+    outcome
+}
+
+/// Runs a live Spectator WebSocket client that verifies omniscient streaming AND
+/// mid-match view switching (`OMNISCIENT_TEAM -> Team 0 FoW -> OMNISCIENT_TEAM`).
+pub async fn run_spectator_client(
+    ws_url: String,
+    switch_to_team_tick: u32,
+    switch_back_tick: u32,
+    stop_flag: Arc<AtomicBool>,
+) -> SpectatorOutcome {
+    let mut out = SpectatorOutcome::default();
+
+    let (ws_stream, _) = match tokio_tungstenite::connect_async(&ws_url).await {
+        Ok(pair) => pair,
+        Err(e) => {
+            out.errors.push(format!("spectator connect failed: {e}"));
+            return out;
+        }
+    };
+    let (mut ws_sink, mut ws_read) = ws_stream.split();
+
+    let join = ClientMessage::JoinLobby {
+        protocol_version: PROTOCOL_VERSION,
+        role: ClientRole::Spectator,
+        preferred_team: OMNISCIENT_TEAM,
+        reconnect_token: 0,
+        player_name: "SoakSpectator".to_string(),
+    }
+    .encode();
+    if let Err(e) = ws_sink.send(Message::Binary(join.into())).await {
+        out.errors.push(format!("spectator join failed: {e}"));
+        return out;
+    }
+
+    let mut view = ClientViewState::default();
+    let mut current_team_view = OMNISCIENT_TEAM;
+    let mut sent_switch_team = false;
+    let mut sent_switch_back = false;
+
+    loop {
+        if stop_flag.load(Ordering::Relaxed) {
+            break;
+        }
+        let next = tokio::time::timeout(Duration::from_millis(250), ws_read.next()).await;
+        let msg = match next {
+            Ok(Some(Ok(Message::Binary(bin)))) => bin,
+            Ok(Some(Ok(Message::Close(_)))) | Ok(None) => break,
+            Ok(Some(Err(e))) => {
+                if !stop_flag.load(Ordering::Relaxed) {
+                    out.errors.push(format!("spectator ws error: {e}"));
+                }
+                break;
+            }
+            Err(_) => continue,
+            _ => continue,
+        };
+
+        let smsg = match ServerMessage::decode(&msg) {
+            Ok(m) => m,
+            Err(e) => {
+                out.errors.push(format!("spectator decode error: {e}"));
+                break;
+            }
+        };
+
+        match smsg {
+            ServerMessage::FullBaselineSnapshot(snap) => {
+                current_team_view = snap.viewer_team;
+                if let Err(e) = view.apply_baseline(&snap) {
+                    out.errors.push(format!("spectator baseline error: {e}"));
+                    break;
+                }
+                out.frames_received += 1;
+                if current_team_view == 0 {
+                    out.switched_to_team_view = true;
+                } else if sent_switch_back && current_team_view == OMNISCIENT_TEAM {
+                    out.switched_back_omniscient = true;
+                }
+                let (leaks, mut errs) = audit_client_view(&view, 255, current_team_view);
+                out.fow_leaks += leaks;
+                out.errors.append(&mut errs);
+            }
+            ServerMessage::DeltaSnapshot(delta) => {
+                if let Err(e) = view.apply_delta(&delta) {
+                    out.errors.push(format!("spectator delta error: {e}"));
+                    break;
+                }
+                out.frames_received += 1;
+                let (leaks, mut errs) = audit_client_view(&view, 255, current_team_view);
+                out.fow_leaks += leaks;
+                out.errors.append(&mut errs);
+
+                if !sent_switch_team && view.tick >= switch_to_team_tick {
+                    sent_switch_team = true;
+                    let req = ClientMessage::SetSpectatorView { team_id: 0 }.encode();
+                    let _ = ws_sink.send(Message::Binary(req.into())).await;
+                } else if !sent_switch_back && view.tick >= switch_back_tick {
+                    sent_switch_back = true;
+                    let req = ClientMessage::SetSpectatorView {
+                        team_id: OMNISCIENT_TEAM,
+                    }
+                    .encode();
+                    let _ = ws_sink.send(Message::Binary(req.into())).await;
+                }
+            }
+            ServerMessage::MatchEnded { .. } => break,
+            ServerMessage::Error { code, message } => {
+                out.errors.push(format!("spectator server error {code:?}: {message}"));
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    out
+}
