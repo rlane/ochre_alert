@@ -281,7 +281,9 @@ check_all() {
     report_missing "npm" "not installed"
   fi
 
-  if [[ -d "${WEB_DIR}/node_modules/three" && -d "${WEB_DIR}/node_modules/vite" ]]; then
+  if [[ "${RUN_NPM_INSTALL}" -eq 0 ]]; then
+    report_info "web/node_modules" "skipped (--skip-npm)"
+  elif [[ -d "${WEB_DIR}/node_modules/three" && -d "${WEB_DIR}/node_modules/vite" ]]; then
     report_ok "web/node_modules" "installed"
   else
     report_missing "web/node_modules" "run 'cd web && npm ci'"
