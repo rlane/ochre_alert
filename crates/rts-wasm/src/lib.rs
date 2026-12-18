@@ -291,4 +291,127 @@ mod tests {
             "embedded rts-ai opponent should construct its opening Barracks in offline skirmish"
         );
     }
+
+    #[test]
+    fn skirmish_1v1_gives_human_exclusive_control_of_team0_while_ai_runs_team1() {
+        use rts_sim::{BuildingKind, PASSIVE_INCOME_PER_SEC, SIM_TICK_DT, STARTING_CREDITS};
+
+        // 1v1: Player 0 (Team 0) is Human; Player 1 (Team 1) is AI
+        let mut bridge = SimBridge::new_skirmish(42, 2, 2);
+        assert_eq!(bridge.bots.bots.len(), 1);
+        assert!(
+            bridge.bots.bots.iter().all(|b| b.player_id != 0 && b.team_id != 0),
+            "Team 0 / Player 0 must have zero AI bots in 1v1 skirmish"
+        );
+
+        // Also check 4-team solo FFA: 0 bots on Team 0, 3 AI bots on Teams 1..3
+        let ffa = SimBridge::new_skirmish(42, 4, 4);
+        assert_eq!(ffa.bots.bots.len(), 3);
+        assert!(ffa.bots.bots.iter().all(|b| b.player_id != 0 && b.team_id != 0));
+
+        // Capture Player 0's starting Engineer state
+        let eng0_idx = (0..bridge.world.units.len())
+            .find(|&i| bridge.world.units.owner[i] == 0)
+            .expect("Player 0 should have a starting Engineer");
+        let eng0_id = bridge.world.units.ids[eng0_idx];
+        let start_x = bridge.world.units.pos_x[eng0_idx];
+        let start_z = bridge.world.units.pos_z[eng0_idx];
+
+        // Run 200 ticks (10 seconds) with ZERO human commands
+        for _ in 0..200 {
+            bridge.tick();
+        }
+
+        // Team 0 (Human) MUST remain completely idle with 0 AI buildings and exact passive credits
+        let eng0_after = bridge.world.units.index_of(eng0_id).unwrap();
+        assert!((bridge.world.units.pos_x[eng0_after] - start_x).abs() < 1e-4);
+        assert!((bridge.world.units.pos_z[eng0_after] - start_z).abs() < 1e-4);
+        let team0_bldgs = bridge.world.buildings.team.iter().filter(|&&t| t == 0).count();
+        assert_eq!(team0_bldgs, 0, "Team 0 must have 0 autonomous AI buildings");
+
+        let expected_p0_credits = STARTING_CREDITS + 200.0 * SIM_TICK_DT * PASSIVE_INCOME_PER_SEC;
+        let p0_credits = bridge.world.player_state(0).unwrap().credits;
+        assert!(
+            (p0_credits - expected_p0_credits).abs() < 0.5,
+            "Player 0 credits should only rise by passive income: got {p0_credits}, expected {expected_p0_credits}"
+        );
+
+        // Team 1 (AI) MUST have expanded autonomously and spent credits
+        let team1_bldgs = bridge.world.buildings.team.iter().filter(|&&t| t == 1).count();
+        assert!(team1_bldgs >= 1, "Team 1 AI should autonomously construct a Barracks");
+        let p1_credits = bridge.world.player_state(1).unwrap().credits;
+        assert!(
+            p1_credits < expected_p0_credits - 800.0,
+            "Team 1 AI should have spent credits on expansion (got {p1_credits})"
+        );
+
+        // Now issue human SelectEntity + Move + BuildStructure (Barracks) for Player 0 via CommandRingBuffer
+        let build_x = start_x + 10.0;
+        let build_z = start_z;
+        assert!(bridge.command_ring.push(&SimCommand {
+            cmd_type: CommandType::SelectEntity,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: eng0_id,
+            param0: 0,
+            arg0: 0.0,
+            arg1: 0.0,
+            arg2: 0.0,
+            arg3: 0.0,
+        }));
+        assert!(bridge.command_ring.push(&SimCommand {
+            cmd_type: CommandType::Move,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: 0,
+            param0: 0,
+            arg0: start_x + 4.0,
+            arg1: start_z,
+            arg2: 0.0,
+            arg3: 0.0,
+        }));
+        bridge.tick();
+        for _ in 0..30 {
+            bridge.tick();
+        }
+        let eng0_moved = bridge.world.units.index_of(eng0_id).unwrap();
+        assert!(
+            bridge.world.units.pos_x[eng0_moved] > start_x + 1.5,
+            "Human Move command should move Player 0's Engineer"
+        );
+
+        // Order Player 0's Engineer to construct a Barracks
+        assert!(bridge.command_ring.push(&SimCommand {
+            cmd_type: CommandType::BuildStructure,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: eng0_id,
+            param0: BuildingKind::Barracks as u32,
+            arg0: build_x,
+            arg1: build_z,
+            arg2: 0.0,
+            arg3: 0.0,
+        }));
+        for _ in 0..140 {
+            bridge.tick();
+            if bridge.world.buildings.team.contains(&0) {
+                break;
+            }
+        }
+        let team0_bldgs_after = bridge
+            .world
+            .buildings
+            .team
+            .iter()
+            .zip(bridge.world.buildings.owner.iter())
+            .filter(|&(&t, &o)| t == 0 && o == 0)
+            .count();
+        assert_eq!(
+            team0_bldgs_after, 1,
+            "Player 0's Engineer should arrive and start constructing Player 0's Barracks"
+        );
+    }
 }

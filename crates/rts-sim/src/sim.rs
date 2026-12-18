@@ -876,20 +876,26 @@ impl World {
                     self.selected_building_id = 0;
                 }
                 if let Some(ui) = self.units.index_of(cmd.target_entity_id) {
-                    if subtractive {
-                        self.units.flags[ui] &= !UNIT_FLAG_SELECTED;
-                    } else {
-                        self.units.flags[ui] |= UNIT_FLAG_SELECTED;
+                    if self.demo_mode || self.units.owner[ui] == player_id {
+                        if subtractive {
+                            self.units.flags[ui] &= !UNIT_FLAG_SELECTED;
+                        } else {
+                            self.units.flags[ui] |= UNIT_FLAG_SELECTED;
+                        }
                     }
                 } else if let Some(bi) = self.buildings.index_of(cmd.target_entity_id) {
-                    if subtractive {
-                        self.buildings.flags[bi] &= !BLDG_FLAG_SELECTED;
-                        if self.selected_building_id == cmd.target_entity_id {
-                            self.selected_building_id = 0;
+                    let is_civ = BuildingKind::from_u8(self.buildings.kind[bi])
+                        .is_some_and(|k| k.is_civilian());
+                    if self.demo_mode || self.buildings.owner[bi] == player_id || is_civ {
+                        if subtractive {
+                            self.buildings.flags[bi] &= !BLDG_FLAG_SELECTED;
+                            if self.selected_building_id == cmd.target_entity_id {
+                                self.selected_building_id = 0;
+                            }
+                        } else {
+                            self.buildings.flags[bi] |= BLDG_FLAG_SELECTED;
+                            self.selected_building_id = cmd.target_entity_id;
                         }
-                    } else {
-                        self.buildings.flags[bi] |= BLDG_FLAG_SELECTED;
-                        self.selected_building_id = cmd.target_entity_id;
                     }
                 }
             }
@@ -898,8 +904,14 @@ impl World {
                     *f &= !BLDG_FLAG_SELECTED;
                 }
                 if let Some(bi) = self.buildings.index_of(cmd.target_entity_id) {
-                    self.buildings.flags[bi] |= BLDG_FLAG_SELECTED;
-                    self.selected_building_id = cmd.target_entity_id;
+                    let is_civ = BuildingKind::from_u8(self.buildings.kind[bi])
+                        .is_some_and(|k| k.is_civilian());
+                    if self.demo_mode || self.buildings.owner[bi] == player_id || is_civ {
+                        self.buildings.flags[bi] |= BLDG_FLAG_SELECTED;
+                        self.selected_building_id = cmd.target_entity_id;
+                    } else {
+                        self.selected_building_id = 0;
+                    }
                 } else {
                     self.selected_building_id = 0;
                 }
