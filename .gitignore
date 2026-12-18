@@ -1,5 +1,19 @@
-/target
-/.vite
-/web/dist
-/web/public
-/web/node_modules
+# Rust build artifacts
+/target/
+
+# Frontend build artifacts & generated WASM package
+/.vite/
+/web/dist/
+/web/node_modules/
+/web/public/wasm/
+
+# Recorded match replays
+*.oareplay
+
+# Local env, editor, and OS junk
+.env.local
+.env.*.local
+.DS_Store
+*.swp
+*.swo
+*~
