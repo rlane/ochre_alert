@@ -421,12 +421,12 @@ export class HudOverlay {
       const name = BUILDING_NAMES[b.kind] ?? 'Structure';
       const hpPct = Math.round(b.hpRatio * 100);
       const underConst = (b.flags & BuildingFlags.UnderConstruction) !== 0;
-      const isFriendly = b.team === this.sim.localTeamId;
+      const isOwned = b.owner === this.sim.localPlayerId;
 
       this.selTitleVal.textContent = `${name} (${hpPct}% HP)`;
       const pills: string[] = [];
       pills.push(
-        `<span class="unit-pill">${b.team === 255 ? 'Neutral' : `Team ${b.team + 1}`}</span>`
+        `<span class="unit-pill">${b.team === 255 ? 'Neutral' : `Team ${b.team + 1}${isOwned ? ' (Yours)' : ''}`}</span>`
       );
       if (underConst) {
         pills.push(
@@ -450,10 +450,10 @@ export class HudOverlay {
       this.selBody.className = 'selection-counts';
       this.selBody.innerHTML = pills.join('');
 
-      const cardKey = `b:${this.sim.selectedBuildingId}:${b.kind}:${isFriendly}:${underConst}:${queue.length}`;
+      const cardKey = `b:${this.sim.selectedBuildingId}:${b.kind}:${isOwned}:${underConst}:${queue.length}`;
       if (cardKey !== this.lastCmdCardKey) {
         this.lastCmdCardKey = cardKey;
-        this.renderBuildingCommandBar(this.sim.selectedBuildingId, b.kind, isFriendly && !underConst, queue.length);
+        this.renderBuildingCommandBar(this.sim.selectedBuildingId, b.kind, isOwned && !underConst, queue.length);
       }
       return;
     }

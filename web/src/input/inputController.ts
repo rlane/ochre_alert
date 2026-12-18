@@ -331,12 +331,12 @@ export class InputController {
 
       if (!this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) return;
 
-      // Selected production building -> set rally point!
+      // Selected production building -> set rally point (strictly own building!)
       if (this.sim.selectedBuildingId > 0) {
         const bldg = this.sim.findBuildingById(this.sim.selectedBuildingId);
         if (
           bldg &&
-          bldg.team === this.sim.localTeamId &&
+          bldg.owner === this.sim.localPlayerId &&
           (bldg.kind === BuildingKind.Barracks ||
             bldg.kind === BuildingKind.Factory ||
             bldg.kind === BuildingKind.Helipad)
@@ -483,6 +483,22 @@ export class InputController {
         }
       }
     }
+    if (valid) {
+      const bCount = this.sim.getBuildingCount();
+      const bf32 = this.sim.views.buildingsF32;
+      const bu32 = this.sim.views.buildingsU32;
+      for (let i = 0; i < bCount; i++) {
+        const b = i * BUILDING_STRIDE_WORDS;
+        const bFlags = bu32[b + BuildingWord.FlagsSize] & 0xffff;
+        if ((bFlags & BuildingFlags.Alive) === 0) continue;
+        const bx = bf32[b + BuildingWord.PosX];
+        const bz = bf32[b + BuildingWord.PosZ];
+        if (Math.abs(bx - gx) < 5.2 && Math.abs(bz - gz) < 5.2) {
+          valid = false;
+          break;
+        }
+      }
+    }
     this.buildGhost.valid = valid;
   }
 
@@ -583,6 +599,7 @@ export class InputController {
     entityId: number;
     kind: BuildingKind;
     team: number;
+    owner: number;
     x: number;
     z: number;
     hpRatio: number;
@@ -595,6 +612,7 @@ export class InputController {
       entityId: number;
       kind: BuildingKind;
       team: number;
+      owner: number;
       x: number;
       z: number;
       hpRatio: number;
@@ -620,6 +638,7 @@ export class InputController {
           entityId: bu32[b + BuildingWord.EntityId],
           kind: (meta & 0xff) as BuildingKind,
           team: (meta >>> 8) & 0xff,
+          owner: (meta >>> 16) & 0xff,
           x: bx,
           z: bz,
           hpRatio: bf32[b + BuildingWord.HpRatio],
@@ -646,6 +665,7 @@ export class InputController {
   }
 
   private cycleFriendlyEngineer(): void {
+    if (this.sim.localPlayerId === 255) return;
     const count = this.sim.getUnitCount();
     const uf32 = this.sim.views.unitsF32;
     const uu32 = this.sim.views.unitsU32;
@@ -654,7 +674,9 @@ export class InputController {
       const base = i * UNIT_STRIDE_WORDS;
       if ((uu32[base + UnitWord.Flags] & UnitFlags.Alive) === 0) continue;
       const meta = uu32[base + UnitWord.MetaPacked];
-      if ((meta & 0xff) === UnitKind.Engineer && ((meta >>> 8) & 0xff) === this.sim.localTeamId) {
+      const kind = (meta & 0xff) as UnitKind;
+      const owner = (meta >>> 16) & 0xff;
+      if (kind === UnitKind.Engineer && owner === this.sim.localPlayerId) {
         engs.push(i);
       }
     }
@@ -670,23 +692,64 @@ export class InputController {
     this.isoCamera.desiredFrustumHalfH = Math.min(this.isoCamera.desiredFrustumHalfH, 28);
   }
 
-  public jumpToHomeBase(): void {
-    const count = this.sim.getBuildingCount();
-    const bf32 = this.sim.views.buildingsF32;
-    const bu32 = this.sim.views.buildingsU32;
-    for (let i = 0; i < count; i++) {
-      const b = i * BUILDING_STRIDE_WORDS;
-      const team = (bu32[b + BuildingWord.MetaPacked] >>> 8) & 0xff;
-      if (team === this.sim.localTeamId) {
-        this.isoCamera.desiredTargetX = bf32[b + BuildingWord.PosX];
-        this.isoCamera.desiredTargetZ = bf32[b + BuildingWord.PosZ];
-        this.isoCamera.desiredFrustumHalfH = 26;
-        return;
+  public getHomeFocusPoint(): { x: number; z: number } | null {
+    const localPlayer = this.sim.localPlayerId;
+    const localTeam = this.sim.localTeamId;
+
+    // 1. Prefer Player 0's own starting Engineer or own units (at skirmish start there are 0 buildings)
+    const uCount = this.sim.getUnitCount();
+    const uf32 = this.sim.views.unitsF32;
+    const uu32 = this.sim.views.unitsU32;
+    let firstOwnedUnit: { x: number; z: number } | null = null;
+    for (let i = 0; i < uCount; i++) {
+      const base = i * UNIT_STRIDE_WORDS;
+      if ((uu32[base + UnitWord.Flags] & UnitFlags.Alive) === 0) continue;
+      const meta = uu32[base + UnitWord.MetaPacked];
+      const kind = (meta & 0xff) as UnitKind;
+      const owner = (meta >>> 16) & 0xff;
+      if (owner === localPlayer) {
+        const pt = { x: uf32[base + UnitWord.PosX], z: uf32[base + UnitWord.PosZ] };
+        if (kind === UnitKind.Engineer) return pt;
+        if (!firstOwnedUnit) firstOwnedUnit = pt;
       }
     }
-    this.isoCamera.desiredTargetX = 44;
-    this.isoCamera.desiredTargetZ = 46;
-    this.isoCamera.desiredFrustumHalfH = 26;
+
+    // 2. Own production buildings
+    const bCount = this.sim.getBuildingCount();
+    const bf32 = this.sim.views.buildingsF32;
+    const bu32 = this.sim.views.buildingsU32;
+    for (let i = 0; i < bCount; i++) {
+      const b = i * BUILDING_STRIDE_WORDS;
+      const owner = (bu32[b + BuildingWord.MetaPacked] >>> 16) & 0xff;
+      if (owner === localPlayer) {
+        return { x: bf32[b + BuildingWord.PosX], z: bf32[b + BuildingWord.PosZ] };
+      }
+    }
+
+    if (firstOwnedUnit) return firstOwnedUnit;
+
+    // 3. Fallback to any friendly team building
+    for (let i = 0; i < bCount; i++) {
+      const b = i * BUILDING_STRIDE_WORDS;
+      const team = (bu32[b + BuildingWord.MetaPacked] >>> 8) & 0xff;
+      if (team === localTeam) {
+        return { x: bf32[b + BuildingWord.PosX], z: bf32[b + BuildingWord.PosZ] };
+      }
+    }
+    return null;
+  }
+
+  public jumpToHomeBase(immediate = false): void {
+    const pt = this.getHomeFocusPoint();
+    const tx = pt?.x ?? 44;
+    const tz = pt?.z ?? 46;
+    if (immediate) {
+      this.isoCamera.setZoomImmediate(22, tx, tz);
+    } else {
+      this.isoCamera.desiredTargetX = tx;
+      this.isoCamera.desiredTargetZ = tz;
+      this.isoCamera.desiredFrustumHalfH = 24;
+    }
   }
 
   private performBoxSelect(
@@ -700,19 +763,23 @@ export class InputController {
     const count = this.sim.getUnitCount();
     const f32 = this.sim.views.unitsF32;
     const u32 = this.sim.views.unitsU32;
-    const localTeam = this.sim.localTeamId;
+    const localPlayer = this.sim.localPlayerId;
 
     if (!additive) {
       this.sim.clearSelection();
     }
+    if (localPlayer === 255) {
+      this.sim.refreshSelectedCache();
+      return;
+    }
 
-    let friendlyHits = 0;
+    // Strictly select only units owned by the human player (`owner === localPlayerId`)
     for (let i = 0; i < count; i++) {
       const base = i * UNIT_STRIDE_WORDS;
       const flags = u32[base + UnitWord.Flags];
       if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
-      const team = (u32[base + UnitWord.MetaPacked] >>> 8) & 0xff;
-      if (team !== localTeam) continue;
+      const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
+      if (owner !== localPlayer) continue;
 
       this.isoCamera.worldToScreen(
         f32[base + UnitWord.PosX],
@@ -728,31 +795,6 @@ export class InputController {
         this.screenPt.y <= maxY
       ) {
         this.sim.setUnitSelectedLocal(i, true);
-        friendlyHits++;
-      }
-    }
-
-    if (friendlyHits === 0) {
-      for (let i = 0; i < count; i++) {
-        const base = i * UNIT_STRIDE_WORDS;
-        const flags = u32[base + UnitWord.Flags];
-        if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
-
-        this.isoCamera.worldToScreen(
-          f32[base + UnitWord.PosX],
-          f32[base + UnitWord.PosY],
-          f32[base + UnitWord.PosZ],
-          rect,
-          this.screenPt
-        );
-        if (
-          this.screenPt.x >= minX &&
-          this.screenPt.x <= maxX &&
-          this.screenPt.y >= minY &&
-          this.screenPt.y <= maxY
-        ) {
-          this.sim.setUnitSelectedLocal(i, true);
-        }
       }
     }
 
@@ -768,34 +810,46 @@ export class InputController {
     const count = this.sim.getUnitCount();
     const f32 = this.sim.views.unitsF32;
     const u32 = this.sim.views.unitsU32;
+    const localPlayer = this.sim.localPlayerId;
+    const localTeam = this.sim.localTeamId;
 
     let bestIdx = -1;
-    let bestDistSq = 22 * 22;
+    let bestDistSq = 24 * 24;
 
-    for (let i = 0; i < count; i++) {
-      const base = i * UNIT_STRIDE_WORDS;
-      const flags = u32[base + UnitWord.Flags];
-      if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
-      this.isoCamera.worldToScreen(
-        f32[base + UnitWord.PosX],
-        f32[base + UnitWord.PosY],
-        f32[base + UnitWord.PosZ],
-        rect,
-        this.screenPt
-      );
-      const dx = this.screenPt.x - clientX;
-      const dy = this.screenPt.y - clientY;
-      const d2 = dx * dx + dy * dy;
-      if (d2 < bestDistSq) {
-        bestDistSq = d2;
-        bestIdx = i;
+    if (localPlayer !== 255) {
+      for (let i = 0; i < count; i++) {
+        const base = i * UNIT_STRIDE_WORDS;
+        const flags = u32[base + UnitWord.Flags];
+        if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
+        const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
+        if (owner !== localPlayer) continue;
+
+        this.isoCamera.worldToScreen(
+          f32[base + UnitWord.PosX],
+          f32[base + UnitWord.PosY],
+          f32[base + UnitWord.PosZ],
+          rect,
+          this.screenPt
+        );
+        const dx = this.screenPt.x - clientX;
+        const dy = this.screenPt.y - clientY;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestIdx = i;
+        }
       }
     }
 
     if (bestIdx === -1) {
-      // Check buildings if no unit was clicked!
+      // Allow selecting own production buildings or friendly/neutral civilian buildings (for ungarrison)
       const bHit = this.pickBuildingAt(clientX, clientY, rect);
-      if (bHit) {
+      if (
+        bHit &&
+        (bHit.owner === localPlayer ||
+          ((bHit.kind === BuildingKind.CivilianSmall || bHit.kind === BuildingKind.CivilianLarge) &&
+            (bHit.team === localTeam || bHit.team === 255)))
+      ) {
         this.sim.selectBuilding(bHit.entityId);
         return;
       }
@@ -805,8 +859,7 @@ export class InputController {
     }
 
     const now = performance.now();
-    const isDoubleClick =
-      bestIdx === this.lastClickUnitIdx && now - this.lastClickTime < 350;
+    const isDoubleClick = bestIdx === this.lastClickUnitIdx && now - this.lastClickTime < 350;
     this.lastClickTime = now;
     this.lastClickUnitIdx = bestIdx;
 
@@ -817,11 +870,10 @@ export class InputController {
     if (isDoubleClick) {
       const meta = u32[bestIdx * UNIT_STRIDE_WORDS + UnitWord.MetaPacked];
       const targetKind = (meta & 0xff) as UnitKind;
-      const targetTeam = (meta >>> 8) & 0xff;
       for (let i = 0; i < count; i++) {
         const base = i * UNIT_STRIDE_WORDS;
         const m = u32[base + UnitWord.MetaPacked];
-        if ((m & 0xff) !== targetKind || ((m >>> 8) & 0xff) !== targetTeam) continue;
+        if ((m & 0xff) !== targetKind || ((m >>> 16) & 0xff) !== localPlayer) continue;
         this.isoCamera.worldToScreen(
           f32[base + UnitWord.PosX],
           f32[base + UnitWord.PosY],

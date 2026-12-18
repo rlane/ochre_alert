@@ -1,8 +1,19 @@
 import type { ConnectionPhase } from '../net/netClient';
 import type { LobbyStatePayload } from '../net/netProtocol';
 
+export type SkirmishPresetId = '1v1' | '1v1v1v1' | '2v2' | '4v4' | 'benchmark';
+
+export interface SkirmishLaunchConfig {
+  preset: SkirmishPresetId;
+  seed: number;
+  playerCount: number;
+  teamCount: number;
+  isBenchmark: boolean;
+  benchmarkUnits: number;
+}
+
 export interface LobbyModalCallbacks {
-  onStartSkirmish: (seed: number, unitCount: number, teamCount: number) => void;
+  onStartSkirmish: (config: SkirmishLaunchConfig) => void;
   onConnectMultiplayer: (
     url: string,
     playerName: string,
@@ -17,7 +28,7 @@ export interface LobbyModalCallbacks {
 
 /**
  * Mode Switcher & 32-Player Lobby Modal for Ochre Alert:
- * - Offline Skirmish (WASM + AI bots)
+ * - Offline Skirmish (1v1 Human vs AI default, 1v1v1v1 FFA, 2v2/4v4 Team, or 2,000-Unit Auto Benchmark)
  * - Multiplayer Match (Connect to rts-server WebSocket, up to 32 slots, AI fill, Spectator)
  * - Replay Viewer (Live captured match replay OR load .replay file)
  */
@@ -31,6 +42,7 @@ export class LobbyModal {
   private mpConnectBtn!: HTMLButtonElement;
   private mpStartBtn!: HTMLButtonElement;
   private replayInfoEl!: HTMLElement;
+  private presetHintEl!: HTMLElement;
 
   private isOpen = false;
 
@@ -58,27 +70,25 @@ export class LobbyModal {
         <div class="tab-pane" id="pane-skirmish">
           <div class="form-grid">
             <label class="form-field">
+              <span>Match Preset</span>
+              <select id="sk-preset">
+                <option value="1v1" selected>1v1 Skirmish — You (Team 1) vs. 1 AI</option>
+                <option value="1v1v1v1">1v1v1v1 FFA — You vs. 3 AI Teams</option>
+                <option value="2v2">2v2 Team Skirmish — You + 1 AI Ally vs. 2 AI</option>
+                <option value="4v4">4v4 Team Skirmish — You + 3 AI Allies vs. 4 AI</option>
+                <option value="benchmark">2,000-Unit Engine Benchmark (Auto Demo)</option>
+              </select>
+            </label>
+            <label class="form-field">
               <span>Map Seed</span>
               <input type="number" id="sk-seed" value="1337" min="1" max="999999" />
             </label>
-            <label class="form-field">
-              <span>Team Layout</span>
-              <select id="sk-teams">
-                <option value="2" selected>2 Teams (1v1 – 16v16)</option>
-                <option value="4">4 Teams (4v4v4v4 / 8v8v8v8)</option>
-              </select>
-            </label>
-            <label class="form-field">
-              <span>Demo / Skirmish Scale</span>
-              <select id="sk-units">
-                <option value="2000" selected>2,000 Units (32-Player Benchmark)</option>
-                <option value="600">600 Units (Medium Battle)</option>
-                <option value="120">120 Units (Skirmish Start)</option>
-              </select>
-            </label>
+          </div>
+          <div class="replay-panel-copy" id="sk-preset-hint">
+            You command Team 1 (Allied Blue) with zero AI teammates. Start with 1 Engineer and $1,500 credits — press B to place a Barracks!
           </div>
           <div class="modal-actions">
-            <button class="cmd-btn cmd-primary" id="sk-launch">Launch Offline WASM Skirmish</button>
+            <button class="cmd-btn cmd-primary" id="sk-launch">Launch Match</button>
           </div>
         </div>
 
@@ -157,8 +167,49 @@ export class LobbyModal {
     this.mpConnectBtn = this.root.querySelector('#mp-connect') as HTMLButtonElement;
     this.mpStartBtn = this.root.querySelector('#mp-start') as HTMLButtonElement;
     this.replayInfoEl = this.root.querySelector('#replay-info')!;
+    this.presetHintEl = this.root.querySelector('#sk-preset-hint')!;
 
     this.bindEvents();
+  }
+
+  private updatePresetHint(preset: SkirmishPresetId): void {
+    switch (preset) {
+      case '1v1':
+        this.presetHintEl.textContent =
+          'You command Team 1 (Allied Blue) with zero AI teammates. Start with 1 Engineer and $1,500 credits — press B to place a Barracks!';
+        break;
+      case '1v1v1v1':
+        this.presetHintEl.textContent =
+          '4-team Free-for-All: you control Team 1 solo against 3 independent AI teams across a 4-corner map.';
+        break;
+      case '2v2':
+        this.presetHintEl.textContent =
+          'Team skirmish: you + 1 AI teammate (shared vision & cooperative engineering) vs. 2 AI opponents.';
+        break;
+      case '4v4':
+        this.presetHintEl.textContent =
+          'Large team battle: you + 3 AI allies vs. 4 AI opponents with shared vision and Engineer respawn fallback.';
+        break;
+      case 'benchmark':
+        this.presetHintEl.textContent =
+          'Spectator performance showcase: 2,000 autonomous moving units colliding across a 256×256 battlefield at 60 FPS.';
+        break;
+    }
+  }
+
+  private resolvePreset(preset: SkirmishPresetId, seed: number): SkirmishLaunchConfig {
+    switch (preset) {
+      case '1v1':
+        return { preset, seed, playerCount: 2, teamCount: 2, isBenchmark: false, benchmarkUnits: 0 };
+      case '1v1v1v1':
+        return { preset, seed, playerCount: 4, teamCount: 4, isBenchmark: false, benchmarkUnits: 0 };
+      case '2v2':
+        return { preset, seed, playerCount: 4, teamCount: 2, isBenchmark: false, benchmarkUnits: 0 };
+      case '4v4':
+        return { preset, seed, playerCount: 8, teamCount: 2, isBenchmark: false, benchmarkUnits: 0 };
+      case 'benchmark':
+        return { preset, seed, playerCount: 2, teamCount: 2, isBenchmark: true, benchmarkUnits: 2000 };
+    }
   }
 
   private bindEvents(): void {
@@ -175,11 +226,15 @@ export class LobbyModal {
       });
     });
 
+    const presetSelect = this.root.querySelector('#sk-preset') as HTMLSelectElement;
+    presetSelect.addEventListener('change', () => {
+      this.updatePresetHint(presetSelect.value as SkirmishPresetId);
+    });
+
     this.root.querySelector('#sk-launch')!.addEventListener('click', () => {
       const seed = Number((this.root.querySelector('#sk-seed') as HTMLInputElement).value) || 1337;
-      const units = Number((this.root.querySelector('#sk-units') as HTMLSelectElement).value) || 2000;
-      const teams = Number((this.root.querySelector('#sk-teams') as HTMLSelectElement).value) || 2;
-      this.callbacks.onStartSkirmish(seed, units, teams);
+      const preset = presetSelect.value as SkirmishPresetId;
+      this.callbacks.onStartSkirmish(this.resolvePreset(preset, seed));
       this.close();
     });
 
@@ -244,7 +299,11 @@ export class LobbyModal {
 
   public updateConnectionStatus(phase: ConnectionPhase, detail?: string): void {
     this.mpStatusEl.textContent = detail ? `${phase}: ${detail}` : phase;
-    const connected = phase === 'LOBBY' || phase === 'IN_MATCH' || phase === 'CONNECTING' || phase === 'RECONNECTING';
+    const connected =
+      phase === 'LOBBY' ||
+      phase === 'IN_MATCH' ||
+      phase === 'CONNECTING' ||
+      phase === 'RECONNECTING';
     this.mpConnectBtn.dataset.connected = connected ? '1' : '0';
     this.mpConnectBtn.textContent = connected ? 'Disconnect' : 'Connect';
     this.mpStartBtn.disabled = phase !== 'LOBBY';
@@ -264,7 +323,7 @@ export class LobbyModal {
           </div>`
       )
       .join('');
-    this.mpRosterEl.innerHTML = `<div class="roster-head">Slots: ${lobby.players.length}/${lobby.maxPlayers} · Seed #${lobby.mapSeed}</div>${rows}`;
+    this.mpRosterEl.innerHTML = `<div class="roster-head">Slots: ${lobby.players.length}/${lobby.maxPlayers} · Seed #${lobby.mapSeed.toString()}</div>${rows}`;
   }
 
   public updateReplayCount(keyframes: number): void {

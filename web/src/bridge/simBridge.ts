@@ -15,6 +15,7 @@ import {
   PLAYER_HUD_WORDS,
   SIM_TICK_DT,
   SNAPSHOT_HEADER_WORDS,
+  SimFlags,
   UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitKind,
@@ -168,8 +169,9 @@ export class SimBridge {
     this.disposeWasm();
 
     const hasWasmPkg = typeof __HAS_WASM_PKG__ !== 'undefined' ? __HAS_WASM_PKG__ : false;
+    const isSkirmish = Boolean(skirmishPlayers && skirmishTeams);
     if (!hasWasmPkg) {
-      this.activateLocalFallback('Local ABI v2 TypedArray Sim (WASM binary not built)');
+      this.activateLocalFallback('Local ABI v2 TypedArray Sim (WASM binary not built)', isSkirmish);
       return;
     }
 
@@ -187,7 +189,7 @@ export class SimBridge {
       if (ok) return;
     }
 
-    this.activateLocalFallback('Local ABI v2 TypedArray Sim (WASM fallback)');
+    this.activateLocalFallback('Local ABI v2 TypedArray Sim (WASM fallback)', isSkirmish);
   }
 
   /**
@@ -229,12 +231,12 @@ export class SimBridge {
     this.wasmViewBacking = null;
   }
 
-  private activateLocalFallback(reason: string): void {
+  private activateLocalFallback(reason: string, skirmishMode = false): void {
     this.sourceMode = 'LOCAL_TYPED_ARRAY';
     this.parallelEnabled = false;
     this.statusReason = reason;
     this.views = createLocalSnapshotViews(true);
-    this.mockSim = new MockTypedArraySim(this.views);
+    this.mockSim = new MockTypedArraySim(this.views, skirmishMode);
   }
 
   private tryBootWasmWorker(
@@ -408,6 +410,10 @@ export class SimBridge {
 
   public get dataSource(): DataSourceMode {
     return this.sourceMode;
+  }
+
+  public get isDemoMode(): boolean {
+    return (this.views.headerU32[HeaderWord.SimFlags] & SimFlags.DemoWorld) !== 0;
   }
 
   public get isParallelEnabled(): boolean {

@@ -61,10 +61,11 @@ function mulberry32(seed: number): () => number {
  */
 export class MockTypedArraySim {
   private readonly v: SnapshotViews;
-  private readonly unitCount = 2000;
+  private unitCount = 2000;
   private buildingCount = 0;
   private scrapCount = 0;
   private projectileCount = 0;
+  private readonly isSkirmish: boolean;
 
   // Auxiliary SoA arrays for AI waypoints & player orders (zero per-tick allocations)
   public readonly orderTargetX = new Float32Array(MAX_UNITS);
@@ -82,13 +83,19 @@ export class MockTypedArraySim {
   private credits = 1500;
   private readonly rand = mulberry32(0x1337c0de);
 
-  constructor(views: SnapshotViews) {
+  constructor(views: SnapshotViews, skirmishMode = false) {
     this.v = views;
+    this.isSkirmish = skirmishMode;
+    this.unitCount = skirmishMode ? 2 : 2000;
     this.initHeader();
     this.generateTerrain();
-    this.spawnBuildings();
-    this.spawnScrap();
-    this.spawnUnits();
+    if (skirmishMode) {
+      this.spawnSkirmishFallback();
+    } else {
+      this.spawnBuildings();
+      this.spawnScrap();
+      this.spawnUnits();
+    }
   }
 
   public getCredits(): number {
@@ -113,7 +120,7 @@ export class MockTypedArraySim {
     hu[HeaderWord.MaxScrap] = MAX_SCRAP;
     hu[HeaderWord.MaxProjectiles] = MAX_PROJECTILES;
     hf[HeaderWord.LastTickMs] = 0;
-    hu[HeaderWord.SimFlags] = SimFlags.DemoWorld;
+    hu[HeaderWord.SimFlags] = this.isSkirmish ? 0 : SimFlags.DemoWorld;
 
     this.v.cmdHeader[CommandRingHeaderWord.WriteIdx] = 0;
     this.v.cmdHeader[CommandRingHeaderWord.ReadIdx] = 0;
@@ -341,6 +348,43 @@ export class MockTypedArraySim {
       u32[base + ScrapWord.ValuePacked] = packScrapValue(value, srcKind, ScrapFlags.Active);
     }
     this.v.headerU32[HeaderWord.ScrapCount] = this.scrapCount;
+  }
+
+  private spawnSkirmishFallback(): void {
+    // Player 0 (Team 0, Human) starts with 1 idle Engineer at (38, 40)
+    // Player 1 (Team 1, AI) starts with 1 Engineer at (218, 216)
+    const f32 = this.v.unitsF32;
+    const u32 = this.v.unitsU32;
+    const starts: Array<[number, number, number, number]> = [
+      [0, 0, 38, 40],
+      [1, 1, 218, 216],
+    ];
+    for (let i = 0; i < starts.length; i++) {
+      const [owner, team, x, z] = starts[i];
+      const base = i * UNIT_STRIDE_WORDS;
+      const y = this.sampleHeight(x, z);
+      f32[base + UnitWord.PosX] = x;
+      f32[base + UnitWord.PosY] = y;
+      f32[base + UnitWord.PosZ] = z;
+      f32[base + UnitWord.VelX] = 0;
+      f32[base + UnitWord.VelZ] = 0;
+      f32[base + UnitWord.HullHeading] = team === 0 ? Math.PI * 0.25 : -Math.PI * 0.75;
+      f32[base + UnitWord.TurretHeading] = f32[base + UnitWord.HullHeading];
+      f32[base + UnitWord.HpRatio] = 1.0;
+      u32[base + UnitWord.EntityId] = i + 1;
+      u32[base + UnitWord.MetaPacked] = packU8x4(UnitKind.Engineer, team, owner, 0);
+      u32[base + UnitWord.Flags] = UnitFlags.Alive;
+      u32[base + UnitWord.HpPacked] = packU16x2(60, 60);
+      this.homeX[i] = x;
+      this.homeZ[i] = z;
+      this.orderTargetX[i] = x;
+      this.orderTargetZ[i] = z;
+      this.unitSpeed[i] = 4.2;
+      this.unitPhase[i] = 0;
+    }
+    this.v.headerU32[HeaderWord.UnitCount] = this.unitCount;
+    this.v.headerU32[HeaderWord.BuildingCount] = 0;
+    this.v.headerU32[HeaderWord.ScrapCount] = 0;
   }
 
   private spawnUnits(): void {
@@ -632,6 +676,11 @@ export class MockTypedArraySim {
         if (distSq < 1.2) {
           if (this.hasPlayerOrder[i]) {
             this.hasPlayerOrder[i] = 0;
+            flags &= ~UnitFlags.Moving;
+            f32[base + UnitWord.VelX] = 0;
+            f32[base + UnitWord.VelZ] = 0;
+          } else if (this.isSkirmish && ((meta >>> 16) & 0xff) === 0) {
+            // Human Player 0 units stay strictly idle unless commanded by the player!
             flags &= ~UnitFlags.Moving;
             f32[base + UnitWord.VelX] = 0;
             f32[base + UnitWord.VelZ] = 0;
