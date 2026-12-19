@@ -209,6 +209,15 @@ export function normalizePathingTelemetry(raw) {
     -1
   );
 
+  const rawRatio = pickNum(raw, ['worst_overlap_ratio', 'worstOverlapRatio'], -1);
+  const rawPen = pickNum(
+    raw,
+    ['worst_overlap_dist', 'worstOverlapDist', 'worstOverlapPenetration', 'worst_overlap_penetration'],
+    0
+  );
+  // Rust PathingTelemetry reports worst_overlap_ratio = min(dist / combined_radius) where 1.0 = no overlap.
+  const worstOverlapPenetration = rawRatio >= 0 ? Math.max(0, 1.0 - rawRatio) : rawPen;
+
   return {
     raw,
     tick: pickNum(raw, ['tick', 'simTick', 'sim_tick'], 0),
@@ -241,17 +250,8 @@ export function normalizePathingTelemetry(raw) {
           ? severeCombined
           : 0,
     severeOverlapPairs: severeCombined,
-    worstOverlapPenetration: pickNum(
-      raw,
-      [
-        'worst_overlap_ratio',
-        'worstOverlapRatio',
-        'worst_overlap_dist',
-        'worstOverlapDist',
-        'worstOverlapPenetration',
-      ],
-      0
-    ),
+    worstOverlapRatio: rawRatio >= 0 ? rawRatio : Math.max(0, 1.0 - rawPen),
+    worstOverlapPenetration,
     minGroundNeighborDist: pickNum(
       raw,
       ['min_neighbor_dist', 'minNeighborDist', 'minGroundNeighborDist', 'min_ground_neighbor_dist'],
@@ -447,13 +447,25 @@ export function auditPathingSample(sample, label, result, thresholds = {}) {
   }
 }
 
-export async function stepAndRender(session, ticks) {
-  await session.page.evaluate(async (n) => {
+export async function stepAndRender(session, ticks, result = null) {
+  const before = await session.page.evaluate(() => window.__RTS__?.getStatus?.()?.tick ?? 0);
+  const after = await session.page.evaluate(async (n) => {
     if (window.__RTS__?.stepTicks) {
-      await window.__RTS__.stepTicks(n);
+      return await window.__RTS__.stepTicks(n);
     }
+    return window.__RTS__?.getStatus?.()?.tick ?? 0;
   }, ticks);
   await session.waitFrames(3);
+  if (result && ticks > 0 && after <= before) {
+    addFinding(
+      result,
+      'P0',
+      '@rust-sim',
+      'SIM_TICK_FROZEN',
+      `stepTicks(${ticks}) failed to advance simulation tick (stayed at tick ${before} -> ${after})`
+    );
+  }
+  return after;
 }
 
 export async function setPaused(session, paused) {
@@ -636,6 +648,40 @@ export async function auditHudLayout(session, label, result) {
       0
     );
 
+    // Check selection card header title vs subtitle collision (gap < 4px)
+    const headerCollisions = [];
+    const selHeader = document.querySelector('.hud-selection .panel-header, .hud-selection .selection-header, #hud-sel-title')?.parentElement;
+    if (selHeader && isVisible(selHeader)) {
+      const kids = Array.from(selHeader.children).filter(isVisible);
+      for (let i = 0; i < kids.length - 1; i++) {
+        const ra = kids[i].getBoundingClientRect();
+        const rb = kids[i + 1].getBoundingClientRect();
+        if (Math.abs(ra.top - rb.top) < 12) {
+          const gap = rb.left - ra.right;
+          if (gap < 4) {
+            headerCollisions.push({
+              leftText: (kids[i].textContent || '').trim(),
+              rightText: (kids[i + 1].textContent || '').trim(),
+              gapPx: Math.round(gap),
+            });
+          }
+        }
+      }
+    }
+
+    // Check toolbar buttons for emoji/dingbat chars that render as tofu boxes on Linux Chromium
+    const tofuRiskButtons = [];
+    const tofuRe = /[\u2600-\u27BF\u{1F300}-\u{1FAFF}]/u;
+    if (toolbar && isVisible(toolbar)) {
+      const btns = Array.from(toolbar.querySelectorAll('button')).filter(isVisible);
+      for (const b of btns) {
+        const txt = (b.textContent || '').trim();
+        if (tofuRe.test(txt)) {
+          tofuRiskButtons.push(txt);
+        }
+      }
+    }
+
     return {
       viewport: { vw, vh },
       panelCount: panelRects.length,
@@ -644,6 +690,8 @@ export async function auditHudLayout(session, label, result) {
       textOverflows,
       toolbarWrappedRows,
       maxTopPanelHeight,
+      headerCollisions,
+      tofuRiskButtons,
       nativeAudit,
     };
   });
@@ -691,6 +739,24 @@ export async function auditHudLayout(session, label, result) {
       '@web-frontend',
       'HUD_TOPBAR_TALL_WRAP',
       `[${label} ${audit.viewport.vw}x${audit.viewport.vh}] Top HUD panel height ${audit.maxTopPanelHeight}px (>78px, indicates awkward text/badge wrapping)`
+    );
+  }
+  if (audit.headerCollisions.length > 0) {
+    addFinding(
+      result,
+      'P1',
+      '@web-frontend',
+      'HUD_HEADER_COLLISION',
+      `[${label} ${audit.viewport.vw}x${audit.viewport.vh}] Selection header title/subtitle touch or overlap: ${JSON.stringify(audit.headerCollisions)}`
+    );
+  }
+  if (audit.tofuRiskButtons.length > 0) {
+    addFinding(
+      result,
+      'P1',
+      '@web-frontend',
+      'HUD_TOFU_GLYPHS',
+      `[${label} ${audit.viewport.vw}x${audit.viewport.vh}] Toolbar buttons use emoji/dingbat chars that render as missing-glyph boxes on Linux: ${JSON.stringify(audit.tofuRiskButtons)}`
     );
   }
 

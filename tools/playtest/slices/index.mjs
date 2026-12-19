@@ -174,8 +174,9 @@ export async function runBridgePathing(ctx) {
       );
     }
 
-    // Issue real right-click order toward far side of bridge (or across map center)
-    const bridgeAcrossX = c0.x < 128 ? 148 : 108;
+    // Issue real right-click move order toward open road on far side of bridge
+    // (avoid clicking directly on a neutral civilian building)
+    const bridgeAcrossX = c0.x < 128 ? 142 : 114;
     const bridgeAcrossZ = 128;
     const destPt = await projectWorld(session.page, bridgeAcrossX, 0.2, bridgeAcrossZ);
     if (destPt && destPt.visible && destPt.x > 30 && destPt.x < 1250 && destPt.y > 80 && destPt.y < 600) {
@@ -197,7 +198,7 @@ export async function runBridgePathing(ctx) {
   const initialCentroid = centroid(info0.ownedUnits);
 
   for (const step of stepSchedule) {
-    await stepAndRender(session, step.deltaTicks);
+    await stepAndRender(session, step.deltaTicks, result);
     const tel = await getPathingTelemetry(session.page);
     const infoNow = await getEntitiesInfo(session.page);
     const spread = computeSpread(infoNow.ownedUnits);
@@ -345,7 +346,7 @@ export async function runOpeningBuild(ctx) {
     await session.page.mouse.click(pt.x, pt.y, { button: 'left' });
     await session.waitFrames(2);
     // Step 40 ticks (2s) to see if Engineer moves/starts building
-    await stepAndRender(session, 40);
+    await stepAndRender(session, 40, result);
     const now = await getEntitiesInfo(session.page);
     const engNow = now.ownedUnits.find((u) => u.entityId === eng.entityId);
     const moved = engNow ? Math.hypot(engNow.x - eng.x, engNow.z - eng.z) : 0;
@@ -359,7 +360,7 @@ export async function runOpeningBuild(ctx) {
   }
 
   // Step another 100 ticks (5s) so Engineer arrives and starts constructing Barracks
-  await stepAndRender(session, 100);
+  await stepAndRender(session, 100, result);
   const mid = await getEntitiesInfo(session.page);
   const telMid = await getPathingTelemetry(session.page);
   await captureFrame(
@@ -464,7 +465,7 @@ export async function runForestGarrisonAmbush(ctx) {
         );
       } else {
         await session.page.keyboard.press('KeyF');
-        await stepAndRender(session, 10);
+        await stepAndRender(session, 10, result);
         const afterF = await getEntitiesInfo(session.page);
         const infNow = afterF.ownedUnits.find((u) => u.entityId === targetInf.entityId);
         const fortifying = infNow
@@ -489,7 +490,7 @@ export async function runForestGarrisonAmbush(ctx) {
     [50, 't=5.0s'],
     [60, 't=8.0s'],
   ]) {
-    await stepAndRender(session, ticks);
+    await stepAndRender(session, ticks, result);
     const tel = await getPathingTelemetry(session.page);
     auditPathingSample(tel, `forest_garrison_ambush ${label}`, result);
     const indiv = label === 't=5.0s' ? path.join(outDir, 'forest_garrison_mid.png') : null;
@@ -565,7 +566,7 @@ export async function runHeliReloadMicro(ctx) {
     [40, 't=4.0s'],
     [60, 't=7.0s'],
   ]) {
-    await stepAndRender(session, ticks);
+    await stepAndRender(session, ticks, result);
     const tel = await getPathingTelemetry(session.page);
     // Strict air-layer separation check!
     auditPathingSample(tel, `heli_reload_micro ${label}`, result, {
@@ -639,7 +640,7 @@ export async function runStrategicZoom32p(ctx) {
   }
 
   // Step 40 ticks & capture MID zoom
-  await stepAndRender(session, 40);
+  await stepAndRender(session, 40, result);
   await session.page.evaluate(() => window.__RTS__.setZoom(65, 128, 128));
   await session.waitFrames(3);
   const tMid = await getPathingTelemetry(session.page);
@@ -648,7 +649,7 @@ export async function runStrategicZoom32p(ctx) {
   // Press real [Tab] to toggle Full Map Strategic Zoom!
   await session.page.keyboard.press('Tab');
   await session.waitFrames(30); // let camera smooth-zoom out
-  await stepAndRender(session, 60);
+  await stepAndRender(session, 60, result);
   const tStrat = await getPathingTelemetry(session.page);
   const statusStrat = await session.page.evaluate(() => window.__RTS__.getStatus());
   result.metrics.strategicZoomMode = statusStrat.zoomMode;
@@ -739,7 +740,7 @@ export async function runCombatUiStress(ctx) {
 
   // Real right-drag formation line move!
   await realDragBox(session, 520, 320, 820, 390, 'right');
-  await stepAndRender(session, 60);
+  await stepAndRender(session, 60, result);
   const telForm = await getPathingTelemetry(session.page);
   auditPathingSample(telForm, 'combat_ui_stress formation', result);
   await captureFrame(
@@ -853,7 +854,7 @@ export async function runReplay32pCheckpoint(ctx) {
     [40, '+2.0s forked'],
     [60, '+5.0s forked'],
   ]) {
-    await stepAndRender(session, ticks);
+    await stepAndRender(session, ticks, result);
     const tel = await getPathingTelemetry(session.page);
     auditPathingSample(tel, `replay_32p_checkpoint ${label}`, result, {
       maxStuckP0: Math.max(8, Math.ceil((tel?.movingUnits ?? 0) * 0.12)),
