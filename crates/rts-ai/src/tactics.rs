@@ -519,7 +519,12 @@ pub fn micro_infantry(
         }
 
         // Anti-crush emergency fortify if an enemy Tank is bearing down within 9 tiles!
-        let tank_closing = nearest_tank_d2.is_some_and(|d2| d2 < 9.0 * 9.0);
+        // In large team games, keep two-thirds of active assault Infantry mobile for Bazooka
+        // flanking while defenders and 1v1 squads always dig in.
+        let large_team = obs.ally_units.len() + obs.ally_buildings.len() >= 3;
+        let allow_anti_crush_fortify = !large_team || !is_attacker || inf.id.is_multiple_of(3);
+        let tank_closing =
+            allow_anti_crush_fortify && nearest_tank_d2.is_some_and(|d2| d2 < 9.0 * 9.0);
         // Tactical frontline fortify when defending (don't stall an active assault wave!)
         let frontline_hold = !is_attacker
             && nearest_enemy_d2.is_some_and(|d2| (9.0 * 9.0..=21.0 * 21.0).contains(&d2));
@@ -757,11 +762,19 @@ pub fn micro_tanks(
                     })
             })
             .min_by(|a, b| {
-                let sa = dist_sq(tank.x, tank.z, a.x, a.z).sqrt()
-                    * if a.kind == UnitKind::Engineer { 0.78 } else { 1.0 };
-                let sb = dist_sq(tank.x, tank.z, b.x, b.z).sqrt()
-                    * if b.kind == UnitKind::Engineer { 0.78 } else { 1.0 };
-                sa.total_cmp(&sb)
+                let score = |u: &ObservedUnit| -> f32 {
+                    let base = dist_sq(tank.x, tank.z, u.x, u.z).sqrt()
+                        * if u.kind == UnitKind::Engineer { 0.78 } else { 1.0 };
+                    let has_cluster_neighbor = obs.enemy_units.iter().any(|o| {
+                        o.id != u.id
+                            && matches!(o.kind, UnitKind::Infantry | UnitKind::Engineer)
+                            && !o.is_fortified()
+                            && !o.is_garrisoned()
+                            && dist_sq(u.x, u.z, o.x, o.z) < 4.5 * 4.5
+                    });
+                    if has_cluster_neighbor { base * 0.75 } else { base }
+                };
+                score(a).total_cmp(&score(b))
             });
 
         if let Some(victim) = crush_victim {
