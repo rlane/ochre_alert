@@ -55,6 +55,23 @@ All 6 competitors start identically from **Champion v3** (`86a29f5`). Official r
 - **Claude Code Headless CLI Driver:** Added [`scripts/run-claude-worker.sh`](../scripts/run-claude-worker.sh) driving `opus_med` (`--model opus --effort medium`) and `sonnet_high` (`--model sonnet --effort high`) via `claude -p --output-format json --resume <session_id>`.
 - **Shared Intel for Round 2+:** Published [`docs/SIM_MECHANICS.md`](SIM_MECHANICS.md), [`docs/WORKER_PLAYBOOK.md`](WORKER_PLAYBOOK.md), and 6 independent neutral AI analyses in [`ai_arena/reports/round_1_analysis/SUMMARY.md`](../ai_arena/reports/round_1_analysis/SUMMARY.md).
 
+### Round 2 Official Results (224 Games, 8-Way Round-Robin, `1v1 mini`, Post-Oil Derrick Merge, 187.2s on 4 Cores)
+
+- **Integrated Commit:** `8c1e594` (9/9 `rts-ai` tests passing including 6-way FoW invariance, 120 APM audit & Oil Derrick capture; `0` arena APM drops across all 224 games)
+- **Full Report & Loss Post-Mortems:** [`ai_arena/tournaments/round_2.md`](../ai_arena/tournaments/round_2.md)
+- **Wave Time:** All 6 workers completed in **30.0 minutes total** (vs 117.2 min in Round 1 = **3.9x speedup**; `opus_med` & `sonnet_high` driven via headless Claude Code CLI).
+
+| Rank | Competitor | Model | Elo | Score% | W-L-TO | Mean/Peak APM | Avg Factory | Avg Scrap | Avg Lost |
+| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **#1** | `opus_med` | Claude Opus 5.5 (Medium, CLI) | **2097.2** | **94.3%** | 52-2-2 | 84.8 / 120.0 | 464.5s | 57 cr | **18.8** |
+| **#2** | `neon_high` | Gemini Neon (High) | **1815.4** | **72.4%** | 38-13-5 | 65.3 / 120.0 | **256.7s** | 443 cr | 27.8 |
+| **#3** | `sonnet_high` | Claude Sonnet 5.5 (High, CLI) | **1795.3** | **70.7%** | 38-15-3 | 45.6 / 120.0 | 263.9s | 570 cr | 24.5 |
+| **#4** | `carbon_med` | Gemini Carbon (Medium) | **1650.5** | **56.2%** | 30-23-3 | **39.9** / 120.0 | 263.1s | 525 cr | 21.9 |
+| **#5** | `helium_high` | Gemini Helium (High) | **1620.4** | **52.7%** | 27-24-5 | 54.5 / 120.0 | 272.4s | **706 cr** | 27.8 |
+| **#6** | `hydrogen_high` | Gemini Hydrogen (High) | **1383.7** | **30.5%** | 16-38-2 | 63.6 / 120.0 | 258.4s | 350 cr | 32.1 |
+| **#7** | `champion_v3` | *(Round-0 Seed Anchor)* | **1229.4** | **18.4%** | 8-44-4 | 63.3 / 120.0 | 291.2s | 338 cr | 39.5 |
+| **#8** | `baseline_v0` | *(Original Repo Anchor)* | **1000.0** | **4.9%** | 1-51-4 | 38.1 / 120.0 | 433.4s | 155 cr | 52.8 |
+
 ---
 
 ## Iteration 0 — Baseline Diagnostic Findings (`BaselineV0`)
