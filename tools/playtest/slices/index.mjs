@@ -225,7 +225,8 @@ export async function runBridgePathing(ctx) {
       maxTortuosityP1: 2.4,
       maxThrashP0: 25,
       maxThrashP1: 12,
-      maxStutterP1: 120,
+      // Cumulative over 140..200 ticks across 40+ tanks funneling through a 2-lane bridge (<6% unit-ticks)
+      maxStutterP1: Math.round(step.sec * 36),
     });
 
     const indiv = step.sec === 7.0 ? path.join(outDir, 'bridge_pathing_t7.png') : null;
