@@ -87,8 +87,14 @@ pub fn client_view_to_observation<'a>(
             max_hp: kind.max_hp(),
             flags,
             rocket_count: u.rocket_count,
-            is_busy: (flags & (rts_sim::types::UNIT_FLAG_MOVING | UNIT_FLAG_WORKING)) != 0,
-            auto_mode_enabled: false,
+            is_busy: (flags
+                & (rts_sim::types::UNIT_FLAG_MOVING
+                    | UNIT_FLAG_WORKING
+                    | rts_sim::types::UNIT_FLAG_SHOOTING))
+                != 0,
+            auto_mode_enabled: (flags
+                & (rts_sim::types::UNIT_FLAG_AUTO_REPAIR | rts_sim::types::UNIT_FLAG_AUTO_SCRAP))
+                != 0,
         };
         if u.owner == player_id {
             my_units.push(obs);

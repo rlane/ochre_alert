@@ -19,6 +19,7 @@ use rts_soak::{
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut quick = false;
+    let mut victory_only = false;
     let mut mine_dir: Option<PathBuf> = None;
     let mut mine_top: usize = 3;
     let mut extract_out: Option<PathBuf> = None;
@@ -31,6 +32,10 @@ async fn main() -> ExitCode {
         match args[i].as_str() {
             "--quick" => {
                 quick = true;
+                i += 1;
+            }
+            "--victory-only" => {
+                victory_only = true;
                 i += 1;
             }
             "--mine-worst" => {
@@ -180,7 +185,9 @@ async fn main() -> ExitCode {
         }
     }
 
-    let scenarios = if quick {
+    let scenarios = if victory_only {
+        vec![SoakScenario::match_32p_to_victory(314)]
+    } else if quick {
         vec![
             SoakScenario::realtime_20hz_reconnect(101),
             SoakScenario::match_16v16("32p-16v16-seed42", 42, 3800),
