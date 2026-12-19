@@ -549,7 +549,7 @@ pub fn micro_infantry(
         for &id in &attack_group {
             mem.last_order_tick.insert(id, obs.tick);
         }
-        out_cmds.push(PlayerCommand::AttackMove {
+        out_cmds.push(PlayerCommand::Move {
             player_id: obs.player_id,
             unit_ids: attack_group,
             x: tx,
@@ -574,7 +574,7 @@ pub fn micro_infantry(
                 shift_queue: false,
             });
         } else {
-            out_cmds.push(PlayerCommand::AttackMove {
+            out_cmds.push(PlayerCommand::Move {
                 player_id: obs.player_id,
                 unit_ids: staging_group,
                 x: tx,
@@ -724,7 +724,7 @@ pub fn micro_tanks(
         for &id in &attack_tanks {
             mem.last_order_tick.insert(id, obs.tick);
         }
-        out_cmds.push(PlayerCommand::AttackMove {
+        out_cmds.push(PlayerCommand::Move {
             player_id: obs.player_id,
             unit_ids: attack_tanks,
             x: tx,
@@ -749,7 +749,7 @@ pub fn micro_tanks(
                 shift_queue: false,
             });
         } else {
-            out_cmds.push(PlayerCommand::AttackMove {
+            out_cmds.push(PlayerCommand::Move {
                 player_id: obs.player_id,
                 unit_ids: staging_tanks,
                 x: tx,
@@ -893,7 +893,7 @@ pub fn micro_helicopters(
             mem.scout_phase.wrapping_add(heli.id),
             true,
         );
-        out_cmds.push(PlayerCommand::AttackMove {
+        out_cmds.push(PlayerCommand::Move {
             player_id: obs.player_id,
             unit_ids: vec![heli.id],
             x: sx,
