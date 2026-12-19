@@ -1248,23 +1248,26 @@ fn pick_ground_combat_target(
     }
 
     // 1a. Defend nearby owned or actively capturing friendly Oil Derricks against raiders
-    if let Some(threat) = obs
-        .enemy_units
-        .iter()
-        .filter(|e| {
-            (!prefer_buildings || !e.kind.is_air())
-                && obs.oil_derricks.iter().any(|d| {
-                    (d.team == obs.team_id
-                        || (d.is_capturing() && d.garrison_count == obs.team_id))
-                        && dist_sq(d.x, d.z, home_x, home_z) < 95.0 * 95.0
-                        && dist_sq(e.x, e.z, d.x, d.z) < 24.0 * 24.0
-                })
-        })
-        .min_by(|a, b| {
-            dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))
-        })
-    {
-        return (threat.x, threat.z);
+    //     using defenders/Infantry (keep committed spearhead Tanks on the main frontline push!)
+    if !is_attacker || !prefer_buildings {
+        if let Some(threat) = obs
+            .enemy_units
+            .iter()
+            .filter(|e| {
+                (!prefer_buildings || !e.kind.is_air())
+                    && obs.oil_derricks.iter().any(|d| {
+                        (d.team == obs.team_id
+                            || (d.is_capturing() && d.garrison_count == obs.team_id))
+                            && dist_sq(d.x, d.z, home_x, home_z) < 65.0 * 65.0
+                            && dist_sq(e.x, e.z, d.x, d.z) < 22.0 * 22.0
+                    })
+            })
+            .min_by(|a, b| {
+                dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))
+            })
+        {
+            return (threat.x, threat.z);
+        }
     }
 
     // 1b. If staging for a coordinated wave and base is safe, mass at forward staging point
