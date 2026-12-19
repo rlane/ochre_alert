@@ -3,8 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rts_sim::types::{
-    BLDG_FLAG_SELECTED, FowState, UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_REVEALED,
-    UNIT_FLAG_SELECTED, UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
+    BuildingKind, FowState, BLDG_FLAG_CAPTURING, BLDG_FLAG_SELECTED, NEUTRAL_ID,
+    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_REVEALED, UNIT_FLAG_SELECTED,
+    UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
 };
 
 use crate::codec::ProtoError;
@@ -190,8 +191,10 @@ pub fn sanitize_unit_for_viewer(mut u: QuantizedUnit, viewer_team: u8) -> Quanti
 
 /// Masks secret fields on a building before transmission to `viewer_team`.
 ///
-/// Crucially masks `garrison_count` and enemy ownership of civilian buildings when
-/// an opposing team should not know stealth infantry are garrisoned inside.
+/// - For civilian buildings: masks `garrison_count` and enemy ownership when opposing stealth
+///   infantry should not be leaked.
+/// - For `OilDerrick` (`kind == 5`): preserves `garrison_count` (which encodes `capture_team`),
+///   `build_progress` (`capture_progress`), and `BLDG_FLAG_CAPTURING` when visible/owned.
 #[inline]
 pub fn sanitize_building_for_viewer(
     mut b: QuantizedBuilding,
@@ -199,16 +202,30 @@ pub fn sanitize_building_for_viewer(
     enemy_garrison_revealed: bool,
 ) -> QuantizedBuilding {
     b.flags &= !BLDG_FLAG_SELECTED;
+    if b.kind == BuildingKind::OilDerrick as u8 {
+        return b;
+    }
     if viewer_team != OMNISCIENT_TEAM && b.team != viewer_team {
-        let is_civ = b.kind == rts_sim::BuildingKind::CivilianSmall as u8
-            || b.kind == rts_sim::BuildingKind::CivilianLarge as u8;
+        let is_civ = b.kind == BuildingKind::CivilianSmall as u8
+            || b.kind == BuildingKind::CivilianLarge as u8;
         if is_civ && !enemy_garrison_revealed {
             b.garrison_count = 0;
-            b.team = rts_sim::types::NEUTRAL_ID;
-            b.owner = rts_sim::types::NEUTRAL_ID;
+            b.team = NEUTRAL_ID;
+            b.owner = NEUTRAL_ID;
         } else if !is_civ {
             b.garrison_count = 0;
         }
+    }
+    b
+}
+
+/// Masks live capture telemetry on an explored `OilDerrick` remembered in Shroud.
+#[inline]
+fn mask_shroud_building(mut b: QuantizedBuilding) -> QuantizedBuilding {
+    if b.kind == BuildingKind::OilDerrick as u8 {
+        b.flags &= !BLDG_FLAG_CAPTURING;
+        b.build_progress = 255;
+        b.garrison_count = NEUTRAL_ID;
     }
     b
 }
@@ -340,7 +357,7 @@ impl ClientDeltaEncoder {
                     buildings.insert(b.entity_id, sanitized);
                 } else if state == FowState::Shroud as u8 {
                     if let Some(&remembered) = self.explored_buildings.get(&b.entity_id) {
-                        buildings.insert(b.entity_id, remembered);
+                        buildings.insert(b.entity_id, mask_shroud_building(remembered));
                     }
                 }
             }
@@ -355,7 +372,7 @@ impl ClientDeltaEncoder {
                     forget_ids.push(bid);
                 } else if state == FowState::Shroud as u8 {
                     // Still remembered in shroud until scouted
-                    buildings.insert(bid, remembered);
+                    buildings.insert(bid, mask_shroud_building(remembered));
                 }
             }
         }

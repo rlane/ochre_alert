@@ -25,6 +25,7 @@ export const BuildingKind = {
   Helipad: 2,
   CivilianSmall: 3,
   CivilianLarge: 4,
+  OilDerrick: 5,
 };
 
 export const BuildingFlags = {
@@ -34,6 +35,7 @@ export const BuildingFlags = {
   ReloadingHeli: 0x0008,
   Ruined: 0x0010,
   Selected: 0x0020,
+  Capturing: 0x0040,
 };
 
 export function createSliceResult(sliceId, viewport) {

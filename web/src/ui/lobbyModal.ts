@@ -162,6 +162,7 @@ export class LobbyModal {
                 <option value="heli_reload_micro">heli_reload_micro (Heli Rockets + Reload)</option>
                 <option value="strategic_zoom_32p">strategic_zoom_32p (32-Player Theater)</option>
                 <option value="combat_ui_stress">combat_ui_stress (Mixed Arms + Scrap + Queue)</option>
+                <option value="oil_derrick_capture">oil_derrick_capture (Hilltop &amp; Flank Oil Derricks)</option>
               </select>
             </label>
           </div>

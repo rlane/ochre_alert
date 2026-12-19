@@ -863,8 +863,8 @@ pub fn build_temperate_map_features(
             });
         }
 
-        // 8. Coherent Riverside Town Civilian Buildings positioned cleanly in the 4 dry quadrants
-        //    of each UrbanPlaza & flank hamlet, well clear of all roads, crosswalks, and rivers!
+        // 8. Coherent Riverside Town Civilian Buildings + 4 Symmetric Oil Derricks
+        //    (2 on the walkable ramped cliff hilltops c1/c2 + 2 in off-road flank hamlets!)
         let [w_nw_x, w_nw_z] = uv_to_world(cx, cz, -30.5, 9.5);
         let [w_ne_x, w_ne_z] = uv_to_world(cx, cz, -15.5, 9.5);
         let [w_sw_x, w_sw_z] = uv_to_world(cx, cz, -30.5, -9.5);
@@ -877,7 +877,15 @@ pub fn build_temperate_map_features(
         let [uh2_x, uh2_z] = uv_to_world(cx, cz, -14.0, v_up_in + 10.5);
         let [lh1_x, lh1_z] = uv_to_world(cx, cz, lo_out_u + 18.0, lo_out_v + 10.5);
         let [lh2_x, lh2_z] = uv_to_world(cx, cz, lo_out_u + 16.0, lo_out_v - 10.5);
+        // Off-road flank town / countryside clearings (symmetric mirror pair well off main highways)
+        let [od_flank1_x, od_flank1_z] = uv_to_world(cx, cz, -36.0, 68.0);
+        let [od_flank2_x, od_flank2_z] = uv_to_world(cx, cz, 36.0, -68.0);
         let raw_civs = vec![
+            // Place Oil Derricks first so their exact hilltop & off-road pads are never displaced
+            (BuildingKind::OilDerrick, c1_x, c1_z),
+            (BuildingKind::OilDerrick, c2_x, c2_z),
+            (BuildingKind::OilDerrick, od_flank1_x, od_flank1_z),
+            (BuildingKind::OilDerrick, od_flank2_x, od_flank2_z),
             (BuildingKind::CivilianLarge, w_nw_x, w_nw_z),
             (BuildingKind::CivilianSmall, w_ne_x, w_ne_z),
             (BuildingKind::CivilianSmall, w_sw_x, w_sw_z),
@@ -1154,7 +1162,33 @@ pub fn build_temperate_map_features(
             });
         }
 
+        // 6. Four Symmetric Contested Hilltop Plateaus with Walkable Ramps for Oil Derricks
+        //    (off main highways & ring road, clear of all 4 diagonal river arms, forests, and spawns)
+        let hilltop_uvs: &[(f32, f32, f32, f32)] = &[
+            (-72.0, 34.0, 18.0, -28.0),
+            (72.0, -34.0, -18.0, 28.0),
+            (34.0, 72.0, -28.0, -18.0),
+            (-34.0, -72.0, 28.0, 18.0),
+        ];
+        let mut derrick_4t: Vec<(f32, f32)> = Vec::with_capacity(4);
+        for &(hu, hv, rdu, rdv) in hilltop_uvs {
+            let [hx, hz] = uv_to_world(cx, cz, hu, hv);
+            let [rx, rz] = uv_to_world(0.0, 0.0, rdu, rdv);
+            let ramp_ang = rz.atan2(rx);
+            features.cliffs.push(CliffRidge {
+                x: hx,
+                z: hz,
+                rx: 11.5,
+                rz: 9.8,
+                angle_rad: -FRAC_PI_4,
+                top_height: 3.0,
+                ramp_angle_rad: Some(ramp_ang),
+            });
+            derrick_4t.push((hx, hz));
+        }
+
         // Civilian buildings nestled cleanly inside the 4 dry corners of the Central Island + 4 outer approaches
+        // plus 4 symmetric hilltop Oil Derricks!
         let [ci_nw_x, ci_nw_z] = uv_to_world(cx, cz, -8.5, 8.5);
         let [ci_ne_x, ci_ne_z] = uv_to_world(cx, cz, 8.5, 8.5);
         let [ci_se_x, ci_se_z] = uv_to_world(cx, cz, 8.5, -8.5);
@@ -1163,7 +1197,11 @@ pub fn build_temperate_map_features(
         let [o2_x, o2_z] = uv_to_world(cx, cz, 50.0, -12.0);
         let [o3_x, o3_z] = uv_to_world(cx, cz, 12.0, 50.0);
         let [o4_x, o4_z] = uv_to_world(cx, cz, -12.0, -50.0);
-        let raw_civs = vec![
+        let mut raw_civs = Vec::with_capacity(12);
+        for &(hx, hz) in &derrick_4t {
+            raw_civs.push((BuildingKind::OilDerrick, hx, hz));
+        }
+        raw_civs.extend_from_slice(&[
             (BuildingKind::CivilianSmall, ci_nw_x, ci_nw_z),
             (BuildingKind::CivilianSmall, ci_ne_x, ci_ne_z),
             (BuildingKind::CivilianSmall, ci_se_x, ci_se_z),
@@ -1172,7 +1210,7 @@ pub fn build_temperate_map_features(
             (BuildingKind::CivilianSmall, o2_x, o2_z),
             (BuildingKind::CivilianSmall, o3_x, o3_z),
             (BuildingKind::CivilianSmall, o4_x, o4_z),
-        ];
+        ]);
         (features, raw_civs)
     }
 }

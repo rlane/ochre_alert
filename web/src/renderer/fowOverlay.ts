@@ -164,6 +164,9 @@ export class FowOverlay {
       transparent: true,
       depthWrite: false,
       depthTest: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -8,
+      polygonOffsetUnits: -8,
     });
 
     this.mesh = new THREE.Mesh(geo, this.material);

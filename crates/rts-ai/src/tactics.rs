@@ -478,6 +478,61 @@ pub fn micro_engineers(
             }
         }
 
+        // 2c. Capture visible neutral/enemy Oil Derricks (+1 credit/s team-wide!) with spare or
+        //     post-opening Engineers, cooperating with teammates already capturing the same Derrick.
+        let can_capture_derrick = eng_idx >= 1
+            || (!obs.my_buildings.is_empty()
+                && desired_next_building(obs, focus, allow_full_tech, genome).is_none());
+        if can_capture_derrick {
+            let best_derrick = obs
+                .oil_derricks
+                .iter()
+                .filter(|d| {
+                    if d.team == obs.team_id {
+                        return false;
+                    }
+                    let d2 = dist_sq(eng.x, eng.z, d.x, d.z);
+                    if d2 > 185.0 * 185.0 {
+                        return false;
+                    }
+                    // Avoid walking an unprotected Engineer into hostile combat units guarding the Derrick
+                    // (enemy Engineers alone do not deter contesting the capture!).
+                    !obs.enemy_units.iter().any(|e| {
+                        !e.kind.is_air()
+                            && e.kind != UnitKind::Engineer
+                            && dist_sq(e.x, e.z, d.x, d.z) < 16.0 * 16.0
+                    })
+                })
+                .min_by(|a, b| {
+                    let score = |d: &ObservedBuilding| -> f32 {
+                        let dist = dist_sq(eng.x, eng.z, d.x, d.z).sqrt();
+                        // Strongly prioritize cooperating on a Derrick our team is already capturing!
+                        let coop_bonus =
+                            if d.is_capturing() && d.garrison_count == obs.team_id {
+                                -45.0
+                            } else {
+                                0.0
+                            };
+                        dist + coop_bonus
+                    };
+                    score(a).total_cmp(&score(b))
+                });
+
+            if let Some(derrick) = best_derrick {
+                if (!eng.is_busy && eng_since >= 40) || eng_since >= 90 {
+                    out_cmds.push(PlayerCommand::RepairOrAssist {
+                        player_id: obs.player_id,
+                        engineer_ids: vec![eng.id],
+                        building_id: derrick.id,
+                        shift_queue: false,
+                    });
+                    mem.last_order_tick.insert(eng.id, obs.tick);
+                }
+                assigned.insert(eng.id);
+                continue;
+            }
+        }
+
         // 3. Reclaim visible 50% vehicle/aircraft scrap (strictly avoid hostile combat units!)
         let scrap_r2 = genome.scrap_search_radius * genome.scrap_search_radius;
         let best_scrap = obs
@@ -669,8 +724,12 @@ pub fn micro_infantry(
         }
 
         // Anti-crush emergency fortify if an enemy Tank is bearing down!
+        // In large team games, keep two-thirds of active assault Infantry mobile for Bazooka
+        // flanking while defenders and 1v1 squads always dig in.
         let ft_r2 = genome.inf_fortify_tank_dist * genome.inf_fortify_tank_dist;
-        let tank_closing = nearest_tank_d2.is_some_and(|d2| d2 < ft_r2);
+        let large_team = obs.ally_units.len() + obs.ally_buildings.len() >= 3;
+        let allow_anti_crush_fortify = !large_team || !is_attacker || inf.id.is_multiple_of(3);
+        let tank_closing = allow_anti_crush_fortify && nearest_tank_d2.is_some_and(|d2| d2 < ft_r2);
         // Tactical frontline fortify when defending (don't stall an active assault wave!)
         let frontline_hold = !is_attacker
             && nearest_enemy_d2.is_some_and(|d2| (9.0 * 9.0..=21.0 * 21.0).contains(&d2));
@@ -1022,11 +1081,19 @@ pub fn micro_tanks(
                     })
                 })
                 .min_by(|a, b| {
-                    let sa = dist_sq(tank.x, tank.z, a.x, a.z).sqrt()
-                        * if a.kind == UnitKind::Engineer { 0.78 } else { 1.0 };
-                    let sb = dist_sq(tank.x, tank.z, b.x, b.z).sqrt()
-                        * if b.kind == UnitKind::Engineer { 0.78 } else { 1.0 };
-                    sa.total_cmp(&sb)
+                    let score = |u: &ObservedUnit| -> f32 {
+                        let base = dist_sq(tank.x, tank.z, u.x, u.z).sqrt()
+                            * if u.kind == UnitKind::Engineer { 0.78 } else { 1.0 };
+                        let has_cluster_neighbor = obs.enemy_units.iter().any(|o| {
+                            o.id != u.id
+                                && matches!(o.kind, UnitKind::Infantry | UnitKind::Engineer)
+                                && !o.is_fortified()
+                                && !o.is_garrisoned()
+                                && dist_sq(u.x, u.z, o.x, o.z) < 4.5 * 4.5
+                        });
+                        if has_cluster_neighbor { base * 0.75 } else { base }
+                    };
+                    score(a).total_cmp(&score(b))
                 })
         } else {
             None
@@ -1643,6 +1710,29 @@ fn pick_ground_combat_target(
         })
     {
         return (threat.x, threat.z);
+    }
+
+    // 1a. Defend nearby owned or actively capturing friendly Oil Derricks against raiders
+    //     using defenders/Infantry (keep committed spearhead Tanks on the main frontline push!)
+    if !is_attacker || !prefer_buildings {
+        if let Some(threat) = obs
+            .enemy_units
+            .iter()
+            .filter(|e| {
+                (!prefer_buildings || !e.kind.is_air())
+                    && obs.oil_derricks.iter().any(|d| {
+                        (d.team == obs.team_id
+                            || (d.is_capturing() && d.garrison_count == obs.team_id))
+                            && dist_sq(d.x, d.z, home_x, home_z) < 65.0 * 65.0
+                            && dist_sq(e.x, e.z, d.x, d.z) < 22.0 * 22.0
+                    })
+            })
+            .min_by(|a, b| {
+                dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))
+            })
+        {
+            return (threat.x, threat.z);
+        }
     }
 
     // 1b. If staging for a coordinated wave and base is safe, mass at forward staging point

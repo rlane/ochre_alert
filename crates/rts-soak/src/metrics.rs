@@ -82,6 +82,7 @@ pub struct MechanicsCoverage {
     pub friendly_fire_hits: u64,
     pub scrap_spawned: u64,
     pub scrap_reclaimed: u64,
+    pub derricks_captured: u64,
     pub engineer_auto_respawns: u64,
     pub reconnects_completed: u64,
     pub baseline_parity_checks: u64,
@@ -143,7 +144,7 @@ impl fmt::Display for SoakRunReport {
         )?;
         writeln!(
             f,
-            "  Mechanics : built={} bldg_dead={} produced={} fortify={} crush={} garrison={} eject={} heli_rockets={} heli_reload={} ff={} scrap={}/{} eng_respawn={}",
+            "  Mechanics : built={} bldg_dead={} produced={} fortify={} crush={} garrison={} eject={} heli_rockets={} heli_reload={} ff={} scrap={}/{} derricks={} eng_respawn={}",
             self.mechanics.buildings_constructed,
             self.mechanics.buildings_destroyed,
             self.mechanics.units_produced,
@@ -156,6 +157,7 @@ impl fmt::Display for SoakRunReport {
             self.mechanics.friendly_fire_hits,
             self.mechanics.scrap_reclaimed,
             self.mechanics.scrap_spawned,
+            self.mechanics.derricks_captured,
             self.mechanics.engineer_auto_respawns,
         )?;
         writeln!(

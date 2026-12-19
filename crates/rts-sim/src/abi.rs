@@ -458,47 +458,84 @@ impl RenderSnapshotBuffer {
                 continue;
             }
             let base = bldg_out * BUILDING_STRIDE_WORDS;
-            let max_hp = b.max_hp[i].max(1.0);
-            let hp_ratio = (b.hp[i] / max_hp).clamp(0.0, 1.0);
-            // Derive visible occupant team/owner/garrison count on civilian buildings while strictly
-            // preserving stealth (stealthed enemy garrisons remain masked as neutral `255` with count `0`).
-            let (garrison_visible, visible_team, visible_owner) = if b.garrison_count[i] == 0 {
-                (0u8, b.team[i], b.owner[i])
-            } else {
-                let mut occ_team = b.team[i];
-                let mut occ_owner = b.owner[i];
-                let mut any_friendly = false;
-                let mut any_revealed = false;
-                for &uid in &b.garrison_units[i] {
-                    if let Some(ui) = world.units.index_of(uid) {
-                        if occ_team == NEUTRAL_ID {
-                            occ_team = world.units.team[ui];
-                            occ_owner = world.units.owner[ui];
-                        }
-                        if world.units.team[ui] == viewer_team {
-                            any_friendly = true;
-                        }
-                        if (world.units.flags[ui] & crate::types::UNIT_FLAG_REVEALED) != 0 {
-                            any_revealed = true;
-                        }
+            let bkind = crate::types::BuildingKind::from_u8(b.kind[i])
+                .unwrap_or(crate::types::BuildingKind::Barracks);
+            let (hp_ratio, pub_progress, aux_byte, visible_team, visible_owner, pub_flags) =
+                if bkind.is_oil_derrick() {
+                    let cap_visible = world.demo_mode
+                        || viewer_team == NEUTRAL_ID
+                        || b.team[i] == viewer_team
+                        || world
+                            .fow
+                            .is_live_visible(viewer_team, b.pos_x[i], b.pos_z[i]);
+                    let cap_team = b.capture_team.get(i).copied().unwrap_or(NEUTRAL_ID);
+                    let cap_prog = b.capture_progress.get(i).copied().unwrap_or(0.0);
+                    let active_cap = cap_visible && cap_team != NEUTRAL_ID && cap_prog > 0.0;
+                    let mut fl = b.flags[i] & !crate::types::BLDG_FLAG_CAPTURING;
+                    if active_cap {
+                        fl |= crate::types::BLDG_FLAG_CAPTURING;
+                        (
+                            1.0_f32,
+                            cap_prog.clamp(0.0, 1.0),
+                            cap_team,
+                            b.team[i],
+                            b.owner[i],
+                            fl,
+                        )
+                    } else {
+                        (1.0_f32, 1.0_f32, NEUTRAL_ID, b.team[i], b.owner[i], fl)
                     }
-                }
-                if world.demo_mode
-                    || viewer_team == NEUTRAL_ID
-                    || b.team[i] == viewer_team
-                    || any_friendly
-                    || any_revealed
-                {
-                    (b.garrison_count[i], occ_team, occ_owner)
                 } else {
-                    (0u8, NEUTRAL_ID, NEUTRAL_ID)
-                }
-            };
+                    let max_hp = b.max_hp[i].max(1.0);
+                    let hp_r = (b.hp[i] / max_hp).clamp(0.0, 1.0);
+                    // Derive visible occupant team/owner/garrison count on civilian buildings while strictly
+                    // preserving stealth (stealthed enemy garrisons remain masked as neutral `255` with count `0`).
+                    let (garrison_visible, vis_team, vis_owner) = if b.garrison_count[i] == 0 {
+                        (0u8, b.team[i], b.owner[i])
+                    } else {
+                        let mut occ_team = b.team[i];
+                        let mut occ_owner = b.owner[i];
+                        let mut any_friendly = false;
+                        let mut any_revealed = false;
+                        for &uid in &b.garrison_units[i] {
+                            if let Some(ui) = world.units.index_of(uid) {
+                                if occ_team == NEUTRAL_ID {
+                                    occ_team = world.units.team[ui];
+                                    occ_owner = world.units.owner[ui];
+                                }
+                                if world.units.team[ui] == viewer_team {
+                                    any_friendly = true;
+                                }
+                                if (world.units.flags[ui] & crate::types::UNIT_FLAG_REVEALED) != 0 {
+                                    any_revealed = true;
+                                }
+                            }
+                        }
+                        if world.demo_mode
+                            || viewer_team == NEUTRAL_ID
+                            || b.team[i] == viewer_team
+                            || any_friendly
+                            || any_revealed
+                        {
+                            (b.garrison_count[i], occ_team, occ_owner)
+                        } else {
+                            (0u8, NEUTRAL_ID, NEUTRAL_ID)
+                        }
+                    };
+                    (
+                        hp_r,
+                        b.build_progress[i],
+                        garrison_visible,
+                        vis_team,
+                        vis_owner,
+                        b.flags[i],
+                    )
+                };
             let meta_packed = (b.kind[i] as u32)
                 | ((visible_team as u32) << 8)
                 | ((visible_owner as u32) << 16)
-                | ((garrison_visible as u32) << 24);
-            let flags_size = (b.flags[i] as u32)
+                | ((aux_byte as u32) << 24);
+            let flags_size = (pub_flags as u32)
                 | ((b.footprint_x[i] as u32) << 16)
                 | ((b.footprint_z[i] as u32) << 24);
 
@@ -506,7 +543,7 @@ impl RenderSnapshotBuffer {
             self.buildings[base + BLDG_POS_Y] = b.pos_y[i].to_bits();
             self.buildings[base + BLDG_POS_Z] = b.pos_z[i].to_bits();
             self.buildings[base + BLDG_HP_RATIO] = hp_ratio.to_bits();
-            self.buildings[base + BLDG_BUILD_PROGRESS] = b.build_progress[i].to_bits();
+            self.buildings[base + BLDG_BUILD_PROGRESS] = pub_progress.to_bits();
             self.buildings[base + BLDG_ENTITY_ID] = b.ids[i];
             self.buildings[base + BLDG_META_PACKED] = meta_packed;
             self.buildings[base + BLDG_FLAGS_SIZE] = flags_size;

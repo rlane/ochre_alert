@@ -1394,9 +1394,11 @@ export class SimBridge {
       const meta = bu32[b + BuildingWord.MetaPacked];
       const owner = (meta >>> 16) & 0xff;
       const kind = (meta & 0xff) as BuildingKind;
-      const isCivilian =
-        kind === BuildingKind.CivilianSmall || kind === BuildingKind.CivilianLarge;
-      if (owner !== this.localPlayerId && !isCivilian) continue;
+      const isInspectable =
+        kind === BuildingKind.CivilianSmall ||
+        kind === BuildingKind.CivilianLarge ||
+        kind === BuildingKind.OilDerrick;
+      if (owner !== this.localPlayerId && !isInspectable) continue;
 
       this.selectedBuildingIds.push(entityId);
       this.selectedBuildingSet.add(entityId);

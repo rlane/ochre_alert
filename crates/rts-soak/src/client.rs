@@ -109,6 +109,7 @@ pub fn client_view_to_observation<'a>(
     let mut ally_buildings = Vec::new();
     let mut enemy_buildings = Vec::new();
     let mut civilian_buildings = Vec::new();
+    let mut oil_derricks = Vec::new();
 
     for b in view.buildings.values() {
         let Some(kind) = BuildingKind::from_u8(b.kind) else {
@@ -134,7 +135,9 @@ pub fn client_view_to_observation<'a>(
             footprint_z: b.footprint_z,
             queue_len,
         };
-        if kind.is_civilian() {
+        if kind == BuildingKind::OilDerrick {
+            oil_derricks.push(obs);
+        } else if kind.is_civilian() {
             civilian_buildings.push(obs);
         } else if b.owner == player_id {
             my_buildings.push(obs);
@@ -175,6 +178,7 @@ pub fn client_view_to_observation<'a>(
         ally_buildings,
         enemy_buildings,
         civilian_buildings,
+        oil_derricks,
         visible_scrap,
     }
 }

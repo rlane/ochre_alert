@@ -99,6 +99,8 @@ export class SceneRenderer {
   private readonly helipadMesh: THREE.InstancedMesh;
   private readonly civSmallMesh: THREE.InstancedMesh;
   private readonly civLargeMesh: THREE.InstancedMesh;
+  private readonly oilDerrickMesh: THREE.InstancedMesh;
+  private readonly oilPumpjackMesh: THREE.InstancedMesh;
   private readonly ruinedRubbleMesh: THREE.InstancedMesh;
   private readonly garrisonFlagMesh: THREE.InstancedMesh;
   private readonly scrapMesh: THREE.InstancedMesh;
@@ -169,6 +171,7 @@ export class SceneRenderer {
       burningSeeded: boolean;
     }
   >();
+  private readonly oilDerrickOwners = new Map<number, number>();
   private elapsedSec = 0;
   private frameCounter = 0;
   private lastFxTick = -1;
@@ -342,6 +345,8 @@ attribute float aTeamMask;`
     this.helipadMesh = makeInst(this.geos.helipad, unitMat, 256, true, true);
     this.civSmallMesh = makeInst(this.geos.civilianSmall, neutralMat, 512, true, true);
     this.civLargeMesh = makeInst(this.geos.civilianLarge, neutralMat, 512, true, true);
+    this.oilDerrickMesh = makeInst(this.geos.oilDerrick, unitMat, 64, true, true);
+    this.oilPumpjackMesh = makeInst(this.geos.oilPumpjackBeam, neutralMat, 64, true, true);
     this.ruinedRubbleMesh = makeInst(this.geos.rubblePile, neutralMat, 256, true, true);
     this.garrisonFlagMesh = makeInst(this.geos.garrisonFlag, unitMat, 512, true, false);
     this.scrapMesh = makeInst(this.geos.scrap, neutralMat, MAX_SCRAP, true, false);
@@ -352,6 +357,8 @@ attribute float aTeamMask;`
       this.helipadMesh,
       this.civSmallMesh,
       this.civLargeMesh,
+      this.oilDerrickMesh,
+      this.oilPumpjackMesh,
       this.ruinedRubbleMesh,
       this.garrisonFlagMesh,
       this.scrapMesh
@@ -533,6 +540,7 @@ attribute float aTeamMask;`
     this.scene.add(this.fowOverlay.mesh);
     this.vfx.clearPersistentDecals();
     this.trackedBuildings.clear();
+    this.oilDerrickOwners.clear();
     this.tankRecoil.fill(0);
     this.tankWasShooting.fill(0);
     this.lastFxTick = -1;
@@ -954,6 +962,7 @@ attribute float aTeamMask;`
     let nHelipad = 0;
     let nCivSmall = 0;
     let nCivLarge = 0;
+    let nOilDerrick = 0;
     let nRuinedRubble = 0;
     let nGarFlags = 0;
 
@@ -1002,6 +1011,14 @@ attribute float aTeamMask;`
       // Explored shroud keeps buildings visible (dimmed); unexplored hides structures
       const inLiveVision = team === localTeam || this.isCellVisible(x, z);
       if (!inLiveVision && !this.isCellExplored(x, z)) continue;
+
+      if (kind === BuildingKind.OilDerrick && entityId > 0) {
+        const prevTeam = this.oilDerrickOwners.get(entityId);
+        if (prevTeam !== undefined && prevTeam !== team && team !== 255) {
+          this.sfx?.playWorld('derrickCapture', x, z, 1.15);
+        }
+        this.oilDerrickOwners.set(entityId, team);
+      }
 
       if (renderBuildings3D) {
         const yaw = ((entityId % 4) * Math.PI) * 0.5;
@@ -1077,85 +1094,117 @@ attribute float aTeamMask;`
               nCivLarge++;
               break;
             }
+            case BuildingKind.OilDerrick: {
+              if (team === 255) {
+                this.colorScratch.setHex(0x7e8a99);
+                if (!inLiveVision) this.colorScratch.multiplyScalar(0.5);
+              }
+              this.writeMatrix(this.oilDerrickMesh, nOilDerrick, x, y, z, 0, 1, 1, 1);
+              this.oilDerrickMesh.setColorAt(nOilDerrick, this.colorScratch);
+              // Rocking pumpjack beam ("nodding donkey"): stationary when Neutral, rhythmic when captured!
+              const beamAngle =
+                team === 255 ? 0.1 : Math.sin(this.elapsedSec * 2.6 + entityId * 1.17) * 0.28;
+              this.writeEulerMatrix(
+                this.oilPumpjackMesh,
+                nOilDerrick,
+                x + 0.68,
+                y + 2.02,
+                z + 0.22,
+                0,
+                0,
+                beamAngle
+              );
+              nOilDerrick++;
+              break;
+            }
           }
         }
 
         if (isSelected && render3D && nSelRing < MAX_UNITS + 64) {
-          const rScale = kind === BuildingKind.Factory ? 3.5 : 2.75;
+          const rScale =
+            kind === BuildingKind.Factory ? 3.5 : kind === BuildingKind.OilDerrick ? 2.95 : 2.75;
           this.writeMatrix(this.selectionRingMesh, nSelRing, x, y + 0.16, z, 0, rScale, 1, rScale);
           nSelRing++;
         }
 
-        // Building HP / Construction / Garrison bars + RA2 burning/smoking <50% HP damage storytelling
+        // Building HP / Construction / Capture / Garrison bars + RA2 burning/smoking <50% HP storytelling
         if (!isRuined && frustumH < 72) {
-          if (hpRatio >= 0.52 && trackedInfo && trackedInfo.burningSeeded) {
-            trackedInfo.burningSeeded = false;
-          }
-          if (
-            hpRatio < 0.5 &&
-            (bFlags & BuildingFlags.UnderConstruction) === 0 &&
-            inLiveVision
-          ) {
-            const topY =
-              kind === BuildingKind.CivilianLarge || kind === BuildingKind.Factory ? y + 2.95 : y + 2.15;
-            const intense = hpRatio < 0.3;
-            const burnCadence = intense ? 3 : 5;
-            const needsInitialSeed = trackedInfo !== undefined && !trackedInfo.burningSeeded;
-            if (needsInitialSeed && trackedInfo) {
-              trackedInfo.burningSeeded = true;
-              // Seed an immediate rising dark smoke column + roof flame on the first damaged frame
-              this.vfx.spawnSmokePuff(x - 0.35, topY + 0.55, z + 0.2, 0.45, 1.35, 1.45, 0.08);
-              this.vfx.spawnSmokePuff(x + 0.25, topY + 1.25, z - 0.25, 0.62, 1.48, 1.35, 0.11);
-              this.vfx.spawnDamageFire(x, topY, z, intense);
-            } else if ((this.frameCounter + i * 3) % burnCadence === 0) {
-              const slot = (this.frameCounter + i) % 3;
-              const ox = slot === 0 ? -0.45 : slot === 1 ? 0.48 : 0.0;
-              const oz = slot === 0 ? 0.35 : slot === 1 ? -0.32 : -0.42;
-              this.vfx.spawnDamageFire(x + ox, topY, z + oz, intense);
+          if (kind === BuildingKind.OilDerrick) {
+            // Indestructible strategic structure: never render HP bar or damage fire; show capture bar only
+            if ((bFlags & BuildingFlags.Capturing) !== 0 && inLiveVision) {
+              const capHex = garrison !== 255 ? getTeamPrimaryHex(garrison) : 0x52c4ff;
+              this.vfx.pushBar(x, y + 5.25, z, buildProg, 3.8, 0.44, 1.5, capHex);
             }
-          }
-          const barW = kind === BuildingKind.Factory ? 4.4 : 3.2;
-          const barH = 0.36;
-          if (isSelected || hpRatio < 0.98) {
-            const barY = y + 3.8;
-            this.vfx.pushBar(x, barY, z, hpRatio, barW, barH, 0);
-            if (isSelected && this.getControlGroupForEntity) {
-              const groupNum = this.getControlGroupForEntity(entityId);
-              if (groupNum >= 1 && groupNum <= 9) {
-                const badgeSize = 0.92;
-                this.vfx.pushGroupBadge(
-                  x,
-                  barY,
-                  z,
-                  -barW * 0.5 + badgeSize * 0.38,
-                  barH * 0.5 + badgeSize * 0.44,
-                  badgeSize,
-                  groupNum
-                );
+          } else {
+            if (hpRatio >= 0.52 && trackedInfo && trackedInfo.burningSeeded) {
+              trackedInfo.burningSeeded = false;
+            }
+            if (
+              hpRatio < 0.5 &&
+              (bFlags & BuildingFlags.UnderConstruction) === 0 &&
+              inLiveVision
+            ) {
+              const topY =
+                kind === BuildingKind.CivilianLarge || kind === BuildingKind.Factory ? y + 2.95 : y + 2.15;
+              const intense = hpRatio < 0.3;
+              const burnCadence = intense ? 3 : 5;
+              const needsInitialSeed = trackedInfo !== undefined && !trackedInfo.burningSeeded;
+              if (needsInitialSeed && trackedInfo) {
+                trackedInfo.burningSeeded = true;
+                // Seed an immediate rising dark smoke column + roof flame on the first damaged frame
+                this.vfx.spawnSmokePuff(x - 0.35, topY + 0.55, z + 0.2, 0.45, 1.35, 1.45, 0.08);
+                this.vfx.spawnSmokePuff(x + 0.25, topY + 1.25, z - 0.25, 0.62, 1.48, 1.35, 0.11);
+                this.vfx.spawnDamageFire(x, topY, z, intense);
+              } else if ((this.frameCounter + i * 3) % burnCadence === 0) {
+                const slot = (this.frameCounter + i) % 3;
+                const ox = slot === 0 ? -0.45 : slot === 1 ? 0.48 : 0.0;
+                const oz = slot === 0 ? 0.35 : slot === 1 ? -0.32 : -0.42;
+                this.vfx.spawnDamageFire(x + ox, topY, z + oz, intense);
               }
             }
-          }
-          if (bFlags & BuildingFlags.UnderConstruction) {
-            this.vfx.pushBar(x, y + 4.35, z, buildProg, barW, 0.32, 1);
-          }
-          if (garrison > 0 && (kind === BuildingKind.CivilianSmall || kind === BuildingKind.CivilianLarge)) {
-            const cap = kind === BuildingKind.CivilianLarge ? 10 : 6;
-            const flagY = kind === BuildingKind.CivilianLarge ? y + 3.05 : y + 2.55;
-            const garTeamHex = getTeamPrimaryHex(team);
-            this.colorScratch.setHex(garTeamHex);
-            this.writeMatrix(this.garrisonFlagMesh, nGarFlags, x + 0.35, flagY, z - 0.25, 0.35);
-            this.garrisonFlagMesh.setColorAt(nGarFlags, this.colorScratch);
-            nGarFlags++;
-            this.vfx.pushBar(
-              x,
-              flagY + 3.2,
-              z,
-              Math.min(1, garrison / cap),
-              kind === BuildingKind.CivilianLarge ? 4.2 : 3.2,
-              0.52,
-              cap,
-              garTeamHex
-            );
+            const barW = kind === BuildingKind.Factory ? 4.4 : 3.2;
+            const barH = 0.36;
+            if (isSelected || hpRatio < 0.98) {
+              const barY = y + 3.8;
+              this.vfx.pushBar(x, barY, z, hpRatio, barW, barH, 0);
+              if (isSelected && this.getControlGroupForEntity) {
+                const groupNum = this.getControlGroupForEntity(entityId);
+                if (groupNum >= 1 && groupNum <= 9) {
+                  const badgeSize = 0.92;
+                  this.vfx.pushGroupBadge(
+                    x,
+                    barY,
+                    z,
+                    -barW * 0.5 + badgeSize * 0.38,
+                    barH * 0.5 + badgeSize * 0.44,
+                    badgeSize,
+                    groupNum
+                  );
+                }
+              }
+            }
+            if (bFlags & BuildingFlags.UnderConstruction) {
+              this.vfx.pushBar(x, y + 4.35, z, buildProg, barW, 0.32, 1);
+            }
+            if (garrison > 0 && (kind === BuildingKind.CivilianSmall || kind === BuildingKind.CivilianLarge)) {
+              const cap = kind === BuildingKind.CivilianLarge ? 10 : 6;
+              const flagY = kind === BuildingKind.CivilianLarge ? y + 3.05 : y + 2.55;
+              const garTeamHex = getTeamPrimaryHex(team);
+              this.colorScratch.setHex(garTeamHex);
+              this.writeMatrix(this.garrisonFlagMesh, nGarFlags, x + 0.35, flagY, z - 0.25, 0.35);
+              this.garrisonFlagMesh.setColorAt(nGarFlags, this.colorScratch);
+              nGarFlags++;
+              this.vfx.pushBar(
+                x,
+                flagY + 3.2,
+                z,
+                Math.min(1, garrison / cap),
+                kind === BuildingKind.CivilianLarge ? 4.2 : 3.2,
+                0.52,
+                cap,
+                garTeamHex
+              );
+            }
           }
         }
       }
@@ -1173,6 +1222,12 @@ attribute float aTeamMask;`
         } else if (kind === BuildingKind.Helipad) {
           iconIdx = IconIndex.Helipad;
           mult = 1.05;
+        } else if (kind === BuildingKind.OilDerrick) {
+          iconIdx = IconIndex.OilDerrick;
+          mult = 1.14;
+          if (team === 255) {
+            this.colorScratch.setHex(inLiveVision ? 0xc6d3e3 : 0x778290);
+          }
         } else if (kind === BuildingKind.CivilianLarge) {
           mult = 0.88;
         } else {
@@ -1187,6 +1242,24 @@ attribute float aTeamMask;`
           baseIconScale * mult,
           this.colorScratch
         );
+        if (
+          kind === BuildingKind.OilDerrick &&
+          (bFlags & BuildingFlags.Capturing) !== 0 &&
+          inLiveVision
+        ) {
+          const capHex = garrison !== 255 ? getTeamPrimaryHex(garrison) : 0x52c4ff;
+          this.colorScratch.setHex(capHex);
+          const pulse = 1.32 + Math.sin(this.elapsedSec * 7.5 + entityId) * 0.14;
+          nIcons = this.pushIcon(
+            nIcons,
+            x,
+            y + 3.4,
+            z,
+            IconIndex.SelectionBracket,
+            baseIconScale * mult * pulse,
+            this.colorScratch
+          );
+        }
         if (isSelected) {
           nIcons = this.pushIcon(
             nIcons,
@@ -1280,6 +1353,8 @@ attribute float aTeamMask;`
       flush(this.helipadMesh, nHelipad, true);
       flush(this.civSmallMesh, nCivSmall, true);
       flush(this.civLargeMesh, nCivLarge, true);
+      flush(this.oilDerrickMesh, nOilDerrick, true);
+      flush(this.oilPumpjackMesh, nOilDerrick, false);
       flush(this.ruinedRubbleMesh, nRuinedRubble, false);
       flush(this.garrisonFlagMesh, nGarFlags, true);
       flush(this.scrapMesh, nScrap3D, false);

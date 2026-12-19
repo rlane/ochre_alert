@@ -174,6 +174,7 @@ declare global {
         cameraTargetZ: number;
         tick: number;
         credits: number;
+        incomePerSec: number;
         netPhase: string;
         rttMs: number;
         baselineCount: number;
@@ -857,6 +858,7 @@ async function bootstrap(): Promise<void> {
       cameraTargetZ: sceneRenderer.isoCamera.targetZ,
       tick: sim.getTick(),
       credits: sim.getCredits(),
+      incomePerSec: sim.telemetry.incomePerSec,
       netPhase: netClient.phase,
       rttMs: netClient.rttMs,
       baselineCount: netClient.baselineCount,

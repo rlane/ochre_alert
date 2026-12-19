@@ -102,6 +102,8 @@ export interface LowPolyGeometrySet {
   helipad: THREE.BufferGeometry;
   civilianSmall: THREE.BufferGeometry;
   civilianLarge: THREE.BufferGeometry;
+  oilDerrick: THREE.BufferGeometry;
+  oilPumpjackBeam: THREE.BufferGeometry;
   rubblePile: THREE.BufferGeometry;
   scorchCrater: THREE.BufferGeometry;
   treadTrack: THREE.BufferGeometry;
@@ -365,6 +367,84 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     { geo: new THREE.BoxGeometry(0.24, 0.8, 0.9), color: 0x1f262f, tx: 2.08, ty: 0.48 },
   ]);
 
+  // 14a. Red Alert 2-Inspired Oil Derrick (4x4 footprint, deep grounded plinth for hilltops,
+  //      steel lattice derrick tower, pressurized crude storage tank with 75/25 team trim,
+  //      and Samson A-frame pumpjack post pivoting at (+0.68, +2.02, +0.22))
+  const oilDerrick = mergeColoredParts([
+    // Deep hilltop foundation skirt (extends -0.44 below y=0 so sloped hilltop corners never float)
+    { geo: new THREE.BoxGeometry(4.18, 0.6, 4.18), color: 0x454c54, ty: -0.14 },
+    // Ground contact AO border
+    { geo: new THREE.BoxGeometry(4.36, 0.08, 4.36), color: 0x1c2128, ty: 0.04 },
+    // Industrial concrete wellpad deck
+    { geo: new THREE.BoxGeometry(3.88, 0.24, 3.88), color: 0x6f7882, ty: 0.22 },
+    // Hazard-yellow corner safety bollards
+    { geo: new THREE.BoxGeometry(0.24, 0.36, 0.24), color: 0xf2be22, tx: 1.72, ty: 0.44, tz: 1.72 },
+    { geo: new THREE.BoxGeometry(0.24, 0.36, 0.24), color: 0xf2be22, tx: -1.72, ty: 0.44, tz: 1.72 },
+    { geo: new THREE.BoxGeometry(0.24, 0.36, 0.24), color: 0xf2be22, tx: 1.72, ty: 0.44, tz: -1.72 },
+    { geo: new THREE.BoxGeometry(0.24, 0.36, 0.24), color: 0xf2be22, tx: -1.72, ty: 0.44, tz: -1.72 },
+
+    // Tall 4-leg tapered steel lattice derrick tower centered at (-0.72, z=-0.52)
+    { geo: new THREE.BoxGeometry(1.56, 0.28, 1.56), color: 0x3b434e, tx: -0.72, ty: 0.44, tz: -0.52 },
+    // 4 tapered steel corner legs leaning inward toward crown block
+    { geo: new THREE.BoxGeometry(0.15, 4.18, 0.15), color: 0x465260, tx: -1.24, ty: 2.48, tz: -1.04, rx: 0.11, rz: -0.11 },
+    { geo: new THREE.BoxGeometry(0.15, 4.18, 0.15), color: 0x465260, tx: -0.2, ty: 2.48, tz: -1.04, rx: 0.11, rz: 0.11 },
+    { geo: new THREE.BoxGeometry(0.15, 4.18, 0.15), color: 0x465260, tx: -1.24, ty: 2.48, tz: 0.0, rx: -0.11, rz: -0.11 },
+    { geo: new THREE.BoxGeometry(0.15, 4.18, 0.15), color: 0x465260, tx: -0.2, ty: 2.48, tz: 0.0, rx: -0.11, rz: 0.11 },
+    // Horizontal collar rings at 3 tiers
+    { geo: new THREE.BoxGeometry(1.22, 0.12, 1.22), color: 0x343e4a, tx: -0.72, ty: 1.52, tz: -0.52 },
+    { geo: new THREE.BoxGeometry(0.98, 0.12, 0.98), color: 0x343e4a, tx: -0.72, ty: 2.62, tz: -0.52 },
+    { geo: new THREE.BoxGeometry(0.76, 0.12, 0.76), color: 0x343e4a, tx: -0.72, ty: 3.72, tz: -0.52 },
+    // Bold team-colored rig identification collar band (aTeamMask = 1.0)
+    { geo: new THREE.BoxGeometry(0.88, 0.56, 0.88), color: 0xffffff, teamMask: 1.0, tx: -0.72, ty: 3.16, tz: -0.52 },
+    // Crown block & warning beacon at tower apex (y ~ 4.78)
+    { geo: new THREE.BoxGeometry(0.78, 0.24, 0.78), color: 0x2a323c, tx: -0.72, ty: 4.52, tz: -0.52 },
+    { geo: new THREE.CylinderGeometry(0.16, 0.2, 0.28, 8), color: 0xff8c2b, tx: -0.72, ty: 4.76, tz: -0.52 },
+
+    // Pressurized cylindrical crude-oil storage tank at front-left (-0.82, z=+0.94)
+    { geo: new THREE.CylinderGeometry(0.78, 0.82, 1.48, 12), color: 0x5c6775, tx: -0.82, ty: 1.08, tz: 0.94 },
+    // Vivid team-colored paint stripe wrapping storage tank (aTeamMask = 1.0)
+    { geo: new THREE.CylinderGeometry(0.815, 0.815, 0.48, 12), color: 0xffffff, teamMask: 1.0, tx: -0.82, ty: 1.18, tz: 0.94 },
+    // Tank top rim & inspection dome
+    { geo: new THREE.CylinderGeometry(0.68, 0.78, 0.18, 12), color: 0x3f4854, tx: -0.82, ty: 1.88, tz: 0.94 },
+    { geo: new THREE.CylinderGeometry(0.22, 0.22, 0.16, 8), color: 0x262d36, tx: -0.82, ty: 2.02, tz: 0.94 },
+    // Overhead steel pipe manifold connecting tank to tower & wellhead
+    { geo: new THREE.CylinderGeometry(0.1, 0.1, 1.4, 6), color: 0x454f5c, tx: -0.76, ty: 1.55, tz: 0.18, rx: Math.PI * 0.5 },
+    { geo: new THREE.CylinderGeometry(0.09, 0.09, 1.5, 6), color: 0x454f5c, tx: 0.1, ty: 0.72, tz: 0.88, rz: Math.PI * 0.5 },
+
+    // Samson A-frame pumpjack support post & wellhead on right side (pivot at x=+0.68, y=+2.02, z=+0.22)
+    { geo: new THREE.BoxGeometry(0.22, 1.78, 0.22), color: 0x333c48, tx: 0.42, ty: 1.16, tz: 0.22, rz: -0.17 },
+    { geo: new THREE.BoxGeometry(0.22, 1.78, 0.22), color: 0x333c48, tx: 0.94, ty: 1.16, tz: 0.22, rz: 0.17 },
+    { geo: new THREE.BoxGeometry(0.32, 0.24, 0.42), color: 0x252c36, tx: 0.68, ty: 2.02, tz: 0.22 },
+    // Motor gearbox housing behind Samson post with team-colored control cabinet panel
+    { geo: new THREE.BoxGeometry(0.76, 0.72, 0.84), color: 0x3b4450, tx: -0.05, ty: 0.68, tz: 0.22 },
+    { geo: new THREE.BoxGeometry(0.46, 0.44, 0.88), color: 0xffffff, teamMask: 1.0, tx: -0.05, ty: 0.74, tz: 0.22 },
+    // Wellhead pipe casing & Christmas-tree valve below horsehead at (+1.52, z=+0.22)
+    { geo: new THREE.CylinderGeometry(0.2, 0.26, 0.86, 8), color: 0x2c343f, tx: 1.52, ty: 0.74, tz: 0.22 },
+    { geo: new THREE.BoxGeometry(0.46, 0.14, 0.16), color: 0xd99b26, tx: 1.52, ty: 1.02, tz: 0.22 },
+    // Industrial oil drums at front-right corner for RA2 ground-level detail
+    { geo: new THREE.CylinderGeometry(0.22, 0.22, 0.56, 8), color: 0x252d38, tx: 1.24, ty: 0.6, tz: 1.28 },
+    { geo: new THREE.CylinderGeometry(0.22, 0.22, 0.56, 8), color: 0xd89c28, tx: 0.78, ty: 0.6, tz: 1.42 },
+  ]);
+
+  // 14a-2. Separate Animated Oil Derrick Pumpjack Walking Beam ("nodding donkey")
+  //        Local origin (0,0,0) is the Samson-post saddle pivot; rotated around local Z!
+  const oilPumpjackBeam = mergeColoredParts([
+    // Central saddle collar
+    { geo: new THREE.BoxGeometry(0.36, 0.3, 0.34), color: 0x262d36, ty: 0.04 },
+    // Heavy I-beam walking arm spanning from crank counterweight (-X) to horsehead (+X)
+    { geo: new THREE.BoxGeometry(2.12, 0.24, 0.22), color: 0x45505e, tx: 0.02, ty: 0.08 },
+    { geo: new THREE.BoxGeometry(2.16, 0.06, 0.3), color: 0x2b333d, tx: 0.02, ty: 0.22 },
+    // Iconic curved hazard-yellow horsehead on wellhead (+X) end
+    { geo: new THREE.BoxGeometry(0.38, 0.82, 0.32), color: 0xf2be22, tx: 1.0, ty: -0.02, rz: -0.14 },
+    { geo: new THREE.BoxGeometry(0.18, 0.76, 0.36), color: 0x252c36, tx: 1.12, ty: -0.04, rz: -0.12 },
+    // Vertical steel bridle rod descending toward the wellhead casing
+    { geo: new THREE.CylinderGeometry(0.045, 0.045, 1.05, 6), color: 0xc2ccd8, tx: 0.92, ty: -0.78 },
+    // Cast-iron counterweight & Pitman crank arm on rear (-X) end
+    { geo: new THREE.BoxGeometry(0.42, 0.48, 0.38), color: 0x2b333d, tx: -0.98, ty: 0.06 },
+    { geo: new THREE.BoxGeometry(0.12, 0.42, 0.42), color: 0xf2be22, tx: -1.04, ty: 0.06 },
+    { geo: new THREE.BoxGeometry(0.1, 0.92, 0.1), color: 0x5c6775, tx: -0.74, ty: -0.46, rz: 0.16 },
+  ]);
+
   // 14b. Persistent Building Collapse Rubble Pile
   const rubblePile = mergeColoredParts([
     { geo: new THREE.CylinderGeometry(1.88, 2.18, 0.16, 8), color: 0x2a2622, ty: 0.08 },
@@ -438,6 +518,8 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     helipad,
     civilianSmall,
     civilianLarge,
+    oilDerrick,
+    oilPumpjackBeam,
     rubblePile,
     scorchCrater,
     treadTrack,

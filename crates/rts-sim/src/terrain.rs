@@ -849,7 +849,9 @@ pub fn generate_procedural_map_with_features(
         rasterize_oriented_bridge(&mut grid, bridge);
     }
 
-    // Pass 4: Civilian town placements strictly validated clear of rivers, roads, bridges & each other!
+    // Pass 4: Neutral Oil Derricks & Civilian town placements strictly validated clear of rivers,
+    // roads, bridges & each other! Level a flat concrete-ready pad under every Oil Derrick so
+    // hilltop & countryside pads sit 100% flush with zero floating corners.
     let mut civilian_buildings: Vec<CivilianPlacement> = Vec::new();
     for &(kind, rx, rz) in &raw_civs {
         if let Some((px, pz)) =
@@ -859,6 +861,9 @@ pub fn generate_procedural_map_with_features(
                 .iter()
                 .any(|sr| ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt() < 24.0);
             if !near_spawn {
+                if kind.is_oil_derrick() {
+                    level_flat_building_pad(&mut grid, px, pz, 3.1, 4.8);
+                }
                 civilian_buildings.push(CivilianPlacement { kind, x: px, z: pz });
             }
         }
@@ -877,6 +882,44 @@ pub fn generate_procedural_map_with_features(
     };
 
     (grid, meta, features)
+}
+
+/// Levels a flat, smoothly feathered ground pad centered at `(cx, cz)` so hilltop and
+/// countryside Oil Derricks sit 100% flush with zero floating foundation corners.
+fn level_flat_building_pad(
+    grid: &mut TerrainGrid,
+    cx: f32,
+    cz: f32,
+    flat_r: f32,
+    outer_r: f32,
+) {
+    let pad_h = grid.sample_height(cx, cz);
+    let min_x = (cx - outer_r - 1.0).floor().max(1.0) as u32;
+    let max_x = (cx + outer_r + 1.0).ceil().min((grid.width - 2) as f32) as u32;
+    let min_z = (cz - outer_r - 1.0).floor().max(1.0) as u32;
+    let max_z = (cz + outer_r + 1.0).ceil().min((grid.height - 2) as f32) as u32;
+    let span = (outer_r - flat_r).max(0.5);
+
+    for iz in min_z..=max_z {
+        let pz = iz as f32 + 0.5;
+        for ix in min_x..=max_x {
+            let px = ix as f32 + 0.5;
+            let cell = grid.cell_at(ix, iz);
+            if matches!(cell, TerrainCell::Water | TerrainCell::Cliff | TerrainCell::Bridge) {
+                continue;
+            }
+            let d = ((px - cx).powi(2) + (pz - cz).powi(2)).sqrt();
+            if d <= flat_r {
+                let idx = grid.index(ix, iz);
+                grid.heights[idx] = pad_h;
+            } else if d < outer_r {
+                let t = ((d - flat_r) / span).clamp(0.0, 1.0);
+                let s = t * t * (3.0 - 2.0 * t);
+                let idx = grid.index(ix, iz);
+                grid.heights[idx] = pad_h * (1.0 - s) + grid.heights[idx] * s;
+            }
+        }
+    }
 }
 
 /// Finds a dry, flat site strictly clear of rivers (`river_sdf > fp_r + 2.5`), every vector

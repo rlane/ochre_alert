@@ -501,6 +501,8 @@ export function defaultBuildingMaxHp(kind: BuildingKind): number {
       return 1200;
     case BuildingKind.CivilianLarge:
       return 2400;
+    case BuildingKind.OilDerrick:
+      return 10000;
     default:
       return 2000;
   }

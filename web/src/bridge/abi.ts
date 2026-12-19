@@ -80,6 +80,7 @@ export const enum BuildingKind {
   Helipad = 2,
   CivilianSmall = 3,
   CivilianLarge = 4,
+  OilDerrick = 5,
 }
 
 export const enum BuildingFlags {
@@ -90,6 +91,7 @@ export const enum BuildingFlags {
   ReloadingHeli = 0x0008,
   Ruined = 0x0010,
   Selected = 0x0020,
+  Capturing = 0x0040,
 }
 
 export const enum TerrainKind {

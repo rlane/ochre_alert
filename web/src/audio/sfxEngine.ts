@@ -19,7 +19,8 @@ export type SfxKind =
   | 'weld'
   | 'orderConfirm'
   | 'unitReady'
-  | 'ping';
+  | 'ping'
+  | 'derrickCapture';
 
 const MAX_VOICES = 12;
 
@@ -33,6 +34,7 @@ const SFX_COOLDOWN_MS: Record<SfxKind, number> = {
   orderConfirm: 60,
   unitReady: 250,
   ping: 150,
+  derrickCapture: 250,
 };
 
 export class SfxEngine {
@@ -57,6 +59,7 @@ export class SfxEngine {
     orderConfirm: 0,
     unitReady: 0,
     ping: 0,
+    derrickCapture: 0,
   };
 
   private readonly onGesture = (): void => {
@@ -199,7 +202,14 @@ export class SfxEngine {
   }
 
   public playWorld(
-    kind: 'rifle' | 'tankCannon' | 'rocket' | 'explosion' | 'collapse' | 'weld',
+    kind:
+      | 'rifle'
+      | 'tankCannon'
+      | 'rocket'
+      | 'explosion'
+      | 'collapse'
+      | 'weld'
+      | 'derrickCapture',
     wx: number,
     wz: number,
     intensity = 1.0
@@ -217,13 +227,15 @@ export class SfxEngine {
     const dur =
       kind === 'collapse'
         ? 0.58
-        : kind === 'explosion'
-          ? 0.38
-          : kind === 'tankCannon'
-            ? 0.24
-            : kind === 'rocket'
-              ? 0.22
-              : 0.06;
+        : kind === 'derrickCapture'
+          ? 0.46
+          : kind === 'explosion'
+            ? 0.38
+            : kind === 'tankCannon'
+              ? 0.24
+              : kind === 'rocket'
+                ? 0.22
+                : 0.06;
     if (!this.claimVoiceSlot(t, dur)) return;
     this.lastPlayedMs[kind] = nowMs;
 
@@ -252,6 +264,13 @@ export class SfxEngine {
         case 'weld':
           this.playNoiseBurst(t, 0.04, 3800, 'highpass', gain * 0.1);
           this.playTone(t, 1950, 2400, 0.035, gain * 0.05, 'sawtooth');
+          break;
+        case 'derrickCapture':
+          // Crisp mechanical latch lock followed by rising two-tone capture chime
+          this.playNoiseBurst(t, 0.055, 2600, 'bandpass', gain * 0.22);
+          this.playTone(t, 220, 150, 0.055, gain * 0.24, 'square');
+          this.playTone(t + 0.06, 523.25, 523.25, 0.16, gain * 0.24, 'triangle');
+          this.playTone(t + 0.19, 783.99, 880.0, 0.26, gain * 0.28, 'sine');
           break;
       }
     } catch {
