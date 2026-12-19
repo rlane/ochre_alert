@@ -12,16 +12,22 @@
 //! 120 APM (rolling 60s <= 120 commands, 1s burst <= 6 commands) both internally and
 //! independently in `rts-arena`.
 
+#[allow(clippy::all)]
 #[cfg(feature = "bot_carbon_med")]
 pub mod carbon_med;
+#[allow(clippy::all)]
 #[cfg(feature = "bot_helium_high")]
 pub mod helium_high;
+#[allow(clippy::all)]
 #[cfg(feature = "bot_hydrogen_high")]
 pub mod hydrogen_high;
+#[allow(clippy::all)]
 #[cfg(feature = "bot_neon_high")]
 pub mod neon_high;
+#[allow(clippy::all)]
 #[cfg(feature = "bot_opus_med")]
 pub mod opus_med;
+#[allow(clippy::all)]
 #[cfg(feature = "bot_sonnet_high")]
 pub mod sonnet_high;
 

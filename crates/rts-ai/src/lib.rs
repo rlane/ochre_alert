@@ -448,9 +448,7 @@ mod tests {
         world_b.spawn_match_building(BuildingKind::Factory, 1, 1, fx - 6.0, fz + 6.0, 1.0);
         world_b.refresh_spatial_and_fow();
         // Also corrupt world_b.terrain.fow (belongs to local_team_id, must NEVER be read by AI)
-        for v in &mut world_b.terrain.fow {
-            *v = 2;
-        }
+        world_b.terrain.fow.fill(2);
         // Corrupt hidden building_occ tiles in world_b
         let obs_check = BotObservation::from_world(&world_a, 0, 0);
         for iz in 0..world_b.terrain.height {
@@ -480,7 +478,7 @@ mod tests {
         let mut cfg = MatchConfig::skirmish_1v1(2026);
         cfg.passive_income_per_sec = 40.0;
         let mut world = World::new_match(cfg);
-        let mut bots = vec![
+        let mut bots = [
             SkirmishBot::new(0, 0, BotDifficulty::Hard),
             SkirmishBot::new(1, 1, BotDifficulty::Hard),
         ];
@@ -549,9 +547,7 @@ mod tests {
         mutated.spawn_match_unit(UnitKind::Helicopter, 1, 1, fx + 4.0, fz + 2.0, 0.0);
         mutated.spawn_match_building(BuildingKind::Factory, 1, 1, fx - 6.0, fz + 6.0, 1.0);
         mutated.refresh_spatial_and_fow();
-        for v in &mut mutated.terrain.fow {
-            *v = 2;
-        }
+        mutated.terrain.fow.fill(2);
         let obs_check = BotObservation::from_world(&base_world, 0, 0);
         for iz in 0..mutated.terrain.height {
             for ix in 0..mutated.terrain.width {

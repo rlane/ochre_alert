@@ -11,6 +11,7 @@ use rts_sim::PlayerCommand;
 
 /// Specification for constructing a bot team in self-play tournaments.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum BotSpec {
     /// Frozen Iteration-0 original AI (under 120 APM ceiling).
     BaselineV0,
@@ -97,6 +98,7 @@ impl BotSpec {
 }
 
 /// Live polymorphic bot instance running inside a match.
+#[allow(clippy::large_enum_variant)]
 pub enum BotInstance {
     Baseline(BaselineV0Bot),
     Skirmish(SkirmishBot),
