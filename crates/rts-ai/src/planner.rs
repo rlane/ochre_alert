@@ -216,7 +216,15 @@ pub fn find_build_site(
     player_id: u8,
     attempt_offset: u32,
 ) -> Option<(f32, f32)> {
-    let base_angle = ((player_id as f32) * 1.618 + (attempt_offset as f32) * 0.93) % std::f32::consts::TAU;
+    // Bias T2 production buildings (Factory/Helipad) slightly toward the rear/safe side away
+    // from map center so high-value structures sit behind our defensive line & Barracks!
+    let base_angle = if matches!(kind, BuildingKind::Factory | BuildingKind::Helipad) {
+        let away_ang = (anchor_z - obs.map_height as f32 * 0.5)
+            .atan2(anchor_x - obs.map_width as f32 * 0.5);
+        away_ang + ((attempt_offset as f32) * 0.75)
+    } else {
+        ((player_id as f32) * 1.618 + (attempt_offset as f32) * 0.93) % std::f32::consts::TAU
+    };
 
     // Try expanding rings from 3 tiles out to 46 tiles out
     for ring in 1..=14 {
@@ -312,19 +320,33 @@ pub fn plan_production(
 
     // Reserve credits for Factory/Helipad expansion once we have basic early defense
     let small_map = obs.map_width.min(obs.map_height) <= 210;
+    let enemy_air_threat = obs
+        .enemy_units
+        .iter()
+        .any(|e| e.kind == UnitKind::Helicopter);
     let saving_for_tech =
         if let Some((next_bldg, _)) = desired_next_building(obs, focus, allow_heavy_production, genome)
         {
-            let min_inf_needed = if genome.strategy_version >= 2 && small_map {
+            let min_inf_needed = if genome.strategy_version >= 3 {
+                // Fast-Factory discipline: 4-5 fortified defending Infantry hold early pressure
+                // while getting Factory ~50-90s faster!
+                if small_map {
+                    genome.tech_save_min_inf + 1
+                } else {
+                    genome.tech_save_min_inf
+                }
+            } else if genome.strategy_version >= 2 && small_map {
                 genome.tech_save_min_inf + 2
             } else {
                 genome.tech_save_min_inf
             };
             let have_min_defense =
                 inf_count >= min_inf_needed && eng_count >= genome.tech_save_min_eng;
-            // Once already banked >= 700 cr toward T2, lock in savings so losing 1 scout doesn't
+            // Once already banked >= 600-700 cr toward T2, lock in savings so losing 1 scout doesn't
             // cause Barracks to blow the entire Factory bank on Infantry!
-            let lock_thresh = if genome.strategy_version >= 2 && small_map {
+            let lock_thresh = if genome.strategy_version >= 3 {
+                650.0
+            } else if genome.strategy_version >= 2 && small_map {
                 1050.0
             } else {
                 700.0
@@ -332,7 +354,9 @@ pub fn plan_production(
             let locked_in = genome.strategy_version >= 1
                 && budget >= lock_thresh
                 && eng_count >= 1
-                && (genome.strategy_version < 2 || inf_count >= 3);
+                && (genome.strategy_version < 2
+                    || (genome.strategy_version >= 3 && inf_count >= 2)
+                    || inf_count >= 3);
             if next_bldg != BuildingKind::Barracks && (have_min_defense || locked_in) && !under_attack
             {
                 next_bldg.credit_cost() as f32
@@ -343,9 +367,27 @@ pub fn plan_production(
             0.0
         };
 
+    // Only break tech savings for base defense if enemy threat is genuinely larger than our defenders!
+    let serious_attack = if genome.strategy_version >= 3 {
+        let attackers_near = obs
+            .enemy_units
+            .iter()
+            .filter(|e| {
+                obs.my_buildings.iter().any(|b| {
+                    let dx = e.x - b.x;
+                    let dz = e.z - b.z;
+                    dx * dx + dz * dz < ua_r2
+                })
+            })
+            .count();
+        attackers_near >= 3 || (attackers_near >= 1 && inf_count < 3) || enemy_air_threat
+    } else {
+        under_attack
+    };
+
     let spendable = (budget - saving_for_tech).max(0.0);
     let mut remaining_cap = unit_cap.saturating_sub(effective_units);
-    let mut avail = if under_attack { budget } else { spendable };
+    let mut avail = if serious_attack { budget } else { spendable };
 
     // Priority 1: Keep Helipads and Factories producing combined-arms heavy units
     let max_queue = if allow_heavy_production {
@@ -431,12 +473,15 @@ pub fn plan_production(
     }
 
     // Reserve credits for idle Factory/Helipad so Barracks doesn't starve heavy production!
-    let enemy_air_threat = obs
-        .enemy_units
-        .iter()
-        .any(|e| e.kind == UnitKind::Helicopter);
     let heavy_reserve = if genome.strategy_version >= 1 && allow_heavy_production {
-        let min_inf_screen = if enemy_air_threat { 5 } else { 3 };
+        let min_inf_screen = if enemy_air_threat {
+            if genome.strategy_version >= 3 { 7 } else { 5 }
+        } else if genome.strategy_version >= 3 {
+            // Keep a healthy 4-Infantry screen once we already have 2+ Tanks
+            if tank_count >= 2 { 4 } else { 3 }
+        } else {
+            3
+        };
         if inf_count >= min_inf_screen {
             if need_reserve_tank {
                 UnitKind::Tank.credit_cost() as f32

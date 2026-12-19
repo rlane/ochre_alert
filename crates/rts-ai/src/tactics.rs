@@ -40,6 +40,9 @@ pub struct TacticalMemory {
     pub wave_state_tick: u32,
     /// Cooldown tick per unit ID to avoid spamming redundant orders every tick.
     pub last_order_tick: HashMap<u32, u32>,
+    /// Synchronized group-order ticks for Infantry & Tank formations (prevents staggered 1-unit Move spam!).
+    pub last_inf_group_cmd_tick: u32,
+    pub last_tank_group_cmd_tick: u32,
     pub scout_phase: u32,
 }
 
@@ -204,6 +207,16 @@ impl TacticalMemory {
             .my_buildings
             .iter()
             .any(|b| b.kind == BuildingKind::Factory && b.is_complete());
+        let has_helipad = obs
+            .my_buildings
+            .iter()
+            .any(|b| b.kind == BuildingKind::Helipad && b.is_complete());
+        let has_t2 = has_factory || has_helipad;
+        let committed_tanks_alive = obs
+            .my_units
+            .iter()
+            .filter(|u| u.kind == UnitKind::Tank && self.committed_attackers.contains(&u.id))
+            .count();
         let waited_long = obs.tick.saturating_sub(self.wave_state_tick)
             >= if genome.strategy_version >= 1 && has_factory {
                 genome.wave_max_wait_ticks.max(480)
@@ -211,10 +224,10 @@ impl TacticalMemory {
                 genome.wave_max_wait_ticks
             };
         let waited_follow_up = if genome.strategy_version >= 1 && has_factory {
-            // Never trickle lone Tanks every 8 seconds! Wait for a cohesive armor+infantry wave.
+            // Never trickle lone Tanks! Wait for a cohesive armor+infantry wave.
             enemy_base_known
-                && obs.tick.saturating_sub(self.wave_state_tick) >= 420
-                && (reserve_tanks >= 2 || reserve_power >= 7)
+                && obs.tick.saturating_sub(self.wave_state_tick) >= 440
+                && (reserve_tanks >= 2 || reserve_power >= 8)
         } else {
             enemy_base_known
                 && obs.tick.saturating_sub(self.wave_state_tick)
@@ -229,7 +242,26 @@ impl TacticalMemory {
                     .any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 48.0 * 48.0)
             });
         let small_map = obs.map_width.min(obs.map_height) <= 210;
-        let enough_for_wave = if genome.strategy_version >= 1 && has_factory {
+        let enough_for_wave = if genome.strategy_version >= 3 {
+            if !has_t2 {
+                // Fast-Factory opening discipline: hold our 2-4 opening Infantry defensively
+                // (never feed them into enemy defenders pre-Factory!) unless base is under attack
+                // or we massed a real Infantry push (8+ power).
+                (team_under_attack && reserve_power >= 1)
+                    || reserve_power >= 8
+                    || (near_cap && reserve_power >= 4)
+            } else {
+                // Strike sharply with 2+ Tank timing wave as soon as Factory comes online,
+                // or reinforce an already-active 2+ Tank spearhead!
+                (team_under_attack && reserve_power >= 1)
+                    || (reserve_tanks >= genome.wave_tanks_threshold && reserve_power >= 7)
+                    || reserve_tanks >= 3
+                    || reserve_power >= genome.wave_power_threshold
+                    || (committed_tanks_alive >= 2 && reserve_power >= 4)
+                    || (near_cap && reserve_power >= 3)
+                    || (waited_long && (reserve_tanks >= 1 || reserve_power >= 6))
+            }
+        } else if genome.strategy_version >= 1 && has_factory {
             (team_under_attack && reserve_power >= 1)
                 || (reserve_tanks >= genome.wave_tanks_threshold && reserve_power >= 7)
                 || reserve_tanks >= 3
@@ -786,7 +818,6 @@ pub fn micro_infantry(
         }
 
         // 3. Collect mobile Infantry for coordinated attack wave or staging defense
-        //    (respect minimum re-issue cooldown so wire-lag `!is_busy` flickers never reset sim stuck-peel!)
         if (!inf.is_busy && inf_since >= 45) || inf_since >= 130 {
             if is_attacker {
                 attack_group.push(inf.id);
@@ -834,6 +865,7 @@ pub fn micro_infantry(
         for &id in &attack_group {
             mem.last_order_tick.insert(id, obs.tick);
         }
+        mem.last_inf_group_cmd_tick = obs.tick;
         // In v2+, fan Infantry into a spread combat concave against visible enemies to prevent
         // Tank splash wipes and eliminate friendly-fire line-of-fire blocking!
         if genome.strategy_version >= 2 && attack_group.len() >= 3 && !obs.enemy_units.is_empty() {
@@ -1273,6 +1305,7 @@ pub fn micro_tanks(
         for &id in &attack_tanks {
             mem.last_order_tick.insert(id, obs.tick);
         }
+        mem.last_tank_group_cmd_tick = obs.tick;
         // In v2+, deploy attacking Tanks into a wide standoff FormationMove concave at ~19.5 tiles
         // from visible ground enemies (maximizes simultaneous LoF, eliminates move-fire spread,
         // and stays cleanly outside 13-tile Bazooka range!).
