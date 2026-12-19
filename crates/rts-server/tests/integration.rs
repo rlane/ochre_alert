@@ -339,11 +339,63 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
     let summary = reader.verify_integrity().expect("verify replay integrity");
     assert_eq!(summary.map_seed, 1337);
     assert!(summary.keyframe_count >= 2);
+    assert!(summary.checkpoint_count >= 2);
     assert!(summary.command_count >= 1);
-    let scrubbed = reader
-        .scrub_to_tick(summary.last_tick / 2)
-        .expect("scrub midpoint");
-    assert_eq!(scrubbed.tick, summary.last_tick / 2);
+    let mid_tick = summary.last_tick / 2;
+    let scrubbed = reader.scrub_to_tick(mid_tick).expect("scrub midpoint");
+    assert_eq!(scrubbed.tick, mid_tick);
+
+    // Extract forkable WorldCheckpoint (.oastate) from live match replay and resume stepping!
+    let (cp_tick, cp_bytes) = reader
+        .extract_checkpoint_at(mid_tick)
+        .expect("extract checkpoint at mid_tick");
+    assert_eq!(cp_tick, mid_tick);
+    let mut forked_world =
+        rts_sim::World::from_checkpoint_bytes(&cp_bytes).expect("load extracted .oastate");
+    assert_eq!(forked_world.tick, mid_tick);
+    forked_world.step();
+    assert_eq!(forked_world.tick, mid_tick + 1);
+
+    // Verify CLI --verify-replay and --extract-checkpoint flags end-to-end on real files
+    let tmp_dir = std::env::temp_dir().join(format!("oa_replay_cli_test_{}", std::process::id()));
+    std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
+    let replay_file = tmp_dir.join("match.oareplay");
+    let out_state = tmp_dir.join("slice.oastate");
+    std::fs::write(&replay_file, &replay_bytes).expect("write temp replay");
+
+    let bin = env!("CARGO_BIN_EXE_rts-server");
+    let verify_out = std::process::Command::new(bin)
+        .args(["--verify-replay", replay_file.to_str().unwrap()])
+        .output()
+        .expect("run --verify-replay");
+    assert!(
+        verify_out.status.success(),
+        "--verify-replay failed: {}",
+        String::from_utf8_lossy(&verify_out.stderr)
+    );
+
+    let extract_out = std::process::Command::new(bin)
+        .args([
+            "--extract-checkpoint",
+            replay_file.to_str().unwrap(),
+            "--tick",
+            &mid_tick.to_string(),
+            "--out",
+            out_state.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run --extract-checkpoint");
+    assert!(
+        extract_out.status.success(),
+        "--extract-checkpoint failed: {}",
+        String::from_utf8_lossy(&extract_out.stderr)
+    );
+    let cli_bytes = std::fs::read(&out_state).expect("read extracted .oastate");
+    let cli_world =
+        rts_sim::World::from_checkpoint_bytes(&cli_bytes).expect("load CLI extracted .oastate");
+    assert_eq!(cli_world.tick, mid_tick);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]

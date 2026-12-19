@@ -48,6 +48,9 @@ pub struct ServerConfig {
     pub record_replay: bool,
     /// Keyframe cadence in ticks for Zstd replay recording (default: 100 ticks = 5 s at 20 Hz).
     pub replay_keyframe_interval: u32,
+    /// Optional cadence in ticks for embedding forkable `WorldCheckpoint` (`.oastate`) frames
+    /// inside `.oareplay` recordings (`None` = match `replay_keyframe_interval`, `Some(0)` = disabled).
+    pub replay_checkpoint_interval: Option<u32>,
     /// Optional path to write the Zstd `.oareplay` file when match ends or server shuts down.
     pub replay_output_path: Option<PathBuf>,
     /// Optional hard tick limit after which the match ends cleanly (`MatchEndReason::TickLimit`).
@@ -64,6 +67,7 @@ impl Default for ServerConfig {
             auto_start_when_full: false,
             record_replay: true,
             replay_keyframe_interval: 100,
+            replay_checkpoint_interval: None,
             replay_output_path: None,
             tick_limit: None,
         }
@@ -497,6 +501,12 @@ impl ServerCore {
 
     fn encode_replay_bytes(&self) -> Option<Vec<u8>> {
         self.replay.as_ref().and_then(|r| r.encode_zstd().ok())
+    }
+
+    fn effective_checkpoint_interval(&self) -> u32 {
+        self.config
+            .replay_checkpoint_interval
+            .unwrap_or_else(|| self.config.replay_keyframe_interval.max(1))
     }
 
     fn handle_inbound(&mut self, event: InboundEvent) {
@@ -1006,6 +1016,12 @@ impl ServerCore {
             };
             let mut rec = ReplayRecorder::new(header);
             rec.record_tick(&extracted.omniscient);
+            let cp_interval = self.effective_checkpoint_interval();
+            if cp_interval > 0 {
+                if let Ok(cp_bytes) = new_world.to_checkpoint_bytes() {
+                    rec.record_checkpoint(new_world.tick, &cp_bytes);
+                }
+            }
             self.replay = Some(rec);
         }
 
@@ -1120,6 +1136,20 @@ impl ServerCore {
             let tick_ms = t0.elapsed().as_secs_f64() * 1000.0;
             let extracted = extract_tick_data(world, &team_ids);
             let match_end = check_match_end(world, tick_limit);
+
+            // Periodically embed forkable WorldCheckpoint (.oastate) into replay stream
+            if let Some(rec) = self.replay.as_mut() {
+                let cp_interval = self
+                    .config
+                    .replay_checkpoint_interval
+                    .unwrap_or_else(|| self.config.replay_keyframe_interval.max(1));
+                if cp_interval > 0 && world.tick.is_multiple_of(cp_interval) {
+                    if let Ok(cp_bytes) = world.to_checkpoint_bytes() {
+                        rec.record_checkpoint(world.tick, &cp_bytes);
+                    }
+                }
+            }
+
             (tick_ms, executed, extracted, match_end)
         };
 

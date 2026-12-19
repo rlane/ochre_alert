@@ -390,3 +390,4 @@ Recorded by `rts-server` as a Zstd-compressed binary stream:
      - `0x02 Delta`: `DeltaSnapshot` (omniscient `viewer_team = 255`) per tick between keyframes.
      - `0x03 Command`: `(tick: u32, player_id: u8, flags: u8, NetCommand)` audit log of all executed commands.
      - `0x04 MatchEnded`: final `MatchEnded` payload.
+     - `0x05 Checkpoint`: `(tick: u32, blob: ByteBlob)` embedded forkable `WorldCheckpoint` (`.oastate`) snapshot enabling exact extraction and live play resumption at any tick `T` (optional; readers remain backwards-compatible with `.oareplay` files without `0x05` records).

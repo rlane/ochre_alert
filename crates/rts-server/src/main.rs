@@ -5,6 +5,8 @@
 //!   `rts-server --bind 0.0.0.0:9001 --tick-hz 20 --max-players 32 --teams 2 --replay match.oareplay`
 //! - Verify & scrub a recorded Zstd replay:
 //!   `rts-server --verify-replay match.oareplay [--scrub-tick 200]`
+//! - Extract a forkable `WorldCheckpoint` (`.oastate`) from a recorded replay at tick `T`:
+//!   `rts-server --extract-checkpoint match.oareplay --tick 200 --out slice.oastate`
 //! - Quick headless simulation benchmark:
 //!   `rts-server --benchmark --ticks 40 --units 2000`
 
@@ -28,6 +30,9 @@ async fn main() {
     let mut replay_path: Option<PathBuf> = None;
     let mut verify_replay: Option<PathBuf> = None;
     let mut scrub_tick: Option<u32> = None;
+    let mut extract_checkpoint: Option<PathBuf> = None;
+    let mut extract_tick: Option<u32> = None;
+    let mut extract_out: Option<PathBuf> = None;
     let mut benchmark_mode = false;
     let mut bench_ticks: u32 = 40;
     let mut bench_units: usize = DEFAULT_DEMO_UNITS;
@@ -78,6 +83,21 @@ async fn main() {
                     scrub_tick = Some(v);
                 }
             }
+            "--extract-checkpoint" => {
+                if let Some(v) = args.next() {
+                    extract_checkpoint = Some(PathBuf::from(v));
+                }
+            }
+            "--tick" => {
+                if let Some(v) = args.next().and_then(|s| s.parse().ok()) {
+                    extract_tick = Some(v);
+                }
+            }
+            "--out" => {
+                if let Some(v) = args.next() {
+                    extract_out = Some(PathBuf::from(v));
+                }
+            }
             "--benchmark" => {
                 benchmark_mode = true;
             }
@@ -95,6 +115,61 @@ async fn main() {
         }
     }
 
+    if let Some(replay_in) = extract_checkpoint {
+        let Some(out_path) = extract_out else {
+            eprintln!(
+                "Usage: rts-server --extract-checkpoint <in.oareplay> --tick <T> --out <slice.oastate>"
+            );
+            std::process::exit(1);
+        };
+        let reader = match ReplayReader::from_file(&replay_in) {
+            Ok(r) => r,
+            Err(err) => {
+                eprintln!("Failed to load replay {:?}: {}", replay_in, err);
+                std::process::exit(1);
+            }
+        };
+        let target_tick = extract_tick.unwrap_or_else(|| reader.last_tick().unwrap_or(0) / 2);
+        match reader.extract_checkpoint_at(target_tick) {
+            Ok((actual_tick, cp_bytes)) => {
+                let restored = match World::from_checkpoint_bytes(&cp_bytes) {
+                    Ok(w) => w,
+                    Err(err) => {
+                        eprintln!("Extracted checkpoint failed validation: {}", err);
+                        std::process::exit(1);
+                    }
+                };
+                if let Some(parent) = out_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                }
+                if let Err(err) = std::fs::write(&out_path, &cp_bytes) {
+                    eprintln!("Failed to write checkpoint {:?}: {}", out_path, err);
+                    std::process::exit(1);
+                }
+                println!(
+                    "Extracted Ochre Alert checkpoint: {:?} -> {:?} | tick={} | bytes={} | units={} | buildings={} | scrap={}",
+                    replay_in,
+                    out_path,
+                    actual_tick,
+                    cp_bytes.len(),
+                    restored.units.len(),
+                    restored.buildings.len(),
+                    restored.scrap.len(),
+                );
+            }
+            Err(err) => {
+                eprintln!(
+                    "Failed to extract checkpoint at tick {} from {:?}: {}",
+                    target_tick, replay_in, err
+                );
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     if let Some(path) = verify_replay {
         match ReplayReader::from_file(&path).and_then(|r| {
             let summary = r.verify_integrity()?;
@@ -107,12 +182,13 @@ async fn main() {
         }) {
             Ok((summary, scrubbed)) => {
                 println!(
-                    "Ochre Alert replay verified: {:?} | seed={} | map={}x{} | keyframes={} | deltas={} | cmds={} | ticks={}..={} | final_units={} | final_bldgs={} | ended={}",
+                    "Ochre Alert replay verified: {:?} | seed={} | map={}x{} | keyframes={} | checkpoints={} | deltas={} | cmds={} | ticks={}..={} | final_units={} | final_bldgs={} | ended={}",
                     path,
                     summary.map_seed,
                     summary.map_width,
                     summary.map_height,
                     summary.keyframe_count,
+                    summary.checkpoint_count,
                     summary.delta_count,
                     summary.command_count,
                     summary.first_tick,

@@ -9,6 +9,7 @@
 //!   - `0x02`: `DeltaSnapshot` (omniscient per-tick delta)
 //!   - `0x03`: Executed command (`tick: u32, player_id: u8, flags: u8, NetCommand`)
 //!   - `0x04`: `MatchEnded` payload
+//!   - `0x05`: `WorldCheckpoint` (`.oastate`) forkable full simulation snapshot (`tick: u32, blob`)
 
 use std::fmt;
 use std::fs;
@@ -20,6 +21,9 @@ use rts_proto::{
     NetCommand, OmniscientTickView, PlayerMatchStats, PlayerRosterEntry, ProtoError, WireReader,
     WireWriter, NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION,
 };
+use rts_sim::World;
+
+use crate::sim_adapter::apply_net_command;
 
 pub const REPLAY_MAGIC: [u8; 4] = *b"OAR1";
 
@@ -27,6 +31,7 @@ const REC_KEYFRAME: u8 = 0x01;
 const REC_DELTA: u8 = 0x02;
 const REC_COMMAND: u8 = 0x03;
 const REC_MATCH_ENDED: u8 = 0x04;
+const REC_CHECKPOINT: u8 = 0x05;
 
 /// Replay encode/decode/verification errors.
 #[derive(Debug)]
@@ -145,6 +150,13 @@ pub struct ReplayMatchEnded {
     pub stats: Vec<PlayerMatchStats>,
 }
 
+/// Embedded forkable `WorldCheckpoint` (`.oastate`) captured at a specific tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayCheckpointEntry {
+    pub tick: u32,
+    pub bytes: Vec<u8>,
+}
+
 /// Summary returned by [`ReplayReader::verify_integrity`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplaySummary {
@@ -152,6 +164,7 @@ pub struct ReplaySummary {
     pub map_width: u16,
     pub map_height: u16,
     pub keyframe_count: usize,
+    pub checkpoint_count: usize,
     pub delta_count: usize,
     pub command_count: usize,
     pub first_tick: u32,
@@ -222,6 +235,14 @@ impl ReplayRecorder {
         }
     }
 
+    /// Records a forkable `WorldCheckpoint` (`.oastate`) payload at `tick`.
+    pub fn record_checkpoint(&mut self, tick: u32, checkpoint_bytes: &[u8]) {
+        let mut payload = WireWriter::with_capacity(checkpoint_bytes.len() + 8);
+        payload.write_u32(tick);
+        payload.write_blob(checkpoint_bytes);
+        self.write_record(REC_CHECKPOINT, payload.as_slice());
+    }
+
     /// Records the terminal match-ended event.
     pub fn record_match_ended(
         &mut self,
@@ -262,11 +283,13 @@ impl ReplayRecorder {
     }
 }
 
-/// Decoded replay container supporting fast keyframe scrubbing and integrity verification.
+/// Decoded replay container supporting fast keyframe scrubbing, forkable checkpoint extraction,
+/// and integrity verification.
 #[derive(Debug, Clone)]
 pub struct ReplayReader {
     pub header: ReplayHeader,
     pub keyframes: Vec<FullBaselineSnapshot>,
+    pub checkpoints: Vec<ReplayCheckpointEntry>,
     pub deltas: Vec<DeltaSnapshot>,
     pub commands: Vec<ReplayCommandEntry>,
     pub match_ended: Option<ReplayMatchEnded>,
@@ -280,12 +303,15 @@ impl ReplayReader {
     }
 
     /// Decompresses and parses a Zstd `.oareplay` byte slice.
+    ///
+    /// Backwards-compatible with older `.oareplay` streams that do not contain `0x05` checkpoints.
     pub fn from_zstd_bytes(bytes: &[u8]) -> Result<Self, ReplayError> {
         let raw = zstd::stream::decode_all(bytes)?;
         let mut r = WireReader::new(&raw);
         let header = ReplayHeader::decode(&mut r)?;
 
         let mut keyframes = Vec::new();
+        let mut checkpoints = Vec::new();
         let mut deltas = Vec::new();
         let mut commands = Vec::new();
         let mut match_ended = None;
@@ -336,6 +362,13 @@ impl ReplayReader {
                         stats,
                     });
                 }
+                REC_CHECKPOINT => {
+                    let tick = pr.read_u32()?;
+                    // Cap single checkpoint blob at 32 MiB
+                    let bytes = pr.read_blob(32 * 1024 * 1024)?;
+                    pr.ensure_eof()?;
+                    checkpoints.push(ReplayCheckpointEntry { tick, bytes });
+                }
                 other => return Err(ReplayError::UnknownRecordType(other)),
             }
         }
@@ -343,6 +376,7 @@ impl ReplayReader {
         Ok(Self {
             header,
             keyframes,
+            checkpoints,
             deltas,
             commands,
             match_ended,
@@ -352,6 +386,58 @@ impl ReplayReader {
     /// Returns the list of ticks that have omniscient keyframes.
     pub fn keyframe_ticks(&self) -> Vec<u32> {
         self.keyframes.iter().map(|k| k.tick).collect()
+    }
+
+    /// Returns the list of ticks that have embedded forkable `WorldCheckpoint` (`.oastate`) frames.
+    pub fn checkpoint_ticks(&self) -> Vec<u32> {
+        self.checkpoints.iter().map(|c| c.tick).collect()
+    }
+
+    /// Returns the nearest embedded checkpoint at or before `tick` without replaying forward.
+    pub fn nearest_checkpoint_at(&self, tick: u32) -> Option<(u32, &[u8])> {
+        self.checkpoints
+            .iter()
+            .rev()
+            .find(|c| c.tick <= tick)
+            .map(|c| (c.tick, c.bytes.as_slice()))
+    }
+
+    /// Extracts a forkable `WorldCheckpoint` (`.oastate`) at `tick`.
+    ///
+    /// Finds the nearest embedded checkpoint at or before `tick`. If its tick already equals
+    /// `tick`, returns it directly; otherwise restores the checkpoint into `World`, replays all
+    /// recorded commands forward tick-by-tick up to `tick`, and serializes the exact resulting
+    /// `WorldCheckpoint`.
+    pub fn extract_checkpoint_at(&self, tick: u32) -> Result<(u32, Vec<u8>), String> {
+        let cp = self
+            .checkpoints
+            .iter()
+            .rev()
+            .find(|c| c.tick <= tick)
+            .ok_or_else(|| format!("no embedded checkpoint at or before tick {tick}"))?;
+
+        if cp.tick == tick {
+            return Ok((cp.tick, cp.bytes.clone()));
+        }
+
+        let mut world = World::from_checkpoint_bytes(&cp.bytes)
+            .map_err(|e| format!("failed to restore checkpoint at tick {}: {e}", cp.tick))?;
+
+        let mut cmd_idx = self.commands.partition_point(|c| c.tick < world.tick);
+        while world.tick < tick {
+            let cur_tick = world.tick;
+            while cmd_idx < self.commands.len() && self.commands[cmd_idx].tick == cur_tick {
+                let entry = &self.commands[cmd_idx];
+                apply_net_command(&mut world, entry.player_id, entry.flags, &entry.command);
+                cmd_idx += 1;
+            }
+            world.step();
+        }
+
+        let out_bytes = world
+            .to_checkpoint_bytes()
+            .map_err(|e| format!("failed to serialize checkpoint at tick {}: {e}", world.tick))?;
+        Ok((world.tick, out_bytes))
     }
 
     /// Returns the highest tick recorded in the replay.
@@ -433,6 +519,7 @@ impl ReplayReader {
             map_width: self.header.map_width,
             map_height: self.header.map_height,
             keyframe_count: self.keyframes.len(),
+            checkpoint_count: self.checkpoints.len(),
             delta_count: self.deltas.len(),
             command_count: self.commands.len(),
             first_tick: first_kf.tick,
@@ -522,11 +609,110 @@ mod tests {
         assert_eq!(mid.tick, 7);
         assert_eq!(mid.units[&1].pos_x, quantize_coord(13.5));
 
+        // Backwards compatibility: replay without checkpoints verifies cleanly and reports err on extract
+        assert_eq!(summary.checkpoint_count, 0);
+        assert!(reader.extract_checkpoint_at(7).is_err());
+
         // Corrupt magic rejected cleanly
         let bad = zstd::stream::encode_all(&b"NOPE0000"[..], 1).unwrap();
         assert!(matches!(
             ReplayReader::from_zstd_bytes(&bad),
             Err(ReplayError::InvalidMagic)
         ));
+    }
+
+    #[test]
+    fn replay_embeds_checkpoints_and_extracts_exact_and_replayed_ticks() {
+        use crate::sim_adapter::extract_tick_data;
+        use rts_sim::MatchConfig;
+
+        let cfg = MatchConfig::skirmish_1v1(555);
+        let mut world = World::new_match(cfg);
+        let eng_id = world.units.ids[0];
+
+        let header = ReplayHeader {
+            protocol_version: PROTOCOL_VERSION,
+            map_seed: 555,
+            map_width: world.terrain.width as u16,
+            map_height: world.terrain.height as u16,
+            tick_hz: DEFAULT_TICK_HZ,
+            keyframe_interval: 10,
+            roster: vec![
+                PlayerRosterEntry {
+                    player_id: 0,
+                    team_id: 0,
+                    is_ai: false,
+                    name: "Human".to_string(),
+                },
+                PlayerRosterEntry {
+                    player_id: 1,
+                    team_id: 1,
+                    is_ai: true,
+                    name: "Bot".to_string(),
+                },
+            ],
+        };
+        let mut rec = ReplayRecorder::new(header);
+
+        // Initial tick 0 keyframe + checkpoint
+        let initial = extract_tick_data(&world, &[0, 1]);
+        rec.record_tick(&initial.omniscient);
+        rec.record_checkpoint(0, &world.to_checkpoint_bytes().expect("cp0"));
+
+        let mut expected_at_14 = None;
+        for step_idx in 0..20u32 {
+            if step_idx == 4 {
+                let cmd = NetCommand::Move {
+                    unit_ids: vec![eng_id],
+                    x: world.units.pos_x[0] + 8.0,
+                    z: world.units.pos_z[0] + 6.0,
+                };
+                apply_net_command(&mut world, 0, 0, &cmd);
+                rec.record_command(world.tick, 0, 0, &cmd);
+            }
+            world.step();
+            let extracted = extract_tick_data(&world, &[0, 1]);
+            rec.record_tick(&extracted.omniscient);
+            if world.tick.is_multiple_of(10) {
+                rec.record_checkpoint(world.tick, &world.to_checkpoint_bytes().expect("cp"));
+            }
+            if world.tick == 14 {
+                expected_at_14 = Some((
+                    world.units.pos_x.clone(),
+                    world.units.pos_z.clone(),
+                    world.players[0].credits,
+                ));
+            }
+        }
+
+        let zstd_bytes = rec.encode_zstd().expect("encode replay");
+        let reader = ReplayReader::from_zstd_bytes(&zstd_bytes).expect("decode replay");
+        let summary = reader.verify_integrity().expect("verify integrity");
+        assert_eq!(summary.checkpoint_count, 3); // ticks 0, 10, 20
+        assert_eq!(reader.checkpoint_ticks(), vec![0, 10, 20]);
+
+        // 1. Exact checkpoint tick extraction (tick 10)
+        let (t10, cp10) = reader.extract_checkpoint_at(10).expect("extract tick 10");
+        assert_eq!(t10, 10);
+        let mut w10 = World::from_checkpoint_bytes(&cp10).expect("restore tick 10");
+        assert_eq!(w10.tick, 10);
+        w10.step();
+        assert_eq!(w10.tick, 11);
+
+        // 2. Intermediate tick extraction (tick 14 = replayed forward from tick 10)
+        let (t14, cp14) = reader.extract_checkpoint_at(14).expect("extract tick 14");
+        assert_eq!(t14, 14);
+        let mut w14 = World::from_checkpoint_bytes(&cp14).expect("restore tick 14");
+        assert_eq!(w14.tick, 14);
+        let (exp_x, exp_z, exp_credits) = expected_at_14.expect("captured tick 14");
+        assert_eq!(w14.units.pos_x, exp_x);
+        assert_eq!(w14.units.pos_z, exp_z);
+        assert!((w14.players[0].credits - exp_credits).abs() < 1e-3);
+
+        // Stepping restored world forward cleanly
+        for _ in 0..10 {
+            w14.step();
+        }
+        assert_eq!(w14.tick, 24);
     }
 }
