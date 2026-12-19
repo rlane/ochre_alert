@@ -1,0 +1,390 @@
+{
+  "mode": "1v1",
+  "suite": "mini",
+  "ratings": {
+    "baseline_v0": 1000.0,
+    "carbon_med": 2230.0847,
+    "champion_v3": 1436.9537,
+    "helium_high": 1783.6932,
+    "hydrogen_high": 1792.2046,
+    "neon_high": 1783.2549,
+    "opus_med": 1888.7004,
+    "sonnet_high": 1543.4103
+  },
+  "standings": [
+    {
+      "name": "carbon_med",
+      "elo": 2230.0847,
+      "games": 56,
+      "wins": 53,
+      "losses": 2,
+      "timeouts": 1,
+      "avg_score": 0.9559268,
+      "mean_apm": 50.107067,
+      "peak_apm": 120.0,
+      "arena_drops": 0,
+      "avg_factory_sec": 286.55356,
+      "avg_scrap_collected": 357.14285,
+      "avg_units_lost": 17.071428
+    },
+    {
+      "name": "opus_med",
+      "elo": 1888.7004,
+      "games": 56,
+      "wins": 30,
+      "losses": 10,
+      "timeouts": 16,
+      "avg_score": 0.69678056,
+      "mean_apm": 77.932396,
+      "peak_apm": 120.0,
+      "arena_drops": 0,
+      "avg_factory_sec": 328.74545,
+      "avg_scrap_collected": 628.5714,
+      "avg_units_lost": 38.892857
+    },
+    {
+      "name": "hydrogen_high",
+      "elo": 1792.2046,
+      "games": 56,
+      "wins": 26,
+      "losses": 18,
+      "timeouts": 12,
+      "avg_score": 0.59309894,
+      "mean_apm": 68.6692,
+      "peak_apm": 120.0,
+      "arena_drops": 0,
+      "avg_factory_sec": 273.1607,
+      "avg_scrap_collected": 621.4286,
+      "avg_units_lost": 39.107143
+    },
+    {
+      "name": "helium_high",
+      "elo": 1783.6932,
+      "games": 56,
+      "wins": 30,
+      "losses": 20,
+      "timeouts": 6,
+      "avg_score": 0.5848078,
+      "mean_apm": 48.795887,
+      "peak_apm": 120.0,
+      "arena_drops": 0,
+      "avg_factory_sec": 286.875,
+      "avg_scrap_collected": 509.375,
+      "avg_units_lost": 30.482143
+    },
+    {
+      "name": "neon_high",
+      "elo": 1783.2549,
+      "games": 56,
+      "wins": 31,
+      "losses": 21,
+      "timeouts": 4,
+      "avg_score": 0.5848103,
+      "mean_apm": 51.519142,
+      "peak_apm": 120.0,
+      "arena_drops": 0,
+      "avg_factory_sec": 272.80356,
+      "avg_scrap_collected": 296.42856,
+      "avg_units_lost": 29.803572
+    },
+    {
+      "name": "sonnet_high",
+      "elo": 1543.4103,
+      "games": 56,
+      "wins": 13,
+      "losses": 31,
+      "timeouts": 12,
+      "avg_score": 0.33117443,
+      "mean_apm": 93.23088,
+      "peak_apm": 120.0,
+      "arena_drops": 0,
+      "avg_factory_sec": 627.7857,
+      "avg_scrap_collected": 167.85715,
+      "avg_units_lost": 92.14286
+    },
+    {
+      "name": "champion_v3",
+      "elo": 1436.9537,
+      "games": 56,
+      "wins": 11,
+      "losses": 38,
+      "timeouts": 7,
+      "avg_score": 0.24212392,
+      "mean_apm": 61.93268,
+      "peak_apm": 120.0,
+      "arena_drops": 0,
+      "avg_factory_sec": 293.2449,
+      "avg_scrap_collected": 339.2857,
+      "avg_units_lost": 50.982143
+    },
+    {
+      "name": "baseline_v0",
+      "elo": 1000.0,
+      "games": 56,
+      "wins": 0,
+      "losses": 54,
+      "timeouts": 2,
+      "avg_score": 0.0112773655,
+      "mean_apm": 37.575462,
+      "peak_apm": 90.0,
+      "arena_drops": 0,
+      "avg_factory_sec": 472.0,
+      "avg_scrap_collected": 133.03572,
+      "avg_units_lost": 61.517857
+    }
+  ],
+  "pairwise": [
+    {
+      "a": "neon_high",
+      "b": "carbon_med",
+      "games": 8,
+      "wins_a": 0,
+      "wins_b": 8,
+      "timeouts": 0,
+      "mean_score_a": 0.0
+    },
+    {
+      "a": "neon_high",
+      "b": "helium_high",
+      "games": 8,
+      "wins_a": 2,
+      "wins_b": 6,
+      "timeouts": 0,
+      "mean_score_a": 0.25
+    },
+    {
+      "a": "neon_high",
+      "b": "hydrogen_high",
+      "games": 8,
+      "wins_a": 3,
+      "wins_b": 3,
+      "timeouts": 2,
+      "mean_score_a": 0.47337684
+    },
+    {
+      "a": "neon_high",
+      "b": "opus_med",
+      "games": 8,
+      "wins_a": 2,
+      "wins_b": 4,
+      "timeouts": 2,
+      "mean_score_a": 0.37029546
+    },
+    {
+      "a": "neon_high",
+      "b": "sonnet_high",
+      "games": 8,
+      "wins_a": 8,
+      "wins_b": 0,
+      "timeouts": 0,
+      "mean_score_a": 1.0
+    },
+    {
+      "a": "neon_high",
+      "b": "baseline_v0",
+      "games": 8,
+      "wins_a": 8,
+      "wins_b": 0,
+      "timeouts": 0,
+      "mean_score_a": 1.0
+    },
+    {
+      "a": "neon_high",
+      "b": "champion_v3",
+      "games": 8,
+      "wins_a": 8,
+      "wins_b": 0,
+      "timeouts": 0,
+      "mean_score_a": 1.0
+    },
+    {
+      "a": "carbon_med",
+      "b": "helium_high",
+      "games": 8,
+      "wins_a": 7,
+      "wins_b": 1,
+      "timeouts": 0,
+      "mean_score_a": 0.875
+    },
+    {
+      "a": "carbon_med",
+      "b": "hydrogen_high",
+      "games": 8,
+      "wins_a": 8,
+      "wins_b": 0,
+      "timeouts": 0,
+      "mean_score_a": 1.0
+    },
+    {
+      "a": "carbon_med",
+      "b": "opus_med",
+      "games": 8,
+      "wins_a": 7,
+      "wins_b": 1,
+      "timeouts": 0,
+      "mean_score_a": 0.875
+    },
+    {
+      "a": "carbon_med",
+      "b": "sonnet_high",
+      "games": 8,
+      "wins_a": 7,
+      "wins_b": 0,
+      "timeouts": 1,
+      "mean_score_a": 0.9414874
+    },
+    {
+      "a": "carbon_med",
+      "b": "baseline_v0",
+      "games": 8,
+      "wins_a": 8,
+      "wins_b": 0,
+      "timeouts": 0,
+      "mean_score_a": 1.0
+    },
+    {
+      "a": "carbon_med",
+      "b": "champion_v3",
+      "games": 8,
+      "wins_a": 8,
+      "wins_b": 0,
+      "timeouts": 0,
+      "mean_score_a": 1.0
+    },
+    {
+      "a": "helium_high",
+      "b": "hydrogen_high",
+      "games": 8,
+      "wins_a": 2,
+      "wins_b": 5,
+      "timeouts": 1,
+      "mean_score_a": 0.27920812
+    },
+    {
+      "a": "helium_high",
+      "b": "opus_med",
+      "games": 8,
+      "wins_a": 0,
+      "wins_b": 4,
+      "timeouts": 4,
+      "mean_score_a": 0.21235175
+    },
+    {
+      "a": "helium_high",
+      "b": "sonnet_high",
+      "games": 8,
+      "wins_a": 7,
+      "wins_b": 1,
+      "timeouts": 0,
+      "mean_score_a": 0.875
+    },
+    {
+      "a": "helium_high",
+      "b": "baseline_v0",
+      "games": 8,
+      "wins_a": 7,
+      "wins_b": 0,
+      "timeouts": 1,
+      "mean_score_a": 0.9770947
+    },
+    {
+      "a": "helium_high",
+      "b": "champion_v3",
+      "games": 8,
+      "wins_a": 7,
+      "wins_b": 1,
+      "timeouts": 0,
+      "mean_score_a": 0.875
+    },
+    {
+      "a": "hydrogen_high",
+      "b": "opus_med",
+      "games": 8,
+      "wins_a": 0,
+      "wins_b": 4,
+      "timeouts": 4,
+      "mean_score_a": 0.2689176
+    },
+    {
+      "a": "hydrogen_high",
+      "b": "sonnet_high",
+      "games": 8,
+      "wins_a": 6,
+      "wins_b": 0,
+      "timeouts": 2,
+      "mean_score_a": 0.9078572
+    },
+    {
+      "a": "hydrogen_high",
+      "b": "baseline_v0",
+      "games": 8,
+      "wins_a": 8,
+      "wins_b": 0,
+      "timeouts": 0,
+      "mean_score_a": 1.0
+    },
+    {
+      "a": "hydrogen_high",
+      "b": "champion_v3",
+      "games": 8,
+      "wins_a": 4,
+      "wins_b": 1,
+      "timeouts": 3,
+      "mean_score_a": 0.7275025
+    },
+    {
+      "a": "opus_med",
+      "b": "sonnet_high",
+      "games": 8,
+      "wins_a": 2,
+      "wins_b": 1,
+      "timeouts": 5,
+      "mean_score_a": 0.6319549
+    },
+    {
+      "a": "opus_med",
+      "b": "baseline_v0",
+      "games": 8,
+      "wins_a": 8,
+      "wins_b": 0,
+      "timeouts": 0,
+      "mean_score_a": 1.0
+    },
+    {
+      "a": "opus_med",
+      "b": "champion_v3",
+      "games": 8,
+      "wins_a": 7,
+      "wins_b": 0,
+      "timeouts": 1,
+      "mean_score_a": 0.9720733
+    },
+    {
+      "a": "sonnet_high",
+      "b": "baseline_v0",
+      "games": 8,
+      "wins_a": 7,
+      "wins_b": 0,
+      "timeouts": 1,
+      "mean_score_a": 0.94396377
+    },
+    {
+      "a": "sonnet_high",
+      "b": "champion_v3",
+      "games": 8,
+      "wins_a": 4,
+      "wins_b": 1,
+      "timeouts": 3,
+      "mean_score_a": 0.7305567
+    },
+    {
+      "a": "baseline_v0",
+      "b": "champion_v3",
+      "games": 8,
+      "wins_a": 0,
+      "wins_b": 8,
+      "timeouts": 0,
+      "mean_score_a": 0.0
+    }
+  ]
+}

@@ -33,6 +33,22 @@ Restructured into 6 isolated competitor modules under `crates/rts-ai/src/competi
 
 All 6 competitors start identically from **Champion v3** (`86a29f5`). Official round-robin tournaments (`rts-arena tournament`) include all 6 competitors + frozen anchors (`baseline_v0` at 1000 Elo & `champion_v3`), producing full cross-tables, Bradley-Terry Elo standings, and per-competitor loss post-mortems in `ai_arena/tournaments/round_<N>.md`.
 
+### Round 1 Official Results (224 Games, 8-Way Round-Robin, `1v1 mini`, All 4 Biomes & 3 Map Scales)
+
+- **Integrated Commit:** `b06cac3` (8/8 `rts-ai` tests passing including 6-way FoW invariance & 120 APM audit; `0` arena APM drops across all 224 games)
+- **Full Report & Loss Post-Mortems:** [`ai_arena/tournaments/round_1.md`](../ai_arena/tournaments/round_1.md)
+
+| Rank | Competitor | Model | Elo | Score% | W-L-TO | Mean/Peak APM | Avg Factory | Avg Scrap |
+| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **#1** | `carbon_med` | Gemini Carbon (Medium) | **2230.1** | **95.6%** | 53-2-1 | 50.1 / 120.0 | 286.6s | 357 cr |
+| **#2** | `opus_med` | Claude Opus 5.5 (Medium) | **1888.7** | **69.7%** | 30-10-16 | 77.9 / 120.0 | 328.7s | 629 cr |
+| **#3** | `hydrogen_high` | Gemini Hydrogen (High) | **1792.2** | **59.3%** | 26-18-12 | 68.7 / 120.0 | 273.2s | 621 cr |
+| **#4** | `helium_high` | Gemini Helium (High) | **1783.7** | **58.5%** | 30-20-6 | 48.8 / 120.0 | 286.9s | 509 cr |
+| **#5** | `neon_high` | Gemini Neon (High) | **1783.3** | **58.5%** | 31-21-4 | 51.5 / 120.0 | 272.8s | 296 cr |
+| **#6** | `sonnet_high` | Claude Sonnet 5.5 (High) | **1543.4** | **33.1%** | 13-31-12 | 93.2 / 120.0 | 627.8s | 168 cr |
+| **#7** | `champion_v3` | *(Round-0 Seed Anchor)* | **1437.0** | **24.2%** | 11-38-7 | 61.9 / 120.0 | 293.2s | 339 cr |
+| **#8** | `baseline_v0` | *(Original Repo Anchor)* | **1000.0** | **1.1%** | 0-54-2 | 37.6 / 90.0 | 472.0s | 133 cr |
+
 ---
 
 ## Iteration 0 — Baseline Diagnostic Findings (`BaselineV0`)
