@@ -200,15 +200,49 @@ impl TacticalMemory {
         }
         let enemy_base_known =
             !obs.enemy_buildings.is_empty() || !self.remembered_enemy_buildings.is_empty();
-        let waited_long = obs.tick.saturating_sub(self.wave_state_tick) >= genome.wave_max_wait_ticks;
-        let waited_follow_up =
-            enemy_base_known && obs.tick.saturating_sub(self.wave_state_tick) >= (genome.wave_max_wait_ticks * 3 / 5).max(80);
+        let has_factory = obs
+            .my_buildings
+            .iter()
+            .any(|b| b.kind == BuildingKind::Factory && b.is_complete());
+        let waited_long = obs.tick.saturating_sub(self.wave_state_tick)
+            >= if genome.strategy_version >= 1 && has_factory {
+                genome.wave_max_wait_ticks.max(480)
+            } else {
+                genome.wave_max_wait_ticks
+            };
+        let waited_follow_up = if genome.strategy_version >= 1 && has_factory {
+            // Never trickle lone Tanks every 8 seconds! Wait for a cohesive armor+infantry wave.
+            enemy_base_known
+                && obs.tick.saturating_sub(self.wave_state_tick) >= 420
+                && (reserve_tanks >= 2 || reserve_power >= 7)
+        } else {
+            enemy_base_known
+                && obs.tick.saturating_sub(self.wave_state_tick)
+                    >= (genome.wave_max_wait_ticks * 3 / 5).max(80)
+        };
         let near_cap = (obs.economy.unit_count as usize) * 4 >= (obs.economy.unit_cap as usize) * 3;
-        let enough_for_wave = reserve_power >= genome.wave_power_threshold
-            || reserve_tanks >= genome.wave_tanks_threshold
-            || (enemy_base_known && reserve_power >= genome.wave_known_base_power)
-            || (near_cap && reserve_power >= 2)
-            || ((waited_long || waited_follow_up) && reserve_power >= 1);
+        let team_under_attack = genome.strategy_version >= 1
+            && obs.enemy_units.iter().any(|e| {
+                obs.my_buildings
+                    .iter()
+                    .chain(obs.ally_buildings.iter())
+                    .any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 48.0 * 48.0)
+            });
+        let enough_for_wave = if genome.strategy_version >= 1 && has_factory {
+            (team_under_attack && reserve_power >= 1)
+                || (reserve_tanks >= genome.wave_tanks_threshold && reserve_power >= 7)
+                || reserve_tanks >= 3
+                || reserve_power >= genome.wave_power_threshold.max(11)
+                || (near_cap && reserve_power >= 3)
+                || ((waited_long || waited_follow_up) && reserve_power >= 3)
+        } else {
+            (team_under_attack && reserve_power >= 1)
+                || reserve_power >= genome.wave_power_threshold
+                || reserve_tanks >= genome.wave_tanks_threshold
+                || (enemy_base_known && reserve_power >= genome.wave_known_base_power)
+                || (near_cap && reserve_power >= 2)
+                || ((waited_long || waited_follow_up) && reserve_power >= 1)
+        };
         if enough_for_wave {
             for id in reserve_ids {
                 self.committed_attackers.insert(id);
@@ -342,10 +376,32 @@ pub fn micro_engineers(
             continue;
         }
 
-        // Check nearby incomplete or damaged friendly/teammate building
+        // 2a. Emergency retreat for exposed Engineers away from home base!
         let eng_since = obs
             .tick
             .saturating_sub(mem.last_order_tick.get(&eng.id).copied().unwrap_or(0));
+        if genome.strategy_version >= 1 && dist_sq(eng.x, eng.z, home_x, home_z) > 20.0 * 20.0 {
+            let enemy_threat_close = obs.enemy_units.iter().any(|e| {
+                e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, eng.x, eng.z) < 17.5 * 17.5
+            });
+            if enemy_threat_close {
+                if eng_since >= 15 {
+                    let (rx, rz) = obs.find_nearest_fair_passable(UnitKind::Engineer, home_x, home_z, 8);
+                    out_cmds.push(PlayerCommand::Move {
+                        player_id: obs.player_id,
+                        unit_ids: vec![eng.id],
+                        x: rx,
+                        z: rz,
+                        shift_queue: false,
+                    });
+                    mem.last_order_tick.insert(eng.id, obs.tick);
+                }
+                assigned.insert(eng.id);
+                continue;
+            }
+        }
+
+        // Check nearby incomplete or damaged friendly/teammate building
         let repair_r2 = genome.repair_search_radius * genome.repair_search_radius;
         if let Some(target) = repair_targets
             .iter()
@@ -364,9 +420,26 @@ pub fn micro_engineers(
             continue;
         }
 
-        // 3. Reclaim visible 50% vehicle/aircraft scrap (high-value Tank/Heli wrecks drop at the
-        //    frontline, so dispatch idle Engineers up to 155 tiles while avoiding enemy Tanks and
-        //    active enemy production-building blast zones).
+        // 2b. Pre-stage spare Engineer beside an in-flight BuildOrder for instant 1.7x cooperative build!
+        if genome.strategy_version >= 1 {
+            if let Some(pb) = mem.pending_build {
+                if dist_sq(eng.x, eng.z, pb.x, pb.z) > 7.5 * 7.5 && (!eng.is_busy || eng_since >= 40) {
+                    let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Engineer, pb.x, pb.z, 6);
+                    out_cmds.push(PlayerCommand::Move {
+                        player_id: obs.player_id,
+                        unit_ids: vec![eng.id],
+                        x: sx,
+                        z: sz,
+                        shift_queue: false,
+                    });
+                    mem.last_order_tick.insert(eng.id, obs.tick);
+                    assigned.insert(eng.id);
+                    continue;
+                }
+            }
+        }
+
+        // 3. Reclaim visible 50% vehicle/aircraft scrap (strictly avoid hostile combat units!)
         let scrap_r2 = genome.scrap_search_radius * genome.scrap_search_radius;
         let best_scrap = obs
             .visible_scrap
@@ -379,15 +452,21 @@ pub fn micro_engineers(
                 if d2 > scrap_r2 {
                     return false;
                 }
-                let near_enemy_tank = obs
-                    .enemy_units
-                    .iter()
-                    .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, s.x, s.z) < 10.0 * 10.0);
+                let danger_unit = if genome.strategy_version >= 1 {
+                    obs.enemy_units.iter().any(|e| {
+                        e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, s.x, s.z) < 22.0 * 22.0
+                    })
+                } else {
+                    obs.enemy_units.iter().any(|e| {
+                        e.kind == UnitKind::Tank && dist_sq(e.x, e.z, s.x, s.z) < 10.0 * 10.0
+                    })
+                };
+                let bldg_rad = if genome.strategy_version >= 1 { 18.0 } else { 11.0 };
                 let near_enemy_bldg = obs
                     .enemy_buildings
                     .iter()
-                    .any(|b| b.kind.is_production() && dist_sq(b.x, b.z, s.x, s.z) < 11.0 * 11.0);
-                !near_enemy_tank && !near_enemy_bldg
+                    .any(|b| b.kind.is_production() && dist_sq(b.x, b.z, s.x, s.z) < bldg_rad * bldg_rad);
+                !danger_unit && !near_enemy_bldg
             })
             .min_by(|a, b| {
                 let sa = dist_sq(eng.x, eng.z, a.x, a.z) / (a.credit_value.max(20) as f32);
@@ -413,11 +492,22 @@ pub fn micro_engineers(
             continue;
         }
 
-        // 4. Enable Auto-Repair + Area Scrap Reclaim on idle Engineers biased toward contested mid-map
-        let cx = (home_x * 0.35 + (obs.map_width as f32 * 0.5) * 0.65)
-            .clamp(8.0, obs.map_width as f32 - 8.0);
-        let cz = (home_z * 0.35 + (obs.map_height as f32 * 0.5) * 0.65)
-            .clamp(8.0, obs.map_height as f32 - 8.0);
+        // 4. Enable Auto-Repair + safe-zone Area Scrap Reclaim
+        let (cx, cz, rec_rad) = if genome.strategy_version >= 1 {
+            // Keep auto-reclaim centered safely near our own base / front perimeter instead of
+            // pulling unarmed Engineers into deep enemy-held mid-map!
+            let rx = (home_x * 0.80 + (obs.map_width as f32 * 0.5) * 0.20)
+                .clamp(8.0, obs.map_width as f32 - 8.0);
+            let rz = (home_z * 0.80 + (obs.map_height as f32 * 0.5) * 0.20)
+                .clamp(8.0, obs.map_height as f32 - 8.0);
+            (rx, rz, 42.0)
+        } else {
+            let rx = (home_x * 0.35 + (obs.map_width as f32 * 0.5) * 0.65)
+                .clamp(8.0, obs.map_width as f32 - 8.0);
+            let rz = (home_z * 0.35 + (obs.map_height as f32 * 0.5) * 0.65)
+                .clamp(8.0, obs.map_height as f32 - 8.0);
+            (rx, rz, 64.0)
+        };
         if !eng.auto_mode_enabled {
             out_cmds.push(PlayerCommand::EngineerAutoMode {
                 player_id: obs.player_id,
@@ -426,16 +516,15 @@ pub fn micro_engineers(
                 auto_reclaim: true,
                 reclaim_center_x: cx,
                 reclaim_center_z: cz,
-                reclaim_radius: 64.0,
+                reclaim_radius: rec_rad,
             });
             mem.last_order_tick.insert(eng.id, obs.tick);
             continue;
         }
 
-        // 5. Stage spare salvage Engineers (`eng_idx >= 1`) forward behind the frontline so they
-        //    can quickly reclaim high-value (+200/+325) Tank & Helicopter wrecks once combat begins,
-        //    while Engineer #0 stays anchored at home base for tech expansion & repairs.
-        if eng_idx >= 1
+        // 5. Legacy v0 mid-map Engineer staging (disabled in v1+ to stop suicide-Engineer bleeding!)
+        if genome.strategy_version == 0
+            && eng_idx >= 1
             && mem.pending_build.is_none()
             && !eng.is_busy
             && eng_since >= 80
@@ -446,6 +535,21 @@ pub fn micro_engineers(
                 .any(|e| !e.kind.is_air() && dist_sq(e.x, e.z, cx, cz) < 18.0 * 18.0)
         {
             let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Engineer, cx, cz, 10);
+            out_cmds.push(PlayerCommand::Move {
+                player_id: obs.player_id,
+                unit_ids: vec![eng.id],
+                x: sx,
+                z: sz,
+                shift_queue: false,
+            });
+            mem.last_order_tick.insert(eng.id, obs.tick);
+        } else if genome.strategy_version >= 1
+            && !eng.is_busy
+            && eng_since >= 90
+            && dist_sq(eng.x, eng.z, home_x, home_z) > 24.0 * 24.0
+        {
+            // Return idle Engineers home after finishing distant salvage so they stay safe & ready to build/repair
+            let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Engineer, home_x, home_z, 8);
             out_cmds.push(PlayerCommand::Move {
                 player_id: obs.player_id,
                 unit_ids: vec![eng.id],
@@ -1178,13 +1282,22 @@ fn pick_ground_combat_target(
 ) -> (f32, f32) {
     let (home_x, home_z) = mem.home(obs);
 
-    // 1. Defend base if any enemy is close to our buildings
+    // 1. Defend own & teammate production buildings if any enemy is threatening our bases!
     if let Some(threat) = obs
         .enemy_units
         .iter()
         .filter(|e| {
-            (!prefer_buildings || !e.kind.is_air())
-                && dist_sq(e.x, e.z, home_x, home_z) < 52.0 * 52.0
+            if prefer_buildings && e.kind.is_air() {
+                return false;
+            }
+            if dist_sq(e.x, e.z, home_x, home_z) < 52.0 * 52.0 {
+                return true;
+            }
+            genome.strategy_version >= 1
+                && obs
+                    .ally_buildings
+                    .iter()
+                    .any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 46.0 * 46.0)
         })
         .min_by(|a, b| {
             dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))

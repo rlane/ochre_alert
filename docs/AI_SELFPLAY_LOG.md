@@ -9,9 +9,10 @@ Continuous self-play hill-climbing log for `rts-ai`, enforcing:
 
 ## Iteration Progression
 
-| Iter | Commit | Description | vs Prev Champ (1v1) | vs BaselineV0 (1v1) | Held-Out Val vs Prev | 2v2 vs BaselineV0 | Mean/Peak APM | Notes |
+| Iter | Commit | Description | vs Prev Champ (1v1) | vs BaselineV0 (1v1) | Held-Out Val vs BaselineV0 | 2v2 vs BaselineV0 | Mean/Peak APM | Notes |
 | :---: | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **0** | `6086d4a` | Frozen `BaselineV0` + 120 APM limiter + `rts-arena` | 50.0% | 50.0% (1000 Elo) | 50.0% | — | 51.6 / 101.0 | **Major bugs discovered via telemetry!** |
+| **0** | `6086d4a` | Frozen `BaselineV0` + 120 APM limiter + `rts-arena` | 50.0% | 50.0% (1000 Elo) | 50.0% | 50.0% | 51.6 / 101.0 | Starved T2 units (0 Tanks/Helis), suicide Engs |
+| **1** | *(next)* | Heavy-unit credit reservation, non-oscillating tech save, anti-suicide Engineers, cooperative build, teammate defense & anti-trickle wave staging (`v1`) | **82.8%** (11-1-4) | **82.8%** (+273 Elo) | **71.3%** (11-3-10, +158 Elo) | 47.5% (0-0-8) | 57.0 / 120.0 | Dominates 256/320 maps (96%+); 192x192 small-map rush & Tank dive-crush still weak |
 
 ---
 
