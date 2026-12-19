@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 
 /**
- * Procedural low-poly 3D geometries in classic Red Alert 2 chunky industrial style.
+ * Procedural low-poly 3D geometries crafted to the Red Alert 2 Visual Bar (`docs/RA2_VISUAL_BAR.md`):
+ * - 75/25 Team-Color Masking via per-vertex `aTeamMask` attribute:
+ *   ~75% neutral industrial steel, concrete, dark charcoal treads/vents, glass, hazard yellow;
+ *   ~25% crisp team-colored armor/roof trim bands for bold 4-team readability without toy tinting.
+ * - Baked dark contact-AO skirts grounding buildings & vehicles cleanly onto terrain.
+ * - True silhouette helicopter shadow mesh (fuselage + wings + tail + rotor cross).
  *
  * Coordinate convention (matching docs/WASM_BRIDGE_ABI.md):
  *   +X = Forward (so rotation.y = -heading aligns directly with atan2(dz, dx))
@@ -12,6 +17,8 @@ import * as THREE from 'three';
 interface ColoredPart {
   geo: THREE.BufferGeometry;
   color: number;
+  /** 0.0 = pure neutral industrial material; 1.0 = full team-color painted trim */
+  teamMask?: number;
   tx?: number;
   ty?: number;
   tz?: number;
@@ -22,7 +29,7 @@ interface ColoredPart {
 
 function mergeColoredParts(parts: ColoredPart[]): THREE.BufferGeometry {
   let totalVerts = 0;
-  const prepared: Array<{ g: THREE.BufferGeometry; color: THREE.Color }> = [];
+  const prepared: Array<{ g: THREE.BufferGeometry; color: THREE.Color; mask: number }> = [];
 
   for (const p of parts) {
     const g = p.geo.index ? p.geo.toNonIndexed() : p.geo.clone();
@@ -38,16 +45,17 @@ function mergeColoredParts(parts: ColoredPart[]): THREE.BufferGeometry {
     g.computeVertexNormals();
     const count = g.attributes.position.count;
     totalVerts += count;
-    prepared.push({ g, color: new THREE.Color(p.color) });
+    prepared.push({ g, color: new THREE.Color(p.color), mask: p.teamMask ?? 0.0 });
     p.geo.dispose();
   }
 
   const positions = new Float32Array(totalVerts * 3);
   const normals = new Float32Array(totalVerts * 3);
   const colors = new Float32Array(totalVerts * 3);
+  const teamMasks = new Float32Array(totalVerts);
 
   let offset = 0;
-  for (const { g, color } of prepared) {
+  for (const { g, color, mask } of prepared) {
     const pos = g.attributes.position as THREE.BufferAttribute;
     const norm = g.attributes.normal as THREE.BufferAttribute;
     const count = pos.count;
@@ -62,6 +70,7 @@ function mergeColoredParts(parts: ColoredPart[]): THREE.BufferGeometry {
       colors[v] = color.r;
       colors[v + 1] = color.g;
       colors[v + 2] = color.b;
+      teamMasks[offset + i] = mask;
     }
     offset += count;
     g.dispose();
@@ -71,6 +80,7 @@ function mergeColoredParts(parts: ColoredPart[]): THREE.BufferGeometry {
   merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  merged.setAttribute('aTeamMask', new THREE.BufferAttribute(teamMasks, 1));
   merged.computeBoundingSphere();
   return merged;
 }
@@ -94,6 +104,7 @@ export interface LowPolyGeometrySet {
   civilianLarge: THREE.BufferGeometry;
   rubblePile: THREE.BufferGeometry;
   scorchCrater: THREE.BufferGeometry;
+  treadTrack: THREE.BufferGeometry;
   garrisonFlag: THREE.BufferGeometry;
   scrap: THREE.BufferGeometry;
   tree: THREE.BufferGeometry;
@@ -102,39 +113,44 @@ export interface LowPolyGeometrySet {
 }
 
 export function createLowPolyGeometries(): LowPolyGeometrySet {
-  // 1. Engineer: bright yellow hard-hat + dark visor, team coveralls, yellow tool-pack, heavy steel wrench (+X)
+  // 1. Engineer: charcoal boots, team-colored jumpsuit torso, bright yellow hard-hat + visor,
+  //    yellow/red tool-pack, heavy steel wrench (+X)
   const engineer = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(0.44, 0.28, 0.48), color: 0x2f3640, ty: 0.14 }, // Boots/legs
-    { geo: new THREE.BoxGeometry(0.48, 0.52, 0.56), color: 0xffffff, ty: 0.52 }, // Team coveralls torso
-    { geo: new THREE.BoxGeometry(0.32, 0.46, 0.44), color: 0xffe066, tx: -0.28, ty: 0.54 }, // Yellow tool backpack
-    { geo: new THREE.BoxGeometry(0.12, 0.24, 0.28), color: 0xe63946, tx: -0.42, ty: 0.56 }, // Toolbox stripe
-    { geo: new THREE.CylinderGeometry(0.28, 0.32, 0.24, 6), color: 0xffd43b, ty: 0.94 }, // Hard-hat dome
-    { geo: new THREE.BoxGeometry(0.18, 0.1, 0.36), color: 0x1c2530, tx: 0.22, ty: 0.86 }, // Dark visor
-    { geo: new THREE.BoxGeometry(0.62, 0.12, 0.12), color: 0xd8e0ea, tx: 0.38, ty: 0.52, tz: 0.2 }, // Wrench shaft
-    { geo: new THREE.BoxGeometry(0.16, 0.22, 0.2), color: 0xadb5bd, tx: 0.68, ty: 0.52, tz: 0.2 }, // Wrench jaw
+    { geo: new THREE.BoxGeometry(0.44, 0.28, 0.48), color: 0x262c34, ty: 0.14 },
+    { geo: new THREE.BoxGeometry(0.48, 0.52, 0.56), color: 0xffffff, teamMask: 1.0, ty: 0.52 },
+    { geo: new THREE.BoxGeometry(0.52, 0.12, 0.58), color: 0x3b424c, ty: 0.34 }, // Tool belt
+    { geo: new THREE.BoxGeometry(0.32, 0.46, 0.44), color: 0xf4c430, tx: -0.28, ty: 0.54 },
+    { geo: new THREE.BoxGeometry(0.12, 0.24, 0.28), color: 0xd63939, tx: -0.42, ty: 0.56 },
+    { geo: new THREE.CylinderGeometry(0.28, 0.32, 0.24, 6), color: 0xffd43b, ty: 0.94 },
+    { geo: new THREE.BoxGeometry(0.18, 0.1, 0.36), color: 0x18202a, tx: 0.22, ty: 0.86 },
+    { geo: new THREE.BoxGeometry(0.62, 0.12, 0.12), color: 0xcbd5e1, tx: 0.38, ty: 0.52, tz: 0.2 },
+    { geo: new THREE.BoxGeometry(0.16, 0.22, 0.2), color: 0x94a3b8, tx: 0.68, ty: 0.52, tz: 0.2 },
   ]);
 
-  // 2. Infantry: readable helmet/visor, broad armored shoulders + pack, dark gunmetal rifle/launcher (+X)
+  // 2. Infantry: neutral dark fatigues/boots & rifle, vivid team armor chest/pauldrons & helmet band
+  //    Exact muzzle tip preserved at local (+0.94, +0.56, +0.22) for sim tracer/bazooka alignment!
   const infantry = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(0.44, 0.28, 0.5), color: 0x2b323c, ty: 0.14 }, // Boots/legs
-    { geo: new THREE.BoxGeometry(0.5, 0.5, 0.62), color: 0xffffff, ty: 0.52 }, // Armored torso + shoulders
-    { geo: new THREE.BoxGeometry(0.26, 0.42, 0.42), color: 0x4b5563, tx: -0.28, ty: 0.54 }, // Tactical pack
-    { geo: new THREE.CylinderGeometry(0.24, 0.28, 0.28, 6), color: 0xe6edf5, ty: 0.92 }, // Combat helmet
-    { geo: new THREE.BoxGeometry(0.16, 0.1, 0.32), color: 0x18202a, tx: 0.2, ty: 0.88 }, // Helmet visor
-    { geo: new THREE.BoxGeometry(0.92, 0.15, 0.15), color: 0x262c36, tx: 0.4, ty: 0.56, tz: 0.22 }, // Gunmetal rifle
-    { geo: new THREE.BoxGeometry(0.16, 0.17, 0.17), color: 0x9aa4b0, tx: 0.86, ty: 0.56, tz: 0.22 }, // Muzzle tip
+    { geo: new THREE.BoxGeometry(0.44, 0.28, 0.5), color: 0x2a313b, ty: 0.14 }, // Dark boots/legs
+    { geo: new THREE.BoxGeometry(0.46, 0.48, 0.54), color: 0x5c6672, ty: 0.51 }, // Neutral battle vest
+    { geo: new THREE.BoxGeometry(0.52, 0.26, 0.68), color: 0xffffff, teamMask: 1.0, ty: 0.64 }, // Vivid team shoulder pauldrons & chest
+    { geo: new THREE.BoxGeometry(0.26, 0.42, 0.42), color: 0x454e59, tx: -0.28, ty: 0.54 }, // Tactical pack
+    { geo: new THREE.CylinderGeometry(0.24, 0.28, 0.28, 6), color: 0xd8e0ea, ty: 0.92 }, // Steel helmet
+    { geo: new THREE.CylinderGeometry(0.27, 0.28, 0.09, 6), color: 0xffffff, teamMask: 1.0, ty: 0.96 }, // Team helmet stripe
+    { geo: new THREE.BoxGeometry(0.16, 0.1, 0.32), color: 0x161d26, tx: 0.2, ty: 0.88 }, // Dark visor
+    { geo: new THREE.BoxGeometry(0.92, 0.15, 0.15), color: 0x242a34, tx: 0.4, ty: 0.56, tz: 0.22 }, // Gunmetal rifle
+    { geo: new THREE.BoxGeometry(0.16, 0.17, 0.17), color: 0x94a3b8, tx: 0.86, ty: 0.56, tz: 0.22 }, // Steel muzzle tip (+0.94)
   ]);
 
-  // 3. Fortified Sandbag Parapet: trench base + chunky stacked tan sandbags + dark wooden corner stakes
+  // 3. Fortified Sandbag Parapet: dark trench ring + stacked burlap sandbags + wooden stakes
   const sandbagParts: ColoredPart[] = [
-    { geo: new THREE.CylinderGeometry(0.88, 0.94, 0.08, 10), color: 0x4c4031, ty: 0.04 },
+    { geo: new THREE.CylinderGeometry(0.88, 0.96, 0.08, 10), color: 0x3b3126, ty: 0.04 },
   ];
   const segs = 8;
   for (let i = 0; i < segs; i++) {
     const a = (i / segs) * Math.PI * 2;
     sandbagParts.push({
       geo: new THREE.BoxGeometry(0.36, 0.42, 0.62),
-      color: i % 2 === 0 ? 0xe3cb9c : 0xcfb27c,
+      color: i % 2 === 0 ? 0xd9c293 : 0xc3a672,
       tx: Math.cos(a) * 0.78,
       ty: 0.22,
       tz: Math.sin(a) * 0.78,
@@ -143,7 +159,7 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     if (i % 2 === 0) {
       sandbagParts.push({
         geo: new THREE.CylinderGeometry(0.05, 0.06, 0.54, 5),
-        color: 0x5c4028,
+        color: 0x523922,
         tx: Math.cos(a + 0.39) * 0.84,
         ty: 0.27,
         tz: Math.sin(a + 0.39) * 0.84,
@@ -152,152 +168,206 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
   }
   const sandbagRing = mergeColoredParts(sandbagParts);
 
-  // 4. Tank Hull (+X forward): sloped bright front glacis + headlights, armored track side-skirts, dark rear engine deck
+  // 4. Tank Hull (+X forward): RA2 75/25 rule — weathered steel armor hull, dark charcoal treads & engine deck,
+  //    bright sloped nose glacis + headlights, crisp team-colored side-skirts & front trim stripe + contact AO plinth
   const tankHull = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(2.3, 0.46, 0.44), color: 0x232830, ty: 0.23, tz: -0.74 }, // Left tread
-    { geo: new THREE.BoxGeometry(2.3, 0.46, 0.44), color: 0x232830, ty: 0.23, tz: 0.74 }, // Right tread
-    { geo: new THREE.BoxGeometry(2.15, 0.26, 0.14), color: 0xffffff, ty: 0.42, tz: -0.94 }, // Left armored skirt
-    { geo: new THREE.BoxGeometry(2.15, 0.26, 0.14), color: 0xffffff, ty: 0.42, tz: 0.94 }, // Right armored skirt
-    { geo: new THREE.BoxGeometry(1.94, 0.52, 1.24), color: 0xffffff, ty: 0.52 }, // Main armored hull
-    { geo: new THREE.BoxGeometry(0.68, 0.34, 1.26), color: 0xf4f7fb, tx: 1.0, ty: 0.46, rz: -0.34 }, // Sloped bright glacis
-    { geo: new THREE.BoxGeometry(0.18, 0.16, 0.24), color: 0xffe066, tx: 1.28, ty: 0.56, tz: -0.44 }, // Left headlight
-    { geo: new THREE.BoxGeometry(0.18, 0.16, 0.24), color: 0xffe066, tx: 1.28, ty: 0.56, tz: 0.44 }, // Right headlight
-    { geo: new THREE.BoxGeometry(0.72, 0.28, 1.06), color: 0x252a32, tx: -0.82, ty: 0.72 }, // Dark rear engine deck
-    { geo: new THREE.BoxGeometry(0.24, 0.16, 0.82), color: 0x495057, tx: -1.06, ty: 0.84 }, // Rear exhaust grille
+    { geo: new THREE.BoxGeometry(2.38, 0.08, 1.96), color: 0x161a20, ty: 0.04 }, // Contact AO ground skirt
+    { geo: new THREE.BoxGeometry(2.34, 0.46, 0.46), color: 0x22272e, ty: 0.23, tz: -0.74 }, // Left tread
+    { geo: new THREE.BoxGeometry(2.34, 0.46, 0.46), color: 0x22272e, ty: 0.23, tz: 0.74 }, // Right tread
+    { geo: new THREE.BoxGeometry(2.18, 0.26, 0.16), color: 0xffffff, teamMask: 1.0, ty: 0.44, tz: -0.94 }, // Left team side-skirt
+    { geo: new THREE.BoxGeometry(2.18, 0.26, 0.16), color: 0xffffff, teamMask: 1.0, ty: 0.44, tz: 0.94 }, // Right team side-skirt
+    { geo: new THREE.BoxGeometry(1.96, 0.5, 1.24), color: 0x8e99a6, ty: 0.52 }, // Brushed steel main hull
+    { geo: new THREE.BoxGeometry(0.32, 0.54, 1.28), color: 0xffffff, teamMask: 1.0, tx: 0.55, ty: 0.52 }, // Hull team chevron band
+    { geo: new THREE.BoxGeometry(0.68, 0.34, 1.26), color: 0xd9e1ea, tx: 1.02, ty: 0.46, rz: -0.34 }, // Bright sloped glacis
+    { geo: new THREE.BoxGeometry(0.18, 0.16, 0.24), color: 0xffe066, tx: 1.29, ty: 0.56, tz: -0.44 }, // Left headlight
+    { geo: new THREE.BoxGeometry(0.18, 0.16, 0.24), color: 0xffe066, tx: 1.29, ty: 0.56, tz: 0.44 }, // Right headlight
+    { geo: new THREE.BoxGeometry(0.74, 0.28, 1.06), color: 0x262c34, tx: -0.82, ty: 0.72 }, // Dark rear engine deck
+    { geo: new THREE.BoxGeometry(0.24, 0.16, 0.82), color: 0x4b535e, tx: -1.06, ty: 0.84 }, // Exhaust louver
   ]);
 
-  // 5. Tank Turret (+X barrel): armored turret, rear bustle, commander cupola, dark gunmetal barrel + muzzle brake
+  // 5. Tank Turret (+X barrel): neutral steel chassis + bold team top armor & side cheeks + dark gunmetal barrel + muzzle brake
   const tankTurret = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(1.16, 0.46, 1.06), color: 0xffffff, tx: -0.02, ty: 0.98 }, // Turret body
-    { geo: new THREE.BoxGeometry(0.46, 0.34, 0.82), color: 0xdbe3ec, tx: -0.74, ty: 1.0 }, // Rear bustle rack
-    { geo: new THREE.CylinderGeometry(0.26, 0.28, 0.2, 6), color: 0x3b424c, tx: -0.18, ty: 1.28, tz: -0.2 }, // Cupola
-    { geo: new THREE.BoxGeometry(0.32, 0.3, 0.46), color: 0x3b424c, tx: 0.58, ty: 0.98 }, // Gun mantlet
-    { geo: new THREE.CylinderGeometry(0.13, 0.16, 1.76, 6), color: 0x2b323d, tx: 1.32, ty: 1.0, rz: Math.PI * 0.5 }, // Barrel
-    { geo: new THREE.CylinderGeometry(0.22, 0.22, 0.34, 6), color: 0xf1f5f9, tx: 2.22, ty: 1.0, rz: Math.PI * 0.5 }, // Muzzle brake
+    { geo: new THREE.BoxGeometry(1.18, 0.44, 1.06), color: 0x9aa6b4, tx: -0.02, ty: 0.96 }, // Steel turret housing
+    { geo: new THREE.BoxGeometry(0.92, 0.14, 1.12), color: 0xffffff, teamMask: 1.0, tx: 0.02, ty: 1.16 }, // Vivid team turret roof plate
+    { geo: new THREE.BoxGeometry(0.46, 0.34, 0.82), color: 0x6c7785, tx: -0.74, ty: 1.0 }, // Rear bustle stowage
+    { geo: new THREE.CylinderGeometry(0.26, 0.28, 0.2, 6), color: 0x353c46, tx: -0.18, ty: 1.3, tz: -0.2 }, // Cupola hatch
+    { geo: new THREE.BoxGeometry(0.34, 0.32, 0.48), color: 0x3a424d, tx: 0.58, ty: 0.98 }, // Heavy gun mantlet
+    { geo: new THREE.CylinderGeometry(0.13, 0.16, 1.78, 6), color: 0x262d37, tx: 1.34, ty: 1.0, rz: Math.PI * 0.5 }, // Gunmetal barrel
+    { geo: new THREE.CylinderGeometry(0.22, 0.22, 0.34, 6), color: 0xe6edf5, tx: 2.24, ty: 1.0, rz: Math.PI * 0.5 }, // Bright steel muzzle brake
   ]);
 
-  // 6. Helicopter Body (+X forward): twin-turbine gunship, angled canopy, landing skids, twin stub wings, tail boom
+  // 6. Helicopter Body (+X forward): 75/25 gunship — brushed steel fuselage, cyan glass canopy, dark skids/turbines,
+  //    bold team nose/side stripes + team tail fin
   const heliBody = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(2.04, 0.64, 0.88), color: 0xffffff, ty: 0.5 }, // Main fuselage
-    { geo: new THREE.BoxGeometry(0.84, 0.42, 0.72), color: 0x8be9fd, tx: 1.06, ty: 0.46, rz: -0.18 }, // Angled canopy
-    { geo: new THREE.BoxGeometry(0.36, 0.24, 0.36), color: 0x2b303a, tx: 1.24, ty: 0.2 }, // Chin gun turret
-    { geo: new THREE.CylinderGeometry(0.18, 0.2, 1.1, 6), color: 0xd0d9e4, tx: -0.1, ty: 0.82, tz: -0.34, rz: Math.PI * 0.5 }, // Left turbine
-    { geo: new THREE.CylinderGeometry(0.18, 0.2, 1.1, 6), color: 0xd0d9e4, tx: -0.1, ty: 0.82, tz: 0.34, rz: Math.PI * 0.5 }, // Right turbine
-    { geo: new THREE.BoxGeometry(1.78, 0.24, 0.24), color: 0xe6edf5, tx: -1.66, ty: 0.58 }, // Tapered tail boom
-    { geo: new THREE.BoxGeometry(0.36, 0.78, 0.16), color: 0xffffff, tx: -2.44, ty: 0.84 }, // Tail fin
-    { geo: new THREE.BoxGeometry(0.54, 0.14, 2.38), color: 0xd0d9e4, tx: 0.16, ty: 0.38 }, // Stub wings
-    { geo: new THREE.CylinderGeometry(0.2, 0.2, 0.78, 6), color: 0x3b424c, tx: 0.26, ty: 0.24, tz: -1.0, rz: Math.PI * 0.5 }, // Left pod
-    { geo: new THREE.CylinderGeometry(0.2, 0.2, 0.78, 6), color: 0x3b424c, tx: 0.26, ty: 0.24, tz: 1.0, rz: Math.PI * 0.5 }, // Right pod
-    { geo: new THREE.BoxGeometry(1.65, 0.08, 0.1), color: 0x2b303a, tx: 0.1, ty: 0.04, tz: -0.48 }, // Left landing skid
-    { geo: new THREE.BoxGeometry(1.65, 0.08, 0.1), color: 0x2b303a, tx: 0.1, ty: 0.04, tz: 0.48 }, // Right landing skid
-    { geo: new THREE.CylinderGeometry(0.13, 0.16, 0.38, 6), color: 0x2b303a, ty: 0.96 }, // Main rotor mast
+    { geo: new THREE.BoxGeometry(2.04, 0.62, 0.86), color: 0x9ba7b5, ty: 0.5 }, // Brushed steel fuselage
+    { geo: new THREE.BoxGeometry(1.32, 0.24, 0.94), color: 0xffffff, teamMask: 1.0, tx: -0.08, ty: 0.56 }, // Vivid team side & dorsal band
+    { geo: new THREE.BoxGeometry(0.84, 0.42, 0.72), color: 0x7ce6fc, tx: 1.06, ty: 0.46, rz: -0.18 }, // Specular glass canopy
+    { geo: new THREE.BoxGeometry(0.36, 0.24, 0.36), color: 0x262c34, tx: 1.24, ty: 0.2 }, // Chin gun turret
+    { geo: new THREE.CylinderGeometry(0.18, 0.2, 1.12, 6), color: 0x5c6673, tx: -0.1, ty: 0.84, tz: -0.34, rz: Math.PI * 0.5 }, // Left turbine
+    { geo: new THREE.CylinderGeometry(0.18, 0.2, 1.12, 6), color: 0x5c6673, tx: -0.1, ty: 0.84, tz: 0.34, rz: Math.PI * 0.5 }, // Right turbine
+    { geo: new THREE.BoxGeometry(1.78, 0.24, 0.24), color: 0x8c98a6, tx: -1.66, ty: 0.58 }, // Tail boom
+    { geo: new THREE.BoxGeometry(0.38, 0.82, 0.18), color: 0xffffff, teamMask: 1.0, tx: -2.44, ty: 0.84 }, // Team tail fin
+    { geo: new THREE.BoxGeometry(0.54, 0.14, 2.38), color: 0x7c8896, tx: 0.16, ty: 0.38 }, // Stub wings
+    { geo: new THREE.BoxGeometry(0.56, 0.16, 0.38), color: 0xffffff, teamMask: 1.0, tx: 0.16, ty: 0.4, tz: -1.04 }, // Left wingtip stripe
+    { geo: new THREE.BoxGeometry(0.56, 0.16, 0.38), color: 0xffffff, teamMask: 1.0, tx: 0.16, ty: 0.4, tz: 1.04 }, // Right wingtip stripe
+    { geo: new THREE.CylinderGeometry(0.2, 0.2, 0.78, 6), color: 0x353c46, tx: 0.26, ty: 0.24, tz: -1.0, rz: Math.PI * 0.5 }, // Left rocket pod
+    { geo: new THREE.CylinderGeometry(0.2, 0.2, 0.78, 6), color: 0x353c46, tx: 0.26, ty: 0.24, tz: 1.0, rz: Math.PI * 0.5 }, // Right rocket pod
+    { geo: new THREE.BoxGeometry(1.65, 0.08, 0.1), color: 0x262c34, tx: 0.1, ty: 0.04, tz: -0.48 }, // Left skid
+    { geo: new THREE.BoxGeometry(1.65, 0.08, 0.1), color: 0x262c34, tx: 0.1, ty: 0.04, tz: 0.48 }, // Right skid
+    { geo: new THREE.CylinderGeometry(0.13, 0.16, 0.38, 6), color: 0x262c34, ty: 0.96 }, // Rotor mast
   ]);
 
   // 7a. Helicopter Main Spinning Rotor
   const heliRotor = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(3.7, 0.06, 0.2), color: 0x242933, ty: 1.14 },
-    { geo: new THREE.BoxGeometry(0.2, 0.06, 3.7), color: 0x242933, ty: 1.14 },
+    { geo: new THREE.BoxGeometry(3.75, 0.06, 0.2), color: 0x20252d, ty: 1.14 },
+    { geo: new THREE.BoxGeometry(0.2, 0.06, 3.75), color: 0x20252d, ty: 1.14 },
   ]);
 
-  // 7b. Helicopter Spinning Tail Rotor (local origin at tail hub, spins around Z)
+  // 7b. Helicopter Spinning Tail Rotor
   const heliTailRotor = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(0.92, 0.12, 0.06), color: 0x242933 },
-    { geo: new THREE.BoxGeometry(0.12, 0.92, 0.06), color: 0x242933 },
+    { geo: new THREE.BoxGeometry(0.92, 0.12, 0.06), color: 0x20252d },
+    { geo: new THREE.BoxGeometry(0.12, 0.92, 0.06), color: 0x20252d },
   ]);
 
-  // 8. Helicopter Ground Shadow
-  const heliShadow = new THREE.CircleGeometry(1.42, 14);
-  heliShadow.rotateX(-Math.PI * 0.5);
+  // 8. True Silhouette Helicopter Ground Shadow (fuselage + stub wings + tail boom + rotor blades — RA2 Pillar 7!)
+  const heliShadow = mergeColoredParts([
+    { geo: new THREE.BoxGeometry(2.4, 0.02, 0.82), color: 0x05090e, tx: 0.1 }, // Fuselage shadow
+    { geo: new THREE.BoxGeometry(1.85, 0.02, 0.26), color: 0x05090e, tx: -1.55 }, // Tail boom shadow
+    { geo: new THREE.BoxGeometry(0.55, 0.02, 2.25), color: 0x05090e, tx: 0.15 }, // Stub wings shadow
+    { geo: new THREE.BoxGeometry(3.4, 0.02, 0.18), color: 0x05090e, ry: 0.45 }, // Rotor blade 1
+    { geo: new THREE.BoxGeometry(0.18, 0.02, 3.4), color: 0x05090e, ry: 0.45 }, // Rotor blade 2
+  ]);
 
-  // 9a. Helicopter Loaded Rocket-Pod Glow Caps (twin bold amber pods + dorsal status bar)
+  // 9a. Helicopter Loaded Rocket-Pod Glow Caps
   const heliAmmoPods = mergeColoredParts([
     { geo: new THREE.BoxGeometry(0.62, 0.34, 0.34), color: 0xffd43b, tx: 0.48, ty: 0.28, tz: -1.0 },
     { geo: new THREE.BoxGeometry(0.62, 0.34, 0.34), color: 0xffd43b, tx: 0.48, ty: 0.28, tz: 1.0 },
     { geo: new THREE.BoxGeometry(0.32, 0.26, 1.45), color: 0xffc300, tx: -0.1, ty: 1.6 },
   ]);
 
-  // 9b. Helicopter Empty-Ammo Reload Warning Beacon (high-contrast white/black/amber diamond)
+  // 9b. Helicopter Empty-Ammo Reload Warning Beacon
   const heliEmptyBeacon = mergeColoredParts([
     { geo: new THREE.OctahedronGeometry(0.62, 0), color: 0x111822, ty: 2.0 },
     { geo: new THREE.OctahedronGeometry(0.46, 0), color: 0xffffff, ty: 2.0 },
     { geo: new THREE.BoxGeometry(0.2, 0.74, 0.2), color: 0xffd43b, ty: 2.0 },
   ]);
 
-  // 10. Barracks (4x4): Red Alert 2 arched Quonset roof, recessed entrance, sandbag sentry box, radio mast
+  // 10. Barracks (4x4): RA2 concrete apron + contact AO, steel Quonset roof with ribs & team crest,
+  //     front door on +X (exact alignment with sim spawn!), yellow door header, sandbag bunker, drums, radio mast
   const barracks = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(3.85, 0.34, 3.85), color: 0x5c6570, ty: 0.17 }, // Concrete foundation
-    { geo: new THREE.BoxGeometry(3.3, 1.1, 2.85), color: 0xd0d8e2, ty: 0.88 }, // Lower walls
+    { geo: new THREE.BoxGeometry(4.25, 0.06, 4.25), color: 0x1d232b, ty: 0.03 }, // Contact AO skirt
+    { geo: new THREE.BoxGeometry(4.0, 0.26, 4.0), color: 0x5c646e, ty: 0.14 }, // Weathered concrete pad
+    { geo: new THREE.BoxGeometry(3.32, 1.08, 2.86), color: 0xb6c0cc, ty: 0.8 }, // Concrete/steel lower walls
     {
-      geo: new THREE.CylinderGeometry(1.42, 1.42, 3.32, 8, 1, false, 0, Math.PI),
-      color: 0xb8c3cf,
-      ty: 1.4,
+      geo: new THREE.CylinderGeometry(1.42, 1.42, 3.34, 8, 1, false, 0, Math.PI),
+      color: 0x9aa6b4,
+      ty: 1.32,
       rx: -Math.PI * 0.5,
       rz: Math.PI * 0.5,
-    }, // Arched Quonset barrel roof
-    { geo: new THREE.BoxGeometry(3.38, 0.42, 1.12), color: 0xffffff, ty: 2.66 }, // Team-colored roof crest
-    { geo: new THREE.BoxGeometry(0.9, 1.05, 1.05), color: 0x262c35, tx: 1.48, ty: 0.82 }, // Recessed entrance
-    { geo: new THREE.BoxGeometry(0.45, 0.42, 1.45), color: 0xd4ba8a, tx: 1.72, ty: 0.48 }, // Entrance sandbags
-    { geo: new THREE.CylinderGeometry(0.07, 0.11, 2.5, 5), color: 0xadb5bd, tx: -1.15, ty: 2.9, tz: -1.1 }, // Radio mast
-    { geo: new THREE.BoxGeometry(0.24, 0.24, 0.24), color: 0xff595e, tx: -1.15, ty: 4.18, tz: -1.1 }, // Beacon tip
+    }, // Brushed-steel Quonset roof
+    // Structural steel Quonset ribs
+    { geo: new THREE.BoxGeometry(0.14, 1.56, 2.94), color: 0x626c78, tx: -1.1, ty: 1.62 },
+    { geo: new THREE.BoxGeometry(0.14, 1.56, 2.94), color: 0x626c78, tx: 0.0, ty: 1.62 },
+    { geo: new THREE.BoxGeometry(0.14, 1.56, 2.94), color: 0x626c78, tx: 1.1, ty: 1.62 },
+    // Vivid 25% team-color trim: roof crest + side trim strips
+    { geo: new THREE.BoxGeometry(3.4, 0.36, 1.16), color: 0xffffff, teamMask: 1.0, ty: 2.66 },
+    { geo: new THREE.BoxGeometry(3.38, 0.22, 2.94), color: 0xffffff, teamMask: 1.0, ty: 0.62 },
+    // Front door on +X face + hazard lintel + sandbag sentry box
+    { geo: new THREE.BoxGeometry(0.88, 1.08, 1.12), color: 0x1e242c, tx: 1.48, ty: 0.82 },
+    { geo: new THREE.BoxGeometry(0.22, 0.16, 1.24), color: 0xf4c430, tx: 1.88, ty: 1.42 },
+    { geo: new THREE.BoxGeometry(0.45, 0.42, 1.45), color: 0xcab080, tx: 1.78, ty: 0.46 },
+    // Industrial props (oil drums + radio mast)
+    { geo: new THREE.CylinderGeometry(0.18, 0.18, 0.48, 6), color: 0xd97706, tx: -1.65, ty: 0.5, tz: 1.45 },
+    { geo: new THREE.CylinderGeometry(0.18, 0.18, 0.48, 6), color: 0x475569, tx: -1.25, ty: 0.5, tz: 1.55 },
+    { geo: new THREE.CylinderGeometry(0.07, 0.11, 2.55, 5), color: 0xadb5bd, tx: -1.15, ty: 2.9, tz: -1.1 },
+    { geo: new THREE.BoxGeometry(0.24, 0.24, 0.24), color: 0xff595e, tx: -1.15, ty: 4.2, tz: -1.1 },
   ]);
 
-  // 11. Factory (5x5): sawtooth industrial roof, twin smokestacks, recessed vehicle bay with hazard trim
+  // 11. Factory (5x5): RA2 concrete courtyard apron, yellow-black hazard vehicle bay ramp,
+  //     weathered steel hall, 3-bay sawtooth roof with team crests, crane jib, twin blackened smokestacks
   const factory = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(5.0, 0.35, 5.0), color: 0x545d68, ty: 0.18 }, // Heavy foundation
-    { geo: new THREE.BoxGeometry(4.45, 2.1, 4.15), color: 0xc5ced8, ty: 1.38 }, // Main hall
-    { geo: new THREE.BoxGeometry(4.5, 0.52, 1.15), color: 0xffffff, ty: 2.68, tz: -1.25, rx: 0.22 }, // Sawtooth bay 1
-    { geo: new THREE.BoxGeometry(4.5, 0.52, 1.15), color: 0xffffff, ty: 2.68, tz: 0.0, rx: 0.22 }, // Sawtooth bay 2
-    { geo: new THREE.BoxGeometry(4.5, 0.52, 1.15), color: 0xffffff, ty: 2.68, tz: 1.25, rx: 0.22 }, // Sawtooth bay 3
-    { geo: new THREE.BoxGeometry(0.75, 1.55, 2.2), color: 0x1f242c, tx: 2.02, ty: 1.08 }, // Vehicle bay interior
-    { geo: new THREE.BoxGeometry(0.24, 0.22, 2.38), color: 0xffd43b, tx: 2.28, ty: 1.92 }, // Hazard header bar
-    { geo: new THREE.CylinderGeometry(0.28, 0.36, 2.6, 7), color: 0x495057, tx: -1.55, ty: 3.25, tz: -1.35 }, // Smokestack 1
-    { geo: new THREE.CylinderGeometry(0.28, 0.36, 2.15, 7), color: 0x495057, tx: -1.55, ty: 3.02, tz: -0.45 }, // Smokestack 2
-    { geo: new THREE.CylinderGeometry(0.32, 0.32, 0.22, 7), color: 0x1f242c, tx: -1.55, ty: 4.56, tz: -1.35 }, // Soot rim 1
-    { geo: new THREE.CylinderGeometry(0.32, 0.32, 0.22, 7), color: 0x1f242c, tx: -1.55, ty: 4.1, tz: -0.45 }, // Soot rim 2
+    { geo: new THREE.BoxGeometry(5.4, 0.06, 5.4), color: 0x1a2028, ty: 0.03 }, // Contact AO skirt
+    { geo: new THREE.BoxGeometry(5.15, 0.28, 5.15), color: 0x565f6a, ty: 0.16 }, // Heavy concrete apron
+    { geo: new THREE.BoxGeometry(4.42, 2.08, 4.16), color: 0xa2aebc, ty: 1.34 }, // Brushed steel main hall
+    { geo: new THREE.BoxGeometry(4.48, 0.28, 4.22), color: 0xffffff, teamMask: 1.0, ty: 0.68 }, // Team hull trim band
+    // 3 sawtooth industrial roof bays (neutral steel roof + vivid team crest edge)
+    { geo: new THREE.BoxGeometry(4.48, 0.48, 1.14), color: 0x808d9c, ty: 2.6, tz: -1.25, rx: 0.22 },
+    { geo: new THREE.BoxGeometry(4.48, 0.48, 1.14), color: 0x808d9c, ty: 2.6, tz: 0.0, rx: 0.22 },
+    { geo: new THREE.BoxGeometry(4.48, 0.48, 1.14), color: 0x808d9c, ty: 2.6, tz: 1.25, rx: 0.22 },
+    { geo: new THREE.BoxGeometry(4.52, 0.22, 0.36), color: 0xffffff, teamMask: 1.0, ty: 2.86, tz: -1.48 },
+    { geo: new THREE.BoxGeometry(4.52, 0.22, 0.36), color: 0xffffff, teamMask: 1.0, ty: 2.86, tz: -0.22 },
+    { geo: new THREE.BoxGeometry(4.52, 0.22, 0.36), color: 0xffffff, teamMask: 1.0, ty: 2.86, tz: 1.02 },
+    // Recessed vehicle exit bay (+X) with alternating yellow-black hazard striping
+    { geo: new THREE.BoxGeometry(0.75, 1.56, 2.22), color: 0x1b2028, tx: 2.02, ty: 1.06 },
+    { geo: new THREE.BoxGeometry(0.24, 0.22, 2.4), color: 0xf4c430, tx: 2.28, ty: 1.92 },
+    { geo: new THREE.BoxGeometry(0.26, 0.24, 0.38), color: 0x1e242c, tx: 2.29, ty: 1.92, tz: -0.72 },
+    { geo: new THREE.BoxGeometry(0.26, 0.24, 0.38), color: 0x1e242c, tx: 2.29, ty: 1.92, tz: 0.0 },
+    { geo: new THREE.BoxGeometry(0.26, 0.24, 0.38), color: 0x1e242c, tx: 2.29, ty: 1.92, tz: 0.72 },
+    { geo: new THREE.BoxGeometry(0.65, 0.14, 2.34), color: 0x3b424c, tx: 2.48, ty: 0.22 }, // Exit ramp plate
+    // Industrial crane post + yellow jib on front-left corner
+    { geo: new THREE.CylinderGeometry(0.14, 0.16, 1.85, 6), color: 0xd99b00, tx: 1.75, ty: 1.25, tz: -1.78 },
+    { geo: new THREE.BoxGeometry(1.15, 0.16, 0.18), color: 0xf4c430, tx: 2.15, ty: 2.1, tz: -1.52, ry: -0.45 },
+    // Twin tall blackened smokestacks
+    { geo: new THREE.CylinderGeometry(0.28, 0.36, 2.75, 7), color: 0x495057, tx: -1.55, ty: 3.3, tz: -1.35 },
+    { geo: new THREE.CylinderGeometry(0.28, 0.36, 2.25, 7), color: 0x495057, tx: -1.55, ty: 3.06, tz: -0.45 },
+    { geo: new THREE.CylinderGeometry(0.32, 0.32, 0.24, 7), color: 0x1c2026, tx: -1.55, ty: 4.68, tz: -1.35 },
+    { geo: new THREE.CylinderGeometry(0.32, 0.32, 0.24, 7), color: 0x1c2026, tx: -1.55, ty: 4.18, tz: -0.45 },
   ]);
 
-  // 12. Helipad (4x4): octagonal concrete pad, crisp H marking, corner beacon posts, control booth + radar mast
+  // 12. Helipad (4x4): octagonal concrete pad + contact AO, dark asphalt circle, bold yellow H,
+  //     team-trimmed control booth, corner beacons, radar dish
   const helipad = mergeColoredParts([
-    { geo: new THREE.CylinderGeometry(2.18, 2.38, 0.45, 8), color: 0x6c757d, ty: 0.22 }, // Octagonal pad
-    { geo: new THREE.CylinderGeometry(1.78, 1.78, 0.08, 8), color: 0x353c45, ty: 0.48 }, // Landing surface
-    { geo: new THREE.BoxGeometry(1.4, 0.1, 0.26), color: 0xffd43b, ty: 0.52, tz: -0.55 }, // H left bar
-    { geo: new THREE.BoxGeometry(1.4, 0.1, 0.26), color: 0xffd43b, ty: 0.52, tz: 0.55 }, // H right bar
-    { geo: new THREE.BoxGeometry(0.26, 0.1, 1.15), color: 0xffd43b, ty: 0.52 }, // H crossbar
-    { geo: new THREE.BoxGeometry(0.98, 1.15, 1.24), color: 0xffffff, tx: -1.65, ty: 0.88, tz: -1.18 }, // Control booth
-    { geo: new THREE.CylinderGeometry(0.08, 0.1, 1.2, 5), color: 0xadb5bd, tx: -1.65, ty: 1.98, tz: -1.18 }, // Radar mast
-    { geo: new THREE.BoxGeometry(0.7, 0.28, 0.12), color: 0xe6edf5, tx: -1.65, ty: 2.55, tz: -1.18, ry: 0.4 }, // Radar dish
-    { geo: new THREE.CylinderGeometry(0.1, 0.12, 0.45, 5), color: 0xffb703, tx: 1.65, ty: 0.65, tz: 1.15 }, // Corner beacon 1
-    { geo: new THREE.CylinderGeometry(0.1, 0.12, 0.45, 5), color: 0xffb703, tx: 1.65, ty: 0.65, tz: -1.15 }, // Corner beacon 2
-    { geo: new THREE.CylinderGeometry(0.1, 0.12, 0.45, 5), color: 0xffb703, tx: -1.65, ty: 0.65, tz: 1.15 }, // Corner beacon 3
+    { geo: new THREE.CylinderGeometry(2.42, 2.55, 0.06, 8), color: 0x1a2028, ty: 0.03 }, // Contact AO skirt
+    { geo: new THREE.CylinderGeometry(2.22, 2.4, 0.42, 8), color: 0x67707b, ty: 0.22 }, // Concrete pad
+    { geo: new THREE.CylinderGeometry(1.82, 1.82, 0.08, 8), color: 0x303740, ty: 0.46 }, // Asphalt landing circle
+    { geo: new THREE.BoxGeometry(1.42, 0.1, 0.26), color: 0xf4c430, ty: 0.51, tz: -0.55 }, // H left bar
+    { geo: new THREE.BoxGeometry(1.42, 0.1, 0.26), color: 0xf4c430, ty: 0.51, tz: 0.55 }, // H right bar
+    { geo: new THREE.BoxGeometry(0.26, 0.1, 1.15), color: 0xf4c430, ty: 0.51 }, // H crossbar
+    { geo: new THREE.BoxGeometry(1.0, 1.12, 1.24), color: 0x9aa6b4, tx: -1.65, ty: 0.86, tz: -1.18 }, // Control booth
+    { geo: new THREE.BoxGeometry(1.04, 0.34, 1.28), color: 0xffffff, teamMask: 1.0, tx: -1.65, ty: 1.26, tz: -1.18 }, // Team booth cap
+    { geo: new THREE.BoxGeometry(0.18, 0.32, 0.72), color: 0x7ce6fc, tx: -1.14, ty: 0.96, tz: -1.18 }, // Control window
+    { geo: new THREE.CylinderGeometry(0.08, 0.1, 1.2, 5), color: 0xadb5bd, tx: -1.65, ty: 2.02, tz: -1.18 }, // Radar mast
+    { geo: new THREE.BoxGeometry(0.72, 0.28, 0.12), color: 0xe6edf5, tx: -1.65, ty: 2.58, tz: -1.18, ry: 0.4 }, // Radar dish
+    { geo: new THREE.CylinderGeometry(0.1, 0.12, 0.48, 5), color: 0xffb703, tx: 1.65, ty: 0.66, tz: 1.15 },
+    { geo: new THREE.CylinderGeometry(0.1, 0.12, 0.48, 5), color: 0xffb703, tx: 1.65, ty: 0.66, tz: -1.15 },
+    { geo: new THREE.CylinderGeometry(0.1, 0.12, 0.48, 5), color: 0xffb703, tx: -1.65, ty: 0.66, tz: 1.15 },
   ]);
 
-  // 13. Civilian Small House: warm stucco cottage, terracotta pitched roof, chimney, recessed door & windows
+  // 13. Civilian Small House: contact AO + concrete stoop, warm stucco walls, pitched terracotta roof,
+  //     stone chimney, recessed dark doorway & framed windows
   const civilianSmall = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(2.45, 1.55, 2.25), color: 0xe9dec9, ty: 0.78 }, // Stucco walls
-    { geo: new THREE.ConeGeometry(1.92, 1.18, 4), color: 0xc95a3d, ty: 2.14, ry: Math.PI * 0.25 }, // Pitched roof
-    { geo: new THREE.BoxGeometry(0.32, 0.78, 0.32), color: 0x8d6e63, tx: -0.65, ty: 2.18, tz: -0.4 }, // Chimney
-    { geo: new THREE.BoxGeometry(0.16, 0.74, 0.46), color: 0x4a3b32, tx: 1.2, ty: 0.38 }, // Front door
-    { geo: new THREE.BoxGeometry(2.52, 0.34, 0.48), color: 0x364352, ty: 0.98, tz: -0.58 }, // Side windows
-    { geo: new THREE.BoxGeometry(2.52, 0.34, 0.48), color: 0x364352, ty: 0.98, tz: 0.58 }, // Side windows
-    { geo: new THREE.BoxGeometry(0.48, 0.34, 2.32), color: 0x364352, tx: -0.45, ty: 0.98 }, // Cross windows
+    { geo: new THREE.BoxGeometry(2.75, 0.06, 2.55), color: 0x1d232b, ty: 0.03 }, // Contact AO
+    { geo: new THREE.BoxGeometry(2.6, 0.16, 2.4), color: 0x8c8578, ty: 0.08 }, // Stone foundation
+    { geo: new THREE.BoxGeometry(2.42, 1.52, 2.22), color: 0xe6dac4, ty: 0.86 }, // Stucco walls
+    { geo: new THREE.ConeGeometry(1.94, 1.2, 4), color: 0xc25438, ty: 2.22, ry: Math.PI * 0.25 }, // Terracotta roof
+    { geo: new THREE.BoxGeometry(0.32, 0.8, 0.32), color: 0x806358, tx: -0.65, ty: 2.22, tz: -0.4 }, // Chimney
+    { geo: new THREE.BoxGeometry(0.18, 0.76, 0.48), color: 0x45352c, tx: 1.18, ty: 0.48 }, // Recessed front door
+    { geo: new THREE.BoxGeometry(2.5, 0.36, 0.48), color: 0x2d3a48, ty: 1.06, tz: -0.56 },
+    { geo: new THREE.BoxGeometry(2.5, 0.36, 0.48), color: 0x2d3a48, ty: 1.06, tz: 0.56 },
+    { geo: new THREE.BoxGeometry(0.48, 0.36, 2.3), color: 0x2d3a48, tx: -0.45, ty: 1.06 },
   ]);
 
-  // 14. Civilian Large Urban Block: multi-story concrete apartment block with cornice, HVAC & crisp window bands
+  // 14. Civilian Large Urban Block: contact AO + stone plaza base, multi-story concrete facade,
+  //     cornice parapet, rooftop stair penthouse + dual HVAC units + recessed window bands
   const civilianLarge = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(4.2, 2.8, 3.4), color: 0xd5cfc4, ty: 1.4 },
-    { geo: new THREE.BoxGeometry(4.42, 0.34, 3.62), color: 0x6d7987, ty: 2.94 },
-    { geo: new THREE.BoxGeometry(1.25, 0.65, 1.12), color: 0x8d99ae, tx: -0.9, ty: 3.35, tz: 0.4 },
-    { geo: new THREE.BoxGeometry(0.75, 0.42, 0.75), color: 0x5c6773, tx: 0.95, ty: 3.24, tz: -0.55 },
-    { geo: new THREE.BoxGeometry(3.85, 0.4, 3.48), color: 0x364352, ty: 2.0 },
-    { geo: new THREE.BoxGeometry(3.85, 0.4, 3.48), color: 0x364352, ty: 1.15 },
-    { geo: new THREE.BoxGeometry(4.28, 0.4, 2.9), color: 0x364352, ty: 2.0 },
-    { geo: new THREE.BoxGeometry(4.28, 0.4, 2.9), color: 0x364352, ty: 1.15 },
-    { geo: new THREE.BoxGeometry(0.22, 0.75, 0.85), color: 0x262d36, tx: 2.08, ty: 0.38 },
+    { geo: new THREE.BoxGeometry(4.55, 0.06, 3.75), color: 0x1c222a, ty: 0.03 }, // Contact AO
+    { geo: new THREE.BoxGeometry(4.36, 0.18, 3.56), color: 0x7b756b, ty: 0.1 }, // Ground plinth
+    { geo: new THREE.BoxGeometry(4.2, 2.75, 3.4), color: 0xd0c9bc, ty: 1.48 }, // Concrete block
+    { geo: new THREE.BoxGeometry(4.42, 0.32, 3.62), color: 0x687482, ty: 2.98 }, // Cornice rim
+    { geo: new THREE.BoxGeometry(3.85, 0.12, 3.05), color: 0x4b5563, ty: 3.16 }, // Tar roof inner deck
+    { geo: new THREE.BoxGeometry(1.25, 0.68, 1.12), color: 0x8793a6, tx: -0.95, ty: 3.44, tz: 0.42 }, // Stair penthouse
+    { geo: new THREE.BoxGeometry(0.72, 0.38, 0.72), color: 0x5c6773, tx: 0.95, ty: 3.36, tz: -0.58 }, // HVAC 1
+    { geo: new THREE.BoxGeometry(0.6, 0.32, 0.56), color: 0x707b87, tx: 0.88, ty: 3.32, tz: 0.48 }, // HVAC 2
+    { geo: new THREE.BoxGeometry(3.85, 0.42, 3.48), color: 0x2c3846, ty: 2.12 },
+    { geo: new THREE.BoxGeometry(3.85, 0.42, 3.48), color: 0x2c3846, ty: 1.24 },
+    { geo: new THREE.BoxGeometry(4.28, 0.42, 2.9), color: 0x2c3846, ty: 2.12 },
+    { geo: new THREE.BoxGeometry(4.28, 0.42, 2.9), color: 0x2c3846, ty: 1.24 },
+    { geo: new THREE.BoxGeometry(0.24, 0.8, 0.9), color: 0x1f262f, tx: 2.08, ty: 0.48 },
   ]);
 
-  // 14b. Persistent Building Collapse Rubble Pile (chunky low-poly broken concrete slabs + charred timber + ash base)
+  // 14b. Persistent Building Collapse Rubble Pile
   const rubblePile = mergeColoredParts([
-    { geo: new THREE.CylinderGeometry(1.85, 2.15, 0.16, 8), color: 0x2d2a27, ty: 0.08 },
+    { geo: new THREE.CylinderGeometry(1.88, 2.18, 0.16, 8), color: 0x2a2622, ty: 0.08 },
     { geo: new THREE.BoxGeometry(1.55, 0.55, 1.15), color: 0x7b756d, tx: -0.52, ty: 0.34, tz: 0.35, rx: 0.28, ry: 0.42, rz: -0.22 },
     { geo: new THREE.BoxGeometry(1.35, 0.46, 0.95), color: 0x918a80, tx: 0.62, ty: 0.32, tz: -0.4, rx: -0.24, ry: -0.55, rz: 0.18 },
     { geo: new THREE.BoxGeometry(1.1, 0.62, 0.82), color: 0x635d56, tx: 0.08, ty: 0.42, tz: 0.55, rx: 0.15, ry: 0.9, rz: 0.32 },
@@ -305,33 +375,41 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     { geo: new THREE.BoxGeometry(0.95, 0.24, 0.68), color: 0xa6634b, tx: 0.42, ty: 0.48, tz: 0.18, rx: -0.35, ry: 0.2 },
   ]);
 
-  // 14c. Persistent Ground Scorch Crater (dark charred blast pit + ash ring)
+  // 14c. Multi-Ring Dirt/Ash-Rimmed Blast Crater (RA2 Pillar 7: exposed brown subsoil rim + ash + charred pit!)
   const scorchCrater = mergeColoredParts([
-    { geo: new THREE.CylinderGeometry(1.0, 1.05, 0.04, 10), color: 0x2a2723, ty: 0.02 },
-    { geo: new THREE.CylinderGeometry(0.62, 0.68, 0.05, 9), color: 0x151311, ty: 0.03 },
+    { geo: new THREE.CylinderGeometry(1.18, 1.28, 0.03, 11), color: 0x5c4934, ty: 0.015 }, // Outer exposed brown dirt rim
+    { geo: new THREE.CylinderGeometry(0.84, 0.92, 0.04, 10), color: 0x332d28, ty: 0.025 }, // Mid ash ring
+    { geo: new THREE.CylinderGeometry(0.5, 0.56, 0.05, 9), color: 0x161412, ty: 0.035 }, // Charred dark blast core
   ]);
 
-  // 14d. Civilian Garrison Rooftop Team Flag (tall dark iron pole + bold unmistakable team-colored banner!)
+  // 14d. Subtle Paired Tank Tread Track Mark (ground decal stamped behind moving armor)
+  const treadTrack = mergeColoredParts([
+    { geo: new THREE.BoxGeometry(0.88, 0.02, 0.34), color: 0x3f3528, ty: 0.01, tz: -0.74 },
+    { geo: new THREE.BoxGeometry(0.88, 0.02, 0.34), color: 0x3f3528, ty: 0.01, tz: 0.74 },
+  ]);
+
+  // 14e. Civilian Garrison Rooftop Team Flag (dark iron pole + vivid team-colored banner!)
   const garrisonFlag = mergeColoredParts([
     { geo: new THREE.CylinderGeometry(0.11, 0.12, 3.2, 6), color: 0x1f2733, ty: 1.6 },
-    { geo: new THREE.BoxGeometry(2.15, 1.15, 0.22), color: 0xffffff, tx: 1.1, ty: 2.55 },
+    { geo: new THREE.BoxGeometry(2.15, 1.15, 0.22), color: 0xffffff, teamMask: 1.0, tx: 1.1, ty: 2.55 },
   ]);
 
-  // 15. Scrap Wreckage Pile
+  // 15. Scrap Wreckage Pile (sparkling gold/brass & dark burnt chassis — high contrast!)
   const scrap = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(1.05, 0.34, 0.72), color: 0x9b7236, ty: 0.18, ry: 0.35 },
-    { geo: new THREE.BoxGeometry(0.65, 0.28, 0.55), color: 0xd4a346, tx: 0.22, ty: 0.36, rz: 0.25 },
-    { geo: new THREE.CylinderGeometry(0.12, 0.12, 0.95, 5), color: 0x5c646d, tx: -0.18, ty: 0.28, rz: 1.1 },
+    { geo: new THREE.BoxGeometry(1.08, 0.34, 0.74), color: 0x8c6732, ty: 0.18, ry: 0.35 },
+    { geo: new THREE.BoxGeometry(0.68, 0.3, 0.56), color: 0xe6b84c, tx: 0.22, ty: 0.36, rz: 0.25 },
+    { geo: new THREE.CylinderGeometry(0.12, 0.12, 0.95, 5), color: 0x4b535e, tx: -0.18, ty: 0.28, rz: 1.1 },
   ]);
 
-  // 16. Stealth Forest Pine Tree
+  // 16. Layered Multi-Tier Forest Tree (richer RA2 temperate foliage silhouette)
   const tree = mergeColoredParts([
-    { geo: new THREE.CylinderGeometry(0.16, 0.24, 0.85, 5), color: 0x6b4c35, ty: 0.42 },
-    { geo: new THREE.ConeGeometry(1.15, 1.85, 6), color: 0x2a6f3f, ty: 1.55 },
-    { geo: new THREE.ConeGeometry(0.85, 1.55, 6), color: 0x36874e, ty: 2.5 },
+    { geo: new THREE.CylinderGeometry(0.16, 0.26, 0.92, 6), color: 0x5c422e, ty: 0.46 },
+    { geo: new THREE.ConeGeometry(1.22, 1.55, 7), color: 0x245d36, ty: 1.4 },
+    { geo: new THREE.ConeGeometry(0.98, 1.45, 7), color: 0x2f7644, ty: 2.15, ry: 0.42 },
+    { geo: new THREE.ConeGeometry(0.66, 1.2, 6), color: 0x3e8d52, ty: 2.88, ry: 0.85 },
   ]);
 
-  // 17. Bridge Concrete Parapet + Steel Guardrail Segment (spans full 1.04-tile edge with corner pillars)
+  // 17. Bridge Concrete Parapet + Steel Guardrail Segment
   const bridgeRail = mergeColoredParts([
     { geo: new THREE.BoxGeometry(1.04, 0.28, 0.22), color: 0xa8b1bc, ty: 0.14 },
     { geo: new THREE.BoxGeometry(1.04, 0.09, 0.14), color: 0x3b4450, ty: 0.34 },
@@ -362,6 +440,7 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     civilianLarge,
     rubblePile,
     scorchCrater,
+    treadTrack,
     garrisonFlag,
     scrap,
     tree,

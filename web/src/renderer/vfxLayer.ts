@@ -58,6 +58,7 @@ const MAX_SMOKE_PUFFS = 256;
 const MAX_WELD_SPARKS = 160;
 const MAX_SCORCH_CRATERS = 512;
 const MAX_RUBBLE_PILES = 128;
+const MAX_TREAD_TRACKS = 384;
 const MAX_ORDER_RIPPLES = 32;
 const MAX_DRAW_VERTS = 4096;
 
@@ -219,6 +220,10 @@ export class VfxLayer {
   private readonly rubbleXZ = new Float32Array(MAX_RUBBLE_PILES * 2);
   private rubbleWriteIdx = 0;
   private rubbleCount = 0;
+
+  private readonly treadTrackMesh: THREE.InstancedMesh;
+  private treadWriteIdx = 0;
+  private treadCount = 0;
   private vfxRandState = 0x9e3779b9;
 
   // 2b. Ground Move / Attack-Move Command Confirmation Ripples
@@ -583,14 +588,34 @@ export class VfxLayer {
     );
     this.rubbleMesh.count = 0;
     this.rubbleMesh.frustumCulled = false;
+    this.rubbleMesh.castShadow = true;
+    this.rubbleMesh.receiveShadow = true;
     this.rubbleMesh.renderOrder = 4;
+
+    this.treadTrackMesh = new THREE.InstancedMesh(
+      geos.treadTrack,
+      new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      }),
+      MAX_TREAD_TRACKS
+    );
+    this.treadTrackMesh.count = 0;
+    this.treadTrackMesh.frustumCulled = false;
+    this.treadTrackMesh.renderOrder = 2;
 
     this.group.add(
       this.muzzleFlashMesh,
       this.smokePuffMesh,
       this.weldSparkMesh,
       this.craterMesh,
-      this.rubbleMesh
+      this.rubbleMesh,
+      this.treadTrackMesh
     );
 
     // --- 2b. Ground Order Ripples (Move / Attack-Move feedback) ---
@@ -840,10 +865,49 @@ export class VfxLayer {
     this.rubbleWriteIdx = 0;
     this.rubbleCount = 0;
     this.rubbleMesh.count = 0;
+    this.treadWriteIdx = 0;
+    this.treadCount = 0;
+    this.treadTrackMesh.count = 0;
     for (let i = 0; i < MAX_EXPLOSIONS; i++) this.explosions[i].active = false;
     for (let i = 0; i < MAX_MUZZLE_FLASHES; i++) this.muzzleFlashes[i].active = false;
     for (let i = 0; i < MAX_SMOKE_PUFFS; i++) this.smokePuffs[i].active = false;
     for (let i = 0; i < MAX_WELD_SPARKS; i++) this.weldSparks[i].active = false;
+  }
+
+  public spawnTreadTrack(x: number, y: number, z: number, rotY: number): void {
+    const idx = this.treadWriteIdx;
+    this.treadWriteIdx = (this.treadWriteIdx + 1) % MAX_TREAD_TRACKS;
+    if (this.treadCount < MAX_TREAD_TRACKS) this.treadCount++;
+
+    this.pos3.set(x, Math.max(0.32, y) + 0.025, z);
+    this.quat.setFromAxisAngle(this.upAxis, rotY);
+    this.scale3.set(1, 1, 1);
+    this.m4.compose(this.pos3, this.quat, this.scale3);
+    this.treadTrackMesh.setMatrixAt(idx, this.m4);
+    this.treadTrackMesh.count = this.treadCount;
+    this.treadTrackMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  public spawnDamageFire(x: number, y: number, z: number, intense = false): void {
+    // Rising dark charcoal smoke plume + warm flickering fire embers on <50% HP buildings
+    this.spawnSmokePuff(
+      x,
+      y,
+      z,
+      intense ? 0.34 : 0.24,
+      intense ? 1.25 : 0.92,
+      intense ? 1.15 : 0.9,
+      intense ? 0.14 : 0.22
+    );
+    if (intense) {
+      this.spawnMuzzleFlash(
+        x + (this.nextRand() - 0.5) * 0.7,
+        y + 0.15,
+        z + (this.nextRand() - 0.5) * 0.7,
+        0.52,
+        0xff6b2b
+      );
+    }
   }
 
   public getCraterCount(): number {
@@ -973,19 +1037,20 @@ export class VfxLayer {
       }
     }
 
-    // Rising smoke puffs on blast impact
-    const puffCount = radius >= 3.5 ? 3 : 2;
+    // 3-Layer RA2 Explosion: hot white-yellow flash core + orange fireball + dark billowing charcoal smoke plume
+    const puffCount = radius >= 3.5 ? 4 : 3;
     for (let p = 0; p < puffCount; p++) {
       this.spawnSmokePuff(
         x,
-        y + 0.35,
+        y + 0.3 + p * 0.2,
         z,
-        0.35 + radius * 0.08,
-        0.95 + radius * 0.24,
-        0.75 + p * 0.18,
-        p === 0 ? 0.25 : 0.42
+        0.34 + radius * 0.09,
+        1.05 + radius * 0.28,
+        0.85 + p * 0.2,
+        p === 0 ? 0.16 : 0.24 + p * 0.04
       );
     }
+    this.spawnMuzzleFlash(x, y + 0.45, z, Math.min(1.8, radius * 0.42), 0xfff3bf);
 
     if (leaveCrater && y < 2.8) {
       this.spawnScorchCrater(x, y, z, radius);

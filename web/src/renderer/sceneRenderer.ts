@@ -21,6 +21,7 @@ import {
   ProjectileWord,
   SCRAP_STRIDE_WORDS,
   ScrapWord,
+  TerrainKind,
   UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitKind,
@@ -104,10 +105,12 @@ export class SceneRenderer {
   // Selection rings (tactical 3D units & buildings)
   private readonly selectionRingMesh: THREE.InstancedMesh;
 
-  // Terrain group & trees reference
+  // Terrain group, directional shadow light & trees reference
+  private readonly sunLight: THREE.DirectionalLight;
   private terrainGroup: THREE.Group;
   private treeMesh: THREE.InstancedMesh;
   private syncTreeFow: (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean) => void;
+  private updateWaterTime: (elapsedSec: number) => void;
 
   // 3D world groups for smooth LOD visibility toggling
   private readonly units3DGroup = new THREE.Group();
@@ -177,6 +180,8 @@ export class SceneRenderer {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0d1520);
@@ -185,22 +190,29 @@ export class SceneRenderer {
     const mapH = sim.getMapHeight();
     this.isoCamera = new StrategicIsoCamera(mapW, mapH, window.innerWidth, window.innerHeight);
 
-    // Classic vibrant Red Alert 2 daylight lighting
-    const hemi = new THREE.HemisphereLight(0xd9ecff, 0x3b4a36, 0.95);
+    // Classic Red Alert 2 daylight lighting + unified SE directional cast shadows
+    const hemi = new THREE.HemisphereLight(0xdcedff, 0x374736, 0.92);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xfff4dd, 1.55);
-    sun.position.set(160, 220, 90);
-    this.scene.add(sun);
+    this.sunLight = new THREE.DirectionalLight(0xfff3d8, 1.68);
+    this.sunLight.position.set(60, 96, 86);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.camera.near = 10;
+    this.sunLight.shadow.camera.far = 260;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.045;
+    this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
 
-    const rim = new THREE.DirectionalLight(0x7cb8ff, 0.45);
-    rim.position.set(-120, 100, -140);
+    const rim = new THREE.DirectionalLight(0x7ab8ff, 0.42);
+    rim.position.set(-120, 90, -140);
     this.scene.add(rim);
 
     // Procedural low-poly geometries
     this.geos = createLowPolyGeometries();
 
-    // Terrain + river water + bridge guardrails + instanced forest pines
+    // Terrain + animated deep-navy water + 3D bridges + multi-tone forest pines
     const terrain = buildTerrainVisuals(
       mapW,
       mapH,
@@ -212,23 +224,56 @@ export class SceneRenderer {
     this.terrainGroup = terrain.group;
     this.treeMesh = terrain.treeMesh;
     this.syncTreeFow = terrain.syncTreeFow;
+    this.updateWaterTime = terrain.updateWaterTime;
     this.scene.add(this.terrainGroup);
 
     // Draped Fog of War overlay
     this.fowOverlay = new FowOverlay(mapW, mapH, sim.views.terrainHeights);
     this.scene.add(this.fowOverlay.mesh);
 
-    // VFX & Tactical Overlay layer (HP bars, explosions, build ghost, rally, pings, drawings)
+    // VFX & Tactical Overlay layer (HP bars, explosions, craters, rubble, tread tracks, pings)
     this.vfx = new VfxLayer(this.geos);
     this.scene.add(this.vfx.group);
 
-    // Shared crisp Lambert material using baked vertex colors * per-instance team color
-    const unitMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    const neutralMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    // 75/25 Team-Color Masked Phong Material (neutral brushed steel/concrete + 25% vivid team trim + specular shine!)
+    const unitMat = new THREE.MeshPhongMaterial({
+      vertexColors: true,
+      shininess: 46,
+      specular: new THREE.Color(0x6c7e96),
+    });
+    unitMat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+attribute float aTeamMask;`
+        )
+        .replace(
+          '#include <color_vertex>',
+          `#if defined( USE_COLOR_ALPHA )
+  vColor = vec4( 1.0 );
+#elif defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR )
+  vColor = vec3( 1.0 );
+#endif
+#ifdef USE_COLOR
+  vColor *= color;
+#endif
+#ifdef USE_INSTANCING_COLOR
+  vColor.xyz *= mix( vec3( 1.0 ), instanceColor.xyz, aTeamMask );
+#endif`
+        );
+    };
+    unitMat.customProgramCacheKey = () => 'ochre-ra2-team-mask-v1';
+
+    const neutralMat = new THREE.MeshPhongMaterial({
+      vertexColors: true,
+      shininess: 22,
+      specular: new THREE.Color(0x3b4450),
+    });
     const shadowMat = new THREE.MeshBasicMaterial({
       color: 0x05090e,
       transparent: true,
-      opacity: 0.46,
+      opacity: 0.44,
       depthWrite: false,
     });
     const ammoMat = new THREE.MeshBasicMaterial({ vertexColors: true });
@@ -240,26 +285,34 @@ export class SceneRenderer {
       depthWrite: false,
     });
 
-    const makeInst = (geo: THREE.BufferGeometry, mat: THREE.Material, cap: number) => {
+    const makeInst = (
+      geo: THREE.BufferGeometry,
+      mat: THREE.Material,
+      cap: number,
+      castShadow = false,
+      receiveShadow = false
+    ) => {
       const m = new THREE.InstancedMesh(geo, mat, cap);
       m.count = 0;
       m.frustumCulled = false;
+      m.castShadow = castShadow;
+      m.receiveShadow = receiveShadow;
       return m;
     };
 
-    // Unit InstancedMeshes
-    this.engineerMesh = makeInst(this.geos.engineer, unitMat, 1024);
-    this.infantryMesh = makeInst(this.geos.infantry, unitMat, 2500);
-    this.sandbagMesh = makeInst(this.geos.sandbagRing, neutralMat, 2500);
-    this.tankHullMesh = makeInst(this.geos.tankHull, unitMat, 1600);
-    this.tankTurretMesh = makeInst(this.geos.tankTurret, unitMat, 1600);
-    this.heliBodyMesh = makeInst(this.geos.heliBody, unitMat, 1024);
-    this.heliRotorMesh = makeInst(this.geos.heliRotor, neutralMat, 1024);
-    this.heliTailRotorMesh = makeInst(this.geos.heliTailRotor, neutralMat, 1024);
-    this.heliShadowMesh = makeInst(this.geos.heliShadow, shadowMat, 1024);
-    this.heliAmmoPodsMesh = makeInst(this.geos.heliAmmoPods, ammoMat, 1024);
-    this.heliEmptyBeaconMesh = makeInst(this.geos.heliEmptyBeacon, ammoMat, 1024);
-    this.selectionRingMesh = makeInst(this.geos.selectionRing, selRingMat, MAX_UNITS + 64);
+    // Unit InstancedMeshes (all 3D units cast crisp unified directional shadows!)
+    this.engineerMesh = makeInst(this.geos.engineer, unitMat, 1024, true, false);
+    this.infantryMesh = makeInst(this.geos.infantry, unitMat, 2500, true, false);
+    this.sandbagMesh = makeInst(this.geos.sandbagRing, neutralMat, 2500, true, true);
+    this.tankHullMesh = makeInst(this.geos.tankHull, unitMat, 1600, true, true);
+    this.tankTurretMesh = makeInst(this.geos.tankTurret, unitMat, 1600, true, true);
+    this.heliBodyMesh = makeInst(this.geos.heliBody, unitMat, 1024, true, false);
+    this.heliRotorMesh = makeInst(this.geos.heliRotor, neutralMat, 1024, false, false);
+    this.heliTailRotorMesh = makeInst(this.geos.heliTailRotor, neutralMat, 1024, false, false);
+    this.heliShadowMesh = makeInst(this.geos.heliShadow, shadowMat, 1024, false, false);
+    this.heliAmmoPodsMesh = makeInst(this.geos.heliAmmoPods, ammoMat, 1024, false, false);
+    this.heliEmptyBeaconMesh = makeInst(this.geos.heliEmptyBeacon, ammoMat, 1024, false, false);
+    this.selectionRingMesh = makeInst(this.geos.selectionRing, selRingMat, MAX_UNITS + 64, false, false);
 
     this.units3DGroup.add(
       this.engineerMesh,
@@ -277,15 +330,15 @@ export class SceneRenderer {
     );
     this.scene.add(this.units3DGroup);
 
-    // Building & Scrap InstancedMeshes
-    this.barracksMesh = makeInst(this.geos.barracks, unitMat, 256);
-    this.factoryMesh = makeInst(this.geos.factory, unitMat, 256);
-    this.helipadMesh = makeInst(this.geos.helipad, unitMat, 256);
-    this.civSmallMesh = makeInst(this.geos.civilianSmall, neutralMat, 512);
-    this.civLargeMesh = makeInst(this.geos.civilianLarge, neutralMat, 512);
-    this.ruinedRubbleMesh = makeInst(this.geos.rubblePile, neutralMat, 256);
-    this.garrisonFlagMesh = makeInst(this.geos.garrisonFlag, unitMat, 512);
-    this.scrapMesh = makeInst(this.geos.scrap, neutralMat, MAX_SCRAP);
+    // Building & Scrap InstancedMeshes (buildings cast & receive crisp unified shadows!)
+    this.barracksMesh = makeInst(this.geos.barracks, unitMat, 256, true, true);
+    this.factoryMesh = makeInst(this.geos.factory, unitMat, 256, true, true);
+    this.helipadMesh = makeInst(this.geos.helipad, unitMat, 256, true, true);
+    this.civSmallMesh = makeInst(this.geos.civilianSmall, neutralMat, 512, true, true);
+    this.civLargeMesh = makeInst(this.geos.civilianLarge, neutralMat, 512, true, true);
+    this.ruinedRubbleMesh = makeInst(this.geos.rubblePile, neutralMat, 256, true, true);
+    this.garrisonFlagMesh = makeInst(this.geos.garrisonFlag, unitMat, 512, true, false);
+    this.scrapMesh = makeInst(this.geos.scrap, neutralMat, MAX_SCRAP, true, false);
 
     this.buildings3DGroup.add(
       this.barracksMesh,
@@ -468,6 +521,7 @@ export class SceneRenderer {
     this.terrainGroup = terrain.group;
     this.treeMesh = terrain.treeMesh;
     this.syncTreeFow = terrain.syncTreeFow;
+    this.updateWaterTime = terrain.updateWaterTime;
     this.scene.add(this.terrainGroup);
 
     this.fowOverlay = new FowOverlay(mapW, mapH, this.sim.views.terrainHeights);
@@ -711,6 +765,20 @@ export class SceneRenderer {
           this.tankHullMesh.setColorAt(nTank, this.colorScratch);
           this.writeMatrix(this.tankTurretMesh, nTank, tx, y, tz, -turretHeading);
           this.tankTurretMesh.setColorAt(nTank, this.colorScratch);
+          // Subtle curving tread tracks stamped behind moving tanks on open ground
+          if (
+            (flags & UnitFlags.Moving) !== 0 &&
+            frustumH < 48 &&
+            ((this.frameCounter + i) & 7) === 0
+          ) {
+            const cw = this.sim.getMapWidth();
+            const ch = this.sim.getMapHeight();
+            const cix = Math.max(0, Math.min(cw - 1, x | 0));
+            const ciz = Math.max(0, Math.min(ch - 1, z | 0));
+            if ((this.sim.views.terrainTypes[ciz * cw + cix] as TerrainKind) === TerrainKind.Open) {
+              this.vfx.spawnTreadTrack(x, y, z, rotY);
+            }
+          }
           nTank++;
         } else if (kind === UnitKind.Helicopter) {
           const vx = f32[base + UnitWord.VelX];
@@ -750,7 +818,7 @@ export class SceneRenderer {
             rotorAngle * 1.45 + i
           );
           const groundY = Math.max(0.32, this.sim.sampleHeight(x, z) + 0.08);
-          this.writeMatrix(this.heliShadowMesh, nHeli, x + 0.6, groundY, z + 0.6, 0);
+          this.writeMatrix(this.heliShadowMesh, nHeli, x + 1.25, groundY, z + 0.85, rotY);
           if (rockets > 0) {
             const ammoRatio = Math.max(0.28, rockets / 8);
             this.writeEulerMatrix(
@@ -959,6 +1027,24 @@ export class SceneRenderer {
             case BuildingKind.Factory:
               this.writeMatrix(this.factoryMesh, nFactory, x, y, z, team === 1 ? Math.PI : 0, 1, heightScale, 1);
               this.factoryMesh.setColorAt(nFactory, this.colorScratch);
+              // Living industrial Factory smokestacks (gentle dark smoke when operational)
+              if (
+                (bFlags & BuildingFlags.UnderConstruction) === 0 &&
+                inLiveVision &&
+                frustumH < 56 &&
+                ((this.frameCounter + i * 3) % 18) === 0
+              ) {
+                const flip = team === 1 ? -1 : 1;
+                this.vfx.spawnSmokePuff(
+                  x - 1.55 * flip,
+                  y + 4.8,
+                  z - 1.35 * flip,
+                  0.22,
+                  0.86,
+                  1.25,
+                  0.24
+                );
+              }
               nFactory++;
               break;
             case BuildingKind.Helipad:
@@ -983,8 +1069,18 @@ export class SceneRenderer {
           nSelRing++;
         }
 
-        // Building HP / Construction / Garrison bars
+        // Building HP / Construction / Garrison bars + RA2 burning/smoking <50% HP damage storytelling
         if (!isRuined && frustumH < 72) {
+          if (
+            hpRatio < 0.5 &&
+            (bFlags & BuildingFlags.UnderConstruction) === 0 &&
+            inLiveVision &&
+            ((this.frameCounter + i * 5) % (hpRatio < 0.28 ? 8 : 14)) === 0
+          ) {
+            const topY =
+              kind === BuildingKind.CivilianLarge || kind === BuildingKind.Factory ? y + 2.9 : y + 2.1;
+            this.vfx.spawnDamageFire(x, topY, z, hpRatio < 0.32);
+          }
           const barW = kind === BuildingKind.Factory ? 4.4 : 3.2;
           const barH = 0.36;
           if (isSelected || hpRatio < 0.98) {
@@ -1393,11 +1489,36 @@ export class SceneRenderer {
     this.elapsedSec += dt;
     this.frameCounter++;
     this.isoCamera.update(dt);
+    this.updateWaterTime(this.elapsedSec);
     this.sfx?.updateListener(
       this.isoCamera.targetX,
       this.isoCamera.targetZ,
       this.isoCamera.frustumHalfH
     );
+
+    // Update tight camera-frustum-tracked directional shadows (texel-snapped to eliminate shimmer;
+    // auto-disabled at full-map strategic icon zoom where 3D silhouettes crossfade to icons)
+    const frustumH = this.isoCamera.frustumHalfH;
+    const shadowsActive = frustumH < 72;
+    this.sunLight.castShadow = shadowsActive;
+    if (shadowsActive) {
+      const halfSpan = Math.min(76, Math.max(26, frustumH * 2.05));
+      const texelSize = (halfSpan * 2) / 2048;
+      const sx = Math.round(this.isoCamera.targetX / texelSize) * texelSize;
+      const sz = Math.round(this.isoCamera.targetZ / texelSize) * texelSize;
+      const sc = this.sunLight.shadow.camera;
+      if (Math.abs(sc.right - halfSpan) > 0.5) {
+        sc.left = -halfSpan;
+        sc.right = halfSpan;
+        sc.top = halfSpan;
+        sc.bottom = -halfSpan;
+        sc.updateProjectionMatrix();
+      }
+      // Sun from NW-high -> casts crisp unified SE/E Red Alert 2 shadows!
+      this.sunLight.position.set(sx - 64, 96, sz - 42);
+      this.sunLight.target.position.set(sx, 0, sz);
+      this.sunLight.target.updateMatrixWorld();
+    }
 
     // Sync draped Fog of War texture AND hide/dim forest pine trees cleanly in FoW
     this.fowOverlay.sync(this.sim.views.fowGrid, this.omniscientView);
