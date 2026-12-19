@@ -257,6 +257,7 @@ function appendRoadPolyline(
   const leftZ = new Float32Array(nPts);
   const miterScale = new Float32Array(nPts);
   const cumDist = new Float32Array(nPts);
+  const isCorner = new Uint8Array(nPts);
 
   for (let i = 0; i < nPts; i++) {
     if (i > 0) {
@@ -288,6 +289,11 @@ function appendRoadPolyline(
       tz1 = tz0;
     }
 
+    const turnDot = tx0 * tx1 + tz0 * tz1;
+    if (i > 0 && i < nPts - 1 && turnDot < 0.96) {
+      isCorner[i] = 1;
+    }
+
     // Left-hand normals (-tz, tx)
     const n0x = -tz0;
     const n0z = tx0;
@@ -306,7 +312,31 @@ function appendRoadPolyline(
       const dot = mx * n0x + mz * n0z;
       leftX[i] = mx;
       leftZ[i] = mz;
-      miterScale[i] = Math.min(1.45, 1.0 / Math.max(0.55, dot));
+      miterScale[i] = Math.min(1.52, 1.0 / Math.max(0.55, dot));
+    }
+  }
+
+  // Smooth octagonal asphalt elbow join pads at sharp 45°/90° polyline bends (zero inner-corner gap!)
+  if (!isDirt) {
+    for (let i = 1; i < nPts - 1; i++) {
+      if (!isCorner[i]) continue;
+      const cx = pts[i][0];
+      const cz = pts[i][1];
+      if (isPointInAnyBridge(cx, cz, bridges, 0.0, 0.56, false)) continue;
+      const cy = sampleRoadSurfaceY(cx, cz, mapWidth, mapHeight, heights, riverSdf) + roadLift + 0.008;
+      const rPad = halfW + 0.06;
+      const sides = 8;
+      for (let s = 0; s < sides; s++) {
+        const a0 = (s / sides) * Math.PI * 2;
+        const a1 = ((s + 1) / sides) * Math.PI * 2;
+        pushTri(
+          asphaltBuilder,
+          cx, cy, cz, 0.5, 0.5,
+          cx + Math.cos(a1) * rPad, cy, cz + Math.sin(a1) * rPad, 0.5 + Math.cos(a1) * 0.5, 0.5 + Math.sin(a1) * 0.5,
+          cx + Math.cos(a0) * rPad, cy, cz + Math.sin(a0) * rPad, 0.5 + Math.cos(a0) * 0.5, 0.5 + Math.sin(a0) * 0.5,
+          1, 1, 1
+        );
+      }
     }
   }
 
@@ -405,8 +435,9 @@ function appendRoadPolyline(
       1, 1, 1
     );
 
-    // --- Raised Concrete Side Curbs (skip edges inside another road's intersection!) ---
+    // --- Raised Concrete Side Curbs (skip edges inside another road's intersection OR bridge ramp apron!) ---
     const inJunction = isPointInOtherPavedRoad(mx, mz, roadIdx, allRoads);
+    const inBridgeRamp = isPointInAnyBridge(mx, mz, bridges, 0.25, 0.56, true);
     const cw0 = (halfW + curbW) * miterScale[i];
     const cw1 = (halfW + curbW) * miterScale[i + 1];
     const clx0 = pts[i][0] + leftX[i] * cw0;
@@ -421,9 +452,13 @@ function appendRoadPolyline(
     const curbH = 0.075;
     const skirtDrop = 0.16;
     const leftEdgeBlocked =
-      inJunction || isPointInOtherPavedRoad((clx0 + clx1) * 0.5, (clz0 + clz1) * 0.5, roadIdx, allRoads);
+      inJunction ||
+      inBridgeRamp ||
+      isPointInOtherPavedRoad((clx0 + clx1) * 0.5, (clz0 + clz1) * 0.5, roadIdx, allRoads);
     const rightEdgeBlocked =
-      inJunction || isPointInOtherPavedRoad((crx0 + crx1) * 0.5, (crz0 + crz1) * 0.5, roadIdx, allRoads);
+      inJunction ||
+      inBridgeRamp ||
+      isPointInOtherPavedRoad((crx0 + crx1) * 0.5, (crz0 + crz1) * 0.5, roadIdx, allRoads);
 
     if (!leftEdgeBlocked) {
       // Left curb top (+Y) + outer vertical edge (+left normal)
@@ -474,9 +509,9 @@ function appendRoadPolyline(
     const shoulderInset1 = (halfW - 0.22) * miterScale[i + 1];
     const lineHalfW = 0.065;
 
-    // Subtle pale white shoulder lines on Highways
+    // Subtle pale white shoulder lines on Highways (skip inside bridge ramp where bridge owns shoulder lines)
     if (isHighway) {
-      for (const side of [-1, 1]) {
+      if (!inBridgeRamp) for (const side of [-1, 1]) {
         const s0 = shoulderInset0 * side;
         const s1 = shoulderInset1 * side;
         const a0x = pts[i][0] + leftX[i] * (s0 + lineHalfW * 0.7);
