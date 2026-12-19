@@ -147,7 +147,7 @@ pub const CMD_FLAG_FORMATION: u16 = 0x0008;
 pub enum CommandType {
     Noop = 0,
     Move = 1,
-    AttackMove = 2,
+    // Opcode 2 (legacy AttackMove) maps directly to Move (unified fire-while-moving)
     Stop = 3,
     ToggleFortify = 4,
     SelectBox = 5,
@@ -176,8 +176,7 @@ impl CommandType {
     #[inline]
     pub fn from_u32(v: u32) -> Self {
         match v {
-            1 => Self::Move,
-            2 => Self::AttackMove,
+            1 | 2 => Self::Move,
             3 => Self::Stop,
             4 => Self::ToggleFortify,
             5 => Self::SelectBox,

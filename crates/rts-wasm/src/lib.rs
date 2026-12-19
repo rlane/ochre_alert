@@ -170,6 +170,16 @@ impl SimBridge {
         self.world.reset_motion_metrics();
     }
 
+    /// Atomically replaces the local player's selection with the exact surviving live owned
+    /// `entity_ids` (used for rock-solid control group recall `1..9`) and publishes immediately.
+    pub fn select_entity_ids(&mut self, entity_ids: &[u32]) -> u32 {
+        let count = self
+            .world
+            .select_entity_ids(self.world.local_player_id, entity_ids);
+        self.snapshots.publish(&self.world, 0.0);
+        count
+    }
+
     /// Drains inbound commands from the SPSC ring buffer, steps embedded AI bots (in skirmish),
     /// advances one fixed 20 Hz tick, writes into the inactive snapshot buffer, and swaps.
     pub fn tick(&mut self) {

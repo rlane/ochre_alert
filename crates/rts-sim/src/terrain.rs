@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::{BuildingKind, FowState, MapBiome, NavLayer, TerrainCell, UnitKind};
 
+/// Authoritative bridge deck elevation (tiles) shared verbatim between simulation `pos_y` and `terrainMesh.ts`.
+pub const BRIDGE_DECK_HEIGHT: f32 = 1.0;
+
 /// 8 unit-circle perimeter offsets (cardinals + diagonals) for multi-point footprint legality checks.
 pub const FOOTPRINT_OFFSETS_8: [(f32, f32); 8] = [
     (1.0, 0.0),
@@ -723,6 +726,7 @@ pub fn generate_procedural_map(
             paint_road_segment(&mut grid, a.center_x, a.center_z, b.center_x, b.center_z, 2.6);
         }
     }
+    smooth_bridge_approaches(&mut grid);
 
     // Pass 4: Civilian town placements around central crossroads & bridgeheads
     let raw_civs: &[(BuildingKind, f32, f32)] = &[
@@ -804,11 +808,58 @@ pub fn paint_road_segment(
                 if (cur == TerrainCell::Water || cur == TerrainCell::Bridge)
                     && dist <= bridge_half_width
                 {
-                    grid.set_cell(ux, uz, TerrainCell::Bridge, 0.55);
+                    grid.set_cell(ux, uz, TerrainCell::Bridge, BRIDGE_DECK_HEIGHT);
                 } else if dist <= half_width && cur != TerrainCell::Cliff {
                     let h = grid.height_at(ux, uz).max(0.5);
                     grid.set_cell(ux, uz, TerrainCell::Road, h);
                 }
+            }
+        }
+    }
+}
+
+/// Smoothly ramps non-water land/road cells adjacent to bridges up toward [`BRIDGE_DECK_HEIGHT`]
+/// so Infantry, Engineers, and Tanks transition cleanly onto elevated bridge decks without dipping
+/// underneath or snapping vertically at bridge ends.
+pub fn smooth_bridge_approaches(grid: &mut TerrainGrid) {
+    let w = grid.width as i32;
+    let h = grid.height as i32;
+    let cells = grid.cells.clone();
+    let heights = grid.heights.clone();
+
+    for iz in 0..h {
+        for ix in 0..w {
+            let idx = (iz as usize) * (grid.width as usize) + (ix as usize);
+            let cur = TerrainCell::from_u8(cells[idx]);
+            if matches!(cur, TerrainCell::Water | TerrainCell::Bridge | TerrainCell::Cliff) {
+                continue;
+            }
+            let mut min_d_sq = i32::MAX;
+            for dz in -3..=3 {
+                let nz = iz + dz;
+                if nz < 0 || nz >= h {
+                    continue;
+                }
+                for dx in -3..=3 {
+                    let nx = ix + dx;
+                    if nx < 0 || nx >= w {
+                        continue;
+                    }
+                    let nidx = (nz as usize) * (grid.width as usize) + (nx as usize);
+                    if cells[nidx] == TerrainCell::Bridge as u8 {
+                        let d_sq = dx * dx + dz * dz;
+                        if d_sq < min_d_sq {
+                            min_d_sq = d_sq;
+                        }
+                    }
+                }
+            }
+            if min_d_sq <= 9 {
+                let d = (min_d_sq as f32).sqrt();
+                let t = (1.0 - (d - 0.8) / 2.6).clamp(0.0, 1.0);
+                let base_h = heights[idx];
+                let ramped = base_h * (1.0 - t) + BRIDGE_DECK_HEIGHT * t;
+                grid.heights[idx] = base_h.max(ramped);
             }
         }
     }

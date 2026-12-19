@@ -142,10 +142,10 @@ Row-major (`z * map_width + x`): `terrain_heights` (`Float32Array`), `terrain_ty
 | Value | Name | Payload Usage |
 | :---: | :--- | :--- |
 | `0` | `Noop` | Ignored |
-| `1` | `Move` | `arg0=x, arg1=z, arg2=facing_rad, arg3=spacing` (`CMD_FLAG_FORMATION` for line drag) |
-| `2` | `AttackMove` | `arg0=x, arg1=z` |
+| `1` | `Move` | `arg0=x, arg1=z, arg2=facing_rad, arg3=spacing` (`CMD_FLAG_FORMATION` for line drag). Unified move: fires while moving with moving-accuracy spread penalty. |
+| `2` | *(Legacy alias → `Move`)* | Maps directly to `Move` (Attack-Move removed; all moves fire while moving). |
 | `3` | `Stop` | Stops selected units |
-| `4` | `ToggleFortify` | Toggles Fortify on selected Infantry |
+| `4` | `ToggleFortify` | `param0=0`: toggle; `param0=1`: explicit Fortify (`[F]`); `param0=2`: explicit Unfortify (`[U]`) |
 | `5` | `SelectBox` | `arg0=min_x, arg1=min_z, arg2=max_x, arg3=max_z` |
 | `6` | `SelectEntity` | `target_entity_id` (selects unit or building) |
 | `7` | `ClearSelection` | Clears unit & building selection |
@@ -178,14 +178,15 @@ const demo = new SimBridge(seed: number, unitCount: number);
 const skirmish = SimBridge.new_skirmish(seed: number, playerCount: number, teamCount: number);
 sim.start_skirmish(seed: number, playerCount: number, teamCount: number): void;
 
-// Stepped playtest, scenario, checkpoint (.oastate), and pathing/motion telemetry exports
-sim.load_scenario(name: string): void;     // opening_build | bridge_pathing | forest_garrison_ambush | heli_reload_micro | strategic_zoom_32p | combat_ui_stress
+// Stepped playtest, scenario, checkpoint (.oastate), selection, and pathing/motion telemetry exports
+sim.load_scenario(name: string): void;     // opening_build | bridge_pathing | infantry_bridge | forest_garrison_ambush | heli_reload_micro | strategic_zoom_32p | combat_ui_stress
 sim.load_checkpoint(bytes: Uint8Array): void;
 sim.save_checkpoint(): Uint8Array;
 sim.set_paused(paused: boolean): void;
 sim.is_paused(): boolean;
 sim.step_ticks(count: number): void;       // Steps exact 20 Hz ticks even when paused
 sim.reset_motion_metrics(): void;          // Resets continuous motion telemetry window
+sim.select_entity_ids(ids: Uint32Array): number; // Atomic entity-ID control-group recall
 sim.pathing_telemetry_json(): string;      // JSON PathingTelemetry metrics (incl. footprint_* & motion metrics)
 
 sim.tick(): void;

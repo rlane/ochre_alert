@@ -876,8 +876,15 @@ impl World {
                 x,
                 z,
                 shift_queue,
+            }
+            | PlayerCommand::AttackMove {
+                player_id,
+                unit_ids,
+                x,
+                z,
+                shift_queue,
             } => {
-                self.assign_dispersed_group_order(player_id, unit_ids, x, z, false, shift_queue);
+                self.assign_dispersed_group_order(player_id, unit_ids, x, z, shift_queue);
             }
             PlayerCommand::FormationMove {
                 player_id,
@@ -934,15 +941,6 @@ impl World {
                     self.push_unit_order(ui, UnitOrder::Move { x: tx, z: tz }, shift_queue);
                 }
             }
-            PlayerCommand::AttackMove {
-                player_id,
-                unit_ids,
-                x,
-                z,
-                shift_queue,
-            } => {
-                self.assign_dispersed_group_order(player_id, unit_ids, x, z, true, shift_queue);
-            }
             PlayerCommand::AttackEntity {
                 player_id,
                 unit_ids,
@@ -982,9 +980,18 @@ impl World {
                         if self.units.kind[ui] != UnitKind::Infantry as u8 {
                             continue;
                         }
-                        let currently_fort =
-                            (self.units.flags[ui] & UNIT_FLAG_FORTIFIED) != 0 || self.units.fortify_target[ui] == 1;
+                        let is_fort = (self.units.flags[ui] & UNIT_FLAG_FORTIFIED) != 0;
+                        let is_trans = (self.units.flags[ui] & UNIT_FLAG_FORTIFYING) != 0;
+                        let currently_fort = if is_trans {
+                            self.units.fortify_target[ui] == 1
+                        } else {
+                            is_fort
+                        };
                         let desired = enable.unwrap_or(!currently_fort);
+                        // Explicit Fortify/Unfortify skips units already in the desired state
+                        if enable.is_some() && desired == currently_fort {
+                            continue;
+                        }
                         self.push_unit_order(ui, UnitOrder::Fortify { enable: desired }, shift_queue);
                     }
                 }
@@ -1278,7 +1285,7 @@ impl World {
             self.units.heading_hist_head[ui] = 0;
         }
         // If moving while fortified in demo mode, unfortify immediately; in match mode, pack up cleanly
-        if matches!(order, UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }) {
+        if matches!(order, UnitOrder::Move { .. }) {
             if self.demo_mode {
                 self.units.flags[ui] &= !UNIT_FLAG_FORTIFIED;
             } else if (self.units.flags[ui] & UNIT_FLAG_FORTIFIED) != 0 {
@@ -1289,15 +1296,14 @@ impl World {
         }
     }
 
-    /// Distributes Move / AttackMove group goals in a radius-aware centered grid so units
-    /// arrive in crisp, non-overlapping formations instead of stacking onto one pixel.
+    /// Distributes Move group goals in a radius-aware centered grid so units arrive in crisp,
+    /// non-overlapping formations while automatically firing on the move with moving-accuracy spread.
     fn assign_dispersed_group_order(
         &mut self,
         player_id: u8,
         unit_ids: Vec<u32>,
         dest_x: f32,
         dest_z: f32,
-        attack_move: bool,
         shift_queue: bool,
     ) {
         let owned: Vec<usize> = unit_ids
@@ -1318,12 +1324,7 @@ impl World {
             } else {
                 self.find_footprint_clear_pos(kind, cx, cz, kind.footprint_clearance_margin(), 8)
             };
-            let order = if attack_move {
-                UnitOrder::AttackMove { x: tx, z: tz }
-            } else {
-                UnitOrder::Move { x: tx, z: tz }
-            };
-            self.push_unit_order(ui, order, shift_queue);
+            self.push_unit_order(ui, UnitOrder::Move { x: tx, z: tz }, shift_queue);
             return;
         }
 
@@ -1371,13 +1372,37 @@ impl World {
                     8,
                 )
             };
-            let order = if attack_move {
-                UnitOrder::AttackMove { x: tx, z: tz }
-            } else {
-                UnitOrder::Move { x: tx, z: tz }
-            };
-            self.push_unit_order(ui, order, shift_queue);
+            self.push_unit_order(ui, UnitOrder::Move { x: tx, z: tz }, shift_queue);
         }
+    }
+
+    /// Atomically replaces `player_id`'s selection with the exact surviving live, non-garrisoned
+    /// owned unit `entity_ids` (used for rock-solid control-group recall `1..9`).
+    pub fn select_entity_ids(&mut self, player_id: u8, entity_ids: &[u32]) -> u32 {
+        for f in &mut self.units.flags {
+            *f &= !UNIT_FLAG_SELECTED;
+        }
+        for f in &mut self.buildings.flags {
+            *f &= !BLDG_FLAG_SELECTED;
+        }
+        self.selected_building_id = 0;
+
+        let mut selected = 0u32;
+        for &eid in entity_ids {
+            if let Some(ui) = self.units.index_of(eid) {
+                let flags = self.units.flags[ui];
+                if (flags & UNIT_FLAG_ALIVE) != 0
+                    && (flags & UNIT_FLAG_GARRISONED) == 0
+                    && (self.demo_mode || self.units.owner[ui] == player_id)
+                {
+                    if (self.units.flags[ui] & UNIT_FLAG_SELECTED) == 0 {
+                        selected += 1;
+                    }
+                    self.units.flags[ui] |= UNIT_FLAG_SELECTED;
+                }
+            }
+        }
+        selected
     }
 
     fn find_nearest_friendly_helipad(&self, team: u8, x: f32, z: f32) -> Option<u32> {
@@ -1449,7 +1474,11 @@ impl World {
                     self.selected_building_id = 0;
                 }
                 if let Some(ui) = self.units.index_of(cmd.target_entity_id) {
-                    if self.demo_mode || self.units.owner[ui] == player_id {
+                    let flags = self.units.flags[ui];
+                    if (flags & UNIT_FLAG_ALIVE) != 0
+                        && (flags & UNIT_FLAG_GARRISONED) == 0
+                        && (self.demo_mode || self.units.owner[ui] == player_id)
+                    {
                         if subtractive {
                             self.units.flags[ui] &= !UNIT_FLAG_SELECTED;
                         } else {
@@ -1554,20 +1583,6 @@ impl World {
                     }
                 }
             }
-            CommandType::AttackMove => {
-                if self.demo_mode {
-                    self.issue_demo_move_to_selected(cmd.arg0, cmd.arg1, 0.0, 2.4, false);
-                } else {
-                    let unit_ids = self.selected_unit_ids(player_id);
-                    self.apply_player_command(PlayerCommand::AttackMove {
-                        player_id,
-                        unit_ids,
-                        x: cmd.arg0,
-                        z: cmd.arg1,
-                        shift_queue: shift,
-                    });
-                }
-            }
             CommandType::AttackEntity => {
                 let unit_ids = self.selected_unit_ids(player_id);
                 self.apply_player_command(PlayerCommand::AttackEntity {
@@ -1585,18 +1600,25 @@ impl World {
                 });
             }
             CommandType::ToggleFortify => {
+                let explicit_enable = match cmd.param0 {
+                    1 => Some(true),
+                    2 => Some(false),
+                    _ => None,
+                };
                 if self.demo_mode {
                     for i in 0..self.units.len() {
                         if (self.units.flags[i] & UNIT_FLAG_SELECTED) != 0
                             && self.units.kind[i] == UnitKind::Infantry as u8
                         {
-                            if (self.units.flags[i] & UNIT_FLAG_FORTIFIED) != 0 {
-                                self.units.flags[i] &= !UNIT_FLAG_FORTIFIED;
-                            } else {
+                            let currently = (self.units.flags[i] & UNIT_FLAG_FORTIFIED) != 0;
+                            let desired = explicit_enable.unwrap_or(!currently);
+                            if desired {
                                 self.units.flags[i] |= UNIT_FLAG_FORTIFIED;
                                 self.units.flags[i] &= !UNIT_FLAG_MOVING;
                                 self.units.vel_x[i] = 0.0;
                                 self.units.vel_z[i] = 0.0;
+                            } else {
+                                self.units.flags[i] &= !UNIT_FLAG_FORTIFIED;
                             }
                         }
                     }
@@ -1605,7 +1627,7 @@ impl World {
                     self.apply_player_command(PlayerCommand::Fortify {
                         player_id,
                         unit_ids,
-                        enable: None,
+                        enable: explicit_enable,
                         shift_queue: shift,
                     });
                 }
@@ -1931,7 +1953,6 @@ impl World {
             &self.terrain,
             &self.spatial,
             &self.flow_fields,
-            &self.fow,
             self.tick,
             &mut self.unit_step_scratch,
         );
@@ -1961,10 +1982,7 @@ impl World {
             self.units.secondary_cd[i] = (self.units.secondary_cd[i] - dt).max(0.0);
 
             if out.reached_goal
-                && matches!(
-                    self.units.order_queue[i].front(),
-                    Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })
-                )
+                && matches!(self.units.order_queue[i].front(), Some(UnitOrder::Move { .. }))
             {
                 self.units.order_queue[i].pop_front();
                 self.units.stuck_ticks[i] = 0;
@@ -1981,16 +1999,12 @@ impl World {
         // Track movement progress / stuck detection after separation settles
         if self.tick.is_multiple_of(5) {
             for i in 0..self.units.len() {
-                let active_move = matches!(
-                    self.units.order_queue[i].front(),
-                    Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })
-                );
-                let in_combat_stance = matches!(
-                    self.units.order_queue[i].front(),
-                    Some(UnitOrder::AttackMove { .. })
-                ) && (self.units.flags[i] & UNIT_FLAG_MOVING) == 0;
+                let active_move =
+                    matches!(self.units.order_queue[i].front(), Some(UnitOrder::Move { .. }));
+                let actively_fighting =
+                    self.units.weapon_cd[i] > 0.0 || self.units.secondary_cd[i] > 0.0;
                 if active_move
-                    && !in_combat_stance
+                    && !actively_fighting
                     && (self.units.flags[i] & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) == 0
                 {
                     let dx = self.units.pos_x[i] - self.units.progress_anchor_x[i];
@@ -2353,18 +2367,12 @@ impl World {
                 self.units.motion_arc_len[i] += step_dist;
             }
 
-            let active_move = matches!(
-                self.units.order_queue[i].front(),
-                Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })
-            );
-            let in_combat_stance = matches!(
-                self.units.order_queue[i].front(),
-                Some(UnitOrder::AttackMove { .. })
-            ) && (fi & UNIT_FLAG_MOVING) == 0;
+            let active_move =
+                matches!(self.units.order_queue[i].front(), Some(UnitOrder::Move { .. }));
             let immobile = (fi & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
 
             // 2. Angular thrash detection: hull heading reversal > 110° within 0.5 s (10 ticks)
-            if active_move && !in_combat_stance && !immobile && (fi & UNIT_FLAG_MOVING) != 0 {
+            if active_move && !immobile && (fi & UNIT_FLAG_MOVING) != 0 {
                 let hull = self.units.hull_heading[i];
                 let hist_len = self.units.heading_hist_len[i] as usize;
                 let mut thrashed = false;
@@ -2393,7 +2401,13 @@ impl World {
             }
 
             // 3. Mid-transit stutter ticks: active mover far from target dropping to near-zero speed
-            if active_move && !in_combat_stance && !immobile && self.units.motion_arc_len[i] > 0.5 {
+            let actively_fighting =
+                self.units.weapon_cd[i] > 0.0 || self.units.secondary_cd[i] > 0.0;
+            if active_move
+                && !actively_fighting
+                && !immobile
+                && self.units.motion_arc_len[i] > 0.5
+            {
                 let gx = self.units.target_x[i] - cur_x;
                 let gz = self.units.target_z[i] - cur_z;
                 if gx * gx + gz * gz > 20.25 {
@@ -2495,7 +2509,7 @@ impl World {
             };
 
             let goal = match order {
-                UnitOrder::Move { x, z } | UnitOrder::AttackMove { x, z } => Some((x, z)),
+                UnitOrder::Move { x, z } => Some((x, z)),
                 UnitOrder::Build { x, z, .. } => Some((x, z)),
                 UnitOrder::AttackEntity { target_id } => {
                     if let Some(ti) = self.units.index_of(target_id) {
@@ -2670,8 +2684,14 @@ impl World {
                 UnitOrder::Fortify { enable } => {
                     if kind == UnitKind::Infantry {
                         let already = (self.units.flags[i] & UNIT_FLAG_FORTIFIED) != 0;
-                        if enable != already && (self.units.flags[i] & UNIT_FLAG_FORTIFYING) == 0 {
-                            self.units.fortify_target[i] = if enable { 1 } else { 0 };
+                        let transitioning = (self.units.flags[i] & UNIT_FLAG_FORTIFYING) != 0;
+                        let cur_target = if transitioning {
+                            self.units.fortify_target[i] == 1
+                        } else {
+                            already
+                        };
+                        if enable != cur_target {
+                            self.units.fortify_target[i] = u8::from(enable);
                             self.units.fortify_timer[i] = if enable {
                                 FORTIFY_DIG_IN_SEC
                             } else {
@@ -3435,7 +3455,6 @@ fn compute_match_unit_steps(
     terrain: &TerrainGrid,
     spatial: &SpatialHash,
     flow_fields: &FlowFieldCache,
-    fow: &FowSystem,
     tick: u32,
     out_slice: &mut [UnitStepOut],
 ) {
@@ -3449,7 +3468,6 @@ fn compute_match_unit_steps(
                 terrain,
                 spatial,
                 flow_fields,
-                fow,
                 tick,
             );
         });
@@ -3465,7 +3483,6 @@ fn compute_match_unit_steps(
                 terrain,
                 spatial,
                 flow_fields,
-                fow,
                 tick,
             );
         }
@@ -3481,7 +3498,6 @@ fn step_single_match_unit(
     terrain: &TerrainGrid,
     spatial: &SpatialHash,
     flow_fields: &FlowFieldCache,
-    fow: &FowSystem,
     tick: u32,
 ) -> UnitStepOut {
     let dt = SIM_TICK_DT;
@@ -3524,52 +3540,9 @@ fn step_single_match_unit(
 
     let immobile = (flags & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
 
-    // On AttackMove, combat units halt cleanly to fire once a visible enemy is within
-    // effective firing range (preventing head-on bridge jams & rewarding stationary accuracy!).
-    let mut attack_move_holding = false;
-    if !immobile
-        && kind != UnitKind::Engineer
-        && matches!(units.order_queue[i].front(), Some(UnitOrder::AttackMove { .. }))
-    {
-        let engage_r = match kind {
-            UnitKind::Tank => 17.5_f32,
-            UnitKind::Infantry => 11.5_f32,
-            UnitKind::Helicopter => 15.0_f32,
-            UnitKind::Engineer => 0.0,
-        };
-        let my_team = units.team[i];
-        let er_sq = engage_r * engage_r;
-        let mut found_enemy = false;
-        spatial.for_each_ground_unit(pos_x, pos_z, engage_r, |ei| {
-            if found_enemy || units.team[ei] == my_team {
-                return;
-            }
-            if !fow.is_unit_visible_to_team(units, ei, my_team) {
-                return;
-            }
-            let d_sq = (units.pos_x[ei] - pos_x).powi(2) + (units.pos_z[ei] - pos_z).powi(2);
-            if d_sq <= er_sq {
-                found_enemy = true;
-            }
-        });
-        if !found_enemy && (kind == UnitKind::Infantry || (kind == UnitKind::Helicopter && units.rocket_count[i] > 0)) {
-            spatial.for_each_air_unit(pos_x, pos_z, engage_r, |ei| {
-                if found_enemy || units.team[ei] == my_team {
-                    return;
-                }
-                if !fow.is_unit_visible_to_team(units, ei, my_team) {
-                    return;
-                }
-                let d_sq = (units.pos_x[ei] - pos_x).powi(2) + (units.pos_z[ei] - pos_z).powi(2);
-                if d_sq <= er_sq {
-                    found_enemy = true;
-                }
-            });
-        }
-        attack_move_holding = found_enemy;
-    }
-
-    if !immobile && !attack_move_holding {
+    // Unified Move semantics (#10): units continue advancing while automatically firing at
+    // enemies in range (with moving-accuracy spread penalty applied in `combat.rs`).
+    if !immobile {
         let dx = target_x - pos_x;
         let dz = target_z - pos_z;
         let dist_sq = dx * dx + dz * dz;
@@ -3601,10 +3574,7 @@ fn step_single_match_unit(
 
             // Crowd-aware arrival completion: if close to destination and friendly arrived
             // units already fill the area directly ahead, settle cleanly instead of shoving/orbiting.
-            let is_move_like = matches!(
-                units.order_queue[i].front(),
-                Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })
-            );
+            let is_move_like = matches!(units.order_queue[i].front(), Some(UnitOrder::Move { .. }));
             let crowd_r = (my_r * 4.5).max(4.8);
             let mut blocking_allies = 0u32;
             if is_move_like && dist <= crowd_r {

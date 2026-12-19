@@ -1022,4 +1022,175 @@ mod tests {
         assert_eq!(tel.stuck_moving_count, 0);
         assert_eq!(tel.footprint_building_violations, 0);
     }
+
+    #[test]
+    fn unified_move_fires_while_moving_with_accuracy_penalty() {
+        use crate::combat::{spread_angle, INF_RIFLE_RANGE, TANK_CANNON_RANGE};
+
+        // 1. Moving spread penalty is strictly larger than stationary spread
+        assert!(
+            spread_angle(10.0, INF_RIFLE_RANGE, 0.02, 0.08, 1.4, true, 0.06)
+                > spread_angle(10.0, INF_RIFLE_RANGE, 0.02, 0.08, 1.4, false, 0.06)
+        );
+        assert!(
+            spread_angle(14.0, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, true, 0.09)
+                > spread_angle(14.0, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, false, 0.09)
+        );
+
+        // 2. Tanks & Infantry under a normal Move order fire while continuing to advance
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(99));
+        let t0 = w.spawn_match_unit(UnitKind::Tank, 0, 0, 52.0, 200.0, 0.0);
+        let i0 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 52.0, 203.0, 0.0);
+        let _enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 64.0, 201.0, std::f32::consts::PI);
+        w.refresh_spatial_and_fow();
+
+        let start_x = w.units.pos_x[w.units.index_of(t0).unwrap()];
+        w.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![t0, i0],
+            x: 82.0,
+            z: 200.0,
+            shift_queue: false,
+        });
+
+        let mut shots_while_moving = 0u32;
+        for _ in 0..40 {
+            w.step();
+            if !w.fx.shots.is_empty() || !w.projectiles.is_empty() {
+                shots_while_moving += 1;
+            }
+        }
+        assert!(
+            shots_while_moving > 0,
+            "units under unified Move must fire automatically while moving"
+        );
+        if let Some(ti) = w.units.index_of(t0) {
+            assert!(
+                w.units.pos_x[ti] > start_x + 4.0,
+                "Tank must keep advancing while firing on Move (start={start_x:.1}, now={:.1})",
+                w.units.pos_x[ti]
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_fortify_and_unfortify_handle_mixed_infantry_groups() {
+        use crate::types::{UNIT_FLAG_FORTIFIED, UNIT_FLAG_SELECTED};
+
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let inf_a = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 50.0, 205.0, 0.0);
+        let inf_b = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 52.0, 205.0, 0.0);
+        // Pre-fortify only inf_a (creating a mixed fortified + unfortified group)
+        let idx_a = w.units.index_of(inf_a).unwrap();
+        let idx_b = w.units.index_of(inf_b).unwrap();
+        w.units.flags[idx_a] |= UNIT_FLAG_FORTIFIED | UNIT_FLAG_SELECTED;
+        w.units.flags[idx_b] |= UNIT_FLAG_SELECTED;
+
+        // Explicit Fortify (param0 = 1) fortifies inf_b while keeping inf_a fortified
+        w.apply_command(SimCommand {
+            cmd_type: CommandType::ToggleFortify,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: 0,
+            param0: 1,
+            arg0: 0.0,
+            arg1: 0.0,
+            arg2: 0.0,
+            arg3: 0.0,
+        });
+        for _ in 0..80 {
+            w.step();
+        }
+        assert_ne!(w.units.flags[w.units.index_of(inf_a).unwrap()] & UNIT_FLAG_FORTIFIED, 0);
+        assert_ne!(w.units.flags[w.units.index_of(inf_b).unwrap()] & UNIT_FLAG_FORTIFIED, 0);
+
+        // Explicit Unfortify (param0 = 2) unfortifies both cleanly
+        w.apply_command(SimCommand {
+            cmd_type: CommandType::ToggleFortify,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: 0,
+            param0: 2,
+            arg0: 0.0,
+            arg1: 0.0,
+            arg2: 0.0,
+            arg3: 0.0,
+        });
+        for _ in 0..50 {
+            w.step();
+        }
+        assert_eq!(w.units.flags[w.units.index_of(inf_a).unwrap()] & UNIT_FLAG_FORTIFIED, 0);
+        assert_eq!(w.units.flags[w.units.index_of(inf_b).unwrap()] & UNIT_FLAG_FORTIFIED, 0);
+    }
+
+    #[test]
+    fn infantry_bridge_crossing_stays_flush_on_deck_and_clear_of_water() {
+        use crate::terrain::BRIDGE_DECK_HEIGHT;
+
+        let mut w = World::new_scenario("infantry_bridge").unwrap();
+        w.reset_motion_metrics();
+
+        let mut observed_on_bridge = 0u32;
+        for tick in 1..=260 {
+            w.step();
+            for i in 0..w.units.len() {
+                if w.units.kind[i] == UnitKind::Infantry as u8 {
+                    let cell = w.terrain.cell_at_world(w.units.pos_x[i], w.units.pos_z[i]);
+                    if cell == TerrainCell::Bridge {
+                        observed_on_bridge += 1;
+                        let py = w.units.pos_y[i];
+                        assert!(
+                            (py - BRIDGE_DECK_HEIGHT).abs() <= 0.12,
+                            "tick {tick}: Infantry on bridge must stand flush on deck ({BRIDGE_DECK_HEIGHT}), got y={py:.3}"
+                        );
+                    }
+                }
+            }
+            if tick % 20 == 0 {
+                let tel = w.compute_pathing_telemetry();
+                assert_eq!(tel.footprint_terrain_violations, 0);
+                assert_eq!(tel.footprint_building_violations, 0);
+                assert_eq!(tel.severe_ground_overlap_pairs, 0);
+                assert_eq!(tel.stuck_moving_count, 0);
+            }
+        }
+        assert!(observed_on_bridge > 40, "Infantry should traverse the bridge deck");
+        let tel = w.compute_pathing_telemetry();
+        assert!(
+            tel.chokepoint_crossings >= 8,
+            "Infantry squad should complete bridge crossings (got {})",
+            tel.chokepoint_crossings
+        );
+    }
+
+    #[test]
+    fn entity_id_selection_survives_swap_remove_compaction_cleanly() {
+        use crate::types::UNIT_FLAG_SELECTED;
+
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let u1 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 48.0, 206.0, 0.0);
+        let u2 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 50.0, 206.0, 0.0);
+        let u3 = w.spawn_match_unit(UnitKind::Tank, 0, 0, 53.0, 206.0, 0.0);
+        let u4 = w.spawn_match_unit(UnitKind::Tank, 0, 0, 56.0, 206.0, 0.0);
+
+        // Kill u1 & u2 so swap_remove shuffles u3 & u4 into lower SoA array slots!
+        for dead_id in [u1, u2] {
+            if let Some(idx) = w.units.index_of(dead_id) {
+                w.units.hp[idx] = 0.0;
+            }
+        }
+        w.step();
+
+        // Recall control group [u2 (dead), u3 (alive), u4 (alive)] -> selects EXACTLY u3 & u4
+        let count = w.select_entity_ids(0, &[u2, u3, u4]);
+        assert_eq!(count, 2);
+        let mut selected: Vec<u32> = (0..w.units.len())
+            .filter(|&i| (w.units.flags[i] & UNIT_FLAG_SELECTED) != 0)
+            .map(|i| w.units.ids[i])
+            .collect();
+        selected.sort_unstable();
+        assert_eq!(selected, vec![u3, u4]);
+    }
 }

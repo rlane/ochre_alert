@@ -623,7 +623,6 @@ pub struct ProductionQueue {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum UnitOrder {
     Move { x: f32, z: f32 },
-    AttackMove { x: f32, z: f32 },
     AttackEntity { target_id: u32 },
     Fortify { enable: bool },
     Garrison { building_id: u32 },

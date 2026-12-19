@@ -12,10 +12,11 @@ use crate::types::{
     UNIT_FLAG_FORTIFIED, UNIT_FLAG_LOW_AMMO,
 };
 
-/// Canonical names of all 6 built-in curated playtest scenarios.
+/// Canonical names of all built-in curated playtest scenarios.
 pub const SCENARIO_NAMES: &[&str] = &[
     "opening_build",
     "bridge_pathing",
+    "infantry_bridge",
     "forest_garrison_ambush",
     "heli_reload_micro",
     "strategic_zoom_32p",
@@ -23,11 +24,12 @@ pub const SCENARIO_NAMES: &[&str] = &[
 ];
 
 impl World {
-    /// Constructs one of the 6 deterministic playtest scenarios by name.
+    /// Constructs one of the deterministic playtest scenarios by name.
     pub fn new_scenario(name: &str) -> Result<Self, String> {
         match name {
             "opening_build" => Ok(build_opening_build()),
             "bridge_pathing" => Ok(build_bridge_pathing()),
+            "infantry_bridge" => Ok(build_infantry_bridge()),
             "forest_garrison_ambush" => Ok(build_forest_garrison_ambush()),
             "heli_reload_micro" => Ok(build_heli_reload_micro()),
             "strategic_zoom_32p" => Ok(build_strategic_zoom_32p()),
@@ -113,19 +115,50 @@ fn build_bridge_pathing() -> World {
         t1_ids.push(id);
     }
 
-    // Order both forces to cross the central bridge (128, 128) to the opposing bank
-    world.apply_player_command(PlayerCommand::AttackMove {
+    // Order both forces to cross the central bridge (128, 128) to the opposing bank (unified Move fires while moving)
+    world.apply_player_command(PlayerCommand::Move {
         player_id: 0,
         unit_ids: t0_ids,
         x: 152.0,
         z: 104.0,
         shift_queue: false,
     });
-    world.apply_player_command(PlayerCommand::AttackMove {
+    world.apply_player_command(PlayerCommand::Move {
         player_id: 1,
         unit_ids: t1_ids,
         x: 104.0,
         z: 152.0,
+        shift_queue: false,
+    });
+
+    world.refresh_spatial_and_fow();
+    world
+}
+
+/// 2b. `infantry_bridge`: Dedicated close-up Infantry platoon crossing the central river bridge
+/// to inspect deck elevation parity, smooth ramp traversal, spacing, and guardrail clearance.
+fn build_infantry_bridge() -> World {
+    let mut world = World::new_match(MatchConfig::skirmish_1v1(42));
+    let (b0x, b0z) = world.terrain.find_nearest_passable(UnitKind::Tank, 44.0, 212.0, 8);
+    let (b1x, b1z) = world.terrain.find_nearest_passable(UnitKind::Tank, 212.0, 44.0, 8);
+    world.spawn_match_building(BuildingKind::Barracks, 0, 0, b0x, b0z, 1.0);
+    world.spawn_match_building(BuildingKind::Barracks, 1, 1, b1x, b1z, 1.0);
+
+    let mut squad = Vec::with_capacity(18);
+    for idx in 0..18 {
+        let col = (idx % 6) as f32;
+        let row = (idx / 6) as f32;
+        let ix = 111.0 + col * 1.75;
+        let iz = 136.0 + row * 1.85;
+        let id = world.spawn_match_unit(UnitKind::Infantry, 0, 0, ix, iz, -FRAC_PI_4);
+        squad.push(id);
+    }
+
+    world.apply_player_command(PlayerCommand::Move {
+        player_id: 0,
+        unit_ids: squad,
+        x: 144.0,
+        z: 112.0,
         shift_queue: false,
     });
 
@@ -204,7 +237,7 @@ fn build_forest_garrison_ambush() -> World {
         let iz = cz - 8.0 + ((k / 3) as f32) * 2.0;
         enemy_ids.push(world.spawn_match_unit(UnitKind::Infantry, 1, 1, ix, iz, 3.0 * FRAC_PI_4));
     }
-    world.apply_player_command(PlayerCommand::AttackMove {
+    world.apply_player_command(PlayerCommand::Move {
         player_id: 1,
         unit_ids: enemy_ids,
         x: cx,
@@ -263,7 +296,7 @@ fn build_heli_reload_micro() -> World {
             3.0 * FRAC_PI_4,
         ));
     }
-    world.apply_player_command(PlayerCommand::AttackMove {
+    world.apply_player_command(PlayerCommand::Move {
         player_id: 1,
         unit_ids: e_ids,
         x: 78.0,
@@ -340,14 +373,14 @@ fn build_strategic_zoom_32p() -> World {
             );
             p1_units.push(u1);
         }
-        world.apply_player_command(PlayerCommand::AttackMove {
+        world.apply_player_command(PlayerCommand::Move {
             player_id: p0,
             unit_ids: p0_units,
             x: bridge_x + 12.0,
             z: bridge_z - 12.0,
             shift_queue: false,
         });
-        world.apply_player_command(PlayerCommand::AttackMove {
+        world.apply_player_command(PlayerCommand::Move {
             player_id: p1,
             unit_ids: p1_units,
             x: bridge_x - 12.0,
@@ -490,7 +523,7 @@ fn build_combat_ui_stress() -> World {
             3.0 * FRAC_PI_4,
         ));
     }
-    world.apply_player_command(PlayerCommand::AttackMove {
+    world.apply_player_command(PlayerCommand::Move {
         player_id: 1,
         unit_ids: raiders,
         x: 78.0,

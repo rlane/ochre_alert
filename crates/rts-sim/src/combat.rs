@@ -276,7 +276,7 @@ pub fn acquire_and_plan_fire(
                 if units.secondary_cd[i] > 0.0 || dist > INF_BAZOOKA_RANGE {
                     return Some((aim_angle, None));
                 }
-                let sp = spread_angle(dist, INF_BAZOOKA_RANGE, 0.025, 0.09, 1.5, is_moving, 0.04)
+                let sp = spread_angle(dist, INF_BAZOOKA_RANGE, 0.025, 0.09, 1.5, is_moving, 0.05)
                     * if is_fortified { 0.75 } else { 1.0 };
                 let yaw = aim_angle + det_signed(my_id, tick) * sp;
                 let speed = 24.0;
@@ -310,7 +310,7 @@ pub fn acquire_and_plan_fire(
                 if units.weapon_cd[i] > 0.0 {
                     return Some((aim_angle, None));
                 }
-                let sp = spread_angle(dist, INF_RIFLE_RANGE, 0.02, 0.08, 1.4, is_moving, 0.05)
+                let sp = spread_angle(dist, INF_RIFLE_RANGE, 0.02, 0.08, 1.4, is_moving, 0.06)
                     * if is_fortified { 0.72 } else { 1.0 };
                 let yaw = aim_angle + det_signed(my_id, tick) * sp;
                 let ray_len = (dist + 3.0).min(INF_RIFLE_RANGE + 2.0);
@@ -336,7 +336,7 @@ pub fn acquire_and_plan_fire(
             if units.weapon_cd[i] > 0.0 || turret_err > 0.35 {
                 return Some((aim_angle, None));
             }
-            let sp = spread_angle(dist, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, is_moving, 0.085);
+            let sp = spread_angle(dist, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, is_moving, 0.09);
             let yaw = aim_angle + det_signed(my_id, tick) * sp;
             let speed = 42.0;
             let flight_t = (dist / speed).clamp(0.08, 1.0);
@@ -370,7 +370,7 @@ pub fn acquire_and_plan_fire(
             // Rockets fire automatically vs both Tanks/ground AND enemy Helicopters when loaded
             if rockets > 0 && units.secondary_cd[i] <= 0.0 && (target_air || target_armor || dist <= HELI_ROCKET_RANGE)
             {
-                let sp = spread_angle(dist, HELI_ROCKET_RANGE, 0.02, 0.07, 1.5, is_moving, 0.025);
+                let sp = spread_angle(dist, HELI_ROCKET_RANGE, 0.02, 0.07, 1.5, is_moving, 0.035);
                 let yaw = aim_angle + det_signed(my_id, tick) * sp;
                 let speed = 34.0;
                 let flight_t = (dist / speed).clamp(0.08, 1.0);
@@ -402,7 +402,7 @@ pub fn acquire_and_plan_fire(
 
             // Infinite ground-only autocannon
             if !target_air && dist <= HELI_GUN_RANGE && units.weapon_cd[i] <= 0.0 {
-                let sp = spread_angle(dist, HELI_GUN_RANGE, 0.025, 0.08, 1.4, is_moving, 0.03);
+                let sp = spread_angle(dist, HELI_GUN_RANGE, 0.025, 0.08, 1.4, is_moving, 0.04);
                 let yaw = aim_angle + det_signed(my_id, tick) * sp;
                 let ray_len = (dist + 2.5).min(HELI_GUN_RANGE + 1.5);
                 let action = FireAction::SweptRay {
