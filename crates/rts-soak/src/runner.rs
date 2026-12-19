@@ -19,9 +19,17 @@ use rts_sim::{World, SIM_TICK_DT};
 use crate::client::{run_simulated_player_client, run_spectator_client};
 use crate::impairment::{ClientLinkProfile, DisconnectEvent};
 use crate::metrics::{LatencyStats, MechanicsCoverage, SoakRunReport};
+use crate::miner::{AnomalySample, AnomalyTracker};
 use crate::verify::{
     audit_authoritative_world, verify_reconnect_parity_against_replay, verify_replay_zstd,
 };
+
+/// Full output returned by [`run_soak_scenario_full`].
+pub struct SoakRunFullOutput {
+    pub report: SoakRunReport,
+    pub replay_bytes: Option<Vec<u8>>,
+    pub anomaly_samples: Vec<AnomalySample>,
+}
 
 /// Configuration for a single multi-player WebSocket soak scenario.
 #[derive(Debug, Clone)]
@@ -195,6 +203,13 @@ pub async fn run_soak_scenario(scenario: &SoakScenario) -> SoakRunReport {
 pub async fn run_soak_scenario_with_replay(
     scenario: &SoakScenario,
 ) -> (SoakRunReport, Option<Vec<u8>>) {
+    let full = run_soak_scenario_full(scenario).await;
+    (full.report, full.replay_bytes)
+}
+
+/// Runs a live WebSocket soak scenario and returns report, replay bytes, and per-sample
+/// anomaly scores/hotspots for worst-moment mining.
+pub async fn run_soak_scenario_full(scenario: &SoakScenario) -> SoakRunFullOutput {
     let lobby_cfg = LobbyConfigData {
         map_seed: scenario.seed,
         map_width: scenario.map_width,
@@ -298,14 +313,17 @@ pub async fn run_soak_scenario_with_replay(
     }
 
     let mut world_counters = rts_sim::MechanicsCounters::default();
+    let mut anomaly_tracker = AnomalyTracker::default();
     let mut last_progress_tick = 0u32;
     let mut stalled_polls = 0u32;
 
     loop {
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        tokio::time::sleep(Duration::from_millis(90)).await;
         let m = server.metrics();
+        let latest_tick_ms = m.tick_durations_ms.last().copied().unwrap_or(0.0);
         if let Some(errs) = server.with_world(|w| {
             world_counters = w.counters.clone();
+            anomaly_tracker.sample_world(w, latest_tick_ms);
             audit_authoritative_world(w)
         }) {
             if invariant_violations.len() < 32 {
@@ -525,7 +543,11 @@ pub async fn run_soak_scenario_with_replay(
         invariant_violations,
         mechanics,
     };
-    (report, shutdown.replay_bytes)
+    SoakRunFullOutput {
+        report,
+        replay_bytes: shutdown.replay_bytes,
+        anomaly_samples: anomaly_tracker.samples,
+    }
 }
 
 /// Runs a live 32-player WebSocket match up to `target_tick`, extracts an exact `.oastate`

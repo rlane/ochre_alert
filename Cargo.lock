@@ -447,6 +447,8 @@ dependencies = [
  "rts-proto",
  "rts-server",
  "rts-sim",
+ "serde",
+ "serde_json",
  "tokio",
  "tokio-tungstenite",
 ]

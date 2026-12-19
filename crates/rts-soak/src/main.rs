@@ -1,21 +1,26 @@
 //! CLI runner for repeated multi-seed 32-player simulated-latency & mid-match reconnect soak matches,
-//! plus on-demand mid-battle 32-player `.oastate` replay slice extraction.
+//! on-demand mid-battle `.oastate` replay slice extraction, and automatic worst-moment mining.
 //!
 //! Usage:
 //!   `cargo run --release -p rts-soak`
 //!   `cargo run --release -p rts-soak -- --quick`
+//!   `cargo run --release -p rts-soak -- --mine-worst <out_dir> [--top 3]`
 //!   `cargo run --release -p rts-soak -- --extract-slice <out.oastate> [--tick 3400] [--seed 42] [--save-replay <out.oareplay>]`
 //!   `cargo run --release -p rts-soak -- --dump-checkpoint <tick> <out.oastate> [--seed 42] [--save-replay <out.oareplay>]`
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use rts_soak::{extract_midbattle_checkpoint_slice, run_soak_scenario, SoakScenario};
+use rts_soak::{
+    extract_midbattle_checkpoint_slice, mine_worst_moments, run_soak_scenario, SoakScenario,
+};
 
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut quick = false;
+    let mut mine_dir: Option<PathBuf> = None;
+    let mut mine_top: usize = 3;
     let mut extract_out: Option<PathBuf> = None;
     let mut target_tick: u32 = 3400;
     let mut seed: u64 = 42;
@@ -27,6 +32,22 @@ async fn main() -> ExitCode {
             "--quick" => {
                 quick = true;
                 i += 1;
+            }
+            "--mine-worst" => {
+                if i + 1 >= args.len() {
+                    eprintln!("Error: --mine-worst requires <out_dir>");
+                    return ExitCode::FAILURE;
+                }
+                mine_dir = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--top" => {
+                if i + 1 < args.len() {
+                    if let Ok(n) = args[i + 1].parse::<usize>() {
+                        mine_top = n;
+                    }
+                }
+                i += 2;
             }
             "--extract-slice" => {
                 if i + 1 >= args.len() {
@@ -75,10 +96,11 @@ async fn main() -> ExitCode {
             }
             "--help" | "-h" => {
                 println!(
-                    "Ochre Alert 32-Player Soak Suite & Replay Checkpoint Extractor\n\
+                    "Ochre Alert 32-Player Soak Suite, Worst-Moment Miner & Replay Slice Extractor\n\
                      \n\
                      Usage:\n\
                        rts-soak [--quick]\n\
+                       rts-soak --mine-worst <out_dir> [--top 3]\n\
                        rts-soak --extract-slice <out.oastate> [--tick <T>] [--seed <S>] [--save-replay <out.oareplay>]\n\
                        rts-soak --dump-checkpoint <tick> <out.oastate> [--seed <S>] [--save-replay <out.oareplay>]"
                 );
@@ -87,6 +109,43 @@ async fn main() -> ExitCode {
             other => {
                 eprintln!("Warning: ignoring unknown arg '{other}'");
                 i += 1;
+            }
+        }
+    }
+
+    if let Some(out_dir) = mine_dir {
+        println!(
+            "Ochre Alert Worst-Moment Miner -> {} (top {})",
+            out_dir.display(),
+            mine_top
+        );
+        match mine_worst_moments(&out_dir, mine_top).await {
+            Ok(manifest) => {
+                println!("\n=== MINED TOP {} WORST MOMENTS ===", manifest.slices.len());
+                for s in &manifest.slices {
+                    println!(
+                        "  #{} {} | {} ({}t, seed={}) tick={} score={:.1} hotspot=({:.1},{:.1}) | {}",
+                        s.rank,
+                        s.filename,
+                        s.match_name,
+                        s.team_count,
+                        s.seed,
+                        s.tick,
+                        s.anomaly_score,
+                        s.hotspot.x,
+                        s.hotspot.z,
+                        s.reason
+                    );
+                }
+                println!(
+                    "Manifest written to {}",
+                    out_dir.join("manifest.json").display()
+                );
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                eprintln!("FAILED to mine worst moments: {e}");
+                return ExitCode::FAILURE;
             }
         }
     }
