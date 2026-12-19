@@ -38,13 +38,13 @@ impl Competitor {
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
         let mut genome = BotGenome::default();
         genome.name = "helium_high".to_string();
-        genome.decision_interval = 8;
+        genome.decision_interval = 6;
         genome.tech_dispatch_discount = 90.0;
-        genome.wave_power_threshold = 16;
-        genome.wave_tanks_threshold = 4;
+        genome.wave_power_threshold = 15;
+        genome.wave_tanks_threshold = 3;
         genome.wave_known_base_power = 10;
         genome.wave_max_wait_ticks = 420;
-        genome.inf_fortify_max_ratio = 0.50;
+        genome.inf_fortify_max_ratio = 0.55;
         genome.repair_search_radius = 90.0;
         genome.scrap_search_radius = 200.0;
         genome.clamp();

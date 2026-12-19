@@ -22,7 +22,7 @@ use tactics::{
 };
 
 /// Embedded binary verification tag to confirm `rts-arena` linked this exact build.
-pub const CARBON_BUILD_SIGNATURE: &str = "CARBON_MED_R1_V4_FINAL";
+pub const CARBON_BUILD_SIGNATURE: &str = "CARBON_MED_R2_V1";
 
 #[derive(Debug, Clone)]
 pub struct Competitor {

@@ -211,6 +211,7 @@ pub fn is_valid_build_site(
         && check_list(&obs.ally_buildings)
         && check_list(&obs.enemy_buildings)
         && check_list(&obs.civilian_buildings)
+        && check_list(&obs.oil_derricks)
 }
 
 /// Deterministic spiral search for a valid build site near `(anchor_x, anchor_z)`.
@@ -350,14 +351,15 @@ pub fn plan_production(
     //    Infantry rush trick us into spending 6,000 cr on unfortified Infantry!
     let next_bldg_opt = desired_next_building(obs, mem, focus, allow_heavy_production);
 
-    // Check if enemy combat units are directly camping our Barracks (< 18 tiles)
-    // so we NEVER burn 1,500 cr spawning 60-HP Engineers straight into enemy rifle fire!
+    // Check if enemy combat units are directly camping our Barracks (< 15.5 tiles)
+    // so we NEVER burn 1,500 cr spawning 60-HP Engineers straight into enemy rifle fire,
+    // without letting distant 17-tile pokes lock out Engineer production!
     let enemy_camping_barracks = obs.my_buildings.iter().any(|b| {
         b.kind == BuildingKind::Barracks
             && obs
                 .enemy_units
                 .iter()
-                .filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, b.x, b.z) < 18.5 * 18.5)
+                .filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, b.x, b.z) < 15.5 * 15.5)
                 .count()
                 >= 2
     });
@@ -376,14 +378,23 @@ pub fn plan_production(
         base_min_inf
     };
 
+    // Scale to 3rd Engineer ONLY AFTER Tank #3 is queued/built so we NEVER lose the opening
+    // 3-Tank timing clash (pre-Factory we already have 2 idle Engineers capturing Oil Derricks!).
+    let want_third_eng = has_factory
+        && tank_count >= 3
+        && budget >= 500.0
+        && (mem.intel.has_unowned_derrick
+            || !obs.visible_scrap.is_empty()
+            || tank_count >= 4
+            || mem.intel.own_bldg_taking_heavy_dmg);
     let desired_engs = if !allow_heavy_production {
         1
-    } else if enemy_camping_barracks && inf_count < 5 {
-        // Clear the campers with Infantry/Tanks first instead of feeding Engineers!
+    } else if enemy_camping_barracks && inf_count < 4 {
+        // Clear close campers with Infantry first instead of feeding Engineers!
         0
     } else if enemy_camping_barracks {
         1
-    } else if mem.intel.own_bldg_taking_heavy_dmg && !enemy_camping_barracks && eng_count < 3 {
+    } else if want_third_eng || (mem.intel.own_bldg_taking_heavy_dmg && !enemy_camping_barracks) {
         3
     } else {
         2
@@ -460,6 +471,7 @@ pub fn plan_production(
     };
 
     let mut need_reserve_tank = false;
+    let mut need_partial_tank_reserve = false;
     let mut need_reserve_heli = false;
 
     // 4a. Priority 1A: Helipad produces Helicopters FIRST when under desired ratio so Factory
@@ -526,19 +538,23 @@ pub fn plan_production(
                 remaining_cap -= 1;
             } else if b.queue_len == 0 && saving_for_tech <= 0.0 && reserve_for_heli_before_tank <= 0.0 {
                 need_reserve_tank = true;
+            } else if b.queue_len == 1 && saving_for_tech <= 0.0 && reserve_for_heli_before_tank <= 0.0 {
+                need_partial_tank_reserve = true;
             }
         }
     }
 
-    // 5. Heavy reserve: keep enough credits for idle Factory/Helipad once we have a healthy Inf screen!
+    // 5. Heavy reserve: NEVER delay Tank #1, #2, or #3 for extra Infantry!
+    //    Keep tight 3-Inf (4 on small maps) screen until Tank #3 is out, then ramp to 5-6 Inf
+    //    (with 160-cr active reserve) to overwhelm thin 3-4 Inf opponents while Factory pumps nonstop!
     let min_inf_screen = if enemy_air_only {
         10
     } else if mem.intel.enemy_has_air || mem.intel.enemy_air_near_base > 0 {
         7
     } else if tank_count >= 3 {
-        5
-    } else if tank_count >= 1 {
-        4
+        if small_map { 6 } else { 5 }
+    } else if has_factory {
+        if small_map { 4 } else { 3 }
     } else {
         dynamic_def_inf
     };
@@ -548,6 +564,8 @@ pub fn plan_production(
             UnitKind::Tank.credit_cost() as f32
         } else if need_reserve_heli {
             UnitKind::Helicopter.credit_cost() as f32
+        } else if need_partial_tank_reserve {
+            if tank_count < 3 { 280.0 } else { 150.0 }
         } else {
             0.0
         }
@@ -576,8 +594,13 @@ pub fn plan_production(
         {
             continue;
         }
-        // Only train Engineers if strictly below desired_engs (exact shadow count!)
-        if eng_count < desired_engs && budget >= UnitKind::Engineer.credit_cost() as f32 {
+        // Train 1st Infantry BEFORE 2nd Engineer so our hilltop Oil Derrick scout departs at t=28s
+        // (6s earlier!), while Engineer #2 still pops at t=34s!
+        let want_scout_inf_first = !has_factory && inf_count == 0 && eng_count >= 1;
+        if !want_scout_inf_first
+            && eng_count < desired_engs
+            && budget >= UnitKind::Engineer.credit_cost() as f32
+        {
             let cost = UnitKind::Engineer.credit_cost() as f32;
             out_cmds.push((
                 CommandPriority::MacroProduction,

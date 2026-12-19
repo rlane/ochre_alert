@@ -523,23 +523,29 @@ pub fn plan_production(
         }
     }
 
-    // Reserve credits for idle Factory/Helipad once we have a healthy Infantry/AA screen!
+    // Reserve credits for idle/active Factory so Barracks never starves Tank #2/#3/#4 tempo!
+    // Matches #1 carbon_med's ruthless armor economy; scales up automatically vs air or rush.
     let min_inf_screen = if enemy_air_now > 0 {
         (6 + enemy_air_now * 2).min(12)
     } else if enemy_air_recent {
         7
-    } else if tank_count >= 3 {
-        5
-    } else if tank_count >= 2 {
-        4
+    } else if intel.peak_inf_seen >= 6 || enemy_inf_now >= 5 {
+        6
     } else {
         3
     };
+    let factory_has_one_queued = obs
+        .my_buildings
+        .iter()
+        .any(|b| b.kind == BuildingKind::Factory && b.is_complete() && b.queue_len == 1);
     let heavy_reserve = if allow_heavy_production && inf_count >= min_inf_screen {
         if need_reserve_tank {
             UnitKind::Tank.credit_cost() as f32
         } else if need_reserve_heli {
             UnitKind::Helicopter.credit_cost() as f32
+        } else if factory_has_one_queued && has_factory && avail < 420.0 {
+            // Protect next Tank credit bank while current Tank finishes training
+            220.0
         } else {
             0.0
         }
@@ -548,8 +554,21 @@ pub fn plan_production(
     };
     let mut inf_avail = (avail - heavy_reserve).max(0.0);
 
-    // Priority 2: Barracks produces Engineers (up to 2) and Infantry screen / AA / rush defense
-    let desired_engs = if !allow_heavy_production { 1 } else { 2 };
+    // Priority 2: Barracks produces Engineers (2 base; 3rd ONLY after 2+ Tanks so we never delay Tank #2/#3!)
+    let unowned_derrick_exists = obs
+        .oil_derricks
+        .iter()
+        .any(|d| d.team != obs.team_id);
+    let desired_engs = if !allow_heavy_production {
+        1
+    } else if has_factory
+        && tank_count >= 2
+        && (unowned_derrick_exists || obs.visible_scrap.len() >= 2 || obs.economy.credits >= 560.0)
+    {
+        3
+    } else {
+        2
+    };
     let max_inf = if !allow_heavy_production {
         4
     } else if enemy_air_now > 0 {
@@ -579,7 +598,9 @@ pub fn plan_production(
         }
         let need_eng_now = eng_count < desired_engs
             && !base_under_siege
-            && (eng_count == 0 || !serious_attack || inf_count >= 3);
+            && (eng_count == 0
+                || (eng_count == 1 && (!serious_attack || inf_count >= 3))
+                || (eng_count == 2 && has_factory && tank_count >= 2 && !serious_attack && avail >= 500.0));
         if need_eng_now && budget >= UnitKind::Engineer.credit_cost() as f32 {
             let cost = UnitKind::Engineer.credit_cost() as f32;
             let prio = if eng_count == 0 {

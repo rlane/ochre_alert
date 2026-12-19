@@ -2,6 +2,7 @@
 
 use rts_sim::types::{BuildingKind, FowState, PlayerCommand, TerrainCell, UnitKind};
 
+use super::rush::RushPhase;
 use crate::genome::BotGenome;
 use crate::observe::{BotObservation, ObservedBuilding};
 
@@ -204,6 +205,7 @@ pub fn is_valid_build_site(
         && check_list(&obs.ally_buildings)
         && check_list(&obs.enemy_buildings)
         && check_list(&obs.civilian_buildings)
+        && check_list(&obs.oil_derricks)
 }
 
 /// Deterministic spiral search for a valid build site near `(anchor_x, anchor_z)`.
@@ -262,6 +264,7 @@ pub fn plan_production(
     rally_target: (f32, f32),
     rallied_buildings: &mut Vec<u32>,
     threat: ThreatInfo,
+    rush: RushPhase,
     last_eng_queue_tick: &mut u32,
     out_cmds: &mut Vec<PlayerCommand>,
 ) {
@@ -400,8 +403,16 @@ pub fn plan_production(
     // Threat-scaled defense: never bank for tech while the remembered enemy army clearly
     // outguns our own (counters infantry rushes and early pressure).
     let my_power = inf_count as f32 + tank_count as f32 * 4.2 + heli_count as f32 * 4.0;
-    let behind = threat.enemy_power > my_power + 2.0;
-    let saving_for_tech = if behind { 0.0 } else { saving_for_tech };
+    // A small early poke must not wipe out our Factory bank: only a clearly superior army counts.
+    let behind = threat.enemy_power > my_power * 1.4 + 3.0;
+    // Infantry timing attack: everything goes into bodies until the window closes.
+    // While the wave is alive at the enemy base, keep feeding it past the nominal window.
+    let all_in = match rush {
+        RushPhase::Prep => obs.tick < 3400,
+        RushPhase::Attack => obs.tick < 5200,
+        RushPhase::Done => false,
+    };
+    let saving_for_tech = if behind || all_in { 0.0 } else { saving_for_tech };
     let spendable = (budget - saving_for_tech).max(0.0);
     let mut remaining_cap = unit_cap.saturating_sub(effective_units);
     let mut avail = if serious_attack { budget } else { spendable };
@@ -521,7 +532,7 @@ pub fn plan_production(
     } else if genome.strategy_version >= 1 {
         // 2 well-protected Engineers per player give 1.7x solo / 3.1x team cooperative build & repair,
         // but while our base is contested only replace down to 1 (stop the Engineer re-buy bleed).
-        if under_attack || behind {
+        if under_attack || behind || (all_in && inf_count < 11) {
             1
         } else {
             2
@@ -534,6 +545,8 @@ pub fn plan_production(
     let threat_inf = (threat.enemy_inf + 2 + threat.enemy_helis * 3).min(16);
     let max_inf = if !allow_heavy_production {
         4
+    } else if all_in {
+        30
     } else if !has_factory && !has_helipad && behind {
         threat_inf.max(genome.pre_tech_inf_cap)
     } else if has_factory && has_helipad {
@@ -573,7 +586,8 @@ pub fn plan_production(
             inf_avail = (inf_avail - cost).max(0.0);
             eng_count += 1;
             remaining_cap -= 1;
-        } else if inf_count + b.queue_len < max_inf
+        } else if !(eng_count == 0 && !eng_in_flight && inf_count >= 1)
+            && inf_count + b.queue_len < max_inf
             && inf_avail >= UnitKind::Infantry.credit_cost() as f32
         {
             let cost = UnitKind::Infantry.credit_cost() as f32;

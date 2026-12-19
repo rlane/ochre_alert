@@ -109,6 +109,18 @@ impl CompetitorBot for Competitor {
             false,
         );
 
+        // Run Engineer macro construction before unit production so BuildOrder credits
+        // are reserved first (eliminates same-tick Barracks vs BuildOrder credit race).
+        let reserved_build_credits = micro_engineers(
+            obs,
+            &mut self.memory,
+            self.focus,
+            self.difficulty != BotDifficulty::Easy,
+            &self.genome,
+            &intel,
+            &mut prioritized_cmds,
+        );
+
         plan_production(
             obs,
             self.focus,
@@ -116,18 +128,9 @@ impl CompetitorBot for Competitor {
             &self.genome,
             &intel,
             rally_target,
+            reserved_build_credits,
             &mut self.memory.rallied_buildings,
             &mut self.memory.pending_queues,
-            &mut prioritized_cmds,
-        );
-
-        micro_engineers(
-            obs,
-            &mut self.memory,
-            self.focus,
-            self.difficulty != BotDifficulty::Easy,
-            &self.genome,
-            &intel,
             &mut prioritized_cmds,
         );
 

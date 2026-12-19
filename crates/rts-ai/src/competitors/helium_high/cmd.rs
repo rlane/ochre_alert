@@ -27,6 +27,7 @@ pub enum EngRole {
     Build,
     Repair,
     Salvage,
+    CaptureDerrick,
     Retreat,
     Stage,
     AutoMode,

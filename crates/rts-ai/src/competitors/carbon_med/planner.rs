@@ -229,14 +229,14 @@ pub fn desired_next_building(
         }
     }
 
-    // 3. Late-game surplus production scaling
-    if obs.economy.credits >= 2500.0 && bc.factories < 2 {
+    // 3. Mid/Late-game surplus production scaling (accelerated by Oil Derricks + midfield scrap!)
+    if obs.economy.credits >= 1950.0 && bc.factories < 2 {
         return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
     }
-    if obs.economy.credits >= 2700.0 && bc.helipads < 2 {
+    if obs.economy.credits >= 2400.0 && bc.helipads < 2 {
         return Some((BuildingKind::Helipad, BuildingKind::Helipad.credit_cost() as f32));
     }
-    if obs.economy.credits >= 2300.0 && bc.barracks < 2 {
+    if obs.economy.credits >= 2100.0 && bc.barracks < 2 {
         return Some((BuildingKind::Barracks, BuildingKind::Barracks.credit_cost() as f32));
     }
 
@@ -323,6 +323,7 @@ pub fn is_valid_build_site(
         && check_list(&obs.ally_buildings)
         && check_list(&obs.enemy_buildings)
         && check_list(&obs.civilian_buildings)
+        && check_list(&obs.oil_derricks)
 }
 
 /// Deterministic spiral search for a valid build site near `(anchor_x, anchor_z)`.
@@ -476,7 +477,7 @@ pub fn plan_production(
     let pre_t2_inf_goal = if enemy_air {
         7
     } else if mem.enemy_rush_detected {
-        (mem.recent_enemy_inf.max(attackers_near_base) + 1).clamp(5, 8)
+        (mem.recent_enemy_inf.max(attackers_near_base) + 1).clamp(5, 9)
     } else {
         3
     };
@@ -515,8 +516,8 @@ pub fn plan_production(
             let pure_air_counter = enemy_air
                 && mem.recent_enemy_tanks == 0
                 && ((budget >= 950.0 && inf_count >= 5) || inf_count >= 9);
-            let have_scrap_bank = budget >= 1050.0 && tank_count >= 2 && (!enemy_air || inf_count >= 5);
-            let dominant_board = tank_count >= 5 && inf_count >= 4 && !enemy_air;
+            let have_scrap_bank = budget >= 950.0 && tank_count >= 2 && (!enemy_air || inf_count >= 5);
+            let dominant_board = tank_count >= 4 && inf_count >= 5 && !enemy_air;
             if ready_2v2_air_wing || pure_air_counter || have_scrap_bank || dominant_board {
                 next_bldg.credit_cost() as f32
             } else {
@@ -543,13 +544,16 @@ pub fn plan_production(
     };
 
     // Against active enemy Helicopters when we have 0 Helicopters:
-    // - Build an 8-10 Rifle Infantry AA screen BEFORE spending 400 cr on ground-only Tanks!
-    // - Once we have 8+ Rifle Infantry, allow up to 3 Tanks so our 3-Tank + 8-Rifle SAM spearhead
-    //   marches straight through their Helicopters and razes their Helipad!
+    // - Build an AA Rifle screen before extra Tanks ONLY if enemy is pure/heavy Air (never lock out
+    //   Factory when enemy has active ground Tanks and we already have >= 5 Infantry!).
+    let aa_rifle_floor = if mem.recent_enemy_tanks >= 1 {
+        5
+    } else {
+        (mem.peak_enemy_air_seen * 2 + 4).clamp(7, 10)
+    };
     let need_urgent_aa_rifles = enemy_air
         && heli_count == 0
-        && ((inf_count + barracks_queued.saturating_sub(pending_eng))
-            < (mem.peak_enemy_air_seen * 2 + 4).clamp(8, 11)
+        && ((inf_count + barracks_queued.saturating_sub(pending_eng)) < aa_rifle_floor
             || (mem.recent_enemy_tanks == 0 && tank_count + factory_queued >= 3));
 
     let max_heavy_q = if allow_heavy_production { 2 } else { 1 };
@@ -632,20 +636,38 @@ pub fn plan_production(
         }
     }
 
-    let min_inf_screen = if enemy_air {
-        (mem.peak_enemy_air_seen * 2 + 3).clamp(7, 11)
-    } else if tank_count >= 2 {
+    // Dynamic combined-arms Infantry screen:
+    // - Never starve an IDLE Factory (`factory_queued == 0`) once we have our 3-4 Infantry floor!
+    // - While Factory is ALREADY actively building a Tank (`factory_queued >= 1`), spend Derrick/scrap
+    //   surplus smoothly up to a 5-7 Infantry screen so combined-arms pushes have strong anti-armor/AA cover!
+    let emergency_inf_floor = if enemy_air {
+        (mem.peak_enemy_air_seen * 2 + 3).clamp(7, 10)
+    } else if has_factory && tank_count >= 3 && mem.recent_enemy_inf >= 7 {
         4
     } else {
         3
     };
+    let desired_inf_screen = if enemy_air {
+        (mem.peak_enemy_air_seen * 2 + 3).clamp(7, 11)
+    } else if has_factory {
+        let by_tanks = (tank_count + 3).clamp(5, 7);
+        let by_enemy = if mem.recent_enemy_inf >= 7 { 7 } else { 5 };
+        by_tanks.max(by_enemy)
+    } else {
+        3
+    };
 
-    let heavy_reserve = if allow_heavy_production && inf_count + barracks_queued >= min_inf_screen {
+    let eff_inf_now = inf_count + barracks_queued.saturating_sub(pending_eng);
+    let heavy_reserve = if allow_heavy_production && eff_inf_now >= emergency_inf_floor {
         if need_reserve_heli && (heli_count == 0 || factory_queued > 0 || (is_2v2 && team_slot == 1)) {
             UnitKind::Helicopter.credit_cost() as f32
         } else if need_reserve_tank {
             if factory_queued == 0 {
                 UnitKind::Tank.credit_cost() as f32
+            } else if tank_count >= 2 && eff_inf_now < desired_inf_screen {
+                // Once Tank #1 & #2 are out and Factory is actively building Tank #3+ (25s = 250+ cr),
+                // keep 150 cr reserve (150 + 80 = 230 <= 250 cr!) so Barracks smoothly builds our 5-7 Inf screen!
+                150.0
             } else {
                 260.0
             }
@@ -660,10 +682,31 @@ pub fn plan_production(
 
     let mut inf_avail = (avail - heavy_reserve).max(0.0);
 
-    // 4. Barracks Engineers & Infantry
-    let desired_engs = if !allow_heavy_production {
+    // 4. Barracks Engineers & Infantry (3rd Field Engineer ONLY after 2+ Tanks/Helis so Tank #1-#2 tempo is untouched!)
+    let (home_x, home_z) = mem.home(obs);
+    let opp_x = (obs.map_width as f32 - home_x).clamp(16.0, obs.map_width as f32 - 16.0);
+    let opp_z = (obs.map_height as f32 - home_z).clamp(16.0, obs.map_height as f32 - 16.0);
+    let capturable_derricks = obs
+        .oil_derricks
+        .iter()
+        .filter(|d| {
+            if d.team == obs.team_id {
+                return false;
+            }
+            let dh = (d.x - home_x).powi(2) + (d.z - home_z).powi(2);
+            let do_sq = (d.x - opp_x).powi(2) + (d.z - opp_z).powi(2);
+            dh <= do_sq * 1.05
+        })
+        .count();
+    let barracks_camped = attackers_near_base >= 3 && inf_count + tank_count * 2 < 4;
+
+    let desired_engs = if !allow_heavy_production || barracks_camped {
         1
-    } else if has_t2 && (budget >= 480.0 || obs.visible_scrap.len() >= 2 || base_bldg_critical) {
+    } else if has_t2
+        && ((tank_count + heli_count >= 2
+            && (capturable_derricks >= 1 || obs.visible_scrap.len() >= 2 || budget >= 520.0))
+            || base_bldg_critical)
+    {
         3
     } else {
         2
@@ -672,7 +715,7 @@ pub fn plan_production(
     let max_inf = if !allow_heavy_production {
         4
     } else if has_t2 {
-        let base_cap = ((unit_cap as f32 * 0.36).round() as usize).max(8);
+        let base_cap = ((unit_cap as f32 * 0.42).round() as usize).max(10);
         if enemy_air {
             base_cap.max(15)
         } else {

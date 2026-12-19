@@ -311,6 +311,7 @@ pub fn is_valid_build_site(
         && check_list(&obs.ally_buildings)
         && check_list(&obs.enemy_buildings)
         && check_list(&obs.civilian_buildings)
+        && check_list(&obs.oil_derricks)
 }
 
 /// Deterministic spiral search for a valid build site near `(anchor_x, anchor_z)`.
@@ -363,6 +364,7 @@ pub fn plan_production(
     genome: &BotGenome,
     intel: &ThreatIntel,
     rally_target: (f32, f32),
+    reserved_build_credits: f32,
     rallied_buildings: &mut Vec<u32>,
     pending_queues: &mut BTreeMap<u32, VecDeque<UnitKind>>,
     out_cmds: &mut Vec<(CommandPriority, PlayerCommand)>,
@@ -422,7 +424,7 @@ pub fn plan_production(
         return;
     }
 
-    let mut budget = obs.economy.credits;
+    let mut budget = (obs.economy.credits - reserved_build_credits).max(0.0);
     let has_factory = obs
         .my_buildings
         .iter()
@@ -441,14 +443,20 @@ pub fn plan_production(
         .any(|b| b.kind == BuildingKind::Helipad);
 
     let ua_r2 = genome.under_attack_radius * genome.under_attack_radius;
-    let under_attack = obs.enemy_units.iter().any(|e| {
-        e.kind != UnitKind::Engineer
+    let home_heavy_threat = obs.enemy_units.iter().any(|e| {
+        matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter)
             && obs.my_buildings.iter().any(|b| {
                 let dx = e.x - b.x;
                 let dz = e.z - b.z;
                 dx * dx + dz * dz < ua_r2
             })
     });
+    let my_bldg_damaged = obs
+        .my_buildings
+        .iter()
+        .any(|b| b.is_complete() && b.hp < b.max_hp * 0.90);
+    // Ignore 1 lone probing Infantry/scout so it doesn't stall Factory tech savings!
+    let under_attack = intel.attackers_near_home >= 2 || home_heavy_threat || my_bldg_damaged;
 
     let small_map = obs.map_width.min(obs.map_height) <= 210;
     let enemy_air_threat = intel.enemy_helis_seen > 0 || intel.enemy_has_helipad;
@@ -497,9 +505,12 @@ pub fn plan_production(
             }
         } else {
             // Second T2 building (e.g., Helipad after Factory):
-            // Reserve when countering enemy air (with >= 8 Infantry) or when naturally banked >= 1050cr with 5+ Tanks.
+            // Reserve when countering enemy air or naturally banked >= 1050cr with 5+ Tanks.
             let air_counter_save = enemy_air_threat && inf_alive >= 8 && budget >= 850.0;
-            if (air_counter_save || budget >= 1050.0) && !under_attack && !my_bldg_critical {
+            if (air_counter_save || (tank_alive >= 5 && budget >= 1050.0))
+                && !under_attack
+                && !my_bldg_critical
+            {
                 next_bldg.credit_cost() as f32
             } else {
                 0.0
@@ -602,7 +613,14 @@ pub fn plan_production(
         }
     }
 
-    // Reserve credits for Factory/Helipad so Barracks doesn't drain Tank credits into 45+ Infantry!
+    // Reserve credits for Factory/Helipad so Barracks doesn't drain Tank credits into excess Infantry!
+    // Keep a partial 240cr Tank buffer even while Factory has 1 Tank queued so Tank #2/#3 never stall.
+    let mut active_factory_buffer = false;
+    for b in &obs.my_buildings {
+        if b.is_complete() && b.kind == BuildingKind::Factory && b.queue_len >= 1 && tank_count < target_tanks {
+            active_factory_buffer = true;
+        }
+    }
     let heavy_reserve = if allow_heavy_production && (has_factory || has_helipad) {
         let min_inf_screen = if tank_count == 0 {
             4
@@ -616,6 +634,8 @@ pub fn plan_production(
                 UnitKind::Helicopter.credit_cost() as f32
             } else if need_reserve_tank {
                 UnitKind::Tank.credit_cost() as f32
+            } else if active_factory_buffer && !pure_air_enemy {
+                240.0
             } else {
                 0.0
             }
@@ -627,10 +647,13 @@ pub fn plan_production(
     };
     let mut inf_avail = (avail - heavy_reserve).max(0.0);
 
-    // Priority 2: Barracks produces Engineers (strictly capped via queue tracking!) and Infantry
+    // Priority 2: Barracks produces Engineers (capped via queue tracking!) and Infantry
+    let unowned_derrick = obs.oil_derricks.iter().any(|d| d.team != obs.team_id);
     let desired_engs = if !allow_heavy_production {
         1
     } else if has_any_factory && has_any_helipad && budget >= 900.0 {
+        3
+    } else if has_factory && unowned_derrick && tank_count >= 3 && budget >= 650.0 {
         3
     } else {
         2
@@ -641,10 +664,10 @@ pub fn plan_production(
     } else if pure_air_enemy {
         ((unit_cap as f32 * 0.55).round() as usize).max(14)
     } else if has_factory && has_helipad {
-        ((unit_cap as f32 * genome.inf_cap_ratio).round() as usize).max(8)
+        ((unit_cap as f32 * genome.inf_cap_ratio).round() as usize).clamp(7, 12)
     } else if has_factory || has_helipad {
-        let min_aa = if enemy_air_threat { 11 } else { 7 };
-        let scale_cap = (tank_count * 2 + 6).clamp(min_aa, 16);
+        let min_aa = if enemy_air_threat { 11 } else { 6 };
+        let scale_cap = (tank_count + 5).clamp(min_aa, if enemy_air_threat { 14 } else { 11 });
         scale_cap.min(((unit_cap as f32 * (genome.inf_cap_ratio + 0.10).min(0.75)).round() as usize).max(min_aa))
     } else if under_attack || intel.inf_rush_detected {
         (intel.enemy_inf_seen + 3).clamp(8, genome.pre_tech_inf_defense_cap)

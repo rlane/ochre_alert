@@ -6,6 +6,8 @@ Follow these operational rules to maximize AI strength per wall-minute and per t
 - Edit **ONLY** inside your assigned folder: `crates/rts-ai/src/competitors/<bot_id>/`.
 - You may split your code into clean submodules inside your folder (e.g., `economy.rs`, `combat.rs`, `scouting.rs`) for faster, cleaner edits.
 - Never touch `crates/rts-sim`, `crates/rts-arena`, shared `crates/rts-ai/src/*.rs`, or other competitors' folders.
+- **Original work only:** Do NOT copy source code from another competitor's directory (`crates/rts-ai/src/competitors/<other>/`). You may draw strategic inspiration from the neutral analysis reports, but all code in your folder must be written by you.
+- **No map-generator overfitting:** Do NOT hardcode spawn/Derrick coordinates or formulas from `crates/rts-sim/src/map_features.rs`. Use generic FoW scouting and static-terrain analysis (`obs.terrain`).
 - Strict FoW + 120 APM (`<= 120`/60s, `<= 6`/1s) are verified by `scripts/arena-worker.sh <bot_id> test`.
 
 ## 2. Fast 4-Core Collision-Free Build & Eval (`scripts/arena-worker.sh`)

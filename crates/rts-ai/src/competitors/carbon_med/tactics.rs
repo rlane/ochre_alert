@@ -487,6 +487,11 @@ impl TacticalMemory {
             self.recent_enemy_inf = self.recent_enemy_inf.saturating_sub(1);
             self.recent_enemy_tanks = self.recent_enemy_tanks.saturating_sub(1);
             self.recent_enemy_helis = self.recent_enemy_helis.saturating_sub(1);
+            if vis_helis < self.peak_enemy_air_seen
+                && obs.tick.saturating_sub(self.last_seen_enemy_air_tick.unwrap_or(0)) >= 320
+            {
+                self.peak_enemy_air_seen = self.peak_enemy_air_seen.saturating_sub(1).max(vis_helis);
+            }
         }
         self.recent_enemy_inf = self.recent_enemy_inf.max(vis_inf);
         self.recent_enemy_tanks = self.recent_enemy_tanks.max(vis_tanks);
@@ -818,9 +823,15 @@ pub fn micro_engineers(
     }
 
     let (home_x, home_z) = mem.home(obs);
+    let opp_x = (obs.map_width as f32 - home_x).clamp(16.0, obs.map_width as f32 - 16.0);
+    let opp_z = (obs.map_height as f32 - home_z).clamp(16.0, obs.map_height as f32 - 16.0);
+    let has_t2 = obs.my_buildings.iter().any(|b| {
+        matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad) && b.is_complete()
+    });
     let (safe_x, safe_z) = mem.safe_rear_point(obs);
     let mut assigned: BTreeSet<u32> = BTreeSet::new();
     let mut claimed_scrap: BTreeSet<u32> = BTreeSet::new();
+    let mut derrick_claims: BTreeMap<u32, usize> = BTreeMap::new();
 
     if let Some(pb) = mem.pending_build {
         assigned.insert(pb.engineer_id);
@@ -835,10 +846,10 @@ pub fn micro_engineers(
             .enemy_units
             .iter()
             .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, eng.x, eng.z) < 10.5 * 10.5);
-        let away_from_home = dist_sq(eng.x, eng.z, home_x, home_z) > 18.0 * 18.0;
+        let away_from_home = dist_sq(eng.x, eng.z, home_x, home_z) > 19.0 * 19.0;
         let enemy_fire_danger = away_from_home
             && obs.enemy_units.iter().any(|e| {
-                e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, eng.x, eng.z) < 19.5 * 19.5
+                e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, eng.x, eng.z) < 22.5 * 22.5
             });
 
         if tank_crush_danger || enemy_fire_danger {
@@ -1015,36 +1026,100 @@ pub fn micro_engineers(
         score(a).total_cmp(&score(b))
     });
 
+    // ALWAYS keep 1 dedicated Home-Guard Engineer anchored near home for instant 238+ HP/s combat repair
+    // and building construction so we NEVER lose all Engineers in midfield!
+    let enemy_near_home = obs
+        .enemy_units
+        .iter()
+        .any(|e| dist_sq(e.x, e.z, home_x, home_z) < 62.0 * 62.0);
+    let home_guard_id = engineers
+        .iter()
+        .filter(|e| !assigned.contains(&e.id))
+        .min_by(|a, b| {
+            dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))
+        })
+        .map(|e| e.id);
+
     for eng in &engineers {
         if assigned.contains(&eng.id) {
             continue;
         }
 
-        // Priority 3a: Always pull spare Engineers onto incomplete own foundations for 1.7x build speed!
+        // Check if this Engineer is already channeling an unowned Oil Derrick
+        let active_derrick = if eng.is_working() {
+            obs.oil_derricks
+                .iter()
+                .find(|d| d.team != obs.team_id && dist_sq(eng.x, eng.z, d.x, d.z) <= 6.8 * 6.8)
+        } else {
+            None
+        };
+        let derrick_nearly_done = active_derrick.is_some_and(|d| {
+            d.is_capturing() && d.garrison_count == obs.team_id && d.build_progress >= 0.78
+        });
+
+        // Priority 3a: Always pull spare Engineers onto incomplete own foundations for 1.7x build speed
+        //              (unless finishing the last <13s of an Oil Derrick capture!).
         let incomplete_own = obs
             .my_buildings
             .iter()
-            .find(|b| !b.is_complete() && dist_sq(eng.x, eng.z, b.x, b.z) <= 55.0 * 55.0);
-        if let Some(inc) = incomplete_own {
-            assigned.insert(eng.id);
-            if mem.needs_work_order(eng, inc.id, obs.tick, 28) {
+            .find(|b| !b.is_complete() && dist_sq(eng.x, eng.z, b.x, b.z) <= 68.0 * 68.0);
+        if !derrick_nearly_done {
+            if let Some(inc) = incomplete_own {
+                assigned.insert(eng.id);
+                if mem.needs_work_order(eng, inc.id, obs.tick, 28) {
+                    out_cmds.push(PrioritizedCmd::with_commit(
+                        CommandPriority::TacticalMicro,
+                        PlayerCommand::RepairOrAssist {
+                            player_id: obs.player_id,
+                            engineer_ids: vec![eng.id],
+                            building_id: inc.id,
+                            shift_queue: false,
+                        },
+                        CommitAction::UnitOrder {
+                            unit_ids: vec![eng.id],
+                            kind_tag: ORDER_WORK,
+                            target_id: inc.id,
+                            x: inc.x,
+                            z: inc.z,
+                        },
+                    ));
+                }
+                continue;
+            }
+        }
+
+        // Recall pre-T2 Derrick Engineer at >= 1760 cr (if < 78% captured) so BOTH Engineers co-op build Factory!
+        if !has_t2
+            && obs.economy.credits >= 1760.0
+            && !derrick_nearly_done
+            && dist_sq(eng.x, eng.z, home_x, home_z) > 16.0 * 16.0
+        {
+            if mem.needs_move_order(eng, safe_x, safe_z, obs.tick, 24, 3.0) {
                 out_cmds.push(PrioritizedCmd::with_commit(
                     CommandPriority::TacticalMicro,
-                    PlayerCommand::RepairOrAssist {
+                    PlayerCommand::Move {
                         player_id: obs.player_id,
-                        engineer_ids: vec![eng.id],
-                        building_id: inc.id,
+                        unit_ids: vec![eng.id],
+                        x: safe_x,
+                        z: safe_z,
                         shift_queue: false,
                     },
                     CommitAction::UnitOrder {
                         unit_ids: vec![eng.id],
-                        kind_tag: ORDER_WORK,
-                        target_id: inc.id,
-                        x: inc.x,
-                        z: inc.z,
+                        kind_tag: ORDER_MOVE,
+                        target_id: 0,
+                        x: safe_x,
+                        z: safe_z,
                     },
                 ));
             }
+            assigned.insert(eng.id);
+            continue;
+        }
+
+        if let Some(d) = active_derrick {
+            *derrick_claims.entry(d.id).or_insert(0) += 1;
+            assigned.insert(eng.id);
             continue;
         }
 
@@ -1111,43 +1186,65 @@ pub fn micro_engineers(
             continue;
         }
 
-        // 4. Safe High-Value Scrap Reclamation (200-cr Tank & 325-cr Heli wrecks!)
-        //    Only venture past 70 tiles from home if friendly combat units control the sector!
-        let scrap_r2 = 165.0 * 165.0;
-        let best_scrap = obs
-            .visible_scrap
-            .iter()
-            .filter(|s| {
-                if claimed_scrap.contains(&s.id) || dist_sq(eng.x, eng.z, s.x, s.z) > scrap_r2 {
-                    return false;
-                }
-                let enemy_near = obs.enemy_units.iter().any(|e| {
-                    e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, s.x, s.z) < 25.0 * 25.0
-                });
-                if enemy_near {
-                    return false;
-                }
-                let enemy_bldg_near = obs.enemy_buildings.iter().any(|b| {
-                    b.kind.is_production() && dist_sq(b.x, b.z, s.x, s.z) < 23.0 * 23.0
-                });
-                if enemy_bldg_near {
-                    return false;
-                }
-                let near_home = dist_sq(home_x, home_z, s.x, s.z) <= 72.0 * 72.0;
-                let escorted = obs
-                    .my_units
-                    .iter()
-                    .chain(obs.ally_units.iter())
-                    .any(|a| a.kind != UnitKind::Engineer && dist_sq(a.x, a.z, s.x, s.z) < 28.0 * 28.0);
-                near_home || escorted
-            })
-            .min_by(|a, b| {
-                let sa = (dist_sq(eng.x, eng.z, a.x, a.z).sqrt() + 10.0)
-                    / (a.credit_value.max(50) as f32);
-                let sb = (dist_sq(eng.x, eng.z, b.x, b.z).sqrt() + 10.0)
-                    / (b.credit_value.max(50) as f32);
-                sa.total_cmp(&sb)
-            });
+        // 4. Safe High-Value Scrap Reclamation (Home-Guard stays <= 56 tiles; Field Engineers venture with escort!)
+        let is_home_guard = Some(eng.id) == home_guard_id;
+        let allow_scrap = !is_home_guard
+            || (!enemy_near_home && obs.economy.credits < 1850.0 && mem.pending_build.is_none());
+        let scrap_r2 = if is_home_guard { 60.0 * 60.0 } else { 185.0 * 185.0 };
+        let best_scrap = if allow_scrap {
+            obs.visible_scrap
+                .iter()
+                .filter(|s| {
+                    if claimed_scrap.contains(&s.id) || dist_sq(eng.x, eng.z, s.x, s.z) > scrap_r2 {
+                        return false;
+                    }
+                    let dh2 = dist_sq(home_x, home_z, s.x, s.z);
+                    if is_home_guard && dh2 > 56.0 * 56.0 {
+                        return false;
+                    }
+                    let mx = (eng.x + s.x) * 0.5;
+                    let mz = (eng.z + s.z) * 0.5;
+                    let enemy_near = obs.enemy_units.iter().any(|e| {
+                        e.kind != UnitKind::Engineer
+                            && (dist_sq(e.x, e.z, s.x, s.z) < 25.5 * 25.5
+                                || dist_sq(e.x, e.z, mx, mz) < 19.5 * 19.5)
+                    });
+                    if enemy_near {
+                        return false;
+                    }
+                    let enemy_bldg_near = obs.enemy_buildings.iter().any(|b| {
+                        b.kind.is_production() && dist_sq(b.x, b.z, s.x, s.z) < 24.0 * 24.0
+                    });
+                    if enemy_bldg_near {
+                        return false;
+                    }
+                    let do2 = dist_sq(opp_x, opp_z, s.x, s.z);
+                    let near_home = if is_home_guard {
+                        dh2 <= 56.0 * 56.0
+                    } else {
+                        dh2 <= 96.0 * 96.0 && dh2 <= do2 * 1.02
+                    };
+                    let escorted = !is_home_guard
+                        && obs
+                            .my_units
+                            .iter()
+                            .chain(obs.ally_units.iter())
+                            .any(|a| {
+                                a.kind != UnitKind::Engineer
+                                    && dist_sq(a.x, a.z, s.x, s.z) < 34.0 * 34.0
+                            });
+                    near_home || escorted
+                })
+                .min_by(|a, b| {
+                    let sa = (dist_sq(eng.x, eng.z, a.x, a.z).sqrt() + 10.0)
+                        / (a.credit_value.max(50) as f32);
+                    let sb = (dist_sq(eng.x, eng.z, b.x, b.z).sqrt() + 10.0)
+                        / (b.credit_value.max(50) as f32);
+                    sa.total_cmp(&sb)
+                })
+        } else {
+            None
+        };
 
         if let Some(scrap) = best_scrap {
             claimed_scrap.insert(scrap.id);
@@ -1161,7 +1258,7 @@ pub fn micro_engineers(
                         scrap_id: scrap.id,
                         x: scrap.x,
                         z: scrap.z,
-                        radius: 38.0,
+                        radius: if is_home_guard { 28.0 } else { 36.0 },
                         shift_queue: false,
                     },
                     CommitAction::UnitOrder {
@@ -1174,6 +1271,116 @@ pub fn micro_engineers(
                 ));
             }
             continue;
+        }
+
+        // 4b. Oil Derrick Capture & Contest (`+1.0 cr/s` team-wide income, 60s / net_engineers via RepairOrAssist!):
+        //     - Home-Guard NEVER leaves base for Derricks!
+        //     - Pre-T2: Field Engineer captures safe friendly-pocket Derricks (<= 64 tiles) while < 1650 cr.
+        //     - Post-T2: Field Engineers capture safe-side Derricks unescorted or contested midfield Derricks
+        //       ONLY when actively escorted by >= 2 combat units or >= 1 friendly Tank!
+        let can_dispatch_derrick = if is_home_guard {
+            false
+        } else if !has_t2 {
+            !mem.enemy_rush_detected && obs.economy.credits < 1650.0
+        } else {
+            true
+        };
+        if can_dispatch_derrick {
+            let max_per_derrick = if engineers.len() >= 3 { 2 } else { 1 };
+            let best_derrick = obs
+                .oil_derricks
+                .iter()
+                .filter(|d| {
+                    if d.team == obs.team_id {
+                        return false;
+                    }
+                    let cur_claims = derrick_claims.get(&d.id).copied().unwrap_or(0);
+                    if cur_claims >= max_per_derrick {
+                        return false;
+                    }
+                    let dh2 = dist_sq(home_x, home_z, d.x, d.z);
+                    let do2 = dist_sq(opp_x, opp_z, d.x, d.z);
+                    if !has_t2 && (dh2 > 64.0 * 64.0 || dh2 > do2 * 0.55) {
+                        return false;
+                    }
+                    let mx = (eng.x + d.x) * 0.5;
+                    let mz = (eng.z + d.z) * 0.5;
+                    let enemy_near = obs.enemy_units.iter().any(|e| {
+                        e.kind != UnitKind::Engineer
+                            && (dist_sq(e.x, e.z, d.x, d.z) < 26.0 * 26.0
+                                || dist_sq(e.x, e.z, mx, mz) < 19.5 * 19.5)
+                    });
+                    if enemy_near {
+                        return false;
+                    }
+                    let enemy_bldg_near = obs.enemy_buildings.iter().any(|b| {
+                        b.kind.is_production() && dist_sq(b.x, b.z, d.x, d.z) < 25.0 * 25.0
+                    });
+                    if enemy_bldg_near {
+                        return false;
+                    }
+                    let safe_our_side = dh2 <= 84.0 * 84.0 && dh2 <= do2 * 0.60;
+                    let mut combat_escort = 0usize;
+                    let mut tank_escort = false;
+                    for a in obs.my_units.iter().chain(obs.ally_units.iter()) {
+                        if a.kind != UnitKind::Engineer && dist_sq(a.x, a.z, d.x, d.z) < 28.0 * 28.0 {
+                            combat_escort += 1;
+                            if a.kind == UnitKind::Tank {
+                                tank_escort = true;
+                            }
+                        }
+                    }
+                    let escorted = tank_escort || combat_escort >= 2;
+                    if cur_claims >= 1 && !escorted && !safe_our_side {
+                        return false;
+                    }
+                    safe_our_side || escorted
+                })
+                .min_by(|a, b| {
+                    let score = |d: &ObservedBuilding| -> f32 {
+                        let dist = dist_sq(eng.x, eng.z, d.x, d.z).sqrt();
+                        // Strongly prioritize finishing a partially-captured Derrick before it decays!
+                        let prog_bonus = if d.is_capturing() && d.garrison_count == obs.team_id {
+                            -35.0 * d.build_progress
+                        } else {
+                            0.0
+                        };
+                        // Stealing an enemy Derrick is a 2.0 cr/s net swing!
+                        let steal_bonus = if d.team != NEUTRAL_ID { -14.0 } else { 0.0 };
+                        let coop_bonus =
+                            if derrick_claims.get(&d.id).copied().unwrap_or(0) == 1 {
+                                -10.0
+                            } else {
+                                0.0
+                            };
+                        dist + prog_bonus + steal_bonus + coop_bonus
+                    };
+                    score(a).total_cmp(&score(b))
+                });
+
+            if let Some(derrick) = best_derrick {
+                *derrick_claims.entry(derrick.id).or_insert(0) += 1;
+                assigned.insert(eng.id);
+                if mem.needs_work_order(eng, derrick.id, obs.tick, 32) {
+                    out_cmds.push(PrioritizedCmd::with_commit(
+                        CommandPriority::TacticalMicro,
+                        PlayerCommand::RepairOrAssist {
+                            player_id: obs.player_id,
+                            engineer_ids: vec![eng.id],
+                            building_id: derrick.id,
+                            shift_queue: false,
+                        },
+                        CommitAction::UnitOrder {
+                            unit_ids: vec![eng.id],
+                            kind_tag: ORDER_WORK,
+                            target_id: derrick.id,
+                            x: derrick.x,
+                            z: derrick.z,
+                        },
+                    ));
+                }
+                continue;
+            }
         }
 
         // 5. Safe-perimeter Auto-Repair & Auto-Reclaim (kept tightly near home so idle Engineers never wander into midfield)
@@ -1283,7 +1490,7 @@ pub fn micro_infantry(
     //      so we NEVER bleed replacement Infantry 1-by-1 into an enemy rush!
     //    - Post-T2: assign to accompany an advancing Tank wave to unlock 20..24 tile Tank range!
     let allow_spotter_assign = if !has_t2 {
-        !mem.pre_t2_spotter_used && !mem.enemy_rush_detected && !small_map
+        !mem.pre_t2_spotter_used && !mem.enemy_rush_detected
     } else {
         !attacking_tanks.is_empty()
     };
@@ -1404,11 +1611,39 @@ pub fn micro_infantry(
                 let dx = mcx - home_x;
                 let dz = mcz - home_z;
                 let d = (dx * dx + dz * dz).sqrt().max(1.0);
-                let trip_d = (d * 0.42).clamp(38.0, 56.0);
-                let raw_x = (home_x + (dx / d) * trip_d).clamp(8.0, obs.map_width as f32 - 8.0);
-                let raw_z = (home_z + (dz / d) * trip_d).clamp(8.0, obs.map_height as f32 - 8.0);
-                find_nearby_forest_tile(obs, raw_x, raw_z, 14, &claimed_forest)
-                    .unwrap_or_else(|| obs.find_nearest_fair_passable(UnitKind::Infantry, raw_x, raw_z, 8))
+                let base_ang = dz.atan2(dx);
+                let trip_d = if small_map {
+                    25.0
+                } else {
+                    (d * 0.42).clamp(38.0, 56.0)
+                };
+                // Early sweep of our two lateral midfield wings (+-38 deg) uncovers friendly-side Oil Derricks!
+                let mut target_pt = None;
+                if obs.tick < 2800 {
+                    for wing in [0.66_f32, -0.66_f32] {
+                        let ang = base_ang + wing;
+                        let wx = (home_x + ang.cos() * (trip_d * 1.05))
+                            .clamp(10.0, obs.map_width as f32 - 10.0);
+                        let wz = (home_z + ang.sin() * (trip_d * 1.05))
+                            .clamp(10.0, obs.map_height as f32 - 10.0);
+                        let (fx, fz) =
+                            obs.find_nearest_fair_passable(UnitKind::Infantry, wx, wz, 8);
+                        if obs.fow_at(fx, fz) == FowState::Unexplored {
+                            target_pt = Some((fx, fz));
+                            break;
+                        }
+                    }
+                }
+                target_pt.unwrap_or_else(|| {
+                    let raw_x =
+                        (home_x + (dx / d) * trip_d).clamp(8.0, obs.map_width as f32 - 8.0);
+                    let raw_z =
+                        (home_z + (dz / d) * trip_d).clamp(8.0, obs.map_height as f32 - 8.0);
+                    find_nearby_forest_tile(obs, raw_x, raw_z, 12, &claimed_forest)
+                        .unwrap_or_else(|| {
+                            obs.find_nearest_fair_passable(UnitKind::Infantry, raw_x, raw_z, 8)
+                        })
+                })
             };
             claimed_forest.push(desired_spot);
             if mem.needs_move_order(inf, desired_spot.0, desired_spot.1, obs.tick, 36, 2.6) {
@@ -1869,6 +2104,7 @@ pub fn micro_tanks(
     let mut attack_tanks: Vec<u32> = Vec::new();
     let mut staging_tanks: Vec<u32> = Vec::new();
     let mut tank_attack_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut eng_snipe_assigned = false;
 
     for tank in &tanks {
         let is_attacker = mem.is_attacker(tank.id);
@@ -2030,7 +2266,8 @@ pub fn micro_tanks(
         let mut has_fort_close = false;
         for e in &obs.enemy_units {
             if e.kind == UnitKind::Infantry && !e.is_garrisoned() {
-                if dist_sq(tank.x, tank.z, e.x, e.z) < 15.0 * 15.0 {
+                let d2 = dist_sq(tank.x, tank.z, e.x, e.z);
+                if d2 < 15.0 * 15.0 {
                     threat_sum_x += e.x;
                     threat_sum_z += e.z;
                     close_inf_cnt += 1;
@@ -2040,9 +2277,9 @@ pub fn micro_tanks(
                 }
             }
         }
-        if close_inf_cnt >= 2
-            || (close_inf_cnt >= 1 && (has_fort_close || tank.hp < tank.max_hp * 0.62))
-        {
+        let should_kite_bazooka = close_inf_cnt >= 2
+            || (close_inf_cnt >= 1 && (has_fort_close || tank.hp < tank.max_hp * 0.62));
+        if should_kite_bazooka {
             let ex = threat_sum_x / (close_inf_cnt as f32);
             let ez = threat_sum_z / (close_inf_cnt as f32);
             let away_x = tank.x - ex;
@@ -2111,14 +2348,25 @@ pub fn micro_tanks(
             continue;
         }
 
-        // 1c. High-Value Focus Fire: Snipe repairing enemy Engineers (60 HP -> 1 shell stops 140+ HP/s!)
-        //     and Lanchester-focus lowest-HP enemy Tanks!
+        // 1c. High-Value Focus Fire (Immune to disposable Engineer bait during Tank duels!):
+        //     When enemy Tanks are in cannon range, assign at most 1 Tank to snipe an actively working
+        //     enemy Engineer while ALL OTHER Tanks Lanchester-focus the lowest-HP enemy Tank!
+        let enemy_tank_near = obs
+            .enemy_units
+            .iter()
+            .any(|e| e.kind == UnitKind::Tank && dist_sq(tank.x, tank.z, e.x, e.z) < 24.5 * 24.5);
         let prio_unit = obs
             .enemy_units
             .iter()
             .filter(|e| {
-                matches!(e.kind, UnitKind::Engineer | UnitKind::Tank)
-                    && dist_sq(tank.x, tank.z, e.x, e.z) < 24.5 * 24.5
+                if dist_sq(tank.x, tank.z, e.x, e.z) >= 24.5 * 24.5 {
+                    return false;
+                }
+                match e.kind {
+                    UnitKind::Tank => true,
+                    UnitKind::Engineer => !enemy_tank_near || (e.is_working() && !eng_snipe_assigned),
+                    _ => false,
+                }
             })
             .min_by(|a, b| {
                 let score = |e: &ObservedUnit| -> f32 {
@@ -2134,9 +2382,10 @@ pub fn micro_tanks(
             });
 
         if let Some(target) = prio_unit {
+            if target.kind == UnitKind::Engineer {
+                eng_snipe_assigned = true;
+            }
             let d2 = dist_sq(tank.x, tank.z, target.x, target.z);
-            // If stationary in 18.2..23.2 range and NO other enemy is closer than `target`,
-            // standing still fires at `target` with 2x tighter stationary spread without walking forward!
             let closer_distraction = obs.enemy_units.iter().any(|o| {
                 o.id != target.id
                     && !o.kind.is_air()
@@ -2157,11 +2406,6 @@ pub fn micro_tanks(
             }
             continue;
         }
-
-        let enemy_tank_near = obs
-            .enemy_units
-            .iter()
-            .any(|e| e.kind == UnitKind::Tank && dist_sq(tank.x, tank.z, e.x, e.z) < 24.5 * 24.5);
 
         // 1d. Enemy-Side Scrap Crush Denial: if an enemy-controlled 200+ cr scrap pile sits right next
         //     to our Tank inside enemy territory (where our unarmed Engineers can't safely reach it),
@@ -2216,7 +2460,7 @@ pub fn micro_tanks(
             .enemy_buildings
             .iter()
             .filter(|b| {
-                let finishing_blow = b.hp < b.max_hp * 0.42;
+                let finishing_blow = b.hp < b.max_hp * if tanks.len() >= 3 { 0.52 } else { 0.42 };
                 let enemy_tank_guarding = obs.enemy_units.iter().any(|e| {
                     e.kind == UnitKind::Tank && dist_sq(e.x, e.z, b.x, b.z) < 19.0 * 19.0
                 });
@@ -2995,8 +3239,27 @@ fn pick_ground_combat_target(
         return (threat.x, threat.z);
     }
 
-    // 1b. Defensive forward staging arc when holding for a cohesive combined-arms wave
+    // 1b. Defensive forward staging arc (or intercept lone raiders stealing our natural Oil Derricks!)
     if !is_attacker {
+        if let Some(raider) = obs
+            .enemy_units
+            .iter()
+            .filter(|e| {
+                (!prefer_buildings || !e.kind.is_air())
+                    && obs.oil_derricks.iter().any(|d| {
+                        (d.team == obs.team_id
+                            || (d.is_capturing() && d.garrison_count == obs.team_id))
+                            && dist_sq(d.x, d.z, home_x, home_z) <= 74.0 * 74.0
+                            && dist_sq(e.x, e.z, d.x, d.z) <= 18.0 * 18.0
+                    })
+            })
+            .min_by(|a, b| {
+                dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))
+            })
+        {
+            return (raider.x, raider.z);
+        }
+
         let has_t2 = obs.my_buildings.iter().any(|b| {
             matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad) && b.is_complete()
         });

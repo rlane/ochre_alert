@@ -5,7 +5,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rts_sim::types::{BuildingKind, FowState, PlayerCommand, TerrainCell, UnitKind, HELI_MAX_ROCKETS};
+use rts_sim::types::{
+    BuildingKind, FowState, PlayerCommand, TerrainCell, UnitKind, HELI_MAX_ROCKETS, NEUTRAL_ID,
+};
 
 use crate::observe::BotObservation;
 
@@ -33,6 +35,9 @@ pub struct EnemyIntel {
     pub ally_under_attack: bool,
     pub own_under_attack: bool,
     pub own_bldg_taking_heavy_dmg: bool,
+    pub has_unowned_derrick: bool,
+    /// World coordinates of an Oil Derrick currently being captured by an enemy team.
+    pub enemy_capturing_derrick: Option<(f32, f32)>,
 }
 
 /// Persistent deterministic tactical memory for a single `neon_high` bot.
@@ -57,12 +62,17 @@ pub struct TacticalMemory {
     /// Units released into an active combined-arms assault wave.
     pub committed_attackers: BTreeSet<u32>,
     pub wave_state_tick: u32,
+    /// Cooldown tick after a Lanchester wave abort/regroup before releasing the next push.
+    pub regroup_until_tick: u32,
+    /// Sticky pullback window per wounded Tank (`tank_id -> hold_back_until_tick`).
+    pub wounded_retreat_until: BTreeMap<u32, u32>,
     /// Cooldown tick per unit ID to prevent redundant order spam.
     pub last_order_tick: BTreeMap<u32, u32>,
     /// Last move target issued per unit ID (for redundant-move deduplication).
     pub last_move_target: BTreeMap<u32, (f32, f32)>,
-    /// Dedicated early scout Infantry ID (reveals enemy base & build order).
+    /// Dedicated early scout Infantry ID (discovers natural Oil Derricks & enemy posture safely).
     pub scout_unit_id: Option<u32>,
+    pub scout_waypoint_idx: usize,
     pub early_scout_sent: bool,
     pub scout_phase: u32,
     /// Latches true once we commit to banking for our first Helipad so 1 dead unit doesn't thrash it.
@@ -157,6 +167,8 @@ impl TacticalMemory {
         if obs.tick % 80 == 0 {
             self.last_order_tick.retain(|id, _| alive_ids.contains(id));
             self.last_move_target.retain(|id, _| alive_ids.contains(id));
+            self.wounded_retreat_until
+                .retain(|id, until| alive_ids.contains(id) && *until > obs.tick);
         }
 
         // 6. Track visible enemy production buildings in memory, prune cleared ones in live vision.
@@ -319,11 +331,128 @@ impl TacticalMemory {
         self.intel.own_bldg_taking_heavy_dmg = obs
             .my_buildings
             .iter()
-            .any(|b| b.is_complete() && b.hp < b.max_hp * 0.72);
+            .any(|b| b.is_complete() && b.hp < b.max_hp * 0.80);
+
+        self.intel.has_unowned_derrick = obs.oil_derricks.iter().any(|d| d.team != obs.team_id);
+        let (hx, hz) = self.home(obs);
+        self.intel.enemy_capturing_derrick = obs
+            .oil_derricks
+            .iter()
+            .filter(|d| {
+                d.is_capturing()
+                    && d.garrison_count != obs.team_id
+                    && d.garrison_count != NEUTRAL_ID
+            })
+            .min_by(|a, b| dist_sq(hx, hz, a.x, a.z).total_cmp(&dist_sq(hx, hz, b.x, b.z)))
+            .map(|d| (d.x, d.z));
     }
 
     fn update_wave_commitment(&mut self, obs: &BotObservation<'_>, alive_ids: &BTreeSet<u32>) {
         self.committed_attackers.retain(|id| alive_ids.contains(id));
+        let (hx, hz) = self.home(obs);
+
+        // 1. Lanchester Wave Abort & Survivor Recall:
+        //    If our forward wave is locally outgunned (or collapsed to a lone Tank far from home),
+        //    pull survivors back to staging to merge with fresh reinforcements instead of wiping
+        //    and donating 400-600 cr of Tank scrap!
+        if !self.committed_attackers.is_empty() {
+            let mut atk_x = 0.0_f32;
+            let mut atk_z = 0.0_f32;
+            let mut atk_n = 0usize;
+            let mut atk_tanks = 0usize;
+            let mut atk_helis = 0usize;
+            for u in &obs.my_units {
+                if !self.committed_attackers.contains(&u.id) || u.is_garrisoned() {
+                    continue;
+                }
+                match u.kind {
+                    UnitKind::Tank => {
+                        atk_x += u.x;
+                        atk_z += u.z;
+                        atk_n += 1;
+                        atk_tanks += 1;
+                    }
+                    UnitKind::Helicopter if u.rocket_count > 0 => {
+                        atk_x += u.x;
+                        atk_z += u.z;
+                        atk_n += 1;
+                        atk_helis += 1;
+                    }
+                    UnitKind::Infantry => {
+                        atk_x += u.x;
+                        atk_z += u.z;
+                        atk_n += 1;
+                    }
+                    _ => {}
+                }
+            }
+            if atk_n > 0 {
+                let cx = atk_x / atk_n as f32;
+                let cz = atk_z / atk_n as f32;
+                let forward_dist_sq = dist_sq(hx, hz, cx, cz);
+                if forward_dist_sq > 50.0 * 50.0 {
+                    let finishing_enemy_bldg = obs.enemy_buildings.iter().any(|b| {
+                        b.kind.is_production()
+                            && b.hp < b.max_hp * 0.45
+                            && dist_sq(b.x, b.z, cx, cz) < 34.0 * 34.0
+                    });
+                    if !finishing_enemy_bldg {
+                        let mut my_pwr = 0.0_f32;
+                        for u in obs.my_units.iter().chain(obs.ally_units.iter()) {
+                            if u.is_garrisoned() || dist_sq(u.x, u.z, cx, cz) > 36.0 * 36.0 {
+                                continue;
+                            }
+                            let hpf = (u.hp / u.max_hp.max(1.0)).clamp(0.25, 1.0);
+                            my_pwr += match u.kind {
+                                UnitKind::Tank => 4.2 * hpf,
+                                UnitKind::Helicopter if u.rocket_count > 0 => 4.0 * hpf,
+                                UnitKind::Infantry => 1.0 * hpf,
+                                _ => 0.0,
+                            };
+                        }
+                        let mut en_pwr = 0.0_f32;
+                        let mut en_seen = 0usize;
+                        for e in &obs.enemy_units {
+                            if dist_sq(e.x, e.z, cx, cz) > 36.0 * 36.0 {
+                                continue;
+                            }
+                            let hpf = (e.hp / e.max_hp.max(1.0)).clamp(0.25, 1.0);
+                            let w = match e.kind {
+                                UnitKind::Tank => 4.2 * hpf,
+                                UnitKind::Helicopter => 3.6 * hpf,
+                                UnitKind::Infantry => {
+                                    (if e.is_fortified() || e.is_garrisoned() { 1.5 } else { 1.0 })
+                                        * hpf
+                                }
+                                UnitKind::Engineer => 0.0,
+                            };
+                            if w > 0.0 {
+                                en_pwr += w;
+                                en_seen += 1;
+                            }
+                        }
+                        let in_enemy_base = obs.enemy_buildings.iter().any(|b| {
+                            b.kind.is_production() && dist_sq(b.x, b.z, cx, cz) < 30.0 * 30.0
+                        });
+                        if in_enemy_base && en_seen > 0 {
+                            en_pwr += 2.2;
+                        }
+                        let thresh = if in_enemy_base { 1.08 } else { 1.22 };
+                        let lone_tank_exposed = atk_tanks == 1
+                            && atk_helis == 0
+                            && atk_n <= 2
+                            && en_seen >= 1
+                            && forward_dist_sq > 58.0 * 58.0;
+                        if (en_seen > 0 && en_pwr > my_pwr * thresh) || lone_tank_exposed {
+                            self.committed_attackers.clear();
+                            self.regroup_until_tick = obs.tick + 130;
+                            self.wave_state_tick = obs.tick;
+                            return;
+                        }
+                    }
+                }
+            }
+        }
 
         let mut reserve_ids: Vec<u32> = Vec::new();
         let mut reserve_power = 0usize;
@@ -376,42 +505,43 @@ impl TacticalMemory {
 
         let near_cap = (obs.economy.unit_count as usize) * 4 >= (obs.economy.unit_cap as usize) * 3;
         let waited_long = obs.tick.saturating_sub(self.wave_state_tick) >= 540;
+        let in_regroup_cd = obs.tick < self.regroup_until_tick;
 
-        // CRITICAL ANTI-TRICKLE & SCRAP-PRESERVATION RULE:
-        // Never send a weak 2-Tank wave into an enemy base to die and donate 400-600 cr of scrap!
-        // Hold for a decisive 3-Tank (+ Infantry) timing wave that:
-        //   (a) catches any enemy 2-Tank attack on OUR side of the map for +400 cr free scrap, and
-        //   (b) overwhelms enemy defenders + Engineers when we counter-push!
         let release_for_ally_defense = self.intel.ally_under_attack
             && !self.intel.own_under_attack
             && (reserve_tanks >= 2 || reserve_power >= 5);
 
         let release_wave = if !has_t2 {
-            // Pre-Factory discipline: hold opening Infantry defensively at home/forest/garrison
-            // until Factory completes, unless we massed a huge 10+ Infantry push or near cap.
             release_for_ally_defense || reserve_inf >= 10 || (near_cap && reserve_power >= 5)
+        } else if in_regroup_cd && !release_for_ally_defense && !near_cap {
+            false
         } else {
             let base_safe_to_push =
                 self.intel.enemy_tanks_near_base == 0 && self.intel.enemy_inf_near_base < 4;
             let enemy_air_only = self.intel.enemy_has_air && !self.intel.enemy_has_armor;
             let first_wave_ready = if enemy_air_only {
-                // Against pure Air, ALWAYS push with a lethal AA Infantry umbrella (7+ Inf)
-                // so enemy Helicopters explode if they try to snipe our Tanks!
                 (reserve_inf >= 7 && reserve_tanks >= 1)
                     || (reserve_inf >= 6 && reserve_tanks >= 2)
                     || reserve_inf >= 10
                     || (reserve_helis >= 2 && reserve_inf >= 4)
             } else {
-                (reserve_tanks >= 3 && (reserve_inf >= 2 || reserve_helis >= 1))
-                    || reserve_tanks >= 4
+                // Hold for a decisive 4-Tank (+ Infantry) timing wave so we:
+                // 1) Leverage our Oil Derrick +10-20% eco lead instead of donating 600cr scrap
+                //    into a defended enemy base with only 3 Tanks, and
+                // 2) Catch enemy 3-Tank pushes on OUR half for +600cr free scrap -> counter-sweep!
+                (reserve_tanks >= 4 && (reserve_inf >= 2 || reserve_helis >= 1))
+                    || reserve_tanks >= 5
+                    || (self.intel.enemy_inf_rush
+                        && !self.intel.enemy_has_armor
+                        && reserve_tanks >= 2
+                        && reserve_inf >= 4)
             };
             release_for_ally_defense
                 || (base_safe_to_push && first_wave_ready)
-                || (base_safe_to_push && reserve_power >= 12 && (reserve_tanks >= 2 || reserve_helis >= 2))
-                || (base_safe_to_push && committed_tanks_alive >= 2 && (reserve_tanks >= 1 && reserve_power >= 4))
-                || (base_safe_to_push && committed_tanks_alive >= 3 && reserve_power >= 4)
+                || (base_safe_to_push && reserve_power >= 15 && (reserve_tanks >= 3 || reserve_helis >= 2))
+                || (base_safe_to_push && committed_tanks_alive >= 3 && (reserve_tanks >= 1 && reserve_power >= 4))
                 || (near_cap && reserve_power >= 4)
-                || (base_safe_to_push && waited_long && (reserve_tanks >= 2 || reserve_power >= 9))
+                || (base_safe_to_push && waited_long && (reserve_tanks >= 3 || reserve_power >= 11))
         };
 
         if release_wave && !reserve_ids.is_empty() {
@@ -547,6 +677,74 @@ impl TacticalMemory {
         let sx = (hx + (dx / d) * staging_dist).clamp(8.0, obs.map_width as f32 - 8.0);
         let sz = (hz + (dz / d) * staging_dist).clamp(8.0, obs.map_height as f32 - 8.0);
         obs.find_nearest_fair_passable(UnitKind::Tank, sx, sz, 10)
+    }
+
+    /// Static-terrain-guided scout waypoints on our half of the map:
+    /// 1) Highest walkable hilltop on our half (natural hilltop Oil Derrick site)
+    /// 2) Left & right off-road flank clearings on our half (guarantees Oil Derrick discovery on
+    ///    ALL biomes including SnowyAlpine & both mirrored spawn sides!)
+    /// Strictly uses static `obs.terrain.sample_height` and `is_terrain_passable` (100% FoW-fair!).
+    pub fn natural_scout_waypoints(&self, obs: &BotObservation<'_>) -> [(f32, f32); 3] {
+        let (hx, hz) = self.home(obs);
+        let (ox, oz) = self.mirrored_enemy_corner(obs);
+        let cx = obs.map_width as f32 * 0.5;
+        let cz = obs.map_height as f32 * 0.5;
+        let w = obs.map_width as i32;
+        let h = obs.map_height as i32;
+
+        // 1. Find highest walkable hilltop on our half of the map (30..105 tiles from home)
+        let mut best_hill: Option<(f32, f32, f32)> = None;
+        for iz in (12..h - 12).step_by(4) {
+            for ix in (12..w - 12).step_by(4) {
+                let fx = ix as f32 + 0.5;
+                let fz = iz as f32 + 0.5;
+                let dh2 = dist_sq(hx, hz, fx, fz);
+                if dh2 < 30.0 * 30.0 || dh2 > 105.0 * 105.0 {
+                    continue;
+                }
+                let do2 = dist_sq(ox, oz, fx, fz);
+                if dh2 > do2 * 0.90 {
+                    continue;
+                }
+                if !obs.terrain.is_terrain_passable(UnitKind::Engineer, fx, fz) {
+                    continue;
+                }
+                let elev = obs.terrain.sample_height(fx, fz);
+                let score = elev * 14.0 - dh2.sqrt() * 0.06;
+                if best_hill.is_none_or(|b| score > b.0) {
+                    best_hill = Some((score, fx, fz));
+                }
+            }
+        }
+        let wp1 = best_hill
+            .map(|(_, x, z)| (x, z))
+            .unwrap_or_else(|| {
+                let rx = (hx * 0.55 + cx * 0.45).clamp(12.0, obs.map_width as f32 - 12.0);
+                let rz = (hz * 0.55 + cz * 0.45).clamp(12.0, obs.map_height as f32 - 12.0);
+                obs.find_nearest_fair_passable(UnitKind::Infantry, rx, rz, 8)
+            });
+
+        // 2 & 3. Both perpendicular off-road flank clearings on our half of the map
+        let to_cx = cx - hx;
+        let to_cz = cz - hz;
+        let to_len = (to_cx * to_cx + to_cz * to_cz).sqrt().max(1.0);
+        let fwd_x = to_cx / to_len;
+        let fwd_z = to_cz / to_len;
+        let perp_x = -fwd_z;
+        let perp_z = fwd_x;
+        let wp1_dot = (wp1.0 - cx) * perp_x + (wp1.1 - cz) * perp_z;
+        let s1 = if wp1_dot >= 0.0 { -1.0 } else { 1.0 };
+        let flank_lat = (obs.map_width.min(obs.map_height) as f32 * 0.27).clamp(48.0, 82.0);
+        let flank_back = (obs.map_width.min(obs.map_height) as f32 * 0.14).clamp(24.0, 44.0);
+        let mk_flank = |sign: f32| {
+            let raw_fx = (cx - fwd_x * flank_back + perp_x * sign * flank_lat)
+                .clamp(14.0, obs.map_width as f32 - 14.0);
+            let raw_fz = (cz - fwd_z * flank_back + perp_z * sign * flank_lat)
+                .clamp(14.0, obs.map_height as f32 - 14.0);
+            obs.find_nearest_fair_passable(UnitKind::Infantry, raw_fx, raw_fz, 10)
+        };
+
+        [wp1, mk_flank(s1), mk_flank(-s1)]
     }
 
     /// Mirrored opposite quadrant across map center (natural enemy spawn region on symmetric maps).

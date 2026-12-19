@@ -6,23 +6,25 @@
 //! - Hard 120 APM ceiling (`<= 120` commands per 60s rolling window, `<= 6` per 1s burst).
 
 pub mod planner;
+pub mod rush;
 pub mod tactics;
 
 use rts_sim::PlayerCommand;
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use rts_sim::types::UnitKind;
 
 use crate::apm::{ApmLimiter, CommandPriority};
 
 /// Build tag (printed only in `OPUS_DEBUG` traces; also lets self-tests verify the binary).
-pub const OPUS_BUILD_TAG: &str = "opus-med-build-tag-v4b";
+pub const OPUS_BUILD_TAG: &str = "opus-med-r2";
 use crate::competitors::CompetitorBot;
 use crate::genome::BotGenome;
 use crate::observe::BotObservation;
 use crate::BotDifficulty;
 use planner::{pick_exploration_target, plan_production, TechFocus, ThreatInfo};
+use rush::{micro_rush, scout_home_half};
 use tactics::{micro_engineers, micro_helicopters, micro_infantry, micro_tanks, TacticalMemory};
 
 #[derive(Debug, Clone)]
@@ -131,6 +133,7 @@ impl CompetitorBot for Competitor {
             rally_target,
             &mut self.memory.rallied_buildings,
             threat,
+            self.memory.rush,
             &mut self.memory.last_eng_queue_tick,
             &mut cmds,
         );
@@ -144,6 +147,8 @@ impl CompetitorBot for Competitor {
             &mut cmds,
         );
 
+        scout_home_half(obs, &mut self.memory, &mut cmds);
+        micro_rush(obs, &mut self.memory, &mut cmds);
         micro_infantry(obs, &mut self.memory, &self.genome, &mut cmds);
         micro_tanks(obs, &mut self.memory, &self.genome, &mut cmds);
         micro_helicopters(obs, &mut self.memory, &self.genome, &mut cmds);
@@ -151,7 +156,7 @@ impl CompetitorBot for Competitor {
         if std::env::var("OPUS_DEBUG").is_ok() && tick % 200 < self.decision_interval_ticks {
             let cnt = |k: UnitKind| obs.my_units.iter().filter(|u| u.kind == k).count();
             eprintln!(
-                "[{} p{} t={}] cr={:.0} E/I/T/H={}/{}/{}/{} bld={:?} threat={:?} pend={:?} retry={} commit={} retreat_until={} cmds={} budget={} prior={:.1} lost={:.0} killed={:.0}",
+                "[{} p{} t={}] cr={:.0} E/I/T/H={}/{}/{}/{} bld={:?} threat={:?} pend={:?} retry={} commit={} retreat_until={} cmds={} budget={} rush={:?} derr={} prior={:.1} lost={:.0} killed={:.0}",
                 OPUS_BUILD_TAG,
                 obs.player_id,
                 tick,
@@ -168,6 +173,8 @@ impl CompetitorBot for Competitor {
                 self.memory.retreat_until,
                 cmds.len(),
                 self.apm.available_budget(tick),
+                self.memory.rush,
+                obs.oil_derricks.iter().filter(|d| d.team == obs.team_id).count(),
                 self.memory.enemy_army_prior(obs),
                 self.memory.my_lost_value,
                 self.memory.enemy_killed_value,
@@ -185,7 +192,7 @@ impl CompetitorBot for Competitor {
             Vec::new()
         };
         if !dropped.is_empty() {
-            let mut kept_units: HashSet<u32> = HashSet::new();
+            let mut kept_units: BTreeSet<u32> = BTreeSet::new();
             for (_, c) in &prioritized {
                 kept_units.extend(command_unit_ids(c));
             }
@@ -275,6 +282,7 @@ fn command_priority(obs: &BotObservation<'_>, c: &PlayerCommand) -> CommandPrior
             }
         }
         PlayerCommand::AttackEntity { .. }
+        | PlayerCommand::Stop { .. }
         | PlayerCommand::RepairOrAssist { .. }
         | PlayerCommand::CollectScrap { .. }
         | PlayerCommand::Garrison { .. }
@@ -282,7 +290,7 @@ fn command_priority(obs: &BotObservation<'_>, c: &PlayerCommand) -> CommandPrior
         | PlayerCommand::CancelQueue { .. } => CommandPriority::TacticalMicro,
         PlayerCommand::FormationMove { .. }
         | PlayerCommand::AttackMove { .. }
-        | PlayerCommand::Stop { .. } => CommandPriority::ArmyMovement,
+        => CommandPriority::ArmyMovement,
         PlayerCommand::SetRally { .. } | PlayerCommand::EngineerAutoMode { .. } => {
             CommandPriority::Housekeeping
         }

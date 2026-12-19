@@ -2,12 +2,13 @@
 //!
 //! Strictly consumes FoW-filtered [`BotObservation`] and emits validated [`PlayerCommand`]s.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind, HELI_MAX_ROCKETS, NEUTRAL_ID};
 
 use crate::genome::BotGenome;
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
+use super::rush::{mirrored_home, update_rush, RushPhase};
 use super::planner::{desired_next_building, find_build_site, pick_exploration_target, TechFocus};
 
 /// Tracks an in-flight `BuildOrder` (remember: site is NOT reserved until Engineer arrives!).
@@ -28,35 +29,47 @@ pub struct TacticalMemory {
     pub build_retry_count: u32,
     pub rallied_buildings: Vec<u32>,
     /// Helicopters currently returning to / reloading at a friendly Helipad.
-    pub reloading_helis: HashSet<u32>,
+    pub reloading_helis: BTreeSet<u32>,
     /// Last-seen positions of enemy production buildings (remembered even in shroud).
     pub remembered_enemy_buildings: Vec<(f32, f32)>,
     /// Civilian building IDs recently observed firing garrisoned enemy shots (`id -> last_seen_tick`).
-    pub contested_civ_buildings: HashMap<u32, u32>,
+    pub contested_civ_buildings: BTreeMap<u32, u32>,
     /// Committed exploration/attack sector so armies don't oscillate mid-march.
     pub committed_sector: Option<(f32, f32, u32)>,
     /// Units already released into an active combined-arms assault wave (newly built units stage first!).
-    pub committed_attackers: HashSet<u32>,
+    pub committed_attackers: BTreeSet<u32>,
     pub wave_state_tick: u32,
     /// Cooldown tick per unit ID to avoid spamming redundant orders every tick.
-    pub last_order_tick: HashMap<u32, u32>,
+    pub last_order_tick: BTreeMap<u32, u32>,
     /// Synchronized group-order ticks for Infantry & Tank formations (prevents staggered 1-unit Move spam!).
     pub last_inf_group_cmd_tick: u32,
     pub last_tank_group_cmd_tick: u32,
     pub scout_phase: u32,
     /// FoW-fair threat memory: last sighting of every enemy combat unit (`id -> sighting`).
-    pub enemy_seen: HashMap<u32, SeenEnemy>,
+    pub enemy_seen: BTreeMap<u32, SeenEnemy>,
     /// Tick until which no new assault wave may be committed (after a tactical retreat).
     pub retreat_until: u32,
     /// Number of tactical retreats performed (raises the next wave's required power margin).
     pub retreats: u32,
     /// Tick of our last Engineer `QueueUnit` (queued units are invisible until spawned).
     pub last_eng_queue_tick: u32,
-    /// Credit value of our own combat units lost so far.
+    /// Combat power of our own combat units lost so far.
     pub my_lost_value: f32,
-    /// Estimated credit value of enemy combat units we destroyed (FoW-fair kill detection).
+    /// Estimated combat power of enemy combat units we destroyed (FoW-fair kill detection).
     pub enemy_killed_value: f32,
-    pub my_units_prev: HashMap<u32, UnitKind>,
+    pub my_units_prev: BTreeMap<u32, UnitKind>,
+    /// Early Infantry timing-attack state (see `rush.rs`).
+    pub rush: RushPhase,
+    /// Garrisons are emptied (and stay empty) until this tick after a wave launches.
+    pub no_garrison_until: u32,
+    /// Infantry currently exploring our half for Oil Derricks.
+    pub scout_id: Option<u32>,
+    /// Current forced target of each razing / Engineer-hunting rusher.
+    pub rush_jobs: BTreeMap<u32, u32>,
+    pub rush_sweep: u32,
+    pub rush_sweep_tick: u32,
+    /// Engineer -> Oil Derrick capture assignments.
+    pub derrick_jobs: BTreeMap<u32, u32>,
 }
 
 /// Last-known sighting of an enemy unit (strictly from `obs.enemy_units`).
@@ -88,9 +101,9 @@ impl TacticalMemory {
             .my_units
             .iter()
             .filter(|u| u.kind != UnitKind::Engineer)
-            .map(|u| u.kind.credit_cost() as f32)
+            .map(|u| unit_power(u.kind))
             .sum();
-        ((my_value + self.my_lost_value - self.enemy_killed_value) / 90.0).max(0.0)
+        (my_value + self.my_lost_value - self.enemy_killed_value).max(0.0)
     }
 
     pub fn enemy_power_est(&self, tick: u32) -> f32 {
@@ -160,9 +173,12 @@ impl TacticalMemory {
                 .is_some_and(|u| u.rocket_count < HELI_MAX_ROCKETS)
         });
 
+        // 3b. Drop Derrick jobs of dead Engineers.
+        self.derrick_jobs.retain(|id, _| obs.my_units.iter().any(|u| u.id == *id));
+
         // 4. Prune dead units from last_order_tick periodically
         if obs.tick.is_multiple_of(100) {
-            let alive: HashSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
+            let alive: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
             self.last_order_tick.retain(|id, _| alive.contains(id));
         }
 
@@ -201,17 +217,17 @@ impl TacticalMemory {
         }
         for id in killed {
             if let Some(s) = self.enemy_seen.remove(&id) {
-                self.enemy_killed_value += s.kind.credit_cost() as f32 * 0.85;
+                self.enemy_killed_value += unit_power(s.kind);
             }
         }
         // Own combat losses (exact).
-        let mut cur: HashMap<u32, UnitKind> = HashMap::with_capacity(obs.my_units.len());
+        let mut cur: BTreeMap<u32, UnitKind> = BTreeMap::new();
         for u in &obs.my_units {
             cur.insert(u.id, u.kind);
         }
         for (id, k) in &self.my_units_prev {
             if *k != UnitKind::Engineer && !cur.contains_key(id) {
-                self.my_lost_value += k.credit_cost() as f32;
+                self.my_lost_value += unit_power(*k);
             }
         }
         self.my_units_prev = cur;
@@ -311,7 +327,11 @@ impl TacticalMemory {
         //    Never commit the base defense just because a scout poked us, never trickle units
         //    into a superior defended position, and pull a losing wave back home to regroup.
         let _ = genome;
-        let alive_ids: HashSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
+        update_rush(obs, self);
+        if self.rush != RushPhase::Done {
+            return;
+        }
+        let alive_ids: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
         self.committed_attackers.retain(|id| alive_ids.contains(id));
 
         let mut reserve_ids: Vec<u32> = Vec::new();
@@ -319,7 +339,7 @@ impl TacticalMemory {
         let mut committed_power = 0.0_f32;
         let (mut csx, mut csz, mut ccnt) = (0.0_f32, 0.0_f32, 0usize);
         for u in &obs.my_units {
-            if u.is_garrisoned() {
+            if u.is_garrisoned() || self.scout_id == Some(u.id) {
                 continue;
             }
             let hp_frac = (u.hp / u.max_hp.max(1.0)).clamp(0.0, 1.0);
@@ -356,9 +376,12 @@ impl TacticalMemory {
         let enemy_power = self.enemy_power_est(obs.tick);
         let margin = 1.3 + 0.1 * (self.retreats.min(4) as f32);
         let base_need = if has_t2 { 16.0 } else { 12.0 };
+        // The symmetric-economy prior fades the longer we wait, so it can delay but never lock us.
+        let waited = obs.tick.saturating_sub(self.wave_state_tick);
+        let prior_factor = 0.95 - 0.5 * (waited as f32 / 2400.0).min(1.0);
         let need = (enemy_power * margin + 2.0)
             .max(base_need)
-            .max(self.enemy_army_prior(obs) * 1.1);
+            .max(self.enemy_army_prior(obs) * prior_factor);
 
         // 7a. Tactical retreat: the committed wave is outgunned near its centroid (or has been
         //     whittled down far below a viable strike force) -> regroup at home.
@@ -403,7 +426,6 @@ impl TacticalMemory {
         }
 
         let total_power = reserve_power + committed_power;
-        let waited = obs.tick.saturating_sub(self.wave_state_tick);
 
         let reserve_tanks = obs
             .my_units
@@ -419,9 +441,12 @@ impl TacticalMemory {
         } else {
             total_power >= need
                 || (near_cap && total_power >= (enemy_power * 1.1 + 3.0).max(need * 0.8))
-                || (waited >= 3000 && reserve_tanks >= 2 && total_power >= need * 0.85)
+                || (waited >= 1800 && reserve_tanks >= 2 && total_power >= need * 0.85)
         };
         if go {
+            if committed_power <= 0.0 {
+                self.no_garrison_until = obs.tick + 600;
+            }
             for id in reserve_ids {
                 self.committed_attackers.insert(id);
             }
@@ -473,8 +498,8 @@ pub fn micro_engineers(
     }
 
     let (home_x, home_z) = mem.home(obs);
-    let mut assigned: HashSet<u32> = HashSet::new();
-    let mut claimed_scrap: HashSet<u32> = HashSet::new();
+    let mut assigned: BTreeSet<u32> = BTreeSet::new();
+    let mut claimed_scrap: BTreeSet<u32> = BTreeSet::new();
     if let Some(pb) = mem.pending_build {
         assigned.insert(pb.engineer_id);
     }
@@ -704,6 +729,33 @@ pub fn micro_engineers(
             }
         }
 
+        // 2c. Oil Derricks on our half: +1 cr/s each, permanently. Jobs persist until captured.
+        if let Some(&did) = mem.derrick_jobs.get(&eng.id) {
+            let open = obs.oil_derricks.iter().any(|d| d.id == did && d.team != obs.team_id);
+            if open && (eng.is_busy || eng_since < 30) {
+                assigned.insert(eng.id);
+                continue;
+            }
+            mem.derrick_jobs.remove(&eng.id);
+        }
+        let big_scrap_near = obs.visible_scrap.iter().any(|s| {
+            s.credit_value >= 150 && dist_sq(s.x, s.z, eng.x, eng.z) < 40.0 * 40.0
+        });
+        if !big_scrap_near && mem.pending_build.is_none() {
+            if let Some(d) = pick_derrick(obs, mem, eng) {
+                out_cmds.push(PlayerCommand::RepairOrAssist {
+                    player_id: obs.player_id,
+                    engineer_ids: vec![eng.id],
+                    building_id: d,
+                    shift_queue: false,
+                });
+                mem.derrick_jobs.insert(eng.id, d);
+                mem.last_order_tick.insert(eng.id, obs.tick);
+                assigned.insert(eng.id);
+                continue;
+            }
+        }
+
         // 3. Reclaim visible 50% vehicle/aircraft scrap (strictly avoid hostile combat units!)
         let scrap_r2 = genome.scrap_search_radius * genome.scrap_search_radius;
         let best_scrap = obs
@@ -827,6 +879,31 @@ pub fn micro_engineers(
     }
 }
 
+/// Nearest uncaptured, unclaimed, currently safe Oil Derrick on our half of the map.
+fn pick_derrick(obs: &BotObservation<'_>, mem: &TacticalMemory, eng: &ObservedUnit) -> Option<u32> {
+    let home = mem.home(obs);
+    let foe = mirrored_home(obs, home);
+    obs.oil_derricks
+        .iter()
+        .filter(|d| d.team != obs.team_id)
+        .filter(|d| !mem.derrick_jobs.iter().any(|(e, j)| *j == d.id && *e != eng.id))
+        .filter(|d| {
+            obs.team_count != 2
+                || dist_sq(d.x, d.z, home.0, home.1) <= dist_sq(d.x, d.z, foe.0, foe.1) * 1.1
+        })
+        .filter(|d| {
+            !mem.enemy_seen.values().any(|s| {
+                s.kind != UnitKind::Engineer
+                    && obs.tick.saturating_sub(s.tick) < 300
+                    && dist_sq(s.x, s.z, d.x, d.z) < 26.0 * 26.0
+            })
+        })
+        .min_by(|a, b| {
+            dist_sq(a.x, a.z, eng.x, eng.z).total_cmp(&dist_sq(b.x, b.z, eng.x, eng.z))
+        })
+        .map(|d| d.id)
+}
+
 /// Runs Infantry micro: civilian building garrisoning, fortify vs tanks/frontlines, anti-air/anti-tank combat.
 pub fn micro_infantry(
     obs: &BotObservation<'_>,
@@ -834,18 +911,34 @@ pub fn micro_infantry(
     genome: &BotGenome,
     out_cmds: &mut Vec<PlayerCommand>,
 ) {
+    // A launching wave takes the garrisoned Infantry along (they never leave on their own).
+    if obs.ally_units.is_empty() && mem.no_garrison_until == obs.tick + 600 {
+        for c in &obs.civilian_buildings {
+            if c.team == obs.team_id && c.garrison_count > 0 {
+                out_cmds.push(PlayerCommand::Ungarrison {
+                    player_id: obs.player_id,
+                    building_id: c.id,
+                });
+            }
+        }
+    }
     let infantry: Vec<ObservedUnit> = obs
         .my_units
         .iter()
         .copied()
-        .filter(|u| u.kind == UnitKind::Infantry && !u.is_garrisoned())
+        .filter(|u| {
+            u.kind == UnitKind::Infantry
+                && !u.is_garrisoned()
+                && mem.scout_id != Some(u.id)
+                && !(mem.rush == RushPhase::Attack && mem.is_attacker(u.id))
+        })
         .collect();
     if infantry.is_empty() {
         return;
     }
 
     let (home_x, home_z) = mem.home(obs);
-    let mut garrison_candidates: HashMap<u32, u8> = HashMap::new();
+    let mut garrison_candidates: BTreeMap<u32, u8> = BTreeMap::new();
     for civ in &obs.civilian_buildings {
         if civ.hp > civ.max_hp * 0.35
             && (civ.team == NEUTRAL_ID || civ.team == obs.team_id)
@@ -863,8 +956,8 @@ pub fn micro_infantry(
     let mut staging_group: Vec<u32> = Vec::new();
     let mut fortify_on: Vec<u32> = Vec::new();
     let mut fortify_off: Vec<u32> = Vec::new();
-    let mut garrison_batches: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut inf_attack_batches: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut garrison_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut inf_attack_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
 
     for inf in &infantry {
         let is_attacker = mem.is_attacker(inf.id);
@@ -902,6 +995,7 @@ pub fn micro_infantry(
             && nearest_enemy_d2.is_some_and(|d2| (9.0 * 9.0..=21.0 * 21.0).contains(&d2));
         // Proactive chokepoint/defensive fortify for 1-2 Infantry near staging/home
         let guard_fortify = !is_attacker
+            && mem.rush == RushPhase::Done
             && fortified_count < 2
             && (inf.id % 4 == 0)
             && dist_sq(inf.x, inf.z, home_x, home_z) > 12.0 * 12.0
@@ -919,7 +1013,8 @@ pub fn micro_infantry(
         let inf_last = mem.last_order_tick.get(&inf.id).copied().unwrap_or(0);
         let inf_since = obs.tick.saturating_sub(inf_last);
         let allow_garrison = !is_attacker
-            || (obs.enemy_buildings.is_empty() && !inf.is_busy && inf_since >= 40);
+            && mem.rush == RushPhase::Done
+            && obs.tick >= mem.no_garrison_until;
         let garr_range = if is_attacker {
             (genome.inf_garrison_range * 0.52).min(26.0)
         } else {
@@ -1175,12 +1270,51 @@ pub fn micro_tanks(
     let (home_x, home_z) = mem.home(obs);
     let mut attack_tanks: Vec<u32> = Vec::new();
     let mut staging_tanks: Vec<u32> = Vec::new();
-    let mut tank_attack_batches: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut tank_attack_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
 
     for tank in &tanks {
         let is_attacker = mem.is_attacker(tank.id);
         let last = mem.last_order_tick.get(&tank.id).copied().unwrap_or(0);
         let tank_since = obs.tick.saturating_sub(last);
+
+        // 0. Damaged Tank pullback: step behind a healthier Tank to the edge of cannon range so it
+        //    keeps shooting while the enemy's aim shifts (and we deny 200 scrap).
+        if tank.hp < tank.max_hp * 0.36 {
+            let covered = tanks.iter().any(|o| {
+                o.id != tank.id
+                    && o.hp > o.max_hp * 0.55
+                    && dist_sq(o.x, o.z, tank.x, tank.z) < 18.0 * 18.0
+            });
+            let threat = obs
+                .enemy_units
+                .iter()
+                .filter(|e| matches!(e.kind, UnitKind::Tank | UnitKind::Infantry))
+                .min_by(|a, b| {
+                    dist_sq(tank.x, tank.z, a.x, a.z).total_cmp(&dist_sq(tank.x, tank.z, b.x, b.z))
+                });
+            if let (true, Some(t)) = (covered, threat) {
+                let d = dist_sq(tank.x, tank.z, t.x, t.z).sqrt().max(0.5);
+                if d < 20.5 {
+                    if tank_since >= 16 {
+                        let (kx, kz) = obs.find_nearest_fair_passable(
+                            UnitKind::Tank,
+                            t.x + (tank.x - t.x) / d * 22.5,
+                            t.z + (tank.z - t.z) / d * 22.5,
+                            6,
+                        );
+                        out_cmds.push(PlayerCommand::Move {
+                            player_id: obs.player_id,
+                            unit_ids: vec![tank.id],
+                            x: kx,
+                            z: kz,
+                            shift_queue: false,
+                        });
+                        mem.last_order_tick.insert(tank.id, obs.tick);
+                    }
+                    continue;
+                }
+            }
+        }
 
         // 1. Opportunistic Tank Crush on nearby unfortified enemy Infantry or Engineers.
         //    In v2+: NEVER suicide-dive a lone/damaged Tank 34 tiles into a Bazooka swarm!
@@ -1998,7 +2132,7 @@ fn siege_arc_point(
 }
 
 #[inline]
-fn dist_sq(ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
+pub fn dist_sq(ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
     let dx = ax - bx;
     let dz = az - bz;
     dx * dx + dz * dz
