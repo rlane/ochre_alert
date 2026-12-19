@@ -5,14 +5,16 @@
 //! invariant checks, validates Zstd replay integrity & keyframe scrubbing, verifies
 //! exact same-tick post-reconnect baseline parity, and emits a [`SoakRunReport`].
 
+use std::fs;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use rts_ai::BotDifficulty;
 use rts_proto::LobbyConfigData;
-use rts_server::{GameServer, ServerConfig};
-use rts_sim::SIM_TICK_DT;
+use rts_server::{GameServer, ReplayReader, ServerConfig};
+use rts_sim::{World, SIM_TICK_DT};
 
 use crate::client::{run_simulated_player_client, run_spectator_client};
 use crate::impairment::{ClientLinkProfile, DisconnectEvent};
@@ -155,10 +157,44 @@ impl SoakScenario {
             require_all_mechanics: false,
         }
     }
+    /// Fast 32-player 16v16 live WebSocket match configured for extracting a mid-battle
+    /// `.oastate` replay checkpoint slice at `target_tick`.
+    pub fn extract_midbattle_slice(seed: u64, target_tick: u32) -> Self {
+        let tick_limit = target_tick.max(200);
+        Self {
+            name: format!("32p-16v16-slice-seed{seed}-t{tick_limit}"),
+            seed,
+            player_count: 32,
+            team_count: 2,
+            map_width: 256,
+            map_height: 256,
+            unit_cap: 45,
+            tick_interval: Duration::from_millis(6),
+            tick_limit,
+            replay_keyframe_interval: 250,
+            disconnect_count: 4,
+            offline_hold: Duration::from_millis(600),
+            team_assignments: None,
+            team0_difficulty: BotDifficulty::Hard,
+            other_teams_difficulty: BotDifficulty::Normal,
+            max_p99_tick_ms: 50.0,
+            max_avg_down_kbps: 250.0,
+            require_victory: false,
+            require_all_mechanics: false,
+        }
+    }
 }
 
 /// Runs a complete live WebSocket soak scenario and validates all hard invariants.
 pub async fn run_soak_scenario(scenario: &SoakScenario) -> SoakRunReport {
+    run_soak_scenario_with_replay(scenario).await.0
+}
+
+/// Runs a live WebSocket soak scenario and returns both its [`SoakRunReport`] and the
+/// recorded Zstd `.oareplay` bytes (with embedded forkable `.oastate` checkpoints).
+pub async fn run_soak_scenario_with_replay(
+    scenario: &SoakScenario,
+) -> (SoakRunReport, Option<Vec<u8>>) {
     let lobby_cfg = LobbyConfigData {
         map_seed: scenario.seed,
         map_width: scenario.map_width,
@@ -178,6 +214,7 @@ pub async fn run_soak_scenario(scenario: &SoakScenario) -> SoakRunReport {
         auto_start_when_full: true,
         record_replay: true,
         replay_keyframe_interval: scenario.replay_keyframe_interval,
+        replay_checkpoint_interval: Some(scenario.replay_keyframe_interval.max(250)),
         replay_output_path: None,
         tick_limit: Some(scenario.tick_limit),
     };
@@ -472,7 +509,7 @@ pub async fn run_soak_scenario(scenario: &SoakScenario) -> SoakRunReport {
         replay_keyframes_verified,
     };
 
-    SoakRunReport {
+    let report = SoakRunReport {
         scenario_name: scenario.name.clone(),
         seed: scenario.seed,
         player_count: scenario.player_count,
@@ -487,5 +524,75 @@ pub async fn run_soak_scenario(scenario: &SoakScenario) -> SoakRunReport {
         fow_leak_count,
         invariant_violations,
         mechanics,
+    };
+    (report, shutdown.replay_bytes)
+}
+
+/// Runs a live 32-player WebSocket match up to `target_tick`, extracts an exact `.oastate`
+/// checkpoint directly from the recorded `.oareplay`, validates that it reloads and steps
+/// cleanly via [`World::from_checkpoint_bytes`], and writes it to `out_path`.
+pub async fn extract_midbattle_checkpoint_slice(
+    seed: u64,
+    target_tick: u32,
+    out_path: &Path,
+    replay_out_path: Option<&Path>,
+) -> Result<(SoakRunReport, u32, usize), String> {
+    let scenario = SoakScenario::extract_midbattle_slice(seed, target_tick);
+    let (report, replay_bytes_opt) = run_soak_scenario_with_replay(&scenario).await;
+    if !report.invariant_violations.is_empty() {
+        return Err(format!(
+            "soak slice match had invariant violations: {:?}",
+            report.invariant_violations
+        ));
     }
+    let replay_bytes = replay_bytes_opt
+        .ok_or_else(|| "server did not produce Zstd .oareplay bytes".to_string())?;
+
+    if let Some(rp) = replay_out_path {
+        if let Some(parent) = rp.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed to create replay dir {}: {e}", parent.display()))?;
+            }
+        }
+        fs::write(rp, &replay_bytes)
+            .map_err(|e| format!("failed to write replay {}: {e}", rp.display()))?;
+    }
+
+    let reader = ReplayReader::from_zstd_bytes(&replay_bytes)
+        .map_err(|e| format!("failed to decode Zstd replay: {e}"))?;
+    let clamp_tick = target_tick.min(report.ticks_simulated);
+    let (extracted_tick, oastate_bytes) = reader
+        .extract_checkpoint_at(clamp_tick)
+        .map_err(|e| format!("extract_checkpoint_at({clamp_tick}) failed: {e}"))?;
+
+    // Validate the extracted .oastate loads cleanly into World and steps 10 ticks without issues
+    let mut restored = World::from_checkpoint_bytes(&oastate_bytes)
+        .map_err(|e| format!("World::from_checkpoint_bytes validation failed: {e}"))?;
+    if restored.tick != extracted_tick {
+        return Err(format!(
+            "extracted checkpoint tick mismatch: world.tick={} != extracted_tick={extracted_tick}",
+            restored.tick
+        ));
+    }
+    for _ in 0..10 {
+        restored.step();
+    }
+    let post_errs = audit_authoritative_world(&restored);
+    if !post_errs.is_empty() {
+        return Err(format!(
+            "restored checkpoint failed post-step audit: {post_errs:?}"
+        ));
+    }
+
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create output dir {}: {e}", parent.display()))?;
+        }
+    }
+    fs::write(out_path, &oastate_bytes)
+        .map_err(|e| format!("failed to write checkpoint {}: {e}", out_path.display()))?;
+
+    Ok((report, extracted_tick, oastate_bytes.len()))
 }

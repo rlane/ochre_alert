@@ -15,7 +15,10 @@ pub use impairment::{
     ClientLinkProfile, DelayQueue, DisconnectEvent, NetworkImpairmentConfig, ScheduledPacket,
 };
 pub use metrics::{BandwidthTracker, LatencyStats, MechanicsCoverage, SoakRunReport};
-pub use runner::{run_soak_scenario, SoakScenario};
+pub use runner::{
+    extract_midbattle_checkpoint_slice, run_soak_scenario, run_soak_scenario_with_replay,
+    SoakScenario,
+};
 pub use verify::{
     audit_authoritative_world, audit_client_view, verify_reconnect_parity_against_replay,
     verify_replay_zstd, ReconnectBaselineRecord,

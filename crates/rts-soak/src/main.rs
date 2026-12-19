@@ -1,16 +1,125 @@
-//! CLI runner for repeated multi-seed 32-player simulated-latency & mid-match reconnect soak matches.
+//! CLI runner for repeated multi-seed 32-player simulated-latency & mid-match reconnect soak matches,
+//! plus on-demand mid-battle 32-player `.oastate` replay slice extraction.
 //!
 //! Usage:
 //!   `cargo run --release -p rts-soak`
 //!   `cargo run --release -p rts-soak -- --quick`
+//!   `cargo run --release -p rts-soak -- --extract-slice <out.oastate> [--tick 3400] [--seed 42] [--save-replay <out.oareplay>]`
+//!   `cargo run --release -p rts-soak -- --dump-checkpoint <tick> <out.oastate> [--seed 42] [--save-replay <out.oareplay>]`
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use rts_soak::{run_soak_scenario, SoakScenario};
+use rts_soak::{extract_midbattle_checkpoint_slice, run_soak_scenario, SoakScenario};
 
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> ExitCode {
-    let quick = std::env::args().any(|a| a == "--quick");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut quick = false;
+    let mut extract_out: Option<PathBuf> = None;
+    let mut target_tick: u32 = 3400;
+    let mut seed: u64 = 42;
+    let mut replay_out: Option<PathBuf> = None;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--quick" => {
+                quick = true;
+                i += 1;
+            }
+            "--extract-slice" => {
+                if i + 1 >= args.len() {
+                    eprintln!("Error: --extract-slice requires <out.oastate>");
+                    return ExitCode::FAILURE;
+                }
+                extract_out = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--dump-checkpoint" => {
+                if i + 2 >= args.len() {
+                    eprintln!("Error: --dump-checkpoint requires <tick> <out.oastate>");
+                    return ExitCode::FAILURE;
+                }
+                match args[i + 1].parse::<u32>() {
+                    Ok(t) => target_tick = t,
+                    Err(_) => {
+                        eprintln!("Error: invalid tick '{}'", args[i + 1]);
+                        return ExitCode::FAILURE;
+                    }
+                }
+                extract_out = Some(PathBuf::from(&args[i + 2]));
+                i += 3;
+            }
+            "--tick" => {
+                if i + 1 < args.len() {
+                    if let Ok(t) = args[i + 1].parse::<u32>() {
+                        target_tick = t;
+                    }
+                }
+                i += 2;
+            }
+            "--seed" => {
+                if i + 1 < args.len() {
+                    if let Ok(s) = args[i + 1].parse::<u64>() {
+                        seed = s;
+                    }
+                }
+                i += 2;
+            }
+            "--save-replay" => {
+                if i + 1 < args.len() {
+                    replay_out = Some(PathBuf::from(&args[i + 1]));
+                }
+                i += 2;
+            }
+            "--help" | "-h" => {
+                println!(
+                    "Ochre Alert 32-Player Soak Suite & Replay Checkpoint Extractor\n\
+                     \n\
+                     Usage:\n\
+                       rts-soak [--quick]\n\
+                       rts-soak --extract-slice <out.oastate> [--tick <T>] [--seed <S>] [--save-replay <out.oareplay>]\n\
+                       rts-soak --dump-checkpoint <tick> <out.oastate> [--seed <S>] [--save-replay <out.oareplay>]"
+                );
+                return ExitCode::SUCCESS;
+            }
+            other => {
+                eprintln!("Warning: ignoring unknown arg '{other}'");
+                i += 1;
+            }
+        }
+    }
+
+    if let Some(out_path) = extract_out {
+        println!(
+            "Extracting 32-player mid-battle .oastate slice (seed={seed}, tick={target_tick}) -> {}",
+            out_path.display()
+        );
+        match extract_midbattle_checkpoint_slice(
+            seed,
+            target_tick,
+            &out_path,
+            replay_out.as_deref(),
+        )
+        .await
+        {
+            Ok((report, actual_tick, byte_len)) => {
+                print!("{report}");
+                println!(
+                    "SUCCESS: extracted & verified .oastate checkpoint at tick {} ({} bytes) -> {}",
+                    actual_tick,
+                    byte_len,
+                    out_path.display()
+                );
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                eprintln!("FAILED to extract checkpoint slice: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
 
     let scenarios = if quick {
         vec![
