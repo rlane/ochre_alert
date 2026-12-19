@@ -241,7 +241,7 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     { geo: new THREE.BoxGeometry(0.24, 0.24, 0.24), color: 0xff595e, tx: -1.15, ty: 4.18, tz: -1.1 }, // Beacon tip
   ]);
 
-  // 11. War Factory (5x5): sawtooth industrial roof, twin smokestacks, recessed vehicle bay with hazard trim
+  // 11. Factory (5x5): sawtooth industrial roof, twin smokestacks, recessed vehicle bay with hazard trim
   const factory = mergeColoredParts([
     { geo: new THREE.BoxGeometry(5.0, 0.35, 5.0), color: 0x545d68, ty: 0.18 }, // Heavy foundation
     { geo: new THREE.BoxGeometry(4.45, 2.1, 4.15), color: 0xc5ced8, ty: 1.38 }, // Main hall

@@ -142,6 +142,9 @@ export class InputController {
   private buildGhostInvalidReason = '';
 
   private readonly groundHit = new THREE.Vector3();
+  private readonly pickRay = new THREE.Ray();
+  private readonly pickBox = new THREE.Box3();
+  private readonly pickBoxHit = new THREE.Vector3();
   private readonly screenPt = { x: 0, y: 0 };
 
   constructor(
@@ -357,43 +360,28 @@ export class InputController {
         } else {
           const entry = this.controlGroups.get(digit);
           if (entry && (entry.unitIds.length > 0 || entry.buildingIds.length > 0)) {
-            let survivingUnits: number[] = [];
-            let survivingBuildings: number[] = [];
             let cx = 0;
             let cz = 0;
             let count = 0;
 
             if (entry.unitIds.length > 0) {
               const res = this.sim.selectUnitsByEntityIds(entry.unitIds);
-              survivingUnits = res.survivingIds;
-              if (survivingUnits.length > 0) {
+              if (res.survivingIds.length > 0) {
                 cx = res.centroidX;
                 cz = res.centroidZ;
-                count = survivingUnits.length;
+                count = res.survivingIds.length;
               }
             }
             if (count === 0 && entry.buildingIds.length > 0) {
               const res = this.sim.selectBuildingsByEntityIds(entry.buildingIds);
-              survivingBuildings = res.survivingIds;
-              if (survivingBuildings.length > 0) {
+              if (res.survivingIds.length > 0) {
                 cx = res.centroidX;
                 cz = res.centroidZ;
-                count = survivingBuildings.length;
+                count = res.survivingIds.length;
               }
-            } else {
-              survivingBuildings = entry.buildingIds;
             }
 
-            if (survivingUnits.length === 0 && survivingBuildings.length === 0) {
-              this.controlGroups.delete(digit);
-            } else {
-              this.controlGroups.set(digit, {
-                unitIds: survivingUnits,
-                buildingIds: survivingBuildings,
-              });
-            }
-            this.rebuildEntityToGroupIndex();
-
+            // Preserve bound entity_ids intact (never drop units temporarily garrisoned or hidden!)
             const now = performance.now();
             const isDoubleTap =
               digit === this.lastGroupKeyDigit && now - this.lastGroupKeyTime < 350;
@@ -760,6 +748,22 @@ export class InputController {
     return false;
   }
 
+  private buildingHitboxDims(kind: BuildingKind): { hx: number; hz: number; h: number } {
+    switch (kind) {
+      case BuildingKind.Factory:
+        return { hx: 2.75, hz: 2.75, h: 3.6 };
+      case BuildingKind.Barracks:
+        return { hx: 2.15, hz: 2.15, h: 3.1 };
+      case BuildingKind.Helipad:
+        return { hx: 2.45, hz: 2.45, h: 2.3 };
+      case BuildingKind.CivilianLarge:
+        return { hx: 2.35, hz: 1.95, h: 3.65 };
+      case BuildingKind.CivilianSmall:
+      default:
+        return { hx: 1.45, hz: 1.35, h: 2.85 };
+    }
+  }
+
   private pickBuildingAt(
     clientX: number,
     clientY: number,
@@ -787,34 +791,81 @@ export class InputController {
       hpRatio: number;
       flags: number;
     } | null = null;
-    let bestD2 = 38 * 38;
+
+    // Exact 3D Ray-vs-AABB intersection across each building's full rendered structure volume
+    this.isoCamera.screenToRay(clientX, clientY, rect, this.pickRay);
+    let bestRayDistSq = Infinity;
 
     for (let i = 0; i < count; i++) {
       const b = i * BUILDING_STRIDE_WORDS;
-      const flags = bu32[b + BuildingWord.FlagsSize] & 0xffff;
-      if ((flags & BuildingFlags.Alive) === 0) continue;
+      const flagsSize = bu32[b + BuildingWord.FlagsSize];
+      const flags = flagsSize & 0xffff;
+      if ((flags & BuildingFlags.Alive) === 0 || (flags & BuildingFlags.Ruined) !== 0) continue;
+
+      const meta = bu32[b + BuildingWord.MetaPacked];
+      const kind = (meta & 0xff) as BuildingKind;
       const bx = bf32[b + BuildingWord.PosX];
       const by = bf32[b + BuildingWord.PosY];
       const bz = bf32[b + BuildingWord.PosZ];
-      this.isoCamera.worldToScreen(bx, by + 1.2, bz, rect, this.screenPt);
-      const dx = this.screenPt.x - clientX;
-      const dy = this.screenPt.y - clientY;
-      const d2 = dx * dx + dy * dy;
-      if (d2 < bestD2) {
-        bestD2 = d2;
-        const meta = bu32[b + BuildingWord.MetaPacked];
-        best = {
-          entityId: bu32[b + BuildingWord.EntityId],
-          kind: (meta & 0xff) as BuildingKind,
-          team: (meta >>> 8) & 0xff,
-          owner: (meta >>> 16) & 0xff,
-          x: bx,
-          z: bz,
-          hpRatio: bf32[b + BuildingWord.HpRatio],
-          flags,
-        };
+      const dims = this.buildingHitboxDims(kind);
+      const buildProg = bf32[b + BuildingWord.BuildProgress];
+      const hScale = (flags & BuildingFlags.UnderConstruction) !== 0 ? Math.max(0.35, buildProg) : 1.0;
+
+      this.pickBox.min.set(bx - dims.hx, by - 0.1, bz - dims.hz);
+      this.pickBox.max.set(bx + dims.hx, by + dims.h * hScale, bz + dims.hz);
+
+      const hit = this.pickRay.intersectBox(this.pickBox, this.pickBoxHit);
+      if (hit) {
+        const d2 = hit.distanceToSquared(this.pickRay.origin);
+        if (d2 < bestRayDistSq) {
+          bestRayDistSq = d2;
+          best = {
+            entityId: bu32[b + BuildingWord.EntityId],
+            kind,
+            team: (meta >>> 8) & 0xff,
+            owner: (meta >>> 16) & 0xff,
+            x: bx,
+            z: bz,
+            hpRatio: bf32[b + BuildingWord.HpRatio],
+            flags,
+          };
+        }
       }
     }
+
+    if (best) return best;
+
+    // Fallback icon-click radius at full strategic zoom when 3D meshes crossfade to tactical icons
+    if (this.isoCamera.getIconBlend() > 0.55) {
+      let bestD2 = 24 * 24;
+      for (let i = 0; i < count; i++) {
+        const b = i * BUILDING_STRIDE_WORDS;
+        const flags = bu32[b + BuildingWord.FlagsSize] & 0xffff;
+        if ((flags & BuildingFlags.Alive) === 0 || (flags & BuildingFlags.Ruined) !== 0) continue;
+        const bx = bf32[b + BuildingWord.PosX];
+        const by = bf32[b + BuildingWord.PosY];
+        const bz = bf32[b + BuildingWord.PosZ];
+        this.isoCamera.worldToScreen(bx, by + 2.4, bz, rect, this.screenPt);
+        const dx = this.screenPt.x - clientX;
+        const dy = this.screenPt.y - clientY;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          const meta = bu32[b + BuildingWord.MetaPacked];
+          best = {
+            entityId: bu32[b + BuildingWord.EntityId],
+            kind: (meta & 0xff) as BuildingKind,
+            team: (meta >>> 8) & 0xff,
+            owner: (meta >>> 16) & 0xff,
+            x: bx,
+            z: bz,
+            hpRatio: bf32[b + BuildingWord.HpRatio],
+            flags,
+          };
+        }
+      }
+    }
+
     return best;
   }
 

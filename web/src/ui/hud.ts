@@ -39,7 +39,7 @@ const UNIT_NAMES: Record<UnitKind, string> = {
 
 const BUILDING_NAMES: Record<BuildingKind, string> = {
   [BuildingKind.Barracks]: 'Barracks',
-  [BuildingKind.Factory]: 'War Factory',
+  [BuildingKind.Factory]: 'Factory',
   [BuildingKind.Helipad]: 'Helipad',
   [BuildingKind.CivilianSmall]: 'Civilian House',
   [BuildingKind.CivilianLarge]: 'Civilian Block',
@@ -216,7 +216,7 @@ export class HudOverlay {
             <div>
               <div class="help-section-title">Engineer</div>
               <div class="help-row"><kbd>B</kbd><span>Build Barracks</span></div>
-              <div class="help-row"><kbd>V</kbd><span>Build War Factory</span></div>
+              <div class="help-row"><kbd>V</kbd><span>Build Factory</span></div>
               <div class="help-row"><kbd>N</kbd><span>Build Helipad</span></div>
               <div class="help-row"><kbd>Q</kbd><span>Toggle Auto-Repair</span></div>
               <div class="help-row"><kbd>G</kbd><span>Toggle Area-Scrap</span></div>

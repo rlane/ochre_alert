@@ -664,13 +664,32 @@ export class SceneRenderer {
               this.vfx.pushBar(x, y + 3.1, z, 1.0, 0.62, 0.36, 2, getTeamPrimaryHex(team));
             }
           }
-          this.writeMatrix(this.infantryMesh, nInf, x, y, z, rotY);
+          // Smooth Infantry Fortify / Unfortify animation using ABI meta byte [24..31] (fortify_progress 0..255)
+          const fortProg = rockets / 255;
+          const isFortifying = (flags & UnitFlags.Fortifying) !== 0;
+          const isFortified = (flags & UnitFlags.Fortified) !== 0;
+          const effectiveProg =
+            fortProg > 0.004 ? fortProg : isFortified ? 1.0 : isFortifying ? 0.15 : 0.0;
+
+          let infY = y;
+          if (isFortifying) {
+            const digBob = Math.sin(this.elapsedSec * 14.0 + i) * 0.06;
+            infY = y - 0.12 * effectiveProg + digBob;
+            if (frustumH < 52 && ((this.frameCounter + i) & 7) === 0) {
+              this.vfx.spawnSmokePuff(x, y + 0.18, z, 0.14, 0.42, 0.44, 0.56);
+            }
+          } else if (isFortified) {
+            infY = y - 0.1;
+          }
+
+          this.writeMatrix(this.infantryMesh, nInf, x, infY, z, rotY);
           this.infantryMesh.setColorAt(nInf, this.colorScratch);
           nInf++;
 
-          if (flags & (UnitFlags.Fortified | UnitFlags.Fortifying)) {
-            const sc = flags & UnitFlags.Fortified ? 1.0 : 0.65;
-            this.writeMatrix(this.sandbagMesh, nSandbag, x, y, z, 0, sc, sc, sc);
+          if (effectiveProg > 0.02) {
+            const sxz = 0.55 + 0.45 * effectiveProg;
+            const sy = Math.max(0.08, effectiveProg);
+            this.writeMatrix(this.sandbagMesh, nSandbag, x, y, z, 0, sxz, sy, sxz);
             nSandbag++;
           }
         } else if (kind === UnitKind.Tank) {

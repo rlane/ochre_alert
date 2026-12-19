@@ -232,6 +232,17 @@ export class StrategicIsoCamera {
   }
 
   /**
+   * Sets `outRay` to the exact world-space orthographic camera pick ray for `(clientX, clientY)`
+   * with zero per-call allocations.
+   */
+  public screenToRay(clientX: number, clientY: number, rect: DOMRect, outRay: THREE.Ray): void {
+    this.ndcScratch.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.ndcScratch.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.ndcScratch, this.camera);
+    outRay.copy(this.raycaster.ray);
+  }
+
+  /**
    * Projects world coordinates into client-relative pixels (x, y) without allocations.
    */
   public worldToScreen(
