@@ -1,15 +1,16 @@
 import * as THREE from 'three';
-import { TerrainKind } from '../bridge/abi';
+import { FowState, TerrainKind } from '../bridge/abi';
 
 export interface TerrainVisuals {
   group: THREE.Group;
   treeMesh: THREE.InstancedMesh;
+  syncTreeFow: (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean) => void;
 }
 
 /**
  * Builds the 256x256 Red Alert 2-inspired low-poly terrain mesh, glossy river water
- * plane, bridge curbs, and instanced stealth-forest pine trees directly from the
- * ABI terrain typed arrays (`terrain_heights`, `terrain_types`).
+ * plane, bridge curbs, and FoW-aware instanced stealth-forest pine trees directly
+ * from the ABI terrain typed arrays (`terrain_heights`, `terrain_types`).
  */
 export function buildTerrainVisuals(
   mapWidth: number,
@@ -20,12 +21,10 @@ export function buildTerrainVisuals(
 ): TerrainVisuals {
   const group = new THREE.Group();
 
-  // Sample at 1-tile resolution (256x256 -> 255x255 quads = 130k triangles, ultra-fast static VBO)
   const segX = mapWidth - 1;
   const segZ = mapHeight - 1;
   const geo = new THREE.PlaneGeometry(segX, segZ, segX, segZ);
   geo.rotateX(-Math.PI * 0.5);
-  // Shift plane so vertices span [0..mapWidth-1] x [0..mapHeight-1]
   geo.translate(segX * 0.5, 0, segZ * 0.5);
 
   const pos = geo.attributes.position as THREE.BufferAttribute;
@@ -33,7 +32,8 @@ export function buildTerrainVisuals(
   const colors = new Float32Array(vertCount * 3);
   const c = new THREE.Color();
 
-  const treeCoords: number[] = [];
+  // Store [x, y, z, rotY, scale, cellIdx] per forest pine tree for fast FoW culling/tinting
+  const treeList: number[] = [];
 
   for (let z = 0; z < mapHeight; z++) {
     for (let x = 0; x < mapWidth; x++) {
@@ -43,14 +43,13 @@ export function buildTerrainVisuals(
 
       pos.setY(idx, h);
 
-      // Subtle tile variation for crisp RA2 tactical readability
       const checker = ((x >> 1) + (z >> 1)) & 1 ? 0.025 : -0.015;
       const elevShade = Math.max(-0.08, Math.min(0.14, (h - 1.5) * 0.032));
 
       switch (kind) {
         case TerrainKind.Road: {
-          // Crisp dark asphalt with center lane hint
-          const isStripe = (x === 128 || x === 58 || x === 198 || z === 44 || z === 212) && ((x + z) % 4 < 2);
+          const isStripe =
+            (x === 128 || x === 58 || x === 198 || z === 44 || z === 212) && (x + z) % 4 < 2;
           c.setHex(isStripe ? 0xc8b46e : 0x545d68);
           break;
         }
@@ -65,9 +64,12 @@ export function buildTerrainVisuals(
         case TerrainKind.Forest:
           c.setHex(0x3a6e38);
           c.offsetHSL(0, 0.02, checker * 0.8);
-          // Place low-poly conifer trees on a jittered lattice inside forests
           if (x % 3 === 1 && z % 3 === 1) {
-            treeCoords.push(x + (((x * 37 + z * 17) % 10) - 5) * 0.14, h, z + (((x * 13 + z * 29) % 10) - 5) * 0.14);
+            const jx = x + (((x * 37 + z * 17) % 10) - 5) * 0.14;
+            const jz = z + (((x * 13 + z * 29) % 10) - 5) * 0.14;
+            const rotY = (((x * 73 + z * 41) % 360) * Math.PI) / 180;
+            const scale = 0.85 + (((x * 19 + z * 7) & 7) * 0.06);
+            treeList.push(jx, h, jz, rotY, scale, idx);
           }
           break;
         case TerrainKind.Cliff:
@@ -116,7 +118,7 @@ export function buildTerrainVisuals(
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
   group.add(waterMesh);
 
-  // Subtle dark map frame border for clean full-map strategic zoom edges
+  // Crisp map frame border
   const borderGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(mapWidth, 0.4, mapHeight));
   borderGeo.translate(mapWidth * 0.5, 0.2, mapHeight * 0.5);
   const borderLines = new THREE.LineSegments(
@@ -125,25 +127,65 @@ export function buildTerrainVisuals(
   );
   group.add(borderLines);
 
-  // Instanced low-poly pine trees for stealth forests
-  const treeCount = Math.floor(treeCoords.length / 3);
+  // Instanced low-poly pine trees with dynamic FoW visibility & shroud dimming
+  const treeCount = Math.floor(treeList.length / 6);
+  const treeData = new Float32Array(treeList);
   const treeMat = new THREE.MeshLambertMaterial({ vertexColors: true });
   const treeMesh = new THREE.InstancedMesh(treeGeo, treeMat, Math.max(1, treeCount));
-  treeMesh.count = treeCount;
+  treeMesh.frustumCulled = false;
+
   const dummy = new THREE.Object3D();
+  const visibleColor = new THREE.Color(0xffffff);
+  const shroudColor = new THREE.Color(0x3a495c);
+
+  // Pre-build matrices once for fast indexed reuse
+  const treeMatrices = new Float32Array(treeCount * 16);
   for (let i = 0; i < treeCount; i++) {
-    const tx = treeCoords[i * 3];
-    const ty = treeCoords[i * 3 + 1];
-    const tz = treeCoords[i * 3 + 2];
-    const scale = 0.85 + ((i * 19) % 10) * 0.055;
-    dummy.position.set(tx, ty, tz);
-    dummy.rotation.set(0, ((i * 73) % 360) * (Math.PI / 180), 0);
-    dummy.scale.set(scale, scale, scale);
+    const o = i * 6;
+    const sc = treeData[o + 4];
+    dummy.position.set(treeData[o], treeData[o + 1], treeData[o + 2]);
+    dummy.rotation.set(0, treeData[o + 3], 0);
+    dummy.scale.set(sc, sc, sc);
     dummy.updateMatrix();
+    dummy.matrix.toArray(treeMatrices, i * 16);
     treeMesh.setMatrixAt(i, dummy.matrix);
+    treeMesh.setColorAt(i, visibleColor);
   }
+  treeMesh.count = treeCount;
   treeMesh.instanceMatrix.needsUpdate = true;
+  if (treeMesh.instanceColor) treeMesh.instanceColor.needsUpdate = true;
   group.add(treeMesh);
 
-  return { group, treeMesh };
+  let lastTreeFowSig = -1;
+  const scratchMat = new THREE.Matrix4();
+
+  const syncTreeFow = (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean): void => {
+    if (treeCount === 0) return;
+
+    const showAll = omniscient || !fowEnabled || fowGrid.length < mapWidth * mapHeight;
+    let sig = showAll ? -2 : 17;
+    if (!showAll) {
+      // Sample every tree cell's FoW state to detect any visibility change with zero allocs
+      for (let i = 0; i < treeCount; i++) {
+        sig = ((sig * 31) + fowGrid[treeData[i * 6 + 5]]) | 0;
+      }
+    }
+    if (sig === lastTreeFowSig) return;
+    lastTreeFowSig = sig;
+
+    let out = 0;
+    for (let i = 0; i < treeCount; i++) {
+      const state = showAll ? FowState.Visible : (fowGrid[treeData[i * 6 + 5]] as FowState);
+      if (state === FowState.Unexplored) continue; // Hide completely in unexplored black FoW!
+      scratchMat.fromArray(treeMatrices, i * 16);
+      treeMesh.setMatrixAt(out, scratchMat);
+      treeMesh.setColorAt(out, state === FowState.Visible ? visibleColor : shroudColor);
+      out++;
+    }
+    treeMesh.count = out;
+    treeMesh.instanceMatrix.needsUpdate = true;
+    if (treeMesh.instanceColor) treeMesh.instanceColor.needsUpdate = true;
+  };
+
+  return { group, treeMesh, syncTreeFow };
 }

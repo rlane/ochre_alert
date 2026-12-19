@@ -52,7 +52,17 @@ interface ExplosionSlot {
 
 const MAX_HEALTH_BARS = 2048;
 const MAX_EXPLOSIONS = 128;
+const MAX_ORDER_RIPPLES = 32;
 const MAX_DRAW_VERTS = 4096;
+
+interface OrderRippleSlot {
+  active: boolean;
+  x: number;
+  z: number;
+  age: number;
+  maxAge: number;
+  colorHex: number;
+}
 
 /**
  * Zero-allocation instanced VFX & tactical overlay layer:
@@ -79,6 +89,10 @@ export class VfxLayer {
   private readonly explosions: ExplosionSlot[] = [];
   private readonly shockRingMesh: THREE.InstancedMesh;
   private readonly blastCoreMesh: THREE.InstancedMesh;
+
+  // 2b. Ground Move / Attack-Move Command Confirmation Ripples
+  private readonly orderRipples: OrderRippleSlot[] = [];
+  private readonly orderRippleMesh: THREE.InstancedMesh;
 
   // 3. Build Ghost Preview
   private readonly ghostGroup = new THREE.Group();
@@ -244,6 +258,35 @@ export class VfxLayer {
     this.blastCoreMesh.renderOrder = 17;
     this.group.add(this.shockRingMesh, this.blastCoreMesh);
 
+    // --- 2b. Ground Order Ripples (Move / Attack-Move feedback) ---
+    for (let i = 0; i < MAX_ORDER_RIPPLES; i++) {
+      this.orderRipples.push({
+        active: false,
+        x: 0,
+        z: 0,
+        age: 0,
+        maxAge: 0.55,
+        colorHex: 0x4ef28e,
+      });
+    }
+    const rippleGeo = new THREE.RingGeometry(0.72, 1.0, 20);
+    rippleGeo.rotateX(-Math.PI * 0.5);
+    this.orderRippleMesh = new THREE.InstancedMesh(
+      rippleGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.88,
+        depthTest: false,
+      }),
+      MAX_ORDER_RIPPLES
+    );
+    this.orderRippleMesh.count = 0;
+    this.orderRippleMesh.frustumCulled = false;
+    this.orderRippleMesh.renderOrder = 23;
+    this.group.add(this.orderRippleMesh);
+
     // --- 3. Engineer Build Ghost ---
     this.ghostMat = new THREE.MeshBasicMaterial({
       color: 0x4ef28e,
@@ -384,6 +427,29 @@ export class VfxLayer {
     this.barMetaAttr.needsUpdate = true;
   }
 
+  public spawnOrderRipple(x: number, z: number, attack = false): void {
+    const col = attack ? 0xff595e : 0x4ef28e;
+    for (let i = 0; i < MAX_ORDER_RIPPLES; i++) {
+      const slot = this.orderRipples[i];
+      if (!slot.active) {
+        slot.active = true;
+        slot.x = x;
+        slot.z = z;
+        slot.age = 0;
+        slot.maxAge = 0.52;
+        slot.colorHex = col;
+        return;
+      }
+    }
+    const slot = this.orderRipples[0];
+    slot.active = true;
+    slot.x = x;
+    slot.z = z;
+    slot.age = 0;
+    slot.maxAge = 0.52;
+    slot.colorHex = col;
+  }
+
   public spawnExplosion(x: number, y: number, z: number, radius = 3.2, colorHex = 0xff922b): void {
     for (let i = 0; i < MAX_EXPLOSIONS; i++) {
       const slot = this.explosions[i];
@@ -481,6 +547,35 @@ export class VfxLayer {
       this.blastCoreMesh.instanceMatrix.needsUpdate = true;
       if (this.shockRingMesh.instanceColor) this.shockRingMesh.instanceColor.needsUpdate = true;
       if (this.blastCoreMesh.instanceColor) this.blastCoreMesh.instanceColor.needsUpdate = true;
+    }
+
+    // 1b. Step Ground Order Confirmation Ripples
+    let nRip = 0;
+    const rippleBase = Math.max(1.2, frustumHalfH * 0.042);
+    for (let i = 0; i < MAX_ORDER_RIPPLES; i++) {
+      const r = this.orderRipples[i];
+      if (!r.active) continue;
+      r.age += dt;
+      if (r.age >= r.maxAge) {
+        r.active = false;
+        continue;
+      }
+      const t = r.age / r.maxAge;
+      const rad = rippleBase * (1.35 - t * 0.95);
+      const ry = Math.max(0.35, sampleHeight(r.x, r.z)) + 0.32;
+      this.pos3.set(r.x, ry, r.z);
+      this.quat.identity();
+      this.scale3.set(rad, 1, rad);
+      this.m4.compose(this.pos3, this.quat, this.scale3);
+      this.orderRippleMesh.setMatrixAt(nRip, this.m4);
+      this.colorScratch.setHex(r.colorHex).multiplyScalar(1.0 - t * 0.55);
+      this.orderRippleMesh.setColorAt(nRip, this.colorScratch);
+      nRip++;
+    }
+    this.orderRippleMesh.count = nRip;
+    if (nRip > 0) {
+      this.orderRippleMesh.instanceMatrix.needsUpdate = true;
+      if (this.orderRippleMesh.instanceColor) this.orderRippleMesh.instanceColor.needsUpdate = true;
     }
 
     // 2. Build Ghost

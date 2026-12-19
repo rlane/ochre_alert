@@ -27,9 +27,25 @@ import {
   type WasmBufferPointers,
 } from './abi';
 import { MockTypedArraySim } from './mockSim';
-import type { WorkerOutboundMessage } from './wasmWorker';
+import type { WorkerInboundMessage, WorkerOutboundMessage } from './wasmWorker';
 
 declare const __HAS_WASM_PKG__: boolean;
+
+export interface PathingTelemetryReport {
+  tick: number;
+  total_units: number;
+  moving_units: number;
+  stuck_units: number;
+  heading_jitter_units: number;
+  ground_overlap_pairs: number;
+  air_overlap_pairs: number;
+  severe_overlap_pairs: number;
+  worst_overlap_dist: number;
+  illegal_terrain_units: number;
+  building_overlap_units: number;
+  avg_arrival_spread: number;
+  [key: string]: unknown;
+}
 
 export type DataSourceMode =
   | 'WASM_RAYON'
@@ -90,6 +106,13 @@ interface DirectWasmSim {
   abi_version(): number;
   parallel_enabled(): boolean;
   set_last_tick_ms?(ms: number): void;
+  load_scenario?(name: string): void;
+  load_checkpoint?(bytes: Uint8Array): void;
+  save_checkpoint?(): Uint8Array;
+  set_paused?(paused: boolean): void;
+  is_paused?(): boolean;
+  step_ticks?(count: number): void;
+  pathing_telemetry_json?(): string;
 }
 
 export const UNIT_COSTS: Record<UnitKind, number> = {
@@ -143,6 +166,12 @@ export class SimBridge {
   private directWasmSim: DirectWasmSim | null = null;
   private directWasmMemory: WebAssembly.Memory | null = null;
   private worker: Worker | null = null;
+  private nextRpcId = 1;
+  private readonly pendingRpcs = new Map<
+    number,
+    (res: Extract<WorkerOutboundMessage, { type: 'rpc_result' }>) => void
+  >();
+  private pausedState = false;
 
   private wasmViewCache: [SnapshotViews | null, SnapshotViews | null] = [null, null];
   private wasmViewBacking: ArrayBufferLike | null = null;
@@ -225,10 +254,15 @@ export class SimBridge {
   private disposeWasm(): void {
     this.worker?.terminate();
     this.worker = null;
+    for (const resolve of this.pendingRpcs.values()) {
+      resolve({ type: 'rpc_result', reqId: 0, ok: false, error: 'Worker disposed' });
+    }
+    this.pendingRpcs.clear();
     this.directWasmSim = null;
     this.directWasmMemory = null;
     this.wasmViewCache = [null, null];
     this.wasmViewBacking = null;
+    this.pausedState = false;
   }
 
   private activateLocalFallback(reason: string, skirmishMode = false): void {
@@ -283,6 +317,16 @@ export class SimBridge {
             this.measuredTickMs = msg.lastTickMs;
             this.subTickSec = 0;
             this.bindWasmViews(msg.memoryBuffer, true, msg.frontIndex, msg.ptrs);
+          } else if (msg.type === 'rpc_result') {
+            if (msg.memoryBuffer && msg.ptrs !== undefined && msg.frontIndex !== undefined) {
+              this.subTickSec = 0;
+              this.bindWasmViews(msg.memoryBuffer, true, msg.frontIndex, msg.ptrs);
+            }
+            const resolver = this.pendingRpcs.get(msg.reqId);
+            if (resolver) {
+              this.pendingRpcs.delete(msg.reqId);
+              resolver(msg);
+            }
           } else if (msg.type === 'use_main_thread_wasm') {
             window.clearTimeout(timeout);
             this.worker?.terminate();
@@ -412,6 +456,240 @@ export class SimBridge {
     return this.sourceMode;
   }
 
+  public get isPaused(): boolean {
+    return this.pausedState;
+  }
+
+  private sendWorkerRpc(
+    payload:
+      | { type: 'load_scenario'; name: string }
+      | { type: 'load_checkpoint'; bytes: Uint8Array }
+      | { type: 'save_checkpoint' }
+      | { type: 'set_paused'; paused: boolean }
+      | { type: 'step_ticks'; count: number }
+      | { type: 'get_pathing_telemetry' }
+  ): Promise<Extract<WorkerOutboundMessage, { type: 'rpc_result' }>> {
+    if (!this.worker) {
+      return Promise.resolve({
+        type: 'rpc_result',
+        reqId: 0,
+        ok: false,
+        error: 'Worker not active',
+      });
+    }
+    const reqId = this.nextRpcId++;
+    return new Promise((resolve) => {
+      this.pendingRpcs.set(reqId, resolve);
+      this.worker!.postMessage({ ...payload, reqId } as WorkerInboundMessage);
+    });
+  }
+
+  public async setPaused(paused: boolean): Promise<void> {
+    this.pausedState = paused;
+    if (this.worker) {
+      await this.sendWorkerRpc({ type: 'set_paused', paused });
+      return;
+    }
+    if (this.directWasmSim && typeof this.directWasmSim.set_paused === 'function') {
+      this.directWasmSim.set_paused(paused);
+    } else if (this.mockSim) {
+      this.pushCommand(CommandType.SetSimPaused, CommandFlags.None, 0, paused ? 1 : 0);
+    }
+  }
+
+  public async stepTicks(count: number): Promise<number> {
+    const n = Math.max(1, count | 0);
+    if (this.worker) {
+      const res = await this.sendWorkerRpc({ type: 'step_ticks', count: n });
+      this.syncHudFromAbiV2();
+      this.refreshSelectedCache();
+      return res.tick ?? this.getTick();
+    }
+    if (this.directWasmSim && this.directWasmMemory) {
+      if (typeof this.directWasmSim.step_ticks === 'function') {
+        this.directWasmSim.step_ticks(n);
+      } else {
+        for (let i = 0; i < n; i++) this.directWasmSim.tick();
+      }
+      const buf = this.directWasmMemory.buffer;
+      const isShared =
+        typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+      this.bindWasmViews(
+        buf,
+        isShared,
+        this.directWasmSim.front_buffer_index(),
+        this.readDirectWasmPointers(this.directWasmSim, buf)
+      );
+      this.syncHudFromAbiV2();
+      this.refreshSelectedCache();
+      return this.getTick();
+    }
+    if (this.mockSim) {
+      for (let i = 0; i < n; i++) this.mockSim.step(SIM_TICK_DT);
+      this.refreshSelectedCache();
+      return this.getTick();
+    }
+    return this.getTick();
+  }
+
+  public async loadScenario(name: string): Promise<boolean> {
+    this.detachExternalMode();
+    if (this.worker) {
+      const res = await this.sendWorkerRpc({ type: 'load_scenario', name });
+      if (res.ok) {
+        this.selectedCount = 0;
+        this.selectedBuildingId = 0;
+        this.buildingQueues.clear();
+        this.buildingRallyPoints.clear();
+        this.syncHudFromAbiV2();
+        this.refreshSelectedCache();
+        return true;
+      }
+      return false;
+    }
+    if (this.directWasmSim && this.directWasmMemory && typeof this.directWasmSim.load_scenario === 'function') {
+      this.directWasmSim.load_scenario(name);
+      const buf = this.directWasmMemory.buffer;
+      const isShared =
+        typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+      this.bindWasmViews(
+        buf,
+        isShared,
+        this.directWasmSim.front_buffer_index(),
+        this.readDirectWasmPointers(this.directWasmSim, buf)
+      );
+      this.selectedCount = 0;
+      this.selectedBuildingId = 0;
+      this.syncHudFromAbiV2();
+      this.refreshSelectedCache();
+      return true;
+    }
+    return false;
+  }
+
+  public async loadCheckpoint(bytes: Uint8Array): Promise<boolean> {
+    this.detachExternalMode();
+    if (this.worker) {
+      const res = await this.sendWorkerRpc({ type: 'load_checkpoint', bytes });
+      if (res.ok) {
+        this.selectedCount = 0;
+        this.selectedBuildingId = 0;
+        this.buildingQueues.clear();
+        this.buildingRallyPoints.clear();
+        this.syncHudFromAbiV2();
+        this.refreshSelectedCache();
+        return true;
+      }
+      return false;
+    }
+    if (
+      this.directWasmSim &&
+      this.directWasmMemory &&
+      typeof this.directWasmSim.load_checkpoint === 'function'
+    ) {
+      this.directWasmSim.load_checkpoint(bytes);
+      const buf = this.directWasmMemory.buffer;
+      const isShared =
+        typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+      this.bindWasmViews(
+        buf,
+        isShared,
+        this.directWasmSim.front_buffer_index(),
+        this.readDirectWasmPointers(this.directWasmSim, buf)
+      );
+      this.selectedCount = 0;
+      this.selectedBuildingId = 0;
+      this.syncHudFromAbiV2();
+      this.refreshSelectedCache();
+      return true;
+    }
+    return false;
+  }
+
+  public async saveCheckpoint(): Promise<Uint8Array | null> {
+    if (this.worker) {
+      const res = await this.sendWorkerRpc({ type: 'save_checkpoint' });
+      return res.ok && res.bytes ? res.bytes : null;
+    }
+    if (this.directWasmSim && typeof this.directWasmSim.save_checkpoint === 'function') {
+      return this.directWasmSim.save_checkpoint();
+    }
+    return null;
+  }
+
+  public async getPathingTelemetry(): Promise<PathingTelemetryReport> {
+    if (this.worker) {
+      const res = await this.sendWorkerRpc({ type: 'get_pathing_telemetry' });
+      if (res.ok && res.json) {
+        return JSON.parse(res.json) as PathingTelemetryReport;
+      }
+    }
+    if (this.directWasmSim && typeof this.directWasmSim.pathing_telemetry_json === 'function') {
+      return JSON.parse(this.directWasmSim.pathing_telemetry_json()) as PathingTelemetryReport;
+    }
+    return this.computeFallbackPathingTelemetry();
+  }
+
+  private computeFallbackPathingTelemetry(): PathingTelemetryReport {
+    const count = this.getUnitCount();
+    const f32 = this.views.unitsF32;
+    const u32 = this.views.unitsU32;
+    let moving = 0;
+    let groundOverlap = 0;
+    let airOverlap = 0;
+    let severeOverlap = 0;
+    let worstOverlap = 0;
+
+    const rad = (k: UnitKind) => (k === UnitKind.Tank ? 1.25 : k === UnitKind.Helicopter ? 1.15 : 0.5);
+
+    for (let i = 0; i < count; i++) {
+      const bi = i * UNIT_STRIDE_WORDS;
+      const fi = u32[bi + UnitWord.Flags];
+      if ((fi & UnitFlags.Alive) === 0 || (fi & UnitFlags.Garrisoned) !== 0) continue;
+      if (fi & UnitFlags.Moving) moving++;
+      const ki = (u32[bi + UnitWord.MetaPacked] & 0xff) as UnitKind;
+      const airI = ki === UnitKind.Helicopter;
+      const xi = f32[bi + UnitWord.PosX];
+      const zi = f32[bi + UnitWord.PosZ];
+      const ri = rad(ki);
+
+      for (let j = i + 1; j < count; j++) {
+        const bj = j * UNIT_STRIDE_WORDS;
+        const fj = u32[bj + UnitWord.Flags];
+        if ((fj & UnitFlags.Alive) === 0 || (fj & UnitFlags.Garrisoned) !== 0) continue;
+        const kj = (u32[bj + UnitWord.MetaPacked] & 0xff) as UnitKind;
+        if ((kj === UnitKind.Helicopter) !== airI) continue;
+        const dx = f32[bj + UnitWord.PosX] - xi;
+        const dz = f32[bj + UnitWord.PosZ] - zi;
+        const minD = ri + rad(kj);
+        const d2 = dx * dx + dz * dz;
+        if (d2 < minD * minD) {
+          const d = Math.sqrt(d2);
+          const pen = minD - d;
+          if (airI) airOverlap++;
+          else groundOverlap++;
+          if (pen > minD * 0.45) severeOverlap++;
+          if (pen > worstOverlap) worstOverlap = pen;
+        }
+      }
+    }
+
+    return {
+      tick: this.getTick(),
+      total_units: count,
+      moving_units: moving,
+      stuck_units: 0,
+      heading_jitter_units: 0,
+      ground_overlap_pairs: groundOverlap,
+      air_overlap_pairs: airOverlap,
+      severe_overlap_pairs: severeOverlap,
+      worst_overlap_dist: worstOverlap,
+      illegal_terrain_units: 0,
+      building_overlap_units: 0,
+      avg_arrival_spread: 0,
+    };
+  }
+
   public get isDemoMode(): boolean {
     return (this.views.headerU32[HeaderWord.SimFlags] & SimFlags.DemoWorld) !== 0;
   }
@@ -449,6 +727,12 @@ export class SimBridge {
 
     if (this.externalStepHook) {
       this.externalStepHook(clampedDt);
+      this.refreshSelectedCache();
+      return;
+    }
+
+    if (this.pausedState) {
+      this.syncHudFromAbiV2();
       this.refreshSelectedCache();
       return;
     }

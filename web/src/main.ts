@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import './styles.css';
 import {
   BUILDING_STRIDE_WORDS,
@@ -5,9 +6,10 @@ import {
   BuildingWord,
   UNIT_STRIDE_WORDS,
   UnitFlags,
+  UnitKind,
   UnitWord,
 } from './bridge/abi';
-import { SimBridge } from './bridge/simBridge';
+import { SimBridge, type PathingTelemetryReport } from './bridge/simBridge';
 import { InputController } from './input/inputController';
 import { NetClient } from './net/netClient';
 import { ReplayPlayer } from './net/replayPlayer';
@@ -15,6 +17,54 @@ import { SceneRenderer } from './renderer/sceneRenderer';
 import type { PingKind } from './renderer/vfxLayer';
 import { HudOverlay } from './ui/hud';
 import { LobbyModal, type SkirmishLaunchConfig } from './ui/lobbyModal';
+
+export interface HudLayoutAudit {
+  ok: boolean;
+  viewport: { width: number; height: number };
+  topBarHeight: number;
+  overlaps: Array<{ a: string; b: string }>;
+  overflows: Array<{ el: string; edge: string; delta: number }>;
+  clipped: Array<{ el: string; scrollW: number; clientW: number }>;
+}
+
+export interface SelectedSummary {
+  unitCount: number;
+  buildingId: number;
+  byKind: { engineer: number; infantry: number; tank: number; helicopter: number };
+  entityIds: number[];
+}
+
+export interface VisibleEntitySample {
+  units: Array<{
+    entityId: number;
+    kind: number;
+    team: number;
+    owner: number;
+    x: number;
+    y: number;
+    z: number;
+    sx: number;
+    sy: number;
+    flags: number;
+    rockets: number;
+    hpRatio: number;
+  }>;
+  buildings: Array<{
+    entityId: number;
+    kind: number;
+    team: number;
+    owner: number;
+    x: number;
+    y: number;
+    z: number;
+    sx: number;
+    sy: number;
+    hpRatio: number;
+    buildProgress: number;
+    garrison: number;
+    flags: number;
+  }>;
+}
 
 declare global {
   interface Window {
@@ -25,12 +75,29 @@ declare global {
       closeLobby: () => void;
       startSkirmish: (seed?: number, playerCount?: number, teamCount?: number) => Promise<void>;
       startBenchmarkDemo: (seed?: number, unitCount?: number) => Promise<void>;
+      loadScenario: (name: string) => Promise<boolean>;
+      loadCheckpoint: (bytes: Uint8Array | number[]) => Promise<boolean>;
+      saveCheckpoint: () => Promise<number[] | null>;
+      setPaused: (paused: boolean) => Promise<void>;
+      isPaused: () => boolean;
+      stepTicks: (count: number) => Promise<number>;
+      getPathingTelemetry: () => Promise<PathingTelemetryReport>;
+      projectWorldToScreen: (
+        x: number,
+        y: number,
+        z: number
+      ) => { x: number; y: number; visible: boolean };
+      screenToWorld: (px: number, py: number) => { x: number; z: number } | null;
+      getHudLayoutAudit: () => HudLayoutAudit;
+      getSelectedSummary: () => SelectedSummary;
+      getVisibleEntitiesSample: (limit?: number) => VisibleEntitySample;
       connectMultiplayer: (url: string, name?: string, team?: number, spectator?: boolean) => void;
       startMultiplayerMatch: (seed?: number, teamCount?: number, aiBackfill?: boolean) => void;
       simulateDisconnect: () => void;
       disconnectMultiplayer: () => void;
       addPing: (x: number, z: number, kind?: PingKind) => void;
       toggleFow: () => void;
+      setOmniscient: (enabled: boolean) => void;
       selectOwnedUnits: () => number;
       issueMoveSelected: (x: number, z: number) => void;
       issueBuildOrder: (kind: BuildingKind, x: number, z: number) => boolean;
@@ -59,6 +126,7 @@ declare global {
         linearMemoryShared: boolean;
         dataSource: string;
         isDemoMode: boolean;
+        isPaused: boolean;
         parallelEnabled: boolean;
         localPlayerId: number;
         localTeamId: number;
@@ -168,6 +236,12 @@ async function bootstrap(): Promise<void> {
       sceneRenderer.vfx.addDrawStroke(coords, sim.localTeamId === 0 ? 0x52c4ff : 0xff6b6b);
       netClient.sendTeamDrawStroke(coords);
     },
+    onOrderRipple: (x, z, attack) => {
+      sceneRenderer.vfx.spawnOrderRipple(x, z, attack);
+    },
+    onToast: (message, level) => {
+      hud.showToast(message, level);
+    },
   });
 
   // Immediately center camera on Player 0's starting Engineer on boot!
@@ -195,6 +269,38 @@ async function bootstrap(): Promise<void> {
     await sim.init(seed, unitCount);
     sceneRenderer.rebuildTerrain();
     sceneRenderer.isoCamera.setZoomImmediate(22, 128, 115);
+  };
+
+  const loadScenarioByName = async (name: string): Promise<boolean> => {
+    netClient.disconnect(true);
+    sim.telemetry.winnerTeam = null;
+    const ok = await sim.loadScenario(name);
+    if (!ok) return false;
+    sceneRenderer.omniscientView = name === 'strategic_zoom_32p';
+    sceneRenderer.fowOverlay.enabled = name !== 'strategic_zoom_32p';
+    sceneRenderer.rebuildTerrain();
+    if (name === 'strategic_zoom_32p') {
+      sceneRenderer.isoCamera.setZoomImmediate(142, 128, 128);
+    } else if (name === 'bridge_pathing') {
+      sceneRenderer.isoCamera.setZoomImmediate(30, 128, 128);
+    } else {
+      input.jumpToHomeBase(true);
+    }
+    hud.showToast(`Loaded scenario: ${name}`, 'info');
+    return true;
+  };
+
+  const loadCheckpointBytes = async (bytes: Uint8Array): Promise<boolean> => {
+    netClient.disconnect(true);
+    sim.telemetry.winnerTeam = null;
+    const ok = await sim.loadCheckpoint(bytes);
+    if (!ok) return false;
+    sceneRenderer.omniscientView = false;
+    sceneRenderer.fowOverlay.enabled = true;
+    sceneRenderer.rebuildTerrain();
+    input.jumpToHomeBase(true);
+    hud.showToast('Loaded .oastate replay checkpoint', 'info');
+    return true;
   };
 
   lobbyModal = new LobbyModal(appRoot, {
@@ -246,6 +352,12 @@ async function bootstrap(): Promise<void> {
           sceneRenderer.rebuildTerrain();
         }
       });
+    },
+    onLoadScenario: (name) => {
+      void loadScenarioByName(name);
+    },
+    onLoadCheckpointFile: (file) => {
+      void file.arrayBuffer().then((buf) => loadCheckpointBytes(new Uint8Array(buf)));
     },
   });
 
@@ -344,7 +456,198 @@ async function bootstrap(): Promise<void> {
     return out;
   };
 
-  // Expose diagnostic & automated verification hooks
+  const groundScratch = new THREE.Vector3();
+  const screenScratch = { x: 0, y: 0 };
+
+  const projectWorldToScreen = (x: number, y: number, z: number) => {
+    const rect = canvas.getBoundingClientRect();
+    sceneRenderer.isoCamera.worldToScreen(x, y, z, rect, screenScratch);
+    const visible =
+      screenScratch.x >= rect.left &&
+      screenScratch.x <= rect.right &&
+      screenScratch.y >= rect.top &&
+      screenScratch.y <= rect.bottom;
+    return { x: screenScratch.x, y: screenScratch.y, visible };
+  };
+
+  const screenToWorld = (px: number, py: number) => {
+    const rect = canvas.getBoundingClientRect();
+    const hit = sceneRenderer.isoCamera.screenToGround(px, py, rect, groundScratch);
+    return hit ? { x: groundScratch.x, z: groundScratch.z } : null;
+  };
+
+  const getHudLayoutAudit = (): HudLayoutAudit => {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const panels = Array.from(hudRoot.querySelectorAll<HTMLElement>('.hud-panel')).filter((el) => {
+      const style = window.getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return style.display !== 'none' && style.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+    });
+
+    const labelOf = (el: HTMLElement) =>
+      el.id ||
+      Array.from(el.classList)
+        .filter((c) => c !== 'hud-panel')
+        .join('.') ||
+      el.tagName.toLowerCase();
+
+    const overlaps: Array<{ a: string; b: string }> = [];
+    const overflows: Array<{ el: string; edge: string; delta: number }> = [];
+    const clipped: Array<{ el: string; scrollW: number; clientW: number }> = [];
+
+    for (let i = 0; i < panels.length; i++) {
+      const ra = panels[i].getBoundingClientRect();
+      const la = labelOf(panels[i]);
+      if (ra.left < -1) overflows.push({ el: la, edge: 'left', delta: Math.round(-ra.left) });
+      if (ra.top < -1) overflows.push({ el: la, edge: 'top', delta: Math.round(-ra.top) });
+      if (ra.right > vw + 1)
+        overflows.push({ el: la, edge: 'right', delta: Math.round(ra.right - vw) });
+      if (ra.bottom > vh + 1)
+        overflows.push({ el: la, edge: 'bottom', delta: Math.round(ra.bottom - vh) });
+
+      for (let j = i + 1; j < panels.length; j++) {
+        const rb = panels[j].getBoundingClientRect();
+        const interX = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+        const interY = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+        if (interX > 2 && interY > 2) {
+          overlaps.push({ a: la, b: labelOf(panels[j]) });
+        }
+      }
+    }
+
+    const controls = Array.from(hudRoot.querySelectorAll<HTMLElement>('.cmd-btn, .badge')).filter(
+      (el) => {
+        const style = window.getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return style.display !== 'none' && r.width > 0 && r.height > 0;
+      }
+    );
+    for (const c of controls) {
+      if (c.scrollWidth > c.clientWidth + 3) {
+        clipped.push({
+          el: c.id || c.textContent?.trim().slice(0, 20) || 'btn',
+          scrollW: c.scrollWidth,
+          clientW: c.clientWidth,
+        });
+      }
+    }
+
+    const topBar = hudRoot.querySelector<HTMLElement>('.hud-top');
+    const topBarHeight = topBar ? Math.round(topBar.getBoundingClientRect().height) : 0;
+
+    return {
+      ok: overlaps.length === 0 && overflows.length === 0 && clipped.length === 0,
+      viewport: { width: vw, height: vh },
+      topBarHeight,
+      overlaps,
+      overflows,
+      clipped,
+    };
+  };
+
+  const getSelectedSummary = (): SelectedSummary => {
+    const byKind = { engineer: 0, infantry: 0, tank: 0, helicopter: 0 };
+    const entityIds: number[] = [];
+    const u32 = sim.views.unitsU32;
+    for (let i = 0; i < sim.selectedCount; i++) {
+      const idx = sim.selectedIndices[i];
+      const base = idx * UNIT_STRIDE_WORDS;
+      entityIds.push(u32[base + UnitWord.EntityId]);
+      const kind = (u32[base + UnitWord.MetaPacked] & 0xff) as UnitKind;
+      if (kind === UnitKind.Engineer) byKind.engineer++;
+      else if (kind === UnitKind.Infantry) byKind.infantry++;
+      else if (kind === UnitKind.Tank) byKind.tank++;
+      else if (kind === UnitKind.Helicopter) byKind.helicopter++;
+    }
+    return {
+      unitCount: sim.selectedCount,
+      buildingId: sim.selectedBuildingId,
+      byKind,
+      entityIds,
+    };
+  };
+
+  const getVisibleEntitiesSample = (limit = 64): VisibleEntitySample => {
+    const units: VisibleEntitySample['units'] = [];
+    const buildings: VisibleEntitySample['buildings'] = [];
+    const rect = canvas.getBoundingClientRect();
+
+    const uCount = sim.getUnitCount();
+    const uf32 = sim.views.unitsF32;
+    const uu32 = sim.views.unitsU32;
+    for (let i = 0; i < uCount && units.length < limit; i++) {
+      const base = i * UNIT_STRIDE_WORDS;
+      const flags = uu32[base + UnitWord.Flags];
+      if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
+      const meta = uu32[base + UnitWord.MetaPacked];
+      const kind = (meta & 0xff) as UnitKind;
+      const x = uf32[base + UnitWord.PosX];
+      const y = uf32[base + UnitWord.PosY];
+      const z = uf32[base + UnitWord.PosZ];
+      const centerY = y + (kind === UnitKind.Tank ? 0.78 : 0.55);
+      sceneRenderer.isoCamera.worldToScreen(x, centerY, z, rect, screenScratch);
+      if (
+        screenScratch.x >= rect.left &&
+        screenScratch.x <= rect.right &&
+        screenScratch.y >= rect.top &&
+        screenScratch.y <= rect.bottom
+      ) {
+        units.push({
+          entityId: uu32[base + UnitWord.EntityId],
+          kind,
+          team: (meta >>> 8) & 0xff,
+          owner: (meta >>> 16) & 0xff,
+          x,
+          y,
+          z,
+          sx: screenScratch.x,
+          sy: screenScratch.y,
+          flags,
+          rockets: (meta >>> 24) & 0xff,
+          hpRatio: uf32[base + UnitWord.HpRatio],
+        });
+      }
+    }
+
+    const bCount = sim.getBuildingCount();
+    const bf32 = sim.views.buildingsF32;
+    const bu32 = sim.views.buildingsU32;
+    for (let i = 0; i < bCount && buildings.length < limit; i++) {
+      const b = i * BUILDING_STRIDE_WORDS;
+      const x = bf32[b + BuildingWord.PosX];
+      const y = bf32[b + BuildingWord.PosY];
+      const z = bf32[b + BuildingWord.PosZ];
+      sceneRenderer.isoCamera.worldToScreen(x, y + 1.2, z, rect, screenScratch);
+      if (
+        screenScratch.x >= rect.left &&
+        screenScratch.x <= rect.right &&
+        screenScratch.y >= rect.top &&
+        screenScratch.y <= rect.bottom
+      ) {
+        const meta = bu32[b + BuildingWord.MetaPacked];
+        buildings.push({
+          entityId: bu32[b + BuildingWord.EntityId],
+          kind: meta & 0xff,
+          team: (meta >>> 8) & 0xff,
+          owner: (meta >>> 16) & 0xff,
+          x,
+          y,
+          z,
+          sx: screenScratch.x,
+          sy: screenScratch.y,
+          hpRatio: bf32[b + BuildingWord.HpRatio],
+          buildProgress: bf32[b + BuildingWord.BuildProgress],
+          garrison: (meta >>> 24) & 0xff,
+          flags: bu32[b + BuildingWord.FlagsSize] & 0xffff,
+        });
+      }
+    }
+
+    return { units, buildings };
+  };
+
+  // Expose full playtest, telemetry, & automated verification hooks
   window.__RTS__ = {
     setZoom: (frustumHalfH: number, targetX?: number, targetZ?: number) => {
       sceneRenderer.isoCamera.setZoomImmediate(frustumHalfH, targetX, targetZ);
@@ -355,6 +658,22 @@ async function bootstrap(): Promise<void> {
     startSkirmish: (seed = 1337, playerCount = 2, teamCount = 2) =>
       launchSkirmishMatch(seed, playerCount, teamCount),
     startBenchmarkDemo: (seed = 1337, unitCount = 2000) => launchBenchmarkDemo(seed, unitCount),
+    loadScenario: (name: string) => loadScenarioByName(name),
+    loadCheckpoint: (bytes: Uint8Array | number[]) =>
+      loadCheckpointBytes(bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes)),
+    saveCheckpoint: async () => {
+      const b = await sim.saveCheckpoint();
+      return b ? Array.from(b) : null;
+    },
+    setPaused: (paused: boolean) => sim.setPaused(paused),
+    isPaused: () => sim.isPaused,
+    stepTicks: (count: number) => sim.stepTicks(count),
+    getPathingTelemetry: () => sim.getPathingTelemetry(),
+    projectWorldToScreen,
+    screenToWorld,
+    getHudLayoutAudit,
+    getSelectedSummary,
+    getVisibleEntitiesSample,
     connectMultiplayer: (url, name = 'Commander', team = 0, spectator = false) => {
       netClient.connect(url, name, team, spectator);
     },
@@ -366,6 +685,9 @@ async function bootstrap(): Promise<void> {
     addPing: (x, z, kind = 'attack') => sceneRenderer.vfx.addPing(x, z, kind),
     toggleFow: () => {
       sceneRenderer.fowOverlay.enabled = !sceneRenderer.fowOverlay.enabled;
+    },
+    setOmniscient: (enabled: boolean) => {
+      sceneRenderer.omniscientView = enabled;
     },
     selectOwnedUnits: () => {
       sim.clearSelection();
@@ -384,7 +706,10 @@ async function bootstrap(): Promise<void> {
       sim.refreshSelectedCache();
       return selected;
     },
-    issueMoveSelected: (x: number, z: number) => sim.issueMove(x, z, false, false),
+    issueMoveSelected: (x: number, z: number) => {
+      sim.issueMove(x, z, false, false);
+      sceneRenderer.vfx.spawnOrderRipple(x, z, false);
+    },
     issueBuildOrder: (kind: BuildingKind, x: number, z: number) =>
       sim.issueBuildOrder(kind, x, z, false),
     getOwnedUnits,
@@ -395,6 +720,7 @@ async function bootstrap(): Promise<void> {
       linearMemoryShared: sim.isLinearMemoryShared,
       dataSource: sim.dataSource,
       isDemoMode: sim.isDemoMode,
+      isPaused: sim.isPaused,
       parallelEnabled: sim.isParallelEnabled,
       localPlayerId: sim.localPlayerId,
       localTeamId: sim.localTeamId,

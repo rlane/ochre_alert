@@ -11,7 +11,7 @@ import {
   UNIT_COSTS,
   type SimBridge,
 } from '../bridge/simBridge';
-import type { InputController } from '../input/inputController';
+import type { InputController, ToastLevel } from '../input/inputController';
 import type { ConnectionPhase } from '../net/netClient';
 import type { ReplayPlayer } from '../net/replayPlayer';
 import type { StrategicIsoCamera } from '../renderer/camera';
@@ -69,6 +69,7 @@ export class HudOverlay {
   private readonly cmdBar: HTMLElement;
   private readonly zoomSlider: HTMLInputElement;
   private readonly reconnectBanner: HTMLElement;
+  private readonly toastBanner: HTMLElement;
   private readonly replayBar: HTMLElement;
   private readonly replaySlider: HTMLInputElement;
   private readonly replayTickLabel: HTMLElement;
@@ -84,6 +85,7 @@ export class HudOverlay {
   private lastHudUpdate = 0;
   private fpsSmoothed = 60;
   private lastCmdCardKey = '';
+  private toastTimer: number | null = null;
   public fowVisible = true;
   public netRttMs = 0;
 
@@ -131,14 +133,14 @@ export class HudOverlay {
         </div>
 
         <div class="hud-panel hud-team-tools">
-          <button class="cmd-btn ping-btn" data-ping="attack" title="Ping Attack location">⚔ Attack</button>
-          <button class="cmd-btn ping-btn" data-ping="defend" title="Ping Defend location">🛡 Defend</button>
+          <button class="cmd-btn ping-btn" data-ping="attack" title="Ping Attack location">⚔ Atk</button>
+          <button class="cmd-btn ping-btn" data-ping="defend" title="Ping Defend location">🛡 Def</button>
           <button class="cmd-btn ping-btn" data-ping="scrap" title="Ping Scrap salvage location">⚙ Scrap</button>
-          <button class="cmd-btn ping-btn" data-ping="repair" title="Ping Repair needed">🔧 Repair</button>
+          <button class="cmd-btn ping-btn" data-ping="repair" title="Ping Repair needed">🔧 Rep</button>
           <button class="cmd-btn" id="btn-draw" title="Freehand strategic drawing (or Alt+Drag)">✏ Draw</button>
           <button class="cmd-btn active" id="btn-fow" title="Toggle Fog of War overlay">FoW</button>
           <select id="spec-view" class="cmd-btn hidden" title="Spectator Vision Mode">
-            <option value="omniscient">Spectator: Omniscient</option>
+            <option value="omniscient">Spec: All</option>
             <option value="0">Team 1 FoW</option>
             <option value="1">Team 2 FoW</option>
           </select>
@@ -154,11 +156,11 @@ export class HudOverlay {
             </div>
           </div>
           <div class="metric">
-            <span class="metric-label">Unit Cap</span>
+            <span class="metric-label">Cap</span>
             <span class="metric-value" id="hud-cap">0 / 50</span>
           </div>
           <div class="metric">
-            <span class="metric-label">Sim Tick (20Hz)</span>
+            <span class="metric-label">Tick</span>
             <span class="metric-value" id="hud-tick">#0</span>
           </div>
         </div>
@@ -167,6 +169,8 @@ export class HudOverlay {
       <div id="reconnect-banner" class="reconnect-banner hidden">
         Reconnecting to authoritative server…
       </div>
+
+      <div id="toast-banner" class="toast-banner hidden"></div>
 
       <div id="replay-bar" class="hud-panel replay-bar hidden">
         <span class="hud-title">REPLAY</span>
@@ -234,6 +238,7 @@ export class HudOverlay {
     this.cmdBar = root.querySelector('#hud-cmd-bar')!;
     this.zoomSlider = root.querySelector('#hud-zoom-slider') as HTMLInputElement;
     this.reconnectBanner = root.querySelector('#reconnect-banner')!;
+    this.toastBanner = root.querySelector('#toast-banner')!;
     this.replayBar = root.querySelector('#replay-bar')!;
     this.replaySlider = root.querySelector('#rp-slider') as HTMLInputElement;
     this.replayTickLabel = root.querySelector('#rp-tick')!;
@@ -308,6 +313,18 @@ export class HudOverlay {
       const norm = Number(this.zoomSlider.value) / 1000;
       this.isoCamera.setNormalizedZoom(norm);
     });
+  }
+
+  public showToast(message: string, level: ToastLevel = 'info'): void {
+    this.toastBanner.textContent = message;
+    this.toastBanner.className = `toast-banner toast-${level}`;
+    if (this.toastTimer !== null) {
+      window.clearTimeout(this.toastTimer);
+    }
+    this.toastTimer = window.setTimeout(() => {
+      this.toastBanner.classList.add('hidden');
+      this.toastTimer = null;
+    }, 2400);
   }
 
   public setConnectionBanner(phase: ConnectionPhase, detail?: string): void {

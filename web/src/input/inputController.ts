@@ -12,14 +12,35 @@ import {
   UnitKind,
   UnitWord,
 } from '../bridge/abi';
-import type { SimBridge } from '../bridge/simBridge';
+import { BUILDING_COSTS, type SimBridge } from '../bridge/simBridge';
 import type { StrategicIsoCamera } from '../renderer/camera';
 import type { FormationPreviewState } from '../renderer/sceneRenderer';
 import type { BuildGhostState, PingKind, RallyLineState } from '../renderer/vfxLayer';
 
+export type ToastLevel = 'info' | 'warn' | 'error';
+
 export interface InputCallbacks {
   onTeamPing?: (x: number, z: number, kind: PingKind) => void;
   onTeamDrawStroke?: (coords: number[]) => void;
+  onOrderRipple?: (x: number, z: number, attack: boolean) => void;
+  onToast?: (message: string, level?: ToastLevel) => void;
+}
+
+function unitVisualCenterOffsetY(kind: UnitKind): number {
+  switch (kind) {
+    case UnitKind.Tank:
+      return 0.78;
+    case UnitKind.Helicopter:
+      return 0.55;
+    case UnitKind.Engineer:
+    case UnitKind.Infantry:
+    default:
+      return 0.52;
+  }
+}
+
+function unitHitRadiusPx(kind: UnitKind): number {
+  return kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 32 : 26;
 }
 
 /**
@@ -93,6 +114,8 @@ export class InputController {
   private lastClickTime = 0;
   private lastClickUnitIdx = -1;
   private engineerCycleIdx = 0;
+
+  private buildGhostInvalidReason = '';
 
   private readonly groundHit = new THREE.Vector3();
   private readonly screenPt = { x: 0, y: 0 };
@@ -297,9 +320,16 @@ export class InputController {
               this.buildGhost.z,
               e.shiftKey
             );
+            this.callbacks.onOrderRipple?.(this.buildGhost.x, this.buildGhost.z, false);
+            this.callbacks.onToast?.('Engineer dispatched — site claimed & paid on arrival', 'info');
             if (!e.shiftKey) {
               this.cancelToolModes();
             }
+          } else {
+            this.callbacks.onToast?.(
+              this.buildGhostInvalidReason || 'Cannot place building here',
+              'error'
+            );
           }
         }
         return;
@@ -309,6 +339,7 @@ export class InputController {
       if (this.attackMoveArmed) {
         if (this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) {
           this.sim.issueMove(this.groundHit.x, this.groundHit.z, true, e.shiftKey);
+          this.callbacks.onOrderRipple?.(this.groundHit.x, this.groundHit.z, true);
         }
         this.cancelToolModes();
         return;
@@ -458,6 +489,7 @@ export class InputController {
       const p = this.formationPreview;
       if (p.active) {
         this.sim.issueFormationLine(p.x0, p.z0, p.x1, p.z1, this.rightShiftQueued);
+        this.callbacks.onOrderRipple?.((p.x0 + p.x1) * 0.5, (p.z0 + p.z1) * 0.5, false);
         p.active = false;
       }
     }
@@ -474,11 +506,14 @@ export class InputController {
     const half = this.buildGhost.kind === BuildingKind.Factory ? 2 : 2;
     const types = this.sim.views.terrainTypes;
     let valid = true;
+    this.buildGhostInvalidReason = '';
+
     for (let dz = -half; dz <= half && valid; dz++) {
       for (let dx = -half; dx <= half; dx++) {
         const cell = types[(gz + dz) * mapW + (gx + dx)] as TerrainKind;
         if (cell === TerrainKind.Water || cell === TerrainKind.Cliff || cell === TerrainKind.Forest) {
           valid = false;
+          this.buildGhostInvalidReason = 'Blocked terrain (water, cliff, or forest)';
           break;
         }
       }
@@ -495,8 +530,16 @@ export class InputController {
         const bz = bf32[b + BuildingWord.PosZ];
         if (Math.abs(bx - gx) < 5.2 && Math.abs(bz - gz) < 5.2) {
           valid = false;
+          this.buildGhostInvalidReason = 'Site blocked by existing structure';
           break;
         }
+      }
+    }
+    if (valid) {
+      const cost = BUILDING_COSTS[this.buildGhost.kind] ?? 1200;
+      if (this.sim.getCredits() < cost) {
+        valid = false;
+        this.buildGhostInvalidReason = `Insufficient credits ($${cost.toLocaleString()} required)`;
       }
     }
     this.buildGhost.valid = valid;
@@ -543,6 +586,7 @@ export class InputController {
       }
       if (bHit.team !== localTeam && bHit.team !== 255) {
         this.sim.issueAttackEntity(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+        this.callbacks.onOrderRipple?.(bHit.x, bHit.z, true);
         return true;
       }
     }
@@ -582,8 +626,9 @@ export class InputController {
       this.isoCamera.worldToScreen(ux, uy, uz, rect, this.screenPt);
       const dx = this.screenPt.x - clientX;
       const dy = this.screenPt.y - clientY;
-      if (dx * dx + dy * dy < 18 * 18) {
+      if (dx * dx + dy * dy < 24 * 24) {
         this.sim.issueAttackEntity(uu32[base + UnitWord.EntityId], ux, uz, shiftQueue);
+        this.callbacks.onOrderRipple?.(ux, uz, true);
         return true;
       }
     }
@@ -618,7 +663,7 @@ export class InputController {
       hpRatio: number;
       flags: number;
     } | null = null;
-    let bestD2 = 34 * 34;
+    let bestD2 = 38 * 38;
 
     for (let i = 0; i < count; i++) {
       const b = i * BUILDING_STRIDE_WORDS;
@@ -781,9 +826,10 @@ export class InputController {
       const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
       if (owner !== localPlayer) continue;
 
+      const kind = (u32[base + UnitWord.MetaPacked] & 0xff) as UnitKind;
       this.isoCamera.worldToScreen(
         f32[base + UnitWord.PosX],
-        f32[base + UnitWord.PosY],
+        f32[base + UnitWord.PosY] + unitVisualCenterOffsetY(kind),
         f32[base + UnitWord.PosZ],
         rect,
         this.screenPt
@@ -814,19 +860,22 @@ export class InputController {
     const localTeam = this.sim.localTeamId;
 
     let bestIdx = -1;
-    let bestDistSq = 24 * 24;
+    let bestDistSq = Infinity;
 
     if (localPlayer !== 255) {
       for (let i = 0; i < count; i++) {
         const base = i * UNIT_STRIDE_WORDS;
         const flags = u32[base + UnitWord.Flags];
         if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
-        const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
+        const meta = u32[base + UnitWord.MetaPacked];
+        const owner = (meta >>> 16) & 0xff;
         if (owner !== localPlayer) continue;
+        const kind = (meta & 0xff) as UnitKind;
+        const maxR = unitHitRadiusPx(kind);
 
         this.isoCamera.worldToScreen(
           f32[base + UnitWord.PosX],
-          f32[base + UnitWord.PosY],
+          f32[base + UnitWord.PosY] + unitVisualCenterOffsetY(kind),
           f32[base + UnitWord.PosZ],
           rect,
           this.screenPt
@@ -834,7 +883,7 @@ export class InputController {
         const dx = this.screenPt.x - clientX;
         const dy = this.screenPt.y - clientY;
         const d2 = dx * dx + dy * dy;
-        if (d2 < bestDistSq) {
+        if (d2 <= maxR * maxR && d2 < bestDistSq) {
           bestDistSq = d2;
           bestIdx = i;
         }

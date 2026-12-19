@@ -1,6 +1,6 @@
 /**
  * Web Worker host for multi-core `rts-wasm` (ABI v2, `--features parallel`,
- * SharedArrayBuffer + `wasm-bindgen-rayon`).
+ * SharedArrayBuffer + `wasm-bindgen-rayon`) with stepped playtest & checkpoint RPCs.
  */
 
 import {
@@ -12,13 +12,20 @@ import {
   type WasmBufferPointers,
 } from './abi';
 
-export interface WorkerInitMessage {
-  type: 'init';
-  seed: number;
-  unitCount: number;
-  skirmishPlayers?: number;
-  skirmishTeams?: number;
-}
+export type WorkerInboundMessage =
+  | {
+      type: 'init';
+      seed: number;
+      unitCount: number;
+      skirmishPlayers?: number;
+      skirmishTeams?: number;
+    }
+  | { type: 'load_scenario'; reqId: number; name: string }
+  | { type: 'load_checkpoint'; reqId: number; bytes: Uint8Array }
+  | { type: 'save_checkpoint'; reqId: number }
+  | { type: 'set_paused'; reqId: number; paused: boolean }
+  | { type: 'step_ticks'; reqId: number; count: number }
+  | { type: 'get_pathing_telemetry'; reqId: number };
 
 export type WorkerOutboundMessage =
   | {
@@ -35,6 +42,19 @@ export type WorkerOutboundMessage =
       frontIndex: number;
       ptrs: WasmBufferPointers;
       lastTickMs: number;
+    }
+  | {
+      type: 'rpc_result';
+      reqId: number;
+      ok: boolean;
+      error?: string;
+      memoryBuffer?: SharedArrayBuffer;
+      frontIndex?: number;
+      ptrs?: WasmBufferPointers;
+      tick?: number;
+      paused?: boolean;
+      json?: string;
+      bytes?: Uint8Array;
     }
   | {
       type: 'use_main_thread_wasm';
@@ -63,6 +83,14 @@ interface WasmSimBridgeInstance {
   abi_version(): number;
   parallel_enabled(): boolean;
   set_last_tick_ms?(ms: number): void;
+  // Stepped playtest & checkpoint exports
+  load_scenario?(name: string): void;
+  load_checkpoint?(bytes: Uint8Array): void;
+  save_checkpoint?(): Uint8Array;
+  set_paused?(paused: boolean): void;
+  is_paused?(): boolean;
+  step_ticks?(count: number): void;
+  pathing_telemetry_json?(): string;
 }
 
 function readPointers(
@@ -83,7 +111,8 @@ function readPointers(
     buildingsPtr: sim.buildings_ptr(),
     scrapPtr: sim.scrap_ptr(),
     projectilesPtr: sim.projectiles_ptr(),
-    fxEventsPtr: typeof sim.fx_events_ptr === 'function' ? sim.fx_events_ptr() : sim.projectiles_ptr(),
+    fxEventsPtr:
+      typeof sim.fx_events_ptr === 'function' ? sim.fx_events_ptr() : sim.projectiles_ptr(),
     terrainHeightsPtr: sim.terrain_heights_ptr(),
     terrainTypesPtr: sim.terrain_types_ptr(),
     fowGridPtr: sim.fow_grid_ptr(),
@@ -93,103 +122,227 @@ function readPointers(
     maxBuildings: hdr[HeaderWord.MaxBuildings],
     maxScrap: hdr[HeaderWord.MaxScrap],
     maxProjectiles: hdr[HeaderWord.MaxProjectiles],
-    maxFxEvents: typeof sim.hud_ptr === 'function' ? (hud[HudWord.MaxFxEvents] || MAX_FX_EVENTS) : MAX_FX_EVENTS,
+    maxFxEvents:
+      typeof sim.hud_ptr === 'function' ? hud[HudWord.MaxFxEvents] || MAX_FX_EVENTS : MAX_FX_EVENTS,
     mapWidth: hdr[HeaderWord.MapWidth],
     mapHeight: hdr[HeaderWord.MapHeight],
     cmdCapacity: cmdHdr[2] || 1024,
   };
 }
 
-let timerId: number | null = null;
+function readTick(sim: WasmSimBridgeInstance, memoryBuffer: ArrayBufferLike): number {
+  const hdr = new Uint32Array(memoryBuffer, sim.snapshot_header_ptr(), SNAPSHOT_HEADER_WORDS);
+  return hdr[HeaderWord.Tick];
+}
 
-self.onmessage = async (event: MessageEvent<WorkerInitMessage>) => {
-  if (event.data?.type !== 'init') return;
+let timerId: number | null = null;
+let activeSim: WasmSimBridgeInstance | null = null;
+let activeMemory: WebAssembly.Memory | null = null;
+let workerPaused = false;
+
+self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
+  const data = event.data;
+  if (!data) return;
+
+  if (data.type === 'init') {
+    try {
+      const wasmModuleUrl = new URL('/wasm/rts_wasm.js', self.location.origin).href;
+      const mod = await import(/* @vite-ignore */ wasmModuleUrl);
+      const wasmExports = typeof mod.default === 'function' ? await mod.default() : null;
+      const memory: WebAssembly.Memory | undefined = wasmExports?.memory;
+
+      if (!memory) {
+        throw new Error('rts_wasm init did not expose WebAssembly.Memory');
+      }
+
+      const isSharedMem =
+        typeof SharedArrayBuffer !== 'undefined' && memory.buffer instanceof SharedArrayBuffer;
+
+      if (!isSharedMem) {
+        const msg: WorkerOutboundMessage = { type: 'use_main_thread_wasm' };
+        self.postMessage(msg);
+        return;
+      }
+
+      if (typeof mod.initThreadPool === 'function' && self.crossOriginIsolated) {
+        const threads = Math.min(4, Math.max(1, navigator.hardwareConcurrency || 2));
+        await mod.initThreadPool(threads);
+      }
+
+      if (typeof mod.SimBridge !== 'function') {
+        throw new Error('rts_wasm.js missing SimBridge export');
+      }
+
+      const sim: WasmSimBridgeInstance =
+        data.skirmishPlayers && data.skirmishTeams && typeof mod.SimBridge.new_skirmish === 'function'
+          ? mod.SimBridge.new_skirmish(data.seed, data.skirmishPlayers, data.skirmishTeams)
+          : new mod.SimBridge(data.seed, data.unitCount);
+
+      activeSim = sim;
+      activeMemory = memory;
+      workerPaused = false;
+
+      const ptrs = readPointers(sim, memory.buffer);
+      const readyMsg: WorkerOutboundMessage = {
+        type: 'shared_ready',
+        memoryBuffer: memory.buffer as SharedArrayBuffer,
+        frontIndex: sim.front_buffer_index(),
+        ptrs,
+        parallelEnabled:
+          typeof sim.parallel_enabled === 'function' ? Boolean(sim.parallel_enabled()) : false,
+        abiVersion: typeof sim.abi_version === 'function' ? Number(sim.abi_version()) : 2,
+      };
+      self.postMessage(readyMsg);
+
+      let lastTime = performance.now();
+      timerId = self.setInterval(() => {
+        if (!activeSim || !activeMemory) return;
+        const now = performance.now();
+        const dtMs = Math.min(100, now - lastTime);
+        lastTime = now;
+        if (workerPaused) return;
+
+        const t0 = performance.now();
+        const steps = activeSim.step_elapsed_ms(dtMs, 4);
+        if (steps > 0) {
+          const tickMs = (performance.now() - t0) / steps;
+          if (typeof activeSim.set_last_tick_ms === 'function') {
+            activeSim.set_last_tick_ms(tickMs);
+          }
+          const swapMsg: WorkerOutboundMessage = {
+            type: 'swap',
+            memoryBuffer: activeMemory.buffer as unknown as SharedArrayBuffer,
+            frontIndex: activeSim.front_buffer_index(),
+            ptrs: readPointers(activeSim, activeMemory.buffer),
+            lastTickMs: tickMs,
+          };
+          self.postMessage(swapMsg);
+        }
+      }, 16);
+    } catch (err) {
+      if (timerId !== null) {
+        self.clearInterval(timerId);
+        timerId = null;
+      }
+      const msg: WorkerOutboundMessage = {
+        type: 'fallback',
+        reason: err instanceof Error ? err.message : 'WASM binary not built yet',
+      };
+      self.postMessage(msg);
+    }
+    return;
+  }
+
+  // Handle stepped playtest / checkpoint RPCs
+  if (!activeSim || !activeMemory) {
+    self.postMessage({
+      type: 'rpc_result',
+      reqId: data.reqId,
+      ok: false,
+      error: 'WASM SimBridge not initialized',
+    } satisfies WorkerOutboundMessage);
+    return;
+  }
 
   try {
-    const wasmModuleUrl = new URL('/wasm/rts_wasm.js', self.location.origin).href;
-    const mod = await import(/* @vite-ignore */ wasmModuleUrl);
-    const wasmExports = typeof mod.default === 'function' ? await mod.default() : null;
-    const memory: WebAssembly.Memory | undefined = wasmExports?.memory;
-
-    if (!memory) {
-      throw new Error('rts_wasm init did not expose WebAssembly.Memory');
-    }
-
-    const isSharedMem =
-      typeof SharedArrayBuffer !== 'undefined' && memory.buffer instanceof SharedArrayBuffer;
-
-    if (!isSharedMem) {
-      const msg: WorkerOutboundMessage = { type: 'use_main_thread_wasm' };
-      self.postMessage(msg);
-      return;
-    }
-
-    if (typeof mod.initThreadPool === 'function' && self.crossOriginIsolated) {
-      const threads = Math.min(4, Math.max(1, navigator.hardwareConcurrency || 2));
-      await mod.initThreadPool(threads);
-    }
-
-    if (typeof mod.SimBridge !== 'function') {
-      throw new Error('rts_wasm.js missing SimBridge export');
-    }
-
-    const sim: WasmSimBridgeInstance =
-      event.data.skirmishPlayers &&
-      event.data.skirmishTeams &&
-      typeof mod.SimBridge.new_skirmish === 'function'
-        ? mod.SimBridge.new_skirmish(
-            event.data.seed,
-            event.data.skirmishPlayers,
-            event.data.skirmishTeams
-          )
-        : new mod.SimBridge(event.data.seed, event.data.unitCount);
-
-    const ptrs = readPointers(sim, memory.buffer);
-
-    const readyMsg: WorkerOutboundMessage = {
-      type: 'shared_ready',
-      memoryBuffer: memory.buffer as SharedArrayBuffer,
-      frontIndex: sim.front_buffer_index(),
-      ptrs,
-      parallelEnabled:
-        typeof sim.parallel_enabled === 'function' ? Boolean(sim.parallel_enabled()) : false,
-      abiVersion: typeof sim.abi_version === 'function' ? Number(sim.abi_version()) : 2,
-    };
-    self.postMessage(readyMsg);
-
-    // Pump fixed 20 Hz simulation ticks inside the worker (safe for Atomics.wait / rayon)
-    let lastTime = performance.now();
-    timerId = self.setInterval(() => {
-      const now = performance.now();
-      const dtMs = Math.min(100, now - lastTime);
-      lastTime = now;
-
-      const t0 = performance.now();
-      const steps = sim.step_elapsed_ms(dtMs, 4);
-      if (steps > 0) {
-        const tickMs = (performance.now() - t0) / steps;
-        if (typeof sim.set_last_tick_ms === 'function') {
-          sim.set_last_tick_ms(tickMs);
-        }
-        const swapMsg: WorkerOutboundMessage = {
-          type: 'swap',
-          memoryBuffer: memory.buffer as unknown as SharedArrayBuffer,
-          frontIndex: sim.front_buffer_index(),
-          ptrs: readPointers(sim, memory.buffer),
-          lastTickMs: tickMs,
-        };
-        self.postMessage(swapMsg);
+    if (data.type === 'load_scenario') {
+      if (typeof activeSim.load_scenario !== 'function') {
+        throw new Error('load_scenario not exported by current WASM binary');
       }
-    }, 16);
-  } catch (err) {
-    if (timerId !== null) {
-      self.clearInterval(timerId);
-      timerId = null;
+      activeSim.load_scenario(data.name);
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
+        memoryBuffer: activeMemory.buffer as unknown as SharedArrayBuffer,
+        frontIndex: activeSim.front_buffer_index(),
+        ptrs: readPointers(activeSim, activeMemory.buffer),
+        tick: readTick(activeSim, activeMemory.buffer),
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'load_checkpoint') {
+      if (typeof activeSim.load_checkpoint !== 'function') {
+        throw new Error('load_checkpoint not exported by current WASM binary');
+      }
+      activeSim.load_checkpoint(data.bytes);
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
+        memoryBuffer: activeMemory.buffer as unknown as SharedArrayBuffer,
+        frontIndex: activeSim.front_buffer_index(),
+        ptrs: readPointers(activeSim, activeMemory.buffer),
+        tick: readTick(activeSim, activeMemory.buffer),
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'save_checkpoint') {
+      if (typeof activeSim.save_checkpoint !== 'function') {
+        throw new Error('save_checkpoint not exported by current WASM binary');
+      }
+      const bytes = activeSim.save_checkpoint();
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
+        bytes,
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'set_paused') {
+      workerPaused = data.paused;
+      if (typeof activeSim.set_paused === 'function') {
+        activeSim.set_paused(data.paused);
+      }
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
+        paused: workerPaused,
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'step_ticks') {
+      const count = Math.max(1, data.count | 0);
+      const t0 = performance.now();
+      if (typeof activeSim.step_ticks === 'function') {
+        activeSim.step_ticks(count);
+      } else {
+        const wasPaused = workerPaused;
+        if (wasPaused && typeof activeSim.set_paused === 'function') {
+          activeSim.set_paused(false);
+        }
+        for (let i = 0; i < count; i++) {
+          activeSim.tick();
+        }
+        if (wasPaused && typeof activeSim.set_paused === 'function') {
+          activeSim.set_paused(true);
+        }
+      }
+      const tickMs = (performance.now() - t0) / count;
+      if (typeof activeSim.set_last_tick_ms === 'function') {
+        activeSim.set_last_tick_ms(tickMs);
+      }
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
+        memoryBuffer: activeMemory.buffer as unknown as SharedArrayBuffer,
+        frontIndex: activeSim.front_buffer_index(),
+        ptrs: readPointers(activeSim, activeMemory.buffer),
+        tick: readTick(activeSim, activeMemory.buffer),
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'get_pathing_telemetry') {
+      if (typeof activeSim.pathing_telemetry_json !== 'function') {
+        throw new Error('pathing_telemetry_json not exported by current WASM binary');
+      }
+      const json = activeSim.pathing_telemetry_json();
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
+        json,
+      } satisfies WorkerOutboundMessage);
     }
-    const msg: WorkerOutboundMessage = {
-      type: 'fallback',
-      reason: err instanceof Error ? err.message : 'WASM binary not built yet',
-    };
-    self.postMessage(msg);
+  } catch (err) {
+    self.postMessage({
+      type: 'rpc_result',
+      reqId: data.reqId,
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    } satisfies WorkerOutboundMessage);
   }
 };

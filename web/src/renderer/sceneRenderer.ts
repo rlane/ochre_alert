@@ -99,6 +99,7 @@ export class SceneRenderer {
   // Terrain group & trees reference
   private terrainGroup: THREE.Group;
   private treeMesh: THREE.InstancedMesh;
+  private syncTreeFow: (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean) => void;
 
   // 3D world groups for smooth LOD visibility toggling
   private readonly units3DGroup = new THREE.Group();
@@ -193,6 +194,7 @@ export class SceneRenderer {
     );
     this.terrainGroup = terrain.group;
     this.treeMesh = terrain.treeMesh;
+    this.syncTreeFow = terrain.syncTreeFow;
     this.scene.add(this.terrainGroup);
 
     // Draped Fog of War overlay
@@ -439,6 +441,7 @@ export class SceneRenderer {
     );
     this.terrainGroup = terrain.group;
     this.treeMesh = terrain.treeMesh;
+    this.syncTreeFow = terrain.syncTreeFow;
     this.scene.add(this.terrainGroup);
 
     this.fowOverlay = new FowOverlay(mapW, mapH, this.sim.views.terrainHeights);
@@ -633,11 +636,11 @@ export class SceneRenderer {
           nSelRing++;
         }
 
-        // Show crisp world-space HP bar when selected or noticeably damaged in tactical/mid zoom
-        if ((isSelected || hpRatio < 0.85) && frustumH < 48) {
-          const barW = kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 2.1 : 1.25;
+        // Show crisp world-space HP bar when selected or damaged without cluttering mid-zoom
+        if ((isSelected && frustumH < 52) || (hpRatio < 0.85 && frustumH < 36)) {
+          const barW = kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 2.0 : 1.15;
           const barY = y + (kind === UnitKind.Helicopter ? 2.1 : kind === UnitKind.Tank ? 1.9 : 1.45);
-          this.vfx.pushBar(x, barY, z, hpRatio, barW, 0.28, 0);
+          this.vfx.pushBar(x, barY, z, hpRatio, barW, 0.24, 0);
         }
       }
 
@@ -714,8 +717,9 @@ export class SceneRenderer {
         (bFlags & BuildingFlags.Selected) !== 0 || entityId === this.sim.selectedBuildingId;
       const isRuined = (bFlags & BuildingFlags.Ruined) !== 0;
 
-      // Explored shroud keeps buildings visible; unexplored hides enemy structures
-      if (team !== localTeam && !this.isCellExplored(x, z)) continue;
+      // Explored shroud keeps buildings visible (dimmed); unexplored hides structures
+      const inLiveVision = team === localTeam || this.isCellVisible(x, z);
+      if (!inLiveVision && !this.isCellExplored(x, z)) continue;
 
       if (renderBuildings3D) {
         const yaw = ((entityId % 4) * Math.PI) * 0.5;
@@ -730,6 +734,9 @@ export class SceneRenderer {
           this.colorScratch.setHex(0x4b4843);
         } else if (bFlags & BuildingFlags.UnderConstruction) {
           this.colorScratch.multiplyScalar(0.75);
+        }
+        if (!inLiveVision) {
+          this.colorScratch.multiplyScalar(0.5);
         }
 
         switch (kind) {
@@ -1081,8 +1088,9 @@ export class SceneRenderer {
     this.elapsedSec += dt;
     this.isoCamera.update(dt);
 
-    // Sync draped Fog of War texture
+    // Sync draped Fog of War texture AND hide/dim forest pine trees cleanly in FoW
     this.fowOverlay.sync(this.sim.views.fowGrid, this.omniscientView);
+    this.syncTreeFow(this.sim.views.fowGrid, this.omniscientView, this.fowOverlay.enabled);
 
     const iconBlend = this.isoCamera.getIconBlend();
     this.updateWorldEntities(iconBlend);

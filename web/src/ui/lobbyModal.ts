@@ -24,6 +24,8 @@ export interface LobbyModalCallbacks {
   onStartMultiplayerMatch: (mapSeed: number, teamCount: number, aiBackfill: boolean) => void;
   onStartLocalReplay: () => void;
   onLoadReplayFile: (file: File) => void;
+  onLoadScenario: (name: string) => void;
+  onLoadCheckpointFile: (file: File) => void;
 }
 
 /**
@@ -147,10 +149,28 @@ export class LobbyModal {
 
         <div class="tab-pane hidden" id="pane-replay">
           <div class="replay-panel-copy" id="replay-info">
-            Ochre Alert continuously buffers recent match keyframes in memory, or you can load a saved replay file to scrub across the entire battlefield.
+            Ochre Alert continuously buffers recent match keyframes in memory, or you can load a saved replay / <code>.oastate</code> checkpoint slice or launch a curated playtest scenario.
           </div>
-          <div class="modal-actions" style="justify-content:flex-start;">
-            <button class="cmd-btn cmd-primary" id="rp-watch-local">Watch Buffered Match Replay</button>
+          <div class="form-grid">
+            <label class="form-field">
+              <span>Curated Playtest Scenario</span>
+              <select id="rp-scenario">
+                <option value="opening_build">opening_build (Engineer Build)</option>
+                <option value="bridge_pathing">bridge_pathing (20 Tanks + 20 Inf Bridge)</option>
+                <option value="forest_garrison_ambush">forest_garrison_ambush (Stealth + Collapse)</option>
+                <option value="heli_reload_micro">heli_reload_micro (Heli Rockets + Reload)</option>
+                <option value="strategic_zoom_32p">strategic_zoom_32p (32-Player Theater)</option>
+                <option value="combat_ui_stress">combat_ui_stress (Mixed Arms + Scrap + Queue)</option>
+              </select>
+            </label>
+          </div>
+          <div class="modal-actions" style="justify-content:flex-start;flex-wrap:wrap;">
+            <button class="cmd-btn cmd-primary" id="rp-load-scenario">Load Scenario</button>
+            <button class="cmd-btn" id="rp-watch-local">Watch Buffered Replay</button>
+            <label class="cmd-btn" style="display:inline-flex;align-items:center;gap:6px;">
+              <span>Load .oastate Checkpoint…</span>
+              <input type="file" id="rp-checkpoint" accept=".oastate" style="display:none;" />
+            </label>
             <label class="cmd-btn" style="display:inline-flex;align-items:center;gap:6px;">
               <span>Load Replay File…</span>
               <input type="file" id="rp-file" accept=".json,.oareplay,.zst" style="display:none;" />
@@ -257,9 +277,24 @@ export class LobbyModal {
       this.callbacks.onStartMultiplayerMatch(seed, teams, ai);
     });
 
+    this.root.querySelector('#rp-load-scenario')!.addEventListener('click', () => {
+      const name = (this.root.querySelector('#rp-scenario') as HTMLSelectElement).value;
+      this.callbacks.onLoadScenario(name);
+      this.close();
+    });
+
     this.root.querySelector('#rp-watch-local')!.addEventListener('click', () => {
       this.callbacks.onStartLocalReplay();
       this.close();
+    });
+
+    const cpInput = this.root.querySelector('#rp-checkpoint') as HTMLInputElement;
+    cpInput.addEventListener('change', () => {
+      const f = cpInput.files?.[0];
+      if (f) {
+        this.callbacks.onLoadCheckpointFile(f);
+        this.close();
+      }
     });
 
     const fileInput = this.root.querySelector('#rp-file') as HTMLInputElement;
