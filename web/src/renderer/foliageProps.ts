@@ -1,0 +1,441 @@
+import * as THREE from 'three';
+import { FowState, TerrainKind } from '../bridge/abi';
+import type { ForestSpecies, MapFeatures } from '../bridge/mapFeatures';
+import { TEMPERATE_BIOME, type BiomePalette } from './proceduralTextures';
+
+interface PartSpec {
+  geo: THREE.BufferGeometry;
+  color: number;
+}
+
+function mergeSimpleParts(parts: PartSpec[]): THREE.BufferGeometry {
+  let totalVerts = 0;
+  const nonIndexed: { geo: THREE.BufferGeometry; color: THREE.Color }[] = [];
+  for (const p of parts) {
+    const g = p.geo.index ? p.geo.toNonIndexed() : p.geo;
+    g.computeVertexNormals();
+    totalVerts += g.attributes.position.count;
+    nonIndexed.push({ geo: g, color: new THREE.Color(p.color) });
+  }
+
+  const pos = new Float32Array(totalVerts * 3);
+  const norm = new Float32Array(totalVerts * 3);
+  const col = new Float32Array(totalVerts * 3);
+  let offset = 0;
+
+  for (const item of nonIndexed) {
+    const pAttr = item.geo.attributes.position;
+    const nAttr = item.geo.attributes.normal;
+    const count = pAttr.count;
+    for (let i = 0; i < count; i++) {
+      const i3 = (offset + i) * 3;
+      pos[i3] = pAttr.getX(i);
+      pos[i3 + 1] = pAttr.getY(i);
+      pos[i3 + 2] = pAttr.getZ(i);
+      norm[i3] = nAttr.getX(i);
+      norm[i3 + 1] = nAttr.getY(i);
+      norm[i3 + 2] = nAttr.getZ(i);
+      col[i3] = item.color.r;
+      col[i3 + 1] = item.color.g;
+      col[i3 + 2] = item.color.b;
+    }
+    offset += count;
+    item.geo.dispose();
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return out;
+}
+
+/**
+ * Multi-lobe rounded deciduous oak/maple tree (RA2 temperate woodland silhouette:
+ * dark furrowed trunk + 5 overlapping rounded crown puffs shaded dark-under / sunlit-top!).
+ */
+function buildBroadleafTreeGeometry(): THREE.BufferGeometry {
+  const parts: PartSpec[] = [];
+  // Dark under-canopy AO shadow pad
+  const ao = new THREE.CylinderGeometry(0.95, 1.05, 0.04, 8);
+  ao.translate(0, 0.02, 0);
+  parts.push({ geo: ao, color: 0x1e2c1c });
+
+  // Sturdy trunk + slight flare at base
+  const trunk = new THREE.CylinderGeometry(0.16, 0.28, 1.55, 6);
+  trunk.translate(0, 0.78, 0);
+  parts.push({ geo: trunk, color: 0x5c422c });
+
+  // Lower shaded canopy lobes (darker undersides -> deep RA2 volume!)
+  const lobeData: [number, number, number, number, number, number, number][] = [
+    [-0.52, 1.72, 0.34, 0.88, 0.72, 0.85, 0x8ea884],
+    [0.54, 1.78, -0.28, 0.86, 0.72, 0.82, 0x9ab58d],
+    [0.12, 1.76, 0.56, 0.82, 0.68, 0.80, 0x8ea884],
+    [-0.24, 1.84, -0.52, 0.84, 0.70, 0.82, 0x9db88f],
+    // Sunlit upper crown dome
+    [0.04, 2.38, 0.02, 1.02, 0.82, 0.98, 0xc8deae],
+    [-0.36, 2.22, 0.22, 0.68, 0.60, 0.66, 0xbcd4a2],
+    [0.38, 2.18, 0.16, 0.66, 0.58, 0.64, 0xb4ce9c],
+  ];
+  for (const [lx, ly, lz, sx, sy, sz, col] of lobeData) {
+    const puff = new THREE.IcosahedronGeometry(1.0, 1);
+    puff.scale(sx, sy, sz);
+    puff.translate(lx, ly, lz);
+    parts.push({ geo: puff, color: col });
+  }
+  return mergeSimpleParts(parts);
+}
+
+/**
+ * Low organic multi-tuft undergrowth bush / shrub clustering forest skirts & riverbanks.
+ */
+function buildShrubGeometry(): THREE.BufferGeometry {
+  const parts: PartSpec[] = [];
+  const tuples: [number, number, number, number, number, number, number][] = [
+    [0, 0.34, 0, 0.62, 0.44, 0.58, 0xb8d09e],
+    [-0.36, 0.26, 0.22, 0.46, 0.34, 0.44, 0x92ad82],
+    [0.34, 0.28, -0.18, 0.48, 0.36, 0.45, 0xa2bc8f],
+  ];
+  for (const [x, y, z, sx, sy, sz, col] of tuples) {
+    const g = new THREE.DodecahedronGeometry(1.0, 0);
+    g.scale(sx, sy, sz);
+    g.translate(x, y, z);
+    parts.push({ geo: g, color: col });
+  }
+  return mergeSimpleParts(parts);
+}
+
+/**
+ * Sculpted faceted granite rock outcrop with dark base crevice & sunlit top facets.
+ */
+function buildRockOutcropGeometry(): THREE.BufferGeometry {
+  const parts: PartSpec[] = [];
+  const main = new THREE.DodecahedronGeometry(1.0, 0);
+  main.scale(1.15, 0.68, 0.92);
+  main.rotateY(0.4);
+  main.translate(0, 0.42, 0);
+  parts.push({ geo: main, color: 0xbcb8ae });
+
+  const side = new THREE.DodecahedronGeometry(0.68, 0);
+  side.scale(1.05, 0.58, 0.88);
+  side.rotateY(1.8);
+  side.translate(0.72, 0.28, 0.32);
+  parts.push({ geo: side, color: 0x98958e });
+
+  const small = new THREE.DodecahedronGeometry(0.46, 0);
+  small.scale(1.1, 0.5, 0.95);
+  small.translate(-0.62, 0.2, -0.28);
+  parts.push({ geo: small, color: 0x86847d });
+
+  return mergeSimpleParts(parts);
+}
+
+function hash2D(x: number, z: number, salt: number): number {
+  let h = (Math.imul(x, 374761393) + Math.imul(z, 668265263) + Math.imul(salt, 1442695041)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+interface InstancedPropLayer {
+  mesh: THREE.InstancedMesh;
+  count: number;
+  cellIndices: Int32Array;
+  baseMatrices: Float32Array;
+  baseColors: Float32Array;
+}
+
+export interface FoliagePropsVisuals {
+  group: THREE.Group;
+  setCanopyVisible: (visible: boolean) => void;
+  syncFow: (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean) => void;
+  dispose: () => void;
+}
+
+/**
+ * Builds 4 lean InstancedMesh foliage & prop layers (Conifer Pines, Broadleaf Deciduous Trees,
+ * Undergrowth Shrubs, Sculpted Granite Rock Outcrops) with directional shadows and strict FoW sync.
+ */
+export function buildFoliagePropsVisuals(
+  mapWidth: number,
+  mapHeight: number,
+  heights: Float32Array,
+  types: Uint8Array,
+  riverSdf: Float32Array,
+  features: MapFeatures,
+  coniferGeo: THREE.BufferGeometry,
+  palette: BiomePalette = TEMPERATE_BIOME
+): FoliagePropsVisuals {
+  const group = new THREE.Group();
+  const ownedGeos: THREE.BufferGeometry[] = [];
+  const ownedMats: THREE.Material[] = [];
+
+  const broadleafGeo = buildBroadleafTreeGeometry();
+  const shrubGeo = buildShrubGeometry();
+  const rockGeo = buildRockOutcropGeometry();
+  ownedGeos.push(broadleafGeo, shrubGeo, rockGeo);
+
+  const sampleH = (x: number, z: number): number => {
+    const ix = Math.max(0, Math.min(mapWidth - 1, Math.round(x)));
+    const iz = Math.max(0, Math.min(mapHeight - 1, Math.round(z)));
+    return heights[iz * mapWidth + ix];
+  };
+
+  const sampleSdf = (x: number, z: number): number => {
+    const ix = Math.max(0, Math.min(mapWidth - 1, Math.round(x)));
+    const iz = Math.max(0, Math.min(mapHeight - 1, Math.round(z)));
+    return riverSdf[iz * mapWidth + ix];
+  };
+
+  const isOnRoadOrPlaza = (x: number, z: number, pad = 1.4): boolean => {
+    for (let i = 0; i < features.plazas.length; i++) {
+      const p = features.plazas[i];
+      const dx = x - p.x;
+      const dz = z - p.z;
+      const cos = Math.cos(-p.angle_rad);
+      const sin = Math.sin(-p.angle_rad);
+      const lx = dx * cos - dz * sin;
+      const lz = dx * sin + dz * cos;
+      if (Math.abs(lx) <= p.half_x + pad && Math.abs(lz) <= p.half_z + pad) return true;
+    }
+    for (let i = 0; i < features.bridges.length; i++) {
+      const br = features.bridges[i];
+      const dx = br.x1 - br.x0;
+      const dz = br.z1 - br.z0;
+      const len = Math.hypot(dx, dz) || 1;
+      const ux = dx / len;
+      const uz = dz / len;
+      const px = x - br.x0;
+      const pz = z - br.z0;
+      const along = px * ux + pz * uz;
+      const across = Math.abs(-px * uz + pz * ux);
+      if (along >= -br.ramp_len - 1 && along <= len + br.ramp_len + 1 && across <= br.width * 0.5 + pad) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Pick dominant forest species at world (x, z) from MapFeatures.forests (defaults to Mixed)
+  const speciesAt = (x: number, z: number): ForestSpecies => {
+    let bestSpecies: ForestSpecies = 'Mixed';
+    let bestD2 = 1e9;
+    for (let i = 0; i < features.forests.length; i++) {
+      const f = features.forests[i];
+      const dx = x - f.x;
+      const dz = z - f.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 <= (f.radius + 4) * (f.radius + 4) && d2 < bestD2) {
+        bestD2 = d2;
+        bestSpecies = f.species;
+      }
+    }
+    return bestSpecies;
+  };
+
+  // Lists of [x, y, z, rotY, sx, sy, sz, cellIdx, colorHex]
+  const conifers: number[] = [];
+  const broadleafs: number[] = [];
+  const shrubs: number[] = [];
+  const rocks: number[] = [];
+
+  // 1. Forest Trees (conifers + broadleaf deciduous) & Forest-Edge Shrubs
+  for (let z = 2; z < mapHeight - 2; z++) {
+    for (let x = 2; x < mapWidth - 2; x++) {
+      const idx = z * mapWidth + x;
+      const kind = types[idx] as TerrainKind;
+
+      if (kind === TerrainKind.Forest) {
+        // Organic jittered spacing (~every 2.8 tiles) -> lush natural canopy without grid rows!
+        if (x % 3 !== 1 || z % 3 !== 1) continue;
+        const jx = x + 0.5 + (hash2D(x, z, 11) - 0.5) * 1.35;
+        const jz = z + 0.5 + (hash2D(x, z, 23) - 0.5) * 1.35;
+        const cix = Math.max(0, Math.min(mapWidth - 1, Math.round(jx)));
+        const ciz = Math.max(0, Math.min(mapHeight - 1, Math.round(jz)));
+        const ck = types[ciz * mapWidth + cix] as TerrainKind;
+        if (ck === TerrainKind.Road || ck === TerrainKind.Water || ck === TerrainKind.Bridge) continue;
+        if (sampleSdf(jx, jz) < 1.3 || isOnRoadOrPlaza(jx, jz, 1.4)) continue;
+
+        const h = sampleH(jx, jz);
+        const rotY = hash2D(x, z, 37) * Math.PI * 2;
+        const species = speciesAt(jx, jz);
+        const pick = hash2D(x, z, 53);
+        const isBroadleaf =
+          species === 'Broadleaf' || (species === 'Mixed' && pick > 0.44);
+
+        if (isBroadleaf) {
+          const sc = 0.78 + hash2D(x, z, 71) * 0.48;
+          const sy = sc * (0.88 + hash2D(x, z, 83) * 0.28);
+          const tints = palette.broadleafTints;
+          const colHex = tints[Math.floor(hash2D(x, z, 97) * tints.length)];
+          broadleafs.push(jx, h, jz, rotY, sc, sy, sc, ciz * mapWidth + cix, colHex);
+        } else {
+          const sc = 0.84 + hash2D(x, z, 71) * 0.46;
+          const sy = sc * (0.94 + hash2D(x, z, 83) * 0.26);
+          const tints = palette.coniferTints;
+          const colHex = tints[Math.floor(hash2D(x, z, 97) * tints.length)];
+          conifers.push(jx, h, jz, rotY, sc, sy, sc, ciz * mapWidth + cix, colHex);
+        }
+
+        // Tuck an undergrowth shrub near forest edges for organic ground transition
+        if (hash2D(x, z, 113) > 0.56) {
+          const sx = jx + (hash2D(x, z, 127) - 0.5) * 1.9;
+          const sz = jz + (hash2D(x, z, 139) - 0.5) * 1.9;
+          const six = Math.max(0, Math.min(mapWidth - 1, Math.round(sx)));
+          const siz = Math.max(0, Math.min(mapHeight - 1, Math.round(sz)));
+          const sk = types[siz * mapWidth + six] as TerrainKind;
+          if (sk !== TerrainKind.Road && sk !== TerrainKind.Water && sk !== TerrainKind.Bridge && sampleSdf(sx, sz) > 1.3) {
+            const bSc = 0.65 + hash2D(x, z, 151) * 0.52;
+            const bCol = palette.shrubTints[Math.floor(hash2D(x, z, 163) * palette.shrubTints.length)];
+            shrubs.push(sx, sampleH(sx, sz), sz, rotY + 1.1, bSc, bSc * 0.9, bSc, siz * mapWidth + six, bCol);
+          }
+        }
+      } else if (kind === TerrainKind.Open) {
+        // Subtle scattered rural shrubs along natural riverbanks & cliff skirts (never blocking roads!)
+        if ((x & 3) === 0 && (z & 3) === 0) {
+          const sdf = riverSdf[idx];
+          if (sdf > 2.2 && sdf < 5.0 && hash2D(x, z, 181) > 0.72 && !isOnRoadOrPlaza(x, z, 2.2)) {
+            const sx = x + (hash2D(x, z, 193) - 0.5) * 1.4;
+            const sz = z + (hash2D(x, z, 211) - 0.5) * 1.4;
+            const bSc = 0.58 + hash2D(x, z, 223) * 0.45;
+            const bCol = palette.shrubTints[Math.floor(hash2D(x, z, 233) * palette.shrubTints.length)];
+            shrubs.push(sx, sampleH(sx, sz), sz, hash2D(x, z, 241) * 6.28, bSc, bSc * 0.85, bSc, idx, bCol);
+          }
+        }
+      } else if (kind === TerrainKind.Cliff) {
+        // Scattered sculpted granite boulders grounding cliff bases & ridges
+        if ((x % 5 === 2) && (z % 5 === 2) && hash2D(x, z, 307) > 0.66) {
+          const rx = x + (hash2D(x, z, 313) - 0.5) * 1.2;
+          const rz = z + (hash2D(x, z, 317) - 0.5) * 1.2;
+          const rSc = 0.55 + hash2D(x, z, 331) * 0.6;
+          const rCol = palette.rockTints[Math.floor(hash2D(x, z, 347) * palette.rockTints.length)];
+          rocks.push(rx, sampleH(rx, rz) - 0.08, rz, hash2D(x, z, 353) * 6.28, rSc, rSc * 0.85, rSc, idx, rCol);
+        }
+      }
+    }
+  }
+
+  // 2. Explicit Vector Rock Outcrops from MapFeatures.rocks
+  for (let i = 0; i < features.rocks.length; i++) {
+    const r = features.rocks[i];
+    const ix = Math.max(0, Math.min(mapWidth - 1, Math.round(r.x)));
+    const iz = Math.max(0, Math.min(mapHeight - 1, Math.round(r.z)));
+    if (types[iz * mapWidth + ix] === TerrainKind.Road || types[iz * mapWidth + ix] === TerrainKind.Bridge) {
+      continue;
+    }
+    const rCol = palette.rockTints[i % palette.rockTints.length];
+    rocks.push(
+      r.x,
+      sampleH(r.x, r.z) - 0.06,
+      r.z,
+      r.angle_rad,
+      Math.max(0.5, r.radius * 0.72),
+      Math.max(0.45, r.height * 0.75),
+      Math.max(0.5, r.radius * 0.72),
+      iz * mapWidth + ix,
+      rCol
+    );
+  }
+
+  const createLayer = (
+    list: number[],
+    geo: THREE.BufferGeometry,
+    roughness: number,
+    castShadow: boolean
+  ): InstancedPropLayer | null => {
+    const count = Math.floor(list.length / 9);
+    if (count === 0) return null;
+    const mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness,
+      metalness: 0.02,
+    });
+    ownedMats.push(mat);
+
+    const mesh = new THREE.InstancedMesh(geo, mat, count);
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
+
+    const cellIndices = new Int32Array(count);
+    const baseMatrices = new Float32Array(count * 16);
+    const baseColors = new Float32Array(count * 3);
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+
+    for (let i = 0; i < count; i++) {
+      const o = i * 9;
+      dummy.position.set(list[o], list[o + 1], list[o + 2]);
+      dummy.rotation.set(0, list[o + 3], 0);
+      dummy.scale.set(list[o + 4], list[o + 5], list[o + 6]);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+      baseMatrices.set(dummy.matrix.elements, i * 16);
+      cellIndices[i] = list[o + 7];
+
+      col.setHex(list[o + 8]);
+      baseColors[i * 3] = col.r;
+      baseColors[i * 3 + 1] = col.g;
+      baseColors[i * 3 + 2] = col.b;
+      mesh.setColorAt(i, col);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    group.add(mesh);
+    return { mesh, count, cellIndices, baseMatrices, baseColors };
+  };
+
+  const layers: InstancedPropLayer[] = [];
+  const coniferLayer = createLayer(conifers, coniferGeo, 0.88, true);
+  const broadleafLayer = createLayer(broadleafs, broadleafGeo, 0.86, true);
+  const shrubLayer = createLayer(shrubs, shrubGeo, 0.90, true);
+  const rockLayer = createLayer(rocks, rockGeo, 0.88, true);
+  if (coniferLayer) layers.push(coniferLayer);
+  if (broadleafLayer) layers.push(broadleafLayer);
+  if (shrubLayer) layers.push(shrubLayer);
+  if (rockLayer) layers.push(rockLayer);
+
+  const hiddenMat = new THREE.Matrix4().makeScale(0, 0, 0);
+  const matScratch = new THREE.Matrix4();
+  const colScratch = new THREE.Color();
+
+  const syncFow = (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean): void => {
+    const showAll = omniscient || !fowEnabled;
+    for (let l = 0; l < layers.length; l++) {
+      const layer = layers[l];
+      const { mesh, count, cellIndices, baseMatrices, baseColors } = layer;
+      for (let i = 0; i < count; i++) {
+        const state = showAll ? FowState.Visible : fowGrid[cellIndices[i]];
+        const c3 = i * 3;
+        if (state === FowState.Unexplored) {
+          mesh.setMatrixAt(i, hiddenMat);
+        } else {
+          matScratch.fromArray(baseMatrices, i * 16);
+          mesh.setMatrixAt(i, matScratch);
+          const mul = state === FowState.Shroud ? 0.44 : 1.0;
+          colScratch.setRGB(baseColors[c3] * mul, baseColors[c3 + 1] * mul, baseColors[c3 + 2] * mul);
+          mesh.setColorAt(i, colScratch);
+        }
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    }
+  };
+
+  const setCanopyVisible = (visible: boolean): void => {
+    if (coniferLayer) coniferLayer.mesh.visible = visible;
+    if (broadleafLayer) broadleafLayer.mesh.visible = visible;
+    if (shrubLayer) shrubLayer.mesh.visible = visible;
+    // Keep rocky cliff boulders visible slightly longer as terrain relief
+    if (rockLayer) rockLayer.mesh.visible = visible;
+  };
+
+  return {
+    group,
+    setCanopyVisible,
+    syncFow,
+    dispose: () => {
+      for (const g of ownedGeos) g.dispose();
+      for (const m of ownedMats) m.dispose();
+    },
+  };
+}

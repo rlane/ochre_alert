@@ -10,6 +10,7 @@ import {
   UnitKind,
   UnitWord,
 } from './bridge/abi';
+import type { MapFeatures } from './bridge/mapFeatures';
 import { SimBridge, type PathingTelemetryReport } from './bridge/simBridge';
 import { InputController } from './input/inputController';
 import { NetClient } from './net/netClient';
@@ -100,6 +101,7 @@ declare global {
       isPaused: () => boolean;
       stepTicks: (count: number) => Promise<number>;
       getPathingTelemetry: () => Promise<PathingTelemetryReport>;
+      getMapFeatures: () => MapFeatures;
       resetMotionMetrics: () => Promise<void>;
       projectWorldToScreen: (
         x: number,
@@ -773,6 +775,7 @@ async function bootstrap(): Promise<void> {
     getRenderedFrameCount: () => renderedFrameCount,
     stepTicks: (count: number) => sim.stepTicks(count),
     getPathingTelemetry: () => sim.getPathingTelemetry(),
+    getMapFeatures: () => sim.getMapFeatures(),
     resetMotionMetrics: () => sim.resetMotionMetrics(),
     projectWorldToScreen,
     screenToWorld,

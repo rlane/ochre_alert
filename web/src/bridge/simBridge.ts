@@ -26,6 +26,11 @@ import {
   type SnapshotViews,
   type WasmBufferPointers,
 } from './abi';
+import {
+  emptyMapFeatures,
+  parseMapFeaturesJson,
+  type MapFeatures,
+} from './mapFeatures';
 import { MockTypedArraySim } from './mockSim';
 import type { WorkerInboundMessage, WorkerOutboundMessage } from './wasmWorker';
 
@@ -115,6 +120,9 @@ interface DirectWasmSim {
   fx_events_ptr?(): number;
   terrain_heights_ptr(): number;
   terrain_types_ptr(): number;
+  river_sdf_ptr?(): number;
+  river_sdf_len?(): number;
+  map_features_json?(): string;
   fow_grid_ptr(): number;
   command_ring_header_ptr(): number;
   command_ring_data_ptr(): number;
@@ -183,6 +191,11 @@ export class SimBridge {
   public readonly selectedBuildingIds: number[] = [];
   private readonly selectedBuildingSet = new Set<number>();
   private queueRoundRobin = 0;
+  private cachedMapFeatures: MapFeatures = emptyMapFeatures();
+
+  public getMapFeatures(): MapFeatures {
+    return this.cachedMapFeatures;
+  }
 
   public get selectedBuildingId(): number {
     return this.selectedBuildingIds[0] ?? 0;
@@ -327,6 +340,7 @@ export class SimBridge {
     this.statusReason = reason;
     this.views = createLocalSnapshotViews(true);
     this.mockSim = new MockTypedArraySim(this.views, skirmishMode);
+    this.cachedMapFeatures = this.mockSim.getMapFeatures();
   }
 
   private tryBootWasmWorker(
@@ -368,6 +382,7 @@ export class SimBridge {
               ? 'rts-wasm (rayon SharedArrayBuffer)'
               : 'rts-wasm (worker SharedArrayBuffer)';
             this.bindWasmViews(msg.memoryBuffer, true, msg.frontIndex, msg.ptrs);
+            this.cachedMapFeatures = parseMapFeaturesJson(msg.mapFeaturesJson) ?? emptyMapFeatures();
             finish('shared_ready');
           } else if (msg.type === 'swap') {
             this.measuredTickMs = msg.lastTickMs;
@@ -377,6 +392,9 @@ export class SimBridge {
             if (msg.memoryBuffer && msg.ptrs !== undefined && msg.frontIndex !== undefined) {
               this.subTickSec = 0;
               this.bindWasmViews(msg.memoryBuffer, true, msg.frontIndex, msg.ptrs);
+            }
+            if (msg.mapFeaturesJson !== undefined) {
+              this.cachedMapFeatures = parseMapFeaturesJson(msg.mapFeaturesJson) ?? emptyMapFeatures();
             }
             const resolver = this.pendingRpcs.get(msg.reqId);
             if (resolver) {
@@ -443,6 +461,10 @@ export class SimBridge {
 
       const ptrs = this.readDirectWasmPointers(sim, memory.buffer);
       this.bindWasmViews(memory.buffer, isShared, sim.front_buffer_index(), ptrs);
+      this.cachedMapFeatures =
+        typeof sim.map_features_json === 'function'
+          ? parseMapFeaturesJson(sim.map_features_json()) ?? emptyMapFeatures()
+          : emptyMapFeatures();
 
       this.parallelEnabled =
         typeof sim.parallel_enabled === 'function' ? Boolean(sim.parallel_enabled()) : false;
@@ -475,6 +497,8 @@ export class SimBridge {
       fxEventsPtr: typeof sim.fx_events_ptr === 'function' ? sim.fx_events_ptr() : sim.projectiles_ptr(),
       terrainHeightsPtr: sim.terrain_heights_ptr(),
       terrainTypesPtr: sim.terrain_types_ptr(),
+      riverSdfPtr: typeof sim.river_sdf_ptr === 'function' ? sim.river_sdf_ptr() : 0,
+      riverSdfLen: typeof sim.river_sdf_len === 'function' ? sim.river_sdf_len() : 0,
       fowGridPtr: sim.fow_grid_ptr(),
       cmdHeaderPtr,
       cmdRingPtr: sim.command_ring_data_ptr(),
@@ -506,7 +530,8 @@ export class SimBridge {
       cached.headerU32.byteOffset !== ptrs.headerPtr ||
       cached.terrainHeights.byteOffset !== ptrs.terrainHeightsPtr ||
       cached.terrainTypes.byteOffset !== ptrs.terrainTypesPtr ||
-      cached.fowGrid.byteOffset !== ptrs.fowGridPtr
+      cached.fowGrid.byteOffset !== ptrs.fowGridPtr ||
+      (cached.riverSdf?.byteOffset ?? 0) !== (ptrs.riverSdfPtr ?? 0)
     ) {
       cached = attachSnapshotViews(backing, isShared, ptrs);
       this.wasmViewCache[idx] = cached;
@@ -634,6 +659,10 @@ export class SimBridge {
         this.directWasmSim.front_buffer_index(),
         this.readDirectWasmPointers(this.directWasmSim, buf)
       );
+      this.cachedMapFeatures =
+        typeof this.directWasmSim.map_features_json === 'function'
+          ? parseMapFeaturesJson(this.directWasmSim.map_features_json()) ?? emptyMapFeatures()
+          : emptyMapFeatures();
       this.selectedCount = 0;
       this.clearSelectedBuildingsLocal();
       this.playerOrderTargets.clear();
@@ -679,6 +708,10 @@ export class SimBridge {
         this.directWasmSim.front_buffer_index(),
         this.readDirectWasmPointers(this.directWasmSim, buf)
       );
+      this.cachedMapFeatures =
+        typeof this.directWasmSim.map_features_json === 'function'
+          ? parseMapFeaturesJson(this.directWasmSim.map_features_json()) ?? emptyMapFeatures()
+          : emptyMapFeatures();
       this.selectedCount = 0;
       this.clearSelectedBuildingsLocal();
       this.playerOrderTargets.clear();

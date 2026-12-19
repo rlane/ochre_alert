@@ -1,0 +1,220 @@
+import { TerrainKind } from './abi';
+
+/**
+ * Exact TypeScript mirror of `crates/rts-sim/src/map_features.rs` (`MapFeatures`,
+ * `schema_version: 1`, snake_case serde JSON from `SimBridge::map_features_json()`).
+ */
+
+export type BiomeKind = 'Temperate' | 'Desert' | 'Snow';
+export type BankStyle = 'NaturalBank' | 'UrbanSeawall';
+export type RoadKind = 'Highway' | 'UrbanStreet' | 'DirtTrack';
+export type BridgeStyle = 'StoneArch' | 'ConcreteGirder';
+export type ForestSpecies = 'Pine' | 'Broadleaf' | 'Mixed';
+
+export interface RiverPoint {
+  x: number;
+  z: number;
+  half_width: number;
+  bank_style: BankStyle;
+}
+
+export interface RiverSpline {
+  points: RiverPoint[];
+}
+
+export interface CrosswalkMarker {
+  x: number;
+  z: number;
+  angle_rad: number;
+  width: number;
+}
+
+export interface RoadPolyline {
+  kind: RoadKind;
+  width: number;
+  points: [number, number][];
+  crosswalks: CrosswalkMarker[];
+}
+
+export interface BridgeSpan {
+  x0: number;
+  z0: number;
+  x1: number;
+  z1: number;
+  width: number;
+  deck_height: number;
+  ramp_len: number;
+  style: BridgeStyle;
+  screen_angle_deg: number;
+}
+
+export interface UrbanPlaza {
+  x: number;
+  z: number;
+  half_x: number;
+  half_z: number;
+  angle_rad: number;
+}
+
+export interface CliffRidge {
+  x: number;
+  z: number;
+  rx: number;
+  rz: number;
+  angle_rad: number;
+  top_height: number;
+  ramp_angle_rad: number | null;
+}
+
+export interface ForestCluster {
+  x: number;
+  z: number;
+  radius: number;
+  density: number;
+  species: ForestSpecies;
+}
+
+export interface RockOutcrop {
+  x: number;
+  z: number;
+  radius: number;
+  height: number;
+  angle_rad: number;
+}
+
+export interface MapFeatures {
+  schema_version: number;
+  biome: BiomeKind;
+  rivers: RiverSpline[];
+  roads: RoadPolyline[];
+  bridges: BridgeSpan[];
+  plazas: UrbanPlaza[];
+  cliffs: CliffRidge[];
+  forests: ForestCluster[];
+  rocks: RockOutcrop[];
+}
+
+export function emptyMapFeatures(): MapFeatures {
+  return {
+    schema_version: 1,
+    biome: 'Temperate',
+    rivers: [],
+    roads: [],
+    bridges: [],
+    plazas: [],
+    cliffs: [],
+    forests: [],
+    rocks: [],
+  };
+}
+
+export function parseMapFeaturesJson(json: string | null | undefined): MapFeatures | null {
+  if (!json || json.length < 2) return null;
+  try {
+    const parsed = JSON.parse(json) as Partial<MapFeatures>;
+    return {
+      schema_version: parsed.schema_version ?? 1,
+      biome: parsed.biome ?? 'Temperate',
+      rivers: Array.isArray(parsed.rivers) ? parsed.rivers : [],
+      roads: Array.isArray(parsed.roads) ? parsed.roads : [],
+      bridges: Array.isArray(parsed.bridges) ? parsed.bridges : [],
+      plazas: Array.isArray(parsed.plazas) ? parsed.plazas : [],
+      cliffs: Array.isArray(parsed.cliffs) ? parsed.cliffs : [],
+      forests: Array.isArray(parsed.forests) ? parsed.forests : [],
+      rocks: Array.isArray(parsed.rocks) ? parsed.rocks : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Computes a smooth fallback signed distance field (`< 0` inside water/bridge, `> 0` on land)
+ * from `TerrainKind` when running in Local Typed-Array Demo or Replay fallback mode without
+ * a WASM-provided `river_sdf`.
+ */
+export function computeFallbackRiverSdf(
+  mapWidth: number,
+  mapHeight: number,
+  types: Uint8Array
+): Float32Array {
+  const n = mapWidth * mapHeight;
+  const isWater = new Uint8Array(n);
+  let hasWater = false;
+  for (let i = 0; i < n; i++) {
+    const k = types[i] as TerrainKind;
+    if (k === TerrainKind.Water || k === TerrainKind.Bridge) {
+      isWater[i] = 1;
+      hasWater = true;
+    }
+  }
+  const out = new Float32Array(n);
+  if (!hasWater) {
+    out.fill(20.0);
+    return out;
+  }
+
+  // Two-pass chamfer distance transform (outward & inward), then 2-pass Gaussian blur for smooth curves
+  const INF = 1e6;
+  const dOut = new Float32Array(n);
+  const dIn = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    dOut[i] = isWater[i] ? 0 : INF;
+    dIn[i] = isWater[i] ? INF : 0;
+  }
+
+  const sweep = (d: Float32Array) => {
+    for (let z = 0; z < mapHeight; z++) {
+      for (let x = 0; x < mapWidth; x++) {
+        const idx = z * mapWidth + x;
+        let v = d[idx];
+        if (x > 0) v = Math.min(v, d[idx - 1] + 1);
+        if (z > 0) v = Math.min(v, d[idx - mapWidth] + 1);
+        if (x > 0 && z > 0) v = Math.min(v, d[idx - mapWidth - 1] + 1.414);
+        if (x + 1 < mapWidth && z > 0) v = Math.min(v, d[idx - mapWidth + 1] + 1.414);
+        d[idx] = v;
+      }
+    }
+    for (let z = mapHeight - 1; z >= 0; z--) {
+      for (let x = mapWidth - 1; x >= 0; x--) {
+        const idx = z * mapWidth + x;
+        let v = d[idx];
+        if (x + 1 < mapWidth) v = Math.min(v, d[idx + 1] + 1);
+        if (z + 1 < mapHeight) v = Math.min(v, d[idx + mapWidth] + 1);
+        if (x + 1 < mapWidth && z + 1 < mapHeight) v = Math.min(v, d[idx + mapWidth + 1] + 1.414);
+        if (x > 0 && z + 1 < mapHeight) v = Math.min(v, d[idx + mapWidth - 1] + 1.414);
+        d[idx] = v;
+      }
+    }
+  };
+
+  sweep(dOut);
+  sweep(dIn);
+  for (let i = 0; i < n; i++) {
+    out[i] = isWater[i] ? -(dIn[i] - 0.5) : dOut[i] - 0.5;
+  }
+
+  // Smooth separable box blur (2 passes) so fallback shorelines never look stair-stepped
+  const tmp = new Float32Array(n);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let z = 0; z < mapHeight; z++) {
+      const row = z * mapWidth;
+      for (let x = 0; x < mapWidth; x++) {
+        const xm = x > 0 ? x - 1 : x;
+        const xp = x + 1 < mapWidth ? x + 1 : x;
+        tmp[row + x] = (out[row + xm] + out[row + x] * 2 + out[row + xp]) * 0.25;
+      }
+    }
+    for (let z = 0; z < mapHeight; z++) {
+      const zm = z > 0 ? z - 1 : z;
+      const zp = z + 1 < mapHeight ? z + 1 : z;
+      const row = z * mapWidth;
+      const rowM = zm * mapWidth;
+      const rowP = zp * mapWidth;
+      for (let x = 0; x < mapWidth; x++) {
+        out[row + x] = (tmp[rowM + x] + tmp[row + x] * 2 + tmp[rowP + x]) * 0.25;
+      }
+    }
+  }
+  return out;
+}

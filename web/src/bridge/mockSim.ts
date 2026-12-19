@@ -39,6 +39,7 @@ import {
   packU8x4,
   type SnapshotViews,
 } from './abi';
+import type { MapFeatures } from './mapFeatures';
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -100,6 +101,58 @@ export class MockTypedArraySim {
 
   public getCredits(): number {
     return Math.floor(this.credits);
+  }
+
+  public getMapFeatures(): MapFeatures {
+    const riverPts = [];
+    for (let x = 0; x <= DEFAULT_MAP_WIDTH; x += 8) {
+      const z = this.riverCenterZ(x);
+      const isTown = Math.abs(x - 128) < 28;
+      riverPts.push({
+        x,
+        z,
+        half_width: 6.5,
+        bank_style: (isTown ? 'UrbanSeawall' : 'NaturalBank') as 'UrbanSeawall' | 'NaturalBank',
+      });
+    }
+    const bridgeXs = [58, 128, 198];
+    const bridges = bridgeXs.map((bx) => {
+      const rz = this.riverCenterZ(bx);
+      return {
+        x0: bx,
+        z0: rz - 8.5,
+        x1: bx,
+        z1: rz + 8.5,
+        width: 5.5,
+        deck_height: 1.65,
+        ramp_len: 2.8,
+        style: 'StoneArch' as const,
+        screen_angle_deg: -32,
+      };
+    });
+    const roads = bridgeXs.map((bx) => ({
+      kind: 'Highway' as const,
+      width: 4.4,
+      points: [
+        [bx, 24],
+        [bx, 232],
+      ] as [number, number][],
+      crosswalks: [],
+    }));
+    return {
+      schema_version: 1,
+      biome: 'Temperate',
+      rivers: [{ points: riverPts }],
+      roads,
+      bridges,
+      plazas: [
+        { x: 128, z: this.riverCenterZ(128) - 18, half_x: 12, half_z: 8, angle_rad: 0 },
+        { x: 128, z: this.riverCenterZ(128) + 18, half_x: 12, half_z: 8, angle_rad: 0 },
+      ],
+      cliffs: [],
+      forests: [],
+      rocks: [],
+    };
   }
 
   private initHeader(): void {

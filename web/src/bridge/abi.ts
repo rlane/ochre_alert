@@ -350,6 +350,7 @@ export interface SnapshotViews {
   readonly fxEventsU32: Uint32Array;
   readonly terrainHeights: Float32Array;
   readonly terrainTypes: Uint8Array;
+  readonly riverSdf: Float32Array | null;
   readonly fowGrid: Uint8Array;
   readonly cmdHeader: Uint32Array;
   readonly cmdRingU32: Uint32Array;
@@ -488,6 +489,8 @@ export interface WasmBufferPointers {
   fxEventsPtr: number;
   terrainHeightsPtr: number;
   terrainTypesPtr: number;
+  riverSdfPtr?: number;
+  riverSdfLen?: number;
   fowGridPtr: number;
   cmdHeaderPtr: number;
   cmdRingPtr: number;
@@ -539,6 +542,10 @@ export function attachSnapshotViews(
     fxEventsU32: new Uint32Array(backing, p.fxEventsPtr, maxFx * FX_EVENT_STRIDE_WORDS),
     terrainHeights: new Float32Array(backing, p.terrainHeightsPtr, cells),
     terrainTypes: new Uint8Array(backing, p.terrainTypesPtr, cells),
+    riverSdf:
+      p.riverSdfPtr && p.riverSdfLen && p.riverSdfLen === cells
+        ? new Float32Array(backing, p.riverSdfPtr, cells)
+        : null,
     fowGrid: new Uint8Array(backing, p.fowGridPtr, cells),
     cmdHeader: new Uint32Array(backing, p.cmdHeaderPtr, COMMAND_RING_HEADER_WORDS),
     cmdRingU32: new Uint32Array(backing, p.cmdRingPtr, p.cmdCapacity * COMMAND_STRIDE_WORDS),

@@ -268,7 +268,7 @@ export class VfxLayer {
   private readonly camUp = new THREE.Vector3();
   private readonly upAxis = new THREE.Vector3(0, 1, 0);
 
-  constructor(geos: LowPolyGeometrySet) {
+  constructor(geos: LowPolyGeometrySet, craterDecalTex?: THREE.Texture) {
     // --- 1. Health / Progress Bars ---
     const quad = new THREE.PlaneGeometry(1, 1);
     this.barGeo = new THREE.InstancedBufferGeometry();
@@ -567,19 +567,35 @@ export class VfxLayer {
     this.weldSparkMesh.frustumCulled = false;
     this.weldSparkMesh.renderOrder = 18;
 
+    const craterGeo = craterDecalTex
+      ? (() => {
+          const g = new THREE.PlaneGeometry(2.6, 2.6);
+          g.rotateX(-Math.PI * 0.5);
+          return g;
+        })()
+      : geos.scorchCrater;
     this.craterMesh = new THREE.InstancedMesh(
-      geos.scorchCrater,
-      new THREE.MeshLambertMaterial({
-        vertexColors: true,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      }),
+      craterGeo,
+      craterDecalTex
+        ? new THREE.MeshLambertMaterial({
+            map: craterDecalTex,
+            transparent: true,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -5,
+            polygonOffsetUnits: -5,
+          })
+        : new THREE.MeshLambertMaterial({
+            vertexColors: true,
+            polygonOffset: true,
+            polygonOffsetFactor: -5,
+            polygonOffsetUnits: -5,
+          }),
       MAX_SCORCH_CRATERS
     );
     this.craterMesh.count = 0;
     this.craterMesh.frustumCulled = false;
-    this.craterMesh.renderOrder = 3;
+    this.craterMesh.renderOrder = 7;
 
     this.rubbleMesh = new THREE.InstancedMesh(
       geos.rubblePile,
@@ -590,7 +606,7 @@ export class VfxLayer {
     this.rubbleMesh.frustumCulled = false;
     this.rubbleMesh.castShadow = true;
     this.rubbleMesh.receiveShadow = true;
-    this.rubbleMesh.renderOrder = 4;
+    this.rubbleMesh.renderOrder = 7;
 
     this.treadTrackMesh = new THREE.InstancedMesh(
       geos.treadTrack,
@@ -600,14 +616,14 @@ export class VfxLayer {
         opacity: 0.34,
         depthWrite: false,
         polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
       }),
       MAX_TREAD_TRACKS
     );
     this.treadTrackMesh.count = 0;
     this.treadTrackMesh.frustumCulled = false;
-    this.treadTrackMesh.renderOrder = 2;
+    this.treadTrackMesh.renderOrder = 6;
 
     this.group.add(
       this.muzzleFlashMesh,
@@ -879,7 +895,7 @@ export class VfxLayer {
     this.treadWriteIdx = (this.treadWriteIdx + 1) % MAX_TREAD_TRACKS;
     if (this.treadCount < MAX_TREAD_TRACKS) this.treadCount++;
 
-    this.pos3.set(x, Math.max(0.32, y) + 0.025, z);
+    this.pos3.set(x, Math.max(0.32, y) + 0.085, z);
     this.quat.setFromAxisAngle(this.upAxis, rotY);
     this.scale3.set(1, 1, 1);
     this.m4.compose(this.pos3, this.quat, this.scale3);
@@ -994,7 +1010,7 @@ export class VfxLayer {
     this.craterWriteIdx = (this.craterWriteIdx + 1) % MAX_SCORCH_CRATERS;
     if (this.craterCount < MAX_SCORCH_CRATERS) this.craterCount++;
 
-    this.pos3.set(x, Math.max(0.32, y) + 0.03, z);
+    this.pos3.set(x, Math.max(0.32, y) + 0.095, z);
     this.quat.setFromAxisAngle(this.upAxis, this.nextRand() * Math.PI * 2);
     const sc = Math.max(0.75, Math.min(2.6, radius * 0.52));
     this.scale3.set(sc, 1, sc);

@@ -40,7 +40,8 @@ import {
   getTeamColor,
   getTeamPrimaryHex,
 } from './palette';
-import { buildTerrainVisuals } from './terrainMesh';
+import { createProceduralTextureSuite, type ProceduralTextureSuite } from './proceduralTextures';
+import { buildTerrainVisuals, type TerrainVisuals } from './terrainMesh';
 import {
   VfxLayer,
   type BuildGhostState,
@@ -105,12 +106,10 @@ export class SceneRenderer {
   // Selection rings (tactical 3D units & buildings)
   private readonly selectionRingMesh: THREE.InstancedMesh;
 
-  // Terrain group, directional shadow light & trees reference
+  // Terrain group, directional shadow light & procedural texture suite
   private readonly sunLight: THREE.DirectionalLight;
-  private terrainGroup: THREE.Group;
-  private treeMesh: THREE.InstancedMesh;
-  private syncTreeFow: (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean) => void;
-  private updateWaterTime: (elapsedSec: number) => void;
+  private readonly textures: ProceduralTextureSuite;
+  private terrainVisuals: TerrainVisuals;
 
   // 3D world groups for smooth LOD visibility toggling
   private readonly units3DGroup = new THREE.Group();
@@ -217,30 +216,29 @@ export class SceneRenderer {
     rim.position.set(-120, 90, -140);
     this.scene.add(rim);
 
-    // Procedural low-poly geometries
+    // Procedural low-poly geometries + seamless 512x512 procedural albedo/normal textures
     this.geos = createLowPolyGeometries();
+    this.textures = createProceduralTextureSuite(this.renderer.capabilities.getMaxAnisotropy());
 
-    // Terrain + animated deep-navy water + 3D bridges + multi-tone forest pines
-    const terrain = buildTerrainVisuals(
+    // Smooth RA2+ splatted terrain + SDF deep-navy river + 0°/±45°/90° vector roads & 3D bridges + mixed foliage
+    this.terrainVisuals = buildTerrainVisuals(
       mapW,
       mapH,
       sim.views.terrainHeights,
       sim.views.terrainTypes,
-      this.geos.tree,
-      this.geos.bridgeRail
+      sim.views.riverSdf,
+      sim.getMapFeatures(),
+      this.textures,
+      this.geos.tree
     );
-    this.terrainGroup = terrain.group;
-    this.treeMesh = terrain.treeMesh;
-    this.syncTreeFow = terrain.syncTreeFow;
-    this.updateWaterTime = terrain.updateWaterTime;
-    this.scene.add(this.terrainGroup);
+    this.scene.add(this.terrainVisuals.group);
 
     // Draped Fog of War overlay
     this.fowOverlay = new FowOverlay(mapW, mapH, sim.views.terrainHeights);
     this.scene.add(this.fowOverlay.mesh);
 
-    // VFX & Tactical Overlay layer (HP bars, explosions, craters, rubble, tread tracks, pings)
-    this.vfx = new VfxLayer(this.geos);
+    // VFX & Tactical Overlay layer (HP bars, explosions, textured craters, rubble, tread tracks, pings)
+    this.vfx = new VfxLayer(this.geos, this.textures.craterDecal);
     this.scene.add(this.vfx.group);
 
     // 75/25 Team-Color Masked Phong Material (neutral brushed steel/concrete + 25% vivid team trim + specular shine!)
@@ -512,25 +510,24 @@ attribute float aTeamMask;`
    * (e.g. starting a new skirmish seed, connecting to multiplayer, or loading replay).
    */
   public rebuildTerrain(): void {
-    this.scene.remove(this.terrainGroup);
+    this.scene.remove(this.terrainVisuals.group);
+    this.terrainVisuals.dispose();
     this.scene.remove(this.fowOverlay.mesh);
     this.fowOverlay.dispose();
 
     const mapW = this.sim.getMapWidth();
     const mapH = this.sim.getMapHeight();
-    const terrain = buildTerrainVisuals(
+    this.terrainVisuals = buildTerrainVisuals(
       mapW,
       mapH,
       this.sim.views.terrainHeights,
       this.sim.views.terrainTypes,
-      this.geos.tree,
-      this.geos.bridgeRail
+      this.sim.views.riverSdf,
+      this.sim.getMapFeatures(),
+      this.textures,
+      this.geos.tree
     );
-    this.terrainGroup = terrain.group;
-    this.treeMesh = terrain.treeMesh;
-    this.syncTreeFow = terrain.syncTreeFow;
-    this.updateWaterTime = terrain.updateWaterTime;
-    this.scene.add(this.terrainGroup);
+    this.scene.add(this.terrainVisuals.group);
 
     this.fowOverlay = new FowOverlay(mapW, mapH, this.sim.views.terrainHeights);
     this.scene.add(this.fowOverlay.mesh);
@@ -637,7 +634,7 @@ attribute float aTeamMask;`
     const renderBuildings3D = iconBlend < 0.96;
     this.units3DGroup.visible = render3D;
     this.buildings3DGroup.visible = renderBuildings3D;
-    this.treeMesh.visible = iconBlend < 0.88;
+    this.terrainVisuals.setFoliageVisible(iconBlend < 0.88);
 
     let nEng = 0;
     let nInf = 0;
@@ -1525,7 +1522,7 @@ attribute float aTeamMask;`
     this.elapsedSec += dt;
     this.frameCounter++;
     this.isoCamera.update(dt);
-    this.updateWaterTime(this.elapsedSec);
+    this.terrainVisuals.updateWaterTime(this.elapsedSec);
     this.sfx?.updateListener(
       this.isoCamera.targetX,
       this.isoCamera.targetZ,
@@ -1556,9 +1553,9 @@ attribute float aTeamMask;`
       this.sunLight.target.updateMatrixWorld();
     }
 
-    // Sync draped Fog of War texture AND hide/dim forest pine trees cleanly in FoW
+    // Sync draped Fog of War texture AND hide/dim forest trees, shrubs & rocks cleanly in FoW
     this.fowOverlay.sync(this.sim.views.fowGrid, this.omniscientView);
-    this.syncTreeFow(this.sim.views.fowGrid, this.omniscientView, this.fowOverlay.enabled);
+    this.terrainVisuals.syncTreeFow(this.sim.views.fowGrid, this.omniscientView, this.fowOverlay.enabled);
 
     const iconBlend = this.isoCamera.getIconBlend();
     this.updateWorldEntities(iconBlend, dt);
@@ -1577,6 +1574,8 @@ attribute float aTeamMask;`
   }
 
   public dispose(): void {
+    this.terrainVisuals.dispose();
+    this.textures.dispose();
     this.fowOverlay.dispose();
     this.renderer.dispose();
   }

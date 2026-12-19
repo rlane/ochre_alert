@@ -36,6 +36,7 @@ export type WorkerOutboundMessage =
       ptrs: WasmBufferPointers;
       parallelEnabled: boolean;
       abiVersion: number;
+      mapFeaturesJson?: string;
     }
   | {
       type: 'swap';
@@ -55,6 +56,7 @@ export type WorkerOutboundMessage =
       tick?: number;
       paused?: boolean;
       json?: string;
+      mapFeaturesJson?: string;
       bytes?: Uint8Array;
     }
   | {
@@ -78,6 +80,9 @@ interface WasmSimBridgeInstance {
   fx_events_ptr?(): number;
   terrain_heights_ptr(): number;
   terrain_types_ptr(): number;
+  river_sdf_ptr?(): number;
+  river_sdf_len?(): number;
+  map_features_json?(): string;
   fow_grid_ptr(): number;
   command_ring_header_ptr(): number;
   command_ring_data_ptr(): number;
@@ -117,6 +122,8 @@ function readPointers(
       typeof sim.fx_events_ptr === 'function' ? sim.fx_events_ptr() : sim.projectiles_ptr(),
     terrainHeightsPtr: sim.terrain_heights_ptr(),
     terrainTypesPtr: sim.terrain_types_ptr(),
+    riverSdfPtr: typeof sim.river_sdf_ptr === 'function' ? sim.river_sdf_ptr() : 0,
+    riverSdfLen: typeof sim.river_sdf_len === 'function' ? sim.river_sdf_len() : 0,
     fowGridPtr: sim.fow_grid_ptr(),
     cmdHeaderPtr,
     cmdRingPtr: sim.command_ring_data_ptr(),
@@ -193,6 +200,8 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         parallelEnabled:
           typeof sim.parallel_enabled === 'function' ? Boolean(sim.parallel_enabled()) : false,
         abiVersion: typeof sim.abi_version === 'function' ? Number(sim.abi_version()) : 2,
+        mapFeaturesJson:
+          typeof sim.map_features_json === 'function' ? sim.map_features_json() : undefined,
       };
       self.postMessage(readyMsg);
 
@@ -260,6 +269,10 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         frontIndex: activeSim.front_buffer_index(),
         ptrs: readPointers(activeSim, activeMemory.buffer),
         tick: readTick(activeSim, activeMemory.buffer),
+        mapFeaturesJson:
+          typeof activeSim.map_features_json === 'function'
+            ? activeSim.map_features_json()
+            : undefined,
       } satisfies WorkerOutboundMessage);
     } else if (data.type === 'load_checkpoint') {
       if (typeof activeSim.load_checkpoint !== 'function') {
@@ -274,6 +287,10 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         frontIndex: activeSim.front_buffer_index(),
         ptrs: readPointers(activeSim, activeMemory.buffer),
         tick: readTick(activeSim, activeMemory.buffer),
+        mapFeaturesJson:
+          typeof activeSim.map_features_json === 'function'
+            ? activeSim.map_features_json()
+            : undefined,
       } satisfies WorkerOutboundMessage);
     } else if (data.type === 'save_checkpoint') {
       if (typeof activeSim.save_checkpoint !== 'function') {
