@@ -116,14 +116,23 @@ Pointer: `sim.hud_ptr()`.
 | `15` | `u32` | `max_fx_events` | Capacity (`512`) |
 
 ### 3.7 `FxEventRecord` — 8 words (32 B, NEW in ABI v2)
-Pointer: `sim.fx_events_ptr()`. Dense array of `hud[14]` one-shot FX events emitted on the latest tick (FoW-culled to `local_team_id`).
+Pointer: `sim.fx_events_ptr()`. Dense array of `hud[14]` one-shot FX events emitted on the latest tick (FoW-culled to `local_team_id`; high-priority collapses/impacts/deaths/launches are packed ahead of rifle tracers).
 
 | Word | Type | Field | Description |
 | :---: | :---: | :--- | :--- |
-| `0..2` | `f32` | `pos_x, pos_y, pos_z` | Tracer origin or explosion center |
-| `3..5` | `f32` | `end_x, end_y, end_z` | Tracer endpoint (or `radius, 0, 0` for explosions) |
-| `6` | `u32` | `meta_packed` | `fx_kind \| (proj_kind << 8) \| (team_id << 16)` (`fx_kind`: `0=ShotTracer`, `1=ImpactExplosion`, `2=BuildingCollapse`) |
-| `7` | `f32` | `scale_or_age` | Explosion splash radius (tiles) or tracer lifetime (s) |
+| `0..2` | `f32` | `pos_x, pos_y, pos_z` | Tracer/launch origin, explosion/collapse center, or unit death position |
+| `3..5` | `f32` | `end_x, end_y, end_z` | `ShotTracer`: ray endpoint; `ImpactExplosion`: `(radius, 0, 0)`; `BuildingCollapse`: `(radius, fp_x, fp_z)`; `OrdnanceLaunch`: initial velocity `(vx, vy, vz)`; `UnitDeath`: `(hull_heading, 0, 0)` |
+| `6` | `u32` | `meta_packed` | `fx_kind \| (sub_kind << 8) \| (team_id << 16) \| (extra << 24)` — see table below |
+| `7` | `f32` | `scale_or_age` | Splash/collapse radius (tiles), tracer lifetime (`0.14` s), launch scale (`1.0`), or dead unit radius |
+
+#### `fx_kind` Codes (100% Backwards-Compatible)
+| `fx_kind` | Name | `sub_kind` (bits `8..15`) | `extra` (bits `24..31`) | Typical Use |
+| :---: | :--- | :--- | :--- | :--- |
+| `0` | `ShotTracer` | `ProjectileKind` (`0=RifleTracer`, `1=HeliGunTracer`) | `0` | Swept-ray tracer + rifle/autocannon muzzle flash & SFX |
+| `1` | `ImpactExplosion` | `ProjectileKind` (`2=TankShell`, `3=Bazooka`, `4=HeliRocket`) | `0` | Fireball, shockwave, smoke, persistent ground scorch crater, explosion SFX |
+| `2` | `BuildingCollapse` | `ProjectileKind::TankShell` (`2`) | `BuildingKind` (`0..4`; `3=CivSmall`, `4=CivLarge`) | Large collapse blast, rubble pile (`fp_x × fp_z`), collapse rumble SFX |
+| `3` | `OrdnanceLaunch` | `ProjectileKind` (`2=TankShell`, `3=Bazooka`, `4=HeliRocket`) | `0` | Cannon/bazooka/rocket directional muzzle flash, recoil kick, launch SFX |
+| `4` | `UnitDeath` | `UnitKind` (`0=Eng`, `1=Inf`, `2=Tank`, `3=Heli`) | `0` | Vehicle/mid-air Heli death fireball & unit death SFX |
 
 ### 3.8 Terrain & Fog of War Arrays
 Row-major (`z * map_width + x`): `terrain_heights` (`Float32Array`), `terrain_types` (`Uint8Array`), `fow_grid` (`Uint8Array`).

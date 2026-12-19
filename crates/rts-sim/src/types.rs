@@ -777,6 +777,19 @@ pub struct ImpactEvent {
     pub kind: ProjectileKind,
     pub team: u8,
     pub is_building_collapse: bool,
+    /// `BuildingKind as u8` when `is_building_collapse` is true (0 otherwise).
+    pub building_kind: u8,
+    /// `[footprint_x, footprint_z]` in tiles when `is_building_collapse` is true (`[0, 0]` otherwise).
+    pub footprint: [u8; 2],
+}
+
+/// One-shot unit destruction FX event (enables mid-air Heli explosions, Tank blasts, and death SFX).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct UnitDeathEvent {
+    pub pos: [f32; 3],
+    pub heading: f32,
+    pub kind: UnitKind,
+    pub team: u8,
 }
 
 /// Per-tick queue of fire-and-forget combat & explosion FX events.
@@ -785,6 +798,7 @@ pub struct WorldFxQueue {
     pub shots: Vec<ShotFxEvent>,
     pub ballistics: Vec<FireBallisticEvent>,
     pub impacts: Vec<ImpactEvent>,
+    pub unit_deaths: Vec<UnitDeathEvent>,
 }
 
 impl WorldFxQueue {
@@ -792,6 +806,7 @@ impl WorldFxQueue {
         self.shots.clear();
         self.ballistics.clear();
         self.impacts.clear();
+        self.unit_deaths.clear();
     }
 }
 

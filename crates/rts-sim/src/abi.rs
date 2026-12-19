@@ -128,6 +128,8 @@ pub const FX_SCALE_OR_AGE: usize = 7;
 pub const FX_KIND_SHOT_TRACER: u8 = 0;
 pub const FX_KIND_IMPACT_EXPLOSION: u8 = 1;
 pub const FX_KIND_BUILDING_COLLAPSE: u8 = 2;
+pub const FX_KIND_ORDNANCE_LAUNCH: u8 = 3;
+pub const FX_KIND_UNIT_DEATH: u8 = 4;
 
 // CommandRingHeader word offsets
 pub const RING_WRITE_IDX: usize = 0;
@@ -537,7 +539,89 @@ impl RenderSnapshotBuffer {
         }
 
         // 5. Per-tick FX events (8 words = 32 B)
+        // High-priority events (impacts/collapses, unit deaths, ordnance launches) are emitted
+        // before high-volume rifle tracers so heavy VFX/SFX triggers are never truncated.
         let mut fx_out = 0usize;
+        for imp in &world.fx.impacts {
+            if fx_out >= self.max_fx_events {
+                break;
+            }
+            if !world.demo_mode
+                && !world.fow.is_live_visible(viewer_team, imp.pos[0], imp.pos[2])
+            {
+                continue;
+            }
+            let base = fx_out * FX_EVENT_STRIDE_WORDS;
+            let fx_kind = if imp.is_building_collapse {
+                FX_KIND_BUILDING_COLLAPSE
+            } else {
+                FX_KIND_IMPACT_EXPLOSION
+            };
+            let bldg_kind_byte = if imp.is_building_collapse {
+                (imp.building_kind as u32) << 24
+            } else {
+                0
+            };
+            let meta = (fx_kind as u32)
+                | ((imp.kind as u32) << 8)
+                | ((imp.team as u32) << 16)
+                | bldg_kind_byte;
+            self.fx_events[base + FX_POS_X] = imp.pos[0].to_bits();
+            self.fx_events[base + FX_POS_Y] = imp.pos[1].to_bits();
+            self.fx_events[base + FX_POS_Z] = imp.pos[2].to_bits();
+            self.fx_events[base + FX_END_X] = imp.radius.to_bits();
+            self.fx_events[base + FX_END_Y] = (imp.footprint[0] as f32).to_bits();
+            self.fx_events[base + FX_END_Z] = (imp.footprint[1] as f32).to_bits();
+            self.fx_events[base + FX_META_PACKED] = meta;
+            self.fx_events[base + FX_SCALE_OR_AGE] = imp.radius.to_bits();
+            fx_out += 1;
+        }
+        for death in &world.fx.unit_deaths {
+            if fx_out >= self.max_fx_events {
+                break;
+            }
+            if !world.demo_mode
+                && !world.fow.is_live_visible(viewer_team, death.pos[0], death.pos[2])
+            {
+                continue;
+            }
+            let base = fx_out * FX_EVENT_STRIDE_WORDS;
+            let meta = (FX_KIND_UNIT_DEATH as u32)
+                | ((death.kind as u32) << 8)
+                | ((death.team as u32) << 16);
+            self.fx_events[base + FX_POS_X] = death.pos[0].to_bits();
+            self.fx_events[base + FX_POS_Y] = death.pos[1].to_bits();
+            self.fx_events[base + FX_POS_Z] = death.pos[2].to_bits();
+            self.fx_events[base + FX_END_X] = death.heading.to_bits();
+            self.fx_events[base + FX_END_Y] = 0u32;
+            self.fx_events[base + FX_END_Z] = 0u32;
+            self.fx_events[base + FX_META_PACKED] = meta;
+            self.fx_events[base + FX_SCALE_OR_AGE] = death.kind.radius().to_bits();
+            fx_out += 1;
+        }
+        for ball in &world.fx.ballistics {
+            if fx_out >= self.max_fx_events {
+                break;
+            }
+            if !world.demo_mode
+                && !world.fow.is_live_visible(viewer_team, ball.origin[0], ball.origin[2])
+            {
+                continue;
+            }
+            let base = fx_out * FX_EVENT_STRIDE_WORDS;
+            let meta = (FX_KIND_ORDNANCE_LAUNCH as u32)
+                | ((ball.kind as u32) << 8)
+                | ((ball.team as u32) << 16);
+            self.fx_events[base + FX_POS_X] = ball.origin[0].to_bits();
+            self.fx_events[base + FX_POS_Y] = ball.origin[1].to_bits();
+            self.fx_events[base + FX_POS_Z] = ball.origin[2].to_bits();
+            self.fx_events[base + FX_END_X] = ball.velocity[0].to_bits();
+            self.fx_events[base + FX_END_Y] = ball.velocity[1].to_bits();
+            self.fx_events[base + FX_END_Z] = ball.velocity[2].to_bits();
+            self.fx_events[base + FX_META_PACKED] = meta;
+            self.fx_events[base + FX_SCALE_OR_AGE] = 1.0_f32.to_bits();
+            fx_out += 1;
+        }
         for shot in &world.fx.shots {
             if fx_out >= self.max_fx_events {
                 break;
@@ -560,34 +644,6 @@ impl RenderSnapshotBuffer {
             self.fx_events[base + FX_END_Z] = shot.end[2].to_bits();
             self.fx_events[base + FX_META_PACKED] = meta;
             self.fx_events[base + FX_SCALE_OR_AGE] = 0.14_f32.to_bits();
-            fx_out += 1;
-        }
-        for imp in &world.fx.impacts {
-            if fx_out >= self.max_fx_events {
-                break;
-            }
-            if !world.demo_mode
-                && !world.fow.is_live_visible(viewer_team, imp.pos[0], imp.pos[2])
-            {
-                continue;
-            }
-            let base = fx_out * FX_EVENT_STRIDE_WORDS;
-            let fx_kind = if imp.is_building_collapse {
-                FX_KIND_BUILDING_COLLAPSE
-            } else {
-                FX_KIND_IMPACT_EXPLOSION
-            };
-            let meta = (fx_kind as u32)
-                | ((imp.kind as u32) << 8)
-                | ((imp.team as u32) << 16);
-            self.fx_events[base + FX_POS_X] = imp.pos[0].to_bits();
-            self.fx_events[base + FX_POS_Y] = imp.pos[1].to_bits();
-            self.fx_events[base + FX_POS_Z] = imp.pos[2].to_bits();
-            self.fx_events[base + FX_END_X] = imp.radius.to_bits();
-            self.fx_events[base + FX_END_Y] = 0u32;
-            self.fx_events[base + FX_END_Z] = 0u32;
-            self.fx_events[base + FX_META_PACKED] = meta;
-            self.fx_events[base + FX_SCALE_OR_AGE] = imp.radius.to_bits();
             fx_out += 1;
         }
 

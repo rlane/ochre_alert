@@ -7,11 +7,11 @@ use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::{
     BuildingKind, FireBallisticEvent, ImpactEvent, MechanicsCounters, PlayerState, ProjectileKind,
-    ShotFxEvent, TerrainCell, UnitKind, WorldFxQueue, BLDG_FLAG_ALIVE, COVER_DAMAGE_MULT,
-    FORTIFY_DAMAGE_MULT, NEUTRAL_ID, PROJ_FLAG_IMPACTED, SCRAP_FLAG_ACTIVE, SIM_TICK_DT,
-    STEALTH_FIRE_REVEAL_SEC, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED,
-    UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED, UNIT_FLAG_SHOOTING,
-    UNIT_FLAG_STEALTH,
+    ShotFxEvent, TerrainCell, UnitDeathEvent, UnitKind, WorldFxQueue, BLDG_FLAG_ALIVE,
+    COVER_DAMAGE_MULT, FORTIFY_DAMAGE_MULT, NEUTRAL_ID, PROJ_FLAG_IMPACTED, SCRAP_FLAG_ACTIVE,
+    SIM_TICK_DT, STEALTH_FIRE_REVEAL_SEC, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED,
+    UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED,
+    UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
 };
 
 /// Weapon range constants (tiles, DESIGN.md Section 4).
@@ -355,6 +355,19 @@ pub fn acquire_and_plan_fire(
     // Check cooldowns and fire appropriate weapon
     match kind {
         UnitKind::Infantry => {
+            // Garrisoned Infantry fire from just outside their civilian building perimeter
+            // so outgoing tracers/bazookas never self-collide with the garrisoned structure.
+            let garrison_muzzle = if units.garrison_building_id[i] != 0 {
+                buildings
+                    .index_of(units.garrison_building_id[i])
+                    .map(|bi| {
+                        (buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32) * 0.5
+                            + 0.45
+                    })
+                    .unwrap_or(0.6)
+            } else {
+                0.0
+            };
             if target_armor {
                 // Close-range Bazooka (multi-tick ordnance with splash)
                 if units.secondary_cd[i] > 0.0 || dist > INF_BAZOOKA_RANGE {
@@ -364,16 +377,18 @@ pub fn acquire_and_plan_fire(
                     * if is_fortified { 0.75 } else { 1.0 };
                 let yaw = aim_angle + det_signed(my_id, tick) * sp;
                 let speed = 24.0;
-                let flight_t = (dist / speed).clamp(0.08, 0.9);
-                let muzzle_y = py + 0.65;
+                let muzzle_off = garrison_muzzle.max(0.6);
+                let eff_dist = (dist - muzzle_off).max(0.5);
+                let flight_t = (eff_dist / speed).clamp(0.08, 0.9);
+                let muzzle_y = py + if garrison_muzzle > 0.0 { 1.2 } else { 0.65 };
                 let vy = (ty - muzzle_y) / flight_t;
                 let action = FireAction::SpawnOrdnance {
                     shooter_idx: i,
                     consume_rocket: false,
                     spawn: ProjectileSpawn {
-                        x: px + yaw.cos() * 0.6,
+                        x: px + yaw.cos() * muzzle_off,
                         y: muzzle_y,
-                        z: pz + yaw.sin() * 0.6,
+                        z: pz + yaw.sin() * muzzle_off,
                         vx: yaw.cos() * speed,
                         vy,
                         vz: yaw.sin() * speed,
@@ -397,13 +412,14 @@ pub fn acquire_and_plan_fire(
                 let sp = spread_angle(dist, INF_RIFLE_RANGE, 0.02, 0.08, 1.4, is_moving, 0.06)
                     * if is_fortified { 0.72 } else { 1.0 };
                 let yaw = aim_angle + det_signed(my_id, tick) * sp;
-                let ray_len = (dist + 3.0).min(INF_RIFLE_RANGE + 2.0);
-                let muzzle_y = py + 0.6;
+                let muzzle_off = garrison_muzzle.max(0.5);
+                let ray_len = (dist + 3.0).min(INF_RIFLE_RANGE + 2.0).max(muzzle_off + 1.0);
+                let muzzle_y = py + if garrison_muzzle > 0.0 { 1.2 } else { 0.6 };
                 let end_y = if target_air { ty } else { ty + 0.2 };
                 let dmg = if target_air { 20.0 } else { 13.0 };
                 let action = FireAction::SweptRay {
                     shooter_idx: i,
-                    origin: [px + yaw.cos() * 0.5, muzzle_y, pz + yaw.sin() * 0.5],
+                    origin: [px + yaw.cos() * muzzle_off, muzzle_y, pz + yaw.sin() * muzzle_off],
                     end: [px + yaw.cos() * ray_len, end_y, pz + yaw.sin() * ray_len],
                     damage: dmg,
                     kind: ProjectileKind::RifleTracer,
@@ -996,6 +1012,7 @@ pub fn step_ordnance_and_splash(
         let hits_air = projectiles.hits_air[i] != 0;
 
         let mut hit_t: Option<f32> = None;
+        let mut hit_unit_idx: Option<usize> = None;
 
         // Swept segment vs air or ground units
         if hits_air {
@@ -1009,6 +1026,7 @@ pub fn step_ordnance_and_splash(
                 if let Some(t) = ray_circle_2d(px0, pz0, seg_dx, seg_dz, units.pos_x[ui], units.pos_z[ui], 1.35) {
                     if hit_t.is_none_or(|cur| t < cur) {
                         hit_t = Some(t);
+                        hit_unit_idx = Some(ui);
                     }
                 }
             });
@@ -1021,6 +1039,7 @@ pub fn step_ordnance_and_splash(
                 if let Some(t) = ray_circle_2d(px0, pz0, seg_dx, seg_dz, units.pos_x[ui], units.pos_z[ui], r) {
                     if hit_t.is_none_or(|cur| t < cur) {
                         hit_t = Some(t);
+                        hit_unit_idx = Some(ui);
                     }
                 }
             });
@@ -1032,6 +1051,7 @@ pub fn step_ordnance_and_splash(
                 if let Some(t) = ray_circle_2d(px0, pz0, seg_dx, seg_dz, buildings.pos_x[bi], buildings.pos_z[bi], r) {
                     if hit_t.is_none_or(|cur| t < cur) {
                         hit_t = Some(t);
+                        hit_unit_idx = None;
                     }
                 }
             });
@@ -1049,28 +1069,47 @@ pub fn step_ordnance_and_splash(
 
                 projectiles.flags[i] |= PROJ_FLAG_IMPACTED;
 
-                // Radial splash damage with FULL FRIENDLY FIRE
+                // Radial splash damage with FULL FRIENDLY FIRE (direct hits deal 100% damage;
+                // splash falloff is measured from target hull surface, matching building splash).
                 if hits_air {
-                    spatial.for_each_air_unit(ix, iz, splash + 1.0, |ui| {
-                        let d = ((units.pos_x[ui] - ix).powi(2) + (units.pos_z[ui] - iz).powi(2)).sqrt();
-                        if d <= splash {
-                            let falloff = (1.0 - (d / splash) * 0.65).max(0.35);
-                            if units.team[ui] == team && units.ids[ui] != source_id {
-                                counters.friendly_fire_hits += 1;
+                    spatial.for_each_air_unit(ix, iz, splash + 1.5, |ui| {
+                        let falloff = if hit_unit_idx == Some(ui) {
+                            1.0
+                        } else {
+                            let ur = UnitKind::from_u8(units.kind[ui]).map_or(0.5, |k| k.radius());
+                            let d = (((units.pos_x[ui] - ix).powi(2) + (units.pos_z[ui] - iz).powi(2))
+                                .sqrt()
+                                - ur)
+                                .max(0.0);
+                            if d > splash {
+                                return;
                             }
-                            apply_unit_damage(units, ui, dmg * falloff);
+                            (1.0 - (d / splash) * 0.65).max(0.35)
+                        };
+                        if units.team[ui] == team && units.ids[ui] != source_id {
+                            counters.friendly_fire_hits += 1;
                         }
+                        apply_unit_damage(units, ui, dmg * falloff);
                     });
                 } else {
-                    spatial.for_each_ground_unit(ix, iz, splash + 1.0, |ui| {
-                        let d = ((units.pos_x[ui] - ix).powi(2) + (units.pos_z[ui] - iz).powi(2)).sqrt();
-                        if d <= splash {
-                            let falloff = (1.0 - (d / splash) * 0.65).max(0.35);
-                            if units.team[ui] == team && units.ids[ui] != source_id {
-                                counters.friendly_fire_hits += 1;
+                    spatial.for_each_ground_unit(ix, iz, splash + 1.5, |ui| {
+                        let falloff = if hit_unit_idx == Some(ui) {
+                            1.0
+                        } else {
+                            let ur = UnitKind::from_u8(units.kind[ui]).map_or(0.5, |k| k.radius());
+                            let d = (((units.pos_x[ui] - ix).powi(2) + (units.pos_z[ui] - iz).powi(2))
+                                .sqrt()
+                                - ur)
+                                .max(0.0);
+                            if d > splash {
+                                return;
                             }
-                            apply_unit_damage(units, ui, dmg * falloff);
+                            (1.0 - (d / splash) * 0.65).max(0.35)
+                        };
+                        if units.team[ui] == team && units.ids[ui] != source_id {
+                            counters.friendly_fire_hits += 1;
                         }
+                        apply_unit_damage(units, ui, dmg * falloff);
                     });
 
                     spatial.for_each_building(ix, iz, splash + 3.0, |bi| {
@@ -1112,6 +1151,8 @@ pub fn step_ordnance_and_splash(
                     kind: pkind,
                     team,
                     is_building_collapse: false,
+                    building_kind: 0,
+                    footprint: [0, 0],
                 });
             }
             projectiles.swap_remove(i);
@@ -1303,12 +1344,14 @@ pub fn cleanup_destroyed_entities(
             kind: ProjectileKind::TankShell,
             team: bteam,
             is_building_collapse: true,
+            building_kind: bkind as u8,
+            footprint: [fp_x, fp_z],
         });
 
         buildings.swap_remove(bi);
     }
 
-    // 2. Dead units -> spawn 50% credit scrap wreckage & decrement owner unit_count
+    // 2. Dead units -> emit death FX, spawn 50% credit scrap wreckage & decrement owner unit_count
     let mut ui = 0;
     while ui < units.len() {
         if units.hp[ui] > 0.0 && (units.flags[ui] & UNIT_FLAG_ALIVE) != 0 {
@@ -1317,11 +1360,20 @@ pub fn cleanup_destroyed_entities(
         }
         let kind = UnitKind::from_u8(units.kind[ui]).unwrap_or(UnitKind::Infantry);
         let owner = units.owner[ui] as usize;
+        let team = units.team[ui];
         let px = units.pos_x[ui];
+        let py = units.pos_y[ui];
         let pz = units.pos_z[ui];
         let heading = units.hull_heading[ui];
         let garrison_bid = units.garrison_building_id[ui];
         let uid = units.ids[ui];
+
+        fx.unit_deaths.push(UnitDeathEvent {
+            pos: [px, py, pz],
+            heading,
+            kind,
+            team,
+        });
 
         if garrison_bid != 0 {
             if let Some(bi) = buildings.index_of(garrison_bid) {

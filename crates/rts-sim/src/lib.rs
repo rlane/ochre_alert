@@ -18,7 +18,8 @@ pub mod types;
 
 pub use abi::{
     CommandRingBuffer, CommandType, DoubleBufferedSnapshots, RenderSnapshotBuffer, SimCommand,
-    ABI_VERSION,
+    ABI_VERSION, FX_KIND_BUILDING_COLLAPSE, FX_KIND_IMPACT_EXPLOSION, FX_KIND_ORDNANCE_LAUNCH,
+    FX_KIND_SHOT_TRACER, FX_KIND_UNIT_DEATH,
 };
 pub use checkpoint::{WorldCheckpoint, CHECKPOINT_MAGIC, CHECKPOINT_VERSION};
 pub use fow::FowSystem;
@@ -33,7 +34,7 @@ pub use terrain::{generate_procedural_map, CivilianPlacement, MapMetadata, Spawn
 pub use types::{
     BuildingKind, FireBallisticEvent, FowState, ImpactEvent, MapBiome, MatchConfig, MatchStatus,
     MechanicsCounters, PlayerCommand, PlayerSlotConfig, PlayerState, ProductionQueue,
-    ProjectileKind, ShotFxEvent, TerrainCell, UnitKind, UnitOrder, WorldFxQueue,
+    ProjectileKind, ShotFxEvent, TerrainCell, UnitDeathEvent, UnitKind, UnitOrder, WorldFxQueue,
     DEFAULT_DEMO_UNITS, DEFAULT_MAP_HEIGHT, DEFAULT_MAP_WIDTH, DEFAULT_UNIT_CAP,
     ENGINEER_RESPAWN_COOLDOWN_SEC, HELIPAD_RELOAD_SEC, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS,
     MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID, PARALLEL_ENABLED, PASSIVE_INCOME_PER_SEC, SIM_TICK_DT,
@@ -1491,5 +1492,522 @@ mod tests {
         for _ in 0..15 {
             w.step();
         }
+    }
+}
+
+#[cfg(test)]
+mod balance_tests {
+    use super::*;
+    use crate::abi::{
+        FX_END_X, FX_END_Y, FX_END_Z, FX_EVENT_STRIDE_WORDS, FX_KIND_BUILDING_COLLAPSE,
+        FX_KIND_IMPACT_EXPLOSION, FX_KIND_ORDNANCE_LAUNCH, FX_KIND_SHOT_TRACER,
+        FX_KIND_UNIT_DEATH, FX_META_PACKED, FX_POS_Y, FX_SCALE_OR_AGE, HUD_FX_EVENT_COUNT,
+    };
+    use crate::combat::{acquire_and_plan_fire, execute_fire_actions, spread_angle};
+    use crate::types::{
+        COLLAPSE_EJECT_HP_RATIO, UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO,
+        UNIT_FLAG_MOVING, UNIT_FLAG_STEALTH,
+    };
+
+    /// Creates a flat, open-ground 1v1 test arena (cleared of starting units/buildings)
+    /// so every RPS micro-duel measures pure DESIGN.md combat balance deterministically.
+    fn new_open_arena(seed: u64) -> World {
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(seed));
+        w.units = UnitStore::with_capacity(64);
+        w.buildings = BuildingStore::with_capacity(16);
+        w.scrap = ScrapStore::with_capacity(32);
+        w.projectiles = ProjectileStore::with_capacity(128);
+        for ps in &mut w.players {
+            ps.unit_count = 0;
+            ps.has_built_production = false;
+        }
+        for z in 60..200 {
+            for x in 60..200 {
+                let idx = w.terrain.index(x, z);
+                w.terrain.cells[idx] = TerrainCell::Open as u8;
+                w.terrain.heights[idx] = 1.0;
+                w.terrain.building_occ[idx] = 0;
+            }
+        }
+        w.refresh_spatial_and_fow();
+        w
+    }
+
+    fn alive_count(w: &World, team: u8, kind: UnitKind) -> usize {
+        (0..w.units.len())
+            .filter(|&i| w.units.team[i] == team && w.units.kind[i] == kind as u8)
+            .count()
+    }
+
+    #[test]
+    fn rps_1_close_range_infantry_defeat_tank_with_bazookas() {
+        let mut w = new_open_arena(101);
+        let cx = 128.0_f32;
+        let cz = 128.0_f32;
+
+        // 1 Tank (team 1) at center facing west
+        let _tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, cx, cz, std::f32::consts::PI);
+
+        // 4 unfortified Infantry (team 0) spaced along a 5-tile arc west of the Tank
+        let offsets = [-1.05_f32, -0.35, 0.35, 1.05];
+        for &ang in &offsets {
+            let ix = cx - 5.0 * ang.cos();
+            let iz = cz + 5.0 * ang.sin();
+            w.spawn_match_unit(UnitKind::Infantry, 0, 0, ix, iz, 0.0);
+        }
+        w.refresh_spatial_and_fow();
+
+        let mut bazookas_fired = 0usize;
+        let mut tank_died_tick = None;
+        for t in 1..=240 {
+            w.step();
+            bazookas_fired += w
+                .fx
+                .ballistics
+                .iter()
+                .filter(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
+                .count();
+            if alive_count(&w, 1, UnitKind::Tank) == 0 {
+                tank_died_tick = Some(t);
+                break;
+            }
+        }
+
+        let inf_left = alive_count(&w, 0, UnitKind::Infantry);
+        assert!(
+            tank_died_tick.is_some(),
+            "4 close-range Infantry should destroy 1 Tank within 12s"
+        );
+        assert!(
+            bazookas_fired >= 6,
+            "Infantry should use bazookas against Tank, got {bazookas_fired}"
+        );
+        assert!(
+            inf_left >= 2,
+            "At least 2 of 4 close-range Infantry should survive killing 1 Tank, got {inf_left}"
+        );
+    }
+
+    #[test]
+    fn rps_2_long_range_tank_outranges_and_defeats_fortified_infantry() {
+        let mut w = new_open_arena(102);
+        let tank_id = w.spawn_match_unit(UnitKind::Tank, 0, 0, 114.0, 128.0, 0.0);
+
+        // 2 Fortified Infantry at 14 tiles (outside 13-tile bazooka range, inside 24-tile Tank range)
+        let inf_a = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 128.0, 126.2, std::f32::consts::PI);
+        let inf_b = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 128.0, 129.8, std::f32::consts::PI);
+        for uid in [inf_a, inf_b] {
+            let ui = w.units.index_of(uid).unwrap();
+            w.units.flags[ui] |= UNIT_FLAG_FORTIFIED;
+        }
+        w.refresh_spatial_and_fow();
+
+        let mut inf_cleared_tick = None;
+        for t in 1..=700 {
+            w.step();
+            if alive_count(&w, 1, UnitKind::Infantry) == 0 {
+                inf_cleared_tick = Some(t);
+                break;
+            }
+        }
+
+        let kill_tick = inf_cleared_tick
+            .expect("1 Tank at 14 tiles should defeat 2 Fortified Infantry within 35s");
+        assert!(
+            kill_tick >= 100,
+            "Fortified Infantry should take sustained fire to wear down (>5s), died at tick {kill_tick}"
+        );
+        let ti = w
+            .units
+            .index_of(tank_id)
+            .expect("Tank should survive outranging Fortified Infantry");
+        assert!(
+            (w.units.hp[ti] - UnitKind::Tank.max_hp()).abs() < 1e-3,
+            "Tank at 14 tiles should outrange Infantry bazookas and take 0 dmg, hp={}",
+            w.units.hp[ti]
+        );
+    }
+
+    #[test]
+    fn rps_3_infantry_shred_helicopter_with_rifles() {
+        let mut w = new_open_arena(103);
+        let cx = 128.0_f32;
+        let cz = 128.0_f32;
+
+        // 1 loaded Helicopter (team 1) at center
+        let _heli = w.spawn_match_unit(UnitKind::Helicopter, 1, 1, cx, cz, std::f32::consts::PI);
+
+        // 4 Infantry (team 0) spread along an arc 10 tiles away so a single rocket doesn't wipe all 4
+        for &ang in &[-0.9_f32, -0.3, 0.3, 0.9] {
+            let ix = cx - 10.0 * ang.cos();
+            let iz = cz + 10.0 * ang.sin();
+            w.spawn_match_unit(UnitKind::Infantry, 0, 0, ix, iz, 0.0);
+        }
+        w.refresh_spatial_and_fow();
+
+        let mut rifle_shots = 0usize;
+        let mut heli_died_tick = None;
+        for t in 1..=200 {
+            w.step();
+            rifle_shots += w
+                .fx
+                .shots
+                .iter()
+                .filter(|s| s.kind == ProjectileKind::RifleTracer && s.team == 0)
+                .count();
+            if alive_count(&w, 1, UnitKind::Helicopter) == 0 {
+                heli_died_tick = Some(t);
+                break;
+            }
+        }
+
+        let inf_left = alive_count(&w, 0, UnitKind::Infantry);
+        assert!(
+            heli_died_tick.is_some(),
+            "4 Infantry should shoot down 1 Helicopter cleanly"
+        );
+        assert!(
+            rifle_shots >= 10,
+            "Infantry should engage Helicopter with rifles, got {rifle_shots}"
+        );
+        assert!(
+            inf_left >= 2,
+            "At least 2 Infantry should survive shredding 1 Helicopter, got {inf_left}"
+        );
+    }
+
+    #[test]
+    fn rps_4_two_loaded_helicopters_destroy_tank_decisively() {
+        let mut w = new_open_arena(104);
+        let _tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 128.0, 128.0, std::f32::consts::PI);
+        let h1 = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 118.0, 125.0, 0.0);
+        let h2 = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 118.0, 131.0, 0.0);
+        w.refresh_spatial_and_fow();
+
+        let mut heli_gun_shots = 0usize;
+        let mut tank_died_tick = None;
+        for t in 1..=200 {
+            w.step();
+            heli_gun_shots += w
+                .fx
+                .shots
+                .iter()
+                .filter(|s| s.kind == ProjectileKind::HeliGunTracer && s.team == 0)
+                .count();
+            if alive_count(&w, 1, UnitKind::Tank) == 0 {
+                tank_died_tick = Some(t);
+                break;
+            }
+        }
+
+        let kill_tick = tank_died_tick
+            .expect("2 loaded Helicopters should destroy 1 Tank decisively");
+        assert!(
+            kill_tick <= 120,
+            "2 loaded Helicopters should destroy 1 Tank within 6s, took {kill_tick} ticks"
+        );
+        assert!(w.counters.heli_rockets_fired >= 4);
+        assert!(heli_gun_shots >= 2, "Helicopters should also weave autocannon shots");
+        for hid in [h1, h2] {
+            let hi = w.units.index_of(hid).expect("Helicopter should survive");
+            assert!(
+                (w.units.hp[hi] - UnitKind::Helicopter.max_hp()).abs() < 1e-3,
+                "Tank cannot hit air; Helicopter should stay at full HP"
+            );
+        }
+    }
+
+    #[test]
+    fn rps_5_air_to_air_loaded_heli_beats_empty_heli_and_empty_fires_zero() {
+        let mut w = new_open_arena(105);
+        let loaded_id = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 120.0, 128.0, 0.0);
+        let empty_id = w.spawn_match_unit(
+            UnitKind::Helicopter,
+            1,
+            1,
+            132.0,
+            128.0,
+            std::f32::consts::PI,
+        );
+        let ei = w.units.index_of(empty_id).unwrap();
+        w.units.rocket_count[ei] = 0;
+        w.units.flags[ei] |= UNIT_FLAG_LOW_AMMO;
+        w.refresh_spatial_and_fow();
+
+        let mut empty_team_shots = 0usize;
+        let mut empty_died_tick = None;
+        for t in 1..=200 {
+            w.step();
+            empty_team_shots += w.fx.shots.iter().filter(|s| s.team == 1).count();
+            empty_team_shots += w.fx.ballistics.iter().filter(|b| b.team == 1).count();
+            if w.units.index_of(empty_id).is_none() {
+                empty_died_tick = Some(t);
+                break;
+            }
+        }
+
+        assert!(
+            empty_died_tick.is_some(),
+            "Loaded Helicopter should destroy empty Helicopter air-to-air"
+        );
+        assert_eq!(
+            empty_team_shots, 0,
+            "Empty Helicopter must fire 0 shots at enemy air"
+        );
+        let li = w
+            .units
+            .index_of(loaded_id)
+            .expect("Loaded Helicopter should survive");
+        assert!(
+            (w.units.hp[li] - UnitKind::Helicopter.max_hp()).abs() < 1e-3,
+            "Loaded Helicopter should take 0 dmg from empty Helicopter"
+        );
+        assert!(
+            w.units.rocket_count[li] < HELI_MAX_ROCKETS,
+            "Loaded Helicopter should consume air-to-air rockets"
+        );
+    }
+
+    #[test]
+    fn rps_6_tank_siege_demolishes_garrisoned_civilian_building_and_ejects_low_hp() {
+        let mut w = new_open_arena(106);
+        let civ_id = w.spawn_match_building(
+            BuildingKind::CivilianSmall,
+            NEUTRAL_ID,
+            NEUTRAL_ID,
+            132.0,
+            128.0,
+            1.0,
+        );
+        let bi = w.buildings.index_of(civ_id).unwrap();
+
+        // Garrison 4 team 1 Infantry inside the CivilianSmall building
+        let mut inf_ids = Vec::new();
+        for _ in 0..4 {
+            let uid = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 132.0, 128.0, std::f32::consts::PI);
+            let ui = w.units.index_of(uid).unwrap();
+            w.units.flags[ui] |= UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH;
+            w.units.garrison_building_id[ui] = civ_id;
+            w.buildings.garrison_units[bi].push(uid);
+            w.buildings.garrison_count[bi] += 1;
+            inf_ids.push(uid);
+        }
+
+        // 2 Tanks (team 0) at 14 tiles (outside Infantry 13-tile bazooka range) siege the building
+        let t1 = w.spawn_match_unit(UnitKind::Tank, 0, 0, 118.0, 125.5, 0.0);
+        let t2 = w.spawn_match_unit(UnitKind::Tank, 0, 0, 118.0, 130.5, 0.0);
+        w.refresh_spatial_and_fow();
+        w.apply_player_command(PlayerCommand::AttackEntity {
+            player_id: 0,
+            unit_ids: vec![t1, t2],
+            target_id: civ_id,
+            shift_queue: false,
+        });
+
+        let mut collapse_event = None;
+        for _ in 1..=300 {
+            w.step();
+            if let Some(ev) = w.fx.impacts.iter().find(|e| e.is_building_collapse).copied() {
+                collapse_event = Some(ev);
+                break;
+            }
+        }
+
+        let ev = collapse_event.expect("2 Tanks should demolish garrisoned CivilianSmall within 15s");
+        assert_eq!(ev.building_kind, BuildingKind::CivilianSmall as u8);
+        assert_eq!(ev.footprint, [3, 3]);
+        assert_eq!(w.counters.civilian_collapses, 1);
+        assert_eq!(w.counters.ejected_infantry, 4);
+
+        let expected_eject_hp = UnitKind::Infantry.max_hp() * COLLAPSE_EJECT_HP_RATIO;
+        let mut surviving_ejected = 0usize;
+        for uid in inf_ids {
+            if let Some(ui) = w.units.index_of(uid) {
+                assert_eq!(
+                    w.units.flags[ui] & UNIT_FLAG_GARRISONED,
+                    0,
+                    "Ejected Infantry must no longer be garrisoned"
+                );
+                assert!(
+                    w.units.hp[ui] <= expected_eject_hp + 0.01 && w.units.hp[ui] >= 10.0,
+                    "Ejected Infantry HP should be ~25% ({expected_eject_hp}), got {}",
+                    w.units.hp[ui]
+                );
+                surviving_ejected += 1;
+            }
+        }
+        assert_eq!(surviving_ejected, 4, "All 4 garrisoned Infantry should eject at low HP");
+    }
+
+    #[test]
+    fn rps_7_distance_based_accuracy_and_moving_spread_ordering() {
+        // 1. Direct formula verification across Infantry Rifle & Tank Cannon
+        let inf_close_stat = spread_angle(4.0, 16.0, 0.02, 0.08, 1.4, false, 0.06);
+        let inf_far_stat = spread_angle(15.0, 16.0, 0.02, 0.08, 1.4, false, 0.06);
+        let inf_far_mov = spread_angle(15.0, 16.0, 0.02, 0.08, 1.4, true, 0.06);
+        assert!(inf_close_stat < inf_far_stat && inf_far_stat < inf_far_mov);
+
+        let tank_close_stat = spread_angle(6.0, 24.0, 0.015, 0.10, 1.8, false, 0.09);
+        let tank_far_stat = spread_angle(22.0, 24.0, 0.015, 0.10, 1.8, false, 0.09);
+        let tank_far_mov = spread_angle(22.0, 24.0, 0.015, 0.10, 1.8, true, 0.09);
+        assert!(tank_close_stat < tank_far_stat && tank_far_stat < tank_far_mov);
+
+        // 2. Statistical hit-rate verification over N = 200 live swept-ray shots
+        let measure_hit_rate = |dist: f32, moving: bool| -> usize {
+            let mut w = new_open_arena(107);
+            let shooter = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+            let target = w.spawn_match_unit(
+                UnitKind::Infantry,
+                1,
+                1,
+                100.0 + dist,
+                128.0,
+                std::f32::consts::PI,
+            );
+            let si = w.units.index_of(shooter).unwrap();
+            let ti = w.units.index_of(target).unwrap();
+            if moving {
+                w.units.flags[si] |= UNIT_FLAG_MOVING;
+            }
+            w.refresh_spatial_and_fow();
+
+            let mut hits = 0usize;
+            for tick in 1..=200u32 {
+                w.units.weapon_cd[si] = 0.0;
+                w.units.hp[ti] = UnitKind::Infantry.max_hp();
+                w.fx.clear();
+                let (_, act) = acquire_and_plan_fire(
+                    si,
+                    tick,
+                    &w.units,
+                    &w.buildings,
+                    &w.spatial,
+                    &w.fow,
+                    target,
+                )
+                .expect("target should be in range");
+                if let Some(fire) = act {
+                    execute_fire_actions(
+                        &[fire],
+                        &mut w.units,
+                        &mut w.buildings,
+                        &mut w.projectiles,
+                        &w.terrain,
+                        &w.spatial,
+                        &mut w.fx,
+                        &mut w.counters,
+                    );
+                }
+                if w.units.hp[ti] < UnitKind::Infantry.max_hp() {
+                    hits += 1;
+                }
+            }
+            hits
+        };
+
+        let close_stat_hits = measure_hit_rate(4.0, false);
+        let far_stat_hits = measure_hit_rate(15.0, false);
+        let far_mov_hits = measure_hit_rate(15.0, true);
+
+        assert!(
+            close_stat_hits > far_stat_hits,
+            "close stationary hits ({close_stat_hits}/200) must exceed far stationary ({far_stat_hits}/200)"
+        );
+        assert!(
+            far_stat_hits > far_mov_hits,
+            "far stationary hits ({far_stat_hits}/200) must exceed far moving ({far_mov_hits}/200)"
+        );
+        assert!(
+            close_stat_hits >= 190,
+            "point-blank stationary accuracy should be nearly 100%, got {close_stat_hits}/200"
+        );
+    }
+
+    #[test]
+    fn phase4_fx_events_complete_and_fow_culled() {
+        let mut w = new_open_arena(108);
+        // Team 0 observer + Tank + Infantry at center; Team 1 Helicopter + Civilian building nearby
+        let _inf0 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 128.0, 0.0);
+        let _tank0 = w.spawn_match_unit(UnitKind::Tank, 0, 0, 118.0, 124.0, 0.0);
+        let heli1 = w.spawn_match_unit(UnitKind::Helicopter, 1, 1, 128.0, 128.0, std::f32::consts::PI);
+        let civ = w.spawn_match_building(
+            BuildingKind::CivilianLarge,
+            NEUTRAL_ID,
+            NEUTRAL_ID,
+            128.0,
+            122.0,
+            1.0,
+        );
+        // Also place a far-away enemy unit outside Team 0's live FoW
+        let hidden_inf = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 190.0, 190.0, 0.0);
+        w.refresh_spatial_and_fow();
+
+        // Trigger all 5 FX event kinds in visible area + 1 hidden death outside FoW
+        let hi = w.units.index_of(heli1).unwrap();
+        w.units.hp[hi] = 1.0; // dies on first rifle hit
+        let ci = w.buildings.index_of(civ).unwrap();
+        w.buildings.hp[ci] = 0.0; // collapses on next cleanup
+        let hidden_i = w.units.index_of(hidden_inf).unwrap();
+        w.units.hp[hidden_i] = 0.0; // hidden death outside Team 0 FoW
+
+        // Run a couple ticks and collect emitted FX kinds from RenderSnapshotBuffer
+        let mut snap = RenderSnapshotBuffer::new(256, 128, 128, 256);
+        let mut saw_shot = false;
+        let mut saw_launch = false;
+        let mut saw_impact = false;
+        let mut saw_collapse = false;
+        let mut saw_heli_death = false;
+        let mut saw_hidden_death = false;
+
+        for _ in 0..20 {
+            w.step();
+            snap.write_from_world(&w, 0.0);
+            let n = snap.hud[HUD_FX_EVENT_COUNT] as usize;
+            for i in 0..n {
+                let b = i * FX_EVENT_STRIDE_WORDS;
+                let meta = snap.fx_events[b + FX_META_PACKED];
+                let fx_kind = (meta & 0xFF) as u8;
+                let sub_kind = ((meta >> 8) & 0xFF) as u8;
+                let extra = ((meta >> 24) & 0xFF) as u8;
+                match fx_kind {
+                    FX_KIND_SHOT_TRACER => saw_shot = true,
+                    FX_KIND_IMPACT_EXPLOSION => saw_impact = true,
+                    FX_KIND_BUILDING_COLLAPSE => {
+                        saw_collapse = true;
+                        assert_eq!(extra, BuildingKind::CivilianLarge as u8);
+                        assert_eq!(f32::from_bits(snap.fx_events[b + FX_END_Y]), 5.0);
+                        assert_eq!(f32::from_bits(snap.fx_events[b + FX_END_Z]), 4.0);
+                    }
+                    FX_KIND_ORDNANCE_LAUNCH => {
+                        saw_launch = true;
+                        assert!(matches!(sub_kind, 2..=4));
+                    }
+                    FX_KIND_UNIT_DEATH => {
+                        if sub_kind == UnitKind::Helicopter as u8 {
+                            saw_heli_death = true;
+                            assert!(
+                                f32::from_bits(snap.fx_events[b + FX_POS_Y]) > 3.0,
+                                "Helicopter death FX should preserve air altitude"
+                            );
+                            assert!(f32::from_bits(snap.fx_events[b + FX_SCALE_OR_AGE]) > 1.0);
+                            let _ = f32::from_bits(snap.fx_events[b + FX_END_X]);
+                        } else if sub_kind == UnitKind::Infantry as u8 {
+                            saw_hidden_death = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        assert!(saw_shot, "expected FX_KIND_SHOT_TRACER");
+        assert!(saw_launch, "expected FX_KIND_ORDNANCE_LAUNCH");
+        assert!(saw_impact, "expected FX_KIND_IMPACT_EXPLOSION");
+        assert!(saw_collapse, "expected FX_KIND_BUILDING_COLLAPSE with footprint/kind");
+        assert!(saw_heli_death, "expected FX_KIND_UNIT_DEATH for mid-air Helicopter");
+        assert!(
+            !saw_hidden_death,
+            "UnitDeath FX outside Team 0 live FoW MUST be culled!"
+        );
     }
 }
