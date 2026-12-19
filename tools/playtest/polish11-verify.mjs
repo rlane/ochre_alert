@@ -364,14 +364,23 @@ async function main() {
             await stepAndRender(sess, 4, res);
           }
 
-          // Click Barracks and train a BRAND-NEW Engineer via [Z] (slot 0)!
+          // Click Barracks, clear any pre-queued units, and train a BRAND-NEW Engineer via [Z] (slot 0)!
           await sess.page.evaluate(({ x, z }) => window.__RTS__.setZoom(20, x, z), barracks);
           await sess.waitFrames(3);
           const pBar = await projectWorld(sess.page, barracks.x, 1.0, barracks.z);
           await realClickScreen(sess, pBar.x, pBar.y, 'left');
+          const cancelBtn = sess.page.locator('.hud-selection button', { hasText: /Cancel Last/i }).first();
+          for (let c = 0; c < 4; c++) {
+            if ((await cancelBtn.count()) > 0 && (await cancelBtn.isEnabled())) {
+              await cancelBtn.click();
+              await stepAndRender(sess, 2, res);
+            } else {
+              break;
+            }
+          }
           await sess.page.keyboard.press('KeyZ');
-          // Wait 140 ticks (7s > 6s Engineer build time)
-          await stepAndRender(sess, 140, res);
+          // Wait 180 ticks (9s > 6s Engineer build time)
+          await stepAndRender(sess, 180, res);
 
           const engsAfter = (await sess.page.evaluate(() => window.__RTS__.getOwnedUnits())).filter(
             (u) => u.kind === UnitKind.Engineer
@@ -500,12 +509,13 @@ async function main() {
         const helpOpen1 = await sess.page.evaluate(() => {
           const isOpen = window.__RTS__?.isHelpOpen?.() ?? false;
           const modal = document.querySelector('.help-modal, #help-modal, [data-modal="help"]');
-          const text = modal ? modal.innerText : document.body.innerText;
+          const rawText = modal ? modal.innerText : document.body.innerText;
+          const text = rawText.replace(/\s+/g, ' ');
           return {
             isOpen,
             hasModalEl: Boolean(modal),
-            hasPauseKey: /\bP\b.*pause|pause.*\bP\b/i.test(text),
-            hasHelpKey: /\?.*help|help.*\?/i.test(text),
+            hasPauseKey: /\bP\b[^A-Za-z0-9]{1,8}pause/i.test(text),
+            hasHelpKey: /\?[^A-Za-z0-9]{1,8}(toggle this )?help/i.test(text),
             hasCtrlGroups: /ctrl\s*\+\s*1/i.test(text),
             hasFortifyUnfortify: /\bF\b.*fortify/i.test(text) && /\bU\b.*unfortify/i.test(text),
             hasEngShortcuts: /\bQ\b.*repair/i.test(text) && /\bG\b.*scrap/i.test(text),
