@@ -134,8 +134,15 @@ Pointer: `sim.fx_events_ptr()`. Dense array of `hud[14]` one-shot FX events emit
 | `3` | `OrdnanceLaunch` | `ProjectileKind` (`2=TankShell`, `3=Bazooka`, `4=HeliRocket`) | `0` | Cannon/bazooka/rocket directional muzzle flash, recoil kick, launch SFX |
 | `4` | `UnitDeath` | `UnitKind` (`0=Eng`, `1=Inf`, `2=Tank`, `3=Heli`) | `0` | Vehicle/mid-air Heli death fireball & unit death SFX |
 
-### 3.8 Terrain & Fog of War Arrays
-Row-major (`z * map_width + x`): `terrain_heights` (`Float32Array`), `terrain_types` (`Uint8Array`), `fow_grid` (`Uint8Array`).
+### 3.8 Terrain, River SDF & Fog of War Arrays
+Row-major (`z * map_width + x`):
+- `terrain_heights` (`Float32Array`, `sim.terrain_heights_ptr()`)
+- `terrain_types` (`Uint8Array`, `sim.terrain_types_ptr()`)
+- `river_sdf` (`Float32Array`, `sim.river_sdf_ptr()`, length `sim.river_sdf_len()`; `< 0` inside river, `0` shoreline, `> 0` on land)
+- `fow_grid` (`Uint8Array`, `sim.fow_grid_ptr()`)
+
+### 3.9 Vector/SDF Map Features (`sim.map_features_json()`)
+JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`points: [{x, z, half_width, bank_style: "NaturalBank" | "UrbanSeawall"}]`), oriented vector roads (`Highway | UrbanStreet | DirtTrack`, `width`, `points: [[x, z], ...]`, `crosswalks`), oriented 3D bridges (`x0, z0, x1, z1, width, deck_height, ramp_len, style: "StoneArch" | "ConcreteGirder", screen_angle_deg` covering exact screen `0°`, `±45°`, `90°`), urban plazas (`x, z, half_x, half_z, angle_rad`), sculpted cliffs (`x, z, rx, rz, angle_rad, top_height, ramp_angle_rad`), organic forests (`x, z, radius, density, species: "Pine" | "Broadleaf" | "Mixed"`), and rock outcrops (`x, z, radius, height, angle_rad`).
 
 ---
 
@@ -213,6 +220,9 @@ sim.hud_ptr(): number;                // NEW in ABI v2 (16 words / 64 B)
 sim.fx_events_ptr(): number;          // NEW in ABI v2 (512 * 8 words)
 sim.terrain_heights_ptr(): number;
 sim.terrain_types_ptr(): number;
+sim.river_sdf_ptr(): number;          // Float32Array (map_width * map_height)
+sim.river_sdf_len(): number;
+sim.map_features_json(): string;      // JSON MapFeatures (rivers, 0°/±45°/90° roads & bridges, plazas, cliffs, forests, rocks)
 sim.fow_grid_ptr(): number;
 sim.command_ring_header_ptr(): number;
 sim.command_ring_data_ptr(): number;

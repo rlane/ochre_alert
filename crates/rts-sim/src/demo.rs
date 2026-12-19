@@ -4,7 +4,7 @@ use std::f32::consts::TAU;
 
 use crate::sim::World;
 use crate::soa::UnitSpawn;
-use crate::terrain::generate_procedural_map;
+use crate::terrain::generate_procedural_map_with_features;
 use crate::types::{
     BuildingKind, MapBiome, Rng, TerrainCell, UnitKind, BLDG_FLAG_PRODUCING,
     BLDG_FLAG_RELOADING_HELI, DEFAULT_MAP_HEIGHT, DEFAULT_MAP_WIDTH, HELI_HOVER_ALTITUDE,
@@ -15,7 +15,7 @@ use crate::types::{
 /// Generates a complete Phase 0 demo [`World`] with `unit_count` units on a 256x256 map.
 pub fn generate_phase0_demo(seed: u64, unit_count: usize) -> World {
     let mut rng = Rng::new(seed);
-    let (terrain, meta) = generate_procedural_map(
+    let (terrain, meta, features) = generate_procedural_map_with_features(
         seed,
         DEFAULT_MAP_WIDTH,
         DEFAULT_MAP_HEIGHT,
@@ -26,6 +26,7 @@ pub fn generate_phase0_demo(seed: u64, unit_count: usize) -> World {
     world.demo_mode = true;
     world.fow.omniscient_override = true;
     world.map_metadata = Some(meta);
+    world.map_features = features;
 
     spawn_team_bases(&mut world);
     spawn_civilian_towns(&mut world);

@@ -299,6 +299,26 @@ impl SimBridge {
         self.world.terrain.fow.as_ptr() as usize
     }
 
+    /// Byte offset of continuous `river_sdf` (`Float32Array`, `map_width * map_height`;
+    /// `< 0` inside river, `0` shoreline, `> 0` on land, row-major `z * map_width + x`).
+    pub fn river_sdf_ptr(&self) -> usize {
+        self.world.terrain.river_sdf.as_ptr() as usize
+    }
+
+    /// Element count of `river_sdf` (`map_width * map_height`).
+    pub fn river_sdf_len(&self) -> u32 {
+        self.world.terrain.river_sdf.len() as u32
+    }
+
+    /// Returns JSON-serialized [`rts_sim::MapFeatures`] (rivers, `0°`/`±45°`/`90°` vector roads &
+    /// 3D bridges, urban plazas, sculpted cliffs, organic forests, and rock outcrops).
+    pub fn map_features_json(&self) -> String {
+        self.world
+            .map_features
+            .to_json()
+            .unwrap_or_else(|_| "{}".to_string())
+    }
+
     /// Byte offset of `CommandRingHeader` (`4 x u32` = 16 B) in WASM memory.
     pub fn command_ring_header_ptr(&self) -> usize {
         self.command_ring.header_ptr() as usize
@@ -348,9 +368,20 @@ mod tests {
         assert_ne!(bridge.fx_events_ptr(), 0);
         assert_ne!(bridge.terrain_heights_ptr(), 0);
         assert_ne!(bridge.terrain_types_ptr(), 0);
+        assert_ne!(bridge.river_sdf_ptr(), 0);
+        assert_eq!(bridge.river_sdf_len(), 256 * 256);
         assert_ne!(bridge.fow_grid_ptr(), 0);
         assert_ne!(bridge.command_ring_header_ptr(), 0);
         assert_ne!(bridge.command_ring_data_ptr(), 0);
+
+        let mf_json = bridge.map_features_json();
+        assert!(mf_json.contains("\"rivers\""));
+        assert!(mf_json.contains("\"bridges\""));
+        assert!(mf_json.contains("\"roads\""));
+        assert!(mf_json.contains("\"plazas\""));
+        assert!(mf_json.contains("\"cliffs\""));
+        assert!(mf_json.contains("\"forests\""));
+        assert!(mf_json.contains("\"rocks\""));
 
         let pushed = bridge.command_ring.push(&SimCommand {
             cmd_type: CommandType::SelectBox,

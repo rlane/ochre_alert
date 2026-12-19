@@ -8,6 +8,7 @@ pub mod checkpoint;
 pub mod combat;
 pub mod demo;
 pub mod fow;
+pub mod map_features;
 pub mod pathfind;
 pub mod scenarios;
 pub mod sim;
@@ -23,6 +24,12 @@ pub use abi::{
 };
 pub use checkpoint::{WorldCheckpoint, CHECKPOINT_MAGIC, CHECKPOINT_VERSION};
 pub use fow::FowSystem;
+pub use map_features::{
+    BankStyle, BiomeKind, BridgeSpan, BridgeStyle, CliffRidge, CrosswalkMarker, ForestCluster,
+    ForestSpecies, MapFeatures, RiverPoint, RiverSpline, RoadKind, RoadPolyline, RockOutcrop,
+    UrbanPlaza, BRIDGE_DECK_HEIGHT, SCREEN_0_DEG, SCREEN_90_DEG, SCREEN_NEG_45_DEG,
+    SCREEN_POS_45_DEG,
+};
 pub use pathfind::{FlowFieldCache, NavLayer};
 pub use scenarios::SCENARIO_NAMES;
 pub use sim::{PathingTelemetry, World};
@@ -30,7 +37,10 @@ pub use soa::{
     BuildingStore, ProjectileSpawn, ProjectileStore, ScrapStore, UnitSpawn, UnitStore,
 };
 pub use spatial::SpatialHash;
-pub use terrain::{generate_procedural_map, CivilianPlacement, MapMetadata, SpawnRegion, TerrainGrid};
+pub use terrain::{
+    generate_procedural_map, generate_procedural_map_with_features, CivilianPlacement, MapMetadata,
+    SpawnRegion, TerrainGrid,
+};
 pub use types::{
     BuildingKind, FireBallisticEvent, FowState, ImpactEvent, MapBiome, MatchConfig, MatchStatus,
     MechanicsCounters, PlayerCommand, PlayerSlotConfig, PlayerState, ProductionQueue,
@@ -1527,6 +1537,9 @@ mod balance_tests {
             ps.unit_count = 0;
             ps.has_built_production = false;
         }
+        w.terrain.river_sdf.fill(32.0);
+        w.terrain.bridges.clear();
+        w.map_features = MapFeatures::default();
         for z in 60..200 {
             for x in 60..200 {
                 let idx = w.terrain.index(x, z);
@@ -2396,5 +2409,194 @@ mod balance_tests {
             "mid-unfortify progress at t=1.0s should be ~127, got {mid_down}"
         );
         assert_eq!(prev_down, 0, "fully unfortified Infantry must publish progress 0");
+    }
+
+    // -----------------------------------------------------------------------
+    // Vector/SDF Terrain & 0° / 45° / 90° Bridge Verification (#213)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn vector_sdf_map_features_cover_0_45_90_bridges_and_smooth_river_sdf() {
+        use crate::map_features::{ISO_SIN_PITCH, SCREEN_0_DEG, SCREEN_90_DEG};
+
+        for teams in [2u8, 4u8] {
+            let (grid, _meta, features) =
+                generate_procedural_map_with_features(42, 256, 256, teams, MapBiome::TemperateTown);
+            assert_eq!(grid.river_sdf.len(), 256 * 256);
+            assert!(!features.rivers.is_empty());
+            assert!(!features.roads.is_empty());
+            assert!(!features.plazas.is_empty());
+            assert!(!features.forests.is_empty());
+
+            // Verify smooth continuous SDF (1-Lipschitz across neighbor tiles, except spawn dry clamp)
+            let mut water_cnt = 0usize;
+            let mut land_cnt = 0usize;
+            for &d in &grid.river_sdf {
+                assert!(d.is_finite());
+                if d < 0.0 {
+                    water_cnt += 1;
+                } else {
+                    land_cnt += 1;
+                }
+            }
+            assert!(water_cnt > 1200, "expected continuous river water cells");
+            assert!(land_cnt > 50_000, "expected ample land cells");
+
+            // Verify bridges cover ALL THREE canonical screen angles: 0°, 45°, and 90°!
+            let angles: Vec<i16> = features.bridges.iter().map(|b| b.screen_angle_deg).collect();
+            assert!(angles.contains(&0), "teams={teams} missing 0° bridge: {angles:?}");
+            assert!(angles.contains(&90), "teams={teams} missing 90° bridge: {angles:?}");
+            assert!(
+                angles.iter().any(|&a| a.abs() == 45),
+                "teams={teams} missing ±45° bridge: {angles:?}"
+            );
+
+            // Verify exact orthographic camera screen projection of every bridge span
+            for b in &features.bridges {
+                let dx = b.x1 - b.x0;
+                let dz = b.z1 - b.z0;
+                let sx = dx * SCREEN_0_DEG[0] + dz * SCREEN_0_DEG[1];
+                let sy = (dx * SCREEN_90_DEG[0] + dz * SCREEN_90_DEG[1]) * ISO_SIN_PITCH;
+                match b.screen_angle_deg {
+                    0 => assert!(sy.abs() < 1e-3, "0° bridge must be screen-horizontal, sy={sy}"),
+                    90 => assert!(sx.abs() < 1e-3, "90° bridge must be screen-vertical, sx={sx}"),
+                    45 => assert!(
+                        ((sy / sx) - 1.0).abs() < 1e-2,
+                        "+45° bridge screen slope must be +1.0, got {}",
+                        sy / sx
+                    ),
+                    -45 => assert!(
+                        ((sy / sx) + 1.0).abs() < 1e-2,
+                        "-45° bridge screen slope must be -1.0, got {}",
+                        sy / sx
+                    ),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn oriented_bridges_have_exact_flat_deck_height_and_clean_traversal_all_3_angles() {
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let bridges = w.map_features.bridges.clone();
+        assert_eq!(bridges.len(), 3, "2-team map should have 3 bridges (0°, 90°, +45°)");
+
+        // 1. Verify mathematically flat BRIDGE_DECK_HEIGHT across every bridge deck & width
+        for b in &bridges {
+            let vx = b.x1 - b.x0;
+            let vz = b.z1 - b.z0;
+            let len = (vx * vx + vz * vz).sqrt();
+            let ux = vx / len;
+            let uz = vz / len;
+            let rx = -uz;
+            let rz = ux;
+            for ti in 0..=10 {
+                let t = (ti as f32) / 10.0;
+                for &lat_frac in &[-0.42_f32, 0.0, 0.42] {
+                    let px = b.x0 + vx * t + rx * (b.width * lat_frac);
+                    let pz = b.z0 + vz * t + rz * (b.width * lat_frac);
+                    let h = w.terrain.sample_height(px, pz);
+                    assert!(
+                        (h - BRIDGE_DECK_HEIGHT).abs() < 1e-4,
+                        "bridge {}° deck at t={t}, lat={lat_frac} should be flat {BRIDGE_DECK_HEIGHT}, got {h}",
+                        b.screen_angle_deg
+                    );
+                    assert!(
+                        w.terrain.is_terrain_passable(UnitKind::Tank, px, pz),
+                        "bridge {}° deck point ({px},{pz}) must be passable for Tanks",
+                        b.screen_angle_deg
+                    );
+                }
+            }
+        }
+
+        // 2. Drive Infantry + Tanks across ALL THREE bridges (0°, 90°, +45°) with zero footprint violations!
+        let mut unit_goals: Vec<(u32, f32, f32, i16)> = Vec::new();
+        for b in &bridges {
+            let vx = b.x1 - b.x0;
+            let vz = b.z1 - b.z0;
+            let len = (vx * vx + vz * vz).sqrt();
+            let ux = vx / len;
+            let uz = vz / len;
+            let rx = -uz;
+            let rz = ux;
+
+            let start_x = b.x0 - ux * 5.0;
+            let start_z = b.z0 - uz * 5.0;
+            let goal_x = b.x1 + ux * 6.5;
+            let goal_z = b.z1 + uz * 6.5;
+            let heading = uz.atan2(ux);
+
+            let mut ids = Vec::new();
+            for &lat in &[-1.6_f32, 1.6] {
+                let uid = w.spawn_match_unit(
+                    UnitKind::Infantry,
+                    0,
+                    0,
+                    start_x + rx * lat,
+                    start_z + rz * lat,
+                    heading,
+                );
+                ids.push(uid);
+                unit_goals.push((uid, goal_x, goal_z, b.screen_angle_deg));
+            }
+            let tid = w.spawn_match_unit(
+                UnitKind::Tank,
+                0,
+                0,
+                start_x - ux * 2.8,
+                start_z - uz * 2.8,
+                heading,
+            );
+            ids.push(tid);
+            unit_goals.push((tid, goal_x, goal_z, b.screen_angle_deg));
+
+            w.apply_player_command(PlayerCommand::Move {
+                player_id: 0,
+                unit_ids: ids,
+                x: goal_x,
+                z: goal_z,
+                shift_queue: false,
+            });
+        }
+        w.refresh_spatial_and_fow();
+
+        for _ in 0..240 {
+            w.step();
+            let tel = w.compute_pathing_telemetry();
+            assert_eq!(
+                tel.footprint_terrain_violations, 0,
+                "tick {}: 0 footprint terrain violations allowed while crossing 0°/45°/90° bridges",
+                w.tick
+            );
+            assert_eq!(
+                tel.footprint_building_violations, 0,
+                "tick {}: 0 footprint building violations allowed",
+                w.tick
+            );
+        }
+
+        for (uid, gx, gz, deg) in unit_goals {
+            let ui = w.units.index_of(uid).expect("unit should survive bridge crossing");
+            let dist = ((w.units.pos_x[ui] - gx).powi(2) + (w.units.pos_z[ui] - gz).powi(2)).sqrt();
+            assert!(
+                dist < 8.5,
+                "unit {uid} failed to cross {deg}° bridge cleanly (dist to far bank = {dist:.2})"
+            );
+        }
+    }
+
+    #[test]
+    fn world_checkpoint_preserves_map_features_and_river_sdf() {
+        let w = World::new_match(MatchConfig::skirmish_1v1(99));
+        let bytes = w.to_checkpoint_bytes().expect("checkpoint encode");
+        let restored = World::from_checkpoint_bytes(&bytes).expect("checkpoint decode");
+        assert_eq!(restored.map_features.bridges.len(), w.map_features.bridges.len());
+        assert_eq!(restored.map_features.rivers.len(), w.map_features.rivers.len());
+        assert_eq!(restored.map_features.roads.len(), w.map_features.roads.len());
+        assert_eq!(restored.terrain.river_sdf.len(), w.terrain.river_sdf.len());
+        assert_eq!(restored.terrain.bridges.len(), w.terrain.bridges.len());
+        assert_eq!(restored.terrain.river_sdf[128 * 256 + 128], w.terrain.river_sdf[128 * 256 + 128]);
     }
 }

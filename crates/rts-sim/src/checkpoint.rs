@@ -15,6 +15,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::fow::FowSystem;
+use crate::map_features::MapFeatures;
 use crate::sim::World;
 use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitStore};
 use crate::terrain::{MapMetadata, TerrainGrid};
@@ -40,6 +41,8 @@ pub struct WorldCheckpoint {
     pub selected_building_id: u32,
     pub next_entity_id: u32,
     pub map_metadata: Option<MapMetadata>,
+    #[serde(default)]
+    pub map_features: MapFeatures,
     pub terrain: TerrainGrid,
     pub fow: FowSystem,
     pub players: Vec<PlayerState>,
@@ -65,6 +68,7 @@ impl World {
             selected_building_id: self.selected_building_id,
             next_entity_id: self.next_entity_id_raw(),
             map_metadata: self.map_metadata.clone(),
+            map_features: self.map_features.clone(),
             terrain: self.terrain.clone(),
             fow: self.fow.clone(),
             players: self.players.clone(),

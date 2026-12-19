@@ -24,10 +24,13 @@ use crate::combat::{
 };
 use crate::demo::generate_phase0_demo;
 use crate::fow::FowSystem;
+use crate::map_features::MapFeatures;
 use crate::pathfind::{FlowFieldCache, NavLayer};
 use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitSpawn, UnitStore};
 use crate::spatial::SpatialHash;
-use crate::terrain::{generate_procedural_map, MapMetadata, TerrainGrid, FOOTPRINT_OFFSETS_8};
+use crate::terrain::{
+    generate_procedural_map_with_features, MapMetadata, TerrainGrid, FOOTPRINT_OFFSETS_8,
+};
 use crate::types::{
     turn_toward, wrap_angle, BuildingKind, MatchConfig, MatchStatus, MechanicsCounters,
     PlayerCommand, PlayerState, ProjectileKind, TerrainCell, UnitKind, UnitOrder, WorldFxQueue,
@@ -105,6 +108,7 @@ pub struct World {
 
     next_entity_id: u32,
     pub map_metadata: Option<MapMetadata>,
+    pub map_features: MapFeatures,
     pub terrain: TerrainGrid,
     pub spatial: SpatialHash,
     pub flow_fields: FlowFieldCache,
@@ -148,6 +152,7 @@ impl World {
             selected_building_id: 0,
             next_entity_id: 1,
             map_metadata: None,
+            map_features: MapFeatures::default(),
             spatial: SpatialHash::new(w, h),
             flow_fields: FlowFieldCache::new(w, h),
             fow: FowSystem::new(w, h, 2),
@@ -173,7 +178,7 @@ impl World {
     ///
     /// Each player starts in their team's spawn zone with **1 Engineer** and `starting_credits`.
     pub fn new_match(config: MatchConfig) -> Self {
-        let (terrain, meta) = generate_procedural_map(
+        let (terrain, meta, features) = generate_procedural_map_with_features(
             config.seed,
             config.map_width,
             config.map_height,
@@ -182,6 +187,7 @@ impl World {
         );
         let est_units = (config.players.len() * (config.unit_cap_per_player as usize)).min(2400);
         let mut world = Self::new(terrain, est_units.max(128));
+        world.map_features = features;
         world.team_count = config.team_count.clamp(2, 8);
         world.fow = FowSystem::new(config.map_width, config.map_height, world.team_count);
         world.demo_mode = false;
@@ -323,6 +329,17 @@ impl World {
         if cp.terrain.fow.len() != cells_n {
             cp.terrain.fow = vec![0; cells_n];
         }
+        if cp.terrain.river_sdf.len() != cells_n {
+            let spawn_regions = cp
+                .map_metadata
+                .as_ref()
+                .map(|m| m.spawn_regions.as_slice())
+                .unwrap_or(&[]);
+            cp.terrain.rebuild_river_sdf(&cp.map_features, spawn_regions);
+        }
+        if cp.terrain.bridges.is_empty() && !cp.map_features.bridges.is_empty() {
+            cp.terrain.bridges = cp.map_features.bridges.clone();
+        }
         cp.terrain.building_occ = vec![0; cells_n];
         for bi in 0..cp.buildings.len() {
             if (cp.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
@@ -348,6 +365,7 @@ impl World {
             selected_building_id: cp.selected_building_id,
             next_entity_id: cp.next_entity_id.max(1),
             map_metadata: cp.map_metadata,
+            map_features: cp.map_features,
             spatial: SpatialHash::new(w, h),
             flow_fields: FlowFieldCache::new(w, h),
             fow: cp.fow,
@@ -2527,7 +2545,10 @@ impl World {
             let immobile = (fi & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
 
             // 2. Angular thrash detection: hull heading reversal > 110° within 0.5 s (10 ticks)
-            if active_move && !immobile && (fi & UNIT_FLAG_MOVING) != 0 {
+            //    (skip Infantry actively locking hull facing onto combat targets).
+            let inf_aim_locked = self.units.kind[i] == UnitKind::Infantry as u8
+                && self.units.no_target_ticks[i] < 12;
+            if active_move && !immobile && !inf_aim_locked && (fi & UNIT_FLAG_MOVING) != 0 {
                 let hull = self.units.hull_heading[i];
                 let hist_len = self.units.heading_hist_len[i] as usize;
                 let mut thrashed = false;

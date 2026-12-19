@@ -5,10 +5,12 @@ use std::f32::consts::TAU;
 
 use serde::{Deserialize, Serialize};
 
+use crate::map_features::{
+    build_temperate_map_features, BankStyle, BridgeSpan, MapFeatures,
+};
 use crate::types::{BuildingKind, FowState, MapBiome, NavLayer, TerrainCell, UnitKind};
 
-/// Authoritative bridge deck elevation (tiles) shared verbatim between simulation `pos_y` and `terrainMesh.ts`.
-pub const BRIDGE_DECK_HEIGHT: f32 = 1.0;
+pub use crate::map_features::BRIDGE_DECK_HEIGHT;
 
 /// 8 unit-circle perimeter offsets (cardinals + diagonals) for multi-point footprint legality checks.
 pub const FOOTPRINT_OFFSETS_8: [(f32, f32); 8] = [
@@ -63,7 +65,7 @@ impl MapMetadata {
     }
 }
 
-/// Contiguous row-major (`z * width + x`) terrain, occupancy, and visibility layers.
+/// Contiguous row-major (`z * width + x`) terrain, occupancy, river SDF, and visibility layers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TerrainGrid {
     pub width: u32,
@@ -72,6 +74,13 @@ pub struct TerrainGrid {
     pub heights: Vec<f32>,
     /// `TerrainCell as u8` per tile.
     pub cells: Vec<u8>,
+    /// Continuous signed distance to nearest river (`< 0` inside river, `0` shoreline, `> 0` on land).
+    /// Deterministically rebuilt from `MapFeatures::rivers` on map load & checkpoint restore.
+    #[serde(skip)]
+    pub river_sdf: Vec<f32>,
+    /// Oriented vector bridges (`0°`, `±45°`, `90°`, etc.) for exact flat deck & passability math.
+    #[serde(default)]
+    pub bridges: Vec<BridgeSpan>,
     /// `FowState as u8` per tile for the local viewer's team (derived from `FowSystem`).
     #[serde(skip)]
     pub fow: Vec<u8>,
@@ -90,6 +99,8 @@ impl TerrainGrid {
             height,
             heights: vec![0.5; len],
             cells: vec![TerrainCell::Open as u8; len],
+            river_sdf: vec![32.0; len],
+            bridges: Vec::new(),
             fow: vec![FowState::Visible as u8; len],
             building_occ: vec![0; len],
             obstacle_version: 1,
@@ -155,9 +166,79 @@ impl TerrainGrid {
         }
     }
 
+    /// Bilinearly interpolated continuous river signed distance at world `(x, z)`
+    /// (`< 0.0` inside water, `0.0` shoreline, `> 0.0` on land).
+    #[inline]
+    pub fn sample_river_sdf(&self, x: f32, z: f32) -> f32 {
+        if self.river_sdf.len() != self.cells.len() {
+            return if self.cell_at_world(x, z) == TerrainCell::Water {
+                -2.0
+            } else {
+                16.0
+            };
+        }
+        let max_x = (self.width - 1) as f32;
+        let max_z = (self.height - 1) as f32;
+        // Sample relative to cell centers `(ix + 0.5, iz + 0.5)` matching SDF rasterization
+        let cx = (x - 0.5).clamp(0.0, max_x);
+        let cz = (z - 0.5).clamp(0.0, max_z);
+        let x0 = cx.floor() as u32;
+        let z0 = cz.floor() as u32;
+        let x1 = (x0 + 1).min(self.width - 1);
+        let z1 = (z0 + 1).min(self.height - 1);
+        let fx = cx - (x0 as f32);
+        let fz = cz - (z0 as f32);
+
+        let d00 = self.river_sdf[self.index(x0, z0)];
+        let d10 = self.river_sdf[self.index(x1, z0)];
+        let d01 = self.river_sdf[self.index(x0, z1)];
+        let d11 = self.river_sdf[self.index(x1, z1)];
+        let dx0 = d00 + (d10 - d00) * fx;
+        let dx1 = d01 + (d11 - d01) * fx;
+        dx0 + (dx1 - dx0) * fz
+    }
+
+    /// True when `(x, z)` lies inside any oriented 3D bridge deck footprint.
+    #[inline]
+    pub fn is_on_bridge_deck(&self, x: f32, z: f32) -> bool {
+        self.bridges
+            .iter()
+            .any(|b| b.contains_deck(x, z, 0.5, 0.0))
+    }
+
+    /// Rebuilds the continuous `river_sdf` grid deterministically from [`MapFeatures::rivers`].
+    pub fn rebuild_river_sdf(&mut self, features: &MapFeatures, spawn_regions: &[SpawnRegion]) {
+        let len = (self.width as usize) * (self.height as usize);
+        if self.river_sdf.len() != len {
+            self.river_sdf.resize(len, 32.0);
+        }
+        if features.rivers.is_empty() {
+            self.river_sdf.fill(32.0);
+            return;
+        }
+        for iz in 0..self.height {
+            let z = iz as f32 + 0.5;
+            for ix in 0..self.width {
+                let x = ix as f32 + 0.5;
+                let (raw_sdf, _) = features.sample_river_sdf(x, z);
+                let min_spawn_dist = spawn_regions
+                    .iter()
+                    .map(|sr| ((x - sr.center_x).powi(2) + (z - sr.center_z).powi(2)).sqrt())
+                    .fold(f32::MAX, f32::min);
+                let sdf = if min_spawn_dist <= 28.0 {
+                    raw_sdf.max(6.0)
+                } else {
+                    raw_sdf
+                };
+                let idx = self.index(ix, iz);
+                self.river_sdf[idx] = sdf;
+            }
+        }
+    }
+
     /// Bilinearly interpolated terrain elevation at world coordinates `(x, z)`.
-    /// Returns a strictly flat [`BRIDGE_DECK_HEIGHT`] across every point inside a `Bridge` tile
-    /// `[x0, x0 + 1) × [z0, z0 + 1)` so water-bordering bridge edges never drag unit `pos_y` down.
+    /// Uses exact oriented-box [`BridgeSpan`] geometry for mathematically flat `BRIDGE_DECK_HEIGHT`
+    /// decks and smooth ramp abutment transitions across `0°`, `±45°`, and `90°` bridges!
     #[inline]
     pub fn sample_height(&self, x: f32, z: f32) -> f32 {
         let max_x = (self.width - 1) as f32;
@@ -183,14 +264,50 @@ impl TerrainGrid {
 
         let hx0 = h00 + (h10 - h00) * fx;
         let hx1 = h01 + (h11 - h01) * fx;
-        hx0 + (hx1 - hx0) * fz
+        let base_h = hx0 + (hx1 - hx0) * fz;
+
+        if !self.bridges.is_empty() {
+            let mut best_blend = 0.0_f32;
+            let mut best_deck = BRIDGE_DECK_HEIGHT;
+            for b in &self.bridges {
+                if let Some(blend) = b.elevation_blend(x, z) {
+                    if blend > best_blend {
+                        best_blend = blend;
+                        best_deck = b.deck_height;
+                    }
+                }
+            }
+            if best_blend >= 0.999 {
+                return best_deck;
+            } else if best_blend > 0.0 {
+                return base_h * (1.0 - best_blend) + best_deck * best_blend;
+            }
+        }
+
+        base_h
     }
 
-    /// Checks terrain passability (ignoring building occupancy, e.g. for movement steering).
+    /// Checks terrain passability using smooth continuous river SDF & exact oriented bridge decks.
     #[inline]
     pub fn is_terrain_passable(&self, unit_kind: UnitKind, x: f32, z: f32) -> bool {
         if x < 1.5 || z < 1.5 || x > (self.width as f32 - 1.5) || z > (self.height as f32 - 1.5) {
             return false;
+        }
+        if unit_kind.is_air() {
+            return true;
+        }
+        if self.is_on_bridge_deck(x, z) {
+            return true;
+        }
+        if self.river_sdf.len() == self.cells.len() {
+            if self.sample_river_sdf(x, z) < 0.0 {
+                return false;
+            }
+            return match self.cell_at_world(x, z) {
+                TerrainCell::Cliff => false,
+                TerrainCell::Forest => unit_kind != UnitKind::Tank,
+                _ => true,
+            };
         }
         self.cell_at_world(x, z).is_passable(unit_kind)
     }
@@ -343,6 +460,11 @@ impl TerrainGrid {
                 let uz = iz as u32;
                 let cell = self.cell_at(ux, uz);
                 if !matches!(cell, TerrainCell::Open | TerrainCell::Road) {
+                    return false;
+                }
+                if self.river_sdf.len() == self.cells.len()
+                    && self.river_sdf[self.index(ux, uz)] < 0.75
+                {
                     return false;
                 }
                 if self.building_occ[self.index(ux, uz)] != 0 {
@@ -498,6 +620,8 @@ impl TerrainGrid {
             height,
             heights,
             cells,
+            river_sdf: vec![32.0; cells_n],
+            bridges: Vec::new(),
             fow: vec![FowState::Unexplored as u8; cells_n],
             building_occ: vec![0; cells_n],
             obstacle_version: 1,
@@ -513,6 +637,19 @@ pub fn generate_procedural_map(
     team_count: u8,
     biome: MapBiome,
 ) -> (TerrainGrid, MapMetadata) {
+    let (grid, meta, _features) =
+        generate_procedural_map_with_features(seed, width, height, team_count, biome);
+    (grid, meta)
+}
+
+/// Generates a symmetric deterministic procedural map along with its vector/SDF [`MapFeatures`].
+pub fn generate_procedural_map_with_features(
+    seed: u64,
+    width: u32,
+    height: u32,
+    team_count: u8,
+    biome: MapBiome,
+) -> (TerrainGrid, MapMetadata, MapFeatures) {
     let teams = team_count.clamp(2, 8);
     let mut grid = TerrainGrid::new(width, height);
     let wf = width as f32;
@@ -579,130 +716,118 @@ pub fn generate_procedural_map(
             .collect()
     };
 
-    // Pass 1: Hills, flattened spawn plateaus, central town plateau, cliffs, and river(s)
+    // Build cohesive Temperate Countryside & River Town vector/SDF map features
+    let (features, raw_civs) = build_temperate_map_features(seed, width, height, teams, biome);
+    grid.bridges = features.bridges.clone();
+
+    // Pass 1: Gentle rolling meadows, flattened spawn plateaus & urban plazas,
+    //         sculpted cliff plateaus with access ramps, and smooth continuous river SDF!
     for iz in 0..height {
         let z = iz as f32 + 0.5;
         for ix in 0..width {
             let x = ix as f32 + 0.5;
+            let idx = grid.index(ix, iz);
 
-            let hill = 0.85
-                + 0.65 * (x * 0.042 + phase).sin() * (z * 0.038 - phase).cos()
-                + 0.35 * ((x + z) * 0.025).cos()
-                + 0.25 * ((x - z) * 0.055).sin();
+            // Soft undulating pastoral meadows
+            let hill = 0.88
+                + 0.42 * (x * 0.036 + phase).sin() * (z * 0.034 - phase).cos()
+                + 0.22 * ((x + z) * 0.022).cos()
+                + 0.14 * ((x - z) * 0.048).sin();
+            let mut elev = hill.max(0.55);
 
-            let mut elev = hill.max(0.45);
-
-            // Flatten each team's spawn plateau
+            // Flatten each team's starting plateau cleanly
+            let mut min_spawn_dist = f32::MAX;
             for sr in &spawn_regions {
                 let d = ((x - sr.center_x).powi(2) + (z - sr.center_z).powi(2)).sqrt();
-                let plateau_r = sr.radius + 12.0;
+                min_spawn_dist = min_spawn_dist.min(d);
+                let plateau_r = sr.radius + 14.0;
                 if d < plateau_r {
                     let t = (d / plateau_r).clamp(0.0, 1.0);
-                    elev = 1.15 * (1.0 - t) + elev * t;
+                    let s = t * t * (3.0 - 2.0 * t);
+                    elev = 1.05 * (1.0 - s) + elev * s;
                 }
             }
 
-            // Flatten central contested town
-            let d_town = ((x - cx).powi(2) + (z - cz).powi(2)).sqrt();
-            if d_town < 28.0 {
-                let t = (d_town / 28.0).clamp(0.0, 1.0);
-                elev = 1.0 * (1.0 - t) + elev * t;
+            // Flatten urban town plazas cleanly to deck-compatible elevation (1.0)
+            for plaza in &features.plazas {
+                if plaza.contains(x, z, 5.0) {
+                    let t = if plaza.contains(x, z, 0.0) { 0.0 } else { 0.45 };
+                    elev = 1.0 * (1.0 - t) + elev * t;
+                }
             }
 
             let mut cell = TerrainCell::Open;
 
-            // Flank ridges / cliffs (keep clear of spawn plateaus)
-            let min_spawn_dist = spawn_regions
-                .iter()
-                .map(|sr| ((x - sr.center_x).powi(2) + (z - sr.center_z).powi(2)).sqrt())
-                .fold(f32::MAX, f32::min);
-
-            if min_spawn_dist > 34.0 && d_town > 36.0 {
-                let ridge_n = ((x - cx * 0.92).powi(2) / 340.0 + (z - 34.0).powi(2) / 140.0).sqrt();
-                let ridge_s =
-                    ((x - cx * 1.08).powi(2) / 340.0 + (z - (hf - 34.0)).powi(2) / 140.0).sqrt();
-                let ridge_w = ((x - 30.0).powi(2) / 140.0 + (z - cz * 0.95).powi(2) / 340.0).sqrt();
-                let ridge_e =
-                    ((x - (wf - 30.0)).powi(2) / 140.0 + (z - cz * 1.05).powi(2) / 340.0).sqrt();
-                let min_ridge = ridge_n.min(ridge_s).min(ridge_w).min(ridge_e);
-                if min_ridge < 1.15 {
-                    elev += (1.15 - min_ridge) * 3.8;
-                    if min_ridge < 0.78 {
+            // Sculpted rocky cliff plateaus & ridge escarpments
+            if min_spawn_dist > 34.0 {
+                for cliff in &features.cliffs {
+                    let (add_h, is_cliff) = cliff.evaluate(x, z);
+                    if add_h > 0.001 {
+                        elev += add_h;
+                    }
+                    if is_cliff {
                         cell = TerrainCell::Cliff;
                     }
                 }
             }
 
-            // River geometry: diagonal NW-SE for 2 teams, cross-river for 4+ teams
-            let s = (x + z) * 0.5;
-            let meander = 10.0 * (s * 0.048 + phase * 0.5).sin() + 4.0 * (s * 0.11).cos();
-            let dist_diag = ((x - z) - meander).abs() * 0.707_106_77;
-            let river_half = 5.0 + 1.2 * (s * 0.035).cos();
-
-            let dist_river = if teams == 2 {
-                dist_diag
+            // Smooth continuous river Signed Distance Field (zero staircase edges!)
+            let (raw_sdf, bank_style) = features.sample_river_sdf(x, z);
+            // Keep spawn regions guaranteed dry
+            let sdf = if min_spawn_dist <= 28.0 {
+                raw_sdf.max(6.0)
             } else {
-                // Cross river along x ≈ cx and z ≈ cz (leaving center town island dry!)
-                let m_v = 7.0 * (z * 0.05 + phase).sin();
-                let m_h = 7.0 * (x * 0.05 - phase).sin();
-                let d_v = (x - cx - m_v).abs();
-                let d_h = (z - cz - m_h).abs();
-                if d_town < 22.0 {
-                    99.0
-                } else {
-                    d_v.min(d_h)
-                }
+                raw_sdf
             };
+            grid.river_sdf[idx] = sdf;
 
-            if dist_river < river_half && min_spawn_dist > 28.0 {
-                let depth = 1.0 - (dist_river / river_half);
-                elev = -0.35 - 1.15 * depth;
+            if sdf < 0.0 {
+                let depth = ((-sdf) / 4.8).clamp(0.0, 1.0);
+                elev = -0.22 - 1.28 * (depth * (2.0 - depth));
                 cell = TerrainCell::Water;
-            } else if dist_river < river_half + 3.5 && min_spawn_dist > 28.0 {
-                let bank = (dist_river - river_half) / 3.5;
-                elev = elev * bank + 0.25 * (1.0 - bank);
+            } else if bank_style == BankStyle::UrbanSeawall {
+                if sdf < 1.6 {
+                    // Crisp elevated stone quay right up to urban seawall edge
+                    let t = (sdf / 1.6).clamp(0.0, 1.0);
+                    elev = 0.92 * (1.0 - t) + elev.max(0.95) * t;
+                }
+            } else if sdf < 4.5 {
+                // Smooth natural rural riverbank grading from water edge into meadow
+                let t = (sdf / 4.5).clamp(0.0, 1.0);
+                let s = t * t * (3.0 - 2.0 * t);
+                elev = 0.14 * (1.0 - s) + elev * s;
             }
 
             grid.set_cell(ix, iz, cell, elev);
         }
     }
 
-    // Pass 2: Symmetric forest patches for Infantry stealth ambushes
-    let forest_patches: &[(f32, f32, f32)] = &[
-        (82.0, 134.0, 13.0),
-        (174.0, 122.0, 13.0),
-        (122.0, 174.0, 13.0),
-        (134.0, 82.0, 13.0),
-        (68.0, 178.0, 10.0),
-        (188.0, 78.0, 10.0),
-        (92.0, 96.0, 10.0),
-        (164.0, 160.0, 10.0),
-        (76.0, 62.0, 9.0),
-        (180.0, 194.0, 9.0),
-    ];
-
-    for &(fx, fz, radius) in forest_patches {
-        let min_x = ((fx - radius).floor() as i32).max(2) as u32;
-        let max_x = ((fx + radius).ceil() as i32).min(width as i32 - 3) as u32;
-        let min_z = ((fz - radius).floor() as i32).max(2) as u32;
-        let max_z = ((fz + radius).ceil() as i32).min(height as i32 - 3) as u32;
+    // Pass 2: Organic stealth forest clusters (keeping spawn zones, plazas, water & cliffs clear)
+    for fc in &features.forests {
+        let min_x = ((fc.x - fc.radius * 1.25).floor() as i32).max(2) as u32;
+        let max_x = ((fc.x + fc.radius * 1.25).ceil() as i32).min(width as i32 - 3) as u32;
+        let min_z = ((fc.z - fc.radius * 1.25).floor() as i32).max(2) as u32;
+        let max_z = ((fc.z + fc.radius * 1.25).ceil() as i32).min(height as i32 - 3) as u32;
 
         for iz in min_z..=max_z {
             for ix in min_x..=max_x {
                 let px = ix as f32 + 0.5;
                 let pz = iz as f32 + 0.5;
-                // Keep spawn plateaus clear of trees
                 let near_spawn = spawn_regions
                     .iter()
                     .any(|sr| ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt() < 26.0);
-                if near_spawn {
+                if near_spawn || features.plazas.iter().any(|p| p.contains(px, pz, 2.0)) {
                     continue;
                 }
-                let dx = px - fx;
-                let dz = pz - fz;
+                let idx = grid.index(ix, iz);
+                if grid.river_sdf[idx] < 2.2 {
+                    continue;
+                }
+                let dx = px - fc.x;
+                let dz = pz - fc.z;
                 let angle = dz.atan2(dx);
-                let organic = 1.0 + 0.18 * (angle * 3.0).sin() + 0.12 * (angle * 5.0).cos();
-                if (dx * dx + dz * dz).sqrt() <= radius * organic
+                let organic = 1.0 + 0.16 * (angle * 3.0).sin() + 0.10 * (angle * 5.0).cos();
+                if (dx * dx + dz * dz).sqrt() <= fc.radius * organic
                     && grid.cell_at(ix, iz) == TerrainCell::Open
                 {
                     let h = grid.height_at(ix, iz);
@@ -712,46 +837,21 @@ pub fn generate_procedural_map(
         }
     }
 
-    // Pass 3: Roads & wide bridges connecting all spawn zones to central town and adjacent flanks
-    for sr in &spawn_regions {
-        paint_road_segment(&mut grid, sr.center_x, sr.center_z, cx, cz, 3.0);
-    }
-    if teams == 2 {
-        paint_road_segment(&mut grid, 44.0, 212.0, 58.0, 88.0, 2.4);
-        paint_road_segment(&mut grid, 58.0, 88.0, 88.0, 58.0, 2.8);
-        paint_road_segment(&mut grid, 88.0, 58.0, 212.0, 44.0, 2.4);
-
-        paint_road_segment(&mut grid, 44.0, 212.0, 168.0, 198.0, 2.4);
-        paint_road_segment(&mut grid, 168.0, 198.0, 198.0, 168.0, 2.8);
-        paint_road_segment(&mut grid, 198.0, 168.0, 212.0, 44.0, 2.4);
-    } else {
-        for i in 0..spawn_regions.len() {
-            let a = &spawn_regions[i];
-            let b = &spawn_regions[(i + 1) % spawn_regions.len()];
-            paint_road_segment(&mut grid, a.center_x, a.center_z, b.center_x, b.center_z, 2.6);
+    // Pass 3: Rasterize vector road ribbons & oriented 3D bridges (exact alignment with MapFeatures!)
+    for road in &features.roads {
+        let half_w = road.width * 0.5;
+        for seg in road.points.windows(2) {
+            paint_vector_road_segment(&mut grid, seg[0][0], seg[0][1], seg[1][0], seg[1][1], half_w);
         }
     }
-    smooth_bridge_approaches(&mut grid);
+    for bridge in &features.bridges {
+        rasterize_oriented_bridge(&mut grid, bridge);
+    }
 
-    // Pass 4: Civilian town placements around central crossroads & bridgeheads
-    let raw_civs: &[(BuildingKind, f32, f32)] = &[
-        (BuildingKind::CivilianLarge, 114.0, 134.0),
-        (BuildingKind::CivilianSmall, 108.0, 126.0),
-        (BuildingKind::CivilianSmall, 118.0, 142.0),
-        (BuildingKind::CivilianSmall, 108.0, 144.0),
-        (BuildingKind::CivilianLarge, 142.0, 122.0),
-        (BuildingKind::CivilianSmall, 148.0, 130.0),
-        (BuildingKind::CivilianSmall, 138.0, 114.0),
-        (BuildingKind::CivilianSmall, 148.0, 112.0),
-        (BuildingKind::CivilianSmall, 66.0, 86.0),
-        (BuildingKind::CivilianSmall, 86.0, 66.0),
-        (BuildingKind::CivilianSmall, 190.0, 170.0),
-        (BuildingKind::CivilianSmall, 170.0, 190.0),
-    ];
-
+    // Pass 4: Civilian town placements around central river town plazas & flank hamlets
     let mut civilian_buildings = Vec::new();
-    for &(kind, rx, rz) in raw_civs {
-        let (px, pz) = grid.find_nearest_passable(UnitKind::Tank, rx, rz, 10);
+    for &(kind, rx, rz) in &raw_civs {
+        let (px, pz) = find_clear_civilian_site(&grid, kind, rx, rz, 10);
         let near_spawn = spawn_regions
             .iter()
             .any(|sr| ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt() < 24.0);
@@ -761,8 +861,8 @@ pub fn generate_procedural_map(
     }
 
     let meta = MapMetadata {
-        schema_version: 1,
-        name: format!("Ochre Valley ({}T-{})", teams, seed),
+        schema_version: 2,
+        name: format!("Ochre River Valley ({}T-{})", teams, seed),
         seed,
         width,
         height,
@@ -772,7 +872,136 @@ pub fn generate_procedural_map(
         civilian_buildings,
     };
 
-    (grid, meta)
+    (grid, meta, features)
+}
+
+/// Finds a passable dry site off roads/bridges/water for a civilian town building.
+fn find_clear_civilian_site(
+    grid: &TerrainGrid,
+    kind: BuildingKind,
+    rx: f32,
+    rz: f32,
+    max_r: i32,
+) -> (f32, f32) {
+    let ok = |x: f32, z: f32| -> bool {
+        if !grid.can_place_building(kind, x, z) {
+            return false;
+        }
+        let ix = (x.floor() as i32).clamp(0, grid.width as i32 - 1) as u32;
+        let iz = (z.floor() as i32).clamp(0, grid.height as i32 - 1) as u32;
+        grid.cell_at(ix, iz) == TerrainCell::Open && grid.sample_river_sdf(x, z) > 2.5
+    };
+    if ok(rx, rz) {
+        return (rx, rz);
+    }
+    let bx = rx.floor() as i32;
+    let bz = rz.floor() as i32;
+    for r in 1..=max_r {
+        for dz in -r..=r {
+            for dx in -r..=r {
+                if dx.abs() != r && dz.abs() != r {
+                    continue;
+                }
+                let tx = (bx + dx) as f32 + 0.5;
+                let tz = (bz + dz) as f32 + 0.5;
+                if ok(tx, tz) {
+                    return (tx, tz);
+                }
+            }
+        }
+    }
+    grid.find_nearest_passable(UnitKind::Tank, rx, rz, max_r)
+}
+
+/// Paints a vector road segment onto land cells (`TerrainCell::Road`) without overwriting water/cliffs.
+fn paint_vector_road_segment(
+    grid: &mut TerrainGrid,
+    x0: f32,
+    z0: f32,
+    x1: f32,
+    z1: f32,
+    half_width: f32,
+) {
+    let min_x = (x0.min(x1) - half_width - 1.0).floor().max(2.0) as u32;
+    let max_x = (x0.max(x1) + half_width + 1.0)
+        .ceil()
+        .min((grid.width - 3) as f32) as u32;
+    let min_z = (z0.min(z1) - half_width - 1.0).floor().max(2.0) as u32;
+    let max_z = (z0.max(z1) + half_width + 1.0)
+        .ceil()
+        .min((grid.height - 3) as f32) as u32;
+
+    let vx = x1 - x0;
+    let vz = z1 - z0;
+    let len_sq = (vx * vx + vz * vz).max(1e-4);
+
+    for iz in min_z..=max_z {
+        let pz = iz as f32 + 0.5;
+        for ix in min_x..=max_x {
+            let px = ix as f32 + 0.5;
+            let t = (((px - x0) * vx + (pz - z0) * vz) / len_sq).clamp(0.0, 1.0);
+            let cx = x0 + vx * t;
+            let cz = z0 + vz * t;
+            let dist_sq = (px - cx).powi(2) + (pz - cz).powi(2);
+            if dist_sq <= half_width * half_width {
+                let cur = grid.cell_at(ix, iz);
+                let idx = grid.index(ix, iz);
+                if cur != TerrainCell::Cliff
+                    && cur != TerrainCell::Bridge
+                    && cur != TerrainCell::Water
+                    && grid.river_sdf[idx] >= 0.0
+                {
+                    let h = grid.height_at(ix, iz).max(0.6);
+                    grid.set_cell(ix, iz, TerrainCell::Road, h);
+                }
+            }
+        }
+    }
+}
+
+/// Rasterizes an oriented [`BridgeSpan`] into `TerrainGrid` (`Bridge` cells over water/deck +
+/// smooth abutment ramp elevation blending onto land approaches) for flow-field & height parity.
+fn rasterize_oriented_bridge(grid: &mut TerrainGrid, bridge: &BridgeSpan) {
+    let pad = bridge.width * 0.5 + bridge.ramp_len + 2.5;
+    let min_x = (bridge.x0.min(bridge.x1) - pad).floor().max(2.0) as u32;
+    let max_x = (bridge.x0.max(bridge.x1) + pad)
+        .ceil()
+        .min((grid.width - 3) as f32) as u32;
+    let min_z = (bridge.z0.min(bridge.z1) - pad).floor().max(2.0) as u32;
+    let max_z = (bridge.z0.max(bridge.z1) + pad)
+        .ceil()
+        .min((grid.height - 3) as f32) as u32;
+
+    for iz in min_z..=max_z {
+        let pz = iz as f32 + 0.5;
+        for ix in min_x..=max_x {
+            let px = ix as f32 + 0.5;
+            let (along, lat, span_len) = bridge.local_coords(px, pz);
+            let idx = grid.index(ix, iz);
+            let cur = grid.cell_at(ix, iz);
+
+            // Mark deck cells strictly inside the oriented bridge deck as `Bridge` so `FlowFieldCache`
+            // never routes units outside `is_on_bridge_deck`'s exact trafficable bounds.
+            if along >= -0.4 && along <= span_len + 0.4 && lat <= bridge.width * 0.5 - 0.15 {
+                if cur == TerrainCell::Water || grid.river_sdf[idx] < 1.2 {
+                    grid.set_cell(ix, iz, TerrainCell::Bridge, bridge.deck_height);
+                } else if cur != TerrainCell::Cliff {
+                    grid.set_cell(ix, iz, TerrainCell::Road, bridge.deck_height);
+                }
+            } else if let Some(blend) = bridge.elevation_blend(px, pz) {
+                // Smoothly blend land ramp approaches up to `deck_height`
+                if cur != TerrainCell::Water && cur != TerrainCell::Cliff && cur != TerrainCell::Bridge
+                {
+                    let base_h = grid.heights[idx];
+                    let ramped = base_h * (1.0 - blend) + bridge.deck_height * blend;
+                    grid.heights[idx] = ramped;
+                    if lat <= bridge.width * 0.5 {
+                        grid.cells[idx] = TerrainCell::Road as u8;
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub fn paint_road_segment(
