@@ -248,6 +248,17 @@ impl UnitKind {
         }
     }
 
+    /// Extra footprint clearance margin (tiles) enforced during ground movement & separation
+    /// so hulls never visually overhang water, cliffs, forests, or building walls.
+    #[inline]
+    pub const fn footprint_clearance_margin(self) -> f32 {
+        match self {
+            Self::Engineer | Self::Infantry => 0.06,
+            Self::Tank => 0.14,
+            Self::Helicopter => 0.0,
+        }
+    }
+
     /// Which production building trains this unit.
     #[inline]
     pub const fn producer_building(self) -> BuildingKind {
@@ -261,6 +272,34 @@ impl UnitKind {
     #[inline]
     pub const fn is_air(self) -> bool {
         matches!(self, Self::Helicopter)
+    }
+}
+
+/// Distinct ground passability layers matching DESIGN.md Section 7.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NavLayer {
+    /// Open, Road, Bridge, Forest (Engineers & Infantry).
+    Infantry = 0,
+    /// Open, Road, Bridge ONLY — blocked by Forest, Cliff, Water (Tanks).
+    Tank = 1,
+}
+
+impl NavLayer {
+    #[inline]
+    pub const fn for_unit(kind: UnitKind) -> Option<Self> {
+        match kind {
+            UnitKind::Engineer | UnitKind::Infantry => Some(Self::Infantry),
+            UnitKind::Tank => Some(Self::Tank),
+            UnitKind::Helicopter => None,
+        }
+    }
+
+    #[inline]
+    pub const fn sample_unit_kind(self) -> UnitKind {
+        match self {
+            Self::Infantry => UnitKind::Infantry,
+            Self::Tank => UnitKind::Tank,
+        }
     }
 }
 

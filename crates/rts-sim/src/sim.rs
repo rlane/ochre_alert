@@ -27,7 +27,7 @@ use crate::fow::FowSystem;
 use crate::pathfind::{FlowFieldCache, NavLayer};
 use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitSpawn, UnitStore};
 use crate::spatial::SpatialHash;
-use crate::terrain::{generate_procedural_map, MapMetadata, TerrainGrid};
+use crate::terrain::{generate_procedural_map, MapMetadata, TerrainGrid, FOOTPRINT_OFFSETS_8};
 use crate::types::{
     turn_toward, wrap_angle, BuildingKind, MatchConfig, MatchStatus, MechanicsCounters,
     PlayerCommand, PlayerState, ProjectileKind, TerrainCell, UnitKind, UnitOrder, WorldFxQueue,
@@ -41,7 +41,7 @@ use crate::types::{
     UNIT_FLAG_STEALTH, UNIT_FLAG_WORKING,
 };
 
-/// Quantitative pathing, steering, and anti-bunching diagnostics for automated playtesting.
+/// Quantitative pathing, steering, footprint legality, and continuous motion diagnostics for automated playtesting.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PathingTelemetry {
     pub tick: u32,
@@ -58,6 +58,18 @@ pub struct PathingTelemetry {
     pub illegal_terrain_count: usize,
     pub building_overlap_count: usize,
     pub avg_arrival_spread: f32,
+    /// Ground units whose 8-point perimeter radius touches impassable terrain (Water/Cliff/Forest for Tanks).
+    pub footprint_terrain_violations: u32,
+    /// Ground units whose 8-point perimeter radius overlaps a building footprint/AABB.
+    pub footprint_building_violations: u32,
+    /// Mean path tortuosity (`arc_length / net_displacement`) across active movers since last reset (`1.0` = straight).
+    pub avg_path_tortuosity: f32,
+    /// Count of hull heading reversals `> 110°` within `0.5 s` since last `reset_motion_metrics()`.
+    pub angular_thrash_events: u32,
+    /// Count of mid-transit unit-ticks where an active mover dropped to near-zero speed since last reset.
+    pub stutter_ticks: u32,
+    /// Count of ground units completing full river/bridge crossings since last `reset_motion_metrics()`.
+    pub chokepoint_crossings: u32,
 }
 
 /// Parallel per-unit movement & turret step output.
@@ -111,6 +123,12 @@ pub struct World {
 
     unit_step_scratch: Vec<UnitStepOut>,
     combat_aim_scratch: Vec<Option<(f32, Option<FireAction>)>>,
+    prev_pos_scratch: Vec<(f32, f32)>,
+
+    // Continuous per-tick motion telemetry counters (resettable via `reset_motion_metrics()`)
+    motion_angular_thrash_events: u32,
+    motion_stutter_ticks: u32,
+    motion_chokepoint_crossings: u32,
 }
 
 impl World {
@@ -143,6 +161,10 @@ impl World {
             camera_bounds: [0.0, 0.0, w as f32, h as f32],
             unit_step_scratch: Vec::with_capacity(unit_capacity),
             combat_aim_scratch: Vec::with_capacity(unit_capacity),
+            prev_pos_scratch: Vec::with_capacity(unit_capacity),
+            motion_angular_thrash_events: 0,
+            motion_stutter_ticks: 0,
+            motion_chokepoint_crossings: 0,
         }
     }
 
@@ -229,9 +251,13 @@ impl World {
             };
             let raw_x = (sr.center_x + ang.cos() * dist).clamp(4.0, world.terrain.width as f32 - 4.0);
             let raw_z = (sr.center_z + ang.sin() * dist).clamp(4.0, world.terrain.height as f32 - 4.0);
-            let (px, pz) = world
-                .terrain
-                .find_nearest_passable(UnitKind::Engineer, raw_x, raw_z, 12);
+            let (px, pz) = world.terrain.find_nearest_footprint_passable(
+                UnitKind::Engineer,
+                raw_x,
+                raw_z,
+                UnitKind::Engineer.footprint_clearance_margin(),
+                12,
+            );
             let py = world.terrain.sample_height(px, pz);
             let heading = (world.terrain.height as f32 * 0.5 - pz)
                 .atan2(world.terrain.width as f32 * 0.5 - px);
@@ -335,6 +361,10 @@ impl World {
             camera_bounds: cp.camera_bounds,
             unit_step_scratch: Vec::with_capacity(cap),
             combat_aim_scratch: Vec::with_capacity(cap),
+            prev_pos_scratch: Vec::with_capacity(cap),
+            motion_angular_thrash_events: 0,
+            motion_stutter_ticks: 0,
+            motion_chokepoint_crossings: 0,
         };
         world.spatial
             .rebuild(&world.units, &world.buildings, &world.scrap);
@@ -344,7 +374,30 @@ impl World {
             world.terrain.width,
             world.terrain.height,
         );
+        world.reset_motion_metrics();
         world
+    }
+
+    /// Resets the continuous per-tick motion telemetry window (`avg_path_tortuosity`,
+    /// `angular_thrash_events`, `stutter_ticks`, `chokepoint_crossings`).
+    pub fn reset_motion_metrics(&mut self) {
+        self.motion_angular_thrash_events = 0;
+        self.motion_stutter_ticks = 0;
+        self.motion_chokepoint_crossings = 0;
+        let n = self.units.len();
+        for i in 0..n {
+            let px = self.units.pos_x[i];
+            let pz = self.units.pos_z[i];
+            self.units.motion_start_x[i] = px;
+            self.units.motion_start_z[i] = pz;
+            self.units.motion_arc_len[i] = 0.0;
+            self.units.heading_hist_len[i] = 0;
+            self.units.heading_hist_head[i] = 0;
+            let on_br = self.terrain.cell_at_world(px, pz) == TerrainCell::Bridge;
+            self.units.on_bridge[i] = u8::from(on_br);
+            self.units.bridge_entry_x[i] = px;
+            self.units.bridge_entry_z[i] = pz;
+        }
     }
 
     /// Rebuilds spatial hash and refreshes per-team FoW immediately (used by scenarios & checkpoints).
@@ -405,6 +458,22 @@ impl World {
                 let iz = (zi.floor() as i32).clamp(0, self.terrain.height as i32 - 1) as u32;
                 if self.terrain.building_at(ix, iz) != 0 {
                     tel.building_overlap_count += 1;
+                }
+                if let Some(layer) = NavLayer::for_unit(kind_i) {
+                    if !self.terrain.is_footprint_terrain_passable(xi, zi, ri, layer) {
+                        tel.footprint_terrain_violations += 1;
+                    }
+                }
+                if !self.terrain.is_footprint_building_clear(xi, zi, ri)
+                    || has_footprint_building_aabb_violation(
+                        &self.buildings,
+                        &self.spatial,
+                        xi,
+                        zi,
+                        ri,
+                    )
+                {
+                    tel.footprint_building_violations += 1;
                 }
             }
 
@@ -481,6 +550,33 @@ impl World {
         } else {
             0.0
         };
+
+        // Continuous motion telemetry over active window since last `reset_motion_metrics()`
+        let mut tort_sum = 0.0_f32;
+        let mut tort_cnt = 0usize;
+        for i in 0..n {
+            let fi = self.units.flags[i];
+            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+                continue;
+            }
+            let arc = self.units.motion_arc_len.get(i).copied().unwrap_or(0.0);
+            if arc >= 2.0 {
+                let dx = self.units.pos_x[i] - self.units.motion_start_x[i];
+                let dz = self.units.pos_z[i] - self.units.motion_start_z[i];
+                let net = (dx * dx + dz * dz).sqrt();
+                let ratio = (arc / net.max(0.5)).clamp(1.0, 10.0);
+                tort_sum += ratio;
+                tort_cnt += 1;
+            }
+        }
+        tel.avg_path_tortuosity = if tort_cnt > 0 {
+            tort_sum / (tort_cnt as f32)
+        } else {
+            1.0
+        };
+        tel.angular_thrash_events = self.motion_angular_thrash_events;
+        tel.stutter_ticks = self.motion_stutter_ticks;
+        tel.chokepoint_crossings = self.motion_chokepoint_crossings;
         tel
     }
 
@@ -533,6 +629,57 @@ impl World {
         std::mem::take(&mut self.fx)
     }
 
+    /// Finds the nearest world position where `kind`'s full 8-point footprint (`radius + margin`)
+    /// clears both terrain and exact alive building AABBs.
+    fn find_footprint_clear_pos(
+        &self,
+        kind: UnitKind,
+        x: f32,
+        z: f32,
+        margin: f32,
+        max_radius: i32,
+    ) -> (f32, f32) {
+        let min_b = (2.0 + kind.radius() + margin).min(6.0);
+        let cx = x.clamp(min_b, self.terrain.width as f32 - min_b);
+        let cz = z.clamp(min_b, self.terrain.height as f32 - min_b);
+        if kind.is_air() {
+            return (cx, cz);
+        }
+        let check_r = kind.radius() + margin;
+        if self.terrain.is_unit_footprint_passable(kind, cx, cz, margin)
+            && is_clear_of_building_aabbs_scan(&self.buildings, cx, cz, check_r)
+        {
+            return (cx, cz);
+        }
+        let base_x = cx.floor() as i32;
+        let base_z = cz.floor() as i32;
+        for r in 1..=max_radius {
+            let mut best: Option<(f32, f32, f32)> = None;
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs() != r && dz.abs() != r {
+                        continue;
+                    }
+                    let tx = (base_x + dx) as f32 + 0.5;
+                    let tz = (base_z + dz) as f32 + 0.5;
+                    if self.terrain.is_unit_footprint_passable(kind, tx, tz, margin)
+                        && is_clear_of_building_aabbs_scan(&self.buildings, tx, tz, check_r)
+                    {
+                        let d_sq = (tx - cx).powi(2) + (tz - cz).powi(2);
+                        if best.is_none_or(|b| d_sq < b.0) {
+                            best = Some((d_sq, tx, tz));
+                        }
+                    }
+                }
+            }
+            if let Some((_, bx, bz)) = best {
+                return (bx, bz);
+            }
+        }
+        self.terrain
+            .find_nearest_footprint_passable(kind, cx, cz, margin, max_radius)
+    }
+
     /// Finds a passable tile near `(x, z)` clear of existing same-layer units so newly spawned
     /// or respawned units never stack onto allies at busy Barracks/Factory egresses.
     fn find_clear_unit_spawn(&self, kind: UnitKind, x: f32, z: f32) -> (f32, f32) {
@@ -545,8 +692,13 @@ impl World {
         let is_air = kind.is_air();
 
         let is_clear = |tx: f32, tz: f32| -> bool {
-            if !is_air && !self.terrain.is_passable(kind, tx, tz) {
-                return false;
+            if !is_air {
+                let margin = kind.footprint_clearance_margin();
+                if !self.terrain.is_unit_footprint_passable(kind, tx, tz, margin)
+                    || !is_clear_of_building_aabbs_scan(&self.buildings, tx, tz, my_r + margin)
+                {
+                    return false;
+                }
             }
             for i in 0..self.units.len() {
                 let f = self.units.flags[i];
@@ -587,7 +739,13 @@ impl World {
         if is_air {
             (cx, cz)
         } else {
-            self.terrain.find_nearest_passable(kind, cx, cz, 10)
+            self.terrain.find_nearest_footprint_passable(
+                kind,
+                cx,
+                cz,
+                kind.footprint_clearance_margin(),
+                10,
+            )
         }
     }
 
@@ -671,8 +829,11 @@ impl World {
             }
             let ux = self.units.pos_x[ui];
             let uz = self.units.pos_z[ui];
-            if !self.terrain.is_passable(uk, ux, uz) {
-                let (nx, nz) = self.terrain.find_nearest_passable(uk, ux, uz, 8);
+            let margin = uk.footprint_clearance_margin();
+            let clear = self.terrain.is_unit_footprint_passable(uk, ux, uz, margin)
+                && is_clear_of_building_aabbs_scan(&self.buildings, ux, uz, uk.radius() + margin);
+            if !clear {
+                let (nx, nz) = self.find_footprint_clear_pos(uk, ux, uz, margin, 8);
                 self.units.pos_x[ui] = nx;
                 self.units.pos_z[ui] = nz;
                 self.units.pos_y[ui] = self.terrain.sample_height(nx, nz);
@@ -750,7 +911,13 @@ impl World {
                     let (tx, tz) = if kind.is_air() {
                         (raw_x, raw_z)
                     } else {
-                        self.terrain.find_nearest_passable(kind, raw_x, raw_z, 8)
+                        self.find_footprint_clear_pos(
+                            kind,
+                            raw_x,
+                            raw_z,
+                            kind.footprint_clearance_margin(),
+                            8,
+                        )
                     };
                     self.push_unit_order(ui, UnitOrder::Move { x: tx, z: tz }, shift_queue);
                 }
@@ -1094,6 +1261,10 @@ impl World {
         self.units.stuck_ticks[ui] = 0;
         self.units.progress_anchor_x[ui] = self.units.pos_x[ui];
         self.units.progress_anchor_z[ui] = self.units.pos_z[ui];
+        if !shift_queue {
+            self.units.heading_hist_len[ui] = 0;
+            self.units.heading_hist_head[ui] = 0;
+        }
         // If moving while fortified in demo mode, unfortify immediately; in match mode, pack up cleanly
         if matches!(order, UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }) {
             if self.demo_mode {
@@ -1133,7 +1304,7 @@ impl World {
             let (tx, tz) = if kind.is_air() {
                 (cx, cz)
             } else {
-                self.terrain.find_nearest_passable(kind, cx, cz, 8)
+                self.find_footprint_clear_pos(kind, cx, cz, kind.footprint_clearance_margin(), 8)
             };
             let order = if attack_move {
                 UnitOrder::AttackMove { x: tx, z: tz }
@@ -1180,7 +1351,13 @@ impl World {
             let (tx, tz) = if kind.is_air() {
                 (raw_x, raw_z)
             } else {
-                self.terrain.find_nearest_passable(kind, raw_x, raw_z, 8)
+                self.find_footprint_clear_pos(
+                    kind,
+                    raw_x,
+                    raw_z,
+                    kind.footprint_clearance_margin(),
+                    8,
+                )
             };
             let order = if attack_move {
                 UnitOrder::AttackMove { x: tx, z: tz }
@@ -1730,8 +1907,15 @@ impl World {
         if self.unit_step_scratch.len() != n {
             self.unit_step_scratch.resize(n, UnitStepOut::default());
         }
+        self.prev_pos_scratch.clear();
+        self.prev_pos_scratch.reserve(n);
+        for i in 0..n {
+            self.prev_pos_scratch
+                .push((self.units.pos_x[i], self.units.pos_z[i]));
+        }
         compute_match_unit_steps(
             &self.units,
+            &self.buildings,
             &self.terrain,
             &self.spatial,
             &self.flow_fields,
@@ -1777,6 +1961,10 @@ impl World {
 
         // 3b. Hard iterative physical separation (4 relaxation passes on ground & air layers)
         self.resolve_iterative_separation(4);
+        // 3c. Multi-point footprint clearance relaxation (guarantees 0 water/cliff/forest/building overhangs)
+        self.resolve_footprint_clearance();
+        // 3d. Continuous per-tick motion telemetry (tortuosity, angular thrash > 110° in 0.5s, stutter, bridge crossings)
+        self.record_motion_telemetry();
 
         // Track movement progress / stuck detection after separation settles
         if self.tick.is_multiple_of(5) {
@@ -1979,14 +2167,57 @@ impl World {
                 let oz = self.units.pos_z[i];
                 let nx = (ox + dx).clamp(min_b, max_x);
                 let nz = (oz + dz).clamp(min_b, max_z);
+                let margin = kind.footprint_clearance_margin();
 
-                if kind.is_air() || self.terrain.is_passable(kind, nx, nz) {
+                if kind.is_air()
+                    || is_unit_footprint_fully_clear(
+                        &self.terrain,
+                        &self.buildings,
+                        &self.spatial,
+                        kind,
+                        nx,
+                        nz,
+                        margin,
+                    )
+                {
                     self.units.pos_x[i] = nx;
                     self.units.pos_z[i] = nz;
-                } else if self.terrain.is_passable(kind, nx, oz) {
+                } else if is_unit_footprint_fully_clear(
+                    &self.terrain,
+                    &self.buildings,
+                    &self.spatial,
+                    kind,
+                    nx,
+                    oz,
+                    margin,
+                ) {
                     self.units.pos_x[i] = nx;
-                } else if self.terrain.is_passable(kind, ox, nz) {
+                } else if is_unit_footprint_fully_clear(
+                    &self.terrain,
+                    &self.buildings,
+                    &self.spatial,
+                    kind,
+                    ox,
+                    nz,
+                    margin,
+                ) {
                     self.units.pos_z[i] = nz;
+                } else {
+                    // Half-step along displacement if full step grazed a bank or wall
+                    let hx = (ox + dx * 0.5).clamp(min_b, max_x);
+                    let hz = (oz + dz * 0.5).clamp(min_b, max_z);
+                    if is_unit_footprint_fully_clear(
+                        &self.terrain,
+                        &self.buildings,
+                        &self.spatial,
+                        kind,
+                        hx,
+                        hz,
+                        margin,
+                    ) {
+                        self.units.pos_x[i] = hx;
+                        self.units.pos_z[i] = hz;
+                    }
                 }
             }
         }
@@ -2004,6 +2235,182 @@ impl World {
             } else {
                 ground_y
             };
+        }
+    }
+
+    /// Gently nudges any ground unit whose 8-point footprint violates impassable terrain or a
+    /// building AABB (e.g., from legacy checkpoints or newly placed structures) back onto legal ground.
+    fn resolve_footprint_clearance(&mut self) {
+        let n = self.units.len();
+        let min_b = 2.0_f32;
+        let max_x = self.terrain.width as f32 - 2.0;
+        let max_z = self.terrain.height as f32 - 2.0;
+
+        for i in 0..n {
+            let fi = self.units.flags[i];
+            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+                continue;
+            }
+            let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+            if kind.is_air() {
+                continue;
+            }
+            let r = kind.radius();
+            let mut px = self.units.pos_x[i];
+            let mut pz = self.units.pos_z[i];
+
+            if is_unit_footprint_fully_clear(
+                &self.terrain,
+                &self.buildings,
+                &self.spatial,
+                kind,
+                px,
+                pz,
+                0.0,
+            ) {
+                continue;
+            }
+
+            let margin = kind.footprint_clearance_margin();
+            for _ in 0..4 {
+                let (tx, tz, t_viol) =
+                    self.terrain
+                        .footprint_clearance_vector(kind, px, pz, r + margin);
+                let (bx, bz, b_viol) =
+                    building_aabb_clearance_vector(&self.buildings, &self.spatial, px, pz, r + margin);
+                if t_viol == 0 && b_viol == 0 {
+                    break;
+                }
+                let vx = tx + bx;
+                let vz = tz + bz;
+                let vlen = (vx * vx + vz * vz).sqrt();
+                if vlen > 1e-4 {
+                    px = (px + (vx / vlen) * 0.45).clamp(min_b, max_x);
+                    pz = (pz + (vz / vlen) * 0.45).clamp(min_b, max_z);
+                    if is_unit_footprint_fully_clear(
+                        &self.terrain,
+                        &self.buildings,
+                        &self.spatial,
+                        kind,
+                        px,
+                        pz,
+                        0.0,
+                    ) {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+
+            if !is_unit_footprint_fully_clear(
+                &self.terrain,
+                &self.buildings,
+                &self.spatial,
+                kind,
+                px,
+                pz,
+                0.0,
+            ) {
+                (px, pz) = self.find_footprint_clear_pos(kind, px, pz, margin, 6);
+            }
+
+            self.units.pos_x[i] = px;
+            self.units.pos_z[i] = pz;
+            self.units.pos_y[i] = self.terrain.sample_height(px, pz);
+        }
+    }
+
+    /// Updates continuous per-tick motion telemetry after movement, separation, and footprint clearance.
+    fn record_motion_telemetry(&mut self) {
+        const THRASH_RAD: f32 = 1.919_862_2; // 110 degrees
+        let n = self.units.len().min(self.prev_pos_scratch.len());
+        for i in 0..n {
+            let fi = self.units.flags[i];
+            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+                continue;
+            }
+            let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+            let (prev_x, prev_z) = self.prev_pos_scratch[i];
+            let cur_x = self.units.pos_x[i];
+            let cur_z = self.units.pos_z[i];
+            let step_dist = ((cur_x - prev_x).powi(2) + (cur_z - prev_z).powi(2)).sqrt();
+
+            // 1. Arc length accumulation for path tortuosity
+            if step_dist > 1e-4 {
+                self.units.motion_arc_len[i] += step_dist;
+            }
+
+            let active_move = matches!(
+                self.units.order_queue[i].front(),
+                Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })
+            );
+            let in_combat_stance = matches!(
+                self.units.order_queue[i].front(),
+                Some(UnitOrder::AttackMove { .. })
+            ) && (fi & UNIT_FLAG_MOVING) == 0;
+            let immobile = (fi & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
+
+            // 2. Angular thrash detection: hull heading reversal > 110° within 0.5 s (10 ticks)
+            if active_move && !in_combat_stance && !immobile && (fi & UNIT_FLAG_MOVING) != 0 {
+                let hull = self.units.hull_heading[i];
+                let hist_len = self.units.heading_hist_len[i] as usize;
+                let mut thrashed = false;
+                for &prev_h in self.units.heading_hist[i].iter().take(hist_len) {
+                    if wrap_angle(hull - prev_h).abs() > THRASH_RAD {
+                        thrashed = true;
+                        break;
+                    }
+                }
+                if thrashed {
+                    self.motion_angular_thrash_events =
+                        self.motion_angular_thrash_events.saturating_add(1);
+                    self.units.heading_hist_len[i] = 0;
+                    self.units.heading_hist_head[i] = 0;
+                } else {
+                    let head = self.units.heading_hist_head[i] as usize;
+                    self.units.heading_hist[i][head] = hull;
+                    self.units.heading_hist_head[i] = ((head + 1) % 10) as u8;
+                    if hist_len < 10 {
+                        self.units.heading_hist_len[i] = (hist_len + 1) as u8;
+                    }
+                }
+            } else {
+                self.units.heading_hist_len[i] = 0;
+                self.units.heading_hist_head[i] = 0;
+            }
+
+            // 3. Mid-transit stutter ticks: active mover far from target dropping to near-zero speed
+            if active_move && !in_combat_stance && !immobile && self.units.motion_arc_len[i] > 0.5 {
+                let gx = self.units.target_x[i] - cur_x;
+                let gz = self.units.target_z[i] - cur_z;
+                if gx * gx + gz * gz > 20.25 {
+                    let expected_step = kind.move_speed() * SIM_TICK_DT;
+                    if step_dist < expected_step * 0.10 {
+                        self.motion_stutter_ticks = self.motion_stutter_ticks.saturating_add(1);
+                    }
+                }
+            }
+
+            // 4. Chokepoint (river/bridge) crossings completed
+            if !kind.is_air() {
+                let cell = self.terrain.cell_at_world(cur_x, cur_z);
+                if cell == TerrainCell::Bridge {
+                    if self.units.on_bridge[i] == 0 {
+                        self.units.on_bridge[i] = 1;
+                        self.units.bridge_entry_x[i] = cur_x;
+                        self.units.bridge_entry_z[i] = cur_z;
+                    }
+                } else if self.units.on_bridge[i] != 0 {
+                    let bx = cur_x - self.units.bridge_entry_x[i];
+                    let bz = cur_z - self.units.bridge_entry_z[i];
+                    if bx * bx + bz * bz >= 16.0 {
+                        self.motion_chokepoint_crossings =
+                            self.motion_chokepoint_crossings.saturating_add(1);
+                    }
+                    self.units.on_bridge[i] = 0;
+                }
+            }
         }
     }
 
@@ -2273,19 +2680,30 @@ impl World {
                         if can_afford && self.terrain.can_place_building(bkind, x, z) {
                             self.players[owner as usize].credits -= cost;
                             let bid = self.spawn_match_building(bkind, team, owner, x, z, 0.05);
-                            // Push Engineer clear of footprint if standing inside it
+                            // Push Engineer clear of footprint if overlapping the newly started structure
+                            let emargin = UnitKind::Engineer.footprint_clearance_margin();
+                            let ux = self.units.pos_x[i];
+                            let uz = self.units.pos_z[i];
                             if !self
                                 .terrain
-                                .is_passable(UnitKind::Engineer, self.units.pos_x[i], self.units.pos_z[i])
+                                .is_unit_footprint_passable(UnitKind::Engineer, ux, uz, emargin)
+                                || !is_clear_of_building_aabbs_scan(
+                                    &self.buildings,
+                                    ux,
+                                    uz,
+                                    UnitKind::Engineer.radius() + emargin,
+                                )
                             {
-                                let (ex, ez) = self.terrain.find_nearest_passable(
+                                let (ex, ez) = self.find_footprint_clear_pos(
                                     UnitKind::Engineer,
-                                    self.units.pos_x[i],
-                                    self.units.pos_z[i],
+                                    ux,
+                                    uz,
+                                    emargin,
                                     6,
                                 );
                                 self.units.pos_x[i] = ex;
                                 self.units.pos_z[i] = ez;
+                                self.units.pos_y[i] = self.terrain.sample_height(ex, ez);
                             }
                             self.units.order_queue[i].pop_front();
                             self.units.order_queue[i]
@@ -2777,11 +3195,163 @@ impl World {
 }
 
 // ---------------------------------------------------------------------------
+// Footprint Building AABB Clearance Helpers
+// ---------------------------------------------------------------------------
+
+/// Checks whether a circle `(x, z, radius)` clears every alive building AABB via full scan
+/// (used during spawn/build setup before the spatial hash is refreshed).
+#[inline]
+fn is_clear_of_building_aabbs_scan(
+    buildings: &BuildingStore,
+    x: f32,
+    z: f32,
+    radius: f32,
+) -> bool {
+    let r_sq = radius * radius;
+    for bi in 0..buildings.len() {
+        if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+            continue;
+        }
+        let hx = (buildings.footprint_x[bi] as f32) * 0.5;
+        let hz = (buildings.footprint_z[bi] as f32) * 0.5;
+        let dx = ((x - buildings.pos_x[bi]).abs() - hx).max(0.0);
+        let dz = ((z - buildings.pos_z[bi]).abs() - hz).max(0.0);
+        if dx * dx + dz * dz < r_sq {
+            return false;
+        }
+    }
+    true
+}
+
+/// Checks whether a circle `(x, z, radius)` clears all nearby alive building AABBs using the spatial hash.
+#[inline]
+fn is_clear_of_building_aabbs(
+    buildings: &BuildingStore,
+    spatial: &SpatialHash,
+    x: f32,
+    z: f32,
+    radius: f32,
+) -> bool {
+    let r_sq = radius * radius;
+    let mut clear = true;
+    spatial.for_each_building(x, z, radius + 3.8, |bi| {
+        if !clear || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+            return;
+        }
+        let hx = (buildings.footprint_x[bi] as f32) * 0.5;
+        let hz = (buildings.footprint_z[bi] as f32) * 0.5;
+        let dx = ((x - buildings.pos_x[bi]).abs() - hx).max(0.0);
+        let dz = ((z - buildings.pos_z[bi]).abs() - hz).max(0.0);
+        if dx * dx + dz * dz < r_sq {
+            clear = false;
+        }
+    });
+    clear
+}
+
+/// Checks whether center or any of the 8 perimeter points at `radius` falls strictly inside a building AABB.
+#[inline]
+fn has_footprint_building_aabb_violation(
+    buildings: &BuildingStore,
+    spatial: &SpatialHash,
+    x: f32,
+    z: f32,
+    radius: f32,
+) -> bool {
+    let mut violated = false;
+    spatial.for_each_building(x, z, radius + 3.8, |bi| {
+        if violated || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+            return;
+        }
+        let bx = buildings.pos_x[bi];
+        let bz = buildings.pos_z[bi];
+        let hx = (buildings.footprint_x[bi] as f32) * 0.5;
+        let hz = (buildings.footprint_z[bi] as f32) * 0.5;
+        if (x - bx).abs() < hx && (z - bz).abs() < hz {
+            violated = true;
+            return;
+        }
+        for &(ox, oz) in &FOOTPRINT_OFFSETS_8 {
+            let px = x + ox * radius;
+            let pz = z + oz * radius;
+            if (px - bx).abs() < hx && (pz - bz).abs() < hz {
+                violated = true;
+                return;
+            }
+        }
+    });
+    violated
+}
+
+/// Computes an outward unit vector pushing a ground footprint away from any overlapping building AABBs.
+fn building_aabb_clearance_vector(
+    buildings: &BuildingStore,
+    spatial: &SpatialHash,
+    x: f32,
+    z: f32,
+    radius: f32,
+) -> (f32, f32, u32) {
+    let r_sq = radius * radius;
+    let mut push_x = 0.0_f32;
+    let mut push_z = 0.0_f32;
+    let mut viols = 0u32;
+    spatial.for_each_building(x, z, radius + 3.8, |bi| {
+        if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+            return;
+        }
+        let bx = buildings.pos_x[bi];
+        let bz = buildings.pos_z[bi];
+        let hx = (buildings.footprint_x[bi] as f32) * 0.5;
+        let hz = (buildings.footprint_z[bi] as f32) * 0.5;
+        let rx = x - bx;
+        let rz = z - bz;
+        let dx = (rx.abs() - hx).max(0.0);
+        let dz = (rz.abs() - hz).max(0.0);
+        if dx * dx + dz * dz < r_sq {
+            viols += 1;
+            let len = (rx * rx + rz * rz).sqrt();
+            if len > 1e-4 {
+                push_x += rx / len;
+                push_z += rz / len;
+            } else {
+                push_x += 1.0;
+            }
+        }
+    });
+    let len = (push_x * push_x + push_z * push_z).sqrt();
+    if len > 1e-4 {
+        (push_x / len, push_z / len, viols)
+    } else {
+        (0.0, 0.0, viols)
+    }
+}
+
+/// Combined 8-point terrain + building occupancy + exact building AABB clearance check for a unit.
+#[inline]
+fn is_unit_footprint_fully_clear(
+    terrain: &TerrainGrid,
+    buildings: &BuildingStore,
+    spatial: &SpatialHash,
+    kind: UnitKind,
+    x: f32,
+    z: f32,
+    margin: f32,
+) -> bool {
+    if kind.is_air() {
+        return terrain.is_terrain_passable(kind, x, z);
+    }
+    terrain.is_unit_footprint_passable(kind, x, z, margin)
+        && is_clear_of_building_aabbs(buildings, spatial, x, z, kind.radius() + margin)
+}
+
+// ---------------------------------------------------------------------------
 // Parallel Unit Steering (Match Mode)
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn compute_match_unit_steps(
     units: &UnitStore,
+    buildings: &BuildingStore,
     terrain: &TerrainGrid,
     spatial: &SpatialHash,
     flow_fields: &FlowFieldCache,
@@ -2792,22 +3362,42 @@ fn compute_match_unit_steps(
     #[cfg(feature = "parallel")]
     {
         out_slice.par_iter_mut().enumerate().for_each(|(i, out)| {
-            *out = step_single_match_unit(i, units, terrain, spatial, flow_fields, fow, tick);
+            *out = step_single_match_unit(
+                i,
+                units,
+                buildings,
+                terrain,
+                spatial,
+                flow_fields,
+                fow,
+                tick,
+            );
         });
     }
 
     #[cfg(not(feature = "parallel"))]
     {
         for (i, out) in out_slice.iter_mut().enumerate() {
-            *out = step_single_match_unit(i, units, terrain, spatial, flow_fields, fow, tick);
+            *out = step_single_match_unit(
+                i,
+                units,
+                buildings,
+                terrain,
+                spatial,
+                flow_fields,
+                fow,
+                tick,
+            );
         }
     }
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn step_single_match_unit(
     i: usize,
     units: &UnitStore,
+    buildings: &BuildingStore,
     terrain: &TerrainGrid,
     spatial: &SpatialHash,
     flow_fields: &FlowFieldCache,
@@ -3035,23 +3625,31 @@ fn step_single_match_unit(
                 let cand_x = (pos_x + step_vx * dt).clamp(min_b, max_x);
                 let cand_z = (pos_z + step_vz * dt).clamp(min_b, max_z);
 
-                if kind.is_air() || terrain.is_passable(kind, cand_x, cand_z) {
+                let margin = kind.footprint_clearance_margin();
+                let can_move_to = |cx: f32, cz: f32| -> bool {
+                    kind.is_air()
+                        || is_unit_footprint_fully_clear(
+                            terrain, buildings, spatial, kind, cx, cz, margin,
+                        )
+                };
+
+                if can_move_to(cand_x, cand_z) {
                     pos_x = cand_x;
                     pos_z = cand_z;
                     vel_x = step_vx;
                     vel_z = step_vz;
                     flags |= UNIT_FLAG_MOVING;
                 } else {
-                    // Smooth tangent wall-sliding (handles 45° diagonal bridges, riverbanks, building corners)
+                    // Smooth footprint-aware tangent wall-sliding (handles 45° diagonal bridges, riverbanks, building corners)
                     let mut slid = false;
-                    const SLIDE_OFFSETS: [f32; 6] = [0.42, -0.42, 0.85, -0.85, 1.25, -1.25];
+                    const SLIDE_OFFSETS: [f32; 8] = [0.35, -0.35, 0.72, -0.72, 1.12, -1.12, 1.48, -1.48];
                     for &off in &SLIDE_OFFSETS {
                         let ang = hull + off;
                         let svx = ang.cos() * speed * 0.85;
                         let svz = ang.sin() * speed * 0.85;
                         let sx = (pos_x + svx * dt).clamp(min_b, max_x);
                         let sz = (pos_z + svz * dt).clamp(min_b, max_z);
-                        if terrain.is_passable(kind, sx, sz) {
+                        if can_move_to(sx, sz) {
                             pos_x = sx;
                             pos_z = sz;
                             vel_x = svx;
@@ -3063,14 +3661,39 @@ fn step_single_match_unit(
                         }
                     }
                     if !slid {
-                        if terrain.is_passable(kind, cand_x, pos_z) {
+                        if can_move_to(cand_x, pos_z) {
                             pos_x = cand_x;
                             vel_x = step_vx;
                             flags |= UNIT_FLAG_MOVING;
-                        } else if terrain.is_passable(kind, pos_x, cand_z) {
+                        } else if can_move_to(pos_x, cand_z) {
                             pos_z = cand_z;
                             vel_z = step_vz;
                             flags |= UNIT_FLAG_MOVING;
+                        } else if !can_move_to(pos_x, pos_z) {
+                            // Currently grazing an edge (e.g. legacy checkpoint): steer smoothly inland
+                            let (tx, tz, _) =
+                                terrain.footprint_clearance_vector(kind, pos_x, pos_z, my_r + margin);
+                            let (bx, bz, _) = building_aabb_clearance_vector(
+                                buildings,
+                                spatial,
+                                pos_x,
+                                pos_z,
+                                my_r + margin,
+                            );
+                            let vx = tx + bx;
+                            let vz = tz + bz;
+                            let vlen = (vx * vx + vz * vz).sqrt();
+                            if vlen > 1e-4 {
+                                let svx = (vx / vlen) * speed * 0.75;
+                                let svz = (vz / vlen) * speed * 0.75;
+                                pos_x = (pos_x + svx * dt).clamp(min_b, max_x);
+                                pos_z = (pos_z + svz * dt).clamp(min_b, max_z);
+                                vel_x = svx;
+                                vel_z = svz;
+                                flags |= UNIT_FLAG_MOVING;
+                            } else {
+                                flags &= !UNIT_FLAG_MOVING;
+                            }
                         } else {
                             flags &= !UNIT_FLAG_MOVING;
                         }

@@ -9,33 +9,14 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
 use crate::terrain::TerrainGrid;
-use crate::types::{TerrainCell, UnitKind};
+pub use crate::types::NavLayer;
+use crate::types::TerrainCell;
 
 /// Coarse navigation tile shift (`1 << 1` = 2 world tiles per flow cell).
 const NAV_SHIFT: u32 = 1;
 /// Goal quantization shift (`1 << 2` = 4 nav cells = 8 world tiles per shared flow field).
 const GOAL_BUCKET_SHIFT: u32 = 2;
 const MAX_CACHED_FIELDS: usize = 96;
-
-/// Distinct ground passability layers matching DESIGN.md Section 7.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum NavLayer {
-    /// Open, Road, Bridge, Forest (Engineers & Infantry).
-    Infantry = 0,
-    /// Open, Road, Bridge ONLY — blocked by Forest, Cliff, Water (Tanks).
-    Tank = 1,
-}
-
-impl NavLayer {
-    #[inline]
-    pub fn for_unit(kind: UnitKind) -> Option<Self> {
-        match kind {
-            UnitKind::Engineer | UnitKind::Infantry => Some(Self::Infantry),
-            UnitKind::Tank => Some(Self::Tank),
-            UnitKind::Helicopter => None,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct FlowKey {
@@ -154,16 +135,13 @@ impl FlowFieldCache {
         let (fbx, fbz) = self.to_goal_bucket(from_x, from_z);
         let (gbx, gbz) = self.to_goal_bucket(goal_x, goal_z);
 
-        // If already inside the destination 8-tile bucket and straight path is clear,
+        // If already inside the destination 8-tile bucket and straight path is footprint-clear,
         // steer directly to the unit's exact personal dispersed slot.
-        let unit_kind = match layer {
-            NavLayer::Infantry => UnitKind::Infantry,
-            NavLayer::Tank => UnitKind::Tank,
-        };
+        let unit_kind = layer.sample_unit_kind();
         if fbx == gbx && fbz == gbz {
             let mid_x = (from_x + goal_x) * 0.5;
             let mid_z = (from_z + goal_z) * 0.5;
-            if terrain.is_passable(unit_kind, mid_x, mid_z) {
+            if terrain.is_unit_footprint_passable(unit_kind, mid_x, mid_z, 0.05) {
                 let dx = goal_x - from_x;
                 let dz = goal_z - from_z;
                 let len = (dx * dx + dz * dz).sqrt();
@@ -208,12 +186,14 @@ impl FlowFieldCache {
 fn nav_cell_cost(terrain: &TerrainGrid, layer: NavLayer, nx: usize, nz: usize) -> u16 {
     let base_x = (nx << NAV_SHIFT) as u32;
     let base_z = (nz << NAV_SHIFT) as u32;
-    let unit_kind = match layer {
-        NavLayer::Infantry => UnitKind::Infantry,
-        NavLayer::Tank => UnitKind::Tank,
+    let unit_kind = layer.sample_unit_kind();
+    let check_r = match layer {
+        NavLayer::Infantry => unit_kind.radius() + 0.03,
+        NavLayer::Tank => unit_kind.radius() + 0.05,
     };
 
     let mut passable_sub = 0u32;
+    let mut footprint_sub = 0u32;
     let mut best_cost = 255u16;
 
     for oz in 0..(1u32 << NAV_SHIFT) {
@@ -226,6 +206,11 @@ fn nav_cell_cost(terrain: &TerrainGrid, layer: NavLayer, nx: usize, nz: usize) -
                 continue;
             }
             passable_sub += 1;
+            let sx = tx as f32 + 0.5;
+            let sz = tz as f32 + 0.5;
+            if terrain.is_footprint_passable(sx, sz, check_r, layer) {
+                footprint_sub += 1;
+            }
             let c = match cell {
                 TerrainCell::Bridge => 6,
                 TerrainCell::Road => 8,
@@ -239,15 +224,30 @@ fn nav_cell_cost(terrain: &TerrainGrid, layer: NavLayer, nx: usize, nz: usize) -
         }
     }
 
-    // Require at least half of sub-tiles passable for Tanks, or at least 1 for Infantry
-    let min_sub = match layer {
-        NavLayer::Infantry => 1,
-        NavLayer::Tank => 2,
-    };
-    if passable_sub >= min_sub {
+    if footprint_sub == 0 {
+        // Also check the exact center of the 2x2 nav cell in case all 4 sub-centers clip an edge
+        // while the cell center itself clears both edges (e.g., narrow bridge or corridor).
+        let center_x = base_x as f32 + 1.0;
+        let center_z = base_z as f32 + 1.0;
+        if passable_sub >= 2 && terrain.is_footprint_passable(center_x, center_z, check_r, layer) {
+            let edge_penalty = match layer {
+                NavLayer::Infantry => 6,
+                NavLayer::Tank => 14,
+            };
+            return best_cost.saturating_add(edge_penalty);
+        }
+        return u16::MAX;
+    }
+
+    // Prefer wide open / bridge-center cells over shoreline/wall-hugging edge cells
+    if passable_sub == 4 && footprint_sub == 4 {
         best_cost
     } else {
-        u16::MAX
+        let edge_penalty = match layer {
+            NavLayer::Infantry => 6,
+            NavLayer::Tank => 14,
+        };
+        best_cost.saturating_add(edge_penalty)
     }
 }
 

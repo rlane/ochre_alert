@@ -68,6 +68,26 @@ pub struct UnitStore {
     #[serde(default)]
     pub stuck_ticks: Vec<u16>,
 
+    // Transient continuous per-tick motion telemetry (not serialized into checkpoints; resettable)
+    #[serde(skip)]
+    pub motion_start_x: Vec<f32>,
+    #[serde(skip)]
+    pub motion_start_z: Vec<f32>,
+    #[serde(skip)]
+    pub motion_arc_len: Vec<f32>,
+    #[serde(skip)]
+    pub heading_hist: Vec<[f32; 10]>,
+    #[serde(skip)]
+    pub heading_hist_len: Vec<u8>,
+    #[serde(skip)]
+    pub heading_hist_head: Vec<u8>,
+    #[serde(skip)]
+    pub on_bridge: Vec<u8>,
+    #[serde(skip)]
+    pub bridge_entry_x: Vec<f32>,
+    #[serde(skip)]
+    pub bridge_entry_z: Vec<f32>,
+
     #[serde(skip)]
     id_to_index: HashMap<u32, usize>,
 }
@@ -133,6 +153,15 @@ impl UnitStore {
             progress_anchor_x: Vec::with_capacity(cap),
             progress_anchor_z: Vec::with_capacity(cap),
             stuck_ticks: Vec::with_capacity(cap),
+            motion_start_x: Vec::with_capacity(cap),
+            motion_start_z: Vec::with_capacity(cap),
+            motion_arc_len: Vec::with_capacity(cap),
+            heading_hist: Vec::with_capacity(cap),
+            heading_hist_len: Vec::with_capacity(cap),
+            heading_hist_head: Vec::with_capacity(cap),
+            on_bridge: Vec::with_capacity(cap),
+            bridge_entry_x: Vec::with_capacity(cap),
+            bridge_entry_z: Vec::with_capacity(cap),
             id_to_index: HashMap::with_capacity(cap),
         }
     }
@@ -158,6 +187,33 @@ impl UnitStore {
         }
         if self.stuck_ticks.len() != n {
             self.stuck_ticks.resize(n, 0);
+        }
+        if self.motion_start_x.len() != n {
+            self.motion_start_x = self.pos_x.clone();
+        }
+        if self.motion_start_z.len() != n {
+            self.motion_start_z = self.pos_z.clone();
+        }
+        if self.motion_arc_len.len() != n {
+            self.motion_arc_len.resize(n, 0.0);
+        }
+        if self.heading_hist.len() != n {
+            self.heading_hist.resize(n, [0.0; 10]);
+        }
+        if self.heading_hist_len.len() != n {
+            self.heading_hist_len.resize(n, 0);
+        }
+        if self.heading_hist_head.len() != n {
+            self.heading_hist_head.resize(n, 0);
+        }
+        if self.on_bridge.len() != n {
+            self.on_bridge.resize(n, 0);
+        }
+        if self.bridge_entry_x.len() != n {
+            self.bridge_entry_x = self.pos_x.clone();
+        }
+        if self.bridge_entry_z.len() != n {
+            self.bridge_entry_z = self.pos_z.clone();
         }
     }
 
@@ -219,6 +275,15 @@ impl UnitStore {
         self.progress_anchor_x.push(spec.pos_x);
         self.progress_anchor_z.push(spec.pos_z);
         self.stuck_ticks.push(0);
+        self.motion_start_x.push(spec.pos_x);
+        self.motion_start_z.push(spec.pos_z);
+        self.motion_arc_len.push(0.0);
+        self.heading_hist.push([0.0; 10]);
+        self.heading_hist_len.push(0);
+        self.heading_hist_head.push(0);
+        self.on_bridge.push(0);
+        self.bridge_entry_x.push(spec.pos_x);
+        self.bridge_entry_z.push(spec.pos_z);
         self.id_to_index.insert(spec.id, idx);
         idx
     }
@@ -265,6 +330,15 @@ impl UnitStore {
         self.progress_anchor_x.swap_remove(idx);
         self.progress_anchor_z.swap_remove(idx);
         self.stuck_ticks.swap_remove(idx);
+        self.motion_start_x.swap_remove(idx);
+        self.motion_start_z.swap_remove(idx);
+        self.motion_arc_len.swap_remove(idx);
+        self.heading_hist.swap_remove(idx);
+        self.heading_hist_len.swap_remove(idx);
+        self.heading_hist_head.swap_remove(idx);
+        self.on_bridge.swap_remove(idx);
+        self.bridge_entry_x.swap_remove(idx);
+        self.bridge_entry_z.swap_remove(idx);
 
         if idx < self.ids.len() {
             let moved_id = self.ids[idx];

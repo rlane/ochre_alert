@@ -981,7 +981,13 @@ pub fn cleanup_destroyed_entities(
                     let dist = 2.6 + ((slot / 6) as f32) * 1.5;
                     let raw_x = (bx + ang.cos() * dist).clamp(2.5, terrain.width as f32 - 2.5);
                     let raw_z = (bz + ang.sin() * dist).clamp(2.5, terrain.height as f32 - 2.5);
-                    let (ex, ez) = terrain.find_nearest_passable(UnitKind::Infantry, raw_x, raw_z, 8);
+                    let (ex, ez) = terrain.find_nearest_footprint_passable(
+                        UnitKind::Infantry,
+                        raw_x,
+                        raw_z,
+                        UnitKind::Infantry.footprint_clearance_margin(),
+                        8,
+                    );
                     units.pos_x[ui] = ex;
                     units.pos_z[ui] = ez;
                     units.pos_y[ui] = terrain.sample_height(ex, ez);

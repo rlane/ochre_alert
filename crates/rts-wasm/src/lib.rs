@@ -164,6 +164,12 @@ impl SimBridge {
         serde_json::to_string(&tel).unwrap_or_else(|_| "{}".to_string())
     }
 
+    /// Resets continuous per-tick motion telemetry (`avg_path_tortuosity`, `angular_thrash_events`,
+    /// `stutter_ticks`, `chokepoint_crossings`) before starting a measured playtest motion phase.
+    pub fn reset_motion_metrics(&mut self) {
+        self.world.reset_motion_metrics();
+    }
+
     /// Drains inbound commands from the SPSC ring buffer, steps embedded AI bots (in skirmish),
     /// advances one fixed 20 Hz tick, writes into the inactive snapshot buffer, and swaps.
     pub fn tick(&mut self) {
@@ -504,6 +510,7 @@ mod tests {
         assert_eq!(bridge.world.tick, 0);
 
         // step_ticks() advances deterministically even while paused, keeping paused state intact
+        bridge.reset_motion_metrics();
         bridge.step_ticks(30);
         assert_eq!(bridge.world.tick, 30);
         assert!(bridge.is_paused());
@@ -511,6 +518,12 @@ mod tests {
         let tel_json = bridge.pathing_telemetry_json();
         assert!(tel_json.contains("\"severe_ground_overlap_pairs\""));
         assert!(tel_json.contains("\"illegal_terrain_count\":0"));
+        assert!(tel_json.contains("\"footprint_terrain_violations\":0"));
+        assert!(tel_json.contains("\"footprint_building_violations\":0"));
+        assert!(tel_json.contains("\"avg_path_tortuosity\""));
+        assert!(tel_json.contains("\"angular_thrash_events\""));
+        assert!(tel_json.contains("\"stutter_ticks\""));
+        assert!(tel_json.contains("\"chokepoint_crossings\""));
 
         // Save and reload .oastate checkpoint cleanly
         let cp = bridge.save_checkpoint().unwrap();

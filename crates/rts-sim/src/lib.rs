@@ -625,6 +625,17 @@ mod tests {
     fn all_six_curated_scenarios_load_and_step_cleanly() {
         for &name in SCENARIO_NAMES {
             let mut w = World::new_scenario(name).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let tel0 = w.compute_pathing_telemetry();
+            assert_eq!(
+                tel0.footprint_terrain_violations, 0,
+                "scenario {name} t=0 had {} footprint terrain violations",
+                tel0.footprint_terrain_violations
+            );
+            assert_eq!(
+                tel0.footprint_building_violations, 0,
+                "scenario {name} t=0 had {} footprint building violations",
+                tel0.footprint_building_violations
+            );
             for _ in 0..25 {
                 w.step();
             }
@@ -638,6 +649,16 @@ mod tests {
                 tel.building_overlap_count, 0,
                 "scenario {name} had {} building overlaps",
                 tel.building_overlap_count
+            );
+            assert_eq!(
+                tel.footprint_terrain_violations, 0,
+                "scenario {name} had {} footprint terrain violations",
+                tel.footprint_terrain_violations
+            );
+            assert_eq!(
+                tel.footprint_building_violations, 0,
+                "scenario {name} had {} footprint building violations",
+                tel.footprint_building_violations
             );
             assert!(
                 tel.severe_air_overlap_pairs == 0,
@@ -766,6 +787,8 @@ mod tests {
             let tel = w.compute_pathing_telemetry();
             assert_eq!(tel.illegal_terrain_count, 0);
             assert_eq!(tel.building_overlap_count, 0);
+            assert_eq!(tel.footprint_terrain_violations, 0);
+            assert_eq!(tel.footprint_building_violations, 0);
             assert_eq!(tel.severe_ground_overlap_pairs, 0);
             assert!(
                 tel.stuck_moving_count <= 2,
@@ -775,5 +798,85 @@ mod tests {
                 tel.moving_count
             );
         }
+    }
+
+    #[test]
+    fn footprint_legality_and_continuous_motion_metrics_across_bridge_and_32p() {
+        // 1. bridge_pathing: verify 0 footprint terrain/building violations & healthy continuous motion metrics
+        let mut wb = World::new_scenario("bridge_pathing").unwrap();
+        let t0_ids: Vec<u32> = (0..wb.units.len())
+            .filter(|&i| wb.units.team[i] == 0)
+            .map(|i| wb.units.ids[i])
+            .collect();
+        wb.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: t0_ids,
+            x: 146.0,
+            z: 110.0,
+            shift_queue: false,
+        });
+        wb.reset_motion_metrics();
+        for tick in 1..=200 {
+            wb.step();
+            if tick % 20 == 0 {
+                let tel = wb.compute_pathing_telemetry();
+                assert_eq!(
+                    tel.footprint_terrain_violations, 0,
+                    "bridge_pathing tick {tick}: ground footprint hit water/cliff/forest"
+                );
+                assert_eq!(
+                    tel.footprint_building_violations, 0,
+                    "bridge_pathing tick {tick}: ground footprint clipped building AABB"
+                );
+            }
+        }
+        let tel_b = wb.compute_pathing_telemetry();
+        assert!(
+            tel_b.avg_path_tortuosity >= 1.0 && tel_b.avg_path_tortuosity <= 2.2,
+            "bridge_pathing tortuosity out of healthy range: {:.2}",
+            tel_b.avg_path_tortuosity
+        );
+        assert!(
+            tel_b.angular_thrash_events <= 6,
+            "bridge_pathing had excessive angular thrash events: {}",
+            tel_b.angular_thrash_events
+        );
+        assert!(
+            tel_b.chokepoint_crossings > 0,
+            "bridge_pathing should record completed river/bridge crossings (got 0)"
+        );
+
+        // Resetting motion metrics clears cumulative window counters cleanly
+        wb.reset_motion_metrics();
+        let tel_reset = wb.compute_pathing_telemetry();
+        assert_eq!(tel_reset.angular_thrash_events, 0);
+        assert_eq!(tel_reset.stutter_ticks, 0);
+        assert_eq!(tel_reset.chokepoint_crossings, 0);
+        assert!((tel_reset.avg_path_tortuosity - 1.0).abs() < 1e-4);
+
+        // 2. strategic_zoom_32p: verify 0 footprint violations across 32-player army maneuvers
+        let mut w32 = World::new_scenario("strategic_zoom_32p").unwrap();
+        w32.reset_motion_metrics();
+        for tick in 1..=120 {
+            w32.step();
+            if tick % 20 == 0 {
+                let tel = w32.compute_pathing_telemetry();
+                assert_eq!(
+                    tel.footprint_terrain_violations, 0,
+                    "strategic_zoom_32p tick {tick}: ground footprint hit water/cliff/forest"
+                );
+                assert_eq!(
+                    tel.footprint_building_violations, 0,
+                    "strategic_zoom_32p tick {tick}: ground footprint clipped building AABB"
+                );
+                assert_eq!(tel.severe_ground_overlap_pairs, 0);
+            }
+        }
+        let tel_32 = w32.compute_pathing_telemetry();
+        assert!(
+            tel_32.avg_path_tortuosity >= 1.0 && tel_32.avg_path_tortuosity <= 2.0,
+            "strategic_zoom_32p tortuosity out of healthy range: {:.2}",
+            tel_32.avg_path_tortuosity
+        );
     }
 }

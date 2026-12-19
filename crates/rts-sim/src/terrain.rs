@@ -5,7 +5,19 @@ use std::f32::consts::TAU;
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{BuildingKind, FowState, MapBiome, TerrainCell, UnitKind};
+use crate::types::{BuildingKind, FowState, MapBiome, NavLayer, TerrainCell, UnitKind};
+
+/// 8 unit-circle perimeter offsets (cardinals + diagonals) for multi-point footprint legality checks.
+pub const FOOTPRINT_OFFSETS_8: [(f32, f32); 8] = [
+    (1.0, 0.0),
+    (0.707_106_77, 0.707_106_77),
+    (0.0, 1.0),
+    (-0.707_106_77, 0.707_106_77),
+    (-1.0, 0.0),
+    (-0.707_106_77, -0.707_106_77),
+    (0.0, -1.0),
+    (0.707_106_77, -0.707_106_77),
+];
 
 /// Team starting zone descriptor in data-driven map metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,6 +201,118 @@ impl TerrainGrid {
         self.building_occ[self.index(ix, iz)] == 0
     }
 
+    /// Checks 8-point perimeter + center terrain passability for a ground footprint of `radius`.
+    #[inline]
+    pub fn is_footprint_terrain_passable(
+        &self,
+        x: f32,
+        z: f32,
+        radius: f32,
+        layer: NavLayer,
+    ) -> bool {
+        let unit_kind = layer.sample_unit_kind();
+        if !self.is_terrain_passable(unit_kind, x, z) {
+            return false;
+        }
+        if radius <= 0.01 {
+            return true;
+        }
+        for &(ox, oz) in &FOOTPRINT_OFFSETS_8 {
+            if !self.is_terrain_passable(unit_kind, x + ox * radius, z + oz * radius) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Checks 8-point perimeter + center clearance against solid `building_occ` footprints.
+    #[inline]
+    pub fn is_footprint_building_clear(&self, x: f32, z: f32, radius: f32) -> bool {
+        let max_x = self.width as i32 - 1;
+        let max_z = self.height as i32 - 1;
+        let cx = (x.floor() as i32).clamp(0, max_x) as u32;
+        let cz = (z.floor() as i32).clamp(0, max_z) as u32;
+        if self.building_occ[self.index(cx, cz)] != 0 {
+            return false;
+        }
+        if radius <= 0.01 {
+            return true;
+        }
+        for &(ox, oz) in &FOOTPRINT_OFFSETS_8 {
+            let px = x + ox * radius;
+            let pz = z + oz * radius;
+            let ix = (px.floor() as i32).clamp(0, max_x) as u32;
+            let iz = (pz.floor() as i32).clamp(0, max_z) as u32;
+            if self.building_occ[self.index(ix, iz)] != 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Multi-point 8-perimeter footprint legality check (terrain + building occupancy).
+    #[inline]
+    pub fn is_footprint_passable(
+        &self,
+        x: f32,
+        z: f32,
+        radius: f32,
+        layer: NavLayer,
+    ) -> bool {
+        self.is_footprint_terrain_passable(x, z, radius, layer)
+            && self.is_footprint_building_clear(x, z, radius)
+    }
+
+    /// Convenience wrapper checking a unit archetype's full footprint (`radius + margin`).
+    #[inline]
+    pub fn is_unit_footprint_passable(
+        &self,
+        unit_kind: UnitKind,
+        x: f32,
+        z: f32,
+        margin: f32,
+    ) -> bool {
+        let Some(layer) = NavLayer::for_unit(unit_kind) else {
+            return self.is_terrain_passable(unit_kind, x, z);
+        };
+        self.is_footprint_passable(x, z, unit_kind.radius() + margin, layer)
+    }
+
+    /// Counts how many of the center + 8 perimeter points hit impassable terrain or `building_occ`,
+    /// and returns a unit outward clearance push direction `(push_x, push_z, violation_count)`.
+    pub fn footprint_clearance_vector(
+        &self,
+        unit_kind: UnitKind,
+        x: f32,
+        z: f32,
+        radius: f32,
+    ) -> (f32, f32, u32) {
+        if unit_kind.is_air() {
+            return (0.0, 0.0, 0);
+        }
+        let mut violations = 0u32;
+        if !self.is_passable(unit_kind, x, z) {
+            violations += 1;
+        }
+        let mut push_x = 0.0_f32;
+        let mut push_z = 0.0_f32;
+        for &(ox, oz) in &FOOTPRINT_OFFSETS_8 {
+            let px = x + ox * radius;
+            let pz = z + oz * radius;
+            if !self.is_passable(unit_kind, px, pz) {
+                violations += 1;
+                push_x -= ox;
+                push_z -= oz;
+            }
+        }
+        let len = (push_x * push_x + push_z * push_z).sqrt();
+        if len > 1e-4 {
+            (push_x / len, push_z / len, violations)
+        } else {
+            (0.0, 0.0, violations)
+        }
+    }
+
     /// Checks whether a building footprint centered at `(cx, cz)` is clear and buildable.
     pub fn can_place_building(&self, kind: BuildingKind, cx: f32, cz: f32) -> bool {
         let (fx, fz) = kind.footprint();
@@ -284,6 +408,49 @@ impl TerrainGrid {
             }
         }
         (cx, cz)
+    }
+
+    /// Finds the nearest world coordinate where the unit's full 8-point footprint (`radius + margin`)
+    /// is passable and clear of buildings, falling back to [`Self::find_nearest_passable`].
+    pub fn find_nearest_footprint_passable(
+        &self,
+        unit_kind: UnitKind,
+        x: f32,
+        z: f32,
+        margin: f32,
+        max_radius: i32,
+    ) -> (f32, f32) {
+        let min_b = (2.0 + unit_kind.radius() + margin).min(6.0);
+        let cx = x.clamp(min_b, self.width as f32 - min_b);
+        let cz = z.clamp(min_b, self.height as f32 - min_b);
+        if unit_kind.is_air() || self.is_unit_footprint_passable(unit_kind, cx, cz, margin) {
+            return (cx, cz);
+        }
+
+        let base_x = cx.floor() as i32;
+        let base_z = cz.floor() as i32;
+        for r in 1..=max_radius {
+            let mut best: Option<(f32, f32, f32)> = None;
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs() != r && dz.abs() != r {
+                        continue;
+                    }
+                    let tx = (base_x + dx) as f32 + 0.5;
+                    let tz = (base_z + dz) as f32 + 0.5;
+                    if self.is_unit_footprint_passable(unit_kind, tx, tz, margin) {
+                        let d_sq = (tx - cx).powi(2) + (tz - cz).powi(2);
+                        if best.is_none_or(|b| d_sq < b.0) {
+                            best = Some((d_sq, tx, tz));
+                        }
+                    }
+                }
+            }
+            if let Some((_, bx, bz)) = best {
+                return (bx, bz);
+            }
+        }
+        self.find_nearest_passable(unit_kind, cx, cz, max_radius)
     }
 
     /// Encodes binary terrain layers (`heights` LE f32 + `cells` u8) for map storage.
@@ -610,7 +777,8 @@ pub fn paint_road_segment(
     let dz = z1 - z0;
     let len = (dx * dx + dz * dz).sqrt().max(1.0);
     let steps = (len * 2.0).ceil() as u32;
-    let r_ceil = half_width.ceil() as i32;
+    let bridge_half_width = half_width + 1.0;
+    let r_ceil = bridge_half_width.ceil() as i32;
 
     for s in 0..=steps {
         let t = (s as f32) / (steps as f32);
@@ -629,16 +797,16 @@ pub fn paint_road_segment(
                 let px = ix as f32 + 0.5;
                 let pz = iz as f32 + 0.5;
                 let dist = ((px - cx).powi(2) + (pz - cz).powi(2)).sqrt();
-                if dist <= half_width {
-                    let ux = ix as u32;
-                    let uz = iz as u32;
-                    let cur = grid.cell_at(ux, uz);
-                    if cur == TerrainCell::Water || cur == TerrainCell::Bridge {
-                        grid.set_cell(ux, uz, TerrainCell::Bridge, 0.55);
-                    } else if cur != TerrainCell::Cliff {
-                        let h = grid.height_at(ux, uz).max(0.5);
-                        grid.set_cell(ux, uz, TerrainCell::Road, h);
-                    }
+                let ux = ix as u32;
+                let uz = iz as u32;
+                let cur = grid.cell_at(ux, uz);
+                if (cur == TerrainCell::Water || cur == TerrainCell::Bridge)
+                    && dist <= bridge_half_width
+                {
+                    grid.set_cell(ux, uz, TerrainCell::Bridge, 0.55);
+                } else if dist <= half_width && cur != TerrainCell::Cliff {
+                    let h = grid.height_at(ux, uz).max(0.5);
+                    grid.set_cell(ux, uz, TerrainCell::Road, h);
                 }
             }
         }

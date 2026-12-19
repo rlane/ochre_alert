@@ -46,9 +46,13 @@ fn build_opening_build() -> World {
     let mut world = World::new_match(MatchConfig::skirmish_1v1(1337));
     // Place Player 0's starting Engineer near SW plateau with clear open space + nearby forest
     if let Some(ui) = (0..world.units.len()).find(|&i| world.units.owner[i] == 0) {
-        let (ex, ez) = world
-            .terrain
-            .find_nearest_passable(UnitKind::Engineer, 54.0, 198.0, 8);
+        let (ex, ez) = world.terrain.find_nearest_footprint_passable(
+            UnitKind::Engineer,
+            54.0,
+            198.0,
+            UnitKind::Engineer.footprint_clearance_margin(),
+            8,
+        );
         world.units.pos_x[ui] = ex;
         world.units.pos_z[ui] = ez;
         world.units.pos_y[ui] = world.terrain.sample_height(ex, ez);
