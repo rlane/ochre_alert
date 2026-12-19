@@ -2473,6 +2473,30 @@ mod balance_tests {
                     _ => {}
                 }
             }
+
+            // Verify NO road segment clips through ANY sculpted cliff plateau!
+            for road in &features.roads {
+                for seg in road.points.windows(2) {
+                    let vx = seg[1][0] - seg[0][0];
+                    let vz = seg[1][1] - seg[0][1];
+                    let len = (vx * vx + vz * vz).sqrt().max(1.0);
+                    let steps = (len / 2.0).ceil() as usize;
+                    for s in 0..=steps {
+                        let t = (s as f32) / (steps as f32);
+                        let px = seg[0][0] + vx * t;
+                        let pz = seg[0][1] + vz * t;
+                        for c in &features.cliffs {
+                            let (add_h, is_cliff) = c.evaluate(px, pz);
+                            assert!(
+                                !is_cliff && add_h < 0.2,
+                                "teams={teams} road point ({px:.1},{pz:.1}) clips cliff at ({:.1},{:.1}) (add_h={add_h:.2})",
+                                c.x,
+                                c.z
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 

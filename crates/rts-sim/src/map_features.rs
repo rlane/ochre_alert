@@ -624,39 +624,60 @@ pub fn build_temperate_map_features(
             });
         }
 
-        // Upper Flank Highway: Team 0 Base (-116, 0) --(+45°)--> (-74.8, +65) --(0°)--> Upper 90° Bridge (0, +65 -> 0, +87) --(0°)--> (+60.8, +87) --(-45°)--> Team 1 Base (+116, 0)
-        // Exact screen +45° slope in (u,v) is dv/du = +1/ISO_SIN_PITCH = +1.577089
+        // Upper Flank Highway:
+        //   Team 0 Base (-116, 0) --(+45°)--> (u_up_w, 55) --(0°)--> (0, 55)
+        //   --(90° straight into Upper Bridge!)--> Upper 90° Bridge (0, 65 -> 0, 87)
+        //   --(90° straight out of Upper Bridge!)--> (0, 97) --(0°)--> (u_up_e, 97)
+        //   --(-45°)--> Team 1 Base (+116, 0)
+        // Exact screen ±45° slope in (u,v) is |dv/du| = 1 / ISO_SIN_PITCH = 1.577089.
         let k_diag = 1.0 / ISO_SIN_PITCH;
-        let u_up_w = -116.0 + 65.0 / k_diag;
-        let u_up_e = 116.0 - 87.0 / k_diag;
+        let v_up_in = 55.0_f32;
+        let v_up_out = 97.0_f32;
+        let u_up_w = -116.0 + v_up_in / k_diag;
+        let u_up_e = 116.0 - v_up_out / k_diag;
         features.roads.push(RoadPolyline {
             kind: RoadKind::Highway,
             width: 4.8,
             points: vec![
                 uv_to_world(cx, cz, -116.0, 0.0),
-                uv_to_world(cx, cz, u_up_w, 65.0),
+                uv_to_world(cx, cz, u_up_w, v_up_in),
+                uv_to_world(cx, cz, 0.0, v_up_in),
                 [b_upper.x0, b_upper.z0],
                 [b_upper.x1, b_upper.z1],
-                uv_to_world(cx, cz, u_up_e, 87.0),
+                uv_to_world(cx, cz, 0.0, v_up_out),
+                uv_to_world(cx, cz, u_up_e, v_up_out),
                 uv_to_world(cx, cz, 116.0, 0.0),
             ],
             crosswalks: Vec::new(),
         });
 
-        // Lower Flank Highway: Team 0 Base (-116, 0) --(-45°)--> (u_lo_w, v_lo_0) --(0°)--> Lower +45° Bridge --> (u_lo_e, v_lo_1) --(+45°)--> Team 1 Base (+116, 0)
-        let [_b_lo_u0, b_lo_v0] = world_to_uv(cx, cz, b_lower.x0, b_lower.z0);
-        let [_b_lo_u1, b_lo_v1] = world_to_uv(cx, cz, b_lower.x1, b_lower.z1);
-        let u_lo_w = -116.0 + (-b_lo_v0) / k_diag;
-        let u_lo_e = 116.0 - (-b_lo_v1) / k_diag;
+        // Lower Flank Highway:
+        //   Collinear +45° lead-in & lead-out straight into/out of the Lower +45° Bridge mouths,
+        //   joined by exact 0° horizontal and ±45° diagonal highway legs back to both bases!
+        let lead_len = 8.5_f32;
+        let lo_in = [
+            b_lower.x0 - SCREEN_POS_45_DEG[0] * lead_len,
+            b_lower.z0 - SCREEN_POS_45_DEG[1] * lead_len,
+        ];
+        let lo_out = [
+            b_lower.x1 + SCREEN_POS_45_DEG[0] * lead_len,
+            b_lower.z1 + SCREEN_POS_45_DEG[1] * lead_len,
+        ];
+        let [lo_in_u, lo_in_v] = world_to_uv(cx, cz, lo_in[0], lo_in[1]);
+        let [lo_out_u, lo_out_v] = world_to_uv(cx, cz, lo_out[0], lo_out[1]);
+        let u_lo_w = (-116.0 + (-lo_in_v) / k_diag).min(lo_in_u - 10.0);
+        let u_lo_e = (116.0 - (-lo_out_v) / k_diag).max(lo_out_u + 10.0);
         features.roads.push(RoadPolyline {
             kind: RoadKind::Highway,
             width: 4.8,
             points: vec![
                 uv_to_world(cx, cz, -116.0, 0.0),
-                uv_to_world(cx, cz, u_lo_w, b_lo_v0),
+                uv_to_world(cx, cz, u_lo_w, lo_in_v),
+                lo_in,
                 [b_lower.x0, b_lower.z0],
                 [b_lower.x1, b_lower.z1],
-                uv_to_world(cx, cz, u_lo_e, b_lo_v1),
+                lo_out,
+                uv_to_world(cx, cz, u_lo_e, lo_out_v),
                 uv_to_world(cx, cz, 116.0, 0.0),
             ],
             crosswalks: Vec::new(),
@@ -668,8 +689,8 @@ pub fn build_temperate_map_features(
             width: 3.4,
             points: vec![
                 uv_to_world(cx, cz, -24.0, 22.0),
-                uv_to_world(cx, cz, -46.0, 40.0),
-                uv_to_world(cx, cz, -46.0, 65.0),
+                uv_to_world(cx, cz, -42.0, 38.0),
+                uv_to_world(cx, cz, -42.0, v_up_in),
             ],
             crosswalks: Vec::new(),
         });
@@ -678,81 +699,85 @@ pub fn build_temperate_map_features(
             width: 3.4,
             points: vec![
                 uv_to_world(cx, cz, 24.0, -22.0),
-                uv_to_world(cx, cz, 46.0, -40.0),
-                uv_to_world(cx, cz, 46.0, -66.7),
+                uv_to_world(cx, cz, 42.0, -38.0),
+                uv_to_world(cx, cz, 42.0, lo_out_v),
             ],
             crosswalks: Vec::new(),
         });
 
-        // 4. Urban Concrete Plazas framing Central River Town (both banks) + Flank Hamlets
-        let [pw_x, pw_z] = uv_to_world(cx, cz, -21.0, 0.0);
-        let [pe_x, pe_z] = uv_to_world(cx, cz, 21.0, 0.0);
+        // 4. Urban Concrete Plazas framing Central River Town (flush along straight seawall) + Flank Hamlets
+        let [pw_x, pw_z] = uv_to_world(cx, cz, -22.5, 0.0);
+        let [pe_x, pe_z] = uv_to_world(cx, cz, 22.5, 0.0);
         features.plazas.push(UrbanPlaza {
             x: pw_x,
             z: pw_z,
-            half_x: 13.5,
-            half_z: 19.0,
+            half_x: 12.5,
+            half_z: 15.5,
             angle_rad: -FRAC_PI_4,
         });
         features.plazas.push(UrbanPlaza {
             x: pe_x,
             z: pe_z,
-            half_x: 13.5,
-            half_z: 19.0,
+            half_x: 12.5,
+            half_z: 15.5,
             angle_rad: -FRAC_PI_4,
         });
-        let [pu_x, pu_z] = uv_to_world(cx, cz, -14.0, 65.0);
-        let [pl_x, pl_z] = uv_to_world(cx, cz, 14.0, -67.0);
+        let [pu_x, pu_z] = uv_to_world(cx, cz, -18.0, v_up_in);
+        let [pl_x, pl_z] = uv_to_world(cx, cz, lo_out_u + 16.0, lo_out_v);
         features.plazas.push(UrbanPlaza {
             x: pu_x,
             z: pu_z,
-            half_x: 7.5,
-            half_z: 7.5,
+            half_x: 7.0,
+            half_z: 6.5,
             angle_rad: -FRAC_PI_4,
         });
         features.plazas.push(UrbanPlaza {
             x: pl_x,
             z: pl_z,
-            half_x: 7.5,
-            half_z: 7.5,
+            half_x: 7.0,
+            half_z: 6.5,
             angle_rad: -FRAC_PI_4,
         });
 
-        // 5. Sculpted Rocky Cliff Plateaus (symmetric, clear of spawn zones & roads)
-        //    Two walkable overlooks with access ramps + two scenic outer escarpments
+        // 5. Sculpted Rocky Cliff Plateaus positioned cleanly in open pockets (>= 20 tiles clear of ALL roads, rivers & spawns!)
+        //    Two walkable high-ground overlooks with sloped access ramps + two scenic outer crags
+        let [c1_x, c1_z] = uv_to_world(cx, cz, 52.0, 44.0);
+        let [c2_x, c2_z] = uv_to_world(cx, cz, -52.0, -44.0);
+        let [c3_x, c3_z] = uv_to_world(cx, cz, -46.0, 102.0);
+        let [c4_x, c4_z] = uv_to_world(cx, cz, 46.0, -102.0);
         features.cliffs.push(CliffRidge {
-            x: 118.0,
-            z: 32.0,
-            rx: 17.0,
-            rz: 11.0,
-            angle_rad: 0.25,
+            x: c1_x,
+            z: c1_z,
+            rx: 13.5,
+            rz: 10.5,
+            angle_rad: -FRAC_PI_4,
             top_height: 3.4,
-            ramp_angle_rad: Some(1.65),
+            ramp_angle_rad: Some(2.35),
         });
         features.cliffs.push(CliffRidge {
-            x: 138.0,
-            z: 224.0,
-            rx: 17.0,
-            rz: 11.0,
-            angle_rad: 0.25,
+            x: c2_x,
+            z: c2_z,
+            rx: 13.5,
+            rz: 10.5,
+            angle_rad: -FRAC_PI_4,
             top_height: 3.4,
-            ramp_angle_rad: Some(-1.49),
+            ramp_angle_rad: Some(-0.79),
         });
         features.cliffs.push(CliffRidge {
-            x: 28.0,
-            z: 124.0,
-            rx: 11.5,
-            rz: 17.5,
-            angle_rad: -0.2,
+            x: c3_x,
+            z: c3_z,
+            rx: 11.0,
+            rz: 13.5,
+            angle_rad: -FRAC_PI_4,
             top_height: 3.8,
             ramp_angle_rad: None,
         });
         features.cliffs.push(CliffRidge {
-            x: 228.0,
-            z: 132.0,
-            rx: 11.5,
-            rz: 17.5,
-            angle_rad: -0.2,
+            x: c4_x,
+            z: c4_z,
+            rx: 11.0,
+            rz: 13.5,
+            angle_rad: -FRAC_PI_4,
             top_height: 3.8,
             ramp_angle_rad: None,
         });
@@ -780,16 +805,16 @@ pub fn build_temperate_map_features(
             });
         }
 
-        // 7. Rock Outcrops framing cliff escarpments and forest glades
+        // 7. Rock Outcrops framing the sculpted cliff bases and forest glades
         let rock_defs: &[(f32, f32, f32, f32, f32)] = &[
-            (103.0, 38.0, 2.4, 1.4, 0.4),
-            (132.0, 42.0, 2.1, 1.2, 1.2),
-            (153.0, 218.0, 2.4, 1.4, 3.5),
-            (124.0, 214.0, 2.1, 1.2, 4.3),
-            (40.0, 114.0, 2.6, 1.5, 0.8),
-            (41.0, 136.0, 2.2, 1.3, 2.1),
-            (216.0, 142.0, 2.6, 1.5, 3.9),
-            (215.0, 120.0, 2.2, 1.3, 5.2),
+            (c1_x - 12.0, c1_z + 10.0, 2.3, 1.3, 0.4),
+            (c1_x + 12.0, c1_z - 9.0, 2.0, 1.1, 1.2),
+            (c2_x + 12.0, c2_z - 10.0, 2.3, 1.3, 3.5),
+            (c2_x - 12.0, c2_z + 9.0, 2.0, 1.1, 4.3),
+            (c3_x + 11.0, c3_z + 9.0, 2.4, 1.4, 0.8),
+            (c3_x + 9.0, c3_z - 12.0, 2.1, 1.2, 2.1),
+            (c4_x - 11.0, c4_z - 9.0, 2.4, 1.4, 3.9),
+            (c4_x - 9.0, c4_z + 12.0, 2.1, 1.2, 5.2),
             (90.0, 146.0, 1.8, 0.9, 0.9),
             (166.0, 110.0, 1.8, 0.9, 4.0),
             (106.0, 184.0, 2.0, 1.1, 1.7),
@@ -958,19 +983,48 @@ pub fn build_temperate_map_features(
                 },
             ],
         });
-        // Perimeter ring connecting the 4 flank bridges
+        // Perimeter ring connecting all 4 flank bridges straight through each bridge's mouths
+        let bridge_approach = |b: &BridgeSpan, lead: f32| -> ([f32; 2], [f32; 2], [f32; 2], [f32; 2]) {
+            let vx = b.x1 - b.x0;
+            let vz = b.z1 - b.z0;
+            let len = (vx * vx + vz * vz).sqrt().max(1e-4);
+            let ux = vx / len;
+            let uz = vz / len;
+            (
+                [b.x0 - ux * lead, b.z0 - uz * lead],
+                [b.x0, b.z0],
+                [b.x1, b.z1],
+                [b.x1 + ux * lead, b.z1 + uz * lead],
+            )
+        };
+        let (bn_a, bn_0, bn_1, bn_b) = bridge_approach(&features.bridges[0], 5.5);
+        let (bs_a, bs_0, bs_1, bs_b) = bridge_approach(&features.bridges[1], 5.5);
+        let (bw_a, bw_0, bw_1, bw_b) = bridge_approach(&features.bridges[2], 5.5);
+        let (be_a, be_0, be_1, be_b) = bridge_approach(&features.bridges[3], 5.5);
         features.roads.push(RoadPolyline {
             kind: RoadKind::Highway,
             width: 4.6,
             points: vec![
                 [wf * 0.18, hf * 0.82],
-                [bw_x, bw_z],
+                bw_a,
+                bw_0,
+                bw_1,
+                bw_b,
                 [wf * 0.18, hf * 0.18],
-                [bn_x, bn_z],
+                bn_a,
+                bn_0,
+                bn_1,
+                bn_b,
                 [wf * 0.82, hf * 0.18],
-                [be_x, be_z],
+                be_a,
+                be_0,
+                be_1,
+                be_b,
                 [wf * 0.82, hf * 0.82],
-                [bs_x, bs_z],
+                bs_b,
+                bs_1,
+                bs_0,
+                bs_a,
                 [wf * 0.18, hf * 0.82],
             ],
             crosswalks: Vec::new(),
