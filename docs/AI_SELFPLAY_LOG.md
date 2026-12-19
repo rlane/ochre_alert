@@ -14,7 +14,24 @@ Continuous self-play hill-climbing log for `rts-ai`, enforcing:
 | **0** | `6086d4a` | Frozen `BaselineV0` + 120 APM limiter + `rts-arena` | 50.0% | 50.0% (1000 Elo) | 50.0% | 50.0% | 51.6 / 101.0 | Starved T2 units (0 Tanks/Helis), suicide Engs |
 | **1** | `264e918` | Heavy-unit credit reservation, non-oscillating tech save, anti-suicide Engineers, cooperative build, teammate defense & anti-trickle wave staging (`v1`) | **82.8%** (11-1-4) | **82.8%** (+273 Elo) | **71.3%** (11-3-10, +158 Elo) | 47.5% (0-0-8) | 57.0 / 120.0 | Dominates 256/320 maps (96%+); 192x192 small-map rush & Tank dive-crush still weak |
 | **2** | `733955c` | Tank anti-bazooka kiting & standoff discipline, safe crush, repairing-Engineer sniping, batched focus-fire, combat concaves, anti-AA Heli standoff & small-map early defense (`v2`) | **84.5%** vs v1 (11-0-5, +295 Elo) | **100.0%** (16-0-0, 628s avg) | **100.0%** vs v0 (24-0-0); **87.3%** vs v1 (18-0-6, +336 Elo) | **60.9%** (6-0 edge, 4x army) | 49.7 / 120.0 | 40-0-0 combined vs BaselineV0! |
-| **3** | *(next)* | Fast-Factory defensive opening (hold 4 Infantry pre-T2, lock tech savings, 140cr pre-dispatch), rear-safe T2 placement, sharp 2-Tank timing wave & adaptive serious-attack check (`v3`) | **100.0%** vs v2 (16-0-0, 655s avg, 3.2x K/D) | **100.0%** (8-0-0, 674s avg) | — | — | 63.0 / 120.0 | Sweeps champ_v2 16-0! New shared starting seed for the 6-agent competitive league |
+| **3** | `86a29f5` | Fast-Factory defensive opening (hold 4 Infantry pre-T2, lock tech savings, 140cr pre-dispatch), rear-safe T2 placement, sharp 2-Tank timing wave & adaptive serious-attack check (`v3`) | **100.0%** vs v2 (16-0-0, 655s avg, 3.2x K/D) | **100.0%** (8-0-0, 674s avg) | — | — | 63.0 / 120.0 | Sweeps champ_v2 16-0! Seeded as Round 0 baseline for the 6-agent competitive league |
+
+---
+
+## Multi-Agent Competitive Model League (Round 1+)
+
+Restructured into 6 isolated competitor modules under `crates/rts-ai/src/competitors/<id>/`, each exclusively owned and evolved by a distinct model-based agent competing head-to-head under strict 120 APM & FoW-only rules:
+
+| Roster Agent | Model | Owned Directory |
+| :--- | :--- | :--- |
+| `neon-high` | Gemini Neon (High) | `crates/rts-ai/src/competitors/neon_high/` |
+| `carbon-med` | Gemini Carbon (Medium) | `crates/rts-ai/src/competitors/carbon_med/` |
+| `helium-high` | Gemini Helium (High) | `crates/rts-ai/src/competitors/helium_high/` |
+| `hydrogen-high` | Gemini Hydrogen (High) | `crates/rts-ai/src/competitors/hydrogen_high/` |
+| `opus-med` | Claude Opus 5.5 (Medium) | `crates/rts-ai/src/competitors/opus_med/` |
+| `sonnet-high` | Claude Sonnet 5.5 (High) | `crates/rts-ai/src/competitors/sonnet_high/` |
+
+All 6 competitors start identically from **Champion v3** (`86a29f5`). Official round-robin tournaments (`rts-arena tournament`) include all 6 competitors + frozen anchors (`baseline_v0` at 1000 Elo & `champion_v3`), producing full cross-tables, Bradley-Terry Elo standings, and per-competitor loss post-mortems in `ai_arena/tournaments/round_<N>.md`.
 
 ---
 

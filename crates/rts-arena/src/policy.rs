@@ -3,7 +3,10 @@
 use std::fs;
 use std::path::Path;
 
-use rts_ai::{BaselineV0Bot, BotDifficulty, BotGenome, BotObservation, SkirmishBot};
+use rts_ai::{
+    BaselineV0Bot, BotDifficulty, BotGenome, BotObservation, CompetitorBot, CompetitorId,
+    SkirmishBot,
+};
 use rts_sim::PlayerCommand;
 
 /// Specification for constructing a bot team in self-play tournaments.
@@ -15,6 +18,8 @@ pub enum BotSpec {
     Current,
     /// `SkirmishBot` configured with a specific [`BotGenome`].
     Genome(BotGenome),
+    /// Dedicated model-agent-owned competitor bot (`crates/rts-ai/src/competitors/<id>/`).
+    Competitor(CompetitorId),
 }
 
 impl BotSpec {
@@ -26,13 +31,20 @@ impl BotSpec {
             "arch:armor" | "arch:armor_push" => Ok(Self::Genome(BotGenome::archetype_armor_push())),
             "arch:air" | "arch:air_raid" => Ok(Self::Genome(BotGenome::archetype_air_raid())),
             "arch:turtle" | "arch:turtle_eco" => Ok(Self::Genome(BotGenome::archetype_turtle_eco())),
+            s if s.starts_with("bot:") => {
+                let id = &s[4..];
+                CompetitorId::parse(id)
+                    .map(Self::Competitor)
+                    .ok_or_else(|| format!("Unknown competitor bot '{id}'"))
+            }
+            s if CompetitorId::parse(s).is_some() => Ok(Self::Competitor(CompetitorId::parse(s).unwrap())),
             s if s.starts_with("file:") => {
                 let path = &s[5..];
                 Self::from_file(Path::new(path))
             }
             path if Path::new(path).exists() => Self::from_file(Path::new(path)),
             other => Err(format!(
-                "Unknown BotSpec '{other}'. Expected: baseline, current, arch:inf_rush, arch:armor, arch:air, arch:turtle, or file:<path.json>"
+                "Unknown BotSpec '{other}'. Expected: baseline, current, bot:<competitor>, arch:*, or file:<path.json>"
             )),
         }
     }
@@ -51,6 +63,7 @@ impl BotSpec {
             Self::BaselineV0 => "baseline_v0".to_string(),
             Self::Current => "current".to_string(),
             Self::Genome(g) => g.name.clone(),
+            Self::Competitor(cid) => cid.as_str().to_string(),
         }
     }
 
@@ -61,6 +74,7 @@ impl BotSpec {
             Self::Genome(g) => {
                 BotInstance::Skirmish(SkirmishBot::with_genome(player_id, team_id, difficulty, g.clone()))
             }
+            Self::Competitor(cid) => BotInstance::Competitor(cid.create(player_id, team_id, difficulty)),
         }
     }
 }
@@ -69,6 +83,7 @@ impl BotSpec {
 pub enum BotInstance {
     Baseline(BaselineV0Bot),
     Skirmish(SkirmishBot),
+    Competitor(Box<dyn CompetitorBot>),
 }
 
 impl BotInstance {
@@ -76,6 +91,7 @@ impl BotInstance {
         match self {
             Self::Baseline(b) => b.player_id,
             Self::Skirmish(b) => b.player_id,
+            Self::Competitor(b) => b.player_id(),
         }
     }
 
@@ -83,6 +99,7 @@ impl BotInstance {
         match self {
             Self::Baseline(b) => b.team_id,
             Self::Skirmish(b) => b.team_id,
+            Self::Competitor(b) => b.team_id(),
         }
     }
 
@@ -90,6 +107,7 @@ impl BotInstance {
         match self {
             Self::Baseline(b) => b.think_observation(obs),
             Self::Skirmish(b) => b.think_observation(obs),
+            Self::Competitor(b) => b.think_observation(obs),
         }
     }
 }

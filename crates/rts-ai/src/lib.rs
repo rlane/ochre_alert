@@ -7,6 +7,7 @@
 
 pub mod apm;
 pub mod baseline_v0;
+pub mod competitors;
 pub mod genome;
 pub mod observe;
 pub mod planner;
@@ -14,6 +15,7 @@ pub mod tactics;
 
 pub use apm::{ApmLimiter, CommandPriority, APM_WINDOW_TICKS, MAX_APM, MAX_BURST_PER_SEC};
 pub use baseline_v0::BaselineV0Bot;
+pub use competitors::{CompetitorBot, CompetitorId};
 pub use genome::BotGenome;
 pub use observe::{BotObservation, ObservedBuilding, ObservedEconomy, ObservedScrap, ObservedUnit};
 pub use planner::TechFocus;
@@ -499,24 +501,131 @@ mod tests {
                     windows[idx].push_back(tick);
                     world.apply_player_command(cmd);
                 }
+        assert!(
+            windows[idx].len() <= MAX_APM as usize,
+            "Bot {idx} exceeded 120 APM: {} commands in 60s window at tick {tick}",
+            windows[idx].len()
+        );
+        let burst_1s = windows[idx]
+            .iter()
+            .rev()
+            .take_while(|&&t| tick.saturating_sub(t) < 20)
+            .count();
+        assert!(
+            burst_1s <= MAX_BURST_PER_SEC,
+            "Bot {idx} exceeded 1s burst cap ({MAX_BURST_PER_SEC}): {burst_1s} at tick {tick}"
+        );
+            }
+            world.step();
+            if world.winner_team().is_some() {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn all_competitors_obey_strict_fow_and_120_apm() {
+        use std::collections::VecDeque;
+
+        // Build a mid-game world with Fog of War and verify every competitor produces
+        // bit-for-bit identical commands when hidden enemy state & terrain.building_occ/fow mutate,
+        // AND stays strictly <= 120 APM (<= 6 burst/sec) during live play.
+        let mut base_world = World::new_match(MatchConfig::skirmish_1v1(42));
+        let mut boot0 = SkirmishBot::new(0, 0, BotDifficulty::Hard);
+        let mut boot1 = SkirmishBot::new(1, 1, BotDifficulty::Hard);
+        for _ in 0..700 {
+            for cmd in boot0.think_player_commands(&base_world) {
+                base_world.apply_player_command(cmd);
+            }
+            for cmd in boot1.think_player_commands(&base_world) {
+                base_world.apply_player_command(cmd);
+            }
+            base_world.step();
+        }
+
+        let mut mutated = base_world.clone();
+        let (fx, fz) = (220.0_f32, 36.0_f32);
+        mutated.spawn_match_unit(UnitKind::Tank, 1, 1, fx, fz, 0.0);
+        mutated.spawn_match_unit(UnitKind::Helicopter, 1, 1, fx + 4.0, fz + 2.0, 0.0);
+        mutated.spawn_match_building(BuildingKind::Factory, 1, 1, fx - 6.0, fz + 6.0, 1.0);
+        mutated.refresh_spatial_and_fow();
+        for v in &mut mutated.terrain.fow {
+            *v = 2;
+        }
+        let obs_check = BotObservation::from_world(&base_world, 0, 0);
+        for iz in 0..mutated.terrain.height {
+            for ix in 0..mutated.terrain.width {
+                if obs_check.fow_at(ix as f32 + 0.5, iz as f32 + 0.5) != rts_sim::FowState::Visible
+                {
+                    let idx = mutated.terrain.index(ix, iz);
+                    mutated.terrain.building_occ[idx] = 9999;
+                }
+            }
+        }
+
+        let obs_a = BotObservation::from_world(&base_world, 0, 0);
+        let obs_b = BotObservation::from_world(&mutated, 0, 0);
+
+        for &cid in CompetitorId::ALL {
+            // 1. Strict FoW anti-cheat invariance check
+            let mut ca = cid.create(0, 0, BotDifficulty::Hard);
+            let mut cb = cid.create(0, 0, BotDifficulty::Hard);
+            let cmds_a = ca.think_observation(&obs_a);
+            let cmds_b = cb.think_observation(&obs_b);
+            assert_eq!(
+                cmds_a,
+                cmds_b,
+                "Competitor '{}' leaked hidden enemy state or terrain.building_occ/fow!",
+                cid.as_str()
+            );
+
+            // 2. Strict 120 APM + 6/s burst check over 2400 ticks (2 minutes of active play)
+            let mut cfg = MatchConfig::skirmish_1v1(101);
+            cfg.passive_income_per_sec = 30.0;
+            let mut w = World::new_match(cfg);
+            let mut bot = cid.create(0, 0, BotDifficulty::Hard);
+            let mut opp = BaselineV0Bot::new(1, 1, BotDifficulty::Hard);
+            let mut win: VecDeque<u32> = VecDeque::new();
+
+            for _ in 0..2400 {
+                let tick = w.tick;
+                let ob0 = BotObservation::from_world(&w, 0, 0);
+                let c0 = bot.think_observation(&ob0);
+                while let Some(&front) = win.front() {
+                    if tick.saturating_sub(front) >= APM_WINDOW_TICKS {
+                        win.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                for cmd in c0 {
+                    win.push_back(tick);
+                    w.apply_player_command(cmd);
+                }
                 assert!(
-                    windows[idx].len() <= MAX_APM as usize,
-                    "Bot {idx} exceeded 120 APM: {} commands in 60s window at tick {tick}",
-                    windows[idx].len()
+                    win.len() <= MAX_APM as usize,
+                    "Competitor '{}' exceeded 120 APM ({} in 60s) at tick {tick}",
+                    cid.as_str(),
+                    win.len()
                 );
-                let burst_1s = windows[idx]
+                let burst = win
                     .iter()
                     .rev()
                     .take_while(|&&t| tick.saturating_sub(t) < 20)
                     .count();
                 assert!(
-                    burst_1s <= MAX_BURST_PER_SEC,
-                    "Bot {idx} exceeded 1s burst cap ({MAX_BURST_PER_SEC}): {burst_1s} at tick {tick}"
+                    burst <= MAX_BURST_PER_SEC,
+                    "Competitor '{}' exceeded 1s burst cap ({burst} > {MAX_BURST_PER_SEC}) at tick {tick}",
+                    cid.as_str()
                 );
-            }
-            world.step();
-            if world.winner_team().is_some() {
-                break;
+                let ob1 = BotObservation::from_world(&w, 1, 1);
+                for cmd in opp.think_observation(&ob1) {
+                    w.apply_player_command(cmd);
+                }
+                w.step();
+                if w.winner_team().is_some() {
+                    break;
+                }
             }
         }
     }

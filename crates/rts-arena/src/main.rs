@@ -26,13 +26,15 @@ fn usage() -> ! {
   rts-arena eval --a <spec> --b <spec> [--mode 1v1|2v2|4v4] [--suite mini|fast|full|val]
                  [--income 10.0] [--max-mins 18] [--dump-losses 2] [--json-out <file>]
   rts-arena league --entrants <spec1,spec2,...> [--mode 1v1|2v2] [--suite mini|fast|full|val]
-                   [--income 10.0] [--max-mins 18] [--json-out <file>]
+                   [--income 10.0] [--max-mins 18] [--json-out <file>] [--md-out <file>]
+  rts-arena tournament [--round <N>] [--mode 1v1|2v2] [--suite mini|fast|full|val]
+                       [--include-anchors] [--json-out <file>] [--md-out <file>]
   rts-arena tune --base <spec> --opponents <spec1,spec2,...> --out <genome.json>
                  [--gens 4] [--pop 4] [--scale 0.65] [--seed 42] [--mode 1v1] [--suite mini|fast]
   rts-arena dump-genome --spec <spec> --out <genome.json>
 
 Specs:
-  baseline | current | arch:inf_rush | arch:armor | arch:air | arch:turtle | file:<path.json>"
+  baseline | current | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high> | arch:* | file:<path.json>"
     );
     process::exit(1);
 }
@@ -106,7 +108,8 @@ fn main() {
                 .map(|s| BotSpec::parse(s.trim()).unwrap_or_else(|e| panic!("{e}")))
                 .collect();
             let opts = parse_common_opts(&args);
-            let res = run_league(&entrants, &opts);
+            let md_out = arg_val(&args, "--md-out");
+            let res = run_league(&entrants, &opts, md_out, None);
             println!("Elapsed wall time: {:.2}s", t0.elapsed().as_secs_f32());
 
             if let Some(out) = arg_val(&args, "--json-out") {
@@ -116,6 +119,41 @@ fn main() {
                 let json = serde_json::to_string_pretty(&res).expect("serialize league");
                 fs::write(out, json).expect("write json-out");
             }
+        }
+        "tournament" => {
+            let round_num: u32 = arg_val(&args, "--round")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let include_anchors = args.iter().any(|a| a == "--include-anchors") || true;
+            let mut entrants: Vec<BotSpec> = rts_ai::CompetitorId::ALL
+                .iter()
+                .copied()
+                .map(BotSpec::Competitor)
+                .collect();
+            if include_anchors {
+                entrants.push(BotSpec::BaselineV0);
+                let v3_path = std::path::Path::new("ai_arena/hall_of_fame/champ_v3.json");
+                if v3_path.exists() {
+                    if let Ok(v3) = BotSpec::from_file(v3_path) {
+                        entrants.push(v3);
+                    }
+                }
+            }
+            let opts = parse_common_opts(&args);
+            let default_md = format!("ai_arena/tournaments/round_{round_num}.md");
+            let default_json = format!("ai_arena/tournaments/round_{round_num}.json");
+            let md_out = arg_val(&args, "--md-out").unwrap_or(&default_md);
+            let json_out = arg_val(&args, "--json-out").unwrap_or(&default_json);
+            let title = format!("Competitive Model League — Round {round_num}");
+            let res = run_league(&entrants, &opts, Some(md_out), Some(&title));
+            println!("Elapsed wall time: {:.2}s", t0.elapsed().as_secs_f32());
+
+            if let Some(parent) = std::path::Path::new(json_out).parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let json = serde_json::to_string_pretty(&res).expect("serialize tournament");
+            fs::write(json_out, json).expect("write json-out");
+            println!("Wrote tournament report to {md_out} and {json_out}");
         }
         "tune" => {
             let base_str = arg_val(&args, "--base").unwrap_or("current");
@@ -129,7 +167,7 @@ fn main() {
             let base_spec = BotSpec::parse(base_str).unwrap_or_else(|e| panic!("{e}"));
             let initial = match base_spec {
                 BotSpec::Genome(g) => g,
-                BotSpec::Current | BotSpec::BaselineV0 => BotGenome::default(),
+                BotSpec::Current | BotSpec::BaselineV0 | BotSpec::Competitor(_) => BotGenome::default(),
             };
             let opponents: Vec<BotSpec> = opps_str
                 .split(',')
@@ -154,7 +192,7 @@ fn main() {
             let spec = BotSpec::parse(spec_str).unwrap_or_else(|e| panic!("{e}"));
             let genome = match spec {
                 BotSpec::Genome(g) => g,
-                BotSpec::Current | BotSpec::BaselineV0 => BotGenome::default(),
+                BotSpec::Current | BotSpec::BaselineV0 | BotSpec::Competitor(_) => BotGenome::default(),
             };
             if let Some(parent) = std::path::Path::new(out_path).parent() {
                 let _ = fs::create_dir_all(parent);
