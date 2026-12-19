@@ -8,6 +8,9 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
+
 use crate::terrain::TerrainGrid;
 pub use crate::types::NavLayer;
 use crate::types::TerrainCell;
@@ -18,11 +21,31 @@ const NAV_SHIFT: u32 = 1;
 const GOAL_BUCKET_SHIFT: u32 = 2;
 const MAX_CACHED_FIELDS: usize = 96;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct FlowKey {
-    layer: NavLayer,
+    layer: u8,
     bucket_x: u16,
     bucket_z: u16,
+}
+
+impl FlowKey {
+    #[inline]
+    fn new(layer: NavLayer, bucket_x: u16, bucket_z: u16) -> Self {
+        Self {
+            layer: layer as u8,
+            bucket_x,
+            bucket_z,
+        }
+    }
+
+    #[inline]
+    fn nav_layer(self) -> NavLayer {
+        if self.layer == NavLayer::Tank as u8 {
+            NavLayer::Tank
+        } else {
+            NavLayer::Infantry
+        }
+    }
 }
 
 /// Precomputed 2D steering vector field over the coarse nav grid.
@@ -75,14 +98,6 @@ impl FlowFieldCache {
         (nx >> GOAL_BUCKET_SHIFT, nz >> GOAL_BUCKET_SHIFT)
     }
 
-    #[inline]
-    fn bucket_center_nav(&self, bx: u16, bz: u16) -> (u16, u16) {
-        let half = (1usize << GOAL_BUCKET_SHIFT) / 2;
-        let gx = (((bx as usize) << GOAL_BUCKET_SHIFT) + half).min(self.nav_w - 1) as u16;
-        let gz = (((bz as usize) << GOAL_BUCKET_SHIFT) + half).min(self.nav_h - 1) as u16;
-        (gx, gz)
-    }
-
     /// Invalidates cached fields whenever building occupancy changes.
     pub fn sync_obstacles(&mut self, terrain: &TerrainGrid) {
         if self.obstacle_version != terrain.obstacle_version {
@@ -108,7 +123,8 @@ impl FlowFieldCache {
     }
 
     /// Ensures flow fields exist for a batch of `(layer, goal_x, goal_z)` requests.
-    /// Deduplicates by 8-tile goal bucket so large armies share 1-2 fields with zero thrashing.
+    /// Deduplicates by 8-tile goal bucket and computes any missing fields in parallel via `rayon`
+    /// (with deterministic sorted merge so checkpoints remain bit-exact).
     pub fn ensure_fields(
         &mut self,
         terrain: &TerrainGrid,
@@ -116,34 +132,76 @@ impl FlowFieldCache {
         tick: u32,
     ) {
         self.sync_obstacles(terrain);
+        if requests.is_empty() {
+            return;
+        }
+
+        let mut missing: Vec<FlowKey> = Vec::new();
         for &(layer, gx, gz) in requests {
             let (bucket_x, bucket_z) = self.to_goal_bucket(gx, gz);
-            let key = FlowKey {
-                layer,
-                bucket_x,
-                bucket_z,
-            };
+            let key = FlowKey::new(layer, bucket_x, bucket_z);
             if let Some(entry) = self.entries.get_mut(&key) {
                 entry.last_used_tick = tick;
-                continue;
+            } else {
+                missing.push(key);
             }
+        }
+        if missing.is_empty() {
+            return;
+        }
+
+        missing.sort_unstable();
+        missing.dedup();
+
+        // Build cached cost grids once for any layer present in the missing batch
+        let mut need_layer = [false; 2];
+        for key in &missing {
+            need_layer[key.layer as usize] = true;
+        }
+        if need_layer[NavLayer::Infantry as usize] {
+            self.ensure_cost_grid(terrain, NavLayer::Infantry);
+        }
+        if need_layer[NavLayer::Tank as usize] {
+            self.ensure_cost_grid(terrain, NavLayer::Tank);
+        }
+
+        let nav_w = self.nav_w;
+        let nav_h = self.nav_h;
+        let cost_grids = &self.cost_grids;
+        let half = (1usize << GOAL_BUCKET_SHIFT) / 2;
+
+        let build_one = |&key: &FlowKey| -> (FlowKey, FlowField) {
+            let gx = (((key.bucket_x as usize) << GOAL_BUCKET_SHIFT) + half).min(nav_w - 1) as u16;
+            let gz = (((key.bucket_z as usize) << GOAL_BUCKET_SHIFT) + half).min(nav_h - 1) as u16;
+            let ff = compute_flow_field(
+                &cost_grids[key.nav_layer() as usize],
+                nav_w,
+                nav_h,
+                gx,
+                gz,
+                tick,
+            );
+            (key, ff)
+        };
+
+        #[cfg(feature = "parallel")]
+        let computed: Vec<(FlowKey, FlowField)> = if missing.len() >= 2 {
+            missing.par_iter().map(build_one).collect()
+        } else {
+            missing.iter().map(build_one).collect()
+        };
+
+        #[cfg(not(feature = "parallel"))]
+        let computed: Vec<(FlowKey, FlowField)> = missing.iter().map(build_one).collect();
+
+        for (key, ff) in computed {
             if self.entries.len() >= MAX_CACHED_FIELDS {
                 if let Some((&evict_key, _)) =
-                    self.entries.iter().min_by_key(|(_, ff)| ff.last_used_tick)
+                    self.entries.iter().min_by_key(|(_, f)| f.last_used_tick)
                 {
                     self.entries.remove(&evict_key);
                 }
             }
-            self.ensure_cost_grid(terrain, layer);
-            let (goal_x, goal_z) = self.bucket_center_nav(bucket_x, bucket_z);
-            let ff = compute_flow_field(
-                &self.cost_grids[layer as usize],
-                self.nav_w,
-                self.nav_h,
-                goal_x,
-                goal_z,
-                tick,
-            );
             self.entries.insert(key, ff);
         }
     }
@@ -181,11 +239,7 @@ impl FlowFieldCache {
             }
         }
 
-        let key = FlowKey {
-            layer,
-            bucket_x: gbx,
-            bucket_z: gbz,
-        };
+        let key = FlowKey::new(layer, gbx, gbz);
         if let Some(ff) = self.entries.get(&key) {
             let idx = (fnz as usize) * ff.nav_w + (fnx as usize);
             let vx = ff.dir_x[idx];
@@ -357,10 +411,12 @@ fn compute_flow_field(
     }
 
     let mut dist = vec![u32::MAX; total];
-    let mut heap: BinaryHeap<Reverse<(u32, usize)>> = BinaryHeap::with_capacity(512);
+    // Pack `(dist << 20) | idx` into a single `u64` to halve heap memory bandwidth
+    const IDX_MASK: u64 = (1u64 << 20) - 1;
+    let mut heap: BinaryHeap<Reverse<u64>> = BinaryHeap::with_capacity(2048);
     let goal_idx = gz * nav_w + gx;
     dist[goal_idx] = 0;
-    heap.push(Reverse((0, goal_idx)));
+    heap.push(Reverse(goal_idx as u64));
 
     const DIRS: [(i32, i32, u32); 8] = [
         (1, 0, 10),
@@ -373,7 +429,9 @@ fn compute_flow_field(
         (-1, -1, 14),
     ];
 
-    while let Some(Reverse((d, idx))) = heap.pop() {
+    while let Some(Reverse(packed)) = heap.pop() {
+        let d = (packed >> 20) as u32;
+        let idx = (packed & IDX_MASK) as usize;
         if d > dist[idx] {
             continue;
         }
@@ -402,7 +460,7 @@ fn compute_flow_field(
             let nd = d.saturating_add((cost as u32) * step_mul / 10);
             if nd < dist[nidx] {
                 dist[nidx] = nd;
-                heap.push(Reverse((nd, nidx)));
+                heap.push(Reverse(((nd as u64) << 20) | (nidx as u64)));
             }
         }
     }
