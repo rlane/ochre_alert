@@ -132,23 +132,23 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
   }
   const sandbagRing = mergeColoredParts(sandbagParts);
 
-  // 4. Tank Hull (+X forward): clear sloped white/steel nose glacis & headlights vs dark rear engine deck
+  // 4. Tank Hull (+X forward): unmistakable bright front bumper/glacis chevron + headlights vs dark rear engine deck
   const tankHull = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(2.2, 0.48, 0.44), color: 0x333840, ty: 0.24, tz: -0.7 }, // Left tread
-    { geo: new THREE.BoxGeometry(2.2, 0.48, 0.44), color: 0x333840, ty: 0.24, tz: 0.7 }, // Right tread
+    { geo: new THREE.BoxGeometry(2.2, 0.48, 0.44), color: 0x2b3038, ty: 0.24, tz: -0.7 }, // Left tread
+    { geo: new THREE.BoxGeometry(2.2, 0.48, 0.44), color: 0x2b3038, ty: 0.24, tz: 0.7 }, // Right tread
     { geo: new THREE.BoxGeometry(1.9, 0.5, 1.18), color: 0xffffff, ty: 0.5 }, // Main hull (team color)
-    { geo: new THREE.BoxGeometry(0.56, 0.34, 1.12), color: 0xedf2f7, tx: 0.94, ty: 0.44 }, // Bright front glacis (+X nose)
-    { geo: new THREE.BoxGeometry(0.14, 0.14, 0.22), color: 0xfff3bf, tx: 1.18, ty: 0.56, tz: -0.38 }, // Left headlight
-    { geo: new THREE.BoxGeometry(0.14, 0.14, 0.22), color: 0xfff3bf, tx: 1.18, ty: 0.56, tz: 0.38 }, // Right headlight
-    { geo: new THREE.BoxGeometry(0.56, 0.26, 0.96), color: 0x434a54, tx: -0.78, ty: 0.7 }, // Dark rear engine louvers (-X)
+    { geo: new THREE.BoxGeometry(0.62, 0.36, 1.24), color: 0xf4f7fb, tx: 0.98, ty: 0.46 }, // Bright front glacis (+X nose)
+    { geo: new THREE.BoxGeometry(0.18, 0.16, 0.26), color: 0xffe066, tx: 1.24, ty: 0.6, tz: -0.4 }, // Left headlight
+    { geo: new THREE.BoxGeometry(0.18, 0.16, 0.26), color: 0xffe066, tx: 1.24, ty: 0.6, tz: 0.4 }, // Right headlight
+    { geo: new THREE.BoxGeometry(0.68, 0.28, 1.02), color: 0x252a32, tx: -0.8, ty: 0.7 }, // Dark rear engine deck (-X)
   ]);
 
-  // 5. Tank Turret (+X barrel): chunky turret + unmistakably long steel cannon & bright muzzle brake
+  // 5. Tank Turret (+X barrel): dark gunmetal charcoal barrel + bright steel muzzle tip (pops over Red & Blue hulls!)
   const tankTurret = mergeColoredParts([
     { geo: new THREE.BoxGeometry(1.12, 0.46, 1.02), color: 0xffffff, tx: -0.06, ty: 0.96 },
-    { geo: new THREE.BoxGeometry(0.44, 0.18, 0.44), color: 0xd8e0ea, tx: -0.22, ty: 1.24 },
-    { geo: new THREE.CylinderGeometry(0.13, 0.15, 1.78, 6), color: 0xd0d8e2, tx: 1.22, ty: 0.98, rz: Math.PI * 0.5 },
-    { geo: new THREE.CylinderGeometry(0.19, 0.19, 0.28, 6), color: 0x2b303a, tx: 2.12, ty: 0.98, rz: Math.PI * 0.5 },
+    { geo: new THREE.BoxGeometry(0.44, 0.18, 0.44), color: 0x3b424c, tx: -0.22, ty: 1.24 },
+    { geo: new THREE.CylinderGeometry(0.14, 0.16, 1.82, 6), color: 0x2e3540, tx: 1.24, ty: 0.98, rz: Math.PI * 0.5 },
+    { geo: new THREE.CylinderGeometry(0.21, 0.21, 0.32, 6), color: 0xf1f5f9, tx: 2.16, ty: 0.98, rz: Math.PI * 0.5 },
   ]);
 
   // 6. Helicopter Body (+X forward): sleek gunship fuselage, cyan canopy, twin stub wings, tail boom
@@ -180,10 +180,11 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     { geo: new THREE.BoxGeometry(0.32, 0.26, 1.45), color: 0xffc300, tx: -0.1, ty: 1.55 },
   ]);
 
-  // 9b. Helicopter Empty-Ammo Reload Warning Beacon (vivid crimson/white pulsing diamond over rotor)
+  // 9b. Helicopter Empty-Ammo Reload Warning Beacon (high-contrast white/black/amber diamond — pops over Red & Blue!)
   const heliEmptyBeacon = mergeColoredParts([
-    { geo: new THREE.OctahedronGeometry(0.52, 0), color: 0xff2e2e, ty: 1.85 },
-    { geo: new THREE.BoxGeometry(0.18, 0.56, 0.18), color: 0xffffff, ty: 1.85 },
+    { geo: new THREE.OctahedronGeometry(0.62, 0), color: 0x111822, ty: 1.95 },
+    { geo: new THREE.OctahedronGeometry(0.46, 0), color: 0xffffff, ty: 1.95 },
+    { geo: new THREE.BoxGeometry(0.2, 0.74, 0.2), color: 0xffd43b, ty: 1.95 },
   ]);
 
   // 10. Barracks (4x4)
@@ -232,10 +233,10 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     { geo: new THREE.BoxGeometry(3.8, 0.42, 3.48), color: 0x3b4856, ty: 1.0 },
   ]);
 
-  // 14b. Civilian Garrison Rooftop Team Flag (pole + bold team-colored banner!)
+  // 14b. Civilian Garrison Rooftop Team Flag (tall dark iron pole + bold unmistakable team-colored banner!)
   const garrisonFlag = mergeColoredParts([
-    { geo: new THREE.CylinderGeometry(0.08, 0.08, 2.4, 5), color: 0xe2e8f0, ty: 1.2 },
-    { geo: new THREE.BoxGeometry(1.55, 0.85, 0.14), color: 0xffffff, tx: 0.82, ty: 1.92 },
+    { geo: new THREE.CylinderGeometry(0.11, 0.12, 3.2, 6), color: 0x1f2733, ty: 1.6 },
+    { geo: new THREE.BoxGeometry(2.15, 1.15, 0.22), color: 0xffffff, tx: 1.1, ty: 2.55 },
   ]);
 
   // 15. Scrap Wreckage Pile

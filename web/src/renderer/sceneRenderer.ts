@@ -31,7 +31,6 @@ import { FowOverlay } from './fowOverlay';
 import { createLowPolyGeometries, type LowPolyGeometrySet } from './geometries';
 import { ATLAS_GRID, IconIndex, createTacticalIconAtlas } from './iconAtlas';
 import {
-  AMMO_EMPTY_COLOR,
   AMMO_LOADED_COLOR,
   SCRAP_COLOR,
   SELECTION_COLOR,
@@ -605,7 +604,11 @@ export class SceneRenderer {
           nEng++;
         } else if (kind === UnitKind.Infantry) {
           if (flags & UnitFlags.Stealth) {
-            this.colorScratch.multiplyScalar(0.72);
+            this.colorScratch.multiplyScalar(0.76);
+            // Subtle crisp overhead friendly-team pip above dense pine canopies so stealth ambushers stay legible
+            if (team === localTeam && frustumH < 44) {
+              this.vfx.pushBar(x, y + 3.1, z, 1.0, 0.62, 0.36, 2, getTeamPrimaryHex(team));
+            }
           }
           this.writeMatrix(this.infantryMesh, nInf, x, y, z, rotY);
           this.infantryMesh.setColorAt(nInf, this.colorScratch);
@@ -634,10 +637,27 @@ export class SceneRenderer {
             this.heliAmmoPodsMesh.setColorAt(nHeliLoaded, AMMO_LOADED_COLOR);
             nHeliLoaded++;
           } else {
-            const pulse = 0.85 + Math.sin(this.elapsedSec * 9.0 + i) * 0.25;
-            this.writeMatrix(this.heliEmptyBeaconMesh, nHeliEmpty, x, y, z, this.elapsedSec * 2.5, pulse, pulse, pulse);
-            this.heliEmptyBeaconMesh.setColorAt(nHeliEmpty, AMMO_EMPTY_COLOR);
+            const pulse = 0.9 + Math.sin(this.elapsedSec * 9.0 + i) * 0.2;
+            this.writeMatrix(
+              this.heliEmptyBeaconMesh,
+              nHeliEmpty,
+              x,
+              y,
+              z,
+              this.elapsedSec * 2.5,
+              pulse,
+              pulse,
+              pulse
+            );
             nHeliEmpty++;
+          }
+          // Unmistakable overhead rocket ammo pip bar (works identically on Red, Blue, Gold, Emerald helis!)
+          if (frustumH < 58) {
+            if (rockets > 0) {
+              this.vfx.pushBar(x, y + 2.65, z, rockets / 8, 2.4, 0.38, 8, 0xffd43b);
+            } else {
+              this.vfx.pushBar(x, y + 2.65, z, 1.0, 2.4, 0.44, -1, 0xffd43b);
+            }
           }
           nHeli++;
         }
@@ -802,16 +822,16 @@ export class SceneRenderer {
             const flagY = kind === BuildingKind.CivilianLarge ? y + 3.05 : y + 2.55;
             const garTeamHex = getTeamPrimaryHex(team);
             this.colorScratch.setHex(garTeamHex);
-            this.writeMatrix(this.garrisonFlagMesh, nGarFlags, x + 0.4, flagY, z - 0.3, 0.35);
+            this.writeMatrix(this.garrisonFlagMesh, nGarFlags, x + 0.35, flagY, z - 0.25, 0.35);
             this.garrisonFlagMesh.setColorAt(nGarFlags, this.colorScratch);
             nGarFlags++;
             this.vfx.pushBar(
               x,
-              flagY + 2.55,
+              flagY + 3.2,
               z,
               Math.min(1, garrison / cap),
-              kind === BuildingKind.CivilianLarge ? 3.8 : 2.8,
-              0.42,
+              kind === BuildingKind.CivilianLarge ? 4.2 : 3.2,
+              0.52,
               cap,
               garTeamHex
             );
@@ -910,7 +930,7 @@ export class SceneRenderer {
       flush(this.heliRotorMesh, nHeli, false);
       flush(this.heliShadowMesh, nHeli, false);
       flush(this.heliAmmoPodsMesh, nHeliLoaded, true);
-      flush(this.heliEmptyBeaconMesh, nHeliEmpty, true);
+      flush(this.heliEmptyBeaconMesh, nHeliEmpty, false);
       flush(this.selectionRingMesh, nSelRing, false);
     }
 

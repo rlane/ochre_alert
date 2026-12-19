@@ -184,25 +184,36 @@ export class VfxLayer {
         varying float vMode;
         varying vec3 vCustomColor;
         void main() {
+          // Mode < -0.5: High-contrast Empty-Ammo Reload Warning Bar (white border + diagonal amber/black hazard stripes)
+          if (vMode < -0.5) {
+            if (vUv.x < 0.05 || vUv.x > 0.95 || vUv.y < 0.15 || vUv.y > 0.85) {
+              gl_FragColor = vec4(1.0, 1.0, 1.0, 0.98);
+              return;
+            }
+            float stripe = step(0.5, fract((vUv.x * 5.0 + vUv.y * 1.2)));
+            vec3 col = mix(vec3(0.08, 0.10, 0.14), vec3(1.0, 0.78, 0.12), stripe);
+            gl_FragColor = vec4(col, 0.98);
+            return;
+          }
           // Dark crisp border
           if (vUv.x < 0.04 || vUv.x > 0.96 || vUv.y < 0.14 || vUv.y > 0.86) {
-            gl_FragColor = vec4(0.05, 0.08, 0.12, 0.95);
+            gl_FragColor = vec4(0.04, 0.06, 0.10, 0.96);
             return;
           }
           float innerX = (vUv.x - 0.04) / 0.92;
-          // Segmented garrison occupancy pips when vMode >= 2.0 (value = capacity segments)
+          // Segmented occupancy / ammo pips when vMode >= 2.0 (value = segment count)
           if (vMode >= 2.0) {
             float segs = floor(vMode + 0.5);
             float cellPos = fract(innerX * segs);
-            if (cellPos < 0.09 || cellPos > 0.91) {
-              gl_FragColor = vec4(0.05, 0.08, 0.12, 0.94);
+            if (cellPos < 0.11 || cellPos > 0.89) {
+              gl_FragColor = vec4(0.04, 0.06, 0.10, 0.96);
               return;
             }
             if (innerX > vRatio) {
-              gl_FragColor = vec4(0.14, 0.19, 0.26, 0.85);
+              gl_FragColor = vec4(0.11, 0.15, 0.21, 0.88);
               return;
             }
-            gl_FragColor = vec4(vCustomColor, 0.98);
+            gl_FragColor = vec4(vCustomColor, 0.99);
             return;
           }
           if (innerX > vRatio) {

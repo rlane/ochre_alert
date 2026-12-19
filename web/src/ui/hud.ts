@@ -371,7 +371,7 @@ export class HudOverlay {
       this.srcBadge.className = 'badge badge-ok';
     } else if (src === 'MULTIPLAYER') {
       this.srcBadge.textContent = this.netRttMs > 0 ? `MP ${this.netRttMs}ms` : 'MP LIVE';
-      this.srcBadge.className = 'badge badge-ok';
+      this.srcBadge.className = this.netRttMs >= 100 ? 'badge badge-warn' : 'badge badge-ok';
     } else if (src === 'SPECTATOR') {
       this.srcBadge.textContent = 'SPECTATOR';
       this.srcBadge.className = 'badge badge-tactical';
