@@ -346,6 +346,7 @@ impl TerrainGrid {
     }
 
     /// Marks or clears a building's footprint in `building_occ` and bumps `obstacle_version`.
+    /// Covers every tile intersecting the exact centered AABB `[cx - fp_x/2, cx + fp_x/2] × [cz - fp_z/2, cz + fp_z/2]`.
     pub fn set_building_footprint(
         &mut self,
         building_id: u32,
@@ -355,15 +356,15 @@ impl TerrainGrid {
         fp_z: u8,
         occupy: bool,
     ) {
-        let half_x = (fp_x as i32) / 2;
-        let half_z = (fp_z as i32) / 2;
-        let bx = cx.floor() as i32;
-        let bz = cz.floor() as i32;
+        let hx = (fp_x as f32) * 0.5;
+        let hz = (fp_z as f32) * 0.5;
+        let min_x = (cx - hx + 0.01).floor() as i32;
+        let max_x = (cx + hx - 0.01).floor() as i32;
+        let min_z = (cz - hz + 0.01).floor() as i32;
+        let max_z = (cz + hz - 0.01).floor() as i32;
 
-        for dz in -half_z..(fp_z as i32 - half_z) {
-            for dx in -half_x..(fp_x as i32 - half_x) {
-                let ix = bx + dx;
-                let iz = bz + dz;
+        for iz in min_z..=max_z {
+            for ix in min_x..=max_x {
                 if self.in_bounds(ix, iz) {
                     let idx = self.index(ix as u32, iz as u32);
                     if occupy {

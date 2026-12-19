@@ -2507,7 +2507,54 @@ impl World {
                         None
                     }
                 }
-                UnitOrder::Garrison { building_id } | UnitOrder::RepairOrAssist { building_id } => {
+                UnitOrder::Garrison { building_id } => {
+                    if let Some(bi) = self.buildings.index_of(building_id) {
+                        let bkind = BuildingKind::from_u8(self.buildings.kind[bi])
+                            .unwrap_or(BuildingKind::Barracks);
+                        let alive = (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0;
+                        let cap = bkind.garrison_capacity() as usize;
+                        let my_team = self.units.team[i];
+                        let bx = self.buildings.pos_x[bi];
+                        let bz = self.buildings.pos_z[bi];
+                        let d_sq = (bx - self.units.pos_x[i]).powi(2)
+                            + (bz - self.units.pos_z[i]).powi(2);
+                        let mut friendly_inside = false;
+                        let mut enemy_inside = false;
+                        let mut enemy_revealed = false;
+                        for &uid in &self.buildings.garrison_units[bi] {
+                            if let Some(oi) = self.units.index_of(uid) {
+                                if self.units.team[oi] == my_team {
+                                    friendly_inside = true;
+                                } else {
+                                    enemy_inside = true;
+                                    if (self.units.flags[oi] & UNIT_FLAG_REVEALED) != 0 {
+                                        enemy_revealed = true;
+                                    }
+                                }
+                            }
+                        }
+                        let full = self.buildings.garrison_units[bi].len() >= cap;
+                        let known_blocked = !alive
+                            || !bkind.is_civilian()
+                            || (friendly_inside && full)
+                            || (enemy_inside && enemy_revealed)
+                            || (d_sq <= 6.5 * 6.5 && (full || enemy_inside));
+                        if known_blocked {
+                            self.units.order_queue[i].pop_front();
+                            self.units.flags[i] &= !UNIT_FLAG_MOVING;
+                            self.units.stuck_ticks[i] = 0;
+                            None
+                        } else {
+                            Some((bx, bz))
+                        }
+                    } else {
+                        self.units.order_queue[i].pop_front();
+                        self.units.flags[i] &= !UNIT_FLAG_MOVING;
+                        self.units.stuck_ticks[i] = 0;
+                        None
+                    }
+                }
+                UnitOrder::RepairOrAssist { building_id } => {
                     if let Some(bi) = self.buildings.index_of(building_id) {
                         Some((self.buildings.pos_x[bi], self.buildings.pos_z[bi]))
                     } else {
@@ -2640,17 +2687,29 @@ impl World {
                         if let Some(bi) = self.buildings.index_of(building_id) {
                             let bkind = BuildingKind::from_u8(self.buildings.kind[bi])
                                 .unwrap_or(BuildingKind::CivilianSmall);
+                            let alive = (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0;
+                            let cap = bkind.garrison_capacity() as usize;
+                            let my_team = self.units.team[i];
                             let d_sq = (self.buildings.pos_x[bi] - self.units.pos_x[i]).powi(2)
                                 + (self.buildings.pos_z[bi] - self.units.pos_z[i]).powi(2);
-                            if bkind.is_civilian() && d_sq <= 4.5 * 4.5 {
-                                let cap = bkind.garrison_capacity() as usize;
-                                let my_team = self.units.team[i];
-                                let enemy_inside = self.buildings.garrison_units[bi].iter().any(|&uid| {
-                                    self.units
-                                        .index_of(uid)
-                                        .is_some_and(|oi| self.units.team[oi] != my_team)
-                                });
-                                if !enemy_inside && self.buildings.garrison_units[bi].len() < cap {
+                            let mut friendly_inside = false;
+                            let mut enemy_inside = false;
+                            for &uid in &self.buildings.garrison_units[bi] {
+                                if let Some(oi) = self.units.index_of(uid) {
+                                    if self.units.team[oi] == my_team {
+                                        friendly_inside = true;
+                                    } else {
+                                        enemy_inside = true;
+                                    }
+                                }
+                            }
+                            let full = self.buildings.garrison_units[bi].len() >= cap;
+                            if !alive || !bkind.is_civilian() || (friendly_inside && full) {
+                                self.units.order_queue[i].pop_front();
+                                self.units.flags[i] &= !UNIT_FLAG_MOVING;
+                                self.units.stuck_ticks[i] = 0;
+                            } else if d_sq <= 4.5 * 4.5 {
+                                if !enemy_inside && !full {
                                     let uid = self.units.ids[i];
                                     self.buildings.garrison_units[bi].push(uid);
                                     self.buildings.garrison_count[bi] =
@@ -2663,10 +2722,19 @@ impl World {
                                     self.units.flags[i] |= UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH;
                                     self.units.flags[i] &= !(UNIT_FLAG_MOVING | UNIT_FLAG_FORTIFIED);
                                     self.counters.garrisons_entered += 1;
+                                } else {
+                                    self.units.flags[i] &= !UNIT_FLAG_MOVING;
                                 }
+                                self.units.stuck_ticks[i] = 0;
+                                self.units.order_queue[i].pop_front();
+                            } else if d_sq <= 6.5 * 6.5 && (full || enemy_inside) {
+                                self.units.flags[i] &= !UNIT_FLAG_MOVING;
+                                self.units.stuck_ticks[i] = 0;
                                 self.units.order_queue[i].pop_front();
                             }
                         } else {
+                            self.units.flags[i] &= !UNIT_FLAG_MOVING;
+                            self.units.stuck_ticks[i] = 0;
                             self.units.order_queue[i].pop_front();
                         }
                     } else {
@@ -3627,6 +3695,27 @@ fn step_single_match_unit(
                     steer_z /= slen;
                 }
 
+                let margin = kind.footprint_clearance_margin();
+                let can_move_to = |cx: f32, cz: f32| -> bool {
+                    kind.is_air()
+                        || is_unit_footprint_fully_clear(
+                            terrain, buildings, spatial, kind, cx, cz, margin,
+                        )
+                };
+
+                // If a unit has been pinched for >= 10 ticks against a building/forest corner,
+                // peel tangentially around the obstacle with a steady per-unit side bias (no thrash).
+                if !kind.is_air() && units.stuck_ticks.get(i).copied().unwrap_or(0) >= 10 {
+                    let sign = if (units.ids[i] & 1) == 0 {
+                        1.0_f32
+                    } else {
+                        -1.0_f32
+                    };
+                    let peel_ang = steer_z.atan2(steer_x) + sign * 0.95;
+                    steer_x = peel_ang.cos();
+                    steer_z = peel_ang.sin();
+                }
+
                 let desired_heading = steer_z.atan2(steer_x);
                 hull = turn_toward(hull, desired_heading, kind.hull_turn_rate() * dt);
 
@@ -3636,14 +3725,6 @@ fn step_single_match_unit(
                 let step_vz = hull.sin() * speed;
                 let cand_x = (pos_x + step_vx * dt).clamp(min_b, max_x);
                 let cand_z = (pos_z + step_vz * dt).clamp(min_b, max_z);
-
-                let margin = kind.footprint_clearance_margin();
-                let can_move_to = |cx: f32, cz: f32| -> bool {
-                    kind.is_air()
-                        || is_unit_footprint_fully_clear(
-                            terrain, buildings, spatial, kind, cx, cz, margin,
-                        )
-                };
 
                 if can_move_to(cand_x, cand_z) {
                     pos_x = cand_x;

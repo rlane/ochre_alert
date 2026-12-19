@@ -963,4 +963,63 @@ mod tests {
         assert_eq!(o_empty, NEUTRAL_ID);
         assert_eq!(g_empty, 0);
     }
+
+    #[test]
+    fn garrison_order_clears_when_civilian_building_is_full() {
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let civ_bi = (0..w.buildings.len())
+            .find(|&bi| {
+                BuildingKind::from_u8(w.buildings.kind[bi]) == Some(BuildingKind::CivilianSmall)
+            })
+            .expect("match map should have a CivilianSmall building");
+        let civ_id = w.buildings.ids[civ_bi];
+        let cx = w.buildings.pos_x[civ_bi];
+        let cz = w.buildings.pos_z[civ_bi];
+        let cap = BuildingKind::CivilianSmall.garrison_capacity() as usize;
+
+        // Spawn cap + 6 Team 0 Infantry around the civilian house and order ALL of them to garrison
+        let mut inf_ids = Vec::with_capacity(cap + 6);
+        for k in 0..(cap + 6) {
+            let ang = (k as f32) * std::f32::consts::TAU / ((cap + 6) as f32);
+            let id = w.spawn_match_unit(
+                UnitKind::Infantry,
+                0,
+                0,
+                cx + ang.cos() * 6.0,
+                cz + ang.sin() * 6.0,
+                0.0,
+            );
+            inf_ids.push(id);
+        }
+        w.apply_player_command(PlayerCommand::Garrison {
+            player_id: 0,
+            unit_ids: inf_ids.clone(),
+            building_id: civ_id,
+            shift_queue: false,
+        });
+
+        for _ in 0..80 {
+            w.step();
+        }
+
+        let b_idx = w.buildings.index_of(civ_id).unwrap();
+        assert_eq!(
+            w.buildings.garrison_count[b_idx] as usize, cap,
+            "civilian building should be completely full"
+        );
+        // Every remaining un-garrisoned Infantry must have cleared its Garrison order & not be stuck
+        let remaining_with_garrison = inf_ids
+            .iter()
+            .filter_map(|&uid| w.units.index_of(uid))
+            .filter(|&ui| (w.units.flags[ui] & crate::types::UNIT_FLAG_GARRISONED) == 0)
+            .filter(|&ui| !w.units.order_queue[ui].is_empty())
+            .count();
+        assert_eq!(
+            remaining_with_garrison, 0,
+            "excess Infantry must clear their Garrison order once building reaches capacity"
+        );
+        let tel = w.compute_pathing_telemetry();
+        assert_eq!(tel.stuck_moving_count, 0);
+        assert_eq!(tel.footprint_building_violations, 0);
+    }
 }

@@ -307,8 +307,8 @@ fn build_cost_grid(
             }
 
             let cost = if footprint_sub == 0 {
-                // Fallback: allow nav cell if all 4 sub-tiles are passable and center clears
-                if passable_sub == 4 {
+                // Infantry (diameter 1.1) can still pass a full 2×2 open corridor; Tanks (diameter 2.5) cannot
+                if !is_tank && passable_sub == 4 {
                     best_cost.saturating_add(edge_penalty)
                 } else {
                     u16::MAX
