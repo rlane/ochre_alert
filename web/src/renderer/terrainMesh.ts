@@ -111,15 +111,20 @@ export function buildTerrainVisuals(
     }
   }
 
-  // Helper: computes shoreline proximity [0..1] for a water quad corner (vx, vz)
+  // Helper: computes smooth shoreline proximity [0..1] for a water quad corner (vx, vz)
+  // Uses a 4-cell land count so single-corner diagonal contacts stay soft instead of spiky wedges
   const waterCornerShore = (vx: number, vz: number): number => {
+    let landNeighbors = 0;
     for (let dz = -1; dz <= 0; dz++) {
       for (let dx = -1; dx <= 0; dx++) {
         const k = cellKindAt(vx + dx, vz + dz);
-        if (isLandKind(k)) return 1.0;
+        if (isLandKind(k)) landNeighbors++;
       }
     }
-    return 0.0;
+    if (landNeighbors === 0) return 0.0;
+    if (landNeighbors === 1) return 0.34;
+    if (landNeighbors === 2) return 0.78;
+    return 1.0;
   };
 
   const pushWaterQuad = (x: number, z: number): void => {
@@ -432,24 +437,36 @@ float hash21(vec2 p) {
         varying vec2 vWxz;
         varying float vShore;
         void main() {
-          // Deep RA2 slate-navy river center transitioning to turquoise shoal + crisp shore foam
-          vec3 deepCol = vec3(0.07, 0.24, 0.42);
-          vec3 midCol = vec3(0.11, 0.36, 0.58);
-          vec3 shoalCol = vec3(0.26, 0.62, 0.76);
-          vec3 foamCol = vec3(0.76, 0.91, 0.98);
+          // True linear-space deep RA2 slate-navy river colors (encoded once by <colorspace_fragment>)
+          vec3 deepCol = vec3(0.011, 0.044, 0.115);
+          vec3 midCol = vec3(0.020, 0.082, 0.185);
+          vec3 shoalCol = vec3(0.042, 0.155, 0.255);
+          vec3 foamCol = vec3(0.18, 0.31, 0.41);
 
-          float w1 = sin(vWxz.x * 1.45 + vWxz.y * 0.95 + uTime * 1.6);
-          float w2 = cos(vWxz.x * 0.85 - vWxz.y * 1.65 - uTime * 1.2);
-          float ripple = (w1 * 0.5 + w2 * 0.5);
-          float glint = smoothstep(0.68, 0.96, ripple) * 0.14;
+          // Anisotropic multi-octave flowing river streaks (zero circular polka-dot peaks at any zoom!)
+          vec2 flowUv = vec2(
+            vWxz.x * 0.68 + vWxz.y * 0.73,
+            -vWxz.x * 0.73 + vWxz.y * 0.68
+          );
+          float warp = sin(flowUv.x * 0.26 + flowUv.y * 0.39 + uTime * 0.42) * 0.58;
+          float s1 = sin(flowUv.x * 0.38 + flowUv.y * 1.48 + warp + uTime * 1.10);
+          float s2 = sin(flowUv.x * 0.67 - flowUv.y * 1.08 + uTime * 0.78 + 1.7);
+          float s3 = sin(flowUv.x * 1.12 + flowUv.y * 2.28 - uTime * 1.35 + warp * 0.65);
+          float wave = s1 * 0.48 + s2 * 0.32 + s3 * 0.20;
 
-          vec3 col = mix(deepCol, midCol, clamp(0.45 + ripple * 0.22 + vShore * 0.35, 0.0, 1.0));
-          col = mix(col, shoalCol, smoothstep(0.35, 0.88, vShore) * 0.68);
-          float foamBand = smoothstep(0.84, 0.99, vShore + ripple * 0.06);
-          col = mix(col, foamCol, foamBand * 0.52);
-          col += vec3(0.55, 0.82, 1.0) * glint;
+          // Subtle elongated flow ribbons along the current
+          float ribbon = 0.5 + 0.5 * sin(flowUv.y * 1.95 + warp * 1.35 + flowUv.x * 0.20 + uTime * 0.92);
+          float sheen = ribbon * ribbon * ribbon * (0.55 + 0.45 * s2) * 0.024;
 
-          gl_FragColor = vec4(col, 0.94);
+          vec3 col = mix(deepCol, midCol, clamp(0.42 + wave * 0.24 + vShore * 0.28, 0.0, 1.0));
+          col = mix(col, shoalCol, smoothstep(0.22, 0.92, vShore) * 0.52);
+
+          // Soft, narrow organic shoreline rim (no spiky white diagonal sawtooth triangles)
+          float foamBand = smoothstep(0.76, 0.98, vShore + wave * 0.035);
+          col = mix(col, foamCol, foamBand * 0.24);
+          col += vec3(0.22, 0.42, 0.58) * sheen;
+
+          gl_FragColor = vec4(col, 0.95);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }

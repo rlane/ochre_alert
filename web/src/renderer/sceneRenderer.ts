@@ -160,7 +160,15 @@ export class SceneRenderer {
   private readonly tankWasShooting = new Uint8Array(8192);
   private readonly trackedBuildings = new Map<
     number,
-    { x: number; y: number; z: number; kind: BuildingKind; fpX: number; seenFrame: number }
+    {
+      x: number;
+      y: number;
+      z: number;
+      kind: BuildingKind;
+      fpX: number;
+      seenFrame: number;
+      burningSeeded: boolean;
+    }
   >();
   private elapsedSec = 0;
   private frameCounter = 0;
@@ -975,20 +983,22 @@ attribute float aTeamMask;`
 
       // Track live buildings across frames so multi-tick steps that overwrite one-shot
       // BuildingCollapse FX events still reliably leave persistent low-poly rubble piles.
+      let trackedInfo = entityId > 0 ? this.trackedBuildings.get(entityId) : undefined;
       if (!isRuined && entityId > 0) {
-        const existing = this.trackedBuildings.get(entityId);
-        if (existing) {
-          existing.seenFrame = this.frameCounter;
+        if (trackedInfo) {
+          trackedInfo.seenFrame = this.frameCounter;
         } else {
           const fpX = (flagsSize >>> 16) & 0xff;
-          this.trackedBuildings.set(entityId, {
+          trackedInfo = {
             x,
             y,
             z,
             kind,
             fpX: fpX > 0 ? fpX : kind === BuildingKind.CivilianLarge || kind === BuildingKind.Factory ? 4 : 3,
             seenFrame: this.frameCounter,
-          });
+            burningSeeded: false,
+          };
+          this.trackedBuildings.set(entityId, trackedInfo);
         }
       }
 
@@ -1009,6 +1019,8 @@ attribute float aTeamMask;`
           this.colorScratch.setHex(0x4b4843);
         } else if (bFlags & BuildingFlags.UnderConstruction) {
           this.colorScratch.multiplyScalar(0.75);
+        } else if (hpRatio < 0.5) {
+          this.colorScratch.multiplyScalar(hpRatio < 0.3 ? 0.68 : 0.82);
         }
         if (!inLiveVision) {
           this.colorScratch.multiplyScalar(0.5);
@@ -1052,14 +1064,22 @@ attribute float aTeamMask;`
               this.helipadMesh.setColorAt(nHelipad, this.colorScratch);
               nHelipad++;
               break;
-            case BuildingKind.CivilianSmall:
+            case BuildingKind.CivilianSmall: {
               this.writeMatrix(this.civSmallMesh, nCivSmall, x, y, z, yaw, 1, heightScale, 1);
+              this.colorScratch.setHex(hpRatio < 0.3 ? 0x6f6862 : hpRatio < 0.5 ? 0x8e867f : 0xffffff);
+              if (!inLiveVision) this.colorScratch.multiplyScalar(0.5);
+              this.civSmallMesh.setColorAt(nCivSmall, this.colorScratch);
               nCivSmall++;
               break;
-            case BuildingKind.CivilianLarge:
+            }
+            case BuildingKind.CivilianLarge: {
               this.writeMatrix(this.civLargeMesh, nCivLarge, x, y, z, yaw, 1, heightScale, 1);
+              this.colorScratch.setHex(hpRatio < 0.3 ? 0x6f6862 : hpRatio < 0.5 ? 0x8e867f : 0xffffff);
+              if (!inLiveVision) this.colorScratch.multiplyScalar(0.5);
+              this.civLargeMesh.setColorAt(nCivLarge, this.colorScratch);
               nCivLarge++;
               break;
+            }
           }
         }
 
@@ -1071,15 +1091,31 @@ attribute float aTeamMask;`
 
         // Building HP / Construction / Garrison bars + RA2 burning/smoking <50% HP damage storytelling
         if (!isRuined && frustumH < 72) {
+          if (hpRatio >= 0.52 && trackedInfo && trackedInfo.burningSeeded) {
+            trackedInfo.burningSeeded = false;
+          }
           if (
             hpRatio < 0.5 &&
             (bFlags & BuildingFlags.UnderConstruction) === 0 &&
-            inLiveVision &&
-            ((this.frameCounter + i * 5) % (hpRatio < 0.28 ? 8 : 14)) === 0
+            inLiveVision
           ) {
             const topY =
-              kind === BuildingKind.CivilianLarge || kind === BuildingKind.Factory ? y + 2.9 : y + 2.1;
-            this.vfx.spawnDamageFire(x, topY, z, hpRatio < 0.32);
+              kind === BuildingKind.CivilianLarge || kind === BuildingKind.Factory ? y + 2.95 : y + 2.15;
+            const intense = hpRatio < 0.3;
+            const burnCadence = intense ? 3 : 5;
+            const needsInitialSeed = trackedInfo !== undefined && !trackedInfo.burningSeeded;
+            if (needsInitialSeed && trackedInfo) {
+              trackedInfo.burningSeeded = true;
+              // Seed an immediate rising dark smoke column + roof flame on the first damaged frame
+              this.vfx.spawnSmokePuff(x - 0.35, topY + 0.55, z + 0.2, 0.45, 1.35, 1.45, 0.08);
+              this.vfx.spawnSmokePuff(x + 0.25, topY + 1.25, z - 0.25, 0.62, 1.48, 1.35, 0.11);
+              this.vfx.spawnDamageFire(x, topY, z, intense);
+            } else if ((this.frameCounter + i * 3) % burnCadence === 0) {
+              const slot = (this.frameCounter + i) % 3;
+              const ox = slot === 0 ? -0.45 : slot === 1 ? 0.48 : 0.0;
+              const oz = slot === 0 ? 0.35 : slot === 1 ? -0.32 : -0.42;
+              this.vfx.spawnDamageFire(x + ox, topY, z + oz, intense);
+            }
           }
           const barW = kind === BuildingKind.Factory ? 4.4 : 3.2;
           const barH = 0.36;
@@ -1245,8 +1281,8 @@ attribute float aTeamMask;`
       flush(this.barracksMesh, nBarracks, true);
       flush(this.factoryMesh, nFactory, true);
       flush(this.helipadMesh, nHelipad, true);
-      flush(this.civSmallMesh, nCivSmall, false);
-      flush(this.civLargeMesh, nCivLarge, false);
+      flush(this.civSmallMesh, nCivSmall, true);
+      flush(this.civLargeMesh, nCivLarge, true);
       flush(this.ruinedRubbleMesh, nRuinedRubble, false);
       flush(this.garrisonFlagMesh, nGarFlags, true);
       flush(this.scrapMesh, nScrap3D, false);

@@ -889,23 +889,33 @@ export class VfxLayer {
   }
 
   public spawnDamageFire(x: number, y: number, z: number, intense = false): void {
-    // Rising dark charcoal smoke plume + warm flickering fire embers on <50% HP buildings
+    // Rich rising dark charcoal smoke plume + vivid flickering orange-amber fire on <50% HP buildings
     this.spawnSmokePuff(
       x,
-      y,
+      y + 0.15,
       z,
-      intense ? 0.34 : 0.24,
-      intense ? 1.25 : 0.92,
-      intense ? 1.15 : 0.9,
-      intense ? 0.14 : 0.22
+      intense ? 0.44 : 0.34,
+      intense ? 1.52 : 1.22,
+      intense ? 1.7 : 1.4,
+      intense ? 0.05 : 0.09
+    );
+    // Warm orange roof flame core visible on every <50% HP burn pulse (longer-lived so visible even at 10 FPS)
+    this.spawnMuzzleFlash(
+      x + (this.nextRand() - 0.5) * 0.75,
+      y + 0.2,
+      z + (this.nextRand() - 0.5) * 0.75,
+      intense ? 0.76 : 0.52,
+      intense ? 0xff5a1f : 0xff8c24,
+      intense ? 0.36 : 0.28
     );
     if (intense) {
       this.spawnMuzzleFlash(
-        x + (this.nextRand() - 0.5) * 0.7,
-        y + 0.15,
-        z + (this.nextRand() - 0.5) * 0.7,
-        0.52,
-        0xff6b2b
+        x + (this.nextRand() - 0.5) * 1.15,
+        y + 0.38,
+        z + (this.nextRand() - 0.5) * 1.15,
+        0.5,
+        0xffb703,
+        0.26
       );
     }
   }
@@ -918,7 +928,14 @@ export class VfxLayer {
     return this.rubbleCount;
   }
 
-  public spawnMuzzleFlash(x: number, y: number, z: number, scale = 0.55, colorHex = 0xfff3bf): void {
+  public spawnMuzzleFlash(
+    x: number,
+    y: number,
+    z: number,
+    scale = 0.55,
+    colorHex = 0xfff3bf,
+    maxAge = 0.09
+  ): void {
     const slot = this.muzzleFlashes[this.muzzleWriteIdx];
     this.muzzleWriteIdx = (this.muzzleWriteIdx + 1) % MAX_MUZZLE_FLASHES;
     slot.active = true;
@@ -926,7 +943,7 @@ export class VfxLayer {
     slot.y = y;
     slot.z = z;
     slot.age = 0;
-    slot.maxAge = 0.09;
+    slot.maxAge = maxAge;
     slot.scale = scale;
     slot.colorHex = colorHex;
   }
@@ -1150,13 +1167,18 @@ export class VfxLayer {
         continue;
       }
       const t = m.age / m.maxAge;
-      const sc = m.scale * (1.15 - t * 0.85);
-      this.pos3.set(m.x, m.y, m.z);
+      const isFire = m.maxAge > 0.12;
+      const sc = isFire
+        ? m.scale * (1.05 - t * 0.55)
+        : m.scale * (1.15 - t * 0.85);
+      this.pos3.set(m.x, isFire ? m.y + t * 0.45 : m.y, m.z);
       this.quat.identity();
-      this.scale3.set(sc, sc, sc);
+      this.scale3.set(sc, isFire ? sc * 1.28 : sc, sc);
       this.m4.compose(this.pos3, this.quat, this.scale3);
       this.muzzleFlashMesh.setMatrixAt(nMuz, this.m4);
-      this.colorScratch.setHex(t < 0.45 ? 0xffffff : m.colorHex);
+      this.colorScratch.setHex(
+        isFire ? (t < 0.24 ? 0xffd166 : m.colorHex) : t < 0.45 ? 0xffffff : m.colorHex
+      );
       this.muzzleFlashMesh.setColorAt(nMuz, this.colorScratch);
       nMuz++;
     }
@@ -1183,7 +1205,7 @@ export class VfxLayer {
       s.vy *= 0.96;
       const sc = s.startScale + (s.endScale - s.startScale) * t;
       const fade = 1.0 - t * 0.72;
-      const grey = s.shade * fade + (1.0 - fade) * 0.22;
+      const grey = s.shade * fade + (1.0 - fade) * 0.14;
       this.pos3.set(s.x, s.y, s.z);
       this.quat.identity();
       this.scale3.set(sc, sc * 0.82, sc);
