@@ -170,22 +170,72 @@ export async function runMpPlaytest({
       await realDragBox(session, 440, 220, 840, 480, 'left');
       await realClickScreen(session, 760, 320, 'right');
 
-      // Capture 6-frame 0.15s real-time burst strip under impaired 120ms ± 30ms latency!
-      const burstFrames = [];
-      for (let f = 0; f < 6; f++) {
-        const st = await session.page.evaluate(() => window.__RTS__.getStatus());
-        const buf = await session.page.screenshot({ type: 'png' });
-        burstFrames.push({
-          label: `MP t+${(f * 0.15).toFixed(2)}s`,
-          subtitle: `t#${st.tick} rtt:${Math.round(st.rttMs)}ms d:${st.deltaCount} u:${st.unitCount}`,
-          buffer: buf,
-        });
-        if (f < 5) await new Promise((r) => setTimeout(r, 150));
+      // Capture 6-frame true 0.15s real-time burst strip under impaired 120ms ± 30ms latency!
+      // Copy WebGL canvas into 6 offscreen 2D canvases inside RAF first (fast, ~15ms/frame)
+      // and defer PNG encoding until after the burst so live server ticks advance ~3 ticks/frame!
+      const rawBurst = await session.page.evaluate(async () => {
+        const src = document.getElementById('viewport');
+        const captures = [];
+        const start = performance.now();
+        for (let f = 0; f < 6; f++) {
+          const target = start + f * 150;
+          while (performance.now() < target) {
+            await new Promise((r) => requestAnimationFrame(r));
+          }
+          const rec = await new Promise((resolve) =>
+            requestAnimationFrame(() => {
+              const c = document.createElement('canvas');
+              c.width = 640;
+              c.height = 360;
+              const g = c.getContext('2d');
+              if (g && src) {
+                g.drawImage(src, 0, 0, 640, 360);
+              }
+              const st = window.__RTS__.getStatus();
+              resolve({
+                canvas: c,
+                elapsedMs: Math.round(performance.now() - start),
+                tick: st.tick,
+                rttMs: Math.round(st.rttMs),
+                deltaCount: st.deltaCount,
+                unitCount: st.unitCount,
+              });
+            })
+          );
+          captures.push(rec);
+        }
+        return captures.map((cap) => ({
+          elapsedMs: cap.elapsedMs,
+          tick: cap.tick,
+          rttMs: cap.rttMs,
+          deltaCount: cap.deltaCount,
+          unitCount: cap.unitCount,
+          dataUrl: cap.canvas.toDataURL('image/png'),
+        }));
+      });
+
+      const burstFrames = rawBurst.map((cap, f) => ({
+        label: `MP t+${(cap.elapsedMs / 1000).toFixed(2)}s`,
+        subtitle: `t#${cap.tick} rtt:${cap.rttMs}ms d:${cap.deltaCount} u:${cap.unitCount}`,
+        buffer: Buffer.from(cap.dataUrl.replace(/^data:image\/png;base64,/, ''), 'base64'),
+      }));
+
+      // Verify burst tick spacing stayed sub-second (not multi-second screenshot stall!)
+      const tickSpan =
+        rawBurst.length >= 2 ? rawBurst[rawBurst.length - 1].tick - rawBurst[0].tick : 0;
+      if (tickSpan > 45) {
+        addFinding(
+          result,
+          'P1',
+          '@web-frontend',
+          'MP_BURST_SPAN_TOO_WIDE',
+          `6-frame MP burst spanned ${tickSpan} ticks (expected <= 45 ticks for sub-second continuity)`
+        );
       }
 
       const burstPath = path.join(outDir, 'burst_mp_impaired_120ms.png');
       await renderBurstStrip(browser, burstFrames, burstPath, {
-        title: `MP 32p (${rttMs}ms ± ${jitterMs}ms RTT) — 0.15s Live Motion Burst`,
+        title: `MP 32p (${rttMs}ms ± ${jitterMs}ms RTT) — 0.15s Live Motion Burst (span=${tickSpan}t)`,
         blind: false,
       });
       result.filmstrips.push(burstPath);
