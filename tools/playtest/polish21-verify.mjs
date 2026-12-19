@@ -563,6 +563,16 @@ async function main() {
             .map((u) => ({ id: u.entityId, x: Number(u.x.toFixed(2)), y: Number(u.y.toFixed(2)), z: Number(u.z.toFixed(2)) }));
         });
         res.metrics.infantryOnBridge = bridgeInfSample;
+        const dippedOnBridge = bridgeInfSample.filter((u) => u.x >= 125 && u.x <= 132 && u.y < 0.9);
+        if (dippedOnBridge.length > 0) {
+          addFinding(
+            res,
+            'P1',
+            '@rust-sim',
+            'P21_18_INFANTRY_BRIDGE_DIP',
+            `${dippedOnBridge.length} Infantry on bridge deck dipped below deck height (y < 0.90): ${JSON.stringify(dippedOnBridge.slice(0, 3))}`
+          );
+        }
 
         const infClosePath = path.join(outDir, 'p21_infantry_bridge_closeup.png');
         const firstBuf = await sess.page.screenshot({ type: 'png' });
