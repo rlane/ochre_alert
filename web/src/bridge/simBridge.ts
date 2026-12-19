@@ -33,16 +33,18 @@ declare const __HAS_WASM_PKG__: boolean;
 
 export interface PathingTelemetryReport {
   tick: number;
-  total_units: number;
-  moving_units: number;
-  stuck_units: number;
-  heading_jitter_units: number;
+  unit_count: number;
+  moving_count: number;
+  stuck_moving_count: number;
+  heading_jitter_count: number;
   ground_overlap_pairs: number;
+  severe_ground_overlap_pairs: number;
   air_overlap_pairs: number;
-  severe_overlap_pairs: number;
-  worst_overlap_dist: number;
-  illegal_terrain_units: number;
-  building_overlap_units: number;
+  severe_air_overlap_pairs: number;
+  worst_overlap_ratio: number;
+  min_neighbor_dist: number;
+  illegal_terrain_count: number;
+  building_overlap_count: number;
   avg_arrival_spread: number;
   [key: string]: unknown;
 }
@@ -445,7 +447,13 @@ export class SimBridge {
       this.wasmViewCache = [null, null];
     }
     let cached = this.wasmViewCache[idx];
-    if (!cached || cached.headerU32.byteOffset !== ptrs.headerPtr) {
+    if (
+      !cached ||
+      cached.headerU32.byteOffset !== ptrs.headerPtr ||
+      cached.terrainHeights.byteOffset !== ptrs.terrainHeightsPtr ||
+      cached.terrainTypes.byteOffset !== ptrs.terrainTypesPtr ||
+      cached.fowGrid.byteOffset !== ptrs.fowGridPtr
+    ) {
       cached = attachSnapshotViews(backing, isShared, ptrs);
       this.wasmViewCache[idx] = cached;
     }
@@ -636,11 +644,13 @@ export class SimBridge {
     const u32 = this.views.unitsU32;
     let moving = 0;
     let groundOverlap = 0;
+    let severeGround = 0;
     let airOverlap = 0;
-    let severeOverlap = 0;
-    let worstOverlap = 0;
+    let severeAir = 0;
+    let worstRatio = 0;
+    let minNeighbor = 999;
 
-    const rad = (k: UnitKind) => (k === UnitKind.Tank ? 1.25 : k === UnitKind.Helicopter ? 1.15 : 0.5);
+    const rad = (k: UnitKind) => (k === UnitKind.Tank ? 1.25 : k === UnitKind.Helicopter ? 1.2 : 0.55);
 
     for (let i = 0; i < count; i++) {
       const bi = i * UNIT_STRIDE_WORDS;
@@ -663,29 +673,36 @@ export class SimBridge {
         const dz = f32[bj + UnitWord.PosZ] - zi;
         const minD = ri + rad(kj);
         const d2 = dx * dx + dz * dz;
-        if (d2 < minD * minD) {
-          const d = Math.sqrt(d2);
-          const pen = minD - d;
-          if (airI) airOverlap++;
-          else groundOverlap++;
-          if (pen > minD * 0.45) severeOverlap++;
-          if (pen > worstOverlap) worstOverlap = pen;
+        const d = Math.sqrt(d2);
+        if (d < minNeighbor) minNeighbor = d;
+        if (d < minD) {
+          const ratio = (minD - d) / minD;
+          if (airI) {
+            airOverlap++;
+            if (ratio > 0.35) severeAir++;
+          } else {
+            groundOverlap++;
+            if (ratio > 0.35) severeGround++;
+          }
+          if (ratio > worstRatio) worstRatio = ratio;
         }
       }
     }
 
     return {
       tick: this.getTick(),
-      total_units: count,
-      moving_units: moving,
-      stuck_units: 0,
-      heading_jitter_units: 0,
+      unit_count: count,
+      moving_count: moving,
+      stuck_moving_count: 0,
+      heading_jitter_count: 0,
       ground_overlap_pairs: groundOverlap,
+      severe_ground_overlap_pairs: severeGround,
       air_overlap_pairs: airOverlap,
-      severe_overlap_pairs: severeOverlap,
-      worst_overlap_dist: worstOverlap,
-      illegal_terrain_units: 0,
-      building_overlap_units: 0,
+      severe_air_overlap_pairs: severeAir,
+      worst_overlap_ratio: worstRatio,
+      min_neighbor_dist: minNeighbor === 999 ? 0 : minNeighbor,
+      illegal_terrain_count: 0,
+      building_overlap_count: 0,
       avg_arrival_spread: 0,
     };
   }
