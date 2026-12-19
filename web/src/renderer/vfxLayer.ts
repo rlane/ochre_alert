@@ -216,6 +216,7 @@ export class VfxLayer {
   private craterCount = 0;
 
   private readonly rubbleMesh: THREE.InstancedMesh;
+  private readonly rubbleXZ = new Float32Array(MAX_RUBBLE_PILES * 2);
   private rubbleWriteIdx = 0;
   private rubbleCount = 0;
   private vfxRandState = 0x9e3779b9;
@@ -922,11 +923,24 @@ export class VfxLayer {
     this.craterMesh.instanceMatrix.needsUpdate = true;
   }
 
+  public hasRubbleNear(x: number, z: number, radius = 2.0): boolean {
+    const r2 = radius * radius;
+    for (let i = 0; i < this.rubbleCount; i++) {
+      const dx = this.rubbleXZ[i * 2] - x;
+      const dz = this.rubbleXZ[i * 2 + 1] - z;
+      if (dx * dx + dz * dz <= r2) return true;
+    }
+    return false;
+  }
+
   public spawnRubblePile(x: number, y: number, z: number, scale = 1.0): void {
+    if (this.hasRubbleNear(x, z, 1.8)) return;
     const idx = this.rubbleWriteIdx;
     this.rubbleWriteIdx = (this.rubbleWriteIdx + 1) % MAX_RUBBLE_PILES;
     if (this.rubbleCount < MAX_RUBBLE_PILES) this.rubbleCount++;
 
+    this.rubbleXZ[idx * 2] = x;
+    this.rubbleXZ[idx * 2 + 1] = z;
     this.pos3.set(x, Math.max(0.32, y), z);
     this.quat.setFromAxisAngle(this.upAxis, this.nextRand() * Math.PI * 2);
     this.scale3.set(scale, scale, scale);

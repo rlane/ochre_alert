@@ -152,9 +152,13 @@ export class SceneRenderer {
   private readonly camRight = new THREE.Vector3();
   private readonly camUp = new THREE.Vector3();
 
-  // Pre-allocated animation state (zero GC per frame)
+  // Pre-allocated animation & persistent rubble tracking (zero GC per frame)
   private readonly tankRecoil = new Float32Array(8192);
   private readonly tankWasShooting = new Uint8Array(8192);
+  private readonly trackedBuildings = new Map<
+    number,
+    { x: number; y: number; z: number; kind: BuildingKind; fpX: number; seenFrame: number }
+  >();
   private elapsedSec = 0;
   private frameCounter = 0;
   private lastFxTick = -1;
@@ -469,6 +473,7 @@ export class SceneRenderer {
     this.fowOverlay = new FowOverlay(mapW, mapH, this.sim.views.terrainHeights);
     this.scene.add(this.fowOverlay.mesh);
     this.vfx.clearPersistentDecals();
+    this.trackedBuildings.clear();
     this.tankRecoil.fill(0);
     this.tankWasShooting.fill(0);
     this.lastFxTick = -1;
@@ -881,6 +886,25 @@ export class SceneRenderer {
         this.sim.isBuildingSelected(entityId) || (bFlags & BuildingFlags.Selected) !== 0;
       const isRuined = (bFlags & BuildingFlags.Ruined) !== 0;
 
+      // Track live buildings across frames so multi-tick steps that overwrite one-shot
+      // BuildingCollapse FX events still reliably leave persistent low-poly rubble piles.
+      if (!isRuined && entityId > 0) {
+        const existing = this.trackedBuildings.get(entityId);
+        if (existing) {
+          existing.seenFrame = this.frameCounter;
+        } else {
+          const fpX = (flagsSize >>> 16) & 0xff;
+          this.trackedBuildings.set(entityId, {
+            x,
+            y,
+            z,
+            kind,
+            fpX: fpX > 0 ? fpX : kind === BuildingKind.CivilianLarge || kind === BuildingKind.Factory ? 4 : 3,
+            seenFrame: this.frameCounter,
+          });
+        }
+      }
+
       // Explored shroud keeps buildings visible (dimmed); unexplored hides structures
       const inLiveVision = team === localTeam || this.isCellVisible(x, z);
       if (!inLiveVision && !this.isCellExplored(x, z)) continue;
@@ -1025,6 +1049,24 @@ export class SceneRenderer {
             baseIconScale * mult * 1.35,
             SELECTION_COLOR
           );
+        }
+      }
+    }
+
+    // Detect any previously alive buildings destroyed between rendered frames
+    // (including inside multi-tick stepTicks/catch-up bursts) and spawn persistent rubble.
+    if (this.trackedBuildings.size > 0) {
+      for (const [bId, info] of this.trackedBuildings) {
+        if (info.seenFrame === this.frameCounter) continue;
+        this.trackedBuildings.delete(bId);
+        if (
+          this.isCellExplored(info.x, info.z) &&
+          !this.vfx.hasRubbleNear(info.x, info.z, 1.8)
+        ) {
+          const rScale = Math.max(0.92, Math.min(1.5, info.fpX / 3.4));
+          this.vfx.spawnRubblePile(info.x, info.y, info.z, rScale);
+          this.vfx.spawnExplosion(info.x, info.y + 0.4, info.z, 4.2, 0xff4d4d, true);
+          this.sfx?.playWorld('collapse', info.x, info.z, 1.15);
         }
       }
     }
