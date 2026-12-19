@@ -43,6 +43,7 @@ const BUILDING_NAMES: Record<BuildingKind, string> = {
   [BuildingKind.Helipad]: 'Helipad',
   [BuildingKind.CivilianSmall]: 'Civilian House',
   [BuildingKind.CivilianLarge]: 'Civilian Block',
+  [BuildingKind.OilDerrick]: 'Oil Derrick',
 };
 
 /**
@@ -63,6 +64,7 @@ export class HudOverlay {
 
   private readonly mpRttBadge: HTMLElement;
   private readonly creditsVal: HTMLElement;
+  private readonly incomeVal: HTMLElement;
   private readonly capVal: HTMLElement;
   private readonly tickVal: HTMLElement;
   private readonly fpsVal: HTMLElement;
@@ -256,6 +258,7 @@ export class HudOverlay {
 
     this.mpRttBadge = root.querySelector('#hud-mp-rtt')!;
     this.creditsVal = root.querySelector('#hud-credits')!;
+    this.incomeVal = root.querySelector('#hud-income')!;
     this.capVal = root.querySelector('#hud-cap')!;
     this.tickVal = root.querySelector('#hud-tick')!;
     this.fpsVal = root.querySelector('#hud-fps')!;
@@ -445,6 +448,8 @@ export class HudOverlay {
     // Economy & fixed-width padded Tick Time + FPS
     const t = this.sim.telemetry;
     this.creditsVal.textContent = `$${t.credits.toLocaleString()}`;
+    const inc = Math.max(0, Math.round(t.incomePerSec));
+    this.incomeVal.textContent = `+${inc}/s`;
     this.capVal.textContent = `${t.unitCapUsed} / ${t.unitCapMax}`;
     const tickMs = Math.max(0, Math.min(999.9, this.sim.getLastTickMs()));
     this.tickVal.textContent = `${tickMs.toFixed(1).padStart(5, ' ')}ms`;
@@ -488,7 +493,11 @@ export class HudOverlay {
         selectedBldgs.length === 1 && (first.flags & BuildingFlags.UnderConstruction) !== 0;
 
       this.selHeader.classList.remove('hidden');
-      if (selectedBldgs.length === 1) {
+      const isOilDerrickSingle =
+        selectedBldgs.length === 1 && first.kind === BuildingKind.OilDerrick;
+      if (isOilDerrickSingle) {
+        this.selTitleVal.textContent = 'OIL DERRICK';
+      } else if (selectedBldgs.length === 1) {
         const name = BUILDING_NAMES[first.kind] ?? 'Structure';
         const hpPct = Math.round(first.hpRatio * 100);
         this.selTitleVal.textContent = `${name} (${hpPct}% HP)`;
@@ -519,9 +528,26 @@ export class HudOverlay {
       }
 
       const pills: string[] = [];
-      pills.push(
-        `<span class="unit-pill">${first.team === 255 ? 'Neutral' : `Team ${first.team + 1}${isOwned ? ' (Yours)' : ''}`}</span>`
-      );
+      if (isOilDerrickSingle) {
+        if (first.team === 255) {
+          pills.push(`<span class="unit-pill">Neutral — Capturable by Engineer</span>`);
+        } else {
+          const teamTag = first.team === this.sim.localTeamId ? ' (Allied)' : '';
+          pills.push(
+            `<span class="unit-pill" style="border-color:#4ef28e;">Team ${first.team + 1}${teamTag} (+1/s per player)</span>`
+          );
+        }
+        if ((first.flags & BuildingFlags.Capturing) !== 0) {
+          const pct = Math.round(Math.max(0, Math.min(1, first.buildProgress)) * 100);
+          const capLabel =
+            first.garrison !== 255 ? `Capturing: Team ${first.garrison + 1} (${pct}%)` : `Capturing (${pct}%)`;
+          pills.push(`<span class="unit-pill" style="border-color:#52c4ff;">${capLabel}</span>`);
+        }
+      } else {
+        pills.push(
+          `<span class="unit-pill">${first.team === 255 ? 'Neutral' : `Team ${first.team + 1}${isOwned ? ' (Yours)' : ''}`}</span>`
+        );
+      }
       if (underConstSingle) {
         pills.push(
           `<span class="unit-pill" style="border-color:#e5a93c;">Constructing ${Math.round(first.buildProgress * 100)}%</span>`

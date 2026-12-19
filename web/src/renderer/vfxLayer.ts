@@ -356,7 +356,10 @@ export class VfxLayer {
             return;
           }
           vec3 fillCol;
-          if (vMode > 0.5) {
+          if (vMode > 1.25 && vMode < 1.75) {
+            // Capturing-team colored progress bar (Oil Derrick capture 0..100%)
+            fillCol = vCustomColor;
+          } else if (vMode > 0.5) {
             // Construction progress bar (gold)
             fillCol = vec3(0.95, 0.74, 0.24);
           } else {

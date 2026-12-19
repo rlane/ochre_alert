@@ -671,6 +671,16 @@ export class InputController {
     // 1. Check Buildings under cursor
     const bHit = this.pickBuildingAt(clientX, clientY, rect);
     if (bHit) {
+      if (bHit.kind === BuildingKind.OilDerrick) {
+        // Oil Derricks are indestructible strategic structures: Engineers capture non-allied derricks;
+        // never dispatch AttackEntity onto an Oil Derrick.
+        if (hasEngineer && bHit.team !== localTeam) {
+          this.sim.issueRepairOrAssist(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+          this.callbacks.onOrderRipple?.(bHit.x, bHit.z, false);
+          return true;
+        }
+        return false;
+      }
       if (bHit.team === localTeam) {
         if (
           hasHeli &&
@@ -758,6 +768,8 @@ export class InputController {
         return { hx: 2.45, hz: 2.45, h: 2.3 };
       case BuildingKind.CivilianLarge:
         return { hx: 2.35, hz: 1.95, h: 3.65 };
+      case BuildingKind.OilDerrick:
+        return { hx: 2.15, hz: 2.15, h: 4.85 };
       case BuildingKind.CivilianSmall:
       default:
         return { hx: 1.45, hz: 1.35, h: 2.85 };
@@ -1068,12 +1080,13 @@ export class InputController {
     }
 
     if (bestIdx === -1) {
-      // Allow selecting own production buildings (single, Shift+Click multi, Double-Click all visible same type)
-      // or friendly/neutral civilian buildings (for ungarrison)
+      // Allow selecting own production buildings (single, Shift+Click multi, Double-Click all visible same type),
+      // friendly/neutral civilian buildings (for ungarrison), or any Oil Derrick (for status/capture inspection)
       const bHit = this.pickBuildingAt(clientX, clientY, rect);
       if (
         bHit &&
         (bHit.owner === localPlayer ||
+          bHit.kind === BuildingKind.OilDerrick ||
           ((bHit.kind === BuildingKind.CivilianSmall || bHit.kind === BuildingKind.CivilianLarge) &&
             (bHit.team === localTeam || bHit.team === 255)))
       ) {

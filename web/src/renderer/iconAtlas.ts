@@ -22,6 +22,7 @@ export const enum IconIndex {
   Civilian = 9, // (1,2)
   Scrap = 10, // (2,2)
   SelectionBracket = 11, // (3,2)
+  OilDerrick = 12, // (0,3)
 }
 
 export function createTacticalIconAtlas(): THREE.CanvasTexture {
@@ -271,6 +272,44 @@ export function createTacticalIconAtlas(): THREE.CanvasTexture {
     ctx.lineTo(cx - s, cy + s);
     ctx.lineTo(cx - s, cy + s - arm);
     ctx.stroke();
+  });
+
+  // 12: Oil Derrick — crisp geometric oil droplet framed in a bold industrial diamond/collar
+  drawCell(IconIndex.OilDerrick, (cx, cy, r) => {
+    // Outer industrial hexagonal collar
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = (i * Math.PI) / 3 - Math.PI / 2;
+      const px = cx + Math.cos(a) * r * 1.02;
+      const py = cy + Math.sin(a) * r * 1.02;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    fillAndOutline(11);
+
+    // Bold dark inner oil droplet silhouette (instantly readable at full-map strategic zoom!)
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r * 0.66);
+    ctx.bezierCurveTo(
+      cx + r * 0.56, cy - r * 0.02,
+      cx + r * 0.52, cy + r * 0.56,
+      cx, cy + r * 0.62
+    );
+    ctx.bezierCurveTo(
+      cx - r * 0.52, cy + r * 0.56,
+      cx - r * 0.56, cy - r * 0.02,
+      cx, cy - r * 0.66
+    );
+    ctx.closePath();
+    ctx.fillStyle = '#0c121b';
+    ctx.fill();
+
+    // Crisp specular droplet glint
+    ctx.beginPath();
+    ctx.arc(cx - r * 0.16, cy + r * 0.18, r * 0.13, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
   });
 
   const tex = new THREE.CanvasTexture(canvas);

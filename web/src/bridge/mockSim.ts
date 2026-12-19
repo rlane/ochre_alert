@@ -368,6 +368,10 @@ export class MockTypedArraySim {
       }
     }
 
+    // Neutral Strategic Oil Derricks (capturable by Engineer for +1 credit/s per player)
+    this.pushBuilding(BuildingKind.OilDerrick, 255, 255, 112, 128, 4, 4, 1.0, 1.0, 255);
+    this.pushBuilding(BuildingKind.OilDerrick, 255, 255, 144, 128, 4, 4, 1.0, 1.0, 255);
+
     this.v.headerU32[HeaderWord.BuildingCount] = this.buildingCount;
   }
 
