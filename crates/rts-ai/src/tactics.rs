@@ -204,7 +204,7 @@ impl TacticalMemory {
             enemy_base_known && obs.tick.saturating_sub(self.wave_state_tick) >= 160;
         let near_cap = (obs.economy.unit_count as usize) * 4 >= (obs.economy.unit_cap as usize) * 3;
         let enough_for_wave = reserve_power >= 9
-            || reserve_tanks >= 3
+            || reserve_tanks >= 2
             || (enemy_base_known && reserve_power >= 5)
             || (near_cap && reserve_power >= 2)
             || ((waited_long || waited_follow_up) && reserve_power >= 1);
@@ -737,7 +737,7 @@ pub fn micro_tanks(
                 let d2 = dist_sq(tank.x, tank.z, e.x, e.z);
                 matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer)
                     && !e.is_fortified()
-                    && (!e.is_fortifying() || d2 < 7.0 * 7.0)
+                    && (!e.is_fortifying() || d2 < 8.5 * 8.5)
                     && !e.is_garrisoned()
                     && d2 < 34.0 * 34.0
                     && obs.terrain.is_terrain_passable(UnitKind::Tank, e.x, e.z)
@@ -771,20 +771,22 @@ pub fn micro_tanks(
             // Tighter close-range re-tracking (< 14 tiles) so Tank hull intercepts moving Infantry/Engineers cleanly
             let retrack_cd = if d < 14.0 { 5 } else { 10 };
             if obs.tick.saturating_sub(last) >= retrack_cd {
-                // Drive slightly past the victim only if that overshoot tile is Tank-passable;
-                // otherwise drive straight onto the victim so wall/forest snapping never steers around them.
-                let over_x = (victim.x + (dx / d) * 2.5).clamp(4.0, obs.map_width as f32 - 4.0);
-                let over_z = (victim.z + (dz / d) * 2.5).clamp(4.0, obs.map_height as f32 - 4.0);
-                let (cx, cz) = if obs.terrain.is_terrain_passable(UnitKind::Tank, over_x, over_z) {
-                    (over_x, over_z)
-                } else {
-                    (victim.x, victim.z)
-                };
+                // Drive cleanly through the victim using the largest Tank-passable overshoot so
+                // neither Move stop-radius (1.6t) nor obstacle snapping steers around them.
+                let mut target = (victim.x, victim.z);
+                for over in [2.5_f32, 1.4, 0.8] {
+                    let ox = (victim.x + (dx / d) * over).clamp(4.0, obs.map_width as f32 - 4.0);
+                    let oz = (victim.z + (dz / d) * over).clamp(4.0, obs.map_height as f32 - 4.0);
+                    if obs.terrain.is_terrain_passable(UnitKind::Tank, ox, oz) {
+                        target = (ox, oz);
+                        break;
+                    }
+                }
                 out_cmds.push(PlayerCommand::Move {
                     player_id: obs.player_id,
                     unit_ids: vec![tank.id],
-                    x: cx,
-                    z: cz,
+                    x: target.0,
+                    z: target.1,
                     shift_queue: false,
                 });
                 mem.last_order_tick.insert(tank.id, obs.tick);
