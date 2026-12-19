@@ -71,6 +71,7 @@ export class SceneRenderer {
   public fowOverlay: FowOverlay;
   public omniscientView = false;
   public activeOrderLineCount = 0;
+  public getControlGroupForEntity: ((entityId: number) => number) | null = null;
 
   private readonly sim: SimBridge;
   private readonly geos: LowPolyGeometrySet;
@@ -677,11 +678,29 @@ export class SceneRenderer {
           nSelRing++;
         }
 
-        // Show crisp world-space HP bar when selected or damaged without cluttering mid-zoom
-        if ((isSelected && frustumH < 52) || (hpRatio < 0.85 && frustumH < 36)) {
-          const barW = kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 2.0 : 1.15;
+        // Show crisp world-space HP bar when selected (always!) or damaged without cluttering mid-zoom
+        if ((isSelected && frustumH < 64) || (hpRatio < 0.85 && frustumH < 36)) {
+          const barW = kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 2.0 : 1.25;
+          const barH = 0.24;
           const barY = y + (kind === UnitKind.Helicopter ? 2.1 : kind === UnitKind.Tank ? 1.9 : 1.45);
-          this.vfx.pushBar(x, barY, z, hpRatio, barW, 0.24, 0);
+          this.vfx.pushBar(x, barY, z, hpRatio, barW, barH, 0);
+          if (isSelected && this.getControlGroupForEntity) {
+            const entityId = u32[base + UnitWord.EntityId];
+            const groupNum = this.getControlGroupForEntity(entityId);
+            if (groupNum >= 1 && groupNum <= 9) {
+              const badgeSize =
+                kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 0.72 : 0.62;
+              this.vfx.pushGroupBadge(
+                x,
+                barY,
+                z,
+                -barW * 0.5 + badgeSize * 0.36,
+                barH * 0.5 + badgeSize * 0.44,
+                badgeSize,
+                groupNum
+              );
+            }
+          }
         }
       }
 
@@ -756,7 +775,7 @@ export class SceneRenderer {
       const owner = (meta >>> 16) & 0xff;
       const garrison = (meta >>> 24) & 0xff;
       const isSelected =
-        (bFlags & BuildingFlags.Selected) !== 0 || entityId === this.sim.selectedBuildingId;
+        this.sim.isBuildingSelected(entityId) || (bFlags & BuildingFlags.Selected) !== 0;
       const isRuined = (bFlags & BuildingFlags.Ruined) !== 0;
 
       // Explored shroud keeps buildings visible (dimmed); unexplored hides structures
@@ -814,10 +833,27 @@ export class SceneRenderer {
         }
 
         // Building HP / Construction / Garrison bars
-        if (!isRuined && frustumH < 64) {
+        if (!isRuined && frustumH < 72) {
           const barW = kind === BuildingKind.Factory ? 4.4 : 3.2;
+          const barH = 0.36;
           if (isSelected || hpRatio < 0.98) {
-            this.vfx.pushBar(x, y + 3.8, z, hpRatio, barW, 0.36, 0);
+            const barY = y + 3.8;
+            this.vfx.pushBar(x, barY, z, hpRatio, barW, barH, 0);
+            if (isSelected && this.getControlGroupForEntity) {
+              const groupNum = this.getControlGroupForEntity(entityId);
+              if (groupNum >= 1 && groupNum <= 9) {
+                const badgeSize = 0.92;
+                this.vfx.pushGroupBadge(
+                  x,
+                  barY,
+                  z,
+                  -barW * 0.5 + badgeSize * 0.38,
+                  barH * 0.5 + badgeSize * 0.44,
+                  badgeSize,
+                  groupNum
+                );
+              }
+            }
           }
           if (bFlags & BuildingFlags.UnderConstruction) {
             this.vfx.pushBar(x, y + 4.35, z, buildProg, barW, 0.32, 1);

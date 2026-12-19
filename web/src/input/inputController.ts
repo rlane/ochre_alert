@@ -12,7 +12,12 @@ import {
   UnitKind,
   UnitWord,
 } from '../bridge/abi';
-import { BUILDING_COSTS, type SimBridge } from '../bridge/simBridge';
+import {
+  BUILDING_COSTS,
+  getBuildingProductionOptions,
+  getMultiBuildingProductionOptions,
+  type SimBridge,
+} from '../bridge/simBridge';
 import type { StrategicIsoCamera } from '../renderer/camera';
 import type { FormationPreviewState } from '../renderer/sceneRenderer';
 import type { BuildGhostState, PingKind, RallyLineState } from '../renderer/vfxLayer';
@@ -24,16 +29,19 @@ export interface InputCallbacks {
   onTeamDrawStroke?: (coords: number[]) => void;
   onOrderRipple?: (x: number, z: number, attack: boolean) => void;
   onToast?: (message: string, level?: ToastLevel) => void;
+  onTogglePause?: () => void;
+  onToggleHelp?: () => void;
+  onCloseHelp?: () => void;
+  isHelpOpen?: () => boolean;
 }
 
 export const PRODUCTION_SLOT_KEYS = ['Z', 'X', 'C', 'V'] as const;
 export const PRODUCTION_SLOT_CODES = ['KeyZ', 'KeyX', 'KeyC', 'KeyV'] as const;
+export { getBuildingProductionOptions, getMultiBuildingProductionOptions };
 
-export function getBuildingProductionOptions(kind: BuildingKind): readonly UnitKind[] {
-  if (kind === BuildingKind.Barracks) return [UnitKind.Engineer, UnitKind.Infantry];
-  if (kind === BuildingKind.Factory) return [UnitKind.Tank];
-  if (kind === BuildingKind.Helipad) return [UnitKind.Helicopter];
-  return [];
+interface ControlGroupEntry {
+  unitIds: number[];
+  buildingIds: number[];
 }
 
 function unitVisualCenterOffsetY(kind: UnitKind): number {
@@ -102,8 +110,9 @@ export class InputController {
   private readonly callbacks: InputCallbacks;
 
   private readonly keysDown = new Set<string>();
-  // Stores stable unit entity_ids (never volatile SoA indices)
-  private readonly controlGroups = new Map<number, number[]>();
+  // Stores stable entity_ids for units & buildings (never volatile SoA indices)
+  private readonly controlGroups = new Map<number, ControlGroupEntry>();
+  private readonly entityToGroup = new Map<number, number>();
   private lastGroupKeyDigit = -1;
   private lastGroupKeyTime = 0;
 
@@ -125,6 +134,8 @@ export class InputController {
 
   private lastClickTime = 0;
   private lastClickUnitIdx = -1;
+  private lastClickBuildingTime = 0;
+  private lastClickBuildingId = 0;
   private engineerCycleIdx = 0;
 
   private buildGhostInvalidReason = '';
@@ -191,8 +202,27 @@ export class InputController {
 
   public clearControlGroups(): void {
     this.controlGroups.clear();
+    this.entityToGroup.clear();
     this.lastGroupKeyDigit = -1;
     this.lastGroupKeyTime = 0;
+  }
+
+  public getControlGroupForEntity(entityId: number): number {
+    return this.entityToGroup.get(entityId) ?? 0;
+  }
+
+  private rebuildEntityToGroupIndex(): void {
+    this.entityToGroup.clear();
+    for (let digit = 9; digit >= 1; digit--) {
+      const entry = this.controlGroups.get(digit);
+      if (!entry) continue;
+      for (let i = 0; i < entry.unitIds.length; i++) {
+        this.entityToGroup.set(entry.unitIds[i], digit);
+      }
+      for (let i = 0; i < entry.buildingIds.length; i++) {
+        this.entityToGroup.set(entry.buildingIds[i], digit);
+      }
+    }
   }
 
   public cancelToolModes(): void {
@@ -218,8 +248,16 @@ export class InputController {
     const code = e.code;
     this.keysDown.add(code);
 
+    if (e.key === '?' || (code === 'Slash' && e.shiftKey)) {
+      e.preventDefault();
+      this.callbacks.onToggleHelp?.();
+      return;
+    }
+
     if (code === 'Escape') {
-      if (this.buildGhost.active || this.activePingMode || this.drawModeActive) {
+      if (this.callbacks.isHelpOpen?.()) {
+        this.callbacks.onCloseHelp?.();
+      } else if (this.buildGhost.active || this.activePingMode || this.drawModeActive) {
         this.cancelToolModes();
       } else {
         this.sim.clearSelection();
@@ -227,19 +265,26 @@ export class InputController {
       return;
     }
 
-    // Index-based positional production shortcuts ([Z], [X], [C], [V]) when a friendly production building is selected
-    if (this.sim.selectedBuildingId > 0) {
+    if (code === 'KeyP') {
+      if (
+        this.sim.dataSource !== 'MULTIPLAYER' &&
+        this.sim.dataSource !== 'SPECTATOR' &&
+        this.sim.dataSource !== 'REPLAY'
+      ) {
+        this.callbacks.onTogglePause?.();
+      }
+      return;
+    }
+
+    // Index-based positional production shortcuts ([Z], [X], [C], [V]) across 1 or more selected friendly production buildings
+    if (this.sim.selectedBuildingIds.length > 0) {
       const slotIdx = (PRODUCTION_SLOT_CODES as readonly string[]).indexOf(code);
       if (slotIdx !== -1) {
-        const bldg = this.sim.findBuildingById(this.sim.selectedBuildingId);
-        const canProduce =
-          bldg !== null &&
-          bldg.owner === this.sim.localPlayerId &&
-          (bldg.flags & BuildingFlags.UnderConstruction) === 0;
-        if (canProduce) {
-          const options = getBuildingProductionOptions(bldg.kind);
+        const prods = this.sim.getSelectedProductionBuildings();
+        if (prods.length > 0) {
+          const options = getMultiBuildingProductionOptions(prods.map((p) => p.kind));
           if (slotIdx < options.length) {
-            this.sim.issueQueueUnit(this.sim.selectedBuildingId, options[slotIdx]);
+            this.sim.issueQueueUnitDistributed(options[slotIdx]);
             return;
           }
         }
@@ -294,26 +339,63 @@ export class InputController {
       if (digit >= 1 && digit <= 9) {
         if (e.ctrlKey || e.metaKey) {
           e.preventDefault();
-          const savedIds = this.sim.getSelectedEntityIds();
-          if (savedIds.length > 0) {
-            this.controlGroups.set(digit, savedIds);
+          const unitIds = this.sim.getSelectedEntityIds();
+          const buildingIds = [...this.sim.selectedBuildingIds];
+          if (unitIds.length > 0 || buildingIds.length > 0) {
+            this.controlGroups.set(digit, { unitIds, buildingIds });
           } else {
             this.controlGroups.delete(digit);
           }
+          this.rebuildEntityToGroupIndex();
           this.lastGroupKeyDigit = -1;
         } else {
-          const groupIds = this.controlGroups.get(digit);
-          if (groupIds && groupIds.length > 0) {
-            const { survivingIds, centroidX, centroidZ } = this.sim.selectUnitsByEntityIds(groupIds);
-            this.controlGroups.set(digit, survivingIds);
+          const entry = this.controlGroups.get(digit);
+          if (entry && (entry.unitIds.length > 0 || entry.buildingIds.length > 0)) {
+            let survivingUnits: number[] = [];
+            let survivingBuildings: number[] = [];
+            let cx = 0;
+            let cz = 0;
+            let count = 0;
+
+            if (entry.unitIds.length > 0) {
+              const res = this.sim.selectUnitsByEntityIds(entry.unitIds);
+              survivingUnits = res.survivingIds;
+              if (survivingUnits.length > 0) {
+                cx = res.centroidX;
+                cz = res.centroidZ;
+                count = survivingUnits.length;
+              }
+            }
+            if (count === 0 && entry.buildingIds.length > 0) {
+              const res = this.sim.selectBuildingsByEntityIds(entry.buildingIds);
+              survivingBuildings = res.survivingIds;
+              if (survivingBuildings.length > 0) {
+                cx = res.centroidX;
+                cz = res.centroidZ;
+                count = survivingBuildings.length;
+              }
+            } else {
+              survivingBuildings = entry.buildingIds;
+            }
+
+            if (survivingUnits.length === 0 && survivingBuildings.length === 0) {
+              this.controlGroups.delete(digit);
+            } else {
+              this.controlGroups.set(digit, {
+                unitIds: survivingUnits,
+                buildingIds: survivingBuildings,
+              });
+            }
+            this.rebuildEntityToGroupIndex();
+
             const now = performance.now();
             const isDoubleTap =
               digit === this.lastGroupKeyDigit && now - this.lastGroupKeyTime < 350;
             this.lastGroupKeyDigit = digit;
             this.lastGroupKeyTime = now;
-            if (isDoubleTap && survivingIds.length > 0) {
-              this.isoCamera.desiredTargetX = centroidX;
-              this.isoCamera.desiredTargetZ = centroidZ;
+            if (isDoubleTap && count > 0) {
+              this.isoCamera.desiredTargetX = cx;
+              this.isoCamera.desiredTargetZ = cz;
             }
           }
         }
@@ -404,17 +486,11 @@ export class InputController {
 
       if (!this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) return;
 
-      // Selected production building -> set rally point (strictly own building!)
-      if (this.sim.selectedBuildingId > 0) {
-        const bldg = this.sim.findBuildingById(this.sim.selectedBuildingId);
-        if (
-          bldg &&
-          bldg.owner === this.sim.localPlayerId &&
-          (bldg.kind === BuildingKind.Barracks ||
-            bldg.kind === BuildingKind.Factory ||
-            bldg.kind === BuildingKind.Helipad)
-        ) {
-          this.sim.issueSetRally(this.sim.selectedBuildingId, this.groundHit.x, this.groundHit.z);
+      // Selected production building(s) -> set rally point on ALL selected friendly production buildings
+      if (this.sim.selectedBuildingIds.length > 0) {
+        const updated = this.sim.issueSetRallyForSelected(this.groundHit.x, this.groundHit.z);
+        if (updated > 0) {
+          this.callbacks.onOrderRipple?.(this.groundHit.x, this.groundHit.z, false);
         }
         return;
       }
@@ -935,7 +1011,8 @@ export class InputController {
     }
 
     if (bestIdx === -1) {
-      // Allow selecting own production buildings or friendly/neutral civilian buildings (for ungarrison)
+      // Allow selecting own production buildings (single, Shift+Click multi, Double-Click all visible same type)
+      // or friendly/neutral civilian buildings (for ungarrison)
       const bHit = this.pickBuildingAt(clientX, clientY, rect);
       if (
         bHit &&
@@ -943,7 +1020,54 @@ export class InputController {
           ((bHit.kind === BuildingKind.CivilianSmall || bHit.kind === BuildingKind.CivilianLarge) &&
             (bHit.team === localTeam || bHit.team === 255)))
       ) {
-        this.sim.selectBuilding(bHit.entityId);
+        const isOwnedProd =
+          bHit.owner === localPlayer &&
+          (bHit.kind === BuildingKind.Barracks ||
+            bHit.kind === BuildingKind.Factory ||
+            bHit.kind === BuildingKind.Helipad);
+
+        const now = performance.now();
+        const isDoubleClickBldg =
+          isOwnedProd &&
+          bHit.entityId === this.lastClickBuildingId &&
+          now - this.lastClickBuildingTime < 350;
+        this.lastClickBuildingId = bHit.entityId;
+        this.lastClickBuildingTime = now;
+
+        if (isDoubleClickBldg) {
+          const sameTypeIds: number[] = [];
+          const bCount = this.sim.getBuildingCount();
+          const bf32 = this.sim.views.buildingsF32;
+          const bu32 = this.sim.views.buildingsU32;
+          for (let i = 0; i < bCount; i++) {
+            const b = i * BUILDING_STRIDE_WORDS;
+            const flags = bu32[b + BuildingWord.FlagsSize] & 0xffff;
+            if ((flags & BuildingFlags.Alive) === 0) continue;
+            const meta = bu32[b + BuildingWord.MetaPacked];
+            if ((meta & 0xff) !== bHit.kind || ((meta >>> 16) & 0xff) !== localPlayer) continue;
+            this.isoCamera.worldToScreen(
+              bf32[b + BuildingWord.PosX],
+              bf32[b + BuildingWord.PosY] + 1.2,
+              bf32[b + BuildingWord.PosZ],
+              rect,
+              this.screenPt
+            );
+            if (
+              this.screenPt.x >= rect.left &&
+              this.screenPt.x <= rect.right &&
+              this.screenPt.y >= rect.top &&
+              this.screenPt.y <= rect.bottom
+            ) {
+              sameTypeIds.push(bu32[b + BuildingWord.EntityId]);
+            }
+          }
+          if (sameTypeIds.length > 0) {
+            this.sim.selectBuildingsByEntityIds(sameTypeIds);
+          }
+          return;
+        }
+
+        this.sim.selectBuilding(bHit.entityId, additive && isOwnedProd);
         return;
       }
       if (!additive) this.sim.clearSelection();

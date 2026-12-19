@@ -91,6 +91,11 @@ declare global {
       screenToWorld: (px: number, py: number) => { x: number; z: number } | null;
       getHudLayoutAudit: () => HudLayoutAudit;
       getSelectedSummary: () => SelectedSummary;
+      getSelectedBuildingIds: () => number[];
+      isHelpOpen: () => boolean;
+      isSkirmishPaused: () => boolean;
+      getControlGroupForEntity: (entityId: number) => number;
+      getRenderedFrameCount: () => number;
       getVisibleEntitiesSample: (limit?: number) => VisibleEntitySample;
       getActiveOrderLineCount: () => number;
       getFps: () => number;
@@ -230,6 +235,9 @@ async function bootstrap(): Promise<void> {
     },
   });
 
+  let lastRenderMs = 0;
+  let renderedFrameCount = 0;
+
   input = new InputController(canvas, boxEl, sceneRenderer.isoCamera, sim, {
     onTeamPing: (x, z, kind) => {
       sceneRenderer.vfx.addPing(x, z, kind);
@@ -245,7 +253,20 @@ async function bootstrap(): Promise<void> {
     onToast: (message, level) => {
       hud.showToast(message, level);
     },
+    onTogglePause: () => {
+      lastRenderMs = 0;
+      void sim.setPaused(!sim.isPaused);
+    },
+    onToggleHelp: () => {
+      hud.toggleHelp();
+    },
+    onCloseHelp: () => {
+      hud.closeHelp();
+    },
+    isHelpOpen: () => hud.isHelpOpen(),
   });
+
+  sceneRenderer.getControlGroupForEntity = (entityId) => input.getControlGroupForEntity(entityId);
 
   // Immediately center camera on Player 0's starting Engineer on boot!
   input.jumpToHomeBase(true);
@@ -670,8 +691,16 @@ async function bootstrap(): Promise<void> {
       const b = await sim.saveCheckpoint();
       return b ? Array.from(b) : null;
     },
-    setPaused: (paused: boolean) => sim.setPaused(paused),
+    setPaused: (paused: boolean) => {
+      lastRenderMs = 0;
+      return sim.setPaused(paused);
+    },
     isPaused: () => sim.isPaused,
+    isSkirmishPaused: () => sim.isPaused,
+    getSelectedBuildingIds: () => [...sim.selectedBuildingIds],
+    isHelpOpen: () => hud.isHelpOpen(),
+    getControlGroupForEntity: (entityId: number) => input.getControlGroupForEntity(entityId),
+    getRenderedFrameCount: () => renderedFrameCount,
     stepTicks: (count: number) => sim.stepTicks(count),
     getPathingTelemetry: () => sim.getPathingTelemetry(),
     resetMotionMetrics: () => sim.resetMotionMetrics(),
@@ -761,8 +790,16 @@ async function bootstrap(): Promise<void> {
   let lastInterestReport = prevTime;
 
   const loop = (now: number) => {
+    // Throttle rendering cleanly to 10 FPS while offline skirmish is paused
+    if (sim.isPaused && now - lastRenderMs < 100) {
+      requestAnimationFrame(loop);
+      return;
+    }
+
     const dt = Math.max(0, Math.min((now - prevTime) * 0.001, 0.1));
     prevTime = now;
+    lastRenderMs = now;
+    renderedFrameCount++;
 
     input.update(dt);
     sim.step(dt);

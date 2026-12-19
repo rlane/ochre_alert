@@ -9,11 +9,11 @@ import {
 import {
   BUILDING_COSTS,
   UNIT_COSTS,
+  getMultiBuildingProductionOptions,
   type SimBridge,
 } from '../bridge/simBridge';
 import {
   PRODUCTION_SLOT_KEYS,
-  getBuildingProductionOptions,
   type InputController,
   type ToastLevel,
 } from '../input/inputController';
@@ -49,8 +49,9 @@ const BUILDING_NAMES: Record<BuildingKind, string> = {
  * - Zero debug/engineering chrome, zero FoW toggle button, zero lower-right reference box
  * - Top-left: Team cooperation tools (Attack/Defend/Scrap/Repair Pings, Draw, Lobby)
  * - Top-right: Economy (Credits, +10/s, Cap) + fixed-width padded Tick Time & rolling FPS
- * - Bottom-left: Context-sensitive, layout-stable Selection & Command Card
- * - Non-blocking Reconnecting Banner, Replay Scrubber Bar, and Victory/Defeat Overlay
+ * - Bottom-left: Context-sensitive, layout-stable Selection & Command Card (multi-building aware)
+ * - Bottom-right: Single compact `?` Help button toggling the clean Keybindings Help Modal
+ * - Unobtrusive `PAUSED` badge when offline skirmish is paused
  */
 export class HudOverlay {
   private readonly sim: SimBridge;
@@ -68,6 +69,7 @@ export class HudOverlay {
   private readonly selTitleVal: HTMLElement;
   private readonly selBody: HTMLElement;
   private readonly cmdBar: HTMLElement;
+  private readonly pausedBanner: HTMLElement;
   private readonly reconnectBanner: HTMLElement;
   private readonly toastBanner: HTMLElement;
   private readonly replayBar: HTMLElement;
@@ -78,6 +80,7 @@ export class HudOverlay {
   private readonly victoryOverlay: HTMLElement;
   private readonly victoryTitle: HTMLElement;
   private readonly victorySub: HTMLElement;
+  private readonly helpModal: HTMLElement;
   private readonly drawBtn: HTMLButtonElement;
   private readonly pingButtons: NodeListOf<HTMLButtonElement>;
 
@@ -87,6 +90,7 @@ export class HudOverlay {
   private displayedFps = 60;
   private lastCmdCardKey = '';
   private toastTimer: number | null = null;
+  private helpOpen = false;
   public netRttMs = 0;
 
   constructor(
@@ -143,6 +147,8 @@ export class HudOverlay {
         </div>
       </div>
 
+      <div id="paused-banner" class="paused-banner hidden">PAUSED</div>
+
       <div id="reconnect-banner" class="reconnect-banner hidden">
         Reconnecting to authoritative server…
       </div>
@@ -169,6 +175,66 @@ export class HudOverlay {
         </div>
       </div>
 
+      <div id="help-modal" class="modal-backdrop hidden">
+        <div class="modal-card">
+          <div class="modal-header">
+            <div>
+              <div class="modal-title">CONTROLS &amp; KEYBINDINGS</div>
+            </div>
+            <button class="cmd-btn" id="help-close">Close</button>
+          </div>
+          <div class="help-grid">
+            <div>
+              <div class="help-section-title">Camera</div>
+              <div class="help-row"><kbd>WASD / Arrows / MMB</kbd><span>Pan camera</span></div>
+              <div class="help-row"><kbd>Mouse Wheel</kbd><span>Zoom toward cursor</span></div>
+              <div class="help-row"><kbd>Tab</kbd><span>Toggle tactical / full map</span></div>
+              <div class="help-row"><kbd>H</kbd><span>Jump to base</span></div>
+            </div>
+            <div>
+              <div class="help-section-title">Selection &amp; Control Groups</div>
+              <div class="help-row"><kbd>LMB / Drag</kbd><span>Select unit(s) or building</span></div>
+              <div class="help-row"><kbd>Double-Click</kbd><span>All visible of same type</span></div>
+              <div class="help-row"><kbd>Shift + Click</kbd><span>Add / remove unit or building</span></div>
+              <div class="help-row"><kbd>Ctrl + 1..9</kbd><span>Bind units or buildings</span></div>
+              <div class="help-row"><kbd>1..9</kbd><span>Recall control group</span></div>
+              <div class="help-row"><kbd>Double-Tap 1..9</kbd><span>Recall &amp; center camera</span></div>
+            </div>
+            <div>
+              <div class="help-section-title">Unit Orders</div>
+              <div class="help-row"><kbd>RMB</kbd><span>Move (fires while moving) / Context</span></div>
+              <div class="help-row"><kbd>RMB Drag</kbd><span>Formation line move</span></div>
+              <div class="help-row"><kbd>Shift + RMB</kbd><span>Queue order</span></div>
+              <div class="help-row"><kbd>F</kbd><span>Fortify infantry</span></div>
+              <div class="help-row"><kbd>U</kbd><span>Unfortify / Ungarrison</span></div>
+              <div class="help-row"><kbd>R</kbd><span>Helicopter reload at Helipad</span></div>
+              <div class="help-row"><kbd>X</kbd><span>Stop selected units</span></div>
+              <div class="help-row"><kbd>E</kbd><span>Cycle friendly Engineer</span></div>
+            </div>
+            <div>
+              <div class="help-section-title">Engineer</div>
+              <div class="help-row"><kbd>B</kbd><span>Build Barracks</span></div>
+              <div class="help-row"><kbd>V</kbd><span>Build War Factory</span></div>
+              <div class="help-row"><kbd>N</kbd><span>Build Helipad</span></div>
+              <div class="help-row"><kbd>Q</kbd><span>Toggle Auto-Repair</span></div>
+              <div class="help-row"><kbd>G</kbd><span>Toggle Area-Scrap</span></div>
+            </div>
+            <div>
+              <div class="help-section-title">Production Buildings</div>
+              <div class="help-row"><kbd>Z / X / C / V</kbd><span>Queue unit by menu slot (1–4)</span></div>
+              <div class="help-row"><kbd>RMB Ground</kbd><span>Set rally point on selected</span></div>
+            </div>
+            <div>
+              <div class="help-section-title">Team &amp; System</div>
+              <div class="help-row"><kbd>Alt + Drag</kbd><span>Freehand map drawing</span></div>
+              <div class="help-row"><kbd>P</kbd><span>Pause offline skirmish</span></div>
+              <div class="help-row"><kbd>?</kbd><span>Toggle this help screen</span></div>
+              <div class="help-row"><kbd>Esc</kbd><span>Cancel mode / Close</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="hud-bottom">
         <div class="hud-panel hud-selection">
           <div class="hud-selection-header hidden" id="hud-sel-header">
@@ -177,6 +243,8 @@ export class HudOverlay {
           <div id="hud-sel-body" class="selection-empty"></div>
           <div class="cmd-bar" id="hud-cmd-bar"></div>
         </div>
+
+        <button class="hud-help-btn" id="btn-help" title="Controls & Keybindings (?)" aria-label="Controls Help">?</button>
       </div>
     `;
 
@@ -189,6 +257,7 @@ export class HudOverlay {
     this.selTitleVal = root.querySelector('#hud-sel-title')!;
     this.selBody = root.querySelector('#hud-sel-body')!;
     this.cmdBar = root.querySelector('#hud-cmd-bar')!;
+    this.pausedBanner = root.querySelector('#paused-banner')!;
     this.reconnectBanner = root.querySelector('#reconnect-banner')!;
     this.toastBanner = root.querySelector('#toast-banner')!;
     this.replayBar = root.querySelector('#replay-bar')!;
@@ -199,6 +268,7 @@ export class HudOverlay {
     this.victoryOverlay = root.querySelector('#victory-overlay')!;
     this.victoryTitle = root.querySelector('#victory-title')!;
     this.victorySub = root.querySelector('#victory-sub')!;
+    this.helpModal = root.querySelector('#help-modal')!;
     this.drawBtn = root.querySelector('#btn-draw') as HTMLButtonElement;
     this.pingButtons = root.querySelectorAll<HTMLButtonElement>('.ping-btn');
 
@@ -207,6 +277,12 @@ export class HudOverlay {
 
   private bindStaticButtons(root: HTMLElement): void {
     root.querySelector('#btn-lobby')!.addEventListener('click', () => this.callbacks.onOpenLobby());
+    root.querySelector('#btn-help')!.addEventListener('click', () => this.toggleHelp());
+    root.querySelector('#help-close')!.addEventListener('click', () => this.closeHelp());
+    this.helpModal.addEventListener('click', (e) => {
+      if (e.target === this.helpModal) this.closeHelp();
+    });
+
     this.drawBtn.addEventListener('click', () => {
       this.input.setDrawMode(!this.input.drawModeActive);
     });
@@ -246,6 +322,20 @@ export class HudOverlay {
       this.victoryOverlay.classList.add('hidden');
       this.callbacks.onOpenLobby();
     });
+  }
+
+  public isHelpOpen(): boolean {
+    return this.helpOpen;
+  }
+
+  public toggleHelp(): void {
+    this.helpOpen = !this.helpOpen;
+    this.helpModal.classList.toggle('hidden', !this.helpOpen);
+  }
+
+  public closeHelp(): void {
+    this.helpOpen = false;
+    this.helpModal.classList.add('hidden');
   }
 
   public getDisplayedFps(): number {
@@ -294,7 +384,15 @@ export class HudOverlay {
       }
     }
 
-    if (nowMs - this.lastHudUpdate < 100) return;
+    // Always sync pause badge immediately (even on 10 FPS paused frame cadence)
+    const showPaused =
+      this.sim.isPaused &&
+      this.sim.dataSource !== 'MULTIPLAYER' &&
+      this.sim.dataSource !== 'SPECTATOR' &&
+      this.sim.dataSource !== 'REPLAY';
+    this.pausedBanner.classList.toggle('hidden', !showPaused);
+
+    if (nowMs - this.lastHudUpdate < 95) return;
     this.lastHudUpdate = nowMs;
 
     const src = this.sim.dataSource;
@@ -351,48 +449,81 @@ export class HudOverlay {
   }
 
   private updateSelectionAndCommandCard(): void {
-    // Case 1: Building Selected
-    if (this.sim.selectedBuildingId > 0) {
-      const b = this.sim.findBuildingById(this.sim.selectedBuildingId);
-      if (!b) {
-        this.sim.selectedBuildingId = 0;
+    // Case 1: One or More Buildings Selected
+    if (this.sim.selectedBuildingIds.length > 0) {
+      const selectedBldgs = this.sim.selectedBuildingIds
+        .map((id) => {
+          const info = this.sim.findBuildingById(id);
+          return info ? { id, ...info } : null;
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+
+      if (selectedBldgs.length === 0) {
+        this.sim.clearSelection();
         return;
       }
-      const name = BUILDING_NAMES[b.kind] ?? 'Structure';
-      const hpPct = Math.round(b.hpRatio * 100);
-      const underConst = (b.flags & BuildingFlags.UnderConstruction) !== 0;
-      const isOwned = b.owner === this.sim.localPlayerId;
-      const isProduction =
-        b.kind === BuildingKind.Barracks ||
-        b.kind === BuildingKind.Factory ||
-        b.kind === BuildingKind.Helipad;
+
+      const first = selectedBldgs[0];
+      const allSameKind = selectedBldgs.every((b) => b.kind === first.kind);
+      const isOwned = first.owner === this.sim.localPlayerId;
+      const underConstSingle =
+        selectedBldgs.length === 1 && (first.flags & BuildingFlags.UnderConstruction) !== 0;
 
       this.selHeader.classList.remove('hidden');
-      this.selTitleVal.textContent = `${name} (${hpPct}% HP)`;
+      if (selectedBldgs.length === 1) {
+        const name = BUILDING_NAMES[first.kind] ?? 'Structure';
+        const hpPct = Math.round(first.hpRatio * 100);
+        this.selTitleVal.textContent = `${name} (${hpPct}% HP)`;
+      } else if (allSameKind) {
+        const name = BUILDING_NAMES[first.kind] ?? 'Structure';
+        this.selTitleVal.textContent = `${name} ×${selectedBldgs.length}`;
+      } else {
+        this.selTitleVal.textContent = `Production ×${selectedBldgs.length}`;
+      }
+
+      const readyProds = selectedBldgs.filter(
+        (b) =>
+          b.owner === this.sim.localPlayerId &&
+          (b.flags & BuildingFlags.UnderConstruction) === 0 &&
+          (b.kind === BuildingKind.Barracks ||
+            b.kind === BuildingKind.Factory ||
+            b.kind === BuildingKind.Helipad)
+      );
+
+      let totalQueueLen = 0;
+      let leadUnitKind: UnitKind | null = null;
+      for (const b of readyProds) {
+        const q = this.sim.buildingQueues.get(b.id) ?? [];
+        totalQueueLen += q.length;
+        if (leadUnitKind === null && q.length > 0) {
+          leadUnitKind = q[0].unitKind;
+        }
+      }
 
       const pills: string[] = [];
       pills.push(
-        `<span class="unit-pill">${b.team === 255 ? 'Neutral' : `Team ${b.team + 1}${isOwned ? ' (Yours)' : ''}`}</span>`
+        `<span class="unit-pill">${first.team === 255 ? 'Neutral' : `Team ${first.team + 1}${isOwned ? ' (Yours)' : ''}`}</span>`
       );
-      if (underConst) {
+      if (underConstSingle) {
         pills.push(
-          `<span class="unit-pill" style="border-color:#e5a93c;">Constructing ${Math.round(b.buildProgress * 100)}%</span>`
+          `<span class="unit-pill" style="border-color:#e5a93c;">Constructing ${Math.round(first.buildProgress * 100)}%</span>`
         );
       }
-      if (b.kind === BuildingKind.CivilianSmall || b.kind === BuildingKind.CivilianLarge) {
-        const cap = b.kind === BuildingKind.CivilianLarge ? 10 : 6;
+      if (
+        selectedBldgs.length === 1 &&
+        (first.kind === BuildingKind.CivilianSmall || first.kind === BuildingKind.CivilianLarge)
+      ) {
+        const cap = first.kind === BuildingKind.CivilianLarge ? 10 : 6;
         pills.push(
-          `<span class="unit-pill" style="border-color:#52c4ff;">Garrison: ${b.garrison} / ${cap}</span>`
+          `<span class="unit-pill" style="border-color:#52c4ff;">Garrison: ${first.garrison} / ${cap}</span>`
         );
       }
 
-      const queue = this.sim.buildingQueues.get(this.sim.selectedBuildingId) ?? [];
-      if (isProduction && isOwned && !underConst) {
-        if (queue.length > 0) {
-          const lead = UNIT_NAMES[queue[0].unitKind];
-          const extra = queue.length > 1 ? ` +${queue.length - 1}` : '';
+      if (readyProds.length > 0) {
+        if (totalQueueLen > 0 && leadUnitKind !== null) {
+          const extra = totalQueueLen > 1 ? ` +${totalQueueLen - 1}` : '';
           pills.push(
-            `<span class="unit-pill" style="border-color:#4ef28e;">Queue (${queue.length}): ${lead}${extra}</span>`
+            `<span class="unit-pill" style="border-color:#4ef28e;">Queue (${totalQueueLen}): ${UNIT_NAMES[leadUnitKind]}${extra}</span>`
           );
         } else {
           pills.push(`<span class="unit-pill unit-pill-muted">Queue: Empty</span>`);
@@ -402,15 +533,15 @@ export class HudOverlay {
       this.selBody.className = 'selection-counts';
       this.selBody.innerHTML = pills.join('');
 
-      const cardKey = `b:${this.sim.selectedBuildingId}:${b.kind}:${isOwned}:${underConst}:${queue.length}`;
+      const options = getMultiBuildingProductionOptions(readyProds.map((b) => b.kind));
+      const optSig = options.join(',');
+      const isCivilianSingle =
+        selectedBldgs.length === 1 &&
+        (first.kind === BuildingKind.CivilianSmall || first.kind === BuildingKind.CivilianLarge);
+      const cardKey = `b:${selectedBldgs.map((b) => b.id).join(',')}:${optSig}:${isCivilianSingle}:${totalQueueLen > 0}`;
       if (cardKey !== this.lastCmdCardKey) {
         this.lastCmdCardKey = cardKey;
-        this.renderBuildingCommandBar(
-          this.sim.selectedBuildingId,
-          b.kind,
-          isOwned && !underConst,
-          queue.length
-        );
+        this.renderBuildingCommandBar(options, totalQueueLen > 0, isCivilianSingle ? first.id : 0);
       }
       return;
     }
@@ -490,21 +621,26 @@ export class HudOverlay {
     this.selBody.className = 'selection-counts';
     this.selBody.innerHTML = pills.join('');
 
-    const cardKey = `u:${nEng > 0}:${nInf > 0}:${nHeli > 0}:${this.input.buildGhost.active ? this.input.buildGhost.kind : -1}:${this.sim.engineerAutoRepair}:${this.sim.engineerAutoReclaim}`;
+    const engAuto = this.sim.getSelectedEngineerAutoState();
+    const cardKey = `u:${nEng > 0}:${nInf > 0}:${nHeli > 0}:${this.input.buildGhost.active ? this.input.buildGhost.kind : -1}:${engAuto.allAutoRepair}:${engAuto.allAutoScrap}`;
     if (cardKey !== this.lastCmdCardKey) {
       this.lastCmdCardKey = cardKey;
-      this.renderUnitCommandBar(nEng > 0, nInf > 0, nHeli > 0);
+      this.renderUnitCommandBar(
+        nEng > 0,
+        nInf > 0,
+        nHeli > 0,
+        engAuto.allAutoRepair,
+        engAuto.allAutoScrap
+      );
     }
   }
 
   private renderBuildingCommandBar(
-    buildingId: number,
-    kind: BuildingKind,
-    canProduce: boolean,
-    queueLen: number
+    options: readonly UnitKind[],
+    hasQueuedItems: boolean,
+    civilianBuildingId: number
   ): void {
     const btns: string[] = [];
-    const options = canProduce ? getBuildingProductionOptions(kind) : [];
     for (let slot = 0; slot < options.length; slot++) {
       const unitKind = options[slot];
       const key = PRODUCTION_SLOT_KEYS[slot] ?? '';
@@ -514,31 +650,39 @@ export class HudOverlay {
       );
     }
 
-    if (canProduce && options.length > 0) {
+    if (options.length > 0) {
       btns.push(
-        `<button class="cmd-btn" id="cb-cancel-q"${queueLen === 0 ? ' disabled' : ''}>Cancel Last</button>`
+        `<button class="cmd-btn" id="cb-cancel-q"${hasQueuedItems ? '' : ' disabled'}>Cancel Last</button>`
       );
-    } else if (kind === BuildingKind.CivilianSmall || kind === BuildingKind.CivilianLarge) {
+    } else if (civilianBuildingId > 0) {
       btns.push(`<button class="cmd-btn" id="cb-ungarrison">[U] Ungarrison</button>`);
     }
 
     this.cmdBar.innerHTML = btns.join('');
     this.cmdBar.querySelectorAll<HTMLButtonElement>('[data-q]').forEach((b) => {
       b.addEventListener('click', () => {
-        this.sim.issueQueueUnit(buildingId, Number(b.dataset.q) as UnitKind);
+        this.sim.issueQueueUnitDistributed(Number(b.dataset.q) as UnitKind);
       });
     });
     this.cmdBar.querySelector('#cb-cancel-q')?.addEventListener('click', () => {
-      if (queueLen > 0) {
-        this.sim.issueCancelQueue(buildingId, queueLen - 1);
+      if (hasQueuedItems) {
+        this.sim.issueCancelQueueDistributed();
       }
     });
     this.cmdBar.querySelector('#cb-ungarrison')?.addEventListener('click', () => {
-      this.sim.issueUngarrison(buildingId);
+      if (civilianBuildingId > 0) {
+        this.sim.issueUngarrison(civilianBuildingId);
+      }
     });
   }
 
-  private renderUnitCommandBar(hasEng: boolean, hasInf: boolean, hasHeli: boolean): void {
+  private renderUnitCommandBar(
+    hasEng: boolean,
+    hasInf: boolean,
+    hasHeli: boolean,
+    autoRepairActive: boolean,
+    autoScrapActive: boolean
+  ): void {
     const btns: string[] = [];
     if (hasEng) {
       const bAct = this.input.buildGhost.active && this.input.buildGhost.kind === BuildingKind.Barracks ? ' active' : '';
@@ -547,8 +691,8 @@ export class HudOverlay {
       btns.push(`<button class="cmd-btn${bAct}" id="cb-b-bar">[B] Barracks $${BUILDING_COSTS[BuildingKind.Barracks]}</button>`);
       btns.push(`<button class="cmd-btn${fAct}" id="cb-b-fac">[V] Factory $${BUILDING_COSTS[BuildingKind.Factory]}</button>`);
       btns.push(`<button class="cmd-btn${hAct}" id="cb-b-pad">[N] Helipad $${BUILDING_COSTS[BuildingKind.Helipad]}</button>`);
-      btns.push(`<button class="cmd-btn${this.sim.engineerAutoRepair ? ' active' : ''}" id="cb-auto-rep">[Q] Auto-Repair</button>`);
-      btns.push(`<button class="cmd-btn${this.sim.engineerAutoReclaim ? ' active' : ''}" id="cb-auto-rec">[G] Area-Scrap</button>`);
+      btns.push(`<button class="cmd-btn${autoRepairActive ? ' active' : ''}" id="cb-auto-rep">[Q] Auto-Repair</button>`);
+      btns.push(`<button class="cmd-btn${autoScrapActive ? ' active' : ''}" id="cb-auto-rec">[G] Area-Scrap</button>`);
     }
     if (hasInf) {
       btns.push(`<button class="cmd-btn" id="cb-fort">[F] Fortify</button>`);

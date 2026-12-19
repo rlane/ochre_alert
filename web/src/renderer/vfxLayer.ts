@@ -51,9 +51,61 @@ interface ExplosionSlot {
 }
 
 const MAX_HEALTH_BARS = 2048;
+const MAX_GROUP_BADGES = 1024;
 const MAX_EXPLOSIONS = 128;
 const MAX_ORDER_RIPPLES = 32;
 const MAX_DRAW_VERTS = 4096;
+
+function createGroupBadgeAtlas(): THREE.CanvasTexture {
+  const cell = 64;
+  const cols = 10;
+  const canvas = document.createElement('canvas');
+  canvas.width = cell * cols;
+  canvas.height = cell;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  for (let d = 0; d < cols; d++) {
+    const ox = d * cell;
+    const pad = 5;
+    const w = cell - pad * 2;
+    const r = 10;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(ox + pad + r, pad);
+    ctx.lineTo(ox + pad + w - r, pad);
+    ctx.quadraticCurveTo(ox + pad + w, pad, ox + pad + w, pad + r);
+    ctx.lineTo(ox + pad + w, pad + w - r);
+    ctx.quadraticCurveTo(ox + pad + w, pad + w, ox + pad + w - r, pad + w);
+    ctx.lineTo(ox + pad + r, pad + w);
+    ctx.quadraticCurveTo(ox + pad, pad + w, ox + pad, pad + w - r);
+    ctx.lineTo(ox + pad, pad + r);
+    ctx.quadraticCurveTo(ox + pad, pad, ox + pad + r, pad);
+    ctx.closePath();
+
+    ctx.fillStyle = '#0b121c';
+    ctx.fill();
+    ctx.lineWidth = 4.5;
+    ctx.strokeStyle = '#ffd43b';
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 38px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(d), ox + cell * 0.5, cell * 0.52);
+    ctx.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 interface OrderRippleSlot {
   active: boolean;
@@ -86,6 +138,18 @@ export class VfxLayer {
   private readonly barMetaAttr: THREE.InstancedBufferAttribute;
   private readonly barColorAttr: THREE.InstancedBufferAttribute;
   private barCount = 0;
+
+  // 1b. GPU Instanced Control-Group Digit Badges (1..9 anchored to top-left of selected HP bars)
+  private readonly badgeMesh: THREE.Mesh;
+  private readonly badgeGeo: THREE.InstancedBufferGeometry;
+  private readonly badgeMat: THREE.ShaderMaterial;
+  private readonly badgePosBuf = new Float32Array(MAX_GROUP_BADGES * 3);
+  private readonly badgeOffsetSizeBuf = new Float32Array(MAX_GROUP_BADGES * 3); // [rightOff, upOff, worldSize]
+  private readonly badgeDigitBuf = new Float32Array(MAX_GROUP_BADGES);
+  private readonly badgePosAttr: THREE.InstancedBufferAttribute;
+  private readonly badgeOffsetSizeAttr: THREE.InstancedBufferAttribute;
+  private readonly badgeDigitAttr: THREE.InstancedBufferAttribute;
+  private badgeCount = 0;
 
   // 2. Explosion Rings & Core Flashes
   private readonly explosions: ExplosionSlot[] = [];
@@ -242,6 +306,64 @@ export class VfxLayer {
     this.barMesh.frustumCulled = false;
     this.barMesh.renderOrder = 22;
     this.group.add(this.barMesh);
+
+    // --- 1b. Instanced Control-Group Digit Badges ---
+    this.badgeGeo = new THREE.InstancedBufferGeometry();
+    this.badgeGeo.index = quad.index;
+    this.badgeGeo.attributes.position = quad.attributes.position;
+    this.badgeGeo.attributes.uv = quad.attributes.uv;
+
+    this.badgePosAttr = new THREE.InstancedBufferAttribute(this.badgePosBuf, 3);
+    this.badgePosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.badgeOffsetSizeAttr = new THREE.InstancedBufferAttribute(this.badgeOffsetSizeBuf, 3);
+    this.badgeOffsetSizeAttr.setUsage(THREE.DynamicDrawUsage);
+    this.badgeDigitAttr = new THREE.InstancedBufferAttribute(this.badgeDigitBuf, 1);
+    this.badgeDigitAttr.setUsage(THREE.DynamicDrawUsage);
+    this.badgeGeo.setAttribute('aWorldPos', this.badgePosAttr);
+    this.badgeGeo.setAttribute('aOffsetSize', this.badgeOffsetSizeAttr);
+    this.badgeGeo.setAttribute('aDigit', this.badgeDigitAttr);
+    this.badgeGeo.instanceCount = 0;
+
+    this.badgeMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uAtlas: { value: createGroupBadgeAtlas() },
+        uCamRight: { value: new THREE.Vector3(1, 0, 0) },
+        uCamUp: { value: new THREE.Vector3(0, 1, 0) },
+      },
+      vertexShader: /* glsl */ `
+        attribute vec3 aWorldPos;
+        attribute vec3 aOffsetSize;
+        attribute float aDigit;
+        uniform vec3 uCamRight;
+        uniform vec3 uCamUp;
+        varying vec2 vUv;
+        void main() {
+          float d = clamp(floor(aDigit + 0.5), 0.0, 9.0);
+          vUv = vec2((d + uv.x) * 0.1, uv.y);
+          vec3 wp = aWorldPos
+            + uCamRight * (aOffsetSize.x + position.x * aOffsetSize.z)
+            + uCamUp * (aOffsetSize.y + position.y * aOffsetSize.z);
+          gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D uAtlas;
+        varying vec2 vUv;
+        void main() {
+          vec4 tex = texture2D(uAtlas, vUv);
+          if (tex.a < 0.08) discard;
+          gl_FragColor = tex;
+        }
+      `,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    this.badgeMesh = new THREE.Mesh(this.badgeGeo, this.badgeMat);
+    this.badgeMesh.frustumCulled = false;
+    this.badgeMesh.renderOrder = 23;
+    this.group.add(this.badgeMesh);
 
     // --- 2. Explosions ---
     for (let i = 0; i < MAX_EXPLOSIONS; i++) {
@@ -424,6 +546,28 @@ export class VfxLayer {
 
   public beginBars(): void {
     this.barCount = 0;
+    this.badgeCount = 0;
+  }
+
+  public pushGroupBadge(
+    x: number,
+    y: number,
+    z: number,
+    rightOffset: number,
+    upOffset: number,
+    worldSize: number,
+    digit: number
+  ): void {
+    if (this.badgeCount >= MAX_GROUP_BADGES || digit < 1 || digit > 9) return;
+    const i3 = this.badgeCount * 3;
+    this.badgePosBuf[i3] = x;
+    this.badgePosBuf[i3 + 1] = y;
+    this.badgePosBuf[i3 + 2] = z;
+    this.badgeOffsetSizeBuf[i3] = rightOffset;
+    this.badgeOffsetSizeBuf[i3 + 1] = upOffset;
+    this.badgeOffsetSizeBuf[i3 + 2] = worldSize;
+    this.badgeDigitBuf[this.badgeCount] = digit;
+    this.badgeCount++;
   }
 
   public pushBar(
@@ -455,14 +599,25 @@ export class VfxLayer {
 
   public flushBars(camera: THREE.Camera): void {
     this.barMesh.visible = this.barCount > 0;
-    if (this.barCount === 0) return;
+    this.badgeMesh.visible = this.badgeCount > 0;
+    if (this.barCount === 0 && this.badgeCount === 0) return;
     camera.matrixWorld.extractBasis(this.camRight, this.camUp, this.pos3);
-    this.barMat.uniforms.uCamRight.value.copy(this.camRight);
-    this.barMat.uniforms.uCamUp.value.copy(this.camUp);
-    this.barGeo.instanceCount = this.barCount;
-    this.barPosAttr.needsUpdate = true;
-    this.barMetaAttr.needsUpdate = true;
-    this.barColorAttr.needsUpdate = true;
+    if (this.barCount > 0) {
+      this.barMat.uniforms.uCamRight.value.copy(this.camRight);
+      this.barMat.uniforms.uCamUp.value.copy(this.camUp);
+      this.barGeo.instanceCount = this.barCount;
+      this.barPosAttr.needsUpdate = true;
+      this.barMetaAttr.needsUpdate = true;
+      this.barColorAttr.needsUpdate = true;
+    }
+    if (this.badgeCount > 0) {
+      this.badgeMat.uniforms.uCamRight.value.copy(this.camRight);
+      this.badgeMat.uniforms.uCamUp.value.copy(this.camUp);
+      this.badgeGeo.instanceCount = this.badgeCount;
+      this.badgePosAttr.needsUpdate = true;
+      this.badgeOffsetSizeAttr.needsUpdate = true;
+      this.badgeDigitAttr.needsUpdate = true;
+    }
   }
 
   public spawnOrderRipple(x: number, z: number, attack = false): void {

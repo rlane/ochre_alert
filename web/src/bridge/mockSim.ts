@@ -631,6 +631,20 @@ export class MockTypedArraySim {
             unitU32[base + UnitWord.Flags] = (flags | UnitFlags.Fortified) & ~UnitFlags.Moving;
           }
         }
+      } else if (cmdType === CommandType.SetEngineerAuto) {
+        const autoRep = (param0 & 1) !== 0;
+        const autoScr = (param0 & 2) !== 0;
+        for (let i = 0; i < this.unitCount; i++) {
+          const base = i * UNIT_STRIDE_WORDS;
+          const flags = unitU32[base + UnitWord.Flags];
+          if ((flags & UnitFlags.Selected) === 0) continue;
+          const kind = (unitU32[base + UnitWord.MetaPacked] & 0xff) as UnitKind;
+          if (kind !== UnitKind.Engineer) continue;
+          let next = flags & ~(UnitFlags.AutoRepair | UnitFlags.AutoScrap);
+          if (autoRep) next |= UnitFlags.AutoRepair;
+          if (autoScr) next |= UnitFlags.AutoScrap;
+          unitU32[base + UnitWord.Flags] = next;
+        }
       } else if (cmdType === CommandType.SetSimPaused) {
         this.paused = param0 !== 0;
       }

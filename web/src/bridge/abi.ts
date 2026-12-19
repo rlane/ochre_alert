@@ -70,6 +70,8 @@ export const enum UnitFlags {
   Selected = 0x0100,
   LowAmmo = 0x0200,
   Working = 0x0400,
+  AutoRepair = 0x0800,
+  AutoScrap = 0x1000,
 }
 
 export const enum BuildingKind {

@@ -131,6 +131,34 @@ interface DirectWasmSim {
   reset_motion_metrics?(): void;
 }
 
+export function getBuildingProductionOptions(kind: BuildingKind): readonly UnitKind[] {
+  if (kind === BuildingKind.Barracks) return [UnitKind.Engineer, UnitKind.Infantry];
+  if (kind === BuildingKind.Factory) return [UnitKind.Tank];
+  if (kind === BuildingKind.Helipad) return [UnitKind.Helicopter];
+  return [];
+}
+
+export function getMultiBuildingProductionOptions(kinds: readonly BuildingKind[]): UnitKind[] {
+  const out: UnitKind[] = [];
+  const seen = new Set<UnitKind>();
+  // Preserve stable canonical order: Barracks -> Factory -> Helipad
+  const order: BuildingKind[] = [BuildingKind.Barracks, BuildingKind.Factory, BuildingKind.Helipad];
+  for (const bk of order) {
+    if (!kinds.includes(bk)) continue;
+    for (const uk of getBuildingProductionOptions(bk)) {
+      if (!seen.has(uk)) {
+        seen.add(uk);
+        out.push(uk);
+      }
+    }
+  }
+  return out;
+}
+
+export function buildingCanProduceUnit(bKind: BuildingKind, uKind: UnitKind): boolean {
+  return getBuildingProductionOptions(bKind).includes(uKind);
+}
+
 export const UNIT_COSTS: Record<UnitKind, number> = {
   [UnitKind.Engineer]: 100,
   [UnitKind.Infantry]: 80,
@@ -152,7 +180,17 @@ export class SimBridge {
   public views: SnapshotViews;
   public readonly selectedIndices = new Uint32Array(MAX_UNITS);
   public selectedCount = 0;
-  public selectedBuildingId = 0;
+  public readonly selectedBuildingIds: number[] = [];
+  private readonly selectedBuildingSet = new Set<number>();
+  private queueRoundRobin = 0;
+
+  public get selectedBuildingId(): number {
+    return this.selectedBuildingIds[0] ?? 0;
+  }
+
+  public isBuildingSelected(entityId: number): boolean {
+    return entityId > 0 && this.selectedBuildingSet.has(entityId);
+  }
 
   public localPlayerId = 0;
   public localTeamId = 0;
@@ -161,8 +199,6 @@ export class SimBridge {
   public readonly playerOrderTargets = new Map<number, PlayerOrderTarget>();
   public readonly buildingRallyPoints = new Map<number, { x: number; z: number }>();
   public readonly buildingQueues = new Map<number, ProductionQueueItem[]>();
-  public engineerAutoRepair = false;
-  public engineerAutoReclaim = false;
 
   public telemetry: PlayerHudTelemetry = {
     credits: 1500,
@@ -214,7 +250,7 @@ export class SimBridge {
     this.buildingQueues.clear();
     this.buildingRallyPoints.clear();
     this.selectedCount = 0;
-    this.selectedBuildingId = 0;
+    this.clearSelectedBuildingsLocal();
 
     const hasWasmPkg = typeof __HAS_WASM_PKG__ !== 'undefined' ? __HAS_WASM_PKG__ : false;
     const isSkirmish = Boolean(skirmishPlayers && skirmishTeams);
@@ -260,7 +296,7 @@ export class SimBridge {
     this.externalSink = sink;
     this.externalStepHook = stepHook;
     this.selectedCount = 0;
-    this.selectedBuildingId = 0;
+    this.clearSelectedBuildingsLocal();
     this.playerOrderTargets.clear();
     this.buildingQueues.clear();
     this.buildingRallyPoints.clear();
@@ -579,7 +615,7 @@ export class SimBridge {
         throw new Error(msg);
       }
       this.selectedCount = 0;
-      this.selectedBuildingId = 0;
+      this.clearSelectedBuildingsLocal();
       this.playerOrderTargets.clear();
       this.buildingQueues.clear();
       this.buildingRallyPoints.clear();
@@ -599,7 +635,7 @@ export class SimBridge {
         this.readDirectWasmPointers(this.directWasmSim, buf)
       );
       this.selectedCount = 0;
-      this.selectedBuildingId = 0;
+      this.clearSelectedBuildingsLocal();
       this.playerOrderTargets.clear();
       this.buildingQueues.clear();
       this.buildingRallyPoints.clear();
@@ -620,7 +656,7 @@ export class SimBridge {
         throw new Error(msg);
       }
       this.selectedCount = 0;
-      this.selectedBuildingId = 0;
+      this.clearSelectedBuildingsLocal();
       this.playerOrderTargets.clear();
       this.buildingQueues.clear();
       this.buildingRallyPoints.clear();
@@ -644,7 +680,7 @@ export class SimBridge {
         this.readDirectWasmPointers(this.directWasmSim, buf)
       );
       this.selectedCount = 0;
-      this.selectedBuildingId = 0;
+      this.clearSelectedBuildingsLocal();
       this.playerOrderTargets.clear();
       this.buildingQueues.clear();
       this.buildingRallyPoints.clear();
@@ -948,6 +984,30 @@ export class SimBridge {
     if (this.sourceMode !== 'MULTIPLAYER') {
       this.telemetry.unitCapUsed = ownedUnits;
     }
+
+    // Prune dead/destroyed buildings from selectedBuildingIds
+    if (this.selectedBuildingIds.length > 0) {
+      const bCount = this.getBuildingCount();
+      const bu32 = this.views.buildingsU32;
+      const liveSet = new Set<number>();
+      for (let i = 0; i < bCount; i++) {
+        const b = i * BUILDING_STRIDE_WORDS;
+        const bFlags = bu32[b + BuildingWord.FlagsSize] & 0xffff;
+        if ((bFlags & 0x0001) !== 0) {
+          liveSet.add(bu32[b + BuildingWord.EntityId]);
+        }
+      }
+      let write = 0;
+      for (let i = 0; i < this.selectedBuildingIds.length; i++) {
+        const bid = this.selectedBuildingIds[i];
+        if (liveSet.has(bid)) {
+          this.selectedBuildingIds[write++] = bid;
+        } else {
+          this.selectedBuildingSet.delete(bid);
+        }
+      }
+      this.selectedBuildingIds.length = write;
+    }
   }
 
   public getSelectedEntityIds(): number[] {
@@ -1112,8 +1172,34 @@ export class SimBridge {
     return true;
   }
 
+  private clearSelectedBuildingsLocal(): void {
+    this.selectedBuildingIds.length = 0;
+    this.selectedBuildingSet.clear();
+    const bCount = this.getBuildingCount();
+    const bu32 = this.views.buildingsU32;
+    for (let i = 0; i < bCount; i++) {
+      bu32[i * BUILDING_STRIDE_WORDS + BuildingWord.FlagsSize] &= ~0x0020;
+    }
+  }
+
+  private setBuildingSelectedFlagLocal(buildingId: number, selected: boolean): void {
+    const bCount = this.getBuildingCount();
+    const bu32 = this.views.buildingsU32;
+    for (let i = 0; i < bCount; i++) {
+      const off = i * BUILDING_STRIDE_WORDS;
+      if (bu32[off + BuildingWord.EntityId] === buildingId) {
+        if (selected) {
+          bu32[off + BuildingWord.FlagsSize] |= 0x0020;
+        } else {
+          bu32[off + BuildingWord.FlagsSize] &= ~0x0020;
+        }
+        return;
+      }
+    }
+  }
+
   public clearSelection(): void {
-    this.selectedBuildingId = 0;
+    this.clearSelectedBuildingsLocal();
     if (!this.externalSink) {
       this.pushCommand(CommandType.ClearSelection);
     }
@@ -1125,16 +1211,141 @@ export class SimBridge {
     this.selectedCount = 0;
   }
 
-  public selectBuilding(buildingId: number): void {
-    this.clearSelection();
-    this.selectedBuildingId = buildingId;
-    if (!this.externalSink && buildingId > 0) {
-      this.pushCommand(CommandType.SelectBuilding, CommandFlags.None, buildingId);
+  public selectBuilding(buildingId: number, additive = false): void {
+    if (buildingId <= 0) {
+      if (!additive) this.clearSelection();
+      return;
+    }
+    if (!additive) {
+      this.clearSelection();
+      this.selectedBuildingIds.push(buildingId);
+      this.selectedBuildingSet.add(buildingId);
+      this.setBuildingSelectedFlagLocal(buildingId, true);
+      if (!this.externalSink) {
+        this.pushCommand(CommandType.SelectBuilding, CommandFlags.None, buildingId);
+      }
+      return;
+    }
+
+    // Additive Shift+Click on building: clear any unit selection first, then toggle building
+    if (this.selectedCount > 0) {
+      this.clearSelection();
+    }
+    if (this.selectedBuildingSet.has(buildingId)) {
+      this.selectedBuildingSet.delete(buildingId);
+      const idx = this.selectedBuildingIds.indexOf(buildingId);
+      if (idx !== -1) this.selectedBuildingIds.splice(idx, 1);
+      this.setBuildingSelectedFlagLocal(buildingId, false);
+    } else {
+      this.selectedBuildingIds.push(buildingId);
+      this.selectedBuildingSet.add(buildingId);
+      this.setBuildingSelectedFlagLocal(buildingId, true);
+    }
+    if (!this.externalSink) {
+      this.pushCommand(CommandType.SelectBuilding, CommandFlags.ShiftQueue, buildingId);
     }
   }
 
+  public selectBuildingsByEntityIds(buildingIds: readonly number[]): {
+    survivingIds: number[];
+    centroidX: number;
+    centroidZ: number;
+  } {
+    this.clearSelection();
+    if (buildingIds.length === 0) {
+      return { survivingIds: [], centroidX: 0, centroidZ: 0 };
+    }
+
+    const wanted = new Set<number>(buildingIds);
+    const bCount = this.getBuildingCount();
+    const bf32 = this.views.buildingsF32;
+    const bu32 = this.views.buildingsU32;
+    const survivingIds: number[] = [];
+    let sumX = 0;
+    let sumZ = 0;
+
+    for (let i = 0; i < bCount; i++) {
+      const b = i * BUILDING_STRIDE_WORDS;
+      const flags = bu32[b + BuildingWord.FlagsSize] & 0xffff;
+      if ((flags & 0x0001) === 0) continue;
+      const entityId = bu32[b + BuildingWord.EntityId];
+      if (!wanted.has(entityId)) continue;
+      const meta = bu32[b + BuildingWord.MetaPacked];
+      const owner = (meta >>> 16) & 0xff;
+      const kind = (meta & 0xff) as BuildingKind;
+      const isCivilian =
+        kind === BuildingKind.CivilianSmall || kind === BuildingKind.CivilianLarge;
+      if (owner !== this.localPlayerId && !isCivilian) continue;
+
+      this.selectedBuildingIds.push(entityId);
+      this.selectedBuildingSet.add(entityId);
+      bu32[b + BuildingWord.FlagsSize] |= 0x0020;
+      if (!this.externalSink) {
+        const cmdFlag = survivingIds.length === 0 ? CommandFlags.None : CommandFlags.ShiftQueue;
+        this.pushCommand(CommandType.SelectBuilding, cmdFlag, entityId);
+      }
+      survivingIds.push(entityId);
+      sumX += bf32[b + BuildingWord.PosX];
+      sumZ += bf32[b + BuildingWord.PosZ];
+    }
+
+    const n = survivingIds.length;
+    return {
+      survivingIds,
+      centroidX: n > 0 ? sumX / n : 0,
+      centroidZ: n > 0 ? sumZ / n : 0,
+    };
+  }
+
+  public getSelectedProductionBuildings(): Array<{
+    entityId: number;
+    kind: BuildingKind;
+    x: number;
+    y: number;
+    z: number;
+    hpRatio: number;
+    buildProgress: number;
+    flags: number;
+  }> {
+    const out: Array<{
+      entityId: number;
+      kind: BuildingKind;
+      x: number;
+      y: number;
+      z: number;
+      hpRatio: number;
+      buildProgress: number;
+      flags: number;
+    }> = [];
+    for (const bid of this.selectedBuildingIds) {
+      const b = this.findBuildingById(bid);
+      if (!b) continue;
+      if (b.owner !== this.localPlayerId) continue;
+      if ((b.flags & 0x0002) !== 0) continue; // UnderConstruction
+      if (
+        b.kind === BuildingKind.Barracks ||
+        b.kind === BuildingKind.Factory ||
+        b.kind === BuildingKind.Helipad
+      ) {
+        out.push({
+          entityId: bid,
+          kind: b.kind,
+          x: b.x,
+          y: b.y,
+          z: b.z,
+          hpRatio: b.hpRatio,
+          buildProgress: b.buildProgress,
+          flags: b.flags,
+        });
+      }
+    }
+    return out;
+  }
+
   public setUnitSelectedLocal(unitIndex: number, selected: boolean): void {
-    this.selectedBuildingId = 0;
+    if (this.selectedBuildingIds.length > 0) {
+      this.clearSelectedBuildingsLocal();
+    }
     const u32 = this.views.unitsU32;
     const base = unitIndex * UNIT_STRIDE_WORDS;
     const entityId = u32[base + UnitWord.EntityId];
@@ -1367,21 +1578,60 @@ export class SimBridge {
     );
   }
 
+  public getSelectedEngineerAutoState(): {
+    count: number;
+    allAutoRepair: boolean;
+    allAutoScrap: boolean;
+    anyAutoRepair: boolean;
+    anyAutoScrap: boolean;
+  } {
+    const u32 = this.views.unitsU32;
+    let count = 0;
+    let repCount = 0;
+    let scrCount = 0;
+    for (let i = 0; i < this.selectedCount; i++) {
+      const base = this.selectedIndices[i] * UNIT_STRIDE_WORDS;
+      const meta = u32[base + UnitWord.MetaPacked];
+      if (((meta & 0xff) as UnitKind) !== UnitKind.Engineer) continue;
+      const flags = u32[base + UnitWord.Flags];
+      count++;
+      if ((flags & UnitFlags.AutoRepair) !== 0) repCount++;
+      if ((flags & UnitFlags.AutoScrap) !== 0) scrCount++;
+    }
+    return {
+      count,
+      allAutoRepair: count > 0 && repCount === count,
+      allAutoScrap: count > 0 && scrCount === count,
+      anyAutoRepair: repCount > 0,
+      anyAutoScrap: scrCount > 0,
+    };
+  }
+
   public issueToggleEngineerAuto(mode: 'repair' | 'reclaim', cx: number, cz: number): void {
-    if (mode === 'repair') this.engineerAutoRepair = !this.engineerAutoRepair;
-    else this.engineerAutoReclaim = !this.engineerAutoReclaim;
+    const state = this.getSelectedEngineerAutoState();
+    if (state.count === 0) return;
+
+    // If ANY selected Engineer lacks the mode, enable it; disable only if ALL already have it.
+    const nextRepair = mode === 'repair' ? !state.allAutoRepair : state.anyAutoRepair;
+    const nextScrap = mode === 'reclaim' ? !state.allAutoScrap : state.anyAutoScrap;
+
+    // Immediately reflect on local selected Engineer flags so HUD stays responsive within the same frame
+    const u32 = this.views.unitsU32;
+    for (let i = 0; i < this.selectedCount; i++) {
+      const base = this.selectedIndices[i] * UNIT_STRIDE_WORDS;
+      if (((u32[base + UnitWord.MetaPacked] & 0xff) as UnitKind) !== UnitKind.Engineer) continue;
+      let f = u32[base + UnitWord.Flags] & ~(UnitFlags.AutoRepair | UnitFlags.AutoScrap);
+      if (nextRepair) f |= UnitFlags.AutoRepair;
+      if (nextScrap) f |= UnitFlags.AutoScrap;
+      u32[base + UnitWord.Flags] = f;
+    }
+
     const engineers = this.getSelectedEntityIdsOfKind(UnitKind.Engineer);
     if (this.externalSink && engineers.length > 0) {
-      this.externalSink.sendEngineerAutoMode(
-        engineers,
-        this.engineerAutoRepair,
-        this.engineerAutoReclaim,
-        cx,
-        cz
-      );
+      this.externalSink.sendEngineerAutoMode(engineers, nextRepair, nextScrap, cx, cz);
       return;
     }
-    const mask = (this.engineerAutoRepair ? 1 : 0) | (this.engineerAutoReclaim ? 2 : 0);
+    const mask = (nextRepair ? 1 : 0) | (nextScrap ? 2 : 0);
     this.pushCommand(CommandType.SetEngineerAuto, CommandFlags.None, 0, mask, cx, cz, 28, 0);
   }
 
@@ -1443,15 +1693,37 @@ export class SimBridge {
     }
     // Optimistic local queue display for offline feedback
     const cost = UNIT_COSTS[unitKind];
-    if (this.creditsFloat >= cost) {
-      this.creditsFloat -= cost;
+    if (this.telemetry.credits >= cost) {
+      this.telemetry.credits -= cost;
+      this.creditsFloat = Math.max(0, this.creditsFloat - cost);
       const q = this.buildingQueues.get(buildingId) ?? [];
-      if (q.length < 5) {
+      if (q.length < 8) {
         q.push({ unitKind, progress: 0 });
         this.buildingQueues.set(buildingId, q);
       }
     }
     return this.pushCommand(CommandType.QueueUnit, CommandFlags.None, buildingId, unitKind);
+  }
+
+  public issueQueueUnitDistributed(unitKind: UnitKind): boolean {
+    const prods = this.getSelectedProductionBuildings().filter((b) =>
+      buildingCanProduceUnit(b.kind, unitKind)
+    );
+    if (prods.length === 0) return false;
+    // Choose compatible selected building with the shortest queue (round-robin tie-break)
+    let best = prods[0];
+    let bestLen = (this.buildingQueues.get(best.entityId) ?? []).length;
+    const start = this.queueRoundRobin % prods.length;
+    for (let offset = 0; offset < prods.length; offset++) {
+      const candidate = prods[(start + offset) % prods.length];
+      const qLen = (this.buildingQueues.get(candidate.entityId) ?? []).length;
+      if (offset === 0 || qLen < bestLen) {
+        best = candidate;
+        bestLen = qLen;
+      }
+    }
+    this.queueRoundRobin = (this.queueRoundRobin + 1) >>> 0;
+    return this.issueQueueUnit(best.entityId, unitKind);
   }
 
   public issueCancelQueue(buildingId: number, slot: number): void {
@@ -1467,6 +1739,22 @@ export class SimBridge {
     }
   }
 
+  public issueCancelQueueDistributed(): boolean {
+    const prods = this.getSelectedProductionBuildings();
+    let bestId = 0;
+    let bestLen = 0;
+    for (const b of prods) {
+      const qLen = (this.buildingQueues.get(b.entityId) ?? []).length;
+      if (qLen > bestLen) {
+        bestLen = qLen;
+        bestId = b.entityId;
+      }
+    }
+    if (bestId === 0 || bestLen === 0) return false;
+    this.issueCancelQueue(bestId, bestLen - 1);
+    return true;
+  }
+
   public issueSetRally(buildingId: number, x: number, z: number): void {
     if (buildingId === 0) return;
     this.buildingRallyPoints.set(buildingId, { x, z });
@@ -1475,6 +1763,14 @@ export class SimBridge {
       return;
     }
     this.pushCommand(CommandType.SetRally, CommandFlags.None, buildingId, 0, x, z, 0, 0);
+  }
+
+  public issueSetRallyForSelected(x: number, z: number): number {
+    const prods = this.getSelectedProductionBuildings();
+    for (const b of prods) {
+      this.issueSetRally(b.entityId, x, z);
+    }
+    return prods.length;
   }
 
   public dispose(): void {
