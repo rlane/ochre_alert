@@ -43,7 +43,7 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 `0=Engineer`, `1=Infantry`, `2=Tank`, `3=Helicopter`.
 
 ### Unit Status Flags (`u32`)
-`0x0001=ALIVE`, `0x0002=MOVING`, `0x0004=SHOOTING`, `0x0008=FORTIFYING`, `0x0010=FORTIFIED`, `0x0020=STEALTH`, `0x0040=REVEALED`, `0x0080=GARRISONED`, `0x0100=SELECTED`, `0x0200=LOW_AMMO`, `0x0400=WORKING`.
+`0x0001=ALIVE`, `0x0002=MOVING`, `0x0004=SHOOTING`, `0x0008=FORTIFYING`, `0x0010=FORTIFIED`, `0x0020=STEALTH`, `0x0040=REVEALED`, `0x0080=GARRISONED`, `0x0100=SELECTED`, `0x0200=LOW_AMMO`, `0x0400=WORKING`, `0x0800=AUTO_REPAIR`, `0x1000=AUTO_SCRAP`.
 
 ### Building Kind (`u8`)
 `0=Barracks (4x4)`, `1=Factory (5x5)`, `2=Helipad (4x4)`, `3=CivilianSmall (3x3)`, `4=CivilianLarge (5x4)`.
@@ -164,7 +164,7 @@ Row-major (`z * map_width + x`): `terrain_heights` (`Float32Array`), `terrain_ty
 | `20` | `CancelQueue` | `target_entity_id=building_id(0=selected), param0=slot` |
 | `21` | `SetRally` | `target_entity_id=building_id(0=selected), arg0=x, arg1=z` |
 | `22` | `StartSkirmish` | `param0=seed, target_entity_id=player_count \| (team_count << 8)` |
-| `23` | `SelectBuilding` | `target_entity_id=building_id` |
+| `23` | `SelectBuilding` | `target_entity_id=building_id` (`CMD_FLAG_SHIFT_QUEUE` / `CMD_FLAG_ADDITIVE` toggles multi-building selection) |
 
 ### Command Flags (`cmd_flags_u16`, upper 16 bits of word `[1]`)
 `0x0001=SHIFT_QUEUE`, `0x0002=ADDITIVE`, `0x0004=SUBTRACTIVE`, `0x0008=FORMATION`.
@@ -186,7 +186,8 @@ sim.set_paused(paused: boolean): void;
 sim.is_paused(): boolean;
 sim.step_ticks(count: number): void;       // Steps exact 20 Hz ticks even when paused
 sim.reset_motion_metrics(): void;          // Resets continuous motion telemetry window
-sim.select_entity_ids(ids: Uint32Array): number; // Atomic entity-ID control-group recall
+sim.select_entity_ids(ids: Uint32Array): number; // Atomic entity-ID unit selection (control groups)
+sim.select_building_ids(ids: Uint32Array): number; // Atomic entity-ID multi-building selection (control groups)
 sim.pathing_telemetry_json(): string;      // JSON PathingTelemetry metrics (incl. footprint_* & motion metrics)
 
 sim.tick(): void;

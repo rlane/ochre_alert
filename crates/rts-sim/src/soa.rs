@@ -67,6 +67,9 @@ pub struct UnitStore {
     pub progress_anchor_z: Vec<f32>,
     #[serde(default)]
     pub stuck_ticks: Vec<u16>,
+    /// Ticks since this unit last acquired/engaged a combat target (Tanks center turret at >= 100 ticks / 5.0 s).
+    #[serde(default)]
+    pub no_target_ticks: Vec<u16>,
 
     // Transient continuous per-tick motion telemetry (not serialized into checkpoints; resettable)
     #[serde(skip)]
@@ -153,6 +156,7 @@ impl UnitStore {
             progress_anchor_x: Vec::with_capacity(cap),
             progress_anchor_z: Vec::with_capacity(cap),
             stuck_ticks: Vec::with_capacity(cap),
+            no_target_ticks: Vec::with_capacity(cap),
             motion_start_x: Vec::with_capacity(cap),
             motion_start_z: Vec::with_capacity(cap),
             motion_arc_len: Vec::with_capacity(cap),
@@ -187,6 +191,9 @@ impl UnitStore {
         }
         if self.stuck_ticks.len() != n {
             self.stuck_ticks.resize(n, 0);
+        }
+        if self.no_target_ticks.len() != n {
+            self.no_target_ticks.resize(n, 0);
         }
         if self.motion_start_x.len() != n {
             self.motion_start_x = self.pos_x.clone();
@@ -275,6 +282,7 @@ impl UnitStore {
         self.progress_anchor_x.push(spec.pos_x);
         self.progress_anchor_z.push(spec.pos_z);
         self.stuck_ticks.push(0);
+        self.no_target_ticks.push(0);
         self.motion_start_x.push(spec.pos_x);
         self.motion_start_z.push(spec.pos_z);
         self.motion_arc_len.push(0.0);
@@ -330,6 +338,7 @@ impl UnitStore {
         self.progress_anchor_x.swap_remove(idx);
         self.progress_anchor_z.swap_remove(idx);
         self.stuck_ticks.swap_remove(idx);
+        self.no_target_ticks.swap_remove(idx);
         self.motion_start_x.swap_remove(idx);
         self.motion_start_z.swap_remove(idx);
         self.motion_arc_len.swap_remove(idx);

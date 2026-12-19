@@ -542,12 +542,30 @@ mod tests {
         let mut world = World::new_match(MatchConfig::skirmish_1v1(31));
         let (x, z) = world.terrain.find_nearest_passable(UnitKind::Tank, 48.0, 208.0, 12);
 
-        // Friendly Infantry standing right next to enemy Tank while friendly Tank shells it
-        let _tank0 = world.spawn_match_unit(UnitKind::Tank, 0, 0, x, z, 0.0);
+        // Spawn an in-flight Team 0 TankShell directly impacting next to a friendly Team 0 Infantry:
+        // physical splash damage still applies full friendly fire unconditionally!
         let ally_inf = world.spawn_match_unit(UnitKind::Infantry, 0, 0, x + 10.0, z + 0.5, 0.0);
-        let _enemy_tank = world.spawn_match_unit(UnitKind::Tank, 1, 1, x + 11.0, z, 0.0);
+        let init_hp = world.units.hp[world.units.index_of(ally_inf).unwrap()];
+        let ground_y = world.terrain.sample_height(x + 10.0, z);
+        world.projectiles.spawn_ordnance(ProjectileSpawn {
+            x: x + 10.2,
+            y: ground_y + 0.15,
+            z,
+            vx: 10.0,
+            vy: -12.0,
+            vz: 0.0,
+            kind: ProjectileKind::TankShell,
+            team: 0,
+            owner: 0,
+            source_id: 9999,
+            damage: 98.0,
+            splash_radius: 2.7,
+            siege_mult: 1.45,
+            hits_air: false,
+            max_age_sec: 0.5,
+        });
 
-        for _ in 0..50 {
+        for _ in 0..5 {
             world.step();
             if world.counters.friendly_fire_hits >= 1 {
                 break;
@@ -555,9 +573,13 @@ mod tests {
         }
         assert!(
             world.counters.friendly_fire_hits >= 1,
-            "allied unit in blast radius / line of fire should take friendly fire"
+            "physical splash detonation next to an ally must still apply full friendly fire"
         );
-        let _ = ally_inf;
+        let survived_damaged = world
+            .units
+            .index_of(ally_inf)
+            .is_none_or(|idx| world.units.hp[idx] < init_hp);
+        assert!(survived_damaged);
     }
 
     #[test]
@@ -1229,5 +1251,225 @@ mod tests {
             water_adj_bridge_cells >= 12,
             "expected water-adjacent central bridge cells, found {water_adj_bridge_cells}"
         );
+    }
+
+    #[test]
+    fn tank_turret_returns_forward_after_five_seconds_without_target() {
+        use crate::types::wrap_angle;
+
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let tank_id = w.spawn_match_unit(UnitKind::Tank, 0, 0, 50.0, 206.0, 0.0);
+        // Rotate turret 90° off-axis from hull (simulating having just finished engaging a flank enemy)
+        let ti = w.units.index_of(tank_id).unwrap();
+        w.units.hull_heading[ti] = 0.0;
+        w.units.turret_heading[ti] = std::f32::consts::FRAC_PI_2;
+        w.units.no_target_ticks[ti] = 0;
+
+        // Before 5.0 s (90 ticks = 4.5 s): turret holds its last aimed direction
+        for _ in 0..90 {
+            w.step();
+        }
+        let ti = w.units.index_of(tank_id).unwrap();
+        assert!(
+            wrap_angle(w.units.turret_heading[ti] - w.units.hull_heading[ti]).abs() > 1.2,
+            "turret should stay aimed until 5.0 s without target"
+        );
+
+        // After 5.0 s + slew time (35 more ticks -> total 125 ticks = 6.25 s): smoothly returns to forward!
+        for _ in 0..35 {
+            w.step();
+        }
+        let ti = w.units.index_of(tank_id).unwrap();
+        let err = wrap_angle(w.units.turret_heading[ti] - w.units.hull_heading[ti]).abs();
+        assert!(
+            err < 0.05,
+            "Tank turret must smoothly return to hull forward after 5 s without target (err={err:.3})"
+        );
+    }
+
+    #[test]
+    fn smart_friendly_fire_avoidance_holds_fire_and_prefers_safe_target() {
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(31));
+        let (x, z) = w.terrain.find_nearest_passable(UnitKind::Tank, 48.0, 208.0, 12);
+
+        // 1. Friendly Infantry stands right next to enemy Tank (inside Tank splash + LoF) -> Tank MUST hold fire
+        let tank0 = w.spawn_match_unit(UnitKind::Tank, 0, 0, x, z, 0.0);
+        let ally_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, x + 10.0, z + 0.3, 0.0);
+        let enemy_blocked = w.spawn_match_unit(UnitKind::Tank, 1, 1, x + 11.2, z, 0.0);
+        // Keep ally & enemy stationary so we test pure FF discipline
+        if let Some(ei) = w.units.index_of(enemy_blocked) {
+            w.units.weapon_cd[ei] = 99.0;
+        }
+        if let Some(ai) = w.units.index_of(ally_inf) {
+            w.units.weapon_cd[ai] = 99.0;
+            w.units.secondary_cd[ai] = 99.0;
+        }
+        w.refresh_spatial_and_fow();
+
+        for _ in 0..45 {
+            w.step();
+        }
+        assert_eq!(
+            w.counters.friendly_fire_hits, 0,
+            "Tank must hold fire when friendly Infantry sits in line of fire / blast radius"
+        );
+        assert!(
+            w.units.index_of(ally_inf).is_some(),
+            "friendly Infantry must remain unharmed"
+        );
+        let ally_hp = w.units.hp[w.units.index_of(ally_inf).unwrap()];
+        assert_eq!(ally_hp, UnitKind::Infantry.max_hp());
+
+        // 2. Now spawn a second enemy Tank off to the flank with a SAFE firing lane -> Tank switches & fires!
+        let enemy_safe = w.spawn_match_unit(UnitKind::Tank, 1, 1, x + 2.0, z - 12.0, 0.0);
+        if let Some(ei) = w.units.index_of(enemy_safe) {
+            w.units.weapon_cd[ei] = 99.0;
+        }
+        w.refresh_spatial_and_fow();
+        let safe_init_hp = w.units.hp[w.units.index_of(enemy_safe).unwrap()];
+
+        for _ in 0..60 {
+            w.step();
+        }
+        assert_eq!(w.counters.friendly_fire_hits, 0, "still zero friendly fire");
+        let safe_hp_after = w
+            .units
+            .index_of(enemy_safe)
+            .map_or(0.0, |idx| w.units.hp[idx]);
+        assert!(
+            safe_hp_after < safe_init_hp,
+            "Tank should engage the safe alternative enemy target (before={safe_init_hp}, after={safe_hp_after})"
+        );
+        let _ = tank0;
+    }
+
+    #[test]
+    fn infantry_squad_moves_smoothly_with_wider_spacing_and_zero_vibration() {
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let mut squad = Vec::new();
+        for k in 0..10 {
+            let id = w.spawn_match_unit(
+                UnitKind::Infantry,
+                0,
+                0,
+                46.0 + ((k % 5) as f32) * 1.9,
+                206.0 + ((k / 5) as f32) * 1.9,
+                0.0,
+            );
+            squad.push(id);
+        }
+        w.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: squad,
+            x: 68.0,
+            z: 204.0,
+            shift_queue: false,
+        });
+        w.reset_motion_metrics();
+
+        for _ in 0..140 {
+            w.step();
+        }
+        let tel = w.compute_pathing_telemetry();
+        assert_eq!(tel.angular_thrash_events, 0, "zero vibration/thrash");
+        assert_eq!(tel.severe_ground_overlap_pairs, 0);
+        assert_eq!(tel.footprint_terrain_violations, 0);
+        assert_eq!(tel.footprint_building_violations, 0);
+        assert!(
+            tel.min_neighbor_dist >= 1.30,
+            "friendly Infantry should keep generous readable spacing (min_neighbor_dist={:.2})",
+            tel.min_neighbor_dist
+        );
+    }
+
+    #[test]
+    fn multi_building_selection_and_shift_toggle() {
+        use crate::abi::CMD_FLAG_SHIFT_QUEUE;
+        use crate::types::BLDG_FLAG_SELECTED;
+
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let b1 = w.spawn_match_building(BuildingKind::Barracks, 0, 0, 44.5, 212.5, 1.0);
+        let b2 = w.spawn_match_building(BuildingKind::Barracks, 0, 0, 52.5, 212.5, 1.0);
+        let b3 = w.spawn_match_building(BuildingKind::Factory, 0, 0, 60.5, 212.5, 1.0);
+
+        // 1. Atomic multi-building selection (control group / double-click same type)
+        let n = w.select_building_ids(0, &[b1, b2]);
+        assert_eq!(n, 2);
+        assert_ne!(w.buildings.flags[w.buildings.index_of(b1).unwrap()] & BLDG_FLAG_SELECTED, 0);
+        assert_ne!(w.buildings.flags[w.buildings.index_of(b2).unwrap()] & BLDG_FLAG_SELECTED, 0);
+        assert_eq!(w.buildings.flags[w.buildings.index_of(b3).unwrap()] & BLDG_FLAG_SELECTED, 0);
+
+        // 2. Shift+SelectBuilding adds b3 and toggles b1 off
+        w.apply_command(SimCommand {
+            cmd_type: CommandType::SelectBuilding,
+            player_id: 0,
+            team_id: 0,
+            flags: CMD_FLAG_SHIFT_QUEUE,
+            target_entity_id: b3,
+            param0: 0,
+            arg0: 0.0,
+            arg1: 0.0,
+            arg2: 0.0,
+            arg3: 0.0,
+        });
+        assert_ne!(w.buildings.flags[w.buildings.index_of(b3).unwrap()] & BLDG_FLAG_SELECTED, 0);
+        w.apply_command(SimCommand {
+            cmd_type: CommandType::SelectBuilding,
+            player_id: 0,
+            team_id: 0,
+            flags: CMD_FLAG_SHIFT_QUEUE,
+            target_entity_id: b1,
+            param0: 0,
+            arg0: 0.0,
+            arg1: 0.0,
+            arg2: 0.0,
+            arg3: 0.0,
+        });
+        assert_eq!(w.buildings.flags[w.buildings.index_of(b1).unwrap()] & BLDG_FLAG_SELECTED, 0);
+        assert_ne!(w.buildings.flags[w.buildings.index_of(b2).unwrap()] & BLDG_FLAG_SELECTED, 0);
+        assert_ne!(w.buildings.flags[w.buildings.index_of(b3).unwrap()] & BLDG_FLAG_SELECTED, 0);
+    }
+
+    #[test]
+    fn fresh_engineer_starts_with_auto_flags_clear_and_activates_on_first_command() {
+        use crate::abi::{HDR_UNIT_COUNT, UNIT_ENTITY_ID, UNIT_FLAGS, UNIT_STRIDE_WORDS};
+        use crate::types::{UNIT_FLAG_AUTO_REPAIR, UNIT_FLAG_AUTO_SCRAP};
+
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let eng = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 48.0, 206.0, 0.0);
+        w.refresh_spatial_and_fow();
+
+        let mut snap = RenderSnapshotBuffer::new(256, 128, 128, 256);
+        let read_flags = |s: &RenderSnapshotBuffer| -> u32 {
+            let count = s.header[HDR_UNIT_COUNT] as usize;
+            for idx in 0..count {
+                let base = idx * UNIT_STRIDE_WORDS;
+                if s.units[base + UNIT_ENTITY_ID] == eng {
+                    return s.units[base + UNIT_FLAGS];
+                }
+            }
+            panic!("engineer missing from snapshot");
+        };
+
+        // Newly spawned Engineer MUST have AUTO_REPAIR == 0 and AUTO_SCRAP == 0
+        snap.write_from_world(&w, 0.0);
+        let f0 = read_flags(&snap);
+        assert_eq!(f0 & UNIT_FLAG_AUTO_REPAIR, 0);
+        assert_eq!(f0 & UNIT_FLAG_AUTO_SCRAP, 0);
+
+        // First EngineerAutoMode enabling auto_reclaim sets UNIT_FLAG_AUTO_SCRAP immediately
+        w.apply_player_command(PlayerCommand::EngineerAutoMode {
+            player_id: 0,
+            engineer_ids: vec![eng],
+            auto_repair: false,
+            auto_reclaim: true,
+            reclaim_center_x: 48.0,
+            reclaim_center_z: 206.0,
+            reclaim_radius: 24.0,
+        });
+        snap.write_from_world(&w, 0.0);
+        let f1 = read_flags(&snap);
+        assert_eq!(f1 & UNIT_FLAG_AUTO_REPAIR, 0);
+        assert_ne!(f1 & UNIT_FLAG_AUTO_SCRAP, 0);
     }
 }

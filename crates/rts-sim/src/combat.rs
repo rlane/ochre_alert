@@ -112,10 +112,13 @@ pub fn acquire_and_plan_fire(
     };
 
     // Target candidate: (score, tx, ty, tz, is_air, is_armor_or_bldg)
-    let mut best: Option<(f32, f32, f32, f32, bool, bool)> = None;
+    let mut best_safe: Option<(f32, f32, f32, f32, bool, bool)> = None;
+    let mut best_unsafe: Option<(f32, f32, f32, f32, bool, bool)> = None;
 
-    // Helper closure to evaluate a potential enemy target (takes `&mut best` to avoid borrow conflict)
-    let consider = |best: &mut Option<(f32, f32, f32, f32, bool, bool)>,
+    // Helper closure to evaluate a potential enemy target, preferring a safe line-of-fire
+    // target over one where an ally sits in the firing corridor or explosive splash radius.
+    let consider = |best_safe: &mut Option<(f32, f32, f32, f32, bool, bool)>,
+                    best_unsafe: &mut Option<(f32, f32, f32, f32, bool, bool)>,
                     tx: f32,
                     ty: f32,
                     tz: f32,
@@ -142,9 +145,71 @@ pub fn acquire_and_plan_fire(
         {
             return;
         }
+
+        let dist = d_sq.sqrt();
+        let (est_spread, est_splash, is_ray) = match kind {
+            UnitKind::Infantry => {
+                if is_armor_or_bldg {
+                    (
+                        spread_angle(dist, INF_BAZOOKA_RANGE, 0.025, 0.09, 1.5, is_moving, 0.05)
+                            * if is_fortified { 0.75 } else { 1.0 },
+                        1.8_f32,
+                        false,
+                    )
+                } else {
+                    (
+                        spread_angle(dist, INF_RIFLE_RANGE, 0.02, 0.08, 1.4, is_moving, 0.06)
+                            * if is_fortified { 0.72 } else { 1.0 },
+                        0.0_f32,
+                        true,
+                    )
+                }
+            }
+            UnitKind::Tank => (
+                spread_angle(dist, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, is_moving, 0.09),
+                2.7_f32,
+                false,
+            ),
+            UnitKind::Helicopter => {
+                if rockets > 0 && (is_air || is_armor_or_bldg || dist <= HELI_ROCKET_RANGE) {
+                    (
+                        spread_angle(dist, HELI_ROCKET_RANGE, 0.02, 0.07, 1.5, is_moving, 0.035),
+                        2.8_f32,
+                        false,
+                    )
+                } else {
+                    (
+                        spread_angle(dist, HELI_GUN_RANGE, 0.025, 0.08, 1.4, is_moving, 0.04),
+                        0.0_f32,
+                        true,
+                    )
+                }
+            }
+            UnitKind::Engineer => return,
+        };
+
+        let safe = is_shot_safe_from_friendly_fire(
+            i,
+            my_team,
+            kind,
+            px,
+            pz,
+            tx,
+            tz,
+            dist,
+            is_air,
+            est_spread,
+            est_splash,
+            is_ray,
+            units,
+            buildings,
+            spatial,
+        );
+
         let score = d_sq / prio;
-        if best.is_none_or(|b| score < b.0) {
-            *best = Some((score, tx, ty, tz, is_air, is_armor_or_bldg));
+        let slot = if safe { best_safe } else { best_unsafe };
+        if slot.is_none_or(|b| score < b.0) {
+            *slot = Some((score, tx, ty, tz, is_air, is_armor_or_bldg));
         }
     };
 
@@ -154,7 +219,8 @@ pub fn acquire_and_plan_fire(
             if units.team[ti] != my_team && fow.is_unit_visible_to_team(units, ti, my_team) {
                 let tk = UnitKind::from_u8(units.kind[ti]).unwrap_or(UnitKind::Infantry);
                 consider(
-                    &mut best,
+                    &mut best_safe,
+                    &mut best_unsafe,
                     units.pos_x[ti],
                     units.pos_y[ti],
                     units.pos_z[ti],
@@ -169,7 +235,8 @@ pub fn acquire_and_plan_fire(
                 && fow.is_live_visible(my_team, buildings.pos_x[bi], buildings.pos_z[bi])
             {
                 consider(
-                    &mut best,
+                    &mut best_safe,
+                    &mut best_unsafe,
                     buildings.pos_x[bi],
                     buildings.pos_y[bi] + 1.2,
                     buildings.pos_z[bi],
@@ -182,7 +249,8 @@ pub fn acquire_and_plan_fire(
     }
 
     // 2. Scan nearby air units (Infantry rifles shred air; loaded Helicopters intercept air!)
-    if best.is_none() && (kind == UnitKind::Infantry || (kind == UnitKind::Helicopter && rockets > 0))
+    if best_safe.is_none()
+        && (kind == UnitKind::Infantry || (kind == UnitKind::Helicopter && rockets > 0))
     {
         spatial.for_each_air_unit(px, pz, max_range, |ti| {
             if ti == i || units.team[ti] == my_team {
@@ -192,12 +260,21 @@ pub fn acquire_and_plan_fire(
                 return;
             }
             let prio = if kind == UnitKind::Infantry { 2.4 } else { 1.8 };
-            consider(&mut best, units.pos_x[ti], units.pos_y[ti], units.pos_z[ti], true, false, prio);
+            consider(
+                &mut best_safe,
+                &mut best_unsafe,
+                units.pos_x[ti],
+                units.pos_y[ti],
+                units.pos_z[ti],
+                true,
+                false,
+                prio,
+            );
         });
     }
 
     // 3. Scan nearby ground units
-    if best.is_none() {
+    if best_safe.is_none() {
         spatial.for_each_ground_unit(px, pz, max_range, |ti| {
             if ti == i || units.team[ti] == my_team {
                 return;
@@ -214,7 +291,8 @@ pub fn acquire_and_plan_fire(
                 _ => 1.3,
             };
             consider(
-                &mut best,
+                &mut best_safe,
+                &mut best_unsafe,
                 units.pos_x[ti],
                 units.pos_y[ti] + 0.5,
                 units.pos_z[ti],
@@ -226,7 +304,7 @@ pub fn acquire_and_plan_fire(
     }
 
     // 4. Scan enemy buildings (and garrisoned enemy civilian buildings!)
-    if best.is_none() {
+    if best_safe.is_none() {
         spatial.for_each_building(px, pz, max_range, |bi| {
             if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
                 return;
@@ -251,7 +329,8 @@ pub fn acquire_and_plan_fire(
             }
             let prio = if kind == UnitKind::Tank { 1.4 } else { 0.85 };
             consider(
-                &mut best,
+                &mut best_safe,
+                &mut best_unsafe,
                 buildings.pos_x[bi],
                 buildings.pos_y[bi] + 1.4,
                 buildings.pos_z[bi],
@@ -262,7 +341,12 @@ pub fn acquire_and_plan_fire(
         });
     }
 
-    let (_, tx, ty, tz, target_air, target_armor) = best?;
+    // If only unsafe (ally-blocked) targets exist, keep tracking aim but strictly HOLD FIRE!
+    let Some((_, tx, ty, tz, target_air, target_armor)) = best_safe else {
+        let (_, utx, _, utz, _, _) = best_unsafe?;
+        let aim_angle = (utz - pz).atan2(utx - px);
+        return Some((aim_angle, None));
+    };
     let dx = tx - px;
     let dz = tz - pz;
     let dist = (dx * dx + dz * dz).sqrt().max(0.1);
@@ -422,6 +506,215 @@ pub fn acquire_and_plan_fire(
         }
         UnitKind::Engineer => None,
     }
+}
+
+/// Fast spatial-hash friendly-fire discipline check before firing a weapon:
+/// - Rejects explosive shots if any friendly unit or building sits within `splash_radius + radius + 0.35`.
+/// - Rejects shots if any friendly unit or building sits inside the altitude-aware firing corridor
+///   between shooter and target (accounting for spread & overshoot).
+#[allow(clippy::too_many_arguments)]
+fn is_shot_safe_from_friendly_fire(
+    shooter_idx: usize,
+    my_team: u8,
+    shooter_kind: UnitKind,
+    px: f32,
+    pz: f32,
+    tx: f32,
+    tz: f32,
+    dist: f32,
+    target_air: bool,
+    spread: f32,
+    splash_radius: f32,
+    is_ray: bool,
+    units: &UnitStore,
+    buildings: &BuildingStore,
+    spatial: &SpatialHash,
+) -> bool {
+    let mut safe = true;
+
+    // 1. Explosive splash danger zone around target impact point
+    if splash_radius > 0.01 {
+        let query_r = splash_radius + 1.8;
+        let check_ally_splash = |ai: usize, safe_flag: &mut bool| {
+            if !*safe_flag || ai == shooter_idx || units.team[ai] != my_team {
+                return;
+            }
+            let af = units.flags[ai];
+            if (af & UNIT_FLAG_ALIVE) == 0 || (af & UNIT_FLAG_GARRISONED) != 0 {
+                return;
+            }
+            let ak = UnitKind::from_u8(units.kind[ai]).unwrap_or(UnitKind::Infantry);
+            let danger_r = splash_radius + ak.radius() + 0.35;
+            let d_sq = (units.pos_x[ai] - tx).powi(2) + (units.pos_z[ai] - tz).powi(2);
+            if d_sq < danger_r * danger_r {
+                *safe_flag = false;
+            }
+        };
+        if target_air {
+            spatial.for_each_air_unit(tx, tz, query_r, |ai| check_ally_splash(ai, &mut safe));
+        } else {
+            spatial.for_each_ground_unit(tx, tz, query_r, |ai| check_ally_splash(ai, &mut safe));
+        }
+        if !safe {
+            return false;
+        }
+        if !target_air {
+            let b_margin = splash_radius + 0.35;
+            let b_margin_sq = b_margin * b_margin;
+            spatial.for_each_building(tx, tz, splash_radius + 3.5, |bi| {
+                if !safe
+                    || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+                    || buildings.team[bi] != my_team
+                {
+                    return;
+                }
+                let hx = (buildings.footprint_x[bi] as f32) * 0.5;
+                let hz = (buildings.footprint_z[bi] as f32) * 0.5;
+                let dx = ((tx - buildings.pos_x[bi]).abs() - hx).max(0.0);
+                let dz = ((tz - buildings.pos_z[bi]).abs() - hz).max(0.0);
+                if dx * dx + dz * dz < b_margin_sq {
+                    safe = false;
+                }
+            });
+            if !safe {
+                return false;
+            }
+        }
+    }
+
+    // 2. Altitude-aware line-of-fire corridor check
+    let ux = (tx - px) / dist.max(0.01);
+    let uz = (tz - pz) / dist.max(0.01);
+    let mx = (px + tx) * 0.5;
+    let mz = (pz + tz) * 0.5;
+    let mid_r = dist * 0.5 + 2.2;
+    let max_t = if is_ray { dist + 1.5 } else { dist + 0.4 };
+
+    let shooter_air = shooter_kind.is_air();
+    if !shooter_air && !target_air {
+        // Ground-to-ground: check ground allies and friendly buildings along the corridor
+        spatial.for_each_ground_unit(mx, mz, mid_r, |ai| {
+            if !safe || ai == shooter_idx || units.team[ai] != my_team {
+                return;
+            }
+            let af = units.flags[ai];
+            if (af & UNIT_FLAG_ALIVE) == 0 || (af & UNIT_FLAG_GARRISONED) != 0 {
+                return;
+            }
+            let rx = units.pos_x[ai] - px;
+            let rz = units.pos_z[ai] - pz;
+            let t = rx * ux + rz * uz;
+            if t <= 0.35 || t >= max_t {
+                return;
+            }
+            let perp_x = rx - ux * t;
+            let perp_z = rz - uz * t;
+            let ak = UnitKind::from_u8(units.kind[ai]).unwrap_or(UnitKind::Infantry);
+            let corridor = ak.radius() + t * (spread * 0.75) + 0.28;
+            if perp_x * perp_x + perp_z * perp_z < corridor * corridor {
+                safe = false;
+            }
+        });
+        if !safe {
+            return false;
+        }
+        spatial.for_each_building(mx, mz, mid_r + 2.5, |bi| {
+            if !safe
+                || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+                || buildings.team[bi] != my_team
+            {
+                return;
+            }
+            let rx = buildings.pos_x[bi] - px;
+            let rz = buildings.pos_z[bi] - pz;
+            let t = (rx * ux + rz * uz).clamp(0.4, dist - 0.4);
+            let sx = px + ux * t;
+            let sz = pz + uz * t;
+            let hx = (buildings.footprint_x[bi] as f32) * 0.5;
+            let hz = (buildings.footprint_z[bi] as f32) * 0.5;
+            let dx = ((sx - buildings.pos_x[bi]).abs() - hx).max(0.0);
+            let dz = ((sz - buildings.pos_z[bi]).abs() - hz).max(0.0);
+            if dx * dx + dz * dz < 0.35 * 0.35 {
+                safe = false;
+            }
+        });
+    } else if !shooter_air && target_air {
+        // Ground-to-air: ray climbs quickly above ground allies; reject only close muzzle blockers
+        let muzzle_max_t = (dist * 0.30).min(3.5);
+        spatial.for_each_ground_unit(px + ux * 1.8, pz + uz * 1.8, muzzle_max_t + 1.2, |ai| {
+            if !safe || ai == shooter_idx || units.team[ai] != my_team {
+                return;
+            }
+            let af = units.flags[ai];
+            if (af & UNIT_FLAG_ALIVE) == 0 || (af & UNIT_FLAG_GARRISONED) != 0 {
+                return;
+            }
+            let rx = units.pos_x[ai] - px;
+            let rz = units.pos_z[ai] - pz;
+            let t = rx * ux + rz * uz;
+            if t <= 0.35 || t >= muzzle_max_t {
+                return;
+            }
+            let perp_x = rx - ux * t;
+            let perp_z = rz - uz * t;
+            let ak = UnitKind::from_u8(units.kind[ai]).unwrap_or(UnitKind::Infantry);
+            let corridor = ak.radius() + 0.25;
+            if perp_x * perp_x + perp_z * perp_z < corridor * corridor {
+                safe = false;
+            }
+        });
+    } else if shooter_air && target_air {
+        // Air-to-air: check friendly Helicopters in the corridor
+        spatial.for_each_air_unit(mx, mz, mid_r, |ai| {
+            if !safe || ai == shooter_idx || units.team[ai] != my_team {
+                return;
+            }
+            let af = units.flags[ai];
+            if (af & UNIT_FLAG_ALIVE) == 0 {
+                return;
+            }
+            let rx = units.pos_x[ai] - px;
+            let rz = units.pos_z[ai] - pz;
+            let t = rx * ux + rz * uz;
+            if t <= 0.5 || t >= max_t {
+                return;
+            }
+            let perp_x = rx - ux * t;
+            let perp_z = rz - uz * t;
+            let ak = UnitKind::from_u8(units.kind[ai]).unwrap_or(UnitKind::Helicopter);
+            let corridor = ak.radius() + 0.45;
+            if perp_x * perp_x + perp_z * perp_z < corridor * corridor {
+                safe = false;
+            }
+        });
+    } else {
+        // Air-to-ground: check ground allies near the diving terminal zone (splash already checked above)
+        let dive_min_t = (dist - 3.5).max(0.5);
+        spatial.for_each_ground_unit(tx, tz, 4.5, |ai| {
+            if !safe || ai == shooter_idx || units.team[ai] != my_team {
+                return;
+            }
+            let af = units.flags[ai];
+            if (af & UNIT_FLAG_ALIVE) == 0 || (af & UNIT_FLAG_GARRISONED) != 0 {
+                return;
+            }
+            let rx = units.pos_x[ai] - px;
+            let rz = units.pos_z[ai] - pz;
+            let t = rx * ux + rz * uz;
+            if t <= dive_min_t || t >= max_t {
+                return;
+            }
+            let perp_x = rx - ux * t;
+            let perp_z = rz - uz * t;
+            let ak = UnitKind::from_u8(units.kind[ai]).unwrap_or(UnitKind::Infantry);
+            let corridor = ak.radius() + 0.35;
+            if perp_x * perp_x + perp_z * perp_z < corridor * corridor {
+                safe = false;
+            }
+        });
+    }
+
+    safe
 }
 
 /// Applies a batch of planned fire actions deterministically (swept-ray hits + ordnance spawn).

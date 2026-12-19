@@ -99,6 +99,8 @@ pub const UNIT_FLAG_GARRISONED: u32 = 0x0080;
 pub const UNIT_FLAG_SELECTED: u32 = 0x0100;
 pub const UNIT_FLAG_LOW_AMMO: u32 = 0x0200;
 pub const UNIT_FLAG_WORKING: u32 = 0x0400;
+pub const UNIT_FLAG_AUTO_REPAIR: u32 = 0x0800;
+pub const UNIT_FLAG_AUTO_SCRAP: u32 = 0x1000;
 
 // ---------------------------------------------------------------------------
 // Building Status Bitflags (ABI v1 / v2, low 16 bits)

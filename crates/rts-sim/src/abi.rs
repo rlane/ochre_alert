@@ -414,7 +414,15 @@ impl RenderSnapshotBuffer {
             self.units[base + UNIT_HP_RATIO] = hp_ratio.to_bits();
             self.units[base + UNIT_ENTITY_ID] = u.ids[i];
             self.units[base + UNIT_META_PACKED] = meta_packed;
-            self.units[base + UNIT_FLAGS] = u.flags[i];
+            let mut unit_flags =
+                u.flags[i] & !(crate::types::UNIT_FLAG_AUTO_REPAIR | crate::types::UNIT_FLAG_AUTO_SCRAP);
+            if u.auto_repair[i] != 0 {
+                unit_flags |= crate::types::UNIT_FLAG_AUTO_REPAIR;
+            }
+            if u.auto_reclaim[i] != 0 {
+                unit_flags |= crate::types::UNIT_FLAG_AUTO_SCRAP;
+            }
+            self.units[base + UNIT_FLAGS] = unit_flags;
             self.units[base + UNIT_HP_PACKED] = hp_packed;
             unit_out += 1;
         }
