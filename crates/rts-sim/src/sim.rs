@@ -410,7 +410,7 @@ impl World {
 
             let mut best_d = f32::MAX;
             let mut visit = |j: usize| {
-                if j == i {
+                if j == i || j >= n {
                     return;
                 }
                 let fj = self.units.flags[j];
@@ -1775,6 +1775,10 @@ impl World {
 
         // 7. Economy, production queues, Engineer auto-respawn, victory check
         self.step_economy_production_victory(dt);
+
+        // Keep spatial hash strictly in sync after unit/building deaths and new spawns
+        self.spatial
+            .rebuild(&self.units, &self.buildings, &self.scrap);
     }
 
     /// Firm iterative physical separation (ground layer & air layer independently).

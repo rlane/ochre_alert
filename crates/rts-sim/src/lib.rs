@@ -661,8 +661,19 @@ mod tests {
             .sum::<f32>()
             / (w.units.team.iter().filter(|&&t| t == 0).count().max(1) as f32);
 
-        for _ in 0..100 {
+        for tick in 1..=200 {
             w.step();
+            if tick % 10 == 0 || (40..=80).contains(&tick) {
+                let tel = w.compute_pathing_telemetry();
+                assert_eq!(tel.illegal_terrain_count, 0, "tick {tick}: no Tank in Forest/Water/Cliff");
+                assert_eq!(tel.building_overlap_count, 0, "tick {tick}: no ground unit inside buildings");
+                assert!(
+                    tel.severe_ground_overlap_pairs <= 2,
+                    "tick {tick}: bridge_pathing severe ground overlaps: {} (worst_ratio={:.2})",
+                    tel.severe_ground_overlap_pairs,
+                    tel.worst_overlap_ratio
+                );
+            }
         }
 
         let tel = w.compute_pathing_telemetry();
