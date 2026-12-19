@@ -14,8 +14,8 @@ use rts_proto::{
 };
 use rts_sim::types::{
     BuildingKind, MatchConfig, MatchStatus, PlayerCommand, PlayerSlotConfig, UnitKind,
-    BLDG_FLAG_ALIVE, PASSIVE_INCOME_PER_SEC, SCRAP_FLAG_ACTIVE, STARTING_CREDITS,
-    UNIT_FLAG_ALIVE,
+    BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, NEUTRAL_ID, PASSIVE_INCOME_PER_SEC, SCRAP_FLAG_ACTIVE,
+    STARTING_CREDITS, UNIT_FLAG_ALIVE,
 };
 use rts_sim::World;
 
@@ -357,6 +357,30 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
             let e = bldg_counts.entry(b.owner[i]).or_insert(0);
             *e = e.saturating_add(1);
         }
+        let (hp_q, build_progress_q, aux_byte, flags_out) = if kind.is_oil_derrick() {
+            let cap_team = b.capture_team.get(i).copied().unwrap_or(NEUTRAL_ID);
+            let cap_prog = b.capture_progress.get(i).copied().unwrap_or(0.0);
+            let active_cap = cap_team != NEUTRAL_ID && cap_prog > 0.0;
+            let mut fl = b.flags[i] & !BLDG_FLAG_CAPTURING;
+            if active_cap {
+                fl |= BLDG_FLAG_CAPTURING;
+                (
+                    quantize_hp(b.max_hp[i]),
+                    quantize_ratio(cap_prog.clamp(0.0, 1.0)),
+                    cap_team,
+                    fl,
+                )
+            } else {
+                (quantize_hp(b.max_hp[i]), 255u8, NEUTRAL_ID, fl)
+            }
+        } else {
+            (
+                quantize_hp(b.hp[i]),
+                quantize_ratio(b.build_progress[i]),
+                b.garrison_count[i],
+                b.flags[i],
+            )
+        };
         buildings.push(QuantizedBuilding {
             entity_id: b.ids[i],
             kind: b.kind[i],
@@ -365,10 +389,10 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
             pos_x: quantize_coord(b.pos_x[i]),
             pos_z: quantize_coord(b.pos_z[i]),
             pos_y: quantize_height(b.pos_y[i]),
-            hp: quantize_hp(b.hp[i]),
-            build_progress: quantize_ratio(b.build_progress[i]),
-            garrison_count: b.garrison_count[i],
-            flags: b.flags[i],
+            hp: hp_q,
+            build_progress: build_progress_q,
+            garrison_count: aux_byte,
+            flags: flags_out,
             footprint_x: b.footprint_x[i],
             footprint_z: b.footprint_z[i],
         });
@@ -550,4 +574,122 @@ pub fn check_match_end(
         .collect();
 
     Some((outcome.0, outcome.1, stats))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rts_proto::{ClientDeltaEncoder, ClientViewState};
+
+    #[test]
+    fn oil_derrick_scenario_replicates_capture_progress_and_team_income_bonus() {
+        let mut world = World::new_scenario("oil_derrick_capture").expect("load scenario");
+
+        // Pick the OilDerrick nearest to Team 0's Engineers
+        let team0_eng_indices: Vec<usize> = (0..world.units.len())
+            .filter(|&i| world.units.team[i] == 0 && world.units.kind[i] == UnitKind::Engineer as u8)
+            .collect();
+        assert!(!team0_eng_indices.is_empty(), "expected Team 0 engineers in scenario");
+
+        let derrick_id = (0..world.buildings.len())
+            .filter(|&i| world.buildings.kind[i] == BuildingKind::OilDerrick as u8)
+            .min_by(|&a, &b| {
+                let da = team0_eng_indices
+                    .iter()
+                    .map(|&u| {
+                        (world.units.pos_x[u] - world.buildings.pos_x[a])
+                            .hypot(world.units.pos_z[u] - world.buildings.pos_z[a])
+                    })
+                    .fold(f32::INFINITY, f32::min);
+                let db = team0_eng_indices
+                    .iter()
+                    .map(|&u| {
+                        (world.units.pos_x[u] - world.buildings.pos_x[b])
+                            .hypot(world.units.pos_z[u] - world.buildings.pos_z[b])
+                    })
+                    .fold(f32::INFINITY, f32::min);
+                da.total_cmp(&db)
+            })
+            .map(|i| world.buildings.ids[i])
+            .expect("scenario has OilDerrick");
+
+        // Dispatch all Team 0 Engineers within 25 tiles of that derrick via NetCommand::RepairOrAssist
+        let bi = world.buildings.index_of(derrick_id).unwrap();
+        let (dx, dz) = (world.buildings.pos_x[bi], world.buildings.pos_z[bi]);
+        let mut team0_engs: Vec<(u8, u32)> = team0_eng_indices
+            .into_iter()
+            .filter(|&i| (world.units.pos_x[i] - dx).hypot(world.units.pos_z[i] - dz) < 25.0)
+            .map(|i| (world.units.owner[i], world.units.ids[i]))
+            .collect();
+        assert!(!team0_engs.is_empty(), "expected Team 0 engineers near derrick");
+
+        // Group by owner and send wire RepairOrAssist commands
+        team0_engs.sort_by_key(|&(owner, _)| owner);
+        for (owner, eid) in team0_engs {
+            apply_net_command(
+                &mut world,
+                owner,
+                0,
+                &NetCommand::RepairOrAssist {
+                    engineer_ids: vec![eid],
+                    building_id: derrick_id,
+                },
+            );
+        }
+
+        let initial_data = extract_tick_data(&world, &[0, 1]);
+        let mut enc0 = ClientDeltaEncoder::new(0, 0);
+        let mut client0 = ClientViewState::default();
+        let base = enc0.build_baseline(&initial_data.omniscient, &initial_data.team_fow[&0]);
+        client0.apply_baseline(&base).unwrap();
+
+        let base_income_p0 = client0.players[&0].income_tenths_per_sec;
+        assert_eq!(base_income_p0, 100); // +10.0/s initially
+
+        let mut saw_capturing = false;
+        let mut captured = false;
+
+        for _ in 0..1400 {
+            world.step();
+            let tick_data = extract_tick_data(&world, &[0, 1]);
+            let delta = enc0.build_delta(&tick_data.omniscient, &tick_data.team_fow[&0]);
+            client0.apply_delta(&delta).unwrap();
+
+            if let Some(d) = client0.buildings.get(&derrick_id) {
+                if (d.flags & BLDG_FLAG_CAPTURING) != 0
+                    && d.garrison_count == 0
+                    && d.build_progress > 0
+                    && d.build_progress < 255
+                {
+                    saw_capturing = true;
+                }
+                if d.team == 0 {
+                    captured = true;
+                    assert_eq!(d.flags & BLDG_FLAG_CAPTURING, 0);
+                    assert_eq!(d.garrison_count, NEUTRAL_ID);
+                    break;
+                }
+            }
+        }
+
+        assert!(saw_capturing, "must replicate active BLDG_FLAG_CAPTURING + capture_team=0 + progress");
+        assert!(captured, "derrick must complete capture and flip ownership to Team 0");
+
+        // Verify EVERY Team 0 player received the +1.0/s (+10 tenths) passive income bonus on the wire!
+        let team0_players: Vec<_> = client0
+            .players
+            .values()
+            .filter(|p| p.team_id == 0)
+            .collect();
+        assert!(!team0_players.is_empty());
+        for p in team0_players {
+            assert!(
+                p.income_tenths_per_sec >= base_income_p0 + 10,
+                "player {} expected >= {} tenths/s after derrick capture, got {}",
+                p.player_id,
+                base_income_p0 + 10,
+                p.income_tenths_per_sec
+            );
+        }
+    }
 }

@@ -898,4 +898,92 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn oil_derrick_replication_and_shroud_capture_masking() {
+        use rts_sim::types::{BLDG_FLAG_CAPTURING, NEUTRAL_ID};
+
+        let w = 64u16;
+        let h = 64u16;
+        let mut fow = vec![FowState::Unexplored as u8; (w as usize) * (h as usize)];
+        // Live vision around (16, 16)
+        for z in 10..22 {
+            for x in 10..22 {
+                fow[z * (w as usize) + x] = FowState::Visible as u8;
+            }
+        }
+
+        let derrick_capturing = QuantizedBuilding {
+            entity_id: 700,
+            kind: BuildingKind::OilDerrick as u8,
+            team: NEUTRAL_ID,
+            owner: NEUTRAL_ID,
+            pos_x: quantize_coord(16.0),
+            pos_z: quantize_coord(16.0),
+            pos_y: quantize_height(2.0),
+            hp: 10000,
+            build_progress: quantize_ratio(0.45),
+            garrison_count: 1, // Team 1 actively capturing
+            flags: BLDG_FLAG_ALIVE | BLDG_FLAG_CAPTURING,
+            footprint_x: 4,
+            footprint_z: 4,
+        };
+
+        let mut world = OmniscientTickView {
+            tick: 1,
+            map_width: w,
+            map_height: h,
+            buildings: vec![derrick_capturing],
+            ..Default::default()
+        };
+
+        // 1. In Live Vision, Team 0 sees OilDerrick capture_team=1, capture_progress=0.45, BLDG_FLAG_CAPTURING
+        let mut enc = ClientDeltaEncoder::new(0, 0);
+        let base = enc.build_baseline(&world, &fow);
+        assert_eq!(base.buildings.len(), 1);
+        let b0 = base.buildings[0];
+        assert_eq!(b0.kind, BuildingKind::OilDerrick as u8);
+        assert_eq!(b0.team, NEUTRAL_ID);
+        assert_eq!(b0.garrison_count, 1, "capture_team must be preserved in live vision");
+        assert_eq!(b0.build_progress, quantize_ratio(0.45));
+        assert_ne!(b0.flags & BLDG_FLAG_CAPTURING, 0);
+
+        // Apply baseline to ClientViewState
+        let mut client = ClientViewState::default();
+        client.apply_baseline(&base).unwrap();
+
+        // 2. When Derrick transitions into Shroud, active capture progress & team are masked cleanly
+        for z in 10..22 {
+            for x in 10..22 {
+                fow[z * (w as usize) + x] = FowState::Shroud as u8;
+            }
+        }
+        world.tick = 2;
+        world.buildings[0].build_progress = quantize_ratio(0.75);
+        world.buildings[0].team = 1; // Captured while in Shroud -> must NOT leak yet!
+        let d2 = enc.build_delta(&world, &fow);
+        client.apply_delta(&d2).unwrap();
+        let b_shroud = client.buildings[&700];
+        assert_eq!(b_shroud.team, NEUTRAL_ID, "shroud must not leak unseen capture");
+        assert_eq!(b_shroud.flags & BLDG_FLAG_CAPTURING, 0);
+        assert_eq!(b_shroud.build_progress, 255);
+        assert_eq!(b_shroud.garrison_count, NEUTRAL_ID);
+
+        // 3. When Team 0 re-enters live vision, ownership flip to Team 1 replicates cleanly via delta
+        for z in 10..22 {
+            for x in 10..22 {
+                fow[z * (w as usize) + x] = FowState::Visible as u8;
+            }
+        }
+        world.tick = 3;
+        world.buildings[0].flags = BLDG_FLAG_ALIVE;
+        world.buildings[0].build_progress = 255;
+        world.buildings[0].garrison_count = NEUTRAL_ID;
+        let d3 = enc.build_delta(&world, &fow);
+        client.apply_delta(&d3).unwrap();
+        let b_live = client.buildings[&700];
+        assert_eq!(b_live.team, 1);
+        assert_eq!(b_live.flags & BLDG_FLAG_CAPTURING, 0);
+        assert_eq!(b_live.garrison_count, NEUTRAL_ID);
+    }
 }

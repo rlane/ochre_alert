@@ -324,15 +324,15 @@ Delivered ONLY to teammates (and omniscient spectators).
 | Field | Type | Size | Notes |
 | :--- | :---: | :---: | :--- |
 | `entity_id` | `u32` | 4 B | Stable entity ID |
-| `kind` | `u8` | 1 B | `0=Barracks, 1=Factory, 2=Helipad, 3=CivilianSmall, 4=CivilianLarge` |
-| `team` | `u8` | 1 B | Team ID (`255` for neutral/unoccupied civilian) |
+| `kind` | `u8` | 1 B | `0=Barracks, 1=Factory, 2=Helipad, 3=CivilianSmall, 4=CivilianLarge, 5=OilDerrick` |
+| `team` | `u8` | 1 B | Team ID (`255` for neutral/unoccupied civilian or uncaptured OilDerrick) |
 | `owner` | `u8` | 1 B | Owner player ID (`255` for neutral) |
 | `pos_x`, `pos_z` | `u16 × 2` | 4 B | Center world X/Z |
 | `pos_y` | `i16` | 2 B | Base terrain elevation |
-| `hp` | `u16` | 2 B | Current HP |
-| `build_progress` | `u8` | 1 B | `0..=255` (`255 = 1.0` complete) |
-| `garrison_count` | `u8` | 1 B | **Masked to `0` for opposing teams unless revealed** |
-| `flags` | `u16` | 2 B | ABI `BLDG_FLAG_*` (`BLDG_FLAG_SELECTED` cleared on wire) |
+| `hp` | `u16` | 2 B | Current HP (full `max_hp` for indestructible `OilDerrick`) |
+| `build_progress` | `u8` | 1 B | `0..=255` (`255 = 1.0` complete; for capturing `OilDerrick` in live vision, carries `capture_progress`) |
+| `garrison_count` | `u8` | 1 B | **Masked to `0` for opposing teams on civilian buildings unless revealed.** For `OilDerrick`, carries `capture_team` (`255` when idle or in Shroud) |
+| `flags` | `u16` | 2 B | ABI `BLDG_FLAG_*` (`BLDG_FLAG_CAPTURING = 0x0040` for active OilDerrick capture in live vision; `BLDG_FLAG_SELECTED` cleared on wire) |
 | `footprint_x`, `footprint_z` | `u8 × 2` | 2 B | Tile footprint |
 
 ### 6.4 `BuildingDelta` (5 + changed fields bytes)
