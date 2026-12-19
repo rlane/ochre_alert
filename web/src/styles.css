@@ -181,14 +181,15 @@ body,
 }
 
 .hud-selection {
-  min-width: 310px;
-  max-width: 480px;
+  min-width: 340px;
+  max-width: 500px;
 }
 
 .hud-selection-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 16px;
   margin-bottom: 6px;
   padding-bottom: 5px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -197,9 +198,10 @@ body,
 .hud-title {
   font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--border-gold);
+  white-space: nowrap;
 }
 
 .selection-counts {
@@ -306,8 +308,22 @@ body,
 }
 
 .hud-team-tools .cmd-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 4px 7px;
   font-size: 11px;
+}
+
+.hud-ico {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
 }
 
 .toast-banner {

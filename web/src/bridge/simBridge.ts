@@ -495,7 +495,12 @@ export class SimBridge {
   public async setPaused(paused: boolean): Promise<void> {
     this.pausedState = paused;
     if (this.worker) {
-      await this.sendWorkerRpc({ type: 'set_paused', paused });
+      const res = await this.sendWorkerRpc({ type: 'set_paused', paused });
+      if (!res.ok) {
+        const msg = res.error ?? 'WASM set_paused failed';
+        console.error('[WASM_RPC_ERROR] set_paused:', msg);
+        throw new Error(msg);
+      }
       return;
     }
     if (this.directWasmSim && typeof this.directWasmSim.set_paused === 'function') {
@@ -509,6 +514,11 @@ export class SimBridge {
     const n = Math.max(1, count | 0);
     if (this.worker) {
       const res = await this.sendWorkerRpc({ type: 'step_ticks', count: n });
+      if (!res.ok) {
+        const msg = res.error ?? 'WASM step_ticks failed';
+        console.error('[WASM_RPC_ERROR] step_ticks:', msg);
+        throw new Error(msg);
+      }
       this.syncHudFromAbiV2();
       this.refreshSelectedCache();
       return res.tick ?? this.getTick();
@@ -544,16 +554,18 @@ export class SimBridge {
     this.detachExternalMode();
     if (this.worker) {
       const res = await this.sendWorkerRpc({ type: 'load_scenario', name });
-      if (res.ok) {
-        this.selectedCount = 0;
-        this.selectedBuildingId = 0;
-        this.buildingQueues.clear();
-        this.buildingRallyPoints.clear();
-        this.syncHudFromAbiV2();
-        this.refreshSelectedCache();
-        return true;
+      if (!res.ok) {
+        const msg = res.error ?? `WASM load_scenario(${name}) failed`;
+        console.error('[WASM_RPC_ERROR] load_scenario:', msg);
+        throw new Error(msg);
       }
-      return false;
+      this.selectedCount = 0;
+      this.selectedBuildingId = 0;
+      this.buildingQueues.clear();
+      this.buildingRallyPoints.clear();
+      this.syncHudFromAbiV2();
+      this.refreshSelectedCache();
+      return true;
     }
     if (this.directWasmSim && this.directWasmMemory && typeof this.directWasmSim.load_scenario === 'function') {
       this.directWasmSim.load_scenario(name);
@@ -579,16 +591,18 @@ export class SimBridge {
     this.detachExternalMode();
     if (this.worker) {
       const res = await this.sendWorkerRpc({ type: 'load_checkpoint', bytes });
-      if (res.ok) {
-        this.selectedCount = 0;
-        this.selectedBuildingId = 0;
-        this.buildingQueues.clear();
-        this.buildingRallyPoints.clear();
-        this.syncHudFromAbiV2();
-        this.refreshSelectedCache();
-        return true;
+      if (!res.ok) {
+        const msg = res.error ?? 'WASM load_checkpoint failed';
+        console.error('[WASM_RPC_ERROR] load_checkpoint:', msg);
+        throw new Error(msg);
       }
-      return false;
+      this.selectedCount = 0;
+      this.selectedBuildingId = 0;
+      this.buildingQueues.clear();
+      this.buildingRallyPoints.clear();
+      this.syncHudFromAbiV2();
+      this.refreshSelectedCache();
+      return true;
     }
     if (
       this.directWasmSim &&
@@ -617,7 +631,12 @@ export class SimBridge {
   public async saveCheckpoint(): Promise<Uint8Array | null> {
     if (this.worker) {
       const res = await this.sendWorkerRpc({ type: 'save_checkpoint' });
-      return res.ok && res.bytes ? res.bytes : null;
+      if (!res.ok) {
+        const msg = res.error ?? 'WASM save_checkpoint failed';
+        console.error('[WASM_RPC_ERROR] save_checkpoint:', msg);
+        throw new Error(msg);
+      }
+      return res.bytes ?? null;
     }
     if (this.directWasmSim && typeof this.directWasmSim.save_checkpoint === 'function') {
       return this.directWasmSim.save_checkpoint();
@@ -628,9 +647,12 @@ export class SimBridge {
   public async getPathingTelemetry(): Promise<PathingTelemetryReport> {
     if (this.worker) {
       const res = await this.sendWorkerRpc({ type: 'get_pathing_telemetry' });
-      if (res.ok && res.json) {
-        return JSON.parse(res.json) as PathingTelemetryReport;
+      if (!res.ok || !res.json) {
+        const msg = res.error ?? 'WASM pathing_telemetry_json failed';
+        console.error('[WASM_RPC_ERROR] get_pathing_telemetry:', msg);
+        throw new Error(msg);
       }
+      return JSON.parse(res.json) as PathingTelemetryReport;
     }
     if (this.directWasmSim && typeof this.directWasmSim.pathing_telemetry_json === 'function') {
       return JSON.parse(this.directWasmSim.pathing_telemetry_json()) as PathingTelemetryReport;

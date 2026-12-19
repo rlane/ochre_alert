@@ -103,10 +103,10 @@ export function buildTerrainVisuals(
   terrainMesh.receiveShadow = false;
   group.add(terrainMesh);
 
-  // Vibrant Red Alert 2 river water surface plane at y = 0.25
-  const waterGeo = new THREE.PlaneGeometry(mapWidth, mapHeight);
+  // Vibrant Red Alert 2 river water surface plane inset to exact terrain bounds
+  const waterGeo = new THREE.PlaneGeometry(segX, segZ);
   waterGeo.rotateX(-Math.PI * 0.5);
-  waterGeo.translate(mapWidth * 0.5, 0.25, mapHeight * 0.5);
+  waterGeo.translate(segX * 0.5, 0.25, segZ * 0.5);
   const waterMat = new THREE.MeshPhongMaterial({
     color: 0x1e7eb8,
     emissive: 0x0a2942,
@@ -136,7 +136,8 @@ export function buildTerrainVisuals(
 
   const dummy = new THREE.Object3D();
   const visibleColor = new THREE.Color(0xffffff);
-  const shroudColor = new THREE.Color(0x3a495c);
+  // Cool dark blue-green shroud tint matching dimmed slate-blue shroud ground
+  const shroudColor = new THREE.Color(0x6c8ca3);
 
   // Pre-build matrices once for fast indexed reuse
   const treeMatrices = new Float32Array(treeCount * 16);

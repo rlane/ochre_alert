@@ -576,16 +576,17 @@ async function bootstrap(): Promise<void> {
     const uCount = sim.getUnitCount();
     const uf32 = sim.views.unitsF32;
     const uu32 = sim.views.unitsU32;
+    const extrapDt = sim.interpolationDeltaSec;
     for (let i = 0; i < uCount && units.length < limit; i++) {
       const base = i * UNIT_STRIDE_WORDS;
       const flags = uu32[base + UnitWord.Flags];
       if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
       const meta = uu32[base + UnitWord.MetaPacked];
       const kind = (meta & 0xff) as UnitKind;
-      const x = uf32[base + UnitWord.PosX];
+      const x = uf32[base + UnitWord.PosX] + uf32[base + UnitWord.VelX] * extrapDt;
       const y = uf32[base + UnitWord.PosY];
-      const z = uf32[base + UnitWord.PosZ];
-      const centerY = y + (kind === UnitKind.Tank ? 0.78 : 0.55);
+      const z = uf32[base + UnitWord.PosZ] + uf32[base + UnitWord.VelZ] * extrapDt;
+      const centerY = y + (kind === UnitKind.Tank ? 0.78 : kind === UnitKind.Helicopter ? 0.55 : 0.52);
       sceneRenderer.isoCamera.worldToScreen(x, centerY, z, rect, screenScratch);
       if (
         screenScratch.x >= rect.left &&

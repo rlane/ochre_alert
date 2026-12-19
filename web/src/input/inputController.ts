@@ -40,7 +40,7 @@ function unitVisualCenterOffsetY(kind: UnitKind): number {
 }
 
 function unitHitRadiusPx(kind: UnitKind): number {
-  return kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 32 : 26;
+  return kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 36 : 30;
 }
 
 /**
@@ -818,6 +818,7 @@ export class InputController {
       return;
     }
 
+    const extrapDt = this.sim.interpolationDeltaSec;
     // Strictly select only units owned by the human player (`owner === localPlayerId`)
     for (let i = 0; i < count; i++) {
       const base = i * UNIT_STRIDE_WORDS;
@@ -828,9 +829,9 @@ export class InputController {
 
       const kind = (u32[base + UnitWord.MetaPacked] & 0xff) as UnitKind;
       this.isoCamera.worldToScreen(
-        f32[base + UnitWord.PosX],
+        f32[base + UnitWord.PosX] + f32[base + UnitWord.VelX] * extrapDt,
         f32[base + UnitWord.PosY] + unitVisualCenterOffsetY(kind),
-        f32[base + UnitWord.PosZ],
+        f32[base + UnitWord.PosZ] + f32[base + UnitWord.VelZ] * extrapDt,
         rect,
         this.screenPt
       );
@@ -862,6 +863,7 @@ export class InputController {
     let bestIdx = -1;
     let bestDistSq = Infinity;
 
+    const extrapDt = this.sim.interpolationDeltaSec;
     if (localPlayer !== 255) {
       for (let i = 0; i < count; i++) {
         const base = i * UNIT_STRIDE_WORDS;
@@ -874,9 +876,9 @@ export class InputController {
         const maxR = unitHitRadiusPx(kind);
 
         this.isoCamera.worldToScreen(
-          f32[base + UnitWord.PosX],
+          f32[base + UnitWord.PosX] + f32[base + UnitWord.VelX] * extrapDt,
           f32[base + UnitWord.PosY] + unitVisualCenterOffsetY(kind),
-          f32[base + UnitWord.PosZ],
+          f32[base + UnitWord.PosZ] + f32[base + UnitWord.VelZ] * extrapDt,
           rect,
           this.screenPt
         );

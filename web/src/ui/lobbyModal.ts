@@ -60,7 +60,7 @@ export class LobbyModal {
             <div class="modal-title">OCHRE ALERT · COMMAND LOBBY</div>
             <div class="modal-subtitle">Up to 32-Player Isometric Combined-Arms RTS · WebAssembly + SharedArrayBuffer</div>
           </div>
-          <button class="cmd-btn" id="lobby-close">✕ Close</button>
+          <button class="cmd-btn" id="lobby-close">Close</button>
         </div>
 
         <div class="modal-tabs">

@@ -133,18 +133,18 @@ export class HudOverlay {
         </div>
 
         <div class="hud-panel hud-team-tools">
-          <button class="cmd-btn ping-btn" data-ping="attack" title="Ping Attack location">⚔ Atk</button>
-          <button class="cmd-btn ping-btn" data-ping="defend" title="Ping Defend location">🛡 Def</button>
-          <button class="cmd-btn ping-btn" data-ping="scrap" title="Ping Scrap salvage location">⚙ Scrap</button>
-          <button class="cmd-btn ping-btn" data-ping="repair" title="Ping Repair needed">🔧 Rep</button>
-          <button class="cmd-btn" id="btn-draw" title="Freehand strategic drawing (or Alt+Drag)">✏ Draw</button>
+          <button class="cmd-btn ping-btn" data-ping="attack" title="Ping Attack location"><svg class="hud-ico" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3"/></svg>Atk</button>
+          <button class="cmd-btn ping-btn" data-ping="defend" title="Ping Defend location"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M8 1.5L13.5 4v4c0 3.3-2.3 5.5-5.5 6.5C4.8 13.5 2.5 11.3 2.5 8V4L8 1.5z"/></svg>Def</button>
+          <button class="cmd-btn ping-btn" data-ping="scrap" title="Ping Scrap salvage location"><svg class="hud-ico" viewBox="0 0 16 16"><polygon points="8,1.5 13.5,5 13.5,11 8,14.5 2.5,11 2.5,5"/><circle cx="8" cy="8" r="2"/></svg>Scrap</button>
+          <button class="cmd-btn ping-btn" data-ping="repair" title="Ping Repair needed"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M8 2.5v11M2.5 8h11"/></svg>Rep</button>
+          <button class="cmd-btn" id="btn-draw" title="Freehand strategic drawing (or Alt+Drag)"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M2.5 13.5l2.5-.6L13 4.9 11.1 3l-8 8-.6 2.5z"/></svg>Draw</button>
           <button class="cmd-btn active" id="btn-fow" title="Toggle Fog of War overlay">FoW</button>
           <select id="spec-view" class="cmd-btn hidden" title="Spectator Vision Mode">
             <option value="omniscient">Spec: All</option>
             <option value="0">Team 1 FoW</option>
             <option value="1">Team 2 FoW</option>
           </select>
-          <button class="cmd-btn cmd-primary" id="btn-lobby">☰ Lobby</button>
+          <button class="cmd-btn cmd-primary" id="btn-lobby"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h12"/></svg>Lobby</button>
         </div>
 
         <div class="hud-panel hud-economy">
@@ -174,7 +174,7 @@ export class HudOverlay {
 
       <div id="replay-bar" class="hud-panel replay-bar hidden">
         <span class="hud-title">REPLAY</span>
-        <button class="cmd-btn" id="rp-play">▶ Play</button>
+        <button class="cmd-btn" id="rp-play">Play</button>
         <button class="cmd-btn" id="rp-speed">1x</button>
         <input type="range" id="rp-slider" class="zoom-slider" min="0" max="1" value="0" />
         <span class="metric-value" id="rp-tick">Tick #0</span>
@@ -196,7 +196,7 @@ export class HudOverlay {
         <div class="hud-panel hud-selection">
           <div class="hud-selection-header">
             <span class="hud-title" id="hud-sel-title">Tactical Selection (0)</span>
-            <span class="metric-label">OCHRE ALERT · COMBINED ARMS</span>
+            <span class="metric-label">OCHRE ALERT</span>
           </div>
           <div id="hud-sel-body" class="selection-empty">
             Left-drag to box-select units or click a production building. Right-drag for formations.
@@ -391,7 +391,7 @@ export class HudOverlay {
       if (document.activeElement !== this.replaySlider) {
         this.replaySlider.value = String(this.replay.currentIndex);
       }
-      this.replayPlayBtn.textContent = this.replay.playing ? '⏸ Pause' : '▶ Play';
+      this.replayPlayBtn.textContent = this.replay.playing ? 'Pause' : 'Play';
       this.replayTickLabel.textContent = `Tick #${this.replay.currentTick} (${this.replay.currentIndex + 1}/${this.replay.totalKeyframes})`;
     }
 

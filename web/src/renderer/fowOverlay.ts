@@ -47,10 +47,14 @@ export class FowOverlay {
     this.texture.flipY = false;
     this.texture.needsUpdate = true;
 
-    // Coarse 64x64 draped height mesh closely matching terrain elevation + slight lift
-    const segX = 64;
-    const segZ = 64;
-    const geo = new THREE.PlaneGeometry(mapWidth - 1, mapHeight - 1, segX, segZ);
+    // Oversized 68x68 draped mesh extending 4 tiles beyond map edges so isometric
+    // viewing angle never exposes bright green/blue terrain/water strips at the border
+    const pad = 4;
+    const segX = 68;
+    const segZ = 68;
+    const spanX = mapWidth - 1 + pad * 2;
+    const spanZ = mapHeight - 1 + pad * 2;
+    const geo = new THREE.PlaneGeometry(spanX, spanZ, segX, segZ);
     geo.rotateX(-Math.PI * 0.5);
     geo.translate((mapWidth - 1) * 0.5, 0, (mapHeight - 1) * 0.5);
 
@@ -62,9 +66,11 @@ export class FowOverlay {
       const ix = Math.max(0, Math.min(mapWidth - 1, Math.round(wx)));
       const iz = Math.max(0, Math.min(mapHeight - 1, Math.round(wz)));
       const h = Math.max(0.35, heights[iz * mapWidth + ix]);
-      pos.setY(i, h + 0.55);
-      // Match DataTexture row-major layout (z * mapWidth + x) with flipY=false
-      uv.setXY(i, wx / (mapWidth - 1), wz / (mapHeight - 1));
+      pos.setY(i, h + 0.7);
+      // Clamp UVs into [0..1] so skirt cells inherit the exact map-edge FoW state
+      const u = Math.max(0, Math.min(1, wx / (mapWidth - 1)));
+      const v = Math.max(0, Math.min(1, wz / (mapHeight - 1)));
+      uv.setXY(i, u, v);
     }
 
     this.material = new THREE.MeshBasicMaterial({
@@ -125,10 +131,10 @@ export class FowOverlay {
         this.rgba[o + 3] = 132; // Dimmed explored shroud
         anyDark = true;
       } else {
-        this.rgba[o] = 5;
-        this.rgba[o + 1] = 9;
-        this.rgba[o + 2] = 16;
-        this.rgba[o + 3] = 228; // Deep unexplored fog
+        this.rgba[o] = 8;
+        this.rgba[o + 1] = 14;
+        this.rgba[o + 2] = 24;
+        this.rgba[o + 3] = 242; // Seamless unexplored dark navy fog
         anyDark = true;
       }
     }
