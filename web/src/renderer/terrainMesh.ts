@@ -7,17 +7,23 @@ export interface TerrainVisuals {
   syncTreeFow: (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean) => void;
 }
 
+const WATER_LEVEL_Y = 0.28;
+const SHORELINE_VERTEX_Y = 0.26;
+const RIVERBED_VERTEX_Y = -0.45;
+const BRIDGE_WALL_BOTTOM_Y = -0.2;
+
 /**
  * Builds the 256x256 Red Alert 2-inspired low-poly terrain mesh with:
  * - Crisp per-tile colors sampled from an exact NearestFilter tile DataTexture,
  *   with a smooth transition strictly across the outer 5% edge (0.05 tile width)
  *   into adjacent horizontal, vertical, and corner neighbor tiles (central 90%
  *   of every tile stays 100% sharp and uniform).
- * - Exact vertex height parity with `rts-sim` (`terrainHeights[idx]` verbatim,
- *   including bridge decks, so Infantry, Engineers, and Tanks never sink or float).
- * - Per-cell exact river water surface quads aligned to `[x, x+1) × [z, z+1)`.
- * - 3D bridge guardrails placed cleanly outside the passable deck lip (skipping
- *   bridge-to-road entrance/exit mouth tiles).
+ * - Sawtooth-free river shorelines (water-incident terrain vertices stay <= 0.26
+ *   so terrain triangles never poke through the 0.28 water surface).
+ * - Flat-topped 3D Bridge Deck geometry at exact `heights[idx]` (`BRIDGE_DECK_HEIGHT`)
+ *   with solid concrete side walls plunging cleanly below water, continuous river water
+ *   flowing underneath, and continuous 3D concrete/steel guardrails along both straight
+ *   and diagonal bridge spans (skipping bridge-to-road mouths so units never brush posts).
  * - FoW-aware instanced pine trees.
  */
 export function buildTerrainVisuals(
@@ -43,6 +49,8 @@ export function buildTerrainVisuals(
 
   const treeList: number[] = [];
   const waterPositions: number[] = [];
+  const bridgePositions: number[] = [];
+  const bridgeColors: number[] = [];
   const railCoords: number[] = []; // [x, y, z, rotY]
 
   const cellKindAt = (x: number, z: number): TerrainKind => {
@@ -50,48 +58,164 @@ export function buildTerrainVisuals(
     return types[z * mapWidth + x] as TerrainKind;
   };
 
+  const isLandKind = (k: TerrainKind): boolean =>
+    k !== TerrainKind.Water && k !== TerrainKind.Bridge;
+
+  // Helper to append a CCW quad with flat per-face vertex color to the 3D bridge mesh
+  const pushBridgeQuad = (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number,
+    dx: number, dy: number, dz: number,
+    col: THREE.Color
+  ): void => {
+    bridgePositions.push(
+      ax, ay, az, bx, by, bz, cx, cy, cz,
+      ax, ay, az, cx, cy, cz, dx, dy, dz
+    );
+    for (let k = 0; k < 6; k++) {
+      bridgeColors.push(col.r, col.g, col.b);
+    }
+  };
+
+  const deckColor = new THREE.Color();
+  const wallColorNS = new THREE.Color(0x5b6470);
+  const wallColorEW = new THREE.Color(0x4e5662);
+
+  // Pass 1: Vertex heights for underlying terrain PlaneGeometry.
+  // Each vertex (vx, vz) is shared by up to 4 cells: (vx-1, vz-1), (vx, vz-1), (vx-1, vz), (vx, vz).
+  // Ensuring every vertex touching a Water cell sits <= SHORELINE_VERTEX_Y (< WATER_LEVEL_Y)
+  // eliminates all sawtooth triangles poking through water quads while keeping Road-to-Bridge
+  // abutment seams flush at exact `heights[idx]`.
+  for (let vz = 0; vz < mapHeight; vz++) {
+    for (let vx = 0; vx < mapWidth; vx++) {
+      const idx = vz * mapWidth + vx;
+      let touchesWater = false;
+      let touchesLand = false;
+      let touchesBridge = false;
+
+      for (let dz = -1; dz <= 0; dz++) {
+        for (let dx = -1; dx <= 0; dx++) {
+          const cx = vx + dx;
+          const cz = vz + dz;
+          if (cx < 0 || cz < 0 || cx >= mapWidth || cz >= mapHeight) continue;
+          const k = types[cz * mapWidth + cx] as TerrainKind;
+          if (k === TerrainKind.Water) touchesWater = true;
+          else if (k === TerrainKind.Bridge) touchesBridge = true;
+          else touchesLand = true;
+        }
+      }
+
+      let vy = heights[idx];
+      if (touchesWater && !touchesLand) {
+        vy = RIVERBED_VERTEX_Y;
+      } else if (touchesWater && touchesLand) {
+        vy = Math.min(vy, SHORELINE_VERTEX_Y);
+      } else if (touchesBridge && !touchesLand) {
+        vy = RIVERBED_VERTEX_Y;
+      }
+      pos.setY(idx, vy);
+    }
+  }
+
+  // Pass 2: Per-cell tile colors, river water quads, flat 3D bridge deck + masonry walls + guardrails, & trees
   for (let z = 0; z < mapHeight; z++) {
     for (let x = 0; x < mapWidth; x++) {
       const idx = z * mapWidth + x;
-      // Use exact simulation terrain elevation verbatim (zero artificial bridge clamp!)
-      // so Infantry, Engineers, and Tanks always stand flush on the rendered deck.
       const h = heights[idx];
       const kind = types[idx] as TerrainKind;
-      pos.setY(idx, h);
 
       const tileCheck = (x + z) & 1 ? 0.016 : -0.014;
       const elevShade = Math.max(-0.07, Math.min(0.12, (h - 1.2) * 0.032));
 
-      const adjWaterN = cellKindAt(x, z - 1) === TerrainKind.Water;
-      const adjWaterS = cellKindAt(x, z + 1) === TerrainKind.Water;
-      const adjWaterW = cellKindAt(x - 1, z) === TerrainKind.Water;
-      const adjWaterE = cellKindAt(x + 1, z) === TerrainKind.Water;
+      const kindN = cellKindAt(x, z - 1);
+      const kindS = cellKindAt(x, z + 1);
+      const kindW = cellKindAt(x - 1, z);
+      const kindE = cellKindAt(x + 1, z);
+
+      const adjWaterN = kindN === TerrainKind.Water;
+      const adjWaterS = kindS === TerrainKind.Water;
+      const adjWaterW = kindW === TerrainKind.Water;
+      const adjWaterE = kindE === TerrainKind.Water;
       const adjWater = adjWaterN || adjWaterS || adjWaterW || adjWaterE;
 
       switch (kind) {
         case TerrainKind.Road: {
-          const isStripe =
-            (x === 128 || x === 58 || x === 198 || z === 44 || z === 212) && (x + z) % 4 < 2;
-          c.setHex(isStripe ? 0xc8b46e : 0x545d68);
-          if (!isStripe) c.offsetHSL(0, 0, tileCheck * 0.5);
+          c.setHex(0x545d68);
+          c.offsetHSL(0, 0, tileCheck * 0.55);
           break;
         }
         case TerrainKind.Bridge: {
-          c.setHex(adjWater ? 0xb59b62 : 0x7b8694);
-          c.offsetHSL(0, 0, tileCheck * 0.55);
-          // Place 3D bridge guardrails cleanly outside the passable [x, x+1) × [z, z+1) cell edge
-          // and skip bridge-to-road mouth lip tiles so cornering units never brush end posts.
-          if ((x + z) % 2 === 0) {
-            const innerEW =
-              cellKindAt(x - 1, z) === TerrainKind.Bridge &&
-              cellKindAt(x + 1, z) === TerrainKind.Bridge;
-            const innerNS =
-              cellKindAt(x, z - 1) === TerrainKind.Bridge &&
-              cellKindAt(x, z + 1) === TerrainKind.Bridge;
-            if (adjWaterN && innerEW) railCoords.push(x + 0.5, h, z - 0.35, 0);
-            if (adjWaterS && innerEW) railCoords.push(x + 0.5, h, z + 1.35, 0);
-            if (adjWaterW && innerNS) railCoords.push(x - 0.35, h, z + 0.5, Math.PI * 0.5);
-            if (adjWaterE && innerNS) railCoords.push(x + 1.35, h, z + 0.5, Math.PI * 0.5);
+          // Underlying terrain color beneath the 3D bridge matches riverbed water cleanly
+          c.setHex(0x285670);
+
+          // Continuous river water flowing cleanly under the bridge deck
+          waterPositions.push(
+            x, WATER_LEVEL_Y, z,
+            x, WATER_LEVEL_Y, z + 1,
+            x + 1, WATER_LEVEL_Y, z + 1,
+            x, WATER_LEVEL_Y, z,
+            x + 1, WATER_LEVEL_Y, z + 1,
+            x + 1, WATER_LEVEL_Y, z
+          );
+
+          // Flat-topped 3D concrete bridge deck at exact `heights[idx]` (`BRIDGE_DECK_HEIGHT`)
+          deckColor.setHex((x + z) & 1 ? 0x86919f : 0x7b8694);
+          pushBridgeQuad(
+            x, h, z,
+            x, h, z + 1,
+            x + 1, h, z + 1,
+            x + 1, h, z,
+            deckColor
+          );
+
+          // Solid vertical masonry side aprons on every non-Bridge edge plunging below water
+          if (kindN !== TerrainKind.Bridge) {
+            pushBridgeQuad(
+              x, h, z,
+              x + 1, h, z,
+              x + 1, BRIDGE_WALL_BOTTOM_Y, z,
+              x, BRIDGE_WALL_BOTTOM_Y, z,
+              wallColorNS
+            );
+          }
+          if (kindS !== TerrainKind.Bridge) {
+            pushBridgeQuad(
+              x + 1, h, z + 1,
+              x, h, z + 1,
+              x, BRIDGE_WALL_BOTTOM_Y, z + 1,
+              x + 1, BRIDGE_WALL_BOTTOM_Y, z + 1,
+              wallColorNS
+            );
+          }
+          if (kindW !== TerrainKind.Bridge) {
+            pushBridgeQuad(
+              x, h, z + 1,
+              x, h, z,
+              x, BRIDGE_WALL_BOTTOM_Y, z,
+              x, BRIDGE_WALL_BOTTOM_Y, z + 1,
+              wallColorEW
+            );
+          }
+          if (kindE !== TerrainKind.Bridge) {
+            pushBridgeQuad(
+              x + 1, h, z,
+              x + 1, h, z + 1,
+              x + 1, BRIDGE_WALL_BOTTOM_Y, z + 1,
+              x + 1, BRIDGE_WALL_BOTTOM_Y, z,
+              wallColorEW
+            );
+          }
+
+          // Continuous 3D bridge guardrails on EVERY water-facing edge of interior bridge cells
+          // (works identically for diagonal AND axis-aligned bridges; skips bridge-to-road mouth cells)
+          const touchesLand =
+            isLandKind(kindN) || isLandKind(kindS) || isLandKind(kindW) || isLandKind(kindE);
+          if (!touchesLand) {
+            if (adjWaterN) railCoords.push(x + 0.5, h, z + 0.04, 0);
+            if (adjWaterS) railCoords.push(x + 0.5, h, z + 0.96, 0);
+            if (adjWaterW) railCoords.push(x + 0.04, h, z + 0.5, Math.PI * 0.5);
+            if (adjWaterE) railCoords.push(x + 0.96, h, z + 0.5, Math.PI * 0.5);
           }
           break;
         }
@@ -112,16 +236,14 @@ export function buildTerrainVisuals(
           break;
         case TerrainKind.Water: {
           c.setHex(0x285670);
-          // Emit a crisp water surface quad over this exact [x, x+1) × [z, z+1) water cell
-          // (inset 0.05 tiles when bordering land/bridge so river blue never bleeds onto passable ground).
-          const x0 = x + (adjWaterW ? 0 : 0.05);
-          const x1 = x + 1.0 - (adjWaterE ? 0 : 0.05);
-          const z0 = z + (adjWaterN ? 0 : 0.05);
-          const z1 = z + 1.0 - (adjWaterS ? 0 : 0.05);
-          const wy = 0.28;
+          // Crisp water surface quad covering the exact [x, x+1) × [z, z+1) cell
           waterPositions.push(
-            x0, wy, z0, x0, wy, z1, x1, wy, z1,
-            x0, wy, z0, x1, wy, z1, x1, wy, z0
+            x, WATER_LEVEL_Y, z,
+            x, WATER_LEVEL_Y, z + 1,
+            x + 1, WATER_LEVEL_Y, z + 1,
+            x, WATER_LEVEL_Y, z,
+            x + 1, WATER_LEVEL_Y, z + 1,
+            x + 1, WATER_LEVEL_Y, z
           );
           break;
         }
@@ -224,7 +346,7 @@ vec3 sampleTerrainTile(vec2 cell) {
   terrainMesh.receiveShadow = false;
   group.add(terrainMesh);
 
-  // Per-cell exact river water surface mesh (zero bleed onto land/bridges!)
+  // Per-cell exact river water surface mesh (unobstructed by terrain triangles)
   if (waterPositions.length > 0) {
     const waterGeo = new THREE.BufferGeometry();
     waterGeo.setAttribute('position', new THREE.Float32BufferAttribute(waterPositions, 3));
@@ -241,7 +363,18 @@ vec3 sampleTerrainTile(vec2 cell) {
     group.add(waterMesh);
   }
 
-  // Instanced 3D bridge guardrails
+  // Flat-topped 3D Bridge Deck + vertical masonry side aprons
+  if (bridgePositions.length > 0) {
+    const bridgeGeo = new THREE.BufferGeometry();
+    bridgeGeo.setAttribute('position', new THREE.Float32BufferAttribute(bridgePositions, 3));
+    bridgeGeo.setAttribute('color', new THREE.Float32BufferAttribute(bridgeColors, 3));
+    bridgeGeo.computeVertexNormals();
+    const bridgeMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    const bridgeMesh = new THREE.Mesh(bridgeGeo, bridgeMat);
+    group.add(bridgeMesh);
+  }
+
+  // Instanced 3D bridge guardrails (diagonal & axis-aligned spans)
   const railCount = Math.floor(railCoords.length / 4);
   if (railCount > 0) {
     const railMat = new THREE.MeshLambertMaterial({ vertexColors: true });
