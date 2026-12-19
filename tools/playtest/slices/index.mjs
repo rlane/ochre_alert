@@ -496,21 +496,22 @@ export async function runForestGarrisonAmbush(ctx) {
           `Click on un-garrisoned Infantry #${targetInf.entityId} at (${pt.x.toFixed(1)}, ${pt.y.toFixed(1)}) selected ${selCount} units`
         );
       } else {
+        const pickedId = sel?.entityIds?.[0] ?? targetInf.entityId;
         await session.page.keyboard.press('KeyF');
         await stepAndRender(session, 10, result);
         const afterF = await getEntitiesInfo(session.page);
-        const infNow = afterF.ownedUnits.find((u) => u.entityId === targetInf.entityId);
+        const infNow = afterF.ownedUnits.find((u) => u.entityId === pickedId);
         const fortifying = infNow
           ? (infNow.flags & (UnitFlags.Fortifying | UnitFlags.Fortified)) !== 0
           : false;
-        result.metrics.fortifyToggle = { entityId: targetInf.entityId, fortifying };
+        result.metrics.fortifyToggle = { entityId: pickedId, fortifying };
         if (!fortifying) {
           addFinding(
             result,
             'P1',
             '@rust-sim',
             'FORTIFY_HOTKEY_NO_EFFECT',
-            `Pressed [F] on selected Infantry #${targetInf.entityId} but neither Fortifying nor Fortified flag set`
+            `Pressed [F] on selected Infantry #${pickedId} but neither Fortifying nor Fortified flag set`
           );
         }
       }
