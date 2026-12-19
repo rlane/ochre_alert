@@ -311,14 +311,28 @@ pub fn plan_production(
     });
 
     // Reserve credits for Factory/Helipad expansion once we have basic early defense
+    let small_map = obs.map_width.min(obs.map_height) <= 210;
     let saving_for_tech =
         if let Some((next_bldg, _)) = desired_next_building(obs, focus, allow_heavy_production, genome)
         {
+            let min_inf_needed = if genome.strategy_version >= 2 && small_map {
+                genome.tech_save_min_inf + 2
+            } else {
+                genome.tech_save_min_inf
+            };
             let have_min_defense =
-                inf_count >= genome.tech_save_min_inf && eng_count >= genome.tech_save_min_eng;
+                inf_count >= min_inf_needed && eng_count >= genome.tech_save_min_eng;
             // Once already banked >= 700 cr toward T2, lock in savings so losing 1 scout doesn't
             // cause Barracks to blow the entire Factory bank on Infantry!
-            let locked_in = genome.strategy_version >= 1 && budget >= 700.0 && eng_count >= 1;
+            let lock_thresh = if genome.strategy_version >= 2 && small_map {
+                1050.0
+            } else {
+                700.0
+            };
+            let locked_in = genome.strategy_version >= 1
+                && budget >= lock_thresh
+                && eng_count >= 1
+                && (genome.strategy_version < 2 || inf_count >= 3);
             if next_bldg != BuildingKind::Barracks && (have_min_defense || locked_in) && !under_attack
             {
                 next_bldg.credit_cost() as f32
@@ -460,6 +474,8 @@ pub fn plan_production(
         // Pre-tech cap so we save for Factory/Helipad unless under attack
         if under_attack {
             genome.pre_tech_inf_defense_cap
+        } else if genome.strategy_version >= 2 && small_map {
+            genome.pre_tech_inf_cap + 2
         } else {
             genome.pre_tech_inf_cap
         }

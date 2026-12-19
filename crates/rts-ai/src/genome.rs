@@ -98,8 +98,8 @@ pub struct BotGenome {
 impl Default for BotGenome {
     fn default() -> Self {
         Self {
-            name: "champion_v1".to_string(),
-            strategy_version: 1,
+            name: "champion_v2".to_string(),
+            strategy_version: 2,
             forced_focus: None,
             decision_interval: 8,
             pre_tech_inf_cap: 6,
