@@ -12,11 +12,17 @@
 //! 120 APM (rolling 60s <= 120 commands, 1s burst <= 6 commands) both internally and
 //! independently in `rts-arena`.
 
+#[cfg(feature = "bot_carbon_med")]
 pub mod carbon_med;
+#[cfg(feature = "bot_helium_high")]
 pub mod helium_high;
+#[cfg(feature = "bot_hydrogen_high")]
 pub mod hydrogen_high;
+#[cfg(feature = "bot_neon_high")]
 pub mod neon_high;
+#[cfg(feature = "bot_opus_med")]
 pub mod opus_med;
+#[cfg(feature = "bot_sonnet_high")]
 pub mod sonnet_high;
 
 use rts_sim::PlayerCommand;
@@ -53,6 +59,33 @@ impl CompetitorId {
         Self::OpusMed,
         Self::SonnetHigh,
     ];
+
+    /// Subset of competitors compiled into this binary via Cargo `bot_*` features.
+    pub const ENABLED: &'static [CompetitorId] = &[
+        #[cfg(feature = "bot_neon_high")]
+        Self::NeonHigh,
+        #[cfg(feature = "bot_carbon_med")]
+        Self::CarbonMed,
+        #[cfg(feature = "bot_helium_high")]
+        Self::HeliumHigh,
+        #[cfg(feature = "bot_hydrogen_high")]
+        Self::HydrogenHigh,
+        #[cfg(feature = "bot_opus_med")]
+        Self::OpusMed,
+        #[cfg(feature = "bot_sonnet_high")]
+        Self::SonnetHigh,
+    ];
+
+    pub const fn is_enabled(self) -> bool {
+        match self {
+            Self::NeonHigh => cfg!(feature = "bot_neon_high"),
+            Self::CarbonMed => cfg!(feature = "bot_carbon_med"),
+            Self::HeliumHigh => cfg!(feature = "bot_helium_high"),
+            Self::HydrogenHigh => cfg!(feature = "bot_hydrogen_high"),
+            Self::OpusMed => cfg!(feature = "bot_opus_med"),
+            Self::SonnetHigh => cfg!(feature = "bot_sonnet_high"),
+        }
+    }
 
     pub fn parse(s: &str) -> Option<Self> {
         match s {
@@ -94,13 +127,25 @@ impl CompetitorId {
         team_id: u8,
         difficulty: BotDifficulty,
     ) -> Box<dyn CompetitorBot> {
+        #[allow(unreachable_patterns)]
         match self {
+            #[cfg(feature = "bot_neon_high")]
             Self::NeonHigh => Box::new(neon_high::Competitor::new(player_id, team_id, difficulty)),
+            #[cfg(feature = "bot_carbon_med")]
             Self::CarbonMed => Box::new(carbon_med::Competitor::new(player_id, team_id, difficulty)),
+            #[cfg(feature = "bot_helium_high")]
             Self::HeliumHigh => Box::new(helium_high::Competitor::new(player_id, team_id, difficulty)),
+            #[cfg(feature = "bot_hydrogen_high")]
             Self::HydrogenHigh => Box::new(hydrogen_high::Competitor::new(player_id, team_id, difficulty)),
+            #[cfg(feature = "bot_opus_med")]
             Self::OpusMed => Box::new(opus_med::Competitor::new(player_id, team_id, difficulty)),
+            #[cfg(feature = "bot_sonnet_high")]
             Self::SonnetHigh => Box::new(sonnet_high::Competitor::new(player_id, team_id, difficulty)),
+            other => panic!(
+                "Competitor '{}' is not compiled into this binary; rebuild with `--features bot_{}`",
+                other.as_str(),
+                other.as_str()
+            ),
         }
     }
 }

@@ -33,11 +33,28 @@ impl BotSpec {
             "arch:turtle" | "arch:turtle_eco" => Ok(Self::Genome(BotGenome::archetype_turtle_eco())),
             s if s.starts_with("bot:") => {
                 let id = &s[4..];
-                CompetitorId::parse(id)
-                    .map(Self::Competitor)
-                    .ok_or_else(|| format!("Unknown competitor bot '{id}'"))
+                let cid = CompetitorId::parse(id)
+                    .ok_or_else(|| format!("Unknown competitor bot '{id}'"))?;
+                if !cid.is_enabled() {
+                    return Err(format!(
+                        "Competitor '{}' is not enabled in this build (compile with --features bot_{})",
+                        cid.as_str(),
+                        cid.as_str()
+                    ));
+                }
+                Ok(Self::Competitor(cid))
             }
-            s if CompetitorId::parse(s).is_some() => Ok(Self::Competitor(CompetitorId::parse(s).unwrap())),
+            s if CompetitorId::parse(s).is_some() => {
+                let cid = CompetitorId::parse(s).unwrap();
+                if !cid.is_enabled() {
+                    return Err(format!(
+                        "Competitor '{}' is not enabled in this build (compile with --features bot_{})",
+                        cid.as_str(),
+                        cid.as_str()
+                    ));
+                }
+                Ok(Self::Competitor(cid))
+            }
             s if s.starts_with("file:") => {
                 let path = &s[5..];
                 Self::from_file(Path::new(path))

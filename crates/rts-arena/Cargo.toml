@@ -4,9 +4,19 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["all_competitors"]
+all_competitors = ["rts-ai/all_competitors"]
+bot_neon_high = ["rts-ai/bot_neon_high"]
+bot_carbon_med = ["rts-ai/bot_carbon_med"]
+bot_helium_high = ["rts-ai/bot_helium_high"]
+bot_hydrogen_high = ["rts-ai/bot_hydrogen_high"]
+bot_opus_med = ["rts-ai/bot_opus_med"]
+bot_sonnet_high = ["rts-ai/bot_sonnet_high"]
+
 [dependencies]
 rts-sim = { path = "../rts-sim", default-features = false }
-rts-ai = { path = "../rts-ai" }
+rts-ai = { path = "../rts-ai", default-features = false }
 rayon = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

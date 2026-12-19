@@ -566,7 +566,7 @@ mod tests {
         let obs_a = BotObservation::from_world(&base_world, 0, 0);
         let obs_b = BotObservation::from_world(&mutated, 0, 0);
 
-        for &cid in CompetitorId::ALL {
+        for &cid in CompetitorId::ENABLED {
             // 1. Strict FoW anti-cheat invariance check
             let mut ca = cid.create(0, 0, BotDifficulty::Hard);
             let mut cb = cid.create(0, 0, BotDifficulty::Hard);

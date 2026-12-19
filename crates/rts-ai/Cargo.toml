@@ -4,6 +4,23 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["all_competitors"]
+all_competitors = [
+    "bot_neon_high",
+    "bot_carbon_med",
+    "bot_helium_high",
+    "bot_hydrogen_high",
+    "bot_opus_med",
+    "bot_sonnet_high",
+]
+bot_neon_high = []
+bot_carbon_med = []
+bot_helium_high = []
+bot_hydrogen_high = []
+bot_opus_med = []
+bot_sonnet_high = []
+
 [dependencies]
 rts-sim = { path = "../rts-sim", default-features = false }
 serde = { workspace = true }

@@ -125,7 +125,7 @@ fn main() {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0);
             let include_anchors = args.iter().any(|a| a == "--include-anchors") || true;
-            let mut entrants: Vec<BotSpec> = rts_ai::CompetitorId::ALL
+            let mut entrants: Vec<BotSpec> = rts_ai::CompetitorId::ENABLED
                 .iter()
                 .copied()
                 .map(BotSpec::Competitor)

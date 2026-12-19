@@ -10,6 +10,9 @@
 # Recorded match replays
 *.oareplay
 
+# Runtime Claude Code CLI session logs
+ai_arena/claude_sessions/
+
 # Local env, editor, and OS junk
 .env.local
 .env.*.local
