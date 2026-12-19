@@ -492,18 +492,21 @@ async function main() {
         await realDragBox(sess, 220, 120, 1080, 560, 'left');
         const enemyBefore = await sess.page.evaluate(() => {
           const s = window.__RTS__.getVisibleEntitiesSample?.(128);
-          return (s?.units ?? []).filter((u) => u.team !== 0).reduce((a, u) => a + u.hpRatio, 0);
+          const en = (s?.units ?? []).filter((u) => u.team !== 0);
+          return { count: en.length, missingHp: en.reduce((a, u) => a + (1 - u.hpRatio), 0) };
         });
         // Normal RMB move toward enemy right side
         await realClickScreen(sess, 960, 350, 'right');
         await stepAndRender(sess, 45, res);
         const enemyAfter = await sess.page.evaluate(() => {
           const s = window.__RTS__.getVisibleEntitiesSample?.(128);
-          return (s?.units ?? []).filter((u) => u.team !== 0).reduce((a, u) => a + u.hpRatio, 0);
+          const en = (s?.units ?? []).filter((u) => u.team !== 0);
+          return { count: en.length, missingHp: en.reduce((a, u) => a + (1 - u.hpRatio), 0) };
         });
-        res.metrics.moveWhileFiring = { enemyHpSumBefore: Number(enemyBefore.toFixed(2)), enemyHpSumAfter: Number(enemyAfter.toFixed(2)) };
-        if (enemyBefore > 0 && enemyAfter >= enemyBefore - 0.05) {
-          addFinding(res, 'P1', '@rust-sim', 'P21_10_MOVE_NO_FIRE', `Units under normal Move order dealt no damage while moving (${enemyBefore.toFixed(2)} -> ${enemyAfter.toFixed(2)})`);
+        res.metrics.moveWhileFiring = { enemyBefore, enemyAfter };
+        const dealtDamage = enemyAfter.missingHp > enemyBefore.missingHp + 0.05 || enemyAfter.count < enemyBefore.count;
+        if (!dealtDamage) {
+          addFinding(res, 'P1', '@rust-sim', 'P21_10_MOVE_NO_FIRE', `Units under normal Move order dealt no damage while moving (${JSON.stringify(enemyBefore)} -> ${JSON.stringify(enemyAfter)})`);
         }
 
         checkRuntimeErrors(sess, res);
@@ -543,14 +546,14 @@ async function main() {
         await sess.waitFrames(4);
         await resetMotionMetrics(sess);
 
-        // Step until Infantry are actively walking across the bridge deck (x in 122..134)
-        for (let step = 0; step < 10; step++) {
-          await stepAndRender(sess, 12, res);
+        // Step until >= 6 Infantry are actively walking across the MIDDLE of the bridge deck (x in 125..133)
+        for (let step = 0; step < 18; step++) {
+          await stepAndRender(sess, 10, res);
           const onBridge = await sess.page.evaluate(() => {
             const s = window.__RTS__.getVisibleEntitiesSample?.(128);
-            return (s?.units ?? []).filter((u) => u.kind === 1 && u.x >= 122 && u.x <= 134 && Math.abs(u.z - 128) <= 8);
+            return (s?.units ?? []).filter((u) => u.kind === 1 && u.x >= 125 && u.x <= 133 && Math.abs(u.z - 128) <= 8);
           });
-          if (onBridge.length >= 3) break;
+          if (onBridge.length >= 6) break;
         }
 
         const bridgeInfSample = await sess.page.evaluate(() => {
