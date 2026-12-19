@@ -62,12 +62,16 @@ pub fn update_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory) {
         .map(|u| u.id)
         .collect();
     // Raiders near home get a small guard detail; they never hold back the whole army.
-    let raid_power: f32 = obs
-        .enemy_units
-        .iter()
-        .filter(|e| dist_sq(e.x, e.z, home.0, home.1) < 48.0 * 48.0)
-        .map(|e| unit_power(e.kind))
-        .sum();
+    // One or two units hovering at a distance are observers, not a raid: they get no guards.
+    let within = |r: f32| -> f32 {
+        obs.enemy_units
+            .iter()
+            .filter(|e| dist_sq(e.x, e.z, home.0, home.1) < r * r)
+            .map(|e| unit_power(e.kind))
+            .sum()
+    };
+    let outer = within(48.0);
+    let raid_power = if outer >= 3.0 { outer } else { within(17.0) };
     let strikers = release_strikers(obs, &reserve, home, raid_power);
 
     match mem.rush {
@@ -82,6 +86,18 @@ pub fn update_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory) {
                 return;
             }
             let seen = mem.enemy_count_est(obs.tick, UnitKind::Infantry);
+            // Our watcher sees a real garrison forming: keep the army and tech instead. The rival
+            // has sunk as much into static Infantry as we did.
+            let walled = seen >= if obs.tick < 2000 { 6 } else { 8 };
+            // Same if they clearly watched us mass up and we have no eyes left on their answer.
+            if obs.tick < 2400 && outer > 0.0 {
+                mem.rush_observed = true;
+            }
+            let blind = mem.rush_observed && mem.watchers_sent > 0 && mem.scouts[2].is_none();
+            if (walled && reserve.len() < seen * 2 + 2) || blind {
+                finish(obs, mem, false);
+                return;
+            }
             let floor = if obs.tick >= LAUNCH_TICK { LAUNCH_MIN } else { LAUNCH_INF };
             if strikers.len() >= floor.max(seen + seen / 2 + 1) {
                 mem.committed_attackers.extend(strikers);
@@ -101,6 +117,22 @@ pub fn update_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory) {
                 })
                 .map(|s| unit_power(s.kind) * if s.fortified { 1.8 } else { 1.0 })
                 .sum();
+            // The watcher keeps counting: turn around before walking into a wall we cannot break.
+            let foe = mirrored_home(obs, home);
+            let wall: f32 = mem
+                .enemy_seen
+                .values()
+                .filter(|s| {
+                    obs.tick.saturating_sub(s.tick) <= 400
+                        && dist_sq(s.x, s.z, foe.0, foe.1) < 36.0 * 36.0
+                })
+                .map(|s| unit_power(s.kind) * if s.fortified { 1.8 } else { 1.0 })
+                .sum();
+            let hostile = if dist_sq(fx, fz, foe.0, foe.1) > 32.0 * 32.0 {
+                hostile.max(wall)
+            } else {
+                hostile
+            };
             if front.is_empty() || hostile > mine * 1.15 + 1.0 {
                 finish(obs, mem, true);
                 return;
@@ -222,15 +254,92 @@ fn march_objective(obs: &BotObservation<'_>, mem: &mut TacticalMemory, from: (f3
     (ex, ez)
 }
 
+/// During the build-up one Infantry watches the enemy base from a distance, so the launch decision
+/// rests on what the rival actually fields. It steps back from anything that could shoot it.
+fn watch_enemy_base(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    home: (f32, f32),
+    foe: (f32, f32),
+    out: &mut Vec<PlayerCommand>,
+) {
+    if mem.rush == RushPhase::Done || obs.team_count != 2 {
+        mem.scouts[2] = None;
+        return;
+    }
+    let alive = mem.scouts[2].and_then(|id| obs.my_units.iter().find(|u| u.id == id));
+    if alive.is_none() && (mem.watchers_sent >= 2 || mem.rush == RushPhase::Attack) {
+        mem.scouts[2] = None;
+        return;
+    }
+    // The first Infantry looks for Derricks; the next one watches.
+    let pick = || {
+        obs.my_units.iter().find(|u| {
+            u.kind == UnitKind::Infantry && !u.is_fortified() && !mem.scouts.contains(&Some(u.id))
+        })
+    };
+    let Some(w) = alive.or_else(|| mem.scouts[0].and_then(|_| pick())).copied() else { return };
+    if mem.scouts[2] != Some(w.id) {
+        mem.scouts[2] = Some(w.id);
+        mem.watchers_sent += 1;
+    }
+    let since = obs
+        .tick
+        .saturating_sub(mem.last_order_tick.get(&w.id).copied().unwrap_or(0));
+    let (mut ax, mut az, mut close) = (0.0_f32, 0.0_f32, false);
+    for e in obs.enemy_units.iter().filter(|e| e.kind != UnitKind::Engineer) {
+        let d = dist_sq(e.x, e.z, w.x, w.z).sqrt().max(0.5);
+        if d < 18.5 {
+            ax += (w.x - e.x) / d;
+            az += (w.z - e.z) / d;
+            close = true;
+        }
+    }
+    let (gx, gz, wait) = if close {
+        let n = (ax * ax + az * az).sqrt().max(0.1);
+        (w.x + ax / n * 9.0, w.z + az / n * 10.0, 26)
+    } else {
+        let d = dist_sq(home.0, home.1, foe.0, foe.1).sqrt().max(1.0);
+        // Stand off to the side of the approach lane, where defenders rally, not on top of it.
+        let (ux, uz) = ((home.0 - foe.0) / d, (home.1 - foe.1) / d);
+        let (w_map, h_map) = (obs.map_width as f32, obs.map_height as f32);
+        let spot = |sgn: f32| {
+            let (c, s) = (1.2_f32.cos(), 1.2_f32.sin() * sgn);
+            (foe.0 + (ux * c - uz * s) * 25.0, foe.1 + (ux * s + uz * c) * 25.0)
+        };
+        let room = |p: (f32, f32)| p.0.min(w_map - p.0).min(p.1).min(h_map - p.1);
+        let (a, b) = (spot(1.0), spot(-1.0));
+        let (px, pz) = if room(a) >= room(b) { a } else { b };
+        if dist_sq(w.x, w.z, px, pz) < 16.0 {
+            return;
+        }
+        (px, pz, if w.is_moving() { 160 } else { 30 })
+    };
+    if since < wait {
+        return;
+    }
+    let (x, z) = obs.find_nearest_fair_passable(UnitKind::Infantry, gx, gz, 6);
+    out.push(PlayerCommand::Move {
+        player_id: obs.player_id,
+        unit_ids: vec![w.id],
+        x,
+        z,
+        shift_queue: false,
+    });
+    mem.last_order_tick.insert(w.id, obs.tick);
+}
+
 /// Two Infantry sweep our own half, one on each side of the home-to-center axis, to uncover Oil
 /// Derricks early. High ground and unexplored interior cells come first.
 pub fn scout_home_half(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut Vec<PlayerCommand>) {
     let home = mem.home(obs);
     let foe = mirrored_home(obs, home);
+    watch_enemy_base(obs, mem, home, foe, out);
     let ours = |x: f32, z: f32| dist_sq(x, z, home.0, home.1) <= dist_sq(x, z, foe.0, foe.1) * 0.95;
     let known = obs.oil_derricks.iter().filter(|d| ours(d.x, d.z)).count();
     if obs.team_count != 2 || known >= 2 || obs.tick > 8000 || obs.my_buildings.is_empty() {
-        mem.scouts = [None; 2];
+        mem.scouts[0] = None;
+        mem.scouts[1] = None;
         return;
     }
     let (w, h) = (obs.map_width as f32, obs.map_height as f32);

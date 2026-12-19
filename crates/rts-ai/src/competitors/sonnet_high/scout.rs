@@ -26,6 +26,38 @@ pub struct Scouts {
     unreachable: Vec<(f32, f32)>,
     observers: [Option<u32>; 2],
     observers_sent: u8,
+    /// Highest walkable ground on each flank of our half, read from static terrain once.
+    peaks: Option<[Option<(f32, f32)>; 2]>,
+}
+
+/// Which side of the home -> enemy axis a point lies on (0 or 1).
+fn flank_of(home: (f32, f32), enemy: (f32, f32), x: f32, z: f32) -> usize {
+    let side = (enemy.0 - home.0) * (z - home.1) - (enemy.1 - home.1) * (x - home.0);
+    usize::from(side < 0.0)
+}
+
+fn find_peaks(obs: &BotObservation<'_>, intel: &Intel) -> [Option<(f32, f32)>; 2] {
+    let home = intel.home();
+    let enemy = intel.enemy_anchor(obs);
+    let mut best: [Option<(f32, f32, f32)>; 2] = [None, None];
+    for iz in (10..obs.map_height.saturating_sub(10)).step_by(4) {
+        for ix in (10..obs.map_width.saturating_sub(10)).step_by(4) {
+            let (x, z) = (ix as f32 + 0.5, iz as f32 + 0.5);
+            let out = dist(x, z, home.0, home.1);
+            if out < 40.0
+                || out > dist(x, z, enemy.0, enemy.1)
+                || !obs.terrain.is_terrain_passable(UnitKind::Infantry, x, z)
+            {
+                continue;
+            }
+            let height = obs.terrain.sample_height(x, z);
+            let flank = flank_of(home, enemy, x, z);
+            if best[flank].is_none_or(|b| height > b.0) {
+                best[flank] = Some((height, x, z));
+            }
+        }
+    }
+    best.map(|b| b.map(|(_, x, z)| (x, z)))
 }
 
 impl Scouts {
@@ -50,11 +82,11 @@ impl Scouts {
             if self.observers[slot].is_some_and(|id| !obs.my_units.iter().any(|u| u.id == id)) {
                 self.observers[slot] = None;
             }
-            if slot == 1 && self.observers[1].is_none() && intel.enemy_infantry() < 3 {
+            if slot == 1 && self.observers[1].is_none() && intel.enemy_infantry() < 6 {
                 continue;
             }
             // Observers are a one-off opening investment, never replaced.
-            let needed = if slot == 0 { 1 } else { 3 };
+            let needed = if slot == 0 { 2 } else { 3 };
             if self.observers_sent & (1 << slot) == 0 && infantry.len() >= needed && obs.tick < 2400
             {
                 if let Some(u) = infantry.iter().find(|u| !self.contains(u.id)) {
@@ -62,7 +94,8 @@ impl Scouts {
                     self.observers_sent |= 1 << slot;
                 }
             }
-            if obs.tick > 4200 {
+            // A tech opponent needs no watching: bring the observers home.
+            if obs.tick > 4200 || intel.factory_seen || (!intel.rush && obs.tick > 2600) {
                 self.observers[slot] = None;
             }
             let Some(u) = self.observers[slot]
@@ -99,14 +132,17 @@ impl Scouts {
             .iter()
             .filter(|u| u.kind == UnitKind::Infantry && !u.is_fortified() && !u.is_fortifying())
             .collect();
+        if self.peaks.is_none() {
+            self.peaks = Some(find_peaks(obs, intel));
+        }
         self.observe(obs, intel, orders, &infantry);
         for flank in 0..2 {
             if self.ids[flank].is_some_and(|id| !obs.my_units.iter().any(|u| u.id == id)) {
                 self.ids[flank] = None;
                 self.goals[flank] = None;
             }
-            // Infantry #2 sweeps our half for Derricks; a second sweeper follows a screen.
-            let needed = if flank == 0 { 2 } else { 6 };
+            // Infantry #1 sweeps our half for Derricks; a second sweeper follows a screen.
+            let needed = if flank == 0 { 1 } else { 6 };
             if intel.rush {
                 self.ids[flank] = None;
                 self.goals[flank] = None;
@@ -160,24 +196,44 @@ impl Scouts {
     ) -> Option<Goal> {
         let (hx, hz) = intel.home();
         let (ex, ez) = intel.enemy_anchor(obs);
-        let cols = (obs.map_width as f32 / CELL).ceil() as usize;
-        let rows = (obs.map_height as f32 / CELL).ceil() as usize;
-        let mut best: Option<(f32, f32, f32)> = None;
-        for row in 0..rows {
-            for col in 0..cols {
-                let x = ((col as f32 + 0.5) * CELL).min(obs.map_width as f32 - 8.0);
-                let z = ((row as f32 + 0.5) * CELL).min(obs.map_height as f32 - 8.0);
-                if obs.fow_at(x, z) != FowState::Unexplored {
-                    continue;
+        let open = |x: f32, z: f32| {
+            obs.fow_at(x, z) == FowState::Unexplored
+                && !self.unreachable.iter().any(|&(ux, uz)| dist(ux, uz, x, z) < 6.0)
+        };
+        // Vantage points first: own flank, then the other.
+        if let Some(peaks) = self.peaks {
+            for (x, z) in [peaks[flank], peaks[1 - flank]].into_iter().flatten() {
+                if open(x, z) {
+                    return Some(Goal {
+                        x,
+                        z,
+                        since: obs.tick,
+                    });
                 }
-                let (x, z) = obs.find_nearest_fair_passable(UnitKind::Infantry, x, z, 8);
-                if obs.fow_at(x, z) != FowState::Unexplored
-                    || self.unreachable.iter().any(|&(ux, uz)| dist(ux, uz, x, z) < 6.0)
+            }
+        }
+        // Then the frontier, on a grid anchored at home so both spawns sweep alike.
+        let len = dist(hx, hz, ex, ez).max(1.0);
+        let (ax, az) = ((ex - hx) / len, (ez - hz) / len);
+        let reach = (obs.map_width.max(obs.map_height) as f32 * 1.5 / CELL).ceil() as i32;
+        let mut best: Option<(f32, f32, f32)> = None;
+        for along in -reach..=reach {
+            for across in -reach..=reach {
+                let (u, v) = (along as f32 * CELL, across as f32 * CELL);
+                let (x, z) = (hx + ax * u - az * v, hz + az * u + ax * v);
+                if x < 8.0
+                    || z < 8.0
+                    || x > obs.map_width as f32 - 8.0
+                    || z > obs.map_height as f32 - 8.0
+                    || obs.fow_at(x, z) != FowState::Unexplored
                 {
                     continue;
                 }
-                let side = (ex - hx) * (z - hz) - (ez - hz) * (x - hx);
-                let wrong_flank = (side >= 0.0) != (flank == 0);
+                let (x, z) = obs.find_nearest_fair_passable(UnitKind::Infantry, x, z, 8);
+                if !open(x, z) {
+                    continue;
+                }
+                let wrong_flank = flank_of((hx, hz), (ex, ez), x, z) != flank;
                 // Our own side of the map first, then nearest, then own flank.
                 let into_enemy = (dist(x, z, hx, hz) - dist(x, z, ex, ez)).max(0.0);
                 let cost = dist(unit.x, unit.z, x, z) - 4.0 * obs.terrain.sample_height(x, z)

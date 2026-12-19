@@ -108,15 +108,24 @@ pub fn desired_next_building(
     } else if early_air_support_2v2 {
         my_tanks >= 3 || (mem.intel.enemy_has_air && my_tanks >= 2) || obs.economy.credits >= 1650.0
     } else {
-        my_tanks >= 5
-            || (large_map && my_tanks >= 3)
-            || (mem.intel.enemy_has_air && my_tanks >= 2)
-            || obs.economy.credits >= 1750.0
+        (mem.intel.enemy_has_air && my_tanks >= 2)
+            || (large_map && my_tanks >= 5 && obs.economy.credits >= 1650.0)
+            || (my_tanks >= 6 && obs.economy.credits >= 1800.0)
+            || obs.economy.credits >= 2200.0
     };
 
     match effective_focus {
         TechFocus::ArmorFirst | TechFocus::Balanced => {
             if factories == 0 {
+                return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
+            }
+            // In pure armor mirrors (no enemy air), scale 2nd Factory before Helipad once rich!
+            if !is_2v2
+                && !mem.intel.enemy_has_air
+                && factories < 2
+                && my_tanks >= 5
+                && obs.economy.credits >= 1850.0
+            {
                 return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
             }
             if helipads == 0 && allow_second_t2 {
@@ -379,10 +388,10 @@ pub fn plan_production(
             .intel
             .enemy_inf_peak
             .max(mem.intel.enemy_inf_near_base);
-        ((peak_threat * 2 / 3) + 5).clamp(10, 13)
+        ((peak_threat * 3 / 4) + 5).clamp(12, 15)
     } else if !has_factory && mem.intel.enemy_inf_rush {
-        // Post-repel Factory transition: keep 6 defenders while banking cleanly for Factory!
-        6
+        // Post-repel Factory transition: keep 7 defenders while banking cleanly for Factory!
+        7
     } else if mem.intel.enemy_inf_near_base >= 2 {
         base_min_inf.max(5)
     } else if mem.intel.enemy_tanks_near_base > 0 && !has_factory {
@@ -391,15 +400,12 @@ pub fn plan_production(
         base_min_inf
     };
 
-    // Scale to 3rd Engineer ONLY AFTER Tank #3 is queued/built so we NEVER lose the opening
-    // 3-Tank timing clash (pre-Factory we already have 2 idle Engineers capturing Oil Derricks!).
+    // Unlock Engineer #3 cleanly once 2 Tanks have existed/queued (`opening_armor_done`, zero
+    // delay to Tank #1-#2, capped at 3 Engineers so we never drain Tank credits on 5+ Engineers!).
+    let opening_armor_done = tank_count >= 2 || mem.seen_own_tank_ids.len() >= 2;
     let want_third_eng = has_factory
-        && tank_count >= 3
-        && budget >= 500.0
-        && (mem.intel.has_unowned_derrick
-            || !obs.visible_scrap.is_empty()
-            || tank_count >= 4
-            || mem.intel.own_bldg_taking_heavy_dmg);
+        && opening_armor_done
+        && (budget >= 220.0 || !mem.remembered_scrap.is_empty() || mem.intel.has_unowned_derrick);
     let desired_engs = if !allow_heavy_production {
         1
     } else if enemy_camping_barracks && inf_count < 4 {
@@ -407,7 +413,10 @@ pub fn plan_production(
         0
     } else if enemy_camping_barracks {
         1
-    } else if want_third_eng || (mem.intel.own_bldg_taking_heavy_dmg && !enemy_camping_barracks) {
+    } else if want_third_eng
+        || (active_inf_rush && inf_count >= 7 && !enemy_camping_barracks)
+        || (mem.intel.own_bldg_taking_heavy_dmg && !enemy_camping_barracks)
+    {
         3
     } else {
         2
@@ -433,13 +442,13 @@ pub fn plan_production(
                 .iter()
                 .any(|b| b.is_complete() && b.hp < b.max_hp * 0.55);
             // NEVER let mid_lock or close_lock freeze Barracks during an active Infantry rush
-            // unless we already have >= 10 Infantry and healthy Barracks ready to drop Factory!
+            // unless we already have >= 13 Infantry and healthy Barracks ready to drop Factory!
             let close_lock = if active_inf_rush {
-                budget >= (cost - 100.0) && eng_count >= 1 && inf_count >= 10 && !critical_danger
+                budget >= (cost - 100.0) && eng_count >= 1 && inf_count >= 13 && !critical_danger
             } else {
                 budget >= (cost - 500.0) && eng_count >= 1 && inf_count >= 2 && !critical_danger
             };
-            let min_mid_inf = if mem.intel.enemy_inf_rush { 5 } else { 2 };
+            let min_mid_inf = if mem.intel.enemy_inf_rush { 7 } else { 2 };
             let mid_lock = !active_inf_rush
                 && budget >= 850.0
                 && eng_count >= 2
@@ -566,14 +575,14 @@ pub fn plan_production(
         }
     }
 
-    // 5. Heavy reserve: NEVER delay Tank #1, #2, or #3 for extra Infantry!
-    //    Keep tight 3-Inf (4 on small maps) screen until Tank #3 is out, then ramp to 5-6 Inf
-    //    (with 160-cr active reserve) to overwhelm thin 3-4 Inf opponents while Factory pumps nonstop!
+    // 5. Heavy reserve: NEVER starve Tank production for extra Infantry!
+    //    Keep tight 3-Inf (4 on small maps) screen until Tank #3 is out, then maintain a lean
+    //    4-5 Inf screen (with 170-cr mid-build reserve) so Factory pumps Tanks 100% nonstop!
     let min_inf_screen = if enemy_air_only {
         10
     } else if mem.intel.enemy_has_air || mem.intel.enemy_air_near_base > 0 {
         7
-    } else if tank_count >= 3 {
+    } else if has_factory && opening_armor_done {
         if small_map { 6 } else { 5 }
     } else if has_factory {
         if small_map { 4 } else { 3 }
@@ -587,7 +596,7 @@ pub fn plan_production(
         } else if need_reserve_heli {
             UnitKind::Helicopter.credit_cost() as f32
         } else if need_partial_tank_reserve {
-            if tank_count < 3 { 280.0 } else { 150.0 }
+            if !opening_armor_done { 280.0 } else { 110.0 }
         } else {
             0.0
         }

@@ -47,6 +47,7 @@ impl ThreatIntel {
         home_z: f32,
         remembered_enemy_kinds: &[(f32, f32, BuildingKind)],
         under_attack_radius: f32,
+        recent_enemy_inf_peak: usize,
     ) -> Self {
         let mut intel = Self::default();
         let ua_r2 = under_attack_radius * under_attack_radius;
@@ -85,6 +86,7 @@ impl ThreatIntel {
             }
         }
 
+        intel.enemy_inf_seen = intel.enemy_inf_seen.max(recent_enemy_inf_peak);
         intel.inf_rush_detected = (intel.enemy_inf_seen >= 7
             && !intel.enemy_has_factory
             && !intel.enemy_has_helipad)
@@ -468,17 +470,14 @@ pub fn plan_production(
         .any(|b| b.is_complete() && b.hp < b.max_hp * 0.60);
 
     // Smart Factory/Tech savings:
-    // - 3 Infantry (4 on compact rush maps) + 2 Engineers gets Factory faster vs normal/armor.
-    // - If an early Infantry rush is scouted or hitting home pre-Factory, scale up to 11-15
-    //   defenders (with no 1750cr cutoff) so fortified/garrisoned defenders wipe the rush first!
+    // - 3 Infantry (4 on compact rush maps) + 2 Engineers gets Factory fast vs normal/armor.
+    // - When a real pre-Factory Infantry rush is latched (no 1850cr cutoff!), train 12-15
+    //   open fortified defenders until repelled or walled (>= 12 live defenders).
     let next_bldg_opt = desired_next_building(obs, focus, allow_heavy_production, genome, intel);
     let rush_defense_needed = !has_any_factory
-        && (intel.inf_rush_detected
-            || intel.enemy_inf_seen >= 7
-            || (intel.attackers_near_home >= 3 && intel.enemy_tanks_seen == 0))
-        && budget < 1850.0;
+        && (intel.inf_rush_detected || (intel.attackers_near_home >= 3 && intel.enemy_tanks_seen == 0));
     let desired_rush_inf =
-        (intel.enemy_inf_seen.max(intel.attackers_near_home * 2) + 3).clamp(9, 13);
+        (intel.enemy_inf_seen.max(intel.attackers_near_home * 2) + 3).clamp(12, 15);
 
     let saving_for_tech = if let Some((next_bldg, _)) = next_bldg_opt {
         let is_first_t2 = !has_any_factory && !has_any_helipad;
@@ -498,7 +497,12 @@ pub fn plan_production(
                 && inf_count >= 3
                 && !my_bldg_critical;
             let near_factory_finish = (!rush_defense_needed && budget >= 1750.0 && eng_count >= 1 && inf_alive >= 4)
-                || (budget >= 2100.0 && eng_count >= 1 && inf_alive >= 9 && !my_bldg_critical);
+                || (budget >= 1850.0
+                    && eng_count >= 1
+                    && !my_bldg_critical
+                    && (inf_alive >= 10
+                        || (obs.tick >= 4400 && inf_alive >= 7)
+                        || (intel.attackers_near_home == 0 && inf_alive >= 7)));
             if ((have_min_defense && !under_attack) || locked_in || near_factory_finish)
                 && !my_bldg_critical
             {
@@ -524,7 +528,9 @@ pub fn plan_production(
     };
 
     // Break tech savings if defenders are overwhelmed by an active rush or enemy air!
-    let serious_attack = (rush_defense_needed && inf_count < desired_rush_inf)
+    let serious_attack = (rush_defense_needed
+        && inf_count < desired_rush_inf
+        && !(budget >= 1850.0 && inf_alive >= 8))
         || (intel.attackers_near_home >= 1 && inf_alive < 2)
         || my_bldg_critical
         || (enemy_air_threat && inf_alive < 7);
@@ -652,11 +658,12 @@ pub fn plan_production(
 
     // Priority 2: Barracks produces Engineers (capped via queue tracking!) and Infantry
     let unowned_derrick = obs.oil_derricks.iter().any(|d| d.team != obs.team_id);
+    let many_scrap = obs.visible_scrap.len() >= 2;
     let desired_engs = if !allow_heavy_production {
         1
     } else if has_any_factory && has_any_helipad && budget >= 900.0 {
         3
-    } else if has_factory && unowned_derrick && tank_count >= 2 && budget >= 560.0 {
+    } else if has_factory && (unowned_derrick || many_scrap) && tank_count >= 1 && budget >= 420.0 {
         3
     } else {
         2

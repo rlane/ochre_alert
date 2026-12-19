@@ -21,7 +21,7 @@ struct Job {
 #[derive(Default)]
 pub struct Economy {
     job: Option<Job>,
-    failed_sites: u32,
+    failed_sites: Vec<(f32, f32)>,
 }
 
 fn count(obs: &BotObservation<'_>, kind: BuildingKind) -> usize {
@@ -34,7 +34,7 @@ fn units(obs: &BotObservation<'_>, kind: UnitKind) -> usize {
 
 /// Defenders wanted against the rush seen so far.
 fn rush_screen(intel: &Intel) -> usize {
-    intel.rush_size.clamp(10, 14)
+    intel.rush_size.clamp(9, 14)
 }
 
 /// Enemy strength close to our production and how much of ours is there to meet it.
@@ -66,7 +66,7 @@ fn derrick_targets<'a>(obs: &'a BotObservation<'_>, intel: &Intel) -> Vec<&'a Ob
             {
                 return false;
             }
-            let ours_side = dist(hx, hz, d.x, d.z) <= dist(ex, ez, d.x, d.z) * 0.95;
+            let ours_side = dist(hx, hz, d.x, d.z) <= dist(ex, ez, d.x, d.z) * 1.05;
             let escorted = obs
                 .my_units
                 .iter()
@@ -132,7 +132,6 @@ impl Economy {
         } else {
             toward + std::f32::consts::PI
         };
-        let mut skip = self.failed_sites % 6;
         for ring in 1..14 {
             let r = 3.0 + ring as f32 * 3.0;
             for step in 0..20 {
@@ -140,11 +139,12 @@ impl Economy {
                 let a = base + turn * std::f32::consts::TAU / 20.0;
                 let x = (hx + a.cos() * r).floor() + 0.5;
                 let z = (hz + a.sin() * r).floor() + 0.5;
-                if site_is_clear(obs, kind, x, z) {
-                    if skip == 0 {
-                        return Some((x, z));
-                    }
-                    skip -= 1;
+                let failed = self
+                    .failed_sites
+                    .iter()
+                    .any(|&(fx, fz)| dist(fx, fz, x, z) < 4.0);
+                if !failed && site_is_clear(obs, kind, x, z) {
+                    return Some((x, z));
                 }
             }
         }
@@ -163,7 +163,10 @@ impl Economy {
             return None;
         }
         let factories = count(obs, BuildingKind::Factory);
-        if factories == 0 || (factories == 1 && obs.economy.credits >= 2500.0) {
+        let second = factories == 1
+            && (obs.economy.credits >= 2500.0
+                || (obs.economy.credits >= 1600.0 && units(obs, UnitKind::Tank) >= 4));
+        if factories == 0 || second {
             return Some(BuildingKind::Factory);
         }
         None
@@ -231,6 +234,7 @@ impl Economy {
         let engineers = units(obs, UnitKind::Engineer) + orders.training_count(UnitKind::Engineer);
         let infantry = units(obs, UnitKind::Infantry) + orders.training_count(UnitKind::Infantry);
         let (pressure, defence) = base_pressure(obs);
+        let banked = !has_factory && reserve > 0.0 && credits >= 2150.0 && pressure == 0.0;
         let tanks = units(obs, UnitKind::Tank) + orders.training_count(UnitKind::Tank);
         // Tanks #1 and #2 outrank extra Engineers and screen.
         let armor_first = has_factory && tanks < 2 && pressure <= defence;
@@ -269,7 +273,13 @@ impl Economy {
                 continue;
             }
             let cost = f32::from(UnitKind::Tank.credit_cost());
-            if credits - reserve >= cost && (infantry >= 3 || pressure == 0.0) {
+            // Saving for a second Factory must not idle the one we have.
+            let spare = if b.queue_len == 0 {
+                credits
+            } else {
+                credits - reserve
+            };
+            if spare >= cost && (infantry >= 3 || pressure == 0.0) {
                 orders.train(obs, b.id, UnitKind::Tank);
                 credits -= cost;
             } else if b.queue_len == 0 {
@@ -282,7 +292,7 @@ impl Economy {
             .iter()
             .filter(|b| b.kind == BuildingKind::Barracks && b.is_complete())
         {
-            if b.queue_len >= if intel.rush { 2 } else { 1 } {
+            if banked || b.queue_len >= if intel.rush { 2 } else { 1 } {
                 continue;
             }
             let eng_cost = f32::from(UnitKind::Engineer.credit_cost());
@@ -351,8 +361,15 @@ impl Economy {
             let blocked = !started && !site_is_clear(obs, job.kind, job.x, job.z);
             if started || builder.is_none() || rejected || blocked || wanted != Some(job.kind) {
                 if rejected || blocked {
-                    self.failed_sites += 1;
+                    self.failed_sites.push((job.x, job.z));
                 }
+                orders.forget(job.builder);
+                self.job = None;
+            }
+        }
+        // A builder forced to flee hands the job to someone who is not.
+        if let Some(job) = self.job {
+            if !free.is_empty() && !free.iter().any(|u| u.id == job.builder) {
                 orders.forget(job.builder);
                 self.job = None;
             }
@@ -379,11 +396,12 @@ impl Economy {
                 let cost = f32::from(job.kind.credit_cost());
                 let away = cost - obs.economy.credits;
                 // Walk over shortly before the money is there.
-                if away <= 0.0 {
+                if orders.build_sent_at(job.builder).is_some() {
+                    // Never overwrite a BuildOrder in flight.
+                    free.remove(i);
+                } else if away <= 0.0 {
                     let b = free.remove(i);
-                    if orders.build_sent_at(b.id).is_none() {
-                        orders.build(obs, b, job.kind, job.x, job.z);
-                    }
+                    orders.build(obs, b, job.kind, job.x, job.z);
                 } else if away <= 150.0 {
                     let b = free.remove(i);
                     let (sx, sz) =

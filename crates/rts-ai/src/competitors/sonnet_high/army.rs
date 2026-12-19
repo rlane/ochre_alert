@@ -194,10 +194,12 @@ impl Army {
             let tanks = reserve.iter().filter(|u| u.kind == UnitKind::Tank).count();
             let ready = power(&reserve);
             let needed = (intel.enemy_strength() * 1.2).clamp(15.0, 30.0);
+            // Without enemy armor two Tanks are already decisive.
+            let min_tanks = if intel.has_seen_armor() { 3 } else { 2 };
             if obs.tick >= self.regroup_until
                 && !intel.rush
                 && threat < POKE
-                && ((tanks >= 3 && ready >= needed) || tanks >= 5 || (near_cap && ready >= 8.0))
+                && ((tanks >= min_tanks && ready >= needed) || tanks >= 5 || (near_cap && ready >= 8.0))
             {
                 self.strike = reserve.iter().map(|u| u.id).collect();
             }

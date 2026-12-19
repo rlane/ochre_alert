@@ -97,6 +97,7 @@ impl CompetitorBot for Competitor {
             home_z,
             &self.memory.remembered_enemy_kinds,
             self.genome.under_attack_radius,
+            self.memory.recent_enemy_inf_peak,
         );
 
         let mut prioritized_cmds: Vec<(CommandPriority, PlayerCommand)> = Vec::new();
@@ -134,7 +135,13 @@ impl CompetitorBot for Competitor {
             &mut prioritized_cmds,
         );
 
-        micro_infantry(obs, &mut self.memory, &self.genome, &mut prioritized_cmds);
+        micro_infantry(
+            obs,
+            &mut self.memory,
+            &self.genome,
+            &intel,
+            &mut prioritized_cmds,
+        );
         micro_tanks(obs, &mut self.memory, &self.genome, &mut prioritized_cmds);
         micro_helicopters(obs, &mut self.memory, &self.genome, &mut prioritized_cmds);
 
