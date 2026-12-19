@@ -237,14 +237,14 @@ impl UnitKind {
         }
     }
 
-    /// Physical collision radius in tiles.
+    /// Physical collision radius in tiles (tuned for readable non-stacking separation).
     #[inline]
     pub const fn radius(self) -> f32 {
         match self {
-            Self::Engineer => 0.45,
-            Self::Infantry => 0.45,
-            Self::Tank => 0.95,
-            Self::Helicopter => 1.05,
+            Self::Engineer => 0.55,
+            Self::Infantry => 0.55,
+            Self::Tank => 1.25,
+            Self::Helicopter => 1.20,
         }
     }
 

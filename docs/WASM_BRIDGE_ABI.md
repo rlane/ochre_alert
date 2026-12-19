@@ -178,6 +178,15 @@ const demo = new SimBridge(seed: number, unitCount: number);
 const skirmish = SimBridge.new_skirmish(seed: number, playerCount: number, teamCount: number);
 sim.start_skirmish(seed: number, playerCount: number, teamCount: number): void;
 
+// Stepped playtest, scenario, checkpoint (.oastate), and pathing telemetry exports
+sim.load_scenario(name: string): void;     // opening_build | bridge_pathing | forest_garrison_ambush | heli_reload_micro | strategic_zoom_32p | combat_ui_stress
+sim.load_checkpoint(bytes: Uint8Array): void;
+sim.save_checkpoint(): Uint8Array;
+sim.set_paused(paused: boolean): void;
+sim.is_paused(): boolean;
+sim.step_ticks(count: number): void;       // Steps exact 20 Hz ticks even when paused
+sim.pathing_telemetry_json(): string;      // JSON PathingTelemetry metrics
+
 sim.tick(): void;
 sim.step_elapsed_ms(elapsedMs: number, maxSteps: number): number;
 sim.set_last_tick_ms(ms: number): void;

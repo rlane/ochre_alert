@@ -197,7 +197,8 @@ fn nav_cell_cost(terrain: &TerrainGrid, layer: NavLayer, nx: usize, nz: usize) -
             }
             passable_sub += 1;
             let c = match cell {
-                TerrainCell::Road | TerrainCell::Bridge => 8,
+                TerrainCell::Bridge => 6,
+                TerrainCell::Road => 8,
                 TerrainCell::Open => 10,
                 TerrainCell::Forest => 12,
                 TerrainCell::Cliff | TerrainCell::Water => 255,

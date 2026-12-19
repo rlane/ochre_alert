@@ -87,6 +87,83 @@ impl SimBridge {
         self.snapshots.publish(&self.world, 0.0);
     }
 
+    /// Loads one of the 6 deterministic playtest scenarios (`opening_build`, `bridge_pathing`,
+    /// `forest_garrison_ambush`, `heli_reload_micro`, `strategic_zoom_32p`, `combat_ui_stress`).
+    pub fn load_scenario(&mut self, name: &str) -> Result<(), JsValue> {
+        let world = World::new_scenario(name).map_err(|e| JsValue::from_str(&e))?;
+        let slots: Vec<(u8, u8, bool)> = world
+            .players
+            .iter()
+            .map(|p| {
+                // Enable AI bots for open-ended skirmish scenarios; keep micro-scenarios deterministic
+                let enable_ai = matches!(name, "opening_build" | "strategic_zoom_32p")
+                    && p.player_id != world.local_player_id;
+                (p.player_id, p.team_id, enable_ai)
+            })
+            .collect();
+        self.bots = BotManager::for_world_players(&slots, BotDifficulty::Normal, false);
+        self.world = world;
+        self.accum_ms = 0.0;
+        self.snapshots.publish(&self.world, 0.0);
+        Ok(())
+    }
+
+    /// Loads a forkable `.oastate` checkpoint (supports zstd, deflate, and raw encodings).
+    pub fn load_checkpoint(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
+        let world = World::from_checkpoint_bytes(bytes).map_err(|e| JsValue::from_str(&e))?;
+        let slots: Vec<(u8, u8, bool)> = world
+            .players
+            .iter()
+            .map(|p| (p.player_id, p.team_id, p.player_id != world.local_player_id))
+            .collect();
+        self.bots = if world.demo_mode {
+            BotManager::default()
+        } else {
+            BotManager::for_world_players(&slots, BotDifficulty::Normal, false)
+        };
+        self.world = world;
+        self.accum_ms = 0.0;
+        self.snapshots.publish(&self.world, 0.0);
+        Ok(())
+    }
+
+    /// Saves the current simulation world to forkable `.oastate` checkpoint bytes.
+    pub fn save_checkpoint(&self) -> Result<Vec<u8>, JsValue> {
+        self.world
+            .to_checkpoint_bytes()
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Pauses or resumes simulation stepping (publishes updated `SIM_FLAG_PAUSED` immediately).
+    pub fn set_paused(&mut self, paused: bool) {
+        self.world.paused = paused;
+        self.snapshots.publish(&self.world, 0.0);
+    }
+
+    /// Returns whether simulation stepping is currently paused.
+    pub fn is_paused(&self) -> bool {
+        self.world.paused
+    }
+
+    /// Deterministically advances exactly `count` 20 Hz ticks (works even while paused).
+    pub fn step_ticks(&mut self, count: u32) {
+        let was_paused = self.world.paused;
+        self.world.paused = false;
+        for _ in 0..count {
+            self.tick();
+        }
+        self.world.paused = was_paused;
+        if was_paused {
+            self.snapshots.publish(&self.world, 0.0);
+        }
+    }
+
+    /// Returns JSON-serialized [`rts_sim::PathingTelemetry`] for automated playtesting.
+    pub fn pathing_telemetry_json(&self) -> String {
+        let tel = self.world.compute_pathing_telemetry();
+        serde_json::to_string(&tel).unwrap_or_else(|_| "{}".to_string())
+    }
+
     /// Drains inbound commands from the SPSC ring buffer, steps embedded AI bots (in skirmish),
     /// advances one fixed 20 Hz tick, writes into the inactive snapshot buffer, and swaps.
     pub fn tick(&mut self) {
@@ -413,5 +490,33 @@ mod tests {
             team0_bldgs_after, 1,
             "Player 0's Engineer should arrive and start constructing Player 0's Barracks"
         );
+    }
+
+    #[test]
+    fn bridge_stepped_playtest_scenarios_checkpoints_and_telemetry() {
+        let mut bridge = SimBridge::new_skirmish(1, 2, 2);
+        bridge.load_scenario("bridge_pathing").unwrap();
+        bridge.set_paused(true);
+        assert!(bridge.is_paused());
+
+        // Normal tick() does not advance while paused
+        bridge.tick();
+        assert_eq!(bridge.world.tick, 0);
+
+        // step_ticks() advances deterministically even while paused, keeping paused state intact
+        bridge.step_ticks(30);
+        assert_eq!(bridge.world.tick, 30);
+        assert!(bridge.is_paused());
+
+        let tel_json = bridge.pathing_telemetry_json();
+        assert!(tel_json.contains("\"severe_ground_overlap_pairs\""));
+        assert!(tel_json.contains("\"illegal_terrain_count\":0"));
+
+        // Save and reload .oastate checkpoint cleanly
+        let cp = bridge.save_checkpoint().unwrap();
+        let mut restored = SimBridge::new(1, 16);
+        restored.load_checkpoint(&cp).unwrap();
+        assert_eq!(restored.world.tick, 30);
+        assert_eq!(restored.world.units.len(), bridge.world.units.len());
     }
 }

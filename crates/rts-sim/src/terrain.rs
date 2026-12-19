@@ -49,7 +49,7 @@ impl MapMetadata {
 }
 
 /// Contiguous row-major (`z * width + x`) terrain, occupancy, and visibility layers.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TerrainGrid {
     pub width: u32,
     pub height: u32,
@@ -57,9 +57,11 @@ pub struct TerrainGrid {
     pub heights: Vec<f32>,
     /// `TerrainCell as u8` per tile.
     pub cells: Vec<u8>,
-    /// `FowState as u8` per tile for the local viewer's team (ABI v1/v2).
+    /// `FowState as u8` per tile for the local viewer's team (derived from `FowSystem`).
+    #[serde(skip)]
     pub fow: Vec<u8>,
-    /// Active building entity ID occupying each tile (`0` = empty).
+    /// Active building entity ID occupying each tile (derived from `BuildingStore`).
+    #[serde(skip)]
     pub building_occ: Vec<u32>,
     /// Incremented whenever building occupancy changes (invalidates cached flow fields).
     pub obstacle_version: u32,

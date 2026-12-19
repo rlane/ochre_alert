@@ -11,11 +11,13 @@ use std::f32::consts::TAU;
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::abi::{
     CommandType, SimCommand, CMD_FLAG_ADDITIVE, CMD_FLAG_FORMATION, CMD_FLAG_SHIFT_QUEUE,
     CMD_FLAG_SUBTRACTIVE,
 };
+use crate::checkpoint::WorldCheckpoint;
 use crate::combat::{
     acquire_and_plan_fire, cleanup_destroyed_entities, execute_fire_actions, resolve_tank_crush,
     step_ordnance_and_splash, FireAction,
@@ -27,9 +29,9 @@ use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitSpawn, UnitStor
 use crate::spatial::SpatialHash;
 use crate::terrain::{generate_procedural_map, MapMetadata, TerrainGrid};
 use crate::types::{
-    turn_toward, BuildingKind, MatchConfig, MatchStatus, MechanicsCounters, PlayerCommand,
-    PlayerState, ProjectileKind, TerrainCell, UnitKind, UnitOrder, WorldFxQueue, BLDG_FLAG_ALIVE,
-    BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_SELECTED,
+    turn_toward, wrap_angle, BuildingKind, MatchConfig, MatchStatus, MechanicsCounters,
+    PlayerCommand, PlayerState, ProjectileKind, TerrainCell, UnitKind, UnitOrder, WorldFxQueue,
+    BLDG_FLAG_ALIVE, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_SELECTED,
     BLDG_FLAG_UNDER_CONSTRUCTION, BUILD_CANCEL_REFUND_RATIO, DEFAULT_DEMO_UNITS,
     ENGINEER_RESPAWN_COOLDOWN_SEC, ENGINEER_SALVAGE_SEC, FORTIFY_DIG_IN_SEC, FORTIFY_PACK_UP_SEC,
     HELIPAD_RELOAD_SEC, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS, NEUTRAL_ID, PROJ_FLAG_IMPACTED,
@@ -38,6 +40,25 @@ use crate::types::{
     UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED, UNIT_FLAG_SELECTED, UNIT_FLAG_SHOOTING,
     UNIT_FLAG_STEALTH, UNIT_FLAG_WORKING,
 };
+
+/// Quantitative pathing, steering, and anti-bunching diagnostics for automated playtesting.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PathingTelemetry {
+    pub tick: u32,
+    pub unit_count: usize,
+    pub moving_count: usize,
+    pub stuck_moving_count: usize,
+    pub heading_jitter_count: usize,
+    pub ground_overlap_pairs: usize,
+    pub severe_ground_overlap_pairs: usize,
+    pub air_overlap_pairs: usize,
+    pub severe_air_overlap_pairs: usize,
+    pub worst_overlap_ratio: f32,
+    pub min_neighbor_dist: f32,
+    pub illegal_terrain_count: usize,
+    pub building_overlap_count: usize,
+    pub avg_arrival_spread: f32,
+}
 
 /// Parallel per-unit movement & turret step output.
 #[derive(Debug, Clone, Copy, Default)]
@@ -262,6 +283,207 @@ impl World {
         id
     }
 
+    #[inline]
+    pub(crate) fn next_entity_id_raw(&self) -> u32 {
+        self.next_entity_id
+    }
+
+    /// Reconstructs a live [`World`] from a deserialized [`WorldCheckpoint`].
+    pub(crate) fn from_checkpoint_struct(mut cp: WorldCheckpoint) -> Self {
+        let w = cp.terrain.width;
+        let h = cp.terrain.height;
+        let cells_n = (w as usize) * (h as usize);
+        if cp.terrain.fow.len() != cells_n {
+            cp.terrain.fow = vec![0; cells_n];
+        }
+        cp.terrain.building_occ = vec![0; cells_n];
+        for bi in 0..cp.buildings.len() {
+            if (cp.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
+                cp.terrain.set_building_footprint(
+                    cp.buildings.ids[bi],
+                    cp.buildings.pos_x[bi],
+                    cp.buildings.pos_z[bi],
+                    cp.buildings.footprint_x[bi],
+                    cp.buildings.footprint_z[bi],
+                    true,
+                );
+            }
+        }
+        let cap = cp.units.len().max(128);
+        let mut world = Self {
+            tick: cp.tick,
+            paused: cp.paused,
+            demo_mode: cp.demo_mode,
+            match_status: cp.match_status,
+            team_count: cp.team_count,
+            local_player_id: cp.local_player_id,
+            local_team_id: cp.local_team_id,
+            selected_building_id: cp.selected_building_id,
+            next_entity_id: cp.next_entity_id.max(1),
+            map_metadata: cp.map_metadata,
+            spatial: SpatialHash::new(w, h),
+            flow_fields: FlowFieldCache::new(w, h),
+            fow: cp.fow,
+            terrain: cp.terrain,
+            players: cp.players,
+            units: cp.units,
+            buildings: cp.buildings,
+            scrap: cp.scrap,
+            projectiles: cp.projectiles,
+            fx: WorldFxQueue::default(),
+            counters: cp.counters,
+            camera_bounds: cp.camera_bounds,
+            unit_step_scratch: Vec::with_capacity(cap),
+            combat_aim_scratch: Vec::with_capacity(cap),
+        };
+        world.spatial
+            .rebuild(&world.units, &world.buildings, &world.scrap);
+        world.fow.write_to_tile_grid(
+            world.local_team_id,
+            &mut world.terrain.fow,
+            world.terrain.width,
+            world.terrain.height,
+        );
+        world
+    }
+
+    /// Rebuilds spatial hash and refreshes per-team FoW immediately (used by scenarios & checkpoints).
+    pub fn refresh_spatial_and_fow(&mut self) {
+        self.spatial
+            .rebuild(&self.units, &self.buildings, &self.scrap);
+        self.fow
+            .update(&self.terrain, &self.units, &self.buildings);
+        self.fow.write_to_tile_grid(
+            self.local_team_id,
+            &mut self.terrain.fow,
+            self.terrain.width,
+            self.terrain.height,
+        );
+    }
+
+    /// Computes quantitative pathing, overlap/bunching, jitter, and terrain compliance metrics.
+    pub fn compute_pathing_telemetry(&self) -> PathingTelemetry {
+        let n = self.units.len();
+        let mut tel = PathingTelemetry {
+            tick: self.tick,
+            unit_count: 0,
+            worst_overlap_ratio: 1.0,
+            min_neighbor_dist: f32::MAX,
+            ..Default::default()
+        };
+
+        let mut nearest_sum = 0.0_f32;
+        let mut nearest_cnt = 0usize;
+
+        for i in 0..n {
+            let fi = self.units.flags[i];
+            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+                continue;
+            }
+            tel.unit_count += 1;
+
+            let kind_i = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+            let xi = self.units.pos_x[i];
+            let zi = self.units.pos_z[i];
+            let ri = kind_i.radius();
+
+            if (fi & UNIT_FLAG_MOVING) != 0 {
+                tel.moving_count += 1;
+            }
+            if self.units.stuck_ticks.get(i).copied().unwrap_or(0) >= 15 {
+                tel.stuck_moving_count += 1;
+            }
+            if self.units.heading_flip_ticks.get(i).copied().unwrap_or(0) > 0 {
+                tel.heading_jitter_count += 1;
+            }
+
+            if !kind_i.is_air() {
+                if !self.terrain.is_terrain_passable(kind_i, xi, zi) {
+                    tel.illegal_terrain_count += 1;
+                }
+                let ix = (xi.floor() as i32).clamp(0, self.terrain.width as i32 - 1) as u32;
+                let iz = (zi.floor() as i32).clamp(0, self.terrain.height as i32 - 1) as u32;
+                if self.terrain.building_at(ix, iz) != 0 {
+                    tel.building_overlap_count += 1;
+                }
+            }
+
+            let mut best_d = f32::MAX;
+            let mut visit = |j: usize| {
+                if j == i {
+                    return;
+                }
+                let fj = self.units.flags[j];
+                if (fj & UNIT_FLAG_ALIVE) == 0 || (fj & UNIT_FLAG_GARRISONED) != 0 {
+                    return;
+                }
+                let kind_j = UnitKind::from_u8(self.units.kind[j]).unwrap_or(UnitKind::Infantry);
+                let d = ((self.units.pos_x[j] - xi).powi(2) + (self.units.pos_z[j] - zi).powi(2)).sqrt();
+                if d < best_d {
+                    best_d = d;
+                }
+                if j > i {
+                    // Ignore intentional tank-crush contact vs unfortified enemy infantry/engineer
+                    let crush_pair = !kind_i.is_air()
+                        && self.units.team[i] != self.units.team[j]
+                        && ((kind_i == UnitKind::Tank
+                            && matches!(kind_j, UnitKind::Infantry | UnitKind::Engineer)
+                            && (fj & UNIT_FLAG_FORTIFIED) == 0)
+                            || (kind_j == UnitKind::Tank
+                                && matches!(kind_i, UnitKind::Infantry | UnitKind::Engineer)
+                                && (fi & UNIT_FLAG_FORTIFIED) == 0));
+                    if crush_pair {
+                        return;
+                    }
+                    let min_sep = ri + kind_j.radius();
+                    let ratio = d / min_sep.max(0.1);
+                    if ratio < tel.worst_overlap_ratio {
+                        tel.worst_overlap_ratio = ratio;
+                    }
+                    if d < tel.min_neighbor_dist {
+                        tel.min_neighbor_dist = d;
+                    }
+                    if kind_i.is_air() {
+                        if ratio < 0.80 {
+                            tel.air_overlap_pairs += 1;
+                        }
+                        if ratio < 0.55 {
+                            tel.severe_air_overlap_pairs += 1;
+                        }
+                    } else {
+                        if ratio < 0.80 {
+                            tel.ground_overlap_pairs += 1;
+                        }
+                        if ratio < 0.55 {
+                            tel.severe_ground_overlap_pairs += 1;
+                        }
+                    }
+                }
+            };
+
+            if kind_i.is_air() {
+                self.spatial.for_each_air_unit(xi, zi, 12.0, &mut visit);
+            } else {
+                self.spatial.for_each_ground_unit(xi, zi, 12.0, &mut visit);
+            }
+
+            if best_d < f32::MAX {
+                nearest_sum += best_d;
+                nearest_cnt += 1;
+            }
+        }
+
+        if tel.min_neighbor_dist == f32::MAX {
+            tel.min_neighbor_dist = 0.0;
+        }
+        tel.avg_arrival_spread = if nearest_cnt > 0 {
+            nearest_sum / (nearest_cnt as f32)
+        } else {
+            0.0
+        };
+        tel
+    }
+
     // -----------------------------------------------------------------------
     // Public Query API (for `rts-server`, `rts-ai`, `rts-soak`, `rts-wasm`)
     // -----------------------------------------------------------------------
@@ -369,7 +591,7 @@ impl World {
         id
     }
 
-    /// Spawns a building directly and registers its terrain footprint (useful for tests & build arrival).
+    /// Spawns a building directly and registers its terrain footprint (pushing overlapping ground units clear).
     pub fn spawn_match_building(
         &mut self,
         kind: BuildingKind,
@@ -386,6 +608,29 @@ impl World {
             .spawn(id, kind, team, owner, x, y, z, build_progress, 0);
         self.terrain
             .set_building_footprint(id, x, z, fx, fz, true);
+        // Push any non-garrisoned ground units standing inside the newly claimed footprint clear
+        for ui in 0..self.units.len() {
+            let flags = self.units.flags[ui];
+            if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_GARRISONED) != 0 {
+                continue;
+            }
+            let uk = UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Infantry);
+            if uk.is_air() {
+                continue;
+            }
+            let ux = self.units.pos_x[ui];
+            let uz = self.units.pos_z[ui];
+            if !self.terrain.is_passable(uk, ux, uz) {
+                let (nx, nz) = self.terrain.find_nearest_passable(uk, ux, uz, 8);
+                self.units.pos_x[ui] = nx;
+                self.units.pos_z[ui] = nz;
+                self.units.pos_y[ui] = self.terrain.sample_height(nx, nz);
+                if (self.units.target_x[ui] - ux).abs() < 0.5 && (self.units.target_z[ui] - uz).abs() < 0.5 {
+                    self.units.target_x[ui] = nx;
+                    self.units.target_z[ui] = nz;
+                }
+            }
+        }
         if kind.is_production() {
             if let Some(ps) = self.players.get_mut(owner as usize) {
                 ps.has_built_production = true;
@@ -408,19 +653,7 @@ impl World {
                 z,
                 shift_queue,
             } => {
-                let cx = x.clamp(2.5, self.terrain.width as f32 - 2.5);
-                let cz = z.clamp(2.5, self.terrain.height as f32 - 2.5);
-                let count = unit_ids.len().max(1);
-                let cols = ((count as f32).sqrt().ceil() as usize).max(1);
-                for (slot, uid) in unit_ids.into_iter().enumerate() {
-                    if let Some(ui) = self.owned_unit_index(player_id, uid) {
-                        let ox = ((slot % cols) as f32 - (cols.saturating_sub(1) as f32) * 0.5) * 2.1;
-                        let oz = ((slot / cols) as f32) * 2.1;
-                        let tx = (cx + ox).clamp(2.5, self.terrain.width as f32 - 2.5);
-                        let tz = (cz + oz).clamp(2.5, self.terrain.height as f32 - 2.5);
-                        self.push_unit_order(ui, UnitOrder::Move { x: tx, z: tz }, shift_queue);
-                    }
-                }
+                self.assign_dispersed_group_order(player_id, unit_ids, x, z, false, shift_queue);
             }
             PlayerCommand::FormationMove {
                 player_id,
@@ -431,9 +664,23 @@ impl World {
                 spacing,
                 shift_queue,
             } => {
-                let count = unit_ids.len().max(1);
-                let step = spacing.clamp(1.2, 6.0);
+                let owned: Vec<usize> = unit_ids
+                    .into_iter()
+                    .filter_map(|uid| self.owned_unit_index(player_id, uid))
+                    .collect();
+                if owned.is_empty() {
+                    return;
+                }
+                let max_r = owned
+                    .iter()
+                    .map(|&ui| {
+                        UnitKind::from_u8(self.units.kind[ui]).map_or(0.55, UnitKind::radius)
+                    })
+                    .fold(0.55_f32, f32::max);
+                let count = owned.len();
+                let step = spacing.max(max_r * 2.45).clamp(1.5, 6.5);
                 let cols = ((count as f32).sqrt().ceil() as usize).max(1);
+                let rows = count.div_ceil(cols);
                 let right_x = -facing_rad.sin();
                 let right_z = facing_rad.cos();
                 let back_x = -facing_rad.cos();
@@ -441,16 +688,20 @@ impl World {
                 let max_x = self.terrain.width as f32 - 2.5;
                 let max_z = self.terrain.height as f32 - 2.5;
 
-                for (slot, uid) in unit_ids.into_iter().enumerate() {
-                    if let Some(ui) = self.owned_unit_index(player_id, uid) {
-                        let row = slot / cols;
-                        let col = slot % cols;
-                        let lateral = (col as f32 - (cols.saturating_sub(1) as f32) * 0.5) * step;
-                        let depth = (row as f32) * step;
-                        let tx = (center_x + lateral * right_x + depth * back_x).clamp(2.5, max_x);
-                        let tz = (center_z + lateral * right_z + depth * back_z).clamp(2.5, max_z);
-                        self.push_unit_order(ui, UnitOrder::Move { x: tx, z: tz }, shift_queue);
-                    }
+                for (slot, ui) in owned.into_iter().enumerate() {
+                    let kind = UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Infantry);
+                    let row = slot / cols;
+                    let col = slot % cols;
+                    let lateral = (col as f32 - (cols.saturating_sub(1) as f32) * 0.5) * step;
+                    let depth = (row as f32 - (rows.saturating_sub(1) as f32) * 0.5) * step;
+                    let raw_x = (center_x + lateral * right_x + depth * back_x).clamp(2.5, max_x);
+                    let raw_z = (center_z + lateral * right_z + depth * back_z).clamp(2.5, max_z);
+                    let (tx, tz) = if kind.is_air() {
+                        (raw_x, raw_z)
+                    } else {
+                        self.terrain.find_nearest_passable(kind, raw_x, raw_z, 8)
+                    };
+                    self.push_unit_order(ui, UnitOrder::Move { x: tx, z: tz }, shift_queue);
                 }
             }
             PlayerCommand::AttackMove {
@@ -460,13 +711,7 @@ impl World {
                 z,
                 shift_queue,
             } => {
-                let cx = x.clamp(2.5, self.terrain.width as f32 - 2.5);
-                let cz = z.clamp(2.5, self.terrain.height as f32 - 2.5);
-                for uid in unit_ids {
-                    if let Some(ui) = self.owned_unit_index(player_id, uid) {
-                        self.push_unit_order(ui, UnitOrder::AttackMove { x: cx, z: cz }, shift_queue);
-                    }
-                }
+                self.assign_dispersed_group_order(player_id, unit_ids, x, z, true, shift_queue);
             }
             PlayerCommand::AttackEntity {
                 player_id,
@@ -795,6 +1040,9 @@ impl World {
         }
         self.units.order_queue[ui].push_back(order);
         self.units.has_manual_order[ui] = 1;
+        self.units.stuck_ticks[ui] = 0;
+        self.units.progress_anchor_x[ui] = self.units.pos_x[ui];
+        self.units.progress_anchor_z[ui] = self.units.pos_z[ui];
         // If moving while fortified in demo mode, unfortify immediately; in match mode, pack up cleanly
         if matches!(order, UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }) {
             if self.demo_mode {
@@ -804,6 +1052,91 @@ impl World {
                 self.units.fortify_timer[ui] = FORTIFY_PACK_UP_SEC;
                 self.units.flags[ui] |= UNIT_FLAG_FORTIFYING;
             }
+        }
+    }
+
+    /// Distributes Move / AttackMove group goals in a radius-aware centered grid so units
+    /// arrive in crisp, non-overlapping formations instead of stacking onto one pixel.
+    fn assign_dispersed_group_order(
+        &mut self,
+        player_id: u8,
+        unit_ids: Vec<u32>,
+        dest_x: f32,
+        dest_z: f32,
+        attack_move: bool,
+        shift_queue: bool,
+    ) {
+        let owned: Vec<usize> = unit_ids
+            .into_iter()
+            .filter_map(|uid| self.owned_unit_index(player_id, uid))
+            .collect();
+        if owned.is_empty() {
+            return;
+        }
+        let cx = dest_x.clamp(2.5, self.terrain.width as f32 - 2.5);
+        let cz = dest_z.clamp(2.5, self.terrain.height as f32 - 2.5);
+        let count = owned.len();
+        if count == 1 {
+            let ui = owned[0];
+            let kind = UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Infantry);
+            let (tx, tz) = if kind.is_air() {
+                (cx, cz)
+            } else {
+                self.terrain.find_nearest_passable(kind, cx, cz, 8)
+            };
+            let order = if attack_move {
+                UnitOrder::AttackMove { x: tx, z: tz }
+            } else {
+                UnitOrder::Move { x: tx, z: tz }
+            };
+            self.push_unit_order(ui, order, shift_queue);
+            return;
+        }
+
+        let max_r = owned
+            .iter()
+            .map(|&ui| UnitKind::from_u8(self.units.kind[ui]).map_or(0.55, UnitKind::radius))
+            .fold(0.55_f32, f32::max);
+        let step = (max_r * 2.65).max(1.7);
+        let cols = ((count as f32).sqrt().ceil() as usize).max(1);
+        let rows = count.div_ceil(cols);
+        let max_x = self.terrain.width as f32 - 2.5;
+        let max_z = self.terrain.height as f32 - 2.5;
+
+        // Orient formation grid perpendicular to the group's approach direction
+        let mut avg_x = 0.0_f32;
+        let mut avg_z = 0.0_f32;
+        for &ui in &owned {
+            avg_x += self.units.pos_x[ui];
+            avg_z += self.units.pos_z[ui];
+        }
+        avg_x /= count as f32;
+        avg_z /= count as f32;
+        let approach = (cz - avg_z).atan2(cx - avg_x);
+        let right_x = -approach.sin();
+        let right_z = approach.cos();
+        let back_x = -approach.cos();
+        let back_z = -approach.sin();
+
+        for (slot, ui) in owned.into_iter().enumerate() {
+            let kind = UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Infantry);
+            let row = slot / cols;
+            let col = slot % cols;
+            let lateral = (col as f32 - (cols.saturating_sub(1) as f32) * 0.5) * step;
+            let depth = (row as f32 - (rows.saturating_sub(1) as f32) * 0.5) * step;
+            let raw_x = (cx + lateral * right_x + depth * back_x).clamp(2.5, max_x);
+            let raw_z = (cz + lateral * right_z + depth * back_z).clamp(2.5, max_z);
+            let (tx, tz) = if kind.is_air() {
+                (raw_x, raw_z)
+            } else {
+                self.terrain.find_nearest_passable(kind, raw_x, raw_z, 8)
+            };
+            let order = if attack_move {
+                UnitOrder::AttackMove { x: tx, z: tz }
+            } else {
+                UnitOrder::Move { x: tx, z: tz }
+            };
+            self.push_unit_order(ui, order, shift_queue);
         }
     }
 
@@ -1357,6 +1690,17 @@ impl World {
 
         for i in 0..n {
             let out = self.unit_step_scratch[i];
+            let prev_hull = self.units.hull_heading[i];
+            let dh = wrap_angle(out.hull_heading - prev_hull);
+            if dh.abs() > 1.15 && dh * self.units.prev_heading_delta[i] < -0.5 {
+                self.units.heading_flip_ticks[i] = 15;
+            } else {
+                self.units.heading_flip_ticks[i] = self.units.heading_flip_ticks[i].saturating_sub(1);
+            }
+            if dh.abs() > 0.08 {
+                self.units.prev_heading_delta[i] = dh;
+            }
+
             self.units.pos_x[i] = out.pos_x;
             self.units.pos_y[i] = out.pos_y;
             self.units.pos_z[i] = out.pos_z;
@@ -1375,8 +1719,44 @@ impl World {
                 )
             {
                 self.units.order_queue[i].pop_front();
+                self.units.stuck_ticks[i] = 0;
             }
         }
+
+        // 3b. Hard iterative physical separation (3 relaxation passes on ground & air layers)
+        self.resolve_iterative_separation(3);
+
+        // Track movement progress / stuck detection after separation settles
+        if self.tick.is_multiple_of(5) {
+            for i in 0..self.units.len() {
+                let active_move = matches!(
+                    self.units.order_queue[i].front(),
+                    Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })
+                );
+                if active_move && (self.units.flags[i] & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) == 0
+                {
+                    let dx = self.units.pos_x[i] - self.units.progress_anchor_x[i];
+                    let dz = self.units.pos_z[i] - self.units.progress_anchor_z[i];
+                    let gx = self.units.target_x[i] - self.units.pos_x[i];
+                    let gz = self.units.target_z[i] - self.units.pos_z[i];
+                    if dx * dx + dz * dz < 0.09 && gx * gx + gz * gz > 20.25 {
+                        self.units.stuck_ticks[i] = self.units.stuck_ticks[i].saturating_add(5);
+                    } else {
+                        self.units.stuck_ticks[i] = 0;
+                        self.units.progress_anchor_x[i] = self.units.pos_x[i];
+                        self.units.progress_anchor_z[i] = self.units.pos_z[i];
+                    }
+                } else {
+                    self.units.stuck_ticks[i] = 0;
+                    self.units.progress_anchor_x[i] = self.units.pos_x[i];
+                    self.units.progress_anchor_z[i] = self.units.pos_z[i];
+                }
+            }
+        }
+
+        // Refresh spatial hash so mechanics, tank crush, and combat see exact separated positions
+        self.spatial
+            .rebuild(&self.units, &self.buildings, &self.scrap);
 
         // 4. Stances, Garrison, Engineer construction/repair/salvage, Helipad reload, Tank crush
         self.step_unit_mechanics(dt);
@@ -1395,6 +1775,174 @@ impl World {
 
         // 7. Economy, production queues, Engineer auto-respawn, victory check
         self.step_economy_production_victory(dt);
+    }
+
+    /// Firm iterative physical separation (ground layer & air layer independently).
+    ///
+    /// - Resolves unit-unit overlaps over `iterations` relaxation passes using the spatial hash.
+    /// - Preserves Tank crush (moving Tanks do NOT separate away from unfortified enemy Infantry/Engineers).
+    /// - Fortified Infantry have zero displacement weight (immovable sandbags).
+    /// - Reloading Helicopters have zero displacement weight so waiting Helicopters orbit cleanly.
+    /// - Clamps every ground displacement to `terrain.is_passable` so separation NEVER pushes
+    ///   a Tank into Forest/Water/Cliff or any unit into a Building footprint.
+    fn resolve_iterative_separation(&mut self, iterations: usize) {
+        let n = self.units.len();
+        if n <= 1 {
+            return;
+        }
+        let min_b = 2.0_f32;
+        let max_x = self.terrain.width as f32 - 2.0;
+        let max_z = self.terrain.height as f32 - 2.0;
+        let sim_time = (self.tick as f32) * SIM_TICK_DT;
+
+        let mut push_x = vec![0.0_f32; n];
+        let mut push_z = vec![0.0_f32; n];
+
+        for _iter in 0..iterations {
+            self.spatial
+                .rebuild(&self.units, &self.buildings, &self.scrap);
+            push_x.fill(0.0);
+            push_z.fill(0.0);
+
+            for i in 0..n {
+                let fi = self.units.flags[i];
+                if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+                    continue;
+                }
+                let kind_i = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+                let ri = kind_i.radius();
+                let xi = self.units.pos_x[i];
+                let zi = self.units.pos_z[i];
+                let i_air = kind_i.is_air();
+                let i_fort = (fi & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
+                let i_moving = (fi & UNIT_FLAG_MOVING) != 0;
+                let i_reloading = i_air && self.units.reload_progress[i] > 0.0;
+
+                let query_r = (ri + 1.35) * 1.15;
+                let mut resolve_pair = |j: usize| {
+                    if j <= i {
+                        return;
+                    }
+                    let fj = self.units.flags[j];
+                    if (fj & UNIT_FLAG_ALIVE) == 0 || (fj & UNIT_FLAG_GARRISONED) != 0 {
+                        return;
+                    }
+                    let kind_j = UnitKind::from_u8(self.units.kind[j]).unwrap_or(UnitKind::Infantry);
+                    let rj = kind_j.radius();
+                    let j_fort = (fj & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
+                    let j_moving = (fj & UNIT_FLAG_MOVING) != 0;
+                    let j_reloading = i_air && self.units.reload_progress[j] > 0.0;
+
+                    // Preserve Tank Crush: do NOT push a moving Tank away from unfortified enemy Infantry/Engineer!
+                    if !i_air && self.units.team[i] != self.units.team[j] {
+                        let i_crushes_j = kind_i == UnitKind::Tank
+                            && i_moving
+                            && matches!(kind_j, UnitKind::Infantry | UnitKind::Engineer)
+                            && !j_fort;
+                        let j_crushes_i = kind_j == UnitKind::Tank
+                            && j_moving
+                            && matches!(kind_i, UnitKind::Infantry | UnitKind::Engineer)
+                            && !i_fort;
+                        if i_crushes_j || j_crushes_i {
+                            return;
+                        }
+                    }
+
+                    let min_dist = (ri + rj) * 1.04;
+                    let dx = self.units.pos_x[j] - xi;
+                    let dz = self.units.pos_z[j] - zi;
+                    let d_sq = dx * dx + dz * dz;
+                    if d_sq >= min_dist * min_dist {
+                        return;
+                    }
+
+                    let (nx, nz, dist) = if d_sq > 1e-6 {
+                        let d = d_sq.sqrt();
+                        (dx / d, dz / d, d)
+                    } else {
+                        let ang = ((self.units.ids[i].wrapping_mul(2654435761)
+                            ^ self.units.ids[j].wrapping_mul(40503))
+                            % 360) as f32
+                            * (TAU / 360.0);
+                        (ang.cos(), ang.sin(), 0.0)
+                    };
+
+                    let overlap = (min_dist - dist) * 0.85;
+                    let (wi, wj) = if i_fort || i_reloading {
+                        if j_fort || j_reloading {
+                            (0.0, 0.0)
+                        } else {
+                            (0.0, 1.0)
+                        }
+                    } else if j_fort || j_reloading {
+                        (1.0, 0.0)
+                    } else if i_moving && !j_moving {
+                        (0.72, 0.28)
+                    } else if !i_moving && j_moving {
+                        (0.28, 0.72)
+                    } else {
+                        (0.5, 0.5)
+                    };
+
+                    push_x[i] -= nx * overlap * wi;
+                    push_z[i] -= nz * overlap * wi;
+                    push_x[j] += nx * overlap * wj;
+                    push_z[j] += nz * overlap * wj;
+                };
+
+                if i_air {
+                    self.spatial.for_each_air_unit(xi, zi, query_r, &mut resolve_pair);
+                } else {
+                    self.spatial.for_each_ground_unit(xi, zi, query_r, &mut resolve_pair);
+                }
+            }
+
+            // Apply clamped displacements strictly respecting terrain & building passability
+            for i in 0..n {
+                let mut dx = push_x[i];
+                let mut dz = push_z[i];
+                let mag_sq = dx * dx + dz * dz;
+                if mag_sq < 1e-7 {
+                    continue;
+                }
+                let mag = mag_sq.sqrt();
+                let max_step = 0.85_f32;
+                if mag > max_step {
+                    dx *= max_step / mag;
+                    dz *= max_step / mag;
+                }
+
+                let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+                let ox = self.units.pos_x[i];
+                let oz = self.units.pos_z[i];
+                let nx = (ox + dx).clamp(min_b, max_x);
+                let nz = (oz + dz).clamp(min_b, max_z);
+
+                if kind.is_air() || self.terrain.is_passable(kind, nx, nz) {
+                    self.units.pos_x[i] = nx;
+                    self.units.pos_z[i] = nz;
+                } else if self.terrain.is_passable(kind, nx, oz) {
+                    self.units.pos_x[i] = nx;
+                } else if self.terrain.is_passable(kind, ox, nz) {
+                    self.units.pos_z[i] = nz;
+                }
+            }
+        }
+
+        // Refresh Y elevation / hover altitude after final separation pass
+        for i in 0..n {
+            let fi = self.units.flags[i];
+            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+                continue;
+            }
+            let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+            let ground_y = self.terrain.sample_height(self.units.pos_x[i], self.units.pos_z[i]);
+            self.units.pos_y[i] = if kind.is_air() {
+                ground_y.max(0.0) + HELI_HOVER_ALTITUDE + 0.22 * (sim_time * 2.4 + self.units.phase[i]).sin()
+            } else {
+                ground_y
+            };
+        }
     }
 
     fn prepare_order_targets_and_flow_fields(&mut self) {
@@ -1535,7 +2083,7 @@ impl World {
                 self.units.target_x[i] = gx;
                 self.units.target_z[i] = gz;
                 let dist_sq = (gx - self.units.pos_x[i]).powi(2) + (gz - self.units.pos_z[i]).powi(2);
-                if dist_sq > 36.0 {
+                if dist_sq > 9.0 {
                     if let Some(layer) = NavLayer::for_unit(kind) {
                         ff_requests.push((layer, gx, gz));
                     }
@@ -2024,7 +2572,19 @@ impl World {
             let uid = self.spawn_match_unit(kind, team, owner, sx, sz, heading);
             if let Some(ui) = self.units.index_of(uid) {
                 if (rx - sx).powi(2) + (rz - sz).powi(2) > 4.0 {
-                    self.units.order_queue[ui].push_back(UnitOrder::Move { x: rx, z: rz });
+                    // Spread rallied units into a neat 3x3 cluster around the rally point
+                    let slot = (uid as usize) % 9;
+                    let step = (kind.radius() * 2.6).max(1.8);
+                    let ox = ((slot % 3) as f32 - 1.0) * step;
+                    let oz = ((slot / 3) as f32 - 1.0) * step;
+                    let raw_x = (rx + ox).clamp(2.5, self.terrain.width as f32 - 2.5);
+                    let raw_z = (rz + oz).clamp(2.5, self.terrain.height as f32 - 2.5);
+                    let (gx, gz) = if kind.is_air() {
+                        (raw_x, raw_z)
+                    } else {
+                        self.terrain.find_nearest_passable(kind, raw_x, raw_z, 6)
+                    };
+                    self.units.order_queue[ui].push_back(UnitOrder::Move { x: gx, z: gz });
                 }
             }
         }
@@ -2258,77 +2818,158 @@ fn step_single_match_unit(
             reached_goal = true;
             flags &= !UNIT_FLAG_MOVING;
         } else {
-            let (mut steer_x, mut steer_z) = if let Some(layer) = NavLayer::for_unit(kind) {
-                if dist_sq > 36.0 {
-                    flow_fields.sample_direction(layer, pos_x, pos_z, target_x, target_z)
-                } else {
-                    let len = dist_sq.sqrt();
-                    (dx / len, dz / len)
-                }
-            } else {
-                let len = dist_sq.sqrt();
-                (dx / len, dz / len)
-            };
-
-            // Local separation steering via read-only spatial hash
             let my_r = kind.radius();
-            let sep_r = my_r * 2.6;
-            let mut sep_x = 0.0_f32;
-            let mut sep_z = 0.0_f32;
-            let mut sep_visit = |oi: usize| {
-                if oi == i {
-                    return;
+            let dist = dist_sq.sqrt();
+            let goal_dir_x = dx / dist;
+            let goal_dir_z = dz / dist;
+
+            // Crowd-aware arrival completion: if close to destination and friendly arrived
+            // units already fill the area directly ahead, settle cleanly instead of shoving/orbiting.
+            let is_move_like = matches!(
+                units.order_queue[i].front(),
+                Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })
+            );
+            let crowd_r = (my_r * 4.5).max(4.8);
+            let mut blocking_allies = 0u32;
+            if is_move_like && dist <= crowd_r {
+                let my_team = units.team[i];
+                let mut count_allies = |oi: usize| {
+                    if oi == i || units.team[oi] != my_team {
+                        return;
+                    }
+                    let of = units.flags[oi];
+                    if (of & UNIT_FLAG_ALIVE) == 0 || (of & UNIT_FLAG_MOVING) != 0 {
+                        return;
+                    }
+                    let ax = units.pos_x[oi] - pos_x;
+                    let az = units.pos_z[oi] - pos_z;
+                    let ad_sq = ax * ax + az * az;
+                    let check_r = my_r * 3.2;
+                    if ad_sq < check_r * check_r && (ax * goal_dir_x + az * goal_dir_z) > 0.0 {
+                        blocking_allies += 1;
+                    }
+                };
+                if kind.is_air() {
+                    spatial.for_each_air_unit(pos_x, pos_z, my_r * 3.4, &mut count_allies);
+                } else {
+                    spatial.for_each_ground_unit(pos_x, pos_z, my_r * 3.4, &mut count_allies);
                 }
-                let ox = pos_x - units.pos_x[oi];
-                let oz = pos_z - units.pos_z[oi];
-                let d_sq = ox * ox + oz * oz;
-                if d_sq > 1e-4 && d_sq < sep_r * sep_r {
-                    let d = d_sq.sqrt();
-                    let push = (sep_r - d) / sep_r;
-                    sep_x += (ox / d) * push;
-                    sep_z += (oz / d) * push;
-                }
-            };
-            if kind.is_air() {
-                spatial.for_each_air_unit(pos_x, pos_z, sep_r, &mut sep_visit);
-            } else {
-                spatial.for_each_ground_unit(pos_x, pos_z, sep_r, &mut sep_visit);
             }
 
-            steer_x += sep_x * 0.45;
-            steer_z += sep_z * 0.45;
-            let slen = (steer_x * steer_x + steer_z * steer_z).sqrt();
-            if slen > 1e-4 {
-                steer_x /= slen;
-                steer_z /= slen;
-            }
-
-            let desired_heading = steer_z.atan2(steer_x);
-            hull = turn_toward(hull, desired_heading, kind.hull_turn_rate() * dt);
-
-            let cell = terrain.cell_at_world(pos_x, pos_z);
-            let speed = kind.move_speed() * cell.speed_multiplier(kind);
-            let step_vx = hull.cos() * speed;
-            let step_vz = hull.sin() * speed;
-            let cand_x = (pos_x + step_vx * dt).clamp(min_b, max_x);
-            let cand_z = (pos_z + step_vz * dt).clamp(min_b, max_z);
-
-            if kind.is_air() || terrain.is_passable(kind, cand_x, cand_z) {
-                pos_x = cand_x;
-                pos_z = cand_z;
-                vel_x = step_vx;
-                vel_z = step_vz;
-                flags |= UNIT_FLAG_MOVING;
-            } else if terrain.is_passable(kind, cand_x, pos_z) {
-                pos_x = cand_x;
-                vel_x = step_vx;
-                flags |= UNIT_FLAG_MOVING;
-            } else if terrain.is_passable(kind, pos_x, cand_z) {
-                pos_z = cand_z;
-                vel_z = step_vz;
-                flags |= UNIT_FLAG_MOVING;
-            } else {
+            if is_move_like && dist <= crowd_r && (blocking_allies >= 2 || units.stuck_ticks[i] >= 10) {
+                reached_goal = true;
                 flags &= !UNIT_FLAG_MOVING;
+            } else {
+                let (mut steer_x, mut steer_z) = if let Some(layer) = NavLayer::for_unit(kind) {
+                    if dist_sq > 9.0 {
+                        flow_fields.sample_direction(layer, pos_x, pos_z, target_x, target_z)
+                    } else {
+                        (goal_dir_x, goal_dir_z)
+                    }
+                } else {
+                    (goal_dir_x, goal_dir_z)
+                };
+
+                // Local avoidance & separation steering via read-only spatial hash
+                let sep_r = (my_r * 2.5).max(1.6);
+                let mut sep_x = 0.0_f32;
+                let mut sep_z = 0.0_f32;
+                let my_team = units.team[i];
+                let mut sep_visit = |oi: usize| {
+                    if oi == i {
+                        return;
+                    }
+                    let kind_o = UnitKind::from_u8(units.kind[oi]).unwrap_or(UnitKind::Infantry);
+                    // Tanks stay on course to crush unfortified enemy Infantry/Engineers
+                    if kind == UnitKind::Tank
+                        && units.team[oi] != my_team
+                        && matches!(kind_o, UnitKind::Infantry | UnitKind::Engineer)
+                        && (units.flags[oi] & UNIT_FLAG_FORTIFIED) == 0
+                    {
+                        return;
+                    }
+                    let ox = pos_x - units.pos_x[oi];
+                    let oz = pos_z - units.pos_z[oi];
+                    let d_sq = ox * ox + oz * oz;
+                    let pair_r = (my_r + kind_o.radius()) * 1.25;
+                    if d_sq > 1e-4 && d_sq < pair_r * pair_r {
+                        let d = d_sq.sqrt();
+                        let push = (pair_r - d) / pair_r;
+                        sep_x += (ox / d) * push;
+                        sep_z += (oz / d) * push;
+                    }
+                };
+                if kind.is_air() {
+                    spatial.for_each_air_unit(pos_x, pos_z, sep_r + 1.3, &mut sep_visit);
+                } else {
+                    spatial.for_each_ground_unit(pos_x, pos_z, sep_r + 1.3, &mut sep_visit);
+                }
+
+                // Cap separation bias so units slide around allies smoothly without reversing 180°
+                let sep_len = (sep_x * sep_x + sep_z * sep_z).sqrt();
+                if sep_len > 0.75 {
+                    sep_x *= 0.75 / sep_len;
+                    sep_z *= 0.75 / sep_len;
+                }
+                steer_x += sep_x * 0.65;
+                steer_z += sep_z * 0.65;
+                let slen = (steer_x * steer_x + steer_z * steer_z).sqrt();
+                if slen > 1e-4 {
+                    steer_x /= slen;
+                    steer_z /= slen;
+                }
+
+                let desired_heading = steer_z.atan2(steer_x);
+                hull = turn_toward(hull, desired_heading, kind.hull_turn_rate() * dt);
+
+                let cell = terrain.cell_at_world(pos_x, pos_z);
+                let speed = kind.move_speed() * cell.speed_multiplier(kind);
+                let step_vx = hull.cos() * speed;
+                let step_vz = hull.sin() * speed;
+                let cand_x = (pos_x + step_vx * dt).clamp(min_b, max_x);
+                let cand_z = (pos_z + step_vz * dt).clamp(min_b, max_z);
+
+                if kind.is_air() || terrain.is_passable(kind, cand_x, cand_z) {
+                    pos_x = cand_x;
+                    pos_z = cand_z;
+                    vel_x = step_vx;
+                    vel_z = step_vz;
+                    flags |= UNIT_FLAG_MOVING;
+                } else {
+                    // Smooth tangent wall-sliding (handles 45° diagonal bridges, riverbanks, building corners)
+                    let mut slid = false;
+                    const SLIDE_OFFSETS: [f32; 6] = [0.42, -0.42, 0.85, -0.85, 1.25, -1.25];
+                    for &off in &SLIDE_OFFSETS {
+                        let ang = hull + off;
+                        let svx = ang.cos() * speed * 0.85;
+                        let svz = ang.sin() * speed * 0.85;
+                        let sx = (pos_x + svx * dt).clamp(min_b, max_x);
+                        let sz = (pos_z + svz * dt).clamp(min_b, max_z);
+                        if terrain.is_passable(kind, sx, sz) {
+                            pos_x = sx;
+                            pos_z = sz;
+                            vel_x = svx;
+                            vel_z = svz;
+                            hull = turn_toward(hull, ang, kind.hull_turn_rate() * dt);
+                            flags |= UNIT_FLAG_MOVING;
+                            slid = true;
+                            break;
+                        }
+                    }
+                    if !slid {
+                        if terrain.is_passable(kind, cand_x, pos_z) {
+                            pos_x = cand_x;
+                            vel_x = step_vx;
+                            flags |= UNIT_FLAG_MOVING;
+                        } else if terrain.is_passable(kind, pos_x, cand_z) {
+                            pos_z = cand_z;
+                            vel_z = step_vz;
+                            flags |= UNIT_FLAG_MOVING;
+                        } else {
+                            flags &= !UNIT_FLAG_MOVING;
+                        }
+                    }
+                }
             }
         }
     } else {

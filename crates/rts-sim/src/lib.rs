@@ -4,10 +4,12 @@
 //! 32-player soak tests (`rts-soak`), and browser WebAssembly runtime (`rts-wasm`).
 
 pub mod abi;
+pub mod checkpoint;
 pub mod combat;
 pub mod demo;
 pub mod fow;
 pub mod pathfind;
+pub mod scenarios;
 pub mod sim;
 pub mod soa;
 pub mod spatial;
@@ -18,9 +20,11 @@ pub use abi::{
     CommandRingBuffer, CommandType, DoubleBufferedSnapshots, RenderSnapshotBuffer, SimCommand,
     ABI_VERSION,
 };
+pub use checkpoint::{WorldCheckpoint, CHECKPOINT_MAGIC, CHECKPOINT_VERSION};
 pub use fow::FowSystem;
 pub use pathfind::{FlowFieldCache, NavLayer};
-pub use sim::World;
+pub use scenarios::SCENARIO_NAMES;
+pub use sim::{PathingTelemetry, World};
 pub use soa::{
     BuildingStore, ProjectileSpawn, ProjectileStore, ScrapStore, UnitSpawn, UnitStore,
 };
@@ -588,5 +592,138 @@ mod tests {
         world.buildings.hp[bi1] = 0.0;
         world.step();
         assert_eq!(world.winner_team(), Some(0));
+    }
+
+    #[test]
+    fn world_checkpoint_roundtrip_preserves_exact_state_and_determinism() {
+        let mut orig = World::new_scenario("bridge_pathing").unwrap();
+        for _ in 0..30 {
+            orig.step();
+        }
+        let bytes = orig.to_checkpoint_bytes().expect("checkpoint encode should succeed");
+        assert_eq!(&bytes[0..4], CHECKPOINT_MAGIC);
+        assert!(bytes.len() < 400_000, "zstd checkpoint unexpectedly large: {} B", bytes.len());
+
+        let mut restored = World::from_checkpoint_bytes(&bytes).expect("checkpoint decode should succeed");
+        assert_eq!(restored.tick, orig.tick);
+        assert_eq!(restored.units.len(), orig.units.len());
+        assert_eq!(restored.buildings.len(), orig.buildings.len());
+        assert_eq!(restored.units.pos_x, orig.units.pos_x);
+        assert_eq!(restored.units.pos_z, orig.units.pos_z);
+
+        // Stepping both worlds forward produces bit-identical trajectories
+        for _ in 0..20 {
+            orig.step();
+            restored.step();
+        }
+        assert_eq!(restored.units.pos_x, orig.units.pos_x);
+        assert_eq!(restored.units.pos_z, orig.units.pos_z);
+        assert_eq!(restored.buildings.hp, orig.buildings.hp);
+    }
+
+    #[test]
+    fn all_six_curated_scenarios_load_and_step_cleanly() {
+        for &name in SCENARIO_NAMES {
+            let mut w = World::new_scenario(name).unwrap_or_else(|e| panic!("{name}: {e}"));
+            for _ in 0..25 {
+                w.step();
+            }
+            let tel = w.compute_pathing_telemetry();
+            assert_eq!(
+                tel.illegal_terrain_count, 0,
+                "scenario {name} had {} illegal terrain intrusions",
+                tel.illegal_terrain_count
+            );
+            assert_eq!(
+                tel.building_overlap_count, 0,
+                "scenario {name} had {} building overlaps",
+                tel.building_overlap_count
+            );
+            assert!(
+                tel.severe_air_overlap_pairs == 0,
+                "scenario {name} had {} severe air overlaps (worst_ratio={:.2})",
+                tel.severe_air_overlap_pairs,
+                tel.worst_overlap_ratio
+            );
+        }
+    }
+
+    #[test]
+    fn bridge_pathing_prevents_severe_bunching_and_advances_across_bridge() {
+        let mut w = World::new_scenario("bridge_pathing").unwrap();
+        let init_t0_avg_x: f32 = w
+            .units
+            .pos_x
+            .iter()
+            .zip(w.units.team.iter())
+            .filter(|&(_, &t)| t == 0)
+            .map(|(&x, _)| x)
+            .sum::<f32>()
+            / (w.units.team.iter().filter(|&&t| t == 0).count().max(1) as f32);
+
+        for _ in 0..100 {
+            w.step();
+        }
+
+        let tel = w.compute_pathing_telemetry();
+        assert_eq!(tel.illegal_terrain_count, 0, "no Tank in Forest/Water/Cliff");
+        assert_eq!(tel.building_overlap_count, 0, "no ground unit inside buildings");
+        assert!(
+            tel.severe_ground_overlap_pairs <= 2,
+            "bridge_pathing had too many severe ground overlaps: {} (worst_ratio={:.2})",
+            tel.severe_ground_overlap_pairs,
+            tel.worst_overlap_ratio
+        );
+        assert!(
+            tel.worst_overlap_ratio >= 0.45,
+            "worst overlap ratio too tight: {:.2}",
+            tel.worst_overlap_ratio
+        );
+
+        let after_t0_avg_x: f32 = w
+            .units
+            .pos_x
+            .iter()
+            .zip(w.units.team.iter())
+            .filter(|&(_, &t)| t == 0)
+            .map(|(&x, _)| x)
+            .sum::<f32>()
+            / (w.units.team.iter().filter(|&&t| t == 0).count().max(1) as f32);
+        assert!(
+            after_t0_avg_x > init_t0_avg_x + 4.0,
+            "Team 0 army should advance toward/across bridge: init={init_t0_avg_x:.1} after={after_t0_avg_x:.1}"
+        );
+    }
+
+    #[test]
+    fn heli_reload_micro_prevents_air_stacking() {
+        let mut w = World::new_scenario("heli_reload_micro").unwrap();
+        // Order all Team 0 low-ammo helicopters to reload at the same Helipad to stress air separation
+        let pad_id = (0..w.buildings.len())
+            .find(|&bi| {
+                w.buildings.team[bi] == 0 && w.buildings.kind[bi] == BuildingKind::Helipad as u8
+            })
+            .map(|bi| w.buildings.ids[bi])
+            .unwrap();
+        let heli_ids: Vec<u32> = (0..w.units.len())
+            .filter(|&i| w.units.team[i] == 0 && w.units.kind[i] == UnitKind::Helicopter as u8)
+            .map(|i| w.units.ids[i])
+            .collect();
+        w.apply_player_command(PlayerCommand::HelipadReload {
+            player_id: 0,
+            heli_ids,
+            helipad_id: pad_id,
+            shift_queue: false,
+        });
+
+        for _ in 0..120 {
+            w.step();
+        }
+        let tel = w.compute_pathing_telemetry();
+        assert_eq!(
+            tel.severe_air_overlap_pairs, 0,
+            "helicopters must not stack into one dot (air_overlaps={}, worst_ratio={:.2})",
+            tel.air_overlap_pairs, tel.worst_overlap_ratio
+        );
     }
 }

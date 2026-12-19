@@ -16,6 +16,7 @@ parallel = ["rts-sim/parallel", "dep:wasm-bindgen-rayon"]
 [dependencies]
 rts-ai = { path = "../rts-ai" }
 rts-sim = { path = "../rts-sim", default-features = false }
+serde_json = { workspace = true }
 wasm-bindgen = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

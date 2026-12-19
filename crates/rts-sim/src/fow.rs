@@ -2,6 +2,7 @@
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::soa::{BuildingStore, ScrapStore, UnitStore};
 use crate::terrain::TerrainGrid;
@@ -25,7 +26,7 @@ struct VisionEmitter {
 }
 
 /// Per-team explored shroud and live vision bitgrids.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FowSystem {
     pub team_count: usize,
     pub fow_w: usize,

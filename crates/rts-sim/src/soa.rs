@@ -3,13 +3,15 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use serde::{Deserialize, Serialize};
+
 use crate::types::{
     BuildingKind, ProductionQueue, ProjectileKind, UnitKind, UnitOrder, BLDG_FLAG_ALIVE,
     BLDG_FLAG_UNDER_CONSTRUCTION, PROJ_FLAG_ACTIVE, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE,
 };
 
 /// Contiguous SoA storage for all mobile units (Engineer, Infantry, Tank, Helicopter).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UnitStore {
     pub ids: Vec<u32>,
     pub kind: Vec<u8>,
@@ -54,6 +56,19 @@ pub struct UnitStore {
     pub salvage_progress: Vec<f32>,
     pub reload_progress: Vec<f32>,
 
+    // Pathing & steering telemetry / crowd-arrival tracking
+    #[serde(default)]
+    pub prev_heading_delta: Vec<f32>,
+    #[serde(default)]
+    pub heading_flip_ticks: Vec<u8>,
+    #[serde(default)]
+    pub progress_anchor_x: Vec<f32>,
+    #[serde(default)]
+    pub progress_anchor_z: Vec<f32>,
+    #[serde(default)]
+    pub stuck_ticks: Vec<u16>,
+
+    #[serde(skip)]
     id_to_index: HashMap<u32, usize>,
 }
 
@@ -113,7 +128,36 @@ impl UnitStore {
             reclaim_radius: Vec::with_capacity(cap),
             salvage_progress: Vec::with_capacity(cap),
             reload_progress: Vec::with_capacity(cap),
+            prev_heading_delta: Vec::with_capacity(cap),
+            heading_flip_ticks: Vec::with_capacity(cap),
+            progress_anchor_x: Vec::with_capacity(cap),
+            progress_anchor_z: Vec::with_capacity(cap),
+            stuck_ticks: Vec::with_capacity(cap),
             id_to_index: HashMap::with_capacity(cap),
+        }
+    }
+
+    pub fn rebuild_index(&mut self) {
+        self.id_to_index.clear();
+        self.id_to_index.reserve(self.ids.len());
+        for (idx, &id) in self.ids.iter().enumerate() {
+            self.id_to_index.insert(id, idx);
+        }
+        let n = self.ids.len();
+        if self.prev_heading_delta.len() != n {
+            self.prev_heading_delta.resize(n, 0.0);
+        }
+        if self.heading_flip_ticks.len() != n {
+            self.heading_flip_ticks.resize(n, 0);
+        }
+        if self.progress_anchor_x.len() != n {
+            self.progress_anchor_x = self.pos_x.clone();
+        }
+        if self.progress_anchor_z.len() != n {
+            self.progress_anchor_z = self.pos_z.clone();
+        }
+        if self.stuck_ticks.len() != n {
+            self.stuck_ticks.resize(n, 0);
         }
     }
 
@@ -170,6 +214,11 @@ impl UnitStore {
         self.reclaim_radius.push(24.0);
         self.salvage_progress.push(0.0);
         self.reload_progress.push(0.0);
+        self.prev_heading_delta.push(0.0);
+        self.heading_flip_ticks.push(0);
+        self.progress_anchor_x.push(spec.pos_x);
+        self.progress_anchor_z.push(spec.pos_z);
+        self.stuck_ticks.push(0);
         self.id_to_index.insert(spec.id, idx);
         idx
     }
@@ -211,6 +260,11 @@ impl UnitStore {
         self.reclaim_radius.swap_remove(idx);
         self.salvage_progress.swap_remove(idx);
         self.reload_progress.swap_remove(idx);
+        self.prev_heading_delta.swap_remove(idx);
+        self.heading_flip_ticks.swap_remove(idx);
+        self.progress_anchor_x.swap_remove(idx);
+        self.progress_anchor_z.swap_remove(idx);
+        self.stuck_ticks.swap_remove(idx);
 
         if idx < self.ids.len() {
             let moved_id = self.ids[idx];
@@ -221,7 +275,7 @@ impl UnitStore {
 }
 
 /// Contiguous SoA storage for production structures and destructible civilian buildings.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BuildingStore {
     pub ids: Vec<u32>,
     pub kind: Vec<u8>,
@@ -242,6 +296,7 @@ pub struct BuildingStore {
     pub reloading_heli_id: Vec<u32>,
     pub engineers_working: Vec<u8>,
 
+    #[serde(skip)]
     id_to_index: HashMap<u32, usize>,
 }
 
@@ -283,6 +338,14 @@ impl BuildingStore {
     #[inline]
     pub fn index_of(&self, entity_id: u32) -> Option<usize> {
         self.id_to_index.get(&entity_id).copied()
+    }
+
+    pub fn rebuild_index(&mut self) {
+        self.id_to_index.clear();
+        self.id_to_index.reserve(self.ids.len());
+        for (idx, &id) in self.ids.iter().enumerate() {
+            self.id_to_index.insert(id, idx);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -363,7 +426,7 @@ impl BuildingStore {
 }
 
 /// Contiguous SoA storage for salvageable battlefield scrap piles (50% unit wreckage).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScrapStore {
     pub ids: Vec<u32>,
     pub pos_x: Vec<f32>,
@@ -374,6 +437,7 @@ pub struct ScrapStore {
     pub source_kind: Vec<u8>,
     pub flags: Vec<u8>,
 
+    #[serde(skip)]
     id_to_index: HashMap<u32, usize>,
 }
 
@@ -405,6 +469,14 @@ impl ScrapStore {
     #[inline]
     pub fn index_of(&self, entity_id: u32) -> Option<usize> {
         self.id_to_index.get(&entity_id).copied()
+    }
+
+    pub fn rebuild_index(&mut self) {
+        self.id_to_index.clear();
+        self.id_to_index.reserve(self.ids.len());
+        for (idx, &id) in self.ids.iter().enumerate() {
+            self.id_to_index.insert(id, idx);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -450,7 +522,7 @@ impl ScrapStore {
 }
 
 /// Contiguous SoA storage for active physical ordnance and short-lived tracers.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProjectileStore {
     pub pos_x: Vec<f32>,
     pub pos_y: Vec<f32>,
