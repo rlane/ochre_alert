@@ -137,6 +137,7 @@ interface DirectWasmSim {
   step_ticks?(count: number): void;
   pathing_telemetry_json?(): string;
   reset_motion_metrics?(): void;
+  preview_formation_slots?(x0: number, z0: number, x1: number, z1: number): Float32Array;
 }
 
 export function getBuildingProductionOptions(kind: BuildingKind): readonly UnitKind[] {
@@ -192,9 +193,95 @@ export class SimBridge {
   private readonly selectedBuildingSet = new Set<number>();
   private queueRoundRobin = 0;
   private cachedMapFeatures: MapFeatures = emptyMapFeatures();
+  private cachedPreviewSlots: Float32Array | null = null;
+  private previewReqKey = '';
+  private previewInFlight = false;
 
   public getMapFeatures(): MapFeatures {
     return this.cachedMapFeatures;
+  }
+
+  public clearFormationPreviewCache(): void {
+    this.cachedPreviewSlots = null;
+    this.previewReqKey = '';
+  }
+
+  /**
+   * Queries exact radius-aware, multi-row, terrain-snapped formation slots from `rts-wasm`
+   * (`SimBridge::preview_formation_slots`).
+   */
+  public async previewFormationSlots(
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number
+  ): Promise<Float32Array> {
+    if (this.worker) {
+      const res = await this.sendWorkerRpc({
+        type: 'preview_formation_slots',
+        x0,
+        z0,
+        x1,
+        z1,
+      });
+      if (res.ok && res.slots) {
+        this.cachedPreviewSlots = res.slots;
+        return res.slots;
+      }
+      return new Float32Array(0);
+    }
+    if (
+      this.directWasmSim &&
+      typeof this.directWasmSim.preview_formation_slots === 'function'
+    ) {
+      const slots = this.directWasmSim.preview_formation_slots(x0, z0, x1, z1);
+      this.cachedPreviewSlots = slots;
+      return slots;
+    }
+    return new Float32Array(0);
+  }
+
+  /**
+   * Non-blocking per-frame accessor for live right-drag formation preview dots.
+   * Refreshes asynchronously from the WASM worker (or synchronously in direct WASM mode)
+   * whenever the drag endpoints or selection count change.
+   */
+  public getFormationPreviewSlots(
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number
+  ): Float32Array | null {
+    if (this.selectedCount === 0) return null;
+    const key = `${this.selectedCount}:${x0.toFixed(1)},${z0.toFixed(1)},${x1.toFixed(1)},${z1.toFixed(1)}`;
+    if (key !== this.previewReqKey) {
+      if (
+        this.directWasmSim &&
+        typeof this.directWasmSim.preview_formation_slots === 'function'
+      ) {
+        this.previewReqKey = key;
+        this.cachedPreviewSlots = this.directWasmSim.preview_formation_slots(x0, z0, x1, z1);
+      } else if (this.worker && !this.previewInFlight) {
+        this.previewReqKey = key;
+        this.previewInFlight = true;
+        void this.sendWorkerRpc({
+          type: 'preview_formation_slots',
+          x0,
+          z0,
+          x1,
+          z1,
+        })
+          .then((res) => {
+            if (res.ok && res.slots) {
+              this.cachedPreviewSlots = res.slots;
+            }
+          })
+          .finally(() => {
+            this.previewInFlight = false;
+          });
+      }
+    }
+    return this.cachedPreviewSlots;
   }
 
   public get selectedBuildingId(): number {
@@ -556,6 +643,7 @@ export class SimBridge {
       | { type: 'step_ticks'; count: number }
       | { type: 'get_pathing_telemetry' }
       | { type: 'reset_motion_metrics' }
+      | { type: 'preview_formation_slots'; x0: number; z0: number; x1: number; z1: number }
   ): Promise<Extract<WorkerOutboundMessage, { type: 'rpc_result' }>> {
     if (!this.worker) {
       return Promise.resolve({
@@ -1480,19 +1568,27 @@ export class SimBridge {
     }
     const cx = (x0 + x1) * 0.5;
     const cz = (z0 + z1) * 0.5;
-    const heading = Math.atan2(dz, dx);
+    // Perpendicular forward facing so right = (-sin(facing), cos(facing)) aligns along (x0,z0)->(x1,z1)
+    const facing = Math.atan2(dz, dx) - Math.PI * 0.5;
     const unitIds = this.getSelectedEntityIds();
-    const spacing = Math.max(1.8, Math.min(4.5, len / Math.max(1, unitIds.length - 1)));
+    // Unclamped drag-span spacing so short drags wrap into multi-row ranks and wide drags stretch cleanly
+    const spacing = Math.max(0.25, len / Math.max(1, unitIds.length - 1));
+    const slots = this.cachedPreviewSlots;
+    const hasExactSlots = slots !== null && slots.length >= unitIds.length * 2;
     for (let i = 0; i < unitIds.length; i++) {
-      const t = unitIds.length === 1 ? 0.5 : i / (unitIds.length - 1);
-      this.setOrderTargetForEntity(unitIds[i], x0 + dx * t, z0 + dz * t, shiftQueue);
+      if (hasExactSlots) {
+        this.setOrderTargetForEntity(unitIds[i], slots[i * 2], slots[i * 2 + 1], shiftQueue);
+      } else {
+        const t = unitIds.length === 1 ? 0.5 : i / (unitIds.length - 1);
+        this.setOrderTargetForEntity(unitIds[i], x0 + dx * t, z0 + dz * t, shiftQueue);
+      }
     }
     if (this.externalSink) {
       this.externalSink.sendFormationMove(unitIds, x0, z0, x1, z1, shiftQueue);
       return;
     }
     const flags = CommandFlags.Formation | (shiftQueue ? CommandFlags.ShiftQueue : 0);
-    this.pushCommand(CommandType.Move, flags, 0, 0, cx, cz, heading, spacing);
+    this.pushCommand(CommandType.Move, flags, 0, 0, cx, cz, facing, spacing);
   }
 
   public issueAttackEntity(targetEntityId: number, x: number, z: number, shiftQueue = false): void {

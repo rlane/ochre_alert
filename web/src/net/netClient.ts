@@ -447,8 +447,9 @@ export class NetClient implements ExternalCommandSink {
     const dx = x1 - x0;
     const dz = z1 - z0;
     const len = Math.hypot(dx, dz);
-    const facing = Math.atan2(dz, dx);
-    const spacing = Math.max(1.8, Math.min(4.5, len / Math.max(1, unitIds.length - 1)));
+    // Match `FormationMove` perpendicular forward facing & unclamped drag-span spacing verbatim
+    const facing = Math.atan2(dz, dx) - Math.PI * 0.5;
+    const spacing = Math.max(0.25, len / Math.max(1, unitIds.length - 1));
     const w = this.beginPlayerCommand(NetCommandOpcode.FormationMove, shiftQueue);
     w.writeU32Vec(unitIds);
     w.writeF32(cx);

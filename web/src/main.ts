@@ -102,6 +102,8 @@ declare global {
       stepTicks: (count: number) => Promise<number>;
       getPathingTelemetry: () => Promise<PathingTelemetryReport>;
       getMapFeatures: () => MapFeatures;
+      previewFormationSlots: (x0: number, z0: number, x1: number, z1: number) => Promise<number[]>;
+      issueFormationLine: (x0: number, z0: number, x1: number, z1: number, shiftQueue?: boolean) => void;
       resetMotionMetrics: () => Promise<void>;
       projectWorldToScreen: (
         x: number,
@@ -776,6 +778,10 @@ async function bootstrap(): Promise<void> {
     stepTicks: (count: number) => sim.stepTicks(count),
     getPathingTelemetry: () => sim.getPathingTelemetry(),
     getMapFeatures: () => sim.getMapFeatures(),
+    previewFormationSlots: async (x0: number, z0: number, x1: number, z1: number) =>
+      Array.from(await sim.previewFormationSlots(x0, z0, x1, z1)),
+    issueFormationLine: (x0: number, z0: number, x1: number, z1: number, shiftQueue = false) =>
+      sim.issueFormationLine(x0, z0, x1, z1, shiftQueue),
     resetMotionMetrics: () => sim.resetMotionMetrics(),
     projectWorldToScreen,
     screenToWorld,

@@ -1469,6 +1469,7 @@ attribute float aTeamMask;`
     if (!preview.active || preview.unitCount === 0) {
       this.formationLine.visible = false;
       this.formationDotsMesh.count = 0;
+      this.sim.clearFormationPreviewCache();
       return;
     }
 
@@ -1487,24 +1488,42 @@ attribute float aTeamMask;`
     const dx = preview.x1 - preview.x0;
     const dz = preview.z1 - preview.z0;
     const len = Math.hypot(dx, dz);
-    const n = Math.min(preview.unitCount, this.maxFormationDots);
     const dotScale = Math.max(0.8, this.isoCamera.frustumHalfH * 0.025);
 
     if (len < 1.0) {
       this.writeMatrix(this.formationDotsMesh, 0, preview.x0, y0, preview.z0, 0, dotScale, 1, dotScale);
       this.formationDotsMesh.count = 1;
+      this.formationDotsMesh.instanceMatrix.needsUpdate = true;
+      return;
+    }
+
+    // Use exact multi-row, radius-aware, terrain-snapped slots from `rts-wasm::preview_formation_slots`
+    const exactSlots = this.sim.getFormationPreviewSlots(preview.x0, preview.z0, preview.x1, preview.z1);
+    if (exactSlots && exactSlots.length >= 2) {
+      const n = Math.min(exactSlots.length >> 1, this.maxFormationDots);
+      for (let i = 0; i < n; i++) {
+        const fx = exactSlots[i * 2];
+        const fz = exactSlots[i * 2 + 1];
+        const fy = this.sim.sampleHeight(fx, fz) + 0.42;
+        this.writeMatrix(this.formationDotsMesh, i, fx, fy, fz, 0, dotScale, 1, dotScale);
+      }
+      this.formationDotsMesh.count = n;
     } else {
+      // Lightweight fallback while awaiting first <1ms worker response or in local demo mode
+      const n = Math.min(preview.unitCount, this.maxFormationDots);
       const ux = dx / len;
       const uz = dz / len;
-      const px = -uz;
-      const pz = ux;
-      const perRow = Math.max(2, Math.min(n, 14));
+      // Forward = (uz, -ux), rear = (-uz, ux) matching facing = atan2(dz, dx) - PI/2
+      const rx = -uz;
+      const rz = ux;
+      const perRow = Math.max(2, Math.min(n, Math.max(2, Math.floor(len / 2.2) + 1)));
       for (let i = 0; i < n; i++) {
         const row = (i / perRow) | 0;
         const col = i % perRow;
-        const t = perRow === 1 ? 0.5 : col / (perRow - 1);
-        const fx = preview.x0 + dx * t - px * row * 2.5;
-        const fz = preview.z0 + dz * t - pz * row * 2.5;
+        const rowCount = Math.min(perRow, n - row * perRow);
+        const t = rowCount === 1 ? 0.5 : col / (rowCount - 1);
+        const fx = preview.x0 + dx * t + rx * row * 2.4;
+        const fz = preview.z0 + dz * t + rz * row * 2.4;
         const fy = this.sim.sampleHeight(fx, fz) + 0.42;
         this.writeMatrix(this.formationDotsMesh, i, fx, fy, fz, 0, dotScale, 1, dotScale);
       }

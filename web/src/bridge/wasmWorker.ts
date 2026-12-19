@@ -26,7 +26,8 @@ export type WorkerInboundMessage =
   | { type: 'set_paused'; reqId: number; paused: boolean }
   | { type: 'step_ticks'; reqId: number; count: number }
   | { type: 'get_pathing_telemetry'; reqId: number }
-  | { type: 'reset_motion_metrics'; reqId: number };
+  | { type: 'reset_motion_metrics'; reqId: number }
+  | { type: 'preview_formation_slots'; reqId: number; x0: number; z0: number; x1: number; z1: number };
 
 export type WorkerOutboundMessage =
   | {
@@ -58,6 +59,7 @@ export type WorkerOutboundMessage =
       json?: string;
       mapFeaturesJson?: string;
       bytes?: Uint8Array;
+      slots?: Float32Array;
     }
   | {
       type: 'use_main_thread_wasm';
@@ -98,6 +100,7 @@ interface WasmSimBridgeInstance {
   step_ticks?(count: number): void;
   pathing_telemetry_json?(): string;
   reset_motion_metrics?(): void;
+  preview_formation_slots?(x0: number, z0: number, x1: number, z1: number): Float32Array;
 }
 
 function readPointers(
@@ -363,6 +366,17 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         type: 'rpc_result',
         reqId: data.reqId,
         ok: true,
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'preview_formation_slots') {
+      const slots =
+        typeof activeSim.preview_formation_slots === 'function'
+          ? activeSim.preview_formation_slots(data.x0, data.z0, data.x1, data.z1)
+          : new Float32Array(0);
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
+        slots,
       } satisfies WorkerOutboundMessage);
     }
   } catch (err) {
