@@ -156,6 +156,8 @@ impl TerrainGrid {
     }
 
     /// Bilinearly interpolated terrain elevation at world coordinates `(x, z)`.
+    /// Returns a strictly flat [`BRIDGE_DECK_HEIGHT`] across every point inside a `Bridge` tile
+    /// `[x0, x0 + 1) × [z0, z0 + 1)` so water-bordering bridge edges never drag unit `pos_y` down.
     #[inline]
     pub fn sample_height(&self, x: f32, z: f32) -> f32 {
         let max_x = (self.width - 1) as f32;
@@ -165,6 +167,9 @@ impl TerrainGrid {
 
         let x0 = cx.floor() as u32;
         let z0 = cz.floor() as u32;
+        if self.cell_at(x0, z0) == TerrainCell::Bridge {
+            return BRIDGE_DECK_HEIGHT;
+        }
         let x1 = (x0 + 1).min(self.width - 1);
         let z1 = (z0 + 1).min(self.height - 1);
 

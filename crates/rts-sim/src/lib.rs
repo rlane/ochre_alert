@@ -1193,4 +1193,41 @@ mod tests {
         selected.sort_unstable();
         assert_eq!(selected, vec![u3, u4]);
     }
+
+    #[test]
+    fn bridge_deck_sample_height_is_flat_across_all_quadrants_next_to_water() {
+        use crate::terrain::BRIDGE_DECK_HEIGHT;
+
+        let (grid, _) = generate_procedural_map(42, 256, 256, 2, MapBiome::TemperateTown);
+        let mut water_adj_bridge_cells = 0u32;
+
+        for iz in 108..=148 {
+            for ix in 108..=148 {
+                if grid.cell_at(ix, iz) != TerrainCell::Bridge {
+                    continue;
+                }
+                let adj_water = grid.cell_at(ix - 1, iz) == TerrainCell::Water
+                    || grid.cell_at(ix + 1, iz) == TerrainCell::Water
+                    || grid.cell_at(ix, iz - 1) == TerrainCell::Water
+                    || grid.cell_at(ix, iz + 1) == TerrainCell::Water;
+                if !adj_water {
+                    continue;
+                }
+                water_adj_bridge_cells += 1;
+                for &ox in &[0.15_f32, 0.85_f32] {
+                    for &oz in &[0.15_f32, 0.85_f32] {
+                        let h = grid.sample_height(ix as f32 + ox, iz as f32 + oz);
+                        assert!(
+                            (h - BRIDGE_DECK_HEIGHT).abs() < 1e-5,
+                            "water-adjacent bridge cell ({ix},{iz}) offset ({ox},{oz}) sampled {h}, expected flat {BRIDGE_DECK_HEIGHT}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            water_adj_bridge_cells >= 12,
+            "expected water-adjacent central bridge cells, found {water_adj_bridge_cells}"
+        );
+    }
 }
