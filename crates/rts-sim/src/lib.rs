@@ -661,32 +661,38 @@ mod tests {
             .sum::<f32>()
             / (w.units.team.iter().filter(|&&t| t == 0).count().max(1) as f32);
 
-        for tick in 1..=200 {
+        for tick in 1..=240 {
             w.step();
             if tick % 10 == 0 || (40..=80).contains(&tick) {
                 let tel = w.compute_pathing_telemetry();
                 assert_eq!(tel.illegal_terrain_count, 0, "tick {tick}: no Tank in Forest/Water/Cliff");
                 assert_eq!(tel.building_overlap_count, 0, "tick {tick}: no ground unit inside buildings");
-                assert!(
-                    tel.severe_ground_overlap_pairs <= 2,
-                    "tick {tick}: bridge_pathing severe ground overlaps: {} (worst_ratio={:.2})",
-                    tel.severe_ground_overlap_pairs,
+                assert_eq!(
+                    tel.severe_ground_overlap_pairs, 0,
+                    "tick {tick}: bridge_pathing had severe ground overlap (worst_ratio={:.2})",
                     tel.worst_overlap_ratio
                 );
+                if tick >= 120 {
+                    assert!(
+                        tel.stuck_moving_count <= 2,
+                        "tick {tick}: too many stuck units along riverbank/bridge: {}/{}",
+                        tel.stuck_moving_count,
+                        tel.moving_count
+                    );
+                }
             }
         }
 
         let tel = w.compute_pathing_telemetry();
         assert_eq!(tel.illegal_terrain_count, 0, "no Tank in Forest/Water/Cliff");
         assert_eq!(tel.building_overlap_count, 0, "no ground unit inside buildings");
-        assert!(
-            tel.severe_ground_overlap_pairs <= 2,
-            "bridge_pathing had too many severe ground overlaps: {} (worst_ratio={:.2})",
-            tel.severe_ground_overlap_pairs,
+        assert_eq!(
+            tel.severe_ground_overlap_pairs, 0,
+            "bridge_pathing had severe ground overlaps (worst_ratio={:.2})",
             tel.worst_overlap_ratio
         );
         assert!(
-            tel.worst_overlap_ratio >= 0.45,
+            tel.worst_overlap_ratio >= 0.60,
             "worst overlap ratio too tight: {:.2}",
             tel.worst_overlap_ratio
         );
@@ -736,5 +742,38 @@ mod tests {
             "helicopters must not stack into one dot (air_overlaps={}, worst_ratio={:.2})",
             tel.air_overlap_pairs, tel.worst_overlap_ratio
         );
+    }
+
+    #[test]
+    fn bridge_pathing_right_click_move_does_not_stall_on_riverbank() {
+        let mut w = World::new_scenario("bridge_pathing").unwrap();
+        let t0_ids: Vec<u32> = (0..w.units.len())
+            .filter(|&i| w.units.team[i] == 0)
+            .map(|i| w.units.ids[i])
+            .collect();
+        w.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: t0_ids,
+            x: 142.0,
+            z: 128.0,
+            shift_queue: false,
+        });
+
+        for step_ticks in [40u32, 40, 60, 60] {
+            for _ in 0..step_ticks {
+                w.step();
+            }
+            let tel = w.compute_pathing_telemetry();
+            assert_eq!(tel.illegal_terrain_count, 0);
+            assert_eq!(tel.building_overlap_count, 0);
+            assert_eq!(tel.severe_ground_overlap_pairs, 0);
+            assert!(
+                tel.stuck_moving_count <= 2,
+                "tick {}: too many stuck units after right-click bridge move: {}/{}",
+                w.tick,
+                tel.stuck_moving_count,
+                tel.moving_count
+            );
+        }
     }
 }

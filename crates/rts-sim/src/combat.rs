@@ -978,8 +978,9 @@ pub fn cleanup_destroyed_entities(
             for (slot, uid) in occupants.into_iter().enumerate() {
                 if let Some(ui) = units.index_of(uid) {
                     let ang = (slot as f32) * 1.15;
-                    let raw_x = (bx + ang.cos() * 2.2).clamp(2.5, terrain.width as f32 - 2.5);
-                    let raw_z = (bz + ang.sin() * 2.2).clamp(2.5, terrain.height as f32 - 2.5);
+                    let dist = 2.6 + ((slot / 6) as f32) * 1.5;
+                    let raw_x = (bx + ang.cos() * dist).clamp(2.5, terrain.width as f32 - 2.5);
+                    let raw_z = (bz + ang.sin() * dist).clamp(2.5, terrain.height as f32 - 2.5);
                     let (ex, ez) = terrain.find_nearest_passable(UnitKind::Infantry, raw_x, raw_z, 8);
                     units.pos_x[ui] = ex;
                     units.pos_z[ui] = ez;
