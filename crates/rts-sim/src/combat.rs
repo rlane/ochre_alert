@@ -618,26 +618,29 @@ fn is_shot_safe_from_friendly_fire(
         if !safe {
             return false;
         }
-        spatial.for_each_building(mx, mz, mid_r + 2.5, |bi| {
-            if !safe
-                || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
-                || buildings.team[bi] != my_team
-            {
-                return;
-            }
-            let rx = buildings.pos_x[bi] - px;
-            let rz = buildings.pos_z[bi] - pz;
-            let t = (rx * ux + rz * uz).clamp(0.4, dist - 0.4);
-            let sx = px + ux * t;
-            let sz = pz + uz * t;
-            let hx = (buildings.footprint_x[bi] as f32) * 0.5;
-            let hz = (buildings.footprint_z[bi] as f32) * 0.5;
-            let dx = ((sx - buildings.pos_x[bi]).abs() - hx).max(0.0);
-            let dz = ((sz - buildings.pos_z[bi]).abs() - hz).max(0.0);
-            if dx * dx + dz * dz < 0.35 * 0.35 {
-                safe = false;
-            }
-        });
+        if dist > 0.85 {
+            let max_bt = (dist - 0.4).max(0.4);
+            spatial.for_each_building(mx, mz, mid_r + 2.5, |bi| {
+                if !safe
+                    || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+                    || buildings.team[bi] != my_team
+                {
+                    return;
+                }
+                let rx = buildings.pos_x[bi] - px;
+                let rz = buildings.pos_z[bi] - pz;
+                let t = (rx * ux + rz * uz).clamp(0.4, max_bt);
+                let sx = px + ux * t;
+                let sz = pz + uz * t;
+                let hx = (buildings.footprint_x[bi] as f32) * 0.5;
+                let hz = (buildings.footprint_z[bi] as f32) * 0.5;
+                let dx = ((sx - buildings.pos_x[bi]).abs() - hx).max(0.0);
+                let dz = ((sz - buildings.pos_z[bi]).abs() - hz).max(0.0);
+                if dx * dx + dz * dz < 0.35 * 0.35 {
+                    safe = false;
+                }
+            });
+        }
     } else if !shooter_air && target_air {
         // Ground-to-air: ray climbs quickly above ground allies; reject only close muzzle blockers
         let muzzle_max_t = (dist * 0.30).min(3.5);

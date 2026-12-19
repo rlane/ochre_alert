@@ -1472,4 +1472,24 @@ mod tests {
         assert_eq!(f1 & UNIT_FLAG_AUTO_REPAIR, 0);
         assert_ne!(f1 & UNIT_FLAG_AUTO_SCRAP, 0);
     }
+
+    #[test]
+    fn point_blank_combat_does_not_panic_in_friendly_fire_check() {
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let (x, z) = w.terrain.find_nearest_passable(UnitKind::Infantry, 52.0, 206.0, 10);
+        let _bldg = w.spawn_match_building(BuildingKind::Barracks, 0, 0, x - 4.0, z, 1.0);
+        let inf0 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, x, z, 0.0);
+        let inf1 = w.spawn_match_unit(UnitKind::Infantry, 1, 1, x + 2.0, z, std::f32::consts::PI);
+        // Place opposing Infantry point-blank (dist = 0.5 < 0.8) right next to a friendly Barracks
+        let i0 = w.units.index_of(inf0).unwrap();
+        let i1 = w.units.index_of(inf1).unwrap();
+        w.units.pos_x[i1] = w.units.pos_x[i0] + 0.5;
+        w.units.pos_z[i1] = w.units.pos_z[i0];
+        w.refresh_spatial_and_fow();
+
+        // Must never panic in `is_shot_safe_from_friendly_fire` clamp when dist < 0.8!
+        for _ in 0..15 {
+            w.step();
+        }
+    }
 }
