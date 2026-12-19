@@ -426,17 +426,8 @@ export class NetClient implements ExternalCommandSink {
 
   // --- ExternalCommandSink implementation (exact 0x03 sub-opcodes) ---
 
-  public sendMove(
-    unitIds: number[],
-    x: number,
-    z: number,
-    attackMove: boolean,
-    shiftQueue: boolean
-  ): void {
-    const w = this.beginPlayerCommand(
-      attackMove ? NetCommandOpcode.AttackMove : NetCommandOpcode.Move,
-      shiftQueue
-    );
+  public sendMove(unitIds: number[], x: number, z: number, shiftQueue: boolean): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.Move, shiftQueue);
     w.writeU32Vec(unitIds);
     w.writeF32(x);
     w.writeF32(z);
@@ -480,10 +471,10 @@ export class NetClient implements ExternalCommandSink {
     this.sendRaw(w.finish());
   }
 
-  public sendFortify(unitIds: number[]): void {
+  public sendFortify(unitIds: number[], mode = 1): void {
     const w = this.beginPlayerCommand(NetCommandOpcode.Fortify, false);
     w.writeU32Vec(unitIds);
-    w.writeU8(0); // 0 = Toggle
+    w.writeU8(mode & 0xff); // 1 = Fortify, 2 = Unfortify
     this.sendRaw(w.finish());
   }
 

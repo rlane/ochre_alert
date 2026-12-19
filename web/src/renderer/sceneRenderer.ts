@@ -70,6 +70,7 @@ export class SceneRenderer {
   public readonly vfx: VfxLayer;
   public fowOverlay: FowOverlay;
   public omniscientView = false;
+  public activeOrderLineCount = 0;
 
   private readonly sim: SimBridge;
   private readonly geos: LowPolyGeometrySet;
@@ -547,11 +548,11 @@ export class SceneRenderer {
     const showIcons = iconBlend > 0.02;
     const baseIconScale = frustumH * 0.042;
     const rotorAngle = this.elapsedSec * 19.0;
-    const orderTargetX = this.sim.orderTargetX;
-    const orderTargetZ = this.sim.orderTargetZ;
-    const hasPlayerOrder = this.sim.hasPlayerOrder;
+    const playerOrderTargets = this.sim.playerOrderTargets;
+    const hasActiveOrders = playerOrderTargets.size > 0;
     const extrapDt = this.sim.interpolationDeltaSec;
     const localTeam = this.sim.localTeamId;
+    const localPlayer = this.sim.localPlayerId;
 
     this.vfx.beginBars();
 
@@ -578,18 +579,22 @@ export class SceneRenderer {
         if ((flags & UnitFlags.Stealth) !== 0 && (flags & UnitFlags.Revealed) === 0) continue;
       }
 
-      if (isSelected && hasPlayerOrder[i] && nOrderVerts + 2 <= MAX_UNITS * 2) {
-        const tx = orderTargetX[i];
-        const tz = orderTargetZ[i];
-        const oy = Math.max(y, 1.5) + 0.35;
-        const idx6 = nOrderVerts * 3;
-        this.orderPositions[idx6] = x;
-        this.orderPositions[idx6 + 1] = oy;
-        this.orderPositions[idx6 + 2] = z;
-        this.orderPositions[idx6 + 3] = tx;
-        this.orderPositions[idx6 + 4] = this.sim.sampleHeight(tx, tz) + 0.4;
-        this.orderPositions[idx6 + 5] = tz;
-        nOrderVerts += 2;
+      if (isSelected && hasActiveOrders && owner === localPlayer && nOrderVerts + 2 <= MAX_UNITS * 2) {
+        const entityId = u32[base + UnitWord.EntityId];
+        const ord = playerOrderTargets.get(entityId);
+        if (ord) {
+          const tx = ord.x;
+          const tz = ord.z;
+          const oy = Math.max(y, 0.5) + 0.35;
+          const idx6 = nOrderVerts * 3;
+          this.orderPositions[idx6] = x;
+          this.orderPositions[idx6 + 1] = oy;
+          this.orderPositions[idx6 + 2] = z;
+          this.orderPositions[idx6 + 3] = tx;
+          this.orderPositions[idx6 + 4] = this.sim.sampleHeight(tx, tz) + 0.4;
+          this.orderPositions[idx6 + 5] = tz;
+          nOrderVerts += 2;
+        }
       }
 
       if (render3D) {
@@ -960,6 +965,7 @@ export class SceneRenderer {
     }
 
     // Update order lines
+    this.activeOrderLineCount = nOrderVerts >> 1;
     this.orderGeo.setDrawRange(0, nOrderVerts);
     if (nOrderVerts > 0) {
       (this.orderGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;

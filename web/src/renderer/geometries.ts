@@ -253,10 +253,11 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     { geo: new THREE.ConeGeometry(0.85, 1.55, 6), color: 0x36874e, ty: 2.5 },
   ]);
 
-  // 17. Bridge Concrete Guardrail Post/Curb (marks exact passable bridge deck edge)
+  // 17. Bridge Concrete Guardrail Post/Curb + downward pier skirt (grounded cleanly over river edge)
   const bridgeRail = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(0.95, 0.48, 0.28), color: 0xc2b280, ty: 0.24 },
-    { geo: new THREE.BoxGeometry(0.32, 0.56, 0.34), color: 0x495057, tx: -0.32, ty: 0.28 },
+    { geo: new THREE.BoxGeometry(0.95, 0.55, 0.3), color: 0x6c757d, ty: -0.27 },
+    { geo: new THREE.BoxGeometry(0.95, 0.44, 0.28), color: 0xc2b280, ty: 0.22 },
+    { geo: new THREE.BoxGeometry(0.32, 0.52, 0.34), color: 0x495057, tx: -0.32, ty: 0.26 },
   ]);
 
   // 18. Selection Ring

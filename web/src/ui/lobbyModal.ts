@@ -157,6 +157,7 @@ export class LobbyModal {
               <select id="rp-scenario">
                 <option value="opening_build">opening_build (Engineer Build)</option>
                 <option value="bridge_pathing">bridge_pathing (20 Tanks + 20 Inf Bridge)</option>
+                <option value="infantry_bridge">infantry_bridge (18 Infantry Bridge Crossing)</option>
                 <option value="forest_garrison_ambush">forest_garrison_ambush (Stealth + Collapse)</option>
                 <option value="heli_reload_micro">heli_reload_micro (Heli Rockets + Reload)</option>
                 <option value="strategic_zoom_32p">strategic_zoom_32p (32-Player Theater)</option>

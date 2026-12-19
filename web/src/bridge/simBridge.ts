@@ -77,12 +77,19 @@ export interface PlayerHudTelemetry {
   winnerTeam: number | null; // null = match in progress
 }
 
+export interface PlayerOrderTarget {
+  x: number;
+  z: number;
+  issuedTick: number;
+  sawMoving: boolean;
+}
+
 export interface ExternalCommandSink {
-  sendMove(unitIds: number[], x: number, z: number, attackMove: boolean, shiftQueue: boolean): void;
+  sendMove(unitIds: number[], x: number, z: number, shiftQueue: boolean): void;
   sendFormationMove(unitIds: number[], x0: number, z0: number, x1: number, z1: number, shiftQueue: boolean): void;
   sendAttackEntity(unitIds: number[], targetEntityId: number, shiftQueue: boolean): void;
   sendStop(unitIds: number[]): void;
-  sendFortify(unitIds: number[]): void;
+  sendFortify(unitIds: number[], mode: number): void;
   sendGarrison(unitIds: number[], buildingId: number, shiftQueue: boolean): void;
   sendUngarrison(buildingId: number): void;
   sendBuildOrder(engineerId: number, kind: BuildingKind, x: number, z: number, shiftQueue: boolean): void;
@@ -150,10 +157,8 @@ export class SimBridge {
   public localPlayerId = 0;
   public localTeamId = 0;
 
-  // Auxiliary order targets & rally points for crisp visual feedback
-  public readonly orderTargetX = new Float32Array(MAX_UNITS);
-  public readonly orderTargetZ = new Float32Array(MAX_UNITS);
-  public readonly hasPlayerOrder = new Uint8Array(MAX_UNITS);
+  // Active player-issued order targets strictly keyed by stable entity_id (immune to swap_remove)
+  public readonly playerOrderTargets = new Map<number, PlayerOrderTarget>();
   public readonly buildingRallyPoints = new Map<number, { x: number; z: number }>();
   public readonly buildingQueues = new Map<number, ProductionQueueItem[]>();
   public engineerAutoRepair = false;
@@ -205,6 +210,11 @@ export class SimBridge {
   ): Promise<void> {
     this.detachExternalMode();
     this.disposeWasm();
+    this.playerOrderTargets.clear();
+    this.buildingQueues.clear();
+    this.buildingRallyPoints.clear();
+    this.selectedCount = 0;
+    this.selectedBuildingId = 0;
 
     const hasWasmPkg = typeof __HAS_WASM_PKG__ !== 'undefined' ? __HAS_WASM_PKG__ : false;
     const isSkirmish = Boolean(skirmishPlayers && skirmishTeams);
@@ -251,6 +261,7 @@ export class SimBridge {
     this.externalStepHook = stepHook;
     this.selectedCount = 0;
     this.selectedBuildingId = 0;
+    this.playerOrderTargets.clear();
     this.buildingQueues.clear();
     this.buildingRallyPoints.clear();
   }
@@ -569,6 +580,7 @@ export class SimBridge {
       }
       this.selectedCount = 0;
       this.selectedBuildingId = 0;
+      this.playerOrderTargets.clear();
       this.buildingQueues.clear();
       this.buildingRallyPoints.clear();
       this.syncHudFromAbiV2();
@@ -588,6 +600,9 @@ export class SimBridge {
       );
       this.selectedCount = 0;
       this.selectedBuildingId = 0;
+      this.playerOrderTargets.clear();
+      this.buildingQueues.clear();
+      this.buildingRallyPoints.clear();
       this.syncHudFromAbiV2();
       this.refreshSelectedCache();
       return true;
@@ -606,6 +621,7 @@ export class SimBridge {
       }
       this.selectedCount = 0;
       this.selectedBuildingId = 0;
+      this.playerOrderTargets.clear();
       this.buildingQueues.clear();
       this.buildingRallyPoints.clear();
       this.syncHudFromAbiV2();
@@ -629,6 +645,9 @@ export class SimBridge {
       );
       this.selectedCount = 0;
       this.selectedBuildingId = 0;
+      this.playerOrderTargets.clear();
+      this.buildingQueues.clear();
+      this.buildingRallyPoints.clear();
       this.syncHudFromAbiV2();
       this.refreshSelectedCache();
       return true;
@@ -876,20 +895,55 @@ export class SimBridge {
 
   public refreshSelectedCache(): void {
     const count = this.getUnitCount();
+    const f32 = this.views.unitsF32;
     const u32 = this.views.unitsU32;
+    const trackOrders = this.playerOrderTargets.size > 0;
+    const curTick = this.getTick();
+    let seenOrderIds: Set<number> | null = trackOrders ? new Set<number>() : null;
+
     let n = 0;
     let ownedUnits = 0;
     for (let i = 0; i < count; i++) {
       const base = i * UNIT_STRIDE_WORDS;
       const flags = u32[base + UnitWord.Flags];
-      if (flags & UnitFlags.Selected) {
+      const alive = (flags & UnitFlags.Alive) !== 0;
+      const garrisoned = (flags & UnitFlags.Garrisoned) !== 0;
+      if (alive && !garrisoned && (flags & UnitFlags.Selected) !== 0) {
         this.selectedIndices[n++] = i;
       }
       const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
-      if (owner === this.localPlayerId && (flags & UnitFlags.Alive) !== 0) {
+      if (owner === this.localPlayerId && alive) {
         ownedUnits++;
       }
+
+      if (trackOrders && alive && !garrisoned) {
+        const entityId = u32[base + UnitWord.EntityId];
+        const ord = this.playerOrderTargets.get(entityId);
+        if (ord) {
+          seenOrderIds!.add(entityId);
+          const dx = f32[base + UnitWord.PosX] - ord.x;
+          const dz = f32[base + UnitWord.PosZ] - ord.z;
+          const moving = (flags & UnitFlags.Moving) !== 0;
+          if (moving) ord.sawMoving = true;
+          if (
+            dx * dx + dz * dz < 1.8 * 1.8 ||
+            (ord.sawMoving && !moving) ||
+            (!ord.sawMoving && curTick - ord.issuedTick >= 4)
+          ) {
+            this.playerOrderTargets.delete(entityId);
+          }
+        }
+      }
     }
+
+    if (trackOrders && seenOrderIds) {
+      for (const id of this.playerOrderTargets.keys()) {
+        if (!seenOrderIds.has(id)) {
+          this.playerOrderTargets.delete(id);
+        }
+      }
+    }
+
     this.selectedCount = n;
     if (this.sourceMode !== 'MULTIPLAYER') {
       this.telemetry.unitCapUsed = ownedUnits;
@@ -1097,29 +1151,72 @@ export class SimBridge {
     }
   }
 
-  public issueMove(tx: number, tz: number, attackMove = false, shiftQueue = false): void {
+  public selectUnitsByEntityIds(entityIds: readonly number[]): {
+    survivingIds: number[];
+    centroidX: number;
+    centroidZ: number;
+  } {
+    this.clearSelection();
+    if (entityIds.length === 0 || this.localPlayerId === 255) {
+      this.refreshSelectedCache();
+      return { survivingIds: [], centroidX: 0, centroidZ: 0 };
+    }
+
+    const wanted = new Set<number>(entityIds);
+    const count = this.getUnitCount();
+    const f32 = this.views.unitsF32;
+    const u32 = this.views.unitsU32;
+    const survivingIds: number[] = [];
+    let sumX = 0;
+    let sumZ = 0;
+
+    for (let i = 0; i < count; i++) {
+      const base = i * UNIT_STRIDE_WORDS;
+      const flags = u32[base + UnitWord.Flags];
+      if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
+      const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
+      if (owner !== this.localPlayerId) continue;
+      const entityId = u32[base + UnitWord.EntityId];
+      if (!wanted.has(entityId)) continue;
+
+      this.setUnitSelectedLocal(i, true);
+      survivingIds.push(entityId);
+      sumX += f32[base + UnitWord.PosX];
+      sumZ += f32[base + UnitWord.PosZ];
+    }
+
+    this.refreshSelectedCache();
+    const n = survivingIds.length;
+    return {
+      survivingIds,
+      centroidX: n > 0 ? sumX / n : 0,
+      centroidZ: n > 0 ? sumZ / n : 0,
+    };
+  }
+
+  private setOrderTargetForEntity(entityId: number, x: number, z: number, shiftQueue: boolean): void {
+    if (entityId <= 0) return;
+    if (shiftQueue && this.playerOrderTargets.has(entityId)) return;
+    this.playerOrderTargets.set(entityId, {
+      x,
+      z,
+      issuedTick: this.getTick(),
+      sawMoving: false,
+    });
+  }
+
+  public issueMove(tx: number, tz: number, shiftQueue = false): void {
     if (this.selectedCount === 0) return;
-    for (let i = 0; i < this.selectedCount; i++) {
-      const idx = this.selectedIndices[i];
-      this.orderTargetX[idx] = tx;
-      this.orderTargetZ[idx] = tz;
-      this.hasPlayerOrder[idx] = 1;
+    const unitIds = this.getSelectedEntityIds();
+    for (let i = 0; i < unitIds.length; i++) {
+      this.setOrderTargetForEntity(unitIds[i], tx, tz, shiftQueue);
     }
     if (this.externalSink) {
-      this.externalSink.sendMove(this.getSelectedEntityIds(), tx, tz, attackMove, shiftQueue);
+      this.externalSink.sendMove(unitIds, tx, tz, shiftQueue);
       return;
     }
     const flags = shiftQueue ? CommandFlags.ShiftQueue : CommandFlags.None;
-    this.pushCommand(
-      attackMove ? CommandType.AttackMove : CommandType.Move,
-      flags,
-      0,
-      0,
-      tx,
-      tz,
-      0,
-      2.4
-    );
+    this.pushCommand(CommandType.Move, flags, 0, 0, tx, tz, 0, 2.4);
   }
 
   public issueFormationLine(
@@ -1134,22 +1231,20 @@ export class SimBridge {
     const dz = z1 - z0;
     const len = Math.hypot(dx, dz);
     if (len < 1.5) {
-      this.issueMove(x0, z0, false, shiftQueue);
+      this.issueMove(x0, z0, shiftQueue);
       return;
     }
     const cx = (x0 + x1) * 0.5;
     const cz = (z0 + z1) * 0.5;
     const heading = Math.atan2(dz, dx);
-    const spacing = Math.max(1.8, Math.min(4.5, len / Math.max(1, this.selectedCount - 1)));
-    for (let i = 0; i < this.selectedCount; i++) {
-      const idx = this.selectedIndices[i];
-      const t = this.selectedCount === 1 ? 0.5 : i / (this.selectedCount - 1);
-      this.orderTargetX[idx] = x0 + dx * t;
-      this.orderTargetZ[idx] = z0 + dz * t;
-      this.hasPlayerOrder[idx] = 1;
+    const unitIds = this.getSelectedEntityIds();
+    const spacing = Math.max(1.8, Math.min(4.5, len / Math.max(1, unitIds.length - 1)));
+    for (let i = 0; i < unitIds.length; i++) {
+      const t = unitIds.length === 1 ? 0.5 : i / (unitIds.length - 1);
+      this.setOrderTargetForEntity(unitIds[i], x0 + dx * t, z0 + dz * t, shiftQueue);
     }
     if (this.externalSink) {
-      this.externalSink.sendFormationMove(this.getSelectedEntityIds(), x0, z0, x1, z1, shiftQueue);
+      this.externalSink.sendFormationMove(unitIds, x0, z0, x1, z1, shiftQueue);
       return;
     }
     const flags = CommandFlags.Formation | (shiftQueue ? CommandFlags.ShiftQueue : 0);
@@ -1158,14 +1253,12 @@ export class SimBridge {
 
   public issueAttackEntity(targetEntityId: number, x: number, z: number, shiftQueue = false): void {
     if (this.selectedCount === 0) return;
-    for (let i = 0; i < this.selectedCount; i++) {
-      const idx = this.selectedIndices[i];
-      this.orderTargetX[idx] = x;
-      this.orderTargetZ[idx] = z;
-      this.hasPlayerOrder[idx] = 1;
+    const unitIds = this.getSelectedEntityIds();
+    for (let i = 0; i < unitIds.length; i++) {
+      this.setOrderTargetForEntity(unitIds[i], x, z, shiftQueue);
     }
     if (this.externalSink) {
-      this.externalSink.sendAttackEntity(this.getSelectedEntityIds(), targetEntityId, shiftQueue);
+      this.externalSink.sendAttackEntity(unitIds, targetEntityId, shiftQueue);
       return;
     }
     this.pushCommand(
@@ -1180,22 +1273,30 @@ export class SimBridge {
     );
   }
 
-  public issueFortifyToggle(): void {
-    if (this.selectedCount === 0) return;
+  public issueFortify(mode: 'fortify' | 'unfortify'): void {
+    const infIds = this.getSelectedEntityIdsOfKind(UnitKind.Infantry);
+    if (infIds.length === 0) return;
+    const modeCode = mode === 'fortify' ? 1 : 2;
+    if (mode === 'fortify') {
+      for (let i = 0; i < infIds.length; i++) {
+        this.playerOrderTargets.delete(infIds[i]);
+      }
+    }
     if (this.externalSink) {
-      this.externalSink.sendFortify(this.getSelectedEntityIdsOfKind(UnitKind.Infantry));
+      this.externalSink.sendFortify(infIds, modeCode);
       return;
     }
-    this.pushCommand(CommandType.ToggleFortify);
+    this.pushCommand(CommandType.ToggleFortify, CommandFlags.None, 0, modeCode);
   }
 
   public issueStop(): void {
     if (this.selectedCount === 0) return;
-    for (let i = 0; i < this.selectedCount; i++) {
-      this.hasPlayerOrder[this.selectedIndices[i]] = 0;
+    const unitIds = this.getSelectedEntityIds();
+    for (let i = 0; i < unitIds.length; i++) {
+      this.playerOrderTargets.delete(unitIds[i]);
     }
     if (this.externalSink) {
-      this.externalSink.sendStop(this.getSelectedEntityIds());
+      this.externalSink.sendStop(unitIds);
       return;
     }
     this.pushCommand(CommandType.Stop);
@@ -1205,6 +1306,7 @@ export class SimBridge {
     const engineers = this.getSelectedEntityIdsOfKind(UnitKind.Engineer);
     if (engineers.length === 0) return false;
     const primaryEngId = engineers[0];
+    this.setOrderTargetForEntity(primaryEngId, x, z, shiftQueue);
     if (this.externalSink) {
       this.externalSink.sendBuildOrder(primaryEngId, kind, x, z, shiftQueue);
       return true;
@@ -1224,6 +1326,9 @@ export class SimBridge {
   public issueRepairOrAssist(buildingId: number, x: number, z: number, shiftQueue = false): boolean {
     const engineers = this.getSelectedEntityIdsOfKind(UnitKind.Engineer);
     if (engineers.length === 0) return false;
+    for (let i = 0; i < engineers.length; i++) {
+      this.setOrderTargetForEntity(engineers[i], x, z, shiftQueue);
+    }
     if (this.externalSink) {
       this.externalSink.sendRepairOrAssist(engineers, buildingId, shiftQueue);
       return true;
@@ -1243,6 +1348,9 @@ export class SimBridge {
   public issueCollectScrap(scrapId: number, x: number, z: number, shiftQueue = false): boolean {
     const engineers = this.getSelectedEntityIdsOfKind(UnitKind.Engineer);
     if (engineers.length === 0) return false;
+    for (let i = 0; i < engineers.length; i++) {
+      this.setOrderTargetForEntity(engineers[i], x, z, shiftQueue);
+    }
     if (this.externalSink) {
       this.externalSink.sendCollectScrap(engineers, scrapId, x, z, shiftQueue);
       return true;
@@ -1280,6 +1388,9 @@ export class SimBridge {
   public issueGarrison(buildingId: number, x: number, z: number, shiftQueue = false): boolean {
     const inf = this.getSelectedEntityIdsOfKind(UnitKind.Infantry);
     if (inf.length === 0) return false;
+    for (let i = 0; i < inf.length; i++) {
+      this.setOrderTargetForEntity(inf[i], x, z, shiftQueue);
+    }
     if (this.externalSink) {
       this.externalSink.sendGarrison(inf, buildingId, shiftQueue);
       return true;
@@ -1307,6 +1418,12 @@ export class SimBridge {
   public issueReturnToHelipad(helipadId = 0, shiftQueue = false): boolean {
     const helis = this.getSelectedEntityIdsOfKind(UnitKind.Helicopter);
     if (helis.length === 0) return false;
+    const pad = helipadId > 0 ? this.findBuildingById(helipadId) : null;
+    if (pad) {
+      for (let i = 0; i < helis.length; i++) {
+        this.setOrderTargetForEntity(helis[i], pad.x, pad.z, shiftQueue);
+      }
+    }
     if (this.externalSink) {
       this.externalSink.sendReturnToHelipad(helis, helipadId, shiftQueue);
       return true;

@@ -92,6 +92,8 @@ declare global {
       getHudLayoutAudit: () => HudLayoutAudit;
       getSelectedSummary: () => SelectedSummary;
       getVisibleEntitiesSample: (limit?: number) => VisibleEntitySample;
+      getActiveOrderLineCount: () => number;
+      getFps: () => number;
       connectMultiplayer: (url: string, name?: string, team?: number, spectator?: boolean) => void;
       startMultiplayerMatch: (seed?: number, teamCount?: number, aiBackfill?: boolean) => void;
       simulateDisconnect: () => void;
@@ -255,6 +257,7 @@ async function bootstrap(): Promise<void> {
     sim.localTeamId = 0;
     sceneRenderer.omniscientView = false;
     sceneRenderer.fowOverlay.enabled = true;
+    input.clearControlGroups();
     await sim.init(seed, 0, playerCount, teamCount);
     sceneRenderer.rebuildTerrain();
     input.jumpToHomeBase(true);
@@ -267,6 +270,7 @@ async function bootstrap(): Promise<void> {
     sim.localTeamId = 0;
     sceneRenderer.omniscientView = true;
     sceneRenderer.fowOverlay.enabled = false;
+    input.clearControlGroups();
     await sim.init(seed, unitCount);
     sceneRenderer.rebuildTerrain();
     sceneRenderer.isoCamera.setZoomImmediate(22, 128, 115);
@@ -275,6 +279,7 @@ async function bootstrap(): Promise<void> {
   const loadScenarioByName = async (name: string): Promise<boolean> => {
     netClient.disconnect(true);
     sim.telemetry.winnerTeam = null;
+    input.clearControlGroups();
     const ok = await sim.loadScenario(name);
     if (!ok) return false;
     sceneRenderer.omniscientView = name === 'strategic_zoom_32p';
@@ -282,8 +287,8 @@ async function bootstrap(): Promise<void> {
     sceneRenderer.rebuildTerrain();
     if (name === 'strategic_zoom_32p') {
       sceneRenderer.isoCamera.setZoomImmediate(142, 128, 128);
-    } else if (name === 'bridge_pathing') {
-      sceneRenderer.isoCamera.setZoomImmediate(30, 128, 128);
+    } else if (name === 'bridge_pathing' || name === 'infantry_bridge') {
+      sceneRenderer.isoCamera.setZoomImmediate(24, 128, 128);
     } else {
       input.jumpToHomeBase(true);
     }
@@ -294,6 +299,7 @@ async function bootstrap(): Promise<void> {
   const loadCheckpointBytes = async (bytes: Uint8Array): Promise<boolean> => {
     netClient.disconnect(true);
     sim.telemetry.winnerTeam = null;
+    input.clearControlGroups();
     const ok = await sim.loadCheckpoint(bytes);
     if (!ok) return false;
     sceneRenderer.omniscientView = false;
@@ -366,9 +372,6 @@ async function bootstrap(): Promise<void> {
     onOpenLobby: () => {
       lobbyModal.updateReplayCount(replay.totalKeyframes);
       lobbyModal.open();
-    },
-    onToggleFow: () => {
-      sceneRenderer.fowOverlay.enabled = hud.fowVisible;
     },
     onSpectatorViewChange: (view) => {
       if (view === 'omniscient') {
@@ -677,6 +680,8 @@ async function bootstrap(): Promise<void> {
     getHudLayoutAudit,
     getSelectedSummary,
     getVisibleEntitiesSample,
+    getActiveOrderLineCount: () => sceneRenderer.activeOrderLineCount,
+    getFps: () => hud.getDisplayedFps(),
     connectMultiplayer: (url, name = 'Commander', team = 0, spectator = false) => {
       netClient.connect(url, name, team, spectator);
     },
@@ -710,7 +715,7 @@ async function bootstrap(): Promise<void> {
       return selected;
     },
     issueMoveSelected: (x: number, z: number) => {
-      sim.issueMove(x, z, false, false);
+      sim.issueMove(x, z, false);
       sceneRenderer.vfx.spawnOrderRipple(x, z, false);
     },
     issueBuildOrder: (kind: BuildingKind, x: number, z: number) =>
@@ -756,7 +761,7 @@ async function bootstrap(): Promise<void> {
   let lastInterestReport = prevTime;
 
   const loop = (now: number) => {
-    const dt = Math.min((now - prevTime) * 0.001, 0.1);
+    const dt = Math.max(0, Math.min((now - prevTime) * 0.001, 0.1));
     prevTime = now;
 
     input.update(dt);

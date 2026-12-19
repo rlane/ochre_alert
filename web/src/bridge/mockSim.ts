@@ -614,7 +614,17 @@ export class MockTypedArraySim {
           if ((flags & UnitFlags.Selected) === 0) continue;
           const kind = (unitU32[base + UnitWord.MetaPacked] & 0xff) as UnitKind;
           if (kind !== UnitKind.Infantry) continue;
-          if (flags & UnitFlags.Fortified) {
+          const isFort = (flags & UnitFlags.Fortified) !== 0;
+          if (param0 === 1) {
+            if (!isFort) {
+              this.hasPlayerOrder[i] = 0;
+              unitU32[base + UnitWord.Flags] = (flags | UnitFlags.Fortified) & ~UnitFlags.Moving;
+            }
+          } else if (param0 === 2) {
+            if (isFort) {
+              unitU32[base + UnitWord.Flags] = flags & ~UnitFlags.Fortified;
+            }
+          } else if (isFort) {
             unitU32[base + UnitWord.Flags] = flags & ~UnitFlags.Fortified;
           } else {
             this.hasPlayerOrder[i] = 0;

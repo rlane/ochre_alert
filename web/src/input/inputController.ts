@@ -26,6 +26,16 @@ export interface InputCallbacks {
   onToast?: (message: string, level?: ToastLevel) => void;
 }
 
+export const PRODUCTION_SLOT_KEYS = ['Z', 'X', 'C', 'V'] as const;
+export const PRODUCTION_SLOT_CODES = ['KeyZ', 'KeyX', 'KeyC', 'KeyV'] as const;
+
+export function getBuildingProductionOptions(kind: BuildingKind): readonly UnitKind[] {
+  if (kind === BuildingKind.Barracks) return [UnitKind.Engineer, UnitKind.Infantry];
+  if (kind === BuildingKind.Factory) return [UnitKind.Tank];
+  if (kind === BuildingKind.Helipad) return [UnitKind.Helicopter];
+  return [];
+}
+
 function unitVisualCenterOffsetY(kind: UnitKind): number {
   switch (kind) {
     case UnitKind.Tank:
@@ -82,7 +92,6 @@ export class InputController {
     toZ: 0,
   };
 
-  public attackMoveArmed = false;
   public activePingMode: PingKind | null = null;
   public drawModeActive = false;
 
@@ -93,7 +102,10 @@ export class InputController {
   private readonly callbacks: InputCallbacks;
 
   private readonly keysDown = new Set<string>();
+  // Stores stable unit entity_ids (never volatile SoA indices)
   private readonly controlGroups = new Map<number, number[]>();
+  private lastGroupKeyDigit = -1;
+  private lastGroupKeyTime = 0;
 
   private isMiddlePanning = false;
   private lastPanX = 0;
@@ -177,8 +189,13 @@ export class InputController {
     this.canvas.style.cursor = enabled ? 'crosshair' : 'crosshair';
   }
 
+  public clearControlGroups(): void {
+    this.controlGroups.clear();
+    this.lastGroupKeyDigit = -1;
+    this.lastGroupKeyTime = 0;
+  }
+
   public cancelToolModes(): void {
-    this.attackMoveArmed = false;
     this.buildGhost.active = false;
     this.activePingMode = null;
     this.drawModeActive = false;
@@ -202,19 +219,51 @@ export class InputController {
     this.keysDown.add(code);
 
     if (code === 'Escape') {
-      if (this.buildGhost.active || this.attackMoveArmed || this.activePingMode || this.drawModeActive) {
+      if (this.buildGhost.active || this.activePingMode || this.drawModeActive) {
         this.cancelToolModes();
       } else {
         this.sim.clearSelection();
       }
-    } else if (code === 'KeyF') {
-      this.sim.issueFortifyToggle();
-    } else if (code === 'KeyX') {
-      this.sim.issueStop();
+      return;
+    }
+
+    // Index-based positional production shortcuts ([Z], [X], [C], [V]) when a friendly production building is selected
+    if (this.sim.selectedBuildingId > 0) {
+      const slotIdx = (PRODUCTION_SLOT_CODES as readonly string[]).indexOf(code);
+      if (slotIdx !== -1) {
+        const bldg = this.sim.findBuildingById(this.sim.selectedBuildingId);
+        const canProduce =
+          bldg !== null &&
+          bldg.owner === this.sim.localPlayerId &&
+          (bldg.flags & BuildingFlags.UnderConstruction) === 0;
+        if (canProduce) {
+          const options = getBuildingProductionOptions(bldg.kind);
+          if (slotIdx < options.length) {
+            this.sim.issueQueueUnit(this.sim.selectedBuildingId, options[slotIdx]);
+            return;
+          }
+        }
+      }
+    }
+
+    if (code === 'KeyF') {
+      this.sim.issueFortify('fortify');
     } else if (code === 'KeyU') {
-      if (this.sim.selectedBuildingId > 0) {
+      if (this.sim.getSelectedEntityIdsOfKind(UnitKind.Infantry).length > 0) {
+        this.sim.issueFortify('unfortify');
+      } else if (this.sim.selectedBuildingId > 0) {
         this.sim.issueUngarrison(this.sim.selectedBuildingId);
       }
+    } else if (code === 'KeyQ') {
+      if (this.sim.getSelectedEntityIdsOfKind(UnitKind.Engineer).length > 0) {
+        this.sim.issueToggleEngineerAuto('repair', this.isoCamera.targetX, this.isoCamera.targetZ);
+      }
+    } else if (code === 'KeyG') {
+      if (this.sim.getSelectedEntityIdsOfKind(UnitKind.Engineer).length > 0) {
+        this.sim.issueToggleEngineerAuto('reclaim', this.isoCamera.targetX, this.isoCamera.targetZ);
+      }
+    } else if (code === 'KeyX') {
+      this.sim.issueStop();
     } else if (code === 'KeyR') {
       const helis = this.sim.getSelectedEntityIdsOfKind(UnitKind.Helicopter);
       if (helis.length > 0) {
@@ -229,10 +278,6 @@ export class InputController {
       this.startBuildPlacement(BuildingKind.Helipad);
     } else if (code === 'KeyE') {
       this.cycleFriendlyEngineer();
-    } else if (code === 'KeyA' && e.shiftKey) {
-      this.cancelToolModes();
-      this.attackMoveArmed = true;
-      this.canvas.style.cursor = 'cell';
     } else if (code === 'KeyH') {
       this.jumpToHomeBase();
     } else if (code === 'Tab') {
@@ -249,19 +294,27 @@ export class InputController {
       if (digit >= 1 && digit <= 9) {
         if (e.ctrlKey || e.metaKey) {
           e.preventDefault();
-          const saved: number[] = [];
-          for (let i = 0; i < this.sim.selectedCount; i++) {
-            saved.push(this.sim.selectedIndices[i]);
+          const savedIds = this.sim.getSelectedEntityIds();
+          if (savedIds.length > 0) {
+            this.controlGroups.set(digit, savedIds);
+          } else {
+            this.controlGroups.delete(digit);
           }
-          this.controlGroups.set(digit, saved);
+          this.lastGroupKeyDigit = -1;
         } else {
-          const group = this.controlGroups.get(digit);
-          if (group && group.length > 0) {
-            this.sim.clearSelection();
-            for (let i = 0; i < group.length; i++) {
-              this.sim.setUnitSelectedLocal(group[i], true);
+          const groupIds = this.controlGroups.get(digit);
+          if (groupIds && groupIds.length > 0) {
+            const { survivingIds, centroidX, centroidZ } = this.sim.selectUnitsByEntityIds(groupIds);
+            this.controlGroups.set(digit, survivingIds);
+            const now = performance.now();
+            const isDoubleTap =
+              digit === this.lastGroupKeyDigit && now - this.lastGroupKeyTime < 350;
+            this.lastGroupKeyDigit = digit;
+            this.lastGroupKeyTime = now;
+            if (isDoubleTap && survivingIds.length > 0) {
+              this.isoCamera.desiredTargetX = centroidX;
+              this.isoCamera.desiredTargetZ = centroidZ;
             }
-            this.sim.refreshSelectedCache();
           }
         }
       }
@@ -321,7 +374,6 @@ export class InputController {
               e.shiftKey
             );
             this.callbacks.onOrderRipple?.(this.buildGhost.x, this.buildGhost.z, false);
-            this.callbacks.onToast?.('Engineer dispatched — site claimed & paid on arrival', 'info');
             if (!e.shiftKey) {
               this.cancelToolModes();
             }
@@ -335,16 +387,6 @@ export class InputController {
         return;
       }
 
-      // 4. Armed Attack-Move click
-      if (this.attackMoveArmed) {
-        if (this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) {
-          this.sim.issueMove(this.groundHit.x, this.groundHit.z, true, e.shiftKey);
-          this.callbacks.onOrderRipple?.(this.groundHit.x, this.groundHit.z, true);
-        }
-        this.cancelToolModes();
-        return;
-      }
-
       this.isLeftDragging = true;
       this.dragStartX = e.clientX;
       this.dragStartY = e.clientY;
@@ -355,7 +397,7 @@ export class InputController {
 
     if (e.button === 2) {
       // Cancel active placement/tool modes on RMB
-      if (this.buildGhost.active || this.attackMoveArmed || this.activePingMode || this.drawModeActive) {
+      if (this.buildGhost.active || this.activePingMode || this.drawModeActive) {
         this.cancelToolModes();
         return;
       }
@@ -452,7 +494,7 @@ export class InputController {
   private readonly onMouseUp = (e: MouseEvent): void => {
     if (e.button === 1 || this.isMiddlePanning) {
       this.isMiddlePanning = false;
-      this.canvas.style.cursor = this.attackMoveArmed ? 'cell' : 'crosshair';
+      this.canvas.style.cursor = 'crosshair';
     }
 
     if (e.button === 0 && this.isFreehandDrawing) {

@@ -8,13 +8,17 @@ export interface TerrainVisuals {
 }
 
 /**
- * Builds the 256x256 Red Alert 2-inspired low-poly terrain mesh with exact
- * visual/sim shoreline parity:
- * - Water quads are emitted ONLY on `TerrainKind.Water` cells (inset slightly
- *   so river blue NEVER visually bleeds onto adjacent passable land or bridge tiles!).
- * - Riverbank edge cells get crisp rocky/sandy embankment shading so shorelines are sharp.
- * - Bridge deck edges bordering water get low-poly 3D concrete guardrails.
- * - Forest pine trees are dynamically hidden in Unexplored FoW and tinted dark blue-green in Shroud.
+ * Builds the 256x256 Red Alert 2-inspired low-poly terrain mesh with:
+ * - Crisp per-tile colors sampled from an exact NearestFilter tile DataTexture,
+ *   with a smooth transition strictly across the outer 5% edge (0.05 tile width)
+ *   into adjacent horizontal, vertical, and corner neighbor tiles (central 90%
+ *   of every tile stays 100% sharp and uniform).
+ * - Exact vertex height parity with `rts-sim` (`terrainHeights[idx]` verbatim,
+ *   including bridge decks, so Infantry, Engineers, and Tanks never sink or float).
+ * - Per-cell exact river water surface quads aligned to `[x, x+1) × [z, z+1)`.
+ * - 3D bridge guardrails placed cleanly outside the passable deck lip (skipping
+ *   bridge-to-road entrance/exit mouth tiles).
+ * - FoW-aware instanced pine trees.
  */
 export function buildTerrainVisuals(
   mapWidth: number,
@@ -33,9 +37,9 @@ export function buildTerrainVisuals(
   geo.translate(segX * 0.5, 0, segZ * 0.5);
 
   const pos = geo.attributes.position as THREE.BufferAttribute;
-  const vertCount = pos.count;
-  const colors = new Float32Array(vertCount * 3);
+  const tileRgba = new Uint8Array(mapWidth * mapHeight * 4);
   const c = new THREE.Color();
+  const srgbScratch = { r: 0, g: 0, b: 0 };
 
   const treeList: number[] = [];
   const waterPositions: number[] = [];
@@ -49,17 +53,14 @@ export function buildTerrainVisuals(
   for (let z = 0; z < mapHeight; z++) {
     for (let x = 0; x < mapWidth; x++) {
       const idx = z * mapWidth + x;
-      let h = heights[idx];
+      // Use exact simulation terrain elevation verbatim (zero artificial bridge clamp!)
+      // so Infantry, Engineers, and Tanks always stand flush on the rendered deck.
+      const h = heights[idx];
       const kind = types[idx] as TerrainKind;
-
-      // Keep bridge decks crisply elevated above water level
-      if (kind === TerrainKind.Bridge) {
-        h = Math.max(h, 1.55);
-      }
       pos.setY(idx, h);
 
-      const checker = ((x >> 1) + (z >> 1)) & 1 ? 0.025 : -0.015;
-      const elevShade = Math.max(-0.08, Math.min(0.14, (h - 1.5) * 0.032));
+      const tileCheck = (x + z) & 1 ? 0.016 : -0.014;
+      const elevShade = Math.max(-0.07, Math.min(0.12, (h - 1.2) * 0.032));
 
       const adjWaterN = cellKindAt(x, z - 1) === TerrainKind.Water;
       const adjWaterS = cellKindAt(x, z + 1) === TerrainKind.Water;
@@ -72,12 +73,14 @@ export function buildTerrainVisuals(
           const isStripe =
             (x === 128 || x === 58 || x === 198 || z === 44 || z === 212) && (x + z) % 4 < 2;
           c.setHex(isStripe ? 0xc8b46e : 0x545d68);
+          if (!isStripe) c.offsetHSL(0, 0, tileCheck * 0.5);
           break;
         }
         case TerrainKind.Bridge: {
-          c.setHex(adjWater ? 0xb59b62 : 0x76818e);
-          // Place 3D bridge guardrails on the far outer concrete lip (0.95 tiles out toward water)
-          // and skip the outermost entrance/exit lip tiles so cornering tanks never brush an end post.
+          c.setHex(adjWater ? 0xb59b62 : 0x7b8694);
+          c.offsetHSL(0, 0, tileCheck * 0.55);
+          // Place 3D bridge guardrails cleanly outside the passable [x, x+1) × [z, z+1) cell edge
+          // and skip bridge-to-road mouth lip tiles so cornering units never brush end posts.
           if ((x + z) % 2 === 0) {
             const innerEW =
               cellKindAt(x - 1, z) === TerrainKind.Bridge &&
@@ -85,19 +88,19 @@ export function buildTerrainVisuals(
             const innerNS =
               cellKindAt(x, z - 1) === TerrainKind.Bridge &&
               cellKindAt(x, z + 1) === TerrainKind.Bridge;
-            if (adjWaterN && innerEW) railCoords.push(x, h, z - 0.95, 0);
-            if (adjWaterS && innerEW) railCoords.push(x, h, z + 0.95, 0);
-            if (adjWaterW && innerNS) railCoords.push(x - 0.95, h, z, Math.PI * 0.5);
-            if (adjWaterE && innerNS) railCoords.push(x + 0.95, h, z, Math.PI * 0.5);
+            if (adjWaterN && innerEW) railCoords.push(x + 0.5, h, z - 0.35, 0);
+            if (adjWaterS && innerEW) railCoords.push(x + 0.5, h, z + 1.35, 0);
+            if (adjWaterW && innerNS) railCoords.push(x - 0.35, h, z + 0.5, Math.PI * 0.5);
+            if (adjWaterE && innerNS) railCoords.push(x + 1.35, h, z + 0.5, Math.PI * 0.5);
           }
           break;
         }
         case TerrainKind.Forest:
           c.setHex(0x3a6e38);
-          c.offsetHSL(0, 0.02, checker * 0.8);
+          c.offsetHSL(0, 0.02, tileCheck * 0.9);
           if (x % 3 === 1 && z % 3 === 1) {
-            const jx = x + (((x * 37 + z * 17) % 10) - 5) * 0.14;
-            const jz = z + (((x * 13 + z * 29) % 10) - 5) * 0.14;
+            const jx = x + 0.5 + (((x * 37 + z * 17) % 10) - 5) * 0.08;
+            const jz = z + 0.5 + (((x * 13 + z * 29) % 10) - 5) * 0.08;
             const rotY = (((x * 73 + z * 41) % 360) * Math.PI) / 180;
             const scale = 0.85 + (((x * 19 + z * 7) & 7) * 0.06);
             treeList.push(jx, h, jz, rotY, scale, idx);
@@ -105,16 +108,16 @@ export function buildTerrainVisuals(
           break;
         case TerrainKind.Cliff:
           c.setHex(0x7c776b);
-          c.offsetHSL(0, 0, elevShade * 0.9);
+          c.offsetHSL(0, 0, elevShade * 0.85 + tileCheck * 0.6);
           break;
         case TerrainKind.Water: {
           c.setHex(0x285670);
-          // Emit a crisp water surface quad strictly over this water cell only
-          // (inset 0.05 tiles when bordering land so blue never smears onto passable grass!)
-          const x0 = x - 0.5 + (adjWaterW ? 0 : 0.06);
-          const x1 = x + 0.5 - (adjWaterE ? 0 : 0.06);
-          const z0 = z - 0.5 + (adjWaterN ? 0 : 0.06);
-          const z1 = z + 0.5 - (adjWaterS ? 0 : 0.06);
+          // Emit a crisp water surface quad over this exact [x, x+1) × [z, z+1) water cell
+          // (inset 0.05 tiles when bordering land/bridge so river blue never bleeds onto passable ground).
+          const x0 = x + (adjWaterW ? 0 : 0.05);
+          const x1 = x + 1.0 - (adjWaterE ? 0 : 0.05);
+          const z0 = z + (adjWaterN ? 0 : 0.05);
+          const z1 = z + 1.0 - (adjWaterS ? 0 : 0.05);
           const wy = 0.28;
           waterPositions.push(
             x0, wy, z0, x0, wy, z1, x1, wy, z1,
@@ -125,28 +128,98 @@ export function buildTerrainVisuals(
         case TerrainKind.Open:
         default:
           if (adjWater) {
-            // Crisp sandy/rocky riverbank embankment matching exact passable edge
             c.setHex(0x8a8168);
+            c.offsetHSL(0, 0, tileCheck * 0.6);
           } else {
             c.setHex(0x5d9444);
-            c.offsetHSL(0, 0.03, checker + elevShade);
+            c.offsetHSL(0, 0.03, tileCheck + elevShade);
           }
           break;
       }
 
-      const ci = idx * 3;
-      colors[ci] = c.r;
-      colors[ci + 1] = c.g;
-      colors[ci + 2] = c.b;
+      c.getRGB(srgbScratch, THREE.SRGBColorSpace);
+      const ti = idx * 4;
+      tileRgba[ti] = Math.round(Math.max(0, Math.min(1, srgbScratch.r)) * 255);
+      tileRgba[ti + 1] = Math.round(Math.max(0, Math.min(1, srgbScratch.g)) * 255);
+      tileRgba[ti + 2] = Math.round(Math.max(0, Math.min(1, srgbScratch.b)) * 255);
+      tileRgba[ti + 3] = 255;
     }
   }
 
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
 
-  const terrainMat = new THREE.MeshLambertMaterial({
-    vertexColors: true,
-  });
+  // Sharp per-tile color lookup texture with NearestFilter (zero texture-level blur)
+  const tileTex = new THREE.DataTexture(tileRgba, mapWidth, mapHeight, THREE.RGBAFormat);
+  tileTex.colorSpace = THREE.SRGBColorSpace;
+  tileTex.minFilter = THREE.NearestFilter;
+  tileTex.magFilter = THREE.NearestFilter;
+  tileTex.generateMipmaps = false;
+  tileTex.wrapS = THREE.ClampToEdgeWrapping;
+  tileTex.wrapT = THREE.ClampToEdgeWrapping;
+  tileTex.needsUpdate = true;
+
+  // MeshLambertMaterial patched with a sharp 5%-edge tile shader so Three.js scene
+  // lighting, tone mapping, and sRGB output match units & buildings identically.
+  const terrainMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  terrainMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTileColorTex = { value: tileTex };
+    shader.uniforms.uMapSize = { value: new THREE.Vector2(mapWidth, mapHeight) };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec2 vTerrainXZ;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+vTerrainXZ = position.xz;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform sampler2D uTileColorTex;
+uniform vec2 uMapSize;
+varying vec2 vTerrainXZ;
+
+vec3 sampleTerrainTile(vec2 cell) {
+  vec2 clamped = clamp(cell, vec2(0.0), uMapSize - vec2(1.0));
+  return texture2D(uTileColorTex, (clamped + vec2(0.5)) / uMapSize).rgb;
+}`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+{
+  vec2 p = clamp(vTerrainXZ, vec2(0.0), uMapSize - vec2(0.0005));
+  vec2 cell = floor(p);
+  vec2 f = fract(p);
+
+  // Exact 5% smooth edge transition (central 90% of every tile is 100% pure uniform color)
+  const float EDGE = 0.05;
+  float dx = f.x < 0.5 ? -1.0 : 1.0;
+  float dz = f.y < 0.5 ? -1.0 : 1.0;
+  float wx = f.x < 0.5
+    ? 0.5 * (1.0 - smoothstep(0.0, EDGE, f.x))
+    : 0.5 * smoothstep(1.0 - EDGE, 1.0, f.x);
+  float wz = f.y < 0.5
+    ? 0.5 * (1.0 - smoothstep(0.0, EDGE, f.y))
+    : 0.5 * smoothstep(1.0 - EDGE, 1.0, f.y);
+
+  vec3 c00 = sampleTerrainTile(cell);
+  vec3 c10 = sampleTerrainTile(cell + vec2(dx, 0.0));
+  vec3 c01 = sampleTerrainTile(cell + vec2(0.0, dz));
+  vec3 c11 = sampleTerrainTile(cell + vec2(dx, dz));
+  vec3 tileRgb = mix(mix(c00, c10, wx), mix(c01, c11, wx), wz);
+  diffuseColor.rgb *= tileRgb;
+}`
+      );
+  };
+  terrainMat.customProgramCacheKey = () => 'ochre-sharp-tile-terrain-v1';
+
   const terrainMesh = new THREE.Mesh(geo, terrainMat);
   terrainMesh.receiveShadow = false;
   group.add(terrainMesh);
