@@ -37,6 +37,7 @@ import {
   SELECTION_COLOR,
   getIconTeamColor,
   getTeamColor,
+  getTeamPrimaryHex,
 } from './palette';
 import { buildTerrainVisuals } from './terrainMesh';
 import {
@@ -83,7 +84,8 @@ export class SceneRenderer {
   private readonly heliBodyMesh: THREE.InstancedMesh;
   private readonly heliRotorMesh: THREE.InstancedMesh;
   private readonly heliShadowMesh: THREE.InstancedMesh;
-  private readonly heliAmmoMesh: THREE.InstancedMesh;
+  private readonly heliAmmoPodsMesh: THREE.InstancedMesh;
+  private readonly heliEmptyBeaconMesh: THREE.InstancedMesh;
 
   // Building & scrap instanced meshes
   private readonly barracksMesh: THREE.InstancedMesh;
@@ -91,6 +93,7 @@ export class SceneRenderer {
   private readonly helipadMesh: THREE.InstancedMesh;
   private readonly civSmallMesh: THREE.InstancedMesh;
   private readonly civLargeMesh: THREE.InstancedMesh;
+  private readonly garrisonFlagMesh: THREE.InstancedMesh;
   private readonly scrapMesh: THREE.InstancedMesh;
 
   // Selection rings (tactical 3D units & buildings)
@@ -184,13 +187,14 @@ export class SceneRenderer {
     // Procedural low-poly geometries
     this.geos = createLowPolyGeometries();
 
-    // Terrain + river water + instanced forest pines
+    // Terrain + river water + bridge guardrails + instanced forest pines
     const terrain = buildTerrainVisuals(
       mapW,
       mapH,
       sim.views.terrainHeights,
       sim.views.terrainTypes,
-      this.geos.tree
+      this.geos.tree,
+      this.geos.bridgeRail
     );
     this.terrainGroup = terrain.group;
     this.treeMesh = terrain.treeMesh;
@@ -214,7 +218,7 @@ export class SceneRenderer {
       opacity: 0.46,
       depthWrite: false,
     });
-    const ammoMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const ammoMat = new THREE.MeshBasicMaterial({ vertexColors: true });
     const selRingMat = new THREE.MeshBasicMaterial({
       color: SELECTION_COLOR,
       side: THREE.DoubleSide,
@@ -239,7 +243,8 @@ export class SceneRenderer {
     this.heliBodyMesh = makeInst(this.geos.heliBody, unitMat, 1024);
     this.heliRotorMesh = makeInst(this.geos.heliRotor, neutralMat, 1024);
     this.heliShadowMesh = makeInst(this.geos.heliShadow, shadowMat, 1024);
-    this.heliAmmoMesh = makeInst(this.geos.heliAmmoPip, ammoMat, 1024);
+    this.heliAmmoPodsMesh = makeInst(this.geos.heliAmmoPods, ammoMat, 1024);
+    this.heliEmptyBeaconMesh = makeInst(this.geos.heliEmptyBeacon, ammoMat, 1024);
     this.selectionRingMesh = makeInst(this.geos.selectionRing, selRingMat, MAX_UNITS + 64);
 
     this.units3DGroup.add(
@@ -251,7 +256,8 @@ export class SceneRenderer {
       this.heliBodyMesh,
       this.heliRotorMesh,
       this.heliShadowMesh,
-      this.heliAmmoMesh,
+      this.heliAmmoPodsMesh,
+      this.heliEmptyBeaconMesh,
       this.selectionRingMesh
     );
     this.scene.add(this.units3DGroup);
@@ -262,6 +268,7 @@ export class SceneRenderer {
     this.helipadMesh = makeInst(this.geos.helipad, unitMat, 256);
     this.civSmallMesh = makeInst(this.geos.civilianSmall, neutralMat, 512);
     this.civLargeMesh = makeInst(this.geos.civilianLarge, neutralMat, 512);
+    this.garrisonFlagMesh = makeInst(this.geos.garrisonFlag, unitMat, 512);
     this.scrapMesh = makeInst(this.geos.scrap, neutralMat, MAX_SCRAP);
 
     this.buildings3DGroup.add(
@@ -270,6 +277,7 @@ export class SceneRenderer {
       this.helipadMesh,
       this.civSmallMesh,
       this.civLargeMesh,
+      this.garrisonFlagMesh,
       this.scrapMesh
     );
     this.scene.add(this.buildings3DGroup);
@@ -437,7 +445,8 @@ export class SceneRenderer {
       mapH,
       this.sim.views.terrainHeights,
       this.sim.views.terrainTypes,
-      this.geos.tree
+      this.geos.tree,
+      this.geos.bridgeRail
     );
     this.terrainGroup = terrain.group;
     this.treeMesh = terrain.treeMesh;
@@ -530,6 +539,8 @@ export class SceneRenderer {
     let nSandbag = 0;
     let nTank = 0;
     let nHeli = 0;
+    let nHeliLoaded = 0;
+    let nHeliEmpty = 0;
     let nSelRing = 0;
     let nIcons = 0;
     let nOrderVerts = 0;
@@ -617,12 +628,17 @@ export class SceneRenderer {
           this.writeMatrix(this.heliRotorMesh, nHeli, x, y, z, rotorAngle + i * 0.7);
           const groundY = Math.max(0.32, this.sim.sampleHeight(x, z) + 0.08);
           this.writeMatrix(this.heliShadowMesh, nHeli, x + 0.6, groundY, z + 0.6, 0);
-          const ammoRatio = Math.max(0.18, rockets / 8);
-          this.writeMatrix(this.heliAmmoMesh, nHeli, x, y + 1.45, z, rotY, 1, 1, ammoRatio);
-          this.heliAmmoMesh.setColorAt(
-            nHeli,
-            rockets > 0 ? AMMO_LOADED_COLOR : AMMO_EMPTY_COLOR
-          );
+          if (rockets > 0) {
+            const ammoRatio = Math.max(0.28, rockets / 8);
+            this.writeMatrix(this.heliAmmoPodsMesh, nHeliLoaded, x, y, z, rotY, 1, 1, ammoRatio);
+            this.heliAmmoPodsMesh.setColorAt(nHeliLoaded, AMMO_LOADED_COLOR);
+            nHeliLoaded++;
+          } else {
+            const pulse = 0.85 + Math.sin(this.elapsedSec * 9.0 + i) * 0.25;
+            this.writeMatrix(this.heliEmptyBeaconMesh, nHeliEmpty, x, y, z, this.elapsedSec * 2.5, pulse, pulse, pulse);
+            this.heliEmptyBeaconMesh.setColorAt(nHeliEmpty, AMMO_EMPTY_COLOR);
+            nHeliEmpty++;
+          }
           nHeli++;
         }
 
@@ -695,6 +711,7 @@ export class SceneRenderer {
     let nHelipad = 0;
     let nCivSmall = 0;
     let nCivLarge = 0;
+    let nGarFlags = 0;
 
     for (let i = 0; i < bCount; i++) {
       const b = i * BUILDING_STRIDE_WORDS;
@@ -781,8 +798,23 @@ export class SceneRenderer {
             this.vfx.pushBar(x, y + 4.35, z, buildProg, barW, 0.32, 1);
           }
           if (garrison > 0 && (kind === BuildingKind.CivilianSmall || kind === BuildingKind.CivilianLarge)) {
-            const cap = kind === BuildingKind.CivilianLarge ? 10 : 5;
-            this.vfx.pushBar(x, y + 4.35, z, Math.min(1, garrison / cap), 2.6, 0.3, 2);
+            const cap = kind === BuildingKind.CivilianLarge ? 10 : 6;
+            const flagY = kind === BuildingKind.CivilianLarge ? y + 3.05 : y + 2.55;
+            const garTeamHex = getTeamPrimaryHex(team);
+            this.colorScratch.setHex(garTeamHex);
+            this.writeMatrix(this.garrisonFlagMesh, nGarFlags, x + 0.4, flagY, z - 0.3, 0.35);
+            this.garrisonFlagMesh.setColorAt(nGarFlags, this.colorScratch);
+            nGarFlags++;
+            this.vfx.pushBar(
+              x,
+              flagY + 2.55,
+              z,
+              Math.min(1, garrison / cap),
+              kind === BuildingKind.CivilianLarge ? 3.8 : 2.8,
+              0.42,
+              cap,
+              garTeamHex
+            );
           }
         }
       }
@@ -877,7 +909,8 @@ export class SceneRenderer {
       flush(this.heliBodyMesh, nHeli, true);
       flush(this.heliRotorMesh, nHeli, false);
       flush(this.heliShadowMesh, nHeli, false);
-      flush(this.heliAmmoMesh, nHeli, true);
+      flush(this.heliAmmoPodsMesh, nHeliLoaded, true);
+      flush(this.heliEmptyBeaconMesh, nHeliEmpty, true);
       flush(this.selectionRingMesh, nSelRing, false);
     }
 
@@ -887,6 +920,7 @@ export class SceneRenderer {
       flush(this.helipadMesh, nHelipad, true);
       flush(this.civSmallMesh, nCivSmall, false);
       flush(this.civLargeMesh, nCivLarge, false);
+      flush(this.garrisonFlagMesh, nGarFlags, true);
       flush(this.scrapMesh, nScrap3D, false);
     }
 

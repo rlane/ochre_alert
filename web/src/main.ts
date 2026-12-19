@@ -82,6 +82,7 @@ declare global {
       isPaused: () => boolean;
       stepTicks: (count: number) => Promise<number>;
       getPathingTelemetry: () => Promise<PathingTelemetryReport>;
+      resetMotionMetrics: () => Promise<void>;
       projectWorldToScreen: (
         x: number,
         y: number,
@@ -670,6 +671,7 @@ async function bootstrap(): Promise<void> {
     isPaused: () => sim.isPaused,
     stepTicks: (count: number) => sim.stepTicks(count),
     getPathingTelemetry: () => sim.getPathingTelemetry(),
+    resetMotionMetrics: () => sim.resetMotionMetrics(),
     projectWorldToScreen,
     screenToWorld,
     getHudLayoutAudit,

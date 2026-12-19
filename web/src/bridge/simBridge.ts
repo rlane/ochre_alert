@@ -45,7 +45,13 @@ export interface PathingTelemetryReport {
   min_neighbor_dist: number;
   illegal_terrain_count: number;
   building_overlap_count: number;
+  footprint_terrain_violations: number;
+  footprint_building_violations: number;
   avg_arrival_spread: number;
+  avg_path_tortuosity: number;
+  angular_thrash_events: number;
+  stutter_ticks: number;
+  chokepoint_crossings: number;
   [key: string]: unknown;
 }
 
@@ -115,6 +121,7 @@ interface DirectWasmSim {
   is_paused?(): boolean;
   step_ticks?(count: number): void;
   pathing_telemetry_json?(): string;
+  reset_motion_metrics?(): void;
 }
 
 export const UNIT_COSTS: Record<UnitKind, number> = {
@@ -476,6 +483,7 @@ export class SimBridge {
       | { type: 'set_paused'; paused: boolean }
       | { type: 'step_ticks'; count: number }
       | { type: 'get_pathing_telemetry' }
+      | { type: 'reset_motion_metrics' }
   ): Promise<Extract<WorkerOutboundMessage, { type: 'rpc_result' }>> {
     if (!this.worker) {
       return Promise.resolve({
@@ -644,6 +652,21 @@ export class SimBridge {
     return null;
   }
 
+  public async resetMotionMetrics(): Promise<void> {
+    if (this.worker) {
+      const res = await this.sendWorkerRpc({ type: 'reset_motion_metrics' });
+      if (!res.ok) {
+        const msg = res.error ?? 'WASM reset_motion_metrics failed';
+        console.error('[WASM_RPC_ERROR] reset_motion_metrics:', msg);
+        throw new Error(msg);
+      }
+      return;
+    }
+    if (this.directWasmSim && typeof this.directWasmSim.reset_motion_metrics === 'function') {
+      this.directWasmSim.reset_motion_metrics();
+    }
+  }
+
   public async getPathingTelemetry(): Promise<PathingTelemetryReport> {
     if (this.worker) {
       const res = await this.sendWorkerRpc({ type: 'get_pathing_telemetry' });
@@ -725,7 +748,13 @@ export class SimBridge {
       min_neighbor_dist: minNeighbor === 999 ? 0 : minNeighbor,
       illegal_terrain_count: 0,
       building_overlap_count: 0,
+      footprint_terrain_violations: 0,
+      footprint_building_violations: 0,
       avg_arrival_spread: 0,
+      avg_path_tortuosity: 1.0,
+      angular_thrash_events: 0,
+      stutter_ticks: 0,
+      chokepoint_crossings: 0,
     };
   }
 

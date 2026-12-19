@@ -8,16 +8,21 @@ export interface TerrainVisuals {
 }
 
 /**
- * Builds the 256x256 Red Alert 2-inspired low-poly terrain mesh, glossy river water
- * plane, bridge curbs, and FoW-aware instanced stealth-forest pine trees directly
- * from the ABI terrain typed arrays (`terrain_heights`, `terrain_types`).
+ * Builds the 256x256 Red Alert 2-inspired low-poly terrain mesh with exact
+ * visual/sim shoreline parity:
+ * - Water quads are emitted ONLY on `TerrainKind.Water` cells (inset slightly
+ *   so river blue NEVER visually bleeds onto adjacent passable land or bridge tiles!).
+ * - Riverbank edge cells get crisp rocky/sandy embankment shading so shorelines are sharp.
+ * - Bridge deck edges bordering water get low-poly 3D concrete guardrails.
+ * - Forest pine trees are dynamically hidden in Unexplored FoW and tinted dark blue-green in Shroud.
  */
 export function buildTerrainVisuals(
   mapWidth: number,
   mapHeight: number,
   heights: Float32Array,
   types: Uint8Array,
-  treeGeo: THREE.BufferGeometry
+  treeGeo: THREE.BufferGeometry,
+  bridgeRailGeo: THREE.BufferGeometry
 ): TerrainVisuals {
   const group = new THREE.Group();
 
@@ -32,19 +37,35 @@ export function buildTerrainVisuals(
   const colors = new Float32Array(vertCount * 3);
   const c = new THREE.Color();
 
-  // Store [x, y, z, rotY, scale, cellIdx] per forest pine tree for fast FoW culling/tinting
   const treeList: number[] = [];
+  const waterPositions: number[] = [];
+  const railCoords: number[] = []; // [x, y, z, rotY]
+
+  const cellKindAt = (x: number, z: number): TerrainKind => {
+    if (x < 0 || z < 0 || x >= mapWidth || z >= mapHeight) return TerrainKind.Open;
+    return types[z * mapWidth + x] as TerrainKind;
+  };
 
   for (let z = 0; z < mapHeight; z++) {
     for (let x = 0; x < mapWidth; x++) {
       const idx = z * mapWidth + x;
-      const h = heights[idx];
+      let h = heights[idx];
       const kind = types[idx] as TerrainKind;
 
+      // Keep bridge decks crisply elevated above water level
+      if (kind === TerrainKind.Bridge) {
+        h = Math.max(h, 1.55);
+      }
       pos.setY(idx, h);
 
       const checker = ((x >> 1) + (z >> 1)) & 1 ? 0.025 : -0.015;
       const elevShade = Math.max(-0.08, Math.min(0.14, (h - 1.5) * 0.032));
+
+      const adjWaterN = cellKindAt(x, z - 1) === TerrainKind.Water;
+      const adjWaterS = cellKindAt(x, z + 1) === TerrainKind.Water;
+      const adjWaterW = cellKindAt(x - 1, z) === TerrainKind.Water;
+      const adjWaterE = cellKindAt(x + 1, z) === TerrainKind.Water;
+      const adjWater = adjWaterN || adjWaterS || adjWaterW || adjWaterE;
 
       switch (kind) {
         case TerrainKind.Road: {
@@ -54,11 +75,14 @@ export function buildTerrainVisuals(
           break;
         }
         case TerrainKind.Bridge: {
-          const isEdge =
-            Math.abs(x - 58) > 3.2 &&
-            Math.abs(x - 128) > 3.2 &&
-            Math.abs(x - 198) > 3.2;
-          c.setHex(isEdge ? 0xb59b62 : 0x76818e);
+          c.setHex(adjWater ? 0xb59b62 : 0x76818e);
+          // Add 3D bridge guardrails on outer bridge edges bordering water
+          if ((x + z) % 2 === 0) {
+            if (adjWaterN) railCoords.push(x, h, z - 0.42, 0);
+            if (adjWaterS) railCoords.push(x, h, z + 0.42, 0);
+            if (adjWaterW) railCoords.push(x - 0.42, h, z, Math.PI * 0.5);
+            if (adjWaterE) railCoords.push(x + 0.42, h, z, Math.PI * 0.5);
+          }
           break;
         }
         case TerrainKind.Forest:
@@ -76,13 +100,30 @@ export function buildTerrainVisuals(
           c.setHex(0x7c776b);
           c.offsetHSL(0, 0, elevShade * 0.9);
           break;
-        case TerrainKind.Water:
+        case TerrainKind.Water: {
           c.setHex(0x285670);
+          // Emit a crisp water surface quad strictly over this water cell only
+          // (inset 0.05 tiles when bordering land so blue never smears onto passable grass!)
+          const x0 = x - 0.5 + (adjWaterW ? 0 : 0.06);
+          const x1 = x + 0.5 - (adjWaterE ? 0 : 0.06);
+          const z0 = z - 0.5 + (adjWaterN ? 0 : 0.06);
+          const z1 = z + 0.5 - (adjWaterS ? 0 : 0.06);
+          const wy = 0.28;
+          waterPositions.push(
+            x0, wy, z0, x0, wy, z1, x1, wy, z1,
+            x0, wy, z0, x1, wy, z1, x1, wy, z0
+          );
           break;
+        }
         case TerrainKind.Open:
         default:
-          c.setHex(0x5d9444);
-          c.offsetHSL(0, 0.03, checker + elevShade);
+          if (adjWater) {
+            // Crisp sandy/rocky riverbank embankment matching exact passable edge
+            c.setHex(0x8a8168);
+          } else {
+            c.setHex(0x5d9444);
+            c.offsetHSL(0, 0.03, checker + elevShade);
+          }
           break;
       }
 
@@ -103,24 +144,44 @@ export function buildTerrainVisuals(
   terrainMesh.receiveShadow = false;
   group.add(terrainMesh);
 
-  // Vibrant Red Alert 2 river water surface plane inset to exact terrain bounds
-  const waterGeo = new THREE.PlaneGeometry(segX, segZ);
-  waterGeo.rotateX(-Math.PI * 0.5);
-  waterGeo.translate(segX * 0.5, 0.25, segZ * 0.5);
-  const waterMat = new THREE.MeshPhongMaterial({
-    color: 0x1e7eb8,
-    emissive: 0x0a2942,
-    specular: 0x7cc8f8,
-    shininess: 48,
-    transparent: true,
-    opacity: 0.84,
-  });
-  const waterMesh = new THREE.Mesh(waterGeo, waterMat);
-  group.add(waterMesh);
+  // Per-cell exact river water surface mesh (zero bleed onto land/bridges!)
+  if (waterPositions.length > 0) {
+    const waterGeo = new THREE.BufferGeometry();
+    waterGeo.setAttribute('position', new THREE.Float32BufferAttribute(waterPositions, 3));
+    waterGeo.computeVertexNormals();
+    const waterMat = new THREE.MeshPhongMaterial({
+      color: 0x1e86c4,
+      emissive: 0x0a2942,
+      specular: 0x8ad4ff,
+      shininess: 52,
+      transparent: true,
+      opacity: 0.9,
+    });
+    const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+    group.add(waterMesh);
+  }
+
+  // Instanced 3D bridge guardrails
+  const railCount = Math.floor(railCoords.length / 4);
+  if (railCount > 0) {
+    const railMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    const railMesh = new THREE.InstancedMesh(bridgeRailGeo, railMat, railCount);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < railCount; i++) {
+      const o = i * 4;
+      dummy.position.set(railCoords[o], railCoords[o + 1], railCoords[o + 2]);
+      dummy.rotation.set(0, railCoords[o + 3], 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      railMesh.setMatrixAt(i, dummy.matrix);
+    }
+    railMesh.instanceMatrix.needsUpdate = true;
+    group.add(railMesh);
+  }
 
   // Crisp map frame border
-  const borderGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(mapWidth, 0.4, mapHeight));
-  borderGeo.translate(mapWidth * 0.5, 0.2, mapHeight * 0.5);
+  const borderGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(segX, 0.4, segZ));
+  borderGeo.translate(segX * 0.5, 0.2, segZ * 0.5);
   const borderLines = new THREE.LineSegments(
     borderGeo,
     new THREE.LineBasicMaterial({ color: 0x3b4d63 })
@@ -136,10 +197,8 @@ export function buildTerrainVisuals(
 
   const dummy = new THREE.Object3D();
   const visibleColor = new THREE.Color(0xffffff);
-  // Cool dark blue-green shroud tint matching dimmed slate-blue shroud ground
   const shroudColor = new THREE.Color(0x6c8ca3);
 
-  // Pre-build matrices once for fast indexed reuse
   const treeMatrices = new Float32Array(treeCount * 16);
   for (let i = 0; i < treeCount; i++) {
     const o = i * 6;
@@ -166,7 +225,6 @@ export function buildTerrainVisuals(
     const showAll = omniscient || !fowEnabled || fowGrid.length < mapWidth * mapHeight;
     let sig = showAll ? -2 : 17;
     if (!showAll) {
-      // Sample every tree cell's FoW state to detect any visibility change with zero allocs
       for (let i = 0; i < treeCount; i++) {
         sig = ((sig * 31) + fowGrid[treeData[i * 6 + 5]]) | 0;
       }
@@ -177,7 +235,7 @@ export function buildTerrainVisuals(
     let out = 0;
     for (let i = 0; i < treeCount; i++) {
       const state = showAll ? FowState.Visible : (fowGrid[treeData[i * 6 + 5]] as FowState);
-      if (state === FowState.Unexplored) continue; // Hide completely in unexplored black FoW!
+      if (state === FowState.Unexplored) continue;
       scratchMat.fromArray(treeMatrices, i * 16);
       treeMesh.setMatrixAt(out, scratchMat);
       treeMesh.setColorAt(out, state === FowState.Visible ? visibleColor : shroudColor);

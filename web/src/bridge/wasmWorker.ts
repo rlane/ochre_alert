@@ -25,7 +25,8 @@ export type WorkerInboundMessage =
   | { type: 'save_checkpoint'; reqId: number }
   | { type: 'set_paused'; reqId: number; paused: boolean }
   | { type: 'step_ticks'; reqId: number; count: number }
-  | { type: 'get_pathing_telemetry'; reqId: number };
+  | { type: 'get_pathing_telemetry'; reqId: number }
+  | { type: 'reset_motion_metrics'; reqId: number };
 
 export type WorkerOutboundMessage =
   | {
@@ -91,6 +92,7 @@ interface WasmSimBridgeInstance {
   is_paused?(): boolean;
   step_ticks?(count: number): void;
   pathing_telemetry_json?(): string;
+  reset_motion_metrics?(): void;
 }
 
 function readPointers(
@@ -335,6 +337,15 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         reqId: data.reqId,
         ok: true,
         json,
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'reset_motion_metrics') {
+      if (typeof activeSim.reset_motion_metrics === 'function') {
+        activeSim.reset_motion_metrics();
+      }
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
       } satisfies WorkerOutboundMessage);
     }
   } catch (err) {

@@ -94,8 +94,21 @@ interface InterpUnitSlot {
   prevZ: number;
   prevHull: number;
   prevTurret: number;
+  renderX: number;
+  renderY: number;
+  renderZ: number;
+  renderHull: number;
+  renderTurret: number;
   cur: NetUnitState;
   lastUpdateMs: number;
+  interpDurMs: number;
+}
+
+function lerpAngle(a: number, b: number, t: number): number {
+  let diff = b - a;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return a + diff * t;
 }
 
 interface ActiveBallistic {
@@ -155,7 +168,8 @@ export class NetClient implements ExternalCommandSink {
   private readonly queues = new Map<number, ProductionQueueItem[]>();
   private readonly activeShots: Array<NetShotFxEvent & { age: number }> = [];
   private readonly activeBallistics: ActiveBallistic[] = [];
-  private readonly interpWindowMs = 85;
+  private avgDeltaIntervalMs = 65;
+  private lastDeltaArrivalMs = 0;
 
   constructor(callbacks: NetClientCallbacks = {}) {
     this.callbacks = callbacks;
@@ -785,8 +799,11 @@ export class NetClient implements ExternalCommandSink {
     this.callbacks.onProductionQueues?.(this.queues);
 
     this.units.clear();
+    this.activeShots.length = 0;
+    this.activeBallistics.length = 0;
     const uCount = r.readU16();
     const now = performance.now();
+    this.lastDeltaArrivalMs = now;
     for (let i = 0; i < uCount; i++) {
       const u = readQuantizedUnit(r);
       this.units.set(u.entityId, {
@@ -795,8 +812,14 @@ export class NetClient implements ExternalCommandSink {
         prevZ: u.z,
         prevHull: u.hullHeading,
         prevTurret: u.turretHeading,
+        renderX: u.x,
+        renderY: u.y,
+        renderZ: u.z,
+        renderHull: u.hullHeading,
+        renderTurret: u.turretHeading,
         cur: u,
         lastUpdateMs: now,
+        interpDurMs: 75,
       });
     }
 
@@ -869,6 +892,14 @@ export class NetClient implements ExternalCommandSink {
     }
 
     const now = performance.now();
+    if (this.lastDeltaArrivalMs > 0) {
+      const dtArrival = now - this.lastDeltaArrivalMs;
+      if (dtArrival > 5 && dtArrival < 400) {
+        this.avgDeltaIntervalMs = this.avgDeltaIntervalMs * 0.8 + dtArrival * 0.2;
+      }
+    }
+    this.lastDeltaArrivalMs = now;
+    const adaptiveInterpMs = Math.max(55, Math.min(130, this.avgDeltaIntervalMs * 1.15));
 
     // 4. Units created / updated / destroyed
     const uCreated = r.readU16();
@@ -880,8 +911,14 @@ export class NetClient implements ExternalCommandSink {
         prevZ: u.z,
         prevHull: u.hullHeading,
         prevTurret: u.turretHeading,
+        renderX: u.x,
+        renderY: u.y,
+        renderZ: u.z,
+        renderHull: u.hullHeading,
+        renderTurret: u.turretHeading,
         cur: u,
         lastUpdateMs: now,
+        interpDurMs: adaptiveInterpMs,
       });
     }
 
@@ -919,11 +956,12 @@ export class NetClient implements ExternalCommandSink {
       if (mask & 0x80) rockets = r.readU8();
 
       if (slot && u) {
-        slot.prevX = u.x;
-        slot.prevY = u.y;
-        slot.prevZ = u.z;
-        slot.prevHull = u.hullHeading;
-        slot.prevTurret = u.turretHeading;
+        // Blend smoothly from currently rendered pose (eliminates jitter snaps / rubber-banding!)
+        slot.prevX = slot.renderX;
+        slot.prevY = slot.renderY;
+        slot.prevZ = slot.renderZ;
+        slot.prevHull = slot.renderHull;
+        slot.prevTurret = slot.renderTurret;
         u.x = nx;
         u.y = ny;
         u.z = nz;
@@ -937,6 +975,7 @@ export class NetClient implements ExternalCommandSink {
         u.flags = flags;
         u.rockets = rockets;
         slot.lastUpdateMs = now;
+        slot.interpDurMs = adaptiveInterpMs;
       }
     }
 
@@ -1108,10 +1147,36 @@ export class NetClient implements ExternalCommandSink {
     let uIdx = 0;
     for (const slot of this.units.values()) {
       const u = slot.cur;
-      const alpha = Math.max(0, Math.min(1, (now - slot.lastUpdateMs) / this.interpWindowMs));
-      const x = slot.prevX + (u.x - slot.prevX) * alpha;
-      const y = slot.prevY + (u.y - slot.prevY) * alpha;
-      const z = slot.prevZ + (u.z - slot.prevZ) * alpha;
+      const elapsedMs = Math.max(0, now - slot.lastUpdateMs);
+      const dur = Math.max(45, slot.interpDurMs);
+      let x: number;
+      let y: number;
+      let z: number;
+      let hull: number;
+      let turret: number;
+
+      if (elapsedMs <= dur) {
+        const alpha = elapsedMs / dur;
+        x = slot.prevX + (u.x - slot.prevX) * alpha;
+        y = slot.prevY + (u.y - slot.prevY) * alpha;
+        z = slot.prevZ + (u.z - slot.prevZ) * alpha;
+        hull = lerpAngle(slot.prevHull, u.hullHeading, alpha);
+        turret = lerpAngle(slot.prevTurret, u.turretHeading, alpha);
+      } else {
+        // Gentle capped velocity dead-reckoning (<= 110ms) bridges jitter bursts smoothly without teleporting
+        const extraSec = Math.min(0.11, (elapsedMs - dur) * 0.001);
+        x = u.x + u.vx * extraSec;
+        y = u.y;
+        z = u.z + u.vz * extraSec;
+        hull = u.hullHeading;
+        turret = u.turretHeading;
+      }
+
+      slot.renderX = x;
+      slot.renderY = y;
+      slot.renderZ = z;
+      slot.renderHull = hull;
+      slot.renderTurret = turret;
 
       const base = uIdx * UNIT_STRIDE_WORDS;
       uf32[base + UnitWord.PosX] = x;
@@ -1119,8 +1184,8 @@ export class NetClient implements ExternalCommandSink {
       uf32[base + UnitWord.PosZ] = z;
       uf32[base + UnitWord.VelX] = u.vx;
       uf32[base + UnitWord.VelZ] = u.vz;
-      uf32[base + UnitWord.HullHeading] = u.hullHeading;
-      uf32[base + UnitWord.TurretHeading] = u.turretHeading;
+      uf32[base + UnitWord.HullHeading] = hull;
+      uf32[base + UnitWord.TurretHeading] = turret;
       uf32[base + UnitWord.HpRatio] = u.hpRatio;
       uu32[base + UnitWord.EntityId] = u.entityId;
       uu32[base + UnitWord.MetaPacked] = packU8x4(u.kind, u.teamId, u.ownerId, u.rockets);

@@ -75,14 +75,16 @@ interface OrderRippleSlot {
 export class VfxLayer {
   public readonly group = new THREE.Group();
 
-  // 1. GPU Instanced Health / Construction Progress Bars (1 draw call!)
+  // 1. GPU Instanced Health / Construction / Team-Colored Segmented Garrison Bars (1 draw call!)
   private readonly barMesh: THREE.Mesh;
   private readonly barGeo: THREE.InstancedBufferGeometry;
   private readonly barMat: THREE.ShaderMaterial;
   private readonly barPosBuf = new Float32Array(MAX_HEALTH_BARS * 3);
-  private readonly barMetaBuf = new Float32Array(MAX_HEALTH_BARS * 4); // [ratio, width, height, mode(0=hp,1=build,2=garrison)]
+  private readonly barMetaBuf = new Float32Array(MAX_HEALTH_BARS * 4); // [ratio, width, height, mode+segs]
+  private readonly barColorBuf = new Float32Array(MAX_HEALTH_BARS * 3); // custom fill tint (used for team garrison bars)
   private readonly barPosAttr: THREE.InstancedBufferAttribute;
   private readonly barMetaAttr: THREE.InstancedBufferAttribute;
+  private readonly barColorAttr: THREE.InstancedBufferAttribute;
   private barCount = 0;
 
   // 2. Explosion Rings & Core Flashes
@@ -143,8 +145,11 @@ export class VfxLayer {
     this.barPosAttr.setUsage(THREE.DynamicDrawUsage);
     this.barMetaAttr = new THREE.InstancedBufferAttribute(this.barMetaBuf, 4);
     this.barMetaAttr.setUsage(THREE.DynamicDrawUsage);
+    this.barColorAttr = new THREE.InstancedBufferAttribute(this.barColorBuf, 3);
+    this.barColorAttr.setUsage(THREE.DynamicDrawUsage);
     this.barGeo.setAttribute('aWorldPos', this.barPosAttr);
     this.barGeo.setAttribute('aBarMeta', this.barMetaAttr);
+    this.barGeo.setAttribute('aBarColor', this.barColorAttr);
     this.barGeo.instanceCount = 0;
 
     this.barMat = new THREE.ShaderMaterial({
@@ -154,16 +159,19 @@ export class VfxLayer {
       },
       vertexShader: /* glsl */ `
         attribute vec3 aWorldPos;
-        attribute vec4 aBarMeta; // x=ratio, y=worldW, z=worldH, w=mode
+        attribute vec4 aBarMeta; // x=ratio, y=worldW, z=worldH, w=mode (0=hp, 1=build, >=2 = garrison segment count)
+        attribute vec3 aBarColor;
         uniform vec3 uCamRight;
         uniform vec3 uCamUp;
         varying vec2 vUv;
         varying float vRatio;
         varying float vMode;
+        varying vec3 vCustomColor;
         void main() {
           vUv = uv;
           vRatio = clamp(aBarMeta.x, 0.0, 1.0);
           vMode = aBarMeta.w;
+          vCustomColor = aBarColor;
           vec3 wp = aWorldPos
             + uCamRight * (position.x * aBarMeta.y)
             + uCamUp * (position.y * aBarMeta.z);
@@ -174,22 +182,35 @@ export class VfxLayer {
         varying vec2 vUv;
         varying float vRatio;
         varying float vMode;
+        varying vec3 vCustomColor;
         void main() {
           // Dark crisp border
-          if (vUv.x < 0.05 || vUv.x > 0.95 || vUv.y < 0.16 || vUv.y > 0.84) {
-            gl_FragColor = vec4(0.05, 0.08, 0.12, 0.92);
+          if (vUv.x < 0.04 || vUv.x > 0.96 || vUv.y < 0.14 || vUv.y > 0.86) {
+            gl_FragColor = vec4(0.05, 0.08, 0.12, 0.95);
             return;
           }
-          float innerX = (vUv.x - 0.05) / 0.9;
+          float innerX = (vUv.x - 0.04) / 0.92;
+          // Segmented garrison occupancy pips when vMode >= 2.0 (value = capacity segments)
+          if (vMode >= 2.0) {
+            float segs = floor(vMode + 0.5);
+            float cellPos = fract(innerX * segs);
+            if (cellPos < 0.09 || cellPos > 0.91) {
+              gl_FragColor = vec4(0.05, 0.08, 0.12, 0.94);
+              return;
+            }
+            if (innerX > vRatio) {
+              gl_FragColor = vec4(0.14, 0.19, 0.26, 0.85);
+              return;
+            }
+            gl_FragColor = vec4(vCustomColor, 0.98);
+            return;
+          }
           if (innerX > vRatio) {
             gl_FragColor = vec4(0.12, 0.16, 0.22, 0.82);
             return;
           }
           vec3 fillCol;
-          if (vMode > 1.5) {
-            // Garrison occupancy bar (cyan/white)
-            fillCol = vec3(0.35, 0.85, 1.0);
-          } else if (vMode > 0.5) {
+          if (vMode > 0.5) {
             // Construction progress bar (gold)
             fillCol = vec3(0.95, 0.74, 0.24);
           } else {
@@ -401,18 +422,23 @@ export class VfxLayer {
     ratio: number,
     worldW: number,
     worldH: number,
-    mode: 0 | 1 | 2 = 0
+    modeOrSegments = 0,
+    colorHex = 0x52c4ff
   ): void {
     if (this.barCount >= MAX_HEALTH_BARS) return;
     const i3 = this.barCount * 3;
     this.barPosBuf[i3] = x;
     this.barPosBuf[i3 + 1] = y;
     this.barPosBuf[i3 + 2] = z;
+    this.colorScratch.setHex(colorHex);
+    this.barColorBuf[i3] = this.colorScratch.r;
+    this.barColorBuf[i3 + 1] = this.colorScratch.g;
+    this.barColorBuf[i3 + 2] = this.colorScratch.b;
     const i4 = this.barCount * 4;
     this.barMetaBuf[i4] = ratio;
     this.barMetaBuf[i4 + 1] = worldW;
     this.barMetaBuf[i4 + 2] = worldH;
-    this.barMetaBuf[i4 + 3] = mode;
+    this.barMetaBuf[i4 + 3] = modeOrSegments;
     this.barCount++;
   }
 
@@ -425,6 +451,7 @@ export class VfxLayer {
     this.barGeo.instanceCount = this.barCount;
     this.barPosAttr.needsUpdate = true;
     this.barMetaAttr.needsUpdate = true;
+    this.barColorAttr.needsUpdate = true;
   }
 
   public spawnOrderRipple(x: number, z: number, attack = false): void {

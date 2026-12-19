@@ -161,7 +161,7 @@ export function createTacticalIconAtlas(): THREE.CanvasTexture {
     ctx.closePath();
     fillAndOutline(10);
 
-    // Dark hollow center so empty ammo reads instantly
+    // Dark hollow center + vivid crimson reload-warning cross bar so empty ammo reads instantly
     ctx.beginPath();
     ctx.moveTo(cx, cy - r * 0.58);
     ctx.lineTo(cx + r * 0.52, cy + r * 0.12);
@@ -170,6 +170,13 @@ export function createTacticalIconAtlas(): THREE.CanvasTexture {
     ctx.closePath();
     ctx.fillStyle = '#0b1018';
     ctx.fill();
+
+    ctx.strokeStyle = '#ff3b3b';
+    ctx.lineWidth = 9;
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.46, cy - r * 0.42);
+    ctx.lineTo(cx + r * 0.46, cy + r * 0.5);
+    ctx.stroke();
   });
 
   // 6: Barracks — fortified square with twin chevron bars

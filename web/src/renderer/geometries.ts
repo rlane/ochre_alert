@@ -7,9 +7,6 @@ import * as THREE from 'three';
  *   +X = Forward (so rotation.y = -heading aligns directly with atan2(dz, dx))
  *   +Y = Up (base rests at y = 0)
  *   +Z = Right
- *
- * Each geometry has baked vertex colors (neutral shading/accent tint) so Three.js
- * InstancedMesh instanceColor multiplies cleanly to show bold team colors!
  */
 
 interface ColoredPart {
@@ -87,135 +84,158 @@ export interface LowPolyGeometrySet {
   heliBody: THREE.BufferGeometry;
   heliRotor: THREE.BufferGeometry;
   heliShadow: THREE.BufferGeometry;
-  heliAmmoPip: THREE.BufferGeometry;
+  heliAmmoPods: THREE.BufferGeometry;
+  heliEmptyBeacon: THREE.BufferGeometry;
   barracks: THREE.BufferGeometry;
   factory: THREE.BufferGeometry;
   helipad: THREE.BufferGeometry;
   civilianSmall: THREE.BufferGeometry;
   civilianLarge: THREE.BufferGeometry;
+  garrisonFlag: THREE.BufferGeometry;
   scrap: THREE.BufferGeometry;
   tree: THREE.BufferGeometry;
+  bridgeRail: THREE.BufferGeometry;
   selectionRing: THREE.BufferGeometry;
 }
 
 export function createLowPolyGeometries(): LowPolyGeometrySet {
-  // 1. Engineer: bright hard-hat, chunky coveralls, backpack, carried wrench
+  // 1. Engineer: yellow hard-hat, chunky coveralls, yellow tool backpack, wrench (+X)
   const engineer = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(0.45, 0.72, 0.52), color: 0xffffff, ty: 0.42 }, // Torso (takes team color)
-    { geo: new THREE.BoxGeometry(0.32, 0.45, 0.44), color: 0xffe066, tx: -0.26, ty: 0.48 }, // Tool backpack
-    { geo: new THREE.CylinderGeometry(0.28, 0.3, 0.22, 6), color: 0xffd43b, ty: 0.92 }, // Yellow hard hat
-    { geo: new THREE.BoxGeometry(0.55, 0.12, 0.12), color: 0xd0d7de, tx: 0.34, ty: 0.45 }, // Wrench forward (+X)
+    { geo: new THREE.BoxGeometry(0.46, 0.72, 0.54), color: 0xffffff, ty: 0.42 },
+    { geo: new THREE.BoxGeometry(0.32, 0.46, 0.44), color: 0xffe066, tx: -0.26, ty: 0.48 },
+    { geo: new THREE.CylinderGeometry(0.29, 0.31, 0.24, 6), color: 0xffd43b, ty: 0.94 },
+    { geo: new THREE.BoxGeometry(0.58, 0.13, 0.13), color: 0xd8e0ea, tx: 0.35, ty: 0.46 },
   ]);
 
-  // 2. Infantry: chunky armored trooper with helmet and weapon pointing +X
+  // 2. Infantry: armored trooper torso, helmet, dark rifle/bazooka pointing +X
   const infantry = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(0.46, 0.68, 0.56), color: 0xffffff, ty: 0.4 }, // Armored vest (team color)
-    { geo: new THREE.BoxGeometry(0.36, 0.32, 0.38), color: 0xdfe6ee, ty: 0.88 }, // Helmet
-    { geo: new THREE.BoxGeometry(0.85, 0.14, 0.14), color: 0x3b4252, tx: 0.35, ty: 0.52, tz: 0.18 }, // Rifle/Bazooka
+    { geo: new THREE.BoxGeometry(0.48, 0.7, 0.58), color: 0xffffff, ty: 0.41 },
+    { geo: new THREE.BoxGeometry(0.38, 0.34, 0.4), color: 0xe6edf5, ty: 0.9 },
+    { geo: new THREE.BoxGeometry(0.88, 0.15, 0.15), color: 0x2e3440, tx: 0.36, ty: 0.54, tz: 0.19 },
   ]);
 
-  // 3. Fortified Sandbag Ring (entrenchment ring around fortified infantry)
-  const sandbagParts: ColoredPart[] = [];
+  // 3. Fortified Sandbag Ring: unmistakable chunky circular tan sandbag wall + dark trench base
+  const sandbagParts: ColoredPart[] = [
+    { geo: new THREE.CylinderGeometry(0.86, 0.92, 0.08, 10), color: 0x4c4031, ty: 0.04 },
+  ];
   const segs = 8;
   for (let i = 0; i < segs; i++) {
     const a = (i / segs) * Math.PI * 2;
     sandbagParts.push({
-      geo: new THREE.BoxGeometry(0.32, 0.34, 0.58),
-      color: i % 2 === 0 ? 0xd8c196 : 0xc4aa78,
-      tx: Math.cos(a) * 0.72,
-      ty: 0.17,
-      tz: Math.sin(a) * 0.72,
+      geo: new THREE.BoxGeometry(0.36, 0.4, 0.62),
+      color: i % 2 === 0 ? 0xe3cb9c : 0xcfb27c,
+      tx: Math.cos(a) * 0.76,
+      ty: 0.22,
+      tz: Math.sin(a) * 0.76,
       ry: -a,
     });
   }
   const sandbagRing = mergeColoredParts(sandbagParts);
 
-  // 4. Tank Hull: wide chunky treads + sloped RA2 main chassis (+X forward)
+  // 4. Tank Hull (+X forward): clear sloped white/steel nose glacis & headlights vs dark rear engine deck
   const tankHull = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(2.15, 0.46, 0.42), color: 0x3b4048, ty: 0.24, tz: -0.68 }, // Left tread
-    { geo: new THREE.BoxGeometry(2.15, 0.46, 0.42), color: 0x3b4048, ty: 0.24, tz: 0.68 }, // Right tread
-    { geo: new THREE.BoxGeometry(1.9, 0.48, 1.15), color: 0xffffff, ty: 0.48 }, // Main hull (team color)
-    { geo: new THREE.BoxGeometry(0.48, 0.32, 1.05), color: 0xd8e0ea, tx: 0.9, ty: 0.42 }, // Front glacis
-    { geo: new THREE.BoxGeometry(0.45, 0.24, 0.9), color: 0x6c757d, tx: -0.78, ty: 0.68 }, // Rear engine deck
+    { geo: new THREE.BoxGeometry(2.2, 0.48, 0.44), color: 0x333840, ty: 0.24, tz: -0.7 }, // Left tread
+    { geo: new THREE.BoxGeometry(2.2, 0.48, 0.44), color: 0x333840, ty: 0.24, tz: 0.7 }, // Right tread
+    { geo: new THREE.BoxGeometry(1.9, 0.5, 1.18), color: 0xffffff, ty: 0.5 }, // Main hull (team color)
+    { geo: new THREE.BoxGeometry(0.56, 0.34, 1.12), color: 0xedf2f7, tx: 0.94, ty: 0.44 }, // Bright front glacis (+X nose)
+    { geo: new THREE.BoxGeometry(0.14, 0.14, 0.22), color: 0xfff3bf, tx: 1.18, ty: 0.56, tz: -0.38 }, // Left headlight
+    { geo: new THREE.BoxGeometry(0.14, 0.14, 0.22), color: 0xfff3bf, tx: 1.18, ty: 0.56, tz: 0.38 }, // Right headlight
+    { geo: new THREE.BoxGeometry(0.56, 0.26, 0.96), color: 0x434a54, tx: -0.78, ty: 0.7 }, // Dark rear engine louvers (-X)
   ]);
 
-  // 5. Tank Turret: independent rotating turret + heavy cannon barrel pointing +X
+  // 5. Tank Turret (+X barrel): chunky turret + unmistakably long steel cannon & bright muzzle brake
   const tankTurret = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(1.08, 0.44, 0.98), color: 0xffffff, tx: -0.05, ty: 0.94 }, // Turret block (team color)
-    { geo: new THREE.BoxGeometry(0.42, 0.16, 0.42), color: 0xced4da, tx: -0.2, ty: 1.2 }, // Commander cupola
-    { geo: new THREE.CylinderGeometry(0.11, 0.13, 1.55, 6), color: 0xc2cbd4, tx: 1.12, ty: 0.96, rz: Math.PI * 0.5 }, // Main barrel (+X)
-    { geo: new THREE.CylinderGeometry(0.16, 0.16, 0.24, 6), color: 0x495057, tx: 1.88, ty: 0.96, rz: Math.PI * 0.5 }, // Muzzle brake
+    { geo: new THREE.BoxGeometry(1.12, 0.46, 1.02), color: 0xffffff, tx: -0.06, ty: 0.96 },
+    { geo: new THREE.BoxGeometry(0.44, 0.18, 0.44), color: 0xd8e0ea, tx: -0.22, ty: 1.24 },
+    { geo: new THREE.CylinderGeometry(0.13, 0.15, 1.78, 6), color: 0xd0d8e2, tx: 1.22, ty: 0.98, rz: Math.PI * 0.5 },
+    { geo: new THREE.CylinderGeometry(0.19, 0.19, 0.28, 6), color: 0x2b303a, tx: 2.12, ty: 0.98, rz: Math.PI * 0.5 },
   ]);
 
-  // 6. Helicopter Body: sleek gunship fuselage, glass canopy, stub wings w/ rocket pods, tail boom (+X forward)
+  // 6. Helicopter Body (+X forward): sleek gunship fuselage, cyan canopy, twin stub wings, tail boom
   const heliBody = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(1.95, 0.64, 0.84), color: 0xffffff, ty: 0.45 }, // Fuselage (team color)
-    { geo: new THREE.BoxGeometry(0.75, 0.42, 0.68), color: 0x80d8ff, tx: 1.02, ty: 0.42 }, // Tinted cockpit canopy
-    { geo: new THREE.BoxGeometry(1.7, 0.24, 0.26), color: 0xe6edf5, tx: -1.6, ty: 0.52 }, // Tail boom
-    { geo: new THREE.BoxGeometry(0.32, 0.68, 0.16), color: 0xffffff, tx: -2.38, ty: 0.78 }, // Tail fin
-    { geo: new THREE.BoxGeometry(0.48, 0.14, 2.2), color: 0xd0d9e4, tx: 0.12, ty: 0.36 }, // Stub weapon wings
-    { geo: new THREE.CylinderGeometry(0.18, 0.18, 0.72, 6), color: 0x495057, tx: 0.22, ty: 0.24, tz: -0.92, rz: Math.PI * 0.5 }, // Left rocket pod
-    { geo: new THREE.CylinderGeometry(0.18, 0.18, 0.72, 6), color: 0x495057, tx: 0.22, ty: 0.24, tz: 0.92, rz: Math.PI * 0.5 }, // Right rocket pod
-    { geo: new THREE.CylinderGeometry(0.14, 0.16, 0.36, 6), color: 0x343a40, ty: 0.88 }, // Rotor mast
+    { geo: new THREE.BoxGeometry(1.98, 0.66, 0.86), color: 0xffffff, ty: 0.46 },
+    { geo: new THREE.BoxGeometry(0.78, 0.44, 0.7), color: 0x8be9fd, tx: 1.04, ty: 0.43 },
+    { geo: new THREE.BoxGeometry(1.72, 0.24, 0.26), color: 0xe6edf5, tx: -1.62, ty: 0.54 },
+    { geo: new THREE.BoxGeometry(0.34, 0.72, 0.16), color: 0xffffff, tx: -2.4, ty: 0.8 },
+    { geo: new THREE.BoxGeometry(0.52, 0.16, 2.3), color: 0xd0d9e4, tx: 0.14, ty: 0.36 },
+    { geo: new THREE.CylinderGeometry(0.2, 0.2, 0.76, 6), color: 0x3b424c, tx: 0.24, ty: 0.24, tz: -0.98, rz: Math.PI * 0.5 },
+    { geo: new THREE.CylinderGeometry(0.2, 0.2, 0.76, 6), color: 0x3b424c, tx: 0.24, ty: 0.24, tz: 0.98, rz: Math.PI * 0.5 },
+    { geo: new THREE.CylinderGeometry(0.14, 0.16, 0.36, 6), color: 0x2b303a, ty: 0.9 },
   ]);
 
   // 7. Helicopter Spinning Rotor
   const heliRotor = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(3.5, 0.06, 0.18), color: 0x2b303a, ty: 1.06 },
-    { geo: new THREE.BoxGeometry(0.18, 0.06, 3.5), color: 0x2b303a, ty: 1.06 },
+    { geo: new THREE.BoxGeometry(3.6, 0.06, 0.2), color: 0x242933, ty: 1.08 },
+    { geo: new THREE.BoxGeometry(0.2, 0.06, 3.6), color: 0x242933, ty: 1.08 },
   ]);
 
-  // 8. Helicopter Ground Shadow (flat dark disc rendered on ground beneath aircraft)
-  const heliShadow = new THREE.CircleGeometry(1.35, 12);
+  // 8. Helicopter Ground Shadow
+  const heliShadow = new THREE.CircleGeometry(1.4, 14);
   heliShadow.rotateX(-Math.PI * 0.5);
 
-  // 9. Helicopter Rocket-Pod Ammo Indicator Bar (rendered above/behind rotor mast)
-  const heliAmmoPip = new THREE.BoxGeometry(0.28, 0.22, 1.35);
+  // 9a. Helicopter Loaded Rocket-Pod Glow Caps (twin bold amber pods visible on wings + overhead bar)
+  const heliAmmoPods = mergeColoredParts([
+    { geo: new THREE.BoxGeometry(0.62, 0.34, 0.34), color: 0xffd43b, tx: 0.46, ty: 0.28, tz: -0.98 },
+    { geo: new THREE.BoxGeometry(0.62, 0.34, 0.34), color: 0xffd43b, tx: 0.46, ty: 0.28, tz: 0.98 },
+    { geo: new THREE.BoxGeometry(0.32, 0.26, 1.45), color: 0xffc300, tx: -0.1, ty: 1.55 },
+  ]);
 
-  // 10. Barracks (4x4): fortified concrete infantry hub + team roof stripe + comms antenna
+  // 9b. Helicopter Empty-Ammo Reload Warning Beacon (vivid crimson/white pulsing diamond over rotor)
+  const heliEmptyBeacon = mergeColoredParts([
+    { geo: new THREE.OctahedronGeometry(0.52, 0), color: 0xff2e2e, ty: 1.85 },
+    { geo: new THREE.BoxGeometry(0.18, 0.56, 0.18), color: 0xffffff, ty: 1.85 },
+  ]);
+
+  // 10. Barracks (4x4)
   const barracks = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(3.8, 0.35, 3.8), color: 0x6c757d, ty: 0.18 }, // Foundation pad
-    { geo: new THREE.BoxGeometry(3.3, 1.65, 2.9), color: 0xd6dce3, ty: 1.15 }, // Main concrete hall
-    { geo: new THREE.BoxGeometry(3.4, 0.45, 1.4), color: 0xffffff, ty: 2.15 }, // Bold team-colored roof crest
-    { geo: new THREE.BoxGeometry(1.2, 1.1, 0.8), color: 0x343a40, tx: 1.35, ty: 0.85 }, // Deployment doorway
-    { geo: new THREE.CylinderGeometry(0.08, 0.12, 2.2, 5), color: 0xadb5bd, tx: -1.1, ty: 2.7, tz: -0.9 }, // Comms mast
+    { geo: new THREE.BoxGeometry(3.8, 0.35, 3.8), color: 0x6c757d, ty: 0.18 },
+    { geo: new THREE.BoxGeometry(3.3, 1.65, 2.9), color: 0xd6dce3, ty: 1.15 },
+    { geo: new THREE.BoxGeometry(3.4, 0.45, 1.4), color: 0xffffff, ty: 2.15 },
+    { geo: new THREE.BoxGeometry(1.2, 1.1, 0.8), color: 0x343a40, tx: 1.35, ty: 0.85 },
+    { geo: new THREE.CylinderGeometry(0.08, 0.12, 2.2, 5), color: 0xadb5bd, tx: -1.1, ty: 2.7, tz: -0.9 },
   ]);
 
-  // 11. Factory (5x5): heavy War Factory with bay doors, sawtooth roof, twin smokestacks
+  // 11. Factory (5x5)
   const factory = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(5.0, 0.35, 5.0), color: 0x5c646d, ty: 0.18 }, // Concrete apron
-    { geo: new THREE.BoxGeometry(4.4, 2.2, 4.1), color: 0xcbd3dc, ty: 1.4 }, // Main assembly hall
-    { geo: new THREE.BoxGeometry(4.5, 0.55, 1.6), color: 0xffffff, ty: 2.7, tz: -0.6 }, // Team roof gantry 1
-    { geo: new THREE.BoxGeometry(4.5, 0.55, 1.2), color: 0xffffff, ty: 2.6, tz: 1.0 }, // Team roof gantry 2
-    { geo: new THREE.BoxGeometry(0.7, 1.5, 2.1), color: 0x2b303a, tx: 2.0, ty: 1.05 }, // Tank egress bay
-    { geo: new THREE.CylinderGeometry(0.28, 0.36, 2.4, 7), color: 0x495057, tx: -1.5, ty: 3.1, tz: -1.3 }, // Smokestack 1
-    { geo: new THREE.CylinderGeometry(0.28, 0.36, 2.0, 7), color: 0x495057, tx: -1.5, ty: 2.9, tz: -0.4 }, // Smokestack 2
+    { geo: new THREE.BoxGeometry(5.0, 0.35, 5.0), color: 0x5c646d, ty: 0.18 },
+    { geo: new THREE.BoxGeometry(4.4, 2.2, 4.1), color: 0xcbd3dc, ty: 1.4 },
+    { geo: new THREE.BoxGeometry(4.5, 0.55, 1.6), color: 0xffffff, ty: 2.7, tz: -0.6 },
+    { geo: new THREE.BoxGeometry(4.5, 0.55, 1.2), color: 0xffffff, ty: 2.6, tz: 1.0 },
+    { geo: new THREE.BoxGeometry(0.7, 1.5, 2.1), color: 0x2b303a, tx: 2.0, ty: 1.05 },
+    { geo: new THREE.CylinderGeometry(0.28, 0.36, 2.4, 7), color: 0x495057, tx: -1.5, ty: 3.1, tz: -1.3 },
+    { geo: new THREE.CylinderGeometry(0.28, 0.36, 2.0, 7), color: 0x495057, tx: -1.5, ty: 2.9, tz: -0.4 },
   ]);
 
-  // 12. Helipad (4x4): octagonal raised landing deck + yellow H marking + control shack
+  // 12. Helipad (4x4)
   const helipad = mergeColoredParts([
-    { geo: new THREE.CylinderGeometry(2.15, 2.35, 0.45, 8), color: 0x6c757d, ty: 0.22 }, // Octagon deck
-    { geo: new THREE.CylinderGeometry(1.75, 1.75, 0.08, 8), color: 0x3b424c, ty: 0.48 }, // Tarmac pad
-    { geo: new THREE.BoxGeometry(1.4, 0.1, 0.26), color: 0xffd43b, ty: 0.52, tz: -0.55 }, // H left bar
-    { geo: new THREE.BoxGeometry(1.4, 0.1, 0.26), color: 0xffd43b, ty: 0.52, tz: 0.55 }, // H right bar
-    { geo: new THREE.BoxGeometry(0.26, 0.1, 1.15), color: 0xffd43b, ty: 0.52 }, // H crossbar
-    { geo: new THREE.BoxGeometry(0.95, 1.1, 1.2), color: 0xffffff, tx: -1.65, ty: 0.85, tz: -1.2 }, // Team control booth
+    { geo: new THREE.CylinderGeometry(2.15, 2.35, 0.45, 8), color: 0x6c757d, ty: 0.22 },
+    { geo: new THREE.CylinderGeometry(1.75, 1.75, 0.08, 8), color: 0x3b424c, ty: 0.48 },
+    { geo: new THREE.BoxGeometry(1.4, 0.1, 0.26), color: 0xffd43b, ty: 0.52, tz: -0.55 },
+    { geo: new THREE.BoxGeometry(1.4, 0.1, 0.26), color: 0xffd43b, ty: 0.52, tz: 0.55 },
+    { geo: new THREE.BoxGeometry(0.26, 0.1, 1.15), color: 0xffd43b, ty: 0.52 },
+    { geo: new THREE.BoxGeometry(0.95, 1.1, 1.2), color: 0xffffff, tx: -1.65, ty: 0.85, tz: -1.2 },
   ]);
 
-  // 13. Civilian Small House (European town house w/ terracotta pitched roof)
+  // 13. Civilian Small House
   const civilianSmall = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(2.4, 1.55, 2.2), color: 0xe9dec9, ty: 0.78 }, // Warm stucco walls
-    { geo: new THREE.ConeGeometry(1.88, 1.15, 4), color: 0xc95a3d, ty: 2.12, ry: Math.PI * 0.25 }, // Terracotta roof
-    { geo: new THREE.BoxGeometry(0.32, 0.75, 0.32), color: 0x8d6e63, tx: -0.65, ty: 2.15, tz: -0.4 }, // Chimney
+    { geo: new THREE.BoxGeometry(2.4, 1.55, 2.2), color: 0xe9dec9, ty: 0.78 },
+    { geo: new THREE.ConeGeometry(1.88, 1.15, 4), color: 0xc95a3d, ty: 2.12, ry: Math.PI * 0.25 },
+    { geo: new THREE.BoxGeometry(0.32, 0.75, 0.32), color: 0x8d6e63, tx: -0.65, ty: 2.15, tz: -0.4 },
   ]);
 
-  // 14. Civilian Large Urban Block (multi-story town hall / warehouse)
+  // 14. Civilian Large Urban Block
   const civilianLarge = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(4.2, 2.8, 3.4), color: 0xd5cfc4, ty: 1.4 }, // Main building block
-    { geo: new THREE.BoxGeometry(4.4, 0.35, 3.6), color: 0x6d7987, ty: 2.92 }, // Slate cornice/roof
-    { geo: new THREE.BoxGeometry(1.2, 0.65, 1.1), color: 0x8d99ae, tx: -0.9, ty: 3.35, tz: 0.4 }, // Roof HVAC
-    { geo: new THREE.BoxGeometry(3.8, 0.42, 3.48), color: 0x3b4856, ty: 1.9 }, // Window band upper
-    { geo: new THREE.BoxGeometry(3.8, 0.42, 3.48), color: 0x3b4856, ty: 1.0 }, // Window band lower
+    { geo: new THREE.BoxGeometry(4.2, 2.8, 3.4), color: 0xd5cfc4, ty: 1.4 },
+    { geo: new THREE.BoxGeometry(4.4, 0.35, 3.6), color: 0x6d7987, ty: 2.92 },
+    { geo: new THREE.BoxGeometry(1.2, 0.65, 1.1), color: 0x8d99ae, tx: -0.9, ty: 3.35, tz: 0.4 },
+    { geo: new THREE.BoxGeometry(3.8, 0.42, 3.48), color: 0x3b4856, ty: 1.9 },
+    { geo: new THREE.BoxGeometry(3.8, 0.42, 3.48), color: 0x3b4856, ty: 1.0 },
+  ]);
+
+  // 14b. Civilian Garrison Rooftop Team Flag (pole + bold team-colored banner!)
+  const garrisonFlag = mergeColoredParts([
+    { geo: new THREE.CylinderGeometry(0.08, 0.08, 2.4, 5), color: 0xe2e8f0, ty: 1.2 },
+    { geo: new THREE.BoxGeometry(1.55, 0.85, 0.14), color: 0xffffff, tx: 0.82, ty: 1.92 },
   ]);
 
   // 15. Scrap Wreckage Pile
@@ -225,14 +245,20 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     { geo: new THREE.CylinderGeometry(0.12, 0.12, 0.95, 5), color: 0x5c646d, tx: -0.18, ty: 0.28, rz: 1.1 },
   ]);
 
-  // 16. Stealth Forest Pine Tree (chunky stacked conifer)
+  // 16. Stealth Forest Pine Tree
   const tree = mergeColoredParts([
     { geo: new THREE.CylinderGeometry(0.16, 0.24, 0.85, 5), color: 0x6b4c35, ty: 0.42 },
     { geo: new THREE.ConeGeometry(1.15, 1.85, 6), color: 0x2a6f3f, ty: 1.55 },
     { geo: new THREE.ConeGeometry(0.85, 1.55, 6), color: 0x36874e, ty: 2.5 },
   ]);
 
-  // 17. Selection Ring (crisp flat ring on ground plane)
+  // 17. Bridge Concrete Guardrail Post/Curb (marks exact passable bridge deck edge)
+  const bridgeRail = mergeColoredParts([
+    { geo: new THREE.BoxGeometry(0.95, 0.48, 0.28), color: 0xc2b280, ty: 0.24 },
+    { geo: new THREE.BoxGeometry(0.32, 0.56, 0.34), color: 0x495057, tx: -0.32, ty: 0.28 },
+  ]);
+
+  // 18. Selection Ring
   const selectionRing = new THREE.RingGeometry(0.95, 1.22, 16);
   selectionRing.rotateX(-Math.PI * 0.5);
 
@@ -245,14 +271,17 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     heliBody,
     heliRotor,
     heliShadow,
-    heliAmmoPip,
+    heliAmmoPods,
+    heliEmptyBeacon,
     barracks,
     factory,
     helipad,
     civilianSmall,
     civilianLarge,
+    garrisonFlag,
     scrap,
     tree,
+    bridgeRail,
     selectionRing,
   };
 }
