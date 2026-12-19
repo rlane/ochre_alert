@@ -361,6 +361,61 @@ pub fn micro_engineers(
             continue;
         }
 
+        // 2b. Capture visible neutral/enemy Oil Derricks (+1 credit/s team-wide!) with spare or
+        //     post-opening Engineers, cooperating with teammates already capturing the same Derrick.
+        let can_capture_derrick = eng_idx >= 1
+            || (!obs.my_buildings.is_empty()
+                && desired_next_building(obs, focus, allow_full_tech).is_none());
+        if can_capture_derrick {
+            let best_derrick = obs
+                .oil_derricks
+                .iter()
+                .filter(|d| {
+                    if d.team == obs.team_id {
+                        return false;
+                    }
+                    let d2 = dist_sq(eng.x, eng.z, d.x, d.z);
+                    if d2 > 185.0 * 185.0 {
+                        return false;
+                    }
+                    // Avoid walking an unprotected Engineer into hostile combat units guarding the Derrick
+                    // (enemy Engineers alone do not deter contesting the capture!).
+                    !obs.enemy_units.iter().any(|e| {
+                        !e.kind.is_air()
+                            && e.kind != UnitKind::Engineer
+                            && dist_sq(e.x, e.z, d.x, d.z) < 16.0 * 16.0
+                    })
+                })
+                .min_by(|a, b| {
+                    let score = |d: &ObservedBuilding| -> f32 {
+                        let dist = dist_sq(eng.x, eng.z, d.x, d.z).sqrt();
+                        // Strongly prioritize cooperating on a Derrick our team is already capturing!
+                        let coop_bonus =
+                            if d.is_capturing() && d.garrison_count == obs.team_id {
+                                -45.0
+                            } else {
+                                0.0
+                            };
+                        dist + coop_bonus
+                    };
+                    score(a).total_cmp(&score(b))
+                });
+
+            if let Some(derrick) = best_derrick {
+                if (!eng.is_busy && eng_since >= 40) || eng_since >= 90 {
+                    out_cmds.push(PlayerCommand::RepairOrAssist {
+                        player_id: obs.player_id,
+                        engineer_ids: vec![eng.id],
+                        building_id: derrick.id,
+                        shift_queue: false,
+                    });
+                    mem.last_order_tick.insert(eng.id, obs.tick);
+                }
+                assigned.insert(eng.id);
+                continue;
+            }
+        }
+
         // 3. Reclaim visible 50% vehicle/aircraft scrap (high-value Tank/Heli wrecks drop at the
         //    frontline, so dispatch idle Engineers up to 155 tiles while avoiding enemy Tanks and
         //    active enemy production-building blast zones).
@@ -1184,6 +1239,26 @@ fn pick_ground_combat_target(
         .filter(|e| {
             (!prefer_buildings || !e.kind.is_air())
                 && dist_sq(e.x, e.z, home_x, home_z) < 52.0 * 52.0
+        })
+        .min_by(|a, b| {
+            dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))
+        })
+    {
+        return (threat.x, threat.z);
+    }
+
+    // 1a. Defend nearby owned or actively capturing friendly Oil Derricks against raiders
+    if let Some(threat) = obs
+        .enemy_units
+        .iter()
+        .filter(|e| {
+            (!prefer_buildings || !e.kind.is_air())
+                && obs.oil_derricks.iter().any(|d| {
+                    (d.team == obs.team_id
+                        || (d.is_capturing() && d.garrison_count == obs.team_id))
+                        && dist_sq(d.x, d.z, home_x, home_z) < 95.0 * 95.0
+                        && dist_sq(e.x, e.z, d.x, d.z) < 24.0 * 24.0
+                })
         })
         .min_by(|a, b| {
             dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))

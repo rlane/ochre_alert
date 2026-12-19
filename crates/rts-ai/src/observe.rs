@@ -6,10 +6,10 @@
 //! or from a remote client's `ClientViewState` + `TerrainGrid` (`rts-soak`).
 
 use rts_sim::types::{
-    BuildingKind, FowState, UnitKind, BLDG_FLAG_ALIVE, BLDG_FLAG_RELOADING_HELI,
-    BLDG_FLAG_UNDER_CONSTRUCTION, NEUTRAL_ID, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED,
-    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING,
-    UNIT_FLAG_SHOOTING, UNIT_FLAG_WORKING,
+    BuildingKind, FowState, UnitKind, BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING,
+    BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_UNDER_CONSTRUCTION, NEUTRAL_ID, UNIT_FLAG_ALIVE,
+    UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO,
+    UNIT_FLAG_MOVING, UNIT_FLAG_SHOOTING, UNIT_FLAG_WORKING,
 };
 use rts_sim::{TerrainGrid, World};
 
@@ -105,6 +105,11 @@ impl ObservedBuilding {
     pub fn is_damaged(&self) -> bool {
         self.is_complete() && self.hp < self.max_hp * 0.94
     }
+
+    #[inline]
+    pub fn is_capturing(&self) -> bool {
+        (self.flags & BLDG_FLAG_CAPTURING) != 0
+    }
 }
 
 /// FoW-visible scrap pile record.
@@ -146,6 +151,8 @@ pub struct BotObservation<'a> {
     pub ally_buildings: Vec<ObservedBuilding>,
     pub enemy_buildings: Vec<ObservedBuilding>,
     pub civilian_buildings: Vec<ObservedBuilding>,
+    /// Indestructible Neutral/Team-owned Oil Derricks (secondary economic objectives).
+    pub oil_derricks: Vec<ObservedBuilding>,
     pub visible_scrap: Vec<ObservedScrap>,
 }
 
@@ -232,6 +239,7 @@ impl<'a> BotObservation<'a> {
         let mut ally_buildings = Vec::new();
         let mut enemy_buildings = Vec::new();
         let mut civilian_buildings = Vec::new();
+        let mut oil_derricks = Vec::new();
 
         let b = &world.buildings;
         for i in 0..b.len() {
@@ -249,14 +257,46 @@ impl<'a> BotObservation<'a> {
             let is_mine = b_owner == player_id;
             let is_friendly = b_team == team_id;
             let is_civ = kind.is_civilian();
+            let is_derrick = kind == BuildingKind::OilDerrick;
 
-            // Mask enemy garrison count & enemy civilian ownership unless friendly
-            let (masked_team, masked_owner, masked_garrison) = if is_civ && !is_friendly {
-                (NEUTRAL_ID, NEUTRAL_ID, 0)
+            // Mask enemy garrison count & enemy civilian ownership unless friendly;
+            // for OilDerrick, match the WASM/wire ABI (capture_progress in build_progress,
+            // capture_team in garrison_count, BLDG_FLAG_CAPTURING when visible/owned).
+            let (masked_team, masked_owner, masked_garrison, obs_progress, obs_flags) = if is_derrick
+            {
+                let live_vis = is_friendly
+                    || world.fow.state_at(team_id, b.pos_x[i], b.pos_z[i]) == FowState::Visible;
+                let active_cap =
+                    live_vis && b.capture_team[i] != NEUTRAL_ID && b.capture_progress[i] > 0.0;
+                if active_cap {
+                    (
+                        b_team,
+                        b_owner,
+                        b.capture_team[i],
+                        b.capture_progress[i],
+                        b.flags[i] | BLDG_FLAG_CAPTURING,
+                    )
+                } else {
+                    (
+                        b_team,
+                        b_owner,
+                        NEUTRAL_ID,
+                        1.0,
+                        b.flags[i] & !BLDG_FLAG_CAPTURING,
+                    )
+                }
+            } else if is_civ && !is_friendly {
+                (NEUTRAL_ID, NEUTRAL_ID, 0, b.build_progress[i], b.flags[i])
             } else if !is_friendly {
-                (b_team, b_owner, 0)
+                (b_team, b_owner, 0, b.build_progress[i], b.flags[i])
             } else {
-                (b_team, b_owner, b.garrison_count[i])
+                (
+                    b_team,
+                    b_owner,
+                    b.garrison_count[i],
+                    b.build_progress[i],
+                    b.flags[i],
+                )
             };
 
             let obs_b = ObservedBuilding {
@@ -268,15 +308,21 @@ impl<'a> BotObservation<'a> {
                 z: b.pos_z[i],
                 hp: b.hp[i],
                 max_hp: b.max_hp[i],
-                build_progress: b.build_progress[i],
+                build_progress: obs_progress,
                 garrison_count: masked_garrison,
-                flags: b.flags[i],
+                flags: obs_flags,
                 footprint_x: b.footprint_x[i],
                 footprint_z: b.footprint_z[i],
-                queue_len: if is_mine { b.queue[i].items.len() } else { 0 },
+                queue_len: if is_mine && !is_derrick {
+                    b.queue[i].items.len()
+                } else {
+                    0
+                },
             };
 
-            if is_civ {
+            if is_derrick {
+                oil_derricks.push(obs_b);
+            } else if is_civ {
                 civilian_buildings.push(obs_b);
             } else if is_mine {
                 my_buildings.push(obs_b);
@@ -320,6 +366,7 @@ impl<'a> BotObservation<'a> {
             ally_buildings,
             enemy_buildings,
             civilian_buildings,
+            oil_derricks,
             visible_scrap,
         }
     }

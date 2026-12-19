@@ -174,6 +174,7 @@ pub fn is_valid_build_site(
         && check_list(&obs.ally_buildings)
         && check_list(&obs.enemy_buildings)
         && check_list(&obs.civilian_buildings)
+        && check_list(&obs.oil_derricks)
 }
 
 /// Deterministic spiral search for a valid build site near `(anchor_x, anchor_z)`.

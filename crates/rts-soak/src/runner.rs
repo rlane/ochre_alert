@@ -316,18 +316,40 @@ pub async fn run_soak_scenario_full(scenario: &SoakScenario) -> SoakRunFullOutpu
     let mut anomaly_tracker = AnomalyTracker::default();
     let mut last_progress_tick = 0u32;
     let mut stalled_polls = 0u32;
+    let mut initial_derrick_count: Option<usize> = None;
+
+    let count_alive_derricks = |w: &World| -> usize {
+        let mut n = 0usize;
+        for i in 0..w.buildings.len() {
+            if (w.buildings.flags[i] & rts_sim::types::BLDG_FLAG_ALIVE) != 0
+                && w.buildings.kind[i] == rts_sim::types::BuildingKind::OilDerrick as u8
+            {
+                n += 1;
+            }
+        }
+        n
+    };
 
     loop {
         tokio::time::sleep(Duration::from_millis(90)).await;
         let m = server.metrics();
         let latest_tick_ms = m.tick_durations_ms.last().copied().unwrap_or(0.0);
-        if let Some(errs) = server.with_world(|w| {
+        if let Some(mut errs) = server.with_world(|w| {
             world_counters = w.counters.clone();
             anomaly_tracker.sample_world(w, latest_tick_ms);
-            audit_authoritative_world(w)
+            let alive_derricks = count_alive_derricks(w);
+            let expected = *initial_derrick_count.get_or_insert(alive_derricks);
+            let mut e = audit_authoritative_world(w);
+            if alive_derricks < expected {
+                e.push(format!(
+                    "tick={}: OilDerrick indestructibility violated ({alive_derricks} alive < {expected} initial)",
+                    w.tick
+                ));
+            }
+            e
         }) {
             if invariant_violations.len() < 32 {
-                invariant_violations.extend(errs);
+                invariant_violations.append(&mut errs);
             }
         }
 
@@ -413,7 +435,17 @@ pub async fn run_soak_scenario_full(scenario: &SoakScenario) -> SoakRunFullOutpu
         let s = format!(
             "t0_b={t0_b} t1_b={t1_b} t0_u={t0_u:?} t1_u={t1_u:?} t1_bldgs={t1_b_hp:?}"
         );
-        (audit_authoritative_world(w), w.counters.clone(), s)
+        let mut errs = audit_authoritative_world(w);
+        if let Some(expected) = initial_derrick_count {
+            let alive_derricks = count_alive_derricks(w);
+            if alive_derricks != expected {
+                errs.push(format!(
+                    "final tick={}: OilDerrick indestructibility violated ({alive_derricks} alive != {expected} initial)",
+                    w.tick
+                ));
+            }
+        }
+        (errs, w.counters.clone(), s)
     }) {
         world_counters = counters;
         invariant_violations.extend(errs);
@@ -562,6 +594,7 @@ pub async fn run_soak_scenario_full(scenario: &SoakScenario) -> SoakRunFullOutpu
         friendly_fire_hits: world_counters.friendly_fire_hits,
         scrap_spawned: world_counters.scrap_spawned,
         scrap_reclaimed: world_counters.scrap_collected,
+        derricks_captured: world_counters.derricks_captured,
         engineer_auto_respawns: world_counters.engineer_respawns,
         reconnects_completed: total_reconnects,
         baseline_parity_checks,

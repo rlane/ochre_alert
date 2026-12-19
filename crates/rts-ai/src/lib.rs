@@ -390,4 +390,42 @@ mod tests {
         assert!(world.counters.buildings_constructed >= 12);
         assert!(world.counters.scrap_spawned >= 1);
     }
+
+    #[test]
+    fn bot_captures_visible_oil_derrick_and_boosts_team_income() {
+        let mut world = World::new_match(MatchConfig::skirmish_1v1(99));
+        let (dx, dz) = (0..world.buildings.len())
+            .find(|&i| world.buildings.kind[i] == BuildingKind::OilDerrick as u8)
+            .map(|i| (world.buildings.pos_x[i], world.buildings.pos_z[i]))
+            .expect("match map should contain Oil Derricks");
+
+        // Give Player 0 a completed Barracks + 2 spare Engineers right near the Oil Derrick
+        let (bx, bz) = world
+            .terrain
+            .find_nearest_passable(UnitKind::Tank, dx - 10.0, dz, 10);
+        world.spawn_match_building(BuildingKind::Barracks, 0, 0, bx, bz, 1.0);
+        world.spawn_match_unit(UnitKind::Engineer, 0, 0, dx - 5.0, dz, 0.0);
+        world.spawn_match_unit(UnitKind::Engineer, 0, 0, dx - 5.0, dz + 2.0, 0.0);
+        let base_income = world.player_state(0).unwrap().passive_income_per_sec;
+
+        let mut bot0 = SkirmishBot::new(0, 0, BotDifficulty::Hard);
+        for _ in 0..1000 {
+            for cmd in bot0.think_player_commands(&world) {
+                world.apply_player_command(cmd);
+            }
+            world.step();
+            if world.counters.derricks_captured >= 1 {
+                break;
+            }
+        }
+        assert!(
+            world.counters.derricks_captured >= 1,
+            "AI bot should dispatch spare Engineers to cooperatively capture visible Oil Derrick"
+        );
+        let new_income = world.player_state(0).unwrap().passive_income_per_sec;
+        assert!(
+            new_income >= base_income + 0.99,
+            "Captured Oil Derrick must add +1.0 credit/s (before={base_income}, after={new_income})"
+        );
+    }
 }
