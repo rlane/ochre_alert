@@ -300,7 +300,7 @@ impl TerrainGrid {
             return true;
         }
         if self.river_sdf.len() == self.cells.len() {
-            if self.sample_river_sdf(x, z) < 0.0 {
+            if self.sample_river_sdf(x, z) < 0.35 {
                 return false;
             }
             return match self.cell_at_world(x, z) {
@@ -783,7 +783,7 @@ pub fn generate_procedural_map_with_features(
 
             if sdf < 0.0 {
                 let depth = ((-sdf) / 4.8).clamp(0.0, 1.0);
-                elev = -0.22 - 1.28 * (depth * (2.0 - depth));
+                elev = 0.18 - 1.55 * (depth * (2.0 - depth));
                 cell = TerrainCell::Water;
             } else if bank_style == BankStyle::UrbanSeawall {
                 if sdf < 1.6 {
@@ -792,10 +792,11 @@ pub fn generate_procedural_map_with_features(
                     elev = 0.92 * (1.0 - t) + elev.max(0.95) * t;
                 }
             } else if sdf < 4.5 {
-                // Smooth natural rural riverbank grading from water edge into meadow
+                // Smooth natural rural riverbank grading cleanly from dry shoreline (y >= 0.30,
+                // strictly above rendered water surface y = 0.28) up into pastoral meadow.
                 let t = (sdf / 4.5).clamp(0.0, 1.0);
                 let s = t * t * (3.0 - 2.0 * t);
-                elev = 0.14 * (1.0 - s) + elev * s;
+                elev = 0.30 * (1.0 - s) + elev.max(0.55) * s;
             }
 
             grid.set_cell(ix, iz, cell, elev);

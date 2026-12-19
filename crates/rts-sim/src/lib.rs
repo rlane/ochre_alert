@@ -2439,15 +2439,29 @@ mod balance_tests {
             assert!(!features.plazas.is_empty());
             assert!(!features.forests.is_empty());
 
-            // Verify smooth continuous SDF (1-Lipschitz across neighbor tiles, except spawn dry clamp)
+            // Verify smooth continuous SDF and visual-to-sim rural shoreline alignment:
+            // every dry land cell (`sdf >= 0.0`) stays >= 0.30 (strictly above rendered water y = 0.28),
+            // and water cells (`sdf < 0.0`) stay < 0.26.
             let mut water_cnt = 0usize;
             let mut land_cnt = 0usize;
-            for &d in &grid.river_sdf {
+            for (idx, &d) in grid.river_sdf.iter().enumerate() {
                 assert!(d.is_finite());
                 if d < 0.0 {
                     water_cnt += 1;
+                    if grid.cells[idx] == TerrainCell::Water as u8 {
+                        assert!(
+                            grid.heights[idx] < 0.26,
+                            "water cell idx={idx} height {} must stay below waterline 0.26",
+                            grid.heights[idx]
+                        );
+                    }
                 } else {
                     land_cnt += 1;
+                    assert!(
+                        grid.heights[idx] >= 0.299,
+                        "dry shoreline cell idx={idx} (sdf={d:.3}) height {} dipped below 0.30!",
+                        grid.heights[idx]
+                    );
                 }
             }
             assert!(water_cnt > 1200, "expected continuous river water cells");
