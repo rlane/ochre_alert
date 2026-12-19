@@ -327,21 +327,29 @@ float tFbm(vec2 p) {
   float dirtW = clamp(max(dirtMask * 0.88, organicDirt * (1.0 - forestW)), 0.0, 0.90);
   groundCol = mix(groundCol, dirtCol, dirtW);
 
-  // 4. Smooth SDF Rural Sandy/Pebble Riverbank (ZERO sawtooth staircase triangles!)
-  vec3 bankCol = texture2D(uBankTex, vTerrainXZ * 0.135).rgb;
-  float bankNoise = (medPatch - 0.5) * 0.55;
+  // 4. Smooth SDF Rural Sandy/Pebble Riverbank + Crisp Wet-Sand Waterline Rim (Ticket 5!)
+  vec3 bankCol = texture2D(uBankTex, vTerrainXZ * 0.145).rgb;
+  float shoreFbm = (tFbm(vTerrainXZ * 0.78 + vec2(3.1, 7.4)) - 0.5) * 0.24;
+  float bankNoise = (medPatch - 0.5) * 0.45 + shoreFbm;
   float ruralBankMask = (1.0 - smoothstep(0.25, 0.65, seawallW));
-  float sandOuter = smoothstep(2.65, 0.55, riverSdf + bankNoise) * ruralBankMask;
-  float wetDarken = smoothstep(0.65, -0.35, riverSdf) * ruralBankMask;
-  groundCol = mix(groundCol, bankCol, sandOuter * 0.92);
-  groundCol *= mix(1.0, 0.46, wetDarken);
+  float sandOuter = smoothstep(2.55, 0.48, riverSdf + bankNoise) * ruralBankMask;
+  // Crisp narrow wet-sand waterline rim (sdf in [0.0..0.44]) grounding water into dry beach!
+  float wetSandRim = smoothstep(0.46, 0.02, riverSdf + shoreFbm * 0.75) * ruralBankMask;
+  float riverbedDark = smoothstep(0.05, -0.35, riverSdf) * ruralBankMask;
+  groundCol = mix(groundCol, bankCol, sandOuter * 0.94);
+  groundCol *= mix(1.0, 0.62, wetSandRim * 0.85);
+  groundCol *= mix(1.0, 0.58, riverbedDark);
 
-  // 5. Slope-Driven Striated Rocky Cliffs (crisp geological strata on steep elevation faces!)
+  // 5. True Triplanar Striated Rocky Cliffs (ZERO horizontal UV stretching at ANY azimuth!)
   float slope = clamp(1.0 - vWorldNorm.y, 0.0, 1.0);
   float cliffW = smoothstep(0.08, 0.25, slope);
   if (cliffW > 0.005) {
-    vec2 cliffUv = vec2((vTerrainXZ.x + vTerrainXZ.y) * 0.11, vTerrainY * 0.24);
-    vec3 cliffCol = texture2D(uCliffTex, cliffUv).rgb;
+    vec3 triW = pow(abs(vWorldNorm), vec3(4.0));
+    triW /= max(0.0001, triW.x + triW.y + triW.z);
+    vec3 cX = texture2D(uCliffTex, vec2(vTerrainXZ.y * 0.145, vTerrainY * 0.28)).rgb;
+    vec3 cY = texture2D(uCliffTex, vTerrainXZ * 0.13).rgb;
+    vec3 cZ = texture2D(uCliffTex, vec2(vTerrainXZ.x * 0.145, vTerrainY * 0.28)).rgb;
+    vec3 cliffCol = cX * triW.x + cY * triW.y + cZ * triW.z;
     // Slight warm talus skirt at cliff bottom + deep crevice contrast on steepest faces
     cliffCol *= mix(1.08, 0.78, smoothstep(0.28, 0.75, slope));
     groundCol = mix(groundCol, cliffCol, cliffW);
@@ -366,23 +374,28 @@ float tFbm(vec2 p) {
 
   vec3 nGrass = texture2D(uGrassNorm, vTerrainXZ * 0.088).xyz * 2.0 - 1.0;
   vec3 nDirt = texture2D(uDirtNorm, vTerrainXZ * 0.105).xyz * 2.0 - 1.0;
-  vec3 nBank = texture2D(uBankNorm, vTerrainXZ * 0.135).xyz * 2.0 - 1.0;
-  vec3 nCliff = texture2D(uCliffNorm, vec2((vTerrainXZ.x + vTerrainXZ.y) * 0.11, vTerrainY * 0.24)).xyz * 2.0 - 1.0;
+  vec3 nBank = texture2D(uBankNorm, vTerrainXZ * 0.145).xyz * 2.0 - 1.0;
+  // Triplanar cliff rock normal sampling matching triplanar albedo (ZERO stretched normal seams!)
+  vec3 triWN = pow(abs(vWorldNorm), vec3(4.0));
+  triWN /= max(0.0001, triWN.x + triWN.y + triWN.z);
+  vec3 ncX = texture2D(uCliffNorm, vec2(vTerrainXZ.y * 0.145, vTerrainY * 0.28)).xyz * 2.0 - 1.0;
+  vec3 ncY = texture2D(uCliffNorm, vTerrainXZ * 0.13).xyz * 2.0 - 1.0;
+  vec3 ncZ = texture2D(uCliffNorm, vec2(vTerrainXZ.x * 0.145, vTerrainY * 0.28)).xyz * 2.0 - 1.0;
+  vec3 nCliff = ncX * triWN.x + ncY * triWN.y + ncZ * triWN.z;
 
   float ruralBankN = smoothstep(2.4, 0.4, riverSdfN) * (1.0 - smoothstep(0.25, 0.65, seawallWN));
   float slopeN = clamp(1.0 - vWorldNorm.y, 0.0, 1.0);
   float cliffWN = smoothstep(0.08, 0.25, slopeN);
 
   vec3 tNorm = mix(nGrass * 0.42, nDirt * 0.58, clamp(dirtMaskN, 0.0, 0.9));
-  tNorm = mix(tNorm, nBank * 0.55, ruralBankN);
-  tNorm = mix(tNorm, nCliff * 1.15, cliffWN);
+  tNorm = mix(tNorm, nBank * 0.58, ruralBankN);
+  tNorm = mix(tNorm, nCliff * 1.12, cliffWN);
 
-  // Convert horizontal-plane tangent perturbation into view-space normal cleanly
-  // (on steep cliff faces, perturb Y so horizontal geological strata catch overhead sun!)
+  // Convert tangent perturbation into view-space normal cleanly (triplanar cliff Y relief!)
   vec3 worldPerturb = normalize(vWorldNorm + vec3(
-    tNorm.x * 0.52,
-    tNorm.y * 0.56 * cliffWN,
-    tNorm.y * 0.52 * (1.0 - cliffWN * 0.65)
+    tNorm.x * 0.50,
+    tNorm.y * 0.54 * cliffWN,
+    tNorm.y * 0.50 * (1.0 - cliffWN * 0.65)
   ));
   normal = normalize((viewMatrix * vec4(worldPerturb, 0.0)).xyz);
 }`
@@ -437,17 +450,39 @@ float tFbm(vec2 p) {
         uniform vec3 uFoamCol;
         varying vec2 vWxz;
 
+        float wHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+        float wNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(wHash(i), wHash(i + vec2(1.0, 0.0)), f.x),
+            mix(wHash(i + vec2(0.0, 1.0)), wHash(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }
+        float wFbm(vec2 p) {
+          return 0.60 * wNoise(p) + 0.40 * wNoise(p * 2.13 + vec2(11.7, 5.3));
+        }
+
         void main() {
           vec2 uv = (vWxz + 0.5) / uMapSize;
           vec4 splat = texture2D(uSplatMap, uv);
           float sdf = (splat.r - 0.5) * ${(SDF_ENCODE_RANGE * 2).toFixed(1)};
           float seawallW = splat.a;
+          float ruralMask = 1.0 - smoothstep(0.25, 0.65, seawallW);
 
-          // Sub-pixel smooth shoreline mask from continuous bilinear SDF (aligned to sdf = 0.0!)
-          float waterAlpha = smoothstep(0.12, -0.22, sdf);
+          // High-frequency organic shoreline ripple perturbation eliminates curve faceting (Ticket 5!)
+          float shoreWobble = (wFbm(vWxz * 0.78 + vec2(3.1, 7.4)) - 0.5) * 0.24 * ruralMask;
+          float sdfP = sdf + shoreWobble;
+
+          // Crisp natural waterline alpha transition (zero airbrushed gradient blur at h=6.0!)
+          float waterAlpha = smoothstep(0.06, -0.06, sdfP);
           if (waterAlpha < 0.01) discard;
 
-          float depth = max(0.0, -sdf);
+          float depth = max(0.0, -sdfP);
           // Anisotropic multi-octave flowing river ribbons (zero circular polka dots!)
           vec2 flowUv = vec2(
             vWxz.x * 0.68 + vWxz.y * 0.73,
@@ -463,25 +498,25 @@ float tFbm(vec2 p) {
           float sheen = ribbon * ribbon * ribbon * (0.55 + 0.45 * s2) * 0.022;
 
           // Depth-graded deep RA2 slate-navy core -> mid slate -> rural turquoise shoal
-          float deepFactor = smoothstep(0.0, 4.2, depth);
+          float deepFactor = smoothstep(0.0, 3.8, depth);
           vec3 col = mix(uMidCol, uDeepCol, deepFactor);
           col = mix(col, uMidCol * 1.18, clamp(0.32 + wave * 0.24, 0.0, 1.0) * 0.45);
 
-          // Rural shallow shoal & subtle organic foam rim
-          float ruralMask = 1.0 - smoothstep(0.25, 0.65, seawallW);
-          float shoalT = smoothstep(2.4, 0.0, depth) * ruralMask;
-          col = mix(col, uShoalCol, shoalT * 0.55);
+          // Rural shallow shoal & delicate crisp shoreline foam/ripple lace (sdf in [-0.26..0.02])
+          float shoalT = smoothstep(2.0, 0.0, depth) * ruralMask;
+          col = mix(col, uShoalCol, shoalT * 0.58);
 
-          float foamLine = smoothstep(0.62, 0.04, depth + wave * 0.14) * ruralMask;
-          col = mix(col, uFoamCol, foamLine * 0.26);
+          float laceNoise = wFbm(vWxz * 1.9 + vec2(uTime * 0.25, -uTime * 0.18));
+          float foamLine = smoothstep(0.26, 0.02, depth + (laceNoise - 0.5) * 0.12) * ruralMask;
+          col = mix(col, uFoamCol, foamLine * (0.30 + 0.16 * wave));
 
           // Urban cut-stone seawall reflection darkening right against masonry edge (RA2 Ref #07!)
           float wallShadow = smoothstep(1.65, 0.0, depth) * smoothstep(0.3, 0.7, seawallW);
-          col *= mix(1.0, 0.58, wallShadow);
+          col *= mix(1.0, 0.56, wallShadow);
 
           col += vec3(0.22, 0.42, 0.58) * sheen;
 
-          gl_FragColor = vec4(col, waterAlpha * 0.95);
+          gl_FragColor = vec4(col, waterAlpha * 0.96);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }

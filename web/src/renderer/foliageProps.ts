@@ -186,6 +186,22 @@ export function buildFoliagePropsVisuals(
     return riverSdf[iz * mapWidth + ix];
   };
 
+  // Keep trees & shrubs off sheer cliff rock faces (boulders only on cliffs — Ticket 4!)
+  const isSteepOrCliff = (x: number, z: number): boolean => {
+    const ix = Math.max(1, Math.min(mapWidth - 2, Math.round(x)));
+    const iz = Math.max(1, Math.min(mapHeight - 2, Math.round(z)));
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if ((types[(iz + dz) * mapWidth + (ix + dx)] as TerrainKind) === TerrainKind.Cliff) {
+          return true;
+        }
+      }
+    }
+    const dhx = Math.abs(heights[iz * mapWidth + (ix + 1)] - heights[iz * mapWidth + (ix - 1)]) * 0.5;
+    const dhz = Math.abs(heights[(iz + 1) * mapWidth + ix] - heights[(iz - 1) * mapWidth + ix]) * 0.5;
+    return Math.hypot(dhx, dhz) > 0.34;
+  };
+
   const isOnRoadOrPlaza = (x: number, z: number, pad = 1.4): boolean => {
     for (let i = 0; i < features.plazas.length; i++) {
       const p = features.plazas[i];
@@ -252,8 +268,8 @@ export function buildFoliagePropsVisuals(
         const cix = Math.max(0, Math.min(mapWidth - 1, Math.round(jx)));
         const ciz = Math.max(0, Math.min(mapHeight - 1, Math.round(jz)));
         const ck = types[ciz * mapWidth + cix] as TerrainKind;
-        if (ck === TerrainKind.Road || ck === TerrainKind.Water || ck === TerrainKind.Bridge) continue;
-        if (sampleSdf(jx, jz) < 1.3 || isOnRoadOrPlaza(jx, jz, 1.4)) continue;
+        if (ck === TerrainKind.Road || ck === TerrainKind.Water || ck === TerrainKind.Bridge || ck === TerrainKind.Cliff) continue;
+        if (sampleSdf(jx, jz) < 1.3 || isOnRoadOrPlaza(jx, jz, 1.4) || isSteepOrCliff(jx, jz)) continue;
 
         const h = sampleH(jx, jz);
         const rotY = hash2D(x, z, 37) * Math.PI * 2;
@@ -283,7 +299,14 @@ export function buildFoliagePropsVisuals(
           const six = Math.max(0, Math.min(mapWidth - 1, Math.round(sx)));
           const siz = Math.max(0, Math.min(mapHeight - 1, Math.round(sz)));
           const sk = types[siz * mapWidth + six] as TerrainKind;
-          if (sk !== TerrainKind.Road && sk !== TerrainKind.Water && sk !== TerrainKind.Bridge && sampleSdf(sx, sz) > 1.3) {
+          if (
+            sk !== TerrainKind.Road &&
+            sk !== TerrainKind.Water &&
+            sk !== TerrainKind.Bridge &&
+            sk !== TerrainKind.Cliff &&
+            sampleSdf(sx, sz) > 1.3 &&
+            !isSteepOrCliff(sx, sz)
+          ) {
             const bSc = 0.65 + hash2D(x, z, 151) * 0.52;
             const bCol = palette.shrubTints[Math.floor(hash2D(x, z, 163) * palette.shrubTints.length)];
             shrubs.push(sx, sampleH(sx, sz), sz, rotY + 1.1, bSc, bSc * 0.9, bSc, siz * mapWidth + six, bCol);

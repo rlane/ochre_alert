@@ -99,7 +99,15 @@ function finalizeGeometry(b: MeshBuilder, includeAlpha = false): THREE.BufferGeo
 }
 
 /**
- * Returns true if world point (x, z) falls inside any oriented bridge (optionally including ramps).
+ * Computes exact bridge ramp length matching `appendBridge3D`.
+ */
+function bridgeRampLen(br: BridgeSpan): number {
+  const spanLen = Math.hypot(br.x1 - br.x0, br.z1 - br.z0);
+  return Math.max(1.5, Math.min(br.ramp_len || 2.5, spanLen * 0.3));
+}
+
+/**
+ * Returns true if world point (x, z) falls inside any oriented bridge (optionally including full ramps).
  */
 function isPointInAnyBridge(
   x: number,
@@ -121,7 +129,7 @@ function isPointInAnyBridge(
     const pz = z - br.z0;
     const along = px * ux + pz * uz;
     const across = Math.abs(-px * uz + pz * ux);
-    const rampExt = includeRamps ? Math.max(0, (br.ramp_len || 2.5) - 0.55) : 0;
+    const rampExt = includeRamps ? bridgeRampLen(br) : 0;
     if (
       along >= -lengthMargin - rampExt &&
       along <= len + lengthMargin + rampExt &&
@@ -134,21 +142,88 @@ function isPointInAnyBridge(
 }
 
 /**
- * Returns true if point (x, z) falls inside the asphalt width of a DIFFERENT paved road
- * (so curbs & lane lines stop cleanly at 4-way and T-junction intersections!).
+ * Finds the paved road approaching a bridge mouth point `(mx, mz)` so the bridge's
+ * tapered ramp toe matches the highway's exact width and curb width 1:1 (zero gap/step!).
+ */
+function findApproachingRoadSpec(
+  mx: number,
+  mz: number,
+  allRoads: readonly RoadPolyline[],
+  fallbackHalfW: number
+): { halfW: number; curbW: number } {
+  let bestDist = 4.5;
+  let bestHalfW = Math.min(fallbackHalfW, 2.3);
+  let bestCurbW = 0.34;
+  for (let r = 0; r < allRoads.length; r++) {
+    const rd = allRoads[r];
+    if (rd.kind === 'DirtTrack') continue;
+    const pts = rd.points;
+    for (let s = 0; s < pts.length - 1; s++) {
+      const [ax, az] = pts[s];
+      const [bx, bz] = pts[s + 1];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len2 = dx * dx + dz * dz;
+      if (len2 < 1e-6) continue;
+      const t = Math.max(0, Math.min(1, ((mx - ax) * dx + (mz - az) * dz) / len2));
+      const d = Math.hypot(mx - (ax + dx * t), mz - (az + dz * t));
+      if (d < bestDist) {
+        bestDist = d;
+        bestHalfW = Math.min(fallbackHalfW, rd.width * 0.5);
+        bestCurbW = rd.kind === 'Highway' ? 0.34 : 0.28;
+      }
+    }
+  }
+  return { halfW: bestHalfW, curbW: bestCurbW };
+}
+
+/**
+ * Returns true if point (x, z) falls inside the asphalt width (+ optional pad) of a DIFFERENT paved road
+ * (or ANY paved road when `selfIdx < 0`), so curbs & shoulder lines stop cleanly at intersections!
  */
 function isPointInOtherPavedRoad(
   x: number,
   z: number,
   selfIdx: number,
-  allRoads: readonly RoadPolyline[]
+  allRoads: readonly RoadPolyline[],
+  pad = 0.08
 ): boolean {
   for (let r = 0; r < allRoads.length; r++) {
     if (r === selfIdx) continue;
     const other = allRoads[r];
     if (other.kind === 'DirtTrack') continue;
-    const halfW = other.width * 0.54;
+    const halfW = other.width * 0.5 + pad;
     const pts = other.points;
+    for (let s = 0; s < pts.length - 1; s++) {
+      const [ax, az] = pts[s];
+      const [bx, bz] = pts[s + 1];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len2 = dx * dx + dz * dz;
+      if (len2 < 1e-6) continue;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / len2));
+      const d = Math.hypot(x - (ax + dx * t), z - (az + dz * t));
+      if (d <= halfW) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true if point (x, z) falls within the mouth of any `DirtTrack` (so paved highway curbs
+ * and shoulder lines open cleanly into a driveway curb-cut apron — Ticket 3!).
+ */
+function isPointNearDirtTrack(
+  x: number,
+  z: number,
+  allRoads: readonly RoadPolyline[],
+  pad = 0.22
+): boolean {
+  for (let r = 0; r < allRoads.length; r++) {
+    const rd = allRoads[r];
+    if (rd.kind !== 'DirtTrack') continue;
+    const halfW = rd.width * 0.5 + pad;
+    const pts = rd.points;
     for (let s = 0; s < pts.length - 1; s++) {
       const [ax, az] = pts[s];
       const [bx, bz] = pts[s + 1];
@@ -219,7 +294,8 @@ function isPointInSelfRoadOtherSegment(
 }
 
 /**
- * Returns true if (px, pz) sits within a zebra crosswalk band (so road centerlines break cleanly!).
+ * Returns true if (px, pz) sits within a zebra crosswalk band (with crisp breathing margin
+ * so dashed centerlines & double-yellow lines never crowd crosswalk stripes — Ticket 2!).
  */
 function isPointNearCrosswalk(
   px: number,
@@ -234,7 +310,7 @@ function isPointNearCrosswalk(
     const dz = pz - cw.z;
     const along = Math.abs(dx * ux + dz * uz);
     const across = Math.abs(-dx * uz + dz * ux);
-    if (along <= 1.25 && across <= cw.width * 0.65) return true;
+    if (along <= 1.85 && across <= cw.width * 0.68) return true;
   }
   return false;
 }
@@ -291,20 +367,61 @@ function appendRoadPolyline(
   const rawPts = road.points;
   if (rawPts.length < 2) return;
 
-  // Subdivide segments every ~1.25 world units so ribbons follow terrain elevation smoothly
-  // while preserving crisp mitered corners at every control vertex.
+  // Subdivide segments finely (~0.85 world units) AND insert exact intersection vertices
+  // at every bridge ramp-toe plane (`s = -rampLen` / `s = spanLen + rampLen`) so road ribbons,
+  // curbs, shoulder lines, and double-yellow centerlines weld coincidently onto bridge ramps!
   const pts: [number, number][] = [];
+  const pushUnique = (x: number, z: number) => {
+    if (pts.length > 0) {
+      const prev = pts[pts.length - 1];
+      if (Math.hypot(x - prev[0], z - prev[1]) < 0.025) return;
+    }
+    pts.push([x, z]);
+  };
   for (let i = 0; i < rawPts.length - 1; i++) {
     const [ax, az] = rawPts[i];
     const [bx, bz] = rawPts[i + 1];
     const segLen = Math.hypot(bx - ax, bz - az);
-    const steps = Math.max(1, Math.ceil(segLen / 1.25));
-    for (let s = 0; s < steps; s++) {
-      const t = s / steps;
-      pts.push([ax + (bx - ax) * t, az + (bz - az) * t]);
+    const ts: number[] = [0, 1];
+    // Fine 0.45m spacing near road junctions/dirt-track mouths so curbs clip dead-flush at corners!
+    const steps = Math.max(1, Math.ceil(segLen / 0.55));
+    for (let s = 1; s < steps; s++) ts.push(s / steps);
+
+    // Exact parametric splits where this road crosses a bridge's ramp-toe plane
+    if (road.kind !== 'DirtTrack') {
+      const sdx = bx - ax;
+      const sdz = bz - az;
+      for (let b = 0; b < bridges.length; b++) {
+        const br = bridges[b];
+        const bdx = br.x1 - br.x0;
+        const bdz = br.z1 - br.z0;
+        const bLen = Math.hypot(bdx, bdz);
+        if (bLen < 0.5) continue;
+        const ux = bdx / bLen;
+        const uz = bdz / bLen;
+        const rLen = bridgeRampLen(br);
+        const a0 = (ax - br.x0) * ux + (az - br.z0) * uz;
+        const da = sdx * ux + sdz * uz;
+        if (Math.abs(da) < 1e-4) continue;
+        for (const targetS of [-rLen, bLen + rLen]) {
+          const t = (targetS - a0) / da;
+          if (t > 0.001 && t < 0.999) {
+            const ix = ax + sdx * t;
+            const iz = az + sdz * t;
+            const across = Math.abs(-(ix - br.x0) * uz + (iz - br.z0) * ux);
+            if (across <= br.width * 0.85) ts.push(t);
+          }
+        }
+      }
+    }
+
+    ts.sort((a, b) => a - b);
+    for (let k = 0; k < ts.length - 1; k++) {
+      const t = ts[k];
+      pushUnique(ax + (bx - ax) * t, az + (bz - az) * t);
     }
   }
-  pts.push(rawPts[rawPts.length - 1]);
+  pushUnique(rawPts[rawPts.length - 1][0], rawPts[rawPts.length - 1][1]);
 
   const halfW = road.width * 0.5;
   const isDirt = road.kind === 'DirtTrack';
@@ -373,7 +490,7 @@ function appendRoadPolyline(
       const dot = mx * n0x + mz * n0z;
       leftX[i] = mx;
       leftZ[i] = mz;
-      miterScale[i] = Math.min(1.52, 1.0 / Math.max(0.55, dot));
+      miterScale[i] = Math.min(1.85, 1.0 / Math.max(0.45, dot));
     }
   }
 
@@ -383,10 +500,10 @@ function appendRoadPolyline(
       if (!isCorner[i]) continue;
       const cx = pts[i][0];
       const cz = pts[i][1];
-      if (isPointInAnyBridge(cx, cz, bridges, 0.0, 0.56, false)) continue;
-      const cy = sampleRoadSurfaceY(cx, cz, mapWidth, mapHeight, heights, riverSdf) + roadLift + 0.008;
-      const rPad = halfW + 0.06;
-      const sides = 8;
+      if (isPointInAnyBridge(cx, cz, bridges, 0.0, 0.58, true)) continue;
+      const cy = sampleRoadSurfaceY(cx, cz, mapWidth, mapHeight, heights, riverSdf) + roadLift - 0.002;
+      const rPad = halfW * miterScale[i] + 0.14;
+      const sides = 10;
       for (let s = 0; s < sides; s++) {
         const a0 = (s / sides) * Math.PI * 2;
         const a1 = ((s + 1) / sides) * Math.PI * 2;
@@ -404,8 +521,9 @@ function appendRoadPolyline(
   for (let i = 0; i < nPts - 1; i++) {
     const mx = (pts[i][0] + pts[i + 1][0]) * 0.5;
     const mz = (pts[i][1] + pts[i + 1][1]) * 0.5;
-    // Skip road segments spanning directly over a bridge's main deck (bridge deck owns that asphalt!)
-    if (isPointInAnyBridge(mx, mz, bridges, -0.25, 0.54, false)) continue;
+    // Skip paved road segments inside any bridge + ramp span (bridge ramp welds coincidently at exact ramp toe!)
+    if (!isDirt && isPointInAnyBridge(mx, mz, bridges, -0.02, 0.62, true)) continue;
+    if (isDirt && isPointInAnyBridge(mx, mz, bridges, 0.0, 0.58, true)) continue;
 
     const w0 = halfW * miterScale[i];
     const w1 = halfW * miterScale[i + 1];
@@ -424,16 +542,28 @@ function appendRoadPolyline(
     const ry0 = sampleRoadSurfaceY(rx0, rz0, mapWidth, mapHeight, heights, riverSdf) + roadLift;
     const ly1 = sampleRoadSurfaceY(lx1, lz1, mapWidth, mapHeight, heights, riverSdf) + roadLift;
     const ry1 = sampleRoadSurfaceY(rx1, rz1, mapWidth, mapHeight, heights, riverSdf) + roadLift;
-    const cy0 = (ly0 + ry0) * 0.5 + 0.012;
-    const cy1 = (ly1 + ry1) * 0.5 + 0.012;
+    // Match center height identically to bridge ramp toe so double-yellow lines never step!
+    const cy0 = (ly0 + ry0) * 0.5;
+    const cy1 = (ly1 + ry1) * 0.5;
 
     const v0 = cumDist[i] * 0.18;
     const v1 = cumDist[i + 1] * 0.18;
 
     if (isDirt) {
-      // Feathered 3-strip country dirt track (soft alpha 0 at edges -> 1 in center!)
-      const edgeW0 = (halfW + 0.55) * miterScale[i];
-      const edgeW1 = (halfW + 0.55) * miterScale[i + 1];
+      // If dirt track runs deep inside a paved highway, taper alpha cleanly to 0 on asphalt shoulder (Ticket 3!)
+      const p0InPaved = isPointInOtherPavedRoad(pts[i][0], pts[i][1], -1, allRoads, -0.45);
+      const p1InPaved = isPointInOtherPavedRoad(pts[i + 1][0], pts[i + 1][1], -1, allRoads, -0.45);
+      if (p0InPaved && p1InPaved) continue;
+      const p0OnEdge = isPointInOtherPavedRoad(pts[i][0], pts[i][1], -1, allRoads, 0.45);
+      const p1OnEdge = isPointInOtherPavedRoad(pts[i + 1][0], pts[i + 1][1], -1, allRoads, 0.45);
+      const a0 = p0InPaved ? 0.0 : p0OnEdge ? 0.62 : 0.94;
+      const a1 = p1InPaved ? 0.0 : p1OnEdge ? 0.62 : 0.94;
+      const lift0 = p0OnEdge ? 0.08 : 0.0;
+      const lift1 = p1OnEdge ? 0.08 : 0.0;
+
+      // Feathered 3-strip country dirt track (soft alpha 0 at edges -> solid in center!)
+      const edgeW0 = (halfW + (p0OnEdge ? 0.95 : 0.55)) * miterScale[i];
+      const edgeW1 = (halfW + (p1OnEdge ? 0.95 : 0.55)) * miterScale[i + 1];
       const olx0 = pts[i][0] + leftX[i] * edgeW0;
       const olz0 = pts[i][1] + leftZ[i] * edgeW0;
       const orx0 = pts[i][0] - leftX[i] * edgeW0;
@@ -443,37 +573,37 @@ function appendRoadPolyline(
       const orx1 = pts[i + 1][0] - leftX[i + 1] * edgeW1;
       const orz1 = pts[i + 1][1] - leftZ[i + 1] * edgeW1;
 
-      const oly0 = sampleRoadSurfaceY(olx0, olz0, mapWidth, mapHeight, heights, riverSdf) + 0.025;
-      const ory0 = sampleRoadSurfaceY(orx0, orz0, mapWidth, mapHeight, heights, riverSdf) + 0.025;
-      const oly1 = sampleRoadSurfaceY(olx1, olz1, mapWidth, mapHeight, heights, riverSdf) + 0.025;
-      const ory1 = sampleRoadSurfaceY(orx1, orz1, mapWidth, mapHeight, heights, riverSdf) + 0.025;
+      const oly0 = sampleRoadSurfaceY(olx0, olz0, mapWidth, mapHeight, heights, riverSdf) + 0.025 + lift0;
+      const ory0 = sampleRoadSurfaceY(orx0, orz0, mapWidth, mapHeight, heights, riverSdf) + 0.025 + lift0;
+      const oly1 = sampleRoadSurfaceY(olx1, olz1, mapWidth, mapHeight, heights, riverSdf) + 0.025 + lift1;
+      const ory1 = sampleRoadSurfaceY(orx1, orz1, mapWidth, mapHeight, heights, riverSdf) + 0.025 + lift1;
 
       // Core dirt strip
       pushQuad(
         dirtBuilder,
-        lx0, ly0, lz0, 0.2, v0,
-        rx0, ry0, rz0, 0.8, v0,
-        rx1, ry1, rz1, 0.8, v1,
-        lx1, ly1, lz1, 0.2, v1,
-        1, 1, 1, 0.94, 0.94, 0.94, 0.94
+        lx0, ly0 + lift0, lz0, 0.2, v0,
+        rx0, ry0 + lift0, rz0, 0.8, v0,
+        rx1, ry1 + lift1, rz1, 0.8, v1,
+        lx1, ly1 + lift1, lz1, 0.2, v1,
+        1, 1, 1, a0, a0, a1, a1
       );
       // Left feather skirt
       pushQuad(
         dirtBuilder,
         olx0, oly0, olz0, 0.0, v0,
-        lx0, ly0, lz0, 0.2, v0,
-        lx1, ly1, lz1, 0.2, v1,
+        lx0, ly0 + lift0, lz0, 0.2, v0,
+        lx1, ly1 + lift1, lz1, 0.2, v1,
         olx1, oly1, olz1, 0.0, v1,
-        1, 1, 1, 0.0, 0.94, 0.94, 0.0
+        1, 1, 1, 0.0, a0, a1, 0.0
       );
       // Right feather skirt
       pushQuad(
         dirtBuilder,
-        rx0, ry0, rz0, 0.8, v0,
+        rx0, ry0 + lift0, rz0, 0.8, v0,
         orx0, ory0, orz0, 1.0, v0,
         orx1, ory1, orz1, 1.0, v1,
-        rx1, ry1, rz1, 0.8, v1,
-        1, 1, 1, 0.94, 0.0, 0.0, 0.94
+        rx1, ry1 + lift1, rz1, 0.8, v1,
+        1, 1, 1, a0, 0.0, 0.0, a1
       );
       continue;
     }
@@ -496,9 +626,8 @@ function appendRoadPolyline(
       1, 1, 1
     );
 
-    // --- Raised Concrete Side Curbs (skip edges inside another road's intersection OR bridge ramp apron!) ---
-    const inJunction = isPointInOtherPavedRoad(mx, mz, roadIdx, allRoads);
-    const inBridgeRamp = isPointInAnyBridge(mx, mz, bridges, 0.25, 0.56, true);
+    // --- Raised Concrete Side Curbs (clipped cleanly at road junctions, self-bends & dirt-track curb cuts!) ---
+    const inJunction = isPointInOtherPavedRoad(mx, mz, roadIdx, allRoads, 0.14);
     const cw0 = (halfW + curbW) * miterScale[i];
     const cw1 = (halfW + curbW) * miterScale[i + 1];
     const clx0 = pts[i][0] + leftX[i] * cw0;
@@ -518,14 +647,14 @@ function appendRoadPolyline(
     const rMidZ = (crz0 + crz1) * 0.5;
     const leftEdgeBlocked =
       inJunction ||
-      inBridgeRamp ||
-      isPointInOtherPavedRoad(lMidX, lMidZ, roadIdx, allRoads) ||
-      isPointInSelfRoadOtherSegment(lMidX, lMidZ, i, pts, halfW * 0.96);
+      isPointInOtherPavedRoad(lMidX, lMidZ, roadIdx, allRoads, 0.24) ||
+      isPointInSelfRoadOtherSegment(lMidX, lMidZ, i, pts, halfW * 0.96) ||
+      isPointNearDirtTrack(lMidX, lMidZ, allRoads, 0.18);
     const rightEdgeBlocked =
       inJunction ||
-      inBridgeRamp ||
-      isPointInOtherPavedRoad(rMidX, rMidZ, roadIdx, allRoads) ||
-      isPointInSelfRoadOtherSegment(rMidX, rMidZ, i, pts, halfW * 0.96);
+      isPointInOtherPavedRoad(rMidX, rMidZ, roadIdx, allRoads, 0.24) ||
+      isPointInSelfRoadOtherSegment(rMidX, rMidZ, i, pts, halfW * 0.96) ||
+      isPointNearDirtTrack(rMidX, rMidZ, allRoads, 0.18);
 
     if (!leftEdgeBlocked) {
       // Left curb top (+Y) + outer vertical edge (+left normal)
@@ -577,20 +706,35 @@ function appendRoadPolyline(
     const lineHalfW = 0.065;
     const nearCrosswalk = isPointNearCrosswalk(mx, mz, road.crosswalks);
 
-    // Subtle pale white shoulder lines on Highways (skip inside bridge ramp & sharp self-bends!)
+    // Subtle pale white shoulder lines on Highways (clipped strictly at junctions, elbows & dirt curb-cuts!)
     if (isHighway) {
-      if (!inBridgeRamp) for (const side of [-1, 1]) {
+      for (const side of [-1, 1]) {
         if ((side > 0 && leftEdgeBlocked) || (side < 0 && rightEdgeBlocked)) continue;
         const s0 = shoulderInset0 * side;
         const s1 = shoulderInset1 * side;
-        const a0x = pts[i][0] + leftX[i] * (s0 + lineHalfW * 0.7);
-        const a0z = pts[i][1] + leftZ[i] * (s0 + lineHalfW * 0.7);
-        const b0x = pts[i][0] + leftX[i] * (s0 - lineHalfW * 0.7);
-        const b0z = pts[i][1] + leftZ[i] * (s0 - lineHalfW * 0.7);
-        const a1x = pts[i + 1][0] + leftX[i + 1] * (s1 + lineHalfW * 0.7);
-        const a1z = pts[i + 1][1] + leftZ[i + 1] * (s1 + lineHalfW * 0.7);
-        const b1x = pts[i + 1][0] + leftX[i + 1] * (s1 - lineHalfW * 0.7);
-        const b1z = pts[i + 1][1] + leftZ[i + 1] * (s1 - lineHalfW * 0.7);
+        const sx0 = pts[i][0] + leftX[i] * s0;
+        const sz0 = pts[i][1] + leftZ[i] * s0;
+        const sx1 = pts[i + 1][0] + leftX[i + 1] * s1;
+        const sz1 = pts[i + 1][1] + leftZ[i + 1] * s1;
+        const sMidX = (sx0 + sx1) * 0.5;
+        const sMidZ = (sz0 + sz1) * 0.5;
+        if (
+          isPointInOtherPavedRoad(sMidX, sMidZ, roadIdx, allRoads, 0.25) ||
+          isPointInOtherPavedRoad(sx0, sz0, roadIdx, allRoads, 0.18) ||
+          isPointInOtherPavedRoad(sx1, sz1, roadIdx, allRoads, 0.18) ||
+          isPointInSelfRoadOtherSegment(sMidX, sMidZ, i, pts, halfW * 0.92) ||
+          isPointNearDirtTrack(sMidX, sMidZ, allRoads, 0.18)
+        ) {
+          continue;
+        }
+        const a0x = sx0 + leftX[i] * (lineHalfW * 0.7);
+        const a0z = sz0 + leftZ[i] * (lineHalfW * 0.7);
+        const b0x = sx0 - leftX[i] * (lineHalfW * 0.7);
+        const b0z = sz0 - leftZ[i] * (lineHalfW * 0.7);
+        const a1x = sx1 + leftX[i + 1] * (lineHalfW * 0.7);
+        const a1z = sz1 + leftZ[i + 1] * (lineHalfW * 0.7);
+        const b1x = sx1 - leftX[i + 1] * (lineHalfW * 0.7);
+        const b1z = sz1 - leftZ[i + 1] * (lineHalfW * 0.7);
         const y0 = (side > 0 ? ly0 : ry0) + markLift;
         const y1 = (side > 0 ? ly1 : ry1) + markLift;
         pushQuad(
@@ -644,6 +788,47 @@ function appendRoadPolyline(
           0.88, 0.89, 0.90
         );
       }
+    }
+  }
+
+  // Flared dusty gravel transition apron wherever a DirtTrack endpoint meets a paved highway (Ticket 3!)
+  if (isDirt && nPts >= 2) {
+    const endpoints: [number, number][] = [
+      [0, 1],
+      [nPts - 1, nPts - 2],
+    ];
+    for (const [endIdx, prevIdx] of endpoints) {
+      const ex = pts[endIdx][0];
+      const ez = pts[endIdx][1];
+      // Only flare if this endpoint terminates right near a paved road (and not already deep inside it)
+      if (
+        !isPointInOtherPavedRoad(ex, ez, -1, allRoads, 1.8) ||
+        isPointInOtherPavedRoad(ex, ez, -1, allRoads, -0.6)
+      ) {
+        continue;
+      }
+      const dx = ex - pts[prevIdx][0];
+      const dz = ez - pts[prevIdx][1];
+      const l = Math.hypot(dx, dz) || 1;
+      const tx = dx / l;
+      const tz = dz / l;
+      const nx = -tz;
+      const nz = tx;
+      const apronLen = 1.65;
+      const ex2 = ex + tx * apronLen;
+      const ez2 = ez + tz * apronLen;
+      const wBase = halfW + 0.35;
+      const wFlare = halfW + 1.15;
+      const y0 = sampleRoadSurfaceY(ex, ez, mapWidth, mapHeight, heights, riverSdf) + 0.145;
+      const y1 = sampleRoadSurfaceY(ex2, ez2, mapWidth, mapHeight, heights, riverSdf) + 0.145;
+      pushQuad(
+        dirtBuilder,
+        ex + nx * wBase, y0, ez + nz * wBase, 0.1, 0.0,
+        ex - nx * wBase, y0, ez - nz * wBase, 0.9, 0.0,
+        ex2 - nx * wFlare, y1, ez2 - nz * wFlare, 1.0, 0.4,
+        ex2 + nx * wFlare, y1, ez2 + nz * wFlare, 0.0, 0.4,
+        1, 1, 1, 0.82, 0.82, 0.0, 0.0
+      );
     }
   }
 
@@ -702,6 +887,8 @@ function appendCrosswalk(
  */
 function appendUrbanPlaza(
   plaza: UrbanPlaza,
+  allRoads: readonly RoadPolyline[],
+  bridges: readonly BridgeSpan[],
   mapWidth: number,
   mapHeight: number,
   heights: Float32Array,
@@ -769,33 +956,59 @@ function appendUrbanPlaza(
   const minPlazaY = WATER_LEVEL_Y + 0.72;
   for (let e = 0; e < 4; e++) {
     const next = (e + 1) & 3;
-    const [ix0, iz0] = corners[e];
-    const [ix1, iz1] = corners[next];
-    const [ox0, oz0] = outerCorners[e];
-    const [ox1, oz1] = outerCorners[next];
-    const iy0 = Math.max(minPlazaY, sampleTerrainSafe(ix0, iz0, mapWidth, mapHeight, heights)) + 0.115;
-    const iy1 = Math.max(minPlazaY, sampleTerrainSafe(ix1, iz1, mapWidth, mapHeight, heights)) + 0.115;
-    const oy0 = iy0 - 0.36;
-    const oy1 = iy1 - 0.36;
-    const outNx = (ox0 + ox1) * 0.5 - plaza.x;
-    const outNz = (oz0 + oz1) * 0.5 - plaza.z;
-    pushQuad(
-      curbBuilder,
-      ox0, iy0, oz0, 0, 0,
-      ix0, iy0, iz0, 0.2, 0,
-      ix1, iy1, iz1, 0.2, 1,
-      ox1, iy1, oz1, 0, 1,
-      0.82, 0.80, 0.76
-    );
-    pushQuad(
-      curbBuilder,
-      ox0, oy0, oz0, 0, 0,
-      ox0, iy0, oz0, 0.2, 0,
-      ox1, iy1, oz1, 0.2, 1,
-      ox1, oy1, oz1, 0, 1,
-      0.58, 0.56, 0.53, 1, 1, 1, 1,
-      outNx, 0, outNz
-    );
+    const [cx0, cz0] = corners[e];
+    const [cx1, cz1] = corners[next];
+    const [ocx0, ocz0] = outerCorners[e];
+    const [ocx1, ocz1] = outerCorners[next];
+    const edgeLen = Math.hypot(cx1 - cx0, cz1 - cz0);
+    const steps = Math.max(2, Math.ceil(edgeLen / 0.85));
+    const outNx = (ocx0 + ocx1) * 0.5 - plaza.x;
+    const outNz = (ocz0 + ocz1) * 0.5 - plaza.z;
+
+    for (let s = 0; s < steps; s++) {
+      const t0 = s / steps;
+      const t1 = (s + 1) / steps;
+      const ix0 = cx0 + (cx1 - cx0) * t0;
+      const iz0 = cz0 + (cz1 - cz0) * t0;
+      const ix1 = cx0 + (cx1 - cx0) * t1;
+      const iz1 = cz0 + (cz1 - cz0) * t1;
+      const ox0 = ocx0 + (ocx1 - ocx0) * t0;
+      const oz0 = ocz0 + (ocz1 - ocz0) * t0;
+      const ox1 = ocx0 + (ocx1 - ocx0) * t1;
+      const oz1 = ocz0 + (ocz1 - ocz0) * t1;
+
+      const emx = (ix0 + ix1 + ox0 + ox1) * 0.25;
+      const emz = (iz0 + iz1 + oz0 + oz1) * 0.25;
+      // Ticket 1: never slice white plaza border curb across roads, bridge ramps, or bridge pillars!
+      if (
+        isPointInOtherPavedRoad(emx, emz, -1, allRoads, 0.42) ||
+        isPointInAnyBridge(emx, emz, bridges, 0.75, 0.78, true)
+      ) {
+        continue;
+      }
+
+      const iy0 = Math.max(minPlazaY, sampleTerrainSafe(ix0, iz0, mapWidth, mapHeight, heights)) + 0.115;
+      const iy1 = Math.max(minPlazaY, sampleTerrainSafe(ix1, iz1, mapWidth, mapHeight, heights)) + 0.115;
+      const oy0 = iy0 - 0.36;
+      const oy1 = iy1 - 0.36;
+      pushQuad(
+        curbBuilder,
+        ox0, iy0, oz0, 0, 0,
+        ix0, iy0, iz0, 0.2, 0,
+        ix1, iy1, iz1, 0.2, 1,
+        ox1, iy1, oz1, 0, 1,
+        0.82, 0.80, 0.76
+      );
+      pushQuad(
+        curbBuilder,
+        ox0, oy0, oz0, 0, 0,
+        ox0, iy0, oz0, 0.2, 0,
+        ox1, iy1, oz1, 0.2, 1,
+        ox1, oy1, oz1, 0, 1,
+        0.58, 0.56, 0.53, 1, 1, 1, 1,
+        outNx, 0, outNz
+      );
+    }
   }
 }
 
@@ -1003,6 +1216,7 @@ function appendUrbanSeawalls(
  */
 function appendBridge3D(
   br: BridgeSpan,
+  allRoads: readonly RoadPolyline[],
   mapWidth: number,
   mapHeight: number,
   heights: Float32Array,
@@ -1023,20 +1237,30 @@ function appendBridge3D(
   const nx = -uz; // left unit vector
   const nz = ux;
   const halfW = br.width * 0.5;
-  const rampLen = Math.max(1.5, Math.min(br.ramp_len || 2.5, spanLen * 0.3));
+  const rampLen = bridgeRampLen(br);
   const deckY = br.deck_height + 0.08;
 
-  // Compute ground approach heights right at the start & end of the approach ramps
-  const startGroundY =
-    sampleRoadSurfaceY(br.x0 - ux * rampLen, br.z0 - uz * rampLen, mapWidth, mapHeight, heights, riverSdf) + 0.135;
-  const endGroundY =
-    sampleRoadSurfaceY(br.x1 + ux * rampLen, br.z1 + uz * rampLen, mapWidth, mapHeight, heights, riverSdf) + 0.135;
+  const startToeX = br.x0 - ux * rampLen;
+  const startToeZ = br.z0 - uz * rampLen;
+  const endToeX = br.x1 + ux * rampLen;
+  const endToeZ = br.z1 + uz * rampLen;
 
-  // Profile samples along bridge: [-rampLen (tapered ramp toe), 0 (deck start), spanLen (deck end), spanLen + rampLen (tapered ramp toe)]
-  const approachHalfW = Math.min(halfW, 2.55);
+  // Match ramp mouth width & curb width 1:1 to the exact approaching road (Ticket 1!)
+  const startSpec = findApproachingRoadSpec(startToeX, startToeZ, allRoads, halfW);
+  const endSpec = findApproachingRoadSpec(endToeX, endToeZ, allRoads, halfW);
+
+  // Compute exact ground approach heights right at the ramp toes (coincident with road ribbon!)
+  const startGroundY =
+    sampleRoadSurfaceY(startToeX, startToeZ, mapWidth, mapHeight, heights, riverSdf) + 0.135;
+  const endGroundY =
+    sampleRoadSurfaceY(endToeX, endToeZ, mapWidth, mapHeight, heights, riverSdf) + 0.135;
+
+  // Profile samples along bridge: [-rampLen (welded ramp toe), 0 (deck start), spanLen (deck end), spanLen + rampLen (welded ramp toe)]
   const profileS: number[] = [-rampLen, 0, spanLen, spanLen + rampLen];
   const profileY: number[] = [startGroundY, deckY, deckY, endGroundY];
-  const profileHalfW: number[] = [approachHalfW, halfW, halfW, approachHalfW];
+  const profileHalfW: number[] = [startSpec.halfW, halfW, halfW, endSpec.halfW];
+  const profileCurbW: number[] = [startSpec.curbW, 0.44, 0.44, endSpec.curbW];
+  const profileParapetH: number[] = [0.075, 0.34, 0.34, 0.075];
 
   const pt = (s: number, lat: number): [number, number] => [
     br.x0 + ux * s + nx * lat,
@@ -1051,6 +1275,10 @@ function appendBridge3D(
     const y1 = profileY[seg + 1];
     const hw0 = profileHalfW[seg];
     const hw1 = profileHalfW[seg + 1];
+    const cw0 = profileCurbW[seg];
+    const cw1 = profileCurbW[seg + 1];
+    const ph0 = profileParapetH[seg];
+    const ph1 = profileParapetH[seg + 1];
     const v0 = (s0 + rampLen) * 0.18;
     const v1 = (s1 + rampLen) * 0.18;
 
@@ -1059,77 +1287,75 @@ function appendBridge3D(
     const [lx1, lz1] = pt(s1, hw1);
     const [rx1, rz1] = pt(s1, -hw1);
 
-    // Asphalt deck surface
+    // Asphalt deck surface (exact match to road asphalt brightness!)
     pushQuad(
       deckBuilder,
       lx0, y0, lz0, 0.0, v0,
       rx0, y0, rz0, 1.0, v0,
       rx1, y1, rz1, 1.0, v1,
       lx1, y1, lz1, 0.0, v1,
-      1.04, 1.04, 1.06
+      1.0, 1.0, 1.0
     );
 
-    // Painted double-yellow centerline + flared shoulder stripes across deck & tapered ramps
-    const mLift = 0.02;
-    for (const off of [-0.1, 0.1]) {
-      const [a0x, a0z] = pt(s0, off + 0.048);
-      const [b0x, b0z] = pt(s0, off - 0.048);
-      const [a1x, a1z] = pt(s1, off + 0.048);
-      const [b1x, b1z] = pt(s1, off - 0.048);
+    // Painted double-yellow centerline + flared shoulder stripes (exact 1:1 match to Highway road!)
+    const mLift = 0.022;
+    for (const off of [-0.11, 0.11]) {
+      const [a0x, a0z] = pt(s0, off + 0.05);
+      const [b0x, b0z] = pt(s0, off - 0.05);
+      const [a1x, a1z] = pt(s1, off + 0.05);
+      const [b1x, b1z] = pt(s1, off - 0.05);
       pushQuad(
         markingBuilder,
         a0x, y0 + mLift, a0z, 0, 0,
         b0x, y0 + mLift, b0z, 1, 0,
         b1x, y1 + mLift, b1z, 1, 1,
         a1x, y1 + mLift, a1z, 0, 1,
-        0.90, 0.74, 0.24
+        0.88, 0.72, 0.22
       );
     }
     for (const side of [-1, 1]) {
-      const edgeLat0 = side * (hw0 - 0.24);
-      const edgeLat1 = side * (hw1 - 0.24);
-      const [a0x, a0z] = pt(s0, edgeLat0 + 0.045);
-      const [b0x, b0z] = pt(s0, edgeLat0 - 0.045);
-      const [a1x, a1z] = pt(s1, edgeLat1 + 0.045);
-      const [b1x, b1z] = pt(s1, edgeLat1 - 0.045);
+      const edgeLat0 = side * (hw0 - 0.22);
+      const edgeLat1 = side * (hw1 - 0.22);
+      const [a0x, a0z] = pt(s0, edgeLat0 + 0.0455);
+      const [b0x, b0z] = pt(s0, edgeLat0 - 0.0455);
+      const [a1x, a1z] = pt(s1, edgeLat1 + 0.0455);
+      const [b1x, b1z] = pt(s1, edgeLat1 - 0.0455);
       pushQuad(
         markingBuilder,
         a0x, y0 + mLift, a0z, 0, 0,
         b0x, y0 + mLift, b0z, 1, 0,
         b1x, y1 + mLift, b1z, 1, 1,
         a1x, y1 + mLift, a1z, 0, 1,
-        0.82, 0.83, 0.84
+        0.78, 0.79, 0.80
       );
     }
 
-    // 2. Heavy 3D Masonry Side Walls plunging below water + Tapered Stone Parapet Wing Curbs!
-    const parapetW = seg === 1 ? 0.44 : 0.36;
-    const parapetH = seg === 1 ? 0.34 : 0.14;
+    // 2. Heavy 3D Masonry Side Walls plunging below water + Welded Tapered Stone Parapet Wing Curbs!
     const wallU0 = (s0 + rampLen) * 0.24;
     const wallU1 = (s1 + rampLen) * 0.24;
 
     for (const side of [1, -1]) {
       const innerLat0 = side * hw0;
       const innerLat1 = side * hw1;
-      const outerLat0 = side * (hw0 + parapetW);
-      const outerLat1 = side * (hw1 + parapetW);
+      const outerLat0 = side * (hw0 + cw0);
+      const outerLat1 = side * (hw1 + cw1);
       const [ix0, iz0] = pt(s0, innerLat0);
       const [ix1, iz1] = pt(s1, innerLat1);
       const [ox0, oz0] = pt(s0, outerLat0);
       const [ox1, oz1] = pt(s1, outerLat1);
 
-      const pTop0 = y0 + parapetH;
-      const pTop1 = y1 + parapetH;
-      const wallBot = seg === 1 ? WALL_BOTTOM_Y : Math.min(y0, y1) - 0.65;
+      const pTop0 = y0 + ph0;
+      const pTop1 = y1 + ph1;
+      const wallBot = seg === 1 ? WALL_BOTTOM_Y : Math.min(y0, y1) - 0.45;
 
-      // Parapet top coping cap (+Y), inner parapet face (facing roadway), outer masonry wall (facing water)
+      // Parapet top coping cap (+Y) smoothly welded from road curb color/height into bridge parapet!
       pushQuad(
         curbBuilder,
         ox0, pTop0, oz0, 0, wallU0,
         ix0, pTop0, iz0, 0.4, wallU0,
         ix1, pTop1, iz1, 0.4, wallU1,
         ox1, pTop1, oz1, 0, wallU1,
-        0.86, 0.85, 0.82
+        seg === 1 ? 0.84 : 0.78, seg === 1 ? 0.83 : 0.77, seg === 1 ? 0.80 : 0.74
       );
       // Inner vertical parapet face (facing roadway: -side * n)
       pushQuad(
@@ -1138,17 +1364,17 @@ function appendBridge3D(
         ix1, y1, iz1, 0.2, wallU1,
         ix1, pTop1, iz1, 0, wallU1,
         ix0, pTop0, iz0, 0, wallU0,
-        0.68, 0.67, 0.64, 1, 1, 1, 1,
+        0.64, 0.63, 0.60, 1, 1, 1, 1,
         -side * nx, 0, -side * nz
       );
-      // Outer masonry wall face (facing outward away from deck: +side * n) plunging deep into river
+      // Outer masonry wall face (facing outward away from deck: +side * n)
       pushQuad(
-        masonryBuilder,
+        seg === 1 ? masonryBuilder : curbBuilder,
         ox0, wallBot, oz0, wallU0, 0.0,
         ox1, wallBot, oz1, wallU1, 0.0,
         ox1, pTop1, oz1, wallU1, 1.0,
         ox0, pTop0, oz0, wallU0, 1.0,
-        1, 1, 1, 1, 1, 1, 1,
+        seg === 1 ? 1 : 0.56, seg === 1 ? 1 : 0.55, seg === 1 ? 1 : 0.52, 1, 1, 1, 1,
         side * nx, 0, side * nz
       );
     }
@@ -1254,9 +1480,18 @@ export function buildRoadBridgeVisuals(
   const masonryBuilder = createBuilder();
   const railBuilder = createBuilder();
 
-  // 1. Urban concrete flagstone plazas
+  // 1. Urban concrete flagstone plazas (curbs clipped cleanly against roads & bridges/ramps!)
   for (let i = 0; i < features.plazas.length; i++) {
-    appendUrbanPlaza(features.plazas[i], mapWidth, mapHeight, heights, plazaBuilder, curbBuilder);
+    appendUrbanPlaza(
+      features.plazas[i],
+      features.roads,
+      features.bridges,
+      mapWidth,
+      mapHeight,
+      heights,
+      plazaBuilder,
+      curbBuilder
+    );
   }
 
   // 2. Vector roads (Highway, UrbanStreet, DirtTrack)
@@ -1293,6 +1528,7 @@ export function buildRoadBridgeVisuals(
   for (let i = 0; i < features.bridges.length; i++) {
     appendBridge3D(
       features.bridges[i],
+      features.roads,
       mapWidth,
       mapHeight,
       heights,
@@ -1342,7 +1578,7 @@ export function buildRoadBridgeVisuals(
     1
   );
 
-  // Feathered country dirt tracks
+  // Feathered country dirt tracks (renderOrder 4 so dusty gravel apron feathers smoothly onto highway shoulder!)
   addMesh(
     dirtBuilder,
     new THREE.MeshStandardMaterial({
@@ -1355,12 +1591,12 @@ export function buildRoadBridgeVisuals(
       metalness: 0.0,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
     }),
     false,
     true,
-    2,
+    4,
     true
   );
 
