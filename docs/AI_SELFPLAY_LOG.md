@@ -49,6 +49,12 @@ All 6 competitors start identically from **Champion v3** (`86a29f5`). Official r
 | **#7** | `champion_v3` | *(Round-0 Seed Anchor)* | **1437.0** | **24.2%** | 11-38-7 | 61.9 / 120.0 | 293.2s | 339 cr |
 | **#8** | `baseline_v0` | *(Original Repo Anchor)* | **1000.0** | **1.1%** | 0-54-2 | 37.6 / 90.0 | 472.0s | 133 cr |
 
+### Round 2 Infrastructure Upgrades & Meta Shift
+- **Merged `master` (`90db0a8`):** Indestructible capturable **Oil Derricks** (`+1.0 cr/s` team-wide income, 60s linear cooperative Engineer capture via `RepairOrAssist`, `obs.oil_derricks`), Hungarian formation slot improvements, and cluster-weighted Tank crush.
+- **4-Core Feature-Gated Eval Queue:** Added per-competitor Cargo features (`bot_<id>`) in `crates/rts-ai` and `crates/rts-arena` plus auto-feature-detecting, `flock`-serialized 4-core [`scripts/arena-worker.sh`](../scripts/arena-worker.sh) (~10s for 8-game `mini` eval vs 5–18m under Round 1 contention, eliminating >5m prompt KV-cache expirations).
+- **Claude Code Headless CLI Driver:** Added [`scripts/run-claude-worker.sh`](../scripts/run-claude-worker.sh) driving `opus_med` (`--model opus --effort medium`) and `sonnet_high` (`--model sonnet --effort high`) via `claude -p --output-format json --resume <session_id>`.
+- **Shared Intel for Round 2+:** Published [`docs/SIM_MECHANICS.md`](SIM_MECHANICS.md), [`docs/WORKER_PLAYBOOK.md`](WORKER_PLAYBOOK.md), and 6 independent neutral AI analyses in [`ai_arena/reports/round_1_analysis/SUMMARY.md`](../ai_arena/reports/round_1_analysis/SUMMARY.md).
+
 ---
 
 ## Iteration 0 — Baseline Diagnostic Findings (`BaselineV0`)
