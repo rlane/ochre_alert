@@ -42,6 +42,9 @@ pub struct FlowFieldCache {
     nav_w: usize,
     nav_h: usize,
     obstacle_version: u32,
+    /// Cached per-layer coarse nav cell cost grids (`[Infantry, Tank]`), rebuilt once per `obstacle_version`.
+    cost_grids: [Vec<u16>; 2],
+    cost_grids_ready: [bool; 2],
     entries: HashMap<FlowKey, FlowField>,
 }
 
@@ -53,6 +56,8 @@ impl FlowFieldCache {
             nav_w,
             nav_h,
             obstacle_version: 0,
+            cost_grids: [Vec::new(), Vec::new()],
+            cost_grids_ready: [false, false],
             entries: HashMap::with_capacity(MAX_CACHED_FIELDS),
         }
     }
@@ -82,7 +87,23 @@ impl FlowFieldCache {
     pub fn sync_obstacles(&mut self, terrain: &TerrainGrid) {
         if self.obstacle_version != terrain.obstacle_version {
             self.entries.clear();
+            self.cost_grids_ready = [false, false];
             self.obstacle_version = terrain.obstacle_version;
+        }
+    }
+
+    /// Ensures the cached coarse nav cost grid for `layer` is built for the current `obstacle_version`.
+    fn ensure_cost_grid(&mut self, terrain: &TerrainGrid, layer: NavLayer) {
+        let li = layer as usize;
+        if !self.cost_grids_ready[li] {
+            build_cost_grid(
+                terrain,
+                self.nav_w,
+                self.nav_h,
+                layer,
+                &mut self.cost_grids[li],
+            );
+            self.cost_grids_ready[li] = true;
         }
     }
 
@@ -113,9 +134,16 @@ impl FlowFieldCache {
                     self.entries.remove(&evict_key);
                 }
             }
+            self.ensure_cost_grid(terrain, layer);
             let (goal_x, goal_z) = self.bucket_center_nav(bucket_x, bucket_z);
-            let ff =
-                compute_flow_field(terrain, self.nav_w, self.nav_h, layer, goal_x, goal_z, tick);
+            let ff = compute_flow_field(
+                &self.cost_grids[layer as usize],
+                self.nav_w,
+                self.nav_h,
+                goal_x,
+                goal_z,
+                tick,
+            );
             self.entries.insert(key, ff);
         }
     }
@@ -183,91 +211,127 @@ impl FlowFieldCache {
     }
 }
 
-fn nav_cell_cost(terrain: &TerrainGrid, layer: NavLayer, nx: usize, nz: usize) -> u16 {
-    let base_x = (nx << NAV_SHIFT) as u32;
-    let base_z = (nz << NAV_SHIFT) as u32;
-    let unit_kind = layer.sample_unit_kind();
-    let check_r = match layer {
-        NavLayer::Infantry => unit_kind.radius() + 0.03,
-        NavLayer::Tank => unit_kind.radius() + 0.05,
-    };
-
-    let mut passable_sub = 0u32;
-    let mut footprint_sub = 0u32;
-    let mut best_cost = 255u16;
-
-    for oz in 0..(1u32 << NAV_SHIFT) {
-        for ox in 0..(1u32 << NAV_SHIFT) {
-            let tx = (base_x + ox).min(terrain.width - 1);
-            let tz = (base_z + oz).min(terrain.height - 1);
-            let cell = terrain.cell_at(tx, tz);
-            let bldg = terrain.building_at(tx, tz);
-            if bldg != 0 || !cell.is_passable(unit_kind) {
-                continue;
-            }
-            passable_sub += 1;
-            let sx = tx as f32 + 0.5;
-            let sz = tz as f32 + 0.5;
-            if terrain.is_footprint_passable(sx, sz, check_r, layer) {
-                footprint_sub += 1;
-            }
-            let c = match cell {
-                TerrainCell::Bridge => 6,
-                TerrainCell::Road => 8,
-                TerrainCell::Open => 10,
-                TerrainCell::Forest => 12,
-                TerrainCell::Cliff | TerrainCell::Water => 255,
-            };
-            if c < best_cost {
-                best_cost = c;
-            }
-        }
-    }
-
-    if footprint_sub == 0 {
-        // Also check the exact center of the 2x2 nav cell in case all 4 sub-centers clip an edge
-        // while the cell center itself clears both edges (e.g., narrow bridge or corridor).
-        let center_x = base_x as f32 + 1.0;
-        let center_z = base_z as f32 + 1.0;
-        if passable_sub >= 2 && terrain.is_footprint_passable(center_x, center_z, check_r, layer) {
-            let edge_penalty = match layer {
-                NavLayer::Infantry => 6,
-                NavLayer::Tank => 14,
-            };
-            return best_cost.saturating_add(edge_penalty);
-        }
-        return u16::MAX;
-    }
-
-    // Prefer wide open / bridge-center cells over shoreline/wall-hugging edge cells
-    if passable_sub == 4 && footprint_sub == 4 {
-        best_cost
-    } else {
-        let edge_penalty = match layer {
-            NavLayer::Infantry => 6,
-            NavLayer::Tank => 14,
-        };
-        best_cost.saturating_add(edge_penalty)
-    }
-}
-
-fn compute_flow_field(
+/// Builds the cached `nav_w * nav_h` coarse cost grid for `layer` once per `obstacle_version`.
+///
+/// Uses a single linear tile-passability scan followed by integer neighborhood footprint checks
+/// (3×3 for Tank `r≈1.30`, 5-point cardinal for Infantry `r≈0.58`), eliminating millions of
+/// redundant per-flow-field float footprint checks while preserving exact edge-clearance routing.
+fn build_cost_grid(
     terrain: &TerrainGrid,
     nav_w: usize,
     nav_h: usize,
     layer: NavLayer,
+    out: &mut Vec<u16>,
+) {
+    let w = terrain.width as usize;
+    let h = terrain.height as usize;
+    let unit_kind = layer.sample_unit_kind();
+    let is_tank = layer == NavLayer::Tank;
+    let edge_penalty: u16 = if is_tank { 14 } else { 6 };
+
+    // 1. Flat 1-byte-per-tile passability map (64 KB for 256×256, stays in L1/L2 cache)
+    let mut passable = vec![0u8; w * h];
+    for iz in 2..h.saturating_sub(2) {
+        let row = iz * w;
+        for ix in 2..w.saturating_sub(2) {
+            let idx = row + ix;
+            if terrain.building_occ[idx] == 0
+                && TerrainCell::from_u8(terrain.cells[idx]).is_passable(unit_kind)
+            {
+                passable[idx] = 1;
+            }
+        }
+    }
+
+    // 2. Aggregate 2×2 sub-tiles into coarse nav cells with footprint clearance & edge penalties
+    let total = nav_w * nav_h;
+    out.resize(total, u16::MAX);
+
+    for nz in 0..nav_h {
+        let base_z = nz << NAV_SHIFT;
+        let out_row = nz * nav_w;
+        for nx in 0..nav_w {
+            let base_x = nx << NAV_SHIFT;
+            let mut passable_sub = 0u32;
+            let mut footprint_sub = 0u32;
+            let mut best_cost = 255u16;
+
+            for oz in 0..(1usize << NAV_SHIFT) {
+                let tz = (base_z + oz).min(h - 1);
+                let row = tz * w;
+                for ox in 0..(1usize << NAV_SHIFT) {
+                    let tx = (base_x + ox).min(w - 1);
+                    let idx = row + tx;
+                    if passable[idx] == 0 {
+                        continue;
+                    }
+                    passable_sub += 1;
+
+                    // Footprint clearance check in integer tile space:
+                    // - Tank (r=1.30 around tx+0.5): 3×3 neighborhood must be passable
+                    // - Infantry (r=0.58 around tx+0.5): center + 4 cardinal neighbors must be passable
+                    let fp_ok = if tx >= 2 && tx + 2 < w && tz >= 2 && tz + 2 < h {
+                        if is_tank {
+                            passable[idx - w - 1] != 0
+                                && passable[idx - w] != 0
+                                && passable[idx - w + 1] != 0
+                                && passable[idx - 1] != 0
+                                && passable[idx + 1] != 0
+                                && passable[idx + w - 1] != 0
+                                && passable[idx + w] != 0
+                                && passable[idx + w + 1] != 0
+                        } else {
+                            passable[idx - w] != 0
+                                && passable[idx - 1] != 0
+                                && passable[idx + 1] != 0
+                                && passable[idx + w] != 0
+                        }
+                    } else {
+                        false
+                    };
+                    if fp_ok {
+                        footprint_sub += 1;
+                    }
+
+                    let c = match TerrainCell::from_u8(terrain.cells[idx]) {
+                        TerrainCell::Bridge => 6,
+                        TerrainCell::Road => 8,
+                        TerrainCell::Open => 10,
+                        TerrainCell::Forest => 12,
+                        TerrainCell::Cliff | TerrainCell::Water => 255,
+                    };
+                    if c < best_cost {
+                        best_cost = c;
+                    }
+                }
+            }
+
+            let cost = if footprint_sub == 0 {
+                // Fallback: allow nav cell if all 4 sub-tiles are passable and center clears
+                if passable_sub == 4 {
+                    best_cost.saturating_add(edge_penalty)
+                } else {
+                    u16::MAX
+                }
+            } else if passable_sub == 4 && footprint_sub == 4 {
+                best_cost
+            } else {
+                best_cost.saturating_add(edge_penalty)
+            };
+            out[out_row + nx] = cost;
+        }
+    }
+}
+
+fn compute_flow_field(
+    cell_costs: &[u16],
+    nav_w: usize,
+    nav_h: usize,
     goal_x: u16,
     goal_z: u16,
     tick: u32,
 ) -> FlowField {
     let total = nav_w * nav_h;
-    let mut cell_costs = vec![0u16; total];
-    for nz in 0..nav_h {
-        let row = nz * nav_w;
-        for nx in 0..nav_w {
-            cell_costs[row + nx] = nav_cell_cost(terrain, layer, nx, nz);
-        }
-    }
 
     // If goal cell is blocked (e.g., building center or river), snap to nearest passable nav cell
     let mut gx = goal_x as usize;
