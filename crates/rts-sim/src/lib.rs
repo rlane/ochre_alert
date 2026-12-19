@@ -879,4 +879,88 @@ mod tests {
             tel_32.avg_path_tortuosity
         );
     }
+
+    #[test]
+    fn garrisoned_civilian_building_publishes_occupant_team_without_fow_leak() {
+        use crate::abi::{BLDG_ENTITY_ID, BLDG_META_PACKED, BUILDING_STRIDE_WORDS, HDR_BUILDING_COUNT};
+        use crate::types::{NEUTRAL_ID, UNIT_FLAG_REVEALED};
+
+        let mut w = World::new_scenario("forest_garrison_ambush").unwrap();
+        // Step enough ticks for Team 0's 4 Infantry to garrison the civilian building
+        for _ in 0..45 {
+            w.step();
+        }
+        let civ_bi = (0..w.buildings.len())
+            .find(|&bi| w.buildings.garrison_count[bi] > 0)
+            .expect("forest_garrison_ambush should have a garrisoned civilian building");
+        let civ_id = w.buildings.ids[civ_bi];
+        assert_eq!(w.building_garrison_occupant(civ_bi), Some((0, 0)));
+
+        let mut snap = RenderSnapshotBuffer::new(256, 128, 128, 256);
+        let find_bldg_meta = |s: &RenderSnapshotBuffer| -> (u8, u8, u8) {
+            let count = s.header[HDR_BUILDING_COUNT] as usize;
+            for idx in 0..count {
+                let base = idx * BUILDING_STRIDE_WORDS;
+                if s.buildings[base + BLDG_ENTITY_ID] == civ_id {
+                    let meta = s.buildings[base + BLDG_META_PACKED];
+                    let team = ((meta >> 8) & 0xFF) as u8;
+                    let owner = ((meta >> 16) & 0xFF) as u8;
+                    let garr = ((meta >> 24) & 0xFF) as u8;
+                    return (team, owner, garr);
+                }
+            }
+            panic!("civilian building {civ_id} missing from snapshot");
+        };
+
+        // 1. Friendly viewer (Team 0) sees Team 0 ownership & exact garrison count
+        w.local_team_id = 0;
+        snap.write_from_world(&w, 0.0);
+        let (t0, o0, g0) = find_bldg_meta(&snap);
+        assert_eq!(t0, 0, "friendly viewer must see occupant team 0 on garrisoned civilian building");
+        assert_eq!(o0, 0);
+        assert!(g0 > 0);
+
+        // 2. Opposing viewer (Team 1) sees NEUTRAL (255) & 0 garrison while occupants are stealthed
+        for &uid in &w.buildings.garrison_units[civ_bi] {
+            if let Some(ui) = w.units.index_of(uid) {
+                w.units.flags[ui] &= !UNIT_FLAG_REVEALED;
+            }
+        }
+        w.local_team_id = 1;
+        w.fow.omniscient_override = false;
+        // Make sure Team 1 has explored the building tile so it appears in snapshot
+        w.refresh_spatial_and_fow();
+        if w.is_building_visible_to_team(civ_bi, 1) {
+            snap.write_from_world(&w, 0.0);
+            let (t1, o1, g1) = find_bldg_meta(&snap);
+            assert_eq!(t1, NEUTRAL_ID, "stealthed enemy garrison must remain masked as NEUTRAL");
+            assert_eq!(o1, NEUTRAL_ID);
+            assert_eq!(g1, 0);
+        }
+
+        // 3. Once an occupant fires / is revealed, opposing viewer sees occupant team & count
+        if let Some(&uid) = w.buildings.garrison_units[civ_bi].first() {
+            if let Some(ui) = w.units.index_of(uid) {
+                w.units.flags[ui] |= UNIT_FLAG_REVEALED;
+            }
+        }
+        if w.is_building_visible_to_team(civ_bi, 1) {
+            snap.write_from_world(&w, 0.0);
+            let (t1_rev, _, g1_rev) = find_bldg_meta(&snap);
+            assert_eq!(t1_rev, 0, "revealed enemy garrison should publish occupant team");
+            assert!(g1_rev > 0);
+        }
+
+        // 4. Ungarrisoning reverts the civilian building back to NEUTRAL (255) & count 0
+        w.local_team_id = 0;
+        w.apply_player_command(PlayerCommand::Ungarrison {
+            player_id: 0,
+            building_id: civ_id,
+        });
+        snap.write_from_world(&w, 0.0);
+        let (t_empty, o_empty, g_empty) = find_bldg_meta(&snap);
+        assert_eq!(t_empty, NEUTRAL_ID);
+        assert_eq!(o_empty, NEUTRAL_ID);
+        assert_eq!(g_empty, 0);
+    }
 }

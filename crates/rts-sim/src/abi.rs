@@ -433,25 +433,43 @@ impl RenderSnapshotBuffer {
             let base = bldg_out * BUILDING_STRIDE_WORDS;
             let max_hp = b.max_hp[i].max(1.0);
             let hp_ratio = (b.hp[i] / max_hp).clamp(0.0, 1.0);
-            // Hide enemy stealthed garrison count unless revealed
-            let garrison_visible = if world.demo_mode || b.team[i] == viewer_team {
-                b.garrison_count[i]
+            // Derive visible occupant team/owner/garrison count on civilian buildings while strictly
+            // preserving stealth (stealthed enemy garrisons remain masked as neutral `255` with count `0`).
+            let (garrison_visible, visible_team, visible_owner) = if b.garrison_count[i] == 0 {
+                (0u8, b.team[i], b.owner[i])
             } else {
-                let any_friendly_or_revealed = b.garrison_units[i].iter().any(|&uid| {
-                    world.units.index_of(uid).is_some_and(|ui| {
-                        world.units.team[ui] == viewer_team
-                            || (world.units.flags[ui] & crate::types::UNIT_FLAG_REVEALED) != 0
-                    })
-                });
-                if any_friendly_or_revealed {
-                    b.garrison_count[i]
+                let mut occ_team = b.team[i];
+                let mut occ_owner = b.owner[i];
+                let mut any_friendly = false;
+                let mut any_revealed = false;
+                for &uid in &b.garrison_units[i] {
+                    if let Some(ui) = world.units.index_of(uid) {
+                        if occ_team == NEUTRAL_ID {
+                            occ_team = world.units.team[ui];
+                            occ_owner = world.units.owner[ui];
+                        }
+                        if world.units.team[ui] == viewer_team {
+                            any_friendly = true;
+                        }
+                        if (world.units.flags[ui] & crate::types::UNIT_FLAG_REVEALED) != 0 {
+                            any_revealed = true;
+                        }
+                    }
+                }
+                if world.demo_mode
+                    || viewer_team == NEUTRAL_ID
+                    || b.team[i] == viewer_team
+                    || any_friendly
+                    || any_revealed
+                {
+                    (b.garrison_count[i], occ_team, occ_owner)
                 } else {
-                    0
+                    (0u8, NEUTRAL_ID, NEUTRAL_ID)
                 }
             };
             let meta_packed = (b.kind[i] as u32)
-                | ((b.team[i] as u32) << 8)
-                | ((b.owner[i] as u32) << 16)
+                | ((visible_team as u32) << 8)
+                | ((visible_owner as u32) << 16)
                 | ((garrison_visible as u32) << 24);
             let flags_size = (b.flags[i] as u32)
                 | ((b.footprint_x[i] as u32) << 16)

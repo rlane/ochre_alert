@@ -611,6 +611,18 @@ impl World {
             .is_building_visible_to_team(&self.buildings, bldg_idx, viewer_team)
     }
 
+    /// Returns the occupant `(team_id, owner_id)` for a garrisoned civilian building, if any.
+    #[inline]
+    pub fn building_garrison_occupant(&self, bldg_idx: usize) -> Option<(u8, u8)> {
+        let occupants = self.buildings.garrison_units.get(bldg_idx)?;
+        for &uid in occupants {
+            if let Some(ui) = self.units.index_of(uid) {
+                return Some((self.units.team[ui], self.units.owner[ui]));
+            }
+        }
+        None
+    }
+
     #[inline]
     pub fn player_state(&self, player_id: u8) -> Option<&PlayerState> {
         self.players.get(player_id as usize)
@@ -2068,7 +2080,7 @@ impl World {
                 let i_moving = (fi & UNIT_FLAG_MOVING) != 0;
                 let i_reloading = i_air && self.units.reload_progress[i] > 0.0;
 
-                let query_r = (ri + 1.35) * 1.15;
+                let query_r = (ri + 1.35) * 1.22;
                 let mut resolve_pair = |j: usize| {
                     if j <= i {
                         return;
@@ -2098,7 +2110,7 @@ impl World {
                         }
                     }
 
-                    let min_dist = (ri + rj) * 1.04;
+                    let min_dist = (ri + rj) * 1.12;
                     let dx = self.units.pos_x[j] - xi;
                     let dz = self.units.pos_z[j] - zi;
                     let d_sq = dx * dx + dz * dz;
@@ -3587,7 +3599,7 @@ fn step_single_match_unit(
                     let ox = pos_x - units.pos_x[oi];
                     let oz = pos_z - units.pos_z[oi];
                     let d_sq = ox * ox + oz * oz;
-                    let pair_r = (my_r + kind_o.radius()) * 1.25;
+                    let pair_r = (my_r + kind_o.radius()) * 1.30;
                     if d_sq > 1e-4 && d_sq < pair_r * pair_r {
                         let d = d_sq.sqrt();
                         let push = (pair_r - d) / pair_r;
