@@ -231,7 +231,7 @@ impl TacticalMemory {
         let d = (dx * dx + dz * dz).sqrt().max(1.0);
         let sx = (hx + (dx / d) * 24.0).clamp(8.0, obs.map_width as f32 - 8.0);
         let sz = (hz + (dz / d) * 24.0).clamp(8.0, obs.map_height as f32 - 8.0);
-        obs.terrain.find_nearest_passable(UnitKind::Tank, sx, sz, 10)
+        obs.find_nearest_fair_passable(UnitKind::Tank, sx, sz, 10)
     }
 
     pub fn home(&self, obs: &BotObservation<'_>) -> (f32, f32) {
@@ -441,7 +441,7 @@ pub fn micro_engineers(
                 .iter()
                 .any(|e| !e.kind.is_air() && dist_sq(e.x, e.z, cx, cz) < 18.0 * 18.0)
         {
-            let (sx, sz) = obs.terrain.find_nearest_passable(UnitKind::Engineer, cx, cz, 10);
+            let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Engineer, cx, cz, 10);
             out_cmds.push(PlayerCommand::Move {
                 player_id: obs.player_id,
                 unit_ids: vec![eng.id],
@@ -1297,12 +1297,12 @@ fn siege_arc_point(
         let raw_x = (bx + cand_ang.cos() * standoff).clamp(6.0, max_x);
         let raw_z = (bz + cand_ang.sin() * standoff).clamp(6.0, max_z);
         if dist_sq(raw_x, raw_z, bx, bz) >= min_dist_sq {
-            return obs.terrain.find_nearest_passable(UnitKind::Tank, raw_x, raw_z, 8);
+            return obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 8);
         }
     }
     let raw_x = (bx + base_ang.cos() * standoff).clamp(6.0, max_x);
     let raw_z = (bz + base_ang.sin() * standoff).clamp(6.0, max_z);
-    obs.terrain.find_nearest_passable(UnitKind::Tank, raw_x, raw_z, 8)
+    obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 8)
 }
 
 #[inline]

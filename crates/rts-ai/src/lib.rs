@@ -5,10 +5,14 @@
 //! Usable across `rts-server` (multiplayer AI fill), `rts-wasm` (offline browser
 //! skirmish), and `rts-soak` (32-player live WebSocket clients).
 
+pub mod apm;
+pub mod baseline_v0;
 pub mod observe;
 pub mod planner;
 pub mod tactics;
 
+pub use apm::{ApmLimiter, CommandPriority, APM_WINDOW_TICKS, MAX_APM, MAX_BURST_PER_SEC};
+pub use baseline_v0::BaselineV0Bot;
 pub use observe::{BotObservation, ObservedBuilding, ObservedEconomy, ObservedScrap, ObservedUnit};
 pub use planner::TechFocus;
 pub use tactics::{PendingBuild, TacticalMemory};
@@ -38,6 +42,7 @@ pub struct SkirmishBot {
     last_decision_tick: u32,
     initialized: bool,
     memory: TacticalMemory,
+    pub apm: ApmLimiter,
 }
 
 impl SkirmishBot {
@@ -56,6 +61,7 @@ impl SkirmishBot {
             last_decision_tick: 0,
             initialized: false,
             memory: TacticalMemory::default(),
+            apm: ApmLimiter::default(),
         }
     }
 
@@ -126,7 +132,8 @@ impl SkirmishBot {
         // 5. Helicopter raids, air-to-air intercept, mandatory manual Helipad reload
         micro_helicopters(obs, &mut self.memory, &mut cmds);
 
-        cmds
+        // Enforce strict human-fair 120 APM ceiling (rolling 60s <= 120, 1s burst <= 6)
+        self.apm.admit_commands(tick, cmds)
     }
 
     /// Legacy Phase 0 entry point kept for backwards compatibility with callers still expecting `SimCommand`.
@@ -389,5 +396,111 @@ mod tests {
         }
         assert!(world.counters.buildings_constructed >= 12);
         assert!(world.counters.scrap_spawned >= 1);
+    }
+
+    #[test]
+    fn bot_zero_cheating_hidden_state_mutation_invariance() {
+        let mut world_a = World::new_match(MatchConfig::skirmish_1v1(42));
+        // Advance a bit so Team 0 has a Barracks and units
+        let mut boot0 = SkirmishBot::new(0, 0, BotDifficulty::Hard);
+        let mut boot1 = SkirmishBot::new(1, 1, BotDifficulty::Hard);
+        for _ in 0..800 {
+            for cmd in boot0.think_player_commands(&world_a) {
+                world_a.apply_player_command(cmd);
+            }
+            for cmd in boot1.think_player_commands(&world_a) {
+                world_a.apply_player_command(cmd);
+            }
+            world_a.step();
+        }
+
+        // Clone world and heavily mutate strictly-hidden enemy state outside Team 0's FoW,
+        // plus scramble terrain.fow and hidden entries of terrain.building_occ!
+        let mut world_b = world_a.clone();
+        let (fx, fz) = (220.0_f32, 36.0_f32);
+        assert_ne!(
+            BotObservation::from_world(&world_a, 0, 0).fow_at(fx, fz),
+            rts_sim::FowState::Visible,
+            "test point must be outside Team 0 live vision"
+        );
+        // Spawn extra hidden enemy units, building, and scrap in world_b
+        world_b.spawn_match_unit(UnitKind::Tank, 1, 1, fx, fz, 0.0);
+        world_b.spawn_match_unit(UnitKind::Helicopter, 1, 1, fx + 4.0, fz + 2.0, 0.0);
+        world_b.spawn_match_building(BuildingKind::Factory, 1, 1, fx - 6.0, fz + 6.0, 1.0);
+        world_b.refresh_spatial_and_fow();
+        // Also corrupt world_b.terrain.fow (belongs to local_team_id, must NEVER be read by AI)
+        for v in &mut world_b.terrain.fow {
+            *v = 2;
+        }
+        // Corrupt hidden building_occ tiles in world_b
+        let obs_check = BotObservation::from_world(&world_a, 0, 0);
+        for iz in 0..world_b.terrain.height {
+            for ix in 0..world_b.terrain.width {
+                if obs_check.fow_at(ix as f32 + 0.5, iz as f32 + 0.5) != rts_sim::FowState::Visible
+                {
+                    let idx = world_b.terrain.index(ix, iz);
+                    world_b.terrain.building_occ[idx] = 9999;
+                }
+            }
+        }
+
+        let mut bot_a = boot0.clone();
+        let mut bot_b = boot0.clone();
+        let cmds_a = bot_a.think_player_commands(&world_a);
+        let cmds_b = bot_b.think_player_commands(&world_b);
+        assert_eq!(
+            cmds_a, cmds_b,
+            "Bot MUST emit bit-for-bit identical commands regardless of hidden enemy state or terrain.building_occ/fow!"
+        );
+    }
+
+    #[test]
+    fn bot_strictly_obeys_120_apm_limit_across_full_match() {
+        use std::collections::VecDeque;
+
+        let mut cfg = MatchConfig::skirmish_1v1(2026);
+        cfg.passive_income_per_sec = 40.0;
+        let mut world = World::new_match(cfg);
+        let mut bots = vec![
+            SkirmishBot::new(0, 0, BotDifficulty::Hard),
+            SkirmishBot::new(1, 1, BotDifficulty::Hard),
+        ];
+        let mut windows: [VecDeque<u32>; 2] = [VecDeque::new(), VecDeque::new()];
+
+        for _ in 0..6000 {
+            let tick = world.tick;
+            for (idx, bot) in bots.iter_mut().enumerate() {
+                let cmds = bot.think_player_commands(&world);
+                while let Some(&front) = windows[idx].front() {
+                    if tick.saturating_sub(front) >= APM_WINDOW_TICKS {
+                        windows[idx].pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                for cmd in cmds {
+                    windows[idx].push_back(tick);
+                    world.apply_player_command(cmd);
+                }
+                assert!(
+                    windows[idx].len() <= MAX_APM as usize,
+                    "Bot {idx} exceeded 120 APM: {} commands in 60s window at tick {tick}",
+                    windows[idx].len()
+                );
+                let burst_1s = windows[idx]
+                    .iter()
+                    .rev()
+                    .take_while(|&&t| tick.saturating_sub(t) < 20)
+                    .count();
+                assert!(
+                    burst_1s <= MAX_BURST_PER_SEC,
+                    "Bot {idx} exceeded 1s burst cap ({MAX_BURST_PER_SEC}): {burst_1s} at tick {tick}"
+                );
+            }
+            world.step();
+            if world.winner_team().is_some() {
+                break;
+            }
+        }
     }
 }

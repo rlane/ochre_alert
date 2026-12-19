@@ -6,3 +6,5 @@ license.workspace = true
 
 [dependencies]
 rts-sim = { path = "../rts-sim", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }

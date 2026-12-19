@@ -167,6 +167,62 @@ impl<'a> BotObservation<'a> {
         }
     }
 
+    /// Strictly FoW-fair passability check: uses ONLY static terrain passability
+    /// (`cells`, `river_sdf`, `bridges`) and currently observed buildings, NEVER
+    /// touching `terrain.building_occ` (which could contain hidden enemy structures).
+    #[inline]
+    pub fn is_fair_passable(&self, kind: UnitKind, x: f32, z: f32) -> bool {
+        if !self.terrain.is_terrain_passable(kind, x, z) {
+            return false;
+        }
+        if kind.is_air() {
+            return true;
+        }
+        let ur = kind.radius() + 0.15;
+        let check_b = |b: &ObservedBuilding| -> bool {
+            let hx = (b.footprint_x as f32) * 0.5 + ur;
+            let hz = (b.footprint_z as f32) * 0.5 + ur;
+            (x - b.x).abs() < hx && (z - b.z).abs() < hz
+        };
+        !self.my_buildings.iter().any(check_b)
+            && !self.ally_buildings.iter().any(check_b)
+            && !self.enemy_buildings.iter().any(check_b)
+            && !self.civilian_buildings.iter().any(check_b)
+    }
+
+    /// Strictly FoW-fair nearest passable tile search (replaces `TerrainGrid::find_nearest_passable`
+    /// so bots never inspect `terrain.building_occ`).
+    pub fn find_nearest_fair_passable(
+        &self,
+        kind: UnitKind,
+        x: f32,
+        z: f32,
+        max_radius: i32,
+    ) -> (f32, f32) {
+        let cx = x.clamp(2.0, self.map_width as f32 - 2.0);
+        let cz = z.clamp(2.0, self.map_height as f32 - 2.0);
+        if self.is_fair_passable(kind, cx, cz) {
+            return (cx, cz);
+        }
+        let base_x = cx.floor() as i32;
+        let base_z = cz.floor() as i32;
+        for r in 1..=max_radius {
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs() != r && dz.abs() != r {
+                        continue;
+                    }
+                    let tx = (base_x + dx) as f32 + 0.5;
+                    let tz = (base_z + dz) as f32 + 0.5;
+                    if self.is_fair_passable(kind, tx, tz) {
+                        return (tx, tz);
+                    }
+                }
+            }
+        }
+        (cx, cz)
+    }
+
     /// Builds a strictly FoW-filtered observation directly from an authoritative `&World`.
     pub fn from_world(world: &'a World, player_id: u8, team_id: u8) -> Self {
         let (fow_w, fow_h) = world.fow_grid_dims();
