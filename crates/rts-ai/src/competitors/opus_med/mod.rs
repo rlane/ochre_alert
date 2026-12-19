@@ -18,7 +18,7 @@ use rts_sim::types::UnitKind;
 use crate::apm::{ApmLimiter, CommandPriority};
 
 /// Build tag (printed only in `OPUS_DEBUG` traces; also lets self-tests verify the binary).
-pub const OPUS_BUILD_TAG: &str = "opus-med-r2";
+pub const OPUS_BUILD_TAG: &str = "opus-med-r3";
 use crate::competitors::CompetitorBot;
 use crate::genome::BotGenome;
 use crate::observe::BotObservation;
@@ -47,6 +47,7 @@ impl Competitor {
         genome.name = "opus_med".to_string();
         // Leaner tech-save floor: threat-scaled production adds defenders on demand.
         genome.tech_save_min_inf = 3;
+        genome.inf_fortify_max_ratio = 0.5;
         genome.clamp();
         let decision_interval_ticks = match difficulty {
             BotDifficulty::Easy => 30,

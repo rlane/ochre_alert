@@ -11,6 +11,9 @@ use super::intel::{strength, Intel};
 use super::orders::{dist, Orders};
 use super::scout::Scouts;
 
+/// Intrusions weaker than this are left to the reserve without stalling the offensive.
+const POKE: f32 = 4.0;
+
 #[derive(Default)]
 pub struct Army {
     strike: BTreeSet<u32>,
@@ -126,9 +129,13 @@ impl Army {
         let (strikers, reserve): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) =
             army.iter().partition(|u| self.strike.contains(&u.id));
 
-        // Reserve: meet intruders, otherwise hold ahead of home.
-        let rally = intel.along_axis(obs, 24.0);
-        let reserve_goal = intruder.map_or(rally, |i| (i.x, i.z));
+        // Reserve: meet intruders, otherwise hold ahead of home. Against a rush, stand by the
+        // Barracks and never chase.
+        let rally = intel.along_axis(obs, if intel.rush { 7.0 } else { 24.0 });
+        let reserve_goal = match intruder {
+            Some(i) if !intel.rush => (i.x, i.z),
+            _ => rally,
+        };
         let reserve = if obs.tick < self.regroup_until && intruder.is_none() {
             let (away, near): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) = reserve
                 .into_iter()
@@ -188,8 +195,9 @@ impl Army {
             let ready = power(&reserve);
             let needed = (intel.enemy_strength() * 1.2).clamp(15.0, 30.0);
             if obs.tick >= self.regroup_until
-                && threat == 0.0
-                && ((tanks >= 2 && ready >= needed) || tanks >= 5 || (near_cap && ready >= 8.0))
+                && !intel.rush
+                && threat < POKE
+                && ((tanks >= 3 && ready >= needed) || tanks >= 5 || (near_cap && ready >= 8.0))
             {
                 self.strike = reserve.iter().map(|u| u.id).collect();
             }
@@ -208,10 +216,10 @@ impl Army {
             && dist(cx, cz, hx, hz) > 60.0
         {
             self.strike.clear();
-            self.regroup_until = obs.tick + 240;
+            self.regroup_until = obs.tick + 140;
         } else if power(&strikers) < 5.0 {
             self.strike.clear();
-        } else if power(&reserve) >= 9.0 && threat == 0.0 {
+        } else if power(&reserve) >= 9.0 && threat < POKE {
             self.strike.extend(reserve.iter().map(|u| u.id));
         }
     }
@@ -272,8 +280,11 @@ impl Army {
             }
             let foe = nearest(obs, u.x, u.z, 26.0, |e| e.kind != UnitKind::Engineer);
             let tank_close = nearest(obs, u.x, u.z, 11.0, |e| e.kind == UnitKind::Tank).is_some();
+            let (hx, hz) = intel.home();
+            let holding = intel.rush && !striking && dist(u.x, u.z, hx, hz) < 24.0;
             if u.is_fortified() || u.is_fortifying() {
-                if !tank_close && (foe.is_none() || (striking && foe.is_some_and(|f| f.1 > 18.0))) {
+                if !holding
+                    && !tank_close && (foe.is_none() || (striking && foe.is_some_and(|f| f.1 > 18.0))) {
                     pack_up.push(u);
                 }
                 continue;
@@ -282,7 +293,12 @@ impl Army {
                 nearest(obs, u.x, u.z, 22.0, |e| e.kind == UnitKind::Helicopter)
             {
                 attacks.entry(heli.id).or_default().push(u);
-            } else if tank_close || (!striking && defending && foe.is_some_and(|f| f.1 < 16.0)) {
+            } else if tank_close
+                || (!striking && defending && foe.is_some_and(|f| f.1 < 16.0))
+                || (holding
+                    && (foe.is_some_and(|f| f.1 < 24.0)
+                        || (obs.tick > 2000 && dist(u.x, u.z, goal.0, goal.1) < 9.0)))
+            {
                 dig_in.push(u);
             } else if let Some((eng, _)) =
                 nearest(obs, u.x, u.z, 19.0, |e| e.kind == UnitKind::Engineer)

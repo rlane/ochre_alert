@@ -13,6 +13,7 @@ pub struct Sighting {
     pub x: f32,
     pub z: f32,
     pub strength: f32,
+    pub kind: UnitKind,
     pub tick: u32,
 }
 
@@ -27,6 +28,11 @@ pub struct Intel {
     home: Option<(f32, f32)>,
     pub seen: BTreeMap<u32, Sighting>,
     pub sites: BTreeMap<u32, Site>,
+    /// Latched while an early Infantry rush looks likely.
+    pub rush: bool,
+    /// Largest number of enemy Infantry accounted for at once during the opening.
+    pub rush_size: usize,
+    armor_seen: bool,
 }
 
 /// Rough combat value: a healthy Infantry is 1.
@@ -58,6 +64,7 @@ impl Intel {
                     x: e.x,
                     z: e.z,
                     strength: strength(e),
+                    kind: e.kind,
                     tick: obs.tick,
                 },
             );
@@ -67,6 +74,8 @@ impl Intel {
             let age = obs.tick.saturating_sub(s.tick);
             age < 900 && !(age > 40 && obs.fow_at(s.x, s.z) == FowState::Visible)
         });
+
+        self.detect_rush(obs);
 
         for b in &obs.enemy_buildings {
             if b.kind.is_production() {
@@ -83,6 +92,44 @@ impl Intel {
             obs.fow_at(s.x, s.z) != FowState::Visible
                 || obs.enemy_buildings.iter().any(|b| b.id == *id)
         });
+    }
+
+    /// Massed Infantry and no armor in the opening means a rush, not a tech build.
+    fn detect_rush(&mut self, obs: &BotObservation<'_>) {
+        self.armor_seen |= obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank);
+        let (hx, hz) = self.home();
+        let recent = self
+            .seen
+            .values()
+            .filter(|s| s.kind == UnitKind::Infantry && obs.tick.saturating_sub(s.tick) <= 600);
+        let (mut total, mut close) = (0, 0);
+        for s in recent {
+            total += 1;
+            if dist(s.x, s.z, hx, hz) < 80.0 {
+                close += 1;
+            }
+        }
+        let many = match obs.tick {
+            0..2400 => 6,
+            2400..3600 => 8,
+            _ => 11,
+        };
+        if obs.tick < 5200 && !self.armor_seen && (total >= many || close >= 4) {
+            self.rush = true;
+            self.rush_size = self.rush_size.max(total);
+        }
+        // Over once armor shows, or the window has passed with home quiet.
+        if self.armor_seen || (obs.tick > 4400 && close == 0) {
+            self.rush = false;
+        }
+    }
+
+    /// Enemy Infantry sighted and not yet written off.
+    pub fn enemy_infantry(&self) -> usize {
+        self.seen
+            .values()
+            .filter(|s| s.kind == UnitKind::Infantry)
+            .count()
     }
 
     pub fn home(&self) -> (f32, f32) {

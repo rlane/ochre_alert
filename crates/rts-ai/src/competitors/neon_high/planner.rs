@@ -365,11 +365,24 @@ pub fn plan_production(
     });
 
     // Dynamic minimum defensive Infantry required to safely hold while banking for Factory:
+    // Against an early all-in Infantry rush (12-18 Infantry before Factory), break Factory lock
+    // and mass 10-13 Fortified/Forest/Garrisoned defenders, then IMMEDIATELY re-lock Factory once
+    // `rush_repelled` latches so we beat the rusher to Tanks by 60-90s!
     let base_min_inf = if small_map { 4 } else { 3 };
+    let active_inf_rush = !has_factory
+        && !mem.intel.rush_repelled
+        && (mem.intel.enemy_inf_rush || mem.intel.enemy_inf_near_base >= 4);
     let dynamic_def_inf = if mem.intel.enemy_air_near_base > 0 || mem.intel.enemy_has_air {
         base_min_inf.max(6)
-    } else if mem.intel.enemy_inf_near_base >= 4 || mem.intel.enemy_inf_rush {
-        ((mem.intel.enemy_inf_near_base / 2) + 3).clamp(5, 8)
+    } else if active_inf_rush {
+        let peak_threat = mem
+            .intel
+            .enemy_inf_peak
+            .max(mem.intel.enemy_inf_near_base);
+        ((peak_threat * 2 / 3) + 5).clamp(10, 13)
+    } else if !has_factory && mem.intel.enemy_inf_rush {
+        // Post-repel Factory transition: keep 6 defenders while banking cleanly for Factory!
+        6
     } else if mem.intel.enemy_inf_near_base >= 2 {
         base_min_inf.max(5)
     } else if mem.intel.enemy_tanks_near_base > 0 && !has_factory {
@@ -413,16 +426,24 @@ pub fn plan_production(
                 0.0
             }
         } else {
-            let have_defense = inf_count >= dynamic_def_inf && (eng_count >= 2 || enemy_camping_barracks);
+            let have_defense =
+                inf_count >= dynamic_def_inf && (eng_count >= 2 || enemy_camping_barracks);
             let critical_danger = obs
                 .my_buildings
                 .iter()
-                .any(|b| b.is_complete() && b.hp < b.max_hp * 0.50);
-            let close_lock =
-                budget >= (cost - 500.0) && eng_count >= 1 && inf_count >= 2 && !critical_danger;
-            let mid_lock = budget >= 850.0
+                .any(|b| b.is_complete() && b.hp < b.max_hp * 0.55);
+            // NEVER let mid_lock or close_lock freeze Barracks during an active Infantry rush
+            // unless we already have >= 10 Infantry and healthy Barracks ready to drop Factory!
+            let close_lock = if active_inf_rush {
+                budget >= (cost - 100.0) && eng_count >= 1 && inf_count >= 10 && !critical_danger
+            } else {
+                budget >= (cost - 500.0) && eng_count >= 1 && inf_count >= 2 && !critical_danger
+            };
+            let min_mid_inf = if mem.intel.enemy_inf_rush { 5 } else { 2 };
+            let mid_lock = !active_inf_rush
+                && budget >= 850.0
                 && eng_count >= 2
-                && inf_count >= 2
+                && inf_count >= min_mid_inf
                 && mem.intel.enemy_total_near_base < 3
                 && !critical_danger;
 
@@ -439,10 +460,11 @@ pub fn plan_production(
     let mut avail = (budget - saving_for_tech).max(0.0);
     let mut remaining_cap = unit_cap.saturating_sub(effective_units);
 
-    // Keep queue depth tight (1 when credits < 850 so capital stays liquid; 2 when rich)
+    // Keep queue depth tight normally (1 when < 850 cr), but allow 2 under active Infantry rush
+    // so Barracks produces emergency defenders with ZERO idle ticks!
     let max_queue = if !allow_heavy_production {
         1
-    } else if budget >= 850.0 {
+    } else if budget >= 850.0 || active_inf_rush || mem.intel.own_under_attack {
         2
     } else {
         1

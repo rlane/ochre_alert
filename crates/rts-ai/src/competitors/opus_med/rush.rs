@@ -58,21 +58,23 @@ pub fn update_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory) {
     let reserve: Vec<u32> = obs
         .my_units
         .iter()
-        .filter(|u| u.kind == UnitKind::Infantry && !mem.committed_attackers.contains(&u.id) && mem.scout_id != Some(u.id))
+        .filter(|u| u.kind == UnitKind::Infantry && !mem.committed_attackers.contains(&u.id) && !mem.scouts.contains(&Some(u.id)))
         .map(|u| u.id)
         .collect();
+    // Raiders near home get a small guard detail; they never hold back the whole army.
     let raid_power: f32 = obs
         .enemy_units
         .iter()
         .filter(|e| dist_sq(e.x, e.z, home.0, home.1) < 48.0 * 48.0)
         .map(|e| unit_power(e.kind))
         .sum();
+    let strikers = release_strikers(obs, &reserve, home, raid_power);
 
     match mem.rush {
         RushPhase::Prep => {
             // Enemy armor or air is already out, or they massed as well: the window is gone.
             if mem.enemy_count_est(obs.tick, UnitKind::Tank)
-                + mem.enemy_count_est(obs.tick, UnitKind::Helicopter)
+                + mem.enemy_count_est(obs.tick, UnitKind::Helicopter) / 2
                 > 0
                 || obs.tick > 3600
             {
@@ -81,8 +83,8 @@ pub fn update_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory) {
             }
             let seen = mem.enemy_count_est(obs.tick, UnitKind::Infantry);
             let floor = if obs.tick >= LAUNCH_TICK { LAUNCH_MIN } else { LAUNCH_INF };
-            if reserve.len() >= floor.max(seen + seen / 2 + 1) && raid_power < 2.0 {
-                mem.committed_attackers.extend(reserve);
+            if strikers.len() >= floor.max(seen + seen / 2 + 1) {
+                mem.committed_attackers.extend(strikers);
                 mem.rush = RushPhase::Attack;
             }
         }
@@ -103,24 +105,49 @@ pub fn update_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory) {
                 finish(obs, mem, true);
                 return;
             }
-            if reserve.len() >= PACKET_INF && raid_power < 2.0 {
-                mem.committed_attackers.extend(reserve);
+            if strikers.len() >= PACKET_INF {
+                mem.committed_attackers.extend(strikers);
             }
         }
         RushPhase::Done => {}
     }
 }
 
+/// Reserve Infantry free to attack: everyone except the guard detail nearest to home. Empty when
+/// the raid is a real attack, which the whole reserve should meet at home.
+fn release_strikers(
+    obs: &BotObservation<'_>,
+    reserve: &[u32],
+    home: (f32, f32),
+    raid_power: f32,
+) -> Vec<u32> {
+    if raid_power > reserve.len() as f32 * 0.4 {
+        return Vec::new();
+    }
+    let guards = (raid_power * 1.6).ceil() as usize;
+    let mut units: Vec<&ObservedUnit> =
+        obs.my_units.iter().filter(|u| reserve.contains(&u.id)).collect();
+    units.sort_by(|a, b| {
+        dist_sq(a.x, a.z, home.0, home.1)
+            .total_cmp(&dist_sq(b.x, b.z, home.0, home.1))
+            .then(a.id.cmp(&b.id))
+    });
+    units.into_iter().skip(guards).map(|u| u.id).collect()
+}
+
 fn finish(obs: &BotObservation<'_>, mem: &mut TacticalMemory, failed: bool) {
     if failed {
-        mem.committed_attackers.clear();
+        for id in std::mem::take(&mut mem.committed_attackers) {
+            mem.last_order_tick.remove(&id);
+        }
         mem.retreat_until = obs.tick + 400;
     }
     mem.wave_state_tick = obs.tick;
     mem.rush = RushPhase::Done;
 }
 
-/// The lead body of the wave: committed Infantry within 26 tiles of the most advanced one.
+/// The main body of the wave: committed Infantry within 26 tiles of its most crowded member, so a
+/// straggler (or a scout rejoining from the front) is never mistaken for the army.
 fn front_units(obs: &BotObservation<'_>, mem: &TacticalMemory) -> Vec<ObservedUnit> {
     let (ex, ez) = mirrored_home(obs, mem.home(obs));
     let committed: Vec<ObservedUnit> = obs
@@ -129,9 +156,19 @@ fn front_units(obs: &BotObservation<'_>, mem: &TacticalMemory) -> Vec<ObservedUn
         .copied()
         .filter(|u| mem.committed_attackers.contains(&u.id))
         .collect();
+    let crowd = |u: &ObservedUnit| {
+        committed
+            .iter()
+            .filter(|o| dist_sq(o.x, o.z, u.x, u.z) < 16.0 * 16.0)
+            .count()
+    };
     let Some(lead) = committed
         .iter()
-        .min_by(|a, b| dist_sq(a.x, a.z, ex, ez).total_cmp(&dist_sq(b.x, b.z, ex, ez)))
+        .max_by(|a, b| {
+            crowd(a)
+                .cmp(&crowd(b))
+                .then(dist_sq(b.x, b.z, ex, ez).total_cmp(&dist_sq(a.x, a.z, ex, ez)))
+        })
         .copied()
     else {
         return Vec::new();
@@ -185,72 +222,81 @@ fn march_objective(obs: &BotObservation<'_>, mem: &mut TacticalMemory, from: (f3
     (ex, ez)
 }
 
-/// While the army masses, one Infantry explores our own half to uncover Oil Derricks.
+/// Two Infantry sweep our own half, one on each side of the home-to-center axis, to uncover Oil
+/// Derricks early. High ground and unexplored interior cells come first.
 pub fn scout_home_half(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut Vec<PlayerCommand>) {
     let home = mem.home(obs);
     let foe = mirrored_home(obs, home);
     let ours = |x: f32, z: f32| dist_sq(x, z, home.0, home.1) <= dist_sq(x, z, foe.0, foe.1) * 0.95;
     let known = obs.oil_derricks.iter().filter(|d| ours(d.x, d.z)).count();
     if obs.team_count != 2 || known >= 2 || obs.tick > 8000 || obs.my_buildings.is_empty() {
-        mem.scout_id = None;
+        mem.scouts = [None; 2];
         return;
     }
-    let scout = mem
-        .scout_id
-        .and_then(|id| obs.my_units.iter().find(|u| u.id == id))
-        .or_else(|| {
+    let (w, h) = (obs.map_width as f32, obs.map_height as f32);
+    let axis = (foe.0 - home.0, foe.1 - home.1);
+    let side = |x: f32, z: f32| axis.0 * (z - home.1) - axis.1 * (x - home.0);
+    for slot in 0..2 {
+        let alive = mem.scouts[slot].and_then(|id| obs.my_units.iter().find(|u| u.id == id));
+        let scout = alive.or_else(|| {
             obs.my_units.iter().find(|u| {
                 u.kind == UnitKind::Infantry
                     && !u.is_garrisoned()
                     && !u.is_fortified()
                     && !mem.committed_attackers.contains(&u.id)
+                    && !mem.scouts.contains(&Some(u.id))
             })
-        })
-        .copied();
-    let Some(s) = scout else {
-        mem.scout_id = None;
-        return;
-    };
-    mem.scout_id = Some(s.id);
-    let since = obs
-        .tick
-        .saturating_sub(mem.last_order_tick.get(&s.id).copied().unwrap_or(0));
-    if since < 20 || (s.is_moving() && since < 160) {
-        return;
-    }
-    let (w, h) = (obs.map_width as f32, obs.map_height as f32);
-    let mut best: Option<(f32, f32, f32)> = None;
-    let mut gz = 14.0;
-    while gz < h - 10.0 {
-        let mut gx = 14.0;
-        while gx < w - 10.0 {
-            if ours(gx, gz)
-                && obs.fow_at(gx, gz) == FowState::Unexplored
-                && obs.terrain.is_terrain_passable(UnitKind::Infantry, gx, gz)
-            {
-                // Nearest unexplored ground first, biased away from the enemy and map corners.
-                let edge = (gx.min(w - gx).min(gz.min(h - gz)) - 30.0).min(0.0);
-                let score = dist_sq(gx, gz, s.x, s.z).sqrt() - edge * 1.5
-                    + dist_sq(gx, gz, w * 0.5, h * 0.5).sqrt() * 0.35;
-                if best.is_none_or(|b| score < b.0) {
-                    best = Some((score, gx, gz));
-                }
-            }
-            gx += 12.0;
-        }
-        gz += 12.0;
-    }
-    if let Some((_, x, z)) = best {
-        out.push(PlayerCommand::Move {
-            player_id: obs.player_id,
-            unit_ids: vec![s.id],
-            x,
-            z,
-            shift_queue: false,
         });
-        mem.last_order_tick.insert(s.id, obs.tick);
-    } else {
-        mem.scout_id = None;
+        let Some(s) = scout.copied() else {
+            mem.scouts[slot] = None;
+            continue;
+        };
+        mem.scouts[slot] = Some(s.id);
+        let since = obs
+            .tick
+            .saturating_sub(mem.last_order_tick.get(&s.id).copied().unwrap_or(0));
+        let goal_seen = mem.scout_goals[slot]
+            .is_none_or(|g| obs.fow_at(g.0, g.1) != FowState::Unexplored);
+        if since < 20 || (s.is_moving() && since < 300 && !goal_seen) {
+            continue;
+        }
+        let want_left = slot == 0;
+        let mut best: Option<(f32, f32, f32)> = None;
+        let mut gz = 20.0;
+        while gz < h - 18.0 {
+            let mut gx = 20.0;
+            while gx < w - 18.0 {
+                if ours(gx, gz)
+                    && obs.fow_at(gx, gz) == FowState::Unexplored
+                    && obs.terrain.is_terrain_passable(UnitKind::Infantry, gx, gz)
+                {
+                    let hill = obs.terrain.sample_height(gx, gz) > 2.0;
+                    let off_side = (side(gx, gz) > 0.0) != want_left;
+                    let score = dist_sq(gx, gz, s.x, s.z).sqrt()
+                        + dist_sq(gx, gz, w * 0.5, h * 0.5).sqrt() * 0.4
+                        - if hill { 30.0 } else { 0.0 }
+                        + if off_side { 90.0 } else { 0.0 };
+                    if best.is_none_or(|b| score < b.0) {
+                        best = Some((score, gx, gz));
+                    }
+                }
+                gx += 8.0;
+            }
+            gz += 8.0;
+        }
+        mem.scout_goals[slot] = best.map(|b| (b.1, b.2));
+        if let Some((_, x, z)) = best {
+            out.push(PlayerCommand::Move {
+                player_id: obs.player_id,
+                unit_ids: vec![s.id],
+                x,
+                z,
+                shift_queue: false,
+            });
+            mem.last_order_tick.insert(s.id, obs.tick);
+        } else {
+            mem.scouts[slot] = None;
+        }
     }
 }
 
@@ -279,7 +325,7 @@ pub fn micro_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut 
     let focus = obs
         .enemy_units
         .iter()
-        .filter(|e| !e.kind.is_air())
+        .filter(|e| !e.kind.is_air() && !e.is_garrisoned())
         .filter(|e| dist_sq(e.x, e.z, fc.0, fc.1) < 36.0 * 36.0)
         .min_by(|a, b| {
             let s = |e: &ObservedUnit| {
@@ -304,10 +350,46 @@ pub fn micro_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut 
             s(a).total_cmp(&s(b))
         })
         .copied();
+    // Garrisoned shooters are immune until their building collapses, but Bazookas bring a small
+    // house down in seconds. Deal with any occupied one that covers the fight before razing.
+    let nest = obs
+        .enemy_units
+        .iter()
+        .filter(|e| e.is_garrisoned())
+        .filter_map(|e| {
+            obs.civilian_buildings
+                .iter()
+                .filter(|c| c.team != obs.team_id && dist_sq(c.x, c.z, e.x, e.z) < 7.0 * 7.0)
+                .min_by(|a, b| {
+                    dist_sq(a.x, a.z, e.x, e.z).total_cmp(&dist_sq(b.x, b.z, e.x, e.z))
+                })
+        })
+        .filter(|c| dist_sq(c.x, c.z, fc.0, fc.1) < 24.0 * 24.0)
+        .min_by(|a, b| a.hp.total_cmp(&b.hp).then(a.id.cmp(&b.id)))
+        .map(|c| c.id);
+    let mut demolishers: Vec<u32> = Vec::new();
+    if nest.is_some() && front.len() >= 5 {
+        let open = obs
+            .enemy_units
+            .iter()
+            .filter(|e| {
+                e.kind == UnitKind::Infantry
+                    && !e.is_garrisoned()
+                    && dist_sq(e.x, e.z, fc.0, fc.1) < 24.0 * 24.0
+            })
+            .count();
+        let cover = (2 * open).min(front.len() / 2);
+        demolishers = front
+            .iter()
+            .filter(|u| !u.is_fortified())
+            .skip(cover)
+            .map(|u| u.id)
+            .collect();
+    }
     let mut razers: Vec<u32> = Vec::new();
     let mut hunters: Vec<u32> = Vec::new();
     let mut eng_target = 0u32;
-    if let Some(b) = prod {
+    if let Some(b) = prod.filter(|_| demolishers.is_empty()) {
         let defenders: Vec<&ObservedUnit> = obs
             .enemy_units
             .iter()
@@ -330,7 +412,7 @@ pub fn micro_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut 
             let eng = obs
                 .enemy_units
                 .iter()
-                .filter(|e| e.kind == UnitKind::Engineer && dist_sq(e.x, e.z, b.x, b.z) < 14.0 * 14.0)
+                .filter(|e| e.kind == UnitKind::Engineer && dist_sq(e.x, e.z, b.x, b.z) < 8.5 * 8.5)
                 .min_by_key(|e| e.id);
             if let Some(e) = eng {
                 eng_target = e.id;
@@ -351,7 +433,7 @@ pub fn micro_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut 
         let near_enemy = obs
             .enemy_units
             .iter()
-            .filter(|e| e.kind != UnitKind::Engineer)
+            .filter(|e| e.kind != UnitKind::Engineer && !e.is_garrisoned())
             .map(|e| dist_sq(e.x, e.z, u.x, u.z))
             .min_by(f32::total_cmp)
             .unwrap_or(f32::MAX);
@@ -362,6 +444,7 @@ pub fn micro_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut 
             continue;
         }
         let job = match prod {
+            _ if demolishers.contains(&u.id) => nest,
             Some(b) if razers.contains(&u.id) => Some(b.id),
             _ if hunters.contains(&u.id) => Some(eng_target),
             _ => None,

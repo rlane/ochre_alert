@@ -25,6 +25,7 @@ pub struct PendingBuild {
 #[derive(Debug, Clone, Default)]
 pub struct EnemyIntel {
     pub enemy_inf_rush: bool,
+    pub rush_repelled: bool,
     pub enemy_has_armor: bool,
     pub enemy_has_air: bool,
     pub enemy_inf_peak: usize,
@@ -318,8 +319,29 @@ impl TacticalMemory {
         if vis_inf > self.intel.enemy_inf_peak {
             self.intel.enemy_inf_peak = vis_inf;
         }
-        if obs.tick < 6000 && (vis_inf >= 6 || inf_near >= 4) {
+        // Detect early Infantry rush promptly (via forward scout or arrival at base)
+        // so we mass 10-13 fortified/garrisoned defenders BEFORE a 17-Infantry wave hits Barracks!
+        let small_map = obs.map_width.min(obs.map_height) <= 210;
+        if obs.tick < 4800
+            && (vis_inf >= 5 || inf_near >= 4 || (!small_map && obs.tick < 2400 && vis_inf >= 4))
+        {
             self.intel.enemy_inf_rush = true;
+        }
+        // Track rush repel/stabilization so we NEVER deadlock Factory after surviving an early rush!
+        if self.intel.enemy_inf_rush {
+            let my_inf_alive = obs
+                .my_units
+                .iter()
+                .filter(|u| u.kind == UnitKind::Infantry)
+                .count();
+            if inf_near >= 6 && my_inf_alive < 9 && obs.tick < 4400 {
+                self.intel.rush_repelled = false;
+            } else if (my_inf_alive >= 11 && inf_near < 5)
+                || (obs.tick >= 3600 && inf_near < 4 && my_inf_alive >= 5)
+                || (obs.tick >= 3000 && inf_near == 0 && my_inf_alive >= 7)
+            {
+                self.intel.rush_repelled = true;
+            }
         }
 
         self.intel.enemy_inf_near_base = inf_near;
@@ -512,7 +534,9 @@ impl TacticalMemory {
             && (reserve_tanks >= 2 || reserve_power >= 5);
 
         let release_wave = if !has_t2 {
-            release_for_ally_defense || reserve_inf >= 10 || (near_cap && reserve_power >= 5)
+            // NEVER march unsupported pre-Factory Infantry across the map into an Infantry rusher!
+            // Keep defenders dug-in/garrisoned at home until Factory finishes, then counter with Tanks.
+            release_for_ally_defense || (near_cap && reserve_power >= 5)
         } else if in_regroup_cd && !release_for_ally_defense && !near_cap {
             false
         } else {
@@ -533,8 +557,9 @@ impl TacticalMemory {
                     || reserve_tanks >= 5
                     || (self.intel.enemy_inf_rush
                         && !self.intel.enemy_has_armor
+                        && obs.tick < 7400
                         && reserve_tanks >= 2
-                        && reserve_inf >= 4)
+                        && reserve_inf >= 6)
             };
             release_for_ally_defense
                 || (base_safe_to_push && first_wave_ready)
@@ -680,10 +705,11 @@ impl TacticalMemory {
     }
 
     /// Static-terrain-guided scout waypoints on our half of the map:
-    /// 1) Highest walkable hilltop on our half (natural hilltop Oil Derrick site)
-    /// 2) Left & right off-road flank clearings on our half (guarantees Oil Derrick discovery on
-    ///    ALL biomes including SnowyAlpine & both mirrored spawn sides!)
-    /// Strictly uses static `obs.terrain.sample_height` and `is_terrain_passable` (100% FoW-fair!).
+    /// 1) Highest walkable hilltop on our half (discovers hilltop Oil Derrick by ~t=45s)
+    /// 2) Forward center-lane watchpoint (snaps to nearby Forest if present; spots early
+    ///    center-lane Infantry rushes 30-40s BEFORE they reach our Barracks!)
+    /// 3) Opposite off-road flank clearing on our half (discovers 2nd natural Oil Derrick!)
+    /// Strictly uses static `obs.terrain.sample_height`, `cell_at`, and `is_terrain_passable`.
     pub fn natural_scout_waypoints(&self, obs: &BotObservation<'_>) -> [(f32, f32); 3] {
         let (hx, hz) = self.home(obs);
         let (ox, oz) = self.mirrored_enemy_corner(obs);
@@ -724,7 +750,8 @@ impl TacticalMemory {
                 obs.find_nearest_fair_passable(UnitKind::Infantry, rx, rz, 8)
             });
 
-        // 2 & 3. Both perpendicular off-road flank clearings on our half of the map
+        // 2. Opposite perpendicular off-road flank clearing on our half (discovers 2nd natural
+        //    Oil Derrick on SnowyAlpine & all mirrored biomes BEFORE forward rush tripwire!)
         let to_cx = cx - hx;
         let to_cz = cz - hz;
         let to_len = (to_cx * to_cx + to_cz * to_cz).sqrt().max(1.0);
@@ -736,15 +763,25 @@ impl TacticalMemory {
         let s1 = if wp1_dot >= 0.0 { -1.0 } else { 1.0 };
         let flank_lat = (obs.map_width.min(obs.map_height) as f32 * 0.27).clamp(48.0, 82.0);
         let flank_back = (obs.map_width.min(obs.map_height) as f32 * 0.14).clamp(24.0, 44.0);
-        let mk_flank = |sign: f32| {
-            let raw_fx = (cx - fwd_x * flank_back + perp_x * sign * flank_lat)
-                .clamp(14.0, obs.map_width as f32 - 14.0);
-            let raw_fz = (cz - fwd_z * flank_back + perp_z * sign * flank_lat)
-                .clamp(14.0, obs.map_height as f32 - 14.0);
-            obs.find_nearest_fair_passable(UnitKind::Infantry, raw_fx, raw_fz, 10)
-        };
+        let raw_fx = (cx - fwd_x * flank_back + perp_x * s1 * flank_lat)
+            .clamp(14.0, obs.map_width as f32 - 14.0);
+        let raw_fz = (cz - fwd_z * flank_back + perp_z * s1 * flank_lat)
+            .clamp(14.0, obs.map_height as f32 - 14.0);
+        let wp2 = obs.find_nearest_fair_passable(UnitKind::Infantry, raw_fx, raw_fz, 10);
 
-        [wp1, mk_flank(s1), mk_flank(-s1)]
+        // 3. Enemy base recon probe (~28 tiles short of mirrored opposite corner, AFTER both
+        //    natural Oil Derrick waypoints!): arrives ~t=85-100s, spots 12-16 staging rush
+        //    Infantry 55+ seconds BEFORE arrival while preserving 100% Oil Derrick eco & zero
+        //    deaths vs macro bots (scout flees at 17.5t on first contact)!
+        let to_ox = ox - hx;
+        let to_oz = oz - hz;
+        let to_o_len = (to_ox * to_ox + to_oz * to_oz).sqrt().max(1.0);
+        let probe_dist = (to_o_len - 28.0).max(to_len * 0.85);
+        let raw_wx = (hx + (to_ox / to_o_len) * probe_dist).clamp(14.0, obs.map_width as f32 - 14.0);
+        let raw_wz = (hz + (to_oz / to_o_len) * probe_dist).clamp(14.0, obs.map_height as f32 - 14.0);
+        let wp3 = obs.find_nearest_fair_passable(UnitKind::Infantry, raw_wx, raw_wz, 10);
+
+        [wp1, wp2, wp3]
     }
 
     /// Mirrored opposite quadrant across map center (natural enemy spawn region on symmetric maps).

@@ -255,6 +255,11 @@ impl Orders {
         }
     }
 
+    /// Drop what a unit was last told, so the same order can be sent again.
+    pub fn forget(&mut self, unit: u32) {
+        self.ledger.remove(&unit);
+    }
+
     pub fn train(&mut self, obs: &BotObservation<'_>, building_id: u32, kind: UnitKind) {
         let cmd = PlayerCommand::QueueUnit {
             player_id: obs.player_id,

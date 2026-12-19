@@ -32,6 +32,11 @@ fn units(obs: &BotObservation<'_>, kind: UnitKind) -> usize {
     obs.my_units.iter().filter(|u| u.kind == kind).count()
 }
 
+/// Defenders wanted against the rush seen so far.
+fn rush_screen(intel: &Intel) -> usize {
+    intel.rush_size.clamp(10, 14)
+}
+
 /// Enemy strength close to our production and how much of ours is there to meet it.
 fn base_pressure(obs: &BotObservation<'_>) -> (f32, f32) {
     let near = |u: &ObservedUnit| {
@@ -46,6 +51,9 @@ fn base_pressure(obs: &BotObservation<'_>) -> (f32, f32) {
 
 /// Derricks worth sending Engineers to, nearest first.
 fn derrick_targets<'a>(obs: &'a BotObservation<'_>, intel: &Intel) -> Vec<&'a ObservedBuilding> {
+    if intel.rush {
+        return Vec::new();
+    }
     let (hx, hz) = intel.home();
     let (ex, ez) = intel.enemy_anchor(obs);
     let mut out: Vec<&ObservedBuilding> = obs
@@ -58,7 +66,7 @@ fn derrick_targets<'a>(obs: &'a BotObservation<'_>, intel: &Intel) -> Vec<&'a Ob
             {
                 return false;
             }
-            let ours_side = dist(hx, hz, d.x, d.z) <= dist(ex, ez, d.x, d.z) * 1.1;
+            let ours_side = dist(hx, hz, d.x, d.z) <= dist(ex, ez, d.x, d.z) * 0.95;
             let escorted = obs
                 .my_units
                 .iter()
@@ -162,13 +170,26 @@ impl Economy {
     }
 
     /// Credits production must leave untouched for the next building.
-    fn reserve(&self, obs: &BotObservation<'_>, wanted: Option<BuildingKind>) -> f32 {
+    fn reserve(
+        &self,
+        obs: &BotObservation<'_>,
+        intel: &Intel,
+        wanted: Option<BuildingKind>,
+    ) -> f32 {
         let Some(kind) = wanted else {
             return 0.0;
         };
         let (pressure, defence) = base_pressure(obs);
         if pressure > defence + 1.0 {
             return 0.0;
+        }
+        // Under a rush the screen comes first; tech money is only set aside once it stands.
+        if intel.rush && kind == BuildingKind::Factory {
+            return if units(obs, UnitKind::Infantry) >= rush_screen(intel) && pressure == 0.0 {
+                f32::from(kind.credit_cost())
+            } else {
+                0.0
+            };
         }
         // The first Factory is saved for as soon as a minimal screen exists, or once a good part
         // of it is banked, so that losing a few Infantry never restarts the savings.
@@ -186,7 +207,7 @@ impl Economy {
 
     pub fn run(&mut self, obs: &BotObservation<'_>, intel: &Intel, orders: &mut Orders) {
         let wanted = self.wanted_building(obs);
-        let reserve = self.reserve(obs, wanted);
+        let reserve = self.reserve(obs, intel, wanted);
         self.engineers(obs, intel, orders, wanted);
         self.production(obs, intel, orders, reserve);
     }
@@ -209,17 +230,28 @@ impl Economy {
             .any(|b| b.kind == BuildingKind::Factory && b.is_complete());
         let engineers = units(obs, UnitKind::Engineer) + orders.training_count(UnitKind::Engineer);
         let infantry = units(obs, UnitKind::Infantry) + orders.training_count(UnitKind::Infantry);
-        let (pressure, _) = base_pressure(obs);
+        let (pressure, defence) = base_pressure(obs);
+        let tanks = units(obs, UnitKind::Tank) + orders.training_count(UnitKind::Tank);
+        // Tanks #1 and #2 outrank extra Engineers and screen.
+        let armor_first = has_factory && tanks < 2 && pressure <= defence;
 
         let targets = derrick_targets(obs, intel).len();
-        let want_engineers = if targets > 0 && infantry >= 2 {
+        let want_engineers = if intel.rush {
+            2
+        } else if armor_first {
+            if targets > 0 { 3 } else { 2 }
+        } else if targets > 0 && infantry >= 2 {
             2 + targets.min(2)
         } else if has_factory && credits > 700.0 {
             3
         } else {
             2
         };
-        let screen = if has_factory {
+        let screen = if intel.rush {
+            rush_screen(intel)
+        } else if armor_first {
+            3
+        } else if has_factory {
             6
         } else {
             // Match what we have seen coming.
@@ -250,12 +282,17 @@ impl Economy {
             .iter()
             .filter(|b| b.kind == BuildingKind::Barracks && b.is_complete())
         {
-            if b.queue_len >= 1 {
+            if b.queue_len >= if intel.rush { 2 } else { 1 } {
                 continue;
             }
             let eng_cost = f32::from(UnitKind::Engineer.credit_cost());
             if engineers < want_engineers && (engineers == 0 || infantry >= 1 || engineers < 2) {
-                if credits >= eng_cost && (engineers < 2 || credits - reserve >= eng_cost) {
+                let held = if armor_first && engineers >= 2 {
+                    reserve + 400.0
+                } else {
+                    reserve
+                };
+                if credits >= eng_cost && (engineers < 2 || credits - held >= eng_cost) {
                     orders.train(obs, b.id, UnitKind::Engineer);
                     credits -= eng_cost;
                 }
@@ -264,9 +301,12 @@ impl Economy {
             let cost = f32::from(UnitKind::Infantry.credit_cost());
             let free = credits - reserve;
             let core = infantry < screen && (free >= cost || (pressure > 0.0 && credits >= cost));
+            // A base being overrun has no use for savings.
+            let dying = pressure > defence + 1.0 && credits >= cost;
             let tank_saving = if has_factory { 400.0 } else { 0.0 };
             let surplus = infantry < 18 && free - tank_fund.max(tank_saving) >= cost + 200.0;
-            if core || surplus {
+            let bare = infantry < 3 && credits >= cost;
+            if core || surplus || dying || bare {
                 orders.train(obs, b.id, UnitKind::Infantry);
                 credits -= cost;
             }
@@ -313,6 +353,7 @@ impl Economy {
                 if rejected || blocked {
                     self.failed_sites += 1;
                 }
+                orders.forget(job.builder);
                 self.job = None;
             }
         }
@@ -343,7 +384,7 @@ impl Economy {
                     if orders.build_sent_at(b.id).is_none() {
                         orders.build(obs, b, job.kind, job.x, job.z);
                     }
-                } else if away <= 250.0 {
+                } else if away <= 150.0 {
                     let b = free.remove(i);
                     let (sx, sz) =
                         obs.find_nearest_fair_passable(UnitKind::Engineer, job.x, job.z + 4.0, 5);

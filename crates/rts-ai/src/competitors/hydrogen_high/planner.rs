@@ -85,7 +85,7 @@ impl ThreatIntel {
             }
         }
 
-        intel.inf_rush_detected = (intel.enemy_inf_seen >= 5
+        intel.inf_rush_detected = (intel.enemy_inf_seen >= 7
             && !intel.enemy_has_factory
             && !intel.enemy_has_helipad)
             || (intel.attackers_near_home >= 3 && intel.enemy_tanks_seen == 0);
@@ -468,15 +468,17 @@ pub fn plan_production(
         .any(|b| b.is_complete() && b.hp < b.max_hp * 0.60);
 
     // Smart Factory/Tech savings:
-    // - 3 Infantry (4 on compact rush maps) + 2 Engineers gets Factory ~25-40s faster vs normal/armor!
-    // - If an Infantry rush is hitting home pre-Factory and budget < 1750, train 6-9 Infantry
-    //   so fortified defenders actually wipe the rush instead of trickling 3 Infantry forever!
-    // - Once banked >= 1750cr with >= 4 Infantry, finish Factory so Tanks crush them.
+    // - 3 Infantry (4 on compact rush maps) + 2 Engineers gets Factory faster vs normal/armor.
+    // - If an early Infantry rush is scouted or hitting home pre-Factory, scale up to 11-15
+    //   defenders (with no 1750cr cutoff) so fortified/garrisoned defenders wipe the rush first!
     let next_bldg_opt = desired_next_building(obs, focus, allow_heavy_production, genome, intel);
     let rush_defense_needed = !has_any_factory
-        && (intel.attackers_near_home >= 3 || intel.inf_rush_detected)
-        && budget < 1750.0;
-    let desired_rush_inf = (intel.enemy_inf_seen.max(intel.attackers_near_home) + 2).clamp(6, 9);
+        && (intel.inf_rush_detected
+            || intel.enemy_inf_seen >= 7
+            || (intel.attackers_near_home >= 3 && intel.enemy_tanks_seen == 0))
+        && budget < 1850.0;
+    let desired_rush_inf =
+        (intel.enemy_inf_seen.max(intel.attackers_near_home * 2) + 3).clamp(9, 13);
 
     let saving_for_tech = if let Some((next_bldg, _)) = next_bldg_opt {
         let is_first_t2 = !has_any_factory && !has_any_helipad;
@@ -495,7 +497,8 @@ pub fn plan_production(
                 && eng_count >= 1
                 && inf_count >= 3
                 && !my_bldg_critical;
-            let near_factory_finish = budget >= 1750.0 && eng_count >= 1 && inf_alive >= 4;
+            let near_factory_finish = (!rush_defense_needed && budget >= 1750.0 && eng_count >= 1 && inf_alive >= 4)
+                || (budget >= 2100.0 && eng_count >= 1 && inf_alive >= 9 && !my_bldg_critical);
             if ((have_min_defense && !under_attack) || locked_in || near_factory_finish)
                 && !my_bldg_critical
             {
@@ -622,7 +625,7 @@ pub fn plan_production(
         }
     }
     let heavy_reserve = if allow_heavy_production && (has_factory || has_helipad) {
-        let min_inf_screen = if tank_count == 0 {
+        let min_inf_screen = if tank_count < 2 {
             4
         } else if pure_air_enemy {
             7
@@ -653,7 +656,7 @@ pub fn plan_production(
         1
     } else if has_any_factory && has_any_helipad && budget >= 900.0 {
         3
-    } else if has_factory && unowned_derrick && tank_count >= 3 && budget >= 650.0 {
+    } else if has_factory && unowned_derrick && tank_count >= 2 && budget >= 560.0 {
         3
     } else {
         2
@@ -669,19 +672,24 @@ pub fn plan_production(
         let min_aa = if enemy_air_threat { 11 } else { 6 };
         let scale_cap = (tank_count + 5).clamp(min_aa, if enemy_air_threat { 14 } else { 11 });
         scale_cap.min(((unit_cap as f32 * (genome.inf_cap_ratio + 0.10).min(0.75)).round() as usize).max(min_aa))
-    } else if under_attack || intel.inf_rush_detected {
-        (intel.enemy_inf_seen + 3).clamp(8, genome.pre_tech_inf_defense_cap)
+    } else if rush_defense_needed || under_attack || intel.inf_rush_detected {
+        desired_rush_inf
     } else if small_map {
         4
     } else {
         3
     };
 
+    let barracks_max_q = if rush_defense_needed || under_attack {
+        max_queue.max(2)
+    } else {
+        max_queue
+    };
     for b in &obs.my_buildings {
         if remaining_cap == 0
             || !b.is_complete()
             || b.kind != BuildingKind::Barracks
-            || b.queue_len >= max_queue
+            || b.queue_len >= barracks_max_q
         {
             continue;
         }

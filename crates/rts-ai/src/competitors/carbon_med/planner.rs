@@ -474,10 +474,15 @@ pub fn plan_production(
         || (attackers_near_base >= 2 && inf_count + tank_count == 0)
         || (enemy_air && inf_count + heli_count * 2 < 5 && attackers_near_base >= 1);
 
+    let (home_x, home_z) = mem.home(obs);
     let pre_t2_inf_goal = if enemy_air {
         7
     } else if mem.enemy_rush_detected {
-        (mem.recent_enemy_inf.max(attackers_near_base) + 1).clamp(5, 9)
+        let rush_est = mem
+            .peak_pre_t2_enemy_inf
+            .max(mem.recent_enemy_inf)
+            .max(attackers_near_base);
+        (rush_est + 1).clamp(9, 13)
     } else {
         3
     };
@@ -485,7 +490,8 @@ pub fn plan_production(
     let mut budget = obs.economy.credits;
 
     // 2. Tech Savings Reservation:
-    //    - Pre-T2: fast Factory lock-in after 2 Engineers + 3 Infantry (or stabilized rush defense).
+    //    - Pre-T2: fast Factory lock-in after 2 Engineers + 3 Infantry, OR as soon as an enemy rush
+    //      is repelled (`rush_repelled`) / walled (`>= 12` Inf) so we out-tech exhausted rushers!
     //    - Post-Factory Helipad window: ONLY lock full 2,000 cr savings once we already have an active
     //      army on the board (or >= 1,050 cr accumulated from scrap/float, or designated 2v2 Air Wing
     //      with 2+ Tanks!) so we NEVER freeze unit production for 3 minutes under active air raids!
@@ -493,18 +499,33 @@ pub fn plan_production(
         desired_next_building(obs, mem, focus, allow_heavy_production, genome, true)
     {
         if next_bldg == BuildingKind::Barracks {
-            0.0
+            if bc.barracks == 0 {
+                0.0
+            } else {
+                next_bldg.credit_cost() as f32
+            }
         } else if !has_t2 {
-            let have_opening_screen = effective_eng >= 2
+            let have_opening_screen = !mem.enemy_rush_detected
+                && effective_eng >= 2
                 && (inf_count + barracks_queued.saturating_sub(pending_eng)) >= pre_t2_inf_goal;
             let locked_in = budget >= 600.0
                 && effective_eng >= 2
                 && inf_count >= 2
                 && !mem.enemy_rush_detected;
-            let rush_stabilized = mem.enemy_rush_detected
-                && effective_eng >= 2
-                && inf_count >= 5
-                && !serious_emergency;
+            let enemies_within_72 = obs
+                .enemy_units
+                .iter()
+                .filter(|e| {
+                    e.kind != UnitKind::Engineer
+                        && (e.x - home_x).powi(2) + (e.z - home_z).powi(2) < 72.0 * 72.0
+                })
+                .count();
+            let rush_repelled =
+                mem.enemy_rush_detected && enemies_within_72 == 0 && inf_count >= 7;
+            let rush_walled =
+                mem.enemy_rush_detected && inf_count >= 12 && !base_bldg_critical;
+            let rush_stabilized =
+                effective_eng >= 1 && (rush_repelled || rush_walled) && !serious_emergency;
             if (have_opening_screen || locked_in || rush_stabilized) && !serious_emergency {
                 next_bldg.credit_cost() as f32
             } else {
@@ -636,21 +657,25 @@ pub fn plan_production(
         }
     }
 
-    // Dynamic combined-arms Infantry screen:
-    // - Never starve an IDLE Factory (`factory_queued == 0`) once we have our 3-4 Infantry floor!
-    // - While Factory is ALREADY actively building a Tank (`factory_queued >= 1`), spend Derrick/scrap
-    //   surplus smoothly up to a 5-7 Infantry screen so combined-arms pushes have strong anti-armor/AA cover!
+    // Dynamic combined-arms Infantry screen (NOTE: Tank train time is 12.0s = ~120-145 cr!):
+    // - Before our first 2 Tanks have ever been queued/spawned (`!opening_armor_secured`), keep
+    //   `emergency_inf_floor = 3` so Tank #1 and Tank #2 hit the board with ZERO delay!
+    // - Once `opening_armor_secured` (`mem.seen_own_tank_ids.len() >= 2` or `tank_count + factory_queued >= 2`),
+    //   permanently unlock our 5-8 Infantry combined-arms screen & 3rd Engineer (NEVER re-deadlocking
+    //   back to 3 Infantry if we trade down to 1 Tank!).
+    let opening_armor_secured =
+        mem.seen_own_tank_ids.len() >= 2 || (tank_count + factory_queued >= 2) || heli_count >= 2;
     let emergency_inf_floor = if enemy_air {
         (mem.peak_enemy_air_seen * 2 + 3).clamp(7, 10)
-    } else if has_factory && tank_count >= 3 && mem.recent_enemy_inf >= 7 {
-        4
+    } else if has_factory && opening_armor_secured {
+        if mem.recent_enemy_inf >= 7 { 6 } else { 5 }
     } else {
         3
     };
     let desired_inf_screen = if enemy_air {
         (mem.peak_enemy_air_seen * 2 + 3).clamp(7, 11)
-    } else if has_factory {
-        let by_tanks = (tank_count + 3).clamp(5, 7);
+    } else if has_factory && opening_armor_secured {
+        let by_tanks = (tank_count + 4).clamp(5, 8);
         let by_enemy = if mem.recent_enemy_inf >= 7 { 7 } else { 5 };
         by_tanks.max(by_enemy)
     } else {
@@ -664,10 +689,9 @@ pub fn plan_production(
         } else if need_reserve_tank {
             if factory_queued == 0 {
                 UnitKind::Tank.credit_cost() as f32
-            } else if tank_count >= 2 && eff_inf_now < desired_inf_screen {
-                // Once Tank #1 & #2 are out and Factory is actively building Tank #3+ (25s = 250+ cr),
-                // keep 150 cr reserve (150 + 80 = 230 <= 250 cr!) so Barracks smoothly builds our 5-7 Inf screen!
-                150.0
+            } else if opening_armor_secured && eff_inf_now < desired_inf_screen {
+                // Factory is actively building a Tank (12.0s) -> allow Barracks to top up our 5-8 Inf screen!
+                40.0
             } else {
                 260.0
             }
@@ -682,8 +706,7 @@ pub fn plan_production(
 
     let mut inf_avail = (avail - heavy_reserve).max(0.0);
 
-    // 4. Barracks Engineers & Infantry (3rd Field Engineer ONLY after 2+ Tanks/Helis so Tank #1-#2 tempo is untouched!)
-    let (home_x, home_z) = mem.home(obs);
+    // 4. Barracks Engineers & Infantry (3rd Field Engineer permanently unlocked once opening 2 Tanks are secured!)
     let opp_x = (obs.map_width as f32 - home_x).clamp(16.0, obs.map_width as f32 - 16.0);
     let opp_z = (obs.map_height as f32 - home_z).clamp(16.0, obs.map_height as f32 - 16.0);
     let capturable_derricks = obs
@@ -695,7 +718,7 @@ pub fn plan_production(
             }
             let dh = (d.x - home_x).powi(2) + (d.z - home_z).powi(2);
             let do_sq = (d.x - opp_x).powi(2) + (d.z - opp_z).powi(2);
-            dh <= do_sq * 1.05
+            dh <= do_sq * 1.08
         })
         .count();
     let barracks_camped = attackers_near_base >= 3 && inf_count + tank_count * 2 < 4;
@@ -703,8 +726,8 @@ pub fn plan_production(
     let desired_engs = if !allow_heavy_production || barracks_camped {
         1
     } else if has_t2
-        && ((tank_count + heli_count >= 2
-            && (capturable_derricks >= 1 || obs.visible_scrap.len() >= 2 || budget >= 520.0))
+        && ((opening_armor_secured
+            && (capturable_derricks >= 1 || !obs.visible_scrap.is_empty() || budget >= 440.0))
             || base_bldg_critical)
     {
         3
@@ -721,13 +744,22 @@ pub fn plan_production(
         } else {
             base_cap
         }
-    } else if serious_emergency {
-        14
+    } else if serious_emergency || mem.enemy_rush_detected {
+        if saving_for_tech > 0.0 && !serious_emergency {
+            pre_t2_inf_goal
+        } else {
+            pre_t2_inf_goal.max(15)
+        }
     } else {
         pre_t2_inf_goal
     };
 
-    let max_barracks_q = if has_t2 || serious_emergency || enemy_air { 2 } else { 1 };
+    let max_barracks_q =
+        if has_t2 || serious_emergency || mem.enemy_rush_detected || enemy_air {
+            2
+        } else {
+            1
+        };
 
     let helis_over_barracks = obs
         .enemy_units
@@ -750,6 +782,15 @@ pub fn plan_production(
             continue;
         }
 
+        // Train Scout Infantry #1 FIRST at t=24s (spawns t=28s, 6s earlier!) before Engineer #2 so
+        // natural hilltop/flank Oil Derricks are revealed right as 2E+3I finishes at t=42s!
+        let eff_inf = inf_count + barracks_queued.saturating_sub(pending_eng);
+        let want_scout_inf_first = !has_t2
+            && effective_eng == 1
+            && eff_inf == 0
+            && !mem.enemy_rush_detected
+            && !serious_emergency;
+
         let eng_cost = UnitKind::Engineer.credit_cost() as f32;
         let can_afford_eng = if effective_eng == 0 {
             budget >= eng_cost
@@ -759,7 +800,11 @@ pub fn plan_production(
             avail >= eng_cost
         };
 
-        if effective_eng < desired_engs && can_afford_eng && b.queue_len == 0 {
+        if !want_scout_inf_first
+            && effective_eng < desired_engs
+            && can_afford_eng
+            && b.queue_len == 0
+        {
             out_cmds.push(PrioritizedCmd::new(
                 CommandPriority::MacroProduction,
                 PlayerCommand::QueueUnit {

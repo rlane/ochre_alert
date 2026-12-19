@@ -24,11 +24,73 @@ pub struct Scouts {
     ids: [Option<u32>; 2],
     goals: [Option<Goal>; 2],
     unreachable: Vec<(f32, f32)>,
+    observers: [Option<u32>; 2],
+    observers_sent: u8,
 }
 
 impl Scouts {
     pub fn contains(&self, id: u32) -> bool {
-        self.ids.contains(&Some(id))
+        self.ids.contains(&Some(id)) || self.observers.contains(&Some(id))
+    }
+
+    /// Up to two Infantry that watch the enemy base from just outside rifle range: early warning
+    /// of a massing rush, and a standing threat that makes the enemy look homeward.
+    fn observe(
+        &mut self,
+        obs: &BotObservation<'_>,
+        intel: &Intel,
+        orders: &mut Orders,
+        infantry: &[&ObservedUnit],
+    ) {
+        let (hx, hz) = intel.home();
+        let (ex, ez) = intel.enemy_anchor(obs);
+        let reach = (dist(hx, hz, ex, ez) - 24.0).max(20.0);
+        let (px, pz) = intel.along_axis(obs, reach);
+        for slot in 0..2 {
+            if self.observers[slot].is_some_and(|id| !obs.my_units.iter().any(|u| u.id == id)) {
+                self.observers[slot] = None;
+            }
+            if slot == 1 && self.observers[1].is_none() && intel.enemy_infantry() < 3 {
+                continue;
+            }
+            // Observers are a one-off opening investment, never replaced.
+            let needed = if slot == 0 { 1 } else { 3 };
+            if self.observers_sent & (1 << slot) == 0 && infantry.len() >= needed && obs.tick < 2400
+            {
+                if let Some(u) = infantry.iter().find(|u| !self.contains(u.id)) {
+                    self.observers[slot] = Some(u.id);
+                    self.observers_sent |= 1 << slot;
+                }
+            }
+            if obs.tick > 4200 {
+                self.observers[slot] = None;
+            }
+            let Some(u) = self.observers[slot]
+                .and_then(|id| obs.my_units.iter().find(|u| u.id == id))
+            else {
+                continue;
+            };
+            let close = obs
+                .enemy_units
+                .iter()
+                .filter(|e| e.kind != UnitKind::Engineer)
+                .map(|e| (e, dist(e.x, e.z, u.x, u.z)))
+                .filter(|&(_, d)| d < 18.0)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            match close {
+                Some((e, d)) => {
+                    let k = 10.0 / d.max(1.0);
+                    let (x, z) = obs.find_nearest_fair_passable(
+                        UnitKind::Infantry,
+                        u.x + (u.x - e.x) * k,
+                        u.z + (u.z - e.z) * k,
+                        6,
+                    );
+                    orders.move_to(obs, CommandPriority::CriticalSurvival, &[u], x, z);
+                }
+                None => orders.move_to(obs, CommandPriority::ArmyMovement, &[u], px, pz),
+            }
+        }
     }
 
     pub fn run(&mut self, obs: &BotObservation<'_>, intel: &Intel, orders: &mut Orders) {
@@ -37,13 +99,19 @@ impl Scouts {
             .iter()
             .filter(|u| u.kind == UnitKind::Infantry && !u.is_fortified() && !u.is_fortifying())
             .collect();
+        self.observe(obs, intel, orders, &infantry);
         for flank in 0..2 {
             if self.ids[flank].is_some_and(|id| !obs.my_units.iter().any(|u| u.id == id)) {
                 self.ids[flank] = None;
                 self.goals[flank] = None;
             }
-            // Second scout only once a small screen exists.
-            let needed = if flank == 0 { 1 } else { 4 };
+            // Infantry #2 sweeps our half for Derricks; a second sweeper follows a screen.
+            let needed = if flank == 0 { 2 } else { 6 };
+            if intel.rush {
+                self.ids[flank] = None;
+                self.goals[flank] = None;
+                continue;
+            }
             if self.ids[flank].is_none() && infantry.len() >= needed && obs.tick < 12_000 {
                 self.ids[flank] = infantry
                     .iter()
@@ -112,7 +180,7 @@ impl Scouts {
                 let wrong_flank = (side >= 0.0) != (flank == 0);
                 // Our own side of the map first, then nearest, then own flank.
                 let into_enemy = (dist(x, z, hx, hz) - dist(x, z, ex, ez)).max(0.0);
-                let cost = dist(unit.x, unit.z, x, z)
+                let cost = dist(unit.x, unit.z, x, z) - 4.0 * obs.terrain.sample_height(x, z)
                     + into_enemy * 2.0
                     + if wrong_flank { 90.0 } else { 0.0 };
                 if best.is_none_or(|b| cost < b.0) {

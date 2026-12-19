@@ -213,13 +213,13 @@ pub fn micro_engineers(
             if b.is_complete() && b.hp >= b.max_hp * hp_thresh {
                 return false;
             }
-            if b.is_complete() && b.hp > b.max_hp * 0.45 {
+            if b.is_complete() && b.hp > b.max_hp * 0.65 {
                 let swarmed = obs
                     .enemy_units
                     .iter()
-                    .filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, b.x, b.z) < 15.0 * 15.0)
+                    .filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, b.x, b.z) < 11.5 * 11.5)
                     .count()
-                    >= 2;
+                    >= 4;
                 if swarmed {
                     return false;
                 }
@@ -277,7 +277,14 @@ pub fn micro_engineers(
             let d_opp = dist_sq(opp_x, opp_z, d.x, d.z).sqrt();
             let on_our_half = d_home <= d_opp + 12.0;
             if !has_factory {
-                if approaching_t2 || mem.intel.own_under_attack || !on_our_half {
+                // During an active early Infantry rush, keep Engineers safely home for Barracks repair!
+                // Once the rush is repelled and base is quiet, resume capturing our natural Derrick.
+                let active_rush = mem.intel.enemy_inf_rush && !mem.intel.rush_repelled;
+                if approaching_t2
+                    || mem.intel.own_under_attack
+                    || active_rush
+                    || !on_our_half
+                {
                     return false;
                 }
             } else if !on_our_half {
@@ -759,9 +766,17 @@ pub fn micro_infantry(
         .iter()
         .filter(|u| u.is_fortified() || u.is_fortifying())
         .count();
-    let max_fortified = if mem.intel.own_under_attack && mem.intel.enemy_has_air {
-        // Fortify 85% of home defenders vs Air raids (3x EHP vs Heli rockets while firing 44.4 DPS AA!)
-        ((infantry.len() as f32 * 0.85).ceil() as usize).clamp(3, 12)
+    let has_factory_inf = obs
+        .my_buildings
+        .iter()
+        .any(|b| b.kind == BuildingKind::Factory && b.is_complete());
+    let pre_t2_rush_hold = !has_factory_inf
+        && ((mem.intel.enemy_inf_rush && !mem.intel.rush_repelled)
+            || mem.intel.enemy_inf_near_base >= 4);
+    let max_fortified = if (mem.intel.own_under_attack && mem.intel.enemy_has_air) || pre_t2_rush_hold
+    {
+        // Fortify 80-85% of home defenders vs Air raids or pre-Factory Infantry rushes (3x-5x EHP!)
+        ((infantry.len() as f32 * 0.85).ceil() as usize).clamp(3, 14)
     } else if mem.intel.own_under_attack {
         ((infantry.len() as f32 * 0.65).ceil() as usize).clamp(2, 10)
     } else {
@@ -799,7 +814,8 @@ pub fn micro_infantry(
         //    discovers natural Oil Derricks early, and returns home if threatened — ZERO free deaths!)
         if mem.scout_unit_id == Some(inf.id) {
             if mem.intel.own_under_attack
-                || obs.tick > 3800
+                || mem.intel.enemy_inf_rush
+                || obs.tick > 3400
                 || obs
                     .my_buildings
                     .iter()
@@ -883,12 +899,39 @@ pub fn micro_infantry(
             continue;
         }
 
+        // 2a-bis. During a pre-Factory Infantry rush, prioritize garrisoning nearby home civilian
+        //         buildings BEFORE fortifying in open ground (immune rifle DPS + 1.8x anti-rush
+        //         abort weight; ungarrisoned automatically once Factory completes!).
+        if pre_t2_rush_hold && !is_attacker && inf_since >= 16 {
+            if let Some(civ) = obs
+                .civilian_buildings
+                .iter()
+                .filter(|c| {
+                    garrison_candidates.get(&c.id).copied().unwrap_or(0) > 0
+                        && dist_sq(home_x, home_z, c.x, c.z) < 38.0 * 38.0
+                        && dist_sq(inf.x, inf.z, c.x, c.z) < 32.0 * 32.0
+                })
+                .min_by(|a, b| {
+                    dist_sq(inf.x, inf.z, a.x, a.z).total_cmp(&dist_sq(inf.x, inf.z, b.x, b.z))
+                })
+            {
+                if let Some(slots) = garrison_candidates.get_mut(&civ.id) {
+                    *slots = slots.saturating_sub(1);
+                }
+                garrison_batches.entry(civ.id).or_default().push(inf.id);
+                continue;
+            }
+        }
+
         // 2b. Defensive Fortify: dig in inside Forest (~5x EHP!) or when holding base vs rush!
         let near_home = dist_sq(inf.x, inf.z, home_x, home_z) < 32.0 * 32.0;
         let forest_ambush = !is_attacker && in_forest && near_home && !inf.is_moving();
         let base_defense_hold = !is_attacker
             && near_home
-            && nearest_enemy_d2.is_some_and(|d2| d2 <= 21.0 * 21.0);
+            && (nearest_enemy_d2.is_some_and(|d2| d2 <= 21.0 * 21.0)
+                || (pre_t2_rush_hold
+                    && !inf.is_moving()
+                    && dist_sq(inf.x, inf.z, home_x, home_z) >= 8.0 * 8.0));
         let proactive_guard = !is_attacker
             && near_home
             && !inf.is_moving()
@@ -960,20 +1003,17 @@ pub fn micro_infantry(
         }
 
         // 4. Garrison nearby civilian buildings ONLY pre-Factory for early rush defense near home
-        //    (post-Factory we need ALL Infantry mobile with our Tanks for spotting, AA & Bazookas!).
-        let has_factory_now = obs
-            .my_buildings
-            .iter()
-            .any(|b| b.kind == BuildingKind::Factory && b.is_complete());
-        let allow_garrison = !has_factory_now && !is_attacker;
-        let garr_range = 24.0;
+        //    (gives immune DPS + 1.8x anti-rush abort power; ungarrisoned post-Factory!)
+        let allow_garrison = !has_factory_inf && !is_attacker;
+        let garr_range = if pre_t2_rush_hold { 30.0 } else { 24.0 };
+        let home_garr_r = if pre_t2_rush_hold { 38.0 } else { 34.0 };
         if allow_garrison && (!inf.is_busy || !inf.is_moving()) && inf_since >= 22 {
             if let Some(civ) = obs
                 .civilian_buildings
                 .iter()
                 .filter(|c| {
                     garrison_candidates.get(&c.id).copied().unwrap_or(0) > 0
-                        && dist_sq(home_x, home_z, c.x, c.z) < 34.0 * 34.0
+                        && dist_sq(home_x, home_z, c.x, c.z) < home_garr_r * home_garr_r
                         && dist_sq(inf.x, inf.z, c.x, c.z) < garr_range * garr_range
                 })
                 .min_by(|a, b| {
@@ -1338,9 +1378,10 @@ pub fn micro_tanks(
             continue;
         }
 
-        // 1b. Sticky Damaged Tank Pullback (`CriticalSurvival`):
-        //     Tank cannons deal 98 dmg; pulling back at < 48% HP (< 264 HP, after 3 hits) gives
-        //     enough margin to turn hull & escape behind healthy allies, saving 400cr + denying 200cr scrap!
+        // 1b. Active-Firing Sticky Damaged Tank Pullback (`CriticalSurvival`):
+        //     Pull back at < 40% HP (< 220 HP, still survives 2 cannon shells!) to 22.8t — behind
+        //     our healthy 18-19t front Tanks so enemies shoot healthy armor, WHILE STILL INSIDE
+        //     24.0-tile cannon range (21.2..23.6t) so the wounded Tank keeps dealing 100% DPS!
         let enemy_tank_near = obs
             .enemy_units
             .iter()
@@ -1349,7 +1390,7 @@ pub fn micro_tanks(
             .wounded_retreat_until
             .get(&tank.id)
             .is_some_and(|&until| obs.tick < until);
-        if tank.hp < tank.max_hp * 0.48 && (enemy_tank_near || in_sticky_pullback) {
+        if tank.hp < tank.max_hp * 0.40 && (enemy_tank_near || in_sticky_pullback) {
             let healthy_tank_nearby = tanks.iter().any(|o| {
                 o.id != tank.id
                     && o.hp > tank.max_hp * 0.54
@@ -1365,14 +1406,14 @@ pub fn micro_tanks(
                     })
                 {
                     let d_et = dist_sq(tank.x, tank.z, et.x, et.z).sqrt();
-                    if d_et < 23.0 {
-                        mem.wounded_retreat_until.insert(tank.id, obs.tick + 80);
+                    if d_et < 21.2 {
+                        mem.wounded_retreat_until.insert(tank.id, obs.tick + 70);
                         if tank_since >= 12 {
                             let dx = tank.x - et.x;
                             let dz = tank.z - et.z;
                             let d = d_et.max(0.5);
-                            let rx = (et.x + (dx / d) * 25.5).clamp(5.0, obs.map_width as f32 - 5.0);
-                            let rz = (et.z + (dz / d) * 25.5).clamp(5.0, obs.map_height as f32 - 5.0);
+                            let rx = (et.x + (dx / d) * 23.0).clamp(5.0, obs.map_width as f32 - 5.0);
+                            let rz = (et.z + (dz / d) * 23.0).clamp(5.0, obs.map_height as f32 - 5.0);
                             let (kx, kz) = obs.find_nearest_fair_passable(UnitKind::Tank, rx, rz, 6);
                             out_cmds.push((
                                 CommandPriority::CriticalSurvival,
@@ -1386,7 +1427,8 @@ pub fn micro_tanks(
                             ));
                         }
                         continue;
-                    } else if d_et <= 26.0 {
+                    } else if d_et <= 23.8 {
+                        // Hold inside 24t cannon range behind healthy front Tanks (100% stationary DPS!)
                         continue;
                     }
                 }
@@ -1524,7 +1566,11 @@ pub fn micro_tanks(
                             && (!enemy_tank_near || (e.is_working() && d2 < 18.5 * 18.5))
                     }
                     UnitKind::Tank => {
-                        if !tank.is_moving() && d2 > 18.4 * 18.4 && e.hp >= 210.0 {
+                        // Focus-fire any chipped Tank (< 390 HP) up to 22.8t so we never split
+                        // fire in the 18.4..22.8t deadzone, while keeping untouched 21..23.8t
+                        // first-volley Tanks stationary!
+                        if !tank.is_moving() && d2 > 18.8 * 18.8 && (e.hp >= 390.0 || d2 > 22.8 * 22.8)
+                        {
                             false
                         } else {
                             d2 < 23.8 * 23.8

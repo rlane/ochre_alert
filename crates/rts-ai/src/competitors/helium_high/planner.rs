@@ -248,6 +248,7 @@ pub fn is_valid_build_site(
         && check_list(&obs.ally_buildings)
         && check_list(&obs.enemy_buildings)
         && check_list(&obs.civilian_buildings)
+        && check_list(&obs.oil_derricks)
 }
 
 /// Deterministic spiral search for a valid build site near `(anchor_x, anchor_z)`.
@@ -400,26 +401,30 @@ pub fn plan_production(
 
     let small_map = obs.map_width.min(obs.map_height) <= 210;
 
-    // Smart Factory saving: never freeze production for secondary T2 (Helipad after Factory)!
+    // Smart Factory saving: never freeze production for secondary T2 (Helipad after Factory),
+    // AND unlock Factory savings vs an early Infantry rush — but cap at 11 Inf / t<210s so we
+    // never deadlock Factory at 872s like R3v1!
+    let early_inf_rush = !has_factory
+        && obs.tick < 4400
+        && (enemy_inf_now >= 5 || (intel.peak_inf_seen >= 7 && !intel.ever_saw_armor));
     let desired_bldg = desired_next_building(obs, focus, allow_heavy_production, genome, intel);
     let saving_for_tech = if let Some((next_bldg, _, freeze_to_save)) = desired_bldg {
         if !freeze_to_save || next_bldg == BuildingKind::Barracks {
             0.0
+        } else if early_inf_rush && inf_count < 11 {
+            0.0
         } else {
-            // Adaptive opening Infantry target:
-            // - 3 fortified/forest Infantry on 256/320 maps races arch:armor cleanly!
-            // - 4 on compact 192 maps holds early rushes.
-            // - React dynamically if we scout an Infantry rush (5+ enemy Inf!).
             let base_inf = if small_map { 4 } else { 3 };
-            let min_inf_needed = if enemy_inf_now >= 5 {
-                (enemy_inf_now + 1).min(8)
+            let min_inf_needed = if early_inf_rush {
+                (enemy_inf_now + 1).clamp(8, 11)
             } else {
                 base_inf
             };
             let have_min_defense = inf_count >= min_inf_needed && eng_count >= 2;
-            // Once banked >= 700 cr toward Factory, lock in savings so losing 1 scout doesn't dump the bank
-            let locked_in = budget >= 700.0 && eng_count >= 1 && inf_count >= 2 && enemy_inf_now < 6;
-            if (have_min_defense || locked_in) && attackers_near < 3 {
+            // Once banked >= 700 cr toward Factory (or rush already blunted with >= 11 Inf), lock savings
+            let locked_in = (budget >= 700.0 && eng_count >= 1 && inf_count >= 2 && !early_inf_rush && attackers_near < 2)
+                || (early_inf_rush && inf_count >= 11 && eng_count >= 1);
+            if (have_min_defense || locked_in) && attackers_near < 2 {
                 next_bldg.credit_cost() as f32
             } else {
                 0.0
@@ -429,7 +434,8 @@ pub fn plan_production(
         0.0
     };
 
-    let serious_attack = attackers_near >= 3
+    let serious_attack = (attackers_near >= 2 && inf_count < 11)
+        || (early_inf_rush && inf_count < 11)
         || (attackers_near >= 1 && inf_count < 3)
         || (attackers_near >= 1 && enemy_tank_now >= 1 && !has_factory)
         || enemy_air_now > 0;
@@ -438,8 +444,8 @@ pub fn plan_production(
     let mut remaining_cap = unit_cap.saturating_sub(effective_units);
     let mut avail = if serious_attack { budget } else { spendable };
 
-    // Keep queue depth tight when saving or low on credits so we don't lock up cash unnecessarily
-    let max_queue = if !allow_heavy_production || saving_for_tech > 0.0 || budget < 950.0 {
+    // Keep queue depth tight when saving or low on credits; allow depth 2 under active rush!
+    let max_queue = if !allow_heavy_production || (!early_inf_rush && (saving_for_tech > 0.0 || budget < 950.0)) {
         1
     } else {
         genome.max_queue_depth.clamp(1, 2)
@@ -523,14 +529,15 @@ pub fn plan_production(
         }
     }
 
-    // Reserve credits for idle/active Factory so Barracks never starves Tank #2/#3/#4 tempo!
-    // Matches #1 carbon_med's ruthless armor economy; scales up automatically vs air or rush.
+    // Reserve credits for idle/active Factory so Barracks keeps Tank count ahead of rivals!
     let min_inf_screen = if enemy_air_now > 0 {
         (6 + enemy_air_now * 2).min(12)
     } else if enemy_air_recent {
         7
-    } else if intel.peak_inf_seen >= 6 || enemy_inf_now >= 5 {
-        6
+    } else if early_inf_rush {
+        11
+    } else if tank_count >= 3 {
+        4
     } else {
         3
     };
@@ -577,17 +584,17 @@ pub fn plan_production(
         ((unit_cap as f32 * 0.42).round() as usize).max(8)
     } else if has_factory || has_helipad {
         ((unit_cap as f32 * 0.50).round() as usize).max(10)
-    } else if attackers_near > 0 || enemy_inf_now >= 5 {
-        12
+    } else if attackers_near > 0 || early_inf_rush || enemy_inf_now >= 5 {
+        16
     } else if small_map {
         4
     } else {
         3
     };
 
-    // Always prioritize rebuilding lost Engineers — EXCEPT during an active siege (3+ attackers near base),
-    // where unarmed 60 HP Engineers walk straight into rifle fire and bleed 1,500+ cr!
-    let base_under_siege = attackers_near >= 3;
+    // Keep Engineer rebuild safe during heavy rush, but NEVER stay at 0 Engineers while under attack
+    // if we already have >= 4 Infantry defenders!
+    let base_under_siege = attackers_near >= 3 && (eng_count >= 1 || inf_count < 4);
     for b in &obs.my_buildings {
         if remaining_cap == 0
             || !b.is_complete()
