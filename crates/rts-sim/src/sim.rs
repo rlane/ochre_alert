@@ -763,6 +763,90 @@ impl World {
         }
     }
 
+    /// Finds a clear unit spawn position strictly in front of a production building's doorway/bay.
+    /// Matches `web/src/renderer/geometries.ts` + `sceneRenderer.ts` (`+X` door for `team != 1`,
+    /// `-X` door for `team == 1`), fanning across `±Z` and outward in `door_dir` when busy.
+    fn find_building_door_spawn(
+        &self,
+        bkind: BuildingKind,
+        bteam: u8,
+        bx: f32,
+        bz: f32,
+        unit_kind: UnitKind,
+        unit_team: u8,
+    ) -> (f32, f32, f32) {
+        let door_dir = if bteam == 1 { -1.0_f32 } else { 1.0_f32 };
+        let door_heading = if bteam == 1 { std::f32::consts::PI } else { 0.0_f32 };
+        let min_b = 2.5_f32;
+        let max_x = self.terrain.width as f32 - 2.5;
+        let max_z = self.terrain.height as f32 - 2.5;
+        let my_r = unit_kind.radius();
+        let is_air = unit_kind.is_air();
+
+        let is_clear = |tx: f32, tz: f32| -> bool {
+            if !is_air {
+                let margin = unit_kind.footprint_clearance_margin();
+                if !self.terrain.is_unit_footprint_passable(unit_kind, tx, tz, margin)
+                    || !is_clear_of_building_aabbs_scan(&self.buildings, tx, tz, my_r + margin)
+                {
+                    return false;
+                }
+            }
+            for ui in 0..self.units.len() {
+                let f = self.units.flags[ui];
+                if (f & UNIT_FLAG_ALIVE) == 0 || (f & UNIT_FLAG_GARRISONED) != 0 {
+                    continue;
+                }
+                let ok = UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Infantry);
+                if ok.is_air() != is_air {
+                    continue;
+                }
+                let same_team = self.units.team[ui] == unit_team;
+                let mult = if !same_team {
+                    1.05
+                } else if unit_kind == UnitKind::Tank && ok == UnitKind::Tank {
+                    1.38
+                } else {
+                    1.40
+                };
+                let min_d = (my_r + ok.radius()) * mult;
+                let d_sq = (self.units.pos_x[ui] - tx).powi(2) + (self.units.pos_z[ui] - tz).powi(2);
+                if d_sq < min_d * min_d {
+                    return false;
+                }
+            }
+            true
+        };
+
+        let (base_dist, depth_steps, lat_steps): (f32, &[f32], &[f32]) = match bkind {
+            BuildingKind::Barracks => (
+                2.85,
+                &[0.0, 1.25, 2.5, 3.75],
+                &[0.0, 1.2, -1.2, 2.4, -2.4],
+            ),
+            BuildingKind::Factory => (
+                4.15,
+                &[0.0, 2.2, 4.4],
+                &[0.0, 2.3, -2.3, 4.2, -4.2],
+            ),
+            _ => (2.8, &[0.0, 2.0], &[0.0, 2.0, -2.0]),
+        };
+
+        for &d_off in depth_steps {
+            let tx = (bx + door_dir * (base_dist + d_off)).clamp(min_b, max_x);
+            for &z_off in lat_steps {
+                let tz = (bz + z_off).clamp(min_b, max_z);
+                if is_clear(tx, tz) {
+                    return (tx, tz, door_heading);
+                }
+            }
+        }
+
+        let fallback_x = (bx + door_dir * base_dist).clamp(min_b, max_x);
+        let (fx, fz) = self.find_clear_unit_spawn(unit_kind, unit_team, fallback_x, bz);
+        (fx, fz, door_heading)
+    }
+
     /// Spawns a unit at a clear, non-overlapping passable tile near `(x, z)`.
     pub fn spawn_match_unit(
         &mut self,
@@ -1028,9 +1112,12 @@ impl World {
                         let ang = (slot as f32) * 1.05;
                         let rx = (bx + ang.cos() * 3.0).clamp(2.5, self.terrain.width as f32 - 2.5);
                         let rz = (bz + ang.sin() * 3.0).clamp(2.5, self.terrain.height as f32 - 2.5);
-                        let (ex, ez) = self
-                            .terrain
-                            .find_nearest_passable(UnitKind::Infantry, rx, rz, 8);
+                        let (ex, ez) = self.find_clear_unit_spawn(
+                            UnitKind::Infantry,
+                            self.units.team[ui],
+                            rx,
+                            rz,
+                        );
                         self.units.pos_x[ui] = ex;
                         self.units.pos_z[ui] = ez;
                         self.units.pos_y[ui] = self.terrain.sample_height(ex, ez);
@@ -2764,11 +2851,25 @@ impl World {
                             already
                         };
                         if enable != cur_target {
+                            // Preserve continuous animation progress when reversing mid-transition
+                            let cur_prog = if transitioning {
+                                if self.units.fortify_target[i] == 1 {
+                                    (1.0 - self.units.fortify_timer[i] / FORTIFY_DIG_IN_SEC)
+                                        .clamp(0.0, 1.0)
+                                } else {
+                                    (self.units.fortify_timer[i] / FORTIFY_PACK_UP_SEC)
+                                        .clamp(0.0, 1.0)
+                                }
+                            } else if already {
+                                1.0
+                            } else {
+                                0.0
+                            };
                             self.units.fortify_target[i] = u8::from(enable);
                             self.units.fortify_timer[i] = if enable {
-                                FORTIFY_DIG_IN_SEC
+                                ((1.0 - cur_prog) * FORTIFY_DIG_IN_SEC).max(SIM_TICK_DT)
                             } else {
-                                FORTIFY_PACK_UP_SEC
+                                (cur_prog * FORTIFY_PACK_UP_SEC).max(SIM_TICK_DT)
                             };
                             self.units.flags[i] |= UNIT_FLAG_FORTIFYING;
                         }
@@ -3131,6 +3232,10 @@ impl World {
                         aim_angle,
                         kind.turret_turn_rate() * SIM_TICK_DT,
                     );
+                } else if kind == UnitKind::Infantry {
+                    // Infantry always face their combat target even when walking backwards or strafing!
+                    self.units.hull_heading[i] = aim_angle;
+                    self.units.turret_heading[i] = aim_angle;
                 } else {
                     self.units.turret_heading[i] = aim_angle;
                 }
@@ -3191,7 +3296,17 @@ impl World {
         }
 
         // 2. Production building queues & unit spawning
-        let mut spawns: Vec<(UnitKind, u8, u8, f32, f32, f32, f32)> = Vec::new();
+        struct TrainedSpawn {
+            bkind: BuildingKind,
+            kind: UnitKind,
+            team: u8,
+            owner: u8,
+            bx: f32,
+            bz: f32,
+            rx: f32,
+            rz: f32,
+        }
+        let mut spawns: Vec<TrainedSpawn> = Vec::new();
         for bi in 0..self.buildings.len() {
             if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
                 || (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0
@@ -3204,6 +3319,7 @@ impl World {
             }
             self.buildings.flags[bi] |= BLDG_FLAG_PRODUCING;
             let unit_kind = self.buildings.queue[bi].items[0];
+            let bkind = BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
             let owner = self.buildings.owner[bi];
             let team = self.buildings.team[bi];
 
@@ -3219,20 +3335,42 @@ impl World {
                     if self.buildings.queue[bi].items.is_empty() {
                         self.buildings.flags[bi] &= !BLDG_FLAG_PRODUCING;
                     }
-                    let sx = self.buildings.pos_x[bi] + (self.buildings.footprint_x[bi] as f32) * 0.6 + 1.0;
-                    let sz = self.buildings.pos_z[bi] + (self.buildings.footprint_z[bi] as f32) * 0.6 + 1.0;
-                    let rx = self.buildings.queue[bi].rally_x;
-                    let rz = self.buildings.queue[bi].rally_z;
-                    spawns.push((unit_kind, team, owner, sx, sz, rx, rz));
+                    spawns.push(TrainedSpawn {
+                        bkind,
+                        kind: unit_kind,
+                        team,
+                        owner,
+                        bx: self.buildings.pos_x[bi],
+                        bz: self.buildings.pos_z[bi],
+                        rx: self.buildings.queue[bi].rally_x,
+                        rz: self.buildings.queue[bi].rally_z,
+                    });
                 }
             }
         }
 
-        for (kind, team, owner, sx, sz, rx, rz) in spawns {
-            let heading = (rz - sz).atan2(rx - sx);
+        for TrainedSpawn {
+            bkind,
+            kind,
+            team,
+            owner,
+            bx,
+            bz,
+            rx,
+            rz,
+        } in spawns
+        {
+            let (sx, sz, door_heading) =
+                self.find_building_door_spawn(bkind, team, bx, bz, kind, team);
+            let rally_dist_sq = (rx - sx).powi(2) + (rz - sz).powi(2);
+            let heading = if rally_dist_sq > 4.0 {
+                (rz - sz).atan2(rx - sx)
+            } else {
+                door_heading
+            };
             let uid = self.spawn_match_unit(kind, team, owner, sx, sz, heading);
             if let Some(ui) = self.units.index_of(uid) {
-                if (rx - sx).powi(2) + (rz - sz).powi(2) > 4.0 {
+                if rally_dist_sq > 4.0 {
                     // Spread rallied units into a neat 3x3 cluster around the rally point
                     let slot = (uid as usize) % 9;
                     let step = (kind.radius() * 2.6).max(1.8);
@@ -3285,7 +3423,7 @@ impl World {
             }
         }
 
-        let mut respawns: Vec<(u8, u8, f32, f32)> = Vec::new();
+        let mut respawns: Vec<(u8, u8, u8, f32, f32)> = Vec::new();
         for pid in 0..p_len {
             if self.players[pid].passive_income_per_sec <= 0.0 {
                 continue;
@@ -3308,9 +3446,10 @@ impl World {
                                 da.total_cmp(&db)
                             })
                             .unwrap();
-                        let sx = self.buildings.pos_x[best_bi] + 3.2;
-                        let sz = self.buildings.pos_z[best_bi] + 3.2;
-                        respawns.push((self.players[pid].team_id, pid as u8, sx, sz));
+                        let bx = self.buildings.pos_x[best_bi];
+                        let bz = self.buildings.pos_z[best_bi];
+                        let bteam = self.buildings.team[best_bi];
+                        respawns.push((self.players[pid].team_id, pid as u8, bteam, bx, bz));
                         self.players[pid].engineer_respawn_timer = 0.0;
                     }
                 }
@@ -3319,8 +3458,16 @@ impl World {
             }
         }
 
-        for (team, owner, sx, sz) in respawns {
-            self.spawn_match_unit(UnitKind::Engineer, team, owner, sx, sz, 0.0);
+        for (team, owner, bteam, bx, bz) in respawns {
+            let (sx, sz, door_heading) = self.find_building_door_spawn(
+                BuildingKind::Barracks,
+                bteam,
+                bx,
+                bz,
+                UnitKind::Engineer,
+                team,
+            );
+            self.spawn_match_unit(UnitKind::Engineer, team, owner, sx, sz, door_heading);
             self.counters.engineer_respawns += 1;
         }
 
@@ -3863,12 +4010,24 @@ fn step_single_match_unit(
                     }
                 } else {
                     let desired_heading = steer_z.atan2(steer_x);
-                    hull = turn_toward(hull, desired_heading, kind.hull_turn_rate() * dt);
+                    // Infantry keep facing their active/recent combat target (even while walking
+                    // backwards or strafing!) and smoothly turn back to movement velocity after
+                    // 12 ticks (0.6 s) without a combat target. Foot soldiers step immediately
+                    // along `desired_heading` (no vehicle-style U-turn overshoot).
+                    let inf_combat_facing =
+                        kind == UnitKind::Infantry && units.no_target_ticks[i] < 12;
+                    if !inf_combat_facing {
+                        hull = turn_toward(hull, desired_heading, kind.hull_turn_rate() * dt);
+                    }
+                    let move_heading = match kind {
+                        UnitKind::Infantry | UnitKind::Engineer => desired_heading,
+                        UnitKind::Tank | UnitKind::Helicopter => hull,
+                    };
 
                     let cell = terrain.cell_at_world(pos_x, pos_z);
                     let speed = kind.move_speed() * cell.speed_multiplier(kind);
-                    let mut step_vx = hull.cos() * speed;
-                    let mut step_vz = hull.sin() * speed;
+                    let mut step_vx = move_heading.cos() * speed;
+                    let mut step_vz = move_heading.sin() * speed;
 
                     // Kill vibration via convoy velocity matching: clamp inward closing speed toward
                     // any adjacent friendly unit to at most that ally's outward speed (0 if stationary)!
@@ -3935,7 +4094,7 @@ fn step_single_match_unit(
                             const SLIDE_OFFSETS: [f32; 8] =
                                 [0.35, -0.35, 0.72, -0.72, 1.12, -1.12, 1.48, -1.48];
                             for &off in &SLIDE_OFFSETS {
-                                let ang = hull + off;
+                                let ang = move_heading + off;
                                 let svx = ang.cos() * speed * 0.85;
                                 let svz = ang.sin() * speed * 0.85;
                                 let sx = (pos_x + svx * dt).clamp(min_b, max_x);
@@ -3945,7 +4104,9 @@ fn step_single_match_unit(
                                     pos_z = sz;
                                     vel_x = svx;
                                     vel_z = svz;
-                                    hull = turn_toward(hull, ang, kind.hull_turn_rate() * dt);
+                                    if !inf_combat_facing {
+                                        hull = turn_toward(hull, ang, kind.hull_turn_rate() * dt);
+                                    }
                                     flags |= UNIT_FLAG_MOVING;
                                     slid = true;
                                     break;

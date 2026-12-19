@@ -400,10 +400,28 @@ impl RenderSnapshotBuffer {
             let hp_u16 = (hp.round() as u32).min(u16::MAX as u32);
             let max_hp_u16 = (max_hp.round() as u32).min(u16::MAX as u32);
 
+            let aux_byte = if u.kind[i] == crate::types::UnitKind::Infantry as u8 {
+                let flags = u.flags[i];
+                let prog = if (flags & crate::types::UNIT_FLAG_FORTIFYING) != 0 {
+                    if u.fortify_target[i] == 1 {
+                        (1.0 - u.fortify_timer[i] / crate::types::FORTIFY_DIG_IN_SEC).clamp(0.0, 1.0)
+                    } else {
+                        (u.fortify_timer[i] / crate::types::FORTIFY_PACK_UP_SEC).clamp(0.0, 1.0)
+                    }
+                } else if (flags & crate::types::UNIT_FLAG_FORTIFIED) != 0 {
+                    1.0
+                } else {
+                    0.0
+                };
+                (prog * 255.0).round() as u8
+            } else {
+                u.rocket_count[i]
+            };
+
             let meta_packed = (u.kind[i] as u32)
                 | ((u.team[i] as u32) << 8)
                 | ((u.owner[i] as u32) << 16)
-                | ((u.rocket_count[i] as u32) << 24);
+                | ((aux_byte as u32) << 24);
             let hp_packed = hp_u16 | (max_hp_u16 << 16);
 
             self.units[base + UNIT_POS_X] = u.pos_x[i].to_bits();

@@ -416,18 +416,24 @@ mod tests {
         for _ in 0..35 {
             world.step();
         }
-        // Unfortified infantry crushed -> 50% scrap spawned; fortified infantry survives crush!
+        // Unfortified infantry crushed (0 scrap dropped for infantry); fortified infantry survives crush!
         assert!(world.units.index_of(inf_open).is_none(), "unfortified infantry should be crushed");
         assert!(world.units.index_of(inf_fort).is_some(), "fortified infantry is crush-immune");
         assert!(world.counters.tank_crushes >= 1);
-        assert!(world.counters.scrap_spawned >= 1);
-        assert!(!world.scrap.is_empty());
+        assert_eq!(world.counters.scrap_spawned, 0, "infantry death drops 0 scrap");
 
-        // Clear enemy infantry and spawn a Player 0 Engineer nearby to salvage the dropped scrap
+        // Clear enemy infantry and destroy an enemy Tank -> 50% scrap (200 credits) spawned & salvaged!
         if let Some(fi) = world.units.index_of(inf_fort) {
             world.units.hp[fi] = 0.0;
         }
+        let enemy_tank = world.spawn_match_unit(UnitKind::Tank, 1, 1, x + 6.0, z + 4.0, 0.0);
+        if let Some(eti) = world.units.index_of(enemy_tank) {
+            world.units.hp[eti] = 0.0;
+        }
         world.step();
+        assert_eq!(world.counters.scrap_spawned, 1, "destroyed Tank should drop 50% scrap");
+        assert!(!world.scrap.is_empty());
+        assert_eq!(world.scrap.credit_value[0], UnitKind::Tank.scrap_value());
 
         let scrap_id = world.scrap.ids[0];
         let sx = world.scrap.pos_x[0];
@@ -2009,5 +2015,386 @@ mod balance_tests {
             !saw_hidden_death,
             "UnitDeath FX outside Team 0 live FoW MUST be culled!"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Pre-Upgrade Simulation Requirements (#187)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn sight_radii_hierarchy_and_tank_sight_shorter_than_cannon_range() {
+        use crate::combat::TANK_CANNON_RANGE;
+
+        let eng = UnitKind::Engineer.vision_radius();
+        let inf = UnitKind::Infantry.vision_radius();
+        let tank = UnitKind::Tank.vision_radius();
+        let heli = UnitKind::Helicopter.vision_radius();
+
+        assert!(heli > tank, "Helicopter sight ({heli}) must exceed Tank ({tank})");
+        assert!(tank > inf, "Tank sight ({tank}) must exceed Infantry ({inf})");
+        assert!(inf > eng, "Infantry sight ({inf}) must exceed Engineer ({eng})");
+        assert!(
+            (eng - inf * 0.8).abs() < 1e-5,
+            "Engineer sight ({eng}) must be exactly 80% of Infantry ({inf})"
+        );
+        assert!(
+            tank < TANK_CANNON_RANGE,
+            "Tank sight ({tank}) must be strictly shorter than Tank cannon range ({TANK_CANNON_RANGE})"
+        );
+    }
+
+    #[test]
+    fn barracks_spawns_trained_units_at_front_door_both_teams() {
+        let mut w = new_open_arena(201);
+        w.players[0].credits = 5000.0;
+        w.players[1].credits = 5000.0;
+
+        // Team 0 Barracks (front door +X) & Team 1 Barracks (rotated PI -> front door -X)
+        let b0 = w.spawn_match_building(BuildingKind::Barracks, 0, 0, 100.0, 128.0, 1.0);
+        let b1 = w.spawn_match_building(BuildingKind::Barracks, 1, 1, 160.0, 128.0, 1.0);
+        w.refresh_spatial_and_fow();
+
+        for _ in 0..3 {
+            w.apply_player_command(PlayerCommand::QueueUnit {
+                player_id: 0,
+                building_id: b0,
+                kind: UnitKind::Infantry,
+            });
+            w.apply_player_command(PlayerCommand::QueueUnit {
+                player_id: 1,
+                building_id: b1,
+                kind: UnitKind::Infantry,
+            });
+        }
+
+        // Train all 3 Infantry from each Barracks (3 * 4s = 12s = 240 ticks)
+        for _ in 0..260 {
+            w.step();
+        }
+
+        let mut t0_count = 0;
+        let mut t1_count = 0;
+        for ui in 0..w.units.len() {
+            let ux = w.units.pos_x[ui];
+            let uz = w.units.pos_z[ui];
+            if w.units.team[ui] == 0 {
+                // Must spawn directly in front of Team 0 Barracks (+X face), never out the side/back!
+                assert!(
+                    (102.4..=108.0).contains(&ux),
+                    "Team 0 Barracks unit should spawn in front (+X) of doorway, got ({ux}, {uz})"
+                );
+                assert!(
+                    (uz - 128.0).abs() <= 3.2,
+                    "Team 0 Barracks unit should stay aligned with front doorway Z, got ({ux}, {uz})"
+                );
+                t0_count += 1;
+            } else {
+                // Must spawn directly in front of Team 1 Barracks (-X face), never out the side/back!
+                assert!(
+                    (152.0..=157.6).contains(&ux),
+                    "Team 1 Barracks unit should spawn in front (-X) of doorway, got ({ux}, {uz})"
+                );
+                assert!(
+                    (uz - 128.0).abs() <= 3.2,
+                    "Team 1 Barracks unit should stay aligned with front doorway Z, got ({ux}, {uz})"
+                );
+                t1_count += 1;
+            }
+        }
+        assert_eq!(t0_count, 3);
+        assert_eq!(t1_count, 3);
+    }
+
+    #[test]
+    fn garrison_ungarrison_and_collapse_preserve_exact_entity_id() {
+        let mut w = new_open_arena(202);
+        let civ = w.spawn_match_building(
+            BuildingKind::CivilianSmall,
+            NEUTRAL_ID,
+            NEUTRAL_ID,
+            128.0,
+            128.0,
+            1.0,
+        );
+        let inf_a = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 124.5, 128.0, 0.0);
+        let inf_b = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 124.5, 129.5, 0.0);
+        w.refresh_spatial_and_fow();
+
+        // Garrison both Infantry
+        w.apply_player_command(PlayerCommand::Garrison {
+            player_id: 0,
+            unit_ids: vec![inf_a, inf_b],
+            building_id: civ,
+            shift_queue: false,
+        });
+        for _ in 0..40 {
+            w.step();
+        }
+        assert_ne!(w.units.flags[w.units.index_of(inf_a).unwrap()] & UNIT_FLAG_GARRISONED, 0);
+        assert_ne!(w.units.flags[w.units.index_of(inf_b).unwrap()] & UNIT_FLAG_GARRISONED, 0);
+
+        // Ungarrison -> exact same entity_ids must survive and be selectable by entity_id!
+        w.apply_player_command(PlayerCommand::Ungarrison {
+            player_id: 0,
+            building_id: civ,
+        });
+        let ia = w.units.index_of(inf_a).expect("inf_a entity_id must survive ungarrison");
+        let ib = w.units.index_of(inf_b).expect("inf_b entity_id must survive ungarrison");
+        assert_eq!(w.units.ids[ia], inf_a);
+        assert_eq!(w.units.ids[ib], inf_b);
+        assert_eq!(w.units.flags[ia] & UNIT_FLAG_GARRISONED, 0);
+        assert_eq!(w.units.flags[ib] & UNIT_FLAG_GARRISONED, 0);
+        assert_eq!(w.select_entity_ids(0, &[inf_a, inf_b]), 2);
+
+        // Re-garrison and demolish building -> collapse ejection must ALSO preserve exact entity_ids!
+        w.apply_player_command(PlayerCommand::Garrison {
+            player_id: 0,
+            unit_ids: vec![inf_a, inf_b],
+            building_id: civ,
+            shift_queue: false,
+        });
+        for _ in 0..40 {
+            w.step();
+        }
+        let ci = w.buildings.index_of(civ).unwrap();
+        w.buildings.hp[ci] = 0.0;
+        w.step();
+
+        let ia2 = w.units.index_of(inf_a).expect("inf_a entity_id must survive collapse");
+        let ib2 = w.units.index_of(inf_b).expect("inf_b entity_id must survive collapse");
+        assert_eq!(w.units.ids[ia2], inf_a);
+        assert_eq!(w.units.ids[ib2], inf_b);
+        assert_eq!(w.units.flags[ia2] & UNIT_FLAG_GARRISONED, 0);
+        assert_eq!(w.select_entity_ids(0, &[inf_a, inf_b]), 2);
+    }
+
+    #[test]
+    fn infantry_faces_combat_target_while_walking_backwards_and_resets_after_cooldown() {
+        let mut w = new_open_arena(203);
+        // Team 0 Infantry at (120, 128); Team 1 Engineer/Infantry east at (130, 128)
+        let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 128.0, 0.0);
+        let enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 130.0, 128.0, std::f32::consts::PI);
+        // Keep enemy tank on weapon cooldown so our retreating Infantry survives the full test
+        let ei = w.units.index_of(enemy).unwrap();
+        w.units.weapon_cd[ei] = 30.0;
+        w.refresh_spatial_and_fow();
+
+        // Order Infantry to walk WEST (backwards away from east enemy!) to (80, 128)
+        w.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![inf],
+            x: 80.0,
+            z: 128.0,
+            shift_queue: false,
+        });
+
+        let start_x = w.units.pos_x[w.units.index_of(inf).unwrap()];
+        for _ in 0..10 {
+            w.step();
+            let ui = w.units.index_of(inf).unwrap();
+            // Still in range (10..12 tiles < 13 bazooka range): walking WEST (vel_x < 0)
+            // while hull_heading points EAST (~0.0 rad) directly at the enemy!
+            assert!(
+                w.units.vel_x[ui] < -1.0,
+                "Infantry should be retreating west, vel_x={}",
+                w.units.vel_x[ui]
+            );
+            assert!(
+                crate::types::wrap_angle(w.units.hull_heading[ui]).abs() < 0.15,
+                "Retreating Infantry must face east target (~0 rad), got {}",
+                w.units.hull_heading[ui]
+            );
+        }
+        let after_x = w.units.pos_x[w.units.index_of(inf).unwrap()];
+        assert!(
+            after_x < start_x - 1.0,
+            "Infantry should have moved backwards west (start_x={start_x}, after_x={after_x})"
+        );
+
+        // Remove enemy so target disappears -> after ~12 ticks (0.6s) Infantry turns back west (~PI)!
+        let ei_now = w.units.index_of(enemy).unwrap();
+        w.units.hp[ei_now] = 0.0;
+        for _ in 0..25 {
+            w.step();
+        }
+        let ui = w.units.index_of(inf).unwrap();
+        let err_west = crate::types::wrap_angle(w.units.hull_heading[ui] - std::f32::consts::PI).abs();
+        assert!(
+            err_west < 0.25,
+            "After >0.6s with no target, Infantry should rotate back to west movement heading (~PI), got {}",
+            w.units.hull_heading[ui]
+        );
+    }
+
+    #[test]
+    fn infantry_rifle_and_bazooka_originate_at_exact_weapon_tip() {
+        use crate::combat::infantry_muzzle_world_pos;
+
+        // 1. Rifle tracer origin vs enemy Infantry
+        let mut w1 = new_open_arena(204);
+        let inf = w1.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 128.0, 0.0);
+        let _enemy_inf = w1.spawn_match_unit(UnitKind::Infantry, 1, 1, 128.0, 134.0, std::f32::consts::PI);
+        w1.refresh_spatial_and_fow();
+        w1.step();
+
+        let ui = w1.units.index_of(inf).unwrap();
+        let expected_rifle = infantry_muzzle_world_pos(
+            w1.units.pos_x[ui],
+            w1.units.pos_y[ui],
+            w1.units.pos_z[ui],
+            w1.units.hull_heading[ui],
+        );
+        let shot = w1
+            .fx
+            .shots
+            .iter()
+            .find(|s| s.kind == ProjectileKind::RifleTracer && s.team == 0)
+            .expect("Infantry should fire rifle tracer");
+        let r_err = ((shot.origin[0] - expected_rifle[0]).powi(2)
+            + (shot.origin[1] - expected_rifle[1]).powi(2)
+            + (shot.origin[2] - expected_rifle[2]).powi(2))
+        .sqrt();
+        assert!(
+            r_err < 1e-3,
+            "Rifle tracer origin {:?} must match rendered weapon tip {:?} (err={r_err})",
+            shot.origin,
+            expected_rifle
+        );
+
+        // 2. Bazooka ordnance launch origin vs enemy Tank
+        let mut w2 = new_open_arena(205);
+        let inf2 = w2.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 128.0, 0.0);
+        let _enemy_tank = w2.spawn_match_unit(UnitKind::Tank, 1, 1, 127.0, 123.0, std::f32::consts::PI);
+        w2.refresh_spatial_and_fow();
+        w2.step();
+
+        let ui2 = w2.units.index_of(inf2).unwrap();
+        let expected_baz = infantry_muzzle_world_pos(
+            w2.units.pos_x[ui2],
+            w2.units.pos_y[ui2],
+            w2.units.pos_z[ui2],
+            w2.units.hull_heading[ui2],
+        );
+        let baz = w2
+            .fx
+            .ballistics
+            .iter()
+            .find(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
+            .expect("Infantry should fire bazooka at Tank");
+        let b_err = ((baz.origin[0] - expected_baz[0]).powi(2)
+            + (baz.origin[1] - expected_baz[1]).powi(2)
+            + (baz.origin[2] - expected_baz[2]).powi(2))
+        .sqrt();
+        assert!(
+            b_err < 1e-3,
+            "Bazooka launch origin {:?} must match rendered weapon tip {:?} (err={b_err})",
+            baz.origin,
+            expected_baz
+        );
+    }
+
+    #[test]
+    fn only_tanks_and_helicopters_drop_scrap_zero_for_infantry_and_engineers() {
+        assert_eq!(UnitKind::Engineer.scrap_value(), 0);
+        assert_eq!(UnitKind::Infantry.scrap_value(), 0);
+        assert_eq!(UnitKind::Tank.scrap_value(), 200);
+        assert_eq!(UnitKind::Helicopter.scrap_value(), 325);
+
+        let mut w = new_open_arena(206);
+        let eng = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 120.0, 128.0, 0.0);
+        let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 124.0, 128.0, 0.0);
+        let ei = w.units.index_of(eng).unwrap();
+        let ii = w.units.index_of(inf).unwrap();
+        w.units.hp[ei] = 0.0;
+        w.units.hp[ii] = 0.0;
+        w.step();
+        assert_eq!(w.scrap.len(), 0, "Infantry & Engineer deaths must drop 0 scrap");
+        assert_eq!(w.counters.scrap_spawned, 0);
+
+        let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 120.0, 132.0, 0.0);
+        let heli = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 128.0, 132.0, 0.0);
+        let ti = w.units.index_of(tank).unwrap();
+        let hi = w.units.index_of(heli).unwrap();
+        w.units.hp[ti] = 0.0;
+        w.units.hp[hi] = 0.0;
+        w.step();
+        assert_eq!(w.scrap.len(), 2, "Tank & Helicopter deaths must drop 50% scrap");
+        assert_eq!(w.counters.scrap_spawned, 2);
+        let mut vals: Vec<u16> = w.scrap.credit_value.clone();
+        vals.sort_unstable();
+        assert_eq!(vals, vec![200, 325]);
+    }
+
+    #[test]
+    fn infantry_fortify_and_unfortify_progress_ramps_smoothly_0_to_255_and_back() {
+        use crate::abi::{HDR_UNIT_COUNT, UNIT_ENTITY_ID, UNIT_META_PACKED, UNIT_STRIDE_WORDS};
+
+        let mut w = new_open_arena(207);
+        let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 128.0, 128.0, 0.0);
+        w.refresh_spatial_and_fow();
+
+        let mut snap = RenderSnapshotBuffer::new(64, 32, 32, 64);
+        let read_prog = |w: &World, s: &mut RenderSnapshotBuffer| -> u8 {
+            s.write_from_world(w, 0.0);
+            let n = s.header[HDR_UNIT_COUNT] as usize;
+            for i in 0..n {
+                let b = i * UNIT_STRIDE_WORDS;
+                if s.units[b + UNIT_ENTITY_ID] == inf {
+                    return ((s.units[b + UNIT_META_PACKED] >> 24) & 0xFF) as u8;
+                }
+            }
+            panic!("infantry missing from snapshot");
+        };
+
+        // 1. Initially unfortified -> 0
+        assert_eq!(read_prog(&w, &mut snap), 0);
+
+        // 2. Order Fortify -> smoothly ramps up 0 -> 255 across 3.5s (70 ticks)
+        w.apply_player_command(PlayerCommand::Fortify {
+            player_id: 0,
+            unit_ids: vec![inf],
+            enable: Some(true),
+            shift_queue: false,
+        });
+        let mut prev = 0u8;
+        let mut mid_sample = 0u8;
+        for t in 1..=75 {
+            w.step();
+            let p = read_prog(&w, &mut snap);
+            assert!(p >= prev, "fortify progress must be monotonically increasing: {prev} -> {p}");
+            if t == 35 {
+                mid_sample = p;
+            }
+            prev = p;
+        }
+        assert!(
+            (100..=155).contains(&mid_sample),
+            "mid-fortify progress at t=1.75s should be ~127, got {mid_sample}"
+        );
+        assert_eq!(prev, 255, "fully fortified Infantry must publish progress 255");
+
+        // 3. Order Unfortify -> smoothly ramps down 255 -> 0 across 2.0s (40 ticks)
+        w.apply_player_command(PlayerCommand::Fortify {
+            player_id: 0,
+            unit_ids: vec![inf],
+            enable: Some(false),
+            shift_queue: false,
+        });
+        let mut prev_down = 255u8;
+        let mut mid_down = 255u8;
+        for t in 1..=45 {
+            w.step();
+            let p = read_prog(&w, &mut snap);
+            assert!(p <= prev_down, "unfortify progress must be monotonically decreasing: {prev_down} -> {p}");
+            if t == 20 {
+                mid_down = p;
+            }
+            prev_down = p;
+        }
+        assert!(
+            (100..=155).contains(&mid_down),
+            "mid-unfortify progress at t=1.0s should be ~127, got {mid_down}"
+        );
+        assert_eq!(prev_down, 0, "fully unfortified Infantry must publish progress 0");
     }
 }

@@ -191,10 +191,14 @@ impl UnitKind {
         }
     }
 
-    /// 50% scrap wreckage value dropped on death.
+    /// 50% scrap wreckage value dropped on death (vehicles & aircraft only: Tanks & Helicopters;
+    /// Infantry & Engineers drop 0 scrap).
     #[inline]
     pub const fn scrap_value(self) -> u16 {
-        self.credit_cost() / 2
+        match self {
+            Self::Tank | Self::Helicopter => self.credit_cost() / 2,
+            Self::Engineer | Self::Infantry => 0,
+        }
     }
 
     /// Movement speed in tiles per second on open ground.
@@ -229,12 +233,15 @@ impl UnitKind {
     }
 
     /// Vision radius in tile units.
+    /// Strict hierarchy: Helicopter (26.0) > Tank (20.0) > Infantry (18.0) > Engineer (14.4).
+    /// Engineer is exactly 80% of Infantry (`0.8 * 18.0 = 14.4`), and Tank vision (`20.0`) is
+    /// strictly shorter than `TANK_CANNON_RANGE` (`24.0`) to reward forward scouting.
     #[inline]
     pub const fn vision_radius(self) -> f32 {
         match self {
-            Self::Engineer => 16.0,
-            Self::Infantry => 20.0,
-            Self::Tank => 22.0,
+            Self::Engineer => 14.4,
+            Self::Infantry => 18.0,
+            Self::Tank => 20.0,
             Self::Helicopter => 26.0,
         }
     }

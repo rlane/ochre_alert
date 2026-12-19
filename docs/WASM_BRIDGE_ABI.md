@@ -82,7 +82,7 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 | `15` | `u32` | `sim_flags` | `bit 0`: parallel, `bit 1`: paused, `bit 2`: demo_world, `bit 3`: match_over |
 
 ### 3.2 `UnitRenderRecord` — 12 words (48 B)
-`[0..2]=pos_x/y/z(f32)`, `[3..4]=vel_x/z(f32)`, `[5]=hull_heading(f32)`, `[6]=turret_heading(f32)`, `[7]=hp_ratio(f32)`, `[8]=entity_id(u32)`, `[9]=meta_packed(kind|team<<8|owner<<16|rockets<<24)`, `[10]=flags(u32)`, `[11]=hp_packed(hp_u16|max_hp_u16<<16)`.
+`[0..2]=pos_x/y/z(f32)`, `[3..4]=vel_x/z(f32)`, `[5]=hull_heading(f32)`, `[6]=turret_heading(f32)`, `[7]=hp_ratio(f32)`, `[8]=entity_id(u32)`, `[9]=meta_packed(kind|team<<8|owner<<16|aux<<24)` (for `Helicopter`, `aux` = `rocket_count` `0..8`; for `Infantry`, `aux` = `fortify_progress_u8` `0..255`, ramping `0→255` during Fortify and `255→0` during Unfortify), `[10]=flags(u32)`, `[11]=hp_packed(hp_u16|max_hp_u16<<16)`.
 
 ### 3.3 `BuildingRenderRecord` — 8 words (32 B)
 `[0..2]=pos_x/y/z(f32)`, `[3]=hp_ratio(f32)`, `[4]=build_progress(f32)`, `[5]=entity_id(u32)`, `[6]=meta_packed(kind|team<<8|owner<<16|garrison<<24)`, `[7]=flags_size(flags_u16|fp_x<<16|fp_z<<24)`.

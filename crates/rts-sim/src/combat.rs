@@ -21,6 +21,24 @@ pub const TANK_CANNON_RANGE: f32 = 24.0;
 pub const HELI_GUN_RANGE: f32 = 17.0;
 pub const HELI_ROCKET_RANGE: f32 = 21.0;
 
+/// Exact local Infantry weapon muzzle tip offset matching `web/src/renderer/geometries.ts`
+/// (`+X` forward, `+Z` right, `+Y` up with Three.js `rotation.y = -hull_heading`).
+pub const INF_MUZZLE_FWD: f32 = 0.94;
+pub const INF_MUZZLE_RIGHT: f32 = 0.22;
+pub const INF_MUZZLE_HEIGHT: f32 = 0.56;
+
+/// Computes world-space Infantry rifle/bazooka muzzle tip position for a given heading `h`.
+#[inline]
+pub fn infantry_muzzle_world_pos(px: f32, py: f32, pz: f32, heading: f32) -> [f32; 3] {
+    let ch = heading.cos();
+    let sh = heading.sin();
+    [
+        px + ch * INF_MUZZLE_FWD - sh * INF_MUZZLE_RIGHT,
+        py + INF_MUZZLE_HEIGHT,
+        pz + sh * INF_MUZZLE_FWD + ch * INF_MUZZLE_RIGHT,
+    ]
+}
+
 /// Distance-based angular spread formula from DESIGN.md Section 4:
 /// `SpreadAngle(d) = theta_base + k * (d / r_max)^p + theta_move`.
 #[inline]
@@ -356,7 +374,9 @@ pub fn acquire_and_plan_fire(
     match kind {
         UnitKind::Infantry => {
             // Garrisoned Infantry fire from just outside their civilian building perimeter
-            // so outgoing tracers/bazookas never self-collide with the garrisoned structure.
+            // so outgoing tracers/bazookas never self-collide with the garrisoned structure;
+            // open-field Infantry fire directly from the exact rendered weapon muzzle tip
+            // oriented along `aim_angle` (which `step_combat` writes to `hull_heading` this tick).
             let garrison_muzzle = if units.garrison_building_id[i] != 0 {
                 buildings
                     .index_of(units.garrison_building_id[i])
@@ -368,6 +388,21 @@ pub fn acquire_and_plan_fire(
             } else {
                 0.0
             };
+            let [mx, my, mz] = if garrison_muzzle > 0.0 {
+                [
+                    px + aim_angle.cos() * garrison_muzzle,
+                    py + 1.2,
+                    pz + aim_angle.sin() * garrison_muzzle,
+                ]
+            } else {
+                infantry_muzzle_world_pos(px, py, pz, aim_angle)
+            };
+            let base_muzzle_yaw = if dist > 1.25 {
+                (tz - mz).atan2(tx - mx)
+            } else {
+                aim_angle
+            };
+
             if target_armor {
                 // Close-range Bazooka (multi-tick ordnance with splash)
                 if units.secondary_cd[i] > 0.0 || dist > INF_BAZOOKA_RANGE {
@@ -375,20 +410,18 @@ pub fn acquire_and_plan_fire(
                 }
                 let sp = spread_angle(dist, INF_BAZOOKA_RANGE, 0.025, 0.09, 1.5, is_moving, 0.05)
                     * if is_fortified { 0.75 } else { 1.0 };
-                let yaw = aim_angle + det_signed(my_id, tick) * sp;
+                let yaw = base_muzzle_yaw + det_signed(my_id, tick) * sp;
                 let speed = 24.0;
-                let muzzle_off = garrison_muzzle.max(0.6);
-                let eff_dist = (dist - muzzle_off).max(0.5);
+                let eff_dist = ((tx - mx).powi(2) + (tz - mz).powi(2)).sqrt().max(0.5);
                 let flight_t = (eff_dist / speed).clamp(0.08, 0.9);
-                let muzzle_y = py + if garrison_muzzle > 0.0 { 1.2 } else { 0.65 };
-                let vy = (ty - muzzle_y) / flight_t;
+                let vy = (ty - my) / flight_t;
                 let action = FireAction::SpawnOrdnance {
                     shooter_idx: i,
                     consume_rocket: false,
                     spawn: ProjectileSpawn {
-                        x: px + yaw.cos() * muzzle_off,
-                        y: muzzle_y,
-                        z: pz + yaw.sin() * muzzle_off,
+                        x: mx,
+                        y: my,
+                        z: mz,
                         vx: yaw.cos() * speed,
                         vy,
                         vz: yaw.sin() * speed,
@@ -411,16 +444,14 @@ pub fn acquire_and_plan_fire(
                 }
                 let sp = spread_angle(dist, INF_RIFLE_RANGE, 0.02, 0.08, 1.4, is_moving, 0.06)
                     * if is_fortified { 0.72 } else { 1.0 };
-                let yaw = aim_angle + det_signed(my_id, tick) * sp;
-                let muzzle_off = garrison_muzzle.max(0.5);
-                let ray_len = (dist + 3.0).min(INF_RIFLE_RANGE + 2.0).max(muzzle_off + 1.0);
-                let muzzle_y = py + if garrison_muzzle > 0.0 { 1.2 } else { 0.6 };
+                let yaw = base_muzzle_yaw + det_signed(my_id, tick) * sp;
+                let ray_len = (dist + 3.0).clamp(1.5, INF_RIFLE_RANGE + 2.0);
                 let end_y = if target_air { ty } else { ty + 0.2 };
                 let dmg = if target_air { 20.0 } else { 13.0 };
                 let action = FireAction::SweptRay {
                     shooter_idx: i,
-                    origin: [px + yaw.cos() * muzzle_off, muzzle_y, pz + yaw.sin() * muzzle_off],
-                    end: [px + yaw.cos() * ray_len, end_y, pz + yaw.sin() * ray_len],
+                    origin: [mx, my, mz],
+                    end: [mx + yaw.cos() * ray_len, end_y, mz + yaw.sin() * ray_len],
                     damage: dmg,
                     kind: ProjectileKind::RifleTracer,
                     team: my_team,
@@ -1387,17 +1418,20 @@ pub fn cleanup_destroyed_entities(
             ps.units_lost += 1;
         }
 
-        // Spawn 50% scrap wreckage on passable land/ground beneath unit
-        let (sx, sz) = if terrain.is_terrain_passable(UnitKind::Infantry, px, pz) {
-            (px, pz)
-        } else {
-            terrain.find_nearest_passable(UnitKind::Infantry, px, pz, 8)
-        };
-        let sy = terrain.sample_height(sx, sz);
-        let sid = *next_entity_id;
-        *next_entity_id = next_entity_id.wrapping_add(1).max(1);
-        scrap.spawn(sid, sx, sy, sz, heading, kind);
-        counters.scrap_spawned += 1;
+        // Spawn 50% scrap wreckage ONLY for vehicles & aircraft (Tanks & Helicopters);
+        // Infantry & Engineers drop 0 scrap.
+        if kind.scrap_value() > 0 {
+            let (sx, sz) = if terrain.is_terrain_passable(UnitKind::Infantry, px, pz) {
+                (px, pz)
+            } else {
+                terrain.find_nearest_passable(UnitKind::Infantry, px, pz, 8)
+            };
+            let sy = terrain.sample_height(sx, sz);
+            let sid = *next_entity_id;
+            *next_entity_id = next_entity_id.wrapping_add(1).max(1);
+            scrap.spawn(sid, sx, sy, sz, heading, kind);
+            counters.scrap_spawned += 1;
+        }
 
         units.swap_remove(ui);
     }

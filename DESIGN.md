@@ -58,8 +58,8 @@ Economies and production queues remain **per-player** (no direct credit gifting 
 
 ### Income Streams
 1. **Fixed Passive Income:** Every player receives a constant, identical stream of credits per second (e.g., `+10 credits/sec`). There are no harvesters or economy-scaling structures to manage; macro attention stays focused on spending, map control, and frontline logistics.
-2. **Scrap Economy (50% Wreckage Value):**
-   - Whenever any unit is destroyed, it leaves behind a **Scrap** wreckage pile worth **50% of the dead unit's credit cost**.
+2. **Scrap Economy (50% Vehicle/Aircraft Wreckage Value):**
+   - Whenever a heavy vehicle or aircraft (**Tank** or **Helicopter**) is destroyed, it leaves behind a **Scrap** wreckage pile worth **50% of the dead unit's credit cost** (**Infantry** and **Engineers** drop **0 scrap**).
    - **Engineer Reclamation:** Only **Engineers** can collect scrap (channeling briefly on-site to convert wreckage into credits for their owner).
    - **Persistence & Destruction:** Scrap persists indefinitely on the battlefield unless collected by an Engineer or obliterated by heavy explosives (tank shells, helicopter rockets) or crushed by tanks. This creates intense secondary objectives over contested battlefields—winning a fight and securing the wreckage yields a massive economic swing.
 
@@ -149,8 +149,8 @@ graph LR
 
 | Entity | Cost (Credits) | Build Time | Relative HP | Notes |
 | :--- | :---: | :---: | :---: | :--- |
-| **Engineer** | 100 | 6 s | Low (60) | 50 scrap on death |
-| **Infantry** | 80 | 4 s | Low (80; ~3x effective HP fortified) | 40 scrap on death |
+| **Engineer** | 100 | 6 s | Low (60) | 0 scrap on death |
+| **Infantry** | 80 | 4 s | Low (80; ~3x effective HP fortified) | 0 scrap on death |
 | **Tank** | 400 | 12 s | High (550) | 200 scrap on death |
 | **Helicopter** | 650 | 16 s | Medium-Low (260) | 325 scrap on death; e.g. 6–8 rockets per reload |
 | **Barracks** | 1,200 | 25 s (1 Eng) | Very High (4,000) | Starting credits ~1,500 |

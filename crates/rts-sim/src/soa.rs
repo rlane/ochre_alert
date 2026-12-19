@@ -193,7 +193,7 @@ impl UnitStore {
             self.stuck_ticks.resize(n, 0);
         }
         if self.no_target_ticks.len() != n {
-            self.no_target_ticks.resize(n, 0);
+            self.no_target_ticks.resize(n, 100);
         }
         if self.motion_start_x.len() != n {
             self.motion_start_x = self.pos_x.clone();
@@ -282,7 +282,7 @@ impl UnitStore {
         self.progress_anchor_x.push(spec.pos_x);
         self.progress_anchor_z.push(spec.pos_z);
         self.stuck_ticks.push(0);
-        self.no_target_ticks.push(0);
+        self.no_target_ticks.push(100);
         self.motion_start_x.push(spec.pos_x);
         self.motion_start_z.push(spec.pos_z);
         self.motion_arc_len.push(0.0);
@@ -466,11 +466,17 @@ impl BuildingStore {
         self.flags.push(flags);
         self.footprint_x.push(fx);
         self.footprint_z.push(fz);
+        let door_dir = if team == 1 { -1.0_f32 } else { 1.0_f32 };
+        let default_rally_x = match kind {
+            BuildingKind::Barracks => pos_x + door_dir * 3.6,
+            BuildingKind::Factory => pos_x + door_dir * 5.0,
+            _ => pos_x + door_dir * ((fx as f32) * 0.5 + 1.8),
+        };
         self.queue.push(ProductionQueue {
             items: Vec::new(),
             progress_sec: 0.0,
-            rally_x: pos_x + (fx as f32) * 0.75 + 1.5,
-            rally_z: pos_z + (fz as f32) * 0.75 + 1.5,
+            rally_x: default_rally_x,
+            rally_z: pos_z,
         });
         self.garrison_units.push(Vec::new());
         self.reloading_heli_id.push(0);
