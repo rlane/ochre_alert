@@ -44,8 +44,11 @@ pub fn desired_next_building(
     }
 
     let has_many_allies = obs.ally_units.len() + obs.ally_buildings.len() >= 3;
-    let fast_factory_role = has_many_allies && allow_full_tech && (obs.player_id % 4 == 2);
-    let fast_helipad_role = has_many_allies && allow_full_tech && (obs.player_id % 4 == 3);
+    // In large team games, balance opening roles per team (~37.5% Barracks, ~37.5% Factory, ~25% Helipad)
+    // using the per-team slot index so 2-team (16v16) and 4-team (8v8v8v8 / 4v4v4v4) teams stay symmetric.
+    let role_slot = (obs.player_id / obs.team_count.max(1)) % 8;
+    let fast_factory_role = has_many_allies && allow_full_tech && matches!(role_slot, 1 | 4 | 7);
+    let fast_helipad_role = has_many_allies && allow_full_tech && matches!(role_slot, 2 | 5);
 
     // 1. Opening structure: standard Barracks first, with team-role Factory/Helipad specialists in large team games
     if fast_factory_role && factories == 0 {
