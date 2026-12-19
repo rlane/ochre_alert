@@ -35,9 +35,12 @@ async function captureZoom(sess, outDir, filename, halfH, x, z, res) {
 
 async function main() {
   let outDir = DEFAULT_OUT_DIR;
+  let only = null;
   for (const a of process.argv.slice(2)) {
     if (a.startsWith('--out-dir=')) outDir = a.slice('--out-dir='.length);
+    else if (a.startsWith('--only=')) only = a.slice('--only='.length);
   }
+  const want = (id) => !only || only.split(',').includes(id);
   fs.mkdirSync(outDir, { recursive: true });
 
   const preview = await startVitePreview();
@@ -66,87 +69,96 @@ async function main() {
       const westPlaza = mf.plazas?.[0] ?? { x: 112, z: 144 };
 
       // 1. b1_road_grass_curb_junction.png: Road <-> Grass curb + 4-way crosswalk intersection
-      // Shift slightly west of westPlaza so both the 4-way crosswalk intersection AND road-to-grass curb edge are crisp!
-      await captureZoom(
-        sess,
-        outDir,
-        'b1_road_grass_curb_junction.png',
-        6.5,
-        westPlaza.x - 2.5,
-        westPlaza.z + 2.5,
-        res
-      );
+      if (want('b1')) {
+        await captureZoom(
+          sess,
+          outDir,
+          'b1_road_grass_curb_junction.png',
+          6.5,
+          westPlaza.x - 2.5,
+          westPlaza.z + 2.5,
+          res
+        );
+      }
 
       // 2. b2_bridge_0deg_abutment.png: 0° Bridge <-> Road ramp abutment & UrbanSeawall/water join
-      if (b0) {
+      if (want('b2') && b0) {
         await captureZoom(sess, outDir, 'b2_bridge_0deg_abutment.png', 6.5, b0.x0, b0.z0, res);
       }
 
       // 3. b3_bridge_45deg_abutment.png: 45° Diagonal Bridge <-> Highway ramp abutment & riverbank
-      if (b45) {
+      if (want('b3') && b45) {
         await captureZoom(sess, outDir, 'b3_bridge_45deg_abutment.png', 6.5, b45.x0, b45.z0, res);
       }
 
       // 4. b4_bridge_90deg_abutment.png: 90° Vertical Bridge <-> Highway ramp abutment & riverbank
-      if (b90) {
+      if (want('b4') && b90) {
         await captureZoom(sess, outDir, 'b4_bridge_90deg_abutment.png', 6.5, b90.x0, b90.z0, res);
       }
 
       // 5. b5_rural_riverbank_water.png: Curved Rural Riverbank <-> Sand/Pebble <-> Water <-> Meadow
-      let ruralShore = { x: 102, z: 102 };
-      if (mf.rivers?.[0]?.points) {
-        const natPts = mf.rivers[0].points.filter(
-          (p) => p.bank_style === 'NaturalBank' && p.x > 45 && p.x < 210 && p.z > 45 && p.z < 210
-        );
-        if (natPts.length > 0) {
-          const p = natPts[Math.floor(natPts.length * 0.32)];
-          ruralShore = { x: p.x + p.half_width * 0.55, z: p.z - p.half_width * 0.35 };
+      if (want('b5')) {
+        let ruralShore = { x: 102, z: 102 };
+        if (mf.rivers?.[0]?.points) {
+          const natPts = mf.rivers[0].points.filter(
+            (p) => p.bank_style === 'NaturalBank' && p.x > 45 && p.x < 210 && p.z > 45 && p.z < 210
+          );
+          if (natPts.length > 0) {
+            const p = natPts[Math.floor(natPts.length * 0.32)];
+            ruralShore = { x: p.x + p.half_width * 0.55, z: p.z - p.half_width * 0.35 };
+          }
         }
+        await captureZoom(sess, outDir, 'b5_rural_riverbank_water.png', 6.0, ruralShore.x, ruralShore.z, res);
       }
-      await captureZoom(sess, outDir, 'b5_rural_riverbank_water.png', 6.0, ruralShore.x, ruralShore.z, res);
 
       // 6. b6_plaza_seawall_water.png: Urban Plaza <-> Road <-> Curved Cut-Stone Seawall <-> Water
-      let seawallCorner = { x: westPlaza.x + 8.5, z: westPlaza.z - 2.5 };
-      if (mf.rivers?.[0]?.points) {
-        const seaPts = mf.rivers[0].points.filter((p) => p.bank_style === 'UrbanSeawall');
-        if (seaPts.length >= 4) {
-          const p = seaPts[Math.floor(seaPts.length * 0.2)];
-          seawallCorner = { x: p.x - 4.5, z: p.z + 3.5 };
+      if (want('b6')) {
+        let seawallCorner = { x: westPlaza.x + 8.5, z: westPlaza.z - 2.5 };
+        if (mf.rivers?.[0]?.points) {
+          const seaPts = mf.rivers[0].points.filter((p) => p.bank_style === 'UrbanSeawall');
+          if (seaPts.length >= 4) {
+            const p = seaPts[Math.floor(seaPts.length * 0.2)];
+            seawallCorner = { x: p.x - 4.5, z: p.z + 3.5 };
+          }
         }
+        await captureZoom(
+          sess,
+          outDir,
+          'b6_plaza_seawall_water.png',
+          6.5,
+          seawallCorner.x,
+          seawallCorner.z,
+          res
+        );
       }
-      await captureZoom(
-        sess,
-        outDir,
-        'b6_plaza_seawall_water.png',
-        6.5,
-        seawallCorner.x,
-        seawallCorner.z,
-        res
-      );
 
       // 7. b7_cliff_ramp_meadow_dirt.png: Sculpted Cliff Rock <-> Meadow <-> Ramp & Boulder grounding
-      const cliff =
-        mf.cliffs?.find((c) => c.ramp_angle_rad !== null && c.ramp_angle_rad !== undefined) ??
-        mf.cliffs?.[0] ??
-        { x: 118, z: 32 };
-      await captureZoom(sess, outDir, 'b7_cliff_ramp_meadow_dirt.png', 7.5, cliff.x + 2, cliff.z + 2, res);
+      if (want('b7')) {
+        const cliff =
+          mf.cliffs?.find((c) => c.ramp_angle_rad !== null && c.ramp_angle_rad !== undefined) ??
+          mf.cliffs?.[0] ??
+          { x: 118, z: 32 };
+        await captureZoom(sess, outDir, 'b7_cliff_ramp_meadow_dirt.png', 7.5, cliff.x + 2, cliff.z + 2, res);
+      }
 
       // 7b. Bonus close-up of DirtTrack <-> UrbanStreet <-> Meadow <-> Forest boundary!
-      const dirt = mf.roads?.find((r) => r.kind === 'DirtTrack');
-      if (dirt && dirt.points?.length >= 2) {
-        const dp = dirt.points[dirt.points.length - 1];
-        await captureZoom(sess, outDir, 'b7b_dirt_track_road_forest.png', 6.5, dp[0], dp[1], res);
+      if (want('b7b')) {
+        const dirt = mf.roads?.find((r) => r.kind === 'DirtTrack');
+        if (dirt && dirt.points?.length >= 2) {
+          const dp = dirt.points[dirt.points.length - 1];
+          await captureZoom(sess, outDir, 'b7b_dirt_track_road_forest.png', 6.5, dp[0], dp[1], res);
+        }
       }
 
       // 8. b8_fow_boundary_closeup.png: Unexplored <-> Shroud <-> Live Vision FoW boundary
-      //    crossing grass, road/bridge, forest edge, and seawall on forest_garrison_ambush!
-      await sess.page.evaluate(async () => {
-        await window.__RTS__.loadScenario('forest_garrison_ambush');
-        await window.__RTS__.setPaused(true);
-      });
-      await stepAndRender(sess, 12, res);
-      // Position right over the vision frontier crossing the east edge of west town, seawall, bridge, & grass
-      await captureZoom(sess, outDir, 'b8_fow_boundary_closeup.png', 7.5, 118.5, 131.5, res);
+      if (want('b8')) {
+        await sess.page.evaluate(async () => {
+          await window.__RTS__.loadScenario('forest_garrison_ambush');
+          await window.__RTS__.setPaused(true);
+        });
+        await stepAndRender(sess, 12, res);
+        await captureZoom(sess, outDir, 'b8_fow_boundary_closeup.png', 7.5, 118.5, 131.5, res);
+      }
 
       checkRuntimeErrors(sess, res);
     } finally {
