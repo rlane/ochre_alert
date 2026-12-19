@@ -1,14 +1,21 @@
 //! Combined-arms unit micro-controllers (Engineer, Infantry, Tank, Helicopter).
 //!
-//! Strictly consumes FoW-filtered [`BotObservation`] and emits validated [`PlayerCommand`]s.
+//! Strictly consumes FoW-filtered [`BotObservation`] and emits prioritized [`PlayerCommand`]s.
+//! Owned exclusively by **Gemini Hydrogen High** (`hydrogen-high`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind, HELI_MAX_ROCKETS, NEUTRAL_ID};
+use rts_sim::types::{
+    BuildingKind, PlayerCommand, TerrainCell, UnitKind, HELI_MAX_ROCKETS, NEUTRAL_ID,
+};
 
+use crate::apm::CommandPriority;
 use crate::genome::BotGenome;
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
-use super::planner::{desired_next_building, find_build_site, pick_exploration_target, TechFocus};
+
+use super::planner::{
+    desired_next_building, find_build_site, pick_exploration_target, TechFocus, ThreatIntel,
+};
 
 /// Tracks an in-flight `BuildOrder` (remember: site is NOT reserved until Engineer arrives!).
 #[derive(Debug, Clone, Copy)]
@@ -27,34 +34,41 @@ pub struct TacticalMemory {
     pub pending_build: Option<PendingBuild>,
     pub build_retry_count: u32,
     pub rallied_buildings: Vec<u32>,
+    /// Per-building FIFO queue tracking so we never double-queue Engineers/Units.
+    pub pending_queues: BTreeMap<u32, VecDeque<UnitKind>>,
     /// Helicopters currently returning to / reloading at a friendly Helipad.
-    pub reloading_helis: HashSet<u32>,
-    /// Last-seen positions of enemy production buildings (remembered even in shroud).
+    pub reloading_helis: BTreeSet<u32>,
+    /// Last-seen positions & kinds of enemy production buildings (remembered even in shroud).
+    pub remembered_enemy_kinds: Vec<(f32, f32, BuildingKind)>,
+    /// Cached `(x, z)` list of remembered enemy production buildings for planner queries.
     pub remembered_enemy_buildings: Vec<(f32, f32)>,
     /// Civilian building IDs recently observed firing garrisoned enemy shots (`id -> last_seen_tick`).
-    pub contested_civ_buildings: HashMap<u32, u32>,
+    pub contested_civ_buildings: BTreeMap<u32, u32>,
     /// Committed exploration/attack sector so armies don't oscillate mid-march.
     pub committed_sector: Option<(f32, f32, u32)>,
-    /// Units already released into an active combined-arms assault wave (newly built units stage first!).
-    pub committed_attackers: HashSet<u32>,
+    /// Designated early forward scout / tank-spotter Infantry ID.
+    pub scout_unit_id: Option<u32>,
+    /// Units already released into an active combined-arms assault wave.
+    pub committed_attackers: BTreeSet<u32>,
     pub wave_state_tick: u32,
+    pub t2_online_tick: Option<u32>,
     /// Cooldown tick per unit ID to avoid spamming redundant orders every tick.
-    pub last_order_tick: HashMap<u32, u32>,
-    /// Synchronized group-order ticks for Infantry & Tank formations (prevents staggered 1-unit Move spam!).
+    pub last_order_tick: BTreeMap<u32, u32>,
     pub last_inf_group_cmd_tick: u32,
     pub last_tank_group_cmd_tick: u32,
     pub scout_phase: u32,
 }
 
 impl TacticalMemory {
-    /// Updates `home_pos`, prunes dead units/reloads, and refreshes remembered enemy structures.
+    /// Updates `home_pos`, prunes dead units/reloads, refreshes enemy memory, and releases waves.
     pub fn refresh(&mut self, obs: &BotObservation<'_>, genome: &BotGenome) {
-        // 1. Anchor home_pos to our own Barracks/Factory/Helipad, or starting/respawned Engineer, or teammate Barracks.
+        // 1. Anchor home_pos to own production building, Engineer, or teammate building.
         if let Some(b) = obs.my_buildings.first() {
             self.home_pos = Some((b.x, b.z));
-        } else if self.home_pos.is_none() || obs.my_units.iter().any(|u| u.kind == UnitKind::Engineer) {
+        } else if self.home_pos.is_none()
+            || obs.my_units.iter().any(|u| u.kind == UnitKind::Engineer)
+        {
             if let Some(eng) = obs.my_units.iter().find(|u| u.kind == UnitKind::Engineer) {
-                // If we lost all buildings and respawned at a teammate Barracks, re-anchor!
                 if obs.my_buildings.is_empty() || self.home_pos.is_none() {
                     self.home_pos = Some((eng.x, eng.z));
                 }
@@ -63,17 +77,21 @@ impl TacticalMemory {
             }
         }
 
-        // 2. Clear pending_build once the foundation appears nearby, or if Engineer died / timed out
+        // 2. Clear pending_build once foundation spawns, Engineer dies, Engineer becomes idle after
+        //    arriving without enough credits/clear site, or build times out.
         if let Some(pb) = self.pending_build {
-            let eng_alive = obs.my_units.iter().any(|u| u.id == pb.engineer_id);
+            let eng_opt = obs.my_units.iter().find(|u| u.id == pb.engineer_id);
             let foundation_spawned = obs.my_buildings.iter().any(|b| {
                 b.kind == pb.kind && dist_sq(b.x, b.z, pb.x, pb.z) < 9.0 * 9.0
             });
-            let timed_out = obs.tick.saturating_sub(pb.issued_tick) > 220;
+            let arrived_failed = eng_opt.is_some_and(|e| {
+                !e.is_busy && obs.tick.saturating_sub(pb.issued_tick) >= 18
+            });
+            let timed_out = obs.tick.saturating_sub(pb.issued_tick) > 200;
             if foundation_spawned {
                 self.pending_build = None;
                 self.build_retry_count = 0;
-            } else if !eng_alive || timed_out {
+            } else if eng_opt.is_none() || arrived_failed || timed_out {
                 self.pending_build = None;
                 self.build_retry_count = self.build_retry_count.wrapping_add(1);
             }
@@ -87,25 +105,33 @@ impl TacticalMemory {
                 .is_some_and(|u| u.rocket_count < HELI_MAX_ROCKETS)
         });
 
-        // 4. Prune dead units from last_order_tick periodically
+        // 4. Prune dead units periodically
         if obs.tick.is_multiple_of(100) {
-            let alive: HashSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
+            let alive: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
             self.last_order_tick.retain(|id, _| alive.contains(id));
+        }
+        if let Some(sid) = self.scout_unit_id {
+            if !obs
+                .my_units
+                .iter()
+                .any(|u| u.id == sid && u.kind == UnitKind::Infantry)
+            {
+                self.scout_unit_id = None;
+            }
         }
 
         // 5. Record visible enemy production buildings in memory, and remove cleared ones in live vision
         for eb in &obs.enemy_buildings {
             if eb.kind.is_production()
                 && !self
-                    .remembered_enemy_buildings
+                    .remembered_enemy_kinds
                     .iter()
-                    .any(|&(rx, rz)| dist_sq(rx, rz, eb.x, eb.z) < 8.0 * 8.0)
+                    .any(|&(rx, rz, _)| dist_sq(rx, rz, eb.x, eb.z) < 8.0 * 8.0)
             {
-                self.remembered_enemy_buildings.push((eb.x, eb.z));
+                self.remembered_enemy_kinds.push((eb.x, eb.z, eb.kind));
             }
         }
-        self.remembered_enemy_buildings.retain(|&(rx, rz)| {
-            // Keep if outside live vision (shrouded) or if an enemy building is still visibly there
+        self.remembered_enemy_kinds.retain(|&(rx, rz, _)| {
             if obs.fow_at(rx, rz) != rts_sim::FowState::Visible {
                 return true;
             }
@@ -113,9 +139,13 @@ impl TacticalMemory {
                 .iter()
                 .any(|eb| eb.kind.is_production() && dist_sq(eb.x, eb.z, rx, rz) < 9.0 * 9.0)
         });
+        self.remembered_enemy_buildings = self
+            .remembered_enemy_kinds
+            .iter()
+            .map(|&(x, z, _)| (x, z))
+            .collect();
 
-        // 5b. Track civilian buildings observed housing revealed enemy fire or already under
-        //     allied urban demolition (100% FoW-fair: only uses visible enemy fire & visible HP!)
+        // 5b. Track civilian buildings observed housing revealed enemy fire or damaged in combat
         for e in &obs.enemy_units {
             if e.is_garrisoned() {
                 if let Some(civ) = obs
@@ -143,7 +173,7 @@ impl TacticalMemory {
                     .any(|c| c.id == cid && c.team != obs.team_id)
         });
 
-        // 6. Advance committed exploration sector only once actually scouted/cleared or timed out
+        // 6. Advance committed exploration sector only once scouted/cleared or timed out
         if let Some((sx, sz, set_tick)) = self.committed_sector {
             let cleared = obs.fow_at(sx, sz) == rts_sim::FowState::Visible
                 && !obs
@@ -154,7 +184,7 @@ impl TacticalMemory {
                     .enemy_units
                     .iter()
                     .any(|eu| dist_sq(eu.x, eu.z, sx, sz) < 22.0 * 22.0);
-            let timed_out = obs.tick.saturating_sub(set_tick) > 450;
+            let timed_out = obs.tick.saturating_sub(set_tick) > 420;
             if cleared || timed_out {
                 self.committed_sector = None;
                 self.scout_phase = self.scout_phase.wrapping_add(1);
@@ -173,15 +203,53 @@ impl TacticalMemory {
             self.committed_sector = Some((nx, nz, obs.tick));
         }
 
-        // 7. Per-wave reserve release (prevents 1-by-1 trickle feeding!)
-        let alive_ids: HashSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
+        // 7. Maintain 1 forward scout / Tank-spotter Infantry once T2 is up (or >= 4 Infantry on large maps)
+        //    and home is safe (never sacrifice a scarce early defender on compact 192x192 maps!)
+        let (hx, hz) = self.home(obs);
+        let home_under_attack = obs.enemy_units.iter().any(|e| {
+            e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, hx, hz) < 44.0 * 44.0
+        });
+        let has_t2_early = obs
+            .my_buildings
+            .iter()
+            .any(|b| matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad) && b.is_complete());
+        let small_map = obs.map_width.min(obs.map_height) <= 210;
+        if self.scout_unit_id.is_none() && !home_under_attack && (has_t2_early || !small_map) {
+            let inf_list: Vec<&ObservedUnit> = obs
+                .my_units
+                .iter()
+                .filter(|u| {
+                    u.kind == UnitKind::Infantry
+                        && !u.is_garrisoned()
+                        && !u.is_fortified()
+                        && !self.committed_attackers.contains(&u.id)
+                })
+                .collect();
+            let min_inf_for_scout = if has_t2_early { 3 } else { 4 };
+            if inf_list.len() >= min_inf_for_scout {
+                let cx = obs.map_width as f32 * 0.5;
+                let cz = obs.map_height as f32 * 0.5;
+                if let Some(scout) = inf_list
+                    .iter()
+                    .min_by(|a, b| dist_sq(a.x, a.z, cx, cz).total_cmp(&dist_sq(b.x, b.z, cx, cz)))
+                {
+                    self.scout_unit_id = Some(scout.id);
+                }
+            }
+        }
+
+        // 8. Per-wave reserve release (prevents 1-by-1 trickle feeding!)
+        let alive_ids: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
         self.committed_attackers.retain(|id| alive_ids.contains(id));
 
         let mut reserve_ids: Vec<u32> = Vec::new();
         let mut reserve_power = 0usize;
         let mut reserve_tanks = 0usize;
         for u in &obs.my_units {
-            if self.committed_attackers.contains(&u.id) || u.is_garrisoned() {
+            if self.committed_attackers.contains(&u.id)
+                || u.is_garrisoned()
+                || self.scout_unit_id == Some(u.id)
+            {
                 continue;
             }
             match u.kind {
@@ -201,8 +269,7 @@ impl TacticalMemory {
                 _ => {}
             }
         }
-        let enemy_base_known =
-            !obs.enemy_buildings.is_empty() || !self.remembered_enemy_buildings.is_empty();
+
         let has_factory = obs
             .my_buildings
             .iter()
@@ -212,81 +279,183 @@ impl TacticalMemory {
             .iter()
             .any(|b| b.kind == BuildingKind::Helipad && b.is_complete());
         let has_t2 = has_factory || has_helipad;
+        if has_t2 && self.t2_online_tick.is_none() {
+            // Reset wave timer the moment T2 comes online so Tank #1 doesn't immediately
+            // trigger `waited_long` and suicide alone!
+            self.t2_online_tick = Some(obs.tick);
+            self.wave_state_tick = obs.tick;
+        }
         let committed_tanks_alive = obs
             .my_units
             .iter()
             .filter(|u| u.kind == UnitKind::Tank && self.committed_attackers.contains(&u.id))
             .count();
         let waited_long = obs.tick.saturating_sub(self.wave_state_tick)
-            >= if genome.strategy_version >= 1 && has_factory {
-                genome.wave_max_wait_ticks.max(480)
+            >= if has_factory {
+                2400
             } else {
                 genome.wave_max_wait_ticks
             };
-        let waited_follow_up = if genome.strategy_version >= 1 && has_factory {
-            // Never trickle lone Tanks! Wait for a cohesive armor+infantry wave.
-            enemy_base_known
-                && obs.tick.saturating_sub(self.wave_state_tick) >= 440
-                && (reserve_tanks >= 2 || reserve_power >= 8)
-        } else {
-            enemy_base_known
-                && obs.tick.saturating_sub(self.wave_state_tick)
-                    >= (genome.wave_max_wait_ticks * 3 / 5).max(80)
-        };
         let near_cap = (obs.economy.unit_count as usize) * 4 >= (obs.economy.unit_cap as usize) * 3;
-        let team_under_attack = genome.strategy_version >= 1
-            && obs.enemy_units.iter().any(|e| {
-                obs.my_buildings
+        let ally_under_attack = obs.enemy_units.iter().any(|e| {
+            e.kind != UnitKind::Engineer
+                && obs
+                    .ally_buildings
                     .iter()
-                    .chain(obs.ally_buildings.iter())
-                    .any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 48.0 * 48.0)
-            });
-        let small_map = obs.map_width.min(obs.map_height) <= 210;
-        let enough_for_wave = if genome.strategy_version >= 3 {
-            if !has_t2 {
-                // Fast-Factory opening discipline: hold our 2-4 opening Infantry defensively
-                // (never feed them into enemy defenders pre-Factory!) unless base is under attack
-                // or we massed a real Infantry push (8+ power).
-                (team_under_attack && reserve_power >= 1)
-                    || reserve_power >= 8
-                    || (near_cap && reserve_power >= 4)
-            } else {
-                // Strike sharply with 2+ Tank timing wave as soon as Factory comes online,
-                // or reinforce an already-active 2+ Tank spearhead!
-                (team_under_attack && reserve_power >= 1)
-                    || (reserve_tanks >= genome.wave_tanks_threshold && reserve_power >= 7)
-                    || reserve_tanks >= 3
-                    || reserve_power >= genome.wave_power_threshold
-                    || (committed_tanks_alive >= 2 && reserve_power >= 4)
-                    || (near_cap && reserve_power >= 3)
-                    || (waited_long && (reserve_tanks >= 1 || reserve_power >= 6))
-            }
-        } else if genome.strategy_version >= 1 && has_factory {
-            (team_under_attack && reserve_power >= 1)
-                || (reserve_tanks >= genome.wave_tanks_threshold && reserve_power >= 7)
-                || reserve_tanks >= 3
-                || reserve_power >= genome.wave_power_threshold.max(11)
+                    .any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 46.0 * 46.0)
+        });
+
+        let enemy_has_air = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Helicopter)
+            || obs
+                .enemy_buildings
+                .iter()
+                .any(|b| b.kind == BuildingKind::Helipad)
+            || self
+                .remembered_enemy_kinds
+                .iter()
+                .any(|&(_, _, k)| k == BuildingKind::Helipad);
+        let enemy_has_armor = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank)
+            || obs
+                .enemy_buildings
+                .iter()
+                .any(|b| b.kind == BuildingKind::Factory)
+            || self
+                .remembered_enemy_kinds
+                .iter()
+                .any(|&(_, _, k)| k == BuildingKind::Factory);
+        let pure_air_enemy = enemy_has_air && !enemy_has_armor;
+
+        // Never mark home defenders as committed_attackers when our own base is under attack!
+        // Keeping them defensive lets Infantry Fortify, Garrison, and hold Forest cover at home.
+        let enough_for_wave = if home_under_attack {
+            false
+        } else if !has_t2 {
+            // Pre-T2 discipline: hold opening Infantry defensively (except designated scout!)
+            // unless an ally is attacked or we massed a real counter-push (9+ power).
+            (ally_under_attack && reserve_power >= 2)
+                || reserve_power >= 9
+                || (near_cap && reserve_power >= 4)
+        } else if pure_air_enemy {
+            // Against pure air raids, build a strong AA Infantry umbrella around 3+ Tanks
+            // before pushing (never march small 2-Tank squads that Helis farm for 200cr scrap!).
+            (ally_under_attack && reserve_power >= 4)
+                || (reserve_tanks >= 3 && reserve_power >= 17)
+                || reserve_tanks >= 4
+                || (committed_tanks_alive >= 3 && reserve_power >= 7)
+                || (near_cap && reserve_power >= 4)
+                || (waited_long && reserve_tanks >= 2 && reserve_power >= 14)
+        } else if !enemy_has_armor && !enemy_has_air && has_factory {
+            // Against pure Infantry rushes, push decisively as soon as 2 Tanks + 4 Inf are ready!
+            (ally_under_attack && reserve_power >= 3)
+                || reserve_tanks >= 2
+                || (committed_tanks_alive >= 2 && reserve_power >= 4)
                 || (near_cap && reserve_power >= 3)
-                || ((waited_long || waited_follow_up) && reserve_power >= 3)
-        } else if genome.strategy_version >= 2 && small_map && !has_factory {
-            // On compact rush maps, hold opening Infantry defensively until we have a real pack
-            // (or defend immediately if our base is attacked) instead of bleeding 1-by-1 mid-map.
-            (team_under_attack && reserve_power >= 1)
-                || reserve_power >= 7
-                || (waited_long && reserve_power >= 5)
         } else {
-            (team_under_attack && reserve_power >= 1)
-                || reserve_power >= genome.wave_power_threshold
-                || reserve_tanks >= genome.wave_tanks_threshold
-                || (enemy_base_known && reserve_power >= genome.wave_known_base_power)
-                || (near_cap && reserve_power >= 2)
-                || ((waited_long || waited_follow_up) && reserve_power >= 1)
+            // Mass cohesive 4-Tank or 3-Tank + 6-Inf combined-arms spearhead!
+            (ally_under_attack && reserve_power >= 4)
+                || reserve_tanks >= 4
+                || (reserve_tanks >= 3 && reserve_power >= 15)
+                || (committed_tanks_alive >= 4 && reserve_power >= 5)
+                || (near_cap && reserve_power >= 4)
+                || (waited_long && reserve_tanks >= 3)
         };
+
         if enough_for_wave {
             for id in reserve_ids {
                 self.committed_attackers.insert(id);
             }
             self.wave_state_tick = obs.tick;
+        }
+
+        // 9. Lone-survivor recall: if an earlier wave was whittled down to a single Tank far from
+        //    home facing >= 2 enemy Tanks/Helis, pull that survivor back into reserves to regroup
+        //    for the next 4-Tank wave instead of donating 200cr scrap!
+        if committed_tanks_alive == 1 && !home_under_attack {
+            let lone_far = obs.my_units.iter().find(|u| {
+                u.kind == UnitKind::Tank
+                    && self.committed_attackers.contains(&u.id)
+                    && dist_sq(u.x, u.z, hx, hz) > 48.0 * 48.0
+            });
+            if let Some(lt) = lone_far {
+                let outnumbered = obs
+                    .enemy_units
+                    .iter()
+                    .filter(|e| {
+                        matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter)
+                            && dist_sq(e.x, e.z, lt.x, lt.z) < 32.0 * 32.0
+                    })
+                    .count()
+                    >= 2;
+                let finishing_bldg = obs.enemy_buildings.iter().any(|b| {
+                    b.kind.is_production() && b.hp < b.max_hp * 0.35 && dist_sq(b.x, b.z, lt.x, lt.z) < 28.0 * 28.0
+                });
+                if outnumbered && !finishing_bldg {
+                    self.committed_attackers.remove(&lt.id);
+                }
+            }
+        }
+    }
+
+    /// Updates tactical memory ONLY for commands that actually passed the 120 APM limiter.
+    /// Guarantees zero phantom state from dropped commands!
+    pub fn record_admitted_commands(&mut self, tick: u32, cmds: &[PlayerCommand]) {
+        for cmd in cmds {
+            match cmd {
+                PlayerCommand::QueueUnit {
+                    building_id, kind, ..
+                } => {
+                    self.pending_queues
+                        .entry(*building_id)
+                        .or_default()
+                        .push_back(*kind);
+                }
+                PlayerCommand::SetRally { building_id, .. } => {
+                    if !self.rallied_buildings.contains(building_id) {
+                        self.rallied_buildings.push(*building_id);
+                    }
+                }
+                PlayerCommand::BuildOrder {
+                    engineer_id,
+                    kind,
+                    x,
+                    z,
+                    ..
+                } => {
+                    self.pending_build = Some(PendingBuild {
+                        engineer_id: *engineer_id,
+                        kind: *kind,
+                        x: *x,
+                        z: *z,
+                        issued_tick: tick,
+                    });
+                    self.last_order_tick.insert(*engineer_id, tick);
+                }
+                PlayerCommand::HelipadReload { heli_ids, .. } => {
+                    for &id in heli_ids {
+                        self.reloading_helis.insert(id);
+                        self.last_order_tick.insert(id, tick);
+                    }
+                }
+                PlayerCommand::Move { unit_ids, .. }
+                | PlayerCommand::FormationMove { unit_ids, .. }
+                | PlayerCommand::AttackMove { unit_ids, .. }
+                | PlayerCommand::AttackEntity { unit_ids, .. }
+                | PlayerCommand::Stop { unit_ids, .. }
+                | PlayerCommand::Fortify { unit_ids, .. }
+                | PlayerCommand::Garrison { unit_ids, .. } => {
+                    for &id in unit_ids {
+                        self.last_order_tick.insert(id, tick);
+                    }
+                }
+                PlayerCommand::RepairOrAssist { engineer_ids, .. }
+                | PlayerCommand::CollectScrap { engineer_ids, .. }
+                | PlayerCommand::EngineerAutoMode { engineer_ids, .. } => {
+                    for &id in engineer_ids {
+                        self.last_order_tick.insert(id, tick);
+                    }
+                }
+                PlayerCommand::Ungarrison { .. } | PlayerCommand::CancelQueue { .. } => {}
+            }
         }
     }
 
@@ -314,14 +483,15 @@ impl TacticalMemory {
     }
 }
 
-/// Runs Engineer micro: construction, cooperative teammate build/repair, 50% scrap salvage, auto-mode.
+/// Runs Engineer micro: construction, defensive repair priority, safe 50% scrap salvage, auto-mode.
 pub fn micro_engineers(
     obs: &BotObservation<'_>,
     mem: &mut TacticalMemory,
     focus: TechFocus,
     allow_full_tech: bool,
     genome: &BotGenome,
-    out_cmds: &mut Vec<PlayerCommand>,
+    intel: &ThreatIntel,
+    out_cmds: &mut Vec<(CommandPriority, PlayerCommand)>,
 ) {
     let engineers: Vec<ObservedUnit> = obs
         .my_units
@@ -334,52 +504,58 @@ pub fn micro_engineers(
     }
 
     let (home_x, home_z) = mem.home(obs);
-    let mut assigned: HashSet<u32> = HashSet::new();
-    let mut claimed_scrap: HashSet<u32> = HashSet::new();
+    let mut assigned: BTreeSet<u32> = BTreeSet::new();
+    let mut claimed_scrap: BTreeSet<u32> = BTreeSet::new();
     if let Some(pb) = mem.pending_build {
         assigned.insert(pb.engineer_id);
     }
 
     // 1. Construct needed production building (Barracks -> Factory -> Helipad)
     if mem.pending_build.is_none() {
-        if let Some((bkind, min_credits)) = desired_next_building(obs, focus, allow_full_tech, genome) {
-            if obs.economy.credits >= min_credits {
-                if let Some(builder) = engineers
-                    .iter()
-                    .filter(|e| !assigned.contains(&e.id))
-                    .min_by(|a, b| {
-                        let ba = a.is_working() as u8;
-                        let bb = b.is_working() as u8;
-                        ba.cmp(&bb).then_with(|| {
-                            dist_sq(a.x, a.z, home_x, home_z)
-                                .total_cmp(&dist_sq(b.x, b.z, home_x, home_z))
-                        })
+        if let Some((bkind, _)) =
+            desired_next_building(obs, focus, allow_full_tech, genome, intel)
+        {
+            if let Some(builder) = engineers
+                .iter()
+                .filter(|e| !assigned.contains(&e.id))
+                .min_by(|a, b| {
+                    let ba = a.is_working() as u8;
+                    let bb = b.is_working() as u8;
+                    ba.cmp(&bb).then_with(|| {
+                        dist_sq(a.x, a.z, home_x, home_z)
+                            .total_cmp(&dist_sq(b.x, b.z, home_x, home_z))
                     })
-                {
-                    if let Some((bx, bz)) = find_build_site(
-                        obs,
-                        bkind,
-                        home_x,
-                        home_z,
-                        obs.player_id,
-                        mem.build_retry_count,
-                    ) {
-                        out_cmds.push(PlayerCommand::BuildOrder {
-                            player_id: obs.player_id,
-                            engineer_id: builder.id,
-                            kind: bkind,
-                            x: bx,
-                            z: bz,
-                            shift_queue: false,
-                        });
-                        mem.pending_build = Some(PendingBuild {
-                            engineer_id: builder.id,
-                            kind: bkind,
-                            x: bx,
-                            z: bz,
-                            issued_tick: obs.tick,
-                        });
-                        mem.last_order_tick.insert(builder.id, obs.tick);
+                })
+            {
+                if let Some((bx, bz)) = find_build_site(
+                    obs,
+                    bkind,
+                    home_x,
+                    home_z,
+                    obs.player_id,
+                    mem.build_retry_count,
+                ) {
+                    // Travel-time-aware credit dispatch so Engineer arrives just as credits hit cost!
+                    let travel_dist = dist_sq(builder.x, builder.z, bx, bz).sqrt();
+                    let travel_sec = (travel_dist - 4.0).max(0.0) / 3.6;
+                    let cost = bkind.credit_cost() as f32;
+                    let min_dispatch = if obs.my_buildings.is_empty() {
+                        cost
+                    } else {
+                        (cost - (travel_sec * 8.5).min(95.0)).max(0.0)
+                    };
+                    if obs.economy.credits >= min_dispatch {
+                        out_cmds.push((
+                            CommandPriority::MacroProduction,
+                            PlayerCommand::BuildOrder {
+                                player_id: obs.player_id,
+                                engineer_id: builder.id,
+                                kind: bkind,
+                                x: bx,
+                                z: bz,
+                                shift_queue: false,
+                            },
+                        ));
                         assigned.insert(builder.id);
                     }
                 }
@@ -387,7 +563,7 @@ pub fn micro_engineers(
         }
     }
 
-    // 2. Cooperative assist on incomplete friendly OR teammate buildings + repair damaged structures
+    // 2. Cooperative assist & high-priority defensive repair
     let mut repair_targets: Vec<&ObservedBuilding> = obs
         .my_buildings
         .iter()
@@ -395,90 +571,150 @@ pub fn micro_engineers(
         .filter(|b| !b.is_complete() || b.is_damaged())
         .collect();
     repair_targets.sort_by(|a, b| {
-        // Prioritize incomplete own buildings, then damaged own, then teammate incomplete/damaged
         let score = |x: &ObservedBuilding| -> f32 {
-            let own_bonus = if x.owner == obs.player_id { 0.0 } else { 18.0 };
-            let inc_bonus = if !x.is_complete() { 0.0 } else { 10.0 };
+            let own_bonus = if x.owner == obs.player_id { 0.0 } else { 22.0 };
+            let under_siege = obs.enemy_units.iter().any(|e| {
+                e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, x.x, x.z) < 26.0 * 26.0
+            });
+            // Urgent damaged own building under fire outranks everything!
+            let siege_bonus = if x.owner == obs.player_id && under_siege && x.is_damaged() {
+                -15.0
+            } else {
+                0.0
+            };
+            let inc_bonus = if !x.is_complete() { 0.0 } else { 8.0 };
             let hp_pct = (x.hp / x.max_hp.max(1.0)) * 20.0;
-            own_bonus + inc_bonus + hp_pct
+            own_bonus + siege_bonus + inc_bonus + hp_pct
         };
         score(a).total_cmp(&score(b))
     });
 
-    for (eng_idx, eng) in engineers.iter().enumerate() {
+    for eng in &engineers {
         if assigned.contains(&eng.id) {
             continue;
         }
-        // Let currently working Engineers finish unless idle
         if eng.is_working() {
             assigned.insert(eng.id);
             continue;
         }
 
-        // 2a. Emergency retreat for exposed Engineers away from home base!
         let eng_since = obs
             .tick
             .saturating_sub(mem.last_order_tick.get(&eng.id).copied().unwrap_or(0));
-        if genome.strategy_version >= 1 && dist_sq(eng.x, eng.z, home_x, home_z) > 20.0 * 20.0 {
-            let enemy_threat_close = obs.enemy_units.iter().any(|e| {
-                e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, eng.x, eng.z) < 17.5 * 17.5
-            });
-            if enemy_threat_close {
-                if eng_since >= 15 {
-                    let (rx, rz) = obs.find_nearest_fair_passable(UnitKind::Engineer, home_x, home_z, 8);
-                    out_cmds.push(PlayerCommand::Move {
+
+        // 2a. Emergency retreat for exposed Engineers away from home base!
+        let away_from_home = dist_sq(eng.x, eng.z, home_x, home_z) > 15.0 * 15.0;
+        let enemy_threat_close = obs.enemy_units.iter().any(|e| {
+            e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, eng.x, eng.z) < 19.0 * 19.0
+        });
+        if (away_from_home && enemy_threat_close) || (eng.hp < eng.max_hp * 0.90 && enemy_threat_close)
+        {
+            if eng_since >= 12 {
+                let (rx, rz) = safe_home_anchor(obs, home_x, home_z);
+                out_cmds.push((
+                    CommandPriority::CriticalSurvival,
+                    PlayerCommand::Move {
                         player_id: obs.player_id,
                         unit_ids: vec![eng.id],
                         x: rx,
                         z: rz,
                         shift_queue: false,
-                    });
-                    mem.last_order_tick.insert(eng.id, obs.tick);
-                }
-                assigned.insert(eng.id);
-                continue;
-            }
-        }
-
-        // Check nearby incomplete or damaged friendly/teammate building
-        let repair_r2 = genome.repair_search_radius * genome.repair_search_radius;
-        if let Some(target) = repair_targets
-            .iter()
-            .find(|b| dist_sq(eng.x, eng.z, b.x, b.z) <= repair_r2)
-        {
-            if (!eng.is_busy && eng_since >= 35) || eng_since >= 70 {
-                out_cmds.push(PlayerCommand::RepairOrAssist {
-                    player_id: obs.player_id,
-                    engineer_ids: vec![eng.id],
-                    building_id: target.id,
-                    shift_queue: false,
-                });
-                mem.last_order_tick.insert(eng.id, obs.tick);
+                    },
+                ));
             }
             assigned.insert(eng.id);
             continue;
         }
 
-        // 2b. Pre-stage spare Engineer beside an in-flight BuildOrder for instant 1.7x cooperative build!
-        if genome.strategy_version >= 1 {
-            if let Some(pb) = mem.pending_build {
-                if dist_sq(eng.x, eng.z, pb.x, pb.z) > 7.5 * 7.5 && (!eng.is_busy || eng_since >= 40) {
-                    let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Engineer, pb.x, pb.z, 6);
-                    out_cmds.push(PlayerCommand::Move {
+        // 2b. Repair damaged or assist incomplete buildings from the SAFE (building-shielded) side!
+        let repair_r2 = genome.repair_search_radius * genome.repair_search_radius;
+        if let Some(target) = repair_targets
+            .iter()
+            .find(|b| dist_sq(eng.x, eng.z, b.x, b.z) <= repair_r2)
+        {
+            if (!eng.is_busy && eng_since >= 22) || eng_since >= 60 {
+                // Check if non-Engineer enemies are shooting near this building
+                let mut ex_sum = 0.0_f32;
+                let mut ez_sum = 0.0_f32;
+                let mut near_cnt = 0usize;
+                for e in &obs.enemy_units {
+                    if e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, target.x, target.z) < 24.0 * 24.0 {
+                        ex_sum += e.x;
+                        ez_sum += e.z;
+                        near_cnt += 1;
+                    }
+                }
+                let under_siege = near_cnt > 0;
+                if under_siege && target.owner == obs.player_id {
+                    // Position 4.2 tiles on the opposite side of the building from enemies
+                    // so the building blocks rifle rays and keeps Engineer outside 16-tile range!
+                    let ex = ex_sum / near_cnt as f32;
+                    let ez = ez_sum / near_cnt as f32;
+                    let dx = target.x - ex;
+                    let dz = target.z - ez;
+                    let d = (dx * dx + dz * dz).sqrt().max(1.0);
+                    let raw_sx = (target.x + (dx / d) * 4.2).clamp(4.0, obs.map_width as f32 - 4.0);
+                    let raw_sz = (target.z + (dz / d) * 4.2).clamp(4.0, obs.map_height as f32 - 4.0);
+                    let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Engineer, raw_sx, raw_sz, 4);
+                    if dist_sq(eng.x, eng.z, sx, sz) > 3.6 * 3.6 {
+                        out_cmds.push((
+                            CommandPriority::CriticalSurvival,
+                            PlayerCommand::Move {
+                                player_id: obs.player_id,
+                                unit_ids: vec![eng.id],
+                                x: sx,
+                                z: sz,
+                                shift_queue: false,
+                            },
+                        ));
+                    } else {
+                        out_cmds.push((
+                            CommandPriority::CriticalSurvival,
+                            PlayerCommand::RepairOrAssist {
+                                player_id: obs.player_id,
+                                engineer_ids: vec![eng.id],
+                                building_id: target.id,
+                                shift_queue: false,
+                            },
+                        ));
+                    }
+                } else {
+                    out_cmds.push((
+                        CommandPriority::TacticalMicro,
+                        PlayerCommand::RepairOrAssist {
+                            player_id: obs.player_id,
+                            engineer_ids: vec![eng.id],
+                            building_id: target.id,
+                            shift_queue: false,
+                        },
+                    ));
+                }
+            }
+            assigned.insert(eng.id);
+            continue;
+        }
+
+        // 2c. Pre-stage spare Engineer beside an in-flight BuildOrder for instant 1.7x build!
+        if let Some(pb) = mem.pending_build {
+            if dist_sq(eng.x, eng.z, pb.x, pb.z) > 7.5 * 7.5 && (!eng.is_busy || eng_since >= 35)
+            {
+                let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Engineer, pb.x, pb.z, 6);
+                out_cmds.push((
+                    CommandPriority::MacroProduction,
+                    PlayerCommand::Move {
                         player_id: obs.player_id,
                         unit_ids: vec![eng.id],
                         x: sx,
                         z: sz,
                         shift_queue: false,
-                    });
-                    mem.last_order_tick.insert(eng.id, obs.tick);
-                    assigned.insert(eng.id);
-                    continue;
-                }
+                    },
+                ));
+                assigned.insert(eng.id);
+                continue;
             }
         }
 
-        // 3. Reclaim visible 50% vehicle/aircraft scrap (strictly avoid hostile combat units!)
+        // 3. Reclaim visible 50% scrap whenever safe (avoid feeding Engineers into active enemy fire!)
         let scrap_r2 = genome.scrap_search_radius * genome.scrap_search_radius;
         let best_scrap = obs
             .visible_scrap
@@ -491,20 +727,17 @@ pub fn micro_engineers(
                 if d2 > scrap_r2 {
                     return false;
                 }
-                let danger_unit = if genome.strategy_version >= 1 {
-                    obs.enemy_units.iter().any(|e| {
-                        e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, s.x, s.z) < 22.0 * 22.0
-                    })
-                } else {
-                    obs.enemy_units.iter().any(|e| {
-                        e.kind == UnitKind::Tank && dist_sq(e.x, e.z, s.x, s.z) < 10.0 * 10.0
-                    })
-                };
-                let bldg_rad = if genome.strategy_version >= 1 { 18.0 } else { 11.0 };
+                let mx = (eng.x + s.x) * 0.5;
+                let mz = (eng.z + s.z) * 0.5;
+                let danger_unit = obs.enemy_units.iter().any(|e| {
+                    e.kind != UnitKind::Engineer
+                        && (dist_sq(e.x, e.z, s.x, s.z) < 21.0 * 21.0
+                            || dist_sq(e.x, e.z, mx, mz) < 16.0 * 16.0)
+                });
                 let near_enemy_bldg = obs
                     .enemy_buildings
                     .iter()
-                    .any(|b| b.kind.is_production() && dist_sq(b.x, b.z, s.x, s.z) < bldg_rad * bldg_rad);
+                    .any(|b| b.kind.is_production() && dist_sq(b.x, b.z, s.x, s.z) < 18.0 * 18.0);
                 !danger_unit && !near_enemy_bldg
             })
             .min_by(|a, b| {
@@ -515,98 +748,70 @@ pub fn micro_engineers(
 
         if let Some(scrap) = best_scrap {
             claimed_scrap.insert(scrap.id);
-            if (!eng.is_busy && eng_since >= 35) || eng_since >= 65 {
-                out_cmds.push(PlayerCommand::CollectScrap {
-                    player_id: obs.player_id,
-                    engineer_ids: vec![eng.id],
-                    scrap_id: scrap.id,
-                    x: scrap.x,
-                    z: scrap.z,
-                    radius: 44.0,
-                    shift_queue: false,
-                });
-                mem.last_order_tick.insert(eng.id, obs.tick);
+            if (!eng.is_busy && eng_since >= 30) || eng_since >= 65 {
+                out_cmds.push((
+                    CommandPriority::TacticalMicro,
+                    PlayerCommand::CollectScrap {
+                        player_id: obs.player_id,
+                        engineer_ids: vec![eng.id],
+                        scrap_id: scrap.id,
+                        x: scrap.x,
+                        z: scrap.z,
+                        radius: 40.0,
+                        shift_queue: false,
+                    },
+                ));
             }
             assigned.insert(eng.id);
             continue;
         }
 
-        // 4. Enable Auto-Repair + safe-zone Area Scrap Reclaim
-        let (cx, cz, rec_rad) = if genome.strategy_version >= 1 {
-            // Keep auto-reclaim centered safely near our own base / front perimeter instead of
-            // pulling unarmed Engineers into deep enemy-held mid-map!
-            let rx = (home_x * 0.80 + (obs.map_width as f32 * 0.5) * 0.20)
-                .clamp(8.0, obs.map_width as f32 - 8.0);
-            let rz = (home_z * 0.80 + (obs.map_height as f32 * 0.5) * 0.20)
-                .clamp(8.0, obs.map_height as f32 - 8.0);
-            (rx, rz, 42.0)
-        } else {
-            let rx = (home_x * 0.35 + (obs.map_width as f32 * 0.5) * 0.65)
-                .clamp(8.0, obs.map_width as f32 - 8.0);
-            let rz = (home_z * 0.35 + (obs.map_height as f32 * 0.5) * 0.65)
-                .clamp(8.0, obs.map_height as f32 - 8.0);
-            (rx, rz, 64.0)
-        };
+        // 4. Enable Auto-Repair + safe-perimeter Auto-Reclaim
         if !eng.auto_mode_enabled {
-            out_cmds.push(PlayerCommand::EngineerAutoMode {
-                player_id: obs.player_id,
-                engineer_ids: vec![eng.id],
-                auto_repair: true,
-                auto_reclaim: true,
-                reclaim_center_x: cx,
-                reclaim_center_z: cz,
-                reclaim_radius: rec_rad,
-            });
-            mem.last_order_tick.insert(eng.id, obs.tick);
+            let rx = (home_x * 0.85 + (obs.map_width as f32 * 0.5) * 0.15)
+                .clamp(8.0, obs.map_width as f32 - 8.0);
+            let rz = (home_z * 0.85 + (obs.map_height as f32 * 0.5) * 0.15)
+                .clamp(8.0, obs.map_height as f32 - 8.0);
+            out_cmds.push((
+                CommandPriority::Housekeeping,
+                PlayerCommand::EngineerAutoMode {
+                    player_id: obs.player_id,
+                    engineer_ids: vec![eng.id],
+                    auto_repair: true,
+                    auto_reclaim: true,
+                    reclaim_center_x: rx,
+                    reclaim_center_z: rz,
+                    reclaim_radius: 36.0,
+                },
+            ));
             continue;
         }
 
-        // 5. Legacy v0 mid-map Engineer staging (disabled in v1+ to stop suicide-Engineer bleeding!)
-        if genome.strategy_version == 0
-            && eng_idx >= 1
-            && mem.pending_build.is_none()
-            && !eng.is_busy
-            && eng_since >= 80
-            && dist_sq(eng.x, eng.z, cx, cz) > 28.0 * 28.0
-            && !obs
-                .enemy_units
-                .iter()
-                .any(|e| !e.kind.is_air() && dist_sq(e.x, e.z, cx, cz) < 18.0 * 18.0)
+        // 5. Return idle Engineers safely behind home buildings
+        if !eng.is_busy && eng_since >= 75 && dist_sq(eng.x, eng.z, home_x, home_z) > 16.0 * 16.0
         {
-            let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Engineer, cx, cz, 10);
-            out_cmds.push(PlayerCommand::Move {
-                player_id: obs.player_id,
-                unit_ids: vec![eng.id],
-                x: sx,
-                z: sz,
-                shift_queue: false,
-            });
-            mem.last_order_tick.insert(eng.id, obs.tick);
-        } else if genome.strategy_version >= 1
-            && !eng.is_busy
-            && eng_since >= 90
-            && dist_sq(eng.x, eng.z, home_x, home_z) > 24.0 * 24.0
-        {
-            // Return idle Engineers home after finishing distant salvage so they stay safe & ready to build/repair
-            let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Engineer, home_x, home_z, 8);
-            out_cmds.push(PlayerCommand::Move {
-                player_id: obs.player_id,
-                unit_ids: vec![eng.id],
-                x: sx,
-                z: sz,
-                shift_queue: false,
-            });
-            mem.last_order_tick.insert(eng.id, obs.tick);
+            let (sx, sz) = safe_home_anchor(obs, home_x, home_z);
+            out_cmds.push((
+                CommandPriority::ArmyMovement,
+                PlayerCommand::Move {
+                    player_id: obs.player_id,
+                    unit_ids: vec![eng.id],
+                    x: sx,
+                    z: sz,
+                    shift_queue: false,
+                },
+            ));
         }
     }
 }
 
-/// Runs Infantry micro: civilian building garrisoning, fortify vs tanks/frontlines, anti-air/anti-tank combat.
+/// Runs Infantry micro: forward scouting/spotting, forest stealth ambush, garrisoning,
+/// anti-crush fortify, anti-air focus-fire, and spread flanking concaves.
 pub fn micro_infantry(
     obs: &BotObservation<'_>,
     mem: &mut TacticalMemory,
     genome: &BotGenome,
-    out_cmds: &mut Vec<PlayerCommand>,
+    out_cmds: &mut Vec<(CommandPriority, PlayerCommand)>,
 ) {
     let infantry: Vec<ObservedUnit> = obs
         .my_units
@@ -619,30 +824,72 @@ pub fn micro_infantry(
     }
 
     let (home_x, home_z) = mem.home(obs);
-    let mut garrison_candidates: HashMap<u32, u8> = HashMap::new();
+
+    // Pre-collapse Ungarrison: evacuate our Infantry before a damaged civilian building collapses
+    // (collapse ejects survivors at 25% HP -> ungarrisoning at < 36% saves full-HP Infantry!).
+    let my_garrisoned_pos: Vec<(f32, f32)> = obs
+        .my_units
+        .iter()
+        .filter(|u| u.kind == UnitKind::Infantry && u.is_garrisoned())
+        .map(|u| (u.x, u.z))
+        .collect();
+    if !my_garrisoned_pos.is_empty() {
+        for civ in &obs.civilian_buildings {
+            if civ.team == obs.team_id
+                && civ.garrison_count > 0
+                && civ.hp < civ.max_hp * 0.36
+                && my_garrisoned_pos
+                    .iter()
+                    .any(|&(ux, uz)| dist_sq(ux, uz, civ.x, civ.z) < 5.0 * 5.0)
+            {
+                out_cmds.push((
+                    CommandPriority::CriticalSurvival,
+                    PlayerCommand::Ungarrison {
+                        player_id: obs.player_id,
+                        building_id: civ.id,
+                    },
+                ));
+            }
+        }
+    }
+
+    let mut garrison_candidates: BTreeMap<u32, u8> = BTreeMap::new();
     for civ in &obs.civilian_buildings {
         if civ.hp > civ.max_hp * 0.35
             && (civ.team == NEUTRAL_ID || civ.team == obs.team_id)
             && civ.garrison_count < civ.kind.garrison_capacity()
         {
-            let slots = civ.kind.garrison_capacity().saturating_sub(civ.garrison_count).min(3);
+            let slots = civ
+                .kind
+                .garrison_capacity()
+                .saturating_sub(civ.garrison_count)
+                .min(4);
             garrison_candidates.insert(civ.id, slots);
         }
     }
 
-    let mut fortified_count = infantry.iter().filter(|u| u.is_fortified() || u.is_fortifying()).count();
-    let max_fortified = ((infantry.len() as f32 * genome.inf_fortify_max_ratio).round() as usize).clamp(1, 8);
+    let enemy_air_now = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Helicopter);
+    let mut fortified_count = infantry
+        .iter()
+        .filter(|u| u.is_fortified() || u.is_fortifying())
+        .count();
+    let fort_ratio = if enemy_air_now { 0.72 } else { 0.36 };
+    let max_fortified = ((infantry.len() as f32 * fort_ratio).round() as usize).clamp(2, 14);
 
     let mut attack_group: Vec<u32> = Vec::new();
     let mut staging_group: Vec<u32> = Vec::new();
     let mut fortify_on: Vec<u32> = Vec::new();
+    let mut fortify_urgent: Vec<u32> = Vec::new();
     let mut fortify_off: Vec<u32> = Vec::new();
-    let mut garrison_batches: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut inf_attack_batches: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut garrison_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut inf_attack_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
 
     for inf in &infantry {
+        let is_scout = mem.scout_unit_id == Some(inf.id);
         let is_attacker = mem.is_attacker(inf.id);
-        // Check nearest enemy Tank & nearest any enemy
+        let inf_last = mem.last_order_tick.get(&inf.id).copied().unwrap_or(0);
+        let inf_since = obs.tick.saturating_sub(inf_last);
+
         let nearest_tank_d2 = obs
             .enemy_units
             .iter()
@@ -655,12 +902,103 @@ pub fn micro_infantry(
             .map(|e| dist_sq(inf.x, inf.z, e.x, e.z))
             .min_by(f32::total_cmp);
 
-        // 1. Fortify / Unfortify logic
+        // 0. Dedicated Forward Scout / Tank-Spotter micro (100% FoW-legal!)
+        if is_scout {
+            // If an enemy Tank is right on top of the scout, emergency fortify to survive & keep spotting!
+            if !inf.is_fortified()
+                && !inf.is_fortifying()
+                && nearest_tank_d2.is_some_and(|d2| d2 < 12.5 * 12.5)
+            {
+                fortify_urgent.push(inf.id);
+                continue;
+            }
+            if inf.is_fortified() || inf.is_fortifying() {
+                if nearest_enemy_d2.is_none_or(|d2| d2 > 28.0 * 28.0) && !inf.is_fortifying() {
+                    fortify_off.push(inf.id);
+                }
+                continue;
+            }
+            if inf_since >= 25 {
+                // If outnumbered close up without nearby allies, kite to forest or spot standoff (19.5 tiles)
+                let close_threat = obs
+                    .enemy_units
+                    .iter()
+                    .filter(|e| e.kind != UnitKind::Engineer && dist_sq(inf.x, inf.z, e.x, e.z) < 15.0 * 15.0)
+                    .min_by(|a, b| {
+                        dist_sq(inf.x, inf.z, a.x, a.z).total_cmp(&dist_sq(inf.x, inf.z, b.x, b.z))
+                    });
+                if let Some(threat) = close_threat {
+                    let dx = inf.x - threat.x;
+                    let dz = inf.z - threat.z;
+                    let d = (dx * dx + dz * dz).sqrt().max(0.5);
+                    let rx = (threat.x + (dx / d) * 19.5).clamp(5.0, obs.map_width as f32 - 5.0);
+                    let rz = (threat.z + (dz / d) * 19.5).clamp(5.0, obs.map_height as f32 - 5.0);
+                    let (sx, sz) = prefer_forest_or_passable(obs, rx, rz, 8);
+                    out_cmds.push((
+                        CommandPriority::TacticalMicro,
+                        PlayerCommand::Move {
+                            player_id: obs.player_id,
+                            unit_ids: vec![inf.id],
+                            x: sx,
+                            z: sz,
+                            shift_queue: false,
+                        },
+                    ));
+                } else if let Some(eb) = obs
+                    .enemy_buildings
+                    .iter()
+                    .find(|b| b.kind.is_production())
+                {
+                    // Spotter standoff: sit at ~20.5 tiles (in Forest if available) so 24-range Tanks fire for free!
+                    let (sx, sz) = siege_arc_point(obs, eb.x, eb.z, home_x, home_z, 20.5, true);
+                    let (fx, fz) = prefer_forest_or_passable(obs, sx, sz, 6);
+                    if dist_sq(inf.x, inf.z, fx, fz) > 4.0 * 4.0 && (!inf.is_busy || inf_since >= 45)
+                    {
+                        out_cmds.push((
+                            CommandPriority::ArmyMovement,
+                            PlayerCommand::Move {
+                                player_id: obs.player_id,
+                                unit_ids: vec![inf.id],
+                                x: fx,
+                                z: fz,
+                                shift_queue: false,
+                            },
+                        ));
+                    }
+                } else if !inf.is_busy || inf_since >= 55 {
+                    let target = if let Some((sx, sz, _)) = mem.committed_sector {
+                        (sx, sz)
+                    } else {
+                        pick_exploration_target(
+                            obs,
+                            home_x,
+                            home_z,
+                            &mem.remembered_enemy_buildings,
+                            mem.scout_phase,
+                            false,
+                        )
+                    };
+                    let (fx, fz) = prefer_forest_or_passable(obs, target.0, target.1, 8);
+                    out_cmds.push((
+                        CommandPriority::ArmyMovement,
+                        PlayerCommand::Move {
+                            player_id: obs.player_id,
+                            unit_ids: vec![inf.id],
+                            x: fx,
+                            z: fz,
+                            shift_queue: false,
+                        },
+                    ));
+                }
+            }
+            continue;
+        }
+
+        // 1. Fortify / Unfortify logic (never toggle-thrash at home!)
         if inf.is_fortified() || inf.is_fortifying() {
-            // Unfortify if coast is clear (no enemy within 30 tiles) and we're part of a wave or safe
-            let enemy_nearby = nearest_enemy_d2.is_some_and(|d2| d2 < 30.0 * 30.0);
+            let enemy_nearby = nearest_enemy_d2.is_some_and(|d2| d2 < 27.0 * 27.0);
             let near_home = dist_sq(inf.x, inf.z, home_x, home_z) < 28.0 * 28.0;
-            let should_advance = !enemy_nearby && (is_attacker || !near_home || infantry.len() >= 5);
+            let should_advance = !enemy_nearby && (is_attacker || !near_home);
             if should_advance && !inf.is_fortifying() {
                 fortify_off.push(inf.id);
                 fortified_count = fortified_count.saturating_sub(1);
@@ -668,36 +1006,54 @@ pub fn micro_infantry(
             continue;
         }
 
-        // Anti-crush emergency fortify if an enemy Tank is bearing down!
-        let ft_r2 = genome.inf_fortify_tank_dist * genome.inf_fortify_tank_dist;
-        let tank_closing = nearest_tank_d2.is_some_and(|d2| d2 < ft_r2);
-        // Tactical frontline fortify when defending (don't stall an active assault wave!)
+        // Anti-crush emergency fortify if an enemy Tank is closing!
+        let tank_closing = nearest_tank_d2.is_some_and(|d2| d2 < 12.5 * 12.5);
+        if tank_closing {
+            fortify_urgent.push(inf.id);
+            fortified_count += 1;
+            continue;
+        }
+
+        // Tactical frontline / Forest-stealth fortify when defending inside weapon range!
+        let in_forest = obs.terrain.cell_at_world(inf.x, inf.z) == TerrainCell::Forest;
+        let non_tank_in_range = obs.enemy_units.iter().any(|e| {
+            !matches!(e.kind, UnitKind::Tank | UnitKind::Engineer)
+                && dist_sq(inf.x, inf.z, e.x, e.z) < 17.5 * 17.5
+        });
+        let tank_shelling_out_of_range = nearest_tank_d2
+            .is_some_and(|d2| (13.5 * 13.5..=25.5 * 25.5).contains(&d2))
+            && !non_tank_in_range;
         let frontline_hold = !is_attacker
-            && nearest_enemy_d2.is_some_and(|d2| (9.0 * 9.0..=21.0 * 21.0).contains(&d2));
-        // Proactive chokepoint/defensive fortify for 1-2 Infantry near staging/home
+            && !tank_shelling_out_of_range
+            && nearest_enemy_d2.is_some_and(|d2| (7.5 * 7.5..=15.5 * 15.5).contains(&d2));
+        let forest_ambush_hold = !is_attacker
+            && !tank_shelling_out_of_range
+            && in_forest
+            && !inf.is_moving()
+            && dist_sq(inf.x, inf.z, home_x, home_z) < 55.0 * 55.0;
         let guard_fortify = !is_attacker
-            && fortified_count < 2
-            && (inf.id % 4 == 0)
-            && dist_sq(inf.x, inf.z, home_x, home_z) > 12.0 * 12.0
-            && dist_sq(inf.x, inf.z, home_x, home_z) < 42.0 * 42.0
+            && !tank_shelling_out_of_range
+            && fortified_count < if enemy_air_now { 8 } else { 3 }
+            && (enemy_air_now || inf.id % 3 == 0)
+            && dist_sq(inf.x, inf.z, home_x, home_z) > 9.0 * 9.0
+            && dist_sq(inf.x, inf.z, home_x, home_z) < 40.0 * 40.0
             && !inf.is_moving();
 
-        if (tank_closing || frontline_hold || guard_fortify) && fortified_count < max_fortified {
+        if (frontline_hold || forest_ambush_hold || guard_fortify)
+            && fortified_count < max_fortified
+        {
             fortify_on.push(inf.id);
             fortified_count += 1;
             continue;
         }
 
-        // 2. Garrison nearby civilian buildings for cover + stealth ambush
-        //    (avoid hijacking committed attackers that are actively marching on discovered enemy bases)
-        let inf_last = mem.last_order_tick.get(&inf.id).copied().unwrap_or(0);
-        let inf_since = obs.tick.saturating_sub(inf_last);
+        // 2. Garrison nearby civilian buildings for cover + stealth ambush (0.60x damage!)
         let allow_garrison = !is_attacker
             || (obs.enemy_buildings.is_empty() && !inf.is_busy && inf_since >= 40);
         let garr_range = if is_attacker {
-            (genome.inf_garrison_range * 0.52).min(26.0)
+            (genome.inf_garrison_range * 0.45).min(24.0)
         } else {
-            genome.inf_garrison_range
+            genome.inf_garrison_range.min(44.0)
         };
         if allow_garrison && (!inf.is_busy || !inf.is_moving()) && inf_since >= 25 {
             if let Some(civ) = obs
@@ -714,44 +1070,34 @@ pub fn micro_infantry(
                 if let Some(slots) = garrison_candidates.get_mut(&civ.id) {
                     *slots = slots.saturating_sub(1);
                 }
-                if genome.strategy_version >= 2 {
-                    garrison_batches.entry(civ.id).or_default().push(inf.id);
-                } else {
-                    out_cmds.push(PlayerCommand::Garrison {
-                        player_id: obs.player_id,
-                        unit_ids: vec![inf.id],
-                        building_id: civ.id,
-                        shift_queue: false,
-                    });
-                }
-                mem.last_order_tick.insert(inf.id, obs.tick);
+                garrison_batches.entry(civ.id).or_default().push(inf.id);
                 continue;
             }
         }
 
         // 2a. Anti-Air focus-fire: Infantry rifles deal 44.4 DPS vs Helicopters!
-        if genome.strategy_version >= 2 {
-            if let Some(heli_target) = obs
-                .enemy_units
-                .iter()
-                .filter(|e| e.kind == UnitKind::Helicopter && dist_sq(inf.x, inf.z, e.x, e.z) < 26.0 * 26.0)
-                .min_by(|a, b| {
-                    let sa = a.hp + dist_sq(inf.x, inf.z, a.x, a.z).sqrt() * 4.0;
-                    let sb = b.hp + dist_sq(inf.x, inf.z, b.x, b.z).sqrt() * 4.0;
-                    sa.total_cmp(&sb)
-                })
-            {
-                if (!inf.is_busy && inf_since >= 25) || inf_since >= 65 {
-                    inf_attack_batches.entry(heli_target.id).or_default().push(inf.id);
-                    mem.last_order_tick.insert(inf.id, obs.tick);
-                }
-                continue;
+        if let Some(heli_target) = obs
+            .enemy_units
+            .iter()
+            .filter(|e| {
+                e.kind == UnitKind::Helicopter && dist_sq(inf.x, inf.z, e.x, e.z) < 25.0 * 25.0
+            })
+            .min_by(|a, b| {
+                let sa = a.hp + dist_sq(inf.x, inf.z, a.x, a.z).sqrt() * 4.0;
+                let sb = b.hp + dist_sq(inf.x, inf.z, b.x, b.z).sqrt() * 4.0;
+                sa.total_cmp(&sb)
+            })
+        {
+            if (!inf.is_busy && inf_since >= 20) || inf_since >= 55 {
+                inf_attack_batches
+                    .entry(heli_target.id)
+                    .or_default()
+                    .push(inf.id);
             }
+            continue;
         }
 
-        // 2b. Focus-fire visible enemy production buildings with Bazookas ONLY when friendly Tanks
-        //     are not already sieging it (keeps Infantry out of allied Tank splash & LoF corridors
-        //     under smart friendly-fire avoidance!).
+        // 2b. Focus-fire enemy production buildings ONLY when allied Tanks aren't sieging it
         if is_attacker && nearest_enemy_d2.is_none_or(|d2| d2 > 18.0 * 18.0) {
             if let Some(eb) = obs
                 .enemy_buildings
@@ -764,33 +1110,24 @@ pub fn micro_infantry(
                         .my_units
                         .iter()
                         .chain(obs.ally_units.iter())
-                        .any(|a| a.kind == UnitKind::Tank && dist_sq(a.x, a.z, b.x, b.z) < 28.0 * 28.0);
+                        .any(|a| {
+                            a.kind == UnitKind::Tank
+                                && dist_sq(a.x, a.z, b.x, b.z) < 28.0 * 28.0
+                        });
                     !allied_tanks_sieging
                 })
                 .min_by(|a, b| {
                     dist_sq(inf.x, inf.z, a.x, a.z).total_cmp(&dist_sq(inf.x, inf.z, b.x, b.z))
                 })
             {
-                if (!inf.is_busy && inf_since >= 40) || inf_since >= 85 {
-                    if genome.strategy_version >= 2 {
-                        inf_attack_batches.entry(eb.id).or_default().push(inf.id);
-                    } else {
-                        out_cmds.push(PlayerCommand::AttackEntity {
-                            player_id: obs.player_id,
-                            unit_ids: vec![inf.id],
-                            target_id: eb.id,
-                            shift_queue: false,
-                        });
-                    }
-                    mem.last_order_tick.insert(inf.id, obs.tick);
+                if (!inf.is_busy && inf_since >= 35) || inf_since >= 80 {
+                    inf_attack_batches.entry(eb.id).or_default().push(inf.id);
                 }
                 continue;
             }
         }
 
-        // 2c. Clear explosive blast zone: if Infantry accidentally stepped within 6 tiles of an
-        //     enemy production building while allied Tanks/Helicopters are sieging it, step back
-        //     to bazooka standoff so allied ordnance can fire cleanly under smart FF avoidance!
+        // 2c. Step clear of allied Tank/Heli splash around sieged enemy buildings
         if let Some(eb) = obs.enemy_buildings.iter().find(|b| {
             b.kind.is_production()
                 && dist_sq(inf.x, inf.z, b.x, b.z) < 6.5 * 6.5
@@ -805,20 +1142,22 @@ pub fn micro_infantry(
         }) {
             if inf_since >= 25 {
                 let (bx, bz) = siege_arc_point(obs, eb.x, eb.z, home_x, home_z, 11.5, true);
-                out_cmds.push(PlayerCommand::Move {
-                    player_id: obs.player_id,
-                    unit_ids: vec![inf.id],
-                    x: bx,
-                    z: bz,
-                    shift_queue: false,
-                });
-                mem.last_order_tick.insert(inf.id, obs.tick);
+                out_cmds.push((
+                    CommandPriority::TacticalMicro,
+                    PlayerCommand::Move {
+                        player_id: obs.player_id,
+                        unit_ids: vec![inf.id],
+                        x: bx,
+                        z: bz,
+                        shift_queue: false,
+                    },
+                ));
             }
             continue;
         }
 
         // 3. Collect mobile Infantry for coordinated attack wave or staging defense
-        if (!inf.is_busy && inf_since >= 45) || inf_since >= 130 {
+        if (!inf.is_busy && inf_since >= 40) || inf_since >= 120 {
             if is_attacker {
                 attack_group.push(inf.id);
             } else {
@@ -827,54 +1166,71 @@ pub fn micro_infantry(
         }
     }
 
+    if !fortify_urgent.is_empty() {
+        out_cmds.push((
+            CommandPriority::CriticalSurvival,
+            PlayerCommand::Fortify {
+                player_id: obs.player_id,
+                unit_ids: fortify_urgent,
+                enable: Some(true),
+                shift_queue: false,
+            },
+        ));
+    }
     if !fortify_on.is_empty() {
-        out_cmds.push(PlayerCommand::Fortify {
-            player_id: obs.player_id,
-            unit_ids: fortify_on,
-            enable: Some(true),
-            shift_queue: false,
-        });
+        out_cmds.push((
+            CommandPriority::TacticalMicro,
+            PlayerCommand::Fortify {
+                player_id: obs.player_id,
+                unit_ids: fortify_on,
+                enable: Some(true),
+                shift_queue: false,
+            },
+        ));
     }
     if !fortify_off.is_empty() {
-        out_cmds.push(PlayerCommand::Fortify {
-            player_id: obs.player_id,
-            unit_ids: fortify_off,
-            enable: Some(false),
-            shift_queue: false,
-        });
+        out_cmds.push((
+            CommandPriority::TacticalMicro,
+            PlayerCommand::Fortify {
+                player_id: obs.player_id,
+                unit_ids: fortify_off,
+                enable: Some(false),
+                shift_queue: false,
+            },
+        ));
     }
     for (bid, uids) in garrison_batches {
-        out_cmds.push(PlayerCommand::Garrison {
-            player_id: obs.player_id,
-            unit_ids: uids,
-            building_id: bid,
-            shift_queue: false,
-        });
+        out_cmds.push((
+            CommandPriority::TacticalMicro,
+            PlayerCommand::Garrison {
+                player_id: obs.player_id,
+                unit_ids: uids,
+                building_id: bid,
+                shift_queue: false,
+            },
+        ));
     }
     for (tid, uids) in inf_attack_batches {
-        out_cmds.push(PlayerCommand::AttackEntity {
-            player_id: obs.player_id,
-            unit_ids: uids,
-            target_id: tid,
-            shift_queue: false,
-        });
+        out_cmds.push((
+            CommandPriority::TacticalMicro,
+            PlayerCommand::AttackEntity {
+                player_id: obs.player_id,
+                unit_ids: uids,
+                target_id: tid,
+                shift_queue: false,
+            },
+        ));
     }
 
     if !attack_group.is_empty() {
         let (tx, tz) = pick_ground_combat_target(obs, mem, genome, false, true);
-        for &id in &attack_group {
-            mem.last_order_tick.insert(id, obs.tick);
-        }
         mem.last_inf_group_cmd_tick = obs.tick;
-        // In v2+, fan Infantry into a spread combat concave against visible enemies to prevent
-        // Tank splash wipes and eliminate friendly-fire line-of-fire blocking!
-        if genome.strategy_version >= 2 && attack_group.len() >= 3 && !obs.enemy_units.is_empty() {
+        if attack_group.len() >= 3 && !obs.enemy_units.is_empty() {
             let (cx, cz) = unit_group_centroid(&infantry, &attack_group, home_x, home_z);
             let dx = tx - cx;
             let dz = tz - cz;
             let d = (dx * dx + dz * dz).sqrt().max(1.0);
             let facing = dz.atan2(dx);
-            // Position Infantry concave at ~11.5 tiles standoff when approaching close enemies
             let (fx, fz) = if d > 13.0 && d < 36.0 {
                 let raw_x = (tx - (dx / d) * 11.5).clamp(5.0, obs.map_width as f32 - 5.0);
                 let raw_z = (tz - (dz / d) * 11.5).clamp(5.0, obs.map_height as f32 - 5.0);
@@ -882,59 +1238,76 @@ pub fn micro_infantry(
             } else {
                 (tx, tz)
             };
-            out_cmds.push(PlayerCommand::FormationMove {
-                player_id: obs.player_id,
-                unit_ids: attack_group,
-                center_x: fx,
-                center_z: fz,
-                facing_rad: facing,
-                spacing: genome.formation_spacing_inf,
-                shift_queue: false,
-            });
+            out_cmds.push((
+                CommandPriority::ArmyMovement,
+                PlayerCommand::FormationMove {
+                    player_id: obs.player_id,
+                    unit_ids: attack_group,
+                    center_x: fx,
+                    center_z: fz,
+                    facing_rad: facing,
+                    spacing: genome.formation_spacing_inf.max(2.9),
+                    shift_queue: false,
+                },
+            ));
         } else {
-            out_cmds.push(PlayerCommand::Move {
-                player_id: obs.player_id,
-                unit_ids: attack_group,
-                x: tx,
-                z: tz,
-                shift_queue: false,
-            });
+            out_cmds.push((
+                CommandPriority::ArmyMovement,
+                PlayerCommand::Move {
+                    player_id: obs.player_id,
+                    unit_ids: attack_group,
+                    x: tx,
+                    z: tz,
+                    shift_queue: false,
+                },
+            ));
         }
     }
+
     if !staging_group.is_empty() {
-        let (tx, tz) = pick_ground_combat_target(obs, mem, genome, false, false);
-        for &id in &staging_group {
-            mem.last_order_tick.insert(id, obs.tick);
-        }
+        let (raw_tx, raw_tz) = pick_ground_combat_target(obs, mem, genome, false, false);
+        // Only tuck into Forest if Forest is close (<= 8 tiles) to the staging point
+        let (tx, tz) = if obs.enemy_units.is_empty() {
+            prefer_forest_or_passable(obs, raw_tx, raw_tz, 8)
+        } else {
+            (raw_tx, raw_tz)
+        };
         if staging_group.len() >= 3 && obs.enemy_units.is_empty() {
             let facing = (tz - home_z).atan2(tx - home_x);
-            out_cmds.push(PlayerCommand::FormationMove {
-                player_id: obs.player_id,
-                unit_ids: staging_group,
-                center_x: tx,
-                center_z: tz,
-                facing_rad: facing,
-                spacing: genome.formation_spacing_inf,
-                shift_queue: false,
-            });
+            out_cmds.push((
+                CommandPriority::ArmyMovement,
+                PlayerCommand::FormationMove {
+                    player_id: obs.player_id,
+                    unit_ids: staging_group,
+                    center_x: tx,
+                    center_z: tz,
+                    facing_rad: facing,
+                    spacing: genome.formation_spacing_inf.max(2.8),
+                    shift_queue: false,
+                },
+            ));
         } else {
-            out_cmds.push(PlayerCommand::Move {
-                player_id: obs.player_id,
-                unit_ids: staging_group,
-                x: tx,
-                z: tz,
-                shift_queue: false,
-            });
+            out_cmds.push((
+                CommandPriority::ArmyMovement,
+                PlayerCommand::Move {
+                    player_id: obs.player_id,
+                    unit_ids: staging_group,
+                    x: tx,
+                    z: tz,
+                    shift_queue: false,
+                },
+            ));
         }
     }
 }
 
-/// Runs Tank micro: crush unfortified Infantry/Engineers, siege enemy buildings & contested towns, push to victory.
+/// Runs Tank micro: safe crush, anti-bazooka kiting, stationary cannon sweet-spot,
+/// scrap denial, Engineer/low-HP Tank sniping, and wide-concave building siege.
 pub fn micro_tanks(
     obs: &BotObservation<'_>,
     mem: &mut TacticalMemory,
     genome: &BotGenome,
-    out_cmds: &mut Vec<PlayerCommand>,
+    out_cmds: &mut Vec<(CommandPriority, PlayerCommand)>,
 ) {
     let tanks: Vec<ObservedUnit> = obs
         .my_units
@@ -949,22 +1322,74 @@ pub fn micro_tanks(
     let (home_x, home_z) = mem.home(obs);
     let mut attack_tanks: Vec<u32> = Vec::new();
     let mut staging_tanks: Vec<u32> = Vec::new();
-    let mut tank_attack_batches: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut tank_attack_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
 
     for tank in &tanks {
         let is_attacker = mem.is_attacker(tank.id);
         let last = mem.last_order_tick.get(&tank.id).copied().unwrap_or(0);
         let tank_since = obs.tick.saturating_sub(last);
 
-        // 1. Opportunistic Tank Crush on nearby unfortified enemy Infantry or Engineers.
-        //    In v2+: NEVER suicide-dive a lone/damaged Tank 34 tiles into a Bazooka swarm!
-        let max_crush_r = if genome.strategy_version >= 2 {
-            genome.tank_crush_radius.min(14.5)
-        } else {
-            genome.tank_crush_radius
-        };
+        // 1. Anti-Bazooka Kiting BEFORE Crush (24.0 cannon range vs 13.0 Bazooka range!)
+        //    Never kite-oscillate when an enemy Tank is dueling us within 22.5 tiles
+        //    (spinning in place with +0.09 moving spread loses Tank-vs-Tank duels!).
+        let enemy_tank_dueling = obs
+            .enemy_units
+            .iter()
+            .any(|e| e.kind == UnitKind::Tank && dist_sq(tank.x, tank.z, e.x, e.z) < 22.5 * 22.5);
+        let mut threat_sum_x = 0.0_f32;
+        let mut threat_sum_z = 0.0_f32;
+        let mut close_inf_cnt = 0usize;
+        let mut has_fort_close = false;
+        for e in &obs.enemy_units {
+            if e.kind == UnitKind::Infantry && !e.is_garrisoned() {
+                if dist_sq(tank.x, tank.z, e.x, e.z) < 14.0 * 14.0 {
+                    threat_sum_x += e.x;
+                    threat_sum_z += e.z;
+                    close_inf_cnt += 1;
+                    if e.is_fortified() {
+                        has_fort_close = true;
+                    }
+                }
+            }
+        }
+        let should_kite = close_inf_cnt >= 3
+            || ((!enemy_tank_dueling || tank.hp < tank.max_hp * 0.36)
+                && (close_inf_cnt >= 2
+                    || (close_inf_cnt >= 1 && (has_fort_close || tank.hp < tank.max_hp * 0.55))));
+        if should_kite {
+            if tank_since >= 18 {
+                let ex = threat_sum_x / (close_inf_cnt as f32);
+                let ez = threat_sum_z / (close_inf_cnt as f32);
+                let away_x = tank.x - ex;
+                let away_z = tank.z - ez;
+                let ad = (away_x * away_x + away_z * away_z).sqrt().max(0.5);
+                let raw_x = (ex + (away_x / ad) * 19.8).clamp(5.0, obs.map_width as f32 - 5.0);
+                let raw_z = (ez + (away_z / ad) * 19.8).clamp(5.0, obs.map_height as f32 - 5.0);
+                let (kx, kz) = obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 6);
+                out_cmds.push((
+                    CommandPriority::TacticalMicro,
+                    PlayerCommand::Move {
+                        player_id: obs.player_id,
+                        unit_ids: vec![tank.id],
+                        x: kx,
+                        z: kz,
+                        shift_queue: false,
+                    },
+                ));
+            }
+            continue;
+        }
+
+        // 1a. Ultra-safe Opportunistic Tank Crush on isolated unfortified Infantry or Engineers
+        let max_crush_r = genome.tank_crush_radius.min(12.5);
         let crush_r2 = max_crush_r * max_crush_r;
-        let can_safely_crush = genome.strategy_version < 2 || tank.hp >= tank.max_hp * 0.50;
+        let enemy_tank_very_close = obs
+            .enemy_units
+            .iter()
+            .any(|e| e.kind == UnitKind::Tank && dist_sq(tank.x, tank.z, e.x, e.z) < 20.0 * 20.0);
+        let can_safely_crush =
+            tank.hp >= tank.max_hp * 0.65 && !enemy_tank_very_close && close_inf_cnt <= 1;
+
         let crush_victim = if can_safely_crush {
             obs.enemy_units
                 .iter()
@@ -972,39 +1397,24 @@ pub fn micro_tanks(
                     let d2 = dist_sq(tank.x, tank.z, e.x, e.z);
                     if !matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer)
                         || e.is_fortified()
-                        || (e.is_fortifying() && d2 >= 8.5 * 8.5)
+                        || (e.is_fortifying() && d2 >= 7.5 * 7.5)
                         || e.is_garrisoned()
                         || d2 >= crush_r2
                         || !obs.terrain.is_terrain_passable(UnitKind::Tank, e.x, e.z)
                     {
                         return false;
                     }
-                    if genome.strategy_version >= 2 {
-                        let hostile_inf_around = obs
-                            .enemy_units
-                            .iter()
-                            .filter(|o| {
-                                o.kind == UnitKind::Infantry
-                                    && !o.is_garrisoned()
-                                    && dist_sq(o.x, o.z, e.x, e.z) < 14.0 * 14.0
-                            })
-                            .count();
-                        let friendly_tanks_near = obs
-                            .my_units
-                            .iter()
-                            .chain(obs.ally_units.iter())
-                            .filter(|a| {
-                                a.kind == UnitKind::Tank
-                                    && dist_sq(a.x, a.z, tank.x, tank.z) < 16.0 * 16.0
-                            })
-                            .count();
-                        // Avoid diving into 3+ Bazooka Infantry unless backed by multiple Tanks
-                        if hostile_inf_around >= 3 && friendly_tanks_near < 2 {
-                            return false;
-                        }
-                        if hostile_inf_around >= 5 {
-                            return false;
-                        }
+                    let hostile_inf_around = obs
+                        .enemy_units
+                        .iter()
+                        .filter(|o| {
+                            o.kind == UnitKind::Infantry
+                                && !o.is_garrisoned()
+                                && dist_sq(o.x, o.z, e.x, e.z) < 14.0 * 14.0
+                        })
+                        .count();
+                    if hostile_inf_around >= 2 {
+                        return false;
                     }
                     !obs.enemy_buildings.iter().any(|eb| {
                         eb.kind.is_production()
@@ -1023,9 +1433,9 @@ pub fn micro_tanks(
                 })
                 .min_by(|a, b| {
                     let sa = dist_sq(tank.x, tank.z, a.x, a.z).sqrt()
-                        * if a.kind == UnitKind::Engineer { 0.78 } else { 1.0 };
+                        * if a.kind == UnitKind::Engineer { 0.72 } else { 1.0 };
                     let sb = dist_sq(tank.x, tank.z, b.x, b.z).sqrt()
-                        * if b.kind == UnitKind::Engineer { 0.78 } else { 1.0 };
+                        * if b.kind == UnitKind::Engineer { 0.72 } else { 1.0 };
                     sa.total_cmp(&sb)
                 })
         } else {
@@ -1036,10 +1446,10 @@ pub fn micro_tanks(
             let dx = victim.x - tank.x;
             let dz = victim.z - tank.z;
             let d = (dx * dx + dz * dz).sqrt().max(0.5);
-            let retrack_cd = if d < 14.0 { 6 } else { 12 };
+            let retrack_cd = if d < 12.0 { 8 } else { 14 };
             if tank_since >= retrack_cd {
                 let mut target = (victim.x, victim.z);
-                for over in [2.5_f32, 1.4, 0.8] {
+                for over in [2.4_f32, 1.3, 0.7] {
                     let ox = (victim.x + (dx / d) * over).clamp(4.0, obs.map_width as f32 - 4.0);
                     let oz = (victim.z + (dz / d) * over).clamp(4.0, obs.map_height as f32 - 4.0);
                     if obs.terrain.is_terrain_passable(UnitKind::Tank, ox, oz) {
@@ -1047,66 +1457,21 @@ pub fn micro_tanks(
                         break;
                     }
                 }
-                out_cmds.push(PlayerCommand::Move {
-                    player_id: obs.player_id,
-                    unit_ids: vec![tank.id],
-                    x: target.0,
-                    z: target.1,
-                    shift_queue: false,
-                });
-                mem.last_order_tick.insert(tank.id, obs.tick);
+                out_cmds.push((
+                    CommandPriority::TacticalMicro,
+                    PlayerCommand::Move {
+                        player_id: obs.player_id,
+                        unit_ids: vec![tank.id],
+                        x: target.0,
+                        z: target.1,
+                        shift_queue: false,
+                    },
+                ));
             }
             continue;
         }
 
-        // 1a. Anti-Bazooka Kiting (v2+): Tank cannon range is 24.0 vs Bazooka 13.0!
-        //     If 2+ enemy Infantry (or fortified Infantry, or when damaged) are inside 14.5 tiles,
-        //     reverse out to 19.5-tile standoff so our cannon shells them for FREE!
-        if genome.strategy_version >= 2 {
-            let mut threat_sum_x = 0.0_f32;
-            let mut threat_sum_z = 0.0_f32;
-            let mut close_inf_cnt = 0usize;
-            let mut has_fort_close = false;
-            for e in &obs.enemy_units {
-                if e.kind == UnitKind::Infantry && !e.is_garrisoned() {
-                    if dist_sq(tank.x, tank.z, e.x, e.z) < 14.5 * 14.5 {
-                        threat_sum_x += e.x;
-                        threat_sum_z += e.z;
-                        close_inf_cnt += 1;
-                        if e.is_fortified() {
-                            has_fort_close = true;
-                        }
-                    }
-                }
-            }
-            let should_kite = close_inf_cnt >= 2
-                || (close_inf_cnt >= 1 && (has_fort_close || tank.hp < tank.max_hp * 0.55));
-            if should_kite {
-                if tank_since >= 18 {
-                    let ex = threat_sum_x / (close_inf_cnt as f32);
-                    let ez = threat_sum_z / (close_inf_cnt as f32);
-                    let away_x = tank.x - ex;
-                    let away_z = tank.z - ez;
-                    let ad = (away_x * away_x + away_z * away_z).sqrt().max(0.5);
-                    let raw_x = (ex + (away_x / ad) * 19.5).clamp(5.0, obs.map_width as f32 - 5.0);
-                    let raw_z = (ez + (away_z / ad) * 19.5).clamp(5.0, obs.map_height as f32 - 5.0);
-                    let (kx, kz) = obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 6);
-                    out_cmds.push(PlayerCommand::Move {
-                        player_id: obs.player_id,
-                        unit_ids: vec![tank.id],
-                        x: kx,
-                        z: kz,
-                        shift_queue: false,
-                    });
-                    mem.last_order_tick.insert(tank.id, obs.tick);
-                }
-                continue;
-            }
-        }
-
-        // 1b. Clear explosive blast zone: if a Tank accidentally parked inside the splash zone
-        //     (< 6 tiles) of an enemy production building while allies are sieging it, back off
-        //     to clean cannon standoff (24-tile range) so allied Tanks & Helis can fire freely!
+        // 1b. Clear explosive blast zone (< 6 tiles of sieged enemy production buildings)
         if let Some(eb) = obs.enemy_buildings.iter().find(|b| {
             b.kind.is_production()
                 && dist_sq(tank.x, tank.z, b.x, b.z) < 6.0 * 6.0
@@ -1121,56 +1486,117 @@ pub fn micro_tanks(
                     })
         }) {
             if tank_since >= 20 {
-                let (bx, bz) = siege_arc_point(obs, eb.x, eb.z, home_x, home_z, genome.tank_siege_standoff, false);
-                out_cmds.push(PlayerCommand::Move {
-                    player_id: obs.player_id,
-                    unit_ids: vec![tank.id],
-                    x: bx,
-                    z: bz,
-                    shift_queue: false,
-                });
-                mem.last_order_tick.insert(tank.id, obs.tick);
+                let (bx, bz) = siege_arc_point(
+                    obs,
+                    eb.x,
+                    eb.z,
+                    home_x,
+                    home_z,
+                    genome.tank_siege_standoff,
+                    false,
+                );
+                out_cmds.push((
+                    CommandPriority::TacticalMicro,
+                    PlayerCommand::Move {
+                        player_id: obs.player_id,
+                        unit_ids: vec![tank.id],
+                        x: bx,
+                        z: bz,
+                        shift_queue: false,
+                    },
+                ));
             }
             continue;
         }
 
-        // 1c. High-value focus-fire (v2+): snipe repairing enemy Engineers (60 HP -> 1 shell stops
-        //     140 HP/s repair!) and focus lowest-HP enemy Tanks in cannon range!
-        if genome.strategy_version >= 2 {
-            let prio_unit = obs
-                .enemy_units
-                .iter()
-                .filter(|e| {
-                    matches!(e.kind, UnitKind::Engineer | UnitKind::Tank)
-                        && dist_sq(tank.x, tank.z, e.x, e.z) < 25.0 * 25.0
-                })
-                .min_by(|a, b| {
-                    let score = |e: &ObservedUnit| -> f32 {
-                        let d = dist_sq(tank.x, tank.z, e.x, e.z).sqrt();
-                        if e.kind == UnitKind::Engineer {
-                            // Strongly prioritize sniping Engineers repairing buildings!
-                            d * 0.45
-                        } else {
-                            // Focus lowest-HP Tank to eliminate enemy DPS fast
-                            (e.hp / e.max_hp.max(1.0)) * 30.0 + d * 0.75 + 8.0
-                        }
-                    };
-                    score(a).total_cmp(&score(b))
-                });
-            if let Some(target) = prio_unit {
-                if (!tank.is_busy && tank_since >= 30) || tank_since >= 70 {
-                    tank_attack_batches.entry(target.id).or_default().push(tank.id);
-                    mem.last_order_tick.insert(tank.id, obs.tick);
-                }
+        // 1c. Scrap Denial: if high-value scrap (>= 200cr) lies close (< 9.5 tiles) near enemies
+        //     and NO friendly Engineer is nearby to salvage it, roll over it to deny enemy salvage!
+        if is_attacker && !obs.enemy_units.is_empty() && tank_since >= 25 {
+            if let Some(deny_scrap) = obs.visible_scrap.iter().find(|s| {
+                s.credit_value >= 200
+                    && dist_sq(tank.x, tank.z, s.x, s.z) < 9.5 * 9.5
+                    && obs.terrain.is_terrain_passable(UnitKind::Tank, s.x, s.z)
+                    && !obs.my_units.iter().chain(obs.ally_units.iter()).any(|a| {
+                        a.kind == UnitKind::Engineer && dist_sq(a.x, a.z, s.x, s.z) < 26.0 * 26.0
+                    })
+                    && obs.enemy_units.iter().any(|e| {
+                        e.kind == UnitKind::Engineer && dist_sq(e.x, e.z, s.x, s.z) < 28.0 * 28.0
+                    })
+            }) {
+                out_cmds.push((
+                    CommandPriority::TacticalMicro,
+                    PlayerCommand::Move {
+                        player_id: obs.player_id,
+                        unit_ids: vec![tank.id],
+                        x: deny_scrap.x,
+                        z: deny_scrap.z,
+                        shift_queue: false,
+                    },
+                ));
                 continue;
             }
         }
 
-        // 2. Direct siege focus-fire on enemy production building from cannon standoff
-        let enemy_tank_near = obs
+        // 1d. Stationary cannon sweet-spot (16.0..=22.8 tiles): if already stationary at sweet-spot,
+        //     let combat AI fire with 3x stationary accuracy instead of breaking FormationSlot!
+        if !tank.is_moving() {
+            let in_sweet_spot = obs.enemy_units.iter().any(|e| {
+                !e.kind.is_air()
+                    && dist_sq(tank.x, tank.z, e.x, e.z) >= 15.5 * 15.5
+                    && dist_sq(tank.x, tank.z, e.x, e.z) <= 22.8 * 22.8
+            });
+            if in_sweet_spot {
+                continue;
+            }
+        }
+
+        // 1e. High-value focus-fire: snipe exposed enemy Engineers and finish crippled Tanks
+        //     already inside AttackEntity stop radius (<= 17.5 tiles) without breaking FormationMove!
+        let prio_unit = obs
             .enemy_units
             .iter()
-            .any(|e| e.kind == UnitKind::Tank && dist_sq(tank.x, tank.z, e.x, e.z) < 24.0 * 24.0);
+            .filter(|e| {
+                let d2 = dist_sq(tank.x, tank.z, e.x, e.z);
+                if e.kind == UnitKind::Engineer && d2 < 23.5 * 23.5 {
+                    let guarded = obs.enemy_units.iter().any(|o| {
+                        o.kind != UnitKind::Engineer && dist_sq(o.x, o.z, e.x, e.z) < 14.0 * 14.0
+                    });
+                    return !guarded || d2 <= 20.0 * 20.0;
+                }
+                if e.kind == UnitKind::Tank && d2 <= 21.0 * 21.0 {
+                    let inf_screen = !enemy_tank_dueling
+                        && obs.enemy_units.iter().any(|o| {
+                            o.kind == UnitKind::Infantry && dist_sq(o.x, o.z, e.x, e.z) < 12.0 * 12.0
+                        });
+                    return !inf_screen;
+                }
+                false
+            })
+            .min_by(|a, b| {
+                let score = |e: &ObservedUnit| -> f32 {
+                    let d = dist_sq(tank.x, tank.z, e.x, e.z).sqrt();
+                    if e.kind == UnitKind::Engineer {
+                        d * 0.40
+                    } else {
+                        (e.hp / e.max_hp.max(1.0)) * 40.0 + d * 0.35 + 6.0
+                    }
+                };
+                score(a).total_cmp(&score(b))
+            });
+        if let Some(target) = prio_unit {
+            if (!tank.is_busy && tank_since >= 25) || tank_since >= 65 {
+                tank_attack_batches
+                    .entry(target.id)
+                    .or_default()
+                    .push(tank.id);
+            }
+            continue;
+        }
+
+        // 2. Direct siege focus-fire on enemy production building (avoid clustering if > 2 Tanks)
+        let enemy_tank_near = obs.enemy_units.iter().any(|e| {
+            e.kind == UnitKind::Tank && dist_sq(tank.x, tank.z, e.x, e.z) < 24.0 * 24.0
+        });
         let close_inf_near = obs.enemy_units.iter().any(|e| {
             e.kind == UnitKind::Infantry
                 && !e.is_garrisoned()
@@ -1186,29 +1612,30 @@ pub fn micro_tanks(
                 });
                 b.kind.is_production()
                     && (is_attacker || dist_sq(tank.x, tank.z, b.x, b.z) < 48.0 * 48.0)
-                    && (finishing_blow || (!enemy_tank_near && !close_inf_near && !enemy_tank_guarding))
+                    && (finishing_blow
+                        || (!enemy_tank_near && !close_inf_near && !enemy_tank_guarding))
             })
             .min_by(|a, b| {
-                let sa = dist_sq(tank.x, tank.z, a.x, a.z).sqrt() + (a.hp / a.max_hp.max(1.0)) * 30.0;
-                let sb = dist_sq(tank.x, tank.z, b.x, b.z).sqrt() + (b.hp / b.max_hp.max(1.0)) * 30.0;
+                let sa =
+                    dist_sq(tank.x, tank.z, a.x, a.z).sqrt() + (a.hp / a.max_hp.max(1.0)) * 30.0;
+                let sb =
+                    dist_sq(tank.x, tank.z, b.x, b.z).sqrt() + (b.hp / b.max_hp.max(1.0)) * 30.0;
                 sa.total_cmp(&sb)
             });
 
         if let Some(bldg) = siege_bldg {
-            if (!tank.is_busy && tank_since >= 40) || tank_since >= 85 {
-                if genome.strategy_version >= 2 {
-                    tank_attack_batches.entry(bldg.id).or_default().push(tank.id);
-                } else {
-                    out_cmds.push(PlayerCommand::AttackEntity {
-                        player_id: obs.player_id,
-                        unit_ids: vec![tank.id],
-                        target_id: bldg.id,
-                        shift_queue: false,
-                    });
+            // Only focus-fire AttackEntity when <= 2 Tanks or finishing a low-HP building;
+            // larger Tank packs use wide FormationMove concaves so all Tanks fire without blocking LoF!
+            let finishing = bldg.hp < bldg.max_hp * 0.40;
+            if tanks.len() <= 2 || finishing {
+                if (!tank.is_busy && tank_since >= 35) || tank_since >= 80 {
+                    tank_attack_batches
+                        .entry(bldg.id)
+                        .or_default()
+                        .push(tank.id);
                 }
-                mem.last_order_tick.insert(tank.id, obs.tick);
+                continue;
             }
-            continue;
         }
 
         // 3. Demolish contested / enemy-garrisoned civilian buildings from 18-tile cannon standoff
@@ -1250,39 +1677,14 @@ pub fn micro_tanks(
                 });
 
             if let Some(civ) = contested_civ {
-                if (!tank.is_busy && tank_since >= 35) || tank_since >= 65 {
-                    if genome.strategy_version >= 2 {
-                        tank_attack_batches.entry(civ.id).or_default().push(tank.id);
-                    } else {
-                        out_cmds.push(PlayerCommand::AttackEntity {
-                            player_id: obs.player_id,
-                            unit_ids: vec![tank.id],
-                            target_id: civ.id,
-                            shift_queue: false,
-                        });
-                    }
-                    mem.last_order_tick.insert(tank.id, obs.tick);
+                if (!tank.is_busy && tank_since >= 30) || tank_since >= 65 {
+                    tank_attack_batches.entry(civ.id).or_default().push(tank.id);
                 }
                 continue;
             }
         }
 
-        // In v2+, if a Tank is already stationary inside optimal cannon standoff (15.5..22.5 tiles)
-        // of a visible ground enemy, let it fire stationary (3x accuracy!) instead of walking closer!
-        if genome.strategy_version >= 2 && !tank.is_moving() {
-            let in_sweet_spot = obs.enemy_units.iter().any(|e| {
-                if e.kind.is_air() {
-                    return false;
-                }
-                let d2 = dist_sq(tank.x, tank.z, e.x, e.z);
-                d2 >= 15.5 * 15.5 && d2 <= 22.5 * 22.5
-            });
-            if in_sweet_spot {
-                continue;
-            }
-        }
-
-        if (!tank.is_busy && tank_since >= 45) || tank_since >= 130 {
+        if (!tank.is_busy && tank_since >= 35) || tank_since >= 115 {
             if is_attacker {
                 attack_tanks.push(tank.id);
             } else {
@@ -1292,101 +1694,154 @@ pub fn micro_tanks(
     }
 
     for (tid, uids) in tank_attack_batches {
-        out_cmds.push(PlayerCommand::AttackEntity {
-            player_id: obs.player_id,
-            unit_ids: uids,
-            target_id: tid,
-            shift_queue: false,
-        });
+        out_cmds.push((
+            CommandPriority::TacticalMicro,
+            PlayerCommand::AttackEntity {
+                player_id: obs.player_id,
+                unit_ids: uids,
+                target_id: tid,
+                shift_queue: false,
+            },
+        ));
     }
 
     if !attack_tanks.is_empty() {
         let (tx, tz) = pick_ground_combat_target(obs, mem, genome, true, true);
-        for &id in &attack_tanks {
-            mem.last_order_tick.insert(id, obs.tick);
-        }
         mem.last_tank_group_cmd_tick = obs.tick;
-        // In v2+, deploy attacking Tanks into a wide standoff FormationMove concave at ~19.5 tiles
-        // from visible ground enemies (maximizes simultaneous LoF, eliminates move-fire spread,
-        // and stays cleanly outside 13-tile Bazooka range!).
-        let visible_ground_enemy = obs.enemy_units.iter().any(|e| !e.kind.is_air());
-        if genome.strategy_version >= 2 && visible_ground_enemy {
+        let visible_ground_enemy = obs.enemy_units.iter().any(|e| !e.kind.is_air())
+            || obs
+                .enemy_buildings
+                .iter()
+                .any(|b| b.kind.is_production());
+        if visible_ground_enemy {
             let (cx, cz) = unit_group_centroid(&tanks, &attack_tanks, home_x, home_z);
             let dx = tx - cx;
             let dz = tz - cz;
             let d = (dx * dx + dz * dz).sqrt().max(1.0);
             let facing = dz.atan2(dx);
-            let (fx, fz) = if d > 19.5 && d < 50.0 {
-                let raw_x = (tx - (dx / d) * 19.0).clamp(5.0, obs.map_width as f32 - 5.0);
-                let raw_z = (tz - (dz / d) * 19.0).clamp(5.0, obs.map_height as f32 - 5.0);
+            let (fx, fz) = if d > 21.5 && d < 54.0 {
+                let raw_x = (tx - (dx / d) * 20.8).clamp(5.0, obs.map_width as f32 - 5.0);
+                let raw_z = (tz - (dz / d) * 20.8).clamp(5.0, obs.map_height as f32 - 5.0);
                 obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 8)
             } else {
                 (tx, tz)
             };
-            if attack_tanks.len() >= 2 {
-                out_cmds.push(PlayerCommand::FormationMove {
-                    player_id: obs.player_id,
-                    unit_ids: attack_tanks,
-                    center_x: fx,
-                    center_z: fz,
-                    facing_rad: facing,
-                    spacing: genome.formation_spacing_tank.max(4.0),
-                    shift_queue: false,
-                });
+            if attack_tanks.len() >= 2 && d <= 44.0 {
+                out_cmds.push((
+                    CommandPriority::ArmyMovement,
+                    PlayerCommand::FormationMove {
+                        player_id: obs.player_id,
+                        unit_ids: attack_tanks,
+                        center_x: fx,
+                        center_z: fz,
+                        facing_rad: facing,
+                        spacing: genome.formation_spacing_tank.max(4.6),
+                        shift_queue: false,
+                    },
+                ));
             } else {
-                out_cmds.push(PlayerCommand::Move {
-                    player_id: obs.player_id,
-                    unit_ids: attack_tanks,
-                    x: fx,
-                    z: fz,
-                    shift_queue: false,
-                });
+                out_cmds.push((
+                    CommandPriority::ArmyMovement,
+                    PlayerCommand::Move {
+                        player_id: obs.player_id,
+                        unit_ids: attack_tanks,
+                        x: fx,
+                        z: fz,
+                        shift_queue: false,
+                    },
+                ));
             }
         } else {
-            out_cmds.push(PlayerCommand::Move {
-                player_id: obs.player_id,
-                unit_ids: attack_tanks,
-                x: tx,
-                z: tz,
-                shift_queue: false,
-            });
+            out_cmds.push((
+                CommandPriority::ArmyMovement,
+                PlayerCommand::Move {
+                    player_id: obs.player_id,
+                    unit_ids: attack_tanks,
+                    x: tx,
+                    z: tz,
+                    shift_queue: false,
+                },
+            ));
         }
     }
+
     if !staging_tanks.is_empty() {
         let (tx, tz) = pick_ground_combat_target(obs, mem, genome, true, false);
-        for &id in &staging_tanks {
-            mem.last_order_tick.insert(id, obs.tick);
-        }
-        if staging_tanks.len() >= 3 && obs.enemy_units.is_empty() && obs.enemy_buildings.is_empty() {
+        let visible_ground_enemy = obs.enemy_units.iter().any(|e| !e.kind.is_air());
+        if visible_ground_enemy {
+            let (cx, cz) = unit_group_centroid(&tanks, &staging_tanks, home_x, home_z);
+            let dx = tx - cx;
+            let dz = tz - cz;
+            let d = (dx * dx + dz * dz).sqrt().max(1.0);
+            let facing = dz.atan2(dx);
+            let (fx, fz) = if d > 21.5 {
+                let raw_x = (tx - (dx / d) * 20.5).clamp(5.0, obs.map_width as f32 - 5.0);
+                let raw_z = (tz - (dz / d) * 20.5).clamp(5.0, obs.map_height as f32 - 5.0);
+                obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 8)
+            } else {
+                (tx, tz)
+            };
+            if staging_tanks.len() >= 2 && d > 21.5 && d <= 44.0 {
+                out_cmds.push((
+                    CommandPriority::ArmyMovement,
+                    PlayerCommand::FormationMove {
+                        player_id: obs.player_id,
+                        unit_ids: staging_tanks,
+                        center_x: fx,
+                        center_z: fz,
+                        facing_rad: facing,
+                        spacing: genome.formation_spacing_tank.max(4.6),
+                        shift_queue: false,
+                    },
+                ));
+            } else {
+                out_cmds.push((
+                    CommandPriority::ArmyMovement,
+                    PlayerCommand::Move {
+                        player_id: obs.player_id,
+                        unit_ids: staging_tanks,
+                        x: fx,
+                        z: fz,
+                        shift_queue: false,
+                    },
+                ));
+            }
+        } else if staging_tanks.len() >= 2 && obs.enemy_buildings.is_empty() {
             let facing = (tz - home_z).atan2(tx - home_x);
-            out_cmds.push(PlayerCommand::FormationMove {
-                player_id: obs.player_id,
-                unit_ids: staging_tanks,
-                center_x: tx,
-                center_z: tz,
-                facing_rad: facing,
-                spacing: genome.formation_spacing_tank,
-                shift_queue: false,
-            });
+            out_cmds.push((
+                CommandPriority::ArmyMovement,
+                PlayerCommand::FormationMove {
+                    player_id: obs.player_id,
+                    unit_ids: staging_tanks,
+                    center_x: tx,
+                    center_z: tz,
+                    facing_rad: facing,
+                    spacing: genome.formation_spacing_tank.max(4.4),
+                    shift_queue: false,
+                },
+            ));
         } else {
-            out_cmds.push(PlayerCommand::Move {
-                player_id: obs.player_id,
-                unit_ids: staging_tanks,
-                x: tx,
-                z: tz,
-                shift_queue: false,
-            });
+            out_cmds.push((
+                CommandPriority::ArmyMovement,
+                PlayerCommand::Move {
+                    player_id: obs.player_id,
+                    unit_ids: staging_tanks,
+                    x: tx,
+                    z: tz,
+                    shift_queue: false,
+                },
+            ));
         }
     }
 }
 
-/// Runs Helicopter micro: **manual return to friendly Helipad to reload rockets**,
+/// Runs Helicopter micro: manual Helipad reload, 18.5-tile AA-safe rocket standoff,
 /// air-to-air interception, anti-armor raids, and FoW recon sweeps.
 pub fn micro_helicopters(
     obs: &BotObservation<'_>,
     mem: &mut TacticalMemory,
     genome: &BotGenome,
-    out_cmds: &mut Vec<PlayerCommand>,
+    out_cmds: &mut Vec<(CommandPriority, PlayerCommand)>,
 ) {
     let helis: Vec<ObservedUnit> = obs
         .my_units
@@ -1398,7 +1853,6 @@ pub fn micro_helicopters(
         return;
     }
 
-    // All completed friendly + teammate Helipads (DESIGN.md: any friendly Helipad can reload!)
     let friendly_pads: Vec<&ObservedBuilding> = obs
         .my_buildings
         .iter()
@@ -1408,12 +1862,12 @@ pub fn micro_helicopters(
 
     let (home_x, home_z) = mem.home(obs);
 
-    for heli in &helis {
-        // 1. MANDATORY MANUAL HELIPAD RELOAD: pull back after spending most of a salvo
-        //    or taking anti-air fire after firing rockets so Helis survive the return trip!
+    for (h_idx, heli) in helis.iter().enumerate() {
+        // 1. MANDATORY MANUAL HELIPAD RELOAD
         let needs_reload = heli.rocket_count <= genome.heli_reload_rockets
             || heli.is_low_ammo()
-            || (heli.rocket_count < HELI_MAX_ROCKETS && heli.hp < heli.max_hp * genome.heli_retreat_hp_ratio);
+            || (heli.rocket_count < HELI_MAX_ROCKETS
+                && heli.hp < heli.max_hp * genome.heli_retreat_hp_ratio);
         if needs_reload || mem.reloading_helis.contains(&heli.id) {
             if heli.rocket_count >= HELI_MAX_ROCKETS {
                 mem.reloading_helis.remove(&heli.id);
@@ -1423,9 +1877,9 @@ pub fn micro_helicopters(
                     .iter()
                     .any(|p| dist_sq(heli.x, heli.z, p.x, p.z) <= 4.8 * 4.8);
                 let last = mem.last_order_tick.get(&heli.id).copied().unwrap_or(0);
-                // NEVER interrupt a Helicopter that is already hovering on a Helipad completing its 4s reload!
-                if !already_ordered || (!at_helipad && !heli.is_busy && obs.tick.saturating_sub(last) >= 180) {
-                    // Prefer an unoccupied nearby Helipad, else nearest friendly Helipad
+                if !already_ordered
+                    || (!at_helipad && !heli.is_busy && obs.tick.saturating_sub(last) >= 160)
+                {
                     let pad = friendly_pads
                         .iter()
                         .min_by(|a, b| {
@@ -1437,24 +1891,24 @@ pub fn micro_helicopters(
                         })
                         .copied()
                         .unwrap();
-                    out_cmds.push(PlayerCommand::HelipadReload {
-                        player_id: obs.player_id,
-                        heli_ids: vec![heli.id],
-                        helipad_id: pad.id,
-                        shift_queue: false,
-                    });
-                    mem.reloading_helis.insert(heli.id);
-                    mem.last_order_tick.insert(heli.id, obs.tick);
+                    out_cmds.push((
+                        CommandPriority::CriticalSurvival,
+                        PlayerCommand::HelipadReload {
+                            player_id: obs.player_id,
+                            heli_ids: vec![heli.id],
+                            helipad_id: pad.id,
+                            shift_queue: false,
+                        },
+                    ));
                 }
                 continue;
             }
         }
 
-        // 2. Loaded Helicopter combat targeting:
-        //    Priority: enemy Helicopters (air-to-air!) -> enemy Tanks/Engineers -> enemy production buildings -> recon -> Infantry
+        // 2. Loaded Helicopter combat targeting
         let last = mem.last_order_tick.get(&heli.id).copied().unwrap_or(0);
         let heli_since = obs.tick.saturating_sub(last);
-        if (heli.is_busy && heli_since < 40) || heli_since < 20 {
+        if (heli.is_busy && heli_since < 35) || heli_since < 18 {
             continue;
         }
 
@@ -1471,10 +1925,10 @@ pub fn micro_helicopters(
                 let score = |e: &ObservedUnit| -> f32 {
                     let d = dist_sq(heli.x, heli.z, e.x, e.z).sqrt();
                     let mult = match e.kind {
-                        UnitKind::Helicopter if heli.rocket_count > 0 => 0.45,
+                        UnitKind::Helicopter if heli.rocket_count > 0 => 0.42,
                         UnitKind::Tank => 0.55,
-                        UnitKind::Engineer => 0.85,
-                        UnitKind::Infantry => 1.5,
+                        UnitKind::Engineer => 0.80,
+                        UnitKind::Infantry => 1.55,
                         UnitKind::Helicopter => 99.0,
                     };
                     d * mult
@@ -1483,37 +1937,41 @@ pub fn micro_helicopters(
             });
 
         if let Some(target) = high_value_target {
-            let aa_near = genome.strategy_version >= 2
-                && !target.kind.is_air()
+            let aa_near = !target.kind.is_air()
                 && heli.rocket_count > 0
                 && obs.enemy_units.iter().any(|e| {
-                    e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, target.x, target.z) < 15.0 * 15.0
+                    e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, target.x, target.z) < 17.5 * 17.5
                 });
             if aa_near {
-                // Hover at 18.5-tile rocket standoff (outside 16-tile Infantry rifle range!)
-                let dx = home_x - target.x;
-                let dz = home_z - target.z;
-                let d = (dx * dx + dz * dz).sqrt().max(1.0);
-                let sx = (target.x + (dx / d) * genome.heli_standoff_dist)
+                // Hover at 18.5-19.5 tile rocket standoff (outside 16-tile rifle range!) with lateral fan
+                let base_ang = (home_z - target.z).atan2(home_x - target.x);
+                let fan = ((h_idx % 5) as f32 - 2.0) * 0.28;
+                let ang = base_ang + fan;
+                let sx = (target.x + ang.cos() * genome.heli_standoff_dist.max(18.5))
                     .clamp(5.0, obs.map_width as f32 - 5.0);
-                let sz = (target.z + (dz / d) * genome.heli_standoff_dist)
+                let sz = (target.z + ang.sin() * genome.heli_standoff_dist.max(18.5))
                     .clamp(5.0, obs.map_height as f32 - 5.0);
-                out_cmds.push(PlayerCommand::Move {
-                    player_id: obs.player_id,
-                    unit_ids: vec![heli.id],
-                    x: sx,
-                    z: sz,
-                    shift_queue: false,
-                });
+                out_cmds.push((
+                    CommandPriority::TacticalMicro,
+                    PlayerCommand::Move {
+                        player_id: obs.player_id,
+                        unit_ids: vec![heli.id],
+                        x: sx,
+                        z: sz,
+                        shift_queue: false,
+                    },
+                ));
             } else {
-                out_cmds.push(PlayerCommand::AttackEntity {
-                    player_id: obs.player_id,
-                    unit_ids: vec![heli.id],
-                    target_id: target.id,
-                    shift_queue: false,
-                });
+                out_cmds.push((
+                    CommandPriority::TacticalMicro,
+                    PlayerCommand::AttackEntity {
+                        player_id: obs.player_id,
+                        unit_ids: vec![heli.id],
+                        target_id: target.id,
+                        shift_queue: false,
+                    },
+                ));
             }
-            mem.last_order_tick.insert(heli.id, obs.tick);
             continue;
         }
 
@@ -1522,46 +1980,51 @@ pub fn micro_helicopters(
             .iter()
             .filter(|b| b.kind.is_production())
             .min_by(|a, b| {
-                let sa = dist_sq(heli.x, heli.z, a.x, a.z).sqrt() + (a.hp / a.max_hp.max(1.0)) * 25.0;
-                let sb = dist_sq(heli.x, heli.z, b.x, b.z).sqrt() + (b.hp / b.max_hp.max(1.0)) * 25.0;
+                let sa =
+                    dist_sq(heli.x, heli.z, a.x, a.z).sqrt() + (a.hp / a.max_hp.max(1.0)) * 25.0;
+                let sb =
+                    dist_sq(heli.x, heli.z, b.x, b.z).sqrt() + (b.hp / b.max_hp.max(1.0)) * 25.0;
                 sa.total_cmp(&sb)
             });
 
         if let Some(bldg) = best_bldg {
-            let aa_near = genome.strategy_version >= 2
-                && heli.rocket_count > 0
+            let aa_near = heli.rocket_count > 0
                 && obs.enemy_units.iter().any(|e| {
-                    e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, bldg.x, bldg.z) < 16.0 * 16.0
+                    e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, bldg.x, bldg.z) < 18.0 * 18.0
                 });
             if aa_near {
-                let dx = home_x - bldg.x;
-                let dz = home_z - bldg.z;
-                let d = (dx * dx + dz * dz).sqrt().max(1.0);
-                let sx = (bldg.x + (dx / d) * genome.heli_standoff_dist)
+                let base_ang = (home_z - bldg.z).atan2(home_x - bldg.x);
+                let fan = ((h_idx % 5) as f32 - 2.0) * 0.28;
+                let ang = base_ang + fan;
+                let sx = (bldg.x + ang.cos() * genome.heli_standoff_dist.max(18.5))
                     .clamp(5.0, obs.map_width as f32 - 5.0);
-                let sz = (bldg.z + (dz / d) * genome.heli_standoff_dist)
+                let sz = (bldg.z + ang.sin() * genome.heli_standoff_dist.max(18.5))
                     .clamp(5.0, obs.map_height as f32 - 5.0);
-                out_cmds.push(PlayerCommand::Move {
-                    player_id: obs.player_id,
-                    unit_ids: vec![heli.id],
-                    x: sx,
-                    z: sz,
-                    shift_queue: false,
-                });
+                out_cmds.push((
+                    CommandPriority::TacticalMicro,
+                    PlayerCommand::Move {
+                        player_id: obs.player_id,
+                        unit_ids: vec![heli.id],
+                        x: sx,
+                        z: sz,
+                        shift_queue: false,
+                    },
+                ));
             } else {
-                out_cmds.push(PlayerCommand::AttackEntity {
-                    player_id: obs.player_id,
-                    unit_ids: vec![heli.id],
-                    target_id: bldg.id,
-                    shift_queue: false,
-                });
+                out_cmds.push((
+                    CommandPriority::TacticalMicro,
+                    PlayerCommand::AttackEntity {
+                        player_id: obs.player_id,
+                        unit_ids: vec![heli.id],
+                        target_id: bldg.id,
+                        shift_queue: false,
+                    },
+                ));
             }
-            mem.last_order_tick.insert(heli.id, obs.tick);
             continue;
         }
 
-        // 2b. Rocket-strike confirmed enemy-garrisoned / damaged contested civilian buildings
-        //     from 21-tile rocket range (outside 16-tile Infantry rifle range!) to flush defenders.
+        // 2b. Rocket-strike confirmed contested civilian buildings
         if heli.rocket_count > 3 {
             let best_civ = obs
                 .civilian_buildings
@@ -1579,19 +2042,20 @@ pub fn micro_helicopters(
                     sa.total_cmp(&sb)
                 });
             if let Some(civ) = best_civ {
-                out_cmds.push(PlayerCommand::AttackEntity {
-                    player_id: obs.player_id,
-                    unit_ids: vec![heli.id],
-                    target_id: civ.id,
-                    shift_queue: false,
-                });
-                mem.last_order_tick.insert(heli.id, obs.tick);
+                out_cmds.push((
+                    CommandPriority::TacticalMicro,
+                    PlayerCommand::AttackEntity {
+                        player_id: obs.player_id,
+                        unit_ids: vec![heli.id],
+                        target_id: civ.id,
+                        shift_queue: false,
+                    },
+                ));
                 continue;
             }
         }
 
-        // 3. Fast air recon sweep over unexplored/shrouded sectors when enemy base is not yet spotted
-        //    (avoid suiciding into enemy anti-air Infantry while the enemy base is still unfound!)
+        // 3. Fast air recon sweep over unexplored/shrouded sectors
         let (sx, sz) = pick_exploration_target(
             obs,
             home_x,
@@ -1600,14 +2064,16 @@ pub fn micro_helicopters(
             mem.scout_phase.wrapping_add(heli.id),
             true,
         );
-        out_cmds.push(PlayerCommand::Move {
-            player_id: obs.player_id,
-            unit_ids: vec![heli.id],
-            x: sx,
-            z: sz,
-            shift_queue: false,
-        });
-        mem.last_order_tick.insert(heli.id, obs.tick);
+        out_cmds.push((
+            CommandPriority::ArmyMovement,
+            PlayerCommand::Move {
+                player_id: obs.player_id,
+                unit_ids: vec![heli.id],
+                x: sx,
+                z: sz,
+                shift_queue: false,
+            },
+        ));
     }
 }
 
@@ -1621,7 +2087,7 @@ fn pick_ground_combat_target(
 ) -> (f32, f32) {
     let (home_x, home_z) = mem.home(obs);
 
-    // 1. Defend own & teammate production buildings if any enemy is threatening our bases!
+    // 1. Defend own & teammate production buildings
     if let Some(threat) = obs
         .enemy_units
         .iter()
@@ -1632,11 +2098,9 @@ fn pick_ground_combat_target(
             if dist_sq(e.x, e.z, home_x, home_z) < 52.0 * 52.0 {
                 return true;
             }
-            genome.strategy_version >= 1
-                && obs
-                    .ally_buildings
-                    .iter()
-                    .any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 46.0 * 46.0)
+            obs.ally_buildings
+                .iter()
+                .any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 46.0 * 46.0)
         })
         .min_by(|a, b| {
             dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))
@@ -1647,11 +2111,10 @@ fn pick_ground_combat_target(
 
     // 1b. If staging for a coordinated wave and base is safe, mass at forward staging point
     if !is_attacker {
-        return mem.staging_point(obs, genome.staging_dist);
+        return mem.staging_point(obs, genome.staging_dist.min(15.0));
     }
 
-    // 2. Attack visible enemy production buildings (spread Tanks on a wide center firing arc
-    //    and send Infantry to flank wings so Infantry never stand inside Tank LoF corridors!)
+    // 2. Attack visible enemy production buildings
     if prefer_buildings {
         if let Some(eb) = obs
             .enemy_buildings
@@ -1661,13 +2124,19 @@ fn pick_ground_combat_target(
                 dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))
             })
         {
-            return siege_arc_point(obs, eb.x, eb.z, home_x, home_z, genome.tank_siege_standoff, false);
+            return siege_arc_point(
+                obs,
+                eb.x,
+                eb.z,
+                home_x,
+                home_z,
+                genome.tank_siege_standoff.max(20.8),
+                false,
+            );
         }
     }
 
-    // 3. Engage nearest visible enemy unit (ground-only for Tanks).
-    //    If that enemy unit is hugging an enemy production building (e.g. repairing Engineer),
-    //    hold at clean weapon standoff so allies never flood the building's splash danger zone!
+    // 3. Engage nearest visible enemy unit (ground-only for Tanks)
     if let Some(enemy) = obs
         .enemy_units
         .iter()
@@ -1682,9 +2151,25 @@ fn pick_ground_combat_target(
             .find(|b| b.kind.is_production() && dist_sq(enemy.x, enemy.z, b.x, b.z) < 9.5 * 9.5)
         {
             return if prefer_buildings {
-                siege_arc_point(obs, eb.x, eb.z, home_x, home_z, genome.tank_siege_standoff, false)
+                siege_arc_point(
+                    obs,
+                    eb.x,
+                    eb.z,
+                    home_x,
+                    home_z,
+                    genome.tank_siege_standoff,
+                    false,
+                )
             } else {
-                siege_arc_point(obs, eb.x, eb.z, home_x, home_z, genome.inf_flank_standoff + 0.5, true)
+                siege_arc_point(
+                    obs,
+                    eb.x,
+                    eb.z,
+                    home_x,
+                    home_z,
+                    genome.inf_flank_standoff + 0.5,
+                    true,
+                )
             };
         }
         if prefer_buildings && enemy.is_garrisoned() {
@@ -1693,13 +2178,21 @@ fn pick_ground_combat_target(
                 .iter()
                 .find(|c| c.team != obs.team_id && dist_sq(enemy.x, enemy.z, c.x, c.z) < 6.5 * 6.5)
             {
-                return siege_arc_point(obs, civ.x, civ.z, home_x, home_z, genome.tank_siege_standoff + 0.5, false);
+                return siege_arc_point(
+                    obs,
+                    civ.x,
+                    civ.z,
+                    home_x,
+                    home_z,
+                    genome.tank_siege_standoff + 0.5,
+                    false,
+                );
             }
         }
         return (enemy.x, enemy.z);
     }
 
-    // 4. Visible enemy buildings for Infantry: flank on the wings at bazooka standoff
+    // 4. Visible enemy buildings for Infantry: flank on wings
     if let Some(eb) = obs
         .enemy_buildings
         .iter()
@@ -1728,10 +2221,7 @@ fn pick_ground_combat_target(
     )
 }
 
-/// Computes a per-player standoff siege point on a clean firing concave around `(bx, bz)`
-/// so allied units never stack inside explosive splash radii or block each other's lines of fire.
-/// When `flank_wings` is true (Infantry), positions units on the outer flanks so Tanks hold a
-/// clear center firing corridor.
+/// Computes a per-player standoff siege point on a clean firing concave around `(bx, bz)`.
 fn siege_arc_point(
     obs: &BotObservation<'_>,
     bx: f32,
@@ -1751,14 +2241,12 @@ fn siege_arc_point(
         let wing_slot = ((obs.player_id as usize / 2) % 4) as f32;
         side * (1.15 + wing_slot * 0.24)
     } else {
-        // Spread Tanks across [-1.02, +1.02] radians along the center firing concave
         let slot = ((obs.player_id as usize) % 7) as f32 - 3.0;
         slot * 0.34
     };
     let min_dist_sq = (standoff * 0.72).powi(2);
     let max_x = obs.map_width as f32 - 6.0;
     let max_z = obs.map_height as f32 - 6.0;
-    // Try primary arc angle, mirrored angle (for map-edge buildings), then interior base_ang
     for cand_ang in [base_ang + offset, base_ang - offset, base_ang] {
         let raw_x = (bx + cand_ang.cos() * standoff).clamp(6.0, max_x);
         let raw_z = (bz + cand_ang.sin() * standoff).clamp(6.0, max_z);
@@ -1769,6 +2257,75 @@ fn siege_arc_point(
     let raw_x = (bx + base_ang.cos() * standoff).clamp(6.0, max_x);
     let raw_z = (bz + base_ang.sin() * standoff).clamp(6.0, max_z);
     obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 8)
+}
+
+/// Finds a safe anchor slightly behind `home` (away from map center) for idle Engineers.
+fn safe_home_anchor(obs: &BotObservation<'_>, home_x: f32, home_z: f32) -> (f32, f32) {
+    let cx = obs.map_width as f32 * 0.5;
+    let cz = obs.map_height as f32 * 0.5;
+    let dx = home_x - cx;
+    let dz = home_z - cz;
+    let d = (dx * dx + dz * dz).sqrt().max(1.0);
+    let raw_x = (home_x + (dx / d) * 6.5).clamp(6.0, obs.map_width as f32 - 6.0);
+    let raw_z = (home_z + (dz / d) * 6.5).clamp(6.0, obs.map_height as f32 - 6.0);
+    obs.find_nearest_fair_passable(UnitKind::Engineer, raw_x, raw_z, 8)
+}
+
+/// Finds the nearest passable `TerrainCell::Forest` tile within `max_radius` tiles of `(x, z)`
+/// (100% static terrain query — strictly FoW-fair!), or falls back to `find_nearest_fair_passable`.
+fn prefer_forest_or_passable(
+    obs: &BotObservation<'_>,
+    x: f32,
+    z: f32,
+    max_radius: i32,
+) -> (f32, f32) {
+    let cx = x.clamp(4.0, obs.map_width as f32 - 4.0);
+    let cz = z.clamp(4.0, obs.map_height as f32 - 4.0);
+    let bx = cx.floor() as i32;
+    let bz = cz.floor() as i32;
+    let w = obs.map_width as i32;
+    let h = obs.map_height as i32;
+
+    if bx >= 3
+        && bx < w - 3
+        && bz >= 3
+        && bz < h - 3
+        && obs.terrain.cell_at(bx as u32, bz as u32) == TerrainCell::Forest
+        && obs.is_fair_passable(UnitKind::Infantry, cx, cz)
+    {
+        return (cx, cz);
+    }
+
+    let mut best: Option<(i32, f32, f32)> = None;
+    for r in 1..=max_radius {
+        for dz in -r..=r {
+            for dx in -r..=r {
+                if dx.abs() != r && dz.abs() != r {
+                    continue;
+                }
+                let ix = bx + dx;
+                let iz = bz + dz;
+                if ix < 3 || ix >= w - 3 || iz < 3 || iz >= h - 3 {
+                    continue;
+                }
+                if obs.terrain.cell_at(ix as u32, iz as u32) == TerrainCell::Forest {
+                    let tx = ix as f32 + 0.5;
+                    let tz = iz as f32 + 0.5;
+                    if obs.is_fair_passable(UnitKind::Infantry, tx, tz) {
+                        let d2 = dx * dx + dz * dz;
+                        if best.is_none_or(|b| d2 < b.0) {
+                            best = Some((d2, tx, tz));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, fx, fz)) = best {
+            return (fx, fz);
+        }
+    }
+
+    obs.find_nearest_fair_passable(UnitKind::Infantry, cx, cz, 8)
 }
 
 #[inline]

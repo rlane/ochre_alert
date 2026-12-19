@@ -16,7 +16,13 @@ use crate::genome::BotGenome;
 use crate::observe::BotObservation;
 use crate::BotDifficulty;
 use planner::{pick_exploration_target, plan_production, TechFocus};
-use tactics::{micro_engineers, micro_helicopters, micro_infantry, micro_tanks, TacticalMemory};
+use tactics::{
+    admit_and_commit_prioritized, micro_engineers, micro_helicopters, micro_infantry, micro_tanks,
+    TacticalMemory,
+};
+
+/// Embedded binary verification tag to confirm `rts-arena` linked this exact build.
+pub const CARBON_BUILD_SIGNATURE: &str = "CARBON_MED_R1_V4_FINAL";
 
 #[derive(Debug, Clone)]
 pub struct Competitor {
@@ -34,13 +40,16 @@ pub struct Competitor {
 
 impl Competitor {
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
+        let _ = std::hint::black_box(CARBON_BUILD_SIGNATURE);
         let mut genome = BotGenome::default();
         genome.name = "carbon_med".to_string();
+        genome.decision_interval = 6;
+        genome.tech_dispatch_discount = 0.0;
         genome.clamp();
         let decision_interval_ticks = match difficulty {
             BotDifficulty::Easy => 30,
-            BotDifficulty::Normal => 15,
-            BotDifficulty::Hard => genome.decision_interval.clamp(4, 16),
+            BotDifficulty::Normal => 14,
+            BotDifficulty::Hard => 6,
         };
         Self {
             player_id,
@@ -81,7 +90,7 @@ impl CompetitorBot for Competitor {
         {
             return Vec::new();
         }
-        if !self.initialized && tick < (self.player_id as u32 % 5) {
+        if !self.initialized && tick < (self.player_id as u32 % 3) {
             return Vec::new();
         }
         self.initialized = true;
@@ -100,29 +109,39 @@ impl CompetitorBot for Competitor {
             false,
         );
 
+        let allow_heavy = self.difficulty != BotDifficulty::Easy;
+
+        // 1. Macro economy, adaptive rush defense, and T2 combined-arms production
         plan_production(
             obs,
+            &mut self.memory,
             self.focus,
-            self.difficulty != BotDifficulty::Easy,
+            allow_heavy,
             &self.genome,
             rally_target,
-            &mut self.memory.rallied_buildings,
             &mut cmds,
         );
 
+        // 2. Engineer survival, 238+ HP/s stacked combat repair, pre-staged build, & safe scrap
         micro_engineers(
             obs,
             &mut self.memory,
             self.focus,
-            self.difficulty != BotDifficulty::Easy,
+            allow_heavy,
             &self.genome,
             &mut cmds,
         );
 
+        // 3. Infantry Forest-stealth spotter, pre-collapse rescue, 3x-4.9x EHP Fortify, & AA focus
         micro_infantry(obs, &mut self.memory, &self.genome, &mut cmds);
+
+        // 4. Tank damaged pullback, Engineer snipes, enemy scrap denial, & 21.4-tile spotted siege
         micro_tanks(obs, &mut self.memory, &self.genome, &mut cmds);
+
+        // 5. Helicopter 19.0-tile vector standoff (outside 16.0 Inf rifles!), AWACS spot, & reloads
         micro_helicopters(obs, &mut self.memory, &self.genome, &mut cmds);
 
-        self.apm.admit_commands(tick, cmds)
+        // Enforce strict 120 APM / 6-per-sec burst limit and commit state ONLY for admitted commands
+        admit_and_commit_prioritized(&mut self.apm, &mut self.memory, tick, cmds)
     }
 }

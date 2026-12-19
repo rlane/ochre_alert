@@ -32,10 +32,28 @@ pub struct Competitor {
     pub apm: ApmLimiter,
 }
 
+/// Round-1 tuned genome (infantry-mass opener with engineer repair/scrap economy).
+fn sonnet_genome() -> BotGenome {
+    BotGenome {
+        name: "sonnet_high".to_string(),
+        // Infantry-mass opener: beat champ_v3 73%, turtle 90%, inf_rush 63%, armor 84% (mini suite).
+        forced_focus: Some(0),
+        pre_tech_inf_cap: 20,
+        pre_tech_eng_target: 1,
+        tech_save_min_inf: 16,
+        tech_save_min_eng: 1,
+        wave_power_threshold: 5,
+        wave_known_base_power: 3,
+        wave_max_wait_ticks: 140,
+        inf_fortify_tank_dist: 11.0,
+        inf_garrison_range: 54.0,
+        ..BotGenome::default()
+    }
+}
+
 impl Competitor {
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
-        let mut genome = BotGenome::default();
-        genome.name = "sonnet_high".to_string();
+        let mut genome = sonnet_genome();
         genome.clamp();
         let decision_interval_ticks = match difficulty {
             BotDifficulty::Easy => 30,
@@ -46,7 +64,12 @@ impl Competitor {
             player_id,
             team_id,
             difficulty,
-            focus: TechFocus::for_player(player_id),
+            focus: match genome.forced_focus {
+                Some(0) => TechFocus::ArmorFirst,
+                Some(1) => TechFocus::AirFirst,
+                Some(_) => TechFocus::Balanced,
+                None => TechFocus::for_player(player_id),
+            },
             genome,
             decision_interval_ticks,
             last_decision_tick: 0,

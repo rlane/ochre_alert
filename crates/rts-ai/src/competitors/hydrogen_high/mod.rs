@@ -10,12 +10,12 @@ pub mod tactics;
 
 use rts_sim::PlayerCommand;
 
-use crate::apm::ApmLimiter;
+use crate::apm::{ApmLimiter, CommandPriority};
 use crate::competitors::CompetitorBot;
 use crate::genome::BotGenome;
 use crate::observe::BotObservation;
 use crate::BotDifficulty;
-use planner::{pick_exploration_target, plan_production, TechFocus};
+use planner::{pick_exploration_target, plan_production, TechFocus, ThreatIntel};
 use tactics::{micro_engineers, micro_helicopters, micro_infantry, micro_tanks, TacticalMemory};
 
 #[derive(Debug, Clone)]
@@ -36,6 +36,7 @@ impl Competitor {
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
         let mut genome = BotGenome::default();
         genome.name = "hydrogen_high".to_string();
+        genome.decision_interval = 5;
         genome.clamp();
         let decision_interval_ticks = match difficulty {
             BotDifficulty::Easy => 30,
@@ -89,8 +90,16 @@ impl CompetitorBot for Competitor {
 
         self.memory.refresh(obs, &self.genome);
 
-        let mut cmds = Vec::new();
         let (home_x, home_z) = self.memory.home(obs);
+        let intel = ThreatIntel::from_obs(
+            obs,
+            home_x,
+            home_z,
+            &self.memory.remembered_enemy_kinds,
+            self.genome.under_attack_radius,
+        );
+
+        let mut prioritized_cmds: Vec<(CommandPriority, PlayerCommand)> = Vec::new();
         let rally_target = pick_exploration_target(
             obs,
             home_x,
@@ -105,9 +114,11 @@ impl CompetitorBot for Competitor {
             self.focus,
             self.difficulty != BotDifficulty::Easy,
             &self.genome,
+            &intel,
             rally_target,
             &mut self.memory.rallied_buildings,
-            &mut cmds,
+            &mut self.memory.pending_queues,
+            &mut prioritized_cmds,
         );
 
         micro_engineers(
@@ -116,13 +127,26 @@ impl CompetitorBot for Competitor {
             self.focus,
             self.difficulty != BotDifficulty::Easy,
             &self.genome,
-            &mut cmds,
+            &intel,
+            &mut prioritized_cmds,
         );
 
-        micro_infantry(obs, &mut self.memory, &self.genome, &mut cmds);
-        micro_tanks(obs, &mut self.memory, &self.genome, &mut cmds);
-        micro_helicopters(obs, &mut self.memory, &self.genome, &mut cmds);
+        micro_infantry(obs, &mut self.memory, &self.genome, &mut prioritized_cmds);
+        micro_tanks(obs, &mut self.memory, &self.genome, &mut prioritized_cmds);
+        micro_helicopters(obs, &mut self.memory, &self.genome, &mut prioritized_cmds);
 
-        self.apm.admit_commands(tick, cmds)
+        // Priority-aware APM budget guard: keep 1-2 emergency slots free for CriticalSurvival /
+        // MacroProduction instead of letting Housekeeping / routine Movement saturate the 1s burst cap.
+        let avail = self.apm.available_budget(tick);
+        if avail <= 2 {
+            prioritized_cmds.retain(|(p, _)| *p <= CommandPriority::ArmyMovement);
+        }
+        if avail <= 1 {
+            prioritized_cmds.retain(|(p, _)| *p <= CommandPriority::TacticalMicro);
+        }
+
+        let admitted = self.apm.admit_prioritized(tick, prioritized_cmds);
+        self.memory.record_admitted_commands(tick, &admitted);
+        admitted
     }
 }

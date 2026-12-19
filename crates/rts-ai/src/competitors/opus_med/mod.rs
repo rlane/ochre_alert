@@ -10,12 +10,19 @@ pub mod tactics;
 
 use rts_sim::PlayerCommand;
 
-use crate::apm::ApmLimiter;
+use std::collections::HashSet;
+
+use rts_sim::types::UnitKind;
+
+use crate::apm::{ApmLimiter, CommandPriority};
+
+/// Build tag (printed only in `OPUS_DEBUG` traces; also lets self-tests verify the binary).
+pub const OPUS_BUILD_TAG: &str = "opus-med-build-tag-v4b";
 use crate::competitors::CompetitorBot;
 use crate::genome::BotGenome;
 use crate::observe::BotObservation;
 use crate::BotDifficulty;
-use planner::{pick_exploration_target, plan_production, TechFocus};
+use planner::{pick_exploration_target, plan_production, TechFocus, ThreatInfo};
 use tactics::{micro_engineers, micro_helicopters, micro_infantry, micro_tanks, TacticalMemory};
 
 #[derive(Debug, Clone)]
@@ -36,6 +43,8 @@ impl Competitor {
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
         let mut genome = BotGenome::default();
         genome.name = "opus_med".to_string();
+        // Leaner tech-save floor: threat-scaled production adds defenders on demand.
+        genome.tech_save_min_inf = 3;
         genome.clamp();
         let decision_interval_ticks = match difficulty {
             BotDifficulty::Easy => 30,
@@ -89,6 +98,13 @@ impl CompetitorBot for Competitor {
 
         self.memory.refresh(obs, &self.genome);
 
+        // Snapshot mutable order bookkeeping so APM-dropped commands can be rolled back
+        // (a dropped order must not make a unit "wait out" a cooldown it never received!).
+        let snap_orders = self.memory.last_order_tick.clone();
+        let snap_pending = self.memory.pending_build;
+        let snap_reloading = self.memory.reloading_helis.clone();
+        let snap_rallied = self.memory.rallied_buildings.clone();
+
         let mut cmds = Vec::new();
         let (home_x, home_z) = self.memory.home(obs);
         let rally_target = pick_exploration_target(
@@ -100,6 +116,13 @@ impl CompetitorBot for Competitor {
             false,
         );
 
+        let threat = ThreatInfo {
+            enemy_inf: self.memory.enemy_count_est(tick, UnitKind::Infantry),
+            enemy_tanks: self.memory.enemy_count_est(tick, UnitKind::Tank),
+            enemy_helis: self.memory.enemy_count_est(tick, UnitKind::Helicopter),
+            enemy_power: self.memory.enemy_power_est(tick),
+        };
+
         plan_production(
             obs,
             self.focus,
@@ -107,6 +130,8 @@ impl CompetitorBot for Competitor {
             &self.genome,
             rally_target,
             &mut self.memory.rallied_buildings,
+            threat,
+            &mut self.memory.last_eng_queue_tick,
             &mut cmds,
         );
 
@@ -123,6 +148,143 @@ impl CompetitorBot for Competitor {
         micro_tanks(obs, &mut self.memory, &self.genome, &mut cmds);
         micro_helicopters(obs, &mut self.memory, &self.genome, &mut cmds);
 
-        self.apm.admit_commands(tick, cmds)
+        if std::env::var("OPUS_DEBUG").is_ok() && tick % 200 < self.decision_interval_ticks {
+            let cnt = |k: UnitKind| obs.my_units.iter().filter(|u| u.kind == k).count();
+            eprintln!(
+                "[{} p{} t={}] cr={:.0} E/I/T/H={}/{}/{}/{} bld={:?} threat={:?} pend={:?} retry={} commit={} retreat_until={} cmds={} budget={} prior={:.1} lost={:.0} killed={:.0}",
+                OPUS_BUILD_TAG,
+                obs.player_id,
+                tick,
+                obs.economy.credits,
+                cnt(UnitKind::Engineer),
+                cnt(UnitKind::Infantry),
+                cnt(UnitKind::Tank),
+                cnt(UnitKind::Helicopter),
+                obs.my_buildings.iter().map(|b| (b.kind, b.is_complete(), b.queue_len)).collect::<Vec<_>>(),
+                threat,
+                self.memory.pending_build.map(|p| (p.kind, p.x as i32, p.z as i32, p.issued_tick)),
+                self.memory.build_retry_count,
+                self.memory.committed_attackers.len(),
+                self.memory.retreat_until,
+                cmds.len(),
+                self.apm.available_budget(tick),
+                self.memory.enemy_army_prior(obs),
+                self.memory.my_lost_value,
+                self.memory.enemy_killed_value,
+            );
+        }
+
+        // Priority-aware APM budgeting with rollback of dropped orders.
+        let mut prioritized: Vec<(CommandPriority, PlayerCommand)> =
+            cmds.into_iter().map(|c| (command_priority(obs, &c), c)).collect();
+        prioritized.sort_by_key(|(p, _)| *p);
+        let budget = self.apm.available_budget(tick);
+        let dropped: Vec<PlayerCommand> = if prioritized.len() > budget {
+            prioritized.split_off(budget).into_iter().map(|(_, c)| c).collect()
+        } else {
+            Vec::new()
+        };
+        if !dropped.is_empty() {
+            let mut kept_units: HashSet<u32> = HashSet::new();
+            for (_, c) in &prioritized {
+                kept_units.extend(command_unit_ids(c));
+            }
+            for c in &dropped {
+                for id in command_unit_ids(c) {
+                    if kept_units.contains(&id) {
+                        continue;
+                    }
+                    match snap_orders.get(&id) {
+                        Some(&t) => {
+                            self.memory.last_order_tick.insert(id, t);
+                        }
+                        None => {
+                            self.memory.last_order_tick.remove(&id);
+                        }
+                    }
+                }
+                match c {
+                    PlayerCommand::BuildOrder { .. } => self.memory.pending_build = snap_pending,
+                    PlayerCommand::HelipadReload { heli_ids, .. } => {
+                        for h in heli_ids {
+                            if !snap_reloading.contains(h) {
+                                self.memory.reloading_helis.remove(h);
+                            }
+                        }
+                    }
+                    PlayerCommand::SetRally { building_id, .. } => {
+                        if !snap_rallied.contains(building_id) {
+                            self.memory.rallied_buildings.retain(|b| b != building_id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.apm.admit_prioritized(tick, prioritized)
+    }
+}
+
+
+/// Unit IDs directly addressed by a command (for APM-drop rollback bookkeeping).
+fn command_unit_ids(c: &PlayerCommand) -> Vec<u32> {
+    match c {
+        PlayerCommand::Move { unit_ids, .. }
+        | PlayerCommand::FormationMove { unit_ids, .. }
+        | PlayerCommand::AttackMove { unit_ids, .. }
+        | PlayerCommand::AttackEntity { unit_ids, .. }
+        | PlayerCommand::Stop { unit_ids, .. }
+        | PlayerCommand::Fortify { unit_ids, .. }
+        | PlayerCommand::Garrison { unit_ids, .. } => unit_ids.clone(),
+        PlayerCommand::RepairOrAssist { engineer_ids, .. }
+        | PlayerCommand::CollectScrap { engineer_ids, .. }
+        | PlayerCommand::EngineerAutoMode { engineer_ids, .. } => engineer_ids.clone(),
+        PlayerCommand::HelipadReload { heli_ids, .. } => heli_ids.clone(),
+        PlayerCommand::BuildOrder { engineer_id, .. } => vec![*engineer_id],
+        _ => Vec::new(),
+    }
+}
+
+/// Situational command priority: survival micro (reloads, anti-crush fortify, Engineer escapes,
+/// single-unit Tank/Heli kiting) beats macro, which beats group movement and housekeeping.
+fn command_priority(obs: &BotObservation<'_>, c: &PlayerCommand) -> CommandPriority {
+    let kind_of = |id: u32| obs.my_units.iter().find(|u| u.id == id).map(|u| u.kind);
+    match c {
+        PlayerCommand::HelipadReload { .. } => CommandPriority::CriticalSurvival,
+        PlayerCommand::Fortify { enable, .. } => {
+            if *enable == Some(false) {
+                CommandPriority::ArmyMovement
+            } else {
+                CommandPriority::CriticalSurvival
+            }
+        }
+        PlayerCommand::BuildOrder { .. } | PlayerCommand::QueueUnit { .. } => {
+            CommandPriority::MacroProduction
+        }
+        PlayerCommand::Move { unit_ids, .. } => {
+            if unit_ids.len() == 1 {
+                match kind_of(unit_ids[0]) {
+                    Some(UnitKind::Engineer) => CommandPriority::CriticalSurvival,
+                    Some(UnitKind::Tank) | Some(UnitKind::Helicopter) => {
+                        CommandPriority::TacticalMicro
+                    }
+                    _ => CommandPriority::ArmyMovement,
+                }
+            } else {
+                CommandPriority::ArmyMovement
+            }
+        }
+        PlayerCommand::AttackEntity { .. }
+        | PlayerCommand::RepairOrAssist { .. }
+        | PlayerCommand::CollectScrap { .. }
+        | PlayerCommand::Garrison { .. }
+        | PlayerCommand::Ungarrison { .. }
+        | PlayerCommand::CancelQueue { .. } => CommandPriority::TacticalMicro,
+        PlayerCommand::FormationMove { .. }
+        | PlayerCommand::AttackMove { .. }
+        | PlayerCommand::Stop { .. } => CommandPriority::ArmyMovement,
+        PlayerCommand::SetRally { .. } | PlayerCommand::EngineerAutoMode { .. } => {
+            CommandPriority::Housekeeping
+        }
     }
 }

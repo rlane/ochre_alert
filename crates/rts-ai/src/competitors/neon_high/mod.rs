@@ -6,17 +6,18 @@
 //! - Hard 120 APM ceiling (`<= 120` commands per 60s rolling window, `<= 6` per 1s burst).
 
 pub mod planner;
+pub mod state;
 pub mod tactics;
 
 use rts_sim::PlayerCommand;
 
-use crate::apm::ApmLimiter;
+use crate::apm::{ApmLimiter, CommandPriority};
 use crate::competitors::CompetitorBot;
-use crate::genome::BotGenome;
 use crate::observe::BotObservation;
 use crate::BotDifficulty;
 use planner::{pick_exploration_target, plan_production, TechFocus};
-use tactics::{micro_engineers, micro_helicopters, micro_infantry, micro_tanks, TacticalMemory};
+use state::TacticalMemory;
+use tactics::{micro_engineers, micro_helicopters, micro_infantry, micro_tanks};
 
 #[derive(Debug, Clone)]
 pub struct Competitor {
@@ -24,7 +25,6 @@ pub struct Competitor {
     pub team_id: u8,
     pub difficulty: BotDifficulty,
     pub focus: TechFocus,
-    pub genome: BotGenome,
     decision_interval_ticks: u32,
     last_decision_tick: u32,
     initialized: bool,
@@ -34,20 +34,16 @@ pub struct Competitor {
 
 impl Competitor {
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
-        let mut genome = BotGenome::default();
-        genome.name = "neon_high".to_string();
-        genome.clamp();
         let decision_interval_ticks = match difficulty {
             BotDifficulty::Easy => 30,
-            BotDifficulty::Normal => 15,
-            BotDifficulty::Hard => genome.decision_interval.clamp(4, 16),
+            BotDifficulty::Normal => 14,
+            BotDifficulty::Hard => 6,
         };
         Self {
             player_id,
             team_id,
             difficulty,
             focus: TechFocus::for_player(player_id),
-            genome,
             decision_interval_ticks,
             last_decision_tick: 0,
             initialized: false,
@@ -81,15 +77,12 @@ impl CompetitorBot for Competitor {
         {
             return Vec::new();
         }
-        if !self.initialized && tick < (self.player_id as u32 % 5) {
-            return Vec::new();
-        }
         self.initialized = true;
         self.last_decision_tick = tick;
 
-        self.memory.refresh(obs, &self.genome);
+        self.memory.refresh(obs);
 
-        let mut cmds = Vec::new();
+        let mut cmds: Vec<(CommandPriority, PlayerCommand)> = Vec::new();
         let (home_x, home_z) = self.memory.home(obs);
         let rally_target = pick_exploration_target(
             obs,
@@ -100,29 +93,34 @@ impl CompetitorBot for Competitor {
             false,
         );
 
+        let allow_full_tech = self.difficulty != BotDifficulty::Easy;
+
+        // 1. Adaptive Macro Economy & Exact Shadow-Tracked Production
         plan_production(
             obs,
+            &self.memory,
             self.focus,
-            self.difficulty != BotDifficulty::Easy,
-            &self.genome,
+            allow_full_tech,
             rally_target,
-            &mut self.memory.rallied_buildings,
             &mut cmds,
         );
 
-        micro_engineers(
-            obs,
-            &mut self.memory,
-            self.focus,
-            self.difficulty != BotDifficulty::Easy,
-            &self.genome,
-            &mut cmds,
-        );
+        // 2. Engineers: Emergency Retreat, T2 Pre-Staging & Zero-Fail Build, Batched Repair, Safe Scrap
+        micro_engineers(obs, &mut self.memory, self.focus, allow_full_tech, &mut cmds);
 
-        micro_infantry(obs, &mut self.memory, &self.genome, &mut cmds);
-        micro_tanks(obs, &mut self.memory, &self.genome, &mut cmds);
-        micro_helicopters(obs, &mut self.memory, &self.genome, &mut cmds);
+        // 3. Infantry: Forest+Fortify Ambush, Early Scout, Forward Spotter, AA Focus, Garrison Rescue
+        micro_infantry(obs, &mut self.memory, &mut cmds);
 
-        self.apm.admit_commands(tick, cmds)
+        // 4. Tanks: Stationary Fire Discipline, Anti-Bazooka Kite, Focus Fire, Scrap Denial, Wide Concaves
+        micro_tanks(obs, &mut self.memory, &mut cmds);
+
+        // 5. Helicopters: Standoff Rocket Micro (>16-tile AA Range), AA Evasion, Smart Helipad Reload
+        micro_helicopters(obs, &mut self.memory, &mut cmds);
+
+        // Admit strictly within 120 APM / 6-per-sec burst using explicit tactical priorities,
+        // and sync memory strictly with admitted commands so state never desyncs!
+        let admitted = self.apm.admit_prioritized(tick, cmds);
+        self.memory.record_admitted_commands(tick, &admitted);
+        admitted
     }
 }

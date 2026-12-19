@@ -244,6 +244,16 @@ pub fn find_build_site(
 
 /// Emits balanced unit production commands (`QueueUnit`) and initial rally points (`SetRally`)
 /// across all completed friendly production buildings within unit cap & tech savings budget.
+/// FoW-fair summary of remembered enemy army composition (from `TacticalMemory::enemy_seen`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ThreatInfo {
+    pub enemy_inf: usize,
+    pub enemy_tanks: usize,
+    pub enemy_helis: usize,
+    pub enemy_power: f32,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn plan_production(
     obs: &BotObservation<'_>,
     focus: TechFocus,
@@ -251,6 +261,8 @@ pub fn plan_production(
     genome: &BotGenome,
     rally_target: (f32, f32),
     rallied_buildings: &mut Vec<u32>,
+    threat: ThreatInfo,
+    last_eng_queue_tick: &mut u32,
     out_cmds: &mut Vec<PlayerCommand>,
 ) {
     let mut eng_count = 0usize;
@@ -385,6 +397,11 @@ pub fn plan_production(
         under_attack
     };
 
+    // Threat-scaled defense: never bank for tech while the remembered enemy army clearly
+    // outguns our own (counters infantry rushes and early pressure).
+    let my_power = inf_count as f32 + tank_count as f32 * 4.2 + heli_count as f32 * 4.0;
+    let behind = threat.enemy_power > my_power + 2.0;
+    let saving_for_tech = if behind { 0.0 } else { saving_for_tech };
     let spendable = (budget - saving_for_tech).max(0.0);
     let mut remaining_cap = unit_cap.saturating_sub(effective_units);
     let mut avail = if serious_attack { budget } else { spendable };
@@ -502,15 +519,23 @@ pub fn plan_production(
     let desired_engs = if !allow_heavy_production {
         1
     } else if genome.strategy_version >= 1 {
-        // 2 well-protected Engineers per player give 1.7x solo / 3.1x team cooperative build & repair
-        2
+        // 2 well-protected Engineers per player give 1.7x solo / 3.1x team cooperative build & repair,
+        // but while our base is contested only replace down to 1 (stop the Engineer re-buy bleed).
+        if under_attack || behind {
+            1
+        } else {
+            2
+        }
     } else if has_factory || has_helipad {
         genome.post_tech_eng_target
     } else {
         genome.pre_tech_eng_target
     };
+    let threat_inf = (threat.enemy_inf + 2 + threat.enemy_helis * 3).min(16);
     let max_inf = if !allow_heavy_production {
         4
+    } else if !has_factory && !has_helipad && behind {
+        threat_inf.max(genome.pre_tech_inf_cap)
     } else if has_factory && has_helipad {
         ((unit_cap as f32 * genome.inf_cap_ratio).round() as usize).max(8)
     } else if has_factory || has_helipad {
@@ -530,7 +555,13 @@ pub fn plan_production(
         if remaining_cap == 0 || !b.is_complete() || b.kind != BuildingKind::Barracks || b.queue_len >= max_queue {
             continue;
         }
-        if eng_count < desired_engs && budget >= UnitKind::Engineer.credit_cost() as f32 {
+        // Engineers still in a Barracks queue are invisible in `my_units`: don't double-queue.
+        let eng_in_flight = obs.tick.saturating_sub(*last_eng_queue_tick) < 200;
+        if eng_count < desired_engs
+            && !eng_in_flight
+            && budget >= UnitKind::Engineer.credit_cost() as f32
+        {
+            *last_eng_queue_tick = obs.tick;
             let cost = UnitKind::Engineer.credit_cost() as f32;
             out_cmds.push(PlayerCommand::QueueUnit {
                 player_id: obs.player_id,
@@ -542,7 +573,9 @@ pub fn plan_production(
             inf_avail = (inf_avail - cost).max(0.0);
             eng_count += 1;
             remaining_cap -= 1;
-        } else if inf_count < max_inf && inf_avail >= UnitKind::Infantry.credit_cost() as f32 {
+        } else if inf_count + b.queue_len < max_inf
+            && inf_avail >= UnitKind::Infantry.credit_cost() as f32
+        {
             let cost = UnitKind::Infantry.credit_cost() as f32;
             out_cmds.push(PlayerCommand::QueueUnit {
                 player_id: obs.player_id,

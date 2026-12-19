@@ -5,6 +5,7 @@
 //! - Strictly FoW-only (`BotObservation` only; NEVER inspect `terrain.building_occ` or `terrain.fow`).
 //! - Hard 120 APM ceiling (`<= 120` commands per 60s rolling window, `<= 6` per 1s burst).
 
+pub mod cmd;
 pub mod planner;
 pub mod tactics;
 
@@ -15,6 +16,7 @@ use crate::competitors::CompetitorBot;
 use crate::genome::BotGenome;
 use crate::observe::BotObservation;
 use crate::BotDifficulty;
+use cmd::CmdQueue;
 use planner::{pick_exploration_target, plan_production, TechFocus};
 use tactics::{micro_engineers, micro_helicopters, micro_infantry, micro_tanks, TacticalMemory};
 
@@ -36,6 +38,15 @@ impl Competitor {
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
         let mut genome = BotGenome::default();
         genome.name = "helium_high".to_string();
+        genome.decision_interval = 8;
+        genome.tech_dispatch_discount = 90.0;
+        genome.wave_power_threshold = 16;
+        genome.wave_tanks_threshold = 4;
+        genome.wave_known_base_power = 10;
+        genome.wave_max_wait_ticks = 420;
+        genome.inf_fortify_max_ratio = 0.50;
+        genome.repair_search_radius = 90.0;
+        genome.scrap_search_radius = 200.0;
         genome.clamp();
         let decision_interval_ticks = match difficulty {
             BotDifficulty::Easy => 30,
@@ -89,7 +100,7 @@ impl CompetitorBot for Competitor {
 
         self.memory.refresh(obs, &self.genome);
 
-        let mut cmds = Vec::new();
+        let mut queue = CmdQueue::new();
         let (home_x, home_z) = self.memory.home(obs);
         let rally_target = pick_exploration_target(
             obs,
@@ -105,9 +116,10 @@ impl CompetitorBot for Competitor {
             self.focus,
             self.difficulty != BotDifficulty::Easy,
             &self.genome,
+            self.memory.intel,
             rally_target,
-            &mut self.memory.rallied_buildings,
-            &mut cmds,
+            &self.memory.rallied_buildings,
+            &mut queue,
         );
 
         micro_engineers(
@@ -116,13 +128,13 @@ impl CompetitorBot for Competitor {
             self.focus,
             self.difficulty != BotDifficulty::Easy,
             &self.genome,
-            &mut cmds,
+            &mut queue,
         );
 
-        micro_infantry(obs, &mut self.memory, &self.genome, &mut cmds);
-        micro_tanks(obs, &mut self.memory, &self.genome, &mut cmds);
-        micro_helicopters(obs, &mut self.memory, &self.genome, &mut cmds);
+        micro_infantry(obs, &mut self.memory, &self.genome, &mut queue);
+        micro_tanks(obs, &mut self.memory, &self.genome, &mut queue);
+        micro_helicopters(obs, &mut self.memory, &self.genome, &mut queue);
 
-        self.apm.admit_commands(tick, cmds)
+        queue.flush(tick, &mut self.apm, &mut self.memory)
     }
 }

@@ -44,6 +44,79 @@ pub struct TacticalMemory {
     pub last_inf_group_cmd_tick: u32,
     pub last_tank_group_cmd_tick: u32,
     pub scout_phase: u32,
+    /// FoW-fair threat memory: last sighting of every enemy combat unit (`id -> sighting`).
+    pub enemy_seen: HashMap<u32, SeenEnemy>,
+    /// Tick until which no new assault wave may be committed (after a tactical retreat).
+    pub retreat_until: u32,
+    /// Number of tactical retreats performed (raises the next wave's required power margin).
+    pub retreats: u32,
+    /// Tick of our last Engineer `QueueUnit` (queued units are invisible until spawned).
+    pub last_eng_queue_tick: u32,
+    /// Credit value of our own combat units lost so far.
+    pub my_lost_value: f32,
+    /// Estimated credit value of enemy combat units we destroyed (FoW-fair kill detection).
+    pub enemy_killed_value: f32,
+    pub my_units_prev: HashMap<u32, UnitKind>,
+}
+
+/// Last-known sighting of an enemy unit (strictly from `obs.enemy_units`).
+#[derive(Debug, Clone, Copy)]
+pub struct SeenEnemy {
+    pub kind: UnitKind,
+    pub x: f32,
+    pub z: f32,
+    pub tick: u32,
+    pub fortified: bool,
+}
+
+/// Rough combat-power weight of a unit kind (Infantry = 1.0).
+#[inline]
+pub fn unit_power(kind: UnitKind) -> f32 {
+    match kind {
+        UnitKind::Engineer => 0.0,
+        UnitKind::Infantry => 1.0,
+        UnitKind::Tank => 4.2,
+        UnitKind::Helicopter => 4.0,
+    }
+}
+
+impl TacticalMemory {
+    /// Symmetric-economy prior on the enemy's current army power: both sides earn the same
+    /// income, so the enemy army is roughly ours plus our losses minus what we have killed.
+    pub fn enemy_army_prior(&self, obs: &BotObservation<'_>) -> f32 {
+        let my_value: f32 = obs
+            .my_units
+            .iter()
+            .filter(|u| u.kind != UnitKind::Engineer)
+            .map(|u| u.kind.credit_cost() as f32)
+            .sum();
+        ((my_value + self.my_lost_value - self.enemy_killed_value) / 90.0).max(0.0)
+    }
+
+    pub fn enemy_power_est(&self, tick: u32) -> f32 {
+        self.enemy_seen
+            .values()
+            .filter(|s| tick.saturating_sub(s.tick) <= 1400)
+            .map(|s| unit_power(s.kind) * if s.fortified { 1.4 } else { 1.0 })
+            .sum()
+    }
+
+    /// Count of remembered enemy units of `kind` seen within the last ~70 seconds.
+    pub fn enemy_count_est(&self, tick: u32, kind: UnitKind) -> usize {
+        self.enemy_seen
+            .values()
+            .filter(|s| s.kind == kind && tick.saturating_sub(s.tick) <= 1400)
+            .count()
+    }
+
+    /// Enemy power (live + sightings in the last 10s) within `r` tiles of `(x, z)`.
+    pub fn enemy_power_near(&self, tick: u32, x: f32, z: f32, r: f32) -> f32 {
+        self.enemy_seen
+            .values()
+            .filter(|s| tick.saturating_sub(s.tick) <= 200 && dist_sq(s.x, s.z, x, z) < r * r)
+            .map(|s| unit_power(s.kind) * if s.fortified { 1.6 } else { 1.0 })
+            .sum()
+    }
 }
 
 impl TacticalMemory {
@@ -92,6 +165,67 @@ impl TacticalMemory {
             let alive: HashSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
             self.last_order_tick.retain(|id, _| alive.contains(id));
         }
+
+        // 4b. Threat memory: record every visible enemy unit; forget stale / disproven sightings.
+        for e in &obs.enemy_units {
+            self.enemy_seen.insert(
+                e.id,
+                SeenEnemy {
+                    kind: e.kind,
+                    x: e.x,
+                    z: e.z,
+                    tick: obs.tick,
+                    fortified: e.is_fortified() || e.is_garrisoned(),
+                },
+            );
+        }
+        let now = obs.tick;
+        // Kill detection: a recently-seen enemy whose last spot is still in live vision next to
+        // our forces has almost certainly died -> book the kill and drop it from threat memory.
+        let mut killed: Vec<u32> = Vec::new();
+        for (&id, s) in &self.enemy_seen {
+            if s.tick == now || now.saturating_sub(s.tick) > 24 || s.kind == UnitKind::Engineer {
+                continue;
+            }
+            if obs.fow_at(s.x, s.z) != rts_sim::FowState::Visible {
+                continue;
+            }
+            let near_ours = obs
+                .my_units
+                .iter()
+                .chain(obs.ally_units.iter())
+                .any(|u| u.kind != UnitKind::Engineer && dist_sq(u.x, u.z, s.x, s.z) < 26.0 * 26.0);
+            if near_ours {
+                killed.push(id);
+            }
+        }
+        for id in killed {
+            if let Some(s) = self.enemy_seen.remove(&id) {
+                self.enemy_killed_value += s.kind.credit_cost() as f32 * 0.85;
+            }
+        }
+        // Own combat losses (exact).
+        let mut cur: HashMap<u32, UnitKind> = HashMap::with_capacity(obs.my_units.len());
+        for u in &obs.my_units {
+            cur.insert(u.id, u.kind);
+        }
+        for (id, k) in &self.my_units_prev {
+            if *k != UnitKind::Engineer && !cur.contains_key(id) {
+                self.my_lost_value += k.credit_cost() as f32;
+            }
+        }
+        self.my_units_prev = cur;
+        self.enemy_seen.retain(|_, s| {
+            let age = now.saturating_sub(s.tick);
+            if age > 2400 {
+                return false;
+            }
+            // Last-seen spot is in live vision but the unit is gone (moved or died): decay faster.
+            if age > 60 && !s.kind.is_air() && obs.fow_at(s.x, s.z) == rts_sim::FowState::Visible {
+                return age <= 400;
+            }
+            true
+        });
 
         // 5. Record visible enemy production buildings in memory, and remove cleared ones in live vision
         for eb in &obs.enemy_buildings {
@@ -173,36 +307,42 @@ impl TacticalMemory {
             self.committed_sector = Some((nx, nz, obs.tick));
         }
 
-        // 7. Per-wave reserve release (prevents 1-by-1 trickle feeding!)
+        // 7. Power-aware wave commit + tactical retreat (FoW-fair threat memory).
+        //    Never commit the base defense just because a scout poked us, never trickle units
+        //    into a superior defended position, and pull a losing wave back home to regroup.
+        let _ = genome;
         let alive_ids: HashSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
         self.committed_attackers.retain(|id| alive_ids.contains(id));
 
         let mut reserve_ids: Vec<u32> = Vec::new();
-        let mut reserve_power = 0usize;
-        let mut reserve_tanks = 0usize;
+        let mut reserve_power = 0.0_f32;
+        let mut committed_power = 0.0_f32;
+        let (mut csx, mut csz, mut ccnt) = (0.0_f32, 0.0_f32, 0usize);
         for u in &obs.my_units {
-            if self.committed_attackers.contains(&u.id) || u.is_garrisoned() {
+            if u.is_garrisoned() {
                 continue;
             }
-            match u.kind {
-                UnitKind::Infantry => {
-                    reserve_ids.push(u.id);
-                    reserve_power += 1;
-                }
-                UnitKind::Tank => {
-                    reserve_ids.push(u.id);
-                    reserve_power += 3;
-                    reserve_tanks += 1;
-                }
+            let hp_frac = (u.hp / u.max_hp.max(1.0)).clamp(0.0, 1.0);
+            let p = match u.kind {
+                UnitKind::Infantry => 1.0,
+                UnitKind::Tank => unit_power(UnitKind::Tank) * (0.4 + 0.6 * hp_frac),
                 UnitKind::Helicopter if u.rocket_count > 0 => {
-                    reserve_ids.push(u.id);
-                    reserve_power += 3;
+                    unit_power(UnitKind::Helicopter) * (0.4 + 0.6 * hp_frac)
                 }
-                _ => {}
+                _ => continue,
+            };
+            if self.committed_attackers.contains(&u.id) {
+                committed_power += p;
+                csx += u.x;
+                csz += u.z;
+                ccnt += 1;
+            } else {
+                reserve_ids.push(u.id);
+                reserve_power += p;
             }
         }
-        let enemy_base_known =
-            !obs.enemy_buildings.is_empty() || !self.remembered_enemy_buildings.is_empty();
+        let (hx, hz) = self.home(obs);
+
         let has_factory = obs
             .my_buildings
             .iter()
@@ -212,77 +352,76 @@ impl TacticalMemory {
             .iter()
             .any(|b| b.kind == BuildingKind::Helipad && b.is_complete());
         let has_t2 = has_factory || has_helipad;
-        let committed_tanks_alive = obs
+        let near_cap = (obs.economy.unit_count as usize) * 4 >= (obs.economy.unit_cap as usize) * 3;
+        let enemy_power = self.enemy_power_est(obs.tick);
+        let margin = 1.3 + 0.1 * (self.retreats.min(4) as f32);
+        let base_need = if has_t2 { 16.0 } else { 12.0 };
+        let need = (enemy_power * margin + 2.0)
+            .max(base_need)
+            .max(self.enemy_army_prior(obs) * 1.1);
+
+        // 7a. Tactical retreat: the committed wave is outgunned near its centroid (or has been
+        //     whittled down far below a viable strike force) -> regroup at home.
+        if ccnt > 0 {
+            let cx = csx / ccnt as f32;
+            let cz = csz / ccnt as f32;
+            let far_from_home = dist_sq(cx, cz, hx, hz) > 45.0 * 45.0;
+            let local_enemy = self.enemy_power_near(obs.tick, cx, cz, 30.0);
+            let local_mine: f32 = obs
+                .my_units
+                .iter()
+                .chain(obs.ally_units.iter())
+                .filter(|u| !u.is_garrisoned() && dist_sq(u.x, u.z, cx, cz) < 32.0 * 32.0)
+                .map(|u| unit_power(u.kind) * (0.4 + 0.6 * (u.hp / u.max_hp.max(1.0)).clamp(0.0, 1.0)))
+                .sum();
+            let outgunned = local_enemy > local_mine * 1.25 + 1.0;
+            let depleted = committed_power + reserve_power * 0.5 < need * 0.55;
+            if outgunned || depleted {
+                self.committed_attackers.clear();
+                self.retreat_until = obs.tick + if outgunned && far_from_home { 400 } else { 200 };
+                if outgunned && far_from_home {
+                    self.retreats = self.retreats.saturating_add(1);
+                }
+                self.wave_state_tick = obs.tick;
+                return;
+            }
+        }
+
+        if obs.tick < self.retreat_until || reserve_ids.is_empty() {
+            return;
+        }
+        // Never launch a new wave while our own base is still being raided: defend first.
+        let base_raided = obs.enemy_units.iter().any(|e| {
+            e.kind != UnitKind::Engineer
+                && obs
+                    .my_buildings
+                    .iter()
+                    .any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 40.0 * 40.0)
+        });
+        if base_raided && committed_power <= 0.0 {
+            return;
+        }
+
+        let total_power = reserve_power + committed_power;
+        let waited = obs.tick.saturating_sub(self.wave_state_tick);
+
+        let reserve_tanks = obs
             .my_units
             .iter()
-            .filter(|u| u.kind == UnitKind::Tank && self.committed_attackers.contains(&u.id))
+            .filter(|u| u.kind == UnitKind::Tank && !self.committed_attackers.contains(&u.id))
             .count();
-        let waited_long = obs.tick.saturating_sub(self.wave_state_tick)
-            >= if genome.strategy_version >= 1 && has_factory {
-                genome.wave_max_wait_ticks.max(480)
-            } else {
-                genome.wave_max_wait_ticks
-            };
-        let waited_follow_up = if genome.strategy_version >= 1 && has_factory {
-            // Never trickle lone Tanks! Wait for a cohesive armor+infantry wave.
-            enemy_base_known
-                && obs.tick.saturating_sub(self.wave_state_tick) >= 440
-                && (reserve_tanks >= 2 || reserve_power >= 8)
+        let go = if committed_power > 0.0 {
+            // Reinforce an active wave only in meaningful packets (no lone-unit trickle).
+            total_power >= need * 0.8 && reserve_power >= 4.0
+        } else if !has_t2 {
+            // Pre-tech: only an overwhelming infantry mass may leave home.
+            total_power >= need.max(enemy_power * 1.5 + 3.0)
         } else {
-            enemy_base_known
-                && obs.tick.saturating_sub(self.wave_state_tick)
-                    >= (genome.wave_max_wait_ticks * 3 / 5).max(80)
+            total_power >= need
+                || (near_cap && total_power >= (enemy_power * 1.1 + 3.0).max(need * 0.8))
+                || (waited >= 3000 && reserve_tanks >= 2 && total_power >= need * 0.85)
         };
-        let near_cap = (obs.economy.unit_count as usize) * 4 >= (obs.economy.unit_cap as usize) * 3;
-        let team_under_attack = genome.strategy_version >= 1
-            && obs.enemy_units.iter().any(|e| {
-                obs.my_buildings
-                    .iter()
-                    .chain(obs.ally_buildings.iter())
-                    .any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 48.0 * 48.0)
-            });
-        let small_map = obs.map_width.min(obs.map_height) <= 210;
-        let enough_for_wave = if genome.strategy_version >= 3 {
-            if !has_t2 {
-                // Fast-Factory opening discipline: hold our 2-4 opening Infantry defensively
-                // (never feed them into enemy defenders pre-Factory!) unless base is under attack
-                // or we massed a real Infantry push (8+ power).
-                (team_under_attack && reserve_power >= 1)
-                    || reserve_power >= 8
-                    || (near_cap && reserve_power >= 4)
-            } else {
-                // Strike sharply with 2+ Tank timing wave as soon as Factory comes online,
-                // or reinforce an already-active 2+ Tank spearhead!
-                (team_under_attack && reserve_power >= 1)
-                    || (reserve_tanks >= genome.wave_tanks_threshold && reserve_power >= 7)
-                    || reserve_tanks >= 3
-                    || reserve_power >= genome.wave_power_threshold
-                    || (committed_tanks_alive >= 2 && reserve_power >= 4)
-                    || (near_cap && reserve_power >= 3)
-                    || (waited_long && (reserve_tanks >= 1 || reserve_power >= 6))
-            }
-        } else if genome.strategy_version >= 1 && has_factory {
-            (team_under_attack && reserve_power >= 1)
-                || (reserve_tanks >= genome.wave_tanks_threshold && reserve_power >= 7)
-                || reserve_tanks >= 3
-                || reserve_power >= genome.wave_power_threshold.max(11)
-                || (near_cap && reserve_power >= 3)
-                || ((waited_long || waited_follow_up) && reserve_power >= 3)
-        } else if genome.strategy_version >= 2 && small_map && !has_factory {
-            // On compact rush maps, hold opening Infantry defensively until we have a real pack
-            // (or defend immediately if our base is attacked) instead of bleeding 1-by-1 mid-map.
-            (team_under_attack && reserve_power >= 1)
-                || reserve_power >= 7
-                || (waited_long && reserve_power >= 5)
-        } else {
-            (team_under_attack && reserve_power >= 1)
-                || reserve_power >= genome.wave_power_threshold
-                || reserve_tanks >= genome.wave_tanks_threshold
-                || (enemy_base_known && reserve_power >= genome.wave_known_base_power)
-                || (near_cap && reserve_power >= 2)
-                || ((waited_long || waited_follow_up) && reserve_power >= 1)
-        };
-        if enough_for_wave {
+        if go {
             for id in reserve_ids {
                 self.committed_attackers.insert(id);
             }
@@ -341,9 +480,24 @@ pub fn micro_engineers(
     }
 
     // 1. Construct needed production building (Barracks -> Factory -> Helipad)
+    //    Early-fail detection: the sim silently drops a BuildOrder whose Engineer arrives before
+    //    we can afford it (or on a blocked site). An idle builder means the order is gone.
+    if let Some(pb) = mem.pending_build {
+        let builder_idle = engineers
+            .iter()
+            .find(|e| e.id == pb.engineer_id)
+            .is_some_and(|e| !e.is_busy && !e.is_moving());
+        if builder_idle && obs.tick.saturating_sub(pb.issued_tick) > 24 {
+            mem.pending_build = None;
+            if obs.economy.credits >= pb.kind.credit_cost() as f32 {
+                mem.build_retry_count = mem.build_retry_count.wrapping_add(1);
+            }
+        }
+    }
     if mem.pending_build.is_none() {
-        if let Some((bkind, min_credits)) = desired_next_building(obs, focus, allow_full_tech, genome) {
-            if obs.economy.credits >= min_credits {
+        if let Some((bkind, _)) = desired_next_building(obs, focus, allow_full_tech, genome) {
+            let cost = bkind.credit_cost() as f32;
+            if obs.economy.credits >= cost - 320.0 {
                 if let Some(builder) = engineers
                     .iter()
                     .filter(|e| !assigned.contains(&e.id))
@@ -364,6 +518,12 @@ pub fn micro_engineers(
                         obs.player_id,
                         mem.build_retry_count,
                     ) {
+                        // Dispatch so the Engineer arrives just as we can afford it.
+                        let travel_s = dist_sq(builder.x, builder.z, bx, bz).sqrt() / 3.6;
+                        let travel_credits = (travel_s - 1.5).max(0.0) * 10.0 * 0.85;
+                        if obs.economy.credits + travel_credits < cost {
+                            // keep saving
+                        } else {
                         out_cmds.push(PlayerCommand::BuildOrder {
                             player_id: obs.player_id,
                             engineer_id: builder.id,
@@ -381,6 +541,7 @@ pub fn micro_engineers(
                         });
                         mem.last_order_tick.insert(builder.id, obs.tick);
                         assigned.insert(builder.id);
+                        }
                     }
                 }
             }
@@ -404,6 +565,71 @@ pub fn micro_engineers(
         };
         score(a).total_cmp(&score(b))
     });
+
+    // 1b. Engineer preservation: any Engineer with hostile combat units bearing down flees
+    //     (unless our local force clearly dominates), so we stop bleeding 100 cr Engineers.
+    for eng in &engineers {
+        let mut tx = 0.0_f32;
+        let mut tz = 0.0_f32;
+        let mut n = 0usize;
+        let mut enemy_local = 0.0_f32;
+        for e in &obs.enemy_units {
+            if e.kind == UnitKind::Engineer {
+                continue;
+            }
+            let r = if e.kind == UnitKind::Tank { 22.0 } else { 15.0 };
+            if dist_sq(e.x, e.z, eng.x, eng.z) < r * r {
+                tx += e.x;
+                tz += e.z;
+                n += 1;
+                enemy_local += unit_power(e.kind);
+            }
+        }
+        if n == 0 {
+            continue;
+        }
+        let my_local: f32 = obs
+            .my_units
+            .iter()
+            .chain(obs.ally_units.iter())
+            .filter(|u| dist_sq(u.x, u.z, eng.x, eng.z) < 16.0 * 16.0)
+            .map(|u| unit_power(u.kind))
+            .sum();
+        if my_local >= enemy_local * 2.0 + 1.0 {
+            continue;
+        }
+        let since = obs
+            .tick
+            .saturating_sub(mem.last_order_tick.get(&eng.id).copied().unwrap_or(0));
+        if since >= 16 {
+            let ex = tx / n as f32;
+            let ez = tz / n as f32;
+            let ax = eng.x - ex;
+            let az = eng.z - ez;
+            let ad = (ax * ax + az * az).sqrt().max(0.5);
+            // Blend "away from threat" with "toward home" (if home is not where the threat is).
+            let (mut dx, mut dz) = (ax / ad, az / ad);
+            let hx = home_x - eng.x;
+            let hz = home_z - eng.z;
+            let hd = (hx * hx + hz * hz).sqrt();
+            if hd > 12.0 && (hx * dx + hz * dz) / hd > -0.2 {
+                dx = dx * 0.6 + (hx / hd) * 0.4;
+                dz = dz * 0.6 + (hz / hd) * 0.4;
+            }
+            let rx = (eng.x + dx * 16.0).clamp(6.0, obs.map_width as f32 - 6.0);
+            let rz = (eng.z + dz * 16.0).clamp(6.0, obs.map_height as f32 - 6.0);
+            let (fx, fz) = obs.find_nearest_fair_passable(UnitKind::Engineer, rx, rz, 8);
+            out_cmds.push(PlayerCommand::Move {
+                player_id: obs.player_id,
+                unit_ids: vec![eng.id],
+                x: fx,
+                z: fz,
+                shift_queue: false,
+            });
+            mem.last_order_tick.insert(eng.id, obs.tick);
+        }
+        assigned.insert(eng.id);
+    }
 
     for (eng_idx, eng) in engineers.iter().enumerate() {
         if assigned.contains(&eng.id) {
