@@ -305,23 +305,39 @@ export async function runOpeningBuild(ctx) {
     }
   }
 
-  // 2. Press 'B' for Barracks build ghost & hover valid open ground near Engineer
+  // 2. Press 'B' for Barracks build ghost & test blocked site (forest) first, then valid open ground
   await session.page.keyboard.press('KeyB');
   await session.waitFrames(2);
 
-  // Try candidate offsets around Engineer to find both a blocked spot (if nearby) and a valid open spot
-  let placed = false;
-  const candidateOffsets = [
-    [6, 0],
-    [0, 6],
-    [-6, 0],
-    [0, -6],
-    [7, 5],
-    [-7, 5],
-    [8, -4],
-  ];
+  const creditsBeforeBlocked = (await getEntitiesInfo(session.page)).status.credits;
+  // Click clearly blocked forest/edge location (+14, -10 from engineer near tree line)
+  const blockedPt = await projectWorld(session.page, eng.x + 12, 0.2, eng.z - 12);
+  if (blockedPt && blockedPt.visible && blockedPt.x > 60 && blockedPt.x < 1220 && blockedPt.y > 90 && blockedPt.y < 560) {
+    await session.page.mouse.move(blockedPt.x, blockedPt.y);
+    await session.waitFrames(2);
+    await session.page.mouse.click(blockedPt.x, blockedPt.y, { button: 'left' });
+    await session.waitFrames(2);
+    const afterBlocked = await getEntitiesInfo(session.page);
+    result.metrics.blockedBuildAttempt = {
+      screen: blockedPt,
+      buildingsAfter: afterBlocked.ownedBuildings.length,
+      creditsDelta: Math.round((afterBlocked.status.credits ?? 0) - (creditsBeforeBlocked ?? 0)),
+    };
+    if (afterBlocked.ownedBuildings.length > 0) {
+      addFinding(
+        result,
+        'P1',
+        '@web-frontend',
+        'BLOCKED_BUILD_ALLOWED',
+        `Build placement [B] on blocked forest site unexpectedly placed a building`
+      );
+    }
+    // Re-arm B if needed
+    await session.page.keyboard.press('KeyB');
+    await session.waitFrames(2);
+  }
 
-  // First test hovering & clicking a clearly blocked spot if we can find forest/cliff nearby, or just capture build ghost
+  // Hover valid open ground near Engineer and capture build ghost
   const ghostPt = await projectWorld(session.page, eng.x + 6, 0.2, eng.z);
   if (ghostPt && ghostPt.visible) {
     await session.page.mouse.move(ghostPt.x, ghostPt.y);
@@ -337,6 +353,16 @@ export async function runOpeningBuild(ctx) {
   result.screenshots.push(path.join(outDir, 'opening_build_ghost.png'));
 
   const creditsBefore = (await getEntitiesInfo(session.page)).status.credits;
+  let placed = false;
+  const candidateOffsets = [
+    [6, 0],
+    [0, 6],
+    [-6, 0],
+    [0, -6],
+    [7, 5],
+    [-7, 5],
+    [8, -4],
+  ];
 
   for (const [dx, dz] of candidateOffsets) {
     const pt = await projectWorld(session.page, eng.x + dx, 0.2, eng.z + dz);
@@ -430,8 +456,14 @@ export async function runForestGarrisonAmbush(ctx) {
 
   await setPaused(session, true);
   const info0 = await getEntitiesInfo(session.page);
-  const infs = info0.ownedUnits.filter((u) => u.kind === UnitKind.Infantry);
-  const c0 = centroid(infs.length > 0 ? infs : info0.ownedUnits) ?? { x: 128, z: 128 };
+  // Only target un-garrisoned Infantry for field click-pick & [F] fortify tests
+  const fieldInfs = info0.ownedUnits.filter(
+    (u) => u.kind === UnitKind.Infantry && (u.flags & UnitFlags.Garrisoned) === 0
+  );
+  const unfortifiedInfs = fieldInfs.filter(
+    (u) => (u.flags & (UnitFlags.Fortified | UnitFlags.Fortifying)) === 0
+  );
+  const c0 = centroid(fieldInfs.length > 0 ? fieldInfs : info0.ownedUnits) ?? { x: 128, z: 128 };
   await session.page.evaluate(({ x, z }) => window.__RTS__.setZoom(24, x, z), c0);
   await session.waitFrames(3);
 
@@ -446,14 +478,14 @@ export async function runForestGarrisonAmbush(ctx) {
   );
   result.screenshots.push(path.join(outDir, 'forest_garrison_t0.png'));
 
-  // Click-select an Infantry and press F to test real Fortify toggle
-  if (infs.length > 0) {
-    const targetInf = infs[0];
-    const pt = await projectWorld(session.page, targetInf.x, 0.5, targetInf.z);
+  // Click-select an un-garrisoned, unfortified Infantry and press F to test real Fortify toggle
+  const targetInf = unfortifiedInfs[0] ?? fieldInfs[0];
+  if (targetInf) {
+    const pt = await projectWorld(session.page, targetInf.x, 0.55, targetInf.z);
     if (pt && pt.visible) {
       await realClickScreen(session, pt.x, pt.y, 'left');
       const sel = await getSelectedSummary(session.page);
-      result.metrics.infantryClickPick = { screen: pt, sel };
+      result.metrics.infantryClickPick = { targetInf, screen: pt, sel };
       const selCount = sel?.unitCount ?? sel?.selectedCount ?? sel?.count ?? 0;
       if (selCount < 1) {
         addFinding(
@@ -461,7 +493,7 @@ export async function runForestGarrisonAmbush(ctx) {
           'P1',
           '@web-frontend',
           'INFANTRY_CLICK_PICK_FAILED',
-          `Click on Infantry at (${pt.x.toFixed(1)}, ${pt.y.toFixed(1)}) selected ${selCount} units`
+          `Click on un-garrisoned Infantry #${targetInf.entityId} at (${pt.x.toFixed(1)}, ${pt.y.toFixed(1)}) selected ${selCount} units`
         );
       } else {
         await session.page.keyboard.press('KeyF');
