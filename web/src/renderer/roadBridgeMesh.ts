@@ -193,6 +193,67 @@ function sampleTerrainSafe(
 }
 
 /**
+ * Returns true if point (px, pz) falls inside the asphalt of a NON-adjacent segment of the SAME road
+ * (eliminates '+' white curb crosshairs at sharp 45°/90° polyline elbows!).
+ */
+function isPointInSelfRoadOtherSegment(
+  px: number,
+  pz: number,
+  segIdx: number,
+  pts: readonly [number, number][],
+  halfW: number
+): boolean {
+  for (let j = 0; j < pts.length - 1; j++) {
+    if (Math.abs(j - segIdx) <= 1) continue;
+    const [ax, az] = pts[j];
+    const [bx, bz] = pts[j + 1];
+    const dx = bx - ax;
+    const dz = bz - az;
+    const len2 = dx * dx + dz * dz;
+    if (len2 < 1e-6) continue;
+    const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / len2));
+    const d = Math.hypot(px - (ax + dx * t), pz - (az + dz * t));
+    if (d <= halfW) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true if (px, pz) sits within a zebra crosswalk band (so road centerlines break cleanly!).
+ */
+function isPointNearCrosswalk(
+  px: number,
+  pz: number,
+  crosswalks: readonly CrosswalkMarker[]
+): boolean {
+  for (let i = 0; i < crosswalks.length; i++) {
+    const cw = crosswalks[i];
+    const ux = Math.cos(cw.angle_rad);
+    const uz = Math.sin(cw.angle_rad);
+    const dx = px - cw.x;
+    const dz = pz - cw.z;
+    const along = Math.abs(dx * ux + dz * uz);
+    const across = Math.abs(-dx * uz + dz * ux);
+    if (along <= 1.25 && across <= cw.width * 0.65) return true;
+  }
+  return false;
+}
+
+/**
+ * Catmull-Rom 1D interpolation between p1 and p2 given neighbors p0, p3.
+ */
+function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (
+    0.5 *
+    (2 * p1 +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+  );
+}
+/**
  * Computes road ribbon height at (x, z), keeping dry roads cleanly above ground and never dipping
  * into river troughs near bridge ramps.
  */
@@ -451,14 +512,20 @@ function appendRoadPolyline(
 
     const curbH = 0.075;
     const skirtDrop = 0.16;
+    const lMidX = (clx0 + clx1) * 0.5;
+    const lMidZ = (clz0 + clz1) * 0.5;
+    const rMidX = (crx0 + crx1) * 0.5;
+    const rMidZ = (crz0 + crz1) * 0.5;
     const leftEdgeBlocked =
       inJunction ||
       inBridgeRamp ||
-      isPointInOtherPavedRoad((clx0 + clx1) * 0.5, (clz0 + clz1) * 0.5, roadIdx, allRoads);
+      isPointInOtherPavedRoad(lMidX, lMidZ, roadIdx, allRoads) ||
+      isPointInSelfRoadOtherSegment(lMidX, lMidZ, i, pts, halfW * 0.96);
     const rightEdgeBlocked =
       inJunction ||
       inBridgeRamp ||
-      isPointInOtherPavedRoad((crx0 + crx1) * 0.5, (crz0 + crz1) * 0.5, roadIdx, allRoads);
+      isPointInOtherPavedRoad(rMidX, rMidZ, roadIdx, allRoads) ||
+      isPointInSelfRoadOtherSegment(rMidX, rMidZ, i, pts, halfW * 0.96);
 
     if (!leftEdgeBlocked) {
       // Left curb top (+Y) + outer vertical edge (+left normal)
@@ -508,10 +575,12 @@ function appendRoadPolyline(
     const shoulderInset0 = (halfW - 0.22) * miterScale[i];
     const shoulderInset1 = (halfW - 0.22) * miterScale[i + 1];
     const lineHalfW = 0.065;
+    const nearCrosswalk = isPointNearCrosswalk(mx, mz, road.crosswalks);
 
-    // Subtle pale white shoulder lines on Highways (skip inside bridge ramp where bridge owns shoulder lines)
+    // Subtle pale white shoulder lines on Highways (skip inside bridge ramp & sharp self-bends!)
     if (isHighway) {
       if (!inBridgeRamp) for (const side of [-1, 1]) {
+        if ((side > 0 && leftEdgeBlocked) || (side < 0 && rightEdgeBlocked)) continue;
         const s0 = shoulderInset0 * side;
         const s1 = shoulderInset1 * side;
         const a0x = pts[i][0] + leftX[i] * (s0 + lineHalfW * 0.7);
@@ -533,8 +602,8 @@ function appendRoadPolyline(
           0.78, 0.79, 0.80
         );
       }
-      // Classic RA2 Highway Double-Yellow Centerline
-      for (const off of [-0.11, 0.11]) {
+      // Classic RA2 Highway Double-Yellow Centerline (break cleanly at crosswalks!)
+      if (!nearCrosswalk) for (const off of [-0.11, 0.11]) {
         const o0 = off * miterScale[i];
         const o1 = off * miterScale[i + 1];
         const a0x = pts[i][0] + leftX[i] * (o0 + 0.05);
@@ -554,8 +623,8 @@ function appendRoadPolyline(
           0.88, 0.72, 0.22
         );
       }
-    } else {
-      // Crisp dashed white centerline for Urban Streets
+    } else if (!nearCrosswalk) {
+      // Crisp dashed white centerline for Urban Streets (never paints over zebra crosswalks!)
       const dashPhase = ((cumDist[i] + cumDist[i + 1]) * 0.5) % 2.8;
       if (dashPhase < 1.45) {
         const a0x = pts[i][0] + leftX[i] * lineHalfW;
@@ -697,16 +766,17 @@ function appendUrbanPlaza(
     toWorld(hx + 0.36, -hz - 0.36),
   ];
 
+  const minPlazaY = WATER_LEVEL_Y + 0.72;
   for (let e = 0; e < 4; e++) {
     const next = (e + 1) & 3;
     const [ix0, iz0] = corners[e];
     const [ix1, iz1] = corners[next];
     const [ox0, oz0] = outerCorners[e];
     const [ox1, oz1] = outerCorners[next];
-    const iy0 = sampleTerrainSafe(ix0, iz0, mapWidth, mapHeight, heights) + 0.115;
-    const iy1 = sampleTerrainSafe(ix1, iz1, mapWidth, mapHeight, heights) + 0.115;
-    const oy0 = iy0 - 0.32;
-    const oy1 = iy1 - 0.32;
+    const iy0 = Math.max(minPlazaY, sampleTerrainSafe(ix0, iz0, mapWidth, mapHeight, heights)) + 0.115;
+    const iy1 = Math.max(minPlazaY, sampleTerrainSafe(ix1, iz1, mapWidth, mapHeight, heights)) + 0.115;
+    const oy0 = iy0 - 0.36;
+    const oy1 = iy1 - 0.36;
     const outNx = (ox0 + ox1) * 0.5 - plaza.x;
     const outNz = (oz0 + oz1) * 0.5 - plaza.z;
     pushQuad(
@@ -730,8 +800,8 @@ function appendUrbanPlaza(
 }
 
 /**
- * Builds 3D Cut-Stone Ashlar Masonry River Seawalls with bright concrete coping stones
- * along every river spline segment marked `UrbanSeawall` (RA2 Ref #07 Liberty Island style!).
+ * Builds smooth Catmull-Rom 3D Cut-Stone Ashlar Masonry River Seawalls with weathered stone
+ * coping & clean masonry end-caps along every river segment marked `UrbanSeawall`!
  */
 function appendUrbanSeawalls(
   river: RiverSpline,
@@ -742,16 +812,49 @@ function appendUrbanSeawalls(
   seawallBuilder: MeshBuilder,
   curbBuilder: MeshBuilder
 ): void {
-  const pts = river.points;
-  if (pts.length < 2) return;
+  const raw = river.points;
+  if (raw.length < 2) return;
 
-  // Compute smooth per-node left bank normals
-  const n = pts.length;
+  // Subdivide river spline smoothly with Catmull-Rom so seawalls curve gracefully with zero kinks!
+  interface DenseRiverPt {
+    x: number;
+    z: number;
+    hw: number;
+    seawall: boolean;
+  }
+  const dense: DenseRiverPt[] = [];
+  const SUBDIV = 5;
+  for (let i = 0; i < raw.length - 1; i++) {
+    const p0 = raw[Math.max(0, i - 1)];
+    const p1 = raw[i];
+    const p2 = raw[i + 1];
+    const p3 = raw[Math.min(raw.length - 1, i + 2)];
+    const segSeawall = p1.bank_style === 'UrbanSeawall' && p2.bank_style === 'UrbanSeawall';
+    const steps = SUBDIV;
+    for (let s = 0; s < steps; s++) {
+      const t = s / steps;
+      dense.push({
+        x: catmullRom(p0.x, p1.x, p2.x, p3.x, t),
+        z: catmullRom(p0.z, p1.z, p2.z, p3.z, t),
+        hw: p1.half_width + (p2.half_width - p1.half_width) * t,
+        seawall: segSeawall,
+      });
+    }
+  }
+  const lastRaw = raw[raw.length - 1];
+  dense.push({
+    x: lastRaw.x,
+    z: lastRaw.z,
+    hw: lastRaw.half_width,
+    seawall: lastRaw.bank_style === 'UrbanSeawall',
+  });
+
+  const n = dense.length;
   const nxArr = new Float32Array(n);
   const nzArr = new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    const p0 = pts[Math.max(0, i - 1)];
-    const p1 = pts[Math.min(n - 1, i + 1)];
+    const p0 = dense[Math.max(0, i - 1)];
+    const p1 = dense[Math.min(n - 1, i + 1)];
     const dx = p1.x - p0.x;
     const dz = p1.z - p0.z;
     const len = Math.hypot(dx, dz) || 1;
@@ -759,101 +862,135 @@ function appendUrbanSeawalls(
     nzArr[i] = dx / len;
   }
 
-  let runDist = 0;
-  for (let i = 0; i < n - 1; i++) {
-    const a = pts[i];
-    const b = pts[i + 1];
-    const segLen = Math.hypot(b.x - a.x, b.z - a.z);
-    if (a.bank_style !== 'UrbanSeawall' && b.bank_style !== 'UrbanSeawall') {
-      runDist += segLen;
-      continue;
-    }
+  const copeW = 0.88;
+  for (const side of [1, -1]) {
+    let runDist = 0;
+    let prevActive = false;
+    let prevBx = 0;
+    let prevBz = 0;
+    let prevIx = 0;
+    let prevIz = 0;
+    let prevTopY = 0;
+    let prevTanX = 0;
+    let prevTanZ = 0;
 
-    const steps = Math.max(1, Math.ceil(segLen / 1.5));
-    for (let s = 0; s < steps; s++) {
-      const t0 = s / steps;
-      const t1 = (s + 1) / steps;
-      const cx0 = a.x + (b.x - a.x) * t0;
-      const cz0 = a.z + (b.z - a.z) * t0;
-      const cx1 = a.x + (b.x - a.x) * t1;
-      const cz1 = a.z + (b.z - a.z) * t1;
-      const hw0 = a.half_width + (b.half_width - a.half_width) * t0;
-      const hw1 = a.half_width + (b.half_width - a.half_width) * t1;
+    for (let i = 0; i < n - 1; i++) {
+      const a = dense[i];
+      const b = dense[i + 1];
+      const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+      const bx0 = a.x + nxArr[i] * a.hw * side;
+      const bz0 = a.z + nzArr[i] * a.hw * side;
+      const bx1 = b.x + nxArr[i + 1] * b.hw * side;
+      const bz1 = b.z + nzArr[i + 1] * b.hw * side;
+      const midX = (bx0 + bx1) * 0.5;
+      const midZ = (bz0 + bz1) * 0.5;
 
-      const lx0 = nxArr[i] + (nxArr[i + 1] - nxArr[i]) * t0;
-      const lz0 = nzArr[i] + (nzArr[i + 1] - nzArr[i]) * t0;
-      const lLen0 = Math.hypot(lx0, lz0) || 1;
-      const lx1 = nxArr[i] + (nxArr[i + 1] - nxArr[i]) * t1;
-      const lz1 = nzArr[i] + (nzArr[i + 1] - nzArr[i]) * t1;
-      const lLen1 = Math.hypot(lx1, lz1) || 1;
-      const ux0 = lx0 / lLen0;
-      const uz0 = lz0 / lLen0;
-      const ux1 = lx1 / lLen1;
-      const uz1 = lz1 / lLen1;
+      const active =
+        a.seawall &&
+        !isPointInAnyBridge(midX, midZ, bridges, 1.1, 0.52, false);
 
-      const u0 = (runDist + segLen * t0) * 0.25;
-      const u1 = (runDist + segLen * t1) * 0.25;
+      if (!active) {
+        // Cap end of previous seawall run cleanly into riverbank
+        if (prevActive) {
+          pushQuad(
+            seawallBuilder,
+            prevBx, WALL_BOTTOM_Y, prevBz, 0, 0,
+            prevIx, WALL_BOTTOM_Y, prevIz, 0.35, 0,
+            prevIx, prevTopY, prevIz, 0.35, 1,
+            prevBx, prevTopY, prevBz, 0, 1,
+            0.88, 0.88, 0.88, 1, 1, 1, 1,
+            prevTanX, 0, prevTanZ
+          );
+        }
+        prevActive = false;
+        runDist += segLen;
+        continue;
+      }
 
-      // Left (+1) and Right (-1) riverbanks
-      for (const side of [1, -1]) {
-        const bx0 = cx0 + ux0 * hw0 * side;
-        const bz0 = cz0 + uz0 * hw0 * side;
-        const bx1 = cx1 + ux1 * hw1 * side;
-        const bz1 = cz1 + uz1 * hw1 * side;
+      const landX0 = a.x + nxArr[i] * (a.hw + 1.5) * side;
+      const landZ0 = a.z + nzArr[i] * (a.hw + 1.5) * side;
+      const landX1 = b.x + nxArr[i + 1] * (b.hw + 1.5) * side;
+      const landZ1 = b.z + nzArr[i + 1] * (b.hw + 1.5) * side;
+      const topY0 = Math.max(WATER_LEVEL_Y + 0.86, sampleTerrainSafe(landX0, landZ0, mapWidth, mapHeight, heights) + 0.14);
+      const topY1 = Math.max(WATER_LEVEL_Y + 0.86, sampleTerrainSafe(landX1, landZ1, mapWidth, mapHeight, heights) + 0.14);
 
-        const midX = (bx0 + bx1) * 0.5;
-        const midZ = (bz0 + bz1) * 0.5;
-        // Stop cleanly where a bridge abutment joins the seawall!
-        if (isPointInAnyBridge(midX, midZ, bridges, 1.2, 0.52)) continue;
+      const ix0 = a.x + nxArr[i] * (a.hw + copeW) * side;
+      const iz0 = a.z + nzArr[i] * (a.hw + copeW) * side;
+      const ix1 = b.x + nxArr[i + 1] * (b.hw + copeW) * side;
+      const iz1 = b.z + nzArr[i + 1] * (b.hw + copeW) * side;
 
-        // Sample land elevation slightly inland behind the seawall
-        const landX0 = cx0 + ux0 * (hw0 + 1.5) * side;
-        const landZ0 = cz0 + uz0 * (hw0 + 1.5) * side;
-        const landX1 = cx1 + ux1 * (hw1 + 1.5) * side;
-        const landZ1 = cz1 + uz1 * (hw1 + 1.5) * side;
-        const topY0 = Math.max(WATER_LEVEL_Y + 0.86, sampleTerrainSafe(landX0, landZ0, mapWidth, mapHeight, heights) + 0.14);
-        const topY1 = Math.max(WATER_LEVEL_Y + 0.86, sampleTerrainSafe(landX1, landZ1, mapWidth, mapHeight, heights) + 0.14);
+      const tanX = (b.x - a.x) / (segLen || 1);
+      const tanZ = (b.z - a.z) / (segLen || 1);
 
-        const copeW = 0.92;
-        const ix0 = cx0 + ux0 * (hw0 + copeW) * side;
-        const iz0 = cz0 + uz0 * (hw0 + copeW) * side;
-        const ix1 = cx1 + ux1 * (hw1 + copeW) * side;
-        const iz1 = cz1 + uz1 * (hw1 + copeW) * side;
-
-        // Water-facing normal points TOWARD river center: (-ux * side, 0, -uz * side)
-        const faceNx = -(ux0 + ux1) * 0.5 * side;
-        const faceNz = -(uz0 + uz1) * 0.5 * side;
+      // Start-cap when beginning a seawall run
+      if (!prevActive) {
         pushQuad(
           seawallBuilder,
-          bx0, WALL_BOTTOM_Y, bz0, u0, 0.0,
-          bx1, WALL_BOTTOM_Y, bz1, u1, 0.0,
-          bx1, topY1, bz1, u1, 1.0,
-          bx0, topY0, bz0, u0, 1.0,
-          1, 1, 1, 1, 1, 1, 1,
-          faceNx, 0, faceNz
-        );
-        // Weathered cut-stone promenade coping cap (+Y) cleanly framing the urban waterfront
-        pushQuad(
-          curbBuilder,
-          ix0, topY0, iz0, u0, 0.0,
-          bx0, topY0, bz0, u0, 0.5,
-          bx1, topY1, bz1, u1, 0.5,
-          ix1, topY1, iz1, u1, 0.0,
-          0.66, 0.64, 0.60
-        );
-        // Subtle inland skirt anchoring coping cap into land
-        pushQuad(
-          curbBuilder,
-          ix0, topY0 - 0.35, iz0, u0, 0.0,
-          ix1, topY1 - 0.35, iz1, u1, 0.0,
-          ix1, topY1, iz1, u1, 0.2,
-          ix0, topY0, iz0, u0, 0.2,
-          0.48, 0.46, 0.43, 1, 1, 1, 1,
-          -faceNx, 0, -faceNz
+          bx0, WALL_BOTTOM_Y, bz0, 0, 0,
+          ix0, WALL_BOTTOM_Y, iz0, 0.35, 0,
+          ix0, topY0, iz0, 0.35, 1,
+          bx0, topY0, bz0, 0, 1,
+          0.88, 0.88, 0.88, 1, 1, 1, 1,
+          -tanX, 0, -tanZ
         );
       }
+
+      const u0 = runDist * 0.25;
+      const u1 = (runDist + segLen) * 0.25;
+      const faceNx = -(nxArr[i] + nxArr[i + 1]) * 0.5 * side;
+      const faceNz = -(nzArr[i] + nzArr[i + 1]) * 0.5 * side;
+
+      // Water-facing smooth ashlar masonry seawall
+      pushQuad(
+        seawallBuilder,
+        bx0, WALL_BOTTOM_Y, bz0, u0, 0.0,
+        bx1, WALL_BOTTOM_Y, bz1, u1, 0.0,
+        bx1, topY1, bz1, u1, 1.0,
+        bx0, topY0, bz0, u0, 1.0,
+        1, 1, 1, 1, 1, 1, 1,
+        faceNx, 0, faceNz
+      );
+      // Weathered stone coping promenade cap (+Y)
+      pushQuad(
+        curbBuilder,
+        ix0, topY0, iz0, u0, 0.0,
+        bx0, topY0, bz0, u0, 0.5,
+        bx1, topY1, bz1, u1, 0.5,
+        ix1, topY1, iz1, u1, 0.0,
+        0.66, 0.64, 0.60
+      );
+      // Subtle inland skirt anchoring coping into ground
+      pushQuad(
+        curbBuilder,
+        ix0, topY0 - 0.35, iz0, u0, 0.0,
+        ix1, topY1 - 0.35, iz1, u1, 0.0,
+        ix1, topY1, iz1, u1, 0.2,
+        ix0, topY0, iz0, u0, 0.2,
+        0.48, 0.46, 0.43, 1, 1, 1, 1,
+        -faceNx, 0, -faceNz
+      );
+
+      prevActive = true;
+      prevBx = bx1;
+      prevBz = bz1;
+      prevIx = ix1;
+      prevIz = iz1;
+      prevTopY = topY1;
+      prevTanX = tanX;
+      prevTanZ = tanZ;
+      runDist += segLen;
     }
-    runDist += segLen;
+    if (prevActive) {
+      pushQuad(
+        seawallBuilder,
+        prevBx, WALL_BOTTOM_Y, prevBz, 0, 0,
+        prevIx, WALL_BOTTOM_Y, prevIz, 0.35, 0,
+        prevIx, prevTopY, prevIz, 0.35, 1,
+        prevBx, prevTopY, prevBz, 0, 1,
+        0.88, 0.88, 0.88, 1, 1, 1, 1,
+        prevTanX, 0, prevTanZ
+      );
+    }
   }
 }
 
@@ -895,28 +1032,32 @@ function appendBridge3D(
   const endGroundY =
     sampleRoadSurfaceY(br.x1 + ux * rampLen, br.z1 + uz * rampLen, mapWidth, mapHeight, heights, riverSdf) + 0.135;
 
-  // Profile samples along bridge: [-rampLen (start ramp toe), 0 (deck start), spanLen (deck end), spanLen + rampLen (end ramp toe)]
+  // Profile samples along bridge: [-rampLen (tapered ramp toe), 0 (deck start), spanLen (deck end), spanLen + rampLen (tapered ramp toe)]
+  const approachHalfW = Math.min(halfW, 2.55);
   const profileS: number[] = [-rampLen, 0, spanLen, spanLen + rampLen];
   const profileY: number[] = [startGroundY, deckY, deckY, endGroundY];
+  const profileHalfW: number[] = [approachHalfW, halfW, halfW, approachHalfW];
 
   const pt = (s: number, lat: number): [number, number] => [
     br.x0 + ux * s + nx * lat,
     br.z0 + uz * s + nz * lat,
   ];
 
-  // 1. Flat Bridge Asphalt Deck + Sloped Ramps + Lane Stripes
+  // 1. Flat Bridge Asphalt Deck + Tapered Sloped Approach Ramps + Lane Stripes
   for (let seg = 0; seg < profileS.length - 1; seg++) {
     const s0 = profileS[seg];
     const s1 = profileS[seg + 1];
     const y0 = profileY[seg];
     const y1 = profileY[seg + 1];
+    const hw0 = profileHalfW[seg];
+    const hw1 = profileHalfW[seg + 1];
     const v0 = (s0 + rampLen) * 0.18;
     const v1 = (s1 + rampLen) * 0.18;
 
-    const [lx0, lz0] = pt(s0, halfW);
-    const [rx0, rz0] = pt(s0, -halfW);
-    const [lx1, lz1] = pt(s1, halfW);
-    const [rx1, rz1] = pt(s1, -halfW);
+    const [lx0, lz0] = pt(s0, hw0);
+    const [rx0, rz0] = pt(s0, -hw0);
+    const [lx1, lz1] = pt(s1, hw1);
+    const [rx1, rz1] = pt(s1, -hw1);
 
     // Asphalt deck surface
     pushQuad(
@@ -928,7 +1069,7 @@ function appendBridge3D(
       1.04, 1.04, 1.06
     );
 
-    // Painted double-yellow/white centerline + shoulder stripes across the bridge
+    // Painted double-yellow centerline + flared shoulder stripes across deck & tapered ramps
     const mLift = 0.02;
     for (const off of [-0.1, 0.1]) {
       const [a0x, a0z] = pt(s0, off + 0.048);
@@ -945,11 +1086,12 @@ function appendBridge3D(
       );
     }
     for (const side of [-1, 1]) {
-      const edgeLat = side * (halfW - 0.24);
-      const [a0x, a0z] = pt(s0, edgeLat + 0.045);
-      const [b0x, b0z] = pt(s0, edgeLat - 0.045);
-      const [a1x, a1z] = pt(s1, edgeLat + 0.045);
-      const [b1x, b1z] = pt(s1, edgeLat - 0.045);
+      const edgeLat0 = side * (hw0 - 0.24);
+      const edgeLat1 = side * (hw1 - 0.24);
+      const [a0x, a0z] = pt(s0, edgeLat0 + 0.045);
+      const [b0x, b0z] = pt(s0, edgeLat0 - 0.045);
+      const [a1x, a1z] = pt(s1, edgeLat1 + 0.045);
+      const [b1x, b1z] = pt(s1, edgeLat1 - 0.045);
       pushQuad(
         markingBuilder,
         a0x, y0 + mLift, a0z, 0, 0,
@@ -960,19 +1102,21 @@ function appendBridge3D(
       );
     }
 
-    // 2. Heavy 3D Masonry Side Walls plunging below water + Raised Beveled Stone Parapets!
-    const parapetW = 0.44;
-    const parapetH = seg === 1 ? 0.34 : 0.22; // taller stone curb along main over-water span
+    // 2. Heavy 3D Masonry Side Walls plunging below water + Tapered Stone Parapet Wing Curbs!
+    const parapetW = seg === 1 ? 0.44 : 0.36;
+    const parapetH = seg === 1 ? 0.34 : 0.14;
     const wallU0 = (s0 + rampLen) * 0.24;
     const wallU1 = (s1 + rampLen) * 0.24;
 
     for (const side of [1, -1]) {
-      const innerLat = side * halfW;
-      const outerLat = side * (halfW + parapetW);
-      const [ix0, iz0] = pt(s0, innerLat);
-      const [ix1, iz1] = pt(s1, innerLat);
-      const [ox0, oz0] = pt(s0, outerLat);
-      const [ox1, oz1] = pt(s1, outerLat);
+      const innerLat0 = side * hw0;
+      const innerLat1 = side * hw1;
+      const outerLat0 = side * (hw0 + parapetW);
+      const outerLat1 = side * (hw1 + parapetW);
+      const [ix0, iz0] = pt(s0, innerLat0);
+      const [ix1, iz1] = pt(s1, innerLat1);
+      const [ox0, oz0] = pt(s0, outerLat0);
+      const [ox1, oz1] = pt(s1, outerLat1);
 
       const pTop0 = y0 + parapetH;
       const pTop1 = y1 + parapetH;
