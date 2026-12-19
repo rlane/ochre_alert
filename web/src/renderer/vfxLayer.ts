@@ -53,8 +53,51 @@ interface ExplosionSlot {
 const MAX_HEALTH_BARS = 2048;
 const MAX_GROUP_BADGES = 1024;
 const MAX_EXPLOSIONS = 128;
+const MAX_MUZZLE_FLASHES = 96;
+const MAX_SMOKE_PUFFS = 256;
+const MAX_WELD_SPARKS = 160;
+const MAX_SCORCH_CRATERS = 512;
+const MAX_RUBBLE_PILES = 128;
 const MAX_ORDER_RIPPLES = 32;
 const MAX_DRAW_VERTS = 4096;
+
+interface MuzzleFlashSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  age: number;
+  maxAge: number;
+  scale: number;
+  colorHex: number;
+}
+
+interface SmokePuffSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  maxAge: number;
+  startScale: number;
+  endScale: number;
+  shade: number;
+}
+
+interface WeldSparkSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  maxAge: number;
+}
 
 function createGroupBadgeAtlas(): THREE.CanvasTexture {
   const cell = 64;
@@ -151,10 +194,31 @@ export class VfxLayer {
   private readonly badgeDigitAttr: THREE.InstancedBufferAttribute;
   private badgeCount = 0;
 
-  // 2. Explosion Rings & Core Flashes
+  // 2. Explosions, Muzzle Flashes, Smoke Puffs, Engineer Weld Sparks, Persistent Craters & Rubble
   private readonly explosions: ExplosionSlot[] = [];
   private readonly shockRingMesh: THREE.InstancedMesh;
   private readonly blastCoreMesh: THREE.InstancedMesh;
+
+  private readonly muzzleFlashes: MuzzleFlashSlot[] = [];
+  private readonly muzzleFlashMesh: THREE.InstancedMesh;
+  private muzzleWriteIdx = 0;
+
+  private readonly smokePuffs: SmokePuffSlot[] = [];
+  private readonly smokePuffMesh: THREE.InstancedMesh;
+  private smokeWriteIdx = 0;
+
+  private readonly weldSparks: WeldSparkSlot[] = [];
+  private readonly weldSparkMesh: THREE.InstancedMesh;
+  private sparkWriteIdx = 0;
+
+  private readonly craterMesh: THREE.InstancedMesh;
+  private craterWriteIdx = 0;
+  private craterCount = 0;
+
+  private readonly rubbleMesh: THREE.InstancedMesh;
+  private rubbleWriteIdx = 0;
+  private rubbleCount = 0;
+  private vfxRandState = 0x9e3779b9;
 
   // 2b. Ground Move / Attack-Move Command Confirmation Ripples
   private readonly orderRipples: OrderRippleSlot[] = [];
@@ -196,6 +260,7 @@ export class VfxLayer {
   private readonly colorScratch = new THREE.Color();
   private readonly camRight = new THREE.Vector3();
   private readonly camUp = new THREE.Vector3();
+  private readonly upAxis = new THREE.Vector3(0, 1, 0);
 
   constructor(geos: LowPolyGeometrySet) {
     // --- 1. Health / Progress Bars ---
@@ -411,6 +476,121 @@ export class VfxLayer {
     this.blastCoreMesh.frustumCulled = false;
     this.blastCoreMesh.renderOrder = 17;
     this.group.add(this.shockRingMesh, this.blastCoreMesh);
+
+    // --- 2a. Muzzle Flashes, Smoke Puffs, Weld Sparks, Persistent Craters & Rubble ---
+    for (let i = 0; i < MAX_MUZZLE_FLASHES; i++) {
+      this.muzzleFlashes.push({
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        age: 0,
+        maxAge: 0.08,
+        scale: 0.45,
+        colorHex: 0xfff3bf,
+      });
+    }
+    this.muzzleFlashMesh = new THREE.InstancedMesh(
+      new THREE.OctahedronGeometry(0.45, 0),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+      }),
+      MAX_MUZZLE_FLASHES
+    );
+    this.muzzleFlashMesh.count = 0;
+    this.muzzleFlashMesh.frustumCulled = false;
+    this.muzzleFlashMesh.renderOrder = 18;
+
+    for (let i = 0; i < MAX_SMOKE_PUFFS; i++) {
+      this.smokePuffs.push({
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        age: 0,
+        maxAge: 0.85,
+        startScale: 0.25,
+        endScale: 1.15,
+        shade: 0.35,
+      });
+    }
+    this.smokePuffMesh = new THREE.InstancedMesh(
+      new THREE.IcosahedronGeometry(0.55, 0),
+      new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.62,
+        depthWrite: false,
+      }),
+      MAX_SMOKE_PUFFS
+    );
+    this.smokePuffMesh.count = 0;
+    this.smokePuffMesh.frustumCulled = false;
+    this.smokePuffMesh.renderOrder = 15;
+
+    for (let i = 0; i < MAX_WELD_SPARKS; i++) {
+      this.weldSparks.push({
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        age: 0,
+        maxAge: 0.28,
+      });
+    }
+    this.weldSparkMesh = new THREE.InstancedMesh(
+      new THREE.OctahedronGeometry(0.14, 0),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.96,
+        depthWrite: false,
+      }),
+      MAX_WELD_SPARKS
+    );
+    this.weldSparkMesh.count = 0;
+    this.weldSparkMesh.frustumCulled = false;
+    this.weldSparkMesh.renderOrder = 18;
+
+    this.craterMesh = new THREE.InstancedMesh(
+      geos.scorchCrater,
+      new THREE.MeshLambertMaterial({
+        vertexColors: true,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      }),
+      MAX_SCORCH_CRATERS
+    );
+    this.craterMesh.count = 0;
+    this.craterMesh.frustumCulled = false;
+    this.craterMesh.renderOrder = 3;
+
+    this.rubbleMesh = new THREE.InstancedMesh(
+      geos.rubblePile,
+      new THREE.MeshLambertMaterial({ vertexColors: true }),
+      MAX_RUBBLE_PILES
+    );
+    this.rubbleMesh.count = 0;
+    this.rubbleMesh.frustumCulled = false;
+    this.rubbleMesh.renderOrder = 4;
+
+    this.group.add(
+      this.muzzleFlashMesh,
+      this.smokePuffMesh,
+      this.weldSparkMesh,
+      this.craterMesh,
+      this.rubbleMesh
+    );
 
     // --- 2b. Ground Order Ripples (Move / Attack-Move feedback) ---
     for (let i = 0; i < MAX_ORDER_RIPPLES; i++) {
@@ -643,7 +823,127 @@ export class VfxLayer {
     slot.colorHex = col;
   }
 
-  public spawnExplosion(x: number, y: number, z: number, radius = 3.2, colorHex = 0xff922b): void {
+  private nextRand(): number {
+    let x = this.vfxRandState | 0;
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    this.vfxRandState = x;
+    return ((x >>> 0) % 10000) * 0.0001;
+  }
+
+  public clearPersistentDecals(): void {
+    this.craterWriteIdx = 0;
+    this.craterCount = 0;
+    this.craterMesh.count = 0;
+    this.rubbleWriteIdx = 0;
+    this.rubbleCount = 0;
+    this.rubbleMesh.count = 0;
+    for (let i = 0; i < MAX_EXPLOSIONS; i++) this.explosions[i].active = false;
+    for (let i = 0; i < MAX_MUZZLE_FLASHES; i++) this.muzzleFlashes[i].active = false;
+    for (let i = 0; i < MAX_SMOKE_PUFFS; i++) this.smokePuffs[i].active = false;
+    for (let i = 0; i < MAX_WELD_SPARKS; i++) this.weldSparks[i].active = false;
+  }
+
+  public getCraterCount(): number {
+    return this.craterCount;
+  }
+
+  public getRubbleCount(): number {
+    return this.rubbleCount;
+  }
+
+  public spawnMuzzleFlash(x: number, y: number, z: number, scale = 0.55, colorHex = 0xfff3bf): void {
+    const slot = this.muzzleFlashes[this.muzzleWriteIdx];
+    this.muzzleWriteIdx = (this.muzzleWriteIdx + 1) % MAX_MUZZLE_FLASHES;
+    slot.active = true;
+    slot.x = x;
+    slot.y = y;
+    slot.z = z;
+    slot.age = 0;
+    slot.maxAge = 0.09;
+    slot.scale = scale;
+    slot.colorHex = colorHex;
+  }
+
+  public spawnSmokePuff(
+    x: number,
+    y: number,
+    z: number,
+    startScale = 0.28,
+    endScale = 1.15,
+    maxAge = 0.85,
+    shade = 0.42
+  ): void {
+    const slot = this.smokePuffs[this.smokeWriteIdx];
+    this.smokeWriteIdx = (this.smokeWriteIdx + 1) % MAX_SMOKE_PUFFS;
+    slot.active = true;
+    slot.x = x + (this.nextRand() - 0.5) * 0.4;
+    slot.y = y;
+    slot.z = z + (this.nextRand() - 0.5) * 0.4;
+    slot.vx = (this.nextRand() - 0.5) * 0.7;
+    slot.vy = 1.1 + this.nextRand() * 1.15;
+    slot.vz = (this.nextRand() - 0.5) * 0.7;
+    slot.age = 0;
+    slot.maxAge = maxAge;
+    slot.startScale = startScale;
+    slot.endScale = endScale;
+    slot.shade = shade;
+  }
+
+  public spawnWeldSpark(x: number, y: number, z: number): void {
+    const slot = this.weldSparks[this.sparkWriteIdx];
+    this.sparkWriteIdx = (this.sparkWriteIdx + 1) % MAX_WELD_SPARKS;
+    const ang = this.nextRand() * Math.PI * 2;
+    const spd = 1.2 + this.nextRand() * 2.2;
+    slot.active = true;
+    slot.x = x;
+    slot.y = y;
+    slot.z = z;
+    slot.vx = Math.cos(ang) * spd;
+    slot.vy = 2.0 + this.nextRand() * 2.1;
+    slot.vz = Math.sin(ang) * spd;
+    slot.age = 0;
+    slot.maxAge = 0.24 + this.nextRand() * 0.12;
+  }
+
+  public spawnScorchCrater(x: number, y: number, z: number, radius = 1.35): void {
+    const idx = this.craterWriteIdx;
+    this.craterWriteIdx = (this.craterWriteIdx + 1) % MAX_SCORCH_CRATERS;
+    if (this.craterCount < MAX_SCORCH_CRATERS) this.craterCount++;
+
+    this.pos3.set(x, Math.max(0.32, y) + 0.03, z);
+    this.quat.setFromAxisAngle(this.upAxis, this.nextRand() * Math.PI * 2);
+    const sc = Math.max(0.75, Math.min(2.6, radius * 0.52));
+    this.scale3.set(sc, 1, sc);
+    this.m4.compose(this.pos3, this.quat, this.scale3);
+    this.craterMesh.setMatrixAt(idx, this.m4);
+    this.craterMesh.count = this.craterCount;
+    this.craterMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  public spawnRubblePile(x: number, y: number, z: number, scale = 1.0): void {
+    const idx = this.rubbleWriteIdx;
+    this.rubbleWriteIdx = (this.rubbleWriteIdx + 1) % MAX_RUBBLE_PILES;
+    if (this.rubbleCount < MAX_RUBBLE_PILES) this.rubbleCount++;
+
+    this.pos3.set(x, Math.max(0.32, y), z);
+    this.quat.setFromAxisAngle(this.upAxis, this.nextRand() * Math.PI * 2);
+    this.scale3.set(scale, scale, scale);
+    this.m4.compose(this.pos3, this.quat, this.scale3);
+    this.rubbleMesh.setMatrixAt(idx, this.m4);
+    this.rubbleMesh.count = this.rubbleCount;
+    this.rubbleMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  public spawnExplosion(
+    x: number,
+    y: number,
+    z: number,
+    radius = 3.2,
+    colorHex = 0xff922b,
+    leaveCrater = true
+  ): void {
     for (let i = 0; i < MAX_EXPLOSIONS; i++) {
       const slot = this.explosions[i];
       if (!slot.active) {
@@ -652,11 +952,29 @@ export class VfxLayer {
         slot.y = y;
         slot.z = z;
         slot.age = 0;
-        slot.maxAge = radius > 4 ? 0.55 : 0.34;
+        slot.maxAge = radius > 4 ? 0.58 : 0.36;
         slot.maxRadius = radius;
         slot.colorHex = colorHex;
-        return;
+        break;
       }
+    }
+
+    // Rising smoke puffs on blast impact
+    const puffCount = radius >= 3.5 ? 3 : 2;
+    for (let p = 0; p < puffCount; p++) {
+      this.spawnSmokePuff(
+        x,
+        y + 0.35,
+        z,
+        0.35 + radius * 0.08,
+        0.95 + radius * 0.24,
+        0.75 + p * 0.18,
+        p === 0 ? 0.25 : 0.42
+      );
+    }
+
+    if (leaveCrater && y < 2.8) {
+      this.spawnScorchCrater(x, y, z, radius);
     }
   }
 
@@ -740,6 +1058,97 @@ export class VfxLayer {
       this.blastCoreMesh.instanceMatrix.needsUpdate = true;
       if (this.shockRingMesh.instanceColor) this.shockRingMesh.instanceColor.needsUpdate = true;
       if (this.blastCoreMesh.instanceColor) this.blastCoreMesh.instanceColor.needsUpdate = true;
+    }
+
+    // 1a. Step Muzzle Flashes
+    let nMuz = 0;
+    for (let i = 0; i < MAX_MUZZLE_FLASHES; i++) {
+      const m = this.muzzleFlashes[i];
+      if (!m.active) continue;
+      m.age += dt;
+      if (m.age >= m.maxAge) {
+        m.active = false;
+        continue;
+      }
+      const t = m.age / m.maxAge;
+      const sc = m.scale * (1.15 - t * 0.85);
+      this.pos3.set(m.x, m.y, m.z);
+      this.quat.identity();
+      this.scale3.set(sc, sc, sc);
+      this.m4.compose(this.pos3, this.quat, this.scale3);
+      this.muzzleFlashMesh.setMatrixAt(nMuz, this.m4);
+      this.colorScratch.setHex(t < 0.45 ? 0xffffff : m.colorHex);
+      this.muzzleFlashMesh.setColorAt(nMuz, this.colorScratch);
+      nMuz++;
+    }
+    this.muzzleFlashMesh.count = nMuz;
+    if (nMuz > 0) {
+      this.muzzleFlashMesh.instanceMatrix.needsUpdate = true;
+      if (this.muzzleFlashMesh.instanceColor) this.muzzleFlashMesh.instanceColor.needsUpdate = true;
+    }
+
+    // 1b. Step Smoke Puffs (explosions, collapses, rocket smoke trails)
+    let nSmoke = 0;
+    for (let i = 0; i < MAX_SMOKE_PUFFS; i++) {
+      const s = this.smokePuffs[i];
+      if (!s.active) continue;
+      s.age += dt;
+      if (s.age >= s.maxAge) {
+        s.active = false;
+        continue;
+      }
+      const t = s.age / s.maxAge;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.z += s.vz * dt;
+      s.vy *= 0.96;
+      const sc = s.startScale + (s.endScale - s.startScale) * t;
+      const fade = 1.0 - t * 0.72;
+      const grey = s.shade * fade + (1.0 - fade) * 0.22;
+      this.pos3.set(s.x, s.y, s.z);
+      this.quat.identity();
+      this.scale3.set(sc, sc * 0.82, sc);
+      this.m4.compose(this.pos3, this.quat, this.scale3);
+      this.smokePuffMesh.setMatrixAt(nSmoke, this.m4);
+      this.colorScratch.setRGB(grey, grey, grey * 1.03);
+      this.smokePuffMesh.setColorAt(nSmoke, this.colorScratch);
+      nSmoke++;
+    }
+    this.smokePuffMesh.count = nSmoke;
+    if (nSmoke > 0) {
+      this.smokePuffMesh.instanceMatrix.needsUpdate = true;
+      if (this.smokePuffMesh.instanceColor) this.smokePuffMesh.instanceColor.needsUpdate = true;
+    }
+
+    // 1c. Step Engineer Welding Sparks
+    let nSpk = 0;
+    for (let i = 0; i < MAX_WELD_SPARKS; i++) {
+      const k = this.weldSparks[i];
+      if (!k.active) continue;
+      k.age += dt;
+      if (k.age >= k.maxAge) {
+        k.active = false;
+        continue;
+      }
+      k.x += k.vx * dt;
+      k.y += k.vy * dt;
+      k.z += k.vz * dt;
+      k.vy -= 9.5 * dt;
+      const t = k.age / k.maxAge;
+      const sc = 1.15 - t * 0.75;
+      this.pos3.set(k.x, Math.max(0.2, k.y), k.z);
+      this.quat.identity();
+      this.scale3.set(sc, sc, sc);
+      this.m4.compose(this.pos3, this.quat, this.scale3);
+      this.weldSparkMesh.setMatrixAt(nSpk, this.m4);
+      this.colorScratch.setHex(t < 0.45 ? 0xfff9db : 0xffb703);
+      this.weldSparkMesh.setColorAt(nSpk, this.colorScratch);
+      nSpk++;
+    }
+    this.weldSparkMesh.count = nSpk;
+    if (nSpk > 0) {
+      this.weldSparkMesh.instanceMatrix.needsUpdate = true;
+      if (this.weldSparkMesh.instanceColor) this.weldSparkMesh.instanceColor.needsUpdate = true;
     }
 
     // 1b. Step Ground Order Confirmation Ripples

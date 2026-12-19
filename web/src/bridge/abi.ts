@@ -118,6 +118,8 @@ export const enum FxEventKind {
   ShotTracer = 0,
   ImpactExplosion = 1,
   BuildingCollapse = 2,
+  OrdnanceLaunch = 3,
+  UnitDeath = 4,
 }
 
 export const enum ScrapFlags {

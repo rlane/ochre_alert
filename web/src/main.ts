@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import './styles.css';
+import { SfxEngine } from './audio/sfxEngine';
 import {
   BUILDING_STRIDE_WORDS,
   BuildingKind,
@@ -66,6 +67,23 @@ export interface VisibleEntitySample {
   }>;
 }
 
+export interface RendererPerfStats {
+  calls: number;
+  triangles: number;
+  geometries: number;
+  textures: number;
+  renderMs: { p50: number; p95: number; p99: number; last: number };
+  simStepMs: { p50: number; p95: number; p99: number; last: number };
+  fps: number;
+  jsHeapMB: number | null;
+  unitCount: number;
+  buildingCount: number;
+  craterCount: number;
+  rubbleCount: number;
+  zoomMode: string;
+  frustumHalfH: number;
+}
+
 declare global {
   interface Window {
     __RTS__?: {
@@ -99,6 +117,9 @@ declare global {
       getVisibleEntitiesSample: (limit?: number) => VisibleEntitySample;
       getActiveOrderLineCount: () => number;
       getFps: () => number;
+      getRendererPerfStats: () => RendererPerfStats;
+      isMuted: () => boolean;
+      setMuted: (muted: boolean) => void;
       connectMultiplayer: (url: string, name?: string, team?: number, spectator?: boolean) => void;
       startMultiplayerMatch: (seed?: number, teamCount?: number, aiBackfill?: boolean) => void;
       simulateDisconnect: () => void;
@@ -175,7 +196,9 @@ async function bootstrap(): Promise<void> {
   await sim.init(1337, 0, 2, 2);
 
   const replay = new ReplayPlayer();
+  const sfx = new SfxEngine();
   const sceneRenderer = new SceneRenderer(canvas, sim);
+  sceneRenderer.sfx = sfx;
   sceneRenderer.omniscientView = false;
   sceneRenderer.fowOverlay.enabled = true;
 
@@ -242,6 +265,7 @@ async function bootstrap(): Promise<void> {
     onTeamPing: (x, z, kind) => {
       sceneRenderer.vfx.addPing(x, z, kind);
       netClient.sendTeamPing(x, z, kind);
+      sfx.playUi('ping');
     },
     onTeamDrawStroke: (coords) => {
       sceneRenderer.vfx.addDrawStroke(coords, sim.localTeamId === 0 ? 0x52c4ff : 0xff6b6b);
@@ -249,6 +273,7 @@ async function bootstrap(): Promise<void> {
     },
     onOrderRipple: (x, z, attack) => {
       sceneRenderer.vfx.spawnOrderRipple(x, z, attack);
+      sfx.playUi('orderConfirm');
     },
     onToast: (message, level) => {
       hud.showToast(message, level);
@@ -264,6 +289,10 @@ async function bootstrap(): Promise<void> {
       hud.closeHelp();
     },
     isHelpOpen: () => hud.isHelpOpen(),
+    onToggleMute: () => {
+      const muted = sfx.toggleMute();
+      hud.setMuteVisual(muted);
+    },
   });
 
   sceneRenderer.getControlGroupForEntity = (entityId) => input.getControlGroupForEntity(entityId);
@@ -411,6 +440,7 @@ async function bootstrap(): Promise<void> {
     onRematch: () => {
       void launchSkirmishMatch(Math.floor(Math.random() * 99999) + 1, 2, 2);
     },
+    onToggleMute: () => sfx.toggleMute(),
   });
 
   const getOwnedUnits = () => {
@@ -673,6 +703,46 @@ async function bootstrap(): Promise<void> {
     return { units, buildings };
   };
 
+  const PERF_RING_LEN = 120;
+  const renderMsRing = new Float32Array(PERF_RING_LEN);
+  const simStepMsRing = new Float32Array(PERF_RING_LEN);
+  let perfWriteIdx = 0;
+  let perfSampleCount = 0;
+  let lastRenderDurMs = 0;
+  let lastSimDurMs = 0;
+
+  const computePercentiles = (ring: Float32Array, count: number, last: number) => {
+    if (count === 0) return { p50: 0, p95: 0, p99: 0, last };
+    const arr = Array.from(ring.subarray(0, count)).sort((a, b) => a - b);
+    const at = (q: number) => Number(arr[Math.min(count - 1, Math.floor(q * (count - 1)))].toFixed(3));
+    return { p50: at(0.5), p95: at(0.95), p99: at(0.99), last: Number(last.toFixed(3)) };
+  };
+
+  const getRendererPerfStats = (): RendererPerfStats => {
+    const info = sceneRenderer.renderer.info;
+    const perfMem = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory;
+    const jsHeapMB =
+      perfMem && typeof perfMem.usedJSHeapSize === 'number'
+        ? Number((perfMem.usedJSHeapSize / (1024 * 1024)).toFixed(2))
+        : null;
+    return {
+      calls: info.render.calls,
+      triangles: info.render.triangles,
+      geometries: info.memory.geometries,
+      textures: info.memory.textures,
+      renderMs: computePercentiles(renderMsRing, perfSampleCount, lastRenderDurMs),
+      simStepMs: computePercentiles(simStepMsRing, perfSampleCount, lastSimDurMs),
+      fps: hud.getDisplayedFps(),
+      jsHeapMB,
+      unitCount: sim.getUnitCount(),
+      buildingCount: sim.getBuildingCount(),
+      craterCount: sceneRenderer.vfx.getCraterCount(),
+      rubbleCount: sceneRenderer.vfx.getRubbleCount(),
+      zoomMode: sceneRenderer.isoCamera.getZoomMode(),
+      frustumHalfH: Number(sceneRenderer.isoCamera.frustumHalfH.toFixed(2)),
+    };
+  };
+
   // Expose full playtest, telemetry, & automated verification hooks
   window.__RTS__ = {
     setZoom: (frustumHalfH: number, targetX?: number, targetZ?: number) => {
@@ -711,6 +781,12 @@ async function bootstrap(): Promise<void> {
     getVisibleEntitiesSample,
     getActiveOrderLineCount: () => sceneRenderer.activeOrderLineCount,
     getFps: () => hud.getDisplayedFps(),
+    getRendererPerfStats,
+    isMuted: () => sfx.isMuted(),
+    setMuted: (muted: boolean) => {
+      sfx.setMuted(muted);
+      hud.setMuteVisual(muted);
+    },
     connectMultiplayer: (url, name = 'Commander', team = 0, spectator = false) => {
       netClient.connect(url, name, team, spectator);
     },
@@ -789,6 +865,8 @@ async function bootstrap(): Promise<void> {
   let lastKeyframeCapture = prevTime;
   let lastInterestReport = prevTime;
 
+  let prevOwnedUnitCap = sim.telemetry.unitCapUsed;
+
   const loop = (now: number) => {
     // Throttle rendering cleanly to 10 FPS while offline skirmish is paused
     if (sim.isPaused && now - lastRenderMs < 100) {
@@ -802,8 +880,27 @@ async function bootstrap(): Promise<void> {
     renderedFrameCount++;
 
     input.update(dt);
+    const tSim0 = performance.now();
     sim.step(dt);
+    const simWallMs = performance.now() - tSim0;
+    const simTickMs = sim.getLastTickMs();
+    lastSimDurMs = simTickMs > 0 ? simTickMs : simWallMs;
+
+    // Subtle unit-ready chime when local player completes training a unit
+    if (sim.telemetry.unitCapUsed > prevOwnedUnitCap && sim.getTick() > 20) {
+      sfx.playUi('unitReady');
+    }
+    prevOwnedUnitCap = sim.telemetry.unitCapUsed;
+
+    const tRen0 = performance.now();
     sceneRenderer.render(dt, input.formationPreview, input.buildGhost, input.rallyLine);
+    lastRenderDurMs = performance.now() - tRen0;
+
+    renderMsRing[perfWriteIdx] = lastRenderDurMs;
+    simStepMsRing[perfWriteIdx] = lastSimDurMs;
+    perfWriteIdx = (perfWriteIdx + 1) % PERF_RING_LEN;
+    if (perfSampleCount < PERF_RING_LEN) perfSampleCount++;
+
     hud.netRttMs = netClient.rttMs;
     hud.update(dt, now);
 

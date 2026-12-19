@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { SfxEngine } from '../audio/sfxEngine';
 import {
   BUILDING_STRIDE_WORDS,
   BuildingFlags,
@@ -72,6 +73,7 @@ export class SceneRenderer {
   public omniscientView = false;
   public activeOrderLineCount = 0;
   public getControlGroupForEntity: ((entityId: number) => number) | null = null;
+  public sfx: SfxEngine | null = null;
 
   private readonly sim: SimBridge;
   private readonly geos: LowPolyGeometrySet;
@@ -84,6 +86,7 @@ export class SceneRenderer {
   private readonly tankTurretMesh: THREE.InstancedMesh;
   private readonly heliBodyMesh: THREE.InstancedMesh;
   private readonly heliRotorMesh: THREE.InstancedMesh;
+  private readonly heliTailRotorMesh: THREE.InstancedMesh;
   private readonly heliShadowMesh: THREE.InstancedMesh;
   private readonly heliAmmoPodsMesh: THREE.InstancedMesh;
   private readonly heliEmptyBeaconMesh: THREE.InstancedMesh;
@@ -94,6 +97,7 @@ export class SceneRenderer {
   private readonly helipadMesh: THREE.InstancedMesh;
   private readonly civSmallMesh: THREE.InstancedMesh;
   private readonly civLargeMesh: THREE.InstancedMesh;
+  private readonly ruinedRubbleMesh: THREE.InstancedMesh;
   private readonly garrisonFlagMesh: THREE.InstancedMesh;
   private readonly scrapMesh: THREE.InstancedMesh;
 
@@ -148,7 +152,11 @@ export class SceneRenderer {
   private readonly camRight = new THREE.Vector3();
   private readonly camUp = new THREE.Vector3();
 
+  // Pre-allocated animation state (zero GC per frame)
+  private readonly tankRecoil = new Float32Array(8192);
+  private readonly tankWasShooting = new Uint8Array(8192);
   private elapsedSec = 0;
+  private frameCounter = 0;
   private lastFxTick = -1;
 
   constructor(canvas: HTMLCanvasElement, sim: SimBridge) {
@@ -243,6 +251,7 @@ export class SceneRenderer {
     this.tankTurretMesh = makeInst(this.geos.tankTurret, unitMat, 1600);
     this.heliBodyMesh = makeInst(this.geos.heliBody, unitMat, 1024);
     this.heliRotorMesh = makeInst(this.geos.heliRotor, neutralMat, 1024);
+    this.heliTailRotorMesh = makeInst(this.geos.heliTailRotor, neutralMat, 1024);
     this.heliShadowMesh = makeInst(this.geos.heliShadow, shadowMat, 1024);
     this.heliAmmoPodsMesh = makeInst(this.geos.heliAmmoPods, ammoMat, 1024);
     this.heliEmptyBeaconMesh = makeInst(this.geos.heliEmptyBeacon, ammoMat, 1024);
@@ -256,6 +265,7 @@ export class SceneRenderer {
       this.tankTurretMesh,
       this.heliBodyMesh,
       this.heliRotorMesh,
+      this.heliTailRotorMesh,
       this.heliShadowMesh,
       this.heliAmmoPodsMesh,
       this.heliEmptyBeaconMesh,
@@ -269,6 +279,7 @@ export class SceneRenderer {
     this.helipadMesh = makeInst(this.geos.helipad, unitMat, 256);
     this.civSmallMesh = makeInst(this.geos.civilianSmall, neutralMat, 512);
     this.civLargeMesh = makeInst(this.geos.civilianLarge, neutralMat, 512);
+    this.ruinedRubbleMesh = makeInst(this.geos.rubblePile, neutralMat, 256);
     this.garrisonFlagMesh = makeInst(this.geos.garrisonFlag, unitMat, 512);
     this.scrapMesh = makeInst(this.geos.scrap, neutralMat, MAX_SCRAP);
 
@@ -278,6 +289,7 @@ export class SceneRenderer {
       this.helipadMesh,
       this.civSmallMesh,
       this.civLargeMesh,
+      this.ruinedRubbleMesh,
       this.garrisonFlagMesh,
       this.scrapMesh
     );
@@ -456,11 +468,36 @@ export class SceneRenderer {
 
     this.fowOverlay = new FowOverlay(mapW, mapH, this.sim.views.terrainHeights);
     this.scene.add(this.fowOverlay.mesh);
+    this.vfx.clearPersistentDecals();
+    this.tankRecoil.fill(0);
+    this.tankWasShooting.fill(0);
+    this.lastFxTick = -1;
   }
 
   public resize(width: number, height: number): void {
     this.renderer.setSize(width, height, false);
     this.isoCamera.resize(width, height);
+  }
+
+  private writeEulerMatrix(
+    mesh: THREE.InstancedMesh,
+    idx: number,
+    x: number,
+    y: number,
+    z: number,
+    rx: number,
+    ry: number,
+    rz: number,
+    sx = 1,
+    sy = 1,
+    sz = 1
+  ): void {
+    this.pos3.set(x, y, z);
+    this.euler.set(rx, ry, rz);
+    this.quat.setFromEuler(this.euler);
+    this.scale3.set(sx, sy, sz);
+    this.m4.compose(this.pos3, this.quat, this.scale3);
+    mesh.setMatrixAt(idx, this.m4);
   }
 
   private writeMatrix(
@@ -523,7 +560,7 @@ export class SceneRenderer {
     return idx + 1;
   }
 
-  private updateWorldEntities(iconBlend: number): void {
+  private updateWorldEntities(iconBlend: number, dt: number): void {
     const unitCount = this.sim.getUnitCount();
     const f32 = this.sim.views.unitsF32;
     const u32 = this.sim.views.unitsU32;
@@ -607,6 +644,12 @@ export class SceneRenderer {
         if (kind === UnitKind.Engineer) {
           this.writeMatrix(this.engineerMesh, nEng, x, y, z, rotY);
           this.engineerMesh.setColorAt(nEng, this.colorScratch);
+          if ((flags & UnitFlags.Working) !== 0 && frustumH < 56 && ((this.frameCounter + i) & 3) === 0) {
+            const wx = x + Math.cos(hullHeading) * 0.65;
+            const wz = z + Math.sin(hullHeading) * 0.65;
+            this.vfx.spawnWeldSpark(wx, y + 0.56, wz);
+            this.sfx?.playWorld('weld', wx, wz, 0.75);
+          }
           nEng++;
         } else if (kind === UnitKind.Infantry) {
           if (flags & UnitFlags.Stealth) {
@@ -626,20 +669,79 @@ export class SceneRenderer {
             nSandbag++;
           }
         } else if (kind === UnitKind.Tank) {
+          const rSlot = u32[base + UnitWord.EntityId] & 8191;
+          const isShooting = (flags & UnitFlags.Shooting) !== 0 ? 1 : 0;
+          if (isShooting && !this.tankWasShooting[rSlot]) {
+            this.tankRecoil[rSlot] = 1.0;
+          }
+          this.tankWasShooting[rSlot] = isShooting;
+          const rec = this.tankRecoil[rSlot];
+          if (rec > 0) {
+            this.tankRecoil[rSlot] = Math.max(0, rec - dt * 4.5);
+          }
+          const kick = rec * 0.24;
+          const tx = x - Math.cos(turretHeading) * kick;
+          const tz = z - Math.sin(turretHeading) * kick;
+
           this.writeMatrix(this.tankHullMesh, nTank, x, y, z, rotY);
           this.tankHullMesh.setColorAt(nTank, this.colorScratch);
-          this.writeMatrix(this.tankTurretMesh, nTank, x, y, z, -turretHeading);
+          this.writeMatrix(this.tankTurretMesh, nTank, tx, y, tz, -turretHeading);
           this.tankTurretMesh.setColorAt(nTank, this.colorScratch);
           nTank++;
         } else if (kind === UnitKind.Helicopter) {
-          this.writeMatrix(this.heliBodyMesh, nHeli, x, y, z, rotY);
+          const vx = f32[base + UnitWord.VelX];
+          const vz = f32[base + UnitWord.VelZ];
+          const fwdX = Math.cos(hullHeading);
+          const fwdZ = Math.sin(hullHeading);
+          const rightX = -fwdZ;
+          const rightZ = fwdX;
+          const fwdSpd = vx * fwdX + vz * fwdZ;
+          const latSpd = vx * rightX + vz * rightZ;
+          const pitchZ = -Math.max(-0.08, Math.min(0.18, fwdSpd * 0.016));
+          const rollX = Math.max(-0.16, Math.min(0.16, latSpd * 0.022));
+
+          this.writeEulerMatrix(this.heliBodyMesh, nHeli, x, y, z, rollX, rotY, pitchZ);
           this.heliBodyMesh.setColorAt(nHeli, this.colorScratch);
-          this.writeMatrix(this.heliRotorMesh, nHeli, x, y, z, rotorAngle + i * 0.7);
+          this.writeEulerMatrix(
+            this.heliRotorMesh,
+            nHeli,
+            x,
+            y,
+            z,
+            rollX * 0.5,
+            rotorAngle + i * 0.7,
+            pitchZ * 0.5
+          );
+          const tailX = x - fwdX * 2.44 + rightX * 0.16;
+          const tailY = y + 0.84 - Math.sin(pitchZ) * 2.2;
+          const tailZ = z - fwdZ * 2.44 + rightZ * 0.16;
+          this.writeEulerMatrix(
+            this.heliTailRotorMesh,
+            nHeli,
+            tailX,
+            tailY,
+            tailZ,
+            0,
+            rotY,
+            rotorAngle * 1.45 + i
+          );
           const groundY = Math.max(0.32, this.sim.sampleHeight(x, z) + 0.08);
           this.writeMatrix(this.heliShadowMesh, nHeli, x + 0.6, groundY, z + 0.6, 0);
           if (rockets > 0) {
             const ammoRatio = Math.max(0.28, rockets / 8);
-            this.writeMatrix(this.heliAmmoPodsMesh, nHeliLoaded, x, y, z, rotY, 1, 1, ammoRatio);
+            this.writeEulerMatrix(
+              this.heliAmmoPodsMesh,
+              nHeliLoaded,
+              x,
+              y,
+              z,
+              rollX,
+              rotY,
+              pitchZ,
+              1,
+              1,
+              ammoRatio
+            );
             this.heliAmmoPodsMesh.setColorAt(nHeliLoaded, AMMO_LOADED_COLOR);
             nHeliLoaded++;
           } else {
@@ -755,6 +857,7 @@ export class SceneRenderer {
     let nHelipad = 0;
     let nCivSmall = 0;
     let nCivLarge = 0;
+    let nRuinedRubble = 0;
     let nGarFlags = 0;
 
     for (let i = 0; i < bCount; i++) {
@@ -800,30 +903,35 @@ export class SceneRenderer {
           this.colorScratch.multiplyScalar(0.5);
         }
 
-        switch (kind) {
-          case BuildingKind.Barracks:
-            this.writeMatrix(this.barracksMesh, nBarracks, x, y, z, team === 1 ? Math.PI : 0, 1, heightScale, 1);
-            this.barracksMesh.setColorAt(nBarracks, this.colorScratch);
-            nBarracks++;
-            break;
-          case BuildingKind.Factory:
-            this.writeMatrix(this.factoryMesh, nFactory, x, y, z, team === 1 ? Math.PI : 0, 1, heightScale, 1);
-            this.factoryMesh.setColorAt(nFactory, this.colorScratch);
-            nFactory++;
-            break;
-          case BuildingKind.Helipad:
-            this.writeMatrix(this.helipadMesh, nHelipad, x, y, z, 0, 1, heightScale, 1);
-            this.helipadMesh.setColorAt(nHelipad, this.colorScratch);
-            nHelipad++;
-            break;
-          case BuildingKind.CivilianSmall:
-            this.writeMatrix(this.civSmallMesh, nCivSmall, x, y, z, yaw, 1, heightScale, 1);
-            nCivSmall++;
-            break;
-          case BuildingKind.CivilianLarge:
-            this.writeMatrix(this.civLargeMesh, nCivLarge, x, y, z, yaw, 1, heightScale, 1);
-            nCivLarge++;
-            break;
+        if (isRuined) {
+          const rScale = kind === BuildingKind.CivilianLarge || kind === BuildingKind.Factory ? 1.25 : 0.92;
+          this.writeMatrix(this.ruinedRubbleMesh, nRuinedRubble++, x, y, z, yaw, rScale, rScale, rScale);
+        } else {
+          switch (kind) {
+            case BuildingKind.Barracks:
+              this.writeMatrix(this.barracksMesh, nBarracks, x, y, z, team === 1 ? Math.PI : 0, 1, heightScale, 1);
+              this.barracksMesh.setColorAt(nBarracks, this.colorScratch);
+              nBarracks++;
+              break;
+            case BuildingKind.Factory:
+              this.writeMatrix(this.factoryMesh, nFactory, x, y, z, team === 1 ? Math.PI : 0, 1, heightScale, 1);
+              this.factoryMesh.setColorAt(nFactory, this.colorScratch);
+              nFactory++;
+              break;
+            case BuildingKind.Helipad:
+              this.writeMatrix(this.helipadMesh, nHelipad, x, y, z, 0, 1, heightScale, 1);
+              this.helipadMesh.setColorAt(nHelipad, this.colorScratch);
+              nHelipad++;
+              break;
+            case BuildingKind.CivilianSmall:
+              this.writeMatrix(this.civSmallMesh, nCivSmall, x, y, z, yaw, 1, heightScale, 1);
+              nCivSmall++;
+              break;
+            case BuildingKind.CivilianLarge:
+              this.writeMatrix(this.civLargeMesh, nCivLarge, x, y, z, yaw, 1, heightScale, 1);
+              nCivLarge++;
+              break;
+          }
         }
 
         if (isSelected && render3D && nSelRing < MAX_UNITS + 64) {
@@ -969,6 +1077,7 @@ export class SceneRenderer {
       flush(this.tankTurretMesh, nTank, true);
       flush(this.heliBodyMesh, nHeli, true);
       flush(this.heliRotorMesh, nHeli, false);
+      flush(this.heliTailRotorMesh, nHeli, false);
       flush(this.heliShadowMesh, nHeli, false);
       flush(this.heliAmmoPodsMesh, nHeliLoaded, true);
       flush(this.heliEmptyBeaconMesh, nHeliEmpty, false);
@@ -981,6 +1090,7 @@ export class SceneRenderer {
       flush(this.helipadMesh, nHelipad, true);
       flush(this.civSmallMesh, nCivSmall, false);
       flush(this.civLargeMesh, nCivLarge, false);
+      flush(this.ruinedRubbleMesh, nRuinedRubble, false);
       flush(this.garrisonFlagMesh, nGarFlags, true);
       flush(this.scrapMesh, nScrap3D, false);
     }
@@ -1025,7 +1135,15 @@ export class SceneRenderer {
       const py = f32[pb + ProjectileWord.PosY];
       const pz = f32[pb + ProjectileWord.PosZ];
 
-      // Spawn crisp explosion shockwaves on explosive impacts
+      // Smoke trail behind rockets in flight
+      if (
+        (kind === ProjectileKind.Bazooka || kind === ProjectileKind.HeliRocket) &&
+        ((this.frameCounter + i) & 1) === 0
+      ) {
+        this.vfx.spawnSmokePuff(px, py, pz, 0.16, 0.56, 0.42, 0.66);
+      }
+
+      // Spawn crisp explosion shockwaves + scorch craters on explosive impacts
       if (
         (pFlags & ProjectileFlags.ImpactedThisTick) !== 0 &&
         (kind === ProjectileKind.TankShell ||
@@ -1039,7 +1157,8 @@ export class SceneRenderer {
               ? 3.4
               : 2.2;
         const col = kind === ProjectileKind.TankShell ? 0xffb703 : 0xff6b35;
-        this.vfx.spawnExplosion(px, py, pz, radius, col);
+        this.vfx.spawnExplosion(px, py, pz, radius, col, true);
+        this.sfx?.playWorld('explosion', px, pz, radius / 3.2);
       }
 
       const v6 = verts * 3;
@@ -1109,13 +1228,42 @@ export class SceneRenderer {
           this.tracerColors[v6 + 4] = 0.96;
           this.tracerColors[v6 + 5] = 0.85;
           verts += 2;
-        } else if (
-          isNewTick &&
-          (fxKind === FxEventKind.ImpactExplosion || fxKind === FxEventKind.BuildingCollapse)
-        ) {
+          if (isNewTick) {
+            this.vfx.spawnMuzzleFlash(ox, oy, oz, 0.38, 0xfff3bf);
+            this.sfx?.playWorld('rifle', ox, oz, 0.85);
+          }
+        } else if (isNewTick && fxKind === FxEventKind.OrdnanceLaunch) {
+          if (projKind === ProjectileKind.TankShell) {
+            this.vfx.spawnMuzzleFlash(ox, oy, oz, 0.92, 0xffd43b);
+            this.vfx.spawnSmokePuff(ox, oy, oz, 0.24, 0.72, 0.45, 0.58);
+            this.sfx?.playWorld('tankCannon', ox, oz, 1.0);
+          } else {
+            this.vfx.spawnMuzzleFlash(ox, oy, oz, 0.62, 0xff922b);
+            this.vfx.spawnSmokePuff(ox, oy, oz, 0.22, 0.68, 0.5, 0.65);
+            this.sfx?.playWorld('rocket', ox, oz, 0.95);
+          }
+        } else if (isNewTick && fxKind === FxEventKind.ImpactExplosion) {
           const radius = Math.max(1.8, fxF32[fb + FxEventWord.ScaleOrAge] || 3.2);
-          const col = fxKind === FxEventKind.BuildingCollapse ? 0xff4d4d : 0xff922b;
-          this.vfx.spawnExplosion(ox, oy, oz, radius, col);
+          this.vfx.spawnExplosion(ox, oy, oz, radius, 0xff922b, true);
+          this.sfx?.playWorld('explosion', ox, oz, radius / 3.2);
+        } else if (isNewTick && fxKind === FxEventKind.BuildingCollapse) {
+          const radius = Math.max(3.6, fxF32[fb + FxEventWord.ScaleOrAge] || 4.8);
+          const fpX = fxF32[fb + FxEventWord.EndY] || 3.6;
+          const rubbleScale = Math.max(0.85, Math.min(1.55, fpX / 3.4));
+          this.vfx.spawnExplosion(ox, oy, oz, radius, 0xff4d4d, true);
+          this.vfx.spawnRubblePile(ox, this.sim.sampleHeight(ox, oz), oz, rubbleScale);
+          this.sfx?.playWorld('collapse', ox, oz, 1.25);
+        } else if (isNewTick && fxKind === FxEventKind.UnitDeath) {
+          const deadKind = projKind as unknown as UnitKind;
+          if (deadKind === UnitKind.Helicopter) {
+            this.vfx.spawnExplosion(ox, oy, oz, 3.6, 0xff6b35, false);
+            this.sfx?.playWorld('explosion', ox, oz, 1.15);
+          } else if (deadKind === UnitKind.Tank) {
+            this.vfx.spawnExplosion(ox, oy, oz, 3.2, 0xff922b, true);
+            this.sfx?.playWorld('explosion', ox, oz, 1.05);
+          } else {
+            this.vfx.spawnSmokePuff(ox, oy + 0.3, oz, 0.22, 0.62, 0.55, 0.35);
+          }
         }
       }
     }
@@ -1182,14 +1330,20 @@ export class SceneRenderer {
     rallyLine: RallyLineState
   ): void {
     this.elapsedSec += dt;
+    this.frameCounter++;
     this.isoCamera.update(dt);
+    this.sfx?.updateListener(
+      this.isoCamera.targetX,
+      this.isoCamera.targetZ,
+      this.isoCamera.frustumHalfH
+    );
 
     // Sync draped Fog of War texture AND hide/dim forest pine trees cleanly in FoW
     this.fowOverlay.sync(this.sim.views.fowGrid, this.omniscientView);
     this.syncTreeFow(this.sim.views.fowGrid, this.omniscientView, this.fowOverlay.enabled);
 
     const iconBlend = this.isoCamera.getIconBlend();
-    this.updateWorldEntities(iconBlend);
+    this.updateWorldEntities(iconBlend, dt);
     this.updateProjectiles();
     this.updateFormationPreview(formationPreview);
 

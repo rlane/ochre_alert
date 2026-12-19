@@ -33,6 +33,7 @@ export interface InputCallbacks {
   onToggleHelp?: () => void;
   onCloseHelp?: () => void;
   isHelpOpen?: () => boolean;
+  onToggleMute?: () => void;
 }
 
 export const PRODUCTION_SLOT_KEYS = ['Z', 'X', 'C', 'V'] as const;
@@ -273,6 +274,11 @@ export class InputController {
       ) {
         this.callbacks.onTogglePause?.();
       }
+      return;
+    }
+
+    if (code === 'KeyM') {
+      this.callbacks.onToggleMute?.();
       return;
     }
 

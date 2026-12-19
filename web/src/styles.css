@@ -599,6 +599,12 @@ body,
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
 }
 
+.hud-corner-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .hud-help-btn {
   pointer-events: auto;
   width: 30px;
@@ -617,6 +623,11 @@ body,
   cursor: pointer;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
   transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.hud-help-btn.muted {
+  color: var(--text-muted);
+  border-top-color: var(--border-steel);
 }
 
 .hud-help-btn:hover {

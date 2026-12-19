@@ -27,6 +27,7 @@ export interface HudCallbacks {
   onSpectatorViewChange: (teamView: number | 'omniscient') => void;
   onExitReplay: () => void;
   onRematch: () => void;
+  onToggleMute: () => boolean;
 }
 
 const UNIT_NAMES: Record<UnitKind, string> = {
@@ -81,6 +82,7 @@ export class HudOverlay {
   private readonly victoryTitle: HTMLElement;
   private readonly victorySub: HTMLElement;
   private readonly helpModal: HTMLElement;
+  private readonly muteBtn: HTMLButtonElement;
   private readonly drawBtn: HTMLButtonElement;
   private readonly pingButtons: NodeListOf<HTMLButtonElement>;
 
@@ -228,6 +230,7 @@ export class HudOverlay {
               <div class="help-section-title">Team &amp; System</div>
               <div class="help-row"><kbd>Alt + Drag</kbd><span>Freehand map drawing</span></div>
               <div class="help-row"><kbd>P</kbd><span>Pause offline skirmish</span></div>
+              <div class="help-row"><kbd>M</kbd><span>Toggle audio mute</span></div>
               <div class="help-row"><kbd>?</kbd><span>Toggle this help screen</span></div>
               <div class="help-row"><kbd>Esc</kbd><span>Cancel mode / Close</span></div>
             </div>
@@ -244,7 +247,10 @@ export class HudOverlay {
           <div class="cmd-bar" id="hud-cmd-bar"></div>
         </div>
 
-        <button class="hud-help-btn" id="btn-help" title="Controls & Keybindings (?)" aria-label="Controls Help">?</button>
+        <div class="hud-corner-tools">
+          <button class="hud-help-btn" id="btn-mute" title="Toggle Audio Mute (M)" aria-label="Toggle Audio Mute"><svg class="hud-ico" viewBox="0 0 16 16"><polygon points="2.5,6 5.8,6 9.5,3 9.5,13 5.8,10 2.5,10"/><path d="M11.8 5.2a3.8 3.8 0 0 1 0 5.6"/><path d="M13.6 3.5a6.2 6.2 0 0 1 0 9"/></svg></button>
+          <button class="hud-help-btn" id="btn-help" title="Controls & Keybindings (?)" aria-label="Controls Help">?</button>
+        </div>
       </div>
     `;
 
@@ -269,6 +275,7 @@ export class HudOverlay {
     this.victoryTitle = root.querySelector('#victory-title')!;
     this.victorySub = root.querySelector('#victory-sub')!;
     this.helpModal = root.querySelector('#help-modal')!;
+    this.muteBtn = root.querySelector('#btn-mute') as HTMLButtonElement;
     this.drawBtn = root.querySelector('#btn-draw') as HTMLButtonElement;
     this.pingButtons = root.querySelectorAll<HTMLButtonElement>('.ping-btn');
 
@@ -277,6 +284,10 @@ export class HudOverlay {
 
   private bindStaticButtons(root: HTMLElement): void {
     root.querySelector('#btn-lobby')!.addEventListener('click', () => this.callbacks.onOpenLobby());
+    this.muteBtn.addEventListener('click', () => {
+      const muted = this.callbacks.onToggleMute();
+      this.setMuteVisual(muted);
+    });
     root.querySelector('#btn-help')!.addEventListener('click', () => this.toggleHelp());
     root.querySelector('#help-close')!.addEventListener('click', () => this.closeHelp());
     this.helpModal.addEventListener('click', (e) => {
@@ -322,6 +333,13 @@ export class HudOverlay {
       this.victoryOverlay.classList.add('hidden');
       this.callbacks.onOpenLobby();
     });
+  }
+
+  public setMuteVisual(muted: boolean): void {
+    this.muteBtn.classList.toggle('muted', muted);
+    this.muteBtn.innerHTML = muted
+      ? `<svg class="hud-ico" viewBox="0 0 16 16"><polygon points="2.5,6 5.8,6 9.5,3 9.5,13 5.8,10 2.5,10"/><path d="M11.5 5.5l3 5M14.5 5.5l-3 5"/></svg>`
+      : `<svg class="hud-ico" viewBox="0 0 16 16"><polygon points="2.5,6 5.8,6 9.5,3 9.5,13 5.8,10 2.5,10"/><path d="M11.8 5.2a3.8 3.8 0 0 1 0 5.6"/><path d="M13.6 3.5a6.2 6.2 0 0 1 0 9"/></svg>`;
   }
 
   public isHelpOpen(): boolean {
