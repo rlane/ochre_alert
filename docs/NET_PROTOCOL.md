@@ -112,12 +112,12 @@ Authoritative gameplay order. The server validates entity ownership, credits, un
 #### `NetCommand` Sub-Opcodes
 | Opcode | Name | Payload Fields |
 | :---: | :--- | :--- |
-| `0x01` | `Move` | `unit_ids: Vec<u32>` (`u16` len), `x: f32`, `z: f32` |
-| `0x02` | `FormationMove` | `unit_ids: Vec<u32>`, `x: f32`, `z: f32`, `facing_rad: f32`, `spacing: f32` |
-| `0x03` | `AttackMove` | `unit_ids: Vec<u32>`, `x: f32`, `z: f32` |
+| `0x01` | `Move` | `unit_ids: Vec<u32>` (`u16` len), `x: f32`, `z: f32` (unified fire-while-moving with moving-accuracy spread) |
+| `0x02` | `FormationMove` | `unit_ids: Vec<u32>`, `x: f32`, `z: f32`, `facing_rad: f32`, `spacing: f32` (unified fire-while-moving) |
+| `0x03` | *(Reserved / Legacy Move alias)* | Decoded identically to `0x01 Move` for backwards compatibility with older replays |
 | `0x04` | `AttackEntity` | `unit_ids: Vec<u32>`, `target_entity_id: u32` |
 | `0x05` | `Stop` | `unit_ids: Vec<u32>` |
-| `0x06` | `Fortify` | `unit_ids: Vec<u32>`, `mode: u8` (`0=Toggle`, `1=Fortify`, `2=Unfortify`) |
+| `0x06` | `Fortify` | `unit_ids: Vec<u32>`, `mode: u8` (`0=Toggle`, `1=Fortify [F]`, `2=Unfortify [U]`) |
 | `0x07` | `Garrison` | `unit_ids: Vec<u32>`, `building_id: u32` |
 | `0x08` | `Ungarrison` | `building_id: u32` |
 | `0x09` | `BuildOrder` | `engineer_id: u32`, `building_kind: u8`, `x: f32`, `z: f32` |

@@ -104,15 +104,6 @@ pub fn apply_net_command(world: &mut World, player_id: u8, flags: u8, cmd: &NetC
                 shift_queue,
             });
         }
-        NetCommand::AttackMove { unit_ids, x, z } => {
-            world.apply_player_command(PlayerCommand::AttackMove {
-                player_id,
-                unit_ids: unit_ids.clone(),
-                x: *x,
-                z: *z,
-                shift_queue,
-            });
-        }
         NetCommand::AttackEntity {
             unit_ids,
             target_entity_id,

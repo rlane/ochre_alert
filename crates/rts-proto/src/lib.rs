@@ -105,11 +105,6 @@ mod tests {
                 facing_rad: 1.5,
                 spacing: 2.5,
             },
-            NetCommand::AttackMove {
-                unit_ids: vec![4],
-                x: 200.0,
-                z: 50.0,
-            },
             NetCommand::AttackEntity {
                 unit_ids: vec![4, 5],
                 target_entity_id: 999,
@@ -118,6 +113,10 @@ mod tests {
             NetCommand::Fortify {
                 unit_ids: vec![7, 8],
                 mode: FortifyMode::Fortify,
+            },
+            NetCommand::Fortify {
+                unit_ids: vec![7, 8],
+                mode: FortifyMode::Unfortify,
             },
             NetCommand::Garrison {
                 unit_ids: vec![9],
@@ -872,5 +871,31 @@ mod tests {
         let scrap_ids: Vec<u32> = snap.scrap.iter().map(|s| s.entity_id).collect();
         assert_eq!(unit_ids, vec![10], "unit 23 in Shroud must never leak");
         assert_eq!(scrap_ids, vec![491], "scrap 492 in Shroud must never leak");
+    }
+
+    #[test]
+    fn legacy_attack_move_wire_opcode_aliases_to_unified_move() {
+        let mut w = WireWriter::with_capacity(32);
+        w.write_u8(0x03); // OP_C_PLAYER_COMMAND
+        w.write_u32(77); // client_seq
+        w.write_u8(NET_CMD_FLAG_SHIFT_QUEUE);
+        w.write_u8(0x03); // legacy AttackMove sub-opcode
+        w.write_u32_vec(&[4, 9]);
+        w.write_f32(120.5);
+        w.write_f32(84.25);
+
+        let decoded = ClientMessage::decode(w.as_slice()).expect("decode legacy 0x03");
+        assert_eq!(
+            decoded,
+            ClientMessage::PlayerCommand {
+                client_seq: 77,
+                flags: NET_CMD_FLAG_SHIFT_QUEUE,
+                command: NetCommand::Move {
+                    unit_ids: vec![4, 9],
+                    x: 120.5,
+                    z: 84.25,
+                },
+            }
+        );
     }
 }

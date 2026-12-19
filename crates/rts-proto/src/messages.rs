@@ -1044,11 +1044,6 @@ pub enum NetCommand {
         facing_rad: f32,
         spacing: f32,
     },
-    AttackMove {
-        unit_ids: Vec<u32>,
-        x: f32,
-        z: f32,
-    },
     AttackEntity {
         unit_ids: Vec<u32>,
         target_entity_id: u32,
@@ -1133,6 +1128,13 @@ impl NetCommand {
                 z,
                 shift_queue,
                 ..
+            }
+            | PlayerCommand::AttackMove {
+                unit_ids,
+                x,
+                z,
+                shift_queue,
+                ..
             } => vec![(
                 flag(*shift_queue),
                 Self::Move {
@@ -1157,20 +1159,6 @@ impl NetCommand {
                     z: *center_z,
                     facing_rad: *facing_rad,
                     spacing: *spacing,
-                },
-            )],
-            PlayerCommand::AttackMove {
-                unit_ids,
-                x,
-                z,
-                shift_queue,
-                ..
-            } => vec![(
-                flag(*shift_queue),
-                Self::AttackMove {
-                    unit_ids: unit_ids.clone(),
-                    x: *x,
-                    z: *z,
                 },
             )],
             PlayerCommand::AttackEntity {
@@ -1374,12 +1362,6 @@ impl NetCommand {
                 w.write_f32(*facing_rad);
                 w.write_f32(*spacing);
             }
-            Self::AttackMove { unit_ids, x, z } => {
-                w.write_u8(0x03);
-                w.write_u32_vec(unit_ids);
-                w.write_f32(*x);
-                w.write_f32(*z);
-            }
             Self::AttackEntity {
                 unit_ids,
                 target_entity_id,
@@ -1511,7 +1493,8 @@ impl NetCommand {
     pub fn decode(r: &mut WireReader<'_>) -> Result<Self, ProtoError> {
         let op = r.read_u8()?;
         match op {
-            0x01 => Ok(Self::Move {
+            // Opcode 0x03 (legacy AttackMove) aliases directly to unified fire-while-moving Move
+            0x01 | 0x03 => Ok(Self::Move {
                 unit_ids: r.read_u32_vec(MAX_CMD_UNITS)?,
                 x: r.read_f32()?,
                 z: r.read_f32()?,
@@ -1522,11 +1505,6 @@ impl NetCommand {
                 z: r.read_f32()?,
                 facing_rad: r.read_f32()?,
                 spacing: r.read_f32()?,
-            }),
-            0x03 => Ok(Self::AttackMove {
-                unit_ids: r.read_u32_vec(MAX_CMD_UNITS)?,
-                x: r.read_f32()?,
-                z: r.read_f32()?,
             }),
             0x04 => Ok(Self::AttackEntity {
                 unit_ids: r.read_u32_vec(MAX_CMD_UNITS)?,
