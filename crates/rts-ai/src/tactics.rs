@@ -483,7 +483,7 @@ pub fn micro_infantry(
     }
 
     let mut fortified_count = infantry.iter().filter(|u| u.is_fortified() || u.is_fortifying()).count();
-    let max_fortified = (infantry.len() / 3).clamp(1, 4);
+    let max_fortified = (infantry.len() / 4).clamp(1, 3);
 
     let mut attack_group: Vec<u32> = Vec::new();
     let mut staging_group: Vec<u32> = Vec::new();
@@ -518,8 +518,8 @@ pub fn micro_infantry(
             continue;
         }
 
-        // Anti-crush emergency fortify if an enemy Tank is closing into Bazooka/crush range (< 12 tiles)!
-        let tank_closing = nearest_tank_d2.is_some_and(|d2| d2 < 12.0 * 12.0);
+        // Anti-crush emergency fortify if an enemy Tank is bearing down within 9 tiles!
+        let tank_closing = nearest_tank_d2.is_some_and(|d2| d2 < 9.0 * 9.0);
         // Tactical frontline fortify when defending (don't stall an active assault wave!)
         let frontline_hold = !is_attacker
             && nearest_enemy_d2.is_some_and(|d2| (9.0 * 9.0..=21.0 * 21.0).contains(&d2));
@@ -734,11 +734,12 @@ pub fn micro_tanks(
             .enemy_units
             .iter()
             .filter(|e| {
+                let d2 = dist_sq(tank.x, tank.z, e.x, e.z);
                 matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer)
                     && !e.is_fortified()
-                    && !e.is_fortifying()
+                    && (!e.is_fortifying() || d2 < 7.0 * 7.0)
                     && !e.is_garrisoned()
-                    && dist_sq(tank.x, tank.z, e.x, e.z) < 28.0 * 28.0
+                    && d2 < 34.0 * 34.0
                     && obs.terrain.is_terrain_passable(UnitKind::Tank, e.x, e.z)
                     && !obs.enemy_buildings.iter().any(|eb| {
                         eb.kind.is_production()
@@ -757,9 +758,9 @@ pub fn micro_tanks(
             })
             .min_by(|a, b| {
                 let sa = dist_sq(tank.x, tank.z, a.x, a.z).sqrt()
-                    * if a.kind == UnitKind::Engineer { 0.80 } else { 1.0 };
+                    * if a.kind == UnitKind::Engineer { 0.78 } else { 1.0 };
                 let sb = dist_sq(tank.x, tank.z, b.x, b.z).sqrt()
-                    * if b.kind == UnitKind::Engineer { 0.80 } else { 1.0 };
+                    * if b.kind == UnitKind::Engineer { 0.78 } else { 1.0 };
                 sa.total_cmp(&sb)
             });
 
@@ -767,12 +768,18 @@ pub fn micro_tanks(
             let dx = victim.x - tank.x;
             let dz = victim.z - tank.z;
             let d = (dx * dx + dz * dz).sqrt().max(0.5);
-            // Tighter close-range re-tracking (< 12 tiles) so Tank hull intercepts moving Infantry/Engineers cleanly
-            let retrack_cd = if d < 12.0 { 6 } else { 12 };
+            // Tighter close-range re-tracking (< 14 tiles) so Tank hull intercepts moving Infantry/Engineers cleanly
+            let retrack_cd = if d < 14.0 { 5 } else { 10 };
             if obs.tick.saturating_sub(last) >= retrack_cd {
-                // Drive slightly past the victim so hull collides cleanly
-                let cx = (victim.x + (dx / d) * 2.5).clamp(4.0, obs.map_width as f32 - 4.0);
-                let cz = (victim.z + (dz / d) * 2.5).clamp(4.0, obs.map_height as f32 - 4.0);
+                // Drive slightly past the victim only if that overshoot tile is Tank-passable;
+                // otherwise drive straight onto the victim so wall/forest snapping never steers around them.
+                let over_x = (victim.x + (dx / d) * 2.5).clamp(4.0, obs.map_width as f32 - 4.0);
+                let over_z = (victim.z + (dz / d) * 2.5).clamp(4.0, obs.map_height as f32 - 4.0);
+                let (cx, cz) = if obs.terrain.is_terrain_passable(UnitKind::Tank, over_x, over_z) {
+                    (over_x, over_z)
+                } else {
+                    (victim.x, victim.z)
+                };
                 out_cmds.push(PlayerCommand::Move {
                     player_id: obs.player_id,
                     unit_ids: vec![tank.id],
