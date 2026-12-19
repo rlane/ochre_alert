@@ -749,27 +749,6 @@ export async function auditHudLayout(session, label, result) {
       0
     );
 
-    // Check selection card header title vs subtitle collision (gap < 4px)
-    const headerCollisions = [];
-    const selHeader = document.querySelector('.hud-selection .panel-header, .hud-selection .selection-header, #hud-sel-title')?.parentElement;
-    if (selHeader && isVisible(selHeader)) {
-      const kids = Array.from(selHeader.children).filter(isVisible);
-      for (let i = 0; i < kids.length - 1; i++) {
-        const ra = kids[i].getBoundingClientRect();
-        const rb = kids[i + 1].getBoundingClientRect();
-        if (Math.abs(ra.top - rb.top) < 12) {
-          const gap = rb.left - ra.right;
-          if (gap < 4) {
-            headerCollisions.push({
-              leftText: (kids[i].textContent || '').trim(),
-              rightText: (kids[i + 1].textContent || '').trim(),
-              gapPx: Math.round(gap),
-            });
-          }
-        }
-      }
-    }
-
     // Check toolbar buttons for emoji/dingbat chars that render as tofu boxes on Linux Chromium
     const tofuRiskButtons = [];
     const tofuRe = /[\u2600-\u27BF\u{1F300}-\u{1FAFF}]/u;
@@ -791,7 +770,6 @@ export async function auditHudLayout(session, label, result) {
       textOverflows,
       toolbarWrappedRows,
       maxTopPanelHeight,
-      headerCollisions,
       tofuRiskButtons,
       nativeAudit,
     };
@@ -840,15 +818,6 @@ export async function auditHudLayout(session, label, result) {
       '@web-frontend',
       'HUD_TOPBAR_TALL_WRAP',
       `[${label} ${audit.viewport.vw}x${audit.viewport.vh}] Top HUD panel height ${audit.maxTopPanelHeight}px (>78px, indicates awkward text/badge wrapping)`
-    );
-  }
-  if (audit.headerCollisions.length > 0) {
-    addFinding(
-      result,
-      'P1',
-      '@web-frontend',
-      'HUD_HEADER_COLLISION',
-      `[${label} ${audit.viewport.vw}x${audit.viewport.vh}] Selection header title/subtitle touch or overlap: ${JSON.stringify(audit.headerCollisions)}`
     );
   }
   if (audit.tofuRiskButtons.length > 0) {

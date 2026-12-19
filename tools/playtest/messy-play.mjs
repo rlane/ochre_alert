@@ -227,16 +227,14 @@ export async function runMessyAndSkirmishSession({ outDir = DEFAULT_OUT_DIR } = 
       await realDragBox(sessB, 180, 100, 1120, 560, 'left');
       const mixedSel = await getSelectedSummary(sessB.page);
 
-      // 2. Rapid move / stop / attack-move / cancel spam!
+      // 2. Rapid move / stop / fortify / unfortify / control-group spam!
       await realClickScreen(sessB, 840, 320, 'right');
       await stepAndRender(sessB, 6, resB);
       await sessB.page.keyboard.press('KeyX'); // Stop
       await realClickScreen(sessB, 460, 290, 'right');
       await stepAndRender(sessB, 6, resB);
-      await sessB.page.keyboard.down('Shift');
-      await sessB.page.keyboard.press('KeyA');
-      await sessB.page.keyboard.up('Shift');
-      await sessB.page.keyboard.press('Escape'); // Cancel armed attack-move
+      await sessB.page.keyboard.press('KeyF'); // Fortify
+      await sessB.page.keyboard.press('KeyU'); // Unfortify
       await realClickScreen(sessB, 780, 360, 'right');
       await stepAndRender(sessB, 10, resB);
 
