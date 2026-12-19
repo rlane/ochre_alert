@@ -107,7 +107,8 @@ export class StrategicIsoCamera {
   }
 
   public setZoomImmediate(halfH: number, focusX?: number, focusZ?: number): void {
-    const clamped = Math.max(this.minFrustumHalfH, Math.min(this.maxFrustumHalfH, halfH));
+    // Allow programmatic inspection zooms down to 4.5 (interactive scroll stays clamped at minFrustumHalfH = 8.5)
+    const clamped = Math.max(4.5, Math.min(this.maxFrustumHalfH, halfH));
     this.frustumHalfH = clamped;
     this.desiredFrustumHalfH = clamped;
     if (focusX !== undefined) {
