@@ -972,6 +972,53 @@ impl World {
     // Authoritative PlayerCommand Ingestion
     // -----------------------------------------------------------------------
 
+    /// Computes the exact multi-row, radius-aware, terrain-snapped formation slots `[x0, z0, ...]`
+    /// for `player_id`'s currently selected units along drag line `(x0, z0) -> (x1, z1)`.
+    ///
+    /// Matches `PlayerCommand::FormationMove` with `facing_rad = atan2(z1-z0, x1-x0) - PI/2` and
+    /// `spacing = max(0.25, hypot(x1-x0, z1-z0) / max(1, N-1))` bit-for-bit.
+    pub fn preview_formation_slots(
+        &self,
+        player_id: u8,
+        x0: f32,
+        z0: f32,
+        x1: f32,
+        z1: f32,
+    ) -> Vec<f32> {
+        let selected_ids = self.selected_unit_ids(player_id);
+        let inputs: Vec<crate::formation::FormationUnitInput> = selected_ids
+            .into_iter()
+            .filter_map(|uid| self.owned_unit_index(player_id, uid))
+            .map(|ui| crate::formation::FormationUnitInput {
+                unit_idx: ui,
+                kind: UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Infantry),
+                pos_x: self.units.pos_x[ui],
+                pos_z: self.units.pos_z[ui],
+            })
+            .collect();
+        if inputs.is_empty() {
+            return Vec::new();
+        }
+        let (cx, cz, facing_rad, spacing) =
+            crate::formation::drag_line_to_formation_params(x0, z0, x1, z1, inputs.len());
+        let assignments = crate::formation::compute_formation_assignments(
+            &inputs,
+            cx,
+            cz,
+            facing_rad,
+            spacing,
+            &self.terrain,
+            &self.buildings,
+            &self.spatial,
+        );
+        let mut out = Vec::with_capacity(assignments.len() * 2);
+        for a in assignments {
+            out.push(a.slot_x);
+            out.push(a.slot_z);
+        }
+        out
+    }
+
     /// Validates and applies a [`PlayerCommand`] from a human client or AI bot.
     pub fn apply_player_command(&mut self, cmd: PlayerCommand) {
         match cmd {
@@ -1000,50 +1047,39 @@ impl World {
                 spacing,
                 shift_queue,
             } => {
-                let owned: Vec<usize> = unit_ids
+                let inputs: Vec<crate::formation::FormationUnitInput> = unit_ids
                     .into_iter()
                     .filter_map(|uid| self.owned_unit_index(player_id, uid))
+                    .map(|ui| crate::formation::FormationUnitInput {
+                        unit_idx: ui,
+                        kind: UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Infantry),
+                        pos_x: self.units.pos_x[ui],
+                        pos_z: self.units.pos_z[ui],
+                    })
                     .collect();
-                if owned.is_empty() {
+                if inputs.is_empty() {
                     return;
                 }
-                let max_r = owned
-                    .iter()
-                    .map(|&ui| {
-                        UnitKind::from_u8(self.units.kind[ui]).map_or(0.55, UnitKind::radius)
-                    })
-                    .fold(0.55_f32, f32::max);
-                let count = owned.len();
-                let step = spacing.max(max_r * 2.95).clamp(1.85, 7.0);
-                let cols = ((count as f32).sqrt().ceil() as usize).max(1);
-                let rows = count.div_ceil(cols);
-                let right_x = -facing_rad.sin();
-                let right_z = facing_rad.cos();
-                let back_x = -facing_rad.cos();
-                let back_z = -facing_rad.sin();
-                let max_x = self.terrain.width as f32 - 2.5;
-                let max_z = self.terrain.height as f32 - 2.5;
-
-                for (slot, ui) in owned.into_iter().enumerate() {
-                    let kind = UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Infantry);
-                    let row = slot / cols;
-                    let col = slot % cols;
-                    let lateral = (col as f32 - (cols.saturating_sub(1) as f32) * 0.5) * step;
-                    let depth = (row as f32 - (rows.saturating_sub(1) as f32) * 0.5) * step;
-                    let raw_x = (center_x + lateral * right_x + depth * back_x).clamp(2.5, max_x);
-                    let raw_z = (center_z + lateral * right_z + depth * back_z).clamp(2.5, max_z);
-                    let (tx, tz) = if kind.is_air() {
-                        (raw_x, raw_z)
-                    } else {
-                        self.find_footprint_clear_pos(
-                            kind,
-                            raw_x,
-                            raw_z,
-                            kind.footprint_clearance_margin(),
-                            8,
-                        )
-                    };
-                    self.push_unit_order(ui, UnitOrder::Move { x: tx, z: tz }, shift_queue);
+                let assignments = crate::formation::compute_formation_assignments(
+                    &inputs,
+                    center_x,
+                    center_z,
+                    facing_rad,
+                    spacing,
+                    &self.terrain,
+                    &self.buildings,
+                    &self.spatial,
+                );
+                for a in assignments {
+                    self.push_unit_order(
+                        a.unit_idx,
+                        UnitOrder::FormationSlot {
+                            x: a.slot_x,
+                            z: a.slot_z,
+                            facing_rad: a.facing_rad,
+                        },
+                        shift_queue,
+                    );
                 }
             }
             PlayerCommand::AttackEntity {
@@ -1403,7 +1439,7 @@ impl World {
             self.units.heading_hist_head[ui] = 0;
         }
         // If moving while fortified in demo mode, unfortify immediately; in match mode, pack up cleanly
-        if matches!(order, UnitOrder::Move { .. }) {
+        if matches!(order, UnitOrder::Move { .. } | UnitOrder::FormationSlot { .. }) {
             if self.demo_mode {
                 self.units.flags[ui] &= !UNIT_FLAG_FORTIFIED;
             } else if (self.units.flags[ui] & UNIT_FLAG_FORTIFIED) != 0 {
@@ -2137,7 +2173,10 @@ impl World {
             self.units.secondary_cd[i] = (self.units.secondary_cd[i] - dt).max(0.0);
 
             if out.reached_goal
-                && matches!(self.units.order_queue[i].front(), Some(UnitOrder::Move { .. }))
+                && matches!(
+                    self.units.order_queue[i].front(),
+                    Some(UnitOrder::Move { .. } | UnitOrder::FormationSlot { .. })
+                )
             {
                 self.units.order_queue[i].pop_front();
                 self.units.stuck_ticks[i] = 0;
@@ -2154,8 +2193,10 @@ impl World {
         // Track movement progress / stuck detection after separation settles
         if self.tick.is_multiple_of(5) {
             for i in 0..self.units.len() {
-                let active_move =
-                    matches!(self.units.order_queue[i].front(), Some(UnitOrder::Move { .. }));
+                let active_move = matches!(
+                    self.units.order_queue[i].front(),
+                    Some(UnitOrder::Move { .. } | UnitOrder::FormationSlot { .. })
+                );
                 let actively_fighting =
                     self.units.weapon_cd[i] > 0.0 || self.units.secondary_cd[i] > 0.0;
                 let yielding = self
@@ -2327,9 +2368,24 @@ impl World {
                     } else if j_fort || j_reloading {
                         (1.0, 0.0)
                     } else if i_moving && !j_moving {
-                        (0.72, 0.28)
+                        if kind_i == UnitKind::Tank
+                            && matches!(kind_j, UnitKind::Infantry | UnitKind::Engineer)
+                            && same_team
+                        {
+                            // Allied foot soldiers step smoothly aside for rolling friendly armor
+                            (0.25, 0.75)
+                        } else {
+                            (0.72, 0.28)
+                        }
                     } else if !i_moving && j_moving {
-                        (0.28, 0.72)
+                        if kind_j == UnitKind::Tank
+                            && matches!(kind_i, UnitKind::Infantry | UnitKind::Engineer)
+                            && same_team
+                        {
+                            (0.75, 0.25)
+                        } else {
+                            (0.28, 0.72)
+                        }
                     } else {
                         (0.5, 0.5)
                     };
@@ -2541,8 +2597,10 @@ impl World {
                 self.units.motion_arc_len[i] += step_dist;
             }
 
-            let active_move =
-                matches!(self.units.order_queue[i].front(), Some(UnitOrder::Move { .. }));
+            let active_move = matches!(
+                self.units.order_queue[i].front(),
+                Some(UnitOrder::Move { .. } | UnitOrder::FormationSlot { .. })
+            );
             let immobile = (fi & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
 
             // 2. Angular thrash detection: hull heading reversal > 110° within 0.5 s (10 ticks)
@@ -2693,6 +2751,7 @@ impl World {
 
             let goal = match order {
                 UnitOrder::Move { x, z } => Some((x, z)),
+                UnitOrder::FormationSlot { x, z, .. } => Some((x, z)),
                 UnitOrder::Build { x, z, .. } => Some((x, z)),
                 UnitOrder::AttackEntity { target_id } => {
                     if let Some(ti) = self.units.index_of(target_id) {
@@ -3804,7 +3863,14 @@ fn step_single_match_unit(
         let dist_sq = dx * dx + dz * dz;
 
         // Stop threshold depends on order type (e.g., AttackEntity holds at weapon range)
-        let stop_r = match units.order_queue[i].front() {
+        let front_order = units.order_queue[i].front().copied();
+        let formation_facing = match front_order {
+            Some(UnitOrder::FormationSlot { facing_rad, .. }) => Some(facing_rad),
+            _ => None,
+        };
+        let is_formation_slot = formation_facing.is_some();
+        let stop_r = match front_order {
+            Some(UnitOrder::FormationSlot { .. }) => 0.22,
             Some(UnitOrder::AttackEntity { .. }) => match kind {
                 UnitKind::Tank => 18.0,
                 UnitKind::Helicopter => 14.0,
@@ -3819,18 +3885,129 @@ fn step_single_match_unit(
             _ => 1.6,
         };
 
-        if dist_sq <= stop_r * stop_r {
-            reached_goal = true;
-            flags &= !UNIT_FLAG_MOVING;
+        let was_moving = (units.flags[i] & UNIT_FLAG_MOVING) != 0;
+        // Hysteresis for FormationSlot: arrive at <= 0.22, stay quietly parked up to 0.34
+        // while nearby teammates finish passing, and re-seat cleanly if pushed > 0.34 tiles.
+        let effective_stop_r = if is_formation_slot && !was_moving {
+            0.34
+        } else {
+            stop_r
+        };
+
+        if dist_sq <= effective_stop_r * effective_stop_r {
+            if let Some(slot_facing) = formation_facing {
+                let margin = kind.footprint_clearance_margin();
+                let target_ok = kind.is_air()
+                    || is_unit_footprint_fully_clear(
+                        terrain, buildings, spatial, kind, target_x, target_z, margin,
+                    );
+                if target_ok && dist_sq <= stop_r * stop_r && dist_sq > 1e-4 {
+                    pos_x = target_x;
+                    pos_z = target_z;
+                }
+                let inf_combat_facing =
+                    kind == UnitKind::Infantry && units.no_target_ticks[i] < 12;
+                if !inf_combat_facing {
+                    hull = turn_toward(hull, slot_facing, kind.hull_turn_rate() * dt);
+                }
+                // Keep FormationSlot active (quietly parked) while any nearby same-team unit
+                // is still moving/settling, so if a passing teammate nudges us aside we step
+                // right back onto our exact slot once they clear!
+                // Also: if an allied Tank (or same-layer ally) is driving directly toward our
+                // parked spot, proactively sidestep perpendicular to its velocity to let it pass!
+                let my_team = units.team[i];
+                let settle_q = (kind.radius() * 4.5 + 4.5).max(7.0);
+                let mut nearby_ally_settling = false;
+                let mut yield_for_oncoming: Option<(f32, f32, f32)> = None; // (d_sq, ovx, ovz)
+                let mut check_settling = |oi: usize| {
+                    if oi == i || units.team[oi] != my_team {
+                        return;
+                    }
+                    let of = units.flags[oi];
+                    if (of & UNIT_FLAG_ALIVE) == 0 || (of & UNIT_FLAG_GARRISONED) != 0 {
+                        return;
+                    }
+                    if (of & UNIT_FLAG_MOVING) != 0 {
+                        nearby_ally_settling = true;
+                        let ko = UnitKind::from_u8(units.kind[oi]).unwrap_or(UnitKind::Infantry);
+                        let dxo = pos_x - units.pos_x[oi];
+                        let dzo = pos_z - units.pos_z[oi];
+                        let d_sq = dxo * dxo + dzo * dzo;
+                        let yield_r = (kind.radius() + ko.radius()) * 2.25;
+                        if d_sq > 1e-4 && d_sq < yield_r * yield_r {
+                            let ovx = units.vel_x[oi];
+                            let ovz = units.vel_z[oi];
+                            let ospd = (ovx * ovx + ovz * ovz).sqrt();
+                            if ospd > 0.4 {
+                                let d = d_sq.sqrt();
+                                // Is the moving ally heading directly at our parked position?
+                                let align = (dxo * ovx + dzo * ovz) / (d * ospd);
+                                // Yield eagerly to oncoming allied Tanks, or any closely blocked ally
+                                let should_yield = align > 0.65
+                                    && (ko == UnitKind::Tank
+                                        || d < (kind.radius() + ko.radius()) * 1.65);
+                                if should_yield && yield_for_oncoming.is_none_or(|y| d_sq < y.0) {
+                                    yield_for_oncoming = Some((d_sq, ovx, ovz));
+                                }
+                            }
+                        }
+                    }
+                };
+                if kind.is_air() {
+                    spatial.for_each_air_unit(pos_x, pos_z, settle_q, &mut check_settling);
+                } else {
+                    spatial.for_each_ground_unit(pos_x, pos_z, settle_q, &mut check_settling);
+                }
+
+                if let Some((_, ovx, ovz)) = yield_for_oncoming {
+                    let olen = (ovx * ovx + ovz * ovz).sqrt().max(1e-4);
+                    let perp_x = -ovz / olen;
+                    let perp_z = ovx / olen;
+                    // Step perpendicular to the oncoming ally's path (away from its centerline)
+                    let side = if (units.ids[i] & 1) == 0 { 1.0 } else { -1.0 };
+                    let margin = kind.footprint_clearance_margin();
+                    let step_spd = kind.move_speed() * 0.85;
+                    let try_step = |s: f32| -> Option<(f32, f32, f32, f32)> {
+                        let vx = perp_x * s * step_spd;
+                        let vz = perp_z * s * step_spd;
+                        let nx = (pos_x + vx * dt).clamp(min_b, max_x);
+                        let nz = (pos_z + vz * dt).clamp(min_b, max_z);
+                        let ok = kind.is_air()
+                            || is_unit_footprint_fully_clear(
+                                terrain, buildings, spatial, kind, nx, nz, margin,
+                            );
+                        ok.then_some((nx, nz, vx, vz))
+                    };
+                    if let Some((nx, nz, vx, vz)) = try_step(side).or_else(|| try_step(-side)) {
+                        pos_x = nx;
+                        pos_z = nz;
+                        vel_x = vx;
+                        vel_z = vz;
+                        flags |= UNIT_FLAG_MOVING;
+                    } else {
+                        flags &= !UNIT_FLAG_MOVING;
+                    }
+                } else {
+                    let facing_aligned =
+                        inf_combat_facing || wrap_angle(slot_facing - hull).abs() < 0.08;
+                    if !nearby_ally_settling && facing_aligned && dist_sq <= stop_r * stop_r {
+                        reached_goal = true;
+                    }
+                    flags &= !UNIT_FLAG_MOVING;
+                }
+            } else {
+                reached_goal = true;
+                flags &= !UNIT_FLAG_MOVING;
+            }
         } else {
             let my_r = kind.radius();
             let dist = dist_sq.sqrt();
             let goal_dir_x = dx / dist;
             let goal_dir_z = dz / dist;
 
-            // Crowd-aware arrival completion: if close to destination and friendly arrived
-            // units already fill the area directly ahead, settle cleanly instead of shoving/orbiting.
-            let is_move_like = matches!(units.order_queue[i].front(), Some(UnitOrder::Move { .. }));
+            // Crowd-aware arrival completion applies ONLY to generic single-point Move blobs,
+            // NEVER to distinct personal FormationSlot targets!
+            let is_move_like = matches!(front_order, Some(UnitOrder::Move { .. }));
             let crowd_r = (my_r * 8.5).max(10.5);
             let mut blocking_allies = 0u32;
             let mut direct_arrived_blocker = false;
@@ -3898,8 +4075,12 @@ fn step_single_match_unit(
                 let base_dir_x = steer_x;
                 let base_dir_z = steer_z;
 
-                // Track closest slower/stationary friendly blocker in the forward cone for smooth lateral detour or yield
-                let mut closest_blocker: Option<(f32, bool)> = None; // (dist_sq, is_stationary)
+                // Track closest slower/stationary/oncoming friendly blocker in the forward cone
+                // (dist_sq, is_stationary, is_oncoming, to_x, to_z)
+                let mut closest_blocker: Option<(f32, bool, bool, f32, f32)> = None;
+                // Track an approaching friendly Tank when we are an unfortified Infantry/Engineer
+                // holding or near a FormationSlot so we politely sidestep perpendicular to its path!
+                let mut incoming_ally_tank: Option<(f32, f32, f32)> = None; // (dist_sq, tank_vx, tank_vz)
                 let my_nominal_speed = kind.move_speed();
 
                 let mut sep_visit = |oi: usize| {
@@ -3923,8 +4104,50 @@ fn step_single_match_unit(
                     let to_x = units.pos_x[oi] - pos_x;
                     let to_z = units.pos_z[oi] - pos_z;
                     let d_sq = to_x * to_x + to_z * to_z;
+
+                    // Infantry/Engineer yield proactively to an oncoming moving allied Tank whose
+                    // corridor actually intersects us, so heavy armor rolls cleanly to the front rank!
+                    if is_formation_slot
+                        && same_team
+                        && matches!(kind, UnitKind::Infantry | UnitKind::Engineer)
+                        && kind_o == UnitKind::Tank
+                        && (of & UNIT_FLAG_MOVING) != 0
+                        && d_sq > 1e-4
+                        && d_sq < 16.0
+                    {
+                        let ovx = units.vel_x[oi];
+                        let ovz = units.vel_z[oi];
+                        let ospd_sq = ovx * ovx + ovz * ovz;
+                        if ospd_sq > 0.25 {
+                            let ospd = ospd_sq.sqrt();
+                            let tdx = ovx / ospd;
+                            let tdz = ovz / ospd;
+                            // Vector from Tank toward us is (-to_x, -to_z)
+                            let along = (-to_x) * tdx + (-to_z) * tdz;
+                            let lateral = ((-to_x) * (-tdz) + (-to_z) * tdx).abs();
+                            if along > 0.0
+                                && lateral < (my_r + kind_o.radius()) * 1.55
+                                && incoming_ally_tank.is_none_or(|t| d_sq < t.0)
+                            {
+                                incoming_ally_tank = Some((d_sq, ovx, ovz));
+                            }
+                        }
+                    }
+
                     let pair_mult = if same_team {
-                        if kind == UnitKind::Tank && kind_o == UnitKind::Tank {
+                        if is_formation_slot {
+                            // Tanks keep crisp path through allied foot soldiers who step aside
+                            if kind == UnitKind::Tank
+                                && matches!(kind_o, UnitKind::Infantry | UnitKind::Engineer)
+                                && (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) == 0
+                            {
+                                1.10
+                            } else if kind == UnitKind::Tank && kind_o == UnitKind::Tank {
+                                1.32
+                            } else {
+                                1.35
+                            }
+                        } else if kind == UnitKind::Tank && kind_o == UnitKind::Tank {
                             1.44
                         } else {
                             1.48
@@ -3939,21 +4162,30 @@ fn step_single_match_unit(
                         sep_x -= (to_x / d) * push;
                         sep_z -= (to_z / d) * push;
                     }
-                    // Detect slower or stationary friendly blocker ahead in our forward steering cone
+                    // Detect slower, stationary, or oncoming friendly blocker ahead in our forward cone
                     if same_team {
-                        let cone_r = (my_r + kind_o.radius()) * 1.90;
-                        if d_sq > 1e-4 && d_sq < cone_r * cone_r {
-                            let d = d_sq.sqrt();
-                            let fwd = (to_x * base_dir_x + to_z * base_dir_z) / d;
-                            let o_fwd_speed =
-                                units.vel_x[oi] * base_dir_x + units.vel_z[oi] * base_dir_z;
-                            let o_stat = (of & UNIT_FLAG_MOVING) == 0
-                                || (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
-                            if fwd > 0.55
-                                && (o_stat || o_fwd_speed < my_nominal_speed * 0.55)
-                                && closest_blocker.is_none_or(|b| d_sq < b.0)
-                            {
-                                closest_blocker = Some((d_sq, o_stat));
+                        // Rolling FormationSlot Tanks let allied foot soldiers sidestep instead of swerving wide
+                        let tank_passing_inf = is_formation_slot
+                            && kind == UnitKind::Tank
+                            && matches!(kind_o, UnitKind::Infantry | UnitKind::Engineer)
+                            && (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) == 0;
+                        if !tank_passing_inf {
+                            let cone_r = (my_r + kind_o.radius())
+                                * if is_formation_slot { 1.75 } else { 1.90 };
+                            if d_sq > 1e-4 && d_sq < cone_r * cone_r {
+                                let d = d_sq.sqrt();
+                                let fwd = (to_x * base_dir_x + to_z * base_dir_z) / d;
+                                let o_fwd_speed =
+                                    units.vel_x[oi] * base_dir_x + units.vel_z[oi] * base_dir_z;
+                                let o_stat = (of & UNIT_FLAG_MOVING) == 0
+                                    || (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
+                                let o_oncoming = !o_stat && o_fwd_speed < -0.25;
+                                if fwd > 0.55
+                                    && (o_stat || o_oncoming || o_fwd_speed < my_nominal_speed * 0.55)
+                                    && closest_blocker.is_none_or(|b| d_sq < b.0)
+                                {
+                                    closest_blocker = Some((d_sq, o_stat, o_oncoming, to_x, to_z));
+                                }
                             }
                         }
                     }
@@ -3964,40 +4196,97 @@ fn step_single_match_unit(
                     spatial.for_each_ground_unit(pos_x, pos_z, sep_r + 1.8, &mut sep_visit);
                 }
 
-                // Cap separation bias so units glide smoothly without oscillating
+                // Cap separation bias so units glide smoothly without oscillating; fade separation
+                // gently in the final 1.2 tiles of a FormationSlot so settled neighbors don't pull off-slot.
                 let sep_len = (sep_x * sep_x + sep_z * sep_z).sqrt();
                 if sep_len > 0.45 {
                     sep_x *= 0.45 / sep_len;
                     sep_z *= 0.45 / sep_len;
                 }
-                steer_x += sep_x * 0.40;
-                steer_z += sep_z * 0.40;
+                let sep_weight = if is_formation_slot && dist < 1.6 {
+                    0.40 * (dist / 1.6).clamp(0.15, 1.0)
+                } else {
+                    0.40
+                };
+                steer_x += sep_x * sep_weight;
+                steer_z += sep_z * sep_weight;
 
-                // Smooth go-around detour using steady per-unit side preference (never flips left/right!)
+                // Proactive armor-courtesy sidestep: if an allied Tank is bearing down on us,
+                // step cleanly perpendicular to the Tank's travel line until it clears!
                 let mut yield_behind_blocker = false;
-                if let Some((b_d_sq, b_stationary)) = closest_blocker {
+                if let Some((_, tvx, tvz)) = incoming_ally_tank {
+                    let tlen = (tvx * tvx + tvz * tvz).sqrt().max(1e-4);
+                    let tdx = tvx / tlen;
+                    let tdz = tvz / tlen;
+                    // Perpendiculars to Tank velocity
+                    let perp_x = -tdz;
+                    let perp_z = tdx;
+                    let side = if (units.ids[i] & 1) == 0 { 1.0 } else { -1.0 };
+                    let probe = 1.6_f32;
+                    let pref_ok = can_move_to(
+                        (pos_x + perp_x * side * probe).clamp(min_b, max_x),
+                        (pos_z + perp_z * side * probe).clamp(min_b, max_z),
+                    );
+                    let alt_ok = can_move_to(
+                        (pos_x - perp_x * side * probe).clamp(min_b, max_x),
+                        (pos_z - perp_z * side * probe).clamp(min_b, max_z),
+                    );
+                    let chosen = if pref_ok {
+                        side
+                    } else if alt_ok {
+                        -side
+                    } else {
+                        side
+                    };
+                    steer_x = perp_x * chosen;
+                    steer_z = perp_z * chosen;
+                } else if let Some((b_d_sq, b_stationary, b_oncoming, _b_to_x, _b_to_z)) =
+                    closest_blocker
+                {
                     let left_x = -base_dir_z;
                     let left_z = base_dir_x;
                     let probe_d = (my_r * 2.2).max(1.3);
-                    let left_ok = can_move_to(
-                        (pos_x + (base_dir_x * 0.72 + left_x * 0.69) * probe_d).clamp(min_b, max_x),
-                        (pos_z + (base_dir_z * 0.72 + left_z * 0.69) * probe_d).clamp(min_b, max_z),
-                    );
-                    let right_ok = can_move_to(
-                        (pos_x + (base_dir_x * 0.72 - left_x * 0.69) * probe_d).clamp(min_b, max_x),
-                        (pos_z + (base_dir_z * 0.72 - left_z * 0.69) * probe_d).clamp(min_b, max_z),
-                    );
-                    if left_ok || right_ok {
-                        let prefer_left = (units.ids[i] & 1) == 0;
-                        let side = if (prefer_left && left_ok) || !right_ok {
-                            1.0_f32
-                        } else {
-                            -1.0_f32
-                        };
-                        // Gentle 44° arc around the blocker -> smooth passing, zero angular thrash
-                        steer_x = base_dir_x * 0.72 + left_x * side * 0.69;
-                        steer_z = base_dir_z * 0.72 + left_z * side * 0.69;
-                    } else if b_stationary && b_d_sq < (my_r * 3.0).powi(2) {
+                    // Right-Hand Rule (COLREGs): oncoming units BOTH bear right (-1.0) so they
+                    // pass port-to-port with 0 deadlock & 0 thrash; steady per-unit sign otherwise.
+                    let prefer_left = if b_oncoming {
+                        false
+                    } else {
+                        (units.ids[i] & 1) == 0
+                    };
+                    let mut detoured = false;
+                    // Try gentle 44° arc first, then wider 74° arc on FormationSlot for narrow banks
+                    let arcs: &[(f32, f32)] = if is_formation_slot {
+                        &[(0.72, 0.69), (0.28, 0.96)]
+                    } else {
+                        &[(0.72, 0.69)]
+                    };
+                    for &(fwd_w, side_w) in arcs {
+                        let left_ok = can_move_to(
+                            (pos_x + (base_dir_x * fwd_w + left_x * side_w) * probe_d)
+                                .clamp(min_b, max_x),
+                            (pos_z + (base_dir_z * fwd_w + left_z * side_w) * probe_d)
+                                .clamp(min_b, max_z),
+                        );
+                        let right_ok = can_move_to(
+                            (pos_x + (base_dir_x * fwd_w - left_x * side_w) * probe_d)
+                                .clamp(min_b, max_x),
+                            (pos_z + (base_dir_z * fwd_w - left_z * side_w) * probe_d)
+                                .clamp(min_b, max_z),
+                        );
+                        if left_ok || right_ok {
+                            let side = if (prefer_left && left_ok) || !right_ok {
+                                1.0_f32
+                            } else {
+                                -1.0_f32
+                            };
+                            steer_x = base_dir_x * fwd_w + left_x * side * side_w;
+                            steer_z = base_dir_z * fwd_w + left_z * side * side_w;
+                            detoured = true;
+                            break;
+                        }
+                    }
+                    if !detoured && b_stationary && b_d_sq < (my_r * 3.0).powi(2) && !is_formation_slot
+                    {
                         // No passable detour around a stationary ally -> yield cleanly instead of shoving!
                         yield_behind_blocker = true;
                     }
@@ -4033,148 +4322,241 @@ fn step_single_match_unit(
                     }
                 } else {
                     let desired_heading = steer_z.atan2(steer_x);
+                    let cell = terrain.cell_at_world(pos_x, pos_z);
+                    let base_speed = kind.move_speed() * cell.speed_multiplier(kind);
+
                     // Infantry keep facing their active/recent combat target (even while walking
                     // backwards or strafing!) and smoothly turn back to movement velocity after
                     // 12 ticks (0.6 s) without a combat target. Foot soldiers step immediately
                     // along `desired_heading` (no vehicle-style U-turn overshoot).
                     let inf_combat_facing =
                         kind == UnitKind::Infantry && units.no_target_ticks[i] < 12;
-                    if !inf_combat_facing {
-                        hull = turn_toward(hull, desired_heading, kind.hull_turn_rate() * dt);
+                    let pre_heading_err = wrap_angle(desired_heading - hull).abs();
+                    let pivoting_in_place = is_formation_slot
+                        && matches!(kind, UnitKind::Tank | UnitKind::Helicopter)
+                        && pre_heading_err > 0.85;
+                    let turn_rate = if pivoting_in_place {
+                        kind.hull_turn_rate() * 1.35
+                    } else {
+                        kind.hull_turn_rate()
+                    };
+                    // Foot soldiers stepping sideways for an allied Tank strafe smoothly without
+                    // spinning their torso 180° back and forth (0 angular thrash).
+                    let sidestepping_for_armor = incoming_ally_tank.is_some()
+                        && matches!(kind, UnitKind::Infantry | UnitKind::Engineer);
+                    if !inf_combat_facing && !sidestepping_for_armor {
+                        hull = turn_toward(hull, desired_heading, turn_rate * dt);
                     }
                     let move_heading = match kind {
                         UnitKind::Infantry | UnitKind::Engineer => desired_heading,
                         UnitKind::Tank | UnitKind::Helicopter => hull,
                     };
 
-                    let cell = terrain.cell_at_world(pos_x, pos_z);
-                    let speed = kind.move_speed() * cell.speed_multiplier(kind);
-                    let mut step_vx = move_heading.cos() * speed;
-                    let mut step_vz = move_heading.sin() * speed;
-
-                    // Kill vibration via convoy velocity matching: clamp inward closing speed toward
-                    // any adjacent friendly unit to at most that ally's outward speed (0 if stationary)!
-                    let mut blocked_by_ally = false;
-                    let mut damp_inward = |oi: usize| {
-                        if oi == i || units.team[oi] != my_team {
-                            return;
-                        }
-                        let of = units.flags[oi];
-                        if (of & UNIT_FLAG_ALIVE) == 0 || (of & UNIT_FLAG_GARRISONED) != 0 {
-                            return;
-                        }
-                        let ko = UnitKind::from_u8(units.kind[oi]).unwrap_or(UnitKind::Infantry);
-                        let contact_mult = if kind == UnitKind::Tank && ko == UnitKind::Tank {
-                            1.39
-                        } else {
-                            1.43
-                        };
-                        let contact_r = (my_r + ko.radius()) * contact_mult;
-                        let ax = units.pos_x[oi] - pos_x;
-                        let az = units.pos_z[oi] - pos_z;
-                        let d_sq = ax * ax + az * az;
-                        if d_sq > 1e-6 && d_sq < contact_r * contact_r {
-                            let d = d_sq.sqrt();
-                            let nx = ax / d;
-                            let nz = az / d;
-                            let vn = step_vx * nx + step_vz * nz;
-                            let ally_vn = (units.vel_x[oi] * nx + units.vel_z[oi] * nz).max(0.0);
-                            if vn > ally_vn {
-                                let excess = vn - ally_vn;
-                                step_vx -= nx * excess;
-                                step_vz -= nz * excess;
-                                blocked_by_ally = true;
+                    // FormationSlot exact arrival snap & smooth deceleration (0 overshoot, 0 orbiting)
+                    let post_heading_err = wrap_angle(desired_heading - hull).abs();
+                    if is_formation_slot
+                        && dist <= base_speed * dt * 1.15
+                        && (matches!(kind, UnitKind::Infantry | UnitKind::Engineer)
+                            || post_heading_err < 0.90)
+                        && can_move_to(target_x, target_z)
+                    {
+                        pos_x = target_x;
+                        pos_z = target_z;
+                        if let Some(slot_facing) = formation_facing {
+                            if !inf_combat_facing {
+                                hull = turn_toward(hull, slot_facing, kind.hull_turn_rate() * dt);
                             }
                         }
-                    };
-                    if kind.is_air() {
-                        spatial.for_each_air_unit(pos_x, pos_z, my_r * 3.0 + 1.5, &mut damp_inward);
-                    } else {
-                        spatial.for_each_ground_unit(pos_x, pos_z, my_r * 3.0 + 1.5, &mut damp_inward);
-                    }
-
-                    let eff_speed_sq = step_vx * step_vx + step_vz * step_vz;
-                    if eff_speed_sq < (speed * 0.35) * (speed * 0.35) {
-                        // Wedged behind allies with no clear tangential path -> stop cleanly (0 vibration)
+                        // Hold slot quietly for 1+ ticks until nearby teammates finish passing
                         flags &= !UNIT_FLAG_MOVING;
-                        yielding_to_ally = blocked_by_ally;
-                        if blocked_by_ally && is_move_like && dist <= crowd_r {
-                            reached_goal = true;
-                        }
+                    } else if pivoting_in_place {
+                        // Tracked Tank / Helicopter pivots cleanly on the spot before rolling out
+                        // (prevents wide U-turn arcs & neighbor collisions on 90°/180° turns).
+                        flags |= UNIT_FLAG_MOVING;
                     } else {
-                        let cand_x = (pos_x + step_vx * dt).clamp(min_b, max_x);
-                        let cand_z = (pos_z + step_vz * dt).clamp(min_b, max_z);
+                        let mut speed = base_speed;
+                        if is_formation_slot {
+                            // Decelerate smoothly in the final 1.35 tiles for crisp slot settling
+                            let decel_r = (base_speed * 0.42).max(1.35);
+                            if dist < decel_r {
+                                speed *= (dist / decel_r).clamp(0.32, 1.0);
+                            }
+                            // Slow forward roll while finishing a medium vehicle turn
+                            if matches!(kind, UnitKind::Tank | UnitKind::Helicopter)
+                                && post_heading_err > 0.35
+                            {
+                                speed *= (1.0 - (post_heading_err - 0.35) / 0.65).clamp(0.25, 1.0);
+                            }
+                        }
 
-                        if can_move_to(cand_x, cand_z) {
-                            pos_x = cand_x;
-                            pos_z = cand_z;
-                            vel_x = step_vx;
-                            vel_z = step_vz;
-                            flags |= UNIT_FLAG_MOVING;
-                        } else {
-                            // Smooth footprint-aware tangent wall-sliding (handles 45° diagonal bridges, riverbanks, building corners)
-                            let mut slid = false;
-                            const SLIDE_OFFSETS: [f32; 8] =
-                                [0.35, -0.35, 0.72, -0.72, 1.12, -1.12, 1.48, -1.48];
-                            for &off in &SLIDE_OFFSETS {
-                                let ang = move_heading + off;
-                                let svx = ang.cos() * speed * 0.85;
-                                let svz = ang.sin() * speed * 0.85;
-                                let sx = (pos_x + svx * dt).clamp(min_b, max_x);
-                                let sz = (pos_z + svz * dt).clamp(min_b, max_z);
-                                if can_move_to(sx, sz) {
-                                    pos_x = sx;
-                                    pos_z = sz;
-                                    vel_x = svx;
-                                    vel_z = svz;
-                                    if !inf_combat_facing {
-                                        hull = turn_toward(hull, ang, kind.hull_turn_rate() * dt);
+                        let mut step_vx = move_heading.cos() * speed;
+                        let mut step_vz = move_heading.sin() * speed;
+
+                        // Kill vibration via convoy velocity matching: clamp inward closing speed toward
+                        // any adjacent friendly unit to at most that ally's outward speed (0 if stationary)!
+                        let mut blocked_by_ally = false;
+                        let mut primary_block_n: Option<(f32, f32)> = None;
+                        let mut damp_inward = |oi: usize| {
+                            if oi == i || units.team[oi] != my_team {
+                                return;
+                            }
+                            let of = units.flags[oi];
+                            if (of & UNIT_FLAG_ALIVE) == 0 || (of & UNIT_FLAG_GARRISONED) != 0 {
+                                return;
+                            }
+                            let ko = UnitKind::from_u8(units.kind[oi]).unwrap_or(UnitKind::Infantry);
+                            let contact_mult = if is_formation_slot {
+                                // Slightly tighter active-transit clearance so units pass smoothly
+                                // between adjacent formation columns without wedging; friendly Tanks
+                                // roll smoothly past allied Infantry who step aside and re-seat.
+                                if kind == UnitKind::Tank
+                                    && matches!(ko, UnitKind::Infantry | UnitKind::Engineer)
+                                    && (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) == 0
+                                {
+                                    1.06
+                                } else if kind == UnitKind::Tank && ko == UnitKind::Tank {
+                                    1.24
+                                } else {
+                                    1.28
+                                }
+                            } else if kind == UnitKind::Tank && ko == UnitKind::Tank {
+                                1.39
+                            } else {
+                                1.43
+                            };
+                            let contact_r = (my_r + ko.radius()) * contact_mult;
+                            let ax = units.pos_x[oi] - pos_x;
+                            let az = units.pos_z[oi] - pos_z;
+                            let d_sq = ax * ax + az * az;
+                            if d_sq > 1e-6 && d_sq < contact_r * contact_r {
+                                let d = d_sq.sqrt();
+                                let nx = ax / d;
+                                let nz = az / d;
+                                let vn = step_vx * nx + step_vz * nz;
+                                let ally_vn = (units.vel_x[oi] * nx + units.vel_z[oi] * nz).max(0.0);
+                                if vn > ally_vn {
+                                    let excess = vn - ally_vn;
+                                    step_vx -= nx * excess;
+                                    step_vz -= nz * excess;
+                                    blocked_by_ally = true;
+                                    if primary_block_n.is_none() {
+                                        primary_block_n = Some((nx, nz));
                                     }
-                                    flags |= UNIT_FLAG_MOVING;
-                                    slid = true;
-                                    break;
                                 }
                             }
-                            if !slid {
-                                if can_move_to(cand_x, pos_z) {
-                                    pos_x = cand_x;
-                                    vel_x = step_vx;
-                                    flags |= UNIT_FLAG_MOVING;
-                                } else if can_move_to(pos_x, cand_z) {
-                                    pos_z = cand_z;
-                                    vel_z = step_vz;
-                                    flags |= UNIT_FLAG_MOVING;
-                                } else if !can_move_to(pos_x, pos_z) {
-                                    // Currently grazing an edge (e.g. legacy checkpoint): steer smoothly inland
-                                    let (tx, tz, _) = terrain.footprint_clearance_vector(
-                                        kind,
-                                        pos_x,
-                                        pos_z,
-                                        my_r + margin,
-                                    );
-                                    let (bx, bz, _) = building_aabb_clearance_vector(
-                                        buildings,
-                                        spatial,
-                                        pos_x,
-                                        pos_z,
-                                        my_r + margin,
-                                    );
-                                    let vx = tx + bx;
-                                    let vz = tz + bz;
-                                    let vlen = (vx * vx + vz * vz).sqrt();
-                                    if vlen > 1e-4 {
-                                        let svx = (vx / vlen) * speed * 0.75;
-                                        let svz = (vz / vlen) * speed * 0.75;
-                                        pos_x = (pos_x + svx * dt).clamp(min_b, max_x);
-                                        pos_z = (pos_z + svz * dt).clamp(min_b, max_z);
+                        };
+                        if kind.is_air() {
+                            spatial.for_each_air_unit(pos_x, pos_z, my_r * 3.0 + 1.5, &mut damp_inward);
+                        } else {
+                            spatial.for_each_ground_unit(pos_x, pos_z, my_r * 3.0 + 1.5, &mut damp_inward);
+                        }
+
+                        // If a FormationSlot unit got head-on blocked by a friendly ally, add a
+                        // gentle tangential courtesy slide so it smoothly walks around instead of freezing!
+                        let mut eff_speed_sq = step_vx * step_vx + step_vz * step_vz;
+                        if is_formation_slot
+                            && blocked_by_ally
+                            && eff_speed_sq < (speed * 0.40) * (speed * 0.40)
+                        {
+                            if let Some((nx, nz)) = primary_block_n {
+                                let tx = -nz;
+                                let tz = nx;
+                                let g_dot = tx * goal_dir_x + tz * goal_dir_z;
+                                let sign = if g_dot.abs() > 0.12 {
+                                    g_dot.signum()
+                                } else if (units.ids[i] & 1) == 0 {
+                                    1.0
+                                } else {
+                                    -1.0
+                                };
+                                step_vx = tx * sign * speed * 0.65;
+                                step_vz = tz * sign * speed * 0.65;
+                                eff_speed_sq = step_vx * step_vx + step_vz * step_vz;
+                            }
+                        }
+
+                        if eff_speed_sq < (speed * 0.35) * (speed * 0.35) {
+                            // Wedged behind allies with no clear tangential path -> stop cleanly (0 vibration)
+                            flags &= !UNIT_FLAG_MOVING;
+                            yielding_to_ally = blocked_by_ally;
+                            if blocked_by_ally && is_move_like && dist <= crowd_r {
+                                reached_goal = true;
+                            }
+                        } else {
+                            let cand_x = (pos_x + step_vx * dt).clamp(min_b, max_x);
+                            let cand_z = (pos_z + step_vz * dt).clamp(min_b, max_z);
+
+                            if can_move_to(cand_x, cand_z) {
+                                pos_x = cand_x;
+                                pos_z = cand_z;
+                                vel_x = step_vx;
+                                vel_z = step_vz;
+                                flags |= UNIT_FLAG_MOVING;
+                            } else {
+                                // Smooth footprint-aware tangent wall-sliding (handles 45° diagonal bridges, riverbanks, building corners)
+                                let mut slid = false;
+                                const SLIDE_OFFSETS: [f32; 8] =
+                                    [0.35, -0.35, 0.72, -0.72, 1.12, -1.12, 1.48, -1.48];
+                                for &off in &SLIDE_OFFSETS {
+                                    let ang = move_heading + off;
+                                    let svx = ang.cos() * speed * 0.85;
+                                    let svz = ang.sin() * speed * 0.85;
+                                    let sx = (pos_x + svx * dt).clamp(min_b, max_x);
+                                    let sz = (pos_z + svz * dt).clamp(min_b, max_z);
+                                    if can_move_to(sx, sz) {
+                                        pos_x = sx;
+                                        pos_z = sz;
                                         vel_x = svx;
                                         vel_z = svz;
+                                        if !inf_combat_facing {
+                                            hull = turn_toward(hull, ang, kind.hull_turn_rate() * dt);
+                                        }
                                         flags |= UNIT_FLAG_MOVING;
+                                        slid = true;
+                                        break;
+                                    }
+                                }
+                                if !slid {
+                                    if can_move_to(cand_x, pos_z) {
+                                        pos_x = cand_x;
+                                        vel_x = step_vx;
+                                        flags |= UNIT_FLAG_MOVING;
+                                    } else if can_move_to(pos_x, cand_z) {
+                                        pos_z = cand_z;
+                                        vel_z = step_vz;
+                                        flags |= UNIT_FLAG_MOVING;
+                                    } else if !can_move_to(pos_x, pos_z) {
+                                        // Currently grazing an edge (e.g. legacy checkpoint): steer smoothly inland
+                                        let (tx, tz, _) = terrain.footprint_clearance_vector(
+                                            kind,
+                                            pos_x,
+                                            pos_z,
+                                            my_r + margin,
+                                        );
+                                        let (bx, bz, _) = building_aabb_clearance_vector(
+                                            buildings,
+                                            spatial,
+                                            pos_x,
+                                            pos_z,
+                                            my_r + margin,
+                                        );
+                                        let vx = tx + bx;
+                                        let vz = tz + bz;
+                                        let vlen = (vx * vx + vz * vz).sqrt();
+                                        if vlen > 1e-4 {
+                                            let svx = (vx / vlen) * speed * 0.75;
+                                            let svz = (vz / vlen) * speed * 0.75;
+                                            pos_x = (pos_x + svx * dt).clamp(min_b, max_x);
+                                            pos_z = (pos_z + svz * dt).clamp(min_b, max_z);
+                                            vel_x = svx;
+                                            vel_z = svz;
+                                            flags |= UNIT_FLAG_MOVING;
+                                        } else {
+                                            flags &= !UNIT_FLAG_MOVING;
+                                        }
                                     } else {
                                         flags &= !UNIT_FLAG_MOVING;
                                     }
-                                } else {
-                                    flags &= !UNIT_FLAG_MOVING;
                                 }
                             }
                         }

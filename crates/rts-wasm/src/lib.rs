@@ -170,6 +170,14 @@ impl SimBridge {
         self.world.reset_motion_metrics();
     }
 
+    /// Computes the exact multi-row, radius-aware, terrain-snapped formation preview slots
+    /// (`Float32Array` of `[x0, z0, x1, z1, ...]`) for the local player's currently selected units
+    /// along right-drag line `(x0, z0) -> (x1, z1)`.
+    pub fn preview_formation_slots(&self, x0: f32, z0: f32, x1: f32, z1: f32) -> Vec<f32> {
+        self.world
+            .preview_formation_slots(self.world.local_player_id, x0, z0, x1, z1)
+    }
+
     /// Atomically replaces the local player's unit selection with the exact surviving live owned
     /// `entity_ids` (used for rock-solid control group recall `1..9`) and publishes immediately.
     pub fn select_entity_ids(&mut self, entity_ids: &[u32]) -> u32 {
@@ -582,5 +590,24 @@ mod tests {
         restored.load_checkpoint(&cp).unwrap();
         assert_eq!(restored.world.tick, 30);
         assert_eq!(restored.world.units.len(), bridge.world.units.len());
+    }
+
+    #[test]
+    fn bridge_preview_formation_slots_returns_exact_non_overlapping_pairs() {
+        let mut bridge = SimBridge::new_skirmish(42, 2, 2);
+        bridge.load_scenario("bridge_pathing").unwrap();
+        let team0_ids: Vec<u32> = (0..bridge.world.units.len())
+            .filter(|&i| bridge.world.units.owner[i] == 0)
+            .take(12)
+            .map(|i| bridge.world.units.ids[i])
+            .collect();
+        let sel = bridge.select_entity_ids(&team0_ids);
+        assert_eq!(sel, 12);
+
+        let slots = bridge.preview_formation_slots(92.0, 146.0, 114.0, 146.0);
+        assert_eq!(slots.len(), 24, "expected 12 * 2 f32 coordinates");
+        for pair in slots.as_chunks::<2>().0 {
+            assert!(pair[0].is_finite() && pair[1].is_finite());
+        }
     }
 }

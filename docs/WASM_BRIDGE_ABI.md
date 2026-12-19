@@ -158,7 +158,7 @@ JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`point
 | Value | Name | Payload Usage |
 | :---: | :--- | :--- |
 | `0` | `Noop` | Ignored |
-| `1` | `Move` | `arg0=x, arg1=z, arg2=facing_rad, arg3=spacing` (`CMD_FLAG_FORMATION` for line drag). Unified move: fires while moving with moving-accuracy spread penalty. |
+| `1` | `Move` | `arg0=x, arg1=z, arg2=facing_rad, arg3=spacing` (`CMD_FLAG_FORMATION` for line drag: `cx=(x0+x1)/2, cz=(z0+z1)/2, facing_rad=atan2(z1-z0, x1-x0) - PI/2, spacing=max(0.25, hypot(x1-x0, z1-z0) / max(1, N-1))`). Unified move: fires while moving with moving-accuracy spread penalty. |
 | `2` | *(Legacy alias → `Move`)* | Maps directly to `Move` (Attack-Move removed; all moves fire while moving). |
 | `3` | `Stop` | Stops selected units |
 | `4` | `ToggleFortify` | `param0=0`: toggle; `param0=1`: explicit Fortify (`[F]`); `param0=2`: explicit Unfortify (`[U]`) |
@@ -204,6 +204,7 @@ sim.step_ticks(count: number): void;       // Steps exact 20 Hz ticks even when 
 sim.reset_motion_metrics(): void;          // Resets continuous motion telemetry window
 sim.select_entity_ids(ids: Uint32Array): number; // Atomic entity-ID unit selection (control groups)
 sim.select_building_ids(ids: Uint32Array): number; // Atomic entity-ID multi-building selection (control groups)
+sim.preview_formation_slots(x0: number, z0: number, x1: number, z1: number): Float32Array; // Exact multi-row, radius-aware, terrain-snapped `[x, z, ...]` preview slots for currently selected units
 sim.pathing_telemetry_json(): string;      // JSON PathingTelemetry metrics (incl. footprint_* & motion metrics)
 
 sim.tick(): void;
