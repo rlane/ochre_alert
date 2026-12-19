@@ -47,11 +47,12 @@ export class FowOverlay {
     this.texture.flipY = false;
     this.texture.needsUpdate = true;
 
-    // Oversized 68x68 draped mesh extending 4 tiles beyond map edges so isometric
-    // viewing angle never exposes bright green/blue terrain/water strips at the border
+    // Oversized 128x128 draped mesh extending 4 tiles beyond map edges so isometric
+    // viewing angle never exposes bright terrain/water strips at the border, lifted
+    // cleanly above all static masonry (seawall coping & bridge guardrails <= 1.85m).
     const pad = 4;
-    const segX = 68;
-    const segZ = 68;
+    const segX = 128;
+    const segZ = 128;
     const spanX = mapWidth - 1 + pad * 2;
     const spanZ = mapHeight - 1 + pad * 2;
     const geo = new THREE.PlaneGeometry(spanX, spanZ, segX, segZ);
@@ -65,8 +66,20 @@ export class FowOverlay {
       const wz = pos.getZ(i);
       const ix = Math.max(0, Math.min(mapWidth - 1, Math.round(wx)));
       const iz = Math.max(0, Math.min(mapHeight - 1, Math.round(wz)));
-      const h = Math.max(0.35, heights[iz * mapWidth + ix]);
-      pos.setY(i, h + 0.7);
+      let maxH = heights[iz * mapWidth + ix];
+      const zMin = Math.max(0, iz - 2);
+      const zMax = Math.min(mapHeight - 1, iz + 2);
+      const xMin = Math.max(0, ix - 2);
+      const xMax = Math.min(mapWidth - 1, ix + 2);
+      for (let nz = zMin; nz <= zMax; nz++) {
+        const row = nz * mapWidth;
+        for (let nx = xMin; nx <= xMax; nx++) {
+          const nh = heights[row + nx];
+          if (nh > maxH) maxH = nh;
+        }
+      }
+      // Always sit cleanly above 3D seawalls (~1.3m) and bridge guardrails (~1.85m)
+      pos.setY(i, Math.max(2.1, maxH + 1.1));
       // Clamp UVs into [0..1] so skirt cells inherit the exact map-edge FoW state
       const u = Math.max(0, Math.min(1, wx / (mapWidth - 1)));
       const v = Math.max(0, Math.min(1, wz / (mapHeight - 1)));
@@ -134,7 +147,7 @@ export class FowOverlay {
         this.rgba[o] = 8;
         this.rgba[o + 1] = 14;
         this.rgba[o + 2] = 24;
-        this.rgba[o + 3] = 242; // Seamless unexplored dark navy fog
+        this.rgba[o + 3] = 248; // Opaque unexplored dark navy fog
         anyDark = true;
       }
     }

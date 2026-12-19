@@ -196,11 +196,12 @@ export function buildTerrainVisuals(
         const tuckY = WATER_LEVEL_Y - 0.12;
         vy = tuckY + (vy - tuckY) * (wallT * wallT);
       } else if (sdf < 1.8) {
-        // Gentle sloped rural sandy riverbank descending naturally into water
+        // Gentle sloped rural sandy riverbank staying >= 0.30 (above WATER_LEVEL_Y=0.28)
+        // for all dry land sdf >= 0.0 so visual waterline aligns 1:1 with sim passability!
         const bankT = sdf / 1.8;
         const smoothT = bankT * bankT * (3 - 2 * bankT);
-        const shoreY = WATER_LEVEL_Y - 0.04;
-        vy = shoreY + (vy - shoreY) * smoothT;
+        const shoreY = WATER_LEVEL_Y + 0.02;
+        vy = shoreY + (Math.max(shoreY, vy) - shoreY) * smoothT;
       }
       posAttr.setY(idx, vy);
     }
@@ -442,8 +443,8 @@ float tFbm(vec2 p) {
           float sdf = (splat.r - 0.5) * ${(SDF_ENCODE_RANGE * 2).toFixed(1)};
           float seawallW = splat.a;
 
-          // Sub-pixel smooth shoreline mask from continuous bilinear SDF (ZERO jagged edges!)
-          float waterAlpha = smoothstep(0.28, -0.18, sdf);
+          // Sub-pixel smooth shoreline mask from continuous bilinear SDF (aligned to sdf = 0.0!)
+          float waterAlpha = smoothstep(0.12, -0.22, sdf);
           if (waterAlpha < 0.01) discard;
 
           float depth = max(0.0, -sdf);
