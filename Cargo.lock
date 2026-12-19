@@ -402,6 +402,19 @@ name = "rts-ai"
 version = "0.1.0"
 dependencies = [
  "rts-sim",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rts-arena"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "rts-ai",
+ "rts-sim",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

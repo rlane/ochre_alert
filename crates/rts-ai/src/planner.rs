@@ -2,6 +2,7 @@
 
 use rts_sim::types::{BuildingKind, FowState, PlayerCommand, TerrainCell, UnitKind};
 
+use crate::genome::BotGenome;
 use crate::observe::{BotObservation, ObservedBuilding};
 
 /// Desired next building to construct, if any.
@@ -29,6 +30,7 @@ pub fn desired_next_building(
     obs: &BotObservation<'_>,
     focus: TechFocus,
     allow_full_tech: bool,
+    genome: &BotGenome,
 ) -> Option<(BuildingKind, f32)> {
     let mut barracks = 0usize;
     let mut factories = 0usize;
@@ -78,39 +80,43 @@ pub fn desired_next_building(
     }
 
     // 2. Expand to Factory and Helipad based on tech focus
+    let disc = genome.tech_dispatch_discount;
     match focus {
         TechFocus::ArmorFirst => {
             if factories == 0 {
-                return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32 - 80.0));
+                return Some((BuildingKind::Factory, (BuildingKind::Factory.credit_cost() as f32 - disc).max(0.0)));
             }
             if helipads == 0 {
-                return Some((BuildingKind::Helipad, BuildingKind::Helipad.credit_cost() as f32 - 80.0));
+                return Some((BuildingKind::Helipad, (BuildingKind::Helipad.credit_cost() as f32 - disc).max(0.0)));
             }
         }
         TechFocus::AirFirst => {
             if helipads == 0 {
-                return Some((BuildingKind::Helipad, BuildingKind::Helipad.credit_cost() as f32 - 80.0));
+                return Some((BuildingKind::Helipad, (BuildingKind::Helipad.credit_cost() as f32 - disc).max(0.0)));
             }
             if factories == 0 {
-                return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32 - 80.0));
+                return Some((BuildingKind::Factory, (BuildingKind::Factory.credit_cost() as f32 - disc).max(0.0)));
             }
         }
         TechFocus::Balanced => {
             if factories == 0 {
-                return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32 - 80.0));
+                return Some((BuildingKind::Factory, (BuildingKind::Factory.credit_cost() as f32 - disc).max(0.0)));
             }
             if helipads == 0 {
-                return Some((BuildingKind::Helipad, BuildingKind::Helipad.credit_cost() as f32 - 80.0));
+                return Some((BuildingKind::Helipad, (BuildingKind::Helipad.credit_cost() as f32 - disc).max(0.0)));
             }
         }
     }
 
     // 3. Optional extra production if swimming in surplus credits late-game
-    if obs.economy.credits >= 3600.0 && factories < 2 {
-        return Some((BuildingKind::Factory, 3400.0));
+    if obs.economy.credits >= genome.second_factory_credits && factories < 2 {
+        return Some((BuildingKind::Factory, (genome.second_factory_credits - 200.0).max(BuildingKind::Factory.credit_cost() as f32)));
     }
-    if obs.economy.credits >= 3400.0 && barracks < 2 {
-        return Some((BuildingKind::Barracks, 3200.0));
+    if obs.economy.credits >= genome.second_barracks_credits && barracks < 2 {
+        return Some((BuildingKind::Barracks, (genome.second_barracks_credits - 200.0).max(BuildingKind::Barracks.credit_cost() as f32)));
+    }
+    if obs.economy.credits >= genome.second_helipad_credits && helipads < 2 {
+        return Some((BuildingKind::Helipad, (genome.second_helipad_credits - 200.0).max(BuildingKind::Helipad.credit_cost() as f32)));
     }
 
     None
@@ -210,6 +216,7 @@ pub fn plan_production(
     obs: &BotObservation<'_>,
     focus: TechFocus,
     allow_heavy_production: bool,
+    genome: &BotGenome,
     rally_target: (f32, f32),
     rallied_buildings: &mut Vec<u32>,
     out_cmds: &mut Vec<PlayerCommand>,
@@ -270,32 +277,40 @@ pub fn plan_production(
         .my_buildings
         .iter()
         .any(|b| b.kind == BuildingKind::Helipad && b.is_complete());
+    let ua_r2 = genome.under_attack_radius * genome.under_attack_radius;
     let under_attack = obs.enemy_units.iter().any(|e| {
         obs.my_buildings.iter().any(|b| {
             let dx = e.x - b.x;
             let dz = e.z - b.z;
-            dx * dx + dz * dz < 38.0 * 38.0
+            dx * dx + dz * dz < ua_r2
         })
     });
 
     // Reserve credits for Factory/Helipad expansion once we have basic early defense
-    let saving_for_tech = if let Some((next_bldg, _)) = desired_next_building(obs, focus, allow_heavy_production) {
-        let have_min_defense = inf_count >= 4 && eng_count >= 2;
-        if next_bldg != BuildingKind::Barracks && have_min_defense && !under_attack {
-            next_bldg.credit_cost() as f32
+    let saving_for_tech =
+        if let Some((next_bldg, _)) = desired_next_building(obs, focus, allow_heavy_production, genome)
+        {
+            let have_min_defense =
+                inf_count >= genome.tech_save_min_inf && eng_count >= genome.tech_save_min_eng;
+            if next_bldg != BuildingKind::Barracks && have_min_defense && !under_attack {
+                next_bldg.credit_cost() as f32
+            } else {
+                0.0
+            }
         } else {
             0.0
-        }
-    } else {
-        0.0
-    };
+        };
 
     let spendable = (budget - saving_for_tech).max(0.0);
     let mut remaining_cap = unit_cap.saturating_sub(effective_units);
     let mut avail = if under_attack { budget } else { spendable };
 
     // Priority 1: Keep Helipads and Factories producing combined-arms heavy units
-    let max_queue = if allow_heavy_production { 2 } else { 1 };
+    let max_queue = if allow_heavy_production {
+        genome.max_queue_depth.max(1)
+    } else {
+        1
+    };
     for b in &obs.my_buildings {
         if remaining_cap == 0 || !b.is_complete() || b.queue_len >= max_queue {
             continue;
@@ -303,7 +318,7 @@ pub fn plan_production(
         match b.kind {
             BuildingKind::Helipad => {
                 let target_helis = if allow_heavy_production {
-                    (unit_cap / 5).clamp(2, 10)
+                    ((unit_cap as f32 * genome.heli_cap_ratio).round() as usize).clamp(2, 18)
                 } else {
                     1
                 };
@@ -322,7 +337,7 @@ pub fn plan_production(
             }
             BuildingKind::Factory => {
                 let target_tanks = if allow_heavy_production {
-                    (unit_cap / 3).clamp(4, 16)
+                    ((unit_cap as f32 * genome.tank_cap_ratio).round() as usize).clamp(4, 24)
                 } else {
                     2
                 };
@@ -343,27 +358,31 @@ pub fn plan_production(
         }
     }
 
-    // Priority 2: Barracks produces Engineers (maintain 2-3) and Infantry
+    // Priority 2: Barracks produces Engineers and Infantry
     let desired_engs = if !allow_heavy_production {
         1
     } else if has_factory || has_helipad {
-        3
+        genome.post_tech_eng_target
     } else {
-        2
+        genome.pre_tech_eng_target
     };
     let max_inf = if !allow_heavy_production {
         4
     } else if has_factory && has_helipad {
-        (unit_cap / 2).max(10)
+        ((unit_cap as f32 * genome.inf_cap_ratio).round() as usize).max(8)
     } else if has_factory || has_helipad {
-        (unit_cap * 3 / 5).max(12)
+        ((unit_cap as f32 * (genome.inf_cap_ratio + 0.10).min(0.80)).round() as usize).max(10)
     } else {
         // Pre-tech cap so we save for Factory/Helipad unless under attack
-        if under_attack { 12 } else { 6 }
+        if under_attack {
+            genome.pre_tech_inf_defense_cap
+        } else {
+            genome.pre_tech_inf_cap
+        }
     };
 
     for b in &obs.my_buildings {
-        if remaining_cap == 0 || !b.is_complete() || b.kind != BuildingKind::Barracks || b.queue_len >= 2 {
+        if remaining_cap == 0 || !b.is_complete() || b.kind != BuildingKind::Barracks || b.queue_len >= max_queue {
             continue;
         }
         if eng_count < desired_engs && budget >= UnitKind::Engineer.credit_cost() as f32 {

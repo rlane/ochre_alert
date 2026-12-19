@@ -4,6 +4,7 @@ members = [
     "crates/rts-sim",
     "crates/rts-proto",
     "crates/rts-ai",
+    "crates/rts-arena",
     "crates/rts-server",
     "crates/rts-soak",
     "crates/rts-wasm",

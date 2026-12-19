@@ -1,0 +1,414 @@
+//! Rich per-match and aggregate RTS telemetry for self-play diagnostics.
+
+use rts_sim::PlayerCommand;
+use serde::{Deserialize, Serialize};
+
+/// Breakdown of issued commands by category (helps diagnose APM allocation!).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CommandBreakdown {
+    pub move_cmd: u64,
+    pub formation_move: u64,
+    pub attack_entity: u64,
+    pub queue_unit: u64,
+    pub build_order: u64,
+    pub repair_assist: u64,
+    pub collect_scrap: u64,
+    pub fortify: u64,
+    pub garrison: u64,
+    pub heli_reload: u64,
+    pub other: u64,
+}
+
+impl CommandBreakdown {
+    pub fn record(&mut self, cmd: &PlayerCommand) {
+        match cmd {
+            PlayerCommand::Move { .. } | PlayerCommand::AttackMove { .. } => self.move_cmd += 1,
+            PlayerCommand::FormationMove { .. } => self.formation_move += 1,
+            PlayerCommand::AttackEntity { .. } => self.attack_entity += 1,
+            PlayerCommand::QueueUnit { .. } => self.queue_unit += 1,
+            PlayerCommand::BuildOrder { .. } => self.build_order += 1,
+            PlayerCommand::RepairOrAssist { .. } => self.repair_assist += 1,
+            PlayerCommand::CollectScrap { .. } => self.collect_scrap += 1,
+            PlayerCommand::Fortify { .. } => self.fortify += 1,
+            PlayerCommand::Garrison { .. } | PlayerCommand::Ungarrison { .. } => self.garrison += 1,
+            PlayerCommand::HelipadReload { .. } => self.heli_reload += 1,
+            _ => self.other += 1,
+        }
+    }
+
+    pub fn add_assign(&mut self, o: &Self) {
+        self.move_cmd += o.move_cmd;
+        self.formation_move += o.formation_move;
+        self.attack_entity += o.attack_entity;
+        self.queue_unit += o.queue_unit;
+        self.build_order += o.build_order;
+        self.repair_assist += o.repair_assist;
+        self.collect_scrap += o.collect_scrap;
+        self.fortify += o.fortify;
+        self.garrison += o.garrison;
+        self.heli_reload += o.heli_reload;
+        self.other += o.other;
+    }
+
+    pub fn total(&self) -> u64 {
+        self.move_cmd
+            + self.formation_move
+            + self.attack_entity
+            + self.queue_unit
+            + self.build_order
+            + self.repair_assist
+            + self.collect_scrap
+            + self.fortify
+            + self.garrison
+            + self.heli_reload
+            + self.other
+    }
+}
+
+/// Periodic match snapshot for diagnosing why a bot won or lost.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TimelinePoint {
+    pub sec: u32,
+    pub credits: f32,
+    pub prod_bldgs: u16,
+    pub prod_hp: f32,
+    pub eng: u16,
+    pub inf: u16,
+    pub tank: u16,
+    pub heli: u16,
+    pub scrap_collected: u32,
+}
+
+/// Complete telemetry for one team (Side A or Side B) in a single match.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TeamMetrics {
+    pub avg_credit_float: f32,
+    pub peak_credit_float: f32,
+    pub first_barracks_sec: Option<f32>,
+    pub first_factory_sec: Option<f32>,
+    pub first_helipad_sec: Option<f32>,
+    /// Fraction of sampled seconds where >=1 complete production building was idle while credits >= 80.
+    pub prod_idle_ratio: f32,
+    /// Total units trained (`[Eng, Inf, Tank, Heli]`) inferred from player/unit tracking.
+    pub units_trained: [u32; 4],
+    /// Total units alive at match end (`[Eng, Inf, Tank, Heli]`).
+    pub units_alive_end: [u32; 4],
+    /// Total units lost (`player.units_lost`).
+    pub total_units_lost: u32,
+    /// Total credit value of units trained (estimate of spending efficiency).
+    pub army_credits_spent: f32,
+    /// Total credit value of surviving army at match end.
+    pub final_army_value: f32,
+    /// Total remaining HP of production buildings at match end.
+    pub final_bldg_hp: f32,
+    pub final_bldg_count: u16,
+    /// Total scrap credits collected by this team.
+    pub scrap_collected: u32,
+    /// Average APM per player on this team.
+    pub mean_apm: f32,
+    /// Max rolling 60-second APM observed across all players on this team (MUST be <= 120.0).
+    pub peak_apm: f32,
+    /// Max 1-second burst observed across all players on this team (MUST be <= 6).
+    pub peak_burst: usize,
+    /// Commands rejected by the independent Arena APM enforcer.
+    pub arena_apm_dropped: u64,
+    pub cmds: CommandBreakdown,
+    pub timeline: Vec<TimelinePoint>,
+}
+
+/// Complete report for a single match between Side A (`spec_a`) and Side B (`spec_b`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchReport {
+    pub seed: u64,
+    pub biome: String,
+    pub mode: String,
+    /// True if Side A was placed on Team 1 instead of Team 0.
+    pub swapped: bool,
+    /// `Some(true)` = Side A won, `Some(false)` = Side B won, `None` = timeout/draw.
+    pub side_a_won: Option<bool>,
+    /// Continuous score in `[0.0, 1.0]` (`1.0` = A win, `0.0` = B win, `0.05..0.95` = timeout tie-break).
+    pub score_a: f32,
+    pub ticks: u32,
+    pub duration_sec: f32,
+    pub team_a: TeamMetrics,
+    pub team_b: TeamMetrics,
+    pub friendly_fire_hits: u64,
+    pub tank_crushes: u64,
+    pub heli_reloads: u64,
+    pub scrap_spawned: u64,
+    pub scrap_collected_count: u64,
+    pub scrap_destroyed: u64,
+    pub fortifies_completed: u64,
+}
+
+/// Aggregated head-to-head evaluation summary across a tournament suite.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvalSummary {
+    pub name_a: String,
+    pub name_b: String,
+    pub mode: String,
+    pub suite: String,
+    pub games: usize,
+    pub wins_a: usize,
+    pub wins_b: usize,
+    pub timeouts: usize,
+    pub timeout_edge_a: usize,
+    pub timeout_edge_b: usize,
+    /// Strict decisive win rate (`wins_a / (wins_a + wins_b)` if any decisive, else 0.5).
+    pub decisive_winrate_a: f32,
+    /// Overall match score in `[0.0, 1.0]` (1.0 win, 0.0 loss, tie-broken continuous score on timeouts).
+    pub mean_score_a: f32,
+    /// Estimated Elo delta of A over B (`400 * log10(p / (1 - p))`, clamped).
+    pub elo_delta_a: f32,
+    pub avg_duration_sec: f32,
+    pub max_peak_apm_a: f32,
+    pub max_peak_apm_b: f32,
+    pub mean_apm_a: f32,
+    pub mean_apm_b: f32,
+    pub total_arena_dropped_a: u64,
+    pub total_arena_dropped_b: u64,
+    pub reports: Vec<MatchReport>,
+}
+
+impl EvalSummary {
+    pub fn from_reports(
+        name_a: String,
+        name_b: String,
+        mode: String,
+        suite: String,
+        reports: Vec<MatchReport>,
+    ) -> Self {
+        let games = reports.len().max(1);
+        let mut wins_a = 0usize;
+        let mut wins_b = 0usize;
+        let mut timeouts = 0usize;
+        let mut timeout_edge_a = 0usize;
+        let mut timeout_edge_b = 0usize;
+        let mut sum_score_a = 0.0_f32;
+        let mut sum_dur = 0.0_f32;
+        let mut max_peak_apm_a = 0.0_f32;
+        let mut max_peak_apm_b = 0.0_f32;
+        let mut sum_apm_a = 0.0_f32;
+        let mut sum_apm_b = 0.0_f32;
+        let mut dropped_a = 0u64;
+        let mut dropped_b = 0u64;
+
+        for r in &reports {
+            match r.side_a_won {
+                Some(true) => wins_a += 1,
+                Some(false) => wins_b += 1,
+                None => {
+                    timeouts += 1;
+                    if r.score_a > 0.52 {
+                        timeout_edge_a += 1;
+                    } else if r.score_a < 0.48 {
+                        timeout_edge_b += 1;
+                    }
+                }
+            }
+            sum_score_a += r.score_a;
+            sum_dur += r.duration_sec;
+            max_peak_apm_a = max_peak_apm_a.max(r.team_a.peak_apm);
+            max_peak_apm_b = max_peak_apm_b.max(r.team_b.peak_apm);
+            sum_apm_a += r.team_a.mean_apm;
+            sum_apm_b += r.team_b.mean_apm;
+            dropped_a += r.team_a.arena_apm_dropped;
+            dropped_b += r.team_b.arena_apm_dropped;
+        }
+
+        let mean_score_a = sum_score_a / (games as f32);
+        let decisive = wins_a + wins_b;
+        let decisive_winrate_a = if decisive > 0 {
+            wins_a as f32 / decisive as f32
+        } else {
+            0.5
+        };
+        let p = mean_score_a.clamp(0.01, 0.99);
+        let elo_delta_a = 400.0 * (p / (1.0 - p)).log10();
+
+        Self {
+            name_a,
+            name_b,
+            mode,
+            suite,
+            games: reports.len(),
+            wins_a,
+            wins_b,
+            timeouts,
+            timeout_edge_a,
+            timeout_edge_b,
+            decisive_winrate_a,
+            mean_score_a,
+            elo_delta_a,
+            avg_duration_sec: sum_dur / (games as f32),
+            max_peak_apm_a,
+            max_peak_apm_b,
+            mean_apm_a: sum_apm_a / (games as f32),
+            mean_apm_b: sum_apm_b / (games as f32),
+            total_arena_dropped_a: dropped_a,
+            total_arena_dropped_b: dropped_b,
+            reports,
+        }
+    }
+
+    pub fn print_detailed_report(&self, dump_losses: usize) {
+        let n = self.reports.len().max(1) as f32;
+        println!("================================================================================");
+        println!(
+            "SELF-PLAY EVAL: {} (A)  vs  {} (B)  | mode={} suite={} games={}",
+            self.name_a, self.name_b, self.mode, self.suite, self.games
+        );
+        println!("--------------------------------------------------------------------------------");
+        println!(
+            "RESULT: A Wins={} | B Wins={} | Timeouts={} (Edge A={} / B={})",
+            self.wins_a, self.wins_b, self.timeouts, self.timeout_edge_a, self.timeout_edge_b
+        );
+        println!(
+            "SCORE : Mean Score A = {:5.1}% | Decisive WR A = {:5.1}% | Est Elo Delta = {:+.1} | Avg Len = {:.1}s",
+            self.mean_score_a * 100.0,
+            self.decisive_winrate_a * 100.0,
+            self.elo_delta_a,
+            self.avg_duration_sec
+        );
+        println!(
+            "APM   : A mean={:5.1} peak={:5.1} (drop={}) | B mean={:5.1} peak={:5.1} (drop={})",
+            self.mean_apm_a,
+            self.max_peak_apm_a,
+            self.total_arena_dropped_a,
+            self.mean_apm_b,
+            self.max_peak_apm_b,
+            self.total_arena_dropped_b
+        );
+
+        // Side-by-side average macro/combat telemetry
+        let avg_f = |f: fn(&TeamMetrics) -> f32| -> (f32, f32) {
+            let sa: f32 = self.reports.iter().map(|r| f(&r.team_a)).sum();
+            let sb: f32 = self.reports.iter().map(|r| f(&r.team_b)).sum();
+            (sa / n, sb / n)
+        };
+        let avg_opt = |f: fn(&TeamMetrics) -> Option<f32>| -> (String, String) {
+            let fmt = |vals: Vec<f32>| -> String {
+                if vals.is_empty() {
+                    "  n/a".to_string()
+                } else {
+                    let avg = vals.iter().sum::<f32>() / vals.len() as f32;
+                    format!("{:5.1}s", avg)
+                }
+            };
+            let va: Vec<f32> = self.reports.iter().filter_map(|r| f(&r.team_a)).collect();
+            let vb: Vec<f32> = self.reports.iter().filter_map(|r| f(&r.team_b)).collect();
+            (fmt(va), fmt(vb))
+        };
+
+        let (flt_a, flt_b) = avg_f(|t| t.avg_credit_float);
+        let (idl_a, idl_b) = avg_f(|t| t.prod_idle_ratio * 100.0);
+        let (scr_a, scr_b) = avg_f(|t| t.scrap_collected as f32);
+        let (spn_a, spn_b) = avg_f(|t| t.army_credits_spent);
+        let (lst_a, lst_b) = avg_f(|t| t.total_units_lost as f32);
+        let (bhp_a, bhp_b) = avg_f(|t| t.final_bldg_hp);
+        let (arm_a, arm_b) = avg_f(|t| t.final_army_value);
+        let (brk_a, brk_b) = avg_opt(|t| t.first_barracks_sec);
+        let (fac_a, fac_b) = avg_opt(|t| t.first_factory_sec);
+        let (hel_a, hel_b) = avg_opt(|t| t.first_helipad_sec);
+
+        let mut tr_a = [0.0_f32; 4];
+        let mut tr_b = [0.0_f32; 4];
+        let mut cmd_a = CommandBreakdown::default();
+        let mut cmd_b = CommandBreakdown::default();
+        let mut ff_sum = 0.0_f32;
+        let mut cr_sum = 0.0_f32;
+        let mut rl_sum = 0.0_f32;
+        let mut sd_sum = 0.0_f32;
+        let mut ss_sum = 0.0_f32;
+        for r in &self.reports {
+            for k in 0..4 {
+                tr_a[k] += r.team_a.units_trained[k] as f32;
+                tr_b[k] += r.team_b.units_trained[k] as f32;
+            }
+            cmd_a.add_assign(&r.team_a.cmds);
+            cmd_b.add_assign(&r.team_b.cmds);
+            ff_sum += r.friendly_fire_hits as f32;
+            cr_sum += r.tank_crushes as f32;
+            rl_sum += r.heli_reloads as f32;
+            sd_sum += r.scrap_destroyed as f32;
+            ss_sum += r.scrap_spawned as f32;
+        }
+
+        println!("--------------------------------------------------------------------------------");
+        println!("TELEMETRY (per-match avg)       |      Side A       |      Side B");
+        println!("  Credit Float (avg unspent)    | {:10.0} cr     | {:10.0} cr", flt_a, flt_b);
+        println!("  Prod Idle Ratio               | {:10.1}%       | {:10.1}%", idl_a, idl_b);
+        println!("  1st Barracks / Factory / Heli | {} / {} / {} | {} / {} / {}", brk_a, fac_a, hel_a, brk_b, fac_b, hel_b);
+        println!("  Scrap Collected               | {:10.0} cr     | {:10.0} cr", scr_a, scr_b);
+        println!("  Army Credits Trained          | {:10.0} cr     | {:10.0} cr", spn_a, spn_b);
+        println!(
+            "  Units Trained (E/I/T/H)       | {:3.1}/{:4.1}/{:4.1}/{:3.1} | {:3.1}/{:4.1}/{:4.1}/{:3.1}",
+            tr_a[0] / n, tr_a[1] / n, tr_a[2] / n, tr_a[3] / n,
+            tr_b[0] / n, tr_b[1] / n, tr_b[2] / n, tr_b[3] / n,
+        );
+        println!("  Units Lost                    | {:10.1}        | {:10.1}", lst_a, lst_b);
+        println!("  End Army Value / Bldg HP      | {:6.0} / {:7.0} | {:6.0} / {:7.0}", arm_a, bhp_a, arm_b, bhp_b);
+        println!(
+            "  Global Mechanics (avg/match)  | FF={:.1} Crush={:.1} HeliReload={:.1} ScrapSpwn={:.1} ScrapDestr={:.1}",
+            ff_sum / n, cr_sum / n, rl_sum / n, ss_sum / n, sd_sum / n
+        );
+        println!(
+            "  Cmds A (tot={}): Mov={} Form={} Atk={} Q={} Bld={} Rep={} Scr={} Frt={} Gar={} Rel={}",
+            cmd_a.total(), cmd_a.move_cmd, cmd_a.formation_move, cmd_a.attack_entity, cmd_a.queue_unit,
+            cmd_a.build_order, cmd_a.repair_assist, cmd_a.collect_scrap, cmd_a.fortify, cmd_a.garrison, cmd_a.heli_reload
+        );
+        println!(
+            "  Cmds B (tot={}): Mov={} Form={} Atk={} Q={} Bld={} Rep={} Scr={} Frt={} Gar={} Rel={}",
+            cmd_b.total(), cmd_b.move_cmd, cmd_b.formation_move, cmd_b.attack_entity, cmd_b.queue_unit,
+            cmd_b.build_order, cmd_b.repair_assist, cmd_b.collect_scrap, cmd_b.fortify, cmd_b.garrison, cmd_b.heli_reload
+        );
+
+        // Per-biome breakdown
+        println!("--------------------------------------------------------------------------------");
+        for biome in ["TemperateTown", "DesertIndustrial", "SnowyAlpine", "UrbanRiver"] {
+            let sub: Vec<&MatchReport> = self.reports.iter().filter(|r| r.biome == biome).collect();
+            if sub.is_empty() {
+                continue;
+            }
+            let wa = sub.iter().filter(|r| r.side_a_won == Some(true)).count();
+            let wb = sub.iter().filter(|r| r.side_a_won == Some(false)).count();
+            let to = sub.iter().filter(|r| r.side_a_won.is_none()).count();
+            let sc = sub.iter().map(|r| r.score_a).sum::<f32>() / sub.len() as f32;
+            println!(
+                "  Biome {:16} | A_W={} B_W={} TO={} | Score A = {:5.1}%",
+                biome, wa, wb, to, sc * 100.0
+            );
+        }
+
+        // Optional loss post-mortem timelines
+        if dump_losses > 0 {
+            let mut losses: Vec<&MatchReport> = self
+                .reports
+                .iter()
+                .filter(|r| r.side_a_won == Some(false) || (r.side_a_won.is_none() && r.score_a < 0.5))
+                .collect();
+            losses.sort_by(|a, b| a.score_a.total_cmp(&b.score_a));
+            if !losses.is_empty() {
+                println!("--------------------------------------------------------------------------------");
+                println!("WORST LOSSES / DEFICITS FOR SIDE A (up to {}):", dump_losses);
+                for r in losses.into_iter().take(dump_losses) {
+                    println!(
+                        "  Match seed={} biome={} swapped={} dur={:.0}s score_a={:.2} (A bldg_hp={:.0} arm={:.0} vs B bldg_hp={:.0} arm={:.0})",
+                        r.seed, r.biome, r.swapped, r.duration_sec, r.score_a,
+                        r.team_a.final_bldg_hp, r.team_a.final_army_value,
+                        r.team_b.final_bldg_hp, r.team_b.final_army_value
+                    );
+                    for (pa, pb) in r.team_a.timeline.iter().zip(r.team_b.timeline.iter()) {
+                        println!(
+                            "    t={:4}s | A: cr={:5.0} b={}({:5.0}hp) E/I/T/H={}/{}/{}/{} scr={:4} | B: cr={:5.0} b={}({:5.0}hp) E/I/T/H={}/{}/{}/{} scr={:4}",
+                            pa.sec,
+                            pa.credits, pa.prod_bldgs, pa.prod_hp, pa.eng, pa.inf, pa.tank, pa.heli, pa.scrap_collected,
+                            pb.credits, pb.prod_bldgs, pb.prod_hp, pb.eng, pb.inf, pb.tank, pb.heli, pb.scrap_collected,
+                        );
+                    }
+                }
+            }
+        }
+        println!("================================================================================");
+    }
+}

@@ -1,0 +1,30 @@
+# Ochre Alert RTS AI — Self-Play Hill-Climbing Log
+
+Continuous self-play hill-climbing log for `rts-ai`, enforcing:
+- **Hard 120 APM Ceiling:** Rolling 60-second window `<= 120` commands AND 1-second burst `<= 6` commands (enforced both inside `SkirmishBot` via `ApmLimiter` AND independently audited/enforced in `rts-arena`).
+- **Zero Cheating / Strict Fog of War:** Bots read strictly `BotObservation` (own/allied entities, FoW-visible enemies/scrap, masked enemy civilian garrisons, and static terrain cells only — never `terrain.building_occ` or `terrain.fow`), verified by `bot_zero_cheating_hidden_state_mutation_invariance`.
+- **Fair Mirrored Evaluation:** Every seed/biome/map-size is played twice (swapped sides) across 4 biomes (`TemperateTown`, `DesertIndustrial`, `SnowyAlpine`, `UrbanRiver`) and 3 map scales (`192x192`, `256x256`, `320x320`), plus strictly disjoint held-out validation seeds (`Val` suite `9001..9023`) and `2v2` team checks.
+
+---
+
+## Iteration Progression
+
+| Iter | Commit | Description | vs Prev Champ (1v1) | vs BaselineV0 (1v1) | Held-Out Val vs Prev | 2v2 vs BaselineV0 | Mean/Peak APM | Notes |
+| :---: | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **0** | `6086d4a` | Frozen `BaselineV0` + 120 APM limiter + `rts-arena` | 50.0% | 50.0% (1000 Elo) | 50.0% | — | 51.6 / 101.0 | **Major bugs discovered via telemetry!** |
+
+---
+
+## Iteration 0 — Baseline Diagnostic Findings (`BaselineV0`)
+
+Running the very first `rts-arena` 1v1 mirror at real economy (`10 cr/s`, 18-minute horizon) immediately exposed critical structural flaws in the original AI:
+
+1. **Starvation Bug — ZERO Tanks & ZERO Helicopters Trained!**
+   - `Units Trained (E/I/T/H): 3.0 / 82.0 / 0.0 / 0.0` across 18 full minutes, even after constructing both a Factory (`470.5s`) and a Helipad (`456.0s`).
+   - Root cause: Barracks consumes `80 cr / 4s = 20 cr/s`, double the `10 cr/s` passive income! Once `saving_for_tech == 0`, Priority 2 (`Barracks`) drains every `80 cr` immediately before credits can ever accumulate to `400 cr` (Tank) or `650 cr` (Helicopter).
+   - Result: 8/8 games timed out at 18 minutes with `15,000` building HP intact on both sides, `0` crushes, `0` scrap spawned, `0` heli reloads!
+2. **Wasted APM & Zero Formations:**
+   - `80.8%` of all commands (`6004 / 7428`) were redundant `Move` orders; `FormationMove = 0`, `AttackEntity = 0`.
+   - `48.5%` production idle ratio while floating `525 cr` average unspent credits.
+3. **Slow & Uncoordinated Tech Timing:**
+   - Built both Factory AND Helipad back-to-back (~4,200 cr sunk!) without exploiting the first T2 structure or cooperatively assisting construction with multiple Engineers.

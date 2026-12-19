@@ -7,12 +7,14 @@
 
 pub mod apm;
 pub mod baseline_v0;
+pub mod genome;
 pub mod observe;
 pub mod planner;
 pub mod tactics;
 
 pub use apm::{ApmLimiter, CommandPriority, APM_WINDOW_TICKS, MAX_APM, MAX_BURST_PER_SEC};
 pub use baseline_v0::BaselineV0Bot;
+pub use genome::BotGenome;
 pub use observe::{BotObservation, ObservedBuilding, ObservedEconomy, ObservedScrap, ObservedUnit};
 pub use planner::TechFocus;
 pub use tactics::{PendingBuild, TacticalMemory};
@@ -38,6 +40,7 @@ pub struct SkirmishBot {
     pub team_id: u8,
     pub difficulty: BotDifficulty,
     pub focus: TechFocus,
+    pub genome: BotGenome,
     decision_interval_ticks: u32,
     last_decision_tick: u32,
     initialized: bool,
@@ -47,16 +50,28 @@ pub struct SkirmishBot {
 
 impl SkirmishBot {
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
+        Self::with_genome(player_id, team_id, difficulty, BotGenome::default())
+    }
+
+    pub fn with_genome(
+        player_id: u8,
+        team_id: u8,
+        difficulty: BotDifficulty,
+        mut genome: BotGenome,
+    ) -> Self {
+        genome.clamp();
         let decision_interval_ticks = match difficulty {
             BotDifficulty::Easy => 30,
             BotDifficulty::Normal => 15,
-            BotDifficulty::Hard => 8,
+            BotDifficulty::Hard => genome.decision_interval.clamp(4, 16),
         };
+        let focus = genome.resolve_focus(player_id);
         Self {
             player_id,
             team_id,
             difficulty,
-            focus: TechFocus::for_player(player_id),
+            focus,
+            genome,
             decision_interval_ticks,
             last_decision_tick: 0,
             initialized: false,
@@ -91,7 +106,7 @@ impl SkirmishBot {
         self.initialized = true;
         self.last_decision_tick = tick;
 
-        self.memory.refresh(obs);
+        self.memory.refresh(obs, &self.genome);
 
         let mut cmds = Vec::new();
         let (home_x, home_z) = self.memory.home(obs);
@@ -109,6 +124,7 @@ impl SkirmishBot {
             obs,
             self.focus,
             self.difficulty != BotDifficulty::Easy,
+            &self.genome,
             rally_target,
             &mut self.memory.rallied_buildings,
             &mut cmds,
@@ -120,17 +136,18 @@ impl SkirmishBot {
             &mut self.memory,
             self.focus,
             self.difficulty != BotDifficulty::Easy,
+            &self.genome,
             &mut cmds,
         );
 
         // 3. Infantry garrisoning, fortify anti-crush/frontline, combined-arms combat
-        micro_infantry(obs, &mut self.memory, &mut cmds);
+        micro_infantry(obs, &mut self.memory, &self.genome, &mut cmds);
 
         // 4. Tank crush, building siege, spread-concave push
-        micro_tanks(obs, &mut self.memory, &mut cmds);
+        micro_tanks(obs, &mut self.memory, &self.genome, &mut cmds);
 
         // 5. Helicopter raids, air-to-air intercept, mandatory manual Helipad reload
-        micro_helicopters(obs, &mut self.memory, &mut cmds);
+        micro_helicopters(obs, &mut self.memory, &self.genome, &mut cmds);
 
         // Enforce strict human-fair 120 APM ceiling (rolling 60s <= 120, 1s burst <= 6)
         self.apm.admit_commands(tick, cmds)

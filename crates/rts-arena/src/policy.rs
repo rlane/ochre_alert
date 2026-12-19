@@ -1,0 +1,95 @@
+//! Bot policy specifications (`BotSpec`) and live bot instances for `rts-arena`.
+
+use std::fs;
+use std::path::Path;
+
+use rts_ai::{BaselineV0Bot, BotDifficulty, BotGenome, BotObservation, SkirmishBot};
+use rts_sim::PlayerCommand;
+
+/// Specification for constructing a bot team in self-play tournaments.
+#[derive(Debug, Clone)]
+pub enum BotSpec {
+    /// Frozen Iteration-0 original AI (under 120 APM ceiling).
+    BaselineV0,
+    /// Current `SkirmishBot` using default `BotGenome`.
+    Current,
+    /// `SkirmishBot` configured with a specific [`BotGenome`].
+    Genome(BotGenome),
+}
+
+impl BotSpec {
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        match spec {
+            "baseline" | "v0" | "baseline_v0" => Ok(Self::BaselineV0),
+            "current" | "champion" => Ok(Self::Current),
+            "arch:inf_rush" => Ok(Self::Genome(BotGenome::archetype_infantry_rush())),
+            "arch:armor" | "arch:armor_push" => Ok(Self::Genome(BotGenome::archetype_armor_push())),
+            "arch:air" | "arch:air_raid" => Ok(Self::Genome(BotGenome::archetype_air_raid())),
+            "arch:turtle" | "arch:turtle_eco" => Ok(Self::Genome(BotGenome::archetype_turtle_eco())),
+            s if s.starts_with("file:") => {
+                let path = &s[5..];
+                Self::from_file(Path::new(path))
+            }
+            path if Path::new(path).exists() => Self::from_file(Path::new(path)),
+            other => Err(format!(
+                "Unknown BotSpec '{other}'. Expected: baseline, current, arch:inf_rush, arch:armor, arch:air, arch:turtle, or file:<path.json>"
+            )),
+        }
+    }
+
+    pub fn from_file(path: &Path) -> Result<Self, String> {
+        let raw = fs::read_to_string(path)
+            .map_err(|e| format!("Failed to read genome {}: {e}", path.display()))?;
+        let mut genome: BotGenome = serde_json::from_str(&raw)
+            .map_err(|e| format!("Failed to parse genome {}: {e}", path.display()))?;
+        genome.clamp();
+        Ok(Self::Genome(genome))
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::BaselineV0 => "baseline_v0".to_string(),
+            Self::Current => "current".to_string(),
+            Self::Genome(g) => g.name.clone(),
+        }
+    }
+
+    pub fn instantiate(&self, player_id: u8, team_id: u8, difficulty: BotDifficulty) -> BotInstance {
+        match self {
+            Self::BaselineV0 => BotInstance::Baseline(BaselineV0Bot::new(player_id, team_id, difficulty)),
+            Self::Current => BotInstance::Skirmish(SkirmishBot::new(player_id, team_id, difficulty)),
+            Self::Genome(g) => {
+                BotInstance::Skirmish(SkirmishBot::with_genome(player_id, team_id, difficulty, g.clone()))
+            }
+        }
+    }
+}
+
+/// Live polymorphic bot instance running inside a match.
+pub enum BotInstance {
+    Baseline(BaselineV0Bot),
+    Skirmish(SkirmishBot),
+}
+
+impl BotInstance {
+    pub fn player_id(&self) -> u8 {
+        match self {
+            Self::Baseline(b) => b.player_id,
+            Self::Skirmish(b) => b.player_id,
+        }
+    }
+
+    pub fn team_id(&self) -> u8 {
+        match self {
+            Self::Baseline(b) => b.team_id,
+            Self::Skirmish(b) => b.team_id,
+        }
+    }
+
+    pub fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {
+        match self {
+            Self::Baseline(b) => b.think_observation(obs),
+            Self::Skirmish(b) => b.think_observation(obs),
+        }
+    }
+}
