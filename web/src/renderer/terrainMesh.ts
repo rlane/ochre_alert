@@ -77,12 +77,18 @@ export function buildTerrainVisuals(
         case TerrainKind.Bridge: {
           c.setHex(adjWater ? 0xb59b62 : 0x76818e);
           // Place 3D bridge guardrails on the far outer concrete lip (0.95 tiles out toward water)
-          // so outer-lane tanks (radius 1.25) never clip through guardrail posts
+          // and skip the outermost entrance/exit lip tiles so cornering tanks never brush an end post.
           if ((x + z) % 2 === 0) {
-            if (adjWaterN) railCoords.push(x, h, z - 0.95, 0);
-            if (adjWaterS) railCoords.push(x, h, z + 0.95, 0);
-            if (adjWaterW) railCoords.push(x - 0.95, h, z, Math.PI * 0.5);
-            if (adjWaterE) railCoords.push(x + 0.95, h, z, Math.PI * 0.5);
+            const innerEW =
+              cellKindAt(x - 1, z) === TerrainKind.Bridge &&
+              cellKindAt(x + 1, z) === TerrainKind.Bridge;
+            const innerNS =
+              cellKindAt(x, z - 1) === TerrainKind.Bridge &&
+              cellKindAt(x, z + 1) === TerrainKind.Bridge;
+            if (adjWaterN && innerEW) railCoords.push(x, h, z - 0.95, 0);
+            if (adjWaterS && innerEW) railCoords.push(x, h, z + 0.95, 0);
+            if (adjWaterW && innerNS) railCoords.push(x - 0.95, h, z, Math.PI * 0.5);
+            if (adjWaterE && innerNS) railCoords.push(x + 0.95, h, z, Math.PI * 0.5);
           }
           break;
         }

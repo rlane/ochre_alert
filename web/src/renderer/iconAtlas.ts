@@ -179,40 +179,43 @@ export function createTacticalIconAtlas(): THREE.CanvasTexture {
     ctx.stroke();
   });
 
-  // 6: Barracks — fortified square with twin chevron bars
+  // 6: Barracks — fortified square with crisp dark border and chevron cutout
   drawCell(IconIndex.Barracks, (cx, cy, r) => {
+    const s = r * 0.88;
     ctx.beginPath();
-    ctx.rect(cx - r, cy - r, r * 2, r * 2);
-    fillAndOutline(12);
+    ctx.rect(cx - s, cy - s, s * 2, s * 2);
+    fillAndOutline(16);
     ctx.fillStyle = '#0b1018';
     ctx.beginPath();
-    ctx.moveTo(cx, cy - r * 0.55);
-    ctx.lineTo(cx + r * 0.58, cy + r * 0.45);
-    ctx.lineTo(cx - r * 0.58, cy + r * 0.45);
+    ctx.moveTo(cx, cy - s * 0.56);
+    ctx.lineTo(cx + s * 0.58, cy + s * 0.46);
+    ctx.lineTo(cx - s * 0.58, cy + s * 0.46);
     ctx.closePath();
     ctx.fill();
   });
 
-  // 7: Factory — heavy industrial hexagon/gear block
+  // 7: Factory — heavy industrial square with crisp dark border and inner bay
   drawCell(IconIndex.Factory, (cx, cy, r) => {
+    const s = r * 0.94;
     ctx.beginPath();
-    ctx.rect(cx - r * 1.05, cy - r * 1.05, r * 2.1, r * 2.1);
-    fillAndOutline(12);
+    ctx.rect(cx - s, cy - s, s * 2, s * 2);
+    fillAndOutline(16);
     ctx.fillStyle = '#0b1018';
-    ctx.fillRect(cx - r * 0.65, cy - r * 0.45, r * 1.3, r * 0.9);
+    ctx.fillRect(cx - s * 0.62, cy - s * 0.44, s * 1.24, s * 0.88);
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(cx - r * 0.25, cy - r * 0.2, r * 0.5, r * 0.4);
+    ctx.fillRect(cx - s * 0.24, cy - s * 0.2, s * 0.48, s * 0.4);
   });
 
-  // 8: Helipad — bold circle with 'H'
+  // 8: Helipad — bold circle with crisp dark border and 'H'
   drawCell(IconIndex.Helipad, (cx, cy, r) => {
+    const s = r * 0.9;
     ctx.beginPath();
-    ctx.arc(cx, cy, r * 1.02, 0, Math.PI * 2);
-    fillAndOutline(12);
+    ctx.arc(cx, cy, s, 0, Math.PI * 2);
+    fillAndOutline(16);
     ctx.fillStyle = '#0b1018';
-    ctx.fillRect(cx - r * 0.52, cy - r * 0.56, r * 0.26, r * 1.12);
-    ctx.fillRect(cx + r * 0.26, cy - r * 0.56, r * 0.26, r * 1.12);
-    ctx.fillRect(cx - r * 0.35, cy - r * 0.14, r * 0.7, r * 0.28);
+    ctx.fillRect(cx - s * 0.5, cy - s * 0.54, s * 0.25, s * 1.08);
+    ctx.fillRect(cx + s * 0.25, cy - s * 0.54, s * 0.25, s * 1.08);
+    ctx.fillRect(cx - s * 0.34, cy - s * 0.13, s * 0.68, s * 0.26);
   });
 
   // 9: Civilian Building — house pentagon

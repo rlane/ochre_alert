@@ -842,20 +842,20 @@ export class SceneRenderer {
       if (showIcons && !isRuined) {
         getIconTeamColor(team, this.colorScratch);
         let iconIdx = IconIndex.Civilian;
-        let mult = 1.15;
+        let mult = 0.88;
         if (kind === BuildingKind.Barracks) {
           iconIdx = IconIndex.Barracks;
-          mult = 1.65;
+          mult = 1.05;
         } else if (kind === BuildingKind.Factory) {
           iconIdx = IconIndex.Factory;
-          mult = 1.85;
+          mult = 1.18;
         } else if (kind === BuildingKind.Helipad) {
           iconIdx = IconIndex.Helipad;
-          mult = 1.65;
+          mult = 1.05;
         } else if (kind === BuildingKind.CivilianLarge) {
-          mult = 1.25;
+          mult = 0.88;
         } else {
-          mult = 0.95;
+          mult = 0.72;
         }
         nIcons = this.pushIcon(
           nIcons,

@@ -22,10 +22,10 @@ const TEAM_PALETTES_HEX: readonly (readonly number[])[] = [
     0xe63946, 0xff4d4d, 0xd62828, 0xf25c54,
     0xc92a2a, 0xff595e, 0xef233c, 0xe5383b,
   ],
-  // Team 2: Ochre Gold / Amber
+  // Team 2: Bright Ochre Yellow-Gold (cleanly separated from Crimson Red)
   [
-    0xf59f00, 0xffb703, 0xe89005, 0xffc933,
-    0xd98200, 0xffaa00, 0xf4a261, 0xe9b44c,
+    0xf4c430, 0xffd43b, 0xecc928, 0xffe052,
+    0xe5b81a, 0xffcf2e, 0xf7d147, 0xffdc4a,
   ],
   // Team 3: Emerald / Jade Green
   [
@@ -45,7 +45,7 @@ const TEAM_PALETTES_HEX: readonly (readonly number[])[] = [
 const TEAM_ICON_HEX: readonly number[] = [
   0x3ba8ff, // Team 0: Bright Allied Blue
   0xff4c4c, // Team 1: Bright Crimson Red
-  0xffca28, // Team 2: Bright Ochre Gold
+  0xffd43b, // Team 2: Bright Ochre Yellow-Gold
   0x2ee6a6, // Team 3: Bright Emerald Green
   0xb185ff, // Team 4: Violet
   0x48e5ff, // Team 5: Cyan
