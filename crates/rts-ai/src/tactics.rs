@@ -330,7 +330,7 @@ pub fn micro_engineers(
         score(a).total_cmp(&score(b))
     });
 
-    for eng in &engineers {
+    for (eng_idx, eng) in engineers.iter().enumerate() {
         if assigned.contains(&eng.id) {
             continue;
         }
@@ -361,7 +361,9 @@ pub fn micro_engineers(
             continue;
         }
 
-        // 3. Reclaim nearby visible 50% scrap (avoiding scrap near enemy units/buildings or already claimed)
+        // 3. Reclaim visible 50% vehicle/aircraft scrap (high-value Tank/Heli wrecks drop at the
+        //    frontline, so dispatch idle Engineers up to 155 tiles while avoiding enemy Tanks and
+        //    active enemy production-building blast zones).
         let best_scrap = obs
             .visible_scrap
             .iter()
@@ -370,18 +372,18 @@ pub fn micro_engineers(
                     return false;
                 }
                 let d2 = dist_sq(eng.x, eng.z, s.x, s.z);
-                if d2 > 95.0 * 95.0 {
+                if d2 > 155.0 * 155.0 {
                     return false;
                 }
-                let near_enemy_unit = obs.enemy_units.iter().any(|e| {
-                    let r = if e.kind == UnitKind::Tank { 12.0 } else { 8.0 };
-                    !e.kind.is_air() && dist_sq(e.x, e.z, s.x, s.z) < r * r
-                });
+                let near_enemy_tank = obs
+                    .enemy_units
+                    .iter()
+                    .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, s.x, s.z) < 10.0 * 10.0);
                 let near_enemy_bldg = obs
                     .enemy_buildings
                     .iter()
                     .any(|b| b.kind.is_production() && dist_sq(b.x, b.z, s.x, s.z) < 11.0 * 11.0);
-                !near_enemy_unit && !near_enemy_bldg
+                !near_enemy_tank && !near_enemy_bldg
             })
             .min_by(|a, b| {
                 let sa = dist_sq(eng.x, eng.z, a.x, a.z) / (a.credit_value.max(20) as f32);
@@ -398,7 +400,7 @@ pub fn micro_engineers(
                     scrap_id: scrap.id,
                     x: scrap.x,
                     z: scrap.z,
-                    radius: 36.0,
+                    radius: 44.0,
                     shift_queue: false,
                 });
                 mem.last_order_tick.insert(eng.id, obs.tick);
@@ -407,12 +409,12 @@ pub fn micro_engineers(
             continue;
         }
 
-        // 4. Enable Auto-Repair + Area Scrap Reclaim on idle Engineers
+        // 4. Enable Auto-Repair + Area Scrap Reclaim on idle Engineers biased toward contested mid-map
+        let cx = (home_x * 0.35 + (obs.map_width as f32 * 0.5) * 0.65)
+            .clamp(8.0, obs.map_width as f32 - 8.0);
+        let cz = (home_z * 0.35 + (obs.map_height as f32 * 0.5) * 0.65)
+            .clamp(8.0, obs.map_height as f32 - 8.0);
         if !eng.auto_mode_enabled {
-            let cx = (home_x * 0.45 + (obs.map_width as f32 * 0.5) * 0.55)
-                .clamp(8.0, obs.map_width as f32 - 8.0);
-            let cz = (home_z * 0.45 + (obs.map_height as f32 * 0.5) * 0.55)
-                .clamp(8.0, obs.map_height as f32 - 8.0);
             out_cmds.push(PlayerCommand::EngineerAutoMode {
                 player_id: obs.player_id,
                 engineer_ids: vec![eng.id],
@@ -420,7 +422,32 @@ pub fn micro_engineers(
                 auto_reclaim: true,
                 reclaim_center_x: cx,
                 reclaim_center_z: cz,
-                reclaim_radius: 60.0,
+                reclaim_radius: 64.0,
+            });
+            mem.last_order_tick.insert(eng.id, obs.tick);
+            continue;
+        }
+
+        // 5. Stage spare salvage Engineers (`eng_idx >= 1`) forward behind the frontline so they
+        //    can quickly reclaim high-value (+200/+325) Tank & Helicopter wrecks once combat begins,
+        //    while Engineer #0 stays anchored at home base for tech expansion & repairs.
+        if eng_idx >= 1
+            && mem.pending_build.is_none()
+            && !eng.is_busy
+            && eng_since >= 80
+            && dist_sq(eng.x, eng.z, cx, cz) > 28.0 * 28.0
+            && !obs
+                .enemy_units
+                .iter()
+                .any(|e| !e.kind.is_air() && dist_sq(e.x, e.z, cx, cz) < 18.0 * 18.0)
+        {
+            let (sx, sz) = obs.terrain.find_nearest_passable(UnitKind::Engineer, cx, cz, 10);
+            out_cmds.push(PlayerCommand::Move {
+                player_id: obs.player_id,
+                unit_ids: vec![eng.id],
+                x: sx,
+                z: sz,
+                shift_queue: false,
             });
             mem.last_order_tick.insert(eng.id, obs.tick);
         }

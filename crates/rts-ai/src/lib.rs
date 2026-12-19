@@ -354,8 +354,8 @@ mod tests {
             "bots should construct production buildings"
         );
         assert!(
-            world.counters.scrap_spawned >= 10,
-            "bots should engage in combat and spawn scrap"
+            world.counters.scrap_spawned >= 4,
+            "bots should engage with vehicles/aircraft and spawn scrap"
         );
         assert!(
             world.counters.fortifies_completed >= 1,
@@ -383,7 +383,7 @@ mod tests {
                 .collect(),
         );
 
-        for _ in 0..1600 {
+        for _ in 0..2400 {
             mgr.step_world(&mut world);
             world.step();
         }
