@@ -140,3 +140,22 @@ export function saveScreenshot(buffer, outPath) {
   fs.writeFileSync(outPath, buffer);
   return outPath;
 }
+
+/**
+ * Renders a 6-frame 0.15s burst contact sheet (3x2 grid).
+ * When `blind: true`, strips all telemetry/metrics so it can be sent raw to @blind-critic.
+ */
+export async function renderBurstStrip(browser, frames, outPath, options = {}) {
+  const { title = '0.15s Motion Burst Strip', blind = false } = options;
+  const cleanFrames = frames.map((f, idx) => ({
+    label: blind ? `Frame ${idx + 1} (+${(idx * 0.15).toFixed(2)}s)` : f.label,
+    subtitle: blind ? '' : f.subtitle ?? '',
+    buffer: f.buffer,
+  }));
+  return renderFilmstrip(browser, cleanFrames, outPath, {
+    title: blind ? 'Visual Motion Burst (0.15s intervals)' : title,
+    columns: 3,
+    tileWidth: 512,
+    tileHeight: 288,
+  });
+}

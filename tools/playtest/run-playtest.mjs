@@ -17,6 +17,7 @@ import {
 } from './lib/checks.mjs';
 import { saveScreenshot } from './lib/filmstrip.mjs';
 import { SLICE_REGISTRY } from './slices/index.mjs';
+import { runMinedSliceEntry } from './slices/mined.mjs';
 
 const DEFAULT_OUT_DIR =
   '/home/rlane/.gemini/antigravity-cli/brain/addd3041-f3c6-4d9c-a7c1-1209475ee9a7/playtest_out';
@@ -25,6 +26,8 @@ function parseArgs(argv) {
   const opts = {
     slices: Object.keys(SLICE_REGISTRY),
     checkpoint: null,
+    minedManifest: null,
+    blindDir: null,
     outDir: DEFAULT_OUT_DIR,
     port: undefined,
     include1080pAudit: true,
@@ -33,26 +36,37 @@ function parseArgs(argv) {
 
   for (const arg of argv) {
     if (arg === '--help' || arg === '-h') {
-      console.log(`Ochre Alert Stepped Real-Input Playtest Harness
+      console.log(`Ochre Alert Stepped Real-Input Playtest Harness (v2)
 
 Usage:
   node tools/playtest/run-playtest.mjs [options]
 
 Options:
-  --slices=a,b,c       Comma-separated slice IDs or 'all'
-                       Available: ${Object.keys(SLICE_REGISTRY).join(', ')}
-  --checkpoint=PATH    Path to .oastate checkpoint for replay_32p_checkpoint slice
-  --out-dir=DIR        Output directory for screenshots, filmstrips, and JSON report
-  --port=PORT          Port for vite preview (auto-selected if omitted)
-  --no-1080p           Skip 1920x1080 responsive HUD layout audit
-  --baseline-only      Run boot + HUD audit on default skirmish without requiring scenario hooks
+  --slices=a,b,c            Comma-separated slice IDs or 'all' (or 'none' when running only --mined-manifest)
+                            Available: ${Object.keys(SLICE_REGISTRY).join(', ')}
+  --checkpoint=PATH         Path to .oastate checkpoint for replay_32p_checkpoint slice
+  --mined-manifest=PATH     Path to /tmp/ochre_worst/manifest.json (Upgrade #2 mined worst moments)
+  --blind-dir=DIR           Save raw telemetry-free PNGs + 0.15s burst strips for @blind-critic
+  --out-dir=DIR             Output directory for screenshots, filmstrips, and JSON report
+  --port=PORT               Port for vite preview (auto-selected if omitted)
+  --no-1080p                Skip 1920x1080 responsive HUD layout audit
+  --baseline-only           Run boot + HUD audit on default skirmish without requiring scenario hooks
 `);
       process.exit(0);
     } else if (arg.startsWith('--slices=')) {
       const val = arg.slice('--slices='.length);
-      opts.slices = val === 'all' ? Object.keys(SLICE_REGISTRY) : val.split(',').filter(Boolean);
+      opts.slices =
+        val === 'all'
+          ? Object.keys(SLICE_REGISTRY)
+          : val === 'none'
+            ? []
+            : val.split(',').filter(Boolean);
     } else if (arg.startsWith('--checkpoint=')) {
       opts.checkpoint = arg.slice('--checkpoint='.length);
+    } else if (arg.startsWith('--mined-manifest=')) {
+      opts.minedManifest = arg.slice('--mined-manifest='.length);
+    } else if (arg.startsWith('--blind-dir=')) {
+      opts.blindDir = arg.slice('--blind-dir='.length);
     } else if (arg.startsWith('--out-dir=')) {
       opts.outDir = arg.slice('--out-dir='.length);
     } else if (arg.startsWith('--port=')) {
@@ -121,6 +135,7 @@ async function runBaselineAudit(browser, preview, outDir) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   fs.mkdirSync(opts.outDir, { recursive: true });
+  if (opts.blindDir) fs.mkdirSync(opts.blindDir, { recursive: true });
 
   const preview = await startVitePreview({ port: opts.port });
   const browser = await launchPlaytestBrowser();
@@ -149,6 +164,7 @@ async function main() {
             session,
             browser,
             outDir: opts.outDir,
+            blindDir: opts.blindDir,
             result,
             checkpointPath: opts.checkpoint,
           });
@@ -176,6 +192,51 @@ async function main() {
           await session.close();
         }
         results.push(result);
+      }
+
+      // Upgrade #2: Run mined worst-moment checkpoints from manifest.json
+      if (opts.minedManifest) {
+        if (!fs.existsSync(opts.minedManifest)) {
+          throw new Error(`Mined manifest not found: ${opts.minedManifest}`);
+        }
+        const manifest = JSON.parse(fs.readFileSync(opts.minedManifest, 'utf8'));
+        const entries = Array.isArray(manifest) ? manifest : manifest.slices ?? manifest.entries ?? [];
+        const manifestDir = path.dirname(opts.minedManifest);
+        for (let idx = 0; idx < entries.length; idx++) {
+          const entry = entries[idx];
+          const vp = { width: 1280, height: 720 };
+          const sliceId = `mined_worst_${idx + 1}_${(entry.match_name ?? entry.matchName ?? '32p').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+          const result = createSliceResult(sliceId, vp);
+          const session = await createInstrumentedPage(browser, preview.url, vp);
+          try {
+            await checkEnvironment(session, preview.headers, result);
+            await runMinedSliceEntry({
+              session,
+              browser,
+              outDir: opts.outDir,
+              blindDir: opts.blindDir,
+              entry,
+              manifestDir,
+              result,
+            });
+            const glEnd = await session.getWebGlDiagnostics();
+            if (!glEnd.ok) {
+              addFinding(result, 'P0', '@web-frontend', 'WEBGL_ERROR_POST_MINED', JSON.stringify(glEnd));
+            }
+            checkRuntimeErrors(session, result);
+          } catch (err) {
+            addFinding(
+              result,
+              'P0',
+              '@web-frontend',
+              'MINED_SLICE_EXCEPTION',
+              `Unhandled exception in ${sliceId}: ${err.stack || err.message}`
+            );
+          } finally {
+            await session.close();
+          }
+          results.push(result);
+        }
       }
 
       if (opts.include1080pAudit) {

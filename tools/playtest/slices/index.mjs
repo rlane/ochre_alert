@@ -13,15 +13,16 @@ import {
   projectWorld,
   realClickScreen,
   realDragBox,
+  resetMotionMetrics,
   setPaused,
   stepAndRender,
   testScrollZoomCursorDrift,
 } from '../lib/checks.mjs';
-import { renderFilmstrip, saveScreenshot } from '../lib/filmstrip.mjs';
+import { renderBurstStrip, renderFilmstrip, saveScreenshot } from '../lib/filmstrip.mjs';
 
 function fmtTelemetrySubtitle(t) {
   if (!t) return 'no telemetry';
-  return `t#${t.tick} mov:${t.movingUnits} stk:${t.stuckMovingUnits} jit:${t.headingJitterUnits} gOv:${t.groundOverlapPairs}(${t.severeGroundOverlapPairs}) aOv:${t.airOverlapPairs}(${t.severeAirOverlapPairs}) pen:${t.worstOverlapPenetration.toFixed(2)}`;
+  return `t#${t.tick} mov:${t.movingUnits} stk:${t.stuckMovingUnits} fp:${t.footprintTerrainViolations}/${t.footprintBuildingViolations} gOv:${t.groundOverlapPairs}(${t.severeGroundOverlapPairs}) aOv:${t.airOverlapPairs}(${t.severeAirOverlapPairs}) thr:${t.angularThrashEvents}`;
 }
 
 async function captureFrame(session, frames, label, subtitle, individualPath = null) {
@@ -187,6 +188,7 @@ export async function runBridgePathing(ctx) {
   // Center camera right on the bridge for the crossing filmstrip
   await session.page.evaluate(() => window.__RTS__.setZoom(26, 128, 128));
   await session.waitFrames(3);
+  await resetMotionMetrics(session);
 
   const stepSchedule = [
     { deltaTicks: 40, sec: 2.0 },
@@ -216,11 +218,51 @@ export async function runBridgePathing(ctx) {
       maxIllegalTerrainP0: 0,
       maxBuildingOverlapP0: 2,
       maxBuildingOverlapP1: 0,
+      maxFootprintTerrainP0: 0,
+      maxFootprintBuildingP0: 0,
+      checkMotionMetrics: step.sec >= 7.0,
+      maxTortuosityP0: 3.5,
+      maxTortuosityP1: 2.4,
+      maxThrashP0: 25,
+      maxThrashP1: 12,
+      maxStutterP1: 120,
     });
 
     const indiv = step.sec === 7.0 ? path.join(outDir, 'bridge_pathing_t7.png') : null;
-    await captureFrame(session, frames, `t=${step.sec.toFixed(1)}s`, fmtTelemetrySubtitle(tel), indiv);
+    const buf = await captureFrame(session, frames, `t=${step.sec.toFixed(1)}s`, fmtTelemetrySubtitle(tel), indiv);
     if (indiv) result.screenshots.push(indiv);
+    if (step.sec === 7.0 && ctx.blindDir) {
+      saveScreenshot(buf, path.join(ctx.blindDir, 'bridge_pathing_tactical.png'));
+    }
+
+    // Upgrade #3: Capture 6-frame 0.15s burst strip right during active bridge crossing (t=4.0s)!
+    if (step.sec === 4.0) {
+      const burstFrames = [{ label: 't+0.00s', subtitle: fmtTelemetrySubtitle(tel), buffer: buf }];
+      for (let bf = 1; bf < 6; bf++) {
+        await stepAndRender(session, 3, result);
+        const bTel = await getPathingTelemetry(session.page);
+        const bBuf = await session.page.screenshot({ type: 'png' });
+        burstFrames.push({
+          label: `t+${(bf * 0.15).toFixed(2)}s`,
+          subtitle: fmtTelemetrySubtitle(bTel),
+          buffer: bBuf,
+        });
+      }
+      const burstOut = path.join(outDir, 'burst_bridge_pathing.png');
+      await renderBurstStrip(browser, burstFrames, burstOut, {
+        title: 'BURST 0.15s: bridge_pathing — Active Bridge Crossing Continuity',
+        blind: false,
+      });
+      result.filmstrips.push(burstOut);
+      if (ctx.blindDir) {
+        await renderBurstStrip(
+          browser,
+          burstFrames,
+          path.join(ctx.blindDir, 'blind_burst_bridge_pathing.png'),
+          { blind: true }
+        );
+      }
+    }
   }
 
   const infoEnd = await getEntitiesInfo(session.page);
@@ -527,8 +569,17 @@ export async function runForestGarrisonAmbush(ctx) {
     const tel = await getPathingTelemetry(session.page);
     auditPathingSample(tel, `forest_garrison_ambush ${label}`, result);
     const indiv = label === 't=5.0s' ? path.join(outDir, 'forest_garrison_mid.png') : null;
-    await captureFrame(session, frames, label, fmtTelemetrySubtitle(tel), indiv);
+    const fBuf = await captureFrame(session, frames, label, fmtTelemetrySubtitle(tel), indiv);
     if (indiv) result.screenshots.push(indiv);
+    if (label === 't=2.5s' && ctx.blindDir) {
+      saveScreenshot(fBuf, path.join(ctx.blindDir, 'forest_garrison_ambush_tactical.png'));
+      const gt = await session.page.evaluate(() => window.__RTS__.getVisibleEntitiesSample?.(128));
+      result.metrics.blindGroundTruth = {
+        file: 'forest_garrison_ambush_tactical.png',
+        fortifiedCount: (gt?.units ?? []).filter((u) => (u.flags & 0x0010) !== 0).length,
+        garrisonedBuildings: (gt?.buildings ?? []).filter((b) => (b.garrison ?? 0) > 0),
+      };
+    }
   }
 
   result.metrics.hud = await auditHudLayout(session, 'forest_garrison_ambush', result);
@@ -610,8 +661,25 @@ export async function runHeliReloadMicro(ctx) {
       maxWorstPenetrationP1: 0.35,
     });
     const indiv = label === 't=4.0s' ? path.join(outDir, 'heli_reload_mid.png') : null;
-    await captureFrame(session, frames, label, fmtTelemetrySubtitle(tel), indiv);
+    const hBuf = await captureFrame(session, frames, label, fmtTelemetrySubtitle(tel), indiv);
     if (indiv) result.screenshots.push(indiv);
+    if (label === 't=2.0s' && ctx.blindDir) {
+      saveScreenshot(hBuf, path.join(ctx.blindDir, 'heli_reload_micro_tactical.png'));
+      const gt = await session.page.evaluate(() => window.__RTS__.getVisibleEntitiesSample?.(128));
+      result.metrics.blindGroundTruth = {
+        file: 'heli_reload_micro_tactical.png',
+        helicopters: (gt?.units ?? [])
+          .filter((u) => u.kind === 3)
+          .map((u) => ({
+            entityId: u.entityId,
+            team: u.team,
+            rockets: u.rockets,
+            lowAmmo: (u.flags & 0x0200) !== 0,
+            sx: Math.round(u.sx),
+            sy: Math.round(u.sy),
+          })),
+      };
+    }
   }
 
   result.metrics.hud = await auditHudLayout(session, 'heli_reload_micro', result);

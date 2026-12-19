@@ -282,6 +282,20 @@ export function normalizePathingTelemetry(raw) {
       ],
       0
     ),
+    footprintTerrainViolations: pickNum(
+      raw,
+      ['footprint_terrain_violations', 'footprintTerrainViolations'],
+      0
+    ),
+    footprintBuildingViolations: pickNum(
+      raw,
+      ['footprint_building_violations', 'footprintBuildingViolations'],
+      0
+    ),
+    avgPathTortuosity: pickNum(raw, ['avg_path_tortuosity', 'avgPathTortuosity'], 1.0),
+    angularThrashEvents: pickNum(raw, ['angular_thrash_events', 'angularThrashEvents'], 0),
+    stutterTicks: pickNum(raw, ['stutter_ticks', 'stutterTicks'], 0),
+    chokepointCrossings: pickNum(raw, ['chokepoint_crossings', 'chokepointCrossings'], 0),
     avgArrivalSpread: pickNum(
       raw,
       ['avg_arrival_spread', 'avgArrivalSpread', 'arrivalSpread', 'arrival_spread'],
@@ -323,7 +337,86 @@ export function auditPathingSample(sample, label, result, thresholds = {}) {
     maxIllegalTerrainP0 = 0,
     maxBuildingOverlapP0 = 2,
     maxBuildingOverlapP1 = 0,
+    maxFootprintTerrainP0 = 0,
+    maxFootprintBuildingP0 = 0,
+    checkMotionMetrics = false,
+    maxTortuosityP0 = 3.2,
+    maxTortuosityP1 = 2.2,
+    maxThrashP0 = 20,
+    maxThrashP1 = 8,
+    maxStutterP1 = 80,
   } = thresholds;
+
+  if (sample.footprintTerrainViolations > maxFootprintTerrainP0) {
+    addFinding(
+      result,
+      'P0',
+      '@rust-sim',
+      'FOOTPRINT_TERRAIN_VIOLATION',
+      `[${label}] ${sample.footprintTerrainViolations} ground unit footprint perimeter points overhanging impassable terrain (Water/Cliff/Forest)`,
+      sample
+    );
+  }
+  if (sample.footprintBuildingViolations > maxFootprintBuildingP0) {
+    addFinding(
+      result,
+      'P0',
+      '@rust-sim',
+      'FOOTPRINT_BUILDING_VIOLATION',
+      `[${label}] ${sample.footprintBuildingViolations} ground unit footprint perimeter points clipping into impassable buildings`,
+      sample
+    );
+  }
+  if (checkMotionMetrics) {
+    if (sample.avgPathTortuosity > maxTortuosityP0) {
+      addFinding(
+        result,
+        'P0',
+        '@rust-sim',
+        'PATH_TORTUOSITY_SEVERE',
+        `[${label}] avg_path_tortuosity=${sample.avgPathTortuosity.toFixed(2)} (> ${maxTortuosityP0}) — units winding/looping badly`,
+        sample
+      );
+    } else if (sample.avgPathTortuosity > maxTortuosityP1) {
+      addFinding(
+        result,
+        'P1',
+        '@rust-sim',
+        'PATH_TORTUOSITY_HIGH',
+        `[${label}] avg_path_tortuosity=${sample.avgPathTortuosity.toFixed(2)} (> ${maxTortuosityP1})`,
+        sample
+      );
+    }
+    if (sample.angularThrashEvents > maxThrashP0) {
+      addFinding(
+        result,
+        'P0',
+        '@rust-sim',
+        'ANGULAR_THRASH_SEVERE',
+        `[${label}] angular_thrash_events=${sample.angularThrashEvents} (> ${maxThrashP0}) — heavy heading reversals`,
+        sample
+      );
+    } else if (sample.angularThrashEvents > maxThrashP1) {
+      addFinding(
+        result,
+        'P1',
+        '@rust-sim',
+        'ANGULAR_THRASH_HIGH',
+        `[${label}] angular_thrash_events=${sample.angularThrashEvents} (> ${maxThrashP1})`,
+        sample
+      );
+    }
+    if (sample.stutterTicks > maxStutterP1) {
+      addFinding(
+        result,
+        'P1',
+        '@rust-sim',
+        'MOTION_STUTTER_HIGH',
+        `[${label}] stutter_ticks=${sample.stutterTicks} (> ${maxStutterP1}) — stop-and-go transit stutter`,
+        sample
+      );
+    }
+  }
 
   if (sample.illegalTerrainCount > maxIllegalTerrainP0) {
     addFinding(
@@ -466,6 +559,14 @@ export async function stepAndRender(session, ticks, result = null) {
     );
   }
   return after;
+}
+
+export async function resetMotionMetrics(session) {
+  await session.page.evaluate(async () => {
+    if (typeof window.__RTS__?.resetMotionMetrics === 'function') {
+      await window.__RTS__.resetMotionMetrics();
+    }
+  });
 }
 
 export async function setPaused(session, paused) {
