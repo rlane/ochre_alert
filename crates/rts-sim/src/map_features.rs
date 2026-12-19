@@ -411,6 +411,39 @@ impl MapFeatures {
         (best_sdf, best_style)
     }
 
+    /// Minimum distance from `(x, z)` to any segment of any road polyline (minus `road.width * 0.5`).
+    pub fn min_road_clearance(&self, x: f32, z: f32) -> f32 {
+        let mut best = f32::MAX;
+        for road in &self.roads {
+            let hw = road.width * 0.5;
+            for seg in road.points.windows(2) {
+                let vx = seg[1][0] - seg[0][0];
+                let vz = seg[1][1] - seg[0][1];
+                let len_sq = vx * vx + vz * vz;
+                let t = if len_sq > 1e-6 {
+                    (((x - seg[0][0]) * vx + (z - seg[0][1]) * vz) / len_sq).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let cx = seg[0][0] + vx * t;
+                let cz = seg[0][1] + vz * t;
+                let d = ((x - cx).powi(2) + (z - cz).powi(2)).sqrt() - hw;
+                if d < best {
+                    best = d;
+                }
+            }
+        }
+        best
+    }
+
+    /// True if `(x, z)` lies inside any oriented bridge deck (including abutment ramps).
+    #[inline]
+    pub fn is_near_bridge(&self, x: f32, z: f32, margin: f32) -> bool {
+        self.bridges
+            .iter()
+            .any(|b| b.contains_deck(x, z, b.ramp_len + margin, margin))
+    }
+
     /// True if `(x, z)` lies inside any oriented bridge deck.
     #[inline]
     pub fn is_on_bridge(&self, x: f32, z: f32, extra_along: f32, extra_lat: f32) -> bool {
@@ -830,131 +863,220 @@ pub fn build_temperate_map_features(
             });
         }
 
-        // 8. Coherent Riverside Town Civilian Buildings positioned cleanly on plazas off roads
+        // 8. Coherent Riverside Town Civilian Buildings positioned cleanly in the 4 dry quadrants
+        //    of each UrbanPlaza & flank hamlet, well clear of all roads, crosswalks, and rivers!
+        let [w_nw_x, w_nw_z] = uv_to_world(cx, cz, -30.5, 9.5);
+        let [w_ne_x, w_ne_z] = uv_to_world(cx, cz, -15.5, 9.5);
+        let [w_sw_x, w_sw_z] = uv_to_world(cx, cz, -30.5, -9.5);
+        let [w_se_x, w_se_z] = uv_to_world(cx, cz, -15.5, -9.5);
+        let [e_se_x, e_se_z] = uv_to_world(cx, cz, 30.5, -9.5);
+        let [e_sw_x, e_sw_z] = uv_to_world(cx, cz, 15.5, -9.5);
+        let [e_ne_x, e_ne_z] = uv_to_world(cx, cz, 30.5, 9.5);
+        let [e_nw_x, e_nw_z] = uv_to_world(cx, cz, 15.5, 9.5);
+        let [uh1_x, uh1_z] = uv_to_world(cx, cz, -21.0, v_up_in - 10.5);
+        let [uh2_x, uh2_z] = uv_to_world(cx, cz, -14.0, v_up_in + 10.5);
+        let [lh1_x, lh1_z] = uv_to_world(cx, cz, lo_out_u + 18.0, lo_out_v + 10.5);
+        let [lh2_x, lh2_z] = uv_to_world(cx, cz, lo_out_u + 16.0, lo_out_v - 10.5);
         let raw_civs = vec![
-            (BuildingKind::CivilianLarge, 114.0, 134.0),
-            (BuildingKind::CivilianSmall, 108.0, 125.0),
-            (BuildingKind::CivilianSmall, 119.0, 144.0),
-            (BuildingKind::CivilianSmall, 107.0, 145.0),
-            (BuildingKind::CivilianLarge, 142.0, 122.0),
-            (BuildingKind::CivilianSmall, 148.0, 131.0),
-            (BuildingKind::CivilianSmall, 137.0, 112.0),
-            (BuildingKind::CivilianSmall, 149.0, 111.0),
-            (BuildingKind::CivilianSmall, 72.0, 91.0),
-            (BuildingKind::CivilianSmall, 89.0, 62.0),
-            (BuildingKind::CivilianSmall, 184.0, 165.0),
-            (BuildingKind::CivilianSmall, 167.0, 194.0),
+            (BuildingKind::CivilianLarge, w_nw_x, w_nw_z),
+            (BuildingKind::CivilianSmall, w_ne_x, w_ne_z),
+            (BuildingKind::CivilianSmall, w_sw_x, w_sw_z),
+            (BuildingKind::CivilianSmall, w_se_x, w_se_z),
+            (BuildingKind::CivilianLarge, e_se_x, e_se_z),
+            (BuildingKind::CivilianSmall, e_sw_x, e_sw_z),
+            (BuildingKind::CivilianSmall, e_ne_x, e_ne_z),
+            (BuildingKind::CivilianSmall, e_nw_x, e_nw_z),
+            (BuildingKind::CivilianSmall, uh1_x, uh1_z),
+            (BuildingKind::CivilianSmall, uh2_x, uh2_z),
+            (BuildingKind::CivilianSmall, lh1_x, lh1_z),
+            (BuildingKind::CivilianSmall, lh2_x, lh2_z),
         ];
         (features, raw_civs)
     } else {
-        // 4+-Team (8v8v8v8) Cross-River Island Map with 0°, 90°, and ±45° Bridges & Roads!
-        // Vertical arm (top to central island, central island to bottom) + Horizontal arm (left/right)
-        let arm_n: &[(f32, f32, f32, BankStyle)] = &[
-            (0.0, 176.0, 5.0, BankStyle::NaturalBank),
-            (-10.0, 126.0, 4.8, BankStyle::NaturalBank),
-            (6.0, 78.0, 4.6, BankStyle::NaturalBank),
-            (0.0, 34.0, 4.6, BankStyle::UrbanSeawall),
-            (0.0, 22.0, 4.4, BankStyle::UrbanSeawall),
+        // 4+-Team (8v8v8v8) Moated Central Island & 4 Diagonal River Arms Map!
+        // Team bases sit at screen Left (-116,0), Right (+116,0), Top (0,+116), Bottom (0,-116).
+        // 1. Four diagonal river arms flow from the Central Town Island moat (r = 25) cleanly out
+        //    to the 4 map edges BETWEEN the 4 team bases — ZERO spawn clipping, ZERO stubs!
+        //    Plus a smooth central river moat around the Central Town Island (radius 25).
+        let moat_r = 25.0_f32;
+        let moat_pts = 28usize;
+        let mut moat_ring = Vec::with_capacity(moat_pts + 1);
+        for k in 0..=moat_pts {
+            let ang = (k as f32) * std::f32::consts::TAU / (moat_pts as f32);
+            let [wx, wz] = uv_to_world(cx, cz, ang.cos() * moat_r, ang.sin() * moat_r);
+            moat_ring.push(RiverPoint {
+                x: wx,
+                z: wz,
+                half_width: 4.3,
+                bank_style: BankStyle::UrbanSeawall,
+            });
+        }
+        features.rivers.push(RiverSpline { points: moat_ring });
+
+        // 4 diagonal river arms radiating from the moat between the 4 team bases to the map edges
+        let arm_nw: &[(f32, f32, f32, BankStyle)] = &[
+            (-17.7, 17.7, 4.4, BankStyle::UrbanSeawall),
+            (-36.0, 36.0, 4.5, BankStyle::NaturalBank),
+            (-64.0, 68.0, 4.6, BankStyle::NaturalBank), // Crossed perpendicularly by NW +45° Bridge!
+            (-96.0, 96.0, 4.8, BankStyle::NaturalBank),
+            (-136.0, 136.0, 5.0, BankStyle::NaturalBank),
         ];
-        let arm_s: &[(f32, f32, f32, BankStyle)] = &[
-            (0.0, -22.0, 4.4, BankStyle::UrbanSeawall),
-            (0.0, -34.0, 4.6, BankStyle::UrbanSeawall),
-            (-6.0, -78.0, 4.6, BankStyle::NaturalBank),
-            (10.0, -126.0, 4.8, BankStyle::NaturalBank),
-            (0.0, -176.0, 5.0, BankStyle::NaturalBank),
+        let arm_ne: &[(f32, f32, f32, BankStyle)] = &[
+            (17.7, 17.7, 4.4, BankStyle::UrbanSeawall),
+            (36.0, 36.0, 4.5, BankStyle::NaturalBank),
+            (64.0, 68.0, 4.6, BankStyle::NaturalBank), // Crossed perpendicularly by NE -45° Bridge!
+            (96.0, 96.0, 4.8, BankStyle::NaturalBank),
+            (136.0, 136.0, 5.0, BankStyle::NaturalBank),
         ];
-        let arm_w: &[(f32, f32, f32, BankStyle)] = &[
-            (-176.0, 0.0, 5.0, BankStyle::NaturalBank),
-            (-126.0, 10.0, 4.8, BankStyle::NaturalBank),
-            (-78.0, -6.0, 4.6, BankStyle::NaturalBank),
-            (-34.0, 0.0, 4.6, BankStyle::UrbanSeawall),
-            (-22.0, 0.0, 4.4, BankStyle::UrbanSeawall),
+        let arm_se: &[(f32, f32, f32, BankStyle)] = &[
+            (17.7, -17.7, 4.4, BankStyle::UrbanSeawall),
+            (36.0, -36.0, 4.5, BankStyle::NaturalBank),
+            (64.0, -68.0, 4.6, BankStyle::NaturalBank), // Crossed perpendicularly by SE +45° Bridge!
+            (96.0, -96.0, 4.8, BankStyle::NaturalBank),
+            (136.0, -136.0, 5.0, BankStyle::NaturalBank),
         ];
-        let arm_e: &[(f32, f32, f32, BankStyle)] = &[
-            (22.0, 0.0, 4.4, BankStyle::UrbanSeawall),
-            (34.0, 0.0, 4.6, BankStyle::UrbanSeawall),
-            (78.0, 6.0, 4.6, BankStyle::NaturalBank),
-            (126.0, -10.0, 4.8, BankStyle::NaturalBank),
-            (176.0, 0.0, 5.0, BankStyle::NaturalBank),
+        let arm_sw: &[(f32, f32, f32, BankStyle)] = &[
+            (-17.7, -17.7, 4.4, BankStyle::UrbanSeawall),
+            (-36.0, -36.0, 4.5, BankStyle::NaturalBank),
+            (-64.0, -68.0, 4.6, BankStyle::NaturalBank), // Crossed perpendicularly by SW -45° Bridge!
+            (-96.0, -96.0, 4.8, BankStyle::NaturalBank),
+            (-136.0, -136.0, 5.0, BankStyle::NaturalBank),
         ];
-        for arm in [arm_n, arm_s, arm_w, arm_e] {
+        for arm in [arm_nw, arm_ne, arm_se, arm_sw] {
             features.rivers.push(build_smooth_uv_river(cx, cz, arm, 4));
         }
 
-        // Bridges across all 4 arms at exact 0°, 90°, and ±45° screen angles!
-        let [bn_x, bn_z] = uv_to_world(cx, cz, 6.0, 78.0);
-        let [bs_x, bs_z] = uv_to_world(cx, cz, -6.0, -78.0);
-        let [bw_x, bw_z] = uv_to_world(cx, cz, -78.0, -6.0);
-        let [be_x, be_z] = uv_to_world(cx, cz, 78.0, 6.0);
+        // 2. Eight Oriented 3D Masonry Bridges covering ALL THREE exact screen angles (0°, 90°, ±45°):
+        //    - 4 Central Moat Bridges: exact 0° (West & East) and exact 90° (North & South)
+        let [mw_x, mw_z] = uv_to_world(cx, cz, -moat_r, 0.0);
+        let [me_x, me_z] = uv_to_world(cx, cz, moat_r, 0.0);
+        let [mn_x, mn_z] = uv_to_world(cx, cz, 0.0, moat_r);
+        let [ms_x, ms_z] = uv_to_world(cx, cz, 0.0, -moat_r);
         features.bridges.push(BridgeSpan::from_center(
-            bn_x,
-            bn_z,
+            mw_x,
+            mw_z,
             SCREEN_0_DEG,
-            20.0,
-            8.0,
-            3.5,
+            18.0,
+            8.2,
+            3.2,
             BridgeStyle::StoneArch,
             0,
         ));
         features.bridges.push(BridgeSpan::from_center(
-            bs_x,
-            bs_z,
-            SCREEN_POS_45_DEG,
-            22.0,
-            8.0,
-            3.5,
+            me_x,
+            me_z,
+            SCREEN_0_DEG,
+            18.0,
+            8.2,
+            3.2,
             BridgeStyle::StoneArch,
-            45,
+            0,
         ));
         features.bridges.push(BridgeSpan::from_center(
-            bw_x,
-            bw_z,
+            mn_x,
+            mn_z,
             SCREEN_90_DEG,
-            20.0,
-            8.0,
-            3.5,
-            BridgeStyle::ConcreteGirder,
+            18.0,
+            8.2,
+            3.2,
+            BridgeStyle::StoneArch,
             90,
         ));
         features.bridges.push(BridgeSpan::from_center(
-            be_x,
-            be_z,
-            SCREEN_NEG_45_DEG,
-            22.0,
-            8.0,
-            3.5,
-            BridgeStyle::ConcreteGirder,
-            -45,
+            ms_x,
+            ms_z,
+            SCREEN_90_DEG,
+            18.0,
+            8.2,
+            3.2,
+            BridgeStyle::StoneArch,
+            90,
         ));
 
-        // Central island plaza + cross highways connecting all 4 corner bases
+        //    - 4 Outer Flank Bridges crossing the 4 diagonal river arms cleanly along ±45°!
+        let k_diag = 1.0 / ISO_SIN_PITCH;
+        //      NW bridge along +45° from Left Base (-112, 0): intersects u = -v near (-68.5, +68.5)
+        let b_u = 68.5_f32;
+        let b_v = (112.0 - b_u) * k_diag; // ~68.6 -> right on the diagonal river!
+        let [nw_x, nw_z] = uv_to_world(cx, cz, -b_u, b_v);
+        let [ne_x, ne_z] = uv_to_world(cx, cz, b_u, b_v);
+        let [se_x, se_z] = uv_to_world(cx, cz, b_u, -b_v);
+        let [sw_x, sw_z] = uv_to_world(cx, cz, -b_u, -b_v);
+        let b_nw = BridgeSpan::from_center(
+            nw_x,
+            nw_z,
+            SCREEN_POS_45_DEG,
+            20.0,
+            7.8,
+            3.2,
+            BridgeStyle::ConcreteGirder,
+            45,
+        );
+        let b_ne = BridgeSpan::from_center(
+            ne_x,
+            ne_z,
+            SCREEN_NEG_45_DEG,
+            20.0,
+            7.8,
+            3.2,
+            BridgeStyle::ConcreteGirder,
+            -45,
+        );
+        let b_se = BridgeSpan::from_center(
+            se_x,
+            se_z,
+            SCREEN_POS_45_DEG,
+            20.0,
+            7.8,
+            3.2,
+            BridgeStyle::ConcreteGirder,
+            45,
+        );
+        let b_sw = BridgeSpan::from_center(
+            sw_x,
+            sw_z,
+            SCREEN_NEG_45_DEG,
+            20.0,
+            7.8,
+            3.2,
+            BridgeStyle::ConcreteGirder,
+            -45,
+        );
+        features.bridges.push(b_nw);
+        features.bridges.push(b_ne);
+        features.bridges.push(b_se);
+        features.bridges.push(b_sw);
+
+        // 3. Central Town Island Plaza (inside the dry moat radius < 20)
         features.plazas.push(UrbanPlaza {
             x: cx,
             z: cz,
-            half_x: 18.0,
-            half_z: 18.0,
+            half_x: 15.0,
+            half_z: 15.0,
             angle_rad: -FRAC_PI_4,
         });
+
+        // 4. Clean Dry-Land Main Cross Highways (0° Left↔Right & 90° Bottom↔Top across the 4 moat bridges!)
         let main_hwy_angle = SCREEN_0_DEG[1].atan2(SCREEN_0_DEG[0]);
         let cross_ave_angle = SCREEN_90_DEG[1].atan2(SCREEN_90_DEG[0]);
         features.roads.push(RoadPolyline {
             kind: RoadKind::Highway,
             width: 5.0,
             points: vec![
-                [wf * 0.18, hf * 0.82],
-                [cx, cz],
-                [wf * 0.82, hf * 0.18],
+                uv_to_world(cx, cz, -112.0, 0.0),
+                uv_to_world(cx, cz, 0.0, 0.0),
+                uv_to_world(cx, cz, 112.0, 0.0),
             ],
             crosswalks: vec![
                 CrosswalkMarker {
-                    x: uv_to_world(cx, cz, -12.0, 0.0)[0],
-                    z: uv_to_world(cx, cz, -12.0, 0.0)[1],
+                    x: uv_to_world(cx, cz, -8.0, 0.0)[0],
+                    z: uv_to_world(cx, cz, -8.0, 0.0)[1],
                     angle_rad: main_hwy_angle,
                     width: 4.8,
                 },
                 CrosswalkMarker {
-                    x: uv_to_world(cx, cz, 12.0, 0.0)[0],
-                    z: uv_to_world(cx, cz, 12.0, 0.0)[1],
+                    x: uv_to_world(cx, cz, 8.0, 0.0)[0],
+                    z: uv_to_world(cx, cz, 8.0, 0.0)[1],
                     angle_rad: main_hwy_angle,
                     width: 4.8,
                 },
@@ -964,81 +1086,63 @@ pub fn build_temperate_map_features(
             kind: RoadKind::Highway,
             width: 5.0,
             points: vec![
-                [wf * 0.18, hf * 0.18],
-                [cx, cz],
-                [wf * 0.82, hf * 0.82],
+                uv_to_world(cx, cz, 0.0, -112.0),
+                uv_to_world(cx, cz, 0.0, 0.0),
+                uv_to_world(cx, cz, 0.0, 112.0),
             ],
             crosswalks: vec![
                 CrosswalkMarker {
-                    x: uv_to_world(cx, cz, 0.0, 12.0)[0],
-                    z: uv_to_world(cx, cz, 0.0, 12.0)[1],
+                    x: uv_to_world(cx, cz, 0.0, 8.0)[0],
+                    z: uv_to_world(cx, cz, 0.0, 8.0)[1],
                     angle_rad: cross_ave_angle,
                     width: 4.8,
                 },
                 CrosswalkMarker {
-                    x: uv_to_world(cx, cz, 0.0, -12.0)[0],
-                    z: uv_to_world(cx, cz, 0.0, -12.0)[1],
+                    x: uv_to_world(cx, cz, 0.0, -8.0)[0],
+                    z: uv_to_world(cx, cz, 0.0, -8.0)[1],
                     angle_rad: cross_ave_angle,
                     width: 4.8,
                 },
             ],
         });
-        // Perimeter ring connecting all 4 flank bridges straight through each bridge's mouths
-        let bridge_approach = |b: &BridgeSpan, lead: f32| -> ([f32; 2], [f32; 2], [f32; 2], [f32; 2]) {
-            let vx = b.x1 - b.x0;
-            let vz = b.z1 - b.z0;
-            let len = (vx * vx + vz * vz).sqrt().max(1e-4);
-            let ux = vx / len;
-            let uz = vz / len;
-            (
-                [b.x0 - ux * lead, b.z0 - uz * lead],
-                [b.x0, b.z0],
-                [b.x1, b.z1],
-                [b.x1 + ux * lead, b.z1 + uz * lead],
-            )
-        };
-        let (bn_a, bn_0, bn_1, bn_b) = bridge_approach(&features.bridges[0], 5.5);
-        let (bs_a, bs_0, bs_1, bs_b) = bridge_approach(&features.bridges[1], 5.5);
-        let (bw_a, bw_0, bw_1, bw_b) = bridge_approach(&features.bridges[2], 5.5);
-        let (be_a, be_0, be_1, be_b) = bridge_approach(&features.bridges[3], 5.5);
+
+        // 5. Smooth Convex Clockwise Octagonal Perimeter Ring Highway (ONLY 0° and ±45° segments,
+        //    ZERO acute Z-bends, flowing straight through all 4 outer ±45° bridges!)
+        let u_corner = 112.0 - 112.0 / k_diag; // ~41.0 -> exact +45°/-45° intersection with v = ±112
         features.roads.push(RoadPolyline {
             kind: RoadKind::Highway,
             width: 4.6,
             points: vec![
-                [wf * 0.18, hf * 0.82],
-                bw_a,
-                bw_0,
-                bw_1,
-                bw_b,
-                [wf * 0.18, hf * 0.18],
-                bn_a,
-                bn_0,
-                bn_1,
-                bn_b,
-                [wf * 0.82, hf * 0.18],
-                be_a,
-                be_0,
-                be_1,
-                be_b,
-                [wf * 0.82, hf * 0.82],
-                bs_b,
-                bs_1,
-                bs_0,
-                bs_a,
-                [wf * 0.18, hf * 0.82],
+                uv_to_world(cx, cz, -112.0, 0.0),
+                [b_nw.x0, b_nw.z0],
+                [b_nw.x1, b_nw.z1],
+                uv_to_world(cx, cz, -u_corner, 112.0),
+                uv_to_world(cx, cz, 0.0, 112.0),
+                uv_to_world(cx, cz, u_corner, 112.0),
+                [b_ne.x0, b_ne.z0],
+                [b_ne.x1, b_ne.z1],
+                uv_to_world(cx, cz, 112.0, 0.0),
+                [b_se.x1, b_se.z1],
+                [b_se.x0, b_se.z0],
+                uv_to_world(cx, cz, u_corner, -112.0),
+                uv_to_world(cx, cz, 0.0, -112.0),
+                uv_to_world(cx, cz, -u_corner, -112.0),
+                [b_sw.x1, b_sw.z1],
+                [b_sw.x0, b_sw.z0],
+                uv_to_world(cx, cz, -112.0, 0.0),
             ],
             crosswalks: Vec::new(),
         });
 
         let forest_defs: &[(f32, f32, f32, f32, ForestSpecies)] = &[
-            (82.0, 134.0, 11.5, 0.80, ForestSpecies::Mixed),
-            (174.0, 122.0, 11.5, 0.80, ForestSpecies::Mixed),
-            (122.0, 174.0, 11.5, 0.80, ForestSpecies::Pine),
-            (134.0, 82.0, 11.5, 0.80, ForestSpecies::Pine),
-            (88.0, 88.0, 10.0, 0.75, ForestSpecies::Broadleaf),
-            (168.0, 168.0, 10.0, 0.75, ForestSpecies::Broadleaf),
-            (88.0, 168.0, 10.0, 0.75, ForestSpecies::Mixed),
-            (168.0, 88.0, 10.0, 0.75, ForestSpecies::Mixed),
+            (uv_to_world(cx, cz, -54.0, 20.0)[0], uv_to_world(cx, cz, -54.0, 20.0)[1], 10.5, 0.80, ForestSpecies::Mixed),
+            (uv_to_world(cx, cz, 54.0, -20.0)[0], uv_to_world(cx, cz, 54.0, -20.0)[1], 10.5, 0.80, ForestSpecies::Mixed),
+            (uv_to_world(cx, cz, -20.0, -54.0)[0], uv_to_world(cx, cz, -20.0, -54.0)[1], 10.5, 0.80, ForestSpecies::Pine),
+            (uv_to_world(cx, cz, 20.0, 54.0)[0], uv_to_world(cx, cz, 20.0, 54.0)[1], 10.5, 0.80, ForestSpecies::Pine),
+            (uv_to_world(cx, cz, -54.0, -20.0)[0], uv_to_world(cx, cz, -54.0, -20.0)[1], 9.5, 0.75, ForestSpecies::Broadleaf),
+            (uv_to_world(cx, cz, 54.0, 20.0)[0], uv_to_world(cx, cz, 54.0, 20.0)[1], 9.5, 0.75, ForestSpecies::Broadleaf),
+            (uv_to_world(cx, cz, 20.0, -54.0)[0], uv_to_world(cx, cz, 20.0, -54.0)[1], 9.5, 0.75, ForestSpecies::Mixed),
+            (uv_to_world(cx, cz, -20.0, 54.0)[0], uv_to_world(cx, cz, -20.0, 54.0)[1], 9.5, 0.75, ForestSpecies::Mixed),
         ];
         for &(fx, fz, r, d, sp) in forest_defs {
             features.forests.push(ForestCluster {
@@ -1050,15 +1154,24 @@ pub fn build_temperate_map_features(
             });
         }
 
+        // Civilian buildings nestled cleanly inside the 4 dry corners of the Central Island + 4 outer approaches
+        let [ci_nw_x, ci_nw_z] = uv_to_world(cx, cz, -8.5, 8.5);
+        let [ci_ne_x, ci_ne_z] = uv_to_world(cx, cz, 8.5, 8.5);
+        let [ci_se_x, ci_se_z] = uv_to_world(cx, cz, 8.5, -8.5);
+        let [ci_sw_x, ci_sw_z] = uv_to_world(cx, cz, -8.5, -8.5);
+        let [o1_x, o1_z] = uv_to_world(cx, cz, -50.0, 12.0);
+        let [o2_x, o2_z] = uv_to_world(cx, cz, 50.0, -12.0);
+        let [o3_x, o3_z] = uv_to_world(cx, cz, 12.0, 50.0);
+        let [o4_x, o4_z] = uv_to_world(cx, cz, -12.0, -50.0);
         let raw_civs = vec![
-            (BuildingKind::CivilianLarge, 118.0, 128.0),
-            (BuildingKind::CivilianLarge, 138.0, 128.0),
-            (BuildingKind::CivilianSmall, 128.0, 118.0),
-            (BuildingKind::CivilianSmall, 128.0, 138.0),
-            (BuildingKind::CivilianSmall, 74.0, 106.0),
-            (BuildingKind::CivilianSmall, 182.0, 150.0),
-            (BuildingKind::CivilianSmall, 106.0, 182.0),
-            (BuildingKind::CivilianSmall, 150.0, 74.0),
+            (BuildingKind::CivilianSmall, ci_nw_x, ci_nw_z),
+            (BuildingKind::CivilianSmall, ci_ne_x, ci_ne_z),
+            (BuildingKind::CivilianSmall, ci_se_x, ci_se_z),
+            (BuildingKind::CivilianSmall, ci_sw_x, ci_sw_z),
+            (BuildingKind::CivilianSmall, o1_x, o1_z),
+            (BuildingKind::CivilianSmall, o2_x, o2_z),
+            (BuildingKind::CivilianSmall, o3_x, o3_z),
+            (BuildingKind::CivilianSmall, o4_x, o4_z),
         ];
         (features, raw_civs)
     }

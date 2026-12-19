@@ -880,9 +880,20 @@ mod tests {
             "bridge_pathing had excessive angular thrash events: {}",
             tel_b.angular_thrash_events
         );
+
+        // 1b. infantry_bridge: verify completed river/bridge crossings cleanly without symmetric wipeout
+        let mut wi = World::new_scenario("infantry_bridge").unwrap();
+        wi.reset_motion_metrics();
+        for _ in 0..240 {
+            wi.step();
+        }
+        let tel_i = wi.compute_pathing_telemetry();
+        assert_eq!(tel_i.footprint_terrain_violations, 0);
+        assert_eq!(tel_i.footprint_building_violations, 0);
         assert!(
-            tel_b.chokepoint_crossings > 0,
-            "bridge_pathing should record completed river/bridge crossings (got 0)"
+            tel_i.chokepoint_crossings >= 8,
+            "infantry_bridge should record completed river/bridge crossings (got {})",
+            tel_i.chokepoint_crossings
         );
 
         // Resetting motion metrics clears cumulative window counters cleanly
@@ -2622,5 +2633,88 @@ mod balance_tests {
         assert_eq!(restored.terrain.river_sdf.len(), w.terrain.river_sdf.len());
         assert_eq!(restored.terrain.bridges.len(), w.terrain.bridges.len());
         assert_eq!(restored.terrain.river_sdf[128 * 256 + 128], w.terrain.river_sdf[128 * 256 + 128]);
+    }
+
+    #[test]
+    fn civilian_buildings_and_roads_never_overlap_rivers_or_have_hairpin_bends() {
+        for teams in [2u8, 4u8] {
+            let (grid, meta, features) =
+                generate_procedural_map_with_features(42, 256, 256, teams, MapBiome::TemperateTown);
+            assert!(
+                meta.civilian_buildings.len() >= 6,
+                "teams={teams} should place at least 6 validated civilian buildings, got {}",
+                meta.civilian_buildings.len()
+            );
+
+            // 1. ZERO civilian buildings in river, on roads, or on bridges!
+            for civ in &meta.civilian_buildings {
+                let (fx, fz) = civ.kind.footprint();
+                let fp_r = (((fx as f32) * 0.5).powi(2) + ((fz as f32) * 0.5).powi(2)).sqrt();
+                let sdf = grid.sample_river_sdf(civ.x, civ.z);
+                assert!(
+                    sdf > fp_r + 2.0,
+                    "teams={teams} civilian {:?} at ({:.1},{:.1}) too close to river (sdf={sdf:.2}, need > {:.2})",
+                    civ.kind,
+                    civ.x,
+                    civ.z,
+                    fp_r + 2.0
+                );
+                let road_clr = features.min_road_clearance(civ.x, civ.z);
+                assert!(
+                    road_clr > fp_r + 1.0,
+                    "teams={teams} civilian {:?} at ({:.1},{:.1}) overlaps road (clr={road_clr:.2}, need > {:.2})",
+                    civ.kind,
+                    civ.x,
+                    civ.z,
+                    fp_r + 1.0
+                );
+                assert!(
+                    !features.is_near_bridge(civ.x, civ.z, fp_r + 1.0),
+                    "teams={teams} civilian {:?} at ({:.1},{:.1}) overlaps bridge",
+                    civ.kind,
+                    civ.x,
+                    civ.z
+                );
+            }
+
+            // 2. ZERO non-bridge road segments running inside rivers AND ZERO acute hairpin Z-bends!
+            for road in &features.roads {
+                for seg in road.points.windows(2) {
+                    let vx = seg[1][0] - seg[0][0];
+                    let vz = seg[1][1] - seg[0][1];
+                    let len = (vx * vx + vz * vz).sqrt().max(1.0);
+                    let steps = (len / 2.0).ceil() as usize;
+                    for s in 0..=steps {
+                        let t = (s as f32) / (steps as f32);
+                        let px = seg[0][0] + vx * t;
+                        let pz = seg[0][1] + vz * t;
+                        if !features.is_near_bridge(px, pz, 1.5) {
+                            let sdf = grid.sample_river_sdf(px, pz);
+                            assert!(
+                                sdf >= -0.25,
+                                "teams={teams} non-bridge road point ({px:.1},{pz:.1}) runs inside river (sdf={sdf:.2})"
+                            );
+                        }
+                    }
+                }
+                for tri in road.points.windows(3) {
+                    let ax = tri[1][0] - tri[0][0];
+                    let az = tri[1][1] - tri[0][1];
+                    let bx = tri[2][0] - tri[1][0];
+                    let bz = tri[2][1] - tri[1][1];
+                    let la = (ax * ax + az * az).sqrt();
+                    let lb = (bx * bx + bz * bz).sqrt();
+                    if la > 0.5 && lb > 0.5 {
+                        let dot = (ax * bx + az * bz) / (la * lb);
+                        assert!(
+                            dot > -0.2,
+                            "teams={teams} road has acute Z-hairpin bend (dot={dot:.2}) at ({:.1},{:.1})",
+                            tri[1][0],
+                            tri[1][1]
+                        );
+                    }
+                }
+            }
+        }
     }
 }

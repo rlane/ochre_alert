@@ -412,7 +412,8 @@ impl World {
             self.units.motion_arc_len[i] = 0.0;
             self.units.heading_hist_len[i] = 0;
             self.units.heading_hist_head[i] = 0;
-            let on_br = self.terrain.cell_at_world(px, pz) == TerrainCell::Bridge;
+            let on_br = self.terrain.is_on_bridge_deck(px, pz)
+                || self.terrain.cell_at_world(px, pz) == TerrainCell::Bridge;
             self.units.on_bridge[i] = u8::from(on_br);
             self.units.bridge_entry_x[i] = px;
             self.units.bridge_entry_z[i] = pz;
@@ -2601,8 +2602,9 @@ impl World {
 
             // 4. Chokepoint (river/bridge) crossings completed
             if !kind.is_air() {
-                let cell = self.terrain.cell_at_world(cur_x, cur_z);
-                if cell == TerrainCell::Bridge {
+                let on_br = self.terrain.is_on_bridge_deck(cur_x, cur_z)
+                    || self.terrain.cell_at_world(cur_x, cur_z) == TerrainCell::Bridge;
+                if on_br {
                     if self.units.on_bridge[i] == 0 {
                         self.units.on_bridge[i] = 1;
                         self.units.bridge_entry_x[i] = cur_x;

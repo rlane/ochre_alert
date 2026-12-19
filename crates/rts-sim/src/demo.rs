@@ -79,27 +79,14 @@ fn spawn_team_bases(world: &mut World) {
 }
 
 fn spawn_civilian_towns(world: &mut World) {
-    let civ_sites: &[(BuildingKind, f32, f32)] = &[
-        (BuildingKind::CivilianLarge, 114.0, 134.0),
-        (BuildingKind::CivilianSmall, 108.0, 128.0),
-        (BuildingKind::CivilianSmall, 119.0, 142.0),
-        (BuildingKind::CivilianSmall, 110.0, 144.0),
-        (BuildingKind::CivilianLarge, 104.0, 138.0),
-        (BuildingKind::CivilianLarge, 142.0, 122.0),
-        (BuildingKind::CivilianSmall, 148.0, 128.0),
-        (BuildingKind::CivilianSmall, 137.0, 114.0),
-        (BuildingKind::CivilianSmall, 146.0, 112.0),
-        (BuildingKind::CivilianLarge, 152.0, 118.0),
-        (BuildingKind::CivilianSmall, 66.0, 86.0),
-        (BuildingKind::CivilianSmall, 86.0, 66.0),
-        (BuildingKind::CivilianLarge, 78.0, 56.0),
-        (BuildingKind::CivilianSmall, 190.0, 170.0),
-        (BuildingKind::CivilianSmall, 170.0, 190.0),
-        (BuildingKind::CivilianLarge, 178.0, 200.0),
-    ];
+    // Use the map generator's strictly validated dry, off-road civilian town placements!
+    let civs: Vec<(BuildingKind, f32, f32)> = world
+        .map_metadata
+        .as_ref()
+        .map(|m| m.civilian_buildings.iter().map(|c| (c.kind, c.x, c.z)).collect())
+        .unwrap_or_default();
 
-    for &(kind, x, z) in civ_sites {
-        let (px, pz) = world.terrain.find_nearest_passable(UnitKind::Tank, x, z, 8);
+    for (kind, px, pz) in civs {
         let y = world.terrain.sample_height(px, pz);
         let id = world.alloc_entity_id();
         world

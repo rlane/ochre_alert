@@ -848,15 +848,18 @@ pub fn generate_procedural_map_with_features(
         rasterize_oriented_bridge(&mut grid, bridge);
     }
 
-    // Pass 4: Civilian town placements around central river town plazas & flank hamlets
-    let mut civilian_buildings = Vec::new();
+    // Pass 4: Civilian town placements strictly validated clear of rivers, roads, bridges & each other!
+    let mut civilian_buildings: Vec<CivilianPlacement> = Vec::new();
     for &(kind, rx, rz) in &raw_civs {
-        let (px, pz) = find_clear_civilian_site(&grid, kind, rx, rz, 10);
-        let near_spawn = spawn_regions
-            .iter()
-            .any(|sr| ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt() < 24.0);
-        if !near_spawn {
-            civilian_buildings.push(CivilianPlacement { kind, x: px, z: pz });
+        if let Some((px, pz)) =
+            find_clear_civilian_site(&grid, &features, &civilian_buildings, kind, rx, rz, 14)
+        {
+            let near_spawn = spawn_regions
+                .iter()
+                .any(|sr| ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt() < 24.0);
+            if !near_spawn {
+                civilian_buildings.push(CivilianPlacement { kind, x: px, z: pz });
+            }
         }
     }
 
@@ -875,28 +878,77 @@ pub fn generate_procedural_map_with_features(
     (grid, meta, features)
 }
 
-/// Finds a passable dry site off roads/bridges/water for a civilian town building.
+/// Finds a dry, flat site strictly clear of rivers (`river_sdf > fp_r + 2.5`), every vector
+/// `RoadPolyline` (`dist > road.width*0.5 + fp_r + 1.2`), every `BridgeSpan`, and existing
+/// civilian buildings. Returns `None` rather than ever placing a building on water or asphalt!
 fn find_clear_civilian_site(
     grid: &TerrainGrid,
+    features: &MapFeatures,
+    existing: &[CivilianPlacement],
     kind: BuildingKind,
     rx: f32,
     rz: f32,
     max_r: i32,
-) -> (f32, f32) {
+) -> Option<(f32, f32)> {
+    let (fx, fz) = kind.footprint();
+    let hx = (fx as f32) * 0.5;
+    let hz = (fz as f32) * 0.5;
+    let fp_r = (hx * hx + hz * hz).sqrt();
+
     let ok = |x: f32, z: f32| -> bool {
         if !grid.can_place_building(kind, x, z) {
             return false;
         }
-        let ix = (x.floor() as i32).clamp(0, grid.width as i32 - 1) as u32;
-        let iz = (z.floor() as i32).clamp(0, grid.height as i32 - 1) as u32;
-        grid.cell_at(ix, iz) == TerrainCell::Open && grid.sample_river_sdf(x, z) > 2.5
+        // Strict river SDF clearance at center AND all 4 footprint corners
+        if grid.sample_river_sdf(x, z) <= fp_r + 2.5 {
+            return false;
+        }
+        for &(cx_off, cz_off) in &[(-hx, -hz), (hx, -hz), (-hx, hz), (hx, hz)] {
+            if grid.sample_river_sdf(x + cx_off, z + cz_off) <= 2.0 {
+                return false;
+            }
+        }
+        // Strict vector road & bridge clearance
+        if features.min_road_clearance(x, z) <= fp_r + 1.2 {
+            return false;
+        }
+        if features.is_near_bridge(x, z, fp_r + 1.5) {
+            return false;
+        }
+        // Reject any footprint tile touching Road, Bridge, Water, Cliff, or Forest
+        let min_x = (x - hx - 0.5).floor() as i32;
+        let max_x = (x + hx + 0.5).floor() as i32;
+        let min_z = (z - hz - 0.5).floor() as i32;
+        let max_z = (z + hz + 0.5).floor() as i32;
+        for iz in min_z..=max_z {
+            for ix in min_x..=max_x {
+                if !grid.in_bounds(ix, iz) {
+                    return false;
+                }
+                if grid.cell_at(ix as u32, iz as u32) != TerrainCell::Open {
+                    return false;
+                }
+            }
+        }
+        // Clear of already-placed civilian buildings
+        for other in existing {
+            let (ofx, ofz) = other.kind.footprint();
+            let or = (((ofx as f32) * 0.5).powi(2) + ((ofz as f32) * 0.5).powi(2)).sqrt();
+            let min_d = fp_r + or + 1.6;
+            if (x - other.x).powi(2) + (z - other.z).powi(2) < min_d * min_d {
+                return false;
+            }
+        }
+        true
     };
+
     if ok(rx, rz) {
-        return (rx, rz);
+        return Some((rx, rz));
     }
     let bx = rx.floor() as i32;
     let bz = rz.floor() as i32;
     for r in 1..=max_r {
+        let mut best: Option<(f32, f32, f32)> = None;
         for dz in -r..=r {
             for dx in -r..=r {
                 if dx.abs() != r && dz.abs() != r {
@@ -905,12 +957,18 @@ fn find_clear_civilian_site(
                 let tx = (bx + dx) as f32 + 0.5;
                 let tz = (bz + dz) as f32 + 0.5;
                 if ok(tx, tz) {
-                    return (tx, tz);
+                    let d_sq = (tx - rx).powi(2) + (tz - rz).powi(2);
+                    if best.is_none_or(|b| d_sq < b.0) {
+                        best = Some((d_sq, tx, tz));
+                    }
                 }
             }
         }
+        if let Some((_, tx, tz)) = best {
+            return Some((tx, tz));
+        }
     }
-    grid.find_nearest_passable(UnitKind::Tank, rx, rz, max_r)
+    None
 }
 
 /// Paints a vector road segment onto land cells (`TerrainCell::Road`) without overwriting water/cliffs.
