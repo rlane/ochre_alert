@@ -21,6 +21,7 @@ pub const SCENARIO_NAMES: &[&str] = &[
     "heli_reload_micro",
     "strategic_zoom_32p",
     "combat_ui_stress",
+    "oil_derrick_capture",
 ];
 
 impl World {
@@ -34,6 +35,7 @@ impl World {
             "heli_reload_micro" => Ok(build_heli_reload_micro()),
             "strategic_zoom_32p" => Ok(build_strategic_zoom_32p()),
             "combat_ui_stress" => Ok(build_combat_ui_stress()),
+            "oil_derrick_capture" => Ok(build_oil_derrick_capture()),
             _ => Err(format!(
                 "unknown scenario '{}'; expected one of: {}",
                 name,
@@ -530,6 +532,106 @@ fn build_combat_ui_stress() -> World {
         z: 176.0,
         shift_queue: false,
     });
+
+    world.refresh_spatial_and_fow();
+    world
+}
+
+/// Scenario 8 (`oil_derrick_capture`): 2v2 match (Players 0 & 2 on Team 0, Players 1 & 3 on Team 1)
+/// showcasing both a walkable cliff-hilltop Oil Derrick and an off-road flank Oil Derrick,
+/// with 3 Engineers ready for solo/cooperative capture, Tanks to verify indestructibility,
+/// and multi-player teams so `+1 credit/s` per teammate is testable live.
+fn build_oil_derrick_capture() -> World {
+    let mut world = World::new_match(MatchConfig::symmetric(42, 4, 2));
+    // Rear Barracks for Team 0 & Team 1 so match stays in progress
+    let (b0x, b0z) = world
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, 40.0, 216.0, 8);
+    let (b1x, b1z) = world
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, 216.0, 40.0, 8);
+    world.spawn_match_building(BuildingKind::Barracks, 0, 0, b0x, b0z, 1.0);
+    world.spawn_match_building(BuildingKind::Barracks, 1, 1, b1x, b1z, 1.0);
+
+    // Locate the SW hilltop Oil Derrick (elevated pad y > 2.5) and upper off-road flank Oil Derrick
+    let mut derricks: Vec<(usize, f32, f32, f32)> = (0..world.buildings.len())
+        .filter(|&bi| world.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
+        .map(|bi| {
+            (
+                bi,
+                world.buildings.pos_x[bi],
+                world.buildings.pos_y[bi],
+                world.buildings.pos_z[bi],
+            )
+        })
+        .collect();
+    // Sort closest to Team 0's SW spawn (44, 212) first
+    derricks.sort_by(|a, b| {
+        let da = (a.1 - 44.0).powi(2) + (a.3 - 212.0).powi(2);
+        let db = (b.1 - 44.0).powi(2) + (b.3 - 212.0).powi(2);
+        da.total_cmp(&db)
+    });
+
+    let hilltop = derricks
+        .iter()
+        .copied()
+        .find(|d| d.2 > 2.5)
+        .or_else(|| derricks.first().copied());
+    let flank = derricks
+        .iter()
+        .copied()
+        .find(|d| d.2 <= 2.5)
+        .or_else(|| derricks.get(1).copied());
+    let enemy_hilltop = derricks.iter().copied().rev().find(|d| d.2 > 2.5);
+
+    if let Some((_, hx, _, hz)) = hilltop {
+        // 3 Player-0 Engineers staged around the hilltop Oil Derrick for solo or 3x coop capture
+        let offsets = [(-3.6_f32, 0.0_f32), (-3.0, 2.8), (0.0, 3.6)];
+        for &(ox, oz) in &offsets {
+            let (ex, ez) = world.terrain.find_nearest_footprint_passable(
+                UnitKind::Engineer,
+                hx + ox,
+                hz + oz,
+                UnitKind::Engineer.footprint_clearance_margin(),
+                6,
+            );
+            let hdg = (hz - ez).atan2(hx - ex);
+            world.spawn_match_unit(UnitKind::Engineer, 0, 0, ex, ez, hdg);
+        }
+        // Friendly Tank overlooking the hilltop to guard & verify Oil Derrick indestructibility
+        let (tx, tz) = world.terrain.find_nearest_footprint_passable(
+            UnitKind::Tank,
+            hx + 5.2,
+            hz - 2.4,
+            UnitKind::Tank.footprint_clearance_margin(),
+            8,
+        );
+        world.spawn_match_unit(UnitKind::Tank, 0, 0, tx, tz, (hz - tz).atan2(hx - tx));
+    }
+
+    if let Some((_, fx, _, fz)) = flank {
+        // 1 Player-0 Engineer beside the off-road flank Oil Derrick (solo 60s capture test)
+        let (ex, ez) = world.terrain.find_nearest_footprint_passable(
+            UnitKind::Engineer,
+            fx - 3.6,
+            fz + 1.8,
+            UnitKind::Engineer.footprint_clearance_margin(),
+            6,
+        );
+        world.spawn_match_unit(UnitKind::Engineer, 0, 0, ex, ez, (fz - ez).atan2(fx - ex));
+    }
+
+    if let Some((_, ex_h, _, ez_h)) = enemy_hilltop {
+        // Enemy Tank parked on the opposite hilltop Oil Derrick (indestructibility & combat test)
+        let (tx, tz) = world.terrain.find_nearest_footprint_passable(
+            UnitKind::Tank,
+            ex_h - 4.8,
+            ez_h + 2.0,
+            UnitKind::Tank.footprint_clearance_margin(),
+            8,
+        );
+        world.spawn_match_unit(UnitKind::Tank, 1, 1, tx, tz, (ez_h - tz).atan2(ex_h - tx));
+    }
 
     world.refresh_spatial_and_fow();
     world

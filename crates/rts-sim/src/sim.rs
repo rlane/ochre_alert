@@ -34,10 +34,12 @@ use crate::terrain::{
 use crate::types::{
     turn_toward, wrap_angle, BuildingKind, MatchConfig, MatchStatus, MechanicsCounters,
     PlayerCommand, PlayerState, ProjectileKind, TerrainCell, UnitKind, UnitOrder, WorldFxQueue,
-    BLDG_FLAG_ALIVE, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_SELECTED,
-    BLDG_FLAG_UNDER_CONSTRUCTION, BUILD_CANCEL_REFUND_RATIO, DEFAULT_DEMO_UNITS,
-    ENGINEER_RESPAWN_COOLDOWN_SEC, ENGINEER_SALVAGE_SEC, FORTIFY_DIG_IN_SEC, FORTIFY_PACK_UP_SEC,
-    HELIPAD_RELOAD_SEC, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS, NEUTRAL_ID, PROJ_FLAG_IMPACTED,
+    BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
+    BLDG_FLAG_SELECTED, BLDG_FLAG_UNDER_CONSTRUCTION, BUILD_CANCEL_REFUND_RATIO,
+    DEFAULT_DEMO_UNITS, ENGINEER_RESPAWN_COOLDOWN_SEC, ENGINEER_SALVAGE_SEC, FORTIFY_DIG_IN_SEC,
+    FORTIFY_PACK_UP_SEC, HELIPAD_RELOAD_SEC, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS, MAX_TEAMS,
+    NEUTRAL_ID, OIL_DERRICK_CAPTURE_DECAY_PER_SEC, OIL_DERRICK_CAPTURE_HOLD_TICKS,
+    OIL_DERRICK_CAPTURE_SEC, OIL_DERRICK_INCOME_BONUS_PER_SEC, PROJ_FLAG_IMPACTED,
     SCRAP_FLAG_ACTIVE, SCRAP_FLAG_SALVAGING, SIM_TICK_DT, STEALTH_DETECT_RADIUS, UNIT_FLAG_ALIVE,
     UNIT_FLAG_AUTO_REPAIR, UNIT_FLAG_AUTO_SCRAP, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
     UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED,
@@ -218,6 +220,7 @@ impl World {
                 team_id: 0,
                 credits: 0.0,
                 passive_income_per_sec: 0.0,
+                derrick_income_bonus: 0.0,
                 unit_count: 0,
                 unit_cap: config.unit_cap_per_player,
                 engineer_respawn_timer: 0.0,
@@ -237,6 +240,7 @@ impl World {
                 team_id: tid as u8,
                 credits: config.starting_credits,
                 passive_income_per_sec: config.passive_income_per_sec,
+                derrick_income_bonus: 0.0,
                 unit_count: 1,
                 unit_cap: config.unit_cap_per_player,
                 engineer_respawn_timer: 0.0,
@@ -1088,6 +1092,14 @@ impl World {
                 target_id,
                 shift_queue,
             } => {
+                // Indestructible structures (Oil Derricks) cannot be attacked.
+                if let Some(bi) = self.buildings.index_of(target_id) {
+                    if BuildingKind::from_u8(self.buildings.kind[bi])
+                        .is_some_and(BuildingKind::is_indestructible)
+                    {
+                        return;
+                    }
+                }
                 for uid in unit_ids {
                     if let Some(ui) = self.owned_unit_index(player_id, uid) {
                         self.push_unit_order(ui, UnitOrder::AttackEntity { target_id }, shift_queue);
@@ -1570,9 +1582,10 @@ impl World {
                 if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
                     continue;
                 }
-                let is_civ = BuildingKind::from_u8(self.buildings.kind[bi])
-                    .is_some_and(|k| k.is_civilian());
-                if self.demo_mode || self.buildings.owner[bi] == player_id || is_civ {
+                let is_selectable_neutral = BuildingKind::from_u8(self.buildings.kind[bi])
+                    .is_some_and(|k| k.is_civilian() || k.is_oil_derrick());
+                if self.demo_mode || self.buildings.owner[bi] == player_id || is_selectable_neutral
+                {
                     if (self.buildings.flags[bi] & BLDG_FLAG_SELECTED) == 0 {
                         selected += 1;
                     }
@@ -1667,9 +1680,12 @@ impl World {
                         }
                     }
                 } else if let Some(bi) = self.buildings.index_of(cmd.target_entity_id) {
-                    let is_civ = BuildingKind::from_u8(self.buildings.kind[bi])
-                        .is_some_and(|k| k.is_civilian());
-                    if self.demo_mode || self.buildings.owner[bi] == player_id || is_civ {
+                    let is_selectable_neutral = BuildingKind::from_u8(self.buildings.kind[bi])
+                        .is_some_and(|k| k.is_civilian() || k.is_oil_derrick());
+                    if self.demo_mode
+                        || self.buildings.owner[bi] == player_id
+                        || is_selectable_neutral
+                    {
                         if subtractive {
                             self.buildings.flags[bi] &= !BLDG_FLAG_SELECTED;
                             if self.selected_building_id == cmd.target_entity_id {
@@ -1692,9 +1708,13 @@ impl World {
                 }
                 if let Some(bi) = self.buildings.index_of(cmd.target_entity_id) {
                     let alive = (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0;
-                    let is_civ = BuildingKind::from_u8(self.buildings.kind[bi])
-                        .is_some_and(|k| k.is_civilian());
-                    if alive && (self.demo_mode || self.buildings.owner[bi] == player_id || is_civ) {
+                    let is_selectable_neutral = BuildingKind::from_u8(self.buildings.kind[bi])
+                        .is_some_and(|k| k.is_civilian() || k.is_oil_derrick());
+                    if alive
+                        && (self.demo_mode
+                            || self.buildings.owner[bi] == player_id
+                            || is_selectable_neutral)
+                    {
                         if shift_toggle && (self.buildings.flags[bi] & BLDG_FLAG_SELECTED) != 0 {
                             self.buildings.flags[bi] &= !BLDG_FLAG_SELECTED;
                             if self.selected_building_id == cmd.target_entity_id {
@@ -2892,6 +2912,9 @@ impl World {
         for f in &mut self.scrap.flags {
             *f &= !SCRAP_FLAG_SALVAGING;
         }
+        // Per-building cooperative Oil Derrick capture tallies: (eng_count[team], last_owner[team])
+        let mut derrick_caps: Vec<([u8; MAX_TEAMS], [u8; MAX_TEAMS])> =
+            vec![([0u8; MAX_TEAMS], [0u8; MAX_TEAMS]); self.buildings.len()];
 
         let mut i = 0;
         while i < self.units.len() {
@@ -3072,21 +3095,49 @@ impl World {
                 }
                 UnitOrder::RepairOrAssist { building_id } => {
                     if let Some(bi) = self.buildings.index_of(building_id) {
-                        if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
-                            || self.buildings.team[bi] != self.units.team[i]
-                        {
+                        let bkind = BuildingKind::from_u8(self.buildings.kind[bi])
+                            .unwrap_or(BuildingKind::Barracks);
+                        if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+                            self.units.order_queue[i].pop_front();
+                        } else if bkind.is_oil_derrick() {
+                            let my_team = self.units.team[i];
+                            if self.buildings.team[bi] == my_team {
+                                // Already captured by our team -> order complete!
+                                self.units.order_queue[i].pop_front();
+                            } else {
+                                let d_sq = (self.buildings.pos_x[bi] - self.units.pos_x[i]).powi(2)
+                                    + (self.buildings.pos_z[bi] - self.units.pos_z[i]).powi(2);
+                                let reach = (self.buildings.footprint_x[bi]
+                                    .max(self.buildings.footprint_z[bi])
+                                    as f32)
+                                    * 0.65
+                                    + 3.2;
+                                if d_sq <= reach * reach {
+                                    self.units.flags[i] |= UNIT_FLAG_WORKING;
+                                    let t = my_team as usize;
+                                    if bi < derrick_caps.len() && t < MAX_TEAMS {
+                                        derrick_caps[bi].0[t] =
+                                            derrick_caps[bi].0[t].saturating_add(1);
+                                        derrick_caps[bi].1[t] = self.units.owner[i];
+                                    }
+                                }
+                            }
+                        } else if self.buildings.team[bi] != self.units.team[i] {
                             self.units.order_queue[i].pop_front();
                         } else {
                             let d_sq = (self.buildings.pos_x[bi] - self.units.pos_x[i]).powi(2)
                                 + (self.buildings.pos_z[bi] - self.units.pos_z[i]).powi(2);
-                            let reach = (self.buildings.footprint_x[bi].max(self.buildings.footprint_z[bi]) as f32)
+                            let reach = (self.buildings.footprint_x[bi]
+                                .max(self.buildings.footprint_z[bi])
+                                as f32)
                                 * 0.65
                                 + 3.2;
                             if d_sq <= reach * reach {
                                 self.units.flags[i] |= UNIT_FLAG_WORKING;
                                 self.buildings.engineers_working[bi] =
                                     self.buildings.engineers_working[bi].saturating_add(1);
-                                let done = (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) == 0
+                                let done = (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION)
+                                    == 0
                                     && self.buildings.hp[bi] >= self.buildings.max_hp[bi] - 0.5;
                                 if done {
                                     self.units.order_queue[i].pop_front();
@@ -3202,6 +3253,136 @@ impl World {
                 self.buildings.hp[bi] =
                     (self.buildings.hp[bi] + repair_rate * dt).min(self.buildings.max_hp[bi]);
             }
+        }
+
+        // Apply 60-second linear cooperative Engineer capture, grace hold, and decay on Oil Derricks
+        let mut any_derrick_flipped = false;
+        for bi in 0..self.buildings.len() {
+            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+                || self.buildings.kind[bi] != BuildingKind::OilDerrick as u8
+            {
+                continue;
+            }
+            let counts = derrick_caps
+                .get(bi)
+                .map(|c| c.0)
+                .unwrap_or([0u8; MAX_TEAMS]);
+            let owners = derrick_caps
+                .get(bi)
+                .map(|c| c.1)
+                .unwrap_or([0u8; MAX_TEAMS]);
+
+            let mut best_team = NEUTRAL_ID;
+            let mut best_cnt = 0u8;
+            let mut second_cnt = 0u8;
+            for (t, &cnt) in counts.iter().enumerate() {
+                if cnt == 0 || (t as u8) == self.buildings.team[bi] {
+                    continue;
+                }
+                if cnt > best_cnt {
+                    second_cnt = best_cnt;
+                    best_cnt = cnt;
+                    best_team = t as u8;
+                } else if cnt > second_cnt {
+                    second_cnt = cnt;
+                }
+            }
+
+            if best_cnt > second_cnt {
+                let net_eng = (best_cnt - second_cnt) as f32;
+                let delta = (net_eng * dt) / OIL_DERRICK_CAPTURE_SEC;
+                let cur_team = self.buildings.capture_team[bi];
+                let mut cur_prog = self.buildings.capture_progress[bi];
+
+                if cur_team != NEUTRAL_ID && cur_team != best_team && cur_prog > 0.0 {
+                    // Unwind opposing team's partial capture progress first
+                    cur_prog -= delta;
+                    if cur_prog <= 0.0 {
+                        self.buildings.capture_team[bi] = best_team;
+                        self.buildings.capture_progress[bi] = (-cur_prog).min(1.0);
+                    } else {
+                        self.buildings.capture_progress[bi] = cur_prog;
+                    }
+                } else {
+                    self.buildings.capture_team[bi] = best_team;
+                    self.buildings.capture_progress[bi] = (cur_prog + delta).min(1.0);
+                }
+                self.buildings.capture_hold_ticks[bi] = OIL_DERRICK_CAPTURE_HOLD_TICKS;
+
+                if self.buildings.capture_team[bi] == best_team
+                    && self.buildings.capture_progress[bi] >= 1.0 - 1e-6
+                {
+                    self.buildings.team[bi] = best_team;
+                    self.buildings.owner[bi] = owners[best_team as usize];
+                    self.buildings.capture_team[bi] = NEUTRAL_ID;
+                    self.buildings.capture_progress[bi] = 0.0;
+                    self.buildings.capture_hold_ticks[bi] = 0;
+                    self.counters.derricks_captured =
+                        self.counters.derricks_captured.saturating_add(1);
+                    any_derrick_flipped = true;
+                }
+            } else if best_cnt > 0 {
+                // Contested tie: hold current progress without decaying
+                self.buildings.capture_hold_ticks[bi] = OIL_DERRICK_CAPTURE_HOLD_TICKS;
+            } else if self.buildings.capture_progress[bi] > 0.0 {
+                if self.buildings.capture_hold_ticks[bi] > 0 {
+                    self.buildings.capture_hold_ticks[bi] -= 1;
+                } else {
+                    let decayed = (self.buildings.capture_progress[bi]
+                        - OIL_DERRICK_CAPTURE_DECAY_PER_SEC * dt)
+                        .max(0.0);
+                    self.buildings.capture_progress[bi] = decayed;
+                    if decayed <= 0.0 {
+                        self.buildings.capture_team[bi] = NEUTRAL_ID;
+                    }
+                }
+            } else {
+                self.buildings.capture_team[bi] = NEUTRAL_ID;
+            }
+
+            if self.buildings.capture_team[bi] != NEUTRAL_ID
+                && self.buildings.capture_progress[bi] > 0.0
+            {
+                self.buildings.flags[bi] |= BLDG_FLAG_CAPTURING;
+            } else {
+                self.buildings.flags[bi] &= !BLDG_FLAG_CAPTURING;
+            }
+        }
+
+        if any_derrick_flipped {
+            self.refresh_team_derrick_incomes();
+        }
+    }
+
+    /// Synchronizes every active player's `passive_income_per_sec` with their team's owned
+    /// Oil Derricks (`+1.0 credit/s` to every player on the owning team per Oil Derrick).
+    pub fn refresh_team_derrick_incomes(&mut self) {
+        let mut derricks_by_team = [0u32; MAX_TEAMS];
+        for bi in 0..self.buildings.len() {
+            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+                || self.buildings.kind[bi] != BuildingKind::OilDerrick as u8
+            {
+                continue;
+            }
+            let t = self.buildings.team[bi] as usize;
+            if t < MAX_TEAMS {
+                derricks_by_team[t] += 1;
+            }
+        }
+        for p in &mut self.players {
+            let base = (p.passive_income_per_sec - p.derrick_income_bonus).max(0.0);
+            if base <= 0.0 {
+                p.derrick_income_bonus = 0.0;
+                continue;
+            }
+            let t = p.team_id as usize;
+            let bonus = if t < MAX_TEAMS {
+                (derricks_by_team[t] as f32) * OIL_DERRICK_INCOME_BONUS_PER_SEC
+            } else {
+                0.0
+            };
+            p.derrick_income_bonus = bonus;
+            p.passive_income_per_sec = base + bonus;
         }
     }
 
@@ -3372,7 +3553,8 @@ impl World {
     }
 
     fn step_economy_production_victory(&mut self, dt: f32) {
-        // 1. Fixed passive income (+10 credits/s)
+        // 1. Fixed passive income (+10 credits/s base + 1 credit/s per team-owned Oil Derrick)
+        self.refresh_team_derrick_incomes();
         for p in &mut self.players {
             p.credits += p.passive_income_per_sec * dt;
         }

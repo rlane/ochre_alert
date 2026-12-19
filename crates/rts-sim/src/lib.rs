@@ -46,9 +46,10 @@ pub use types::{
     BuildingKind, FireBallisticEvent, FowState, ImpactEvent, MapBiome, MatchConfig, MatchStatus,
     MechanicsCounters, PlayerCommand, PlayerSlotConfig, PlayerState, ProductionQueue,
     ProjectileKind, ShotFxEvent, TerrainCell, UnitDeathEvent, UnitKind, UnitOrder, WorldFxQueue,
-    DEFAULT_DEMO_UNITS, DEFAULT_MAP_HEIGHT, DEFAULT_MAP_WIDTH, DEFAULT_UNIT_CAP,
-    ENGINEER_RESPAWN_COOLDOWN_SEC, HELIPAD_RELOAD_SEC, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS,
-    MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID, PARALLEL_ENABLED, PASSIVE_INCOME_PER_SEC, SIM_TICK_DT,
+    BLDG_FLAG_CAPTURING, DEFAULT_DEMO_UNITS, DEFAULT_MAP_HEIGHT, DEFAULT_MAP_WIDTH,
+    DEFAULT_UNIT_CAP, ENGINEER_RESPAWN_COOLDOWN_SEC, HELIPAD_RELOAD_SEC, HELI_HOVER_ALTITUDE,
+    HELI_MAX_ROCKETS, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID, OIL_DERRICK_CAPTURE_SEC,
+    OIL_DERRICK_INCOME_BONUS_PER_SEC, PARALLEL_ENABLED, PASSIVE_INCOME_PER_SEC, SIM_TICK_DT,
     SIM_TICK_HZ, STARTING_CREDITS,
 };
 
@@ -2731,5 +2732,473 @@ mod balance_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn oil_derrick_is_strictly_indestructible_and_never_auto_targeted() {
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let (dx, dz) = w.terrain.find_nearest_passable(UnitKind::Tank, 100.0, 156.0, 8);
+        let did = w.spawn_match_building(BuildingKind::OilDerrick, 0, 0, dx, dz, 1.0);
+        let bi = w.buildings.index_of(did).unwrap();
+        let init_hp = w.buildings.hp[bi];
+
+        // Spawn enemy Tank, Infantry, and Helicopter right next to the Team-0 Oil Derrick
+        let t1_tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, dx + 8.0, dz, std::f32::consts::PI);
+        let t1_inf =
+            w.spawn_match_unit(UnitKind::Infantry, 1, 1, dx + 6.0, dz + 2.0, std::f32::consts::PI);
+        let t1_heli =
+            w.spawn_match_unit(UnitKind::Helicopter, 1, 1, dx + 7.0, dz - 3.0, std::f32::consts::PI);
+
+        // Explicit AttackEntity on OilDerrick must be ignored cleanly
+        w.apply_player_command(PlayerCommand::AttackEntity {
+            player_id: 1,
+            unit_ids: vec![t1_tank, t1_inf, t1_heli],
+            target_id: did,
+            shift_queue: false,
+        });
+
+        // Directly fire heavy TankShell + HeliRocket ordnance straight into the Oil Derrick center
+        let dy = w.terrain.sample_height(dx, dz) + 1.0;
+        w.projectiles.spawn_ordnance(ProjectileSpawn {
+            x: dx + 2.0,
+            y: dy,
+            z: dz,
+            vx: -40.0,
+            vy: 0.0,
+            vz: 0.0,
+            kind: ProjectileKind::TankShell,
+            team: 1,
+            owner: 1,
+            source_id: t1_tank,
+            damage: 500.0,
+            splash_radius: 4.0,
+            siege_mult: 2.5,
+            hits_air: false,
+            max_age_sec: 2.0,
+        });
+        w.projectiles.spawn_ordnance(ProjectileSpawn {
+            x: dx - 2.0,
+            y: dy,
+            z: dz,
+            vx: 40.0,
+            vy: 0.0,
+            vz: 0.0,
+            kind: ProjectileKind::HeliRocket,
+            team: 1,
+            owner: 1,
+            source_id: t1_heli,
+            damage: 500.0,
+            splash_radius: 4.5,
+            siege_mult: 2.5,
+            hits_air: false,
+            max_age_sec: 2.0,
+        });
+
+        for _ in 0..80 {
+            w.step();
+        }
+
+        let bi_after = w
+            .buildings
+            .index_of(did)
+            .expect("OilDerrick must never be destroyed");
+        assert!(
+            (w.buildings.hp[bi_after] - init_hp).abs() < 1e-3,
+            "OilDerrick took damage: before={init_hp}, after={}",
+            w.buildings.hp[bi_after]
+        );
+        assert_eq!(w.buildings.team[bi_after], 0);
+        // Enemy units must never auto-fire at the indestructible Oil Derrick
+        assert_eq!(
+            w.units.rocket_count[w.units.index_of(t1_heli).unwrap()],
+            HELI_MAX_ROCKETS,
+            "Helicopter should not waste rockets on indestructible OilDerrick"
+        );
+    }
+
+    #[test]
+    fn oil_derrick_60s_solo_and_20s_coop_capture_hold_decay_and_abi_packing() {
+        use crate::abi::{
+            BLDG_BUILD_PROGRESS, BLDG_ENTITY_ID, BLDG_FLAGS_SIZE, BLDG_META_PACKED,
+            BUILDING_STRIDE_WORDS,
+        };
+        use crate::types::{BLDG_FLAG_CAPTURING, UNIT_FLAG_WORKING};
+
+        // 1. Solo Engineer exact 60.0s (1200 ticks) capture + ABI packing check
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let did = (0..w.buildings.len())
+            .find(|&bi| w.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
+            .map(|bi| w.buildings.ids[bi])
+            .expect("map spawns Oil Derricks");
+        let bi0 = w.buildings.index_of(did).unwrap();
+        let (dx, dz) = (w.buildings.pos_x[bi0], w.buildings.pos_z[bi0]);
+        let (ex, ez) = w.terrain.find_nearest_footprint_passable(
+            UnitKind::Engineer,
+            dx - 3.2,
+            dz,
+            UnitKind::Engineer.footprint_clearance_margin(),
+            6,
+        );
+        let eng = w.spawn_match_unit(UnitKind::Engineer, 0, 0, ex, ez, 0.0);
+        w.apply_player_command(PlayerCommand::RepairOrAssist {
+            player_id: 0,
+            engineer_ids: vec![eng],
+            building_id: did,
+            shift_queue: false,
+        });
+
+        // Step 600 ticks (30.0 s) -> ~50% progress, BLDG_FLAG_CAPTURING set, capture_team=0 in meta>>>24
+        for _ in 0..600 {
+            w.step();
+        }
+        let bi = w.buildings.index_of(did).unwrap();
+        assert_eq!(w.buildings.team[bi], NEUTRAL_ID);
+        assert!(
+            (w.buildings.capture_progress[bi] - 0.5).abs() < 0.02,
+            "expected ~0.50 at 30s solo, got {}",
+            w.buildings.capture_progress[bi]
+        );
+        assert_ne!(w.buildings.flags[bi] & BLDG_FLAG_CAPTURING, 0);
+        assert_ne!(
+            w.units.flags[w.units.index_of(eng).unwrap()] & UNIT_FLAG_WORKING,
+            0
+        );
+
+        let mut snaps = DoubleBufferedSnapshots::new(256, 128, 64, 64);
+        snaps.publish(&w, 0.0);
+        let snap = snaps.front();
+        let mut found_abi = false;
+        for idx in 0..snap.header[crate::abi::HDR_BUILDING_COUNT] as usize {
+            let base = idx * BUILDING_STRIDE_WORDS;
+            if snap.buildings[base + BLDG_ENTITY_ID] == did {
+                let flags = (snap.buildings[base + BLDG_FLAGS_SIZE] & 0xFFFF) as u16;
+                let prog = f32::from_bits(snap.buildings[base + BLDG_BUILD_PROGRESS]);
+                let aux = ((snap.buildings[base + BLDG_META_PACKED] >> 24) & 0xFF) as u8;
+                assert_ne!(flags & BLDG_FLAG_CAPTURING, 0);
+                assert!((prog - 0.5).abs() < 0.02);
+                assert_eq!(aux, 0);
+                found_abi = true;
+            }
+        }
+        assert!(found_abi, "OilDerrick must be published in RenderSnapshotBuffer");
+
+        // Test 5s (100 tick) grace hold + decay when Engineer stops channeling
+        w.apply_player_command(PlayerCommand::Stop {
+            player_id: 0,
+            unit_ids: vec![eng],
+        });
+        let prog_at_stop = w.buildings.capture_progress[bi];
+        for _ in 0..100 {
+            w.step();
+        }
+        assert!(
+            (w.buildings.capture_progress[bi] - prog_at_stop).abs() < 1e-4,
+            "progress should hold steady for 5s (100 ticks)"
+        );
+        for _ in 0..200 {
+            w.step();
+        }
+        assert!(
+            w.buildings.capture_progress[bi] < prog_at_stop - 0.25,
+            "progress should decay after 5s hold"
+        );
+        for _ in 0..300 {
+            w.step();
+        }
+        assert_eq!(w.buildings.capture_progress[bi], 0.0);
+        assert_eq!(w.buildings.capture_team[bi], NEUTRAL_ID);
+        assert_eq!(w.buildings.flags[bi] & BLDG_FLAG_CAPTURING, 0);
+
+        // Resume solo capture from 0.0 -> verify exact 1200 ticks (60.0s) completion
+        w.apply_player_command(PlayerCommand::RepairOrAssist {
+            player_id: 0,
+            engineer_ids: vec![eng],
+            building_id: did,
+            shift_queue: false,
+        });
+        for _ in 0..1199 {
+            w.step();
+        }
+        assert_eq!(
+            w.buildings.team[bi], NEUTRAL_ID,
+            "solo capture must not finish before 60.0s (tick 1199)"
+        );
+        w.step();
+        assert_eq!(
+            w.buildings.team[bi], 0,
+            "solo capture must complete at exact 60.0s (tick 1200)"
+        );
+        assert_eq!(w.counters.derricks_captured, 1);
+        assert_eq!(w.buildings.flags[bi] & BLDG_FLAG_CAPTURING, 0);
+
+        // 2. 3-Engineer cooperative capture -> exact 20.0s (400 ticks)!
+        let mut w3 = World::new_match(MatchConfig::skirmish_1v1(42));
+        let did3 = (0..w3.buildings.len())
+            .find(|&bi| w3.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
+            .map(|bi| w3.buildings.ids[bi])
+            .unwrap();
+        let bi3 = w3.buildings.index_of(did3).unwrap();
+        let (dx3, dz3) = (w3.buildings.pos_x[bi3], w3.buildings.pos_z[bi3]);
+        let mut engs = Vec::new();
+        for &(ox, oz) in &[(-3.2_f32, 0.0_f32), (3.2, 0.0), (0.0, 3.2)] {
+            let (px, pz) = w3.terrain.find_nearest_footprint_passable(
+                UnitKind::Engineer,
+                dx3 + ox,
+                dz3 + oz,
+                UnitKind::Engineer.footprint_clearance_margin(),
+                6,
+            );
+            engs.push(w3.spawn_match_unit(UnitKind::Engineer, 0, 0, px, pz, 0.0));
+        }
+        w3.apply_player_command(PlayerCommand::RepairOrAssist {
+            player_id: 0,
+            engineer_ids: engs,
+            building_id: did3,
+            shift_queue: false,
+        });
+        for _ in 0..399 {
+            w3.step();
+        }
+        assert_eq!(
+            w3.buildings.team[bi3], NEUTRAL_ID,
+            "3-Engineer capture must not finish before 20.0s (tick 399)"
+        );
+        w3.step();
+        assert_eq!(
+            w3.buildings.team[bi3], 0,
+            "3-Engineer capture must finish at exact 20.0s (tick 400)"
+        );
+    }
+
+    #[test]
+    fn oil_derrick_team_income_bonus_transfers_to_all_teammates_and_grants_vision() {
+        use crate::abi::HUD_INCOME_PER_SEC;
+
+        // 2v2: Players 0 & 2 on Team 0; Players 1 & 3 on Team 1
+        let mut w = World::new_scenario("oil_derrick_capture").unwrap();
+        assert_eq!(w.players[0].team_id, 0);
+        assert_eq!(w.players[2].team_id, 0);
+        assert_eq!(w.players[1].team_id, 1);
+        assert_eq!(w.players[3].team_id, 1);
+        assert!((w.players[0].passive_income_per_sec - PASSIVE_INCOME_PER_SEC).abs() < 1e-4);
+        assert!((w.players[2].passive_income_per_sec - PASSIVE_INCOME_PER_SEC).abs() < 1e-4);
+
+        // Pick the off-road flank Oil Derrick (no nearby combat tanks) and capture it for Team 0 with 3 Engineers
+        let did = (0..w.buildings.len())
+            .filter(|&bi| {
+                w.buildings.kind[bi] == BuildingKind::OilDerrick as u8
+                    && w.buildings.pos_y[bi] <= 2.5
+            })
+            .min_by(|&a, &b| {
+                let da = (w.buildings.pos_x[a] - 44.0).powi(2)
+                    + (w.buildings.pos_z[a] - 212.0).powi(2);
+                let db = (w.buildings.pos_x[b] - 44.0).powi(2)
+                    + (w.buildings.pos_z[b] - 212.0).powi(2);
+                da.total_cmp(&db)
+            })
+            .map(|bi| w.buildings.ids[bi])
+            .unwrap();
+        let bi = w.buildings.index_of(did).unwrap();
+        let (dx, dz) = (w.buildings.pos_x[bi], w.buildings.pos_z[bi]);
+        let mut t0_engs = Vec::new();
+        for &(ox, oz) in &[(-3.2_f32, 0.0_f32), (3.2, 0.0), (0.0, 3.2)] {
+            let (px, pz) = w.terrain.find_nearest_footprint_passable(
+                UnitKind::Engineer,
+                dx + ox,
+                dz + oz,
+                UnitKind::Engineer.footprint_clearance_margin(),
+                6,
+            );
+            t0_engs.push(w.spawn_match_unit(UnitKind::Engineer, 0, 0, px, pz, 0.0));
+        }
+        w.apply_player_command(PlayerCommand::RepairOrAssist {
+            player_id: 0,
+            engineer_ids: t0_engs.clone(),
+            building_id: did,
+            shift_queue: false,
+        });
+        for _ in 0..405 {
+            w.step();
+        }
+        assert_eq!(w.buildings.team[bi], 0);
+        // EVERY player on Team 0 gets +1 credit/s; Team 1 stays at +10/s
+        assert!((w.players[0].passive_income_per_sec - 11.0).abs() < 1e-4);
+        assert!((w.players[2].passive_income_per_sec - 11.0).abs() < 1e-4);
+        assert!((w.players[1].passive_income_per_sec - 10.0).abs() < 1e-4);
+        assert!((w.players[3].passive_income_per_sec - 10.0).abs() < 1e-4);
+
+        // HUD buffer publishes live +11/s
+        let mut snaps = DoubleBufferedSnapshots::new(256, 128, 64, 64);
+        snaps.publish(&w, 0.0);
+        let hud_inc = f32::from_bits(snaps.front().hud[HUD_INCOME_PER_SEC]);
+        assert!((hud_inc - 11.0).abs() < 1e-4);
+
+        // Move Team 0 Engineers away -> owned Oil Derrick still grants Team 0 local ~10-tile vision!
+        w.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: t0_engs,
+            x: 36.0,
+            z: 220.0,
+            shift_queue: false,
+        });
+        for _ in 0..120 {
+            w.step();
+        }
+        assert!(
+            w.fow.is_live_visible(0, dx + 6.0, dz),
+            "Team-owned OilDerrick must grant local vision (~10 tiles) to its owning team"
+        );
+
+        // Team 1 recaptures the same Oil Derrick -> income transfers cleanly from Team 0 to BOTH Team 1 players!
+        let mut t1_engs = Vec::new();
+        for &(ox, oz) in &[(-3.2_f32, 0.0_f32), (3.2, 0.0), (0.0, 3.2)] {
+            let (px, pz) = w.terrain.find_nearest_footprint_passable(
+                UnitKind::Engineer,
+                dx + ox,
+                dz + oz,
+                UnitKind::Engineer.footprint_clearance_margin(),
+                6,
+            );
+            t1_engs.push(w.spawn_match_unit(UnitKind::Engineer, 1, 1, px, pz, 0.0));
+        }
+        w.apply_player_command(PlayerCommand::RepairOrAssist {
+            player_id: 1,
+            engineer_ids: t1_engs,
+            building_id: did,
+            shift_queue: false,
+        });
+        for _ in 0..405 {
+            w.step();
+        }
+        assert_eq!(w.buildings.team[bi], 1);
+        assert!((w.players[0].passive_income_per_sec - 10.0).abs() < 1e-4);
+        assert!((w.players[2].passive_income_per_sec - 10.0).abs() < 1e-4);
+        assert!((w.players[1].passive_income_per_sec - 11.0).abs() < 1e-4);
+        assert!((w.players[3].passive_income_per_sec - 11.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn oil_derrick_map_placement_is_symmetric_flat_on_hilltops_and_off_main_roads() {
+        for teams in [2u8, 4u8] {
+            for seed in [42u64, 101, 314] {
+                let (grid, meta, features) = generate_procedural_map_with_features(
+                    seed,
+                    256,
+                    256,
+                    teams,
+                    MapBiome::TemperateTown,
+                );
+                let derricks: Vec<&CivilianPlacement> = meta
+                    .civilian_buildings
+                    .iter()
+                    .filter(|c| c.kind == BuildingKind::OilDerrick)
+                    .collect();
+                assert_eq!(
+                    derricks.len(),
+                    4,
+                    "teams={teams} seed={seed} should place 4 symmetric Oil Derricks, got {}",
+                    derricks.len()
+                );
+
+                let hilltop_cnt = derricks
+                    .iter()
+                    .filter(|d| grid.sample_height(d.x, d.z) > 2.5)
+                    .count();
+                if teams == 2 {
+                    assert_eq!(
+                        hilltop_cnt, 2,
+                        "2-team map should place 2 hilltop + 2 off-road flank Oil Derricks"
+                    );
+                } else {
+                    assert_eq!(
+                        hilltop_cnt, 4,
+                        "4-team map should place 4 symmetric hilltop Oil Derricks"
+                    );
+                }
+
+                for d in &derricks {
+                    // Strictly off main roads, bridges, rivers, and seated on a flat pad (0 floating corners!)
+                    assert!(
+                        features.min_road_clearance(d.x, d.z) > 4.0,
+                        "OilDerrick at ({:.1},{:.1}) too close to road",
+                        d.x,
+                        d.z
+                    );
+                    assert!(
+                        !features.is_near_bridge(d.x, d.z, 4.5),
+                        "OilDerrick at ({:.1},{:.1}) too close to bridge",
+                        d.x,
+                        d.z
+                    );
+                    assert!(
+                        grid.sample_river_sdf(d.x, d.z) > 5.0,
+                        "OilDerrick at ({:.1},{:.1}) too close to river",
+                        d.x,
+                        d.z
+                    );
+                    let mut min_y = f32::INFINITY;
+                    let mut max_y = f32::NEG_INFINITY;
+                    for &(ox, oz) in &[(-2.0, -2.0), (2.0, -2.0), (-2.0, 2.0), (2.0, 2.0), (0.0, 0.0)] {
+                        let y = grid.sample_height(d.x + ox, d.z + oz);
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                    assert!(
+                        (max_y - min_y) < 0.08,
+                        "OilDerrick pad at ({:.1},{:.1}) not flat: min_y={min_y:.3}, max_y={max_y:.3}",
+                        d.x,
+                        d.z
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn oil_derrick_checkpoint_roundtrip_preserves_capture_progress_and_income() {
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let did = (0..w.buildings.len())
+            .find(|&bi| w.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
+            .map(|bi| w.buildings.ids[bi])
+            .unwrap();
+        let bi = w.buildings.index_of(did).unwrap();
+        let (dx, dz) = (w.buildings.pos_x[bi], w.buildings.pos_z[bi]);
+        let (ex, ez) = w.terrain.find_nearest_footprint_passable(
+            UnitKind::Engineer,
+            dx - 3.2,
+            dz,
+            UnitKind::Engineer.footprint_clearance_margin(),
+            6,
+        );
+        let eng = w.spawn_match_unit(UnitKind::Engineer, 0, 0, ex, ez, 0.0);
+        w.apply_player_command(PlayerCommand::RepairOrAssist {
+            player_id: 0,
+            engineer_ids: vec![eng],
+            building_id: did,
+            shift_queue: false,
+        });
+        for _ in 0..300 {
+            w.step();
+        }
+        let cp = w.to_checkpoint_bytes().expect("checkpoint encode");
+        let mut restored = World::from_checkpoint_bytes(&cp).expect("checkpoint decode");
+        let rbi = restored.buildings.index_of(did).unwrap();
+        assert_eq!(restored.buildings.capture_team[rbi], 0);
+        assert!(
+            (restored.buildings.capture_progress[rbi] - w.buildings.capture_progress[bi]).abs()
+                < 1e-5
+        );
+        for _ in 0..900 {
+            w.step();
+            restored.step();
+        }
+        assert_eq!(w.buildings.team[bi], 0);
+        assert_eq!(restored.buildings.team[rbi], 0);
+        assert_eq!(w.counters.derricks_captured, restored.counters.derricks_captured);
+        assert!(
+            (w.players[0].passive_income_per_sec - restored.players[0].passive_income_per_sec)
+                .abs()
+                < 1e-4
+        );
     }
 }

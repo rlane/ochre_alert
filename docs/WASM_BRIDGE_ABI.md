@@ -46,10 +46,10 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 `0x0001=ALIVE`, `0x0002=MOVING`, `0x0004=SHOOTING`, `0x0008=FORTIFYING`, `0x0010=FORTIFIED`, `0x0020=STEALTH`, `0x0040=REVEALED`, `0x0080=GARRISONED`, `0x0100=SELECTED`, `0x0200=LOW_AMMO`, `0x0400=WORKING`, `0x0800=AUTO_REPAIR`, `0x1000=AUTO_SCRAP`.
 
 ### Building Kind (`u8`)
-`0=Barracks (4x4)`, `1=Factory (5x5)`, `2=Helipad (4x4)`, `3=CivilianSmall (3x3)`, `4=CivilianLarge (5x4)`.
+`0=Barracks (4x4)`, `1=Factory (5x5)`, `2=Helipad (4x4)`, `3=CivilianSmall (3x3)`, `4=CivilianLarge (5x4)`, `5=OilDerrick (4x4, neutral indestructible capturable)`.
 
 ### Building Status Flags (`u16`, low 16 bits of word `[7]`)
-`0x0001=ALIVE`, `0x0002=UNDER_CONSTRUCTION`, `0x0004=PRODUCING`, `0x0008=RELOADING_HELI`, `0x0010=RUINED`, `0x0020=SELECTED`.
+`0x0001=ALIVE`, `0x0002=UNDER_CONSTRUCTION`, `0x0004=PRODUCING`, `0x0008=RELOADING_HELI`, `0x0010=RUINED`, `0x0020=SELECTED`, `0x0040=CAPTURING` (OilDerrick active capture progress).
 
 ### Terrain Cell Type (`u8`)
 `0=Open`, `1=Road`, `2=Forest`, `3=Cliff`, `4=Water`, `5=Bridge`.
@@ -85,7 +85,9 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 `[0..2]=pos_x/y/z(f32)`, `[3..4]=vel_x/z(f32)`, `[5]=hull_heading(f32)`, `[6]=turret_heading(f32)`, `[7]=hp_ratio(f32)`, `[8]=entity_id(u32)`, `[9]=meta_packed(kind|team<<8|owner<<16|aux<<24)` (for `Helicopter`, `aux` = `rocket_count` `0..8`; for `Infantry`, `aux` = `fortify_progress_u8` `0..255`, ramping `0→255` during Fortify and `255→0` during Unfortify), `[10]=flags(u32)`, `[11]=hp_packed(hp_u16|max_hp_u16<<16)`.
 
 ### 3.3 `BuildingRenderRecord` — 8 words (32 B)
-`[0..2]=pos_x/y/z(f32)`, `[3]=hp_ratio(f32)`, `[4]=build_progress(f32)`, `[5]=entity_id(u32)`, `[6]=meta_packed(kind|team<<8|owner<<16|garrison<<24)`, `[7]=flags_size(flags_u16|fp_x<<16|fp_z<<24)`.
+`[0..2]=pos_x/y/z(f32)`, `[3]=hp_ratio(f32)`, `[4]=build_progress(f32)`, `[5]=entity_id(u32)`, `[6]=meta_packed(kind|team<<8|owner<<16|aux<<24)`, `[7]=flags_size(flags_u16|fp_x<<16|fp_z<<24)`.
+- For `CivilianSmall` / `CivilianLarge`, `aux` = visible `garrison_count` (`0..12`).
+- For `OilDerrick` (`kind=5`), `hp_ratio = 1.0` (indestructible). When actively capturing and visible/owned (`BLDG_FLAG_CAPTURING = 0x0040` set), `build_progress = capture_progress (0.0..=1.0)` and `aux = capture_team (u8)`; when idle (or masked in Shroud), `BLDG_FLAG_CAPTURING = 0`, `build_progress = 1.0`, `aux = 255`.
 
 ### 3.4 `ScrapRenderRecord` — 6 words (24 B)
 `[0..2]=pos_x/y/z(f32)`, `[3]=rotation(f32)`, `[4]=entity_id(u32)`, `[5]=value_packed(credits_u16|src_kind<<16|flags_u8<<24)`.
@@ -101,7 +103,7 @@ Pointer: `sim.hud_ptr()`.
 | `0` | `u32` | `local_player_id` | Local player slot (`0..31`) |
 | `1` | `u32` | `local_team_id` | Local team ID (`0..7`) |
 | `2` | `f32` | `credits` | Live credit balance |
-| `3` | `f32` | `income_per_sec` | Passive income (`10.0`) |
+| `3` | `f32` | `income_per_sec` | Live passive income (`10.0` base `+ 1.0` per team-owned `OilDerrick`) |
 | `4` | `u32` | `unit_count` | Player's current live unit count |
 | `5` | `u32` | `unit_cap` | Player's per-player unit cap |
 | `6` | `u32` | `match_status` | `0=InProgress`, `1=Victory`, `2=Defeat`, `3=Draw` |
@@ -174,7 +176,7 @@ JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`point
 | `14` | `AttackEntity` | `target_entity_id` (selected units focus target) |
 | `15` | `Garrison` | `target_entity_id=civilian_building_id` |
 | `16` | `Ungarrison` | `target_entity_id=civilian_building_id` |
-| `17` | `RepairOrAssist` | `target_entity_id=building_id` (selected Engineers) |
+| `17` | `RepairOrAssist` | `target_entity_id=building_id` (selected Engineers repair/assist friendly structures OR capture neutral/enemy `OilDerrick`) |
 | `18` | `CollectScrap` | `target_entity_id=scrap_id` (or `0` with `arg0=x, arg1=z, arg2=radius` for area-collect) |
 | `19` | `SetEngineerAuto` | `param0=bit0:auto_repair \| bit1:auto_reclaim, arg0=cx, arg1=cz, arg2=radius` |
 | `20` | `CancelQueue` | `target_entity_id=building_id(0=selected), param0=slot` |
@@ -195,7 +197,7 @@ const skirmish = SimBridge.new_skirmish(seed: number, playerCount: number, teamC
 sim.start_skirmish(seed: number, playerCount: number, teamCount: number): void;
 
 // Stepped playtest, scenario, checkpoint (.oastate), selection, and pathing/motion telemetry exports
-sim.load_scenario(name: string): void;     // opening_build | bridge_pathing | infantry_bridge | forest_garrison_ambush | heli_reload_micro | strategic_zoom_32p | combat_ui_stress
+sim.load_scenario(name: string): void;     // opening_build | bridge_pathing | infantry_bridge | forest_garrison_ambush | heli_reload_micro | strategic_zoom_32p | combat_ui_stress | oil_derrick_capture
 sim.load_checkpoint(bytes: Uint8Array): void;
 sim.save_checkpoint(): Uint8Array;
 sim.set_paused(paused: boolean): void;

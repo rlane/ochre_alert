@@ -248,7 +248,10 @@ pub fn acquire_and_plan_fire(
                 );
             }
         } else if let Some(bi) = buildings.index_of(forced_target_id) {
-            if (buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+            let bkind =
+                BuildingKind::from_u8(buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
+            if !bkind.is_indestructible()
+                && (buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
                 && buildings.team[bi] != my_team
                 && fow.is_live_visible(my_team, buildings.pos_x[bi], buildings.pos_z[bi])
             {
@@ -325,6 +328,11 @@ pub fn acquire_and_plan_fire(
     if best_safe.is_none() {
         spatial.for_each_building(px, pz, max_range, |bi| {
             if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+                return;
+            }
+            let bkind =
+                BuildingKind::from_u8(buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
+            if bkind.is_indestructible() {
                 return;
             }
             let bt = buildings.team[bi];
@@ -966,10 +974,13 @@ fn resolve_swept_ray_hit(
         }
         apply_unit_damage(units, ui, damage);
     } else if let Some(bi) = hit_bldg {
-        if buildings.team[bi] == shooter_team {
-            counters.friendly_fire_hits += 1;
+        let bkind = BuildingKind::from_u8(buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
+        if !bkind.is_indestructible() {
+            if buildings.team[bi] == shooter_team {
+                counters.friendly_fire_hits += 1;
+            }
+            buildings.hp[bi] = (buildings.hp[bi] - damage * 0.5).max(0.0);
         }
-        buildings.hp[bi] = (buildings.hp[bi] - damage * 0.5).max(0.0);
     }
 
     [
@@ -1145,6 +1156,11 @@ pub fn step_ordnance_and_splash(
 
                     spatial.for_each_building(ix, iz, splash + 3.0, |bi| {
                         if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+                            return;
+                        }
+                        let bkind = BuildingKind::from_u8(buildings.kind[bi])
+                            .unwrap_or(BuildingKind::Barracks);
+                        if bkind.is_indestructible() {
                             return;
                         }
                         let br = (buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32) * 0.45;
@@ -1324,12 +1340,14 @@ pub fn cleanup_destroyed_entities(
     // 1. Destroyed buildings (including Civilian Building collapse -> eject surviving Infantry at low HP!)
     let mut bi = 0;
     while bi < buildings.len() {
-        if buildings.hp[bi] > 0.0 && (buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
+        let bkind = BuildingKind::from_u8(buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
+        if bkind.is_indestructible()
+            || (buildings.hp[bi] > 0.0 && (buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0)
+        {
             bi += 1;
             continue;
         }
         let bid = buildings.ids[bi];
-        let bkind = BuildingKind::from_u8(buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
         let bx = buildings.pos_x[bi];
         let by = buildings.pos_y[bi];
         let bz = buildings.pos_z[bi];

@@ -378,6 +378,15 @@ pub struct BuildingStore {
     pub garrison_units: Vec<Vec<u32>>,
     pub reloading_heli_id: Vec<u32>,
     pub engineers_working: Vec<u8>,
+    /// Team currently channeling capture on an `OilDerrick` (`NEUTRAL_ID` = 255 = none).
+    #[serde(default)]
+    pub capture_team: Vec<u8>,
+    /// Normalized capture progress (`0.0..=1.0`) for `capture_team` on an `OilDerrick`.
+    #[serde(default)]
+    pub capture_progress: Vec<f32>,
+    /// Ticks remaining before abandoned capture progress begins decaying back to `0.0`.
+    #[serde(default)]
+    pub capture_hold_ticks: Vec<u16>,
 
     #[serde(skip)]
     id_to_index: HashMap<u32, usize>,
@@ -404,6 +413,9 @@ impl BuildingStore {
             garrison_units: Vec::with_capacity(cap),
             reloading_heli_id: Vec::with_capacity(cap),
             engineers_working: Vec::with_capacity(cap),
+            capture_team: Vec::with_capacity(cap),
+            capture_progress: Vec::with_capacity(cap),
+            capture_hold_ticks: Vec::with_capacity(cap),
             id_to_index: HashMap::with_capacity(cap),
         }
     }
@@ -428,6 +440,16 @@ impl BuildingStore {
         self.id_to_index.reserve(self.ids.len());
         for (idx, &id) in self.ids.iter().enumerate() {
             self.id_to_index.insert(id, idx);
+        }
+        let n = self.ids.len();
+        if self.capture_team.len() < n {
+            self.capture_team.resize(n, crate::types::NEUTRAL_ID);
+        }
+        if self.capture_progress.len() < n {
+            self.capture_progress.resize(n, 0.0);
+        }
+        if self.capture_hold_ticks.len() < n {
+            self.capture_hold_ticks.resize(n, 0);
         }
     }
 
@@ -481,6 +503,9 @@ impl BuildingStore {
         self.garrison_units.push(Vec::new());
         self.reloading_heli_id.push(0);
         self.engineers_working.push(0);
+        self.capture_team.push(crate::types::NEUTRAL_ID);
+        self.capture_progress.push(0.0);
+        self.capture_hold_ticks.push(0);
         self.id_to_index.insert(id, idx);
         idx
     }
@@ -505,6 +530,9 @@ impl BuildingStore {
         self.garrison_units.swap_remove(idx);
         self.reloading_heli_id.swap_remove(idx);
         self.engineers_working.swap_remove(idx);
+        self.capture_team.swap_remove(idx);
+        self.capture_progress.swap_remove(idx);
+        self.capture_hold_ticks.swap_remove(idx);
 
         if idx < self.ids.len() {
             let moved_id = self.ids[idx];

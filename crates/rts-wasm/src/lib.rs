@@ -609,5 +609,16 @@ mod tests {
         for pair in slots.as_chunks::<2>().0 {
             assert!(pair[0].is_finite() && pair[1].is_finite());
         }
+
+        // Verify oil_derrick_capture scenario loads cleanly and exposes neutral Oil Derricks
+        bridge.load_scenario("oil_derrick_capture").unwrap();
+        let derrick_cnt = bridge
+            .world
+            .buildings
+            .kind
+            .iter()
+            .filter(|&&k| k == rts_sim::BuildingKind::OilDerrick as u8)
+            .count();
+        assert_eq!(derrick_cnt, 4, "oil_derrick_capture should expose 4 Oil Derricks");
     }
 }

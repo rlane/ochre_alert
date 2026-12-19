@@ -57,7 +57,7 @@ Economies and production queues remain **per-player** (no direct credit gifting 
 ## 3. Economy & Production
 
 ### Income Streams
-1. **Fixed Passive Income:** Every player receives a constant, identical stream of credits per second (e.g., `+10 credits/sec`). There are no harvesters or economy-scaling structures to manage; macro attention stays focused on spending, map control, and frontline logistics.
+1. **Fixed Passive Income & Capturable Oil Derricks:** Every player receives a constant base stream of credits per second (`+10 credits/sec`), augmented by **`+1 credit/sec` to every player on a team** for each neutral **Oil Derrick** that team controls. There are no harvesters to manage; macro attention stays focused on spending, map control, and contested secondary objectives.
 2. **Scrap Economy (50% Vehicle/Aircraft Wreckage Value):**
    - Whenever a heavy vehicle or aircraft (**Tank** or **Helicopter**) is destroyed, it leaves behind a **Scrap** wreckage pile worth **50% of the dead unit's credit cost** (**Infantry** and **Engineers** drop **0 scrap**).
    - **Engineer Reclamation:** Only **Engineers** can collect scrap (channeling briefly on-site to convert wreckage into credits for their owner).
@@ -138,11 +138,15 @@ graph LR
 
 *Note: There are intentionally no static turrets, walls, or power plants.*
 
-#### Neutral Map Structures: Civilian Buildings
-- Scattered across maps (town squares, rural houses, industrial warehouses, bridge guardhouses) in classic *Red Alert 2* style.
-- **Garrisoning:** Friendly Infantry can enter unoccupied (or friendly-occupied) civilian buildings up to a per-building capacity scaled by structure size (e.g., 4–6 Infantry for small houses, 10–12 for large buildings).
-- **Effect:** Identical to forests—grants defensive cover and **stealth** until firing or an enemy approaches within very short range.
-- **Destructibility:** Unlike forests, civilian buildings have HP and can be shelled and demolished by Tanks or Helicopter rockets. When a civilian building is destroyed, surviving garrisoned Infantry are **ejected into the rubble at low HP**, turning urban fights into tense siege puzzles with brief scramble and follow-up moments.
+#### Neutral Map Structures: Civilian Buildings & Oil Derricks
+- **Civilian Buildings:** Scattered across maps (town squares, rural houses, industrial warehouses, bridge guardhouses) in classic *Red Alert 2* style.
+  - **Garrisoning:** Friendly Infantry can enter unoccupied (or friendly-occupied) civilian buildings up to a per-building capacity scaled by structure size (e.g., 4–6 Infantry for small houses, 10–12 for large buildings).
+  - **Effect:** Identical to forests—grants defensive cover and **stealth** until firing or an enemy approaches within very short range.
+  - **Destructibility:** Unlike forests, civilian buildings have HP and can be shelled and demolished by Tanks or Helicopter rockets. When a civilian building is destroyed, surviving garrisoned Infantry are **ejected into the rubble at low HP**, turning urban fights into tense siege puzzles with brief scramble and follow-up moments.
+- **Oil Derricks (`4×4`, Indestructible Secondary Objective):** Placed symmetrically in off-main-road hilltop plateaus and flank countryside clearings (4 per map).
+  - **Indestructible:** Immune to all weapon fire and splash damage; never auto-targeted by combat units; never counts toward production-building victory checks.
+  - **60-Second Cooperative Engineer Capture:** Any Engineer can channel capture via `RepairOrAssist` (60.0 engineer-seconds solo; scales linearly with multiple friendly/teammate Engineers: 2 Engineers = 30 s, 3 Engineers = 20 s). Abandoned progress holds for 5 seconds before gently decaying; enemy Engineers can recapture owned Derricks.
+  - **Team-Wide Income & Local Vision:** Each captured Oil Derrick grants **`+1 credit/sec` to every player on the owning team** plus modest local vision (`10.0` tiles) to spot contesting Engineers.
 
 ### Baseline Tuning Targets *(Starting Point for Playtesting)*
 *Assuming fixed income of `10 credits/sec` per player:*

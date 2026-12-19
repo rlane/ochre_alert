@@ -31,6 +31,18 @@ pub const NEUTRAL_ID: u8 = 255;
 /// Fixed passive credit income per player (credits/sec, DESIGN.md Section 3).
 pub const PASSIVE_INCOME_PER_SEC: f32 = 10.0;
 
+/// Additional passive income granted to EVERY player on a team per owned Oil Derrick (credits/sec).
+pub const OIL_DERRICK_INCOME_BONUS_PER_SEC: f32 = 1.0;
+
+/// Cooperative Engineer capture duration for an Oil Derrick (60.0 engineer-seconds = 1,200 ticks solo).
+pub const OIL_DERRICK_CAPTURE_SEC: f32 = 60.0;
+
+/// Ticks (5 s at 20 Hz) that Oil Derrick capture progress holds after all capturing Engineers leave.
+pub const OIL_DERRICK_CAPTURE_HOLD_TICKS: u16 = 100;
+
+/// Rate at which abandoned Oil Derrick capture progress decays back toward 0.0 (1/30 per sec).
+pub const OIL_DERRICK_CAPTURE_DECAY_PER_SEC: f32 = 1.0 / 30.0;
+
 /// Starting credits per player (enough to immediately order a Barracks).
 pub const STARTING_CREDITS: f32 = 1500.0;
 
@@ -112,6 +124,8 @@ pub const BLDG_FLAG_PRODUCING: u16 = 0x0004;
 pub const BLDG_FLAG_RELOADING_HELI: u16 = 0x0008;
 pub const BLDG_FLAG_RUINED: u16 = 0x0010;
 pub const BLDG_FLAG_SELECTED: u16 = 0x0020;
+/// Set on an `OilDerrick` while an Engineer team has active capture progress (`> 0.0`).
+pub const BLDG_FLAG_CAPTURING: u16 = 0x0040;
 
 // ---------------------------------------------------------------------------
 // Scrap & Projectile Flags (ABI v1 / v2)
@@ -312,7 +326,8 @@ impl NavLayer {
     }
 }
 
-/// The 3 player production buildings + 2 neutral destructible civilian archetypes.
+/// The 3 player production buildings, 2 neutral destructible civilian archetypes,
+/// and the neutral indestructible capturable Oil Derrick.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BuildingKind {
@@ -321,6 +336,7 @@ pub enum BuildingKind {
     Helipad = 2,
     CivilianSmall = 3,
     CivilianLarge = 4,
+    OilDerrick = 5,
 }
 
 impl BuildingKind {
@@ -332,6 +348,7 @@ impl BuildingKind {
             2 => Some(Self::Helipad),
             3 => Some(Self::CivilianSmall),
             4 => Some(Self::CivilianLarge),
+            5 => Some(Self::OilDerrick),
             _ => None,
         }
     }
@@ -344,6 +361,7 @@ impl BuildingKind {
             Self::Helipad => 5000.0,
             Self::CivilianSmall => 900.0,
             Self::CivilianLarge => 1800.0,
+            Self::OilDerrick => 10_000.0,
         }
     }
 
@@ -353,7 +371,7 @@ impl BuildingKind {
             Self::Barracks => 1200,
             Self::Factory => 2200,
             Self::Helipad => 2000,
-            Self::CivilianSmall | Self::CivilianLarge => 0,
+            Self::CivilianSmall | Self::CivilianLarge | Self::OilDerrick => 0,
         }
     }
 
@@ -364,7 +382,7 @@ impl BuildingKind {
             Self::Barracks => 25.0,
             Self::Factory => 40.0,
             Self::Helipad => 35.0,
-            Self::CivilianSmall | Self::CivilianLarge => 1.0,
+            Self::CivilianSmall | Self::CivilianLarge | Self::OilDerrick => 1.0,
         }
     }
 
@@ -376,6 +394,7 @@ impl BuildingKind {
             Self::Helipad => (4, 4),
             Self::CivilianSmall => (3, 3),
             Self::CivilianLarge => (5, 4),
+            Self::OilDerrick => (4, 4),
         }
     }
 
@@ -386,6 +405,7 @@ impl BuildingKind {
             Self::Factory => 18.0,
             Self::Helipad => 20.0,
             Self::CivilianSmall | Self::CivilianLarge => 14.0,
+            Self::OilDerrick => 10.0,
         }
     }
 
@@ -406,6 +426,16 @@ impl BuildingKind {
     #[inline]
     pub const fn is_production(self) -> bool {
         matches!(self, Self::Barracks | Self::Factory | Self::Helipad)
+    }
+
+    #[inline]
+    pub const fn is_oil_derrick(self) -> bool {
+        matches!(self, Self::OilDerrick)
+    }
+
+    #[inline]
+    pub const fn is_indestructible(self) -> bool {
+        matches!(self, Self::OilDerrick)
     }
 
     #[inline]
@@ -608,6 +638,9 @@ pub struct PlayerState {
     pub team_id: u8,
     pub credits: f32,
     pub passive_income_per_sec: f32,
+    /// Portion of `passive_income_per_sec` currently contributed by team-owned Oil Derricks.
+    #[serde(default)]
+    pub derrick_income_bonus: f32,
     pub unit_count: u16,
     pub unit_cap: u16,
     /// Counts down from `ENGINEER_RESPAWN_COOLDOWN_SEC` when player has 0 Engineers & 0 Barracks.
@@ -836,6 +869,8 @@ pub struct MechanicsCounters {
     pub engineer_respawns: u64,
     pub buildings_constructed: u64,
     pub buildings_destroyed: u64,
+    #[serde(default)]
+    pub derricks_captured: u64,
 }
 
 // ---------------------------------------------------------------------------
