@@ -43,6 +43,8 @@ import {
 import { createProceduralTextureSuite, type ProceduralTextureSuite } from './proceduralTextures';
 import { buildTerrainVisuals, type TerrainVisuals } from './terrainMesh';
 import {
+  BADGE_HOLD_FIRE,
+  BADGE_LOF_BLOCKED,
   VfxLayer,
   type BuildGhostState,
   type RallyLineState,
@@ -76,6 +78,7 @@ export class SceneRenderer {
   public omniscientView = false;
   public activeOrderLineCount = 0;
   public getControlGroupForEntity: ((entityId: number) => number) | null = null;
+  public onTacticalAlert: ((x: number, z: number, alertKind: number) => void) | null = null;
   public sfx: SfxEngine | null = null;
 
   private readonly sim: SimBridge;
@@ -106,8 +109,10 @@ export class SceneRenderer {
   private readonly garrisonFlagMesh: THREE.InstancedMesh;
   private readonly scrapMesh: THREE.InstancedMesh;
 
-  // Selection rings (tactical 3D units & buildings)
+  // Selection rings (tactical 3D units & buildings) + Engineer Auto-Repair / Auto-Scrap range rings
   private readonly selectionRingMesh: THREE.InstancedMesh;
+  private readonly autoRangeRingMesh: THREE.InstancedMesh;
+  private readonly maxAutoRangeRings = 64;
 
   // Terrain group, directional shadow light & procedural texture suite
   private readonly sunLight: THREE.DirectionalLight;
@@ -377,6 +382,29 @@ attribute float aTeamMask;`
     this.selectionRingMesh = makeInst(this.geos.selectionRing, selRingMat, MAX_UNITS + 64, false, false);
     this.selectionRingMesh.renderOrder = 14;
 
+    const autoRingGeo = new THREE.RingGeometry(0.984, 1.0, 72);
+    autoRingGeo.rotateX(-Math.PI * 0.5);
+    const autoRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.56,
+      depthWrite: false,
+      depthTest: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -8,
+      polygonOffsetUnits: -8,
+    });
+    this.autoRangeRingMesh = makeInst(
+      autoRingGeo,
+      autoRingMat,
+      this.maxAutoRangeRings,
+      false,
+      false,
+      true
+    );
+    this.autoRangeRingMesh.renderOrder = 13;
+
     this.units3DGroup.add(
       this.engineerMesh,
       this.infantryMesh,
@@ -389,7 +417,8 @@ attribute float aTeamMask;`
       this.heliShadowMesh,
       this.heliAmmoPodsMesh,
       this.heliEmptyBeaconMesh,
-      this.selectionRingMesh
+      this.selectionRingMesh,
+      this.autoRangeRingMesh
     );
     this.scene.add(this.units3DGroup);
 
@@ -745,6 +774,7 @@ attribute float aTeamMask;`
     let nHeliLoaded = 0;
     let nHeliEmpty = 0;
     let nSelRing = 0;
+    let nAutoRing = 0;
     let nIcons = 0;
     let nOrderVerts = 0;
 
@@ -774,7 +804,12 @@ attribute float aTeamMask;`
     for (let i = 0; i < unitCount; i++) {
       const base = i * UNIT_STRIDE_WORDS;
       const flags = u32[base + UnitWord.Flags];
-      if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
+      if (
+        (flags & UnitFlags.Alive) === 0 ||
+        (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
+      ) {
+        continue;
+      }
 
       const x = f32[base + UnitWord.PosX] + f32[base + UnitWord.VelX] * extrapDt;
       const y = f32[base + UnitWord.PosY];
@@ -966,13 +1001,42 @@ attribute float aTeamMask;`
               : y + 0.17;
           this.writeMatrix(this.selectionRingMesh, nSelRing, x, ry, z, 0, ringScale, 1, ringScale);
           nSelRing++;
+
+          // Visible ground scan coverage rings for selected Engineers with Auto-Repair (Q) / Area-Scrap (G)
+          if (kind === UnitKind.Engineer) {
+            const ringY = Math.max(0.35, y) + 0.22;
+            if ((flags & UnitFlags.AutoRepair) !== 0 && nAutoRing < this.maxAutoRangeRings) {
+              this.colorScratch.setHex(0x2dd4bf);
+              this.writeMatrix(this.autoRangeRingMesh, nAutoRing, x, ringY, z, 0, 26.0, 1, 26.0);
+              this.autoRangeRingMesh.setColorAt(nAutoRing, this.colorScratch);
+              nAutoRing++;
+            }
+            if ((flags & UnitFlags.AutoScrap) !== 0 && nAutoRing < this.maxAutoRangeRings) {
+              this.colorScratch.setHex(0xf0b429);
+              this.writeMatrix(
+                this.autoRangeRingMesh,
+                nAutoRing,
+                x,
+                ringY + 0.02,
+                z,
+                0,
+                28.0,
+                1,
+                28.0
+              );
+              this.autoRangeRingMesh.setColorAt(nAutoRing, this.colorScratch);
+              nAutoRing++;
+            }
+          }
         }
 
+        const barW = kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 2.0 : 1.25;
+        const barH = 0.24;
+        const barY = y + (kind === UnitKind.Helicopter ? 2.1 : kind === UnitKind.Tank ? 1.9 : 1.45);
+        const showHpBar = (isSelected && frustumH < 64) || (hpRatio < 0.85 && frustumH < 36);
+
         // Show crisp world-space HP bar when selected (always!) or damaged without cluttering mid-zoom
-        if ((isSelected && frustumH < 64) || (hpRatio < 0.85 && frustumH < 36)) {
-          const barW = kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 2.0 : 1.25;
-          const barH = 0.24;
-          const barY = y + (kind === UnitKind.Helicopter ? 2.1 : kind === UnitKind.Tank ? 1.9 : 1.45);
+        if (showHpBar) {
           this.vfx.pushBar(x, barY, z, hpRatio, barW, barH, 0);
           if (isSelected && this.getControlGroupForEntity) {
             const entityId = u32[base + UnitWord.EntityId];
@@ -991,6 +1055,39 @@ attribute float aTeamMask;`
               );
             }
           }
+        }
+
+        // Subtle crisp Hold-Fire ambush indicator on friendly Infantry
+        if (
+          kind === UnitKind.Infantry &&
+          team === localTeam &&
+          (flags & UnitFlags.HoldFire) !== 0 &&
+          frustumH < 56
+        ) {
+          const hfSize = 0.56;
+          this.vfx.pushStatusBadge(
+            x,
+            barY,
+            z,
+            showHpBar ? barW * 0.5 + hfSize * 0.6 : 0,
+            showHpBar ? 0 : 0.04,
+            hfSize,
+            BADGE_HOLD_FIRE
+          );
+        }
+
+        // Crisp amber LOF-Blocked friendly-fire safety indicator above friendly units
+        if (team === localTeam && (flags & UnitFlags.LofBlocked) !== 0 && frustumH < 56) {
+          const lofSize = kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 0.72 : 0.62;
+          this.vfx.pushStatusBadge(
+            x,
+            barY,
+            z,
+            0,
+            showHpBar ? barH * 0.5 + lofSize * 0.58 : 0.46,
+            lofSize,
+            BADGE_LOF_BLOCKED
+          );
         }
       }
 
@@ -1286,19 +1383,29 @@ attribute float aTeamMask;`
             if (bFlags & BuildingFlags.UnderConstruction) {
               this.vfx.pushBar(x, y + 4.35, z, buildProg, barW, 0.32, 1);
             } else if (
-              (bFlags & BuildingFlags.Producing) !== 0 &&
               inLiveVision &&
               (kind === BuildingKind.Barracks ||
                 kind === BuildingKind.Factory ||
                 kind === BuildingKind.Helipad)
             ) {
-              // Active unit production progress bar (meta bits 24..31 = 0..255 progress ratio)
-              const prodProg = Math.max(0.02, Math.min(1.0, garrison / 255));
-              const prodY = showHpBar ? y + 4.38 : y + 3.85;
-              this.vfx.pushBar(x, prodY, z, prodProg, barW, 0.32, 1.5, 0x38bdf8);
+              let nextBarY = showHpBar ? y + 4.38 : y + 3.85;
+              if ((bFlags & BuildingFlags.Producing) !== 0) {
+                // Active unit production progress bar (meta bits 24..31 = 0..255 progress ratio)
+                const prodProg = Math.max(0.02, Math.min(1.0, garrison / 255));
+                this.vfx.pushBar(x, nextBarY, z, prodProg, barW, 0.32, 1.5, 0x38bdf8);
+                nextBarY += 0.46;
+              }
+              if (
+                (kind === BuildingKind.Factory || kind === BuildingKind.Helipad) &&
+                (bFlags & (BuildingFlags.RepairingUnit | BuildingFlags.ReloadingHeli)) !== 0
+              ) {
+                // Active docked Tank/Heli repair/service progress bar (emerald green, neatly stacked)
+                const repProg = Math.max(0.02, Math.min(1.0, buildProg));
+                this.vfx.pushBar(x, nextBarY, z, repProg, barW, 0.32, 1.5, 0x34d399);
+              }
             }
             if (garrison > 0 && (kind === BuildingKind.CivilianSmall || kind === BuildingKind.CivilianLarge)) {
-              const cap = kind === BuildingKind.CivilianLarge ? 10 : 6;
+              const cap = kind === BuildingKind.CivilianLarge ? 12 : 6;
               const flagY = kind === BuildingKind.CivilianLarge ? y + 3.05 : y + 2.55;
               const garTeamHex = getTeamPrimaryHex(team);
               this.colorScratch.setHex(garTeamHex);
@@ -1478,6 +1585,7 @@ attribute float aTeamMask;`
       flush(this.heliAmmoPodsMesh, nHeliLoaded, true);
       flush(this.heliEmptyBeaconMesh, nHeliEmpty, false);
       flush(this.selectionRingMesh, nSelRing, false);
+      flush(this.autoRangeRingMesh, nAutoRing, true);
     }
 
     if (renderBuildings3D) {
@@ -1706,6 +1814,28 @@ attribute float aTeamMask;`
             this.sfx?.playWorld('explosion', ox, oz, 1.05);
           } else {
             this.vfx.spawnSmokePuff(ox, oy + 0.3, oz, 0.22, 0.62, 0.55, 0.35);
+          }
+        } else if (isNewTick && fxKind === FxEventKind.CreditPopup) {
+          const playerId = (meta >>> 24) & 0xff;
+          if (
+            playerId === this.sim.localPlayerId ||
+            (playerId === 255 && team === this.sim.localTeamId)
+          ) {
+            const amount = Math.round(
+              fxF32[fb + FxEventWord.EndX] || fxF32[fb + FxEventWord.ScaleOrAge]
+            );
+            if (amount > 0) {
+              this.vfx.spawnCreditPopup(ox, oy, oz, amount);
+            }
+          }
+        } else if (isNewTick && fxKind === FxEventKind.TacticalAlert) {
+          const alertKind = (meta >>> 8) & 0xff;
+          const playerId = (meta >>> 24) & 0xff;
+          if (
+            team === this.sim.localTeamId &&
+            (playerId === this.sim.localPlayerId || playerId === 255)
+          ) {
+            this.onTacticalAlert?.(ox, oz, alertKind);
           }
         }
       }

@@ -167,6 +167,7 @@ declare global {
       simulateDisconnect: () => void;
       disconnectMultiplayer: () => void;
       addPing: (x: number, z: number, kind?: PingKind) => void;
+      getLastAlertPosition: () => { x: number; z: number } | null;
       toggleFow: () => void;
       setOmniscient: (enabled: boolean) => void;
       selectOwnedUnits: () => number;
@@ -292,6 +293,7 @@ async function bootstrap(): Promise<void> {
     },
     onTeamPing: (p) => {
       sceneRenderer.vfx.addPing(p.x, p.z, p.kind);
+      input.recordTacticalAlert(p.x, p.z);
     },
     onTeamDraw: (d) => {
       sceneRenderer.vfx.addDrawStroke(d.coords, d.teamId === 0 ? 0x52c4ff : 0xff6b6b);
@@ -316,6 +318,7 @@ async function bootstrap(): Promise<void> {
   input = new InputController(canvas, boxEl, sceneRenderer.isoCamera, sim, {
     onTeamPing: (x, z, kind) => {
       sceneRenderer.vfx.addPing(x, z, kind);
+      input.recordTacticalAlert(x, z);
       netClient.sendTeamPing(x, z, kind);
       sfx.playUi('ping');
     },
@@ -343,7 +346,7 @@ async function bootstrap(): Promise<void> {
       hud.closeHelp();
     },
     isHelpOpen: () => hud.isHelpOpen(),
-    isModalOpen: () => Boolean(bugReportModal?.isOpen),
+    isModalOpen: () => Boolean(bugReportModal?.isOpen || lobbyModal?.visible),
     onToggleMute: () => {
       const muted = sfx.toggleMute();
       hud.setMuteVisual(muted);
@@ -357,6 +360,9 @@ async function bootstrap(): Promise<void> {
   });
 
   sceneRenderer.getControlGroupForEntity = (entityId) => input.getControlGroupForEntity(entityId);
+  sceneRenderer.onTacticalAlert = (x, z) => {
+    input.recordTacticalAlert(x, z);
+  };
 
   // Immediately center camera on Player 0's starting Engineer on boot!
   input.jumpToHomeBase(true);
@@ -831,7 +837,12 @@ async function bootstrap(): Promise<void> {
     for (let i = 0; i < uCount && units.length < limit; i++) {
       const base = i * UNIT_STRIDE_WORDS;
       const flags = uu32[base + UnitWord.Flags];
-      if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
+      if (
+        (flags & UnitFlags.Alive) === 0 ||
+        (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
+      ) {
+        continue;
+      }
       const meta = uu32[base + UnitWord.MetaPacked];
       const kind = (meta & 0xff) as UnitKind;
       const x = uf32[base + UnitWord.PosX] + uf32[base + UnitWord.VelX] * extrapDt;
@@ -1274,7 +1285,11 @@ async function bootstrap(): Promise<void> {
     },
     simulateDisconnect: () => netClient.simulateNetworkDrop(),
     disconnectMultiplayer: () => netClient.disconnect(true),
-    addPing: (x, z, kind = 'attack') => sceneRenderer.vfx.addPing(x, z, kind),
+    addPing: (x, z, kind = 'attack') => {
+      sceneRenderer.vfx.addPing(x, z, kind);
+      input.recordTacticalAlert(x, z);
+    },
+    getLastAlertPosition: () => input.getLastAlertPos(),
     toggleFow: () => {
       sceneRenderer.fowOverlay.enabled = !sceneRenderer.fowOverlay.enabled;
     },
@@ -1288,7 +1303,10 @@ async function bootstrap(): Promise<void> {
       let selected = 0;
       for (let i = 0; i < count; i++) {
         const base = i * UNIT_STRIDE_WORDS;
-        if ((u32[base + UnitWord.Flags] & UnitFlags.Alive) === 0) continue;
+        const f = u32[base + UnitWord.Flags];
+        if ((f & UnitFlags.Alive) === 0 || (f & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0) {
+          continue;
+        }
         const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
         if (owner === sim.localPlayerId) {
           sim.setUnitSelectedLocal(i, true);

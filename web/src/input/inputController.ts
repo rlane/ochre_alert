@@ -141,6 +141,7 @@ export class InputController {
   private lastClickBuildingTime = 0;
   private lastClickBuildingId = 0;
   private engineerCycleIdx = 0;
+  private lastAlertPos: { x: number; z: number } | null = null;
 
   private buildGhostInvalidReason = '';
 
@@ -212,6 +213,25 @@ export class InputController {
     this.entityToGroup.clear();
     this.lastGroupKeyDigit = -1;
     this.lastGroupKeyTime = 0;
+    this.lastAlertPos = null;
+  }
+
+  public recordTacticalAlert(x: number, z: number): void {
+    this.lastAlertPos = { x, z };
+  }
+
+  public getLastAlertPos(): { x: number; z: number } | null {
+    return this.lastAlertPos ? { ...this.lastAlertPos } : null;
+  }
+
+  public jumpToLastAlert(): boolean {
+    if (!this.lastAlertPos) return false;
+    this.isoCamera.desiredTargetX = this.lastAlertPos.x;
+    this.isoCamera.desiredTargetZ = this.lastAlertPos.z;
+    if (this.isoCamera.desiredFrustumHalfH > 40) {
+      this.isoCamera.desiredFrustumHalfH = 26;
+    }
+    return true;
   }
 
   public getControlGroupForEntity(entityId: number): number {
@@ -335,11 +355,18 @@ export class InputController {
 
     if (code === 'KeyF') {
       this.sim.issueFortify('fortify');
+    } else if (code === 'KeyC') {
+      this.sim.issueHoldFire('toggle');
     } else if (code === 'KeyU') {
       if (this.sim.getSelectedEntityIdsOfKind(UnitKind.Infantry).length > 0) {
         this.sim.issueFortify('unfortify');
       } else if (this.sim.selectedBuildingId > 0) {
-        this.sim.issueUngarrison(this.sim.selectedBuildingId);
+        const b = this.sim.findBuildingById(this.sim.selectedBuildingId);
+        if (b && (b.kind === BuildingKind.Factory || b.kind === BuildingKind.Helipad)) {
+          this.sim.issueEjectDocked(this.sim.selectedBuildingId);
+        } else {
+          this.sim.issueUngarrison(this.sim.selectedBuildingId);
+        }
       }
     } else if (code === 'KeyQ') {
       if (this.sim.getSelectedEntityIdsOfKind(UnitKind.Engineer).length > 0) {
@@ -354,8 +381,12 @@ export class InputController {
     } else if (code === 'KeyR') {
       const helis = this.sim.getSelectedEntityIdsOfKind(UnitKind.Helicopter);
       if (helis.length > 0) {
-        const padId = this.findNearestFriendlyHelipad();
-        this.sim.issueReturnToHelipad(padId, e.shiftKey);
+        this.sim.issueRepairAtBuilding(0, 0, 0, e.shiftKey);
+      }
+    } else if (code === 'Space') {
+      if (!this.callbacks.isHelpOpen?.()) {
+        e.preventDefault();
+        this.jumpToLastAlert();
       }
     } else if (code === 'KeyB') {
       this.startBuildPlacement(BuildingKind.Barracks);
@@ -660,9 +691,15 @@ export class InputController {
     for (let dz = -half; dz <= half && valid; dz++) {
       for (let dx = -half; dx <= half; dx++) {
         const cell = types[(gz + dz) * mapW + (gx + dx)] as TerrainKind;
-        if (cell === TerrainKind.Water || cell === TerrainKind.Cliff || cell === TerrainKind.Forest) {
+        if (
+          cell === TerrainKind.Water ||
+          cell === TerrainKind.Cliff ||
+          cell === TerrainKind.Forest ||
+          cell === TerrainKind.Road ||
+          cell === TerrainKind.Bridge
+        ) {
           valid = false;
-          this.buildGhostInvalidReason = 'Blocked terrain (water, cliff, or forest)';
+          this.buildGhostInvalidReason = 'Blocked terrain (must build on open ground)';
           break;
         }
       }
@@ -694,6 +731,17 @@ export class InputController {
     this.buildGhost.valid = valid;
   }
 
+  private hasDamagedSelectedTank(): boolean {
+    const u32 = this.sim.views.unitsU32;
+    const f32 = this.sim.views.unitsF32;
+    for (let i = 0; i < this.sim.selectedCount; i++) {
+      const base = this.sim.selectedIndices[i] * UNIT_STRIDE_WORDS;
+      if (((u32[base + UnitWord.MetaPacked] & 0xff) as UnitKind) !== UnitKind.Tank) continue;
+      if (f32[base + UnitWord.HpRatio] < 0.995) return true;
+    }
+    return false;
+  }
+
   private tryContextRightClick(
     clientX: number,
     clientY: number,
@@ -703,6 +751,7 @@ export class InputController {
     const hasEngineer = this.sim.getSelectedEntityIdsOfKind(UnitKind.Engineer).length > 0;
     const hasInfantry = this.sim.getSelectedEntityIdsOfKind(UnitKind.Infantry).length > 0;
     const hasHeli = this.sim.getSelectedEntityIdsOfKind(UnitKind.Helicopter).length > 0;
+    const hasDamagedTank = this.hasDamagedSelectedTank();
     const localTeam = this.sim.localTeamId;
 
     // 1. Check Buildings under cursor
@@ -720,11 +769,21 @@ export class InputController {
       }
       if (bHit.team === localTeam) {
         if (
+          hasDamagedTank &&
+          bHit.kind === BuildingKind.Factory &&
+          (bHit.flags & BuildingFlags.UnderConstruction) === 0
+        ) {
+          this.sim.issueRepairAtBuilding(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+          this.callbacks.onOrderRipple?.(bHit.x, bHit.z, false);
+          return true;
+        }
+        if (
           hasHeli &&
           bHit.kind === BuildingKind.Helipad &&
           (bHit.flags & BuildingFlags.UnderConstruction) === 0
         ) {
-          this.sim.issueReturnToHelipad(bHit.entityId, shiftQueue);
+          this.sim.issueRepairAtBuilding(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+          this.callbacks.onOrderRipple?.(bHit.x, bHit.z, false);
           return true;
         }
         if (
@@ -770,13 +829,62 @@ export class InputController {
       }
     }
 
-    // 3. Check Enemy unit under cursor -> AttackEntity
     const uCount = this.sim.getUnitCount();
     const uf32 = this.sim.views.unitsF32;
     const uu32 = this.sim.views.unitsU32;
+
+    // 2b. Check Friendly Damaged Tank (< 50% HP) under cursor for Engineers -> Field RepairUnit
+    if (hasEngineer) {
+      for (let i = 0; i < uCount; i++) {
+        const base = i * UNIT_STRIDE_WORDS;
+        const flags = uu32[base + UnitWord.Flags];
+        if (
+          (flags & UnitFlags.Alive) === 0 ||
+          (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
+        ) {
+          continue;
+        }
+        const meta = uu32[base + UnitWord.MetaPacked];
+        const kind = (meta & 0xff) as UnitKind;
+        const team = (meta >>> 8) & 0xff;
+        if (kind !== UnitKind.Tank || team !== localTeam) continue;
+        const hpPacked = uu32[base + UnitWord.HpPacked];
+        const hp = hpPacked & 0xffff;
+        const maxHp = hpPacked >>> 16;
+        const hpRatio = uf32[base + UnitWord.HpRatio];
+        const eligible = maxHp > 0 ? hp < maxHp * 0.5 : hpRatio < 0.5;
+        if (!eligible) continue;
+
+        const ux = uf32[base + UnitWord.PosX];
+        const uy = uf32[base + UnitWord.PosY];
+        const uz = uf32[base + UnitWord.PosZ];
+        this.isoCamera.worldToScreen(
+          ux,
+          uy + unitVisualCenterOffsetY(UnitKind.Tank),
+          uz,
+          rect,
+          this.screenPt
+        );
+        const dx = this.screenPt.x - clientX;
+        const dy = this.screenPt.y - clientY;
+        if (dx * dx + dy * dy < 32 * 32) {
+          this.sim.issueRepairUnit(uu32[base + UnitWord.EntityId], ux, uz, shiftQueue);
+          this.callbacks.onOrderRipple?.(ux, uz, false);
+          return true;
+        }
+      }
+    }
+
+    // 3. Check Enemy unit under cursor -> AttackEntity
     for (let i = 0; i < uCount; i++) {
       const base = i * UNIT_STRIDE_WORDS;
-      if ((uu32[base + UnitWord.Flags] & UnitFlags.Alive) === 0) continue;
+      const flags = uu32[base + UnitWord.Flags];
+      if (
+        (flags & UnitFlags.Alive) === 0 ||
+        (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
+      ) {
+        continue;
+      }
       const team = (uu32[base + UnitWord.MetaPacked] >>> 8) & 0xff;
       if (team === localTeam) continue;
       const ux = uf32[base + UnitWord.PosX];
@@ -918,21 +1026,6 @@ export class InputController {
     return best;
   }
 
-  private findNearestFriendlyHelipad(): number {
-    const count = this.sim.getBuildingCount();
-    const bu32 = this.sim.views.buildingsU32;
-    for (let i = 0; i < count; i++) {
-      const b = i * BUILDING_STRIDE_WORDS;
-      const meta = bu32[b + BuildingWord.MetaPacked];
-      const kind = (meta & 0xff) as BuildingKind;
-      const team = (meta >>> 8) & 0xff;
-      if (kind === BuildingKind.Helipad && team === this.sim.localTeamId) {
-        return bu32[b + BuildingWord.EntityId];
-      }
-    }
-    return 0;
-  }
-
   private cycleFriendlyEngineer(): void {
     if (this.sim.localPlayerId === 255) return;
     const count = this.sim.getUnitCount();
@@ -941,7 +1034,13 @@ export class InputController {
     const engs: number[] = [];
     for (let i = 0; i < count; i++) {
       const base = i * UNIT_STRIDE_WORDS;
-      if ((uu32[base + UnitWord.Flags] & UnitFlags.Alive) === 0) continue;
+      const flags = uu32[base + UnitWord.Flags];
+      if (
+        (flags & UnitFlags.Alive) === 0 ||
+        (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
+      ) {
+        continue;
+      }
       const meta = uu32[base + UnitWord.MetaPacked];
       const kind = (meta & 0xff) as UnitKind;
       const owner = (meta >>> 16) & 0xff;
@@ -1047,7 +1146,12 @@ export class InputController {
     for (let i = 0; i < count; i++) {
       const base = i * UNIT_STRIDE_WORDS;
       const flags = u32[base + UnitWord.Flags];
-      if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
+      if (
+        (flags & UnitFlags.Alive) === 0 ||
+        (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
+      ) {
+        continue;
+      }
       const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
       if (owner !== localPlayer) continue;
 
@@ -1092,7 +1196,12 @@ export class InputController {
       for (let i = 0; i < count; i++) {
         const base = i * UNIT_STRIDE_WORDS;
         const flags = u32[base + UnitWord.Flags];
-        if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
+        if (
+          (flags & UnitFlags.Alive) === 0 ||
+          (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
+        ) {
+          continue;
+        }
         const meta = u32[base + UnitWord.MetaPacked];
         const owner = (meta >>> 16) & 0xff;
         if (owner !== localPlayer) continue;
@@ -1196,6 +1305,10 @@ export class InputController {
       const targetKind = (meta & 0xff) as UnitKind;
       for (let i = 0; i < count; i++) {
         const base = i * UNIT_STRIDE_WORDS;
+        const f = u32[base + UnitWord.Flags];
+        if ((f & UnitFlags.Alive) === 0 || (f & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0) {
+          continue;
+        }
         const m = u32[base + UnitWord.MetaPacked];
         if ((m & 0xff) !== targetKind || ((m >>> 16) & 0xff) !== localPlayer) continue;
         this.isoCamera.worldToScreen(

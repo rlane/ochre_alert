@@ -112,6 +112,10 @@ export interface ExternalCommandSink {
   sendQueueUnit(buildingId: number, unitKind: UnitKind): void;
   sendCancelQueue(buildingId: number, slot: number): void;
   sendSetRally(buildingId: number, x: number, z: number): void;
+  sendHoldFire(unitIds: number[], mode: number): void;
+  sendRepairUnit(engineerIds: number[], targetUnitId: number, shiftQueue: boolean): void;
+  sendRepairAtBuilding(unitIds: number[], buildingId: number, shiftQueue: boolean): void;
+  sendEjectDocked(buildingId: number): void;
 }
 
 interface DirectWasmSim {
@@ -145,6 +149,8 @@ interface DirectWasmSim {
   pathing_telemetry_json?(): string;
   reset_motion_metrics?(): void;
   preview_formation_slots?(x0: number, z0: number, x1: number, z1: number): Float32Array;
+  select_entity_ids?(ids: Uint32Array): number;
+  select_building_ids?(ids: Uint32Array): number;
   ai_catalog_json?(): string;
   active_bot_profiles_json?(): string;
   export_bug_report_json?(clientMetaJson: string): string;
@@ -336,7 +342,7 @@ export class SimBridge {
     credits: 1500,
     incomePerSec: 10,
     unitCapUsed: 0,
-    unitCapMax: 50,
+    unitCapMax: 120,
     engineerRespawnSec: 0,
     winnerTeam: null,
   };
@@ -757,6 +763,8 @@ export class SimBridge {
       | { type: 'get_pathing_telemetry' }
       | { type: 'reset_motion_metrics' }
       | { type: 'preview_formation_slots'; x0: number; z0: number; x1: number; z1: number }
+      | { type: 'select_entity_ids'; ids: Uint32Array }
+      | { type: 'select_building_ids'; ids: Uint32Array }
       | {
           type: 'export_bug_report';
           clientMetaJson: string;
@@ -1099,7 +1107,7 @@ export class SimBridge {
     for (let i = 0; i < count; i++) {
       const bi = i * UNIT_STRIDE_WORDS;
       const fi = u32[bi + UnitWord.Flags];
-      if ((fi & UnitFlags.Alive) === 0 || (fi & UnitFlags.Garrisoned) !== 0) continue;
+      if ((fi & UnitFlags.Alive) === 0 || (fi & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0) continue;
       if (fi & UnitFlags.Moving) moving++;
       const ki = (u32[bi + UnitWord.MetaPacked] & 0xff) as UnitKind;
       const airI = ki === UnitKind.Helicopter;
@@ -1110,7 +1118,7 @@ export class SimBridge {
       for (let j = i + 1; j < count; j++) {
         const bj = j * UNIT_STRIDE_WORDS;
         const fj = u32[bj + UnitWord.Flags];
-        if ((fj & UnitFlags.Alive) === 0 || (fj & UnitFlags.Garrisoned) !== 0) continue;
+        if ((fj & UnitFlags.Alive) === 0 || (fj & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0) continue;
         const kj = (u32[bj + UnitWord.MetaPacked] & 0xff) as UnitKind;
         if ((kj === UnitKind.Helicopter) !== airI) continue;
         const dx = f32[bj + UnitWord.PosX] - xi;
@@ -1251,7 +1259,7 @@ export class SimBridge {
     this.telemetry.credits = Math.floor(hf[HudWord.Credits]);
     this.telemetry.incomePerSec = hf[HudWord.IncomePerSec];
     this.telemetry.unitCapUsed = hu[HudWord.UnitCount];
-    this.telemetry.unitCapMax = hu[HudWord.UnitCap] || 50;
+    this.telemetry.unitCapMax = hu[HudWord.UnitCap] || 120;
     this.telemetry.engineerRespawnSec = hf[HudWord.EngineerRespawnSec];
 
     const winTeam = hu[HudWord.WinningTeam];
@@ -1282,21 +1290,24 @@ export class SimBridge {
     let seenOrderIds: Set<number> | null = trackOrders ? new Set<number>() : null;
 
     let n = 0;
-    let ownedUnits = 0;
+    let ownedSupply = 0;
     for (let i = 0; i < count; i++) {
       const base = i * UNIT_STRIDE_WORDS;
       const flags = u32[base + UnitWord.Flags];
       const alive = (flags & UnitFlags.Alive) !== 0;
       const garrisoned = (flags & UnitFlags.Garrisoned) !== 0;
+      const docked = (flags & UnitFlags.Docked) !== 0;
       if (alive && !garrisoned && (flags & UnitFlags.Selected) !== 0) {
         this.selectedIndices[n++] = i;
       }
-      const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
+      const meta = u32[base + UnitWord.MetaPacked];
+      const owner = (meta >>> 16) & 0xff;
       if (owner === this.localPlayerId && alive) {
-        ownedUnits++;
+        const kind = (meta & 0xff) as UnitKind;
+        ownedSupply += kind === UnitKind.Helicopter ? 4 : kind === UnitKind.Tank ? 3 : 1;
       }
 
-      if (trackOrders && alive && !garrisoned) {
+      if (trackOrders && alive && !garrisoned && !docked) {
         const entityId = u32[base + UnitWord.EntityId];
         const ord = this.playerOrderTargets.get(entityId);
         if (ord) {
@@ -1325,8 +1336,10 @@ export class SimBridge {
     }
 
     this.selectedCount = n;
-    if (this.sourceMode !== 'MULTIPLAYER') {
-      this.telemetry.unitCapUsed = ownedUnits;
+    // In WASM_RAYON / WASM_LIVE / MULTIPLAYER, authoritative weighted supply (live + queued)
+    // comes directly from PlayerHudBuffer / NetPlayerEconomy; only compute locally for mock fallback.
+    if (this.sourceMode === 'LOCAL_TYPED_ARRAY') {
+      this.telemetry.unitCapUsed = ownedSupply;
     }
 
     // Prune dead/destroyed buildings from selectedBuildingIds
@@ -1708,13 +1721,42 @@ export class SimBridge {
     }
   }
 
+  private clearSelectionLocalOnly(): void {
+    this.clearSelectedBuildingsLocal();
+    const count = this.getUnitCount();
+    const u32 = this.views.unitsU32;
+    for (let i = 0; i < count; i++) {
+      u32[i * UNIT_STRIDE_WORDS + UnitWord.Flags] &= ~UnitFlags.Selected;
+    }
+    this.selectedCount = 0;
+  }
+
   public selectUnitsByEntityIds(entityIds: readonly number[]): {
     survivingIds: number[];
     centroidX: number;
     centroidZ: number;
   } {
-    this.clearSelection();
+    const canAtomicWasmSelect =
+      !this.externalSink &&
+      (Boolean(this.worker) ||
+        (this.directWasmSim !== null &&
+          typeof this.directWasmSim.select_entity_ids === 'function'));
+
+    if (canAtomicWasmSelect) {
+      this.clearSelectionLocalOnly();
+    } else {
+      this.clearSelection();
+    }
+
     if (entityIds.length === 0 || this.localPlayerId === 255) {
+      if (canAtomicWasmSelect) {
+        if (this.worker) {
+          void this.sendWorkerRpc({ type: 'select_entity_ids', ids: new Uint32Array(0) });
+        } else if (this.directWasmSim?.select_entity_ids) {
+          this.directWasmSim.select_building_ids?.(new Uint32Array(0));
+          this.directWasmSim.select_entity_ids(new Uint32Array(0));
+        }
+      }
       this.refreshSelectedCache();
       return { survivingIds: [], centroidX: 0, centroidZ: 0 };
     }
@@ -1730,16 +1772,31 @@ export class SimBridge {
     for (let i = 0; i < count; i++) {
       const base = i * UNIT_STRIDE_WORDS;
       const flags = u32[base + UnitWord.Flags];
+      // Allow selecting UNIT_FLAG_DOCKED units via control group so Move/Stop immediately pulls them out!
       if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
       const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
       if (owner !== this.localPlayerId) continue;
       const entityId = u32[base + UnitWord.EntityId];
       if (!wanted.has(entityId)) continue;
 
-      this.setUnitSelectedLocal(i, true);
+      if (canAtomicWasmSelect) {
+        u32[base + UnitWord.Flags] |= UnitFlags.Selected;
+      } else {
+        this.setUnitSelectedLocal(i, true);
+      }
       survivingIds.push(entityId);
       sumX += f32[base + UnitWord.PosX];
       sumZ += f32[base + UnitWord.PosZ];
+    }
+
+    if (canAtomicWasmSelect) {
+      const idArr = Uint32Array.from(survivingIds);
+      if (this.worker) {
+        void this.sendWorkerRpc({ type: 'select_entity_ids', ids: idArr });
+      } else if (this.directWasmSim?.select_entity_ids) {
+        this.directWasmSim.select_building_ids?.(new Uint32Array(0));
+        this.directWasmSim.select_entity_ids(idArr);
+      }
     }
 
     this.refreshSelectedCache();
@@ -1971,6 +2028,10 @@ export class SimBridge {
 
     // Immediately reflect on local selected Engineer flags so HUD stays responsive within the same frame
     const u32 = this.views.unitsU32;
+    const f32 = this.views.unitsF32;
+    let sumX = 0;
+    let sumZ = 0;
+    let engCount = 0;
     for (let i = 0; i < this.selectedCount; i++) {
       const base = this.selectedIndices[i] * UNIT_STRIDE_WORDS;
       if (((u32[base + UnitWord.MetaPacked] & 0xff) as UnitKind) !== UnitKind.Engineer) continue;
@@ -1978,15 +2039,143 @@ export class SimBridge {
       if (nextRepair) f |= UnitFlags.AutoRepair;
       if (nextScrap) f |= UnitFlags.AutoScrap;
       u32[base + UnitWord.Flags] = f;
+      sumX += f32[base + UnitWord.PosX];
+      sumZ += f32[base + UnitWord.PosZ];
+      engCount++;
     }
+
+    const centerX = engCount > 0 ? sumX / engCount : cx;
+    const centerZ = engCount > 0 ? sumZ / engCount : cz;
 
     const engineers = this.getSelectedEntityIdsOfKind(UnitKind.Engineer);
     if (this.externalSink && engineers.length > 0) {
-      this.externalSink.sendEngineerAutoMode(engineers, nextRepair, nextScrap, cx, cz);
+      this.externalSink.sendEngineerAutoMode(engineers, nextRepair, nextScrap, centerX, centerZ);
       return;
     }
     const mask = (nextRepair ? 1 : 0) | (nextScrap ? 2 : 0);
-    this.pushCommand(CommandType.SetEngineerAuto, CommandFlags.None, 0, mask, cx, cz, 28, 0);
+    this.pushCommand(CommandType.SetEngineerAuto, CommandFlags.None, 0, mask, centerX, centerZ, 28, 0);
+  }
+
+  public getSelectedInfantryHoldFireState(): {
+    count: number;
+    allHoldFire: boolean;
+    anyHoldFire: boolean;
+  } {
+    const u32 = this.views.unitsU32;
+    let count = 0;
+    let hfCount = 0;
+    for (let i = 0; i < this.selectedCount; i++) {
+      const base = this.selectedIndices[i] * UNIT_STRIDE_WORDS;
+      if (((u32[base + UnitWord.MetaPacked] & 0xff) as UnitKind) !== UnitKind.Infantry) continue;
+      count++;
+      if ((u32[base + UnitWord.Flags] & UnitFlags.HoldFire) !== 0) hfCount++;
+    }
+    return {
+      count,
+      allHoldFire: count > 0 && hfCount === count,
+      anyHoldFire: hfCount > 0,
+    };
+  }
+
+  public issueHoldFire(mode: 'toggle' | 'on' | 'off' = 'toggle'): void {
+    const infIds = this.getSelectedEntityIdsOfKind(UnitKind.Infantry);
+    const selBldg = this.selectedBuildingId > 0 ? this.findBuildingById(this.selectedBuildingId) : null;
+    const isCivBldg =
+      selBldg !== null &&
+      (selBldg.kind === BuildingKind.CivilianSmall || selBldg.kind === BuildingKind.CivilianLarge);
+    if (infIds.length === 0 && !isCivBldg) return;
+
+    const param0 = mode === 'on' ? 1 : mode === 'off' ? 2 : 0;
+    if (infIds.length > 0) {
+      const state = this.getSelectedInfantryHoldFireState();
+      const nextEnable = mode === 'on' ? true : mode === 'off' ? false : !state.allHoldFire;
+      const u32 = this.views.unitsU32;
+      for (let i = 0; i < this.selectedCount; i++) {
+        const base = this.selectedIndices[i] * UNIT_STRIDE_WORDS;
+        if (((u32[base + UnitWord.MetaPacked] & 0xff) as UnitKind) !== UnitKind.Infantry) continue;
+        if (nextEnable) {
+          u32[base + UnitWord.Flags] |= UnitFlags.HoldFire;
+        } else {
+          u32[base + UnitWord.Flags] &= ~UnitFlags.HoldFire;
+        }
+      }
+    }
+
+    if (this.externalSink) {
+      this.externalSink.sendHoldFire(infIds, param0);
+      return;
+    }
+    this.pushCommand(CommandType.HoldFire, CommandFlags.None, 0, param0);
+  }
+
+  public issueRepairUnit(targetUnitId: number, x: number, z: number, shiftQueue = false): boolean {
+    const engineers = this.getSelectedEntityIdsOfKind(UnitKind.Engineer);
+    if (engineers.length === 0 || targetUnitId <= 0) return false;
+    for (let i = 0; i < engineers.length; i++) {
+      this.setOrderTargetForEntity(engineers[i], x, z, shiftQueue);
+    }
+    if (this.externalSink) {
+      this.externalSink.sendRepairUnit(engineers, targetUnitId, shiftQueue);
+      return true;
+    }
+    return this.pushCommand(
+      CommandType.RepairUnit,
+      shiftQueue ? CommandFlags.ShiftQueue : CommandFlags.None,
+      targetUnitId,
+      0,
+      x,
+      z,
+      0,
+      0
+    );
+  }
+
+  public issueRepairAtBuilding(
+    buildingId: number,
+    x = 0,
+    z = 0,
+    shiftQueue = false
+  ): boolean {
+    const b = buildingId > 0 ? this.findBuildingById(buildingId) : null;
+    const unitIds =
+      b?.kind === BuildingKind.Factory
+        ? this.getSelectedEntityIdsOfKind(UnitKind.Tank)
+        : b?.kind === BuildingKind.Helipad
+          ? this.getSelectedEntityIdsOfKind(UnitKind.Helicopter)
+          : [
+              ...this.getSelectedEntityIdsOfKind(UnitKind.Tank),
+              ...this.getSelectedEntityIdsOfKind(UnitKind.Helicopter),
+            ];
+    if (unitIds.length === 0) return false;
+    const tx = b ? b.x : x;
+    const tz = b ? b.z : z;
+    if (b || (tx !== 0 || tz !== 0)) {
+      for (let i = 0; i < unitIds.length; i++) {
+        this.setOrderTargetForEntity(unitIds[i], tx, tz, shiftQueue);
+      }
+    }
+    if (this.externalSink) {
+      this.externalSink.sendRepairAtBuilding(unitIds, buildingId, shiftQueue);
+      return true;
+    }
+    return this.pushCommand(
+      CommandType.RepairAtBuilding,
+      shiftQueue ? CommandFlags.ShiftQueue : CommandFlags.None,
+      buildingId,
+      0,
+      tx,
+      tz,
+      0,
+      0
+    );
+  }
+
+  public issueEjectDocked(buildingId: number): void {
+    if (this.externalSink) {
+      this.externalSink.sendEjectDocked(buildingId);
+      return;
+    }
+    this.pushCommand(CommandType.EjectDocked, CommandFlags.None, buildingId);
   }
 
   public issueGarrison(buildingId: number, x: number, z: number, shiftQueue = false): boolean {

@@ -51,7 +51,11 @@ interface ExplosionSlot {
 }
 
 const MAX_HEALTH_BARS = 2048;
-const MAX_GROUP_BADGES = 1024;
+const MAX_GROUP_BADGES = 2048;
+const MAX_CREDIT_POPUPS = 24;
+const BADGE_ATLAS_COLS = 12;
+export const BADGE_HOLD_FIRE = 10;
+export const BADGE_LOF_BLOCKED = 11;
 const MAX_EXPLOSIONS = 128;
 const MAX_MUZZLE_FLASHES = 96;
 const MAX_SMOKE_PUFFS = 256;
@@ -102,20 +106,17 @@ interface WeldSparkSlot {
 
 function createGroupBadgeAtlas(): THREE.CanvasTexture {
   const cell = 64;
-  const cols = 10;
+  const cols = BADGE_ATLAS_COLS;
   const canvas = document.createElement('canvas');
   canvas.width = cell * cols;
   canvas.height = cell;
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  for (let d = 0; d < cols; d++) {
-    const ox = d * cell;
+  const drawRoundedBg = (ox: number, fill: string, stroke: string) => {
     const pad = 5;
     const w = cell - pad * 2;
     const r = 10;
-
-    ctx.save();
     ctx.beginPath();
     ctx.moveTo(ox + pad + r, pad);
     ctx.lineTo(ox + pad + w - r, pad);
@@ -127,18 +128,77 @@ function createGroupBadgeAtlas(): THREE.CanvasTexture {
     ctx.lineTo(ox + pad, pad + r);
     ctx.quadraticCurveTo(ox + pad, pad, ox + pad + r, pad);
     ctx.closePath();
-
-    ctx.fillStyle = '#0b121c';
+    ctx.fillStyle = fill;
     ctx.fill();
     ctx.lineWidth = 4.5;
-    ctx.strokeStyle = '#ffd43b';
+    ctx.strokeStyle = stroke;
     ctx.stroke();
+  };
 
+  for (let d = 0; d < 10; d++) {
+    const ox = d * cell;
+    ctx.save();
+    drawRoundedBg(ox, '#0b121c', '#ffd43b');
     ctx.fillStyle = '#ffffff';
     ctx.font = '900 38px "JetBrains Mono", ui-monospace, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(String(d), ox + cell * 0.5, cell * 0.52);
+    ctx.restore();
+  }
+
+  // Cell 10: Infantry Hold-Fire / Ambush indicator (muted amber cease-fire reticle pip)
+  {
+    const ox = BADGE_HOLD_FIRE * cell;
+    const cx = ox + cell * 0.5;
+    const cy = cell * 0.5;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, 22, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(13, 19, 28, 0.94)';
+    ctx.fill();
+    ctx.lineWidth = 4.5;
+    ctx.strokeStyle = '#e5a93c';
+    ctx.stroke();
+
+    // Inner muted-amber cease-fire dot + crisp diagonal bar
+    ctx.beginPath();
+    ctx.arc(cx, cy, 7.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#e5a93c';
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(cx - 13, cy + 13);
+    ctx.lineTo(cx + 13, cy - 13);
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#ffe3a3';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Cell 11: LOF-Blocked friendly-fire safety amber warning badge
+  {
+    const ox = BADGE_LOF_BLOCKED * cell;
+    const cx = ox + cell * 0.5;
+    const cy = cell * 0.5;
+    ctx.save();
+    drawRoundedBg(ox, 'rgba(32, 22, 6, 0.95)', '#ffb703');
+
+    // Crisp amber prohibited-fire ring + diagonal slash
+    ctx.beginPath();
+    ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+    ctx.lineWidth = 4.5;
+    ctx.strokeStyle = '#ffb703';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx - 10.5, cy - 10.5);
+    ctx.lineTo(cx + 10.5, cy + 10.5);
+    ctx.lineWidth = 4.5;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#ffd166';
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -149,6 +209,17 @@ function createGroupBadgeAtlas(): THREE.CanvasTexture {
   tex.magFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
   return tex;
+}
+
+interface CreditPopupSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  age: number;
+  maxAge: number;
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
 }
 
 interface OrderRippleSlot {
@@ -229,6 +300,11 @@ export class VfxLayer {
   // 2b. Ground Move / Attack-Move Command Confirmation Ripples
   private readonly orderRipples: OrderRippleSlot[] = [];
   private readonly orderRippleMesh: THREE.InstancedMesh;
+
+  // 2c. Floating Gold Credit Popups (+$200 / +$250)
+  private readonly creditPopups: CreditPopupSlot[] = [];
+  private readonly creditPopupTextures = new Map<string, THREE.CanvasTexture>();
+  private creditPopupWriteIdx = 0;
 
   // 3. Build Ghost Preview
   private readonly ghostGroup = new THREE.Group();
@@ -424,8 +500,8 @@ export class VfxLayer {
         uniform vec3 uCamUp;
         varying vec2 vUv;
         void main() {
-          float d = clamp(floor(aDigit + 0.5), 0.0, 9.0);
-          vUv = vec2((d + uv.x) * 0.1, uv.y);
+          float d = clamp(floor(aDigit + 0.5), 0.0, ${BADGE_ATLAS_COLS - 1}.0);
+          vUv = vec2((d + uv.x) / ${BADGE_ATLAS_COLS}.0, uv.y);
           vec3 wp = aWorldPos
             + uCamRight * (aOffsetSize.x + position.x * aOffsetSize.z)
             + uCamUp * (aOffsetSize.y + position.y * aOffsetSize.z);
@@ -678,6 +754,31 @@ export class VfxLayer {
     this.orderRippleMesh.renderOrder = 23;
     this.group.add(this.orderRippleMesh);
 
+    // --- 2c. Floating Credit Popups Pool ---
+    for (let i = 0; i < MAX_CREDIT_POPUPS; i++) {
+      const mat = new THREE.SpriteMaterial({
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        opacity: 1,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      sprite.frustumCulled = false;
+      sprite.renderOrder = 28;
+      this.group.add(sprite);
+      this.creditPopups.push({
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        age: 0,
+        maxAge: 1.55,
+        sprite,
+        mat,
+      });
+    }
+
     // --- 3. Engineer Build Ghost ---
     this.ghostMat = new THREE.MeshBasicMaterial({
       color: 0x4ef28e,
@@ -807,6 +908,75 @@ export class VfxLayer {
     this.badgeCount++;
   }
 
+  public pushStatusBadge(
+    x: number,
+    y: number,
+    z: number,
+    rightOffset: number,
+    upOffset: number,
+    worldSize: number,
+    badgeIndex: number
+  ): void {
+    if (this.badgeCount >= MAX_GROUP_BADGES || badgeIndex < 10 || badgeIndex >= BADGE_ATLAS_COLS) return;
+    const i3 = this.badgeCount * 3;
+    this.badgePosBuf[i3] = x;
+    this.badgePosBuf[i3 + 1] = y;
+    this.badgePosBuf[i3 + 2] = z;
+    this.badgeOffsetSizeBuf[i3] = rightOffset;
+    this.badgeOffsetSizeBuf[i3 + 1] = upOffset;
+    this.badgeOffsetSizeBuf[i3 + 2] = worldSize;
+    this.badgeDigitBuf[this.badgeCount] = badgeIndex;
+    this.badgeCount++;
+  }
+
+  private getCreditPopupTexture(label: string): THREE.CanvasTexture {
+    const cached = this.creditPopupTextures.get(label);
+    if (cached) return cached;
+    const canvas = document.createElement('canvas');
+    canvas.width = 192;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.font = '900 40px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = 'rgba(8, 12, 18, 0.94)';
+    ctx.strokeText(label, 96, 34);
+    ctx.fillStyle = '#ffd43b';
+    ctx.fillText(label, 96, 34);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    if (this.creditPopupTextures.size < 32) {
+      this.creditPopupTextures.set(label, tex);
+    }
+    return tex;
+  }
+
+  public spawnCreditPopup(x: number, y: number, z: number, amount: number): void {
+    const rounded = Math.round(amount);
+    if (rounded <= 0) return;
+    const slot = this.creditPopups[this.creditPopupWriteIdx];
+    this.creditPopupWriteIdx = (this.creditPopupWriteIdx + 1) % MAX_CREDIT_POPUPS;
+    const label = `+$${rounded}`;
+    slot.active = true;
+    slot.x = x;
+    slot.y = Math.max(0.4, y) + 1.8;
+    slot.z = z;
+    slot.age = 0;
+    slot.maxAge = 1.55;
+    slot.mat.map = this.getCreditPopupTexture(label);
+    slot.mat.opacity = 1;
+    slot.mat.needsUpdate = true;
+    slot.sprite.position.set(slot.x, slot.y, slot.z);
+    slot.sprite.visible = true;
+  }
+
   public pushBar(
     x: number,
     y: number,
@@ -915,6 +1085,10 @@ export class VfxLayer {
     for (let i = 0; i < MAX_MUZZLE_FLASHES; i++) this.muzzleFlashes[i].active = false;
     for (let i = 0; i < MAX_SMOKE_PUFFS; i++) this.smokePuffs[i].active = false;
     for (let i = 0; i < MAX_WELD_SPARKS; i++) this.weldSparks[i].active = false;
+    for (let i = 0; i < MAX_CREDIT_POPUPS; i++) {
+      this.creditPopups[i].active = false;
+      this.creditPopups[i].sprite.visible = false;
+    }
   }
 
   public spawnTreadTrack(x: number, y: number, z: number, rotY: number): void {
@@ -1330,6 +1504,27 @@ export class VfxLayer {
     if (nRip > 0) {
       this.orderRippleMesh.instanceMatrix.needsUpdate = true;
       if (this.orderRippleMesh.instanceColor) this.orderRippleMesh.instanceColor.needsUpdate = true;
+    }
+
+    // 1d. Step Floating Gold Credit Popups (dt === 0 when paused -> frozen cleanly!)
+    const popupBaseH = Math.max(1.15, Math.min(3.4, frustumHalfH * 0.052));
+    for (let i = 0; i < MAX_CREDIT_POPUPS; i++) {
+      const p = this.creditPopups[i];
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.maxAge) {
+        p.active = false;
+        p.sprite.visible = false;
+        continue;
+      }
+      p.y += dt * 2.15;
+      const t = p.age / p.maxAge;
+      const popScale = t < 0.12 ? 0.78 + (t / 0.12) * 0.28 : 1.0;
+      const alpha = t > 0.65 ? Math.max(0, 1.0 - (t - 0.65) / 0.35) : 1.0;
+      p.mat.opacity = alpha;
+      p.sprite.position.set(p.x, p.y, p.z);
+      p.sprite.scale.set(popupBaseH * 3.0 * popScale, popupBaseH * popScale, 1);
+      p.sprite.visible = true;
     }
 
     // 2. Build Ghost

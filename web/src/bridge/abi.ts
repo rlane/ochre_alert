@@ -72,6 +72,9 @@ export const enum UnitFlags {
   Working = 0x0400,
   AutoRepair = 0x0800,
   AutoScrap = 0x1000,
+  HoldFire = 0x2000,
+  LofBlocked = 0x4000,
+  Docked = 0x8000,
 }
 
 export const enum BuildingKind {
@@ -92,6 +95,7 @@ export const enum BuildingFlags {
   Ruined = 0x0010,
   Selected = 0x0020,
   Capturing = 0x0040,
+  RepairingUnit = 0x0080,
 }
 
 export const enum TerrainKind {
@@ -122,6 +126,8 @@ export const enum FxEventKind {
   BuildingCollapse = 2,
   OrdnanceLaunch = 3,
   UnitDeath = 4,
+  CreditPopup = 5,
+  TacticalAlert = 6,
 }
 
 export const enum ScrapFlags {
@@ -174,6 +180,10 @@ export const enum CommandType {
   SetRally = 21,
   StartSkirmish = 22,
   SelectBuilding = 23,
+  HoldFire = 24,
+  RepairUnit = 25,
+  RepairAtBuilding = 26,
+  EjectDocked = 27,
 }
 
 export const enum CommandFlags {
@@ -475,7 +485,7 @@ export function createLocalSnapshotViews(preferShared = true): SnapshotViews {
   // Default local HUD values
   views.hudF32[HudWord.Credits] = 1500;
   views.hudF32[HudWord.IncomePerSec] = 10;
-  views.hudU32[HudWord.UnitCap] = 50;
+  views.hudU32[HudWord.UnitCap] = 120;
   views.hudU32[HudWord.WinningTeam] = 255;
   views.hudU32[HudWord.MaxFxEvents] = MAX_FX_EVENTS;
   return views;

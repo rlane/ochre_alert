@@ -137,9 +137,9 @@ export class HudOverlay {
               <span class="income-rate" id="hud-income">+10/s</span>
             </div>
           </div>
-          <div class="metric">
+          <div class="metric" title="Weighted Supply (Eng: 1, Inf: 1, Tank: 3, Heli: 4)">
             <span class="metric-label">Cap</span>
-            <span class="metric-value" id="hud-cap">0 / 50</span>
+            <span class="metric-value" id="hud-cap">0 / 120</span>
           </div>
           <div class="metric">
             <span class="metric-label">Tick</span>
@@ -195,6 +195,7 @@ export class HudOverlay {
               <div class="help-row"><kbd>Mouse Wheel</kbd><span>Zoom toward cursor</span></div>
               <div class="help-row"><kbd>Tab</kbd><span>Toggle tactical / full map</span></div>
               <div class="help-row"><kbd>H</kbd><span>Jump to base</span></div>
+              <div class="help-row"><kbd>Space</kbd><span>Jump to last alert / ping</span></div>
             </div>
             <div>
               <div class="help-section-title">Selection &amp; Control Groups</div>
@@ -211,8 +212,9 @@ export class HudOverlay {
               <div class="help-row"><kbd>RMB Drag</kbd><span>Formation line move</span></div>
               <div class="help-row"><kbd>Shift + RMB</kbd><span>Queue order</span></div>
               <div class="help-row"><kbd>F</kbd><span>Fortify infantry</span></div>
-              <div class="help-row"><kbd>U</kbd><span>Unfortify / Ungarrison</span></div>
-              <div class="help-row"><kbd>R</kbd><span>Helicopter reload at Helipad</span></div>
+              <div class="help-row"><kbd>C</kbd><span>Toggle Infantry Hold-Fire</span></div>
+              <div class="help-row"><kbd>U</kbd><span>Unfortify / Ungarrison / Eject</span></div>
+              <div class="help-row"><kbd>R</kbd><span>Helicopter reload / repair at Helipad</span></div>
               <div class="help-row"><kbd>X</kbd><span>Stop selected units</span></div>
               <div class="help-row"><kbd>E</kbd><span>Cycle friendly Engineer</span></div>
             </div>
@@ -560,10 +562,27 @@ export class HudOverlay {
         selectedBldgs.length === 1 &&
         (first.kind === BuildingKind.CivilianSmall || first.kind === BuildingKind.CivilianLarge)
       ) {
-        const cap = first.kind === BuildingKind.CivilianLarge ? 10 : 6;
+        const cap = first.kind === BuildingKind.CivilianLarge ? 12 : 6;
         pills.push(
           `<span class="unit-pill" style="border-color:#52c4ff;">Garrison: ${first.garrison} / ${cap}</span>`
         );
+      }
+
+      const dockCapableBldg = readyProds.find(
+        (b) => b.kind === BuildingKind.Factory || b.kind === BuildingKind.Helipad
+      );
+      const servicingBldg = readyProds.find(
+        (b) =>
+          (b.kind === BuildingKind.Factory || b.kind === BuildingKind.Helipad) &&
+          (b.flags & (BuildingFlags.RepairingUnit | BuildingFlags.ReloadingHeli)) !== 0
+      );
+      if (servicingBldg) {
+        const repPct = Math.round(Math.max(0, Math.min(1, servicingBldg.buildProgress)) * 100);
+        const tag =
+          servicingBldg.kind === BuildingKind.Factory
+            ? `Repairing Tank (${repPct}%)`
+            : `Servicing Heli (${repPct}%)`;
+        pills.push(`<span class="unit-pill" style="border-color:#34d399;">${tag}</span>`);
       }
 
       if (readyProds.length > 0) {
@@ -589,10 +608,19 @@ export class HudOverlay {
       const isCivilianSingle =
         selectedBldgs.length === 1 &&
         (first.kind === BuildingKind.CivilianSmall || first.kind === BuildingKind.CivilianLarge);
-      const cardKey = `b:${selectedBldgs.map((b) => b.id).join(',')}:${optSig}:${isCivilianSingle}:${totalQueueLen > 0}`;
+      const ejectTargetId = servicingBldg?.id ?? dockCapableBldg?.id ?? 0;
+      const hasDockedUnit = servicingBldg !== undefined;
+      const showEjectBtn = dockCapableBldg !== undefined;
+      const cardKey = `b:${selectedBldgs.map((b) => b.id).join(',')}:${optSig}:${isCivilianSingle}:${totalQueueLen > 0}:${showEjectBtn}:${hasDockedUnit}:${ejectTargetId}`;
       if (cardKey !== this.lastCmdCardKey) {
         this.lastCmdCardKey = cardKey;
-        this.renderBuildingCommandBar(options, totalQueueLen > 0, isCivilianSingle ? first.id : 0);
+        this.renderBuildingCommandBar(
+          options,
+          totalQueueLen > 0,
+          isCivilianSingle ? first.id : 0,
+          showEjectBtn ? ejectTargetId : 0,
+          hasDockedUnit
+        );
       }
       return;
     }
@@ -626,6 +654,7 @@ export class HudOverlay {
     let nEng = 0;
     let nInf = 0;
     let nFortified = 0;
+    let nHoldFire = 0;
     let nTank = 0;
     let nHeli = 0;
     let nHeliEmpty = 0;
@@ -641,6 +670,7 @@ export class HudOverlay {
       else if (kind === UnitKind.Infantry) {
         nInf++;
         if (flags & UnitFlags.Fortified) nFortified++;
+        if (flags & UnitFlags.HoldFire) nHoldFire++;
       } else if (kind === UnitKind.Tank) nTank++;
       else if (kind === UnitKind.Helicopter) {
         nHeli++;
@@ -655,9 +685,12 @@ export class HudOverlay {
       );
     }
     if (nInf > 0) {
-      const fortNote = nFortified > 0 ? ` (${nFortified} Fortified)` : '';
+      const notes: string[] = [];
+      if (nFortified > 0) notes.push(`${nFortified} Fortified`);
+      if (nHoldFire > 0) notes.push(nHoldFire === nInf ? 'Hold Fire' : `${nHoldFire} Hold Fire`);
+      const infNote = notes.length > 0 ? ` (${notes.join(', ')})` : '';
       pills.push(
-        `<span class="unit-pill"><span class="unit-dot" style="background:#4dabf7"></span>Infantry ×${nInf}${fortNote}</span>`
+        `<span class="unit-pill"><span class="unit-dot" style="background:#4dabf7"></span>Infantry ×${nInf}${infNote}</span>`
       );
     }
     if (nTank > 0) {
@@ -680,7 +713,8 @@ export class HudOverlay {
     }
 
     const engAuto = this.sim.getSelectedEngineerAutoState();
-    const cardKey = `u:${nEng > 0}:${nInf > 0}:${nHeli > 0}:${this.input.buildGhost.active ? this.input.buildGhost.kind : -1}:${engAuto.allAutoRepair}:${engAuto.allAutoScrap}`;
+    const infHoldFire = this.sim.getSelectedInfantryHoldFireState();
+    const cardKey = `u:${nEng > 0}:${nInf > 0}:${nHeli > 0}:${this.input.buildGhost.active ? this.input.buildGhost.kind : -1}:${engAuto.allAutoRepair}:${engAuto.allAutoScrap}:${infHoldFire.allHoldFire}`;
     if (cardKey !== this.lastCmdCardKey) {
       this.lastCmdCardKey = cardKey;
       this.renderUnitCommandBar(
@@ -688,7 +722,8 @@ export class HudOverlay {
         nInf > 0,
         nHeli > 0,
         engAuto.allAutoRepair,
-        engAuto.allAutoScrap
+        engAuto.allAutoScrap,
+        infHoldFire.allHoldFire
       );
     }
   }
@@ -696,7 +731,9 @@ export class HudOverlay {
   private renderBuildingCommandBar(
     options: readonly UnitKind[],
     hasQueuedItems: boolean,
-    civilianBuildingId: number
+    civilianBuildingId: number,
+    ejectBuildingId = 0,
+    hasDockedUnit = false
   ): void {
     const btns: string[] = [];
     for (let slot = 0; slot < options.length; slot++) {
@@ -712,6 +749,11 @@ export class HudOverlay {
       btns.push(
         `<button class="cmd-btn" id="cb-cancel-q"${hasQueuedItems ? '' : ' disabled'}>Cancel Last</button>`
       );
+      if (ejectBuildingId > 0) {
+        btns.push(
+          `<button class="cmd-btn${hasDockedUnit ? ' active' : ''}" id="cb-eject"${hasDockedUnit ? '' : ' disabled'}>[U] Eject</button>`
+        );
+      }
     } else if (civilianBuildingId > 0) {
       btns.push(`<button class="cmd-btn" id="cb-ungarrison">[U] Ungarrison</button>`);
     }
@@ -727,6 +769,11 @@ export class HudOverlay {
         this.sim.issueCancelQueueDistributed();
       }
     });
+    this.cmdBar.querySelector('#cb-eject')?.addEventListener('click', () => {
+      if (ejectBuildingId > 0 && hasDockedUnit) {
+        this.sim.issueEjectDocked(ejectBuildingId);
+      }
+    });
     this.cmdBar.querySelector('#cb-ungarrison')?.addEventListener('click', () => {
       if (civilianBuildingId > 0) {
         this.sim.issueUngarrison(civilianBuildingId);
@@ -739,7 +786,8 @@ export class HudOverlay {
     hasInf: boolean,
     hasHeli: boolean,
     autoRepairActive: boolean,
-    autoScrapActive: boolean
+    autoScrapActive: boolean,
+    holdFireActive: boolean
   ): void {
     const btns: string[] = [];
     if (hasEng) {
@@ -755,6 +803,7 @@ export class HudOverlay {
     if (hasInf) {
       btns.push(`<button class="cmd-btn" id="cb-fort">[F] Fortify</button>`);
       btns.push(`<button class="cmd-btn" id="cb-unfort">[U] Unfortify</button>`);
+      btns.push(`<button class="cmd-btn${holdFireActive ? ' active' : ''}" id="cb-hold-fire">[C] Hold Fire</button>`);
     }
     if (hasHeli) {
       btns.push(`<button class="cmd-btn" id="cb-reload">[R] Helipad Reload</button>`);
@@ -774,7 +823,8 @@ export class HudOverlay {
     });
     this.cmdBar.querySelector('#cb-fort')?.addEventListener('click', () => this.sim.issueFortify('fortify'));
     this.cmdBar.querySelector('#cb-unfort')?.addEventListener('click', () => this.sim.issueFortify('unfortify'));
-    this.cmdBar.querySelector('#cb-reload')?.addEventListener('click', () => this.sim.issueReturnToHelipad(0));
+    this.cmdBar.querySelector('#cb-hold-fire')?.addEventListener('click', () => this.sim.issueHoldFire('toggle'));
+    this.cmdBar.querySelector('#cb-reload')?.addEventListener('click', () => this.sim.issueRepairAtBuilding(0, 0, 0, false));
     this.cmdBar.querySelector('#cb-stop')?.addEventListener('click', () => this.sim.issueStop());
   }
 }

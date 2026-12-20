@@ -628,6 +628,37 @@ export class NetClient implements ExternalCommandSink {
     this.sendRaw(w.finish());
   }
 
+  public sendHoldFire(unitIds: number[], mode = 0): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.HoldFire, false);
+    w.writeU32Vec(unitIds);
+    w.writeU8(mode & 0xff); // 0=toggle, 1=on, 2=off
+    this.sendRaw(w.finish());
+  }
+
+  public sendRepairUnit(engineerIds: number[], targetUnitId: number, shiftQueue: boolean): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.RepairUnit, shiftQueue);
+    w.writeU32Vec(engineerIds);
+    w.writeU32(targetUnitId);
+    this.sendRaw(w.finish());
+  }
+
+  public sendRepairAtBuilding(
+    unitIds: number[],
+    buildingId: number,
+    shiftQueue: boolean
+  ): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.RepairAtBuilding, shiftQueue);
+    w.writeU32Vec(unitIds);
+    w.writeU32(buildingId);
+    this.sendRaw(w.finish());
+  }
+
+  public sendEjectDocked(buildingId: number): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.EjectDocked, false);
+    w.writeU32(buildingId);
+    this.sendRaw(w.finish());
+  }
+
   // --- Server -> Client Decoders (Section 5 & 6 of NET_PROTOCOL.md) ---
 
   private handleBinaryMessage(data: ArrayBuffer): void {

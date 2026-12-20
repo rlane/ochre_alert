@@ -29,7 +29,7 @@ export const enum ClientOpcode {
   SetSpectatorView = 0x0a,
 }
 
-// NetCommand Sub-Opcodes inside 0x03 PlayerCommand (0x01..0x12)
+// NetCommand Sub-Opcodes inside 0x03 PlayerCommand (0x01..0x16)
 export const enum NetCommandOpcode {
   Move = 0x01,
   FormationMove = 0x02,
@@ -49,6 +49,10 @@ export const enum NetCommandOpcode {
   CancelQueue = 0x10,
   CancelBuilding = 0x11,
   SetRally = 0x12,
+  HoldFire = 0x13,
+  RepairUnit = 0x14,
+  RepairAtBuilding = 0x15,
+  EjectDocked = 0x16,
 }
 
 // Server -> Client Opcodes (0x81..0x8F)
