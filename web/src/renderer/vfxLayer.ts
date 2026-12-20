@@ -831,16 +831,28 @@ export class VfxLayer {
       this.barMat.uniforms.uCamRight.value.copy(this.camRight);
       this.barMat.uniforms.uCamUp.value.copy(this.camUp);
       this.barGeo.instanceCount = this.barCount;
+      this.barPosAttr.clearUpdateRanges();
+      this.barPosAttr.addUpdateRange(0, this.barCount * 3);
       this.barPosAttr.needsUpdate = true;
+      this.barMetaAttr.clearUpdateRanges();
+      this.barMetaAttr.addUpdateRange(0, this.barCount * 4);
       this.barMetaAttr.needsUpdate = true;
+      this.barColorAttr.clearUpdateRanges();
+      this.barColorAttr.addUpdateRange(0, this.barCount * 3);
       this.barColorAttr.needsUpdate = true;
     }
     if (this.badgeCount > 0) {
       this.badgeMat.uniforms.uCamRight.value.copy(this.camRight);
       this.badgeMat.uniforms.uCamUp.value.copy(this.camUp);
       this.badgeGeo.instanceCount = this.badgeCount;
+      this.badgePosAttr.clearUpdateRanges();
+      this.badgePosAttr.addUpdateRange(0, this.badgeCount * 3);
       this.badgePosAttr.needsUpdate = true;
+      this.badgeOffsetSizeAttr.clearUpdateRanges();
+      this.badgeOffsetSizeAttr.addUpdateRange(0, this.badgeCount * 3);
       this.badgeOffsetSizeAttr.needsUpdate = true;
+      this.badgeDigitAttr.clearUpdateRanges();
+      this.badgeDigitAttr.addUpdateRange(0, this.badgeCount);
       this.badgeDigitAttr.needsUpdate = true;
     }
   }
@@ -1414,8 +1426,14 @@ export class VfxLayer {
     }
     this.drawGeo.setDrawRange(0, verts);
     if (verts > 0) {
-      (this.drawGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-      (this.drawGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+      const dPos = this.drawGeo.attributes.position as THREE.BufferAttribute;
+      const dCol = this.drawGeo.attributes.color as THREE.BufferAttribute;
+      dPos.clearUpdateRanges();
+      dPos.addUpdateRange(0, verts * 3);
+      dPos.needsUpdate = true;
+      dCol.clearUpdateRanges();
+      dCol.addUpdateRange(0, verts * 3);
+      dCol.needsUpdate = true;
     }
   }
 }

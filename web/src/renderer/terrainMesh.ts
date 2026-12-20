@@ -11,6 +11,8 @@ const SDF_ENCODE_RANGE = 10.0; // maps [-10..+10] -> [0..1] in splatMap.R
 
 export interface TerrainVisuals {
   group: THREE.Group;
+  terrainMesh: THREE.Mesh;
+  waterMesh: THREE.Mesh | null;
   setFoliageVisible: (visible: boolean) => void;
   syncTreeFow: (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean) => void;
   updateWaterTime: (elapsedSec: number) => void;
@@ -287,12 +289,17 @@ float tFbm(vec2 p) {
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+float tRiverSdf = 0.0;
+float tDirtMask = 0.0;
+float tRuralBankMask = 0.0;
+float tCliffW = 0.0;
+vec3 tTriW = vec3(0.0);
 {
   vec2 splatUv = (vTerrainXZ + 0.5) / uMapSize;
   vec4 splat = texture2D(uSplatMap, splatUv);
-  float riverSdf = (splat.r - 0.5) * ${(SDF_ENCODE_RANGE * 2).toFixed(1)};
+  tRiverSdf = (splat.r - 0.5) * ${(SDF_ENCODE_RANGE * 2).toFixed(1)};
   float forestW = splat.g;
-  float dirtMask = splat.b;
+  tDirtMask = splat.b;
   float seawallW = splat.a;
 
   // Dual-octave anti-tiling world-space UVs (rotated second octave kills any tile repetition!)
@@ -319,40 +326,46 @@ float tFbm(vec2 p) {
   vec3 forestCol = grassCol * vec3(0.62, 0.74, 0.64);
   vec3 groundCol = mix(grassCol, forestCol, smoothstep(0.15, 0.82, forestW) * 0.78);
 
-  // 3. Organic Earth / Dirt Clearings & Subtle Meadow Wear
-  vec3 dNear = texture2D(uDirtTex, vTerrainXZ * 0.105).rgb;
-  vec3 dFar = texture2D(uDirtTex, uvRot * 1.35).rgb;
-  vec3 dirtCol = mix(dNear, dFar, 0.32);
-  float organicDirt = smoothstep(0.76, 0.94, tFbm(vTerrainXZ * 0.055 + vec2(41.2, 17.8))) * 0.32;
-  float dirtW = clamp(max(dirtMask * 0.88, organicDirt * (1.0 - forestW)), 0.0, 0.90);
-  groundCol = mix(groundCol, dirtCol, dirtW);
+  // 3. Organic Earth / Dirt Clearings & Subtle Meadow Wear (only sample dirt textures where visible!)
+  float organicDirt = forestW < 0.995
+    ? smoothstep(0.76, 0.94, tFbm(vTerrainXZ * 0.055 + vec2(41.2, 17.8))) * 0.32
+    : 0.0;
+  float dirtW = clamp(max(tDirtMask * 0.88, organicDirt * (1.0 - forestW)), 0.0, 0.90);
+  if (dirtW > 0.005) {
+    vec3 dNear = texture2D(uDirtTex, vTerrainXZ * 0.105).rgb;
+    vec3 dFar = texture2D(uDirtTex, uvRot * 1.35).rgb;
+    vec3 dirtCol = mix(dNear, dFar, 0.32);
+    groundCol = mix(groundCol, dirtCol, dirtW);
+  }
 
   // 4. Smooth SDF Rural Sandy/Pebble Riverbank + Crisp Wet-Sand Waterline Rim (Ticket 5!)
-  vec3 bankCol = texture2D(uBankTex, vTerrainXZ * 0.145).rgb;
-  float shoreFbm = (tFbm(vTerrainXZ * 0.78 + vec2(3.1, 7.4)) - 0.5) * 0.24;
-  float bankNoise = (medPatch - 0.5) * 0.45 + shoreFbm;
-  float ruralBankMask = (1.0 - smoothstep(0.25, 0.65, seawallW));
-  float sandOuter = smoothstep(2.55, 0.48, riverSdf + bankNoise) * ruralBankMask;
-  // Crisp narrow wet-sand waterline rim (sdf in [0.0..0.44]) grounding water into dry beach!
-  float wetSandRim = smoothstep(0.46, 0.02, riverSdf + shoreFbm * 0.75) * ruralBankMask;
-  float riverbedDark = smoothstep(0.05, -0.35, riverSdf) * ruralBankMask;
-  groundCol = mix(groundCol, bankCol, sandOuter * 0.94);
-  groundCol *= mix(1.0, 0.62, wetSandRim * 0.85);
-  groundCol *= mix(1.0, 0.58, riverbedDark);
+  tRuralBankMask = 1.0 - smoothstep(0.25, 0.65, seawallW);
+  if (tRuralBankMask > 0.005 && tRiverSdf < 2.95) {
+    vec3 bankCol = texture2D(uBankTex, vTerrainXZ * 0.145).rgb;
+    float shoreFbm = (tFbm(vTerrainXZ * 0.78 + vec2(3.1, 7.4)) - 0.5) * 0.24;
+    float bankNoise = (medPatch - 0.5) * 0.45 + shoreFbm;
+    float sandOuter = smoothstep(2.55, 0.48, tRiverSdf + bankNoise) * tRuralBankMask;
+    // Crisp narrow wet-sand waterline rim (sdf in [0.0..0.44]) grounding water into dry beach!
+    float wetSandRim = smoothstep(0.46, 0.02, tRiverSdf + shoreFbm * 0.75) * tRuralBankMask;
+    float riverbedDark = smoothstep(0.05, -0.35, tRiverSdf) * tRuralBankMask;
+    groundCol = mix(groundCol, bankCol, sandOuter * 0.94);
+    groundCol *= mix(1.0, 0.62, wetSandRim * 0.85);
+    groundCol *= mix(1.0, 0.58, riverbedDark);
+  }
 
   // 5. True Triplanar Striated Rocky Cliffs (ZERO horizontal UV stretching at ANY azimuth!)
   float slope = clamp(1.0 - vWorldNorm.y, 0.0, 1.0);
-  float cliffW = smoothstep(0.08, 0.25, slope);
-  if (cliffW > 0.005) {
-    vec3 triW = pow(abs(vWorldNorm), vec3(4.0));
-    triW /= max(0.0001, triW.x + triW.y + triW.z);
+  tCliffW = smoothstep(0.08, 0.25, slope);
+  if (tCliffW > 0.005) {
+    tTriW = pow(abs(vWorldNorm), vec3(4.0));
+    tTriW /= max(0.0001, tTriW.x + tTriW.y + tTriW.z);
     vec3 cX = texture2D(uCliffTex, vec2(vTerrainXZ.y * 0.145, vTerrainY * 0.28)).rgb;
     vec3 cY = texture2D(uCliffTex, vTerrainXZ * 0.13).rgb;
     vec3 cZ = texture2D(uCliffTex, vec2(vTerrainXZ.x * 0.145, vTerrainY * 0.28)).rgb;
-    vec3 cliffCol = cX * triW.x + cY * triW.y + cZ * triW.z;
+    vec3 cliffCol = cX * tTriW.x + cY * tTriW.y + cZ * tTriW.z;
     // Slight warm talus skirt at cliff bottom + deep crevice contrast on steepest faces
     cliffCol *= mix(1.08, 0.78, smoothstep(0.28, 0.75, slope));
-    groundCol = mix(groundCol, cliffCol, cliffW);
+    groundCol = mix(groundCol, cliffCol, tCliffW);
   }
 
   // Subtle ambient elevation shading (slightly brighter high plateaus, deeper river valleys)
@@ -366,42 +379,39 @@ float tFbm(vec2 p) {
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
 {
-  vec2 splatUvN = (vTerrainXZ + 0.5) / uMapSize;
-  vec4 splatN = texture2D(uSplatMap, splatUvN);
-  float riverSdfN = (splatN.r - 0.5) * ${(SDF_ENCODE_RANGE * 2).toFixed(1)};
-  float dirtMaskN = splatN.b;
-  float seawallWN = splatN.a;
+  vec3 tNorm = (texture2D(uGrassNorm, vTerrainXZ * 0.088).xyz * 2.0 - 1.0) * 0.42;
 
-  vec3 nGrass = texture2D(uGrassNorm, vTerrainXZ * 0.088).xyz * 2.0 - 1.0;
-  vec3 nDirt = texture2D(uDirtNorm, vTerrainXZ * 0.105).xyz * 2.0 - 1.0;
-  vec3 nBank = texture2D(uBankNorm, vTerrainXZ * 0.145).xyz * 2.0 - 1.0;
-  // Triplanar cliff rock normal sampling matching triplanar albedo (ZERO stretched normal seams!)
-  vec3 triWN = pow(abs(vWorldNorm), vec3(4.0));
-  triWN /= max(0.0001, triWN.x + triWN.y + triWN.z);
-  vec3 ncX = texture2D(uCliffNorm, vec2(vTerrainXZ.y * 0.145, vTerrainY * 0.28)).xyz * 2.0 - 1.0;
-  vec3 ncY = texture2D(uCliffNorm, vTerrainXZ * 0.13).xyz * 2.0 - 1.0;
-  vec3 ncZ = texture2D(uCliffNorm, vec2(vTerrainXZ.x * 0.145, vTerrainY * 0.28)).xyz * 2.0 - 1.0;
-  vec3 nCliff = ncX * triWN.x + ncY * triWN.y + ncZ * triWN.z;
+  if (tDirtMask > 0.005) {
+    vec3 nDirt = texture2D(uDirtNorm, vTerrainXZ * 0.105).xyz * 2.0 - 1.0;
+    tNorm = mix(tNorm, nDirt * 0.58, clamp(tDirtMask, 0.0, 0.9));
+  }
 
-  float ruralBankN = smoothstep(2.4, 0.4, riverSdfN) * (1.0 - smoothstep(0.25, 0.65, seawallWN));
-  float slopeN = clamp(1.0 - vWorldNorm.y, 0.0, 1.0);
-  float cliffWN = smoothstep(0.08, 0.25, slopeN);
+  float ruralBankN = smoothstep(2.4, 0.4, tRiverSdf) * tRuralBankMask;
+  if (ruralBankN > 0.005) {
+    vec3 nBank = texture2D(uBankNorm, vTerrainXZ * 0.145).xyz * 2.0 - 1.0;
+    tNorm = mix(tNorm, nBank * 0.58, ruralBankN);
+  }
 
-  vec3 tNorm = mix(nGrass * 0.42, nDirt * 0.58, clamp(dirtMaskN, 0.0, 0.9));
-  tNorm = mix(tNorm, nBank * 0.58, ruralBankN);
-  tNorm = mix(tNorm, nCliff * 1.12, cliffWN);
+  // Triplanar cliff rock normal sampling matching triplanar albedo (gated on tCliffW > 0.005!)
+  if (tCliffW > 0.005) {
+    vec3 ncX = texture2D(uCliffNorm, vec2(vTerrainXZ.y * 0.145, vTerrainY * 0.28)).xyz * 2.0 - 1.0;
+    vec3 ncY = texture2D(uCliffNorm, vTerrainXZ * 0.13).xyz * 2.0 - 1.0;
+    vec3 ncZ = texture2D(uCliffNorm, vec2(vTerrainXZ.x * 0.145, vTerrainY * 0.28)).xyz * 2.0 - 1.0;
+    vec3 nCliff = ncX * tTriW.x + ncY * tTriW.y + ncZ * tTriW.z;
+    tNorm = mix(tNorm, nCliff * 1.12, tCliffW);
+  }
 
   // Convert tangent perturbation into view-space normal cleanly (triplanar cliff Y relief!)
   vec3 worldPerturb = normalize(vWorldNorm + vec3(
     tNorm.x * 0.50,
-    tNorm.y * 0.54 * cliffWN,
-    tNorm.y * 0.50 * (1.0 - cliffWN * 0.65)
+    tNorm.y * 0.54 * tCliffW,
+    tNorm.y * 0.50 * (1.0 - tCliffW * 0.65)
   ));
   normal = normalize((viewMatrix * vec4(worldPerturb, 0.0)).xyz);
 }`
       );
   };
-  terrainMat.customProgramCacheKey = () => 'ochre-ra2-splat-terrain-v3';
+  terrainMat.customProgramCacheKey = () => 'ochre-ra2-splat-terrain-v4';
   ownedMats.push(terrainMat);
 
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
@@ -421,6 +431,7 @@ float tFbm(vec2 p) {
 
   // Single lightweight water plane over the map, fragment-clipped seamlessly to riverSdf <= 0.35!
   // Only renders if the map actually contains river cells (`minSdf < 0.2`).
+  let waterMesh: THREE.Mesh | null = null;
   let minSdf = 99;
   for (let i = 0; i < nCells; i++) {
     if (riverSdf[i] < minSdf) minSdf = riverSdf[i];
@@ -526,7 +537,7 @@ float tFbm(vec2 p) {
     });
     ownedMats.push(waterMat);
 
-    const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+    waterMesh = new THREE.Mesh(waterGeo, waterMat);
     waterMesh.renderOrder = 0;
     group.add(waterMesh);
   }
@@ -557,6 +568,8 @@ float tFbm(vec2 p) {
 
   return {
     group,
+    terrainMesh,
+    waterMesh,
     setFoliageVisible: foliage.setCanopyVisible,
     syncTreeFow: foliage.syncFow,
     updateWaterTime: (elapsedSec: number) => {

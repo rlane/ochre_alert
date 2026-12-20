@@ -15,6 +15,7 @@ import { SimBridge, type PathingTelemetryReport } from './bridge/simBridge';
 import { InputController } from './input/inputController';
 import { NetClient } from './net/netClient';
 import { ReplayPlayer } from './net/replayPlayer';
+import type { GpuPerfStats } from './renderer/gpuTimer';
 import { SceneRenderer } from './renderer/sceneRenderer';
 import type { PingKind } from './renderer/vfxLayer';
 import { HudOverlay } from './ui/hud';
@@ -74,8 +75,11 @@ export interface RendererPerfStats {
   geometries: number;
   textures: number;
   renderMs: { p50: number; p95: number; p99: number; last: number };
+  gpuMs: GpuPerfStats;
   simStepMs: { p50: number; p95: number; p99: number; last: number };
   fps: number;
+  pixelRatio: number;
+  canvasSize: { width: number; height: number };
   jsHeapMB: number | null;
   unitCount: number;
   buildingCount: number;
@@ -736,8 +740,11 @@ async function bootstrap(): Promise<void> {
       geometries: info.memory.geometries,
       textures: info.memory.textures,
       renderMs: computePercentiles(renderMsRing, perfSampleCount, lastRenderDurMs),
+      gpuMs: sceneRenderer.gpuTimer.getStats(),
       simStepMs: computePercentiles(simStepMsRing, perfSampleCount, lastSimDurMs),
       fps: hud.getDisplayedFps(),
+      pixelRatio: sceneRenderer.renderer.getPixelRatio(),
+      canvasSize: { width: canvas.width, height: canvas.height },
       jsHeapMB,
       unitCount: sim.getUnitCount(),
       buildingCount: sim.getBuildingCount(),

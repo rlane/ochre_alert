@@ -18,7 +18,7 @@ export class FowOverlay {
 
   private readonly width: number;
   private readonly height: number;
-  private readonly rgba: Uint8Array<ArrayBuffer>;
+  private readonly fogAlpha: Uint8Array<ArrayBuffer>;
   private readonly texture: THREE.DataTexture;
   private readonly material: THREE.ShaderMaterial;
   private lastChecksum = -1;
@@ -26,28 +26,21 @@ export class FowOverlay {
   constructor(mapWidth: number, mapHeight: number, heights: Float32Array) {
     this.width = mapWidth;
     this.height = mapHeight;
-    this.rgba = new Uint8Array(mapWidth * mapHeight * 4);
-
-    // Initialize fully visible (alpha = 0) until first fowGrid sync
-    for (let i = 0; i < mapWidth * mapHeight; i++) {
-      const o = i * 4;
-      this.rgba[o] = 0;
-      this.rgba[o + 1] = 0;
-      this.rgba[o + 2] = 0;
-      this.rgba[o + 3] = 0;
-    }
+    // Single-channel R8 texture (4x smaller GPU cache footprint for the 13-tap filter!)
+    this.fogAlpha = new Uint8Array(mapWidth * mapHeight);
 
     this.texture = new THREE.DataTexture(
-      this.rgba,
+      this.fogAlpha,
       mapWidth,
       mapHeight,
-      THREE.RGBAFormat,
+      THREE.RedFormat,
       THREE.UnsignedByteType
     );
     this.texture.minFilter = THREE.LinearFilter;
     this.texture.magFilter = THREE.LinearFilter;
     this.texture.wrapS = THREE.ClampToEdgeWrapping;
     this.texture.wrapT = THREE.ClampToEdgeWrapping;
+    this.texture.unpackAlignment = 1;
     this.texture.flipY = false;
     this.texture.needsUpdate = true;
 
@@ -128,24 +121,24 @@ export class FowOverlay {
           vec2 t2 = uTexelSize * 1.72;
           vec2 td = uTexelSize * 0.88;
 
-          float a = texture2D(uFowTex, vUv).a * 0.22;
-          a += texture2D(uFowTex, vUv + vec2( t1.x,  0.0)).a * 0.095;
-          a += texture2D(uFowTex, vUv + vec2(-t1.x,  0.0)).a * 0.095;
-          a += texture2D(uFowTex, vUv + vec2( 0.0,  t1.y)).a * 0.095;
-          a += texture2D(uFowTex, vUv + vec2( 0.0, -t1.y)).a * 0.095;
-          a += texture2D(uFowTex, vUv + vec2( td.x,  td.y)).a * 0.065;
-          a += texture2D(uFowTex, vUv + vec2(-td.x,  td.y)).a * 0.065;
-          a += texture2D(uFowTex, vUv + vec2( td.x, -td.y)).a * 0.065;
-          a += texture2D(uFowTex, vUv + vec2(-td.x, -td.y)).a * 0.065;
-          a += texture2D(uFowTex, vUv + vec2( t2.x,  0.0)).a * 0.035;
-          a += texture2D(uFowTex, vUv + vec2(-t2.x,  0.0)).a * 0.035;
-          a += texture2D(uFowTex, vUv + vec2( 0.0,  t2.y)).a * 0.035;
-          a += texture2D(uFowTex, vUv + vec2( 0.0, -t2.y)).a * 0.035;
+          float a = texture2D(uFowTex, vUv).r * 0.22;
+          a += texture2D(uFowTex, vUv + vec2( t1.x,  0.0)).r * 0.095;
+          a += texture2D(uFowTex, vUv + vec2(-t1.x,  0.0)).r * 0.095;
+          a += texture2D(uFowTex, vUv + vec2( 0.0,  t1.y)).r * 0.095;
+          a += texture2D(uFowTex, vUv + vec2( 0.0, -t1.y)).r * 0.095;
+          a += texture2D(uFowTex, vUv + vec2( td.x,  td.y)).r * 0.065;
+          a += texture2D(uFowTex, vUv + vec2(-td.x,  td.y)).r * 0.065;
+          a += texture2D(uFowTex, vUv + vec2( td.x, -td.y)).r * 0.065;
+          a += texture2D(uFowTex, vUv + vec2(-td.x, -td.y)).r * 0.065;
+          a += texture2D(uFowTex, vUv + vec2( t2.x,  0.0)).r * 0.035;
+          a += texture2D(uFowTex, vUv + vec2(-t2.x,  0.0)).r * 0.035;
+          a += texture2D(uFowTex, vUv + vec2( 0.0,  t2.y)).r * 0.035;
+          a += texture2D(uFowTex, vUv + vec2( 0.0, -t2.y)).r * 0.035;
 
-          // Subtle organic mist contour breaks up any residual grid alignment along 45° edges
-          float mist = (fNoise(vWorldXZ * 0.55) - 0.5) * 0.055;
           // Preserve strict 0.0 in open live vision and strict 1.0 in deep Unexplored (zero ghost bleed!)
           float edgeMask = smoothstep(0.02, 0.14, a) * smoothstep(0.995, 0.88, a);
+          // Only evaluate procedural mist noise on actual fog/shroud transition edges
+          float mist = edgeMask > 0.001 ? (fNoise(vWorldXZ * 0.55) - 0.5) * 0.055 : 0.0;
           float alpha = clamp(a + mist * edgeMask, 0.0, 1.0);
           // Snap deep Unexplored to exact 1.0 opacity so zero bridges/seawalls ever bleed through
           if (alpha > 0.94) alpha = 1.0;
@@ -206,14 +199,13 @@ export class FowOverlay {
     let anyDark = false;
     for (let i = 0; i < total; i++) {
       const state = fowGrid[i] as FowState;
-      const o = i * 4;
       if (state === FowState.Visible) {
-        this.rgba[o + 3] = 0;
+        this.fogAlpha[i] = 0;
       } else if (state === FowState.Shroud) {
-        this.rgba[o + 3] = 136; // Dimmed explored shroud
+        this.fogAlpha[i] = 136; // Dimmed explored shroud
         anyDark = true;
       } else {
-        this.rgba[o + 3] = 255; // Strictly opaque unexplored dark navy fog
+        this.fogAlpha[i] = 255; // Strictly opaque unexplored dark navy fog
         anyDark = true;
       }
     }
