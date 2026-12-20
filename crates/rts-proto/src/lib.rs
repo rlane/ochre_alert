@@ -1,11 +1,17 @@
 //! Binary network protocol, quantization, Fog-of-War filtering, and delta snapshot codec
 //! for **Ochre Alert** (`docs/NET_PROTOCOL.md`).
 
+pub mod bug_report;
 pub mod codec;
 pub mod delta;
 pub mod fow;
 pub mod messages;
 pub mod quant;
+
+pub use bug_report::{
+    decode_base64, encode_base64, BugReportBundle, BugReportCommand, BugReportInitialSetup,
+    BugReportSelectionEvent, BugReportSimCommand, BUG_REPORT_FORMAT_ID, BUG_REPORT_FORMAT_VERSION,
+};
 
 pub use codec::{ProtoError, WireReader, WireWriter};
 pub use delta::{
@@ -1058,5 +1064,141 @@ mod tests {
             }
             other => panic!("unexpected variant: {other:?}"),
         }
+    }
+
+    #[test]
+    fn production_progress_replicates_to_allies_and_masks_from_enemies() {
+        use rts_sim::types::BLDG_FLAG_PRODUCING;
+
+        let w = 64u16;
+        let h = 64u16;
+        let fow = vec![FowState::Visible as u8; (w as usize) * (h as usize)];
+
+        let barracks = QuantizedBuilding {
+            entity_id: 500,
+            kind: BuildingKind::Barracks as u8,
+            team: 0,
+            owner: 0,
+            pos_x: quantize_coord(12.0),
+            pos_z: quantize_coord(12.0),
+            pos_y: 0,
+            hp: 4000,
+            build_progress: 255,
+            garrison_count: quantize_ratio(0.6), // active production progress
+            flags: BLDG_FLAG_ALIVE | BLDG_FLAG_PRODUCING,
+            footprint_x: 4,
+            footprint_z: 4,
+        };
+
+        let mut world = OmniscientTickView {
+            tick: 10,
+            map_width: w,
+            map_height: h,
+            buildings: vec![barracks],
+            ..Default::default()
+        };
+
+        // Friendly / teammate viewer (player 2 on team 0) sees live production progress + flag
+        let mut ally_enc = ClientDeltaEncoder::new(2, 0);
+        let ally_base = ally_enc.build_baseline(&world, &fow);
+        let mut ally_view = ClientViewState::default();
+        ally_view.apply_baseline(&ally_base).unwrap();
+        let ab = ally_view.buildings[&500];
+        assert_ne!(ab.flags & BLDG_FLAG_PRODUCING, 0);
+        assert_eq!(ab.garrison_count, quantize_ratio(0.6));
+
+        // Enemy viewer (player 1 on team 1) with live vision MUST NOT see enemy production progress or flag
+        let mut enemy_enc = ClientDeltaEncoder::new(1, 1);
+        let enemy_base = enemy_enc.build_baseline(&world, &fow);
+        let mut enemy_view = ClientViewState::default();
+        enemy_view.apply_baseline(&enemy_base).unwrap();
+        let eb = enemy_view.buildings[&500];
+        assert_eq!(eb.flags & BLDG_FLAG_PRODUCING, 0);
+        assert_eq!(eb.garrison_count, 0);
+
+        // Delta update as production advances to 90%: ally sees updated byte, enemy stays masked at 0
+        world.tick = 11;
+        world.buildings[0].garrison_count = quantize_ratio(0.9);
+        let ally_delta = ally_enc.build_delta(&world, &fow);
+        ally_view.apply_delta(&ally_delta).unwrap();
+        assert_eq!(ally_view.buildings[&500].garrison_count, quantize_ratio(0.9));
+
+        let enemy_delta = enemy_enc.build_delta(&world, &fow);
+        enemy_view.apply_delta(&enemy_delta).unwrap();
+        assert_eq!(enemy_view.buildings[&500].garrison_count, 0);
+        assert_eq!(enemy_view.buildings[&500].flags & BLDG_FLAG_PRODUCING, 0);
+    }
+
+    #[test]
+    fn bug_report_bundle_and_base64_roundtrip() {
+        for len in [0usize, 1, 2, 3, 4, 5, 63, 64, 65, 255] {
+            let raw: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(37) ^ 0x5A) as u8).collect();
+            let b64 = encode_base64(&raw);
+            let back = decode_base64(&b64).expect("decode base64");
+            assert_eq!(back, raw, "base64 mismatch for len={len}");
+        }
+
+        let init_state = b"OAST-init-state-bytes";
+        let cur_state = b"OAST-current-state-bytes-12345";
+        let srv_replay = b"OAR1-zstd-blob";
+
+        let mut bundle = BugReportBundle::new(
+            "skirmish",
+            240,
+            1337,
+            256,
+            256,
+            0,
+            0,
+            BugReportInitialSetup {
+                kind: "skirmish".to_string(),
+                scenario_name: None,
+                player_count: 2,
+                team_count: 2,
+                bot_profiles: vec!["opus_med".to_string()],
+            },
+            vec![BugReportCommand {
+                tick: 12,
+                player_id: 0,
+                flags: 0,
+                command: NetCommand::Move {
+                    unit_ids: vec![1, 2],
+                    x: 42.5,
+                    z: 88.25,
+                },
+            }],
+            Some(init_state),
+            cur_state,
+            Some(srv_replay),
+            serde_json::json!({ "camera": [128.0, 128.0], "fps": 60 }),
+        );
+        bundle.replay_sim_commands.push(BugReportSimCommand {
+            tick: 12,
+            cmd_type: 1,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: 0,
+            param0: 0,
+            args: [42.5, 88.25, 0.0, 0.0],
+        });
+        bundle.selection_events.push(BugReportSelectionEvent {
+            tick: 10,
+            is_building: false,
+            ids: vec![1, 2],
+        });
+
+        let json = bundle.to_json_pretty().expect("serialize bug report");
+        let parsed = BugReportBundle::from_json(&json).expect("parse bug report");
+        assert_eq!(parsed, bundle);
+        assert_eq!(
+            parsed.decode_initial_state_bytes().unwrap().as_deref(),
+            Some(&init_state[..])
+        );
+        assert_eq!(parsed.decode_current_state_bytes().unwrap(), cur_state);
+        assert_eq!(
+            parsed.decode_server_replay_bytes().unwrap().as_deref(),
+            Some(&srv_replay[..])
+        );
     }
 }

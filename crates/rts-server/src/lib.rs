@@ -9,7 +9,8 @@ pub mod server;
 pub mod sim_adapter;
 
 pub use replay::{
-    ReplayCheckpointEntry, ReplayCommandEntry, ReplayError, ReplayHeader, ReplayMatchEnded,
-    ReplayReader, ReplayRecorder, ReplaySummary, REPLAY_MAGIC,
+    verify_bug_report_bundle, BugReportVerification, ReplayCheckpointEntry, ReplayCommandEntry,
+    ReplayError, ReplayHeader, ReplayMatchEnded, ReplayReader, ReplayRecorder, ReplaySummary,
+    REPLAY_MAGIC,
 };
 pub use server::{GameServer, ServerConfig, ServerHandle, ServerMetrics, ServerShutdownReport};

@@ -17,9 +17,10 @@ use std::io;
 use std::path::Path;
 
 use rts_proto::{
-    ClientDeltaEncoder, ClientViewState, DeltaSnapshot, FullBaselineSnapshot, MatchEndReason,
-    NetCommand, OmniscientTickView, PlayerMatchStats, PlayerRosterEntry, ProtoError, WireReader,
-    WireWriter, NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION,
+    BugReportBundle, BugReportCommand, BugReportInitialSetup, ClientDeltaEncoder, ClientViewState,
+    DeltaSnapshot, FullBaselineSnapshot, MatchEndReason, NetCommand, OmniscientTickView,
+    PlayerMatchStats, PlayerRosterEntry, ProtoError, WireReader, WireWriter, NO_PLAYER,
+    OMNISCIENT_TEAM, PROTOCOL_VERSION,
 };
 use rts_sim::World;
 
@@ -440,6 +441,69 @@ impl ReplayReader {
         Ok((world.tick, out_bytes))
     }
 
+    /// Exports a canonical `.oabug.json` [`BugReportBundle`] at `tick`, embedding the exact
+    /// `.oastate` snapshot at `tick`, the initial tick-0 checkpoint (when present), all executed
+    /// commands up to `tick`, and optionally the raw `.oareplay` stream.
+    pub fn export_bug_report_at(
+        &self,
+        tick: u32,
+        raw_replay_bytes: Option<&[u8]>,
+        client_meta: serde_json::Value,
+    ) -> Result<BugReportBundle, String> {
+        let (actual_tick, current_state) = self.extract_checkpoint_at(tick)?;
+        let initial_state = self
+            .checkpoints
+            .first()
+            .filter(|c| c.tick == 0)
+            .map(|c| c.bytes.as_slice());
+
+        let replay_commands: Vec<BugReportCommand> = self
+            .commands
+            .iter()
+            .filter(|c| c.tick < actual_tick)
+            .map(|c| BugReportCommand {
+                tick: c.tick,
+                player_id: c.player_id,
+                flags: c.flags,
+                command: c.command.clone(),
+            })
+            .collect();
+
+        let team_count = self
+            .header
+            .roster
+            .iter()
+            .map(|r| r.team_id)
+            .max()
+            .map(|m| m.saturating_add(1))
+            .unwrap_or(2)
+            .max(2);
+
+        let setup = BugReportInitialSetup {
+            kind: "multiplayer".to_string(),
+            scenario_name: None,
+            player_count: self.header.roster.len() as u8,
+            team_count,
+            bot_profiles: Vec::new(),
+        };
+
+        Ok(BugReportBundle::new(
+            "multiplayer",
+            actual_tick,
+            self.header.map_seed,
+            self.header.map_width,
+            self.header.map_height,
+            NO_PLAYER,
+            OMNISCIENT_TEAM,
+            setup,
+            replay_commands,
+            initial_state,
+            &current_state,
+            raw_replay_bytes,
+            client_meta,
+        ))
+    }
+
     /// Returns the highest tick recorded in the replay.
     pub fn last_tick(&self) -> Option<u32> {
         let kf_max = self.keyframes.last().map(|k| k.tick);
@@ -529,6 +593,90 @@ impl ReplayReader {
             match_ended: self.match_ended.is_some(),
         })
     }
+}
+
+/// Verification summary produced by [`verify_bug_report_bundle`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BugReportVerification {
+    pub mode: String,
+    pub tick: u32,
+    pub map_seed: u64,
+    pub unit_count: usize,
+    pub building_count: usize,
+    pub scrap_count: usize,
+    pub replay_command_count: usize,
+    pub replay_sim_command_count: usize,
+    pub replayed_from_initial: bool,
+    pub server_replay_verified: bool,
+}
+
+/// Validates a canonical `.oabug.json` [`BugReportBundle`]:
+/// - Restores `current_state_b64` into `rts_sim::World` and asserts tick parity.
+/// - When `initial_state_b64` is present and wire commands were recorded (without raw `SimBridge`
+///   commands), replays `replay_commands` forward to `bundle.tick` and verifies exact unit/building counts.
+/// - When `server_replay_b64` is present, verifies Zstd `.oareplay` integrity.
+pub fn verify_bug_report_bundle(bundle: &BugReportBundle) -> Result<BugReportVerification, String> {
+    let cur_bytes = bundle.decode_current_state_bytes()?;
+    let cur_world = World::from_checkpoint_bytes(&cur_bytes)
+        .map_err(|e| format!("failed to restore current_state_b64: {e}"))?;
+    if cur_world.tick != bundle.tick {
+        return Err(format!(
+            "bug report tick mismatch: metadata tick={} vs checkpoint tick={}",
+            bundle.tick, cur_world.tick
+        ));
+    }
+
+    let mut replayed_from_initial = false;
+    if bundle.replay_sim_commands.is_empty() {
+        if let Some(init_bytes) = bundle.decode_initial_state_bytes()? {
+            let mut replay_world = World::from_checkpoint_bytes(&init_bytes)
+                .map_err(|e| format!("failed to restore initial_state_b64: {e}"))?;
+            let mut cmd_idx = bundle
+                .replay_commands
+                .partition_point(|c| c.tick < replay_world.tick);
+            while replay_world.tick < bundle.tick {
+                let t = replay_world.tick;
+                while cmd_idx < bundle.replay_commands.len()
+                    && bundle.replay_commands[cmd_idx].tick == t
+                {
+                    let c = &bundle.replay_commands[cmd_idx];
+                    apply_net_command(&mut replay_world, c.player_id, c.flags, &c.command);
+                    cmd_idx += 1;
+                }
+                replay_world.step();
+            }
+            if replay_world.tick != bundle.tick {
+                return Err(format!(
+                    "replayed tick {} did not reach bundle tick {}",
+                    replay_world.tick, bundle.tick
+                ));
+            }
+            replayed_from_initial = true;
+        }
+    }
+
+    let mut server_replay_verified = false;
+    if let Some(rep_bytes) = bundle.decode_server_replay_bytes()? {
+        let reader = ReplayReader::from_zstd_bytes(&rep_bytes)
+            .map_err(|e| format!("failed to decode server_replay_b64: {e}"))?;
+        reader
+            .verify_integrity()
+            .map_err(|e| format!("embedded server replay failed integrity check: {e}"))?;
+        server_replay_verified = true;
+    }
+
+    Ok(BugReportVerification {
+        mode: bundle.mode.clone(),
+        tick: bundle.tick,
+        map_seed: bundle.map_seed,
+        unit_count: cur_world.units.len(),
+        building_count: cur_world.buildings.len(),
+        scrap_count: cur_world.scrap.len(),
+        replay_command_count: bundle.replay_commands.len(),
+        replay_sim_command_count: bundle.replay_sim_commands.len(),
+        replayed_from_initial,
+        server_replay_verified,
+    })
 }
 
 #[cfg(test)]
@@ -714,5 +862,22 @@ mod tests {
             w14.step();
         }
         assert_eq!(w14.tick, 24);
+
+        // 3. Export canonical .oabug.json BugReportBundle at tick 14 and verify round-trip + replay
+        let bundle = reader
+            .export_bug_report_at(
+                14,
+                Some(&zstd_bytes),
+                serde_json::json!({ "note": "unit test bug report" }),
+            )
+            .expect("export bug report");
+        let json = bundle.to_json_pretty().expect("serialize bug report");
+        let reparsed = BugReportBundle::from_json(&json).expect("reparse bug report");
+        let verified = verify_bug_report_bundle(&reparsed).expect("verify bug report");
+        assert_eq!(verified.tick, 14);
+        assert_eq!(verified.map_seed, 555);
+        assert!(verified.replayed_from_initial);
+        assert!(verified.server_replay_verified);
+        assert_eq!(verified.replay_command_count, 1);
     }
 }

@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rts_sim::types::{
-    BuildingKind, FowState, BLDG_FLAG_CAPTURING, BLDG_FLAG_SELECTED, NEUTRAL_ID,
-    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_REVEALED, UNIT_FLAG_SELECTED,
-    UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
+    BuildingKind, FowState, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_SELECTED,
+    NEUTRAL_ID, UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_REVEALED,
+    UNIT_FLAG_SELECTED, UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
 };
 
 use crate::codec::ProtoError;
@@ -195,6 +195,10 @@ pub fn sanitize_unit_for_viewer(mut u: QuantizedUnit, viewer_team: u8) -> Quanti
 ///   infantry should not be leaked.
 /// - For `OilDerrick` (`kind == 5`): preserves `garrison_count` (which encodes `capture_team`),
 ///   `build_progress` (`capture_progress`), and `BLDG_FLAG_CAPTURING` when visible/owned.
+/// - For production buildings (`Barracks`/`Factory`/`Helipad`): preserves `garrison_count`
+///   (which encodes active production progress `0..=255`) and `BLDG_FLAG_PRODUCING` for friendly
+///   and omniscient viewers, while masking both to `0` for opposing teams so enemy production
+///   timing never leaks under FoW.
 #[inline]
 pub fn sanitize_building_for_viewer(
     mut b: QuantizedBuilding,
@@ -214,6 +218,7 @@ pub fn sanitize_building_for_viewer(
             b.owner = NEUTRAL_ID;
         } else if !is_civ {
             b.garrison_count = 0;
+            b.flags &= !BLDG_FLAG_PRODUCING;
         }
     }
     b

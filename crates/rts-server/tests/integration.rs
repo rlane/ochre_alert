@@ -397,6 +397,35 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
         rts_sim::World::from_checkpoint_bytes(&cli_bytes).expect("load CLI extracted .oastate");
     assert_eq!(cli_world.tick, mid_tick);
 
+    // Verify CLI --export-bug-report and --inspect-bug-report round-trip
+    let bug_file = tmp_dir.join("report.oabug.json");
+    let export_out = std::process::Command::new(bin)
+        .args([
+            "--export-bug-report",
+            replay_file.to_str().unwrap(),
+            "--tick",
+            &mid_tick.to_string(),
+            "--out",
+            bug_file.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run --export-bug-report");
+    assert!(
+        export_out.status.success(),
+        "--export-bug-report failed: {}",
+        String::from_utf8_lossy(&export_out.stderr)
+    );
+
+    let inspect_out = std::process::Command::new(bin)
+        .args(["--inspect-bug-report", bug_file.to_str().unwrap()])
+        .output()
+        .expect("run --inspect-bug-report");
+    assert!(
+        inspect_out.status.success(),
+        "--inspect-bug-report failed: {}",
+        String::from_utf8_lossy(&inspect_out.stderr)
+    );
+
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 

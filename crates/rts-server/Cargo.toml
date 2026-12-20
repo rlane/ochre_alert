@@ -10,6 +10,7 @@ rts-ai = { path = "../rts-ai" }
 rts-proto = { path = "../rts-proto" }
 rts-sim = { path = "../rts-sim" }
 serde = { workspace = true }
+serde_json = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal"] }
 tokio-tungstenite = "0.26"
 zstd = "0.14"

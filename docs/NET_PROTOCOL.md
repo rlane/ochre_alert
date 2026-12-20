@@ -333,8 +333,8 @@ Delivered ONLY to teammates (and omniscient spectators).
 | `pos_y` | `i16` | 2 B | Base terrain elevation |
 | `hp` | `u16` | 2 B | Current HP (full `max_hp` for indestructible `OilDerrick`) |
 | `build_progress` | `u8` | 1 B | `0..=255` (`255 = 1.0` complete; for capturing `OilDerrick` in live vision, carries `capture_progress`) |
-| `garrison_count` | `u8` | 1 B | **Masked to `0` for opposing teams on civilian buildings unless revealed.** For `OilDerrick`, carries `capture_team` (`255` when idle or in Shroud) |
-| `flags` | `u16` | 2 B | ABI `BLDG_FLAG_*` (`BLDG_FLAG_CAPTURING = 0x0040` for active OilDerrick capture in live vision; `BLDG_FLAG_SELECTED` cleared on wire) |
+| `garrison_count` | `u8` | 1 B | Multi-purpose auxiliary byte (`meta_packed >>> 24` in WASM ABI): **Civilian:** garrison count (masked to `0` for opposing teams unless revealed). **OilDerrick:** `capture_team` (`255` when idle or in Shroud). **Production (`Barracks`/`Factory`/`Helipad`):** active unit production progress `0..=255` (`round(ratio * 255)`) when `!BLDG_FLAG_UNDER_CONSTRUCTION && BLDG_FLAG_PRODUCING` for friendly/ally/omniscient viewers (**masked to `0` for opposing teams**). |
+| `flags` | `u16` | 2 B | ABI `BLDG_FLAG_*` (`BLDG_FLAG_PRODUCING = 0x0004` masked to `0` for opposing teams; `BLDG_FLAG_CAPTURING = 0x0040` for active OilDerrick capture in live vision; `BLDG_FLAG_SELECTED` cleared on wire) |
 | `footprint_x`, `footprint_z` | `u8 × 2` | 2 B | Tile footprint |
 
 ### 6.4 `BuildingDelta` (5 + changed fields bytes)
@@ -393,3 +393,23 @@ Recorded by `rts-server` as a Zstd-compressed binary stream:
      - `0x03 Command`: `(tick: u32, player_id: u8, flags: u8, NetCommand)` audit log of all executed commands.
      - `0x04 MatchEnded`: final `MatchEnded` payload.
      - `0x05 Checkpoint`: `(tick: u32, blob: ByteBlob)` embedded forkable `WorldCheckpoint` (`.oastate`) snapshot enabling exact extraction and live play resumption at any tick `T` (optional; readers remain backwards-compatible with `.oareplay` files without `0x05` records).
+
+---
+
+## 9. Canonical Bug Report Bundle (`.oabug.json` v1)
+
+Defined in `crates/rts-proto/src/bug_report.rs` (`BugReportBundle`, pure Rust & `wasm32`-clean) so browser WASM (`F9` export), `rts-server` (`--export-bug-report` / `--inspect-bug-report`), and developer/agent tooling share one self-contained JSON format:
+
+- `format`: `"ochre-alert-bug-report"`
+- `version`: `1`
+- `protocol_version`: `1`
+- `mode`: `"skirmish" | "scenario" | "checkpoint" | "multiplayer" | "demo"`
+- `tick`, `map_seed`, `map_width`, `map_height`, `local_player_id`, `local_team_id`
+- `initial_setup`: `{ kind, scenario_name?, player_count, team_count, bot_profiles }`
+- `replay_commands`: `Array<{ tick, player_id, flags, command: NetCommand }>` (multiplayer / wire command log)
+- `replay_sim_commands` *(optional)*: `Array<{ tick, cmd_type, player_id, team_id, flags, target_entity_id, param0, args }>` (raw `SimBridge` ring-buffer commands for bit-exact offline WASM replay)
+- `selection_events` *(optional)*: `Array<{ tick, is_building, ids }>` (atomic `SimBridge` entity-ID selections)
+- `initial_state_b64` *(optional)*: RFC 4648 base64 of the tick-0 `.oastate` `WorldCheckpoint`
+- `current_state_b64`: RFC 4648 base64 of the `.oastate` `WorldCheckpoint` at `tick`
+- `server_replay_b64` *(optional)*: RFC 4648 base64 of the Zstd `.oareplay` stream
+- `client_meta`: free-form JSON object (camera, viewport, FPS, selection, browser, user notes)

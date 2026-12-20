@@ -7,6 +7,9 @@
 //!   `rts-server --verify-replay match.oareplay [--scrub-tick 200]`
 //! - Extract a forkable `WorldCheckpoint` (`.oastate`) from a recorded replay at tick `T`:
 //!   `rts-server --extract-checkpoint match.oareplay --tick 200 --out slice.oastate`
+//! - Export or inspect a canonical `.oabug.json` bug report bundle:
+//!   `rts-server --export-bug-report match.oareplay --tick 200 --out report.oabug.json`
+//!   `rts-server --inspect-bug-report report.oabug.json`
 //! - Quick headless simulation benchmark:
 //!   `rts-server --benchmark --ticks 40 --units 2000`
 
@@ -15,8 +18,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rts_ai::{BotDifficulty, SkirmishBot};
-use rts_proto::{LobbyConfigData, PROTOCOL_VERSION};
-use rts_server::{GameServer, ReplayReader, ServerConfig};
+use rts_proto::{BugReportBundle, LobbyConfigData, PROTOCOL_VERSION};
+use rts_server::{verify_bug_report_bundle, GameServer, ReplayReader, ServerConfig};
 use rts_sim::{World, DEFAULT_DEMO_UNITS, SIM_TICK_HZ};
 
 #[tokio::main]
@@ -32,6 +35,8 @@ async fn main() {
     let mut verify_replay: Option<PathBuf> = None;
     let mut scrub_tick: Option<u32> = None;
     let mut extract_checkpoint: Option<PathBuf> = None;
+    let mut export_bug_report: Option<PathBuf> = None;
+    let mut inspect_bug_report: Option<PathBuf> = None;
     let mut extract_tick: Option<u32> = None;
     let mut extract_out: Option<PathBuf> = None;
     let mut benchmark_mode = false;
@@ -94,6 +99,16 @@ async fn main() {
                     extract_checkpoint = Some(PathBuf::from(v));
                 }
             }
+            "--export-bug-report" => {
+                if let Some(v) = args.next() {
+                    export_bug_report = Some(PathBuf::from(v));
+                }
+            }
+            "--inspect-bug-report" => {
+                if let Some(v) = args.next() {
+                    inspect_bug_report = Some(PathBuf::from(v));
+                }
+            }
             "--tick" => {
                 if let Some(v) = args.next().and_then(|s| s.parse().ok()) {
                     extract_tick = Some(v);
@@ -119,6 +134,109 @@ async fn main() {
             }
             _ => {}
         }
+    }
+
+    if let Some(bug_path) = inspect_bug_report {
+        let json = match std::fs::read_to_string(&bug_path) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("Failed to read bug report {:?}: {}", bug_path, err);
+                std::process::exit(1);
+            }
+        };
+        let bundle = match BugReportBundle::from_json(&json) {
+            Ok(b) => b,
+            Err(err) => {
+                eprintln!("Invalid bug report {:?}: {}", bug_path, err);
+                std::process::exit(1);
+            }
+        };
+        match verify_bug_report_bundle(&bundle) {
+            Ok(v) => {
+                println!(
+                    "Ochre Alert bug report verified: {:?} | mode={} | seed={} | tick={} | units={} | buildings={} | scrap={} | wire_cmds={} | sim_cmds={} | replayed={} | server_replay={}",
+                    bug_path,
+                    v.mode,
+                    v.map_seed,
+                    v.tick,
+                    v.unit_count,
+                    v.building_count,
+                    v.scrap_count,
+                    v.replay_command_count,
+                    v.replay_sim_command_count,
+                    v.replayed_from_initial,
+                    v.server_replay_verified,
+                );
+            }
+            Err(err) => {
+                eprintln!("Bug report verification failed for {:?}: {}", bug_path, err);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if let Some(replay_in) = export_bug_report {
+        let Some(out_path) = extract_out else {
+            eprintln!(
+                "Usage: rts-server --export-bug-report <in.oareplay> --tick <T> --out <report.oabug.json>"
+            );
+            std::process::exit(1);
+        };
+        let raw_bytes = match std::fs::read(&replay_in) {
+            Ok(b) => b,
+            Err(err) => {
+                eprintln!("Failed to read replay {:?}: {}", replay_in, err);
+                std::process::exit(1);
+            }
+        };
+        let reader = match ReplayReader::from_zstd_bytes(&raw_bytes) {
+            Ok(r) => r,
+            Err(err) => {
+                eprintln!("Failed to decode replay {:?}: {}", replay_in, err);
+                std::process::exit(1);
+            }
+        };
+        let target_tick = extract_tick.unwrap_or_else(|| reader.last_tick().unwrap_or(0) / 2);
+        let bundle = match reader.export_bug_report_at(
+            target_tick,
+            Some(&raw_bytes),
+            serde_json::json!({ "source": "rts-server-cli" }),
+        ) {
+            Ok(b) => b,
+            Err(err) => {
+                eprintln!(
+                    "Failed to export bug report at tick {} from {:?}: {}",
+                    target_tick, replay_in, err
+                );
+                std::process::exit(1);
+            }
+        };
+        let json = match bundle.to_json_pretty() {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("Failed to serialize bug report: {}", err);
+                std::process::exit(1);
+            }
+        };
+        if let Some(parent) = out_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        if let Err(err) = std::fs::write(&out_path, &json) {
+            eprintln!("Failed to write bug report {:?}: {}", out_path, err);
+            std::process::exit(1);
+        }
+        println!(
+            "Exported Ochre Alert bug report: {:?} -> {:?} | tick={} | bytes={} | cmds={}",
+            replay_in,
+            out_path,
+            bundle.tick,
+            json.len(),
+            bundle.replay_commands.len(),
+        );
+        return;
     }
 
     if let Some(replay_in) = extract_checkpoint {

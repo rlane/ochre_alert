@@ -14,8 +14,8 @@ use rts_proto::{
 };
 use rts_sim::types::{
     BuildingKind, MatchConfig, MatchStatus, PlayerCommand, PlayerSlotConfig, UnitKind,
-    BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, NEUTRAL_ID, PASSIVE_INCOME_PER_SEC, SCRAP_FLAG_ACTIVE,
-    STARTING_CREDITS, UNIT_FLAG_ALIVE,
+    BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_UNDER_CONSTRUCTION,
+    NEUTRAL_ID, PASSIVE_INCOME_PER_SEC, SCRAP_FLAG_ACTIVE, STARTING_CREDITS, UNIT_FLAG_ALIVE,
 };
 use rts_sim::World;
 
@@ -373,6 +373,25 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
             } else {
                 (quantize_hp(b.max_hp[i]), 255u8, NEUTRAL_ID, fl)
             }
+        } else if kind.is_production() {
+            let q = &b.queue[i];
+            let producing = (b.flags[i] & BLDG_FLAG_UNDER_CONSTRUCTION) == 0
+                && (b.flags[i] & BLDG_FLAG_PRODUCING) != 0
+                && !q.items.is_empty();
+            let mut fl = b.flags[i] & !BLDG_FLAG_PRODUCING;
+            let prod_aux = if producing {
+                fl |= BLDG_FLAG_PRODUCING;
+                let first_time = q.items[0].build_time_sec().max(0.1);
+                quantize_ratio((q.progress_sec / first_time).clamp(0.0, 1.0))
+            } else {
+                0
+            };
+            (
+                quantize_hp(b.hp[i]),
+                quantize_ratio(b.build_progress[i]),
+                prod_aux,
+                fl,
+            )
         } else {
             (
                 quantize_hp(b.hp[i]),
@@ -691,5 +710,73 @@ mod tests {
                 p.income_tenths_per_sec
             );
         }
+    }
+
+    #[test]
+    fn production_building_progress_replicates_live_and_hides_from_enemy() {
+        let mut world = World::new_match(MatchConfig::skirmish_1v1(42));
+        // Spawn a completed Barracks for Player 0 (Team 0) and a scout for Team 1 with live vision over it
+        let bx = world.units.pos_x[0];
+        let bz = world.units.pos_z[0];
+        let barracks_id =
+            world.spawn_match_building(BuildingKind::Barracks, 0, 0, bx + 4.0, bz, 1.0);
+        world.spawn_match_unit(UnitKind::Helicopter, 1, 1, bx + 4.0, bz + 2.0, 0.0);
+        world.step();
+
+        // Queue an Infantry via wire command
+        apply_net_command(
+            &mut world,
+            0,
+            0,
+            &NetCommand::QueueUnit {
+                building_id: barracks_id,
+                unit_kind: UnitKind::Infantry as u8,
+                count: 1,
+            },
+        );
+
+        let mut enc_t0 = ClientDeltaEncoder::new(0, 0);
+        let mut enc_t1 = ClientDeltaEncoder::new(1, 1);
+        let mut view_t0 = ClientViewState::default();
+        let mut view_t1 = ClientViewState::default();
+
+        let d0 = extract_tick_data(&world, &[0, 1]);
+        view_t0
+            .apply_baseline(&enc_t0.build_baseline(&d0.omniscient, &d0.team_fow[&0]))
+            .unwrap();
+        view_t1
+            .apply_baseline(&enc_t1.build_baseline(&d0.omniscient, &d0.team_fow[&1]))
+            .unwrap();
+
+        let mut max_seen_prog = 0u8;
+        let mut saw_producing_flag = false;
+        for _ in 0..45 {
+            world.step();
+            let td = extract_tick_data(&world, &[0, 1]);
+            view_t0
+                .apply_delta(&enc_t0.build_delta(&td.omniscient, &td.team_fow[&0]))
+                .unwrap();
+            view_t1
+                .apply_delta(&enc_t1.build_delta(&td.omniscient, &td.team_fow[&1]))
+                .unwrap();
+
+            let b0 = view_t0.buildings[&barracks_id];
+            if (b0.flags & BLDG_FLAG_PRODUCING) != 0 {
+                saw_producing_flag = true;
+                max_seen_prog = max_seen_prog.max(b0.garrison_count);
+            }
+
+            // Enemy team (even with Helicopter hovering directly overhead!) must NEVER see production progress
+            if let Some(b1) = view_t1.buildings.get(&barracks_id) {
+                assert_eq!(b1.flags & BLDG_FLAG_PRODUCING, 0);
+                assert_eq!(b1.garrison_count, 0);
+            }
+        }
+
+        assert!(saw_producing_flag, "Team 0 must see BLDG_FLAG_PRODUCING while training");
+        assert!(
+            max_seen_prog > 64,
+            "expected live advancing production progress > 25%, got {max_seen_prog}"
+        );
     }
 }
