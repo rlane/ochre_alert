@@ -426,6 +426,37 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
         String::from_utf8_lossy(&inspect_out.stderr)
     );
 
+    // Enrich bug report with description, git_commit, and PNG screenshot, then test --extract-screenshot
+    let sample_png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 9, 8, 7, 6];
+    let mut enriched =
+        rts_proto::BugReportBundle::from_json(&std::fs::read_to_string(&bug_file).unwrap())
+            .expect("parse exported bug report");
+    enriched = enriched.with_details(
+        "CLI screenshot extraction test",
+        Some(rts_proto::encode_base64(&sample_png)),
+        Some("deadbee".to_string()),
+    );
+    std::fs::write(&bug_file, enriched.to_json_pretty().unwrap()).expect("write enriched");
+    let png_out = tmp_dir.join("extracted.png");
+    let inspect_png_out = std::process::Command::new(bin)
+        .args([
+            "--inspect-bug-report",
+            bug_file.to_str().unwrap(),
+            "--extract-screenshot",
+            png_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run --inspect-bug-report --extract-screenshot");
+    assert!(
+        inspect_png_out.status.success(),
+        "--inspect-bug-report --extract-screenshot failed: {}",
+        String::from_utf8_lossy(&inspect_png_out.stderr)
+    );
+    let stdout_str = String::from_utf8_lossy(&inspect_png_out.stdout);
+    assert!(stdout_str.contains("Description: CLI screenshot extraction test"));
+    assert!(stdout_str.contains("commit=deadbee"));
+    assert_eq!(std::fs::read(&png_out).unwrap(), sample_png);
+
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 

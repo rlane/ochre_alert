@@ -1141,6 +1141,7 @@ mod tests {
         let init_state = b"OAST-init-state-bytes";
         let cur_state = b"OAST-current-state-bytes-12345";
         let srv_replay = b"OAR1-zstd-blob";
+        let fake_png: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
 
         let mut bundle = BugReportBundle::new(
             "skirmish",
@@ -1171,6 +1172,11 @@ mod tests {
             cur_state,
             Some(srv_replay),
             serde_json::json!({ "camera": [128.0, 128.0], "fps": 60 }),
+        )
+        .with_details(
+            "Heli 86 stuck hovering above helipad",
+            Some(encode_base64(&fake_png)),
+            Some("2edc906".to_string()),
         );
         bundle.replay_sim_commands.push(BugReportSimCommand {
             tick: 12,
@@ -1191,6 +1197,12 @@ mod tests {
         let json = bundle.to_json_pretty().expect("serialize bug report");
         let parsed = BugReportBundle::from_json(&json).expect("parse bug report");
         assert_eq!(parsed, bundle);
+        assert_eq!(parsed.description, "Heli 86 stuck hovering above helipad");
+        assert_eq!(parsed.git_commit.as_deref(), Some("2edc906"));
+        assert_eq!(
+            parsed.decode_screenshot_png_bytes().unwrap().as_deref(),
+            Some(&fake_png[..])
+        );
         assert_eq!(
             parsed.decode_initial_state_bytes().unwrap().as_deref(),
             Some(&init_state[..])
@@ -1200,5 +1212,34 @@ mod tests {
             parsed.decode_server_replay_bytes().unwrap().as_deref(),
             Some(&srv_replay[..])
         );
+
+        // Backwards compatibility: legacy v1 .oabug.json lacking description/screenshot_png_b64/git_commit
+        let legacy_json = serde_json::json!({
+            "format": BUG_REPORT_FORMAT_ID,
+            "version": BUG_REPORT_FORMAT_VERSION,
+            "protocol_version": PROTOCOL_VERSION,
+            "mode": "skirmish",
+            "tick": 2897,
+            "map_seed": 1337,
+            "map_width": 256,
+            "map_height": 256,
+            "local_player_id": 0,
+            "local_team_id": 0,
+            "initial_setup": {
+                "kind": "skirmish",
+                "player_count": 2,
+                "team_count": 2
+            },
+            "replay_commands": [],
+            "current_state_b64": encode_base64(cur_state),
+            "client_meta": { "fps": 60 }
+        })
+        .to_string();
+        let legacy = BugReportBundle::from_json(&legacy_json).expect("parse legacy .oabug.json");
+        assert!(legacy.description.is_empty());
+        assert_eq!(legacy.git_commit, None);
+        assert_eq!(legacy.screenshot_png_b64, None);
+        assert_eq!(legacy.decode_screenshot_png_bytes().unwrap(), None);
+        assert_eq!(legacy.decode_current_state_bytes().unwrap(), cur_state);
     }
 }

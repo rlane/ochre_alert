@@ -398,11 +398,14 @@ Recorded by `rts-server` as a Zstd-compressed binary stream:
 
 ## 9. Canonical Bug Report Bundle (`.oabug.json` v1)
 
-Defined in `crates/rts-proto/src/bug_report.rs` (`BugReportBundle`, pure Rust & `wasm32`-clean) so browser WASM (`F9` export), `rts-server` (`--export-bug-report` / `--inspect-bug-report`), and developer/agent tooling share one self-contained JSON format:
+Defined in `crates/rts-proto/src/bug_report.rs` (`BugReportBundle`, pure Rust & `wasm32`-clean) so browser WASM (`F9` pause + description dialog), `rts-server` (`--export-bug-report` / `--inspect-bug-report [--extract-screenshot <out.png>]`), and developer/agent tooling share one backwards-compatible self-contained JSON format:
 
 - `format`: `"ochre-alert-bug-report"`
 - `version`: `1`
 - `protocol_version`: `1`
+- `description` *(optional, defaults to `""`)*: user-written problem description captured in the `F9` Bug Report dialog
+- `git_commit` *(optional)*: short git commit SHA of the build (`OA_GIT_COMMIT`)
+- `screenshot_png_b64` *(optional)*: RFC 4648 base64-encoded PNG screenshot captured synchronously from the live WebGL canvas before displaying the modal
 - `mode`: `"skirmish" | "scenario" | "checkpoint" | "multiplayer" | "demo"`
 - `tick`, `map_seed`, `map_width`, `map_height`, `local_player_id`, `local_team_id`
 - `initial_setup`: `{ kind, scenario_name?, player_count, team_count, bot_profiles }`
@@ -412,4 +415,4 @@ Defined in `crates/rts-proto/src/bug_report.rs` (`BugReportBundle`, pure Rust & 
 - `initial_state_b64` *(optional)*: RFC 4648 base64 of the tick-0 `.oastate` `WorldCheckpoint`
 - `current_state_b64`: RFC 4648 base64 of the `.oastate` `WorldCheckpoint` at `tick`
 - `server_replay_b64` *(optional)*: RFC 4648 base64 of the Zstd `.oareplay` stream
-- `client_meta`: free-form JSON object (camera, viewport, FPS, selection, browser, user notes)
+- `client_meta`: free-form JSON object (camera, viewport, `devicePixelRatio`, WebGL `renderer`/`vendor`, FPS, `recent_errors`, `selection: { unitIds, buildingIds }`, user notes)

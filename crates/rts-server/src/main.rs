@@ -9,7 +9,7 @@
 //!   `rts-server --extract-checkpoint match.oareplay --tick 200 --out slice.oastate`
 //! - Export or inspect a canonical `.oabug.json` bug report bundle:
 //!   `rts-server --export-bug-report match.oareplay --tick 200 --out report.oabug.json`
-//!   `rts-server --inspect-bug-report report.oabug.json`
+//!   `rts-server --inspect-bug-report report.oabug.json [--extract-screenshot live.png]`
 //! - Quick headless simulation benchmark:
 //!   `rts-server --benchmark --ticks 40 --units 2000`
 
@@ -37,6 +37,7 @@ async fn main() {
     let mut extract_checkpoint: Option<PathBuf> = None;
     let mut export_bug_report: Option<PathBuf> = None;
     let mut inspect_bug_report: Option<PathBuf> = None;
+    let mut extract_screenshot: Option<PathBuf> = None;
     let mut extract_tick: Option<u32> = None;
     let mut extract_out: Option<PathBuf> = None;
     let mut benchmark_mode = false;
@@ -109,6 +110,11 @@ async fn main() {
                     inspect_bug_report = Some(PathBuf::from(v));
                 }
             }
+            "--extract-screenshot" => {
+                if let Some(v) = args.next() {
+                    extract_screenshot = Some(PathBuf::from(v));
+                }
+            }
             "--tick" => {
                 if let Some(v) = args.next().and_then(|s| s.parse().ok()) {
                     extract_tick = Some(v);
@@ -153,9 +159,22 @@ async fn main() {
         };
         match verify_bug_report_bundle(&bundle) {
             Ok(v) => {
+                let desc_display = if v.description.trim().is_empty() {
+                    "<none>"
+                } else {
+                    v.description.trim()
+                };
+                let commit_display = v.git_commit.as_deref().unwrap_or("<unknown>");
+                let screenshot_status = match &v.screenshot_png_bytes {
+                    Some(png) => format!("present ({} bytes)", png.len()),
+                    None => "none".to_string(),
+                };
+
+                println!("Description: {}", desc_display);
                 println!(
-                    "Ochre Alert bug report verified: {:?} | mode={} | seed={} | tick={} | units={} | buildings={} | scrap={} | wire_cmds={} | sim_cmds={} | replayed={} | server_replay={}",
+                    "Ochre Alert bug report verified: {:?} | commit={} | mode={} | seed={} | tick={} | units={} | buildings={} | scrap={} | wire_cmds={} | sim_cmds={} | replayed={} | server_replay={} | screenshot={} | recent_errors={}",
                     bug_path,
+                    commit_display,
                     v.mode,
                     v.map_seed,
                     v.tick,
@@ -166,7 +185,57 @@ async fn main() {
                     v.replay_sim_command_count,
                     v.replayed_from_initial,
                     v.server_replay_verified,
+                    screenshot_status,
+                    v.recent_errors.len(),
                 );
+
+                if let Some(ref png_out) = extract_screenshot {
+                    match &v.screenshot_png_bytes {
+                        Some(png) => {
+                            if let Some(parent) = png_out.parent() {
+                                if !parent.as_os_str().is_empty() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                }
+                            }
+                            if let Err(err) = std::fs::write(png_out, png) {
+                                eprintln!(
+                                    "Failed to write extracted screenshot {:?}: {}",
+                                    png_out, err
+                                );
+                                std::process::exit(1);
+                            }
+                            println!(
+                                "Extracted screenshot PNG: {:?} ({} bytes)",
+                                png_out,
+                                png.len()
+                            );
+                        }
+                        None => {
+                            eprintln!(
+                                "No embedded screenshot_png_b64 in bug report {:?}",
+                                bug_path
+                            );
+                            std::process::exit(1);
+                        }
+                    }
+                }
+
+                if !v.recent_errors.is_empty() {
+                    println!("Recent client errors ({}):", v.recent_errors.len());
+                    for err_line in v.recent_errors.iter().take(10) {
+                        println!("  - {}", err_line);
+                    }
+                }
+
+                if !v.selected_entity_diagnostics.is_empty() {
+                    println!(
+                        "Selected entity diagnostics ({}):",
+                        v.selected_entity_diagnostics.len()
+                    );
+                    for line in &v.selected_entity_diagnostics {
+                        println!("  {}", line);
+                    }
+                }
             }
             Err(err) => {
                 eprintln!("Bug report verification failed for {:?}: {}", bug_path, err);

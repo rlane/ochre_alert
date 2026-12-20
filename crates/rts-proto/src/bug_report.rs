@@ -80,6 +80,16 @@ pub struct BugReportBundle {
     pub format: String,
     pub version: u32,
     pub protocol_version: u16,
+    /// Optional user-written problem description entered in the F9 Bug Report dialog.
+    #[serde(default)]
+    pub description: String,
+    /// Optional short git commit SHA of the build that generated this report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_commit: Option<String>,
+    /// Optional RFC 4648 base64-encoded PNG screenshot captured from the live WebGL canvas
+    /// right before opening the Bug Report modal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshot_png_b64: Option<String>,
     /// Active session mode (`"skirmish"`, `"scenario"`, `"checkpoint"`, `"multiplayer"`, `"demo"`).
     pub mode: String,
     /// Simulation tick at export time.
@@ -135,6 +145,9 @@ impl BugReportBundle {
             format: BUG_REPORT_FORMAT_ID.to_string(),
             version: BUG_REPORT_FORMAT_VERSION,
             protocol_version: PROTOCOL_VERSION,
+            description: String::new(),
+            git_commit: None,
+            screenshot_png_b64: None,
             mode: mode.into(),
             tick,
             map_seed,
@@ -151,6 +164,27 @@ impl BugReportBundle {
             server_replay_b64: server_replay_bytes.map(encode_base64),
             client_meta,
         }
+    }
+
+    /// Attaches user description, optional base64 PNG screenshot, and optional git commit metadata.
+    pub fn with_details(
+        mut self,
+        description: impl Into<String>,
+        screenshot_png_b64: Option<String>,
+        git_commit: Option<String>,
+    ) -> Self {
+        self.description = description.into();
+        self.screenshot_png_b64 = screenshot_png_b64.filter(|s| !s.trim().is_empty());
+        self.git_commit = git_commit.filter(|s| !s.trim().is_empty());
+        self
+    }
+
+    /// Encodes raw PNG bytes as base64 and stores them in `screenshot_png_b64`.
+    pub fn with_screenshot_png_bytes(mut self, png_bytes: &[u8]) -> Self {
+        if !png_bytes.is_empty() {
+            self.screenshot_png_b64 = Some(encode_base64(png_bytes));
+        }
+        self
     }
 
     /// Serializes this bundle to formatted JSON (`.oabug.json`).
@@ -194,6 +228,16 @@ impl BugReportBundle {
     pub fn decode_server_replay_bytes(&self) -> Result<Option<Vec<u8>>, String> {
         self.server_replay_b64
             .as_deref()
+            .map(decode_base64)
+            .transpose()
+    }
+
+    /// Decodes `screenshot_png_b64` (if present) back into raw PNG bytes.
+    pub fn decode_screenshot_png_bytes(&self) -> Result<Option<Vec<u8>>, String> {
+        self.screenshot_png_b64
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(decode_base64)
             .transpose()
     }
