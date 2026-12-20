@@ -194,7 +194,11 @@ JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`point
 ```ts
 const demo = new SimBridge(seed: number, unitCount: number);
 const skirmish = SimBridge.new_skirmish(seed: number, playerCount: number, teamCount: number);
+const customSkirmish = SimBridge.new_skirmish_with_bots(seed: number, playerCount: number, teamCount: number, botProfilesJson: string);
 sim.start_skirmish(seed: number, playerCount: number, teamCount: number): void;
+sim.start_skirmish_with_bots(seed: number, playerCount: number, teamCount: number, botProfilesJson: string): void;
+ai_catalog_json(): string;                 // Also static SimBridge.ai_catalog_json(): 8-bot JSON catalog [{id, display_name, tagline, round5_elo}]
+sim.active_bot_profiles_json(): string;    // Active AI roster JSON [{player_id, team_id, profile_id, display_name}]
 
 // Stepped playtest, scenario, checkpoint (.oastate), selection, and pathing/motion telemetry exports
 sim.load_scenario(name: string): void;     // opening_build | bridge_pathing | infantry_bridge | forest_garrison_ambush | heli_reload_micro | strategic_zoom_32p | combat_ui_stress | oil_derrick_capture
