@@ -6,8 +6,11 @@
 use wasm_bindgen::prelude::*;
 
 use rts_ai::{BotDifficulty, BotManager, BotProfile};
+use rts_proto::{
+    BugReportBundle, BugReportInitialSetup, BugReportSelectionEvent, BugReportSimCommand,
+};
 use rts_sim::abi::{
-    CommandRingBuffer, CommandType, DoubleBufferedSnapshots, ABI_VERSION,
+    CommandRingBuffer, CommandType, DoubleBufferedSnapshots, SimCommand, ABI_VERSION,
     DEFAULT_COMMAND_RING_CAPACITY,
 };
 use rts_sim::{MatchConfig, World, DEFAULT_DEMO_UNITS, PARALLEL_ENABLED, SIM_TICK_DT};
@@ -15,9 +18,20 @@ use rts_sim::{MatchConfig, World, DEFAULT_DEMO_UNITS, PARALLEL_ENABLED, SIM_TICK
 #[cfg(all(target_arch = "wasm32", feature = "parallel"))]
 pub use wasm_bindgen_rayon::init_thread_pool;
 
+/// Internal tick-0 command & selection recorder backing `.oabug.json` bug report export & replay.
+#[derive(Clone)]
+struct RecordingState {
+    mode: String,
+    map_seed: u64,
+    initial_setup: BugReportInitialSetup,
+    initial_state_bytes: Option<Vec<u8>>,
+    sim_commands: Vec<BugReportSimCommand>,
+    selections: Vec<BugReportSelectionEvent>,
+}
+
 /// Zero-copy WASM bridge owning the simulation [`World`], embedded offline skirmish
 /// AI bots ([`BotManager`]), double-buffered flat render snapshots, HUD telemetry,
-/// FX event buffer, and SPSC inbound command ring.
+/// FX event buffer, SPSC inbound command ring, and deterministic bug-report recorder.
 #[wasm_bindgen]
 pub struct SimBridge {
     world: World,
@@ -25,6 +39,47 @@ pub struct SimBridge {
     snapshots: DoubleBufferedSnapshots,
     command_ring: CommandRingBuffer,
     accum_ms: f32,
+    recording: RecordingState,
+}
+
+fn bot_profile_ids(bots: &BotManager) -> Vec<String> {
+    bots.bots.iter().map(|b| b.profile.id().to_string()).collect()
+}
+
+fn build_bots_for_world_and_setup(world: &World, setup: &BugReportInitialSetup) -> BotManager {
+    if world.demo_mode || setup.kind == "demo" {
+        return BotManager::default();
+    }
+    if setup.kind == "scenario" {
+        let name = setup.scenario_name.as_deref().unwrap_or("");
+        let slots: Vec<(u8, u8, bool)> = world
+            .players
+            .iter()
+            .map(|p| {
+                let enable_ai = matches!(name, "opening_build" | "strategic_zoom_32p")
+                    && p.player_id != world.local_player_id;
+                (p.player_id, p.team_id, enable_ai)
+            })
+            .collect();
+        return BotManager::for_world_players(&slots, BotDifficulty::Normal, false);
+    }
+    let mut ai_idx = 0usize;
+    let slots: Vec<(u8, u8, bool, BotProfile)> = world
+        .players
+        .iter()
+        .map(|p| {
+            let is_ai = p.player_id != world.local_player_id;
+            let profile = if is_ai && !setup.bot_profiles.is_empty() {
+                let id = &setup.bot_profiles[ai_idx % setup.bot_profiles.len()];
+                ai_idx += 1;
+                BotProfile::from_id(id.trim()).unwrap_or(BotProfile::Standard)
+            } else {
+                BotProfile::Standard
+            };
+            (p.player_id, p.team_id, is_ai, profile)
+        })
+        .collect();
+    BotManager::for_world_players_with_profiles(&slots, BotDifficulty::Normal, false)
 }
 
 fn parse_bot_profiles_json(bot_profiles_json: &str) -> Vec<BotProfile> {
@@ -86,6 +141,7 @@ impl SimBridge {
             unit_count as usize
         };
         let world = World::new_phase0_demo(seed as u64, count);
+        let initial_state_bytes = world.to_checkpoint_bytes().ok();
         let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(count);
         snapshots.publish(&world, 0.0);
 
@@ -95,6 +151,20 @@ impl SimBridge {
             snapshots,
             command_ring: CommandRingBuffer::new(DEFAULT_COMMAND_RING_CAPACITY),
             accum_ms: 0.0,
+            recording: RecordingState {
+                mode: "demo".to_string(),
+                map_seed: seed as u64,
+                initial_setup: BugReportInitialSetup {
+                    kind: "demo".to_string(),
+                    scenario_name: None,
+                    player_count: 2,
+                    team_count: 2,
+                    bot_profiles: Vec::new(),
+                },
+                initial_state_bytes,
+                sim_commands: Vec::new(),
+                selections: Vec::new(),
+            },
         }
     }
 
@@ -108,6 +178,7 @@ impl SimBridge {
     pub fn new_skirmish(seed: u32, player_count: u8, team_count: u8) -> Self {
         let config = MatchConfig::symmetric(seed as u64, player_count, team_count);
         let bots = build_skirmish_bots(&config);
+        let profiles = bot_profile_ids(&bots);
         let world = World::new_match(config);
         let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(DEFAULT_DEMO_UNITS);
         snapshots.publish(&world, 0.0);
@@ -118,6 +189,20 @@ impl SimBridge {
             snapshots,
             command_ring: CommandRingBuffer::new(DEFAULT_COMMAND_RING_CAPACITY),
             accum_ms: 0.0,
+            recording: RecordingState {
+                mode: "skirmish".to_string(),
+                map_seed: seed as u64,
+                initial_setup: BugReportInitialSetup {
+                    kind: "skirmish".to_string(),
+                    scenario_name: None,
+                    player_count,
+                    team_count,
+                    bot_profiles: profiles,
+                },
+                initial_state_bytes: None,
+                sim_commands: Vec::new(),
+                selections: Vec::new(),
+            },
         }
     }
 
@@ -132,6 +217,7 @@ impl SimBridge {
     ) -> Self {
         let config = MatchConfig::symmetric(seed as u64, player_count, team_count);
         let bots = build_skirmish_bots_with_profiles(&config, bot_profiles_json);
+        let profiles = bot_profile_ids(&bots);
         let world = World::new_match(config);
         let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(DEFAULT_DEMO_UNITS);
         snapshots.publish(&world, 0.0);
@@ -142,6 +228,20 @@ impl SimBridge {
             snapshots,
             command_ring: CommandRingBuffer::new(DEFAULT_COMMAND_RING_CAPACITY),
             accum_ms: 0.0,
+            recording: RecordingState {
+                mode: "skirmish".to_string(),
+                map_seed: seed as u64,
+                initial_setup: BugReportInitialSetup {
+                    kind: "skirmish".to_string(),
+                    scenario_name: None,
+                    player_count,
+                    team_count,
+                    bot_profiles: profiles,
+                },
+                initial_state_bytes: None,
+                sim_commands: Vec::new(),
+                selections: Vec::new(),
+            },
         }
     }
 
@@ -149,8 +249,23 @@ impl SimBridge {
     pub fn start_skirmish(&mut self, seed: u32, player_count: u8, team_count: u8) {
         let config = MatchConfig::symmetric(seed as u64, player_count, team_count);
         self.bots = build_skirmish_bots(&config);
+        let profiles = bot_profile_ids(&self.bots);
         self.world = World::new_match(config);
         self.accum_ms = 0.0;
+        self.recording = RecordingState {
+            mode: "skirmish".to_string(),
+            map_seed: seed as u64,
+            initial_setup: BugReportInitialSetup {
+                kind: "skirmish".to_string(),
+                scenario_name: None,
+                player_count,
+                team_count,
+                bot_profiles: profiles,
+            },
+            initial_state_bytes: None,
+            sim_commands: Vec::new(),
+            selections: Vec::new(),
+        };
         self.snapshots.publish(&self.world, 0.0);
     }
 
@@ -165,8 +280,23 @@ impl SimBridge {
     ) {
         let config = MatchConfig::symmetric(seed as u64, player_count, team_count);
         self.bots = build_skirmish_bots_with_profiles(&config, bot_profiles_json);
+        let profiles = bot_profile_ids(&self.bots);
         self.world = World::new_match(config);
         self.accum_ms = 0.0;
+        self.recording = RecordingState {
+            mode: "skirmish".to_string(),
+            map_seed: seed as u64,
+            initial_setup: BugReportInitialSetup {
+                kind: "skirmish".to_string(),
+                scenario_name: None,
+                player_count,
+                team_count,
+                bot_profiles: profiles,
+            },
+            initial_state_bytes: None,
+            sim_commands: Vec::new(),
+            selections: Vec::new(),
+        };
         self.snapshots.publish(&self.world, 0.0);
     }
 
@@ -176,8 +306,9 @@ impl SimBridge {
         self.bots.active_profiles_json()
     }
 
-    /// Loads one of the 6 deterministic playtest scenarios (`opening_build`, `bridge_pathing`,
-    /// `forest_garrison_ambush`, `heli_reload_micro`, `strategic_zoom_32p`, `combat_ui_stress`).
+    /// Loads one of the deterministic playtest scenarios (`opening_build`, `bridge_pathing`,
+    /// `forest_garrison_ambush`, `heli_reload_micro`, `strategic_zoom_32p`, `combat_ui_stress`,
+    /// `oil_derrick_capture`).
     pub fn load_scenario(&mut self, name: &str) -> Result<(), JsValue> {
         let world = World::new_scenario(name).map_err(|e| JsValue::from_str(&e))?;
         let slots: Vec<(u8, u8, bool)> = world
@@ -191,8 +322,36 @@ impl SimBridge {
             })
             .collect();
         self.bots = BotManager::for_world_players(&slots, BotDifficulty::Normal, false);
+        let player_count = world.players.len().min(u8::MAX as usize) as u8;
+        let team_count = world
+            .players
+            .iter()
+            .map(|p| p.team_id)
+            .max()
+            .map(|m| m.saturating_add(1))
+            .unwrap_or(2);
+        let profiles = bot_profile_ids(&self.bots);
         self.world = world;
         self.accum_ms = 0.0;
+        self.recording = RecordingState {
+            mode: "scenario".to_string(),
+            map_seed: self
+                .world
+                .map_metadata
+                .as_ref()
+                .map(|m| m.seed)
+                .unwrap_or(0),
+            initial_setup: BugReportInitialSetup {
+                kind: "scenario".to_string(),
+                scenario_name: Some(name.to_string()),
+                player_count,
+                team_count,
+                bot_profiles: profiles,
+            },
+            initial_state_bytes: None,
+            sim_commands: Vec::new(),
+            selections: Vec::new(),
+        };
         self.snapshots.publish(&self.world, 0.0);
         Ok(())
     }
@@ -210,8 +369,36 @@ impl SimBridge {
         } else {
             BotManager::for_world_players(&slots, BotDifficulty::Normal, false)
         };
+        let player_count = world.players.len().min(u8::MAX as usize) as u8;
+        let team_count = world
+            .players
+            .iter()
+            .map(|p| p.team_id)
+            .max()
+            .map(|m| m.saturating_add(1))
+            .unwrap_or(2);
+        let profiles = bot_profile_ids(&self.bots);
         self.world = world;
         self.accum_ms = 0.0;
+        self.recording = RecordingState {
+            mode: "checkpoint".to_string(),
+            map_seed: self
+                .world
+                .map_metadata
+                .as_ref()
+                .map(|m| m.seed)
+                .unwrap_or(0),
+            initial_setup: BugReportInitialSetup {
+                kind: "checkpoint".to_string(),
+                scenario_name: None,
+                player_count,
+                team_count,
+                bot_profiles: profiles,
+            },
+            initial_state_bytes: Some(bytes.to_vec()),
+            sim_commands: Vec::new(),
+            selections: Vec::new(),
+        };
         self.snapshots.publish(&self.world, 0.0);
         Ok(())
     }
@@ -221,6 +408,195 @@ impl SimBridge {
         self.world
             .to_checkpoint_bytes()
             .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Exports a self-contained `.oabug.json` v1 bug report bundle containing the initial setup,
+    /// full tick-0 command & selection replay log, current `.oastate` state snapshot (base64),
+    /// and caller-supplied client metadata JSON.
+    pub fn export_bug_report_json(&self, client_meta_json: &str) -> Result<String, JsValue> {
+        let client_meta = if client_meta_json.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(client_meta_json)
+                .unwrap_or_else(|_| serde_json::json!({ "raw": client_meta_json }))
+        };
+        let current_state = self
+            .world
+            .to_checkpoint_bytes()
+            .map_err(|e| JsValue::from_str(&e))?;
+        let mut bundle = BugReportBundle::new(
+            self.recording.mode.clone(),
+            self.world.tick,
+            self.recording.map_seed,
+            self.world.terrain.width as u16,
+            self.world.terrain.height as u16,
+            self.world.local_player_id,
+            self.world.local_team_id,
+            self.recording.initial_setup.clone(),
+            Vec::new(),
+            self.recording.initial_state_bytes.as_deref(),
+            &current_state,
+            None,
+            client_meta,
+        );
+        bundle.replay_sim_commands = self.recording.sim_commands.clone();
+        bundle.selection_events = self.recording.selections.clone();
+        bundle.to_json_pretty().map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Immediately restores the exact reported state snapshot embedded inside a `.oabug.json` bundle.
+    pub fn load_bug_report_state(&mut self, json: &str) -> Result<(), JsValue> {
+        let bundle = BugReportBundle::from_json(json).map_err(|e| JsValue::from_str(&e))?;
+        let state_bytes = bundle
+            .decode_current_state_bytes()
+            .map_err(|e| JsValue::from_str(&e))?;
+        let world =
+            World::from_checkpoint_bytes(&state_bytes).map_err(|e| JsValue::from_str(&e))?;
+        self.bots = build_bots_for_world_and_setup(&world, &bundle.initial_setup);
+        self.world = world;
+        self.accum_ms = 0.0;
+        self.recording = RecordingState {
+            mode: bundle.mode,
+            map_seed: bundle.map_seed,
+            initial_setup: bundle.initial_setup,
+            initial_state_bytes: Some(state_bytes),
+            sim_commands: Vec::new(),
+            selections: Vec::new(),
+        };
+        self.snapshots.publish(&self.world, 0.0);
+        Ok(())
+    }
+
+    /// Deterministically replays a `.oabug.json` bundle from its initial state (tick 0 or initial
+    /// checkpoint) up to `bundle.tick`, re-applying every recorded selection & ring command.
+    /// Returns the final reached tick.
+    pub fn replay_bug_report_json(&mut self, json: &str) -> Result<u32, JsValue> {
+        let bundle = BugReportBundle::from_json(json).map_err(|e| JsValue::from_str(&e))?;
+        let init_state = bundle
+            .decode_initial_state_bytes()
+            .map_err(|e| JsValue::from_str(&e))?;
+
+        if let Some(ref bytes) = init_state {
+            let world = World::from_checkpoint_bytes(bytes).map_err(|e| JsValue::from_str(&e))?;
+            self.bots = build_bots_for_world_and_setup(&world, &bundle.initial_setup);
+            self.world = world;
+        } else {
+            match bundle.initial_setup.kind.as_str() {
+                "scenario" => {
+                    let name = bundle
+                        .initial_setup
+                        .scenario_name
+                        .as_deref()
+                        .unwrap_or("opening_build");
+                    self.load_scenario(name)?;
+                }
+                "skirmish" | "multiplayer" => {
+                    if bundle.initial_setup.bot_profiles.is_empty() {
+                        self.start_skirmish(
+                            bundle.map_seed as u32,
+                            bundle.initial_setup.player_count,
+                            bundle.initial_setup.team_count,
+                        );
+                    } else {
+                        let profiles_json =
+                            serde_json::to_string(&bundle.initial_setup.bot_profiles)
+                                .unwrap_or_else(|_| "[]".to_string());
+                        self.start_skirmish_with_bots(
+                            bundle.map_seed as u32,
+                            bundle.initial_setup.player_count,
+                            bundle.initial_setup.team_count,
+                            &profiles_json,
+                        );
+                    }
+                }
+                "demo" => {
+                    self.world = World::new_phase0_demo(bundle.map_seed, DEFAULT_DEMO_UNITS);
+                    self.bots = BotManager::default();
+                }
+                other => {
+                    return Err(JsValue::from_str(&format!(
+                        "unsupported bug report initial setup kind '{other}'"
+                    )));
+                }
+            }
+        }
+
+        self.world.paused = false;
+        let mut sel_idx = 0usize;
+        let mut cmd_idx = 0usize;
+        while self.world.tick < bundle.tick {
+            let t = self.world.tick;
+            while sel_idx < bundle.selection_events.len()
+                && bundle.selection_events[sel_idx].tick <= t
+            {
+                let ev = &bundle.selection_events[sel_idx];
+                if ev.is_building {
+                    self.world
+                        .select_building_ids(self.world.local_player_id, &ev.ids);
+                } else {
+                    self.world
+                        .select_entity_ids(self.world.local_player_id, &ev.ids);
+                }
+                sel_idx += 1;
+            }
+            while cmd_idx < bundle.replay_sim_commands.len()
+                && bundle.replay_sim_commands[cmd_idx].tick <= t
+            {
+                let rc = &bundle.replay_sim_commands[cmd_idx];
+                let cmd_type = CommandType::from_u32(rc.cmd_type);
+                if cmd_type != CommandType::SetSimPaused {
+                    let cmd = SimCommand {
+                        cmd_type,
+                        player_id: rc.player_id,
+                        team_id: rc.team_id,
+                        flags: rc.flags,
+                        target_entity_id: rc.target_entity_id,
+                        param0: rc.param0,
+                        arg0: rc.args[0],
+                        arg1: rc.args[1],
+                        arg2: rc.args[2],
+                        arg3: rc.args[3],
+                    };
+                    self.world.apply_command(cmd);
+                }
+                cmd_idx += 1;
+            }
+
+            if !self.world.demo_mode && !self.world.paused {
+                self.bots.step_world(&mut self.world);
+            }
+            self.world.step();
+            if self.world.tick == t {
+                break;
+            }
+        }
+
+        // Apply any trailing selection events captured at bundle.tick
+        while sel_idx < bundle.selection_events.len()
+            && bundle.selection_events[sel_idx].tick <= bundle.tick
+        {
+            let ev = &bundle.selection_events[sel_idx];
+            if ev.is_building {
+                self.world
+                    .select_building_ids(self.world.local_player_id, &ev.ids);
+            } else {
+                self.world
+                    .select_entity_ids(self.world.local_player_id, &ev.ids);
+            }
+            sel_idx += 1;
+        }
+
+        self.accum_ms = 0.0;
+        self.recording = RecordingState {
+            mode: bundle.mode,
+            map_seed: bundle.map_seed,
+            initial_setup: bundle.initial_setup,
+            initial_state_bytes: init_state,
+            sim_commands: bundle.replay_sim_commands,
+            selections: bundle.selection_events,
+        };
+        self.snapshots.publish(&self.world, 0.0);
+        Ok(self.world.tick)
     }
 
     /// Pauses or resumes simulation stepping (publishes updated `SIM_FLAG_PAUSED` immediately).
@@ -270,6 +646,11 @@ impl SimBridge {
     /// Atomically replaces the local player's unit selection with the exact surviving live owned
     /// `entity_ids` (used for rock-solid control group recall `1..9`) and publishes immediately.
     pub fn select_entity_ids(&mut self, entity_ids: &[u32]) -> u32 {
+        self.recording.selections.push(BugReportSelectionEvent {
+            tick: self.world.tick,
+            is_building: false,
+            ids: entity_ids.to_vec(),
+        });
         let count = self
             .world
             .select_entity_ids(self.world.local_player_id, entity_ids);
@@ -280,6 +661,11 @@ impl SimBridge {
     /// Atomically replaces the local player's building selection with the exact surviving alive
     /// owned (or civilian) `building_ids` (multi-building selection & control groups) and publishes immediately.
     pub fn select_building_ids(&mut self, building_ids: &[u32]) -> u32 {
+        self.recording.selections.push(BugReportSelectionEvent {
+            tick: self.world.tick,
+            is_building: true,
+            ids: building_ids.to_vec(),
+        });
         let count = self
             .world
             .select_building_ids(self.world.local_player_id, building_ids);
@@ -301,8 +687,41 @@ impl SimBridge {
                 CommandType::ResetDemo => {
                     self.bots = BotManager::default();
                     self.world.apply_command(cmd);
+                    self.recording = RecordingState {
+                        mode: "demo".to_string(),
+                        map_seed: self
+                .world
+                .map_metadata
+                .as_ref()
+                .map(|m| m.seed)
+                .unwrap_or(0),
+                        initial_setup: BugReportInitialSetup {
+                            kind: "demo".to_string(),
+                            scenario_name: None,
+                            player_count: 2,
+                            team_count: 2,
+                            bot_profiles: Vec::new(),
+                        },
+                        initial_state_bytes: self.world.to_checkpoint_bytes().ok(),
+                        sim_commands: Vec::new(),
+                        selections: Vec::new(),
+                    };
                 }
                 _ => {
+                    if cmd.cmd_type != CommandType::Noop
+                        && cmd.cmd_type != CommandType::SetCameraBounds
+                    {
+                        self.recording.sim_commands.push(BugReportSimCommand {
+                            tick: self.world.tick,
+                            cmd_type: cmd.cmd_type as u32,
+                            player_id: cmd.player_id,
+                            team_id: cmd.team_id,
+                            flags: cmd.flags,
+                            target_entity_id: cmd.target_entity_id,
+                            param0: cmd.param0,
+                            args: [cmd.arg0, cmd.arg1, cmd.arg2, cmd.arg3],
+                        });
+                    }
                     self.world.apply_command(cmd);
                 }
             }
@@ -797,5 +1216,110 @@ mod tests {
         for _ in 0..40 {
             bridge.tick();
         }
+    }
+
+    #[test]
+    fn bridge_bug_report_export_loads_state_and_replays_deterministically_from_tick_0() {
+        use rts_sim::BuildingKind;
+
+        let mut bridge = SimBridge::new_skirmish_with_bots(42, 2, 2, r#"["opus_med"]"#);
+        let eng0_idx = (0..bridge.world.units.len())
+            .find(|&i| bridge.world.units.owner[i] == 0)
+            .expect("Player 0 Engineer");
+        let eng0_id = bridge.world.units.ids[eng0_idx];
+        let (sx, sz) = (
+            bridge.world.units.pos_x[eng0_idx],
+            bridge.world.units.pos_z[eng0_idx],
+        );
+
+        // Step 10 ticks, select Engineer, issue Move, step 20 ticks, issue BuildStructure, step 70 ticks
+        for _ in 0..10 {
+            bridge.tick();
+        }
+        assert_eq!(bridge.select_entity_ids(&[eng0_id]), 1);
+        assert!(bridge.command_ring.push(&SimCommand {
+            cmd_type: CommandType::Move,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: 0,
+            param0: 0,
+            arg0: sx + 5.0,
+            arg1: sz,
+            arg2: 0.0,
+            arg3: 0.0,
+        }));
+        for _ in 0..20 {
+            bridge.tick();
+        }
+        assert!(bridge.command_ring.push(&SimCommand {
+            cmd_type: CommandType::BuildStructure,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: eng0_id,
+            param0: BuildingKind::Barracks as u32,
+            arg0: sx + 10.0,
+            arg1: sz,
+            arg2: 0.0,
+            arg3: 0.0,
+        }));
+        for _ in 0..70 {
+            bridge.tick();
+        }
+        assert_eq!(bridge.world.tick, 100);
+
+        let report_json = bridge
+            .export_bug_report_json(r#"{"note":"wave16-roundtrip","fps":60}"#)
+            .expect("export_bug_report_json should succeed");
+        let bundle = BugReportBundle::from_json(&report_json).expect("valid BugReportBundle JSON");
+        assert_eq!(bundle.mode, "skirmish");
+        assert_eq!(bundle.tick, 100);
+        assert_eq!(bundle.map_seed, 42);
+        assert_eq!(bundle.initial_setup.bot_profiles, vec!["opus_med".to_string()]);
+        assert_eq!(bundle.client_meta["note"], "wave16-roundtrip");
+        assert_eq!(bundle.selection_events.len(), 1);
+        assert_eq!(bundle.replay_sim_commands.len(), 2);
+
+        let orig_eng = bridge.world.units.index_of(eng0_id).unwrap();
+        let orig_pos = (
+            bridge.world.units.pos_x[orig_eng],
+            bridge.world.units.pos_z[orig_eng],
+        );
+        let orig_units = bridge.world.units.len();
+        let orig_bldgs = bridge.world.buildings.len();
+        let orig_p0_cred = bridge.world.player_state(0).unwrap().credits;
+        let orig_p1_cred = bridge.world.player_state(1).unwrap().credits;
+
+        // 1. State snapshot restore matches exact world state
+        let mut loaded = SimBridge::new(1, 16);
+        loaded
+            .load_bug_report_state(&report_json)
+            .expect("load_bug_report_state should succeed");
+        assert_eq!(loaded.world.tick, 100);
+        assert_eq!(loaded.world.units.len(), orig_units);
+        assert_eq!(loaded.world.buildings.len(), orig_bldgs);
+        let load_eng = loaded.world.units.index_of(eng0_id).unwrap();
+        assert!((loaded.world.units.pos_x[load_eng] - orig_pos.0).abs() < 1e-5);
+        assert!((loaded.world.units.pos_z[load_eng] - orig_pos.1).abs() < 1e-5);
+
+        // 2. Deterministic tick-0 replay reaches exact identical state at tick 100
+        let mut replayed = SimBridge::new(1, 16);
+        let reached = replayed
+            .replay_bug_report_json(&report_json)
+            .expect("replay_bug_report_json should succeed");
+        assert_eq!(reached, 100);
+        assert_eq!(replayed.world.units.len(), orig_units);
+        assert_eq!(replayed.world.buildings.len(), orig_bldgs);
+        let rep_eng = replayed.world.units.index_of(eng0_id).unwrap();
+        assert!(
+            (replayed.world.units.pos_x[rep_eng] - orig_pos.0).abs() < 1e-4
+                && (replayed.world.units.pos_z[rep_eng] - orig_pos.1).abs() < 1e-4,
+            "tick-0 replay Engineer pos mismatch: {:?} vs {:?}",
+            (replayed.world.units.pos_x[rep_eng], replayed.world.units.pos_z[rep_eng]),
+            orig_pos
+        );
+        assert!((replayed.world.player_state(0).unwrap().credits - orig_p0_cred).abs() < 1e-3);
+        assert!((replayed.world.player_state(1).unwrap().credits - orig_p1_cred).abs() < 1e-3);
     }
 }

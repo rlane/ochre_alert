@@ -423,6 +423,7 @@ version = "0.1.0"
 dependencies = [
  "rts-sim",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -434,6 +435,7 @@ dependencies = [
  "rts-proto",
  "rts-sim",
  "serde",
+ "serde_json",
  "tokio",
  "tokio-tungstenite",
  "zstd",
@@ -471,6 +473,7 @@ name = "rts-wasm"
 version = "0.1.0"
 dependencies = [
  "rts-ai",
+ "rts-proto",
  "rts-sim",
  "serde_json",
  "wasm-bindgen",

@@ -17,6 +17,7 @@ pub mod soa;
 pub mod spatial;
 pub mod terrain;
 pub mod types;
+pub mod wall_pathing;
 
 pub use abi::{
     CommandRingBuffer, CommandType, DoubleBufferedSnapshots, RenderSnapshotBuffer, SimCommand,
@@ -27,9 +28,9 @@ pub use checkpoint::{WorldCheckpoint, CHECKPOINT_MAGIC, CHECKPOINT_VERSION};
 pub use fow::FowSystem;
 pub use map_features::{
     BankStyle, BiomeKind, BridgeSpan, BridgeStyle, CliffRidge, CrosswalkMarker, ForestCluster,
-    ForestSpecies, MapFeatures, RiverPoint, RiverSpline, RoadKind, RoadPolyline, RockOutcrop,
-    UrbanPlaza, BRIDGE_DECK_HEIGHT, SCREEN_0_DEG, SCREEN_90_DEG, SCREEN_NEG_45_DEG,
-    SCREEN_POS_45_DEG,
+    ForestSpecies, JunctionArm, MapFeatures, RiverPoint, RiverSpline, RoadJunction, RoadKind,
+    RoadPolyline, RockOutcrop, UrbanPlaza, BRIDGE_DECK_HEIGHT, SCREEN_0_DEG, SCREEN_90_DEG,
+    SCREEN_NEG_45_DEG, SCREEN_POS_45_DEG,
 };
 pub use pathfind::{FlowFieldCache, NavLayer};
 pub use scenarios::SCENARIO_NAMES;
@@ -1961,7 +1962,9 @@ mod balance_tests {
         // Team 0 observer + Tank + Infantry at center; Team 1 Helicopter + Civilian building nearby
         let _inf0 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 128.0, 0.0);
         let _tank0 = w.spawn_match_unit(UnitKind::Tank, 0, 0, 118.0, 124.0, 0.0);
-        let heli1 = w.spawn_match_unit(UnitKind::Helicopter, 1, 1, 128.0, 128.0, std::f32::consts::PI);
+        // Aim Helicopter nose directly at _tank0 (118, 124) so it is within the ±9° rocket cone on tick 1
+        let heli_to_tank_heading = (124.0_f32 - 128.0).atan2(118.0 - 128.0);
+        let heli1 = w.spawn_match_unit(UnitKind::Helicopter, 1, 1, 128.0, 128.0, heli_to_tank_heading);
         let civ = w.spawn_match_building(
             BuildingKind::CivilianLarge,
             NEUTRAL_ID,
@@ -3200,5 +3203,395 @@ mod balance_tests {
                 .abs()
                 < 1e-4
         );
+    }
+
+    #[test]
+    fn engineer_barracks_construction_halts_cleanly_with_zero_vibration() {
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let eng_idx = (0..w.units.len())
+            .find(|&i| w.units.owner[i] == 0 && w.units.kind[i] == UnitKind::Engineer as u8)
+            .expect("starting Engineer");
+        let eng_id = w.units.ids[eng_idx];
+        let (sx, sz) = (w.units.pos_x[eng_idx], w.units.pos_z[eng_idx]);
+        let (bx, bz) = w.terrain.find_nearest_footprint_passable(
+            UnitKind::Tank,
+            sx + 8.0,
+            sz,
+            2.5,
+            10,
+        );
+        w.apply_player_command(PlayerCommand::BuildOrder {
+            player_id: 0,
+            engineer_id: eng_id,
+            kind: BuildingKind::Barracks,
+            x: bx,
+            z: bz,
+            shift_queue: false,
+        });
+
+        let mut spawned_bldg: Option<u32> = None;
+        for _ in 0..180 {
+            w.step();
+            if let Some(bi) = (0..w.buildings.len())
+                .find(|&bi| w.buildings.owner[bi] == 0 && w.buildings.kind[bi] == BuildingKind::Barracks as u8)
+            {
+                spawned_bldg = Some(w.buildings.ids[bi]);
+                break;
+            }
+        }
+        let bldg_id = spawned_bldg.expect("Engineer should start constructing Barracks");
+
+        let mut working_ticks = 0u32;
+        let mut max_disp = 0.0_f32;
+        let mut max_speed = 0.0_f32;
+        let ei0 = w.units.index_of(eng_id).unwrap();
+        let mut prev_x = w.units.pos_x[ei0];
+        let mut prev_z = w.units.pos_z[ei0];
+
+        for _ in 0..480 {
+            w.step();
+            let ei = w.units.index_of(eng_id).unwrap();
+            let bi = w.buildings.index_of(bldg_id).unwrap();
+            if (w.buildings.flags[bi] & crate::types::BLDG_FLAG_UNDER_CONSTRUCTION) == 0 {
+                break;
+            }
+            if (w.units.flags[ei] & crate::types::UNIT_FLAG_WORKING) != 0 {
+                working_ticks += 1;
+                if working_ticks >= 3 {
+                    let disp = (w.units.pos_x[ei] - prev_x).hypot(w.units.pos_z[ei] - prev_z);
+                    let spd = w.units.vel_x[ei].hypot(w.units.vel_z[ei]);
+                    max_disp = max_disp.max(disp);
+                    max_speed = max_speed.max(spd);
+                }
+            }
+            prev_x = w.units.pos_x[ei];
+            prev_z = w.units.pos_z[ei];
+        }
+        let bi_final = w.buildings.index_of(bldg_id).unwrap();
+        assert_eq!(
+            w.buildings.flags[bi_final] & crate::types::BLDG_FLAG_UNDER_CONSTRUCTION,
+            0,
+            "Barracks construction must finish cleanly"
+        );
+        assert!(working_ticks >= 40, "expected >= 40 working ticks, got {working_ticks}");
+        assert!(
+            max_disp < 0.01 && max_speed < 0.01,
+            "Engineer vibrated while constructing Barracks: max_disp={max_disp:.4}, max_speed={max_speed:.4}"
+        );
+    }
+
+    #[test]
+    fn explosive_splash_radius_and_aoe_damage_reduced_while_direct_hits_stay_strong() {
+        use crate::combat::{
+            BAZOOKA_SPLASH_RADIUS, HELI_ROCKET_SPLASH_RADIUS, SPLASH_DAMAGE_MULT,
+            TANK_SPLASH_RADIUS,
+        };
+        const {
+            assert!(BAZOOKA_SPLASH_RADIUS <= 1.40);
+            assert!(TANK_SPLASH_RADIUS <= 2.05);
+            assert!(HELI_ROCKET_SPLASH_RADIUS <= 2.10);
+            assert!(SPLASH_DAMAGE_MULT <= 0.80);
+        }
+
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let (cx, cz) = (128.0_f32, 128.0_f32);
+        let direct_u = w.spawn_match_unit(UnitKind::Tank, 1, 1, cx, cz, 0.0);
+        let near_u = w.spawn_match_unit(UnitKind::Tank, 1, 1, cx + 1.15, cz, 0.0);
+        // 2.35 tiles used to be inside the old 2.7 Tank splash radius, now safely outside 2.0!
+        let far_u = w.spawn_match_unit(UnitKind::Tank, 1, 1, cx + 2.35, cz, 0.0);
+
+        let y = w.terrain.sample_height(cx, cz) + 0.5;
+        w.projectiles.spawn_ordnance(ProjectileSpawn {
+            kind: ProjectileKind::TankShell,
+            owner: 0,
+            team: 0,
+            source_id: 0,
+            x: cx - 1.5,
+            y,
+            z: cz,
+            vx: 44.0,
+            vy: 0.0,
+            vz: 0.0,
+            damage: 135.0,
+            splash_radius: TANK_SPLASH_RADIUS,
+            siege_mult: 1.0,
+            hits_air: false,
+            max_age_sec: 1.0,
+        });
+
+        for _ in 0..6 {
+            w.step();
+        }
+
+        let di = w.units.index_of(direct_u).unwrap();
+        let ni = w.units.index_of(near_u).unwrap();
+        let fi = w.units.index_of(far_u).unwrap();
+        let direct_dmg = w.units.max_hp[di] - w.units.hp[di];
+        let near_dmg = w.units.max_hp[ni] - w.units.hp[ni];
+        let far_dmg = w.units.max_hp[fi] - w.units.hp[fi];
+
+        assert!(
+            direct_dmg >= 130.0,
+            "direct Tank shell hit should remain full strength (~135), got {direct_dmg:.1}"
+        );
+        assert!(
+            near_dmg > 10.0 && near_dmg < direct_dmg * 0.65,
+            "nearby bystander should take reduced splash damage, got {near_dmg:.1} vs direct {direct_dmg:.1}"
+        );
+        assert!(
+            far_dmg < 1e-3,
+            "unit at 2.35 tiles should be outside reduced Tank splash radius (2.0), took {far_dmg:.1}"
+        );
+    }
+
+    #[test]
+    fn unit_visibility_and_tank_cannon_range_increased_by_50_percent_with_full_flight_reach() {
+        use crate::combat::TANK_CANNON_RANGE;
+
+        assert!((UnitKind::Engineer.vision_radius() - 21.6).abs() < 1e-3);
+        assert!((UnitKind::Infantry.vision_radius() - 27.0).abs() < 1e-3);
+        assert!((UnitKind::Tank.vision_radius() - 30.0).abs() < 1e-3);
+        assert!((UnitKind::Helicopter.vision_radius() - 39.0).abs() < 1e-3);
+        assert!((TANK_CANNON_RANGE - 36.0).abs() < 1e-3);
+        assert!(
+            UnitKind::Tank.vision_radius() < TANK_CANNON_RANGE,
+            "Tank sight must stay shorter than Tank cannon range"
+        );
+
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let (x0, z0) = (96.0_f32, 160.0_f32);
+        let tank_id = w.spawn_match_unit(UnitKind::Tank, 0, 0, x0, z0, 0.0);
+        // Forward scout spots the target at 34.0 tiles (> old 24.0 range, < new 36.0 range)
+        let _scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, x0 + 22.0, z0, 0.0);
+        let enemy_id = w.spawn_match_unit(UnitKind::Tank, 1, 1, x0 + 34.0, z0, std::f32::consts::PI);
+        w.apply_player_command(PlayerCommand::AttackEntity {
+            player_id: 0,
+            unit_ids: vec![tank_id],
+            target_id: enemy_id,
+            shift_queue: false,
+        });
+
+        let init_hp = w.units.hp[w.units.index_of(enemy_id).unwrap()];
+        for _ in 0..80 {
+            w.step();
+        }
+        let end_hp = w.units.hp[w.units.index_of(enemy_id).unwrap()];
+        assert!(
+            end_hp < init_hp - 50.0,
+            "Tank cannon at 34.0 tiles must fire and hit target (hp {init_hp} -> {end_hp})"
+        );
+    }
+
+    #[test]
+    fn helicopter_rotates_to_target_enforces_rocket_5pct_and_gun_25pct_cones_and_strafes_slower() {
+        use crate::combat::{
+            helicopter_strafe_speed_mult, HELI_GUN_MAX_AIM_RAD, HELI_ROCKET_MAX_AIM_RAD,
+        };
+        use std::f32::consts::{FRAC_PI_2, PI};
+
+        // Verify off-axis speed scaling curve: 100% forward, ~55% sideways, ~45% reverse
+        assert!((helicopter_strafe_speed_mult(0.0, 0.0) - 1.0).abs() < 1e-4);
+        assert!((helicopter_strafe_speed_mult(FRAC_PI_2, 0.0) - 0.55).abs() < 0.02);
+        assert!((helicopter_strafe_speed_mult(PI, 0.0) - 0.45).abs() < 0.02);
+        const {
+            assert!(HELI_ROCKET_MAX_AIM_RAD <= 0.16);
+            assert!(HELI_GUN_MAX_AIM_RAD <= 0.40);
+        }
+
+        // 1. Helicopter facing away (PI) from an enemy Tank to the East (0 rad):
+        //    must NOT fire rockets on tick 1, must rotate hull_heading toward 0, and fire once within ±9°!
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let heli_id = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 120.0, 120.0, PI);
+        let _enemy_tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 134.0, 120.0, PI);
+
+        w.step();
+        let hi1 = w.units.index_of(heli_id).unwrap();
+        assert_eq!(
+            w.units.rocket_count[hi1], HELI_MAX_ROCKETS,
+            "Helicopter facing 180° away must NOT launch rockets before aligning nose"
+        );
+
+        let mut fired_at_err: Option<f32> = None;
+        for _ in 0..80 {
+            w.step();
+            let hi = w.units.index_of(heli_id).unwrap();
+            if w.units.rocket_count[hi] < HELI_MAX_ROCKETS {
+                let mut err = w.units.hull_heading[hi] - 0.0_f32;
+                while err > PI {
+                    err -= std::f32::consts::TAU;
+                }
+                while err < -PI {
+                    err += std::f32::consts::TAU;
+                }
+                fired_at_err = Some(err.abs());
+                break;
+            }
+        }
+        let err = fired_at_err.expect("Helicopter should rotate onto enemy Tank and launch rockets");
+        assert!(
+            err <= HELI_ROCKET_MAX_AIM_RAD + 0.05,
+            "Rockets should only launch once nose aligned within ±9° (err={err:.3} rad)"
+        );
+
+        // 2. Compare forward flight distance vs sideways strafe distance while locked onto target
+        let mut w_fwd = World::new_match(MatchConfig::skirmish_1v1(42));
+        let h_fwd = w_fwd.spawn_match_unit(UnitKind::Helicopter, 0, 0, 120.0, 120.0, 0.0);
+        w_fwd.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![h_fwd],
+            x: 160.0,
+            z: 120.0,
+            shift_queue: false,
+        });
+        for _ in 0..40 {
+            w_fwd.step();
+        }
+        let fwd_dist = w_fwd.units.pos_x[w_fwd.units.index_of(h_fwd).unwrap()] - 120.0;
+
+        let mut w_strafe = World::new_match(MatchConfig::skirmish_1v1(42));
+        let h_str = w_strafe.spawn_match_unit(UnitKind::Helicopter, 0, 0, 120.0, 120.0, 0.0);
+        // Enemy directly East keeps nose locked East (0 rad) while helicopter strafes South (+Z)
+        let _lock_target = w_strafe.spawn_match_unit(UnitKind::Tank, 1, 1, 136.0, 120.0, PI);
+        w_strafe.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![h_str],
+            x: 120.0,
+            z: 160.0,
+            shift_queue: false,
+        });
+        for _ in 0..40 {
+            w_strafe.step();
+        }
+        let strafe_dist = w_strafe.units.pos_z[w_strafe.units.index_of(h_str).unwrap()] - 120.0;
+        let ratio = strafe_dist / fwd_dist.max(0.1);
+        assert!(
+            ratio > 0.40 && ratio < 0.72,
+            "Sideways strafing while engaging should be ~55% of forward speed (fwd={fwd_dist:.2}, strafe={strafe_dist:.2}, ratio={ratio:.2})"
+        );
+    }
+
+    #[test]
+    fn production_progress_abi_packs_ratio_for_allies_and_masks_enemies() {
+        use crate::abi::{
+            DoubleBufferedSnapshots, BLDG_ENTITY_ID, BLDG_FLAGS_SIZE, BLDG_META_PACKED,
+            BUILDING_STRIDE_WORDS, HDR_BUILDING_COUNT,
+        };
+        use crate::types::BLDG_FLAG_PRODUCING;
+
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let b0 = w.spawn_match_building(BuildingKind::Barracks, 0, 0, 90.0, 130.0, 1.0);
+        let b1 = w.spawn_match_building(BuildingKind::Barracks, 1, 1, 110.0, 130.0, 1.0);
+        // Reveal Team 1 Barracks under Team 0's live FoW
+        let _scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 102.0, 130.0, 0.0);
+
+        w.apply_player_command(PlayerCommand::QueueUnit {
+            player_id: 0,
+            building_id: b0,
+            kind: UnitKind::Infantry,
+        });
+        w.apply_player_command(PlayerCommand::QueueUnit {
+            player_id: 1,
+            building_id: b1,
+            kind: UnitKind::Infantry,
+        });
+
+        // Advance 40 ticks = 2.0s out of 4.0s Infantry build time (50% => ~127/255)
+        for _ in 0..40 {
+            w.step();
+        }
+
+        let mut snaps = DoubleBufferedSnapshots::with_default_capacities(64);
+        snaps.publish(&w, 0.0);
+        let snap = snaps.front();
+        let count = snap.header[HDR_BUILDING_COUNT] as usize;
+        let mut found_ally = None;
+        let mut found_enemy = None;
+        for i in 0..count {
+            let base = i * BUILDING_STRIDE_WORDS;
+            let id = snap.buildings[base + BLDG_ENTITY_ID];
+            let meta = snap.buildings[base + BLDG_META_PACKED];
+            let flags = (snap.buildings[base + BLDG_FLAGS_SIZE] & 0xFFFF) as u16;
+            let aux = (meta >> 24) as u8;
+            if id == b0 {
+                found_ally = Some((flags, aux));
+            } else if id == b1 {
+                found_enemy = Some((flags, aux));
+            }
+        }
+
+        let (ally_flags, ally_aux) = found_ally.expect("friendly Barracks in snapshot");
+        assert_ne!(
+            ally_flags & BLDG_FLAG_PRODUCING,
+            0,
+            "friendly producing Barracks must have BLDG_FLAG_PRODUCING set"
+        );
+        assert!(
+            (115..=140).contains(&ally_aux),
+            "friendly Barracks aux byte should encode ~50% progress (~127), got {ally_aux}"
+        );
+
+        let (enemy_flags, enemy_aux) = found_enemy.expect("visible enemy Barracks in snapshot");
+        assert_eq!(
+            enemy_flags & BLDG_FLAG_PRODUCING,
+            0,
+            "enemy Barracks must mask BLDG_FLAG_PRODUCING under FoW"
+        );
+        assert_eq!(
+            enemy_aux, 0,
+            "enemy Barracks must mask production progress aux byte to 0"
+        );
+    }
+
+    #[test]
+    fn map_features_exposes_start_3way_45deg_road_junctions() {
+        use crate::map_features::uv_to_world;
+
+        // 2-team map: 3-way 45° start hubs at (±116, 0) + 4-way town hubs at (±24, 0)
+        let w2 = World::new_match(MatchConfig::skirmish_1v1(42));
+        let mf2 = &w2.map_features;
+        assert!(
+            mf2.junctions.len() >= 4,
+            "2-team map should expose >= 4 road junctions, got {}",
+            mf2.junctions.len()
+        );
+        for u in [-116.0_f32, 116.0_f32] {
+            let [tx, tz] = uv_to_world(128.0, 128.0, u, 0.0);
+            let j = mf2
+                .junctions
+                .iter()
+                .find(|j| (j.x - tx).hypot(j.z - tz) < 2.0)
+                .unwrap_or_else(|| panic!("missing 3-way 45° start junction near u={u}"));
+            assert_eq!(
+                j.arms.len(),
+                3,
+                "start junction at u={u} should have 3 paved arms, got {}",
+                j.arms.len()
+            );
+            assert!(j.radius >= 3.4);
+        }
+        // Zero junctions on bridges
+        for j in &mf2.junctions {
+            assert!(
+                !mf2.is_on_bridge(j.x, j.z, 0.5, 0.5),
+                "junction ({:.1},{:.1}) must not sit on a bridge deck",
+                j.x,
+                j.z
+            );
+        }
+
+        // 4-team map: central 4-way island crossroads + four 3-way base hubs
+        let w4 = World::new_match(MatchConfig::symmetric(42, 4, 4));
+        let mf4 = &w4.map_features;
+        assert!(
+            mf4.junctions.len() >= 5,
+            "4-team map should expose >= 5 road junctions, got {}",
+            mf4.junctions.len()
+        );
+        let center_j = mf4
+            .junctions
+            .iter()
+            .find(|j| (j.x - 128.0).hypot(j.z - 128.0) < 2.0)
+            .expect("4-team map should have central 4-way crossroads");
+        assert_eq!(center_j.arms.len(), 4);
     }
 }

@@ -86,6 +86,7 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 
 ### 3.3 `BuildingRenderRecord` — 8 words (32 B)
 `[0..2]=pos_x/y/z(f32)`, `[3]=hp_ratio(f32)`, `[4]=build_progress(f32)`, `[5]=entity_id(u32)`, `[6]=meta_packed(kind|team<<8|owner<<16|aux<<24)`, `[7]=flags_size(flags_u16|fp_x<<16|fp_z<<24)`.
+- For production buildings (`Barracks=0`, `Factory=1`, `Helipad=2`): when completed (`BLDG_FLAG_UNDER_CONSTRUCTION == 0`), actively training (`BLDG_FLAG_PRODUCING = 0x0002` set), and visible to owner/ally/omniscient viewer (`demo_mode || viewer_team == NEUTRAL_ID || b.team == viewer_team`), `aux` (`meta_packed >>> 24`) encodes active front-of-queue production progress quantized to `0..=255` (`round(clamp(progress_sec / build_time_sec, 0, 1) * 255)`). For idle or enemy production buildings, `BLDG_FLAG_PRODUCING` is cleared (`0`) and `aux = 0` so enemy production state never leaks under FoW.
 - For `CivilianSmall` / `CivilianLarge`, `aux` = visible `garrison_count` (`0..12`).
 - For `OilDerrick` (`kind=5`), `hp_ratio = 1.0` (indestructible). When actively capturing and visible/owned (`BLDG_FLAG_CAPTURING = 0x0040` set), `build_progress = capture_progress (0.0..=1.0)` and `aux = capture_team (u8)`; when idle (or masked in Shroud), `BLDG_FLAG_CAPTURING = 0`, `build_progress = 1.0`, `aux = 255`.
 
@@ -144,7 +145,7 @@ Row-major (`z * map_width + x`):
 - `fow_grid` (`Uint8Array`, `sim.fow_grid_ptr()`)
 
 ### 3.9 Vector/SDF Map Features (`sim.map_features_json()`)
-JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`points: [{x, z, half_width, bank_style: "NaturalBank" | "UrbanSeawall"}]`), oriented vector roads (`Highway | UrbanStreet | DirtTrack`, `width`, `points: [[x, z], ...]`, `crosswalks`), oriented 3D bridges (`x0, z0, x1, z1, width, deck_height, ramp_len, style: "StoneArch" | "ConcreteGirder", screen_angle_deg` covering exact screen `0°`, `±45°`, `90°`), urban plazas (`x, z, half_x, half_z, angle_rad`), sculpted cliffs (`x, z, rx, rz, angle_rad, top_height, ramp_angle_rad`), organic forests (`x, z, radius, density, species: "Pine" | "Broadleaf" | "Mixed"`), and rock outcrops (`x, z, radius, height, angle_rad`).
+JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`points: [{x, z, half_width, bank_style: "NaturalBank" | "UrbanSeawall"}]`), oriented vector roads (`Highway | UrbanStreet | DirtTrack`, `width`, `points: [[x, z], ...]`, `crosswalks`), multi-road paved junction hubs (`junctions: [{x, z, radius, arms: [{angle_rad, half_width, kind}]}]`, `>= 3` CCW-sorted arms, excluding bridges), oriented 3D bridges (`x0, z0, x1, z1, width, deck_height, ramp_len, style: "StoneArch" | "ConcreteGirder", screen_angle_deg` covering exact screen `0°`, `±45°`, `90°`), urban plazas (`x, z, half_x, half_z, angle_rad`), sculpted cliffs (`x, z, rx, rz, angle_rad, top_height, ramp_angle_rad`), organic forests (`x, z, radius, density, species: "Pine" | "Broadleaf" | "Mixed"`), and rock outcrops (`x, z, radius, height, angle_rad`).
 
 ---
 
@@ -200,10 +201,13 @@ sim.start_skirmish_with_bots(seed: number, playerCount: number, teamCount: numbe
 ai_catalog_json(): string;                 // Also static SimBridge.ai_catalog_json(): 8-bot JSON catalog [{id, display_name, tagline, round5_elo}]
 sim.active_bot_profiles_json(): string;    // Active AI roster JSON [{player_id, team_id, profile_id, display_name}]
 
-// Stepped playtest, scenario, checkpoint (.oastate), selection, and pathing/motion telemetry exports
+// Stepped playtest, scenario, checkpoint (.oastate), bug report (.oabug.json), selection, and pathing/motion telemetry exports
 sim.load_scenario(name: string): void;     // opening_build | bridge_pathing | infantry_bridge | forest_garrison_ambush | heli_reload_micro | strategic_zoom_32p | combat_ui_stress | oil_derrick_capture
 sim.load_checkpoint(bytes: Uint8Array): void;
 sim.save_checkpoint(): Uint8Array;
+sim.export_bug_report_json(clientMetaJson: string): string; // Self-contained `.oabug.json` v1 bundle (initial setup, tick-0 command & selection log, base64 `.oastate` snapshot, client_meta)
+sim.load_bug_report_state(json: string): void;              // Restores reported `.oastate` snapshot immediately
+sim.replay_bug_report_json(json: string): number;           // Replays recorded selections & commands deterministically from initial state to `bundle.tick`; returns reached tick
 sim.set_paused(paused: boolean): void;
 sim.is_paused(): boolean;
 sim.step_ticks(count: number): void;       // Steps exact 20 Hz ticks even when paused

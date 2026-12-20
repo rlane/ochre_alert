@@ -485,6 +485,42 @@ impl RenderSnapshotBuffer {
                     } else {
                         (1.0_f32, 1.0_f32, NEUTRAL_ID, b.team[i], b.owner[i], fl)
                     }
+                } else if bkind.is_production() {
+                    let max_hp = b.max_hp[i].max(1.0);
+                    let hp_r = (b.hp[i] / max_hp).clamp(0.0, 1.0);
+                    let prod_visible = world.demo_mode
+                        || viewer_team == NEUTRAL_ID
+                        || b.team[i] == viewer_team;
+                    let under_construction =
+                        (b.flags[i] & crate::types::BLDG_FLAG_UNDER_CONSTRUCTION) != 0;
+                    let producing = (b.flags[i] & crate::types::BLDG_FLAG_PRODUCING) != 0;
+                    if prod_visible
+                        && !under_construction
+                        && producing
+                        && !b.queue[i].items.is_empty()
+                    {
+                        let build_time = b.queue[i].items[0].build_time_sec().max(0.1);
+                        let ratio = (b.queue[i].progress_sec / build_time).clamp(0.0, 1.0);
+                        let prod_byte = (ratio * 255.0).round() as u8;
+                        (
+                            hp_r,
+                            b.build_progress[i],
+                            prod_byte,
+                            b.team[i],
+                            b.owner[i],
+                            b.flags[i] | crate::types::BLDG_FLAG_PRODUCING,
+                        )
+                    } else {
+                        // Mask enemy production activity & progress cleanly under FoW.
+                        (
+                            hp_r,
+                            b.build_progress[i],
+                            0u8,
+                            b.team[i],
+                            b.owner[i],
+                            b.flags[i] & !crate::types::BLDG_FLAG_PRODUCING,
+                        )
+                    }
                 } else {
                     let max_hp = b.max_hp[i].max(1.0);
                     let hp_r = (b.hp[i] / max_hp).clamp(0.0, 1.0);

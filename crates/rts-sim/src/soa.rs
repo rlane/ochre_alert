@@ -90,6 +90,12 @@ pub struct UnitStore {
     pub bridge_entry_x: Vec<f32>,
     #[serde(skip)]
     pub bridge_entry_z: Vec<f32>,
+    /// Persistent lateral flank commitment (`+1` left, `-1` right, `0` none) when bypassing a friendly wall.
+    #[serde(default)]
+    pub wall_bypass_side: Vec<i8>,
+    /// Remaining ticks to hold `wall_bypass_side` while rounding the corner of a friendly wall.
+    #[serde(default)]
+    pub wall_bypass_ticks: Vec<u8>,
 
     #[serde(skip)]
     id_to_index: HashMap<u32, usize>,
@@ -166,6 +172,8 @@ impl UnitStore {
             on_bridge: Vec::with_capacity(cap),
             bridge_entry_x: Vec::with_capacity(cap),
             bridge_entry_z: Vec::with_capacity(cap),
+            wall_bypass_side: Vec::with_capacity(cap),
+            wall_bypass_ticks: Vec::with_capacity(cap),
             id_to_index: HashMap::with_capacity(cap),
         }
     }
@@ -221,6 +229,12 @@ impl UnitStore {
         }
         if self.bridge_entry_z.len() != n {
             self.bridge_entry_z = self.pos_z.clone();
+        }
+        if self.wall_bypass_side.len() != n {
+            self.wall_bypass_side.resize(n, 0);
+        }
+        if self.wall_bypass_ticks.len() != n {
+            self.wall_bypass_ticks.resize(n, 0);
         }
     }
 
@@ -292,6 +306,8 @@ impl UnitStore {
         self.on_bridge.push(0);
         self.bridge_entry_x.push(spec.pos_x);
         self.bridge_entry_z.push(spec.pos_z);
+        self.wall_bypass_side.push(0);
+        self.wall_bypass_ticks.push(0);
         self.id_to_index.insert(spec.id, idx);
         idx
     }
@@ -348,6 +364,8 @@ impl UnitStore {
         self.on_bridge.swap_remove(idx);
         self.bridge_entry_x.swap_remove(idx);
         self.bridge_entry_z.swap_remove(idx);
+        self.wall_bypass_side.swap_remove(idx);
+        self.wall_bypass_ticks.swap_remove(idx);
 
         if idx < self.ids.len() {
             let moved_id = self.ids[idx];

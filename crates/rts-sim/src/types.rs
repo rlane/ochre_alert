@@ -246,17 +246,17 @@ impl UnitKind {
         }
     }
 
-    /// Vision radius in tile units.
-    /// Strict hierarchy: Helicopter (26.0) > Tank (20.0) > Infantry (18.0) > Engineer (14.4).
-    /// Engineer is exactly 80% of Infantry (`0.8 * 18.0 = 14.4`), and Tank vision (`20.0`) is
-    /// strictly shorter than `TANK_CANNON_RANGE` (`24.0`) to reward forward scouting.
+    /// Vision radius in tile units (+50% global visibility upgrade).
+    /// Strict hierarchy: Helicopter (39.0) > Tank (30.0) > Infantry (27.0) > Engineer (21.6).
+    /// Engineer is exactly 80% of Infantry (`0.8 * 27.0 = 21.6`), and Tank vision (`30.0`) is
+    /// strictly shorter than `TANK_CANNON_RANGE` (`36.0`) to reward forward scouting.
     #[inline]
     pub const fn vision_radius(self) -> f32 {
         match self {
-            Self::Engineer => 14.4,
-            Self::Infantry => 18.0,
-            Self::Tank => 20.0,
-            Self::Helicopter => 26.0,
+            Self::Engineer => 21.6,
+            Self::Infantry => 27.0,
+            Self::Tank => 30.0,
+            Self::Helicopter => 39.0,
         }
     }
 

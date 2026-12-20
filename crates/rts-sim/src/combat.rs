@@ -14,12 +14,38 @@ use crate::types::{
     UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
 };
 
-/// Weapon range constants (tiles, DESIGN.md Section 4).
+/// Weapon range constants (tiles, DESIGN.md Section 4 + 50% Tank range upgrade).
 pub const INF_RIFLE_RANGE: f32 = 16.0;
 pub const INF_BAZOOKA_RANGE: f32 = 13.0;
-pub const TANK_CANNON_RANGE: f32 = 24.0;
+pub const TANK_CANNON_RANGE: f32 = 36.0;
 pub const HELI_GUN_RANGE: f32 = 17.0;
 pub const HELI_ROCKET_RANGE: f32 = 21.0;
+
+/// Explosive splash radii (tiles, toned down ~25% to curb excessive AoE while keeping direct hits strong).
+pub const BAZOOKA_SPLASH_RADIUS: f32 = 1.35;
+pub const TANK_SPLASH_RADIUS: f32 = 2.00;
+pub const HELI_ROCKET_SPLASH_RADIUS: f32 = 2.05;
+
+/// Non-direct AoE splash damage multiplier (direct hits remain 1.0x).
+pub const SPLASH_DAMAGE_MULT: f32 = 0.75;
+
+/// Helicopter nose alignment firing cones (radians):
+/// - Rockets require nose alignment within 5% (`<= ±9°` = `0.15707964 rad`).
+/// - Chin gun requires nose alignment within 25% (`<= ±22.5°` = `0.3926991 rad`).
+pub const HELI_ROCKET_MAX_AIM_RAD: f32 = 0.157_079_64;
+pub const HELI_GUN_MAX_AIM_RAD: f32 = std::f32::consts::FRAC_PI_8;
+
+/// Off-axis strafe/reverse speed multiplier for Helicopters based on cosine of angle
+/// between movement direction and `hull_heading` (`1.0` forward, `0.55` sideways, `0.45` reverse).
+#[inline]
+pub fn helicopter_strafe_speed_mult(move_heading: f32, hull_heading: f32) -> f32 {
+    let c = crate::types::wrap_angle(move_heading - hull_heading).cos();
+    if c >= 0.0 {
+        0.55 + 0.45 * c
+    } else {
+        0.55 + 0.10 * c
+    }
+}
 
 /// Exact local Infantry weapon muzzle tip offset matching `web/src/renderer/geometries.ts`
 /// (`+X` forward, `+Z` right, `+Y` up with Three.js `rotation.y = -hull_heading`).
@@ -171,7 +197,7 @@ pub fn acquire_and_plan_fire(
                     (
                         spread_angle(dist, INF_BAZOOKA_RANGE, 0.025, 0.09, 1.5, is_moving, 0.05)
                             * if is_fortified { 0.75 } else { 1.0 },
-                        1.8_f32,
+                        BAZOOKA_SPLASH_RADIUS,
                         false,
                     )
                 } else {
@@ -185,14 +211,14 @@ pub fn acquire_and_plan_fire(
             }
             UnitKind::Tank => (
                 spread_angle(dist, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, is_moving, 0.09),
-                2.7_f32,
+                TANK_SPLASH_RADIUS,
                 false,
             ),
             UnitKind::Helicopter => {
                 if rockets > 0 && (is_air || is_armor_or_bldg || dist <= HELI_ROCKET_RANGE) {
                     (
                         spread_angle(dist, HELI_ROCKET_RANGE, 0.02, 0.07, 1.5, is_moving, 0.035),
-                        2.8_f32,
+                        HELI_ROCKET_SPLASH_RADIUS,
                         false,
                     )
                 } else {
@@ -438,7 +464,7 @@ pub fn acquire_and_plan_fire(
                         owner: my_owner,
                         source_id: my_id,
                         damage: 68.0,
-                        splash_radius: 1.8,
+                        splash_radius: BAZOOKA_SPLASH_RADIUS,
                         siege_mult: 0.7,
                         hits_air: false,
                         max_age_sec: flight_t + 0.25,
@@ -477,8 +503,8 @@ pub fn acquire_and_plan_fire(
             }
             let sp = spread_angle(dist, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, is_moving, 0.09);
             let yaw = aim_angle + det_signed(my_id, tick) * sp;
-            let speed = 42.0;
-            let flight_t = (dist / speed).clamp(0.08, 1.0);
+            let speed = 44.0;
+            let flight_t = (dist / speed).clamp(0.08, 1.5);
             let muzzle_y = py + 0.95;
             let gravity = 9.0_f32;
             let vy = (ty - muzzle_y) / flight_t + 0.5 * gravity * flight_t;
@@ -497,17 +523,22 @@ pub fn acquire_and_plan_fire(
                     owner: my_owner,
                     source_id: my_id,
                     damage: 98.0,
-                    splash_radius: 2.7,
+                    splash_radius: TANK_SPLASH_RADIUS,
                     siege_mult: 1.45,
                     hits_air: false,
-                    max_age_sec: flight_t + 0.35,
+                    max_age_sec: flight_t + 0.45,
                 },
             };
             Some((aim_angle, Some(action)))
         }
         UnitKind::Helicopter => {
-            // Rockets fire automatically vs both Tanks/ground AND enemy Helicopters when loaded
-            if rockets > 0 && units.secondary_cd[i] <= 0.0 && (target_air || target_armor || dist <= HELI_ROCKET_RANGE)
+            let nose_err = crate::types::wrap_angle(aim_angle - units.hull_heading[i]).abs();
+            // Rockets fire automatically vs both Tanks/ground AND enemy Helicopters when loaded,
+            // strictly requiring nose alignment within 5% (`<= HELI_ROCKET_MAX_AIM_RAD` = ±9°).
+            if rockets > 0
+                && units.secondary_cd[i] <= 0.0
+                && nose_err <= HELI_ROCKET_MAX_AIM_RAD
+                && (target_air || target_armor || dist <= HELI_ROCKET_RANGE)
             {
                 let sp = spread_angle(dist, HELI_ROCKET_RANGE, 0.02, 0.07, 1.5, is_moving, 0.035);
                 let yaw = aim_angle + det_signed(my_id, tick) * sp;
@@ -530,7 +561,7 @@ pub fn acquire_and_plan_fire(
                         owner: my_owner,
                         source_id: my_id,
                         damage: 90.0,
-                        splash_radius: 2.8,
+                        splash_radius: HELI_ROCKET_SPLASH_RADIUS,
                         siege_mult: 1.15,
                         hits_air: target_air,
                         max_age_sec: flight_t + 0.3,
@@ -539,8 +570,12 @@ pub fn acquire_and_plan_fire(
                 return Some((aim_angle, Some(action)));
             }
 
-            // Infinite ground-only autocannon
-            if !target_air && dist <= HELI_GUN_RANGE && units.weapon_cd[i] <= 0.0 {
+            // Infinite ground-only chin gun (strictly requires nose alignment within 25% = ±22.5°)
+            if !target_air
+                && dist <= HELI_GUN_RANGE
+                && units.weapon_cd[i] <= 0.0
+                && nose_err <= HELI_GUN_MAX_AIM_RAD
+            {
                 let sp = spread_angle(dist, HELI_GUN_RANGE, 0.025, 0.08, 1.4, is_moving, 0.04);
                 let yaw = aim_angle + det_signed(my_id, tick) * sp;
                 let ray_len = (dist + 2.5).min(HELI_GUN_RANGE + 1.5);
@@ -1055,6 +1090,7 @@ pub fn step_ordnance_and_splash(
 
         let mut hit_t: Option<f32> = None;
         let mut hit_unit_idx: Option<usize> = None;
+        let mut hit_bldg_idx: Option<usize> = None;
 
         // Swept segment vs air or ground units
         if hits_air {
@@ -1094,6 +1130,7 @@ pub fn step_ordnance_and_splash(
                     if hit_t.is_none_or(|cur| t < cur) {
                         hit_t = Some(t);
                         hit_unit_idx = None;
+                        hit_bldg_idx = Some(bi);
                     }
                 }
             });
@@ -1126,7 +1163,7 @@ pub fn step_ordnance_and_splash(
                             if d > splash {
                                 return;
                             }
-                            (1.0 - (d / splash) * 0.65).max(0.35)
+                            SPLASH_DAMAGE_MULT * (1.0 - (d / splash) * 0.70).max(0.25)
                         };
                         if units.team[ui] == team && units.ids[ui] != source_id {
                             counters.friendly_fire_hits += 1;
@@ -1146,7 +1183,7 @@ pub fn step_ordnance_and_splash(
                             if d > splash {
                                 return;
                             }
-                            (1.0 - (d / splash) * 0.65).max(0.35)
+                            SPLASH_DAMAGE_MULT * (1.0 - (d / splash) * 0.70).max(0.25)
                         };
                         if units.team[ui] == team && units.ids[ui] != source_id {
                             counters.friendly_fire_hits += 1;
@@ -1163,18 +1200,23 @@ pub fn step_ordnance_and_splash(
                         if bkind.is_indestructible() {
                             return;
                         }
-                        let br = (buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32) * 0.45;
-                        let d = (((buildings.pos_x[bi] - ix).powi(2) + (buildings.pos_z[bi] - iz).powi(2))
-                            .sqrt()
-                            - br)
-                            .max(0.0);
-                        if d <= splash {
-                            let falloff = (1.0 - (d / splash) * 0.6).max(0.4);
-                            if buildings.team[bi] == team {
-                                counters.friendly_fire_hits += 1;
+                        let falloff = if hit_bldg_idx == Some(bi) {
+                            1.0
+                        } else {
+                            let br = (buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32) * 0.45;
+                            let d = (((buildings.pos_x[bi] - ix).powi(2) + (buildings.pos_z[bi] - iz).powi(2))
+                                .sqrt()
+                                - br)
+                                .max(0.0);
+                            if d > splash {
+                                return;
                             }
-                            buildings.hp[bi] = (buildings.hp[bi] - dmg * siege_mult * falloff).max(0.0);
+                            SPLASH_DAMAGE_MULT * (1.0 - (d / splash) * 0.65).max(0.25)
+                        };
+                        if buildings.team[bi] == team {
+                            counters.friendly_fire_hits += 1;
                         }
+                        buildings.hp[bi] = (buildings.hp[bi] - dmg * siege_mult * falloff).max(0.0);
                     });
 
                     // Heavy explosives obliterate battlefield scrap piles (DESIGN.md Section 3)

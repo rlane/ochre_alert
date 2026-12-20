@@ -378,6 +378,29 @@ pub struct RockOutcrop {
     pub angle_rad: f32,
 }
 
+/// Single paved road arm radiating outward from a multi-road [`RoadJunction`].
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct JunctionArm {
+    /// Outward world-space XZ bearing (`dz.atan2(dx)`, radians).
+    pub angle_rad: f32,
+    /// Half-width of this road arm in tiles.
+    pub half_width: f32,
+    /// Road surface kind (`Highway`, `TownStreet`, etc.).
+    pub kind: RoadKind,
+}
+
+/// Multi-road paved junction hub (`>= 3` converging paved arms) exported so renderers
+/// can generate clean mitered aprons, fillets, and curb continuity without ribbon overlap.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoadJunction {
+    pub x: f32,
+    pub z: f32,
+    /// Outer junction apron / fillet trim radius in tiles.
+    pub radius: f32,
+    /// Outward paved road arms sorted counter-clockwise by bearing.
+    pub arms: Vec<JunctionArm>,
+}
+
 /// Complete vector/SDF map features descriptor exported to TypeScript via `map_features_json()`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MapFeatures {
@@ -385,6 +408,8 @@ pub struct MapFeatures {
     pub biome: BiomeKind,
     pub rivers: Vec<RiverSpline>,
     pub roads: Vec<RoadPolyline>,
+    #[serde(default)]
+    pub junctions: Vec<RoadJunction>,
     pub bridges: Vec<BridgeSpan>,
     pub plazas: Vec<UrbanPlaza>,
     pub cliffs: Vec<CliffRidge>,
@@ -450,6 +475,126 @@ impl MapFeatures {
         self.bridges
             .iter()
             .any(|b| b.contains_deck(x, z, extra_along, extra_lat))
+    }
+
+    /// Populates [`MapFeatures::junctions`] by clustering all paved (`!= DirtTrack`) road
+    /// vertices within `1.15` tiles, deduplicating colinear/seam arms within `~10°`, skipping
+    /// bridge decks/ramps, and retaining multi-road hubs with `>= 3` distinct outward arms.
+    pub fn compute_road_junctions(&mut self) {
+        struct RawCluster {
+            x: f32,
+            z: f32,
+            arms: Vec<JunctionArm>,
+        }
+
+        let mut clusters: Vec<RawCluster> = Vec::new();
+        let mut add_arm =
+            |vx: f32, vz: f32, ox: f32, oz: f32, half_width: f32, kind: RoadKind| {
+                let dx = ox - vx;
+                let dz = oz - vz;
+                if dx * dx + dz * dz < 0.25 * 0.25 {
+                    return;
+                }
+                let angle_rad = dz.atan2(dx);
+                if let Some(c) = clusters
+                    .iter_mut()
+                    .find(|cl| (cl.x - vx).hypot(cl.z - vz) < 1.15)
+                {
+                    c.arms.push(JunctionArm {
+                        angle_rad,
+                        half_width,
+                        kind,
+                    });
+                } else {
+                    clusters.push(RawCluster {
+                        x: vx,
+                        z: vz,
+                        arms: vec![JunctionArm {
+                            angle_rad,
+                            half_width,
+                            kind,
+                        }],
+                    });
+                }
+            };
+
+        for rd in &self.roads {
+            if rd.kind == RoadKind::DirtTrack || rd.points.len() < 2 {
+                continue;
+            }
+            let hw = rd.width * 0.5;
+            for i in 0..rd.points.len() {
+                let [px, pz] = rd.points[i];
+                if i > 0 {
+                    let [ax, az] = rd.points[i - 1];
+                    add_arm(px, pz, ax, az, hw, rd.kind);
+                }
+                if i + 1 < rd.points.len() {
+                    let [bx, bz] = rd.points[i + 1];
+                    add_arm(px, pz, bx, bz, hw, rd.kind);
+                }
+            }
+        }
+
+        let tau = std::f32::consts::TAU;
+        let mut junctions = Vec::new();
+        for mut c in clusters {
+            if c.arms.len() < 3 {
+                continue;
+            }
+            if self
+                .bridges
+                .iter()
+                .any(|b| b.contains_deck(c.x, c.z, b.ramp_len + 1.0, 0.85))
+            {
+                continue;
+            }
+            // Sort counter-clockwise by normalized bearing in [0, TAU)
+            c.arms.sort_by(|a, b| {
+                let aa = a.angle_rad.rem_euclid(tau);
+                let ba = b.angle_rad.rem_euclid(tau);
+                aa.total_cmp(&ba)
+            });
+
+            // Deduplicate arms within ~10 deg (0.175 rad), keeping wider half_width
+            let mut dedup: Vec<JunctionArm> = Vec::with_capacity(c.arms.len());
+            for arm in c.arms {
+                let ang = arm.angle_rad.rem_euclid(tau);
+                let mut merged = false;
+                for prev in &mut dedup {
+                    let pang = prev.angle_rad.rem_euclid(tau);
+                    let mut diff = (ang - pang).abs();
+                    if diff > PI {
+                        diff = tau - diff;
+                    }
+                    if diff < 0.175 {
+                        if arm.half_width > prev.half_width {
+                            *prev = arm;
+                        }
+                        merged = true;
+                        break;
+                    }
+                }
+                if !merged {
+                    dedup.push(arm);
+                }
+            }
+
+            if dedup.len() < 3 {
+                continue;
+            }
+            let max_hw = dedup
+                .iter()
+                .map(|a| a.half_width)
+                .fold(2.0_f32, f32::max);
+            junctions.push(RoadJunction {
+                x: c.x,
+                z: c.z,
+                radius: (max_hw * 1.35).max(3.4),
+                arms: dedup,
+            });
+        }
+        self.junctions = junctions;
     }
 }
 
@@ -899,6 +1044,7 @@ pub fn build_temperate_map_features(
             (BuildingKind::CivilianSmall, lh1_x, lh1_z),
             (BuildingKind::CivilianSmall, lh2_x, lh2_z),
         ];
+        features.compute_road_junctions();
         (features, raw_civs)
     } else {
         // 4+-Team (8v8v8v8) Moated Central Island & 4 Diagonal River Arms Map!
@@ -1211,6 +1357,7 @@ pub fn build_temperate_map_features(
             (BuildingKind::CivilianSmall, o3_x, o3_z),
             (BuildingKind::CivilianSmall, o4_x, o4_z),
         ]);
+        features.compute_road_junctions();
         (features, raw_civs)
     }
 }
