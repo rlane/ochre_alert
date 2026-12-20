@@ -219,6 +219,7 @@ pub async fn run_soak_scenario_full(scenario: &SoakScenario) -> SoakRunFullOutpu
         unit_cap_per_player: scenario.unit_cap,
         ai_backfill: false,
         ai_difficulty: 1,
+        ..LobbyConfigData::default()
     };
 
     let server_cfg = ServerConfig {
