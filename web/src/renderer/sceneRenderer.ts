@@ -688,6 +688,22 @@ attribute float aTeamMask;`
     return idx + 1;
   }
 
+  /**
+   * Computes exact ground/road surface elevation for scorch craters so craters always hug
+   * the ground (never floating at mid-air shell/hull impact height `oy`!) and units always
+   * render cleanly on top of craters. Returns `null` over water/bridges.
+   */
+  public sampleCraterSurfaceY(x: number, z: number): number | null {
+    const w = this.sim.getMapWidth();
+    const h = this.sim.getMapHeight();
+    const ix = Math.max(0, Math.min(w - 1, x | 0));
+    const iz = Math.max(0, Math.min(h - 1, z | 0));
+    const cell = this.sim.views.terrainTypes[iz * w + ix] as TerrainKind;
+    if (cell === TerrainKind.Water || cell === TerrainKind.Bridge) return null;
+    const groundY = Math.max(0.32, this.sim.sampleHeight(x, z));
+    return cell === TerrainKind.Road ? groundY + 0.142 : groundY + 0.03;
+  }
+
   public getAnimationTimeSec(): number {
     return this.elapsedSec;
   }
@@ -1365,7 +1381,15 @@ attribute float aTeamMask;`
         ) {
           const rScale = Math.max(0.92, Math.min(1.5, info.fpX / 3.4));
           this.vfx.spawnRubblePile(info.x, info.y, info.z, rScale);
-          this.vfx.spawnExplosion(info.x, info.y + 0.4, info.z, 4.2, 0xff4d4d, true);
+          this.vfx.spawnExplosion(
+            info.x,
+            info.y + 0.4,
+            info.z,
+            4.2,
+            0xff4d4d,
+            true,
+            this.sampleCraterSurfaceY(info.x, info.z)
+          );
           this.sfx?.playWorld('collapse', info.x, info.z, 1.15);
         }
       }
@@ -1526,7 +1550,15 @@ attribute float aTeamMask;`
               ? 3.4
               : 2.2;
         const col = kind === ProjectileKind.TankShell ? 0xffb703 : 0xff6b35;
-        this.vfx.spawnExplosion(px, py, pz, radius, col, true);
+        this.vfx.spawnExplosion(
+          px,
+          py,
+          pz,
+          radius,
+          col,
+          true,
+          this.sampleCraterSurfaceY(px, pz)
+        );
         this.sfx?.playWorld('explosion', px, pz, radius / 3.2);
       }
 
@@ -1615,13 +1647,29 @@ attribute float aTeamMask;`
           }
         } else if (isNewTick && fxKind === FxEventKind.ImpactExplosion) {
           const radius = Math.max(1.8, fxF32[fb + FxEventWord.ScaleOrAge] || 3.2);
-          this.vfx.spawnExplosion(ox, oy, oz, radius, 0xff922b, true);
+          this.vfx.spawnExplosion(
+            ox,
+            oy,
+            oz,
+            radius,
+            0xff922b,
+            true,
+            this.sampleCraterSurfaceY(ox, oz)
+          );
           this.sfx?.playWorld('explosion', ox, oz, radius / 3.2);
         } else if (isNewTick && fxKind === FxEventKind.BuildingCollapse) {
           const radius = Math.max(3.6, fxF32[fb + FxEventWord.ScaleOrAge] || 4.8);
           const fpX = fxF32[fb + FxEventWord.EndY] || 3.6;
           const rubbleScale = Math.max(0.85, Math.min(1.55, fpX / 3.4));
-          this.vfx.spawnExplosion(ox, oy, oz, radius, 0xff4d4d, true);
+          this.vfx.spawnExplosion(
+            ox,
+            oy,
+            oz,
+            radius,
+            0xff4d4d,
+            true,
+            this.sampleCraterSurfaceY(ox, oz)
+          );
           this.vfx.spawnRubblePile(ox, this.sim.sampleHeight(ox, oz), oz, rubbleScale);
           this.sfx?.playWorld('collapse', ox, oz, 1.25);
         } else if (isNewTick && fxKind === FxEventKind.UnitDeath) {
@@ -1630,7 +1678,15 @@ attribute float aTeamMask;`
             this.vfx.spawnExplosion(ox, oy, oz, 3.6, 0xff6b35, false);
             this.sfx?.playWorld('explosion', ox, oz, 1.15);
           } else if (deadKind === UnitKind.Tank) {
-            this.vfx.spawnExplosion(ox, oy, oz, 3.2, 0xff922b, true);
+            this.vfx.spawnExplosion(
+              ox,
+              oy,
+              oz,
+              3.2,
+              0xff922b,
+              true,
+              this.sampleCraterSurfaceY(ox, oz)
+            );
             this.sfx?.playWorld('explosion', ox, oz, 1.05);
           } else {
             this.vfx.spawnSmokePuff(ox, oy + 0.3, oz, 0.22, 0.62, 0.55, 0.35);

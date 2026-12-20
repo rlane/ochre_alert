@@ -269,7 +269,15 @@ async function bootstrap(): Promise<void> {
       }
     },
     onImpact: (imp) => {
-      sceneRenderer.vfx.spawnExplosion(imp.x, imp.y, imp.z, imp.radius, 0xff922b);
+      sceneRenderer.vfx.spawnExplosion(
+        imp.x,
+        imp.y,
+        imp.z,
+        imp.radius,
+        0xff922b,
+        true,
+        sceneRenderer.sampleCraterSurfaceY(imp.x, imp.z)
+      );
     },
     onTeamPing: (p) => {
       sceneRenderer.vfx.addPing(p.x, p.z, p.kind);

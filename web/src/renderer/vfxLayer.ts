@@ -1037,7 +1037,7 @@ export class VfxLayer {
     this.craterWriteIdx = (this.craterWriteIdx + 1) % MAX_SCORCH_CRATERS;
     if (this.craterCount < MAX_SCORCH_CRATERS) this.craterCount++;
 
-    this.pos3.set(x, Math.max(0.32, y) + 0.025, z);
+    this.pos3.set(x, Math.max(0.32, y), z);
     this.quat.setFromAxisAngle(this.upAxis, this.nextRand() * Math.PI * 2);
     const sc = Math.max(0.75, Math.min(2.6, radius * 0.52));
     this.scale3.set(sc, 1, sc);
@@ -1080,14 +1080,17 @@ export class VfxLayer {
     z: number,
     radius = 3.2,
     colorHex = 0xff922b,
-    leaveCrater = true
+    leaveCrater = true,
+    groundSurfaceY?: number | null
   ): void {
+    const ringBaseY =
+      typeof groundSurfaceY === 'number' ? groundSurfaceY : Math.max(0.32, y);
     for (let i = 0; i < MAX_EXPLOSIONS; i++) {
       const slot = this.explosions[i];
       if (!slot.active) {
         slot.active = true;
         slot.x = x;
-        slot.y = y;
+        slot.y = ringBaseY;
         slot.z = z;
         slot.age = 0;
         slot.maxAge = radius > 4 ? 0.58 : 0.36;
@@ -1112,8 +1115,11 @@ export class VfxLayer {
     }
     this.spawnMuzzleFlash(x, y + 0.45, z, Math.min(1.8, radius * 0.42), 0xfff3bf);
 
-    if (leaveCrater && y < 2.8) {
-      this.spawnScorchCrater(x, y, z, radius);
+    if (leaveCrater && groundSurfaceY !== null) {
+      const craterY = typeof groundSurfaceY === 'number' ? groundSurfaceY : y + 0.025;
+      if (y - craterY < 2.8) {
+        this.spawnScorchCrater(x, craterY, z, radius);
+      }
     }
   }
 
