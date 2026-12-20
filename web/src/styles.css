@@ -1,5 +1,5 @@
 :root {
-  --bg-panel: rgba(14, 19, 27, 0.88);
+  --bg-panel: rgba(14, 19, 27, 0.93);
   --bg-panel-solid: #111822;
   --border-steel: #3a4a5e;
   --border-gold: #e5a93c;
@@ -77,7 +77,6 @@ body,
   border: 1px solid var(--border-steel);
   border-top: 2px solid var(--border-gold);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(6px);
   border-radius: 3px;
   padding: 6px 10px;
 }

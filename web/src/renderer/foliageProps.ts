@@ -417,30 +417,54 @@ export function buildFoliagePropsVisuals(
   if (shrubLayer) layers.push(shrubLayer);
   if (rockLayer) layers.push(rockLayer);
 
-  const hiddenMat = new THREE.Matrix4().makeScale(0, 0, 0);
   const matScratch = new THREE.Matrix4();
   const colScratch = new THREE.Color();
+  let lastFowSig = -1;
+  let lastShowAll = false;
 
   const syncFow = (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean): void => {
-    const showAll = omniscient || !fowEnabled;
+    if (layers.length === 0) return;
+    const showAll = omniscient || !fowEnabled || fowGrid.length < mapWidth * mapHeight;
+
+    let sig = showAll ? -2 : 17;
+    if (!showAll) {
+      for (let l = 0; l < layers.length; l++) {
+        const { count, cellIndices } = layers[l];
+        for (let i = 0; i < count; i++) {
+          sig = ((sig * 31) + fowGrid[cellIndices[i]]) | 0;
+        }
+      }
+    }
+    if (sig === lastFowSig && showAll === lastShowAll) return;
+    lastFowSig = sig;
+    lastShowAll = showAll;
+
     for (let l = 0; l < layers.length; l++) {
       const layer = layers[l];
       const { mesh, count, cellIndices, baseMatrices, baseColors } = layer;
+      let out = 0;
       for (let i = 0; i < count; i++) {
         const state = showAll ? FowState.Visible : fowGrid[cellIndices[i]];
+        if (state === FowState.Unexplored) continue;
         const c3 = i * 3;
-        if (state === FowState.Unexplored) {
-          mesh.setMatrixAt(i, hiddenMat);
-        } else {
-          matScratch.fromArray(baseMatrices, i * 16);
-          mesh.setMatrixAt(i, matScratch);
-          const mul = state === FowState.Shroud ? 0.44 : 1.0;
-          colScratch.setRGB(baseColors[c3] * mul, baseColors[c3 + 1] * mul, baseColors[c3 + 2] * mul);
-          mesh.setColorAt(i, colScratch);
+        matScratch.fromArray(baseMatrices, i * 16);
+        mesh.setMatrixAt(out, matScratch);
+        const mul = state === FowState.Shroud ? 0.44 : 1.0;
+        colScratch.setRGB(baseColors[c3] * mul, baseColors[c3 + 1] * mul, baseColors[c3 + 2] * mul);
+        mesh.setColorAt(out, colScratch);
+        out++;
+      }
+      mesh.count = out;
+      if (out > 0) {
+        mesh.instanceMatrix.clearUpdateRanges();
+        mesh.instanceMatrix.addUpdateRange(0, out * 16);
+        mesh.instanceMatrix.needsUpdate = true;
+        if (mesh.instanceColor) {
+          mesh.instanceColor.clearUpdateRanges();
+          mesh.instanceColor.addUpdateRange(0, out * 3);
+          mesh.instanceColor.needsUpdate = true;
         }
       }
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     }
   };
 

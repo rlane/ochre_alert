@@ -1631,7 +1631,7 @@ export function buildRoadBridgeVisuals(
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     }),
-    true,
+    false,
     true,
     3
   );

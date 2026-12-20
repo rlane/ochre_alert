@@ -31,6 +31,7 @@ import type { SimBridge } from '../bridge/simBridge';
 import { StrategicIsoCamera } from './camera';
 import { FowOverlay } from './fowOverlay';
 import { createLowPolyGeometries, type LowPolyGeometrySet } from './geometries';
+import { GpuFrameTimer } from './gpuTimer';
 import { ATLAS_GRID, IconIndex, createTacticalIconAtlas } from './iconAtlas';
 import {
   AMMO_LOADED_COLOR,
@@ -68,6 +69,7 @@ const MAX_ICONS = MAX_UNITS + MAX_BUILDINGS + 512;
  */
 export class SceneRenderer {
   public readonly renderer: THREE.WebGLRenderer;
+  public readonly gpuTimer: GpuFrameTimer;
   public readonly scene: THREE.Scene;
   public readonly isoCamera: StrategicIsoCamera;
   public readonly vfx: VfxLayer;
@@ -192,6 +194,22 @@ export class SceneRenderer {
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.gpuTimer = new GpuFrameTimer(this.renderer);
+
+    // Instrument directional shadow map pass when GPU timer queries are supported
+    if (this.gpuTimer.supported) {
+      const shadowMap = this.renderer.shadowMap;
+      const origShadowRender = shadowMap.render.bind(shadowMap);
+      shadowMap.render = (lights: THREE.Light[], scene: THREE.Scene, camera: THREE.Camera) => {
+        if (shadowMap.enabled && lights.length > 0) {
+          this.gpuTimer.beginPass('shadow');
+          origShadowRender(lights, scene, camera);
+          this.gpuTimer.endPass('shadow');
+        } else {
+          origShadowRender(lights, scene, camera);
+        }
+      };
+    }
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0d1520);
@@ -239,6 +257,7 @@ export class SceneRenderer {
     // Draped Fog of War overlay
     this.fowOverlay = new FowOverlay(mapW, mapH, sim.views.terrainHeights);
     this.scene.add(this.fowOverlay.mesh);
+    this.attachGpuPassHooks();
 
     // VFX & Tactical Overlay layer (HP bars, explosions, textured craters, rubble, tread tracks, pings)
     this.vfx = new VfxLayer(this.geos, this.textures.craterDecal);
@@ -538,12 +557,28 @@ attribute float aTeamMask;`
 
     this.fowOverlay = new FowOverlay(mapW, mapH, this.sim.views.terrainHeights);
     this.scene.add(this.fowOverlay.mesh);
+    this.attachGpuPassHooks();
     this.vfx.clearPersistentDecals();
     this.trackedBuildings.clear();
     this.oilDerrickOwners.clear();
     this.tankRecoil.fill(0);
     this.tankWasShooting.fill(0);
     this.lastFxTick = -1;
+  }
+
+  private attachGpuPassHooks(): void {
+    if (!this.gpuTimer.supported) return;
+    const tMesh = this.terrainVisuals.terrainMesh;
+    tMesh.onBeforeRender = () => this.gpuTimer.beginPass('terrain');
+    tMesh.onAfterRender = () => this.gpuTimer.endPass('terrain');
+    const wMesh = this.terrainVisuals.waterMesh;
+    if (wMesh) {
+      wMesh.onBeforeRender = () => this.gpuTimer.beginPass('water');
+      wMesh.onAfterRender = () => this.gpuTimer.endPass('water');
+    }
+    const fMesh = this.fowOverlay.mesh;
+    fMesh.onBeforeRender = () => this.gpuTimer.beginPass('fow');
+    fMesh.onAfterRender = () => this.gpuTimer.endPass('fow');
   }
 
   public resize(width: number, height: number): void {
@@ -1325,11 +1360,18 @@ attribute float aTeamMask;`
       }
     }
 
-    // Flush instanced meshes
+    // Flush instanced meshes (upload only active 0..n range; skip empty pools!)
     const flush = (m: THREE.InstancedMesh, n: number, hasColor: boolean) => {
       m.count = n;
+      if (n === 0) return;
+      m.instanceMatrix.clearUpdateRanges();
+      m.instanceMatrix.addUpdateRange(0, n * 16);
       m.instanceMatrix.needsUpdate = true;
-      if (hasColor && m.instanceColor) m.instanceColor.needsUpdate = true;
+      if (hasColor && m.instanceColor) {
+        m.instanceColor.clearUpdateRanges();
+        m.instanceColor.addUpdateRange(0, n * 3);
+        m.instanceColor.needsUpdate = true;
+      }
     };
 
     if (render3D) {
@@ -1370,8 +1412,14 @@ attribute float aTeamMask;`
       this.iconMat.uniforms.uCamUp.value.copy(this.camUp);
       this.iconMat.uniforms.uOpacity.value = iconBlend;
       this.iconGeo.instanceCount = nIcons;
+      this.iconPosAttr.clearUpdateRanges();
+      this.iconPosAttr.addUpdateRange(0, nIcons * 3);
       this.iconPosAttr.needsUpdate = true;
+      this.iconColorAttr.clearUpdateRanges();
+      this.iconColorAttr.addUpdateRange(0, nIcons * 3);
       this.iconColorAttr.needsUpdate = true;
+      this.iconMetaAttr.clearUpdateRanges();
+      this.iconMetaAttr.addUpdateRange(0, nIcons * 2);
       this.iconMetaAttr.needsUpdate = true;
     }
 
@@ -1379,7 +1427,10 @@ attribute float aTeamMask;`
     this.activeOrderLineCount = nOrderVerts >> 1;
     this.orderGeo.setDrawRange(0, nOrderVerts);
     if (nOrderVerts > 0) {
-      (this.orderGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      const orderPosAttr = this.orderGeo.attributes.position as THREE.BufferAttribute;
+      orderPosAttr.clearUpdateRanges();
+      orderPosAttr.addUpdateRange(0, nOrderVerts * 3);
+      orderPosAttr.needsUpdate = true;
     }
   }
 
@@ -1535,8 +1586,14 @@ attribute float aTeamMask;`
 
     this.tracerGeo.setDrawRange(0, verts);
     if (verts > 0) {
-      (this.tracerGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-      (this.tracerGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+      const tPosAttr = this.tracerGeo.attributes.position as THREE.BufferAttribute;
+      const tColAttr = this.tracerGeo.attributes.color as THREE.BufferAttribute;
+      tPosAttr.clearUpdateRanges();
+      tPosAttr.addUpdateRange(0, verts * 3);
+      tPosAttr.needsUpdate = true;
+      tColAttr.clearUpdateRanges();
+      tColAttr.addUpdateRange(0, verts * 3);
+      tColAttr.needsUpdate = true;
     }
   }
 
@@ -1664,10 +1721,13 @@ attribute float aTeamMask;`
       rallyLine
     );
 
+    this.gpuTimer.beginFrame();
     this.renderer.render(this.scene, this.isoCamera.camera);
+    this.gpuTimer.endFrame();
   }
 
   public dispose(): void {
+    this.gpuTimer.dispose();
     this.terrainVisuals.dispose();
     this.textures.dispose();
     this.fowOverlay.dispose();

@@ -93,6 +93,7 @@ export class HudOverlay {
   private fpsFrameCount = 0;
   private displayedFps = 60;
   private lastCmdCardKey = '';
+  private lastSelBodyHtml = '';
   private toastTimer: number | null = null;
   private helpOpen = false;
   public netRttMs = 0;
@@ -575,7 +576,11 @@ export class HudOverlay {
       }
 
       this.selBody.className = 'selection-counts';
-      this.selBody.innerHTML = pills.join('');
+      const bHtml = pills.join('');
+      if (bHtml !== this.lastSelBodyHtml) {
+        this.lastSelBodyHtml = bHtml;
+        this.selBody.innerHTML = bHtml;
+      }
 
       const options = getMultiBuildingProductionOptions(readyProds.map((b) => b.kind));
       const optSig = options.join(',');
@@ -596,7 +601,10 @@ export class HudOverlay {
 
     if (selCount === 0) {
       this.selBody.className = 'selection-empty hidden';
-      this.selBody.textContent = '';
+      if (this.lastSelBodyHtml !== '') {
+        this.lastSelBodyHtml = '';
+        this.selBody.textContent = '';
+      }
       const cardKey = 'empty';
       if (cardKey !== this.lastCmdCardKey) {
         this.lastCmdCardKey = cardKey;
@@ -663,7 +671,11 @@ export class HudOverlay {
     }
 
     this.selBody.className = 'selection-counts';
-    this.selBody.innerHTML = pills.join('');
+    const uHtml = pills.join('');
+    if (uHtml !== this.lastSelBodyHtml) {
+      this.lastSelBodyHtml = uHtml;
+      this.selBody.innerHTML = uHtml;
+    }
 
     const engAuto = this.sim.getSelectedEngineerAutoState();
     const cardKey = `u:${nEng > 0}:${nInf > 0}:${nHeli > 0}:${this.input.buildGhost.active ? this.input.buildGhost.kind : -1}:${engAuto.allAutoRepair}:${engAuto.allAutoScrap}`;
