@@ -16,7 +16,11 @@ import {
   UnitWord,
 } from './bridge/abi';
 import type { MapFeatures } from './bridge/mapFeatures';
-import { SimBridge, type PathingTelemetryReport } from './bridge/simBridge';
+import {
+  SimBridge,
+  type PathingTelemetryReport,
+  type UnitOrderChain,
+} from './bridge/simBridge';
 import { InputController } from './input/inputController';
 import { NetClient } from './net/netClient';
 import { ReplayPlayer } from './net/replayPlayer';
@@ -147,6 +151,11 @@ declare global {
       getRenderedFrameCount: () => number;
       getVisibleEntitiesSample: (limit?: number) => VisibleEntitySample;
       getActiveOrderLineCount: () => number;
+      getSelectedOrderChains: () => readonly UnitOrderChain[];
+      getActiveFlyingTracerCount: () => number;
+      getActiveRangeCircleCount: () => number;
+      getActiveTankShellCount: () => number;
+      isStartupLobbyOpen: () => boolean;
       getFps: () => number;
       getRendererPerfStats: () => RendererPerfStats;
       downloadPerfStats: () => RendererPerfStats;
@@ -277,10 +286,14 @@ async function bootstrap(): Promise<void> {
       sceneRenderer.rebuildTerrain();
       lobbyModal.close();
       if (!start.isSpectator) {
-        window.setTimeout(() => input.jumpToHomeBase(true), 200);
+        window.setTimeout(() => {
+          input.jumpToHomeBase(true);
+          input.selectStartingEngineer();
+        }, 200);
       }
     },
     onImpact: (imp) => {
+      if (document.hidden) return;
       sceneRenderer.vfx.spawnExplosion(
         imp.x,
         imp.y,
@@ -292,6 +305,7 @@ async function bootstrap(): Promise<void> {
       );
     },
     onCreditPopup: (cp) => {
+      if (document.hidden) return;
       if (
         cp.amount > 0 &&
         (cp.playerId === sim.localPlayerId ||
@@ -381,8 +395,9 @@ async function bootstrap(): Promise<void> {
     input.recordTacticalAlert(x, z);
   };
 
-  // Immediately center camera on Player 0's starting Engineer on boot!
+  // Immediately center camera on Player 0's starting Engineer & select it on boot!
   input.jumpToHomeBase(true);
+  input.selectStartingEngineer();
 
   const launchSkirmishMatch = async (
     seed: number,
@@ -390,6 +405,7 @@ async function bootstrap(): Promise<void> {
     teamCount: number,
     botProfiles?: readonly string[]
   ) => {
+    lobbyModal.close();
     netClient.disconnect(true);
     sim.telemetry.winnerTeam = null;
     sim.localPlayerId = 0;
@@ -398,12 +414,16 @@ async function bootstrap(): Promise<void> {
     sceneRenderer.fowOverlay.enabled = true;
     input.clearControlGroups();
     await sim.init(seed, 0, playerCount, teamCount, botProfiles);
+    sfx.setPaused(false);
+    await sim.setPaused(false);
     lobbyModal.setAiCatalog(sim.getAiCatalog());
     sceneRenderer.rebuildTerrain();
     input.jumpToHomeBase(true);
+    input.selectStartingEngineer();
   };
 
   const launchBenchmarkDemo = async (seed: number, unitCount: number) => {
+    lobbyModal.close();
     netClient.disconnect(true);
     sim.telemetry.winnerTeam = null;
     sim.localPlayerId = 0;
@@ -412,16 +432,21 @@ async function bootstrap(): Promise<void> {
     sceneRenderer.fowOverlay.enabled = false;
     input.clearControlGroups();
     await sim.init(seed, unitCount);
+    sfx.setPaused(false);
+    await sim.setPaused(false);
     sceneRenderer.rebuildTerrain();
     sceneRenderer.isoCamera.setZoomImmediate(22, 128, 115);
   };
 
   const loadScenarioByName = async (name: string): Promise<boolean> => {
+    lobbyModal.close();
     netClient.disconnect(true);
     sim.telemetry.winnerTeam = null;
     input.clearControlGroups();
     const ok = await sim.loadScenario(name);
     if (!ok) return false;
+    sfx.setPaused(false);
+    await sim.setPaused(false);
     sceneRenderer.omniscientView = name === 'strategic_zoom_32p';
     sceneRenderer.fowOverlay.enabled = name !== 'strategic_zoom_32p';
     sceneRenderer.rebuildTerrain();
@@ -437,11 +462,14 @@ async function bootstrap(): Promise<void> {
   };
 
   const loadCheckpointBytes = async (bytes: Uint8Array): Promise<boolean> => {
+    lobbyModal.close();
     netClient.disconnect(true);
     sim.telemetry.winnerTeam = null;
     input.clearControlGroups();
     const ok = await sim.loadCheckpoint(bytes);
     if (!ok) return false;
+    sfx.setPaused(false);
+    await sim.setPaused(false);
     sceneRenderer.omniscientView = false;
     sceneRenderer.fowOverlay.enabled = true;
     sceneRenderer.rebuildTerrain();
@@ -451,6 +479,7 @@ async function bootstrap(): Promise<void> {
   };
 
   const loadBugReportJson = async (jsonStr: string): Promise<boolean> => {
+    lobbyModal.close();
     netClient.disconnect(true);
     sim.telemetry.winnerTeam = null;
     input.clearControlGroups();
@@ -602,6 +631,8 @@ async function bootstrap(): Promise<void> {
       replay.scrubTo(0);
       replay.playing = true;
       sceneRenderer.omniscientView = true;
+      sfx.setPaused(false);
+      void sim.setPaused(false);
       sim.attachExternalMode(
         'REPLAY',
         replay.views,
@@ -616,6 +647,8 @@ async function bootstrap(): Promise<void> {
         if (ok) {
           replay.playing = true;
           sceneRenderer.omniscientView = true;
+          sfx.setPaused(false);
+          void sim.setPaused(false);
           sim.attachExternalMode(
             'REPLAY',
             replay.views,
@@ -636,6 +669,10 @@ async function bootstrap(): Promise<void> {
     onLoadBugReportFile: (file) => loadBugReportFromFile(file),
   });
   lobbyModal.setAiCatalog(sim.getAiCatalog());
+  // Start game with Lobby modal open over an opaque solid black background (sim paused until match launch)
+  sfx.setPaused(true);
+  await sim.setPaused(true);
+  lobbyModal.openStartup();
 
   hud = new HudOverlay(hudRoot, sim, sceneRenderer.isoCamera, input, replay, {
     onOpenLobby: () => {
@@ -1138,7 +1175,7 @@ async function bootstrap(): Promise<void> {
       document.body.appendChild(a);
       a.click();
       a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      window.setTimeout(() => URL.revokeObjectURL(url), 15000);
       hud.showToast(`Saved bug report (tick ${tick})`, 'info');
       return filename;
     } catch (err) {
@@ -1153,7 +1190,18 @@ async function bootstrap(): Promise<void> {
   let bugReportWasReplayPlaying = false;
   let pendingBugScreenshotB64 = '';
 
-  const restorePauseStateAfterBugReport = (): void => {
+  const setPausedSafe = async (paused: boolean): Promise<void> => {
+    try {
+      await Promise.race([
+        sim.setPaused(paused),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 400)),
+      ]);
+    } catch {
+      // Never allow pause RPC errors to block opening or closing the bug report dialog
+    }
+  };
+
+  const restorePauseStateAfterBugReport = async (): Promise<void> => {
     pendingBugScreenshotB64 = '';
     const canPauseSim =
       sim.dataSource !== 'MULTIPLAYER' &&
@@ -1162,7 +1210,7 @@ async function bootstrap(): Promise<void> {
     if (canPauseSim && !bugReportWasPaused && sim.isPaused) {
       lastRenderMs = 0;
       sfx.setPaused(false);
-      void sim.setPaused(false);
+      await setPausedSafe(false);
     }
     if (sim.dataSource === 'REPLAY' && bugReportWasReplayPlaying) {
       replay.playing = true;
@@ -1173,11 +1221,11 @@ async function bootstrap(): Promise<void> {
     onSave: async (description: string) => {
       const filename = await saveBugReport(description, pendingBugScreenshotB64);
       if (!filename) return false;
-      restorePauseStateAfterBugReport();
+      await restorePauseStateAfterBugReport();
       return true;
     },
     onCancel: () => {
-      restorePauseStateAfterBugReport();
+      void restorePauseStateAfterBugReport();
     },
   });
 
@@ -1198,7 +1246,7 @@ async function bootstrap(): Promise<void> {
       if (canPauseSim && !bugReportWasPaused) {
         lastRenderMs = 0;
         sfx.setPaused(true);
-        await sim.setPaused(true);
+        await setPausedSafe(true);
       } else if (sim.dataSource === 'REPLAY' && replay.playing) {
         replay.playing = false;
       }
@@ -1238,7 +1286,14 @@ async function bootstrap(): Promise<void> {
     },
     jumpHome: () => input.jumpToHomeBase(true),
     openLobby: (tab) => lobbyModal.open(tab),
-    closeLobby: () => lobbyModal.close(),
+    closeLobby: () => {
+      const wasStartup = lobbyModal.isStartup;
+      lobbyModal.close();
+      if (wasStartup && sim.isPaused) {
+        sfx.setPaused(false);
+        void setPausedSafe(false);
+      }
+    },
     startSkirmish: (seed = 1337, playerCount = 2, teamCount = 2, botProfiles?: string[]) =>
       launchSkirmishMatch(seed, playerCount, teamCount, botProfiles),
     startBenchmarkDemo: (seed = 1337, unitCount = 2000) => launchBenchmarkDemo(seed, unitCount),
@@ -1281,6 +1336,11 @@ async function bootstrap(): Promise<void> {
     getSelectedSummary,
     getVisibleEntitiesSample,
     getActiveOrderLineCount: () => sceneRenderer.activeOrderLineCount,
+    getSelectedOrderChains: () => sim.getSelectedOrderChains(),
+    getActiveFlyingTracerCount: () => sceneRenderer.vfx.getActiveFlyingTracerCount(),
+    getActiveRangeCircleCount: () => sceneRenderer.activeRangeCircleCount,
+    getActiveTankShellCount: () => sceneRenderer.activeTankShellCount,
+    isStartupLobbyOpen: () => lobbyModal.visible && lobbyModal.isStartup,
     getFps: () => hud.getDisplayedFps(),
     getRendererPerfStats,
     downloadPerfStats,
@@ -1382,7 +1442,28 @@ async function bootstrap(): Promise<void> {
 
   let prevOwnedUnitCap = sim.telemetry.unitCapUsed;
 
+  // Guard browser tab switches: discard accumulated transient VFX & suppress audio bursts while hidden/resuming
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      sfx.setTabHidden(true);
+      sceneRenderer.discardAccumulatedVfx();
+    } else {
+      sfx.setTabHidden(false);
+      sceneRenderer.discardAccumulatedVfx();
+      prevTime = performance.now();
+      lastRenderMs = 0;
+      prevOwnedUnitCap = sim.telemetry.unitCapUsed;
+    }
+  });
+
   const loop = (now: number) => {
+    if (document.hidden) {
+      prevTime = now;
+      sceneRenderer.discardAccumulatedVfx();
+      requestAnimationFrame(loop);
+      return;
+    }
+
     // Sync WebAudio pause state with sim pause cleanly
     if (sfx.isPaused() !== sim.isPaused) {
       sfx.setPaused(sim.isPaused);
@@ -1397,7 +1478,17 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
-    const dt = Math.max(0, Math.min((now - prevTime) * 0.001, 0.1));
+    const rawGapSec = (now - prevTime) * 0.001;
+    let dt: number;
+    if (rawGapSec > 0.5) {
+      // Tab sleep or window freeze > 0.5s: drain accumulated transient VFX & silence audio burst
+      sceneRenderer.discardAccumulatedVfx();
+      sfx.suppressBriefly(200);
+      prevOwnedUnitCap = sim.telemetry.unitCapUsed;
+      dt = 0.016;
+    } else {
+      dt = Math.max(0, Math.min(rawGapSec, 0.1));
+    }
     prevTime = now;
     lastRenderMs = now;
     renderedFrameCount++;

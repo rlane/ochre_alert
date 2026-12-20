@@ -360,6 +360,15 @@ body,
   cursor: not-allowed;
 }
 
+.cmd-btn.cmd-unaffordable,
+.cmd-btn.cmd-unaffordable:hover {
+  opacity: 0.42;
+  color: var(--text-muted);
+  background: rgba(24, 31, 42, 0.72);
+  border-color: #364354;
+  cursor: not-allowed;
+}
+
 .cmd-bar {
   flex-wrap: wrap;
 }
@@ -432,6 +441,11 @@ body,
   justify-content: center;
   z-index: 60;
   pointer-events: auto;
+}
+
+.modal-backdrop.lobby-startup-backdrop {
+  background: #000000;
+  backdrop-filter: none;
 }
 
 .modal-card {

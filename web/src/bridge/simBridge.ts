@@ -96,6 +96,19 @@ export interface PlayerOrderTarget {
   sawMoving: boolean;
 }
 
+export interface OrderChainWaypoint {
+  kind: string;
+  x: number;
+  z: number;
+}
+
+export interface UnitOrderChain {
+  unit_id: number;
+  x: number;
+  z: number;
+  waypoints: OrderChainWaypoint[];
+}
+
 export interface ExternalCommandSink {
   sendMove(unitIds: number[], x: number, z: number, shiftQueue: boolean): void;
   sendFormationMove(unitIds: number[], x0: number, z0: number, x1: number, z1: number, shiftQueue: boolean): void;
@@ -149,6 +162,7 @@ interface DirectWasmSim {
   pathing_telemetry_json?(): string;
   reset_motion_metrics?(): void;
   preview_formation_slots?(x0: number, z0: number, x1: number, z1: number): Float32Array;
+  selected_order_chains_json?(): string;
   select_entity_ids?(ids: Uint32Array): number;
   select_building_ids?(ids: Uint32Array): number;
   ai_catalog_json?(): string;
@@ -226,6 +240,12 @@ export class SimBridge {
   private cachedPreviewSlots: Float32Array | null = null;
   private previewReqKey = '';
   private previewInFlight = false;
+  private cachedWasmOrderChains: UnitOrderChain[] = [];
+  private hasWasmOrderChains = false;
+  private orderChainsReqKey = '';
+  private orderChainsInFlight = false;
+  private orderVersion = 0;
+  public readonly localOrderChains = new Map<number, OrderChainWaypoint[]>();
 
   public getMapFeatures(): MapFeatures {
     return this.cachedMapFeatures;
@@ -242,6 +262,86 @@ export class SimBridge {
   public clearFormationPreviewCache(): void {
     this.cachedPreviewSlots = null;
     this.previewReqKey = '';
+  }
+
+  /**
+   * Non-blocking per-frame accessor for selected units' multi-hop Shift+RMB order chains.
+   * Uses authoritative `SimBridge::selected_order_chains_json()` when available in WASM,
+   * with a clean client-side fallback for mock/multiplayer/pre-WASM builds.
+   */
+  public getSelectedOrderChains(): readonly UnitOrderChain[] {
+    if (this.selectedCount === 0) {
+      if (this.cachedWasmOrderChains.length > 0) {
+        this.cachedWasmOrderChains = [];
+      }
+      this.orderChainsReqKey = '';
+      return this.cachedWasmOrderChains;
+    }
+
+    const tick = this.getTick();
+    const key = `${tick}:${this.selectedCount}:${this.orderVersion}`;
+    if (key !== this.orderChainsReqKey) {
+      if (
+        this.directWasmSim &&
+        typeof this.directWasmSim.selected_order_chains_json === 'function'
+      ) {
+        this.orderChainsReqKey = key;
+        this.hasWasmOrderChains = true;
+        try {
+          const parsed = JSON.parse(this.directWasmSim.selected_order_chains_json());
+          this.cachedWasmOrderChains = Array.isArray(parsed) ? (parsed as UnitOrderChain[]) : [];
+        } catch {
+          this.cachedWasmOrderChains = [];
+        }
+      } else if (this.worker && !this.orderChainsInFlight) {
+        this.orderChainsReqKey = key;
+        this.orderChainsInFlight = true;
+        void this.sendWorkerRpc({ type: 'get_selected_order_chains' })
+          .then((res) => {
+            if (res.ok && typeof res.json === 'string') {
+              try {
+                const parsed = JSON.parse(res.json);
+                if (Array.isArray(parsed)) {
+                  if (parsed.length > 0) {
+                    this.hasWasmOrderChains = true;
+                  }
+                  this.cachedWasmOrderChains = parsed as UnitOrderChain[];
+                }
+              } catch {
+                this.cachedWasmOrderChains = [];
+              }
+            }
+          })
+          .finally(() => {
+            this.orderChainsInFlight = false;
+          });
+      }
+    }
+
+    if (this.hasWasmOrderChains || this.cachedWasmOrderChains.length > 0) {
+      return this.cachedWasmOrderChains;
+    }
+
+    // Fallback when WASM selected_order_chains_json() is not yet present or in mock/multiplayer mode
+    if (this.localOrderChains.size === 0) return this.cachedWasmOrderChains;
+    const out: UnitOrderChain[] = [];
+    const f32 = this.views.unitsF32;
+    const u32 = this.views.unitsU32;
+    for (let i = 0; i < this.selectedCount; i++) {
+      const idx = this.selectedIndices[i];
+      const base = idx * UNIT_STRIDE_WORDS;
+      const entityId = u32[base + UnitWord.EntityId];
+      const wps = this.localOrderChains.get(entityId);
+      if (wps && wps.length > 0) {
+        out.push({
+          unit_id: entityId,
+          x: f32[base + UnitWord.PosX],
+          z: f32[base + UnitWord.PosZ],
+          waypoints: wps,
+        });
+      }
+    }
+    return out;
   }
 
   /**
@@ -386,6 +486,10 @@ export class SimBridge {
     this.detachExternalMode();
     this.disposeWasm();
     this.playerOrderTargets.clear();
+    this.localOrderChains.clear();
+    this.cachedWasmOrderChains = [];
+    this.orderChainsReqKey = '';
+    this.hasWasmOrderChains = false;
     this.buildingQueues.clear();
     this.buildingRallyPoints.clear();
     this.selectedCount = 0;
@@ -458,6 +562,10 @@ export class SimBridge {
     this.selectedCount = 0;
     this.clearSelectedBuildingsLocal();
     this.playerOrderTargets.clear();
+    this.localOrderChains.clear();
+    this.cachedWasmOrderChains = [];
+    this.orderChainsReqKey = '';
+    this.hasWasmOrderChains = false;
     this.buildingQueues.clear();
     this.buildingRallyPoints.clear();
   }
@@ -597,6 +705,10 @@ export class SimBridge {
           window.clearTimeout(timeout);
           this.worker?.terminate();
           this.worker = null;
+          for (const resolveRpc of this.pendingRpcs.values()) {
+            resolveRpc({ type: 'rpc_result', reqId: 0, ok: false, error: 'Worker runtime error' });
+          }
+          this.pendingRpcs.clear();
           finish('use_main_thread_wasm');
         };
 
@@ -763,6 +875,7 @@ export class SimBridge {
       | { type: 'get_pathing_telemetry' }
       | { type: 'reset_motion_metrics' }
       | { type: 'preview_formation_slots'; x0: number; z0: number; x1: number; z1: number }
+      | { type: 'get_selected_order_chains' }
       | { type: 'select_entity_ids'; ids: Uint32Array }
       | { type: 'select_building_ids'; ids: Uint32Array }
       | {
@@ -788,6 +901,21 @@ export class SimBridge {
     });
   }
 
+  /**
+   * Rebinds zero-copy TypedArray views immediately if direct (non-shared) WASM linear
+   * memory grew during a large allocation (e.g., checkpoint or bug report export).
+   */
+  private ensureDirectWasmViewsFresh(): void {
+    if (!this.directWasmSim || !this.directWasmMemory) return;
+    const buf = this.directWasmMemory.buffer;
+    if (this.wasmViewBacking !== buf) {
+      const isShared =
+        typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+      const ptrs = this.readDirectWasmPointers(this.directWasmSim, buf);
+      this.bindWasmViews(buf, isShared, this.directWasmSim.front_buffer_index(), ptrs);
+    }
+  }
+
   public async setPaused(paused: boolean): Promise<void> {
     this.pausedState = paused;
     if (this.worker) {
@@ -801,6 +929,7 @@ export class SimBridge {
     }
     if (this.directWasmSim && typeof this.directWasmSim.set_paused === 'function') {
       this.directWasmSim.set_paused(paused);
+      this.ensureDirectWasmViewsFresh();
     } else if (this.mockSim) {
       this.pushCommand(CommandType.SetSimPaused, CommandFlags.None, 0, paused ? 1 : 0);
     }
@@ -961,7 +1090,9 @@ export class SimBridge {
       return res.bytes ?? null;
     }
     if (this.directWasmSim && typeof this.directWasmSim.save_checkpoint === 'function') {
-      return this.directWasmSim.save_checkpoint();
+      const bytes = this.directWasmSim.save_checkpoint();
+      this.ensureDirectWasmViewsFresh();
+      return bytes;
     }
     return null;
   }
@@ -984,14 +1115,17 @@ export class SimBridge {
     }
     if (this.directWasmSim) {
       if (typeof this.directWasmSim.export_bug_report_with_details_json === 'function') {
-        return this.directWasmSim.export_bug_report_with_details_json(
+        const out = this.directWasmSim.export_bug_report_with_details_json(
           description,
           screenshotPngB64,
           metaJson
         );
+        this.ensureDirectWasmViewsFresh();
+        return out;
       }
       if (typeof this.directWasmSim.export_bug_report_json === 'function') {
         const raw = this.directWasmSim.export_bug_report_json(metaJson);
+        this.ensureDirectWasmViewsFresh();
         if (description || screenshotPngB64) {
           const parsed = JSON.parse(raw) as Record<string, unknown>;
           parsed.description = description;
@@ -1207,6 +1341,7 @@ export class SimBridge {
     }
 
     if (this.pausedState) {
+      this.ensureDirectWasmViewsFresh();
       this.syncHudFromAbiV2();
       this.refreshSelectedCache();
       return;
@@ -1223,6 +1358,7 @@ export class SimBridge {
       }
       this.telemetry.credits = this.mockSim.getCredits();
     } else if (this.directWasmSim && this.directWasmMemory) {
+      this.ensureDirectWasmViewsFresh();
       this.subTickSec += clampedDt;
       const t0 = performance.now();
       const steps = this.directWasmSim.step_elapsed_ms(clampedDt * 1000, 4);
@@ -1321,7 +1457,17 @@ export class SimBridge {
             (ord.sawMoving && !moving) ||
             (!ord.sawMoving && curTick - ord.issuedTick >= 4)
           ) {
-            this.playerOrderTargets.delete(entityId);
+            const chain = this.localOrderChains.get(entityId);
+            if (chain && chain.length > 1) {
+              chain.shift();
+              ord.x = chain[0].x;
+              ord.z = chain[0].z;
+              ord.issuedTick = curTick;
+              ord.sawMoving = false;
+            } else {
+              this.playerOrderTargets.delete(entityId);
+              this.localOrderChains.delete(entityId);
+            }
           }
         }
       }
@@ -1331,6 +1477,7 @@ export class SimBridge {
       for (const id of this.playerOrderTargets.keys()) {
         if (!seenOrderIds.has(id)) {
           this.playerOrderTargets.delete(id);
+          this.localOrderChains.delete(id);
         }
       }
     }
@@ -1808,9 +1955,28 @@ export class SimBridge {
     };
   }
 
-  private setOrderTargetForEntity(entityId: number, x: number, z: number, shiftQueue: boolean): void {
+  private setOrderTargetForEntity(
+    entityId: number,
+    x: number,
+    z: number,
+    shiftQueue: boolean,
+    kind = 'move'
+  ): void {
     if (entityId <= 0) return;
-    if (shiftQueue && this.playerOrderTargets.has(entityId)) return;
+    this.orderVersion = (this.orderVersion + 1) >>> 0;
+    if (shiftQueue) {
+      const existing = this.localOrderChains.get(entityId);
+      if (existing && existing.length > 0) {
+        if (existing.length < 24) {
+          existing.push({ kind, x, z });
+        }
+      } else {
+        this.localOrderChains.set(entityId, [{ kind, x, z }]);
+      }
+      if (this.playerOrderTargets.has(entityId)) return;
+    } else {
+      this.localOrderChains.set(entityId, [{ kind, x, z }]);
+    }
     this.playerOrderTargets.set(entityId, {
       x,
       z,
@@ -1823,7 +1989,7 @@ export class SimBridge {
     if (this.selectedCount === 0) return;
     const unitIds = this.getSelectedEntityIds();
     for (let i = 0; i < unitIds.length; i++) {
-      this.setOrderTargetForEntity(unitIds[i], tx, tz, shiftQueue);
+      this.setOrderTargetForEntity(unitIds[i], tx, tz, shiftQueue, 'move');
     }
     if (this.externalSink) {
       this.externalSink.sendMove(unitIds, tx, tz, shiftQueue);
@@ -1848,21 +2014,18 @@ export class SimBridge {
       this.issueMove(x0, z0, shiftQueue);
       return;
     }
-    const cx = (x0 + x1) * 0.5;
-    const cz = (z0 + z1) * 0.5;
-    // Perpendicular forward facing so right = (-sin(facing), cos(facing)) aligns along (x0,z0)->(x1,z1)
-    const facing = Math.atan2(dz, dx) - Math.PI * 0.5;
+    // Reversed-axis RMB drag contract matching `rts-sim::drag_line_to_formation_params`:
+    // anchor at drag start (x0, z0), facing directly along start->end, negative spacing = -dragLen!
+    const facing = Math.atan2(dz, dx);
+    const spacing = -Math.max(0.1, len);
     const unitIds = this.getSelectedEntityIds();
-    // Unclamped drag-span spacing so short drags wrap into multi-row ranks and wide drags stretch cleanly
-    const spacing = Math.max(0.25, len / Math.max(1, unitIds.length - 1));
     const slots = this.cachedPreviewSlots;
     const hasExactSlots = slots !== null && slots.length >= unitIds.length * 2;
     for (let i = 0; i < unitIds.length; i++) {
       if (hasExactSlots) {
-        this.setOrderTargetForEntity(unitIds[i], slots[i * 2], slots[i * 2 + 1], shiftQueue);
+        this.setOrderTargetForEntity(unitIds[i], slots[i * 2], slots[i * 2 + 1], shiftQueue, 'formation');
       } else {
-        const t = unitIds.length === 1 ? 0.5 : i / (unitIds.length - 1);
-        this.setOrderTargetForEntity(unitIds[i], x0 + dx * t, z0 + dz * t, shiftQueue);
+        this.setOrderTargetForEntity(unitIds[i], x0, z0, shiftQueue, 'formation');
       }
     }
     if (this.externalSink) {
@@ -1870,14 +2033,14 @@ export class SimBridge {
       return;
     }
     const flags = CommandFlags.Formation | (shiftQueue ? CommandFlags.ShiftQueue : 0);
-    this.pushCommand(CommandType.Move, flags, 0, 0, cx, cz, facing, spacing);
+    this.pushCommand(CommandType.Move, flags, 0, 0, x0, z0, facing, spacing);
   }
 
   public issueAttackEntity(targetEntityId: number, x: number, z: number, shiftQueue = false): void {
     if (this.selectedCount === 0) return;
     const unitIds = this.getSelectedEntityIds();
     for (let i = 0; i < unitIds.length; i++) {
-      this.setOrderTargetForEntity(unitIds[i], x, z, shiftQueue);
+      this.setOrderTargetForEntity(unitIds[i], x, z, shiftQueue, 'attack');
     }
     if (this.externalSink) {
       this.externalSink.sendAttackEntity(unitIds, targetEntityId, shiftQueue);
@@ -1900,8 +2063,10 @@ export class SimBridge {
     if (infIds.length === 0) return;
     const modeCode = mode === 'fortify' ? 1 : 2;
     if (mode === 'fortify') {
+      this.orderVersion = (this.orderVersion + 1) >>> 0;
       for (let i = 0; i < infIds.length; i++) {
         this.playerOrderTargets.delete(infIds[i]);
+        this.localOrderChains.delete(infIds[i]);
       }
     }
     if (this.externalSink) {
@@ -1914,8 +2079,10 @@ export class SimBridge {
   public issueStop(): void {
     if (this.selectedCount === 0) return;
     const unitIds = this.getSelectedEntityIds();
+    this.orderVersion = (this.orderVersion + 1) >>> 0;
     for (let i = 0; i < unitIds.length; i++) {
       this.playerOrderTargets.delete(unitIds[i]);
+      this.localOrderChains.delete(unitIds[i]);
     }
     if (this.externalSink) {
       this.externalSink.sendStop(unitIds);
@@ -1928,7 +2095,7 @@ export class SimBridge {
     const engineers = this.getSelectedEntityIdsOfKind(UnitKind.Engineer);
     if (engineers.length === 0) return false;
     const primaryEngId = engineers[0];
-    this.setOrderTargetForEntity(primaryEngId, x, z, shiftQueue);
+    this.setOrderTargetForEntity(primaryEngId, x, z, shiftQueue, 'build');
     if (this.externalSink) {
       this.externalSink.sendBuildOrder(primaryEngId, kind, x, z, shiftQueue);
       return true;
@@ -1949,7 +2116,7 @@ export class SimBridge {
     const engineers = this.getSelectedEntityIdsOfKind(UnitKind.Engineer);
     if (engineers.length === 0) return false;
     for (let i = 0; i < engineers.length; i++) {
-      this.setOrderTargetForEntity(engineers[i], x, z, shiftQueue);
+      this.setOrderTargetForEntity(engineers[i], x, z, shiftQueue, 'repair');
     }
     if (this.externalSink) {
       this.externalSink.sendRepairOrAssist(engineers, buildingId, shiftQueue);
@@ -1971,7 +2138,7 @@ export class SimBridge {
     const engineers = this.getSelectedEntityIdsOfKind(UnitKind.Engineer);
     if (engineers.length === 0) return false;
     for (let i = 0; i < engineers.length; i++) {
-      this.setOrderTargetForEntity(engineers[i], x, z, shiftQueue);
+      this.setOrderTargetForEntity(engineers[i], x, z, shiftQueue, 'scrap');
     }
     if (this.externalSink) {
       this.externalSink.sendCollectScrap(engineers, scrapId, x, z, shiftQueue);
@@ -2112,7 +2279,7 @@ export class SimBridge {
     const engineers = this.getSelectedEntityIdsOfKind(UnitKind.Engineer);
     if (engineers.length === 0 || targetUnitId <= 0) return false;
     for (let i = 0; i < engineers.length; i++) {
-      this.setOrderTargetForEntity(engineers[i], x, z, shiftQueue);
+      this.setOrderTargetForEntity(engineers[i], x, z, shiftQueue, 'repair');
     }
     if (this.externalSink) {
       this.externalSink.sendRepairUnit(engineers, targetUnitId, shiftQueue);
@@ -2151,8 +2318,10 @@ export class SimBridge {
     const tz = b ? b.z : z;
     if (b || (tx !== 0 || tz !== 0)) {
       for (let i = 0; i < unitIds.length; i++) {
-        this.setOrderTargetForEntity(unitIds[i], tx, tz, shiftQueue);
+        this.setOrderTargetForEntity(unitIds[i], tx, tz, shiftQueue, 'repair');
       }
+    } else {
+      this.orderVersion = (this.orderVersion + 1) >>> 0;
     }
     if (this.externalSink) {
       this.externalSink.sendRepairAtBuilding(unitIds, buildingId, shiftQueue);
@@ -2182,7 +2351,7 @@ export class SimBridge {
     const inf = this.getSelectedEntityIdsOfKind(UnitKind.Infantry);
     if (inf.length === 0) return false;
     for (let i = 0; i < inf.length; i++) {
-      this.setOrderTargetForEntity(inf[i], x, z, shiftQueue);
+      this.setOrderTargetForEntity(inf[i], x, z, shiftQueue, 'garrison');
     }
     if (this.externalSink) {
       this.externalSink.sendGarrison(inf, buildingId, shiftQueue);

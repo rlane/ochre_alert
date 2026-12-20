@@ -160,9 +160,9 @@ function findApproachingRoadSpec(
   allRoads: readonly RoadPolyline[],
   fallbackHalfW: number
 ): { halfW: number; curbW: number } {
-  let bestDist = 4.5;
-  let bestHalfW = Math.min(fallbackHalfW, 2.3);
-  let bestCurbW = 0.34;
+  let bestDist = Math.max(5.5, fallbackHalfW * 2.1);
+  let bestHalfW = fallbackHalfW;
+  let bestCurbW = fallbackHalfW >= 2.8 ? 0.38 : 0.34;
   for (let r = 0; r < allRoads.length; r++) {
     const rd = allRoads[r];
     if (rd.kind === 'DirtTrack') continue;
@@ -179,7 +179,7 @@ function findApproachingRoadSpec(
       if (d < bestDist) {
         bestDist = d;
         bestHalfW = Math.min(fallbackHalfW, rd.width * 0.5);
-        bestCurbW = rd.kind === 'Highway' ? 0.34 : 0.28;
+        bestCurbW = rd.kind === 'Highway' ? (rd.width >= 5.5 ? 0.38 : 0.34) : (rd.width >= 4.2 ? 0.32 : 0.28);
       }
     }
   }
@@ -380,7 +380,7 @@ function appendRoadPolyline(
   const halfW = road.width * 0.5;
   const isDirt = road.kind === 'DirtTrack';
   const isHighway = road.kind === 'Highway';
-  const curbW = isDirt ? 0 : isHighway ? 0.34 : 0.28;
+  const curbW = isDirt ? 0 : isHighway ? (road.width >= 5.5 ? 0.38 : 0.34) : (road.width >= 4.2 ? 0.32 : 0.28);
   const roadLift = isDirt ? 0.065 : 0.135;
 
   // Subdivide segments finely (~0.65 world units) while keeping interior bend miter zones clean
@@ -1272,7 +1272,8 @@ function appendBridge3D(
   const profileS: number[] = [-rampLen, 0, spanLen, spanLen + rampLen];
   const profileY: number[] = [startGroundY, deckY, deckY, endGroundY];
   const profileHalfW: number[] = [startSpec.halfW, halfW, halfW, endSpec.halfW];
-  const profileCurbW: number[] = [startSpec.curbW, 0.44, 0.44, endSpec.curbW];
+  const bridgeCurbW = Math.max(0.44, Math.min(0.62, halfW * 0.16));
+  const profileCurbW: number[] = [startSpec.curbW, bridgeCurbW, bridgeCurbW, endSpec.curbW];
   const profileParapetH: number[] = [0.075, 0.34, 0.34, 0.075];
 
   const pt = (s: number, lat: number): [number, number] => [
@@ -1542,7 +1543,8 @@ function resolveRoadJunctions(
     }
     for (const c of clusters) {
       if (c.arms.length >= 3) {
-        rawList.push({ x: c.x, z: c.z, radius: 3.6, arms: c.arms });
+        const maxHw = Math.max(2.2, ...c.arms.map((a) => a.half_width));
+        rawList.push({ x: c.x, z: c.z, radius: maxHw + 1.6, arms: c.arms });
       }
     }
   }
@@ -1587,9 +1589,10 @@ function resolveRoadJunctions(
         const tCur = (cur.halfW * cosT + next.halfW) / sinT;
         const tNext = (next.halfW * cosT + cur.halfW) / sinT;
         // Larger setback on 90° corners for generous curb return; compact smooth gore nose on 45° forks
-        const filletSetback = dTheta < 1.1 ? 1.25 : 1.55;
-        cur.trimDist = Math.max(cur.trimDist, Math.min(8.5, tCur + filletSetback));
-        next.trimDist = Math.max(next.trimDist, Math.min(8.5, tNext + filletSetback));
+        const filletSetback = dTheta < 1.1 ? 1.35 : 1.75;
+        const maxTrim = Math.max(11.5, (cur.halfW + next.halfW) * 2.2 + 2.0);
+        cur.trimDist = Math.max(cur.trimDist, Math.min(maxTrim, tCur + filletSetback));
+        next.trimDist = Math.max(next.trimDist, Math.min(maxTrim, tNext + filletSetback));
       } else {
         const baseD = Math.max(cur.halfW, next.halfW) + 1.45;
         cur.trimDist = Math.max(cur.trimDist, baseD);
@@ -1780,7 +1783,8 @@ function appendRoadJunction(
   const skirtDrop = 0.16;
   const markLift = 0.022;
   const isHighwayHub = j.arms.some((a) => a.kind === 'Highway');
-  const curbW = isHighwayHub ? 0.34 : 0.28;
+  const maxArmHalfW = Math.max(...j.arms.map((a) => a.halfW));
+  const curbW = isHighwayHub ? (maxArmHalfW >= 2.75 ? 0.38 : 0.34) : (maxArmHalfW >= 2.1 ? 0.32 : 0.28);
   const uvScale = 0.2;
 
   const cyCenter = sampleRoadSurfaceY(j.x, j.z, mapWidth, mapHeight, heights, riverSdf) + roadLift;
@@ -1863,7 +1867,7 @@ function appendRoadJunction(
         const rz = nMinusZ - pPlusZ;
         const s0 = (-rx * t1z + rz * t1x) / det;
         const s1 = (t0x * rz - t0z * rx) / det;
-        if (s0 > 0.6 && s1 > 0.6 && s0 < 22 && s1 < 22) {
+        if (s0 > 0.6 && s1 > 0.6 && s0 < 34 && s1 < 34) {
           const vx = pPlusX + t0x * s0;
           const vz = pPlusZ + t0z * s0;
           const rCurve = Math.min(2.8, Math.min(s0, s1) * 0.62);

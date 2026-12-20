@@ -115,6 +115,7 @@ export class BugReportModal {
       : 'Includes: live screenshot, state snapshot, replay log, camera & diagnostics';
 
     this.root.classList.remove('hidden');
+    window.removeEventListener('keydown', this.onKeyDownCapture, true);
     window.addEventListener('keydown', this.onKeyDownCapture, true);
 
     this.textareaEl.focus();
@@ -126,11 +127,17 @@ export class BugReportModal {
   }
 
   public close(): void {
-    if (!this.openState) return;
     this.openState = false;
     this.saving = false;
     window.removeEventListener('keydown', this.onKeyDownCapture, true);
+    this.textareaEl.disabled = false;
+    this.saveBtn.disabled = false;
+    this.cancelBtn.disabled = false;
+    this.saveBtn.textContent = 'Save Bug Report (Ctrl+Enter)';
     this.textareaEl.blur();
+    if (document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
     this.root.classList.add('hidden');
   }
 

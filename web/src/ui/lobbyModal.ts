@@ -85,11 +85,14 @@ export class LobbyModal {
   private presetHintEl!: HTMLElement;
   private bugReportErrorEl!: HTMLElement;
   private bugReportInput!: HTMLInputElement;
+  private closeBtn!: HTMLButtonElement;
 
   private isOpen = false;
+  private startupMode = false;
 
   constructor(parent: HTMLElement, callbacks: LobbyModalCallbacks) {
     this.callbacks = callbacks;
+    const initialSeed = Math.floor(Math.random() * 999999) + 1;
 
     this.root = document.createElement('div');
     this.root.className = 'modal-backdrop hidden';
@@ -123,7 +126,7 @@ export class LobbyModal {
             </label>
             <label class="form-field">
               <span>Map Seed</span>
-              <input type="number" id="sk-seed" value="1337" min="1" max="999999" />
+              <input type="number" id="sk-seed" value="${initialSeed}" min="1" max="999999" />
             </label>
           </div>
 
@@ -179,7 +182,7 @@ export class LobbyModal {
             </label>
             <label class="form-field">
               <span>Map Seed</span>
-              <input type="number" id="mp-seed" value="1337" />
+              <input type="number" id="mp-seed" value="${initialSeed}" />
             </label>
             <label class="form-field">
               <span>Teams</span>
@@ -272,6 +275,7 @@ export class LobbyModal {
     this.presetHintEl = this.root.querySelector('#sk-preset-hint')!;
     this.bugReportErrorEl = this.root.querySelector('#lobby-bugreport-error')!;
     this.bugReportInput = this.root.querySelector('#lobby-bugreport-file') as HTMLInputElement;
+    this.closeBtn = this.root.querySelector('#lobby-close') as HTMLButtonElement;
 
     this.populateAiSelectOptions(this.singleAiSelect, this.singleOpponentProfile);
     this.populateAiSelectOptions(this.mpAiProfileSelect, 'standard');
@@ -499,9 +503,11 @@ export class LobbyModal {
   }
 
   private bindEvents(): void {
-    this.root.querySelector('#lobby-close')!.addEventListener('click', () => this.close());
+    this.closeBtn.addEventListener('click', () => {
+      if (!this.startupMode) this.close();
+    });
     this.root.addEventListener('click', (e) => {
-      if (e.target === this.root) this.close();
+      if (e.target === this.root && !this.startupMode) this.close();
     });
 
     const tabs = this.root.querySelectorAll<HTMLButtonElement>('.tab-btn');
@@ -649,19 +655,43 @@ export class LobbyModal {
 
   public open(tab?: 'skirmish' | 'multiplayer' | 'replay'): void {
     this.clearBugReportError();
+    this.startupMode = false;
+    this.root.classList.remove('lobby-startup-backdrop');
+    this.closeBtn.classList.remove('hidden');
     if (tab) this.switchTab(tab);
+    this.isOpen = true;
+    this.root.classList.remove('hidden');
+  }
+
+  /**
+   * Opens the initial startup Lobby over a solid opaque `#000000` background covering the canvas
+   * until the user launches a match, loads a bug report / replay / scenario, or joins multiplayer.
+   */
+  public openStartup(): void {
+    this.clearBugReportError();
+    this.startupMode = true;
+    this.root.classList.add('lobby-startup-backdrop');
+    this.closeBtn.classList.add('hidden');
+    this.switchTab('skirmish');
     this.isOpen = true;
     this.root.classList.remove('hidden');
   }
 
   public close(): void {
     this.clearBugReportError();
+    this.startupMode = false;
+    this.root.classList.remove('lobby-startup-backdrop');
+    this.closeBtn.classList.remove('hidden');
     this.isOpen = false;
     this.root.classList.add('hidden');
   }
 
   public get visible(): boolean {
     return this.isOpen;
+  }
+
+  public get isStartup(): boolean {
+    return this.startupMode;
   }
 
   public updateConnectionStatus(phase: ConnectionPhase, detail?: string): void {

@@ -112,6 +112,8 @@ export interface LowPolyGeometrySet {
   tree: THREE.BufferGeometry;
   bridgeRail: THREE.BufferGeometry;
   selectionRing: THREE.BufferGeometry;
+  tankShell: THREE.BufferGeometry;
+  rocketDart: THREE.BufferGeometry;
 }
 
 export function createLowPolyGeometries(): LowPolyGeometrySet {
@@ -317,17 +319,20 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
   ]);
 
   // 12. Helipad (4x4): octagonal concrete pad + contact AO, dark asphalt circle, bold yellow H,
-  //     team-trimmed control booth, corner beacons, radar dish
+  //     prominent perimeter team trim bands + team-trimmed control booth, corner beacons, radar dish
   const helipad = mergeColoredParts([
     { geo: new THREE.CylinderGeometry(2.42, 2.55, 0.06, 8), color: 0x1a2028, ty: 0.03 }, // Contact AO skirt
     { geo: new THREE.CylinderGeometry(2.22, 2.4, 0.42, 8), color: 0x67707b, ty: 0.22 }, // Concrete pad
+    // Prominent perimeter team-color flank stripes facing all sides (unmistakable team read from iso angle!)
+    { geo: new THREE.BoxGeometry(0.28, 0.24, 1.95), color: 0xffffff, teamMask: 1.0, tx: 2.12, ty: 0.34 },
+    { geo: new THREE.BoxGeometry(1.95, 0.24, 0.28), color: 0xffffff, teamMask: 1.0, tz: 2.12, ty: 0.34 },
     { geo: new THREE.CylinderGeometry(1.82, 1.82, 0.08, 8), color: 0x303740, ty: 0.46 }, // Asphalt landing circle
     { geo: new THREE.BoxGeometry(1.42, 0.1, 0.26), color: 0xf4c430, ty: 0.51, tz: -0.55 }, // H left bar
     { geo: new THREE.BoxGeometry(1.42, 0.1, 0.26), color: 0xf4c430, ty: 0.51, tz: 0.55 }, // H right bar
     { geo: new THREE.BoxGeometry(0.26, 0.1, 1.15), color: 0xf4c430, ty: 0.51 }, // H crossbar
     { geo: new THREE.BoxGeometry(1.0, 1.12, 1.24), color: 0x9aa6b4, tx: -1.65, ty: 0.86, tz: -1.18 }, // Control booth
-    { geo: new THREE.BoxGeometry(1.04, 0.34, 1.28), color: 0xffffff, teamMask: 1.0, tx: -1.65, ty: 1.26, tz: -1.18 }, // Team booth cap
-    { geo: new THREE.BoxGeometry(0.18, 0.32, 0.72), color: 0x7ce6fc, tx: -1.14, ty: 0.96, tz: -1.18 }, // Control window
+    { geo: new THREE.BoxGeometry(1.08, 0.42, 1.32), color: 0xffffff, teamMask: 1.0, tx: -1.65, ty: 1.3, tz: -1.18 }, // Team booth cap
+    { geo: new THREE.BoxGeometry(0.18, 0.32, 0.72), color: 0x263544, tx: -1.14, ty: 0.96, tz: -1.18 }, // Dark smoked control glass
     { geo: new THREE.CylinderGeometry(0.08, 0.1, 1.2, 5), color: 0xadb5bd, tx: -1.65, ty: 2.02, tz: -1.18 }, // Radar mast
     { geo: new THREE.BoxGeometry(0.72, 0.28, 0.12), color: 0xe6edf5, tx: -1.65, ty: 2.58, tz: -1.18, ry: 0.4 }, // Radar dish
     { geo: new THREE.CylinderGeometry(0.1, 0.12, 0.48, 5), color: 0xffb703, tx: 1.65, ty: 0.66, tz: 1.15 },
@@ -500,6 +505,24 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
   const selectionRing = new THREE.RingGeometry(0.95, 1.22, 16);
   selectionRing.rotateX(-Math.PI * 0.5);
 
+  // 19. Heavy Tank Shell (+Z forward so lookAt aligns nose to flight direction!):
+  //     Bold bright white-gold ballistic nose + heavy glowing amber shell body + long luminous plasma wake
+  const tankShell = mergeColoredParts([
+    // Hot white-gold ballistic nose cone (+Z)
+    { geo: new THREE.ConeGeometry(0.24, 0.72, 6), color: 0xfffce8, tz: 0.52, rx: Math.PI * 0.5 },
+    // Heavy glowing gold core body
+    { geo: new THREE.CylinderGeometry(0.22, 0.24, 0.92, 6), color: 0xffd43b, tz: -0.22, rx: Math.PI * 0.5 },
+    // Luminous fiery amber-orange rear wake cone (-Z)
+    { geo: new THREE.ConeGeometry(0.20, 2.35, 6), color: 0xff8c1a, tz: -1.82, rx: -Math.PI * 0.5 },
+  ]);
+
+  // 20. Rocket / Bazooka Dart (+Z forward): crisp fiery warhead & tail flare
+  const rocketDart = mergeColoredParts([
+    { geo: new THREE.ConeGeometry(0.14, 0.46, 5), color: 0xfff3bf, tz: 0.34, rx: Math.PI * 0.5 },
+    { geo: new THREE.CylinderGeometry(0.12, 0.13, 0.55, 5), color: 0xff7b29, tz: -0.14, rx: Math.PI * 0.5 },
+    { geo: new THREE.ConeGeometry(0.11, 1.15, 5), color: 0xff5400, tz: -0.96, rx: -Math.PI * 0.5 },
+  ]);
+
   return {
     engineer,
     infantry,
@@ -527,5 +550,7 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     tree,
     bridgeRail,
     selectionRing,
+    tankShell,
+    rocketDart,
   };
 }

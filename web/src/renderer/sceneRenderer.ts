@@ -60,6 +60,25 @@ export interface FormationPreviewState {
 }
 
 const MAX_ICONS = MAX_UNITS + MAX_BUILDINGS + 512;
+const MAX_RANGE_CIRCLES = 512;
+const MAX_ORDER_VERTS = MAX_UNITS * 8;
+const MAX_ORDER_NODES = 2048;
+const MAX_HEAVY_SHELLS = 512;
+const MAX_ROCKET_DARTS = 512;
+
+function getUnitWeaponRange(kind: UnitKind): number {
+  switch (kind) {
+    case UnitKind.Infantry:
+      return 16.0;
+    case UnitKind.Tank:
+      return 36.0;
+    case UnitKind.Helicopter:
+      return 21.0;
+    case UnitKind.Engineer:
+    default:
+      return 0;
+  }
+}
 
 /**
  * Low-Poly 3D Isometric WebGL2 Renderer using Three.js `InstancedMesh`,
@@ -77,6 +96,8 @@ export class SceneRenderer {
   public fowOverlay: FowOverlay;
   public omniscientView = false;
   public activeOrderLineCount = 0;
+  public activeRangeCircleCount = 0;
+  public activeTankShellCount = 0;
   public getControlGroupForEntity: ((entityId: number) => number) | null = null;
   public onTacticalAlert: ((x: number, z: number, alertKind: number) => void) | null = null;
   public sfx: SfxEngine | null = null;
@@ -109,9 +130,13 @@ export class SceneRenderer {
   private readonly garrisonFlagMesh: THREE.InstancedMesh;
   private readonly scrapMesh: THREE.InstancedMesh;
 
-  // Selection rings (tactical 3D units & buildings) + Engineer Auto-Repair / Auto-Scrap range rings
+  // Selection rings (tactical 3D units & buildings), multi-player "your unit" gold accent rings,
+  // Engineer Auto-Repair / Auto-Scrap range rings, and 2-pass GPU Stencil firing-range circles
   private readonly selectionRingMesh: THREE.InstancedMesh;
+  private readonly ownUnitRingMesh: THREE.InstancedMesh;
   private readonly autoRangeRingMesh: THREE.InstancedMesh;
+  private readonly rangeMaskMesh: THREE.InstancedMesh;
+  private readonly rangeRingMesh: THREE.InstancedMesh;
   private readonly maxAutoRangeRings = 64;
 
   // Terrain group, directional shadow light & procedural texture suite
@@ -134,21 +159,26 @@ export class SceneRenderer {
   private readonly iconColorAttr: THREE.InstancedBufferAttribute;
   private readonly iconMetaAttr: THREE.InstancedBufferAttribute;
 
-  // Dynamic projectile tracers (LineSegments)
+  // Dynamic projectile tracers (LineSegments) + 3D Heavy Tank Shells & Rocket Darts
   private readonly tracerPositions = new Float32Array(MAX_PROJECTILES * 6);
   private readonly tracerColors = new Float32Array(MAX_PROJECTILES * 6);
   private readonly tracerGeo: THREE.BufferGeometry;
   private readonly tracerLines: THREE.LineSegments;
+  private readonly tankShellMesh: THREE.InstancedMesh;
+  private readonly rocketDartMesh: THREE.InstancedMesh;
 
-  // Dynamic selected-unit order lines (LineSegments)
-  private readonly orderPositions = new Float32Array(MAX_UNITS * 6);
+  // Dynamic selected-unit queued order chain lines (vertex-colored) + waypoint nodes
+  private readonly orderPositions = new Float32Array(MAX_ORDER_VERTS * 3);
+  private readonly orderColors = new Float32Array(MAX_ORDER_VERTS * 3);
   private readonly orderGeo: THREE.BufferGeometry;
   private readonly orderLines: THREE.LineSegments;
+  private readonly orderNodeMesh: THREE.InstancedMesh;
 
-  // Formation drag preview visuals
+  // Formation drag preview visuals (facing-direction arrow shaft + arrowhead + live slot dots)
   private readonly formationLinePositions = new Float32Array(6);
   private readonly formationLineGeo: THREE.BufferGeometry;
   private readonly formationLine: THREE.Line;
+  private readonly formationArrowMesh: THREE.Mesh;
   private readonly formationDotsMesh: THREE.InstancedMesh;
   private readonly maxFormationDots = 128;
 
@@ -161,6 +191,11 @@ export class SceneRenderer {
   private readonly colorScratch = new THREE.Color();
   private readonly camRight = new THREE.Vector3();
   private readonly camUp = new THREE.Vector3();
+  private readonly zAxis = new THREE.Vector3(0, 0, 1);
+  private readonly dirScratch = new THREE.Vector3();
+  private readonly sunForward = new THREE.Vector3(64, -96, 42).normalize();
+  private readonly sunRight = new THREE.Vector3();
+  private readonly sunUp = new THREE.Vector3();
 
   // Pre-allocated animation & persistent rubble tracking (zero GC per frame)
   private readonly tankRecoil = new Float32Array(8192);
@@ -181,6 +216,7 @@ export class SceneRenderer {
   private elapsedSec = 0;
   private frameCounter = 0;
   private lastFxTick = -1;
+  private suppressVfxFrames = 0;
   private lastShadowUpdateSec = -1;
   private lastShadowX = Number.NaN;
   private lastShadowZ = Number.NaN;
@@ -198,6 +234,7 @@ export class SceneRenderer {
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true,
+      stencil: true,
       powerPreference: 'high-performance',
       alpha: false,
     });
@@ -245,11 +282,13 @@ export class SceneRenderer {
     // 1024x1024 shadow map fits cleanly inside iGPU L2 cache (4x smaller than 2048x2048)
     this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 260;
+    this.sunLight.shadow.camera.far = 480;
     this.sunLight.shadow.bias = -0.0005;
     this.sunLight.shadow.normalBias = 0.045;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
+    this.sunRight.crossVectors(this.sunForward, THREE.Object3D.DEFAULT_UP).normalize();
+    this.sunUp.crossVectors(this.sunRight, this.sunForward).normalize();
 
     // Soft SE sky-bounce fill light so camera-facing building facades stay warm & readable
     // while preserving crisp NW -> SE directional cast shadows!
@@ -283,11 +322,11 @@ export class SceneRenderer {
     this.vfx = new VfxLayer(this.geos, this.textures.craterDecal);
     this.scene.add(this.vfx.group);
 
-    // 75/25 Team-Color Masked Phong Material (neutral brushed steel/concrete + 25% vivid team trim + specular shine!)
+    // 75/25 Team-Color Masked Phong Material (neutral brushed steel/concrete + 25% vivid team trim + neutral specular shine!)
     const unitMat = new THREE.MeshPhongMaterial({
       vertexColors: true,
       shininess: 46,
-      specular: new THREE.Color(0x6c7e96),
+      specular: new THREE.Color(0x7c828a),
     });
     unitMat.onBeforeCompile = (shader) => {
       shader.vertexShader = shader.vertexShader
@@ -357,12 +396,16 @@ attribute float aTeamMask;`
       m.frustumCulled = false;
       m.castShadow = castShadow;
       m.receiveShadow = receiveShadow;
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       if (initWhiteColor) {
         const white = new THREE.Color(0xffffff);
         for (let i = 0; i < cap; i++) {
           m.setColorAt(i, white);
         }
-        if (m.instanceColor) m.instanceColor.needsUpdate = true;
+        if (m.instanceColor) {
+          m.instanceColor.setUsage(THREE.DynamicDrawUsage);
+          m.instanceColor.needsUpdate = true;
+        }
       }
       return m;
     };
@@ -381,6 +424,63 @@ attribute float aTeamMask;`
     this.heliEmptyBeaconMesh = makeInst(this.geos.heliEmptyBeacon, ammoMat, 1, false, false);
     this.selectionRingMesh = makeInst(this.geos.selectionRing, selRingMat, MAX_UNITS + 64, false, false);
     this.selectionRingMesh.renderOrder = 14;
+
+    // Subtle warm-gold ground accent ring distinguishing YOUR OWN units from allied teammates in multi-player teams
+    const ownRingGeo = new THREE.RingGeometry(0.86, 1.02, 24);
+    ownRingGeo.rotateX(-Math.PI * 0.5);
+    const ownRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffe066,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+      depthTest: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -6,
+      polygonOffsetUnits: -6,
+    });
+    this.ownUnitRingMesh = makeInst(ownRingGeo, ownRingMat, MAX_UNITS, false, false);
+    this.ownUnitRingMesh.renderOrder = 13;
+
+    // 2-Pass GPU Stencil Mask Firing-Range Circles for selected armed units (exact outer union boundary ONLY!)
+    const rangeDiskGeo = new THREE.CircleGeometry(1.0, 72);
+    rangeDiskGeo.rotateX(-Math.PI * 0.5);
+    const rangeMaskMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      colorWrite: false,
+      depthWrite: false,
+      depthTest: false,
+      stencilWrite: true,
+      stencilFunc: THREE.AlwaysStencilFunc,
+      stencilRef: 1,
+      stencilFail: THREE.KeepStencilOp,
+      stencilZFail: THREE.KeepStencilOp,
+      stencilZPass: THREE.ReplaceStencilOp,
+    });
+    this.rangeMaskMesh = makeInst(rangeDiskGeo, rangeMaskMat, MAX_RANGE_CIRCLES, false, false);
+    this.rangeMaskMesh.renderOrder = 12;
+    this.rangeMaskMesh.visible = false;
+
+    const rangeRingMat = new THREE.MeshBasicMaterial({
+      color: 0xf1f5f9,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.3,
+      depthWrite: false,
+      depthTest: false,
+      stencilWrite: true,
+      stencilFunc: THREE.NotEqualStencilFunc,
+      stencilRef: 1,
+      stencilFail: THREE.KeepStencilOp,
+      stencilZFail: THREE.KeepStencilOp,
+      stencilZPass: THREE.ReplaceStencilOp,
+    });
+    this.rangeRingMesh = makeInst(rangeDiskGeo, rangeRingMat, MAX_RANGE_CIRCLES, false, false);
+    this.rangeRingMesh.renderOrder = 13;
+    this.rangeRingMesh.visible = false;
+    this.scene.add(this.rangeMaskMesh, this.rangeRingMesh);
 
     const autoRingGeo = new THREE.RingGeometry(0.984, 1.0, 72);
     autoRingGeo.rotateX(-Math.PI * 0.5);
@@ -418,6 +518,7 @@ attribute float aTeamMask;`
       this.heliAmmoPodsMesh,
       this.heliEmptyBeaconMesh,
       this.selectionRingMesh,
+      this.ownUnitRingMesh,
       this.autoRangeRingMesh
     );
     this.scene.add(this.units3DGroup);
@@ -551,25 +652,59 @@ attribute float aTeamMask;`
     this.tracerLines.renderOrder = 10;
     this.scene.add(this.tracerLines);
 
-    // Selected unit movement order lines
+    // Bold 3D Instanced Heavy Tank Shells & Fiery Rocket Darts (clearly larger than flying rifle/MG tracers!)
+    const ordnanceMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+    this.tankShellMesh = makeInst(this.geos.tankShell, ordnanceMat, MAX_HEAVY_SHELLS, false, false);
+    this.tankShellMesh.renderOrder = 17;
+    this.rocketDartMesh = makeInst(this.geos.rocketDart, ordnanceMat, MAX_ROCKET_DARTS, false, false);
+    this.rocketDartMesh.renderOrder = 17;
+    this.scene.add(this.tankShellMesh, this.rocketDartMesh);
+
+    // Selected unit multi-hop queued order chains (vertex-colored lines + crisp waypoint diamond nodes)
     this.orderGeo = new THREE.BufferGeometry();
     const orderPosAttr = new THREE.BufferAttribute(this.orderPositions, 3);
     orderPosAttr.setUsage(THREE.DynamicDrawUsage);
+    const orderColAttr = new THREE.BufferAttribute(this.orderColors, 3);
+    orderColAttr.setUsage(THREE.DynamicDrawUsage);
     this.orderGeo.setAttribute('position', orderPosAttr);
+    this.orderGeo.setAttribute('color', orderColAttr);
     this.orderGeo.setDrawRange(0, 0);
     this.orderLines = new THREE.LineSegments(
       this.orderGeo,
       new THREE.LineBasicMaterial({
-        color: 0x4ef28e,
+        vertexColors: true,
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.78,
+        depthWrite: false,
       })
     );
     this.orderLines.frustumCulled = false;
-    this.orderLines.renderOrder = 12;
+    this.orderLines.renderOrder = 14;
     this.scene.add(this.orderLines);
 
-    // Right-drag formation line preview + slot dots
+    const orderNodeGeo = new THREE.CircleGeometry(0.46, 4);
+    orderNodeGeo.rotateX(-Math.PI * 0.5);
+    this.orderNodeMesh = makeInst(
+      orderNodeGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -7,
+        polygonOffsetUnits: -7,
+      }),
+      MAX_ORDER_NODES,
+      false,
+      false,
+      true
+    );
+    this.orderNodeMesh.renderOrder = 15;
+    this.scene.add(this.orderNodeMesh);
+
+    // Right-drag reversed-axis formation facing arrow (shaft + arrowhead) + live slot dots
     this.formationLineGeo = new THREE.BufferGeometry();
     this.formationLineGeo.setAttribute(
       'position',
@@ -583,6 +718,31 @@ attribute float aTeamMask;`
     this.formationLine.frustumCulled = false;
     this.formationLine.renderOrder = 25;
     this.scene.add(this.formationLine);
+
+    const arrowShape = new THREE.Shape();
+    arrowShape.moveTo(0, 1.35);
+    arrowShape.lineTo(-0.82, -0.75);
+    arrowShape.lineTo(0, -0.35);
+    arrowShape.lineTo(0.82, -0.75);
+    arrowShape.closePath();
+    const arrowGeo = new THREE.ShapeGeometry(arrowShape);
+    arrowGeo.rotateX(-Math.PI * 0.5);
+    // Shape tip originally along +Y -> after rotateX(-PI/2) tip points along -Z; rotateY(PI) so tip aligns with +Z!
+    arrowGeo.rotateY(Math.PI);
+    this.formationArrowMesh = new THREE.Mesh(
+      arrowGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x52ffa0,
+        side: THREE.DoubleSide,
+        depthTest: false,
+        transparent: true,
+        opacity: 0.94,
+      })
+    );
+    this.formationArrowMesh.visible = false;
+    this.formationArrowMesh.frustumCulled = false;
+    this.formationArrowMesh.renderOrder = 25;
+    this.scene.add(this.formationArrowMesh);
 
     const dotGeo = new THREE.CircleGeometry(0.62, 10);
     dotGeo.rotateX(-Math.PI * 0.5);
@@ -623,11 +783,17 @@ attribute float aTeamMask;`
     this.scene.add(this.fowOverlay.mesh);
     this.attachGpuPassHooks();
     this.vfx.clearPersistentDecals();
+    this.vfx.clearTransientVfx();
     this.trackedBuildings.clear();
     this.oilDerrickOwners.clear();
     this.tankRecoil.fill(0);
     this.tankWasShooting.fill(0);
     this.lastFxTick = -1;
+    this.suppressVfxFrames = 0;
+    this.rangeMaskMesh.count = 0;
+    this.rangeRingMesh.count = 0;
+    this.orderNodeMesh.count = 0;
+    this.orderLines.geometry.setDrawRange(0, 0);
     this.lastShadowUpdateSec = -1;
     this.renderer.shadowMap.needsUpdate = true;
   }
@@ -750,6 +916,43 @@ attribute float aTeamMask;`
     return cell === TerrainKind.Road ? groundY + 0.142 : groundY + 0.03;
   }
 
+  /**
+   * Discards accumulated transient VFX (explosions, tracers, muzzle flashes, smoke,
+   * credit popups, collapse bursts) when switching away from or returning to the browser tab
+   * so the battlefield resumes calmly with zero explosion/SFX burst.
+   */
+  public discardAccumulatedVfx(): void {
+    this.vfx.clearTransientVfx();
+    this.lastFxTick = this.sim.getTick();
+    this.suppressVfxFrames = 2;
+    this.tankRecoil.fill(0);
+    this.tankWasShooting.fill(0);
+    // Sync trackedBuildings to currently alive buildings without firing collapse bursts
+    this.trackedBuildings.clear();
+    const bCount = this.sim.getBuildingCount();
+    const bf32 = this.sim.views.buildingsF32;
+    const bu32 = this.sim.views.buildingsU32;
+    for (let i = 0; i < bCount; i++) {
+      const b = i * BUILDING_STRIDE_WORDS;
+      const flagsSize = bu32[b + BuildingWord.FlagsSize];
+      const bFlags = flagsSize & 0xffff;
+      if ((bFlags & BuildingFlags.Alive) === 0 || (bFlags & BuildingFlags.Ruined) !== 0) continue;
+      const entityId = bu32[b + BuildingWord.EntityId];
+      if (entityId === 0) continue;
+      const kind = (bu32[b + BuildingWord.MetaPacked] & 0xff) as BuildingKind;
+      const fpX = (flagsSize >>> 16) & 0xff;
+      this.trackedBuildings.set(entityId, {
+        x: bf32[b + BuildingWord.PosX],
+        y: bf32[b + BuildingWord.PosY],
+        z: bf32[b + BuildingWord.PosZ],
+        kind,
+        fpX: fpX > 0 ? fpX : kind === BuildingKind.CivilianLarge || kind === BuildingKind.Factory ? 4 : 3,
+        seenFrame: this.frameCounter,
+        burningSeeded: bf32[b + BuildingWord.HpRatio] < 0.5,
+      });
+    }
+  }
+
   public getAnimationTimeSec(): number {
     return this.elapsedSec;
   }
@@ -774,18 +977,52 @@ attribute float aTeamMask;`
     let nHeliLoaded = 0;
     let nHeliEmpty = 0;
     let nSelRing = 0;
+    let nOwnRing = 0;
     let nAutoRing = 0;
+    let nRangeCircles = 0;
     let nIcons = 0;
     let nOrderVerts = 0;
+    let nOrderNodes = 0;
 
     const showIcons = iconBlend > 0.02;
     const baseIconScale = frustumH * 0.042;
     const rotorAngle = this.elapsedSec * 19.0;
-    const playerOrderTargets = this.sim.playerOrderTargets;
-    const hasActiveOrders = playerOrderTargets.size > 0;
     const extrapDt = isPaused ? 0 : this.sim.interpolationDeltaSec;
     const localTeam = this.sim.localTeamId;
     const localPlayer = this.sim.localPlayerId;
+    const rangeBorderW = Math.max(0.28, Math.min(0.85, frustumH * 0.0115));
+
+    // Detect whether multiple players share the local team (2v2, 4v4, co-op MP) so we show
+    // a subtle personal indicator distinguishing YOUR own units from allied teammates' units!
+    let hasTeammateOnLocalTeam = false;
+    if (localPlayer !== 255) {
+      for (let i = 0; i < unitCount; i++) {
+        const base = i * UNIT_STRIDE_WORDS;
+        if ((u32[base + UnitWord.Flags] & UnitFlags.Alive) === 0) continue;
+        const m = u32[base + UnitWord.MetaPacked];
+        const t = (m >>> 8) & 0xff;
+        const o = (m >>> 16) & 0xff;
+        if (t === localTeam && o !== localPlayer && o !== 255) {
+          hasTeammateOnLocalTeam = true;
+          break;
+        }
+      }
+      if (!hasTeammateOnLocalTeam) {
+        const bc = this.sim.getBuildingCount();
+        const bu = this.sim.views.buildingsU32;
+        for (let i = 0; i < bc; i++) {
+          const b = i * BUILDING_STRIDE_WORDS;
+          if ((bu[b + BuildingWord.FlagsSize] & BuildingFlags.Alive) === 0) continue;
+          const m = bu[b + BuildingWord.MetaPacked];
+          const t = (m >>> 8) & 0xff;
+          const o = (m >>> 16) & 0xff;
+          if (t === localTeam && o !== localPlayer && o !== 255) {
+            hasTeammateOnLocalTeam = true;
+            break;
+          }
+        }
+      }
+    }
 
     // Exact screen-aligned ground OBB for CPU frustum culling (padded generously so elevated units,
     // tall buildings, helicopters, and NW off-screen shadow casters never pop at viewport edges!)
@@ -828,21 +1065,16 @@ attribute float aTeamMask;`
         if ((flags & UnitFlags.Stealth) !== 0 && (flags & UnitFlags.Revealed) === 0) continue;
       }
 
-      if (isSelected && hasActiveOrders && owner === localPlayer && nOrderVerts + 2 <= MAX_UNITS * 2) {
-        const entityId = u32[base + UnitWord.EntityId];
-        const ord = playerOrderTargets.get(entityId);
-        if (ord) {
-          const tx = ord.x;
-          const tz = ord.z;
-          const oy = Math.max(y, 0.5) + 0.35;
-          const idx6 = nOrderVerts * 3;
-          this.orderPositions[idx6] = x;
-          this.orderPositions[idx6 + 1] = oy;
-          this.orderPositions[idx6 + 2] = z;
-          this.orderPositions[idx6 + 3] = tx;
-          this.orderPositions[idx6 + 4] = this.sim.sampleHeight(tx, tz) + 0.4;
-          this.orderPositions[idx6 + 5] = tz;
-          nOrderVerts += 2;
+      // Subtle firing-range circles for selected armed units (2-pass GPU Stencil outer union boundary!)
+      // Collected before off-screen unit culling so a circle extending into the viewport never pops out!
+      if (isSelected && owner === localPlayer && nRangeCircles < MAX_RANGE_CIRCLES) {
+        const wRange = getUnitWeaponRange(kind);
+        if (wRange > 0) {
+          const ry = Math.max(0.35, this.sim.sampleHeight(x, z)) + 0.24;
+          const innerR = Math.max(0.5, wRange - rangeBorderW);
+          this.writeMatrix(this.rangeMaskMesh, nRangeCircles, x, ry, z, 0, innerR, 1, innerR);
+          this.writeMatrix(this.rangeRingMesh, nRangeCircles, x, ry, z, 0, wRange, 1, wRange);
+          nRangeCircles++;
         }
       }
 
@@ -993,6 +1225,18 @@ attribute float aTeamMask;`
           nHeli++;
         }
 
+        const isOwnUnitInMultiTeam =
+          hasTeammateOnLocalTeam && team === localTeam && owner === localPlayer;
+        if (isOwnUnitInMultiTeam && !isSelected && nOwnRing < MAX_UNITS) {
+          const ownScale = kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 1.38 : 0.84;
+          const ry =
+            kind === UnitKind.Helicopter
+              ? Math.max(0.35, this.sim.sampleHeight(x, z) + 0.16)
+              : y + 0.15;
+          this.writeMatrix(this.ownUnitRingMesh, nOwnRing, x, ry, z, 0, ownScale, 1, ownScale);
+          nOwnRing++;
+        }
+
         if (isSelected) {
           const ringScale = kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 1.45 : 0.9;
           const ry =
@@ -1036,8 +1280,9 @@ attribute float aTeamMask;`
         const showHpBar = (isSelected && frustumH < 64) || (hpRatio < 0.85 && frustumH < 36);
 
         // Show crisp world-space HP bar when selected (always!) or damaged without cluttering mid-zoom
+        // In multi-player teams, your own units' HP bars get a subtle gold rim (`mode = 0.25`)
         if (showHpBar) {
-          this.vfx.pushBar(x, barY, z, hpRatio, barW, barH, 0);
+          this.vfx.pushBar(x, barY, z, hpRatio, barW, barH, isOwnUnitInMultiTeam ? 0.25 : 0);
           if (isSelected && this.getControlGroupForEntity) {
             const entityId = u32[base + UnitWord.EntityId];
             const groupNum = this.getControlGroupForEntity(entityId);
@@ -1119,6 +1364,18 @@ attribute float aTeamMask;`
           baseIconScale * sizeMult,
           this.colorScratch
         );
+        const isOwnUnitInMultiTeam =
+          hasTeammateOnLocalTeam && team === localTeam && owner === localPlayer;
+        if (isOwnUnitInMultiTeam && !isSelected && nOwnRing < MAX_UNITS) {
+          const ownScale = kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 1.38 : 0.84;
+          const ry =
+            kind === UnitKind.Helicopter
+              ? Math.max(0.35, this.sim.sampleHeight(x, z) + 0.16)
+              : y + 0.15;
+          this.writeMatrix(this.ownUnitRingMesh, nOwnRing, x, ry, z, 0, ownScale, 1, ownScale);
+          nOwnRing++;
+        }
+
         if (isSelected) {
           nIcons = this.pushIcon(
             nIcons,
@@ -1236,82 +1493,114 @@ attribute float aTeamMask;`
 
         if (isRuined) {
           const rScale = kind === BuildingKind.CivilianLarge || kind === BuildingKind.Factory ? 1.25 : 0.92;
-          this.writeMatrix(this.ruinedRubbleMesh, nRuinedRubble++, x, y, z, yaw, rScale, rScale, rScale);
+          if (nRuinedRubble < 256) {
+            this.writeMatrix(this.ruinedRubbleMesh, nRuinedRubble++, x, y, z, yaw, rScale, rScale, rScale);
+          }
         } else {
           switch (kind) {
             case BuildingKind.Barracks:
-              this.writeMatrix(this.barracksMesh, nBarracks, x, y, z, team === 1 ? Math.PI : 0, 1, heightScale, 1);
-              this.barracksMesh.setColorAt(nBarracks, this.colorScratch);
-              nBarracks++;
+              if (nBarracks < 256) {
+                this.writeMatrix(this.barracksMesh, nBarracks, x, y, z, team === 1 ? Math.PI : 0, 1, heightScale, 1);
+                this.barracksMesh.setColorAt(nBarracks, this.colorScratch);
+                nBarracks++;
+              }
               break;
             case BuildingKind.Factory:
-              this.writeMatrix(this.factoryMesh, nFactory, x, y, z, team === 1 ? Math.PI : 0, 1, heightScale, 1);
-              this.factoryMesh.setColorAt(nFactory, this.colorScratch);
-              // Living industrial Factory smokestacks (gentle dark smoke when operational; frozen when paused)
-              if (
-                !isPaused &&
-                (bFlags & BuildingFlags.UnderConstruction) === 0 &&
-                inLiveVision &&
-                frustumH < 56 &&
-                ((this.frameCounter + i * 3) % 18) === 0
-              ) {
-                const flip = team === 1 ? -1 : 1;
-                this.vfx.spawnSmokePuff(
-                  x - 1.55 * flip,
-                  y + 4.8,
-                  z - 1.35 * flip,
-                  0.22,
-                  0.86,
-                  1.25,
-                  0.24
-                );
+              if (nFactory < 256) {
+                this.writeMatrix(this.factoryMesh, nFactory, x, y, z, team === 1 ? Math.PI : 0, 1, heightScale, 1);
+                this.factoryMesh.setColorAt(nFactory, this.colorScratch);
+                // Living industrial Factory smokestacks (gentle dark smoke when operational; frozen when paused)
+                if (
+                  !isPaused &&
+                  this.suppressVfxFrames === 0 &&
+                  (bFlags & BuildingFlags.UnderConstruction) === 0 &&
+                  inLiveVision &&
+                  frustumH < 56 &&
+                  ((this.frameCounter + i * 3) % 18) === 0
+                ) {
+                  const flip = team === 1 ? -1 : 1;
+                  this.vfx.spawnSmokePuff(
+                    x - 1.55 * flip,
+                    y + 4.8,
+                    z - 1.35 * flip,
+                    0.22,
+                    0.86,
+                    1.25,
+                    0.24
+                  );
+                }
+                nFactory++;
               }
-              nFactory++;
               break;
             case BuildingKind.Helipad:
-              this.writeMatrix(this.helipadMesh, nHelipad, x, y, z, 0, 1, heightScale, 1);
-              this.helipadMesh.setColorAt(nHelipad, this.colorScratch);
-              nHelipad++;
+              if (nHelipad < 256) {
+                this.writeMatrix(this.helipadMesh, nHelipad, x, y, z, 0, 1, heightScale, 1);
+                this.helipadMesh.setColorAt(nHelipad, this.colorScratch);
+                nHelipad++;
+              }
               break;
             case BuildingKind.CivilianSmall: {
-              this.writeMatrix(this.civSmallMesh, nCivSmall, x, y, z, yaw, 1, heightScale, 1);
-              this.colorScratch.setHex(hpRatio < 0.3 ? 0x857c75 : hpRatio < 0.5 ? 0xa39a92 : 0xffffff);
-              if (!inLiveVision) this.colorScratch.multiplyScalar(0.72);
-              this.civSmallMesh.setColorAt(nCivSmall, this.colorScratch);
-              nCivSmall++;
+              if (nCivSmall < 512) {
+                this.writeMatrix(this.civSmallMesh, nCivSmall, x, y, z, yaw, 1, heightScale, 1);
+                this.colorScratch.setHex(hpRatio < 0.3 ? 0x857c75 : hpRatio < 0.5 ? 0xa39a92 : 0xffffff);
+                if (!inLiveVision) this.colorScratch.multiplyScalar(0.72);
+                this.civSmallMesh.setColorAt(nCivSmall, this.colorScratch);
+                nCivSmall++;
+              }
               break;
             }
             case BuildingKind.CivilianLarge: {
-              this.writeMatrix(this.civLargeMesh, nCivLarge, x, y, z, yaw, 1, heightScale, 1);
-              this.colorScratch.setHex(hpRatio < 0.3 ? 0x857c75 : hpRatio < 0.5 ? 0xa39a92 : 0xffffff);
-              if (!inLiveVision) this.colorScratch.multiplyScalar(0.72);
-              this.civLargeMesh.setColorAt(nCivLarge, this.colorScratch);
-              nCivLarge++;
+              if (nCivLarge < 512) {
+                this.writeMatrix(this.civLargeMesh, nCivLarge, x, y, z, yaw, 1, heightScale, 1);
+                this.colorScratch.setHex(hpRatio < 0.3 ? 0x857c75 : hpRatio < 0.5 ? 0xa39a92 : 0xffffff);
+                if (!inLiveVision) this.colorScratch.multiplyScalar(0.72);
+                this.civLargeMesh.setColorAt(nCivLarge, this.colorScratch);
+                nCivLarge++;
+              }
               break;
             }
             case BuildingKind.OilDerrick: {
-              if (team === 255) {
-                this.colorScratch.setHex(0x7e8a99);
-                if (!inLiveVision) this.colorScratch.multiplyScalar(0.5);
+              if (nOilDerrick < 64) {
+                if (team === 255) {
+                  this.colorScratch.setHex(0x7e8a99);
+                  if (!inLiveVision) this.colorScratch.multiplyScalar(0.5);
+                }
+                this.writeMatrix(this.oilDerrickMesh, nOilDerrick, x, y, z, 0, 1, 1, 1);
+                this.oilDerrickMesh.setColorAt(nOilDerrick, this.colorScratch);
+                // Rocking pumpjack beam ("nodding donkey"): stationary when Neutral, rhythmic when captured!
+                const beamAngle =
+                  team === 255 ? 0.1 : Math.sin(this.elapsedSec * 2.6 + entityId * 1.17) * 0.28;
+                this.writeEulerMatrix(
+                  this.oilPumpjackMesh,
+                  nOilDerrick,
+                  x + 0.68,
+                  y + 2.02,
+                  z + 0.22,
+                  0,
+                  0,
+                  beamAngle
+                );
+                nOilDerrick++;
               }
-              this.writeMatrix(this.oilDerrickMesh, nOilDerrick, x, y, z, 0, 1, 1, 1);
-              this.oilDerrickMesh.setColorAt(nOilDerrick, this.colorScratch);
-              // Rocking pumpjack beam ("nodding donkey"): stationary when Neutral, rhythmic when captured!
-              const beamAngle =
-                team === 255 ? 0.1 : Math.sin(this.elapsedSec * 2.6 + entityId * 1.17) * 0.28;
-              this.writeEulerMatrix(
-                this.oilPumpjackMesh,
-                nOilDerrick,
-                x + 0.68,
-                y + 2.02,
-                z + 0.22,
-                0,
-                0,
-                beamAngle
-              );
-              nOilDerrick++;
               break;
             }
+          }
+
+          // Civilian building rooftop garrison flag model: always visible in non-FoW AND sticky last-seen in FoW!
+          if (
+            garrison > 0 &&
+            (kind === BuildingKind.CivilianSmall || kind === BuildingKind.CivilianLarge) &&
+            nGarFlags < 512
+          ) {
+            const flagY = kind === BuildingKind.CivilianLarge ? y + 3.05 : y + 2.55;
+            const garTeamHex = getTeamPrimaryHex(team);
+            this.colorScratch.setHex(garTeamHex);
+            if (!inLiveVision) {
+              this.colorScratch.multiplyScalar(0.55);
+            }
+            this.writeMatrix(this.garrisonFlagMesh, nGarFlags, x + 0.35, flagY, z - 0.25, 0.35);
+            this.garrisonFlagMesh.setColorAt(nGarFlags, this.colorScratch);
+            nGarFlags++;
           }
         }
 
@@ -1409,9 +1698,9 @@ attribute float aTeamMask;`
               const flagY = kind === BuildingKind.CivilianLarge ? y + 3.05 : y + 2.55;
               const garTeamHex = getTeamPrimaryHex(team);
               this.colorScratch.setHex(garTeamHex);
-              this.writeMatrix(this.garrisonFlagMesh, nGarFlags, x + 0.35, flagY, z - 0.25, 0.35);
-              this.garrisonFlagMesh.setColorAt(nGarFlags, this.colorScratch);
-              nGarFlags++;
+              if (!inLiveVision) {
+                this.colorScratch.multiplyScalar(0.62);
+              }
               this.vfx.pushBar(
                 x,
                 flagY + 3.2,
@@ -1420,7 +1709,7 @@ attribute float aTeamMask;`
                 kind === BuildingKind.CivilianLarge ? 4.2 : 3.2,
                 0.52,
                 cap,
-                garTeamHex
+                this.colorScratch.getHex()
               );
             }
           }
@@ -1429,6 +1718,9 @@ attribute float aTeamMask;`
 
       if (showIcons && !isRuined) {
         getIconTeamColor(team, this.colorScratch);
+        if (!inLiveVision) {
+          this.colorScratch.multiplyScalar(0.65);
+        }
         let iconIdx = IconIndex.Civilian;
         let mult = 0.88;
         if (kind === BuildingKind.Barracks) {
@@ -1504,16 +1796,18 @@ attribute float aTeamMask;`
         ) {
           const rScale = Math.max(0.92, Math.min(1.5, info.fpX / 3.4));
           this.vfx.spawnRubblePile(info.x, info.y, info.z, rScale);
-          this.vfx.spawnExplosion(
-            info.x,
-            info.y + 0.4,
-            info.z,
-            4.2,
-            0xff4d4d,
-            true,
-            this.sampleCraterSurfaceY(info.x, info.z)
-          );
-          this.sfx?.playWorld('collapse', info.x, info.z, 1.15);
+          if (this.suppressVfxFrames === 0) {
+            this.vfx.spawnExplosion(
+              info.x,
+              info.y + 0.4,
+              info.z,
+              4.2,
+              0xff4d4d,
+              true,
+              this.sampleCraterSurfaceY(info.x, info.z)
+            );
+            this.sfx?.playWorld('collapse', info.x, info.z, 1.15);
+          }
         }
       }
     }
@@ -1585,8 +1879,16 @@ attribute float aTeamMask;`
       flush(this.heliAmmoPodsMesh, nHeliLoaded, true);
       flush(this.heliEmptyBeaconMesh, nHeliEmpty, false);
       flush(this.selectionRingMesh, nSelRing, false);
+      flush(this.ownUnitRingMesh, nOwnRing, false);
       flush(this.autoRangeRingMesh, nAutoRing, true);
     }
+
+    // Flush 2-pass GPU Stencil firing-range circles (visible across tactical/mid/strategic whenever armed units selected)
+    this.activeRangeCircleCount = nRangeCircles;
+    this.rangeMaskMesh.visible = nRangeCircles > 0;
+    this.rangeRingMesh.visible = nRangeCircles > 0;
+    flush(this.rangeMaskMesh, nRangeCircles, false);
+    flush(this.rangeRingMesh, nRangeCircles, false);
 
     if (renderBuildings3D) {
       flush(this.barracksMesh, nBarracks, true);
@@ -1622,23 +1924,94 @@ attribute float aTeamMask;`
       this.iconMetaAttr.needsUpdate = true;
     }
 
-    // Update order lines
+    // Update multi-hop Shift+RMB queued order chains + waypoint diamond nodes
+    const orderChains = this.sim.getSelectedOrderChains();
+    const nodeScale = Math.max(0.75, Math.min(2.1, frustumH * 0.028));
+    for (let c = 0; c < orderChains.length; c++) {
+      const ch = orderChains[c];
+      const wps = ch.waypoints;
+      if (!wps || wps.length === 0) continue;
+      let prevX = ch.x;
+      let prevZ = ch.z;
+      let prevY = Math.max(0.35, this.sim.sampleHeight(prevX, prevZ)) + 0.48;
+      for (let w = 0; w < wps.length; w++) {
+        const wp = wps[w];
+        const nextX = wp.x;
+        const nextZ = wp.z;
+        const nextY = Math.max(0.35, this.sim.sampleHeight(nextX, nextZ)) + 0.48;
+        const kindLower = (wp.kind || '').toLowerCase();
+        const isAttack = kindLower.includes('attack');
+        const isUtility =
+          kindLower.includes('build') ||
+          kindLower.includes('repair') ||
+          kindLower.includes('scrap') ||
+          kindLower.includes('reload') ||
+          kindLower.includes('garrison');
+        this.colorScratch.setHex(isAttack ? 0xff595e : isUtility ? 0xffd43b : 0x4ef28e);
+        if (nOrderVerts + 2 <= MAX_ORDER_VERTS) {
+          const o = nOrderVerts * 3;
+          this.orderPositions[o] = prevX;
+          this.orderPositions[o + 1] = prevY;
+          this.orderPositions[o + 2] = prevZ;
+          this.orderPositions[o + 3] = nextX;
+          this.orderPositions[o + 4] = nextY;
+          this.orderPositions[o + 5] = nextZ;
+          this.orderColors[o] = this.colorScratch.r;
+          this.orderColors[o + 1] = this.colorScratch.g;
+          this.orderColors[o + 2] = this.colorScratch.b;
+          this.orderColors[o + 3] = this.colorScratch.r;
+          this.orderColors[o + 4] = this.colorScratch.g;
+          this.orderColors[o + 5] = this.colorScratch.b;
+          nOrderVerts += 2;
+        }
+        if (nOrderNodes < MAX_ORDER_NODES) {
+          this.writeMatrix(
+            this.orderNodeMesh,
+            nOrderNodes,
+            nextX,
+            nextY + 0.04,
+            nextZ,
+            Math.PI * 0.25,
+            nodeScale,
+            1,
+            nodeScale
+          );
+          this.orderNodeMesh.setColorAt(nOrderNodes, this.colorScratch);
+          nOrderNodes++;
+        }
+        prevX = nextX;
+        prevY = nextY;
+        prevZ = nextZ;
+      }
+    }
+
     this.activeOrderLineCount = nOrderVerts >> 1;
     this.orderGeo.setDrawRange(0, nOrderVerts);
     if (nOrderVerts > 0) {
       const orderPosAttr = this.orderGeo.attributes.position as THREE.BufferAttribute;
+      const orderColAttr = this.orderGeo.attributes.color as THREE.BufferAttribute;
       orderPosAttr.clearUpdateRanges();
       orderPosAttr.addUpdateRange(0, nOrderVerts * 3);
       orderPosAttr.needsUpdate = true;
+      orderColAttr.clearUpdateRanges();
+      orderColAttr.addUpdateRange(0, nOrderVerts * 3);
+      orderColAttr.needsUpdate = true;
     }
+    flush(this.orderNodeMesh, nOrderNodes, true);
   }
 
   private updateProjectiles(isPaused: boolean): void {
     const count = this.sim.getProjectileCount();
     const f32 = this.sim.views.projectilesF32;
     const u32 = this.sim.views.projectilesU32;
+    const frustumH = this.isoCamera.frustumHalfH;
+    const allowVfx = !isPaused && this.suppressVfxFrames === 0;
+    const shellScale = Math.max(1.08, Math.min(2.1, frustumH * 0.044));
+    const rocketScale = Math.max(0.92, Math.min(1.65, frustumH * 0.034));
 
     let verts = 0;
+    let nShells = 0;
+    let nRockets = 0;
     for (let i = 0; i < count; i++) {
       const pb = i * PROJECTILE_STRIDE_WORDS;
       const meta = u32[pb + ProjectileWord.MetaPacked];
@@ -1649,10 +2022,13 @@ attribute float aTeamMask;`
       const px = f32[pb + ProjectileWord.PosX];
       const py = f32[pb + ProjectileWord.PosY];
       const pz = f32[pb + ProjectileWord.PosZ];
+      const prevX = f32[pb + ProjectileWord.PrevX];
+      const prevY = f32[pb + ProjectileWord.PrevY];
+      const prevZ = f32[pb + ProjectileWord.PrevZ];
 
       // Smoke trail behind rockets in flight (frozen while paused)
       if (
-        !isPaused &&
+        allowVfx &&
         (kind === ProjectileKind.Bazooka || kind === ProjectileKind.HeliRocket) &&
         ((this.frameCounter + i) & 1) === 0
       ) {
@@ -1661,7 +2037,7 @@ attribute float aTeamMask;`
 
       // Spawn crisp explosion shockwaves + scorch craters on explosive impacts (frozen while paused)
       if (
-        !isPaused &&
+        allowVfx &&
         (pFlags & ProjectileFlags.ImpactedThisTick) !== 0 &&
         (kind === ProjectileKind.TankShell ||
           kind === ProjectileKind.HeliRocket ||
@@ -1686,156 +2062,196 @@ attribute float aTeamMask;`
         this.sfx?.playWorld('explosion', px, pz, radius / 3.2);
       }
 
-      const v6 = verts * 3;
-      this.tracerPositions[v6] = f32[pb + ProjectileWord.PrevX];
-      this.tracerPositions[v6 + 1] = f32[pb + ProjectileWord.PrevY];
-      this.tracerPositions[v6 + 2] = f32[pb + ProjectileWord.PrevZ];
-      this.tracerPositions[v6 + 3] = px;
-      this.tracerPositions[v6 + 4] = py;
-      this.tracerPositions[v6 + 5] = pz;
-
-      if (kind === ProjectileKind.TankShell) {
-        this.colorScratch.setHex(0xffd43b);
-      } else if (kind === ProjectileKind.HeliRocket || kind === ProjectileKind.Bazooka) {
-        this.colorScratch.setHex(0xff7b29);
-      } else {
-        this.colorScratch.setHex(team === 0 ? 0x7cd4ff : 0xff8a8a);
+      // 3D Heavy Tank Shells & Rocket Darts oriented cleanly along flight velocity
+      const dx = px - prevX;
+      const dy = py - prevY;
+      const dz = pz - prevZ;
+      const dLen = Math.hypot(dx, dy, dz);
+      if (kind === ProjectileKind.TankShell && nShells < MAX_HEAVY_SHELLS) {
+        this.pos3.set(px, py, pz);
+        if (dLen > 0.001) {
+          this.dirScratch.set(dx / dLen, dy / dLen, dz / dLen);
+          this.quat.setFromUnitVectors(this.zAxis, this.dirScratch);
+        } else {
+          this.quat.identity();
+        }
+        this.scale3.set(shellScale, shellScale, shellScale);
+        this.m4.compose(this.pos3, this.quat, this.scale3);
+        this.tankShellMesh.setMatrixAt(nShells++, this.m4);
+      } else if (
+        (kind === ProjectileKind.Bazooka || kind === ProjectileKind.HeliRocket) &&
+        nRockets < MAX_ROCKET_DARTS
+      ) {
+        this.pos3.set(px, py, pz);
+        if (dLen > 0.001) {
+          this.dirScratch.set(dx / dLen, dy / dLen, dz / dLen);
+          this.quat.setFromUnitVectors(this.zAxis, this.dirScratch);
+        } else {
+          this.quat.identity();
+        }
+        this.scale3.set(rocketScale, rocketScale, rocketScale);
+        this.m4.compose(this.pos3, this.quat, this.scale3);
+        this.rocketDartMesh.setMatrixAt(nRockets++, this.m4);
       }
 
-      this.tracerColors[v6] = this.colorScratch.r;
-      this.tracerColors[v6 + 1] = this.colorScratch.g;
-      this.tracerColors[v6 + 2] = this.colorScratch.b;
-      this.tracerColors[v6 + 3] = 1.0;
-      this.tracerColors[v6 + 4] = 0.96;
-      this.tracerColors[v6 + 5] = 0.85;
-      verts += 2;
+      if (verts + 2 <= MAX_PROJECTILES * 2) {
+        const v6 = verts * 3;
+        this.tracerPositions[v6] = prevX;
+        this.tracerPositions[v6 + 1] = prevY;
+        this.tracerPositions[v6 + 2] = prevZ;
+        this.tracerPositions[v6 + 3] = px;
+        this.tracerPositions[v6 + 4] = py;
+        this.tracerPositions[v6 + 5] = pz;
+
+        if (kind === ProjectileKind.TankShell) {
+          this.colorScratch.setHex(0xffd43b);
+        } else if (kind === ProjectileKind.HeliRocket || kind === ProjectileKind.Bazooka) {
+          this.colorScratch.setHex(0xff7b29);
+        } else {
+          this.colorScratch.setHex(team === 0 ? 0x7cd4ff : 0xff8a8a);
+        }
+
+        this.tracerColors[v6] = this.colorScratch.r;
+        this.tracerColors[v6 + 1] = this.colorScratch.g;
+        this.tracerColors[v6 + 2] = this.colorScratch.b;
+        this.tracerColors[v6 + 3] = 1.0;
+        this.tracerColors[v6 + 4] = 0.96;
+        this.tracerColors[v6 + 5] = 0.85;
+        verts += 2;
+      }
     }
 
-    // Consume ABI v2 one-shot FxEventRecords (ShotTracer, ImpactExplosion, BuildingCollapse)
+    this.activeTankShellCount = nShells;
+    this.tankShellMesh.count = nShells;
+    if (nShells > 0) {
+      this.tankShellMesh.instanceMatrix.clearUpdateRanges();
+      this.tankShellMesh.instanceMatrix.addUpdateRange(0, nShells * 16);
+      this.tankShellMesh.instanceMatrix.needsUpdate = true;
+    }
+    this.rocketDartMesh.count = nRockets;
+    if (nRockets > 0) {
+      this.rocketDartMesh.instanceMatrix.clearUpdateRanges();
+      this.rocketDartMesh.instanceMatrix.addUpdateRange(0, nRockets * 16);
+      this.rocketDartMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // Consume ABI v2 one-shot FxEventRecords (ShotTracer -> flying bullet bolts, ImpactExplosion, BuildingCollapse)
     if (this.sim.views.headerU32[HeaderWord.AbiVersion] >= 2) {
       const fxCount = this.sim.views.hudU32[HudWord.FxEventCount];
       const curTick = this.sim.getTick();
-      const isNewTick = !isPaused && curTick !== this.lastFxTick;
+      const isNewTick = allowVfx && curTick !== this.lastFxTick;
       if (!isPaused) {
         this.lastFxTick = curTick;
       }
 
-      const fxF32 = this.sim.views.fxEventsF32;
-      const fxU32 = this.sim.views.fxEventsU32;
-      for (let i = 0; i < fxCount; i++) {
-        const fb = i * FX_EVENT_STRIDE_WORDS;
-        const meta = fxU32[fb + FxEventWord.MetaPacked];
-        const fxKind = (meta & 0xff) as FxEventKind;
-        const projKind = ((meta >>> 8) & 0xff) as ProjectileKind;
-        const team = (meta >>> 16) & 0xff;
+      if (isNewTick) {
+        const fxF32 = this.sim.views.fxEventsF32;
+        const fxU32 = this.sim.views.fxEventsU32;
+        for (let i = 0; i < fxCount; i++) {
+          const fb = i * FX_EVENT_STRIDE_WORDS;
+          const meta = fxU32[fb + FxEventWord.MetaPacked];
+          const fxKind = (meta & 0xff) as FxEventKind;
+          const projKind = ((meta >>> 8) & 0xff) as ProjectileKind;
+          const team = (meta >>> 16) & 0xff;
 
-        const ox = fxF32[fb + FxEventWord.PosX];
-        const oy = fxF32[fb + FxEventWord.PosY];
-        const oz = fxF32[fb + FxEventWord.PosZ];
+          const ox = fxF32[fb + FxEventWord.PosX];
+          const oy = fxF32[fb + FxEventWord.PosY];
+          const oz = fxF32[fb + FxEventWord.PosZ];
 
-        if (fxKind === FxEventKind.ShotTracer && verts + 2 <= MAX_PROJECTILES * 2) {
-          const v6 = verts * 3;
-          this.tracerPositions[v6] = ox;
-          this.tracerPositions[v6 + 1] = oy;
-          this.tracerPositions[v6 + 2] = oz;
-          this.tracerPositions[v6 + 3] = fxF32[fb + FxEventWord.EndX];
-          this.tracerPositions[v6 + 4] = fxF32[fb + FxEventWord.EndY];
-          this.tracerPositions[v6 + 5] = fxF32[fb + FxEventWord.EndZ];
-          this.colorScratch.setHex(
-            projKind === ProjectileKind.HeliGunTracer
-              ? 0xffe066
-              : team === 0
-                ? 0x7cd4ff
-                : 0xff8a8a
-          );
-          this.tracerColors[v6] = this.colorScratch.r;
-          this.tracerColors[v6 + 1] = this.colorScratch.g;
-          this.tracerColors[v6 + 2] = this.colorScratch.b;
-          this.tracerColors[v6 + 3] = 1.0;
-          this.tracerColors[v6 + 4] = 0.96;
-          this.tracerColors[v6 + 5] = 0.85;
-          verts += 2;
-          if (isNewTick) {
+          if (fxKind === FxEventKind.ShotTracer) {
+            const ex = fxF32[fb + FxEventWord.EndX];
+            const ey = fxF32[fb + FxEventWord.EndY];
+            const ez = fxF32[fb + FxEventWord.EndZ];
+            this.vfx.spawnFlyingTracer(
+              ox,
+              oy,
+              oz,
+              ex,
+              ey,
+              ez,
+              projKind === ProjectileKind.HeliGunTracer,
+              team
+            );
             this.vfx.spawnMuzzleFlash(ox, oy, oz, 0.38, 0xfff3bf);
             this.sfx?.playWorld('rifle', ox, oz, 0.85);
-          }
-        } else if (isNewTick && fxKind === FxEventKind.OrdnanceLaunch) {
-          if (projKind === ProjectileKind.TankShell) {
-            this.vfx.spawnMuzzleFlash(ox, oy, oz, 0.92, 0xffd43b);
-            this.vfx.spawnSmokePuff(ox, oy, oz, 0.24, 0.72, 0.45, 0.58);
-            this.sfx?.playWorld('tankCannon', ox, oz, 1.0);
-          } else {
-            this.vfx.spawnMuzzleFlash(ox, oy, oz, 0.62, 0xff922b);
-            this.vfx.spawnSmokePuff(ox, oy, oz, 0.22, 0.68, 0.5, 0.65);
-            this.sfx?.playWorld('rocket', ox, oz, 0.95);
-          }
-        } else if (isNewTick && fxKind === FxEventKind.ImpactExplosion) {
-          const radius = Math.max(1.8, fxF32[fb + FxEventWord.ScaleOrAge] || 3.2);
-          this.vfx.spawnExplosion(
-            ox,
-            oy,
-            oz,
-            radius,
-            0xff922b,
-            true,
-            this.sampleCraterSurfaceY(ox, oz)
-          );
-          this.sfx?.playWorld('explosion', ox, oz, radius / 3.2);
-        } else if (isNewTick && fxKind === FxEventKind.BuildingCollapse) {
-          const radius = Math.max(3.6, fxF32[fb + FxEventWord.ScaleOrAge] || 4.8);
-          const fpX = fxF32[fb + FxEventWord.EndY] || 3.6;
-          const rubbleScale = Math.max(0.85, Math.min(1.55, fpX / 3.4));
-          this.vfx.spawnExplosion(
-            ox,
-            oy,
-            oz,
-            radius,
-            0xff4d4d,
-            true,
-            this.sampleCraterSurfaceY(ox, oz)
-          );
-          this.vfx.spawnRubblePile(ox, this.sim.sampleHeight(ox, oz), oz, rubbleScale);
-          this.sfx?.playWorld('collapse', ox, oz, 1.25);
-        } else if (isNewTick && fxKind === FxEventKind.UnitDeath) {
-          const deadKind = projKind as unknown as UnitKind;
-          if (deadKind === UnitKind.Helicopter) {
-            this.vfx.spawnExplosion(ox, oy, oz, 3.6, 0xff6b35, false);
-            this.sfx?.playWorld('explosion', ox, oz, 1.15);
-          } else if (deadKind === UnitKind.Tank) {
+          } else if (fxKind === FxEventKind.OrdnanceLaunch) {
+            if (projKind === ProjectileKind.TankShell) {
+              this.vfx.spawnMuzzleFlash(ox, oy, oz, 0.96, 0xffd43b);
+              this.vfx.spawnSmokePuff(ox, oy, oz, 0.26, 0.78, 0.48, 0.58);
+              this.sfx?.playWorld('tankCannon', ox, oz, 1.0);
+            } else {
+              this.vfx.spawnMuzzleFlash(ox, oy, oz, 0.62, 0xff922b);
+              this.vfx.spawnSmokePuff(ox, oy, oz, 0.22, 0.68, 0.5, 0.65);
+              this.sfx?.playWorld('rocket', ox, oz, 0.95);
+            }
+          } else if (fxKind === FxEventKind.ImpactExplosion) {
+            const radius = Math.max(1.8, fxF32[fb + FxEventWord.ScaleOrAge] || 3.2);
             this.vfx.spawnExplosion(
               ox,
               oy,
               oz,
-              3.2,
+              radius,
               0xff922b,
               true,
               this.sampleCraterSurfaceY(ox, oz)
             );
-            this.sfx?.playWorld('explosion', ox, oz, 1.05);
-          } else {
-            this.vfx.spawnSmokePuff(ox, oy + 0.3, oz, 0.22, 0.62, 0.55, 0.35);
-          }
-        } else if (isNewTick && fxKind === FxEventKind.CreditPopup) {
-          const playerId = (meta >>> 24) & 0xff;
-          if (
-            playerId === this.sim.localPlayerId ||
-            (playerId === 255 && team === this.sim.localTeamId)
-          ) {
-            const amount = Math.round(
-              fxF32[fb + FxEventWord.EndX] || fxF32[fb + FxEventWord.ScaleOrAge]
+            this.sfx?.playWorld('explosion', ox, oz, radius / 3.2);
+          } else if (fxKind === FxEventKind.BuildingCollapse) {
+            const radius = Math.max(3.6, fxF32[fb + FxEventWord.ScaleOrAge] || 4.8);
+            const fpX = fxF32[fb + FxEventWord.EndY] || 3.6;
+            const rubbleScale = Math.max(0.85, Math.min(1.55, fpX / 3.4));
+            this.vfx.spawnExplosion(
+              ox,
+              oy,
+              oz,
+              radius,
+              0xff4d4d,
+              true,
+              this.sampleCraterSurfaceY(ox, oz)
             );
-            if (amount > 0) {
-              this.vfx.spawnCreditPopup(ox, oy, oz, amount);
+            this.vfx.spawnRubblePile(ox, this.sim.sampleHeight(ox, oz), oz, rubbleScale);
+            this.sfx?.playWorld('collapse', ox, oz, 1.25);
+          } else if (fxKind === FxEventKind.UnitDeath) {
+            const deadKind = projKind as unknown as UnitKind;
+            if (deadKind === UnitKind.Helicopter) {
+              this.vfx.spawnExplosion(ox, oy, oz, 3.6, 0xff6b35, false);
+              this.sfx?.playWorld('explosion', ox, oz, 1.15);
+            } else if (deadKind === UnitKind.Tank) {
+              this.vfx.spawnExplosion(
+                ox,
+                oy,
+                oz,
+                3.2,
+                0xff922b,
+                true,
+                this.sampleCraterSurfaceY(ox, oz)
+              );
+              this.sfx?.playWorld('explosion', ox, oz, 1.05);
+            } else {
+              this.vfx.spawnSmokePuff(ox, oy + 0.3, oz, 0.22, 0.62, 0.55, 0.35);
             }
-          }
-        } else if (isNewTick && fxKind === FxEventKind.TacticalAlert) {
-          const alertKind = (meta >>> 8) & 0xff;
-          const playerId = (meta >>> 24) & 0xff;
-          if (
-            team === this.sim.localTeamId &&
-            (playerId === this.sim.localPlayerId || playerId === 255)
-          ) {
-            this.onTacticalAlert?.(ox, oz, alertKind);
+          } else if (fxKind === FxEventKind.CreditPopup) {
+            const playerId = (meta >>> 24) & 0xff;
+            if (
+              playerId === this.sim.localPlayerId ||
+              (playerId === 255 && team === this.sim.localTeamId)
+            ) {
+              const amount = Math.round(
+                fxF32[fb + FxEventWord.EndX] || fxF32[fb + FxEventWord.ScaleOrAge]
+              );
+              if (amount > 0) {
+                this.vfx.spawnCreditPopup(ox, oy, oz, amount);
+              }
+            }
+          } else if (fxKind === FxEventKind.TacticalAlert) {
+            const alertKind = (meta >>> 8) & 0xff;
+            const playerId = (meta >>> 24) & 0xff;
+            if (
+              team === this.sim.localTeamId &&
+              (playerId === this.sim.localPlayerId || playerId === 255)
+            ) {
+              this.onTacticalAlert?.(ox, oz, alertKind);
+            }
           }
         }
       }
@@ -1857,6 +2273,7 @@ attribute float aTeamMask;`
   public updateFormationPreview(preview: FormationPreviewState): void {
     if (!preview.active || preview.unitCount === 0) {
       this.formationLine.visible = false;
+      this.formationArrowMesh.visible = false;
       this.formationDotsMesh.count = 0;
       this.sim.clearFormationPreviewCache();
       return;
@@ -1880,11 +2297,21 @@ attribute float aTeamMask;`
     const dotScale = Math.max(0.8, this.isoCamera.frustumHalfH * 0.025);
 
     if (len < 1.0) {
+      this.formationArrowMesh.visible = false;
       this.writeMatrix(this.formationDotsMesh, 0, preview.x0, y0, preview.z0, 0, dotScale, 1, dotScale);
       this.formationDotsMesh.count = 1;
       this.formationDotsMesh.instanceMatrix.needsUpdate = true;
       return;
     }
+
+    // Crisp facing-direction arrowhead at drag tip `(x1, z1)` pointing along `start -> end`
+    const ux = dx / len;
+    const uz = dz / len;
+    const arrowScale = Math.max(0.85, Math.min(2.6, this.isoCamera.frustumHalfH * 0.038));
+    this.formationArrowMesh.position.set(preview.x1, y1 + 0.05, preview.z1);
+    this.formationArrowMesh.rotation.set(0, Math.atan2(ux, uz), 0);
+    this.formationArrowMesh.scale.set(arrowScale, 1, arrowScale);
+    this.formationArrowMesh.visible = true;
 
     // Use exact multi-row, radius-aware, terrain-snapped slots from `rts-wasm::preview_formation_slots`
     const exactSlots = this.sim.getFormationPreviewSlots(preview.x0, preview.z0, preview.x1, preview.z1);
@@ -1898,21 +2325,23 @@ attribute float aTeamMask;`
       }
       this.formationDotsMesh.count = n;
     } else {
-      // Lightweight fallback while awaiting first <1ms worker response or in local demo mode
+      // Reversed-axis fallback matching sim contract: short drag (<=4) -> 8 abreast generous spacing,
+      // long drag (>=22) -> 1 abreast single-file column facing (ux, uz) anchored at (x0, z0)
       const n = Math.min(preview.unitCount, this.maxFormationDots);
-      const ux = dx / len;
-      const uz = dz / len;
-      // Forward = (uz, -ux), rear = (-uz, ux) matching facing = atan2(dz, dx) - PI/2
-      const rx = -uz;
-      const rz = ux;
-      const perRow = Math.max(2, Math.min(n, Math.max(2, Math.floor(len / 2.2) + 1)));
+      const tNarrow = Math.max(0, Math.min(1, (len - 4.0) / 18.0));
+      const perRow = Math.max(1, Math.min(n, Math.round(8 - 7 * tNarrow)));
+      const latStep = 2.8 * (1.35 - 0.35 * tNarrow);
+      const rowStep = 2.8;
+      // Right vector = (-uz, ux), Back vector = (-ux, -uz)
+      const rightX = -uz;
+      const rightZ = ux;
       for (let i = 0; i < n; i++) {
         const row = (i / perRow) | 0;
         const col = i % perRow;
         const rowCount = Math.min(perRow, n - row * perRow);
-        const t = rowCount === 1 ? 0.5 : col / (rowCount - 1);
-        const fx = preview.x0 + dx * t + rx * row * 2.4;
-        const fz = preview.z0 + dz * t + rz * row * 2.4;
+        const colOff = (col - (rowCount - 1) * 0.5) * latStep;
+        const fx = preview.x0 + rightX * colOff - ux * row * rowStep;
+        const fz = preview.z0 + rightZ * colOff - uz * row * rowStep;
         const fy = this.sim.sampleHeight(fx, fz) + 0.42;
         this.writeMatrix(this.formationDotsMesh, i, fx, fy, fz, 0, dotScale, 1, dotScale);
       }
@@ -1941,24 +2370,42 @@ attribute float aTeamMask;`
       this.isoCamera.frustumHalfH
     );
 
-    // Update tight camera-frustum-tracked directional shadows (texel-snapped to eliminate shimmer;
-    // auto-disabled at full-map strategic icon zoom where 3D silhouettes crossfade to icons;
-    // throttled to ~60Hz while camera is stationary so 120Hz displays halve shadow pass GPU cost!)
+    // Update exact screen-covering directional shadows (projected onto light-space axes so far-left
+    // and far-right screen corners stay 100% shadowed all the way up to just below strategic altitude;
+    // texel-snapped to eliminate shimmer; throttled to ~60Hz while camera is stationary!)
     const frustumH = this.isoCamera.frustumHalfH;
     const shadowsActive = frustumH < 72;
     this.sunLight.castShadow = shadowsActive;
     if (shadowsActive) {
-      const halfSpan = Math.min(76, Math.max(26, frustumH * 2.05));
-      const texelSize = (halfSpan * 2) / 1024;
-      const sx = Math.round(this.isoCamera.targetX / texelSize) * texelSize;
-      const sz = Math.round(this.isoCamera.targetZ / texelSize) * texelSize;
+      const visR = frustumH * this.isoCamera.getGroundAspect() + 14;
+      const visF = frustumH / this.isoCamera.getIsoPitchSin() + 14;
+      const gR = this.isoCamera.groundRight;
+      const gF = this.isoCamera.groundForward;
+      // Exact half-extents of the visible ground rectangle projected into sun light space
+      const halfW = Math.max(
+        26,
+        Math.abs(gR.x * this.sunRight.x + gR.z * this.sunRight.z) * visR +
+          Math.abs(gF.x * this.sunRight.x + gF.z * this.sunRight.z) * visF +
+          8
+      );
+      const halfH = Math.max(
+        26,
+        Math.abs(gR.x * this.sunUp.x + gR.z * this.sunUp.z) * visR +
+          Math.abs(gF.x * this.sunUp.x + gF.z * this.sunUp.z) * visF +
+          10
+      );
+      const texelW = (halfW * 2) / 1024;
+      const texelH = (halfH * 2) / 1024;
+      const texelStep = Math.max(texelW, texelH);
+      const sx = Math.round(this.isoCamera.targetX / texelStep) * texelStep;
+      const sz = Math.round(this.isoCamera.targetZ / texelStep) * texelStep;
       const sc = this.sunLight.shadow.camera;
       let shadowDirty = !this.lastShadowsActive || this.lastShadowUpdateSec < 0;
-      if (Math.abs(sc.right - halfSpan) > 0.5) {
-        sc.left = -halfSpan;
-        sc.right = halfSpan;
-        sc.top = halfSpan;
-        sc.bottom = -halfSpan;
+      if (Math.abs(sc.right - halfW) > 0.75 || Math.abs(sc.top - halfH) > 0.75) {
+        sc.left = -halfW;
+        sc.right = halfW;
+        sc.top = halfH;
+        sc.bottom = -halfH;
         sc.updateProjectionMatrix();
         shadowDirty = true;
       }
@@ -1969,7 +2416,8 @@ attribute float aTeamMask;`
         this.elapsedSec - this.lastShadowUpdateSec >= 1 / 62
       ) {
         // Sun from NW-high -> casts crisp unified SE/E Red Alert 2 shadows!
-        this.sunLight.position.set(sx - 64, 96, sz - 42);
+        const sunScale = Math.max(1.0, Math.max(halfW, halfH) / 96);
+        this.sunLight.position.set(sx - 64 * sunScale, 96 * sunScale, sz - 42 * sunScale);
         this.sunLight.target.position.set(sx, 0, sz);
         this.sunLight.target.updateMatrixWorld();
         this.renderer.shadowMap.needsUpdate = true;
@@ -1996,6 +2444,10 @@ attribute float aTeamMask;`
       buildGhost,
       rallyLine
     );
+
+    if (this.suppressVfxFrames > 0) {
+      this.suppressVfxFrames--;
+    }
 
     this.gpuTimer.beginFrame();
     this.renderer.render(this.scene, this.isoCamera.camera);

@@ -14,6 +14,7 @@ import {
 } from '../bridge/abi';
 import {
   BUILDING_COSTS,
+  UNIT_COSTS,
   getBuildingProductionOptions,
   getMultiBuildingProductionOptions,
   type SimBridge,
@@ -273,16 +274,23 @@ export class InputController {
   private isTypingInInput(e: KeyboardEvent): boolean {
     const target = e.target as HTMLElement | null;
     const tag = target?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+    if (
+      target &&
+      !target.closest('.hidden') &&
+      (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable)
+    ) {
       return true;
     }
     const active = document.activeElement as HTMLElement | null;
-    const activeTag = active?.tagName;
+    if (!active || active.closest('.hidden')) {
+      return false;
+    }
+    const activeTag = active.tagName;
     return (
       activeTag === 'INPUT' ||
       activeTag === 'TEXTAREA' ||
       activeTag === 'SELECT' ||
-      Boolean(active?.isContentEditable)
+      Boolean(active.isContentEditable)
     );
   }
 
@@ -346,7 +354,10 @@ export class InputController {
         if (prods.length > 0) {
           const options = getMultiBuildingProductionOptions(prods.map((p) => p.kind));
           if (slotIdx < options.length) {
-            this.sim.issueQueueUnitDistributed(options[slotIdx]);
+            const unitKind = options[slotIdx];
+            if (this.sim.getCredits() >= UNIT_COSTS[unitKind]) {
+              this.sim.issueQueueUnitDistributed(unitKind);
+            }
             return;
           }
         }
@@ -380,7 +391,8 @@ export class InputController {
       this.sim.issueStop();
     } else if (code === 'KeyR') {
       const helis = this.sim.getSelectedEntityIdsOfKind(UnitKind.Helicopter);
-      if (helis.length > 0) {
+      const tanks = this.sim.getSelectedEntityIdsOfKind(UnitKind.Tank);
+      if (helis.length > 0 || tanks.length > 0) {
         this.sim.issueRepairAtBuilding(0, 0, 0, e.shiftKey);
       }
     } else if (code === 'Space') {
@@ -669,7 +681,7 @@ export class InputController {
       const p = this.formationPreview;
       if (p.active) {
         this.sim.issueFormationLine(p.x0, p.z0, p.x1, p.z1, this.rightShiftQueued);
-        this.callbacks.onOrderRipple?.((p.x0 + p.x1) * 0.5, (p.z0 + p.z1) * 0.5, false);
+        this.callbacks.onOrderRipple?.(p.x0, p.z0, false);
         p.active = false;
       }
     }
@@ -1105,6 +1117,37 @@ export class InputController {
       }
     }
     return null;
+  }
+
+  /**
+   * Automatically selects the local player's starting Engineer at match start so
+   * the Engineer build command card is immediately active on tick 0.
+   */
+  public selectStartingEngineer(): boolean {
+    if (this.sim.localPlayerId === 255) return false;
+    const count = this.sim.getUnitCount();
+    const uu32 = this.sim.views.unitsU32;
+    for (let i = 0; i < count; i++) {
+      const base = i * UNIT_STRIDE_WORDS;
+      const flags = uu32[base + UnitWord.Flags];
+      if (
+        (flags & UnitFlags.Alive) === 0 ||
+        (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
+      ) {
+        continue;
+      }
+      const meta = uu32[base + UnitWord.MetaPacked];
+      const kind = (meta & 0xff) as UnitKind;
+      const owner = (meta >>> 16) & 0xff;
+      if (kind === UnitKind.Engineer && owner === this.sim.localPlayerId) {
+        const entityId = uu32[base + UnitWord.EntityId];
+        if (entityId > 0) {
+          this.sim.selectUnitsByEntityIds([entityId]);
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   public jumpToHomeBase(immediate = false): void {

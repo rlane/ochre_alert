@@ -60,11 +60,28 @@ const MAX_EXPLOSIONS = 128;
 const MAX_MUZZLE_FLASHES = 96;
 const MAX_SMOKE_PUFFS = 256;
 const MAX_WELD_SPARKS = 160;
+const MAX_FLYING_TRACERS = 384;
 const MAX_SCORCH_CRATERS = 512;
 const MAX_RUBBLE_PILES = 128;
 const MAX_TREAD_TRACKS = 384;
 const MAX_ORDER_RIPPLES = 32;
 const MAX_DRAW_VERTS = 4096;
+
+interface FlyingTracerSlot {
+  active: boolean;
+  ox: number;
+  oy: number;
+  oz: number;
+  dirX: number;
+  dirY: number;
+  dirZ: number;
+  dist: number;
+  traveled: number;
+  speed: number;
+  streakLen: number;
+  width: number;
+  colorHex: number;
+}
 
 interface MuzzleFlashSlot {
   active: boolean;
@@ -283,6 +300,11 @@ export class VfxLayer {
   private readonly weldSparkMesh: THREE.InstancedMesh;
   private sparkWriteIdx = 0;
 
+  private readonly flyingTracers: FlyingTracerSlot[] = [];
+  private readonly flyingTracerMesh: THREE.InstancedMesh;
+  private tracerWriteIdx = 0;
+  private activeFlyingTracerCount = 0;
+
   private readonly craterMesh: THREE.InstancedMesh;
   private craterWriteIdx = 0;
   private craterCount = 0;
@@ -343,6 +365,8 @@ export class VfxLayer {
   private readonly camRight = new THREE.Vector3();
   private readonly camUp = new THREE.Vector3();
   private readonly upAxis = new THREE.Vector3(0, 1, 0);
+  private readonly zAxis = new THREE.Vector3(0, 0, 1);
+  private readonly dirScratch = new THREE.Vector3();
 
   constructor(geos: LowPolyGeometrySet, craterDecalTex?: THREE.Texture) {
     // --- 1. Health / Progress Bars ---
@@ -415,9 +439,13 @@ export class VfxLayer {
             gl_FragColor = vec4(col, 0.98);
             return;
           }
-          // Uniform dark crisp 4-sided border
+          // Uniform dark crisp 4-sided border (subtle warm gold highlight rim when vMode ~ 0.25 = "your own unit" in multi-player teams)
           if (inBorder) {
-            gl_FragColor = vec4(0.04, 0.06, 0.10, 0.96);
+            if (vMode > 0.12 && vMode < 0.4) {
+              gl_FragColor = vec4(1.0, 0.86, 0.34, 0.98);
+            } else {
+              gl_FragColor = vec4(0.04, 0.06, 0.10, 0.96);
+            }
             return;
           }
           float innerX = (vUv.x - bx) / max(1.0 - 2.0 * bx, 0.001);
@@ -658,6 +686,49 @@ export class VfxLayer {
     this.weldSparkMesh.frustumCulled = false;
     this.weldSparkMesh.renderOrder = 18;
 
+    // Fast physically flying bullet tracer bolts (short luminous streaks traveling 150-175 tiles/s)
+    for (let i = 0; i < MAX_FLYING_TRACERS; i++) {
+      this.flyingTracers.push({
+        active: false,
+        ox: 0,
+        oy: 0,
+        oz: 0,
+        dirX: 0,
+        dirY: 0,
+        dirZ: 1,
+        dist: 1,
+        traveled: 0,
+        speed: 158,
+        streakLen: 2.3,
+        width: 0.11,
+        colorHex: 0x99e1ff,
+      });
+    }
+    this.flyingTracerMesh = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+      }),
+      MAX_FLYING_TRACERS
+    );
+    this.flyingTracerMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    {
+      const white = new THREE.Color(0xffffff);
+      for (let i = 0; i < MAX_FLYING_TRACERS; i++) {
+        this.flyingTracerMesh.setColorAt(i, white);
+      }
+      if (this.flyingTracerMesh.instanceColor) {
+        this.flyingTracerMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+        this.flyingTracerMesh.instanceColor.needsUpdate = true;
+      }
+    }
+    this.flyingTracerMesh.count = 0;
+    this.flyingTracerMesh.frustumCulled = false;
+    this.flyingTracerMesh.renderOrder = 16;
+
     const craterGeo = craterDecalTex
       ? (() => {
           const g = new THREE.PlaneGeometry(2.6, 2.6);
@@ -720,6 +791,7 @@ export class VfxLayer {
       this.muzzleFlashMesh,
       this.smokePuffMesh,
       this.weldSparkMesh,
+      this.flyingTracerMesh,
       this.craterMesh,
       this.rubbleMesh,
       this.treadTrackMesh
@@ -1071,6 +1143,32 @@ export class VfxLayer {
     return ((x >>> 0) % 10000) * 0.0001;
   }
 
+  /**
+   * Clears all transient in-flight / one-shot VFX (explosions, tracers, muzzle flashes,
+   * smoke puffs, sparks, order ripples, floating credit popups) while preserving persistent
+   * battlefield decals (craters, rubble, tread tracks) and team pings/drawings.
+   */
+  public clearTransientVfx(): void {
+    for (let i = 0; i < MAX_EXPLOSIONS; i++) this.explosions[i].active = false;
+    this.shockRingMesh.count = 0;
+    this.blastCoreMesh.count = 0;
+    for (let i = 0; i < MAX_MUZZLE_FLASHES; i++) this.muzzleFlashes[i].active = false;
+    this.muzzleFlashMesh.count = 0;
+    for (let i = 0; i < MAX_SMOKE_PUFFS; i++) this.smokePuffs[i].active = false;
+    this.smokePuffMesh.count = 0;
+    for (let i = 0; i < MAX_WELD_SPARKS; i++) this.weldSparks[i].active = false;
+    this.weldSparkMesh.count = 0;
+    for (let i = 0; i < MAX_FLYING_TRACERS; i++) this.flyingTracers[i].active = false;
+    this.flyingTracerMesh.count = 0;
+    this.activeFlyingTracerCount = 0;
+    for (let i = 0; i < MAX_ORDER_RIPPLES; i++) this.orderRipples[i].active = false;
+    this.orderRippleMesh.count = 0;
+    for (let i = 0; i < MAX_CREDIT_POPUPS; i++) {
+      this.creditPopups[i].active = false;
+      this.creditPopups[i].sprite.visible = false;
+    }
+  }
+
   public clearPersistentDecals(): void {
     this.craterWriteIdx = 0;
     this.craterCount = 0;
@@ -1081,21 +1179,62 @@ export class VfxLayer {
     this.treadWriteIdx = 0;
     this.treadCount = 0;
     this.treadTrackMesh.count = 0;
-    for (let i = 0; i < MAX_EXPLOSIONS; i++) this.explosions[i].active = false;
-    for (let i = 0; i < MAX_MUZZLE_FLASHES; i++) this.muzzleFlashes[i].active = false;
-    for (let i = 0; i < MAX_SMOKE_PUFFS; i++) this.smokePuffs[i].active = false;
-    for (let i = 0; i < MAX_WELD_SPARKS; i++) this.weldSparks[i].active = false;
-    for (let i = 0; i < MAX_ORDER_RIPPLES; i++) this.orderRipples[i].active = false;
-    this.orderRippleMesh.count = 0;
+    this.clearTransientVfx();
     this.pings.length = 0;
     this.pingRingMesh.count = 0;
     this.pingCoreMesh.count = 0;
     this.drawStrokes.length = 0;
     this.drawGeo.setDrawRange(0, 0);
-    for (let i = 0; i < MAX_CREDIT_POPUPS; i++) {
-      this.creditPopups[i].active = false;
-      this.creditPopups[i].sprite.visible = false;
-    }
+  }
+
+  /**
+   * Spawns a high-speed physically flying bullet tracer bolt (~155-175 tiles/s)
+   * traveling rapidly from muzzle `(ox,oy,oz)` to impact `(ex,ey,ez)` as a crisp short streak.
+   */
+  public spawnFlyingTracer(
+    ox: number,
+    oy: number,
+    oz: number,
+    ex: number,
+    ey: number,
+    ez: number,
+    isHeliGun: boolean,
+    team: number
+  ): void {
+    const dx = ex - ox;
+    const dy = ey - oy;
+    const dz = ez - oz;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 0.25) return;
+
+    const slot = this.flyingTracers[this.tracerWriteIdx];
+    this.tracerWriteIdx = (this.tracerWriteIdx + 1) % MAX_FLYING_TRACERS;
+    slot.active = true;
+    slot.ox = ox;
+    slot.oy = oy;
+    slot.oz = oz;
+    slot.dirX = dx / dist;
+    slot.dirY = dy / dist;
+    slot.dirZ = dz / dist;
+    slot.dist = dist;
+    slot.speed = isHeliGun ? 172 : 156;
+    slot.streakLen = Math.min(dist, isHeliGun ? 3.2 : 2.35);
+    slot.width = isHeliGun ? 0.145 : 0.105;
+    // Start slightly out of the barrel so it reads cleanly immediately on frame 1
+    slot.traveled = Math.min(dist, slot.streakLen * 0.65);
+    slot.colorHex = isHeliGun
+      ? 0xffe066
+      : team === 0
+        ? 0xa8e6ff
+        : team === 1
+          ? 0xffb3a7
+          : team === 2
+            ? 0xfff099
+            : 0x99f6d4;
+  }
+
+  public getActiveFlyingTracerCount(): number {
+    return this.activeFlyingTracerCount;
   }
 
   public spawnTreadTrack(x: number, y: number, z: number, rotY: number): void {
@@ -1482,6 +1621,47 @@ export class VfxLayer {
     if (nSpk > 0) {
       this.weldSparkMesh.instanceMatrix.needsUpdate = true;
       if (this.weldSparkMesh.instanceColor) this.weldSparkMesh.instanceColor.needsUpdate = true;
+    }
+
+    // 1c-2. Step Fast Physically Flying Bullet Tracer Bolts (frozen cleanly when dt === 0!)
+    let nTr = 0;
+    for (let i = 0; i < MAX_FLYING_TRACERS; i++) {
+      const tr = this.flyingTracers[i];
+      if (!tr.active) continue;
+      tr.traveled += tr.speed * dt;
+      const tail = Math.max(0, tr.traveled - tr.streakLen);
+      const head = Math.min(tr.dist, tr.traveled);
+      if (tail >= tr.dist || head <= tail + 0.05) {
+        tr.active = false;
+        continue;
+      }
+      const segLen = head - tail;
+      const mid = (tail + head) * 0.5;
+      this.pos3.set(
+        tr.ox + tr.dirX * mid,
+        tr.oy + tr.dirY * mid,
+        tr.oz + tr.dirZ * mid
+      );
+      this.dirScratch.set(tr.dirX, tr.dirY, tr.dirZ);
+      this.quat.setFromUnitVectors(this.zAxis, this.dirScratch);
+      this.scale3.set(tr.width, tr.width, segLen);
+      this.m4.compose(this.pos3, this.quat, this.scale3);
+      this.flyingTracerMesh.setMatrixAt(nTr, this.m4);
+      this.colorScratch.setHex(tr.colorHex);
+      this.flyingTracerMesh.setColorAt(nTr, this.colorScratch);
+      nTr++;
+    }
+    this.activeFlyingTracerCount = nTr;
+    this.flyingTracerMesh.count = nTr;
+    if (nTr > 0) {
+      this.flyingTracerMesh.instanceMatrix.clearUpdateRanges();
+      this.flyingTracerMesh.instanceMatrix.addUpdateRange(0, nTr * 16);
+      this.flyingTracerMesh.instanceMatrix.needsUpdate = true;
+      if (this.flyingTracerMesh.instanceColor) {
+        this.flyingTracerMesh.instanceColor.clearUpdateRanges();
+        this.flyingTracerMesh.instanceColor.addUpdateRange(0, nTr * 3);
+        this.flyingTracerMesh.instanceColor.needsUpdate = true;
+      }
     }
 
     // 1b. Step Ground Order Confirmation Ripples

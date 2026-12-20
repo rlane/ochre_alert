@@ -43,6 +43,8 @@ export class SfxEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
   private paused = false;
+  private tabHidden = false;
+  private suppressUntilMs = 0;
   private unlocked = false;
 
   private camX = 128;
@@ -110,9 +112,27 @@ export class SfxEngine {
   public setPaused(paused: boolean): void {
     if (this.paused === paused) return;
     this.paused = paused;
+    this.syncAudioContextState();
+  }
+
+  public setTabHidden(hidden: boolean): void {
+    if (this.tabHidden === hidden) return;
+    this.tabHidden = hidden;
+    if (!hidden) {
+      // Briefly suppress any queued first-frame audio bursts on tab return
+      this.suppressUntilMs = performance.now() + 200;
+    }
+    this.syncAudioContextState();
+  }
+
+  public suppressBriefly(durationMs = 200): void {
+    this.suppressUntilMs = Math.max(this.suppressUntilMs, performance.now() + durationMs);
+  }
+
+  private syncAudioContextState(): void {
     if (!this.ctx) return;
     try {
-      if (paused) {
+      if (this.paused || this.tabHidden) {
         if (this.ctx.state === 'running') {
           void this.ctx.suspend().catch(() => {});
         }
@@ -205,8 +225,18 @@ export class SfxEngine {
   }
 
   public playUi(kind: 'orderConfirm' | 'unitReady' | 'ping'): void {
-    if (this.muted || this.paused || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    if (
+      this.muted ||
+      this.paused ||
+      this.tabHidden ||
+      !this.ctx ||
+      !this.masterGain ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
     const nowMs = performance.now();
+    if (nowMs < this.suppressUntilMs) return;
     if (nowMs - this.lastPlayedMs[kind] < SFX_COOLDOWN_MS[kind]) return;
     this.lastPlayedMs[kind] = nowMs;
 
@@ -240,10 +270,20 @@ export class SfxEngine {
     wz: number,
     intensity = 1.0
   ): void {
-    if (this.muted || this.paused || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (
+      this.muted ||
+      this.paused ||
+      this.tabHidden ||
+      !this.ctx ||
+      !this.masterGain ||
+      !this.noiseBuffer
+    ) {
+      return;
+    }
     if (this.ctx.state !== 'running') return;
 
     const nowMs = performance.now();
+    if (nowMs < this.suppressUntilMs) return;
     if (nowMs - this.lastPlayedMs[kind] < SFX_COOLDOWN_MS[kind]) return;
 
     const gain = this.computeSpatialGain(wx, wz) * Math.max(0.3, Math.min(1.5, intensity));

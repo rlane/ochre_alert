@@ -29,6 +29,7 @@ export type WorkerInboundMessage =
   | { type: 'get_pathing_telemetry'; reqId: number }
   | { type: 'reset_motion_metrics'; reqId: number }
   | { type: 'preview_formation_slots'; reqId: number; x0: number; z0: number; x1: number; z1: number }
+  | { type: 'get_selected_order_chains'; reqId: number }
   | { type: 'select_entity_ids'; reqId: number; ids: Uint32Array }
   | { type: 'select_building_ids'; reqId: number; ids: Uint32Array }
   | {
@@ -115,6 +116,7 @@ interface WasmSimBridgeInstance {
   pathing_telemetry_json?(): string;
   reset_motion_metrics?(): void;
   preview_formation_slots?(x0: number, z0: number, x1: number, z1: number): Float32Array;
+  selected_order_chains_json?(): string;
   select_entity_ids?(ids: Uint32Array): number;
   select_building_ids?(ids: Uint32Array): number;
   ai_catalog_json?(): string;
@@ -467,6 +469,17 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         reqId: data.reqId,
         ok: true,
         slots,
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'get_selected_order_chains') {
+      const json =
+        typeof activeSim.selected_order_chains_json === 'function'
+          ? activeSim.selected_order_chains_json()
+          : '[]';
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
+        json,
       } satisfies WorkerOutboundMessage);
     } else if (data.type === 'select_entity_ids') {
       if (typeof activeSim.select_building_ids === 'function') {
