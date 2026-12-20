@@ -43,13 +43,13 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 `0=Engineer`, `1=Infantry`, `2=Tank`, `3=Helicopter`.
 
 ### Unit Status Flags (`u32`)
-`0x0001=ALIVE`, `0x0002=MOVING`, `0x0004=SHOOTING`, `0x0008=FORTIFYING`, `0x0010=FORTIFIED`, `0x0020=STEALTH`, `0x0040=REVEALED`, `0x0080=GARRISONED`, `0x0100=SELECTED`, `0x0200=LOW_AMMO`, `0x0400=WORKING`, `0x0800=AUTO_REPAIR`, `0x1000=AUTO_SCRAP`.
+`0x0001=ALIVE`, `0x0002=MOVING`, `0x0004=SHOOTING`, `0x0008=FORTIFYING`, `0x0010=FORTIFIED`, `0x0020=STEALTH`, `0x0040=REVEALED`, `0x0080=GARRISONED`, `0x0100=SELECTED`, `0x0200=LOW_AMMO`, `0x0400=WORKING`, `0x0800=AUTO_REPAIR`, `0x1000=AUTO_SCRAP`, `0x2000=HOLD_FIRE` (Infantry ambush mode: suppresses auto-acquire), `0x4000=LOF_BLOCKED` (ready weapon holding fire strictly due to friendly-fire corridor/splash safety), `0x8000=DOCKED` (Tank inside Factory or Helicopter inside Helipad for full-HP repair/reload; hidden & untargetable while preserving control groups).
 
 ### Building Kind (`u8`)
 `0=Barracks (4x4)`, `1=Factory (5x5)`, `2=Helipad (4x4)`, `3=CivilianSmall (3x3)`, `4=CivilianLarge (5x4)`, `5=OilDerrick (4x4, neutral indestructible capturable)`.
 
 ### Building Status Flags (`u16`, low 16 bits of word `[7]`)
-`0x0001=ALIVE`, `0x0002=UNDER_CONSTRUCTION`, `0x0004=PRODUCING`, `0x0008=RELOADING_HELI`, `0x0010=RUINED`, `0x0020=SELECTED`, `0x0040=CAPTURING` (OilDerrick active capture progress).
+`0x0001=ALIVE`, `0x0002=UNDER_CONSTRUCTION`, `0x0004=PRODUCING`, `0x0008=RELOADING_HELI`, `0x0010=RUINED`, `0x0020=SELECTED`, `0x0040=CAPTURING` (OilDerrick active capture progress), `0x0080=REPAIRING_UNIT` (Factory or Helipad actively repairing a docked vehicle inside).
 
 ### Terrain Cell Type (`u8`)
 `0=Open`, `1=Road`, `2=Forest`, `3=Cliff`, `4=Water`, `5=Bridge`.
@@ -86,7 +86,7 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 
 ### 3.3 `BuildingRenderRecord` — 8 words (32 B)
 `[0..2]=pos_x/y/z(f32)`, `[3]=hp_ratio(f32)`, `[4]=build_progress(f32)`, `[5]=entity_id(u32)`, `[6]=meta_packed(kind|team<<8|owner<<16|aux<<24)`, `[7]=flags_size(flags_u16|fp_x<<16|fp_z<<24)`.
-- For production buildings (`Barracks=0`, `Factory=1`, `Helipad=2`): when completed (`BLDG_FLAG_UNDER_CONSTRUCTION == 0`), actively training (`BLDG_FLAG_PRODUCING = 0x0002` set), and visible to owner/ally/omniscient viewer (`demo_mode || viewer_team == NEUTRAL_ID || b.team == viewer_team`), `aux` (`meta_packed >>> 24`) encodes active front-of-queue production progress quantized to `0..=255` (`round(clamp(progress_sec / build_time_sec, 0, 1) * 255)`). For idle or enemy production buildings, `BLDG_FLAG_PRODUCING` is cleared (`0`) and `aux = 0` so enemy production state never leaks under FoW.
+- For production buildings (`Barracks=0`, `Factory=1`, `Helipad=2`): when completed (`BLDG_FLAG_UNDER_CONSTRUCTION == 0`), actively training (`BLDG_FLAG_PRODUCING = 0x0004` set), and visible to owner/ally/omniscient viewer (`demo_mode || viewer_team == NEUTRAL_ID || b.team == viewer_team`), `aux` (`meta_packed >>> 24`) encodes active front-of-queue production progress quantized to `0..=255` (`round(clamp(progress_sec / build_time_sec, 0, 1) * 255)`). When a completed friendly `Factory` or `Helipad` is servicing a docked vehicle inside (`BLDG_FLAG_REPAIRING_UNIT = 0x0080` and/or `BLDG_FLAG_RELOADING_HELI = 0x0008` set), word `[4]` (`build_progress`) encodes live service/repair progress (`0.0..=1.0`: Tank `hp/max_hp` on Factory; `min(hp/max_hp, reload_progress/4.0)` on Helipad), independent of simultaneous production progress in `aux`! For idle or enemy production buildings, `BLDG_FLAG_PRODUCING`, `BLDG_FLAG_RELOADING_HELI`, and `BLDG_FLAG_REPAIRING_UNIT` are cleared (`0`) and `aux = 0` so enemy production/repair state never leaks under FoW.
 - For `CivilianSmall` / `CivilianLarge`, `aux` = visible `garrison_count` (`0..12`).
 - For `OilDerrick` (`kind=5`), `hp_ratio = 1.0` (indestructible). When actively capturing and visible/owned (`BLDG_FLAG_CAPTURING = 0x0040` set), `build_progress = capture_progress (0.0..=1.0)` and `aux = capture_team (u8)`; when idle (or masked in Shroud), `BLDG_FLAG_CAPTURING = 0`, `build_progress = 1.0`, `aux = 255`.
 
@@ -104,9 +104,9 @@ Pointer: `sim.hud_ptr()`.
 | `0` | `u32` | `local_player_id` | Local player slot (`0..31`) |
 | `1` | `u32` | `local_team_id` | Local team ID (`0..7`) |
 | `2` | `f32` | `credits` | Live credit balance |
-| `3` | `f32` | `income_per_sec` | Live passive income (`10.0` base `+ 1.0` per team-owned `OilDerrick`) |
-| `4` | `u32` | `unit_count` | Player's current live unit count |
-| `5` | `u32` | `unit_cap` | Player's per-player unit cap |
+| `3` | `f32` | `income_per_sec` | Live passive income (`10.0` base + sub-linear `OilDerrick` bonus: `+3` 1v1, `+2` 2v2–4v4, `+1` 5v5+) |
+| `4` | `u32` | `unit_count` | Player's weighted supply used (live + queued; Engineer=1, Infantry=1, Tank=3, Helicopter=4) |
+| `5` | `u32` | `unit_cap` | Player's weighted supply cap (`120` for `<=4`/team, `100` for `5–8`/team, `90` for `>8`/team) |
 | `6` | `u32` | `match_status` | `0=InProgress`, `1=Victory`, `2=Defeat`, `3=Draw` |
 | `7` | `u32` | `winning_team` | Winning team ID (`255` if none) |
 | `8` | `f32` | `engineer_respawn_sec` | Auto-respawn elapsed timer (`0.0` if inactive) |
@@ -136,6 +136,8 @@ Pointer: `sim.fx_events_ptr()`. Dense array of `hud[14]` one-shot FX events emit
 | `2` | `BuildingCollapse` | `ProjectileKind::TankShell` (`2`) | `BuildingKind` (`0..4`; `3=CivSmall`, `4=CivLarge`) | Large collapse blast, rubble pile (`fp_x × fp_z`), collapse rumble SFX |
 | `3` | `OrdnanceLaunch` | `ProjectileKind` (`2=TankShell`, `3=Bazooka`, `4=HeliRocket`) | `0` | Cannon/bazooka/rocket directional muzzle flash, recoil kick, launch SFX |
 | `4` | `UnitDeath` | `UnitKind` (`0=Eng`, `1=Inf`, `2=Tank`, `3=Heli`) | `0` | Vehicle/mid-air Heli death fireball & unit death SFX |
+| `5` | `CreditPopup` | `source` (`0=ScrapSalvage`, `1=DerrickBounty`) | `player_id` (`0..31`) | Floating `+$200`/`+$325`/`+$250` credit popup (`end_x` and `scale_or_age` = `amount`; filtered to `viewer_team`) |
+| `6` | `TacticalAlert` | `alert_kind` (`0=DerrickCaptured`, `1=EngineerRespawned`, `2=BuildingUnderAttack`, `3=UnitUnderAttack`) | `player_id` (`0..31`, or `255` team-wide) | Space jump-to-last-alert world coordinates (`pos_x/y/z`; filtered to `viewer_team`; under-attack throttled to 5s per player) |
 
 ### 3.8 Terrain, River SDF & Fog of War Arrays
 Row-major (`z * map_width + x`):
@@ -184,6 +186,10 @@ JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`point
 | `21` | `SetRally` | `target_entity_id=building_id(0=selected), arg0=x, arg1=z` |
 | `22` | `StartSkirmish` | `param0=seed, target_entity_id=player_count \| (team_count << 8)` |
 | `23` | `SelectBuilding` | `target_entity_id=building_id` (`CMD_FLAG_SHIFT_QUEUE` / `CMD_FLAG_ADDITIVE` toggles multi-building selection) |
+| `24` | `HoldFire` | `param0=0`: group-sync toggle; `param0=1`: explicit Hold-Fire ON; `param0=2`: explicit Hold-Fire OFF (applies to selected Infantry, or owned garrisoned Infantry if a Civilian Building is selected) |
+| `25` | `RepairUnit` | `target_entity_id=tank_unit_id` (selected Engineers field-repair friendly Tank at `28 HP/s` solo, capped strictly at `50%` HP) |
+| `26` | `RepairAtBuilding` | `target_entity_id=building_id` (`0` = nearest free Factory for Tanks / Helipad for Helicopters; units enter building one at a time and repair to `100%` HP) |
+| `27` | `EjectDocked` | `target_entity_id=building_id` (`0` = selected building; immediately ejects docked Tank/Helicopter from Factory/Helipad at current HP) |
 
 ### Command Flags (`cmd_flags_u16`, upper 16 bits of word `[1]`)
 `0x0001=SHIFT_QUEUE`, `0x0002=ADDITIVE`, `0x0004=SUBTRACTIVE`, `0x0008=FORMATION`.
@@ -238,6 +244,8 @@ sim.map_features_json(): string;      // JSON MapFeatures (rivers, 0°/±45°/90
 sim.fow_grid_ptr(): number;
 sim.command_ring_header_ptr(): number;
 sim.command_ring_data_ptr(): number;
+sim.player_supply_used(playerId: number): number; // Weighted supply used (live + queued)
+sim.player_unit_cap(playerId: number): number;    // Weighted supply cap
 
 sim.abi_version(): number;            // 2
 sim.parallel_enabled(): boolean;

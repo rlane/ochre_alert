@@ -7,7 +7,7 @@
 //!   garrison collapse, manual Helipad reloads, cooperative Engineers, and auto-respawn.
 //! - Phase 0 stress-test demo mode (`World::new_phase0_demo`) with 2,000 autonomous units.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -19,8 +19,8 @@ use crate::abi::{
 };
 use crate::checkpoint::WorldCheckpoint;
 use crate::combat::{
-    acquire_and_plan_fire, cleanup_destroyed_entities, execute_fire_actions, resolve_tank_crush,
-    step_ordnance_and_splash, FireAction,
+    acquire_and_plan_fire_detailed, cleanup_destroyed_entities, execute_fire_actions,
+    resolve_tank_crush, step_ordnance_and_splash, FireAction, PlannedCombat,
 };
 use crate::demo::generate_phase0_demo;
 use crate::fow::FowSystem;
@@ -32,18 +32,26 @@ use crate::terrain::{
     generate_procedural_map_with_features, MapMetadata, TerrainGrid, FOOTPRINT_OFFSETS_8,
 };
 use crate::types::{
-    turn_toward, wrap_angle, BuildingKind, MatchConfig, MatchStatus, MechanicsCounters,
-    PlayerCommand, PlayerState, ProjectileKind, TerrainCell, UnitKind, UnitOrder, WorldFxQueue,
-    BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
-    BLDG_FLAG_SELECTED, BLDG_FLAG_UNDER_CONSTRUCTION, BUILD_CANCEL_REFUND_RATIO,
-    DEFAULT_DEMO_UNITS, ENGINEER_RESPAWN_COOLDOWN_SEC, ENGINEER_SALVAGE_SEC, FORTIFY_DIG_IN_SEC,
-    FORTIFY_PACK_UP_SEC, HELIPAD_RELOAD_SEC, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS, MAX_TEAMS,
-    NEUTRAL_ID, OIL_DERRICK_CAPTURE_DECAY_PER_SEC, OIL_DERRICK_CAPTURE_HOLD_TICKS,
-    OIL_DERRICK_CAPTURE_SEC, OIL_DERRICK_INCOME_BONUS_PER_SEC, PROJ_FLAG_IMPACTED,
-    SCRAP_FLAG_ACTIVE, SCRAP_FLAG_SALVAGING, SIM_TICK_DT, STEALTH_DETECT_RADIUS, UNIT_FLAG_ALIVE,
-    UNIT_FLAG_AUTO_REPAIR, UNIT_FLAG_AUTO_SCRAP, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED,
-    UNIT_FLAG_SELECTED, UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH, UNIT_FLAG_WORKING,
+    oil_derrick_income_per_player, turn_toward, wrap_angle, BuildingKind, CreditPopupEvent,
+    MatchConfig, MatchStatus, MechanicsCounters, PlayerCommand, PlayerState, ProjectileKind,
+    TacticalAlertEvent, TerrainCell, UnitKind, UnitOrder, WorldFxQueue,
+    ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_DERRICK_CAPTURED, ALERT_KIND_ENGINEER_RESPAWNED,
+    ALERT_KIND_UNIT_UNDER_ATTACK, BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING,
+    BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_SELECTED,
+    BLDG_FLAG_UNDER_CONSTRUCTION, BUILD_CANCEL_REFUND_RATIO, CREDIT_SOURCE_DERRICK_BOUNTY,
+    CREDIT_SOURCE_SCRAP, DEFAULT_DEMO_UNITS, ENGINEER_BUILDING_REPAIR_HP_PER_SEC,
+    ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC, ENGINEER_RESPAWN_COOLDOWN_SEC, ENGINEER_SALVAGE_SEC,
+    ENGINEER_TANK_REPAIR_HP_CAP_RATIO, ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC,
+    FORTIFY_DIG_IN_SEC, FORTIFY_PACK_UP_SEC, HELIPAD_RELOAD_SEC, HELIPAD_REPAIR_HP_PER_SEC,
+    HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID,
+    OIL_DERRICK_CAPTURE_BOUNTY, OIL_DERRICK_CAPTURE_DECAY_PER_SEC, OIL_DERRICK_CAPTURE_HOLD_TICKS,
+    OIL_DERRICK_CAPTURE_SEC, PROJ_FLAG_IMPACTED, REPAIR_BROKE_CREDITS_THRESHOLD,
+    REPAIR_BROKE_SPEED_MULT, REPAIR_COST_RATIO, SCRAP_FLAG_ACTIVE, SCRAP_FLAG_SALVAGING,
+    SIM_TICK_DT, STEALTH_DETECT_RADIUS, UNIT_FLAG_ALIVE, UNIT_FLAG_AUTO_REPAIR,
+    UNIT_FLAG_AUTO_SCRAP, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
+    UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_LOW_AMMO,
+    UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED, UNIT_FLAG_SELECTED, UNIT_FLAG_SHOOTING,
+    UNIT_FLAG_STEALTH, UNIT_FLAG_WORKING,
 };
 
 /// Quantitative pathing, steering, footprint legality, and continuous motion diagnostics for automated playtesting.
@@ -131,8 +139,12 @@ pub struct World {
     pub camera_bounds: [f32; 4],
 
     unit_step_scratch: Vec<UnitStepOut>,
-    combat_aim_scratch: Vec<Option<(f32, Option<FireAction>)>>,
+    combat_aim_scratch: Vec<Option<PlannedCombat>>,
     prev_pos_scratch: Vec<(f32, f32)>,
+
+    // Per-player tactical under-attack alert throttle timestamps (last tick emitted)
+    last_bldg_alert_tick: [u32; MAX_PLAYERS],
+    last_unit_alert_tick: [u32; MAX_PLAYERS],
 
     // Continuous per-tick motion telemetry counters (resettable via `reset_motion_metrics()`)
     motion_angular_thrash_events: u32,
@@ -172,6 +184,8 @@ impl World {
             unit_step_scratch: Vec::with_capacity(unit_capacity),
             combat_aim_scratch: Vec::with_capacity(unit_capacity),
             prev_pos_scratch: Vec::with_capacity(unit_capacity),
+            last_bldg_alert_tick: [0; MAX_PLAYERS],
+            last_unit_alert_tick: [0; MAX_PLAYERS],
             motion_angular_thrash_events: 0,
             motion_stutter_ticks: 0,
             motion_chokepoint_crossings: 0,
@@ -390,6 +404,8 @@ impl World {
             unit_step_scratch: Vec::with_capacity(cap),
             combat_aim_scratch: Vec::with_capacity(cap),
             prev_pos_scratch: Vec::with_capacity(cap),
+            last_bldg_alert_tick: [0; MAX_PLAYERS],
+            last_unit_alert_tick: [0; MAX_PLAYERS],
             motion_angular_thrash_events: 0,
             motion_stutter_ticks: 0,
             motion_chokepoint_crossings: 0,
@@ -459,7 +475,7 @@ impl World {
 
         for i in 0..n {
             let fi = self.units.flags[i];
-            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                 continue;
             }
             tel.unit_count += 1;
@@ -512,7 +528,7 @@ impl World {
                     return;
                 }
                 let fj = self.units.flags[j];
-                if (fj & UNIT_FLAG_ALIVE) == 0 || (fj & UNIT_FLAG_GARRISONED) != 0 {
+                if (fj & UNIT_FLAG_ALIVE) == 0 || (fj & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                     return;
                 }
                 let kind_j = UnitKind::from_u8(self.units.kind[j]).unwrap_or(UnitKind::Infantry);
@@ -585,7 +601,7 @@ impl World {
         let mut tort_cnt = 0usize;
         for i in 0..n {
             let fi = self.units.flags[i];
-            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                 continue;
             }
             let arc = self.units.motion_arc_len.get(i).copied().unwrap_or(0.0);
@@ -655,6 +671,84 @@ impl World {
     #[inline]
     pub fn player_state(&self, player_id: u8) -> Option<&PlayerState> {
         self.players.get(player_id as usize)
+    }
+
+    /// Weighted supply currently used by live units owned by `player_id` (Engineer=1, Infantry=1, Tank=3, Heli=4).
+    pub fn player_live_supply(&self, player_id: u8) -> u32 {
+        let mut total = 0u32;
+        for i in 0..self.units.len() {
+            if (self.units.flags[i] & UNIT_FLAG_ALIVE) != 0 && self.units.owner[i] == player_id {
+                let k = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+                total += k.supply_cost();
+            }
+        }
+        total
+    }
+
+    /// Weighted supply currently reserved by queued production items owned by `player_id`.
+    pub fn player_queued_supply(&self, player_id: u8) -> u32 {
+        let mut total = 0u32;
+        for bi in 0..self.buildings.len() {
+            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+                && self.buildings.owner[bi] == player_id
+            {
+                for &k in &self.buildings.queue[bi].items {
+                    total += k.supply_cost();
+                }
+            }
+        }
+        total
+    }
+
+    /// Total weighted supply used by `player_id` (live units + queued production).
+    #[inline]
+    pub fn player_supply_used(&self, player_id: u8) -> u32 {
+        self.player_live_supply(player_id) + self.player_queued_supply(player_id)
+    }
+
+    /// Alias for [`Self::player_supply_used`] reporting weighted supply consistently across HUD & cap checks.
+    #[inline]
+    pub fn player_unit_count(&self, player_id: u8) -> u32 {
+        self.player_supply_used(player_id)
+    }
+
+    /// Weighted supply cap for `player_id`.
+    #[inline]
+    pub fn player_unit_cap(&self, player_id: u8) -> u32 {
+        self.players
+            .get(player_id as usize)
+            .map_or(0, |p| p.unit_cap as u32)
+    }
+
+    /// Synchronizes every player's `PlayerState::unit_count` with exact live + queued weighted supply.
+    pub fn sync_player_supply_counts(&mut self) {
+        let p_len = self.players.len();
+        if p_len == 0 {
+            return;
+        }
+        let mut totals = vec![0u32; p_len];
+        for i in 0..self.units.len() {
+            if (self.units.flags[i] & UNIT_FLAG_ALIVE) != 0 {
+                let o = self.units.owner[i] as usize;
+                if o < p_len {
+                    let k = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+                    totals[o] += k.supply_cost();
+                }
+            }
+        }
+        for bi in 0..self.buildings.len() {
+            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
+                let o = self.buildings.owner[bi] as usize;
+                if o < p_len {
+                    for &k in &self.buildings.queue[bi].items {
+                        totals[o] += k.supply_cost();
+                    }
+                }
+            }
+        }
+        for (pid, &s) in totals.iter().enumerate() {
+            self.players[pid].unit_count = s.min(u16::MAX as u32) as u16;
+        }
     }
 
     #[inline]
@@ -743,7 +837,7 @@ impl World {
             }
             for i in 0..self.units.len() {
                 let f = self.units.flags[i];
-                if (f & UNIT_FLAG_ALIVE) == 0 || (f & UNIT_FLAG_GARRISONED) != 0 {
+                if (f & UNIT_FLAG_ALIVE) == 0 || (f & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                     continue;
                 }
                 let ok = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
@@ -822,7 +916,7 @@ impl World {
             }
             for ui in 0..self.units.len() {
                 let f = self.units.flags[ui];
-                if (f & UNIT_FLAG_ALIVE) == 0 || (f & UNIT_FLAG_GARRISONED) != 0 {
+                if (f & UNIT_FLAG_ALIVE) == 0 || (f & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                     continue;
                 }
                 let ok = UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Infantry);
@@ -921,7 +1015,7 @@ impl World {
             phase: ((id % 64) as f32) * 0.1,
         });
         if let Some(ps) = self.players.get_mut(owner as usize) {
-            ps.unit_count = ps.unit_count.saturating_add(1);
+            ps.unit_count = ps.unit_count.saturating_add(kind.supply_cost() as u16);
         }
         id
     }
@@ -946,7 +1040,7 @@ impl World {
         // Push any non-garrisoned ground units standing inside the newly claimed footprint clear
         for ui in 0..self.units.len() {
             let flags = self.units.flags[ui];
-            if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_GARRISONED) != 0 {
+            if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                 continue;
             }
             let uk = UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Infantry);
@@ -1117,6 +1211,9 @@ impl World {
             } => {
                 for uid in unit_ids {
                     if let Some(ui) = self.owned_unit_index(player_id, uid) {
+                        if (self.units.flags[ui] & UNIT_FLAG_DOCKED) != 0 {
+                            self.eject_docked_unit_by_index(ui, false);
+                        }
                         self.units.order_queue[ui].clear();
                         self.units.target_x[ui] = self.units.pos_x[ui];
                         self.units.target_z[ui] = self.units.pos_z[ui];
@@ -1179,6 +1276,12 @@ impl World {
                 let Some(bi) = self.buildings.index_of(building_id) else {
                     return;
                 };
+                let bkind = BuildingKind::from_u8(self.buildings.kind[bi])
+                    .unwrap_or(BuildingKind::CivilianSmall);
+                if matches!(bkind, BuildingKind::Factory | BuildingKind::Helipad) {
+                    self.eject_docked_unit(player_id, building_id);
+                    return;
+                }
                 let bx = self.buildings.pos_x[bi];
                 let bz = self.buildings.pos_z[bi];
                 let occupants = self.buildings.garrison_units[bi].clone();
@@ -1239,6 +1342,18 @@ impl World {
                 building_id,
                 shift_queue,
             } => {
+                // If target entity ID is a friendly Tank unit, dispatch Engineer field tank repair (capped at 50% HP)!
+                if let Some(ti) = self.units.index_of(building_id) {
+                    let my_team = self.player_team(player_id);
+                    if (self.units.flags[ti] & UNIT_FLAG_ALIVE) != 0
+                        && (self.units.flags[ti] & UNIT_FLAG_DOCKED) == 0
+                        && self.units.kind[ti] == UnitKind::Tank as u8
+                        && self.units.team[ti] == my_team
+                    {
+                        self.order_repair_unit(player_id, &engineer_ids, building_id, shift_queue);
+                        return;
+                    }
+                }
                 for uid in engineer_ids {
                     if let Some(ui) = self.owned_unit_index(player_id, uid) {
                         if self.units.kind[ui] == UnitKind::Engineer as u8 {
@@ -1314,39 +1429,7 @@ impl World {
                 helipad_id,
                 shift_queue,
             } => {
-                let team = self.player_team(player_id);
-                let mut assigned_pads: Vec<u32> = Vec::new();
-                for uid in heli_ids {
-                    if let Some(ui) = self.owned_unit_index(player_id, uid) {
-                        if self.units.kind[ui] != UnitKind::Helicopter as u8 {
-                            continue;
-                        }
-                        // For auto-assign (`helipad_id == 0`, hotkey `R`), skip helicopters that
-                        // already have full rockets so they stay combat-ready and never clog pads.
-                        if helipad_id == 0 && self.units.rocket_count[ui] >= HELI_MAX_ROCKETS {
-                            continue;
-                        }
-                        let pad_id = if helipad_id != 0 {
-                            helipad_id
-                        } else {
-                            self.find_nearest_friendly_helipad(
-                                team,
-                                self.units.pos_x[ui],
-                                self.units.pos_z[ui],
-                                &assigned_pads,
-                            )
-                            .unwrap_or(0)
-                        };
-                        if pad_id != 0 {
-                            assigned_pads.push(pad_id);
-                            self.push_unit_order(
-                                ui,
-                                UnitOrder::HelipadReload { helipad_id: pad_id },
-                                shift_queue,
-                            );
-                        }
-                    }
-                }
+                self.order_repair_at_building(player_id, &heli_ids, helipad_id, shift_queue);
             }
             PlayerCommand::QueueUnit {
                 player_id,
@@ -1367,14 +1450,16 @@ impl World {
                     return;
                 }
                 let cost = kind.credit_cost() as f32;
+                let supply_used = self.player_supply_used(player_id);
                 let Some(ps) = self.players.get_mut(player_id as usize) else {
                     return;
                 };
-                if ps.credits < cost {
+                if ps.credits < cost || supply_used + kind.supply_cost() > ps.unit_cap as u32 {
                     return;
                 }
-                // Upfront payment (DESIGN.md Section 3)
+                // Upfront payment + weighted supply reservation (DESIGN.md Section 3)
                 ps.credits -= cost;
+                ps.unit_count = (supply_used + kind.supply_cost()).min(u16::MAX as u32) as u16;
                 self.buildings.queue[bi].items.push(kind);
                 self.buildings.flags[bi] |= BLDG_FLAG_PRODUCING;
             }
@@ -1411,9 +1496,10 @@ impl World {
                     if self.buildings.queue[bi].items.is_empty() {
                         self.buildings.flags[bi] &= !BLDG_FLAG_PRODUCING;
                     }
-                    // 100% refund on canceled queued unit (DESIGN.md Section 3)
+                    // 100% refund & supply release on canceled queued unit (DESIGN.md Section 3)
                     if let Some(ps) = self.players.get_mut(player_id as usize) {
                         ps.credits += removed.credit_cost() as f32;
+                        ps.unit_count = ps.unit_count.saturating_sub(removed.supply_cost() as u16);
                     }
                 }
             }
@@ -1433,6 +1519,195 @@ impl World {
                 }
             }
         }
+    }
+
+    /// Toggles or explicitly sets Hold-Fire / Ambush mode (`UNIT_FLAG_HOLD_FIRE`) on owned Infantry.
+    ///
+    /// When `enable` is `None`, uses group-sync toggle: if any targeted Infantry has Hold-Fire OFF,
+    /// enables Hold-Fire for all targeted Infantry; otherwise disables it for all.
+    pub fn set_hold_fire(&mut self, player_id: u8, unit_ids: &[u32], enable: Option<bool>) {
+        let mut inf_indices = Vec::new();
+        for &uid in unit_ids {
+            if let Some(ui) = self.owned_unit_index(player_id, uid) {
+                if self.units.kind[ui] == UnitKind::Infantry as u8 {
+                    inf_indices.push(ui);
+                }
+            }
+        }
+        if inf_indices.is_empty() {
+            return;
+        }
+        let desired = enable.unwrap_or_else(|| {
+            inf_indices
+                .iter()
+                .any(|&ui| (self.units.flags[ui] & UNIT_FLAG_HOLD_FIRE) == 0)
+        });
+        for ui in inf_indices {
+            if desired {
+                self.units.flags[ui] |= UNIT_FLAG_HOLD_FIRE;
+            } else {
+                self.units.flags[ui] &= !UNIT_FLAG_HOLD_FIRE;
+            }
+        }
+    }
+
+    /// Orders owned Engineers to field-repair a friendly damaged Tank (up to `50%` of Tank `max_hp`).
+    pub fn order_repair_unit(
+        &mut self,
+        player_id: u8,
+        engineer_ids: &[u32],
+        target_unit_id: u32,
+        shift_queue: bool,
+    ) {
+        let Some(ti) = self.units.index_of(target_unit_id) else {
+            return;
+        };
+        let my_team = self.player_team(player_id);
+        if (self.units.flags[ti] & UNIT_FLAG_ALIVE) == 0
+            || (self.units.flags[ti] & UNIT_FLAG_DOCKED) != 0
+            || self.units.kind[ti] != UnitKind::Tank as u8
+            || self.units.team[ti] != my_team
+        {
+            return;
+        }
+        for &uid in engineer_ids {
+            if let Some(ui) = self.owned_unit_index(player_id, uid) {
+                if self.units.kind[ui] == UnitKind::Engineer as u8 {
+                    self.push_unit_order(
+                        ui,
+                        UnitOrder::RepairUnit {
+                            unit_id: target_unit_id,
+                        },
+                        shift_queue,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Orders owned Tanks to dock inside a friendly completed Factory for 100% HP repair, and/or
+    /// owned Helicopters to dock inside a friendly completed Helipad for reload + 100% HP repair.
+    /// When `building_id == 0`, auto-assigns each unit needing service to the nearest free matching building.
+    pub fn order_repair_at_building(
+        &mut self,
+        player_id: u8,
+        unit_ids: &[u32],
+        building_id: u32,
+        shift_queue: bool,
+    ) {
+        let team = self.player_team(player_id);
+        let explicit_bkind = if building_id != 0 {
+            self.buildings.index_of(building_id).and_then(|bi| {
+                if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+                    && (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) == 0
+                    && self.buildings.team[bi] == team
+                {
+                    BuildingKind::from_u8(self.buildings.kind[bi])
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+
+        let mut assigned_pads: Vec<u32> = Vec::new();
+        let mut assigned_factories: Vec<u32> = Vec::new();
+        for &uid in unit_ids {
+            let Some(ui) = self.owned_unit_index(player_id, uid) else {
+                continue;
+            };
+            let uk = UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Infantry);
+            match uk {
+                UnitKind::Helicopter => {
+                    if building_id != 0 && explicit_bkind != Some(BuildingKind::Helipad) {
+                        continue;
+                    }
+                    let needs_service = self.units.rocket_count[ui] < HELI_MAX_ROCKETS
+                        || self.units.hp[ui] < self.units.max_hp[ui] - 0.5;
+                    // For auto-assign (`building_id == 0`, hotkey `R`), skip helicopters that
+                    // already have BOTH full rockets AND full HP so they never clog pads.
+                    if building_id == 0 && !needs_service {
+                        continue;
+                    }
+                    let pad_id = if building_id != 0 {
+                        building_id
+                    } else {
+                        self.find_nearest_friendly_helipad(
+                            team,
+                            self.units.pos_x[ui],
+                            self.units.pos_z[ui],
+                            &assigned_pads,
+                        )
+                        .unwrap_or(0)
+                    };
+                    if pad_id != 0 {
+                        assigned_pads.push(pad_id);
+                        self.push_unit_order(
+                            ui,
+                            UnitOrder::HelipadReload { helipad_id: pad_id },
+                            shift_queue,
+                        );
+                    }
+                }
+                UnitKind::Tank => {
+                    if building_id != 0 && explicit_bkind != Some(BuildingKind::Factory) {
+                        continue;
+                    }
+                    let needs_repair = self.units.hp[ui] < self.units.max_hp[ui] - 0.5;
+                    if building_id == 0 && !needs_repair {
+                        continue;
+                    }
+                    let fac_id = if building_id != 0 {
+                        building_id
+                    } else {
+                        self.find_nearest_friendly_factory(
+                            team,
+                            self.units.pos_x[ui],
+                            self.units.pos_z[ui],
+                            &assigned_factories,
+                        )
+                        .unwrap_or(0)
+                    };
+                    if fac_id != 0 {
+                        assigned_factories.push(fac_id);
+                        self.push_unit_order(
+                            ui,
+                            UnitOrder::RepairAtBuilding {
+                                building_id: fac_id,
+                            },
+                            shift_queue,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Immediately ejects any unit currently docked inside `building_id` (Factory or Helipad) at its
+    /// current HP and releases the service slot. Returns `true` if a unit was ejected.
+    pub fn eject_docked_unit(&mut self, player_id: u8, building_id: u32) -> bool {
+        let Some(bi) = self.buildings.index_of(building_id) else {
+            return false;
+        };
+        let slot_uid = self.buildings.reloading_heli_id[bi];
+        if slot_uid == 0 {
+            return false;
+        }
+        let Some(ui) = self.units.index_of(slot_uid) else {
+            self.buildings.reloading_heli_id[bi] = 0;
+            self.buildings.flags[bi] &= !(BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT);
+            return false;
+        };
+        if !self.demo_mode
+            && self.buildings.owner[bi] != player_id
+            && self.units.owner[ui] != player_id
+        {
+            return false;
+        }
+        self.eject_docked_unit_internal(ui, bi, false);
+        true
     }
 
     #[inline]
@@ -1456,20 +1731,58 @@ impl World {
 
     fn push_unit_order(&mut self, ui: usize, order: UnitOrder, shift_queue: bool) {
         if !shift_queue {
-            // If replacing an active order on a Helicopter, release any held Helipad slot and
-            // reset stale reload progress (unless re-issuing HelipadReload on the exact same pad).
-            if self.units.kind[ui] == UnitKind::Helicopter as u8 {
-                let same_reload_pad = matches!(
-                    (self.units.order_queue[ui].front(), order),
-                    (
-                        Some(UnitOrder::HelipadReload { helipad_id: prev }),
-                        UnitOrder::HelipadReload { helipad_id: next }
-                    ) if *prev == next
-                );
-                if !same_reload_pad {
+            let same_dock_order = match (self.units.order_queue[ui].front(), order) {
+                (
+                    Some(UnitOrder::HelipadReload { helipad_id: prev }),
+                    UnitOrder::HelipadReload { helipad_id: next },
+                ) => *prev == next,
+                (
+                    Some(UnitOrder::RepairAtBuilding { building_id: prev }),
+                    UnitOrder::RepairAtBuilding { building_id: next },
+                ) => *prev == next,
+                _ => false,
+            };
+            if !same_dock_order {
+                if (self.units.flags[ui] & UNIT_FLAG_DOCKED) != 0 {
+                    self.eject_docked_unit_by_index(ui, false);
+                }
+                if self.units.kind[ui] == UnitKind::Helicopter as u8 {
                     self.units.reload_progress[ui] = 0.0;
                     let uid = self.units.ids[ui];
                     self.release_helipad_slot_for_heli(uid);
+                }
+            }
+            // Helicopter retreat nose-lock release: if player issues an explicit Move/Formation
+            // order strictly > 90° (with 5° margin so exact 90° sideways strafing stays nose-locked)
+            // away from current combat target/facing, immediately release nose-lock so the
+            // Helicopter turns forward and flees at full 10.5 speed!
+            if self.units.kind[ui] == UnitKind::Helicopter as u8 {
+                const RETREAT_ORDER_RAD: f32 = FRAC_PI_2 + 0.09; // ~95°
+                match order {
+                    UnitOrder::Move { x, z } | UnitOrder::FormationSlot { x, z, .. } => {
+                        let dx = x - self.units.pos_x[ui];
+                        let dz = z - self.units.pos_z[ui];
+                        if dx * dx + dz * dz > 2.25 {
+                            let move_ang = dz.atan2(dx);
+                            let ref_aim = if self.units.no_target_ticks[ui] < 12 {
+                                self.units.last_combat_aim[ui]
+                            } else {
+                                self.units.hull_heading[ui]
+                            };
+                            if wrap_angle(move_ang - ref_aim).abs() > RETREAT_ORDER_RAD {
+                                self.units.heli_retreat_mode[ui] = 1;
+                                self.units.no_target_ticks[ui] =
+                                    self.units.no_target_ticks[ui].max(12);
+                            } else {
+                                self.units.heli_retreat_mode[ui] = 0;
+                            }
+                        } else {
+                            self.units.heli_retreat_mode[ui] = 0;
+                        }
+                    }
+                    _ => {
+                        self.units.heli_retreat_mode[ui] = 0;
+                    }
                 }
             }
             self.units.order_queue[ui].clear();
@@ -1633,57 +1946,215 @@ impl World {
     }
 
     /// Maximum horizontal distance (tiles) from a Helipad center within which a Helicopter can
-    /// dock and reload rockets.
+    /// dock and reload/repair.
     const HELIPAD_DOCK_RADIUS: f32 = 4.2;
 
-    /// Returns `true` iff building `bi` is an alive completed Helipad whose `reloading_heli_id[bi]`
-    /// is STILL an alive same-team Helicopter actively holding `UnitOrder::HelipadReload` for `bi`,
-    /// needing rockets (`< HELI_MAX_ROCKETS`), and within [`Self::HELIPAD_DOCK_RADIUS`].
-    fn is_helipad_actively_occupied(&self, bi: usize) -> bool {
+    /// Returns `true` iff building `bi` is an alive completed Helipad or Factory whose single
+    /// service slot (`reloading_heli_id[bi]`) is STILL actively held by a valid same-team unit
+    /// needing service (`Helipad`: Helicopter needing rockets OR HP; `Factory`: Tank needing HP).
+    fn is_building_service_slot_occupied(&self, bi: usize) -> bool {
         if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
             || (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0
-            || self.buildings.kind[bi] != BuildingKind::Helipad as u8
         {
             return false;
         }
+        let bkind = BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
         let cur_id = self.buildings.reloading_heli_id[bi];
         if cur_id == 0 {
             return false;
         }
-        let Some(hi) = self.units.index_of(cur_id) else {
+        let Some(ui) = self.units.index_of(cur_id) else {
             return false;
         };
-        if (self.units.flags[hi] & UNIT_FLAG_ALIVE) == 0
-            || self.units.kind[hi] != UnitKind::Helicopter as u8
-            || self.units.team[hi] != self.buildings.team[bi]
-            || self.units.rocket_count[hi] >= HELI_MAX_ROCKETS
+        if (self.units.flags[ui] & UNIT_FLAG_ALIVE) == 0
+            || self.units.team[ui] != self.buildings.team[bi]
         {
             return false;
         }
-        let pad_id = self.buildings.ids[bi];
-        let has_matching_order = matches!(
-            self.units.order_queue[hi].front(),
-            Some(UnitOrder::HelipadReload { helipad_id }) if *helipad_id == pad_id
-        );
-        if !has_matching_order {
-            return false;
+        let bid = self.buildings.ids[bi];
+        let docked_here =
+            (self.units.flags[ui] & UNIT_FLAG_DOCKED) != 0 && self.units.docked_building_id[ui] == bid;
+
+        match bkind {
+            BuildingKind::Helipad => {
+                if self.units.kind[ui] != UnitKind::Helicopter as u8 {
+                    return false;
+                }
+                let needs_service = self.units.rocket_count[ui] < HELI_MAX_ROCKETS
+                    || self.units.hp[ui] < self.units.max_hp[ui] - 0.5;
+                if !needs_service {
+                    return false;
+                }
+                let has_matching_order = matches!(
+                    self.units.order_queue[ui].front(),
+                    Some(UnitOrder::HelipadReload { helipad_id }) if *helipad_id == bid
+                ) || matches!(
+                    self.units.order_queue[ui].front(),
+                    Some(UnitOrder::RepairAtBuilding { building_id }) if *building_id == bid
+                );
+                if !has_matching_order {
+                    return false;
+                }
+                if docked_here {
+                    return true;
+                }
+                let d_sq = (self.buildings.pos_x[bi] - self.units.pos_x[ui]).powi(2)
+                    + (self.buildings.pos_z[bi] - self.units.pos_z[ui]).powi(2);
+                d_sq <= Self::HELIPAD_DOCK_RADIUS * Self::HELIPAD_DOCK_RADIUS
+            }
+            BuildingKind::Factory => {
+                if self.units.kind[ui] != UnitKind::Tank as u8 {
+                    return false;
+                }
+                if self.units.hp[ui] >= self.units.max_hp[ui] - 0.5 {
+                    return false;
+                }
+                let has_matching_order = matches!(
+                    self.units.order_queue[ui].front(),
+                    Some(UnitOrder::RepairAtBuilding { building_id }) if *building_id == bid
+                );
+                has_matching_order && docked_here
+            }
+            _ => false,
         }
-        let d_sq = (self.buildings.pos_x[bi] - self.units.pos_x[hi]).powi(2)
-            + (self.buildings.pos_z[bi] - self.units.pos_z[hi]).powi(2);
-        d_sq <= Self::HELIPAD_DOCK_RADIUS * Self::HELIPAD_DOCK_RADIUS
     }
 
-    /// Clears any Helipad occupancy slot currently referencing `heli_id`.
-    fn release_helipad_slot_for_heli(&mut self, heli_id: u32) {
-        if heli_id == 0 {
+    /// Backwards-compatible alias for Helipad slot occupancy check.
+    #[inline]
+    fn is_helipad_actively_occupied(&self, bi: usize) -> bool {
+        self.is_building_service_slot_occupied(bi)
+    }
+
+    /// Clears any building service occupancy slot currently referencing `unit_id`.
+    fn release_helipad_slot_for_heli(&mut self, unit_id: u32) {
+        if unit_id == 0 {
             return;
         }
         for bi in 0..self.buildings.len() {
-            if self.buildings.reloading_heli_id[bi] == heli_id {
+            if self.buildings.reloading_heli_id[bi] == unit_id {
                 self.buildings.reloading_heli_id[bi] = 0;
-                self.buildings.flags[bi] &= !BLDG_FLAG_RELOADING_HELI;
+                self.buildings.flags[bi] &= !(BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT);
             }
         }
+    }
+
+    /// Ejects docked unit `ui` from whatever Factory/Helipad it is currently docked inside.
+    fn eject_docked_unit_by_index(&mut self, ui: usize, move_to_rally: bool) {
+        let bid = self.units.docked_building_id[ui];
+        if let Some(bi) = self.buildings.index_of(bid) {
+            self.eject_docked_unit_internal(ui, bi, move_to_rally);
+        } else {
+            let uid = self.units.ids[ui];
+            self.units.flags[ui] &= !UNIT_FLAG_DOCKED;
+            self.units.docked_building_id[ui] = 0;
+            self.units.reload_progress[ui] = 0.0;
+            self.release_helipad_slot_for_heli(uid);
+        }
+    }
+
+    /// Places docked unit `ui` outside building `bi`'s front door at its current HP,
+    /// releases `bi`'s service slot, and optionally moves toward `bi`'s rally point.
+    fn eject_docked_unit_internal(&mut self, ui: usize, bi: usize, move_to_rally: bool) {
+        let uid = self.units.ids[ui];
+        let bid = self.buildings.ids[bi];
+        let uk = UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Tank);
+        let uteam = self.units.team[ui];
+        let bkind = BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Factory);
+        let bteam = self.buildings.team[bi];
+        let bx = self.buildings.pos_x[bi];
+        let bz = self.buildings.pos_z[bi];
+        let rx = self.buildings.queue[bi].rally_x;
+        let rz = self.buildings.queue[bi].rally_z;
+
+        let (sx, sz, door_heading) =
+            self.find_building_door_spawn(bkind, bteam, bx, bz, uk, uteam);
+        let ground_y = self.terrain.sample_height(sx, sz);
+        let sy = if uk.is_air() {
+            ground_y.max(0.0) + HELI_HOVER_ALTITUDE
+        } else {
+            ground_y
+        };
+        let rally_dist_sq = (rx - sx).powi(2) + (rz - sz).powi(2);
+        let heading = if move_to_rally && rally_dist_sq > 4.0 {
+            (rz - sz).atan2(rx - sx)
+        } else {
+            door_heading
+        };
+
+        self.units.pos_x[ui] = sx;
+        self.units.pos_y[ui] = sy;
+        self.units.pos_z[ui] = sz;
+        self.units.target_x[ui] = sx;
+        self.units.target_z[ui] = sz;
+        self.units.vel_x[ui] = 0.0;
+        self.units.vel_z[ui] = 0.0;
+        self.units.hull_heading[ui] = heading;
+        self.units.turret_heading[ui] = heading;
+        self.units.flags[ui] &= !(UNIT_FLAG_DOCKED | UNIT_FLAG_MOVING | UNIT_FLAG_WORKING);
+        self.units.docked_building_id[ui] = 0;
+        self.units.reload_progress[ui] = 0.0;
+
+        if self.buildings.reloading_heli_id[bi] == uid {
+            self.buildings.reloading_heli_id[bi] = 0;
+        }
+        self.buildings.flags[bi] &= !(BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT);
+
+        if matches!(
+            self.units.order_queue[ui].front(),
+            Some(UnitOrder::RepairAtBuilding { building_id }) if *building_id == bid
+        ) || matches!(
+            self.units.order_queue[ui].front(),
+            Some(UnitOrder::HelipadReload { helipad_id }) if *helipad_id == bid
+        ) {
+            self.units.order_queue[ui].pop_front();
+        }
+
+        if move_to_rally && self.units.order_queue[ui].is_empty() && rally_dist_sq > 4.0 {
+            let (gx, gz) = if uk.is_air() {
+                (rx, rz)
+            } else {
+                self.terrain.find_nearest_footprint_passable(
+                    uk,
+                    rx,
+                    rz,
+                    uk.footprint_clearance_margin(),
+                    6,
+                )
+            };
+            self.units.order_queue[ui].push_back(UnitOrder::Move { x: gx, z: gz });
+        }
+    }
+
+    fn find_nearest_friendly_factory(
+        &self,
+        team: u8,
+        x: f32,
+        z: f32,
+        already_assigned: &[u32],
+    ) -> Option<u32> {
+        let mut best_free: Option<(f32, u32)> = None;
+        let mut best_any: Option<(f32, u32)> = None;
+        for bi in 0..self.buildings.len() {
+            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+                || (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0
+                || self.buildings.team[bi] != team
+                || self.buildings.kind[bi] != BuildingKind::Factory as u8
+            {
+                continue;
+            }
+            let fid = self.buildings.ids[bi];
+            let d_sq =
+                (self.buildings.pos_x[bi] - x).powi(2) + (self.buildings.pos_z[bi] - z).powi(2);
+            if best_any.is_none_or(|b| d_sq < b.0) {
+                best_any = Some((d_sq, fid));
+            }
+            let free =
+                !self.is_building_service_slot_occupied(bi) && !already_assigned.contains(&fid);
+            if free && best_free.is_none_or(|b| d_sq < b.0) {
+                best_free = Some((d_sq, fid));
+            }
+        }
+        best_free.or(best_any).map(|b| b.1)
     }
 
     fn find_nearest_friendly_helipad(
@@ -1770,7 +2241,7 @@ impl World {
                 if let Some(ui) = self.units.index_of(cmd.target_entity_id) {
                     let flags = self.units.flags[ui];
                     if (flags & UNIT_FLAG_ALIVE) != 0
-                        && (flags & UNIT_FLAG_GARRISONED) == 0
+                        && (flags & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) == 0
                         && (self.demo_mode || self.units.owner[ui] == player_id)
                     {
                         if subtractive {
@@ -1838,7 +2309,7 @@ impl World {
                 let subtractive = (cmd.flags & CMD_FLAG_SUBTRACTIVE) != 0;
 
                 for i in 0..self.units.len() {
-                    if (self.units.flags[i] & UNIT_FLAG_GARRISONED) != 0 {
+                    if (self.units.flags[i] & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                         continue;
                     }
                     let own_ok = self.demo_mode || self.units.owner[i] == player_id;
@@ -2089,6 +2560,38 @@ impl World {
                 let teams = (((packed >> 8) & 0xFF) as u8).max(2);
                 *self = World::new_match(MatchConfig::symmetric(seed, players, teams));
             }
+            CommandType::HoldFire => {
+                let explicit_enable = match cmd.param0 {
+                    1 => Some(true),
+                    2 => Some(false),
+                    _ => None,
+                };
+                let mut unit_ids = self.selected_unit_ids(player_id);
+                // If no field units are selected and a garrisoned Civilian Building is selected,
+                // apply Hold-Fire cleanly to owned garrisoned Infantry inside it!
+                if unit_ids.is_empty() && self.selected_building_id != 0 {
+                    if let Some(bi) = self.buildings.index_of(self.selected_building_id) {
+                        unit_ids = self.buildings.garrison_units[bi].clone();
+                    }
+                }
+                self.set_hold_fire(player_id, &unit_ids, explicit_enable);
+            }
+            CommandType::RepairUnit => {
+                let engineer_ids = self.selected_unit_ids(player_id);
+                self.order_repair_unit(player_id, &engineer_ids, cmd.target_entity_id, shift);
+            }
+            CommandType::RepairAtBuilding => {
+                let unit_ids = self.selected_unit_ids(player_id);
+                self.order_repair_at_building(player_id, &unit_ids, cmd.target_entity_id, shift);
+            }
+            CommandType::EjectDocked => {
+                let bid = if cmd.target_entity_id != 0 {
+                    cmd.target_entity_id
+                } else {
+                    self.selected_building_id
+                };
+                self.eject_docked_unit(player_id, bid);
+            }
         }
     }
 
@@ -2302,6 +2805,7 @@ impl World {
             {
                 self.units.order_queue[i].pop_front();
                 self.units.stuck_ticks[i] = 0;
+                self.units.heli_retreat_mode[i] = 0;
             }
         }
 
@@ -2405,7 +2909,7 @@ impl World {
 
             for i in 0..n {
                 let fi = self.units.flags[i];
-                if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+                if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                     continue;
                 }
                 let kind_i = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
@@ -2423,7 +2927,7 @@ impl World {
                         return;
                     }
                     let fj = self.units.flags[j];
-                    if (fj & UNIT_FLAG_ALIVE) == 0 || (fj & UNIT_FLAG_GARRISONED) != 0 {
+                    if (fj & UNIT_FLAG_ALIVE) == 0 || (fj & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                         return;
                     }
                     let kind_j = UnitKind::from_u8(self.units.kind[j]).unwrap_or(UnitKind::Infantry);
@@ -2603,7 +3107,7 @@ impl World {
         // Refresh Y elevation / hover altitude after final separation pass
         for i in 0..n {
             let fi = self.units.flags[i];
-            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                 continue;
             }
             let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
@@ -2626,7 +3130,7 @@ impl World {
 
         for i in 0..n {
             let fi = self.units.flags[i];
-            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                 continue;
             }
             let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
@@ -2705,7 +3209,7 @@ impl World {
         let n = self.units.len().min(self.prev_pos_scratch.len());
         for i in 0..n {
             let fi = self.units.flags[i];
-            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                 continue;
             }
             let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
@@ -2808,7 +3312,7 @@ impl World {
 
         for i in 0..self.units.len() {
             if (self.units.flags[i] & UNIT_FLAG_ALIVE) == 0
-                || (self.units.flags[i] & UNIT_FLAG_GARRISONED) != 0
+                || (self.units.flags[i] & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0
             {
                 continue;
             }
@@ -2841,6 +3345,32 @@ impl World {
                     });
                     if let Some((_, bid)) = best_bldg {
                         self.units.order_queue[i].push_back(UnitOrder::RepairOrAssist { building_id: bid });
+                    } else {
+                        // Prioritize damaged friendly buildings first, then nearby damaged friendly Tanks (< 50% HP)
+                        let mut best_tank: Option<(f32, u32)> = None;
+                        self.spatial.for_each_ground_unit(px, pz, 26.0, |ti| {
+                            if ti == i || self.units.team[ti] != team {
+                                return;
+                            }
+                            let tf = self.units.flags[ti];
+                            if (tf & UNIT_FLAG_ALIVE) == 0
+                                || (tf & UNIT_FLAG_DOCKED) != 0
+                                || self.units.kind[ti] != UnitKind::Tank as u8
+                            {
+                                return;
+                            }
+                            let cap_hp = self.units.max_hp[ti] * ENGINEER_TANK_REPAIR_HP_CAP_RATIO;
+                            if self.units.hp[ti] < cap_hp - 0.5 {
+                                let d_sq = (self.units.pos_x[ti] - px).powi(2)
+                                    + (self.units.pos_z[ti] - pz).powi(2);
+                                if best_tank.is_none_or(|b| d_sq < b.0) {
+                                    best_tank = Some((d_sq, self.units.ids[ti]));
+                                }
+                            }
+                        });
+                        if let Some((_, tid)) = best_tank {
+                            self.units.order_queue[i].push_back(UnitOrder::RepairUnit { unit_id: tid });
+                        }
                     }
                 }
 
@@ -2940,6 +3470,51 @@ impl World {
                         None
                     }
                 }
+                UnitOrder::RepairUnit { unit_id } => {
+                    if let Some(ti) = self.units.index_of(unit_id) {
+                        let tf = self.units.flags[ti];
+                        let cap_hp = self.units.max_hp[ti] * ENGINEER_TANK_REPAIR_HP_CAP_RATIO;
+                        if (tf & UNIT_FLAG_ALIVE) != 0
+                            && (tf & UNIT_FLAG_DOCKED) == 0
+                            && self.units.kind[ti] == UnitKind::Tank as u8
+                            && self.units.team[ti] == self.units.team[i]
+                            && self.units.hp[ti] < cap_hp - 0.05
+                        {
+                            Some((self.units.pos_x[ti], self.units.pos_z[ti]))
+                        } else {
+                            self.units.order_queue[i].pop_front();
+                            None
+                        }
+                    } else {
+                        self.units.order_queue[i].pop_front();
+                        None
+                    }
+                }
+                UnitOrder::RepairAtBuilding { building_id } => {
+                    if let Some(bi) = self.buildings.index_of(building_id) {
+                        let bkind = BuildingKind::from_u8(self.buildings.kind[bi])
+                            .unwrap_or(BuildingKind::Factory);
+                        let valid_bldg = (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+                            && (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) == 0
+                            && self.buildings.team[bi] == self.units.team[i];
+                        if !valid_bldg {
+                            self.units.order_queue[i].pop_front();
+                            None
+                        } else if bkind == BuildingKind::Factory {
+                            let door_dir = if self.buildings.team[bi] == 1 { -1.0_f32 } else { 1.0_f32 };
+                            let dx = (self.buildings.pos_x[bi] + door_dir * 4.35)
+                                .clamp(2.5, self.terrain.width as f32 - 2.5);
+                            let dz = self.buildings.pos_z[bi]
+                                .clamp(2.5, self.terrain.height as f32 - 2.5);
+                            Some((dx, dz))
+                        } else {
+                            Some((self.buildings.pos_x[bi], self.buildings.pos_z[bi]))
+                        }
+                    } else {
+                        self.units.order_queue[i].pop_front();
+                        None
+                    }
+                }
                 UnitOrder::CollectScrap { scrap_id } => {
                     if let Some(si) = self.scrap.index_of(scrap_id) {
                         Some((self.scrap.pos_x[si], self.scrap.pos_z[si]))
@@ -3006,22 +3581,35 @@ impl World {
     }
 
     fn step_unit_mechanics(&mut self, dt: f32) {
-        // Reset per-tick engineer work counters and helipad flags
+        // Reset per-tick engineer work counters and building service flags
         self.buildings.engineers_working.fill(0);
         for bi in 0..self.buildings.len() {
-            self.buildings.flags[bi] &= !BLDG_FLAG_RELOADING_HELI;
-            // Reclaim any leaked Helipad slot whose previous occupant moved away, cancelled
-            // its reload order, finished ammo, or died (prevents permanent pad lockouts!).
-            if self.buildings.reloading_heli_id[bi] != 0 && !self.is_helipad_actively_occupied(bi) {
+            self.buildings.flags[bi] &= !(BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT);
+            // Reclaim any leaked Factory/Helipad slot whose previous occupant moved away, cancelled
+            // its service order, finished repair/reload, or died (prevents permanent lockouts!).
+            let slot_uid = self.buildings.reloading_heli_id[bi];
+            if slot_uid != 0 && !self.is_building_service_slot_occupied(bi) {
+                let bid = self.buildings.ids[bi];
+                if let Some(ui) = self.units.index_of(slot_uid) {
+                    if (self.units.flags[ui] & UNIT_FLAG_DOCKED) != 0
+                        && self.units.docked_building_id[ui] == bid
+                    {
+                        self.eject_docked_unit_internal(ui, bi, false);
+                    }
+                }
                 self.buildings.reloading_heli_id[bi] = 0;
             }
         }
         for f in &mut self.scrap.flags {
             *f &= !SCRAP_FLAG_SALVAGING;
         }
-        // Per-building cooperative Oil Derrick capture tallies: (eng_count[team], last_owner[team])
-        let mut derrick_caps: Vec<([u8; MAX_TEAMS], [u8; MAX_TEAMS])> =
-            vec![([0u8; MAX_TEAMS], [0u8; MAX_TEAMS]); self.buildings.len()];
+        // Per-building cooperative Oil Derrick capture tallies: (eng_count[team], last_owner[team], owner_mask[team])
+        let mut derrick_caps: Vec<([u8; MAX_TEAMS], [u8; MAX_TEAMS], [u32; MAX_TEAMS])> =
+            vec![([0u8; MAX_TEAMS], [0u8; MAX_TEAMS], [0u32; MAX_TEAMS]); self.buildings.len()];
+        // Per-building repairing Engineer owner IDs (for continuous 18% credit cost deduction)
+        let mut bldg_repair_owners: Vec<Vec<u8>> = vec![Vec::new(); self.buildings.len()];
+        // Per-Tank field repairing Engineer owner IDs (for cooperative 28 HP/s repair capped at 50% HP)
+        let mut tank_repair_owners: Vec<(usize, Vec<u8>)> = Vec::new();
 
         let mut i = 0;
         while i < self.units.len() {
@@ -3032,14 +3620,24 @@ impl World {
             self.units.flags[i] &= !UNIT_FLAG_WORKING;
             let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
 
-            // Clear stale Helicopter reload progress whenever not actively holding a HelipadReload order
+            // Clear stale Helicopter reload progress whenever not actively holding a dock/reload order
             if kind == UnitKind::Helicopter
                 && !matches!(
                     self.units.order_queue[i].front(),
-                    Some(UnitOrder::HelipadReload { .. })
+                    Some(UnitOrder::HelipadReload { .. } | UnitOrder::RepairAtBuilding { .. })
                 )
             {
                 self.units.reload_progress[i] = 0.0;
+            }
+
+            // Belt-and-suspenders safety: if a unit is marked DOCKED without a matching dock order, eject it!
+            if (self.units.flags[i] & UNIT_FLAG_DOCKED) != 0
+                && !matches!(
+                    self.units.order_queue[i].front(),
+                    Some(UnitOrder::HelipadReload { .. } | UnitOrder::RepairAtBuilding { .. })
+                )
+            {
+                self.eject_docked_unit_by_index(i, false);
             }
 
             // 1. Infantry Fortify transition timer
@@ -3243,9 +3841,13 @@ impl World {
                                     self.units.flags[i] |= UNIT_FLAG_WORKING;
                                     let t = my_team as usize;
                                     if bi < derrick_caps.len() && t < MAX_TEAMS {
+                                        let eng_owner = self.units.owner[i];
                                         derrick_caps[bi].0[t] =
                                             derrick_caps[bi].0[t].saturating_add(1);
-                                        derrick_caps[bi].1[t] = self.units.owner[i];
+                                        derrick_caps[bi].1[t] = eng_owner;
+                                        if (eng_owner as usize) < MAX_PLAYERS {
+                                            derrick_caps[bi].2[t] |= 1u32 << eng_owner;
+                                        }
                                     }
                                 }
                             }
@@ -3263,6 +3865,9 @@ impl World {
                                 self.units.flags[i] |= UNIT_FLAG_WORKING;
                                 self.buildings.engineers_working[bi] =
                                     self.buildings.engineers_working[bi].saturating_add(1);
+                                if bi < bldg_repair_owners.len() {
+                                    bldg_repair_owners[bi].push(self.units.owner[i]);
+                                }
                                 let done = (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION)
                                     == 0
                                     && self.buildings.hp[bi] >= self.buildings.max_hp[bi] - 0.5;
@@ -3270,6 +3875,40 @@ impl World {
                                     self.units.order_queue[i].pop_front();
                                 }
                             }
+                        }
+                    } else {
+                        self.units.order_queue[i].pop_front();
+                    }
+                }
+                UnitOrder::RepairUnit { unit_id } => {
+                    if kind == UnitKind::Engineer {
+                        if let Some(ti) = self.units.index_of(unit_id) {
+                            let tf = self.units.flags[ti];
+                            let cap_hp = self.units.max_hp[ti] * ENGINEER_TANK_REPAIR_HP_CAP_RATIO;
+                            let valid = (tf & UNIT_FLAG_ALIVE) != 0
+                                && (tf & UNIT_FLAG_DOCKED) == 0
+                                && self.units.kind[ti] == UnitKind::Tank as u8
+                                && self.units.team[ti] == self.units.team[i]
+                                && self.units.hp[ti] < cap_hp - 0.05;
+                            if !valid {
+                                self.units.order_queue[i].pop_front();
+                            } else {
+                                let d_sq = (self.units.pos_x[ti] - self.units.pos_x[i]).powi(2)
+                                    + (self.units.pos_z[ti] - self.units.pos_z[i]).powi(2);
+                                if d_sq <= 3.9 * 3.9 {
+                                    self.units.flags[i] |= UNIT_FLAG_WORKING;
+                                    let eng_owner = self.units.owner[i];
+                                    if let Some((_, owners)) =
+                                        tank_repair_owners.iter_mut().find(|(idx, _)| *idx == ti)
+                                    {
+                                        owners.push(eng_owner);
+                                    } else {
+                                        tank_repair_owners.push((ti, vec![eng_owner]));
+                                    }
+                                }
+                            }
+                        } else {
+                            self.units.order_queue[i].pop_front();
                         }
                     } else {
                         self.units.order_queue[i].pop_front();
@@ -3289,11 +3928,22 @@ impl World {
                                 self.units.salvage_progress[i] += dt;
                                 if self.units.salvage_progress[i] >= ENGINEER_SALVAGE_SEC {
                                     let val = self.scrap.credit_value[si];
-                                    let owner = self.units.owner[i] as usize;
-                                    if let Some(ps) = self.players.get_mut(owner) {
+                                    let owner = self.units.owner[i];
+                                    if let Some(ps) = self.players.get_mut(owner as usize) {
                                         ps.credits += val as f32;
                                         ps.total_scrap_collected += val as u32;
                                     }
+                                    self.fx.credit_popups.push(CreditPopupEvent {
+                                        pos: [
+                                            self.scrap.pos_x[si],
+                                            self.scrap.pos_y[si] + 1.0,
+                                            self.scrap.pos_z[si],
+                                        ],
+                                        amount: val as f32,
+                                        player_id: owner,
+                                        team: self.units.team[i],
+                                        source: CREDIT_SOURCE_SCRAP,
+                                    });
                                     self.scrap.flags[si] &= !SCRAP_FLAG_ACTIVE;
                                     self.counters.scrap_collected += 1;
                                     self.units.salvage_progress[i] = 0.0;
@@ -3314,39 +3964,88 @@ impl World {
                                 && self.buildings.team[bi] == self.units.team[i]
                                 && self.buildings.kind[bi] == BuildingKind::Helipad as u8;
                             if !pad_ok {
+                                if (self.units.flags[i] & UNIT_FLAG_DOCKED) != 0 {
+                                    self.eject_docked_unit_by_index(i, false);
+                                }
                                 self.units.reload_progress[i] = 0.0;
                                 self.units.order_queue[i].pop_front();
                             } else {
+                                let uid = self.units.ids[i];
+                                let already_docked = (self.units.flags[i] & UNIT_FLAG_DOCKED) != 0
+                                    && self.units.docked_building_id[i] == helipad_id
+                                    && self.buildings.reloading_heli_id[bi] == uid;
                                 let d_sq = (self.buildings.pos_x[bi] - self.units.pos_x[i]).powi(2)
                                     + (self.buildings.pos_z[bi] - self.units.pos_z[i]).powi(2);
                                 let dock_r_sq =
                                     Self::HELIPAD_DOCK_RADIUS * Self::HELIPAD_DOCK_RADIUS;
-                                if d_sq <= dock_r_sq {
-                                    // Already full rockets: finish immediately on arrival without
-                                    // claiming `reloading_heli_id[bi]` or blocking empty helicopters!
-                                    if self.units.rocket_count[i] >= HELI_MAX_ROCKETS {
-                                        self.units.reload_progress[i] = 0.0;
-                                        self.units.flags[i] &= !UNIT_FLAG_LOW_AMMO;
-                                        self.units.order_queue[i].pop_front();
+
+                                if already_docked || d_sq <= dock_r_sq {
+                                    let needs_rockets = self.units.rocket_count[i] < HELI_MAX_ROCKETS;
+                                    let needs_hp = self.units.hp[i] < self.units.max_hp[i] - 0.05;
+                                    if !needs_rockets && !needs_hp {
+                                        if already_docked {
+                                            self.units.hp[i] = self.units.max_hp[i];
+                                            self.eject_docked_unit_internal(i, bi, true);
+                                        } else {
+                                            self.units.reload_progress[i] = 0.0;
+                                            self.units.flags[i] &= !UNIT_FLAG_LOW_AMMO;
+                                            self.units.order_queue[i].pop_front();
+                                        }
                                     } else {
-                                        let uid = self.units.ids[i];
                                         let cur_slot = self.buildings.reloading_heli_id[bi];
                                         let slot_free = cur_slot == 0
                                             || cur_slot == uid
-                                            || !self.is_helipad_actively_occupied(bi);
+                                            || !self.is_building_service_slot_occupied(bi);
                                         if slot_free {
+                                            // Enter Helipad hangar bay (one at a time, UNIT_FLAG_DOCKED)
                                             self.buildings.reloading_heli_id[bi] = uid;
                                             self.buildings.flags[bi] |= BLDG_FLAG_RELOADING_HELI;
-                                            self.units.reload_progress[i] += dt;
-                                            if self.units.reload_progress[i] >= HELIPAD_RELOAD_SEC {
-                                                self.units.rocket_count[i] = HELI_MAX_ROCKETS;
-                                                self.units.flags[i] &= !UNIT_FLAG_LOW_AMMO;
-                                                self.units.reload_progress[i] = 0.0;
-                                                self.buildings.reloading_heli_id[bi] = 0;
-                                                self.buildings.flags[bi] &=
-                                                    !BLDG_FLAG_RELOADING_HELI;
-                                                self.counters.heli_reloads_completed += 1;
-                                                self.units.order_queue[i].pop_front();
+                                            self.units.docked_building_id[i] = helipad_id;
+                                            self.units.flags[i] |= UNIT_FLAG_DOCKED;
+                                            self.units.flags[i] &= !(UNIT_FLAG_MOVING
+                                                | UNIT_FLAG_SHOOTING
+                                                | UNIT_FLAG_LOF_BLOCKED);
+                                            self.units.pos_x[i] = self.buildings.pos_x[bi];
+                                            self.units.pos_z[i] = self.buildings.pos_z[bi];
+                                            self.units.vel_x[i] = 0.0;
+                                            self.units.vel_z[i] = 0.0;
+
+                                            // Reload rockets if < 8
+                                            if needs_rockets {
+                                                self.units.reload_progress[i] += dt;
+                                                if self.units.reload_progress[i] >= HELIPAD_RELOAD_SEC {
+                                                    self.units.rocket_count[i] = HELI_MAX_ROCKETS;
+                                                    self.units.flags[i] &= !UNIT_FLAG_LOW_AMMO;
+                                                    self.units.reload_progress[i] = 0.0;
+                                                    self.counters.heli_reloads_completed += 1;
+                                                }
+                                            }
+                                            // Repair HP at 50 HP/s to 100% HP (18% cost, 50% speed if broke)
+                                            if needs_hp {
+                                                self.buildings.flags[bi] |= BLDG_FLAG_REPAIRING_UNIT;
+                                                let owner = self.units.owner[i];
+                                                let max_hp = self.units.max_hp[i];
+                                                let missing = (max_hp - self.units.hp[i]).max(0.0);
+                                                let gain = apply_paid_repair_hp(
+                                                    &mut self.players,
+                                                    owner,
+                                                    UnitKind::Helicopter.credit_cost(),
+                                                    max_hp,
+                                                    HELIPAD_REPAIR_HP_PER_SEC * dt,
+                                                    missing,
+                                                );
+                                                self.units.hp[i] =
+                                                    (self.units.hp[i] + gain).min(max_hp);
+                                            }
+
+                                            // Auto-exit once BOTH full rockets AND 100% HP
+                                            let done_rockets =
+                                                self.units.rocket_count[i] >= HELI_MAX_ROCKETS;
+                                            let done_hp =
+                                                self.units.hp[i] >= self.units.max_hp[i] - 0.05;
+                                            if done_rockets && done_hp {
+                                                self.units.hp[i] = self.units.max_hp[i];
+                                                self.eject_docked_unit_internal(i, bi, true);
                                             }
                                         }
                                     }
@@ -3355,7 +4054,99 @@ impl World {
                                 }
                             }
                         } else {
+                            if (self.units.flags[i] & UNIT_FLAG_DOCKED) != 0 {
+                                self.eject_docked_unit_by_index(i, false);
+                            }
                             self.units.reload_progress[i] = 0.0;
+                            self.units.order_queue[i].pop_front();
+                        }
+                    } else {
+                        self.units.order_queue[i].pop_front();
+                    }
+                }
+                UnitOrder::RepairAtBuilding { building_id } => {
+                    if kind == UnitKind::Tank {
+                        if let Some(bi) = self.buildings.index_of(building_id) {
+                            let fac_ok = (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+                                && (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) == 0
+                                && self.buildings.team[bi] == self.units.team[i]
+                                && self.buildings.kind[bi] == BuildingKind::Factory as u8;
+                            if !fac_ok {
+                                if (self.units.flags[i] & UNIT_FLAG_DOCKED) != 0 {
+                                    self.eject_docked_unit_by_index(i, false);
+                                }
+                                self.units.order_queue[i].pop_front();
+                            } else {
+                                let uid = self.units.ids[i];
+                                let already_docked = (self.units.flags[i] & UNIT_FLAG_DOCKED) != 0
+                                    && self.units.docked_building_id[i] == building_id
+                                    && self.buildings.reloading_heli_id[bi] == uid;
+                                let door_dir =
+                                    if self.buildings.team[bi] == 1 { -1.0_f32 } else { 1.0_f32 };
+                                let door_x = self.buildings.pos_x[bi] + door_dir * 4.35;
+                                let door_z = self.buildings.pos_z[bi];
+                                let door_d_sq = (door_x - self.units.pos_x[i]).powi(2)
+                                    + (door_z - self.units.pos_z[i]).powi(2);
+                                let center_d_sq =
+                                    (self.buildings.pos_x[bi] - self.units.pos_x[i]).powi(2)
+                                        + (self.buildings.pos_z[bi] - self.units.pos_z[i]).powi(2);
+                                let in_entry_range =
+                                    door_d_sq <= 2.75 * 2.75 || center_d_sq <= 5.6 * 5.6;
+
+                                if already_docked || in_entry_range {
+                                    let needs_hp = self.units.hp[i] < self.units.max_hp[i] - 0.05;
+                                    if !needs_hp {
+                                        if already_docked {
+                                            self.units.hp[i] = self.units.max_hp[i];
+                                            self.eject_docked_unit_internal(i, bi, true);
+                                        } else {
+                                            self.units.order_queue[i].pop_front();
+                                        }
+                                    } else {
+                                        let cur_slot = self.buildings.reloading_heli_id[bi];
+                                        let slot_free = cur_slot == 0
+                                            || cur_slot == uid
+                                            || !self.is_building_service_slot_occupied(bi);
+                                        if slot_free {
+                                            // Enter Factory repair bay (one at a time, UNIT_FLAG_DOCKED)
+                                            self.buildings.reloading_heli_id[bi] = uid;
+                                            self.buildings.flags[bi] |= BLDG_FLAG_REPAIRING_UNIT;
+                                            self.units.docked_building_id[i] = building_id;
+                                            self.units.flags[i] |= UNIT_FLAG_DOCKED;
+                                            self.units.flags[i] &= !(UNIT_FLAG_MOVING
+                                                | UNIT_FLAG_SHOOTING
+                                                | UNIT_FLAG_LOF_BLOCKED);
+                                            self.units.pos_x[i] = self.buildings.pos_x[bi];
+                                            self.units.pos_z[i] = self.buildings.pos_z[bi];
+                                            self.units.vel_x[i] = 0.0;
+                                            self.units.vel_z[i] = 0.0;
+
+                                            // Repair Tank at 70 HP/s to 100% HP (18% cost, 50% speed if broke)
+                                            let owner = self.units.owner[i];
+                                            let max_hp = self.units.max_hp[i];
+                                            let missing = (max_hp - self.units.hp[i]).max(0.0);
+                                            let gain = apply_paid_repair_hp(
+                                                &mut self.players,
+                                                owner,
+                                                UnitKind::Tank.credit_cost(),
+                                                max_hp,
+                                                FACTORY_REPAIR_HP_PER_SEC * dt,
+                                                missing,
+                                            );
+                                            self.units.hp[i] = (self.units.hp[i] + gain).min(max_hp);
+
+                                            if self.units.hp[i] >= max_hp - 0.05 {
+                                                self.units.hp[i] = max_hp;
+                                                self.eject_docked_unit_internal(i, bi, true);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            if (self.units.flags[i] & UNIT_FLAG_DOCKED) != 0 {
+                                self.eject_docked_unit_by_index(i, false);
+                            }
                             self.units.order_queue[i].pop_front();
                         }
                     } else {
@@ -3368,7 +4159,7 @@ impl World {
             i += 1;
         }
 
-        // Apply stacked cooperative Engineer construction & repair progress to buildings
+        // Apply stacked cooperative Engineer construction & paid repair progress to buildings
         for bi in 0..self.buildings.len() {
             let eng_n = self.buildings.engineers_working[bi];
             if eng_n == 0 || (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
@@ -3390,13 +4181,70 @@ impl World {
                     self.counters.buildings_constructed += 1;
                 }
             } else if self.buildings.hp[bi] < self.buildings.max_hp[bi] {
-                let repair_rate = 140.0 * work_mult;
-                self.buildings.hp[bi] =
-                    (self.buildings.hp[bi] + repair_rate * dt).min(self.buildings.max_hp[bi]);
+                let max_hp = self.buildings.max_hp[bi];
+                let owners = &bldg_repair_owners[bi];
+                let n_contrib = owners.len().max(1) as f32;
+                let per_eng_nominal =
+                    (ENGINEER_BUILDING_REPAIR_HP_PER_SEC * work_mult * dt) / n_contrib;
+                let mut remaining = (max_hp - self.buildings.hp[bi]).max(0.0);
+                let mut total_gain = 0.0_f32;
+                for &owner in owners {
+                    if remaining <= 0.0 {
+                        break;
+                    }
+                    let gain = apply_paid_repair_hp(
+                        &mut self.players,
+                        owner,
+                        bkind.credit_cost(),
+                        max_hp,
+                        per_eng_nominal,
+                        remaining,
+                    );
+                    total_gain += gain;
+                    remaining = (remaining - gain).max(0.0);
+                }
+                self.buildings.hp[bi] = (self.buildings.hp[bi] + total_gain).min(max_hp);
             }
         }
 
-        // Apply 60-second linear cooperative Engineer capture, grace hold, and decay on Oil Derricks
+        // Apply cooperative Engineer field repair to friendly Tanks (28 HP/s solo, capped strictly at 50% HP!)
+        for (ti, owners) in tank_repair_owners {
+            if ti >= self.units.len()
+                || (self.units.flags[ti] & UNIT_FLAG_ALIVE) == 0
+                || (self.units.flags[ti] & UNIT_FLAG_DOCKED) != 0
+            {
+                continue;
+            }
+            let max_hp = self.units.max_hp[ti];
+            let cap_hp = max_hp * ENGINEER_TANK_REPAIR_HP_CAP_RATIO;
+            let mut remaining = (cap_hp - self.units.hp[ti]).max(0.0);
+            if remaining <= 0.0 {
+                continue;
+            }
+            let n = owners.len().max(1);
+            let work_mult = 1.0 + 0.7 * ((n - 1) as f32);
+            let per_eng_nominal =
+                (ENGINEER_TANK_REPAIR_HP_PER_SEC * work_mult * dt) / (n as f32);
+            let mut total_gain = 0.0_f32;
+            for &owner in &owners {
+                if remaining <= 0.0 {
+                    break;
+                }
+                let gain = apply_paid_repair_hp(
+                    &mut self.players,
+                    owner,
+                    UnitKind::Tank.credit_cost(),
+                    max_hp,
+                    per_eng_nominal,
+                    remaining,
+                );
+                total_gain += gain;
+                remaining = (remaining - gain).max(0.0);
+            }
+            self.units.hp[ti] = (self.units.hp[ti] + total_gain).min(cap_hp);
+        }
+
+        // Apply 40-second linear cooperative Engineer capture, grace hold, decay, and +$250 bounty on Oil Derricks
         let mut any_derrick_flipped = false;
         for bi in 0..self.buildings.len() {
             if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
@@ -3412,6 +4260,10 @@ impl World {
                 .get(bi)
                 .map(|c| c.1)
                 .unwrap_or([0u8; MAX_TEAMS]);
+            let owner_masks = derrick_caps
+                .get(bi)
+                .map(|c| c.2)
+                .unwrap_or([0u32; MAX_TEAMS]);
 
             let mut best_team = NEUTRAL_ID;
             let mut best_cnt = 0u8;
@@ -3453,6 +4305,10 @@ impl World {
                 if self.buildings.capture_team[bi] == best_team
                     && self.buildings.capture_progress[bi] >= 1.0 - 1e-6
                 {
+                    let prev_team = self.buildings.team[bi];
+                    let bx = self.buildings.pos_x[bi];
+                    let by = self.buildings.pos_y[bi];
+                    let bz = self.buildings.pos_z[bi];
                     self.buildings.team[bi] = best_team;
                     self.buildings.owner[bi] = owners[best_team as usize];
                     self.buildings.capture_team[bi] = NEUTRAL_ID;
@@ -3461,6 +4317,55 @@ impl World {
                     self.counters.derricks_captured =
                         self.counters.derricks_captured.saturating_add(1);
                     any_derrick_flipped = true;
+
+                    // Award one-time +$250 capture bounty split evenly across distinct contributing owners
+                    let mask = owner_masks[best_team as usize];
+                    let n_distinct = mask.count_ones();
+                    if n_distinct > 0 {
+                        let share = OIL_DERRICK_CAPTURE_BOUNTY / (n_distinct as f32);
+                        for pid in 0..MAX_PLAYERS {
+                            if (mask & (1u32 << pid)) != 0 {
+                                if let Some(ps) = self.players.get_mut(pid) {
+                                    ps.credits += share;
+                                }
+                                self.fx.credit_popups.push(CreditPopupEvent {
+                                    pos: [bx, by + 2.5, bz],
+                                    amount: share,
+                                    player_id: pid as u8,
+                                    team: best_team,
+                                    source: CREDIT_SOURCE_DERRICK_BOUNTY,
+                                });
+                            }
+                        }
+                    } else {
+                        let fallback_owner = owners[best_team as usize];
+                        if let Some(ps) = self.players.get_mut(fallback_owner as usize) {
+                            ps.credits += OIL_DERRICK_CAPTURE_BOUNTY;
+                        }
+                        self.fx.credit_popups.push(CreditPopupEvent {
+                            pos: [bx, by + 2.5, bz],
+                            amount: OIL_DERRICK_CAPTURE_BOUNTY,
+                            player_id: fallback_owner,
+                            team: best_team,
+                            source: CREDIT_SOURCE_DERRICK_BOUNTY,
+                        });
+                    }
+
+                    // Emit tactical alerts for capturing team (and previous owning team if stolen)
+                    self.fx.alerts.push(TacticalAlertEvent {
+                        pos: [bx, by, bz],
+                        alert_kind: ALERT_KIND_DERRICK_CAPTURED,
+                        team: best_team,
+                        player_id: NEUTRAL_ID,
+                    });
+                    if prev_team != NEUTRAL_ID && prev_team != best_team {
+                        self.fx.alerts.push(TacticalAlertEvent {
+                            pos: [bx, by, bz],
+                            alert_kind: ALERT_KIND_DERRICK_CAPTURED,
+                            team: prev_team,
+                            player_id: NEUTRAL_ID,
+                        });
+                    }
                 }
             } else if best_cnt > 0 {
                 // Contested tie: hold current progress without decaying
@@ -3496,7 +4401,7 @@ impl World {
     }
 
     /// Synchronizes every active player's `passive_income_per_sec` with their team's owned
-    /// Oil Derricks (`+1.0 credit/s` to every player on the owning team per Oil Derrick).
+    /// Oil Derricks scaled sub-linearly by team size (`+3 cr/s` 1v1, `+2 cr/s` 2v2–4v4, `+1 cr/s` 5v5+).
     pub fn refresh_team_derrick_incomes(&mut self) {
         let mut derricks_by_team = [0u32; MAX_TEAMS];
         for bi in 0..self.buildings.len() {
@@ -3510,6 +4415,16 @@ impl World {
                 derricks_by_team[t] += 1;
             }
         }
+        let mut team_sizes = [0usize; MAX_TEAMS];
+        for p in &self.players {
+            let base = (p.passive_income_per_sec - p.derrick_income_bonus).max(0.0);
+            if base > 0.0 {
+                let t = p.team_id as usize;
+                if t < MAX_TEAMS {
+                    team_sizes[t] += 1;
+                }
+            }
+        }
         for p in &mut self.players {
             let base = (p.passive_income_per_sec - p.derrick_income_bonus).max(0.0);
             if base <= 0.0 {
@@ -3518,7 +4433,8 @@ impl World {
             }
             let t = p.team_id as usize;
             let bonus = if t < MAX_TEAMS {
-                (derricks_by_team[t] as f32) * OIL_DERRICK_INCOME_BONUS_PER_SEC
+                let per_derrick = oil_derrick_income_per_player(team_sizes[t].max(1));
+                (derricks_by_team[t] as f32) * per_derrick
             } else {
                 0.0
             };
@@ -3609,7 +4525,9 @@ impl World {
                         Some(UnitOrder::AttackEntity { target_id }) => *target_id,
                         _ => 0,
                     };
-                    *slot = acquire_and_plan_fire(i, tick, units, buildings, spatial, fow, forced);
+                    *slot = acquire_and_plan_fire_detailed(
+                        i, tick, units, buildings, spatial, fow, forced,
+                    );
                 });
         }
 
@@ -3620,43 +4538,87 @@ impl World {
                     Some(UnitOrder::AttackEntity { target_id }) => *target_id,
                     _ => 0,
                 };
-                *slot = acquire_and_plan_fire(i, tick, units, buildings, spatial, fow, forced);
+                *slot = acquire_and_plan_fire_detailed(
+                    i, tick, units, buildings, spatial, fow, forced,
+                );
             }
         }
 
-        // Update turret/aim headings (with 5.0 s Tank turret forward auto-center) & gather deterministic fire batch
+        // Update turret/aim headings (with 5.0 s Tank turret forward auto-center, Helicopter retreat
+        // nose-lock release, and LOF-blocked indicator) & gather deterministic fire batch
         let mut actions: Vec<FireAction> = Vec::new();
         for i in 0..n {
             let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
-            if let Some((aim_angle, maybe_action)) = self.combat_aim_scratch[i] {
-                self.units.no_target_ticks[i] = 0;
+            if let Some(plan) = self.combat_aim_scratch[i] {
+                let aim_angle = plan.aim_angle;
+                if plan.lof_blocked {
+                    self.units.flags[i] |= UNIT_FLAG_LOF_BLOCKED;
+                } else {
+                    self.units.flags[i] &= !UNIT_FLAG_LOF_BLOCKED;
+                }
+                self.units.last_combat_aim[i] = aim_angle;
+
                 if kind == UnitKind::Tank {
+                    self.units.no_target_ticks[i] = 0;
                     self.units.turret_heading[i] = turn_toward(
                         self.units.turret_heading[i],
                         aim_angle,
                         kind.turret_turn_rate() * SIM_TICK_DT,
                     );
                 } else if kind == UnitKind::Infantry {
+                    self.units.no_target_ticks[i] = 0;
                     // Infantry always face their combat target even when walking backwards or strafing!
                     self.units.hull_heading[i] = aim_angle;
                     self.units.turret_heading[i] = aim_angle;
                 } else if kind == UnitKind::Helicopter {
-                    // Helicopters rotate their nose (`hull_heading`) smoothly toward their target
-                    // to align rockets (±9°) and chin gun (±22.5°) while hovering or strafing!
-                    let new_h = turn_toward(
-                        self.units.hull_heading[i],
-                        aim_angle,
-                        kind.hull_turn_rate() * SIM_TICK_DT,
-                    );
-                    self.units.hull_heading[i] = new_h;
-                    self.units.turret_heading[i] = new_h;
+                    // Release nose-lock on retreat: if player ordered Move/Formation strictly > 90°
+                    // away from combat target (or actively flying > 130° away), let the Helicopter
+                    // turn forward and flee at full 10.5 speed instead of reverse-crawling at 45%!
+                    let retreating = match self.units.order_queue[i].front().copied() {
+                        Some(UnitOrder::Move { x, z } | UnitOrder::FormationSlot { x, z, .. }) => {
+                            let dx = x - self.units.pos_x[i];
+                            let dz = z - self.units.pos_z[i];
+                            if dx * dx + dz * dz > 2.25 {
+                                let ang_diff = wrap_angle(dz.atan2(dx) - aim_angle).abs();
+                                if self.units.heli_retreat_mode[i] != 0 || ang_diff > 2.27 {
+                                    self.units.heli_retreat_mode[i] = 1;
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                self.units.heli_retreat_mode[i] = 0;
+                                false
+                            }
+                        }
+                        _ => {
+                            self.units.heli_retreat_mode[i] = 0;
+                            false
+                        }
+                    };
+                    if retreating {
+                        self.units.no_target_ticks[i] = self.units.no_target_ticks[i].max(12);
+                    } else {
+                        self.units.no_target_ticks[i] = 0;
+                        // Helicopters rotate their nose (`hull_heading`) smoothly toward their target
+                        // to align rockets (±9°) and chin gun (±22.5°) while hovering or strafing!
+                        let new_h = turn_toward(
+                            self.units.hull_heading[i],
+                            aim_angle,
+                            kind.hull_turn_rate() * SIM_TICK_DT,
+                        );
+                        self.units.hull_heading[i] = new_h;
+                        self.units.turret_heading[i] = new_h;
+                    }
                 } else {
+                    self.units.no_target_ticks[i] = 0;
                     self.units.turret_heading[i] = aim_angle;
                 }
-                if let Some(act) = maybe_action {
+                if let Some(act) = plan.action {
                     actions.push(act);
                 }
             } else {
+                self.units.flags[i] &= !UNIT_FLAG_LOF_BLOCKED;
                 self.units.no_target_ticks[i] = self.units.no_target_ticks[i].saturating_add(1);
                 if kind == UnitKind::Tank && self.units.no_target_ticks[i] >= 100 {
                     let hull = self.units.hull_heading[i];
@@ -3668,6 +4630,8 @@ impl World {
                 }
             }
         }
+
+        let alerts_before_combat = self.fx.alerts.len();
 
         execute_fire_actions(
             &actions,
@@ -3691,6 +4655,45 @@ impl World {
             &mut self.counters,
         );
 
+        // Throttle high-frequency under-attack tactical alerts (5.0s = 100 ticks per player per type)
+        if self.fx.alerts.len() > alerts_before_combat {
+            const ALERT_COOLDOWN_TICKS: u32 = 100;
+            let raw_tail = self.fx.alerts.split_off(alerts_before_combat);
+            for ev in raw_tail {
+                let pid = ev.player_id as usize;
+                let keep = match ev.alert_kind {
+                    ALERT_KIND_BUILDING_UNDER_ATTACK => {
+                        if pid < MAX_PLAYERS
+                            && (self.last_bldg_alert_tick[pid] == 0
+                                || self.tick.saturating_sub(self.last_bldg_alert_tick[pid])
+                                    >= ALERT_COOLDOWN_TICKS)
+                        {
+                            self.last_bldg_alert_tick[pid] = self.tick.max(1);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    ALERT_KIND_UNIT_UNDER_ATTACK => {
+                        if pid < MAX_PLAYERS
+                            && (self.last_unit_alert_tick[pid] == 0
+                                || self.tick.saturating_sub(self.last_unit_alert_tick[pid])
+                                    >= ALERT_COOLDOWN_TICKS)
+                        {
+                            self.last_unit_alert_tick[pid] = self.tick.max(1);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => true,
+                };
+                if keep {
+                    self.fx.alerts.push(ev);
+                }
+            }
+        }
+
         cleanup_destroyed_entities(
             &mut self.units,
             &mut self.buildings,
@@ -3704,13 +4707,13 @@ impl World {
     }
 
     fn step_economy_production_victory(&mut self, dt: f32) {
-        // 1. Fixed passive income (+10 credits/s base + 1 credit/s per team-owned Oil Derrick)
+        // 1. Fixed passive income (+10 credits/s base + sub-linear Oil Derrick bonus)
         self.refresh_team_derrick_incomes();
         for p in &mut self.players {
             p.credits += p.passive_income_per_sec * dt;
         }
 
-        // 2. Production building queues & unit spawning
+        // 2. Production building queues & unit spawning (weighted supply cap)
         struct TrainedSpawn {
             bkind: BuildingKind,
             kind: UnitKind,
@@ -3722,6 +4725,17 @@ impl World {
             rz: f32,
         }
         let mut spawns: Vec<TrainedSpawn> = Vec::new();
+        let mut live_supply_by_player = vec![0u32; self.players.len()];
+        for ui in 0..self.units.len() {
+            if (self.units.flags[ui] & UNIT_FLAG_ALIVE) != 0 {
+                let o = self.units.owner[ui] as usize;
+                if o < live_supply_by_player.len() {
+                    let k = UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Infantry);
+                    live_supply_by_player[o] += k.supply_cost();
+                }
+            }
+        }
+
         for bi in 0..self.buildings.len() {
             if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
                 || (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0
@@ -3740,15 +4754,20 @@ impl World {
 
             self.buildings.queue[bi].progress_sec += dt;
             if self.buildings.queue[bi].progress_sec >= unit_kind.build_time_sec() {
-                let under_cap = self
-                    .players
-                    .get(owner as usize)
-                    .is_some_and(|p| p.unit_count < p.unit_cap);
+                let unit_supply = unit_kind.supply_cost();
+                let under_cap = self.players.get(owner as usize).is_some_and(|p| {
+                    live_supply_by_player[owner as usize] + unit_supply <= p.unit_cap as u32
+                });
                 if under_cap {
+                    live_supply_by_player[owner as usize] += unit_supply;
                     self.buildings.queue[bi].items.remove(0);
                     self.buildings.queue[bi].progress_sec = 0.0;
                     if self.buildings.queue[bi].items.is_empty() {
                         self.buildings.flags[bi] &= !BLDG_FLAG_PRODUCING;
+                    }
+                    // Release queued supply now; `spawn_match_unit` adds live supply immediately below
+                    if let Some(ps) = self.players.get_mut(owner as usize) {
+                        ps.unit_count = ps.unit_count.saturating_sub(unit_supply as u16);
                     }
                     spawns.push(TrainedSpawn {
                         bkind,
@@ -3803,13 +4822,15 @@ impl World {
             }
         }
 
-        // 3. Automatic Engineer Respawn (DESIGN.md Section 2):
-        // If a player has 0 Engineers and 0 Barracks, respawn a free Engineer at the safest
-        // surviving teammate Barracks after ENGINEER_RESPAWN_COOLDOWN_SEC.
+        // 3. Automatic Engineer Respawn (DESIGN.md Section 2 + Fallback Soft-Lock Protection):
+        // If a player has 0 Engineers and 0 Barracks:
+        //   - First check surviving teammate Barracks (12.0s cooldown)
+        //   - Fallback to any surviving friendly (own or teammate) Factory or Helipad (18.0s cooldown)
         let p_len = self.players.len();
         let mut eng_counts = vec![0u32; p_len];
         let mut own_barracks = vec![0u32; p_len];
         let mut team_barracks: Vec<Vec<usize>> = vec![Vec::new(); self.team_count as usize];
+        let mut team_fallback_prod: Vec<Vec<usize>> = vec![Vec::new(); self.team_count as usize];
 
         for ui in 0..self.units.len() {
             if (self.units.flags[ui] & UNIT_FLAG_ALIVE) != 0
@@ -3823,35 +4844,53 @@ impl World {
         }
 
         for bi in 0..self.buildings.len() {
-            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
-                && (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) == 0
-                && self.buildings.kind[bi] == BuildingKind::Barracks as u8
+            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+                || (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0
             {
-                let o = self.buildings.owner[bi] as usize;
-                let t = self.buildings.team[bi] as usize;
+                continue;
+            }
+            let bkind = BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
+            let o = self.buildings.owner[bi] as usize;
+            let t = self.buildings.team[bi] as usize;
+            if bkind == BuildingKind::Barracks {
                 if o < p_len {
                     own_barracks[o] += 1;
                 }
                 if t < team_barracks.len() {
                     team_barracks[t].push(bi);
                 }
+            } else if matches!(bkind, BuildingKind::Factory | BuildingKind::Helipad)
+                && t < team_fallback_prod.len()
+            {
+                team_fallback_prod[t].push(bi);
             }
         }
 
-        let mut respawns: Vec<(u8, u8, u8, f32, f32)> = Vec::new();
+        let mut respawns: Vec<(u8, u8, BuildingKind, u8, f32, f32)> = Vec::new();
+        let cx = self.terrain.width as f32 * 0.5;
+        let cz = self.terrain.height as f32 * 0.5;
         for pid in 0..p_len {
             if self.players[pid].passive_income_per_sec <= 0.0 {
                 continue;
             }
             let tid = self.players[pid].team_id as usize;
             if eng_counts[pid] == 0 && own_barracks[pid] == 0 {
-                if tid < team_barracks.len() && !team_barracks[tid].is_empty() {
+                let candidate = if tid < team_barracks.len() && !team_barracks[tid].is_empty() {
+                    Some((&team_barracks[tid], ENGINEER_RESPAWN_COOLDOWN_SEC))
+                } else if tid < team_fallback_prod.len() && !team_fallback_prod[tid].is_empty() {
+                    Some((
+                        &team_fallback_prod[tid],
+                        ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC,
+                    ))
+                } else {
+                    None
+                };
+
+                if let Some((pool, cooldown_sec)) = candidate {
                     self.players[pid].engineer_respawn_timer += dt;
-                    if self.players[pid].engineer_respawn_timer >= ENGINEER_RESPAWN_COOLDOWN_SEC {
-                        // Pick rear-most/safest teammate Barracks (farthest from map center)
-                        let cx = self.terrain.width as f32 * 0.5;
-                        let cz = self.terrain.height as f32 * 0.5;
-                        let best_bi = *team_barracks[tid]
+                    if self.players[pid].engineer_respawn_timer >= cooldown_sec {
+                        // Pick rear-most/safest friendly structure (farthest from map center)
+                        let best_bi = *pool
                             .iter()
                             .max_by(|&&a, &&b| {
                                 let da = (self.buildings.pos_x[a] - cx).powi(2)
@@ -3861,30 +4900,43 @@ impl World {
                                 da.total_cmp(&db)
                             })
                             .unwrap();
+                        let bkind = BuildingKind::from_u8(self.buildings.kind[best_bi])
+                            .unwrap_or(BuildingKind::Barracks);
                         let bx = self.buildings.pos_x[best_bi];
                         let bz = self.buildings.pos_z[best_bi];
                         let bteam = self.buildings.team[best_bi];
-                        respawns.push((self.players[pid].team_id, pid as u8, bteam, bx, bz));
+                        respawns.push((self.players[pid].team_id, pid as u8, bkind, bteam, bx, bz));
                         self.players[pid].engineer_respawn_timer = 0.0;
                     }
+                } else {
+                    self.players[pid].engineer_respawn_timer = 0.0;
                 }
             } else {
                 self.players[pid].engineer_respawn_timer = 0.0;
             }
         }
 
-        for (team, owner, bteam, bx, bz) in respawns {
+        for (team, owner, bkind, bteam, bx, bz) in respawns {
             let (sx, sz, door_heading) = self.find_building_door_spawn(
-                BuildingKind::Barracks,
+                bkind,
                 bteam,
                 bx,
                 bz,
                 UnitKind::Engineer,
                 team,
             );
+            let sy = self.terrain.sample_height(sx, sz);
             self.spawn_match_unit(UnitKind::Engineer, team, owner, sx, sz, door_heading);
             self.counters.engineer_respawns += 1;
+            self.fx.alerts.push(TacticalAlertEvent {
+                pos: [sx, sy, sz],
+                alert_kind: ALERT_KIND_ENGINEER_RESPAWNED,
+                team,
+                player_id: owner,
+            });
         }
+
+        self.sync_player_supply_counts();
 
         // 4. Victory condition (DESIGN.md Section 2):
         // A team wins when ALL enemy production buildings (Barracks, Factory, Helipad) are destroyed.
@@ -3938,6 +4990,37 @@ impl World {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Paid Repair Helper (18% proportional cost, 50% speed free when broke < 50 cr)
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn apply_paid_repair_hp(
+    players: &mut [PlayerState],
+    owner: u8,
+    credit_cost: u16,
+    max_hp: f32,
+    nominal_hp: f32,
+    remaining_missing: f32,
+) -> f32 {
+    if remaining_missing <= 0.0 || nominal_hp <= 0.0 {
+        return 0.0;
+    }
+    let full_gain = nominal_hp.min(remaining_missing);
+    if credit_cost == 0 {
+        return full_gain;
+    }
+    let cost_per_hp = REPAIR_COST_RATIO * (credit_cost as f32) / max_hp.max(1.0);
+    let tick_cost = full_gain * cost_per_hp;
+    if let Some(ps) = players.get_mut(owner as usize) {
+        if ps.credits >= REPAIR_BROKE_CREDITS_THRESHOLD && ps.credits >= tick_cost {
+            ps.credits -= tick_cost;
+            return full_gain;
+        }
+    }
+    (nominal_hp * REPAIR_BROKE_SPEED_MULT).min(remaining_missing)
 }
 
 // ---------------------------------------------------------------------------
@@ -4162,7 +5245,7 @@ fn step_single_match_unit(
     let max_x = terrain.width as f32 - 2.0;
     let max_z = terrain.height as f32 - 2.0;
 
-    if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_GARRISONED) != 0 {
+    if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
         return UnitStepOut {
             pos_x,
             pos_y: units.pos_y[i],
@@ -4235,12 +5318,34 @@ fn step_single_match_unit(
                     base_standoff
                 }
             }
+            Some(UnitOrder::RepairUnit { .. }) => {
+                // Clean non-vibrating standoff outside Tank separation radius (1.25 + 0.55 = 1.80, sep ~2.57);
+                // matches work reach (3.9) once working so Engineer halts immediately on first repair tick!
+                if is_working {
+                    3.9
+                } else {
+                    3.0
+                }
+            }
+            Some(UnitOrder::RepairAtBuilding { building_id }) => {
+                // Approach Factory front door closely if slot is open; wait politely outside if another Tank is inside
+                let slot_busy = buildings
+                    .index_of(building_id)
+                    .is_some_and(|bi| buildings.reloading_heli_id[bi] != 0);
+                if slot_busy {
+                    3.4
+                } else {
+                    1.8
+                }
+            }
             Some(UnitOrder::Garrison { .. }) => 3.5,
             Some(UnitOrder::CollectScrap { .. }) => 2.5,
-            Some(UnitOrder::HelipadReload { .. }) => {
-                // Once actively reloading on the pad, hold completely steady inside 3.2 tiles;
-                // otherwise fly smoothly to within 1.6 tiles of pad center.
-                if units.reload_progress[i] > 0.0 {
+            Some(UnitOrder::HelipadReload { helipad_id }) => {
+                let slot_busy = buildings.index_of(helipad_id).is_some_and(|bi| {
+                    let slot = buildings.reloading_heli_id[bi];
+                    slot != 0 && slot != units.ids[i]
+                });
+                if units.reload_progress[i] > 0.0 || slot_busy {
                     3.2
                 } else {
                     1.6
@@ -4261,12 +5366,16 @@ fn step_single_match_unit(
         if dist_sq <= effective_stop_r * effective_stop_r {
             if matches!(
                 front_order,
-                Some(UnitOrder::Build { .. } | UnitOrder::RepairOrAssist { .. })
+                Some(
+                    UnitOrder::Build { .. }
+                        | UnitOrder::RepairOrAssist { .. }
+                        | UnitOrder::RepairUnit { .. }
+                )
             ) && dist_sq > 1e-4
             {
-                // Halt cleanly with vel = 0 and face the structure being constructed/repaired/captured
-                let face_bldg = dz.atan2(dx);
-                hull = turn_toward(hull, face_bldg, kind.hull_turn_rate() * dt);
+                // Halt cleanly with vel = 0 and face the structure or Tank being worked on
+                let face_target = dz.atan2(dx);
+                hull = turn_toward(hull, face_target, kind.hull_turn_rate() * dt);
                 reached_goal = true;
                 flags &= !UNIT_FLAG_MOVING;
             } else if let Some(slot_facing) = formation_facing {
@@ -4298,7 +5407,7 @@ fn step_single_match_unit(
                         return;
                     }
                     let of = units.flags[oi];
-                    if (of & UNIT_FLAG_ALIVE) == 0 || (of & UNIT_FLAG_GARRISONED) != 0 {
+                    if (of & UNIT_FLAG_ALIVE) == 0 || (of & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                         return;
                     }
                     if (of & UNIT_FLAG_MOVING) != 0 {
@@ -4493,7 +5602,7 @@ fn step_single_match_unit(
                         return;
                     }
                     let of = units.flags[oi];
-                    if (of & UNIT_FLAG_ALIVE) == 0 || (of & UNIT_FLAG_GARRISONED) != 0 {
+                    if (of & UNIT_FLAG_ALIVE) == 0 || (of & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                         return;
                     }
                     let kind_o = UnitKind::from_u8(units.kind[oi]).unwrap_or(UnitKind::Infantry);
@@ -4809,7 +5918,7 @@ fn step_single_match_unit(
                             return;
                         }
                         let of = units.flags[oi];
-                        if (of & UNIT_FLAG_ALIVE) == 0 || (of & UNIT_FLAG_GARRISONED) != 0 {
+                        if (of & UNIT_FLAG_ALIVE) == 0 || (of & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                             return;
                         }
                         let ko = UnitKind::from_u8(units.kind[oi]).unwrap_or(UnitKind::Infantry);
@@ -4893,8 +6002,15 @@ fn step_single_match_unit(
                     // along `desired_heading` (no vehicle-style U-turn overshoot).
                     let inf_combat_facing =
                         kind == UnitKind::Infantry && units.no_target_ticks[i] < 12;
-                    let heli_combat_facing =
-                        kind == UnitKind::Helicopter && units.no_target_ticks[i] < 12;
+                    let heli_retreating = kind == UnitKind::Helicopter
+                        && units.heli_retreat_mode[i] != 0
+                        && matches!(
+                            front_order,
+                            Some(UnitOrder::Move { .. } | UnitOrder::FormationSlot { .. })
+                        );
+                    let heli_combat_facing = kind == UnitKind::Helicopter
+                        && units.no_target_ticks[i] < 12
+                        && !heli_retreating;
                     let pre_heading_err = wrap_angle(desired_heading - hull).abs();
                     let pivoting_in_place = is_formation_slot
                         && matches!(kind, UnitKind::Tank | UnitKind::Helicopter)
@@ -4979,7 +6095,7 @@ fn step_single_match_unit(
                                 return;
                             }
                             let of = units.flags[oi];
-                            if (of & UNIT_FLAG_ALIVE) == 0 || (of & UNIT_FLAG_GARRISONED) != 0 {
+                            if (of & UNIT_FLAG_ALIVE) == 0 || (of & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                                 return;
                             }
                             let ko = UnitKind::from_u8(units.kind[oi]).unwrap_or(UnitKind::Infantry);
@@ -5259,7 +6375,7 @@ fn step_single_demo_unit(
     let max_x = terrain.width as f32 - 2.0;
     let max_z = terrain.height as f32 - 2.0;
 
-    if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_GARRISONED) != 0 {
+    if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
         return UnitStepOut {
             pos_x,
             pos_y: units.pos_y[i],

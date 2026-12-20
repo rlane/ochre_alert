@@ -31,11 +31,28 @@ pub const NEUTRAL_ID: u8 = 255;
 /// Fixed passive credit income per player (credits/sec, DESIGN.md Section 3).
 pub const PASSIVE_INCOME_PER_SEC: f32 = 10.0;
 
-/// Additional passive income granted to EVERY player on a team per owned Oil Derrick (credits/sec).
+/// Default per-player Oil Derrick passive income bonus (16v16 / >4 players per team).
+/// See [`oil_derrick_income_per_player`] for sub-linear team-size scaling (`+3 / +2 / +1 cr/s`).
 pub const OIL_DERRICK_INCOME_BONUS_PER_SEC: f32 = 1.0;
 
-/// Cooperative Engineer capture duration for an Oil Derrick (60.0 engineer-seconds = 1,200 ticks solo).
-pub const OIL_DERRICK_CAPTURE_SEC: f32 = 60.0;
+/// One-time credit bounty awarded on Oil Derrick capture completion (split across distinct contributing owners).
+pub const OIL_DERRICK_CAPTURE_BOUNTY: f32 = 250.0;
+
+/// Per-player Oil Derrick passive income bonus (credits/sec per owned Derrick) scaled sub-linearly
+/// by team size (`players_per_team`): `+3 cr/s` (1v1), `+2 cr/s` (2v2–4v4), `+1 cr/s` (5v5+).
+#[inline]
+pub const fn oil_derrick_income_per_player(players_per_team: usize) -> f32 {
+    if players_per_team <= 1 {
+        3.0
+    } else if players_per_team <= 4 {
+        2.0
+    } else {
+        1.0
+    }
+}
+
+/// Cooperative Engineer capture duration for an Oil Derrick (40.0 engineer-seconds = 800 ticks solo).
+pub const OIL_DERRICK_CAPTURE_SEC: f32 = 40.0;
 
 /// Ticks (5 s at 20 Hz) that Oil Derrick capture progress holds after all capturing Engineers leave.
 pub const OIL_DERRICK_CAPTURE_HOLD_TICKS: u16 = 100;
@@ -46,8 +63,32 @@ pub const OIL_DERRICK_CAPTURE_DECAY_PER_SEC: f32 = 1.0 / 30.0;
 /// Starting credits per player (enough to immediately order a Barracks).
 pub const STARTING_CREDITS: f32 = 1500.0;
 
-/// Default per-player unit cap (scales cleanly for 32-player matches).
-pub const DEFAULT_UNIT_CAP: u16 = 50;
+/// Default per-player weighted supply cap (small lobbies `<= 4` players/team).
+pub const DEFAULT_UNIT_CAP: u16 = 120;
+
+/// Solo Engineer building repair rate (HP/s; cooperative scaling `1.0 + 0.7 * (n - 1)`).
+pub const ENGINEER_BUILDING_REPAIR_HP_PER_SEC: f32 = 75.0;
+
+/// Solo Engineer field repair rate for friendly Tanks (HP/s; capped at 50% max HP).
+pub const ENGINEER_TANK_REPAIR_HP_PER_SEC: f32 = 28.0;
+
+/// Maximum HP ratio an Engineer can field-repair a Tank up to (`50%` of `max_hp`).
+pub const ENGINEER_TANK_REPAIR_HP_CAP_RATIO: f32 = 0.50;
+
+/// Factory interior vehicle repair rate for docked Tanks (HP/s, up to 100% HP).
+pub const FACTORY_REPAIR_HP_PER_SEC: f32 = 70.0;
+
+/// Helipad interior aircraft repair rate for docked Helicopters (HP/s, up to 100% HP).
+pub const HELIPAD_REPAIR_HP_PER_SEC: f32 = 50.0;
+
+/// Proportional credit cost for repairing a full HP bar (`18%` of structure/vehicle credit cost).
+pub const REPAIR_COST_RATIO: f32 = 0.18;
+
+/// Minimum credit balance required to pay full-speed repair cost; below this, repair continues at 50% speed for free.
+pub const REPAIR_BROKE_CREDITS_THRESHOLD: f32 = 50.0;
+
+/// Speed multiplier for free repair when the repairing player has `< 50` credits or cannot afford the tick cost.
+pub const REPAIR_BROKE_SPEED_MULT: f32 = 0.50;
 
 /// Refund ratio for canceling an incomplete construction site (75% of unbuilt value).
 pub const BUILD_CANCEL_REFUND_RATIO: f32 = 0.75;
@@ -73,6 +114,9 @@ pub const FORTIFY_DAMAGE_MULT: f32 = 0.34;
 /// Damage multiplier while Infantry is in Forest or Civilian Building cover.
 pub const COVER_DAMAGE_MULT: f32 = 0.60;
 
+/// Minimum combined damage multiplier floor when stacking Fortify + Forest/Garrison cover.
+pub const MIN_COVER_FORTIFY_DAMAGE_MULT: f32 = 0.28;
+
 /// Duration (seconds) a stealthed Infantry stays revealed after firing.
 pub const STEALTH_FIRE_REVEAL_SEC: f32 = 2.5;
 
@@ -81,6 +125,9 @@ pub const STEALTH_DETECT_RADIUS: f32 = 3.2;
 
 /// Cooldown (seconds) before an eliminated player auto-respawns an Engineer at a teammate Barracks.
 pub const ENGINEER_RESPAWN_COOLDOWN_SEC: f32 = 12.0;
+
+/// Fallback cooldown (seconds) when auto-respawning an Engineer at a surviving friendly Factory or Helipad.
+pub const ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC: f32 = 18.0;
 
 /// Engineer channel duration to salvage a scrap pile (seconds).
 pub const ENGINEER_SALVAGE_SEC: f32 = 1.5;
@@ -113,6 +160,12 @@ pub const UNIT_FLAG_LOW_AMMO: u32 = 0x0200;
 pub const UNIT_FLAG_WORKING: u32 = 0x0400;
 pub const UNIT_FLAG_AUTO_REPAIR: u32 = 0x0800;
 pub const UNIT_FLAG_AUTO_SCRAP: u32 = 0x1000;
+/// Infantry Hold-Fire / Ambush mode: suppresses auto-acquire (explicit `AttackEntity` still fires).
+pub const UNIT_FLAG_HOLD_FIRE: u32 = 0x2000;
+/// Set when a unit has a valid in-range target and ready weapon cooldown, but holds fire strictly due to friendly-fire LOF check.
+pub const UNIT_FLAG_LOF_BLOCKED: u32 = 0x4000;
+/// Set when a Tank or Helicopter is docked inside a Factory or Helipad for full-HP repair/reload (hidden & untargetable).
+pub const UNIT_FLAG_DOCKED: u32 = 0x8000;
 
 // ---------------------------------------------------------------------------
 // Building Status Bitflags (ABI v1 / v2, low 16 bits)
@@ -126,6 +179,8 @@ pub const BLDG_FLAG_RUINED: u16 = 0x0010;
 pub const BLDG_FLAG_SELECTED: u16 = 0x0020;
 /// Set on an `OilDerrick` while an Engineer team has active capture progress (`> 0.0`).
 pub const BLDG_FLAG_CAPTURING: u16 = 0x0040;
+/// Set on a completed `Factory` or `Helipad` while servicing/repairing a docked vehicle inside.
+pub const BLDG_FLAG_REPAIRING_UNIT: u16 = 0x0080;
 
 // ---------------------------------------------------------------------------
 // Scrap & Projectile Flags (ABI v1 / v2)
@@ -191,6 +246,17 @@ impl UnitKind {
             Self::Infantry => 80,
             Self::Tank => 400,
             Self::Helicopter => 650,
+        }
+    }
+
+    /// Weighted supply cost toward per-player `unit_cap` (Engineer=1, Infantry=1, Tank=3, Helicopter=4).
+    #[inline]
+    pub const fn supply_cost(self) -> u32 {
+        match self {
+            Self::Engineer => 1,
+            Self::Infantry => 1,
+            Self::Tank => 3,
+            Self::Helicopter => 4,
         }
     }
 
@@ -575,12 +641,13 @@ impl MatchConfig {
     pub fn symmetric(seed: u64, player_count: u8, team_count: u8) -> Self {
         let teams = team_count.clamp(2, MAX_TEAMS as u8);
         let players_n = player_count.clamp(teams, MAX_PLAYERS as u8);
-        let unit_cap = if players_n <= 8 {
-            60
-        } else if players_n <= 16 {
-            50
+        let players_per_team = (players_n as usize).div_ceil(teams as usize);
+        let unit_cap = if players_per_team <= 4 {
+            120
+        } else if players_per_team <= 8 {
+            100
         } else {
-            45
+            90
         };
 
         let mut players = Vec::with_capacity(players_n as usize);
@@ -672,9 +739,13 @@ pub enum UnitOrder {
     Garrison { building_id: u32 },
     Build { kind: BuildingKind, x: f32, z: f32 },
     RepairOrAssist { building_id: u32 },
+    /// Engineer field-repairs a friendly damaged Tank up to 50% max HP.
+    RepairUnit { unit_id: u32 },
     CollectScrap { scrap_id: u32 },
     AreaCollectScrap { center_x: f32, center_z: f32, radius: f32 },
     HelipadReload { helipad_id: u32 },
+    /// Tank docks inside a friendly completed Factory (or Helicopter inside Helipad) for 100% HP repair.
+    RepairAtBuilding { building_id: u32 },
 }
 
 /// Validated gameplay command shared across `rts-sim`, `rts-proto`, `rts-server`, `rts-ai`, and `rts-wasm`.
@@ -834,13 +905,45 @@ pub struct UnitDeathEvent {
     pub team: u8,
 }
 
-/// Per-tick queue of fire-and-forget combat & explosion FX events.
+/// Source kind for floating credit popup FX events (`FX_KIND_CREDIT_POPUP`).
+pub const CREDIT_SOURCE_SCRAP: u8 = 0;
+pub const CREDIT_SOURCE_DERRICK_BOUNTY: u8 = 1;
+
+/// One-shot floating credit award FX event (scrap salvage `+$200`/`+$325` or Oil Derrick capture `+$250`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CreditPopupEvent {
+    pub pos: [f32; 3],
+    pub amount: f32,
+    pub player_id: u8,
+    pub team: u8,
+    pub source: u8,
+}
+
+/// Alert kind constants for tactical Space-jump alerts (`FX_KIND_TACTICAL_ALERT`).
+pub const ALERT_KIND_DERRICK_CAPTURED: u8 = 0;
+pub const ALERT_KIND_ENGINEER_RESPAWNED: u8 = 1;
+pub const ALERT_KIND_BUILDING_UNDER_ATTACK: u8 = 2;
+pub const ALERT_KIND_UNIT_UNDER_ATTACK: u8 = 3;
+
+/// One-shot tactical alert event for Space jump-to-last-alert UX.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TacticalAlertEvent {
+    pub pos: [f32; 3],
+    pub alert_kind: u8,
+    pub team: u8,
+    /// Specific affected player ID (`0..31`), or `NEUTRAL_ID` (`255`) for team-wide alerts.
+    pub player_id: u8,
+}
+
+/// Per-tick queue of fire-and-forget combat, economy, alert, and explosion FX events.
 #[derive(Debug, Clone, Default)]
 pub struct WorldFxQueue {
     pub shots: Vec<ShotFxEvent>,
     pub ballistics: Vec<FireBallisticEvent>,
     pub impacts: Vec<ImpactEvent>,
     pub unit_deaths: Vec<UnitDeathEvent>,
+    pub credit_popups: Vec<CreditPopupEvent>,
+    pub alerts: Vec<TacticalAlertEvent>,
 }
 
 impl WorldFxQueue {
@@ -849,6 +952,8 @@ impl WorldFxQueue {
         self.ballistics.clear();
         self.impacts.clear();
         self.unit_deaths.clear();
+        self.credit_popups.clear();
+        self.alerts.clear();
     }
 }
 

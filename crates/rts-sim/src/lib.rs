@@ -21,8 +21,8 @@ pub mod wall_pathing;
 
 pub use abi::{
     CommandRingBuffer, CommandType, DoubleBufferedSnapshots, RenderSnapshotBuffer, SimCommand,
-    ABI_VERSION, FX_KIND_BUILDING_COLLAPSE, FX_KIND_IMPACT_EXPLOSION, FX_KIND_ORDNANCE_LAUNCH,
-    FX_KIND_SHOT_TRACER, FX_KIND_UNIT_DEATH,
+    ABI_VERSION, FX_KIND_BUILDING_COLLAPSE, FX_KIND_CREDIT_POPUP, FX_KIND_IMPACT_EXPLOSION,
+    FX_KIND_ORDNANCE_LAUNCH, FX_KIND_SHOT_TRACER, FX_KIND_TACTICAL_ALERT, FX_KIND_UNIT_DEATH,
 };
 pub use checkpoint::{WorldCheckpoint, CHECKPOINT_MAGIC, CHECKPOINT_VERSION};
 pub use fow::FowSystem;
@@ -44,14 +44,22 @@ pub use terrain::{
     SpawnRegion, TerrainGrid,
 };
 pub use types::{
-    BuildingKind, FireBallisticEvent, FowState, ImpactEvent, MapBiome, MatchConfig, MatchStatus,
-    MechanicsCounters, PlayerCommand, PlayerSlotConfig, PlayerState, ProductionQueue,
-    ProjectileKind, ShotFxEvent, TerrainCell, UnitDeathEvent, UnitKind, UnitOrder, WorldFxQueue,
-    BLDG_FLAG_CAPTURING, DEFAULT_DEMO_UNITS, DEFAULT_MAP_HEIGHT, DEFAULT_MAP_WIDTH,
-    DEFAULT_UNIT_CAP, ENGINEER_RESPAWN_COOLDOWN_SEC, HELIPAD_RELOAD_SEC, HELI_HOVER_ALTITUDE,
-    HELI_MAX_ROCKETS, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID, OIL_DERRICK_CAPTURE_SEC,
-    OIL_DERRICK_INCOME_BONUS_PER_SEC, PARALLEL_ENABLED, PASSIVE_INCOME_PER_SEC, SIM_TICK_DT,
-    SIM_TICK_HZ, STARTING_CREDITS,
+    oil_derrick_income_per_player, BuildingKind, CreditPopupEvent, FireBallisticEvent, FowState,
+    ImpactEvent, MapBiome, MatchConfig, MatchStatus, MechanicsCounters, PlayerCommand,
+    PlayerSlotConfig, PlayerState, ProductionQueue, ProjectileKind, ShotFxEvent,
+    TacticalAlertEvent, TerrainCell, UnitDeathEvent, UnitKind, UnitOrder, WorldFxQueue,
+    ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_DERRICK_CAPTURED, ALERT_KIND_ENGINEER_RESPAWNED,
+    ALERT_KIND_UNIT_UNDER_ATTACK, BLDG_FLAG_CAPTURING, BLDG_FLAG_REPAIRING_UNIT,
+    CREDIT_SOURCE_DERRICK_BOUNTY, CREDIT_SOURCE_SCRAP, DEFAULT_DEMO_UNITS, DEFAULT_MAP_HEIGHT,
+    DEFAULT_MAP_WIDTH, DEFAULT_UNIT_CAP, ENGINEER_BUILDING_REPAIR_HP_PER_SEC,
+    ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC, ENGINEER_RESPAWN_COOLDOWN_SEC,
+    ENGINEER_TANK_REPAIR_HP_CAP_RATIO, ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC,
+    HELIPAD_RELOAD_SEC, HELIPAD_REPAIR_HP_PER_SEC, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS,
+    MAX_PLAYERS, MAX_TEAMS, MIN_COVER_FORTIFY_DAMAGE_MULT, NEUTRAL_ID, OIL_DERRICK_CAPTURE_BOUNTY,
+    OIL_DERRICK_CAPTURE_SEC, OIL_DERRICK_INCOME_BONUS_PER_SEC, PARALLEL_ENABLED,
+    PASSIVE_INCOME_PER_SEC, REPAIR_BROKE_CREDITS_THRESHOLD, REPAIR_BROKE_SPEED_MULT,
+    REPAIR_COST_RATIO, SIM_TICK_DT, SIM_TICK_HZ, STARTING_CREDITS, UNIT_FLAG_DOCKED,
+    UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED,
 };
 
 #[cfg(test)]
@@ -330,9 +338,18 @@ mod tests {
         let sx = world.units.pos_x[0];
         let sz = world.units.pos_z[0];
 
-        // Order Engineer 0 to build a Barracks 12 tiles away: credits MUST NOT be deducted yet!
-        let build_x = sx + 12.0;
-        let build_z = sz;
+        // Order Engineer 0 to build a Barracks at a valid Open-ground spot ~12 tiles away: credits MUST NOT be deducted yet!
+        let (build_x, build_z) = (0..24)
+            .find_map(|step| {
+                let ang = (step as f32) * std::f32::consts::TAU / 24.0;
+                let tx = sx + ang.cos() * 12.0;
+                let tz = sz + ang.sin() * 12.0;
+                world
+                    .terrain
+                    .can_place_building(BuildingKind::Barracks, tx, tz)
+                    .then_some((tx, tz))
+            })
+            .expect("valid off-road Barracks build site near spawn");
         world.apply_player_command(PlayerCommand::BuildOrder {
             player_id: 0,
             engineer_id: eng0,
@@ -363,7 +380,7 @@ mod tests {
             building_id: barrack_id,
             shift_queue: false,
         });
-        for _ in 0..420 {
+        for _ in 0..520 {
             world.step();
             if let Some(bi) = world.buildings.index_of(barrack_id) {
                 if world.buildings.build_progress[bi] >= 1.0 {
@@ -2850,15 +2867,15 @@ mod balance_tests {
             shift_queue: false,
         });
 
-        // Step 600 ticks (30.0 s) -> ~50% progress, BLDG_FLAG_CAPTURING set, capture_team=0 in meta>>>24
-        for _ in 0..600 {
+        // Step 400 ticks (20.0 s) -> ~50% progress of 40s solo capture, BLDG_FLAG_CAPTURING set, capture_team=0 in meta>>>24
+        for _ in 0..400 {
             w.step();
         }
         let bi = w.buildings.index_of(did).unwrap();
         assert_eq!(w.buildings.team[bi], NEUTRAL_ID);
         assert!(
             (w.buildings.capture_progress[bi] - 0.5).abs() < 0.02,
-            "expected ~0.50 at 30s solo, got {}",
+            "expected ~0.50 at 20s solo, got {}",
             w.buildings.capture_progress[bi]
         );
         assert_ne!(w.buildings.flags[bi] & BLDG_FLAG_CAPTURING, 0);
@@ -2912,64 +2929,64 @@ mod balance_tests {
         assert_eq!(w.buildings.capture_team[bi], NEUTRAL_ID);
         assert_eq!(w.buildings.flags[bi] & BLDG_FLAG_CAPTURING, 0);
 
-        // Resume solo capture from 0.0 -> verify exact 1200 ticks (60.0s) completion
+        // Resume solo capture from 0.0 -> verify exact 800 ticks (40.0s) completion
         w.apply_player_command(PlayerCommand::RepairOrAssist {
             player_id: 0,
             engineer_ids: vec![eng],
             building_id: did,
             shift_queue: false,
         });
-        for _ in 0..1199 {
+        for _ in 0..799 {
             w.step();
         }
         assert_eq!(
             w.buildings.team[bi], NEUTRAL_ID,
-            "solo capture must not finish before 60.0s (tick 1199)"
+            "solo capture must not finish before 40.0s (tick 799)"
         );
         w.step();
         assert_eq!(
             w.buildings.team[bi], 0,
-            "solo capture must complete at exact 60.0s (tick 1200)"
+            "solo capture must complete at exact 40.0s (tick 800)"
         );
         assert_eq!(w.counters.derricks_captured, 1);
         assert_eq!(w.buildings.flags[bi] & BLDG_FLAG_CAPTURING, 0);
 
-        // 2. 3-Engineer cooperative capture -> exact 20.0s (400 ticks)!
-        let mut w3 = World::new_match(MatchConfig::skirmish_1v1(42));
-        let did3 = (0..w3.buildings.len())
-            .find(|&bi| w3.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
-            .map(|bi| w3.buildings.ids[bi])
+        // 2. 2-Engineer cooperative capture -> exact 20.0s (400 ticks)!
+        let mut w2 = World::new_match(MatchConfig::skirmish_1v1(42));
+        let did2 = (0..w2.buildings.len())
+            .find(|&bi| w2.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
+            .map(|bi| w2.buildings.ids[bi])
             .unwrap();
-        let bi3 = w3.buildings.index_of(did3).unwrap();
-        let (dx3, dz3) = (w3.buildings.pos_x[bi3], w3.buildings.pos_z[bi3]);
+        let bi2 = w2.buildings.index_of(did2).unwrap();
+        let (dx2, dz2) = (w2.buildings.pos_x[bi2], w2.buildings.pos_z[bi2]);
         let mut engs = Vec::new();
-        for &(ox, oz) in &[(-3.2_f32, 0.0_f32), (3.2, 0.0), (0.0, 3.2)] {
-            let (px, pz) = w3.terrain.find_nearest_footprint_passable(
+        for &(ox, oz) in &[(-3.2_f32, 0.0_f32), (3.2, 0.0)] {
+            let (px, pz) = w2.terrain.find_nearest_footprint_passable(
                 UnitKind::Engineer,
-                dx3 + ox,
-                dz3 + oz,
+                dx2 + ox,
+                dz2 + oz,
                 UnitKind::Engineer.footprint_clearance_margin(),
                 6,
             );
-            engs.push(w3.spawn_match_unit(UnitKind::Engineer, 0, 0, px, pz, 0.0));
+            engs.push(w2.spawn_match_unit(UnitKind::Engineer, 0, 0, px, pz, 0.0));
         }
-        w3.apply_player_command(PlayerCommand::RepairOrAssist {
+        w2.apply_player_command(PlayerCommand::RepairOrAssist {
             player_id: 0,
             engineer_ids: engs,
-            building_id: did3,
+            building_id: did2,
             shift_queue: false,
         });
         for _ in 0..399 {
-            w3.step();
+            w2.step();
         }
         assert_eq!(
-            w3.buildings.team[bi3], NEUTRAL_ID,
-            "3-Engineer capture must not finish before 20.0s (tick 399)"
+            w2.buildings.team[bi2], NEUTRAL_ID,
+            "2-Engineer capture must not finish before 20.0s (tick 399)"
         );
-        w3.step();
+        w2.step();
         assert_eq!(
-            w3.buildings.team[bi3], 0,
-            "3-Engineer capture must finish at exact 20.0s (tick 400)"
+            w2.buildings.team[bi2], 0,
+            "2-Engineer capture must finish at exact 20.0s (tick 400)"
         );
     }
 
@@ -3024,17 +3041,17 @@ mod balance_tests {
             w.step();
         }
         assert_eq!(w.buildings.team[bi], 0);
-        // EVERY player on Team 0 gets +1 credit/s; Team 1 stays at +10/s
-        assert!((w.players[0].passive_income_per_sec - 11.0).abs() < 1e-4);
-        assert!((w.players[2].passive_income_per_sec - 11.0).abs() < 1e-4);
+        // 2v2 (`players_per_team == 2 <= 4`): EVERY player on Team 0 gets +2 credit/s; Team 1 stays at +10/s
+        assert!((w.players[0].passive_income_per_sec - 12.0).abs() < 1e-4);
+        assert!((w.players[2].passive_income_per_sec - 12.0).abs() < 1e-4);
         assert!((w.players[1].passive_income_per_sec - 10.0).abs() < 1e-4);
         assert!((w.players[3].passive_income_per_sec - 10.0).abs() < 1e-4);
 
-        // HUD buffer publishes live +11/s
+        // HUD buffer publishes live +12/s
         let mut snaps = DoubleBufferedSnapshots::new(256, 128, 64, 64);
         snaps.publish(&w, 0.0);
         let hud_inc = f32::from_bits(snaps.front().hud[HUD_INCOME_PER_SEC]);
-        assert!((hud_inc - 11.0).abs() < 1e-4);
+        assert!((hud_inc - 12.0).abs() < 1e-4);
 
         // Move Team 0 Engineers away -> owned Oil Derrick still grants Team 0 local ~10-tile vision!
         w.apply_player_command(PlayerCommand::Move {
@@ -3076,8 +3093,8 @@ mod balance_tests {
         assert_eq!(w.buildings.team[bi], 1);
         assert!((w.players[0].passive_income_per_sec - 10.0).abs() < 1e-4);
         assert!((w.players[2].passive_income_per_sec - 10.0).abs() < 1e-4);
-        assert!((w.players[1].passive_income_per_sec - 11.0).abs() < 1e-4);
-        assert!((w.players[3].passive_income_per_sec - 11.0).abs() < 1e-4);
+        assert!((w.players[1].passive_income_per_sec - 12.0).abs() < 1e-4);
+        assert!((w.players[3].passive_income_per_sec - 12.0).abs() < 1e-4);
     }
 
     #[test]
@@ -3213,13 +3230,16 @@ mod balance_tests {
             .expect("starting Engineer");
         let eng_id = w.units.ids[eng_idx];
         let (sx, sz) = (w.units.pos_x[eng_idx], w.units.pos_z[eng_idx]);
-        let (bx, bz) = w.terrain.find_nearest_footprint_passable(
-            UnitKind::Tank,
-            sx + 8.0,
-            sz,
-            2.5,
-            10,
-        );
+        let (bx, bz) = (0..24)
+            .find_map(|step| {
+                let ang = (step as f32) * std::f32::consts::TAU / 24.0;
+                let tx = sx + ang.cos() * 10.0;
+                let tz = sz + ang.sin() * 10.0;
+                w.terrain
+                    .can_place_building(BuildingKind::Barracks, tx, tz)
+                    .then_some((tx, tz))
+            })
+            .expect("valid off-road Barracks build site near spawn");
         w.apply_player_command(PlayerCommand::BuildOrder {
             player_id: 0,
             engineer_id: eng_id,
@@ -3741,5 +3761,739 @@ mod balance_tests {
         }
         assert_eq!(w.units.rocket_count[w.units.index_of(heli_a).unwrap()], HELI_MAX_ROCKETS);
         assert_eq!(w.units.rocket_count[w.units.index_of(heli_b).unwrap()], HELI_MAX_ROCKETS);
+    }
+
+    #[test]
+    fn building_repair_rate_75hps_coop_scaling_credit_cost_and_broke_half_speed() {
+        // 1. Solo repair at 75 HP/s + 18% building cost per full HP bar
+        let mut w = new_open_arena(501);
+        w.players[0].passive_income_per_sec = 0.0;
+        w.players[0].credits = 500.0;
+        let bid = w.spawn_match_building(BuildingKind::Barracks, 0, 0, 120.0, 120.0, 1.0);
+        let bi = w.buildings.index_of(bid).unwrap();
+        w.buildings.hp[bi] = 2000.0; // missing 2000 / 4000 HP (50% bar)
+
+        let eng = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 124.2, 120.0, std::f32::consts::PI);
+        w.apply_player_command(PlayerCommand::RepairOrAssist {
+            player_id: 0,
+            engineer_ids: vec![eng],
+            building_id: bid,
+            shift_queue: false,
+        });
+        // Step 20 ticks (1.0s) -> expect +75.0 HP and cost = 0.18 * 1200 * (75/4000) = 4.05 credits
+        for _ in 0..20 {
+            w.step();
+        }
+        let bi = w.buildings.index_of(bid).unwrap();
+        let gained = w.buildings.hp[bi] - 2000.0;
+        assert!(
+            (gained - 75.0).abs() < 0.5,
+            "solo building repair should be 75 HP/s, got {gained:.2}"
+        );
+        let expected_cost = REPAIR_COST_RATIO * (BuildingKind::Barracks.credit_cost() as f32) * (gained / 4000.0);
+        let spent = 500.0 - w.players[0].credits;
+        assert!(
+            (spent - expected_cost).abs() < 0.1,
+            "expected repair cost {expected_cost:.3}, spent {spent:.3}"
+        );
+
+        // 2. Cooperative scaling (2 Engineers = 75 * 1.7 = 127.5 HP/s)
+        let eng2 = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 115.8, 120.0, 0.0);
+        w.apply_player_command(PlayerCommand::RepairOrAssist {
+            player_id: 0,
+            engineer_ids: vec![eng2],
+            building_id: bid,
+            shift_queue: false,
+        });
+        let hp_before_coop = w.buildings.hp[bi];
+        for _ in 0..20 {
+            w.step();
+        }
+        let coop_gained = w.buildings.hp[w.buildings.index_of(bid).unwrap()] - hp_before_coop;
+        assert!(
+            (coop_gained - 75.0 * 1.7).abs() < 1.0,
+            "2-Engineer coop repair should be 127.5 HP/s, got {coop_gained:.2}"
+        );
+
+        // 3. Broke player (< 50 credits) repairs at 50% speed for FREE (never locked out!)
+        w.players[0].credits = 20.0;
+        let hp_before_broke = w.buildings.hp[w.buildings.index_of(bid).unwrap()];
+        for _ in 0..20 {
+            w.step();
+        }
+        let broke_gained = w.buildings.hp[w.buildings.index_of(bid).unwrap()] - hp_before_broke;
+        assert!(
+            (broke_gained - 75.0 * 1.7 * 0.5).abs() < 1.0,
+            "broke player should repair at 50% speed (63.75 HP/s for 2 eng), got {broke_gained:.2}"
+        );
+        assert!(
+            (w.players[0].credits - 20.0).abs() < 1e-4,
+            "broke repair must be free, credits changed to {}",
+            w.players[0].credits
+        );
+    }
+
+    #[test]
+    fn weighted_supply_cap_costs_lobby_scaling_and_queued_supply_enforcement() {
+        use crate::abi::{HUD_UNIT_CAP, HUD_UNIT_COUNT};
+
+        assert_eq!(UnitKind::Engineer.supply_cost(), 1);
+        assert_eq!(UnitKind::Infantry.supply_cost(), 1);
+        assert_eq!(UnitKind::Tank.supply_cost(), 3);
+        assert_eq!(UnitKind::Helicopter.supply_cost(), 4);
+
+        // Lobby cap scaling by players_per_team
+        assert_eq!(MatchConfig::skirmish_1v1(1).unit_cap_per_player, 120);
+        assert_eq!(MatchConfig::symmetric(1, 8, 2).unit_cap_per_player, 120); // 4v4
+        assert_eq!(MatchConfig::symmetric(1, 10, 2).unit_cap_per_player, 100); // 5v5
+        assert_eq!(MatchConfig::symmetric(1, 16, 2).unit_cap_per_player, 100); // 8v8
+        assert_eq!(MatchConfig::match_8v8v8v8(1).unit_cap_per_player, 100); // 8 per team
+        assert_eq!(MatchConfig::match_16v16(1).unit_cap_per_player, 90); // 16 per team
+
+        let mut w = new_open_arena(502);
+        w.players[0].credits = 5000.0;
+        w.players[0].unit_cap = 10;
+        let fac = w.spawn_match_building(BuildingKind::Factory, 0, 0, 110.0, 120.0, 1.0);
+        let pad = w.spawn_match_building(BuildingKind::Helipad, 0, 0, 124.0, 120.0, 1.0);
+
+        w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 120.0, 0.0); // 3
+        w.spawn_match_unit(UnitKind::Infantry, 0, 0, 102.0, 120.0, 0.0); // +1 = 4
+        assert_eq!(w.player_supply_used(0), 4);
+        assert_eq!(w.player_unit_count(0), 4);
+
+        // Queue a Helicopter (+4 => 8/10)
+        w.apply_player_command(PlayerCommand::QueueUnit {
+            player_id: 0,
+            building_id: pad,
+            kind: UnitKind::Helicopter,
+        });
+        assert_eq!(w.player_supply_used(0), 8);
+        assert_eq!(w.players[0].unit_count, 8);
+
+        // Trying to queue a Tank (+3 => 11 > 10) MUST be rejected!
+        let creds_before = w.players[0].credits;
+        w.apply_player_command(PlayerCommand::QueueUnit {
+            player_id: 0,
+            building_id: fac,
+            kind: UnitKind::Tank,
+        });
+        assert_eq!(w.player_supply_used(0), 8);
+        assert_eq!(w.buildings.queue[w.buildings.index_of(fac).unwrap()].items.len(), 0);
+        assert!((w.players[0].credits - creds_before).abs() < 1e-4);
+
+        // HUD buffer reports exact weighted supply (8 / 10)
+        let mut snaps = DoubleBufferedSnapshots::new(64, 32, 16, 16);
+        snaps.publish(&w, 0.0);
+        assert_eq!(snaps.front().hud[HUD_UNIT_COUNT], 8);
+        assert_eq!(snaps.front().hud[HUD_UNIT_CAP], 10);
+
+        // Canceling the queued Helicopter releases its 4 supply -> now Tank (+3 => 7/10) succeeds!
+        w.apply_player_command(PlayerCommand::CancelQueue {
+            player_id: 0,
+            building_id: pad,
+            slot: 0,
+        });
+        assert_eq!(w.player_supply_used(0), 4);
+        w.apply_player_command(PlayerCommand::QueueUnit {
+            player_id: 0,
+            building_id: fac,
+            kind: UnitKind::Tank,
+        });
+        assert_eq!(w.player_supply_used(0), 7);
+    }
+
+    #[test]
+    fn helicopter_smart_rocket_discipline_retreat_nose_unlock_ballistic_lead_and_proximity_fuze() {
+        use std::f32::consts::PI;
+
+        // 1. Smart Rocket Discipline: Heli auto-engaging Infantry uses chin gun ONLY (0 rockets fired!)
+        let mut w = new_open_arena(503);
+        let heli = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 100.0, 120.0, 0.0);
+        let inf = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 112.0, 120.0, PI);
+        let inf_i = w.units.index_of(inf).unwrap();
+        w.units.hp[inf_i] = 500.0; // tanky dummy infantry
+        w.units.max_hp[inf_i] = 500.0;
+        for _ in 0..30 {
+            w.step();
+        }
+        assert_eq!(
+            w.units.rocket_count[w.units.index_of(heli).unwrap()],
+            HELI_MAX_ROCKETS,
+            "Helicopter must NOT auto-fire rockets at Infantry (chin gun only)"
+        );
+        assert!(
+            w.units.hp[w.units.index_of(inf).unwrap()] < 500.0,
+            "Helicopter chin gun should still damage Infantry"
+        );
+
+        // Explicit AttackEntity on Infantry DOES allow rockets!
+        w.apply_player_command(PlayerCommand::AttackEntity {
+            player_id: 0,
+            unit_ids: vec![heli],
+            target_id: inf,
+            shift_queue: false,
+        });
+        for _ in 0..20 {
+            w.step();
+        }
+        assert!(
+            w.units.rocket_count[w.units.index_of(heli).unwrap()] < HELI_MAX_ROCKETS,
+            "Explicit AttackEntity on Infantry should allow Helicopter rockets"
+        );
+
+        // 2. Release Nose-Lock on Retreat: fleeing 180° away from enemy Tank turns forward & runs at full speed!
+        let mut wr = new_open_arena(504);
+        let h_ret = wr.spawn_match_unit(UnitKind::Helicopter, 0, 0, 120.0, 120.0, 0.0);
+        let _enemy_tank = wr.spawn_match_unit(UnitKind::Tank, 1, 1, 134.0, 120.0, PI);
+        // Step 5 ticks so Heli locks onto enemy Tank to the East
+        for _ in 0..5 {
+            wr.step();
+        }
+        // Issue retreat Move order directly West (180° away from enemy Tank!)
+        wr.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![h_ret],
+            x: 60.0,
+            z: 120.0,
+            shift_queue: false,
+        });
+        // Step 60 ticks (3.0s): ~0.83s turn + ~2.17s full 10.5 speed >> reverse crawl (4.725 * 3 = 14.2 tiles)
+        for _ in 0..60 {
+            wr.step();
+        }
+        let hi = wr.units.index_of(h_ret).unwrap();
+        let fled_dist = 120.0 - wr.units.pos_x[hi];
+        let heading_err = crate::types::wrap_angle(wr.units.hull_heading[hi] - PI).abs();
+        assert!(
+            heading_err < 0.25,
+            "Retreating Helicopter should rotate nose forward toward West (err={heading_err:.2} rad)"
+        );
+        assert!(
+            fled_dist > 20.0,
+            "Retreating Helicopter should flee at full speed, not 45% reverse-crawl (fled={fled_dist:.2})"
+        );
+
+        // 3. 1st-Order Ballistic Velocity Lead for Tank shell vs moving target
+        let mut wl = new_open_arena(505);
+        let tank = wl.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 120.0, 0.0);
+        let mover = wl.spawn_match_unit(UnitKind::Tank, 1, 1, 126.0, 120.0, std::f32::consts::FRAC_PI_2);
+        let mi = wl.units.index_of(mover).unwrap();
+        wl.units.vel_x[mi] = 0.0;
+        wl.units.vel_z[mi] = 5.4; // moving South at full Tank speed
+        wl.refresh_spatial_and_fow();
+        let ti = wl.units.index_of(tank).unwrap();
+        let (lead_aim, _) = acquire_and_plan_fire(
+            ti,
+            wl.tick,
+            &wl.units,
+            &wl.buildings,
+            &wl.spatial,
+            &wl.fow,
+            0,
+        )
+        .expect("Tank should acquire moving enemy Tank");
+        assert!(
+            lead_aim > 0.08,
+            "Tank ballistic lead should aim ahead (+Z) of South-moving target, got aim={lead_aim:.4} rad"
+        );
+
+        // 4. 1.8-tile Proximity Fuze on Helicopter air-to-air rocket passing 1.65 tiles off-center of enemy Heli
+        let mut wp = new_open_arena(506);
+        let enemy_heli = wp.spawn_match_unit(UnitKind::Helicopter, 1, 1, 120.0, 121.65, PI);
+        let ehi = wp.units.index_of(enemy_heli).unwrap();
+        let ey = wp.units.pos_y[ehi];
+        let hp0 = wp.units.hp[ehi];
+        wp.projectiles.spawn_ordnance(ProjectileSpawn {
+            x: 115.0,
+            y: ey,
+            z: 120.0,
+            vx: 34.0,
+            vy: 0.0,
+            vz: 0.0,
+            kind: ProjectileKind::HeliRocket,
+            team: 0,
+            owner: 0,
+            source_id: 99999,
+            damage: 90.0,
+            splash_radius: crate::combat::HELI_ROCKET_SPLASH_RADIUS,
+            siege_mult: 1.15,
+            hits_air: true,
+            max_age_sec: 1.0,
+        });
+        for _ in 0..8 {
+            wp.step();
+        }
+        assert!(
+            wp.units.hp[wp.units.index_of(enemy_heli).unwrap()] < hp0,
+            "Heli air-to-air rocket passing within 1.8 tiles (1.65) must detonate via proximity fuze"
+        );
+    }
+
+    #[test]
+    fn infantry_cover_fortify_floor_hold_fire_ambush_and_unchanged_forest_speed() {
+        // 1. Forest speed MUST remain unchanged at 0.85!
+        assert!((TerrainCell::Forest.speed_multiplier(UnitKind::Infantry) - 0.85).abs() < 1e-6);
+        assert!((TerrainCell::Forest.speed_multiplier(UnitKind::Engineer) - 0.85).abs() < 1e-6);
+
+        // 2. Fortify (0.34) + Forest Cover (0.60) floors at 0.28 instead of 0.204
+        let mut w = new_open_arena(507);
+        let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 120.0, 0.0);
+        let ii = w.units.index_of(inf).unwrap();
+        w.units.flags[ii] |= UNIT_FLAG_FORTIFIED | UNIT_FLAG_STEALTH;
+        crate::combat::apply_unit_damage(&mut w.units, ii, 100.0);
+        let taken = 80.0 - w.units.hp[ii];
+        assert!(
+            (taken - 28.0).abs() < 1e-4,
+            "Fortify + Forest cover should floor damage multiplier at 0.28 (expected 28.0 dmg, got {taken:.3})"
+        );
+
+        // 3. Hold-Fire / Ambush toggle: suppresses auto-engage in forest while staying stealthed,
+        //    until toggled off OR given explicit AttackEntity!
+        let mut wa = new_open_arena(508);
+        for z in 115..=125 {
+            for x in 115..=125 {
+                wa.terrain.set_cell(x, z, TerrainCell::Forest, 1.0);
+            }
+        }
+        let ambush_inf = wa.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 120.0, 0.0);
+        let enemy = wa.spawn_match_unit(UnitKind::Infantry, 1, 1, 128.0, 120.0, std::f32::consts::PI);
+        wa.set_hold_fire(0, &[ambush_inf], Some(true));
+        let ai = wa.units.index_of(ambush_inf).unwrap();
+        assert_ne!(wa.units.flags[ai] & UNIT_FLAG_HOLD_FIRE, 0);
+
+        let enemy_hp0 = wa.units.hp[wa.units.index_of(enemy).unwrap()];
+        for _ in 0..30 {
+            wa.step();
+        }
+        assert_eq!(
+            wa.units.hp[wa.units.index_of(enemy).unwrap()],
+            enemy_hp0,
+            "Hold-Fire Infantry must NOT auto-engage enemy"
+        );
+        assert_eq!(
+            wa.units.flags[wa.units.index_of(ambush_inf).unwrap()] & crate::types::UNIT_FLAG_REVEALED,
+            0,
+            "Hold-Fire Infantry in forest must stay stealthed"
+        );
+
+        // Explicit AttackEntity DOES fire even with Hold-Fire enabled!
+        wa.apply_player_command(PlayerCommand::AttackEntity {
+            player_id: 0,
+            unit_ids: vec![ambush_inf],
+            target_id: enemy,
+            shift_queue: false,
+        });
+        for _ in 0..20 {
+            wa.step();
+        }
+        assert!(
+            wa.units.hp[wa.units.index_of(enemy).unwrap()] < enemy_hp0,
+            "Explicit AttackEntity should allow Hold-Fire Infantry to open fire"
+        );
+    }
+
+    #[test]
+    fn oil_derrick_sublinear_scaling_bounty_split_and_scrap_credit_popup_events() {
+        use crate::abi::{FX_END_X, FX_EVENT_STRIDE_WORDS, FX_META_PACKED, HUD_FX_EVENT_COUNT};
+
+        // 1. Sub-linear team-size scaling constants
+        assert_eq!(oil_derrick_income_per_player(1), 3.0);
+        assert_eq!(oil_derrick_income_per_player(2), 2.0);
+        assert_eq!(oil_derrick_income_per_player(4), 2.0);
+        assert_eq!(oil_derrick_income_per_player(5), 1.0);
+        assert_eq!(oil_derrick_income_per_player(16), 1.0);
+
+        // 2. 1v1 Derrick income is +3 cr/s & 2v2 split bounty (+$125 each to Player 0 & Player 2)
+        let mut w = World::new_match(MatchConfig::symmetric(42, 4, 2)); // 2v2: p0 & p2 on team 0
+        for p in &mut w.players {
+            p.credits = 1000.0;
+        }
+        let did = (0..w.buildings.len())
+            .find(|&bi| w.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
+            .map(|bi| w.buildings.ids[bi])
+            .unwrap();
+        let bi = w.buildings.index_of(did).unwrap();
+        let (dx, dz) = (w.buildings.pos_x[bi], w.buildings.pos_z[bi]);
+        let (e0x, e0z) = w.terrain.find_nearest_footprint_passable(
+            UnitKind::Engineer,
+            dx - 3.2,
+            dz,
+            UnitKind::Engineer.footprint_clearance_margin(),
+            6,
+        );
+        let (e2x, e2z) = w.terrain.find_nearest_footprint_passable(
+            UnitKind::Engineer,
+            dx + 3.2,
+            dz,
+            UnitKind::Engineer.footprint_clearance_margin(),
+            6,
+        );
+        let e0 = w.spawn_match_unit(UnitKind::Engineer, 0, 0, e0x, e0z, 0.0);
+        let e2 = w.spawn_match_unit(UnitKind::Engineer, 0, 2, e2x, e2z, std::f32::consts::PI);
+        w.apply_player_command(PlayerCommand::RepairOrAssist {
+            player_id: 0,
+            engineer_ids: vec![e0],
+            building_id: did,
+            shift_queue: false,
+        });
+        w.apply_player_command(PlayerCommand::RepairOrAssist {
+            player_id: 2,
+            engineer_ids: vec![e2],
+            building_id: did,
+            shift_queue: false,
+        });
+        let mut saw_bounty_p0 = false;
+        let mut saw_bounty_p2 = false;
+        let mut saw_derrick_alert = false;
+        for _ in 0..410 {
+            w.step();
+            for pop in &w.fx.credit_popups {
+                if pop.source == CREDIT_SOURCE_DERRICK_BOUNTY {
+                    assert!((pop.amount - 125.0).abs() < 1e-3);
+                    if pop.player_id == 0 {
+                        saw_bounty_p0 = true;
+                    }
+                    if pop.player_id == 2 {
+                        saw_bounty_p2 = true;
+                    }
+                }
+            }
+            for al in &w.fx.alerts {
+                if al.alert_kind == ALERT_KIND_DERRICK_CAPTURED && al.team == 0 {
+                    saw_derrick_alert = true;
+                }
+            }
+            if saw_bounty_p0 && saw_bounty_p2 {
+                break;
+            }
+        }
+        assert!(saw_bounty_p0 && saw_bounty_p2, "Split +$125 Derrick bounty must fire for both contributing owners");
+        assert!(saw_derrick_alert, "Derrick capture must emit tactical alert");
+        assert!((w.players[0].passive_income_per_sec - 12.0).abs() < 1e-4);
+
+        // 3. Scrap salvage emits FX_KIND_CREDIT_POPUP in RenderSnapshotBuffer!
+        let mut ws = new_open_arena(509);
+        let sid = ws.alloc_entity_id();
+        ws.scrap.spawn(sid, 122.0, 1.0, 120.0, 0.0, UnitKind::Tank); // $200 scrap
+        let eng = ws.spawn_match_unit(UnitKind::Engineer, 0, 0, 120.0, 120.0, 0.0);
+        ws.apply_player_command(PlayerCommand::CollectScrap {
+            player_id: 0,
+            engineer_ids: vec![eng],
+            scrap_id: sid,
+            x: 122.0,
+            z: 120.0,
+            radius: 12.0,
+            shift_queue: false,
+        });
+        let mut snaps = DoubleBufferedSnapshots::new(64, 32, 16, 16);
+        let mut saw_scrap_fx = false;
+        for _ in 0..50 {
+            ws.step();
+            if !ws.fx.credit_popups.is_empty() {
+                snaps.publish(&ws, 0.0);
+                let front = snaps.front();
+                for k in 0..front.hud[HUD_FX_EVENT_COUNT] as usize {
+                    let base = k * FX_EVENT_STRIDE_WORDS;
+                    let meta = front.fx_events[base + FX_META_PACKED];
+                    let fx_kind = (meta & 0xFF) as u8;
+                    let src = ((meta >> 8) & 0xFF) as u8;
+                    let amount = f32::from_bits(front.fx_events[base + FX_END_X]);
+                    if fx_kind == FX_KIND_CREDIT_POPUP && src == CREDIT_SOURCE_SCRAP {
+                        assert!((amount - 200.0).abs() < 1e-3);
+                        saw_scrap_fx = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_scrap_fx, "Scrap collection must emit FX_KIND_CREDIT_POPUP (+$200) in ABI snapshot");
+    }
+
+    #[test]
+    fn disallow_building_on_roads_and_fallback_engineer_respawn_at_factory_or_helipad() {
+        // 1. Disallow building on Road tiles
+        let mut w = new_open_arena(510);
+        assert!(w.terrain.can_place_building(BuildingKind::Barracks, 120.0, 120.0));
+        w.terrain.set_cell(120, 120, TerrainCell::Road, 1.0);
+        assert!(
+            !w.terrain.can_place_building(BuildingKind::Barracks, 120.0, 120.0),
+            "Buildings must NOT be placeable on Road tiles"
+        );
+
+        // 2. Fallback Engineer auto-respawn in 1v1 at own surviving Factory after 18s (360 ticks)
+        let mut w1 = new_open_arena(511);
+        w1.players[0].has_built_production = true;
+        w1.players[1].has_built_production = true;
+        w1.spawn_match_building(BuildingKind::Factory, 0, 0, 100.0, 120.0, 1.0);
+        w1.spawn_match_building(BuildingKind::Barracks, 1, 1, 160.0, 120.0, 1.0);
+        // Player 0 has 0 Engineers & 0 Barracks, only a Factory!
+        for _ in 0..355 {
+            w1.step();
+        }
+        assert_eq!(
+            alive_count(&w1, 0, UnitKind::Engineer),
+            0,
+            "Fallback Factory respawn must wait full 18.0s (not 12s)"
+        );
+        let mut saw_respawn_alert = false;
+        for _ in 0..10 {
+            w1.step();
+            if w1.fx.alerts.iter().any(|a| {
+                a.alert_kind == ALERT_KIND_ENGINEER_RESPAWNED && a.player_id == 0 && a.team == 0
+            }) {
+                saw_respawn_alert = true;
+            }
+        }
+        assert_eq!(
+            alive_count(&w1, 0, UnitKind::Engineer),
+            1,
+            "Player 0 must auto-respawn a free Engineer at surviving Factory after 18s"
+        );
+        assert!(saw_respawn_alert, "Engineer respawn must emit tactical alert");
+    }
+
+    #[test]
+    fn lof_blocked_flag_and_tactical_alert_events_abi_exposure() {
+        use crate::abi::{UNIT_ENTITY_ID, UNIT_FLAGS, UNIT_STRIDE_WORDS};
+
+        let mut w = new_open_arena(512);
+        let shooter = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 120.0, 0.0);
+        // Friendly Infantry directly in the firing corridor between Tank and enemy Tank
+        let _ally = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 108.0, 120.0, 0.0);
+        let _enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 122.0, 120.0, std::f32::consts::PI);
+
+        w.step();
+        let si = w.units.index_of(shooter).unwrap();
+        assert_ne!(
+            w.units.flags[si] & UNIT_FLAG_LOF_BLOCKED,
+            0,
+            "Tank holding fire strictly due to ally in corridor must set UNIT_FLAG_LOF_BLOCKED"
+        );
+
+        let mut snaps = DoubleBufferedSnapshots::new(64, 32, 16, 16);
+        snaps.publish(&w, 0.0);
+        let front = snaps.front();
+        let mut found_flag = false;
+        for k in 0..front.header[crate::abi::HDR_UNIT_COUNT] as usize {
+            let base = k * UNIT_STRIDE_WORDS;
+            if front.units[base + UNIT_ENTITY_ID] == shooter {
+                assert_ne!(front.units[base + UNIT_FLAGS] & UNIT_FLAG_LOF_BLOCKED, 0);
+                found_flag = true;
+            }
+        }
+        assert!(found_flag, "UNIT_FLAG_LOF_BLOCKED must be published in UnitRenderRecord.flags");
+    }
+
+    #[test]
+    fn engineer_field_tank_repair_28hps_50pct_cap_auto_repair_and_zero_vibration() {
+        let mut w = new_open_arena(513);
+        w.players[0].passive_income_per_sec = 0.0;
+        w.players[0].credits = 500.0;
+
+        let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 120.0, 120.0, 0.0);
+        let ti = w.units.index_of(tank).unwrap();
+        w.units.hp[ti] = 100.0; // < 50% of 550 (= 275 HP)
+        let eng = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 114.0, 120.0, 0.0);
+
+        // Enable Auto-Repair (Q) with no buildings -> should automatically repair nearby Tank < 50% HP!
+        w.apply_player_command(PlayerCommand::EngineerAutoMode {
+            player_id: 0,
+            engineer_ids: vec![eng],
+            auto_repair: true,
+            auto_reclaim: false,
+            reclaim_center_x: 114.0,
+            reclaim_center_z: 120.0,
+            reclaim_radius: 24.0,
+        });
+
+        // Walk into standoff & repair
+        let mut working_ticks = 0u32;
+        let mut max_work_disp = 0.0_f32;
+        let mut prev_pos = (114.0_f32, 120.0_f32);
+        let mut hp_after_1s_work: Option<f32> = None;
+        let mut hp_at_work_start = 100.0_f32;
+
+        for _ in 0..240 {
+            w.step();
+            let ei = w.units.index_of(eng).unwrap();
+            let cur = (w.units.pos_x[ei], w.units.pos_z[ei]);
+            if (w.units.flags[ei] & crate::types::UNIT_FLAG_WORKING) != 0 {
+                if working_ticks == 0 {
+                    hp_at_work_start = w.units.hp[w.units.index_of(tank).unwrap()];
+                }
+                working_ticks += 1;
+                if working_ticks >= 3 {
+                    let disp = (cur.0 - prev_pos.0).hypot(cur.1 - prev_pos.1);
+                    max_work_disp = max_work_disp.max(disp);
+                }
+                if working_ticks == 21 {
+                    hp_after_1s_work = Some(w.units.hp[w.units.index_of(tank).unwrap()]);
+                }
+            }
+            prev_pos = cur;
+        }
+
+        let gained_1s = hp_after_1s_work.expect("Engineer should reach and repair Tank") - hp_at_work_start;
+        assert!(
+            (gained_1s - 28.0).abs() < 2.0,
+            "Solo Engineer Tank repair should be 28 HP/s, got {gained_1s:.2}"
+        );
+        assert!(
+            max_work_disp < 0.01,
+            "Engineer repairing Tank must hold clean standoff with zero vibration (max_disp={max_work_disp:.4})"
+        );
+        let final_hp = w.units.hp[w.units.index_of(tank).unwrap()];
+        assert!(
+            (final_hp - 275.0).abs() < 0.25,
+            "Engineer field repair MUST strictly stop at 50% Tank max_hp (275.0), got {final_hp:.2}"
+        );
+        assert!(
+            w.players[0].credits < 500.0 && w.players[0].credits > 450.0,
+            "Engineer Tank repair should deduct modest 18% proportional cost, credits={:.2}",
+            w.players[0].credits
+        );
+    }
+
+    #[test]
+    fn factory_tank_dock_repair_to_100pct_single_slot_abort_eject_destroy_and_abi_progress() {
+        use crate::abi::{BLDG_BUILD_PROGRESS, BLDG_ENTITY_ID, BLDG_FLAGS_SIZE, BUILDING_STRIDE_WORDS};
+
+        let mut w = new_open_arena(514);
+        w.players[0].passive_income_per_sec = 0.0;
+        w.players[0].credits = 1000.0;
+
+        let fac = w.spawn_match_building(BuildingKind::Factory, 0, 0, 120.0, 120.0, 1.0);
+        let t1 = w.spawn_match_unit(UnitKind::Tank, 0, 0, 126.0, 120.0, std::f32::consts::PI);
+        let t2 = w.spawn_match_unit(UnitKind::Tank, 0, 0, 129.0, 120.0, std::f32::consts::PI);
+        let t1_i0 = w.units.index_of(t1).unwrap();
+        let t2_i0 = w.units.index_of(t2).unwrap();
+        w.units.hp[t1_i0] = 200.0;
+        w.units.hp[t2_i0] = 200.0;
+
+        // Order both damaged Tanks to repair at the same Factory -> one at a time!
+        w.order_repair_at_building(0, &[t1, t2], fac, false);
+        for _ in 0..15 {
+            w.step();
+        }
+
+        let fi = w.buildings.index_of(fac).unwrap();
+        let t1i = w.units.index_of(t1).unwrap();
+        let t2i = w.units.index_of(t2).unwrap();
+        assert_eq!(w.buildings.reloading_heli_id[fi], t1, "t1 should claim single Factory repair slot");
+        assert_ne!(w.units.flags[t1i] & UNIT_FLAG_DOCKED, 0, "t1 should enter Factory (UNIT_FLAG_DOCKED)");
+        assert_eq!(w.units.flags[t2i] & UNIT_FLAG_DOCKED, 0, "t2 must wait outside while Factory is occupied");
+        assert!(
+            !w.fow.is_unit_visible_to_team(&w.units, t1i, 1),
+            "Docked Tank must be hidden/untargetable to enemy team"
+        );
+
+        // ABI publishes BLDG_FLAG_REPAIRING_UNIT and live HP ratio in BLDG_BUILD_PROGRESS
+        let mut snaps = DoubleBufferedSnapshots::new(64, 32, 16, 16);
+        snaps.publish(&w, 0.0);
+        let front = snaps.front();
+        let mut saw_repair_abi = false;
+        for k in 0..front.header[crate::abi::HDR_BUILDING_COUNT] as usize {
+            let base = k * BUILDING_STRIDE_WORDS;
+            if front.buildings[base + BLDG_ENTITY_ID] == fac {
+                let bflags = (front.buildings[base + BLDG_FLAGS_SIZE] & 0xFFFF) as u16;
+                let prog = f32::from_bits(front.buildings[base + BLDG_BUILD_PROGRESS]);
+                assert_ne!(bflags & BLDG_FLAG_REPAIRING_UNIT, 0);
+                assert!(prog > 0.35 && prog < 0.99, "repair progress should be in (0.35, 0.99), got {prog}");
+                saw_repair_abi = true;
+            }
+        }
+        assert!(saw_repair_abi);
+
+        // Control-group selection still preserves docked Tank & Move order immediately aborts/ejects it!
+        assert_eq!(w.select_entity_ids(0, &[t1]), 1, "Control group recall must preserve docked Tank");
+        let hp_before_abort = w.units.hp[w.units.index_of(t1).unwrap()];
+        w.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![t1],
+            x: 140.0,
+            z: 120.0,
+            shift_queue: false,
+        });
+        assert_eq!(w.units.flags[w.units.index_of(t1).unwrap()] & UNIT_FLAG_DOCKED, 0);
+        assert_eq!(w.buildings.reloading_heli_id[w.buildings.index_of(fac).unwrap()], 0);
+        assert!((w.units.hp[w.units.index_of(t1).unwrap()] - hp_before_abort).abs() < 1e-3);
+
+        // Now t2 enters Factory and repairs to 100% HP (550.0) and auto-exits!
+        for _ in 0..160 {
+            w.step();
+        }
+        let t2i_done = w.units.index_of(t2).unwrap();
+        assert!((w.units.hp[t2i_done] - 550.0).abs() < 0.1, "t2 should repair to 100% HP");
+        assert_eq!(w.units.flags[t2i_done] & UNIT_FLAG_DOCKED, 0, "t2 should auto-exit when full HP");
+        assert_eq!(w.buildings.reloading_heli_id[w.buildings.index_of(fac).unwrap()], 0);
+
+        // Destroy Factory while t1 is docked inside -> t1 MUST be safely ejected at current HP!
+        let t1_idx = w.units.index_of(t1).unwrap();
+        w.units.pos_x[t1_idx] = 124.5;
+        w.units.pos_z[t1_idx] = 120.0;
+        w.units.hp[t1_idx] = 220.0;
+        w.order_repair_at_building(0, &[t1], fac, false);
+        for _ in 0..5 {
+            w.step();
+        }
+        assert_ne!(w.units.flags[w.units.index_of(t1).unwrap()] & UNIT_FLAG_DOCKED, 0);
+        let hp_at_destroy = w.units.hp[w.units.index_of(t1).unwrap()];
+        let fac_i_destroy = w.buildings.index_of(fac).unwrap();
+        w.buildings.hp[fac_i_destroy] = 0.0;
+        w.step();
+        assert!(w.buildings.index_of(fac).is_none(), "Factory should be destroyed");
+        let t1_ejected = w.units.index_of(t1).expect("Docked Tank must NEVER be deleted on Factory death");
+        assert_eq!(w.units.flags[t1_ejected] & UNIT_FLAG_DOCKED, 0);
+        assert!((w.units.hp[t1_ejected] - hp_at_destroy).abs() < 10.0);
+    }
+
+    #[test]
+    fn helipad_damaged_heli_dock_repair_even_with_full_rockets_reload_and_destroy_eject() {
+        let mut w = new_open_arena(515);
+        w.players[0].passive_income_per_sec = 0.0;
+        w.players[0].credits = 1000.0;
+
+        let pad = w.spawn_match_building(BuildingKind::Helipad, 0, 0, 120.0, 120.0, 1.0);
+        let heli = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 122.0, 120.0, 0.0);
+        let hi = w.units.index_of(heli).unwrap();
+        // Full 8/8 rockets, but damaged HP (110 / 260)!
+        assert_eq!(w.units.rocket_count[hi], HELI_MAX_ROCKETS);
+        w.units.hp[hi] = 110.0;
+
+        // Hotkey R (`helipad_id == 0`) MUST dock damaged Helicopter even when rockets are 8/8!
+        w.apply_player_command(PlayerCommand::HelipadReload {
+            player_id: 0,
+            heli_ids: vec![heli],
+            helipad_id: 0,
+            shift_queue: false,
+        });
+        for _ in 0..5 {
+            w.step();
+        }
+        assert_ne!(
+            w.units.flags[w.units.index_of(heli).unwrap()] & UNIT_FLAG_DOCKED,
+            0,
+            "Damaged Helicopter with 8/8 rockets must dock inside Helipad"
+        );
+        // Step 80 ticks (4.0s; 150 HP @ 50 HP/s = 3.0s) -> fully repaired & auto-exited!
+        for _ in 0..80 {
+            w.step();
+        }
+        let hi2 = w.units.index_of(heli).unwrap();
+        assert!((w.units.hp[hi2] - 260.0).abs() < 0.1, "Helipad should repair Helicopter to 100% HP");
+        assert_eq!(w.units.flags[hi2] & UNIT_FLAG_DOCKED, 0, "Helicopter should auto-exit once full HP & rockets");
+
+        // Eject button (`eject_docked_unit`) while both reloading & repairing
+        w.units.hp[hi2] = 120.0;
+        w.units.rocket_count[hi2] = 0;
+        w.units.pos_x[hi2] = 121.0;
+        w.units.pos_z[hi2] = 120.0;
+        w.order_repair_at_building(0, &[heli], pad, false);
+        for _ in 0..5 {
+            w.step();
+        }
+        assert_ne!(w.units.flags[w.units.index_of(heli).unwrap()] & UNIT_FLAG_DOCKED, 0);
+        assert!(w.eject_docked_unit(0, pad));
+        assert_eq!(w.units.flags[w.units.index_of(heli).unwrap()] & UNIT_FLAG_DOCKED, 0);
+        assert_eq!(w.buildings.reloading_heli_id[w.buildings.index_of(pad).unwrap()], 0);
     }
 }

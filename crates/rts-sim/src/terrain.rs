@@ -459,7 +459,7 @@ impl TerrainGrid {
                 let ux = ix as u32;
                 let uz = iz as u32;
                 let cell = self.cell_at(ux, uz);
-                if !matches!(cell, TerrainCell::Open | TerrainCell::Road) {
+                if cell != TerrainCell::Open {
                     return false;
                 }
                 if self.river_sdf.len() == self.cells.len()

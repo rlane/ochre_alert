@@ -8,8 +8,8 @@ use crate::soa::{BuildingStore, ScrapStore, UnitStore};
 use crate::terrain::TerrainGrid;
 use crate::types::{
     BuildingKind, FowState, TerrainCell, UnitKind, BLDG_FLAG_ALIVE, MAX_TEAMS, NEUTRAL_ID,
-    SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE, UNIT_FLAG_GARRISONED, UNIT_FLAG_REVEALED,
-    UNIT_FLAG_STEALTH,
+    SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED,
+    UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
 };
 
 /// FoW grid cell shift (`1 << 1` = 2 world tiles per FoW cell -> `128x128` per team).
@@ -78,7 +78,7 @@ impl FowSystem {
 
         for i in 0..units.len() {
             let flags = units.flags[i];
-            if (flags & UNIT_FLAG_ALIVE) == 0 {
+            if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_DOCKED) != 0 {
                 continue;
             }
             let team = units.team[i] as usize;
@@ -207,6 +207,9 @@ impl FowSystem {
         }
         if units.team[unit_idx] == viewer_team || viewer_team == NEUTRAL_ID || self.omniscient_override {
             return true;
+        }
+        if (flags & UNIT_FLAG_DOCKED) != 0 {
+            return false;
         }
         if !self.is_live_visible(viewer_team, units.pos_x[unit_idx], units.pos_z[unit_idx]) {
             return false;

@@ -7,10 +7,12 @@ use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::{
     BuildingKind, FireBallisticEvent, ImpactEvent, MechanicsCounters, PlayerState, ProjectileKind,
-    ShotFxEvent, TerrainCell, UnitDeathEvent, UnitKind, WorldFxQueue, BLDG_FLAG_ALIVE,
-    COVER_DAMAGE_MULT, FORTIFY_DAMAGE_MULT, NEUTRAL_ID, PROJ_FLAG_IMPACTED, SCRAP_FLAG_ACTIVE,
-    SIM_TICK_DT, STEALTH_FIRE_REVEAL_SEC, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED,
+    ShotFxEvent, TacticalAlertEvent, TerrainCell, UnitDeathEvent, UnitKind, UnitOrder, WorldFxQueue,
+    ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_UNIT_UNDER_ATTACK, BLDG_FLAG_ALIVE,
+    COVER_DAMAGE_MULT, FORTIFY_DAMAGE_MULT, HELI_HOVER_ALTITUDE, MIN_COVER_FORTIFY_DAMAGE_MULT,
+    NEUTRAL_ID, PROJ_FLAG_IMPACTED, SCRAP_FLAG_ACTIVE, SIM_TICK_DT, STEALTH_FIRE_REVEAL_SEC,
+    UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED,
+    UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED,
     UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
 };
 
@@ -25,6 +27,9 @@ pub const HELI_ROCKET_RANGE: f32 = 21.0;
 pub const BAZOOKA_SPLASH_RADIUS: f32 = 1.35;
 pub const TANK_SPLASH_RADIUS: f32 = 2.00;
 pub const HELI_ROCKET_SPLASH_RADIUS: f32 = 2.05;
+
+/// Proximity fuze radius (tiles) when a Helicopter air-to-air rocket passes near an enemy Helicopter.
+pub const HELI_AIR_PROXIMITY_FUZE_RADIUS: f32 = 1.80;
 
 /// Non-direct AoE splash damage multiplier (direct hits remain 1.0x).
 pub const SPLASH_DAMAGE_MULT: f32 = 0.75;
@@ -113,6 +118,50 @@ pub enum FireAction {
     },
 }
 
+/// Detailed output of per-unit combat target acquisition & fire planning.
+#[derive(Debug, Clone, Copy)]
+pub struct PlannedCombat {
+    pub aim_angle: f32,
+    pub action: Option<FireAction>,
+    /// True when the unit has a valid in-range target with ready weapon cooldown,
+    /// but held fire strictly due to `is_shot_safe_from_friendly_fire`.
+    pub lof_blocked: bool,
+}
+
+/// Computes 1st-order ballistic velocity lead `(lead_angle, lead_dist, flight_t)` clamped to `max_lead` tiles.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn compute_ballistic_lead(
+    px: f32,
+    pz: f32,
+    tx: f32,
+    tz: f32,
+    tvx: f32,
+    tvz: f32,
+    dist: f32,
+    proj_speed: f32,
+    max_lead: f32,
+    min_flight_t: f32,
+    max_flight_t: f32,
+) -> (f32, f32, f32) {
+    let est_t = (dist / proj_speed).clamp(min_flight_t, max_flight_t);
+    let mut lx = tvx * est_t;
+    let mut lz = tvz * est_t;
+    let lead_sq = lx * lx + lz * lz;
+    if lead_sq > max_lead * max_lead {
+        let scale = max_lead / lead_sq.sqrt();
+        lx *= scale;
+        lz *= scale;
+    }
+    let ax = tx + lx;
+    let az = tz + lz;
+    let ldx = ax - px;
+    let ldz = az - pz;
+    let ldist = (ldx * ldx + ldz * ldz).sqrt().max(0.1);
+    let flight_t = (ldist / proj_speed).clamp(min_flight_t, max_flight_t);
+    (ldz.atan2(ldx), ldist, flight_t)
+}
+
 /// Read-only target acquisition for a single unit (safe to execute in parallel via `rayon`).
 pub fn acquire_and_plan_fire(
     i: usize,
@@ -123,12 +172,31 @@ pub fn acquire_and_plan_fire(
     fow: &FowSystem,
     forced_target_id: u32,
 ) -> Option<(f32, Option<FireAction>)> {
+    let plan = acquire_and_plan_fire_detailed(i, tick, units, buildings, spatial, fow, forced_target_id)?;
+    Some((plan.aim_angle, plan.action))
+}
+
+/// Detailed read-only target acquisition returning aim angle, optional fire action, and LOF-blocked status.
+pub fn acquire_and_plan_fire_detailed(
+    i: usize,
+    tick: u32,
+    units: &UnitStore,
+    buildings: &BuildingStore,
+    spatial: &SpatialHash,
+    fow: &FowSystem,
+    forced_target_id: u32,
+) -> Option<PlannedCombat> {
     let flags = units.flags[i];
-    if (flags & UNIT_FLAG_ALIVE) == 0 {
+    if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_DOCKED) != 0 {
         return None;
     }
     let kind = UnitKind::from_u8(units.kind[i])?;
     if kind == UnitKind::Engineer {
+        return None;
+    }
+
+    let hold_fire = (flags & UNIT_FLAG_HOLD_FIRE) != 0;
+    if hold_fire && forced_target_id == 0 {
         return None;
     }
 
@@ -155,19 +223,23 @@ pub fn acquire_and_plan_fire(
         UnitKind::Engineer => return None,
     };
 
-    // Target candidate: (score, tx, ty, tz, is_air, is_armor_or_bldg)
-    let mut best_safe: Option<(f32, f32, f32, f32, bool, bool)> = None;
-    let mut best_unsafe: Option<(f32, f32, f32, f32, bool, bool)> = None;
+    // Target candidate: (score, tx, ty, tz, tvx, tvz, is_air, is_armor_or_bldg, is_explicit)
+    type Candidate = (f32, f32, f32, f32, f32, f32, bool, bool, bool);
+    let mut best_safe: Option<Candidate> = None;
+    let mut best_unsafe: Option<Candidate> = None;
 
     // Helper closure to evaluate a potential enemy target, preferring a safe line-of-fire
     // target over one where an ally sits in the firing corridor or explosive splash radius.
-    let consider = |best_safe: &mut Option<(f32, f32, f32, f32, bool, bool)>,
-                    best_unsafe: &mut Option<(f32, f32, f32, f32, bool, bool)>,
+    let consider = |best_safe: &mut Option<Candidate>,
+                    best_unsafe: &mut Option<Candidate>,
                     tx: f32,
                     ty: f32,
                     tz: f32,
+                    tvx: f32,
+                    tvz: f32,
                     is_air: bool,
                     is_armor_or_bldg: bool,
+                    is_explicit: bool,
                     prio: f32| {
         let dx = tx - px;
         let dz = tz - pz;
@@ -175,14 +247,21 @@ pub fn acquire_and_plan_fire(
         if d_sq > max_range * max_range || d_sq < 0.01 {
             return;
         }
-        // Weapon eligibility rules from DESIGN.md Section 4:
+        // Weapon eligibility rules from DESIGN.md Section 4 + Smart Helicopter Rocket Discipline:
         // - Tanks cannot hit air Helicopters
         // - Helicopters without rockets cannot hit enemy air (ground autocannon only)
+        // - Helicopters auto-fire rockets ONLY at Tanks, enemy Helicopters, and Buildings
+        //   (chin gun handles Infantry/Engineers) UNLESS `is_explicit` (`AttackEntity`).
         // - Infantry Bazookas need close range (13 tiles) vs Tanks/Buildings
         if kind == UnitKind::Tank && is_air {
             return;
         }
         if kind == UnitKind::Helicopter && is_air && rockets == 0 {
+            return;
+        }
+        let heli_use_rockets = rockets > 0 && (is_air || is_armor_or_bldg || is_explicit);
+        if kind == UnitKind::Helicopter && !heli_use_rockets && d_sq > HELI_GUN_RANGE * HELI_GUN_RANGE
+        {
             return;
         }
         if kind == UnitKind::Infantry && is_armor_or_bldg && d_sq > INF_BAZOOKA_RANGE * INF_BAZOOKA_RANGE
@@ -215,7 +294,7 @@ pub fn acquire_and_plan_fire(
                 false,
             ),
             UnitKind::Helicopter => {
-                if rockets > 0 && (is_air || is_armor_or_bldg || dist <= HELI_ROCKET_RANGE) {
+                if heli_use_rockets {
                     (
                         spread_angle(dist, HELI_ROCKET_RANGE, 0.02, 0.07, 1.5, is_moving, 0.035),
                         HELI_ROCKET_SPLASH_RADIUS,
@@ -253,14 +332,27 @@ pub fn acquire_and_plan_fire(
         let score = d_sq / prio;
         let slot = if safe { best_safe } else { best_unsafe };
         if slot.is_none_or(|b| score < b.0) {
-            *slot = Some((score, tx, ty, tz, is_air, is_armor_or_bldg));
+            *slot = Some((
+                score,
+                tx,
+                ty,
+                tz,
+                tvx,
+                tvz,
+                is_air,
+                is_armor_or_bldg,
+                is_explicit,
+            ));
         }
     };
 
     // 1. Forced attack target if valid and visible
     if forced_target_id != 0 {
         if let Some(ti) = units.index_of(forced_target_id) {
-            if units.team[ti] != my_team && fow.is_unit_visible_to_team(units, ti, my_team) {
+            if (units.flags[ti] & UNIT_FLAG_DOCKED) == 0
+                && units.team[ti] != my_team
+                && fow.is_unit_visible_to_team(units, ti, my_team)
+            {
                 let tk = UnitKind::from_u8(units.kind[ti]).unwrap_or(UnitKind::Infantry);
                 consider(
                     &mut best_safe,
@@ -268,8 +360,11 @@ pub fn acquire_and_plan_fire(
                     units.pos_x[ti],
                     units.pos_y[ti],
                     units.pos_z[ti],
+                    units.vel_x[ti],
+                    units.vel_z[ti],
                     tk.is_air(),
                     tk == UnitKind::Tank,
+                    true,
                     4.0,
                 );
             }
@@ -287,7 +382,10 @@ pub fn acquire_and_plan_fire(
                     buildings.pos_x[bi],
                     buildings.pos_y[bi] + 1.2,
                     buildings.pos_z[bi],
+                    0.0,
+                    0.0,
                     false,
+                    true,
                     true,
                     3.0,
                 );
@@ -296,7 +394,8 @@ pub fn acquire_and_plan_fire(
     }
 
     // 2. Scan nearby air units (Infantry rifles shred air; loaded Helicopters intercept air!)
-    if best_safe.is_none()
+    if !hold_fire
+        && best_safe.is_none()
         && (kind == UnitKind::Infantry || (kind == UnitKind::Helicopter && rockets > 0))
     {
         spatial.for_each_air_unit(px, pz, max_range, |ti| {
@@ -313,7 +412,10 @@ pub fn acquire_and_plan_fire(
                 units.pos_x[ti],
                 units.pos_y[ti],
                 units.pos_z[ti],
+                units.vel_x[ti],
+                units.vel_z[ti],
                 true,
+                false,
                 false,
                 prio,
             );
@@ -321,7 +423,7 @@ pub fn acquire_and_plan_fire(
     }
 
     // 3. Scan nearby ground units
-    if best_safe.is_none() {
+    if !hold_fire && best_safe.is_none() {
         spatial.for_each_ground_unit(px, pz, max_range, |ti| {
             if ti == i || units.team[ti] == my_team {
                 return;
@@ -343,15 +445,18 @@ pub fn acquire_and_plan_fire(
                 units.pos_x[ti],
                 units.pos_y[ti] + 0.5,
                 units.pos_z[ti],
+                units.vel_x[ti],
+                units.vel_z[ti],
                 false,
                 is_tank,
+                false,
                 prio,
             );
         });
     }
 
     // 4. Scan enemy buildings (and garrisoned enemy civilian buildings!)
-    if best_safe.is_none() {
+    if !hold_fire && best_safe.is_none() {
         spatial.for_each_building(px, pz, max_range, |bi| {
             if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
                 return;
@@ -386,18 +491,49 @@ pub fn acquire_and_plan_fire(
                 buildings.pos_x[bi],
                 buildings.pos_y[bi] + 1.4,
                 buildings.pos_z[bi],
+                0.0,
+                0.0,
                 false,
                 true,
+                false,
                 prio,
             );
         });
     }
 
-    // If only unsafe (ally-blocked) targets exist, keep tracking aim but strictly HOLD FIRE!
-    let Some((_, tx, ty, tz, target_air, target_armor)) = best_safe else {
-        let (_, utx, _, utz, _, _) = best_unsafe?;
-        let aim_angle = (utz - pz).atan2(utx - px);
-        return Some((aim_angle, None));
+    // If only unsafe (ally-blocked) targets exist, keep tracking aim, strictly HOLD FIRE,
+    // and report `lof_blocked = true` whenever the weapon cooldown is ready!
+    let Some((_, tx, ty, tz, tvx, tvz, target_air, target_armor, target_explicit)) = best_safe
+    else {
+        let (_, utx, _, utz, _, _, u_air, u_armor, u_explicit) = best_unsafe?;
+        let udx = utx - px;
+        let udz = utz - pz;
+        let u_dist = (udx * udx + udz * udz).sqrt().max(0.1);
+        let aim_angle = udz.atan2(udx);
+        let weapon_ready = match kind {
+            UnitKind::Infantry => {
+                if u_armor {
+                    units.secondary_cd[i] <= 0.0 && u_dist <= INF_BAZOOKA_RANGE
+                } else {
+                    units.weapon_cd[i] <= 0.0
+                }
+            }
+            UnitKind::Tank => units.weapon_cd[i] <= 0.0,
+            UnitKind::Helicopter => {
+                let rocket_ready = rockets > 0
+                    && (u_air || u_armor || u_explicit)
+                    && u_dist <= HELI_ROCKET_RANGE
+                    && units.secondary_cd[i] <= 0.0;
+                let gun_ready = !u_air && u_dist <= HELI_GUN_RANGE && units.weapon_cd[i] <= 0.0;
+                rocket_ready || gun_ready
+            }
+            UnitKind::Engineer => false,
+        };
+        return Some(PlannedCombat {
+            aim_angle,
+            action: None,
+            lof_blocked: weapon_ready,
+        });
     };
     let dx = tx - px;
     let dz = tz - pz;
@@ -440,7 +576,11 @@ pub fn acquire_and_plan_fire(
             if target_armor {
                 // Close-range Bazooka (multi-tick ordnance with splash)
                 if units.secondary_cd[i] > 0.0 || dist > INF_BAZOOKA_RANGE {
-                    return Some((aim_angle, None));
+                    return Some(PlannedCombat {
+                        aim_angle,
+                        action: None,
+                        lof_blocked: false,
+                    });
                 }
                 let sp = spread_angle(dist, INF_BAZOOKA_RANGE, 0.025, 0.09, 1.5, is_moving, 0.05)
                     * if is_fortified { 0.75 } else { 1.0 };
@@ -470,11 +610,19 @@ pub fn acquire_and_plan_fire(
                         max_age_sec: flight_t + 0.25,
                     },
                 };
-                Some((aim_angle, Some(action)))
+                Some(PlannedCombat {
+                    aim_angle,
+                    action: Some(action),
+                    lof_blocked: false,
+                })
             } else {
                 // Swept-ray Rifle (shreds Helicopters & Infantry)
                 if units.weapon_cd[i] > 0.0 {
-                    return Some((aim_angle, None));
+                    return Some(PlannedCombat {
+                        aim_angle,
+                        action: None,
+                        lof_blocked: false,
+                    });
                 }
                 let sp = spread_angle(dist, INF_RIFLE_RANGE, 0.02, 0.08, 1.4, is_moving, 0.06)
                     * if is_fortified { 0.72 } else { 1.0 };
@@ -492,19 +640,29 @@ pub fn acquire_and_plan_fire(
                     owner: my_owner,
                     hits_air: target_air,
                 };
-                Some((aim_angle, Some(action)))
+                Some(PlannedCombat {
+                    aim_angle,
+                    action: Some(action),
+                    lof_blocked: false,
+                })
             }
         }
         UnitKind::Tank => {
-            // Require turret roughly aligned before firing cannon
-            let turret_err = crate::types::wrap_angle(aim_angle - units.turret_heading[i]).abs();
-            if units.weapon_cd[i] > 0.0 || turret_err > 0.35 {
-                return Some((aim_angle, None));
-            }
-            let sp = spread_angle(dist, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, is_moving, 0.09);
-            let yaw = aim_angle + det_signed(my_id, tick) * sp;
+            // 1st-order ballistic velocity lead for moving targets (clamped to 8 tiles)
             let speed = 44.0;
-            let flight_t = (dist / speed).clamp(0.08, 1.5);
+            let (lead_aim, lead_dist, flight_t) =
+                compute_ballistic_lead(px, pz, tx, tz, tvx, tvz, dist, speed, 8.0, 0.08, 1.5);
+            // Require turret roughly aligned with lead aim before firing cannon
+            let turret_err = crate::types::wrap_angle(lead_aim - units.turret_heading[i]).abs();
+            if units.weapon_cd[i] > 0.0 || turret_err > 0.35 {
+                return Some(PlannedCombat {
+                    aim_angle: lead_aim,
+                    action: None,
+                    lof_blocked: false,
+                });
+            }
+            let sp = spread_angle(lead_dist, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, is_moving, 0.09);
+            let yaw = lead_aim + det_signed(my_id, tick) * sp;
             let muzzle_y = py + 0.95;
             let gravity = 9.0_f32;
             let vy = (ty - muzzle_y) / flight_t + 0.5 * gravity * flight_t;
@@ -529,23 +687,42 @@ pub fn acquire_and_plan_fire(
                     max_age_sec: flight_t + 0.45,
                 },
             };
-            Some((aim_angle, Some(action)))
+            Some(PlannedCombat {
+                aim_angle: lead_aim,
+                action: Some(action),
+                lof_blocked: false,
+            })
         }
         UnitKind::Helicopter => {
-            let nose_err = crate::types::wrap_angle(aim_angle - units.hull_heading[i]).abs();
-            // Rockets fire automatically vs both Tanks/ground AND enemy Helicopters when loaded,
-            // strictly requiring nose alignment within 5% (`<= HELI_ROCKET_MAX_AIM_RAD` = ±9°).
+            // 1st-order ballistic velocity lead for air-to-air rockets (clamped to 10 tiles)
+            let rocket_speed = 34.0;
+            let (eff_aim, rocket_dist, rocket_flight_t) = if target_air {
+                compute_ballistic_lead(px, pz, tx, tz, tvx, tvz, dist, rocket_speed, 10.0, 0.08, 1.0)
+            } else {
+                (aim_angle, dist, (dist / rocket_speed).clamp(0.08, 1.0))
+            };
+            let nose_err = crate::types::wrap_angle(eff_aim - units.hull_heading[i]).abs();
+            // Smart Rocket Discipline: auto-fire rockets ONLY at Tanks, Enemy Helicopters, and
+            // Buildings (or any explicit player `AttackEntity` target); chin gun handles Infantry/Engineers.
+            let allow_rockets = target_air || target_armor || target_explicit;
             if rockets > 0
+                && allow_rockets
+                && dist <= HELI_ROCKET_RANGE
                 && units.secondary_cd[i] <= 0.0
                 && nose_err <= HELI_ROCKET_MAX_AIM_RAD
-                && (target_air || target_armor || dist <= HELI_ROCKET_RANGE)
             {
-                let sp = spread_angle(dist, HELI_ROCKET_RANGE, 0.02, 0.07, 1.5, is_moving, 0.035);
-                let yaw = aim_angle + det_signed(my_id, tick) * sp;
-                let speed = 34.0;
-                let flight_t = (dist / speed).clamp(0.08, 1.0);
+                let sp = spread_angle(
+                    rocket_dist,
+                    HELI_ROCKET_RANGE,
+                    0.02,
+                    0.07,
+                    1.5,
+                    is_moving,
+                    0.035,
+                );
+                let yaw = eff_aim + det_signed(my_id, tick) * sp;
                 let muzzle_y = py - 0.3;
-                let vy = (ty - muzzle_y) / flight_t;
+                let vy = (ty - muzzle_y) / rocket_flight_t;
                 let action = FireAction::SpawnOrdnance {
                     shooter_idx: i,
                     consume_rocket: true,
@@ -553,9 +730,9 @@ pub fn acquire_and_plan_fire(
                         x: px + yaw.cos() * 1.0,
                         y: muzzle_y,
                         z: pz + yaw.sin() * 1.0,
-                        vx: yaw.cos() * speed,
+                        vx: yaw.cos() * rocket_speed,
                         vy,
-                        vz: yaw.sin() * speed,
+                        vz: yaw.sin() * rocket_speed,
                         kind: ProjectileKind::HeliRocket,
                         team: my_team,
                         owner: my_owner,
@@ -564,17 +741,22 @@ pub fn acquire_and_plan_fire(
                         splash_radius: HELI_ROCKET_SPLASH_RADIUS,
                         siege_mult: 1.15,
                         hits_air: target_air,
-                        max_age_sec: flight_t + 0.3,
+                        max_age_sec: rocket_flight_t + 0.3,
                     },
                 };
-                return Some((aim_angle, Some(action)));
+                return Some(PlannedCombat {
+                    aim_angle: eff_aim,
+                    action: Some(action),
+                    lof_blocked: false,
+                });
             }
 
             // Infinite ground-only chin gun (strictly requires nose alignment within 25% = ±22.5°)
+            let gun_nose_err = crate::types::wrap_angle(aim_angle - units.hull_heading[i]).abs();
             if !target_air
                 && dist <= HELI_GUN_RANGE
                 && units.weapon_cd[i] <= 0.0
-                && nose_err <= HELI_GUN_MAX_AIM_RAD
+                && gun_nose_err <= HELI_GUN_MAX_AIM_RAD
             {
                 let sp = spread_angle(dist, HELI_GUN_RANGE, 0.025, 0.08, 1.4, is_moving, 0.04);
                 let yaw = aim_angle + det_signed(my_id, tick) * sp;
@@ -589,10 +771,18 @@ pub fn acquire_and_plan_fire(
                     owner: my_owner,
                     hits_air: false,
                 };
-                return Some((aim_angle, Some(action)));
+                return Some(PlannedCombat {
+                    aim_angle,
+                    action: Some(action),
+                    lof_blocked: false,
+                });
             }
 
-            Some((aim_angle, None))
+            Some(PlannedCombat {
+                aim_angle: eff_aim,
+                action: None,
+                lof_blocked: false,
+            })
         }
         UnitKind::Engineer => None,
     }
@@ -862,6 +1052,7 @@ pub fn execute_fire_actions(
                     buildings,
                     terrain,
                     spatial,
+                    fx,
                     counters,
                 );
                 fx.shots.push(ShotFxEvent {
@@ -929,6 +1120,7 @@ fn resolve_swept_ray_hit(
     buildings: &mut BuildingStore,
     terrain: &TerrainGrid,
     spatial: &SpatialHash,
+    fx: &mut WorldFxQueue,
     counters: &mut MechanicsCounters,
 ) -> [f32; 3] {
     let dx = end[0] - origin[0];
@@ -1006,6 +1198,13 @@ fn resolve_swept_ray_hit(
     if let Some(ui) = hit_unit {
         if units.team[ui] == shooter_team {
             counters.friendly_fire_hits += 1;
+        } else if units.team[ui] != NEUTRAL_ID {
+            fx.alerts.push(TacticalAlertEvent {
+                pos: [units.pos_x[ui], units.pos_y[ui], units.pos_z[ui]],
+                alert_kind: ALERT_KIND_UNIT_UNDER_ATTACK,
+                team: units.team[ui],
+                player_id: units.owner[ui],
+            });
         }
         apply_unit_damage(units, ui, damage);
     } else if let Some(bi) = hit_bldg {
@@ -1013,6 +1212,13 @@ fn resolve_swept_ray_hit(
         if !bkind.is_indestructible() {
             if buildings.team[bi] == shooter_team {
                 counters.friendly_fire_hits += 1;
+            } else if buildings.team[bi] != NEUTRAL_ID {
+                fx.alerts.push(TacticalAlertEvent {
+                    pos: [buildings.pos_x[bi], buildings.pos_y[bi], buildings.pos_z[bi]],
+                    alert_kind: ALERT_KIND_BUILDING_UNDER_ATTACK,
+                    team: buildings.team[bi],
+                    player_id: buildings.owner[bi],
+                });
             }
             buildings.hp[bi] = (buildings.hp[bi] - damage * 0.5).max(0.0);
         }
@@ -1094,14 +1300,30 @@ pub fn step_ordnance_and_splash(
 
         // Swept segment vs air or ground units
         if hits_air {
-            spatial.for_each_air_unit(mid_x, mid_z, seg_r, |ui| {
+            let proj_team = projectiles.team[i];
+            let air_query_r = seg_r.max(HELI_AIR_PROXIMITY_FUZE_RADIUS + 1.5);
+            spatial.for_each_air_unit(mid_x, mid_z, air_query_r, |ui| {
                 if units.ids[ui] == source_id || (units.flags[ui] & UNIT_FLAG_ALIVE) == 0 {
                     return;
                 }
                 if (units.pos_y[ui] - py1).abs() > 2.2 {
                     return;
                 }
-                if let Some(t) = ray_circle_2d(px0, pz0, seg_dx, seg_dz, units.pos_x[ui], units.pos_z[ui], 1.35) {
+                // 1.8-tile proximity fuze when a Heli rocket passes near an enemy Helicopter
+                let hit_r = if pkind == ProjectileKind::HeliRocket && units.team[ui] != proj_team {
+                    HELI_AIR_PROXIMITY_FUZE_RADIUS
+                } else {
+                    1.35
+                };
+                if let Some(t) = seg_circle_hit_2d(
+                    px0,
+                    pz0,
+                    seg_dx,
+                    seg_dz,
+                    units.pos_x[ui],
+                    units.pos_z[ui],
+                    hit_r,
+                ) {
                     if hit_t.is_none_or(|cur| t < cur) {
                         hit_t = Some(t);
                         hit_unit_idx = Some(ui);
@@ -1167,6 +1389,13 @@ pub fn step_ordnance_and_splash(
                         };
                         if units.team[ui] == team && units.ids[ui] != source_id {
                             counters.friendly_fire_hits += 1;
+                        } else if units.team[ui] != team && units.team[ui] != NEUTRAL_ID {
+                            fx.alerts.push(TacticalAlertEvent {
+                                pos: [units.pos_x[ui], units.pos_y[ui], units.pos_z[ui]],
+                                alert_kind: ALERT_KIND_UNIT_UNDER_ATTACK,
+                                team: units.team[ui],
+                                player_id: units.owner[ui],
+                            });
                         }
                         apply_unit_damage(units, ui, dmg * falloff);
                     });
@@ -1187,6 +1416,13 @@ pub fn step_ordnance_and_splash(
                         };
                         if units.team[ui] == team && units.ids[ui] != source_id {
                             counters.friendly_fire_hits += 1;
+                        } else if units.team[ui] != team && units.team[ui] != NEUTRAL_ID {
+                            fx.alerts.push(TacticalAlertEvent {
+                                pos: [units.pos_x[ui], units.pos_y[ui], units.pos_z[ui]],
+                                alert_kind: ALERT_KIND_UNIT_UNDER_ATTACK,
+                                team: units.team[ui],
+                                player_id: units.owner[ui],
+                            });
                         }
                         apply_unit_damage(units, ui, dmg * falloff);
                     });
@@ -1215,6 +1451,13 @@ pub fn step_ordnance_and_splash(
                         };
                         if buildings.team[bi] == team {
                             counters.friendly_fire_hits += 1;
+                        } else if buildings.team[bi] != NEUTRAL_ID {
+                            fx.alerts.push(TacticalAlertEvent {
+                                pos: [buildings.pos_x[bi], buildings.pos_y[bi], buildings.pos_z[bi]],
+                                alert_kind: ALERT_KIND_BUILDING_UNDER_ATTACK,
+                                team: buildings.team[bi],
+                                player_id: buildings.owner[bi],
+                            });
                         }
                         buildings.hp[bi] = (buildings.hp[bi] - dmg * siege_mult * falloff).max(0.0);
                     });
@@ -1251,7 +1494,8 @@ pub fn step_ordnance_and_splash(
     }
 }
 
-/// Applies damage to a unit respecting Fortified (~3x effective HP) and Forest/Garrison cover.
+/// Applies damage to a unit respecting Fortified (`0.34`) and Forest/Garrison cover (`0.60`),
+/// floored at `MIN_COVER_FORTIFY_DAMAGE_MULT` (`0.28`) when stacked.
 #[inline]
 pub fn apply_unit_damage(units: &mut UnitStore, ui: usize, raw_damage: f32) {
     let flags = units.flags[ui];
@@ -1265,6 +1509,7 @@ pub fn apply_unit_damage(units: &mut UnitStore, ui: usize, raw_damage: f32) {
     if (flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0 {
         mult *= COVER_DAMAGE_MULT;
     }
+    mult = mult.max(MIN_COVER_FORTIFY_DAMAGE_MULT);
     units.hp[ui] = (units.hp[ui] - raw_damage * mult).max(0.0);
 }
 
@@ -1339,6 +1584,29 @@ pub fn resolve_tank_crush(
     }
 }
 
+/// Closest-approach + entry intersection test for 2D segment `(ox,oz) + t*(dx,dz)` with circle `(cx,cz,r)`.
+/// Handles both boundary crossings and segments lying wholly inside the proximity circle.
+#[inline]
+fn seg_circle_hit_2d(ox: f32, oz: f32, dx: f32, dz: f32, cx: f32, cz: f32, r: f32) -> Option<f32> {
+    if let Some(t) = ray_circle_2d(ox, oz, dx, dz, cx, cz, r) {
+        return Some(t);
+    }
+    let len_sq = dx * dx + dz * dz;
+    let t = if len_sq > 1e-6 {
+        (((cx - ox) * dx + (cz - oz) * dz) / len_sq).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let px = ox + dx * t;
+    let pz = oz + dz * t;
+    let d_sq = (px - cx).powi(2) + (pz - cz).powi(2);
+    if d_sq <= r * r {
+        Some(t)
+    } else {
+        None
+    }
+}
+
 /// Computes closest intersection parameter `t in [0, 1]` of 2D segment `(ox,oz) + t*(dx,dz)` with circle `(cx,cz,r)`.
 #[inline]
 fn ray_circle_2d(ox: f32, oz: f32, dx: f32, dz: f32, cx: f32, cz: f32, r: f32) -> Option<f32> {
@@ -1399,6 +1667,73 @@ pub fn cleanup_destroyed_entities(
 
         terrain.set_building_footprint(bid, bx, bz, fp_x, fp_z, false);
         counters.buildings_destroyed += 1;
+
+        // Release any queued unit supply reserved by this production building
+        if !buildings.queue[bi].items.is_empty() {
+            let queued_supply: u32 = buildings.queue[bi]
+                .items
+                .iter()
+                .map(|k| k.supply_cost())
+                .sum();
+            let bowner = buildings.owner[bi] as usize;
+            if let Some(ps) = players.get_mut(bowner) {
+                ps.unit_count = ps.unit_count.saturating_sub(queued_supply as u16);
+            }
+        }
+
+        // Safely eject any Tank or Helicopter docked inside a destroyed Factory / Helipad
+        // outside the rubble at its CURRENT HP (never deleted or trapped!).
+        let docked_slot_uid = buildings.reloading_heli_id[bi];
+        for ui in 0..units.len() {
+            let is_docked_here = (units.flags[ui] & UNIT_FLAG_ALIVE) != 0
+                && (units.docked_building_id[ui] == bid
+                    || (docked_slot_uid != 0
+                        && units.ids[ui] == docked_slot_uid
+                        && (units.flags[ui] & UNIT_FLAG_DOCKED) != 0));
+            if !is_docked_here {
+                continue;
+            }
+            let uk = UnitKind::from_u8(units.kind[ui]).unwrap_or(UnitKind::Tank);
+            let door_dir = if bteam == 1 { -1.0_f32 } else { 1.0_f32 };
+            let raw_x = (bx + door_dir * ((fp_x as f32) * 0.5 + 2.2))
+                .clamp(2.5, terrain.width as f32 - 2.5);
+            let raw_z = bz.clamp(2.5, terrain.height as f32 - 2.5);
+            let (ex, ez) = if uk.is_air() {
+                (raw_x, raw_z)
+            } else {
+                terrain.find_nearest_footprint_passable(
+                    uk,
+                    raw_x,
+                    raw_z,
+                    uk.footprint_clearance_margin(),
+                    10,
+                )
+            };
+            let ground_y = terrain.sample_height(ex, ez);
+            units.pos_x[ui] = ex;
+            units.pos_z[ui] = ez;
+            units.pos_y[ui] = if uk.is_air() {
+                ground_y.max(0.0) + HELI_HOVER_ALTITUDE
+            } else {
+                ground_y
+            };
+            units.target_x[ui] = ex;
+            units.target_z[ui] = ez;
+            units.vel_x[ui] = 0.0;
+            units.vel_z[ui] = 0.0;
+            units.docked_building_id[ui] = 0;
+            units.reload_progress[ui] = 0.0;
+            units.flags[ui] &= !UNIT_FLAG_DOCKED;
+            if matches!(
+                units.order_queue[ui].front(),
+                Some(UnitOrder::RepairAtBuilding { building_id }) if *building_id == bid
+            ) || matches!(
+                units.order_queue[ui].front(),
+                Some(UnitOrder::HelipadReload { helipad_id }) if *helipad_id == bid
+            ) {
+                units.order_queue[ui].pop_front();
+            }
+        }
 
         if bkind.is_civilian() {
             counters.civilian_collapses += 1;
@@ -1473,8 +1808,17 @@ pub fn cleanup_destroyed_entities(
             }
         }
 
+        let docked_bid = units.docked_building_id[ui];
+        if docked_bid != 0 {
+            if let Some(bi) = buildings.index_of(docked_bid) {
+                if buildings.reloading_heli_id[bi] == uid {
+                    buildings.reloading_heli_id[bi] = 0;
+                }
+            }
+        }
+
         if let Some(ps) = players.get_mut(owner) {
-            ps.unit_count = ps.unit_count.saturating_sub(1);
+            ps.unit_count = ps.unit_count.saturating_sub(kind.supply_cost() as u16);
             ps.units_lost += 1;
         }
 

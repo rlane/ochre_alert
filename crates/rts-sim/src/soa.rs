@@ -48,6 +48,16 @@ pub struct UnitStore {
     pub fortify_target: Vec<u8>, // 0 = unfortified, 1 = fortified
     pub reveal_timer: Vec<f32>,
     pub garrison_building_id: Vec<u32>,
+    /// Building entity ID (`Factory` or `Helipad`) this unit is currently docked inside (`0` if not docked).
+    #[serde(default)]
+    pub docked_building_id: Vec<u32>,
+    /// Last combat target aim angle in radians (used to detect Helicopter retreat `> 90°` from target).
+    #[serde(default)]
+    pub last_combat_aim: Vec<f32>,
+    /// `1` while a Helicopter is executing a retreat Move/Formation order (`> 90°` away from combat target),
+    /// releasing nose-lock so it turns forward and flees at full `10.5` speed.
+    #[serde(default)]
+    pub heli_retreat_mode: Vec<u8>,
     pub auto_repair: Vec<u8>,
     pub auto_reclaim: Vec<u8>,
     pub reclaim_center_x: Vec<f32>,
@@ -150,6 +160,9 @@ impl UnitStore {
             fortify_target: Vec::with_capacity(cap),
             reveal_timer: Vec::with_capacity(cap),
             garrison_building_id: Vec::with_capacity(cap),
+            docked_building_id: Vec::with_capacity(cap),
+            last_combat_aim: Vec::with_capacity(cap),
+            heli_retreat_mode: Vec::with_capacity(cap),
             auto_repair: Vec::with_capacity(cap),
             auto_reclaim: Vec::with_capacity(cap),
             reclaim_center_x: Vec::with_capacity(cap),
@@ -185,6 +198,15 @@ impl UnitStore {
             self.id_to_index.insert(id, idx);
         }
         let n = self.ids.len();
+        if self.docked_building_id.len() != n {
+            self.docked_building_id.resize(n, 0);
+        }
+        if self.last_combat_aim.len() != n {
+            self.last_combat_aim.resize(n, 0.0);
+        }
+        if self.heli_retreat_mode.len() != n {
+            self.heli_retreat_mode.resize(n, 0);
+        }
         if self.prev_heading_delta.len() != n {
             self.prev_heading_delta.resize(n, 0.0);
         }
@@ -284,6 +306,9 @@ impl UnitStore {
         self.fortify_target.push(0);
         self.reveal_timer.push(0.0);
         self.garrison_building_id.push(0);
+        self.docked_building_id.push(0);
+        self.last_combat_aim.push(spec.heading);
+        self.heli_retreat_mode.push(0);
         self.auto_repair.push(0);
         self.auto_reclaim.push(0);
         self.reclaim_center_x.push(spec.pos_x);
@@ -342,6 +367,9 @@ impl UnitStore {
         self.fortify_target.swap_remove(idx);
         self.reveal_timer.swap_remove(idx);
         self.garrison_building_id.swap_remove(idx);
+        self.docked_building_id.swap_remove(idx);
+        self.last_combat_aim.swap_remove(idx);
+        self.heli_retreat_mode.swap_remove(idx);
         self.auto_repair.swap_remove(idx);
         self.auto_reclaim.swap_remove(idx);
         self.reclaim_center_x.swap_remove(idx);

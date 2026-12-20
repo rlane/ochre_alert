@@ -861,6 +861,16 @@ impl SimBridge {
             .unwrap_or_else(|_| "{}".to_string())
     }
 
+    /// Weighted supply currently used by `player_id` (live units + queued production).
+    pub fn player_supply_used(&self, player_id: u8) -> u32 {
+        self.world.player_supply_used(player_id)
+    }
+
+    /// Weighted supply cap for `player_id`.
+    pub fn player_unit_cap(&self, player_id: u8) -> u32 {
+        self.world.player_unit_cap(player_id)
+    }
+
     /// Byte offset of `CommandRingHeader` (`4 x u32` = 16 B) in WASM memory.
     pub fn command_ring_header_ptr(&self) -> usize {
         self.command_ring.header_ptr() as usize
@@ -1448,5 +1458,81 @@ mod tests {
             .replay_bug_report_json(&legacy_json)
             .expect("replay legacy bundle cleanly from tick 0");
         assert_eq!(reached, 25);
+    }
+
+    #[test]
+    fn bridge_new_opcodes_hold_fire_repair_unit_dock_eject_and_weighted_supply() {
+        use rts_sim::{
+            BuildingKind, UnitKind, BLDG_FLAG_REPAIRING_UNIT, UNIT_FLAG_DOCKED, UNIT_FLAG_HOLD_FIRE,
+        };
+
+        let mut bridge = SimBridge::new_skirmish(77, 2, 2);
+        assert_eq!(bridge.player_unit_cap(0), 120);
+        assert_eq!(bridge.player_supply_used(0), 1); // 1 starting Engineer
+
+        let inf = bridge.world.spawn_match_unit(UnitKind::Infantry, 0, 0, 50.0, 200.0, 0.0);
+        let tank = bridge.world.spawn_match_unit(UnitKind::Tank, 0, 0, 56.0, 200.0, 0.0);
+        let fac = bridge
+            .world
+            .spawn_match_building(BuildingKind::Factory, 0, 0, 62.0, 200.0, 1.0);
+        assert_eq!(bridge.player_supply_used(0), 1 + 1 + 3);
+
+        // 1. CommandType::HoldFire via ring buffer
+        assert_eq!(bridge.select_entity_ids(&[inf]), 1);
+        assert!(bridge.command_ring.push(&SimCommand {
+            cmd_type: CommandType::HoldFire,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: 0,
+            param0: 1, // explicit ON
+            arg0: 0.0,
+            arg1: 0.0,
+            arg2: 0.0,
+            arg3: 0.0,
+        }));
+        bridge.tick();
+        let ii = bridge.world.units.index_of(inf).unwrap();
+        assert_ne!(bridge.world.units.flags[ii] & UNIT_FLAG_HOLD_FIRE, 0);
+
+        // 2. CommandType::RepairAtBuilding + CommandType::EjectDocked via ring buffer
+        let ti = bridge.world.units.index_of(tank).unwrap();
+        bridge.world.units.hp[ti] = 200.0;
+        assert_eq!(bridge.select_entity_ids(&[tank]), 1);
+        assert!(bridge.command_ring.push(&SimCommand {
+            cmd_type: CommandType::RepairAtBuilding,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: fac,
+            param0: 0,
+            arg0: 0.0,
+            arg1: 0.0,
+            arg2: 0.0,
+            arg3: 0.0,
+        }));
+        for _ in 0..15 {
+            bridge.tick();
+        }
+        let ti2 = bridge.world.units.index_of(tank).unwrap();
+        let fi2 = bridge.world.buildings.index_of(fac).unwrap();
+        assert_ne!(bridge.world.units.flags[ti2] & UNIT_FLAG_DOCKED, 0);
+        assert_ne!(bridge.world.buildings.flags[fi2] & BLDG_FLAG_REPAIRING_UNIT, 0);
+
+        assert!(bridge.command_ring.push(&SimCommand {
+            cmd_type: CommandType::EjectDocked,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: fac,
+            param0: 0,
+            arg0: 0.0,
+            arg1: 0.0,
+            arg2: 0.0,
+            arg3: 0.0,
+        }));
+        bridge.tick();
+        let ti3 = bridge.world.units.index_of(tank).unwrap();
+        assert_eq!(bridge.world.units.flags[ti3] & UNIT_FLAG_DOCKED, 0);
     }
 }

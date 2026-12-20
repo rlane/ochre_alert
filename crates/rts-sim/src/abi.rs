@@ -130,6 +130,8 @@ pub const FX_KIND_IMPACT_EXPLOSION: u8 = 1;
 pub const FX_KIND_BUILDING_COLLAPSE: u8 = 2;
 pub const FX_KIND_ORDNANCE_LAUNCH: u8 = 3;
 pub const FX_KIND_UNIT_DEATH: u8 = 4;
+pub const FX_KIND_CREDIT_POPUP: u8 = 5;
+pub const FX_KIND_TACTICAL_ALERT: u8 = 6;
 
 // CommandRingHeader word offsets
 pub const RING_WRITE_IDX: usize = 0;
@@ -172,6 +174,11 @@ pub enum CommandType {
     SetRally = 21,
     StartSkirmish = 22,
     SelectBuilding = 23,
+    // ABI v2 gameplay extensions (100% backwards-compatible)
+    HoldFire = 24,
+    RepairUnit = 25,
+    RepairAtBuilding = 26,
+    EjectDocked = 27,
 }
 
 impl CommandType {
@@ -200,6 +207,10 @@ impl CommandType {
             21 => Self::SetRally,
             22 => Self::StartSkirmish,
             23 => Self::SelectBuilding,
+            24 => Self::HoldFire,
+            25 => Self::RepairUnit,
+            26 => Self::RepairAtBuilding,
+            27 => Self::EjectDocked,
             _ => Self::Noop,
         }
     }
@@ -494,33 +505,54 @@ impl RenderSnapshotBuffer {
                     let under_construction =
                         (b.flags[i] & crate::types::BLDG_FLAG_UNDER_CONSTRUCTION) != 0;
                     let producing = (b.flags[i] & crate::types::BLDG_FLAG_PRODUCING) != 0;
-                    if prod_visible
-                        && !under_construction
-                        && producing
-                        && !b.queue[i].items.is_empty()
-                    {
-                        let build_time = b.queue[i].items[0].build_time_sec().max(0.1);
-                        let ratio = (b.queue[i].progress_sec / build_time).clamp(0.0, 1.0);
-                        let prod_byte = (ratio * 255.0).round() as u8;
-                        (
-                            hp_r,
-                            b.build_progress[i],
-                            prod_byte,
-                            b.team[i],
-                            b.owner[i],
-                            b.flags[i] | crate::types::BLDG_FLAG_PRODUCING,
-                        )
-                    } else {
-                        // Mask enemy production activity & progress cleanly under FoW.
-                        (
-                            hp_r,
-                            b.build_progress[i],
-                            0u8,
-                            b.team[i],
-                            b.owner[i],
-                            b.flags[i] & !crate::types::BLDG_FLAG_PRODUCING,
-                        )
+                    let mut fl = b.flags[i]
+                        & !(crate::types::BLDG_FLAG_PRODUCING
+                            | crate::types::BLDG_FLAG_RELOADING_HELI
+                            | crate::types::BLDG_FLAG_REPAIRING_UNIT);
+                    let mut prod_byte = 0u8;
+                    let mut pub_prog = b.build_progress[i];
+
+                    if prod_visible && !under_construction {
+                        if producing && !b.queue[i].items.is_empty() {
+                            let build_time = b.queue[i].items[0].build_time_sec().max(0.1);
+                            let ratio = (b.queue[i].progress_sec / build_time).clamp(0.0, 1.0);
+                            prod_byte = (ratio * 255.0).round() as u8;
+                            fl |= crate::types::BLDG_FLAG_PRODUCING;
+                        }
+                        let svc_uid = b.reloading_heli_id[i];
+                        if svc_uid != 0 {
+                            if let Some(di) = world.units.index_of(svc_uid) {
+                                let d_hp_r = (world.units.hp[di] / world.units.max_hp[di].max(1.0))
+                                    .clamp(0.0, 1.0);
+                                let needs_hp = world.units.hp[di] < world.units.max_hp[di] - 0.5;
+                                if bkind == crate::types::BuildingKind::Factory {
+                                    fl |= crate::types::BLDG_FLAG_REPAIRING_UNIT;
+                                    pub_prog = d_hp_r;
+                                } else if bkind == crate::types::BuildingKind::Helipad {
+                                    fl |= crate::types::BLDG_FLAG_RELOADING_HELI;
+                                    if needs_hp {
+                                        fl |= crate::types::BLDG_FLAG_REPAIRING_UNIT;
+                                    }
+                                    let needs_rockets = world.units.rocket_count[di]
+                                        < crate::types::HELI_MAX_ROCKETS;
+                                    let rel_p = (world.units.reload_progress[di]
+                                        / crate::types::HELIPAD_RELOAD_SEC)
+                                        .clamp(0.0, 1.0);
+                                    pub_prog = match (needs_hp, needs_rockets) {
+                                        (true, true) => d_hp_r.min(rel_p),
+                                        (true, false) => d_hp_r,
+                                        (false, true) => rel_p,
+                                        (false, false) => 1.0,
+                                    };
+                                }
+                            }
+                        } else if (b.flags[i] & crate::types::BLDG_FLAG_RELOADING_HELI) != 0 {
+                            // Preserve demo-mode visual helipad indicator flag
+                            fl |= crate::types::BLDG_FLAG_RELOADING_HELI;
+                        }
                     }
+
+                    (hp_r, pub_prog, prod_byte, b.team[i], b.owner[i], fl)
                 } else {
                     let max_hp = b.max_hp[i].max(1.0);
                     let hp_r = (b.hp[i] / max_hp).clamp(0.0, 1.0);
@@ -690,6 +722,50 @@ impl RenderSnapshotBuffer {
             self.fx_events[base + FX_SCALE_OR_AGE] = death.kind.radius().to_bits();
             fx_out += 1;
         }
+        for pop in &world.fx.credit_popups {
+            if fx_out >= self.max_fx_events {
+                break;
+            }
+            if !world.demo_mode && viewer_team != NEUTRAL_ID && pop.team != viewer_team {
+                continue;
+            }
+            let base = fx_out * FX_EVENT_STRIDE_WORDS;
+            let meta = (FX_KIND_CREDIT_POPUP as u32)
+                | ((pop.source as u32) << 8)
+                | ((pop.team as u32) << 16)
+                | ((pop.player_id as u32) << 24);
+            self.fx_events[base + FX_POS_X] = pop.pos[0].to_bits();
+            self.fx_events[base + FX_POS_Y] = pop.pos[1].to_bits();
+            self.fx_events[base + FX_POS_Z] = pop.pos[2].to_bits();
+            self.fx_events[base + FX_END_X] = pop.amount.to_bits();
+            self.fx_events[base + FX_END_Y] = 0u32;
+            self.fx_events[base + FX_END_Z] = 0u32;
+            self.fx_events[base + FX_META_PACKED] = meta;
+            self.fx_events[base + FX_SCALE_OR_AGE] = pop.amount.to_bits();
+            fx_out += 1;
+        }
+        for alert in &world.fx.alerts {
+            if fx_out >= self.max_fx_events {
+                break;
+            }
+            if !world.demo_mode && viewer_team != NEUTRAL_ID && alert.team != viewer_team {
+                continue;
+            }
+            let base = fx_out * FX_EVENT_STRIDE_WORDS;
+            let meta = (FX_KIND_TACTICAL_ALERT as u32)
+                | ((alert.alert_kind as u32) << 8)
+                | ((alert.team as u32) << 16)
+                | ((alert.player_id as u32) << 24);
+            self.fx_events[base + FX_POS_X] = alert.pos[0].to_bits();
+            self.fx_events[base + FX_POS_Y] = alert.pos[1].to_bits();
+            self.fx_events[base + FX_POS_Z] = alert.pos[2].to_bits();
+            self.fx_events[base + FX_END_X] = 0u32;
+            self.fx_events[base + FX_END_Y] = 0u32;
+            self.fx_events[base + FX_END_Z] = 0u32;
+            self.fx_events[base + FX_META_PACKED] = meta;
+            self.fx_events[base + FX_SCALE_OR_AGE] = 1.0_f32.to_bits();
+            fx_out += 1;
+        }
         for ball in &world.fx.ballistics {
             if fx_out >= self.max_fx_events {
                 break;
@@ -746,12 +822,12 @@ impl RenderSnapshotBuffer {
                 (
                     ps.credits,
                     ps.passive_income_per_sec,
-                    ps.unit_count as u32,
+                    world.player_supply_used(local_pid),
                     ps.unit_cap as u32,
                     ps.engineer_respawn_timer,
                 )
             } else {
-                (1500.0, 10.0, unit_out as u32, 50, 0.0)
+                (1500.0, 10.0, unit_out as u32, 120, 0.0)
             };
 
         let (m_status, win_team) = match world.match_status {

@@ -1,7 +1,10 @@
 //! Uniform 2D Spatial Hash Grid rebuilt each tick for fast local neighborhood queries.
 
 use crate::soa::{BuildingStore, ScrapStore, UnitStore};
-use crate::types::{UnitKind, BLDG_FLAG_ALIVE, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE, UNIT_FLAG_GARRISONED};
+use crate::types::{
+    UnitKind, BLDG_FLAG_ALIVE, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
+    UNIT_FLAG_GARRISONED,
+};
 
 /// Cell size in world tiles (8x8 -> 32x32 grid for a 256x256 map).
 pub const SPATIAL_CELL_SHIFT: u32 = 3;
@@ -62,7 +65,9 @@ impl SpatialHash {
 
         for i in 0..units.len() {
             let flags = units.flags[i];
-            if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_GARRISONED) != 0 {
+            if (flags & UNIT_FLAG_ALIVE) == 0
+                || (flags & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0
+            {
                 continue;
             }
             let (cx, cz) = self.cell_coords(units.pos_x[i], units.pos_z[i]);
