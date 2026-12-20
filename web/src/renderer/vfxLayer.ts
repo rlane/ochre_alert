@@ -1085,6 +1085,13 @@ export class VfxLayer {
     for (let i = 0; i < MAX_MUZZLE_FLASHES; i++) this.muzzleFlashes[i].active = false;
     for (let i = 0; i < MAX_SMOKE_PUFFS; i++) this.smokePuffs[i].active = false;
     for (let i = 0; i < MAX_WELD_SPARKS; i++) this.weldSparks[i].active = false;
+    for (let i = 0; i < MAX_ORDER_RIPPLES; i++) this.orderRipples[i].active = false;
+    this.orderRippleMesh.count = 0;
+    this.pings.length = 0;
+    this.pingRingMesh.count = 0;
+    this.pingCoreMesh.count = 0;
+    this.drawStrokes.length = 0;
+    this.drawGeo.setDrawRange(0, 0);
     for (let i = 0; i < MAX_CREDIT_POPUPS; i++) {
       this.creditPopups[i].active = false;
       this.creditPopups[i].sprite.visible = false;
