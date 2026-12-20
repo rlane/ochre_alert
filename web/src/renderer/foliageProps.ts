@@ -6,21 +6,24 @@ import { TEMPERATE_BIOME, type BiomePalette } from './proceduralTextures';
 interface PartSpec {
   geo: THREE.BufferGeometry;
   color: number;
+  /** 1.0 = receives foliage instanceColor tint; 0.0 = preserves natural bark/stone vertex color (still FoW-dimmed) */
+  tintMask?: number;
 }
 
 function mergeSimpleParts(parts: PartSpec[]): THREE.BufferGeometry {
   let totalVerts = 0;
-  const nonIndexed: { geo: THREE.BufferGeometry; color: THREE.Color }[] = [];
+  const nonIndexed: { geo: THREE.BufferGeometry; color: THREE.Color; tintMask: number }[] = [];
   for (const p of parts) {
     const g = p.geo.index ? p.geo.toNonIndexed() : p.geo;
     g.computeVertexNormals();
     totalVerts += g.attributes.position.count;
-    nonIndexed.push({ geo: g, color: new THREE.Color(p.color) });
+    nonIndexed.push({ geo: g, color: new THREE.Color(p.color), tintMask: p.tintMask ?? 1.0 });
   }
 
   const pos = new Float32Array(totalVerts * 3);
   const norm = new Float32Array(totalVerts * 3);
   const col = new Float32Array(totalVerts * 3);
+  const mask = new Float32Array(totalVerts);
   let offset = 0;
 
   for (const item of nonIndexed) {
@@ -38,6 +41,7 @@ function mergeSimpleParts(parts: PartSpec[]): THREE.BufferGeometry {
       col[i3] = item.color.r;
       col[i3 + 1] = item.color.g;
       col[i3 + 2] = item.color.b;
+      mask[offset + i] = item.tintMask;
     }
     offset += count;
     item.geo.dispose();
@@ -47,24 +51,22 @@ function mergeSimpleParts(parts: PartSpec[]): THREE.BufferGeometry {
   out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   out.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
   out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  out.setAttribute('aTintMask', new THREE.BufferAttribute(mask, 1));
   return out;
 }
 
 /**
  * Multi-lobe rounded deciduous oak/maple tree (RA2 temperate woodland silhouette:
- * dark furrowed trunk + 5 overlapping rounded crown puffs shaded dark-under / sunlit-top!).
+ * warm furrowed wood trunk + 7 overlapping rounded crown puffs shaded dark-under / sunlit-top,
+ * grounded cleanly by real directional sun shadows without any black fake AO disc!).
  */
 function buildBroadleafTreeGeometry(): THREE.BufferGeometry {
   const parts: PartSpec[] = [];
-  // Dark under-canopy AO shadow pad
-  const ao = new THREE.CylinderGeometry(0.95, 1.05, 0.04, 8);
-  ao.translate(0, 0.02, 0);
-  parts.push({ geo: ao, color: 0x1e2c1c });
 
-  // Sturdy trunk + slight flare at base
-  const trunk = new THREE.CylinderGeometry(0.16, 0.28, 1.55, 6);
+  // Sturdy warm wood trunk with slight root flare (tintMask: 0 -> keeps natural brown bark, never green-crushed!)
+  const trunk = new THREE.CylinderGeometry(0.17, 0.30, 1.62, 6);
   trunk.translate(0, 0.78, 0);
-  parts.push({ geo: trunk, color: 0x5c422c });
+  parts.push({ geo: trunk, color: 0x7c5838, tintMask: 0.0 });
 
   // Lower shaded canopy lobes (darker undersides -> deep RA2 volume!)
   const lobeData: [number, number, number, number, number, number, number][] = [
@@ -82,7 +84,7 @@ function buildBroadleafTreeGeometry(): THREE.BufferGeometry {
     const puff = new THREE.IcosahedronGeometry(1.0, 0);
     puff.scale(sx, sy, sz);
     puff.translate(lx, ly, lz);
-    parts.push({ geo: puff, color: col });
+    parts.push({ geo: puff, color: col, tintMask: 1.0 });
   }
   return mergeSimpleParts(parts);
 }
@@ -364,14 +366,45 @@ export function buildFoliagePropsVisuals(
     list: number[],
     geo: THREE.BufferGeometry,
     _roughness: number,
-    castShadow: boolean
+    castShadow: boolean,
+    useTintMask = false
   ): InstancedPropLayer | null => {
     const count = Math.floor(list.length / 9);
     if (count === 0) return null;
-    // Per-fragment MeshLambertMaterial avoids expensive GGX specular BRDF on matte foliage/rocks
+    // Per-fragment MeshLambertMaterial avoids expensive GGX specular BRDF on matte foliage/rocks.
+    // When `useTintMask` is enabled, bark trunks (aTintMask=0) preserve natural wood color while
+    // still dimming smoothly in Fog of War shroud, and canopy lobes (aTintMask=1) take full tint!
     const mat = new THREE.MeshLambertMaterial({
       vertexColors: true,
     });
+    if (useTintMask) {
+      const maskAttrName = geo.attributes.aTintMask ? 'aTintMask' : 'aTeamMask';
+      if (geo.attributes[maskAttrName]) {
+        mat.onBeforeCompile = (shader) => {
+          shader.vertexShader = shader.vertexShader
+            .replace(
+              '#include <common>',
+              `#include <common>\nattribute float ${maskAttrName};`
+            )
+            .replace(
+              '#include <color_vertex>',
+              `#if defined( USE_COLOR_ALPHA )
+  vColor = vec4( 1.0 );
+#elif defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR )
+  vColor = vec3( 1.0 );
+#endif
+#ifdef USE_COLOR
+  vColor *= color;
+#endif
+#ifdef USE_INSTANCING_COLOR
+  float fowDim = clamp( max( instanceColor.r, max( instanceColor.g, instanceColor.b ) ) / 0.34, 0.44, 1.0 );
+  vColor.xyz *= mix( vec3( fowDim ), instanceColor.xyz, ${maskAttrName} );
+#endif`
+            );
+        };
+        mat.customProgramCacheKey = () => `ochre-foliage-tint-mask-${maskAttrName}-v1`;
+      }
+    }
     ownedMats.push(mat);
 
     const mesh = new THREE.InstancedMesh(geo, mat, count);
@@ -408,11 +441,11 @@ export function buildFoliagePropsVisuals(
   };
 
   const layers: InstancedPropLayer[] = [];
-  const coniferLayer = createLayer(conifers, coniferGeo, 0.88, true);
-  const broadleafLayer = createLayer(broadleafs, broadleafGeo, 0.86, true);
+  const coniferLayer = createLayer(conifers, coniferGeo, 0.88, true, true);
+  const broadleafLayer = createLayer(broadleafs, broadleafGeo, 0.86, true, true);
   // Low ground-hugging shrubs receive shadows without adding geometry to the shadow pass
-  const shrubLayer = createLayer(shrubs, shrubGeo, 0.90, false);
-  const rockLayer = createLayer(rocks, rockGeo, 0.88, true);
+  const shrubLayer = createLayer(shrubs, shrubGeo, 0.90, false, false);
+  const rockLayer = createLayer(rocks, rockGeo, 0.88, true, false);
   if (coniferLayer) layers.push(coniferLayer);
   if (broadleafLayer) layers.push(broadleafLayer);
   if (shrubLayer) layers.push(shrubLayer);

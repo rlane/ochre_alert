@@ -513,30 +513,8 @@ function appendRoadPolyline(
     }
   }
 
-  // Smooth octagonal asphalt elbow join pads at sharp 45°/90° polyline bends (zero inner-corner gap!)
-  if (!isDirt) {
-    for (let i = 1; i < nPts - 1; i++) {
-      if (!isCorner[i]) continue;
-      const cx = pts[i][0];
-      const cz = pts[i][1];
-      if (isPointInAnyBridge(cx, cz, bridges, 0.0, 0.58, true)) continue;
-      const cy = sampleRoadSurfaceY(cx, cz, mapWidth, mapHeight, heights, riverSdf) + roadLift - 0.002;
-      const rPad = halfW * miterScale[i] + 0.14;
-      const sides = 10;
-      for (let s = 0; s < sides; s++) {
-        const a0 = (s / sides) * Math.PI * 2;
-        const a1 = ((s + 1) / sides) * Math.PI * 2;
-        pushTri(
-          asphaltBuilder,
-          cx, cy, cz, 0.5, 0.5,
-          cx + Math.cos(a1) * rPad, cy, cz + Math.sin(a1) * rPad, 0.5 + Math.cos(a1) * 0.5, 0.5 + Math.sin(a1) * 0.5,
-          cx + Math.cos(a0) * rPad, cy, cz + Math.sin(a0) * rPad, 0.5 + Math.cos(a0) * 0.5, 0.5 + Math.sin(a0) * 0.5,
-          1, 1, 1
-        );
-      }
-    }
-  }
-
+  // Adjacent ribbon segments already share exact mitered edge coordinates `(lx, lz)` / `(rx, rz)`,
+  // so no overlapping octagonal elbow disc is needed (eliminates protruding corner flaps & Z-fighting!).
   for (let i = 0; i < nPts - 1; i++) {
     const mx = (pts[i][0] + pts[i + 1][0]) * 0.5;
     const mz = (pts[i][1] + pts[i + 1][1]) * 0.5;
@@ -948,11 +926,18 @@ function appendUrbanPlaza(
       const [cx, cz] = toWorld(lx1, lz1);
       const [dx, dz] = toWorld(lx1, lz0);
 
-      const minPlazaY = WATER_LEVEL_Y + 0.72;
-      const ay = Math.max(minPlazaY, sampleTerrainSafe(ax, az, mapWidth, mapHeight, heights)) + 0.085;
-      const by = Math.max(minPlazaY, sampleTerrainSafe(bx, bz, mapWidth, mapHeight, heights)) + 0.085;
-      const cy = Math.max(minPlazaY, sampleTerrainSafe(cx, cz, mapWidth, mapHeight, heights)) + 0.085;
-      const dy = Math.max(minPlazaY, sampleTerrainSafe(dx, dz, mapWidth, mapHeight, heights)) + 0.085;
+      // Skip plaza tiles whose center lies strictly inside a paved road (eliminates coplanar road-plaza Z-fighting & seams!)
+      const qmx = (ax + bx + cx + dx) * 0.25;
+      const qmz = (az + bz + cz + dz) * 0.25;
+      if (isPointInOtherPavedRoad(qmx, qmz, -1, allRoads, -0.35)) {
+        continue;
+      }
+
+      const minPlazaY = WATER_LEVEL_Y + 0.25;
+      const ay = Math.max(minPlazaY, sampleTerrainSafe(ax, az, mapWidth, mapHeight, heights)) + 0.075;
+      const by = Math.max(minPlazaY, sampleTerrainSafe(bx, bz, mapWidth, mapHeight, heights)) + 0.075;
+      const cy = Math.max(minPlazaY, sampleTerrainSafe(cx, cz, mapWidth, mapHeight, heights)) + 0.075;
+      const dy = Math.max(minPlazaY, sampleTerrainSafe(dx, dz, mapWidth, mapHeight, heights)) + 0.075;
 
       pushQuad(
         plazaBuilder,
@@ -979,7 +964,7 @@ function appendUrbanPlaza(
     toWorld(hx + 0.36, -hz - 0.36),
   ];
 
-  const minPlazaY = WATER_LEVEL_Y + 0.72;
+  const minPlazaY = WATER_LEVEL_Y + 0.25;
   for (let e = 0; e < 4; e++) {
     const next = (e + 1) & 3;
     const [cx0, cz0] = corners[e];
@@ -1005,16 +990,18 @@ function appendUrbanPlaza(
 
       const emx = (ix0 + ix1 + ox0 + ox1) * 0.25;
       const emz = (iz0 + iz1 + oz0 + oz1) * 0.25;
-      // Ticket 1: never slice white plaza border curb across roads, bridge ramps, or bridge pillars!
+      // Never slice white plaza border curb across roads, bridge ramps, or bridge pillars!
       if (
-        isPointInOtherPavedRoad(emx, emz, -1, allRoads, 0.42) ||
+        isPointInOtherPavedRoad(emx, emz, -1, allRoads, 0.55) ||
+        isPointInOtherPavedRoad(ix0, iz0, -1, allRoads, 0.45) ||
+        isPointInOtherPavedRoad(ix1, iz1, -1, allRoads, 0.45) ||
         isPointInAnyBridge(emx, emz, bridges, 0.75, 0.78, true)
       ) {
         continue;
       }
 
-      const iy0 = Math.max(minPlazaY, sampleTerrainSafe(ix0, iz0, mapWidth, mapHeight, heights)) + 0.115;
-      const iy1 = Math.max(minPlazaY, sampleTerrainSafe(ix1, iz1, mapWidth, mapHeight, heights)) + 0.115;
+      const iy0 = Math.max(minPlazaY, sampleTerrainSafe(ix0, iz0, mapWidth, mapHeight, heights)) + 0.105;
+      const iy1 = Math.max(minPlazaY, sampleTerrainSafe(ix1, iz1, mapWidth, mapHeight, heights)) + 0.105;
       const oy0 = iy0 - 0.36;
       const oy1 = iy1 - 0.36;
       pushQuad(
@@ -1737,7 +1724,7 @@ function trimRoadsAtJunctions(
         if (arm) {
           // Account for slight offset if endpoint isn't exactly at (sJ.x, sJ.z)
           const off = Math.hypot(c[0][0] - sJ.x, c[0][1] - sJ.z);
-          c = trimPolylineStart(c, Math.max(0, arm.trimDist - off - 0.02));
+          c = trimPolylineStart(c, Math.max(0, arm.trimDist - off));
         }
       }
       if (c.length < 2) continue;
@@ -1752,7 +1739,7 @@ function trimRoadsAtJunctions(
         );
         if (arm) {
           const off = Math.hypot(c[last][0] - eJ.x, c[last][1] - eJ.z);
-          c = trimPolylineEnd(c, Math.max(0, arm.trimDist - off - 0.02));
+          c = trimPolylineEnd(c, Math.max(0, arm.trimDist - off));
         }
       }
       if (c.length >= 2) {

@@ -335,36 +335,34 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     { geo: new THREE.CylinderGeometry(0.1, 0.12, 0.48, 5), color: 0xffb703, tx: -1.65, ty: 0.66, tz: 1.15 },
   ]);
 
-  // 13. Civilian Small House: contact AO + concrete stoop, warm stucco walls, pitched terracotta roof,
+  // 13. Civilian Small House: stone stoop, warm sunlit stucco walls, pitched terracotta roof,
   //     stone chimney, recessed dark doorway & framed windows
   const civilianSmall = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(2.75, 0.06, 2.55), color: 0x1d232b, ty: 0.03 }, // Contact AO
-    { geo: new THREE.BoxGeometry(2.6, 0.16, 2.4), color: 0x8c8578, ty: 0.08 }, // Stone foundation
-    { geo: new THREE.BoxGeometry(2.42, 1.52, 2.22), color: 0xe6dac4, ty: 0.86 }, // Stucco walls
-    { geo: new THREE.ConeGeometry(1.94, 1.2, 4), color: 0xc25438, ty: 2.22, ry: Math.PI * 0.25 }, // Terracotta roof
-    { geo: new THREE.BoxGeometry(0.32, 0.8, 0.32), color: 0x806358, tx: -0.65, ty: 2.22, tz: -0.4 }, // Chimney
-    { geo: new THREE.BoxGeometry(0.18, 0.76, 0.48), color: 0x45352c, tx: 1.18, ty: 0.48 }, // Recessed front door
-    { geo: new THREE.BoxGeometry(2.5, 0.36, 0.48), color: 0x2d3a48, ty: 1.06, tz: -0.56 },
-    { geo: new THREE.BoxGeometry(2.5, 0.36, 0.48), color: 0x2d3a48, ty: 1.06, tz: 0.56 },
-    { geo: new THREE.BoxGeometry(0.48, 0.36, 2.3), color: 0x2d3a48, tx: -0.45, ty: 1.06 },
+    { geo: new THREE.BoxGeometry(2.68, 0.18, 2.48), color: 0x7e786c, ty: 0.09 }, // Weathered stone foundation
+    { geo: new THREE.BoxGeometry(2.42, 1.52, 2.22), color: 0xede3cf, ty: 0.9 }, // Warm sunlit stucco walls
+    { geo: new THREE.ConeGeometry(1.94, 1.2, 4), color: 0xc8583a, ty: 2.24, ry: Math.PI * 0.25 }, // Terracotta roof
+    { geo: new THREE.BoxGeometry(0.32, 0.8, 0.32), color: 0x8a6c5e, tx: -0.65, ty: 2.24, tz: -0.4 }, // Chimney
+    { geo: new THREE.BoxGeometry(0.18, 0.76, 0.48), color: 0x523e32, tx: 1.18, ty: 0.5 }, // Recessed front door
+    { geo: new THREE.BoxGeometry(2.5, 0.36, 0.48), color: 0x344354, ty: 1.08, tz: -0.56 },
+    { geo: new THREE.BoxGeometry(2.5, 0.36, 0.48), color: 0x344354, ty: 1.08, tz: 0.56 },
+    { geo: new THREE.BoxGeometry(0.48, 0.36, 2.3), color: 0x344354, tx: -0.45, ty: 1.08 },
   ]);
 
-  // 14. Civilian Large Urban Block: contact AO + stone plaza base, multi-story concrete facade,
+  // 14. Civilian Large Urban Block: stone plaza plinth, multi-story concrete facade,
   //     cornice parapet, rooftop stair penthouse + dual HVAC units + recessed window bands
   const civilianLarge = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(4.55, 0.06, 3.75), color: 0x1c222a, ty: 0.03 }, // Contact AO
-    { geo: new THREE.BoxGeometry(4.36, 0.18, 3.56), color: 0x7b756b, ty: 0.1 }, // Ground plinth
-    { geo: new THREE.BoxGeometry(4.2, 2.75, 3.4), color: 0xd0c9bc, ty: 1.48 }, // Concrete block
-    { geo: new THREE.BoxGeometry(4.42, 0.32, 3.62), color: 0x687482, ty: 2.98 }, // Cornice rim
-    { geo: new THREE.BoxGeometry(3.85, 0.12, 3.05), color: 0x4b5563, ty: 3.16 }, // Tar roof inner deck
-    { geo: new THREE.BoxGeometry(1.25, 0.68, 1.12), color: 0x8793a6, tx: -0.95, ty: 3.44, tz: 0.42 }, // Stair penthouse
-    { geo: new THREE.BoxGeometry(0.72, 0.38, 0.72), color: 0x5c6773, tx: 0.95, ty: 3.36, tz: -0.58 }, // HVAC 1
-    { geo: new THREE.BoxGeometry(0.6, 0.32, 0.56), color: 0x707b87, tx: 0.88, ty: 3.32, tz: 0.48 }, // HVAC 2
-    { geo: new THREE.BoxGeometry(3.85, 0.42, 3.48), color: 0x2c3846, ty: 2.12 },
-    { geo: new THREE.BoxGeometry(3.85, 0.42, 3.48), color: 0x2c3846, ty: 1.24 },
-    { geo: new THREE.BoxGeometry(4.28, 0.42, 2.9), color: 0x2c3846, ty: 2.12 },
-    { geo: new THREE.BoxGeometry(4.28, 0.42, 2.9), color: 0x2c3846, ty: 1.24 },
-    { geo: new THREE.BoxGeometry(0.24, 0.8, 0.9), color: 0x1f262f, tx: 2.08, ty: 0.48 },
+    { geo: new THREE.BoxGeometry(4.44, 0.2, 3.64), color: 0x7b756b, ty: 0.1 }, // Ground plinth
+    { geo: new THREE.BoxGeometry(4.2, 2.75, 3.4), color: 0xd9d2c5, ty: 1.48 }, // Concrete block
+    { geo: new THREE.BoxGeometry(4.42, 0.32, 3.62), color: 0x768392, ty: 2.98 }, // Cornice rim
+    { geo: new THREE.BoxGeometry(3.85, 0.12, 3.05), color: 0x566170, ty: 3.16 }, // Tar roof inner deck
+    { geo: new THREE.BoxGeometry(1.25, 0.68, 1.12), color: 0x919eb2, tx: -0.95, ty: 3.44, tz: 0.42 }, // Stair penthouse
+    { geo: new THREE.BoxGeometry(0.72, 0.38, 0.72), color: 0x67727f, tx: 0.95, ty: 3.36, tz: -0.58 }, // HVAC 1
+    { geo: new THREE.BoxGeometry(0.6, 0.32, 0.56), color: 0x7a8694, tx: 0.88, ty: 3.32, tz: 0.48 }, // HVAC 2
+    { geo: new THREE.BoxGeometry(3.85, 0.42, 3.48), color: 0x334152, ty: 2.12 },
+    { geo: new THREE.BoxGeometry(3.85, 0.42, 3.48), color: 0x334152, ty: 1.24 },
+    { geo: new THREE.BoxGeometry(4.28, 0.42, 2.9), color: 0x334152, ty: 2.12 },
+    { geo: new THREE.BoxGeometry(4.28, 0.42, 2.9), color: 0x334152, ty: 1.24 },
+    { geo: new THREE.BoxGeometry(0.24, 0.8, 0.9), color: 0x2a333f, tx: 2.08, ty: 0.48 },
   ]);
 
   // 14a. Red Alert 2-Inspired Oil Derrick (4x4 footprint, deep grounded plinth for hilltops,
@@ -481,12 +479,13 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     { geo: new THREE.CylinderGeometry(0.12, 0.12, 0.95, 5), color: 0x4b535e, tx: -0.18, ty: 0.28, rz: 1.1 },
   ]);
 
-  // 16. Layered Multi-Tier Forest Tree (richer RA2 temperate foliage silhouette)
+  // 16. Layered Multi-Tier Forest Tree (richer RA2 temperate foliage silhouette;
+  //     trunk teamMask=0 preserves warm wood brown while cones teamMask=1 take conifer tint!)
   const tree = mergeColoredParts([
-    { geo: new THREE.CylinderGeometry(0.16, 0.26, 0.92, 6), color: 0x5c422e, ty: 0.46 },
-    { geo: new THREE.ConeGeometry(1.22, 1.55, 7), color: 0x245d36, ty: 1.4 },
-    { geo: new THREE.ConeGeometry(0.98, 1.45, 7), color: 0x2f7644, ty: 2.15, ry: 0.42 },
-    { geo: new THREE.ConeGeometry(0.66, 1.2, 6), color: 0x3e8d52, ty: 2.88, ry: 0.85 },
+    { geo: new THREE.CylinderGeometry(0.16, 0.26, 0.92, 6), color: 0x7a563a, teamMask: 0.0, ty: 0.46 },
+    { geo: new THREE.ConeGeometry(1.22, 1.55, 7), color: 0x245d36, teamMask: 1.0, ty: 1.4 },
+    { geo: new THREE.ConeGeometry(0.98, 1.45, 7), color: 0x2f7644, teamMask: 1.0, ty: 2.15, ry: 0.42 },
+    { geo: new THREE.ConeGeometry(0.66, 1.2, 6), color: 0x3e8d52, teamMask: 1.0, ty: 2.88, ry: 0.85 },
   ]);
 
   // 17. Bridge Concrete Parapet + Steel Guardrail Segment

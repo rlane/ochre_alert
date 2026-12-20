@@ -246,8 +246,10 @@ export class SceneRenderer {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    const rim = new THREE.DirectionalLight(0x7ab8ff, 0.42);
-    rim.position.set(-120, 90, -140);
+    // Soft SE sky-bounce fill light so camera-facing building facades stay warm & readable
+    // while preserving crisp NW -> SE directional cast shadows!
+    const rim = new THREE.DirectionalLight(0xd6e6ff, 0.52);
+    rim.position.set(110, 82, 105);
     this.scene.add(rim);
 
     // Procedural low-poly geometries + seamless 512x512 procedural albedo/normal textures
@@ -311,6 +313,13 @@ attribute float aTeamMask;`
       shininess: 22,
       specular: new THREE.Color(0x3b4450),
     });
+    // Dedicated civilian building material (always uses instanceColor; never shares neutralMat with
+    // non-instanceColor meshes so Three.js never thrashes USE_INSTANCING_COLOR across draw calls!)
+    const civMat = new THREE.MeshPhongMaterial({
+      vertexColors: true,
+      shininess: 18,
+      specular: new THREE.Color(0x3b4450),
+    });
     const shadowMat = new THREE.MeshBasicMaterial({
       color: 0x05090e,
       transparent: true,
@@ -335,28 +344,36 @@ attribute float aTeamMask;`
       mat: THREE.Material,
       cap: number,
       castShadow = false,
-      receiveShadow = false
+      receiveShadow = false,
+      initWhiteColor = false
     ) => {
       const m = new THREE.InstancedMesh(geo, mat, cap);
       m.count = 0;
       m.frustumCulled = false;
       m.castShadow = castShadow;
       m.receiveShadow = receiveShadow;
+      if (initWhiteColor) {
+        const white = new THREE.Color(0xffffff);
+        for (let i = 0; i < cap; i++) {
+          m.setColorAt(i, white);
+        }
+        if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      }
       return m;
     };
 
     // Unit InstancedMeshes (all 3D units cast crisp unified directional shadows!)
-    this.engineerMesh = makeInst(this.geos.engineer, unitMat, 1024, true, false);
-    this.infantryMesh = makeInst(this.geos.infantry, unitMat, 2500, true, false);
+    this.engineerMesh = makeInst(this.geos.engineer, unitMat, 1024, true, false, true);
+    this.infantryMesh = makeInst(this.geos.infantry, unitMat, 2500, true, false, true);
     this.sandbagMesh = makeInst(this.geos.sandbagRing, neutralMat, 2500, true, true);
-    this.tankHullMesh = makeInst(this.geos.tankHull, unitMat, 1600, true, true);
-    this.tankTurretMesh = makeInst(this.geos.tankTurret, unitMat, 1600, true, true);
-    this.heliBodyMesh = makeInst(this.geos.heliBody, unitMat, 1024, true, false);
-    this.heliRotorMesh = makeInst(this.geos.heliRotor, neutralMat, 1024, false, false);
+    this.tankHullMesh = makeInst(this.geos.tankHull, unitMat, 1600, true, true, true);
+    this.tankTurretMesh = makeInst(this.geos.tankTurret, unitMat, 1600, true, true, true);
+    this.heliBodyMesh = makeInst(this.geos.heliBody, unitMat, 1024, true, false, true);
+    this.heliRotorMesh = makeInst(this.geos.heliRotor, neutralMat, 1024, true, false);
     this.heliTailRotorMesh = makeInst(this.geos.heliTailRotor, neutralMat, 1024, false, false);
-    this.heliShadowMesh = makeInst(this.geos.heliShadow, shadowMat, 1024, false, false);
-    this.heliAmmoPodsMesh = makeInst(this.geos.heliAmmoPods, ammoMat, 1024, false, false);
-    this.heliEmptyBeaconMesh = makeInst(this.geos.heliEmptyBeacon, ammoMat, 1024, false, false);
+    this.heliShadowMesh = makeInst(this.geos.heliShadow, shadowMat, 1, false, false);
+    this.heliAmmoPodsMesh = makeInst(this.geos.heliAmmoPods, ammoMat, 1, false, false);
+    this.heliEmptyBeaconMesh = makeInst(this.geos.heliEmptyBeacon, ammoMat, 1, false, false);
     this.selectionRingMesh = makeInst(this.geos.selectionRing, selRingMat, MAX_UNITS + 64, false, false);
     this.selectionRingMesh.renderOrder = 14;
 
@@ -377,15 +394,15 @@ attribute float aTeamMask;`
     this.scene.add(this.units3DGroup);
 
     // Building & Scrap InstancedMeshes (buildings cast & receive crisp unified shadows!)
-    this.barracksMesh = makeInst(this.geos.barracks, unitMat, 256, true, true);
-    this.factoryMesh = makeInst(this.geos.factory, unitMat, 256, true, true);
-    this.helipadMesh = makeInst(this.geos.helipad, unitMat, 256, true, true);
-    this.civSmallMesh = makeInst(this.geos.civilianSmall, neutralMat, 512, true, true);
-    this.civLargeMesh = makeInst(this.geos.civilianLarge, neutralMat, 512, true, true);
-    this.oilDerrickMesh = makeInst(this.geos.oilDerrick, unitMat, 64, true, true);
+    this.barracksMesh = makeInst(this.geos.barracks, unitMat, 256, true, true, true);
+    this.factoryMesh = makeInst(this.geos.factory, unitMat, 256, true, true, true);
+    this.helipadMesh = makeInst(this.geos.helipad, unitMat, 256, true, true, true);
+    this.civSmallMesh = makeInst(this.geos.civilianSmall, civMat, 512, true, true, true);
+    this.civLargeMesh = makeInst(this.geos.civilianLarge, civMat, 512, true, true, true);
+    this.oilDerrickMesh = makeInst(this.geos.oilDerrick, unitMat, 64, true, true, true);
     this.oilPumpjackMesh = makeInst(this.geos.oilPumpjackBeam, neutralMat, 64, true, true);
     this.ruinedRubbleMesh = makeInst(this.geos.rubblePile, neutralMat, 256, true, true);
-    this.garrisonFlagMesh = makeInst(this.geos.garrisonFlag, unitMat, 512, true, false);
+    this.garrisonFlagMesh = makeInst(this.geos.garrisonFlag, unitMat, 512, true, false, true);
     this.scrapMesh = makeInst(this.geos.scrap, neutralMat, MAX_SCRAP, true, false);
 
     this.buildings3DGroup.add(
@@ -929,8 +946,7 @@ attribute float aTeamMask;`
             rotY,
             rotorAngle * 1.45 + i
           );
-          const groundY = Math.max(0.32, this.sim.sampleHeight(x, z) + 0.08);
-          this.writeMatrix(this.heliShadowMesh, nHeli, x + 1.25, groundY, z + 0.85, rotY);
+          // Single unified directional castShadow from heliBodyMesh + heliRotorMesh (no duplicate offset shadow!)
           // Rocket ammo bar placed cleanly BELOW the helicopter (unambiguous vs HP bar above; no yellow pod attachments)
           if (frustumH < 58) {
             if (rockets > 0) {
@@ -1162,16 +1178,16 @@ attribute float aTeamMask;`
               break;
             case BuildingKind.CivilianSmall: {
               this.writeMatrix(this.civSmallMesh, nCivSmall, x, y, z, yaw, 1, heightScale, 1);
-              this.colorScratch.setHex(hpRatio < 0.3 ? 0x6f6862 : hpRatio < 0.5 ? 0x8e867f : 0xffffff);
-              if (!inLiveVision) this.colorScratch.multiplyScalar(0.5);
+              this.colorScratch.setHex(hpRatio < 0.3 ? 0x857c75 : hpRatio < 0.5 ? 0xa39a92 : 0xffffff);
+              if (!inLiveVision) this.colorScratch.multiplyScalar(0.72);
               this.civSmallMesh.setColorAt(nCivSmall, this.colorScratch);
               nCivSmall++;
               break;
             }
             case BuildingKind.CivilianLarge: {
               this.writeMatrix(this.civLargeMesh, nCivLarge, x, y, z, yaw, 1, heightScale, 1);
-              this.colorScratch.setHex(hpRatio < 0.3 ? 0x6f6862 : hpRatio < 0.5 ? 0x8e867f : 0xffffff);
-              if (!inLiveVision) this.colorScratch.multiplyScalar(0.5);
+              this.colorScratch.setHex(hpRatio < 0.3 ? 0x857c75 : hpRatio < 0.5 ? 0xa39a92 : 0xffffff);
+              if (!inLiveVision) this.colorScratch.multiplyScalar(0.72);
               this.civLargeMesh.setColorAt(nCivLarge, this.colorScratch);
               nCivLarge++;
               break;
@@ -1458,7 +1474,7 @@ attribute float aTeamMask;`
       flush(this.heliBodyMesh, nHeli, true);
       flush(this.heliRotorMesh, nHeli, false);
       flush(this.heliTailRotorMesh, nHeli, false);
-      flush(this.heliShadowMesh, nHeli, false);
+      flush(this.heliShadowMesh, 0, false);
       flush(this.heliAmmoPodsMesh, nHeliLoaded, true);
       flush(this.heliEmptyBeaconMesh, nHeliEmpty, false);
       flush(this.selectionRingMesh, nSelRing, false);
