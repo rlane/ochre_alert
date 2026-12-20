@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use rts_ai::{BotDifficulty, SkirmishBot};
+use rts_ai::{BotDifficulty, BotProfile, ManagedBot};
 use rts_proto::{
     CameraViewport, ClientDeltaEncoder, ClientMessage, ClientRole, ErrorCode, LobbyConfigData,
     LobbySlotInfo, NetCommand, PlayerRosterEntry, ServerMessage, AUTO_TEAM, DEFAULT_TICK_HZ,
@@ -90,6 +90,8 @@ pub struct ServerMetrics {
     pub match_started: bool,
     pub match_ended: bool,
     pub winner_team: Option<u8>,
+    /// Active AI backfill bots instantiated for the match: `(player_id, team_id, profile_id)`.
+    pub active_bot_profiles: Vec<(u8, u8, String)>,
 }
 
 impl ServerMetrics {
@@ -388,7 +390,7 @@ struct ServerCore {
     connections: HashMap<u64, ConnectionHandle>,
     players: Vec<PlayerSession>,
     spectators: HashMap<u64, SpectatorSession>,
-    bots: Vec<SkirmishBot>,
+    bots: Vec<ManagedBot>,
     pending_commands: Vec<QueuedPlayerCommand>,
 
     world: Arc<RwLock<Option<World>>>,
@@ -912,6 +914,9 @@ impl ServerCore {
         cfg.max_players = cfg.max_players.clamp(cfg.team_count, MAX_PLAYERS);
         cfg.map_width = cfg.map_width.clamp(64, 512);
         cfg.map_height = cfg.map_height.clamp(64, 512);
+        let resolved_profile =
+            BotProfile::from_id(cfg.ai_profile.trim()).unwrap_or(BotProfile::Standard);
+        cfg.ai_profile = resolved_profile.id().to_string();
         self.lobby = cfg;
 
         // Ensure existing players belong to valid teams
@@ -935,6 +940,10 @@ impl ServerCore {
         let team_count = self.lobby.team_count.clamp(2, rts_sim::MAX_TEAMS as u8);
         let max_players = self.lobby.max_players.clamp(team_count, MAX_PLAYERS);
 
+        let bot_profile =
+            BotProfile::from_id(self.lobby.ai_profile.trim()).unwrap_or(BotProfile::Standard);
+        self.lobby.ai_profile = bot_profile.id().to_string();
+
         // AI backfill up to max_players
         if self.lobby.ai_backfill {
             while (self.players.len() as u8) < max_players {
@@ -944,7 +953,7 @@ impl ServerCore {
                 self.players.push(PlayerSession {
                     player_id: pid,
                     team_id: tid,
-                    name: format!("AI Bot {}", pid + 1),
+                    name: format!("{} ({})", bot_profile.display_name(), pid + 1),
                     is_ai: true,
                     reconnect_token: token,
                     conn_id: None,
@@ -966,7 +975,7 @@ impl ServerCore {
             self.players.push(PlayerSession {
                 player_id: pid,
                 team_id: tid,
-                name: format!("AI Bot {}", pid + 1),
+                name: format!("{} ({})", bot_profile.display_name(), pid + 1),
                 is_ai: true,
                 reconnect_token: token,
                 conn_id: None,
@@ -990,7 +999,7 @@ impl ServerCore {
         let team_ids: Vec<u8> = (0..team_count).collect();
         let extracted = extract_tick_data(&new_world, &team_ids);
 
-        // Instantiate AI bots for AI slots
+        // Instantiate AI bots for AI slots using the selected BotProfile
         let difficulty = match self.lobby.ai_difficulty {
             0 => BotDifficulty::Easy,
             2 => BotDifficulty::Hard,
@@ -1000,7 +1009,12 @@ impl ServerCore {
             .players
             .iter()
             .filter(|p| p.is_ai)
-            .map(|p| SkirmishBot::new(p.player_id, p.team_id, difficulty))
+            .map(|p| bot_profile.instantiate(p.player_id, p.team_id, difficulty))
+            .collect();
+        let active_bot_profiles: Vec<(u8, u8, String)> = self
+            .bots
+            .iter()
+            .map(|b| (b.player_id, b.team_id, b.profile.id().to_string()))
             .collect();
 
         // Initialize Zstd replay recorder
@@ -1028,7 +1042,11 @@ impl ServerCore {
         // Publish authoritative World
         *self.world.write().expect("world rwlock") = Some(new_world);
         self.match_started = true;
-        self.metrics.lock().expect("metrics").match_started = true;
+        {
+            let mut m = self.metrics.lock().expect("metrics");
+            m.match_started = true;
+            m.active_bot_profiles = active_bot_profiles;
+        }
 
         // Send MatchStart + initial FullBaselineSnapshot to every connected player
         let player_ids_and_conns: Vec<(u8, u8, u64, u64)> = self

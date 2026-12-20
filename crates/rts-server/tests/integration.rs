@@ -86,6 +86,7 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
             unit_cap_per_player: 50,
             ai_backfill: true,
             ai_difficulty: 1,
+            ..LobbyConfigData::default()
         },
         record_replay: true,
         replay_keyframe_interval: 10,
@@ -156,6 +157,7 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
                 unit_cap_per_player: 50,
                 ai_backfill: true,
                 ai_difficulty: 1,
+                ..LobbyConfigData::default()
             },
             start_match: true,
         },
@@ -412,6 +414,7 @@ async fn lobby_supports_32_players_4_teams_8v8v8v8() {
             unit_cap_per_player: 45,
             ai_backfill: true,
             ai_difficulty: 1,
+            ..LobbyConfigData::default()
         },
         record_replay: false,
         ..ServerConfig::default()
@@ -451,6 +454,7 @@ async fn lobby_supports_32_players_4_teams_8v8v8v8() {
                 unit_cap_per_player: 45,
                 ai_backfill: true,
                 ai_difficulty: 1,
+                ..LobbyConfigData::default()
             },
             start_match: true,
         },
@@ -481,4 +485,102 @@ async fn lobby_supports_32_players_4_teams_8v8v8v8() {
 
     let report = server.shutdown().await;
     assert!(report.metrics.match_started);
+}
+
+#[tokio::test]
+async fn lobby_config_selects_specific_ai_backfill_profile() {
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        tick_interval: Duration::from_millis(10),
+        default_lobby: LobbyConfigData {
+            map_seed: 909,
+            team_count: 2,
+            max_players: 2,
+            ai_backfill: true,
+            ai_profile: "opus_med".to_string(),
+            ..LobbyConfigData::default()
+        },
+        record_replay: false,
+        ..ServerConfig::default()
+    };
+
+    let server = GameServer::spawn(cfg).await.expect("spawn server");
+    let url = server.ws_url();
+
+    let (mut host, _) = connect_async(&url).await.expect("connect host");
+    send_msg(
+        &mut host,
+        &ClientMessage::JoinLobby {
+            protocol_version: PROTOCOL_VERSION,
+            role: ClientRole::Player,
+            preferred_team: 0,
+            reconnect_token: 0,
+            player_name: "Host".to_string(),
+        },
+    )
+    .await;
+
+    match recv_msg(&mut host).await {
+        ServerMessage::LobbyState { config, .. } => {
+            assert_eq!(config.ai_profile, "opus_med");
+        }
+        other => panic!("expected LobbyState, got {other:?}"),
+    }
+
+    // Host switches backfill AI to "sonnet_high" and starts the match
+    send_msg(
+        &mut host,
+        &ClientMessage::LobbyConfig {
+            config: LobbyConfigData {
+                map_seed: 909,
+                team_count: 2,
+                max_players: 2,
+                ai_backfill: true,
+                ai_profile: "sonnet_high".to_string(),
+                ..LobbyConfigData::default()
+            },
+            start_match: true,
+        },
+    )
+    .await;
+
+    let mut saw_updated_lobby = false;
+    let mut view = ClientViewState::default();
+    for _ in 0..16 {
+        match recv_msg(&mut host).await {
+            ServerMessage::LobbyState { config, .. } => {
+                assert_eq!(config.ai_profile, "sonnet_high");
+                saw_updated_lobby = true;
+            }
+            ServerMessage::MatchStart { roster, .. } => {
+                assert_eq!(roster.len(), 2);
+                assert!(roster[1].is_ai);
+                assert!(
+                    roster[1].name.contains("Sonnet High"),
+                    "expected AI roster name to reflect Sonnet High, got {}",
+                    roster[1].name
+                );
+            }
+            ServerMessage::FullBaselineSnapshot(base) => {
+                view.apply_baseline(&base).expect("apply baseline");
+                break;
+            }
+            other => panic!("unexpected msg: {other:?}"),
+        }
+    }
+    assert!(saw_updated_lobby);
+
+    // Step a few ticks and verify server instantiated BotProfile::SonnetHigh
+    for _ in 0..5 {
+        if let ServerMessage::DeltaSnapshot(d) = recv_msg(&mut host).await {
+            view.apply_delta(&d).expect("apply delta");
+        }
+    }
+
+    let report = server.shutdown().await;
+    assert_eq!(
+        report.metrics.active_bot_profiles,
+        vec![(1, 1, "sonnet_high".to_string())]
+    );
+    assert!(report.metrics.ticks_executed >= 5);
 }

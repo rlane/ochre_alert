@@ -99,6 +99,7 @@ Sent by the lobby host (or any player before start in open lobbies) to configure
 | `ai_backfill` | `bool` | Fill empty player slots (and optionally disconnected slots) with AI bots |
 | `ai_difficulty` | `u8` | `0 = Easy`, `1 = Normal`, `2 = Hard` |
 | `start_match` | `bool` | `true` to transition lobby into active match |
+| `ai_profile` | `ShortString` *(optional trailing)* | `BotProfile` ID for AI backfill slots (e.g. `"standard"`, `"opus_med"`, `"sonnet_high"`, `"carbon_med"`, `"helium_high"`, `"neon_high"`, `"hydrogen_high"`, `"baseline_v0"`). Omitted in legacy frames → defaults to `"standard"`. |
 
 ### `0x03 PlayerCommand`
 Authoritative gameplay order. The server validates entity ownership, credits, unit caps, and terrain before applying to `rts-sim::World`.
@@ -184,8 +185,9 @@ Only valid for spectators; immediately triggers a fresh `FullBaselineSnapshot` f
 | `your_team_id` | `u8` | Assigned team (`255` if spectator) |
 | `is_host` | `bool` | Whether this client controls lobby config/start |
 | `match_started` | `bool` | Whether match is live |
-| `config` | `LobbyConfigData` | Same fields as `0x02 LobbyConfig` (excluding `start_match`) |
+| `config` | `LobbyConfigData` | Fixed 18-byte lobby fields (`map_seed .. ai_difficulty`) |
 | `slots` | `Vec<LobbySlotInfo>` | `u8` count of `(player_id: u8, team_id: u8, is_ai: bool, is_connected: bool, is_spectator: bool, name: ShortString)` |
+| `ai_profile` | `ShortString` *(optional trailing)* | Active `BotProfile` ID for AI backfill slots. Omitted in legacy frames → defaults to `"standard"`. |
 
 ### `0x82 MatchStart`
 Sent on match start, spectator join, and mid-match reconnect before `FullBaselineSnapshot`.

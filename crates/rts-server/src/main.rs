@@ -27,6 +27,7 @@ async fn main() {
     let mut team_count: u8 = 2;
     let mut map_seed: u64 = 42;
     let mut ai_backfill = true;
+    let mut ai_profile = "standard".to_string();
     let mut replay_path: Option<PathBuf> = None;
     let mut verify_replay: Option<PathBuf> = None;
     let mut scrub_tick: Option<u32> = None;
@@ -67,6 +68,11 @@ async fn main() {
             }
             "--no-ai-backfill" => {
                 ai_backfill = false;
+            }
+            "--ai-profile" => {
+                if let Some(v) = args.next() {
+                    ai_profile = v;
+                }
             }
             "--replay" => {
                 if let Some(v) = args.next() {
@@ -228,6 +234,7 @@ async fn main() {
             team_count,
             max_players,
             ai_backfill,
+            ai_profile,
             ..LobbyConfigData::default()
         },
         record_replay: replay_path.is_some(),
