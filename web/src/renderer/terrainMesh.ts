@@ -457,6 +457,9 @@ vec3 tTriW = vec3(0.0);
 
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.receiveShadow = true;
+  // Render terrain LAST among opaque objects (after units/buildings/foliage/roads/plazas/rubble 0..7)
+  // so hardware Early-Z rejects terrain pixels occluded behind structures, trees, and roads!
+  terrainMesh.renderOrder = 8;
   group.add(terrainMesh);
 
   // --- 4. Smooth SDF Deep-Navy River Water Sheet (ZERO jagged triangles, ZERO polka dots!) ---
