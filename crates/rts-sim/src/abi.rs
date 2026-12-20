@@ -556,38 +556,48 @@ impl RenderSnapshotBuffer {
                 } else {
                     let max_hp = b.max_hp[i].max(1.0);
                     let hp_r = (b.hp[i] / max_hp).clamp(0.0, 1.0);
-                    // Derive visible occupant team/owner/garrison count on civilian buildings while strictly
-                    // preserving stealth (stealthed enemy garrisons remain masked as neutral `255` with count `0`).
-                    let (garrison_visible, vis_team, vis_owner) = if b.garrison_count[i] == 0 {
-                        (0u8, b.team[i], b.owner[i])
+                    // #27: Civilian Building garrison visibility in live Visible (non-FoW) tiles
+                    // and sticky last-seen retention in Explored (Shroud) FoW (zero live leaks!).
+                    let (live_garr, live_team, live_owner) = if b.garrison_count[i] == 0 {
+                        (0u8, NEUTRAL_ID, NEUTRAL_ID)
                     } else {
-                        let mut occ_team = b.team[i];
-                        let mut occ_owner = b.owner[i];
-                        let mut any_friendly = false;
-                        let mut any_revealed = false;
-                        for &uid in &b.garrison_units[i] {
-                            if let Some(ui) = world.units.index_of(uid) {
-                                if occ_team == NEUTRAL_ID {
-                                    occ_team = world.units.team[ui];
-                                    occ_owner = world.units.owner[ui];
-                                }
-                                if world.units.team[ui] == viewer_team {
-                                    any_friendly = true;
-                                }
-                                if (world.units.flags[ui] & crate::types::UNIT_FLAG_REVEALED) != 0 {
-                                    any_revealed = true;
+                        let (occ_team, occ_owner) = world
+                            .building_garrison_occupant(i)
+                            .unwrap_or((b.team[i], b.owner[i]));
+                        (b.garrison_count[i], occ_team, occ_owner)
+                    };
+                    let (garrison_visible, vis_team, vis_owner, vis_flags) = if world.demo_mode
+                        || viewer_team == NEUTRAL_ID
+                        || live_team == viewer_team
+                    {
+                        (live_garr, live_team, live_owner, b.flags[i])
+                    } else {
+                        match world.fow.state_at(viewer_team, b.pos_x[i], b.pos_z[i]) {
+                            crate::types::FowState::Visible => {
+                                (live_garr, live_team, live_owner, b.flags[i])
+                            }
+                            crate::types::FowState::Shroud => {
+                                if let Some(ls) = world.last_seen_civ_state(viewer_team, b.ids[i]) {
+                                    let mut fl = b.flags[i] & !crate::types::BLDG_FLAG_RUINED;
+                                    if ls.ruined {
+                                        fl |= crate::types::BLDG_FLAG_RUINED;
+                                    }
+                                    (ls.garrison_count, ls.team, ls.owner, fl)
+                                } else {
+                                    (
+                                        0u8,
+                                        NEUTRAL_ID,
+                                        NEUTRAL_ID,
+                                        b.flags[i] & !crate::types::BLDG_FLAG_RUINED,
+                                    )
                                 }
                             }
-                        }
-                        if world.demo_mode
-                            || viewer_team == NEUTRAL_ID
-                            || b.team[i] == viewer_team
-                            || any_friendly
-                            || any_revealed
-                        {
-                            (b.garrison_count[i], occ_team, occ_owner)
-                        } else {
-                            (0u8, NEUTRAL_ID, NEUTRAL_ID)
+                            crate::types::FowState::Unexplored => (
+                                0u8,
+                                NEUTRAL_ID,
+                                NEUTRAL_ID,
+                                b.flags[i] & !crate::types::BLDG_FLAG_RUINED,
+                            ),
                         }
                     };
                     (
@@ -596,7 +606,7 @@ impl RenderSnapshotBuffer {
                         garrison_visible,
                         vis_team,
                         vis_owner,
-                        b.flags[i],
+                        vis_flags,
                     )
                 };
             let meta_packed = (b.kind[i] as u32)

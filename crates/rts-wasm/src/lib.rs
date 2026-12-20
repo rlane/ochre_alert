@@ -46,6 +46,20 @@ fn bot_profile_ids(bots: &BotManager) -> Vec<String> {
     bots.bots.iter().map(|b| b.profile.id().to_string()).collect()
 }
 
+/// Auto-selects the local player's starting Engineer at tick 0 on skirmish start (#22).
+fn auto_select_starting_engineer(world: &mut World) {
+    let local_pid = world.local_player_id;
+    let eng_id = (0..world.units.len())
+        .find(|&i| {
+            world.units.owner[i] == local_pid
+                && world.units.kind[i] == rts_sim::UnitKind::Engineer as u8
+        })
+        .map(|i| world.units.ids[i]);
+    if let Some(id) = eng_id {
+        world.select_entity_ids(local_pid, &[id]);
+    }
+}
+
 fn build_bots_for_world_and_setup(world: &World, setup: &BugReportInitialSetup) -> BotManager {
     if world.demo_mode || setup.kind == "demo" {
         return BotManager::default();
@@ -179,7 +193,8 @@ impl SimBridge {
         let config = MatchConfig::symmetric(seed as u64, player_count, team_count);
         let bots = build_skirmish_bots(&config);
         let profiles = bot_profile_ids(&bots);
-        let world = World::new_match(config);
+        let mut world = World::new_match(config);
+        auto_select_starting_engineer(&mut world);
         let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(DEFAULT_DEMO_UNITS);
         snapshots.publish(&world, 0.0);
 
@@ -218,7 +233,8 @@ impl SimBridge {
         let config = MatchConfig::symmetric(seed as u64, player_count, team_count);
         let bots = build_skirmish_bots_with_profiles(&config, bot_profiles_json);
         let profiles = bot_profile_ids(&bots);
-        let world = World::new_match(config);
+        let mut world = World::new_match(config);
+        auto_select_starting_engineer(&mut world);
         let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(DEFAULT_DEMO_UNITS);
         snapshots.publish(&world, 0.0);
 
@@ -251,6 +267,7 @@ impl SimBridge {
         self.bots = build_skirmish_bots(&config);
         let profiles = bot_profile_ids(&self.bots);
         self.world = World::new_match(config);
+        auto_select_starting_engineer(&mut self.world);
         self.accum_ms = 0.0;
         self.recording = RecordingState {
             mode: "skirmish".to_string(),
@@ -282,6 +299,7 @@ impl SimBridge {
         self.bots = build_skirmish_bots_with_profiles(&config, bot_profiles_json);
         let profiles = bot_profile_ids(&self.bots);
         self.world = World::new_match(config);
+        auto_select_starting_engineer(&mut self.world);
         self.accum_ms = 0.0;
         self.recording = RecordingState {
             mode: "skirmish".to_string(),
@@ -663,10 +681,17 @@ impl SimBridge {
 
     /// Computes the exact multi-row, radius-aware, terrain-snapped formation preview slots
     /// (`Float32Array` of `[x0, z0, x1, z1, ...]`) for the local player's currently selected units
-    /// along right-drag line `(x0, z0) -> (x1, z1)`.
+    /// along reversed-axis right-drag vector `(x0, z0) -> (x1, z1)`.
     pub fn preview_formation_slots(&self, x0: f32, z0: f32, x1: f32, z1: f32) -> Vec<f32> {
         self.world
             .preview_formation_slots(self.world.local_player_id, x0, z0, x1, z1)
+    }
+
+    /// Exports the full Shift+RMB queued order chains for all currently selected local-player units (#9)
+    /// as JSON: `Array<{ unit_id: number, x: number, z: number, waypoints: Array<{ kind: string, x: number, z: number }> }>`.
+    pub fn selected_order_chains_json(&self) -> String {
+        self.world
+            .selected_order_chains_json(self.world.local_player_id)
     }
 
     /// Atomically replaces the local player's unit selection with the exact surviving live owned
@@ -1553,5 +1578,144 @@ mod tests {
         bridge.tick();
         let ti3 = bridge.world.units.index_of(tank).unwrap();
         assert_eq!(bridge.world.units.flags[ti3] & UNIT_FLAG_DOCKED, 0);
+    }
+
+    #[test]
+    fn wave28_09_selected_order_chains_json_exports_multi_hop_and_entity_targets() {
+        use rts_sim::{BuildingKind, UnitKind};
+
+        let mut bridge = SimBridge::new_skirmish(88, 2, 2);
+        let inf = bridge.world.spawn_match_unit(UnitKind::Infantry, 0, 0, 50.0, 200.0, 0.0);
+        let tank = bridge.world.spawn_match_unit(UnitKind::Tank, 0, 0, 56.0, 200.0, 0.0);
+        let fac = bridge
+            .world
+            .spawn_match_building(BuildingKind::Factory, 0, 0, 68.0, 198.0, 1.0);
+        let enemy_bldg = bridge
+            .world
+            .spawn_match_building(BuildingKind::Barracks, 1, 1, 90.0, 196.0, 1.0);
+        let tank_idx = bridge.world.units.index_of(tank).unwrap();
+        bridge.world.units.hp[tank_idx] = 250.0;
+
+        assert_eq!(bridge.select_entity_ids(&[inf, tank]), 2);
+
+        // Queue multi-hop Shift+RMB orders: Move -> Shift+Move -> Shift+AttackEntity
+        assert!(bridge.command_ring.push(&SimCommand {
+            cmd_type: CommandType::Move,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: 0,
+            param0: 0,
+            arg0: 62.0,
+            arg1: 194.0,
+            arg2: 0.0,
+            arg3: 0.0,
+        }));
+        assert!(bridge.command_ring.push(&SimCommand {
+            cmd_type: CommandType::Move,
+            player_id: 0,
+            team_id: 0,
+            flags: rts_sim::abi::CMD_FLAG_SHIFT_QUEUE,
+            target_entity_id: 0,
+            param0: 0,
+            arg0: 76.0,
+            arg1: 190.0,
+            arg2: 0.0,
+            arg3: 0.0,
+        }));
+        assert!(bridge.command_ring.push(&SimCommand {
+            cmd_type: CommandType::AttackEntity,
+            player_id: 0,
+            team_id: 0,
+            flags: rts_sim::abi::CMD_FLAG_SHIFT_QUEUE,
+            target_entity_id: enemy_bldg,
+            param0: 0,
+            arg0: 0.0,
+            arg1: 0.0,
+            arg2: 0.0,
+            arg3: 0.0,
+        }));
+        assert!(bridge.command_ring.push(&SimCommand {
+            cmd_type: CommandType::RepairAtBuilding,
+            player_id: 0,
+            team_id: 0,
+            flags: rts_sim::abi::CMD_FLAG_SHIFT_QUEUE,
+            target_entity_id: fac,
+            param0: 0,
+            arg0: 0.0,
+            arg1: 0.0,
+            arg2: 0.0,
+            arg3: 0.0,
+        }));
+        bridge.tick();
+
+        let json_str = bridge.selected_order_chains_json();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&json_str).expect("selected_order_chains_json must be valid JSON");
+        let arr = parsed.as_array().expect("top-level JSON array");
+        assert_eq!(arr.len(), 2, "both selected units with queued orders must appear");
+
+        let tank_chain = arr
+            .iter()
+            .find(|e| e["unit_id"].as_u64() == Some(tank as u64))
+            .expect("tank chain present");
+        let wps = tank_chain["waypoints"].as_array().unwrap();
+        assert_eq!(wps.len(), 4, "tank should have Move -> Move -> Attack -> RepairAtBuilding");
+        assert_eq!(wps[0]["kind"], "move");
+        assert_eq!(wps[1]["kind"], "move");
+        assert_eq!(wps[2]["kind"], "attack");
+        assert!((wps[2]["x"].as_f64().unwrap() - 90.0).abs() < 1e-3);
+        assert!((wps[2]["z"].as_f64().unwrap() - 196.0).abs() < 1e-3);
+        assert_eq!(wps[3]["kind"], "repair_at_building");
+        assert!((wps[3]["x"].as_f64().unwrap() - 68.0).abs() < 1e-3);
+        assert!((wps[3]["z"].as_f64().unwrap() - 198.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn wave28_22_skirmish_auto_selects_starting_engineer_at_tick_0() {
+        use rts_sim::abi::UNIT_ENTITY_ID;
+        use rts_sim::UnitKind;
+
+        let check_selected = |bridge: &SimBridge, label: &str| {
+            let eng0_idx = (0..bridge.world.units.len())
+                .find(|&i| {
+                    bridge.world.units.owner[i] == 0
+                        && bridge.world.units.kind[i] == UnitKind::Engineer as u8
+                })
+                .expect("Player 0 starting Engineer");
+            let eng0_id = bridge.world.units.ids[eng0_idx];
+            assert_ne!(
+                bridge.world.units.flags[eng0_idx] & UNIT_FLAG_SELECTED,
+                0,
+                "{label}: Player 0 starting Engineer must be selected in world state at tick 0"
+            );
+            let front = bridge.snapshots.front();
+            let count = front.header[HDR_UNIT_COUNT] as usize;
+            let mut found_selected = false;
+            for k in 0..count {
+                let base = k * UNIT_STRIDE_WORDS;
+                if front.units[base + UNIT_ENTITY_ID] == eng0_id {
+                    assert_ne!(
+                        front.units[base + UNIT_FLAGS] & UNIT_FLAG_SELECTED,
+                        0,
+                        "{label}: starting Engineer must be selected in tick-0 snapshot"
+                    );
+                    found_selected = true;
+                }
+            }
+            assert!(found_selected, "{label}: starting Engineer must appear in tick-0 snapshot");
+        };
+
+        let mut b1 = SimBridge::new_skirmish(42, 2, 2);
+        check_selected(&b1, "new_skirmish");
+
+        let b2 = SimBridge::new_skirmish_with_bots(43, 2, 2, r#"["opus_med"]"#);
+        check_selected(&b2, "new_skirmish_with_bots");
+
+        b1.start_skirmish(44, 2, 2);
+        check_selected(&b1, "start_skirmish");
+
+        b1.start_skirmish_with_bots(45, 4, 2, r#"["sonnet_high"]"#);
+        check_selected(&b1, "start_skirmish_with_bots");
     }
 }

@@ -87,7 +87,7 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 ### 3.3 `BuildingRenderRecord` — 8 words (32 B)
 `[0..2]=pos_x/y/z(f32)`, `[3]=hp_ratio(f32)`, `[4]=build_progress(f32)`, `[5]=entity_id(u32)`, `[6]=meta_packed(kind|team<<8|owner<<16|aux<<24)`, `[7]=flags_size(flags_u16|fp_x<<16|fp_z<<24)`.
 - For production buildings (`Barracks=0`, `Factory=1`, `Helipad=2`): when completed (`BLDG_FLAG_UNDER_CONSTRUCTION == 0`), actively training (`BLDG_FLAG_PRODUCING = 0x0004` set), and visible to owner/ally/omniscient viewer (`demo_mode || viewer_team == NEUTRAL_ID || b.team == viewer_team`), `aux` (`meta_packed >>> 24`) encodes active front-of-queue production progress quantized to `0..=255` (`round(clamp(progress_sec / build_time_sec, 0, 1) * 255)`). When a completed friendly `Factory` or `Helipad` is servicing a docked vehicle inside (`BLDG_FLAG_REPAIRING_UNIT = 0x0080` and/or `BLDG_FLAG_RELOADING_HELI = 0x0008` set), word `[4]` (`build_progress`) encodes live service/repair progress (`0.0..=1.0`: Tank `hp/max_hp` on Factory; `min(hp/max_hp, reload_progress/4.0)` on Helipad), independent of simultaneous production progress in `aux`! For idle or enemy production buildings, `BLDG_FLAG_PRODUCING`, `BLDG_FLAG_RELOADING_HELI`, and `BLDG_FLAG_REPAIRING_UNIT` are cleared (`0`) and `aux = 0` so enemy production/repair state never leaks under FoW.
-- For `CivilianSmall` / `CivilianLarge`, `aux` = visible `garrison_count` (`0..12`).
+- For `CivilianSmall` / `CivilianLarge`, `aux` = visible `garrison_count` (`0..12`). In live `Visible` (non-FoW) tiles (or friendly/demo), live occupant `team`, `owner`, and `garrison_count` are packed; in explored `Shroud` (FoW) tiles, the team's sticky last-seen `team`, `owner`, `garrison_count`, and `BLDG_FLAG_RUINED` state is packed without leaking live changes until re-scouted; in `Unexplored` tiles, `0` / `NEUTRAL_ID (255)`.
 - For `OilDerrick` (`kind=5`), `hp_ratio = 1.0` (indestructible). When actively capturing and visible/owned (`BLDG_FLAG_CAPTURING = 0x0040` set), `build_progress = capture_progress (0.0..=1.0)` and `aux = capture_team (u8)`; when idle (or masked in Shroud), `BLDG_FLAG_CAPTURING = 0`, `build_progress = 1.0`, `aux = 255`.
 
 ### 3.4 `ScrapRenderRecord` — 6 words (24 B)
@@ -163,7 +163,7 @@ JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`point
 | Value | Name | Payload Usage |
 | :---: | :--- | :--- |
 | `0` | `Noop` | Ignored |
-| `1` | `Move` | `arg0=x, arg1=z, arg2=facing_rad, arg3=spacing` (`CMD_FLAG_FORMATION` for line drag: `cx=(x0+x1)/2, cz=(z0+z1)/2, facing_rad=atan2(z1-z0, x1-x0) - PI/2, spacing=max(0.25, hypot(x1-x0, z1-z0) / max(1, N-1))`). Unified move: fires while moving with moving-accuracy spread penalty. |
+| `1` | `Move` | `arg0=x, arg1=z, arg2=facing_rad, arg3=spacing` (`CMD_FLAG_FORMATION` reversed-axis player drag `(x0,z0)->(x1,z1)`: `x=x0, z=z0, facing_rad=atan2(z1-z0, x1-x0), spacing=-max(0.1, hypot(x1-x0, z1-z0))` -> short drag `<=4` tiles spreads 8 abreast at `1.35x` spacing, long drag `>=22` tiles narrows continuously to single-file column; positive `spacing` preserves explicit span-based formation layouts). Unified move: fires while moving with moving-accuracy spread penalty. |
 | `2` | *(Legacy alias → `Move`)* | Maps directly to `Move` (Attack-Move removed; all moves fire while moving). |
 | `3` | `Stop` | Stops selected units |
 | `4` | `ToggleFortify` | `param0=0`: toggle; `param0=1`: explicit Fortify (`[F]`); `param0=2`: explicit Unfortify (`[U]`) |
@@ -221,7 +221,8 @@ sim.step_ticks(count: number): void;       // Steps exact 20 Hz ticks even when 
 sim.reset_motion_metrics(): void;          // Resets continuous motion telemetry window
 sim.select_entity_ids(ids: Uint32Array): number; // Atomic entity-ID unit selection (control groups)
 sim.select_building_ids(ids: Uint32Array): number; // Atomic entity-ID multi-building selection (control groups)
-sim.preview_formation_slots(x0: number, z0: number, x1: number, z1: number): Float32Array; // Exact multi-row, radius-aware, terrain-snapped `[x, z, ...]` preview slots for currently selected units
+sim.preview_formation_slots(x0: number, z0: number, x1: number, z1: number): Float32Array; // Exact reversed-axis multi-row, radius-aware, terrain-snapped `[x, z, ...]` preview slots for currently selected units (short drag -> 8 abreast at 1.35x, long drag -> single-file column, facing `start -> end`)
+sim.selected_order_chains_json(): string;  // JSON Array<{ unit_id, x, z, waypoints: Array<{ kind, x, z }> }> of full queued Shift+RMB order chains for all selected local-player units (resolving entity-target orders to current `(x, z)`)
 sim.pathing_telemetry_json(): string;      // JSON PathingTelemetry metrics (incl. footprint_* & motion metrics)
 
 sim.tick(): void;

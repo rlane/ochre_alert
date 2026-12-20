@@ -11,17 +11,49 @@ use crate::types::{
     ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_UNIT_UNDER_ATTACK, BLDG_FLAG_ALIVE,
     COVER_DAMAGE_MULT, FORTIFY_DAMAGE_MULT, HELI_HOVER_ALTITUDE, MIN_COVER_FORTIFY_DAMAGE_MULT,
     NEUTRAL_ID, PROJ_FLAG_IMPACTED, SCRAP_FLAG_ACTIVE, SIM_TICK_DT, STEALTH_FIRE_REVEAL_SEC,
-    UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED,
-    UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED,
-    UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
+    UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
+    UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING,
+    UNIT_FLAG_REVEALED, UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
 };
 
 /// Weapon range constants (tiles, DESIGN.md Section 4 + 50% Tank range upgrade).
 pub const INF_RIFLE_RANGE: f32 = 16.0;
 pub const INF_BAZOOKA_RANGE: f32 = 13.0;
+/// Seconds an Infantry unit must remain stationary (`speed <= 0.25`) sighting a Bazooka target before firing.
+pub const INF_BAZOOKA_SIGHT_SEC: f32 = 0.70;
 pub const TANK_CANNON_RANGE: f32 = 36.0;
 pub const HELI_GUN_RANGE: f32 = 17.0;
 pub const HELI_ROCKET_RANGE: f32 = 21.0;
+
+/// Additional anti-fortified resistance applied to Tank shells hitting fortified Infantry
+/// on top of base `FORTIFY_DAMAGE_MULT` (`0.34 * 0.28 ~= 0.095x` raw tank shell damage).
+pub const TANK_SHELL_VS_FORTIFIED_INF_MULT: f32 = 0.28;
+
+/// Directional Tank armor damage multipliers relative to hull facing:
+/// - Front (`|angle| <= 45°`): `0.65x` (strong front glacis)
+/// - Sides (`45° < |angle| <= 135°`): `1.15x`
+/// - Rear (`|angle| > 135°`): `1.65x` (vulnerable engine deck)
+pub const TANK_ARMOR_FRONT_MULT: f32 = 0.65;
+pub const TANK_ARMOR_SIDE_MULT: f32 = 1.15;
+pub const TANK_ARMOR_REAR_MULT: f32 = 1.65;
+
+/// Computes directional armor damage multiplier for an incoming hit vector `(incoming_dx, incoming_dz)`
+/// pointing from target Tank center toward the projectile's incoming direction, relative to `hull_heading`.
+#[inline]
+pub fn tank_directional_armor_mult(hull_heading: f32, incoming_dx: f32, incoming_dz: f32) -> f32 {
+    if incoming_dx * incoming_dx + incoming_dz * incoming_dz < 1e-6 {
+        return 1.0;
+    }
+    let incoming_ang = incoming_dz.atan2(incoming_dx);
+    let abs_ang = crate::types::wrap_angle(incoming_ang - hull_heading).abs();
+    if abs_ang <= std::f32::consts::FRAC_PI_4 {
+        TANK_ARMOR_FRONT_MULT
+    } else if abs_ang <= 3.0 * std::f32::consts::FRAC_PI_4 {
+        TANK_ARMOR_SIDE_MULT
+    } else {
+        TANK_ARMOR_REAR_MULT
+    }
+}
 
 /// Explosive splash radii (tiles, toned down ~25% to curb excessive AoE while keeping direct hits strong).
 pub const BAZOOKA_SPLASH_RADIUS: f32 = 1.35;
@@ -126,6 +158,8 @@ pub struct PlannedCombat {
     /// True when the unit has a valid in-range target with ready weapon cooldown,
     /// but held fire strictly due to `is_shot_safe_from_friendly_fire`.
     pub lof_blocked: bool,
+    /// True when a stationary Infantry unit is actively sighting a valid Bazooka target.
+    pub sighting_bazooka: bool,
 }
 
 /// Computes 1st-order ballistic velocity lead `(lead_angle, lead_dist, flight_t)` clamped to `max_lead` tiles.
@@ -194,6 +228,10 @@ pub fn acquire_and_plan_fire_detailed(
     if kind == UnitKind::Engineer {
         return None;
     }
+    // #10: Infantry cannot shoot (rifle or bazooka) while actively fortifying or unfortifying!
+    if kind == UnitKind::Infantry && (flags & UNIT_FLAG_FORTIFYING) != 0 {
+        return None;
+    }
 
     let hold_fire = (flags & UNIT_FLAG_HOLD_FIRE) != 0;
     if hold_fire && forced_target_id == 0 {
@@ -207,6 +245,8 @@ pub fn acquire_and_plan_fire_detailed(
     let py = units.pos_y[i];
     let pz = units.pos_z[i];
     let is_moving = (flags & UNIT_FLAG_MOVING) != 0;
+    let speed_sq = units.vel_x[i] * units.vel_x[i] + units.vel_z[i] * units.vel_z[i];
+    let inf_moving_bazooka = speed_sq > 0.25 * 0.25;
     let is_fortified = (flags & UNIT_FLAG_FORTIFIED) != 0;
     let rockets = units.rocket_count[i];
 
@@ -264,15 +304,25 @@ pub fn acquire_and_plan_fire_detailed(
         {
             return;
         }
-        if kind == UnitKind::Infantry && is_armor_or_bldg && d_sq > INF_BAZOOKA_RANGE * INF_BAZOOKA_RANGE
-        {
+        // #24 & #25: Infantry engage Tanks, Buildings, AND Helicopters exclusively with Bazookas
+        // (never rifle vs Helicopter!), and must stop moving to sight/fire Bazookas.
+        // When moving, deprioritize Bazooka targets heavily (prio *= 0.01) so Infantry prefer
+        // any in-range rifle target they can shoot on the move, while still tracking/facing
+        // a sole nearby Tank/Heli (with `action: None, sighting_bazooka: false`).
+        let inf_use_bazooka = kind == UnitKind::Infantry && (is_armor_or_bldg || is_air);
+        if inf_use_bazooka && d_sq > INF_BAZOOKA_RANGE * INF_BAZOOKA_RANGE {
             return;
         }
+        let eff_prio = if inf_use_bazooka && inf_moving_bazooka && !is_explicit {
+            prio * 0.01
+        } else {
+            prio
+        };
 
         let dist = d_sq.sqrt();
         let (est_spread, est_splash, is_ray) = match kind {
             UnitKind::Infantry => {
-                if is_armor_or_bldg {
+                if is_armor_or_bldg || is_air {
                     (
                         spread_angle(dist, INF_BAZOOKA_RANGE, 0.025, 0.09, 1.5, is_moving, 0.05)
                             * if is_fortified { 0.75 } else { 1.0 },
@@ -329,7 +379,7 @@ pub fn acquire_and_plan_fire_detailed(
             spatial,
         );
 
-        let score = d_sq / prio;
+        let score = d_sq / eff_prio;
         let slot = if safe { best_safe } else { best_unsafe };
         if slot.is_none_or(|b| score < b.0) {
             *slot = Some((
@@ -510,10 +560,15 @@ pub fn acquire_and_plan_fire_detailed(
         let udz = utz - pz;
         let u_dist = (udx * udx + udz * udz).sqrt().max(0.1);
         let aim_angle = udz.atan2(udx);
+        let u_use_bazooka = kind == UnitKind::Infantry && (u_armor || u_air);
+        let sighting_bazooka =
+            u_use_bazooka && !inf_moving_bazooka && u_dist <= INF_BAZOOKA_RANGE;
         let weapon_ready = match kind {
             UnitKind::Infantry => {
-                if u_armor {
-                    units.secondary_cd[i] <= 0.0 && u_dist <= INF_BAZOOKA_RANGE
+                if u_armor || u_air {
+                    sighting_bazooka
+                        && units.bazooka_aim_sec[i] + 1e-4 >= INF_BAZOOKA_SIGHT_SEC
+                        && units.secondary_cd[i] <= 0.0
                 } else {
                     units.weapon_cd[i] <= 0.0
                 }
@@ -533,6 +588,7 @@ pub fn acquire_and_plan_fire_detailed(
             aim_angle,
             action: None,
             lof_blocked: weapon_ready,
+            sighting_bazooka,
         });
     };
     let dx = tx - px;
@@ -573,21 +629,38 @@ pub fn acquire_and_plan_fire_detailed(
                 aim_angle
             };
 
-            if target_armor {
-                // Close-range Bazooka (multi-tick ordnance with splash)
-                if units.secondary_cd[i] > 0.0 || dist > INF_BAZOOKA_RANGE {
+            if target_armor || target_air {
+                // #24 & #25: Close-range Bazooka (exclusive anti-armor, anti-building, AND anti-air weapon).
+                // Requires Infantry to stop moving (`speed <= 0.25`) and sight for `0.70s` before firing!
+                let sighting = !inf_moving_bazooka && dist <= INF_BAZOOKA_RANGE;
+                if !sighting
+                    || units.bazooka_aim_sec[i] + 1e-4 < INF_BAZOOKA_SIGHT_SEC
+                    || units.secondary_cd[i] > 0.0
+                {
                     return Some(PlannedCombat {
                         aim_angle,
                         action: None,
                         lof_blocked: false,
+                        sighting_bazooka: sighting,
                     });
                 }
-                let sp = spread_angle(dist, INF_BAZOOKA_RANGE, 0.025, 0.09, 1.5, is_moving, 0.05)
-                    * if is_fortified { 0.75 } else { 1.0 };
-                let yaw = base_muzzle_yaw + det_signed(my_id, tick) * sp;
-                let speed = 24.0;
                 let eff_dist = ((tx - mx).powi(2) + (tz - mz).powi(2)).sqrt().max(0.5);
-                let flight_t = (eff_dist / speed).clamp(0.08, 0.9);
+                let (speed, yaw, flight_t, max_age_sec) = if target_air {
+                    // Crisp ground-to-air Bazooka lead + fast 32 tiles/s rocket + 1.8-tile proximity fuze
+                    let air_speed = 32.0;
+                    let (lead_aim, lead_dist, ft) = compute_ballistic_lead(
+                        mx, mz, tx, tz, tvx, tvz, eff_dist, air_speed, 8.0, 0.08, 0.9,
+                    );
+                    let sp = spread_angle(lead_dist, INF_BAZOOKA_RANGE, 0.015, 0.055, 1.5, false, 0.0)
+                        * if is_fortified { 0.75 } else { 1.0 };
+                    (air_speed, lead_aim + det_signed(my_id, tick) * sp, ft, ft + 0.30)
+                } else {
+                    let gnd_speed = 24.0;
+                    let sp = spread_angle(dist, INF_BAZOOKA_RANGE, 0.025, 0.09, 1.5, false, 0.0)
+                        * if is_fortified { 0.75 } else { 1.0 };
+                    let ft = (eff_dist / gnd_speed).clamp(0.08, 0.9);
+                    (gnd_speed, base_muzzle_yaw + det_signed(my_id, tick) * sp, ft, ft + 0.25)
+                };
                 let vy = (ty - my) / flight_t;
                 let action = FireAction::SpawnOrdnance {
                     shooter_idx: i,
@@ -606,30 +679,32 @@ pub fn acquire_and_plan_fire_detailed(
                         damage: 68.0,
                         splash_radius: BAZOOKA_SPLASH_RADIUS,
                         siege_mult: 0.7,
-                        hits_air: false,
-                        max_age_sec: flight_t + 0.25,
+                        hits_air: target_air,
+                        max_age_sec,
                     },
                 };
                 Some(PlannedCombat {
                     aim_angle,
                     action: Some(action),
                     lof_blocked: false,
+                    sighting_bazooka: true,
                 })
             } else {
-                // Swept-ray Rifle (shreds Helicopters & Infantry)
+                // Swept-ray Rifle (ground Infantry & Engineers only; never engages Helicopters!)
                 if units.weapon_cd[i] > 0.0 {
                     return Some(PlannedCombat {
                         aim_angle,
                         action: None,
                         lof_blocked: false,
+                        sighting_bazooka: false,
                     });
                 }
                 let sp = spread_angle(dist, INF_RIFLE_RANGE, 0.02, 0.08, 1.4, is_moving, 0.06)
                     * if is_fortified { 0.72 } else { 1.0 };
                 let yaw = base_muzzle_yaw + det_signed(my_id, tick) * sp;
                 let ray_len = (dist + 3.0).clamp(1.5, INF_RIFLE_RANGE + 2.0);
-                let end_y = if target_air { ty } else { ty + 0.2 };
-                let dmg = if target_air { 20.0 } else { 13.0 };
+                let end_y = ty + 0.2;
+                let dmg = 13.0;
                 let action = FireAction::SweptRay {
                     shooter_idx: i,
                     origin: [mx, my, mz],
@@ -638,12 +713,13 @@ pub fn acquire_and_plan_fire_detailed(
                     kind: ProjectileKind::RifleTracer,
                     team: my_team,
                     owner: my_owner,
-                    hits_air: target_air,
+                    hits_air: false,
                 };
                 Some(PlannedCombat {
                     aim_angle,
                     action: Some(action),
                     lof_blocked: false,
+                    sighting_bazooka: false,
                 })
             }
         }
@@ -659,6 +735,7 @@ pub fn acquire_and_plan_fire_detailed(
                     aim_angle: lead_aim,
                     action: None,
                     lof_blocked: false,
+                    sighting_bazooka: false,
                 });
             }
             let sp = spread_angle(lead_dist, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, is_moving, 0.09);
@@ -691,6 +768,7 @@ pub fn acquire_and_plan_fire_detailed(
                 aim_angle: lead_aim,
                 action: Some(action),
                 lof_blocked: false,
+                sighting_bazooka: false,
             })
         }
         UnitKind::Helicopter => {
@@ -748,6 +826,7 @@ pub fn acquire_and_plan_fire_detailed(
                     aim_angle: eff_aim,
                     action: Some(action),
                     lof_blocked: false,
+                    sighting_bazooka: false,
                 });
             }
 
@@ -775,6 +854,7 @@ pub fn acquire_and_plan_fire_detailed(
                     aim_angle,
                     action: Some(action),
                     lof_blocked: false,
+                    sighting_bazooka: false,
                 });
             }
 
@@ -782,6 +862,7 @@ pub fn acquire_and_plan_fire_detailed(
                 aim_angle: eff_aim,
                 action: None,
                 lof_blocked: false,
+                sighting_bazooka: false,
             })
         }
         UnitKind::Engineer => None,
@@ -1156,14 +1237,24 @@ fn resolve_swept_ray_hit(
     let mid_z = (origin[2] + end[2]) * 0.5;
     let query_r = len_sq.sqrt() * 0.5 + 2.5;
 
-    // 2. Building obstruction (ground rays)
+    // 2. Building obstruction (ground rays) — exact footprint AABB
     if !hits_air {
-        spatial.for_each_building(mid_x, mid_z, query_r, |bi| {
+        spatial.for_each_building(mid_x, mid_z, query_r + 3.5, |bi| {
             if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
                 return;
             }
-            let r = (buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32) * 0.45;
-            if let Some(t) = ray_circle_2d(origin[0], origin[2], dx, dz, buildings.pos_x[bi], buildings.pos_z[bi], r) {
+            let hx = (buildings.footprint_x[bi] as f32) * 0.5;
+            let hz = (buildings.footprint_z[bi] as f32) * 0.5;
+            if let Some(t) = seg_aabb_hit_2d(
+                origin[0],
+                origin[2],
+                dx,
+                dz,
+                buildings.pos_x[bi] - hx,
+                buildings.pos_x[bi] + hx,
+                buildings.pos_z[bi] - hz,
+                buildings.pos_z[bi] + hz,
+            ) {
                 if t > 0.02 && t < best_t {
                     best_t = t;
                     hit_bldg = Some(bi);
@@ -1309,8 +1400,10 @@ pub fn step_ordnance_and_splash(
                 if (units.pos_y[ui] - py1).abs() > 2.2 {
                     return;
                 }
-                // 1.8-tile proximity fuze when a Heli rocket passes near an enemy Helicopter
-                let hit_r = if pkind == ProjectileKind::HeliRocket && units.team[ui] != proj_team {
+                // 1.8-tile proximity fuze when a Heli rocket or AA Bazooka passes near an enemy Helicopter
+                let hit_r = if matches!(pkind, ProjectileKind::HeliRocket | ProjectileKind::Bazooka)
+                    && units.team[ui] != proj_team
+                {
                     HELI_AIR_PROXIMITY_FUZE_RADIUS
                 } else {
                     1.35
@@ -1343,12 +1436,24 @@ pub fn step_ordnance_and_splash(
                     }
                 }
             });
-            spatial.for_each_building(mid_x, mid_z, seg_r + 2.0, |bi| {
+            // #5: Exact 2D segment-vs-AABB building collision (expanded spatial query for 5x5 footprints)
+            // so Tank shells & explosive ordnance NEVER pass through walls, corners, or interiors of ANY building!
+            spatial.for_each_building(mid_x, mid_z, seg_r + 4.0, |bi| {
                 if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
                     return;
                 }
-                let r = (buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32) * 0.48;
-                if let Some(t) = ray_circle_2d(px0, pz0, seg_dx, seg_dz, buildings.pos_x[bi], buildings.pos_z[bi], r) {
+                let hx = (buildings.footprint_x[bi] as f32) * 0.5 + 0.12;
+                let hz = (buildings.footprint_z[bi] as f32) * 0.5 + 0.12;
+                if let Some(t) = seg_aabb_hit_2d(
+                    px0,
+                    pz0,
+                    seg_dx,
+                    seg_dz,
+                    buildings.pos_x[bi] - hx,
+                    buildings.pos_x[bi] + hx,
+                    buildings.pos_z[bi] - hz,
+                    buildings.pos_z[bi] + hz,
+                ) {
                     if hit_t.is_none_or(|cur| t < cur) {
                         hit_t = Some(t);
                         hit_unit_idx = None;
@@ -1397,7 +1502,19 @@ pub fn step_ordnance_and_splash(
                                 player_id: units.owner[ui],
                             });
                         }
-                        apply_unit_damage(units, ui, dmg * falloff);
+                        // #18 (anti-fortified Tank shell resistance) & #19 (directional Tank armor)
+                        let (inc_dx, inc_dz) = if hit_unit_idx == Some(ui) {
+                            (-projectiles.vel_x[i], -projectiles.vel_z[i])
+                        } else {
+                            let sx = ix - units.pos_x[ui];
+                            let sz = iz - units.pos_z[ui];
+                            if sx * sx + sz * sz > 1e-4 {
+                                (sx, sz)
+                            } else {
+                                (-projectiles.vel_x[i], -projectiles.vel_z[i])
+                            }
+                        };
+                        apply_ordnance_unit_damage(units, ui, dmg * falloff, pkind, inc_dx, inc_dz);
                     });
                 } else {
                     spatial.for_each_ground_unit(ix, iz, splash + 1.5, |ui| {
@@ -1424,7 +1541,19 @@ pub fn step_ordnance_and_splash(
                                 player_id: units.owner[ui],
                             });
                         }
-                        apply_unit_damage(units, ui, dmg * falloff);
+                        // #18 (anti-fortified Tank shell resistance) & #19 (directional Tank armor)
+                        let (inc_dx, inc_dz) = if hit_unit_idx == Some(ui) {
+                            (-projectiles.vel_x[i], -projectiles.vel_z[i])
+                        } else {
+                            let sx = ix - units.pos_x[ui];
+                            let sz = iz - units.pos_z[ui];
+                            if sx * sx + sz * sz > 1e-4 {
+                                (sx, sz)
+                            } else {
+                                (-projectiles.vel_x[i], -projectiles.vel_z[i])
+                            }
+                        };
+                        apply_ordnance_unit_damage(units, ui, dmg * falloff, pkind, inc_dx, inc_dz);
                     });
 
                     spatial.for_each_building(ix, iz, splash + 3.0, |bi| {
@@ -1510,7 +1639,62 @@ pub fn apply_unit_damage(units: &mut UnitStore, ui: usize, raw_damage: f32) {
         mult *= COVER_DAMAGE_MULT;
     }
     mult = mult.max(MIN_COVER_FORTIFY_DAMAGE_MULT);
-    units.hp[ui] = (units.hp[ui] - raw_damage * mult).max(0.0);
+    let applied = raw_damage * mult;
+    if applied > 0.0 {
+        units.hp[ui] = (units.hp[ui] - applied).max(0.0);
+        units.time_since_damaged[ui] = 0.0;
+    }
+}
+
+/// Applies ordnance damage to a unit with:
+/// - Base fortify & cover multipliers (`apply_unit_damage` semantics)
+/// - #18: Extra `0.28x` anti-fortified resistance when `ProjectileKind::TankShell` hits fortified Infantry (~`0.10x` raw!)
+/// - #19: Directional Tank armor (`0.65x` front <= 45°, `1.15x` side, `1.65x` rear > 135°) for TankShell, Bazooka, and HeliRocket.
+#[inline]
+pub fn apply_ordnance_unit_damage(
+    units: &mut UnitStore,
+    ui: usize,
+    raw_damage: f32,
+    proj_kind: ProjectileKind,
+    incoming_dx: f32,
+    incoming_dz: f32,
+) {
+    let flags = units.flags[ui];
+    if (flags & UNIT_FLAG_ALIVE) == 0 {
+        return;
+    }
+    let mut mult = 1.0_f32;
+    if (flags & UNIT_FLAG_FORTIFIED) != 0 {
+        mult *= FORTIFY_DAMAGE_MULT;
+    }
+    if (flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0 {
+        mult *= COVER_DAMAGE_MULT;
+    }
+    mult = mult.max(MIN_COVER_FORTIFY_DAMAGE_MULT);
+
+    // #18: Tank shells are very ineffective against fortified Infantry
+    if proj_kind == ProjectileKind::TankShell
+        && units.kind[ui] == UnitKind::Infantry as u8
+        && (flags & UNIT_FLAG_FORTIFIED) != 0
+    {
+        mult *= TANK_SHELL_VS_FORTIFIED_INF_MULT;
+    }
+
+    // #19: Directional Tank armor for Tank shells, Bazookas, and Helicopter rockets
+    if units.kind[ui] == UnitKind::Tank as u8
+        && matches!(
+            proj_kind,
+            ProjectileKind::TankShell | ProjectileKind::Bazooka | ProjectileKind::HeliRocket
+        )
+    {
+        mult *= tank_directional_armor_mult(units.hull_heading[ui], incoming_dx, incoming_dz);
+    }
+
+    let applied = raw_damage * mult;
+    if applied > 0.0 {
+        units.hp[ui] = (units.hp[ui] - applied).max(0.0);
+        units.time_since_damaged[ui] = 0.0;
+    }
 }
 
 /// Tank crush check: moving Tanks instantly crush unfortified enemy Infantry & Engineers
@@ -1582,6 +1766,61 @@ pub fn resolve_tank_crush(
             counters.scrap_destroyed += 1;
         }
     }
+}
+
+/// Exact 2D slab intersection of segment `(ox, oz) + t*(dx, dz)` (`t in [0, 1]`) with AABB `[min_x, max_x] x [min_z, max_z]`.
+/// Returns `Some(0.0)` when the segment origin is already inside the AABB, or the earliest entry `t in [0, 1]`.
+#[inline]
+fn seg_aabb_hit_2d(
+    ox: f32,
+    oz: f32,
+    dx: f32,
+    dz: f32,
+    min_x: f32,
+    max_x: f32,
+    min_z: f32,
+    max_z: f32,
+) -> Option<f32> {
+    let mut tmin = 0.0_f32;
+    let mut tmax = 1.0_f32;
+
+    if dx.abs() < 1e-6 {
+        if ox < min_x || ox > max_x {
+            return None;
+        }
+    } else {
+        let inv = 1.0 / dx;
+        let mut t1 = (min_x - ox) * inv;
+        let mut t2 = (max_x - ox) * inv;
+        if t1 > t2 {
+            std::mem::swap(&mut t1, &mut t2);
+        }
+        tmin = tmin.max(t1);
+        tmax = tmax.min(t2);
+        if tmin > tmax {
+            return None;
+        }
+    }
+
+    if dz.abs() < 1e-6 {
+        if oz < min_z || oz > max_z {
+            return None;
+        }
+    } else {
+        let inv = 1.0 / dz;
+        let mut t1 = (min_z - oz) * inv;
+        let mut t2 = (max_z - oz) * inv;
+        if t1 > t2 {
+            std::mem::swap(&mut t1, &mut t2);
+        }
+        tmin = tmin.max(t1);
+        tmax = tmax.min(t2);
+        if tmin > tmax {
+            return None;
+        }
+    }
+
+    Some(tmin)
 }
 
 /// Closest-approach + entry intersection test for 2D segment `(ox,oz) + t*(dx,dz)` with circle `(cx,cz,r)`.
@@ -1759,6 +1998,7 @@ pub fn cleanup_destroyed_entities(
                     // Surviving garrisoned Infantry ejected at low HP (25% max HP)
                     let eject_hp = (units.max_hp[ui] * crate::types::COLLAPSE_EJECT_HP_RATIO).max(10.0);
                     units.hp[ui] = units.hp[ui].min(eject_hp);
+                    units.time_since_damaged[ui] = 0.0;
                     counters.ejected_infantry += 1;
                 }
             }

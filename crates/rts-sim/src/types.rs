@@ -108,6 +108,12 @@ pub const FORTIFY_DIG_IN_SEC: f32 = 3.5;
 /// Infantry fortify pack-up duration (seconds).
 pub const FORTIFY_PACK_UP_SEC: f32 = 2.0;
 
+/// Infantry slow passive HP regeneration rate between skirmishes (HP/s).
+pub const INFANTRY_REGEN_HP_PER_SEC: f32 = 2.5;
+
+/// Delay (seconds) after taking damage before Infantry passive regeneration resumes.
+pub const INFANTRY_REGEN_DELAY_SEC: f32 = 3.0;
+
 /// Damage multiplier while Infantry is fortified (~3x effective HP).
 pub const FORTIFY_DAMAGE_MULT: f32 = 0.34;
 
@@ -558,6 +564,7 @@ impl TerrainCell {
     pub const fn speed_multiplier(self, unit_kind: UnitKind) -> f32 {
         match (self, unit_kind) {
             (_, UnitKind::Helicopter) => 1.0,
+            (Self::Road | Self::Bridge, UnitKind::Tank) => 1.28,
             (Self::Road | Self::Bridge, _) => 1.2,
             (Self::Forest, UnitKind::Infantry | UnitKind::Engineer) => 0.85,
             _ => 1.0,

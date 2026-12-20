@@ -953,7 +953,7 @@ mod tests {
     #[test]
     fn garrisoned_civilian_building_publishes_occupant_team_without_fow_leak() {
         use crate::abi::{BLDG_ENTITY_ID, BLDG_META_PACKED, BUILDING_STRIDE_WORDS, HDR_BUILDING_COUNT};
-        use crate::types::{NEUTRAL_ID, UNIT_FLAG_REVEALED};
+        use crate::types::NEUTRAL_ID;
 
         let mut w = World::new_scenario("forest_garrison_ambush").unwrap();
         // Step enough ticks for Team 0's 4 Infantry to garrison the civilian building
@@ -990,43 +990,58 @@ mod tests {
         assert_eq!(o0, 0);
         assert!(g0 > 0);
 
-        // 2. Opposing viewer (Team 1) sees NEUTRAL (255) & 0 garrison while occupants are stealthed
-        for &uid in &w.buildings.garrison_units[civ_bi] {
-            if let Some(ui) = w.units.index_of(uid) {
-                w.units.flags[ui] &= !UNIT_FLAG_REVEALED;
-            }
-        }
+        // 2. #27: Opposing viewer (Team 1) sees live occupant team & count whenever the
+        //    civilian building is inside Team 1's live Visible (non-FoW) vision, and retains
+        //    sticky last-seen state once it drops into Explored Shroud (zero live leaks!).
         w.local_team_id = 1;
         w.fow.omniscient_override = false;
-        // Make sure Team 1 has explored the building tile so it appears in snapshot
-        w.refresh_spatial_and_fow();
-        if w.is_building_visible_to_team(civ_bi, 1) {
-            snap.write_from_world(&w, 0.0);
-            let (t1, o1, g1) = find_bldg_meta(&snap);
-            assert_eq!(t1, NEUTRAL_ID, "stealthed enemy garrison must remain masked as NEUTRAL");
-            assert_eq!(o1, NEUTRAL_ID);
-            assert_eq!(g1, 0);
-        }
-
-        // 3. Once an occupant fires / is revealed, opposing viewer sees occupant team & count
-        if let Some(&uid) = w.buildings.garrison_units[civ_bi].first() {
-            if let Some(ui) = w.units.index_of(uid) {
-                w.units.flags[ui] |= UNIT_FLAG_REVEALED;
+        let cx = w.buildings.pos_x[civ_bi];
+        let cz = w.buildings.pos_z[civ_bi];
+        // Clear any pre-existing Team 1 units near the building so we control visibility cleanly
+        for ui in 0..w.units.len() {
+            if w.units.team[ui] == 1 {
+                w.units.pos_x[ui] = 240.0;
+                w.units.pos_z[ui] = 16.0;
             }
         }
-        if w.is_building_visible_to_team(civ_bi, 1) {
-            snap.write_from_world(&w, 0.0);
-            let (t1_rev, _, g1_rev) = find_bldg_meta(&snap);
-            assert_eq!(t1_rev, 0, "revealed enemy garrison should publish occupant team");
-            assert!(g1_rev > 0);
-        }
+        let scout = w.spawn_match_unit(UnitKind::Helicopter, 1, 1, cx + 6.0, cz, 0.0);
+        w.refresh_spatial_and_fow();
+        assert!(w.fow.is_live_visible(1, cx, cz));
+        snap.write_from_world(&w, 0.0);
+        let (t1_vis, _o1_vis, g1_vis) = find_bldg_meta(&snap);
+        assert_eq!(t1_vis, 0, "Visible civilian building must expose live occupant team 0");
+        assert_eq!(g1_vis, g0, "Visible civilian building must expose live garrison count");
 
-        // 4. Ungarrisoning reverts the civilian building back to NEUTRAL (255) & count 0
-        w.local_team_id = 0;
+        // 3. Move scout away so building enters Explored (Shroud) FoW, then ungarrison Team 0 ->
+        //    Team 1 MUST still see the sticky last-seen (team=0, count=g0) with zero live leak!
+        let si = w.units.index_of(scout).unwrap();
+        w.units.pos_x[si] = 240.0;
+        w.units.pos_z[si] = 16.0;
+        w.refresh_spatial_and_fow();
+        assert_eq!(w.fow.state_at(1, cx, cz), crate::types::FowState::Shroud);
         w.apply_player_command(PlayerCommand::Ungarrison {
             player_id: 0,
             building_id: civ_id,
         });
+        w.refresh_spatial_and_fow();
+        snap.write_from_world(&w, 0.0);
+        let (t1_fow, _o1_fow, g1_fow) = find_bldg_meta(&snap);
+        assert_eq!(t1_fow, 0, "Shroud civilian building must retain sticky last-seen team");
+        assert_eq!(g1_fow, g0, "Shroud civilian building must retain sticky last-seen garrison count");
+
+        // 4. Re-scout -> snapshot updates immediately to neutral / 0!
+        let si = w.units.index_of(scout).unwrap();
+        w.units.pos_x[si] = cx + 6.0;
+        w.units.pos_z[si] = cz;
+        w.refresh_spatial_and_fow();
+        snap.write_from_world(&w, 0.0);
+        let (t1_rescout, o1_rescout, g1_rescout) = find_bldg_meta(&snap);
+        assert_eq!(t1_rescout, NEUTRAL_ID, "Re-scouted empty building must update to NEUTRAL");
+        assert_eq!(o1_rescout, NEUTRAL_ID);
+        assert_eq!(g1_rescout, 0);
+
+        // 5. Friendly viewer also sees NEUTRAL (255) & count 0 after ungarrison
+        w.local_team_id = 0;
         snap.write_from_world(&w, 0.0);
         let (t_empty, o_empty, g_empty) = find_bldg_meta(&snap);
         assert_eq!(t_empty, NEUTRAL_ID);
@@ -1313,25 +1328,32 @@ mod tests {
         w.units.turret_heading[ti] = std::f32::consts::FRAC_PI_2;
         w.units.no_target_ticks[ti] = 0;
 
-        // Before 5.0 s (90 ticks = 4.5 s): turret holds its last aimed direction
-        for _ in 0..90 {
+        // #4: When stopped, the turret stays pointed where it last aimed indefinitely (> 6s)!
+        for _ in 0..130 {
             w.step();
         }
         let ti = w.units.index_of(tank_id).unwrap();
         assert!(
             wrap_angle(w.units.turret_heading[ti] - w.units.hull_heading[ti]).abs() > 1.2,
-            "turret should stay aimed until 5.0 s without target"
+            "stopped Tank turret must NOT reset to forward while stationary"
         );
 
-        // After 5.0 s + slew time (35 more ticks -> total 125 ticks = 6.25 s): smoothly returns to forward!
-        for _ in 0..35 {
+        // Once the Tank moves (`speed > 0.25`) for > 5.0s without a target, turret smoothly centers forward!
+        w.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![tank_id],
+            x: 115.0,
+            z: 206.0,
+            shift_queue: false,
+        });
+        for _ in 0..135 {
             w.step();
         }
         let ti = w.units.index_of(tank_id).unwrap();
         let err = wrap_angle(w.units.turret_heading[ti] - w.units.hull_heading[ti]).abs();
         assert!(
             err < 0.05,
-            "Tank turret must smoothly return to hull forward after 5 s without target (err={err:.3})"
+            "Moving Tank turret must smoothly return to hull forward after 5 s without target (err={err:.3})"
         );
     }
 
@@ -1598,8 +1620,8 @@ mod balance_tests {
         // 1 Tank (team 1) at center facing west
         let _tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, cx, cz, std::f32::consts::PI);
 
-        // 4 unfortified Infantry (team 0) spaced along a 5-tile arc west of the Tank
-        let offsets = [-1.05_f32, -0.35, 0.35, 1.05];
+        // 4 unfortified Infantry (team 0) flanking the Tank's sides & rear (exploiting #19 directional armor)
+        let offsets = [-2.2_f32, -1.2, 1.2, 2.2];
         for &ang in &offsets {
             let ix = cx - 5.0 * ang.cos();
             let iz = cz + 5.0 * ang.sin();
@@ -1652,20 +1674,25 @@ mod balance_tests {
         }
         w.refresh_spatial_and_fow();
 
-        let mut inf_cleared_tick = None;
-        for t in 1..=700 {
+        // #18: Tank shells are very ineffective against fortified Infantry (~0.10x raw damage),
+        // so fortified Infantry survive many shells (> 20s) while Tank safely outranges them at 14 tiles.
+        let mut shells_fired = 0usize;
+        for _ in 1..=400 {
             w.step();
-            if alive_count(&w, 1, UnitKind::Infantry) == 0 {
-                inf_cleared_tick = Some(t);
-                break;
-            }
+            shells_fired += w
+                .fx
+                .ballistics
+                .iter()
+                .filter(|b| b.kind == ProjectileKind::TankShell && b.team == 0)
+                .count();
         }
-
-        let kill_tick = inf_cleared_tick
-            .expect("1 Tank at 14 tiles should defeat 2 Fortified Infantry within 35s");
         assert!(
-            kill_tick >= 100,
-            "Fortified Infantry should take sustained fire to wear down (>5s), died at tick {kill_tick}"
+            shells_fired >= 7,
+            "Tank at 14 tiles should fire sustained shells, got {shells_fired}"
+        );
+        assert!(
+            alive_count(&w, 1, UnitKind::Infantry) >= 1,
+            "Fortified Infantry must survive sustained Tank shell bombardment (#18)"
         );
         let ti = w
             .units
@@ -1696,6 +1723,7 @@ mod balance_tests {
         w.refresh_spatial_and_fow();
 
         let mut rifle_shots = 0usize;
+        let mut bazooka_shots = 0usize;
         let mut heli_died_tick = None;
         for t in 1..=200 {
             w.step();
@@ -1704,6 +1732,12 @@ mod balance_tests {
                 .shots
                 .iter()
                 .filter(|s| s.kind == ProjectileKind::RifleTracer && s.team == 0)
+                .count();
+            bazooka_shots += w
+                .fx
+                .ballistics
+                .iter()
+                .filter(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
                 .count();
             if alive_count(&w, 1, UnitKind::Helicopter) == 0 {
                 heli_died_tick = Some(t);
@@ -1714,15 +1748,19 @@ mod balance_tests {
         let inf_left = alive_count(&w, 0, UnitKind::Infantry);
         assert!(
             heli_died_tick.is_some(),
-            "4 Infantry should shoot down 1 Helicopter cleanly"
+            "4 Infantry should shoot down 1 Helicopter cleanly with Bazookas"
+        );
+        assert_eq!(
+            rifle_shots, 0,
+            "#24: Infantry must NEVER fire rifles at Helicopters, got {rifle_shots}"
         );
         assert!(
-            rifle_shots >= 10,
-            "Infantry should engage Helicopter with rifles, got {rifle_shots}"
+            bazooka_shots >= 4,
+            "#24: Infantry must engage Helicopters exclusively with Bazookas, got {bazooka_shots}"
         );
         assert!(
             inf_left >= 2,
-            "At least 2 Infantry should survive shredding 1 Helicopter, got {inf_left}"
+            "At least 2 Infantry should survive downing 1 Helicopter, got {inf_left}"
         );
     }
 
@@ -2307,12 +2345,27 @@ mod balance_tests {
             expected_rifle
         );
 
-        // 2. Bazooka ordnance launch origin vs enemy Tank
+        // 2. Bazooka ordnance launch origin vs enemy Tank (allowing #25 0.70s stationary sighting!)
         let mut w2 = new_open_arena(205);
         let inf2 = w2.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 128.0, 0.0);
-        let _enemy_tank = w2.spawn_match_unit(UnitKind::Tank, 1, 1, 127.0, 123.0, std::f32::consts::PI);
+        let enemy_tank = w2.spawn_match_unit(UnitKind::Tank, 1, 1, 127.0, 123.0, std::f32::consts::PI);
+        let eti = w2.units.index_of(enemy_tank).unwrap();
+        w2.units.weapon_cd[eti] = 10.0;
         w2.refresh_spatial_and_fow();
-        w2.step();
+        let mut baz_origin = None;
+        for _ in 0..20 {
+            w2.step();
+            if let Some(baz) = w2
+                .fx
+                .ballistics
+                .iter()
+                .find(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
+            {
+                baz_origin = Some(baz.origin);
+                break;
+            }
+        }
+        let baz_origin = baz_origin.expect("Infantry should fire bazooka at Tank after 0.70s sighting");
 
         let ui2 = w2.units.index_of(inf2).unwrap();
         let expected_baz = infantry_muzzle_world_pos(
@@ -2321,20 +2374,14 @@ mod balance_tests {
             w2.units.pos_z[ui2],
             w2.units.hull_heading[ui2],
         );
-        let baz = w2
-            .fx
-            .ballistics
-            .iter()
-            .find(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
-            .expect("Infantry should fire bazooka at Tank");
-        let b_err = ((baz.origin[0] - expected_baz[0]).powi(2)
-            + (baz.origin[1] - expected_baz[1]).powi(2)
-            + (baz.origin[2] - expected_baz[2]).powi(2))
+        let b_err = ((baz_origin[0] - expected_baz[0]).powi(2)
+            + (baz_origin[1] - expected_baz[1]).powi(2)
+            + (baz_origin[2] - expected_baz[2]).powi(2))
         .sqrt();
         assert!(
             b_err < 1e-3,
             "Bazooka launch origin {:?} must match rendered weapon tip {:?} (err={b_err})",
-            baz.origin,
+            baz_origin,
             expected_baz
         );
     }
@@ -3378,11 +3425,11 @@ mod balance_tests {
             "Tank sight must stay shorter than Tank cannon range"
         );
 
-        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let mut w = new_open_arena(42);
         let (x0, z0) = (96.0_f32, 160.0_f32);
         let tank_id = w.spawn_match_unit(UnitKind::Tank, 0, 0, x0, z0, 0.0);
-        // Forward scout spots the target at 34.0 tiles (> old 24.0 range, < new 36.0 range)
-        let _scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, x0 + 22.0, z0, 0.0);
+        // Forward scout offset slightly off the firing line spots the target at 34.0 tiles (> 30.0 Tank sight, < 36.0 range)
+        let _scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, x0 + 22.0, z0 + 6.0, 0.0);
         let enemy_id = w.spawn_match_unit(UnitKind::Tank, 1, 1, x0 + 34.0, z0, std::f32::consts::PI);
         w.apply_player_command(PlayerCommand::AttackEntity {
             player_id: 0,
@@ -4495,5 +4542,751 @@ mod balance_tests {
         assert!(w.eject_docked_unit(0, pad));
         assert_eq!(w.units.flags[w.units.index_of(heli).unwrap()] & UNIT_FLAG_DOCKED, 0);
         assert_eq!(w.buildings.reloading_heli_id[w.buildings.index_of(pad).unwrap()], 0);
+    }
+
+    // -----------------------------------------------------------------------
+    // 28-Item Wave Regression & Feature Tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn wave28_05_tank_shells_detonate_and_terminate_on_every_building_kind() {
+        use crate::soa::ProjectileSpawn;
+
+        let all_kinds = [
+            BuildingKind::Barracks,
+            BuildingKind::Factory,
+            BuildingKind::Helipad,
+            BuildingKind::CivilianSmall,
+            BuildingKind::CivilianLarge,
+            BuildingKind::OilDerrick,
+        ];
+        for bkind in all_kinds {
+            // Test both center-line shot AND corner-grazing shot AND close-range shot!
+            let (fx, fz) = bkind.footprint();
+            let corner_z_off = (fz as f32) * 0.5 - 0.15;
+            for (label, start_dx, z_off) in [
+                ("center", -8.0_f32, 0.0_f32),
+                ("corner", -8.0_f32, corner_z_off),
+                ("point_blank", -(fx as f32) * 0.5 + 0.2, 0.0_f32),
+            ] {
+                let mut w = new_open_arena(600 + bkind as u64);
+                let bx = 128.0_f32;
+                let bz = 128.0_f32;
+                let bid = w.spawn_match_building(bkind, 1, 1, bx, bz, 1.0);
+                // Place a bystander unit safely behind the building (outside splash) to prove
+                // the shell NEVER passes through the building and keeps flying!
+                let behind_u = w.spawn_match_unit(
+                    UnitKind::Infantry,
+                    1,
+                    1,
+                    bx + (fx as f32) * 0.5 + 4.5,
+                    bz + z_off,
+                    0.0,
+                );
+                let init_bldg_hp = w.buildings.hp[w.buildings.index_of(bid).unwrap()];
+                let init_behind_hp = w.units.hp[w.units.index_of(behind_u).unwrap()];
+                w.refresh_spatial_and_fow();
+
+                let y = w.terrain.sample_height(bx, bz) + 0.8;
+                w.projectiles.spawn_ordnance(ProjectileSpawn {
+                    x: bx + start_dx,
+                    y,
+                    z: bz + z_off,
+                    vx: 44.0,
+                    vy: 0.4,
+                    vz: 0.0,
+                    kind: ProjectileKind::TankShell,
+                    team: 0,
+                    owner: 0,
+                    source_id: 99999,
+                    damage: 98.0,
+                    splash_radius: crate::combat::TANK_SPLASH_RADIUS,
+                    siege_mult: 1.45,
+                    hits_air: false,
+                    max_age_sec: 1.5,
+                });
+
+                let mut impacted = false;
+                let mut max_proj_x = f32::NEG_INFINITY;
+                for _ in 0..12 {
+                    w.step();
+                    for pi in 0..w.projectiles.len() {
+                        max_proj_x = max_proj_x.max(w.projectiles.pos_x[pi]);
+                    }
+                    if w.fx
+                        .impacts
+                        .iter()
+                        .any(|imp| imp.kind == ProjectileKind::TankShell)
+                    {
+                        impacted = true;
+                        assert_eq!(
+                            w.projectiles.len(),
+                            0,
+                            "Tank shell hitting {bkind:?} ({label}) must immediately terminate on impact!"
+                        );
+                        break;
+                    }
+                }
+                assert!(
+                    impacted,
+                    "Tank shell must detonate on {bkind:?} ({label})"
+                );
+                assert!(
+                    max_proj_x <= bx + (fx as f32) * 0.5 + 0.5,
+                    "Tank shell must NEVER fly past {bkind:?} ({label}): max_proj_x={max_proj_x:.2}"
+                );
+                if !bkind.is_indestructible() {
+                    let end_hp = w.buildings.hp[w.buildings.index_of(bid).unwrap()];
+                    assert!(
+                        end_hp < init_bldg_hp - 50.0,
+                        "Tank shell must damage {bkind:?} ({label}): {init_bldg_hp} -> {end_hp}"
+                    );
+                }
+                let behind_hp = w.units.hp[w.units.index_of(behind_u).unwrap()];
+                assert!(
+                    (behind_hp - init_behind_hp).abs() < 1e-3,
+                    "Unit behind {bkind:?} ({label}) must NOT be hit by pass-through shell"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wave28_06_red_team_buildings_always_pack_team_1_in_render_snapshot() {
+        use crate::abi::{
+            RenderSnapshotBuffer, BLDG_ENTITY_ID, BLDG_META_PACKED, BUILDING_STRIDE_WORDS,
+            HDR_BUILDING_COUNT,
+        };
+
+        let mut w = new_open_arena(606);
+        let b_bar = w.spawn_match_building(BuildingKind::Barracks, 1, 1, 130.0, 120.0, 1.0);
+        let b_fac = w.spawn_match_building(BuildingKind::Factory, 1, 1, 140.0, 120.0, 0.35);
+        let b_pad = w.spawn_match_building(BuildingKind::Helipad, 1, 1, 150.0, 120.0, 1.0);
+        // Scout reveals all 3 Team 1 buildings to local Team 0
+        let scout = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 140.0, 126.0, 0.0);
+        w.local_player_id = 0;
+        w.local_team_id = 0;
+        w.refresh_spatial_and_fow();
+
+        let mut snap = RenderSnapshotBuffer::new(128, 64, 32, 32);
+        for phase in ["visible", "shroud"] {
+            if phase == "shroud" {
+                let si = w.units.index_of(scout).unwrap();
+                w.units.pos_x[si] = 20.0;
+                w.units.pos_z[si] = 230.0;
+                w.refresh_spatial_and_fow();
+            }
+            snap.write_from_world(&w, 0.0);
+            let count = snap.header[HDR_BUILDING_COUNT] as usize;
+            for bid in [b_bar, b_fac, b_pad] {
+                let mut found = false;
+                for k in 0..count {
+                    let base = k * BUILDING_STRIDE_WORDS;
+                    if snap.buildings[base + BLDG_ENTITY_ID] == bid {
+                        let meta = snap.buildings[base + BLDG_META_PACKED];
+                        let team = ((meta >> 8) & 0xFF) as u8;
+                        let owner = ((meta >> 16) & 0xFF) as u8;
+                        assert_eq!(team, 1, "Team 1 building {bid} in {phase} must pack team=1");
+                        assert_eq!(owner, 1, "Team 1 building {bid} in {phase} must pack owner=1");
+                        found = true;
+                    }
+                }
+                assert!(found, "Team 1 building {bid} missing in {phase} snapshot");
+            }
+        }
+    }
+
+    #[test]
+    fn wave28_08_infantry_slow_passive_healing_ground_and_garrisoned() {
+        let mut w = new_open_arena(608);
+        let gnd_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+        let gar_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 114.0, 128.0, 0.0);
+        let civ_id = w.spawn_match_building(
+            BuildingKind::CivilianSmall,
+            crate::types::NEUTRAL_ID,
+            crate::types::NEUTRAL_ID,
+            116.0,
+            128.0,
+            1.0,
+        );
+        let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 90.0, 128.0, 0.0);
+        w.apply_player_command(PlayerCommand::Garrison {
+            player_id: 0,
+            unit_ids: vec![gar_inf],
+            building_id: civ_id,
+            shift_queue: false,
+        });
+        for _ in 0..20 {
+            w.step();
+        }
+        assert_ne!(
+            w.units.flags[w.units.index_of(gar_inf).unwrap()] & UNIT_FLAG_GARRISONED,
+            0
+        );
+
+        // Apply damage to all 3 units (resets `time_since_damaged` to 0.0)
+        for uid in [gnd_inf, gar_inf, tank] {
+            let ui = w.units.index_of(uid).unwrap();
+            crate::combat::apply_unit_damage(&mut w.units, ui, 30.0);
+        }
+        let gnd_after_dmg = w.units.hp[w.units.index_of(gnd_inf).unwrap()];
+        let gar_after_dmg = w.units.hp[w.units.index_of(gar_inf).unwrap()];
+        let tank_after_dmg = w.units.hp[w.units.index_of(tank).unwrap()];
+
+        // During the 3.0 s post-damage delay (50 ticks = 2.5 s), zero passive regen occurs
+        for _ in 0..50 {
+            w.step();
+        }
+        assert!(
+            (w.units.hp[w.units.index_of(gnd_inf).unwrap()] - gnd_after_dmg).abs() < 1e-3,
+            "No passive heal during 3.0 s post-damage delay"
+        );
+        assert!(
+            (w.units.hp[w.units.index_of(gar_inf).unwrap()] - gar_after_dmg).abs() < 1e-3,
+            "No passive heal for garrisoned infantry during delay"
+        );
+
+        // Step 100 more ticks (5.0 s -> 0.5 s delay + 4.5 s regen @ 2.5 HP/s ~= +11.25 HP)
+        for _ in 0..100 {
+            w.step();
+        }
+        let gnd_healed = w.units.hp[w.units.index_of(gnd_inf).unwrap()] - gnd_after_dmg;
+        let gar_healed = w.units.hp[w.units.index_of(gar_inf).unwrap()] - gar_after_dmg;
+        let tank_healed = w.units.hp[w.units.index_of(tank).unwrap()] - tank_after_dmg;
+        assert!(
+            gnd_healed > 9.0 && gnd_healed < 14.0,
+            "Ground Infantry should slowly regen ~2.5 HP/s, gained {gnd_healed:.2}"
+        );
+        assert!(
+            gar_healed > 9.0 && gar_healed < 14.0,
+            "Garrisoned Infantry should slowly regen ~2.5 HP/s, gained {gar_healed:.2}"
+        );
+        assert!(
+            tank_healed.abs() < 1e-3,
+            "Tanks must NOT passively regenerate HP, gained {tank_healed:.2}"
+        );
+    }
+
+    #[test]
+    fn wave28_10_infantry_cannot_shoot_while_fortifying_or_unfortifying() {
+        use crate::types::UNIT_FLAG_FORTIFYING;
+
+        let mut w = new_open_arena(610);
+        let inf_rifle = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+        let enemy_inf = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 110.0, 128.0, std::f32::consts::PI);
+        let inf_baz = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 160.0, 0.0);
+        let enemy_tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 108.0, 160.0, std::f32::consts::PI);
+        // Disable enemy weapons so test infantry survive cleanly
+        let ei_idx = w.units.index_of(enemy_inf).unwrap();
+        let et_idx = w.units.index_of(enemy_tank).unwrap();
+        w.units.weapon_cd[ei_idx] = 30.0;
+        w.units.weapon_cd[et_idx] = 30.0;
+
+        // 1. Order Fortify -> during dig-in (3.5 s = 70 ticks), BOTH rifle & bazooka MUST fire 0 shots!
+        w.apply_player_command(PlayerCommand::Fortify {
+            player_id: 0,
+            unit_ids: vec![inf_rifle, inf_baz],
+            enable: Some(true),
+            shift_queue: false,
+        });
+        // Step 1 tick to enter UNIT_FLAG_FORTIFYING, then verify 0 shots during remaining transition
+        let mut shots_while_fortifying = 0usize;
+        for _ in 0..68 {
+            w.step();
+            let f_r = w.units.flags[w.units.index_of(inf_rifle).unwrap()];
+            let f_b = w.units.flags[w.units.index_of(inf_baz).unwrap()];
+            if (f_r & UNIT_FLAG_FORTIFYING) != 0 {
+                shots_while_fortifying += w.fx.shots.iter().filter(|s| s.team == 0).count();
+            }
+            if (f_b & UNIT_FLAG_FORTIFYING) != 0 {
+                shots_while_fortifying += w.fx.ballistics.iter().filter(|b| b.team == 0).count();
+            }
+        }
+        assert_eq!(
+            shots_while_fortifying, 0,
+            "#10: Infantry must fire 0 rifle/bazooka shots while fortifying!"
+        );
+
+        // Complete dig-in -> now fortified Infantry CAN fire!
+        let mut shots_when_fortified = 0usize;
+        for _ in 0..25 {
+            w.step();
+            shots_when_fortified += w.fx.shots.iter().filter(|s| s.team == 0).count();
+            shots_when_fortified += w.fx.ballistics.iter().filter(|b| b.team == 0).count();
+        }
+        assert!(
+            shots_when_fortified >= 2,
+            "Once fully fortified, Infantry must resume firing (got {shots_when_fortified})"
+        );
+
+        // 2. Order Unfortify -> during pack-up (2.0 s = 40 ticks), MUST fire 0 shots!
+        let ei_idx2 = w.units.index_of(enemy_inf).unwrap();
+        let et_idx2 = w.units.index_of(enemy_tank).unwrap();
+        w.units.hp[ei_idx2] = 80.0;
+        w.units.hp[et_idx2] = 550.0;
+        w.apply_player_command(PlayerCommand::Fortify {
+            player_id: 0,
+            unit_ids: vec![inf_rifle, inf_baz],
+            enable: Some(false),
+            shift_queue: false,
+        });
+        let mut shots_while_unfortifying = 0usize;
+        for _ in 0..38 {
+            w.step();
+            let f_r = w.units.flags[w.units.index_of(inf_rifle).unwrap()];
+            let f_b = w.units.flags[w.units.index_of(inf_baz).unwrap()];
+            if (f_r & UNIT_FLAG_FORTIFYING) != 0 {
+                shots_while_unfortifying += w.fx.shots.iter().filter(|s| s.team == 0).count();
+            }
+            if (f_b & UNIT_FLAG_FORTIFYING) != 0 {
+                shots_while_unfortifying += w.fx.ballistics.iter().filter(|b| b.team == 0).count();
+            }
+        }
+        assert_eq!(
+            shots_while_unfortifying, 0,
+            "#10: Infantry must fire 0 rifle/bazooka shots while unfortifying!"
+        );
+    }
+
+    #[test]
+    fn wave28_11_tanks_faster_on_roads_and_bridges_at_1_28x() {
+        assert!((TerrainCell::Road.speed_multiplier(UnitKind::Tank) - 1.28).abs() < 1e-4);
+        assert!((TerrainCell::Bridge.speed_multiplier(UnitKind::Tank) - 1.28).abs() < 1e-4);
+        assert!((TerrainCell::Open.speed_multiplier(UnitKind::Tank) - 1.0).abs() < 1e-4);
+
+        // Measure Tank on Road vs Tank on pure Open ground in identical arenas (zero cross-lane flow pull)
+        let mut w_road = new_open_arena(611);
+        w_road.terrain.cells.fill(TerrainCell::Open as u8);
+        for iz in 106..=114 {
+            for ix in 50..=210 {
+                w_road.terrain.set_cell(ix, iz, TerrainCell::Road, 1.0);
+            }
+        }
+        w_road.flow_fields =
+            crate::pathfind::FlowFieldCache::new(w_road.terrain.width, w_road.terrain.height);
+        let t_road = w_road.spawn_match_unit(UnitKind::Tank, 0, 0, 70.0, 110.0, 0.0);
+        w_road.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![t_road],
+            x: 195.0,
+            z: 110.0,
+            shift_queue: false,
+        });
+
+        let mut w_open = new_open_arena(611);
+        w_open.terrain.cells.fill(TerrainCell::Open as u8);
+        w_open.flow_fields =
+            crate::pathfind::FlowFieldCache::new(w_open.terrain.width, w_open.terrain.height);
+        let t_open = w_open.spawn_match_unit(UnitKind::Tank, 0, 0, 70.0, 110.0, 0.0);
+        w_open.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![t_open],
+            x: 195.0,
+            z: 110.0,
+            shift_queue: false,
+        });
+
+        for _ in 0..80 {
+            w_road.step();
+            w_open.step();
+        }
+        let t_road_i = w_road.units.index_of(t_road).unwrap();
+        let t_open_i = w_open.units.index_of(t_open).unwrap();
+        let dist_road = w_road.units.pos_x[t_road_i] - 70.0;
+        let dist_open = w_open.units.pos_x[t_open_i] - 70.0;
+        let ratio = dist_road / dist_open.max(0.1);
+        assert!(
+            (ratio - 1.28).abs() < 0.02,
+            "Tank on Road must cruise ~1.28x faster than off-road (road={dist_road:.2}, open={dist_open:.2}, ratio={ratio:.3})"
+        );
+    }
+
+    #[test]
+    fn wave28_12_roads_and_bridges_50_percent_wider_aligned_with_terrain_and_junctions() {
+        let (grid2, _meta2, feat2) =
+            crate::terrain::generate_procedural_map_with_features(42, 256, 256, 2, MapBiome::TemperateTown);
+        // Main Highway widened 5.4 -> 8.1; bridges 9.4 -> 14.1, 7.8 -> 11.7
+        assert!(feat2.roads.iter().any(|r| (r.width - 8.1).abs() < 1e-3));
+        assert!(feat2.roads.iter().any(|r| (r.width - 6.6).abs() < 1e-3));
+        assert!(feat2.roads.iter().any(|r| (r.width - 5.1).abs() < 1e-3));
+        assert!(feat2.bridges.iter().any(|b| (b.width - 14.1).abs() < 1e-3));
+        assert!(feat2.bridges.iter().any(|b| (b.width - 11.7).abs() < 1e-3));
+        // Junction arms and radii scaled consistently with wider roads
+        assert!(!feat2.junctions.is_empty());
+        assert!(
+            feat2
+                .junctions
+                .iter()
+                .all(|j| j.radius >= 4.0 && j.arms.iter().all(|a| a.half_width >= 3.2)),
+            "All paved road junctions must reflect 1.5x wider arm half-widths & radii"
+        );
+        // Rasterized central bridge deck is ~14 tiles wide across its lateral axis
+        let b0 = &feat2.bridges[0];
+        let mx = (b0.x0 + b0.x1) * 0.5;
+        let mz = (b0.z0 + b0.z1) * 0.5;
+        let vx = b0.x1 - b0.x0;
+        let vz = b0.z1 - b0.z0;
+        let vlen = (vx * vx + vz * vz).sqrt();
+        let nx = -vz / vlen;
+        let nz = vx / vlen;
+        let mut deck_samples = 0usize;
+        for step in -8..=8 {
+            let sx = mx + nx * (step as f32);
+            let sz = mz + nz * (step as f32);
+            if grid2.cell_at_world(sx, sz) == TerrainCell::Bridge {
+                deck_samples += 1;
+            }
+        }
+        assert!(
+            deck_samples >= 12,
+            "Rasterized 1.5x central bridge should span >= 12 tiles laterally, got {deck_samples}"
+        );
+
+        // 4-team map also widened 1.5x
+        let (_grid4, _meta4, feat4) =
+            crate::terrain::generate_procedural_map_with_features(42, 256, 256, 4, MapBiome::TemperateTown);
+        assert!(feat4.bridges.iter().any(|b| (b.width - 12.3).abs() < 1e-3));
+        assert!(feat4.roads.iter().any(|r| (r.width - 7.5).abs() < 1e-3));
+        assert!(feat4.roads.iter().any(|r| (r.width - 6.9).abs() < 1e-3));
+    }
+
+    #[test]
+    fn wave28_14_tank_repair_hotkey_finds_nearest_free_factory_and_skips_full_hp() {
+        let mut w = new_open_arena(614);
+        w.players[0].credits = 2000.0;
+        // 1 under-construction Factory (closest — MUST be skipped!), 2 completed friendly Factories, 1 enemy Factory
+        let _fac_inc = w.spawn_match_building(BuildingKind::Factory, 0, 0, 108.0, 110.0, 0.4);
+        let fac_near = w.spawn_match_building(BuildingKind::Factory, 0, 0, 118.0, 120.0, 1.0);
+        let fac_far = w.spawn_match_building(BuildingKind::Factory, 0, 0, 132.0, 120.0, 1.0);
+        let _fac_enemy = w.spawn_match_building(BuildingKind::Factory, 1, 1, 106.0, 136.0, 1.0);
+
+        let t_dmg1 = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 120.0, 0.0);
+        let t_dmg2 = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 126.0, 0.0);
+        let t_full = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 114.0, 0.0);
+        let d1_idx = w.units.index_of(t_dmg1).unwrap();
+        let d2_idx = w.units.index_of(t_dmg2).unwrap();
+        w.units.hp[d1_idx] = 200.0;
+        w.units.hp[d2_idx] = 240.0;
+
+        // Hotkey `R` (`target = 0`)
+        w.order_repair_at_building(0, &[t_dmg1, t_dmg2, t_full], 0, false);
+
+        // Full-HP Tank MUST be skipped!
+        assert!(
+            w.units.order_queue[w.units.index_of(t_full).unwrap()].is_empty(),
+            "Full-HP Tank must be skipped when RepairAtBuilding target == 0"
+        );
+        // Damaged Tanks distribute cleanly across the 2 distinct completed friendly Factories!
+        let o1 = w.units.order_queue[w.units.index_of(t_dmg1).unwrap()].front().copied();
+        let o2 = w.units.order_queue[w.units.index_of(t_dmg2).unwrap()].front().copied();
+        assert_eq!(o1, Some(UnitOrder::RepairAtBuilding { building_id: fac_near }));
+        assert_eq!(o2, Some(UnitOrder::RepairAtBuilding { building_id: fac_far }));
+
+        for _ in 0..300 {
+            w.step();
+        }
+        assert!((w.units.hp[w.units.index_of(t_dmg1).unwrap()] - 550.0).abs() < 0.5);
+        assert!((w.units.hp[w.units.index_of(t_dmg2).unwrap()] - 550.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn wave28_17_tanks_turn_in_place_when_stopped_for_target_formation_and_move() {
+        use crate::types::wrap_angle;
+        use std::f32::consts::FRAC_PI_2;
+
+        // 1. Stopped Tank with flank enemy target smoothly rotates strong front hull armor in place!
+        let mut w = new_open_arena(617);
+        let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
+        let enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 100.0, 148.0, -FRAC_PI_2);
+        // Disable both cannons so we measure pure in-place hull rotation cleanly
+        let ti0 = w.units.index_of(tank).unwrap();
+        let ei0 = w.units.index_of(enemy).unwrap();
+        w.units.weapon_cd[ti0] = 20.0;
+        w.units.weapon_cd[ei0] = 20.0;
+        w.refresh_spatial_and_fow();
+
+        for _ in 0..20 {
+            w.step();
+        }
+        let ti = w.units.index_of(tank).unwrap();
+        let disp = ((w.units.pos_x[ti] - 100.0).powi(2) + (w.units.pos_z[ti] - 128.0).powi(2)).sqrt();
+        let hull_err = wrap_angle(w.units.hull_heading[ti] - FRAC_PI_2).abs();
+        assert!(disp < 0.05, "Tank pivoting to target should stay in place, moved {disp:.3}");
+        assert!(
+            hull_err < 0.08,
+            "Stopped Tank must turn front hull armor smoothly toward flank target (err={hull_err:.3})"
+        );
+
+        // 2. Stopped Tank given 180° reversed Move order pivots smoothly in place before driving!
+        let mut w2 = new_open_arena(618);
+        let tank2 = w2.spawn_match_unit(UnitKind::Tank, 0, 0, 120.0, 128.0, 0.0);
+        w2.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![tank2],
+            x: 80.0,
+            z: 128.0,
+            shift_queue: false,
+        });
+        // After 10 ticks (0.5s), hull turned ~1.2 rad in place with ~0 displacement!
+        for _ in 0..10 {
+            w2.step();
+        }
+        let ti2 = w2.units.index_of(tank2).unwrap();
+        let disp2 = ((w2.units.pos_x[ti2] - 120.0).powi(2) + (w2.units.pos_z[ti2] - 128.0).powi(2)).sqrt();
+        let turned = wrap_angle(w2.units.hull_heading[ti2]).abs();
+        assert!(disp2 < 0.05, "180° stopped Tank must pivot in place before rolling out (disp={disp2:.3})");
+        assert!(turned > 1.0, "Tank hull must rotate smoothly in place (turned={turned:.3} rad)");
+        // After 40 more ticks it finishes pivoting toward (80, 128) and rolls West
+        for _ in 0..40 {
+            w2.step();
+        }
+        let ti2b = w2.units.index_of(tank2).unwrap();
+        let goal_ang = (128.0 - w2.units.pos_z[ti2b]).atan2(80.0 - w2.units.pos_x[ti2b]);
+        assert!(
+            wrap_angle(w2.units.hull_heading[ti2b] - goal_ang).abs() < 0.45,
+            "hull={:.3} goal_ang={:.3} pos=({:.2},{:.2})",
+            w2.units.hull_heading[ti2b],
+            goal_ang,
+            w2.units.pos_x[ti2b],
+            w2.units.pos_z[ti2b]
+        );
+        assert!(
+            w2.units.pos_x[ti2b] < 115.0,
+            "Tank should drive West after finishing in-place pivot, pos_x={:.2}",
+            w2.units.pos_x[ti2b]
+        );
+    }
+
+    #[test]
+    fn wave28_18_tank_shells_very_ineffective_against_fortified_infantry() {
+        let mut w = new_open_arena(619);
+        let unfort = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 120.0, 120.0, 0.0);
+        let fort = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 120.0, 140.0, 0.0);
+        let fi = w.units.index_of(fort).unwrap();
+        w.units.flags[fi] |= UNIT_FLAG_FORTIFIED;
+
+        let ui = w.units.index_of(unfort).unwrap();
+        crate::combat::apply_ordnance_unit_damage(
+            &mut w.units,
+            ui,
+            98.0,
+            ProjectileKind::TankShell,
+            -1.0,
+            0.0,
+        );
+        crate::combat::apply_ordnance_unit_damage(
+            &mut w.units,
+            fi,
+            98.0,
+            ProjectileKind::TankShell,
+            -1.0,
+            0.0,
+        );
+        let unfort_dmg = 80.0 - w.units.hp[ui];
+        let fort_dmg = 80.0 - w.units.hp[fi];
+        assert!(
+            (unfort_dmg - 80.0).abs() < 1e-3,
+            "Unfortified Infantry should still be 1-shot by a direct Tank shell"
+        );
+        assert!(
+            fort_dmg > 7.0 && fort_dmg < 11.5,
+            "#18: Fortified Infantry should take ~0.10x (~9.3) damage from a 98-dmg Tank shell, took {fort_dmg:.2}"
+        );
+        // Fortified Infantry survives 7 direct Tank shells in a row!
+        for _ in 0..6 {
+            crate::combat::apply_ordnance_unit_damage(
+                &mut w.units,
+                fi,
+                98.0,
+                ProjectileKind::TankShell,
+                -1.0,
+                0.0,
+            );
+        }
+        assert!(
+            w.units.hp[fi] > 10.0,
+            "Fortified Infantry must survive >= 7 direct Tank shells, remaining hp={:.2}",
+            w.units.hp[fi]
+        );
+    }
+
+    #[test]
+    fn wave28_19_directional_tank_armor_front_side_rear_all_ordnance() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+
+        for (pkind, raw_dmg) in [
+            (ProjectileKind::TankShell, 98.0_f32),
+            (ProjectileKind::Bazooka, 68.0_f32),
+            (ProjectileKind::HeliRocket, 90.0_f32),
+        ] {
+            let mut w = new_open_arena(620 + pkind as u64);
+            // Projectile comes from WEST (`incoming_dx = -1.0, incoming_dz = 0.0`, angle = PI):
+            // - Tank facing WEST (PI): Front hit (0°) -> 0.65x
+            // - Tank facing NORTH (-PI/2): Side hit (90°) -> 1.15x
+            // - Tank facing EAST (0.0): Rear hit (180°) -> 1.65x
+            let t_front = w.spawn_match_unit(UnitKind::Tank, 1, 1, 120.0, 110.0, PI);
+            let t_side = w.spawn_match_unit(UnitKind::Tank, 1, 1, 120.0, 128.0, -FRAC_PI_2);
+            let t_rear = w.spawn_match_unit(UnitKind::Tank, 1, 1, 120.0, 146.0, 0.0);
+
+            let i_f = w.units.index_of(t_front).unwrap();
+            let i_s = w.units.index_of(t_side).unwrap();
+            let i_r = w.units.index_of(t_rear).unwrap();
+
+            crate::combat::apply_ordnance_unit_damage(&mut w.units, i_f, raw_dmg, pkind, -1.0, 0.0);
+            crate::combat::apply_ordnance_unit_damage(&mut w.units, i_s, raw_dmg, pkind, -1.0, 0.0);
+            crate::combat::apply_ordnance_unit_damage(&mut w.units, i_r, raw_dmg, pkind, -1.0, 0.0);
+
+            let d_front = 550.0 - w.units.hp[i_f];
+            let d_side = 550.0 - w.units.hp[i_s];
+            let d_rear = 550.0 - w.units.hp[i_r];
+
+            assert!(
+                (d_front - raw_dmg * 0.65).abs() < 0.05,
+                "{pkind:?} front dmg mismatch: got {d_front:.2}, expected {:.2}",
+                raw_dmg * 0.65
+            );
+            assert!(
+                (d_side - raw_dmg * 1.15).abs() < 0.05,
+                "{pkind:?} side dmg mismatch: got {d_side:.2}, expected {:.2}",
+                raw_dmg * 1.15
+            );
+            assert!(
+                (d_rear - raw_dmg * 1.65).abs() < 0.05,
+                "{pkind:?} rear dmg mismatch: got {d_rear:.2}, expected {:.2}",
+                raw_dmg * 1.65
+            );
+            assert!(d_front < d_side && d_side < d_rear);
+        }
+    }
+
+    #[test]
+    fn wave28_24_infantry_only_shoot_helicopters_with_bazookas_zero_rifle() {
+        let mut w = new_open_arena(624);
+        let heli = w.spawn_match_unit(UnitKind::Helicopter, 1, 1, 128.0, 128.0, std::f32::consts::PI);
+        // Disable enemy Helicopter weapons so we cleanly isolate Infantry AA fire
+        let hi = w.units.index_of(heli).unwrap();
+        w.units.weapon_cd[hi] = 30.0;
+        w.units.secondary_cd[hi] = 30.0;
+
+        // 4 Infantry at 10 tiles from Helicopter
+        for k in 0..4 {
+            let z = 122.0 + (k as f32) * 4.0;
+            w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, z, 0.0);
+        }
+        w.refresh_spatial_and_fow();
+
+        let mut rifle_shots = 0usize;
+        let mut bazooka_shots = 0usize;
+        let mut heli_killed = false;
+        for _ in 0..160 {
+            w.step();
+            rifle_shots += w
+                .fx
+                .shots
+                .iter()
+                .filter(|s| s.kind == ProjectileKind::RifleTracer && s.team == 0)
+                .count();
+            bazooka_shots += w
+                .fx
+                .ballistics
+                .iter()
+                .filter(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
+                .count();
+            if alive_count(&w, 1, UnitKind::Helicopter) == 0 {
+                heli_killed = true;
+                break;
+            }
+        }
+        assert_eq!(rifle_shots, 0, "#24: Infantry must fire ZERO rifle shots at Helicopters");
+        assert!(bazooka_shots >= 4, "#24: Infantry must fire Bazookas at Helicopters");
+        assert!(heli_killed, "#24: Infantry Bazookas must reliably destroy Helicopters");
+    }
+
+    #[test]
+    fn wave28_25_infantry_must_stop_and_sight_bazooka_before_firing() {
+        // 1. Moving Infantry CANNOT fire Bazooka (bazooka_aim_sec stays 0.0), while moving Rifle fire works!
+        let mut w = new_open_arena(625);
+        let inf_move_tank = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 120.0, 0.0);
+        let enemy_tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 108.0, 124.0, std::f32::consts::PI);
+        let et_i = w.units.index_of(enemy_tank).unwrap();
+        w.units.weapon_cd[et_i] = 30.0;
+
+        let inf_move_rifle = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 165.0, 0.0);
+        let enemy_inf = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 108.0, 169.0, std::f32::consts::PI);
+        let ei_i = w.units.index_of(enemy_inf).unwrap();
+        w.units.weapon_cd[ei_i] = 30.0;
+
+        w.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![inf_move_tank],
+            x: 118.0,
+            z: 120.0,
+            shift_queue: false,
+        });
+        w.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![inf_move_rifle],
+            x: 118.0,
+            z: 165.0,
+            shift_queue: false,
+        });
+
+        let mut baz_while_moving = 0usize;
+        let mut rifle_while_moving = 0usize;
+        for _ in 0..30 {
+            w.step();
+            let ui_t = w.units.index_of(inf_move_tank).unwrap();
+            let spd = (w.units.vel_x[ui_t].powi(2) + w.units.vel_z[ui_t].powi(2)).sqrt();
+            if spd > 0.25 {
+                assert!(
+                    w.units.bazooka_aim_sec[ui_t] < 1e-4,
+                    "bazooka_aim_sec must reset to 0.0 while moving (got {})",
+                    w.units.bazooka_aim_sec[ui_t]
+                );
+                baz_while_moving += w
+                    .fx
+                    .ballistics
+                    .iter()
+                    .filter(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
+                    .count();
+            }
+            rifle_while_moving += w
+                .fx
+                .shots
+                .iter()
+                .filter(|s| s.kind == ProjectileKind::RifleTracer && s.team == 0)
+                .count();
+        }
+        assert_eq!(baz_while_moving, 0, "#25: Moving Infantry must NEVER fire Bazooka");
+        assert!(rifle_while_moving >= 2, "#25: Moving Infantry must still fire Rifles normally");
+
+        // 2. Stopped Infantry MUST sight for 0.70s (14 ticks) before firing Bazooka!
+        let mut w2 = new_open_arena(626);
+        let inf_stop = w2.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+        let tank2 = w2.spawn_match_unit(UnitKind::Tank, 1, 1, 108.0, 128.0, std::f32::consts::PI);
+        let t2_i = w2.units.index_of(tank2).unwrap();
+        w2.units.weapon_cd[t2_i] = 30.0;
+        w2.refresh_spatial_and_fow();
+
+        let mut first_baz_tick = None;
+        for t in 1..=25 {
+            w2.step();
+            if w2
+                .fx
+                .ballistics
+                .iter()
+                .any(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
+            {
+                first_baz_tick = Some(t);
+                break;
+            }
+        }
+        let ui_s = w2.units.index_of(inf_stop).unwrap();
+        assert!(w2.units.bazooka_aim_sec[ui_s] >= 0.70);
+        let ft = first_baz_tick.expect("Stopped Infantry must fire Bazooka after sighting");
+        assert!(
+            ft >= 14,
+            "#25: Stopped Infantry must NOT fire Bazooka before 0.70s (14 ticks), fired at tick {ft}"
+        );
     }
 }

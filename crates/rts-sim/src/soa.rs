@@ -44,6 +44,12 @@ pub struct UnitStore {
     // Combat, stance, stealth, garrison, engineer & helipad timers
     pub weapon_cd: Vec<f32>,
     pub secondary_cd: Vec<f32>,
+    /// Seconds spent stationary sighting a Bazooka target (resets to 0.0 when moving; fires at >= 0.70 s).
+    #[serde(default)]
+    pub bazooka_aim_sec: Vec<f32>,
+    /// Seconds elapsed since this unit last took damage (Infantry passively regenerate after 3.0 s).
+    #[serde(default)]
+    pub time_since_damaged: Vec<f32>,
     pub fortify_timer: Vec<f32>,
     pub fortify_target: Vec<u8>, // 0 = unfortified, 1 = fortified
     pub reveal_timer: Vec<f32>,
@@ -156,6 +162,8 @@ impl UnitStore {
             order_queue: Vec::with_capacity(cap),
             weapon_cd: Vec::with_capacity(cap),
             secondary_cd: Vec::with_capacity(cap),
+            bazooka_aim_sec: Vec::with_capacity(cap),
+            time_since_damaged: Vec::with_capacity(cap),
             fortify_timer: Vec::with_capacity(cap),
             fortify_target: Vec::with_capacity(cap),
             reveal_timer: Vec::with_capacity(cap),
@@ -198,6 +206,12 @@ impl UnitStore {
             self.id_to_index.insert(id, idx);
         }
         let n = self.ids.len();
+        if self.bazooka_aim_sec.len() != n {
+            self.bazooka_aim_sec.resize(n, 0.0);
+        }
+        if self.time_since_damaged.len() != n {
+            self.time_since_damaged.resize(n, 10.0);
+        }
         if self.docked_building_id.len() != n {
             self.docked_building_id.resize(n, 0);
         }
@@ -302,6 +316,8 @@ impl UnitStore {
         self.order_queue.push(VecDeque::new());
         self.weapon_cd.push(0.0);
         self.secondary_cd.push(0.0);
+        self.bazooka_aim_sec.push(0.0);
+        self.time_since_damaged.push(10.0);
         self.fortify_timer.push(0.0);
         self.fortify_target.push(0);
         self.reveal_timer.push(0.0);
@@ -363,6 +379,8 @@ impl UnitStore {
         self.order_queue.swap_remove(idx);
         self.weapon_cd.swap_remove(idx);
         self.secondary_cd.swap_remove(idx);
+        self.bazooka_aim_sec.swap_remove(idx);
+        self.time_since_damaged.swap_remove(idx);
         self.fortify_timer.swap_remove(idx);
         self.fortify_target.swap_remove(idx);
         self.reveal_timer.swap_remove(idx);

@@ -693,6 +693,7 @@ pub fn build_temperate_map_features(
             .push(build_smooth_uv_river(cx, cz, knots, 4));
 
         // 2. Three Oriented 3D Masonry Bridges covering ALL THREE exact screen angles (0°, 90°, +45°):
+        //    (1.5x widened decks for smooth multi-lane Tank & Infantry column crossings!)
         //    - Central Town Bridge: exact Screen 0° (Horizontal Left ↔ Right)
         let [c_x, c_z] = uv_to_world(cx, cz, 0.0, 0.0);
         let b_center = BridgeSpan::from_center(
@@ -700,7 +701,7 @@ pub fn build_temperate_map_features(
             c_z,
             SCREEN_0_DEG,
             19.0,
-            9.4,
+            14.1,
             3.5,
             BridgeStyle::StoneArch,
             0,
@@ -712,7 +713,7 @@ pub fn build_temperate_map_features(
             u_z,
             SCREEN_90_DEG,
             22.0,
-            7.8,
+            11.7,
             3.5,
             BridgeStyle::ConcreteGirder,
             90,
@@ -724,7 +725,7 @@ pub fn build_temperate_map_features(
             l_z,
             SCREEN_POS_45_DEG,
             22.0,
-            7.8,
+            11.7,
             3.5,
             BridgeStyle::StoneArch,
             45,
@@ -733,12 +734,12 @@ pub fn build_temperate_map_features(
         features.bridges.push(b_upper);
         features.bridges.push(b_lower);
 
-        // 3. Vector Roads at exact 0°, ±45°, and 90° screen angles + Urban Crosswalks!
+        // 3. Vector Roads at exact 0°, ±45°, and 90° screen angles + Urban Crosswalks (1.5x widened!)
         let main_hwy_angle = SCREEN_0_DEG[1].atan2(SCREEN_0_DEG[0]);
         let cross_ave_angle = SCREEN_90_DEG[1].atan2(SCREEN_90_DEG[0]);
         features.roads.push(RoadPolyline {
             kind: RoadKind::Highway,
-            width: 5.4,
+            width: 8.1,
             points: vec![
                 uv_to_world(cx, cz, -116.0, 0.0),
                 uv_to_world(cx, cz, -24.0, 0.0),
@@ -748,28 +749,28 @@ pub fn build_temperate_map_features(
             ],
             crosswalks: vec![
                 CrosswalkMarker {
-                    x: uv_to_world(cx, cz, -16.0, 0.0)[0],
-                    z: uv_to_world(cx, cz, -16.0, 0.0)[1],
+                    x: uv_to_world(cx, cz, -16.5, 0.0)[0],
+                    z: uv_to_world(cx, cz, -16.5, 0.0)[1],
                     angle_rad: main_hwy_angle,
-                    width: 5.2,
+                    width: 7.8,
                 },
                 CrosswalkMarker {
-                    x: uv_to_world(cx, cz, -30.0, 0.0)[0],
-                    z: uv_to_world(cx, cz, -30.0, 0.0)[1],
+                    x: uv_to_world(cx, cz, -31.5, 0.0)[0],
+                    z: uv_to_world(cx, cz, -31.5, 0.0)[1],
                     angle_rad: main_hwy_angle,
-                    width: 5.2,
+                    width: 7.8,
                 },
                 CrosswalkMarker {
-                    x: uv_to_world(cx, cz, 16.0, 0.0)[0],
-                    z: uv_to_world(cx, cz, 16.0, 0.0)[1],
+                    x: uv_to_world(cx, cz, 16.5, 0.0)[0],
+                    z: uv_to_world(cx, cz, 16.5, 0.0)[1],
                     angle_rad: main_hwy_angle,
-                    width: 5.2,
+                    width: 7.8,
                 },
                 CrosswalkMarker {
-                    x: uv_to_world(cx, cz, 30.0, 0.0)[0],
-                    z: uv_to_world(cx, cz, 30.0, 0.0)[1],
+                    x: uv_to_world(cx, cz, 31.5, 0.0)[0],
+                    z: uv_to_world(cx, cz, 31.5, 0.0)[1],
                     angle_rad: main_hwy_angle,
-                    width: 5.2,
+                    width: 7.8,
                 },
             ],
         });
@@ -779,7 +780,7 @@ pub fn build_temperate_map_features(
             let su = sign * 24.0;
             features.roads.push(RoadPolyline {
                 kind: RoadKind::UrbanStreet,
-                width: 4.4,
+                width: 6.6,
                 points: vec![
                     uv_to_world(cx, cz, su, -22.0),
                     uv_to_world(cx, cz, su, 0.0),
@@ -787,16 +788,16 @@ pub fn build_temperate_map_features(
                 ],
                 crosswalks: vec![
                     CrosswalkMarker {
-                        x: uv_to_world(cx, cz, su, -6.5)[0],
-                        z: uv_to_world(cx, cz, su, -6.5)[1],
+                        x: uv_to_world(cx, cz, su, -7.5)[0],
+                        z: uv_to_world(cx, cz, su, -7.5)[1],
                         angle_rad: cross_ave_angle,
-                        width: 4.2,
+                        width: 6.3,
                     },
                     CrosswalkMarker {
-                        x: uv_to_world(cx, cz, su, 6.5)[0],
-                        z: uv_to_world(cx, cz, su, 6.5)[1],
+                        x: uv_to_world(cx, cz, su, 7.5)[0],
+                        z: uv_to_world(cx, cz, su, 7.5)[1],
                         angle_rad: cross_ave_angle,
-                        width: 4.2,
+                        width: 6.3,
                     },
                 ],
             });
@@ -815,7 +816,7 @@ pub fn build_temperate_map_features(
         let u_up_e = 116.0 - v_up_out / k_diag;
         features.roads.push(RoadPolyline {
             kind: RoadKind::Highway,
-            width: 4.8,
+            width: 7.2,
             points: vec![
                 uv_to_world(cx, cz, -116.0, 0.0),
                 uv_to_world(cx, cz, u_up_w, v_up_in),
@@ -847,7 +848,7 @@ pub fn build_temperate_map_features(
         let u_lo_e = (116.0 - (-lo_out_v) / k_diag).max(lo_out_u + 10.0);
         features.roads.push(RoadPolyline {
             kind: RoadKind::Highway,
-            width: 4.8,
+            width: 7.2,
             points: vec![
                 uv_to_world(cx, cz, -116.0, 0.0),
                 uv_to_world(cx, cz, u_lo_w, lo_in_v),
@@ -864,7 +865,7 @@ pub fn build_temperate_map_features(
         // Countryside Dirt Tracks connecting Central Town avenues toward the rural forest clearings
         features.roads.push(RoadPolyline {
             kind: RoadKind::DirtTrack,
-            width: 3.4,
+            width: 5.1,
             points: vec![
                 uv_to_world(cx, cz, -24.0, 22.0),
                 uv_to_world(cx, cz, -42.0, 38.0),
@@ -874,7 +875,7 @@ pub fn build_temperate_map_features(
         });
         features.roads.push(RoadPolyline {
             kind: RoadKind::DirtTrack,
-            width: 3.4,
+            width: 5.1,
             points: vec![
                 uv_to_world(cx, cz, 24.0, -22.0),
                 uv_to_world(cx, cz, 42.0, -38.0),
@@ -1101,6 +1102,7 @@ pub fn build_temperate_map_features(
         }
 
         // 2. Eight Oriented 3D Masonry Bridges covering ALL THREE exact screen angles (0°, 90°, ±45°):
+        //    (1.5x widened decks for smooth multi-lane crossings!)
         //    - 4 Central Moat Bridges: exact 0° (West & East) and exact 90° (North & South)
         let [mw_x, mw_z] = uv_to_world(cx, cz, -moat_r, 0.0);
         let [me_x, me_z] = uv_to_world(cx, cz, moat_r, 0.0);
@@ -1111,7 +1113,7 @@ pub fn build_temperate_map_features(
             mw_z,
             SCREEN_0_DEG,
             18.0,
-            8.2,
+            12.3,
             3.2,
             BridgeStyle::StoneArch,
             0,
@@ -1121,7 +1123,7 @@ pub fn build_temperate_map_features(
             me_z,
             SCREEN_0_DEG,
             18.0,
-            8.2,
+            12.3,
             3.2,
             BridgeStyle::StoneArch,
             0,
@@ -1131,7 +1133,7 @@ pub fn build_temperate_map_features(
             mn_z,
             SCREEN_90_DEG,
             18.0,
-            8.2,
+            12.3,
             3.2,
             BridgeStyle::StoneArch,
             90,
@@ -1141,7 +1143,7 @@ pub fn build_temperate_map_features(
             ms_z,
             SCREEN_90_DEG,
             18.0,
-            8.2,
+            12.3,
             3.2,
             BridgeStyle::StoneArch,
             90,
@@ -1161,7 +1163,7 @@ pub fn build_temperate_map_features(
             nw_z,
             SCREEN_POS_45_DEG,
             20.0,
-            7.8,
+            11.7,
             3.2,
             BridgeStyle::ConcreteGirder,
             45,
@@ -1171,7 +1173,7 @@ pub fn build_temperate_map_features(
             ne_z,
             SCREEN_NEG_45_DEG,
             20.0,
-            7.8,
+            11.7,
             3.2,
             BridgeStyle::ConcreteGirder,
             -45,
@@ -1181,7 +1183,7 @@ pub fn build_temperate_map_features(
             se_z,
             SCREEN_POS_45_DEG,
             20.0,
-            7.8,
+            11.7,
             3.2,
             BridgeStyle::ConcreteGirder,
             45,
@@ -1191,7 +1193,7 @@ pub fn build_temperate_map_features(
             sw_z,
             SCREEN_NEG_45_DEG,
             20.0,
-            7.8,
+            11.7,
             3.2,
             BridgeStyle::ConcreteGirder,
             -45,
@@ -1210,12 +1212,12 @@ pub fn build_temperate_map_features(
             angle_rad: -FRAC_PI_4,
         });
 
-        // 4. Clean Dry-Land Main Cross Highways (0° Left↔Right & 90° Bottom↔Top across the 4 moat bridges!)
+        // 4. Clean Dry-Land Main Cross Highways (0° Left↔Right & 90° Bottom↔Top across the 4 moat bridges, 1.5x widened!)
         let main_hwy_angle = SCREEN_0_DEG[1].atan2(SCREEN_0_DEG[0]);
         let cross_ave_angle = SCREEN_90_DEG[1].atan2(SCREEN_90_DEG[0]);
         features.roads.push(RoadPolyline {
             kind: RoadKind::Highway,
-            width: 5.0,
+            width: 7.5,
             points: vec![
                 uv_to_world(cx, cz, -112.0, 0.0),
                 uv_to_world(cx, cz, 0.0, 0.0),
@@ -1223,22 +1225,22 @@ pub fn build_temperate_map_features(
             ],
             crosswalks: vec![
                 CrosswalkMarker {
-                    x: uv_to_world(cx, cz, -8.0, 0.0)[0],
-                    z: uv_to_world(cx, cz, -8.0, 0.0)[1],
+                    x: uv_to_world(cx, cz, -9.0, 0.0)[0],
+                    z: uv_to_world(cx, cz, -9.0, 0.0)[1],
                     angle_rad: main_hwy_angle,
-                    width: 4.8,
+                    width: 7.2,
                 },
                 CrosswalkMarker {
-                    x: uv_to_world(cx, cz, 8.0, 0.0)[0],
-                    z: uv_to_world(cx, cz, 8.0, 0.0)[1],
+                    x: uv_to_world(cx, cz, 9.0, 0.0)[0],
+                    z: uv_to_world(cx, cz, 9.0, 0.0)[1],
                     angle_rad: main_hwy_angle,
-                    width: 4.8,
+                    width: 7.2,
                 },
             ],
         });
         features.roads.push(RoadPolyline {
             kind: RoadKind::Highway,
-            width: 5.0,
+            width: 7.5,
             points: vec![
                 uv_to_world(cx, cz, 0.0, -112.0),
                 uv_to_world(cx, cz, 0.0, 0.0),
@@ -1246,16 +1248,16 @@ pub fn build_temperate_map_features(
             ],
             crosswalks: vec![
                 CrosswalkMarker {
-                    x: uv_to_world(cx, cz, 0.0, 8.0)[0],
-                    z: uv_to_world(cx, cz, 0.0, 8.0)[1],
+                    x: uv_to_world(cx, cz, 0.0, 9.0)[0],
+                    z: uv_to_world(cx, cz, 0.0, 9.0)[1],
                     angle_rad: cross_ave_angle,
-                    width: 4.8,
+                    width: 7.2,
                 },
                 CrosswalkMarker {
-                    x: uv_to_world(cx, cz, 0.0, -8.0)[0],
-                    z: uv_to_world(cx, cz, 0.0, -8.0)[1],
+                    x: uv_to_world(cx, cz, 0.0, -9.0)[0],
+                    z: uv_to_world(cx, cz, 0.0, -9.0)[1],
                     angle_rad: cross_ave_angle,
-                    width: 4.8,
+                    width: 7.2,
                 },
             ],
         });
@@ -1265,7 +1267,7 @@ pub fn build_temperate_map_features(
         let u_corner = 112.0 - 112.0 / k_diag; // ~41.0 -> exact +45°/-45° intersection with v = ±112
         features.roads.push(RoadPolyline {
             kind: RoadKind::Highway,
-            width: 4.6,
+            width: 6.9,
             points: vec![
                 uv_to_world(cx, cz, -112.0, 0.0),
                 [b_nw.x0, b_nw.z0],
