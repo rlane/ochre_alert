@@ -25,6 +25,7 @@ pub struct PendingBuild {
 #[derive(Debug, Clone, Default)]
 pub struct EnemyIntel {
     pub enemy_inf_rush: bool,
+    pub enemy_rush_advancing: bool,
     pub rush_repelled: bool,
     pub enemy_has_armor: bool,
     pub enemy_has_air: bool,
@@ -56,6 +57,8 @@ pub struct TacticalMemory {
     pub reloading_helis: BTreeSet<u32>,
     /// Last-seen positions of enemy production buildings (remembered in shroud).
     pub remembered_enemy_buildings: Vec<(f32, f32)>,
+    /// FoW-observed scrap piles remembered across shroud (`scrap_id -> (x, z, credit_value, seen_tick)`).
+    pub remembered_scrap: BTreeMap<u32, (f32, f32, u32, u32)>,
     /// Civilian building IDs recently observed firing garrisoned enemy shots or under siege.
     pub contested_civ_buildings: BTreeMap<u32, u32>,
     /// Committed exploration/attack sector so armies don't oscillate mid-march.
@@ -67,14 +70,27 @@ pub struct TacticalMemory {
     pub regroup_until_tick: u32,
     /// Sticky pullback window per wounded Tank (`tank_id -> hold_back_until_tick`).
     pub wounded_retreat_until: BTreeMap<u32, u32>,
+    /// Post-kite hold window for perimeter observers (`unit_id -> hold_until_tick`) to prevent yo-yoing.
+    pub obs_kite_until: BTreeMap<u32, u32>,
     /// Cooldown tick per unit ID to prevent redundant order spam.
     pub last_order_tick: BTreeMap<u32, u32>,
     /// Last move target issued per unit ID (for redundant-move deduplication).
     pub last_move_target: BTreeMap<u32, (f32, f32)>,
-    /// Dedicated early scout Infantry ID (discovers natural Oil Derricks & enemy posture safely).
+    /// Dedicated early scout Infantry ID (discovers natural Oil Derricks safely).
     pub scout_unit_id: Option<u32>,
     pub scout_waypoint_idx: usize,
     pub early_scout_sent: bool,
+    /// Kiting enemy-base perimeter observers (early rush detection + guard pressure, 0 macro delay).
+    pub perimeter_obs_1: Option<u32>,
+    pub perimeter_obs_1_sent: bool,
+    pub perimeter_obs_2: Option<u32>,
+    pub perimeter_obs_2_sent: bool,
+    /// Rolling 25s window of unique visible enemy Infantry IDs (`id -> last_seen_tick`).
+    pub recent_enemy_inf_seen: BTreeMap<u32, u32>,
+    /// Rolling 25s window of unique visible enemy Engineer IDs (`id -> last_seen_tick`).
+    pub recent_enemy_eng_seen: BTreeMap<u32, u32>,
+    /// Unique own Tank IDs ever seen alive (permanently unlocks 3rd/4th Eng & 5-6 Inf screen).
+    pub seen_own_tank_ids: BTreeSet<u32>,
     pub scout_phase: u32,
     /// Latches true once we commit to banking for our first Helipad so 1 dead unit doesn't thrash it.
     pub saving_helipad_latch: bool,
@@ -163,12 +179,29 @@ impl TacticalMemory {
                 self.scout_unit_id = None;
             }
         }
+        if let Some(oid) = self.perimeter_obs_1 {
+            if !alive_ids.contains(&oid) {
+                self.perimeter_obs_1 = None;
+            }
+        }
+        if let Some(oid) = self.perimeter_obs_2 {
+            if !alive_ids.contains(&oid) {
+                self.perimeter_obs_2 = None;
+            }
+        }
+        for u in &obs.my_units {
+            if u.kind == UnitKind::Tank {
+                self.seen_own_tank_ids.insert(u.id);
+            }
+        }
 
         // 5. Prune dead units from order caches periodically.
         if obs.tick % 80 == 0 {
             self.last_order_tick.retain(|id, _| alive_ids.contains(id));
             self.last_move_target.retain(|id, _| alive_ids.contains(id));
             self.wounded_retreat_until
+                .retain(|id, until| alive_ids.contains(id) && *until > obs.tick);
+            self.obs_kite_until
                 .retain(|id, until| alive_ids.contains(id) && *until > obs.tick);
         }
 
@@ -190,6 +223,24 @@ impl TacticalMemory {
             obs.enemy_buildings
                 .iter()
                 .any(|eb| eb.kind.is_production() && dist_sq(eb.x, eb.z, rx, rz) < 9.5 * 9.5)
+        });
+
+        // 6b. Remember FoW-visible scrap across shroud (strictly FoW-fair: only records seen
+        //     `obs.visible_scrap` and prunes immediately once the tile is visible again & empty).
+        for s in &obs.visible_scrap {
+            self.remembered_scrap
+                .insert(s.id, (s.x, s.z, s.credit_value as u32, obs.tick));
+        }
+        self.remembered_scrap.retain(|&sid, val| {
+            let (sx, sz, _, seen_tick) = *val;
+            if obs.tick.saturating_sub(seen_tick) > 1600 {
+                return false;
+            }
+            if obs.fow_at(sx, sz) == FowState::Visible {
+                obs.visible_scrap.iter().any(|s| s.id == sid)
+            } else {
+                true
+            }
         });
 
         // 7. Track enemy-occupied / damaged contested civilian buildings (strictly FoW-fair).
@@ -258,14 +309,17 @@ impl TacticalMemory {
             .any(|b| b.kind == BuildingKind::Helipad);
         if has_helipad || self.intel.own_under_attack || self.intel.own_bldg_taking_heavy_dmg {
             self.saving_helipad_latch = false;
-        } else if obs.economy.credits >= 1150.0
-            && obs
-                .my_buildings
-                .iter()
-                .any(|b| b.kind == BuildingKind::Factory && b.is_complete())
+        } else if obs
+            .my_buildings
+            .iter()
+            .any(|b| b.kind == BuildingKind::Factory && b.is_complete())
         {
             let alive_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
-            if alive_tanks >= 3 || (self.intel.enemy_has_air && alive_tanks >= 2) {
+            // Never freeze Tank production at 3 Tanks in pure armor mirrors; only latch Helipad
+            // vs enemy Air or once we already hold a 6-Tank army + big credit bank!
+            if (self.intel.enemy_has_air && alive_tanks >= 2 && obs.economy.credits >= 1150.0)
+                || (alive_tanks >= 6 && obs.economy.credits >= 1650.0)
+            {
                 self.saving_helipad_latch = true;
             }
         }
@@ -277,19 +331,32 @@ impl TacticalMemory {
     fn update_enemy_intel(&mut self, obs: &BotObservation<'_>) {
         let mut vis_inf = 0usize;
         let mut inf_near = 0usize;
+        let mut inf_on_our_half = 0usize;
         let mut tanks_near = 0usize;
         let mut air_near = 0usize;
         let mut ally_threat = false;
+        let (hx, hz) = self.home(obs);
+        let (ox, oz) = self.mirrored_enemy_corner(obs);
 
         for e in &obs.enemy_units {
             match e.kind {
-                UnitKind::Infantry => vis_inf += 1,
+                UnitKind::Infantry => {
+                    vis_inf += 1;
+                    self.recent_enemy_inf_seen.insert(e.id, obs.tick);
+                    let dh = dist_sq(hx, hz, e.x, e.z).sqrt();
+                    let do_ = dist_sq(ox, oz, e.x, e.z).sqrt();
+                    if dh + 8.0 < do_ {
+                        inf_on_our_half += 1;
+                    }
+                }
                 UnitKind::Tank => self.intel.enemy_has_armor = true,
                 UnitKind::Helicopter => self.intel.enemy_has_air = true,
-                UnitKind::Engineer => {}
+                UnitKind::Engineer => {
+                    self.recent_enemy_eng_seen.insert(e.id, obs.tick);
+                }
             }
             let near_own = obs.my_buildings.iter().any(|b| {
-                let r = if e.kind.is_air() { 52.0 } else { 44.0 };
+                let r = if e.kind.is_air() { 52.0 } else { 48.0 };
                 dist_sq(e.x, e.z, b.x, b.z) < r * r
             });
             if near_own {
@@ -316,29 +383,58 @@ impl TacticalMemory {
             }
         }
 
-        if vis_inf > self.intel.enemy_inf_peak {
-            self.intel.enemy_inf_peak = vis_inf;
+        // Rolling 25-second unique enemy Infantry & Engineer counts:
+        // Stage 1 (`enemy_inf_rush`): real rush signature (>=8 Inf, or >=7 Inf with <=1 Eng,
+        //   or >=10 Inf, or >=4 crossing midfield/near base) — ZERO false alarms vs champion_v3 (3E/5-7I)!
+        // Stage 2 (`enemy_rush_advancing`): Infantry actually crossing onto our half (>=4) or
+        //   threatening our base (>=3) — defeats opus_med's Rush-Fake Trap without freezing Derricks!
+        self.recent_enemy_inf_seen
+            .retain(|_, seen_tick| obs.tick.saturating_sub(*seen_tick) <= 500);
+        self.recent_enemy_eng_seen
+            .retain(|_, seen_tick| obs.tick.saturating_sub(*seen_tick) <= 500);
+        let recent_inf = self.recent_enemy_inf_seen.len().max(vis_inf);
+        let recent_eng = self.recent_enemy_eng_seen.len();
+        if recent_inf > self.intel.enemy_inf_peak {
+            self.intel.enemy_inf_peak = recent_inf;
         }
-        // Detect early Infantry rush promptly (via forward scout or arrival at base)
-        // so we mass 10-13 fortified/garrisoned defenders BEFORE a 17-Infantry wave hits Barracks!
-        let small_map = obs.map_width.min(obs.map_height) <= 210;
-        if obs.tick < 4800
-            && (vis_inf >= 5 || inf_near >= 4 || (!small_map && obs.tick < 2400 && vis_inf >= 4))
+        let has_factory_intel = obs
+            .my_buildings
+            .iter()
+            .any(|b| b.kind == BuildingKind::Factory && b.is_complete());
+        self.intel.enemy_rush_advancing = !has_factory_intel
+            && !self.intel.enemy_has_armor
+            && obs.tick < 4800
+            && (inf_on_our_half >= 4 || inf_near >= 3);
+        if !self.intel.enemy_has_armor
+            && obs.tick < 4800
+            && ((obs.tick < 2400 && recent_inf >= 5 && recent_eng <= 1)
+                || (obs.tick < 2400 && recent_inf >= 7)
+                || recent_inf >= 9
+                || inf_near >= 4
+                || inf_on_our_half >= 4)
         {
             self.intel.enemy_inf_rush = true;
         }
-        // Track rush repel/stabilization so we NEVER deadlock Factory after surviving an early rush!
+        // Track rush repel/stabilization so we NEVER deadlock Factory after surviving an early rush
+        // (or when opus_med aborts its rush-fake after seeing our 8-9 fortified wall!).
         if self.intel.enemy_inf_rush {
             let my_inf_alive = obs
                 .my_units
                 .iter()
                 .filter(|u| u.kind == UnitKind::Infantry)
                 .count();
-            if inf_near >= 6 && my_inf_alive < 9 && obs.tick < 4400 {
+            let small_map = obs.map_width.min(obs.map_height) <= 210;
+            let stage1_wall = if small_map { 9 } else { 8 };
+            if self.intel.enemy_has_armor {
+                self.intel.rush_repelled = true;
+            } else if self.intel.enemy_rush_advancing && my_inf_alive < 12 && obs.tick < 4600 {
                 self.intel.rush_repelled = false;
-            } else if (my_inf_alive >= 11 && inf_near < 5)
-                || (obs.tick >= 3600 && inf_near < 4 && my_inf_alive >= 5)
-                || (obs.tick >= 3000 && inf_near == 0 && my_inf_alive >= 7)
+            } else if (!self.intel.enemy_rush_advancing
+                && inf_near == 0
+                && my_inf_alive >= stage1_wall)
+                || (my_inf_alive >= 14 && inf_near < 5)
+                || (obs.tick >= 3600 && inf_near < 4 && my_inf_alive >= 7)
+                || (obs.tick >= 3000 && inf_near == 0 && my_inf_alive >= 8)
             {
                 self.intel.rush_repelled = true;
             }
@@ -486,6 +582,8 @@ impl TacticalMemory {
             if self.committed_attackers.contains(&u.id)
                 || u.is_garrisoned()
                 || self.scout_unit_id == Some(u.id)
+                || self.perimeter_obs_1 == Some(u.id)
+                || self.perimeter_obs_2 == Some(u.id)
             {
                 continue;
             }
@@ -549,15 +647,14 @@ impl TacticalMemory {
                     || reserve_inf >= 10
                     || (reserve_helis >= 2 && reserve_inf >= 4)
             } else {
-                // Hold for a decisive 4-Tank (+ Infantry) timing wave so we:
-                // 1) Leverage our Oil Derrick +10-20% eco lead instead of donating 600cr scrap
-                //    into a defended enemy base with only 3 Tanks, and
-                // 2) Catch enemy 3-Tank pushes on OUR half for +600cr free scrap -> counter-sweep!
+                // Hold for a decisive combined-arms hammer (4 Tanks OR 3 Tanks + 6 Inf via power>=15)
+                // so we NEVER throw 3 naked Tanks into a leashed 3T+6I rival and donate 600cr scrap!
                 (reserve_tanks >= 4 && (reserve_inf >= 2 || reserve_helis >= 1))
                     || reserve_tanks >= 5
                     || (self.intel.enemy_inf_rush
                         && !self.intel.enemy_has_armor
-                        && obs.tick < 7400
+                        && self.recent_enemy_inf_seen.len() < 10
+                        && obs.tick < 7600
                         && reserve_tanks >= 2
                         && reserve_inf >= 6)
             };
@@ -769,19 +866,33 @@ impl TacticalMemory {
             .clamp(14.0, obs.map_height as f32 - 14.0);
         let wp2 = obs.find_nearest_fair_passable(UnitKind::Infantry, raw_fx, raw_fz, 10);
 
-        // 3. Enemy base recon probe (~28 tiles short of mirrored opposite corner, AFTER both
-        //    natural Oil Derrick waypoints!): arrives ~t=85-100s, spots 12-16 staging rush
-        //    Infantry 55+ seconds BEFORE arrival while preserving 100% Oil Derrick eco & zero
-        //    deaths vs macro bots (scout flees at 17.5t on first contact)!
-        let to_ox = ox - hx;
-        let to_oz = oz - hz;
-        let to_o_len = (to_ox * to_ox + to_oz * to_oz).sqrt().max(1.0);
-        let probe_dist = (to_o_len - 28.0).max(to_len * 0.85);
-        let raw_wx = (hx + (to_ox / to_o_len) * probe_dist).clamp(14.0, obs.map_width as f32 - 14.0);
-        let raw_wz = (hz + (to_oz / to_o_len) * probe_dist).clamp(14.0, obs.map_height as f32 - 14.0);
-        let wp3 = obs.find_nearest_fair_passable(UnitKind::Infantry, raw_wx, raw_wz, 10);
+        // 3. Opposite-side second flank clearing on our half (guarantees ALL natural Oil
+        //    Derricks are swept by Inf #1 while Inf #2 observes enemy perimeter independently!)
+        let raw_fx2 = (cx - fwd_x * flank_back - perp_x * s1 * flank_lat)
+            .clamp(14.0, obs.map_width as f32 - 14.0);
+        let raw_fz2 = (cz - fwd_z * flank_back - perp_z * s1 * flank_lat)
+            .clamp(14.0, obs.map_height as f32 - 14.0);
+        let wp3 = obs.find_nearest_fair_passable(UnitKind::Infantry, raw_fx2, raw_fz2, 10);
 
         [wp1, wp2, wp3]
+    }
+
+    /// Safe perimeter observation post ~26 tiles short of the mirrored opposite corner
+    /// (inside 48t of enemy base, outside Barracks rifles) with optional lateral offset.
+    pub fn perimeter_watch_point(&self, obs: &BotObservation<'_>, lateral_offset: f32) -> (f32, f32) {
+        let (hx, hz) = self.home(obs);
+        let (ox, oz) = self.mirrored_enemy_corner(obs);
+        let dx = ox - hx;
+        let dz = oz - hz;
+        let len = (dx * dx + dz * dz).sqrt().max(1.0);
+        let fx = dx / len;
+        let fz = dz / len;
+        let px = -fz;
+        let pz = fx;
+        let dist = (len - 25.0).max(20.0);
+        let rx = (hx + fx * dist + px * lateral_offset).clamp(12.0, obs.map_width as f32 - 12.0);
+        let rz = (hz + fz * dist + pz * lateral_offset).clamp(12.0, obs.map_height as f32 - 12.0);
+        obs.find_nearest_fair_passable(UnitKind::Infantry, rx, rz, 10)
     }
 
     /// Mirrored opposite quadrant across map center (natural enemy spawn region on symmetric maps).

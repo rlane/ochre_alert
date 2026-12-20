@@ -18,7 +18,7 @@ use rts_sim::types::UnitKind;
 use crate::apm::{ApmLimiter, CommandPriority};
 
 /// Build tag (printed only in `OPUS_DEBUG` traces; also lets self-tests verify the binary).
-pub const OPUS_BUILD_TAG: &str = "opus-med-r3";
+pub const OPUS_BUILD_TAG: &str = "opus-med-r5";
 use crate::competitors::CompetitorBot;
 use crate::genome::BotGenome;
 use crate::observe::BotObservation;

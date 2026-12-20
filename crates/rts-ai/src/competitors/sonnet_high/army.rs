@@ -194,10 +194,19 @@ impl Army {
             let tanks = reserve.iter().filter(|u| u.kind == UnitKind::Tank).count();
             let ready = power(&reserve);
             let needed = (intel.enemy_strength() * 1.2).clamp(15.0, 30.0);
+            // Without enemy armor two Tanks are already decisive.
+            let looked = intel
+                .base_seen_at
+                .is_some_and(|t| obs.tick.saturating_sub(t) < 900);
+            let min_tanks = if looked && !intel.has_seen_armor() && !intel.factory_seen {
+                2
+            } else {
+                3
+            };
             if obs.tick >= self.regroup_until
                 && !intel.rush
                 && threat < POKE
-                && ((tanks >= 3 && ready >= needed) || tanks >= 5 || (near_cap && ready >= 8.0))
+                && ((tanks >= min_tanks && ready >= needed) || tanks >= 5 || (near_cap && ready >= 8.0))
             {
                 self.strike = reserve.iter().map(|u| u.id).collect();
             }
@@ -383,7 +392,16 @@ impl Army {
         }
 
         // Stay out of Bazooka reach (13) while the cannon (24) keeps working.
-        if let Some((inf, d)) = nearest(obs, u.x, u.z, 14.5, |e| e.kind == UnitKind::Infantry) {
+        // A lone rifleman against a healthy hull is not worth holding fire for.
+        let swarm = obs
+            .enemy_units
+            .iter()
+            .filter(|e| e.kind == UnitKind::Infantry && dist(e.x, e.z, u.x, u.z) < 16.0)
+            .count();
+        let skittish = swarm >= 2 || hp < 0.55;
+        if let Some((inf, d)) = nearest(obs, u.x, u.z, 14.5, |e| e.kind == UnitKind::Infantry)
+            .filter(|_| skittish)
+        {
             let (x, z) = step(inf.x, inf.z, u.x, u.z, 20.0);
             if obs.is_fair_passable(UnitKind::Tank, x, z) {
                 orders.move_to(obs, CommandPriority::CriticalSurvival, &[u], x, z);

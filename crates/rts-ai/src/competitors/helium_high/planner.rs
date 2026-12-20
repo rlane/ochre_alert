@@ -32,6 +32,14 @@ pub struct EnemyIntel {
     pub ever_saw_armor: bool,
     pub peak_inf_seen: usize,
     pub last_air_seen_tick: u32,
+    /// True once 2 unique own Tanks have existed (prevents screen/3rd-Eng re-deadlock after trades!).
+    pub opening_armor_secured: bool,
+    /// Clean multi-signal early Infantry rush flag — true ONLY once enemy Infantry actually cross
+    /// midfield or threaten our base (defeats rush-fake / wall-abort traps!).
+    pub rush_detected: bool,
+    /// Soft early warning: >= 8 enemy Infantry seen anywhere (pre-Factory, no armor). Prepares a
+    /// moderate 7-8 Inf buffer without recalling Derrick Engineers or dumping 15 idle Inf!
+    pub enemy_mass_inf_seen: bool,
 }
 
 /// Determines the next production building this bot wants to build.
@@ -156,22 +164,26 @@ pub fn desired_next_building(
     }
     if helipads == 0 {
         // Wait for genuine surplus (scrap haul / high-income / strong tank lead).
+        // In 1v1, prioritize 2nd Factory BEFORE an unprompted Helipad so armor scaling never stalls!
         // Counter enemy air cheaply with Infantry rifles (44.4 DPS vs air for 80 cr!),
         // NOT by freezing Factory for 2,000 cr!
         let heli_cost = BuildingKind::Helipad.credit_cost() as f32;
-        let enough_for_heli = (my_tanks >= 6 && credits >= heli_cost + 150.0)
-            || (has_many_allies && my_tanks >= 3 && credits >= heli_cost)
-            || (!intel.ever_saw_air && credits >= 2450.0);
+        let enough_for_heli = (has_many_allies && my_tanks >= 3 && credits >= heli_cost)
+            || (factories >= 2 && my_tanks >= 6 && credits >= heli_cost + 150.0)
+            || (!intel.ever_saw_air && factories >= 2 && credits >= 2450.0)
+            || (!has_many_allies && credits >= 2850.0);
         if enough_for_heli {
             return Some((BuildingKind::Helipad, heli_cost, false));
         }
     }
 
-    // 4. Late-game / high-income / scrap-rich surplus expansion
-    if credits >= 2600.0 && factories < 2 {
+    // 4. Late-game / high-income / scrap-rich surplus expansion (pure 2-Factory armor scaling first!)
+    //    Dispatch at 2140.0 (short home walk earns the last 60 cr without failing silently on arrival!);
+    //    plan_production exempts idle Factory #1 (`queue_len == 0`) so Tank output NEVER stalls!
+    if factories < 2 && ((my_tanks >= 4 && credits >= 1550.0) || credits >= 1850.0) {
         return Some((
             BuildingKind::Factory,
-            BuildingKind::Factory.credit_cost() as f32,
+            2140.0,
             false,
         ));
     }
@@ -244,7 +256,18 @@ pub fn is_valid_build_site(
         true
     };
 
-    check_list(&obs.my_buildings)
+    let units_ok = !obs
+        .my_units
+        .iter()
+        .chain(obs.ally_units.iter())
+        .any(|u| {
+            (u.is_fortified() || u.is_fortifying())
+                && (u.x - cx).abs() < (fx as f32) * 0.5 + 1.5
+                && (u.z - cz).abs() < (fz as f32) * 0.5 + 1.5
+        });
+
+    units_ok
+        && check_list(&obs.my_buildings)
         && check_list(&obs.ally_buildings)
         && check_list(&obs.enemy_buildings)
         && check_list(&obs.civilian_buildings)
@@ -401,29 +424,35 @@ pub fn plan_production(
 
     let small_map = obs.map_width.min(obs.map_height) <= 210;
 
-    // Smart Factory saving: never freeze production for secondary T2 (Helipad after Factory),
-    // AND unlock Factory savings vs an early Infantry rush — but cap at 11 Inf / t<210s so we
-    // never deadlock Factory at 872s like R3v1!
-    let early_inf_rush = !has_factory
-        && obs.tick < 4400
-        && (enemy_inf_now >= 5 || (intel.peak_inf_seen >= 7 && !intel.ever_saw_armor));
+    // Smart Factory saving: never freeze production for secondary T2 (Helipad after Factory).
+    // Separate soft warning (`enemy_mass_inf_seen` -> 8 Inf buffer, Derricks keep capping!)
+    // from committed rush (`intel.rush_detected` -> up to 15 Inf when Infantry cross midfield!).
+    let early_inf_rush = !has_factory && obs.tick < 4400 && intel.rush_detected;
+    let soft_rush_prep = !has_factory && obs.tick < 4400 && intel.enemy_mass_inf_seen && !early_inf_rush;
+    let rush_repelled = obs.tick >= 3600 && attackers_near == 0 && inf_count >= 8;
     let desired_bldg = desired_next_building(obs, focus, allow_heavy_production, genome, intel);
+    let saving_for_second_factory = desired_bldg
+        .is_some_and(|(kind, _, freeze)| kind == BuildingKind::Factory && !freeze && has_factory);
     let saving_for_tech = if let Some((next_bldg, _, freeze_to_save)) = desired_bldg {
         if !freeze_to_save || next_bldg == BuildingKind::Barracks {
             0.0
-        } else if early_inf_rush && inf_count < 11 {
+        } else if early_inf_rush && !rush_repelled && inf_count < 15 {
+            0.0
+        } else if soft_rush_prep && inf_count < 8 {
             0.0
         } else {
             let base_inf = if small_map { 4 } else { 3 };
-            let min_inf_needed = if early_inf_rush {
-                (enemy_inf_now + 1).clamp(8, 11)
+            let min_inf_needed = if early_inf_rush && !rush_repelled {
+                (enemy_inf_now + 2).clamp(10, 15)
+            } else if soft_rush_prep {
+                8
             } else {
                 base_inf
             };
             let have_min_defense = inf_count >= min_inf_needed && eng_count >= 2;
-            // Once banked >= 700 cr toward Factory (or rush already blunted with >= 11 Inf), lock savings
-            let locked_in = (budget >= 700.0 && eng_count >= 1 && inf_count >= 2 && !early_inf_rush && attackers_near < 2)
-                || (early_inf_rush && inf_count >= 11 && eng_count >= 1);
+            let locked_in = (budget >= 700.0 && eng_count >= 1 && inf_count >= 2 && !early_inf_rush && !soft_rush_prep && attackers_near < 2)
+                || (early_inf_rush && (inf_count >= 15 || rush_repelled) && eng_count >= 1)
+                || (soft_rush_prep && inf_count >= 8 && eng_count >= 1);
             if (have_min_defense || locked_in) && attackers_near < 2 {
                 next_bldg.credit_cost() as f32
             } else {
@@ -434,8 +463,8 @@ pub fn plan_production(
         0.0
     };
 
-    let serious_attack = (attackers_near >= 2 && inf_count < 11)
-        || (early_inf_rush && inf_count < 11)
+    let serious_attack = (attackers_near >= 2 && inf_count < 15)
+        || (early_inf_rush && !rush_repelled && inf_count < 15)
         || (attackers_near >= 1 && inf_count < 3)
         || (attackers_near >= 1 && enemy_tank_now >= 1 && !has_factory)
         || enemy_air_now > 0;
@@ -445,7 +474,7 @@ pub fn plan_production(
     let mut avail = if serious_attack { budget } else { spendable };
 
     // Keep queue depth tight when saving or low on credits; allow depth 2 under active rush!
-    let max_queue = if !allow_heavy_production || (!early_inf_rush && (saving_for_tech > 0.0 || budget < 950.0)) {
+    let max_queue = if !allow_heavy_production || (!early_inf_rush && (saving_for_tech > 0.0 || saving_for_second_factory || budget < 950.0)) {
         1
     } else {
         genome.max_queue_depth.clamp(1, 2)
@@ -529,15 +558,22 @@ pub fn plan_production(
         }
     }
 
-    // Reserve credits for idle/active Factory so Barracks keeps Tank count ahead of rivals!
+    // Reserve credits for idle/active Factory; permanently keep a 5-6 Inf screen once 2 Tanks have
+    // existed (`opening_armor_secured`) so trades down to 1 Tank never starve our screen!
+    // When saving for a 2nd Factory, clamp excess Barracks/queue spend (Factory #1 `queue_len == 0`
+    // is ALREADY queued above and NEVER stalls!).
     let min_inf_screen = if enemy_air_now > 0 {
         (6 + enemy_air_now * 2).min(12)
     } else if enemy_air_recent {
         7
-    } else if early_inf_rush {
-        11
-    } else if tank_count >= 3 {
-        4
+    } else if early_inf_rush && !rush_repelled {
+        15
+    } else if soft_rush_prep {
+        8
+    } else if tank_count >= 4 {
+        6
+    } else if intel.opening_armor_secured || tank_count >= 2 {
+        5
     } else {
         3
     };
@@ -550,9 +586,11 @@ pub fn plan_production(
             UnitKind::Tank.credit_cost() as f32
         } else if need_reserve_heli {
             UnitKind::Helicopter.credit_cost() as f32
+        } else if saving_for_second_factory && avail < 2200.0 {
+            avail
         } else if factory_has_one_queued && has_factory && avail < 420.0 {
-            // Protect next Tank credit bank while current Tank finishes training
-            220.0
+            // 12.0s Tank train time earns 120 cr passive; 100 cr buffer keeps Factory & Barracks humming
+            100.0
         } else {
             0.0
         }
@@ -561,18 +599,22 @@ pub fn plan_production(
     };
     let mut inf_avail = (avail - heavy_reserve).max(0.0);
 
-    // Priority 2: Barracks produces Engineers (2 base; 3rd ONLY after 2+ Tanks so we never delay Tank #2/#3!)
-    let unowned_derrick_exists = obs
+    // Priority 2: Barracks produces Engineers (2 base; permanently 3-4 once opening_armor_secured!)
+    let unowned_derrick_count = obs
         .oil_derricks
         .iter()
-        .any(|d| d.team != obs.team_id);
+        .filter(|d| d.team != obs.team_id)
+        .count();
     let desired_engs = if !allow_heavy_production {
         1
-    } else if has_factory
-        && tank_count >= 2
-        && (unowned_derrick_exists || obs.visible_scrap.len() >= 2 || obs.economy.credits >= 560.0)
-    {
-        3
+    } else if has_factory && intel.opening_armor_secured {
+        if unowned_derrick_count >= 2 && obs.economy.credits >= 650.0 {
+            4
+        } else if unowned_derrick_count >= 1 || obs.visible_scrap.len() >= 2 || obs.economy.credits >= 480.0 {
+            3
+        } else {
+            2
+        }
     } else {
         2
     };
@@ -584,8 +626,10 @@ pub fn plan_production(
         ((unit_cap as f32 * 0.42).round() as usize).max(8)
     } else if has_factory || has_helipad {
         ((unit_cap as f32 * 0.50).round() as usize).max(10)
-    } else if attackers_near > 0 || early_inf_rush || enemy_inf_now >= 5 {
+    } else if attackers_near > 0 || early_inf_rush {
         16
+    } else if soft_rush_prep || enemy_inf_now >= 5 {
+        8
     } else if small_map {
         4
     } else {
@@ -607,7 +651,12 @@ pub fn plan_production(
             && !base_under_siege
             && (eng_count == 0
                 || (eng_count == 1 && (!serious_attack || inf_count >= 3))
-                || (eng_count == 2 && has_factory && tank_count >= 2 && !serious_attack && avail >= 500.0));
+                || (eng_count >= 2
+                    && has_factory
+                    && intel.opening_armor_secured
+                    && !serious_attack
+                    && !(saving_for_second_factory && obs.economy.credits < 2200.0)
+                    && avail >= 320.0));
         if need_eng_now && budget >= UnitKind::Engineer.credit_cost() as f32 {
             let cost = UnitKind::Engineer.credit_cost() as f32;
             let prio = if eng_count == 0 {

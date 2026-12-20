@@ -38,6 +38,7 @@ pub struct ThreatIntel {
     pub enemy_has_helipad: bool,
     pub attackers_near_home: usize,
     pub inf_rush_detected: bool,
+    pub advancing_rush: bool,
 }
 
 impl ThreatIntel {
@@ -47,6 +48,8 @@ impl ThreatIntel {
         home_z: f32,
         remembered_enemy_kinds: &[(f32, f32, BuildingKind)],
         under_attack_radius: f32,
+        recent_enemy_inf_peak: usize,
+        advancing_rush_active: bool,
     ) -> Self {
         let mut intel = Self::default();
         let ua_r2 = under_attack_radius * under_attack_radius;
@@ -85,10 +88,14 @@ impl ThreatIntel {
             }
         }
 
-        intel.inf_rush_detected = (intel.enemy_inf_seen >= 7
-            && !intel.enemy_has_factory
-            && !intel.enemy_has_helipad)
-            || (intel.attackers_near_home >= 3 && intel.enemy_tanks_seen == 0);
+        intel.enemy_inf_seen = intel.enemy_inf_seen.max(recent_enemy_inf_peak);
+        intel.advancing_rush =
+            advancing_rush_active || (intel.attackers_near_home >= 5 && intel.enemy_tanks_seen == 0);
+        intel.inf_rush_detected = intel.advancing_rush
+            || (intel.enemy_inf_seen >= 7
+                && !intel.enemy_has_factory
+                && !intel.enemy_has_helipad
+                && obs.tick < 4400);
 
         intel
     }
@@ -190,17 +197,18 @@ pub fn desired_next_building(
         .count();
     let enemy_has_air = intel.enemy_helis_seen > 0 || intel.enemy_has_helipad;
 
-    // Unlock Helipad:
-    // - Fast counter-air if enemy is going air (once we have >= 7 Infantry screening)
-    // - Combined-arms air wing once we have an established 5+ Tank core or surplus credits
+    // Unlock 2nd T2 (non-stalling!):
+    // - Counter-air Helipad immediately if enemy goes air (once >= 7 Inf screening)
+    // - In 1v1: Helipad at 4+ Tanks & 1650cr surplus (exploits opus_med & sonnet_high having 0 Helipads!)
+    //   then 2nd Factory once Helipad is online & >= 1750cr
     let my_inf_now = obs
         .my_units
         .iter()
         .filter(|u| u.kind == UnitKind::Infantry)
         .count();
-    let allow_second_t2 = obs.economy.credits >= 1750.0
-        || (enemy_has_air && my_inf_now >= 7)
-        || (my_tanks >= 5 && obs.economy.credits >= 1050.0);
+    let allow_second_t2 = (enemy_has_air && helipads == 0 && my_inf_now >= 7)
+        || (helipads == 0 && my_tanks >= 4 && obs.economy.credits >= 1650.0)
+        || (helipads >= 1 && factories < 2 && obs.economy.credits >= 1750.0);
 
     match effective_focus {
         TechFocus::ArmorFirst | TechFocus::Balanced => {
@@ -214,6 +222,12 @@ pub fn desired_next_building(
                 return Some((
                     BuildingKind::Helipad,
                     (BuildingKind::Helipad.credit_cost() as f32 - disc).max(0.0),
+                ));
+            }
+            if factories < 2 && allow_second_t2 {
+                return Some((
+                    BuildingKind::Factory,
+                    (BuildingKind::Factory.credit_cost() as f32 - disc).max(0.0),
                 ));
             }
         }
@@ -468,17 +482,26 @@ pub fn plan_production(
         .any(|b| b.is_complete() && b.hp < b.max_hp * 0.60);
 
     // Smart Factory/Tech savings:
-    // - 3 Infantry (4 on compact rush maps) + 2 Engineers gets Factory faster vs normal/armor.
-    // - If an early Infantry rush is scouted or hitting home pre-Factory, scale up to 11-15
-    //   defenders (with no 1750cr cutoff) so fortified/garrisoned defenders wipe the rush first!
+    // - 3 Infantry (4 on compact rush maps) + 2 Engineers gets Factory fast vs normal/armor.
+    // - When a real pre-Factory Infantry rush is latched (no 1850cr cutoff!), train 12-15
+    //   open fortified defenders until repelled or walled (>= 12 live defenders).
     let next_bldg_opt = desired_next_building(obs, focus, allow_heavy_production, genome, intel);
     let rush_defense_needed = !has_any_factory
-        && (intel.inf_rush_detected
-            || intel.enemy_inf_seen >= 7
-            || (intel.attackers_near_home >= 3 && intel.enemy_tanks_seen == 0))
-        && budget < 1850.0;
-    let desired_rush_inf =
-        (intel.enemy_inf_seen.max(intel.attackers_near_home * 2) + 3).clamp(9, 13);
+        && (intel.advancing_rush
+            || intel.inf_rush_detected
+            || (intel.attackers_near_home >= 5 && intel.enemy_tanks_seen == 0));
+    let desired_rush_inf = if intel.advancing_rush
+        || intel.attackers_near_home >= 3
+        || (intel.enemy_inf_seen >= 7
+            && !intel.enemy_has_factory
+            && !intel.enemy_has_helipad
+            && obs.tick < 2500)
+    {
+        (intel.enemy_inf_seen.max(intel.attackers_near_home * 2) + 2).clamp(11, 14)
+    } else {
+        // Post-2500 quiet suspected rush: hold light 6-7 Inf screen without starving Factory
+        intel.enemy_inf_seen.clamp(6, 7)
+    };
 
     let saving_for_tech = if let Some((next_bldg, _)) = next_bldg_opt {
         let is_first_t2 = !has_any_factory && !has_any_helipad;
@@ -498,7 +521,12 @@ pub fn plan_production(
                 && inf_count >= 3
                 && !my_bldg_critical;
             let near_factory_finish = (!rush_defense_needed && budget >= 1750.0 && eng_count >= 1 && inf_alive >= 4)
-                || (budget >= 2100.0 && eng_count >= 1 && inf_alive >= 9 && !my_bldg_critical);
+                || (budget >= 1800.0
+                    && eng_count >= 1
+                    && !my_bldg_critical
+                    && (inf_alive >= 9
+                        || (obs.tick >= 4200 && inf_alive >= 6)
+                        || (intel.attackers_near_home == 0 && inf_alive >= 6)));
             if ((have_min_defense && !under_attack) || locked_in || near_factory_finish)
                 && !my_bldg_critical
             {
@@ -507,10 +535,17 @@ pub fn plan_production(
                 0.0
             }
         } else {
-            // Second T2 building (e.g., Helipad after Factory):
-            // Reserve when countering enemy air or naturally banked >= 1050cr with 5+ Tanks.
-            let air_counter_save = enemy_air_threat && inf_alive >= 8 && budget >= 850.0;
-            if (air_counter_save || (tank_alive >= 5 && budget >= 1050.0))
+            // Second T2 building (Helipad or 2nd Factory):
+            // NEVER freeze an empty Factory queue (`queue_len == 0`) to save unless countering air!
+            let has_idle_factory = obs
+                .my_buildings
+                .iter()
+                .any(|b| b.is_complete() && b.kind == BuildingKind::Factory && b.queue_len == 0);
+            let air_counter_save = enemy_air_threat && !has_helipad && inf_alive >= 8 && budget >= 850.0;
+            let surplus_t2_save = (budget >= next_bldg.credit_cost() as f32
+                || (!has_idle_factory && tank_alive >= 4 && budget >= 1550.0))
+                && !air_counter_save;
+            if (air_counter_save || surplus_t2_save)
                 && !under_attack
                 && !my_bldg_critical
             {
@@ -524,7 +559,9 @@ pub fn plan_production(
     };
 
     // Break tech savings if defenders are overwhelmed by an active rush or enemy air!
-    let serious_attack = (rush_defense_needed && inf_count < desired_rush_inf)
+    let serious_attack = (rush_defense_needed
+        && inf_count < desired_rush_inf
+        && !(budget >= 1800.0 && (inf_alive >= 8 || (!intel.advancing_rush && inf_alive >= 6))))
         || (intel.attackers_near_home >= 1 && inf_alive < 2)
         || my_bldg_critical
         || (enemy_air_threat && inf_alive < 7);
@@ -652,11 +689,12 @@ pub fn plan_production(
 
     // Priority 2: Barracks produces Engineers (capped via queue tracking!) and Infantry
     let unowned_derrick = obs.oil_derricks.iter().any(|d| d.team != obs.team_id);
+    let many_scrap = obs.visible_scrap.len() >= 2;
     let desired_engs = if !allow_heavy_production {
         1
     } else if has_any_factory && has_any_helipad && budget >= 900.0 {
         3
-    } else if has_factory && unowned_derrick && tank_count >= 2 && budget >= 560.0 {
+    } else if has_factory && (unowned_derrick || many_scrap) && tank_count >= 1 && inf_alive >= 4 {
         3
     } else {
         2

@@ -80,14 +80,48 @@ All 6 competitors start identically from **Champion v3** (`86a29f5`). Official r
 
 | Rank | Competitor | Model | Elo | Score% | W-L-TO | Mean/Peak APM | Avg Factory | Avg Scrap | Avg Lost |
 | :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **#1** | `opus_med` | Claude Opus 5.5 (Medium, CLI) | **1900.8** | **86.0%** | 45-5-6 | 86.5 / 120.0 | 434.1s | 293 cr | **22.6** |
-| **#2** | `carbon_med` | Gemini Carbon (Medium) | **1754.3** | **71.0%** | 37-13-6 | 59.4 / 120.0 | 279.4s | 585 cr | 24.4 |
-| **#3** | `sonnet_high` | Claude Sonnet 5.5 (High, CLI) | **1723.4** | **67.1%** | 34-15-7 | 52.9 / 120.0 | 304.9s | **600 cr** | 29.0 |
-| **#4** | `neon_high` | Gemini Neon (High) | **1688.7** | **63.2%** | 34-19-3 | 62.4 / 120.0 | 260.1s | 321 cr | 29.4 |
-| **#5** | `helium_high` | Gemini Helium (High) | **1570.2** | **49.2%** | 24-25-7 | **51.0** / 120.0 | 278.7s | 572 cr | 29.8 |
-| **#6** | `hydrogen_high` | Gemini Hydrogen (High) | **1438.8** | **34.1%** | 16-35-5 | 63.7 / 120.0 | **259.0s** | 407 cr | 30.8 |
-| **#7** | `champion_v3` | *(Round-0 Seed Anchor)* | **1355.7** | **26.1%** | 12-39-5 | 60.3 / 120.0 | 294.7s | 327 cr | 34.4 |
-| **#8** | `baseline_v0` | *(Original Repo Anchor)* | **1000.0** | **3.3%** | 0-51-5 | 37.4 / 120.0 | 412.8s | 163 cr | 47.4 |
+| **#1** | `opus_med` | Claude Opus 5.5 (Medium, CLI) | **1900.8** | **86.0%** | 45-5-6 | 86.5 / 120.0 | 434.1s | 293 cr | 28.9 |
+| **#2** | `carbon_med` | Gemini Carbon (Medium) | **1754.3** | **71.0%** | 37-13-6 | 59.4 / 120.0 | 279.4s | 585 cr | **24.5** |
+| **#3** | `sonnet_high` | Claude Sonnet 5.5 (High, CLI) | **1723.4** | **67.1%** | 34-15-7 | 52.9 / 120.0 | 304.9s | **600 cr** | 32.0 |
+| **#4** | `neon_high` | Gemini Neon (High) | **1688.7** | **63.2%** | 34-19-3 | 62.4 / 120.0 | 260.1s | 321 cr | 27.9 |
+| **#5** | `helium_high` | Gemini Helium (High) | **1570.2** | **49.2%** | 24-25-7 | **51.0** / 120.0 | 278.7s | 572 cr | 29.3 |
+| **#6** | `hydrogen_high` | Gemini Hydrogen (High) | **1438.8** | **34.1%** | 16-35-5 | 63.7 / 120.0 | **259.0s** | 407 cr | 31.6 |
+| **#7** | `champion_v3` | *(Round-0 Seed Anchor)* | **1355.7** | **26.1%** | 12-39-5 | 60.3 / 120.0 | 294.7s | 327 cr | 37.1 |
+| **#8** | `baseline_v0` | *(Original Repo Anchor)* | **1000.0** | **3.3%** | 0-51-5 | 37.4 / 120.0 | 412.8s | 163 cr | 58.4 |
+
+### Round 4 Official Results (224 Games, 8-Way Round-Robin, `1v1 mini`, 333.6s on 4 Cores)
+
+- **Integrated Commit:** `351c3f1` (9/9 `rts-ai` tests passing including 6-way FoW invariance & 120 APM audit; `0` arena APM drops across all 224 games)
+- **Full Report & Loss Post-Mortems:** [`ai_arena/tournaments/round_4.md`](../ai_arena/tournaments/round_4.md)
+- **Wave Time:** All 6 workers completed in **25.0 minutes total** (`sonnet_high` 5m40s & `opus_med` 6m18s via headless Claude Code CLI `--resume`).
+
+| Rank | Competitor | Model | Elo | Score% | W-L-TO | Mean/Peak APM | Avg Factory | Avg Scrap | Avg Lost |
+| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **#1** | `opus_med` | Claude Opus 5.5 (Medium, CLI) | **1863.8** | **87.9%** | 44-3-9 | 90.6 / 120.0 | 430.1s | 360 cr | 29.6 |
+| **#2** | `sonnet_high` | Claude Sonnet 5.5 (High, CLI) | **1716.2** | **74.4%** | 38-11-7 | **52.9** / 120.0 | 274.6s | 533 cr | 32.3 |
+| **#3** | `carbon_med` | Gemini Carbon (Medium) | **1604.3** | **61.2%** | 30-17-9 | 59.9 / 120.0 | 284.5s | 600 cr | **26.6** |
+| **#4** | `helium_high` | Gemini Helium (High) | **1552.7** | **54.9%** | 27-21-8 | 64.2 / 120.0 | 279.3s | **718 cr** | 37.7 |
+| **#5** | `neon_high` | Gemini Neon (High) | **1486.6** | **46.9%** | 25-29-2 | 66.0 / 120.0 | **257.7s** | 364 cr | 33.8 |
+| **#6** | `hydrogen_high` | Gemini Hydrogen (High) | **1405.5** | **36.9%** | 20-35-1 | 68.6 / 120.0 | 294.2s | 374 cr | 38.4 |
+| **#7** | `champion_v3` | *(Round-0 Seed Anchor)* | **1381.5** | **33.8%** | 17-35-4 | 50.7 / 120.0 | 302.5s | 238 cr | 34.0 |
+| **#8** | `baseline_v0` | *(Original Repo Anchor)* | **1000.0** | **4.2%** | 0-50-6 | 36.6 / 110.0 | 361.1s | 299 cr | 63.6 |
+
+### Round 5 Official Results (224 Games, 8-Way Round-Robin, `1v1 mini`, 260.7s on 4 Cores)
+
+- **Integrated Commit:** `ea24b04` (9/9 `rts-ai` tests passing, zero compiler warnings, 6-way FoW invariance & 120 APM audit; `0` arena APM drops across all 224 games)
+- **Full Report & Loss Post-Mortems:** [`ai_arena/tournaments/round_5.md`](../ai_arena/tournaments/round_5.md)
+- **Wave Time:** All 6 workers completed in **27.8 minutes total** (`opus_med` 6m20s & `sonnet_high` 7m53s via headless Claude Code CLI `--resume`).
+
+| Rank | Competitor | Model | Elo | Score% | W-L-TO | Mean/Peak APM | Avg Factory | Avg Scrap | Avg Lost |
+| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **#1** | `opus_med` | Claude Opus 5.5 (Medium, CLI) | **1904.6** | **77.8%** | 40-10-6 | 89.2 / 120.0 | 417.5s | 396 cr | 33.8 |
+| **#2** | `sonnet_high` | Claude Sonnet 5.5 (High, CLI) | **1876.0** | **74.5%** | 37-10-9 | **56.2** / 120.0 | 281.1s | **763 cr** | 38.9 |
+| **#3** | `carbon_med` | Gemini Carbon (Medium) | **1848.3** | **71.9%** | 38-14-4 | 61.2 / 120.0 | **260.0s** | 546 cr | **23.5** |
+| **#4** | `helium_high` | Gemini Helium (High) | **1827.0** | **69.1%** | 36-14-6 | 67.5 / 120.0 | 276.5s | 678 cr | 28.7 |
+| **#5** | `neon_high` | Gemini Neon (High) | **1670.5** | **51.9%** | 27-25-4 | 62.7 / 120.0 | 262.5s | 396 cr | 30.5 |
+| **#6** | `hydrogen_high` | Gemini Hydrogen (High) | **1456.9** | **30.8%** | 15-36-5 | 69.0 / 120.0 | 276.5s | 420 cr | 42.9 |
+| **#7** | `champion_v3` | *(Round-0 Seed Anchor)* | **1339.6** | **21.5%** | 10-42-4 | 52.8 / 120.0 | 305.0s | 392 cr | 42.0 |
+| **#8** | `baseline_v0` | *(Original Repo Anchor)* | **1000.0** | **2.6%** | 0-52-4 | 35.7 / 112.0 | 397.3s | 175 cr | 61.4 |
 
 ---
 

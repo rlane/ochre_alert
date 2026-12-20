@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use rts_sim::types::{FowState, UnitKind};
+use rts_sim::types::{BuildingKind, FowState, UnitKind};
 
 use crate::observe::{BotObservation, ObservedUnit};
 
@@ -30,9 +30,14 @@ pub struct Intel {
     pub sites: BTreeMap<u32, Site>,
     /// Latched while an early Infantry rush looks likely.
     pub rush: bool,
-    /// Largest number of enemy Infantry accounted for at once during the opening.
+    /// The alarm is on AND enemy Infantry have crossed to our side.
+    pub hot: bool,
+    /// Enemy Infantry sighted in the last 30 seconds (not a high-water mark).
     pub rush_size: usize,
+    /// Last tick on which the ground at the enemy base was in view.
+    pub base_seen_at: Option<u32>,
     armor_seen: bool,
+    pub factory_seen: bool,
 }
 
 /// Rough combat value: a healthy Infantry is 1.
@@ -75,6 +80,11 @@ impl Intel {
             age < 900 && !(age > 40 && obs.fow_at(s.x, s.z) == FowState::Visible)
         });
 
+        let (ex, ez) = self.enemy_anchor(obs);
+        if obs.fow_at(ex, ez) == FowState::Visible {
+            self.base_seen_at = Some(obs.tick);
+        }
+
         self.detect_rush(obs);
 
         for b in &obs.enemy_buildings {
@@ -94,34 +104,55 @@ impl Intel {
         });
     }
 
-    /// Massed Infantry and no armor in the opening means a rush, not a tech build.
+    /// A rush is a mass no macro opening fields: 9+ Infantry early, 6+ on our doorstep, or 7+
+    /// behind a lone Engineer with no Factory. Armor, a Factory or our own bank ends it.
     fn detect_rush(&mut self, obs: &BotObservation<'_>) {
         self.armor_seen |= obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank);
+        self.factory_seen |= obs
+            .enemy_buildings
+            .iter()
+            .any(|b| b.kind == BuildingKind::Factory);
         let (hx, hz) = self.home();
-        let recent = self
-            .seen
-            .values()
-            .filter(|s| s.kind == UnitKind::Infantry && obs.tick.saturating_sub(s.tick) <= 600);
-        let (mut total, mut close) = (0, 0);
-        for s in recent {
-            total += 1;
-            if dist(s.x, s.z, hx, hz) < 80.0 {
-                close += 1;
+        let (ex, ez) = self.enemy_anchor(obs);
+        let (mut total, mut close, mut engineers, mut advancing) = (0, 0, 0, 0);
+        for s in self.seen.values() {
+            let fresh = obs.tick.saturating_sub(s.tick) <= 600;
+            match s.kind {
+                UnitKind::Infantry if fresh => {
+                    total += 1;
+                    let out = dist(s.x, s.z, hx, hz);
+                    if out < 55.0 {
+                        close += 1;
+                    }
+                    if out < dist(s.x, s.z, ex, ez) && obs.tick.saturating_sub(s.tick) <= 300 {
+                        advancing += 1;
+                    }
+                }
+                UnitKind::Engineer => engineers += 1,
+                _ => {}
             }
         }
-        let many = match obs.tick {
-            0..2400 => 6,
-            2400..3600 => 8,
-            _ => 11,
-        };
-        if obs.tick < 5200 && !self.armor_seen && (total >= many || close >= 4) {
+        let teching = self.armor_seen || self.factory_seen;
+        let early = obs.tick < 3000;
+        let massed = close >= 6 || (early && (total >= 9 || (total >= 7 && engineers <= 1)));
+        if obs.tick < 5200 && !teching && massed {
             self.rush = true;
-            self.rush_size = self.rush_size.max(total);
         }
-        // Over once armor shows, or the window has passed with home quiet.
-        if self.armor_seen || (obs.tick > 4400 && close == 0) {
+        // Our own Factory or a quiet late opening ends it, but never while they are coming.
+        let coming = advancing >= 4 || close >= 4;
+        let tooled = obs
+            .my_buildings
+            .iter()
+            .any(|b| b.kind == BuildingKind::Factory);
+        if teching || (!coming && (tooled || obs.tick > 4400)) {
             self.rush = false;
         }
+        self.hot = self.rush && coming;
+        self.rush_size = total;
+    }
+
+    pub fn has_seen_armor(&self) -> bool {
+        self.armor_seen
     }
 
     /// Enemy Infantry sighted and not yet written off.

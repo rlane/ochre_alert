@@ -32,6 +32,11 @@ const PACKET_INF: usize = 3;
 /// ~57% of rounds hit at 12.5 tiles, nearly all of them at 8.
 const HOLD_R: f32 = 8.5;
 
+/// Radius around the enemy spawn that counts as their base.
+const BASE_R: f32 = 34.0;
+/// Reach to keep from an occupied house.
+const NEST_R: f32 = 21.0;
+
 /// Enemy spawn estimate: 2-team maps are point-symmetric (public map knowledge, not scouting).
 pub fn mirrored_home(obs: &BotObservation<'_>, home: (f32, f32)) -> (f32, f32) {
     let (w, h) = (obs.map_width as f32, obs.map_height as f32);
@@ -62,12 +67,17 @@ pub fn update_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory) {
         .map(|u| u.id)
         .collect();
     // Raiders near home get a small guard detail; they never hold back the whole army.
-    let raid_power: f32 = obs
-        .enemy_units
-        .iter()
-        .filter(|e| dist_sq(e.x, e.z, home.0, home.1) < 48.0 * 48.0)
-        .map(|e| unit_power(e.kind))
-        .sum();
+    // One or two units hovering at a distance are observers, not a raid: they get no guards.
+    note_nests(obs, mem);
+    let within = |r: f32| -> f32 {
+        obs.enemy_units
+            .iter()
+            .filter(|e| dist_sq(e.x, e.z, home.0, home.1) < r * r)
+            .map(|e| unit_power(e.kind))
+            .sum()
+    };
+    let (outer, inner) = (within(48.0), within(30.0));
+    let raid_power = if inner >= 3.0 || outer >= 5.0 { outer } else { within(17.0) };
     let strikers = release_strikers(obs, &reserve, home, raid_power);
 
     match mem.rush {
@@ -82,10 +92,30 @@ pub fn update_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory) {
                 return;
             }
             let seen = mem.enemy_count_est(obs.tick, UnitKind::Infantry);
+            // Our watcher sees a real garrison: keep the army and tech instead, the rival has sunk
+            // as much into static Infantry as we did. A roaming 5-7 Infantry opener is no garrison;
+            // it takes dug-in units or a true mass standing at their base.
+            let foe = mirrored_home(obs, home);
+            let (mut massed, mut dug_in) = (0usize, 0usize);
+            for s in mem.enemy_seen.values() {
+                if s.kind == UnitKind::Infantry
+                    && obs.tick.saturating_sub(s.tick) <= 1400
+                    && dist_sq(s.x, s.z, foe.0, foe.1) < 40.0 * 40.0
+                {
+                    massed += 1;
+                    dug_in += s.fortified as usize;
+                }
+            }
+            let walled = massed >= 9 || (massed >= 7 && dug_in >= 3);
+            if walled && reserve.len() < massed * 2 + 2 {
+                finish(obs, mem, false);
+                return;
+            }
             let floor = if obs.tick >= LAUNCH_TICK { LAUNCH_MIN } else { LAUNCH_INF };
             if strikers.len() >= floor.max(seen + seen / 2 + 1) {
                 mem.committed_attackers.extend(strikers);
                 mem.rush = RushPhase::Attack;
+                mem.launch_balance = mem.my_lost_value - mem.enemy_killed_value;
             }
         }
         RushPhase::Attack => {
@@ -101,7 +131,40 @@ pub fn update_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory) {
                 })
                 .map(|s| unit_power(s.kind) * if s.fortified { 1.8 } else { 1.0 })
                 .sum();
-            if front.is_empty() || hostile > mine * 1.15 + 1.0 {
+            // The watcher keeps counting: turn around before walking into a wall we cannot break.
+            let foe = mirrored_home(obs, home);
+            let wall: f32 = mem
+                .enemy_seen
+                .values()
+                .filter(|s| {
+                    obs.tick.saturating_sub(s.tick) <= 400
+                        && dist_sq(s.x, s.z, foe.0, foe.1) < 36.0 * 36.0
+                })
+                .map(|s| unit_power(s.kind) * if s.fortified { 1.8 } else { 1.0 })
+                .sum();
+            let hostile = if dist_sq(fx, fz, foe.0, foe.1) > 32.0 * 32.0 {
+                hostile.max(wall)
+            } else {
+                hostile
+            };
+            // Shooters inside houses at the base can hardly be hurt: count them several times over.
+            let housed: usize = mem
+                .nests
+                .values()
+                .filter(|n| dist_sq(n.0, n.1, fx, fz) < 28.0 * 28.0)
+                .filter(|n| dist_sq(n.0, n.1, foe.0, foe.1) < BASE_R * BASE_R)
+                .map(|n| n.2)
+                .sum();
+            let hostile = hostile + housed as f32 * 2.0;
+            // A wave that keeps losing more than it kills is only feeding the defenders: cut it
+            // short and tech, unless the Barracks is about to fall.
+            let bled = mem.my_lost_value - mem.enemy_killed_value - mem.launch_balance;
+            let nearly_razed = obs
+                .enemy_buildings
+                .iter()
+                .any(|b| b.kind.is_production() && b.hp < b.max_hp * 0.45);
+            let bleeding = bled >= 8.0 && mine < 11.0 && !nearly_razed;
+            if bleeding || front.is_empty() || hostile > mine * 1.15 + 1.0 {
                 finish(obs, mem, true);
                 return;
             }
@@ -190,6 +253,70 @@ fn centroid(units: &[ObservedUnit]) -> Option<(f32, f32)> {
     ))
 }
 
+/// Remembers which houses the enemy shoots from, and forgets them once razed or quiet for long.
+fn note_nests(obs: &BotObservation<'_>, mem: &mut TacticalMemory) {
+    let mut now: BTreeMap<u32, (f32, f32, usize, u32)> = BTreeMap::new();
+    for e in obs.enemy_units.iter().filter(|e| e.is_garrisoned()) {
+        let house = obs
+            .civilian_buildings
+            .iter()
+            .filter(|c| c.team != obs.team_id && dist_sq(c.x, c.z, e.x, e.z) < 7.0 * 7.0)
+            .min_by(|a, b| dist_sq(a.x, a.z, e.x, e.z).total_cmp(&dist_sq(b.x, b.z, e.x, e.z)));
+        if let Some(c) = house {
+            now.entry(c.id).or_insert((c.x, c.z, 0, obs.tick)).2 += 1;
+        }
+    }
+    mem.nests.retain(|id, n| {
+        obs.tick.saturating_sub(n.3) < 900 && obs.civilian_buildings.iter().any(|c| c.id == *id)
+    });
+    for (id, n) in now {
+        let occ = mem.nests.get(&id).map_or(0, |o| o.2).max(n.2);
+        mem.nests.insert(id, (n.0, n.1, occ, n.3));
+    }
+}
+
+/// Occupied houses (2+ shooters) out in the field. Two or three covered rifles can shred a whole
+/// wave, so it walks around them; only houses at the enemy base have to be dealt with.
+fn no_go(mem: &TacticalMemory, foe: (f32, f32)) -> Vec<(u32, f32, f32)> {
+    mem.nests
+        .iter()
+        .filter(|(_, n)| n.2 >= 2 && dist_sq(n.0, n.1, foe.0, foe.1) > BASE_R * BASE_R)
+        .map(|(&id, n)| (id, n.0, n.1))
+        .collect()
+}
+
+/// First leg of a walk from `from` to `to` that stays out of rifle reach of every `avoid` house.
+fn detour(
+    obs: &BotObservation<'_>,
+    avoid: &[(u32, f32, f32)],
+    from: (f32, f32),
+    to: (f32, f32),
+) -> (f32, f32) {
+    let (dx, dz) = (to.0 - from.0, to.1 - from.1);
+    let len = (dx * dx + dz * dz).sqrt().max(1.0);
+    let (ux, uz) = (dx / len, dz / len);
+    let blocking = avoid
+        .iter()
+        .filter_map(|&(_, hx, hz)| {
+            let along = (hx - from.0) * ux + (hz - from.1) * uz;
+            let off = (from.0 - hx) * -uz + (from.1 - hz) * ux;
+            (along > -6.0 && along < len + 10.0 && off.abs() < NEST_R).then_some((along, hx, hz, off))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    let Some((_, hx, hz, off)) = blocking else { return to };
+    let (w, h) = (obs.map_width as f32, obs.map_height as f32);
+    let spot = |sgn: f32| (hx - uz * sgn * (NEST_R + 5.0), hz + ux * sgn * (NEST_R + 5.0));
+    let inside = |p: (f32, f32)| p.0 > 8.0 && p.0 < w - 8.0 && p.1 > 8.0 && p.1 < h - 8.0;
+    let near = if off >= 0.0 { 1.0 } else { -1.0 };
+    let p = if inside(spot(near)) { spot(near) } else { spot(-near) };
+    obs.find_nearest_fair_passable(
+        UnitKind::Infantry,
+        p.0.clamp(8.0, w - 8.0),
+        p.1.clamp(8.0, h - 8.0),
+        8,
+    )
+}
+
 /// Where the wave walks when nothing shootable is in view.
 fn march_objective(obs: &BotObservation<'_>, mem: &mut TacticalMemory, from: (f32, f32)) -> (f32, f32) {
     if let Some(&(x, z)) = mem.remembered_enemy_buildings.iter().min_by(|a, b| {
@@ -222,15 +349,92 @@ fn march_objective(obs: &BotObservation<'_>, mem: &mut TacticalMemory, from: (f3
     (ex, ez)
 }
 
+/// During the build-up one Infantry watches the enemy base from a distance, so the launch decision
+/// rests on what the rival actually fields. It steps back from anything that could shoot it.
+fn watch_enemy_base(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    home: (f32, f32),
+    foe: (f32, f32),
+    out: &mut Vec<PlayerCommand>,
+) {
+    if mem.rush == RushPhase::Done || obs.team_count != 2 {
+        mem.scouts[2] = None;
+        return;
+    }
+    let alive = mem.scouts[2].and_then(|id| obs.my_units.iter().find(|u| u.id == id));
+    if alive.is_none() && (mem.watchers_sent >= 2 || mem.rush == RushPhase::Attack) {
+        mem.scouts[2] = None;
+        return;
+    }
+    // The first Infantry looks for Derricks; the next one watches.
+    let pick = || {
+        obs.my_units.iter().find(|u| {
+            u.kind == UnitKind::Infantry && !u.is_fortified() && !mem.scouts.contains(&Some(u.id))
+        })
+    };
+    let Some(w) = alive.or_else(|| mem.scouts[0].and_then(|_| pick())).copied() else { return };
+    if mem.scouts[2] != Some(w.id) {
+        mem.scouts[2] = Some(w.id);
+        mem.watchers_sent += 1;
+    }
+    let since = obs
+        .tick
+        .saturating_sub(mem.last_order_tick.get(&w.id).copied().unwrap_or(0));
+    let (mut ax, mut az, mut close) = (0.0_f32, 0.0_f32, false);
+    for e in obs.enemy_units.iter().filter(|e| e.kind != UnitKind::Engineer) {
+        let d = dist_sq(e.x, e.z, w.x, w.z).sqrt().max(0.5);
+        if d < 21.0 {
+            ax += (w.x - e.x) / d;
+            az += (w.z - e.z) / d;
+            close = true;
+        }
+    }
+    let (gx, gz, wait) = if close {
+        let n = (ax * ax + az * az).sqrt().max(0.1);
+        (w.x + ax / n * 11.0, w.z + az / n * 11.0, 24)
+    } else {
+        let d = dist_sq(home.0, home.1, foe.0, foe.1).sqrt().max(1.0);
+        // Stand off to the side of the approach lane, where defenders rally, not on top of it.
+        let (ux, uz) = ((home.0 - foe.0) / d, (home.1 - foe.1) / d);
+        let (w_map, h_map) = (obs.map_width as f32, obs.map_height as f32);
+        let spot = |sgn: f32| {
+            let (c, s) = (1.2_f32.cos(), 1.2_f32.sin() * sgn);
+            (foe.0 + (ux * c - uz * s) * 27.0, foe.1 + (ux * s + uz * c) * 27.0)
+        };
+        let room = |p: (f32, f32)| p.0.min(w_map - p.0).min(p.1).min(h_map - p.1);
+        let (a, b) = (spot(1.0), spot(-1.0));
+        let (px, pz) = if room(a) >= room(b) { a } else { b };
+        if dist_sq(w.x, w.z, px, pz) < 16.0 {
+            return;
+        }
+        (px, pz, if w.is_moving() { 160 } else { 30 })
+    };
+    if since < wait {
+        return;
+    }
+    let (x, z) = obs.find_nearest_fair_passable(UnitKind::Infantry, gx, gz, 6);
+    out.push(PlayerCommand::Move {
+        player_id: obs.player_id,
+        unit_ids: vec![w.id],
+        x,
+        z,
+        shift_queue: false,
+    });
+    mem.last_order_tick.insert(w.id, obs.tick);
+}
+
 /// Two Infantry sweep our own half, one on each side of the home-to-center axis, to uncover Oil
 /// Derricks early. High ground and unexplored interior cells come first.
 pub fn scout_home_half(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut Vec<PlayerCommand>) {
     let home = mem.home(obs);
     let foe = mirrored_home(obs, home);
+    watch_enemy_base(obs, mem, home, foe, out);
     let ours = |x: f32, z: f32| dist_sq(x, z, home.0, home.1) <= dist_sq(x, z, foe.0, foe.1) * 0.95;
     let known = obs.oil_derricks.iter().filter(|d| ours(d.x, d.z)).count();
     if obs.team_count != 2 || known >= 2 || obs.tick > 8000 || obs.my_buildings.is_empty() {
-        mem.scouts = [None; 2];
+        mem.scouts[0] = None;
+        mem.scouts[1] = None;
         return;
     }
     let (w, h) = (obs.map_width as f32, obs.map_height as f32);
@@ -300,6 +504,39 @@ pub fn scout_home_half(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: 
     }
 }
 
+/// A long walk strings the wave out, and arriving one by one loses to a handful of dug-in
+/// defenders. Gather just outside the enemy base first, then go in as one body. Returns the
+/// gathering point until the wave has formed (or waited long enough).
+fn form_up(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    squad: &[ObservedUnit],
+    fc: (f32, f32),
+) -> Option<(f32, f32)> {
+    if mem.wave_formed {
+        return None;
+    }
+    let home = mem.home(obs);
+    let foe = mirrored_home(obs, home);
+    let d = dist_sq(home.0, home.1, foe.0, foe.1).sqrt().max(1.0);
+    let (gx, gz) = (
+        foe.0 + (home.0 - foe.0) / d * 44.0,
+        foe.1 + (home.1 - foe.1) / d * 44.0,
+    );
+    let p = obs.find_nearest_fair_passable(UnitKind::Infantry, gx, gz, 10);
+    let here = squad.iter().filter(|u| dist_sq(u.x, u.z, p.0, p.1) < 11.0 * 11.0).count();
+    if here > 0 && mem.wave_head_tick.is_none() {
+        mem.wave_head_tick = Some(obs.tick);
+    }
+    let waited = mem.wave_head_tick.map_or(0, |t| obs.tick.saturating_sub(t));
+    let past = dist_sq(fc.0, fc.1, foe.0, foe.1) < 36.0 * 36.0;
+    if here * 10 >= squad.len() * 8 || waited > 360 || past {
+        mem.wave_formed = true;
+        return None;
+    }
+    Some(p)
+}
+
 /// Drives every committed rusher: plant-and-shoot, close on the screen, raze production, march.
 pub fn micro_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut Vec<PlayerCommand>) {
     if mem.rush != RushPhase::Attack {
@@ -313,7 +550,13 @@ pub fn micro_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut 
         .collect();
     let front = front_units(obs, mem);
     let Some(fc) = centroid(&front) else { return };
-    let objective = march_objective(obs, mem, fc);
+    let forming = form_up(obs, mem, &squad, fc);
+    let goal = forming.unwrap_or_else(|| march_objective(obs, mem, fc));
+    let avoid = no_go(mem, mirrored_home(obs, mem.home(obs)));
+    let objective = detour(obs, &avoid, fc, goal);
+    let detouring = objective != goal;
+    // While forming up, only enemies in our face matter; chasing an observer strings us out.
+    let focus_r: f32 = if forming.is_some() { 19.0 } else { 36.0 };
 
     let mut stop: Vec<u32> = Vec::new();
     let mut march: Vec<u32> = Vec::new();
@@ -326,7 +569,8 @@ pub fn micro_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut 
         .enemy_units
         .iter()
         .filter(|e| !e.kind.is_air() && !e.is_garrisoned())
-        .filter(|e| dist_sq(e.x, e.z, fc.0, fc.1) < 36.0 * 36.0)
+        .filter(|e| dist_sq(e.x, e.z, fc.0, fc.1) < focus_r * focus_r)
+        .filter(|e| avoid.iter().all(|h| dist_sq(e.x, e.z, h.1, h.2) > 18.0 * 18.0))
         .min_by(|a, b| {
             let s = |e: &ObservedUnit| {
                 dist_sq(e.x, e.z, fc.0, fc.1).sqrt()
@@ -365,6 +609,7 @@ pub fn micro_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut 
                 })
         })
         .filter(|c| dist_sq(c.x, c.z, fc.0, fc.1) < 24.0 * 24.0)
+        .filter(|c| avoid.iter().all(|h| h.0 != c.id))
         .min_by(|a, b| a.hp.total_cmp(&b.hp).then(a.id.cmp(&b.id)))
         .map(|c| c.id);
     let mut demolishers: Vec<u32> = Vec::new();
@@ -461,6 +706,21 @@ pub fn micro_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut 
         if near_enemy <= HOLD_R * HOLD_R {
             if u.is_busy && since >= 10 {
                 stop.push(u.id);
+            }
+            continue;
+        }
+        // Leave the fire zone of a held house at once.
+        if focus.is_none()
+            && since >= 16
+            && avoid.iter().any(|h| dist_sq(u.x, u.z, h.1, h.2) < NEST_R * NEST_R)
+        {
+            march.push(u.id);
+            continue;
+        }
+        if let (Some(p), None, false) = (forming, focus, detouring) {
+            let d2 = dist_sq(u.x, u.z, p.0, p.1);
+            if d2 > 7.0 * 7.0 && (since >= 160 || (!u.is_moving() && since >= 30)) {
+                march.push(u.id);
             }
             continue;
         }
