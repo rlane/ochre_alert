@@ -19,6 +19,7 @@ export type WorkerInboundMessage =
       unitCount: number;
       skirmishPlayers?: number;
       skirmishTeams?: number;
+      botProfilesJson?: string;
     }
   | { type: 'load_scenario'; reqId: number; name: string }
   | { type: 'load_checkpoint'; reqId: number; bytes: Uint8Array }
@@ -38,6 +39,8 @@ export type WorkerOutboundMessage =
       parallelEnabled: boolean;
       abiVersion: number;
       mapFeaturesJson?: string;
+      aiCatalogJson?: string;
+      activeBotProfilesJson?: string;
     }
   | {
       type: 'swap';
@@ -58,6 +61,7 @@ export type WorkerOutboundMessage =
       paused?: boolean;
       json?: string;
       mapFeaturesJson?: string;
+      activeBotProfilesJson?: string;
       bytes?: Uint8Array;
       slots?: Float32Array;
     }
@@ -101,6 +105,14 @@ interface WasmSimBridgeInstance {
   pathing_telemetry_json?(): string;
   reset_motion_metrics?(): void;
   preview_formation_slots?(x0: number, z0: number, x1: number, z1: number): Float32Array;
+  ai_catalog_json?(): string;
+  active_bot_profiles_json?(): string;
+  start_skirmish_with_bots?(
+    seed: number,
+    playerCount: number,
+    teamCount: number,
+    botProfilesJson: string
+  ): void;
 }
 
 function readPointers(
@@ -185,14 +197,41 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         throw new Error('rts_wasm.js missing SimBridge export');
       }
 
-      const sim: WasmSimBridgeInstance =
-        data.skirmishPlayers && data.skirmishTeams && typeof mod.SimBridge.new_skirmish === 'function'
-          ? mod.SimBridge.new_skirmish(data.seed, data.skirmishPlayers, data.skirmishTeams)
-          : new mod.SimBridge(data.seed, data.unitCount);
+      let sim: WasmSimBridgeInstance;
+      if (data.skirmishPlayers && data.skirmishTeams) {
+        if (
+          data.botProfilesJson &&
+          typeof mod.SimBridge.new_skirmish_with_bots === 'function'
+        ) {
+          sim = mod.SimBridge.new_skirmish_with_bots(
+            data.seed,
+            data.skirmishPlayers,
+            data.skirmishTeams,
+            data.botProfilesJson
+          );
+        } else if (typeof mod.SimBridge.new_skirmish === 'function') {
+          sim = mod.SimBridge.new_skirmish(data.seed, data.skirmishPlayers, data.skirmishTeams);
+        } else {
+          sim = new mod.SimBridge(data.seed, data.unitCount);
+        }
+      } else {
+        sim = new mod.SimBridge(data.seed, data.unitCount);
+      }
 
       activeSim = sim;
       activeMemory = memory;
       workerPaused = false;
+
+      const aiCatalogJson =
+        typeof mod.ai_catalog_json === 'function'
+          ? mod.ai_catalog_json()
+          : typeof sim.ai_catalog_json === 'function'
+            ? sim.ai_catalog_json()
+            : undefined;
+      const activeBotProfilesJson =
+        typeof sim.active_bot_profiles_json === 'function'
+          ? sim.active_bot_profiles_json()
+          : undefined;
 
       const ptrs = readPointers(sim, memory.buffer);
       const readyMsg: WorkerOutboundMessage = {
@@ -205,6 +244,8 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         abiVersion: typeof sim.abi_version === 'function' ? Number(sim.abi_version()) : 2,
         mapFeaturesJson:
           typeof sim.map_features_json === 'function' ? sim.map_features_json() : undefined,
+        aiCatalogJson,
+        activeBotProfilesJson,
       };
       self.postMessage(readyMsg);
 
@@ -276,6 +317,10 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
           typeof activeSim.map_features_json === 'function'
             ? activeSim.map_features_json()
             : undefined,
+        activeBotProfilesJson:
+          typeof activeSim.active_bot_profiles_json === 'function'
+            ? activeSim.active_bot_profiles_json()
+            : undefined,
       } satisfies WorkerOutboundMessage);
     } else if (data.type === 'load_checkpoint') {
       if (typeof activeSim.load_checkpoint !== 'function') {
@@ -293,6 +338,10 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         mapFeaturesJson:
           typeof activeSim.map_features_json === 'function'
             ? activeSim.map_features_json()
+            : undefined,
+        activeBotProfilesJson:
+          typeof activeSim.active_bot_profiles_json === 'function'
+            ? activeSim.active_bot_profiles_json()
             : undefined,
       } satisfies WorkerOutboundMessage);
     } else if (data.type === 'save_checkpoint') {
