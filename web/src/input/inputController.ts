@@ -34,6 +34,7 @@ export interface InputCallbacks {
   onCloseHelp?: () => void;
   isHelpOpen?: () => boolean;
   onToggleMute?: () => void;
+  onDownloadPerfStats?: () => void;
 }
 
 export const PRODUCTION_SLOT_KEYS = ['Z', 'X', 'C', 'V'] as const;
@@ -282,6 +283,12 @@ export class InputController {
 
     if (code === 'KeyM') {
       this.callbacks.onToggleMute?.();
+      return;
+    }
+
+    if (code === 'F9') {
+      e.preventDefault();
+      this.callbacks.onDownloadPerfStats?.();
       return;
     }
 

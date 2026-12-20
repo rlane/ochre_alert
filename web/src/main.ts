@@ -79,7 +79,11 @@ export interface RendererPerfStats {
   simStepMs: { p50: number; p95: number; p99: number; last: number };
   fps: number;
   pixelRatio: number;
+  nativeDevicePixelRatio: number;
+  antialias: boolean;
   canvasSize: { width: number; height: number };
+  viewportSize: { width: number; height: number };
+  webglRenderer: string | null;
   jsHeapMB: number | null;
   unitCount: number;
   buildingCount: number;
@@ -126,6 +130,7 @@ declare global {
       getActiveOrderLineCount: () => number;
       getFps: () => number;
       getRendererPerfStats: () => RendererPerfStats;
+      downloadPerfStats: () => RendererPerfStats;
       isMuted: () => boolean;
       setMuted: (muted: boolean) => void;
       connectMultiplayer: (url: string, name?: string, team?: number, spectator?: boolean) => void;
@@ -301,6 +306,9 @@ async function bootstrap(): Promise<void> {
     onToggleMute: () => {
       const muted = sfx.toggleMute();
       hud.setMuteVisual(muted);
+    },
+    onDownloadPerfStats: () => {
+      downloadPerfStats();
     },
   });
 
@@ -727,6 +735,13 @@ async function bootstrap(): Promise<void> {
     return { p50: at(0.5), p95: at(0.95), p99: at(0.99), last: Number(last.toFixed(3)) };
   };
 
+  const glCtx = sceneRenderer.renderer.getContext();
+  const glAttrs = glCtx.getContextAttributes();
+  const dbgRendererExt = glCtx.getExtension('WEBGL_debug_renderer_info');
+  const webglRendererStr = dbgRendererExt
+    ? String(glCtx.getParameter(dbgRendererExt.UNMASKED_RENDERER_WEBGL) ?? '')
+    : null;
+
   const getRendererPerfStats = (): RendererPerfStats => {
     const info = sceneRenderer.renderer.info;
     const perfMem = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory;
@@ -744,7 +759,11 @@ async function bootstrap(): Promise<void> {
       simStepMs: computePercentiles(simStepMsRing, perfSampleCount, lastSimDurMs),
       fps: hud.getDisplayedFps(),
       pixelRatio: sceneRenderer.renderer.getPixelRatio(),
+      nativeDevicePixelRatio: window.devicePixelRatio || 1,
+      antialias: Boolean(glAttrs?.antialias),
       canvasSize: { width: canvas.width, height: canvas.height },
+      viewportSize: { width: window.innerWidth, height: window.innerHeight },
+      webglRenderer: webglRendererStr,
       jsHeapMB,
       unitCount: sim.getUnitCount(),
       buildingCount: sim.getBuildingCount(),
@@ -753,6 +772,25 @@ async function bootstrap(): Promise<void> {
       zoomMode: sceneRenderer.isoCamera.getZoomMode(),
       frustumHalfH: Number(sceneRenderer.isoCamera.frustumHalfH.toFixed(2)),
     };
+  };
+
+  const downloadPerfStats = (): RendererPerfStats => {
+    const stats = getRendererPerfStats();
+    const json = JSON.stringify(stats, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'perf_stats.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const gpuSummary = stats.gpuMs.supported
+      ? `GPU p50: ${stats.gpuMs.p50.toFixed(2)}ms`
+      : `CPU render p50: ${stats.renderMs.p50.toFixed(2)}ms`;
+    hud.showToast(`Downloaded perf_stats.json (${gpuSummary}, ${stats.fps} FPS)`, 'info');
+    return stats;
   };
 
   // Expose full playtest, telemetry, & automated verification hooks
@@ -799,6 +837,7 @@ async function bootstrap(): Promise<void> {
     getActiveOrderLineCount: () => sceneRenderer.activeOrderLineCount,
     getFps: () => hud.getDisplayedFps(),
     getRendererPerfStats,
+    downloadPerfStats,
     isMuted: () => sfx.isMuted(),
     setMuted: (muted: boolean) => {
       sfx.setMuted(muted);

@@ -18,6 +18,8 @@ export class FowOverlay {
 
   private readonly width: number;
   private readonly height: number;
+  private readonly rawAlpha: Float32Array;
+  private readonly blurTmp: Float32Array;
   private readonly fogAlpha: Uint8Array<ArrayBuffer>;
   private readonly texture: THREE.DataTexture;
   private readonly material: THREE.ShaderMaterial;
@@ -26,8 +28,12 @@ export class FowOverlay {
   constructor(mapWidth: number, mapHeight: number, heights: Float32Array) {
     this.width = mapWidth;
     this.height = mapHeight;
-    // Single-channel R8 texture (4x smaller GPU cache footprint for the 13-tap filter!)
-    this.fogAlpha = new Uint8Array(mapWidth * mapHeight);
+    // Pre-allocated separable Gaussian scratch buffers + single-channel R8 GPU texture
+    // (blurs once on CPU when FoW changes so the full-screen shader does 1 tap instead of 13!)
+    const nCells = mapWidth * mapHeight;
+    this.rawAlpha = new Float32Array(nCells);
+    this.blurTmp = new Float32Array(nCells);
+    this.fogAlpha = new Uint8Array(nCells);
 
     this.texture = new THREE.DataTexture(
       this.fogAlpha,
@@ -84,7 +90,6 @@ export class FowOverlay {
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         uFowTex: { value: this.texture },
-        uTexelSize: { value: new THREE.Vector2(1 / mapWidth, 1 / mapHeight) },
       },
       vertexShader: /* glsl */ `
         varying vec2 vUv;
@@ -97,12 +102,13 @@ export class FowOverlay {
       `,
       fragmentShader: /* glsl */ `
         uniform sampler2D uFowTex;
-        uniform vec2 uTexelSize;
         varying vec2 vUv;
         varying vec2 vWorldXZ;
 
         float fHash(vec2 p) {
-          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+          vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.x + p3.y) * p3.z);
         }
         float fNoise(vec2 p) {
           vec2 i = floor(p);
@@ -116,24 +122,9 @@ export class FowOverlay {
         }
 
         void main() {
-          // 13-tap isotropic circular Gaussian kernel eliminates square-pixel diagonal staircases!
-          vec2 t1 = uTexelSize * 0.92;
-          vec2 t2 = uTexelSize * 1.72;
-          vec2 td = uTexelSize * 0.88;
-
-          float a = texture2D(uFowTex, vUv).r * 0.22;
-          a += texture2D(uFowTex, vUv + vec2( t1.x,  0.0)).r * 0.095;
-          a += texture2D(uFowTex, vUv + vec2(-t1.x,  0.0)).r * 0.095;
-          a += texture2D(uFowTex, vUv + vec2( 0.0,  t1.y)).r * 0.095;
-          a += texture2D(uFowTex, vUv + vec2( 0.0, -t1.y)).r * 0.095;
-          a += texture2D(uFowTex, vUv + vec2( td.x,  td.y)).r * 0.065;
-          a += texture2D(uFowTex, vUv + vec2(-td.x,  td.y)).r * 0.065;
-          a += texture2D(uFowTex, vUv + vec2( td.x, -td.y)).r * 0.065;
-          a += texture2D(uFowTex, vUv + vec2(-td.x, -td.y)).r * 0.065;
-          a += texture2D(uFowTex, vUv + vec2( t2.x,  0.0)).r * 0.035;
-          a += texture2D(uFowTex, vUv + vec2(-t2.x,  0.0)).r * 0.035;
-          a += texture2D(uFowTex, vUv + vec2( 0.0,  t2.y)).r * 0.035;
-          a += texture2D(uFowTex, vUv + vec2( 0.0, -t2.y)).r * 0.035;
+          // Single hardware-bilinear lookup into the CPU pre-blurred isotropic Gaussian FoW texture
+          float a = texture2D(uFowTex, vUv).r;
+          if (a < 0.008) discard;
 
           // Preserve strict 0.0 in open live vision and strict 1.0 in deep Unexplored (zero ghost bleed!)
           float edgeMask = smoothstep(0.02, 0.14, a) * smoothstep(0.995, 0.88, a);
@@ -196,16 +187,19 @@ export class FowOverlay {
       return;
     }
 
+    const raw = this.rawAlpha;
+    const tmp = this.blurTmp;
+    const out = this.fogAlpha;
     let anyDark = false;
     for (let i = 0; i < total; i++) {
       const state = fowGrid[i] as FowState;
       if (state === FowState.Visible) {
-        this.fogAlpha[i] = 0;
+        raw[i] = 0;
       } else if (state === FowState.Shroud) {
-        this.fogAlpha[i] = 136; // Dimmed explored shroud
+        raw[i] = 136; // Dimmed explored shroud
         anyDark = true;
       } else {
-        this.fogAlpha[i] = 255; // Strictly opaque unexplored dark navy fog
+        raw[i] = 255; // Strictly opaque unexplored dark navy fog
         anyDark = true;
       }
     }
@@ -213,6 +207,43 @@ export class FowOverlay {
     this.lastChecksum = anyDark ? sum : 0;
     this.mesh.visible = anyDark;
     if (anyDark) {
+      // Separable 5-tap isotropic Gaussian blur ([0.05, 0.23, 0.44, 0.23, 0.05]) matching the
+      // 13-tap disc kernel once on CPU whenever FoW updates -> 1 tap/px on the GPU!
+      const w = this.width;
+      const h = this.height;
+      const w1 = w - 1;
+      const h1 = h - 1;
+      for (let z = 0; z < h; z++) {
+        const row = z * w;
+        for (let x = 0; x < w; x++) {
+          const xm2 = x >= 2 ? x - 2 : 0;
+          const xm1 = x >= 1 ? x - 1 : 0;
+          const xp1 = x < w1 ? x + 1 : w1;
+          const xp2 = x + 2 <= w1 ? x + 2 : w1;
+          tmp[row + x] =
+            raw[row + xm2] * 0.05 +
+            raw[row + xm1] * 0.23 +
+            raw[row + x] * 0.44 +
+            raw[row + xp1] * 0.23 +
+            raw[row + xp2] * 0.05;
+        }
+      }
+      for (let z = 0; z < h; z++) {
+        const zm2 = (z >= 2 ? z - 2 : 0) * w;
+        const zm1 = (z >= 1 ? z - 1 : 0) * w;
+        const row = z * w;
+        const zp1 = (z < h1 ? z + 1 : h1) * w;
+        const zp2 = (z + 2 <= h1 ? z + 2 : h1) * w;
+        for (let x = 0; x < w; x++) {
+          const v =
+            tmp[zm2 + x] * 0.05 +
+            tmp[zm1 + x] * 0.23 +
+            tmp[row + x] * 0.44 +
+            tmp[zp1 + x] * 0.23 +
+            tmp[zp2 + x] * 0.05;
+          out[row + x] = v >= 254.5 ? 255 : v <= 0.5 ? 0 : (v + 0.5) | 0;
+        }
+      }
       this.texture.needsUpdate = true;
     }
   }
