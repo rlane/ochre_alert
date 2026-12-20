@@ -168,6 +168,13 @@ export class NetClient implements ExternalCommandSink {
   private readonly queues = new Map<number, ProductionQueueItem[]>();
   private readonly activeShots: Array<NetShotFxEvent & { age: number }> = [];
   private readonly activeBallistics: ActiveBallistic[] = [];
+  private readonly sentCommandLog: Array<{
+    tick: number;
+    seq: number;
+    opcode: number;
+    shiftQueue: boolean;
+  }> = [];
+  private lastMapSeed = 0;
   private avgDeltaIntervalMs = 65;
   private lastDeltaArrivalMs = 0;
 
@@ -418,12 +425,50 @@ export class NetClient implements ExternalCommandSink {
   }
 
   private beginPlayerCommand(subOp: NetCommandOpcode, shiftQueue: boolean): BinaryWriter {
+    const seq = this.clientSeq++;
+    this.sentCommandLog.push({
+      tick: this.lastAckedTick,
+      seq,
+      opcode: subOp,
+      shiftQueue,
+    });
+    if (this.sentCommandLog.length > 256) {
+      this.sentCommandLog.splice(0, this.sentCommandLog.length - 256);
+    }
     const w = new BinaryWriter(64);
     w.writeU8(ClientOpcode.PlayerCommand);
-    w.writeU32(this.clientSeq++);
+    w.writeU32(seq);
     w.writeU8(shiftQueue ? NET_CMD_FLAG_SHIFT_QUEUE : 0);
     w.writeU8(subOp);
     return w;
+  }
+
+  public getClientBugReportSnapshot(): {
+    serverUrl: string;
+    phase: ConnectionPhase;
+    rttMs: number;
+    lastAckedTick: number;
+    mapSeed: number;
+    baselineCount: number;
+    deltaCount: number;
+    unitCount: number;
+    buildingCount: number;
+    scrapCount: number;
+    recentSentCommands: Array<{ tick: number; seq: number; opcode: number; shiftQueue: boolean }>;
+  } {
+    return {
+      serverUrl: this.serverUrl,
+      phase: this.phase,
+      rttMs: this.rttMs,
+      lastAckedTick: this.lastAckedTick,
+      mapSeed: this.lastMapSeed,
+      baselineCount: this.baselineCount,
+      deltaCount: this.deltaCount,
+      unitCount: this.units.size,
+      buildingCount: this.buildings.size,
+      scrapCount: this.scrap.size,
+      recentSentCommands: this.sentCommandLog.map((c) => ({ ...c })),
+    };
   }
 
   // --- ExternalCommandSink implementation (exact 0x03 sub-opcodes) ---
@@ -743,6 +788,8 @@ export class NetClient implements ExternalCommandSink {
     this.localTeamId = localTeamId;
     this.isSpectator = isSpectator;
     this.reconnectToken = reconnectToken;
+    this.lastMapSeed = Number(mapSeed);
+    this.sentCommandLog.length = 0;
 
     this.views.headerU32[HeaderWord.MapWidth] = mapWidth;
     this.views.headerU32[HeaderWord.MapHeight] = mapHeight;

@@ -33,6 +33,7 @@ export interface InputCallbacks {
   onToggleHelp?: () => void;
   onCloseHelp?: () => void;
   isHelpOpen?: () => boolean;
+  isModalOpen?: () => boolean;
   onToggleMute?: () => void;
   onDownloadPerfStats?: () => void;
   onSaveBugReport?: () => void;
@@ -231,6 +232,15 @@ export class InputController {
     }
   }
 
+  public clearHeldKeys(): void {
+    this.keysDown.clear();
+    this.isMiddlePanning = false;
+    this.isLeftDragging = false;
+    this.isRightDragging = false;
+    this.formationPreview.active = false;
+    this.boxEl.classList.add('hidden');
+  }
+
   public cancelToolModes(): void {
     this.buildGhost.active = false;
     this.activePingMode = null;
@@ -241,8 +251,19 @@ export class InputController {
   }
 
   private isTypingInInput(e: KeyboardEvent): boolean {
-    const tag = (e.target as HTMLElement | null)?.tagName;
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    const target = e.target as HTMLElement | null;
+    const tag = target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+      return true;
+    }
+    const active = document.activeElement as HTMLElement | null;
+    const activeTag = active?.tagName;
+    return (
+      activeTag === 'INPUT' ||
+      activeTag === 'TEXTAREA' ||
+      activeTag === 'SELECT' ||
+      Boolean(active?.isContentEditable)
+    );
   }
 
   private readonly onContextMenu = (e: MouseEvent): void => {
@@ -250,7 +271,7 @@ export class InputController {
   };
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
-    if (this.isTypingInInput(e)) return;
+    if (this.callbacks.isModalOpen?.() || this.isTypingInInput(e)) return;
     const code = e.code;
     this.keysDown.add(code);
 
@@ -414,12 +435,14 @@ export class InputController {
   };
 
   private readonly onWheel = (e: WheelEvent): void => {
+    if (this.callbacks.isModalOpen?.()) return;
     e.preventDefault();
     const rect = this.canvas.getBoundingClientRect();
     this.isoCamera.zoomAtCursor(e.deltaY, e.clientX, e.clientY, rect);
   };
 
   private readonly onMouseDown = (e: MouseEvent): void => {
+    if (this.callbacks.isModalOpen?.()) return;
     const rect = this.canvas.getBoundingClientRect();
 
     if (e.button === 1) {
@@ -520,6 +543,7 @@ export class InputController {
   };
 
   private readonly onMouseMove = (e: MouseEvent): void => {
+    if (this.callbacks.isModalOpen?.()) return;
     const rect = this.canvas.getBoundingClientRect();
 
     if (this.isMiddlePanning) {
@@ -574,6 +598,7 @@ export class InputController {
   };
 
   private readonly onMouseUp = (e: MouseEvent): void => {
+    if (this.callbacks.isModalOpen?.()) return;
     if (e.button === 1 || this.isMiddlePanning) {
       this.isMiddlePanning = false;
       this.canvas.style.cursor = 'crosshair';
@@ -1215,17 +1240,19 @@ export class InputController {
   }
 
   public update(dt: number): void {
-    let panRight = 0;
-    let panUp = 0;
-    if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) panRight += 1;
-    if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) panRight -= 1;
-    if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) panUp += 1;
-    if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) panUp -= 1;
+    if (!this.callbacks.isModalOpen?.()) {
+      let panRight = 0;
+      let panUp = 0;
+      if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) panRight += 1;
+      if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) panRight -= 1;
+      if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) panUp += 1;
+      if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) panUp -= 1;
 
-    if (panRight !== 0 || panUp !== 0) {
-      const len = Math.hypot(panRight, panUp);
-      const speed = this.isoCamera.frustumHalfH * 1.65 * Math.min(dt, 0.05);
-      this.isoCamera.panByScreenAxes((panRight / len) * speed, (panUp / len) * speed);
+      if (panRight !== 0 || panUp !== 0) {
+        const len = Math.hypot(panRight, panUp);
+        const speed = this.isoCamera.frustumHalfH * 1.65 * Math.min(dt, 0.05);
+        this.isoCamera.panByScreenAxes((panRight / len) * speed, (panUp / len) * speed);
+      }
     }
 
     // Update rally point visual when a production building with a rally is selected

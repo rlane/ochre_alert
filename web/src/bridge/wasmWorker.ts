@@ -29,7 +29,13 @@ export type WorkerInboundMessage =
   | { type: 'get_pathing_telemetry'; reqId: number }
   | { type: 'reset_motion_metrics'; reqId: number }
   | { type: 'preview_formation_slots'; reqId: number; x0: number; z0: number; x1: number; z1: number }
-  | { type: 'export_bug_report'; reqId: number; clientMetaJson: string }
+  | {
+      type: 'export_bug_report';
+      reqId: number;
+      clientMetaJson: string;
+      description?: string;
+      screenshotPngB64?: string;
+    }
   | { type: 'load_bug_report'; reqId: number; json: string };
 
 export type WorkerOutboundMessage =
@@ -110,6 +116,11 @@ interface WasmSimBridgeInstance {
   ai_catalog_json?(): string;
   active_bot_profiles_json?(): string;
   export_bug_report_json?(clientMetaJson: string): string;
+  export_bug_report_with_details_json?(
+    description: string,
+    screenshotPngB64: string,
+    clientMetaJson: string
+  ): string;
   load_bug_report_state?(json: string): void;
   start_skirmish_with_bots?(
     seed: number,
@@ -454,10 +465,30 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         slots,
       } satisfies WorkerOutboundMessage);
     } else if (data.type === 'export_bug_report') {
-      if (typeof activeSim.export_bug_report_json !== 'function') {
+      const description = data.description ?? '';
+      const screenshotPngB64 = data.screenshotPngB64 ?? '';
+      let json: string;
+      if (typeof activeSim.export_bug_report_with_details_json === 'function') {
+        json = activeSim.export_bug_report_with_details_json(
+          description,
+          screenshotPngB64,
+          data.clientMetaJson
+        );
+      } else if (typeof activeSim.export_bug_report_json === 'function') {
+        const raw = activeSim.export_bug_report_json(data.clientMetaJson);
+        if (description || screenshotPngB64) {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          parsed.description = description;
+          if (screenshotPngB64) {
+            parsed.screenshot_png_b64 = screenshotPngB64;
+          }
+          json = JSON.stringify(parsed, null, 2);
+        } else {
+          json = raw;
+        }
+      } else {
         throw new Error('export_bug_report_json not exported by current WASM binary');
       }
-      const json = activeSim.export_bug_report_json(data.clientMetaJson);
       self.postMessage({
         type: 'rpc_result',
         reqId: data.reqId,

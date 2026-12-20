@@ -3,6 +3,10 @@ import './styles.css';
 import { SfxEngine } from './audio/sfxEngine';
 import type { ActiveBotProfileInfo, AiProfileInfo } from './bridge/aiCatalog';
 import {
+  getRecentClientErrors,
+  installClientDiagnostics,
+} from './bridge/clientDiagnostics';
+import {
   BUILDING_STRIDE_WORDS,
   BuildingKind,
   BuildingWord,
@@ -19,8 +23,11 @@ import { ReplayPlayer } from './net/replayPlayer';
 import type { GpuPerfStats } from './renderer/gpuTimer';
 import { SceneRenderer } from './renderer/sceneRenderer';
 import type { PingKind } from './renderer/vfxLayer';
+import { BugReportModal } from './ui/bugReportModal';
 import { HudOverlay } from './ui/hud';
 import { LobbyModal, type SkirmishLaunchConfig } from './ui/lobbyModal';
+
+installClientDiagnostics();
 
 export interface HudLayoutAudit {
   ok: boolean;
@@ -133,6 +140,8 @@ declare global {
       getSelectedSummary: () => SelectedSummary;
       getSelectedBuildingIds: () => number[];
       isHelpOpen: () => boolean;
+      isBugReportModalOpen: () => boolean;
+      openBugReportModal: () => void;
       isSkirmishPaused: () => boolean;
       getControlGroupForEntity: (entityId: number) => number;
       getRenderedFrameCount: () => number;
@@ -141,8 +150,8 @@ declare global {
       getFps: () => number;
       getRendererPerfStats: () => RendererPerfStats;
       downloadPerfStats: () => RendererPerfStats;
-      exportBugReportJson: () => Promise<string | null>;
-      saveBugReport: () => Promise<string | null>;
+      exportBugReportJson: (description?: string, screenshotPngB64?: string) => Promise<string | null>;
+      saveBugReport: (description?: string, screenshotPngB64?: string) => Promise<string | null>;
       getAnimationTimeSec: () => number;
       isPausedInteractionBoostActive: () => boolean;
       isAudioPaused: () => boolean;
@@ -238,6 +247,7 @@ async function bootstrap(): Promise<void> {
 
   let hud: HudOverlay;
   let lobbyModal: LobbyModal;
+  let bugReportModal: BugReportModal;
   let input: InputController;
 
   const netClient = new NetClient({
@@ -333,6 +343,7 @@ async function bootstrap(): Promise<void> {
       hud.closeHelp();
     },
     isHelpOpen: () => hud.isHelpOpen(),
+    isModalOpen: () => Boolean(bugReportModal?.isOpen),
     onToggleMute: () => {
       const muted = sfx.toggleMute();
       hud.setMuteVisual(muted);
@@ -341,7 +352,7 @@ async function bootstrap(): Promise<void> {
       downloadPerfStats();
     },
     onSaveBugReport: () => {
-      void saveBugReport();
+      void openBugReportDialog();
     },
   });
 
@@ -824,7 +835,10 @@ async function bootstrap(): Promise<void> {
   const dbgRendererExt = glCtx.getExtension('WEBGL_debug_renderer_info');
   const webglRendererStr = dbgRendererExt
     ? String(glCtx.getParameter(dbgRendererExt.UNMASKED_RENDERER_WEBGL) ?? '')
-    : null;
+    : String(glCtx.getParameter(glCtx.RENDERER) ?? '') || null;
+  const webglVendorStr = dbgRendererExt
+    ? String(glCtx.getParameter(dbgRendererExt.UNMASKED_VENDOR_WEBGL) ?? '')
+    : String(glCtx.getParameter(glCtx.VENDOR) ?? '') || null;
 
   const getRendererPerfStats = (): RendererPerfStats => {
     const info = sceneRenderer.renderer.info;
@@ -878,48 +892,111 @@ async function bootstrap(): Promise<void> {
     return stats;
   };
 
-  const buildBugReportClientMeta = (): Record<string, unknown> => ({
-    capturedAtIso: new Date().toISOString(),
-    dataSource: sim.dataSource,
-    isPaused: sim.isPaused,
-    viewport: { width: window.innerWidth, height: window.innerHeight },
-    camera: {
-      targetX: Number(sceneRenderer.isoCamera.targetX.toFixed(2)),
-      targetZ: Number(sceneRenderer.isoCamera.targetZ.toFixed(2)),
-      frustumHalfH: Number(sceneRenderer.isoCamera.frustumHalfH.toFixed(2)),
-      zoomMode: sceneRenderer.isoCamera.getZoomMode(),
-    },
-    selection: {
-      units: getSelectedSummary(),
-      buildings: [...sim.selectedBuildingIds],
-    },
-    ui: {
-      lobbyOpen: lobbyModal.visible,
-      helpOpen: hud.isHelpOpen(),
-      fowEnabled: sceneRenderer.fowOverlay.enabled,
-      omniscientView: sceneRenderer.omniscientView,
-    },
-    activeBotProfiles: sim.getActiveBotProfiles(),
-  });
+  const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
 
-  const exportBugReportJson = async (): Promise<string | null> => {
+  const captureLiveCanvasScreenshot = (): { dataUrl: string; base64: string } => {
+    try {
+      sceneRenderer.render(0, input.formationPreview, input.buildGhost, input.rallyLine, true);
+      const dataUrl = canvas.toDataURL('image/png');
+      if (dataUrl.startsWith(PNG_DATA_URL_PREFIX)) {
+        return { dataUrl, base64: dataUrl.slice(PNG_DATA_URL_PREFIX.length) };
+      }
+      return { dataUrl: '', base64: '' };
+    } catch {
+      return { dataUrl: '', base64: '' };
+    }
+  };
+
+  const getBugReportModeLabel = (): string => {
+    if (sim.dataSource === 'MULTIPLAYER') return 'Multiplayer';
+    if (sim.dataSource === 'SPECTATOR') return 'Spectator';
+    if (sim.dataSource === 'REPLAY') return 'Replay';
+    if (sim.isDemoMode) return 'Benchmark';
+    return 'Skirmish';
+  };
+
+  const buildBugReportClientMeta = (): Record<string, unknown> => {
+    const selectedSummary = getSelectedSummary();
+    const selectedBuildingIds = [...sim.selectedBuildingIds];
+    const fps = hud.getDisplayedFps();
+    const tickMs = Number(Math.max(0, sim.getLastTickMs()).toFixed(3));
+    return {
+      capturedAtIso: new Date().toISOString(),
+      dataSource: sim.dataSource,
+      isPaused: sim.isPaused,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      devicePixelRatio: window.devicePixelRatio || 1,
+      fps,
+      tickMs,
+      webgl: {
+        renderer: webglRendererStr,
+        vendor: webglVendorStr,
+      },
+      camera: {
+        targetX: Number(sceneRenderer.isoCamera.targetX.toFixed(2)),
+        targetZ: Number(sceneRenderer.isoCamera.targetZ.toFixed(2)),
+        frustumHalfH: Number(sceneRenderer.isoCamera.frustumHalfH.toFixed(2)),
+        zoomMode: sceneRenderer.isoCamera.getZoomMode(),
+      },
+      selection: {
+        unitIds: selectedSummary.entityIds,
+        buildingIds: selectedBuildingIds,
+        units: selectedSummary,
+        buildings: selectedBuildingIds,
+      },
+      ui: {
+        lobbyOpen: lobbyModal.visible,
+        helpOpen: hud.isHelpOpen(),
+        bugReportOpen: bugReportModal.isOpen,
+        fowEnabled: sceneRenderer.fowOverlay.enabled,
+        omniscientView: sceneRenderer.omniscientView,
+      },
+      activeBotProfiles: sim.getActiveBotProfiles(),
+      recent_errors: getRecentClientErrors(),
+    };
+  };
+
+  const exportBugReportJson = async (
+    description = '',
+    screenshotPngB64?: string
+  ): Promise<string | null> => {
     const clientMeta = buildBugReportClientMeta();
-    const wasmJson = await sim.exportBugReportJson(clientMeta);
+    const shotB64 =
+      screenshotPngB64 !== undefined ? screenshotPngB64 : captureLiveCanvasScreenshot().base64;
+    const wasmJson = await sim.exportBugReportJson(clientMeta, description, shotB64);
     if (wasmJson) return wasmJson;
     // Graceful client-side fallback when WASM export isn't available (e.g., multiplayer/replay/mock)
+    const mpSnap =
+      sim.dataSource === 'MULTIPLAYER' || sim.dataSource === 'SPECTATOR'
+        ? netClient.getClientBugReportSnapshot()
+        : null;
+    if (mpSnap) {
+      clientMeta.clientSnapshot = mpSnap;
+    }
     return JSON.stringify(
       {
         format: 'ochre-alert-bug-report',
         version: 1,
-        mode: sim.dataSource,
+        protocol_version: 1,
+        description,
+        ...(shotB64 ? { screenshot_png_b64: shotB64 } : {}),
+        mode: sim.dataSource.toLowerCase(),
         tick: sim.getTick(),
+        map_seed: mpSnap?.mapSeed ?? 0,
         map_width: sim.getMapWidth(),
         map_height: sim.getMapHeight(),
         local_player_id: sim.localPlayerId,
         local_team_id: sim.localTeamId,
+        initial_setup: {
+          kind: sim.dataSource.toLowerCase(),
+          player_count: 0,
+          team_count: 0,
+          bot_profiles: [],
+        },
         replay_commands: [],
         replay_sim_commands: [],
         selection_events: [],
+        current_state_b64: '',
         client_meta: clientMeta,
       },
       null,
@@ -927,9 +1004,12 @@ async function bootstrap(): Promise<void> {
     );
   };
 
-  const saveBugReport = async (): Promise<string | null> => {
+  const saveBugReport = async (
+    description = '',
+    screenshotPngB64?: string
+  ): Promise<string | null> => {
     try {
-      const json = await exportBugReportJson();
+      const json = await exportBugReportJson(description, screenshotPngB64);
       if (!json) {
         hud.showToast('Unable to export bug report', 'warn');
         return null;
@@ -946,12 +1026,83 @@ async function bootstrap(): Promise<void> {
       a.click();
       a.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      hud.showToast(`Saved bug report: ${filename}`, 'info');
+      hud.showToast(`Saved bug report (tick ${tick})`, 'info');
       return filename;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Bug report export failed';
       hud.showToast(msg, 'error');
       return null;
+    }
+  };
+
+  let bugReportOpening = false;
+  let bugReportWasPaused = false;
+  let bugReportWasReplayPlaying = false;
+  let pendingBugScreenshotB64 = '';
+
+  const restorePauseStateAfterBugReport = (): void => {
+    pendingBugScreenshotB64 = '';
+    const canPauseSim =
+      sim.dataSource !== 'MULTIPLAYER' &&
+      sim.dataSource !== 'SPECTATOR' &&
+      sim.dataSource !== 'REPLAY';
+    if (canPauseSim && !bugReportWasPaused && sim.isPaused) {
+      lastRenderMs = 0;
+      sfx.setPaused(false);
+      void sim.setPaused(false);
+    }
+    if (sim.dataSource === 'REPLAY' && bugReportWasReplayPlaying) {
+      replay.playing = true;
+    }
+  };
+
+  bugReportModal = new BugReportModal(appRoot, {
+    onSave: async (description: string) => {
+      const filename = await saveBugReport(description, pendingBugScreenshotB64);
+      if (!filename) return false;
+      restorePauseStateAfterBugReport();
+      return true;
+    },
+    onCancel: () => {
+      restorePauseStateAfterBugReport();
+    },
+  });
+
+  const openBugReportDialog = async (): Promise<void> => {
+    if (bugReportModal.isOpen || bugReportOpening) return;
+    bugReportOpening = true;
+    try {
+      // 1. Record prior pause state & freeze simulation/animations/audio BEFORE capturing
+      //    so the modal header, live screenshot, and exported checkpoint share the exact same tick!
+      bugReportWasPaused = sim.isPaused;
+      bugReportWasReplayPlaying = replay.playing;
+      input.clearHeldKeys();
+
+      const canPauseSim =
+        sim.dataSource !== 'MULTIPLAYER' &&
+        sim.dataSource !== 'SPECTATOR' &&
+        sim.dataSource !== 'REPLAY';
+      if (canPauseSim && !bugReportWasPaused) {
+        lastRenderMs = 0;
+        sfx.setPaused(true);
+        await sim.setPaused(true);
+      } else if (sim.dataSource === 'REPLAY' && replay.playing) {
+        replay.playing = false;
+      }
+
+      // 2. Capture live WebGL canvas synchronously BEFORE showing the modal (zero modal occlusion)
+      const shot = captureLiveCanvasScreenshot();
+      pendingBugScreenshotB64 = shot.base64;
+
+      // 3. Open compact dark-ochre modal with auto-focused description textarea
+      bugReportModal.open({
+        tick: sim.getTick(),
+        modeLabel: getBugReportModeLabel(),
+        isMultiplayer: sim.dataSource === 'MULTIPLAYER' || sim.dataSource === 'SPECTATOR',
+        screenshotDataUrl: shot.dataUrl,
+      });
+    } finally {
+      bugReportOpening = false;
     }
   };
 
@@ -997,6 +1148,10 @@ async function bootstrap(): Promise<void> {
     isSkirmishPaused: () => sim.isPaused,
     getSelectedBuildingIds: () => [...sim.selectedBuildingIds],
     isHelpOpen: () => hud.isHelpOpen(),
+    isBugReportModalOpen: () => bugReportModal.isOpen,
+    openBugReportModal: () => {
+      void openBugReportDialog();
+    },
     getControlGroupForEntity: (entityId: number) => input.getControlGroupForEntity(entityId),
     getRenderedFrameCount: () => renderedFrameCount,
     stepTicks: (count: number) => sim.stepTicks(count),

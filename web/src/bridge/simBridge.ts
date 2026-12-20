@@ -148,6 +148,11 @@ interface DirectWasmSim {
   ai_catalog_json?(): string;
   active_bot_profiles_json?(): string;
   export_bug_report_json?(clientMetaJson: string): string;
+  export_bug_report_with_details_json?(
+    description: string,
+    screenshotPngB64: string,
+    clientMetaJson: string
+  ): string;
   load_bug_report_state?(json: string): void;
   start_skirmish_with_bots?(
     seed: number,
@@ -752,7 +757,12 @@ export class SimBridge {
       | { type: 'get_pathing_telemetry' }
       | { type: 'reset_motion_metrics' }
       | { type: 'preview_formation_slots'; x0: number; z0: number; x1: number; z1: number }
-      | { type: 'export_bug_report'; clientMetaJson: string }
+      | {
+          type: 'export_bug_report';
+          clientMetaJson: string;
+          description?: string;
+          screenshotPngB64?: string;
+        }
       | { type: 'load_bug_report'; json: string }
   ): Promise<Extract<WorkerOutboundMessage, { type: 'rpc_result' }>> {
     if (!this.worker) {
@@ -948,15 +958,42 @@ export class SimBridge {
     return null;
   }
 
-  public async exportBugReportJson(clientMeta: Record<string, unknown>): Promise<string | null> {
+  public async exportBugReportJson(
+    clientMeta: Record<string, unknown>,
+    description = '',
+    screenshotPngB64 = ''
+  ): Promise<string | null> {
     const metaJson = JSON.stringify(clientMeta);
     if (this.worker) {
-      const res = await this.sendWorkerRpc({ type: 'export_bug_report', clientMetaJson: metaJson });
+      const res = await this.sendWorkerRpc({
+        type: 'export_bug_report',
+        clientMetaJson: metaJson,
+        description,
+        screenshotPngB64,
+      });
       if (res.ok && res.json) return res.json;
       return null;
     }
-    if (this.directWasmSim && typeof this.directWasmSim.export_bug_report_json === 'function') {
-      return this.directWasmSim.export_bug_report_json(metaJson);
+    if (this.directWasmSim) {
+      if (typeof this.directWasmSim.export_bug_report_with_details_json === 'function') {
+        return this.directWasmSim.export_bug_report_with_details_json(
+          description,
+          screenshotPngB64,
+          metaJson
+        );
+      }
+      if (typeof this.directWasmSim.export_bug_report_json === 'function') {
+        const raw = this.directWasmSim.export_bug_report_json(metaJson);
+        if (description || screenshotPngB64) {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          parsed.description = description;
+          if (screenshotPngB64) {
+            parsed.screenshot_png_b64 = screenshotPngB64;
+          }
+          return JSON.stringify(parsed, null, 2);
+        }
+        return raw;
+      }
     }
     return null;
   }
