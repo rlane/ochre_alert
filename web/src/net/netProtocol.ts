@@ -344,6 +344,7 @@ export interface LobbyStatePayload {
   unitCapPerPlayer: number;
   aiBackfill: boolean;
   aiDifficulty: number;
+  aiProfile: string;
   players: LobbyPlayerSlot[];
 }
 

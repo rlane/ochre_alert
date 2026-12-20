@@ -5,7 +5,7 @@
 
 use wasm_bindgen::prelude::*;
 
-use rts_ai::{BotDifficulty, BotManager};
+use rts_ai::{BotDifficulty, BotManager, BotProfile};
 use rts_sim::abi::{
     CommandRingBuffer, CommandType, DoubleBufferedSnapshots, ABI_VERSION,
     DEFAULT_COMMAND_RING_CAPACITY,
@@ -27,6 +27,14 @@ pub struct SimBridge {
     accum_ms: f32,
 }
 
+fn parse_bot_profiles_json(bot_profiles_json: &str) -> Vec<BotProfile> {
+    serde_json::from_str::<Vec<String>>(bot_profiles_json)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|id| BotProfile::from_id(id.trim()).unwrap_or(BotProfile::Standard))
+        .collect()
+}
+
 fn build_skirmish_bots(config: &MatchConfig) -> BotManager {
     let slots: Vec<(u8, u8, bool)> = config
         .players
@@ -34,6 +42,36 @@ fn build_skirmish_bots(config: &MatchConfig) -> BotManager {
         .map(|p| (p.player_id, p.team_id, p.is_ai))
         .collect();
     BotManager::for_world_players(&slots, BotDifficulty::Normal, false)
+}
+
+fn build_skirmish_bots_with_profiles(config: &MatchConfig, bot_profiles_json: &str) -> BotManager {
+    let parsed = parse_bot_profiles_json(bot_profiles_json);
+    let mut ai_idx = 0usize;
+    let slots: Vec<(u8, u8, bool, BotProfile)> = config
+        .players
+        .iter()
+        .map(|p| {
+            let profile = if p.is_ai {
+                let prof = if parsed.is_empty() {
+                    BotProfile::Standard
+                } else {
+                    parsed[ai_idx % parsed.len()]
+                };
+                ai_idx += 1;
+                prof
+            } else {
+                BotProfile::Standard
+            };
+            (p.player_id, p.team_id, p.is_ai, profile)
+        })
+        .collect();
+    BotManager::for_world_players_with_profiles(&slots, BotDifficulty::Normal, false)
+}
+
+/// Returns the JSON catalog of all available AI bot profiles (`id`, `display_name`, `tagline`, `round5_elo`).
+#[wasm_bindgen]
+pub fn ai_catalog_json() -> String {
+    BotProfile::catalog_json()
 }
 
 #[wasm_bindgen]
@@ -60,11 +98,40 @@ impl SimBridge {
         }
     }
 
+    /// Returns the JSON catalog of all available AI bot profiles (`id`, `display_name`, `tagline`, `round5_elo`).
+    pub fn ai_catalog_json() -> String {
+        BotProfile::catalog_json()
+    }
+
     /// Creates a playable Phase 1+ offline skirmish match with embedded `rts-ai` bots
     /// controlling all AI slots (`player_id > 0`).
     pub fn new_skirmish(seed: u32, player_count: u8, team_count: u8) -> Self {
         let config = MatchConfig::symmetric(seed as u64, player_count, team_count);
         let bots = build_skirmish_bots(&config);
+        let world = World::new_match(config);
+        let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(DEFAULT_DEMO_UNITS);
+        snapshots.publish(&world, 0.0);
+
+        Self {
+            world,
+            bots,
+            snapshots,
+            command_ring: CommandRingBuffer::new(DEFAULT_COMMAND_RING_CAPACITY),
+            accum_ms: 0.0,
+        }
+    }
+
+    /// Creates a playable offline skirmish match assigning specific `BotProfile` IDs from
+    /// `bot_profiles_json` (a JSON array of profile IDs mapped sequentially to each AI slot,
+    /// cycling if fewer entries are provided and defaulting unknown/empty entries to `"standard"`).
+    pub fn new_skirmish_with_bots(
+        seed: u32,
+        player_count: u8,
+        team_count: u8,
+        bot_profiles_json: &str,
+    ) -> Self {
+        let config = MatchConfig::symmetric(seed as u64, player_count, team_count);
+        let bots = build_skirmish_bots_with_profiles(&config, bot_profiles_json);
         let world = World::new_match(config);
         let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(DEFAULT_DEMO_UNITS);
         snapshots.publish(&world, 0.0);
@@ -85,6 +152,28 @@ impl SimBridge {
         self.world = World::new_match(config);
         self.accum_ms = 0.0;
         self.snapshots.publish(&self.world, 0.0);
+    }
+
+    /// Switches the active world into a playable offline skirmish match with specific `BotProfile`
+    /// IDs from `bot_profiles_json` (mapped sequentially to AI slots, cycling/defaulting cleanly).
+    pub fn start_skirmish_with_bots(
+        &mut self,
+        seed: u32,
+        player_count: u8,
+        team_count: u8,
+        bot_profiles_json: &str,
+    ) {
+        let config = MatchConfig::symmetric(seed as u64, player_count, team_count);
+        self.bots = build_skirmish_bots_with_profiles(&config, bot_profiles_json);
+        self.world = World::new_match(config);
+        self.accum_ms = 0.0;
+        self.snapshots.publish(&self.world, 0.0);
+    }
+
+    /// Returns JSON array `[{"player_id":1,"team_id":1,"profile_id":"opus_med","display_name":"Opus Med"}, ...]`
+    /// of the resolved active AI bot profiles in the current match.
+    pub fn active_bot_profiles_json(&self) -> String {
+        self.bots.active_profiles_json()
     }
 
     /// Loads one of the 6 deterministic playtest scenarios (`opening_build`, `bridge_pathing`,
@@ -620,5 +709,93 @@ mod tests {
             .filter(|&&k| k == rts_sim::BuildingKind::OilDerrick as u8)
             .count();
         assert_eq!(derrick_cnt, 4, "oil_derrick_capture should expose 4 Oil Derricks");
+    }
+
+    #[test]
+    fn bridge_ai_catalog_and_skirmish_with_specific_and_heterogeneous_bots() {
+        let cat_free = ai_catalog_json();
+        let cat_method = SimBridge::ai_catalog_json();
+        assert_eq!(cat_free, cat_method);
+        let parsed: serde_json::Value = serde_json::from_str(&cat_free).expect("valid catalog JSON");
+        let entries = parsed.as_array().expect("catalog is JSON array");
+        assert_eq!(entries.len(), 8, "catalog must list all 8 BotProfiles");
+        for expected_id in [
+            "standard",
+            "opus_med",
+            "sonnet_high",
+            "carbon_med",
+            "helium_high",
+            "neon_high",
+            "hydrogen_high",
+            "baseline_v0",
+        ] {
+            assert!(
+                entries.iter().any(|e| e["id"] == expected_id),
+                "missing bot profile '{expected_id}' in catalog JSON"
+            );
+        }
+
+        // 1v1 against Opus Med: Player 0 remains strictly human (0 autonomous moves over 120 ticks)
+        // while Player 1 (opus_med) actively moves/builds/expands.
+        let mut bridge = SimBridge::new_skirmish_with_bots(42, 2, 2, r#"["opus_med"]"#);
+        let active: serde_json::Value =
+            serde_json::from_str(&bridge.active_bot_profiles_json()).expect("valid active JSON");
+        let active_arr = active.as_array().unwrap();
+        assert_eq!(active_arr.len(), 1);
+        assert_eq!(active_arr[0]["player_id"], 1);
+        assert_eq!(active_arr[0]["team_id"], 1);
+        assert_eq!(active_arr[0]["profile_id"], "opus_med");
+        assert_eq!(active_arr[0]["display_name"], "Opus Med");
+
+        let eng0_idx = (0..bridge.world.units.len())
+            .find(|&i| bridge.world.units.owner[i] == 0)
+            .expect("Player 0 starting Engineer");
+        let eng0_id = bridge.world.units.ids[eng0_idx];
+        let p0_start = (
+            bridge.world.units.pos_x[eng0_idx],
+            bridge.world.units.pos_z[eng0_idx],
+        );
+
+        let eng1_idx = (0..bridge.world.units.len())
+            .find(|&i| bridge.world.units.owner[i] == 1)
+            .expect("Player 1 starting Engineer");
+        let eng1_id = bridge.world.units.ids[eng1_idx];
+        let p1_start = (
+            bridge.world.units.pos_x[eng1_idx],
+            bridge.world.units.pos_z[eng1_idx],
+        );
+        let init_bldgs = bridge.world.buildings.len();
+
+        for _ in 0..160 {
+            bridge.tick();
+        }
+
+        let eng0_after = bridge.world.units.index_of(eng0_id).unwrap();
+        assert!(
+            (bridge.world.units.pos_x[eng0_after] - p0_start.0).abs() < 1e-4
+                && (bridge.world.units.pos_z[eng0_after] - p0_start.1).abs() < 1e-4,
+            "Player 0 must remain strictly human with zero autonomous moves"
+        );
+        let p1_moved = bridge.world.units.index_of(eng1_id).is_some_and(|i| {
+            (bridge.world.units.pos_x[i] - p1_start.0).abs() > 0.25
+                || (bridge.world.units.pos_z[i] - p1_start.1).abs() > 0.25
+        });
+        assert!(
+            bridge.world.buildings.len() > init_bldgs || p1_moved,
+            "Player 1 (opus_med) should actively build or expand within 160 ticks"
+        );
+
+        // 2v2 heterogeneous mix + unknown ID fallback
+        bridge.start_skirmish_with_bots(42, 4, 2, r#"["sonnet_high","opus_med","unknown_bot"]"#);
+        let active2: serde_json::Value =
+            serde_json::from_str(&bridge.active_bot_profiles_json()).expect("valid 2v2 JSON");
+        let arr2 = active2.as_array().unwrap();
+        assert_eq!(arr2.len(), 3);
+        assert_eq!(arr2[0]["profile_id"], "sonnet_high");
+        assert_eq!(arr2[1]["profile_id"], "opus_med");
+        assert_eq!(arr2[2]["profile_id"], "standard");
+        for _ in 0..40 {
+            bridge.tick();
+        }
     }
 }

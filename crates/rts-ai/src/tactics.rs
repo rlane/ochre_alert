@@ -217,13 +217,14 @@ impl TacticalMemory {
             .iter()
             .filter(|u| u.kind == UnitKind::Tank && self.committed_attackers.contains(&u.id))
             .count();
+        let large_team = obs.ally_units.len() + obs.ally_buildings.len() >= 3;
         let waited_long = obs.tick.saturating_sub(self.wave_state_tick)
-            >= if genome.strategy_version >= 1 && has_factory {
+            >= if !large_team && genome.strategy_version >= 1 && has_factory {
                 genome.wave_max_wait_ticks.max(480)
             } else {
                 genome.wave_max_wait_ticks
             };
-        let waited_follow_up = if genome.strategy_version >= 1 && has_factory {
+        let waited_follow_up = if !large_team && genome.strategy_version >= 1 && has_factory {
             // Never trickle lone Tanks! Wait for a cohesive armor+infantry wave.
             enemy_base_known
                 && obs.tick.saturating_sub(self.wave_state_tick) >= 440
@@ -242,7 +243,7 @@ impl TacticalMemory {
                     .any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 48.0 * 48.0)
             });
         let small_map = obs.map_width.min(obs.map_height) <= 210;
-        let enough_for_wave = if genome.strategy_version >= 3 {
+        let enough_for_wave = if !large_team && genome.strategy_version >= 3 {
             if !has_t2 {
                 // Fast-Factory opening discipline: hold our 2-4 opening Infantry defensively
                 // (never feed them into enemy defenders pre-Factory!) unless base is under attack
@@ -261,19 +262,26 @@ impl TacticalMemory {
                     || (near_cap && reserve_power >= 3)
                     || (waited_long && (reserve_tanks >= 1 || reserve_power >= 6))
             }
-        } else if genome.strategy_version >= 1 && has_factory {
+        } else if !large_team && genome.strategy_version >= 1 && has_factory {
             (team_under_attack && reserve_power >= 1)
                 || (reserve_tanks >= genome.wave_tanks_threshold && reserve_power >= 7)
                 || reserve_tanks >= 3
                 || reserve_power >= genome.wave_power_threshold.max(11)
                 || (near_cap && reserve_power >= 3)
                 || ((waited_long || waited_follow_up) && reserve_power >= 3)
-        } else if genome.strategy_version >= 2 && small_map && !has_factory {
+        } else if !large_team && genome.strategy_version >= 2 && small_map && !has_factory {
             // On compact rush maps, hold opening Infantry defensively until we have a real pack
             // (or defend immediately if our base is attacked) instead of bleeding 1-by-1 mid-map.
             (team_under_attack && reserve_power >= 1)
                 || reserve_power >= 7
                 || (waited_long && reserve_power >= 5)
+        } else if large_team {
+            (team_under_attack && reserve_power >= 1)
+                || reserve_power >= 4
+                || reserve_tanks >= genome.wave_tanks_threshold
+                || (enemy_base_known && reserve_power >= 3)
+                || (near_cap && reserve_power >= 2)
+                || ((waited_long || waited_follow_up) && reserve_power >= 1)
         } else {
             (team_under_attack && reserve_power >= 1)
                 || reserve_power >= genome.wave_power_threshold
@@ -533,7 +541,9 @@ pub fn micro_engineers(
             }
         }
 
-        // 3. Reclaim visible 50% vehicle/aircraft scrap (strictly avoid hostile combat units!)
+        // 3. Reclaim visible 50% vehicle/aircraft scrap (strictly avoid hostile combat units in 1v1;
+        //    in large team battles allies screen the frontline so salvage closer to Tank/Heli wrecks!)
+        let large_team = obs.ally_units.len() + obs.ally_buildings.len() >= 3;
         let scrap_r2 = genome.scrap_search_radius * genome.scrap_search_radius;
         let best_scrap = obs
             .visible_scrap
@@ -546,7 +556,7 @@ pub fn micro_engineers(
                 if d2 > scrap_r2 {
                     return false;
                 }
-                let danger_unit = if genome.strategy_version >= 1 {
+                let danger_unit = if !large_team && genome.strategy_version >= 1 {
                     obs.enemy_units.iter().any(|e| {
                         e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, s.x, s.z) < 22.0 * 22.0
                     })
@@ -555,7 +565,11 @@ pub fn micro_engineers(
                         e.kind == UnitKind::Tank && dist_sq(e.x, e.z, s.x, s.z) < 10.0 * 10.0
                     })
                 };
-                let bldg_rad = if genome.strategy_version >= 1 { 18.0 } else { 11.0 };
+                let bldg_rad = if !large_team && genome.strategy_version >= 1 {
+                    18.0
+                } else {
+                    11.0
+                };
                 let near_enemy_bldg = obs
                     .enemy_buildings
                     .iter()
@@ -587,7 +601,7 @@ pub fn micro_engineers(
         }
 
         // 4. Enable Auto-Repair + safe-zone Area Scrap Reclaim
-        let (cx, cz, rec_rad) = if genome.strategy_version >= 1 {
+        let (cx, cz, rec_rad) = if !large_team && genome.strategy_version >= 1 {
             // Keep auto-reclaim centered safely near our own base / front perimeter instead of
             // pulling unarmed Engineers into deep enemy-held mid-map!
             let rx = (home_x * 0.80 + (obs.map_width as f32 * 0.5) * 0.20)
@@ -616,8 +630,9 @@ pub fn micro_engineers(
             continue;
         }
 
-        // 5. Legacy v0 mid-map Engineer staging (disabled in v1+ to stop suicide-Engineer bleeding!)
-        if genome.strategy_version == 0
+        // 5. Mid-map spare salvage Engineer staging (active in v0 and large team battles;
+        //    disabled in 1v1 v1+ to avoid lone suicide-Engineer bleeding)
+        if (genome.strategy_version == 0 || large_team)
             && eng_idx >= 1
             && mem.pending_build.is_none()
             && !eng.is_busy
@@ -637,7 +652,8 @@ pub fn micro_engineers(
                 shift_queue: false,
             });
             mem.last_order_tick.insert(eng.id, obs.tick);
-        } else if genome.strategy_version >= 1
+        } else if !large_team
+            && genome.strategy_version >= 1
             && !eng.is_busy
             && eng_since >= 90
             && dist_sq(eng.x, eng.z, home_x, home_z) > 24.0 * 24.0
@@ -752,7 +768,8 @@ pub fn micro_infantry(
         let inf_last = mem.last_order_tick.get(&inf.id).copied().unwrap_or(0);
         let inf_since = obs.tick.saturating_sub(inf_last);
         let allow_garrison = !is_attacker
-            || (obs.enemy_buildings.is_empty() && !inf.is_busy && inf_since >= 40);
+            || (obs.enemy_buildings.is_empty() && !inf.is_busy && inf_since >= 40)
+            || (large_team && inf.id.is_multiple_of(3) && inf_since >= 40);
         let garr_range = if is_attacker {
             (genome.inf_garrison_range * 0.52).min(26.0)
         } else {
@@ -1006,6 +1023,7 @@ pub fn micro_tanks(
     }
 
     let (home_x, home_z) = mem.home(obs);
+    let large_team = obs.ally_units.len() + obs.ally_buildings.len() >= 3;
     let mut attack_tanks: Vec<u32> = Vec::new();
     let mut staging_tanks: Vec<u32> = Vec::new();
     let mut tank_attack_batches: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -1016,14 +1034,18 @@ pub fn micro_tanks(
         let tank_since = obs.tick.saturating_sub(last);
 
         // 1. Opportunistic Tank Crush on nearby unfortified enemy Infantry or Engineers.
-        //    In v2+: NEVER suicide-dive a lone/damaged Tank 34 tiles into a Bazooka swarm!
-        let max_crush_r = if genome.strategy_version >= 2 {
+        //    In 1v1 v2+: NEVER suicide-dive a lone/damaged Tank 34 tiles into a Bazooka swarm!
+        //    In large team battles: spearhead armor punches through Infantry clusters with allies.
+        let max_crush_r = if large_team {
+            genome.tank_crush_radius.max(32.0)
+        } else if genome.strategy_version >= 2 {
             genome.tank_crush_radius.min(14.5)
         } else {
             genome.tank_crush_radius
         };
         let crush_r2 = max_crush_r * max_crush_r;
-        let can_safely_crush = genome.strategy_version < 2 || tank.hp >= tank.max_hp * 0.50;
+        let can_safely_crush =
+            large_team || genome.strategy_version < 2 || tank.hp >= tank.max_hp * 0.50;
         let crush_victim = if can_safely_crush {
             obs.enemy_units
                 .iter()
@@ -1038,7 +1060,7 @@ pub fn micro_tanks(
                     {
                         return false;
                     }
-                    if genome.strategy_version >= 2 {
+                    if !large_team && genome.strategy_version >= 2 {
                         let hostile_inf_around = obs
                             .enemy_units
                             .iter()
@@ -1126,23 +1148,24 @@ pub fn micro_tanks(
             continue;
         }
 
-        // 1a. Anti-Bazooka Kiting (v2+): Tank cannon range is 24.0 vs Bazooka 13.0!
+        // 1a. Anti-Bazooka Kiting (1v1 v2+): Tank cannon range is 24.0 vs Bazooka 13.0!
         //     If 2+ enemy Infantry (or fortified Infantry, or when damaged) are inside 14.5 tiles,
         //     reverse out to 19.5-tile standoff so our cannon shells them for FREE!
-        if genome.strategy_version >= 2 {
+        if !large_team && genome.strategy_version >= 2 {
             let mut threat_sum_x = 0.0_f32;
             let mut threat_sum_z = 0.0_f32;
             let mut close_inf_cnt = 0usize;
             let mut has_fort_close = false;
             for e in &obs.enemy_units {
-                if e.kind == UnitKind::Infantry && !e.is_garrisoned() {
-                    if dist_sq(tank.x, tank.z, e.x, e.z) < 14.5 * 14.5 {
-                        threat_sum_x += e.x;
-                        threat_sum_z += e.z;
-                        close_inf_cnt += 1;
-                        if e.is_fortified() {
-                            has_fort_close = true;
-                        }
+                if e.kind == UnitKind::Infantry
+                    && !e.is_garrisoned()
+                    && dist_sq(tank.x, tank.z, e.x, e.z) < 14.5 * 14.5
+                {
+                    threat_sum_x += e.x;
+                    threat_sum_z += e.z;
+                    close_inf_cnt += 1;
+                    if e.is_fortified() {
+                        has_fort_close = true;
                     }
                 }
             }
@@ -1336,13 +1359,13 @@ pub fn micro_tanks(
 
         // In v2+, if a Tank is already stationary inside optimal cannon standoff (15.5..22.5 tiles)
         // of a visible ground enemy, let it fire stationary (3x accuracy!) instead of walking closer!
-        if genome.strategy_version >= 2 && !tank.is_moving() {
+        if !large_team && genome.strategy_version >= 2 && !tank.is_moving() {
             let in_sweet_spot = obs.enemy_units.iter().any(|e| {
                 if e.kind.is_air() {
                     return false;
                 }
                 let d2 = dist_sq(tank.x, tank.z, e.x, e.z);
-                d2 >= 15.5 * 15.5 && d2 <= 22.5 * 22.5
+                (15.5 * 15.5..=22.5 * 22.5).contains(&d2)
             });
             if in_sweet_spot {
                 continue;

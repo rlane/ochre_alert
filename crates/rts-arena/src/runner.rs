@@ -299,7 +299,7 @@ pub fn run_single_match(
         world.step();
 
         // Sample macro/economy/idle telemetry every 20 ticks (1 second)
-        if world.tick % SIM_TICK_HZ == 0 {
+        if world.tick.is_multiple_of(SIM_TICK_HZ) {
             samples += 1;
             let sec_f = world.tick as f32 * SIM_TICK_DT;
             let sec_u = world.tick / SIM_TICK_HZ;
@@ -376,8 +376,8 @@ pub fn run_single_match(
 
             if next_mark_idx < timeline_marks_sec.len() && sec_u >= timeline_marks_sec[next_mark_idx] {
                 next_mark_idx += 1;
-                for t in 0..2 {
-                    timelines[t].push(capture_timeline(&world, t as u8, sec_u));
+                for (t, tl) in timelines.iter_mut().enumerate() {
+                    tl.push(capture_timeline(&world, t as u8, sec_u));
                 }
             }
         }
@@ -388,8 +388,8 @@ pub fn run_single_match(
     }
 
     let final_sec_u = world.tick / SIM_TICK_HZ;
-    for t in 0..2 {
-        timelines[t].push(capture_timeline(&world, t as u8, final_sec_u));
+    for (t, tl) in timelines.iter_mut().enumerate() {
+        tl.push(capture_timeline(&world, t as u8, final_sec_u));
     }
 
     let build_team_metrics = |tid: u8| -> TeamMetrics {

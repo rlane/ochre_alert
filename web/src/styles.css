@@ -516,6 +516,121 @@ body,
   border-radius: 2px;
   font-family: var(--font-mono);
   font-size: 12px;
+  min-width: 0;
+  width: 100%;
+  text-overflow: ellipsis;
+}
+
+.form-field select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sk-single-ai {
+  margin-bottom: 10px;
+}
+
+.ai-roster-card {
+  background: #0b1018;
+  border: 1px solid var(--border-steel);
+  border-radius: 2px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+}
+
+.ai-roster-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 7px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ai-roster-title {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--border-gold);
+  white-space: nowrap;
+}
+
+.ai-set-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  min-width: 0;
+  flex: 0 1 320px;
+}
+
+.ai-set-all span {
+  white-space: nowrap;
+}
+
+.ai-set-all select,
+.ai-slot-select {
+  background: #0f1722;
+  border: 1px solid var(--border-steel);
+  color: var(--text-main);
+  padding: 4px 7px;
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  min-width: 0;
+  width: 100%;
+  text-overflow: ellipsis;
+}
+
+.ai-roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 236px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.ai-roster-row {
+  display: grid;
+  grid-template-columns: 158px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+
+.ai-slot-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-main);
+  white-space: nowrap;
+}
+
+.ai-team-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.sk-top-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.9fr) minmax(120px, 0.7fr);
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.mp-ai-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+  margin-bottom: 10px;
 }
 
 .form-check {

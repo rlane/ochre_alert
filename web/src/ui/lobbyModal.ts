@@ -1,3 +1,8 @@
+import {
+  DEFAULT_AI_CATALOG,
+  formatAiOptionLabel,
+  type AiProfileInfo,
+} from '../bridge/aiCatalog';
 import type { ConnectionPhase } from '../net/netClient';
 import type { LobbyStatePayload } from '../net/netProtocol';
 
@@ -10,6 +15,8 @@ export interface SkirmishLaunchConfig {
   teamCount: number;
   isBenchmark: boolean;
   benchmarkUnits: number;
+  /** Ordered 1:1 for AI slots `player_id = 1..playerCount-1` matching `MatchConfig::symmetric`. */
+  botProfiles: string[];
 }
 
 export interface LobbyModalCallbacks {
@@ -21,24 +28,54 @@ export interface LobbyModalCallbacks {
     isSpectator: boolean
   ) => void;
   onDisconnectMultiplayer: () => void;
-  onStartMultiplayerMatch: (mapSeed: number, teamCount: number, aiBackfill: boolean) => void;
+  onStartMultiplayerMatch: (
+    mapSeed: number,
+    teamCount: number,
+    aiBackfill: boolean,
+    aiProfile: string
+  ) => void;
   onStartLocalReplay: () => void;
   onLoadReplayFile: (file: File) => void;
   onLoadScenario: (name: string) => void;
   onLoadCheckpointFile: (file: File) => void;
 }
 
+const TEAM_COLORS = ['#3b9cff', '#ff4d57', '#f0b429', '#2ecc71'] as const;
+const TEAM_NAMES = ['Allied Blue', 'Crimson', 'Ochre Gold', 'Emerald'] as const;
+
+interface AiSlotDescriptor {
+  aiSlotIndex: number; // 0..playerCount-2 -> maps to botProfiles[aiSlotIndex] & player_id = aiSlotIndex + 1
+  playerId: number;
+  teamId: number;
+  label: string;
+  color: string;
+}
+
 /**
  * Mode Switcher & 32-Player Lobby Modal for Ochre Alert:
- * - Offline Skirmish (1v1 Human vs AI default, 1v1v1v1 FFA, 2v2/4v4 Team, or 2,000-Unit Auto Benchmark)
- * - Multiplayer Match (Connect to rts-server WebSocket, up to 32 slots, AI fill, Spectator)
- * - Replay Viewer (Live captured match replay OR load .replay file)
+ * - Offline Skirmish (1v1 Human vs AI default, 1v1v1v1 FFA, 2v2/4v4 Team with per-slot AI Picker,
+ *   or 2,000-Unit Auto Benchmark)
+ * - Multiplayer Match (Connect to rts-server WebSocket, up to 32 slots, AI backfill bot picker, Spectator)
+ * - Replay Viewer (Curated Scenarios, Live Buffered Replay, or .oastate / .replay files)
  */
 export class LobbyModal {
   private readonly root: HTMLDivElement;
   private readonly callbacks: LobbyModalCallbacks;
 
   private activeTab: 'skirmish' | 'multiplayer' | 'replay' = 'skirmish';
+  private aiCatalog: AiProfileInfo[] = [...DEFAULT_AI_CATALOG];
+  private singleOpponentProfile = 'standard';
+  private readonly multiSlotProfiles = new Map<string, string[]>();
+
+  private presetSelect!: HTMLSelectElement;
+  private singleAiWrap!: HTMLElement;
+  private singleAiSelect!: HTMLSelectElement;
+  private rosterWrap!: HTMLElement;
+  private rosterTitleEl!: HTMLElement;
+  private rosterListEl!: HTMLElement;
+  private setAllAiSelect!: HTMLSelectElement;
+  private mpAiCheck!: HTMLInputElement;
+  private mpAiProfileSelect!: HTMLSelectElement;
   private mpStatusEl!: HTMLElement;
   private mpRosterEl!: HTMLElement;
   private mpConnectBtn!: HTMLButtonElement;
@@ -70,7 +107,7 @@ export class LobbyModal {
         </div>
 
         <div class="tab-pane" id="pane-skirmish">
-          <div class="form-grid">
+          <div class="sk-top-grid">
             <label class="form-field">
               <span>Match Preset</span>
               <select id="sk-preset">
@@ -86,6 +123,25 @@ export class LobbyModal {
               <input type="number" id="sk-seed" value="1337" min="1" max="999999" />
             </label>
           </div>
+
+          <div class="sk-single-ai" id="sk-single-ai-wrap">
+            <label class="form-field">
+              <span>Opponent AI (Team 2 · Crimson)</span>
+              <select id="sk-opponent-ai"></select>
+            </label>
+          </div>
+
+          <div class="ai-roster-card hidden" id="sk-roster-wrap">
+            <div class="ai-roster-header">
+              <span class="ai-roster-title" id="sk-roster-title">AI Roster</span>
+              <label class="ai-set-all">
+                <span>Set All AI</span>
+                <select id="sk-set-all-ai"></select>
+              </label>
+            </div>
+            <div class="ai-roster-list" id="sk-roster-list"></div>
+          </div>
+
           <div class="replay-panel-copy" id="sk-preset-hint">
             You command Team 1 (Allied Blue) with zero AI teammates. Start with 1 Engineer and $1,500 credits — press B to place a Barracks!
           </div>
@@ -128,9 +184,16 @@ export class LobbyModal {
               <input type="checkbox" id="mp-spec" />
               <span>Join as Spectator (Omniscient / Team FoW)</span>
             </label>
+          </div>
+
+          <div class="mp-ai-row">
             <label class="form-check">
               <input type="checkbox" id="mp-ai" checked />
               <span>Backfill Empty Slots with AI Bots</span>
+            </label>
+            <label class="form-field">
+              <span>AI Backfill Bot</span>
+              <select id="mp-ai-profile"></select>
             </label>
           </div>
 
@@ -184,6 +247,15 @@ export class LobbyModal {
 
     parent.appendChild(this.root);
 
+    this.presetSelect = this.root.querySelector('#sk-preset') as HTMLSelectElement;
+    this.singleAiWrap = this.root.querySelector('#sk-single-ai-wrap')!;
+    this.singleAiSelect = this.root.querySelector('#sk-opponent-ai') as HTMLSelectElement;
+    this.rosterWrap = this.root.querySelector('#sk-roster-wrap')!;
+    this.rosterTitleEl = this.root.querySelector('#sk-roster-title')!;
+    this.rosterListEl = this.root.querySelector('#sk-roster-list')!;
+    this.setAllAiSelect = this.root.querySelector('#sk-set-all-ai') as HTMLSelectElement;
+    this.mpAiCheck = this.root.querySelector('#mp-ai') as HTMLInputElement;
+    this.mpAiProfileSelect = this.root.querySelector('#mp-ai-profile') as HTMLSelectElement;
     this.mpStatusEl = this.root.querySelector('#mp-status')!;
     this.mpRosterEl = this.root.querySelector('#mp-roster')!;
     this.mpConnectBtn = this.root.querySelector('#mp-connect') as HTMLButtonElement;
@@ -191,7 +263,158 @@ export class LobbyModal {
     this.replayInfoEl = this.root.querySelector('#replay-info')!;
     this.presetHintEl = this.root.querySelector('#sk-preset-hint')!;
 
+    this.populateAiSelectOptions(this.singleAiSelect, this.singleOpponentProfile);
+    this.populateAiSelectOptions(this.mpAiProfileSelect, 'standard');
+    this.populateSetAllSelect();
+    this.renderSkirmishAiControls('1v1');
     this.bindEvents();
+  }
+
+  public setAiCatalog(catalog: readonly AiProfileInfo[]): void {
+    if (catalog.length === 0) return;
+    this.aiCatalog = catalog.map((p) => ({ ...p }));
+    const validIds = new Set(this.aiCatalog.map((p) => p.id));
+    const fallbackId = this.aiCatalog[0].id;
+    if (!validIds.has(this.singleOpponentProfile)) {
+      this.singleOpponentProfile = fallbackId;
+    }
+    const prevMp = this.mpAiProfileSelect.value;
+    this.populateAiSelectOptions(this.singleAiSelect, this.singleOpponentProfile);
+    this.populateAiSelectOptions(
+      this.mpAiProfileSelect,
+      validIds.has(prevMp) ? prevMp : fallbackId
+    );
+    this.populateSetAllSelect();
+    this.renderSkirmishAiControls(this.presetSelect.value as SkirmishPresetId);
+  }
+
+  private populateAiSelectOptions(select: HTMLSelectElement, selectedId: string): void {
+    select.innerHTML = '';
+    for (const p of this.aiCatalog) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = formatAiOptionLabel(p);
+      if (p.id === selectedId) opt.selected = true;
+      select.appendChild(opt);
+    }
+  }
+
+  private populateSetAllSelect(): void {
+    this.setAllAiSelect.innerHTML = '';
+    const ph = document.createElement('option');
+    ph.value = '';
+    ph.textContent = 'Apply bot to all slots…';
+    ph.selected = true;
+    this.setAllAiSelect.appendChild(ph);
+    for (const p of this.aiCatalog) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = formatAiOptionLabel(p);
+      this.setAllAiSelect.appendChild(opt);
+    }
+  }
+
+  private describeAiSlots(preset: SkirmishPresetId): AiSlotDescriptor[] {
+    let playerCount = 2;
+    let teamCount = 2;
+    if (preset === '1v1v1v1') {
+      playerCount = 4;
+      teamCount = 4;
+    } else if (preset === '2v2') {
+      playerCount = 4;
+      teamCount = 2;
+    } else if (preset === '4v4') {
+      playerCount = 8;
+      teamCount = 2;
+    } else if (preset === 'benchmark') {
+      return [];
+    }
+
+    // Build exact slot descriptors matching `MatchConfig::symmetric` (`team_id = player_id % team_count`)
+    const raw: AiSlotDescriptor[] = [];
+    const teamCounters = [0, 0, 0, 0];
+    for (let p = 1; p < playerCount; p++) {
+      const teamId = p % teamCount;
+      teamCounters[teamId]++;
+      const idxInTeam = teamCounters[teamId];
+      let label: string;
+      if (teamCount === 4) {
+        label = `Team ${teamId + 1} · ${TEAM_NAMES[teamId]}`;
+      } else if (teamId === 0) {
+        label = playerCount === 4 ? 'Team 1 · Ally' : `Team 1 · Ally ${idxInTeam}`;
+      } else {
+        label = playerCount === 2 ? 'Team 2 · Opponent' : `Team 2 · Opponent ${idxInTeam}`;
+      }
+      raw.push({
+        aiSlotIndex: p - 1,
+        playerId: p,
+        teamId,
+        label,
+        color: TEAM_COLORS[teamId] ?? '#8f9bb0',
+      });
+    }
+
+    // Group Team 1 Allies first, then Team 2..4 Opponents for effortless visual scanning
+    raw.sort((a, b) => a.teamId - b.teamId || a.playerId - b.playerId);
+    return raw;
+  }
+
+  private getOrInitMultiProfiles(preset: SkirmishPresetId, aiCount: number): string[] {
+    const existing = this.multiSlotProfiles.get(preset);
+    if (existing && existing.length === aiCount) {
+      return existing;
+    }
+    const fallback = this.aiCatalog[0]?.id ?? 'standard';
+    const next = Array.from({ length: aiCount }, (_, idx) => existing?.[idx] ?? fallback);
+    this.multiSlotProfiles.set(preset, next);
+    return next;
+  }
+
+  private renderSkirmishAiControls(preset: SkirmishPresetId): void {
+    if (preset === 'benchmark') {
+      this.singleAiWrap.classList.add('hidden');
+      this.rosterWrap.classList.add('hidden');
+      return;
+    }
+    if (preset === '1v1') {
+      this.singleAiWrap.classList.remove('hidden');
+      this.rosterWrap.classList.add('hidden');
+      this.singleAiSelect.value = this.singleOpponentProfile;
+      return;
+    }
+
+    this.singleAiWrap.classList.add('hidden');
+    this.rosterWrap.classList.remove('hidden');
+
+    const slots = this.describeAiSlots(preset);
+    const profiles = this.getOrInitMultiProfiles(preset, slots.length);
+    this.rosterTitleEl.textContent = `AI Roster (${slots.length} Bots)`;
+    this.setAllAiSelect.value = '';
+    this.rosterListEl.innerHTML = '';
+
+    for (const slot of slots) {
+      const row = document.createElement('div');
+      row.className = 'ai-roster-row';
+
+      const badge = document.createElement('span');
+      badge.className = 'ai-slot-badge';
+      badge.innerHTML = `<span class="ai-team-dot" style="background:${slot.color};"></span><span>${slot.label}</span>`;
+
+      const sel = document.createElement('select');
+      sel.className = 'ai-slot-select';
+      sel.dataset.aiSlot = String(slot.aiSlotIndex);
+      sel.dataset.playerId = String(slot.playerId);
+      sel.dataset.teamId = String(slot.teamId);
+      sel.setAttribute('aria-label', `${slot.label} AI`);
+      this.populateAiSelectOptions(sel, profiles[slot.aiSlotIndex] ?? 'standard');
+      sel.addEventListener('change', () => {
+        profiles[slot.aiSlotIndex] = sel.value;
+      });
+
+      row.appendChild(badge);
+      row.appendChild(sel);
+      this.rosterListEl.appendChild(row);
+    }
   }
 
   private updatePresetHint(preset: SkirmishPresetId): void {
@@ -220,18 +443,49 @@ export class LobbyModal {
   }
 
   private resolvePreset(preset: SkirmishPresetId, seed: number): SkirmishLaunchConfig {
-    switch (preset) {
-      case '1v1':
-        return { preset, seed, playerCount: 2, teamCount: 2, isBenchmark: false, benchmarkUnits: 0 };
-      case '1v1v1v1':
-        return { preset, seed, playerCount: 4, teamCount: 4, isBenchmark: false, benchmarkUnits: 0 };
-      case '2v2':
-        return { preset, seed, playerCount: 4, teamCount: 2, isBenchmark: false, benchmarkUnits: 0 };
-      case '4v4':
-        return { preset, seed, playerCount: 8, teamCount: 2, isBenchmark: false, benchmarkUnits: 0 };
-      case 'benchmark':
-        return { preset, seed, playerCount: 2, teamCount: 2, isBenchmark: true, benchmarkUnits: 2000 };
+    if (preset === 'benchmark') {
+      return {
+        preset,
+        seed,
+        playerCount: 2,
+        teamCount: 2,
+        isBenchmark: true,
+        benchmarkUnits: 2000,
+        botProfiles: [],
+      };
     }
+    if (preset === '1v1') {
+      return {
+        preset,
+        seed,
+        playerCount: 2,
+        teamCount: 2,
+        isBenchmark: false,
+        benchmarkUnits: 0,
+        botProfiles: [this.singleAiSelect.value || this.singleOpponentProfile || 'standard'],
+      };
+    }
+
+    const playerCount = preset === '4v4' ? 8 : 4;
+    const teamCount = preset === '1v1v1v1' ? 4 : 2;
+    const aiCount = playerCount - 1;
+    const profiles = [...this.getOrInitMultiProfiles(preset, aiCount)];
+    // Read live DOM selects directly so any programmatic or user select change is guaranteed fresh
+    this.rosterListEl.querySelectorAll<HTMLSelectElement>('.ai-slot-select').forEach((sel) => {
+      const idx = Number(sel.dataset.aiSlot);
+      if (!Number.isNaN(idx) && idx >= 0 && idx < aiCount) {
+        profiles[idx] = sel.value || 'standard';
+      }
+    });
+    return {
+      preset,
+      seed,
+      playerCount,
+      teamCount,
+      isBenchmark: false,
+      benchmarkUnits: 0,
+      botProfiles: profiles,
+    };
   }
 
   private bindEvents(): void {
@@ -248,16 +502,40 @@ export class LobbyModal {
       });
     });
 
-    const presetSelect = this.root.querySelector('#sk-preset') as HTMLSelectElement;
-    presetSelect.addEventListener('change', () => {
-      this.updatePresetHint(presetSelect.value as SkirmishPresetId);
+    this.presetSelect.addEventListener('change', () => {
+      const preset = this.presetSelect.value as SkirmishPresetId;
+      this.updatePresetHint(preset);
+      this.renderSkirmishAiControls(preset);
+    });
+
+    this.singleAiSelect.addEventListener('change', () => {
+      this.singleOpponentProfile = this.singleAiSelect.value;
+    });
+
+    this.setAllAiSelect.addEventListener('change', () => {
+      const chosen = this.setAllAiSelect.value;
+      if (!chosen) return;
+      const preset = this.presetSelect.value as SkirmishPresetId;
+      const selects = this.rosterListEl.querySelectorAll<HTMLSelectElement>('.ai-slot-select');
+      const profiles = this.getOrInitMultiProfiles(preset, selects.length);
+      selects.forEach((sel) => {
+        sel.value = chosen;
+        const idx = Number(sel.dataset.aiSlot);
+        if (!Number.isNaN(idx) && idx >= 0 && idx < profiles.length) {
+          profiles[idx] = chosen;
+        }
+      });
     });
 
     this.root.querySelector('#sk-launch')!.addEventListener('click', () => {
       const seed = Number((this.root.querySelector('#sk-seed') as HTMLInputElement).value) || 1337;
-      const preset = presetSelect.value as SkirmishPresetId;
+      const preset = this.presetSelect.value as SkirmishPresetId;
       this.callbacks.onStartSkirmish(this.resolvePreset(preset, seed));
       this.close();
+    });
+
+    this.mpAiCheck.addEventListener('change', () => {
+      this.mpAiProfileSelect.disabled = !this.mpAiCheck.checked;
     });
 
     this.mpConnectBtn.addEventListener('click', () => {
@@ -275,8 +553,9 @@ export class LobbyModal {
     this.mpStartBtn.addEventListener('click', () => {
       const seed = Number((this.root.querySelector('#mp-seed') as HTMLInputElement).value) || 1337;
       const teams = Number((this.root.querySelector('#mp-team-count') as HTMLSelectElement).value) || 2;
-      const ai = (this.root.querySelector('#mp-ai') as HTMLInputElement).checked;
-      this.callbacks.onStartMultiplayerMatch(seed, teams, ai);
+      const ai = this.mpAiCheck.checked;
+      const aiProfile = this.mpAiProfileSelect.value || 'standard';
+      this.callbacks.onStartMultiplayerMatch(seed, teams, ai, aiProfile);
     });
 
     this.root.querySelector('#rp-load-scenario')!.addEventListener('click', () => {
@@ -351,6 +630,10 @@ export class LobbyModal {
       this.mpRosterEl.textContent = 'Lobby connected — waiting for players...';
       return;
     }
+    const aiInfo = lobby.aiProfile
+      ? this.aiCatalog.find((p) => p.id === lobby.aiProfile)?.display_name ?? lobby.aiProfile
+      : '';
+    const aiTag = lobby.aiBackfill && aiInfo ? ` · AI: ${aiInfo}` : '';
     const rows = lobby.players
       .map(
         (p) =>
@@ -360,7 +643,7 @@ export class LobbyModal {
           </div>`
       )
       .join('');
-    this.mpRosterEl.innerHTML = `<div class="roster-head">Slots: ${lobby.players.length}/${lobby.maxPlayers} · Seed #${lobby.mapSeed.toString()}</div>${rows}`;
+    this.mpRosterEl.innerHTML = `<div class="roster-head">Slots: ${lobby.players.length}/${lobby.maxPlayers} · Seed #${lobby.mapSeed.toString()}${aiTag}</div>${rows}`;
   }
 
   public updateReplayCount(keyframes: number): void {

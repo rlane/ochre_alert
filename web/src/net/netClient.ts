@@ -343,9 +343,10 @@ export class NetClient implements ExternalCommandSink {
     teamCount: number,
     aiBackfill: boolean,
     startMatch: boolean,
-    maxPlayers = 32
+    maxPlayers = 32,
+    aiProfile = 'standard'
   ): void {
-    const w = new BinaryWriter(32);
+    const w = new BinaryWriter(96);
     w.writeU8(ClientOpcode.LobbyConfig);
     w.writeU64(BigInt(mapSeed >>> 0));
     w.writeU16(DEFAULT_MAP_WIDTH);
@@ -356,6 +357,7 @@ export class NetClient implements ExternalCommandSink {
     w.writeBool(aiBackfill);
     w.writeU8(1); // Normal AI difficulty
     w.writeBool(startMatch);
+    w.writeShortString(aiProfile || 'standard');
     this.sendRaw(w.finish());
   }
 
@@ -682,6 +684,8 @@ export class NetClient implements ExternalCommandSink {
       players.push({ playerId, teamId, isAi, isConnected, isSpectator, name });
     }
 
+    const aiProfile = r.remaining > 0 ? r.readShortString() || 'standard' : 'standard';
+
     this.localPlayerId = yourPlayerId;
     this.localTeamId = yourTeamId;
     if (!matchStarted) {
@@ -702,6 +706,7 @@ export class NetClient implements ExternalCommandSink {
       unitCapPerPlayer,
       aiBackfill,
       aiDifficulty,
+      aiProfile,
       players,
     });
   }

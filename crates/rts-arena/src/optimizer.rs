@@ -21,12 +21,15 @@ pub struct TuneConfig {
     pub run_opts: RunOptions,
 }
 
+type PoolEvalDetails = Vec<(String, f32, usize, usize)>;
+type GenCandidate = (BotGenome, f32, f32, PoolEvalDetails);
+
 /// Evaluates `candidate` against every opponent in `pool` and returns `(avg_score, min_score, details)`.
 fn score_against_pool(
     candidate: &BotSpec,
     pool: &[BotSpec],
     opts: &RunOptions,
-) -> (f32, f32, Vec<(String, f32, usize, usize)>) {
+) -> (f32, f32, PoolEvalDetails) {
     let mut sum = 0.0_f32;
     let mut min_s = 1.0_f32;
     let mut details = Vec::new();
@@ -67,7 +70,7 @@ pub fn run_genome_hillclimb(
 
     let mut scale = cfg.mutation_scale;
     for gen in 1..=cfg.generations {
-        let mut gen_best: Option<(BotGenome, f32, f32, Vec<(String, f32, usize, usize)>)> = None;
+        let mut gen_best: Option<GenCandidate> = None;
 
         for c in 0..cfg.children_per_gen {
             let mseed = cfg

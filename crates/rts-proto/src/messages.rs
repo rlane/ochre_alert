@@ -180,6 +180,10 @@ impl ErrorCode {
     }
 }
 
+fn default_ai_profile() -> String {
+    "standard".to_string()
+}
+
 /// Lobby match settings shared between `LobbyConfig` and `LobbyState`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LobbyConfigData {
@@ -191,6 +195,10 @@ pub struct LobbyConfigData {
     pub unit_cap_per_player: u16,
     pub ai_backfill: bool,
     pub ai_difficulty: u8,
+    /// `BotProfile` ID used for AI backfill slots (default `"standard"`).
+    /// Encoded as a backwards-compatible trailing `ShortString` on `0x02 LobbyConfig` and `0x81 LobbyState`.
+    #[serde(default = "default_ai_profile")]
+    pub ai_profile: String,
 }
 
 impl Default for LobbyConfigData {
@@ -204,6 +212,7 @@ impl Default for LobbyConfigData {
             unit_cap_per_player: 50,
             ai_backfill: true,
             ai_difficulty: 1,
+            ai_profile: default_ai_profile(),
         }
     }
 }
@@ -230,6 +239,7 @@ impl LobbyConfigData {
             unit_cap_per_player: r.read_u16()?,
             ai_backfill: r.read_bool()?,
             ai_difficulty: r.read_u8()?,
+            ai_profile: default_ai_profile(),
         })
     }
 }
@@ -1973,6 +1983,12 @@ impl ClientMessage {
                 w.write_u8(OP_C_LOBBY_CONFIG);
                 config.encode(&mut w);
                 w.write_bool(*start_match);
+                let profile = if config.ai_profile.is_empty() {
+                    "standard"
+                } else {
+                    config.ai_profile.as_str()
+                };
+                w.write_short_str(profile);
             }
             Self::PlayerCommand {
                 client_seq,
@@ -2045,10 +2061,22 @@ impl ClientMessage {
                 reconnect_token: r.read_u64()?,
                 player_name: r.read_short_str()?,
             },
-            OP_C_LOBBY_CONFIG => Self::LobbyConfig {
-                config: LobbyConfigData::decode(&mut r)?,
-                start_match: r.read_bool()?,
-            },
+            OP_C_LOBBY_CONFIG => {
+                let mut config = LobbyConfigData::decode(&mut r)?;
+                let start_match = r.read_bool()?;
+                if r.remaining() > 0 {
+                    let parsed = r.read_short_str()?;
+                    config.ai_profile = if parsed.is_empty() {
+                        default_ai_profile()
+                    } else {
+                        parsed
+                    };
+                }
+                Self::LobbyConfig {
+                    config,
+                    start_match,
+                }
+            }
             OP_C_PLAYER_COMMAND => Self::PlayerCommand {
                 client_seq: r.read_u32()?,
                 flags: r.read_u8()?,
@@ -2181,6 +2209,12 @@ impl ServerMessage {
                 for s in &slots[..len] {
                     s.encode(&mut w);
                 }
+                let profile = if config.ai_profile.is_empty() {
+                    "standard"
+                } else {
+                    config.ai_profile.as_str()
+                };
+                w.write_short_str(profile);
             }
             Self::MatchStart {
                 map_seed,
@@ -2300,11 +2334,19 @@ impl ServerMessage {
                 let your_team_id = r.read_u8()?;
                 let is_host = r.read_bool()?;
                 let match_started = r.read_bool()?;
-                let config = LobbyConfigData::decode(&mut r)?;
+                let mut config = LobbyConfigData::decode(&mut r)?;
                 let len = r.read_u8()? as usize;
                 let mut slots = Vec::with_capacity(len);
                 for _ in 0..len {
                     slots.push(LobbySlotInfo::decode(&mut r)?);
+                }
+                if r.remaining() > 0 {
+                    let parsed = r.read_short_str()?;
+                    config.ai_profile = if parsed.is_empty() {
+                        default_ai_profile()
+                    } else {
+                        parsed
+                    };
                 }
                 Self::LobbyState {
                     protocol_version,

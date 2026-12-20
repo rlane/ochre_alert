@@ -27,6 +27,13 @@ import {
   type WasmBufferPointers,
 } from './abi';
 import {
+  DEFAULT_AI_CATALOG,
+  parseActiveBotProfilesJson,
+  parseAiCatalogJson,
+  type ActiveBotProfileInfo,
+  type AiProfileInfo,
+} from './aiCatalog';
+import {
   emptyMapFeatures,
   parseMapFeaturesJson,
   type MapFeatures,
@@ -138,6 +145,14 @@ interface DirectWasmSim {
   pathing_telemetry_json?(): string;
   reset_motion_metrics?(): void;
   preview_formation_slots?(x0: number, z0: number, x1: number, z1: number): Float32Array;
+  ai_catalog_json?(): string;
+  active_bot_profiles_json?(): string;
+  start_skirmish_with_bots?(
+    seed: number,
+    playerCount: number,
+    teamCount: number,
+    botProfilesJson: string
+  ): void;
 }
 
 export function getBuildingProductionOptions(kind: BuildingKind): readonly UnitKind[] {
@@ -193,12 +208,22 @@ export class SimBridge {
   private readonly selectedBuildingSet = new Set<number>();
   private queueRoundRobin = 0;
   private cachedMapFeatures: MapFeatures = emptyMapFeatures();
+  private cachedAiCatalog: AiProfileInfo[] = [...DEFAULT_AI_CATALOG];
+  private cachedActiveBotProfiles: ActiveBotProfileInfo[] = [];
   private cachedPreviewSlots: Float32Array | null = null;
   private previewReqKey = '';
   private previewInFlight = false;
 
   public getMapFeatures(): MapFeatures {
     return this.cachedMapFeatures;
+  }
+
+  public getAiCatalog(): AiProfileInfo[] {
+    return this.cachedAiCatalog.map((p) => ({ ...p }));
+  }
+
+  public getActiveBotProfiles(): ActiveBotProfileInfo[] {
+    return this.cachedActiveBotProfiles.map((b) => ({ ...b }));
   }
 
   public clearFormationPreviewCache(): void {
@@ -342,7 +367,8 @@ export class SimBridge {
     seed = 1337,
     unitCount = 2000,
     skirmishPlayers?: number,
-    skirmishTeams?: number
+    skirmishTeams?: number,
+    botProfiles?: readonly string[]
   ): Promise<void> {
     this.detachExternalMode();
     this.disposeWasm();
@@ -352,10 +378,18 @@ export class SimBridge {
     this.selectedCount = 0;
     this.clearSelectedBuildingsLocal();
 
+    const botProfilesJson =
+      botProfiles && botProfiles.length > 0 ? JSON.stringify(botProfiles) : undefined;
     const hasWasmPkg = typeof __HAS_WASM_PKG__ !== 'undefined' ? __HAS_WASM_PKG__ : false;
     const isSkirmish = Boolean(skirmishPlayers && skirmishTeams);
     if (!hasWasmPkg) {
-      this.activateLocalFallback('Local ABI v2 TypedArray Sim (WASM binary not built)', isSkirmish);
+      this.activateLocalFallback(
+        'Local ABI v2 TypedArray Sim (WASM binary not built)',
+        isSkirmish,
+        skirmishPlayers,
+        skirmishTeams,
+        botProfiles
+      );
       return;
     }
 
@@ -363,17 +397,30 @@ export class SimBridge {
       seed,
       unitCount,
       skirmishPlayers,
-      skirmishTeams
+      skirmishTeams,
+      botProfilesJson
     );
     if (workerOutcome === 'shared_ready') {
       return;
     }
     if (workerOutcome === 'use_main_thread_wasm') {
-      const ok = await this.tryBootDirectWasm(seed, unitCount, skirmishPlayers, skirmishTeams);
+      const ok = await this.tryBootDirectWasm(
+        seed,
+        unitCount,
+        skirmishPlayers,
+        skirmishTeams,
+        botProfilesJson
+      );
       if (ok) return;
     }
 
-    this.activateLocalFallback('Local ABI v2 TypedArray Sim (WASM fallback)', isSkirmish);
+    this.activateLocalFallback(
+      'Local ABI v2 TypedArray Sim (WASM fallback)',
+      isSkirmish,
+      skirmishPlayers,
+      skirmishTeams,
+      botProfiles
+    );
   }
 
   /**
@@ -421,20 +468,43 @@ export class SimBridge {
     this.pausedState = false;
   }
 
-  private activateLocalFallback(reason: string, skirmishMode = false): void {
+  private activateLocalFallback(
+    reason: string,
+    skirmishMode = false,
+    skirmishPlayers?: number,
+    skirmishTeams?: number,
+    botProfiles?: readonly string[]
+  ): void {
     this.sourceMode = 'LOCAL_TYPED_ARRAY';
     this.parallelEnabled = false;
     this.statusReason = reason;
     this.views = createLocalSnapshotViews(true);
     this.mockSim = new MockTypedArraySim(this.views, skirmishMode);
     this.cachedMapFeatures = this.mockSim.getMapFeatures();
+    if (skirmishMode && skirmishPlayers && skirmishTeams) {
+      const bots: ActiveBotProfileInfo[] = [];
+      for (let p = 1; p < skirmishPlayers; p++) {
+        const pid = botProfiles?.[p - 1] ?? 'standard';
+        const info = this.cachedAiCatalog.find((c) => c.id === pid) ?? this.cachedAiCatalog[0];
+        bots.push({
+          player_id: p,
+          team_id: p % skirmishTeams,
+          profile_id: info.id,
+          display_name: info.display_name,
+        });
+      }
+      this.cachedActiveBotProfiles = bots;
+    } else {
+      this.cachedActiveBotProfiles = [];
+    }
   }
 
   private tryBootWasmWorker(
     seed: number,
     unitCount: number,
     skirmishPlayers?: number,
-    skirmishTeams?: number
+    skirmishTeams?: number,
+    botProfilesJson?: string
   ): Promise<'shared_ready' | 'use_main_thread_wasm' | 'fallback'> {
     if (typeof Worker === 'undefined') {
       return Promise.resolve('use_main_thread_wasm');
@@ -470,6 +540,12 @@ export class SimBridge {
               : 'rts-wasm (worker SharedArrayBuffer)';
             this.bindWasmViews(msg.memoryBuffer, true, msg.frontIndex, msg.ptrs);
             this.cachedMapFeatures = parseMapFeaturesJson(msg.mapFeaturesJson) ?? emptyMapFeatures();
+            if (msg.aiCatalogJson) {
+              this.cachedAiCatalog = parseAiCatalogJson(msg.aiCatalogJson);
+            }
+            if (msg.activeBotProfilesJson !== undefined) {
+              this.cachedActiveBotProfiles = parseActiveBotProfilesJson(msg.activeBotProfilesJson);
+            }
             finish('shared_ready');
           } else if (msg.type === 'swap') {
             this.measuredTickMs = msg.lastTickMs;
@@ -482,6 +558,9 @@ export class SimBridge {
             }
             if (msg.mapFeaturesJson !== undefined) {
               this.cachedMapFeatures = parseMapFeaturesJson(msg.mapFeaturesJson) ?? emptyMapFeatures();
+            }
+            if (msg.activeBotProfilesJson !== undefined) {
+              this.cachedActiveBotProfiles = parseActiveBotProfilesJson(msg.activeBotProfilesJson);
             }
             const resolver = this.pendingRpcs.get(msg.reqId);
             if (resolver) {
@@ -514,6 +593,7 @@ export class SimBridge {
           unitCount,
           skirmishPlayers,
           skirmishTeams,
+          botProfilesJson,
         });
       } catch {
         window.clearTimeout(timeout);
@@ -526,7 +606,8 @@ export class SimBridge {
     seed: number,
     unitCount: number,
     skirmishPlayers?: number,
-    skirmishTeams?: number
+    skirmishTeams?: number,
+    botProfilesJson?: string
   ): Promise<boolean> {
     try {
       const wasmModuleUrl = new URL('/wasm/rts_wasm.js', globalThis.location.origin).href;
@@ -537,10 +618,23 @@ export class SimBridge {
         return false;
       }
 
-      const sim: DirectWasmSim =
-        skirmishPlayers && skirmishTeams && typeof mod.SimBridge.new_skirmish === 'function'
-          ? mod.SimBridge.new_skirmish(seed, skirmishPlayers, skirmishTeams)
-          : new mod.SimBridge(seed, unitCount);
+      let sim: DirectWasmSim;
+      if (skirmishPlayers && skirmishTeams) {
+        if (botProfilesJson && typeof mod.SimBridge.new_skirmish_with_bots === 'function') {
+          sim = mod.SimBridge.new_skirmish_with_bots(
+            seed,
+            skirmishPlayers,
+            skirmishTeams,
+            botProfilesJson
+          );
+        } else if (typeof mod.SimBridge.new_skirmish === 'function') {
+          sim = mod.SimBridge.new_skirmish(seed, skirmishPlayers, skirmishTeams);
+        } else {
+          sim = new mod.SimBridge(seed, unitCount);
+        }
+      } else {
+        sim = new mod.SimBridge(seed, unitCount);
+      }
       this.directWasmSim = sim;
       this.directWasmMemory = memory;
       const isShared =
@@ -552,6 +646,18 @@ export class SimBridge {
         typeof sim.map_features_json === 'function'
           ? parseMapFeaturesJson(sim.map_features_json()) ?? emptyMapFeatures()
           : emptyMapFeatures();
+      const catJson =
+        typeof mod.ai_catalog_json === 'function'
+          ? mod.ai_catalog_json()
+          : typeof sim.ai_catalog_json === 'function'
+            ? sim.ai_catalog_json()
+            : undefined;
+      if (catJson) {
+        this.cachedAiCatalog = parseAiCatalogJson(catJson);
+      }
+      if (typeof sim.active_bot_profiles_json === 'function') {
+        this.cachedActiveBotProfiles = parseActiveBotProfilesJson(sim.active_bot_profiles_json());
+      }
 
       this.parallelEnabled =
         typeof sim.parallel_enabled === 'function' ? Boolean(sim.parallel_enabled()) : false;
@@ -751,6 +857,11 @@ export class SimBridge {
         typeof this.directWasmSim.map_features_json === 'function'
           ? parseMapFeaturesJson(this.directWasmSim.map_features_json()) ?? emptyMapFeatures()
           : emptyMapFeatures();
+      if (typeof this.directWasmSim.active_bot_profiles_json === 'function') {
+        this.cachedActiveBotProfiles = parseActiveBotProfilesJson(
+          this.directWasmSim.active_bot_profiles_json()
+        );
+      }
       this.selectedCount = 0;
       this.clearSelectedBuildingsLocal();
       this.playerOrderTargets.clear();
@@ -800,6 +911,11 @@ export class SimBridge {
         typeof this.directWasmSim.map_features_json === 'function'
           ? parseMapFeaturesJson(this.directWasmSim.map_features_json()) ?? emptyMapFeatures()
           : emptyMapFeatures();
+      if (typeof this.directWasmSim.active_bot_profiles_json === 'function') {
+        this.cachedActiveBotProfiles = parseActiveBotProfilesJson(
+          this.directWasmSim.active_bot_profiles_json()
+        );
+      }
       this.selectedCount = 0;
       this.clearSelectedBuildingsLocal();
       this.playerOrderTargets.clear();

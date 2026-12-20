@@ -418,7 +418,7 @@ pub fn plan_production(
             BuildingKind::Helipad => {
                 let cost = UnitKind::Helicopter.credit_cost() as f32;
                 let reserve_heli = if genome.strategy_version >= 1 {
-                    let desired_ratio = ((tank_count + 1) / 2).max(1).min(target_helis);
+                    let desired_ratio = tank_count.div_ceil(2).max(1).min(target_helis);
                     let enemy_has_tanks_or_air = obs
                         .enemy_units
                         .iter()

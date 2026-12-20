@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import './styles.css';
 import { SfxEngine } from './audio/sfxEngine';
+import type { ActiveBotProfileInfo, AiProfileInfo } from './bridge/aiCatalog';
 import {
   BUILDING_STRIDE_WORDS,
   BuildingKind,
@@ -92,8 +93,15 @@ declare global {
       jumpHome: () => void;
       openLobby: (tab?: 'skirmish' | 'multiplayer' | 'replay') => void;
       closeLobby: () => void;
-      startSkirmish: (seed?: number, playerCount?: number, teamCount?: number) => Promise<void>;
+      startSkirmish: (
+        seed?: number,
+        playerCount?: number,
+        teamCount?: number,
+        botProfiles?: string[]
+      ) => Promise<void>;
       startBenchmarkDemo: (seed?: number, unitCount?: number) => Promise<void>;
+      getAiCatalog: () => AiProfileInfo[];
+      getActiveBotProfiles: () => ActiveBotProfileInfo[];
       loadScenario: (name: string) => Promise<boolean>;
       loadCheckpoint: (bytes: Uint8Array | number[]) => Promise<boolean>;
       saveCheckpoint: () => Promise<number[] | null>;
@@ -125,7 +133,12 @@ declare global {
       isMuted: () => boolean;
       setMuted: (muted: boolean) => void;
       connectMultiplayer: (url: string, name?: string, team?: number, spectator?: boolean) => void;
-      startMultiplayerMatch: (seed?: number, teamCount?: number, aiBackfill?: boolean) => void;
+      startMultiplayerMatch: (
+        seed?: number,
+        teamCount?: number,
+        aiBackfill?: boolean,
+        aiProfile?: string
+      ) => void;
       simulateDisconnect: () => void;
       disconnectMultiplayer: () => void;
       addPing: (x: number, z: number, kind?: PingKind) => void;
@@ -305,7 +318,12 @@ async function bootstrap(): Promise<void> {
   // Immediately center camera on Player 0's starting Engineer on boot!
   input.jumpToHomeBase(true);
 
-  const launchSkirmishMatch = async (seed: number, playerCount: number, teamCount: number) => {
+  const launchSkirmishMatch = async (
+    seed: number,
+    playerCount: number,
+    teamCount: number,
+    botProfiles?: readonly string[]
+  ) => {
     netClient.disconnect(true);
     sim.telemetry.winnerTeam = null;
     sim.localPlayerId = 0;
@@ -313,7 +331,8 @@ async function bootstrap(): Promise<void> {
     sceneRenderer.omniscientView = false;
     sceneRenderer.fowOverlay.enabled = true;
     input.clearControlGroups();
-    await sim.init(seed, 0, playerCount, teamCount);
+    await sim.init(seed, 0, playerCount, teamCount, botProfiles);
+    lobbyModal.setAiCatalog(sim.getAiCatalog());
     sceneRenderer.rebuildTerrain();
     input.jumpToHomeBase(true);
   };
@@ -370,7 +389,7 @@ async function bootstrap(): Promise<void> {
       if (cfg.isBenchmark) {
         void launchBenchmarkDemo(cfg.seed, cfg.benchmarkUnits);
       } else {
-        void launchSkirmishMatch(cfg.seed, cfg.playerCount, cfg.teamCount);
+        void launchSkirmishMatch(cfg.seed, cfg.playerCount, cfg.teamCount, cfg.botProfiles);
       }
     },
     onConnectMultiplayer: (url, name, team, spectator) => {
@@ -380,8 +399,8 @@ async function bootstrap(): Promise<void> {
       netClient.disconnect(true);
       void launchSkirmishMatch(1337, 2, 2);
     },
-    onStartMultiplayerMatch: (seed, teamCount, aiBackfill) => {
-      netClient.sendLobbyConfig(seed, teamCount, aiBackfill, true);
+    onStartMultiplayerMatch: (seed, teamCount, aiBackfill, aiProfile) => {
+      netClient.sendLobbyConfig(seed, teamCount, aiBackfill, true, 32, aiProfile);
     },
     onStartLocalReplay: () => {
       if (replay.totalKeyframes === 0) {
@@ -422,6 +441,7 @@ async function bootstrap(): Promise<void> {
       void file.arrayBuffer().then((buf) => loadCheckpointBytes(new Uint8Array(buf)));
     },
   });
+  lobbyModal.setAiCatalog(sim.getAiCatalog());
 
   hud = new HudOverlay(hudRoot, sim, sceneRenderer.isoCamera, input, replay, {
     onOpenLobby: () => {
@@ -756,9 +776,11 @@ async function bootstrap(): Promise<void> {
     jumpHome: () => input.jumpToHomeBase(true),
     openLobby: (tab) => lobbyModal.open(tab),
     closeLobby: () => lobbyModal.close(),
-    startSkirmish: (seed = 1337, playerCount = 2, teamCount = 2) =>
-      launchSkirmishMatch(seed, playerCount, teamCount),
+    startSkirmish: (seed = 1337, playerCount = 2, teamCount = 2, botProfiles?: string[]) =>
+      launchSkirmishMatch(seed, playerCount, teamCount, botProfiles),
     startBenchmarkDemo: (seed = 1337, unitCount = 2000) => launchBenchmarkDemo(seed, unitCount),
+    getAiCatalog: () => sim.getAiCatalog(),
+    getActiveBotProfiles: () => sim.getActiveBotProfiles(),
     loadScenario: (name: string) => loadScenarioByName(name),
     loadCheckpoint: (bytes: Uint8Array | number[]) =>
       loadCheckpointBytes(bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes)),
@@ -800,8 +822,8 @@ async function bootstrap(): Promise<void> {
     connectMultiplayer: (url, name = 'Commander', team = 0, spectator = false) => {
       netClient.connect(url, name, team, spectator);
     },
-    startMultiplayerMatch: (seed = 1337, teamCount = 2, aiBackfill = true) => {
-      netClient.sendLobbyConfig(seed, teamCount, aiBackfill, true);
+    startMultiplayerMatch: (seed = 1337, teamCount = 2, aiBackfill = true, aiProfile = 'standard') => {
+      netClient.sendLobbyConfig(seed, teamCount, aiBackfill, true, 32, aiProfile);
     },
     simulateDisconnect: () => netClient.simulateNetworkDrop(),
     disconnectMultiplayer: () => netClient.disconnect(true),
