@@ -82,6 +82,7 @@ export interface RendererPerfStats {
   pixelRatio: number;
   nativeDevicePixelRatio: number;
   antialias: boolean;
+  msaaSamples: number;
   canvasSize: { width: number; height: number };
   viewportSize: { width: number; height: number };
   webglRenderer: string | null;
@@ -757,6 +758,7 @@ async function bootstrap(): Promise<void> {
 
   const glCtx = sceneRenderer.renderer.getContext();
   const glAttrs = glCtx.getContextAttributes();
+  const msaaSamples = Number(glCtx.getParameter(glCtx.SAMPLES) ?? 0);
   const dbgRendererExt = glCtx.getExtension('WEBGL_debug_renderer_info');
   const webglRendererStr = dbgRendererExt
     ? String(glCtx.getParameter(dbgRendererExt.UNMASKED_RENDERER_WEBGL) ?? '')
@@ -781,6 +783,7 @@ async function bootstrap(): Promise<void> {
       pixelRatio: sceneRenderer.renderer.getPixelRatio(),
       nativeDevicePixelRatio: window.devicePixelRatio || 1,
       antialias: Boolean(glAttrs?.antialias),
+      msaaSamples,
       canvasSize: { width: canvas.width, height: canvas.height },
       viewportSize: { width: window.innerWidth, height: window.innerHeight },
       webglRenderer: webglRendererStr,

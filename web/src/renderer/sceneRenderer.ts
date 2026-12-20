@@ -186,14 +186,14 @@ export class SceneRenderer {
     this.sim = sim;
 
     const nativeDpr = window.devicePixelRatio || 1;
-    // Cap pixelRatio at 1.5 and skip 4x MSAA on HiDPI (>=1.5x) panels where native pixel density
-    // already smooths edges, avoiding excessive ROP/bandwidth load on integrated laptop GPUs.
+    // Cap pixelRatio at 1.5 to keep fragment fillrate bounded on HiDPI integrated laptop GPUs,
+    // while always keeping hardware MSAA enabled (1.5x alone still shows jagged polygon edges,
+    // especially when upscaled onto 2x panels).
     const pixelRatio = Math.min(nativeDpr, 1.5);
-    const useMsaa = pixelRatio < 1.5;
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: useMsaa,
+      antialias: true,
       powerPreference: 'high-performance',
       alpha: false,
     });
@@ -598,6 +598,7 @@ attribute float aTeamMask;`
   }
 
   public resize(width: number, height: number): void {
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(width, height, false);
     this.isoCamera.resize(width, height);
   }
