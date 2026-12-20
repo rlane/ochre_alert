@@ -28,7 +28,8 @@ export type WorkerInboundMessage =
   | { type: 'step_ticks'; reqId: number; count: number }
   | { type: 'get_pathing_telemetry'; reqId: number }
   | { type: 'reset_motion_metrics'; reqId: number }
-  | { type: 'preview_formation_slots'; reqId: number; x0: number; z0: number; x1: number; z1: number };
+  | { type: 'preview_formation_slots'; reqId: number; x0: number; z0: number; x1: number; z1: number }
+  | { type: 'export_bug_report'; reqId: number; clientMetaJson: string };
 
 export type WorkerOutboundMessage =
   | {
@@ -107,6 +108,7 @@ interface WasmSimBridgeInstance {
   preview_formation_slots?(x0: number, z0: number, x1: number, z1: number): Float32Array;
   ai_catalog_json?(): string;
   active_bot_profiles_json?(): string;
+  export_bug_report_json?(clientMetaJson: string): string;
   start_skirmish_with_bots?(
     seed: number,
     playerCount: number,
@@ -426,6 +428,17 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         reqId: data.reqId,
         ok: true,
         slots,
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'export_bug_report') {
+      if (typeof activeSim.export_bug_report_json !== 'function') {
+        throw new Error('export_bug_report_json not exported by current WASM binary');
+      }
+      const json = activeSim.export_bug_report_json(data.clientMetaJson);
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
+        json,
       } satisfies WorkerOutboundMessage);
     }
   } catch (err) {

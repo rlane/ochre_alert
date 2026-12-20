@@ -25,7 +25,7 @@ export type SfxKind =
 const MAX_VOICES = 12;
 
 const SFX_COOLDOWN_MS: Record<SfxKind, number> = {
-  rifle: 45,
+  rifle: 55,
   tankCannon: 75,
   rocket: 80,
   explosion: 85,
@@ -42,6 +42,7 @@ export class SfxEngine {
   private masterGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
+  private paused = false;
   private unlocked = false;
 
   private camX = 128;
@@ -102,6 +103,27 @@ export class SfxEngine {
     return this.muted;
   }
 
+  public isPaused(): boolean {
+    return this.paused;
+  }
+
+  public setPaused(paused: boolean): void {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    if (!this.ctx) return;
+    try {
+      if (paused) {
+        if (this.ctx.state === 'running') {
+          void this.ctx.suspend().catch(() => {});
+        }
+      } else if (this.unlocked && this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => {});
+      }
+    } catch {
+      // Ignore headless audio errors
+    }
+  }
+
   public updateListener(camX: number, camZ: number, frustumHalfH: number): void {
     this.camX = camX;
     this.camZ = camZ;
@@ -110,7 +132,7 @@ export class SfxEngine {
 
   private unlock(): void {
     if (this.unlocked) {
-      if (this.ctx && this.ctx.state === 'suspended') {
+      if (!this.paused && this.ctx && this.ctx.state === 'suspended') {
         void this.ctx.resume().catch(() => {});
       }
       return;
@@ -149,7 +171,11 @@ export class SfxEngine {
       this.masterGain = master;
       this.noiseBuffer = noiseBuf;
 
-      if (ctx.state === 'suspended') {
+      if (this.paused) {
+        if (ctx.state === 'running') {
+          void ctx.suspend().catch(() => {});
+        }
+      } else if (ctx.state === 'suspended') {
         void ctx.resume().catch(() => {});
       }
     } catch {
@@ -179,7 +205,7 @@ export class SfxEngine {
   }
 
   public playUi(kind: 'orderConfirm' | 'unitReady' | 'ping'): void {
-    if (this.muted || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    if (this.muted || this.paused || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
     const nowMs = performance.now();
     if (nowMs - this.lastPlayedMs[kind] < SFX_COOLDOWN_MS[kind]) return;
     this.lastPlayedMs[kind] = nowMs;
@@ -214,7 +240,7 @@ export class SfxEngine {
     wz: number,
     intensity = 1.0
   ): void {
-    if (this.muted || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (this.muted || this.paused || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     if (this.ctx.state !== 'running') return;
 
     const nowMs = performance.now();
@@ -235,16 +261,24 @@ export class SfxEngine {
               ? 0.24
               : kind === 'rocket'
                 ? 0.22
-                : 0.06;
+                : kind === 'rifle'
+                  ? 0.16
+                  : 0.06;
     if (!this.claimVoiceSlot(t, dur)) return;
     this.lastPlayedMs[kind] = nowMs;
 
     try {
       switch (kind) {
-        case 'rifle':
-          this.playNoiseBurst(t, 0.045, 2200, 'bandpass', gain * 0.24);
-          this.playTone(t, 360, 110, 0.035, gain * 0.12, 'square');
+        case 'rifle': {
+          // Layered realistic rifle/MG gunshot: supersonic crack + full-bodied blast + low-mid punch + outdoor tail
+          const pitchVar = 0.88 + Math.random() * 0.24;
+          const decayVar = 0.86 + Math.random() * 0.28;
+          this.playNoiseBurst(t, 0.022 * decayVar, 3100 * pitchVar, 'highpass', gain * 0.34);
+          this.playNoiseBurst(t, 0.088 * decayVar, 1280 * pitchVar, 'lowpass', gain * 0.44);
+          this.playTone(t, 220 * pitchVar, 54, 0.058 * decayVar, gain * 0.3, 'triangle');
+          this.playNoiseBurst(t + 0.014, 0.135 * decayVar, 680 * pitchVar, 'bandpass', gain * 0.15);
           break;
+        }
         case 'tankCannon':
           this.playTone(t, 145, 34, 0.24, gain * 0.52, 'sine');
           this.playNoiseBurst(t, 0.16, 620, 'lowpass', gain * 0.36);

@@ -1,5 +1,14 @@
 import * as THREE from 'three';
-import type { BridgeSpan, CrosswalkMarker, MapFeatures, RiverSpline, RoadPolyline, UrbanPlaza } from '../bridge/mapFeatures';
+import type {
+  BridgeSpan,
+  CrosswalkMarker,
+  MapFeatures,
+  RiverSpline,
+  RoadJunctionArm,
+  RoadKind,
+  RoadPolyline,
+  UrbanPlaza,
+} from '../bridge/mapFeatures';
 import type { ProceduralTextureSuite } from './proceduralTextures';
 
 const WATER_LEVEL_Y = 0.28;
@@ -1468,6 +1477,596 @@ function appendBridge3D(
   }
 }
 
+/**
+ * Resolved junction hub with exact per-arm trim distances computed from adjacent-arm
+ * edge intersections so incoming road ribbons weld flush onto the unified asphalt hub
+ * with zero blunt overlaps, zero interior curbs, and smooth curved outer curb fillets.
+ */
+interface ResolvedJunctionArm {
+  angle: number; // normalized [0, 2*PI)
+  halfW: number;
+  kind: RoadKind;
+  trimDist: number;
+}
+
+interface ResolvedJunction {
+  x: number;
+  z: number;
+  radius: number;
+  arms: ResolvedJunctionArm[];
+}
+
+function normAngle2Pi(a: number): number {
+  const tau = Math.PI * 2;
+  let r = a % tau;
+  if (r < 0) r += tau;
+  return r;
+}
+
+function angleDiffAbs(a: number, b: number): number {
+  let d = Math.abs(normAngle2Pi(a) - normAngle2Pi(b));
+  if (d > Math.PI) d = Math.PI * 2 - d;
+  return d;
+}
+
+/**
+ * Builds resolved multi-road paved junctions from `features.junctions` plus automatic
+ * client-side fallback detection from `features.roads` (for legacy checkpoints / mock mode).
+ */
+function resolveRoadJunctions(
+  features: MapFeatures,
+  bridges: readonly BridgeSpan[]
+): ResolvedJunction[] {
+  const rawList: Array<{ x: number; z: number; radius: number; arms: RoadJunctionArm[] }> = [];
+
+  if (features.junctions && features.junctions.length > 0) {
+    for (const j of features.junctions) {
+      const pavedArms = j.arms.filter((a) => a.kind !== 'DirtTrack');
+      if (pavedArms.length >= 3) {
+        rawList.push({ x: j.x, z: j.z, radius: j.radius, arms: pavedArms });
+      }
+    }
+  } else {
+    // Fallback detection: cluster shared paved road endpoints / vertices with >= 3 outgoing arms
+    const clusters: Array<{ x: number; z: number; arms: RoadJunctionArm[] }> = [];
+    const addArmAt = (vx: number, vz: number, ox: number, oz: number, halfW: number, kind: RoadKind) => {
+      const dx = ox - vx;
+      const dz = oz - vz;
+      if (Math.hypot(dx, dz) < 0.25) return;
+      const angle_rad = Math.atan2(dz, dx);
+      let c = clusters.find((cl) => Math.hypot(cl.x - vx, cl.z - vz) < 1.15);
+      if (!c) {
+        c = { x: vx, z: vz, arms: [] };
+        clusters.push(c);
+      }
+      c.arms.push({ angle_rad, half_width: halfW, kind });
+    };
+
+    for (const rd of features.roads) {
+      if (rd.kind === 'DirtTrack' || rd.points.length < 2) continue;
+      const hw = rd.width * 0.5;
+      for (let i = 0; i < rd.points.length; i++) {
+        const [px, pz] = rd.points[i];
+        if (i > 0) addArmAt(px, pz, rd.points[i - 1][0], rd.points[i - 1][1], hw, rd.kind);
+        if (i + 1 < rd.points.length) {
+          addArmAt(px, pz, rd.points[i + 1][0], rd.points[i + 1][1], hw, rd.kind);
+        }
+      }
+    }
+    for (const c of clusters) {
+      if (c.arms.length >= 3) {
+        rawList.push({ x: c.x, z: c.z, radius: 3.6, arms: c.arms });
+      }
+    }
+  }
+
+  const resolved: ResolvedJunction[] = [];
+  for (const raw of rawList) {
+    if (isPointInAnyBridge(raw.x, raw.z, bridges, 1.0, 0.85, true)) continue;
+
+    // Normalize & deduplicate arms within ~10 deg
+    const sorted = raw.arms
+      .map((a) => ({
+        angle: normAngle2Pi(a.angle_rad),
+        halfW: Math.max(1.2, a.half_width),
+        kind: a.kind,
+        trimDist: Math.max(raw.radius || 3.4, a.half_width + 1.35),
+      }))
+      .sort((a, b) => a.angle - b.angle);
+
+    const arms: ResolvedJunctionArm[] = [];
+    for (const arm of sorted) {
+      const dup = arms.find((e) => angleDiffAbs(e.angle, arm.angle) < 0.17);
+      if (dup) {
+        if (arm.halfW > dup.halfW) {
+          dup.halfW = arm.halfW;
+          dup.kind = arm.kind;
+        }
+      } else {
+        arms.push(arm);
+      }
+    }
+    if (arms.length < 3) continue;
+
+    // Compute exact per-arm trimDist from adjacent-arm outer-edge intersection + smooth fillet setback
+    const n = arms.length;
+    for (let k = 0; k < n; k++) {
+      const cur = arms[k];
+      const next = arms[(k + 1) % n];
+      const dTheta = normAngle2Pi(next.angle - cur.angle);
+      if (dTheta > 0.22 && dTheta < Math.PI - 0.14) {
+        const sinT = Math.sin(dTheta);
+        const cosT = Math.cos(dTheta);
+        const tCur = (cur.halfW * cosT + next.halfW) / sinT;
+        const tNext = (next.halfW * cosT + cur.halfW) / sinT;
+        // Larger setback on 90° corners for generous curb return; compact smooth gore nose on 45° forks
+        const filletSetback = dTheta < 1.1 ? 1.25 : 1.55;
+        cur.trimDist = Math.max(cur.trimDist, Math.min(8.5, tCur + filletSetback));
+        next.trimDist = Math.max(next.trimDist, Math.min(8.5, tNext + filletSetback));
+      } else {
+        const baseD = Math.max(cur.halfW, next.halfW) + 1.45;
+        cur.trimDist = Math.max(cur.trimDist, baseD);
+        next.trimDist = Math.max(next.trimDist, baseD);
+      }
+    }
+
+    resolved.push({
+      x: raw.x,
+      z: raw.z,
+      radius: Math.max(raw.radius || 3.4, ...arms.map((a) => a.trimDist)),
+      arms,
+    });
+  }
+
+  return resolved;
+}
+
+function findMatchingJunctionArm(
+  j: ResolvedJunction,
+  dirX: number,
+  dirZ: number
+): ResolvedJunctionArm | null {
+  const ang = normAngle2Pi(Math.atan2(dirZ, dirX));
+  let best: ResolvedJunctionArm | null = null;
+  let bestDiff = 0.42; // ~24 deg tolerance
+  for (const arm of j.arms) {
+    const diff = angleDiffAbs(arm.angle, ang);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = arm;
+    }
+  }
+  return best;
+}
+
+function trimPolylineStart(pts: [number, number][], trimLen: number): [number, number][] {
+  if (pts.length < 2 || trimLen <= 0.01) return pts;
+  let rem = trimLen;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [ax, az] = pts[i];
+    const [bx, bz] = pts[i + 1];
+    const seg = Math.hypot(bx - ax, bz - az);
+    if (seg < 1e-4) continue;
+    if (rem < seg - 0.05) {
+      const t = rem / seg;
+      return [[ax + (bx - ax) * t, az + (bz - az) * t], ...pts.slice(i + 1)];
+    }
+    rem -= seg;
+  }
+  return [];
+}
+
+function trimPolylineEnd(pts: [number, number][], trimLen: number): [number, number][] {
+  if (pts.length < 2 || trimLen <= 0.01) return pts;
+  const rev = [...pts].reverse();
+  const trimmed = trimPolylineStart(rev, trimLen);
+  return trimmed.reverse();
+}
+
+/**
+ * Splits & trims every paved road polyline cleanly at resolved junction arm mouths so road ribbons,
+ * curbs, shoulders, and centerlines weld flush to the junction perimeter with zero overlap!
+ */
+function trimRoadsAtJunctions(
+  roads: readonly RoadPolyline[],
+  junctions: readonly ResolvedJunction[]
+): RoadPolyline[] {
+  if (junctions.length === 0) return [...roads];
+  const out: RoadPolyline[] = [];
+
+  for (const rd of roads) {
+    if (rd.kind === 'DirtTrack' || rd.points.length < 2) {
+      out.push(rd);
+      continue;
+    }
+
+    // First split polyline at any interior vertex or segment interior passing directly through a junction
+    const chunks: [number, number][][] = [];
+    let cur: [number, number][] = [rd.points[0]];
+
+    for (let i = 0; i < rd.points.length - 1; i++) {
+      const [ax, az] = rd.points[i];
+      const [bx, bz] = rd.points[i + 1];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len2 = dx * dx + dz * dz;
+      const len = Math.sqrt(len2);
+
+      // Find any junctions lying strictly inside this segment (t in (0.01, 0.99))
+      const splits: Array<{ t: number; x: number; z: number }> = [];
+      if (len > 0.5) {
+        for (const j of junctions) {
+          const t = ((j.x - ax) * dx + (j.z - az) * dz) / len2;
+          if (t > 0.01 && t < 0.99) {
+            const px = ax + dx * t;
+            const pz = az + dz * t;
+            if (Math.hypot(j.x - px, j.z - pz) < 0.85) {
+              splits.push({ t, x: j.x, z: j.z });
+            }
+          }
+        }
+      }
+      splits.sort((a, b) => a.t - b.t);
+
+      for (const sp of splits) {
+        cur.push([sp.x, sp.z]);
+        if (cur.length >= 2) chunks.push(cur);
+        cur = [[sp.x, sp.z]];
+      }
+
+      cur.push([bx, bz]);
+      // If bx, bz itself is an interior vertex sitting on a junction, split here too
+      if (i + 1 < rd.points.length - 1) {
+        const hitJ = junctions.find((j) => Math.hypot(j.x - bx, j.z - bz) < 0.9);
+        if (hitJ) {
+          if (cur.length >= 2) chunks.push(cur);
+          cur = [[bx, bz]];
+        }
+      }
+    }
+    if (cur.length >= 2) chunks.push(cur);
+
+    // Trim each chunk's start and end cleanly to the exact armTrimDist of any junction it touches
+    let crosswalksAttached = false;
+    for (let c of chunks) {
+      if (c.length < 2) continue;
+      // Start endpoint
+      const sJ = junctions.find((j) => Math.hypot(j.x - c[0][0], j.z - c[0][1]) < 0.95);
+      if (sJ) {
+        const arm = findMatchingJunctionArm(sJ, c[1][0] - c[0][0], c[1][1] - c[0][1]);
+        if (arm) {
+          // Account for slight offset if endpoint isn't exactly at (sJ.x, sJ.z)
+          const off = Math.hypot(c[0][0] - sJ.x, c[0][1] - sJ.z);
+          c = trimPolylineStart(c, Math.max(0, arm.trimDist - off - 0.02));
+        }
+      }
+      if (c.length < 2) continue;
+      // End endpoint
+      const last = c.length - 1;
+      const eJ = junctions.find((j) => Math.hypot(j.x - c[last][0], j.z - c[last][1]) < 0.95);
+      if (eJ) {
+        const arm = findMatchingJunctionArm(
+          eJ,
+          c[last - 1][0] - c[last][0],
+          c[last - 1][1] - c[last][1]
+        );
+        if (arm) {
+          const off = Math.hypot(c[last][0] - eJ.x, c[last][1] - eJ.z);
+          c = trimPolylineEnd(c, Math.max(0, arm.trimDist - off - 0.02));
+        }
+      }
+      if (c.length >= 2) {
+        out.push({
+          kind: rd.kind,
+          width: rd.width,
+          points: c,
+          crosswalks: crosswalksAttached ? [] : rd.crosswalks,
+        });
+        crosswalksAttached = true;
+      }
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Renders one unified, continuous asphalt junction hub with smooth tangential outer curb fillets
+ * and highway shoulder edge lines (zero overlapping blunt road ends, zero interior curb crossings!).
+ */
+function appendRoadJunction(
+  j: ResolvedJunction,
+  allRoads: readonly RoadPolyline[],
+  mapWidth: number,
+  mapHeight: number,
+  heights: Float32Array,
+  riverSdf: Float32Array,
+  asphaltBuilder: MeshBuilder,
+  curbBuilder: MeshBuilder,
+  markingBuilder: MeshBuilder
+): void {
+  const n = j.arms.length;
+  if (n < 3) return;
+
+  const roadLift = 0.135;
+  const curbH = 0.075;
+  const skirtDrop = 0.16;
+  const markLift = 0.022;
+  const isHighwayHub = j.arms.some((a) => a.kind === 'Highway');
+  const curbW = isHighwayHub ? 0.34 : 0.28;
+  const uvScale = 0.2;
+
+  const cyCenter = sampleRoadSurfaceY(j.x, j.z, mapWidth, mapHeight, heights, riverSdf) + roadLift;
+
+  interface BoundaryPt {
+    x: number;
+    z: number;
+  }
+  const perimeter: BoundaryPt[] = [];
+  const filletCurves: Array<{ pts: BoundaryPt[]; isHighway: boolean }> = [];
+
+  for (let k = 0; k < n; k++) {
+    const cur = j.arms[k];
+    const next = j.arms[(k + 1) % n];
+
+    const dx0 = Math.cos(cur.angle);
+    const dz0 = Math.sin(cur.angle);
+    const nx0 = -dz0; // increasing-angle side normal (+a)
+    const nz0 = dx0;
+
+    const dx1 = Math.cos(next.angle);
+    const dz1 = Math.sin(next.angle);
+    const nx1 = -dz1;
+    const nz1 = dx1;
+
+    // Arm k mouth points: pMinus (decreasing-angle edge) -> pPlus (increasing-angle edge)
+    const pMinusX = j.x + dx0 * cur.trimDist - nx0 * cur.halfW;
+    const pMinusZ = j.z + dz0 * cur.trimDist - nz0 * cur.halfW;
+    const pPlusX = j.x + dx0 * cur.trimDist + nx0 * cur.halfW;
+    const pPlusZ = j.z + dz0 * cur.trimDist + nz0 * cur.halfW;
+
+    const nMinusX = j.x + dx1 * next.trimDist - nx1 * next.halfW;
+    const nMinusZ = j.z + dz1 * next.trimDist - nz1 * next.halfW;
+
+    // Open mouth segment (no curb across open road entrance)
+    perimeter.push({ x: pMinusX, z: pMinusZ });
+    perimeter.push({ x: pPlusX, z: pPlusZ });
+
+    // Build smooth tangential outer fillet curve from pPlus(k) to pMinus(k+1)
+    const dTheta = normAngle2Pi(next.angle - cur.angle);
+    const curvePts: BoundaryPt[] = [{ x: pPlusX, z: pPlusZ }];
+
+    if (dTheta > 0.22 && dTheta < Math.PI - 0.14) {
+      // Case A: Inner corner (< 180°, e.g., 45° or 90° wedge) — exact tangent Quadratic Bézier fillet
+      const sinT = Math.sin(dTheta);
+      const cosT = Math.cos(dTheta);
+      const tInt = (cur.halfW * cosT + next.halfW) / sinT;
+      const vx = j.x + dx0 * tInt + nx0 * cur.halfW;
+      const vz = j.z + dz0 * tInt + nz0 * cur.halfW;
+      const segs = 8;
+      for (let s = 1; s < segs; s++) {
+        const t = s / segs;
+        const omt = 1 - t;
+        curvePts.push({
+          x: omt * omt * pPlusX + 2 * omt * t * vx + t * t * nMinusX,
+          z: omt * omt * pPlusZ + 2 * omt * t * vz + t * t * nMinusZ,
+        });
+      }
+    } else if (dTheta <= Math.PI + 0.14) {
+      // Case B1: Straight ~180° T-junction back curb — crisp unbroken straight edge
+      const segs = 4;
+      for (let s = 1; s < segs; s++) {
+        const t = s / segs;
+        curvePts.push({
+          x: pPlusX + (nMinusX - pPlusX) * t,
+          z: pPlusZ + (nMinusZ - pPlusZ) * t,
+        });
+      }
+    } else {
+      // Case B2: Wide exterior sweep (> 180°, e.g., 270° back of a 3-way 45° start convergence!)
+      // Intersect backward-extended outer road edges -> straight tangent curbs + smooth rounded turnaround nose
+      const t0x = -dx0;
+      const t0z = -dz0;
+      const t1x = -dx1;
+      const t1z = -dz1;
+      const det = t0z * t1x - t0x * t1z;
+      let builtRoundedFork = false;
+      if (Math.abs(det) > 0.08) {
+        const rx = nMinusX - pPlusX;
+        const rz = nMinusZ - pPlusZ;
+        const s0 = (-rx * t1z + rz * t1x) / det;
+        const s1 = (t0x * rz - t0z * rx) / det;
+        if (s0 > 0.6 && s1 > 0.6 && s0 < 22 && s1 < 22) {
+          const vx = pPlusX + t0x * s0;
+          const vz = pPlusZ + t0z * s0;
+          const rCurve = Math.min(2.8, Math.min(s0, s1) * 0.62);
+          const q0x = pPlusX + t0x * (s0 - rCurve);
+          const q0z = pPlusZ + t0z * (s0 - rCurve);
+          const q1x = nMinusX + t1x * (s1 - rCurve);
+          const q1z = nMinusZ + t1z * (s1 - rCurve);
+          if (s0 - rCurve > 0.35) {
+            curvePts.push({ x: (pPlusX + q0x) * 0.5, z: (pPlusZ + q0z) * 0.5 });
+          }
+          curvePts.push({ x: q0x, z: q0z });
+          const segs = 10;
+          for (let s = 1; s < segs; s++) {
+            const t = s / segs;
+            const omt = 1 - t;
+            curvePts.push({
+              x: omt * omt * q0x + 2 * omt * t * vx + t * t * q1x,
+              z: omt * omt * q0z + 2 * omt * t * vz + t * t * q1z,
+            });
+          }
+          curvePts.push({ x: q1x, z: q1z });
+          if (s1 - rCurve > 0.35) {
+            curvePts.push({ x: (q1x + nMinusX) * 0.5, z: (q1z + nMinusZ) * 0.5 });
+          }
+          builtRoundedFork = true;
+        }
+      }
+      if (!builtRoundedFork) {
+        // Fallback smooth circular turnaround arc behind hub
+        const rBack = Math.max(cur.halfW, next.halfW) + 0.65;
+        const aStart = normAngle2Pi(Math.atan2(pPlusZ - j.z, pPlusX - j.x));
+        const sweep = normAngle2Pi(Math.atan2(nMinusZ - j.z, nMinusX - j.x) - aStart);
+        const segs = 10;
+        for (let s = 1; s < segs; s++) {
+          const a = aStart + (sweep * s) / segs;
+          curvePts.push({ x: j.x + Math.cos(a) * rBack, z: j.z + Math.sin(a) * rBack });
+        }
+      }
+    }
+
+    curvePts.push({ x: nMinusX, z: nMinusZ });
+
+    // Append interior fillet points to closed asphalt perimeter (skipping first/last already pushed by mouths)
+    for (let p = 1; p < curvePts.length - 1; p++) {
+      perimeter.push(curvePts[p]);
+    }
+    filletCurves.push({
+      pts: curvePts,
+      isHighway: cur.kind === 'Highway' || next.kind === 'Highway',
+    });
+  }
+
+  // 1. Unified seamless asphalt hub fan from (j.x, j.z) to every perimeter edge
+  const pCount = perimeter.length;
+  for (let i = 0; i < pCount; i++) {
+    const a = perimeter[i];
+    const b = perimeter[(i + 1) % pCount];
+    const ay = sampleRoadSurfaceY(a.x, a.z, mapWidth, mapHeight, heights, riverSdf) + roadLift;
+    const by = sampleRoadSurfaceY(b.x, b.z, mapWidth, mapHeight, heights, riverSdf) + roadLift;
+    pushTri(
+      asphaltBuilder,
+      j.x, cyCenter, j.z, 0.5, 0.5,
+      a.x, ay, a.z, 0.5 + (a.x - j.x) * uvScale, 0.5 + (a.z - j.z) * uvScale,
+      b.x, by, b.z, 0.5 + (b.x - j.x) * uvScale, 0.5 + (b.z - j.z) * uvScale,
+      1, 1, 1
+    );
+    // Ensure upward normal regardless of winding
+    const lastIdx = asphaltBuilder.normals.length - 2;
+    if (asphaltBuilder.normals[lastIdx] < 0) {
+      // Swap last two vertices so +Y normal faces up cleanly
+      const pi = asphaltBuilder.positions.length;
+      for (let k = 0; k < 3; k++) {
+        const tmp = asphaltBuilder.positions[pi - 6 + k];
+        asphaltBuilder.positions[pi - 6 + k] = asphaltBuilder.positions[pi - 3 + k];
+        asphaltBuilder.positions[pi - 3 + k] = tmp;
+      }
+      const ui = asphaltBuilder.uvs.length;
+      for (let k = 0; k < 2; k++) {
+        const tmp = asphaltBuilder.uvs[ui - 4 + k];
+        asphaltBuilder.uvs[ui - 4 + k] = asphaltBuilder.uvs[ui - 2 + k];
+        asphaltBuilder.uvs[ui - 2 + k] = tmp;
+      }
+      for (let v = 0; v < 3; v++) {
+        asphaltBuilder.normals[asphaltBuilder.normals.length - 9 + v * 3] *= -1;
+        asphaltBuilder.normals[asphaltBuilder.normals.length - 8 + v * 3] *= -1;
+        asphaltBuilder.normals[asphaltBuilder.normals.length - 7 + v * 3] *= -1;
+      }
+    }
+  }
+
+  // 2. Smooth raised concrete outer curbs & subtle highway shoulder edge lines along ONLY outer fillets
+  for (const fc of filletCurves) {
+    const pts = fc.pts;
+    const m = pts.length;
+    if (m < 2) continue;
+
+    // Precompute smooth vertex outward normals (away from junction asphalt)
+    const outX = new Float32Array(m);
+    const outZ = new Float32Array(m);
+    const dist = new Float32Array(m);
+    for (let i = 0; i < m; i++) {
+      if (i > 0) dist[i] = dist[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+      let nx = 0;
+      let nz = 0;
+      if (i > 0) {
+        const ex = pts[i].x - pts[i - 1].x;
+        const ez = pts[i].z - pts[i - 1].z;
+        const l = Math.hypot(ex, ez) || 1;
+        nx += ez / l;
+        nz += -ex / l;
+      }
+      if (i + 1 < m) {
+        const ex = pts[i + 1].x - pts[i].x;
+        const ez = pts[i + 1].z - pts[i].z;
+        const l = Math.hypot(ex, ez) || 1;
+        nx += ez / l;
+        nz += -ex / l;
+      }
+      const nl = Math.hypot(nx, nz) || 1;
+      outX[i] = nx / nl;
+      outZ[i] = nz / nl;
+    }
+
+    for (let i = 0; i < m - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+      if (segLen < 0.02) continue;
+      const midX = (a.x + b.x) * 0.5 + ((outX[i] + outX[i + 1]) * 0.5) * (curbW * 0.5);
+      const midZ = (a.z + b.z) * 0.5 + ((outZ[i] + outZ[i + 1]) * 0.5) * (curbW * 0.5);
+      if (isPointNearDirtTrack(midX, midZ, allRoads, 0.2)) continue;
+
+      const ay = sampleRoadSurfaceY(a.x, a.z, mapWidth, mapHeight, heights, riverSdf) + roadLift;
+      const by = sampleRoadSurfaceY(b.x, b.z, mapWidth, mapHeight, heights, riverSdf) + roadLift;
+      const caX = a.x + outX[i] * curbW;
+      const caZ = a.z + outZ[i] * curbW;
+      const cbX = b.x + outX[i + 1] * curbW;
+      const cbZ = b.z + outZ[i + 1] * curbW;
+      const v0 = dist[i] * 0.18;
+      const v1 = dist[i + 1] * 0.18;
+
+      // Guard against tight gore inner fold-back
+      const dirDot = (cbX - caX) * (b.x - a.x) + (cbZ - caZ) * (b.z - a.z);
+      if (dirDot > 0.0005) {
+        // Curb top (+Y)
+        pushQuad(
+          curbBuilder,
+          caX, ay + curbH, caZ, 0, v0,
+          a.x, ay + curbH, a.z, 0.12, v0,
+          b.x, by + curbH, b.z, 0.12, v1,
+          cbX, by + curbH, cbZ, 0, v1,
+          0.78, 0.77, 0.74
+        );
+        // Curb outer vertical face
+        pushQuad(
+          curbBuilder,
+          caX, ay - skirtDrop, caZ, 0, v0,
+          cbX, by - skirtDrop, cbZ, 0, v1,
+          cbX, by + curbH, cbZ, 0.1, v1,
+          caX, ay + curbH, caZ, 0.1, v0,
+          0.56, 0.55, 0.52, 1, 1, 1, 1,
+          (outX[i] + outX[i + 1]) * 0.5, 0, (outZ[i] + outZ[i + 1]) * 0.5
+        );
+      }
+
+      // Subtle continuous pale-white highway edge line wrapping smoothly around outer curb fillet
+      if (fc.isHighway) {
+        const inset = 0.22;
+        const lineHalf = 0.045;
+        const iaX = a.x - outX[i] * (inset - lineHalf);
+        const iaZ = a.z - outZ[i] * (inset - lineHalf);
+        const oaX = a.x - outX[i] * (inset + lineHalf);
+        const oaZ = a.z - outZ[i] * (inset + lineHalf);
+        const ibX = b.x - outX[i + 1] * (inset - lineHalf);
+        const ibZ = b.z - outZ[i + 1] * (inset - lineHalf);
+        const obX = b.x - outX[i + 1] * (inset + lineHalf);
+        const obZ = b.z - outZ[i + 1] * (inset + lineHalf);
+        pushQuad(
+          markingBuilder,
+          iaX, ay + markLift, iaZ, 0, 0,
+          oaX, ay + markLift, oaZ, 1, 0,
+          obX, by + markLift, obZ, 1, 1,
+          ibX, by + markLift, ibZ, 0, 1,
+          0.78, 0.79, 0.8
+        );
+      }
+    }
+  }
+}
+
 export interface RoadBridgeVisuals {
   group: THREE.Group;
   dispose: () => void;
@@ -1511,11 +2110,29 @@ export function buildRoadBridgeVisuals(
     );
   }
 
-  // 2. Vector roads (Highway, UrbanStreet, DirtTrack)
-  for (let i = 0; i < features.roads.length; i++) {
+  // 2. Unified multi-road asphalt junctions (3-way 45° start convergences, T-junctions, 4-way intersections)
+  //    and cleanly mouth-trimmed vector road ribbons (zero blunt overlapping road ends or interior curbs!)
+  const resolvedJunctions = resolveRoadJunctions(features, features.bridges);
+  const trimmedRoads = trimRoadsAtJunctions(features.roads, resolvedJunctions);
+
+  for (let i = 0; i < resolvedJunctions.length; i++) {
+    appendRoadJunction(
+      resolvedJunctions[i],
+      trimmedRoads,
+      mapWidth,
+      mapHeight,
+      heights,
+      riverSdf,
+      asphaltBuilder,
+      curbBuilder,
+      markingBuilder
+    );
+  }
+
+  for (let i = 0; i < trimmedRoads.length; i++) {
     appendRoadPolyline(
       i,
-      features.roads,
+      trimmedRoads,
       features.bridges,
       mapWidth,
       mapHeight,

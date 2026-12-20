@@ -226,7 +226,7 @@ export class HudOverlay {
             </div>
             <div>
               <div class="help-section-title">Production Buildings</div>
-              <div class="help-row"><kbd>Z / X / C / V</kbd><span>Queue unit by menu slot (1–4)</span></div>
+              <div class="help-row"><kbd>Z / X / C / V</kbd><span>Queue unit (Barracks: Z=Inf, X=Eng)</span></div>
               <div class="help-row"><kbd>RMB Ground</kbd><span>Set rally point on selected</span></div>
             </div>
             <div>
@@ -234,7 +234,8 @@ export class HudOverlay {
               <div class="help-row"><kbd>Alt + Drag</kbd><span>Freehand map drawing</span></div>
               <div class="help-row"><kbd>P</kbd><span>Pause offline skirmish</span></div>
               <div class="help-row"><kbd>M</kbd><span>Toggle audio mute</span></div>
-              <div class="help-row"><kbd>F9</kbd><span>Download GPU/perf stats JSON</span></div>
+              <div class="help-row"><kbd>F9</kbd><span>Save bug report (replay + state)</span></div>
+              <div class="help-row"><kbd>Shift + F9</kbd><span>Download GPU/perf stats JSON</span></div>
               <div class="help-row"><kbd>?</kbd><span>Toggle this help screen</span></div>
               <div class="help-row"><kbd>Esc</kbd><span>Cancel mode / Close</span></div>
             </div>

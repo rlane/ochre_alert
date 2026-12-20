@@ -140,6 +140,11 @@ declare global {
       getFps: () => number;
       getRendererPerfStats: () => RendererPerfStats;
       downloadPerfStats: () => RendererPerfStats;
+      exportBugReportJson: () => Promise<string | null>;
+      saveBugReport: () => Promise<string | null>;
+      getAnimationTimeSec: () => number;
+      isPausedInteractionBoostActive: () => boolean;
+      isAudioPaused: () => boolean;
       isMuted: () => boolean;
       setMuted: (muted: boolean) => void;
       connectMultiplayer: (url: string, name?: string, team?: number, spectator?: boolean) => void;
@@ -308,7 +313,9 @@ async function bootstrap(): Promise<void> {
     },
     onTogglePause: () => {
       lastRenderMs = 0;
-      void sim.setPaused(!sim.isPaused);
+      const nextPaused = !sim.isPaused;
+      sfx.setPaused(nextPaused);
+      void sim.setPaused(nextPaused);
     },
     onToggleHelp: () => {
       hud.toggleHelp();
@@ -323,6 +330,9 @@ async function bootstrap(): Promise<void> {
     },
     onDownloadPerfStats: () => {
       downloadPerfStats();
+    },
+    onSaveBugReport: () => {
+      void saveBugReport();
     },
   });
 
@@ -816,6 +826,95 @@ async function bootstrap(): Promise<void> {
     return stats;
   };
 
+  const buildBugReportClientMeta = (): Record<string, unknown> => ({
+    capturedAtIso: new Date().toISOString(),
+    dataSource: sim.dataSource,
+    isPaused: sim.isPaused,
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+    camera: {
+      targetX: Number(sceneRenderer.isoCamera.targetX.toFixed(2)),
+      targetZ: Number(sceneRenderer.isoCamera.targetZ.toFixed(2)),
+      frustumHalfH: Number(sceneRenderer.isoCamera.frustumHalfH.toFixed(2)),
+      zoomMode: sceneRenderer.isoCamera.getZoomMode(),
+    },
+    selection: {
+      units: getSelectedSummary(),
+      buildings: [...sim.selectedBuildingIds],
+    },
+    ui: {
+      lobbyOpen: lobbyModal.visible,
+      helpOpen: hud.isHelpOpen(),
+      fowEnabled: sceneRenderer.fowOverlay.enabled,
+      omniscientView: sceneRenderer.omniscientView,
+    },
+    activeBotProfiles: sim.getActiveBotProfiles(),
+  });
+
+  const exportBugReportJson = async (): Promise<string | null> => {
+    const clientMeta = buildBugReportClientMeta();
+    const wasmJson = await sim.exportBugReportJson(clientMeta);
+    if (wasmJson) return wasmJson;
+    // Graceful client-side fallback when WASM export isn't available (e.g., multiplayer/replay/mock)
+    return JSON.stringify(
+      {
+        format: 'ochre-alert-bug-report',
+        version: 1,
+        mode: sim.dataSource,
+        tick: sim.getTick(),
+        map_width: sim.getMapWidth(),
+        map_height: sim.getMapHeight(),
+        local_player_id: sim.localPlayerId,
+        local_team_id: sim.localTeamId,
+        replay_commands: [],
+        replay_sim_commands: [],
+        selection_events: [],
+        client_meta: clientMeta,
+      },
+      null,
+      2
+    );
+  };
+
+  const saveBugReport = async (): Promise<string | null> => {
+    try {
+      const json = await exportBugReportJson();
+      if (!json) {
+        hud.showToast('Unable to export bug report', 'warn');
+        return null;
+      }
+      const tick = sim.getTick();
+      const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const filename = `ochre-alert-bugreport-tick-${tick}-${ts}.oabug.json`;
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      hud.showToast(`Saved bug report: ${filename}`, 'info');
+      return filename;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Bug report export failed';
+      hud.showToast(msg, 'error');
+      return null;
+    }
+  };
+
+  let lastUserInteractionMs = -10000;
+  const markUserInteraction = (): void => {
+    lastUserInteractionMs = performance.now();
+  };
+  window.addEventListener('pointermove', markUserInteraction, { passive: true });
+  window.addEventListener('pointerdown', markUserInteraction, { passive: true });
+  window.addEventListener('wheel', markUserInteraction, { passive: true });
+  window.addEventListener('keydown', markUserInteraction, { passive: true });
+
+  const isPausedInteractionBoostActive = (): boolean =>
+    sim.isPaused && (performance.now() - lastUserInteractionMs < 3000 || input.isCameraInteracting());
+
   // Expose full playtest, telemetry, & automated verification hooks
   window.__RTS__ = {
     setZoom: (frustumHalfH: number, targetX?: number, targetZ?: number) => {
@@ -838,6 +937,7 @@ async function bootstrap(): Promise<void> {
     },
     setPaused: (paused: boolean) => {
       lastRenderMs = 0;
+      sfx.setPaused(paused);
       return sim.setPaused(paused);
     },
     isPaused: () => sim.isPaused,
@@ -863,6 +963,11 @@ async function bootstrap(): Promise<void> {
     getFps: () => hud.getDisplayedFps(),
     getRendererPerfStats,
     downloadPerfStats,
+    exportBugReportJson,
+    saveBugReport,
+    getAnimationTimeSec: () => sceneRenderer.getAnimationTimeSec(),
+    isPausedInteractionBoostActive,
+    isAudioPaused: () => sfx.isPaused(),
     isMuted: () => sfx.isMuted(),
     setMuted: (muted: boolean) => {
       sfx.setMuted(muted);
@@ -950,8 +1055,16 @@ async function bootstrap(): Promise<void> {
   let prevOwnedUnitCap = sim.telemetry.unitCapUsed;
 
   const loop = (now: number) => {
-    // Throttle rendering cleanly to 10 FPS while offline skirmish is paused
-    if (sim.isPaused && now - lastRenderMs < 100) {
+    // Sync WebAudio pause state with sim pause cleanly
+    if (sfx.isPaused() !== sim.isPaused) {
+      sfx.setPaused(sim.isPaused);
+    }
+
+    // Throttle rendering cleanly to 10 FPS while offline skirmish is paused & idle,
+    // lifting immediately to full 60+ FPS for 3 seconds after any user interaction!
+    const interactionBoost =
+      now - lastUserInteractionMs < 3000 || input.isCameraInteracting();
+    if (sim.isPaused && !interactionBoost && now - lastRenderMs < 100) {
       requestAnimationFrame(loop);
       return;
     }
@@ -968,14 +1081,14 @@ async function bootstrap(): Promise<void> {
     const simTickMs = sim.getLastTickMs();
     lastSimDurMs = simTickMs > 0 ? simTickMs : simWallMs;
 
-    // Subtle unit-ready chime when local player completes training a unit
-    if (sim.telemetry.unitCapUsed > prevOwnedUnitCap && sim.getTick() > 20) {
+    // Subtle unit-ready chime when local player completes training a unit (only while unpaused)
+    if (!sim.isPaused && sim.telemetry.unitCapUsed > prevOwnedUnitCap && sim.getTick() > 20) {
       sfx.playUi('unitReady');
     }
     prevOwnedUnitCap = sim.telemetry.unitCapUsed;
 
     const tRen0 = performance.now();
-    sceneRenderer.render(dt, input.formationPreview, input.buildGhost, input.rallyLine);
+    sceneRenderer.render(dt, input.formationPreview, input.buildGhost, input.rallyLine, sim.isPaused);
     lastRenderDurMs = performance.now() - tRen0;
 
     renderMsRing[perfWriteIdx] = lastRenderDurMs;

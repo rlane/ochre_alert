@@ -36,6 +36,19 @@ export interface RoadPolyline {
   crosswalks: CrosswalkMarker[];
 }
 
+export interface RoadJunctionArm {
+  angle_rad: number;
+  half_width: number;
+  kind: RoadKind;
+}
+
+export interface RoadJunction {
+  x: number;
+  z: number;
+  radius: number;
+  arms: RoadJunctionArm[];
+}
+
 export interface BridgeSpan {
   x0: number;
   z0: number;
@@ -87,6 +100,7 @@ export interface MapFeatures {
   biome: BiomeKind;
   rivers: RiverSpline[];
   roads: RoadPolyline[];
+  junctions: RoadJunction[];
   bridges: BridgeSpan[];
   plazas: UrbanPlaza[];
   cliffs: CliffRidge[];
@@ -100,6 +114,7 @@ export function emptyMapFeatures(): MapFeatures {
     biome: 'Temperate',
     rivers: [],
     roads: [],
+    junctions: [],
     bridges: [],
     plazas: [],
     cliffs: [],
@@ -117,6 +132,7 @@ export function parseMapFeaturesJson(json: string | null | undefined): MapFeatur
       biome: parsed.biome ?? 'Temperate',
       rivers: Array.isArray(parsed.rivers) ? parsed.rivers : [],
       roads: Array.isArray(parsed.roads) ? parsed.roads : [],
+      junctions: Array.isArray(parsed.junctions) ? parsed.junctions : [],
       bridges: Array.isArray(parsed.bridges) ? parsed.bridges : [],
       plazas: Array.isArray(parsed.plazas) ? parsed.plazas : [],
       cliffs: Array.isArray(parsed.cliffs) ? parsed.cliffs : [],

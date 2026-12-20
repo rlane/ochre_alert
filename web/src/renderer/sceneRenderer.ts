@@ -34,7 +34,6 @@ import { createLowPolyGeometries, type LowPolyGeometrySet } from './geometries';
 import { GpuFrameTimer } from './gpuTimer';
 import { ATLAS_GRID, IconIndex, createTacticalIconAtlas } from './iconAtlas';
 import {
-  AMMO_LOADED_COLOR,
   SCRAP_COLOR,
   SELECTION_COLOR,
   getIconTeamColor,
@@ -325,6 +324,10 @@ attribute float aTeamMask;`
       transparent: true,
       opacity: 0.92,
       depthWrite: false,
+      depthTest: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -7,
+      polygonOffsetUnits: -7,
     });
 
     const makeInst = (
@@ -355,6 +358,7 @@ attribute float aTeamMask;`
     this.heliAmmoPodsMesh = makeInst(this.geos.heliAmmoPods, ammoMat, 1024, false, false);
     this.heliEmptyBeaconMesh = makeInst(this.geos.heliEmptyBeacon, ammoMat, 1024, false, false);
     this.selectionRingMesh = makeInst(this.geos.selectionRing, selRingMat, MAX_UNITS + 64, false, false);
+    this.selectionRingMesh.renderOrder = 14;
 
     this.units3DGroup.add(
       this.engineerMesh,
@@ -684,7 +688,11 @@ attribute float aTeamMask;`
     return idx + 1;
   }
 
-  private updateWorldEntities(iconBlend: number, dt: number): void {
+  public getAnimationTimeSec(): number {
+    return this.elapsedSec;
+  }
+
+  private updateWorldEntities(iconBlend: number, dt: number, isPaused: boolean): void {
     const unitCount = this.sim.getUnitCount();
     const f32 = this.sim.views.unitsF32;
     const u32 = this.sim.views.unitsU32;
@@ -712,7 +720,7 @@ attribute float aTeamMask;`
     const rotorAngle = this.elapsedSec * 19.0;
     const playerOrderTargets = this.sim.playerOrderTargets;
     const hasActiveOrders = playerOrderTargets.size > 0;
-    const extrapDt = this.sim.interpolationDeltaSec;
+    const extrapDt = isPaused ? 0 : this.sim.interpolationDeltaSec;
     const localTeam = this.sim.localTeamId;
     const localPlayer = this.sim.localPlayerId;
 
@@ -788,7 +796,7 @@ attribute float aTeamMask;`
         if (kind === UnitKind.Engineer) {
           this.writeMatrix(this.engineerMesh, nEng, x, y, z, rotY);
           this.engineerMesh.setColorAt(nEng, this.colorScratch);
-          if ((flags & UnitFlags.Working) !== 0 && frustumH < 56 && ((this.frameCounter + i) & 3) === 0) {
+          if (!isPaused && (flags & UnitFlags.Working) !== 0 && frustumH < 56 && ((this.frameCounter + i) & 3) === 0) {
             const wx = x + Math.cos(hullHeading) * 0.65;
             const wz = z + Math.sin(hullHeading) * 0.65;
             this.vfx.spawnWeldSpark(wx, y + 0.56, wz);
@@ -814,7 +822,7 @@ attribute float aTeamMask;`
           if (isFortifying) {
             const digBob = Math.sin(this.elapsedSec * 14.0 + i) * 0.06;
             infY = y - 0.12 * effectiveProg + digBob;
-            if (frustumH < 52 && ((this.frameCounter + i) & 7) === 0) {
+            if (!isPaused && frustumH < 52 && ((this.frameCounter + i) & 7) === 0) {
               this.vfx.spawnSmokePuff(x, y + 0.18, z, 0.14, 0.42, 0.44, 0.56);
             }
           } else if (isFortified) {
@@ -833,16 +841,18 @@ attribute float aTeamMask;`
           }
         } else if (kind === UnitKind.Tank) {
           const rSlot = u32[base + UnitWord.EntityId] & 8191;
-          const isShooting = (flags & UnitFlags.Shooting) !== 0 ? 1 : 0;
-          if (isShooting && !this.tankWasShooting[rSlot]) {
-            this.tankRecoil[rSlot] = 1.0;
+          if (!isPaused) {
+            const isShooting = (flags & UnitFlags.Shooting) !== 0 ? 1 : 0;
+            if (isShooting && !this.tankWasShooting[rSlot]) {
+              this.tankRecoil[rSlot] = 1.0;
+            }
+            this.tankWasShooting[rSlot] = isShooting;
+            const rec = this.tankRecoil[rSlot];
+            if (rec > 0) {
+              this.tankRecoil[rSlot] = Math.max(0, rec - dt * 4.5);
+            }
           }
-          this.tankWasShooting[rSlot] = isShooting;
-          const rec = this.tankRecoil[rSlot];
-          if (rec > 0) {
-            this.tankRecoil[rSlot] = Math.max(0, rec - dt * 4.5);
-          }
-          const kick = rec * 0.24;
+          const kick = this.tankRecoil[rSlot] * 0.24;
           const tx = x - Math.cos(turretHeading) * kick;
           const tz = z - Math.sin(turretHeading) * kick;
 
@@ -852,6 +862,7 @@ attribute float aTeamMask;`
           this.tankTurretMesh.setColorAt(nTank, this.colorScratch);
           // Subtle curving tread tracks stamped behind moving tanks on open ground
           if (
+            !isPaused &&
             (flags & UnitFlags.Moving) !== 0 &&
             frustumH < 48 &&
             ((this.frameCounter + i) & 7) === 0
@@ -874,8 +885,8 @@ attribute float aTeamMask;`
           const rightZ = fwdX;
           const fwdSpd = vx * fwdX + vz * fwdZ;
           const latSpd = vx * rightX + vz * rightZ;
-          const pitchZ = -Math.max(-0.08, Math.min(0.18, fwdSpd * 0.016));
-          const rollX = Math.max(-0.16, Math.min(0.16, latSpd * 0.022));
+          const pitchZ = -Math.max(-0.1, Math.min(0.18, fwdSpd * 0.016));
+          const rollX = Math.max(-0.2, Math.min(0.2, latSpd * 0.028));
 
           this.writeEulerMatrix(this.heliBodyMesh, nHeli, x, y, z, rollX, rotY, pitchZ);
           this.heliBodyMesh.setColorAt(nHeli, this.colorScratch);
@@ -904,44 +915,12 @@ attribute float aTeamMask;`
           );
           const groundY = Math.max(0.32, this.sim.sampleHeight(x, z) + 0.08);
           this.writeMatrix(this.heliShadowMesh, nHeli, x + 1.25, groundY, z + 0.85, rotY);
-          if (rockets > 0) {
-            const ammoRatio = Math.max(0.28, rockets / 8);
-            this.writeEulerMatrix(
-              this.heliAmmoPodsMesh,
-              nHeliLoaded,
-              x,
-              y,
-              z,
-              rollX,
-              rotY,
-              pitchZ,
-              1,
-              1,
-              ammoRatio
-            );
-            this.heliAmmoPodsMesh.setColorAt(nHeliLoaded, AMMO_LOADED_COLOR);
-            nHeliLoaded++;
-          } else {
-            const pulse = 0.9 + Math.sin(this.elapsedSec * 9.0 + i) * 0.2;
-            this.writeMatrix(
-              this.heliEmptyBeaconMesh,
-              nHeliEmpty,
-              x,
-              y,
-              z,
-              this.elapsedSec * 2.5,
-              pulse,
-              pulse,
-              pulse
-            );
-            nHeliEmpty++;
-          }
-          // Unmistakable overhead rocket ammo pip bar (works identically on Red, Blue, Gold, Emerald helis!)
+          // Rocket ammo bar placed cleanly BELOW the helicopter (unambiguous vs HP bar above; no yellow pod attachments)
           if (frustumH < 58) {
             if (rockets > 0) {
-              this.vfx.pushBar(x, y + 2.65, z, rockets / 8, 2.4, 0.38, 8, 0xffd43b);
+              this.vfx.pushBar(x, y - 0.95, z, rockets / 8, 2.2, 0.32, 8, 0xffd43b);
             } else {
-              this.vfx.pushBar(x, y + 2.65, z, 1.0, 2.4, 0.44, -1, 0xffd43b);
+              this.vfx.pushBar(x, y - 0.95, z, 1.0, 2.2, 0.36, -1, 0xffd43b);
             }
           }
           nHeli++;
@@ -951,8 +930,8 @@ attribute float aTeamMask;`
           const ringScale = kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 1.45 : 0.9;
           const ry =
             kind === UnitKind.Helicopter
-              ? Math.max(0.35, this.sim.sampleHeight(x, z) + 0.14)
-              : y + 0.12;
+              ? Math.max(0.35, this.sim.sampleHeight(x, z) + 0.18)
+              : y + 0.17;
           this.writeMatrix(this.selectionRingMesh, nSelRing, x, ry, z, 0, ringScale, 1, ringScale);
           nSelRing++;
         }
@@ -1139,8 +1118,9 @@ attribute float aTeamMask;`
             case BuildingKind.Factory:
               this.writeMatrix(this.factoryMesh, nFactory, x, y, z, team === 1 ? Math.PI : 0, 1, heightScale, 1);
               this.factoryMesh.setColorAt(nFactory, this.colorScratch);
-              // Living industrial Factory smokestacks (gentle dark smoke when operational)
+              // Living industrial Factory smokestacks (gentle dark smoke when operational; frozen when paused)
               if (
+                !isPaused &&
                 (bFlags & BuildingFlags.UnderConstruction) === 0 &&
                 inLiveVision &&
                 frustumH < 56 &&
@@ -1209,11 +1189,11 @@ attribute float aTeamMask;`
         if (isSelected && render3D && nSelRing < MAX_UNITS + 64) {
           const rScale =
             kind === BuildingKind.Factory ? 3.5 : kind === BuildingKind.OilDerrick ? 2.95 : 2.75;
-          this.writeMatrix(this.selectionRingMesh, nSelRing, x, y + 0.16, z, 0, rScale, 1, rScale);
+          this.writeMatrix(this.selectionRingMesh, nSelRing, x, y + 0.18, z, 0, rScale, 1, rScale);
           nSelRing++;
         }
 
-        // Building HP / Construction / Capture / Garrison bars + RA2 burning/smoking <50% HP storytelling
+        // Building HP / Construction / Production / Capture / Garrison bars + RA2 burning/smoking <50% HP storytelling
         if (!isRuined && frustumH < 72) {
           if (kind === BuildingKind.OilDerrick) {
             // Indestructible strategic structure: never render HP bar or damage fire; show capture bar only
@@ -1226,6 +1206,7 @@ attribute float aTeamMask;`
               trackedInfo.burningSeeded = false;
             }
             if (
+              !isPaused &&
               hpRatio < 0.5 &&
               (bFlags & BuildingFlags.UnderConstruction) === 0 &&
               inLiveVision
@@ -1250,7 +1231,8 @@ attribute float aTeamMask;`
             }
             const barW = kind === BuildingKind.Factory ? 4.4 : 3.2;
             const barH = 0.36;
-            if (isSelected || hpRatio < 0.98) {
+            const showHpBar = isSelected || hpRatio < 0.98;
+            if (showHpBar) {
               const barY = y + 3.8;
               this.vfx.pushBar(x, barY, z, hpRatio, barW, barH, 0);
               if (isSelected && this.getControlGroupForEntity) {
@@ -1271,6 +1253,17 @@ attribute float aTeamMask;`
             }
             if (bFlags & BuildingFlags.UnderConstruction) {
               this.vfx.pushBar(x, y + 4.35, z, buildProg, barW, 0.32, 1);
+            } else if (
+              (bFlags & BuildingFlags.Producing) !== 0 &&
+              inLiveVision &&
+              (kind === BuildingKind.Barracks ||
+                kind === BuildingKind.Factory ||
+                kind === BuildingKind.Helipad)
+            ) {
+              // Active unit production progress bar (meta bits 24..31 = 0..255 progress ratio)
+              const prodProg = Math.max(0.02, Math.min(1.0, garrison / 255));
+              const prodY = showHpBar ? y + 4.38 : y + 3.85;
+              this.vfx.pushBar(x, prodY, z, prodProg, barW, 0.32, 1.5, 0x38bdf8);
             }
             if (garrison > 0 && (kind === BuildingKind.CivilianSmall || kind === BuildingKind.CivilianLarge)) {
               const cap = kind === BuildingKind.CivilianLarge ? 10 : 6;
@@ -1492,7 +1485,7 @@ attribute float aTeamMask;`
     }
   }
 
-  private updateProjectiles(): void {
+  private updateProjectiles(isPaused: boolean): void {
     const count = this.sim.getProjectileCount();
     const f32 = this.sim.views.projectilesF32;
     const u32 = this.sim.views.projectilesU32;
@@ -1509,16 +1502,18 @@ attribute float aTeamMask;`
       const py = f32[pb + ProjectileWord.PosY];
       const pz = f32[pb + ProjectileWord.PosZ];
 
-      // Smoke trail behind rockets in flight
+      // Smoke trail behind rockets in flight (frozen while paused)
       if (
+        !isPaused &&
         (kind === ProjectileKind.Bazooka || kind === ProjectileKind.HeliRocket) &&
         ((this.frameCounter + i) & 1) === 0
       ) {
         this.vfx.spawnSmokePuff(px, py, pz, 0.16, 0.56, 0.42, 0.66);
       }
 
-      // Spawn crisp explosion shockwaves + scorch craters on explosive impacts
+      // Spawn crisp explosion shockwaves + scorch craters on explosive impacts (frozen while paused)
       if (
+        !isPaused &&
         (pFlags & ProjectileFlags.ImpactedThisTick) !== 0 &&
         (kind === ProjectileKind.TankShell ||
           kind === ProjectileKind.HeliRocket ||
@@ -1564,8 +1559,10 @@ attribute float aTeamMask;`
     if (this.sim.views.headerU32[HeaderWord.AbiVersion] >= 2) {
       const fxCount = this.sim.views.hudU32[HudWord.FxEventCount];
       const curTick = this.sim.getTick();
-      const isNewTick = curTick !== this.lastFxTick;
-      this.lastFxTick = curTick;
+      const isNewTick = !isPaused && curTick !== this.lastFxTick;
+      if (!isPaused) {
+        this.lastFxTick = curTick;
+      }
 
       const fxF32 = this.sim.views.fxEventsF32;
       const fxU32 = this.sim.views.fxEventsU32;
@@ -1726,10 +1723,14 @@ attribute float aTeamMask;`
     dt: number,
     formationPreview: FormationPreviewState,
     buildGhost: BuildGhostState,
-    rallyLine: RallyLineState
+    rallyLine: RallyLineState,
+    isPaused = false
   ): void {
-    this.elapsedSec += dt;
-    this.frameCounter++;
+    const animDt = isPaused ? 0 : dt;
+    this.elapsedSec += animDt;
+    if (!isPaused) {
+      this.frameCounter++;
+    }
     this.isoCamera.update(dt);
     this.terrainVisuals.updateWaterTime(this.elapsedSec);
     this.sfx?.updateListener(
@@ -1782,12 +1783,12 @@ attribute float aTeamMask;`
     this.terrainVisuals.syncTreeFow(this.sim.views.fowGrid, this.omniscientView, this.fowOverlay.enabled);
 
     const iconBlend = this.isoCamera.getIconBlend();
-    this.updateWorldEntities(iconBlend, dt);
-    this.updateProjectiles();
+    this.updateWorldEntities(iconBlend, animDt, isPaused);
+    this.updateProjectiles(isPaused);
     this.updateFormationPreview(formationPreview);
 
     this.vfx.update(
-      dt,
+      animDt,
       this.isoCamera.frustumHalfH,
       (x, z) => this.sim.sampleHeight(x, z),
       buildGhost,

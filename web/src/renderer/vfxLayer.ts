@@ -302,11 +302,13 @@ export class VfxLayer {
         varying float vRatio;
         varying float vMode;
         varying vec3 vCustomColor;
+        varying vec2 vBarSize;
         void main() {
           vUv = uv;
           vRatio = clamp(aBarMeta.x, 0.0, 1.0);
           vMode = aBarMeta.w;
           vCustomColor = aBarColor;
+          vBarSize = aBarMeta.yz;
           vec3 wp = aWorldPos
             + uCamRight * (position.x * aBarMeta.y)
             + uCamUp * (position.y * aBarMeta.z);
@@ -318,10 +320,17 @@ export class VfxLayer {
         varying float vRatio;
         varying float vMode;
         varying vec3 vCustomColor;
+        varying vec2 vBarSize;
         void main() {
-          // Mode < -0.5: High-contrast Empty-Ammo Reload Warning Bar (white border + diagonal amber/black hazard stripes)
+          // Uniform world-space 4-sided border thickness (identical on left/right/top/bottom regardless of aspect!)
+          float borderW = clamp(vBarSize.y * 0.14, 0.032, 0.052);
+          float bx = min(0.25, borderW / max(vBarSize.x, 0.001));
+          float by = min(0.28, borderW / max(vBarSize.y, 0.001));
+          bool inBorder = vUv.x < bx || vUv.x > 1.0 - bx || vUv.y < by || vUv.y > 1.0 - by;
+
+          // Mode < -0.5: High-contrast Empty-Ammo Reload Warning Bar (uniform white border + diagonal amber/black stripes)
           if (vMode < -0.5) {
-            if (vUv.x < 0.05 || vUv.x > 0.95 || vUv.y < 0.15 || vUv.y > 0.85) {
+            if (inBorder) {
               gl_FragColor = vec4(1.0, 1.0, 1.0, 0.98);
               return;
             }
@@ -330,17 +339,20 @@ export class VfxLayer {
             gl_FragColor = vec4(col, 0.98);
             return;
           }
-          // Dark crisp border
-          if (vUv.x < 0.04 || vUv.x > 0.96 || vUv.y < 0.14 || vUv.y > 0.86) {
+          // Uniform dark crisp 4-sided border
+          if (inBorder) {
             gl_FragColor = vec4(0.04, 0.06, 0.10, 0.96);
             return;
           }
-          float innerX = (vUv.x - 0.04) / 0.92;
+          float innerX = (vUv.x - bx) / max(1.0 - 2.0 * bx, 0.001);
           // Segmented occupancy / ammo pips when vMode >= 2.0 (value = segment count)
           if (vMode >= 2.0) {
             float segs = floor(vMode + 0.5);
+            float innerWorldW = max(vBarSize.x - 2.0 * borderW, 0.001);
+            float segWorldW = innerWorldW / segs;
+            float divHalf = min(0.18, (borderW * 0.5) / max(segWorldW, 0.001));
             float cellPos = fract(innerX * segs);
-            if (cellPos < 0.11 || cellPos > 0.89) {
+            if (cellPos < divHalf || cellPos > 1.0 - divHalf) {
               gl_FragColor = vec4(0.04, 0.06, 0.10, 0.96);
               return;
             }
@@ -357,7 +369,7 @@ export class VfxLayer {
           }
           vec3 fillCol;
           if (vMode > 1.25 && vMode < 1.75) {
-            // Capturing-team colored progress bar (Oil Derrick capture 0..100%)
+            // Custom-colored progress bar (Oil Derrick capture / Production unit training 0..100%)
             fillCol = vCustomColor;
           } else if (vMode > 0.5) {
             // Construction progress bar (gold)
@@ -585,14 +597,14 @@ export class VfxLayer {
             transparent: true,
             depthWrite: false,
             polygonOffset: true,
-            polygonOffsetFactor: -5,
-            polygonOffsetUnits: -5,
+            polygonOffsetFactor: -0.5,
+            polygonOffsetUnits: -1,
           })
         : new THREE.MeshLambertMaterial({
             vertexColors: true,
             polygonOffset: true,
-            polygonOffsetFactor: -5,
-            polygonOffsetUnits: -5,
+            polygonOffsetFactor: -0.5,
+            polygonOffsetUnits: -1,
           }),
       MAX_SCORCH_CRATERS
     );
@@ -619,8 +631,8 @@ export class VfxLayer {
         opacity: 0.34,
         depthWrite: false,
         polygonOffset: true,
-        polygonOffsetFactor: -4,
-        polygonOffsetUnits: -4,
+        polygonOffsetFactor: -0.5,
+        polygonOffsetUnits: -1,
       }),
       MAX_TREAD_TRACKS
     );
@@ -910,7 +922,7 @@ export class VfxLayer {
     this.treadWriteIdx = (this.treadWriteIdx + 1) % MAX_TREAD_TRACKS;
     if (this.treadCount < MAX_TREAD_TRACKS) this.treadCount++;
 
-    this.pos3.set(x, Math.max(0.32, y) + 0.085, z);
+    this.pos3.set(x, Math.max(0.32, y) + 0.022, z);
     this.quat.setFromAxisAngle(this.upAxis, rotY);
     this.scale3.set(1, 1, 1);
     this.m4.compose(this.pos3, this.quat, this.scale3);
@@ -1025,7 +1037,7 @@ export class VfxLayer {
     this.craterWriteIdx = (this.craterWriteIdx + 1) % MAX_SCORCH_CRATERS;
     if (this.craterCount < MAX_SCORCH_CRATERS) this.craterCount++;
 
-    this.pos3.set(x, Math.max(0.32, y) + 0.095, z);
+    this.pos3.set(x, Math.max(0.32, y) + 0.025, z);
     this.quat.setFromAxisAngle(this.upAxis, this.nextRand() * Math.PI * 2);
     const sc = Math.max(0.75, Math.min(2.6, radius * 0.52));
     this.scale3.set(sc, 1, sc);
@@ -1233,7 +1245,9 @@ export class VfxLayer {
       s.x += s.vx * dt;
       s.y += s.vy * dt;
       s.z += s.vz * dt;
-      s.vy *= 0.96;
+      if (dt > 0) {
+        s.vy *= 0.96;
+      }
       const sc = s.startScale + (s.endScale - s.startScale) * t;
       const fade = 1.0 - t * 0.72;
       const grey = s.shade * fade + (1.0 - fade) * 0.14;

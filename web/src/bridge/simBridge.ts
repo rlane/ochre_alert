@@ -147,6 +147,7 @@ interface DirectWasmSim {
   preview_formation_slots?(x0: number, z0: number, x1: number, z1: number): Float32Array;
   ai_catalog_json?(): string;
   active_bot_profiles_json?(): string;
+  export_bug_report_json?(clientMetaJson: string): string;
   start_skirmish_with_bots?(
     seed: number,
     playerCount: number,
@@ -156,7 +157,7 @@ interface DirectWasmSim {
 }
 
 export function getBuildingProductionOptions(kind: BuildingKind): readonly UnitKind[] {
-  if (kind === BuildingKind.Barracks) return [UnitKind.Engineer, UnitKind.Infantry];
+  if (kind === BuildingKind.Barracks) return [UnitKind.Infantry, UnitKind.Engineer];
   if (kind === BuildingKind.Factory) return [UnitKind.Tank];
   if (kind === BuildingKind.Helipad) return [UnitKind.Helicopter];
   return [];
@@ -750,6 +751,7 @@ export class SimBridge {
       | { type: 'get_pathing_telemetry' }
       | { type: 'reset_motion_metrics' }
       | { type: 'preview_formation_slots'; x0: number; z0: number; x1: number; z1: number }
+      | { type: 'export_bug_report'; clientMetaJson: string }
   ): Promise<Extract<WorkerOutboundMessage, { type: 'rpc_result' }>> {
     if (!this.worker) {
       return Promise.resolve({
@@ -940,6 +942,19 @@ export class SimBridge {
     }
     if (this.directWasmSim && typeof this.directWasmSim.save_checkpoint === 'function') {
       return this.directWasmSim.save_checkpoint();
+    }
+    return null;
+  }
+
+  public async exportBugReportJson(clientMeta: Record<string, unknown>): Promise<string | null> {
+    const metaJson = JSON.stringify(clientMeta);
+    if (this.worker) {
+      const res = await this.sendWorkerRpc({ type: 'export_bug_report', clientMetaJson: metaJson });
+      if (res.ok && res.json) return res.json;
+      return null;
+    }
+    if (this.directWasmSim && typeof this.directWasmSim.export_bug_report_json === 'function') {
+      return this.directWasmSim.export_bug_report_json(metaJson);
     }
     return null;
   }

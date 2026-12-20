@@ -35,6 +35,7 @@ export interface InputCallbacks {
   isHelpOpen?: () => boolean;
   onToggleMute?: () => void;
   onDownloadPerfStats?: () => void;
+  onSaveBugReport?: () => void;
 }
 
 export const PRODUCTION_SLOT_KEYS = ['Z', 'X', 'C', 'V'] as const;
@@ -288,7 +289,11 @@ export class InputController {
 
     if (code === 'F9') {
       e.preventDefault();
-      this.callbacks.onDownloadPerfStats?.();
+      if (e.shiftKey) {
+        this.callbacks.onDownloadPerfStats?.();
+      } else {
+        this.callbacks.onSaveBugReport?.();
+      }
       return;
     }
 
@@ -1191,6 +1196,22 @@ export class InputController {
     }
 
     this.sim.refreshSelectedCache();
+  }
+
+  public isCameraInteracting(): boolean {
+    return (
+      this.isMiddlePanning ||
+      this.isLeftDragging ||
+      this.isRightDragging ||
+      this.keysDown.has('KeyW') ||
+      this.keysDown.has('KeyA') ||
+      this.keysDown.has('KeyS') ||
+      this.keysDown.has('KeyD') ||
+      this.keysDown.has('ArrowUp') ||
+      this.keysDown.has('ArrowDown') ||
+      this.keysDown.has('ArrowLeft') ||
+      this.keysDown.has('ArrowRight')
+    );
   }
 
   public update(dt: number): void {
