@@ -1383,13 +1383,15 @@ impl ServerCore {
         is_spectator: bool,
         reconnect_token: u64,
     ) -> ServerMessage {
+        let team_count = self.lobby.team_count.clamp(2, rts_sim::MAX_TEAMS as u8);
+        let players_per_team = self.players.len().div_ceil(team_count as usize);
         let unit_cap = if self.lobby.unit_cap_per_player == 0 {
-            if self.players.len() <= 8 {
-                60
-            } else if self.players.len() <= 16 {
-                50
+            if players_per_team <= 4 {
+                120
+            } else if players_per_team <= 8 {
+                100
             } else {
-                45
+                90
             }
         } else {
             self.lobby.unit_cap_per_player

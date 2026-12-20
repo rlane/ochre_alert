@@ -9,8 +9,10 @@ use rts_proto::{
 };
 use rts_server::{ReplayReader, ReplaySummary};
 use rts_sim::types::{
-    BuildingKind, FowState, BLDG_FLAG_ALIVE, NEUTRAL_ID, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
+    BuildingKind, FowState, BLDG_FLAG_ALIVE, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
+    BLDG_FLAG_REPAIRING_UNIT, NEUTRAL_ID, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
+    UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_REVEALED,
+    UNIT_FLAG_STEALTH,
 };
 use rts_sim::World;
 
@@ -55,6 +57,20 @@ pub fn audit_client_view(view: &ClientViewState, viewer_player: u8, viewer_team:
                     view.tick
                 ));
             }
+            if (flags & UNIT_FLAG_DOCKED) != 0 {
+                leaks += 1;
+                errors.push(format!(
+                    "FoW LEAK p={viewer_player}/t={viewer_team} tick={}: received docked enemy unit {id}",
+                    view.tick
+                ));
+            }
+            if (flags & (UNIT_FLAG_HOLD_FIRE | UNIT_FLAG_LOF_BLOCKED)) != 0 {
+                leaks += 1;
+                errors.push(format!(
+                    "FoW LEAK p={viewer_player}/t={viewer_team} tick={}: enemy unit {id} leaked private stance flags 0x{:04x}",
+                    view.tick, u.flags
+                ));
+            }
             if (flags & UNIT_FLAG_STEALTH) != 0 && (flags & UNIT_FLAG_REVEALED) == 0 {
                 leaks += 1;
                 errors.push(format!(
@@ -86,7 +102,8 @@ pub fn audit_client_view(view: &ClientViewState, viewer_player: u8, viewer_team:
             }
         }
 
-        // 3. Check enemy/neutral civilian buildings never leak enemy garrison counts
+        // 3. Check enemy/neutral civilian buildings never leak enemy garrison counts,
+        //    and enemy production buildings never leak producing/reloading/repairing flags.
         for (&id, b) in &view.buildings {
             let is_civ = b.kind == BuildingKind::CivilianSmall as u8
                 || b.kind == BuildingKind::CivilianLarge as u8;
@@ -95,6 +112,39 @@ pub fn audit_client_view(view: &ClientViewState, viewer_player: u8, viewer_team:
                 errors.push(format!(
                     "FoW LEAK p={viewer_player}/t={viewer_team} tick={}: civilian building {id} leaked enemy garrison_count={}",
                     view.tick, b.garrison_count
+                ));
+            }
+            if !is_civ
+                && b.kind != BuildingKind::OilDerrick as u8
+                && b.team != viewer_team
+                && (b.flags
+                    & (BLDG_FLAG_PRODUCING | BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT))
+                    != 0
+            {
+                leaks += 1;
+                errors.push(format!(
+                    "FoW LEAK p={viewer_player}/t={viewer_team} tick={}: enemy building {id} leaked production/service flags 0x{:04x}",
+                    view.tick, b.flags
+                ));
+            }
+        }
+
+        // 3b. Check enemy credit popups and tactical alerts never leak across teams
+        for cp in &view.last_credit_popups {
+            if cp.team != viewer_team {
+                leaks += 1;
+                errors.push(format!(
+                    "FoW LEAK p={viewer_player}/t={viewer_team} tick={}: received enemy credit popup for team {}",
+                    view.tick, cp.team
+                ));
+            }
+        }
+        for ta in &view.last_tactical_alerts {
+            if ta.team != viewer_team {
+                leaks += 1;
+                errors.push(format!(
+                    "FoW LEAK p={viewer_player}/t={viewer_team} tick={}: received enemy tactical alert for team {}",
+                    view.tick, ta.team
                 ));
             }
         }

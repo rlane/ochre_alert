@@ -21,15 +21,16 @@ pub use delta::{
 };
 pub use fow::{apply_fow_patch, compute_fow_patch, decode_fow_rle, encode_fow_rle, FowPatchRun};
 pub use messages::{
-    BuildingDelta, BuildingQueueState, ClientMessage, ClientRole, DeltaSnapshot, ErrorCode,
-    FireBallisticEvent, FortifyMode, FullBaselineSnapshot, ImpactEvent, LobbyConfigData,
-    LobbySlotInfo, MatchEndReason, NetCommand, PingKind, PlayerEconomyState, PlayerMatchStats,
-    PlayerRosterEntry, QuantizedBuilding, QuantizedScrap, QuantizedUnit, ScrapDelta, ServerMessage,
-    ShotFxEvent, UnitDelta, AUTO_TEAM, BLDG_DIRTY_FLAGS, BLDG_DIRTY_GARRISON, BLDG_DIRTY_HP,
-    BLDG_DIRTY_OWNER_TEAM, BLDG_DIRTY_PROGRESS, DEFAULT_TICK_HZ, MAX_PLAYERS,
-    NET_CMD_FLAG_SHIFT_QUEUE, NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION, SCRAP_DIRTY_FLAGS,
-    SCRAP_DIRTY_VALUE, UNIT_DIRTY_FLAGS, UNIT_DIRTY_HP, UNIT_DIRTY_HULL, UNIT_DIRTY_POS_XZ,
-    UNIT_DIRTY_POS_Y, UNIT_DIRTY_ROCKETS, UNIT_DIRTY_TURRET, UNIT_DIRTY_VEL_XZ,
+    BuildingDelta, BuildingQueueState, ClientMessage, ClientRole, CreditPopupFxEvent,
+    DeltaSnapshot, ErrorCode, FireBallisticEvent, FortifyMode, FullBaselineSnapshot, HoldFireMode,
+    ImpactEvent, LobbyConfigData, LobbySlotInfo, MatchEndReason, NetCommand, PingKind,
+    PlayerEconomyState, PlayerMatchStats, PlayerRosterEntry, QuantizedBuilding, QuantizedScrap,
+    QuantizedUnit, ScrapDelta, ServerMessage, ShotFxEvent, TacticalAlertFxEvent, UnitDelta,
+    AUTO_TEAM, BLDG_DIRTY_FLAGS, BLDG_DIRTY_GARRISON, BLDG_DIRTY_HP, BLDG_DIRTY_OWNER_TEAM,
+    BLDG_DIRTY_PROGRESS, DEFAULT_TICK_HZ, MAX_PLAYERS, NET_CMD_FLAG_SHIFT_QUEUE, NO_PLAYER,
+    OMNISCIENT_TEAM, PROTOCOL_VERSION, SCRAP_DIRTY_FLAGS, SCRAP_DIRTY_VALUE, UNIT_DIRTY_FLAGS,
+    UNIT_DIRTY_HP, UNIT_DIRTY_HULL, UNIT_DIRTY_POS_XZ, UNIT_DIRTY_POS_Y, UNIT_DIRTY_ROCKETS,
+    UNIT_DIRTY_TURRET, UNIT_DIRTY_VEL_XZ,
 };
 pub use quant::{
     dequantize_angle, dequantize_ballistic_vel, dequantize_coord, dequantize_height,
@@ -176,6 +177,31 @@ mod tests {
                 z: 90.0,
                 target_entity_id: 0,
             },
+            NetCommand::HoldFire {
+                unit_ids: vec![7, 8],
+                mode: HoldFireMode::Toggle,
+            },
+            NetCommand::HoldFire {
+                unit_ids: vec![7],
+                mode: HoldFireMode::Enable,
+            },
+            NetCommand::HoldFire {
+                unit_ids: vec![8],
+                mode: HoldFireMode::Disable,
+            },
+            NetCommand::RepairUnit {
+                engineer_ids: vec![10, 11],
+                target_unit_id: 42,
+            },
+            NetCommand::RepairAtBuilding {
+                unit_ids: vec![42, 43],
+                building_id: 501,
+            },
+            NetCommand::RepairAtBuilding {
+                unit_ids: vec![42],
+                building_id: 0,
+            },
+            NetCommand::EjectDocked { building_id: 501 },
         ];
 
         let mut messages = vec![
@@ -371,6 +397,23 @@ mod tests {
                 pos_z: 400,
                 radius_q8: quantize_radius(2.5),
                 flags: 1,
+            }],
+            credit_popups: vec![CreditPopupFxEvent {
+                source: rts_sim::types::CREDIT_SOURCE_SCRAP,
+                team: 0,
+                player_id: 0,
+                pos_x: quantize_coord(40.0),
+                pos_y: quantize_height(2.0),
+                pos_z: quantize_coord(45.0),
+                amount: 325,
+            }],
+            tactical_alerts: vec![TacticalAlertFxEvent {
+                alert_kind: rts_sim::types::ALERT_KIND_DERRICK_CAPTURED,
+                team: 0,
+                player_id: rts_sim::types::NEUTRAL_ID,
+                pos_x: quantize_coord(128.0),
+                pos_y: quantize_height(1.5),
+                pos_z: quantize_coord(128.0),
             }],
         };
 
@@ -1241,5 +1284,179 @@ mod tests {
         assert_eq!(legacy.screenshot_png_b64, None);
         assert_eq!(legacy.decode_screenshot_png_bytes().unwrap(), None);
         assert_eq!(legacy.decode_current_state_bytes().unwrap(), cur_state);
+    }
+
+    #[test]
+    fn delta_snapshot_backwards_compatible_without_trailing_fx() {
+        // Routine delta with empty credit_popups & tactical_alerts emits 0 trailing bytes
+        let routine = DeltaSnapshot {
+            tick: 12,
+            base_tick: 11,
+            ..Default::default()
+        };
+        let encoded = ServerMessage::DeltaSnapshot(Box::new(routine.clone())).encode();
+        let decoded = ServerMessage::decode(&encoded).expect("decode routine delta");
+        assert_eq!(decoded, ServerMessage::DeltaSnapshot(Box::new(routine)));
+
+        // Delta carrying only tactical_alerts (with empty credit_popups) roundtrips cleanly
+        let alert_only = DeltaSnapshot {
+            tick: 13,
+            base_tick: 12,
+            tactical_alerts: vec![TacticalAlertFxEvent {
+                alert_kind: rts_sim::types::ALERT_KIND_BUILDING_UNDER_ATTACK,
+                team: 1,
+                player_id: 2,
+                pos_x: quantize_coord(60.0),
+                pos_y: quantize_height(1.0),
+                pos_z: quantize_coord(70.0),
+            }],
+            ..Default::default()
+        };
+        let encoded_a = ServerMessage::DeltaSnapshot(Box::new(alert_only.clone())).encode();
+        let decoded_a = ServerMessage::decode(&encoded_a).expect("decode alert-only delta");
+        assert_eq!(decoded_a, ServerMessage::DeltaSnapshot(Box::new(alert_only)));
+    }
+
+    #[test]
+    fn fow_masks_hold_fire_lof_blocked_docked_repair_and_credit_alert_fx() {
+        use rts_sim::types::{
+            ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_DERRICK_CAPTURED,
+            BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_REPAIRING_UNIT, CREDIT_SOURCE_DERRICK_BOUNTY,
+            CREDIT_SOURCE_SCRAP, NEUTRAL_ID, UNIT_FLAG_DOCKED, UNIT_FLAG_HOLD_FIRE,
+            UNIT_FLAG_LOF_BLOCKED,
+        };
+
+        let (w, h) = (64u16, 64u16);
+        // Full live vision for both teams over the test area
+        let fow = vec![FowState::Visible as u8; (w as usize) * (h as usize)];
+
+        let world = OmniscientTickView {
+            tick: 20,
+            map_width: w,
+            map_height: h,
+            units: vec![
+                // Team 0 Infantry with Hold-Fire + LOF-Blocked active
+                make_unit(
+                    10,
+                    UnitKind::Infantry,
+                    0,
+                    20.0,
+                    20.0,
+                    UNIT_FLAG_ALIVE | UNIT_FLAG_HOLD_FIRE | UNIT_FLAG_LOF_BLOCKED,
+                ),
+                // Team 0 Tank docked inside Factory (hidden from enemies, visible with DOCKED to Team 0)
+                make_unit(
+                    11,
+                    UnitKind::Tank,
+                    0,
+                    24.0,
+                    20.0,
+                    UNIT_FLAG_ALIVE | UNIT_FLAG_DOCKED,
+                ),
+            ],
+            buildings: vec![QuantizedBuilding {
+                entity_id: 600,
+                kind: BuildingKind::Factory as u8,
+                team: 0,
+                owner: 0,
+                pos_x: quantize_coord(24.0),
+                pos_z: quantize_coord(20.0),
+                pos_y: 0,
+                hp: 3600,
+                build_progress: quantize_ratio(0.45),
+                garrison_count: quantize_ratio(0.70),
+                flags: BLDG_FLAG_ALIVE | BLDG_FLAG_REPAIRING_UNIT | BLDG_FLAG_RELOADING_HELI,
+                footprint_x: 5,
+                footprint_z: 5,
+            }],
+            credit_popups: vec![
+                CreditPopupFxEvent {
+                    source: CREDIT_SOURCE_SCRAP,
+                    team: 0,
+                    player_id: 0,
+                    pos_x: quantize_coord(22.0),
+                    pos_y: 64,
+                    pos_z: quantize_coord(22.0),
+                    amount: 200,
+                },
+                CreditPopupFxEvent {
+                    source: CREDIT_SOURCE_DERRICK_BOUNTY,
+                    team: 0,
+                    player_id: 2, // Teammate on Team 0
+                    pos_x: quantize_coord(30.0),
+                    pos_y: 64,
+                    pos_z: quantize_coord(30.0),
+                    amount: 125,
+                },
+            ],
+            tactical_alerts: vec![
+                TacticalAlertFxEvent {
+                    alert_kind: ALERT_KIND_BUILDING_UNDER_ATTACK,
+                    team: 0,
+                    player_id: 0,
+                    pos_x: quantize_coord(24.0),
+                    pos_y: 0,
+                    pos_z: quantize_coord(20.0),
+                },
+                TacticalAlertFxEvent {
+                    alert_kind: ALERT_KIND_DERRICK_CAPTURED,
+                    team: 0,
+                    player_id: NEUTRAL_ID, // Team-wide alert for Team 0
+                    pos_x: quantize_coord(30.0),
+                    pos_y: 0,
+                    pos_z: quantize_coord(30.0),
+                },
+            ],
+            ..Default::default()
+        };
+
+        // 1. Friendly owner (Player 0, Team 0) sees own flags, docked Tank, repair progress, own credit popup, and own + team alerts
+        let mut own_enc = ClientDeltaEncoder::new(0, 0);
+        let own_base = own_enc.build_baseline(&world, &fow);
+        let mut own_view = ClientViewState::default();
+        own_view.apply_baseline(&own_base).unwrap();
+        assert_ne!(own_view.units[&10].flags & (UNIT_FLAG_HOLD_FIRE as u16), 0);
+        assert_ne!(own_view.units[&10].flags & (UNIT_FLAG_LOF_BLOCKED as u16), 0);
+        assert!(own_view.units.contains_key(&11));
+        assert_ne!(own_view.units[&11].flags & (UNIT_FLAG_DOCKED as u16), 0);
+        assert_ne!(own_view.buildings[&600].flags & BLDG_FLAG_REPAIRING_UNIT, 0);
+        assert_eq!(own_view.buildings[&600].build_progress, quantize_ratio(0.45));
+
+        let mut world2 = world.clone();
+        world2.tick = 21;
+        let own_delta = own_enc.build_delta(&world2, &fow);
+        assert_eq!(own_delta.credit_popups.len(), 1);
+        assert_eq!(own_delta.credit_popups[0].player_id, 0);
+        assert_eq!(own_delta.tactical_alerts.len(), 2);
+
+        // 2. Enemy (Player 1, Team 1) even with full live vision MUST NOT see docked Tank,
+        //    Hold-Fire / LOF-Blocked flags, repairing/reloading flags, repair progress, or Team 0 credit/alert FX!
+        let mut enemy_enc = ClientDeltaEncoder::new(1, 1);
+        let enemy_base = enemy_enc.build_baseline(&world, &fow);
+        let mut enemy_view = ClientViewState::default();
+        enemy_view.apply_baseline(&enemy_base).unwrap();
+        assert!(enemy_view.units.contains_key(&10));
+        assert_eq!(enemy_view.units[&10].flags & (UNIT_FLAG_HOLD_FIRE as u16), 0);
+        assert_eq!(enemy_view.units[&10].flags & (UNIT_FLAG_LOF_BLOCKED as u16), 0);
+        assert!(
+            !enemy_view.units.contains_key(&11),
+            "docked enemy Tank must NEVER be visible to opposing team"
+        );
+        let eb = enemy_view.buildings[&600];
+        assert_eq!(eb.flags & BLDG_FLAG_REPAIRING_UNIT, 0);
+        assert_eq!(eb.flags & BLDG_FLAG_RELOADING_HELI, 0);
+        assert_eq!(eb.garrison_count, 0);
+        assert_eq!(eb.build_progress, 255);
+
+        let enemy_delta = enemy_enc.build_delta(&world2, &fow);
+        assert!(enemy_delta.credit_popups.is_empty());
+        assert!(enemy_delta.tactical_alerts.is_empty());
+
+        // 3. Omniscient spectator sees all credit popups & alerts
+        let mut spec_enc = ClientDeltaEncoder::new(NO_PLAYER, OMNISCIENT_TEAM);
+        let _ = spec_enc.build_baseline(&world, &fow);
+        let spec_delta = spec_enc.build_delta(&world2, &fow);
+        assert_eq!(spec_delta.credit_popups.len(), 2);
+        assert_eq!(spec_delta.tactical_alerts.len(), 2);
     }
 }

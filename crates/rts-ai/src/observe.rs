@@ -157,6 +157,36 @@ pub struct BotObservation<'a> {
 }
 
 impl<'a> BotObservation<'a> {
+    /// Current weighted supply used (live owned units + queued production).
+    /// Matches `World::player_supply_used` (Engineer=1, Infantry=1, Tank=3, Helicopter=4).
+    #[inline]
+    pub fn effective_supply_used(&self) -> usize {
+        let live: usize = self
+            .my_units
+            .iter()
+            .map(|u| u.kind.supply_cost() as usize)
+            .sum();
+        let queued: usize = self
+            .my_buildings
+            .iter()
+            .map(|b| {
+                let per_item = match b.kind {
+                    BuildingKind::Factory => UnitKind::Tank.supply_cost() as usize,
+                    BuildingKind::Helipad => UnitKind::Helicopter.supply_cost() as usize,
+                    _ => UnitKind::Infantry.supply_cost() as usize,
+                };
+                b.queue_len * per_item
+            })
+            .sum();
+        (self.economy.unit_count as usize).max(live + queued)
+    }
+
+    /// Remaining weighted supply headroom before reaching `economy.unit_cap`.
+    #[inline]
+    pub fn remaining_supply(&self) -> usize {
+        (self.economy.unit_cap as usize).saturating_sub(self.effective_supply_used())
+    }
+
     /// Queries this team's FoW state at world coordinates `(x, z)`.
     #[inline]
     pub fn fow_at(&self, x: f32, z: f32) -> FowState {
@@ -239,8 +269,8 @@ impl<'a> BotObservation<'a> {
             .player_state(player_id)
             .map(|ps| ObservedEconomy {
                 credits: ps.credits,
-                unit_count: ps.unit_count,
-                unit_cap: ps.unit_cap,
+                unit_count: world.player_supply_used(player_id).min(u16::MAX as u32) as u16,
+                unit_cap: world.player_unit_cap(player_id).min(u16::MAX as u32) as u16,
                 engineer_respawn_timer: ps.engineer_respawn_timer,
             })
             .unwrap_or_default();

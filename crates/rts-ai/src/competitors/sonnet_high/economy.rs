@@ -100,7 +100,7 @@ fn site_is_clear(obs: &BotObservation<'_>, kind: BuildingKind, cx: f32, cz: f32)
                 return false;
             }
             let cell = terrain.cell_at(ix as u32, iz as u32);
-            if !matches!(cell, TerrainCell::Open | TerrainCell::Road) {
+            if cell != TerrainCell::Open {
                 return false;
             }
             if sdf_ok && terrain.river_sdf[terrain.index(ix as u32, iz as u32)] < 0.8 {
@@ -227,8 +227,8 @@ impl Economy {
         orders: &mut Orders,
         reserve: f32,
     ) {
-        let queued: usize = obs.my_buildings.iter().map(|b| b.queue_len).sum();
-        if obs.my_units.len() + queued >= usize::from(obs.economy.unit_cap) {
+        let mut remaining_supply = obs.remaining_supply();
+        if remaining_supply == 0 {
             return;
         }
         let mut credits = obs.economy.credits;
@@ -284,9 +284,13 @@ impl Economy {
             } else {
                 credits - reserve
             };
-            if spare >= cost && (infantry >= 3 || pressure == 0.0) {
+            if spare >= cost
+                && remaining_supply >= UnitKind::Tank.supply_cost() as usize
+                && (infantry >= 3 || pressure == 0.0)
+            {
                 orders.train(obs, b.id, UnitKind::Tank);
                 credits -= cost;
+                remaining_supply -= UnitKind::Tank.supply_cost() as usize;
             } else if b.queue_len == 0 {
                 tank_fund = cost;
             }
@@ -307,9 +311,13 @@ impl Economy {
                 } else {
                     reserve
                 };
-                if credits >= eng_cost && (engineers < 2 || credits - held >= eng_cost) {
+                if credits >= eng_cost
+                    && remaining_supply >= UnitKind::Engineer.supply_cost() as usize
+                    && (engineers < 2 || credits - held >= eng_cost)
+                {
                     orders.train(obs, b.id, UnitKind::Engineer);
                     credits -= eng_cost;
+                    remaining_supply -= UnitKind::Engineer.supply_cost() as usize;
                 }
                 continue;
             }
@@ -321,9 +329,12 @@ impl Economy {
             let tank_saving = if has_factory { 400.0 } else { 0.0 };
             let surplus = infantry < 18 && free - tank_fund.max(tank_saving) >= cost + 200.0;
             let bare = infantry < 3 && credits >= cost;
-            if core || surplus || dying || bare {
+            if (core || surplus || dying || bare)
+                && remaining_supply >= UnitKind::Infantry.supply_cost() as usize
+            {
                 orders.train(obs, b.id, UnitKind::Infantry);
                 credits -= cost;
+                remaining_supply -= UnitKind::Infantry.supply_cost() as usize;
             }
         }
     }

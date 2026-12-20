@@ -194,7 +194,7 @@ pub fn is_valid_build_site(
                 return false;
             }
             let cell = obs.terrain.cell_at(ix as u32, iz as u32);
-            if !matches!(cell, TerrainCell::Open | TerrainCell::Road) {
+            if cell != TerrainCell::Open {
                 return false;
             }
         }
@@ -297,12 +297,7 @@ pub fn plan_production(
         }
     }
 
-    let mut queued_total = 0usize;
-    for b in &obs.my_buildings {
-        queued_total += b.queue_len;
-    }
-
-    let effective_units = (obs.economy.unit_count as usize).max(obs.my_units.len()) + queued_total;
+    let effective_units = obs.effective_supply_used();
     let unit_cap = obs.economy.unit_cap as usize;
 
     // Set rally point once on each newly completed building toward the frontline/center
@@ -445,12 +440,16 @@ pub fn plan_production(
         1
     };
     let target_helis = if allow_heavy_production {
-        ((unit_cap as f32 * genome.heli_cap_ratio).round() as usize).clamp(2, 18)
+        ((unit_cap as f32 * genome.heli_cap_ratio / UnitKind::Helicopter.supply_cost() as f32)
+            .round() as usize)
+            .clamp(2, 18)
     } else {
         1
     };
     let target_tanks = if allow_heavy_production {
-        ((unit_cap as f32 * genome.tank_cap_ratio).round() as usize).clamp(4, 24)
+        ((unit_cap as f32 * genome.tank_cap_ratio / UnitKind::Tank.supply_cost() as f32).round()
+            as usize)
+            .clamp(4, 24)
     } else {
         2
     };
@@ -477,7 +476,9 @@ pub fn plan_production(
                 } else {
                     false
                 };
-                if heli_count < target_helis {
+                if heli_count < target_helis
+                    && remaining_cap >= UnitKind::Helicopter.supply_cost() as usize
+                {
                     if avail >= cost {
                         out_cmds.push(PlayerCommand::QueueUnit {
                             player_id: obs.player_id,
@@ -487,7 +488,7 @@ pub fn plan_production(
                         avail -= cost;
                         budget -= cost;
                         heli_count += 1;
-                        remaining_cap -= 1;
+                        remaining_cap -= UnitKind::Helicopter.supply_cost() as usize;
                     } else if reserve_heli && b.queue_len == 0 && saving_for_tech <= 0.0 {
                         need_reserve_heli = true;
                     }
@@ -501,7 +502,9 @@ pub fn plan_production(
                 } else {
                     false
                 };
-                if tank_count < target_tanks {
+                if tank_count < target_tanks
+                    && remaining_cap >= UnitKind::Tank.supply_cost() as usize
+                {
                     // Saving for another building never idles a running Factory.
                     if avail >= cost || (b.queue_len == 0 && budget >= cost) {
                         out_cmds.push(PlayerCommand::QueueUnit {
@@ -512,7 +515,7 @@ pub fn plan_production(
                         avail = (avail - cost).max(0.0);
                         budget -= cost;
                         tank_count += 1;
-                        remaining_cap -= 1;
+                        remaining_cap -= UnitKind::Tank.supply_cost() as usize;
                     } else if reserve_tank && b.queue_len == 0 && saving_for_tech <= 0.0 {
                         need_reserve_tank = true;
                     }
@@ -604,6 +607,7 @@ pub fn plan_production(
         let eng_in_flight = obs.tick.saturating_sub(*last_eng_queue_tick) < 200;
         if eng_count < desired_engs
             && !eng_in_flight
+            && remaining_cap >= UnitKind::Engineer.supply_cost() as usize
             && budget >= UnitKind::Engineer.credit_cost() as f32
         {
             *last_eng_queue_tick = obs.tick;
@@ -617,9 +621,10 @@ pub fn plan_production(
             avail = (avail - cost).max(0.0);
             inf_avail = (inf_avail - cost).max(0.0);
             eng_count += 1;
-            remaining_cap -= 1;
+            remaining_cap -= UnitKind::Engineer.supply_cost() as usize;
         } else if !(eng_count == 0 && !eng_in_flight && inf_count >= 1)
             && inf_count + b.queue_len < max_inf
+            && remaining_cap >= UnitKind::Infantry.supply_cost() as usize
             && inf_avail >= UnitKind::Infantry.credit_cost() as f32
         {
             let cost = UnitKind::Infantry.credit_cost() as f32;
@@ -632,7 +637,7 @@ pub fn plan_production(
             inf_avail -= cost;
             budget -= cost;
             inf_count += 1;
-            remaining_cap -= 1;
+            remaining_cap -= UnitKind::Infantry.supply_cost() as usize;
         }
     }
 }

@@ -7,14 +7,15 @@ use std::collections::BTreeMap;
 
 use rts_proto::{
     quantize_angle, quantize_ballistic_vel, quantize_coord, quantize_height, quantize_hp,
-    quantize_radius, quantize_ratio, quantize_vel, BuildingQueueState, FireBallisticEvent,
-    FortifyMode, ImpactEvent, LobbyConfigData, MatchEndReason, NetCommand, OmniscientTickView,
-    PlayerEconomyState, PlayerMatchStats, QuantizedBuilding, QuantizedScrap, QuantizedUnit,
-    ShotFxEvent, NET_CMD_FLAG_SHIFT_QUEUE,
+    quantize_radius, quantize_ratio, quantize_vel, BuildingQueueState, CreditPopupFxEvent,
+    FireBallisticEvent, FortifyMode, HoldFireMode, ImpactEvent, LobbyConfigData, MatchEndReason,
+    NetCommand, OmniscientTickView, PlayerEconomyState, PlayerMatchStats, QuantizedBuilding,
+    QuantizedScrap, QuantizedUnit, ShotFxEvent, TacticalAlertFxEvent, NET_CMD_FLAG_SHIFT_QUEUE,
 };
 use rts_sim::types::{
     BuildingKind, MatchConfig, MatchStatus, PlayerCommand, PlayerSlotConfig, UnitKind,
-    BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_UNDER_CONSTRUCTION,
+    BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
+    BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_UNDER_CONSTRUCTION, HELIPAD_RELOAD_SEC, HELI_MAX_ROCKETS,
     NEUTRAL_ID, PASSIVE_INCOME_PER_SEC, SCRAP_FLAG_ACTIVE, STARTING_CREDITS, UNIT_FLAG_ALIVE,
 };
 use rts_sim::World;
@@ -47,13 +48,14 @@ pub fn create_match_world(lobby: &LobbyConfigData, slots: &[MatchSlotSpec]) -> W
         .collect();
 
     let team_count = lobby.team_count.clamp(2, rts_sim::MAX_TEAMS as u8);
+    let players_per_team = players.len().div_ceil(team_count as usize);
     let unit_cap = if lobby.unit_cap_per_player == 0 {
-        if players.len() <= 8 {
-            60
-        } else if players.len() <= 16 {
-            50
+        if players_per_team <= 4 {
+            120
+        } else if players_per_team <= 8 {
+            100
         } else {
-            45
+            90
         }
     } else {
         lobby.unit_cap_per_player
@@ -300,6 +302,29 @@ pub fn apply_net_command(world: &mut World, player_id: u8, flags: u8, cmd: &NetC
                 z: *z,
             });
         }
+        NetCommand::HoldFire { unit_ids, mode } => {
+            let enable = match mode {
+                HoldFireMode::Toggle => None,
+                HoldFireMode::Enable => Some(true),
+                HoldFireMode::Disable => Some(false),
+            };
+            world.set_hold_fire(player_id, unit_ids, enable);
+        }
+        NetCommand::RepairUnit {
+            engineer_ids,
+            target_unit_id,
+        } => {
+            world.order_repair_unit(player_id, engineer_ids, *target_unit_id, shift_queue);
+        }
+        NetCommand::RepairAtBuilding {
+            unit_ids,
+            building_id,
+        } => {
+            world.order_repair_at_building(player_id, unit_ids, *building_id, shift_queue);
+        }
+        NetCommand::EjectDocked { building_id } => {
+            world.eject_docked_unit(player_id, *building_id);
+        }
     }
 }
 
@@ -375,20 +400,52 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
             }
         } else if kind.is_production() {
             let q = &b.queue[i];
-            let producing = (b.flags[i] & BLDG_FLAG_UNDER_CONSTRUCTION) == 0
-                && (b.flags[i] & BLDG_FLAG_PRODUCING) != 0
-                && !q.items.is_empty();
-            let mut fl = b.flags[i] & !BLDG_FLAG_PRODUCING;
-            let prod_aux = if producing {
-                fl |= BLDG_FLAG_PRODUCING;
-                let first_time = q.items[0].build_time_sec().max(0.1);
-                quantize_ratio((q.progress_sec / first_time).clamp(0.0, 1.0))
-            } else {
-                0
-            };
+            let under_construction = (b.flags[i] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0;
+            let producing =
+                !under_construction && (b.flags[i] & BLDG_FLAG_PRODUCING) != 0 && !q.items.is_empty();
+            let mut fl = b.flags[i]
+                & !(BLDG_FLAG_PRODUCING | BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT);
+            let mut prod_aux = 0u8;
+            let mut pub_prog = b.build_progress[i];
+
+            if !under_construction {
+                if producing {
+                    fl |= BLDG_FLAG_PRODUCING;
+                    let first_time = q.items[0].build_time_sec().max(0.1);
+                    prod_aux = quantize_ratio((q.progress_sec / first_time).clamp(0.0, 1.0));
+                }
+                let svc_uid = b.reloading_heli_id[i];
+                if svc_uid != 0 {
+                    if let Some(di) = world.units.index_of(svc_uid) {
+                        let d_hp_r = (world.units.hp[di] / world.units.max_hp[di].max(1.0))
+                            .clamp(0.0, 1.0);
+                        let needs_hp = world.units.hp[di] < world.units.max_hp[di] - 0.5;
+                        if kind == BuildingKind::Factory {
+                            fl |= BLDG_FLAG_REPAIRING_UNIT;
+                            pub_prog = d_hp_r;
+                        } else if kind == BuildingKind::Helipad {
+                            fl |= BLDG_FLAG_RELOADING_HELI;
+                            if needs_hp {
+                                fl |= BLDG_FLAG_REPAIRING_UNIT;
+                            }
+                            let needs_rockets = world.units.rocket_count[di] < HELI_MAX_ROCKETS;
+                            let rel_p = (world.units.reload_progress[di] / HELIPAD_RELOAD_SEC)
+                                .clamp(0.0, 1.0);
+                            pub_prog = match (needs_hp, needs_rockets) {
+                                (true, true) => d_hp_r.min(rel_p),
+                                (true, false) => d_hp_r,
+                                (false, true) => rel_p,
+                                (false, false) => 1.0,
+                            };
+                        }
+                    }
+                } else if (b.flags[i] & BLDG_FLAG_RELOADING_HELI) != 0 {
+                    fl |= BLDG_FLAG_RELOADING_HELI;
+                }
+            }
             (
                 quantize_hp(b.hp[i]),
-                quantize_ratio(b.build_progress[i]),
+                quantize_ratio(pub_prog),
                 prod_aux,
                 fl,
             )
@@ -461,16 +518,17 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
         let bcount = *bldg_counts.get(&p.player_id).unwrap_or(&0);
         let respawn_ticks = (p.engineer_respawn_timer.max(0.0) * (rts_sim::SIM_TICK_HZ as f32))
             .round() as u16;
+        let supply_used = world.player_supply_used(p.player_id).min(u16::MAX as u32) as u16;
         players.push(PlayerEconomyState {
             player_id: p.player_id,
             team_id: p.team_id,
             credits: p.credits.max(0.0).round() as u32,
             income_tenths_per_sec: (p.passive_income_per_sec.max(0.0) * 10.0).round() as u16,
-            unit_count: p.unit_count,
+            unit_count: supply_used,
             unit_cap: p.unit_cap,
             engineer_respawn_ticks: respawn_ticks,
             building_count: bcount,
-            alive: bcount > 0 || p.unit_count > 0 || !p.has_built_production,
+            alive: bcount > 0 || supply_used > 0 || !p.has_built_production,
         });
     }
 
@@ -525,6 +583,35 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
         })
         .collect();
 
+    let credit_popups: Vec<CreditPopupFxEvent> = world
+        .fx
+        .credit_popups
+        .iter()
+        .map(|e| CreditPopupFxEvent {
+            source: e.source,
+            team: e.team,
+            player_id: e.player_id,
+            pos_x: quantize_coord(e.pos[0]),
+            pos_y: quantize_height(e.pos[1]),
+            pos_z: quantize_coord(e.pos[2]),
+            amount: e.amount.clamp(0.0, u16::MAX as f32).round() as u16,
+        })
+        .collect();
+
+    let tactical_alerts: Vec<TacticalAlertFxEvent> = world
+        .fx
+        .alerts
+        .iter()
+        .map(|e| TacticalAlertFxEvent {
+            alert_kind: e.alert_kind,
+            team: e.team,
+            player_id: e.player_id,
+            pos_x: quantize_coord(e.pos[0]),
+            pos_y: quantize_height(e.pos[1]),
+            pos_z: quantize_coord(e.pos[2]),
+        })
+        .collect();
+
     // 6. Per-team full-resolution FoW grids
     let mut team_fow = BTreeMap::new();
     for &team in team_ids {
@@ -553,6 +640,8 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
             shot_fx,
             ballistics,
             impacts,
+            credit_popups,
+            tactical_alerts,
         },
         team_fow,
     }
@@ -777,6 +866,132 @@ mod tests {
         assert!(
             max_seen_prog > 64,
             "expected live advancing production progress > 25%, got {max_seen_prog}"
+        );
+    }
+
+    #[test]
+    fn new_wire_commands_and_fow_masking_end_to_end() {
+        use rts_sim::types::{
+            BLDG_FLAG_REPAIRING_UNIT, UNIT_FLAG_DOCKED, UNIT_FLAG_HOLD_FIRE,
+        };
+
+        let mut world = World::new_match(MatchConfig::skirmish_1v1(77));
+        let bx = world.units.pos_x[0];
+        let bz = world.units.pos_z[0];
+
+        let inf_id = world.spawn_match_unit(UnitKind::Infantry, 0, 0, bx + 2.0, bz, 0.0);
+        let eng_id = world.spawn_match_unit(UnitKind::Engineer, 0, 0, bx + 4.0, bz, 0.0);
+        let tank_id = world.spawn_match_unit(UnitKind::Tank, 0, 0, bx + 6.0, bz, 0.0);
+        let factory_id =
+            world.spawn_match_building(BuildingKind::Factory, 0, 0, bx + 11.0, bz, 1.0);
+        // Enemy Engineer nearby gives Team 1 full live vision without shooting the damaged Tank
+        world.spawn_match_unit(UnitKind::Engineer, 1, 1, bx + 8.0, bz + 5.0, 0.0);
+
+        // Damage Tank to 20% HP so both field repair (to 50%) and docked Factory repair (to 100%) apply
+        let ti = world.units.index_of(tank_id).unwrap();
+        let max_hp = world.units.max_hp[ti];
+        world.units.hp[ti] = max_hp * 0.20;
+        world.step();
+
+        // 1. Wire HoldFire ON on Infantry -> visible to Team 0, masked from Team 1
+        apply_net_command(
+            &mut world,
+            0,
+            0,
+            &NetCommand::HoldFire {
+                unit_ids: vec![inf_id],
+                mode: HoldFireMode::Enable,
+            },
+        );
+        let td = extract_tick_data(&world, &[0, 1]);
+        let mut enc0 = ClientDeltaEncoder::new(0, 0);
+        let mut enc1 = ClientDeltaEncoder::new(1, 1);
+        let mut v0 = ClientViewState::default();
+        let mut v1 = ClientViewState::default();
+        v0.apply_baseline(&enc0.build_baseline(&td.omniscient, &td.team_fow[&0]))
+            .unwrap();
+        v1.apply_baseline(&enc1.build_baseline(&td.omniscient, &td.team_fow[&1]))
+            .unwrap();
+        assert_ne!(v0.units[&inf_id].flags & (UNIT_FLAG_HOLD_FIRE as u16), 0);
+        assert_eq!(v1.units[&inf_id].flags & (UNIT_FLAG_HOLD_FIRE as u16), 0);
+
+        // 2. Wire RepairUnit (Engineer field-repairs Tank up to 50% cap)
+        apply_net_command(
+            &mut world,
+            0,
+            0,
+            &NetCommand::RepairUnit {
+                engineer_ids: vec![eng_id],
+                target_unit_id: tank_id,
+            },
+        );
+        for _ in 0..80 {
+            world.step();
+        }
+        let ti = world.units.index_of(tank_id).unwrap();
+        assert!(
+            world.units.hp[ti] > max_hp * 0.30 && world.units.hp[ti] <= max_hp * 0.50 + 1.0,
+            "expected field repair between 30% and 50% cap, got {}",
+            world.units.hp[ti] / max_hp
+        );
+
+        // 3. Wire RepairAtBuilding (Tank docks inside Factory -> DOCKED + BLDG_FLAG_REPAIRING_UNIT + progress)
+        apply_net_command(
+            &mut world,
+            0,
+            0,
+            &NetCommand::RepairAtBuilding {
+                unit_ids: vec![tank_id],
+                building_id: factory_id,
+            },
+        );
+        let mut saw_docked_and_repairing = false;
+        for _ in 0..160 {
+            world.step();
+            let td = extract_tick_data(&world, &[0, 1]);
+            v0.apply_delta(&enc0.build_delta(&td.omniscient, &td.team_fow[&0]))
+                .unwrap();
+            v1.apply_delta(&enc1.build_delta(&td.omniscient, &td.team_fow[&1]))
+                .unwrap();
+
+            if let Some(t0) = v0.units.get(&tank_id) {
+                if (t0.flags & (UNIT_FLAG_DOCKED as u16)) != 0 {
+                    saw_docked_and_repairing = true;
+                    // Friendly Factory shows BLDG_FLAG_REPAIRING_UNIT and live progress < 255
+                    let f0 = v0.buildings[&factory_id];
+                    assert_ne!(f0.flags & BLDG_FLAG_REPAIRING_UNIT, 0);
+                    assert!(f0.build_progress < 255);
+                    // Enemy MUST NOT see docked Tank, BLDG_FLAG_REPAIRING_UNIT, or repair progress!
+                    assert!(
+                        !v1.units.contains_key(&tank_id),
+                        "docked Tank must not leak to enemy team"
+                    );
+                    let f1 = v1.buildings[&factory_id];
+                    assert_eq!(f1.flags & BLDG_FLAG_REPAIRING_UNIT, 0);
+                    assert_eq!(f1.build_progress, 255);
+                    break;
+                }
+            }
+        }
+        assert!(
+            saw_docked_and_repairing,
+            "Tank must dock inside Factory and replicate BLDG_FLAG_REPAIRING_UNIT + progress"
+        );
+
+        // 4. Wire EjectDocked immediately ejects the Tank back onto the battlefield
+        apply_net_command(
+            &mut world,
+            0,
+            0,
+            &NetCommand::EjectDocked {
+                building_id: factory_id,
+            },
+        );
+        let ti = world.units.index_of(tank_id).unwrap();
+        assert_eq!(
+            world.units.flags[ti] & UNIT_FLAG_DOCKED,
+            0,
+            "EjectDocked must immediately clear UNIT_FLAG_DOCKED"
         );
     }
 }

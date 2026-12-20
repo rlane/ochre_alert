@@ -3,17 +3,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rts_sim::types::{
-    BuildingKind, FowState, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_SELECTED,
-    NEUTRAL_ID, UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_REVEALED,
-    UNIT_FLAG_SELECTED, UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
+    BuildingKind, FowState, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
+    BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_SELECTED, BLDG_FLAG_UNDER_CONSTRUCTION, NEUTRAL_ID,
+    UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE,
+    UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_REVEALED, UNIT_FLAG_SELECTED, UNIT_FLAG_SHOOTING,
+    UNIT_FLAG_STEALTH,
 };
 
 use crate::codec::ProtoError;
 use crate::fow::{apply_fow_patch, compute_fow_patch, decode_fow_rle, encode_fow_rle};
 use crate::messages::{
-    BuildingQueueState, DeltaSnapshot, FireBallisticEvent, FullBaselineSnapshot, ImpactEvent,
-    PlayerEconomyState, QuantizedBuilding, QuantizedScrap, QuantizedUnit, ShotFxEvent,
-    OMNISCIENT_TEAM, UNIT_DIRTY_FLAGS, UNIT_DIRTY_HP, UNIT_DIRTY_ROCKETS,
+    BuildingQueueState, CreditPopupFxEvent, DeltaSnapshot, FireBallisticEvent,
+    FullBaselineSnapshot, ImpactEvent, PlayerEconomyState, QuantizedBuilding, QuantizedScrap,
+    QuantizedUnit, ShotFxEvent, TacticalAlertFxEvent, NO_PLAYER, OMNISCIENT_TEAM, UNIT_DIRTY_FLAGS,
+    UNIT_DIRTY_HP, UNIT_DIRTY_ROCKETS,
 };
 use crate::quant::{dequantize_coord, quantize_coord};
 
@@ -72,6 +75,8 @@ pub struct OmniscientTickView {
     pub shot_fx: Vec<ShotFxEvent>,
     pub ballistics: Vec<FireBallisticEvent>,
     pub impacts: Vec<ImpactEvent>,
+    pub credit_popups: Vec<CreditPopupFxEvent>,
+    pub tactical_alerts: Vec<TacticalAlertFxEvent>,
 }
 
 /// Helper to query a team's FoW tile state safely with bounds clamping.
@@ -149,7 +154,7 @@ pub fn is_unit_visible(
         return true;
     }
     let flags = unit.flags as u32;
-    if (flags & UNIT_FLAG_GARRISONED) != 0 {
+    if (flags & UNIT_FLAG_GARRISONED) != 0 || (flags & UNIT_FLAG_DOCKED) != 0 {
         return false;
     }
     if (flags & UNIT_FLAG_STEALTH) != 0 && (flags & UNIT_FLAG_REVEALED) == 0 {
@@ -180,12 +185,16 @@ pub fn is_scrap_visible(
 pub fn sanitize_unit_for_viewer(mut u: QuantizedUnit, viewer_team: u8) -> QuantizedUnit {
     // Selection is client-local; never leak selection bits over the wire.
     u.flags &= !(UNIT_FLAG_SELECTED as u16);
+    // Strictly mask tactical/internal stance & docking flags from opposing teams under FoW.
+    if viewer_team != OMNISCIENT_TEAM && u.team != viewer_team {
+        u.flags &=
+            !((UNIT_FLAG_HOLD_FIRE | UNIT_FLAG_LOF_BLOCKED | UNIT_FLAG_DOCKED) as u16);
+    }
     // Keep rocket count visible for readability (DESIGN.md Section 6: rocket indicator on helicopters),
     // but zero for non-helicopters.
     if u.kind != rts_sim::UnitKind::Helicopter as u8 {
         u.rocket_count = 0;
     }
-    let _ = viewer_team;
     u
 }
 
@@ -218,7 +227,13 @@ pub fn sanitize_building_for_viewer(
             b.owner = NEUTRAL_ID;
         } else if !is_civ {
             b.garrison_count = 0;
-            b.flags &= !BLDG_FLAG_PRODUCING;
+            b.flags &= !(BLDG_FLAG_PRODUCING
+                | BLDG_FLAG_RELOADING_HELI
+                | BLDG_FLAG_REPAIRING_UNIT);
+            // Mask live docked vehicle repair/reload progress on completed enemy production structures.
+            if (b.flags & BLDG_FLAG_UNDER_CONSTRUCTION) == 0 {
+                b.build_progress = 255;
+            }
         }
     }
     b
@@ -251,6 +266,8 @@ pub struct FilteredTickView {
     pub shot_fx: Vec<ShotFxEvent>,
     pub ballistics: Vec<FireBallisticEvent>,
     pub impacts: Vec<ImpactEvent>,
+    pub credit_popups: Vec<CreditPopupFxEvent>,
+    pub tactical_alerts: Vec<TacticalAlertFxEvent>,
 }
 
 /// Server-side per-client delta encoder with FoW culling, shroud building memory, and interest tiers.
@@ -457,6 +474,33 @@ impl ClientDeltaEncoder {
             })
             .collect();
 
+        // 6. Credit popups & tactical alerts strictly masked to owning player / team
+        let credit_popups: Vec<CreditPopupFxEvent> = world
+            .credit_popups
+            .iter()
+            .copied()
+            .filter(|e| {
+                self.viewer_team == OMNISCIENT_TEAM
+                    || (e.team == self.viewer_team
+                        && (self.viewer_player_id == NO_PLAYER
+                            || e.player_id == NEUTRAL_ID
+                            || e.player_id == self.viewer_player_id))
+            })
+            .collect();
+
+        let tactical_alerts: Vec<TacticalAlertFxEvent> = world
+            .tactical_alerts
+            .iter()
+            .copied()
+            .filter(|e| {
+                self.viewer_team == OMNISCIENT_TEAM
+                    || (e.team == self.viewer_team
+                        && (self.viewer_player_id == NO_PLAYER
+                            || e.player_id == NEUTRAL_ID
+                            || e.player_id == self.viewer_player_id))
+            })
+            .collect();
+
         FilteredTickView {
             tick: world.tick,
             map_width: w,
@@ -471,6 +515,8 @@ impl ClientDeltaEncoder {
             shot_fx,
             ballistics,
             impacts,
+            credit_popups,
+            tactical_alerts,
         }
     }
 
@@ -660,6 +706,8 @@ impl ClientDeltaEncoder {
             shot_fx: view.shot_fx,
             ballistics: view.ballistics,
             impacts: view.impacts,
+            credit_popups: view.credit_popups,
+            tactical_alerts: view.tactical_alerts,
         }
     }
 
@@ -698,6 +746,8 @@ pub struct ClientViewState {
     pub last_shot_fx: Vec<ShotFxEvent>,
     pub last_ballistics: Vec<FireBallisticEvent>,
     pub last_impacts: Vec<ImpactEvent>,
+    pub last_credit_popups: Vec<CreditPopupFxEvent>,
+    pub last_tactical_alerts: Vec<TacticalAlertFxEvent>,
 }
 
 impl ClientViewState {
@@ -741,6 +791,8 @@ impl ClientViewState {
         self.last_shot_fx.clear();
         self.last_ballistics.clear();
         self.last_impacts.clear();
+        self.last_credit_popups.clear();
+        self.last_tactical_alerts.clear();
         Ok(())
     }
 
@@ -804,6 +856,8 @@ impl ClientViewState {
         self.last_shot_fx = delta.shot_fx.clone();
         self.last_ballistics = delta.ballistics.clone();
         self.last_impacts = delta.impacts.clone();
+        self.last_credit_popups = delta.credit_popups.clone();
+        self.last_tactical_alerts = delta.tactical_alerts.clone();
         self.tick = delta.tick;
         Ok(())
     }

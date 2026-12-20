@@ -174,7 +174,7 @@ impl Army {
     ) {
         let (strikers, reserve): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) =
             army.iter().partition(|u| self.strike.contains(&u.id));
-        let near_cap = usize::from(obs.economy.unit_count) + 8 >= usize::from(obs.economy.unit_cap);
+        let near_cap = obs.effective_supply_used() * 4 >= usize::from(obs.economy.unit_cap) * 3;
 
         // Come home if the base cannot hold without the strike force.
         if threat >= 5.0 && threat > power(&reserve) * 1.3 + 2.0 && !strikers.is_empty() {

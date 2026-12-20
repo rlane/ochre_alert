@@ -113,6 +113,25 @@ impl FortifyMode {
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HoldFireMode {
+    Toggle = 0,
+    Enable = 1,
+    Disable = 2,
+}
+
+impl HoldFireMode {
+    pub fn from_u8(v: u8) -> Result<Self, ProtoError> {
+        match v {
+            0 => Ok(Self::Toggle),
+            1 => Ok(Self::Enable),
+            2 => Ok(Self::Disable),
+            _ => Err(ProtoError::InvalidEnumValue("HoldFireMode", v)),
+        }
+    }
+}
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PingKind {
     Attack = 0,
     Defend = 1,
@@ -209,7 +228,7 @@ impl Default for LobbyConfigData {
             map_height: rts_sim::DEFAULT_MAP_HEIGHT as u16,
             team_count: 2,
             max_players: 32,
-            unit_cap_per_player: 50,
+            unit_cap_per_player: rts_sim::DEFAULT_UNIT_CAP,
             ai_backfill: true,
             ai_difficulty: 1,
             ai_profile: default_ai_profile(),
@@ -1036,6 +1055,81 @@ impl ImpactEvent {
     }
 }
 
+/// One-shot floating credit award FX (`FX_KIND_CREDIT_POPUP = 5`, 11 bytes on wire).
+/// Strictly filtered to owning player / team under Fog of War.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreditPopupFxEvent {
+    /// `0 = ScrapSalvage`, `1 = DerrickBounty`
+    pub source: u8,
+    pub team: u8,
+    pub player_id: u8,
+    pub pos_x: u16,
+    pub pos_y: i16,
+    pub pos_z: u16,
+    /// Rounded credit amount awarded (e.g. `200`, `325`, `250`).
+    pub amount: u16,
+}
+
+impl CreditPopupFxEvent {
+    pub fn encode(&self, w: &mut WireWriter) {
+        w.write_u8(self.source);
+        w.write_u8(self.team);
+        w.write_u8(self.player_id);
+        w.write_u16(self.pos_x);
+        w.write_i16(self.pos_y);
+        w.write_u16(self.pos_z);
+        w.write_u16(self.amount);
+    }
+
+    pub fn decode(r: &mut WireReader<'_>) -> Result<Self, ProtoError> {
+        Ok(Self {
+            source: r.read_u8()?,
+            team: r.read_u8()?,
+            player_id: r.read_u8()?,
+            pos_x: r.read_u16()?,
+            pos_y: r.read_i16()?,
+            pos_z: r.read_u16()?,
+            amount: r.read_u16()?,
+        })
+    }
+}
+
+/// One-shot tactical alert FX (`FX_KIND_TACTICAL_ALERT = 6`, 9 bytes on wire).
+/// Strictly filtered to owning player / team under Fog of War.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TacticalAlertFxEvent {
+    /// `0 = DerrickCaptured`, `1 = EngineerRespawned`, `2 = BuildingUnderAttack`, `3 = UnitUnderAttack`
+    pub alert_kind: u8,
+    pub team: u8,
+    /// Affected player ID (`0..31`), or `255` (`NEUTRAL_ID`) for team-wide alerts.
+    pub player_id: u8,
+    pub pos_x: u16,
+    pub pos_y: i16,
+    pub pos_z: u16,
+}
+
+impl TacticalAlertFxEvent {
+    pub fn encode(&self, w: &mut WireWriter) {
+        w.write_u8(self.alert_kind);
+        w.write_u8(self.team);
+        w.write_u8(self.player_id);
+        w.write_u16(self.pos_x);
+        w.write_i16(self.pos_y);
+        w.write_u16(self.pos_z);
+    }
+
+    pub fn decode(r: &mut WireReader<'_>) -> Result<Self, ProtoError> {
+        Ok(Self {
+            alert_kind: r.read_u8()?,
+            team: r.read_u8()?,
+            player_id: r.read_u8()?,
+            pos_x: r.read_u16()?,
+            pos_y: r.read_i16()?,
+            pos_z: r.read_u16()?,
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Player Commands (Client -> Server)
 // ---------------------------------------------------------------------------
@@ -1120,6 +1214,25 @@ pub enum NetCommand {
         x: f32,
         z: f32,
         target_entity_id: u32,
+    },
+    /// ABI v2 command `HoldFire = 24` (`0x13` on wire).
+    HoldFire {
+        unit_ids: Vec<u32>,
+        mode: HoldFireMode,
+    },
+    /// ABI v2 command `RepairUnit = 25` (`0x14` on wire): Engineer field-repairs friendly Tank (cap 50% HP).
+    RepairUnit {
+        engineer_ids: Vec<u32>,
+        target_unit_id: u32,
+    },
+    /// ABI v2 command `RepairAtBuilding = 26` (`0x15` on wire): Tank/Heli docks at Factory/Helipad (`0` = auto nearest).
+    RepairAtBuilding {
+        unit_ids: Vec<u32>,
+        building_id: u32,
+    },
+    /// ABI v2 command `EjectDocked = 27` (`0x16` on wire): ejects docked Tank/Heli from Factory/Helipad.
+    EjectDocked {
+        building_id: u32,
     },
 }
 
@@ -1497,6 +1610,31 @@ impl NetCommand {
                 w.write_f32(*z);
                 w.write_u32(*target_entity_id);
             }
+            Self::HoldFire { unit_ids, mode } => {
+                w.write_u8(0x13);
+                w.write_u32_vec(unit_ids);
+                w.write_u8(*mode as u8);
+            }
+            Self::RepairUnit {
+                engineer_ids,
+                target_unit_id,
+            } => {
+                w.write_u8(0x14);
+                w.write_u32_vec(engineer_ids);
+                w.write_u32(*target_unit_id);
+            }
+            Self::RepairAtBuilding {
+                unit_ids,
+                building_id,
+            } => {
+                w.write_u8(0x15);
+                w.write_u32_vec(unit_ids);
+                w.write_u32(*building_id);
+            }
+            Self::EjectDocked { building_id } => {
+                w.write_u8(0x16);
+                w.write_u32(*building_id);
+            }
         }
     }
 
@@ -1582,6 +1720,21 @@ impl NetCommand {
                 x: r.read_f32()?,
                 z: r.read_f32()?,
                 target_entity_id: r.read_u32()?,
+            }),
+            0x13 => Ok(Self::HoldFire {
+                unit_ids: r.read_u32_vec(MAX_CMD_UNITS)?,
+                mode: HoldFireMode::from_u8(r.read_u8()?)?,
+            }),
+            0x14 => Ok(Self::RepairUnit {
+                engineer_ids: r.read_u32_vec(MAX_CMD_UNITS)?,
+                target_unit_id: r.read_u32()?,
+            }),
+            0x15 => Ok(Self::RepairAtBuilding {
+                unit_ids: r.read_u32_vec(MAX_CMD_UNITS)?,
+                building_id: r.read_u32()?,
+            }),
+            0x16 => Ok(Self::EjectDocked {
+                building_id: r.read_u32()?,
             }),
             other => Err(ProtoError::InvalidOpcode(other)),
         }
@@ -1716,6 +1869,12 @@ pub struct DeltaSnapshot {
     pub shot_fx: Vec<ShotFxEvent>,
     pub ballistics: Vec<FireBallisticEvent>,
     pub impacts: Vec<ImpactEvent>,
+    /// Backwards-compatible optional trailing FX: floating credit popups (`FX_KIND_CREDIT_POPUP = 5`).
+    #[serde(default)]
+    pub credit_popups: Vec<CreditPopupFxEvent>,
+    /// Backwards-compatible optional trailing FX: Space-jump tactical alerts (`FX_KIND_TACTICAL_ALERT = 6`).
+    #[serde(default)]
+    pub tactical_alerts: Vec<TacticalAlertFxEvent>,
 }
 
 impl DeltaSnapshot {
@@ -1799,6 +1958,22 @@ impl DeltaSnapshot {
         w.write_u16(im_len as u16);
         for e in &self.impacts[..im_len] {
             e.encode(w);
+        }
+
+        // Backwards-compatible optional trailing credit popups & tactical alerts:
+        // omitted when both are empty (0 bytes overhead on routine ticks, legacy readers stop at impacts).
+        if !self.credit_popups.is_empty() || !self.tactical_alerts.is_empty() {
+            let cp_len = self.credit_popups.len().min(u16::MAX as usize);
+            w.write_u16(cp_len as u16);
+            for e in &self.credit_popups[..cp_len] {
+                e.encode(w);
+            }
+
+            let ta_len = self.tactical_alerts.len().min(u16::MAX as usize);
+            w.write_u16(ta_len as u16);
+            for e in &self.tactical_alerts[..ta_len] {
+                e.encode(w);
+            }
         }
     }
 
@@ -1884,6 +2059,24 @@ impl DeltaSnapshot {
             impacts.push(ImpactEvent::decode(r)?);
         }
 
+        let mut credit_popups = Vec::new();
+        if r.remaining() > 0 {
+            let cp_len = r.read_u16()? as usize;
+            credit_popups.reserve(cp_len);
+            for _ in 0..cp_len {
+                credit_popups.push(CreditPopupFxEvent::decode(r)?);
+            }
+        }
+
+        let mut tactical_alerts = Vec::new();
+        if r.remaining() > 0 {
+            let ta_len = r.read_u16()? as usize;
+            tactical_alerts.reserve(ta_len);
+            for _ in 0..ta_len {
+                tactical_alerts.push(TacticalAlertFxEvent::decode(r)?);
+            }
+        }
+
         Ok(Self {
             tick,
             base_tick,
@@ -1902,6 +2095,8 @@ impl DeltaSnapshot {
             shot_fx,
             ballistics,
             impacts,
+            credit_popups,
+            tactical_alerts,
         })
     }
 }

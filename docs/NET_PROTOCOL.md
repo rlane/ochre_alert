@@ -107,7 +107,7 @@ Authoritative gameplay order. The server validates entity ownership, credits, un
 | :--- | :---: | :--- |
 | `client_seq` | `u32` | Client-monotonic command sequence number |
 | `flags` | `u8` | Bit 0 (`0x01`): `NET_CMD_FLAG_SHIFT_QUEUE` |
-| `cmd_opcode` | `u8` | Sub-opcode (`0x01..=0x12`) |
+| `cmd_opcode` | `u8` | Sub-opcode (`0x01..=0x16`) |
 | `cmd_payload` | varies | Sub-opcode payload below |
 
 #### `NetCommand` Sub-Opcodes
@@ -131,6 +131,10 @@ Authoritative gameplay order. The server validates entity ownership, credits, un
 | `0x10` | `CancelQueue` | `building_id: u32`, `slot_index: u8` |
 | `0x11` | `CancelBuilding` | `building_id: u32` |
 | `0x12` | `SetRally` | `building_id: u32`, `x: f32`, `z: f32`, `target_entity_id: u32` (`0` if world point) |
+| `0x13` | `HoldFire` | `unit_ids: Vec<u32>`, `mode: u8` (`0=Toggle`, `1=Enable`, `2=Disable`; ABI `CommandType::HoldFire = 24`) |
+| `0x14` | `RepairUnit` | `engineer_ids: Vec<u32>`, `target_unit_id: u32` (Engineer field-repairs friendly Tank up to 50% HP; ABI `CommandType::RepairUnit = 25`) |
+| `0x15` | `RepairAtBuilding` | `unit_ids: Vec<u32>`, `building_id: u32` (`0` = nearest free Factory for Tanks / Helipad for Helicopters; docks for 100% HP repair/reload; ABI `CommandType::RepairAtBuilding = 26`) |
+| `0x16` | `EjectDocked` | `building_id: u32` (immediately ejects docked Tank/Helicopter from Factory/Helipad at current HP; ABI `CommandType::EjectDocked = 27`) |
 
 ### `0x04 TeamPing`
 | Field | Type | Description |
@@ -240,6 +244,8 @@ Sent every tick (or per interest tier) containing only FoW-culled creations, dir
 | `shot_fx` | `Vec<ShotFxEvent>` | `u16` count of one-shot small-arms tracers (FoW culled) |
 | `ballistics` | `Vec<FireBallisticEvent>` | `u16` count of ordnance spawn events (FoW culled) |
 | `impacts` | `Vec<ImpactEvent>` | `u16` count of impact/explosion events (FoW culled) |
+| `credit_popups` | `Vec<CreditPopupFxEvent>` *(optional trailing)* | `u16` count of floating credit award FX (`FX_KIND_CREDIT_POPUP = 5`, masked to owning player/team). Omitted together with `tactical_alerts` when both are empty (0 B overhead on routine ticks, backwards-compatible with legacy readers). |
+| `tactical_alerts` | `Vec<TacticalAlertFxEvent>` *(optional trailing)* | `u16` count of Space-jump tactical alert FX (`FX_KIND_TACTICAL_ALERT = 6`, masked to owning player/team). |
 
 ### `0x85 TeamPingBroadcast`
 Delivered ONLY to teammates (and omniscient spectators).
@@ -303,7 +309,7 @@ Delivered ONLY to teammates (and omniscient spectators).
 | `hull_heading` | `u8` | 1 B | `0..=255` |
 | `turret_heading` | `u8` | 1 B | `0..=255` |
 | `hp` | `u16` | 2 B | Exact rounded HP |
-| `flags` | `u16` | 2 B | Low 16 bits of ABI `UNIT_FLAG_*` (`UNIT_FLAG_SELECTED` cleared on wire) |
+| `flags` | `u16` | 2 B | Low 16 bits of ABI `UNIT_FLAG_*` (`UNIT_FLAG_SELECTED` cleared on wire; `UNIT_FLAG_HOLD_FIRE = 0x2000`, `UNIT_FLAG_LOF_BLOCKED = 0x4000`, and `UNIT_FLAG_DOCKED = 0x8000` are replicated for friendly/omniscient viewers and strictly masked to `0` for opposing teams; docked enemy units are never sent) |
 | `rocket_count` | `u8` | 1 B | `0..=8` for Helicopter (masked `0` for non-heli) |
 
 *(Total: 22 bytes on creation)*
@@ -332,9 +338,9 @@ Delivered ONLY to teammates (and omniscient spectators).
 | `pos_x`, `pos_z` | `u16 × 2` | 4 B | Center world X/Z |
 | `pos_y` | `i16` | 2 B | Base terrain elevation |
 | `hp` | `u16` | 2 B | Current HP (full `max_hp` for indestructible `OilDerrick`) |
-| `build_progress` | `u8` | 1 B | `0..=255` (`255 = 1.0` complete; for capturing `OilDerrick` in live vision, carries `capture_progress`) |
+| `build_progress` | `u8` | 1 B | `0..=255` (`255 = 1.0` complete; for capturing `OilDerrick` in live vision, carries `capture_progress`; for completed friendly/omniscient `Factory`/`Helipad` actively servicing a docked unit, carries live repair/reload progress `0..=255`, strictly masked to `255` for opposing teams) |
 | `garrison_count` | `u8` | 1 B | Multi-purpose auxiliary byte (`meta_packed >>> 24` in WASM ABI): **Civilian:** garrison count (masked to `0` for opposing teams unless revealed). **OilDerrick:** `capture_team` (`255` when idle or in Shroud). **Production (`Barracks`/`Factory`/`Helipad`):** active unit production progress `0..=255` (`round(ratio * 255)`) when `!BLDG_FLAG_UNDER_CONSTRUCTION && BLDG_FLAG_PRODUCING` for friendly/ally/omniscient viewers (**masked to `0` for opposing teams**). |
-| `flags` | `u16` | 2 B | ABI `BLDG_FLAG_*` (`BLDG_FLAG_PRODUCING = 0x0004` masked to `0` for opposing teams; `BLDG_FLAG_CAPTURING = 0x0040` for active OilDerrick capture in live vision; `BLDG_FLAG_SELECTED` cleared on wire) |
+| `flags` | `u16` | 2 B | ABI `BLDG_FLAG_*` (`BLDG_FLAG_PRODUCING = 0x0004`, `BLDG_FLAG_RELOADING_HELI = 0x0008`, and `BLDG_FLAG_REPAIRING_UNIT = 0x0080` masked to `0` for opposing teams; `BLDG_FLAG_CAPTURING = 0x0040` for active OilDerrick capture in live vision; `BLDG_FLAG_SELECTED` cleared on wire) |
 | `footprint_x`, `footprint_z` | `u8 × 2` | 2 B | Tile footprint |
 
 ### 6.4 `BuildingDelta` (5 + changed fields bytes)
@@ -357,9 +363,11 @@ Delivered ONLY to teammates (and omniscient spectators).
 - **`ShotFxEvent` (14 bytes):** `kind: u8` (`0=RifleTracer, 1=HeliGunTracer`), `team: u8`, `origin_x: u16`, `origin_y: i16`, `origin_z: u16`, `end_x: u16`, `end_y: i16`, `end_z: u16`.
 - **`FireBallisticEvent` (14 bytes):** `kind: u8` (`2=TankShell, 3=Bazooka, 4=HeliRocket`), `team: u8`, `origin_x: u16`, `origin_y: i16`, `origin_z: u16`, `vel_x: i16`, `vel_y: i16`, `vel_z: i16`.
 - **`ImpactEvent` (10 bytes):** `kind: u8` (`ProjectileKind` or `5=BuildingCollapse`, `6=UnitDeath`), `pos_x: u16`, `pos_y: i16`, `pos_z: u16`, `radius_q8: u8` (`radius * 16.0`), `flags: u8`.
+- **`CreditPopupFxEvent` (11 bytes, optional trailing in `DeltaSnapshot`):** `source: u8` (`0=ScrapSalvage`, `1=DerrickBounty`), `team: u8`, `player_id: u8`, `pos_x: u16`, `pos_y: i16`, `pos_z: u16`, `amount: u16` (rounded credit award). Strictly filtered to owning player / team (`viewer_team == OMNISCIENT_TEAM` or matching `team` and `player_id`).
+- **`TacticalAlertFxEvent` (9 bytes, optional trailing in `DeltaSnapshot`):** `alert_kind: u8` (`0=DerrickCaptured`, `1=EngineerRespawned`, `2=BuildingUnderAttack`, `3=UnitUnderAttack`), `team: u8`, `player_id: u8` (`0..=31` or `255` team-wide), `pos_x: u16`, `pos_y: i16`, `pos_z: u16`. Strictly filtered to owning player / team.
 
 ### 6.8 `PlayerEconomyState` (16 bytes)
-- `player_id: u8`, `team_id: u8`, `credits: u32`, `income_per_sec: u16` (fixed-point `* 10`, e.g. `100` = `10.0/s`), `unit_count: u16`, `unit_cap: u16`, `engineer_respawn_ticks: u16`, `building_count: u8`, `alive: bool`.
+- `player_id: u8`, `team_id: u8`, `credits: u32`, `income_per_sec: u16` (fixed-point `* 10`, e.g. `100` = `10.0/s`), `unit_count: u16` (weighted supply used: live + queued; Engineer=1, Infantry=1, Tank=3, Helicopter=4), `unit_cap: u16` (weighted supply cap: `120` for `<=4`/team, `100` for `5–8`/team, `90` for `>8`/team), `engineer_respawn_ticks: u16`, `building_count: u8`, `alive: bool`.
 
 ### 6.9 `BuildingQueueState` (6 + queue_len bytes)
 - `building_id: u32`, `progress_q8: u8`, `queue: Vec<u8>` (`u8` count of `UnitKind` values).
@@ -369,11 +377,12 @@ Delivered ONLY to teammates (and omniscient spectators).
 ## 7. Security, Fog-of-War Anti-Leakage & Interest Tiers
 
 1. **Zero Hidden-Unit Leakage:** Before delta encoding, `rts-server` filters every entity through `FowFilter`:
-   - Enemy units are excluded unless their tile is `FowState::Visible (2)` for the viewer's team AND they are neither `UNIT_FLAG_GARRISONED` nor unrevealed `UNIT_FLAG_STEALTH`.
+   - Enemy units are excluded unless their tile is `FowState::Visible (2)` for the viewer's team AND they are neither `UNIT_FLAG_GARRISONED`, `UNIT_FLAG_DOCKED`, nor unrevealed `UNIT_FLAG_STEALTH`. Private enemy stance flags (`UNIT_FLAG_HOLD_FIRE`, `UNIT_FLAG_LOF_BLOCKED`, `UNIT_FLAG_DOCKED`) are masked to `0`.
    - Enemy civilian-building `garrison_count` is masked to `0` unless friendly or explicitly revealed.
+   - Enemy production buildings have `BLDG_FLAG_PRODUCING`, `BLDG_FLAG_RELOADING_HELI`, `BLDG_FLAG_REPAIRING_UNIT`, `garrison_count` (production progress), and completed `build_progress` (docked repair/reload progress) strictly masked so enemy production and vehicle repair states never leak.
    - Scrap piles are excluded unless their tile is `FowState::Visible (2)` for the viewer's team.
    - Unexplored buildings (`FowState::Unexplored`) are never sent; buildings in `Shroud` only reflect last-seen state (no live HP/build updates).
-   - Ballistic FX events are culled unless friendly or origin/impact lies within `FowState::Visible (2)`.
+   - Ballistic FX events are culled unless friendly or origin/impact lies within `FowState::Visible (2)`. Credit popups (`FX_KIND_CREDIT_POPUP`) and tactical alerts (`FX_KIND_TACTICAL_ALERT`) are strictly masked to the owning player/team (or omniscient spectator).
 2. **Interest / Priority Tiers:**
    - **Tier 0 (Full 20 Hz):** All newly created/destroyed visible entities, all visible enemy entities, all friendly entities inside the client's `CameraInterest` bounds (+8-tile margin), and any entity actively shooting or taking HP/flag/rocket changes.
    - **Tier 1 (Reduced ~6.7 Hz, every 3rd tick):** Off-screen friendly units whose only change is routine movement. Unsent updates remain dirty until flushed so client state never drifts.
