@@ -114,6 +114,7 @@ declare global {
       loadScenario: (name: string) => Promise<boolean>;
       loadCheckpoint: (bytes: Uint8Array | number[]) => Promise<boolean>;
       saveCheckpoint: () => Promise<number[] | null>;
+      loadBugReportJson: (jsonStr: string) => Promise<boolean>;
       setPaused: (paused: boolean) => Promise<void>;
       isPaused: () => boolean;
       stepTicks: (count: number) => Promise<number>;
@@ -412,6 +413,49 @@ async function bootstrap(): Promise<void> {
     sceneRenderer.rebuildTerrain();
     input.jumpToHomeBase(true);
     hud.showToast('Loaded .oastate replay checkpoint', 'info');
+    return true;
+  };
+
+  const loadBugReportJson = async (jsonStr: string): Promise<boolean> => {
+    netClient.disconnect(true);
+    sim.telemetry.winnerTeam = null;
+    input.clearControlGroups();
+    const ok = await sim.loadBugReportState(jsonStr);
+    if (!ok) return false;
+    let parsed: {
+      local_player_id?: number;
+      local_team_id?: number;
+      client_meta?: {
+        camera?: { targetX?: number; targetZ?: number; frustumHalfH?: number };
+        ui?: { fowEnabled?: boolean; omniscientView?: boolean };
+      };
+    } | null = null;
+    try {
+      parsed = JSON.parse(jsonStr);
+    } catch {
+      parsed = null;
+    }
+    if (typeof parsed?.local_player_id === 'number') {
+      sim.localPlayerId = parsed.local_player_id;
+    }
+    if (typeof parsed?.local_team_id === 'number') {
+      sim.localTeamId = parsed.local_team_id;
+    }
+    sceneRenderer.omniscientView = Boolean(parsed?.client_meta?.ui?.omniscientView ?? false);
+    sceneRenderer.fowOverlay.enabled = parsed?.client_meta?.ui?.fowEnabled ?? true;
+    sceneRenderer.rebuildTerrain();
+    const cam = parsed?.client_meta?.camera;
+    if (
+      cam &&
+      typeof cam.frustumHalfH === 'number' &&
+      typeof cam.targetX === 'number' &&
+      typeof cam.targetZ === 'number'
+    ) {
+      sceneRenderer.isoCamera.setZoomImmediate(cam.frustumHalfH, cam.targetX, cam.targetZ);
+    } else {
+      input.jumpToHomeBase(true);
+    }
+    lastRenderMs = 0;
     return true;
   };
 
@@ -943,6 +987,7 @@ async function bootstrap(): Promise<void> {
       const b = await sim.saveCheckpoint();
       return b ? Array.from(b) : null;
     },
+    loadBugReportJson,
     setPaused: (paused: boolean) => {
       lastRenderMs = 0;
       sfx.setPaused(paused);

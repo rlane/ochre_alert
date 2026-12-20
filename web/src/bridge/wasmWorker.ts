@@ -29,7 +29,8 @@ export type WorkerInboundMessage =
   | { type: 'get_pathing_telemetry'; reqId: number }
   | { type: 'reset_motion_metrics'; reqId: number }
   | { type: 'preview_formation_slots'; reqId: number; x0: number; z0: number; x1: number; z1: number }
-  | { type: 'export_bug_report'; reqId: number; clientMetaJson: string };
+  | { type: 'export_bug_report'; reqId: number; clientMetaJson: string }
+  | { type: 'load_bug_report'; reqId: number; json: string };
 
 export type WorkerOutboundMessage =
   | {
@@ -109,6 +110,7 @@ interface WasmSimBridgeInstance {
   ai_catalog_json?(): string;
   active_bot_profiles_json?(): string;
   export_bug_report_json?(clientMetaJson: string): string;
+  load_bug_report_state?(json: string): void;
   start_skirmish_with_bots?(
     seed: number,
     playerCount: number,
@@ -408,6 +410,28 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         reqId: data.reqId,
         ok: true,
         json,
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'load_bug_report') {
+      if (typeof activeSim.load_bug_report_state !== 'function') {
+        throw new Error('load_bug_report_state not exported by current WASM binary');
+      }
+      activeSim.load_bug_report_state(data.json);
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
+        memoryBuffer: activeMemory.buffer as unknown as SharedArrayBuffer,
+        frontIndex: activeSim.front_buffer_index(),
+        ptrs: readPointers(activeSim, activeMemory.buffer),
+        tick: readTick(activeSim, activeMemory.buffer),
+        mapFeaturesJson:
+          typeof activeSim.map_features_json === 'function'
+            ? activeSim.map_features_json()
+            : undefined,
+        activeBotProfilesJson:
+          typeof activeSim.active_bot_profiles_json === 'function'
+            ? activeSim.active_bot_profiles_json()
+            : undefined,
       } satisfies WorkerOutboundMessage);
     } else if (data.type === 'reset_motion_metrics') {
       if (typeof activeSim.reset_motion_metrics === 'function') {

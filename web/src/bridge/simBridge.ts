@@ -148,6 +148,7 @@ interface DirectWasmSim {
   ai_catalog_json?(): string;
   active_bot_profiles_json?(): string;
   export_bug_report_json?(clientMetaJson: string): string;
+  load_bug_report_state?(json: string): void;
   start_skirmish_with_bots?(
     seed: number,
     playerCount: number,
@@ -752,6 +753,7 @@ export class SimBridge {
       | { type: 'reset_motion_metrics' }
       | { type: 'preview_formation_slots'; x0: number; z0: number; x1: number; z1: number }
       | { type: 'export_bug_report'; clientMetaJson: string }
+      | { type: 'load_bug_report'; json: string }
   ): Promise<Extract<WorkerOutboundMessage, { type: 'rpc_result' }>> {
     if (!this.worker) {
       return Promise.resolve({
@@ -957,6 +959,60 @@ export class SimBridge {
       return this.directWasmSim.export_bug_report_json(metaJson);
     }
     return null;
+  }
+
+  public async loadBugReportState(json: string): Promise<boolean> {
+    this.detachExternalMode();
+    if (this.worker) {
+      const res = await this.sendWorkerRpc({ type: 'load_bug_report', json });
+      if (!res.ok) {
+        const msg = res.error ?? 'WASM load_bug_report_state failed';
+        console.error('[WASM_RPC_ERROR] load_bug_report_state:', msg);
+        throw new Error(msg);
+      }
+      this.selectedCount = 0;
+      this.clearSelectedBuildingsLocal();
+      this.playerOrderTargets.clear();
+      this.buildingQueues.clear();
+      this.buildingRallyPoints.clear();
+      this.syncHudFromAbiV2();
+      this.refreshSelectedCache();
+      return true;
+    }
+    if (
+      this.directWasmSim &&
+      this.directWasmMemory &&
+      typeof this.directWasmSim.load_bug_report_state === 'function'
+    ) {
+      this.directWasmSim.load_bug_report_state(json);
+      const buf = this.directWasmMemory.buffer;
+      const isShared =
+        typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+      this.bindWasmViews(
+        buf,
+        isShared,
+        this.directWasmSim.front_buffer_index(),
+        this.readDirectWasmPointers(this.directWasmSim, buf)
+      );
+      this.cachedMapFeatures =
+        typeof this.directWasmSim.map_features_json === 'function'
+          ? parseMapFeaturesJson(this.directWasmSim.map_features_json()) ?? emptyMapFeatures()
+          : emptyMapFeatures();
+      if (typeof this.directWasmSim.active_bot_profiles_json === 'function') {
+        this.cachedActiveBotProfiles = parseActiveBotProfilesJson(
+          this.directWasmSim.active_bot_profiles_json()
+        );
+      }
+      this.selectedCount = 0;
+      this.clearSelectedBuildingsLocal();
+      this.playerOrderTargets.clear();
+      this.buildingQueues.clear();
+      this.buildingRallyPoints.clear();
+      this.syncHudFromAbiV2();
+      this.refreshSelectedCache();
+      return true;
+    }
+    return false;
   }
 
   public async resetMotionMetrics(): Promise<void> {
