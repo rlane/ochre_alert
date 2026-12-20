@@ -98,6 +98,7 @@ impl CompetitorBot for Competitor {
             &self.memory.remembered_enemy_kinds,
             self.genome.under_attack_radius,
             self.memory.recent_enemy_inf_peak,
+            self.memory.advancing_rush_active(tick),
         );
 
         let mut prioritized_cmds: Vec<(CommandPriority, PlayerCommand)> = Vec::new();

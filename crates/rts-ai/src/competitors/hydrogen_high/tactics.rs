@@ -56,6 +56,7 @@ pub struct TacticalMemory {
     pub wave_regroup_until_tick: u32,
     pub recent_enemy_inf_peak: usize,
     pub recent_enemy_inf_tick: u32,
+    pub recent_advancing_inf_tick: u32,
     pub t2_online_tick: Option<u32>,
     /// Cooldown tick per unit ID to avoid spamming redundant orders every tick.
     pub last_order_tick: BTreeMap<u32, u32>,
@@ -259,74 +260,66 @@ impl TacticalMemory {
                 .enemy_units
                 .iter()
                 .any(|e| matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter));
-        let confirmed_inf_rush = !enemy_has_t2_now
-            && (live_enemy_inf >= 8
-                || live_enemy_inf_mid_or_home >= 6
-                || (near_home_hostiles >= 3 && !near_home_heavy));
         let my_inf_alive_cnt = obs
             .my_units
             .iter()
             .filter(|u| u.kind == UnitKind::Infantry)
             .count();
+        let own_bldg_hit = obs
+            .my_buildings
+            .iter()
+            .any(|b| b.is_complete() && b.hp < b.max_hp * 0.92);
+        let advancing_rush_now = !enemy_has_t2_now
+            && (live_enemy_inf_mid_or_home >= 4
+                || (near_home_hostiles >= 5 && !near_home_heavy)
+                || (own_bldg_hit && near_home_hostiles >= 2));
+        let confirmed_inf_rush = advancing_rush_now
+            || (!enemy_has_t2_now
+                && obs.tick < 3000
+                && (live_enemy_inf >= 9 || (live_enemy_inf >= 7 && live_enemy_eng <= 1)));
         let enemies_within_70 = obs
             .enemy_units
             .iter()
             .any(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, hx, hz) < 70.0 * 70.0);
         if enemy_has_t2_now {
             self.recent_enemy_inf_peak = 0;
+            self.recent_advancing_inf_tick = 0;
+        } else if advancing_rush_now {
+            let latch_val = live_enemy_inf.max(live_enemy_inf_mid_or_home + 3).max(8);
+            if latch_val >= self.recent_enemy_inf_peak {
+                self.recent_enemy_inf_peak = latch_val;
+            }
+            self.recent_enemy_inf_tick = obs.tick;
+            self.recent_advancing_inf_tick = obs.tick;
         } else if confirmed_inf_rush {
-            let latch_val = live_enemy_inf.max(live_enemy_inf_mid_or_home + 2).max(8);
+            let latch_val = live_enemy_inf.max(7);
             if latch_val >= self.recent_enemy_inf_peak {
                 self.recent_enemy_inf_peak = latch_val;
                 self.recent_enemy_inf_tick = obs.tick;
             }
         } else if self.recent_enemy_inf_peak > 0
-            && (obs.tick.saturating_sub(self.recent_enemy_inf_tick) > 1000
+            && ((!self.advancing_rush_active(obs.tick)
+                && !enemies_within_70
+                && obs.tick.saturating_sub(self.recent_enemy_inf_tick) > 250)
+                || obs.tick.saturating_sub(self.recent_enemy_inf_tick) > 900
                 || (!enemies_within_70
                     && my_inf_alive_cnt >= 9
-                    && obs.tick.saturating_sub(self.recent_enemy_inf_tick) > 400))
+                    && obs.tick.saturating_sub(self.recent_enemy_inf_tick) > 350))
         {
             self.recent_enemy_inf_peak = 0;
         }
 
-        let own_bldg_hit = obs
-            .my_buildings
-            .iter()
-            .any(|b| b.is_complete() && b.hp < b.max_hp * 0.92);
         let home_under_attack = near_home_hostiles >= 2 || near_home_heavy || own_bldg_hit;
         let has_t2_early = obs
             .my_buildings
             .iter()
             .any(|b| matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad) && b.is_complete());
-        if has_t2_early || obs.tick >= 4200 {
+        if has_t2_early || enemy_has_t2_now || obs.tick >= 2600 {
             self.observer_unit_id = None;
         }
 
-        // Observer #1 goes out IMMEDIATELY on Infantry #1 (t~34s) to spot 2-min rushes by t=70s!
-        if !has_t2_early
-            && obs.tick < 3400
-            && self.observer_unit_id.is_none()
-            && !home_under_attack
-            && self.recent_enemy_inf_peak < 7
-            && my_inf_alive_cnt >= 1
-        {
-            if let Some(obs_inf) = obs
-                .my_units
-                .iter()
-                .filter(|u| {
-                    u.kind == UnitKind::Infantry
-                        && !u.is_garrisoned()
-                        && !u.is_fortified()
-                        && self.scout_unit_id != Some(u.id)
-                        && !self.committed_attackers.contains(&u.id)
-                })
-                .min_by(|a, b| dist_sq(a.x, a.z, opp_x, opp_z).total_cmp(&dist_sq(b.x, b.z, opp_x, opp_z)))
-            {
-                self.observer_unit_id = Some(obs_inf.id);
-            }
-        }
-        // Scout #1 goes out on Infantry #2 (t~38s) to uncover own-half natural Oil Derricks, then spot for Tanks
-        if self.scout_unit_id.is_none() && !home_under_attack && self.recent_enemy_inf_peak < 7 {
+        // Scout #1 goes out IMMEDIATELY on Infantry #1 (t~32s) to reveal all own-half natural Derricks!
+        if self.scout_unit_id.is_none() && !home_under_attack && !self.advancing_rush_active(obs.tick) {
             let inf_list: Vec<&ObservedUnit> = obs
                 .my_units
                 .iter()
@@ -348,6 +341,31 @@ impl TacticalMemory {
                 {
                     self.scout_unit_id = Some(scout.id);
                 }
+            }
+        }
+        // Observer #1 goes out on Infantry #2 (~t=35s) once to cover the main enemy lane & recall at t=130s/enemy T2!
+        if !has_t2_early
+            && !enemy_has_t2_now
+            && obs.tick < 1100
+            && self.observer_unit_id.is_none()
+            && self.scout_unit_id.is_some()
+            && !home_under_attack
+            && !self.advancing_rush_active(obs.tick)
+            && my_inf_alive_cnt >= 2
+        {
+            if let Some(obs_inf) = obs
+                .my_units
+                .iter()
+                .filter(|u| {
+                    u.kind == UnitKind::Infantry
+                        && !u.is_garrisoned()
+                        && !u.is_fortified()
+                        && self.scout_unit_id != Some(u.id)
+                        && !self.committed_attackers.contains(&u.id)
+                })
+                .min_by(|a, b| dist_sq(a.x, a.z, opp_x, opp_z).total_cmp(&dist_sq(b.x, b.z, opp_x, opp_z)))
+            {
+                self.observer_unit_id = Some(obs_inf.id);
             }
         }
 
@@ -460,9 +478,9 @@ impl TacticalMemory {
                 || (near_cap && reserve_power >= 4)
                 || (waited_long && reserve_tanks >= 2 && reserve_power >= 14)
         } else if !enemy_has_armor && !enemy_has_air && has_factory {
-            // Against pure Infantry rushes, push decisively as soon as 2 Tanks + 4 Inf are ready!
+            // Early 2-Tank + 4-Inf mid-map/Derrick contest wave before enemy armor appears!
             (ally_under_attack && reserve_power >= 3)
-                || reserve_tanks >= 2
+                || (reserve_tanks >= 2 && reserve_power >= 10)
                 || (committed_tanks_alive >= 2 && reserve_power >= 4)
                 || (near_cap && reserve_power >= 3)
         } else {
@@ -660,6 +678,11 @@ impl TacticalMemory {
         self.home_pos
             .unwrap_or((obs.map_width as f32 * 0.5, obs.map_height as f32 * 0.5))
     }
+
+    #[inline]
+    pub fn advancing_rush_active(&self, tick: u32) -> bool {
+        self.recent_advancing_inf_tick > 0 && tick.saturating_sub(self.recent_advancing_inf_tick) <= 280
+    }
 }
 
 /// Runs Engineer micro: construction, defensive repair priority, Oil Derrick capture, safe 50% scrap salvage, auto-mode.
@@ -820,12 +843,14 @@ pub fn micro_engineers(
             continue;
         }
 
-        // Recall ANY pre-Factory Engineer away from home (walking OR working on a Derrick) once
-        // Factory credits reach 1760cr (unless >= 80% done) or rush alarm fires, so 2 Engineers ALWAYS build Factory 1.7x!
+        // Travel-time dynamic Engineer recall so 2 Engineers ALWAYS build Factory 1.7x regardless of Derrick distance,
+        // and NEVER recall Derrick Engineers merely for fake-rush Infantry sitting at the enemy's own base!
+        let eng_home_d = dist_sq(eng.x, eng.z, home_x, home_z).sqrt();
+        let recall_credits = (2200.0 - ((eng_home_d / 3.6) + 5.0) * 13.0).clamp(1400.0, 1920.0);
         let near_factory_dispatch = !has_t2_complete
             && obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Barracks)
             && !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory)
-            && obs.economy.credits >= 1760.0;
+            && obs.economy.credits >= recall_credits;
         let working_on_home = dist_sq(eng.x, eng.z, home_x, home_z) <= 22.0 * 22.0;
         let finishing_derrick = eng.is_working()
             && obs.oil_derricks.iter().any(|d| {
@@ -835,7 +860,8 @@ pub fn micro_engineers(
                     && d.garrison_count == obs.team_id
                     && d.build_progress >= 0.80
             });
-        if (near_factory_dispatch || intel.inf_rush_detected || mem.recent_enemy_inf_peak >= 7)
+        let real_rush_recall = intel.advancing_rush || intel.attackers_near_home >= 3;
+        if (near_factory_dispatch || real_rush_recall)
             && away_from_home
             && !working_on_home
             && (!near_factory_dispatch || !finishing_derrick)
@@ -951,8 +977,8 @@ pub fn micro_engineers(
             }
         }
 
-        // 3. Reclaim visible 50% scrap whenever safe (avoid feeding Engineers into active enemy fire!)
-        let scrap_r2 = genome.scrap_search_radius * genome.scrap_search_radius;
+        // 3. Reclaim visible 50% scrap whenever safe OR actively escorted by stronger friendly army!
+        let scrap_r2 = genome.scrap_search_radius.max(135.0).powi(2);
         let best_scrap = obs
             .visible_scrap
             .iter()
@@ -964,18 +990,48 @@ pub fn micro_engineers(
                 if d2 > scrap_r2 {
                     return false;
                 }
-                let mx = (eng.x + s.x) * 0.5;
-                let mz = (eng.z + s.z) * 0.5;
-                let danger_unit = obs.enemy_units.iter().any(|e| {
-                    e.kind != UnitKind::Engineer
-                        && (dist_sq(e.x, e.z, s.x, s.z) < 21.0 * 21.0
-                            || dist_sq(e.x, e.z, mx, mz) < 16.0 * 16.0)
-                });
                 let near_enemy_bldg = obs
                     .enemy_buildings
                     .iter()
                     .any(|b| b.kind.is_production() && dist_sq(b.x, b.z, s.x, s.z) < 18.0 * 18.0);
-                !danger_unit && !near_enemy_bldg
+                if near_enemy_bldg {
+                    return false;
+                }
+                let mut fr_pow = 0.0_f32;
+                for a in obs.my_units.iter().chain(obs.ally_units.iter()) {
+                    if a.kind != UnitKind::Engineer && dist_sq(a.x, a.z, s.x, s.z) < 22.0 * 22.0 {
+                        fr_pow += match a.kind {
+                            UnitKind::Tank => 3.5,
+                            UnitKind::Helicopter => 3.0,
+                            _ => 1.0,
+                        };
+                    }
+                }
+                let mut en_pow = 0.0_f32;
+                let mut point_blank = false;
+                for e in &obs.enemy_units {
+                    if e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, s.x, s.z) < 23.0 * 23.0 {
+                        en_pow += match e.kind {
+                            UnitKind::Tank => 3.5,
+                            UnitKind::Helicopter => 3.0,
+                            _ => 1.0,
+                        };
+                        if dist_sq(e.x, e.z, s.x, s.z) < 12.5 * 12.5 {
+                            point_blank = true;
+                        }
+                    }
+                }
+                let mx = (eng.x + s.x) * 0.5;
+                let mz = (eng.z + s.z) * 0.5;
+                let mid_ambush = fr_pow < 3.5
+                    && obs.enemy_units.iter().any(|e| {
+                        e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, mx, mz) < 15.0 * 15.0
+                    });
+                let escorted_safe = !point_blank
+                    && fr_pow >= 4.0
+                    && fr_pow >= en_pow * 1.55;
+                let clear = en_pow == 0.0 && !mid_ambush;
+                clear || escorted_safe
             })
             .min_by(|a, b| {
                 let sa = dist_sq(eng.x, eng.z, a.x, a.z) / (a.credit_value.max(20) as f32);
@@ -1003,11 +1059,10 @@ pub fn micro_engineers(
             continue;
         }
 
-        // 3b. Unblocked Pre-Factory 2-Engineer Co-op & Post-Factory Oil Derrick Capture:
-        //     - Pre-Factory: both Engineers co-op capture close safe home-half Derricks (<= 74t, < 1740cr)
-        //       whenever no rush is active (recalls at >= 1760cr for guaranteed <=245s 1.7x Factory!).
-        //     - Post-Factory: keep 2 Engineers (eng_idx < 2) on combat repair & 600+cr Tank scrap;
-        //       3rd Engineer (eng_idx >= 2, >= 1 Tank) captures <= 105t Derricks!
+        // 3b. Half-Map Geometry Oil Derrick Capture (zero fixed 74t/105t radius blind spots!):
+        //     - Pre-Factory: co-op capture any safe own-half Derrick (d_home <= d_opp * 1.02) whenever
+        //       credits remain below the travel-time cutoff and no rush actually crosses midfield!
+        //     - Post-Factory: 3rd Engineer (eng_idx >= 2, >= 1 Tank) captures own-half/neutral Derricks.
         let has_barracks = obs
             .my_buildings
             .iter()
@@ -1016,10 +1071,8 @@ pub fn micro_engineers(
             && !has_t2_complete
             && mem.pending_build.is_none()
             && !obs.my_buildings.iter().any(|b| !b.is_complete())
-            && obs.economy.credits < 1740.0
             && !home_bldg_critical
-            && !intel.inf_rush_detected
-            && mem.recent_enemy_inf_peak < 7
+            && !intel.advancing_rush
             && intel.attackers_near_home == 0;
         let post_factory_derrick_ok = has_t2_complete
             && tank_alive_cnt >= 1
@@ -1027,7 +1080,11 @@ pub fn micro_engineers(
             && !home_bldg_critical
             && intel.attackers_near_home == 0;
         if pre_factory_derrick_ok || post_factory_derrick_ok {
-            let max_d_r = if pre_factory_derrick_ok { 74.0 } else { 105.0 };
+            let w = obs.map_width as f32;
+            let h = obs.map_height as f32;
+            let opp_x = (w - home_x).clamp(12.0, w - 12.0);
+            let opp_z = (h - home_z).clamp(12.0, h - 12.0);
+            let opp_mult2 = if pre_factory_derrick_ok { 1.04 } else { 1.12 };
             let max_per_d = if pre_factory_derrick_ok { 2 } else { 1 };
             let best_derrick = obs
                 .oil_derricks
@@ -1036,8 +1093,17 @@ pub fn micro_engineers(
                     if d.team == obs.team_id {
                         return false;
                     }
-                    if dist_sq(home_x, home_z, d.x, d.z) > max_d_r * max_d_r {
+                    let d2h = dist_sq(home_x, home_z, d.x, d.z);
+                    let d2o = dist_sq(opp_x, opp_z, d.x, d.z);
+                    if d2h > d2o * opp_mult2 {
                         return false;
+                    }
+                    if pre_factory_derrick_ok {
+                        let dh = d2h.sqrt();
+                        let start_cutoff = (2150.0 - ((dh / 3.6) + 10.0) * 12.0).clamp(1350.0, 1850.0);
+                        if obs.economy.credits >= start_cutoff {
+                            return false;
+                        }
                     }
                     if claimed_derricks.get(&d.id).copied().unwrap_or(0) >= max_per_d {
                         return false;
@@ -1193,7 +1259,9 @@ pub fn micro_infantry(
         .my_buildings
         .iter()
         .any(|b| matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad) && b.is_complete())
-        && (intel.inf_rush_detected || mem.recent_enemy_inf_peak >= 7);
+        && (intel.advancing_rush
+            || intel.attackers_near_home >= 3
+            || (obs.tick < 2600 && mem.recent_enemy_inf_peak >= 8));
     let enemy_air_now = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Helicopter);
     let mut fortified_count = infantry
         .iter()
@@ -1210,16 +1278,19 @@ pub fn micro_infantry(
 
     let mut attack_group: Vec<u32> = Vec::new();
     let mut staging_group: Vec<u32> = Vec::new();
+    let mut retreat_group: Vec<u32> = Vec::new();
     let mut fortify_on: Vec<u32> = Vec::new();
     let mut fortify_urgent: Vec<u32> = Vec::new();
     let mut fortify_off: Vec<u32> = Vec::new();
     let mut garrison_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     let mut inf_attack_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let regroup_active = obs.tick < mem.wave_regroup_until_tick;
 
     for inf in &infantry {
         let is_scout = mem.scout_unit_id == Some(inf.id);
         let is_observer = mem.observer_unit_id == Some(inf.id);
         let is_attacker = mem.is_attacker(inf.id);
+        let is_forward_inf = is_attacker || dist_sq(inf.x, inf.z, home_x, home_z) > 42.0 * 42.0;
         let inf_last = mem.last_order_tick.get(&inf.id).copied().unwrap_or(0);
         let inf_since = obs.tick.saturating_sub(inf_last);
 
@@ -1235,14 +1306,14 @@ pub fn micro_infantry(
             .map(|e| dist_sq(inf.x, inf.z, e.x, e.z))
             .min_by(f32::total_cmp);
 
-        // 0a. Pre-T2 Enemy-Base Perimeter Observer: hovers ~28t from mirrored enemy base (<48t)
-        //     to spot early rushes & tax rush launches, kiting <18t threats back to 23t!
+        // 0a. Pre-T2 Enemy-Base Perimeter Observer: flanked ±1.05 rad off enemy lane (~27.5t from opp),
+        //     kiting <18.5t threats to 23.5t so it survives until t=130s!
         if is_observer {
             if inf_since >= 18 {
                 let close_threat = obs
                     .enemy_units
                     .iter()
-                    .filter(|e| e.kind != UnitKind::Engineer && dist_sq(inf.x, inf.z, e.x, e.z) < 18.0 * 18.0)
+                    .filter(|e| e.kind != UnitKind::Engineer && dist_sq(inf.x, inf.z, e.x, e.z) < 18.5 * 18.5)
                     .min_by(|a, b| {
                         dist_sq(inf.x, inf.z, a.x, a.z).total_cmp(&dist_sq(inf.x, inf.z, b.x, b.z))
                     });
@@ -1250,8 +1321,8 @@ pub fn micro_infantry(
                     let dx = inf.x - threat.x;
                     let dz = inf.z - threat.z;
                     let d = (dx * dx + dz * dz).sqrt().max(0.5);
-                    let rx = (threat.x + (dx / d) * 23.0).clamp(5.0, obs.map_width as f32 - 5.0);
-                    let rz = (threat.z + (dz / d) * 23.0).clamp(5.0, obs.map_height as f32 - 5.0);
+                    let rx = (threat.x + (dx / d) * 23.5).clamp(5.0, obs.map_width as f32 - 5.0);
+                    let rz = (threat.z + (dz / d) * 23.5).clamp(5.0, obs.map_height as f32 - 5.0);
                     let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Infantry, rx, rz, 6);
                     out_cmds.push((
                         CommandPriority::CriticalSurvival,
@@ -1271,8 +1342,8 @@ pub fn micro_infantry(
                     let dx = home_x - opp_x;
                     let dz = home_z - opp_z;
                     let d = (dx * dx + dz * dz).sqrt().max(1.0);
-                    let rx = (opp_x + (dx / d) * 28.0).clamp(10.0, w - 10.0);
-                    let rz = (opp_z + (dz / d) * 28.0).clamp(10.0, h - 10.0);
+                    let rx = (opp_x + (dx / d) * 26.5).clamp(10.0, w - 10.0);
+                    let rz = (opp_z + (dz / d) * 26.5).clamp(10.0, h - 10.0);
                     let (ox, oz) = prefer_forest_or_passable(obs, rx, rz, 6);
                     if dist_sq(inf.x, inf.z, ox, oz) > 6.0 * 6.0 {
                         out_cmds.push((
@@ -1409,10 +1480,19 @@ pub fn micro_infantry(
         if inf.is_fortified() || inf.is_fortifying() {
             let enemy_nearby = nearest_enemy_d2.is_some_and(|d2| d2 < 27.0 * 27.0);
             let near_home = dist_sq(inf.x, inf.z, home_x, home_z) < 28.0 * 28.0;
-            let should_advance = !enemy_nearby && (is_attacker || !near_home);
+            let should_advance =
+                (regroup_active && is_forward_inf) || (!enemy_nearby && (is_attacker || !near_home));
             if should_advance && !inf.is_fortifying() {
                 fortify_off.push(inf.id);
                 fortified_count = fortified_count.saturating_sub(1);
+            }
+            continue;
+        }
+
+        // Sync forward Infantry retreat with wave_regroup_until_tick so Tanks never strand them!
+        if regroup_active && is_forward_inf {
+            if inf_since >= 12 {
+                retreat_group.push(inf.id);
             }
             continue;
         }
@@ -1627,6 +1707,20 @@ pub fn micro_infantry(
         ));
     }
 
+    if !retreat_group.is_empty() {
+        let (sx, sz) = mem.staging_point(obs, genome.staging_dist.min(16.0));
+        out_cmds.push((
+            CommandPriority::CriticalSurvival,
+            PlayerCommand::Move {
+                player_id: obs.player_id,
+                unit_ids: retreat_group,
+                x: sx,
+                z: sz,
+                shift_queue: false,
+            },
+        ));
+    }
+
     if !attack_group.is_empty() {
         let (tx, tz) = pick_ground_combat_target(obs, mem, genome, false, true);
         mem.last_inf_group_cmd_tick = obs.tick;
@@ -1730,9 +1824,18 @@ pub fn micro_tanks(
     let mut tank_attack_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     let mut eng_snipe_counts: BTreeMap<u32, usize> = BTreeMap::new();
 
-    // Coordinated Tank-duel focus target across <= 23.0 tiles (lowest HP first)
-    let tank_all_ids: Vec<u32> = tanks.iter().map(|t| t.id).collect();
-    let (tcx, tcz) = unit_group_centroid(&tanks, &tank_all_ids, home_x, home_z);
+    // Coordinated Tank-duel focus target across frontline Tanks <= 23.0 tiles (lowest HP first)
+    let fwd_tank_ids: Vec<u32> = tanks
+        .iter()
+        .filter(|t| mem.is_attacker(t.id) || dist_sq(t.x, t.z, home_x, home_z) > 34.0 * 34.0)
+        .map(|t| t.id)
+        .collect();
+    let focus_ids = if fwd_tank_ids.is_empty() {
+        tanks.iter().map(|t| t.id).collect()
+    } else {
+        fwd_tank_ids
+    };
+    let (tcx, tcz) = unit_group_centroid(&tanks, &focus_ids, home_x, home_z);
     let shared_focus_tank = obs
         .enemy_units
         .iter()
@@ -2092,7 +2195,10 @@ pub fn micro_tanks(
             if target.kind == UnitKind::Engineer {
                 *eng_snipe_counts.entry(target.id).or_insert(0) += 1;
             }
-            if (!tank.is_busy && tank_since >= 25) || tank_since >= 65 {
+            let fast_switch = shared_focus_tank.is_some_and(|ft| ft.id == target.id)
+                && target.hp < target.max_hp * 0.55
+                && tank_since >= 35;
+            if (!tank.is_busy && tank_since >= 25) || fast_switch || tank_since >= 58 {
                 tank_attack_batches
                     .entry(target.id)
                     .or_default()
@@ -2327,19 +2433,6 @@ pub fn micro_tanks(
                         },
                     ));
                 }
-            } else if staging_tanks.len() >= 2 && d >= 15.5 && clear_of_base {
-                out_cmds.push((
-                    CommandPriority::ArmyMovement,
-                    PlayerCommand::FormationMove {
-                        player_id: obs.player_id,
-                        unit_ids: staging_tanks,
-                        center_x: fx,
-                        center_z: fz,
-                        facing_rad: facing,
-                        spacing: genome.formation_spacing_tank.max(4.6),
-                        shift_queue: false,
-                    },
-                ));
             } else if d < 15.5 && clear_of_base {
                 // Too close to enemy Bazookas/Tanks: back off to 20.5 standoff instead of raw-Move dive!
                 out_cmds.push((
@@ -2922,20 +3015,23 @@ fn own_half_derrick_scout_waypoint(
     if has_t2 || obs.tick >= 2600 {
         return None;
     }
-    let natural_found = obs
-        .oil_derricks
-        .iter()
-        .any(|d| dist_sq(home_x, home_z, d.x, d.z) <= 95.0 * 95.0);
-    if natural_found {
-        return None;
-    }
     let w = obs.map_width as f32;
     let h = obs.map_height as f32;
     let cx = w * 0.5;
     let cz = h * 0.5;
     let opp_x = (w - home_x).clamp(12.0, w - 12.0);
     let opp_z = (h - home_z).clamp(12.0, h - 12.0);
+    let own_half_found = obs
+        .oil_derricks
+        .iter()
+        .filter(|d| dist_sq(home_x, home_z, d.x, d.z) <= dist_sq(opp_x, opp_z, d.x, d.z) * 1.04)
+        .count();
+    if own_half_found >= 2 {
+        return None;
+    }
 
+    let max_r = (w.hypot(h) * 0.44).clamp(78.0, 145.0);
+    let max_r2 = max_r * max_r;
     let mut best_hill: Option<(f32, f32, f32)> = None;
     let mut gz = 14usize;
     while gz + 14 < obs.map_height as usize {
@@ -2945,12 +3041,13 @@ fn own_half_derrick_scout_waypoint(
             let tz = gz as f32 + 0.5;
             let d2h = dist_sq(tx, tz, home_x, home_z);
             let d2o = dist_sq(tx, tz, opp_x, opp_z);
-            if (28.0 * 28.0..=85.0 * 85.0).contains(&d2h)
-                && d2h < d2o * 0.88
+            if d2h >= 26.0 * 26.0
+                && d2h <= max_r2
+                && d2h < d2o * 0.96
                 && obs.is_fair_passable(UnitKind::Infantry, tx, tz)
             {
                 let elev = obs.terrain.sample_height(tx, tz);
-                let score = elev - d2h.sqrt() * 0.015;
+                let score = elev - d2h.sqrt() * 0.012;
                 if best_hill.is_none_or(|b| score > b.0) {
                     best_hill = Some((score, tx, tz));
                 }
@@ -2961,7 +3058,7 @@ fn own_half_derrick_scout_waypoint(
     }
 
     let base_ang = (cz - home_z).atan2(cx - home_x);
-    let flank_r = (w.min(h) * 0.25).clamp(40.0, 58.0);
+    let flank_r = (w.min(h) * 0.31).clamp(46.0, 96.0);
     let mut cands: Vec<(f32, f32)> = Vec::with_capacity(3);
     if let Some((_, hx, hz)) = best_hill {
         cands.push((hx, hz));

@@ -32,6 +32,7 @@ pub fn desired_next_building(
     focus: TechFocus,
     allow_full_tech: bool,
     genome: &BotGenome,
+    known_enemy_helis: usize,
 ) -> Option<(BuildingKind, f32)> {
     let mut barracks = 0usize;
     let mut factories = 0usize;
@@ -92,17 +93,25 @@ pub fn desired_next_building(
         .iter()
         .filter(|u| u.kind == UnitKind::Tank)
         .count();
-    let enemy_has_air = obs
-        .enemy_units
-        .iter()
-        .any(|e| e.kind == UnitKind::Helicopter);
+    let enemy_has_air = known_enemy_helis > 0;
+    let duel = !has_many_allies && obs.ally_units.is_empty() && obs.ally_buildings.is_empty();
+    // Duel follow-up to the first Factory: a Helipad only against a real air switch, otherwise a
+    // second Factory as soon as one line cannot spend the income. Both leave Factory #1 running.
+    if duel && factories >= 1 && my_tanks >= 3 {
+        if helipads == 0 && known_enemy_helis >= 2 && obs.economy.credits >= 1200.0 {
+            return Some((BuildingKind::Helipad, BuildingKind::Helipad.credit_cost() as f32));
+        }
+        if factories < 2 && my_tanks >= 4 && obs.economy.credits >= 1600.0 {
+            return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
+        }
+    }
     let allow_second_t2 = if genome.strategy_version >= 1 {
         // Don't starve our first T2 building by sinking 2,000 cr into a 2nd T2 before we have
         // an active heavy core (4+ Tanks), big surplus credits, or enemy air to counter!
         let _ = my_heavy_units;
         // In a duel, banking 2,000 cr for a second tech building freezes Tank production for
         // minutes, so it may only come out of genuine surplus.
-        if has_many_allies || !obs.ally_units.is_empty() || !obs.ally_buildings.is_empty() {
+        if !duel {
             my_tanks >= 4 || enemy_has_air || obs.economy.credits >= 1800.0
         } else {
             obs.economy.credits >= 2300.0
@@ -349,12 +358,9 @@ pub fn plan_production(
 
     // Reserve credits for Factory/Helipad expansion once we have basic early defense
     let small_map = obs.map_width.min(obs.map_height) <= 210;
-    let enemy_air_threat = obs
-        .enemy_units
-        .iter()
-        .any(|e| e.kind == UnitKind::Helicopter);
+    let enemy_air_threat = threat.enemy_helis > 0;
     let saving_for_tech =
-        if let Some((next_bldg, _)) = desired_next_building(obs, focus, allow_heavy_production, genome)
+        if let Some((next_bldg, _)) = desired_next_building(obs, focus, allow_heavy_production, genome, threat.enemy_helis)
         {
             let min_inf_needed = if genome.strategy_version >= 3 {
                 // Fast-Factory discipline: 4-5 fortified defending Infantry hold early pressure
@@ -409,7 +415,8 @@ pub fn plan_production(
                 })
             })
             .count();
-        (attackers_near >= 3 && under_attack) || (attackers_near >= 1 && inf_count < 3) || enemy_air_threat
+        (attackers_near >= 3 && under_attack) || (attackers_near >= 1 && inf_count < 3)
+            || obs.enemy_units.iter().any(|e| e.kind == UnitKind::Helicopter)
     } else {
         under_attack
     };
@@ -495,13 +502,14 @@ pub fn plan_production(
                     false
                 };
                 if tank_count < target_tanks {
-                    if avail >= cost {
+                    // Saving for another building never idles a running Factory.
+                    if avail >= cost || (b.queue_len == 0 && budget >= cost) {
                         out_cmds.push(PlayerCommand::QueueUnit {
                             player_id: obs.player_id,
                             building_id: b.id,
                             kind: UnitKind::Tank,
                         });
-                        avail -= cost;
+                        avail = (avail - cost).max(0.0);
                         budget -= cost;
                         tank_count += 1;
                         remaining_cap -= 1;
@@ -517,7 +525,7 @@ pub fn plan_production(
     // Reserve credits for idle Factory/Helipad so Barracks doesn't starve heavy production!
     let heavy_reserve = if genome.strategy_version >= 1 && allow_heavy_production {
         let min_inf_screen = if enemy_air_threat {
-            if genome.strategy_version >= 3 { 7 } else { 5 }
+            (6 + threat.enemy_helis).min(11)
         } else if genome.strategy_version >= 3 {
             // Keep a healthy 4-Infantry screen once we already have 2+ Tanks
             if tank_count >= 3 {

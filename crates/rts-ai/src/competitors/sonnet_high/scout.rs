@@ -94,8 +94,23 @@ impl Scouts {
                     self.observers_sent |= 1 << slot;
                 }
             }
-            // A tech opponent needs no watching: bring the observers home.
-            if obs.tick > 4200 || intel.factory_seen || (!intel.rush && obs.tick > 2600) {
+            // A second look before our armor is ready to march.
+            if slot == 0
+                && self.observers[0].is_none()
+                && self.observers_sent & 4 == 0
+                && (4400..6000).contains(&obs.tick)
+                && !intel.factory_seen
+                && !intel.has_seen_armor()
+                && infantry.len() >= 3
+            {
+                if let Some(u) = infantry.iter().find(|u| !self.contains(u.id)) {
+                    self.observers[0] = Some(u.id);
+                    self.observers_sent |= 4;
+                }
+            }
+            // Tech confirmed means nothing left to learn: bring the observers home.
+            let idle = !intel.rush && (2600..4400).contains(&obs.tick);
+            if obs.tick > 6600 || intel.factory_seen || intel.has_seen_armor() || idle {
                 self.observers[slot] = None;
             }
             let Some(u) = self.observers[slot]
@@ -143,7 +158,7 @@ impl Scouts {
             }
             // Infantry #1 sweeps our half for Derricks; a second sweeper follows a screen.
             let needed = if flank == 0 { 1 } else { 6 };
-            if intel.rush {
+            if intel.hot {
                 self.ids[flank] = None;
                 self.goals[flank] = None;
                 continue;

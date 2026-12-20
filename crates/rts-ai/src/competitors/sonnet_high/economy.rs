@@ -34,7 +34,12 @@ fn units(obs: &BotObservation<'_>, kind: UnitKind) -> usize {
 
 /// Defenders wanted against the rush seen so far.
 fn rush_screen(intel: &Intel) -> usize {
-    intel.rush_size.clamp(9, 14)
+    if intel.hot {
+        intel.rush_size.clamp(10, 14)
+    } else {
+        // Massing at home: keep a solid screen and the money flowing.
+        7
+    }
 }
 
 /// Enemy strength close to our production and how much of ours is there to meet it.
@@ -51,7 +56,7 @@ fn base_pressure(obs: &BotObservation<'_>) -> (f32, f32) {
 
 /// Derricks worth sending Engineers to, nearest first.
 fn derrick_targets<'a>(obs: &'a BotObservation<'_>, intel: &Intel) -> Vec<&'a ObservedBuilding> {
-    if intel.rush {
+    if intel.hot {
         return Vec::new();
     }
     let (hx, hz) = intel.home();
@@ -240,7 +245,7 @@ impl Economy {
         let armor_first = has_factory && tanks < 2 && pressure <= defence;
 
         let targets = derrick_targets(obs, intel).len();
-        let want_engineers = if intel.rush {
+        let want_engineers = if intel.hot {
             2
         } else if armor_first {
             if targets > 0 { 3 } else { 2 }
@@ -292,7 +297,7 @@ impl Economy {
             .iter()
             .filter(|b| b.kind == BuildingKind::Barracks && b.is_complete())
         {
-            if banked || b.queue_len >= if intel.rush { 2 } else { 1 } {
+            if banked || b.queue_len >= if intel.hot { 2 } else { 1 } {
                 continue;
             }
             let eng_cost = f32::from(UnitKind::Engineer.credit_cost());

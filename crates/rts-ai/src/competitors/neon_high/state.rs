@@ -25,6 +25,7 @@ pub struct PendingBuild {
 #[derive(Debug, Clone, Default)]
 pub struct EnemyIntel {
     pub enemy_inf_rush: bool,
+    pub enemy_rush_advancing: bool,
     pub rush_repelled: bool,
     pub enemy_has_armor: bool,
     pub enemy_has_air: bool,
@@ -86,6 +87,8 @@ pub struct TacticalMemory {
     pub perimeter_obs_2_sent: bool,
     /// Rolling 25s window of unique visible enemy Infantry IDs (`id -> last_seen_tick`).
     pub recent_enemy_inf_seen: BTreeMap<u32, u32>,
+    /// Rolling 25s window of unique visible enemy Engineer IDs (`id -> last_seen_tick`).
+    pub recent_enemy_eng_seen: BTreeMap<u32, u32>,
     /// Unique own Tank IDs ever seen alive (permanently unlocks 3rd/4th Eng & 5-6 Inf screen).
     pub seen_own_tank_ids: BTreeSet<u32>,
     pub scout_phase: u32,
@@ -348,7 +351,9 @@ impl TacticalMemory {
                 }
                 UnitKind::Tank => self.intel.enemy_has_armor = true,
                 UnitKind::Helicopter => self.intel.enemy_has_air = true,
-                UnitKind::Engineer => {}
+                UnitKind::Engineer => {
+                    self.recent_enemy_eng_seen.insert(e.id, obs.tick);
+                }
             }
             let near_own = obs.my_buildings.iter().any(|b| {
                 let r = if e.kind.is_air() { 52.0 } else { 48.0 };
@@ -378,38 +383,58 @@ impl TacticalMemory {
             }
         }
 
-        // Rolling 25-second unique enemy Infantry count (eliminates single-tick FoW flicker
-        // while distinguishing real 12-18 Inf rushes from 4-6 Inf macro openers like champion_v3!)
+        // Rolling 25-second unique enemy Infantry & Engineer counts:
+        // Stage 1 (`enemy_inf_rush`): real rush signature (>=8 Inf, or >=7 Inf with <=1 Eng,
+        //   or >=10 Inf, or >=4 crossing midfield/near base) — ZERO false alarms vs champion_v3 (3E/5-7I)!
+        // Stage 2 (`enemy_rush_advancing`): Infantry actually crossing onto our half (>=4) or
+        //   threatening our base (>=3) — defeats opus_med's Rush-Fake Trap without freezing Derricks!
         self.recent_enemy_inf_seen
             .retain(|_, seen_tick| obs.tick.saturating_sub(*seen_tick) <= 500);
+        self.recent_enemy_eng_seen
+            .retain(|_, seen_tick| obs.tick.saturating_sub(*seen_tick) <= 500);
         let recent_inf = self.recent_enemy_inf_seen.len().max(vis_inf);
+        let recent_eng = self.recent_enemy_eng_seen.len();
         if recent_inf > self.intel.enemy_inf_peak {
             self.intel.enemy_inf_peak = recent_inf;
         }
+        let has_factory_intel = obs
+            .my_buildings
+            .iter()
+            .any(|b| b.kind == BuildingKind::Factory && b.is_complete());
+        self.intel.enemy_rush_advancing = !has_factory_intel
+            && !self.intel.enemy_has_armor
+            && obs.tick < 4800
+            && (inf_on_our_half >= 4 || inf_near >= 3);
         if !self.intel.enemy_has_armor
             && obs.tick < 4800
-            && ((obs.tick < 2200 && recent_inf >= 5)
-                || (obs.tick < 3200 && recent_inf >= 7)
+            && ((obs.tick < 2400 && recent_inf >= 5 && recent_eng <= 1)
+                || (obs.tick < 2400 && recent_inf >= 7)
                 || recent_inf >= 9
                 || inf_near >= 4
                 || inf_on_our_half >= 4)
         {
             self.intel.enemy_inf_rush = true;
         }
-        // Track rush repel/stabilization so we NEVER deadlock Factory after surviving an early rush!
+        // Track rush repel/stabilization so we NEVER deadlock Factory after surviving an early rush
+        // (or when opus_med aborts its rush-fake after seeing our 8-9 fortified wall!).
         if self.intel.enemy_inf_rush {
             let my_inf_alive = obs
                 .my_units
                 .iter()
                 .filter(|u| u.kind == UnitKind::Infantry)
                 .count();
+            let small_map = obs.map_width.min(obs.map_height) <= 210;
+            let stage1_wall = if small_map { 9 } else { 8 };
             if self.intel.enemy_has_armor {
                 self.intel.rush_repelled = true;
-            } else if inf_near >= 6 && my_inf_alive < 11 && obs.tick < 4400 {
+            } else if self.intel.enemy_rush_advancing && my_inf_alive < 12 && obs.tick < 4600 {
                 self.intel.rush_repelled = false;
-            } else if (my_inf_alive >= 14 && inf_near < 5)
+            } else if (!self.intel.enemy_rush_advancing
+                && inf_near == 0
+                && my_inf_alive >= stage1_wall)
+                || (my_inf_alive >= 14 && inf_near < 5)
                 || (obs.tick >= 3600 && inf_near < 4 && my_inf_alive >= 7)
-                || (obs.tick >= 3000 && inf_near == 0 && my_inf_alive >= 9)
+                || (obs.tick >= 3000 && inf_near == 0 && my_inf_alive >= 8)
             {
                 self.intel.rush_repelled = true;
             }
@@ -628,6 +653,7 @@ impl TacticalMemory {
                     || reserve_tanks >= 5
                     || (self.intel.enemy_inf_rush
                         && !self.intel.enemy_has_armor
+                        && self.recent_enemy_inf_seen.len() < 10
                         && obs.tick < 7600
                         && reserve_tanks >= 2
                         && reserve_inf >= 6)
@@ -863,7 +889,7 @@ impl TacticalMemory {
         let fz = dz / len;
         let px = -fz;
         let pz = fx;
-        let dist = (len - 28.0).max(20.0);
+        let dist = (len - 25.0).max(20.0);
         let rx = (hx + fx * dist + px * lateral_offset).clamp(12.0, obs.map_width as f32 - 12.0);
         let rz = (hz + fz * dist + pz * lateral_offset).clamp(12.0, obs.map_height as f32 - 12.0);
         obs.find_nearest_fair_passable(UnitKind::Infantry, rx, rz, 10)

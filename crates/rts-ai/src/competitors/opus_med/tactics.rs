@@ -68,8 +68,13 @@ pub struct TacticalMemory {
     /// Slot 2 is the watcher posted outside the enemy base.
     pub scouts: [Option<u32>; 3],
     pub watchers_sent: u32,
-    /// An enemy unit saw our base while the Infantry was massing.
-    pub rush_observed: bool,
+    /// The wave has formed up outside the enemy base and may go in; tick its head arrived there.
+    pub wave_formed: bool,
+    pub wave_head_tick: Option<u32>,
+    /// Trade balance (our losses minus kills) when the wave launched.
+    pub launch_balance: f32,
+    /// Houses the enemy was seen shooting from: id -> (x, z, occupants, last seen tick).
+    pub nests: BTreeMap<u32, (f32, f32, usize, u32)>,
     pub scout_goals: [Option<(f32, f32)>; 2],
     /// Current forced target of each razing / Engineer-hunting rusher.
     pub rush_jobs: BTreeMap<u32, u32>,
@@ -417,7 +422,22 @@ impl TacticalMemory {
                 .filter(|u| !u.is_garrisoned() && dist_sq(u.x, u.z, cx, cz) < 32.0 * 32.0)
                 .map(|u| unit_power(u.kind) * (0.4 + 0.6 * (u.hp / u.max_hp.max(1.0)).clamp(0.0, 1.0)))
                 .sum();
-            let outgunned = local_enemy > local_mine * 1.05 + 1.0;
+            // Walking away hands over the wreck field and takes free hits, so only a clear
+            // disadvantage justifies it; hold a little longer over salvage or close to home.
+            let salvage: f32 = obs
+                .visible_scrap
+                .iter()
+                .filter(|s| dist_sq(s.x, s.z, cx, cz) < 20.0 * 20.0)
+                .map(|s| s.credit_value as f32)
+                .sum();
+            let mut tolerance = 1.2;
+            if salvage >= 300.0 {
+                tolerance += 0.1;
+            }
+            if !far_from_home {
+                tolerance += 0.1;
+            }
+            let outgunned = local_enemy > local_mine * tolerance + 1.0;
             let depleted = committed_power + reserve_power * 0.5 < need * 0.55;
             if outgunned || depleted {
                 for id in std::mem::take(&mut self.committed_attackers) {
@@ -464,6 +484,11 @@ impl TacticalMemory {
             (reserve_tanks >= 3 && total_power >= need)
                 || (near_cap && total_power >= (enemy_power * 1.1 + 3.0).max(need * 0.8))
                 || (waited >= 2400 && reserve_tanks >= 3 && total_power >= need * 0.85)
+                // Clearly ahead on trades: press before the rival rebuilds.
+                || (reserve_tanks >= 3
+                    && self.enemy_killed_value > self.my_lost_value + 6.0
+                    && total_power >= 15.0
+                    && total_power >= (enemy_power * margin + 2.0).max(self.enemy_army_prior(obs)))
         };
         if go {
             if committed_power <= 0.0 {
@@ -542,7 +567,13 @@ pub fn micro_engineers(
         }
     }
     if mem.pending_build.is_none() {
-        if let Some((bkind, _)) = desired_next_building(obs, focus, allow_full_tech, genome) {
+        if let Some((bkind, _)) = desired_next_building(
+            obs,
+            focus,
+            allow_full_tech,
+            genome,
+            mem.enemy_count_est(obs.tick, UnitKind::Helicopter),
+        ) {
             let cost = bkind.credit_cost() as f32;
             if obs.economy.credits >= cost - 320.0 {
                 if let Some(builder) = engineers
@@ -1541,7 +1572,7 @@ pub fn micro_tanks(
                 }
             }
             let should_kite = close_inf_cnt >= 2
-                || (close_inf_cnt >= 1 && (has_fort_close || tank.hp < tank.max_hp * 0.55));
+                || (close_inf_cnt >= 1 && (has_fort_close || tank.hp < tank.max_hp * 0.75));
             if should_kite {
                 if tank_since >= 18 {
                     let ex = threat_sum_x / (close_inf_cnt as f32);
@@ -1639,7 +1670,7 @@ pub fn micro_tanks(
                 continue;
             }
             let retarget = mem.tank_targets.get(&tank.id) != Some(&target.id);
-            if (retarget && tank_since >= 24) || tank_since >= 70 {
+            if (retarget && tank_since >= 12) || tank_since >= 70 {
                 tank_attack_batches.entry(target.id).or_default().push(tank.id);
                 mem.tank_targets.insert(tank.id, target.id);
                 mem.last_order_tick.insert(tank.id, obs.tick);
@@ -2136,7 +2167,7 @@ fn pick_ground_combat_target(
         .filter(|e| dist_sq(e.x, e.z, home_x, home_z) < 52.0 * 52.0)
         .map(|e| unit_power(e.kind))
         .sum::<f32>()
-        >= 3.0;
+        >= 4.0;
     // 1. Defend own & teammate production buildings if any enemy is threatening our bases!
     if let Some(threat) = obs
         .enemy_units
