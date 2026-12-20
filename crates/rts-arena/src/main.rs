@@ -18,23 +18,27 @@ use rts_sim::types::{PASSIVE_INCOME_PER_SEC, SIM_TICK_HZ};
 use crate::elo::run_league;
 use crate::optimizer::{run_genome_hillclimb, TuneConfig};
 use crate::policy::BotSpec;
-use crate::runner::{evaluate_head_to_head, EvalSuite, MatchMode, RunOptions};
+use crate::runner::{
+    evaluate_head_to_head, parse_biome, run_trace_match, EvalSuite, MatchMode, RunOptions,
+};
 
 fn usage() -> ! {
     eprintln!(
         "Usage:
-  rts-arena eval --a <spec> --b <spec> [--mode 1v1|2v2|4v4] [--suite mini|fast|full|val]
+  rts-arena eval --a <spec> --b <spec> [--mode 1v1|2v2|4v4] [--suite check|mini|fast|full|val|round:<N>]
                  [--income 10.0] [--max-mins 18] [--dump-losses 2] [--json-out <file>]
-  rts-arena league --entrants <spec1,spec2,...> [--mode 1v1|2v2] [--suite mini|fast|full|val]
+  rts-arena trace --a <spec> --b <spec> [--seed 101] [--biome TemperateTown] [--map-size 256]
+                  [--mode 1v1|2v2] [--swapped] [--interval 30] [--max-mins 18]
+  rts-arena league --entrants <spec1,spec2,...> [--mode 1v1|2v2] [--suite mini|fast|full|val|round:<N>]
                    [--income 10.0] [--max-mins 18] [--json-out <file>] [--md-out <file>]
-  rts-arena tournament [--round <N>] [--mode 1v1|2v2] [--suite mini|fast|full|val]
-                       [--include-anchors] [--json-out <file>] [--md-out <file>]
+  rts-arena tournament [--round <N>] [--mode 1v1|2v2] [--suite mini|fast|full|val|round:<N>]
+                       [--include-anchors] [--include-hof] [--json-out <file>] [--md-out <file>]
   rts-arena tune --base <spec> --opponents <spec1,spec2,...> --out <genome.json>
                  [--gens 4] [--pop 4] [--scale 0.65] [--seed 42] [--mode 1v1] [--suite mini|fast]
   rts-arena dump-genome --spec <spec> --out <genome.json>
 
 Specs:
-  baseline | current | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high> | arch:* | file:<path.json>"
+  baseline | current | hof:r5_opus | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high> | arch:* | file:<path.json>"
     );
     process::exit(1);
 }
@@ -99,6 +103,28 @@ fn main() {
                 fs::write(out, json).expect("write json-out");
             }
         }
+        "trace" => {
+            let a_str = arg_val(&args, "--a").unwrap_or("current");
+            let b_str = arg_val(&args, "--b").unwrap_or("baseline");
+            let seed: u64 = arg_val(&args, "--seed")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(101);
+            let biome = arg_val(&args, "--biome")
+                .map(|s| parse_biome(s).unwrap_or_else(|e| panic!("{e}")))
+                .unwrap_or(rts_sim::types::MapBiome::TemperateTown);
+            let map_size: u32 = arg_val(&args, "--map-size")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(256);
+            let swapped = args.iter().any(|a| a == "--swapped");
+            let interval_sec: u32 = arg_val(&args, "--interval")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(30);
+            let spec_a = BotSpec::parse(a_str).unwrap_or_else(|e| panic!("{e}"));
+            let spec_b = BotSpec::parse(b_str).unwrap_or_else(|e| panic!("{e}"));
+            let opts = parse_common_opts(&args);
+            run_trace_match(&spec_a, &spec_b, seed, biome, map_size, swapped, interval_sec, &opts);
+            println!("Elapsed wall time: {:.2}s", t0.elapsed().as_secs_f32());
+        }
         "league" => {
             let entrants_str = arg_val(&args, "--entrants")
                 .unwrap_or("baseline,current,arch:inf_rush,arch:armor,arch:air,arch:turtle");
@@ -139,6 +165,11 @@ fn main() {
                     }
                 }
             }
+            if args.iter().any(|a| a == "--include-hof") {
+                if let Ok(hof) = BotSpec::parse("hof:r5_opus") {
+                    entrants.push(hof);
+                }
+            }
             let opts = parse_common_opts(&args);
             let default_md = format!("ai_arena/tournaments/round_{round_num}.md");
             let default_json = format!("ai_arena/tournaments/round_{round_num}.json");
@@ -167,7 +198,9 @@ fn main() {
             let base_spec = BotSpec::parse(base_str).unwrap_or_else(|e| panic!("{e}"));
             let initial = match base_spec {
                 BotSpec::Genome(g) => g,
-                BotSpec::Current | BotSpec::BaselineV0 | BotSpec::Competitor(_) => BotGenome::default(),
+                BotSpec::Current | BotSpec::BaselineV0 | BotSpec::Competitor(_) | BotSpec::HofR5Opus => {
+                    BotGenome::default()
+                }
             };
             let opponents: Vec<BotSpec> = opps_str
                 .split(',')
@@ -192,7 +225,9 @@ fn main() {
             let spec = BotSpec::parse(spec_str).unwrap_or_else(|e| panic!("{e}"));
             let genome = match spec {
                 BotSpec::Genome(g) => g,
-                BotSpec::Current | BotSpec::BaselineV0 | BotSpec::Competitor(_) => BotGenome::default(),
+                BotSpec::Current | BotSpec::BaselineV0 | BotSpec::Competitor(_) | BotSpec::HofR5Opus => {
+                    BotGenome::default()
+                }
             };
             if let Some(parent) = std::path::Path::new(out_path).parent() {
                 let _ = fs::create_dir_all(parent);

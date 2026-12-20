@@ -4,7 +4,8 @@ use rayon::prelude::*;
 use rts_ai::{ApmLimiter, BotDifficulty, BotObservation};
 use rts_sim::types::{
     BuildingKind, MapBiome, MatchConfig, UnitKind, BLDG_FLAG_ALIVE, BLDG_FLAG_UNDER_CONSTRUCTION,
-    PASSIVE_INCOME_PER_SEC, SIM_TICK_DT, SIM_TICK_HZ, UNIT_FLAG_ALIVE,
+    NEUTRAL_ID, OIL_DERRICK_INCOME_BONUS_PER_SEC, PASSIVE_INCOME_PER_SEC, SIM_TICK_DT, SIM_TICK_HZ,
+    UNIT_FLAG_ALIVE,
 };
 use rts_sim::World;
 
@@ -47,33 +48,57 @@ impl MatchMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalSuite {
-    /// 8 games: 4 seeds (1 per biome) x 2 mirrored sides (ultra-fast tuner screening)
+    /// 4 games: 2 diverse seeds x 2 mirrored sides (ultra-fast regression smoke gate)
+    Check,
+    /// 8 games: 4 dev seeds (1 per biome) x 2 mirrored sides (fast iteration screening)
     Mini,
-    /// 16 games: 8 seeds (2 per biome) x 2 mirrored sides (fast iteration screening)
+    /// 16 games: 8 dev seeds (2 per biome) x 2 mirrored sides (thorough dev screening)
     Fast,
-    /// 32 games: 16 seeds (4 per biome) x 2 mirrored sides (full promotion gate)
+    /// 32 games: 16 dev seeds (4 per biome) x 2 mirrored sides (full promotion gate)
     Full,
     /// 24 games: 12 strictly held-out unseen seeds (3 per biome) x 2 mirrored sides (overfit check!)
     Val,
+    /// 8 games: 4 round-specific rotating unseen seeds (1 per biome) x 2 mirrored sides
+    Round(u32),
+    /// 16 games: 8 round-specific rotating unseen seeds (2 per biome) x 2 mirrored sides
+    RoundFast(u32),
 }
 
 impl EvalSuite {
     pub fn parse(s: &str) -> Result<Self, String> {
+        if let Some(rest) = s.strip_prefix("round:") {
+            let n: u32 = rest
+                .parse()
+                .map_err(|_| format!("Invalid round suite '{s}'. Expected e.g. round:6"))?;
+            return Ok(Self::Round(n));
+        }
+        if let Some(rest) = s.strip_prefix("round_fast:") {
+            let n: u32 = rest
+                .parse()
+                .map_err(|_| format!("Invalid round_fast suite '{s}'. Expected e.g. round_fast:6"))?;
+            return Ok(Self::RoundFast(n));
+        }
         match s {
+            "check" | "smoke" => Ok(Self::Check),
             "mini" => Ok(Self::Mini),
             "fast" => Ok(Self::Fast),
             "full" => Ok(Self::Full),
             "val" | "validation" => Ok(Self::Val),
-            _ => Err(format!("Unknown suite '{s}'. Expected: mini, fast, full, val")),
+            _ => Err(format!(
+                "Unknown suite '{s}'. Expected: check, mini, fast, full, val, round:<N>, round_fast:<N>"
+            )),
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Mini => "mini",
-            Self::Fast => "fast",
-            Self::Full => "full",
-            Self::Val => "val",
+            Self::Check => "check".to_string(),
+            Self::Mini => "mini".to_string(),
+            Self::Fast => "fast".to_string(),
+            Self::Full => "full".to_string(),
+            Self::Val => "val".to_string(),
+            Self::Round(n) => format!("round:{n}"),
+            Self::RoundFast(n) => format!("round_fast:{n}"),
         }
     }
 
@@ -87,6 +112,7 @@ impl EvalSuite {
         ];
         // Diverse seeds (covering distinct `seed % 17` river variations) & map scales (192, 256, 320)
         let cases: Vec<(u64, u32)> = match self {
+            Self::Check => vec![(101, 256), (105, 192)],
             Self::Mini => vec![(101, 256), (105, 192), (109, 256), (114, 320)],
             Self::Fast => vec![
                 (101, 256), (103, 192), (105, 256), (108, 320),
@@ -104,6 +130,23 @@ impl EvalSuite {
                 (9009, 256), (9011, 192), (9013, 256), (9015, 320),
                 (9017, 256), (9019, 192), (9021, 256), (9023, 320),
             ],
+            // Deterministic, disjoint per-round unseen seeds!
+            Self::Round(n) => {
+                let base = 10_000u64 + (n as u64) * 100;
+                vec![
+                    (base + 3, 256),
+                    (base + 19, 192),
+                    (base + 47, 256),
+                    (base + 83, 320),
+                ]
+            }
+            Self::RoundFast(n) => {
+                let base = 10_000u64 + (n as u64) * 100;
+                vec![
+                    (base + 3, 256), (base + 11, 192), (base + 19, 256), (base + 31, 320),
+                    (base + 47, 256), (base + 61, 192), (base + 73, 256), (base + 83, 320),
+                ]
+            }
         };
         let mut out = Vec::with_capacity(cases.len() * 2);
         for (idx, &(seed, map_size)) in cases.iter().enumerate() {
@@ -133,6 +176,18 @@ impl Default for RunOptions {
             max_ticks: 18 * 60 * SIM_TICK_HZ, // 18 minutes game time at 20 Hz = 21600 ticks
             difficulty: BotDifficulty::Hard,
         }
+    }
+}
+
+pub fn parse_biome(s: &str) -> Result<MapBiome, String> {
+    match s.to_lowercase().as_str() {
+        "temperate" | "temperatetown" | "temperate_town" => Ok(MapBiome::TemperateTown),
+        "desert" | "desertindustrial" | "desert_industrial" => Ok(MapBiome::DesertIndustrial),
+        "snow" | "snowy" | "snowyalpine" | "snowy_alpine" => Ok(MapBiome::SnowyAlpine),
+        "urban" | "river" | "urbanriver" | "urban_river" => Ok(MapBiome::UrbanRiver),
+        _ => Err(format!(
+            "Unknown biome '{s}'. Expected: TemperateTown, DesertIndustrial, SnowyAlpine, UrbanRiver"
+        )),
     }
 }
 
@@ -186,6 +241,14 @@ pub fn run_single_match(
     let mut prod_total_samples = [0u32; 2];
     let mut first_bldg_sec: [[Option<f32>; 3]; 2] = [[None; 3]; 2];
     let mut units_trained = [[0u32; 4]; 2];
+    let mut derricks_captured = [0u32; 2];
+    let mut derrick_held_secs = [0.0_f32; 2];
+    let mut derrick_bonus_credits = [0.0_f32; 2];
+    let players_per_team = (cfg.players.len() / 2).max(1) as f32;
+    let mut derrick_prev_team: std::collections::BTreeMap<u32, u8> = (0..world.buildings.len())
+        .filter(|&bi| world.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
+        .map(|bi| (world.buildings.ids[bi], world.buildings.team[bi]))
+        .collect();
     let mut timelines: [Vec<TimelinePoint>; 2] = [Vec::new(), Vec::new()];
     let timeline_marks_sec: &[u32] = &[60, 120, 180, 300, 450, 600, 900];
     let mut next_mark_idx = 0usize;
@@ -268,6 +331,16 @@ pub fn run_single_match(
                 let Some(bk) = BuildingKind::from_u8(world.buildings.kind[bi]) else {
                     continue;
                 };
+                if bk == BuildingKind::OilDerrick {
+                    let bid = world.buildings.ids[bi];
+                    let prev = derrick_prev_team.insert(bid, t as u8).unwrap_or(NEUTRAL_ID);
+                    if prev != t as u8 {
+                        derricks_captured[t] += 1;
+                    }
+                    derrick_held_secs[t] += 1.0;
+                    derrick_bonus_credits[t] += OIL_DERRICK_INCOME_BONUS_PER_SEC * players_per_team;
+                    continue;
+                }
                 if !bk.is_production() {
                     continue;
                 }
@@ -402,6 +475,9 @@ pub fn run_single_match(
             final_bldg_hp,
             final_bldg_count,
             scrap_collected,
+            derricks_captured: derricks_captured[t],
+            derrick_held_secs: derrick_held_secs[t],
+            derrick_bonus_credits: derrick_bonus_credits[t],
             mean_apm: mean_apm_sum / n_p,
             peak_apm,
             peak_burst,
@@ -468,9 +544,13 @@ fn capture_timeline(world: &World, team_id: u8, sec: u32) -> TimelinePoint {
         if (world.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 || world.buildings.team[bi] != team_id {
             continue;
         }
-        if BuildingKind::from_u8(world.buildings.kind[bi]).is_some_and(|k| k.is_production()) {
-            pt.prod_bldgs += 1;
-            pt.prod_hp += world.buildings.hp[bi];
+        if let Some(bk) = BuildingKind::from_u8(world.buildings.kind[bi]) {
+            if bk.is_production() {
+                pt.prod_bldgs += 1;
+                pt.prod_hp += world.buildings.hp[bi];
+            } else if bk == BuildingKind::OilDerrick {
+                pt.derricks = pt.derricks.saturating_add(1);
+            }
         }
     }
     for ui in 0..world.units.len() {
@@ -502,7 +582,185 @@ pub fn evaluate_head_to_head(spec_a: &BotSpec, spec_b: &BotSpec, opts: &RunOptio
         spec_a.label(),
         spec_b.label(),
         opts.mode.label().to_string(),
-        opts.suite.label().to_string(),
+        opts.suite.label(),
         reports,
     )
+}
+
+/// Runs a single fast diagnostic match and prints chronological key events + periodic snapshots.
+pub fn run_trace_match(
+    spec_a: &BotSpec,
+    spec_b: &BotSpec,
+    seed: u64,
+    biome: MapBiome,
+    map_size: u32,
+    swapped: bool,
+    interval_sec: u32,
+    opts: &RunOptions,
+) {
+    let mut cfg = MatchConfig::symmetric(seed, opts.mode.player_count(), 2);
+    cfg.biome = biome;
+    cfg.map_width = map_size;
+    cfg.map_height = map_size;
+    cfg.passive_income_per_sec = opts.passive_income;
+
+    let team_a_id: u8 = if swapped { 1 } else { 0 };
+    let team_b_id: u8 = if swapped { 0 } else { 1 };
+    let label_a = spec_a.label();
+    let label_b = spec_b.label();
+    let side_tag = |tid: u8| -> &'static str { if tid == team_a_id { "A" } else { "B" } };
+    let side_name = |tid: u8| -> &str { if tid == team_a_id { &label_a } else { &label_b } };
+
+    let mut world = World::new_match(cfg.clone());
+    let mut bots: Vec<BotInstance> = cfg
+        .players
+        .iter()
+        .map(|p| {
+            let spec = if p.team_id == team_a_id { spec_a } else { spec_b };
+            spec.instantiate(p.player_id, p.team_id, opts.difficulty)
+        })
+        .collect();
+    let mut apm_enforcers: Vec<ApmLimiter> = vec![ApmLimiter::default(); cfg.players.len()];
+
+    let mut derrick_prev: std::collections::BTreeMap<u32, u8> = (0..world.buildings.len())
+        .filter(|&bi| world.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
+        .map(|bi| (world.buildings.ids[bi], world.buildings.team[bi]))
+        .collect();
+    let mut known_prod: std::collections::BTreeMap<u32, (u8, BuildingKind, bool)> =
+        std::collections::BTreeMap::new();
+    let mut events: Vec<String> = Vec::new();
+    let step_sec = interval_sec.max(10);
+
+    println!("================================================================================");
+    println!(
+        "MATCH TRACE: {} (A, team {}) vs {} (B, team {}) | seed={} biome={} {}x{} mode={}",
+        label_a, team_a_id, label_b, team_b_id, seed, biome_name(biome), map_size, map_size, opts.mode.label()
+    );
+    println!("--------------------------------------------------------------------------------");
+
+    for _ in 0..opts.max_ticks {
+        let tick = world.tick;
+        let mut all_admitted = Vec::new();
+        for (slot_idx, bot) in bots.iter_mut().enumerate() {
+            let obs = BotObservation::from_world(&world, bot.player_id(), bot.team_id());
+            for cmd in bot.think_observation(&obs) {
+                if apm_enforcers[slot_idx].try_consume(tick) {
+                    all_admitted.push(cmd);
+                }
+            }
+        }
+        for cmd in all_admitted {
+            world.apply_player_command(cmd);
+        }
+        world.step();
+
+        if world.tick % SIM_TICK_HZ == 0 {
+            let sec_u = world.tick / SIM_TICK_HZ;
+            let mut alive_prod = std::collections::BTreeSet::new();
+            for bi in 0..world.buildings.len() {
+                if (world.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+                    continue;
+                }
+                let bid = world.buildings.ids[bi];
+                let t = world.buildings.team[bi];
+                let Some(bk) = BuildingKind::from_u8(world.buildings.kind[bi]) else {
+                    continue;
+                };
+                if bk == BuildingKind::OilDerrick {
+                    let prev = derrick_prev.insert(bid, t).unwrap_or(NEUTRAL_ID);
+                    if prev != t && t < 2 {
+                        events.push(format!(
+                            "  t={:4}s | [DERRICK] {} ({}) captured Derrick #{} at ({:.0},{:.0})",
+                            sec_u, side_tag(t), side_name(t), bid, world.buildings.pos_x[bi], world.buildings.pos_z[bi]
+                        ));
+                    }
+                } else if bk.is_production() && t < 2 {
+                    alive_prod.insert(bid);
+                    let complete = (world.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) == 0;
+                    match known_prod.get_mut(&bid) {
+                        None => {
+                            known_prod.insert(bid, (t, bk, complete));
+                            let status = if complete { "completed" } else { "started" };
+                            events.push(format!(
+                                "  t={:4}s | [BUILD  ] {} ({}) {} {:?} #{} at ({:.0},{:.0})",
+                                sec_u, side_tag(t), side_name(t), status, bk, bid, world.buildings.pos_x[bi], world.buildings.pos_z[bi]
+                            ));
+                        }
+                        Some((_, _, was_done)) if !*was_done && complete => {
+                            *was_done = true;
+                            events.push(format!(
+                                "  t={:4}s | [FINISH ] {} ({}) completed {:?} #{}",
+                                sec_u, side_tag(t), side_name(t), bk, bid
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let dead_ids: Vec<u32> = known_prod
+                .keys()
+                .copied()
+                .filter(|id| !alive_prod.contains(id))
+                .collect();
+            for bid in dead_ids {
+                if let Some((t, bk, _)) = known_prod.remove(&bid) {
+                    events.push(format!(
+                        "  t={:4}s | [DESTROY] {} ({}) lost {:?} #{}",
+                        sec_u, side_tag(t), side_name(t), bk, bid
+                    ));
+                }
+            }
+
+            if sec_u > 0 && sec_u % step_sec == 0 {
+                let pa = capture_timeline(&world, team_a_id, sec_u);
+                let pb = capture_timeline(&world, team_b_id, sec_u);
+                let apm_a = apm_enforcers
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| cfg.players[*i].team_id == team_a_id)
+                    .map(|(_, a)| a.mean_apm(world.tick.max(1)))
+                    .sum::<f32>()
+                    / (cfg.players.len() / 2).max(1) as f32;
+                let apm_b = apm_enforcers
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| cfg.players[*i].team_id == team_b_id)
+                    .map(|(_, a)| a.mean_apm(world.tick.max(1)))
+                    .sum::<f32>()
+                    / (cfg.players.len() / 2).max(1) as f32;
+                println!(
+                    "  t={:4}s | A: cr={:5.0} b={}({:5.0}hp) E/I/T/H={}/{}/{}/{} d={} scr={:4} apm={:4.0} | B: cr={:5.0} b={}({:5.0}hp) E/I/T/H={}/{}/{}/{} d={} scr={:4} apm={:4.0}",
+                    sec_u,
+                    pa.credits, pa.prod_bldgs, pa.prod_hp, pa.eng, pa.inf, pa.tank, pa.heli, pa.derricks, pa.scrap_collected, apm_a,
+                    pb.credits, pb.prod_bldgs, pb.prod_hp, pb.eng, pb.inf, pb.tank, pb.heli, pb.derricks, pb.scrap_collected, apm_b,
+                );
+            }
+        }
+
+        if world.winner_team().is_some() {
+            break;
+        }
+    }
+
+    let final_sec = world.tick / SIM_TICK_HZ;
+    let pa = capture_timeline(&world, team_a_id, final_sec);
+    let pb = capture_timeline(&world, team_b_id, final_sec);
+    let outcome = match world.winner_team() {
+        Some(w) if w == team_a_id => format!("WINNER: A ({label_a}) at t={final_sec}s"),
+        Some(_) => format!("WINNER: B ({label_b}) at t={final_sec}s"),
+        None => format!("TIMEOUT at t={final_sec}s"),
+    };
+    println!("--------------------------------------------------------------------------------");
+    println!(
+        "  END t={:4}s | {} | A: b={}({:.0}hp) E/I/T/H={}/{}/{}/{} d={} scr={} | B: b={}({:.0}hp) E/I/T/H={}/{}/{}/{} d={} scr={}",
+        final_sec, outcome,
+        pa.prod_bldgs, pa.prod_hp, pa.eng, pa.inf, pa.tank, pa.heli, pa.derricks, pa.scrap_collected,
+        pb.prod_bldgs, pb.prod_hp, pb.eng, pb.inf, pb.tank, pb.heli, pb.derricks, pb.scrap_collected,
+    );
+    println!("--------------------------------------------------------------------------------");
+    println!("KEY EVENTS ({}):", events.len());
+    for ev in &events {
+        println!("{ev}");
+    }
+    println!("================================================================================");
 }

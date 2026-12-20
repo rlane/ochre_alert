@@ -7,8 +7,11 @@
 
 pub mod apm;
 pub mod baseline_v0;
+pub mod common;
 pub mod competitors;
 pub mod genome;
+#[cfg(feature = "hof_anchors")]
+pub mod hof_r5_opus;
 pub mod observe;
 pub mod planner;
 pub mod tactics;

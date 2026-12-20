@@ -37,6 +37,10 @@ pub struct EntrantSummary {
     pub arena_drops: u64,
     pub avg_factory_sec: Option<f32>,
     pub avg_scrap_collected: f32,
+    #[serde(default)]
+    pub avg_derricks_captured: f32,
+    #[serde(default)]
+    pub avg_derrick_bonus_cr: f32,
     pub avg_units_lost: f32,
 }
 
@@ -74,6 +78,8 @@ pub fn run_league(
     let mut ent_fac_sum = vec![0.0_f32; n];
     let mut ent_fac_cnt = vec![0usize; n];
     let mut ent_scrap_sum = vec![0.0_f32; n];
+    let mut ent_dcap_sum = vec![0.0_f32; n];
+    let mut ent_dcr_sum = vec![0.0_f32; n];
     let mut ent_lost_sum = vec![0.0_f32; n];
     // (score_for_this_entrant, opponent_name, report, this_was_side_a)
     let mut ent_losses_log: Vec<Vec<(f32, String, MatchReport, bool)>> = vec![Vec::new(); n];
@@ -112,6 +118,8 @@ pub fn run_league(
                     ent_fac_cnt[i] += 1;
                 }
                 ent_scrap_sum[i] += r.team_a.scrap_collected as f32;
+                ent_dcap_sum[i] += r.team_a.derricks_captured as f32;
+                ent_dcr_sum[i] += r.team_a.derrick_bonus_credits;
                 ent_lost_sum[i] += r.team_a.total_units_lost as f32;
                 if r.score_a < 0.5 {
                     ent_losses_log[i].push((r.score_a, names[j].clone(), r.clone(), true));
@@ -134,6 +142,8 @@ pub fn run_league(
                     ent_fac_cnt[j] += 1;
                 }
                 ent_scrap_sum[j] += r.team_b.scrap_collected as f32;
+                ent_dcap_sum[j] += r.team_b.derricks_captured as f32;
+                ent_dcr_sum[j] += r.team_b.derrick_bonus_credits;
                 ent_lost_sum[j] += r.team_b.total_units_lost as f32;
                 if score_b < 0.5 {
                     ent_losses_log[j].push((score_b, names[i].clone(), r.clone(), false));
@@ -170,11 +180,17 @@ pub fn run_league(
         }
     }
 
-    // Anchor baseline_v0 at 1000.0 if present, otherwise center mean at 1000.0
-    let shift = if let Some(bi) = names.iter().position(|x| x == "baseline_v0") {
-        1000.0 - ratings_vec[bi]
+    // Anchor Elo cleanly: prefer strong modern HoF anchor `hof_r5_opus = 1900.0` (avoids
+    // tail-noise scale compression from ~2% winrate baseline_v0), else `baseline_v0 = 1000.0`.
+    let (anchor_desc, shift) = if let Some(hi) = names.iter().position(|x| x == "hof_r5_opus") {
+        ("`hof_r5_opus = 1900.0` Elo", 1900.0 - ratings_vec[hi])
+    } else if let Some(bi) = names.iter().position(|x| x == "baseline_v0") {
+        ("`baseline_v0 = 1000.0` Elo", 1000.0 - ratings_vec[bi])
     } else {
-        1000.0 - (ratings_vec.iter().sum::<f64>() / n.max(1) as f64)
+        (
+            "mean = 1000.0 Elo",
+            1000.0 - (ratings_vec.iter().sum::<f64>() / n.max(1) as f64),
+        )
     };
     for r in &mut ratings_vec {
         *r += shift;
@@ -202,6 +218,8 @@ pub fn run_league(
                 None
             },
             avg_scrap_collected: ent_scrap_sum[i] / g,
+            avg_derricks_captured: ent_dcap_sum[i] / g,
+            avg_derrick_bonus_cr: ent_dcr_sum[i] / g,
             avg_units_lost: ent_lost_sum[i] / g,
         });
     }
@@ -222,15 +240,15 @@ pub fn run_league(
     );
     println!("--------------------------------------------------------------------------------");
     println!(
-        "{:<4} {:16} {:>7} {:>6} {:>9} {:>11} {:>7} {:>7}",
-        "Rank", "Competitor", "Elo", "Score", "W-L-TO", "APM(m/p)", "Fac(s)", "Scrap"
+        "{:<4} {:16} {:>7} {:>6} {:>9} {:>11} {:>7} {:>7} {:>9}",
+        "Rank", "Competitor", "Elo", "Score", "W-L-TO", "APM(m/p)", "Fac(s)", "Scrap", "Derr(cr)"
     );
     for (rank, s) in standings.iter().enumerate() {
         let fac = s
             .avg_factory_sec
             .map_or("   n/a".to_string(), |v| format!("{:5.1}s", v));
         println!(
-            "#{:<3} {:16} {:7.1} {:5.1}% {:2}-{:2}-{:<2} {:4.1}/{:5.1} {:>7} {:6.0}cr",
+            "#{:<3} {:16} {:7.1} {:5.1}% {:2}-{:2}-{:<2} {:4.1}/{:5.1} {:>7} {:6.0}cr {:3.1}/{:4.0}",
             rank + 1,
             s.name,
             s.elo,
@@ -241,7 +259,9 @@ pub fn run_league(
             s.mean_apm,
             s.peak_apm,
             fac,
-            s.avg_scrap_collected
+            s.avg_scrap_collected,
+            s.avg_derricks_captured,
+            s.avg_derrick_bonus_cr
         );
     }
     println!("--------------------------------------------------------------------------------");
@@ -274,19 +294,19 @@ pub fn run_league(
             opts.mode.label(),
             opts.suite.label()
         );
-        let _ = writeln!(md, "## Standings (Anchored at `baseline_v0 = 1000.0` Elo)\n");
+        let _ = writeln!(md, "## Standings (Anchored at {anchor_desc})\n");
         let _ = writeln!(
             md,
-            "| Rank | Competitor | Elo | Score% | W-L-TO | Mean/Peak APM | Drops | Avg Factory | Avg Scrap | Avg Lost |"
+            "| Rank | Competitor | Elo | Score% | W-L-TO | Mean/Peak APM | Drops | Avg Factory | Avg Scrap | Derricks (Cap/Bonus) | Avg Lost |"
         );
-        let _ = writeln!(md, "| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |");
+        let _ = writeln!(md, "| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |");
         for (rank, s) in standings.iter().enumerate() {
             let fac = s
                 .avg_factory_sec
                 .map_or("n/a".to_string(), |v| format!("{:.1}s", v));
             let _ = writeln!(
                 md,
-                "| **#{}** | `{}` | **{:.1}** | {:.1}% | {}-{}-{} | {:.1} / {:.1} | {} | {} | {:.0} cr | {:.1} |",
+                "| **#{}** | `{}` | **{:.1}** | {:.1}% | {}-{}-{} | {:.1} / {:.1} | {} | {} | {:.0} cr | {:.1} / {:.0} cr | {:.1} |",
                 rank + 1,
                 s.name,
                 s.elo,
@@ -299,6 +319,8 @@ pub fn run_league(
                 s.arena_drops,
                 fac,
                 s.avg_scrap_collected,
+                s.avg_derricks_captured,
+                s.avg_derrick_bonus_cr,
                 s.avg_units_lost
             );
         }
@@ -343,7 +365,7 @@ pub fn run_league(
                 };
                 let _ = writeln!(
                     md,
-                    "- **vs `{}`** (seed={}, biome={}, dur={:.0}s, my_score={:.1}%, my_bldg_hp={:.0} vs opp={:.0}, my_fac={:?}, opp_fac={:?}, my_scrap={} vs opp={})",
+                    "- **vs `{}`** (seed={}, biome={}, dur={:.0}s, my_score={:.1}%, my_bldg_hp={:.0} vs opp={:.0}, my_fac={:?}, opp_fac={:?}, my_scrap={} vs opp={}, my_derr={}/{:.0}cr vs opp={}/{:.0}cr)",
                     opp,
                     rep.seed,
                     rep.biome,
@@ -354,16 +376,20 @@ pub fn run_league(
                     mine.first_factory_sec.map(|v| format!("{v:.0}s")),
                     theirs.first_factory_sec.map(|v| format!("{v:.0}s")),
                     mine.scrap_collected,
-                    theirs.scrap_collected
+                    theirs.scrap_collected,
+                    mine.derricks_captured,
+                    mine.derrick_bonus_credits,
+                    theirs.derricks_captured,
+                    theirs.derrick_bonus_credits
                 );
                 let _ = writeln!(md, "```text");
                 for (pm, pt) in mine.timeline.iter().zip(theirs.timeline.iter()) {
                     let _ = writeln!(
                         md,
-                        "t={:4}s | ME: cr={:5.0} b={}({:5.0}hp) E/I/T/H={}/{}/{}/{} scr={:4} | OPP: cr={:5.0} b={}({:5.0}hp) E/I/T/H={}/{}/{}/{} scr={:4}",
+                        "t={:4}s | ME: cr={:5.0} b={}({:5.0}hp) E/I/T/H={}/{}/{}/{} d={} scr={:4} | OPP: cr={:5.0} b={}({:5.0}hp) E/I/T/H={}/{}/{}/{} d={} scr={:4}",
                         pm.sec,
-                        pm.credits, pm.prod_bldgs, pm.prod_hp, pm.eng, pm.inf, pm.tank, pm.heli, pm.scrap_collected,
-                        pt.credits, pt.prod_bldgs, pt.prod_hp, pt.eng, pt.inf, pt.tank, pt.heli, pt.scrap_collected,
+                        pm.credits, pm.prod_bldgs, pm.prod_hp, pm.eng, pm.inf, pm.tank, pm.heli, pm.derricks, pm.scrap_collected,
+                        pt.credits, pt.prod_bldgs, pt.prod_hp, pt.eng, pt.inf, pt.tank, pt.heli, pt.derricks, pt.scrap_collected,
                     );
                 }
                 let _ = writeln!(md, "```\n");

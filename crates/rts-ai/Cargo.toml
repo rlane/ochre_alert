@@ -20,6 +20,7 @@ bot_helium_high = []
 bot_hydrogen_high = []
 bot_opus_med = []
 bot_sonnet_high = []
+hof_anchors = []
 
 [dependencies]
 rts-sim = { path = "../rts-sim", default-features = false }
