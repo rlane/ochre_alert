@@ -106,6 +106,23 @@ All 6 competitors start identically from **Champion v3** (`86a29f5`). Official r
 | **#7** | `champion_v3` | *(Round-0 Seed Anchor)* | **1381.5** | **33.8%** | 17-35-4 | 50.7 / 120.0 | 302.5s | 238 cr | 34.0 |
 | **#8** | `baseline_v0` | *(Original Repo Anchor)* | **1000.0** | **4.2%** | 0-50-6 | 36.6 / 110.0 | 361.1s | 299 cr | 63.6 |
 
+### Round 5 Official Results (224 Games, 8-Way Round-Robin, `1v1 mini`, 260.7s on 4 Cores)
+
+- **Integrated Commit:** `ea24b04` (9/9 `rts-ai` tests passing, zero compiler warnings, 6-way FoW invariance & 120 APM audit; `0` arena APM drops across all 224 games)
+- **Full Report & Loss Post-Mortems:** [`ai_arena/tournaments/round_5.md`](../ai_arena/tournaments/round_5.md)
+- **Wave Time:** All 6 workers completed in **27.8 minutes total** (`opus_med` 6m20s & `sonnet_high` 7m53s via headless Claude Code CLI `--resume`).
+
+| Rank | Competitor | Model | Elo | Score% | W-L-TO | Mean/Peak APM | Avg Factory | Avg Scrap | Avg Lost |
+| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **#1** | `opus_med` | Claude Opus 5.5 (Medium, CLI) | **1904.6** | **77.8%** | 40-10-6 | 89.2 / 120.0 | 417.5s | 396 cr | 33.8 |
+| **#2** | `sonnet_high` | Claude Sonnet 5.5 (High, CLI) | **1876.0** | **74.5%** | 37-10-9 | **56.2** / 120.0 | 281.1s | **763 cr** | 38.9 |
+| **#3** | `carbon_med` | Gemini Carbon (Medium) | **1848.3** | **71.9%** | 38-14-4 | 61.2 / 120.0 | **260.0s** | 546 cr | **23.5** |
+| **#4** | `helium_high` | Gemini Helium (High) | **1827.0** | **69.1%** | 36-14-6 | 67.5 / 120.0 | 276.5s | 678 cr | 28.7 |
+| **#5** | `neon_high` | Gemini Neon (High) | **1670.5** | **51.9%** | 27-25-4 | 62.7 / 120.0 | 262.5s | 396 cr | 30.5 |
+| **#6** | `hydrogen_high` | Gemini Hydrogen (High) | **1456.9** | **30.8%** | 15-36-5 | 69.0 / 120.0 | 276.5s | 420 cr | 42.9 |
+| **#7** | `champion_v3` | *(Round-0 Seed Anchor)* | **1339.6** | **21.5%** | 10-42-4 | 52.8 / 120.0 | 305.0s | 392 cr | 42.0 |
+| **#8** | `baseline_v0` | *(Original Repo Anchor)* | **1000.0** | **2.6%** | 0-52-4 | 35.7 / 112.0 | 397.3s | 175 cr | 61.4 |
+
 ---
 
 ## Iteration 0 — Baseline Diagnostic Findings (`BaselineV0`)
