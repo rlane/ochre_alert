@@ -181,19 +181,26 @@ export class SceneRenderer {
   constructor(canvas: HTMLCanvasElement, sim: SimBridge) {
     this.sim = sim;
 
+    const nativeDpr = window.devicePixelRatio || 1;
+    // Cap pixelRatio at 1.5 and skip 4x MSAA on HiDPI (>=1.5x) panels where native pixel density
+    // already smooths edges, avoiding excessive ROP/bandwidth load on integrated laptop GPUs.
+    const pixelRatio = Math.min(nativeDpr, 1.5);
+    const useMsaa = pixelRatio < 1.5;
+
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      antialias: useMsaa,
       powerPreference: 'high-performance',
       alpha: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // 4-tap PCFShadowMap preserves crisp 2048px shadows at less than half the fragment tap cost of 9-tap PCFSoft
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.gpuTimer = new GpuFrameTimer(this.renderer);
 
     // Instrument directional shadow map pass when GPU timer queries are supported

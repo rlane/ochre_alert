@@ -49,6 +49,35 @@ function blurField(src: Float32Array, w: number, h: number, passes = 2): Float32
   return cur;
 }
 
+function tHashJs(px: number, pz: number): number {
+  const s = Math.sin(px * 127.1 + pz * 311.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+
+function tNoiseJs(px: number, pz: number): number {
+  const ix = Math.floor(px);
+  const iz = Math.floor(pz);
+  let fx = px - ix;
+  let fz = pz - iz;
+  fx = fx * fx * (3 - 2 * fx);
+  fz = fz * fz * (3 - 2 * fz);
+  const a = tHashJs(ix, iz);
+  const b = tHashJs(ix + 1, iz);
+  const c = tHashJs(ix, iz + 1);
+  const d = tHashJs(ix + 1, iz + 1);
+  const ab = a + (b - a) * fx;
+  const cd = c + (d - c) * fx;
+  return ab + (cd - ab) * fz;
+}
+
+function tFbmJs(px: number, pz: number): number {
+  return (
+    0.55 * tNoiseJs(px, pz) +
+    0.30 * tNoiseJs(px * 2.07 + 13.4, pz * 2.07 + 7.9) +
+    0.15 * tNoiseJs(px * 4.19 + 29.1, pz * 4.19 + 19.3)
+  );
+}
+
 /**
  * Computes distance from point (px, pz) to segment (ax, az)-(bx, bz).
  */
@@ -180,6 +209,8 @@ export function buildTerrainVisuals(
   terrainGeo.rotateX(-Math.PI / 2);
   terrainGeo.translate((mapWidth - 1) * 0.5, 0, (mapHeight - 1) * 0.5);
   const posAttr = terrainGeo.attributes.position as THREE.BufferAttribute;
+  // Pre-bake low-frequency static meadow/dirt fBM noise once per vertex (eliminates 36 sin() calls/pixel!)
+  const terrainNoiseArr = new Float32Array(nCells * 3);
 
   for (let z = 0; z < mapHeight; z++) {
     for (let x = 0; x < mapWidth; x++) {
@@ -206,16 +237,20 @@ export function buildTerrainVisuals(
         vy = shoreY + (Math.max(shoreY, vy) - shoreY) * smoothT;
       }
       posAttr.setY(idx, vy);
+      const n3 = idx * 3;
+      terrainNoiseArr[n3] = tFbmJs(x * 0.032, z * 0.032);
+      terrainNoiseArr[n3 + 1] = tFbmJs(x * 0.095 + 7.3, z * 0.095 + 4.1);
+      terrainNoiseArr[n3 + 2] = tFbmJs(x * 0.055 + 41.2, z * 0.055 + 17.8);
     }
   }
+  terrainGeo.setAttribute('aTerrainNoise', new THREE.BufferAttribute(terrainNoiseArr, 3));
   terrainGeo.computeVertexNormals();
   ownedGeos.push(terrainGeo);
 
-  // --- 3. Multi-Layer Procedural Texture Splatting + Normal-Mapped Terrain Material ---
-  const terrainMat = new THREE.MeshStandardMaterial({
+  // --- 3. Multi-Layer Procedural Texture Splatting + Normal-Mapped Matte Terrain Material ---
+  // Per-fragment MeshLambertMaterial avoids expensive GGX specular BRDF on matte (roughness ~0.92) ground.
+  const terrainMat = new THREE.MeshLambertMaterial({
     color: 0xffffff,
-    roughness: 0.92,
-    metalness: 0.02,
   });
 
   terrainMat.onBeforeCompile = (shader) => {
@@ -234,16 +269,19 @@ export function buildTerrainVisuals(
       .replace(
         '#include <common>',
         `#include <common>
+attribute vec3 aTerrainNoise;
 varying vec2 vTerrainXZ;
 varying float vTerrainY;
-varying vec3 vWorldNorm;`
+varying vec3 vWorldNorm;
+varying vec3 vTerrainNoise;`
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
 vTerrainXZ = position.xz;
 vTerrainY = position.y;
-vWorldNorm = normalize(normal);`
+vWorldNorm = normalize(normal);
+vTerrainNoise = aTerrainNoise;`
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -263,10 +301,13 @@ uniform sampler2D uBankNorm;
 varying vec2 vTerrainXZ;
 varying float vTerrainY;
 varying vec3 vWorldNorm;
+varying vec3 vTerrainNoise;
 
-// Smooth organic value noise for anti-tiling macro meadow variation (ZERO grid/checkerboard!)
+// Sin-free value noise (only evaluated in the narrow rural riverbank shoreline band!)
 float tHash(vec2 p) {
-  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
 }
 float tNoise(vec2 p) {
   vec2 i = floor(p);
@@ -309,9 +350,9 @@ vec3 tTriW = vec3(0.0);
     vTerrainXZ.x * 0.60 + vTerrainXZ.y * 0.80
   ) * 0.037;
 
-  // 1. Lush Temperate Meadow Grass (macro sunlit olive <-> deep emerald variation)
-  float macroPatch = tFbm(vTerrainXZ * 0.032);
-  float medPatch = tFbm(vTerrainXZ * 0.095 + vec2(7.3, 4.1));
+  // 1. Lush Temperate Meadow Grass (pre-baked vertex fBM -> zero per-pixel sin() noise!)
+  float macroPatch = vTerrainNoise.x;
+  float medPatch = vTerrainNoise.y;
   vec3 gNear = texture2D(uGrassTex, uvNear).rgb;
   vec3 gFar = texture2D(uGrassTex, uvRot).rgb;
   vec3 grassCol = mix(gNear, gFar, 0.34);
@@ -328,7 +369,7 @@ vec3 tTriW = vec3(0.0);
 
   // 3. Organic Earth / Dirt Clearings & Subtle Meadow Wear (only sample dirt textures where visible!)
   float organicDirt = forestW < 0.995
-    ? smoothstep(0.76, 0.94, tFbm(vTerrainXZ * 0.055 + vec2(41.2, 17.8))) * 0.32
+    ? smoothstep(0.76, 0.94, vTerrainNoise.z) * 0.32
     : 0.0;
   float dirtW = clamp(max(tDirtMask * 0.88, organicDirt * (1.0 - forestW)), 0.0, 0.90);
   if (dirtW > 0.005) {
@@ -411,7 +452,7 @@ vec3 tTriW = vec3(0.0);
 }`
       );
   };
-  terrainMat.customProgramCacheKey = () => 'ochre-ra2-splat-terrain-v4';
+  terrainMat.customProgramCacheKey = () => 'ochre-ra2-splat-terrain-v5-lambert';
   ownedMats.push(terrainMat);
 
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);

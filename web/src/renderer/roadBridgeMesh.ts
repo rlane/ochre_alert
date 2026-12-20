@@ -1577,15 +1577,13 @@ export function buildRoadBridgeVisuals(
     group.add(mesh);
   };
 
-  // Plazas (weathered concrete flagstones + subtle normal relief)
+  // Plazas (weathered concrete flagstones + subtle normal relief; matte Lambert avoids GGX cost)
   addMesh(
     plazaBuilder,
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshLambertMaterial({
       map: textures.plazaAlbedo,
       normalMap: textures.plazaNormal,
       normalScale: new THREE.Vector2(0.55, 0.55),
-      roughness: 0.88,
-      metalness: 0.04,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -1598,14 +1596,12 @@ export function buildRoadBridgeVisuals(
   // Feathered country dirt tracks (renderOrder 4 so dusty gravel apron feathers smoothly onto highway shoulder!)
   addMesh(
     dirtBuilder,
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshLambertMaterial({
       map: textures.dirtAlbedo,
       normalMap: textures.dirtNormal,
       normalScale: new THREE.Vector2(0.65, 0.65),
       vertexColors: true,
       transparent: true,
-      roughness: 0.94,
-      metalness: 0.0,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -3,
@@ -1620,13 +1616,11 @@ export function buildRoadBridgeVisuals(
   // Paved Asphalt Roads & Bridge Decks
   addMesh(
     asphaltBuilder,
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshLambertMaterial({
       map: textures.asphaltAlbedo,
       normalMap: textures.asphaltNormal,
       normalScale: new THREE.Vector2(0.55, 0.55),
       vertexColors: true,
-      roughness: 0.82,
-      metalness: 0.06,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
@@ -1639,10 +1633,8 @@ export function buildRoadBridgeVisuals(
   // Road Curbs, Plaza Edges, Seawall Coping & Bridge Parapets
   addMesh(
     curbBuilder,
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshLambertMaterial({
       vertexColors: true,
-      roughness: 0.84,
-      metalness: 0.05,
     }),
     true,
     true,
@@ -1652,13 +1644,11 @@ export function buildRoadBridgeVisuals(
   // Cut-Stone Ashlar Masonry Seawalls & Bridge Abutments/Piers
   addMesh(
     masonryBuilder,
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshLambertMaterial({
       map: textures.seawallAlbedo,
       normalMap: textures.seawallNormal,
       normalScale: new THREE.Vector2(0.85, 0.85),
       vertexColors: true,
-      roughness: 0.86,
-      metalness: 0.04,
     }),
     true,
     true,

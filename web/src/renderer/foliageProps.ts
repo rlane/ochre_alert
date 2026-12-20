@@ -362,15 +362,14 @@ export function buildFoliagePropsVisuals(
   const createLayer = (
     list: number[],
     geo: THREE.BufferGeometry,
-    roughness: number,
+    _roughness: number,
     castShadow: boolean
   ): InstancedPropLayer | null => {
     const count = Math.floor(list.length / 9);
     if (count === 0) return null;
-    const mat = new THREE.MeshStandardMaterial({
+    // Per-fragment MeshLambertMaterial avoids expensive GGX specular BRDF on matte foliage/rocks
+    const mat = new THREE.MeshLambertMaterial({
       vertexColors: true,
-      roughness,
-      metalness: 0.02,
     });
     ownedMats.push(mat);
 

@@ -234,6 +234,7 @@ export class HudOverlay {
               <div class="help-row"><kbd>Alt + Drag</kbd><span>Freehand map drawing</span></div>
               <div class="help-row"><kbd>P</kbd><span>Pause offline skirmish</span></div>
               <div class="help-row"><kbd>M</kbd><span>Toggle audio mute</span></div>
+              <div class="help-row"><kbd>F9</kbd><span>Download GPU/perf stats JSON</span></div>
               <div class="help-row"><kbd>?</kbd><span>Toggle this help screen</span></div>
               <div class="help-row"><kbd>Esc</kbd><span>Cancel mode / Close</span></div>
             </div>
