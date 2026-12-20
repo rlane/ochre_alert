@@ -2,10 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rts_sim::sim::LastSeenCivState;
 use rts_sim::types::{
     BuildingKind, FowState, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
-    BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_SELECTED, BLDG_FLAG_UNDER_CONSTRUCTION, NEUTRAL_ID,
-    UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE,
+    BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_RUINED, BLDG_FLAG_SELECTED, BLDG_FLAG_UNDER_CONSTRUCTION,
+    NEUTRAL_ID, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE,
     UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_REVEALED, UNIT_FLAG_SELECTED, UNIT_FLAG_SHOOTING,
     UNIT_FLAG_STEALTH,
 };
@@ -67,6 +68,9 @@ pub struct OmniscientTickView {
     /// to eliminate even sub-tile quantization boundary discrepancies.
     pub unit_team_vis_mask: Vec<u32>,
     pub buildings: Vec<QuantizedBuilding>,
+    /// Optional per-team sticky last-seen Civilian Building state from `World::last_seen_civ` (#27).
+    /// Keyed by `team_id -> (building_id -> LastSeenCivState)`.
+    pub team_last_seen_civ: BTreeMap<u8, BTreeMap<u32, LastSeenCivState>>,
     pub scrap: Vec<QuantizedScrap>,
     /// Optional authoritative per-scrap team visibility bitmask (bit `t` = visible to team `t`).
     pub scrap_team_vis_mask: Vec<u32>,
@@ -200,14 +204,17 @@ pub fn sanitize_unit_for_viewer(mut u: QuantizedUnit, viewer_team: u8) -> Quanti
 
 /// Masks secret fields on a building before transmission to `viewer_team`.
 ///
-/// - For civilian buildings: masks `garrison_count` and enemy ownership when opposing stealth
-///   infantry should not be leaked.
-/// - For `OilDerrick` (`kind == 5`): preserves `garrison_count` (which encodes `capture_team`),
+/// - For civilian buildings (#27): when `enemy_garrison_revealed` is `true` (building is in live
+///   Visible vision, friendly-occupied, omniscient, or hydrated from sticky last-seen FoW memory),
+///   preserves `team`, `owner`, `garrison_count`, and `BLDG_FLAG_RUINED`. When `false` (unexplored
+///   or unseen center tile), masks `garrison_count` to `0`, `team`/`owner` to `NEUTRAL_ID`, and
+///   clears `BLDG_FLAG_RUINED`.
+/// - For `OilDerrick` (`kind == 5`): preserves `team`, `owner`, `garrison_count` (`capture_team`),
 ///   `build_progress` (`capture_progress`), and `BLDG_FLAG_CAPTURING` when visible/owned.
-/// - For production buildings (`Barracks`/`Factory`/`Helipad`): preserves `garrison_count`
-///   (which encodes active production progress `0..=255`) and `BLDG_FLAG_PRODUCING` for friendly
-///   and omniscient viewers, while masking both to `0` for opposing teams so enemy production
-///   timing never leaks under FoW.
+/// - For production buildings (`Barracks`/`Factory`/`Helipad`): preserves `team` and `owner`,
+///   preserves `garrison_count` (active production progress `0..=255`) and `BLDG_FLAG_PRODUCING`
+///   for friendly and omniscient viewers, while masking production/repair telemetry to `0` for
+///   opposing teams so enemy production timing never leaks under FoW.
 #[inline]
 pub fn sanitize_building_for_viewer(
     mut b: QuantizedBuilding,
@@ -225,6 +232,7 @@ pub fn sanitize_building_for_viewer(
             b.garrison_count = 0;
             b.team = NEUTRAL_ID;
             b.owner = NEUTRAL_ID;
+            b.flags &= !BLDG_FLAG_RUINED;
         } else if !is_civ {
             b.garrison_count = 0;
             b.flags &= !(BLDG_FLAG_PRODUCING
@@ -364,13 +372,57 @@ impl ClientDeltaEncoder {
         }
 
         // 2. Buildings (live in Vision, frozen last-seen in Shroud, omitted in Unexplored)
+        //    #27: Civilian buildings expose live team/owner/garrison_count/ruined in Visible tiles,
+        //    retain sticky last-seen state (wired from `World::last_seen_civ` + `explored_buildings`)
+        //    in Explored Shroud with zero live leaks, and remain omitted / neutral+0 in Unexplored.
+        let team_civ_mem = world.team_last_seen_civ.get(&self.viewer_team);
         let mut live_building_ids = BTreeSet::new();
         let mut buildings = BTreeMap::new();
         for &b in &world.buildings {
             live_building_ids.insert(b.entity_id);
+            let is_civ = b.kind == BuildingKind::CivilianSmall as u8
+                || b.kind == BuildingKind::CivilianLarge as u8;
             if self.viewer_team == OMNISCIENT_TEAM || b.team == self.viewer_team {
                 let sanitized = sanitize_building_for_viewer(b, self.viewer_team, true);
+                if is_civ && self.viewer_team != OMNISCIENT_TEAM {
+                    self.explored_buildings.insert(b.entity_id, sanitized);
+                }
                 buildings.insert(b.entity_id, sanitized);
+            } else if is_civ {
+                let state = building_fow_state(&fow_grid, w, h, &b);
+                let center_state = fow_at_quantized(&fow_grid, w, h, b.pos_x, b.pos_z);
+                if center_state == FowState::Visible as u8 {
+                    let sanitized = sanitize_building_for_viewer(b, self.viewer_team, true);
+                    self.explored_buildings.insert(b.entity_id, sanitized);
+                    buildings.insert(b.entity_id, sanitized);
+                } else if state >= FowState::Shroud as u8 {
+                    if let Some(&ls) = team_civ_mem.and_then(|m| m.get(&b.entity_id)) {
+                        let mut remembered = self
+                            .explored_buildings
+                            .get(&b.entity_id)
+                            .copied()
+                            .unwrap_or_else(|| {
+                                sanitize_building_for_viewer(b, self.viewer_team, false)
+                            });
+                        remembered.team = ls.team;
+                        remembered.owner = ls.owner;
+                        remembered.garrison_count = ls.garrison_count;
+                        remembered.flags &= !BLDG_FLAG_RUINED;
+                        if ls.ruined {
+                            remembered.flags |= BLDG_FLAG_RUINED;
+                        }
+                        self.explored_buildings.insert(b.entity_id, remembered);
+                        buildings.insert(b.entity_id, remembered);
+                    } else if let Some(&remembered) = self.explored_buildings.get(&b.entity_id) {
+                        buildings.insert(b.entity_id, mask_shroud_building(remembered));
+                    } else if state == FowState::Visible as u8 {
+                        // Outer footprint corner is visible while center tile has never been seen:
+                        // expose structure geometry only with neutral / 0 garrison.
+                        let sanitized = sanitize_building_for_viewer(b, self.viewer_team, false);
+                        self.explored_buildings.insert(b.entity_id, sanitized);
+                        buildings.insert(b.entity_id, sanitized);
+                    }
+                }
             } else {
                 let state = building_fow_state(&fow_grid, w, h, &b);
                 if state == FowState::Visible as u8 {

@@ -4610,8 +4610,8 @@ mod balance_tests {
                 let mut max_proj_x = f32::NEG_INFINITY;
                 for _ in 0..12 {
                     w.step();
-                    for pi in 0..w.projectiles.len() {
-                        max_proj_x = max_proj_x.max(w.projectiles.pos_x[pi]);
+                    for &px in w.projectiles.pos_x.iter().take(w.projectiles.len()) {
+                        max_proj_x = max_proj_x.max(px);
                     }
                     if w.fx
                         .impacts

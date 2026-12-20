@@ -382,86 +382,111 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
             let e = bldg_counts.entry(b.owner[i]).or_insert(0);
             *e = e.saturating_add(1);
         }
-        let (hp_q, build_progress_q, aux_byte, flags_out) = if kind.is_oil_derrick() {
-            let cap_team = b.capture_team.get(i).copied().unwrap_or(NEUTRAL_ID);
-            let cap_prog = b.capture_progress.get(i).copied().unwrap_or(0.0);
-            let active_cap = cap_team != NEUTRAL_ID && cap_prog > 0.0;
-            let mut fl = b.flags[i] & !BLDG_FLAG_CAPTURING;
-            if active_cap {
-                fl |= BLDG_FLAG_CAPTURING;
+        let (hp_q, build_progress_q, aux_byte, flags_out, bldg_team, bldg_owner) =
+            if kind.is_oil_derrick() {
+                let cap_team = b.capture_team.get(i).copied().unwrap_or(NEUTRAL_ID);
+                let cap_prog = b.capture_progress.get(i).copied().unwrap_or(0.0);
+                let active_cap = cap_team != NEUTRAL_ID && cap_prog > 0.0;
+                let mut fl = b.flags[i] & !BLDG_FLAG_CAPTURING;
+                if active_cap {
+                    fl |= BLDG_FLAG_CAPTURING;
+                    (
+                        quantize_hp(b.max_hp[i]),
+                        quantize_ratio(cap_prog.clamp(0.0, 1.0)),
+                        cap_team,
+                        fl,
+                        b.team[i],
+                        b.owner[i],
+                    )
+                } else {
+                    (
+                        quantize_hp(b.max_hp[i]),
+                        255u8,
+                        NEUTRAL_ID,
+                        fl,
+                        b.team[i],
+                        b.owner[i],
+                    )
+                }
+            } else if kind.is_production() {
+                let q = &b.queue[i];
+                let under_construction = (b.flags[i] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0;
+                let producing = !under_construction
+                    && (b.flags[i] & BLDG_FLAG_PRODUCING) != 0
+                    && !q.items.is_empty();
+                let mut fl = b.flags[i]
+                    & !(BLDG_FLAG_PRODUCING | BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT);
+                let mut prod_aux = 0u8;
+                let mut pub_prog = b.build_progress[i];
+
+                if !under_construction {
+                    if producing {
+                        fl |= BLDG_FLAG_PRODUCING;
+                        let first_time = q.items[0].build_time_sec().max(0.1);
+                        prod_aux = quantize_ratio((q.progress_sec / first_time).clamp(0.0, 1.0));
+                    }
+                    let svc_uid = b.reloading_heli_id[i];
+                    if svc_uid != 0 {
+                        if let Some(di) = world.units.index_of(svc_uid) {
+                            let d_hp_r = (world.units.hp[di] / world.units.max_hp[di].max(1.0))
+                                .clamp(0.0, 1.0);
+                            let needs_hp = world.units.hp[di] < world.units.max_hp[di] - 0.5;
+                            if kind == BuildingKind::Factory {
+                                fl |= BLDG_FLAG_REPAIRING_UNIT;
+                                pub_prog = d_hp_r;
+                            } else if kind == BuildingKind::Helipad {
+                                fl |= BLDG_FLAG_RELOADING_HELI;
+                                if needs_hp {
+                                    fl |= BLDG_FLAG_REPAIRING_UNIT;
+                                }
+                                let needs_rockets = world.units.rocket_count[di] < HELI_MAX_ROCKETS;
+                                let rel_p = (world.units.reload_progress[di] / HELIPAD_RELOAD_SEC)
+                                    .clamp(0.0, 1.0);
+                                pub_prog = match (needs_hp, needs_rockets) {
+                                    (true, true) => d_hp_r.min(rel_p),
+                                    (true, false) => d_hp_r,
+                                    (false, true) => rel_p,
+                                    (false, false) => 1.0,
+                                };
+                            }
+                        }
+                    } else if (b.flags[i] & BLDG_FLAG_RELOADING_HELI) != 0 {
+                        fl |= BLDG_FLAG_RELOADING_HELI;
+                    }
+                }
                 (
-                    quantize_hp(b.max_hp[i]),
-                    quantize_ratio(cap_prog.clamp(0.0, 1.0)),
-                    cap_team,
+                    quantize_hp(b.hp[i]),
+                    quantize_ratio(pub_prog),
+                    prod_aux,
                     fl,
+                    b.team[i],
+                    b.owner[i],
                 )
             } else {
-                (quantize_hp(b.max_hp[i]), 255u8, NEUTRAL_ID, fl)
-            }
-        } else if kind.is_production() {
-            let q = &b.queue[i];
-            let under_construction = (b.flags[i] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0;
-            let producing =
-                !under_construction && (b.flags[i] & BLDG_FLAG_PRODUCING) != 0 && !q.items.is_empty();
-            let mut fl = b.flags[i]
-                & !(BLDG_FLAG_PRODUCING | BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT);
-            let mut prod_aux = 0u8;
-            let mut pub_prog = b.build_progress[i];
-
-            if !under_construction {
-                if producing {
-                    fl |= BLDG_FLAG_PRODUCING;
-                    let first_time = q.items[0].build_time_sec().max(0.1);
-                    prod_aux = quantize_ratio((q.progress_sec / first_time).clamp(0.0, 1.0));
-                }
-                let svc_uid = b.reloading_heli_id[i];
-                if svc_uid != 0 {
-                    if let Some(di) = world.units.index_of(svc_uid) {
-                        let d_hp_r = (world.units.hp[di] / world.units.max_hp[di].max(1.0))
-                            .clamp(0.0, 1.0);
-                        let needs_hp = world.units.hp[di] < world.units.max_hp[di] - 0.5;
-                        if kind == BuildingKind::Factory {
-                            fl |= BLDG_FLAG_REPAIRING_UNIT;
-                            pub_prog = d_hp_r;
-                        } else if kind == BuildingKind::Helipad {
-                            fl |= BLDG_FLAG_RELOADING_HELI;
-                            if needs_hp {
-                                fl |= BLDG_FLAG_REPAIRING_UNIT;
-                            }
-                            let needs_rockets = world.units.rocket_count[di] < HELI_MAX_ROCKETS;
-                            let rel_p = (world.units.reload_progress[di] / HELIPAD_RELOAD_SEC)
-                                .clamp(0.0, 1.0);
-                            pub_prog = match (needs_hp, needs_rockets) {
-                                (true, true) => d_hp_r.min(rel_p),
-                                (true, false) => d_hp_r,
-                                (false, true) => rel_p,
-                                (false, false) => 1.0,
-                            };
-                        }
-                    }
-                } else if (b.flags[i] & BLDG_FLAG_RELOADING_HELI) != 0 {
-                    fl |= BLDG_FLAG_RELOADING_HELI;
-                }
-            }
-            (
-                quantize_hp(b.hp[i]),
-                quantize_ratio(pub_prog),
-                prod_aux,
-                fl,
-            )
-        } else {
-            (
-                quantize_hp(b.hp[i]),
-                quantize_ratio(b.build_progress[i]),
-                b.garrison_count[i],
-                b.flags[i],
-            )
-        };
+                // #27: Resolve live civilian building occupant team/owner cleanly so
+                // OmniscientTickView matches World::update_last_seen_civilian_buildings & abi.rs.
+                let (live_garr, live_team, live_owner) = if b.garrison_count[i] == 0 {
+                    (0u8, NEUTRAL_ID, NEUTRAL_ID)
+                } else {
+                    let (occ_team, occ_owner) = world
+                        .building_garrison_occupant(i)
+                        .unwrap_or((b.team[i], b.owner[i]));
+                    (b.garrison_count[i], occ_team, occ_owner)
+                };
+                (
+                    quantize_hp(b.hp[i]),
+                    quantize_ratio(b.build_progress[i]),
+                    live_garr,
+                    b.flags[i],
+                    live_team,
+                    live_owner,
+                )
+            };
         buildings.push(QuantizedBuilding {
             entity_id: b.ids[i],
             kind: b.kind[i],
-            team: b.team[i],
-            owner: b.owner[i],
+            team: bldg_team,
+            owner: bldg_owner,
             pos_x: quantize_coord(b.pos_x[i]),
             pos_z: quantize_coord(b.pos_z[i]),
             pos_y: quantize_height(b.pos_y[i]),
@@ -612,8 +637,10 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
         })
         .collect();
 
-    // 6. Per-team full-resolution FoW grids
+    // 6. Per-team full-resolution FoW grids & sticky last-seen Civilian Building state (#27)
     let mut team_fow = BTreeMap::new();
+    let mut team_last_seen_civ: BTreeMap<u8, BTreeMap<u32, rts_sim::sim::LastSeenCivState>> =
+        BTreeMap::new();
     for &team in team_ids {
         if team_fow.contains_key(&team) {
             continue;
@@ -623,6 +650,12 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
             .fow
             .write_to_tile_grid(team, &mut grid, world.terrain.width, world.terrain.height);
         team_fow.insert(team, grid);
+        if let Some(civ_map) = world.last_seen_civ.get(team as usize) {
+            if !civ_map.is_empty() {
+                let sorted = civ_map.iter().map(|(&bid, &st)| (bid, st)).collect();
+                team_last_seen_civ.insert(team, sorted);
+            }
+        }
     }
 
     ExtractedTickData {
@@ -633,6 +666,7 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
             units,
             unit_team_vis_mask,
             buildings,
+            team_last_seen_civ,
             scrap,
             scrap_team_vis_mask,
             players,
@@ -993,5 +1027,149 @@ mod tests {
             0,
             "EjectDocked must immediately clear UNIT_FLAG_DOCKED"
         );
+    }
+
+    #[test]
+    fn civilian_garrison_sticky_fow_and_red_team_buildings_end_to_end() {
+        let mut world = World::new_scenario("forest_garrison_ambush").expect("load scenario");
+        let civ_bi = (0..world.buildings.len())
+            .find(|&i| {
+                BuildingKind::from_u8(world.buildings.kind[i])
+                    .is_some_and(|k| k.is_civilian())
+            })
+            .expect("scenario has civilian building");
+        let civ_id = world.buildings.ids[civ_bi];
+        let (cx, cz) = (world.buildings.pos_x[civ_bi], world.buildings.pos_z[civ_bi]);
+
+        // Let Team 0 infantry finish garrisoning the civilian building
+        for _ in 0..140 {
+            world.step();
+            let bi = world.buildings.index_of(civ_id).unwrap();
+            if world.buildings.garrison_count[bi] > 0 {
+                break;
+            }
+        }
+        let bi = world.buildings.index_of(civ_id).unwrap();
+        let garr_count = world.buildings.garrison_count[bi];
+        assert!(garr_count > 0, "expected Team 0 infantry to garrison building");
+
+        // Move any existing Team 1 units far away, then control Team 1 vision with a dedicated scout
+        for ui in 0..world.units.len() {
+            if world.units.team[ui] == 1 {
+                world.units.pos_x[ui] = 240.0;
+                world.units.pos_z[ui] = 16.0;
+            }
+        }
+        let scout = world.spawn_match_unit(UnitKind::Helicopter, 1, 1, cx + 5.0, cz, 0.0);
+        world.refresh_spatial_and_fow();
+
+        // 1. Visible: Team 1 sees live team=0 and garrison_count=garr_count over the wire
+        let mut enc1 = ClientDeltaEncoder::new(1, 1);
+        let mut view1 = ClientViewState::default();
+        let td1 = extract_tick_data(&world, &[0, 1]);
+        view1
+            .apply_baseline(&enc1.build_baseline(&td1.omniscient, &td1.team_fow[&1]))
+            .unwrap();
+        let b_vis = view1.buildings[&civ_id];
+        assert_eq!(b_vis.team, 0, "Visible civilian building must expose occupant team 0");
+        assert_eq!(b_vis.garrison_count, garr_count);
+
+        // 2. Move scout away -> Explored Shroud, then ungarrison Team 0 in World:
+        //    Team 1 MUST retain sticky last-seen (team=0, garrison_count=garr_count) with zero leak!
+        let si = world.units.index_of(scout).unwrap();
+        world.units.pos_x[si] = 240.0;
+        world.units.pos_z[si] = 16.0;
+        world.refresh_spatial_and_fow();
+        apply_net_command(
+            &mut world,
+            0,
+            0,
+            &NetCommand::Ungarrison {
+                building_id: civ_id,
+            },
+        );
+        world.tick += 1;
+        world.refresh_spatial_and_fow();
+
+        let td2 = extract_tick_data(&world, &[0, 1]);
+        view1
+            .apply_delta(&enc1.build_delta(&td2.omniscient, &td2.team_fow[&1]))
+            .unwrap();
+        let b_fow = view1.buildings[&civ_id];
+        assert_eq!(b_fow.team, 0, "Shroud civilian building must retain sticky team 0");
+        assert_eq!(
+            b_fow.garrison_count, garr_count,
+            "Shroud civilian building must retain sticky garrison count"
+        );
+
+        // Reconnect / spectator switch into Team 1 during Shroud also gets sticky World::last_seen_civ!
+        let mut spec_enc = ClientDeltaEncoder::new(rts_proto::NO_PLAYER, 1);
+        let mut spec_view = ClientViewState::default();
+        spec_view
+            .apply_baseline(&spec_enc.build_baseline(&td2.omniscient, &td2.team_fow[&1]))
+            .unwrap();
+        assert_eq!(spec_view.buildings[&civ_id].team, 0);
+        assert_eq!(spec_view.buildings[&civ_id].garrison_count, garr_count);
+
+        // 3. Re-scout -> Visible: Team 1 updates immediately to NEUTRAL_ID / 0!
+        let si = world.units.index_of(scout).unwrap();
+        world.units.pos_x[si] = cx + 5.0;
+        world.units.pos_z[si] = cz;
+        world.tick += 1;
+        world.refresh_spatial_and_fow();
+
+        let td3 = extract_tick_data(&world, &[0, 1]);
+        view1
+            .apply_delta(&enc1.build_delta(&td3.omniscient, &td3.team_fow[&1]))
+            .unwrap();
+        let b_rescout = view1.buildings[&civ_id];
+        assert_eq!(b_rescout.team, NEUTRAL_ID);
+        assert_eq!(b_rescout.owner, NEUTRAL_ID);
+        assert_eq!(b_rescout.garrison_count, 0);
+
+        // 4. #6 Audit: Red Team 1 Barracks, Factory, Helipad, captured OilDerrick, and
+        //    Team-1 garrisoned CivilianSmall MUST all replicate with team == 1 to Team 0!
+        let mut w2 = World::new_match(MatchConfig::skirmish_1v1(99));
+        let (x0, z0) = (w2.units.pos_x[0], w2.units.pos_z[0]);
+        let r_bar = w2.spawn_match_building(BuildingKind::Barracks, 1, 1, x0 + 6.0, z0, 1.0);
+        let r_fac = w2.spawn_match_building(BuildingKind::Factory, 1, 1, x0 + 12.0, z0, 1.0);
+        let r_pad = w2.spawn_match_building(BuildingKind::Helipad, 1, 1, x0 + 6.0, z0 + 6.0, 1.0);
+        let r_oil = w2.spawn_match_building(BuildingKind::OilDerrick, 1, 1, x0 + 12.0, z0 + 6.0, 1.0);
+        let r_civ =
+            w2.spawn_match_building(BuildingKind::CivilianSmall, NEUTRAL_ID, NEUTRAL_ID, x0 + 6.0, z0 - 6.0, 1.0);
+        let r_inf = w2.spawn_match_unit(UnitKind::Infantry, 1, 1, x0 + 6.0, z0 - 4.0, 0.0);
+        w2.apply_player_command(PlayerCommand::Garrison {
+            player_id: 1,
+            unit_ids: vec![r_inf],
+            building_id: r_civ,
+            shift_queue: false,
+        });
+        for _ in 0..30 {
+            w2.step();
+            let cbi = w2.buildings.index_of(r_civ).unwrap();
+            if w2.buildings.garrison_count[cbi] > 0 {
+                break;
+            }
+        }
+        w2.refresh_spatial_and_fow();
+        let td_red = extract_tick_data(&w2, &[0, 1]);
+        let mut enc0 = ClientDeltaEncoder::new(0, 0);
+        let mut view0 = ClientViewState::default();
+        view0
+            .apply_baseline(&enc0.build_baseline(&td_red.omniscient, &td_red.team_fow[&0]))
+            .unwrap();
+        for (label, bid) in [
+            ("Barracks", r_bar),
+            ("Factory", r_fac),
+            ("Helipad", r_pad),
+            ("OilDerrick", r_oil),
+            ("CivilianSmall", r_civ),
+        ] {
+            let b = view0
+                .buildings
+                .get(&bid)
+                .unwrap_or_else(|| panic!("expected Team 1 {label} ({bid}) visible to Team 0"));
+            assert_eq!(b.team, 1, "Red Team 1 {label} must replicate with team=1, never 0");
+        }
     }
 }

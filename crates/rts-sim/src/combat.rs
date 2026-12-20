@@ -1771,6 +1771,7 @@ pub fn resolve_tank_crush(
 /// Exact 2D slab intersection of segment `(ox, oz) + t*(dx, dz)` (`t in [0, 1]`) with AABB `[min_x, max_x] x [min_z, max_z]`.
 /// Returns `Some(0.0)` when the segment origin is already inside the AABB, or the earliest entry `t in [0, 1]`.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn seg_aabb_hit_2d(
     ox: f32,
     oz: f32,

@@ -663,7 +663,7 @@ mod tests {
                 ),
             ],
             buildings: vec![
-                // Civilian building in live vision occupied by enemy -> visible, but garrison_count MUST be masked to 0!
+                // Civilian building in live vision occupied by enemy -> #27 exposes live team & garrison_count
                 QuantizedBuilding {
                     entity_id: 100,
                     kind: BuildingKind::CivilianSmall as u8,
@@ -691,6 +691,22 @@ mod tests {
                     hp: 4000,
                     build_progress: 255,
                     garrison_count: 0,
+                    flags: BLDG_FLAG_ALIVE,
+                    footprint_x: 4,
+                    footprint_z: 4,
+                },
+                // Enemy-garrisoned civilian building in unexplored fog -> MUST NOT LEAK
+                QuantizedBuilding {
+                    entity_id: 102,
+                    kind: BuildingKind::CivilianLarge as u8,
+                    team: 1,
+                    owner: 1,
+                    pos_x: quantize_coord(50.0),
+                    pos_z: quantize_coord(50.0),
+                    pos_y: 0,
+                    hp: 1500,
+                    build_progress: 255,
+                    garrison_count: 6,
                     flags: BLDG_FLAG_ALIVE,
                     footprint_x: 4,
                     footprint_z: 4,
@@ -746,11 +762,16 @@ mod tests {
 
         let bldg_ids: Vec<u32> = snap.buildings.iter().map(|b| b.entity_id).collect();
         assert_eq!(bldg_ids, vec![100]);
-        assert_eq!(
-            snap.buildings[0].garrison_count, 0,
-            "enemy civilian garrison count MUST be masked to prevent stealth leak"
-        );
-        assert_eq!(snap.buildings[0].team, rts_sim::types::NEUTRAL_ID);
+        // #27: Visible civilian building exposes live occupant team & count, while garrisoned
+        // individual enemy units (id=7) remain strictly hidden and unexplored building 102 is omitted.
+        assert_eq!(snap.buildings[0].garrison_count, 4);
+        assert_eq!(snap.buildings[0].team, 1);
+        assert_eq!(snap.buildings[0].owner, 1);
+        // Unrevealed / unexplored sanitization masks civilian garrison to neutral / 0
+        let masked_unexplored = sanitize_building_for_viewer(world.buildings[2], 0, false);
+        assert_eq!(masked_unexplored.team, rts_sim::types::NEUTRAL_ID);
+        assert_eq!(masked_unexplored.owner, rts_sim::types::NEUTRAL_ID);
+        assert_eq!(masked_unexplored.garrison_count, 0);
 
         let scrap_ids: Vec<u32> = snap.scrap.iter().map(|s| s.entity_id).collect();
         assert_eq!(scrap_ids, vec![200]);
@@ -1458,5 +1479,180 @@ mod tests {
         let spec_delta = spec_enc.build_delta(&world2, &fow);
         assert_eq!(spec_delta.credit_popups.len(), 2);
         assert_eq!(spec_delta.tactical_alerts.len(), 2);
+    }
+
+    #[test]
+    fn civilian_garrison_sticky_last_seen_fow_rescout_and_red_building_team_ids() {
+        use rts_sim::sim::LastSeenCivState;
+        use rts_sim::types::{BLDG_FLAG_RUINED, NEUTRAL_ID};
+        use std::collections::BTreeMap;
+
+        let (w, h) = (64u16, 64u16);
+        let mut fow = vec![FowState::Unexplored as u8; (w as usize) * (h as usize)];
+        for z in 10..24 {
+            for x in 10..24 {
+                fow[z * (w as usize) + x] = FowState::Visible as u8;
+            }
+        }
+
+        let civ_visible = QuantizedBuilding {
+            entity_id: 900,
+            kind: BuildingKind::CivilianSmall as u8,
+            team: 1,
+            owner: 1,
+            pos_x: quantize_coord(16.0),
+            pos_z: quantize_coord(16.0),
+            pos_y: 0,
+            hp: 900,
+            build_progress: 255,
+            garrison_count: 3,
+            flags: BLDG_FLAG_ALIVE,
+            footprint_x: 3,
+            footprint_z: 3,
+        };
+        let civ_unexplored = QuantizedBuilding {
+            entity_id: 901,
+            kind: BuildingKind::CivilianLarge as u8,
+            team: 1,
+            owner: 1,
+            pos_x: quantize_coord(52.0),
+            pos_z: quantize_coord(52.0),
+            pos_y: 0,
+            hp: 1500,
+            build_progress: 255,
+            garrison_count: 5,
+            flags: BLDG_FLAG_ALIVE,
+            footprint_x: 4,
+            footprint_z: 4,
+        };
+        // #6 Audit: Red Team 1 production buildings & captured OilDerrick in Visible tiles
+        let red_barracks = QuantizedBuilding {
+            entity_id: 902,
+            kind: BuildingKind::Barracks as u8,
+            team: 1,
+            owner: 1,
+            pos_x: quantize_coord(12.0),
+            pos_z: quantize_coord(12.0),
+            pos_y: 0,
+            hp: 4000,
+            build_progress: 255,
+            garrison_count: 120, // production progress -> masked to 0, team stays 1
+            flags: BLDG_FLAG_ALIVE | rts_sim::types::BLDG_FLAG_PRODUCING,
+            footprint_x: 4,
+            footprint_z: 4,
+        };
+        let red_derrick = QuantizedBuilding {
+            entity_id: 903,
+            kind: BuildingKind::OilDerrick as u8,
+            team: 1,
+            owner: 1,
+            pos_x: quantize_coord(20.0),
+            pos_z: quantize_coord(20.0),
+            pos_y: 0,
+            hp: 10000,
+            build_progress: 255,
+            garrison_count: NEUTRAL_ID,
+            flags: BLDG_FLAG_ALIVE,
+            footprint_x: 4,
+            footprint_z: 4,
+        };
+
+        let mut last_seen_t0 = BTreeMap::new();
+        last_seen_t0.insert(
+            900,
+            LastSeenCivState {
+                team: 1,
+                owner: 1,
+                garrison_count: 3,
+                ruined: false,
+            },
+        );
+        let mut team_last_seen_civ = BTreeMap::new();
+        team_last_seen_civ.insert(0u8, last_seen_t0);
+
+        let mut world = OmniscientTickView {
+            tick: 1,
+            map_width: w,
+            map_height: h,
+            buildings: vec![civ_visible, civ_unexplored, red_barracks, red_derrick],
+            team_last_seen_civ,
+            ..Default::default()
+        };
+
+        // 1. Visible: exposes live team=1/garrison=3 on 900, omits unexplored 901,
+        //    and preserves team=1 on enemy Barracks (902) and OilDerrick (903).
+        let mut enc = ClientDeltaEncoder::new(0, 0);
+        let mut client = ClientViewState::default();
+        client
+            .apply_baseline(&enc.build_baseline(&world, &fow))
+            .unwrap();
+        assert!(!client.buildings.contains_key(&901));
+        assert_eq!(client.buildings[&900].team, 1);
+        assert_eq!(client.buildings[&900].owner, 1);
+        assert_eq!(client.buildings[&900].garrison_count, 3);
+        assert_eq!(client.buildings[&902].team, 1, "enemy Barracks must stay team 1");
+        assert_eq!(client.buildings[&902].garrison_count, 0);
+        assert_eq!(client.buildings[&903].team, 1, "enemy OilDerrick must stay team 1");
+
+        // 2. Drop 900 into Explored Shroud AND mutate live building to empty+ruined:
+        //    Client MUST retain sticky last-seen (team=1, garrison_count=3, !ruined) with zero leak!
+        for z in 10..24 {
+            for x in 10..24 {
+                fow[z * (w as usize) + x] = FowState::Shroud as u8;
+            }
+        }
+        world.tick = 2;
+        world.buildings[0].team = NEUTRAL_ID;
+        world.buildings[0].owner = NEUTRAL_ID;
+        world.buildings[0].garrison_count = 0;
+        world.buildings[0].flags |= BLDG_FLAG_RUINED;
+        client
+            .apply_delta(&enc.build_delta(&world, &fow))
+            .unwrap();
+        let b_fow = client.buildings[&900];
+        assert_eq!(b_fow.team, 1, "Shroud must retain sticky last-seen team");
+        assert_eq!(b_fow.garrison_count, 3, "Shroud must retain sticky last-seen garrison count");
+        assert_eq!(b_fow.flags & BLDG_FLAG_RUINED, 0, "Shroud must not leak unseen collapse");
+
+        // 2b. Fresh encoder (mid-match reconnect / spectator view switch) hydrated via team_last_seen_civ
+        //     also receives sticky last-seen state in Shroud without leaking live mutation!
+        let mut fresh_enc = ClientDeltaEncoder::new(NO_PLAYER, 0);
+        let mut fresh_view = ClientViewState::default();
+        fresh_view
+            .apply_baseline(&fresh_enc.build_baseline(&world, &fow))
+            .unwrap();
+        let b_fresh = fresh_view.buildings[&900];
+        assert_eq!(b_fresh.team, 1);
+        assert_eq!(b_fresh.garrison_count, 3);
+        assert_eq!(b_fresh.flags & BLDG_FLAG_RUINED, 0);
+
+        // 3. Re-scout 900 (back to Visible): immediately updates to live neutral / 0 / ruined!
+        for z in 10..24 {
+            for x in 10..24 {
+                fow[z * (w as usize) + x] = FowState::Visible as u8;
+            }
+        }
+        world.tick = 3;
+        world
+            .team_last_seen_civ
+            .get_mut(&0)
+            .unwrap()
+            .insert(
+                900,
+                LastSeenCivState {
+                    team: NEUTRAL_ID,
+                    owner: NEUTRAL_ID,
+                    garrison_count: 0,
+                    ruined: true,
+                },
+            );
+        client
+            .apply_delta(&enc.build_delta(&world, &fow))
+            .unwrap();
+        let b_rescout = client.buildings[&900];
+        assert_eq!(b_rescout.team, NEUTRAL_ID);
+        assert_eq!(b_rescout.owner, NEUTRAL_ID);
+        assert_eq!(b_rescout.garrison_count, 0);
+        assert_ne!(b_rescout.flags & BLDG_FLAG_RUINED, 0);
     }
 }
