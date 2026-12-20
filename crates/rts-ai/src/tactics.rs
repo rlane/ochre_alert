@@ -1037,7 +1037,7 @@ pub fn micro_tanks(
         //    In 1v1 v2+: NEVER suicide-dive a lone/damaged Tank 34 tiles into a Bazooka swarm!
         //    In large team battles: spearhead armor punches through Infantry clusters with allies.
         let max_crush_r = if large_team {
-            genome.tank_crush_radius.max(32.0)
+            genome.tank_crush_radius.max(42.0)
         } else if genome.strategy_version >= 2 {
             genome.tank_crush_radius.min(14.5)
         } else {
