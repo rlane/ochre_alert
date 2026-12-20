@@ -76,6 +76,14 @@ export class StrategicIsoCamera {
     this.syncCameraTransform();
   }
 
+  public getGroundAspect(): number {
+    return this.viewportW / this.viewportH;
+  }
+
+  public getIsoPitchSin(): number {
+    return this.isoOffsetDir.y;
+  }
+
   public getZoomMode(): ZoomMode {
     if (this.frustumHalfH < 32) return 'TACTICAL';
     if (this.frustumHalfH < 66) return 'MID';

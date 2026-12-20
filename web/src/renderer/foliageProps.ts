@@ -78,7 +78,8 @@ function buildBroadleafTreeGeometry(): THREE.BufferGeometry {
     [0.38, 2.18, 0.16, 0.66, 0.58, 0.64, 0xb4ce9c],
   ];
   for (const [lx, ly, lz, sx, sy, sz, col] of lobeData) {
-    const puff = new THREE.IcosahedronGeometry(1.0, 1);
+    // Low-poly icosahedron (20 tris/lobe instead of 80 -> 3.1x fewer vertices per broadleaf tree!)
+    const puff = new THREE.IcosahedronGeometry(1.0, 0);
     puff.scale(sx, sy, sz);
     puff.translate(lx, ly, lz);
     parts.push({ geo: puff, color: col });
@@ -409,7 +410,8 @@ export function buildFoliagePropsVisuals(
   const layers: InstancedPropLayer[] = [];
   const coniferLayer = createLayer(conifers, coniferGeo, 0.88, true);
   const broadleafLayer = createLayer(broadleafs, broadleafGeo, 0.86, true);
-  const shrubLayer = createLayer(shrubs, shrubGeo, 0.90, true);
+  // Low ground-hugging shrubs receive shadows without adding geometry to the shadow pass
+  const shrubLayer = createLayer(shrubs, shrubGeo, 0.90, false);
   const rockLayer = createLayer(rocks, rockGeo, 0.88, true);
   if (coniferLayer) layers.push(coniferLayer);
   if (broadleafLayer) layers.push(broadleafLayer);

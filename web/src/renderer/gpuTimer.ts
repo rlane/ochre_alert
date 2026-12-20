@@ -302,7 +302,8 @@ export class GpuFrameTimer {
         this.ext.queryCounterEXT(slot.frameStart, this.ext.TIMESTAMP_EXT);
       }
     } else {
-      const measurePasses = (this.frameParity++ & 1) === 1;
+      // Use period-3 sampling (coprime to 2) so pass queries never phase-lock with 60Hz shadow updates on 120Hz displays
+      const measurePasses = (this.frameParity++ % 3) === 1;
       slot.kind = measurePasses ? 'elapsed_passes' : 'elapsed_total';
       if (!measurePasses && slot.elapsedQuery) {
         this.gl.beginQuery(this.ext.TIME_ELAPSED_EXT, slot.elapsedQuery);
@@ -405,6 +406,13 @@ export class GpuFrameTimer {
     return Number(sub[idx].toFixed(3));
   }
 
+  private mean(ring: Float32Array, n: number): number {
+    if (n === 0) return 0;
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += ring[i];
+    return Number((sum / n).toFixed(3));
+  }
+
   public getStats(): GpuPerfStats {
     if (!this.supported) {
       return {
@@ -420,13 +428,14 @@ export class GpuFrameTimer {
     }
 
     const totalP50 = this.percentile(this.totalRing, this.totalCount, 0.5);
+    const totalMean = this.mean(this.totalRing, this.totalCount);
     let passes: GpuPassBreakdown | null = null;
     if (this.passCount > 0) {
-      const shadow = this.percentile(this.shadowRing, this.passCount, 0.5);
-      const terrain = this.percentile(this.terrainRing, this.passCount, 0.5);
-      const water = this.percentile(this.waterRing, this.passCount, 0.5);
-      const fow = this.percentile(this.fowRing, this.passCount, 0.5);
-      const other = Number(Math.max(0, totalP50 - shadow - terrain - water - fow).toFixed(3));
+      const shadow = this.mean(this.shadowRing, this.passCount);
+      const terrain = this.mean(this.terrainRing, this.passCount);
+      const water = this.mean(this.waterRing, this.passCount);
+      const fow = this.mean(this.fowRing, this.passCount);
+      const other = Number(Math.max(0, totalMean - shadow - terrain - water - fow).toFixed(3));
       passes = { shadow, terrain, water, fow, other };
     }
 

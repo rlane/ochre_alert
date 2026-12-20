@@ -177,6 +177,10 @@ export class SceneRenderer {
   private elapsedSec = 0;
   private frameCounter = 0;
   private lastFxTick = -1;
+  private lastShadowUpdateSec = -1;
+  private lastShadowX = Number.NaN;
+  private lastShadowZ = Number.NaN;
+  private lastShadowsActive = false;
 
   constructor(canvas: HTMLCanvasElement, sim: SimBridge) {
     this.sim = sim;
@@ -199,8 +203,10 @@ export class SceneRenderer {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = true;
-    // 4-tap PCFShadowMap preserves crisp 2048px shadows at less than half the fragment tap cost of 9-tap PCFSoft
+    // 4-tap PCFShadowMap + 60Hz shadow updates when stationary cuts iGPU shadow & L2 cache load dramatically
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.gpuTimer = new GpuFrameTimer(this.renderer);
 
     // Instrument directional shadow map pass when GPU timer queries are supported
@@ -208,7 +214,7 @@ export class SceneRenderer {
       const shadowMap = this.renderer.shadowMap;
       const origShadowRender = shadowMap.render.bind(shadowMap);
       shadowMap.render = (lights: THREE.Light[], scene: THREE.Scene, camera: THREE.Camera) => {
-        if (shadowMap.enabled && lights.length > 0) {
+        if (shadowMap.enabled && (shadowMap.autoUpdate || shadowMap.needsUpdate) && lights.length > 0) {
           this.gpuTimer.beginPass('shadow');
           origShadowRender(lights, scene, camera);
           this.gpuTimer.endPass('shadow');
@@ -232,7 +238,8 @@ export class SceneRenderer {
     this.sunLight = new THREE.DirectionalLight(0xfff3d8, 1.68);
     this.sunLight.position.set(60, 96, 86);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    // 1024x1024 shadow map fits cleanly inside iGPU L2 cache (4x smaller than 2048x2048)
+    this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 260;
     this.sunLight.shadow.bias = -0.0005;
@@ -571,6 +578,8 @@ attribute float aTeamMask;`
     this.tankRecoil.fill(0);
     this.tankWasShooting.fill(0);
     this.lastFxTick = -1;
+    this.lastShadowUpdateSec = -1;
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   private attachGpuPassHooks(): void {
@@ -706,6 +715,17 @@ attribute float aTeamMask;`
     const localTeam = this.sim.localTeamId;
     const localPlayer = this.sim.localPlayerId;
 
+    // Exact screen-aligned ground OBB for CPU frustum culling (padded generously so elevated units,
+    // tall buildings, helicopters, and NW off-screen shadow casters never pop at viewport edges!)
+    const camTx = this.isoCamera.targetX;
+    const camTz = this.isoCamera.targetZ;
+    const gRx = this.isoCamera.groundRight.x;
+    const gRz = this.isoCamera.groundRight.z;
+    const gFx = this.isoCamera.groundForward.x;
+    const gFz = this.isoCamera.groundForward.z;
+    const cullHalfR = frustumH * this.isoCamera.getGroundAspect() + 18;
+    const cullHalfF = frustumH / this.isoCamera.getIsoPitchSin() + 20;
+
     this.vfx.beginBars();
 
     // --- 1. Units ---
@@ -747,6 +767,15 @@ attribute float aTeamMask;`
           this.orderPositions[idx6 + 5] = tz;
           nOrderVerts += 2;
         }
+      }
+
+      // Skip off-screen units outside the padded isometric ground OBB (saves CPU matrix math + GPU shadow/main verts!)
+      const udx = x - camTx;
+      const udz = z - camTz;
+      const uAlongR = udx * gRx + udz * gRz;
+      const uAlongF = udx * gFx + udz * gFz;
+      if (uAlongR < -cullHalfR || uAlongR > cullHalfR || uAlongF < -cullHalfF || uAlongF > cullHalfF) {
+        continue;
       }
 
       if (render3D) {
@@ -1062,6 +1091,20 @@ attribute float aTeamMask;`
         this.oilDerrickOwners.set(entityId, team);
       }
 
+      // Skip off-screen buildings outside the padded ground OBB (after tracking alive/capture state)
+      const bdx = x - camTx;
+      const bdz = z - camTz;
+      const bAlongR = bdx * gRx + bdz * gRz;
+      const bAlongF = bdx * gFx + bdz * gFz;
+      if (
+        bAlongR < -(cullHalfR + 6) ||
+        bAlongR > cullHalfR + 6 ||
+        bAlongF < -(cullHalfF + 6) ||
+        bAlongF > cullHalfF + 6
+      ) {
+        continue;
+      }
+
       if (renderBuildings3D) {
         const yaw = ((entityId % 4) * Math.PI) * 0.5;
         const heightScale = isRuined
@@ -1346,6 +1389,13 @@ attribute float aTeamMask;`
       const sy = sf32[b + ScrapWord.PosY];
       const sz = sf32[b + ScrapWord.PosZ];
       if (!this.isCellVisible(sx, sz)) continue;
+      const sdx = sx - camTx;
+      const sdz = sz - camTz;
+      const sAlongR = sdx * gRx + sdz * gRz;
+      const sAlongF = sdx * gFx + sdz * gFz;
+      if (sAlongR < -cullHalfR || sAlongR > cullHalfR || sAlongF < -cullHalfF || sAlongF > cullHalfF) {
+        continue;
+      }
 
       if (renderBuildings3D) {
         const rot = sf32[b + ScrapWord.Rotation];
@@ -1688,28 +1738,43 @@ attribute float aTeamMask;`
     );
 
     // Update tight camera-frustum-tracked directional shadows (texel-snapped to eliminate shimmer;
-    // auto-disabled at full-map strategic icon zoom where 3D silhouettes crossfade to icons)
+    // auto-disabled at full-map strategic icon zoom where 3D silhouettes crossfade to icons;
+    // throttled to ~60Hz while camera is stationary so 120Hz displays halve shadow pass GPU cost!)
     const frustumH = this.isoCamera.frustumHalfH;
     const shadowsActive = frustumH < 72;
     this.sunLight.castShadow = shadowsActive;
     if (shadowsActive) {
       const halfSpan = Math.min(76, Math.max(26, frustumH * 2.05));
-      const texelSize = (halfSpan * 2) / 2048;
+      const texelSize = (halfSpan * 2) / 1024;
       const sx = Math.round(this.isoCamera.targetX / texelSize) * texelSize;
       const sz = Math.round(this.isoCamera.targetZ / texelSize) * texelSize;
       const sc = this.sunLight.shadow.camera;
+      let shadowDirty = !this.lastShadowsActive || this.lastShadowUpdateSec < 0;
       if (Math.abs(sc.right - halfSpan) > 0.5) {
         sc.left = -halfSpan;
         sc.right = halfSpan;
         sc.top = halfSpan;
         sc.bottom = -halfSpan;
         sc.updateProjectionMatrix();
+        shadowDirty = true;
       }
-      // Sun from NW-high -> casts crisp unified SE/E Red Alert 2 shadows!
-      this.sunLight.position.set(sx - 64, 96, sz - 42);
-      this.sunLight.target.position.set(sx, 0, sz);
-      this.sunLight.target.updateMatrixWorld();
+      if (
+        shadowDirty ||
+        Math.abs(sx - this.lastShadowX) > 1e-3 ||
+        Math.abs(sz - this.lastShadowZ) > 1e-3 ||
+        this.elapsedSec - this.lastShadowUpdateSec >= 1 / 62
+      ) {
+        // Sun from NW-high -> casts crisp unified SE/E Red Alert 2 shadows!
+        this.sunLight.position.set(sx - 64, 96, sz - 42);
+        this.sunLight.target.position.set(sx, 0, sz);
+        this.sunLight.target.updateMatrixWorld();
+        this.renderer.shadowMap.needsUpdate = true;
+        this.lastShadowX = sx;
+        this.lastShadowZ = sz;
+        this.lastShadowUpdateSec = this.elapsedSec;
+      }
     }
+    this.lastShadowsActive = shadowsActive;
 
     // Sync draped Fog of War texture AND hide/dim forest trees, shrubs & rocks cleanly in FoW
     this.fowOverlay.sync(this.sim.views.fowGrid, this.omniscientView);
