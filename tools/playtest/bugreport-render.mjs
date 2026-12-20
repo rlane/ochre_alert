@@ -123,6 +123,26 @@ async function main() {
         saveScreenshot(await sess.page.screenshot({ type: 'png', timeout: 60000 }), shotPath);
         res.screenshots.push(shotPath);
 
+        // Extract any embedded live user screenshot (screenshot_png_b64) alongside the re-rendered PNG
+        let embeddedScreenshotPath = null;
+        let embeddedScreenshotBytes = 0;
+        if (typeof parsed.screenshot_png_b64 === 'string' && parsed.screenshot_png_b64.length > 0) {
+          const cleanB64 = parsed.screenshot_png_b64.replace(/^data:image\/png;base64,/, '');
+          const pngBuf = Buffer.from(cleanB64, 'base64');
+          embeddedScreenshotBytes = pngBuf.length;
+          if (pngBuf.length >= 8 && pngBuf[0] === 0x89 && pngBuf[1] === 0x50 && pngBuf[2] === 0x4e && pngBuf[3] === 0x47) {
+            embeddedScreenshotPath = path.join(outDir, `${tag}_${shortName}_embedded.png`);
+            fs.writeFileSync(embeddedScreenshotPath, pngBuf);
+            res.screenshots.push(embeddedScreenshotPath);
+          }
+        }
+
+        const recentErrors = Array.isArray(parsed?.client_meta?.recent_errors)
+          ? parsed.client_meta.recent_errors
+          : Array.isArray(parsed?.client_meta?.recentErrors)
+            ? parsed.client_meta.recentErrors
+            : [];
+
         const helis = visible.units.filter((u) => u.kind === UnitKind.Helicopter);
         const helipads = visible.buildings.filter((b) => b.kind === BuildingKind.Helipad);
         const civBldgs = visible.buildings.filter(
@@ -133,6 +153,12 @@ async function main() {
           file,
           shortName,
           screenshot: shotPath,
+          embeddedScreenshot: embeddedScreenshotPath,
+          embeddedScreenshotBytes,
+          description: typeof parsed.description === 'string' ? parsed.description : '',
+          gitCommit: parsed.git_commit ?? null,
+          recentErrorCount: recentErrors.length,
+          recentErrors: recentErrors.slice(0, 10),
           expectedTick: parsed.tick,
           loadedTick: status.tick,
           camera: cam ?? null,
@@ -276,6 +302,15 @@ async function main() {
 
   console.log(`\n=== BugReport Render [${tag}] (${res.passed ? 'PASS' : 'FAIL'}) ===`);
   console.log(`Report: ${reportPath}`);
+  for (const r of res.metrics.reports) {
+    console.log(
+      `  * ${r.file}: tick=${r.loadedTick} commit=${r.gitCommit ?? 'n/a'} errors=${r.recentErrorCount} embeddedPng=${r.embeddedScreenshotBytes}B` +
+        (r.description ? ` desc="${r.description.replace(/\s+/g, ' ').slice(0, 120)}"` : '')
+    );
+    if (r.recentErrorCount > 0) {
+      for (const err of r.recentErrors) console.log(`      err: ${typeof err === 'string' ? err : JSON.stringify(err)}`);
+    }
+  }
   console.log(`Findings: ${res.findings.length}`);
   for (const f of res.findings) {
     console.log(`  [${f.severity}] (${f.owner}) ${f.code}: ${f.message}`);
