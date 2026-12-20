@@ -11,6 +11,8 @@ export PATH="${HOME}/.cargo/bin:${PATH}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${ROOT_DIR}/web/public/wasm"
 MODE="${1:---threads}"
+export OA_GIT_COMMIT="${OA_GIT_COMMIT:-$(git -C "${ROOT_DIR}" rev-parse --short HEAD 2>/dev/null || echo unknown)}"
+echo "[build-wasm] OA_GIT_COMMIT=${OA_GIT_COMMIT}"
 
 case "${MODE}" in
   --threads)

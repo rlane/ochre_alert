@@ -411,9 +411,22 @@ impl SimBridge {
     }
 
     /// Exports a self-contained `.oabug.json` v1 bug report bundle containing the initial setup,
-    /// full tick-0 command & selection replay log, current `.oastate` state snapshot (base64),
-    /// and caller-supplied client metadata JSON.
+    /// complete unbounded tick-0 command & selection replay log, current `.oastate` state snapshot
+    /// (base64), embedded build `git_commit`, and caller-supplied client metadata JSON.
     pub fn export_bug_report_json(&self, client_meta_json: &str) -> Result<String, JsValue> {
+        self.export_bug_report_with_details_json("", "", client_meta_json)
+    }
+
+    /// Exports a self-contained `.oabug.json` v1 bug report bundle including a user-authored
+    /// `description`, optional base64-encoded PNG `screenshot_png_b64` (raw base64 or
+    /// `data:image/png;base64,...` data URL), build `git_commit` (`OA_GIT_COMMIT`), full tick-0
+    /// command/selection replay log, current `.oastate` state snapshot, and `client_meta_json`.
+    pub fn export_bug_report_with_details_json(
+        &self,
+        description: &str,
+        screenshot_png_b64: &str,
+        client_meta_json: &str,
+    ) -> Result<String, JsValue> {
         let client_meta = if client_meta_json.trim().is_empty() {
             serde_json::json!({})
         } else {
@@ -424,6 +437,16 @@ impl SimBridge {
             .world
             .to_checkpoint_bytes()
             .map_err(|e| JsValue::from_str(&e))?;
+        let trimmed_shot = screenshot_png_b64.trim();
+        let clean_shot = trimmed_shot
+            .strip_prefix("data:image/png;base64,")
+            .unwrap_or(trimmed_shot);
+        let screenshot_opt = (!clean_shot.is_empty()).then(|| clean_shot.to_string());
+        let git_commit = option_env!("OA_GIT_COMMIT")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
         let mut bundle = BugReportBundle::new(
             self.recording.mode.clone(),
             self.world.tick,
@@ -438,7 +461,8 @@ impl SimBridge {
             &current_state,
             None,
             client_meta,
-        );
+        )
+        .with_details(description.trim(), screenshot_opt, git_commit);
         bundle.replay_sim_commands = self.recording.sim_commands.clone();
         bundle.selection_events = self.recording.selections.clone();
         bundle.to_json_pretty().map_err(|e| JsValue::from_str(&e))
@@ -1355,5 +1379,74 @@ mod tests {
             restored.world.units.rocket_count[ei2], HELI_MAX_ROCKETS,
             "loaded bug report with leaked helipad slot must reclaim slot and reload empty heli"
         );
+    }
+
+    #[test]
+    fn bridge_bug_report_with_details_roundtrip_and_legacy_backwards_compat() {
+        let mut bridge = SimBridge::new_skirmish(99, 2, 2);
+        let eng_id = (0..bridge.world.units.len())
+            .find(|&i| bridge.world.units.owner[i] == 0)
+            .map(|i| bridge.world.units.ids[i])
+            .unwrap();
+        assert_eq!(bridge.select_entity_ids(&[eng_id]), 1);
+        for _ in 0..25 {
+            bridge.tick();
+        }
+
+        // Minimal valid 1x1 PNG header/bytes encoded as base64 (also verify data-URL prefix stripping)
+        let fake_png: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+        let b64 = rts_proto::encode_base64(fake_png);
+        let data_url = format!("data:image/png;base64,{b64}");
+
+        let detailed_json = bridge
+            .export_bug_report_with_details_json(
+                "  Units got stuck near bridge  ",
+                &data_url,
+                r#"{"recent_errors":["warn: test"],"viewport":{"w":1280,"h":720}}"#,
+            )
+            .expect("export_bug_report_with_details_json should succeed");
+
+        let bundle = BugReportBundle::from_json(&detailed_json).expect("valid detailed bundle");
+        assert_eq!(bundle.description, "Units got stuck near bridge");
+        assert_eq!(
+            bundle.decode_screenshot_png_bytes().unwrap().as_deref(),
+            Some(fake_png)
+        );
+        assert_eq!(
+            bundle.git_commit,
+            option_env!("OA_GIT_COMMIT")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        );
+        assert_eq!(bundle.client_meta["recent_errors"][0], "warn: test");
+        assert_eq!(bundle.tick, 25);
+
+        // Verify loading detailed bundle works cleanly
+        let mut loaded_new = SimBridge::new(1, 16);
+        loaded_new
+            .load_bug_report_state(&detailed_json)
+            .expect("load detailed bundle");
+        assert_eq!(loaded_new.world.tick, 25);
+
+        // Strip new optional fields to simulate a legacy pre-#353 `.oabug.json` bundle
+        let mut legacy_val: serde_json::Value = serde_json::from_str(&detailed_json).unwrap();
+        let obj = legacy_val.as_object_mut().unwrap();
+        obj.remove("description");
+        obj.remove("screenshot_png_b64");
+        obj.remove("git_commit");
+        let legacy_json = serde_json::to_string(&legacy_val).unwrap();
+
+        let mut loaded_legacy = SimBridge::new(1, 16);
+        loaded_legacy
+            .load_bug_report_state(&legacy_json)
+            .expect("load legacy bundle without description/screenshot/git_commit");
+        assert_eq!(loaded_legacy.world.tick, 25);
+
+        let mut replayed_legacy = SimBridge::new(1, 16);
+        let reached = replayed_legacy
+            .replay_bug_report_json(&legacy_json)
+            .expect("replay legacy bundle cleanly from tick 0");
+        assert_eq!(reached, 25);
     }
 }
