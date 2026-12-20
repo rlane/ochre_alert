@@ -1032,8 +1032,27 @@ mod tests {
         );
 
         // Now issue human SelectEntity + Move + BuildStructure (Barracks) for Player 0 via CommandRingBuffer
-        let build_x = start_x + 10.0;
-        let build_z = start_z;
+        // Pick the nearest legal off-road Open site around Player 0's Engineer so the build order always lands cleanly.
+        let (build_x, build_z) = (4i32..=18)
+            .flat_map(|r| {
+                [
+                    (start_x + r as f32, start_z),
+                    (start_x, start_z + r as f32),
+                    (start_x - r as f32, start_z),
+                    (start_x, start_z - r as f32),
+                    (start_x + r as f32, start_z + r as f32),
+                    (start_x + r as f32, start_z - r as f32),
+                    (start_x - r as f32, start_z + r as f32),
+                    (start_x - r as f32, start_z - r as f32),
+                ]
+            })
+            .find(|&(cx, cz)| {
+                bridge
+                    .world
+                    .terrain
+                    .can_place_building(BuildingKind::Barracks, cx, cz)
+            })
+            .expect("expected a legal off-road Barracks site near Player 0's Engineer");
         assert!(bridge.command_ring.push(&SimCommand {
             cmd_type: CommandType::SelectEntity,
             player_id: 0,
