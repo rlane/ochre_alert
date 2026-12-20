@@ -38,6 +38,7 @@ export interface LobbyModalCallbacks {
   onLoadReplayFile: (file: File) => void;
   onLoadScenario: (name: string) => void;
   onLoadCheckpointFile: (file: File) => void;
+  onLoadBugReportFile: (file: File) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const TEAM_COLORS = ['#3b9cff', '#ff4d57', '#f0b429', '#2ecc71'] as const;
@@ -82,6 +83,8 @@ export class LobbyModal {
   private mpStartBtn!: HTMLButtonElement;
   private replayInfoEl!: HTMLElement;
   private presetHintEl!: HTMLElement;
+  private bugReportErrorEl!: HTMLElement;
+  private bugReportInput!: HTMLInputElement;
 
   private isOpen = false;
 
@@ -145,7 +148,12 @@ export class LobbyModal {
           <div class="replay-panel-copy" id="sk-preset-hint">
             You command Team 1 (Allied Blue) with zero AI teammates. Start with 1 Engineer and $1,500 credits — press B to place a Barracks!
           </div>
-          <div class="modal-actions">
+          <div id="lobby-bugreport-error" class="lobby-inline-error hidden" role="alert"></div>
+          <div class="modal-actions modal-actions-split">
+            <label class="cmd-btn lobby-file-btn" id="btn-load-bugreport">
+              <span>Load Bug Report (.oabug.json)</span>
+              <input type="file" id="lobby-bugreport-file" accept=".oabug.json,.json" style="display:none;" />
+            </label>
             <button class="cmd-btn cmd-primary" id="sk-launch">Launch Match</button>
           </div>
         </div>
@@ -262,6 +270,8 @@ export class LobbyModal {
     this.mpStartBtn = this.root.querySelector('#mp-start') as HTMLButtonElement;
     this.replayInfoEl = this.root.querySelector('#replay-info')!;
     this.presetHintEl = this.root.querySelector('#sk-preset-hint')!;
+    this.bugReportErrorEl = this.root.querySelector('#lobby-bugreport-error')!;
+    this.bugReportInput = this.root.querySelector('#lobby-bugreport-file') as HTMLInputElement;
 
     this.populateAiSelectOptions(this.singleAiSelect, this.singleOpponentProfile);
     this.populateAiSelectOptions(this.mpAiProfileSelect, 'standard');
@@ -528,10 +538,38 @@ export class LobbyModal {
     });
 
     this.root.querySelector('#sk-launch')!.addEventListener('click', () => {
+      this.clearBugReportError();
       const seed = Number((this.root.querySelector('#sk-seed') as HTMLInputElement).value) || 1337;
       const preset = this.presetSelect.value as SkirmishPresetId;
       this.callbacks.onStartSkirmish(this.resolvePreset(preset, seed));
       this.close();
+    });
+
+    this.bugReportInput.addEventListener('change', () => {
+      const f = this.bugReportInput.files?.[0];
+      if (!f) {
+        this.bugReportInput.value = '';
+        return;
+      }
+      this.clearBugReportError();
+      void this.callbacks
+        .onLoadBugReportFile(f)
+        .then((res) => {
+          if (res.ok) {
+            this.close();
+          } else {
+            this.showBugReportError(res.error || 'Failed to load bug report.');
+          }
+        })
+        .catch((err) => {
+          this.showBugReportError(
+            err instanceof Error ? err.message : 'Failed to load bug report.'
+          );
+        })
+        .finally(() => {
+          // Reset after handling so selecting the exact same file twice always fires `change`
+          this.bugReportInput.value = '';
+        });
     });
 
     this.mpAiCheck.addEventListener('change', () => {
@@ -588,7 +626,18 @@ export class LobbyModal {
     });
   }
 
+  private showBugReportError(message: string): void {
+    this.bugReportErrorEl.textContent = message;
+    this.bugReportErrorEl.classList.remove('hidden');
+  }
+
+  private clearBugReportError(): void {
+    this.bugReportErrorEl.textContent = '';
+    this.bugReportErrorEl.classList.add('hidden');
+  }
+
   public switchTab(tab: 'skirmish' | 'multiplayer' | 'replay'): void {
+    this.clearBugReportError();
     this.activeTab = tab;
     this.root.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.tab === tab);
@@ -599,12 +648,14 @@ export class LobbyModal {
   }
 
   public open(tab?: 'skirmish' | 'multiplayer' | 'replay'): void {
+    this.clearBugReportError();
     if (tab) this.switchTab(tab);
     this.isOpen = true;
     this.root.classList.remove('hidden');
   }
 
   public close(): void {
+    this.clearBugReportError();
     this.isOpen = false;
     this.root.classList.add('hidden');
   }

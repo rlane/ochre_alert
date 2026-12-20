@@ -1004,7 +1004,6 @@ export class SimBridge {
       const res = await this.sendWorkerRpc({ type: 'load_bug_report', json });
       if (!res.ok) {
         const msg = res.error ?? 'WASM load_bug_report_state failed';
-        console.error('[WASM_RPC_ERROR] load_bug_report_state:', msg);
         throw new Error(msg);
       }
       this.selectedCount = 0;

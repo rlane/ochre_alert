@@ -470,6 +470,90 @@ async function bootstrap(): Promise<void> {
     return true;
   };
 
+  const loadBugReportFromFile = async (
+    file: File
+  ): Promise<{ ok: boolean; error?: string }> => {
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      return { ok: false, error: 'Unable to read selected file.' };
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      const raw = JSON.parse(text);
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return { ok: false, error: 'Invalid bug report: expected a JSON object.' };
+      }
+      parsed = raw as Record<string, unknown>;
+    } catch {
+      return { ok: false, error: 'Invalid bug report: file is not valid JSON.' };
+    }
+
+    if (parsed.format !== undefined && parsed.format !== 'ochre-alert-bug-report') {
+      return {
+        ok: false,
+        error: `Unsupported file format "${String(parsed.format)}". Expected an Ochre Alert .oabug.json file.`,
+      };
+    }
+
+    const stateB64 = parsed.current_state_b64;
+    if (typeof stateB64 !== 'string' || stateB64.trim().length === 0) {
+      return {
+        ok: false,
+        error: 'Invalid bug report: missing current_state_b64 snapshot.',
+      };
+    }
+
+    const wasPaused = sim.isPaused;
+    try {
+      if (
+        sim.dataSource === 'MULTIPLAYER' ||
+        sim.dataSource === 'SPECTATOR' ||
+        sim.dataSource === 'REPLAY'
+      ) {
+        await sim.init(1337, 0, 2, 2);
+      }
+
+      // Freeze worker BEFORE restoring state so zero ticks elapse after load
+      lastRenderMs = 0;
+      sfx.setPaused(true);
+      await sim.setPaused(true);
+
+      const ok = await loadBugReportJson(text);
+      if (!ok) {
+        if (!wasPaused) {
+          sfx.setPaused(false);
+          await sim.setPaused(false);
+        }
+        return { ok: false, error: 'Failed to load bug report state into simulation.' };
+      }
+
+      // Guarantee paused at exact restored tick
+      lastRenderMs = 0;
+      sfx.setPaused(true);
+      await sim.setPaused(true);
+
+      const tick = sim.getTick();
+      const rawDesc = typeof parsed.description === 'string' ? parsed.description.trim() : '';
+      const shortDesc =
+        rawDesc.length > 48 ? `${rawDesc.slice(0, 47).trimEnd()}…` : rawDesc;
+      const toastMsg = shortDesc
+        ? `Loaded bug report (tick ${tick}) — paused · "${shortDesc}"`
+        : `Loaded bug report (tick ${tick}) — paused`;
+      hud.showToast(toastMsg, 'info');
+      return { ok: true };
+    } catch (err) {
+      if (!wasPaused) {
+        sfx.setPaused(false);
+        void sim.setPaused(false);
+      }
+      const detail = err instanceof Error ? err.message : String(err);
+      return { ok: false, error: `Invalid or corrupted bug report: ${detail}` };
+    }
+  };
+
   lobbyModal = new LobbyModal(appRoot, {
     onStartSkirmish: (cfg: SkirmishLaunchConfig) => {
       if (cfg.isBenchmark) {
@@ -526,6 +610,7 @@ async function bootstrap(): Promise<void> {
     onLoadCheckpointFile: (file) => {
       void file.arrayBuffer().then((buf) => loadCheckpointBytes(new Uint8Array(buf)));
     },
+    onLoadBugReportFile: (file) => loadBugReportFromFile(file),
   });
   lobbyModal.setAiCatalog(sim.getAiCatalog());
 
