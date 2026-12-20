@@ -346,6 +346,9 @@ impl World {
         if cp.terrain.bridges.is_empty() && !cp.map_features.bridges.is_empty() {
             cp.terrain.bridges = cp.map_features.bridges.clone();
         }
+        if cp.map_features.junctions.is_empty() && !cp.map_features.roads.is_empty() {
+            cp.map_features.compute_road_junctions();
+        }
         cp.terrain.building_occ = vec![0; cells_n];
         for bi in 0..cp.buildings.len() {
             if (cp.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
@@ -1121,6 +1124,10 @@ impl World {
                         self.units.vel_z[ui] = 0.0;
                         self.units.flags[ui] &= !(UNIT_FLAG_MOVING | UNIT_FLAG_WORKING);
                         self.units.has_manual_order[ui] = 1;
+                        if self.units.kind[ui] == UnitKind::Helicopter as u8 {
+                            self.units.reload_progress[ui] = 0.0;
+                            self.release_helipad_slot_for_heli(uid);
+                        }
                     }
                 }
             }
@@ -1308,9 +1315,15 @@ impl World {
                 shift_queue,
             } => {
                 let team = self.player_team(player_id);
+                let mut assigned_pads: Vec<u32> = Vec::new();
                 for uid in heli_ids {
                     if let Some(ui) = self.owned_unit_index(player_id, uid) {
                         if self.units.kind[ui] != UnitKind::Helicopter as u8 {
+                            continue;
+                        }
+                        // For auto-assign (`helipad_id == 0`, hotkey `R`), skip helicopters that
+                        // already have full rockets so they stay combat-ready and never clog pads.
+                        if helipad_id == 0 && self.units.rocket_count[ui] >= HELI_MAX_ROCKETS {
                             continue;
                         }
                         let pad_id = if helipad_id != 0 {
@@ -1320,10 +1333,12 @@ impl World {
                                 team,
                                 self.units.pos_x[ui],
                                 self.units.pos_z[ui],
+                                &assigned_pads,
                             )
                             .unwrap_or(0)
                         };
                         if pad_id != 0 {
+                            assigned_pads.push(pad_id);
                             self.push_unit_order(
                                 ui,
                                 UnitOrder::HelipadReload { helipad_id: pad_id },
@@ -1441,6 +1456,22 @@ impl World {
 
     fn push_unit_order(&mut self, ui: usize, order: UnitOrder, shift_queue: bool) {
         if !shift_queue {
+            // If replacing an active order on a Helicopter, release any held Helipad slot and
+            // reset stale reload progress (unless re-issuing HelipadReload on the exact same pad).
+            if self.units.kind[ui] == UnitKind::Helicopter as u8 {
+                let same_reload_pad = matches!(
+                    (self.units.order_queue[ui].front(), order),
+                    (
+                        Some(UnitOrder::HelipadReload { helipad_id: prev }),
+                        UnitOrder::HelipadReload { helipad_id: next }
+                    ) if *prev == next
+                );
+                if !same_reload_pad {
+                    self.units.reload_progress[ui] = 0.0;
+                    let uid = self.units.ids[ui];
+                    self.release_helipad_slot_for_heli(uid);
+                }
+            }
             self.units.order_queue[ui].clear();
         }
         self.units.order_queue[ui].push_back(order);
@@ -1601,8 +1632,69 @@ impl World {
         selected
     }
 
-    fn find_nearest_friendly_helipad(&self, team: u8, x: f32, z: f32) -> Option<u32> {
-        let mut best: Option<(f32, u32)> = None;
+    /// Maximum horizontal distance (tiles) from a Helipad center within which a Helicopter can
+    /// dock and reload rockets.
+    const HELIPAD_DOCK_RADIUS: f32 = 4.2;
+
+    /// Returns `true` iff building `bi` is an alive completed Helipad whose `reloading_heli_id[bi]`
+    /// is STILL an alive same-team Helicopter actively holding `UnitOrder::HelipadReload` for `bi`,
+    /// needing rockets (`< HELI_MAX_ROCKETS`), and within [`Self::HELIPAD_DOCK_RADIUS`].
+    fn is_helipad_actively_occupied(&self, bi: usize) -> bool {
+        if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+            || (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0
+            || self.buildings.kind[bi] != BuildingKind::Helipad as u8
+        {
+            return false;
+        }
+        let cur_id = self.buildings.reloading_heli_id[bi];
+        if cur_id == 0 {
+            return false;
+        }
+        let Some(hi) = self.units.index_of(cur_id) else {
+            return false;
+        };
+        if (self.units.flags[hi] & UNIT_FLAG_ALIVE) == 0
+            || self.units.kind[hi] != UnitKind::Helicopter as u8
+            || self.units.team[hi] != self.buildings.team[bi]
+            || self.units.rocket_count[hi] >= HELI_MAX_ROCKETS
+        {
+            return false;
+        }
+        let pad_id = self.buildings.ids[bi];
+        let has_matching_order = matches!(
+            self.units.order_queue[hi].front(),
+            Some(UnitOrder::HelipadReload { helipad_id }) if *helipad_id == pad_id
+        );
+        if !has_matching_order {
+            return false;
+        }
+        let d_sq = (self.buildings.pos_x[bi] - self.units.pos_x[hi]).powi(2)
+            + (self.buildings.pos_z[bi] - self.units.pos_z[hi]).powi(2);
+        d_sq <= Self::HELIPAD_DOCK_RADIUS * Self::HELIPAD_DOCK_RADIUS
+    }
+
+    /// Clears any Helipad occupancy slot currently referencing `heli_id`.
+    fn release_helipad_slot_for_heli(&mut self, heli_id: u32) {
+        if heli_id == 0 {
+            return;
+        }
+        for bi in 0..self.buildings.len() {
+            if self.buildings.reloading_heli_id[bi] == heli_id {
+                self.buildings.reloading_heli_id[bi] = 0;
+                self.buildings.flags[bi] &= !BLDG_FLAG_RELOADING_HELI;
+            }
+        }
+    }
+
+    fn find_nearest_friendly_helipad(
+        &self,
+        team: u8,
+        x: f32,
+        z: f32,
+        already_assigned: &[u32],
+    ) -> Option<u32> {
+        let mut best_free: Option<(f32, u32)> = None;
+        let mut best_any: Option<(f32, u32)> = None;
         for bi in 0..self.buildings.len() {
             if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
                 || (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0
@@ -1611,12 +1703,18 @@ impl World {
             {
                 continue;
             }
-            let d_sq = (self.buildings.pos_x[bi] - x).powi(2) + (self.buildings.pos_z[bi] - z).powi(2);
-            if best.is_none_or(|b| d_sq < b.0) {
-                best = Some((d_sq, self.buildings.ids[bi]));
+            let pid = self.buildings.ids[bi];
+            let d_sq =
+                (self.buildings.pos_x[bi] - x).powi(2) + (self.buildings.pos_z[bi] - z).powi(2);
+            if best_any.is_none_or(|b| d_sq < b.0) {
+                best_any = Some((d_sq, pid));
+            }
+            let free = !self.is_helipad_actively_occupied(bi) && !already_assigned.contains(&pid);
+            if free && best_free.is_none_or(|b| d_sq < b.0) {
+                best_free = Some((d_sq, pid));
             }
         }
-        best.map(|b| b.1)
+        best_free.or(best_any).map(|b| b.1)
     }
 
     fn selected_unit_ids(&self, player_id: u8) -> Vec<u32> {
@@ -2910,8 +3008,13 @@ impl World {
     fn step_unit_mechanics(&mut self, dt: f32) {
         // Reset per-tick engineer work counters and helipad flags
         self.buildings.engineers_working.fill(0);
-        for f in &mut self.buildings.flags {
-            *f &= !BLDG_FLAG_RELOADING_HELI;
+        for bi in 0..self.buildings.len() {
+            self.buildings.flags[bi] &= !BLDG_FLAG_RELOADING_HELI;
+            // Reclaim any leaked Helipad slot whose previous occupant moved away, cancelled
+            // its reload order, finished ammo, or died (prevents permanent pad lockouts!).
+            if self.buildings.reloading_heli_id[bi] != 0 && !self.is_helipad_actively_occupied(bi) {
+                self.buildings.reloading_heli_id[bi] = 0;
+            }
         }
         for f in &mut self.scrap.flags {
             *f &= !SCRAP_FLAG_SALVAGING;
@@ -2928,6 +3031,16 @@ impl World {
             }
             self.units.flags[i] &= !UNIT_FLAG_WORKING;
             let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+
+            // Clear stale Helicopter reload progress whenever not actively holding a HelipadReload order
+            if kind == UnitKind::Helicopter
+                && !matches!(
+                    self.units.order_queue[i].front(),
+                    Some(UnitOrder::HelipadReload { .. })
+                )
+            {
+                self.units.reload_progress[i] = 0.0;
+            }
 
             // 1. Infantry Fortify transition timer
             if kind == UnitKind::Infantry && (self.units.flags[i] & UNIT_FLAG_FORTIFYING) != 0 {
@@ -3206,25 +3319,39 @@ impl World {
                             } else {
                                 let d_sq = (self.buildings.pos_x[bi] - self.units.pos_x[i]).powi(2)
                                     + (self.buildings.pos_z[bi] - self.units.pos_z[i]).powi(2);
-                                if d_sq <= 3.8 * 3.8 {
-                                    let uid = self.units.ids[i];
-                                    let cur_slot = self.buildings.reloading_heli_id[bi];
-                                    let slot_free = cur_slot == 0
-                                        || cur_slot == uid
-                                        || self.units.index_of(cur_slot).is_none();
-                                    if slot_free {
-                                        self.buildings.reloading_heli_id[bi] = uid;
-                                        self.buildings.flags[bi] |= BLDG_FLAG_RELOADING_HELI;
-                                        self.units.reload_progress[i] += dt;
-                                        if self.units.reload_progress[i] >= HELIPAD_RELOAD_SEC {
-                                            self.units.rocket_count[i] = HELI_MAX_ROCKETS;
-                                            self.units.flags[i] &= !UNIT_FLAG_LOW_AMMO;
-                                            self.units.reload_progress[i] = 0.0;
-                                            self.buildings.reloading_heli_id[bi] = 0;
-                                            self.counters.heli_reloads_completed += 1;
-                                            self.units.order_queue[i].pop_front();
+                                let dock_r_sq =
+                                    Self::HELIPAD_DOCK_RADIUS * Self::HELIPAD_DOCK_RADIUS;
+                                if d_sq <= dock_r_sq {
+                                    // Already full rockets: finish immediately on arrival without
+                                    // claiming `reloading_heli_id[bi]` or blocking empty helicopters!
+                                    if self.units.rocket_count[i] >= HELI_MAX_ROCKETS {
+                                        self.units.reload_progress[i] = 0.0;
+                                        self.units.flags[i] &= !UNIT_FLAG_LOW_AMMO;
+                                        self.units.order_queue[i].pop_front();
+                                    } else {
+                                        let uid = self.units.ids[i];
+                                        let cur_slot = self.buildings.reloading_heli_id[bi];
+                                        let slot_free = cur_slot == 0
+                                            || cur_slot == uid
+                                            || !self.is_helipad_actively_occupied(bi);
+                                        if slot_free {
+                                            self.buildings.reloading_heli_id[bi] = uid;
+                                            self.buildings.flags[bi] |= BLDG_FLAG_RELOADING_HELI;
+                                            self.units.reload_progress[i] += dt;
+                                            if self.units.reload_progress[i] >= HELIPAD_RELOAD_SEC {
+                                                self.units.rocket_count[i] = HELI_MAX_ROCKETS;
+                                                self.units.flags[i] &= !UNIT_FLAG_LOW_AMMO;
+                                                self.units.reload_progress[i] = 0.0;
+                                                self.buildings.reloading_heli_id[bi] = 0;
+                                                self.buildings.flags[bi] &=
+                                                    !BLDG_FLAG_RELOADING_HELI;
+                                                self.counters.heli_reloads_completed += 1;
+                                                self.units.order_queue[i].pop_front();
+                                            }
                                         }
                                     }
+                                } else {
+                                    self.units.reload_progress[i] = 0.0;
                                 }
                             }
                         } else {
@@ -4110,7 +4237,15 @@ fn step_single_match_unit(
             }
             Some(UnitOrder::Garrison { .. }) => 3.5,
             Some(UnitOrder::CollectScrap { .. }) => 2.5,
-            Some(UnitOrder::HelipadReload { .. }) => 2.2,
+            Some(UnitOrder::HelipadReload { .. }) => {
+                // Once actively reloading on the pad, hold completely steady inside 3.2 tiles;
+                // otherwise fly smoothly to within 1.6 tiles of pad center.
+                if units.reload_progress[i] > 0.0 {
+                    3.2
+                } else {
+                    1.6
+                }
+            }
             _ => 1.6,
         };
 

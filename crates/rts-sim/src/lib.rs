@@ -3594,4 +3594,152 @@ mod balance_tests {
             .expect("4-team map should have central 4-way crossroads");
         assert_eq!(center_j.arms.len(), 4);
     }
+
+    #[test]
+    fn helipad_reclaims_leaked_slot_when_occupant_moves_away_cancels_or_dies() {
+        let mut w = new_open_arena(1337);
+        let pad1 = w.spawn_match_building(BuildingKind::Helipad, 0, 0, 100.0, 100.0, 1.0);
+        let pad2 = w.spawn_match_building(BuildingKind::Helipad, 0, 0, 114.0, 100.0, 1.0);
+
+        let heli_a = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 101.0, 100.0, 0.0);
+        let heli_b = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 101.5, 101.0, 0.0);
+        let heli_full = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 104.0, 100.0, 0.0);
+
+        let ai = w.units.index_of(heli_a).unwrap();
+        let bi_u = w.units.index_of(heli_b).unwrap();
+        w.units.rocket_count[ai] = 0;
+        w.units.flags[ai] |= UNIT_FLAG_LOW_AMMO;
+        w.units.rocket_count[bi_u] = 0;
+        w.units.flags[bi_u] |= UNIT_FLAG_LOW_AMMO;
+
+        // 1. heli_a starts reloading on pad1, then player moves heli_a away mid-reload!
+        w.apply_player_command(PlayerCommand::HelipadReload {
+            player_id: 0,
+            heli_ids: vec![heli_a],
+            helipad_id: pad1,
+            shift_queue: false,
+        });
+        for _ in 0..25 {
+            w.step();
+        }
+        let p1_idx = w.buildings.index_of(pad1).unwrap();
+        assert_eq!(w.buildings.reloading_heli_id[p1_idx], heli_a);
+        let ai_mid = w.units.index_of(heli_a).unwrap();
+        assert!(w.units.reload_progress[ai_mid] > 0.8);
+
+        // Re-issuing HelipadReload on the SAME pad must NOT reset reload progress
+        let prog_before_spam = w.units.reload_progress[ai_mid];
+        w.apply_player_command(PlayerCommand::HelipadReload {
+            player_id: 0,
+            heli_ids: vec![heli_a],
+            helipad_id: pad1,
+            shift_queue: false,
+        });
+        assert!(
+            (w.units.reload_progress[w.units.index_of(heli_a).unwrap()] - prog_before_spam).abs()
+                < 1e-5,
+            "spamming ReturnToHelipad on the same pad should preserve reload_progress"
+        );
+
+        // Now move heli_a away mid-reload (stays ALIVE!) -> must immediately release pad1 & clear reload_progress!
+        w.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![heli_a],
+            x: 100.0,
+            z: 84.0,
+            shift_queue: false,
+        });
+        assert_eq!(
+            w.buildings.reloading_heli_id[p1_idx], 0,
+            "moving a reloading helicopter away must immediately release the Helipad slot"
+        );
+        assert_eq!(
+            w.units.reload_progress[w.units.index_of(heli_a).unwrap()],
+            0.0,
+            "moving away must clear stale reload_progress"
+        );
+
+        // 2. Now heli_b (empty) reloads cleanly on pad1!
+        w.apply_player_command(PlayerCommand::HelipadReload {
+            player_id: 0,
+            heli_ids: vec![heli_b],
+            helipad_id: pad1,
+            shift_queue: false,
+        });
+        for _ in 0..120 {
+            w.step();
+        }
+        let bi_after = w.units.index_of(heli_b).unwrap();
+        assert_eq!(
+            w.units.rocket_count[bi_after], HELI_MAX_ROCKETS,
+            "heli_b must reload cleanly on unoccupied pad1 after heli_a moved away"
+        );
+        assert_eq!(w.units.flags[bi_after] & UNIT_FLAG_LOW_AMMO, 0);
+
+        // 3. Exact tick-24381 bug-report state recovery: pre-corrupted stale `reloading_heli_id`
+        //    pointing to a live full-ammo heli 11 tiles away with stale `reload_progress = 1.60`
+        let bi_b = w.units.index_of(heli_b).unwrap();
+        w.units.rocket_count[bi_b] = 0;
+        w.units.flags[bi_b] |= UNIT_FLAG_LOW_AMMO;
+        w.units.pos_x[bi_b] = 101.7;
+        w.units.pos_z[bi_b] = 100.1;
+        let fi = w.units.index_of(heli_full).unwrap();
+        w.units.pos_x[fi] = 102.0;
+        w.units.pos_z[fi] = 89.0;
+        w.units.rocket_count[fi] = HELI_MAX_ROCKETS;
+        w.units.reload_progress[fi] = 1.60;
+        w.units.order_queue[fi].clear();
+        w.buildings.reloading_heli_id[p1_idx] = heli_full;
+        w.apply_player_command(PlayerCommand::HelipadReload {
+            player_id: 0,
+            heli_ids: vec![heli_b],
+            helipad_id: pad1,
+            shift_queue: false,
+        });
+        for _ in 0..120 {
+            w.step();
+        }
+        assert_eq!(
+            w.units.reload_progress[w.units.index_of(heli_full).unwrap()],
+            0.0,
+            "stale reload_progress on idle heli must be cleared"
+        );
+        assert_eq!(
+            w.units.rocket_count[w.units.index_of(heli_b).unwrap()],
+            HELI_MAX_ROCKETS,
+            "empty heli on pad with leaked slot must reclaim slot and reload to 8/8 rockets"
+        );
+
+        // 4. Auto-assign (`helipad_id == 0`, hotkey R) with mixed full + 2 empty helis & 2 pads:
+        //    skips full heli and spreads the 2 empty helis across pad1 + pad2 simultaneously!
+        let ai2 = w.units.index_of(heli_a).unwrap();
+        let bi2 = w.units.index_of(heli_b).unwrap();
+        w.units.rocket_count[ai2] = 0;
+        w.units.rocket_count[bi2] = 0;
+        w.units.pos_x[ai2] = 100.5;
+        w.units.pos_z[ai2] = 101.0;
+        w.units.pos_x[bi2] = 101.5;
+        w.units.pos_z[bi2] = 101.0;
+        w.apply_player_command(PlayerCommand::HelipadReload {
+            player_id: 0,
+            heli_ids: vec![heli_full, heli_a, heli_b],
+            helipad_id: 0,
+            shift_queue: false,
+        });
+        assert!(
+            w.units.order_queue[w.units.index_of(heli_full).unwrap()].is_empty(),
+            "hotkey R auto-reload should skip full-ammo helicopters"
+        );
+        let ord_a = w.units.order_queue[w.units.index_of(heli_a).unwrap()].front().copied();
+        let ord_b = w.units.order_queue[w.units.index_of(heli_b).unwrap()].front().copied();
+        assert_ne!(
+            ord_a, ord_b,
+            "hotkey R should spread 2 empty helicopters across 2 free Helipads (pad1={pad1}, pad2={pad2})"
+        );
+        for _ in 0..140 {
+            w.step();
+        }
+        assert_eq!(w.units.rocket_count[w.units.index_of(heli_a).unwrap()], HELI_MAX_ROCKETS);
+        assert_eq!(w.units.rocket_count[w.units.index_of(heli_b).unwrap()], HELI_MAX_ROCKETS);
+    }
 }

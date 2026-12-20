@@ -452,6 +452,8 @@ impl SimBridge {
             .map_err(|e| JsValue::from_str(&e))?;
         let world =
             World::from_checkpoint_bytes(&state_bytes).map_err(|e| JsValue::from_str(&e))?;
+        // Drain any stale inbound ring commands from the previous session before restoring
+        while self.command_ring.pop().is_some() {}
         self.bots = build_bots_for_world_and_setup(&world, &bundle.initial_setup);
         self.world = world;
         self.accum_ms = 0.0;
@@ -1321,5 +1323,37 @@ mod tests {
         );
         assert!((replayed.world.player_state(0).unwrap().credits - orig_p0_cred).abs() < 1e-3);
         assert!((replayed.world.player_state(1).unwrap().credits - orig_p1_cred).abs() < 1e-3);
+    }
+
+    #[test]
+    fn bridge_load_bug_report_state_recovers_stuck_helipad_reload_cleanly() {
+        use rts_sim::{BuildingKind, PlayerCommand, UnitKind, HELI_MAX_ROCKETS};
+
+        let mut src = SimBridge::new_skirmish(1337, 2, 2);
+        let pad_id = src.world.spawn_match_building(BuildingKind::Helipad, 0, 0, 48.0, 200.0, 1.0);
+        let heli_old = src.world.spawn_match_unit(UnitKind::Helicopter, 0, 0, 50.0, 186.0, 0.0);
+        let heli_empty = src.world.spawn_match_unit(UnitKind::Helicopter, 0, 0, 49.5, 200.2, 0.0);
+        let ei = src.world.units.index_of(heli_empty).unwrap();
+        src.world.units.rocket_count[ei] = 0;
+        let oi = src.world.units.index_of(heli_old).unwrap();
+        src.world.units.reload_progress[oi] = 1.60;
+        let pi = src.world.buildings.index_of(pad_id).unwrap();
+        src.world.buildings.reloading_heli_id[pi] = heli_old;
+        src.world.apply_player_command(PlayerCommand::HelipadReload {
+            player_id: 0,
+            heli_ids: vec![heli_empty],
+            helipad_id: pad_id,
+            shift_queue: false,
+        });
+        let report_json = src.export_bug_report_json("{}").unwrap();
+
+        let mut restored = SimBridge::new(1, 16);
+        restored.load_bug_report_state(&report_json).unwrap();
+        restored.step_ticks(120);
+        let ei2 = restored.world.units.index_of(heli_empty).unwrap();
+        assert_eq!(
+            restored.world.units.rocket_count[ei2], HELI_MAX_ROCKETS,
+            "loaded bug report with leaked helipad slot must reclaim slot and reload empty heli"
+        );
     }
 }
