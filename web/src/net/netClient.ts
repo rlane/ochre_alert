@@ -58,10 +58,12 @@ import {
   type LobbyStatePayload,
   type MatchStartPayload,
   type NetBuildingState,
+  type NetCreditPopupEvent,
   type NetFireBallisticEvent,
   type NetImpactEvent,
   type NetScrapState,
   type NetShotFxEvent,
+  type NetTacticalAlertEvent,
   type NetTeamDrawEvent,
   type NetTeamPingEvent,
   type NetUnitState,
@@ -80,6 +82,8 @@ export interface NetClientCallbacks {
   onMatchStart?: (start: MatchStartPayload) => void;
   onShotFx?: (fx: NetShotFxEvent) => void;
   onImpact?: (impact: NetImpactEvent) => void;
+  onCreditPopup?: (popup: NetCreditPopupEvent) => void;
+  onTacticalAlert?: (alert: NetTacticalAlertEvent) => void;
   onTeamPing?: (ping: NetTeamPingEvent) => void;
   onTeamDraw?: (draw: NetTeamDrawEvent) => void;
   onMatchEnded?: (winnerTeam: number) => void;
@@ -1191,6 +1195,37 @@ export class NetClient implements ExternalCommandSink {
         flags: r.readU8(),
       };
       this.callbacks.onImpact?.(imp);
+    }
+
+    // 8. Optional trailing CreditPopup & TacticalAlert FX (backwards-compatible)
+    if (r.remaining >= 2) {
+      const cpCount = r.readU16();
+      for (let i = 0; i < cpCount && r.remaining >= 11; i++) {
+        const popup: NetCreditPopupEvent = {
+          source: r.readU8(),
+          teamId: r.readU8(),
+          playerId: r.readU8(),
+          x: dequantizeWorldXZ(r.readU16()),
+          y: dequantizeWorldY(r.readI16()),
+          z: dequantizeWorldXZ(r.readU16()),
+          amount: r.readU16(),
+        };
+        this.callbacks.onCreditPopup?.(popup);
+      }
+    }
+    if (r.remaining >= 2) {
+      const taCount = r.readU16();
+      for (let i = 0; i < taCount && r.remaining >= 9; i++) {
+        const alert: NetTacticalAlertEvent = {
+          alertKind: r.readU8(),
+          teamId: r.readU8(),
+          playerId: r.readU8(),
+          x: dequantizeWorldXZ(r.readU16()),
+          y: dequantizeWorldY(r.readI16()),
+          z: dequantizeWorldXZ(r.readU16()),
+        };
+        this.callbacks.onTacticalAlert?.(alert);
+      }
     }
 
     this.lastAckedTick = tick;

@@ -291,6 +291,23 @@ async function bootstrap(): Promise<void> {
         sceneRenderer.sampleCraterSurfaceY(imp.x, imp.z)
       );
     },
+    onCreditPopup: (cp) => {
+      if (
+        cp.amount > 0 &&
+        (cp.playerId === sim.localPlayerId ||
+          (cp.playerId === 255 && cp.teamId === sim.localTeamId))
+      ) {
+        sceneRenderer.vfx.spawnCreditPopup(cp.x, cp.y, cp.z, cp.amount);
+      }
+    },
+    onTacticalAlert: (ta) => {
+      if (
+        ta.teamId === sim.localTeamId &&
+        (ta.playerId === sim.localPlayerId || ta.playerId === 255)
+      ) {
+        input.recordTacticalAlert(ta.x, ta.z);
+      }
+    },
     onTeamPing: (p) => {
       sceneRenderer.vfx.addPing(p.x, p.z, p.kind);
       input.recordTacticalAlert(p.x, p.z);

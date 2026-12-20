@@ -462,6 +462,25 @@ export interface NetImpactEvent {
   flags: number;
 }
 
+export interface NetCreditPopupEvent {
+  source: number;
+  teamId: number;
+  playerId: number;
+  x: number;
+  y: number;
+  z: number;
+  amount: number;
+}
+
+export interface NetTacticalAlertEvent {
+  alertKind: number;
+  teamId: number;
+  playerId: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
 export interface NetTeamPingEvent {
   playerId: number;
   teamId: number;
