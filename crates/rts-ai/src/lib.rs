@@ -172,29 +172,364 @@ impl SkirmishBot {
     }
 }
 
-/// Convenience manager for running multiple AI bots in an offline skirmish or server match.
-#[derive(Debug, Clone, Default)]
+/// Selectable AI bot profile usable in offline skirmish (`rts-wasm`) and
+/// multiplayer AI backfill (`rts-server`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum BotProfile {
+    /// Default balanced `SkirmishBot` (`champion_v3`, tuned for both 1v1 and 32p teams).
+    #[default]
+    Standard,
+    /// Round 5 #1 tournament bot (`opus_med` — Claude Opus 5.5 Medium).
+    OpusMed,
+    /// Round 5 #2 tournament bot (`sonnet_high` — Claude Sonnet 5.5 High).
+    SonnetHigh,
+    /// Round 5 #3 tournament bot (`carbon_med` — Gemini Carbon Medium).
+    CarbonMed,
+    /// Round 5 #4 tournament bot (`helium_high` — Gemini Helium High).
+    HeliumHigh,
+    /// Round 5 #5 tournament bot (`neon_high` — Gemini Neon High).
+    NeonHigh,
+    /// Round 5 #6 tournament bot (`hydrogen_high` — Gemini Hydrogen High).
+    HydrogenHigh,
+    /// Original Iteration-0 anchor bot (`baseline_v0`, ideal beginner opponent).
+    BaselineV0,
+}
+
+#[derive(serde::Serialize)]
+struct BotCatalogEntry {
+    id: &'static str,
+    display_name: &'static str,
+    tagline: &'static str,
+    round5_elo: Option<u32>,
+}
+
+#[derive(serde::Serialize)]
+struct ActiveBotProfileEntry {
+    player_id: u8,
+    team_id: u8,
+    profile_id: &'static str,
+    display_name: &'static str,
+}
+
+impl BotProfile {
+    /// Ordered list of all defined AI profiles (Standard, R5 #1..#6, Baseline v0).
+    pub const ALL: &'static [BotProfile] = &[
+        Self::Standard,
+        Self::OpusMed,
+        Self::SonnetHigh,
+        Self::CarbonMed,
+        Self::HeliumHigh,
+        Self::NeonHigh,
+        Self::HydrogenHigh,
+        Self::BaselineV0,
+    ];
+
+    /// Returns all defined AI profiles in canonical display order.
+    pub fn all() -> &'static [BotProfile] {
+        Self::ALL
+    }
+
+    /// Returns only profiles enabled by Cargo features in this build.
+    pub fn enabled_profiles() -> Vec<BotProfile> {
+        Self::ALL
+            .iter()
+            .copied()
+            .filter(|p| p.is_enabled())
+            .collect()
+    }
+
+    /// Stable lowercase wire/JSON identifier.
+    pub fn id(&self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::OpusMed => "opus_med",
+            Self::SonnetHigh => "sonnet_high",
+            Self::CarbonMed => "carbon_med",
+            Self::HeliumHigh => "helium_high",
+            Self::NeonHigh => "neon_high",
+            Self::HydrogenHigh => "hydrogen_high",
+            Self::BaselineV0 => "baseline_v0",
+        }
+    }
+
+    /// Parses a profile ID (case-insensitive, trimmed, supporting common short aliases).
+    pub fn from_id(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "standard" | "default" | "champ_v3" | "champion_v3" | "current" => Some(Self::Standard),
+            "opus_med" | "opus" => Some(Self::OpusMed),
+            "sonnet_high" | "sonnet" => Some(Self::SonnetHigh),
+            "carbon_med" | "carbon" => Some(Self::CarbonMed),
+            "helium_high" | "helium" => Some(Self::HeliumHigh),
+            "neon_high" | "neon" => Some(Self::NeonHigh),
+            "hydrogen_high" | "hydrogen" => Some(Self::HydrogenHigh),
+            "baseline_v0" | "baseline" | "v0" => Some(Self::BaselineV0),
+            _ => None,
+        }
+    }
+
+    /// Human-readable UI display name.
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Self::Standard => "Standard (Champ v3)",
+            Self::OpusMed => "Opus Med",
+            Self::SonnetHigh => "Sonnet High",
+            Self::CarbonMed => "Carbon Med",
+            Self::HeliumHigh => "Helium High",
+            Self::NeonHigh => "Neon High",
+            Self::HydrogenHigh => "Hydrogen High",
+            Self::BaselineV0 => "Baseline v0",
+        }
+    }
+
+    /// Concise style/rank tag grounded in Official Round 5 tournament standings.
+    pub fn tagline(&self) -> &'static str {
+        match self {
+            Self::Standard => "R5 #7 · Balanced Combined-Arms",
+            Self::OpusMed => "R5 #1 · Relentless Rush & Micro",
+            Self::SonnetHigh => "R5 #2 · Macro & Scrap King",
+            Self::CarbonMed => "R5 #3 · Fast Factory & Efficiency",
+            Self::HeliumHigh => "R5 #4 · High-Scrap Armor Pressure",
+            Self::NeonHigh => "R5 #5 · Fast Armor Timing",
+            Self::HydrogenHigh => "R5 #6 · High-Tempo Skirmisher",
+            Self::BaselineV0 => "R5 #8 · Beginner Anchor AI",
+        }
+    }
+
+    /// Official Round 5 1v1 tournament Elo (anchored at `baseline_v0 = 1000`).
+    pub fn round5_elo(&self) -> Option<u32> {
+        match self {
+            Self::Standard => Some(1340),
+            Self::OpusMed => Some(1905),
+            Self::SonnetHigh => Some(1876),
+            Self::CarbonMed => Some(1848),
+            Self::HeliumHigh => Some(1827),
+            Self::NeonHigh => Some(1671),
+            Self::HydrogenHigh => Some(1457),
+            Self::BaselineV0 => Some(1000),
+        }
+    }
+
+    /// Maps competitor profiles to their underlying [`CompetitorId`].
+    pub fn competitor_id(&self) -> Option<CompetitorId> {
+        match self {
+            Self::OpusMed => Some(CompetitorId::OpusMed),
+            Self::SonnetHigh => Some(CompetitorId::SonnetHigh),
+            Self::CarbonMed => Some(CompetitorId::CarbonMed),
+            Self::HeliumHigh => Some(CompetitorId::HeliumHigh),
+            Self::NeonHigh => Some(CompetitorId::NeonHigh),
+            Self::HydrogenHigh => Some(CompetitorId::HydrogenHigh),
+            Self::Standard | Self::BaselineV0 => None,
+        }
+    }
+
+    /// Returns `true` if this profile is compiled into the current build.
+    pub fn is_enabled(&self) -> bool {
+        match self.competitor_id() {
+            Some(cid) => cid.is_enabled(),
+            None => true,
+        }
+    }
+
+    /// Serializes all enabled AI profiles as a JSON array for UI/WASM consumption.
+    pub fn catalog_json() -> String {
+        let entries: Vec<BotCatalogEntry> = Self::enabled_profiles()
+            .into_iter()
+            .map(|p| BotCatalogEntry {
+                id: p.id(),
+                display_name: p.display_name(),
+                tagline: p.tagline(),
+                round5_elo: p.round5_elo(),
+            })
+            .collect();
+        serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// Instantiates a live [`ManagedBot`] for `(player_id, team_id)` at `difficulty`.
+    /// Falls back cleanly to [`BotProfile::Standard`] if a competitor feature is disabled.
+    pub fn instantiate(self, player_id: u8, team_id: u8, difficulty: BotDifficulty) -> ManagedBot {
+        match self {
+            Self::Standard => ManagedBot::from_skirmish(SkirmishBot::new(player_id, team_id, difficulty)),
+            Self::BaselineV0 => ManagedBot {
+                player_id,
+                team_id,
+                profile: Self::BaselineV0,
+                inner: ManagedBotKind::BaselineV0(Box::new(BaselineV0Bot::new(
+                    player_id, team_id, difficulty,
+                ))),
+            },
+            other => {
+                if let Some(cid) = other.competitor_id().filter(|c| c.is_enabled()) {
+                    ManagedBot {
+                        player_id,
+                        team_id,
+                        profile: other,
+                        inner: ManagedBotKind::Competitor(cid.create(
+                            player_id, team_id, difficulty,
+                        )),
+                    }
+                } else {
+                    ManagedBot::from_skirmish(SkirmishBot::new(player_id, team_id, difficulty))
+                }
+            }
+        }
+    }
+}
+
+enum ManagedBotKind {
+    Standard(Box<SkirmishBot>),
+    BaselineV0(Box<BaselineV0Bot>),
+    Competitor(Box<dyn CompetitorBot>),
+}
+
+/// Polymorphic live AI bot instance managed by [`BotManager`] or `rts-server`.
+/// Exposes `player_id`, `team_id`, and `profile` fields directly for ergonomic
+/// backwards compatibility with existing `BotManager::bots` callers.
+pub struct ManagedBot {
+    pub player_id: u8,
+    pub team_id: u8,
+    pub profile: BotProfile,
+    inner: ManagedBotKind,
+}
+
+impl std::fmt::Debug for ManagedBot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManagedBot")
+            .field("player_id", &self.player_id)
+            .field("team_id", &self.team_id)
+            .field("profile", &self.profile)
+            .finish()
+    }
+}
+
+impl ManagedBot {
+    pub fn from_skirmish(bot: SkirmishBot) -> Self {
+        Self {
+            player_id: bot.player_id,
+            team_id: bot.team_id,
+            profile: BotProfile::Standard,
+            inner: ManagedBotKind::Standard(Box::new(bot)),
+        }
+    }
+
+    pub fn player_id(&self) -> u8 {
+        self.player_id
+    }
+
+    pub fn team_id(&self) -> u8 {
+        self.team_id
+    }
+
+    pub fn profile(&self) -> BotProfile {
+        self.profile
+    }
+
+    /// Evaluates the world strictly through this bot's team Fog of War and emits
+    /// validated [`PlayerCommand`]s.
+    pub fn think_player_commands(&mut self, world: &World) -> Vec<PlayerCommand> {
+        if world.demo_mode || world.winner_team().is_some() {
+            return Vec::new();
+        }
+        match &mut self.inner {
+            ManagedBotKind::Standard(b) => b.think_player_commands(world),
+            ManagedBotKind::BaselineV0(b) => b.think_player_commands(world),
+            ManagedBotKind::Competitor(bot) => {
+                let obs = BotObservation::from_world(world, self.player_id, self.team_id);
+                bot.think_observation(&obs)
+            }
+        }
+    }
+
+    /// Evaluates an externally-constructed FoW-filtered [`BotObservation`].
+    pub fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {
+        match &mut self.inner {
+            ManagedBotKind::Standard(b) => b.think_observation(obs),
+            ManagedBotKind::BaselineV0(b) => b.think_observation(obs),
+            ManagedBotKind::Competitor(bot) => bot.think_observation(obs),
+        }
+    }
+}
+
+/// Convenience manager for running multiple (potentially heterogeneous) AI bots in
+/// an offline skirmish or server match.
+#[derive(Debug, Default)]
 pub struct BotManager {
-    pub bots: Vec<SkirmishBot>,
+    pub bots: Vec<ManagedBot>,
 }
 
 impl BotManager {
+    /// Backwards-compatible constructor wrapping standard [`SkirmishBot`] instances.
     pub fn new(bots: Vec<SkirmishBot>) -> Self {
+        Self {
+            bots: bots.into_iter().map(ManagedBot::from_skirmish).collect(),
+        }
+    }
+
+    /// Constructs a manager directly from polymorphic [`ManagedBot`] instances.
+    pub fn from_managed(bots: Vec<ManagedBot>) -> Self {
         Self { bots }
     }
 
-    /// Creates bots for all AI-flagged slots in a [`World`] (or all slots if `all_slots == true`).
+    /// Creates standard bots for all AI-flagged slots in a [`World`]
+    /// (or all slots if `all_slots == true`). Backwards-compatible default (`BotProfile::Standard`).
     pub fn for_world_players(
         players: &[(u8, u8, bool)],
         difficulty: BotDifficulty,
         all_slots: bool,
     ) -> Self {
-        let bots = players
+        let slots: Vec<(u8, u8, bool, BotProfile)> = players
             .iter()
-            .filter(|(_, _, is_ai)| all_slots || *is_ai)
-            .map(|&(pid, tid, _)| SkirmishBot::new(pid, tid, difficulty))
+            .map(|&(pid, tid, is_ai)| (pid, tid, is_ai, BotProfile::Standard))
+            .collect();
+        Self::for_world_players_with_profiles(&slots, difficulty, all_slots)
+    }
+
+    /// Creates heterogeneous AI bots for all AI-flagged slots in `slots`
+    /// (`(player_id, team_id, is_ai, profile)`), or all slots when `control_all_slots == true`.
+    pub fn for_world_players_with_profiles(
+        slots: &[(u8, u8, bool, BotProfile)],
+        difficulty: BotDifficulty,
+        control_all_slots: bool,
+    ) -> Self {
+        let bots = slots
+            .iter()
+            .filter(|(_, _, is_ai, _)| control_all_slots || *is_ai)
+            .map(|&(pid, tid, _, profile)| profile.instantiate(pid, tid, difficulty))
             .collect();
         Self { bots }
+    }
+
+    pub fn len(&self) -> usize {
+        self.bots.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bots.is_empty()
+    }
+
+    /// Returns `(player_id, team_id, resolved_profile)` for every managed AI slot.
+    pub fn active_profiles(&self) -> Vec<(u8, u8, BotProfile)> {
+        self.bots
+            .iter()
+            .map(|b| (b.player_id(), b.team_id(), b.profile()))
+            .collect()
+    }
+
+    /// Serializes active managed bot slots as JSON (`[{ player_id, team_id, profile_id, display_name }]`).
+    pub fn active_profiles_json(&self) -> String {
+        let entries: Vec<ActiveBotProfileEntry> = self
+            .bots
+            .iter()
+            .map(|b| {
+                let p = b.profile();
+                ActiveBotProfileEntry {
+                    player_id: b.player_id(),
+                    team_id: b.team_id(),
+                    profile_id: p.id(),
+                    display_name: p.display_name(),
+                }
+            })
+            .collect();
+        serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_string())
     }
 
     /// Steps all managed bots and applies their validated `PlayerCommand`s to `world`.
@@ -662,5 +997,118 @@ mod tests {
             new_income >= base_income + 0.99,
             "Captured Oil Derrick must add +1.0 credit/s (before={base_income}, after={new_income})"
         );
+    }
+
+    #[test]
+    fn bot_profile_catalog_roundtrip_and_send_bound() {
+        fn assert_send<T: Send>() {}
+        assert_send::<ManagedBot>();
+        assert_send::<BotManager>();
+
+        let all = BotProfile::all();
+        assert_eq!(all.len(), 8, "Expected 8 AI profiles in catalog");
+        for &p in all {
+            assert!(p.is_enabled(), "Profile {} should be enabled by default", p.id());
+            assert_eq!(BotProfile::from_id(p.id()), Some(p));
+            assert_eq!(BotProfile::from_id(&p.id().to_uppercase()), Some(p));
+            assert!(!p.display_name().is_empty());
+            assert!(!p.tagline().is_empty());
+            assert!(p.round5_elo().is_some());
+        }
+        assert_eq!(BotProfile::from_id("unknown_bot"), None);
+
+        let raw = BotProfile::catalog_json();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&raw).expect("catalog_json must be valid JSON");
+        let arr = parsed.as_array().expect("catalog_json must be a JSON array");
+        assert_eq!(arr.len(), 8);
+        assert_eq!(arr[0]["id"], "standard");
+        assert_eq!(arr[1]["id"], "opus_med");
+        assert_eq!(arr[1]["round5_elo"], 1905);
+        assert_eq!(arr[7]["id"], "baseline_v0");
+        assert_eq!(arr[7]["round5_elo"], 1000);
+    }
+
+    #[test]
+    fn bot_manager_runs_heterogeneous_profiles_in_same_match() {
+        // 4-player 2v2: Player 0 is human (must never be controlled by BotManager),
+        // while Players 1..3 run three distinct Round 5 competitors side-by-side.
+        let mut cfg = MatchConfig::symmetric(1337, 4, 2);
+        cfg.players[0].is_ai = false;
+        let mut world = World::new_match(cfg.clone());
+
+        let slots = vec![
+            (cfg.players[0].player_id, cfg.players[0].team_id, false, BotProfile::Standard),
+            (cfg.players[1].player_id, cfg.players[1].team_id, true, BotProfile::SonnetHigh),
+            (cfg.players[2].player_id, cfg.players[2].team_id, true, BotProfile::OpusMed),
+            (cfg.players[3].player_id, cfg.players[3].team_id, true, BotProfile::CarbonMed),
+        ];
+        let mut mgr = BotManager::for_world_players_with_profiles(&slots, BotDifficulty::Hard, false);
+        assert_eq!(mgr.len(), 3);
+        assert_eq!(
+            mgr.active_profiles(),
+            vec![
+                (1, cfg.players[1].team_id, BotProfile::SonnetHigh),
+                (2, cfg.players[2].team_id, BotProfile::OpusMed),
+                (3, cfg.players[3].team_id, BotProfile::CarbonMed),
+            ]
+        );
+        let active_json: serde_json::Value =
+            serde_json::from_str(&mgr.active_profiles_json()).unwrap();
+        assert_eq!(active_json.as_array().unwrap().len(), 3);
+        assert_eq!(active_json[0]["profile_id"], "sonnet_high");
+        assert_eq!(active_json[1]["profile_id"], "opus_med");
+        assert_eq!(active_json[2]["profile_id"], "carbon_med");
+
+        let p0_start: Vec<(f32, f32)> = (0..world.units.len())
+            .filter(|&i| world.units.owner[i] == 0)
+            .map(|i| (world.units.pos_x[i], world.units.pos_z[i]))
+            .collect();
+
+        let mut total_cmds = 0usize;
+        for _ in 0..300 {
+            total_cmds += mgr.step_world(&mut world);
+            world.step();
+        }
+        assert!(total_cmds > 0, "Heterogeneous bots must issue live commands");
+
+        // Player 0 (human) units must not have moved autonomously
+        let p0_end: Vec<(f32, f32)> = (0..world.units.len())
+            .filter(|&i| world.units.owner[i] == 0)
+            .map(|i| (world.units.pos_x[i], world.units.pos_z[i]))
+            .collect();
+        assert_eq!(p0_start.len(), p0_end.len());
+        for (a, b) in p0_start.iter().zip(p0_end.iter()) {
+            let d2 = (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2);
+            assert!(d2 < 0.01, "Human Player 0 unit moved autonomously!");
+        }
+
+        // Verify the remaining 5 profiles (Standard, HeliumHigh, NeonHigh, HydrogenHigh, BaselineV0)
+        // also instantiate and step cleanly together in a single BotManager.
+        let cfg2 = MatchConfig::symmetric(2027, 6, 2);
+        let mut world2 = World::new_match(cfg2.clone());
+        let profiles2 = [
+            BotProfile::Standard,
+            BotProfile::HeliumHigh,
+            BotProfile::NeonHigh,
+            BotProfile::HydrogenHigh,
+            BotProfile::BaselineV0,
+            BotProfile::OpusMed,
+        ];
+        let slots2: Vec<(u8, u8, bool, BotProfile)> = cfg2
+            .players
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.player_id, p.team_id, true, profiles2[i]))
+            .collect();
+        let mut mgr2 =
+            BotManager::for_world_players_with_profiles(&slots2, BotDifficulty::Hard, false);
+        assert_eq!(mgr2.len(), 6);
+        let mut cmds2 = 0usize;
+        for _ in 0..160 {
+            cmds2 += mgr2.step_world(&mut world2);
+            world2.step();
+        }
+        assert!(cmds2 > 0, "All 8 BotProfile variants must tick cleanly inside BotManager");
     }
 }
