@@ -23,6 +23,12 @@ import {
   type UnitOrderChain,
 } from './bridge/simBridge';
 import { InputController } from './input/inputController';
+import {
+  clearMpSession,
+  loadSavedMpSession,
+  saveMpSession,
+  type SavedMultiplayerSession,
+} from './net/mpSessionStorage';
 import { NetClient } from './net/netClient';
 import { ReplayPlayer } from './net/replayPlayer';
 import type { GpuPerfStats } from './renderer/gpuTimer';
@@ -158,6 +164,8 @@ declare global {
       getActiveFlyingTracerCount: () => number;
       getActiveRangeCircleCount: () => number;
       getActiveTankShellCount: () => number;
+      getActiveRocketCount: () => number;
+      getRenderedProjectiles: () => Array<{ kind: 'shell' | 'rocket'; x: number; y: number; z: number }>;
       isStartupLobbyOpen: () => boolean;
       getFps: () => number;
       getRendererPerfStats: () => RendererPerfStats;
@@ -263,10 +271,16 @@ async function bootstrap(): Promise<void> {
   let bugReportModal: BugReportModal;
   let input: InputController;
   let matchStartGen = 0;
+  let activeMpSeed = -1;
+
+  const clearSavedMpSession = () => {
+    clearMpSession();
+    lobbyModal?.setSavedSession(null);
+  };
 
   const netClient = new NetClient({
     onPhaseChange: (phase, detail) => {
-      hud.setConnectionBanner(phase, detail);
+      hud?.setConnectionBanner(phase, detail);
     },
     onServerStatus: (status) => {
       lobbyModal.setServerStatus(status);
@@ -280,7 +294,33 @@ async function bootstrap(): Promise<void> {
     onLobbyLeft: (left) => {
       lobbyModal.handleLobbyLeft(left);
     },
+    onMatchSession: (session) => {
+      const saved: SavedMultiplayerSession = {
+        serverHost: lobbyModal.getServerHost(),
+        matchId: session.match_id,
+        matchName: session.match_name,
+        reconnectToken: session.reconnect_token,
+        playerId: session.player_id,
+        teamId: session.team_id,
+        commanderName: lobbyModal.getCommanderName(),
+        isSpectator: session.is_spectator,
+        savedAt: Date.now(),
+      };
+      saveMpSession(saved);
+      lobbyModal.setSavedSession(saved);
+    },
     onLobbyError: (err) => {
+      if (err.code === 'rejoin_failed') {
+        clearSavedMpSession();
+        activeMpSeed = -1;
+        hud.setConnectionBanner('DISCONNECTED');
+        if (!lobbyModal.visible) {
+          lobbyModal.open('join');
+        }
+        lobbyModal.showLobbyError(err.message || 'Unable to rejoin match.');
+        hud.showToast(err.message || 'Unable to rejoin match.', 'warn');
+        return;
+      }
       lobbyModal.showLobbyError(err.message);
     },
     onShotFx: (fx) => {
@@ -300,11 +340,35 @@ async function bootstrap(): Promise<void> {
     },
     onMatchStart: (start) => {
       const gen = ++matchStartGen;
+      const targetMode = start.isSpectator ? 'SPECTATOR' : 'MULTIPLAYER';
+      const isMidMatchReconnect =
+        sim.dataSource === targetMode &&
+        sim.views === netClient.views &&
+        activeMpSeed === Number(start.mapSeed) &&
+        sim.getMapWidth() === start.mapWidth &&
+        sim.getMapHeight() === start.mapHeight &&
+        !lobbyModal.visible;
+
       sim.localPlayerId = start.localPlayerId;
       sim.localTeamId = start.localTeamId;
+      sim.telemetry.winnerTeam = null;
       sceneRenderer.omniscientView = start.isSpectator;
-      lobbyModal.handleLobbyLeft();
-      lobbyModal.close();
+      sfx.setPaused(false);
+      activeMpSeed = Number(start.mapSeed);
+
+      if (lobbyModal.visible) {
+        lobbyModal.handleLobbyLeft();
+        lobbyModal.close();
+      } else {
+        lobbyModal.handleLobbyLeft();
+      }
+
+      // Seamless mid-match transient auto-reconnect: keep existing terrain & camera intact!
+      if (isMidMatchReconnect) {
+        sceneRenderer.discardAccumulatedVfx();
+        hud.showToast('Reconnected to match', 'info');
+        return;
+      }
 
       void (async () => {
         const playerCount = Math.max(start.players.length, start.teamCount);
@@ -320,12 +384,13 @@ async function bootstrap(): Promise<void> {
           return;
         }
         sim.attachExternalMode(
-          start.isSpectator ? 'SPECTATOR' : 'MULTIPLAYER',
+          targetMode,
           netClient.views,
           start.isSpectator ? null : netClient,
           (dt) => netClient.stepInterpolation(dt),
           start.isSpectator ? 'Spectating live server' : 'Connected to authoritative server'
         );
+        netClient.stepInterpolation(0);
         sceneRenderer.rebuildTerrain();
         if (!start.isSpectator) {
           input.jumpToHomeBase(true);
@@ -347,7 +412,7 @@ async function bootstrap(): Promise<void> {
         imp.radius,
         0xff922b,
         true,
-        sceneRenderer.sampleCraterSurfaceY(imp.x, imp.z)
+        sceneRenderer.sampleCraterPlacement(imp.x, imp.z, imp.radius)
       );
     },
     onCreditPopup: (cp) => {
@@ -386,6 +451,8 @@ async function bootstrap(): Promise<void> {
     },
     onMatchEnded: (winnerTeam) => {
       sim.telemetry.winnerTeam = winnerTeam;
+      clearSavedMpSession();
+      activeMpSeed = -1;
     },
   });
 
@@ -453,6 +520,8 @@ async function bootstrap(): Promise<void> {
   ) => {
     lobbyModal.close();
     netClient.disconnect(true);
+    clearSavedMpSession();
+    activeMpSeed = -1;
     sim.telemetry.winnerTeam = null;
     sim.localPlayerId = 0;
     sim.localTeamId = 0;
@@ -471,6 +540,8 @@ async function bootstrap(): Promise<void> {
   const launchBenchmarkDemo = async (seed: number, unitCount: number) => {
     lobbyModal.close();
     netClient.disconnect(true);
+    clearSavedMpSession();
+    activeMpSeed = -1;
     sim.telemetry.winnerTeam = null;
     sim.localPlayerId = 0;
     sim.localTeamId = 0;
@@ -487,6 +558,8 @@ async function bootstrap(): Promise<void> {
   const loadScenarioByName = async (name: string): Promise<boolean> => {
     lobbyModal.close();
     netClient.disconnect(true);
+    clearSavedMpSession();
+    activeMpSeed = -1;
     sim.telemetry.winnerTeam = null;
     input.clearControlGroups();
     const ok = await sim.loadScenario(name);
@@ -510,6 +583,8 @@ async function bootstrap(): Promise<void> {
   const loadCheckpointBytes = async (bytes: Uint8Array): Promise<boolean> => {
     lobbyModal.close();
     netClient.disconnect(true);
+    clearSavedMpSession();
+    activeMpSeed = -1;
     sim.telemetry.winnerTeam = null;
     input.clearControlGroups();
     const ok = await sim.loadCheckpoint(bytes);
@@ -527,6 +602,8 @@ async function bootstrap(): Promise<void> {
   const loadBugReportJson = async (jsonStr: string): Promise<boolean> => {
     lobbyModal.close();
     netClient.disconnect(true);
+    clearSavedMpSession();
+    activeMpSeed = -1;
     sim.telemetry.winnerTeam = null;
     input.clearControlGroups();
     const ok = await sim.loadBugReportState(jsonStr);
@@ -667,6 +744,7 @@ async function bootstrap(): Promise<void> {
       netClient.stopLobbyAutoConnect();
     },
     onCreateMatch: (matchName, maxPlayers, commanderName, mapSeed) => {
+      clearSavedMpSession();
       netClient.sendLobbyJson({
         type: 'create_match',
         match_name: matchName,
@@ -676,6 +754,7 @@ async function bootstrap(): Promise<void> {
       });
     },
     onJoinLobby: (matchId, commanderName) => {
+      clearSavedMpSession();
       netClient.sendLobbyJson({
         type: 'join_lobby',
         match_id: matchId,
@@ -709,6 +788,18 @@ async function bootstrap(): Promise<void> {
     },
     onStartHostedMatch: () => {
       netClient.sendLobbyJson({ type: 'start_match' });
+    },
+    onRejoinMatch: (session) => {
+      netClient.rejoinMatch(
+        resolveGameServerUrl(session.serverHost),
+        session.matchId,
+        session.reconnectToken,
+        lobbyModal.getCommanderName(),
+        session.matchName
+      );
+    },
+    onDismissSavedSession: () => {
+      clearSavedMpSession();
     },
     onStartLocalReplay: () => {
       if (replay.totalKeyframes === 0) {
@@ -755,10 +846,6 @@ async function bootstrap(): Promise<void> {
     onLoadBugReportFile: (file) => loadBugReportFromFile(file),
   });
   lobbyModal.setAiCatalog(sim.getAiCatalog());
-  // Start game with Lobby modal open over an opaque solid black background (sim paused until match launch)
-  sfx.setPaused(true);
-  await sim.setPaused(true);
-  lobbyModal.openStartup();
 
   hud = new HudOverlay(hudRoot, sim, sceneRenderer.isoCamera, input, replay, {
     onOpenLobby: () => {
@@ -783,7 +870,24 @@ async function bootstrap(): Promise<void> {
       void launchSkirmishMatch(Math.floor(Math.random() * 99999) + 1, 2, 2);
     },
     onToggleMute: () => sfx.toggleMute(),
+    onLeaveReconnectingMatch: () => {
+      netClient.disconnect(true);
+      clearSavedMpSession();
+      activeMpSeed = -1;
+      hud.setConnectionBanner('DISCONNECTED');
+      lobbyModal.open('join');
+    },
   });
+
+  // Check localStorage for an active multiplayer session so browser refresh / tab reopen offers instant Rejoin
+  const savedMpSession = loadSavedMpSession();
+  if (savedMpSession) {
+    lobbyModal.setSavedSession(savedMpSession);
+  }
+  // Start game with Lobby modal open over an opaque solid black background (sim paused until match launch)
+  sfx.setPaused(true);
+  await sim.setPaused(true);
+  lobbyModal.openStartup();
 
   const getOwnedUnits = () => {
     const out: Array<{
@@ -1433,6 +1537,8 @@ async function bootstrap(): Promise<void> {
     getActiveFlyingTracerCount: () => sceneRenderer.vfx.getActiveFlyingTracerCount(),
     getActiveRangeCircleCount: () => sceneRenderer.activeRangeCircleCount,
     getActiveTankShellCount: () => sceneRenderer.activeTankShellCount,
+    getActiveRocketCount: () => sceneRenderer.activeRocketCount,
+    getRenderedProjectiles: () => sceneRenderer.getRenderedProjectiles(),
     isStartupLobbyOpen: () => lobbyModal.visible && lobbyModal.isStartup,
     getFps: () => hud.getDisplayedFps(),
     getRendererPerfStats,
@@ -1454,7 +1560,11 @@ async function bootstrap(): Promise<void> {
       netClient.sendLobbyConfig(seed, teamCount, aiBackfill, true, 32, aiProfile);
     },
     simulateDisconnect: () => netClient.simulateNetworkDrop(),
-    disconnectMultiplayer: () => netClient.disconnect(true),
+    disconnectMultiplayer: () => {
+      netClient.disconnect(true);
+      clearSavedMpSession();
+      activeMpSeed = -1;
+    },
     addPing: (x, z, kind = 'attack') => {
       sceneRenderer.vfx.addPing(x, z, kind);
       input.recordTacticalAlert(x, z);

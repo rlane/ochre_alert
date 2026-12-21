@@ -28,6 +28,7 @@ export interface HudCallbacks {
   onExitReplay: () => void;
   onRematch: () => void;
   onToggleMute: () => boolean;
+  onLeaveReconnectingMatch?: () => void;
 }
 
 const UNIT_NAMES: Record<UnitKind, string> = {
@@ -74,6 +75,7 @@ export class HudOverlay {
   private readonly cmdBar: HTMLElement;
   private readonly pausedBanner: HTMLElement;
   private readonly reconnectBanner: HTMLElement;
+  private readonly reconnectBannerText: HTMLElement;
   private readonly toastBanner: HTMLElement;
   private readonly replayBar: HTMLElement;
   private readonly replaySlider: HTMLInputElement;
@@ -155,7 +157,9 @@ export class HudOverlay {
       <div id="paused-banner" class="paused-banner hidden">PAUSED</div>
 
       <div id="reconnect-banner" class="reconnect-banner hidden">
-        Reconnecting to authoritative server…
+        <span class="reconnect-banner-dot"></span>
+        <span id="reconnect-banner-text">Reconnecting to match…</span>
+        <button class="cmd-btn reconnect-leave-btn" id="btn-reconnect-leave">Leave</button>
       </div>
 
       <div id="toast-banner" class="toast-banner hidden"></div>
@@ -273,6 +277,7 @@ export class HudOverlay {
     this.cmdBar = root.querySelector('#hud-cmd-bar')!;
     this.pausedBanner = root.querySelector('#paused-banner')!;
     this.reconnectBanner = root.querySelector('#reconnect-banner')!;
+    this.reconnectBannerText = root.querySelector('#reconnect-banner-text')!;
     this.toastBanner = root.querySelector('#toast-banner')!;
     this.replayBar = root.querySelector('#replay-bar')!;
     this.replaySlider = root.querySelector('#rp-slider') as HTMLInputElement;
@@ -341,6 +346,9 @@ export class HudOverlay {
       this.victoryOverlay.classList.add('hidden');
       this.callbacks.onOpenLobby();
     });
+    root.querySelector('#btn-reconnect-leave')!.addEventListener('click', () => {
+      this.callbacks.onLeaveReconnectingMatch?.();
+    });
   }
 
   public setMuteVisual(muted: boolean): void {
@@ -383,7 +391,7 @@ export class HudOverlay {
   public setConnectionBanner(phase: ConnectionPhase, detail?: string): void {
     if (phase === 'RECONNECTING') {
       this.reconnectBanner.classList.remove('hidden');
-      this.reconnectBanner.textContent = detail || 'Reconnecting to server…';
+      this.reconnectBannerText.textContent = detail || 'Reconnecting to match…';
     } else {
       this.reconnectBanner.classList.add('hidden');
     }

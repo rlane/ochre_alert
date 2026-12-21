@@ -39,6 +39,14 @@ export interface RallyLineState {
   toZ: number;
 }
 
+export interface CraterPlacement {
+  y: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  radius?: number;
+}
+
 interface ExplosionSlot {
   active: boolean;
   x: number;
@@ -361,6 +369,9 @@ export class VfxLayer {
   private readonly m4 = new THREE.Matrix4();
   private readonly pos3 = new THREE.Vector3();
   private readonly quat = new THREE.Quaternion();
+  private readonly quatTilt = new THREE.Quaternion();
+  private readonly quatSpin = new THREE.Quaternion();
+  private readonly normScratch = new THREE.Vector3();
   private readonly scale3 = new THREE.Vector3();
   private readonly colorScratch = new THREE.Color();
   private readonly camRight = new THREE.Vector3();
@@ -744,16 +755,19 @@ export class VfxLayer {
         ? new THREE.MeshLambertMaterial({
             map: craterDecalTex,
             transparent: true,
+            depthTest: true,
             depthWrite: false,
             polygonOffset: true,
-            polygonOffsetFactor: -0.5,
-            polygonOffsetUnits: -1,
+            polygonOffsetFactor: -5,
+            polygonOffsetUnits: -5,
           })
         : new THREE.MeshLambertMaterial({
             vertexColors: true,
+            depthTest: true,
+            depthWrite: false,
             polygonOffset: true,
-            polygonOffsetFactor: -0.5,
-            polygonOffsetUnits: -1,
+            polygonOffsetFactor: -5,
+            polygonOffsetUnits: -5,
           }),
       MAX_SCORCH_CRATERS
     );
@@ -1401,14 +1415,31 @@ export class VfxLayer {
     slot.maxAge = 0.24 + this.nextRand() * 0.12;
   }
 
-  public spawnScorchCrater(x: number, y: number, z: number, radius = 1.35): void {
+  public spawnScorchCrater(
+    x: number,
+    y: number,
+    z: number,
+    radius = 1.35,
+    nx = 0,
+    ny = 1,
+    nz = 0
+  ): void {
     const idx = this.craterWriteIdx;
     this.craterWriteIdx = (this.craterWriteIdx + 1) % MAX_SCORCH_CRATERS;
     if (this.craterCount < MAX_SCORCH_CRATERS) this.craterCount++;
 
     this.pos3.set(x, Math.max(0.32, y), z);
-    this.quat.setFromAxisAngle(this.upAxis, this.nextRand() * Math.PI * 2);
-    const sc = Math.max(0.75, Math.min(2.6, radius * 0.52));
+    this.normScratch.set(nx, ny, nz);
+    const nLen = this.normScratch.length();
+    if (nLen > 0.001) {
+      this.normScratch.multiplyScalar(1 / nLen);
+    } else {
+      this.normScratch.set(0, 1, 0);
+    }
+    this.quatSpin.setFromAxisAngle(this.upAxis, this.nextRand() * Math.PI * 2);
+    this.quatTilt.setFromUnitVectors(this.upAxis, this.normScratch);
+    this.quat.multiplyQuaternions(this.quatTilt, this.quatSpin);
+    const sc = Math.max(0.6, Math.min(2.6, radius * 0.52));
     this.scale3.set(sc, 1, sc);
     this.m4.compose(this.pos3, this.quat, this.scale3);
     this.craterMesh.setMatrixAt(idx, this.m4);
@@ -1450,10 +1481,15 @@ export class VfxLayer {
     radius = 3.2,
     colorHex = 0xff922b,
     leaveCrater = true,
-    groundSurfaceY?: number | null
+    groundSurface?: number | CraterPlacement | null
   ): void {
-    const ringBaseY =
-      typeof groundSurfaceY === 'number' ? groundSurfaceY : Math.max(0.32, y);
+    const surfaceY =
+      typeof groundSurface === 'number'
+        ? groundSurface
+        : groundSurface && typeof groundSurface === 'object'
+          ? groundSurface.y
+          : null;
+    const ringBaseY = surfaceY !== null ? surfaceY : Math.max(0.32, y);
     for (let i = 0; i < MAX_EXPLOSIONS; i++) {
       const slot = this.explosions[i];
       if (!slot.active) {
@@ -1484,10 +1520,22 @@ export class VfxLayer {
     }
     this.spawnMuzzleFlash(x, y + 0.45, z, Math.min(1.8, radius * 0.42), 0xfff3bf);
 
-    if (leaveCrater && groundSurfaceY !== null) {
-      const craterY = typeof groundSurfaceY === 'number' ? groundSurfaceY : y + 0.025;
+    if (leaveCrater && groundSurface !== null) {
+      const craterY = surfaceY !== null ? surfaceY : y + 0.035;
       if (y - craterY < 2.8) {
-        this.spawnScorchCrater(x, craterY, z, radius);
+        if (groundSurface && typeof groundSurface === 'object') {
+          this.spawnScorchCrater(
+            x,
+            craterY,
+            z,
+            groundSurface.radius ?? radius,
+            groundSurface.nx,
+            groundSurface.ny,
+            groundSurface.nz
+          );
+        } else {
+          this.spawnScorchCrater(x, craterY, z, radius);
+        }
       }
     }
   }

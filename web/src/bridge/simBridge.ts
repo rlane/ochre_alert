@@ -719,11 +719,13 @@ export class SimBridge {
             finish('shared_ready');
           } else if (msg.type === 'swap') {
             this.measuredTickMs = msg.lastTickMs;
-            this.subTickSec = 0;
+            if (!this.pausedState) {
+              this.subTickSec = 0;
+            }
             this.bindWasmViews(msg.memoryBuffer, true, msg.frontIndex, msg.ptrs);
           } else if (msg.type === 'rpc_result') {
             if (msg.memoryBuffer && msg.ptrs !== undefined && msg.frontIndex !== undefined) {
-              this.subTickSec = 0;
+              this.subTickSec = this.pausedState ? SIM_TICK_DT : 0;
               this.bindWasmViews(msg.memoryBuffer, true, msg.frontIndex, msg.ptrs);
             }
             if (msg.mapFeaturesJson !== undefined) {
@@ -1029,6 +1031,7 @@ export class SimBridge {
       const buf = this.directWasmMemory.buffer;
       const isShared =
         typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+      this.subTickSec = this.pausedState ? SIM_TICK_DT : 0;
       this.bindWasmViews(
         buf,
         isShared,
@@ -1070,6 +1073,7 @@ export class SimBridge {
       const buf = this.directWasmMemory.buffer;
       const isShared =
         typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+      this.subTickSec = this.pausedState ? SIM_TICK_DT : 0;
       this.bindWasmViews(
         buf,
         isShared,
@@ -1124,6 +1128,7 @@ export class SimBridge {
       const buf = this.directWasmMemory.buffer;
       const isShared =
         typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+      this.subTickSec = this.pausedState ? SIM_TICK_DT : 0;
       this.bindWasmViews(
         buf,
         isShared,
@@ -1238,6 +1243,7 @@ export class SimBridge {
       const buf = this.directWasmMemory.buffer;
       const isShared =
         typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+      this.subTickSec = this.pausedState ? SIM_TICK_DT : 0;
       this.bindWasmViews(
         buf,
         isShared,
@@ -1403,6 +1409,21 @@ export class SimBridge {
       : 0;
   }
 
+  /**
+   * Normalized sub-tick interpolation factor `[0, 1]` between `Prev` and `Pos` for simulated
+   * projectiles (`TankShell`, `Bazooka`, `HeliRocket`). Freezes cleanly when paused and returns
+   * `1.0` for multiplayer/replay where `NetClient` steps ballistics per render frame.
+   */
+  public get projectileInterpAlpha(): number {
+    if (this.sourceMode === 'WASM_RAYON' || this.sourceMode === 'WASM_LIVE') {
+      return Math.max(0, Math.min(1, this.subTickSec / SIM_TICK_DT));
+    }
+    if (this.sourceMode === 'LOCAL_TYPED_ARRAY') {
+      return Math.max(0, Math.min(1, this.accumulator / (SIM_TICK_DT * 0.5)));
+    }
+    return 1.0;
+  }
+
   public step(frameDt: number): void {
     const clampedDt = Math.min(frameDt, 0.05);
 
@@ -1439,7 +1460,7 @@ export class SimBridge {
         if (typeof this.directWasmSim.set_last_tick_ms === 'function') {
           this.directWasmSim.set_last_tick_ms(this.measuredTickMs);
         }
-        this.subTickSec = 0;
+        this.subTickSec = Math.max(0, Math.min(SIM_TICK_DT, this.subTickSec - steps * SIM_TICK_DT));
         const buf = this.directWasmMemory.buffer;
         const isShared =
           typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
@@ -1752,6 +1773,7 @@ export class SimBridge {
       const buf = this.directWasmMemory.buffer;
       const isShared =
         typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+      this.subTickSec = this.pausedState ? SIM_TICK_DT : 0;
       this.bindWasmViews(
         buf,
         isShared,

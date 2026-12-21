@@ -20,6 +20,7 @@ import {
   ProjectileKind,
   ProjectileWord,
   SCRAP_STRIDE_WORDS,
+  SIM_TICK_DT,
   ScrapWord,
   TerrainKind,
   UNIT_STRIDE_WORDS,
@@ -45,12 +46,14 @@ import {
   getTeamPrimaryHex,
 } from './palette';
 import { createProceduralTextureSuite, type ProceduralTextureSuite } from './proceduralTextures';
+import { sampleVisualSurfaceInfo } from './roadBridgeMesh';
 import { buildTerrainVisuals, type TerrainVisuals } from './terrainMesh';
 import {
   BADGE_HOLD_FIRE,
   BADGE_LOF_BLOCKED,
   VfxLayer,
   type BuildGhostState,
+  type CraterPlacement,
   type RallyLineState,
 } from './vfxLayer';
 
@@ -103,6 +106,7 @@ export class SceneRenderer {
   public activeOrderLineCount = 0;
   public activeRangeCircleCount = 0;
   public activeTankShellCount = 0;
+  public activeRocketCount = 0;
   public getControlGroupForEntity: ((entityId: number) => number) | null = null;
   public onTacticalAlert: ((x: number, z: number, alertKind: number) => void) | null = null;
   public sfx: SfxEngine | null = null;
@@ -953,19 +957,111 @@ attribute float aTeamMask;`
   }
 
   /**
-   * Computes exact ground/road surface elevation for scorch craters so craters always hug
-   * the ground (never floating at mid-air shell/hull impact height `oy`!) and units always
-   * render cleanly on top of craters. Returns `null` over water/bridges.
+   * Computes exact rendered surface elevation for scorch craters (terrain, urban plazas,
+   * paved roads, dirt tracks, and 3D bridge decks/ramps). Returns `null` over open water.
    */
   public sampleCraterSurfaceY(x: number, z: number): number | null {
+    const info = sampleVisualSurfaceInfo(
+      x,
+      z,
+      this.sim.getMapWidth(),
+      this.sim.getMapHeight(),
+      this.sim.views.terrainHeights,
+      this.sim.views.riverSdf,
+      this.sim.views.terrainTypes,
+      this.sim.getMapFeatures()
+    );
+    return info ? info.y + 0.035 : null;
+  }
+
+  /**
+   * Samples the actual rendered surface elevation (terrain, urban plazas, roads, bridges, and
+   * sloped bridge ramps) across the crater footprint (`center` + 4 cardinal + 4 diagonal offsets)
+   * to compute the local surface normal/tilt and minimal anti-clipping lift (`+0.035` above
+   * the max footprint surface plane — strictly below selection rings `+0.17` and unit bodies).
+   */
+  public sampleCraterPlacement(x: number, z: number, radius = 3.2): CraterPlacement | null {
     const w = this.sim.getMapWidth();
     const h = this.sim.getMapHeight();
-    const ix = Math.max(0, Math.min(w - 1, x | 0));
-    const iz = Math.max(0, Math.min(h - 1, z | 0));
-    const cell = this.sim.views.terrainTypes[iz * w + ix] as TerrainKind;
-    if (cell === TerrainKind.Water || cell === TerrainKind.Bridge) return null;
-    const groundY = Math.max(0.32, this.sim.sampleHeight(x, z));
-    return cell === TerrainKind.Road ? groundY + 0.142 : groundY + 0.03;
+    const heights = this.sim.views.terrainHeights;
+    const riverSdf = this.sim.views.riverSdf;
+    const types = this.sim.views.terrainTypes;
+    const features = this.sim.getMapFeatures();
+
+    const center = sampleVisualSurfaceInfo(x, z, w, h, heights, riverSdf, types, features);
+    if (!center) return null;
+
+    // On bridge decks/ramps, clamp crater scale gently so decals stay cleanly inside the guardrails
+    let effectiveRadius = radius;
+    if (center.bridgeEdgeClearance !== null) {
+      const maxSc = Math.max(0.6, (center.bridgeEdgeClearance + 0.15) / 1.3);
+      effectiveRadius = Math.min(radius, maxSc / 0.52);
+    }
+
+    const sc = Math.max(0.6, Math.min(2.6, effectiveRadius * 0.52));
+    const worldHalfR = 1.3 * sc;
+    const r = Math.max(0.55, worldHalfR * 0.75);
+    const diag = r * 0.72;
+    const edgeR = Math.max(0.7, worldHalfR * 0.94);
+
+    const sampleAt = (sx: number, sz: number): number | null => {
+      const s = sampleVisualSurfaceInfo(sx, sz, w, h, heights, riverSdf, types, features);
+      return s ? s.y : null;
+    };
+
+    const yC = center.y;
+    const maxStep = r * 0.85;
+    const rawPx = sampleAt(x + r, z);
+    const rawNx = sampleAt(x - r, z);
+    const rawPz = sampleAt(x, z + r);
+    const rawNz = sampleAt(x, z - r);
+
+    const validPx = rawPx !== null && Math.abs(rawPx - yC) <= maxStep ? rawPx : null;
+    const validNx = rawNx !== null && Math.abs(rawNx - yC) <= maxStep ? rawNx : null;
+    const validPz = rawPz !== null && Math.abs(rawPz - yC) <= maxStep ? rawPz : null;
+    const validNz = rawNz !== null && Math.abs(rawNz - yC) <= maxStep ? rawNz : null;
+
+    const yPx = validPx !== null ? validPx : validNx !== null ? 2 * yC - validNx : yC;
+    const yNx = validNx !== null ? validNx : validPx !== null ? 2 * yC - validPx : yC;
+    const yPz = validPz !== null ? validPz : validNz !== null ? 2 * yC - validNz : yC;
+    const yNz = validNz !== null ? validNz : validPz !== null ? 2 * yC - validPz : yC;
+
+    const slopeX = Math.max(-0.75, Math.min(0.75, (yPx - yNx) / (2 * r)));
+    const slopeZ = Math.max(-0.75, Math.min(0.75, (yPz - yNz) / (2 * r)));
+
+    // Ensure the fitted tilted quad never dips below convex road crowns, plaza curbs, or bridge ramp knees
+    let maxDeficit = 0;
+    const checkSample = (ox: number, oz: number, sy: number | null) => {
+      if (sy === null) return;
+      // Ignore sheer cliff walls or vertical bridge parapets well above the surface
+      if (sy > yC + 0.18) return;
+      const planeY = yC + slopeX * ox + slopeZ * oz;
+      const deficit = sy - planeY;
+      if (deficit > maxDeficit) maxDeficit = deficit;
+    };
+
+    checkSample(r, 0, rawPx);
+    checkSample(-r, 0, rawNx);
+    checkSample(0, r, rawPz);
+    checkSample(0, -r, rawNz);
+    checkSample(diag, diag, sampleAt(x + diag, z + diag));
+    checkSample(diag, -diag, sampleAt(x + diag, z - diag));
+    checkSample(-diag, diag, sampleAt(x - diag, z + diag));
+    checkSample(-diag, -diag, sampleAt(x - diag, z - diag));
+    checkSample(edgeR, 0, sampleAt(x + edgeR, z));
+    checkSample(-edgeR, 0, sampleAt(x - edgeR, z));
+    checkSample(0, edgeR, sampleAt(x, z + edgeR));
+    checkSample(0, -edgeR, sampleAt(x, z - edgeR));
+
+    const extraLift = Math.max(0, Math.min(0.085, maxDeficit));
+    const nLen = Math.hypot(-slopeX, 1, -slopeZ) || 1;
+    return {
+      y: yC + extraLift + 0.035,
+      nx: -slopeX / nLen,
+      ny: 1 / nLen,
+      nz: -slopeZ / nLen,
+      radius: effectiveRadius,
+    };
   }
 
   /**
@@ -1884,7 +1980,7 @@ attribute float aTeamMask;`
               4.2,
               0xff4d4d,
               true,
-              this.sampleCraterSurfaceY(info.x, info.z)
+              this.sampleCraterPlacement(info.x, info.z, 4.2)
             );
             this.sfx?.playWorld('collapse', info.x, info.z, 1.15);
           }
@@ -2105,12 +2201,34 @@ attribute float aTeamMask;`
     flush(this.orderNodeMesh, nOrderNodes, true);
   }
 
+  /**
+   * Returns current sub-frame rendered positions of all active 3D shells & rockets
+   * (zero per-frame overhead — extracted directly from instanced matrices only when queried).
+   */
+  public getRenderedProjectiles(): Array<{ kind: 'shell' | 'rocket'; x: number; y: number; z: number }> {
+    const out: Array<{ kind: 'shell' | 'rocket'; x: number; y: number; z: number }> = [];
+    for (let i = 0; i < this.tankShellMesh.count; i++) {
+      this.tankShellMesh.getMatrixAt(i, this.m4);
+      this.pos3.setFromMatrixPosition(this.m4);
+      out.push({ kind: 'shell', x: this.pos3.x, y: this.pos3.y, z: this.pos3.z });
+    }
+    for (let i = 0; i < this.rocketDartMesh.count; i++) {
+      this.rocketDartMesh.getMatrixAt(i, this.m4);
+      this.pos3.setFromMatrixPosition(this.m4);
+      out.push({ kind: 'rocket', x: this.pos3.x, y: this.pos3.y, z: this.pos3.z });
+    }
+    return out;
+  }
+
   private updateProjectiles(isPaused: boolean): void {
     const count = this.sim.getProjectileCount();
     const f32 = this.sim.views.projectilesF32;
     const u32 = this.sim.views.projectilesU32;
     const frustumH = this.isoCamera.frustumHalfH;
     const allowVfx = !isPaused && this.suppressVfxFrames === 0;
+    // Smooth sub-tick interpolation factor [0..1] between Prev and Pos (frozen cleanly when paused)
+    const alpha = this.sim.projectileInterpAlpha;
+    const tankGravityDt2 = 18.0 * SIM_TICK_DT * SIM_TICK_DT;
     // Sleek, crisp Tank shells (scaled down for 2x faster shells, still clearly heftier than bullet bolts)
     const shellScale = Math.max(0.72, Math.min(1.32, frustumH * 0.028));
     const rocketScale = Math.max(0.88, Math.min(1.55, frustumH * 0.032));
@@ -2134,13 +2252,30 @@ attribute float aTeamMask;`
       const prevY = f32[pb + ProjectileWord.PrevY];
       const prevZ = f32[pb + ProjectileWord.PrevZ];
 
-      // Smoke trail behind rockets in flight (frozen while paused)
+      const dx = px - prevX;
+      const dy = py - prevY;
+      const dz = pz - prevZ;
+
+      // Sub-frame interpolated world position & tangent direction (zero overshoot, smooth at 60+ FPS!)
+      const rx = prevX + dx * alpha;
+      let ry = prevY + dy * alpha;
+      const rz = prevZ + dz * alpha;
+      let dirX = dx;
+      let dirY = dy;
+      let dirZ = dz;
+      if (kind === ProjectileKind.TankShell && alpha < 0.999) {
+        // Exact parabolic curve & smooth pitch tangent for TankShell gravity (18.0 m/s^2) over 0.05s tick
+        ry += 0.5 * tankGravityDt2 * alpha * (1 - alpha);
+        dirY = dy + (0.5 - alpha) * tankGravityDt2;
+      }
+
+      // Smoke trail behind rockets in flight emitted from smooth interpolated position (frozen while paused)
       if (
         allowVfx &&
         (kind === ProjectileKind.Bazooka || kind === ProjectileKind.HeliRocket) &&
         ((this.frameCounter + i) & 1) === 0
       ) {
-        this.vfx.spawnSmokePuff(px, py, pz, 0.16, 0.56, 0.42, 0.66);
+        this.vfx.spawnSmokePuff(rx, ry, rz, 0.16, 0.56, 0.42, 0.66);
       }
 
       // Spawn crisp explosion shockwaves + scorch craters on explosive impacts (frozen while paused)
@@ -2165,20 +2300,17 @@ attribute float aTeamMask;`
           radius,
           col,
           true,
-          this.sampleCraterSurfaceY(px, pz)
+          this.sampleCraterPlacement(px, pz, radius)
         );
         this.sfx?.playWorld('explosion', px, pz, radius / 3.2);
       }
 
       // 3D Heavy Tank Shells, Rocket Darts, and Small Fast 3D Bullet Bolts (NEVER long 1px lines!)
-      const dx = px - prevX;
-      const dy = py - prevY;
-      const dz = pz - prevZ;
-      const dLen = Math.hypot(dx, dy, dz);
+      const dLen = Math.hypot(dirX, dirY, dirZ);
       if (kind === ProjectileKind.TankShell && nShells < MAX_HEAVY_SHELLS) {
-        this.pos3.set(px, py, pz);
+        this.pos3.set(rx, ry, rz);
         if (dLen > 0.001) {
-          this.dirScratch.set(dx / dLen, dy / dLen, dz / dLen);
+          this.dirScratch.set(dirX / dLen, dirY / dLen, dirZ / dLen);
           this.quat.setFromUnitVectors(this.zAxis, this.dirScratch);
         } else {
           this.quat.identity();
@@ -2190,9 +2322,9 @@ attribute float aTeamMask;`
         (kind === ProjectileKind.Bazooka || kind === ProjectileKind.HeliRocket) &&
         nRockets < MAX_ROCKET_DARTS
       ) {
-        this.pos3.set(px, py, pz);
+        this.pos3.set(rx, ry, rz);
         if (dLen > 0.001) {
-          this.dirScratch.set(dx / dLen, dy / dLen, dz / dLen);
+          this.dirScratch.set(dirX / dLen, dirY / dLen, dirZ / dLen);
           this.quat.setFromUnitVectors(this.zAxis, this.dirScratch);
         } else {
           this.quat.identity();
@@ -2206,12 +2338,12 @@ attribute float aTeamMask;`
       ) {
         // Render sim-buffer bullet tracers (demo/mock) as compact fast 3D bolts, never line segments!
         this.vfx.pushDirectBulletBolt(
-          px,
-          py,
-          pz,
-          dx,
-          dy,
-          dz,
+          rx,
+          ry,
+          rz,
+          dirX,
+          dirY,
+          dirZ,
           kind === ProjectileKind.HeliGunTracer,
           team
         );
@@ -2221,6 +2353,7 @@ attribute float aTeamMask;`
     verts = 0;
 
     this.activeTankShellCount = nShells;
+    this.activeRocketCount = nRockets;
     this.tankShellMesh.count = nShells;
     if (nShells > 0) {
       this.tankShellMesh.instanceMatrix.clearUpdateRanges();
@@ -2292,7 +2425,7 @@ attribute float aTeamMask;`
               radius,
               0xff922b,
               true,
-              this.sampleCraterSurfaceY(ox, oz)
+              this.sampleCraterPlacement(ox, oz, radius)
             );
             this.sfx?.playWorld('explosion', ox, oz, radius / 3.2);
           } else if (fxKind === FxEventKind.BuildingCollapse) {
@@ -2306,7 +2439,7 @@ attribute float aTeamMask;`
               radius,
               0xff4d4d,
               true,
-              this.sampleCraterSurfaceY(ox, oz)
+              this.sampleCraterPlacement(ox, oz, radius)
             );
             this.vfx.spawnRubblePile(ox, this.sim.sampleHeight(ox, oz), oz, rubbleScale);
             this.sfx?.playWorld('collapse', ox, oz, 1.25);
@@ -2323,7 +2456,7 @@ attribute float aTeamMask;`
                 3.2,
                 0xff922b,
                 true,
-                this.sampleCraterSurfaceY(ox, oz)
+                this.sampleCraterPlacement(ox, oz, 3.2)
               );
               this.sfx?.playWorld('explosion', ox, oz, 1.05);
             } else {

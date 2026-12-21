@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { TerrainKind } from '../bridge/abi';
 import type {
   BridgeSpan,
   CrosswalkMarker,
@@ -2056,6 +2057,197 @@ function appendRoadJunction(
       }
     }
   }
+}
+
+export interface VisualSurfaceSample {
+  y: number;
+  /** Non-null when `(x, z)` lies on a bridge deck/ramp: remaining distance to the nearest parapet edge. */
+  bridgeEdgeClearance: number | null;
+}
+
+/**
+ * Samples the exact rendered surface elevation at world `(x, z)` matching `buildRoadBridgeVisuals`
+ * (including terrain heightfield, urban plazas + perimeter curbs, paved roads + curbs + junctions,
+ * dirt tracks, and true 3D bridge decks & sloped approach ramps).
+ *
+ * Returns `null` strictly over open river water (off bridges) so scorch decals never float on water.
+ */
+export function sampleVisualSurfaceInfo(
+  x: number,
+  z: number,
+  mapWidth: number,
+  mapHeight: number,
+  heights: Float32Array,
+  riverSdf: Float32Array | null,
+  terrainTypes: Uint8Array,
+  features: MapFeatures | null
+): VisualSurfaceSample | null {
+  const sampleRoadY = (px: number, pz: number): number => {
+    const h = sampleTerrainSafe(px, pz, mapWidth, mapHeight, heights);
+    if (!riverSdf) return h;
+    const sdf = sampleTerrainSafe(px, pz, mapWidth, mapHeight, riverSdf);
+    return Math.max(sdf < 0.4 ? WATER_LEVEL_Y + 0.55 : h, h);
+  };
+
+  // 1. Check 3D bridges & sloped approach ramps first (matches `appendBridge3D` 1:1!)
+  if (features && features.bridges.length > 0) {
+    for (let i = 0; i < features.bridges.length; i++) {
+      const br = features.bridges[i];
+      const dx = br.x1 - br.x0;
+      const dz = br.z1 - br.z0;
+      const spanLen = Math.hypot(dx, dz);
+      if (spanLen < 0.5) continue;
+      const ux = dx / spanLen;
+      const uz = dz / spanLen;
+      const rampLen = bridgeRampLen(br);
+      const along = (x - br.x0) * ux + (z - br.z0) * uz;
+      if (along < -rampLen - 0.22 || along > spanLen + rampLen + 0.22) continue;
+
+      const halfW = br.width * 0.5;
+      const startToeX = br.x0 - ux * rampLen;
+      const startToeZ = br.z0 - uz * rampLen;
+      const endToeX = br.x1 + ux * rampLen;
+      const endToeZ = br.z1 + uz * rampLen;
+
+      let localHalfW = halfW;
+      if (along < 0) {
+        const startSpec = findApproachingRoadSpec(startToeX, startToeZ, features.roads, halfW);
+        const t = Math.max(0, Math.min(1, (along + rampLen) / rampLen));
+        localHalfW = startSpec.halfW + (halfW - startSpec.halfW) * t;
+      } else if (along > spanLen) {
+        const endSpec = findApproachingRoadSpec(endToeX, endToeZ, features.roads, halfW);
+        const t = Math.max(0, Math.min(1, (along - spanLen) / rampLen));
+        localHalfW = halfW + (endSpec.halfW - halfW) * t;
+      }
+
+      const across = Math.abs(-(x - br.x0) * uz + (z - br.z0) * ux);
+      if (across <= localHalfW + 0.08) {
+        const deckY = br.deck_height + 0.08;
+        let y: number;
+        if (along < 0) {
+          const startGroundY = sampleRoadY(startToeX, startToeZ) + 0.135;
+          const t = Math.max(0, Math.min(1, (along + rampLen) / rampLen));
+          y = startGroundY + (deckY - startGroundY) * t;
+        } else if (along > spanLen) {
+          const endGroundY = sampleRoadY(endToeX, endToeZ) + 0.135;
+          const t = Math.max(0, Math.min(1, (along - spanLen) / rampLen));
+          y = deckY + (endGroundY - deckY) * t;
+        } else {
+          y = deckY;
+        }
+        return {
+          y,
+          bridgeEdgeClearance: Math.max(0, localHalfW - across),
+        };
+      }
+    }
+  }
+
+  // 2. Reject open river water (not on a bridge deck/ramp)
+  const ix = Math.max(0, Math.min(mapWidth - 1, x | 0));
+  const iz = Math.max(0, Math.min(mapHeight - 1, z | 0));
+  const cell = terrainTypes[iz * mapWidth + ix] as TerrainKind;
+  const sdf = riverSdf ? sampleTerrainSafe(x, z, mapWidth, mapHeight, riverSdf) : cell === TerrainKind.Water ? -1.0 : 1.0;
+  if (cell === TerrainKind.Water || sdf < 0.05) {
+    return null;
+  }
+
+  // 3. Base sculpted terrain height
+  const baseH = Math.max(WATER_LEVEL_Y + 0.04, sampleTerrainSafe(x, z, mapWidth, mapHeight, heights));
+  let surfaceY = baseH;
+
+  if (features) {
+    // 4. Urban concrete flagstone plazas (+0.075 interior, +0.105 beveled curb rim)
+    const minPlazaY = WATER_LEVEL_Y + 0.25;
+    for (let i = 0; i < features.plazas.length; i++) {
+      const plaza = features.plazas[i];
+      const dx = x - plaza.x;
+      const dz = z - plaza.z;
+      const cos = Math.cos(plaza.angle_rad);
+      const sin = Math.sin(plaza.angle_rad);
+      const lx = dx * cos + dz * sin;
+      const lz = -dx * sin + dz * cos;
+      const ax = Math.abs(lx);
+      const az = Math.abs(lz);
+      if (ax <= plaza.half_x + 0.38 && az <= plaza.half_z + 0.38) {
+        const onCurb =
+          (ax > plaza.half_x || az > plaza.half_z) &&
+          !isPointInOtherPavedRoad(x, z, -1, features.roads, 0.45);
+        const plazaY = Math.max(minPlazaY, baseH) + (onCurb ? 0.105 : 0.075);
+        if (plazaY > surfaceY) surfaceY = plazaY;
+      }
+    }
+
+    // 5. Paved roads (+0.135 asphalt, +0.21 side curb) & Dirt tracks (+0.065)
+    for (let r = 0; r < features.roads.length; r++) {
+      const rd = features.roads[r];
+      const pts = rd.points;
+      if (pts.length < 2) continue;
+      const halfW = rd.width * 0.5;
+      const isDirt = rd.kind === 'DirtTrack';
+      const isHighway = rd.kind === 'Highway';
+      const curbW = isDirt
+        ? 0
+        : isHighway
+          ? rd.width >= 5.5
+            ? 0.38
+            : 0.34
+          : rd.width >= 4.2
+            ? 0.32
+            : 0.28;
+      const maxCheckDist = isDirt ? halfW + 0.55 : halfW + curbW + 0.05;
+
+      let minDist = Infinity;
+      for (let s = 0; s < pts.length - 1; s++) {
+        const [ax, az] = pts[s];
+        const [bx, bz] = pts[s + 1];
+        const sdx = bx - ax;
+        const sdz = bz - az;
+        const len2 = sdx * sdx + sdz * sdz;
+        if (len2 < 1e-6) continue;
+        const t = Math.max(0, Math.min(1, ((x - ax) * sdx + (z - az) * sdz) / len2));
+        const d = Math.hypot(x - (ax + sdx * t), z - (az + sdz * t));
+        if (d < minDist) minDist = d;
+      }
+      if (minDist <= maxCheckDist) {
+        const roadBaseY = sampleRoadY(x, z);
+        if (isDirt) {
+          const dirtY = roadBaseY + 0.065;
+          if (dirtY > surfaceY) surfaceY = dirtY;
+        } else if (minDist <= halfW + 0.02) {
+          const roadY = roadBaseY + 0.135;
+          if (roadY > surfaceY) surfaceY = roadY;
+        } else if (
+          !isPointInOtherPavedRoad(x, z, r, features.roads, 0.24) &&
+          !isPointNearDirtTrack(x, z, features.roads, 0.18)
+        ) {
+          // Only raise for side curb if not inside an intersecting paved road or dirt curb-cut
+          const curbY = roadBaseY + 0.135 + 0.075;
+          if (curbY > surfaceY) surfaceY = curbY;
+        }
+      }
+    }
+
+    // 6. Multi-road paved junctions
+    for (let j = 0; j < features.junctions.length; j++) {
+      const junc = features.junctions[j];
+      if (Math.hypot(x - junc.x, z - junc.z) <= junc.radius + 0.35) {
+        const jY = sampleRoadY(x, z) + 0.135;
+        if (jY > surfaceY) surfaceY = jY;
+      }
+    }
+  }
+
+  // Fallback for Road / Bridge cells in mock/legacy modes lacking vector MapFeatures
+  if (cell === TerrainKind.Road) {
+    const fallbackRoadY = baseH + 0.135;
+    if (fallbackRoadY > surfaceY) surfaceY = fallbackRoadY;
+  } else if (cell === TerrainKind.Bridge) {
+    const fallbackBridgeY = Math.max(baseH + 0.135, 1.98);
+    if (fallbackBridgeY > surfaceY) surfaceY = fallbackBridgeY;
+  }
+
+  return { y: surfaceY, bridgeEdgeClearance: null };
 }
 
 export interface RoadBridgeVisuals {

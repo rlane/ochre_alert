@@ -378,17 +378,61 @@ body,
 }
 
 .reconnect-banner {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 36;
   pointer-events: auto;
-  align-self: center;
-  background: rgba(217, 72, 15, 0.92);
-  border: 1px solid #ffd43b;
-  color: #fff9db;
-  padding: 6px 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(14, 19, 27, 0.94);
+  border: 1px solid var(--border-gold);
+  border-top: 2px solid var(--border-gold);
+  color: #ffe3a3;
+  padding: 5px 10px 5px 14px;
   border-radius: 3px;
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 700;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  letter-spacing: 0.04em;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+}
+
+.reconnect-banner-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f5b942;
+  box-shadow: 0 0 8px rgba(245, 185, 66, 0.85);
+  animation: reconnectPulse 1.1s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+@keyframes reconnectPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.82);
+  }
+}
+
+.reconnect-leave-btn {
+  padding: 2px 8px;
+  font-size: 11px;
+  background: rgba(240, 72, 72, 0.16);
+  border-color: rgba(240, 72, 72, 0.55);
+  color: #ffb8b8;
+}
+
+.reconnect-leave-btn:hover {
+  background: rgba(240, 72, 72, 0.32);
+  border-color: var(--accent-red);
+  color: #ffffff;
 }
 
 .replay-bar {
@@ -1314,6 +1358,78 @@ body,
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-muted);
+}
+
+.mp-directory-row-rejoin {
+  background: rgba(229, 169, 60, 0.08);
+  border-color: rgba(229, 169, 60, 0.48);
+}
+
+.mp-inprogress-tag {
+  display: inline-block;
+  margin-left: 7px;
+  padding: 1px 6px;
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  background: rgba(245, 185, 66, 0.18);
+  border: 1px solid rgba(245, 185, 66, 0.55);
+  color: #ffe3a3;
+  vertical-align: middle;
+}
+
+.lobby-rejoin-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 11px;
+  margin-bottom: 10px;
+  border-radius: 2px;
+  background: rgba(229, 169, 60, 0.11);
+  border: 1px solid rgba(229, 169, 60, 0.55);
+  border-left: 3px solid var(--border-gold);
+}
+
+.lobby-rejoin-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lobby-rejoin-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #42d67c;
+  box-shadow: 0 0 6px rgba(66, 214, 124, 0.8);
+  flex-shrink: 0;
+}
+
+.lobby-rejoin-text {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #ffe3a3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lobby-rejoin-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.lobby-rejoin-dismiss {
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.16);
 }
 
 .bug-report-actions {

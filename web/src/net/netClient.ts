@@ -8,6 +8,7 @@ import {
   HeaderWord,
   PROJECTILE_STRIDE_WORDS,
   ProjectileFlags,
+  ProjectileKind,
   ProjectileWord,
   SCRAP_STRIDE_WORDS,
   SIM_TICK_DT,
@@ -63,6 +64,7 @@ import {
   type LobbyListMessage,
   type LobbyPlayerSlot,
   type LobbyStatePayload,
+  type MatchSessionMessage,
   type MatchStartPayload,
   type NetBuildingState,
   type NetCreditPopupEvent,
@@ -92,6 +94,7 @@ export interface NetClientCallbacks {
   onLobbyDetail?: (detail: LobbyDetailMessage) => void;
   onLobbyLeft?: (left: LobbyLeftMessage) => void;
   onLobbyError?: (err: LobbyErrorMessage) => void;
+  onMatchSession?: (session: MatchSessionMessage) => void;
   onLobbyState?: (lobby: LobbyStatePayload) => void;
   onMatchStart?: (start: MatchStartPayload) => void;
   onShotFx?: (fx: NetShotFxEvent) => void;
@@ -165,6 +168,8 @@ export class NetClient implements ExternalCommandSink {
   public localPlayerId = 0;
   public localTeamId = 0;
   public reconnectToken = 0n;
+  public activeMatchId = 0;
+  public activeMatchName = '';
   public rttMs = 0;
   public lastAckedTick = 0;
   public baselineCount = 0;
@@ -177,6 +182,11 @@ export class NetClient implements ExternalCommandSink {
   private lobbyRetryTimer: number | null = null;
   private lobbyAutoRetry = false;
   private isLobbySessionMode = false;
+  private pendingRejoin: {
+    matchId: number;
+    reconnectToken: string;
+    commanderName?: string;
+  } | null = null;
   private pingTimer: number | null = null;
   private intentionalDisconnect = false;
   private clientSeq = 1;
@@ -323,10 +333,30 @@ export class NetClient implements ExternalCommandSink {
         if (this.ws !== ws) return;
         this.reconnectAttempts = 0;
         this.setServerStatus('connected');
+        this.startPingLoop();
+        if (this.pendingRejoin) {
+          const req = this.pendingRejoin;
+          this.pendingRejoin = null;
+          this.sendLobbyJson({
+            type: 'rejoin_match',
+            match_id: req.matchId,
+            reconnect_token: req.reconnectToken,
+            ...(req.commanderName ? { commander_name: req.commanderName } : {}),
+          });
+          return;
+        }
+        if (this.phase === 'RECONNECTING' && this.activeMatchId > 0 && this.reconnectToken !== 0n) {
+          this.sendLobbyJson({
+            type: 'rejoin_match',
+            match_id: this.activeMatchId,
+            reconnect_token: this.reconnectToken.toString(),
+            ...(this.playerName ? { commander_name: this.playerName } : {}),
+          });
+          return;
+        }
         if (this.phase !== 'IN_MATCH') {
           this.setPhase('LOBBY', 'Connected');
         }
-        this.startPingLoop();
         this.sendLobbyJson({ type: 'list_lobbies' });
       };
 
@@ -350,7 +380,10 @@ export class NetClient implements ExternalCommandSink {
           this.setPhase('DISCONNECTED');
           return;
         }
-        if (this.phase === 'IN_MATCH' && this.reconnectToken !== 0n) {
+        if (
+          (this.phase === 'IN_MATCH' || this.phase === 'RECONNECTING') &&
+          this.reconnectToken !== 0n
+        ) {
           this.scheduleReconnect();
           return;
         }
@@ -361,11 +394,66 @@ export class NetClient implements ExternalCommandSink {
       };
     } catch {
       this.setServerStatus('offline');
+      if (
+        (this.phase === 'IN_MATCH' || this.phase === 'RECONNECTING') &&
+        this.reconnectToken !== 0n
+      ) {
+        this.scheduleReconnect();
+        return;
+      }
       this.setPhase('DISCONNECTED', 'Offline · retrying');
       if (this.lobbyAutoRetry && this.isLobbySessionMode) {
         this.scheduleLobbyRetry();
       }
     }
+  }
+
+  /**
+   * Connects (or reuses an open lobby socket) and sends `0x0B rejoin_match` to seamlessly
+   * restore an active match session after a browser refresh or mid-match reconnect.
+   */
+  public rejoinMatch(
+    url: string,
+    matchId: number,
+    reconnectToken: string,
+    commanderName?: string,
+    matchName?: string
+  ): void {
+    this.clearLobbyRetryTimer();
+    this.clearReconnectTimer();
+    this.intentionalDisconnect = false;
+    this.lobbyAutoRetry = false;
+    this.isLobbySessionMode = true;
+    this.activeMatchId = matchId;
+    if (matchName) {
+      this.activeMatchName = matchName;
+    }
+    if (commanderName) {
+      this.playerName = commanderName;
+    }
+    try {
+      this.reconnectToken = BigInt(reconnectToken);
+    } catch {
+      this.reconnectToken = 0n;
+    }
+
+    if (this.serverUrl === url && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.pendingRejoin = null;
+      this.sendLobbyJson({
+        type: 'rejoin_match',
+        match_id: matchId,
+        reconnect_token: reconnectToken,
+        ...(commanderName ? { commander_name: commanderName } : {}),
+      });
+      return;
+    }
+
+    this.serverUrl = url;
+    this.pendingRejoin = { matchId, reconnectToken, commanderName };
+    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
+      return;
+    }
+    this.openLobbySocket(url, false);
   }
 
   private scheduleLobbyRetry(): void {
@@ -389,13 +477,14 @@ export class NetClient implements ExternalCommandSink {
 
   /**
    * Stops background 1s lobby auto-retry when switching away from Host/Join Multiplayer tabs
-   * or closing the lobby (never disrupts an active live `IN_MATCH` connection).
+   * or closing the lobby (never disrupts an active live `IN_MATCH` or `RECONNECTING` connection).
    */
   public stopLobbyAutoConnect(): void {
     this.lobbyAutoRetry = false;
     this.clearLobbyRetryTimer();
-    if (this.isLobbySessionMode && this.phase !== 'IN_MATCH') {
+    if (this.isLobbySessionMode && this.phase !== 'IN_MATCH' && this.phase !== 'RECONNECTING') {
       this.intentionalDisconnect = true;
+      this.pendingRejoin = null;
       this.closeSocketOnly();
       this.setServerStatus('offline');
       this.setPhase('DISCONNECTED');
@@ -428,17 +517,24 @@ export class NetClient implements ExternalCommandSink {
   public disconnect(clearToken = true): void {
     this.intentionalDisconnect = true;
     this.lobbyAutoRetry = false;
+    this.pendingRejoin = null;
     this.clearLobbyRetryTimer();
-    if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+    this.clearReconnectTimer();
     if (clearToken) {
       this.reconnectToken = 0n;
+      this.activeMatchId = 0;
+      this.activeMatchName = '';
     }
     this.closeSocketOnly();
     this.setServerStatus('offline');
     this.setPhase('DISCONNECTED');
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
   }
 
   private closeSocketOnly(): void {
@@ -457,21 +553,32 @@ export class NetClient implements ExternalCommandSink {
   }
 
   private scheduleReconnect(): void {
+    this.clearReconnectTimer();
     this.reconnectAttempts++;
-    const delayMs = Math.min(4000, 450 * Math.pow(1.5, this.reconnectAttempts - 1));
-    this.setPhase(
-      'RECONNECTING',
-      `Connection lost — reconnecting (attempt #${this.reconnectAttempts})...`
-    );
+    const label = this.activeMatchName
+      ? `Reconnecting to ${this.activeMatchName}…`
+      : 'Reconnecting to match…';
+    this.setPhase('RECONNECTING', label);
     this.reconnectTimer = window.setTimeout(() => {
-      this.connect(
-        this.serverUrl,
-        this.playerName,
-        this.requestedTeam,
-        this.isSpectator,
-        this.reconnectToken
-      );
-    }, delayMs);
+      this.reconnectTimer = null;
+      if (this.intentionalDisconnect || this.reconnectToken === 0n) return;
+      if (this.isLobbySessionMode && this.activeMatchId > 0) {
+        this.pendingRejoin = {
+          matchId: this.activeMatchId,
+          reconnectToken: this.reconnectToken.toString(),
+          commanderName: this.playerName,
+        };
+        this.openLobbySocket(this.serverUrl, true);
+      } else {
+        this.connect(
+          this.serverUrl,
+          this.playerName,
+          this.requestedTeam,
+          this.isSpectator,
+          this.reconnectToken
+        );
+      }
+    }, 1000);
   }
 
   private setServerStatus(status: LobbyServerStatus): void {
@@ -932,7 +1039,28 @@ export class NetClient implements ExternalCommandSink {
           this.callbacks.onLobbyDetail?.(msg);
         } else if (msg.type === 'lobby_left') {
           this.callbacks.onLobbyLeft?.(msg);
+        } else if (msg.type === 'match_session') {
+          this.activeMatchId = msg.match_id;
+          this.activeMatchName = msg.match_name;
+          this.pendingRejoin = null;
+          this.clearReconnectTimer();
+          try {
+            this.reconnectToken = BigInt(msg.reconnect_token);
+          } catch {
+            // keep existing token if malformed
+          }
+          this.callbacks.onMatchSession?.(msg);
         } else if (msg.type === 'lobby_error') {
+          if (msg.code === 'rejoin_failed') {
+            this.clearReconnectTimer();
+            this.pendingRejoin = null;
+            this.reconnectToken = 0n;
+            this.activeMatchId = 0;
+            this.activeMatchName = '';
+            if (this.phase === 'RECONNECTING') {
+              this.setPhase(this.isSocketOpen() ? 'LOBBY' : 'DISCONNECTED');
+            }
+          }
           this.callbacks.onLobbyError?.(msg);
         }
         break;
@@ -1416,7 +1544,7 @@ export class NetClient implements ExternalCommandSink {
         vy: ev.vy,
         vz: ev.vz,
         age: 0,
-        maxAge: 0.9,
+        maxAge: 2.0,
       });
       if (this.activeBallistics.length > 256) this.activeBallistics.shift();
     }
@@ -1431,6 +1559,22 @@ export class NetClient implements ExternalCommandSink {
         radius: r.readU8() / 16.0,
         flags: r.readU8(),
       };
+      // Prune the matching client-stepped ballistic near this impact so shells never fly past explosions
+      let bestIdx = -1;
+      let bestD2 = 25.0; // within 5.0 tiles
+      for (let j = 0; j < this.activeBallistics.length; j++) {
+        const b = this.activeBallistics[j];
+        const dx = b.x - imp.x;
+        const dz = b.z - imp.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestIdx = j;
+        }
+      }
+      if (bestIdx >= 0) {
+        this.activeBallistics.splice(bestIdx, 1);
+      }
       this.callbacks.onImpact?.(imp);
     }
 
@@ -1605,16 +1749,20 @@ export class NetClient implements ExternalCommandSink {
       pIdx++;
     }
 
+    const stepDt = Math.max(0, Math.min(dt, 0.05));
     for (let i = this.activeBallistics.length - 1; i >= 0; i--) {
       const b = this.activeBallistics[i];
-      b.age += dt;
+      b.age += stepDt;
       b.prevX = b.x;
       b.prevY = b.y;
       b.prevZ = b.z;
-      b.x += b.vx * dt;
-      b.y += b.vy * dt;
-      b.z += b.vz * dt;
-      b.vy -= 9.8 * dt;
+      b.x += b.vx * stepDt;
+      b.y += b.vy * stepDt;
+      b.z += b.vz * stepDt;
+      // Match sim (`combat.rs`): ONLY TankShell has gravity (18.0 m/s^2); Bazooka & HeliRocket fly straight!
+      if (b.kind === ProjectileKind.TankShell) {
+        b.vy -= 18.0 * stepDt;
+      }
       if (b.age >= b.maxAge || b.y < -0.5) {
         this.activeBallistics.splice(i, 1);
         continue;

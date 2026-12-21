@@ -81,6 +81,7 @@ export interface LobbyListEntry {
   match_name: string;
   host_name: string;
   human_count: number;
+  disconnected_humans?: number;
   max_players: number;
   team_count: number;
   map_type: string;
@@ -142,11 +143,24 @@ export interface LobbyErrorMessage {
   message: string;
 }
 
+export interface MatchSessionMessage {
+  type: 'match_session';
+  match_id: number;
+  match_name: string;
+  player_id: number;
+  team_id: number;
+  is_spectator: boolean;
+  map_seed: number;
+  map_type: string;
+  reconnect_token: string;
+}
+
 export type ServerLobbyJsonMessage =
   | LobbyListMessage
   | LobbyDetailMessage
   | LobbyLeftMessage
-  | LobbyErrorMessage;
+  | LobbyErrorMessage
+  | MatchSessionMessage;
 
 export type ClientLobbyJsonMessage =
   | { type: 'list_lobbies' }
@@ -160,6 +174,12 @@ export type ClientLobbyJsonMessage =
       map_type?: string;
     }
   | { type: 'join_lobby'; match_id: number; commander_name: string }
+  | {
+      type: 'rejoin_match';
+      match_id: number;
+      reconnect_token: string;
+      commander_name?: string;
+    }
   | { type: 'leave_lobby' }
   | {
       type: 'update_lobby_settings';

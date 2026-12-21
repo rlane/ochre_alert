@@ -3,6 +3,10 @@ import {
   formatAiOptionLabel,
   type AiProfileInfo,
 } from '../bridge/aiCatalog';
+import {
+  normalizeServerHost,
+  type SavedMultiplayerSession,
+} from '../net/mpSessionStorage';
 import type { LobbyServerStatus } from '../net/netClient';
 import {
   SUPPORTED_MAP_TYPES,
@@ -54,6 +58,8 @@ export interface LobbyModalCallbacks {
   onTakeSlot: (slotIndex: number) => void;
   onSpectateLobby: () => void;
   onStartHostedMatch: () => void;
+  onRejoinMatch: (session: SavedMultiplayerSession) => void;
+  onDismissSavedSession: () => void;
   onStartLocalReplay: () => void;
   onLoadReplayFile: (file: File) => void;
   onLoadScenario: (name: string) => void;
@@ -110,10 +116,16 @@ export class LobbyModal {
   private openLobbies: LobbyListEntry[] = [];
   private lastRenderedLobbyListKey = '';
   private currentLobby: LobbyDetailMessage | null = null;
+  private savedSession: SavedMultiplayerSession | null = null;
+  private liveRejoinEntry: LobbyListEntry | null = null;
 
-  // Header
+  // Header & Rejoin Banner
   private commanderNameInput!: HTMLInputElement;
   private closeBtn!: HTMLButtonElement;
+  private rejoinBannerEl!: HTMLElement;
+  private rejoinTextEl!: HTMLElement;
+  private rejoinBtn!: HTMLButtonElement;
+  private rejoinDismissBtn!: HTMLButtonElement;
 
   // Offline Skirmish
   private presetSelect!: HTMLSelectElement;
@@ -204,6 +216,17 @@ export class LobbyModal {
           <button class="tab-btn" data-tab="host">Host Multiplayer</button>
           <button class="tab-btn" data-tab="join">Join Multiplayer</button>
           <button class="tab-btn" data-tab="replay">Replay Viewer</button>
+        </div>
+
+        <div id="lobby-rejoin-banner" class="lobby-rejoin-banner hidden">
+          <div class="lobby-rejoin-info">
+            <span class="lobby-rejoin-dot"></span>
+            <span class="lobby-rejoin-text" id="lobby-rejoin-text">Active match in progress</span>
+          </div>
+          <div class="lobby-rejoin-actions">
+            <button class="cmd-btn cmd-primary" id="lobby-rejoin-btn">Rejoin</button>
+            <button class="cmd-btn lobby-rejoin-dismiss" id="lobby-rejoin-dismiss">Dismiss</button>
+          </div>
         </div>
 
         <!-- OFFLINE SKIRMISH -->
@@ -457,9 +480,13 @@ export class LobbyModal {
 
     parent.appendChild(this.root);
 
-    // Header
+    // Header & Rejoin Banner
     this.commanderNameInput = this.root.querySelector('#lobby-commander-name') as HTMLInputElement;
     this.closeBtn = this.root.querySelector('#lobby-close') as HTMLButtonElement;
+    this.rejoinBannerEl = this.root.querySelector('#lobby-rejoin-banner')!;
+    this.rejoinTextEl = this.root.querySelector('#lobby-rejoin-text')!;
+    this.rejoinBtn = this.root.querySelector('#lobby-rejoin-btn') as HTMLButtonElement;
+    this.rejoinDismissBtn = this.root.querySelector('#lobby-rejoin-dismiss') as HTMLButtonElement;
 
     // Skirmish
     this.presetSelect = this.root.querySelector('#sk-preset') as HTMLSelectElement;
@@ -523,6 +550,53 @@ export class LobbyModal {
   public getCommanderName(): string {
     const val = this.commanderNameInput.value.trim();
     return val || this.commanderName;
+  }
+
+  public getServerHost(): string {
+    return normalizeServerHost(this.serverHost);
+  }
+
+  public setSavedSession(session: SavedMultiplayerSession | null): void {
+    this.savedSession = session;
+    if (session) {
+      if (
+        document.activeElement !== this.hostServerInput &&
+        document.activeElement !== this.joinServerInput
+      ) {
+        this.syncServerHostInputs(session.serverHost, false, false);
+      }
+      this.syncLiveRejoinEntry();
+    } else {
+      this.liveRejoinEntry = null;
+    }
+    this.renderRejoinBanner();
+    this.renderOpenLobbies();
+  }
+
+  private syncLiveRejoinEntry(): void {
+    if (!this.savedSession) {
+      this.liveRejoinEntry = null;
+      return;
+    }
+    if (normalizeServerHost(this.serverHost) !== normalizeServerHost(this.savedSession.serverHost)) {
+      this.liveRejoinEntry = null;
+      return;
+    }
+    this.liveRejoinEntry =
+      this.openLobbies.find(
+        (l) => l.match_id === this.savedSession!.matchId && l.in_progress
+      ) ?? null;
+  }
+
+  private renderRejoinBanner(): void {
+    if (!this.savedSession || !this.liveRejoinEntry || this.currentLobby !== null) {
+      this.rejoinBannerEl.classList.add('hidden');
+      return;
+    }
+    const name = this.liveRejoinEntry.match_name || this.savedSession.matchName;
+    this.rejoinTextEl.textContent = `Match in progress · ${this.liveRejoinEntry.map_type} (${this.liveRejoinEntry.team_count} Teams)`;
+    this.rejoinBtn.textContent = `Rejoin "${name}"`;
+    this.rejoinBannerEl.classList.remove('hidden');
   }
 
   public setAiCatalog(catalog: readonly AiProfileInfo[]): void {
@@ -800,6 +874,26 @@ export class LobbyModal {
     this.commanderNameInput.addEventListener('blur', () => persistName(true));
     this.commanderNameInput.addEventListener('change', () => persistName(true));
 
+    // Rejoin Banner actions
+    this.rejoinBtn.addEventListener('click', () => {
+      if (!this.savedSession) return;
+      this.clearAllErrors();
+      this.commanderName = saveCommanderName(this.commanderNameInput.value);
+      this.commanderNameInput.value = this.commanderName;
+      this.callbacks.onRejoinMatch(this.savedSession);
+    });
+    this.rejoinDismissBtn.addEventListener('click', () => {
+      this.savedSession = null;
+      this.liveRejoinEntry = null;
+      this.renderRejoinBanner();
+      this.renderOpenLobbies();
+      this.callbacks.onDismissSavedSession();
+      if (this.activeTab !== 'host' && this.activeTab !== 'join' && !this.currentLobby) {
+        this.lastConnectedServerHost = '';
+        this.callbacks.onStopServerAutoConnect();
+      }
+    });
+
     // Tabs
     const tabs = this.root.querySelectorAll<HTMLButtonElement>('.tab-btn');
     tabs.forEach((btn) => {
@@ -1015,14 +1109,18 @@ export class LobbyModal {
 
     if (normalized === 'host' || normalized === 'join') {
       if (this.isOpen) {
-        this.lastConnectedServerHost = this.serverHost.trim() || DEFAULT_GAME_SERVER_HOST;
+        this.lastConnectedServerHost = this.getServerHost();
         this.callbacks.onEnsureServerConnected(this.serverHost);
       }
       this.renderActiveLobbyView();
+    } else if (this.savedSession && this.isOpen) {
+      this.lastConnectedServerHost = normalizeServerHost(this.savedSession.serverHost);
+      this.callbacks.onEnsureServerConnected(this.savedSession.serverHost);
     } else if (!this.currentLobby) {
       this.lastConnectedServerHost = '';
       this.callbacks.onStopServerAutoConnect();
     }
+    this.renderRejoinBanner();
   }
 
   public open(tab?: LobbyTabId | 'multiplayer'): void {
@@ -1035,9 +1133,13 @@ export class LobbyModal {
     if (tab) {
       this.switchTab(tab);
     } else if (this.activeTab === 'host' || this.activeTab === 'join') {
-      this.lastConnectedServerHost = this.serverHost.trim() || DEFAULT_GAME_SERVER_HOST;
+      this.lastConnectedServerHost = this.getServerHost();
       this.callbacks.onEnsureServerConnected(this.serverHost);
+    } else if (this.savedSession) {
+      this.lastConnectedServerHost = normalizeServerHost(this.savedSession.serverHost);
+      this.callbacks.onEnsureServerConnected(this.savedSession.serverHost);
     }
+    this.renderRejoinBanner();
   }
 
   public openStartup(): void {
@@ -1079,9 +1181,13 @@ export class LobbyModal {
   public setServerStatus(status: LobbyServerStatus): void {
     if (this.serverStatus === status) return;
     this.serverStatus = status;
-    if (status === 'offline' && this.currentLobby) {
-      this.currentLobby = null;
-      this.renderActiveLobbyView();
+    if (status === 'offline') {
+      this.liveRejoinEntry = null;
+      if (this.currentLobby) {
+        this.currentLobby = null;
+        this.renderActiveLobbyView();
+      }
+      this.renderRejoinBanner();
     }
     this.renderConnectionStatus();
     this.renderOpenLobbies();
@@ -1111,6 +1217,16 @@ export class LobbyModal {
 
   public updateLobbyList(msg: LobbyListMessage): void {
     this.openLobbies = Array.isArray(msg.lobbies) ? msg.lobbies : [];
+    const hadSessionOnThisHost =
+      this.savedSession !== null &&
+      normalizeServerHost(this.serverHost) === normalizeServerHost(this.savedSession.serverHost);
+    this.syncLiveRejoinEntry();
+    if (hadSessionOnThisHost && !this.liveRejoinEntry && this.serverStatus === 'connected') {
+      // Authoritative lobby_list confirmed the saved match is no longer active on this server
+      this.savedSession = null;
+      this.callbacks.onDismissSavedSession();
+    }
+    this.renderRejoinBanner();
     this.renderOpenLobbies();
   }
 
@@ -1127,17 +1243,56 @@ export class LobbyModal {
       return;
     }
 
+    const rejoinEntry = this.savedSession && this.liveRejoinEntry ? this.liveRejoinEntry : null;
     const open = this.openLobbies.filter((l) => !l.in_progress);
-    const key = `open:${JSON.stringify(open)}`;
+    const key = `open:${rejoinEntry ? `${rejoinEntry.match_id}:${rejoinEntry.match_name}:${rejoinEntry.human_count}` : 'none'}:${JSON.stringify(open)}`;
     if (key === this.lastRenderedLobbyListKey) return;
     this.lastRenderedLobbyListKey = key;
 
-    if (open.length === 0) {
+    if (!rejoinEntry && open.length === 0) {
       this.joinLobbyListEl.innerHTML = `<div class="mp-empty-state">No open matches found</div>`;
       return;
     }
 
     this.joinLobbyListEl.innerHTML = '';
+
+    if (rejoinEntry && this.savedSession) {
+      const sessionSnapshot = this.savedSession;
+      const row = document.createElement('div');
+      row.className = 'mp-directory-row mp-directory-row-rejoin';
+      row.dataset.matchId = String(rejoinEntry.match_id);
+
+      const info = document.createElement('div');
+      info.className = 'mp-directory-info';
+      info.innerHTML = `
+        <div class="mp-directory-title">
+          ${escapeHtml(rejoinEntry.match_name)}
+          <span class="mp-inprogress-tag">In Progress</span>
+        </div>
+        <div class="mp-directory-meta">
+          <span>Host: <strong>${escapeHtml(rejoinEntry.host_name)}</strong></span>
+          <span>Players: <strong>${rejoinEntry.human_count} / ${rejoinEntry.max_players}</strong></span>
+          <span>${rejoinEntry.team_count} Teams</span>
+          <span>${escapeHtml(rejoinEntry.map_type)}</span>
+        </div>
+      `;
+
+      const rejoinBtn = document.createElement('button');
+      rejoinBtn.className = 'cmd-btn cmd-primary mp-rejoin-row-btn';
+      rejoinBtn.dataset.rejoinMatchId = String(rejoinEntry.match_id);
+      rejoinBtn.textContent = 'Rejoin';
+      rejoinBtn.addEventListener('click', () => {
+        this.clearAllErrors();
+        this.commanderName = saveCommanderName(this.commanderNameInput.value);
+        this.commanderNameInput.value = this.commanderName;
+        this.callbacks.onRejoinMatch(sessionSnapshot);
+      });
+
+      row.appendChild(info);
+      row.appendChild(rejoinBtn);
+      this.joinLobbyListEl.appendChild(row);
+    }
+
     for (const entry of open) {
       const row = document.createElement('div');
       row.className = 'mp-directory-row';
@@ -1205,6 +1360,7 @@ export class LobbyModal {
     const showJoinLobby = lobby !== null && !isHost;
     this.joinDirectoryView.classList.toggle('hidden', showJoinLobby);
     this.joinLobbyView.classList.toggle('hidden', !showJoinLobby);
+    this.renderRejoinBanner();
 
     if (!lobby) return;
 
