@@ -475,6 +475,7 @@ export class NetClient implements ExternalCommandSink {
   }
 
   private setServerStatus(status: LobbyServerStatus): void {
+    if (this.serverStatus === status) return;
     this.serverStatus = status;
     this.callbacks.onServerStatus?.(status);
   }

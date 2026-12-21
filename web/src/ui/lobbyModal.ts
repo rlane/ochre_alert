@@ -104,9 +104,11 @@ export class LobbyModal {
 
   private commanderName: string;
   private serverHost: string = DEFAULT_GAME_SERVER_HOST;
+  private lastConnectedServerHost = '';
   private serverStatus: LobbyServerStatus = 'offline';
   private serverEditTimer: number | null = null;
   private openLobbies: LobbyListEntry[] = [];
+  private lastRenderedLobbyListKey = '';
   private currentLobby: LobbyDetailMessage | null = null;
 
   // Header
@@ -742,6 +744,7 @@ export class LobbyModal {
   }
 
   private syncServerHostInputs(nextHost: string, triggerReconnect: boolean, immediate = false): void {
+    const normalized = nextHost.trim() || DEFAULT_GAME_SERVER_HOST;
     this.serverHost = nextHost;
     if (this.hostServerInput.value !== nextHost) {
       this.hostServerInput.value = nextHost;
@@ -750,12 +753,21 @@ export class LobbyModal {
       this.joinServerInput.value = nextHost;
     }
     if (!triggerReconnect) return;
+    // Skip redundant reconnect on blur/change if we already connected to this exact host
+    if (
+      immediate &&
+      normalized === this.lastConnectedServerHost &&
+      (this.serverStatus === 'connected' || this.serverStatus === 'connecting')
+    ) {
+      return;
+    }
     if (this.serverEditTimer !== null) {
       window.clearTimeout(this.serverEditTimer);
       this.serverEditTimer = null;
     }
     const reconnect = () => {
       if (this.isOpen && (this.activeTab === 'host' || this.activeTab === 'join')) {
+        this.lastConnectedServerHost = this.serverHost.trim() || DEFAULT_GAME_SERVER_HOST;
         this.callbacks.onEnsureServerConnected(this.serverHost);
       }
     };
@@ -1003,10 +1015,12 @@ export class LobbyModal {
 
     if (normalized === 'host' || normalized === 'join') {
       if (this.isOpen) {
+        this.lastConnectedServerHost = this.serverHost.trim() || DEFAULT_GAME_SERVER_HOST;
         this.callbacks.onEnsureServerConnected(this.serverHost);
       }
       this.renderActiveLobbyView();
     } else if (!this.currentLobby) {
+      this.lastConnectedServerHost = '';
       this.callbacks.onStopServerAutoConnect();
     }
   }
@@ -1021,6 +1035,7 @@ export class LobbyModal {
     if (tab) {
       this.switchTab(tab);
     } else if (this.activeTab === 'host' || this.activeTab === 'join') {
+      this.lastConnectedServerHost = this.serverHost.trim() || DEFAULT_GAME_SERVER_HOST;
       this.callbacks.onEnsureServerConnected(this.serverHost);
     }
   }
@@ -1062,6 +1077,7 @@ export class LobbyModal {
   }
 
   public setServerStatus(status: LobbyServerStatus): void {
+    if (this.serverStatus === status) return;
     this.serverStatus = status;
     if (status === 'offline' && this.currentLobby) {
       this.currentLobby = null;
@@ -1100,6 +1116,9 @@ export class LobbyModal {
 
   private renderOpenLobbies(): void {
     if (this.serverStatus !== 'connected') {
+      const key = `status:${this.serverStatus}`;
+      if (key === this.lastRenderedLobbyListKey) return;
+      this.lastRenderedLobbyListKey = key;
       const copy =
         this.serverStatus === 'connecting'
           ? 'Connecting to game server…'
@@ -1109,6 +1128,10 @@ export class LobbyModal {
     }
 
     const open = this.openLobbies.filter((l) => !l.in_progress);
+    const key = `open:${JSON.stringify(open)}`;
+    if (key === this.lastRenderedLobbyListKey) return;
+    this.lastRenderedLobbyListKey = key;
+
     if (open.length === 0) {
       this.joinLobbyListEl.innerHTML = `<div class="mp-empty-state">No open matches found</div>`;
       return;
