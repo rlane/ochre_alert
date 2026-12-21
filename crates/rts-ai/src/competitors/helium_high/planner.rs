@@ -1,10 +1,10 @@
 //! Macro economy planner, building placement spiral search, and FoW-only scout selector.
 
-use rts_sim::types::{BuildingKind, FowState, PlayerCommand, TerrainCell, UnitKind};
+use rts_sim::types::{BuildingKind, FowState, PlayerCommand, UnitKind};
 
 use crate::apm::CommandPriority;
 use crate::genome::BotGenome;
-use crate::observe::{BotObservation, ObservedBuilding};
+use crate::observe::BotObservation;
 use super::cmd::{CmdEffect, CmdQueue};
 
 /// Desired next building to construct, if any.
@@ -198,63 +198,18 @@ pub fn is_valid_build_site(
     cx: f32,
     cz: f32,
 ) -> bool {
-    let (fx, fz) = kind.footprint();
-    let half_x = (fx as i32) / 2;
-    let half_z = (fz as i32) / 2;
-    let bx = cx.floor() as i32;
-    let bz = cz.floor() as i32;
-    let w = obs.map_width as i32;
-    let h = obs.map_height as i32;
-
-    let span_x = (fx as i32 - half_x - 1).max(half_x);
-    let span_z = (fz as i32 - half_z - 1).max(half_z);
-    for dz in -half_z..=span_z {
-        let iz = bz + dz;
-        if iz < 5 || iz >= h - 5 {
-            return false;
-        }
-        for dx in -half_x..=span_x {
-            let ix = bx + dx;
-            if ix < 5 || ix >= w - 5 {
-                return false;
-            }
-            let cell = obs.terrain.cell_at(ix as u32, iz as u32);
-            if cell != TerrainCell::Open {
-                return false;
-            }
-        }
+    if !crate::planner::is_valid_build_site(obs, kind, cx, cz) {
+        return false;
     }
-
-    let my_rad = (fx.max(fz) as f32) * 0.5;
-    let check_list = |list: &[ObservedBuilding]| -> bool {
-        for b in list {
-            let b_rad = (b.footprint_x.max(b.footprint_z) as f32) * 0.5;
-            let min_dist = my_rad + b_rad + 2.5;
-            let dx = b.x - cx;
-            let dz = b.z - cz;
-            if dx * dx + dz * dz < min_dist * min_dist {
-                return false;
-            }
-        }
-        true
-    };
-
-    let units_ok = !obs
-        .my_units
+    let (fx, fz) = kind.footprint();
+    !obs.my_units
         .iter()
         .chain(obs.ally_units.iter())
         .any(|u| {
             (u.is_fortified() || u.is_fortifying())
                 && (u.x - cx).abs() < (fx as f32) * 0.5 + 1.5
                 && (u.z - cz).abs() < (fz as f32) * 0.5 + 1.5
-        });
-
-    units_ok
-        && check_list(&obs.my_buildings)
-        && check_list(&obs.ally_buildings)
-        && check_list(&obs.enemy_buildings)
-        && check_list(&obs.civilian_buildings)
-        && check_list(&obs.oil_derricks)
+        })
 }
 
 /// Deterministic spiral search for a valid build site near `(anchor_x, anchor_z)`.
@@ -276,9 +231,9 @@ pub fn find_build_site(
     };
 
     let mut fallback: Option<(f32, f32)> = None;
-    for ring in 1..=14 {
+    for ring in 1..=30 {
         let radius = (ring as f32) * 3.3;
-        let samples = (8 + ring * 2).min(24);
+        let samples = (8 + ring * 2).min(32);
         for s in 0..samples {
             let ang = base_angle + (s as f32) * (std::f32::consts::TAU / (samples as f32));
             let cx = (anchor_x + ang.cos() * radius).floor() + 0.5;

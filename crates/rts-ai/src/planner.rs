@@ -137,15 +137,24 @@ pub fn desired_next_building(
     None
 }
 
-/// Checks if a building footprint centered at `(cx, cz)` is clear of impassable terrain
-/// and all currently observed buildings (plus a 2-tile egress buffer so tanks don't get stuck!).
+/// Minimum Chebyshev tile clearance from any `TerrainCell::Forest` tile (matches `rts-sim`).
+pub const AI_BUILDING_FOREST_CLEARANCE_TILES: i32 = 4;
+
+/// Minimum edge-to-edge Chebyshev gap (tiles) between same-team production buildings
+/// (matches `rts-sim`'s `6.0`-tile keep-out plus `0.55`-tile rounding safety margin).
+pub const AI_SAME_TEAM_BUILDING_KEEPOUT_TILES: f32 = 6.55;
+
+/// Checks if a building footprint centered at `(cx, cz)` is clear of impassable terrain,
+/// respects the `4`-tile forest clearance, respects the `6`-tile edge-to-edge same-team
+/// production building keep-out, and maintains `other_spacing` clearance from other buildings.
 ///
-/// Strictly uses only static terrain cells (`Open | Road`) + FoW-visible buildings (no maphack!).
-pub fn is_valid_build_site(
+/// Strictly uses only static terrain cells + FoW-visible buildings (no maphack!).
+pub fn is_valid_build_site_with_spacing(
     obs: &BotObservation<'_>,
     kind: BuildingKind,
     cx: f32,
     cz: f32,
+    other_spacing: f32,
 ) -> bool {
     let (fx, fz) = kind.footprint();
     let half_x = (fx as i32) / 2;
@@ -155,33 +164,78 @@ pub fn is_valid_build_site(
     let w = obs.map_width as i32;
     let h = obs.map_height as i32;
 
-    // Match `TerrainGrid::can_place_building` bounds + check Open cells only
+    // Match `TerrainGrid::can_place_building` bounds + check Open cells & river SDF
     let span_x = (fx as i32 - half_x - 1).max(half_x);
     let span_z = (fz as i32 - half_z - 1).max(half_z);
-    for dz in -half_z..=span_z {
-        let iz = bz + dz;
-        if iz < 5 || iz >= h - 5 {
-            return false;
-        }
-        for dx in -half_x..=span_x {
-            let ix = bx + dx;
-            if ix < 5 || ix >= w - 5 {
+    let min_x = bx - half_x;
+    let max_x = bx + span_x;
+    let min_z = bz - half_z;
+    let max_z = bz + span_z;
+
+    if min_x < 5 || max_x >= w - 5 || min_z < 5 || max_z >= h - 5 {
+        return false;
+    }
+
+    let sdf_ok = obs.terrain.river_sdf.len() == obs.terrain.cells.len();
+    for iz in min_z..=max_z {
+        for ix in min_x..=max_x {
+            let ux = ix as u32;
+            let uz = iz as u32;
+            if obs.terrain.cell_at(ux, uz) != TerrainCell::Open {
                 return false;
             }
-            let cell = obs.terrain.cell_at(ix as u32, iz as u32);
-            if cell != TerrainCell::Open {
+            if sdf_ok && obs.terrain.river_sdf[obs.terrain.index(ux, uz)] < 0.75 {
                 return false;
             }
         }
     }
 
-    // Check clearance against all visible buildings (own, ally, enemy, civilian)
-    // with extra 2.5-tile spacing so units can always exit and maneuver cleanly.
+    // 4-tile Chebyshev forest clearance around the entire footprint
+    let f_min_x = (min_x - AI_BUILDING_FOREST_CLEARANCE_TILES).max(0);
+    let f_max_x = (max_x + AI_BUILDING_FOREST_CLEARANCE_TILES).min(w - 1);
+    let f_min_z = (min_z - AI_BUILDING_FOREST_CLEARANCE_TILES).max(0);
+    let f_max_z = (max_z + AI_BUILDING_FOREST_CLEARANCE_TILES).min(h - 1);
+    for iz in f_min_z..=f_max_z {
+        for ix in f_min_x..=f_max_x {
+            if obs.terrain.cell_at(ix as u32, iz as u32) == TerrainCell::Forest {
+                return false;
+            }
+        }
+    }
+
+    // Check 6-tile edge-to-edge Chebyshev keep-out against same-team production buildings,
+    // and normal egress clearance against enemy/civilian/OilDerrick structures.
+    let hx_a = (fx as f32) * 0.5;
+    let hz_a = (fz as f32) * 0.5;
     let my_rad = (fx.max(fz) as f32) * 0.5;
-    let check_list = |list: &[ObservedBuilding]| -> bool {
+
+    let check_friendly = |list: &[ObservedBuilding]| -> bool {
+        for b in list {
+            if b.kind.is_production() {
+                let hx_b = (b.footprint_x as f32) * 0.5;
+                let hz_b = (b.footprint_z as f32) * 0.5;
+                let gap_x = (b.x - cx).abs() - (hx_a + hx_b);
+                let gap_z = (b.z - cz).abs() - (hz_a + hz_b);
+                if gap_x.max(gap_z) < AI_SAME_TEAM_BUILDING_KEEPOUT_TILES {
+                    return false;
+                }
+            } else {
+                let b_rad = (b.footprint_x.max(b.footprint_z) as f32) * 0.5;
+                let min_dist = my_rad + b_rad + other_spacing;
+                let dx = b.x - cx;
+                let dz = b.z - cz;
+                if dx * dx + dz * dz < min_dist * min_dist {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+
+    let check_other = |list: &[ObservedBuilding]| -> bool {
         for b in list {
             let b_rad = (b.footprint_x.max(b.footprint_z) as f32) * 0.5;
-            let min_dist = my_rad + b_rad + 2.5;
+            let min_dist = my_rad + b_rad + other_spacing;
             let dx = b.x - cx;
             let dz = b.z - cz;
             if dx * dx + dz * dz < min_dist * min_dist {
@@ -191,11 +245,22 @@ pub fn is_valid_build_site(
         true
     };
 
-    check_list(&obs.my_buildings)
-        && check_list(&obs.ally_buildings)
-        && check_list(&obs.enemy_buildings)
-        && check_list(&obs.civilian_buildings)
-        && check_list(&obs.oil_derricks)
+    check_friendly(&obs.my_buildings)
+        && check_friendly(&obs.ally_buildings)
+        && check_other(&obs.enemy_buildings)
+        && check_other(&obs.civilian_buildings)
+        && check_other(&obs.oil_derricks)
+}
+
+/// Checks if a building footprint centered at `(cx, cz)` is legal under FoW-only vision
+/// with default `2.5`-tile non-production egress spacing.
+pub fn is_valid_build_site(
+    obs: &BotObservation<'_>,
+    kind: BuildingKind,
+    cx: f32,
+    cz: f32,
+) -> bool {
+    is_valid_build_site_with_spacing(obs, kind, cx, cz, 2.5)
 }
 
 /// Deterministic spiral search for a valid build site near `(anchor_x, anchor_z)`.
@@ -218,10 +283,11 @@ pub fn find_build_site(
         ((player_id as f32) * 1.618 + (attempt_offset as f32) * 0.93) % std::f32::consts::TAU
     };
 
-    // Try expanding rings from 3 tiles out to ~59 tiles out (covers dense 8v8v8v8 / 16v16 base corners)
-    for ring in 1..=18 {
+    // Try expanding rings from 3 tiles out to ~99 tiles out (covers dense 8v8v8v8 / 16v16 base corners
+    // under the 6-tile same-team keep-out + 4-tile forest clearance rules)
+    for ring in 1..=30 {
         let radius = (ring as f32) * 3.3;
-        let samples = (8 + ring * 2).min(24);
+        let samples = (8 + ring * 2).min(32);
         for s in 0..samples {
             let ang = base_angle + (s as f32) * (std::f32::consts::TAU / (samples as f32));
             let cx = (anchor_x + ang.cos() * radius).floor() + 0.5;

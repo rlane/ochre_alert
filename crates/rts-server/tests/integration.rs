@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use rts_proto::{
-    quantize_coord, ClientMessage, ClientRole, ClientViewState, LobbyConfigData, NetCommand,
-    PingKind, ServerMessage, AUTO_TEAM, OMNISCIENT_TEAM, PROTOCOL_VERSION,
+    quantize_coord, ClientLobbyMsg, ClientMessage, ClientRole, ClientViewState, LobbyConfigData,
+    NetCommand, PingKind, ServerLobbyMsg, ServerMessage, SlotAssignTarget, SlotOccupant, AUTO_TEAM,
+    NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION,
 };
 use rts_server::{GameServer, ReplayReader, ServerConfig};
 use tokio::time::timeout;
@@ -21,8 +22,8 @@ async fn send_msg(ws: &mut WsStream, msg: &ClientMessage) {
         .expect("send ws binary message");
 }
 
-async fn recv_msg(ws: &mut WsStream) -> ServerMessage {
-    let frame = timeout(Duration::from_secs(5), async {
+async fn recv_raw_msg(ws: &mut WsStream) -> ServerMessage {
+    timeout(Duration::from_secs(5), async {
         loop {
             match ws.next().await {
                 Some(Ok(Message::Binary(data))) => {
@@ -34,8 +35,49 @@ async fn recv_msg(ws: &mut WsStream) -> ServerMessage {
         }
     })
     .await
-    .expect("timed out waiting for server message");
-    frame
+    .expect("timed out waiting for server message")
+}
+
+async fn recv_msg(ws: &mut WsStream) -> ServerMessage {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            match recv_raw_msg(ws).await {
+                ServerMessage::LobbyJson { .. } => continue,
+                other => return other,
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for non-lobby-json server message")
+}
+
+async fn send_lobby_json(ws: &mut WsStream, msg: &ClientLobbyMsg) {
+    send_msg(ws, &ClientMessage::lobby_json(msg)).await;
+}
+
+async fn recv_lobby_json(ws: &mut WsStream) -> ServerLobbyMsg {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let ServerMessage::LobbyJson { json } = recv_raw_msg(ws).await {
+                return ServerLobbyMsg::from_json(&json).expect("parse ServerLobbyMsg");
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for ServerLobbyMsg")
+}
+
+async fn recv_lobby_detail(ws: &mut WsStream) -> ServerLobbyMsg {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let msg = recv_lobby_json(ws).await;
+            if matches!(msg, ServerLobbyMsg::LobbyDetail { .. }) {
+                return msg;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for LobbyDetail")
 }
 
 async fn recv_until_match_start_and_baseline(
@@ -643,4 +685,504 @@ async fn lobby_config_selects_specific_ai_backfill_profile() {
         vec![(1, 1, "sonnet_high".to_string())]
     );
     assert!(report.metrics.ticks_executed >= 5);
+}
+
+#[tokio::test]
+async fn multi_match_concurrent_lobbies_max_matches_and_slot_reclamation() {
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        tick_interval: Duration::from_millis(10),
+        max_matches: 2,
+        record_replay: false,
+        ..ServerConfig::default()
+    };
+
+    let server = GameServer::spawn(cfg).await.expect("spawn server");
+    let url = server.ws_url();
+
+    // Connect 3 clients; every client immediately receives `lobby_list` on connect
+    let (mut c1, _) = connect_async(&url).await.expect("connect c1");
+    let (mut c2, _) = connect_async(&url).await.expect("connect c2");
+    let (mut c3, _) = connect_async(&url).await.expect("connect c3");
+
+    match recv_lobby_json(&mut c1).await {
+        ServerLobbyMsg::LobbyList {
+            max_matches,
+            active_matches,
+            lobbies,
+        } => {
+            assert_eq!(max_matches, 2);
+            assert_eq!(active_matches, 0);
+            assert!(lobbies.is_empty());
+        }
+        other => panic!("expected initial LobbyList, got {other:?}"),
+    }
+    let _ = recv_lobby_json(&mut c2).await;
+    let _ = recv_lobby_json(&mut c3).await;
+
+    // Client 1 creates Match 1 (4 players, seed 101)
+    send_lobby_json(
+        &mut c1,
+        &ClientLobbyMsg::CreateMatch {
+            match_name: "Match One".to_string(),
+            max_players: 4,
+            commander_name: "IronBadger".to_string(),
+            map_seed: Some(101),
+            team_count: Some(2),
+            map_type: Some("Temperate River Town".to_string()),
+        },
+    )
+    .await;
+
+    let match1_id = match recv_lobby_detail(&mut c1).await {
+        ServerLobbyMsg::LobbyDetail {
+            match_id,
+            match_name,
+            map_seed,
+            slots,
+            ..
+        } => {
+            assert_eq!(match_name, "Match One");
+            assert_eq!(map_seed, 101);
+            assert_eq!(slots.len(), 4);
+            assert_eq!(slots[0].team_id, 0);
+            assert_eq!(slots[1].team_id, 0);
+            assert_eq!(slots[2].team_id, 1);
+            assert_eq!(slots[3].team_id, 1);
+            match_id
+        }
+        other => panic!("expected LobbyDetail, got {other:?}"),
+    };
+
+    // Client 2 creates Match 2 (4 players, seed 202)
+    send_lobby_json(
+        &mut c2,
+        &ClientLobbyMsg::CreateMatch {
+            match_name: "Match Two".to_string(),
+            max_players: 4,
+            commander_name: "AmberFalcon".to_string(),
+            map_seed: Some(202),
+            team_count: Some(2),
+            map_type: Some("Moated Town Island".to_string()),
+        },
+    )
+    .await;
+
+    let match2_id = match recv_lobby_detail(&mut c2).await {
+        ServerLobbyMsg::LobbyDetail {
+            match_id, map_seed, ..
+        } => {
+            assert_ne!(match_id, match1_id);
+            assert_eq!(map_seed, 202);
+            match_id
+        }
+        other => panic!("expected LobbyDetail for match 2, got {other:?}"),
+    };
+
+    // Client 3 tries to create Match 3 while max_matches=2 -> cleanly rejected!
+    send_lobby_json(
+        &mut c3,
+        &ClientLobbyMsg::CreateMatch {
+            match_name: "Match Three".to_string(),
+            max_players: 2,
+            commander_name: "SwiftOtter".to_string(),
+            map_seed: Some(303),
+            team_count: Some(2),
+            map_type: None,
+        },
+    )
+    .await;
+
+    loop {
+        match recv_lobby_json(&mut c3).await {
+            ServerLobbyMsg::LobbyList { .. } => continue,
+            ServerLobbyMsg::LobbyError { code, .. } => {
+                assert_eq!(code, "server_full");
+                break;
+            }
+            other => panic!("expected server_full error, got {other:?}"),
+        }
+    }
+
+    // Start BOTH matches concurrently and verify both tick independently!
+    send_lobby_json(&mut c1, &ClientLobbyMsg::StartMatch).await;
+    send_lobby_json(&mut c2, &ClientLobbyMsg::StartMatch).await;
+
+    let (pid1, tid1, _tok1, mut view1) = recv_until_match_start_and_baseline(&mut c1).await;
+    let (pid2, tid2, _tok2, mut view2) = recv_until_match_start_and_baseline(&mut c2).await;
+    assert_eq!((pid1, tid1), (0, 0));
+    assert_eq!((pid2, tid2), (0, 0));
+
+    for _ in 0..6 {
+        if let ServerMessage::DeltaSnapshot(d) = recv_msg(&mut c1).await {
+            view1.apply_delta(&d).expect("apply m1 delta");
+        }
+        if let ServerMessage::DeltaSnapshot(d) = recv_msg(&mut c2).await {
+            view2.apply_delta(&d).expect("apply m2 delta");
+        }
+    }
+    assert!(view1.tick >= 4);
+    assert!(view2.tick >= 4);
+    assert_eq!(server.active_match_count(), 2);
+
+    // Disconnect all humans from Match 1 -> slot must be cleanly reclaimed!
+    drop(c1);
+    for _ in 0..40 {
+        if server.active_match_count() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        server.active_match_count(),
+        1,
+        "match 1 should be reclaimed once all human clients disconnect"
+    );
+
+    // Now Client 3 CAN create Match 3 cleanly!
+    send_lobby_json(
+        &mut c3,
+        &ClientLobbyMsg::CreateMatch {
+            match_name: "Match Three Reclaimed".to_string(),
+            max_players: 2,
+            commander_name: "SwiftOtter".to_string(),
+            map_seed: Some(303),
+            team_count: Some(2),
+            map_type: None,
+        },
+    )
+    .await;
+    match recv_lobby_detail(&mut c3).await {
+        ServerLobbyMsg::LobbyDetail {
+            match_name,
+            map_seed,
+            ..
+        } => {
+            assert_eq!(match_name, "Match Three Reclaimed");
+            assert_eq!(map_seed, 303);
+        }
+        other => panic!("expected LobbyDetail after slot reclamation, got {other:?}"),
+    }
+
+    // Verify Match 2 is still alive and independent
+    let m2_tick = server
+        .with_match_world(match2_id, |w| w.tick)
+        .expect("match 2 world still alive");
+    assert!(m2_tick >= 4);
+
+    let _ = server.shutdown().await;
+}
+
+#[tokio::test]
+async fn lobby_slot_swap_take_slot_spectate_unoccupied_omit_and_host_transfer() {
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        tick_interval: Duration::from_millis(10),
+        max_matches: 4,
+        record_replay: false,
+        ..ServerConfig::default()
+    };
+
+    let server = GameServer::spawn(cfg).await.expect("spawn server");
+    let url = server.ws_url();
+
+    let (mut host, _) = connect_async(&url).await.expect("connect host");
+    let (mut j1, _) = connect_async(&url).await.expect("connect j1");
+    let (mut j2, _) = connect_async(&url).await.expect("connect j2");
+    let _ = recv_lobby_json(&mut host).await;
+    let _ = recv_lobby_json(&mut j1).await;
+    let _ = recv_lobby_json(&mut j2).await;
+
+    // 1. Host creates a 6-player lobby
+    send_lobby_json(
+        &mut host,
+        &ClientLobbyMsg::CreateMatch {
+            match_name: "Tactical Room".to_string(),
+            max_players: 6,
+            commander_name: "HostAlpha".to_string(),
+            map_seed: Some(777),
+            team_count: Some(2),
+            map_type: None,
+        },
+    )
+    .await;
+
+    let (match_id, host_cid) = match recv_lobby_detail(&mut host).await {
+        ServerLobbyMsg::LobbyDetail {
+            match_id,
+            host_client_id,
+            your_client_id,
+            slots,
+            ..
+        } => {
+            assert_eq!(host_client_id, your_client_id);
+            let teams: Vec<u8> = slots.iter().map(|s| s.team_id).collect();
+            assert_eq!(teams, vec![0, 0, 0, 1, 1, 1]);
+            (match_id, host_client_id)
+        }
+        other => panic!("expected LobbyDetail, got {other:?}"),
+    };
+
+    // 2. Host updates team_count -> 4 and verifies contiguous balanced blocks [0,0,1,1,2,3], then back to 2
+    send_lobby_json(
+        &mut host,
+        &ClientLobbyMsg::UpdateLobbySettings {
+            map_seed: Some(888),
+            team_count: Some(4),
+            map_type: None,
+            match_name: None,
+        },
+    )
+    .await;
+    match recv_lobby_detail(&mut host).await {
+        ServerLobbyMsg::LobbyDetail {
+            map_seed,
+            team_count,
+            slots,
+            ..
+        } => {
+            assert_eq!(map_seed, 888);
+            assert_eq!(team_count, 4);
+            let teams: Vec<u8> = slots.iter().map(|s| s.team_id).collect();
+            assert_eq!(teams, vec![0, 0, 1, 1, 2, 3]);
+        }
+        other => panic!("expected LobbyDetail, got {other:?}"),
+    }
+
+    send_lobby_json(
+        &mut host,
+        &ClientLobbyMsg::UpdateLobbySettings {
+            map_seed: None,
+            team_count: Some(2),
+            map_type: None,
+            match_name: None,
+        },
+    )
+    .await;
+    let _ = recv_lobby_detail(&mut host).await;
+
+    // 3. Joiner 1 joins -> auto-assigned to first bot slot (slot 1)
+    send_lobby_json(
+        &mut j1,
+        &ClientLobbyMsg::JoinLobby {
+            match_id,
+            commander_name: "JoinerOne".to_string(),
+        },
+    )
+    .await;
+    let j1_cid = match recv_lobby_detail(&mut j1).await {
+        ServerLobbyMsg::LobbyDetail {
+            your_client_id,
+            slots,
+            ..
+        } => {
+            assert_eq!(
+                slots[1].occupant,
+                SlotOccupant::Human {
+                    client_id: your_client_id,
+                    name: "JoinerOne".to_string()
+                }
+            );
+            your_client_id
+        }
+        other => panic!("expected LobbyDetail for j1, got {other:?}"),
+    };
+    let _ = recv_lobby_detail(&mut host).await;
+
+    // 4. Host marks slots 2 and 4 Unoccupied, slot 3 = opus_med, slot 5 = sonnet_high
+    for (idx, occ) in [
+        (2, SlotAssignTarget::Unoccupied),
+        (
+            3,
+            SlotAssignTarget::Bot {
+                profile: "opus_med".to_string(),
+            },
+        ),
+        (4, SlotAssignTarget::Unoccupied),
+        (
+            5,
+            SlotAssignTarget::Bot {
+                profile: "sonnet_high".to_string(),
+            },
+        ),
+    ] {
+        send_lobby_json(
+            &mut host,
+            &ClientLobbyMsg::AssignSlot {
+                slot_index: idx,
+                occupant: occ,
+            },
+        )
+        .await;
+        let _ = recv_lobby_detail(&mut host).await;
+        let _ = recv_lobby_detail(&mut j1).await;
+    }
+
+    // 5. Joiner 2 joins -> auto-assigned to first UNOCCUPIED slot (slot 2)
+    send_lobby_json(
+        &mut j2,
+        &ClientLobbyMsg::JoinLobby {
+            match_id,
+            commander_name: "JoinerTwo".to_string(),
+        },
+    )
+    .await;
+    let j2_cid = match recv_lobby_detail(&mut j2).await {
+        ServerLobbyMsg::LobbyDetail {
+            your_client_id,
+            slots,
+            ..
+        } => {
+            assert_eq!(
+                slots[2].occupant,
+                SlotOccupant::Human {
+                    client_id: your_client_id,
+                    name: "JoinerTwo".to_string()
+                }
+            );
+            your_client_id
+        }
+        other => panic!("expected LobbyDetail for j2, got {other:?}"),
+    };
+    let _ = recv_lobby_detail(&mut host).await;
+    let _ = recv_lobby_detail(&mut j1).await;
+
+    // 6. CRITICAL: Host assigns Joiner 1 (in slot 1) to slot 2 (currently Joiner 2) -> SWAP!
+    send_lobby_json(
+        &mut host,
+        &ClientLobbyMsg::AssignSlot {
+            slot_index: 2,
+            occupant: SlotAssignTarget::Human { client_id: j1_cid },
+        },
+    )
+    .await;
+    match recv_lobby_detail(&mut host).await {
+        ServerLobbyMsg::LobbyDetail { slots, .. } => {
+            assert_eq!(
+                slots[1].occupant,
+                SlotOccupant::Human {
+                    client_id: j2_cid,
+                    name: "JoinerTwo".to_string()
+                }
+            );
+            assert_eq!(
+                slots[2].occupant,
+                SlotOccupant::Human {
+                    client_id: j1_cid,
+                    name: "JoinerOne".to_string()
+                }
+            );
+        }
+        other => panic!("expected LobbyDetail after swap, got {other:?}"),
+    }
+    let _ = recv_lobby_detail(&mut j1).await;
+    let _ = recv_lobby_detail(&mut j2).await;
+
+    // 7. Non-host Joiner 1 tries `take_slot(0)` (host's human slot) -> MUST fail (`slot_taken`)
+    send_lobby_json(&mut j1, &ClientLobbyMsg::TakeSlot { slot_index: 0 }).await;
+    match recv_lobby_json(&mut j1).await {
+        ServerLobbyMsg::LobbyError { code, .. } => assert_eq!(code, "slot_taken"),
+        other => panic!("expected slot_taken error, got {other:?}"),
+    }
+
+    // 8. Non-host Joiner 1 calls `take_slot(3)` (`opus_med` bot slot) -> swaps cleanly!
+    send_lobby_json(&mut j1, &ClientLobbyMsg::TakeSlot { slot_index: 3 }).await;
+    match recv_lobby_detail(&mut j1).await {
+        ServerLobbyMsg::LobbyDetail { slots, .. } => {
+            assert_eq!(
+                slots[2].occupant,
+                SlotOccupant::Bot {
+                    profile: "opus_med".to_string()
+                }
+            );
+            assert_eq!(
+                slots[3].occupant,
+                SlotOccupant::Human {
+                    client_id: j1_cid,
+                    name: "JoinerOne".to_string()
+                }
+            );
+        }
+        other => panic!("expected LobbyDetail after take_slot, got {other:?}"),
+    }
+    let _ = recv_lobby_detail(&mut host).await;
+    let _ = recv_lobby_detail(&mut j2).await;
+
+    // 9. Joiner 2 clicks `spectate` -> old slot 1 becomes Unoccupied, Joiner 2 moves to spectators
+    send_lobby_json(&mut j2, &ClientLobbyMsg::Spectate).await;
+    match recv_lobby_detail(&mut j2).await {
+        ServerLobbyMsg::LobbyDetail {
+            slots, spectators, ..
+        } => {
+            assert_eq!(slots[1].occupant, SlotOccupant::Unoccupied);
+            assert_eq!(spectators.len(), 1);
+            assert_eq!(spectators[0].client_id, j2_cid);
+        }
+        other => panic!("expected LobbyDetail after spectate, got {other:?}"),
+    }
+    let _ = recv_lobby_detail(&mut host).await;
+    let _ = recv_lobby_detail(&mut j1).await;
+
+    // 10. Host disconnects -> host automatically transfers to Joiner 1 (lowest occupied human slot)!
+    assert_ne!(host_cid, j1_cid);
+    drop(host);
+    match recv_lobby_detail(&mut j1).await {
+        ServerLobbyMsg::LobbyDetail {
+            host_client_id,
+            slots,
+            ..
+        } => {
+            assert_eq!(host_client_id, j1_cid, "host must transfer to Joiner 1");
+            assert_eq!(slots[0].occupant, SlotOccupant::Unoccupied);
+        }
+        other => panic!("expected LobbyDetail after host transfer, got {other:?}"),
+    }
+    let _ = recv_lobby_detail(&mut j2).await;
+
+    // 11. New host (Joiner 1) sets slot 0 to `carbon_med` and starts match!
+    // Occupied slots: 0 (T0, carbon_med), 2 (T0, opus_med), 3 (T1, JoinerOne), 5 (T1, sonnet_high)
+    // Unoccupied slots: 1, 4 -> MUST be omitted from World!
+    send_lobby_json(
+        &mut j1,
+        &ClientLobbyMsg::AssignSlot {
+            slot_index: 0,
+            occupant: SlotAssignTarget::Bot {
+                profile: "carbon_med".to_string(),
+            },
+        },
+    )
+    .await;
+    let _ = recv_lobby_detail(&mut j1).await;
+    let _ = recv_lobby_detail(&mut j2).await;
+
+    send_lobby_json(&mut j1, &ClientLobbyMsg::StartMatch).await;
+
+    // Joiner 1 receives player MatchStart + Baseline (player_id = 2, team_id = 1)
+    let (j1_pid, j1_tid, _tok, j1_view) = recv_until_match_start_and_baseline(&mut j1).await;
+    assert_eq!((j1_pid, j1_tid), (2, 1));
+    assert!(j1_view.units.values().all(|u| u.team == 1));
+
+    // Joiner 2 (spectator) receives spectator MatchStart + omniscient Baseline!
+    let (j2_pid, j2_tid, _tok2, j2_view) = recv_until_match_start_and_baseline(&mut j2).await;
+    assert_eq!((j2_pid, j2_tid), (NO_PLAYER, OMNISCIENT_TEAM));
+    assert!(j2_view.units.values().any(|u| u.team == 0));
+    assert!(j2_view.units.values().any(|u| u.team == 1));
+
+    // Verify authoritative World omitted the 2 Unoccupied slots (only 4 players spawned!)
+    let player_teams: Vec<(u8, u8)> = server
+        .with_match_world(match_id, |w| {
+            w.players.iter().map(|p| (p.player_id, p.team_id)).collect()
+        })
+        .expect("match world running");
+    assert_eq!(player_teams, vec![(0, 0), (1, 0), (2, 1), (3, 1)]);
+
+    let report = server.shutdown().await;
+    assert_eq!(
+        report.metrics.active_bot_profiles,
+        vec![
+            (0, 0, "carbon_med".to_string()),
+            (1, 0, "opus_med".to_string()),
+            (3, 1, "sonnet_high".to_string()),
+        ]
+    );
 }

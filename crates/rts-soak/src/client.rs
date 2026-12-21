@@ -505,7 +505,8 @@ pub async fn run_simulated_player_client(
                     }
                     ServerMessage::TeamPingBroadcast { .. }
                     | ServerMessage::TeamDrawBroadcast { .. }
-                    | ServerMessage::Pong { .. } => {}
+                    | ServerMessage::Pong { .. }
+                    | ServerMessage::LobbyJson { .. } => {}
                 }
             }
 

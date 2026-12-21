@@ -13,4 +13,7 @@ pub use replay::{
     ReplayError, ReplayHeader, ReplayMatchEnded, ReplayReader, ReplayRecorder, ReplaySummary,
     REPLAY_MAGIC,
 };
-pub use server::{GameServer, ServerConfig, ServerHandle, ServerMetrics, ServerShutdownReport};
+pub use server::{
+    GameServer, ServerConfig, ServerHandle, ServerMetrics, ServerShutdownReport,
+    DEFAULT_MAX_MATCHES,
+};

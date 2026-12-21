@@ -7,7 +7,7 @@ use rts_sim::types::{BuildingKind, FowState, PlayerCommand, TerrainCell, UnitKin
 
 use crate::apm::CommandPriority;
 use crate::genome::BotGenome;
-use crate::observe::{BotObservation, ObservedBuilding};
+use crate::observe::BotObservation;
 
 use super::tactics::{PrioritizedCmd, RememberedBuilding, TacticalMemory};
 
@@ -245,6 +245,10 @@ pub fn is_valid_build_site(
     cx: f32,
     cz: f32,
 ) -> bool {
+    if !crate::planner::is_valid_build_site_with_spacing(obs, kind, cx, cz, 2.6) {
+        return false;
+    }
+
     let (fx, fz) = kind.footprint();
     let half_x = (fx as i32) / 2;
     let half_z = (fz as i32) / 2;
@@ -256,7 +260,7 @@ pub fn is_valid_build_site(
     let span_x = (fx as i32 - half_x - 1).max(half_x);
     let span_z = (fz as i32 - half_z - 1).max(half_z);
 
-    // Check footprint + 1-tile riverbank margin so `TerrainGrid::can_place_building` never rejects on `river_sdf < 0.75`
+    // Extra 1-tile riverbank/cliff safety ring around footprint
     for dz in -(half_z + 1)..=(span_z + 1) {
         let iz = bz + dz;
         if iz < 4 || iz >= h - 4 {
@@ -273,15 +277,8 @@ pub fn is_valid_build_site(
                 if dz >= -half_z && dz <= span_z && dx >= -half_x && dx <= span_x {
                     return false;
                 }
-                // On outer 1-tile margin, reject Water/Cliff (riverbank!), allow Forest outside footprint
                 let c = obs.terrain.cell_at(ix as u32, iz as u32);
                 if matches!(c, TerrainCell::Water | TerrainCell::Cliff | TerrainCell::Bridge) {
-                    return false;
-                }
-            }
-            if dz >= -half_z && dz <= span_z && dx >= -half_x && dx <= span_x {
-                let cell = obs.terrain.cell_at(ix as u32, iz as u32);
-                if cell != TerrainCell::Open {
                     return false;
                 }
             }
@@ -298,36 +295,15 @@ pub fn is_valid_build_site(
         }
     }
 
-    let my_rad = (fx.max(fz) as f32) * 0.5;
-    let check_list = |list: &[ObservedBuilding]| -> bool {
-        for b in list {
-            let b_rad = (b.footprint_x.max(b.footprint_z) as f32) * 0.5;
-            let min_dist = my_rad + b_rad + 2.6;
-            let dx = b.x - cx;
-            let dz = b.z - cz;
-            if dx * dx + dz * dz < min_dist * min_dist {
-                return false;
-            }
-        }
-        true
-    };
-
     // Never pick a build site occupied by our own fortified units or enemy units
-    let clear_of_units = !obs.my_units.iter().any(|u| {
+    !obs.my_units.iter().any(|u| {
         (u.is_fortified() || u.is_fortifying())
             && (u.x - cx).abs() <= (fx as f32 * 0.5 + 1.4)
             && (u.z - cz).abs() <= (fz as f32 * 0.5 + 1.4)
     }) && !obs.enemy_units.iter().any(|e| {
         (e.x - cx).abs() <= (fx as f32 * 0.5 + 2.0)
             && (e.z - cz).abs() <= (fz as f32 * 0.5 + 2.0)
-    });
-
-    clear_of_units
-        && check_list(&obs.my_buildings)
-        && check_list(&obs.ally_buildings)
-        && check_list(&obs.enemy_buildings)
-        && check_list(&obs.civilian_buildings)
-        && check_list(&obs.oil_derricks)
+    })
 }
 
 /// Deterministic spiral search for a valid build site near `(anchor_x, anchor_z)`, skipping
@@ -356,13 +332,13 @@ pub fn find_build_site(
             % std::f32::consts::TAU
     };
 
-    for ring in 1..=18 {
+    for ring in 1..=30 {
         let radius = if ring == 1 && obs.my_buildings.is_empty() {
             3.8
         } else {
             (ring as f32) * 3.3 + 1.0
         };
-        let samples = (8 + ring * 2).min(24);
+        let samples = (8 + ring * 2).min(32);
         for s in 0..samples {
             let step_idx = if s % 2 == 0 {
                 (s / 2) as f32

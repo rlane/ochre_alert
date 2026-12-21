@@ -1,10 +1,10 @@
 //! Adaptive macro economy planner, safe building placement, and FoW-only exploration selector
 //! for Gemini Neon High (`neon-high`).
 
-use rts_sim::types::{BuildingKind, FowState, PlayerCommand, TerrainCell, UnitKind};
+use rts_sim::types::{BuildingKind, FowState, PlayerCommand, UnitKind};
 
 use crate::apm::CommandPriority;
-use crate::observe::{BotObservation, ObservedBuilding};
+use crate::observe::BotObservation;
 use super::state::{dist_sq, TacticalMemory};
 
 /// Desired next building to construct, if any.
@@ -160,62 +160,12 @@ pub fn is_valid_build_site(
     cx: f32,
     cz: f32,
 ) -> bool {
-    let (fx, fz) = kind.footprint();
-    let half_x = (fx as i32) / 2;
-    let half_z = (fz as i32) / 2;
-    let bx = cx.floor() as i32;
-    let bz = cz.floor() as i32;
-    let w = obs.map_width as i32;
-    let h = obs.map_height as i32;
-
-    let span_x = (fx as i32 - half_x - 1).max(half_x);
-    let span_z = (fz as i32 - half_z - 1).max(half_z);
-    for dz in -half_z..=span_z {
-        let iz = bz + dz;
-        if iz < 5 || iz >= h - 5 {
-            return false;
-        }
-        for dx in -half_x..=span_x {
-            let ix = bx + dx;
-            if ix < 5 || ix >= w - 5 {
-                return false;
-            }
-            let cell = obs.terrain.cell_at(ix as u32, iz as u32);
-            if cell != TerrainCell::Open {
-                return false;
-            }
-            // Also verify Tank passability to avoid riverbank tiles (`river_sdf < 0.75`)
-            if !obs
-                .terrain
-                .is_terrain_passable(UnitKind::Tank, ix as f32 + 0.5, iz as f32 + 0.5)
-            {
-                return false;
-            }
-        }
-    }
-
-    let my_rad = (fx.max(fz) as f32) * 0.5;
     let spacing = if matches!(kind, BuildingKind::Factory | BuildingKind::Helipad) {
         2.9
     } else {
         2.5
     };
-    let check_list = |list: &[ObservedBuilding]| -> bool {
-        for b in list {
-            let b_rad = (b.footprint_x.max(b.footprint_z) as f32) * 0.5;
-            let min_dist = my_rad + b_rad + spacing;
-            if dist_sq(b.x, b.z, cx, cz) < min_dist * min_dist {
-                return false;
-            }
-        }
-        true
-    };
-
-    check_list(&obs.my_buildings)
-        && check_list(&obs.ally_buildings)
-        && check_list(&obs.enemy_buildings)
-        && check_list(&obs.civilian_buildings)
-        && check_list(&obs.oil_derricks)
+    crate::planner::is_valid_build_site_with_spacing(obs, kind, cx, cz, spacing)
 }
 
 /// Deterministic spiral search for a valid build site near `(anchor_x, anchor_z)`.
@@ -254,9 +204,9 @@ pub fn find_build_site(
         }
     }
 
-    for ring in 1..=14 {
+    for ring in 1..=30 {
         let radius = (ring as f32) * 3.4;
-        let samples = (8 + ring * 2).min(24);
+        let samples = (8 + ring * 2).min(32);
         for s in 0..samples {
             // Sweep symmetrically around base_angle (0, +1, -1, +2, -2...) so rear-biased sites
             // are strongly preferred before wrapping toward the frontline!

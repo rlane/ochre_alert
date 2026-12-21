@@ -1,0 +1,184 @@
+//! Multi-match Host/Join multiplayer lobby JSON message schemas carried inside
+//! binary frames `0x0B ClientLobbyJson` and `0x8A ServerLobbyJson` (`docs/NET_PROTOCOL.md`).
+
+use serde::{Deserialize, Serialize};
+
+/// Maximum UTF-8 byte length of a single `LobbyJson` payload.
+pub const MAX_LOBBY_JSON_BYTES: usize = 65_536;
+
+/// Default procedural map type label for newly created lobbies.
+pub const DEFAULT_MAP_TYPE: &str = "Temperate River Town";
+
+/// Supported map type labels exposed in Host/Join lobbies.
+pub const SUPPORTED_MAP_TYPES: &[&str] = &["Temperate River Town", "Moated Town Island"];
+
+/// Computes a slot's balanced contiguous `team_id` given `(slot_index, max_players, team_count)`.
+///
+/// Examples:
+/// - `max_players = 8, team_count = 2` -> slots `0..=3` = Team 0, `4..=7` = Team 1.
+/// - `max_players = 8, team_count = 4` -> `0..=1` = T0, `2..=3` = T1, `4..=5` = T2, `6..=7` = T3.
+/// - `max_players = 6, team_count = 4` -> `0..=1` = T0, `2..=3` = T1, `4` = T2, `5` = T3.
+pub fn compute_slot_team_id(slot_index: u8, max_players: u8, team_count: u8) -> u8 {
+    let n = max_players.max(2) as usize;
+    let t = (team_count as usize).clamp(2, n);
+    let idx = (slot_index as usize).min(n - 1);
+    let base = n / t;
+    let rem = n % t;
+    let big_total = rem * (base + 1);
+    if idx < big_total {
+        (idx / (base + 1)) as u8
+    } else {
+        (rem + (idx - big_total) / base.max(1)) as u8
+    }
+}
+
+/// Normalizes an incoming map type label to a supported map type string.
+pub fn normalize_map_type(raw: Option<&str>) -> String {
+    let trimmed = raw.unwrap_or("").trim();
+    for &supported in SUPPORTED_MAP_TYPES {
+        if trimmed.eq_ignore_ascii_case(supported) {
+            return supported.to_string();
+        }
+    }
+    DEFAULT_MAP_TYPE.to_string()
+}
+
+/// Target occupant specified in host's `assign_slot` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SlotAssignTarget {
+    Human { client_id: u64 },
+    Bot { profile: String },
+    Unoccupied,
+}
+
+/// Live occupant of a lobby slot in `lobby_detail`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SlotOccupant {
+    Human { client_id: u64, name: String },
+    Bot { profile: String },
+    Unoccupied,
+}
+
+/// Connected human participant entry (`spectators` and `connected_humans`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LobbyHumanInfo {
+    pub client_id: u64,
+    pub name: String,
+}
+
+/// Single player slot inside `lobby_detail`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LobbySlotView {
+    pub slot_index: u8,
+    pub team_id: u8,
+    pub occupant: SlotOccupant,
+}
+
+/// Directory summary entry inside `lobby_list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LobbySummary {
+    pub match_id: u32,
+    pub match_name: String,
+    pub host_name: String,
+    pub human_count: u8,
+    pub max_players: u8,
+    pub team_count: u8,
+    pub map_type: String,
+    pub in_progress: bool,
+}
+
+/// Client -> Server lobby control message (`0x0B ClientLobbyJson`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientLobbyMsg {
+    ListLobbies,
+    CreateMatch {
+        match_name: String,
+        max_players: u8,
+        commander_name: String,
+        #[serde(default)]
+        map_seed: Option<u64>,
+        #[serde(default)]
+        team_count: Option<u8>,
+        #[serde(default)]
+        map_type: Option<String>,
+    },
+    JoinLobby {
+        match_id: u32,
+        commander_name: String,
+    },
+    LeaveLobby,
+    UpdateLobbySettings {
+        #[serde(default)]
+        map_seed: Option<u64>,
+        #[serde(default)]
+        team_count: Option<u8>,
+        #[serde(default)]
+        map_type: Option<String>,
+        #[serde(default)]
+        match_name: Option<String>,
+    },
+    AssignSlot {
+        slot_index: u8,
+        occupant: SlotAssignTarget,
+    },
+    TakeSlot {
+        slot_index: u8,
+    },
+    Spectate,
+    StartMatch,
+}
+
+/// Server -> Client lobby control message (`0x8A ServerLobbyJson`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerLobbyMsg {
+    LobbyList {
+        max_matches: u32,
+        active_matches: u32,
+        lobbies: Vec<LobbySummary>,
+    },
+    LobbyDetail {
+        match_id: u32,
+        match_name: String,
+        host_client_id: u64,
+        your_client_id: u64,
+        map_seed: u64,
+        team_count: u8,
+        map_type: String,
+        max_players: u8,
+        slots: Vec<LobbySlotView>,
+        spectators: Vec<LobbyHumanInfo>,
+        connected_humans: Vec<LobbyHumanInfo>,
+    },
+    LobbyLeft {
+        match_id: u32,
+        reason: String,
+    },
+    LobbyError {
+        code: String,
+        message: String,
+    },
+}
+
+impl ClientLobbyMsg {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("ClientLobbyMsg serialization is infallible")
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(json)
+    }
+}
+
+impl ServerLobbyMsg {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("ServerLobbyMsg serialization is infallible")
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(json)
+    }
+}

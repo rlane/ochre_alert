@@ -59,6 +59,7 @@ pub const OP_C_SNAPSHOT_ACK: u8 = 0x07;
 pub const OP_C_PING: u8 = 0x08;
 pub const OP_C_PONG: u8 = 0x09;
 pub const OP_C_SET_SPECTATOR_VIEW: u8 = 0x0A;
+pub const OP_C_LOBBY_JSON: u8 = 0x0B;
 
 pub const OP_S_LOBBY_STATE: u8 = 0x81;
 pub const OP_S_MATCH_START: u8 = 0x82;
@@ -69,6 +70,7 @@ pub const OP_S_TEAM_DRAW: u8 = 0x86;
 pub const OP_S_MATCH_ENDED: u8 = 0x87;
 pub const OP_S_PONG: u8 = 0x88;
 pub const OP_S_PING: u8 = 0x89;
+pub const OP_S_LOBBY_JSON: u8 = 0x8A;
 pub const OP_S_ERROR: u8 = 0x8F;
 
 // ---------------------------------------------------------------------------
@@ -2155,9 +2157,18 @@ pub enum ClientMessage {
     SetSpectatorView {
         team_id: u8,
     },
+    LobbyJson {
+        json: String,
+    },
 }
 
 impl ClientMessage {
+    pub fn lobby_json(msg: &crate::lobby_json::ClientLobbyMsg) -> Self {
+        Self::LobbyJson {
+            json: msg.to_json(),
+        }
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut w = WireWriter::with_capacity(64);
         match self {
@@ -2245,6 +2256,10 @@ impl ClientMessage {
                 w.write_u8(OP_C_SET_SPECTATOR_VIEW);
                 w.write_u8(*team_id);
             }
+            Self::LobbyJson { json } => {
+                w.write_u8(OP_C_LOBBY_JSON);
+                w.write_blob(json.as_bytes());
+            }
         }
         w.into_bytes()
     }
@@ -2317,6 +2332,11 @@ impl ClientMessage {
             OP_C_SET_SPECTATOR_VIEW => Self::SetSpectatorView {
                 team_id: r.read_u8()?,
             },
+            OP_C_LOBBY_JSON => {
+                let bytes = r.read_blob(crate::lobby_json::MAX_LOBBY_JSON_BYTES)?;
+                let json = String::from_utf8(bytes).map_err(|_| ProtoError::InvalidUtf8)?;
+                Self::LobbyJson { json }
+            }
             other => return Err(ProtoError::InvalidOpcode(other)),
         };
         r.ensure_eof()?;
@@ -2381,6 +2401,9 @@ pub enum ServerMessage {
     Ping {
         server_time_ms: u64,
     },
+    LobbyJson {
+        json: String,
+    },
     Error {
         code: ErrorCode,
         message: String,
@@ -2388,6 +2411,12 @@ pub enum ServerMessage {
 }
 
 impl ServerMessage {
+    pub fn lobby_json(msg: &crate::lobby_json::ServerLobbyMsg) -> Self {
+        Self::LobbyJson {
+            json: msg.to_json(),
+        }
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut w = WireWriter::with_capacity(256);
         match self {
@@ -2519,6 +2548,10 @@ impl ServerMessage {
             Self::Ping { server_time_ms } => {
                 w.write_u8(OP_S_PING);
                 w.write_u64(*server_time_ms);
+            }
+            Self::LobbyJson { json } => {
+                w.write_u8(OP_S_LOBBY_JSON);
+                w.write_blob(json.as_bytes());
             }
             Self::Error { code, message } => {
                 w.write_u8(OP_S_ERROR);
@@ -2659,6 +2692,11 @@ impl ServerMessage {
             OP_S_PING => Self::Ping {
                 server_time_ms: r.read_u64()?,
             },
+            OP_S_LOBBY_JSON => {
+                let bytes = r.read_blob(crate::lobby_json::MAX_LOBBY_JSON_BYTES)?;
+                let json = String::from_utf8(bytes).map_err(|_| ProtoError::InvalidUtf8)?;
+                Self::LobbyJson { json }
+            }
             OP_S_ERROR => Self::Error {
                 code: ErrorCode::from_u8(r.read_u8()?)?,
                 message: r.read_msg_str()?,

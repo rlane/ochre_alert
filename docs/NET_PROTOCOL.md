@@ -74,7 +74,7 @@ Total: **7 bytes per changed run**.
 
 ---
 
-## 4. Client → Server Messages (`0x01 ..= 0x0A`)
+## 4. Client → Server Messages (`0x01 ..= 0x0B`)
 
 ### `0x01 JoinLobby`
 Sent immediately after opening the WebSocket connection (for initial join, spectator join, or mid-match reconnect).
@@ -176,6 +176,23 @@ Only valid for spectators; immediately triggers a fresh `FullBaselineSnapshot` f
 | Field | Type | Description |
 | :--- | :---: | :--- |
 | `team_id` | `u8` | `255` (`OMNISCIENT_TEAM`) or `0..=31` to watch a specific team's FoW |
+
+### `0x0B ClientLobbyJson`
+UTF-8 JSON control frame for the multi-match Host/Join lobby directory & room protocol (`crates/rts-proto/src/lobby_json.rs`). High-frequency gameplay frames (`0x03..0x0A`, `0x82..0x89`) remain 100% compact binary.
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `json` | `ByteBlob` | `u32` LE byte length (`<= 65536`) + UTF-8 JSON object with `"type"` discriminator |
+
+Supported `"type"` values:
+- `"list_lobbies"`: `{}` — requests an immediate `lobby_list` directory snapshot.
+- `"create_match"`: `{ "match_name", "max_players" (2..=32), "commander_name", "map_seed"?, "team_count"?, "map_type"? }` — creates an open match lobby (host placed in slot `0`, remaining slots default to `{"kind":"bot","profile":"standard"}`). Rejected with `lobby_error` (`"server_full"`) if active lobbies + running matches `>= --max-matches`.
+- `"join_lobby"`: `{ "match_id", "commander_name" }` — joins an open lobby; auto-assigns first `unoccupied` slot, else first `bot` slot, else `spectators`.
+- `"leave_lobby"`: `{}` — leaves the current open lobby (transfers host to next connected human, or closes & reclaims the match if 0 humans remain).
+- `"update_lobby_settings"`: `{ "map_seed"?, "team_count"?, "map_type"?, "match_name"? }` — host-only; recomputes balanced contiguous slot `team_id` blocks whenever `team_count` changes.
+- `"assign_slot"`: `{ "slot_index", "occupant": { "kind": "human", "client_id" } | { "kind": "bot", "profile" } | { "kind": "unoccupied" } }` — host-only; if chosen human is already in `old_slot`, swaps `slot_index` and `old_slot`; otherwise moves any displaced human to `spectators`.
+- `"take_slot"`: `{ "slot_index" }` — any human in lobby; swaps caller into an `unoccupied` or `bot`-occupied slot (never kicks another human).
+- `"spectate"`: `{}` — moves caller out of their slot (setting old slot to `"unoccupied"`) into `spectators`.
+- `"start_match"`: `{}` — host-only; spawns authoritative `World` using only non-`"unoccupied"` slots (preserving exact `team_id` and per-slot `BotProfile`), sends binary `0x82 MatchStart` + `0x83 FullBaselineSnapshot` to all players and spectators in that lobby, and ticks the match concurrently.
 
 ---
 
@@ -286,6 +303,18 @@ Delivered ONLY to teammates (and omniscient spectators).
 | Field | Type | Description |
 | :--- | :---: | :--- |
 | `server_time_ms` | `u64` | Server timestamp |
+
+### `0x8A ServerLobbyJson`
+UTF-8 JSON control frame for the multi-match Host/Join lobby protocol.
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `json` | `ByteBlob` | `u32` LE byte length (`<= 65536`) + UTF-8 JSON object with `"type"` discriminator |
+
+Supported `"type"` values:
+- `"lobby_list"`: `{ "max_matches", "active_matches", "lobbies": [{ "match_id", "match_name", "host_name", "human_count", "max_players", "team_count", "map_type", "in_progress" }] }` — sent immediately upon WebSocket connect and pushed whenever lobbies are created, updated, started, or closed.
+- `"lobby_detail"`: `{ "match_id", "match_name", "host_client_id", "your_client_id", "map_seed", "team_count", "map_type", "max_players", "slots": [{ "slot_index", "team_id", "occupant" }], "spectators": [{ "client_id", "name" }], "connected_humans": [{ "client_id", "name" }] }`.
+- `"lobby_left"`: `{ "match_id", "reason" }` — confirms the client left or the lobby closed.
+- `"lobby_error"`: `{ "code", "message" }` — structured lobby error (`"server_full"`, `"not_found"`, `"already_started"`, `"not_host"`, `"slot_taken"`, `"invalid_slot"`, `"invalid_request"`, `"cannot_start"`).
 
 ### `0x8F Error`
 | Field | Type | Description |

@@ -5,6 +5,7 @@ pub mod bug_report;
 pub mod codec;
 pub mod delta;
 pub mod fow;
+pub mod lobby_json;
 pub mod messages;
 pub mod quant;
 
@@ -20,6 +21,11 @@ pub use delta::{
     ClientViewState, FilteredTickView, OmniscientTickView,
 };
 pub use fow::{apply_fow_patch, compute_fow_patch, decode_fow_rle, encode_fow_rle, FowPatchRun};
+pub use lobby_json::{
+    compute_slot_team_id, normalize_map_type, ClientLobbyMsg, LobbyHumanInfo, LobbySlotView,
+    LobbySummary, ServerLobbyMsg, SlotAssignTarget, SlotOccupant, DEFAULT_MAP_TYPE,
+    MAX_LOBBY_JSON_BYTES, SUPPORTED_MAP_TYPES,
+};
 pub use messages::{
     BuildingDelta, BuildingQueueState, ClientMessage, ClientRole, CreditPopupFxEvent,
     DeltaSnapshot, ErrorCode, FireBallisticEvent, FortifyMode, FullBaselineSnapshot, HoldFireMode,
@@ -250,6 +256,14 @@ mod tests {
                 server_time_ms: 11223344,
             },
             ClientMessage::SetSpectatorView { team_id: 1 },
+            ClientMessage::lobby_json(&ClientLobbyMsg::CreateMatch {
+                match_name: "River Clash".to_string(),
+                max_players: 8,
+                commander_name: "IronBadger".to_string(),
+                map_seed: Some(4242),
+                team_count: Some(2),
+                map_type: Some(DEFAULT_MAP_TYPE.to_string()),
+            }),
         ];
 
         for (seq, cmd) in all_cmds.into_iter().enumerate() {
@@ -489,6 +503,20 @@ mod tests {
             ServerMessage::Ping {
                 server_time_ms: 8400,
             },
+            ServerMessage::lobby_json(&ServerLobbyMsg::LobbyList {
+                max_matches: 8,
+                active_matches: 1,
+                lobbies: vec![LobbySummary {
+                    match_id: 1,
+                    match_name: "River Clash".to_string(),
+                    host_name: "IronBadger".to_string(),
+                    human_count: 1,
+                    max_players: 8,
+                    team_count: 2,
+                    map_type: DEFAULT_MAP_TYPE.to_string(),
+                    in_progress: false,
+                }],
+            }),
             ServerMessage::Error {
                 code: ErrorCode::InvalidToken,
                 message: "unknown reconnect token".to_string(),

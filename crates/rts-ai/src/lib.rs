@@ -1251,4 +1251,52 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn ai_building_placement_respects_6_tile_keepout_and_4_tile_forest_clearance() {
+        let mut world = World::new_match(MatchConfig::skirmish_1v1(42));
+        // Clear a generous 40x40 open arena at (100..140, 100..140)
+        for z in 95..145u32 {
+            for x in 95..145u32 {
+                let idx = world.terrain.index(x, z);
+                world.terrain.cells[idx] = rts_sim::types::TerrainCell::Open as u8;
+                if !world.terrain.river_sdf.is_empty() {
+                    world.terrain.river_sdf[idx] = 10.0;
+                }
+                world.terrain.building_occ[idx] = 0;
+            }
+        }
+        // Place a Forest tile at (120, 120)
+        let fidx = world.terrain.index(120, 120);
+        world.terrain.cells[fidx] = rts_sim::types::TerrainCell::Forest as u8;
+        // Place a friendly Barracks (4x4, half=2) at (105.5, 105.5)
+        world.spawn_match_building(BuildingKind::Barracks, 0, 0, 105.5, 105.5, 1.0);
+        world.refresh_spatial_and_fow();
+
+        let obs = BotObservation::from_world(&world, 0, 0);
+
+        // Forest at (120, 120): a 4x4 Barracks centered at (114.5, 120.5) has footprint max_x = 116,
+        // distance to forest 120 = 4 tiles -> MUST be rejected (requires > 4, i.e., >= 4 open tiles gap).
+        assert!(
+            !crate::planner::is_valid_build_site(&obs, BuildingKind::Barracks, 114.5, 120.5),
+            "site within 4 tiles of forest must be rejected"
+        );
+        // Centered at (113.5, 120.5): max_x = 115, 115 + 4 = 119 < 120 -> 4 open tiles gap -> legal!
+        assert!(
+            crate::planner::is_valid_build_site(&obs, BuildingKind::Barracks, 113.5, 120.5),
+            "site with 4 full open tiles between footprint and forest must be accepted"
+        );
+
+        // Same-team Barracks at (105.5, 105.5): another 4x4 Barracks at (115.5, 105.5) has
+        // edge-to-edge gap = 10 - (2 + 2) = 6.0 -> rejected under conservative 6.55 AI keep-out;
+        // at (114.5, 105.5) gap = 5.0 -> strictly rejected; at (116.5, 105.5) gap = 7.0 -> accepted!
+        assert!(
+            !crate::planner::is_valid_build_site(&obs, BuildingKind::Barracks, 114.5, 105.5),
+            "same-team building with 5-tile gap must be rejected"
+        );
+        assert!(
+            crate::planner::is_valid_build_site(&obs, BuildingKind::Barracks, 116.5, 105.5),
+            "same-team building with 7-tile gap must be accepted"
+        );
+    }
 }

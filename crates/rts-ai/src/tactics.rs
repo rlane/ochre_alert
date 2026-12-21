@@ -739,12 +739,14 @@ pub fn micro_infantry(
             .map(|e| dist_sq(inf.x, inf.z, e.x, e.z))
             .min_by(f32::total_cmp);
 
-        // 1. Fortify / Unfortify logic (fortified Infantry unlock anti-armor / anti-air Bazookas!)
+        // 1. Fortify / Unfortify logic (fortified Infantry fire Bazookas immediately at 28.0 range
+        //    with anti-crush + 40% damage reduction; unfortified Infantry can also fire Bazookas
+        //    after 3.0s stationary!)
         if inf.is_fortified() || inf.is_fortifying() {
-            // Stay fortified while an enemy unit is within 30 tiles or a sieged enemy building is in Bazooka range
-            let enemy_nearby = nearest_enemy_d2.is_some_and(|d2| d2 < 30.0 * 30.0);
+            // Stay fortified while an enemy unit is within 32 tiles or a sieged enemy building is in Bazooka range (28.0)
+            let enemy_nearby = nearest_enemy_d2.is_some_and(|d2| d2 < 32.0 * 32.0);
             let bldg_in_bazooka_range = obs.enemy_buildings.iter().any(|b| {
-                b.kind.is_production() && dist_sq(inf.x, inf.z, b.x, b.z) < 14.0 * 14.0
+                b.kind.is_production() && dist_sq(inf.x, inf.z, b.x, b.z) < 27.0 * 27.0
             });
             let near_home = dist_sq(inf.x, inf.z, home_x, home_z) < 28.0 * 28.0;
             let should_advance =
@@ -756,12 +758,12 @@ pub fn micro_infantry(
             continue;
         }
 
-        // Anti-armor & Anti-air Fortify: only fortified (or garrisoned) Infantry can fire Bazookas,
-        // so dig in cleanly whenever an enemy Tank or Helicopter is in engagement range!
+        // Anti-armor & Anti-air Fortify: fortified Infantry fire Bazookas immediately (0.0s vs 3.0s
+        // stationary wait when unfortified), resist Tank crush, and engage out to 28.0 tiles!
         let ft_r2 = genome.inf_fortify_tank_dist * genome.inf_fortify_tank_dist;
         let large_team = obs.ally_units.len() + obs.ally_buildings.len() >= 3;
-        let tank_closing = nearest_tank_d2.is_some_and(|d2| d2 < ft_r2.max(14.5 * 14.5));
-        let heli_in_bazooka_range = nearest_heli_d2.is_some_and(|d2| d2 <= 14.5 * 14.5);
+        let tank_closing = nearest_tank_d2.is_some_and(|d2| d2 < ft_r2.max(22.0 * 22.0));
+        let heli_in_bazooka_range = nearest_heli_d2.is_some_and(|d2| d2 <= 27.0 * 27.0);
         // Urgent Bazooka deployment against Tanks/Helicopters bypasses conservative idle cap
         if tank_closing || heli_in_bazooka_range {
             fortify_on.push(inf.id);
@@ -827,12 +829,12 @@ pub fn micro_infantry(
             }
         }
 
-        // 2a. Anti-Air close-in: move within Bazooka range of nearby Helicopters so we can fortify & fire!
+        // 2a. Anti-Air close-in: move within 28.0-tile Bazooka range of nearby Helicopters
         if genome.strategy_version >= 2 {
             if let Some(heli_target) = obs
                 .enemy_units
                 .iter()
-                .filter(|e| e.kind == UnitKind::Helicopter && dist_sq(inf.x, inf.z, e.x, e.z) < 26.0 * 26.0)
+                .filter(|e| e.kind == UnitKind::Helicopter && dist_sq(inf.x, inf.z, e.x, e.z) < 36.0 * 36.0)
                 .min_by(|a, b| {
                     let sa = a.hp + dist_sq(inf.x, inf.z, a.x, a.z).sqrt() * 4.0;
                     let sb = b.hp + dist_sq(inf.x, inf.z, b.x, b.z).sqrt() * 4.0;
@@ -902,7 +904,7 @@ pub fn micro_infantry(
                     })
         }) {
             if inf_since >= 25 {
-                let (bx, bz) = siege_arc_point(obs, eb.x, eb.z, home_x, home_z, 11.5, true);
+                let (bx, bz) = siege_arc_point(obs, eb.x, eb.z, home_x, home_z, 16.0, true);
                 out_cmds.push(PlayerCommand::Move {
                     player_id: obs.player_id,
                     unit_ids: vec![inf.id],

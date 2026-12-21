@@ -37,6 +37,15 @@ pub struct ExtractedTickData {
 
 /// Builds a fresh authoritative `rts_sim::World` from lobby settings and slot roster.
 pub fn create_match_world(lobby: &LobbyConfigData, slots: &[MatchSlotSpec]) -> World {
+    create_match_world_with_biome(lobby, slots, rts_sim::types::MapBiome::TemperateTown)
+}
+
+/// Builds a fresh authoritative `rts_sim::World` with an explicit [`rts_sim::types::MapBiome`].
+pub fn create_match_world_with_biome(
+    lobby: &LobbyConfigData,
+    slots: &[MatchSlotSpec],
+    biome: rts_sim::types::MapBiome,
+) -> World {
     let players: Vec<PlayerSlotConfig> = slots
         .iter()
         .map(|s| PlayerSlotConfig {
@@ -65,7 +74,7 @@ pub fn create_match_world(lobby: &LobbyConfigData, slots: &[MatchSlotSpec]) -> W
         seed: lobby.map_seed,
         map_width: (lobby.map_width as u32).clamp(64, 512),
         map_height: (lobby.map_height as u32).clamp(64, 512),
-        biome: rts_sim::types::MapBiome::TemperateTown,
+        biome,
         team_count,
         unit_cap_per_player: unit_cap,
         starting_credits: STARTING_CREDITS,

@@ -1,7 +1,9 @@
 //! Authoritative game server CLI entry point for **Ochre Alert**.
 //!
 //! Usage:
-//! - Live WebSocket server (default 20 Hz):
+//! - Live WebSocket server (default 20 Hz, port 8080, up to 8 concurrent matches):
+//!   `rts-server --port 8080 --max-matches 8 --tick-hz 20 --players 32 --teams 2`
+//! - Legacy bind syntax is also supported:
 //!   `rts-server --bind 0.0.0.0:9001 --tick-hz 20 --max-players 32 --teams 2 --replay match.oareplay`
 //! - Verify & scrub a recorded Zstd replay:
 //!   `rts-server --verify-replay match.oareplay [--scrub-tick 200]`
@@ -19,16 +21,20 @@ use std::time::{Duration, Instant};
 
 use rts_ai::{BotDifficulty, SkirmishBot};
 use rts_proto::{BugReportBundle, LobbyConfigData, PROTOCOL_VERSION};
-use rts_server::{verify_bug_report_bundle, GameServer, ReplayReader, ServerConfig};
+use rts_server::{
+    verify_bug_report_bundle, GameServer, ReplayReader, ServerConfig, DEFAULT_MAX_MATCHES,
+};
 use rts_sim::{World, DEFAULT_DEMO_UNITS, SIM_TICK_HZ};
 
 #[tokio::main]
 async fn main() {
-    let mut bind_addr: SocketAddr = "0.0.0.0:9001".parse().expect("valid default bind");
+    let mut bind_addr: SocketAddr = "0.0.0.0:8080".parse().expect("valid default bind");
     let mut tick_hz: u32 = SIM_TICK_HZ;
+    let mut max_matches: u32 = DEFAULT_MAX_MATCHES;
     let mut max_players: u8 = 32;
     let mut team_count: u8 = 2;
     let mut map_seed: u64 = 42;
+    let mut auto_start = false;
     let mut ai_backfill = true;
     let mut ai_profile = "standard".to_string();
     let mut replay_path: Option<PathBuf> = None;
@@ -52,15 +58,28 @@ async fn main() {
                     bind_addr = v;
                 }
             }
+            "--port" => {
+                if let Some(port) = args.next().and_then(|s| s.parse::<u16>().ok()) {
+                    bind_addr.set_port(port);
+                }
+            }
+            "--max-matches" => {
+                if let Some(v) = args.next().and_then(|s| s.parse::<u32>().ok()) {
+                    max_matches = v.max(1);
+                }
+            }
             "--tick-hz" => {
                 if let Some(v) = args.next().and_then(|s| s.parse::<u32>().ok()) {
                     tick_hz = v.clamp(1, 1000);
                 }
             }
-            "--max-players" => {
+            "--max-players" | "--players" => {
                 if let Some(v) = args.next().and_then(|s| s.parse::<u8>().ok()) {
                     max_players = v.clamp(2, 32);
                 }
+            }
+            "--auto-start" => {
+                auto_start = true;
             }
             "--teams" => {
                 if let Some(v) = args.next().and_then(|s| s.parse::<u8>().ok()) {
@@ -416,6 +435,8 @@ async fn main() {
     let cfg = ServerConfig {
         bind_addr,
         tick_interval: Duration::from_secs_f64(1.0 / (tick_hz as f64)),
+        max_matches,
+        auto_start_when_full: auto_start,
         default_lobby: LobbyConfigData {
             map_seed,
             team_count,
@@ -438,10 +459,11 @@ async fn main() {
     };
 
     println!(
-        "Ochre Alert authoritative server listening on {} | proto=v{} | tick={}Hz | max_players={} | teams={} | parallel={}",
+        "Ochre Alert authoritative server listening on {} | proto=v{} | tick={}Hz | max_matches={} | max_players={} | teams={} | parallel={}",
         handle.ws_url(),
         PROTOCOL_VERSION,
         tick_hz,
+        max_matches,
         max_players,
         team_count,
         rts_sim::PARALLEL_ENABLED,
