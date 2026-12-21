@@ -1299,4 +1299,68 @@ mod tests {
             "same-team building with 7-tile gap must be accepted"
         );
     }
+
+    #[test]
+    fn bot_manager_all_eight_profiles_play_cleanly_on_small_192_and_huge_384_maps() {
+        for &(label, dim) in &[("small", 192u32), ("huge", 384u32)] {
+            let mut cfg = MatchConfig::symmetric(1337, 8, 2);
+            cfg.map_width = dim;
+            cfg.map_height = dim;
+            let mut world = World::new_match(cfg);
+            assert_eq!((world.terrain.width, world.terrain.height), (dim, dim));
+
+            let profiles = BotProfile::all();
+            assert_eq!(profiles.len(), 8);
+            let slots: Vec<(u8, u8, bool, BotProfile)> = world
+                .players
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (p.player_id, p.team_id, true, profiles[i % profiles.len()]))
+                .collect();
+            let mut mgr =
+                BotManager::for_world_players_with_profiles(&slots, BotDifficulty::Normal, true);
+            assert_eq!(mgr.len(), 8);
+
+            let mut total_cmds = 0usize;
+            for _ in 0..320 {
+                total_cmds += mgr.step_world(&mut world);
+                world.step();
+            }
+
+            assert!(
+                total_cmds > 0,
+                "{label} ({dim}x{dim}): BotManager must emit commands"
+            );
+
+            let max_f = dim as f32;
+            for i in 0..world.units.len() {
+                if (world.units.flags[i] & rts_sim::types::UNIT_FLAG_ALIVE) == 0 {
+                    continue;
+                }
+                let x = world.units.pos_x[i];
+                let z = world.units.pos_z[i];
+                assert!(
+                    x.is_finite() && z.is_finite() && x >= 0.0 && x <= max_f && z >= 0.0 && z <= max_f,
+                    "{label} ({dim}x{dim}): unit out of bounds ({x}, {z})"
+                );
+            }
+
+            let players_with_production = world
+                .players
+                .iter()
+                .filter(|p| {
+                    (0..world.buildings.len()).any(|bi| {
+                        (world.buildings.flags[bi] & rts_sim::types::BLDG_FLAG_ALIVE) != 0
+                            && world.buildings.owner[bi] == p.player_id
+                            && BuildingKind::from_u8(world.buildings.kind[bi])
+                                .is_some_and(|k| k.is_production())
+                    })
+                })
+                .count();
+            assert!(
+                players_with_production >= 6,
+                "{label} ({dim}x{dim}): expected >= 6/8 bot profiles to start production buildings within 320 ticks, got {players_with_production}/8"
+            );
+        }
+    }
 }

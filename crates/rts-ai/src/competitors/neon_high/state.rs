@@ -815,14 +815,16 @@ impl TacticalMemory {
         let w = obs.map_width as i32;
         let h = obs.map_height as i32;
 
-        // 1. Find highest walkable hilltop on our half of the map (30..105 tiles from home)
+        // 1. Find highest walkable hilltop on our half of the map (scaled cleanly by map size)
+        let max_hill_r = (obs.map_width.min(obs.map_height) as f32 * 0.42).max(80.0);
+        let max_hill_r2 = max_hill_r * max_hill_r;
         let mut best_hill: Option<(f32, f32, f32)> = None;
         for iz in (12..h - 12).step_by(4) {
             for ix in (12..w - 12).step_by(4) {
                 let fx = ix as f32 + 0.5;
                 let fz = iz as f32 + 0.5;
                 let dh2 = dist_sq(hx, hz, fx, fz);
-                if dh2 < 30.0 * 30.0 || dh2 > 105.0 * 105.0 {
+                if dh2 < 30.0 * 30.0 || dh2 > max_hill_r2 {
                     continue;
                 }
                 let do2 = dist_sq(ox, oz, fx, fz);
@@ -858,8 +860,8 @@ impl TacticalMemory {
         let perp_z = fwd_x;
         let wp1_dot = (wp1.0 - cx) * perp_x + (wp1.1 - cz) * perp_z;
         let s1 = if wp1_dot >= 0.0 { -1.0 } else { 1.0 };
-        let flank_lat = (obs.map_width.min(obs.map_height) as f32 * 0.27).clamp(48.0, 82.0);
-        let flank_back = (obs.map_width.min(obs.map_height) as f32 * 0.14).clamp(24.0, 44.0);
+        let flank_lat = (obs.map_width.min(obs.map_height) as f32 * 0.27).clamp(48.0, 112.0);
+        let flank_back = (obs.map_width.min(obs.map_height) as f32 * 0.14).clamp(24.0, 58.0);
         let raw_fx = (cx - fwd_x * flank_back + perp_x * s1 * flank_lat)
             .clamp(14.0, obs.map_width as f32 - 14.0);
         let raw_fz = (cz - fwd_z * flank_back + perp_z * s1 * flank_lat)

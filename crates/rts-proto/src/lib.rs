@@ -16,15 +16,18 @@ pub use bug_report::{
 
 pub use codec::{ProtoError, WireReader, WireWriter};
 pub use delta::{
-    building_fow_state, fow_at_quantized, is_scrap_visible, is_unit_visible,
+    building_fow_state, fow_at_quantized, is_scrap_visible, is_unit_visible, pack_unit_wire_flags,
     sanitize_building_for_viewer, sanitize_unit_for_viewer, CameraViewport, ClientDeltaEncoder,
-    ClientViewState, FilteredTickView, OmniscientTickView,
+    ClientViewState, FilteredTickView, OmniscientTickView, SIM_UNIT_FLAG_SUPPRESSED,
+    WIRE_UNIT_FLAG_SUPPRESSED,
 };
 pub use fow::{apply_fow_patch, compute_fow_patch, decode_fow_rle, encode_fow_rle, FowPatchRun};
 pub use lobby_json::{
-    compute_slot_team_id, normalize_map_type, ClientLobbyMsg, LobbyHumanInfo, LobbySlotView,
-    LobbySummary, ServerLobbyMsg, SlotAssignTarget, SlotOccupant, DEFAULT_MAP_TYPE,
-    MAX_LOBBY_JSON_BYTES, SUPPORTED_MAP_TYPES,
+    compute_slot_team_id, default_map_size_for_players, map_size_dimensions, map_size_from_dims,
+    normalize_map_size, normalize_map_type, ClientLobbyMsg, LobbyHumanInfo, LobbySlotView,
+    LobbySummary, ServerLobbyMsg, SlotAssignTarget, SlotOccupant, DEFAULT_MAP_DIM,
+    DEFAULT_MAP_SIZE, DEFAULT_MAP_TYPE, MAX_LOBBY_JSON_BYTES, SUPPORTED_MAP_SIZES,
+    SUPPORTED_MAP_TYPES,
 };
 pub use messages::{
     BuildingDelta, BuildingQueueState, ClientMessage, ClientRole, CreditPopupFxEvent,
@@ -68,7 +71,7 @@ mod tests {
             hull_heading: quantize_angle(0.75),
             turret_heading: quantize_angle(1.25),
             hp: quantize_hp(kind.max_hp()),
-            flags: (flags & 0xFFFF) as u16,
+            flags: pack_unit_wire_flags(flags),
             rocket_count: if kind == UnitKind::Helicopter { 8 } else { 0 },
         }
     }
@@ -263,6 +266,7 @@ mod tests {
                 map_seed: Some(4242),
                 team_count: Some(2),
                 map_type: Some(DEFAULT_MAP_TYPE.to_string()),
+                map_size: Some("large".to_string()),
             }),
             ClientMessage::lobby_json(&ClientLobbyMsg::RejoinMatch {
                 match_id: 7,
@@ -520,6 +524,9 @@ mod tests {
                     max_players: 8,
                     team_count: 2,
                     map_type: DEFAULT_MAP_TYPE.to_string(),
+                    map_size: "medium".to_string(),
+                    map_width: 256,
+                    map_height: 256,
                     in_progress: true,
                 }],
             }),
@@ -531,6 +538,9 @@ mod tests {
                 is_spectator: false,
                 map_seed: 4242,
                 map_type: DEFAULT_MAP_TYPE.to_string(),
+                map_size: "medium".to_string(),
+                map_width: 256,
+                map_height: 256,
                 reconnect_token: "18446744073709551615".to_string(),
             }),
             ServerMessage::Error {
@@ -1750,5 +1760,129 @@ mod tests {
         let legacy_decoded =
             ServerMessage::decode(legacy_bytes).expect("decode legacy MatchStart without team_count");
         assert_eq!(legacy_decoded, msg);
+    }
+
+    #[test]
+    fn lobby_json_map_size_helpers_and_legacy_backwards_compat() {
+        assert_eq!(default_map_size_for_players(2), "small");
+        assert_eq!(default_map_size_for_players(3), "medium");
+        assert_eq!(default_map_size_for_players(8), "medium");
+        assert_eq!(default_map_size_for_players(9), "large");
+        assert_eq!(default_map_size_for_players(16), "large");
+        assert_eq!(default_map_size_for_players(17), "huge");
+        assert_eq!(default_map_size_for_players(32), "huge");
+
+        assert_eq!(map_size_dimensions("small"), (192, 192));
+        assert_eq!(map_size_dimensions("medium"), (256, 256));
+        assert_eq!(map_size_dimensions("large"), (320, 320));
+        assert_eq!(map_size_dimensions("huge"), (384, 384));
+        assert_eq!(map_size_dimensions("unknown"), (256, 256));
+
+        assert_eq!(normalize_map_size(Some(" LARGE "), "small"), "large");
+        assert_eq!(normalize_map_size(None, "small"), "small");
+        assert_eq!(normalize_map_size(Some("bogus"), "huge"), "huge");
+
+        assert_eq!(map_size_from_dims(192, 192), "small");
+        assert_eq!(map_size_from_dims(256, 256), "medium");
+        assert_eq!(map_size_from_dims(320, 320), "large");
+        assert_eq!(map_size_from_dims(384, 384), "huge");
+
+        // Legacy JSON payloads omitting map_size/map_width/map_height must deserialize cleanly!
+        let legacy_create = r#"{"type":"create_match","match_name":"Old","max_players":4,"commander_name":"A"}"#;
+        let parsed_create = ClientLobbyMsg::from_json(legacy_create).expect("legacy create_match");
+        assert!(matches!(
+            parsed_create,
+            ClientLobbyMsg::CreateMatch { map_size: None, .. }
+        ));
+
+        let legacy_update = r#"{"type":"update_lobby_settings","team_count":2}"#;
+        let parsed_update =
+            ClientLobbyMsg::from_json(legacy_update).expect("legacy update_lobby_settings");
+        assert!(matches!(
+            parsed_update,
+            ClientLobbyMsg::UpdateLobbySettings { map_size: None, .. }
+        ));
+
+        let legacy_session = r#"{"type":"match_session","match_id":1,"match_name":"Old","player_id":0,"team_id":0,"map_seed":42,"reconnect_token":"99"}"#;
+        let parsed_session =
+            ServerLobbyMsg::from_json(legacy_session).expect("legacy match_session");
+        match parsed_session {
+            ServerLobbyMsg::MatchSession {
+                map_size,
+                map_width,
+                map_height,
+                ..
+            } => {
+                assert_eq!(map_size, "medium");
+                assert_eq!((map_width, map_height), (256, 256));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn suppression_flag_packs_and_replicates_for_friendly_and_visible_enemy() {
+        use rts_sim::types::{UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED};
+
+        // pack_unit_wire_flags strips client-local SELECTED and packs SUPPRESSED -> 0x0100
+        let packed_sel_only = pack_unit_wire_flags(UNIT_FLAG_ALIVE | UNIT_FLAG_SELECTED);
+        assert_eq!(packed_sel_only & WIRE_UNIT_FLAG_SUPPRESSED, 0);
+
+        let packed_sup =
+            pack_unit_wire_flags(UNIT_FLAG_ALIVE | UNIT_FLAG_SELECTED | SIM_UNIT_FLAG_SUPPRESSED);
+        assert_ne!(packed_sup & WIRE_UNIT_FLAG_SUPPRESSED, 0);
+
+        let (w, h) = (64u16, 64u16);
+        let fow = vec![FowState::Visible as u8; (w as usize) * (h as usize)];
+        let mut world = OmniscientTickView {
+            tick: 10,
+            map_width: w,
+            map_height: h,
+            units: vec![
+                make_unit(
+                    1,
+                    UnitKind::Infantry,
+                    0,
+                    20.0,
+                    20.0,
+                    UNIT_FLAG_ALIVE
+                        | UNIT_FLAG_HOLD_FIRE
+                        | UNIT_FLAG_LOF_BLOCKED
+                        | SIM_UNIT_FLAG_SUPPRESSED,
+                ),
+                make_unit(2, UnitKind::Tank, 1, 24.0, 20.0, UNIT_FLAG_ALIVE),
+            ],
+            ..Default::default()
+        };
+
+        // Baseline: Team 0 sees own unit suppressed; Team 1 sees visible Team 0 unit suppressed
+        // while Team 0's private HOLD_FIRE / LOF_BLOCKED flags remain strictly masked!
+        let mut enc0 = ClientDeltaEncoder::new(0, 0);
+        let mut enc1 = ClientDeltaEncoder::new(1, 1);
+        let mut view0 = ClientViewState::default();
+        let mut view1 = ClientViewState::default();
+        view0.apply_baseline(&enc0.build_baseline(&world, &fow)).unwrap();
+        view1.apply_baseline(&enc1.build_baseline(&world, &fow)).unwrap();
+
+        assert_ne!(view0.units[&1].flags & WIRE_UNIT_FLAG_SUPPRESSED, 0);
+        assert_eq!(view0.units[&2].flags & WIRE_UNIT_FLAG_SUPPRESSED, 0);
+        assert_ne!(view1.units[&1].flags & WIRE_UNIT_FLAG_SUPPRESSED, 0);
+        assert_eq!(view1.units[&1].flags & (UNIT_FLAG_HOLD_FIRE as u16), 0);
+        assert_eq!(view1.units[&1].flags & (UNIT_FLAG_LOF_BLOCKED as u16), 0);
+
+        // Delta: Unit 2 becomes suppressed and Unit 1 clears suppression
+        world.tick = 11;
+        world.units[0].flags = pack_unit_wire_flags(UNIT_FLAG_ALIVE | UNIT_FLAG_HOLD_FIRE);
+        world.units[1].flags = pack_unit_wire_flags(UNIT_FLAG_ALIVE | SIM_UNIT_FLAG_SUPPRESSED);
+
+        let d0 = enc0.build_delta(&world, &fow);
+        let d1 = enc1.build_delta(&world, &fow);
+        view0.apply_delta(&d0).unwrap();
+        view1.apply_delta(&d1).unwrap();
+
+        assert_eq!(view0.units[&1].flags & WIRE_UNIT_FLAG_SUPPRESSED, 0);
+        assert_ne!(view0.units[&2].flags & WIRE_UNIT_FLAG_SUPPRESSED, 0);
+        assert_eq!(view1.units[&1].flags & WIRE_UNIT_FLAG_SUPPRESSED, 0);
+        assert_ne!(view1.units[&2].flags & WIRE_UNIT_FLAG_SUPPRESSED, 0);
     }
 }

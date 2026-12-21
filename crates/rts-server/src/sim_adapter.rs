@@ -6,11 +6,12 @@
 use std::collections::BTreeMap;
 
 use rts_proto::{
-    quantize_angle, quantize_ballistic_vel, quantize_coord, quantize_height, quantize_hp,
-    quantize_radius, quantize_ratio, quantize_vel, BuildingQueueState, CreditPopupFxEvent,
-    FireBallisticEvent, FortifyMode, HoldFireMode, ImpactEvent, LobbyConfigData, MatchEndReason,
-    NetCommand, OmniscientTickView, PlayerEconomyState, PlayerMatchStats, QuantizedBuilding,
-    QuantizedScrap, QuantizedUnit, ShotFxEvent, TacticalAlertFxEvent, NET_CMD_FLAG_SHIFT_QUEUE,
+    pack_unit_wire_flags, quantize_angle, quantize_ballistic_vel, quantize_coord, quantize_height,
+    quantize_hp, quantize_radius, quantize_ratio, quantize_vel, BuildingQueueState,
+    CreditPopupFxEvent, FireBallisticEvent, FortifyMode, HoldFireMode, ImpactEvent,
+    LobbyConfigData, MatchEndReason, NetCommand, OmniscientTickView, PlayerEconomyState,
+    PlayerMatchStats, QuantizedBuilding, QuantizedScrap, QuantizedUnit, ShotFxEvent,
+    TacticalAlertFxEvent, NET_CMD_FLAG_SHIFT_QUEUE,
 };
 use rts_sim::types::{
     BuildingKind, MatchConfig, MatchStatus, PlayerCommand, PlayerSlotConfig, UnitKind,
@@ -371,7 +372,7 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
             hull_heading: quantize_angle(u.hull_heading[i]),
             turret_heading: quantize_angle(u.turret_heading[i]),
             hp: quantize_hp(u.hp[i]),
-            flags: (u.flags[i] & 0xFFFF) as u16,
+            flags: pack_unit_wire_flags(u.flags[i]),
             rocket_count: u.rocket_count[i],
         });
     }

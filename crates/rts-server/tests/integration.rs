@@ -731,6 +731,7 @@ async fn multi_match_concurrent_lobbies_max_matches_and_slot_reclamation() {
             map_seed: Some(101),
             team_count: Some(2),
             map_type: Some("Temperate River Town".to_string()),
+            map_size: None,
         },
     )
     .await;
@@ -765,6 +766,7 @@ async fn multi_match_concurrent_lobbies_max_matches_and_slot_reclamation() {
             map_seed: Some(202),
             team_count: Some(2),
             map_type: Some("Moated Town Island".to_string()),
+            map_size: None,
         },
     )
     .await;
@@ -790,6 +792,7 @@ async fn multi_match_concurrent_lobbies_max_matches_and_slot_reclamation() {
             map_seed: Some(303),
             team_count: Some(2),
             map_type: None,
+            map_size: None,
         },
     )
     .await;
@@ -850,6 +853,7 @@ async fn multi_match_concurrent_lobbies_max_matches_and_slot_reclamation() {
             map_seed: Some(303),
             team_count: Some(2),
             map_type: None,
+            map_size: None,
         },
     )
     .await;
@@ -904,6 +908,7 @@ async fn lobby_slot_swap_take_slot_spectate_unoccupied_omit_and_host_transfer() 
             map_seed: Some(777),
             team_count: Some(2),
             map_type: None,
+            map_size: None,
         },
     )
     .await;
@@ -931,6 +936,7 @@ async fn lobby_slot_swap_take_slot_spectate_unoccupied_omit_and_host_transfer() 
             map_seed: Some(888),
             team_count: Some(4),
             map_type: None,
+            map_size: None,
             match_name: None,
         },
     )
@@ -956,6 +962,7 @@ async fn lobby_slot_swap_take_slot_spectate_unoccupied_omit_and_host_transfer() 
             map_seed: None,
             team_count: Some(2),
             map_type: None,
+            map_size: None,
             match_name: None,
         },
     )
@@ -1188,6 +1195,7 @@ async fn lobby_slot_swap_take_slot_spectate_unoccupied_omit_and_host_transfer() 
     );
 }
 
+#[allow(dead_code)]
 struct MatchSessionInfo {
     match_id: u32,
     match_name: String,
@@ -1196,6 +1204,9 @@ struct MatchSessionInfo {
     is_spectator: bool,
     map_seed: u64,
     map_type: String,
+    map_size: String,
+    map_width: u16,
+    map_height: u16,
     reconnect_token: String,
 }
 
@@ -1220,6 +1231,9 @@ async fn recv_match_session_start_and_baseline(
                         is_spectator,
                         map_seed,
                         map_type,
+                        map_size,
+                        map_width,
+                        map_height,
                         reconnect_token,
                     } => {
                         assert!(
@@ -1234,6 +1248,9 @@ async fn recv_match_session_start_and_baseline(
                             is_spectator,
                             map_seed,
                             map_type,
+                            map_size,
+                            map_width,
+                            map_height,
                             reconnect_token,
                         });
                     }
@@ -1242,6 +1259,8 @@ async fn recv_match_session_start_and_baseline(
                 }
             }
             ServerMessage::MatchStart {
+                map_width,
+                map_height,
                 your_player_id,
                 your_team_id,
                 is_spectator,
@@ -1254,6 +1273,8 @@ async fn recv_match_session_start_and_baseline(
                 assert_eq!(s.player_id, your_player_id);
                 assert_eq!(s.team_id, your_team_id);
                 assert_eq!(s.is_spectator, is_spectator);
+                assert_eq!(s.map_width, map_width);
+                assert_eq!(s.map_height, map_height);
                 assert_eq!(s.reconnect_token, reconnect_token.to_string());
                 start_tok = reconnect_token;
                 got_start = true;
@@ -1306,6 +1327,7 @@ async fn rejoin_mid_match_units_hold_without_ai_takeover_and_live_commands_work(
             map_seed: Some(9090),
             team_count: Some(2),
             map_type: Some("Temperate River Town".to_string()),
+            map_size: None,
         },
     )
     .await;
@@ -1511,6 +1533,7 @@ async fn solo_human_disconnect_survives_grace_window_rejoins_and_supersedes_half
             map_seed: Some(4242),
             team_count: Some(2),
             map_type: None,
+            map_size: None,
         },
     )
     .await;
@@ -1635,6 +1658,7 @@ async fn empty_match_expires_after_grace_window_and_reclaims_max_matches_slot() 
             map_seed: Some(5050),
             team_count: Some(2),
             map_type: None,
+            map_size: None,
         },
     )
     .await;
@@ -1664,6 +1688,7 @@ async fn empty_match_expires_after_grace_window_and_reclaims_max_matches_slot() 
             map_seed: Some(6060),
             team_count: Some(2),
             map_type: None,
+            map_size: None,
         },
     )
     .await;
@@ -1724,6 +1749,7 @@ async fn empty_match_expires_after_grace_window_and_reclaims_max_matches_slot() 
             map_seed: Some(7070),
             team_count: Some(2),
             map_type: None,
+            map_size: None,
         },
     )
     .await;
@@ -1801,6 +1827,7 @@ async fn rejoin_match_error_cases_and_spectator_rejoin() {
             map_seed: Some(8080),
             team_count: Some(2),
             map_type: None,
+            map_size: None,
         },
     )
     .await;
@@ -1932,6 +1959,149 @@ async fn rejoin_match_error_cases_and_spectator_rejoin() {
             other => panic!("expected rejoin_failed after match ended, got {other:?}"),
         }
     }
+
+    let _ = server.shutdown().await;
+}
+
+#[tokio::test]
+async fn lobby_map_size_defaults_by_player_count_host_override_and_launch_small_and_large() {
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        tick_interval: Duration::from_millis(10),
+        max_matches: 6,
+        record_replay: false,
+        ..ServerConfig::default()
+    };
+
+    let server = GameServer::spawn(cfg).await.expect("spawn server");
+    let url = server.ws_url();
+
+    let (mut dir, _) = connect_async(&url).await.expect("connect dir");
+    let _ = recv_lobby_json(&mut dir).await;
+
+    // 1. Verify auto-default map_size across all 4 player-count brackets:
+    //    <=2 -> small (192), 3..=8 -> medium (256), 9..=16 -> large (320), 17..=32 -> huge (384)
+    let cases = [
+        (2u8, "small", 192u16),
+        (4u8, "medium", 256u16),
+        (12u8, "large", 320u16),
+        (20u8, "huge", 384u16),
+    ];
+    let mut host_streams = Vec::new();
+    let mut match_ids = Vec::new();
+    for (players, expected_size, expected_dim) in cases {
+        let (mut ws, _) = connect_async(&url).await.expect("connect host");
+        let _ = recv_lobby_json(&mut ws).await;
+        send_lobby_json(
+            &mut ws,
+            &ClientLobbyMsg::CreateMatch {
+                match_name: format!("Auto {players}p"),
+                max_players: players,
+                commander_name: format!("Host{players}"),
+                map_seed: Some(1000 + players as u64),
+                team_count: Some(2),
+                map_type: None,
+                map_size: None,
+            },
+        )
+        .await;
+        match recv_lobby_detail(&mut ws).await {
+            ServerLobbyMsg::LobbyDetail {
+                match_id,
+                map_size,
+                map_width,
+                map_height,
+                ..
+            } => {
+                assert_eq!(map_size, expected_size, "auto default for {players}p");
+                assert_eq!((map_width, map_height), (expected_dim, expected_dim));
+                match_ids.push(match_id);
+            }
+            other => panic!("expected LobbyDetail for {players}p, got {other:?}"),
+        }
+        host_streams.push(ws);
+    }
+
+    // Confirm lobby_list directory reports exact map_size/map_width/map_height for all 4 lobbies
+    send_lobby_json(&mut dir, &ClientLobbyMsg::ListLobbies).await;
+    let lobbies = loop {
+        if let ServerLobbyMsg::LobbyList { lobbies, .. } = recv_lobby_json(&mut dir).await {
+            if lobbies.len() == 4 {
+                break lobbies;
+            }
+        }
+    };
+    for (idx, (_, expected_size, expected_dim)) in cases.iter().enumerate() {
+        let entry = lobbies
+            .iter()
+            .find(|l| l.match_id == match_ids[idx])
+            .expect("lobby entry present");
+        assert_eq!(entry.map_size, *expected_size);
+        assert_eq!((entry.map_width, entry.map_height), (*expected_dim, *expected_dim));
+    }
+
+    // 2. Host of the 4p lobby overrides map_size: "medium" -> "large" (320x320) via update_lobby_settings
+    send_lobby_json(
+        &mut host_streams[1],
+        &ClientLobbyMsg::UpdateLobbySettings {
+            map_seed: None,
+            team_count: None,
+            map_type: None,
+            map_size: Some("large".to_string()),
+            match_name: None,
+        },
+    )
+    .await;
+    match recv_lobby_detail(&mut host_streams[1]).await {
+        ServerLobbyMsg::LobbyDetail {
+            map_size,
+            map_width,
+            map_height,
+            ..
+        } => {
+            assert_eq!(map_size, "large");
+            assert_eq!((map_width, map_height), (320, 320));
+        }
+        other => panic!("expected updated LobbyDetail, got {other:?}"),
+    }
+
+    // 3. Launch BOTH the Small (192x192) match (host_streams[0]) AND the overridden Large (320x320) match (host_streams[1])!
+    send_lobby_json(&mut host_streams[0], &ClientLobbyMsg::StartMatch).await;
+    send_lobby_json(&mut host_streams[1], &ClientLobbyMsg::StartMatch).await;
+
+    let (sess_small, _tok_s, mut view_small) =
+        recv_match_session_start_and_baseline(&mut host_streams[0]).await;
+    assert_eq!(sess_small.map_size, "small");
+    assert_eq!((sess_small.map_width, sess_small.map_height), (192, 192));
+    assert_eq!((view_small.map_width, view_small.map_height), (192, 192));
+    assert_eq!(view_small.fow_grid.len(), 192 * 192);
+    let world_small_dims = server
+        .with_match_world(match_ids[0], |w| (w.terrain.width, w.terrain.height))
+        .expect("small match world exists");
+    assert_eq!(world_small_dims, (192, 192));
+
+    let (sess_large, _tok_l, mut view_large) =
+        recv_match_session_start_and_baseline(&mut host_streams[1]).await;
+    assert_eq!(sess_large.map_size, "large");
+    assert_eq!((sess_large.map_width, sess_large.map_height), (320, 320));
+    assert_eq!((view_large.map_width, view_large.map_height), (320, 320));
+    assert_eq!(view_large.fow_grid.len(), 320 * 320);
+    let world_large_dims = server
+        .with_match_world(match_ids[1], |w| (w.terrain.width, w.terrain.height))
+        .expect("large match world exists");
+    assert_eq!(world_large_dims, (320, 320));
+
+    // Tick several live deltas on both sized matches cleanly
+    for _ in 0..5 {
+        if let ServerMessage::DeltaSnapshot(d) = recv_msg(&mut host_streams[0]).await {
+            view_small.apply_delta(&d).expect("apply small delta");
+        }
+        if let ServerMessage::DeltaSnapshot(d) = recv_msg(&mut host_streams[1]).await {
+            view_large.apply_delta(&d).expect("apply large delta");
+        }
+    }
+    assert!(view_small.tick >= 4);
+    assert!(view_large.tick >= 4);
 
     let _ = server.shutdown().await;
 }

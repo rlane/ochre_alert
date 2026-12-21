@@ -12,6 +12,84 @@ pub const DEFAULT_MAP_TYPE: &str = "Temperate River Town";
 /// Supported map type labels exposed in Host/Join lobbies.
 pub const SUPPORTED_MAP_TYPES: &[&str] = &["Temperate River Town", "Moated Town Island"];
 
+/// Default canonical map size tier (`256×256`).
+pub const DEFAULT_MAP_SIZE: &str = "medium";
+
+/// Default map width/height in tiles (`256`).
+pub const DEFAULT_MAP_DIM: u16 = 256;
+
+/// Supported canonical map size tiers exposed in Host/Join lobbies.
+pub const SUPPORTED_MAP_SIZES: &[&str] = &["small", "medium", "large", "huge"];
+
+fn default_map_size_string() -> String {
+    DEFAULT_MAP_SIZE.to_string()
+}
+
+const fn default_map_dim() -> u16 {
+    DEFAULT_MAP_DIM
+}
+
+/// Returns the auto-default canonical `map_size` tier for a given `max_players` count:
+/// - `<= 2` -> `"small"` (`192×192`)
+/// - `3..=8` -> `"medium"` (`256×256`)
+/// - `9..=16` -> `"large"` (`320×320`)
+/// - `17..=32` -> `"huge"` (`384×384`)
+pub const fn default_map_size_for_players(max_players: u8) -> &'static str {
+    if max_players <= 2 {
+        "small"
+    } else if max_players <= 8 {
+        "medium"
+    } else if max_players <= 16 {
+        "large"
+    } else {
+        "huge"
+    }
+}
+
+/// Maps a canonical `map_size` string (`"small" | "medium" | "large" | "huge"`) to `(width, height)`.
+pub fn map_size_dimensions(map_size: &str) -> (u16, u16) {
+    match map_size.trim().to_ascii_lowercase().as_str() {
+        "small" => (192, 192),
+        "large" => (320, 320),
+        "huge" => (384, 384),
+        _ => (256, 256),
+    }
+}
+
+/// Maps `(width, height)` back to the closest canonical `map_size` tier.
+pub const fn map_size_from_dims(width: u16, height: u16) -> &'static str {
+    let dim = if width < height { width } else { height };
+    if dim <= 208 {
+        "small"
+    } else if dim <= 288 {
+        "medium"
+    } else if dim <= 352 {
+        "large"
+    } else {
+        "huge"
+    }
+}
+
+/// Normalizes an incoming `map_size` string to one of `SUPPORTED_MAP_SIZES`,
+/// falling back to `fallback` (normalized) if omitted or unrecognized.
+pub fn normalize_map_size(raw: Option<&str>, fallback: &str) -> String {
+    if let Some(val) = raw {
+        let trimmed = val.trim();
+        for &supported in SUPPORTED_MAP_SIZES {
+            if trimmed.eq_ignore_ascii_case(supported) {
+                return supported.to_string();
+            }
+        }
+    }
+    let fb = fallback.trim();
+    for &supported in SUPPORTED_MAP_SIZES {
+        if fb.eq_ignore_ascii_case(supported) {
+            return supported.to_string();
+        }
+    }
+    DEFAULT_MAP_SIZE.to_string()
+}
+
 /// Computes a slot's balanced contiguous `team_id` given `(slot_index, max_players, team_count)`.
 ///
 /// Examples:
@@ -88,6 +166,12 @@ pub struct LobbySummary {
     pub max_players: u8,
     pub team_count: u8,
     pub map_type: String,
+    #[serde(default = "default_map_size_string")]
+    pub map_size: String,
+    #[serde(default = "default_map_dim")]
+    pub map_width: u16,
+    #[serde(default = "default_map_dim")]
+    pub map_height: u16,
     pub in_progress: bool,
 }
 
@@ -106,6 +190,8 @@ pub enum ClientLobbyMsg {
         team_count: Option<u8>,
         #[serde(default)]
         map_type: Option<String>,
+        #[serde(default)]
+        map_size: Option<String>,
     },
     JoinLobby {
         match_id: u32,
@@ -119,6 +205,8 @@ pub enum ClientLobbyMsg {
         team_count: Option<u8>,
         #[serde(default)]
         map_type: Option<String>,
+        #[serde(default)]
+        map_size: Option<String>,
         #[serde(default)]
         match_name: Option<String>,
     },
@@ -156,6 +244,12 @@ pub enum ServerLobbyMsg {
         map_seed: u64,
         team_count: u8,
         map_type: String,
+        #[serde(default = "default_map_size_string")]
+        map_size: String,
+        #[serde(default = "default_map_dim")]
+        map_width: u16,
+        #[serde(default = "default_map_dim")]
+        map_height: u16,
         max_players: u8,
         slots: Vec<LobbySlotView>,
         spectators: Vec<LobbyHumanInfo>,
@@ -175,6 +269,12 @@ pub enum ServerLobbyMsg {
         map_seed: u64,
         #[serde(default)]
         map_type: String,
+        #[serde(default = "default_map_size_string")]
+        map_size: String,
+        #[serde(default = "default_map_dim")]
+        map_width: u16,
+        #[serde(default = "default_map_dim")]
+        map_height: u16,
         reconnect_token: String,
     },
     LobbyError {

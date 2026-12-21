@@ -832,7 +832,8 @@ pub fn micro_engineers(
                         return false;
                     }
                     let dh2 = dist_sq(d.x, d.z, home_x, home_z);
-                    let max_r = if has_factory_now { 165.0 } else { 140.0 };
+                    let map_scale = (obs.map_width.min(obs.map_height) as f32 / 256.0).max(0.75);
+                    let max_r = (if has_factory_now { 165.0 } else { 140.0 }) * map_scale;
                     if dh2 > max_r * max_r {
                         return false;
                     }

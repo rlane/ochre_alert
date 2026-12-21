@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use rts_ai::{BotDifficulty, BotProfile, ManagedBot};
 use rts_proto::{
-    compute_slot_team_id, normalize_map_type, CameraViewport, ClientDeltaEncoder, ClientLobbyMsg,
+    compute_slot_team_id, default_map_size_for_players, map_size_dimensions, map_size_from_dims,
+    normalize_map_size, normalize_map_type, CameraViewport, ClientDeltaEncoder, ClientLobbyMsg,
     ClientMessage, ClientRole, ErrorCode, LobbyConfigData, LobbyHumanInfo, LobbySlotInfo,
     LobbySlotView, LobbySummary, NetCommand, PlayerRosterEntry, ServerLobbyMsg, ServerMessage,
     SlotAssignTarget, SlotOccupant, AUTO_TEAM, DEFAULT_MAP_TYPE, DEFAULT_TICK_HZ, MAX_PLAYERS,
@@ -497,6 +498,7 @@ struct MatchInstance {
     is_legacy: bool,
     match_name: String,
     map_type: String,
+    map_size: String,
     lobby: LobbyConfigData,
 
     // JSON Host/Join open-lobby state
@@ -527,11 +529,13 @@ struct MatchInstance {
 
 impl MatchInstance {
     fn new_legacy(default_lobby: LobbyConfigData, replay_output_path: Option<PathBuf>) -> Self {
+        let map_size = map_size_from_dims(default_lobby.map_width, default_lobby.map_height).to_string();
         Self {
             match_id: LEGACY_MATCH_ID,
             is_legacy: true,
             match_name: "Default Match".to_string(),
             map_type: DEFAULT_MAP_TYPE.to_string(),
+            map_size,
             lobby: default_lobby,
             lobby_slots: Vec::new(),
             lobby_humans: BTreeMap::new(),
@@ -561,12 +565,16 @@ impl MatchInstance {
         team_count: u8,
         map_seed: u64,
         map_type: String,
+        map_size: String,
         default_lobby: &LobbyConfigData,
     ) -> Self {
         let max_players = max_players.clamp(2, MAX_PLAYERS);
         let team_count = team_count.clamp(2, max_players.min(rts_sim::MAX_TEAMS as u8));
+        let (map_width, map_height) = map_size_dimensions(&map_size);
         let mut lobby = default_lobby.clone();
         lobby.map_seed = map_seed;
+        lobby.map_width = map_width;
+        lobby.map_height = map_height;
         lobby.max_players = max_players;
         lobby.team_count = team_count;
         lobby.ai_backfill = false;
@@ -598,6 +606,7 @@ impl MatchInstance {
             is_legacy: false,
             match_name,
             map_type,
+            map_size,
             lobby,
             lobby_slots,
             lobby_humans,
@@ -683,6 +692,9 @@ impl MatchInstance {
             max_players: self.lobby.max_players,
             team_count: self.lobby.team_count,
             map_type: self.map_type.clone(),
+            map_size: self.map_size.clone(),
+            map_width: self.lobby.map_width,
+            map_height: self.lobby.map_height,
             in_progress: self.match_started,
         }
     }
@@ -723,6 +735,9 @@ impl MatchInstance {
             map_seed: self.lobby.map_seed,
             team_count: self.lobby.team_count,
             map_type: self.map_type.clone(),
+            map_size: self.map_size.clone(),
+            map_width: self.lobby.map_width,
+            map_height: self.lobby.map_height,
             max_players: self.lobby.max_players,
             slots,
             spectators,
@@ -773,6 +788,9 @@ impl MatchInstance {
             is_spectator,
             map_seed: self.lobby.map_seed,
             map_type: self.map_type.clone(),
+            map_size: self.map_size.clone(),
+            map_width: self.lobby.map_width,
+            map_height: self.lobby.map_height,
             reconnect_token: reconnect_token.to_string(),
         })
     }
@@ -1446,6 +1464,7 @@ impl ServerCore {
                 map_seed,
                 team_count,
                 map_type,
+                map_size,
             } => {
                 self.handle_json_create_match(
                     conn_id,
@@ -1455,6 +1474,7 @@ impl ServerCore {
                     map_seed,
                     team_count,
                     map_type,
+                    map_size,
                 );
             }
             ClientLobbyMsg::JoinLobby {
@@ -1470,9 +1490,12 @@ impl ServerCore {
                 map_seed,
                 team_count,
                 map_type,
+                map_size,
                 match_name,
             } => {
-                self.handle_json_update_settings(conn_id, map_seed, team_count, map_type, match_name);
+                self.handle_json_update_settings(
+                    conn_id, map_seed, team_count, map_type, map_size, match_name,
+                );
             }
             ClientLobbyMsg::AssignSlot {
                 slot_index,
@@ -1532,6 +1555,7 @@ impl ServerCore {
         map_seed: Option<u64>,
         team_count: Option<u8>,
         map_type: Option<String>,
+        map_size: Option<String>,
     ) {
         // If already in a running match, reject; if in an open lobby, leave it cleanly first
         if let Some(ConnMembership::InMatch { match_id, .. }) =
@@ -1575,6 +1599,8 @@ impl ServerCore {
         let resolved_seed =
             map_seed.unwrap_or_else(|| (self.token_rng.next_u64() % 999_999_999) + 1);
         let resolved_map = normalize_map_type(map_type.as_deref());
+        let default_size = default_map_size_for_players(clamped_players);
+        let resolved_size = normalize_map_size(map_size.as_deref(), default_size);
 
         let m = MatchInstance::new_json_lobby(
             match_id,
@@ -1585,6 +1611,7 @@ impl ServerCore {
             clamped_teams,
             resolved_seed,
             resolved_map,
+            resolved_size,
             &self.config.default_lobby,
         );
         self.worlds
@@ -1731,6 +1758,7 @@ impl ServerCore {
         map_seed: Option<u64>,
         team_count: Option<u8>,
         map_type: Option<String>,
+        map_size: Option<String>,
         match_name: Option<String>,
     ) {
         let Some(match_id) = self.require_open_lobby_host(conn_id) else {
@@ -1750,6 +1778,13 @@ impl ServerCore {
         }
         if let Some(mt) = map_type {
             m.map_type = normalize_map_type(Some(&mt));
+        }
+        if let Some(ms) = map_size {
+            let normalized = normalize_map_size(Some(&ms), &m.map_size);
+            let (mw, mh) = map_size_dimensions(&normalized);
+            m.map_size = normalized;
+            m.lobby.map_width = mw;
+            m.lobby.map_height = mh;
         }
         if let Some(name) = match_name {
             let trimmed = name.trim();

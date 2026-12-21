@@ -8,7 +8,7 @@ use rts_sim::types::{
     BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_RUINED, BLDG_FLAG_SELECTED, BLDG_FLAG_UNDER_CONSTRUCTION,
     NEUTRAL_ID, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE,
     UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_REVEALED, UNIT_FLAG_SELECTED, UNIT_FLAG_SHOOTING,
-    UNIT_FLAG_STEALTH,
+    UNIT_FLAG_STEALTH, UNIT_FLAG_SUPPRESSED,
 };
 
 use crate::codec::ProtoError;
@@ -184,11 +184,35 @@ pub fn is_scrap_visible(
         == FowState::Visible as u8
 }
 
+/// Wire bit `0x0100` in [`QuantizedUnit::flags`] carrying `UNIT_FLAG_SUPPRESSED` (`0x0001_0000`).
+///
+/// Client-local `UNIT_FLAG_SELECTED` (`0x0100`) is never transmitted over the wire, so reusing
+/// bit `0x0100` preserves the 22-byte `QuantizedUnit` layout and `.oareplay` binary compatibility.
+/// Clients unpack wire bit `0x0100` back to ABI bit `0x0001_0000` before applying local selection.
+pub const WIRE_UNIT_FLAG_SUPPRESSED: u16 = 0x0100;
+
+/// Authoritative `rts-sim` ABI bit for `UNIT_FLAG_SUPPRESSED` (`0x0001_0000`).
+pub const SIM_UNIT_FLAG_SUPPRESSED: u32 = UNIT_FLAG_SUPPRESSED;
+
+/// Packs a 32-bit `rts-sim` unit flag word into the 16-bit wire [`QuantizedUnit::flags`] field.
+/// Strips client-local `UNIT_FLAG_SELECTED` (`0x0100`) and packs `UNIT_FLAG_SUPPRESSED`
+/// (`0x0001_0000`) into [`WIRE_UNIT_FLAG_SUPPRESSED`] (`0x0100`).
+#[inline]
+pub const fn pack_unit_wire_flags(sim_flags: u32) -> u16 {
+    let mut wire = ((sim_flags & 0xFFFF) as u16) & !(UNIT_FLAG_SELECTED as u16);
+    if (sim_flags & SIM_UNIT_FLAG_SUPPRESSED) != 0 {
+        wire |= WIRE_UNIT_FLAG_SUPPRESSED;
+    }
+    wire
+}
+
 /// Masks non-wire/secret fields on a unit before transmission to `viewer_team`.
+///
+/// Note: `UNIT_FLAG_SELECTED` is already stripped by [`pack_unit_wire_flags`], and wire bit
+/// `0x0100` carries [`WIRE_UNIT_FLAG_SUPPRESSED`] which is intentionally preserved for BOTH
+/// friendly and FoW-visible enemy units.
 #[inline]
 pub fn sanitize_unit_for_viewer(mut u: QuantizedUnit, viewer_team: u8) -> QuantizedUnit {
-    // Selection is client-local; never leak selection bits over the wire.
-    u.flags &= !(UNIT_FLAG_SELECTED as u16);
     // Strictly mask tactical/internal stance & docking flags from opposing teams under FoW.
     if viewer_team != OMNISCIENT_TEAM && u.team != viewer_team {
         u.flags &=

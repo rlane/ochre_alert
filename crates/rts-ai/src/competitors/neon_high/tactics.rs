@@ -1951,9 +1951,10 @@ pub fn micro_tanks(
                 .filter(|s| {
                     let d_home_sq = dist_sq(home_x, home_z, s.x, s.z);
                     let d_opp_sq = dist_sq(opp_x, opp_z, s.x, s.z);
+                    let home_safe_r = (obs.map_width.min(obs.map_height) as f32 * 0.41).max(78.0);
                     s.credit_value >= 180
                         && dist_sq(tank.x, tank.z, s.x, s.z) < 16.0 * 16.0
-                        && d_home_sq > 105.0 * 105.0
+                        && d_home_sq > home_safe_r * home_safe_r
                         && d_opp_sq < d_home_sq * 0.72
                         && obs.terrain.is_terrain_passable(UnitKind::Tank, s.x, s.z)
                         && !obs

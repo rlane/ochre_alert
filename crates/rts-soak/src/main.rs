@@ -214,6 +214,9 @@ async fn main() -> ExitCode {
     let mut total_parity = 0u64;
     let mut total_eng_respawns = 0u64;
     let mut total_fow_leaks = 0u64;
+    let mut total_bldg_dead = 0u64;
+    let mut total_civ_eject = 0u64;
+    let mut total_heli_reloads = 0u64;
     let mut worst_p99_ms = 0.0_f64;
 
     for scenario in &scenarios {
@@ -223,6 +226,9 @@ async fn main() -> ExitCode {
         total_parity += report.mechanics.baseline_parity_checks;
         total_eng_respawns += report.mechanics.engineer_auto_respawns;
         total_fow_leaks += report.fow_leak_count;
+        total_bldg_dead += report.mechanics.buildings_destroyed;
+        total_civ_eject += report.mechanics.civilian_collapse_ejections;
+        total_heli_reloads += report.mechanics.heli_manual_reloads;
         worst_p99_ms = worst_p99_ms.max(report.tick_latency.p99_ms);
 
         if !report.invariant_violations.is_empty() {
@@ -235,15 +241,33 @@ async fn main() -> ExitCode {
         println!();
     }
 
+    if scenarios.iter().any(|s| s.require_all_mechanics) {
+        if total_bldg_dead == 0 {
+            all_ok = false;
+            println!("  SUITE MECHANICS GAP: total buildings_destroyed == 0 across all matches");
+        }
+        if total_civ_eject == 0 {
+            all_ok = false;
+            println!("  SUITE MECHANICS GAP: total civilian_collapse_ejections == 0 across all matches");
+        }
+        if total_heli_reloads == 0 {
+            all_ok = false;
+            println!("  SUITE MECHANICS GAP: total heli_manual_reloads == 0 across all matches");
+        }
+    }
+
     println!(
-        "=== SUITE SUMMARY: matches={} | all_passed={} | worst_p99={:.2}ms | total_fow_leaks={} | reconnects={} (exact_parity={}) | eng_respawns={} ===",
+        "=== SUITE SUMMARY: matches={} | all_passed={} | worst_p99={:.2}ms | total_fow_leaks={} | reconnects={} (exact_parity={}) | eng_respawns={} | bldg_dead={} | civ_eject={} | heli_reloads={} ===",
         scenarios.len(),
         all_ok,
         worst_p99_ms,
         total_fow_leaks,
         total_reconnects,
         total_parity,
-        total_eng_respawns
+        total_eng_respawns,
+        total_bldg_dead,
+        total_civ_eject,
+        total_heli_reloads
     );
 
     if all_ok {
