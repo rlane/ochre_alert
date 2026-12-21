@@ -15,5 +15,5 @@ pub use replay::{
 };
 pub use server::{
     GameServer, ServerConfig, ServerHandle, ServerMetrics, ServerShutdownReport,
-    DEFAULT_MAX_MATCHES,
+    DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES,
 };

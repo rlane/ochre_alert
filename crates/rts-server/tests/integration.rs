@@ -8,7 +8,7 @@ use rts_proto::{
     NetCommand, PingKind, ServerLobbyMsg, ServerMessage, SlotAssignTarget, SlotOccupant, AUTO_TEAM,
     NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION,
 };
-use rts_server::{GameServer, ReplayReader, ServerConfig};
+use rts_server::{GameServer, ReplayReader, ServerConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS};
 use tokio::time::timeout;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
@@ -693,6 +693,7 @@ async fn multi_match_concurrent_lobbies_max_matches_and_slot_reclamation() {
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         tick_interval: Duration::from_millis(10),
         max_matches: 2,
+        empty_match_grace: Duration::from_millis(60),
         record_replay: false,
         ..ServerConfig::default()
     };
@@ -1185,4 +1186,752 @@ async fn lobby_slot_swap_take_slot_spectate_unoccupied_omit_and_host_transfer() 
             (3, 1, "sonnet_high".to_string()),
         ]
     );
+}
+
+struct MatchSessionInfo {
+    match_id: u32,
+    match_name: String,
+    player_id: u8,
+    team_id: u8,
+    is_spectator: bool,
+    map_seed: u64,
+    map_type: String,
+    reconnect_token: String,
+}
+
+async fn recv_match_session_start_and_baseline(
+    ws: &mut WsStream,
+) -> (MatchSessionInfo, u64, ClientViewState) {
+    let mut session: Option<MatchSessionInfo> = None;
+    let mut start_tok = 0u64;
+    let mut got_start = false;
+    let mut view = ClientViewState::default();
+
+    for _ in 0..32 {
+        match recv_raw_msg(ws).await {
+            ServerMessage::LobbyJson { json } => {
+                let parsed = ServerLobbyMsg::from_json(&json).expect("parse ServerLobbyMsg");
+                match parsed {
+                    ServerLobbyMsg::MatchSession {
+                        match_id,
+                        match_name,
+                        player_id,
+                        team_id,
+                        is_spectator,
+                        map_seed,
+                        map_type,
+                        reconnect_token,
+                    } => {
+                        assert!(
+                            !got_start,
+                            "match_session must be delivered before MatchStart"
+                        );
+                        session = Some(MatchSessionInfo {
+                            match_id,
+                            match_name,
+                            player_id,
+                            team_id,
+                            is_spectator,
+                            map_seed,
+                            map_type,
+                            reconnect_token,
+                        });
+                    }
+                    ServerLobbyMsg::LobbyList { .. } | ServerLobbyMsg::LobbyDetail { .. } => {}
+                    other => panic!("unexpected LobbyJson before baseline: {other:?}"),
+                }
+            }
+            ServerMessage::MatchStart {
+                your_player_id,
+                your_team_id,
+                is_spectator,
+                reconnect_token,
+                ..
+            } => {
+                let s = session
+                    .as_ref()
+                    .expect("expected match_session before MatchStart");
+                assert_eq!(s.player_id, your_player_id);
+                assert_eq!(s.team_id, your_team_id);
+                assert_eq!(s.is_spectator, is_spectator);
+                assert_eq!(s.reconnect_token, reconnect_token.to_string());
+                start_tok = reconnect_token;
+                got_start = true;
+            }
+            ServerMessage::FullBaselineSnapshot(base) => {
+                assert!(got_start, "expected MatchStart before FullBaselineSnapshot");
+                view.apply_baseline(&base).expect("apply baseline");
+                return (session.expect("match_session"), start_tok, view);
+            }
+            other => panic!("unexpected message before baseline: {other:?}"),
+        }
+    }
+    panic!("never received match_session + MatchStart + FullBaselineSnapshot");
+}
+
+#[tokio::test]
+async fn rejoin_mid_match_units_hold_without_ai_takeover_and_live_commands_work() {
+    assert_eq!(DEFAULT_EMPTY_MATCH_GRACE_SECS, 300);
+    assert_eq!(
+        ServerConfig::default().empty_match_grace,
+        Duration::from_secs(300)
+    );
+
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        tick_interval: Duration::from_millis(10),
+        max_matches: 4,
+        empty_match_grace: Duration::from_secs(300),
+        record_replay: false,
+        ..ServerConfig::default()
+    };
+
+    let server = GameServer::spawn(cfg).await.expect("spawn server");
+    let url = server.ws_url();
+
+    let (mut host, _) = connect_async(&url).await.expect("connect host");
+    let (mut p1, _) = connect_async(&url).await.expect("connect p1");
+    let (mut dir_obs, _) = connect_async(&url).await.expect("connect observer");
+    let _ = recv_lobby_json(&mut host).await;
+    let _ = recv_lobby_json(&mut p1).await;
+    let _ = recv_lobby_json(&mut dir_obs).await;
+
+    // Host creates a 4-player match and Joiner 1 joins
+    send_lobby_json(
+        &mut host,
+        &ClientLobbyMsg::CreateMatch {
+            match_name: "Rejoin Test".to_string(),
+            max_players: 4,
+            commander_name: "HostAlpha".to_string(),
+            map_seed: Some(9090),
+            team_count: Some(2),
+            map_type: Some("Temperate River Town".to_string()),
+        },
+    )
+    .await;
+    let match_id = match recv_lobby_detail(&mut host).await {
+        ServerLobbyMsg::LobbyDetail { match_id, .. } => match_id,
+        other => panic!("expected LobbyDetail, got {other:?}"),
+    };
+
+    send_lobby_json(
+        &mut p1,
+        &ClientLobbyMsg::JoinLobby {
+            match_id,
+            commander_name: "BravoHuman".to_string(),
+        },
+    )
+    .await;
+    let _ = recv_lobby_detail(&mut p1).await;
+    let _ = recv_lobby_detail(&mut host).await;
+
+    // Start match -> both humans get match_session + MatchStart + FullBaselineSnapshot
+    send_lobby_json(&mut host, &ClientLobbyMsg::StartMatch).await;
+
+    let (host_sess, _host_tok, mut _host_view) =
+        recv_match_session_start_and_baseline(&mut host).await;
+    let (p1_sess, p1_tok, p1_view) = recv_match_session_start_and_baseline(&mut p1).await;
+    assert_eq!(host_sess.match_id, match_id);
+    assert_eq!(host_sess.match_name, "Rejoin Test");
+    assert_eq!(host_sess.map_seed, 9090);
+    assert_eq!(host_sess.map_type, "Temperate River Town");
+    assert_eq!(p1_sess.match_id, match_id);
+    assert_eq!(p1_sess.player_id, 1);
+    assert_eq!(p1_sess.team_id, 0);
+    assert!(!p1_sess.is_spectator);
+    assert_ne!(p1_tok, 0);
+
+    // Record p1's unit positions before disconnect
+    let p1_units_before: Vec<(u32, f32, f32)> = server
+        .with_match_world(match_id, |w| {
+            (0..w.units.len())
+                .filter(|&i| w.units.owner[i] == p1_sess.player_id)
+                .map(|i| (w.units.ids[i], w.units.pos_x[i], w.units.pos_z[i]))
+                .collect()
+        })
+        .expect("match world active");
+    assert!(!p1_units_before.is_empty());
+    let first_p1_unit = p1_units_before[0].0;
+    let _ = p1_view;
+
+    // Player 1 disconnects mid-match!
+    drop(p1);
+
+    // Directory observer should see `in_progress: true`, `human_count: 1`, `disconnected_humans: 1`
+    let mut saw_disconnected_summary = false;
+    for _ in 0..16 {
+        send_lobby_json(&mut dir_obs, &ClientLobbyMsg::ListLobbies).await;
+        if let ServerLobbyMsg::LobbyList { lobbies, .. } = recv_lobby_json(&mut dir_obs).await {
+            if let Some(entry) = lobbies.iter().find(|l| l.match_id == match_id) {
+                if entry.in_progress && entry.human_count == 1 && entry.disconnected_humans == 1 {
+                    saw_disconnected_summary = true;
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(
+        saw_disconnected_summary,
+        "directory lobby_list must report in_progress=true, human_count=1, disconnected_humans=1"
+    );
+
+    // Let 25 ticks elapse while Player 1 is disconnected: units MUST stay alive & hold with NO AI takeover!
+    for _ in 0..25 {
+        let _ = recv_msg(&mut host).await;
+    }
+
+    let (p1_units_after, p1_orders_after) = server
+        .with_match_world(match_id, |w| {
+            let positions: Vec<(u32, f32, f32)> = (0..w.units.len())
+                .filter(|&i| w.units.owner[i] == p1_sess.player_id)
+                .map(|i| (w.units.ids[i], w.units.pos_x[i], w.units.pos_z[i]))
+                .collect();
+            let order_count: usize = (0..w.units.len())
+                .filter(|&i| w.units.owner[i] == p1_sess.player_id)
+                .map(|i| w.units.order_queue[i].len() + usize::from(w.units.has_manual_order[i] != 0))
+                .sum();
+            (positions, order_count)
+        })
+        .expect("match world still running");
+    assert_eq!(
+        p1_units_after.len(),
+        p1_units_before.len(),
+        "disconnected human units must remain alive"
+    );
+    assert_eq!(
+        p1_orders_after, 0,
+        "NO AI takeover: disconnected human units must receive zero autonomous AI orders"
+    );
+    for (before, after) in p1_units_before.iter().zip(p1_units_after.iter()) {
+        let dist = (before.1 - after.1).hypot(before.2 - after.2);
+        assert!(
+            dist < 1.5,
+            "disconnected human unit {} drifted {:.2} tiles while holding",
+            before.0,
+            dist
+        );
+    }
+
+    // Player 1 rejoins on a brand-new WebSocket using `0x0B rejoin_match`!
+    let (mut p1_rejoin, _) = connect_async(&url).await.expect("connect p1_rejoin");
+    let _ = recv_lobby_json(&mut p1_rejoin).await; // initial lobby_list
+    send_lobby_json(
+        &mut p1_rejoin,
+        &ClientLobbyMsg::RejoinMatch {
+            match_id,
+            reconnect_token: p1_sess.reconnect_token.clone(),
+            commander_name: Some("BravoHuman".to_string()),
+        },
+    )
+    .await;
+
+    let (rj_sess, rj_tok, mut rj_view) =
+        recv_match_session_start_and_baseline(&mut p1_rejoin).await;
+    assert_eq!(rj_sess.match_id, match_id);
+    assert_eq!(rj_sess.player_id, p1_sess.player_id);
+    assert_eq!(rj_sess.team_id, p1_sess.team_id);
+    assert_eq!(rj_tok, p1_tok);
+    assert!(
+        rj_view.units.contains_key(&first_p1_unit),
+        "rejoined baseline must include player 1's own units"
+    );
+    assert!(
+        rj_view.units.values().all(|u| u.team == p1_sess.team_id),
+        "rejoined baseline must preserve strict FoW isolation"
+    );
+
+    // Issue a live Move command after rejoin and verify the unit moves!
+    let (start_x, start_z) = (p1_units_after[0].1, p1_units_after[0].2);
+    let target_x = (start_x + 12.0).clamp(8.0, 248.0);
+    let target_z = (start_z + 12.0).clamp(8.0, 248.0);
+    send_msg(
+        &mut p1_rejoin,
+        &ClientMessage::PlayerCommand {
+            client_seq: 1,
+            flags: 0,
+            command: NetCommand::Move {
+                unit_ids: vec![first_p1_unit],
+                x: target_x,
+                z: target_z,
+            },
+        },
+    )
+    .await;
+
+    // Receive deltas and confirm movement
+    for _ in 0..25 {
+        if let ServerMessage::DeltaSnapshot(d) = recv_msg(&mut p1_rejoin).await {
+            rj_view.apply_delta(&d).expect("apply post-rejoin delta");
+        }
+    }
+
+    let moved_dist = server
+        .with_match_world(match_id, |w| {
+            let idx = w.units.index_of(first_p1_unit).expect("unit alive");
+            (w.units.pos_x[idx] - start_x).hypot(w.units.pos_z[idx] - start_z)
+        })
+        .expect("world running");
+    assert!(
+        moved_dist > 0.5,
+        "rejoined player must be able to command units live (moved {:.2} tiles)",
+        moved_dist
+    );
+
+    let report = server.shutdown().await;
+    assert_eq!(report.metrics.reconnects_completed, 1);
+}
+
+#[tokio::test]
+async fn solo_human_disconnect_survives_grace_window_rejoins_and_supersedes_half_open_socket() {
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        tick_interval: Duration::from_millis(10),
+        max_matches: 2,
+        empty_match_grace: Duration::from_secs(5),
+        record_replay: false,
+        ..ServerConfig::default()
+    };
+
+    let server = GameServer::spawn(cfg).await.expect("spawn server");
+    let url = server.ws_url();
+
+    let (mut host, _) = connect_async(&url).await.expect("connect host");
+    let (mut dir_obs, _) = connect_async(&url).await.expect("connect dir_obs");
+    let _ = recv_lobby_json(&mut host).await;
+    let _ = recv_lobby_json(&mut dir_obs).await;
+
+    // Solo human creates a 2-player match (1 human + 1 bot) and starts it
+    send_lobby_json(
+        &mut host,
+        &ClientLobbyMsg::CreateMatch {
+            match_name: "Solo Grace Test".to_string(),
+            max_players: 2,
+            commander_name: "SoloCmdr".to_string(),
+            map_seed: Some(4242),
+            team_count: Some(2),
+            map_type: None,
+        },
+    )
+    .await;
+    let match_id = match recv_lobby_detail(&mut host).await {
+        ServerLobbyMsg::LobbyDetail { match_id, .. } => match_id,
+        other => panic!("expected LobbyDetail, got {other:?}"),
+    };
+    send_lobby_json(&mut host, &ClientLobbyMsg::StartMatch).await;
+
+    let (sess, tok, _view) = recv_match_session_start_and_baseline(&mut host).await;
+    let _ = recv_msg(&mut host).await; // at least one delta
+
+    // Solo human disconnects -> 0 connected humans, but match MUST survive grace window!
+    drop(host);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    assert_eq!(
+        server.active_match_count(),
+        1,
+        "solo match must remain alive during empty-match grace window"
+    );
+
+    // Directory should list it as in_progress=true, human_count=0, disconnected_humans=1
+    send_lobby_json(&mut dir_obs, &ClientLobbyMsg::ListLobbies).await;
+    let mut found_empty_in_progress = false;
+    for _ in 0..8 {
+        if let ServerLobbyMsg::LobbyList { lobbies, .. } = recv_lobby_json(&mut dir_obs).await {
+            if let Some(entry) = lobbies.iter().find(|l| l.match_id == match_id) {
+                if entry.in_progress && entry.human_count == 0 && entry.disconnected_humans == 1 {
+                    found_empty_in_progress = true;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(
+        found_empty_in_progress,
+        "empty active match must stay visible in lobby_list with human_count=0, disconnected_humans=1"
+    );
+
+    // Solo human rejoins cleanly before grace expires!
+    let (mut ws2, _) = connect_async(&url).await.expect("connect ws2");
+    let _ = recv_lobby_json(&mut ws2).await;
+    send_lobby_json(
+        &mut ws2,
+        &ClientLobbyMsg::RejoinMatch {
+            match_id,
+            reconnect_token: sess.reconnect_token.clone(),
+            commander_name: Some("SoloCmdr".to_string()),
+        },
+    )
+    .await;
+    let (sess2, tok2, mut view2) = recv_match_session_start_and_baseline(&mut ws2).await;
+    assert_eq!(sess2.match_id, match_id);
+    assert_eq!(tok2, tok);
+    if let ServerMessage::DeltaSnapshot(d) = recv_msg(&mut ws2).await {
+        view2.apply_delta(&d).expect("apply ws2 delta");
+    }
+
+    // Now simulate lingering half-open socket: keep ws2 open, connect ws3 with same reconnect_token!
+    let (mut ws3, _) = connect_async(&url).await.expect("connect ws3");
+    let _ = recv_lobby_json(&mut ws3).await;
+    send_lobby_json(
+        &mut ws3,
+        &ClientLobbyMsg::RejoinMatch {
+            match_id,
+            reconnect_token: sess.reconnect_token.clone(),
+            commander_name: None,
+        },
+    )
+    .await;
+    let (sess3, tok3, mut view3) = recv_match_session_start_and_baseline(&mut ws3).await;
+    assert_eq!(sess3.match_id, match_id);
+    assert_eq!(tok3, tok);
+    if let ServerMessage::DeltaSnapshot(d) = recv_msg(&mut ws3).await {
+        view3.apply_delta(&d).expect("apply ws3 delta");
+    }
+
+    // Old socket ws2 MUST be cleanly closed by the server!
+    let ws2_closed = timeout(Duration::from_secs(2), async {
+        while let Some(item) = ws2.next().await {
+            match item {
+                Ok(Message::Close(_)) | Err(_) => return true,
+                _ => continue,
+            }
+        }
+        true
+    })
+    .await
+    .expect("ws2 should close promptly when superseded");
+    assert!(ws2_closed);
+
+    let report = server.shutdown().await;
+    assert_eq!(report.metrics.reconnects_completed, 2);
+}
+
+#[tokio::test]
+async fn empty_match_expires_after_grace_window_and_reclaims_max_matches_slot() {
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        tick_interval: Duration::from_millis(10),
+        max_matches: 1,
+        empty_match_grace: Duration::from_millis(220),
+        record_replay: false,
+        ..ServerConfig::default()
+    };
+
+    let server = GameServer::spawn(cfg).await.expect("spawn server");
+    let url = server.ws_url();
+
+    let (mut host, _) = connect_async(&url).await.expect("connect host");
+    let (mut waiter, _) = connect_async(&url).await.expect("connect waiter");
+    let _ = recv_lobby_json(&mut host).await;
+    let _ = recv_lobby_json(&mut waiter).await;
+
+    send_lobby_json(
+        &mut host,
+        &ClientLobbyMsg::CreateMatch {
+            match_name: "Grace Expiry Test".to_string(),
+            max_players: 2,
+            commander_name: "HostOne".to_string(),
+            map_seed: Some(5050),
+            team_count: Some(2),
+            map_type: None,
+        },
+    )
+    .await;
+    let match_id = match recv_lobby_detail(&mut host).await {
+        ServerLobbyMsg::LobbyDetail { match_id, .. } => match_id,
+        other => panic!("expected LobbyDetail, got {other:?}"),
+    };
+    send_lobby_json(&mut host, &ClientLobbyMsg::StartMatch).await;
+    let (sess, _tok, _view) = recv_match_session_start_and_baseline(&mut host).await;
+
+    // Disconnect the only human!
+    drop(host);
+
+    // Wait briefly (< grace window): match must STILL occupy the max_matches=1 slot!
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(
+        server.active_match_count(),
+        1,
+        "match must stay alive before empty_match_grace elapses"
+    );
+    send_lobby_json(
+        &mut waiter,
+        &ClientLobbyMsg::CreateMatch {
+            match_name: "Too Early".to_string(),
+            max_players: 2,
+            commander_name: "Waiter".to_string(),
+            map_seed: Some(6060),
+            team_count: Some(2),
+            map_type: None,
+        },
+    )
+    .await;
+    loop {
+        match recv_lobby_json(&mut waiter).await {
+            ServerLobbyMsg::LobbyList { .. } => continue,
+            ServerLobbyMsg::LobbyError { code, .. } => {
+                assert_eq!(code, "server_full");
+                break;
+            }
+            other => panic!("expected server_full during grace window, got {other:?}"),
+        }
+    }
+
+    // Wait past the 220ms grace window -> match expires & slot is reclaimed!
+    for _ in 0..40 {
+        if server.active_match_count() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        server.active_match_count(),
+        0,
+        "empty match must be destroyed once empty_match_grace expires"
+    );
+
+    // Rejoining the expired match must cleanly fail with `rejoin_failed`!
+    let (mut late, _) = connect_async(&url).await.expect("connect late");
+    let _ = recv_lobby_json(&mut late).await;
+    send_lobby_json(
+        &mut late,
+        &ClientLobbyMsg::RejoinMatch {
+            match_id,
+            reconnect_token: sess.reconnect_token,
+            commander_name: None,
+        },
+    )
+    .await;
+    loop {
+        match recv_lobby_json(&mut late).await {
+            ServerLobbyMsg::LobbyList { .. } => continue,
+            ServerLobbyMsg::LobbyError { code, .. } => {
+                assert_eq!(code, "rejoin_failed");
+                break;
+            }
+            other => panic!("expected rejoin_failed for expired match, got {other:?}"),
+        }
+    }
+
+    // Waiter can now create a brand-new match in the reclaimed slot!
+    send_lobby_json(
+        &mut waiter,
+        &ClientLobbyMsg::CreateMatch {
+            match_name: "Fresh Match After Grace".to_string(),
+            max_players: 2,
+            commander_name: "Waiter".to_string(),
+            map_seed: Some(7070),
+            team_count: Some(2),
+            map_type: None,
+        },
+    )
+    .await;
+    match recv_lobby_detail(&mut waiter).await {
+        ServerLobbyMsg::LobbyDetail {
+            match_name,
+            map_seed,
+            ..
+        } => {
+            assert_eq!(match_name, "Fresh Match After Grace");
+            assert_eq!(map_seed, 7070);
+        }
+        other => panic!("expected LobbyDetail after grace expiry, got {other:?}"),
+    }
+
+    let _ = server.shutdown().await;
+}
+
+#[tokio::test]
+async fn rejoin_match_error_cases_and_spectator_rejoin() {
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        tick_interval: Duration::from_millis(10),
+        max_matches: 4,
+        empty_match_grace: Duration::from_secs(60),
+        tick_limit: Some(40),
+        record_replay: false,
+        ..ServerConfig::default()
+    };
+
+    let server = GameServer::spawn(cfg).await.expect("spawn server");
+    let url = server.ws_url();
+
+    let (mut host, _) = connect_async(&url).await.expect("connect host");
+    let (mut spec, _) = connect_async(&url).await.expect("connect spec");
+    let (mut probe, _) = connect_async(&url).await.expect("connect probe");
+    let _ = recv_lobby_json(&mut host).await;
+    let _ = recv_lobby_json(&mut spec).await;
+    let _ = recv_lobby_json(&mut probe).await;
+
+    // 1. Invalid token format / zero token / nonexistent match -> rejoin_failed
+    for (mid, tok) in [
+        (1, "not-a-u64"),
+        (1, "0"),
+        (9999, "123456789"),
+    ] {
+        send_lobby_json(
+            &mut probe,
+            &ClientLobbyMsg::RejoinMatch {
+                match_id: mid,
+                reconnect_token: tok.to_string(),
+                commander_name: None,
+            },
+        )
+        .await;
+        loop {
+            match recv_lobby_json(&mut probe).await {
+                ServerLobbyMsg::LobbyList { .. } => continue,
+                ServerLobbyMsg::LobbyError { code, .. } => {
+                    assert_eq!(code, "rejoin_failed");
+                    break;
+                }
+                other => panic!("expected rejoin_failed for ({mid}, {tok}), got {other:?}"),
+            }
+        }
+    }
+
+    // Create a lobby, join spec and move spec to spectators
+    send_lobby_json(
+        &mut host,
+        &ClientLobbyMsg::CreateMatch {
+            match_name: "Spec & Error Test".to_string(),
+            max_players: 2,
+            commander_name: "HostTwo".to_string(),
+            map_seed: Some(8080),
+            team_count: Some(2),
+            map_type: None,
+        },
+    )
+    .await;
+    let match_id = match recv_lobby_detail(&mut host).await {
+        ServerLobbyMsg::LobbyDetail { match_id, .. } => match_id,
+        other => panic!("expected LobbyDetail, got {other:?}"),
+    };
+    send_lobby_json(
+        &mut spec,
+        &ClientLobbyMsg::JoinLobby {
+            match_id,
+            commander_name: "ObsOne".to_string(),
+        },
+    )
+    .await;
+    let _ = recv_lobby_detail(&mut spec).await;
+    let _ = recv_lobby_detail(&mut host).await;
+    send_lobby_json(&mut spec, &ClientLobbyMsg::Spectate).await;
+    let _ = recv_lobby_detail(&mut spec).await;
+    let _ = recv_lobby_detail(&mut host).await;
+    // Restore bot in slot 1 so we have 2 occupied teams
+    send_lobby_json(
+        &mut host,
+        &ClientLobbyMsg::AssignSlot {
+            slot_index: 1,
+            occupant: SlotAssignTarget::Bot {
+                profile: "standard".to_string(),
+            },
+        },
+    )
+    .await;
+    let _ = recv_lobby_detail(&mut host).await;
+    let _ = recv_lobby_detail(&mut spec).await;
+
+    // Rejoin before match starts -> rejoin_failed
+    send_lobby_json(
+        &mut probe,
+        &ClientLobbyMsg::RejoinMatch {
+            match_id,
+            reconnect_token: "123456789".to_string(),
+            commander_name: None,
+        },
+    )
+    .await;
+    loop {
+        match recv_lobby_json(&mut probe).await {
+            ServerLobbyMsg::LobbyList { .. } => continue,
+            ServerLobbyMsg::LobbyError { code, .. } => {
+                assert_eq!(code, "rejoin_failed");
+                break;
+            }
+            other => panic!("expected rejoin_failed before start, got {other:?}"),
+        }
+    }
+
+    // Start match!
+    send_lobby_json(&mut host, &ClientLobbyMsg::StartMatch).await;
+    let (host_sess, _htok, _hview) = recv_match_session_start_and_baseline(&mut host).await;
+    let (spec_sess, stok, _sview) = recv_match_session_start_and_baseline(&mut spec).await;
+    assert!(spec_sess.is_spectator);
+    assert_eq!(spec_sess.player_id, NO_PLAYER);
+    assert_eq!(spec_sess.team_id, OMNISCIENT_TEAM);
+    assert_ne!(stok, 0);
+
+    // Wrong token for active match -> rejoin_failed
+    send_lobby_json(
+        &mut probe,
+        &ClientLobbyMsg::RejoinMatch {
+            match_id,
+            reconnect_token: "4242424242".to_string(),
+            commander_name: None,
+        },
+    )
+    .await;
+    loop {
+        match recv_lobby_json(&mut probe).await {
+            ServerLobbyMsg::LobbyList { .. } => continue,
+            ServerLobbyMsg::LobbyError { code, .. } => {
+                assert_eq!(code, "rejoin_failed");
+                break;
+            }
+            other => panic!("expected rejoin_failed for wrong token, got {other:?}"),
+        }
+    }
+
+    // Spectator disconnects and rejoins cleanly via `rejoin_match`!
+    drop(spec);
+    let (mut spec2, _) = connect_async(&url).await.expect("connect spec2");
+    let _ = recv_lobby_json(&mut spec2).await;
+    send_lobby_json(
+        &mut spec2,
+        &ClientLobbyMsg::RejoinMatch {
+            match_id,
+            reconnect_token: spec_sess.reconnect_token.clone(),
+            commander_name: Some("ObsOne".to_string()),
+        },
+    )
+    .await;
+    let (spec2_sess, s2tok, spec2_view) = recv_match_session_start_and_baseline(&mut spec2).await;
+    assert!(spec2_sess.is_spectator);
+    assert_eq!(s2tok, stok);
+    assert!(spec2_view.units.values().any(|u| u.team == 0));
+    assert!(spec2_view.units.values().any(|u| u.team == 1));
+
+    // Wait for match to end at tick_limit (40 ticks) -> MatchEnded delivered & match removed
+    loop {
+        if matches!(recv_msg(&mut host).await, ServerMessage::MatchEnded { .. }) {
+            break;
+        }
+    }
+
+    // Rejoining an ended match must cleanly return `rejoin_failed`!
+    send_lobby_json(
+        &mut probe,
+        &ClientLobbyMsg::RejoinMatch {
+            match_id,
+            reconnect_token: host_sess.reconnect_token,
+            commander_name: None,
+        },
+    )
+    .await;
+    loop {
+        match recv_lobby_json(&mut probe).await {
+            ServerLobbyMsg::LobbyList { .. } => continue,
+            ServerLobbyMsg::LobbyError { code, .. } => {
+                assert_eq!(code, "rejoin_failed");
+                break;
+            }
+            other => panic!("expected rejoin_failed after match ended, got {other:?}"),
+        }
+    }
+
+    let _ = server.shutdown().await;
 }

@@ -192,7 +192,8 @@ Supported `"type"` values:
 - `"assign_slot"`: `{ "slot_index", "occupant": { "kind": "human", "client_id" } | { "kind": "bot", "profile" } | { "kind": "unoccupied" } }` — host-only; if chosen human is already in `old_slot`, swaps `slot_index` and `old_slot`; otherwise moves any displaced human to `spectators`.
 - `"take_slot"`: `{ "slot_index" }` — any human in lobby; swaps caller into an `unoccupied` or `bot`-occupied slot (never kicks another human).
 - `"spectate"`: `{}` — moves caller out of their slot (setting old slot to `"unoccupied"`) into `spectators`.
-- `"start_match"`: `{}` — host-only; spawns authoritative `World` using only non-`"unoccupied"` slots (preserving exact `team_id` and per-slot `BotProfile`), sends binary `0x82 MatchStart` + `0x83 FullBaselineSnapshot` to all players and spectators in that lobby, and ticks the match concurrently.
+- `"start_match"`: `{}` — host-only; spawns authoritative `World` using only non-`"unoccupied"` slots (preserving exact `team_id` and per-slot `BotProfile`), sends `0x8A match_session` + binary `0x82 MatchStart` + `0x83 FullBaselineSnapshot` to all players and spectators in that lobby, and ticks the match concurrently.
+- `"rejoin_match"`: `{ "match_id", "reconnect_token" (base-10 u64 string), "commander_name"? }` — validates that `match_id` is an active, non-ended match and `reconnect_token` matches a human player or spectator slot. Cleanly supersedes any lingering half-open socket for that token, cancels any active empty-match grace timer, re-sends `0x8A match_session` + `0x82 MatchStart` + FoW-accurate `0x83 FullBaselineSnapshot`, and resumes `0x84 DeltaSnapshot` streaming. Responds with `lobby_error` (`"rejoin_failed"`) if invalid, expired, or ended.
 
 ---
 
@@ -311,10 +312,11 @@ UTF-8 JSON control frame for the multi-match Host/Join lobby protocol.
 | `json` | `ByteBlob` | `u32` LE byte length (`<= 65536`) + UTF-8 JSON object with `"type"` discriminator |
 
 Supported `"type"` values:
-- `"lobby_list"`: `{ "max_matches", "active_matches", "lobbies": [{ "match_id", "match_name", "host_name", "human_count", "max_players", "team_count", "map_type", "in_progress" }] }` — sent immediately upon WebSocket connect and pushed whenever lobbies are created, updated, started, or closed.
+- `"lobby_list"`: `{ "max_matches", "active_matches", "lobbies": [{ "match_id", "match_name", "host_name", "human_count", "disconnected_humans", "max_players", "team_count", "map_type", "in_progress" }] }` — sent immediately upon WebSocket connect and pushed whenever lobbies are created, updated, started, joined/disconnected, or closed. Active in-progress matches remain listed (`in_progress: true`) with live `human_count` and `disconnected_humans` counts throughout the empty-match grace window so returning clients can rejoin cleanly.
 - `"lobby_detail"`: `{ "match_id", "match_name", "host_client_id", "your_client_id", "map_seed", "team_count", "map_type", "max_players", "slots": [{ "slot_index", "team_id", "occupant" }], "spectators": [{ "client_id", "name" }], "connected_humans": [{ "client_id", "name" }] }`.
 - `"lobby_left"`: `{ "match_id", "reason" }` — confirms the client left or the lobby closed.
-- `"lobby_error"`: `{ "code", "message" }` — structured lobby error (`"server_full"`, `"not_found"`, `"already_started"`, `"not_host"`, `"slot_taken"`, `"invalid_slot"`, `"invalid_request"`, `"cannot_start"`).
+- `"match_session"`: `{ "match_id", "match_name", "player_id", "team_id", "is_spectator", "map_seed", "map_type", "reconnect_token" }` — sent immediately before binary `0x82 MatchStart` on both initial match start and successful `rejoin_match`. `reconnect_token` is encoded as a decimal string to avoid JavaScript `2^53` integer precision loss.
+- `"lobby_error"`: `{ "code", "message" }` — structured lobby error (`"server_full"`, `"not_found"`, `"already_started"`, `"not_host"`, `"slot_taken"`, `"invalid_slot"`, `"invalid_request"`, `"cannot_start"`, `"rejoin_failed"`).
 
 ### `0x8F Error`
 | Field | Type | Description |
@@ -416,8 +418,10 @@ Supported `"type"` values:
 2. **Interest / Priority Tiers:**
    - **Tier 0 (Full 20 Hz):** All newly created/destroyed visible entities, all visible enemy entities, all friendly entities inside the client's `CameraInterest` bounds (+8-tile margin), and any entity actively shooting or taking HP/flag/rocket changes.
    - **Tier 1 (Reduced ~6.7 Hz, every 3rd tick):** Off-screen friendly units whose only change is routine movement. Unsent updates remain dirty until flushed so client state never drifts.
-3. **Mid-Match Reconnection:**
-   - On `JoinLobby` with a valid non-zero `reconnect_token`, the server rebinds the WebSocket to the existing player slot, sends `MatchStart` + `FullBaselineSnapshot` (containing current team FoW explored shroud + live vision + all visible entities + current credits/queues), and resumes `DeltaSnapshot` streaming without interrupting other players.
+3. **Mid-Match Reconnection & Empty-Match Grace Window:**
+   - When a human player disconnects mid-match, their `player_id` slot and all units/buildings remain alive in the authoritative `World` with **no AI takeover** (units hold/auto-defend until the player returns).
+   - When the last connected human disconnects from an active match, `rts-server` keeps the match alive for a configurable **5-minute grace window** (`--empty-match-grace-secs`, default `300s`). If any human rejoins before expiry, the grace timer cancels immediately; otherwise the match is destroyed and its `--max-matches` slot is reclaimed.
+   - Both JSON `0x0B rejoin_match` (`match_id` + decimal-string `reconnect_token`) and binary `0x01 JoinLobby` with a non-zero `u64` `reconnect_token` resolve the matching slot across active matches, cleanly supersede any lingering half-open socket, send `match_session` (`0x8A`, for JSON matches) + `MatchStart` (`0x82`) + `FullBaselineSnapshot` (`0x83`, containing current team FoW explored shroud + live vision + sticky `last_seen_civ` + all visible entities + current credits/queues), and resume `DeltaSnapshot` (`0x84`) streaming without interrupting other players.
 
 ---
 

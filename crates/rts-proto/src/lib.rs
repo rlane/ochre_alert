@@ -264,6 +264,11 @@ mod tests {
                 team_count: Some(2),
                 map_type: Some(DEFAULT_MAP_TYPE.to_string()),
             }),
+            ClientMessage::lobby_json(&ClientLobbyMsg::RejoinMatch {
+                match_id: 7,
+                reconnect_token: "18446744073709551615".to_string(),
+                commander_name: Some("IronBadger".to_string()),
+            }),
         ];
 
         for (seq, cmd) in all_cmds.into_iter().enumerate() {
@@ -511,11 +516,22 @@ mod tests {
                     match_name: "River Clash".to_string(),
                     host_name: "IronBadger".to_string(),
                     human_count: 1,
+                    disconnected_humans: 1,
                     max_players: 8,
                     team_count: 2,
                     map_type: DEFAULT_MAP_TYPE.to_string(),
-                    in_progress: false,
+                    in_progress: true,
                 }],
+            }),
+            ServerMessage::lobby_json(&ServerLobbyMsg::MatchSession {
+                match_id: 1,
+                match_name: "River Clash".to_string(),
+                player_id: 0,
+                team_id: 0,
+                is_spectator: false,
+                map_seed: 4242,
+                map_type: DEFAULT_MAP_TYPE.to_string(),
+                reconnect_token: "18446744073709551615".to_string(),
             }),
             ServerMessage::Error {
                 code: ErrorCode::InvalidToken,

@@ -83,6 +83,8 @@ pub struct LobbySummary {
     pub match_name: String,
     pub host_name: String,
     pub human_count: u8,
+    #[serde(default)]
+    pub disconnected_humans: u8,
     pub max_players: u8,
     pub team_count: u8,
     pub map_type: String,
@@ -129,6 +131,12 @@ pub enum ClientLobbyMsg {
     },
     Spectate,
     StartMatch,
+    RejoinMatch {
+        match_id: u32,
+        reconnect_token: String,
+        #[serde(default)]
+        commander_name: Option<String>,
+    },
 }
 
 /// Server -> Client lobby control message (`0x8A ServerLobbyJson`).
@@ -156,6 +164,18 @@ pub enum ServerLobbyMsg {
     LobbyLeft {
         match_id: u32,
         reason: String,
+    },
+    MatchSession {
+        match_id: u32,
+        match_name: String,
+        player_id: u8,
+        team_id: u8,
+        #[serde(default)]
+        is_spectator: bool,
+        map_seed: u64,
+        #[serde(default)]
+        map_type: String,
+        reconnect_token: String,
     },
     LobbyError {
         code: String,

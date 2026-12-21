@@ -45,6 +45,10 @@ const LEGACY_MATCH_ID: u32 = 0;
 /// Default maximum concurrent lobbies + active matches per server process.
 pub const DEFAULT_MAX_MATCHES: u32 = 8;
 
+/// Default grace period (in seconds) to keep an active match alive after the last
+/// connected human disconnects so players can rejoin seamlessly (`5 minutes`).
+pub const DEFAULT_EMPTY_MATCH_GRACE_SECS: u64 = 300;
+
 /// Configuration for spinning up an authoritative [`GameServer`].
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -54,6 +58,9 @@ pub struct ServerConfig {
     pub tick_interval: Duration,
     /// Maximum concurrent open lobbies + active running matches (default: `8`).
     pub max_matches: u32,
+    /// Grace window to keep an active in-progress match alive with 0 connected humans
+    /// before destroying it and reclaiming its `--max-matches` slot (default: `300s`).
+    pub empty_match_grace: Duration,
     /// Default lobby settings for legacy `0x01 JoinLobby` matches and baseline defaults.
     pub default_lobby: LobbyConfigData,
     /// Maximum concurrent spectator connections per match.
@@ -79,6 +86,7 @@ impl Default for ServerConfig {
             bind_addr: "127.0.0.1:8080".parse().expect("valid default bind addr"),
             tick_interval: Duration::from_millis(50),
             max_matches: DEFAULT_MAX_MATCHES,
+            empty_match_grace: Duration::from_secs(DEFAULT_EMPTY_MATCH_GRACE_SECS),
             default_lobby: LobbyConfigData::default(),
             max_spectators: 16,
             auto_start_when_full: false,
@@ -311,6 +319,7 @@ enum InboundEvent {
     Connected {
         conn_id: u64,
         out_tx: mpsc::Sender<Vec<u8>>,
+        close_tx: oneshot::Sender<()>,
     },
     Message {
         conn_id: u64,
@@ -339,9 +348,14 @@ async fn handle_ws_connection(
 
     let (mut ws_sink, mut ws_read) = ws_stream.split();
     let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(OUTBOUND_QUEUE_CAPACITY);
+    let (close_tx, mut close_rx) = oneshot::channel::<()>();
 
     if inbound_tx
-        .send(InboundEvent::Connected { conn_id, out_tx })
+        .send(InboundEvent::Connected {
+            conn_id,
+            out_tx,
+            close_tx,
+        })
         .is_err()
     {
         return;
@@ -356,27 +370,38 @@ async fn handle_ws_connection(
         let _ = ws_sink.close().await;
     });
 
-    while let Some(frame_res) = ws_read.next().await {
-        match frame_res {
-            Ok(Message::Binary(data)) => match ClientMessage::decode(&data) {
-                Ok(msg) => {
-                    if inbound_tx
-                        .send(InboundEvent::Message { conn_id, msg })
-                        .is_err()
-                    {
-                        break;
-                    }
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut close_rx => {
+                break;
+            }
+            frame_opt = ws_read.next() => {
+                let Some(frame_res) = frame_opt else {
+                    break;
+                };
+                match frame_res {
+                    Ok(Message::Binary(data)) => match ClientMessage::decode(&data) {
+                        Ok(msg) => {
+                            if inbound_tx
+                                .send(InboundEvent::Message { conn_id, msg })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(_) => {
+                            // Malformed frame: ignore safely so server remains resilient
+                        }
+                    },
+                    Ok(Message::Close(_)) => break,
+                    Ok(Message::Ping(_))
+                    | Ok(Message::Pong(_))
+                    | Ok(Message::Text(_))
+                    | Ok(Message::Frame(_)) => {}
+                    Err(_) => break,
                 }
-                Err(_) => {
-                    // Malformed frame: ignore safely so server remains resilient
-                }
-            },
-            Ok(Message::Close(_)) => break,
-            Ok(Message::Ping(_))
-            | Ok(Message::Pong(_))
-            | Ok(Message::Text(_))
-            | Ok(Message::Frame(_)) => {}
-            Err(_) => break,
+            }
         }
     }
 
@@ -430,9 +455,10 @@ struct PlayerSession {
 }
 
 struct SpectatorSession {
-    conn_id: u64,
+    conn_id: Option<u64>,
     name: String,
     view_team: u8,
+    reconnect_token: u64,
     encoder: ClientDeltaEncoder,
     needs_baseline: bool,
 }
@@ -455,6 +481,7 @@ enum ConnMembership {
 
 struct ConnectionHandle {
     out_tx: mpsc::Sender<Vec<u8>>,
+    close_tx: Option<oneshot::Sender<()>>,
     membership: ConnMembership,
     is_legacy: bool,
 }
@@ -483,10 +510,13 @@ struct MatchInstance {
 
     match_started: bool,
     match_ended: bool,
+    /// Instant when the last connected human disconnected from an active non-legacy match.
+    /// Cleared immediately if any human rejoins; expires after `ServerConfig::empty_match_grace`.
+    empty_since: Option<Instant>,
 
     // Active simulation runtime state
     players: Vec<PlayerSession>,
-    spectators: HashMap<u64, SpectatorSession>,
+    spectators: Vec<SpectatorSession>,
     bots: Vec<ManagedBot>,
     pending_commands: Vec<QueuedPlayerCommand>,
 
@@ -510,8 +540,9 @@ impl MatchInstance {
             legacy_host_player_id: None,
             match_started: false,
             match_ended: false,
+            empty_since: None,
             players: Vec::new(),
-            spectators: HashMap::new(),
+            spectators: Vec::new(),
             bots: Vec::new(),
             pending_commands: Vec::new(),
             world: Arc::new(RwLock::new(None)),
@@ -575,8 +606,9 @@ impl MatchInstance {
             legacy_host_player_id: None,
             match_started: false,
             match_ended: false,
+            empty_since: None,
             players: Vec::new(),
-            spectators: HashMap::new(),
+            spectators: Vec::new(),
             bots: Vec::new(),
             pending_commands: Vec::new(),
             world: Arc::new(RwLock::new(None)),
@@ -614,22 +646,40 @@ impl MatchInstance {
                     .map(|p| p.name.clone())
             })
             .unwrap_or_else(|| "Host".to_string());
-        let human_count = if self.match_started {
-            (self
+        let (human_count, disconnected_humans) = if self.match_started {
+            let connected = self
                 .players
                 .iter()
                 .filter(|p| !p.is_ai && p.conn_id.is_some())
                 .count()
-                + self.spectators.len())
-            .min(u8::MAX as usize) as u8
+                + self
+                    .spectators
+                    .iter()
+                    .filter(|s| s.conn_id.is_some())
+                    .count();
+            let disconnected = self
+                .players
+                .iter()
+                .filter(|p| !p.is_ai && p.conn_id.is_none())
+                .count()
+                + self
+                    .spectators
+                    .iter()
+                    .filter(|s| s.conn_id.is_none())
+                    .count();
+            (
+                connected.min(u8::MAX as usize) as u8,
+                disconnected.min(u8::MAX as usize) as u8,
+            )
         } else {
-            self.lobby_humans.len().min(u8::MAX as usize) as u8
+            (self.lobby_humans.len().min(u8::MAX as usize) as u8, 0)
         };
         LobbySummary {
             match_id: self.match_id,
             match_name: self.match_name.clone(),
             host_name,
             human_count,
+            disconnected_humans,
             max_players: self.lobby.max_players,
             team_count: self.lobby.team_count,
             map_type: self.map_type.clone(),
@@ -708,6 +758,25 @@ impl MatchInstance {
             .collect()
     }
 
+    fn make_match_session_msg(
+        &self,
+        player_id: u8,
+        team_id: u8,
+        is_spectator: bool,
+        reconnect_token: u64,
+    ) -> ServerMessage {
+        ServerMessage::lobby_json(&ServerLobbyMsg::MatchSession {
+            match_id: self.match_id,
+            match_name: self.match_name.clone(),
+            player_id,
+            team_id,
+            is_spectator,
+            map_seed: self.lobby.map_seed,
+            map_type: self.map_type.clone(),
+            reconnect_token: reconnect_token.to_string(),
+        })
+    }
+
     fn make_match_start_msg(
         &self,
         your_player_id: u8,
@@ -772,13 +841,17 @@ impl MatchInstance {
     }
 
     fn has_any_connected_human(&self) -> bool {
+        let connected_player = self.players.iter().any(|p| !p.is_ai && p.conn_id.is_some());
+        let connected_spec = self.spectators.iter().any(|s| s.conn_id.is_some());
         if self.match_started {
-            self.players.iter().any(|p| p.conn_id.is_some()) || !self.spectators.is_empty()
+            connected_player || connected_spec
         } else {
-            !self.lobby_humans.is_empty()
-                || self.players.iter().any(|p| p.conn_id.is_some())
-                || !self.spectators.is_empty()
+            !self.lobby_humans.is_empty() || connected_player || connected_spec
         }
+    }
+
+    fn connected_spectator_count(&self) -> usize {
+        self.spectators.iter().filter(|s| s.conn_id.is_some()).count()
     }
 
     fn all_connected_conns(&self) -> Vec<u64> {
@@ -789,8 +862,10 @@ impl MatchInstance {
                     out.push(cid);
                 }
             }
-            for &cid in self.spectators.keys() {
-                out.push(cid);
+            for s in &self.spectators {
+                if let Some(cid) = s.conn_id {
+                    out.push(cid);
+                }
             }
         } else {
             out.extend(self.lobby_humans.keys().copied());
@@ -801,9 +876,11 @@ impl MatchInstance {
                     }
                 }
             }
-            for &cid in self.spectators.keys() {
-                if !out.contains(&cid) {
-                    out.push(cid);
+            for s in &self.spectators {
+                if let Some(cid) = s.conn_id {
+                    if !out.contains(&cid) {
+                        out.push(cid);
+                    }
                 }
             }
         }
@@ -873,12 +950,20 @@ impl ServerCore {
         loop {
             let tok = self.token_rng.next_u64();
             if tok != 0
-                && self
-                    .matches
-                    .values()
-                    .all(|m| m.players.iter().all(|p| p.reconnect_token != tok))
+                && self.matches.values().all(|m| {
+                    m.players.iter().all(|p| p.reconnect_token != tok)
+                        && m.spectators.iter().all(|s| s.reconnect_token != tok)
+                })
             {
                 return tok;
+            }
+        }
+    }
+
+    fn supersede_conn(&mut self, old_conn_id: u64) {
+        if let Some(mut old) = self.connections.remove(&old_conn_id) {
+            if let Some(close_tx) = old.close_tx.take() {
+                let _ = close_tx.send(());
             }
         }
     }
@@ -999,16 +1084,21 @@ impl ServerCore {
 
     fn handle_inbound(&mut self, event: InboundEvent) {
         match event {
-            InboundEvent::Connected { conn_id, out_tx } => {
+            InboundEvent::Connected {
+                conn_id,
+                out_tx,
+                close_tx,
+            } => {
                 self.connections.insert(
                     conn_id,
                     ConnectionHandle {
                         out_tx,
+                        close_tx: Some(close_tx),
                         membership: ConnMembership::Directory,
                         is_legacy: false,
                     },
                 );
-                // Immediately push live open lobbies directory to every newly connected client
+                // Immediately push live open & active lobbies directory to every newly connected client
                 let list_msg = ServerMessage::lobby_json(&self.build_lobby_list_msg());
                 let _ = self.send_to_conn(conn_id, &list_msg, None);
             }
@@ -1054,7 +1144,8 @@ impl ServerCore {
                 }
                 broadcast_dir = true;
             } else {
-                // Running match OR legacy lobby disconnect
+                // Running match OR legacy lobby disconnect:
+                // NEVER spawn AI takeover for disconnected humans; units hold/auto-defend until rejoin!
                 match role {
                     MatchConnRole::Player(pid) => {
                         if let Some(slot) = m.players.iter_mut().find(|p| p.player_id == pid) {
@@ -1067,13 +1158,25 @@ impl ServerCore {
                         }
                     }
                     MatchConnRole::Spectator => {
-                        m.spectators.remove(&conn_id);
+                        if let Some(pos) =
+                            m.spectators.iter().position(|s| s.conn_id == Some(conn_id))
+                        {
+                            if m.spectators[pos].reconnect_token != 0 && m.match_started {
+                                m.spectators[pos].conn_id = None;
+                            } else {
+                                m.spectators.remove(pos);
+                            }
+                        }
                     }
                     MatchConnRole::LobbyMember => {}
                 }
                 if !m.is_legacy {
                     if !m.has_any_connected_human() {
-                        should_remove_match = true;
+                        if self.config.empty_match_grace.is_zero() || m.match_ended {
+                            should_remove_match = true;
+                        } else if m.empty_since.is_none() {
+                            m.empty_since = Some(Instant::now());
+                        }
                     }
                     broadcast_dir = true;
                 }
@@ -1228,7 +1331,9 @@ impl ServerCore {
                                 }
                             }
                             MatchConnRole::Spectator => {
-                                if let Some(s) = m.spectators.get_mut(&conn_id) {
+                                if let Some(s) =
+                                    m.spectators.iter_mut().find(|s| s.conn_id == Some(conn_id))
+                                {
                                     s.encoder.camera = vp;
                                 }
                             }
@@ -1249,7 +1354,9 @@ impl ServerCore {
                                 }
                             }
                             MatchConnRole::Spectator => {
-                                if let Some(s) = m.spectators.get_mut(&conn_id) {
+                                if let Some(s) =
+                                    m.spectators.iter_mut().find(|s| s.conn_id == Some(conn_id))
+                                {
                                     s.encoder.acked_tick = s.encoder.acked_tick.max(ack_tick);
                                 }
                             }
@@ -1296,7 +1403,9 @@ impl ServerCore {
                     return;
                 }
                 let started = m.match_started;
-                if let Some(spec) = m.spectators.get_mut(&conn_id) {
+                if let Some(spec) =
+                    m.spectators.iter_mut().find(|s| s.conn_id == Some(conn_id))
+                {
                     spec.view_team = team_id;
                     spec.encoder.set_viewer_team(team_id);
                     spec.needs_baseline = true;
@@ -1380,7 +1489,37 @@ impl ServerCore {
             ClientLobbyMsg::StartMatch => {
                 self.handle_json_start_match(conn_id);
             }
+            ClientLobbyMsg::RejoinMatch {
+                match_id,
+                reconnect_token,
+                commander_name,
+            } => {
+                self.handle_json_rejoin_match(conn_id, match_id, reconnect_token, commander_name);
+            }
         }
+    }
+
+    fn reap_expired_empty_matches(&mut self) -> bool {
+        let grace = self.config.empty_match_grace;
+        let expired_empty: Vec<u32> = self
+            .matches
+            .iter()
+            .filter(|(_, m)| {
+                !m.is_legacy
+                    && m.match_started
+                    && !m.match_ended
+                    && !m.has_any_connected_human()
+                    && m.empty_since.is_some_and(|since| since.elapsed() >= grace)
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        if expired_empty.is_empty() {
+            return false;
+        }
+        for match_id in expired_empty {
+            self.remove_match(match_id);
+        }
+        true
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1405,8 +1544,14 @@ impl ServerCore {
             self.handle_json_leave_lobby(conn_id, false);
         }
 
+        // Reap any empty matches whose grace window has already elapsed before checking max_matches
+        let reaped = self.reap_expired_empty_matches();
+
         let max_matches = self.config.max_matches.max(1) as usize;
         if self.matches.len() >= max_matches {
+            if reaped {
+                self.broadcast_lobby_list_to_directory();
+            }
             self.send_lobby_error(
                 conn_id,
                 "server_full",
@@ -1817,10 +1962,14 @@ impl ServerCore {
             (occupied, specs, m.lobby.clone(), m.map_type.clone())
         };
 
-        // Allocate reconnect tokens upfront
+        // Allocate reconnect tokens upfront for all occupied slots AND spectators
         let mut tokens = Vec::with_capacity(occupied_entries.len());
         for _ in 0..occupied_entries.len() {
             tokens.push(self.alloc_token());
+        }
+        let mut spec_tokens = Vec::with_capacity(spectators_list.len());
+        for _ in 0..spectators_list.len() {
+            spec_tokens.push(self.alloc_token());
         }
 
         // Build active PlayerSessions & SpectatorSessions omitting all Unoccupied slots
@@ -1862,19 +2011,17 @@ impl ServerCore {
             }
         }
 
-        let mut spectators = HashMap::new();
-        for (cid, name) in spectators_list {
+        let mut spectators = Vec::with_capacity(spectators_list.len());
+        for ((cid, name), spec_tok) in spectators_list.into_iter().zip(spec_tokens) {
             conn_role_updates.push((cid, MatchConnRole::Spectator));
-            spectators.insert(
-                cid,
-                SpectatorSession {
-                    conn_id: cid,
-                    name,
-                    view_team: OMNISCIENT_TEAM,
-                    encoder: ClientDeltaEncoder::new(NO_PLAYER, OMNISCIENT_TEAM),
-                    needs_baseline: true,
-                },
-            );
+            spectators.push(SpectatorSession {
+                conn_id: Some(cid),
+                name,
+                view_team: OMNISCIENT_TEAM,
+                reconnect_token: spec_tok,
+                encoder: ClientDeltaEncoder::new(NO_PLAYER, OMNISCIENT_TEAM),
+                needs_baseline: true,
+            });
         }
 
         for (cid, role) in conn_role_updates {
@@ -1896,6 +2043,157 @@ impl ServerCore {
         }
         self.finalize_match_start(match_id, difficulty, biome);
         self.broadcast_lobby_list_to_directory();
+    }
+
+    fn handle_json_rejoin_match(
+        &mut self,
+        conn_id: u64,
+        match_id: u32,
+        reconnect_token_str: String,
+        _commander_name: Option<String>,
+    ) {
+        let Ok(token) = reconnect_token_str.trim().parse::<u64>() else {
+            self.send_lobby_error(conn_id, "rejoin_failed", "invalid reconnect token");
+            return;
+        };
+        if token == 0 {
+            self.send_lobby_error(conn_id, "rejoin_failed", "invalid reconnect token");
+            return;
+        }
+
+        // Reject if caller is already actively connected to a running match
+        let leave_open_lobby = match self.connections.get(&conn_id).map(|c| c.membership) {
+            Some(ConnMembership::InMatch {
+                match_id: cur_id, ..
+            }) => {
+                if self.matches.get(&cur_id).is_some_and(|m| m.match_started) {
+                    self.send_lobby_error(
+                        conn_id,
+                        "rejoin_failed",
+                        "already connected to an active match",
+                    );
+                    return;
+                }
+                true
+            }
+            _ => false,
+        };
+
+        enum RejoinTarget {
+            Player(usize),
+            Spectator(usize),
+        }
+
+        let target = {
+            let Some(m) = self.matches.get(&match_id) else {
+                self.send_lobby_error(
+                    conn_id,
+                    "rejoin_failed",
+                    "match no longer exists or has expired",
+                );
+                return;
+            };
+            if !m.match_started {
+                self.send_lobby_error(conn_id, "rejoin_failed", "match has not started yet");
+                return;
+            }
+            if m.match_ended {
+                self.send_lobby_error(conn_id, "rejoin_failed", "match has already ended");
+                return;
+            }
+            if let Some(idx) = m
+                .players
+                .iter()
+                .position(|p| !p.is_ai && p.reconnect_token == token)
+            {
+                RejoinTarget::Player(idx)
+            } else if let Some(idx) = m
+                .spectators
+                .iter()
+                .position(|s| s.reconnect_token == token)
+            {
+                RejoinTarget::Spectator(idx)
+            } else {
+                self.send_lobby_error(
+                    conn_id,
+                    "rejoin_failed",
+                    "invalid reconnect token for this match",
+                );
+                return;
+            }
+        };
+
+        // Only leave an open lobby AFTER validating the rejoin target & token
+        if leave_open_lobby {
+            self.handle_json_leave_lobby(conn_id, false);
+        }
+
+        let (old_conn, role, player_id_opt, session_msg, start_msg, is_legacy) = {
+            let m = self.matches.get_mut(&match_id).expect("match exists");
+            // Cancel any active empty-match grace timer immediately!
+            m.empty_since = None;
+            let is_legacy = m.is_legacy;
+            match target {
+                RejoinTarget::Player(idx) => {
+                    let old_conn = m.players[idx].conn_id;
+                    let pid = m.players[idx].player_id;
+                    let tid = m.players[idx].team_id;
+                    m.players[idx].conn_id = Some(conn_id);
+                    m.players[idx].encoder.reset_for_reconnect();
+                    m.players[idx].needs_baseline = true;
+                    let session_msg = m.make_match_session_msg(pid, tid, false, token);
+                    let start_msg = m.make_match_start_msg(pid, tid, false, token);
+                    (
+                        old_conn,
+                        MatchConnRole::Player(pid),
+                        Some(pid),
+                        session_msg,
+                        start_msg,
+                        is_legacy,
+                    )
+                }
+                RejoinTarget::Spectator(idx) => {
+                    let old_conn = m.spectators[idx].conn_id;
+                    let view_team = m.spectators[idx].view_team;
+                    m.spectators[idx].conn_id = Some(conn_id);
+                    m.spectators[idx].encoder.reset_for_reconnect();
+                    m.spectators[idx].needs_baseline = true;
+                    let session_msg = m.make_match_session_msg(NO_PLAYER, view_team, true, token);
+                    let start_msg = m.make_match_start_msg(NO_PLAYER, view_team, true, token);
+                    (
+                        old_conn,
+                        MatchConnRole::Spectator,
+                        None,
+                        session_msg,
+                        start_msg,
+                        is_legacy,
+                    )
+                }
+            }
+        };
+
+        if let Some(old_id) = old_conn {
+            if old_id != conn_id {
+                self.supersede_conn(old_id);
+            }
+        }
+        if let Some(conn) = self.connections.get_mut(&conn_id) {
+            conn.membership = ConnMembership::InMatch { match_id, role };
+        }
+        self.metrics.lock().expect("metrics").reconnects_completed += 1;
+        self.update_connection_counts();
+
+        // Deliver exact rejoin sequence: 0x8A match_session -> 0x82 MatchStart -> 0x83 FullBaselineSnapshot
+        let _ = self.send_to_conn(conn_id, &session_msg, player_id_opt);
+        let _ = self.send_to_conn(conn_id, &start_msg, player_id_opt);
+        match player_id_opt {
+            Some(pid) => self.send_single_player_baseline(match_id, pid),
+            None => self.send_single_spectator_baseline(match_id, conn_id),
+        }
+
+        if !is_legacy {
+            self.broadcast_lobby_list_to_directory();
+        }
     }
 
     fn require_open_lobby_member(&self, conn_id: u64) -> Option<u32> {
@@ -1930,7 +2228,7 @@ impl ServerCore {
         let lobbies: Vec<LobbySummary> = self
             .matches
             .values()
-            .filter(|m| !m.is_legacy)
+            .filter(|m| !m.is_legacy && !m.match_ended)
             .map(MatchInstance::summary)
             .collect();
         ServerLobbyMsg::LobbyList {
@@ -2003,57 +2301,134 @@ impl ServerCore {
 
         // 1. Mid-match / lobby reconnect path (works across ALL active matches!)
         if reconnect_token != 0 {
-            let found = self.matches.iter().find_map(|(&mid, m)| {
+            let found_player = self.matches.iter().find_map(|(&mid, m)| {
+                if m.match_ended {
+                    return None;
+                }
                 m.players
                     .iter()
                     .position(|p| p.reconnect_token == reconnect_token && !p.is_ai)
                     .map(|idx| (mid, idx))
             });
-            let Some((match_id, idx)) = found else {
+            let found_spec = if found_player.is_none() {
+                self.matches.iter().find_map(|(&mid, m)| {
+                    if m.match_ended {
+                        return None;
+                    }
+                    m.spectators
+                        .iter()
+                        .position(|s| s.reconnect_token == reconnect_token)
+                        .map(|idx| (mid, idx))
+                })
+            } else {
+                None
+            };
+
+            if let Some((match_id, idx)) = found_player {
+                let (old_conn, pid, started, is_legacy, session_msg, start_msg) = {
+                    let m = self.matches.get_mut(&match_id).expect("match exists");
+                    m.empty_since = None;
+                    let old_conn = m.players[idx].conn_id;
+                    let pid = m.players[idx].player_id;
+                    let tid = m.players[idx].team_id;
+                    m.players[idx].conn_id = Some(conn_id);
+                    m.players[idx].encoder.reset_for_reconnect();
+                    m.players[idx].needs_baseline = true;
+                    let session_msg = if m.match_started && !m.is_legacy {
+                        Some(m.make_match_session_msg(pid, tid, false, reconnect_token))
+                    } else {
+                        None
+                    };
+                    let start_msg = if m.match_started {
+                        Some(m.make_match_start_msg(pid, tid, false, reconnect_token))
+                    } else {
+                        None
+                    };
+                    (old_conn, pid, m.match_started, m.is_legacy, session_msg, start_msg)
+                };
+
+                if let Some(old_id) = old_conn {
+                    if old_id != conn_id {
+                        self.supersede_conn(old_id);
+                    }
+                }
+                if let Some(conn) = self.connections.get_mut(&conn_id) {
+                    conn.membership = ConnMembership::InMatch {
+                        match_id,
+                        role: MatchConnRole::Player(pid),
+                    };
+                }
+                self.metrics.lock().expect("metrics").reconnects_completed += 1;
+                self.update_connection_counts();
+
+                if started {
+                    if let Some(msg) = session_msg {
+                        let _ = self.send_to_conn(conn_id, &msg, Some(pid));
+                    }
+                    if let Some(msg) = start_msg {
+                        let _ = self.send_to_conn(conn_id, &msg, Some(pid));
+                    }
+                    self.send_single_player_baseline(match_id, pid);
+                    if !is_legacy {
+                        self.broadcast_lobby_list_to_directory();
+                    }
+                } else {
+                    self.broadcast_legacy_lobby_state(match_id);
+                }
+                return;
+            } else if let Some((match_id, idx)) = found_spec {
+                let (old_conn, started, is_legacy, session_msg, start_msg) = {
+                    let m = self.matches.get_mut(&match_id).expect("match exists");
+                    m.empty_since = None;
+                    let old_conn = m.spectators[idx].conn_id;
+                    let view_team = m.spectators[idx].view_team;
+                    m.spectators[idx].conn_id = Some(conn_id);
+                    m.spectators[idx].encoder.reset_for_reconnect();
+                    m.spectators[idx].needs_baseline = true;
+                    let session_msg = if m.match_started && !m.is_legacy {
+                        Some(m.make_match_session_msg(NO_PLAYER, view_team, true, reconnect_token))
+                    } else {
+                        None
+                    };
+                    let start_msg = if m.match_started {
+                        Some(m.make_match_start_msg(NO_PLAYER, view_team, true, reconnect_token))
+                    } else {
+                        None
+                    };
+                    (old_conn, m.match_started, m.is_legacy, session_msg, start_msg)
+                };
+
+                if let Some(old_id) = old_conn {
+                    if old_id != conn_id {
+                        self.supersede_conn(old_id);
+                    }
+                }
+                if let Some(conn) = self.connections.get_mut(&conn_id) {
+                    conn.membership = ConnMembership::InMatch {
+                        match_id,
+                        role: MatchConnRole::Spectator,
+                    };
+                }
+                self.metrics.lock().expect("metrics").reconnects_completed += 1;
+                self.update_connection_counts();
+
+                if started {
+                    if let Some(msg) = session_msg {
+                        let _ = self.send_to_conn(conn_id, &msg, None);
+                    }
+                    if let Some(msg) = start_msg {
+                        let _ = self.send_to_conn(conn_id, &msg, None);
+                    }
+                    self.send_single_spectator_baseline(match_id, conn_id);
+                    if !is_legacy {
+                        self.broadcast_lobby_list_to_directory();
+                    }
+                }
+                return;
+            } else {
                 self.send_error(conn_id, ErrorCode::InvalidToken, "unknown reconnect token");
                 return;
-            };
-
-            let (old_conn, pid, tid, started, start_msg) = {
-                let m = self.matches.get_mut(&match_id).expect("match exists");
-                let old_conn = m.players[idx].conn_id;
-                let pid = m.players[idx].player_id;
-                let tid = m.players[idx].team_id;
-                m.players[idx].conn_id = Some(conn_id);
-                m.players[idx].encoder.reset_for_reconnect();
-                m.players[idx].needs_baseline = true;
-                let start_msg = if m.match_started {
-                    Some(m.make_match_start_msg(pid, tid, false, reconnect_token))
-                } else {
-                    None
-                };
-                (old_conn, pid, tid, m.match_started, start_msg)
-            };
-
-            if let Some(old_id) = old_conn {
-                if old_id != conn_id {
-                    self.connections.remove(&old_id);
-                }
             }
-            if let Some(conn) = self.connections.get_mut(&conn_id) {
-                conn.membership = ConnMembership::InMatch {
-                    match_id,
-                    role: MatchConnRole::Player(pid),
-                };
-            }
-            self.metrics.lock().expect("metrics").reconnects_completed += 1;
-            self.update_connection_counts();
-
-            let _ = tid;
-            if started {
-                if let Some(msg) = start_msg {
-                    let _ = self.send_to_conn(conn_id, &msg, Some(pid));
-                }
-                self.send_single_player_baseline(match_id, pid);
-            } else {
-                self.broadcast_legacy_lobby_state(match_id);
-            }
-            return;
         }
 
         let _ = self.ensure_legacy_match();
@@ -2063,7 +2438,7 @@ impl ServerCore {
             let max_specs = self.config.max_spectators as usize;
             let (started, start_msg) = {
                 let m = self.matches.get_mut(&LEGACY_MATCH_ID).expect("legacy match");
-                if m.spectators.len() >= max_specs {
+                if m.connected_spectator_count() >= max_specs {
                     self.send_error(conn_id, ErrorCode::LobbyFull, "spectator slots full");
                     return;
                 }
@@ -2073,20 +2448,18 @@ impl ServerCore {
                     OMNISCIENT_TEAM
                 };
                 let name = if player_name.trim().is_empty() {
-                    format!("Spectator {}", m.spectators.len() + 1)
+                    format!("Spectator {}", m.connected_spectator_count() + 1)
                 } else {
                     player_name
                 };
-                m.spectators.insert(
-                    conn_id,
-                    SpectatorSession {
-                        conn_id,
-                        name,
-                        view_team,
-                        encoder: ClientDeltaEncoder::new(NO_PLAYER, view_team),
-                        needs_baseline: true,
-                    },
-                );
+                m.spectators.push(SpectatorSession {
+                    conn_id: Some(conn_id),
+                    name,
+                    view_team,
+                    reconnect_token: 0,
+                    encoder: ClientDeltaEncoder::new(NO_PLAYER, view_team),
+                    needs_baseline: true,
+                });
                 let start_msg = if m.match_started {
                     Some(m.make_match_start_msg(NO_PLAYER, view_team, true, 0))
                 } else {
@@ -2367,24 +2740,51 @@ impl ServerCore {
             *m.world.write().expect("world rwlock") = Some(new_world);
             m.match_started = true;
 
-            let player_targets: Vec<(u8, u8, u64, u64, ServerMessage)> = m
+            let player_targets: Vec<(u8, u8, u64, Option<ServerMessage>, ServerMessage)> = m
                 .players
                 .iter()
                 .filter_map(|p| {
                     p.conn_id.map(|cid| {
+                        let session_msg = if !m.is_legacy {
+                            Some(m.make_match_session_msg(
+                                p.player_id,
+                                p.team_id,
+                                false,
+                                p.reconnect_token,
+                            ))
+                        } else {
+                            None
+                        };
                         let start_msg =
                             m.make_match_start_msg(p.player_id, p.team_id, false, p.reconnect_token);
-                        (p.player_id, p.team_id, p.reconnect_token, cid, start_msg)
+                        (p.player_id, p.team_id, cid, session_msg, start_msg)
                     })
                 })
                 .collect();
 
-            let spec_targets: Vec<(u64, u8, ServerMessage)> = m
+            let spec_targets: Vec<(u64, u8, Option<ServerMessage>, ServerMessage)> = m
                 .spectators
-                .values()
-                .map(|s| {
-                    let start_msg = m.make_match_start_msg(NO_PLAYER, s.view_team, true, 0);
-                    (s.conn_id, s.view_team, start_msg)
+                .iter()
+                .filter_map(|s| {
+                    s.conn_id.map(|cid| {
+                        let session_msg = if !m.is_legacy {
+                            Some(m.make_match_session_msg(
+                                NO_PLAYER,
+                                s.view_team,
+                                true,
+                                s.reconnect_token,
+                            ))
+                        } else {
+                            None
+                        };
+                        let start_msg = m.make_match_start_msg(
+                            NO_PLAYER,
+                            s.view_team,
+                            true,
+                            s.reconnect_token,
+                        );
+                        (cid, s.view_team, session_msg, start_msg)
+                    })
                 })
                 .collect();
 
@@ -2398,7 +2798,10 @@ impl ServerCore {
         }
         self.update_connection_counts();
 
-        for (pid, tid, _tok, cid, start_msg) in player_targets {
+        for (pid, tid, cid, session_msg, start_msg) in player_targets {
+            if let Some(smsg) = session_msg {
+                let _ = self.send_to_conn(cid, &smsg, Some(pid));
+            }
             let _ = self.send_to_conn(cid, &start_msg, Some(pid));
             let fow = extracted
                 .team_fow
@@ -2426,7 +2829,10 @@ impl ServerCore {
             }
         }
 
-        for (cid, view_team, start_msg) in spec_targets {
+        for (cid, view_team, session_msg, start_msg) in spec_targets {
+            if let Some(smsg) = session_msg {
+                let _ = self.send_to_conn(cid, &smsg, None);
+            }
             let _ = self.send_to_conn(cid, &start_msg, None);
             let fow = if view_team == OMNISCIENT_TEAM {
                 &[][..]
@@ -2438,16 +2844,21 @@ impl ServerCore {
                     .unwrap_or(&[])
             };
             let base_msg = self.matches.get_mut(&match_id).and_then(|m| {
-                m.spectators.get_mut(&cid).map(|spec| {
-                    let base = spec.encoder.build_baseline(&extracted.omniscient, fow);
-                    spec.needs_baseline = false;
-                    ServerMessage::FullBaselineSnapshot(Box::new(base))
-                })
+                m.spectators
+                    .iter_mut()
+                    .find(|s| s.conn_id == Some(cid))
+                    .map(|spec| {
+                        let base = spec.encoder.build_baseline(&extracted.omniscient, fow);
+                        spec.needs_baseline = false;
+                        ServerMessage::FullBaselineSnapshot(Box::new(base))
+                    })
             });
             if let Some(msg) = base_msg {
                 if !self.send_to_conn(cid, &msg, None) {
                     if let Some(m) = self.matches.get_mut(&match_id) {
-                        if let Some(spec) = m.spectators.get_mut(&cid) {
+                        if let Some(spec) =
+                            m.spectators.iter_mut().find(|s| s.conn_id == Some(cid))
+                        {
                             spec.needs_baseline = true;
                         }
                     }
@@ -2457,6 +2868,9 @@ impl ServerCore {
     }
 
     fn step_all_active_matches(&mut self) {
+        // Reclaim any empty active non-legacy matches whose grace window has elapsed
+        let mut dir_dirty = self.reap_expired_empty_matches();
+
         let active_ids: Vec<u32> = self
             .matches
             .iter()
@@ -2485,6 +2899,10 @@ impl ServerCore {
                 }
                 self.remove_match(match_id);
             }
+            dir_dirty = true;
+        }
+
+        if dir_dirty {
             self.broadcast_lobby_list_to_directory();
         }
     }
@@ -2561,8 +2979,8 @@ impl ServerCore {
                 .collect();
             let spec_targets: Vec<(u64, u8)> = m
                 .spectators
-                .values()
-                .map(|s| (s.conn_id, s.view_team))
+                .iter()
+                .filter_map(|s| s.conn_id.map(|cid| (cid, s.view_team)))
                 .collect();
 
             (
@@ -2626,21 +3044,26 @@ impl ServerCore {
                     .unwrap_or(&[])
             };
             let msg = self.matches.get_mut(&match_id).and_then(|m| {
-                m.spectators.get_mut(&cid).map(|spec| {
-                    if spec.needs_baseline {
-                        let base = spec.encoder.build_baseline(&extracted.omniscient, fow);
-                        spec.needs_baseline = false;
-                        ServerMessage::FullBaselineSnapshot(Box::new(base))
-                    } else {
-                        let delta = spec.encoder.build_delta(&extracted.omniscient, fow);
-                        ServerMessage::DeltaSnapshot(Box::new(delta))
-                    }
-                })
+                m.spectators
+                    .iter_mut()
+                    .find(|s| s.conn_id == Some(cid))
+                    .map(|spec| {
+                        if spec.needs_baseline {
+                            let base = spec.encoder.build_baseline(&extracted.omniscient, fow);
+                            spec.needs_baseline = false;
+                            ServerMessage::FullBaselineSnapshot(Box::new(base))
+                        } else {
+                            let delta = spec.encoder.build_delta(&extracted.omniscient, fow);
+                            ServerMessage::DeltaSnapshot(Box::new(delta))
+                        }
+                    })
             });
             if let Some(msg) = msg {
                 if !self.send_to_conn(cid, &msg, None) {
                     if let Some(m) = self.matches.get_mut(&match_id) {
-                        if let Some(spec) = m.spectators.get_mut(&cid) {
+                        if let Some(spec) =
+                            m.spectators.iter_mut().find(|s| s.conn_id == Some(cid))
+                        {
                             spec.needs_baseline = true;
                         }
                     }
@@ -2736,7 +3159,11 @@ impl ServerCore {
 
     fn send_single_spectator_baseline(&mut self, match_id: u32, conn_id: u64) {
         let Some((view_team, extracted)) = self.matches.get(&match_id).and_then(|m| {
-            let view_team = m.spectators.get(&conn_id).map(|s| s.view_team)?;
+            let view_team = m
+                .spectators
+                .iter()
+                .find(|s| s.conn_id == Some(conn_id))
+                .map(|s| s.view_team)?;
             let team_slice: Vec<u8> = if view_team == OMNISCIENT_TEAM {
                 Vec::new()
             } else {
@@ -2759,16 +3186,21 @@ impl ServerCore {
                 .unwrap_or(&[])
         };
         let msg = self.matches.get_mut(&match_id).and_then(|m| {
-            m.spectators.get_mut(&conn_id).map(|spec| {
-                let base = spec.encoder.build_baseline(&extracted.omniscient, fow);
-                spec.needs_baseline = false;
-                ServerMessage::FullBaselineSnapshot(Box::new(base))
-            })
+            m.spectators
+                .iter_mut()
+                .find(|s| s.conn_id == Some(conn_id))
+                .map(|spec| {
+                    let base = spec.encoder.build_baseline(&extracted.omniscient, fow);
+                    spec.needs_baseline = false;
+                    ServerMessage::FullBaselineSnapshot(Box::new(base))
+                })
         });
         if let Some(msg) = msg {
             if !self.send_to_conn(conn_id, &msg, None) {
                 if let Some(m) = self.matches.get_mut(&match_id) {
-                    if let Some(spec) = m.spectators.get_mut(&conn_id) {
+                    if let Some(spec) =
+                        m.spectators.iter_mut().find(|s| s.conn_id == Some(conn_id))
+                    {
                         spec.needs_baseline = true;
                     }
                 }
@@ -2792,15 +3224,17 @@ impl ServerCore {
                 name: p.name.clone(),
             })
             .collect();
-        for s in m.spectators.values() {
-            slots.push(LobbySlotInfo {
-                player_id: NO_PLAYER,
-                team_id: s.view_team,
-                is_ai: false,
-                is_connected: true,
-                is_spectator: true,
-                name: s.name.clone(),
-            });
+        for s in &m.spectators {
+            if s.conn_id.is_some() {
+                slots.push(LobbySlotInfo {
+                    player_id: NO_PLAYER,
+                    team_id: s.view_team,
+                    is_ai: false,
+                    is_connected: true,
+                    is_spectator: true,
+                    name: s.name.clone(),
+                });
+            }
         }
 
         for (&cid, conn) in &self.connections {
@@ -2827,7 +3261,8 @@ impl ServerCore {
                 MatchConnRole::Spectator => (
                     NO_PLAYER,
                     m.spectators
-                        .get(&cid)
+                        .iter()
+                        .find(|s| s.conn_id == Some(cid))
                         .map(|s| s.view_team)
                         .unwrap_or(OMNISCIENT_TEAM),
                     false,
@@ -2858,9 +3293,11 @@ impl ServerCore {
                 }
             }
         }
-        for s in m.spectators.values() {
+        for s in &m.spectators {
             if s.view_team == OMNISCIENT_TEAM || s.view_team == team_id {
-                let _ = self.send_to_conn(s.conn_id, msg, None);
+                if let Some(cid) = s.conn_id {
+                    let _ = self.send_to_conn(cid, msg, None);
+                }
             }
         }
     }
@@ -2909,7 +3346,7 @@ impl ServerCore {
         let mut active_spectators = 0usize;
         for m in self.matches.values() {
             active_players += m.players.iter().filter(|p| p.conn_id.is_some()).count();
-            active_spectators += m.spectators.len();
+            active_spectators += m.connected_spectator_count();
         }
         let mut metrics = self.metrics.lock().expect("metrics");
         metrics.active_players = active_players;

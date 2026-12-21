@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 use rts_ai::{BotDifficulty, SkirmishBot};
 use rts_proto::{BugReportBundle, LobbyConfigData, PROTOCOL_VERSION};
 use rts_server::{
-    verify_bug_report_bundle, GameServer, ReplayReader, ServerConfig, DEFAULT_MAX_MATCHES,
+    verify_bug_report_bundle, GameServer, ReplayReader, ServerConfig,
+    DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES,
 };
 use rts_sim::{World, DEFAULT_DEMO_UNITS, SIM_TICK_HZ};
 
@@ -31,6 +32,7 @@ async fn main() {
     let mut bind_addr: SocketAddr = "0.0.0.0:8080".parse().expect("valid default bind");
     let mut tick_hz: u32 = SIM_TICK_HZ;
     let mut max_matches: u32 = DEFAULT_MAX_MATCHES;
+    let mut empty_match_grace_secs: u64 = DEFAULT_EMPTY_MATCH_GRACE_SECS;
     let mut max_players: u8 = 32;
     let mut team_count: u8 = 2;
     let mut map_seed: u64 = 42;
@@ -66,6 +68,11 @@ async fn main() {
             "--max-matches" => {
                 if let Some(v) = args.next().and_then(|s| s.parse::<u32>().ok()) {
                     max_matches = v.max(1);
+                }
+            }
+            "--empty-match-grace-secs" => {
+                if let Some(v) = args.next().and_then(|s| s.parse::<u64>().ok()) {
+                    empty_match_grace_secs = v;
                 }
             }
             "--tick-hz" => {
@@ -436,6 +443,7 @@ async fn main() {
         bind_addr,
         tick_interval: Duration::from_secs_f64(1.0 / (tick_hz as f64)),
         max_matches,
+        empty_match_grace: Duration::from_secs(empty_match_grace_secs),
         auto_start_when_full: auto_start,
         default_lobby: LobbyConfigData {
             map_seed,
@@ -459,11 +467,12 @@ async fn main() {
     };
 
     println!(
-        "Ochre Alert authoritative server listening on {} | proto=v{} | tick={}Hz | max_matches={} | max_players={} | teams={} | parallel={}",
+        "Ochre Alert authoritative server listening on {} | proto=v{} | tick={}Hz | max_matches={} | empty_grace={}s | max_players={} | teams={} | parallel={}",
         handle.ws_url(),
         PROTOCOL_VERSION,
         tick_hz,
         max_matches,
+        empty_match_grace_secs,
         max_players,
         team_count,
         rts_sim::PARALLEL_ENABLED,
