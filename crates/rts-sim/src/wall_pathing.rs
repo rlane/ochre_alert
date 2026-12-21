@@ -78,8 +78,12 @@ where
             }
             let ko = UnitKind::from_u8(units.kind[oi]).unwrap_or(UnitKind::Infantry);
             let is_fort = (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
-            let is_idle_wall =
-                units.order_queue[oi].is_empty() && (of & UNIT_FLAG_MOVING) == 0;
+            let is_idle_wall = (of & UNIT_FLAG_MOVING) == 0
+                && (units.order_queue[oi].is_empty()
+                    || matches!(
+                        units.order_queue[oi].front(),
+                        Some(crate::types::UnitOrder::AttackEntity { .. })
+                    ));
             // Only genuinely stationary/idle or fortified units form a static wall — never treat
             // moving squadmates or temporarily yielding bridge-queue units as a static wall!
             if !is_fort && !is_idle_wall {

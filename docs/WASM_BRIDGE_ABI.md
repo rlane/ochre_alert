@@ -202,9 +202,12 @@ JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`point
 const demo = new SimBridge(seed: number, unitCount: number);
 const skirmish = SimBridge.new_skirmish(seed: number, playerCount: number, teamCount: number);
 const customSkirmish = SimBridge.new_skirmish_with_bots(seed: number, playerCount: number, teamCount: number, botProfilesJson: string);
+const mpMap = SimBridge.new_multiplayer_map(seed: number, mapWidth: number, mapHeight: number, teamCount: number);
 sim.start_skirmish(seed: number, playerCount: number, teamCount: number): void;
 sim.start_skirmish_with_bots(seed: number, playerCount: number, teamCount: number, botProfilesJson: string): void;
+sim.init_multiplayer_map(seed: number, mapWidth: number, mapHeight: number, teamCount: number): void; // Regenerates terrain (`heights`, `cells`, `river_sdf`) & `MapFeatures` matching `rts-server` for exact `MatchStart` (`seed`, `map_width`, `map_height`, `team_count`), disables offline AI, and pauses local stepping
 ai_catalog_json(): string;                 // Also static SimBridge.ai_catalog_json(): 8-bot JSON catalog [{id, display_name, tagline, round5_elo}]
+build_git_commit(): string;                // Also static SimBridge.build_git_commit(): embedded `OA_GIT_COMMIT` build hash (empty string if unset)
 sim.active_bot_profiles_json(): string;    // Active AI roster JSON [{player_id, team_id, profile_id, display_name}]
 
 // Stepped playtest, scenario, checkpoint (.oastate), bug report (.oabug.json), selection, and pathing/motion telemetry exports

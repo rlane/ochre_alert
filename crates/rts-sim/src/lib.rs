@@ -1620,12 +1620,15 @@ mod balance_tests {
         // 1 Tank (team 1) at center facing west
         let _tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, cx, cz, std::f32::consts::PI);
 
-        // 4 unfortified Infantry (team 0) flanking the Tank's sides & rear (exploiting #19 directional armor)
+        // 4 fortified Infantry (team 0) flanking the Tank's sides & rear (exploiting #19 directional armor;
+        // only fortified or garrisoned Infantry can fire Bazookas!)
         let offsets = [-2.2_f32, -1.2, 1.2, 2.2];
         for &ang in &offsets {
             let ix = cx - 5.0 * ang.cos();
             let iz = cz + 5.0 * ang.sin();
-            w.spawn_match_unit(UnitKind::Infantry, 0, 0, ix, iz, 0.0);
+            let uid = w.spawn_match_unit(UnitKind::Infantry, 0, 0, ix, iz, 0.0);
+            let ui = w.units.index_of(uid).unwrap();
+            w.units.flags[ui] |= UNIT_FLAG_FORTIFIED;
         }
         w.refresh_spatial_and_fow();
 
@@ -1714,11 +1717,13 @@ mod balance_tests {
         // 1 loaded Helicopter (team 1) at center
         let _heli = w.spawn_match_unit(UnitKind::Helicopter, 1, 1, cx, cz, std::f32::consts::PI);
 
-        // 4 Infantry (team 0) spread along an arc 10 tiles away so a single rocket doesn't wipe all 4
+        // 4 fortified Infantry (team 0) spread along an arc 10 tiles away so a single rocket doesn't wipe all 4
         for &ang in &[-0.9_f32, -0.3, 0.3, 0.9] {
             let ix = cx - 10.0 * ang.cos();
             let iz = cz + 10.0 * ang.sin();
-            w.spawn_match_unit(UnitKind::Infantry, 0, 0, ix, iz, 0.0);
+            let uid = w.spawn_match_unit(UnitKind::Infantry, 0, 0, ix, iz, 0.0);
+            let ui = w.units.index_of(uid).unwrap();
+            w.units.flags[ui] |= UNIT_FLAG_FORTIFIED;
         }
         w.refresh_spatial_and_fow();
 
@@ -2014,8 +2019,10 @@ mod balance_tests {
     #[test]
     fn phase4_fx_events_complete_and_fow_culled() {
         let mut w = new_open_arena(108);
-        // Team 0 observer + Tank + Infantry at center; Team 1 Helicopter + Civilian building nearby
-        let _inf0 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 128.0, 0.0);
+        // Team 0 observer + Tank + fortified Infantry at center; Team 1 Helicopter + Civilian building nearby
+        let inf0 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 128.0, 0.0);
+        let inf0_i = w.units.index_of(inf0).unwrap();
+        w.units.flags[inf0_i] |= UNIT_FLAG_FORTIFIED;
         let _tank0 = w.spawn_match_unit(UnitKind::Tank, 0, 0, 118.0, 124.0, 0.0);
         // Aim Helicopter nose directly at _tank0 (118, 124) so it is within the ±9° rocket cone on tick 1
         let heli_to_tank_heading = (124.0_f32 - 128.0).atan2(118.0 - 128.0);
@@ -2255,12 +2262,14 @@ mod balance_tests {
     #[test]
     fn infantry_faces_combat_target_while_walking_backwards_and_resets_after_cooldown() {
         let mut w = new_open_arena(203);
-        // Team 0 Infantry at (120, 128); Team 1 Engineer/Infantry east at (130, 128)
+        // Team 0 Infantry at (120, 128); Team 1 Infantry east at (130, 128)
         let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 128.0, 0.0);
-        let enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 130.0, 128.0, std::f32::consts::PI);
-        // Keep enemy tank on weapon cooldown so our retreating Infantry survives the full test
+        let enemy = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 130.0, 128.0, std::f32::consts::PI);
+        // Keep enemy Infantry on weapon cooldown and high HP so our retreating Infantry tracks it cleanly
         let ei = w.units.index_of(enemy).unwrap();
         w.units.weapon_cd[ei] = 30.0;
+        w.units.hp[ei] = 500.0;
+        w.units.max_hp[ei] = 500.0;
         w.refresh_spatial_and_fow();
 
         // Order Infantry to walk WEST (backwards away from east enemy!) to (80, 128)
@@ -2345,27 +2354,23 @@ mod balance_tests {
             expected_rifle
         );
 
-        // 2. Bazooka ordnance launch origin vs enemy Tank (allowing #25 0.70s stationary sighting!)
+        // 2. Bazooka ordnance launch origin vs enemy Tank (fortified Infantry fires immediately on tick 1!)
         let mut w2 = new_open_arena(205);
         let inf2 = w2.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 128.0, 0.0);
+        let ui2_init = w2.units.index_of(inf2).unwrap();
+        w2.units.flags[ui2_init] |= UNIT_FLAG_FORTIFIED;
         let enemy_tank = w2.spawn_match_unit(UnitKind::Tank, 1, 1, 127.0, 123.0, std::f32::consts::PI);
         let eti = w2.units.index_of(enemy_tank).unwrap();
         w2.units.weapon_cd[eti] = 10.0;
         w2.refresh_spatial_and_fow();
-        let mut baz_origin = None;
-        for _ in 0..20 {
-            w2.step();
-            if let Some(baz) = w2
-                .fx
-                .ballistics
-                .iter()
-                .find(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
-            {
-                baz_origin = Some(baz.origin);
-                break;
-            }
-        }
-        let baz_origin = baz_origin.expect("Infantry should fire bazooka at Tank after 0.70s sighting");
+        w2.step();
+        let baz_origin = w2
+            .fx
+            .ballistics
+            .iter()
+            .find(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
+            .map(|b| b.origin)
+            .expect("Fortified Infantry should fire bazooka at Tank immediately on tick 1");
 
         let ui2 = w2.units.index_of(inf2).unwrap();
         let expected_baz = infantry_muzzle_world_pos(
@@ -5168,10 +5173,12 @@ mod balance_tests {
         w.units.weapon_cd[hi] = 30.0;
         w.units.secondary_cd[hi] = 30.0;
 
-        // 4 Infantry at 10 tiles from Helicopter
+        // 4 fortified Infantry at 10 tiles from Helicopter
         for k in 0..4 {
             let z = 122.0 + (k as f32) * 4.0;
-            w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, z, 0.0);
+            let uid = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, z, 0.0);
+            let ui = w.units.index_of(uid).unwrap();
+            w.units.flags[ui] |= UNIT_FLAG_FORTIFIED;
         }
         w.refresh_spatial_and_fow();
 
@@ -5203,90 +5210,308 @@ mod balance_tests {
     }
 
     #[test]
-    fn wave28_25_infantry_must_stop_and_sight_bazooka_before_firing() {
-        // 1. Moving Infantry CANNOT fire Bazooka (bazooka_aim_sec stays 0.0), while moving Rifle fire works!
-        let mut w = new_open_arena(625);
-        let inf_move_tank = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 120.0, 0.0);
-        let enemy_tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 108.0, 124.0, std::f32::consts::PI);
-        let et_i = w.units.index_of(enemy_tank).unwrap();
-        w.units.weapon_cd[et_i] = 30.0;
+    fn fortified_only_bazooka_unfortified_ground_infantry_never_fire_bazookas() {
+        // Unfortified ground Infantry must NEVER fire Bazookas at Tanks, Buildings, or Helicopters,
+        // and must NEVER fire Rifles at Helicopters — while still firing Rifles at enemy Infantry!
+        for target_kind in ["tank", "building", "helicopter"] {
+            let mut w = new_open_arena(625);
+            let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 128.0, 0.0);
+            let target_id = match target_kind {
+                "tank" => {
+                    let tid = w.spawn_match_unit(UnitKind::Tank, 1, 1, 126.0, 128.0, std::f32::consts::PI);
+                    let ti = w.units.index_of(tid).unwrap();
+                    w.units.weapon_cd[ti] = 30.0;
+                    tid
+                }
+                "building" => {
+                    w.spawn_match_building(BuildingKind::Barracks, 1, 1, 126.0, 128.0, 1.0)
+                }
+                "helicopter" => {
+                    let hid = w.spawn_match_unit(
+                        UnitKind::Helicopter,
+                        1,
+                        1,
+                        126.0,
+                        128.0,
+                        std::f32::consts::PI,
+                    );
+                    let hi = w.units.index_of(hid).unwrap();
+                    w.units.weapon_cd[hi] = 30.0;
+                    w.units.secondary_cd[hi] = 30.0;
+                    hid
+                }
+                _ => unreachable!(),
+            };
+            w.refresh_spatial_and_fow();
+            w.apply_player_command(PlayerCommand::AttackEntity {
+                player_id: 0,
+                unit_ids: vec![inf],
+                target_id,
+                shift_queue: false,
+            });
 
-        let inf_move_rifle = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 165.0, 0.0);
-        let enemy_inf = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 108.0, 169.0, std::f32::consts::PI);
-        let ei_i = w.units.index_of(enemy_inf).unwrap();
-        w.units.weapon_cd[ei_i] = 30.0;
-
-        w.apply_player_command(PlayerCommand::Move {
-            player_id: 0,
-            unit_ids: vec![inf_move_tank],
-            x: 118.0,
-            z: 120.0,
-            shift_queue: false,
-        });
-        w.apply_player_command(PlayerCommand::Move {
-            player_id: 0,
-            unit_ids: vec![inf_move_rifle],
-            x: 118.0,
-            z: 165.0,
-            shift_queue: false,
-        });
-
-        let mut baz_while_moving = 0usize;
-        let mut rifle_while_moving = 0usize;
-        for _ in 0..30 {
-            w.step();
-            let ui_t = w.units.index_of(inf_move_tank).unwrap();
-            let spd = (w.units.vel_x[ui_t].powi(2) + w.units.vel_z[ui_t].powi(2)).sqrt();
-            if spd > 0.25 {
-                assert!(
-                    w.units.bazooka_aim_sec[ui_t] < 1e-4,
-                    "bazooka_aim_sec must reset to 0.0 while moving (got {})",
-                    w.units.bazooka_aim_sec[ui_t]
-                );
-                baz_while_moving += w
+            let mut baz_shots = 0usize;
+            let mut rifle_shots = 0usize;
+            for _ in 0..50 {
+                w.step();
+                baz_shots += w
                     .fx
                     .ballistics
                     .iter()
                     .filter(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
                     .count();
+                rifle_shots += w
+                    .fx
+                    .shots
+                    .iter()
+                    .filter(|s| s.kind == ProjectileKind::RifleTracer && s.team == 0)
+                    .count();
             }
-            rifle_while_moving += w
+            assert_eq!(
+                baz_shots, 0,
+                "Unfortified ground Infantry must NEVER fire Bazookas at {target_kind} (fired {baz_shots})"
+            );
+            assert_eq!(
+                rifle_shots, 0,
+                "Unfortified ground Infantry must NOT fire rifles at {target_kind} (fired {rifle_shots})"
+            );
+        }
+
+        // Unfortified Infantry STILL fire Rifles at enemy Infantry (even while moving)
+        let mut w_rif = new_open_arena(626);
+        let inf = w_rif.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+        let enemy_inf = w_rif.spawn_match_unit(UnitKind::Infantry, 1, 1, 108.0, 132.0, std::f32::consts::PI);
+        let ei = w_rif.units.index_of(enemy_inf).unwrap();
+        w_rif.units.weapon_cd[ei] = 30.0;
+        w_rif.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![inf],
+            x: 118.0,
+            z: 128.0,
+            shift_queue: false,
+        });
+        let mut rifle_while_moving = 0usize;
+        for _ in 0..25 {
+            w_rif.step();
+            rifle_while_moving += w_rif
                 .fx
                 .shots
                 .iter()
                 .filter(|s| s.kind == ProjectileKind::RifleTracer && s.team == 0)
                 .count();
         }
-        assert_eq!(baz_while_moving, 0, "#25: Moving Infantry must NEVER fire Bazooka");
-        assert!(rifle_while_moving >= 2, "#25: Moving Infantry must still fire Rifles normally");
+        assert!(
+            rifle_while_moving >= 2,
+            "Unfortified Infantry must still fire Rifles while moving (got {rifle_while_moving})"
+        );
+    }
 
-        // 2. Stopped Infantry MUST sight for 0.70s (14 ticks) before firing Bazooka!
-        let mut w2 = new_open_arena(626);
-        let inf_stop = w2.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
-        let tank2 = w2.spawn_match_unit(UnitKind::Tank, 1, 1, 108.0, 128.0, std::f32::consts::PI);
-        let t2_i = w2.units.index_of(tank2).unwrap();
-        w2.units.weapon_cd[t2_i] = 30.0;
-        w2.refresh_spatial_and_fow();
+    #[test]
+    fn fortified_and_garrisoned_infantry_fire_bazookas_immediately_without_sight_delay() {
+        // 1. Fortified ground Infantry fire Bazookas on tick 1 (zero 0.70s sighting delay!)
+        //    at Tanks, Helicopters, AND Buildings.
+        for target_kind in ["tank", "helicopter", "building"] {
+            let mut w = new_open_arena(627);
+            let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 128.0, 0.0);
+            let ui = w.units.index_of(inf).unwrap();
+            w.units.flags[ui] |= UNIT_FLAG_FORTIFIED;
+            match target_kind {
+                "tank" => {
+                    let tid = w.spawn_match_unit(UnitKind::Tank, 1, 1, 127.0, 128.0, std::f32::consts::PI);
+                    let ti = w.units.index_of(tid).unwrap();
+                    w.units.weapon_cd[ti] = 30.0;
+                }
+                "helicopter" => {
+                    let hid = w.spawn_match_unit(
+                        UnitKind::Helicopter,
+                        1,
+                        1,
+                        127.0,
+                        128.0,
+                        std::f32::consts::PI,
+                    );
+                    let hi = w.units.index_of(hid).unwrap();
+                    w.units.weapon_cd[hi] = 30.0;
+                    w.units.secondary_cd[hi] = 30.0;
+                }
+                "building" => {
+                    w.spawn_match_building(BuildingKind::Barracks, 1, 1, 127.0, 128.0, 1.0);
+                }
+                _ => unreachable!(),
+            }
+            w.refresh_spatial_and_fow();
+            w.step(); // Single tick! No 0.70s (14-tick) sighting wait!
 
-        let mut first_baz_tick = None;
-        for t in 1..=25 {
-            w2.step();
-            if w2
+            let baz_tick1 = w
                 .fx
                 .ballistics
                 .iter()
-                .any(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
-            {
-                first_baz_tick = Some(t);
-                break;
-            }
+                .filter(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
+                .count();
+            let rifle_tick1 = w
+                .fx
+                .shots
+                .iter()
+                .filter(|s| s.kind == ProjectileKind::RifleTracer && s.team == 0)
+                .count();
+            assert_eq!(
+                baz_tick1, 1,
+                "Fortified Infantry must immediately fire Bazooka on tick 1 vs {target_kind} (got {baz_tick1})"
+            );
+            assert_eq!(
+                rifle_tick1, 0,
+                "Fortified Infantry must NOT fire Rifle vs {target_kind}"
+            );
         }
-        let ui_s = w2.units.index_of(inf_stop).unwrap();
-        assert!(w2.units.bazooka_aim_sec[ui_s] >= 0.70);
-        let ft = first_baz_tick.expect("Stopped Infantry must fire Bazooka after sighting");
-        assert!(
-            ft >= 14,
-            "#25: Stopped Infantry must NOT fire Bazooka before 0.70s (14 ticks), fired at tick {ft}"
-        );
+
+        // 2. Garrisoned Infantry inside a Civilian Building also immediately fire Bazookas on tick 1!
+        for target_kind in ["tank", "helicopter", "building"] {
+            let mut w = new_open_arena(628);
+            let civ_id = w.spawn_match_building(
+                BuildingKind::CivilianSmall,
+                NEUTRAL_ID,
+                NEUTRAL_ID,
+                118.0,
+                128.0,
+                1.0,
+            );
+            let cbi = w.buildings.index_of(civ_id).unwrap();
+            let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 128.0, 0.0);
+            let ui = w.units.index_of(inf).unwrap();
+            w.units.flags[ui] |= UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH;
+            w.units.garrison_building_id[ui] = civ_id;
+            w.buildings.garrison_units[cbi].push(inf);
+            w.buildings.garrison_count[cbi] = 1;
+
+            match target_kind {
+                "tank" => {
+                    let tid = w.spawn_match_unit(UnitKind::Tank, 1, 1, 127.0, 128.0, std::f32::consts::PI);
+                    let ti = w.units.index_of(tid).unwrap();
+                    w.units.weapon_cd[ti] = 30.0;
+                }
+                "helicopter" => {
+                    let hid = w.spawn_match_unit(
+                        UnitKind::Helicopter,
+                        1,
+                        1,
+                        127.0,
+                        128.0,
+                        std::f32::consts::PI,
+                    );
+                    let hi = w.units.index_of(hid).unwrap();
+                    w.units.weapon_cd[hi] = 30.0;
+                    w.units.secondary_cd[hi] = 30.0;
+                }
+                "building" => {
+                    w.spawn_match_building(BuildingKind::Barracks, 1, 1, 127.0, 128.0, 1.0);
+                }
+                _ => unreachable!(),
+            }
+            w.refresh_spatial_and_fow();
+            w.step();
+
+            let baz_tick1 = w
+                .fx
+                .ballistics
+                .iter()
+                .filter(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
+                .count();
+            assert_eq!(
+                baz_tick1, 1,
+                "Garrisoned Infantry must immediately fire Bazooka on tick 1 vs {target_kind} (got {baz_tick1})"
+            );
+        }
+    }
+
+    #[test]
+    fn unfortified_infantry_attack_entity_walks_into_bazooka_range_of_building_tank_and_helicopter() {
+        use crate::combat::INF_BAZOOKA_RANGE;
+
+        // Test BOTH single Infantry and an 8-Infantry squad ordered AttackEntity on a distant
+        // Building, Tank, and Helicopter (~36 tiles away): EVERY Infantry must walk all the way
+        // inside Bazooka engagement range (<= 13.0 tiles), never stalling 20-30 tiles away!
+        for target_kind in ["building", "tank", "helicopter"] {
+            let mut w = new_open_arena(629);
+            let mut squad = Vec::new();
+            for k in 0..8 {
+                let row = (k / 4) as f32;
+                let col = (k % 4) as f32;
+                let uid = w.spawn_match_unit(
+                    UnitKind::Infantry,
+                    0,
+                    0,
+                    88.0 - row * 2.0,
+                    125.0 + col * 2.0,
+                    0.0,
+                );
+                squad.push(uid);
+            }
+
+            let (tx, tz) = (126.0_f32, 128.0_f32);
+            let target_id = match target_kind {
+                "building" => w.spawn_match_building(BuildingKind::Factory, 1, 1, tx, tz, 1.0),
+                "tank" => {
+                    let tid = w.spawn_match_unit(UnitKind::Tank, 1, 1, tx, tz, std::f32::consts::PI);
+                    let ti = w.units.index_of(tid).unwrap();
+                    w.units.weapon_cd[ti] = 60.0;
+                    tid
+                }
+                "helicopter" => {
+                    let hid =
+                        w.spawn_match_unit(UnitKind::Helicopter, 1, 1, tx, tz, std::f32::consts::PI);
+                    let hi = w.units.index_of(hid).unwrap();
+                    w.units.weapon_cd[hi] = 60.0;
+                    w.units.secondary_cd[hi] = 60.0;
+                    hid
+                }
+                _ => unreachable!(),
+            };
+            w.refresh_spatial_and_fow();
+
+            w.apply_player_command(PlayerCommand::AttackEntity {
+                player_id: 0,
+                unit_ids: squad.clone(),
+                target_id,
+                shift_queue: false,
+            });
+
+            // 36 tiles / 4.2 tiles/s ≈ 8.6 s = 172 ticks; allow 260 ticks for full squad fan-out
+            for _ in 0..260 {
+                w.step();
+            }
+
+            for (idx, &uid) in squad.iter().enumerate() {
+                let ui = w.units.index_of(uid).expect("squad Infantry alive");
+                let d = ((w.units.pos_x[ui] - tx).powi(2) + (w.units.pos_z[ui] - tz).powi(2)).sqrt();
+                assert!(
+                    d <= INF_BAZOOKA_RANGE,
+                    "Infantry #{idx} ordered AttackEntity on distant {target_kind} must walk within <= {INF_BAZOOKA_RANGE} tiles (ended at {d:.2} tiles, pos=({:.1},{:.1}))",
+                    w.units.pos_x[ui],
+                    w.units.pos_z[ui]
+                );
+            }
+
+            // Now fortify the arrived squad and verify they immediately unleash Bazookas once dug in!
+            w.apply_player_command(PlayerCommand::Fortify {
+                player_id: 0,
+                unit_ids: squad.clone(),
+                enable: Some(true),
+                shift_queue: false,
+            });
+            let mut bazookas_after_fortify = 0usize;
+            for _ in 0..90 {
+                w.step();
+                bazookas_after_fortify += w
+                    .fx
+                    .ballistics
+                    .iter()
+                    .filter(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
+                    .count();
+            }
+            assert!(
+                bazookas_after_fortify >= 4,
+                "Arrived squad targeting {target_kind} should unleash Bazookas after fortifying (got {bazookas_after_fortify})"
+            );
+        }
     }
 }

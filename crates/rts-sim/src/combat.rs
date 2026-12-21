@@ -19,8 +19,6 @@ use crate::types::{
 /// Weapon range constants (tiles, DESIGN.md Section 4 + 50% Tank range upgrade).
 pub const INF_RIFLE_RANGE: f32 = 16.0;
 pub const INF_BAZOOKA_RANGE: f32 = 13.0;
-/// Seconds an Infantry unit must remain stationary (`speed <= 0.25`) sighting a Bazooka target before firing.
-pub const INF_BAZOOKA_SIGHT_SEC: f32 = 0.70;
 pub const TANK_CANNON_RANGE: f32 = 36.0;
 pub const HELI_GUN_RANGE: f32 = 17.0;
 pub const HELI_ROCKET_RANGE: f32 = 21.0;
@@ -158,8 +156,6 @@ pub struct PlannedCombat {
     /// True when the unit has a valid in-range target with ready weapon cooldown,
     /// but held fire strictly due to `is_shot_safe_from_friendly_fire`.
     pub lof_blocked: bool,
-    /// True when a stationary Infantry unit is actively sighting a valid Bazooka target.
-    pub sighting_bazooka: bool,
 }
 
 /// Computes 1st-order ballistic velocity lead `(lead_angle, lead_dist, flight_t)` clamped to `max_lead` tiles.
@@ -245,9 +241,11 @@ pub fn acquire_and_plan_fire_detailed(
     let py = units.pos_y[i];
     let pz = units.pos_z[i];
     let is_moving = (flags & UNIT_FLAG_MOVING) != 0;
-    let speed_sq = units.vel_x[i] * units.vel_x[i] + units.vel_z[i] * units.vel_z[i];
-    let inf_moving_bazooka = speed_sq > 0.25 * 0.25;
     let is_fortified = (flags & UNIT_FLAG_FORTIFIED) != 0;
+    let is_garrisoned = (flags & UNIT_FLAG_GARRISONED) != 0;
+    // Only fortified ground Infantry and garrisoned Infantry (in fortified Civilian Building cover)
+    // can fire Bazookas; unfortified ground Infantry NEVER fire Bazookas.
+    let can_use_bazooka = is_fortified || is_garrisoned;
     let rockets = units.rocket_count[i];
 
     let max_range = match kind {
@@ -304,20 +302,14 @@ pub fn acquire_and_plan_fire_detailed(
         {
             return;
         }
-        // #24 & #25: Infantry engage Tanks, Buildings, AND Helicopters exclusively with Bazookas
-        // (never rifle vs Helicopter!), and must stop moving to sight/fire Bazookas.
-        // When moving, deprioritize Bazooka targets heavily (prio *= 0.01) so Infantry prefer
-        // any in-range rifle target they can shoot on the move, while still tracking/facing
-        // a sole nearby Tank/Heli (with `action: None, sighting_bazooka: false`).
+        // Fortified-only Bazookas: Infantry engage Tanks, Buildings, AND Helicopters exclusively
+        // with Bazookas (never rifle vs Helicopter!), and ONLY when fortified (`UNIT_FLAG_FORTIFIED`)
+        // or garrisoned inside a Civilian Building (`UNIT_FLAG_GARRISONED`).
         let inf_use_bazooka = kind == UnitKind::Infantry && (is_armor_or_bldg || is_air);
-        if inf_use_bazooka && d_sq > INF_BAZOOKA_RANGE * INF_BAZOOKA_RANGE {
+        if inf_use_bazooka && (!can_use_bazooka || d_sq > INF_BAZOOKA_RANGE * INF_BAZOOKA_RANGE) {
             return;
         }
-        let eff_prio = if inf_use_bazooka && inf_moving_bazooka && !is_explicit {
-            prio * 0.01
-        } else {
-            prio
-        };
+        let eff_prio = prio;
 
         let dist = d_sq.sqrt();
         let (est_spread, est_splash, is_ray) = match kind {
@@ -443,10 +435,11 @@ pub fn acquire_and_plan_fire_detailed(
         }
     }
 
-    // 2. Scan nearby air units (Infantry rifles shred air; loaded Helicopters intercept air!)
+    // 2. Scan nearby air units (fortified/garrisoned Infantry AA Bazookas; loaded Helicopters intercept air!)
     if !hold_fire
         && best_safe.is_none()
-        && (kind == UnitKind::Infantry || (kind == UnitKind::Helicopter && rockets > 0))
+        && ((kind == UnitKind::Infantry && can_use_bazooka)
+            || (kind == UnitKind::Helicopter && rockets > 0))
     {
         spatial.for_each_air_unit(px, pz, max_range, |ti| {
             if ti == i || units.team[ti] == my_team {
@@ -506,7 +499,7 @@ pub fn acquire_and_plan_fire_detailed(
     }
 
     // 4. Scan enemy buildings (and garrisoned enemy civilian buildings!)
-    if !hold_fire && best_safe.is_none() {
+    if !hold_fire && best_safe.is_none() && (kind != UnitKind::Infantry || can_use_bazooka) {
         spatial.for_each_building(px, pz, max_range, |bi| {
             if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
                 return;
@@ -560,15 +553,10 @@ pub fn acquire_and_plan_fire_detailed(
         let udz = utz - pz;
         let u_dist = (udx * udx + udz * udz).sqrt().max(0.1);
         let aim_angle = udz.atan2(udx);
-        let u_use_bazooka = kind == UnitKind::Infantry && (u_armor || u_air);
-        let sighting_bazooka =
-            u_use_bazooka && !inf_moving_bazooka && u_dist <= INF_BAZOOKA_RANGE;
         let weapon_ready = match kind {
             UnitKind::Infantry => {
                 if u_armor || u_air {
-                    sighting_bazooka
-                        && units.bazooka_aim_sec[i] + 1e-4 >= INF_BAZOOKA_SIGHT_SEC
-                        && units.secondary_cd[i] <= 0.0
+                    can_use_bazooka && u_dist <= INF_BAZOOKA_RANGE && units.secondary_cd[i] <= 0.0
                 } else {
                     units.weapon_cd[i] <= 0.0
                 }
@@ -588,7 +576,6 @@ pub fn acquire_and_plan_fire_detailed(
             aim_angle,
             action: None,
             lof_blocked: weapon_ready,
-            sighting_bazooka,
         });
     };
     let dx = tx - px;
@@ -630,18 +617,13 @@ pub fn acquire_and_plan_fire_detailed(
             };
 
             if target_armor || target_air {
-                // #24 & #25: Close-range Bazooka (exclusive anti-armor, anti-building, AND anti-air weapon).
-                // Requires Infantry to stop moving (`speed <= 0.25`) and sight for `0.70s` before firing!
-                let sighting = !inf_moving_bazooka && dist <= INF_BAZOOKA_RANGE;
-                if !sighting
-                    || units.bazooka_aim_sec[i] + 1e-4 < INF_BAZOOKA_SIGHT_SEC
-                    || units.secondary_cd[i] > 0.0
-                {
+                // Fortified/garrisoned close-range Bazooka (exclusive anti-armor, anti-building,
+                // AND anti-air weapon; fires immediately without stop-to-sight delay!).
+                if !can_use_bazooka || dist > INF_BAZOOKA_RANGE || units.secondary_cd[i] > 0.0 {
                     return Some(PlannedCombat {
                         aim_angle,
                         action: None,
                         lof_blocked: false,
-                        sighting_bazooka: sighting,
                     });
                 }
                 let eff_dist = ((tx - mx).powi(2) + (tz - mz).powi(2)).sqrt().max(0.5);
@@ -687,7 +669,6 @@ pub fn acquire_and_plan_fire_detailed(
                     aim_angle,
                     action: Some(action),
                     lof_blocked: false,
-                    sighting_bazooka: true,
                 })
             } else {
                 // Swept-ray Rifle (ground Infantry & Engineers only; never engages Helicopters!)
@@ -696,7 +677,6 @@ pub fn acquire_and_plan_fire_detailed(
                         aim_angle,
                         action: None,
                         lof_blocked: false,
-                        sighting_bazooka: false,
                     });
                 }
                 let sp = spread_angle(dist, INF_RIFLE_RANGE, 0.02, 0.08, 1.4, is_moving, 0.06)
@@ -719,7 +699,6 @@ pub fn acquire_and_plan_fire_detailed(
                     aim_angle,
                     action: Some(action),
                     lof_blocked: false,
-                    sighting_bazooka: false,
                 })
             }
         }
@@ -735,7 +714,6 @@ pub fn acquire_and_plan_fire_detailed(
                     aim_angle: lead_aim,
                     action: None,
                     lof_blocked: false,
-                    sighting_bazooka: false,
                 });
             }
             let sp = spread_angle(lead_dist, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, is_moving, 0.09);
@@ -768,7 +746,6 @@ pub fn acquire_and_plan_fire_detailed(
                 aim_angle: lead_aim,
                 action: Some(action),
                 lof_blocked: false,
-                sighting_bazooka: false,
             })
         }
         UnitKind::Helicopter => {
@@ -826,7 +803,6 @@ pub fn acquire_and_plan_fire_detailed(
                     aim_angle: eff_aim,
                     action: Some(action),
                     lof_blocked: false,
-                    sighting_bazooka: false,
                 });
             }
 
@@ -854,7 +830,6 @@ pub fn acquire_and_plan_fire_detailed(
                     aim_angle,
                     action: Some(action),
                     lof_blocked: false,
-                    sighting_bazooka: false,
                 });
             }
 
@@ -862,7 +837,6 @@ pub fn acquire_and_plan_fire_detailed(
                 aim_angle: eff_aim,
                 action: None,
                 lof_blocked: false,
-                sighting_bazooka: false,
             })
         }
         UnitKind::Engineer => None,

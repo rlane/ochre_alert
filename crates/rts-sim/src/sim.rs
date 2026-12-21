@@ -3026,10 +3026,27 @@ impl World {
         // Track movement progress / stuck detection after separation settles
         if self.tick.is_multiple_of(5) {
             for i in 0..self.units.len() {
+                let front_ord = self.units.order_queue[i].front().copied();
                 let active_move = matches!(
-                    self.units.order_queue[i].front(),
-                    Some(UnitOrder::Move { .. } | UnitOrder::FormationSlot { .. })
+                    front_ord,
+                    Some(
+                        UnitOrder::Move { .. }
+                            | UnitOrder::FormationSlot { .. }
+                            | UnitOrder::AttackEntity { .. }
+                    )
                 );
+                let min_far_sq = if matches!(front_ord, Some(UnitOrder::AttackEntity { .. })) {
+                    let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+                    let stop_r = match kind {
+                        UnitKind::Tank => 27.0_f32,
+                        UnitKind::Helicopter => 14.0_f32,
+                        UnitKind::Infantry => 9.5_f32,
+                        UnitKind::Engineer => 2.5_f32,
+                    };
+                    (stop_r + 1.5) * (stop_r + 1.5)
+                } else {
+                    20.25_f32
+                };
                 let actively_fighting =
                     self.units.weapon_cd[i] > 0.0 || self.units.secondary_cd[i] > 0.0;
                 let yielding = self
@@ -3045,7 +3062,7 @@ impl World {
                     let dz = self.units.pos_z[i] - self.units.progress_anchor_z[i];
                     let gx = self.units.target_x[i] - self.units.pos_x[i];
                     let gz = self.units.target_z[i] - self.units.pos_z[i];
-                    if dx * dx + dz * dz < 0.09 && gx * gx + gz * gz > 20.25 {
+                    if dx * dx + dz * dz < 0.09 && gx * gx + gz * gz > min_far_sq {
                         self.units.stuck_ticks[i] = self.units.stuck_ticks[i].saturating_add(5);
                     } else {
                         self.units.stuck_ticks[i] = 0;
@@ -3614,9 +3631,20 @@ impl World {
                 UnitOrder::Build { x, z, .. } => Some((x, z)),
                 UnitOrder::AttackEntity { target_id } => {
                     if let Some(ti) = self.units.index_of(target_id) {
-                        Some((self.units.pos_x[ti], self.units.pos_z[ti]))
+                        let tf = self.units.flags[ti];
+                        if (tf & UNIT_FLAG_ALIVE) != 0 && (tf & UNIT_FLAG_DOCKED) == 0 {
+                            Some((self.units.pos_x[ti], self.units.pos_z[ti]))
+                        } else {
+                            self.units.order_queue[i].pop_front();
+                            None
+                        }
                     } else if let Some(bi) = self.buildings.index_of(target_id) {
-                        Some((self.buildings.pos_x[bi], self.buildings.pos_z[bi]))
+                        if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
+                            Some((self.buildings.pos_x[bi], self.buildings.pos_z[bi]))
+                        } else {
+                            self.units.order_queue[i].pop_front();
+                            None
+                        }
                     } else {
                         self.units.order_queue[i].pop_front();
                         None
@@ -4765,8 +4793,8 @@ impl World {
         }
 
         // Update turret/aim headings (#4 Tank turret reset ONLY while moving, #17 Tank turn-in-place
-        // toward target when stopped, #25 Infantry Bazooka sighting timer, Helicopter retreat nose-lock,
-        // and LOF-blocked indicator) & gather deterministic fire batch
+        // toward target when stopped, Helicopter retreat nose-lock, and LOF-blocked indicator)
+        // & gather deterministic fire batch
         let mut actions: Vec<FireAction> = Vec::new();
         for i in 0..n {
             let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
@@ -4801,17 +4829,6 @@ impl World {
                     }
                 } else if kind == UnitKind::Infantry {
                     self.units.no_target_ticks[i] = 0;
-                    // #25: Infantry Bazooka sighting timer — resets to 0.0 when moving or fortifying,
-                    // accumulates when stopped and sighting a valid Bazooka target.
-                    if is_moving_fast
-                        || (self.units.flags[i] & UNIT_FLAG_FORTIFYING) != 0
-                        || !plan.sighting_bazooka
-                    {
-                        self.units.bazooka_aim_sec[i] = 0.0;
-                    } else {
-                        self.units.bazooka_aim_sec[i] =
-                            (self.units.bazooka_aim_sec[i] + SIM_TICK_DT).min(2.0);
-                    }
                     // Infantry always face their combat target even when walking backwards or strafing!
                     self.units.hull_heading[i] = aim_angle;
                     self.units.turret_heading[i] = aim_angle;
@@ -4864,9 +4881,6 @@ impl World {
                 }
             } else {
                 self.units.flags[i] &= !UNIT_FLAG_LOF_BLOCKED;
-                if kind == UnitKind::Infantry {
-                    self.units.bazooka_aim_sec[i] = 0.0;
-                }
                 if kind == UnitKind::Tank {
                     // #4: Tank turret reset timer ONLY advances & resets turret forward while moving (`speed > 0.25`);
                     // when stopped, the turret stays pointed where it last aimed!
@@ -5555,7 +5569,7 @@ fn step_single_match_unit(
             Some(UnitOrder::AttackEntity { .. }) => match kind {
                 UnitKind::Tank => 27.0,
                 UnitKind::Helicopter => 14.0,
-                UnitKind::Infantry => 11.0,
+                UnitKind::Infantry => 9.5,
                 UnitKind::Engineer => 2.5,
             },
             Some(UnitOrder::Build { kind: bkind, .. }) => {
@@ -5737,6 +5751,15 @@ fn step_single_match_unit(
                     }
                     flags &= !UNIT_FLAG_MOVING;
                 }
+            } else if matches!(front_order, Some(UnitOrder::AttackEntity { .. })) {
+                // Halt cleanly inside weapon range and face the AttackEntity target
+                // (so unfortified Infantry are already facing a Building/Tank/Helicopter ready to fortify!)
+                if dist_sq > 1e-4 && kind != UnitKind::Tank {
+                    let face_target = dz.atan2(dx);
+                    hull = turn_toward(hull, face_target, kind.hull_turn_rate() * dt);
+                }
+                reached_goal = true;
+                flags &= !UNIT_FLAG_MOVING;
             } else {
                 reached_goal = true;
                 flags &= !UNIT_FLAG_MOVING;
@@ -5954,8 +5977,12 @@ fn step_single_match_unit(
                                     || (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
                                 let o_static_wall =
                                     (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0
-                                        || (units.order_queue[oi].is_empty()
-                                            && (of & UNIT_FLAG_MOVING) == 0);
+                                        || ((of & UNIT_FLAG_MOVING) == 0
+                                            && (units.order_queue[oi].is_empty()
+                                                || matches!(
+                                                    units.order_queue[oi].front(),
+                                                    Some(UnitOrder::AttackEntity { .. })
+                                                )));
                                 let o_oncoming = !o_stat && o_fwd_speed < -0.25;
                                 let o_spd_sq = units.vel_x[oi] * units.vel_x[oi]
                                     + units.vel_z[oi] * units.vel_z[oi];
@@ -6182,8 +6209,12 @@ fn step_single_match_unit(
                         }
                         let ko = UnitKind::from_u8(units.kind[oi]).unwrap_or(UnitKind::Infantry);
                         let is_wall = (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0
-                            || (units.order_queue[oi].is_empty()
-                                && (of & UNIT_FLAG_MOVING) == 0);
+                            || ((of & UNIT_FLAG_MOVING) == 0
+                                && (units.order_queue[oi].is_empty()
+                                    || matches!(
+                                        units.order_queue[oi].front(),
+                                        Some(UnitOrder::AttackEntity { .. })
+                                    )));
                         if !is_wall {
                             return;
                         }

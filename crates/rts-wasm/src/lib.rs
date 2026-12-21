@@ -143,6 +143,15 @@ pub fn ai_catalog_json() -> String {
     BotProfile::catalog_json()
 }
 
+/// Returns the embedded build git commit hash (`OA_GIT_COMMIT`), or empty string if unset.
+#[wasm_bindgen]
+pub fn build_git_commit() -> String {
+    option_env!("OA_GIT_COMMIT")
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string()
+}
+
 #[wasm_bindgen]
 impl SimBridge {
     /// Creates a Phase 0 demo simulation (`256x256` terrain + `unit_count` moving units)
@@ -185,6 +194,77 @@ impl SimBridge {
     /// Returns the JSON catalog of all available AI bot profiles (`id`, `display_name`, `tagline`, `round5_elo`).
     pub fn ai_catalog_json() -> String {
         BotProfile::catalog_json()
+    }
+
+    /// Returns the embedded build git commit hash (`OA_GIT_COMMIT`), or empty string if unset.
+    pub fn build_git_commit() -> String {
+        crate::build_git_commit()
+    }
+
+    /// Creates a paused multiplayer/spectator map bridge whose terrain (`heights`, `cells`,
+    /// `river_sdf`) and [`rts_sim::MapFeatures`] match `rts-server`'s authoritative map for
+    /// `(seed, map_width, map_height, team_count)` bit-for-bit, with embedded AI disabled.
+    pub fn new_multiplayer_map(
+        seed: f64,
+        map_width: u16,
+        map_height: u16,
+        team_count: u8,
+    ) -> Self {
+        let mut bridge = Self::new(42, 16);
+        bridge.init_multiplayer_map(seed, map_width, map_height, team_count);
+        bridge
+    }
+
+    /// Regenerates terrain heights, cell types, `river_sdf`, and `MapFeatures` in-place to match
+    /// `rts-server`'s authoritative multiplayer map for the exact `MatchStart` parameters
+    /// (`seed`, `map_width`, `map_height`, `team_count`), disables embedded offline AI bots,
+    /// drains stale ring commands, pauses local stepping, and publishes an updated snapshot header.
+    pub fn init_multiplayer_map(
+        &mut self,
+        seed: f64,
+        map_width: u16,
+        map_height: u16,
+        team_count: u8,
+    ) {
+        let seed_u64 = if seed.is_finite() && seed >= 0.0 {
+            seed as u64
+        } else {
+            42
+        };
+        let width = (map_width as u32).clamp(64, 512);
+        let height = (map_height as u32).clamp(64, 512);
+        let teams = team_count.clamp(2, rts_sim::MAX_TEAMS as u8);
+        let cfg = MatchConfig {
+            seed: seed_u64,
+            map_width: width,
+            map_height: height,
+            biome: rts_sim::types::MapBiome::TemperateTown,
+            team_count: teams,
+            unit_cap_per_player: 120,
+            starting_credits: rts_sim::STARTING_CREDITS,
+            passive_income_per_sec: rts_sim::PASSIVE_INCOME_PER_SEC,
+            players: Vec::new(),
+        };
+        self.bots = BotManager::default();
+        while self.command_ring.pop().is_some() {}
+        self.world = World::new_match(cfg);
+        self.world.paused = true;
+        self.accum_ms = 0.0;
+        self.recording = RecordingState {
+            mode: "multiplayer".to_string(),
+            map_seed: seed_u64,
+            initial_setup: BugReportInitialSetup {
+                kind: "multiplayer".to_string(),
+                scenario_name: None,
+                player_count: 0,
+                team_count: teams,
+                bot_profiles: Vec::new(),
+            },
+            initial_state_bytes: None,
+            sim_commands: Vec::new(),
+            selections: Vec::new(),
+        };
+        self.snapshots.publish(&self.world, 0.0);
     }
 
     /// Creates a playable Phase 1+ offline skirmish match with embedded `rts-ai` bots
@@ -1717,5 +1797,48 @@ mod tests {
 
         b1.start_skirmish_with_bots(45, 4, 2, r#"["sonnet_high"]"#);
         check_selected(&b1, "start_skirmish_with_bots");
+    }
+
+    #[test]
+    fn multiplayer_map_init_matches_server_4team_terrain_and_features_exactly() {
+        use rts_sim::abi::{HDR_MAP_HEIGHT, HDR_MAP_WIDTH};
+
+        // Start from default 2-team skirmish boot (seed 1337, 2 teams), then switch to
+        // an 8v8v8v8 4-team multiplayer match (seed 346977, 256x256, team_count=4) from #406.
+        let mut bridge = SimBridge::new_skirmish(1337, 2, 2);
+        bridge.init_multiplayer_map(346_977.0, 256, 256, 4);
+
+        let server_world = World::new_match(MatchConfig::symmetric(346_977, 32, 4));
+        let wrong_2team = World::new_match(MatchConfig::symmetric(346_977, 32, 2));
+
+        assert_eq!(bridge.world.team_count, 4);
+        assert!(bridge.is_paused(), "multiplayer map bridge should pause local sim stepping");
+        assert!(bridge.bots.bots.is_empty(), "multiplayer map bridge must disable offline AI bots");
+        assert_eq!(bridge.world.terrain.width, 256);
+        assert_eq!(bridge.world.terrain.height, 256);
+        assert_eq!(bridge.snapshots.front().header[HDR_MAP_WIDTH], 256);
+        assert_eq!(bridge.snapshots.front().header[HDR_MAP_HEIGHT], 256);
+
+        // Terrain heights, cells, river_sdf, and MapFeatures must match rts-server bit-for-bit!
+        assert_eq!(bridge.world.terrain.heights, server_world.terrain.heights);
+        assert_eq!(bridge.world.terrain.cells, server_world.terrain.cells);
+        assert_eq!(bridge.world.terrain.river_sdf, server_world.terrain.river_sdf);
+        assert_eq!(
+            bridge.map_features_json(),
+            server_world.map_features.to_json().unwrap()
+        );
+
+        // Sanity check: 4-team map is genuinely distinct from 2-team map on the same seed
+        assert_ne!(bridge.world.terrain.heights, wrong_2team.terrain.heights);
+
+        // Also verify static constructor `new_multiplayer_map` produces identical terrain
+        let direct = SimBridge::new_multiplayer_map(346_977.0, 256, 256, 4);
+        assert_eq!(direct.world.terrain.heights, server_world.terrain.heights);
+        assert_eq!(direct.world.terrain.river_sdf, server_world.terrain.river_sdf);
+        assert_eq!(direct.map_features_json(), bridge.map_features_json());
+
+        // Local tick() stays paused at tick 0
+        bridge.tick();
+        assert_eq!(bridge.world.tick, 0);
     }
 }
