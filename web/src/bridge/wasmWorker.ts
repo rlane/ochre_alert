@@ -22,6 +22,7 @@ export type WorkerInboundMessage =
       botProfilesJson?: string;
       mapWidth?: number;
       mapHeight?: number;
+      wasmModuleUrl?: string;
     }
   | { type: 'load_scenario'; reqId: number; name: string }
   | { type: 'load_checkpoint'; reqId: number; bytes: Uint8Array }
@@ -226,7 +227,10 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
 
   if (data.type === 'init') {
     try {
-      const wasmModuleUrl = new URL('/wasm/rts_wasm.js', self.location.origin).href;
+      const rawBase = import.meta.env.BASE_URL || '/';
+      const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+      const wasmModuleUrl =
+        data.wasmModuleUrl ?? new URL(`${base}wasm/rts_wasm.js`, self.location.origin).href;
       const mod = await import(/* @vite-ignore */ wasmModuleUrl);
       const wasmExports = typeof mod.default === 'function' ? await mod.default() : null;
       const memory: WebAssembly.Memory | undefined = wasmExports?.memory;

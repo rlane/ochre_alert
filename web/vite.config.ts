@@ -51,6 +51,7 @@ function crossOriginIsolationPlugin(): Plugin {
 }
 
 export default defineConfig({
+  base: process.env.VITE_BASE_PATH ?? '/',
   plugins: [crossOriginIsolationPlugin()],
   define: {
     __HAS_WASM_PKG__: JSON.stringify(HAS_WASM_PKG),

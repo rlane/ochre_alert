@@ -14,6 +14,8 @@ MODE="${1:---threads}"
 export OA_GIT_COMMIT="${OA_GIT_COMMIT:-$(git -C "${ROOT_DIR}" rev-parse --short HEAD 2>/dev/null || echo unknown)}"
 echo "[build-wasm] OA_GIT_COMMIT=${OA_GIT_COMMIT}"
 
+rm -rf "${OUT_DIR}"
+
 case "${MODE}" in
   --threads)
     echo "[build-wasm] Building multi-threaded rts-wasm (SharedArrayBuffer + rayon)..."

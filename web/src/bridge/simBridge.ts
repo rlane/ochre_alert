@@ -265,6 +265,12 @@ export function getBuildingFootprint(kind: BuildingKind): [number, number] {
   }
 }
 
+function resolveWasmModuleUrl(): string {
+  const rawBase = import.meta.env.BASE_URL || '/';
+  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  return new URL(`${base}wasm/rts_wasm.js`, globalThis.location.href).href;
+}
+
 /**
  * Frontend zero-copy bridge to simulation snapshot buffers (`docs/WASM_BRIDGE_ABI.md`)
  * and multiplayer / replay feeds.
@@ -695,7 +701,11 @@ export class SimBridge {
     mapWidth?: number,
     mapHeight?: number
   ): Promise<'shared_ready' | 'use_main_thread_wasm' | 'fallback'> {
-    if (typeof Worker === 'undefined') {
+    if (
+      typeof Worker === 'undefined' ||
+      typeof SharedArrayBuffer === 'undefined' ||
+      globalThis.crossOriginIsolated !== true
+    ) {
       return Promise.resolve('use_main_thread_wasm');
     }
 
@@ -797,6 +807,7 @@ export class SimBridge {
           botProfilesJson,
           mapWidth,
           mapHeight,
+          wasmModuleUrl: resolveWasmModuleUrl(),
         });
       } catch {
         window.clearTimeout(timeout);
@@ -815,7 +826,7 @@ export class SimBridge {
     mapHeight?: number
   ): Promise<boolean> {
     try {
-      const wasmModuleUrl = new URL('/wasm/rts_wasm.js', globalThis.location.origin).href;
+      const wasmModuleUrl = resolveWasmModuleUrl();
       const mod = await import(/* @vite-ignore */ wasmModuleUrl);
       const wasmExports = typeof mod.default === 'function' ? await mod.default() : null;
       const memory: WebAssembly.Memory | undefined = wasmExports?.memory;
