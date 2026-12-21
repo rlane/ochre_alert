@@ -5957,4 +5957,334 @@ mod balance_tests {
             );
         }
     }
+
+    #[test]
+    fn bugreport_tick4683_pinched_engineers_escape_barracks_and_fortified_cluster() {
+        // Exact tick-4683 geometry: Barracks at (38.5, 205.5) with Road running along its East
+        // face, 11 fortified friendly Infantry sealing the East road, and two Engineers pinched
+        // between the Barracks and the fortified cluster ordered SW past the Barracks.
+        let mut w = new_open_arena(4683);
+        for iz in 190..=220_u32 {
+            for ix in 40..=49_u32 {
+                w.terrain.set_cell(ix, iz, TerrainCell::Road, 1.0);
+            }
+        }
+        w.spawn_match_building(BuildingKind::Barracks, 0, 0, 38.5, 205.5, 1.0);
+        w.flow_fields = FlowFieldCache::new(w.terrain.width, w.terrain.height);
+
+        let fort_coords = [
+            (41.67_f32, 199.99_f32),
+            (42.66, 198.73),
+            (43.22, 200.19),
+            (42.58, 201.62),
+            (44.23, 201.57),
+            (43.14, 203.08),
+            (44.70, 203.06),
+            (46.13, 202.44),
+            (46.05, 203.99),
+            (44.65, 204.68),
+            (44.93, 206.53),
+        ];
+        for (fx, fz) in fort_coords {
+            let uid = w.spawn_match_unit(UnitKind::Infantry, 0, 0, fx, fz, -1.0);
+            let ui = w.units.index_of(uid).unwrap();
+            w.units.flags[ui] |= UNIT_FLAG_FORTIFIED;
+        }
+
+        let eng_a = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 39.88, 202.11, -2.76);
+        let eng_b = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 42.11, 196.73, 0.39);
+        w.refresh_spatial_and_fow();
+
+        // Reproduce exact tick-4683 orders & stale wall-bypass state on Engineer A
+        w.apply_player_command(PlayerCommand::BuildOrder {
+            player_id: 0,
+            engineer_id: eng_a,
+            kind: BuildingKind::Factory,
+            x: 32.5,
+            z: 228.5,
+            shift_queue: false,
+        });
+        let ia = w.units.index_of(eng_a).unwrap();
+        w.units.wall_bypass_side[ia] = 1;
+        w.units.wall_bypass_ticks[ia] = 8;
+
+        w.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![eng_b],
+            x: 33.88,
+            z: 222.61,
+            shift_queue: false,
+        });
+
+        let watch = [eng_a, eng_b];
+        let mut prev_pos = [(39.88_f32, 202.11_f32), (42.11_f32, 196.73_f32)];
+        let mut prev_dir: [Option<(f32, f32)>; 2] = [None, None];
+        let mut flips = [0u32; 2];
+
+        for _ in 0..200 {
+            w.step();
+            for (k, &uid) in watch.iter().enumerate() {
+                let ui = w.units.index_of(uid).unwrap();
+                let px = w.units.pos_x[ui];
+                let pz = w.units.pos_z[ui];
+                let dx = px - prev_pos[k].0;
+                let dz = pz - prev_pos[k].1;
+                let d = dx.hypot(dz);
+                if d > 0.01 {
+                    let nd = (dx / d, dz / d);
+                    if let Some((pdx, pdz)) = prev_dir[k] {
+                        if nd.0 * pdx + nd.1 * pdz < -0.35 {
+                            flips[k] += 1;
+                        }
+                    }
+                    prev_dir[k] = Some(nd);
+                }
+                prev_pos[k] = (px, pz);
+            }
+        }
+
+        for (k, &uid) in watch.iter().enumerate() {
+            let ui = w.units.index_of(uid).unwrap();
+            let px = w.units.pos_x[ui];
+            let pz = w.units.pos_z[ui];
+            assert!(
+                flips[k] <= 6,
+                "tick-4683 regression: Engineer #{k} oscillated excessively (flips={}, pos=({px:.2},{pz:.2}))",
+                flips[k]
+            );
+            assert!(
+                pz > 215.0,
+                "tick-4683 regression: Engineer #{k} failed to escape Barracks + fortified cluster pinch (pos=({px:.2},{pz:.2}))"
+            );
+        }
+    }
+
+    #[test]
+    fn anti_vibration_completely_boxed_in_unit_settles_with_zero_jitter_and_resumes_when_unblocked() {
+        // General multi-contact pinch: Engineer completely enclosed 360° by a Barracks to the South
+        // and a closed ring of fortified friendly Infantry around W/N/E, ordered South across the box.
+        let mut w = new_open_arena(4684);
+        w.spawn_match_building(BuildingKind::Barracks, 0, 0, 100.0, 103.5, 1.0);
+        w.flow_fields = FlowFieldCache::new(w.terrain.width, w.terrain.height);
+
+        let eng = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 100.0, 100.1, 1.5);
+        // Airtight 8-unit fortified ring sealing W, NW, N, NE, E (including both Barracks corners
+        // at z=101.5) around (100.0, 100.1) so 0 passable gaps exist until the North gate opens!
+        let ring = [
+            (98.4_f32, 101.2_f32),
+            (98.3, 99.8),
+            (98.8, 98.7),
+            (99.7, 98.4),
+            (100.6, 98.4),
+            (101.4, 98.8),
+            (101.7, 99.9),
+            (101.6, 101.2),
+        ];
+        let mut gate_ids = Vec::new();
+        for (idx, &(rx, rz)) in ring.iter().enumerate() {
+            let uid = w.spawn_match_unit(UnitKind::Infantry, 0, 0, rx, rz, 0.0);
+            let ui = w.units.index_of(uid).unwrap();
+            w.units.flags[ui] |= UNIT_FLAG_FORTIFIED;
+            if (2..=5).contains(&idx) {
+                gate_ids.push(uid);
+            }
+        }
+        w.refresh_spatial_and_fow();
+
+        w.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![eng],
+            x: 100.0,
+            z: 86.0,
+            shift_queue: false,
+        });
+
+        // Allow up to 35 ticks for initial pinch detection & settling
+        for _ in 0..35 {
+            w.step();
+        }
+        let ui0 = w.units.index_of(eng).unwrap();
+        let mut prev = (w.units.pos_x[ui0], w.units.pos_z[ui0]);
+        let mut prev_dir: Option<(f32, f32)> = None;
+        let mut reversals = 0u32;
+        let mut settled_arc = 0.0_f32;
+        let mut max_step = 0.0_f32;
+
+        for _ in 0..100 {
+            w.step();
+            let ui = w.units.index_of(eng).unwrap();
+            let px = w.units.pos_x[ui];
+            let pz = w.units.pos_z[ui];
+            let dx = px - prev.0;
+            let dz = pz - prev.1;
+            let d = dx.hypot(dz);
+            settled_arc += d;
+            max_step = max_step.max(d);
+            if d > 0.005 {
+                let nd = (dx / d, dz / d);
+                if let Some((pdx, pdz)) = prev_dir {
+                    if nd.0 * pdx + nd.1 * pdz < -0.35 {
+                        reversals += 1;
+                    }
+                }
+                prev_dir = Some(nd);
+            }
+            prev = (px, pz);
+        }
+
+        assert_eq!(
+            reversals, 0,
+            "Boxed-in Engineer must have 0 direction reversals once settled (reversals={reversals}, arc={settled_arc:.3})"
+        );
+        assert!(
+            settled_arc < 0.10 && max_step < 0.02,
+            "Boxed-in Engineer must settle with near-zero jitter (arc={settled_arc:.3}, max_step={max_step:.4})"
+        );
+
+        // Now open the North gate by removing the two North Infantry and confirm the Engineer wakes up
+        for gid in gate_ids {
+            if let Some(gi) = w.units.index_of(gid) {
+                w.units.swap_remove(gi);
+            }
+        }
+        w.refresh_spatial_and_fow();
+
+        for _ in 0..140 {
+            w.step();
+        }
+        let ui = w.units.index_of(eng).unwrap();
+        let err = (w.units.pos_x[ui] - 100.0).hypot(w.units.pos_z[ui] - 86.0);
+        assert!(
+            err < 2.0,
+            "Settled Engineer must wake up and reach goal once boxed-in gate opens (pos=({:.2},{:.2}), err={err:.2})",
+            w.units.pos_x[ui],
+            w.units.pos_z[ui]
+        );
+    }
+
+    #[test]
+    fn bugreport_tick16205_tank_forced_attack_hits_fortified_infantry_on_slope_and_gentle_rise() {
+        // Case A: Exact tick-16205 slope — Red Tank at (216.08, 120.88, y=0.90) with explicit
+        // AttackEntity order firing SW at Blue fortified Infantry at (209.34, 144.63, y=1.04).
+        // Case B: Same engagement with a gentle +0.55 non-cliff convex ridge halfway between them.
+        for (case_name, hump_height) in [("tick16205_slope", 0.0_f32), ("gentle_convex_rise", 0.55_f32)] {
+            let mut w = new_open_arena(16205);
+            let width = w.terrain.width;
+            let height = w.terrain.height;
+            for iz in 0..height {
+                let slope_y = (0.90 + ((iz as f32) - 120.88) * (0.14 / 23.75)).clamp(0.70, 1.30);
+                let hump = if hump_height > 0.0 {
+                    let dz = (iz as f32) - 132.75;
+                    hump_height * (-dz * dz / 18.0).exp()
+                } else {
+                    0.0
+                };
+                for ix in 0..width {
+                    w.terrain.set_cell(ix, iz, TerrainCell::Open, slope_y + hump);
+                }
+            }
+
+            let inf_id = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 209.34, 144.63, -1.29);
+            let inf_i = w.units.index_of(inf_id).unwrap();
+            w.units.flags[inf_i] |= UNIT_FLAG_FORTIFIED;
+            // Hold fire on Blue Infantry so it doesn't destroy the Red Tank before both shots land
+            w.units.flags[inf_i] |= UNIT_FLAG_HOLD_FIRE;
+
+            let tank_id = w.spawn_match_unit(UnitKind::Tank, 1, 1, 216.08, 120.88, 1.85);
+            w.refresh_spatial_and_fow();
+
+            w.apply_player_command(PlayerCommand::AttackEntity {
+                player_id: 1,
+                unit_ids: vec![tank_id],
+                target_id: inf_id,
+                shift_queue: false,
+            });
+
+            let mut closest_impact = f32::MAX;
+            let mut shell_impacts = 0u32;
+            for _ in 0..120 {
+                w.step();
+                for imp in &w.fx.impacts {
+                    if imp.kind == ProjectileKind::TankShell && imp.team == 1 {
+                        shell_impacts += 1;
+                        let d = (imp.pos[0] - 209.34).hypot(imp.pos[2] - 144.63);
+                        closest_impact = closest_impact.min(d);
+                    }
+                }
+            }
+
+            let inf_hp_after = w
+                .units
+                .index_of(inf_id)
+                .map(|i| w.units.hp[i])
+                .unwrap_or(0.0);
+            assert!(
+                shell_impacts >= 2,
+                "{case_name}: Red Tank must fire at least 2 shells in 120 ticks (got {shell_impacts})"
+            );
+            assert!(
+                closest_impact < 2.5,
+                "{case_name}: Red Tank shell must land on Blue fortified Infantry instead of plowing into dirt halfway (closest_impact={closest_impact:.2})"
+            );
+            assert!(
+                inf_hp_after < 76.0,
+                "{case_name}: Blue fortified Infantry must take live splash damage from Tank shells (hp={inf_hp_after:.2})"
+            );
+        }
+    }
+
+    #[test]
+    fn bugreport_tick33462_tank_paths_through_sparse_friendly_fortified_line() {
+        // Exact tick-33462 geometry: sparse diagonal line of fortified friendly Infantry (~5.8-tile
+        // spacing, plenty of room for a Tank to drive straight through!) + flanking friendly Tanks,
+        // and Blue Tank #807 starting wedged with stale wall_bypass state ordered Move to (242.53, 32.38).
+        let mut w = new_open_arena(33462);
+        let fort_line = [
+            (215.53_f32, 68.44_f32),
+            (221.13, 66.91),
+            (226.73, 65.38),
+            (232.33, 63.85),
+            (237.93, 62.32),
+            (243.53, 60.79),
+            (249.13, 59.25),
+        ];
+        for (fx, fz) in fort_line {
+            let uid = w.spawn_match_unit(UnitKind::Infantry, 0, 0, fx, fz, -1.9);
+            let ui = w.units.index_of(uid).unwrap();
+            w.units.flags[ui] |= UNIT_FLAG_FORTIFIED;
+        }
+        w.spawn_match_unit(UnitKind::Tank, 0, 0, 239.88, 69.06, -2.06);
+        w.spawn_match_unit(UnitKind::Tank, 0, 0, 249.86, 63.50, -2.34);
+        w.spawn_match_unit(UnitKind::Tank, 0, 0, 233.07, 70.33, -2.14);
+
+        let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 240.31, 63.23, -2.88);
+        w.refresh_spatial_and_fow();
+
+        w.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![tank],
+            x: 242.52513,
+            z: 32.37571,
+            shift_queue: false,
+        });
+        // Inject exact stale wall-bypass & stuck state captured at tick-33462
+        let ti = w.units.index_of(tank).unwrap();
+        w.units.wall_bypass_side[ti] = -1;
+        w.units.wall_bypass_ticks[ti] = 32;
+        w.units.stuck_ticks[ti] = 35;
+
+        for _ in 0..220 {
+            w.step();
+        }
+
+        let ti = w.units.index_of(tank).expect("Tank alive");
+        let px = w.units.pos_x[ti];
+        let pz = w.units.pos_z[ti];
+        let err = (px - 242.52513).hypot(pz - 32.37571);
+        assert!(
+            err < 2.5 && w.units.order_queue[ti].is_empty(),
+            "tick-33462 regression: Tank must smoothly clear sparse fortified Infantry line and reach (242.53, 32.38) (pos=({px:.2},{pz:.2}), err={err:.2}, ord={:?})",
+            w.units.order_queue[ti].front()
+        );
+    }
 }

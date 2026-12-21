@@ -29,6 +29,17 @@ pub struct FlankBypassPlan {
     pub found_open_gap: bool,
 }
 
+/// Outcome of scanning around a blocking friendly wall.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FlankScanResult {
+    /// The direct corridor straight ahead (`s = 0`) is already wide enough to pass through!
+    ClearAhead,
+    /// A passable lateral flank gap was found around the friendly wall.
+    Bypass(FlankBypassPlan),
+    /// Both flanks are sealed off (or no gap within scan horizon).
+    Blocked,
+}
+
 /// Scans laterally along both flanks (`left` = `(-dir_z, dir_x)`, `right` = `(dir_z, -dir_x)`)
 /// using the spatial hash to find the shortest passable gap around a stationary/slow wall of
 /// friendly units, automatically avoiding dead ends anchored against cliffs, water, forests,
@@ -49,7 +60,7 @@ pub fn scan_friendly_wall_flank<F>(
     buildings: &BuildingStore,
     spatial: &SpatialHash,
     can_move_to: F,
-) -> Option<FlankBypassPlan>
+) -> FlankScanResult
 where
     F: Fn(f32, f32) -> bool,
 {
@@ -157,7 +168,7 @@ where
     };
 
     // Helper: true if `(qx, qz)` is free of stationary/slower same-team units AND terrain-clear.
-    let is_flank_cell_open = |qx: f32, qz: f32| -> bool {
+    let is_flank_cell_open_mult = |qx: f32, qz: f32, clear_mult: f32| -> bool {
         if qx < min_b || qx > max_x || qz < min_b || qz > max_z {
             return false;
         }
@@ -187,7 +198,7 @@ where
             if !is_fort && !is_idle_wall {
                 return;
             }
-            let min_clear = (my_r + ko.radius()) * 1.62;
+            let min_clear = (my_r + ko.radius()) * clear_mult;
             let dx = units.pos_x[oi] - qx;
             let dz = units.pos_z[oi] - qz;
             if dx * dx + dz * dz < min_clear * min_clear {
@@ -196,13 +207,30 @@ where
         });
         !blocked
     };
+    let is_flank_cell_open = |qx: f32, qz: f32| -> bool { is_flank_cell_open_mult(qx, qz, 1.46) };
+
+    // Probe 3 forward depths across the wall normal (wall plane + mid + clear beyond)
+    // so thin fortified infantry walls can never fall between depth samples!
+    let d1 = ahead_d * 0.58;
+    let d2 = ahead_d * 1.18;
+    let d3 = ahead_d * 1.82;
+
+    // First check `s = 0` straight ahead along `(dir_x, dir_z)`: if a wide passable gap already
+    // exists directly in front of the unit (e.g. sparse fortified Infantry spaced > 5 tiles apart),
+    // do NOT force a lateral wall-bypass detour!
+    if is_flank_cell_open(pos_x + dir_x * d1, pos_z + dir_z * d1)
+        && is_flank_cell_open(pos_x + dir_x * d2, pos_z + dir_z * d2)
+        && is_flank_cell_open(pos_x + dir_x * d3, pos_z + dir_z * d3)
+    {
+        return FlankScanResult::ClearAhead;
+    }
 
     // Scan each side `(side_sign = +1.0 left, -1.0 right)` outward along the wall tangent until
     // we find a gap OR hit an impassable static wall (cliff/water/forest/building) along the corridor.
     let scan_side = |side_sign: f32| -> Option<f32> {
         for s in 1..=max_steps {
             let lat = (s as f32) * step_w;
-            // Lateral travel corridor beside the wall must itself be passable
+            // Lateral travel corridor beside the wall must itself be terrain/building-passable
             let side_x = pos_x + scan_lat_x * side_sign * lat;
             let side_z = pos_z + scan_lat_z * side_sign * lat;
             if side_x < min_b
@@ -214,11 +242,6 @@ where
                 // Static obstacle anchors this flank -> dead end!
                 return None;
             }
-            // Probe 3 forward depths across the wall normal (wall plane + mid + clear beyond)
-            // so thin fortified infantry walls can never fall between depth samples!
-            let d1 = ahead_d * 0.58;
-            let d2 = ahead_d * 1.18;
-            let d3 = ahead_d * 1.82;
             if is_flank_cell_open(side_x + scan_fwd_x * d1, side_z + scan_fwd_z * d1)
                 && is_flank_cell_open(side_x + scan_fwd_x * d2, side_z + scan_fwd_z * d2)
                 && is_flank_cell_open(side_x + scan_fwd_x * d3, side_z + scan_fwd_z * d3)
@@ -255,7 +278,7 @@ where
                 left_cost < right_cost
             };
             if choose_left {
-                Some(FlankBypassPlan {
+                FlankScanResult::Bypass(FlankBypassPlan {
                     side: 1.0,
                     gap_dist: lg,
                     tangent_x: scan_lat_x,
@@ -265,7 +288,7 @@ where
                     found_open_gap: true,
                 })
             } else {
-                Some(FlankBypassPlan {
+                FlankScanResult::Bypass(FlankBypassPlan {
                     side: -1.0,
                     gap_dist: rg,
                     tangent_x: -scan_lat_x,
@@ -276,7 +299,7 @@ where
                 })
             }
         }
-        (Some(lg), None) => Some(FlankBypassPlan {
+        (Some(lg), None) => FlankScanResult::Bypass(FlankBypassPlan {
             side: 1.0,
             gap_dist: lg,
             tangent_x: scan_lat_x,
@@ -285,7 +308,7 @@ where
             normal_z: scan_fwd_z,
             found_open_gap: true,
         }),
-        (None, Some(rg)) => Some(FlankBypassPlan {
+        (None, Some(rg)) => FlankScanResult::Bypass(FlankBypassPlan {
             side: -1.0,
             gap_dist: rg,
             tangent_x: -scan_lat_x,
@@ -294,7 +317,7 @@ where
             normal_z: scan_fwd_z,
             found_open_gap: true,
         }),
-        (None, None) => None,
+        (None, None) => FlankScanResult::Blocked,
     }
 }
 

@@ -107,6 +107,9 @@ struct UnitStepOut {
     yielding_to_ally: bool,
     wall_bypass_side: i8,
     wall_bypass_ticks: u8,
+    escape_heading: f32,
+    escape_ticks: u8,
+    osc_settle_ticks: u8,
 }
 
 /// Sticky last-seen state of a Civilian Building stored per team for Fog-of-War memory (#27).
@@ -2060,6 +2063,9 @@ impl World {
         self.units.order_queue[ui].push_back(order);
         self.units.has_manual_order[ui] = 1;
         self.units.stuck_ticks[ui] = 0;
+        self.units.osc_ticks[ui] = 0;
+        self.units.escape_ticks[ui] = 0;
+        self.units.osc_settle_ticks[ui] = 0;
         self.units.progress_anchor_x[ui] = self.units.pos_x[ui];
         self.units.progress_anchor_z[ui] = self.units.pos_z[ui];
         if !shift_queue {
@@ -3064,6 +3070,9 @@ impl World {
             self.units.flags[i] = out.flags;
             self.units.wall_bypass_side[i] = out.wall_bypass_side;
             self.units.wall_bypass_ticks[i] = out.wall_bypass_ticks;
+            self.units.escape_heading[i] = out.escape_heading;
+            self.units.escape_ticks[i] = out.escape_ticks;
+            self.units.osc_settle_ticks[i] = out.osc_settle_ticks;
             self.units.weapon_cd[i] = (self.units.weapon_cd[i] - dt).max(0.0);
             self.units.secondary_cd[i] = (self.units.secondary_cd[i] - dt).max(0.0);
 
@@ -3079,6 +3088,9 @@ impl World {
                 );
                 self.units.order_queue[i].pop_front();
                 self.units.stuck_ticks[i] = 0;
+                self.units.osc_ticks[i] = 0;
+                self.units.escape_ticks[i] = 0;
+                self.units.osc_settle_ticks[i] = 0;
                 self.units.heli_retreat_mode[i] = 0;
                 if was_formation {
                     self.units.formation_arrived[i] = 1;
@@ -3108,6 +3120,88 @@ impl World {
         // 3d. Continuous per-tick motion telemetry (tortuosity, angular thrash > 110° in 0.5s, stutter, bridge crossings)
         self.record_motion_telemetry();
 
+        // 3e. Systematic per-unit anti-vibration reversal & pinch-cancellation detector (runs post-separation
+        //     and post-footprint-clearance so steering <-> separation <-> building-pushout fights are caught
+        //     within 1-2 ticks and resolved via Smart Pinch Escape or clean zero-jitter settling!).
+        for i in 0..self.units.len() {
+            let fi = self.units.flags[i];
+            if (fi & UNIT_FLAG_ALIVE) == 0
+                || (fi & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED | UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0
+            {
+                self.units.osc_ticks[i] = 0;
+                self.units.prev_disp_x[i] = 0.0;
+                self.units.prev_disp_z[i] = 0.0;
+                continue;
+            }
+            let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+            if kind.is_air() {
+                continue;
+            }
+            let front_ord = self.units.order_queue[i].front().copied();
+            let active_move = matches!(
+                front_ord,
+                Some(
+                    UnitOrder::Move { .. }
+                        | UnitOrder::FormationSlot { .. }
+                        | UnitOrder::AttackEntity { .. }
+                        | UnitOrder::Build { .. }
+                        | UnitOrder::RepairOrAssist { .. }
+                        | UnitOrder::CollectScrap { .. }
+                        | UnitOrder::Garrison { .. }
+                        | UnitOrder::RepairUnit { .. }
+                        | UnitOrder::RepairAtBuilding { .. }
+                )
+            );
+            let yielding = self
+                .unit_step_scratch
+                .get(i)
+                .is_some_and(|o| o.yielding_to_ally);
+            if !active_move || yielding || (fi & UNIT_FLAG_WORKING) != 0 {
+                self.units.osc_ticks[i] = self.units.osc_ticks[i].saturating_sub(1);
+                if !active_move {
+                    self.units.prev_disp_x[i] = 0.0;
+                    self.units.prev_disp_z[i] = 0.0;
+                }
+                continue;
+            }
+
+            let (px0, pz0) = self
+                .prev_pos_scratch
+                .get(i)
+                .copied()
+                .unwrap_or((self.units.pos_x[i], self.units.pos_z[i]));
+            let adx = self.units.pos_x[i] - px0;
+            let adz = self.units.pos_z[i] - pz0;
+            let act_len = (adx * adx + adz * adz).sqrt();
+            let pdx = self.units.prev_disp_x[i];
+            let pdz = self.units.prev_disp_z[i];
+            let prev_len = (pdx * pdx + pdz * pdz).sqrt();
+            let cmd_vx = self.units.vel_x[i];
+            let cmd_vz = self.units.vel_z[i];
+            let cmd_step = (cmd_vx * cmd_vx + cmd_vz * cmd_vz).sqrt() * dt;
+
+            let reversed = act_len > 0.015
+                && prev_len > 0.015
+                && (adx * pdx + adz * pdz) < -0.35 * act_len * prev_len;
+            let pinched_back = cmd_step > 0.05
+                && (act_len < cmd_step * 0.25 || (adx * cmd_vx + adz * cmd_vz) < -0.005);
+
+            if reversed {
+                self.units.osc_ticks[i] = self.units.osc_ticks[i].saturating_add(3).min(30);
+            } else if pinched_back {
+                self.units.osc_ticks[i] = self.units.osc_ticks[i].saturating_add(2).min(30);
+            } else if act_len > 0.03
+                && (prev_len <= 0.015 || (adx * pdx + adz * pdz) > 0.40 * act_len * prev_len)
+            {
+                self.units.osc_ticks[i] = self.units.osc_ticks[i].saturating_sub(1);
+            }
+
+            if act_len > 0.01 {
+                self.units.prev_disp_x[i] = adx;
+                self.units.prev_disp_z[i] = adz;
+            }
+        }
+
         // Track movement progress / stuck detection after separation settles
         if self.tick.is_multiple_of(5) {
             for i in 0..self.units.len() {
@@ -3118,6 +3212,12 @@ impl World {
                         UnitOrder::Move { .. }
                             | UnitOrder::FormationSlot { .. }
                             | UnitOrder::AttackEntity { .. }
+                            | UnitOrder::Build { .. }
+                            | UnitOrder::RepairOrAssist { .. }
+                            | UnitOrder::CollectScrap { .. }
+                            | UnitOrder::Garrison { .. }
+                            | UnitOrder::RepairUnit { .. }
+                            | UnitOrder::RepairAtBuilding { .. }
                     )
                 );
                 let min_far_sq = if let Some(UnitOrder::AttackEntity { target_id }) = front_ord {
@@ -3142,17 +3242,31 @@ impl World {
                         UnitKind::Engineer => 2.5_f32,
                     };
                     (stop_r + 1.5) * (stop_r + 1.5)
+                } else if matches!(
+                    front_ord,
+                    Some(
+                        UnitOrder::Build { .. }
+                            | UnitOrder::RepairOrAssist { .. }
+                            | UnitOrder::CollectScrap { .. }
+                            | UnitOrder::Garrison { .. }
+                            | UnitOrder::RepairUnit { .. }
+                            | UnitOrder::RepairAtBuilding { .. }
+                    )
+                ) {
+                    3.2 * 3.2
                 } else {
                     20.25_f32
                 };
                 let actively_fighting =
                     self.units.weapon_cd[i] > 0.0 || self.units.secondary_cd[i] > 0.0;
+                let actively_working = (self.units.flags[i] & UNIT_FLAG_WORKING) != 0;
                 let yielding = self
                     .unit_step_scratch
                     .get(i)
                     .is_some_and(|o| o.yielding_to_ally);
                 if active_move
                     && !actively_fighting
+                    && !actively_working
                     && !yielding
                     && (self.units.flags[i] & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) == 0
                 {
@@ -4859,6 +4973,7 @@ impl World {
         let buildings = &self.buildings;
         let spatial = &self.spatial;
         let fow = &self.fow;
+        let terrain = &self.terrain;
         let tick = self.tick;
 
         #[cfg(feature = "parallel")]
@@ -4872,7 +4987,14 @@ impl World {
                         _ => 0,
                     };
                     *slot = acquire_and_plan_fire_detailed(
-                        i, tick, units, buildings, spatial, fow, forced,
+                        i,
+                        tick,
+                        units,
+                        buildings,
+                        spatial,
+                        fow,
+                        Some(terrain),
+                        forced,
                     );
                 });
         }
@@ -4885,7 +5007,14 @@ impl World {
                     _ => 0,
                 };
                 *slot = acquire_and_plan_fire_detailed(
-                    i, tick, units, buildings, spatial, fow, forced,
+                    i,
+                    tick,
+                    units,
+                    buildings,
+                    spatial,
+                    fow,
+                    Some(terrain),
+                    forced,
                 );
             }
         }
@@ -5652,6 +5781,9 @@ fn step_single_match_unit(
             yielding_to_ally: false,
             wall_bypass_side: 0,
             wall_bypass_ticks: 0,
+            escape_heading: hull,
+            escape_ticks: 0,
+            osc_settle_ticks: 0,
         };
     }
 
@@ -5663,6 +5795,13 @@ fn step_single_match_unit(
     let prev_wall_ticks = units.wall_bypass_ticks.get(i).copied().unwrap_or(0);
     let mut out_wall_side = 0i8;
     let mut out_wall_ticks = 0u8;
+    let prev_escape_heading = units.escape_heading.get(i).copied().unwrap_or(hull);
+    let prev_escape_ticks = units.escape_ticks.get(i).copied().unwrap_or(0);
+    let prev_osc_ticks = units.osc_ticks.get(i).copied().unwrap_or(0);
+    let prev_settle_ticks = units.osc_settle_ticks.get(i).copied().unwrap_or(0);
+    let mut out_escape_heading = prev_escape_heading;
+    let mut out_escape_ticks = 0u8;
+    let mut out_settle_ticks = 0u8;
 
     let immobile = (flags & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
 
@@ -6157,7 +6296,11 @@ fn step_single_match_unit(
                                 } else {
                                     0.55
                                 };
+                                let perp = (to_x * (-ref_dir_z) + to_z * ref_dir_x).abs();
+                                let in_corridor =
+                                    !o_static_wall || perp < (my_r + kind_o.radius()) * 1.44;
                                 if fwd > min_fwd
+                                    && in_corridor
                                     && o_slow_blocker
                                     && closest_blocker.is_none_or(|b| d_sq < b.0)
                                 {
@@ -6243,7 +6386,7 @@ fn step_single_match_unit(
                             && ((dist <= crowd_r && blocking_allies > 0)
                                 || b_goal_sq <= arrived_blob_r_sq)
                     };
-                    let flank_plan = if !kind.is_air()
+                    let flank_scan = if !kind.is_air()
                         && !b_oncoming
                         && !settling_at_goal
                         && (b_static_wall || prev_wall_ticks > 0)
@@ -6265,88 +6408,99 @@ fn step_single_match_unit(
                             can_move_to,
                         )
                     } else {
-                        None
+                        crate::wall_pathing::FlankScanResult::Blocked
                     };
 
-                    if let Some(plan) = flank_plan {
-                        let single_unit_thresh = (my_r * 2.6).max(2.2);
-                        let tight_bump_sq = (my_r * 3.6).powi(2);
-                        if plan.gap_dist <= single_unit_thresh {
-                            // Single stationary blocker / wall corner: smooth 50° go-around arc
-                            steer_x = base_dir_x * 0.64 + plan.tangent_x * 0.77;
-                            steer_z = base_dir_z * 0.64 + plan.tangent_z * 0.77;
-                            if prev_wall_ticks > 0 {
-                                out_wall_side = if plan.side > 0.0 { 1 } else { -1 };
-                                out_wall_ticks = prev_wall_ticks.saturating_sub(1);
-                            }
-                        } else {
-                            // Multi-unit friendly wall: commit flank side & glide smoothly along
-                            // the true wall-face tangent (`plan.tangent_x/z`) around the open end!
-                            // If tucked inside the separation scallop between two wall units, blend
-                            // strongly outward along `-plan.normal` so the unit steps cleanly outside
-                            // the wall's separation envelope instead of catching on the next unit!
-                            out_wall_side = if plan.side > 0.0 { 1 } else { -1 };
-                            out_wall_ticks = 32;
-                            let scallop_sq = ((my_r + 0.55) * 1.72).powi(2);
-                            let away_w = if b_d_sq < scallop_sq {
-                                0.65
-                            } else if b_d_sq < tight_bump_sq {
-                                0.30
+                    match flank_scan {
+                        crate::wall_pathing::FlankScanResult::ClearAhead => {
+                            // Wide passable gap straight ahead (e.g. sparse fortified Infantry):
+                            // cancel any stale wall-bypass commitment and drive cleanly through!
+                            out_wall_side = 0;
+                            out_wall_ticks = 0;
+                        }
+                        crate::wall_pathing::FlankScanResult::Bypass(plan) => {
+                            let single_unit_thresh = (my_r * 2.6).max(2.2);
+                            let tight_bump_sq = (my_r * 3.6).powi(2);
+                            if plan.gap_dist <= single_unit_thresh {
+                                // Single stationary blocker / wall corner: smooth 50° go-around arc
+                                steer_x = base_dir_x * 0.64 + plan.tangent_x * 0.77;
+                                steer_z = base_dir_z * 0.64 + plan.tangent_z * 0.77;
+                                if prev_wall_ticks > 0 {
+                                    out_wall_side = if plan.side > 0.0 { 1 } else { -1 };
+                                    out_wall_ticks = prev_wall_ticks.saturating_sub(1);
+                                }
                             } else {
-                                0.0
-                            };
-                            steer_x = plan.tangent_x * (1.0 - away_w * 0.30) - plan.normal_x * away_w;
-                            steer_z = plan.tangent_z * (1.0 - away_w * 0.30) - plan.normal_z * away_w;
-                        }
-                    } else {
-                        // Right-Hand Rule (COLREGs): oncoming units BOTH bear right (-1.0) so they
-                        // pass port-to-port with 0 deadlock & 0 thrash; steady per-unit sign otherwise.
-                        let prefer_left = if b_oncoming {
-                            false
-                        } else if prev_wall_side != 0 {
-                            prev_wall_side > 0
-                        } else {
-                            (units.ids[i] & 1) == 0
-                        };
-                        let mut detoured = false;
-                        // Try gentle 44° arc first, then wider 74° arc on FormationSlot for narrow banks
-                        let arcs: &[(f32, f32)] = if is_formation_slot {
-                            &[(0.72, 0.69), (0.28, 0.96)]
-                        } else {
-                            &[(0.72, 0.69), (0.18, 0.98)]
-                        };
-                        for &(fwd_w, side_w) in arcs {
-                            let left_ok = can_move_to(
-                                (pos_x + (base_dir_x * fwd_w + left_x * side_w) * probe_d)
-                                    .clamp(min_b, max_x),
-                                (pos_z + (base_dir_z * fwd_w + left_z * side_w) * probe_d)
-                                    .clamp(min_b, max_z),
-                            );
-                            let right_ok = can_move_to(
-                                (pos_x + (base_dir_x * fwd_w - left_x * side_w) * probe_d)
-                                    .clamp(min_b, max_x),
-                                (pos_z + (base_dir_z * fwd_w - left_z * side_w) * probe_d)
-                                    .clamp(min_b, max_z),
-                            );
-                            if left_ok || right_ok {
-                                let side = if (prefer_left && left_ok) || !right_ok {
-                                    1.0_f32
+                                // Multi-unit friendly wall: commit flank side & glide smoothly along
+                                // the true wall-face tangent (`plan.tangent_x/z`) around the open end!
+                                // If tucked inside the separation scallop between two wall units, blend
+                                // strongly outward along `-plan.normal` so the unit steps cleanly outside
+                                // the wall's separation envelope instead of catching on the next unit!
+                                out_wall_side = if plan.side > 0.0 { 1 } else { -1 };
+                                out_wall_ticks = 32;
+                                let scallop_sq = ((my_r + 0.55) * 1.72).powi(2);
+                                let away_w = if b_d_sq < scallop_sq {
+                                    0.65
+                                } else if b_d_sq < tight_bump_sq {
+                                    0.30
                                 } else {
-                                    -1.0_f32
+                                    0.0
                                 };
-                                steer_x = base_dir_x * fwd_w + left_x * side * side_w;
-                                steer_z = base_dir_z * fwd_w + left_z * side * side_w;
-                                detoured = true;
-                                break;
+                                steer_x =
+                                    plan.tangent_x * (1.0 - away_w * 0.30) - plan.normal_x * away_w;
+                                steer_z =
+                                    plan.tangent_z * (1.0 - away_w * 0.30) - plan.normal_z * away_w;
                             }
                         }
-                        if !detoured
-                            && b_stationary
-                            && b_d_sq < (my_r * 3.0).powi(2)
-                            && !is_formation_slot
-                        {
-                            // No passable detour around a stationary ally -> yield cleanly instead of shoving!
-                            yield_behind_blocker = true;
+                        crate::wall_pathing::FlankScanResult::Blocked => {
+                            // Right-Hand Rule (COLREGs): oncoming units BOTH bear right (-1.0) so they
+                            // pass port-to-port with 0 deadlock & 0 thrash; steady per-unit sign otherwise.
+                            let prefer_left = if b_oncoming {
+                                false
+                            } else if prev_wall_side != 0 {
+                                prev_wall_side > 0
+                            } else {
+                                (units.ids[i] & 1) == 0
+                            };
+                            let mut detoured = false;
+                            // Try gentle 44° arc first, then wider 74° arc on FormationSlot for narrow banks
+                            let arcs: &[(f32, f32)] = if is_formation_slot {
+                                &[(0.72, 0.69), (0.28, 0.96)]
+                            } else {
+                                &[(0.72, 0.69), (0.18, 0.98)]
+                            };
+                            for &(fwd_w, side_w) in arcs {
+                                let left_ok = can_move_to(
+                                    (pos_x + (base_dir_x * fwd_w + left_x * side_w) * probe_d)
+                                        .clamp(min_b, max_x),
+                                    (pos_z + (base_dir_z * fwd_w + left_z * side_w) * probe_d)
+                                        .clamp(min_b, max_z),
+                                );
+                                let right_ok = can_move_to(
+                                    (pos_x + (base_dir_x * fwd_w - left_x * side_w) * probe_d)
+                                        .clamp(min_b, max_x),
+                                    (pos_z + (base_dir_z * fwd_w - left_z * side_w) * probe_d)
+                                        .clamp(min_b, max_z),
+                                );
+                                if left_ok || right_ok {
+                                    let side = if (prefer_left && left_ok) || !right_ok {
+                                        1.0_f32
+                                    } else {
+                                        -1.0_f32
+                                    };
+                                    steer_x = base_dir_x * fwd_w + left_x * side * side_w;
+                                    steer_z = base_dir_z * fwd_w + left_z * side * side_w;
+                                    detoured = true;
+                                    break;
+                                }
+                            }
+                            if !detoured
+                                && b_stationary
+                                && b_d_sq < (my_r * 3.0).powi(2)
+                                && !is_formation_slot
+                            {
+                                // No passable detour around a stationary ally -> yield cleanly instead of shoving!
+                                yield_behind_blocker = true;
+                            }
                         }
                     }
                 } else if !kind.is_air()
@@ -6399,13 +6553,15 @@ fn step_single_match_unit(
                         let cd = cd_sq.sqrt().max(1e-4);
                         let cnx = cox / cd;
                         let cnz = coz / cd;
-                        if inward < 0.35 {
+                        let (cand_sx, cand_sz, next_ticks) = if inward < 0.35 {
                             // Still approaching the end of a diagonal/offset wall in our flank
                             // direction: keep gliding smoothly outward along `left * side_f` (and
                             // away from the wall normal) until we genuinely clear the corner unit!
-                            steer_x = left_x * side_f * 0.92 - cnx * 0.32;
-                            steer_z = left_z * side_f * 0.92 - cnz * 0.32;
-                            out_wall_ticks = out_wall_ticks.max(12);
+                            (
+                                left_x * side_f * 0.92 - cnx * 0.32,
+                                left_z * side_f * 0.92 - cnz * 0.32,
+                                out_wall_ticks.max(12),
+                            )
                         } else {
                             // Past the corner unit laterally: sweep cleanly forward around it!
                             let mut tx = -cnz;
@@ -6414,9 +6570,22 @@ fn step_single_match_unit(
                                 tx = -tx;
                                 tz = -tz;
                             }
-                            steer_x = tx * 0.94 - cnx * 0.25;
-                            steer_z = tz * 0.94 - cnz * 0.25;
-                            out_wall_ticks = out_wall_ticks.max(10);
+                            (tx * 0.94 - cnx * 0.25, tz * 0.94 - cnz * 0.25, out_wall_ticks.max(10))
+                        };
+                        let clen = (cand_sx * cand_sx + cand_sz * cand_sz).sqrt().max(1e-4);
+                        let probe = (my_r * 2.1).max(1.15);
+                        let px_probe = (pos_x + (cand_sx / clen) * probe).clamp(min_b, max_x);
+                        let pz_probe = (pos_z + (cand_sz / clen) * probe).clamp(min_b, max_z);
+                        if can_move_to(px_probe, pz_probe) {
+                            steer_x = cand_sx;
+                            steer_z = cand_sz;
+                            out_wall_ticks = next_ticks;
+                        } else {
+                            // Corner-rounding tangent runs straight into a building/terrain wall
+                            // (e.g., pinched between a Barracks and a fortified cluster): drop stale
+                            // wall-bypass state so obstacle-aware escape can take the open side!
+                            out_wall_side = 0;
+                            out_wall_ticks = 0;
                         }
                     }
                 }
@@ -6427,21 +6596,183 @@ fn step_single_match_unit(
                     steer_z /= slen;
                 }
 
-                // If a unit has been pinched for >= 10 ticks against a building/forest corner,
-                // peel tangentially around the obstacle with a steady per-unit side bias (no thrash).
-                if !kind.is_air()
-                    && !yield_behind_blocker
-                    && out_wall_side == 0
-                    && units.stuck_ticks.get(i).copied().unwrap_or(0) >= 10
-                {
-                    let sign = if (units.ids[i] & 1) == 0 {
-                        1.0_f32
-                    } else {
-                        -1.0_f32
+                // Helper: true if `(qx, qz)` overlaps a stationary/fortified same-team unit.
+                let is_static_ally_at = |qx: f32, qz: f32| -> bool {
+                    if kind.is_air() {
+                        return false;
+                    }
+                    let mut hit = false;
+                    spatial.for_each_ground_unit(qx, qz, my_r + 1.85, |oi| {
+                        if hit || oi == i || units.team[oi] != my_team {
+                            return;
+                        }
+                        let of = units.flags[oi];
+                        if (of & UNIT_FLAG_ALIVE) == 0
+                            || (of & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0
+                        {
+                            return;
+                        }
+                        let is_static = (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0
+                            || (of & UNIT_FLAG_MOVING) == 0;
+                        if !is_static {
+                            return;
+                        }
+                        let ko = UnitKind::from_u8(units.kind[oi]).unwrap_or(UnitKind::Infantry);
+                        let r_min = (my_r + ko.radius()) * 1.32;
+                        let adx = units.pos_x[oi] - qx;
+                        let adz = units.pos_z[oi] - qz;
+                        if adx * adx + adz * adz < r_min * r_min {
+                            hit = true;
+                        }
+                    });
+                    hit
+                };
+
+                // Systematic Anti-Oscillation & Smart Pinch Escape (ground units):
+                // Replaces blind ±0.85 rad stuck peel with obstacle-aware 12-direction escape
+                // probing, heading commitment, and zero-jitter settling when truly boxed in!
+                if !kind.is_air() && !yield_behind_blocker && !(is_formation_slot && dist < 3.0) {
+                    let probe1 = (my_r * 2.0).max(1.1);
+                    let probe2 = (my_r * 4.2).max(2.3);
+                    let dir_clear = |ax: f32, az: f32, d: f32| -> bool {
+                        let qx = (pos_x + ax * d).clamp(min_b, max_x);
+                        let qz = (pos_z + az * d).clamp(min_b, max_z);
+                        can_move_to(qx, qz) && !is_static_ally_at(qx, qz)
                     };
-                    let peel_ang = steer_z.atan2(steer_x) + sign * 0.85;
-                    steer_x = peel_ang.cos();
-                    steer_z = peel_ang.sin();
+
+                    let find_pinch_escape = || -> Option<f32> {
+                        let prev_vx = units.vel_x[i];
+                        let prev_vz = units.vel_z[i];
+                        let prev_spd = (prev_vx * prev_vx + prev_vz * prev_vz).sqrt();
+                        let (pvx, pvz) = if prev_spd > 0.25 {
+                            (prev_vx / prev_spd, prev_vz / prev_spd)
+                        } else {
+                            (0.0, 0.0)
+                        };
+                        let probe3 = probe2 * 1.65;
+                        let probe4 = probe2 * 2.40;
+                        let mut best: Option<(f32, f32)> = None;
+                        // Pass 0: require 2-step clearance (`probe1` & `probe2`); Pass 1: `probe1` only
+                        for require_far in [true, false] {
+                            for k in 0..12 {
+                                let ang = (k as f32) * (TAU / 12.0);
+                                let ax = ang.cos();
+                                let az = ang.sin();
+                                if !dir_clear(ax, az, probe1) {
+                                    continue;
+                                }
+                                if require_far && !dir_clear(ax, az, probe2) {
+                                    continue;
+                                }
+                                // Reward genuinely deep open corridors (e.g. passing around a
+                                // 4x4 building + fortified cluster) and strongly align with true
+                                // `goal_dir` rather than the flow-field direction that led into the pinch!
+                                let mut depth_bonus = 0.0_f32;
+                                if dir_clear(ax, az, probe3) {
+                                    depth_bonus += 0.55;
+                                    if dir_clear(ax, az, probe4) {
+                                        depth_bonus += 0.55;
+                                    }
+                                }
+                                let goal_align = ax * goal_dir_x + az * goal_dir_z;
+                                let persist = ax * pvx + az * pvz;
+                                // Slight penalty for going straight back along the flow-field ray
+                                // when that direction differs from `goal_dir` and caused a pinch
+                                let ff_trap_pen = if (base_dir_x * goal_dir_x + base_dir_z * goal_dir_z) < 0.65
+                                    && (ax * base_dir_x + az * base_dir_z) > 0.70
+                                {
+                                    -0.65
+                                } else {
+                                    0.0
+                                };
+                                let score = goal_align * 1.25 + persist * 0.25 + depth_bonus + ff_trap_pen;
+                                if best.is_none_or(|b| score > b.0) {
+                                    best = Some((score, ang));
+                                }
+                            }
+                            if best.is_some() {
+                                break;
+                            }
+                        }
+                        best.map(|(_, ang)| ang)
+                    };
+
+                    if prev_settle_ticks > 0 {
+                        // Boxed-in settle cooldown: stay 100% still (`vel = 0`, zero jitter) until
+                        // cooldown ticks down or a periodic re-check discovers an open escape gap!
+                        let recheck = prev_settle_ticks == 1 || prev_settle_ticks.is_multiple_of(6);
+                        if recheck {
+                            if let Some(esc_ang) = find_pinch_escape() {
+                                out_escape_heading = esc_ang;
+                                out_escape_ticks = 44;
+                                out_settle_ticks = 0;
+                                out_wall_side = 0;
+                                out_wall_ticks = 0;
+                                steer_x = esc_ang.cos();
+                                steer_z = esc_ang.sin();
+                            } else {
+                                out_settle_ticks = prev_settle_ticks.saturating_sub(1).max(6);
+                                yield_behind_blocker = true;
+                            }
+                        } else {
+                            out_settle_ticks = prev_settle_ticks - 1;
+                            yield_behind_blocker = true;
+                        }
+                    } else if prev_escape_ticks > 0 {
+                        let ex = prev_escape_heading.cos();
+                        let ez = prev_escape_heading.sin();
+                        // Release early ONLY once the true `goal_dir` corridor is completely clear
+                        // (3 depth probes: `probe1`, `probe2`, `probe2 * 1.55`) — NEVER abort escape
+                        // to follow a static flow field back into the fortified cluster we just fled!
+                        let goal_corridor_open = prev_escape_ticks <= 36
+                            && dir_clear(goal_dir_x, goal_dir_z, probe1)
+                            && dir_clear(goal_dir_x, goal_dir_z, probe2)
+                            && dir_clear(goal_dir_x, goal_dir_z, probe2 * 1.55);
+                        if goal_corridor_open {
+                            // Clear of the building/cluster corner: steer smoothly toward goal!
+                            steer_x = goal_dir_x;
+                            steer_z = goal_dir_z;
+                            out_escape_ticks = 0;
+                            out_wall_side = 0;
+                            out_wall_ticks = 0;
+                        } else if dir_clear(ex, ez, probe1) {
+                            steer_x = ex;
+                            steer_z = ez;
+                            out_escape_heading = prev_escape_heading;
+                            out_escape_ticks = prev_escape_ticks - 1;
+                            out_wall_side = 0;
+                            out_wall_ticks = 0;
+                        } else if let Some(esc_ang) = find_pinch_escape() {
+                            steer_x = esc_ang.cos();
+                            steer_z = esc_ang.sin();
+                            out_escape_heading = esc_ang;
+                            out_escape_ticks = 44;
+                            out_wall_side = 0;
+                            out_wall_ticks = 0;
+                        } else {
+                            out_escape_ticks = 0;
+                            out_settle_ticks = 12;
+                            yield_behind_blocker = true;
+                        }
+                    } else if (out_wall_side == 0
+                        && units.stuck_ticks.get(i).copied().unwrap_or(0) >= 10)
+                        || prev_osc_ticks >= if out_wall_side != 0 || is_formation_slot { 7 } else { 4 }
+                    {
+                        if let Some(esc_ang) = find_pinch_escape() {
+                            steer_x = esc_ang.cos();
+                            steer_z = esc_ang.sin();
+                            out_escape_heading = esc_ang;
+                            out_escape_ticks = 48;
+                            out_wall_side = 0;
+                            out_wall_ticks = 0;
+                        } else {
+                            // Completely boxed in on all 360° -> settle cleanly to vel=0 (0 vibration!)
+                            out_settle_ticks = 12;
+                            out_wall_side = 0;
+                            out_wall_ticks = 0;
+                            yield_behind_blocker = true;
+                        }
+                    }
                 }
 
                 if yield_behind_blocker {
@@ -6616,10 +6947,13 @@ fn step_single_match_unit(
                             spatial.for_each_ground_unit(pos_x, pos_z, my_r * 3.0 + 1.5, &mut damp_inward);
                         }
 
-                        // If a FormationSlot or Wall-Bypass unit got head-on blocked by a friendly ally,
-                        // apply a smooth tangential courtesy slide so it glides around instead of freezing!
+                        // If a FormationSlot, Wall-Bypass, or in-transit Move unit (`dist > crowd_r`)
+                        // got head-on blocked by a friendly ally, apply a smooth tangential courtesy
+                        // slide so it glides around instead of freezing outside its destination!
                         let mut eff_speed_sq = step_vx * step_vx + step_vz * step_vz;
-                        if (is_formation_slot || out_wall_side != 0)
+                        if (is_formation_slot
+                            || out_wall_side != 0
+                            || (is_move_like && dist > crowd_r))
                             && blocked_by_ally
                             && eff_speed_sq < (speed * 0.40) * (speed * 0.40)
                         {
@@ -6638,9 +6972,20 @@ fn step_single_match_unit(
                                 } else {
                                     -1.0
                                 };
-                                step_vx = tx * sign * speed * 0.65;
-                                step_vz = tz * sign * speed * 0.65;
-                                eff_speed_sq = step_vx * step_vx + step_vz * step_vz;
+                                let tvx = tx * sign * speed * 0.65;
+                                let tvz = tz * sign * speed * 0.65;
+                                let probe_x = (pos_x + tx * sign * (my_r * 1.6).max(0.9))
+                                    .clamp(min_b, max_x);
+                                let probe_z = (pos_z + tz * sign * (my_r * 1.6).max(0.9))
+                                    .clamp(min_b, max_z);
+                                if is_formation_slot
+                                    || (can_move_to(probe_x, probe_z)
+                                        && !is_static_ally_at(probe_x, probe_z))
+                                {
+                                    step_vx = tvx;
+                                    step_vz = tvz;
+                                    eff_speed_sq = step_vx * step_vx + step_vz * step_vz;
+                                }
                             }
                         }
 
@@ -6667,27 +7012,140 @@ fn step_single_match_unit(
                                 vel_z = step_vz;
                                 flags |= UNIT_FLAG_MOVING;
                             } else {
-                                // Smooth footprint-aware tangent wall-sliding (handles 45° diagonal bridges, riverbanks, building corners)
+                                // Smooth normal-projected & footprint-aware tangent wall-sliding
+                                // (handles building corners, 45° diagonal bridges, riverbanks, and
+                                // avoids bouncing back into stationary/fortified friendly clusters!).
                                 let mut slid = false;
-                                const SLIDE_OFFSETS: [f32; 8] =
-                                    [0.35, -0.35, 0.72, -0.72, 1.12, -1.12, 1.48, -1.48];
-                                for &off in &SLIDE_OFFSETS {
-                                    let ang = move_heading + off;
-                                    let svx = ang.cos() * speed * 0.85;
-                                    let svz = ang.sin() * speed * 0.85;
-                                    let sx = (pos_x + svx * dt).clamp(min_b, max_x);
-                                    let sz = (pos_z + svz * dt).clamp(min_b, max_z);
-                                    if can_move_to(sx, sz) {
-                                        pos_x = sx;
-                                        pos_z = sz;
-                                        vel_x = svx;
-                                        vel_z = svz;
-                                        if !inf_combat_facing {
-                                            hull = turn_toward(hull, ang, kind.hull_turn_rate() * dt);
+                                if !kind.is_air() {
+                                    let (tx, tz, t_viol) = terrain.footprint_clearance_vector(
+                                        kind,
+                                        cand_x,
+                                        cand_z,
+                                        my_r + margin,
+                                    );
+                                    let (bx, bz, b_viol) = building_aabb_clearance_vector(
+                                        buildings,
+                                        spatial,
+                                        cand_x,
+                                        cand_z,
+                                        my_r + margin,
+                                    );
+                                    if t_viol > 0 || b_viol > 0 {
+                                        let nx = tx + bx;
+                                        let nz = tz + bz;
+                                        let nlen = (nx * nx + nz * nz).sqrt();
+                                        if nlen > 1e-4 {
+                                            let ux = nx / nlen;
+                                            let uz = nz / nlen;
+                                            // Remove inward component along obstacle normal (-u)
+                                            let vn = step_vx * ux + step_vz * uz;
+                                            let mut pvx = if vn < 0.0 {
+                                                step_vx - ux * vn
+                                            } else {
+                                                step_vx
+                                            };
+                                            let mut pvz = if vn < 0.0 {
+                                                step_vz - uz * vn
+                                            } else {
+                                                step_vz
+                                            };
+                                            let p_len = (pvx * pvx + pvz * pvz).sqrt();
+                                            if p_len < speed * 0.25 {
+                                                // Head-on impact: pick tangent aligned with previous
+                                                // velocity / bypass side / goal so we glide consistently.
+                                                let tan_x = -uz;
+                                                let tan_z = ux;
+                                                let ref_x = if units.vel_x[i] * units.vel_x[i]
+                                                    + units.vel_z[i] * units.vel_z[i]
+                                                    > 0.25
+                                                {
+                                                    units.vel_x[i]
+                                                } else {
+                                                    goal_dir_x
+                                                };
+                                                let ref_z = if units.vel_x[i] * units.vel_x[i]
+                                                    + units.vel_z[i] * units.vel_z[i]
+                                                    > 0.25
+                                                {
+                                                    units.vel_z[i]
+                                                } else {
+                                                    goal_dir_z
+                                                };
+                                                let t_sign = if tan_x * ref_x + tan_z * ref_z >= 0.0
+                                                {
+                                                    1.0
+                                                } else {
+                                                    -1.0
+                                                };
+                                                pvx = tan_x * t_sign * speed * 0.85;
+                                                pvz = tan_z * t_sign * speed * 0.85;
+                                            } else {
+                                                let scale = (speed * 0.85) / p_len;
+                                                pvx *= scale;
+                                                pvz *= scale;
+                                            }
+                                            let sx = (pos_x + pvx * dt).clamp(min_b, max_x);
+                                            let sz = (pos_z + pvz * dt).clamp(min_b, max_z);
+                                            if can_move_to(sx, sz) && !is_static_ally_at(sx, sz) {
+                                                pos_x = sx;
+                                                pos_z = sz;
+                                                vel_x = pvx;
+                                                vel_z = pvz;
+                                                let ang = pvz.atan2(pvx);
+                                                if !inf_combat_facing {
+                                                    hull = turn_toward(
+                                                        hull,
+                                                        ang,
+                                                        kind.hull_turn_rate() * dt,
+                                                    );
+                                                }
+                                                flags |= UNIT_FLAG_MOVING;
+                                                slid = true;
+                                            }
                                         }
-                                        flags |= UNIT_FLAG_MOVING;
-                                        slid = true;
-                                        break;
+                                    }
+                                }
+
+                                if !slid {
+                                    // Order slide probes by current velocity/bypass consistency so
+                                    // wall-sliding never flips +/- tick-to-tick!
+                                    let prefer_pos = if out_wall_side != 0 {
+                                        out_wall_side > 0
+                                    } else {
+                                        let cross = move_heading.cos() * units.vel_z[i]
+                                            - move_heading.sin() * units.vel_x[i];
+                                        if cross.abs() > 0.15 {
+                                            cross > 0.0
+                                        } else {
+                                            (units.ids[i] & 1) == 0
+                                        }
+                                    };
+                                    let slide_mags: [f32; 4] = [0.35, 0.72, 1.12, 1.48];
+                                    let first_s = if prefer_pos { 1.0_f32 } else { -1.0_f32 };
+                                    'slide: for &mag in &slide_mags {
+                                        for &s in &[first_s, -first_s] {
+                                            let ang = move_heading + mag * s;
+                                            let svx = ang.cos() * speed * 0.85;
+                                            let svz = ang.sin() * speed * 0.85;
+                                            let sx = (pos_x + svx * dt).clamp(min_b, max_x);
+                                            let sz = (pos_z + svz * dt).clamp(min_b, max_z);
+                                            if can_move_to(sx, sz) && !is_static_ally_at(sx, sz) {
+                                                pos_x = sx;
+                                                pos_z = sz;
+                                                vel_x = svx;
+                                                vel_z = svz;
+                                                if !inf_combat_facing {
+                                                    hull = turn_toward(
+                                                        hull,
+                                                        ang,
+                                                        kind.hull_turn_rate() * dt,
+                                                    );
+                                                }
+                                                flags |= UNIT_FLAG_MOVING;
+                                                slid = true;
+                                                break 'slide;
+                                            }
+                                        }
                                     }
                                 }
                                 if !slid {
@@ -6787,6 +7245,9 @@ fn step_single_match_unit(
         yielding_to_ally,
         wall_bypass_side: out_wall_side,
         wall_bypass_ticks: out_wall_ticks,
+        escape_heading: out_escape_heading,
+        escape_ticks: out_escape_ticks,
+        osc_settle_ticks: out_settle_ticks,
     }
 }
 
@@ -6861,6 +7322,9 @@ fn step_single_demo_unit(
             yielding_to_ally: false,
             wall_bypass_side: 0,
             wall_bypass_ticks: 0,
+            escape_heading: hull,
+            escape_ticks: 0,
+            osc_settle_ticks: 0,
         };
     }
 
@@ -7006,6 +7470,9 @@ fn step_single_demo_unit(
         yielding_to_ally: false,
         wall_bypass_side: 0,
         wall_bypass_ticks: 0,
+        escape_heading: hull,
+        escape_ticks: 0,
+        osc_settle_ticks: 0,
     }
 }
 

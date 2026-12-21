@@ -227,11 +227,21 @@ pub fn acquire_and_plan_fire(
     fow: &FowSystem,
     forced_target_id: u32,
 ) -> Option<(f32, Option<FireAction>)> {
-    let plan = acquire_and_plan_fire_detailed(i, tick, units, buildings, spatial, fow, forced_target_id)?;
+    let plan = acquire_and_plan_fire_detailed(
+        i,
+        tick,
+        units,
+        buildings,
+        spatial,
+        fow,
+        None,
+        forced_target_id,
+    )?;
     Some((plan.aim_angle, plan.action))
 }
 
 /// Detailed read-only target acquisition returning aim angle, optional fire action, and LOF-blocked status.
+#[allow(clippy::too_many_arguments)]
 pub fn acquire_and_plan_fire_detailed(
     i: usize,
     tick: u32,
@@ -239,6 +249,7 @@ pub fn acquire_and_plan_fire_detailed(
     buildings: &BuildingStore,
     spatial: &SpatialHash,
     fow: &FowSystem,
+    terrain: Option<&TerrainGrid>,
     forced_target_id: u32,
 ) -> Option<PlannedCombat> {
     let flags = units.flags[i];
@@ -437,7 +448,7 @@ pub fn acquire_and_plan_fire_detailed(
                     &mut best_safe,
                     &mut best_unsafe,
                     units.pos_x[ti],
-                    units.pos_y[ti],
+                    units.pos_y[ti] + if tk.is_air() { 0.0 } else { 0.5 },
                     units.pos_z[ti],
                     units.vel_x[ti],
                     units.vel_z[ti],
@@ -743,7 +754,7 @@ pub fn acquire_and_plan_fire_detailed(
         UnitKind::Tank => {
             // 1st-order ballistic velocity lead for moving targets (clamped to 8 tiles) at 2x shell speed (88 tiles/s)
             let speed = TANK_SHELL_SPEED;
-            let (lead_aim, lead_dist, flight_t) =
+            let (lead_aim, lead_dist, _) =
                 compute_ballistic_lead(px, pz, tx, tz, tvx, tvz, dist, speed, 8.0, 0.04, 0.80);
             // Require turret roughly aligned with lead aim before firing cannon
             let turret_err = crate::types::wrap_angle(lead_aim - units.turret_heading[i]).abs();
@@ -756,32 +767,73 @@ pub fn acquire_and_plan_fire_detailed(
             }
             let sp = spread_angle(lead_dist, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, is_moving, 0.09);
             let yaw = lead_aim + det_signed(my_id, tick) * sp;
+            let muzzle_offset = 1.2_f32;
+            let mx = px + yaw.cos() * muzzle_offset;
             let muzzle_y = py + 0.95;
+            let mz = pz + yaw.sin() * muzzle_offset;
             let gravity = TANK_SHELL_GRAVITY;
+
+            // Exact horizontal distance from muzzle tip to predicted target impact point
+            let eff_dist = (lead_dist - muzzle_offset).max(0.5);
+            let mut eff_flight_t = (eff_dist / speed).clamp(0.03, 0.80);
+
             // Tank shells fly overhead Infantry/Engineers without direct body collision and detonate
             // on ground impact (splash) or direct Tank/Building collision: aim vertical arc directly
-            // onto the ground impact point for Infantry/Engineer targets so shells land cleanly on target.
+            // onto the exact terrain ground elevation at the predicted impact point for foot targets!
             let aim_ty = if target_armor {
                 ty
+            } else if let Some(terr) = terrain {
+                let max_x = (terr.width as f32 - 1.0).max(0.0);
+                let max_z = (terr.height as f32 - 1.0).max(0.0);
+                let impact_x = (mx + yaw.cos() * eff_dist).clamp(0.0, max_x);
+                let impact_z = (mz + yaw.sin() * eff_dist).clamp(0.0, max_z);
+                terr.sample_height(impact_x, impact_z)
             } else {
                 (ty - 0.5).max(0.0)
             };
-            let vy = (aim_ty - muzzle_y) / flight_t + 0.5 * gravity * flight_t;
+
+            // Check intermediate non-cliff terrain samples along the flight chord so gentle rolling
+            // rises never prematurely intercept a Tank shell aimed at a visible target on a slope.
+            // Steep cliffs remain genuine cover (excluded from lob clearance).
+            if let Some(terr) = terrain {
+                let max_x = (terr.width as f32 - 1.0).max(0.0);
+                let max_z = (terr.height as f32 - 1.0).max(0.0);
+                for u in [0.20_f32, 0.40, 0.60, 0.80] {
+                    let sx = (mx + yaw.cos() * eff_dist * u).clamp(0.0, max_x);
+                    let sz = (mz + yaw.sin() * eff_dist * u).clamp(0.0, max_z);
+                    if terr.cell_at_world(sx, sz) == TerrainCell::Cliff {
+                        continue;
+                    }
+                    let ground_y = terr.sample_height(sx, sz);
+                    let chord_y = muzzle_y * (1.0 - u) + aim_ty * u;
+                    let excess = (ground_y + 0.25) - chord_y;
+                    if excess > 0.0 && excess <= 1.6 {
+                        let req_t = (2.0 * excess / (gravity * u * (1.0 - u))).sqrt();
+                        eff_flight_t = eff_flight_t.max(req_t.min(0.75));
+                    }
+                }
+            }
+
+            let horiz_speed = (eff_dist / eff_flight_t).min(speed);
+            // Exact discrete semi-implicit Euler vertical launch velocity matching
+            // `step_ordnance_and_splash` (`vel_y -= g * dt; pos_y += vel_y * dt`):
+            // after time T = N*dt, y(T) = y0 + vy*T - 0.5*g*T*(T + dt).
+            let vy = (aim_ty - muzzle_y) / eff_flight_t + 0.5 * gravity * (eff_flight_t + SIM_TICK_DT);
             let max_age_sec = if target_armor {
-                flight_t + 0.30
+                eff_flight_t + 0.30
             } else {
-                flight_t + 0.12
+                eff_flight_t + 0.15
             };
             let action = FireAction::SpawnOrdnance {
                 shooter_idx: i,
                 consume_rocket: false,
                 spawn: ProjectileSpawn {
-                    x: px + yaw.cos() * 1.2,
+                    x: mx,
                     y: muzzle_y,
-                    z: pz + yaw.sin() * 1.2,
-                    vx: yaw.cos() * speed,
+                    z: mz,
+                    vx: yaw.cos() * horiz_speed,
                     vy,
-                    vz: yaw.sin() * speed,
+                    vz: yaw.sin() * horiz_speed,
                     kind: ProjectileKind::TankShell,
                     team: my_team,
                     owner: my_owner,

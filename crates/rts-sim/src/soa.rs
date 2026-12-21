@@ -117,6 +117,23 @@ pub struct UnitStore {
     /// Remaining ticks to hold `wall_bypass_side` while rounding the corner of a friendly wall.
     #[serde(default)]
     pub wall_bypass_ticks: Vec<u8>,
+    /// Actual post-separation displacement X/Z from the previous tick (anti-vibration reversal detector).
+    #[serde(default)]
+    pub prev_disp_x: Vec<f32>,
+    #[serde(default)]
+    pub prev_disp_z: Vec<f32>,
+    /// Accumulated tick-to-tick oscillation / pinch-cancellation counter (`0..=30`).
+    #[serde(default)]
+    pub osc_ticks: Vec<u8>,
+    /// Committed pinch-escape heading in radians when peeling cleanly out of a multi-contact corner.
+    #[serde(default)]
+    pub escape_heading: Vec<f32>,
+    /// Remaining ticks to hold `escape_heading` before re-evaluating direct pathing.
+    #[serde(default)]
+    pub escape_ticks: Vec<u8>,
+    /// Cooldown ticks to hold cleanly settled (`vel = 0`) when completely boxed in with 0 open escape paths.
+    #[serde(default)]
+    pub osc_settle_ticks: Vec<u8>,
 
     #[serde(skip)]
     id_to_index: HashMap<u32, usize>,
@@ -201,6 +218,12 @@ impl UnitStore {
             bridge_entry_z: Vec::with_capacity(cap),
             wall_bypass_side: Vec::with_capacity(cap),
             wall_bypass_ticks: Vec::with_capacity(cap),
+            prev_disp_x: Vec::with_capacity(cap),
+            prev_disp_z: Vec::with_capacity(cap),
+            osc_ticks: Vec::with_capacity(cap),
+            escape_heading: Vec::with_capacity(cap),
+            escape_ticks: Vec::with_capacity(cap),
+            osc_settle_ticks: Vec::with_capacity(cap),
             id_to_index: HashMap::with_capacity(cap),
         }
     }
@@ -281,6 +304,24 @@ impl UnitStore {
         if self.wall_bypass_ticks.len() != n {
             self.wall_bypass_ticks.resize(n, 0);
         }
+        if self.prev_disp_x.len() != n {
+            self.prev_disp_x.resize(n, 0.0);
+        }
+        if self.prev_disp_z.len() != n {
+            self.prev_disp_z.resize(n, 0.0);
+        }
+        if self.osc_ticks.len() != n {
+            self.osc_ticks.resize(n, 0);
+        }
+        if self.escape_heading.len() != n {
+            self.escape_heading.resize(n, 0.0);
+        }
+        if self.escape_ticks.len() != n {
+            self.escape_ticks.resize(n, 0);
+        }
+        if self.osc_settle_ticks.len() != n {
+            self.osc_settle_ticks.resize(n, 0);
+        }
     }
 
     #[inline]
@@ -359,6 +400,12 @@ impl UnitStore {
         self.bridge_entry_z.push(spec.pos_z);
         self.wall_bypass_side.push(0);
         self.wall_bypass_ticks.push(0);
+        self.prev_disp_x.push(0.0);
+        self.prev_disp_z.push(0.0);
+        self.osc_ticks.push(0);
+        self.escape_heading.push(spec.heading);
+        self.escape_ticks.push(0);
+        self.osc_settle_ticks.push(0);
         self.id_to_index.insert(spec.id, idx);
         idx
     }
@@ -423,6 +470,12 @@ impl UnitStore {
         self.bridge_entry_z.swap_remove(idx);
         self.wall_bypass_side.swap_remove(idx);
         self.wall_bypass_ticks.swap_remove(idx);
+        self.prev_disp_x.swap_remove(idx);
+        self.prev_disp_z.swap_remove(idx);
+        self.osc_ticks.swap_remove(idx);
+        self.escape_heading.swap_remove(idx);
+        self.escape_ticks.swap_remove(idx);
+        self.osc_settle_ticks.swap_remove(idx);
 
         if idx < self.ids.len() {
             let moved_id = self.ids[idx];
