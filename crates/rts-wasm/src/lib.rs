@@ -310,7 +310,34 @@ impl SimBridge {
         team_count: u8,
         bot_profiles_json: &str,
     ) -> Self {
-        let config = MatchConfig::symmetric(seed as u64, player_count, team_count);
+        Self::new_skirmish_with_bots_sized(
+            seed,
+            player_count,
+            team_count,
+            rts_sim::DEFAULT_MAP_WIDTH as u16,
+            rts_sim::DEFAULT_MAP_HEIGHT as u16,
+            bot_profiles_json,
+        )
+    }
+
+    /// Creates a playable offline skirmish match with explicit `(map_width, map_height)` dimensions
+    /// (`192×192`, `256×256`, `320×320`, `384×384`) and specific `BotProfile` IDs from
+    /// `bot_profiles_json`.
+    pub fn new_skirmish_with_bots_sized(
+        seed: u32,
+        player_count: u8,
+        team_count: u8,
+        map_width: u16,
+        map_height: u16,
+        bot_profiles_json: &str,
+    ) -> Self {
+        let config = MatchConfig::symmetric_sized(
+            seed as u64,
+            player_count,
+            team_count,
+            map_width as u32,
+            map_height as u32,
+        );
         let bots = build_skirmish_bots_with_profiles(&config, bot_profiles_json);
         let profiles = bot_profile_ids(&bots);
         let mut world = World::new_match(config);
@@ -375,7 +402,35 @@ impl SimBridge {
         team_count: u8,
         bot_profiles_json: &str,
     ) {
-        let config = MatchConfig::symmetric(seed as u64, player_count, team_count);
+        self.start_skirmish_with_bots_sized(
+            seed,
+            player_count,
+            team_count,
+            rts_sim::DEFAULT_MAP_WIDTH as u16,
+            rts_sim::DEFAULT_MAP_HEIGHT as u16,
+            bot_profiles_json,
+        );
+    }
+
+    /// Switches the active world into a playable offline skirmish match with explicit
+    /// `(map_width, map_height)` dimensions (`192×192`, `256×256`, `320×320`, `384×384`)
+    /// and specific `BotProfile` IDs from `bot_profiles_json`.
+    pub fn start_skirmish_with_bots_sized(
+        &mut self,
+        seed: u32,
+        player_count: u8,
+        team_count: u8,
+        map_width: u16,
+        map_height: u16,
+        bot_profiles_json: &str,
+    ) {
+        let config = MatchConfig::symmetric_sized(
+            seed as u64,
+            player_count,
+            team_count,
+            map_width as u32,
+            map_height as u32,
+        );
         self.bots = build_skirmish_bots_with_profiles(&config, bot_profiles_json);
         let profiles = bot_profile_ids(&self.bots);
         self.world = World::new_match(config);
@@ -615,23 +670,30 @@ impl SimBridge {
                     self.load_scenario(name)?;
                 }
                 "skirmish" | "multiplayer" => {
-                    if bundle.initial_setup.bot_profiles.is_empty() {
-                        self.start_skirmish(
-                            bundle.map_seed as u32,
-                            bundle.initial_setup.player_count,
-                            bundle.initial_setup.team_count,
-                        );
+                    let mw = if bundle.map_width >= 64 {
+                        bundle.map_width
                     } else {
-                        let profiles_json =
-                            serde_json::to_string(&bundle.initial_setup.bot_profiles)
-                                .unwrap_or_else(|_| "[]".to_string());
-                        self.start_skirmish_with_bots(
-                            bundle.map_seed as u32,
-                            bundle.initial_setup.player_count,
-                            bundle.initial_setup.team_count,
-                            &profiles_json,
-                        );
-                    }
+                        rts_sim::DEFAULT_MAP_WIDTH as u16
+                    };
+                    let mh = if bundle.map_height >= 64 {
+                        bundle.map_height
+                    } else {
+                        rts_sim::DEFAULT_MAP_HEIGHT as u16
+                    };
+                    let profiles_json = if bundle.initial_setup.bot_profiles.is_empty() {
+                        "[]".to_string()
+                    } else {
+                        serde_json::to_string(&bundle.initial_setup.bot_profiles)
+                            .unwrap_or_else(|_| "[]".to_string())
+                    };
+                    self.start_skirmish_with_bots_sized(
+                        bundle.map_seed as u32,
+                        bundle.initial_setup.player_count,
+                        bundle.initial_setup.team_count,
+                        mw,
+                        mh,
+                        &profiles_json,
+                    );
                 }
                 "demo" => {
                     self.world = World::new_phase0_demo(bundle.map_seed, DEFAULT_DEMO_UNITS);
@@ -823,7 +885,18 @@ impl SimBridge {
                     let seed = if cmd.param0 == 0 { 42 } else { cmd.param0 };
                     let players = ((cmd.target_entity_id & 0xFF) as u8).max(2);
                     let teams = (((cmd.target_entity_id >> 8) & 0xFF) as u8).max(2);
-                    self.start_skirmish(seed, players, teams);
+                    if cmd.arg0 >= 64.0 && cmd.arg1 >= 64.0 {
+                        self.start_skirmish_with_bots_sized(
+                            seed,
+                            players,
+                            teams,
+                            cmd.arg0.round() as u16,
+                            cmd.arg1.round() as u16,
+                            "[]",
+                        );
+                    } else {
+                        self.start_skirmish(seed, players, teams);
+                    }
                 }
                 CommandType::ResetDemo => {
                     self.bots = BotManager::default();
@@ -1887,5 +1960,49 @@ mod tests {
         assert!(!bridge.can_place_building(129, 120, BuildingKind::Barracks as u8, 0));
         assert!(bridge.can_place_building(130, 120, BuildingKind::Barracks as u8, 0));
         assert!(bridge.can_place_building(126, 120, BuildingKind::Barracks as u8, 1));
+    }
+
+    #[test]
+    fn wasm_sized_skirmish_all_four_map_tiers_and_suppressed_flag_abi() {
+        use rts_sim::abi::{
+            HDR_MAP_HEIGHT, HDR_MAP_WIDTH, HDR_UNIT_COUNT, UNIT_ENTITY_ID, UNIT_FLAGS,
+            UNIT_STRIDE_WORDS,
+        };
+        use rts_sim::{BuildingKind, UNIT_FLAG_SUPPRESSED};
+
+        let tiers = [(192u16, 2usize), (256, 4), (320, 6), (384, 8)];
+        let mut bridge = SimBridge::new_skirmish_with_bots_sized(42, 2, 2, 192, 192, r#"["standard"]"#);
+
+        for (dim, expected_derricks) in tiers {
+            bridge.start_skirmish_with_bots_sized(42, 4, 2, dim, dim, r#"["opus_med"]"#);
+            let front = bridge.snapshots.front();
+            assert_eq!(front.header[HDR_MAP_WIDTH], dim as u32);
+            assert_eq!(front.header[HDR_MAP_HEIGHT], dim as u32);
+            assert_eq!(bridge.river_sdf_len(), (dim as u32) * (dim as u32));
+            let derricks = (0..bridge.world.buildings.len())
+                .filter(|&bi| bridge.world.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
+                .count();
+            assert_eq!(derricks, expected_derricks);
+            bridge.step_ticks(5);
+            assert_eq!(bridge.world.tick, 5);
+        }
+
+        // Verify UNIT_FLAG_SUPPRESSED (0x0001_0000) propagates into WASM RenderSnapshotBuffer
+        let uid0 = bridge.world.units.ids[0];
+        bridge.world.units.suppression[0] = 0.80;
+        bridge.world.units.suppression_hold_sec[0] = 1.0;
+        bridge.world.units.flags[0] |= UNIT_FLAG_SUPPRESSED;
+        bridge.step_ticks(1);
+        let front = bridge.snapshots.front();
+        let count = front.header[HDR_UNIT_COUNT] as usize;
+        let mut found = false;
+        for k in 0..count {
+            let base = k * UNIT_STRIDE_WORDS;
+            if front.units[base + UNIT_ENTITY_ID] == uid0 {
+                assert_ne!(front.units[base + UNIT_FLAGS] & UNIT_FLAG_SUPPRESSED, 0);
+                found = true;
+            }
+        }
+        assert!(found, "Suppressed unit must appear in WASM snapshot with UNIT_FLAG_SUPPRESSED");
     }
 }

@@ -55,11 +55,17 @@ pub use types::{
     ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC, ENGINEER_RESPAWN_COOLDOWN_SEC,
     ENGINEER_TANK_REPAIR_HP_CAP_RATIO, ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC,
     HELIPAD_RELOAD_SEC, HELIPAD_REPAIR_HP_PER_SEC, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS,
-    MAX_PLAYERS, MAX_TEAMS, MIN_COVER_FORTIFY_DAMAGE_MULT, NEUTRAL_ID, OIL_DERRICK_CAPTURE_BOUNTY,
-    OIL_DERRICK_CAPTURE_SEC, OIL_DERRICK_INCOME_BONUS_PER_SEC, PARALLEL_ENABLED,
-    PASSIVE_INCOME_PER_SEC, REPAIR_BROKE_CREDITS_THRESHOLD, REPAIR_BROKE_SPEED_MULT,
-    REPAIR_COST_RATIO, SIM_TICK_DT, SIM_TICK_HZ, STARTING_CREDITS, UNIT_FLAG_DOCKED,
-    UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED,
+    INFANTRY_REGEN_DELAY_SEC, INFANTRY_REGEN_HP_PER_SEC, INFANTRY_REGEN_MAX_HP_RATIO,
+    MAP_SIZE_HUGE, MAP_SIZE_LARGE, MAP_SIZE_MEDIUM, MAP_SIZE_SMALL, MAX_PLAYERS, MAX_TEAMS,
+    MIN_COVER_FORTIFY_DAMAGE_MULT, NEUTRAL_ID, OIL_DERRICK_CAPTURE_BOUNTY, OIL_DERRICK_CAPTURE_SEC,
+    OIL_DERRICK_INCOME_BONUS_PER_SEC, PARALLEL_ENABLED, PASSIVE_INCOME_PER_SEC,
+    REPAIR_BROKE_CREDITS_THRESHOLD, REPAIR_BROKE_SPEED_MULT, REPAIR_COST_RATIO, SIM_TICK_DT,
+    SIM_TICK_HZ, STARTING_CREDITS, SUPPRESSION_BULLET_AMOUNT, SUPPRESSION_DECAY_PER_SEC,
+    SUPPRESSION_FLAG_THRESHOLD, SUPPRESSION_HOLD_SEC, SUPPRESSION_MOVE_SLOW_MAX,
+    SUPPRESSION_RADIUS, SUPPRESSION_ROCKET_AMOUNT, SUPPRESSION_SPREAD_INCREASE_MAX,
+    SUPPRESSION_TANK_RELOAD_INCREASE_MAX, SUPPRESSION_TANK_SHELL_AMOUNT, TANK_BASE_RELOAD_SEC,
+    TANK_EMPTY_RACK_RELOAD_SPEED, TANK_READY_RACK_MAX, TANK_READY_RACK_REFILL_SEC,
+    UNIT_FLAG_DOCKED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_SUPPRESSED,
 };
 
 #[cfg(test)]
@@ -4705,6 +4711,7 @@ mod balance_tests {
     fn wave28_08_infantry_slow_passive_healing_ground_and_garrisoned() {
         let mut w = new_open_arena(608);
         let gnd_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+        let high_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 104.0, 128.0, 0.0);
         let gar_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 114.0, 128.0, 0.0);
         let civ_id = w.spawn_match_building(
             BuildingKind::CivilianSmall,
@@ -4729,46 +4736,77 @@ mod balance_tests {
             0
         );
 
-        // Apply damage to all 3 units (resets `time_since_damaged` to 0.0)
-        for uid in [gnd_inf, gar_inf, tank] {
-            let ui = w.units.index_of(uid).unwrap();
-            crate::combat::apply_unit_damage(&mut w.units, ui, 30.0);
+        // Damage ground & garrisoned Infantry well below 65% cap (52.0 HP), keep `high_inf` at 70.0 (> 65%)
+        {
+            let gi = w.units.index_of(gnd_inf).unwrap();
+            crate::combat::apply_unit_damage(&mut w.units, gi, 55.0); // 80 -> 25 HP
+            let hi = w.units.index_of(high_inf).unwrap();
+            crate::combat::apply_unit_damage(&mut w.units, hi, 10.0); // 80 -> 70 HP (>= 65%)
+            let gai = w.units.index_of(gar_inf).unwrap();
+            crate::combat::apply_unit_damage(&mut w.units, gai, 90.0); // 90 * 0.60 = 54 -> 26 HP
+            let ti = w.units.index_of(tank).unwrap();
+            crate::combat::apply_unit_damage(&mut w.units, ti, 100.0);
         }
         let gnd_after_dmg = w.units.hp[w.units.index_of(gnd_inf).unwrap()];
+        let high_after_dmg = w.units.hp[w.units.index_of(high_inf).unwrap()];
         let gar_after_dmg = w.units.hp[w.units.index_of(gar_inf).unwrap()];
         let tank_after_dmg = w.units.hp[w.units.index_of(tank).unwrap()];
+        let cap_hp = UnitKind::Infantry.max_hp() * INFANTRY_REGEN_MAX_HP_RATIO; // 52.0
+        assert!(gnd_after_dmg < cap_hp - 10.0 && gar_after_dmg < cap_hp - 10.0);
+        assert!(high_after_dmg > cap_hp + 10.0);
 
-        // During the 3.0 s post-damage delay (50 ticks = 2.5 s), zero passive regen occurs
-        for _ in 0..50 {
+        // During the 10.0 s post-damage delay (190 ticks = 9.5 s), zero passive regen occurs
+        for _ in 0..190 {
             w.step();
         }
         assert!(
             (w.units.hp[w.units.index_of(gnd_inf).unwrap()] - gnd_after_dmg).abs() < 1e-3,
-            "No passive heal during 3.0 s post-damage delay"
+            "No passive heal during 10.0 s post-damage delay"
         );
         assert!(
             (w.units.hp[w.units.index_of(gar_inf).unwrap()] - gar_after_dmg).abs() < 1e-3,
-            "No passive heal for garrisoned infantry during delay"
+            "No passive heal for garrisoned infantry during 10.0 s delay"
         );
 
-        // Step 100 more ticks (5.0 s -> 0.5 s delay + 4.5 s regen @ 2.5 HP/s ~= +11.25 HP)
-        for _ in 0..100 {
+        // Step 110 more ticks (5.5 s -> 0.5 s remaining delay + 5.0 s regen @ 1.0 HP/s ~= +5.0 HP)
+        for _ in 0..110 {
             w.step();
         }
         let gnd_healed = w.units.hp[w.units.index_of(gnd_inf).unwrap()] - gnd_after_dmg;
         let gar_healed = w.units.hp[w.units.index_of(gar_inf).unwrap()] - gar_after_dmg;
         let tank_healed = w.units.hp[w.units.index_of(tank).unwrap()] - tank_after_dmg;
         assert!(
-            gnd_healed > 9.0 && gnd_healed < 14.0,
-            "Ground Infantry should slowly regen ~2.5 HP/s, gained {gnd_healed:.2}"
+            (gnd_healed - 5.0).abs() < 0.35,
+            "Ground Infantry should slowly regen 1.0 HP/s after 10.0 s, gained {gnd_healed:.2}"
         );
         assert!(
-            gar_healed > 9.0 && gar_healed < 14.0,
-            "Garrisoned Infantry should slowly regen ~2.5 HP/s, gained {gar_healed:.2}"
+            (gar_healed - 5.0).abs() < 0.35,
+            "Garrisoned Infantry should slowly regen 1.0 HP/s after 10.0 s, gained {gar_healed:.2}"
         );
         assert!(
             tank_healed.abs() < 1e-3,
             "Tanks must NOT passively regenerate HP, gained {tank_healed:.2}"
+        );
+
+        // Step another 800 ticks (40 s): both Infantry cap strictly at 65% max HP (52.0),
+        // while `high_inf` (at 70.0 HP >= 65%) is NEVER lowered!
+        for _ in 0..800 {
+            w.step();
+        }
+        let gnd_final = w.units.hp[w.units.index_of(gnd_inf).unwrap()];
+        let gar_final = w.units.hp[w.units.index_of(gar_inf).unwrap()];
+        let high_final = w.units.hp[w.units.index_of(high_inf).unwrap()];
+        assert!(
+            (gnd_final - cap_hp).abs() < 0.05,
+            "Ground Infantry passive regen must cap at 65% max HP ({cap_hp:.1}), got {gnd_final:.2}"
+        );
+        assert!(
+            (gar_final - cap_hp).abs() < 0.05,
+            "Garrisoned Infantry passive regen must cap at 65% max HP ({cap_hp:.1}), got {gar_final:.2}"
+        );
+        assert!(
+            (high_final - high_after_dmg).abs() < 1e-3,
+            "Infantry already >= 65% HP ({high_after_dmg:.1}) must NEVER be lowered, got {high_final:.2}"
         );
     }
 
@@ -4999,11 +5037,11 @@ mod balance_tests {
         use crate::types::wrap_angle;
         use std::f32::consts::FRAC_PI_2;
 
-        // 1. Stopped Tank with flank enemy target smoothly rotates strong front hull armor in place!
+        // 1. Stopped Tank with flank enemy target keeps HULL fixed and rotates ONLY its turret!
         let mut w = new_open_arena(617);
         let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
         let enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 100.0, 148.0, -FRAC_PI_2);
-        // Disable both cannons so we measure pure in-place hull rotation cleanly
+        // Disable both cannons so we measure pure hull/turret orientation cleanly
         let ti0 = w.units.index_of(tank).unwrap();
         let ei0 = w.units.index_of(enemy).unwrap();
         w.units.weapon_cd[ti0] = 20.0;
@@ -5015,14 +5053,19 @@ mod balance_tests {
         }
         let ti = w.units.index_of(tank).unwrap();
         let disp = ((w.units.pos_x[ti] - 100.0).powi(2) + (w.units.pos_z[ti] - 128.0).powi(2)).sqrt();
-        let hull_err = wrap_angle(w.units.hull_heading[ti] - FRAC_PI_2).abs();
-        assert!(disp < 0.05, "Tank pivoting to target should stay in place, moved {disp:.3}");
+        let hull_drift = wrap_angle(w.units.hull_heading[ti] - 0.0).abs();
+        let turret_err = wrap_angle(w.units.turret_heading[ti] - FRAC_PI_2).abs();
+        assert!(disp < 0.05, "Stopped Tank engaging target should stay in place, moved {disp:.3}");
         assert!(
-            hull_err < 0.08,
-            "Stopped Tank must turn front hull armor smoothly toward flank target (err={hull_err:.3})"
+            hull_drift < 1e-4,
+            "Stopped Tank must NOT turn its hull in place when engaging enemies (drift={hull_drift:.4})"
+        );
+        assert!(
+            turret_err < 0.08,
+            "Stopped Tank must still rotate its turret toward flank target (err={turret_err:.3})"
         );
 
-        // 2. Stopped Tank given 180° reversed Move order pivots smoothly in place before driving!
+        // 2. Stopped Tank given 180° reversed Move order STILL pivots smoothly in place before driving!
         let mut w2 = new_open_arena(618);
         let tank2 = w2.spawn_match_unit(UnitKind::Tank, 0, 0, 120.0, 128.0, 0.0);
         w2.apply_player_command(PlayerCommand::Move {
@@ -6286,5 +6329,461 @@ mod balance_tests {
             "tick-33462 regression: Tank must smoothly clear sparse fortified Infantry line and reach (242.53, 32.38) (pos=({px:.2},{pz:.2}), err={err:.2}, ord={:?})",
             w.units.order_queue[ti].front()
         );
+    }
+
+    #[test]
+    fn wave10_suppression_buildup_cover_decay_penalties_and_abi_flag() {
+        use crate::abi::{RenderSnapshotBuffer, HDR_UNIT_COUNT, UNIT_ENTITY_ID, UNIT_FLAGS, UNIT_STRIDE_WORDS};
+        use crate::combat::{apply_suppression_pulse, execute_fire_actions, FireAction};
+
+        // 1. Nearby enemy bullet miss suppresses open, fortified (50% less), and garrisoned (50% less) Infantry
+        let mut w = new_open_arena(7101);
+        let open_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 110.0, 128.0, 0.0);
+        let fort_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 110.0, 130.0, 0.0);
+        let gar_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 128.0, 0.0);
+        let civ_id = w.spawn_match_building(
+            BuildingKind::CivilianSmall,
+            crate::types::NEUTRAL_ID,
+            crate::types::NEUTRAL_ID,
+            118.0,
+            128.0,
+            1.0,
+        );
+        let shooter = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 124.0, 126.0, std::f32::consts::PI);
+        let fort_idx = w.units.index_of(fort_inf).unwrap();
+        w.units.flags[fort_idx] |= UNIT_FLAG_FORTIFIED;
+        w.apply_player_command(PlayerCommand::Garrison {
+            player_id: 0,
+            unit_ids: vec![gar_inf],
+            building_id: civ_id,
+            shift_queue: false,
+        });
+        for _ in 0..10 {
+            w.step();
+        }
+        w.refresh_spatial_and_fow();
+
+        // Fire a sweeping enemy bullet that MISSES open_inf & fort_inf by ~1.5-2.0 tiles (zero damage!)
+        let open_hp0 = w.units.hp[w.units.index_of(open_inf).unwrap()];
+        let fort_hp0 = w.units.hp[w.units.index_of(fort_inf).unwrap()];
+        let shooter_idx = w.units.index_of(shooter).unwrap();
+        let miss_shot = FireAction::SweptRay {
+            shooter_idx,
+            origin: [124.0, 1.5, 126.0],
+            end: [104.0, 1.5, 126.0],
+            damage: 13.0,
+            kind: ProjectileKind::RifleTracer,
+            team: 1,
+            owner: 1,
+            hits_air: false,
+        };
+        execute_fire_actions(
+            &[miss_shot],
+            &mut w.units,
+            &mut w.buildings,
+            &mut w.projectiles,
+            &w.terrain,
+            &w.spatial,
+            &mut w.fx,
+            &mut w.counters,
+        );
+
+        let s_open = w.units.suppression[w.units.index_of(open_inf).unwrap()];
+        let s_fort = w.units.suppression[w.units.index_of(fort_inf).unwrap()];
+        let s_gar = w.units.suppression[w.units.index_of(gar_inf).unwrap()];
+        assert_eq!(w.units.hp[w.units.index_of(open_inf).unwrap()], open_hp0);
+        assert_eq!(w.units.hp[w.units.index_of(fort_inf).unwrap()], fort_hp0);
+        assert!(s_open > 0.05, "Nearby enemy miss must suppress open Infantry (got {s_open:.3})");
+        assert!(s_fort > 0.01 && s_fort < s_open * 0.65, "Fortified Infantry must receive 50% less suppression (fort={s_fort:.3}, open={s_open:.3})");
+        assert!(s_gar > 0.01, "Garrisoned Infantry must also receive reduced suppression from nearby enemy shots (gar={s_gar:.3})");
+
+        // Exact 50% cover check at identical distance
+        let mut wc = new_open_arena(7102);
+        let u_open = wc.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+        let u_fort = wc.spawn_match_unit(UnitKind::Infantry, 0, 0, 105.0, 128.0, 0.0);
+        let u_gar = wc.spawn_match_unit(UnitKind::Infantry, 0, 0, 110.0, 128.0, 0.0);
+        let u_open_i = wc.units.index_of(u_open).unwrap();
+        let u_fort_i = wc.units.index_of(u_fort).unwrap();
+        let u_gar_i = wc.units.index_of(u_gar).unwrap();
+        wc.units.flags[u_fort_i] |= UNIT_FLAG_FORTIFIED;
+        wc.units.flags[u_gar_i] |= UNIT_FLAG_GARRISONED;
+        apply_suppression_pulse(&mut wc.units, u_open_i, 1, SUPPRESSION_TANK_SHELL_AMOUNT, 1.0, SUPPRESSION_RADIUS);
+        apply_suppression_pulse(&mut wc.units, u_fort_i, 1, SUPPRESSION_TANK_SHELL_AMOUNT, 1.0, SUPPRESSION_RADIUS);
+        apply_suppression_pulse(&mut wc.units, u_gar_i, 1, SUPPRESSION_TANK_SHELL_AMOUNT, 1.0, SUPPRESSION_RADIUS);
+        let so = wc.units.suppression[wc.units.index_of(u_open).unwrap()];
+        let sf = wc.units.suppression[wc.units.index_of(u_fort).unwrap()];
+        let sg = wc.units.suppression[wc.units.index_of(u_gar).unwrap()];
+        assert!((sf - so * 0.5).abs() < 1e-5, "Fortified suppression must be exact 50% ({sf} vs {so})");
+        assert!((sg - so * 0.5).abs() < 1e-5, "Garrisoned suppression must be exact 50% ({sg} vs {so})");
+
+        // 2. UNIT_FLAG_SUPPRESSED threshold (0.45), ABI exposure, hold (0.5s), and decay (4.5s)
+        let u_flag_idx = wc.units.index_of(u_open).unwrap();
+        wc.units.suppression[u_flag_idx] = 1.0;
+        wc.units.suppression_hold_sec[u_flag_idx] = SUPPRESSION_HOLD_SEC;
+        wc.units.flags[u_flag_idx] |= UNIT_FLAG_SUPPRESSED;
+        wc.refresh_spatial_and_fow();
+        let mut snap = RenderSnapshotBuffer::new(64, 32, 32, 64);
+        snap.write_from_world(&wc, 0.0);
+        let mut saw_suppressed_abi = false;
+        for k in 0..(snap.header[HDR_UNIT_COUNT] as usize) {
+            let base = k * UNIT_STRIDE_WORDS;
+            if snap.units[base + UNIT_ENTITY_ID] == u_open {
+                saw_suppressed_abi = (snap.units[base + UNIT_FLAGS] & UNIT_FLAG_SUPPRESSED) != 0;
+            }
+        }
+        assert!(saw_suppressed_abi, "UNIT_FLAG_SUPPRESSED (0x0001_0000) must be published in RenderSnapshotBuffer");
+
+        // During 0.5s hold (10 ticks), suppression stays 1.0
+        for _ in 0..10 {
+            wc.step();
+        }
+        assert!(
+            (wc.units.suppression[wc.units.index_of(u_open).unwrap()] - 1.0).abs() < 1e-4,
+            "Suppression must hold for 0.5 s before decaying"
+        );
+        // After 3.0s more (60 ticks), suppression ~ 1.0 - 3.0/4.5 = 0.333 (< 0.45 -> flag cleared!)
+        for _ in 0..60 {
+            wc.step();
+        }
+        let ui_mid = wc.units.index_of(u_open).unwrap();
+        assert!(wc.units.suppression[ui_mid] < SUPPRESSION_FLAG_THRESHOLD);
+        assert_eq!(wc.units.flags[ui_mid] & UNIT_FLAG_SUPPRESSED, 0);
+        // After 2.0s more (40 ticks), suppression reaches 0.0 cleanly
+        for _ in 0..40 {
+            wc.step();
+        }
+        assert_eq!(wc.units.suppression[wc.units.index_of(u_open).unwrap()], 0.0);
+
+        // 3. Movement speed penalty: suppressed Infantry & Engineers move ~20% slower; Tanks & Helicopters unaffected
+        let mut wm = new_open_arena(7103);
+        let inf_norm = wm.spawn_match_unit(UnitKind::Infantry, 0, 0, 80.0, 100.0, 0.0);
+        let inf_supp = wm.spawn_match_unit(UnitKind::Infantry, 0, 0, 80.0, 116.0, 0.0);
+        let eng_norm = wm.spawn_match_unit(UnitKind::Engineer, 0, 0, 80.0, 132.0, 0.0);
+        let eng_supp = wm.spawn_match_unit(UnitKind::Engineer, 0, 0, 80.0, 148.0, 0.0);
+        let tank_norm = wm.spawn_match_unit(UnitKind::Tank, 0, 0, 80.0, 164.0, 0.0);
+        let tank_supp = wm.spawn_match_unit(UnitKind::Tank, 0, 0, 80.0, 180.0, 0.0);
+        for &(uid, z) in &[
+            (inf_norm, 100.0),
+            (inf_supp, 116.0),
+            (eng_norm, 132.0),
+            (eng_supp, 148.0),
+            (tank_norm, 164.0),
+            (tank_supp, 180.0),
+        ] {
+            wm.apply_player_command(PlayerCommand::Move {
+                player_id: 0,
+                unit_ids: vec![uid],
+                x: 150.0,
+                z,
+                shift_queue: false,
+            });
+        }
+        for _ in 0..20 {
+            for uid in [inf_supp, eng_supp, tank_supp] {
+                let ui = wm.units.index_of(uid).unwrap();
+                wm.units.suppression[ui] = 1.0;
+                wm.units.suppression_hold_sec[ui] = 1.0;
+            }
+            wm.step();
+        }
+        let travel = |uid: u32, z0: f32| {
+            let ui = wm.units.index_of(uid).unwrap();
+            (wm.units.pos_x[ui] - 80.0).hypot(wm.units.pos_z[ui] - z0)
+        };
+        let d_inf_n = travel(inf_norm, 100.0);
+        let d_inf_s = travel(inf_supp, 116.0);
+        let d_eng_n = travel(eng_norm, 132.0);
+        let d_eng_s = travel(eng_supp, 148.0);
+        let d_tank_n = travel(tank_norm, 164.0);
+        let d_tank_s = travel(tank_supp, 180.0);
+        assert!(
+            ((d_inf_s / d_inf_n) - 0.80).abs() < 0.04,
+            "Suppressed Infantry speed ratio must be ~0.80, got {:.3}",
+            d_inf_s / d_inf_n
+        );
+        assert!(
+            ((d_eng_s / d_eng_n) - 0.80).abs() < 0.04,
+            "Suppressed Engineer speed ratio must be ~0.80, got {:.3}",
+            d_eng_s / d_eng_n
+        );
+        assert!(
+            (d_tank_s - d_tank_n).abs() < 0.05,
+            "Suppressed Tank speed must remain unchanged ({d_tank_s:.2} vs {d_tank_n:.2})"
+        );
+    }
+
+    #[test]
+    fn wave10_tank_4_shell_ready_rack_reload_and_idle_refill() {
+        use crate::combat::{execute_fire_actions, FireAction};
+        use crate::soa::ProjectileSpawn;
+
+        let mut w = new_open_arena(7104);
+        let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
+        let ti = w.units.index_of(tank).unwrap();
+        assert_eq!(w.units.ready_rack[ti], TANK_READY_RACK_MAX);
+
+        let make_shell = |shooter_idx: usize| FireAction::SpawnOrdnance {
+            shooter_idx,
+            consume_rocket: false,
+            spawn: ProjectileSpawn {
+                x: 101.2,
+                y: 1.5,
+                z: 128.0,
+                vx: 88.0,
+                vy: 1.0,
+                vz: 0.0,
+                kind: ProjectileKind::TankShell,
+                team: 0,
+                owner: 0,
+                source_id: tank,
+                damage: 98.0,
+                splash_radius: 2.0,
+                siege_mult: 1.45,
+                hits_air: false,
+                max_age_sec: 0.5,
+            },
+        };
+
+        // Shots 1..=4 drain ready rack 4 -> 3 -> 2 -> 1 -> 0 at normal 2.4 s reload
+        for expected_rem in [3u8, 2, 1, 0] {
+            let idx = w.units.index_of(tank).unwrap();
+            w.units.weapon_cd[idx] = 0.0;
+            execute_fire_actions(
+                &[make_shell(idx)],
+                &mut w.units,
+                &mut w.buildings,
+                &mut w.projectiles,
+                &w.terrain,
+                &w.spatial,
+                &mut w.fx,
+                &mut w.counters,
+            );
+            assert_eq!(w.units.ready_rack[idx], expected_rem);
+            assert!(
+                (w.units.weapon_cd[idx] - TANK_BASE_RELOAD_SEC).abs() < 1e-4,
+                "Ready-rack shot must use 2.4 s reload, got {}",
+                w.units.weapon_cd[idx]
+            );
+        }
+
+        // Shot 5 with empty ready_rack == 0 uses 80% reload speed (2.4 / 0.80 = 3.0 s)
+        let idx = w.units.index_of(tank).unwrap();
+        w.units.weapon_cd[idx] = 0.0;
+        execute_fire_actions(
+            &[make_shell(idx)],
+            &mut w.units,
+            &mut w.buildings,
+            &mut w.projectiles,
+            &w.terrain,
+            &w.spatial,
+            &mut w.fx,
+            &mut w.counters,
+        );
+        assert_eq!(w.units.ready_rack[idx], 0);
+        assert!(
+            (w.units.weapon_cd[idx] - 3.0).abs() < 1e-4,
+            "Empty ready-rack shot must use 3.0 s reload (80% speed), got {}",
+            w.units.weapon_cd[idx]
+        );
+
+        // Full suppression (s = 1.0) adds +25% Tank reload cooldown (3.0 * 1.25 = 3.75 s)
+        w.units.weapon_cd[idx] = 0.0;
+        w.units.suppression[idx] = 1.0;
+        execute_fire_actions(
+            &[make_shell(idx)],
+            &mut w.units,
+            &mut w.buildings,
+            &mut w.projectiles,
+            &w.terrain,
+            &w.spatial,
+            &mut w.fx,
+            &mut w.counters,
+        );
+        assert!(
+            (w.units.weapon_cd[idx] - 3.75).abs() < 1e-4,
+            "Suppressed empty-rack Tank reload must be 3.75 s, got {}",
+            w.units.weapon_cd[idx]
+        );
+
+        // Clear cooldown & suppression: idle Tank refills 1 shell every 3.5 s (70 ticks) up to 4
+        w.units.weapon_cd[idx] = 0.0;
+        w.units.suppression[idx] = 0.0;
+        for _ in 0..69 {
+            w.step();
+        }
+        assert_eq!(w.units.ready_rack[w.units.index_of(tank).unwrap()], 0);
+        w.step(); // tick 70 = 3.5 s
+        assert_eq!(w.units.ready_rack[w.units.index_of(tank).unwrap()], 1);
+        for _ in 0..220 {
+            w.step();
+        }
+        assert_eq!(
+            w.units.ready_rack[w.units.index_of(tank).unwrap()],
+            TANK_READY_RACK_MAX,
+            "Idle Tank ready rack must refill smoothly up to max 4"
+        );
+    }
+
+    #[test]
+    fn wave10_disable_hold_fire_on_taking_damage() {
+        let mut w = new_open_arena(7105);
+        let inf_ray = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+        let inf_ord = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 104.0, 128.0, 0.0);
+        w.set_hold_fire(0, &[inf_ray, inf_ord], Some(true));
+        let i1 = w.units.index_of(inf_ray).unwrap();
+        let i2 = w.units.index_of(inf_ord).unwrap();
+        assert_ne!(w.units.flags[i1] & UNIT_FLAG_HOLD_FIRE, 0);
+        assert_ne!(w.units.flags[i2] & UNIT_FLAG_HOLD_FIRE, 0);
+
+        // 0 damage keeps Hold-Fire set
+        crate::combat::apply_unit_damage(&mut w.units, i1, 0.0);
+        assert_ne!(w.units.flags[i1] & UNIT_FLAG_HOLD_FIRE, 0);
+
+        // Positive damage via apply_unit_damage clears Hold-Fire immediately
+        crate::combat::apply_unit_damage(&mut w.units, i1, 5.0);
+        assert_eq!(
+            w.units.flags[i1] & UNIT_FLAG_HOLD_FIRE,
+            0,
+            "apply_unit_damage (> 0) must immediately clear UNIT_FLAG_HOLD_FIRE"
+        );
+
+        // Positive damage via apply_ordnance_unit_damage also clears Hold-Fire immediately
+        crate::combat::apply_ordnance_unit_damage(
+            &mut w.units,
+            i2,
+            10.0,
+            ProjectileKind::Bazooka,
+            1.0,
+            0.0,
+        );
+        assert_eq!(
+            w.units.flags[i2] & UNIT_FLAG_HOLD_FIRE,
+            0,
+            "apply_ordnance_unit_damage (> 0) must immediately clear UNIT_FLAG_HOLD_FIRE"
+        );
+    }
+
+    #[test]
+    fn wave10_four_map_sizes_symmetric_derricks_towns_forests_and_stepping() {
+        use crate::abi::{RenderSnapshotBuffer, HDR_MAP_HEIGHT, HDR_MAP_WIDTH};
+
+        let sizes = [
+            (MAP_SIZE_SMALL, 2usize, "Small 192x192"),
+            (MAP_SIZE_MEDIUM, 4usize, "Medium 256x256"),
+            (MAP_SIZE_LARGE, 6usize, "Large 320x320"),
+            (MAP_SIZE_HUGE, 8usize, "Huge 384x384"),
+        ];
+
+        for teams in [2u8, 4u8] {
+            let mut prev_civs = 0usize;
+            let mut prev_forests = 0usize;
+            for (dim, expected_derricks, label) in sizes {
+                for seed in [42u64, 1337u64] {
+                    let (grid, meta, features) = generate_procedural_map_with_features(
+                        seed,
+                        dim,
+                        dim,
+                        teams,
+                        MapBiome::TemperateTown,
+                    );
+                    assert_eq!(grid.width, dim);
+                    assert_eq!(grid.height, dim);
+                    assert_eq!(grid.heights.len(), (dim * dim) as usize);
+                    assert_eq!(grid.cells.len(), (dim * dim) as usize);
+                    assert_eq!(grid.river_sdf.len(), (dim * dim) as usize);
+
+                    let derricks: Vec<_> = meta
+                        .civilian_buildings
+                        .iter()
+                        .filter(|c| c.kind == BuildingKind::OilDerrick)
+                        .collect();
+                    assert_eq!(
+                        derricks.len(),
+                        expected_derricks,
+                        "{label} ({teams}T, seed={seed}): expected exact {expected_derricks} Oil Derricks, got {}",
+                        derricks.len()
+                    );
+
+                    // Verify every Oil Derrick sits on a dry flat pad clear of roads, bridges, and rivers
+                    for d in &derricks {
+                        assert!(
+                            features.min_road_clearance(d.x, d.z) > 2.0,
+                            "{label} ({teams}T): OilDerrick at ({:.1},{:.1}) too close to road",
+                            d.x,
+                            d.z
+                        );
+                        assert!(
+                            !features.is_near_bridge(d.x, d.z, 2.0),
+                            "{label} ({teams}T): OilDerrick at ({:.1},{:.1}) too close to bridge",
+                            d.x,
+                            d.z
+                        );
+                        assert!(
+                            grid.sample_river_sdf(d.x, d.z) > 3.0,
+                            "{label} ({teams}T): OilDerrick at ({:.1},{:.1}) too close to river",
+                            d.x,
+                            d.z
+                        );
+                        let mut min_y = f32::MAX;
+                        let mut max_y = f32::MIN;
+                        for oz in [-2.0_f32, 0.0, 2.0] {
+                            for ox in [-2.0_f32, 0.0, 2.0] {
+                                let y = grid.sample_height(d.x + ox, d.z + oz);
+                                min_y = min_y.min(y);
+                                max_y = max_y.max(y);
+                            }
+                        }
+                        assert!(
+                            max_y - min_y <= 0.08,
+                            "{label} ({teams}T): OilDerrick pad at ({:.1},{:.1}) not flat ({min_y:.3}..{max_y:.3})",
+                            d.x,
+                            d.z
+                        );
+                    }
+
+                    if seed == 42 {
+                        let civ_count = meta
+                            .civilian_buildings
+                            .iter()
+                            .filter(|c| c.kind.is_civilian())
+                            .count();
+                        let forest_tiles = grid
+                            .cells
+                            .iter()
+                            .filter(|&&c| c == TerrainCell::Forest as u8)
+                            .count();
+                        assert!(
+                            civ_count > prev_civs,
+                            "{label} ({teams}T): civilian buildings must grow monotonically ({civ_count} <= {prev_civs})"
+                        );
+                        assert!(
+                            forest_tiles > prev_forests,
+                            "{label} ({teams}T): forest tiles must grow monotonically ({forest_tiles} <= {prev_forests})"
+                        );
+                        prev_civs = civ_count;
+                        prev_forests = forest_tiles;
+
+                        // Boot full World, order Move, step 15 ticks & publish snapshot with zero panics
+                        let cfg = MatchConfig::symmetric_sized(seed, teams * 2, teams, dim, dim);
+                        let mut world = World::new_match(cfg);
+                        let eng0 = world.units.ids[0];
+                        world.apply_player_command(PlayerCommand::Move {
+                            player_id: 0,
+                            unit_ids: vec![eng0],
+                            x: dim as f32 * 0.5,
+                            z: dim as f32 * 0.5,
+                            shift_queue: false,
+                        });
+                        for _ in 0..15 {
+                            world.step();
+                        }
+                        let mut snap = RenderSnapshotBuffer::new(256, 128, 128, 256);
+                        snap.write_from_world(&world, 0.0);
+                        assert_eq!(snap.header[HDR_MAP_WIDTH], dim);
+                        assert_eq!(snap.header[HDR_MAP_HEIGHT], dim);
+                    }
+                }
+            }
+        }
     }
 }

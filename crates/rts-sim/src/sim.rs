@@ -46,15 +46,16 @@ use crate::types::{
     ENGINEER_TANK_REPAIR_HP_CAP_RATIO, ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC,
     FORTIFY_DIG_IN_SEC, FORTIFY_PACK_UP_SEC, HELIPAD_RELOAD_SEC, HELIPAD_REPAIR_HP_PER_SEC,
     HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS, INFANTRY_REGEN_DELAY_SEC, INFANTRY_REGEN_HP_PER_SEC,
-    MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID,
+    INFANTRY_REGEN_MAX_HP_RATIO, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID,
     OIL_DERRICK_CAPTURE_BOUNTY, OIL_DERRICK_CAPTURE_DECAY_PER_SEC, OIL_DERRICK_CAPTURE_HOLD_TICKS,
     OIL_DERRICK_CAPTURE_SEC, PROJ_FLAG_IMPACTED, REPAIR_BROKE_CREDITS_THRESHOLD,
     REPAIR_BROKE_SPEED_MULT, REPAIR_COST_RATIO, SCRAP_FLAG_ACTIVE, SCRAP_FLAG_SALVAGING,
-    SIM_TICK_DT, STEALTH_DETECT_RADIUS, UNIT_FLAG_ALIVE, UNIT_FLAG_AUTO_REPAIR,
-    UNIT_FLAG_AUTO_SCRAP, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_LOW_AMMO,
-    UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED, UNIT_FLAG_SELECTED, UNIT_FLAG_SHOOTING,
-    UNIT_FLAG_STEALTH, UNIT_FLAG_WORKING,
+    SIM_TICK_DT, STEALTH_DETECT_RADIUS, SUPPRESSION_DECAY_PER_SEC, SUPPRESSION_FLAG_THRESHOLD,
+    SUPPRESSION_MOVE_SLOW_MAX, TANK_READY_RACK_MAX, TANK_READY_RACK_REFILL_SEC, UNIT_FLAG_ALIVE,
+    UNIT_FLAG_AUTO_REPAIR, UNIT_FLAG_AUTO_SCRAP, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED,
+    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED,
+    UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED, UNIT_FLAG_SELECTED,
+    UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH, UNIT_FLAG_SUPPRESSED, UNIT_FLAG_WORKING,
 };
 
 /// Quantitative pathing, steering, footprint legality, and continuous motion diagnostics for automated playtesting.
@@ -2834,7 +2835,18 @@ impl World {
                 let packed = cmd.target_entity_id;
                 let players = ((packed & 0xFF) as u8).max(2);
                 let teams = (((packed >> 8) & 0xFF) as u8).max(2);
-                *self = World::new_match(MatchConfig::symmetric(seed, players, teams));
+                let cfg = if cmd.arg0 >= 64.0 && cmd.arg1 >= 64.0 {
+                    MatchConfig::symmetric_sized(
+                        seed,
+                        players,
+                        teams,
+                        cmd.arg0.round() as u32,
+                        cmd.arg1.round() as u32,
+                    )
+                } else {
+                    MatchConfig::symmetric(seed, players, teams)
+                };
+                *self = World::new_match(cfg);
             }
             CommandType::HoldFire => {
                 let explicit_enable = match cmd.param0 {
@@ -3076,6 +3088,20 @@ impl World {
             self.units.weapon_cd[i] = (self.units.weapon_cd[i] - dt).max(0.0);
             self.units.secondary_cd[i] = (self.units.secondary_cd[i] - dt).max(0.0);
 
+            // Smooth suppression hold & decay (1.0 -> 0.0 over 4.5 s after 0.5 s hold)
+            if self.units.suppression_hold_sec[i] > 0.0 {
+                self.units.suppression_hold_sec[i] =
+                    (self.units.suppression_hold_sec[i] - dt).max(0.0);
+            } else if self.units.suppression[i] > 0.0 {
+                self.units.suppression[i] =
+                    (self.units.suppression[i] - SUPPRESSION_DECAY_PER_SEC * dt).max(0.0);
+            }
+            if self.units.suppression[i] >= SUPPRESSION_FLAG_THRESHOLD {
+                self.units.flags[i] |= UNIT_FLAG_SUPPRESSED;
+            } else {
+                self.units.flags[i] &= !UNIT_FLAG_SUPPRESSED;
+            }
+
             if out.reached_goal
                 && matches!(
                     self.units.order_queue[i].front(),
@@ -3307,6 +3333,27 @@ impl World {
 
         // 6. Parallel target acquisition -> batched swept-ray & ordnance -> splash & cleanup
         self.step_combat();
+
+        // 6b. Tank internal 4-shell ready-rack refill while not firing (`weapon_cd <= 0.0`)
+        for i in 0..self.units.len() {
+            if (self.units.flags[i] & UNIT_FLAG_ALIVE) != 0
+                && self.units.kind[i] == UnitKind::Tank as u8
+                && self.units.weapon_cd[i] <= 0.0
+                && self.units.ready_rack[i] < TANK_READY_RACK_MAX
+            {
+                self.units.ready_rack_refill_sec[i] += dt;
+                while self.units.ready_rack_refill_sec[i] + 1e-4 >= TANK_READY_RACK_REFILL_SEC
+                    && self.units.ready_rack[i] < TANK_READY_RACK_MAX
+                {
+                    self.units.ready_rack_refill_sec[i] =
+                        (self.units.ready_rack_refill_sec[i] - TANK_READY_RACK_REFILL_SEC).max(0.0);
+                    self.units.ready_rack[i] += 1;
+                }
+                if self.units.ready_rack[i] >= TANK_READY_RACK_MAX {
+                    self.units.ready_rack_refill_sec[i] = 0.0;
+                }
+            }
+        }
 
         // 7. Economy, production queues, Engineer auto-respawn, victory check
         self.step_economy_production_victory(dt);
@@ -4087,15 +4134,17 @@ impl World {
                 self.eject_docked_unit_by_index(i, false);
             }
 
-            // 1. Infantry slow passive HP healing (#8: ground & garrisoned, 2.5 HP/s after 3.0 s out of combat)
+            // 1. Infantry slow passive HP healing (ground & garrisoned: 1.0 HP/s after 10.0 s out of combat,
+            //    strictly capped at 65% of max_hp without ever lowering HP if already >= 65%)
             if kind == UnitKind::Infantry {
                 self.units.time_since_damaged[i] = (self.units.time_since_damaged[i] + dt).min(60.0);
+                let regen_cap = self.units.max_hp[i] * INFANTRY_REGEN_MAX_HP_RATIO;
                 if self.units.time_since_damaged[i] >= INFANTRY_REGEN_DELAY_SEC
                     && self.units.hp[i] > 0.0
-                    && self.units.hp[i] < self.units.max_hp[i]
+                    && self.units.hp[i] < regen_cap
                 {
-                    self.units.hp[i] = (self.units.hp[i] + INFANTRY_REGEN_HP_PER_SEC * dt)
-                        .min(self.units.max_hp[i]);
+                    self.units.hp[i] =
+                        (self.units.hp[i] + INFANTRY_REGEN_HP_PER_SEC * dt).min(regen_cap);
                 }
             }
 
@@ -5040,20 +5089,12 @@ impl World {
 
                 if kind == UnitKind::Tank {
                     self.units.no_target_ticks[i] = 0;
+                    // Stopped Tanks keep hull facing fixed and rotate ONLY their turret toward enemies.
                     self.units.turret_heading[i] = turn_toward(
                         self.units.turret_heading[i],
                         aim_angle,
                         kind.turret_turn_rate() * SIM_TICK_DT,
                     );
-                    // #17: When stopped with an active enemy target, smoothly pivot the Tank's
-                    // strong front armor (`hull_heading`) in place toward its target!
-                    if !is_moving_fast && (self.units.flags[i] & UNIT_FLAG_MOVING) == 0 {
-                        self.units.hull_heading[i] = turn_toward(
-                            self.units.hull_heading[i],
-                            aim_angle,
-                            kind.hull_turn_rate() * SIM_TICK_DT,
-                        );
-                    }
                 } else if kind == UnitKind::Infantry {
                     self.units.no_target_ticks[i] = 0;
                     // Infantry always face their combat target even when walking backwards or strafing!
@@ -5991,7 +6032,13 @@ fn step_single_match_unit(
                     // Step perpendicular to the oncoming ally's path (away from its centerline)
                     let side = if (units.ids[i] & 1) == 0 { 1.0 } else { -1.0 };
                     let margin = kind.footprint_clearance_margin();
-                    let step_spd = kind.move_speed() * 0.85;
+                    let supp = units.suppression.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                    let supp_speed_mult = if matches!(kind, UnitKind::Infantry | UnitKind::Engineer) {
+                        1.0 - SUPPRESSION_MOVE_SLOW_MAX * supp
+                    } else {
+                        1.0
+                    };
+                    let step_spd = kind.move_speed() * 0.85 * supp_speed_mult;
                     let try_step = |s: f32| -> Option<(f32, f32, f32, f32)> {
                         let vx = perp_x * s * step_spd;
                         let vz = perp_z * s * step_spd;
@@ -6784,7 +6831,14 @@ fn step_single_match_unit(
                 } else {
                     let desired_heading = steer_z.atan2(steer_x);
                     let cell = terrain.cell_at_world(pos_x, pos_z);
-                    let base_speed = kind.move_speed() * cell.speed_multiplier(kind);
+                    let supp = units.suppression.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                    let supp_speed_mult = if matches!(kind, UnitKind::Infantry | UnitKind::Engineer) {
+                        1.0 - SUPPRESSION_MOVE_SLOW_MAX * supp
+                    } else {
+                        1.0
+                    };
+                    let base_speed =
+                        kind.move_speed() * cell.speed_multiplier(kind) * supp_speed_mult;
 
                     // Infantry keep facing their active/recent combat target (even while walking
                     // backwards or strafing!) and smoothly turn back to movement velocity after
@@ -7334,7 +7388,9 @@ fn step_single_demo_unit(
 
     if (flags & UNIT_FLAG_FORTIFIED) != 0 {
         flags &= !UNIT_FLAG_MOVING;
-        let scan_angle = (128.0 - pos_z).atan2(128.0 - pos_x) + 0.35 * (sim_time * 0.9 + phase).sin();
+        let map_cx = terrain.width as f32 * 0.5;
+        let map_cz = terrain.height as f32 * 0.5;
+        let scan_angle = (map_cz - pos_z).atan2(map_cx - pos_x) + 0.35 * (sim_time * 0.9 + phase).sin();
         hull = turn_toward(hull, scan_angle, 2.0 * dt);
         turret = hull;
     } else {
@@ -7444,7 +7500,9 @@ fn step_single_demo_unit(
     }
 
     if kind != UnitKind::Engineer {
-        let dist_center_sq = (pos_x - 128.0).powi(2) + (pos_z - 128.0).powi(2);
+        let map_cx = terrain.width as f32 * 0.5;
+        let map_cz = terrain.height as f32 * 0.5;
+        let dist_center_sq = (pos_x - map_cx).powi(2) + (pos_z - map_cz).powi(2);
         if dist_center_sq < 62.0 * 62.0
             && (tick.wrapping_add(id.wrapping_mul(13))).is_multiple_of(73)
         {

@@ -43,7 +43,7 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 `0=Engineer`, `1=Infantry`, `2=Tank`, `3=Helicopter`.
 
 ### Unit Status Flags (`u32`)
-`0x0001=ALIVE`, `0x0002=MOVING`, `0x0004=SHOOTING`, `0x0008=FORTIFYING`, `0x0010=FORTIFIED`, `0x0020=STEALTH`, `0x0040=REVEALED`, `0x0080=GARRISONED`, `0x0100=SELECTED`, `0x0200=LOW_AMMO`, `0x0400=WORKING`, `0x0800=AUTO_REPAIR`, `0x1000=AUTO_SCRAP`, `0x2000=HOLD_FIRE` (Infantry ambush mode: suppresses auto-acquire), `0x4000=LOF_BLOCKED` (ready weapon holding fire strictly due to friendly-fire corridor/splash safety), `0x8000=DOCKED` (Tank inside Factory or Helicopter inside Helipad for full-HP repair/reload; hidden & untargetable while preserving control groups).
+`0x0001=ALIVE`, `0x0002=MOVING`, `0x0004=SHOOTING`, `0x0008=FORTIFYING`, `0x0010=FORTIFIED`, `0x0020=STEALTH`, `0x0040=REVEALED`, `0x0080=GARRISONED`, `0x0100=SELECTED`, `0x0200=LOW_AMMO`, `0x0400=WORKING`, `0x0800=AUTO_REPAIR`, `0x1000=AUTO_SCRAP`, `0x2000=HOLD_FIRE` (Infantry ambush mode: suppresses auto-acquire; cleared immediately upon taking damage), `0x4000=LOF_BLOCKED` (ready weapon holding fire strictly due to friendly-fire corridor/splash safety), `0x8000=DOCKED` (Tank inside Factory or Helicopter inside Helipad for full-HP repair/reload; hidden & untargetable while preserving control groups), `0x00010000=SUPPRESSED` (set when unit suppression `>= 0.45`; visible on all FoW-visible friendly and enemy units).
 
 ### Building Kind (`u8`)
 `0=Barracks (4x4)`, `1=Factory (5x5)`, `2=Helipad (4x4)`, `3=CivilianSmall (3x3)`, `4=CivilianLarge (5x4)`, `5=OilDerrick (4x4, neutral indestructible capturable)`.
@@ -71,8 +71,8 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 | `1` | `u32` | `tick` | Monotonic 20 Hz tick |
 | `2` | `f32` | `sim_time_sec` | `tick * 0.05` |
 | `3` | `f32` | `tick_dt_sec` | `0.05` |
-| `4` | `u32` | `map_width` | `256` |
-| `5` | `u32` | `map_height` | `256` |
+| `4` | `u32` | `map_width` | Map width in tiles (`192`, `256`, `320`, or `384`) |
+| `5` | `u32` | `map_height` | Map height in tiles (`192`, `256`, `320`, or `384`) |
 | `6` | `u32` | `unit_count` | Active FoW-visible unit records |
 | `7` | `u32` | `building_count` | Active visible/explored building records |
 | `8` | `u32` | `scrap_count` | Active FoW-visible scrap records |
@@ -202,9 +202,11 @@ JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`point
 const demo = new SimBridge(seed: number, unitCount: number);
 const skirmish = SimBridge.new_skirmish(seed: number, playerCount: number, teamCount: number);
 const customSkirmish = SimBridge.new_skirmish_with_bots(seed: number, playerCount: number, teamCount: number, botProfilesJson: string);
+const sizedSkirmish = SimBridge.new_skirmish_with_bots_sized(seed: number, playerCount: number, teamCount: number, mapWidth: number, mapHeight: number, botProfilesJson: string); // Supports 192×192 (Small), 256×256 (Medium), 320×320 (Large), 384×384 (Huge)
 const mpMap = SimBridge.new_multiplayer_map(seed: number, mapWidth: number, mapHeight: number, teamCount: number);
 sim.start_skirmish(seed: number, playerCount: number, teamCount: number): void;
 sim.start_skirmish_with_bots(seed: number, playerCount: number, teamCount: number, botProfilesJson: string): void;
+sim.start_skirmish_with_bots_sized(seed: number, playerCount: number, teamCount: number, mapWidth: number, mapHeight: number, botProfilesJson: string): void;
 sim.init_multiplayer_map(seed: number, mapWidth: number, mapHeight: number, teamCount: number): void; // Regenerates terrain (`heights`, `cells`, `river_sdf`) & `MapFeatures` matching `rts-server` for exact `MatchStart` (`seed`, `map_width`, `map_height`, `team_count`), disables offline AI, and pauses local stepping
 ai_catalog_json(): string;                 // Also static SimBridge.ai_catalog_json(): 8-bot JSON catalog [{id, display_name, tagline, round5_elo}]
 build_git_commit(): string;                // Also static SimBridge.build_git_commit(): embedded `OA_GIT_COMMIT` build hash (empty string if unset)

@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::{
     BuildingKind, ProductionQueue, ProjectileKind, UnitKind, UnitOrder, BLDG_FLAG_ALIVE,
-    BLDG_FLAG_UNDER_CONSTRUCTION, PROJ_FLAG_ACTIVE, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE,
+    BLDG_FLAG_UNDER_CONSTRUCTION, PROJ_FLAG_ACTIVE, SCRAP_FLAG_ACTIVE, TANK_READY_RACK_MAX,
+    UNIT_FLAG_ALIVE,
 };
 
 /// Contiguous SoA storage for all mobile units (Engineer, Infantry, Tank, Helicopter).
@@ -44,7 +45,19 @@ pub struct UnitStore {
     // Combat, stance, stealth, garrison, engineer & helipad timers
     pub weapon_cd: Vec<f32>,
     pub secondary_cd: Vec<f32>,
-    /// Seconds elapsed since this unit last took damage (Infantry passively regenerate after 3.0 s).
+    /// Suppression meter (`0.0..=1.0`) built up by nearby enemy shots & ordnance.
+    #[serde(default)]
+    pub suppression: Vec<f32>,
+    /// Brief hold timer (seconds) after enemy fire before `suppression` decays.
+    #[serde(default)]
+    pub suppression_hold_sec: Vec<f32>,
+    /// Internal Tank 4-shell ready rack count (`0..=4`, initialized to `4`).
+    #[serde(default)]
+    pub ready_rack: Vec<u8>,
+    /// Idle non-firing accumulator (seconds) replenishing Tank `ready_rack` every `3.5 s`.
+    #[serde(default)]
+    pub ready_rack_refill_sec: Vec<f32>,
+    /// Seconds elapsed since this unit last took damage (Infantry passively regenerate after 10.0 s).
     #[serde(default)]
     pub time_since_damaged: Vec<f32>,
     /// Consecutive seconds this unit has been stationary (`speed <= 0.25`, not fortifying).
@@ -184,6 +197,10 @@ impl UnitStore {
             order_queue: Vec::with_capacity(cap),
             weapon_cd: Vec::with_capacity(cap),
             secondary_cd: Vec::with_capacity(cap),
+            suppression: Vec::with_capacity(cap),
+            suppression_hold_sec: Vec::with_capacity(cap),
+            ready_rack: Vec::with_capacity(cap),
+            ready_rack_refill_sec: Vec::with_capacity(cap),
             time_since_damaged: Vec::with_capacity(cap),
             stationary_sec: Vec::with_capacity(cap),
             formation_arrived: Vec::with_capacity(cap),
@@ -235,6 +252,18 @@ impl UnitStore {
             self.id_to_index.insert(id, idx);
         }
         let n = self.ids.len();
+        if self.suppression.len() != n {
+            self.suppression.resize(n, 0.0);
+        }
+        if self.suppression_hold_sec.len() != n {
+            self.suppression_hold_sec.resize(n, 0.0);
+        }
+        if self.ready_rack.len() != n {
+            self.ready_rack.resize(n, TANK_READY_RACK_MAX);
+        }
+        if self.ready_rack_refill_sec.len() != n {
+            self.ready_rack_refill_sec.resize(n, 0.0);
+        }
         if self.time_since_damaged.len() != n {
             self.time_since_damaged.resize(n, 10.0);
         }
@@ -366,6 +395,10 @@ impl UnitStore {
         self.order_queue.push(VecDeque::new());
         self.weapon_cd.push(0.0);
         self.secondary_cd.push(0.0);
+        self.suppression.push(0.0);
+        self.suppression_hold_sec.push(0.0);
+        self.ready_rack.push(TANK_READY_RACK_MAX);
+        self.ready_rack_refill_sec.push(0.0);
         self.time_since_damaged.push(10.0);
         self.stationary_sec.push(0.0);
         self.formation_arrived.push(0);
@@ -436,6 +469,10 @@ impl UnitStore {
         self.order_queue.swap_remove(idx);
         self.weapon_cd.swap_remove(idx);
         self.secondary_cd.swap_remove(idx);
+        self.suppression.swap_remove(idx);
+        self.suppression_hold_sec.swap_remove(idx);
+        self.ready_rack.swap_remove(idx);
+        self.ready_rack_refill_sec.swap_remove(idx);
         self.time_since_damaged.swap_remove(idx);
         self.stationary_sec.swap_remove(idx);
         self.formation_arrived.swap_remove(idx);

@@ -11,9 +11,13 @@ use crate::types::{
     ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_UNIT_UNDER_ATTACK, BLDG_FLAG_ALIVE,
     COVER_DAMAGE_MULT, FORTIFY_DAMAGE_MULT, HELI_HOVER_ALTITUDE, MIN_COVER_FORTIFY_DAMAGE_MULT,
     NEUTRAL_ID, PROJ_FLAG_IMPACTED, SCRAP_FLAG_ACTIVE, SIM_TICK_DT, STEALTH_FIRE_REVEAL_SEC,
-    UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING,
-    UNIT_FLAG_REVEALED, UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
+    SUPPRESSION_BULLET_AMOUNT, SUPPRESSION_FLAG_THRESHOLD, SUPPRESSION_HOLD_SEC,
+    SUPPRESSION_RADIUS, SUPPRESSION_ROCKET_AMOUNT, SUPPRESSION_SPREAD_INCREASE_MAX,
+    SUPPRESSION_TANK_RELOAD_INCREASE_MAX, SUPPRESSION_TANK_SHELL_AMOUNT, TANK_BASE_RELOAD_SEC,
+    TANK_EMPTY_RACK_RELOAD_SPEED, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED,
+    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOW_AMMO,
+    UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED, UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
+    UNIT_FLAG_SUPPRESSED,
 };
 
 /// Weapon range constants (tiles, DESIGN.md Section 4 + 50% Tank range upgrade).
@@ -286,6 +290,8 @@ pub fn acquire_and_plan_fire_detailed(
         || is_garrisoned
         || (!is_moving && stationary_sec >= INF_BAZOOKA_UNFORTIFIED_WAIT_SEC - 1e-3);
     let rockets = units.rocket_count[i];
+    let supp = units.suppression.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+    let supp_spread_mult = 1.0 + SUPPRESSION_SPREAD_INCREASE_MAX * supp;
 
     let max_range = match kind {
         UnitKind::Infantry => {
@@ -365,34 +371,39 @@ pub fn acquire_and_plan_fire_detailed(
                 if is_armor_or_bldg || is_air {
                     (
                         spread_angle(dist, INF_BAZOOKA_RANGE, 0.025, 0.09, 1.5, is_moving, 0.05)
-                            * if is_fortified { 0.75 } else { 1.0 },
+                            * if is_fortified { 0.75 } else { 1.0 }
+                            * supp_spread_mult,
                         BAZOOKA_SPLASH_RADIUS,
                         false,
                     )
                 } else {
                     (
                         spread_angle(dist, INF_RIFLE_RANGE, 0.02, 0.08, 1.4, is_moving, 0.06)
-                            * if is_fortified { 0.72 } else { 1.0 },
+                            * if is_fortified { 0.72 } else { 1.0 }
+                            * supp_spread_mult,
                         0.0_f32,
                         true,
                     )
                 }
             }
             UnitKind::Tank => (
-                spread_angle(dist, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, is_moving, 0.09),
+                spread_angle(dist, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, is_moving, 0.09)
+                    * supp_spread_mult,
                 TANK_SPLASH_RADIUS,
                 false,
             ),
             UnitKind::Helicopter => {
                 if heli_use_rockets {
                     (
-                        spread_angle(dist, HELI_ROCKET_RANGE, 0.02, 0.07, 1.5, is_moving, 0.035),
+                        spread_angle(dist, HELI_ROCKET_RANGE, 0.02, 0.07, 1.5, is_moving, 0.035)
+                            * supp_spread_mult,
                         HELI_ROCKET_SPLASH_RADIUS,
                         false,
                     )
                 } else {
                     (
-                        spread_angle(dist, HELI_GUN_RANGE, 0.025, 0.08, 1.4, is_moving, 0.04),
+                        spread_angle(dist, HELI_GUN_RANGE, 0.025, 0.08, 1.4, is_moving, 0.04)
+                            * supp_spread_mult,
                         0.0_f32,
                         true,
                     )
@@ -683,12 +694,14 @@ pub fn acquire_and_plan_fire_detailed(
                         mx, mz, tx, tz, tvx, tvz, eff_dist, air_speed, 10.0, 0.08, 1.6,
                     );
                     let sp = spread_angle(lead_dist, INF_BAZOOKA_RANGE, 0.015, 0.055, 1.5, false, 0.0)
-                        * if is_fortified { 0.75 } else { 1.0 };
+                        * if is_fortified { 0.75 } else { 1.0 }
+                        * supp_spread_mult;
                     (air_speed, lead_aim + det_signed(my_id, tick) * sp, ft, ft + 0.45)
                 } else {
                     let gnd_speed = 26.0;
                     let sp = spread_angle(dist, INF_BAZOOKA_RANGE, 0.025, 0.09, 1.5, false, 0.0)
-                        * if is_fortified { 0.75 } else { 1.0 };
+                        * if is_fortified { 0.75 } else { 1.0 }
+                        * supp_spread_mult;
                     let ft = (eff_dist / gnd_speed).clamp(0.08, 1.8);
                     (gnd_speed, base_muzzle_yaw + det_signed(my_id, tick) * sp, ft, ft + 0.45)
                 };
@@ -729,7 +742,8 @@ pub fn acquire_and_plan_fire_detailed(
                     });
                 }
                 let sp = spread_angle(dist, INF_RIFLE_RANGE, 0.02, 0.08, 1.4, is_moving, 0.06)
-                    * if is_fortified { 0.72 } else { 1.0 };
+                    * if is_fortified { 0.72 } else { 1.0 }
+                    * supp_spread_mult;
                 let yaw = base_muzzle_yaw + det_signed(my_id, tick) * sp;
                 let ray_len = (dist + 3.0).clamp(1.5, INF_RIFLE_RANGE + 2.0);
                 let end_y = ty + 0.2;
@@ -765,7 +779,8 @@ pub fn acquire_and_plan_fire_detailed(
                     lof_blocked: false,
                 });
             }
-            let sp = spread_angle(lead_dist, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, is_moving, 0.09);
+            let sp = spread_angle(lead_dist, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, is_moving, 0.09)
+                * supp_spread_mult;
             let yaw = lead_aim + det_signed(my_id, tick) * sp;
             let muzzle_offset = 1.2_f32;
             let mx = px + yaw.cos() * muzzle_offset;
@@ -877,7 +892,7 @@ pub fn acquire_and_plan_fire_detailed(
                     1.5,
                     is_moving,
                     0.035,
-                );
+                ) * supp_spread_mult;
                 let yaw = eff_aim + det_signed(my_id, tick) * sp;
                 let muzzle_y = py - 0.3;
                 let vy = (ty - muzzle_y) / rocket_flight_t;
@@ -916,7 +931,8 @@ pub fn acquire_and_plan_fire_detailed(
                 && units.weapon_cd[i] <= 0.0
                 && gun_nose_err <= HELI_GUN_MAX_AIM_RAD
             {
-                let sp = spread_angle(dist, HELI_GUN_RANGE, 0.025, 0.08, 1.4, is_moving, 0.04);
+                let sp = spread_angle(dist, HELI_GUN_RANGE, 0.025, 0.08, 1.4, is_moving, 0.04)
+                    * supp_spread_mult;
                 let yaw = aim_angle + det_signed(my_id, tick) * sp;
                 let ray_len = (dist + 2.5).min(HELI_GUN_RANGE + 1.5);
                 let action = FireAction::SweptRay {
@@ -1266,7 +1282,18 @@ pub fn execute_fire_actions(
                 }
                 let uk = UnitKind::from_u8(units.kind[shooter_idx]).unwrap_or(UnitKind::Tank);
                 match uk {
-                    UnitKind::Tank => units.weapon_cd[shooter_idx] = 2.4,
+                    UnitKind::Tank => {
+                        let base_cd = if units.ready_rack[shooter_idx] > 0 {
+                            units.ready_rack[shooter_idx] -= 1;
+                            TANK_BASE_RELOAD_SEC
+                        } else {
+                            TANK_BASE_RELOAD_SEC / TANK_EMPTY_RACK_RELOAD_SPEED
+                        };
+                        units.ready_rack_refill_sec[shooter_idx] = 0.0;
+                        let supp = units.suppression[shooter_idx].clamp(0.0, 1.0);
+                        units.weapon_cd[shooter_idx] =
+                            base_cd * (1.0 + SUPPRESSION_TANK_RELOAD_INCREASE_MAX * supp);
+                    }
                     UnitKind::Infantry => units.secondary_cd[shooter_idx] = 2.2,
                     UnitKind::Helicopter => {
                         if consume_rocket {
@@ -1428,11 +1455,27 @@ fn resolve_swept_ray_hit(
         }
     }
 
-    [
+    let final_end = [
         origin[0] + dx * best_t,
         origin[1] + dy * best_t,
         origin[2] + dz * best_t,
-    ]
+    ];
+
+    // Apply proximity-weighted bullet/tracer suppression along the actual ray segment (even on misses!)
+    apply_suppression_segment(
+        origin[0],
+        origin[2],
+        final_end[0],
+        final_end[2],
+        shooter_team,
+        hits_air,
+        SUPPRESSION_BULLET_AMOUNT,
+        units,
+        buildings,
+        spatial,
+    );
+
+    final_end
 }
 
 /// Steps all physical projectiles with swept-segment collision (`prev -> next`),
@@ -1746,6 +1789,26 @@ pub fn step_ordnance_and_splash(
                     }
                 }
 
+                let base_supp = match pkind {
+                    ProjectileKind::TankShell => SUPPRESSION_TANK_SHELL_AMOUNT,
+                    ProjectileKind::Bazooka | ProjectileKind::HeliRocket => {
+                        SUPPRESSION_ROCKET_AMOUNT
+                    }
+                    ProjectileKind::RifleTracer | ProjectileKind::HeliGunTracer => {
+                        SUPPRESSION_BULLET_AMOUNT
+                    }
+                };
+                apply_suppression_point(
+                    ix,
+                    iz,
+                    team,
+                    hits_air,
+                    base_supp,
+                    units,
+                    buildings,
+                    spatial,
+                );
+
                 fx.impacts.push(ImpactEvent {
                     pos: [ix, iy, iz],
                     radius: splash,
@@ -1758,13 +1821,205 @@ pub fn step_ordnance_and_splash(
             }
             projectiles.swap_remove(i);
         } else {
+            // Fly-by suppression from enemy ordnance passing nearby (even misses!)
+            let team = projectiles.team[i];
+            let seg_len = (seg_dx * seg_dx + seg_dz * seg_dz).sqrt();
+            let flyby_scale = (seg_len / (SUPPRESSION_RADIUS * 2.0)).clamp(0.10, 0.50);
+            let base_supp = match pkind {
+                ProjectileKind::TankShell => SUPPRESSION_TANK_SHELL_AMOUNT,
+                ProjectileKind::Bazooka | ProjectileKind::HeliRocket => SUPPRESSION_ROCKET_AMOUNT,
+                ProjectileKind::RifleTracer | ProjectileKind::HeliGunTracer => {
+                    SUPPRESSION_BULLET_AMOUNT
+                }
+            };
+            apply_suppression_segment(
+                px0,
+                pz0,
+                px1,
+                pz1,
+                team,
+                hits_air,
+                base_supp * flyby_scale,
+                units,
+                buildings,
+                spatial,
+            );
             i += 1;
         }
     }
 }
 
+/// Applies a single proximity-weighted suppression pulse to enemy unit `ui`.
+/// Fortified and Garrisoned Infantry receive `50%` less suppression buildup.
+#[inline]
+pub fn apply_suppression_pulse(
+    units: &mut UnitStore,
+    ui: usize,
+    shooter_team: u8,
+    base_amount: f32,
+    dist: f32,
+    max_radius: f32,
+) {
+    if dist > max_radius || base_amount <= 0.0 || units.team[ui] == shooter_team {
+        return;
+    }
+    let flags = units.flags[ui];
+    if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_DOCKED) != 0 {
+        return;
+    }
+    let weight = 0.25 + 0.75 * (1.0 - (dist / max_radius.max(0.1)).clamp(0.0, 1.0));
+    let cover_mult = if units.kind[ui] == UnitKind::Infantry as u8
+        && (flags & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_GARRISONED)) != 0
+    {
+        0.50
+    } else {
+        1.0
+    };
+    let delta = base_amount * weight * cover_mult;
+    if delta > 0.0 {
+        let next = (units.suppression[ui] + delta).min(1.0);
+        units.suppression[ui] = next;
+        units.suppression_hold_sec[ui] = SUPPRESSION_HOLD_SEC;
+        if next >= SUPPRESSION_FLAG_THRESHOLD {
+            units.flags[ui] |= UNIT_FLAG_SUPPRESSED;
+        }
+    }
+}
+
+/// Shortest 2D distance from point `(px, pz)` to line segment `(ax, az) -> (bx, bz)`.
+#[inline]
+fn point_to_segment_dist_2d(px: f32, pz: f32, ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
+    let dx = bx - ax;
+    let dz = bz - az;
+    let len_sq = dx * dx + dz * dz;
+    let t = if len_sq > 1e-6 {
+        (((px - ax) * dx + (pz - az) * dz) / len_sq).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let cx = ax + dx * t;
+    let cz = az + dz * t;
+    ((px - cx).powi(2) + (pz - cz).powi(2)).sqrt()
+}
+
+/// Applies proximity-weighted suppression to enemy units near segment `(ax, az) -> (bx, bz)`.
+#[allow(clippy::too_many_arguments)]
+fn apply_suppression_segment(
+    ax: f32,
+    az: f32,
+    bx: f32,
+    bz: f32,
+    shooter_team: u8,
+    hits_air: bool,
+    base_amount: f32,
+    units: &mut UnitStore,
+    buildings: &BuildingStore,
+    spatial: &SpatialHash,
+) {
+    let mid_x = (ax + bx) * 0.5;
+    let mid_z = (az + bz) * 0.5;
+    let half_len = ((bx - ax).powi(2) + (bz - az).powi(2)).sqrt() * 0.5;
+    let query_r = half_len + SUPPRESSION_RADIUS + 0.5;
+
+    if hits_air {
+        spatial.for_each_air_unit(mid_x, mid_z, query_r, |ui| {
+            let d = point_to_segment_dist_2d(units.pos_x[ui], units.pos_z[ui], ax, az, bx, bz);
+            apply_suppression_pulse(units, ui, shooter_team, base_amount, d, SUPPRESSION_RADIUS);
+        });
+    } else {
+        spatial.for_each_ground_unit(mid_x, mid_z, query_r, |ui| {
+            let d = point_to_segment_dist_2d(units.pos_x[ui], units.pos_z[ui], ax, az, bx, bz);
+            apply_suppression_pulse(units, ui, shooter_team, base_amount, d, SUPPRESSION_RADIUS);
+        });
+        spatial.for_each_building(mid_x, mid_z, query_r + 2.5, |bi| {
+            if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+                || buildings.garrison_units[bi].is_empty()
+            {
+                return;
+            }
+            let br = (buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32) * 0.45;
+            let d = (point_to_segment_dist_2d(
+                buildings.pos_x[bi],
+                buildings.pos_z[bi],
+                ax,
+                az,
+                bx,
+                bz,
+            ) - br)
+                .max(0.0);
+            if d <= SUPPRESSION_RADIUS {
+                for &uid in &buildings.garrison_units[bi] {
+                    if let Some(ui) = units.index_of(uid) {
+                        apply_suppression_pulse(
+                            units,
+                            ui,
+                            shooter_team,
+                            base_amount,
+                            d,
+                            SUPPRESSION_RADIUS,
+                        );
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// Applies proximity-weighted suppression to enemy units near detonation point `(ix, iz)`.
+#[allow(clippy::too_many_arguments)]
+fn apply_suppression_point(
+    ix: f32,
+    iz: f32,
+    shooter_team: u8,
+    hits_air: bool,
+    base_amount: f32,
+    units: &mut UnitStore,
+    buildings: &BuildingStore,
+    spatial: &SpatialHash,
+) {
+    let query_r = SUPPRESSION_RADIUS + 0.5;
+    if hits_air {
+        spatial.for_each_air_unit(ix, iz, query_r, |ui| {
+            let d = ((units.pos_x[ui] - ix).powi(2) + (units.pos_z[ui] - iz).powi(2)).sqrt();
+            apply_suppression_pulse(units, ui, shooter_team, base_amount, d, SUPPRESSION_RADIUS);
+        });
+    } else {
+        spatial.for_each_ground_unit(ix, iz, query_r, |ui| {
+            let d = ((units.pos_x[ui] - ix).powi(2) + (units.pos_z[ui] - iz).powi(2)).sqrt();
+            apply_suppression_pulse(units, ui, shooter_team, base_amount, d, SUPPRESSION_RADIUS);
+        });
+        spatial.for_each_building(ix, iz, query_r + 2.5, |bi| {
+            if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+                || buildings.garrison_units[bi].is_empty()
+            {
+                return;
+            }
+            let br = (buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32) * 0.45;
+            let d = (((buildings.pos_x[bi] - ix).powi(2) + (buildings.pos_z[bi] - iz).powi(2))
+                .sqrt()
+                - br)
+                .max(0.0);
+            if d <= SUPPRESSION_RADIUS {
+                for &uid in &buildings.garrison_units[bi] {
+                    if let Some(ui) = units.index_of(uid) {
+                        apply_suppression_pulse(
+                            units,
+                            ui,
+                            shooter_team,
+                            base_amount,
+                            d,
+                            SUPPRESSION_RADIUS,
+                        );
+                    }
+                }
+            }
+        });
+    }
+}
+
 /// Applies damage to a unit respecting Fortified (`0.34`) and Forest/Garrison cover (`0.60`),
 /// floored at `MIN_COVER_FORTIFY_DAMAGE_MULT` (`0.28`) when stacked.
+/// Immediately disables `UNIT_FLAG_HOLD_FIRE` whenever `applied > 0.0`.
 #[inline]
 pub fn apply_unit_damage(units: &mut UnitStore, ui: usize, raw_damage: f32) {
     let flags = units.flags[ui];
@@ -1783,6 +2038,7 @@ pub fn apply_unit_damage(units: &mut UnitStore, ui: usize, raw_damage: f32) {
     if applied > 0.0 {
         units.hp[ui] = (units.hp[ui] - applied).max(0.0);
         units.time_since_damaged[ui] = 0.0;
+        units.flags[ui] &= !UNIT_FLAG_HOLD_FIRE;
     }
 }
 
@@ -1834,6 +2090,7 @@ pub fn apply_ordnance_unit_damage(
     if applied > 0.0 {
         units.hp[ui] = (units.hp[ui] - applied).max(0.0);
         units.time_since_damaged[ui] = 0.0;
+        units.flags[ui] &= !UNIT_FLAG_HOLD_FIRE;
     }
 }
 
@@ -2140,6 +2397,7 @@ pub fn cleanup_destroyed_entities(
                     let eject_hp = (units.max_hp[ui] * crate::types::COLLAPSE_EJECT_HP_RATIO).max(10.0);
                     units.hp[ui] = units.hp[ui].min(eject_hp);
                     units.time_since_damaged[ui] = 0.0;
+                    units.flags[ui] &= !UNIT_FLAG_HOLD_FIRE;
                     counters.ejected_infantry += 1;
                 }
             }

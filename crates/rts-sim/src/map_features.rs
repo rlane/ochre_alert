@@ -647,8 +647,10 @@ fn build_smooth_uv_river(
 }
 
 /// Builds cohesive **Temperate Countryside & River Town** `MapFeatures` for 2-team or 4+-team maps,
-/// featuring smooth S-curved rivers with urban seawalls, roads & 3D masonry bridges at ALL THREE
-/// exact screen angles (`0°`, `45°`, and `90°`), town plazas, sculpted cliffs, and mixed forests.
+/// scaling cleanly across all 4 map size tiers (`Small 192×192`, `Medium 256×256`, `Large 320×320`,
+/// `Huge 384×384`) with exact `2 / 4 / 6 / 8` symmetric Oil Derricks, smooth S-curved rivers with
+/// urban seawalls, roads & 3D masonry bridges at ALL THREE exact screen angles (`0°`, `45°`, `90°`),
+/// town plazas, sculpted cliffs, and mixed forests.
 pub fn build_temperate_map_features(
     seed: u64,
     width: u32,
@@ -658,9 +660,21 @@ pub fn build_temperate_map_features(
 ) -> (MapFeatures, Vec<(BuildingKind, f32, f32)>) {
     let wf = width as f32;
     let hf = height as f32;
+    let min_dim = width.min(height);
+    let s = (min_dim as f32) / 256.0;
+    // 0 = Small (192), 1 = Medium (256), 2 = Large (320), 3 = Huge (384)
+    let tier: u8 = if min_dim <= 208 {
+        0
+    } else if min_dim <= 288 {
+        1
+    } else if min_dim <= 352 {
+        2
+    } else {
+        3
+    };
     let cx = wf * 0.5;
     let cz = hf * 0.5;
-    let seed_jitter = (((seed % 17) as f32) - 8.0) * 0.35;
+    let seed_jitter = (((seed % 17) as f32) - 8.0) * 0.35 * s;
 
     let mut features = MapFeatures {
         schema_version: 1,
@@ -669,24 +683,30 @@ pub fn build_temperate_map_features(
     };
 
     if teams == 2 {
+        let u_base = 116.0 * s;
+        let v_upper = 76.0 * s;
+        let v_seawall = if tier == 0 { 13.0 } else { 15.0 * s };
+        let u_bend = if tier == 0 { 15.0 } else { 22.0 * s };
+        let v_bend = if tier == 0 { 43.0 } else { 60.0 * s };
+
         // 1. Symmetric S-curved river with UrbanSeawall through Central River Town
         //    and NaturalBank sandy/pebble curves through the countryside.
         let knots: &[(f32, f32, f32, BankStyle)] = &[
-            (-6.0, 178.0, 5.4, BankStyle::NaturalBank),
-            (-26.0 + seed_jitter, 128.0, 5.2, BankStyle::NaturalBank),
-            (-16.0, 90.0, 4.9, BankStyle::NaturalBank),
-            (0.0, 76.0, 4.8, BankStyle::NaturalBank), // Upper 90° Bridge crossing
-            (22.0, 60.0, 5.0, BankStyle::NaturalBank),
-            (16.0, 32.0, 4.9, BankStyle::NaturalBank),
-            (0.0, 15.0, 4.7, BankStyle::UrbanSeawall), // Central Town North Seawall
-            (0.0, 0.0, 4.7, BankStyle::UrbanSeawall),  // Central 0° Bridge crossing
-            (0.0, -15.0, 4.7, BankStyle::UrbanSeawall), // Central Town South Seawall
-            (-16.0, -32.0, 4.9, BankStyle::NaturalBank),
-            (-22.0, -60.0, 5.0, BankStyle::NaturalBank),
-            (0.0, -76.0, 4.8, BankStyle::NaturalBank), // Lower +45° Bridge crossing
-            (16.0, -90.0, 4.9, BankStyle::NaturalBank),
-            (26.0 - seed_jitter, -128.0, 5.2, BankStyle::NaturalBank),
-            (6.0, -178.0, 5.4, BankStyle::NaturalBank),
+            (-6.0 * s, 178.0 * s, 5.4, BankStyle::NaturalBank),
+            (-26.0 * s + seed_jitter, 128.0 * s, 5.2, BankStyle::NaturalBank),
+            (-16.0 * s, 90.0 * s, 4.9, BankStyle::NaturalBank),
+            (0.0, v_upper, 4.8, BankStyle::NaturalBank), // Upper 90° Bridge crossing
+            (u_bend, v_bend, 5.0, BankStyle::NaturalBank),
+            (16.0 * s, 32.0 * s, 4.9, BankStyle::NaturalBank),
+            (0.0, v_seawall, 4.7, BankStyle::UrbanSeawall), // Central Town North Seawall
+            (0.0, 0.0, 4.7, BankStyle::UrbanSeawall),       // Central 0° Bridge crossing
+            (0.0, -v_seawall, 4.7, BankStyle::UrbanSeawall), // Central Town South Seawall
+            (-16.0 * s, -32.0 * s, 4.9, BankStyle::NaturalBank),
+            (-u_bend, -v_bend, 5.0, BankStyle::NaturalBank),
+            (0.0, -v_upper, 4.8, BankStyle::NaturalBank), // Lower +45° Bridge crossing
+            (16.0 * s, -90.0 * s, 4.9, BankStyle::NaturalBank),
+            (26.0 * s - seed_jitter, -128.0 * s, 5.2, BankStyle::NaturalBank),
+            (6.0 * s, -178.0 * s, 5.4, BankStyle::NaturalBank),
         ];
         features
             .rivers
@@ -707,7 +727,7 @@ pub fn build_temperate_map_features(
             0,
         );
         //    - Upper Flank Bridge: exact Screen 90° (Vertical Bottom ↔ Top)
-        let [u_x, u_z] = uv_to_world(cx, cz, 0.0, 76.0);
+        let [u_x, u_z] = uv_to_world(cx, cz, 0.0, v_upper);
         let b_upper = BridgeSpan::from_center(
             u_x,
             u_z,
@@ -719,7 +739,7 @@ pub fn build_temperate_map_features(
             90,
         );
         //    - Lower Flank Bridge: exact Screen +45° (Bottom-Left ↔ Top-Right diagonal)
-        let [l_x, l_z] = uv_to_world(cx, cz, 0.0, -76.0);
+        let [l_x, l_z] = uv_to_world(cx, cz, 0.0, -v_upper);
         let b_lower = BridgeSpan::from_center(
             l_x,
             l_z,
@@ -737,15 +757,22 @@ pub fn build_temperate_map_features(
         // 3. Vector Roads at exact 0°, ±45°, and 90° screen angles + Urban Crosswalks (1.5x widened!)
         let main_hwy_angle = SCREEN_0_DEG[1].atan2(SCREEN_0_DEG[0]);
         let cross_ave_angle = SCREEN_90_DEG[1].atan2(SCREEN_90_DEG[0]);
+        let town_su = if tier == 0 { 22.0_f32 } else { 24.0_f32 };
+        let ave_half_v = match tier {
+            0 => 18.0_f32,
+            1 => 22.0_f32,
+            2 => 30.0_f32,
+            _ => 38.0_f32,
+        };
         features.roads.push(RoadPolyline {
             kind: RoadKind::Highway,
             width: 8.1,
             points: vec![
-                uv_to_world(cx, cz, -116.0, 0.0),
-                uv_to_world(cx, cz, -24.0, 0.0),
+                uv_to_world(cx, cz, -u_base, 0.0),
+                uv_to_world(cx, cz, -town_su, 0.0),
                 uv_to_world(cx, cz, 0.0, 0.0),
-                uv_to_world(cx, cz, 24.0, 0.0),
-                uv_to_world(cx, cz, 116.0, 0.0),
+                uv_to_world(cx, cz, town_su, 0.0),
+                uv_to_world(cx, cz, u_base, 0.0),
             ],
             crosswalks: vec![
                 CrosswalkMarker {
@@ -755,8 +782,8 @@ pub fn build_temperate_map_features(
                     width: 7.8,
                 },
                 CrosswalkMarker {
-                    x: uv_to_world(cx, cz, -31.5, 0.0)[0],
-                    z: uv_to_world(cx, cz, -31.5, 0.0)[1],
+                    x: uv_to_world(cx, cz, -town_su - 7.5, 0.0)[0],
+                    z: uv_to_world(cx, cz, -town_su - 7.5, 0.0)[1],
                     angle_rad: main_hwy_angle,
                     width: 7.8,
                 },
@@ -767,8 +794,8 @@ pub fn build_temperate_map_features(
                     width: 7.8,
                 },
                 CrosswalkMarker {
-                    x: uv_to_world(cx, cz, 31.5, 0.0)[0],
-                    z: uv_to_world(cx, cz, 31.5, 0.0)[1],
+                    x: uv_to_world(cx, cz, town_su + 7.5, 0.0)[0],
+                    z: uv_to_world(cx, cz, town_su + 7.5, 0.0)[1],
                     angle_rad: main_hwy_angle,
                     width: 7.8,
                 },
@@ -777,14 +804,14 @@ pub fn build_temperate_map_features(
 
         // West & East Central Town 90° Urban Avenues (crisp right-angle intersections with Main Highway)
         for sign in [-1.0_f32, 1.0_f32] {
-            let su = sign * 24.0;
+            let su = sign * town_su;
             features.roads.push(RoadPolyline {
                 kind: RoadKind::UrbanStreet,
                 width: 6.6,
                 points: vec![
-                    uv_to_world(cx, cz, su, -22.0),
+                    uv_to_world(cx, cz, su, -ave_half_v),
                     uv_to_world(cx, cz, su, 0.0),
-                    uv_to_world(cx, cz, su, 22.0),
+                    uv_to_world(cx, cz, su, ave_half_v),
                 ],
                 crosswalks: vec![
                     CrosswalkMarker {
@@ -803,29 +830,46 @@ pub fn build_temperate_map_features(
             });
         }
 
+        // Huge tier: secondary outer avenues for the sprawling central town
+        if tier >= 3 {
+            for sign in [-1.0_f32, 1.0_f32] {
+                let su = sign * 44.0;
+                features.roads.push(RoadPolyline {
+                    kind: RoadKind::UrbanStreet,
+                    width: 6.0,
+                    points: vec![
+                        uv_to_world(cx, cz, su, -26.0),
+                        uv_to_world(cx, cz, su, 0.0),
+                        uv_to_world(cx, cz, su, 26.0),
+                    ],
+                    crosswalks: Vec::new(),
+                });
+            }
+        }
+
         // Upper Flank Highway:
-        //   Team 0 Base (-116, 0) --(+45°)--> (u_up_w, 55) --(0°)--> (0, 55)
-        //   --(90° straight into Upper Bridge!)--> Upper 90° Bridge (0, 65 -> 0, 87)
-        //   --(90° straight out of Upper Bridge!)--> (0, 97) --(0°)--> (u_up_e, 97)
-        //   --(-45°)--> Team 1 Base (+116, 0)
+        //   Team 0 Base (-u_base, 0) --(+45°)--> (u_up_w, v_up_in) --(0°)--> (0, v_up_in)
+        //   --(90° straight into Upper Bridge!)--> Upper 90° Bridge
+        //   --(90° straight out of Upper Bridge!)--> (0, v_up_out) --(0°)--> (u_up_e, v_up_out)
+        //   --(-45°)--> Team 1 Base (+u_base, 0)
         // Exact screen ±45° slope in (u,v) is |dv/du| = 1 / ISO_SIN_PITCH = 1.577089.
         let k_diag = 1.0 / ISO_SIN_PITCH;
-        let v_up_in = 55.0_f32;
-        let v_up_out = 97.0_f32;
-        let u_up_w = -116.0 + v_up_in / k_diag;
-        let u_up_e = 116.0 - v_up_out / k_diag;
+        let v_up_in = v_upper - 21.0;
+        let v_up_out = v_upper + 21.0;
+        let u_up_w = -u_base + v_up_in / k_diag;
+        let u_up_e = u_base - v_up_out / k_diag;
         features.roads.push(RoadPolyline {
             kind: RoadKind::Highway,
             width: 7.2,
             points: vec![
-                uv_to_world(cx, cz, -116.0, 0.0),
+                uv_to_world(cx, cz, -u_base, 0.0),
                 uv_to_world(cx, cz, u_up_w, v_up_in),
                 uv_to_world(cx, cz, 0.0, v_up_in),
                 [b_upper.x0, b_upper.z0],
                 [b_upper.x1, b_upper.z1],
                 uv_to_world(cx, cz, 0.0, v_up_out),
                 uv_to_world(cx, cz, u_up_e, v_up_out),
-                uv_to_world(cx, cz, 116.0, 0.0),
+                uv_to_world(cx, cz, u_base, 0.0),
             ],
             crosswalks: Vec::new(),
         });
@@ -844,32 +888,33 @@ pub fn build_temperate_map_features(
         ];
         let [lo_in_u, lo_in_v] = world_to_uv(cx, cz, lo_in[0], lo_in[1]);
         let [lo_out_u, lo_out_v] = world_to_uv(cx, cz, lo_out[0], lo_out[1]);
-        let u_lo_w = (-116.0 + (-lo_in_v) / k_diag).min(lo_in_u - 10.0);
-        let u_lo_e = (116.0 - (-lo_out_v) / k_diag).max(lo_out_u + 10.0);
+        let u_lo_w = (-u_base + (-lo_in_v) / k_diag).min(lo_in_u - 8.0);
+        let u_lo_e = (u_base - (-lo_out_v) / k_diag).max(lo_out_u + 8.0);
         features.roads.push(RoadPolyline {
             kind: RoadKind::Highway,
             width: 7.2,
             points: vec![
-                uv_to_world(cx, cz, -116.0, 0.0),
+                uv_to_world(cx, cz, -u_base, 0.0),
                 uv_to_world(cx, cz, u_lo_w, lo_in_v),
                 lo_in,
                 [b_lower.x0, b_lower.z0],
                 [b_lower.x1, b_lower.z1],
                 lo_out,
                 uv_to_world(cx, cz, u_lo_e, lo_out_v),
-                uv_to_world(cx, cz, 116.0, 0.0),
+                uv_to_world(cx, cz, u_base, 0.0),
             ],
             crosswalks: Vec::new(),
         });
 
         // Countryside Dirt Tracks connecting Central Town avenues toward the rural forest clearings
+        let track_u = town_su + 18.0 * s;
         features.roads.push(RoadPolyline {
             kind: RoadKind::DirtTrack,
             width: 5.1,
             points: vec![
-                uv_to_world(cx, cz, -24.0, 22.0),
-                uv_to_world(cx, cz, -42.0, 38.0),
-                uv_to_world(cx, cz, -42.0, v_up_in),
+                uv_to_world(cx, cz, -town_su, ave_half_v),
+                uv_to_world(cx, cz, -track_u, (ave_half_v + v_up_in) * 0.5),
+                uv_to_world(cx, cz, -track_u, v_up_in),
             ],
             crosswalks: Vec::new(),
         });
@@ -877,58 +922,91 @@ pub fn build_temperate_map_features(
             kind: RoadKind::DirtTrack,
             width: 5.1,
             points: vec![
-                uv_to_world(cx, cz, 24.0, -22.0),
-                uv_to_world(cx, cz, 42.0, -38.0),
-                uv_to_world(cx, cz, 42.0, lo_out_v),
+                uv_to_world(cx, cz, town_su, -ave_half_v),
+                uv_to_world(cx, cz, track_u, (-ave_half_v + lo_out_v) * 0.5),
+                uv_to_world(cx, cz, track_u, lo_out_v),
             ],
             crosswalks: Vec::new(),
         });
 
-        // 4. Urban Concrete Plazas framing Central River Town (flush along straight seawall) + Flank Hamlets
-        let [pw_x, pw_z] = uv_to_world(cx, cz, -22.5, 0.0);
-        let [pe_x, pe_z] = uv_to_world(cx, cz, 22.5, 0.0);
+        // 4. Urban Concrete Plazas framing Central River Town (flush along straight seawall) + Flank Towns
+        let (plaza_u, plaza_hx, plaza_hz) = match tier {
+            0 => (20.5_f32, 10.5_f32, 12.5_f32),
+            1 => (22.5_f32, 12.5_f32, 15.5_f32),
+            2 => (24.0_f32, 14.5_f32, 22.0_f32),
+            _ => (31.0_f32, 22.0_f32, 28.0_f32),
+        };
+        let [pw_x, pw_z] = uv_to_world(cx, cz, -plaza_u, 0.0);
+        let [pe_x, pe_z] = uv_to_world(cx, cz, plaza_u, 0.0);
         features.plazas.push(UrbanPlaza {
             x: pw_x,
             z: pw_z,
-            half_x: 12.5,
-            half_z: 15.5,
+            half_x: plaza_hx,
+            half_z: plaza_hz,
             angle_rad: -FRAC_PI_4,
         });
         features.plazas.push(UrbanPlaza {
             x: pe_x,
             z: pe_z,
-            half_x: 12.5,
-            half_z: 15.5,
+            half_x: plaza_hx,
+            half_z: plaza_hz,
             angle_rad: -FRAC_PI_4,
         });
-        let [pu_x, pu_z] = uv_to_world(cx, cz, -18.0, v_up_in);
-        let [pl_x, pl_z] = uv_to_world(cx, cz, lo_out_u + 16.0, lo_out_v);
-        features.plazas.push(UrbanPlaza {
-            x: pu_x,
-            z: pu_z,
-            half_x: 7.0,
-            half_z: 6.5,
-            angle_rad: -FRAC_PI_4,
-        });
-        features.plazas.push(UrbanPlaza {
-            x: pl_x,
-            z: pl_z,
-            half_x: 7.0,
-            half_z: 6.5,
-            angle_rad: -FRAC_PI_4,
-        });
+        if tier >= 1 {
+            let (flank_hx, flank_hz) = match tier {
+                1 => (7.0_f32, 6.5_f32),
+                2 => (11.5_f32, 10.5_f32),
+                _ => (12.5_f32, 11.5_f32),
+            };
+            let [pu_x, pu_z] = uv_to_world(cx, cz, -20.0 * s.min(1.2), v_up_in);
+            let [pl_x, pl_z] = uv_to_world(cx, cz, lo_out_u + 18.0 * s.min(1.2), lo_out_v);
+            features.plazas.push(UrbanPlaza {
+                x: pu_x,
+                z: pu_z,
+                half_x: flank_hx,
+                half_z: flank_hz,
+                angle_rad: -FRAC_PI_4,
+            });
+            features.plazas.push(UrbanPlaza {
+                x: pl_x,
+                z: pl_z,
+                half_x: flank_hx,
+                half_z: flank_hz,
+                angle_rad: -FRAC_PI_4,
+            });
+        }
+        if tier >= 3 {
+            // West & East outer highway towns on Huge maps
+            for sign in [-1.0_f32, 1.0_f32] {
+                let [hx, hz] = uv_to_world(cx, cz, sign * 96.0, 0.0);
+                features.plazas.push(UrbanPlaza {
+                    x: hx,
+                    z: hz,
+                    half_x: 11.5,
+                    half_z: 10.5,
+                    angle_rad: -FRAC_PI_4,
+                });
+            }
+        }
 
-        // 5. Sculpted Rocky Cliff Plateaus positioned cleanly in open pockets (>= 20 tiles clear of ALL roads, rivers & spawns!)
-        //    Two walkable high-ground overlooks with sloped access ramps + two scenic outer crags
-        let [c1_x, c1_z] = uv_to_world(cx, cz, 52.0, 44.0);
-        let [c2_x, c2_z] = uv_to_world(cx, cz, -52.0, -44.0);
-        let [c3_x, c3_z] = uv_to_world(cx, cz, -46.0, 102.0);
-        let [c4_x, c4_z] = uv_to_world(cx, cz, 46.0, -102.0);
+        // 5. Sculpted Rocky Cliff Plateaus positioned cleanly in open pockets (>= 20 tiles clear of roads, rivers & spawns!)
+        let (c1_u, c1_v) = match tier {
+            0 => (38.0_f32, 30.0_f32),
+            1 => (52.0_f32, 44.0_f32),
+            2 => (64.0_f32, 54.0_f32),
+            _ => (76.0_f32, 64.0_f32),
+        };
+        let (c3_u, c3_v) = (46.0 * s, 102.0 * s);
+        let [c1_x, c1_z] = uv_to_world(cx, cz, c1_u, c1_v);
+        let [c2_x, c2_z] = uv_to_world(cx, cz, -c1_u, -c1_v);
+        let [c3_x, c3_z] = uv_to_world(cx, cz, -c3_u, c3_v);
+        let [c4_x, c4_z] = uv_to_world(cx, cz, c3_u, -c3_v);
+        let cliff_scale = s.clamp(0.82, 1.15);
         features.cliffs.push(CliffRidge {
             x: c1_x,
             z: c1_z,
-            rx: 13.5,
-            rz: 10.5,
+            rx: 13.5 * cliff_scale,
+            rz: 10.5 * cliff_scale,
             angle_rad: -FRAC_PI_4,
             top_height: 3.4,
             ramp_angle_rad: Some(2.35),
@@ -936,8 +1014,8 @@ pub fn build_temperate_map_features(
         features.cliffs.push(CliffRidge {
             x: c2_x,
             z: c2_z,
-            rx: 13.5,
-            rz: 10.5,
+            rx: 13.5 * cliff_scale,
+            rz: 10.5 * cliff_scale,
             angle_rad: -FRAC_PI_4,
             top_height: 3.4,
             ramp_angle_rad: Some(-0.79),
@@ -945,8 +1023,8 @@ pub fn build_temperate_map_features(
         features.cliffs.push(CliffRidge {
             x: c3_x,
             z: c3_z,
-            rx: 11.0,
-            rz: 13.5,
+            rx: 11.0 * cliff_scale,
+            rz: 13.5 * cliff_scale,
             angle_rad: -FRAC_PI_4,
             top_height: 3.8,
             ramp_angle_rad: None,
@@ -954,27 +1032,79 @@ pub fn build_temperate_map_features(
         features.cliffs.push(CliffRidge {
             x: c4_x,
             z: c4_z,
-            rx: 11.0,
-            rz: 13.5,
+            rx: 11.0 * cliff_scale,
+            rz: 13.5 * cliff_scale,
             angle_rad: -FRAC_PI_4,
             top_height: 3.8,
             ramp_angle_rad: None,
         });
 
-        // 6. Organic Mixed-Species Forests (preserving key ambush woods near (82, 134))
-        let forest_defs: &[(f32, f32, f32, f32, ForestSpecies)] = &[
-            (82.0, 134.0, 13.0, 0.85, ForestSpecies::Mixed),
-            (174.0, 122.0, 13.0, 0.85, ForestSpecies::Mixed),
-            (122.0, 174.0, 12.5, 0.80, ForestSpecies::Pine),
-            (134.0, 82.0, 12.5, 0.80, ForestSpecies::Pine),
-            (66.0, 176.0, 10.5, 0.75, ForestSpecies::Broadleaf),
-            (190.0, 80.0, 10.5, 0.75, ForestSpecies::Broadleaf),
-            (94.0, 98.0, 9.5, 0.78, ForestSpecies::Mixed),
-            (162.0, 158.0, 9.5, 0.78, ForestSpecies::Mixed),
-            (54.0, 62.0, 10.0, 0.82, ForestSpecies::Pine),
-            (202.0, 194.0, 10.0, 0.82, ForestSpecies::Pine),
-        ];
-        for &(fx, fz, r, d, sp) in forest_defs {
+        // 6. Organic Mixed-Species Forests scaled proportionally by map size tier
+        let mut forest_list: Vec<(f32, f32, f32, f32, ForestSpecies)> = match tier {
+            0 => vec![
+                // Small (192x192): 6 modest symmetric clusters
+                (62.0, 100.0, 9.0, 0.80, ForestSpecies::Mixed),
+                (130.0, 92.0, 9.0, 0.80, ForestSpecies::Mixed),
+                (92.0, 130.0, 8.5, 0.78, ForestSpecies::Pine),
+                (100.0, 62.0, 8.5, 0.78, ForestSpecies::Pine),
+                (48.0, 128.0, 8.0, 0.75, ForestSpecies::Broadleaf),
+                (144.0, 64.0, 8.0, 0.75, ForestSpecies::Broadleaf),
+            ],
+            1 => vec![
+                // Medium (256x256): exact baseline 10 clusters (preserving (82, 134) ambush woods!)
+                (82.0, 134.0, 13.0, 0.85, ForestSpecies::Mixed),
+                (174.0, 122.0, 13.0, 0.85, ForestSpecies::Mixed),
+                (122.0, 174.0, 12.5, 0.80, ForestSpecies::Pine),
+                (134.0, 82.0, 12.5, 0.80, ForestSpecies::Pine),
+                (66.0, 176.0, 10.5, 0.75, ForestSpecies::Broadleaf),
+                (190.0, 80.0, 10.5, 0.75, ForestSpecies::Broadleaf),
+                (94.0, 98.0, 9.5, 0.78, ForestSpecies::Mixed),
+                (162.0, 158.0, 9.5, 0.78, ForestSpecies::Mixed),
+                (54.0, 62.0, 10.0, 0.82, ForestSpecies::Pine),
+                (202.0, 194.0, 10.0, 0.82, ForestSpecies::Pine),
+            ],
+            2 => vec![
+                // Large (320x320): 14 larger symmetric woodland clusters
+                (102.0, 168.0, 15.0, 0.86, ForestSpecies::Mixed),
+                (218.0, 152.0, 15.0, 0.86, ForestSpecies::Mixed),
+                (152.0, 218.0, 14.5, 0.82, ForestSpecies::Pine),
+                (168.0, 102.0, 14.5, 0.82, ForestSpecies::Pine),
+                (82.0, 222.0, 13.0, 0.78, ForestSpecies::Broadleaf),
+                (238.0, 98.0, 13.0, 0.78, ForestSpecies::Broadleaf),
+                (118.0, 122.0, 12.5, 0.80, ForestSpecies::Mixed),
+                (202.0, 198.0, 12.5, 0.80, ForestSpecies::Mixed),
+                (66.0, 76.0, 13.5, 0.84, ForestSpecies::Pine),
+                (254.0, 244.0, 13.5, 0.84, ForestSpecies::Pine),
+                (52.0, 144.0, 12.5, 0.82, ForestSpecies::Broadleaf),
+                (268.0, 176.0, 12.5, 0.82, ForestSpecies::Broadleaf),
+                (128.0, 268.0, 13.0, 0.80, ForestSpecies::Pine),
+                (192.0, 52.0, 13.0, 0.80, ForestSpecies::Pine),
+            ],
+            _ => vec![
+                // Huge (384x384): 20 abundant large symmetric woodland clusters
+                (122.0, 202.0, 17.5, 0.88, ForestSpecies::Mixed),
+                (262.0, 182.0, 17.5, 0.88, ForestSpecies::Mixed),
+                (182.0, 262.0, 17.0, 0.84, ForestSpecies::Pine),
+                (202.0, 122.0, 17.0, 0.84, ForestSpecies::Pine),
+                (96.0, 266.0, 15.5, 0.80, ForestSpecies::Broadleaf),
+                (288.0, 118.0, 15.5, 0.80, ForestSpecies::Broadleaf),
+                (142.0, 148.0, 15.0, 0.82, ForestSpecies::Mixed),
+                (242.0, 236.0, 15.0, 0.82, ForestSpecies::Mixed),
+                (78.0, 88.0, 16.5, 0.85, ForestSpecies::Pine),
+                (306.0, 296.0, 16.5, 0.85, ForestSpecies::Pine),
+                (62.0, 176.0, 15.5, 0.83, ForestSpecies::Broadleaf),
+                (322.0, 208.0, 15.5, 0.83, ForestSpecies::Broadleaf),
+                (152.0, 326.0, 16.0, 0.82, ForestSpecies::Pine),
+                (232.0, 58.0, 16.0, 0.82, ForestSpecies::Pine),
+                (238.0, 318.0, 16.5, 0.84, ForestSpecies::Mixed),
+                (146.0, 66.0, 16.5, 0.84, ForestSpecies::Mixed),
+                (44.0, 118.0, 14.5, 0.80, ForestSpecies::Pine),
+                (340.0, 266.0, 14.5, 0.80, ForestSpecies::Pine),
+                (118.0, 344.0, 14.5, 0.80, ForestSpecies::Broadleaf),
+                (266.0, 40.0, 14.5, 0.80, ForestSpecies::Broadleaf),
+            ],
+        };
+        for (fx, fz, r, d, sp) in forest_list.drain(..) {
             features.forests.push(ForestCluster {
                 x: fx,
                 z: fz,
@@ -986,18 +1116,18 @@ pub fn build_temperate_map_features(
 
         // 7. Rock Outcrops framing the sculpted cliff bases and forest glades
         let rock_defs: &[(f32, f32, f32, f32, f32)] = &[
-            (c1_x - 12.0, c1_z + 10.0, 2.3, 1.3, 0.4),
-            (c1_x + 12.0, c1_z - 9.0, 2.0, 1.1, 1.2),
-            (c2_x + 12.0, c2_z - 10.0, 2.3, 1.3, 3.5),
-            (c2_x - 12.0, c2_z + 9.0, 2.0, 1.1, 4.3),
-            (c3_x + 11.0, c3_z + 9.0, 2.4, 1.4, 0.8),
-            (c3_x + 9.0, c3_z - 12.0, 2.1, 1.2, 2.1),
-            (c4_x - 11.0, c4_z - 9.0, 2.4, 1.4, 3.9),
-            (c4_x - 9.0, c4_z + 12.0, 2.1, 1.2, 5.2),
-            (90.0, 146.0, 1.8, 0.9, 0.9),
-            (166.0, 110.0, 1.8, 0.9, 4.0),
-            (106.0, 184.0, 2.0, 1.1, 1.7),
-            (150.0, 72.0, 2.0, 1.1, 4.8),
+            (c1_x - 12.0 * cliff_scale, c1_z + 10.0 * cliff_scale, 2.3, 1.3, 0.4),
+            (c1_x + 12.0 * cliff_scale, c1_z - 9.0 * cliff_scale, 2.0, 1.1, 1.2),
+            (c2_x + 12.0 * cliff_scale, c2_z - 10.0 * cliff_scale, 2.3, 1.3, 3.5),
+            (c2_x - 12.0 * cliff_scale, c2_z + 9.0 * cliff_scale, 2.0, 1.1, 4.3),
+            (c3_x + 11.0 * cliff_scale, c3_z + 9.0 * cliff_scale, 2.4, 1.4, 0.8),
+            (c3_x + 9.0 * cliff_scale, c3_z - 12.0 * cliff_scale, 2.1, 1.2, 2.1),
+            (c4_x - 11.0 * cliff_scale, c4_z - 9.0 * cliff_scale, 2.4, 1.4, 3.9),
+            (c4_x - 9.0 * cliff_scale, c4_z + 12.0 * cliff_scale, 2.1, 1.2, 5.2),
+            (90.0 * s, 146.0 * s, 1.8, 0.9, 0.9),
+            (166.0 * s, 110.0 * s, 1.8, 0.9, 4.0),
+            (106.0 * s, 184.0 * s, 2.0, 1.1, 1.7),
+            (150.0 * s, 72.0 * s, 2.0, 1.1, 4.8),
         ];
         for &(rx, rz, rad, h, ang) in rock_defs {
             features.rocks.push(RockOutcrop {
@@ -1009,51 +1139,124 @@ pub fn build_temperate_map_features(
             });
         }
 
-        // 8. Coherent Riverside Town Civilian Buildings + 4 Symmetric Oil Derricks
-        //    (2 on the walkable ramped cliff hilltops c1/c2 + 2 in off-road flank hamlets!)
-        let [w_nw_x, w_nw_z] = uv_to_world(cx, cz, -30.5, 9.5);
-        let [w_ne_x, w_ne_z] = uv_to_world(cx, cz, -15.5, 9.5);
-        let [w_sw_x, w_sw_z] = uv_to_world(cx, cz, -30.5, -9.5);
-        let [w_se_x, w_se_z] = uv_to_world(cx, cz, -15.5, -9.5);
-        let [e_se_x, e_se_z] = uv_to_world(cx, cz, 30.5, -9.5);
-        let [e_sw_x, e_sw_z] = uv_to_world(cx, cz, 15.5, -9.5);
-        let [e_ne_x, e_ne_z] = uv_to_world(cx, cz, 30.5, 9.5);
-        let [e_nw_x, e_nw_z] = uv_to_world(cx, cz, 15.5, 9.5);
-        let [uh1_x, uh1_z] = uv_to_world(cx, cz, -21.0, v_up_in - 10.5);
-        let [uh2_x, uh2_z] = uv_to_world(cx, cz, -14.0, v_up_in + 10.5);
-        let [lh1_x, lh1_z] = uv_to_world(cx, cz, lo_out_u + 18.0, lo_out_v + 10.5);
-        let [lh2_x, lh2_z] = uv_to_world(cx, cz, lo_out_u + 16.0, lo_out_v - 10.5);
-        // Off-road flank town / countryside clearings (symmetric mirror pair well off main highways)
-        let [od_flank1_x, od_flank1_z] = uv_to_world(cx, cz, -36.0, 68.0);
-        let [od_flank2_x, od_flank2_z] = uv_to_world(cx, cz, 36.0, -68.0);
-        let raw_civs = vec![
-            // Place Oil Derricks first so their exact hilltop & off-road pads are never displaced
-            (BuildingKind::OilDerrick, c1_x, c1_z),
-            (BuildingKind::OilDerrick, c2_x, c2_z),
-            (BuildingKind::OilDerrick, od_flank1_x, od_flank1_z),
-            (BuildingKind::OilDerrick, od_flank2_x, od_flank2_z),
-            (BuildingKind::CivilianLarge, w_nw_x, w_nw_z),
-            (BuildingKind::CivilianSmall, w_ne_x, w_ne_z),
-            (BuildingKind::CivilianSmall, w_sw_x, w_sw_z),
-            (BuildingKind::CivilianSmall, w_se_x, w_se_z),
-            (BuildingKind::CivilianLarge, e_se_x, e_se_z),
-            (BuildingKind::CivilianSmall, e_sw_x, e_sw_z),
-            (BuildingKind::CivilianSmall, e_ne_x, e_ne_z),
-            (BuildingKind::CivilianSmall, e_nw_x, e_nw_z),
-            (BuildingKind::CivilianSmall, uh1_x, uh1_z),
-            (BuildingKind::CivilianSmall, uh2_x, uh2_z),
-            (BuildingKind::CivilianSmall, lh1_x, lh1_z),
-            (BuildingKind::CivilianSmall, lh2_x, lh2_z),
-        ];
+        // 8. Coherent Riverside Town Civilian Buildings + Exact 2/4/6/8 Symmetric Oil Derricks
+        let mut raw_civs: Vec<(BuildingKind, f32, f32)> = Vec::new();
+        // Place Oil Derricks first so their exact hilltop & off-road pads are never displaced
+        raw_civs.push((BuildingKind::OilDerrick, c1_x, c1_z));
+        raw_civs.push((BuildingKind::OilDerrick, c2_x, c2_z));
+        if tier >= 1 {
+            let [od3_x, od3_z] = uv_to_world(cx, cz, -36.0 * s, 68.0 * s);
+            let [od4_x, od4_z] = uv_to_world(cx, cz, 36.0 * s, -68.0 * s);
+            raw_civs.push((BuildingKind::OilDerrick, od3_x, od3_z));
+            raw_civs.push((BuildingKind::OilDerrick, od4_x, od4_z));
+        }
+        if tier >= 2 {
+            let [od5_x, od5_z] = uv_to_world(cx, cz, 74.0 * s, -27.0 * s);
+            let [od6_x, od6_z] = uv_to_world(cx, cz, -74.0 * s, 27.0 * s);
+            raw_civs.push((BuildingKind::OilDerrick, od5_x, od5_z));
+            raw_civs.push((BuildingKind::OilDerrick, od6_x, od6_z));
+        }
+        if tier >= 3 {
+            let [od7_x, od7_z] = uv_to_world(cx, cz, -84.0, 72.0);
+            let [od8_x, od8_z] = uv_to_world(cx, cz, 84.0, -72.0);
+            raw_civs.push((BuildingKind::OilDerrick, od7_x, od7_z));
+            raw_civs.push((BuildingKind::OilDerrick, od8_x, od8_z));
+        }
+
+        // Civilian towns scaled strictly monotonically: Small (6) < Medium (12) < Large (20) < Huge (32)
+        if tier == 0 {
+            let [w_nw_x, w_nw_z] = uv_to_world(cx, cz, -29.0, 9.5);
+            let [w_sw_x, w_sw_z] = uv_to_world(cx, cz, -29.0, -9.5);
+            let [e_se_x, e_se_z] = uv_to_world(cx, cz, 29.0, -9.5);
+            let [e_ne_x, e_ne_z] = uv_to_world(cx, cz, 29.0, 9.5);
+            let [uh1_x, uh1_z] = uv_to_world(cx, cz, -18.0, v_up_in - 10.5);
+            let [lh1_x, lh1_z] = uv_to_world(cx, cz, lo_out_u + 16.0, lo_out_v + 10.5);
+            raw_civs.extend_from_slice(&[
+                (BuildingKind::CivilianLarge, w_nw_x, w_nw_z),
+                (BuildingKind::CivilianSmall, w_sw_x, w_sw_z),
+                (BuildingKind::CivilianLarge, e_se_x, e_se_z),
+                (BuildingKind::CivilianSmall, e_ne_x, e_ne_z),
+                (BuildingKind::CivilianSmall, uh1_x, uh1_z),
+                (BuildingKind::CivilianSmall, lh1_x, lh1_z),
+            ]);
+        } else {
+            // Core Central River Town (8 buildings)
+            let [w_nw_x, w_nw_z] = uv_to_world(cx, cz, -30.5, 9.5);
+            let [w_ne_x, w_ne_z] = uv_to_world(cx, cz, -15.5, 9.5);
+            let [w_sw_x, w_sw_z] = uv_to_world(cx, cz, -30.5, -9.5);
+            let [w_se_x, w_se_z] = uv_to_world(cx, cz, -15.5, -9.5);
+            let [e_se_x, e_se_z] = uv_to_world(cx, cz, 30.5, -9.5);
+            let [e_sw_x, e_sw_z] = uv_to_world(cx, cz, 15.5, -9.5);
+            let [e_ne_x, e_ne_z] = uv_to_world(cx, cz, 30.5, 9.5);
+            let [e_nw_x, e_nw_z] = uv_to_world(cx, cz, 15.5, 9.5);
+            let [uh1_x, uh1_z] = uv_to_world(cx, cz, -21.0, v_up_in - 10.5);
+            let [uh2_x, uh2_z] = uv_to_world(cx, cz, -14.0, v_up_in + 10.5);
+            let [lh1_x, lh1_z] = uv_to_world(cx, cz, lo_out_u + 18.0, lo_out_v + 10.5);
+            let [lh2_x, lh2_z] = uv_to_world(cx, cz, lo_out_u + 16.0, lo_out_v - 10.5);
+            raw_civs.extend_from_slice(&[
+                (BuildingKind::CivilianLarge, w_nw_x, w_nw_z),
+                (BuildingKind::CivilianSmall, w_ne_x, w_ne_z),
+                (BuildingKind::CivilianSmall, w_sw_x, w_sw_z),
+                (BuildingKind::CivilianSmall, w_se_x, w_se_z),
+                (BuildingKind::CivilianLarge, e_se_x, e_se_z),
+                (BuildingKind::CivilianSmall, e_sw_x, e_sw_z),
+                (BuildingKind::CivilianSmall, e_ne_x, e_ne_z),
+                (BuildingKind::CivilianSmall, e_nw_x, e_nw_z),
+                (BuildingKind::CivilianSmall, uh1_x, uh1_z),
+                (BuildingKind::CivilianSmall, uh2_x, uh2_z),
+                (BuildingKind::CivilianSmall, lh1_x, lh1_z),
+                (BuildingKind::CivilianSmall, lh2_x, lh2_z),
+            ]);
+
+            if tier >= 2 {
+                // Extended Central Town blocks (+4) + Secondary Flank Town expansions (+4)
+                for &(bu, bv, bkind) in &[
+                    (-31.5_f32, 20.5_f32, BuildingKind::CivilianSmall),
+                    (-31.5, -20.5, BuildingKind::CivilianSmall),
+                    (31.5, -20.5, BuildingKind::CivilianSmall),
+                    (31.5, 20.5, BuildingKind::CivilianSmall),
+                    (-31.0, v_up_in - 10.5, BuildingKind::CivilianLarge),
+                    (-25.0, v_up_in + 10.5, BuildingKind::CivilianSmall),
+                    (lo_out_u + 29.0, lo_out_v + 10.5, BuildingKind::CivilianLarge),
+                    (lo_out_u + 27.0, lo_out_v - 10.5, BuildingKind::CivilianSmall),
+                ] {
+                    let [bx, bz] = uv_to_world(cx, cz, bu, bv);
+                    raw_civs.push((bkind, bx, bz));
+                }
+            }
+
+            if tier >= 3 {
+                // Huge: sprawling outer Central Town blocks (+4) + West & East Highway Flank Towns (+8)
+                for &(bu, bv, bkind) in &[
+                    (-52.5_f32, 11.5_f32, BuildingKind::CivilianLarge),
+                    (-52.5, -11.5, BuildingKind::CivilianSmall),
+                    (52.5, -11.5, BuildingKind::CivilianLarge),
+                    (52.5, 11.5, BuildingKind::CivilianSmall),
+                    (-91.0, 10.5, BuildingKind::CivilianLarge),
+                    (-102.0, 10.5, BuildingKind::CivilianSmall),
+                    (-91.0, -10.5, BuildingKind::CivilianSmall),
+                    (-102.0, -10.5, BuildingKind::CivilianSmall),
+                    (91.0, -10.5, BuildingKind::CivilianLarge),
+                    (102.0, -10.5, BuildingKind::CivilianSmall),
+                    (91.0, 10.5, BuildingKind::CivilianSmall),
+                    (102.0, 10.5, BuildingKind::CivilianSmall),
+                ] {
+                    let [bx, bz] = uv_to_world(cx, cz, bu, bv);
+                    raw_civs.push((bkind, bx, bz));
+                }
+            }
+        }
         features.compute_road_junctions();
         (features, raw_civs)
     } else {
         // 4+-Team (8v8v8v8) Moated Central Island & 4 Diagonal River Arms Map!
-        // Team bases sit at screen Left (-116,0), Right (+116,0), Top (0,+116), Bottom (0,-116).
-        // 1. Four diagonal river arms flow from the Central Town Island moat (r = 25) cleanly out
-        //    to the 4 map edges BETWEEN the 4 team bases — ZERO spawn clipping, ZERO stubs!
-        //    Plus a smooth central river moat around the Central Town Island (radius 25).
-        let moat_r = 25.0_f32;
+        let u_base = 112.0 * s;
+        let moat_r = match tier {
+            0 => 25.0_f32,
+            1 => 25.0_f32,
+            2 => 32.0_f32,
+            _ => 38.0_f32,
+        };
         let moat_pts = 28usize;
         let mut moat_ring = Vec::with_capacity(moat_pts + 1);
         for k in 0..=moat_pts {
@@ -1069,41 +1272,45 @@ pub fn build_temperate_map_features(
         features.rivers.push(RiverSpline { points: moat_ring });
 
         // 4 diagonal river arms radiating from the moat between the 4 team bases to the map edges
+        let m_diag = moat_r * std::f32::consts::FRAC_1_SQRT_2;
+        let d1 = (36.0 * s).max(m_diag + 10.0);
+        let d2u = 64.0 * s;
+        let d2v = 68.0 * s;
+        let d3 = 96.0 * s;
+        let d4 = 136.0 * s;
         let arm_nw: &[(f32, f32, f32, BankStyle)] = &[
-            (-17.7, 17.7, 4.4, BankStyle::UrbanSeawall),
-            (-36.0, 36.0, 4.5, BankStyle::NaturalBank),
-            (-64.0, 68.0, 4.6, BankStyle::NaturalBank), // Crossed perpendicularly by NW +45° Bridge!
-            (-96.0, 96.0, 4.8, BankStyle::NaturalBank),
-            (-136.0, 136.0, 5.0, BankStyle::NaturalBank),
+            (-m_diag, m_diag, 4.4, BankStyle::UrbanSeawall),
+            (-d1, d1, 4.5, BankStyle::NaturalBank),
+            (-d2u, d2v, 4.6, BankStyle::NaturalBank),
+            (-d3, d3, 4.8, BankStyle::NaturalBank),
+            (-d4, d4, 5.0, BankStyle::NaturalBank),
         ];
         let arm_ne: &[(f32, f32, f32, BankStyle)] = &[
-            (17.7, 17.7, 4.4, BankStyle::UrbanSeawall),
-            (36.0, 36.0, 4.5, BankStyle::NaturalBank),
-            (64.0, 68.0, 4.6, BankStyle::NaturalBank), // Crossed perpendicularly by NE -45° Bridge!
-            (96.0, 96.0, 4.8, BankStyle::NaturalBank),
-            (136.0, 136.0, 5.0, BankStyle::NaturalBank),
+            (m_diag, m_diag, 4.4, BankStyle::UrbanSeawall),
+            (d1, d1, 4.5, BankStyle::NaturalBank),
+            (d2u, d2v, 4.6, BankStyle::NaturalBank),
+            (d3, d3, 4.8, BankStyle::NaturalBank),
+            (d4, d4, 5.0, BankStyle::NaturalBank),
         ];
         let arm_se: &[(f32, f32, f32, BankStyle)] = &[
-            (17.7, -17.7, 4.4, BankStyle::UrbanSeawall),
-            (36.0, -36.0, 4.5, BankStyle::NaturalBank),
-            (64.0, -68.0, 4.6, BankStyle::NaturalBank), // Crossed perpendicularly by SE +45° Bridge!
-            (96.0, -96.0, 4.8, BankStyle::NaturalBank),
-            (136.0, -136.0, 5.0, BankStyle::NaturalBank),
+            (m_diag, -m_diag, 4.4, BankStyle::UrbanSeawall),
+            (d1, -d1, 4.5, BankStyle::NaturalBank),
+            (d2u, -d2v, 4.6, BankStyle::NaturalBank),
+            (d3, -d3, 4.8, BankStyle::NaturalBank),
+            (d4, -d4, 5.0, BankStyle::NaturalBank),
         ];
         let arm_sw: &[(f32, f32, f32, BankStyle)] = &[
-            (-17.7, -17.7, 4.4, BankStyle::UrbanSeawall),
-            (-36.0, -36.0, 4.5, BankStyle::NaturalBank),
-            (-64.0, -68.0, 4.6, BankStyle::NaturalBank), // Crossed perpendicularly by SW -45° Bridge!
-            (-96.0, -96.0, 4.8, BankStyle::NaturalBank),
-            (-136.0, -136.0, 5.0, BankStyle::NaturalBank),
+            (-m_diag, -m_diag, 4.4, BankStyle::UrbanSeawall),
+            (-d1, -d1, 4.5, BankStyle::NaturalBank),
+            (-d2u, -d2v, 4.6, BankStyle::NaturalBank),
+            (-d3, -d3, 4.8, BankStyle::NaturalBank),
+            (-d4, -d4, 5.0, BankStyle::NaturalBank),
         ];
         for arm in [arm_nw, arm_ne, arm_se, arm_sw] {
             features.rivers.push(build_smooth_uv_river(cx, cz, arm, 4));
         }
 
         // 2. Eight Oriented 3D Masonry Bridges covering ALL THREE exact screen angles (0°, 90°, ±45°):
-        //    (1.5x widened decks for smooth multi-lane crossings!)
-        //    - 4 Central Moat Bridges: exact 0° (West & East) and exact 90° (North & South)
         let [mw_x, mw_z] = uv_to_world(cx, cz, -moat_r, 0.0);
         let [me_x, me_z] = uv_to_world(cx, cz, moat_r, 0.0);
         let [mn_x, mn_z] = uv_to_world(cx, cz, 0.0, moat_r);
@@ -1149,11 +1356,10 @@ pub fn build_temperate_map_features(
             90,
         ));
 
-        //    - 4 Outer Flank Bridges crossing the 4 diagonal river arms cleanly along ±45°!
+        // 4 Outer Flank Bridges crossing the 4 diagonal river arms cleanly along ±45°
         let k_diag = 1.0 / ISO_SIN_PITCH;
-        //      NW bridge along +45° from Left Base (-112, 0): intersects u = -v near (-68.5, +68.5)
-        let b_u = 68.5_f32;
-        let b_v = (112.0 - b_u) * k_diag; // ~68.6 -> right on the diagonal river!
+        let b_u = 68.5 * s;
+        let b_v = (u_base - b_u) * k_diag;
         let [nw_x, nw_z] = uv_to_world(cx, cz, -b_u, b_v);
         let [ne_x, ne_z] = uv_to_world(cx, cz, b_u, b_v);
         let [se_x, se_z] = uv_to_world(cx, cz, b_u, -b_v);
@@ -1203,25 +1409,40 @@ pub fn build_temperate_map_features(
         features.bridges.push(b_se);
         features.bridges.push(b_sw);
 
-        // 3. Central Town Island Plaza (inside the dry moat radius < 20)
+        // 3. Central Town Island Plaza (inside the dry moat) + Flank Town Plazas on Large/Huge
+        let island_half = (moat_r - 10.0).max(11.5);
         features.plazas.push(UrbanPlaza {
             x: cx,
             z: cz,
-            half_x: 15.0,
-            half_z: 15.0,
+            half_x: island_half,
+            half_z: island_half,
             angle_rad: -FRAC_PI_4,
         });
+        if tier >= 2 {
+            let fl_u = if tier == 2 { 64.0_f32 } else { 82.0_f32 };
+            let fl_h = if tier == 2 { 8.5_f32 } else { 11.5_f32 };
+            for &(pu, pv) in &[(-fl_u, 0.0), (fl_u, 0.0), (0.0, fl_u), (0.0, -fl_u)] {
+                let [px, pz] = uv_to_world(cx, cz, pu, pv);
+                features.plazas.push(UrbanPlaza {
+                    x: px,
+                    z: pz,
+                    half_x: fl_h,
+                    half_z: fl_h,
+                    angle_rad: -FRAC_PI_4,
+                });
+            }
+        }
 
-        // 4. Clean Dry-Land Main Cross Highways (0° Left↔Right & 90° Bottom↔Top across the 4 moat bridges, 1.5x widened!)
+        // 4. Clean Dry-Land Main Cross Highways (0° Left↔Right & 90° Bottom↔Top across the 4 moat bridges)
         let main_hwy_angle = SCREEN_0_DEG[1].atan2(SCREEN_0_DEG[0]);
         let cross_ave_angle = SCREEN_90_DEG[1].atan2(SCREEN_90_DEG[0]);
         features.roads.push(RoadPolyline {
             kind: RoadKind::Highway,
             width: 7.5,
             points: vec![
-                uv_to_world(cx, cz, -112.0, 0.0),
+                uv_to_world(cx, cz, -u_base, 0.0),
                 uv_to_world(cx, cz, 0.0, 0.0),
-                uv_to_world(cx, cz, 112.0, 0.0),
+                uv_to_world(cx, cz, u_base, 0.0),
             ],
             crosswalks: vec![
                 CrosswalkMarker {
@@ -1242,9 +1463,9 @@ pub fn build_temperate_map_features(
             kind: RoadKind::Highway,
             width: 7.5,
             points: vec![
-                uv_to_world(cx, cz, 0.0, -112.0),
+                uv_to_world(cx, cz, 0.0, -u_base),
                 uv_to_world(cx, cz, 0.0, 0.0),
-                uv_to_world(cx, cz, 0.0, 112.0),
+                uv_to_world(cx, cz, 0.0, u_base),
             ],
             crosswalks: vec![
                 CrosswalkMarker {
@@ -1262,45 +1483,86 @@ pub fn build_temperate_map_features(
             ],
         });
 
-        // 5. Smooth Convex Clockwise Octagonal Perimeter Ring Highway (ONLY 0° and ±45° segments,
-        //    ZERO acute Z-bends, flowing straight through all 4 outer ±45° bridges!)
-        let u_corner = 112.0 - 112.0 / k_diag; // ~41.0 -> exact +45°/-45° intersection with v = ±112
+        // 5. Smooth Convex Clockwise Octagonal Perimeter Ring Highway
+        let u_corner = u_base - u_base / k_diag;
         features.roads.push(RoadPolyline {
             kind: RoadKind::Highway,
             width: 6.9,
             points: vec![
-                uv_to_world(cx, cz, -112.0, 0.0),
+                uv_to_world(cx, cz, -u_base, 0.0),
                 [b_nw.x0, b_nw.z0],
                 [b_nw.x1, b_nw.z1],
-                uv_to_world(cx, cz, -u_corner, 112.0),
-                uv_to_world(cx, cz, 0.0, 112.0),
-                uv_to_world(cx, cz, u_corner, 112.0),
+                uv_to_world(cx, cz, -u_corner, u_base),
+                uv_to_world(cx, cz, 0.0, u_base),
+                uv_to_world(cx, cz, u_corner, u_base),
                 [b_ne.x0, b_ne.z0],
                 [b_ne.x1, b_ne.z1],
-                uv_to_world(cx, cz, 112.0, 0.0),
+                uv_to_world(cx, cz, u_base, 0.0),
                 [b_se.x1, b_se.z1],
                 [b_se.x0, b_se.z0],
-                uv_to_world(cx, cz, u_corner, -112.0),
-                uv_to_world(cx, cz, 0.0, -112.0),
-                uv_to_world(cx, cz, -u_corner, -112.0),
+                uv_to_world(cx, cz, u_corner, -u_base),
+                uv_to_world(cx, cz, 0.0, -u_base),
+                uv_to_world(cx, cz, -u_corner, -u_base),
                 [b_sw.x1, b_sw.z1],
                 [b_sw.x0, b_sw.z0],
-                uv_to_world(cx, cz, -112.0, 0.0),
+                uv_to_world(cx, cz, -u_base, 0.0),
             ],
             crosswalks: Vec::new(),
         });
 
-        let forest_defs: &[(f32, f32, f32, f32, ForestSpecies)] = &[
-            (uv_to_world(cx, cz, -54.0, 20.0)[0], uv_to_world(cx, cz, -54.0, 20.0)[1], 10.5, 0.80, ForestSpecies::Mixed),
-            (uv_to_world(cx, cz, 54.0, -20.0)[0], uv_to_world(cx, cz, 54.0, -20.0)[1], 10.5, 0.80, ForestSpecies::Mixed),
-            (uv_to_world(cx, cz, -20.0, -54.0)[0], uv_to_world(cx, cz, -20.0, -54.0)[1], 10.5, 0.80, ForestSpecies::Pine),
-            (uv_to_world(cx, cz, 20.0, 54.0)[0], uv_to_world(cx, cz, 20.0, 54.0)[1], 10.5, 0.80, ForestSpecies::Pine),
-            (uv_to_world(cx, cz, -54.0, -20.0)[0], uv_to_world(cx, cz, -54.0, -20.0)[1], 9.5, 0.75, ForestSpecies::Broadleaf),
-            (uv_to_world(cx, cz, 54.0, 20.0)[0], uv_to_world(cx, cz, 54.0, 20.0)[1], 9.5, 0.75, ForestSpecies::Broadleaf),
-            (uv_to_world(cx, cz, 20.0, -54.0)[0], uv_to_world(cx, cz, 20.0, -54.0)[1], 9.5, 0.75, ForestSpecies::Mixed),
-            (uv_to_world(cx, cz, -20.0, 54.0)[0], uv_to_world(cx, cz, -20.0, 54.0)[1], 9.5, 0.75, ForestSpecies::Mixed),
-        ];
-        for &(fx, fz, r, d, sp) in forest_defs {
+        // 6. Symmetric Forests scaled monotonically by map size tier
+        let mut f_uvs: Vec<(f32, f32, f32, f32, ForestSpecies)> = match tier {
+            0 => vec![
+                (-40.0, 16.0, 8.0, 0.78, ForestSpecies::Mixed),
+                (40.0, -16.0, 8.0, 0.78, ForestSpecies::Mixed),
+                (-16.0, -40.0, 8.0, 0.78, ForestSpecies::Pine),
+                (16.0, 40.0, 8.0, 0.78, ForestSpecies::Pine),
+            ],
+            1 => vec![
+                (-54.0, 20.0, 10.5, 0.80, ForestSpecies::Mixed),
+                (54.0, -20.0, 10.5, 0.80, ForestSpecies::Mixed),
+                (-20.0, -54.0, 10.5, 0.80, ForestSpecies::Pine),
+                (20.0, 54.0, 10.5, 0.80, ForestSpecies::Pine),
+                (-54.0, -20.0, 9.5, 0.75, ForestSpecies::Broadleaf),
+                (54.0, 20.0, 9.5, 0.75, ForestSpecies::Broadleaf),
+                (20.0, -54.0, 9.5, 0.75, ForestSpecies::Mixed),
+                (-20.0, 54.0, 9.5, 0.75, ForestSpecies::Mixed),
+            ],
+            2 => vec![
+                (-66.0, 26.0, 13.0, 0.82, ForestSpecies::Mixed),
+                (66.0, -26.0, 13.0, 0.82, ForestSpecies::Mixed),
+                (-26.0, -66.0, 13.0, 0.82, ForestSpecies::Pine),
+                (26.0, 66.0, 13.0, 0.82, ForestSpecies::Pine),
+                (-74.0, -28.0, 12.0, 0.78, ForestSpecies::Broadleaf),
+                (74.0, 28.0, 12.0, 0.78, ForestSpecies::Broadleaf),
+                (28.0, -74.0, 12.0, 0.78, ForestSpecies::Mixed),
+                (-28.0, 74.0, 12.0, 0.78, ForestSpecies::Mixed),
+                (-106.0, 22.0, 12.0, 0.80, ForestSpecies::Pine),
+                (106.0, -22.0, 12.0, 0.80, ForestSpecies::Pine),
+                (-22.0, -106.0, 12.0, 0.80, ForestSpecies::Broadleaf),
+                (22.0, 106.0, 12.0, 0.80, ForestSpecies::Broadleaf),
+            ],
+            _ => vec![
+                (-80.0, 32.0, 15.5, 0.84, ForestSpecies::Mixed),
+                (80.0, -32.0, 15.5, 0.84, ForestSpecies::Mixed),
+                (-32.0, -80.0, 15.5, 0.84, ForestSpecies::Pine),
+                (32.0, 80.0, 15.5, 0.84, ForestSpecies::Pine),
+                (-80.0, -32.0, 15.0, 0.80, ForestSpecies::Broadleaf),
+                (80.0, 32.0, 15.0, 0.80, ForestSpecies::Broadleaf),
+                (32.0, -80.0, 15.0, 0.80, ForestSpecies::Mixed),
+                (-32.0, 80.0, 15.0, 0.80, ForestSpecies::Mixed),
+                (-126.0, 28.0, 15.0, 0.82, ForestSpecies::Pine),
+                (126.0, -28.0, 15.0, 0.82, ForestSpecies::Pine),
+                (-28.0, -126.0, 15.0, 0.82, ForestSpecies::Broadleaf),
+                (28.0, 126.0, 15.0, 0.82, ForestSpecies::Broadleaf),
+                (-126.0, -28.0, 14.5, 0.82, ForestSpecies::Mixed),
+                (126.0, 28.0, 14.5, 0.82, ForestSpecies::Mixed),
+                (28.0, -126.0, 14.5, 0.82, ForestSpecies::Pine),
+                (-28.0, 126.0, 14.5, 0.82, ForestSpecies::Pine),
+            ],
+        };
+        for (fu, fv, r, d, sp) in f_uvs.drain(..) {
+            let [fx, fz] = uv_to_world(cx, cz, fu, fv);
             features.forests.push(ForestCluster {
                 x: fx,
                 z: fz,
@@ -1310,55 +1572,125 @@ pub fn build_temperate_map_features(
             });
         }
 
-        // 6. Four Symmetric Contested Hilltop Plateaus with Walkable Ramps for Oil Derricks
-        //    (off main highways & ring road, clear of all 4 diagonal river arms, forests, and spawns)
-        let hilltop_uvs: &[(f32, f32, f32, f32)] = &[
-            (-72.0, 34.0, 18.0, -28.0),
-            (72.0, -34.0, -18.0, 28.0),
-            (34.0, 72.0, -28.0, -18.0),
-            (-34.0, -72.0, 28.0, 18.0),
-        ];
-        let mut derrick_4t: Vec<(f32, f32)> = Vec::with_capacity(4);
-        for &(hu, hv, rdu, rdv) in hilltop_uvs {
+        // 7. Symmetric Contested Hilltop Plateaus + Exact 2/4/6/8 Oil Derricks
+        let hilltop_uvs: Vec<(f32, f32, f32, f32)> = match tier {
+            0 => vec![(-52.0, 24.0, 16.0, -22.0), (52.0, -24.0, -16.0, 22.0)],
+            1 => vec![
+                (-72.0, 34.0, 18.0, -28.0),
+                (72.0, -34.0, -18.0, 28.0),
+                (34.0, 72.0, -28.0, -18.0),
+                (-34.0, -72.0, 28.0, 18.0),
+            ],
+            2 => vec![
+                (-90.0, 42.0, 18.0, -28.0),
+                (90.0, -42.0, -18.0, 28.0),
+                (42.0, 90.0, -28.0, -18.0),
+                (-42.0, -90.0, 28.0, 18.0),
+            ],
+            _ => vec![
+                (-108.0, 50.0, 18.0, -28.0),
+                (108.0, -50.0, -18.0, 28.0),
+                (50.0, 108.0, -28.0, -18.0),
+                (-50.0, -108.0, 28.0, 18.0),
+                (-108.0, -50.0, 18.0, 28.0),
+                (108.0, 50.0, -18.0, -28.0),
+                (-50.0, 108.0, 28.0, -18.0),
+                (50.0, -108.0, -28.0, 18.0),
+            ],
+        };
+        let cliff_scale = s.clamp(0.84, 1.15);
+        let mut raw_civs: Vec<(BuildingKind, f32, f32)> = Vec::new();
+        for &(hu, hv, rdu, rdv) in &hilltop_uvs {
             let [hx, hz] = uv_to_world(cx, cz, hu, hv);
             let [rx, rz] = uv_to_world(0.0, 0.0, rdu, rdv);
             let ramp_ang = rz.atan2(rx);
             features.cliffs.push(CliffRidge {
                 x: hx,
                 z: hz,
-                rx: 11.5,
-                rz: 9.8,
+                rx: 11.5 * cliff_scale,
+                rz: 9.8 * cliff_scale,
                 angle_rad: -FRAC_PI_4,
                 top_height: 3.0,
                 ramp_angle_rad: Some(ramp_ang),
             });
-            derrick_4t.push((hx, hz));
+            raw_civs.push((BuildingKind::OilDerrick, hx, hz));
+        }
+        if tier == 2 {
+            // Large 4-team: +2 symmetric mid-field Oil Derricks (total = 6 exact!)
+            for &(du, dv) in &[(-54.0_f32, -24.0_f32), (54.0, 24.0)] {
+                let [dx, dz] = uv_to_world(cx, cz, du, dv);
+                raw_civs.push((BuildingKind::OilDerrick, dx, dz));
+            }
         }
 
-        // Civilian buildings nestled cleanly inside the 4 dry corners of the Central Island + 4 outer approaches
-        // plus 4 symmetric hilltop Oil Derricks!
+        // 8. Civilian buildings scaled strictly monotonically: Small (4) < Medium (8) < Large (16) < Huge (28)
         let [ci_nw_x, ci_nw_z] = uv_to_world(cx, cz, -8.5, 8.5);
         let [ci_ne_x, ci_ne_z] = uv_to_world(cx, cz, 8.5, 8.5);
         let [ci_se_x, ci_se_z] = uv_to_world(cx, cz, 8.5, -8.5);
         let [ci_sw_x, ci_sw_z] = uv_to_world(cx, cz, -8.5, -8.5);
-        let [o1_x, o1_z] = uv_to_world(cx, cz, -50.0, 12.0);
-        let [o2_x, o2_z] = uv_to_world(cx, cz, 50.0, -12.0);
-        let [o3_x, o3_z] = uv_to_world(cx, cz, 12.0, 50.0);
-        let [o4_x, o4_z] = uv_to_world(cx, cz, -12.0, -50.0);
-        let mut raw_civs = Vec::with_capacity(12);
-        for &(hx, hz) in &derrick_4t {
-            raw_civs.push((BuildingKind::OilDerrick, hx, hz));
-        }
         raw_civs.extend_from_slice(&[
             (BuildingKind::CivilianSmall, ci_nw_x, ci_nw_z),
             (BuildingKind::CivilianSmall, ci_ne_x, ci_ne_z),
             (BuildingKind::CivilianSmall, ci_se_x, ci_se_z),
             (BuildingKind::CivilianSmall, ci_sw_x, ci_sw_z),
-            (BuildingKind::CivilianSmall, o1_x, o1_z),
-            (BuildingKind::CivilianSmall, o2_x, o2_z),
-            (BuildingKind::CivilianSmall, o3_x, o3_z),
-            (BuildingKind::CivilianSmall, o4_x, o4_z),
         ]);
+
+        if tier == 1 {
+            for &(bu, bv) in &[(-50.0_f32, 12.0_f32), (50.0, -12.0), (12.0, 50.0), (-12.0, -50.0)] {
+                let [bx, bz] = uv_to_world(cx, cz, bu, bv);
+                raw_civs.push((BuildingKind::CivilianSmall, bx, bz));
+            }
+        } else if tier == 2 {
+            // Larger island (+4) + 4 secondary flank towns (+8)
+            for &(bu, bv, bkind) in &[
+                (-16.5_f32, 8.5_f32, BuildingKind::CivilianSmall),
+                (16.5, 8.5, BuildingKind::CivilianSmall),
+                (16.5, -8.5, BuildingKind::CivilianSmall),
+                (-16.5, -8.5, BuildingKind::CivilianSmall),
+                (-64.0, 12.5, BuildingKind::CivilianLarge),
+                (-64.0, -12.5, BuildingKind::CivilianSmall),
+                (64.0, -12.5, BuildingKind::CivilianLarge),
+                (64.0, 12.5, BuildingKind::CivilianSmall),
+                (12.5, 64.0, BuildingKind::CivilianLarge),
+                (-12.5, 64.0, BuildingKind::CivilianSmall),
+                (-12.5, -64.0, BuildingKind::CivilianLarge),
+                (12.5, -64.0, BuildingKind::CivilianSmall),
+            ] {
+                let [bx, bz] = uv_to_world(cx, cz, bu, bv);
+                raw_civs.push((bkind, bx, bz));
+            }
+        } else if tier >= 3 {
+            // Sprawling island (+8) + 4 large flank towns (+16)
+            for &(bu, bv, bkind) in &[
+                (-17.5_f32, 8.5_f32, BuildingKind::CivilianSmall),
+                (17.5, 8.5, BuildingKind::CivilianSmall),
+                (17.5, -8.5, BuildingKind::CivilianSmall),
+                (-17.5, -8.5, BuildingKind::CivilianSmall),
+                (-8.5, 17.5, BuildingKind::CivilianSmall),
+                (8.5, 17.5, BuildingKind::CivilianSmall),
+                (8.5, -17.5, BuildingKind::CivilianSmall),
+                (-8.5, -17.5, BuildingKind::CivilianSmall),
+                (-76.0, 12.5, BuildingKind::CivilianLarge),
+                (-88.0, 12.5, BuildingKind::CivilianSmall),
+                (-76.0, -12.5, BuildingKind::CivilianSmall),
+                (-88.0, -12.5, BuildingKind::CivilianSmall),
+                (76.0, -12.5, BuildingKind::CivilianLarge),
+                (88.0, -12.5, BuildingKind::CivilianSmall),
+                (76.0, 12.5, BuildingKind::CivilianSmall),
+                (88.0, 12.5, BuildingKind::CivilianSmall),
+                (12.5, 76.0, BuildingKind::CivilianLarge),
+                (12.5, 88.0, BuildingKind::CivilianSmall),
+                (-12.5, 76.0, BuildingKind::CivilianSmall),
+                (-12.5, 88.0, BuildingKind::CivilianSmall),
+                (-12.5, -76.0, BuildingKind::CivilianLarge),
+                (-12.5, -88.0, BuildingKind::CivilianSmall),
+                (12.5, -76.0, BuildingKind::CivilianSmall),
+                (12.5, -88.0, BuildingKind::CivilianSmall),
+            ] {
+                let [bx, bz] = uv_to_world(cx, cz, bu, bv);
+                raw_civs.push((bkind, bx, bz));
+            }
+        }
         features.compute_road_junctions();
         (features, raw_civs)
     }

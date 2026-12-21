@@ -16,6 +16,12 @@ pub const DEFAULT_MAP_WIDTH: u32 = 256;
 /// Default map height in tile units (`+Z` axis).
 pub const DEFAULT_MAP_HEIGHT: u32 = 256;
 
+/// Canonical map size tiers (square tile dimensions).
+pub const MAP_SIZE_SMALL: u32 = 192;
+pub const MAP_SIZE_MEDIUM: u32 = 256;
+pub const MAP_SIZE_LARGE: u32 = 320;
+pub const MAP_SIZE_HUGE: u32 = 384;
+
 /// Default Phase 0 demo unit count.
 pub const DEFAULT_DEMO_UNITS: usize = 2000;
 
@@ -109,10 +115,51 @@ pub const FORTIFY_DIG_IN_SEC: f32 = 3.5;
 pub const FORTIFY_PACK_UP_SEC: f32 = 2.0;
 
 /// Infantry slow passive HP regeneration rate between skirmishes (HP/s).
-pub const INFANTRY_REGEN_HP_PER_SEC: f32 = 2.5;
+pub const INFANTRY_REGEN_HP_PER_SEC: f32 = 1.0;
 
 /// Delay (seconds) after taking damage before Infantry passive regeneration resumes.
-pub const INFANTRY_REGEN_DELAY_SEC: f32 = 3.0;
+pub const INFANTRY_REGEN_DELAY_SEC: f32 = 10.0;
+
+/// Maximum HP ratio Infantry passive regeneration can restore up to (`65%` of `max_hp`).
+pub const INFANTRY_REGEN_MAX_HP_RATIO: f32 = 0.65;
+
+/// Suppression threshold (`0.0..=1.0`) above which `UNIT_FLAG_SUPPRESSED` is set.
+pub const SUPPRESSION_FLAG_THRESHOLD: f32 = 0.45;
+
+/// Radius (tiles) around nearby enemy shots / ordnance impacts that inflicts suppression.
+pub const SUPPRESSION_RADIUS: f32 = 5.5;
+
+/// Brief hold duration (seconds) after enemy fire before suppression starts decaying.
+pub const SUPPRESSION_HOLD_SEC: f32 = 0.5;
+
+/// Suppression decay rate per second (`1.0 -> 0.0` in `4.5 s`).
+pub const SUPPRESSION_DECAY_PER_SEC: f32 = 1.0 / 4.5;
+
+/// Close-range suppression buildup per weapon class.
+pub const SUPPRESSION_BULLET_AMOUNT: f32 = 0.10;
+pub const SUPPRESSION_ROCKET_AMOUNT: f32 = 0.24;
+pub const SUPPRESSION_TANK_SHELL_AMOUNT: f32 = 0.32;
+
+/// Maximum movement speed penalty on Infantry & Engineers at full suppression (`-20%`).
+pub const SUPPRESSION_MOVE_SLOW_MAX: f32 = 0.20;
+
+/// Maximum weapon angular dispersion increase at full suppression (`+30%`).
+pub const SUPPRESSION_SPREAD_INCREASE_MAX: f32 = 0.30;
+
+/// Maximum Tank reload cooldown increase at full suppression (`+25%` cooldown = `20%` slower fire rate).
+pub const SUPPRESSION_TANK_RELOAD_INCREASE_MAX: f32 = 0.25;
+
+/// Tank internal ready-rack shell capacity (no UI).
+pub const TANK_READY_RACK_MAX: u8 = 4;
+
+/// Tank baseline cannon reload duration (seconds) while ready rack has shells.
+pub const TANK_BASE_RELOAD_SEC: f32 = 2.4;
+
+/// Tank reload speed multiplier when ready rack is empty (`80%` speed -> `3.0 s` reload).
+pub const TANK_EMPTY_RACK_RELOAD_SPEED: f32 = 0.80;
+
+/// Seconds of idle non-firing time (`weapon_cd <= 0.0`) required to replenish 1 ready-rack shell.
+pub const TANK_READY_RACK_REFILL_SEC: f32 = 3.5;
 
 /// Damage multiplier while Infantry is fortified (~3x effective HP).
 pub const FORTIFY_DAMAGE_MULT: f32 = 0.34;
@@ -172,6 +219,8 @@ pub const UNIT_FLAG_HOLD_FIRE: u32 = 0x2000;
 pub const UNIT_FLAG_LOF_BLOCKED: u32 = 0x4000;
 /// Set when a Tank or Helicopter is docked inside a Factory or Helipad for full-HP repair/reload (hidden & untargetable).
 pub const UNIT_FLAG_DOCKED: u32 = 0x8000;
+/// Set when a unit is heavily suppressed (`suppression >= 0.45`, ABI v2 bit 16).
+pub const UNIT_FLAG_SUPPRESSED: u32 = 0x0001_0000;
 
 // ---------------------------------------------------------------------------
 // Building Status Bitflags (ABI v1 / v2, low 16 bits)
@@ -644,8 +693,26 @@ pub struct MatchConfig {
 
 impl MatchConfig {
     /// Creates a standard symmetric match configuration with `player_count` players split
-    /// evenly across `team_count` teams (supports 2..=32 players and 2..=8 teams).
+    /// evenly across `team_count` teams on the default `256×256` map.
     pub fn symmetric(seed: u64, player_count: u8, team_count: u8) -> Self {
+        Self::symmetric_sized(
+            seed,
+            player_count,
+            team_count,
+            DEFAULT_MAP_WIDTH,
+            DEFAULT_MAP_HEIGHT,
+        )
+    }
+
+    /// Creates a symmetric match configuration with custom `(map_width, map_height)` dimensions
+    /// (`192×192`, `256×256`, `320×320`, `384×384`, clamped cleanly to `64..=512`).
+    pub fn symmetric_sized(
+        seed: u64,
+        player_count: u8,
+        team_count: u8,
+        map_width: u32,
+        map_height: u32,
+    ) -> Self {
         let teams = team_count.clamp(2, MAX_TEAMS as u8);
         let players_n = player_count.clamp(teams, MAX_PLAYERS as u8);
         let players_per_team = (players_n as usize).div_ceil(teams as usize);
@@ -670,8 +737,8 @@ impl MatchConfig {
 
         Self {
             seed,
-            map_width: DEFAULT_MAP_WIDTH,
-            map_height: DEFAULT_MAP_HEIGHT,
+            map_width: map_width.clamp(64, 512),
+            map_height: map_height.clamp(64, 512),
             biome: MapBiome::TemperateTown,
             team_count: teams,
             unit_cap_per_player: unit_cap,
