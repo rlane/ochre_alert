@@ -15,7 +15,7 @@ export const NO_PLAYER = 255;
 
 export const NET_CMD_FLAG_SHIFT_QUEUE = 0x01;
 
-// Client -> Server Opcodes (0x01..0x0A)
+// Client -> Server Opcodes (0x01..0x0B)
 export const enum ClientOpcode {
   JoinLobby = 0x01,
   LobbyConfig = 0x02,
@@ -27,6 +27,7 @@ export const enum ClientOpcode {
   Ping = 0x08,
   Pong = 0x09,
   SetSpectatorView = 0x0a,
+  LobbyJson = 0x0b,
 }
 
 // NetCommand Sub-Opcodes inside 0x03 PlayerCommand (0x01..0x16)
@@ -66,8 +67,111 @@ export const enum ServerOpcode {
   MatchEnded = 0x87,
   Pong = 0x88,
   Ping = 0x89,
+  LobbyJson = 0x8a,
   Error = 0x8f,
 }
+
+export const SUPPORTED_MAP_TYPES = [
+  'Temperate River Town',
+  'Moated Town Island',
+] as const;
+
+export interface LobbyListEntry {
+  match_id: number;
+  match_name: string;
+  host_name: string;
+  human_count: number;
+  max_players: number;
+  team_count: number;
+  map_type: string;
+  in_progress: boolean;
+}
+
+export interface LobbyListMessage {
+  type: 'lobby_list';
+  max_matches: number;
+  active_matches: number;
+  lobbies: LobbyListEntry[];
+}
+
+export type LobbySlotOccupant =
+  | { kind: 'human'; client_id: number; name: string }
+  | { kind: 'bot'; profile: string }
+  | { kind: 'unoccupied' };
+
+export type AssignSlotTarget =
+  | { kind: 'human'; client_id: number }
+  | { kind: 'bot'; profile: string }
+  | { kind: 'unoccupied' };
+
+export interface LobbyDetailSlot {
+  slot_index: number;
+  team_id: number;
+  occupant: LobbySlotOccupant;
+}
+
+export interface LobbyHumanInfo {
+  client_id: number;
+  name: string;
+}
+
+export interface LobbyDetailMessage {
+  type: 'lobby_detail';
+  match_id: number;
+  match_name: string;
+  host_client_id: number;
+  your_client_id: number;
+  map_seed: number;
+  team_count: number;
+  map_type: string;
+  max_players: number;
+  slots: LobbyDetailSlot[];
+  spectators: LobbyHumanInfo[];
+  connected_humans: LobbyHumanInfo[];
+}
+
+export interface LobbyLeftMessage {
+  type: 'lobby_left';
+  match_id: number;
+  reason: string;
+}
+
+export interface LobbyErrorMessage {
+  type: 'lobby_error';
+  code: string;
+  message: string;
+}
+
+export type ServerLobbyJsonMessage =
+  | LobbyListMessage
+  | LobbyDetailMessage
+  | LobbyLeftMessage
+  | LobbyErrorMessage;
+
+export type ClientLobbyJsonMessage =
+  | { type: 'list_lobbies' }
+  | {
+      type: 'create_match';
+      match_name: string;
+      max_players: number;
+      commander_name: string;
+      map_seed?: number;
+      team_count?: number;
+      map_type?: string;
+    }
+  | { type: 'join_lobby'; match_id: number; commander_name: string }
+  | { type: 'leave_lobby' }
+  | {
+      type: 'update_lobby_settings';
+      map_seed?: number;
+      team_count?: number;
+      map_type?: string;
+      match_name?: string;
+    }
+  | { type: 'assign_slot'; slot_index: number; occupant: AssignSlotTarget }
+  | { type: 'take_slot'; slot_index: number }
+  | { type: 'spectate' }
+  | { type: 'start_match' };
 
 // --- Quantization Helpers (Section 2 of NET_PROTOCOL.md) ---
 
@@ -208,9 +312,38 @@ export class BinaryWriter {
     }
   }
 
+  public writeByteBlob(bytes: Uint8Array): void {
+    this.writeU32(bytes.byteLength);
+    this.ensure(bytes.byteLength);
+    this.u8.set(bytes, this.offset);
+    this.offset += bytes.byteLength;
+  }
+
   public finish(): Uint8Array {
     return this.u8.slice(0, this.offset);
   }
+}
+
+export function encodeClientLobbyJson(msg: ClientLobbyJsonMessage): Uint8Array {
+  const payload = textEncoder.encode(JSON.stringify(msg));
+  const w = new BinaryWriter(5 + payload.byteLength);
+  w.writeU8(ClientOpcode.LobbyJson);
+  w.writeByteBlob(payload);
+  return w.finish();
+}
+
+export function decodeServerLobbyJson(r: BinaryReader): ServerLobbyJsonMessage | null {
+  if (r.remaining < 4) return null;
+  const blob = r.readByteBlob();
+  try {
+    const parsed = JSON.parse(textDecoder.decode(blob)) as ServerLobbyJsonMessage;
+    if (parsed && typeof parsed === 'object' && typeof parsed.type === 'string') {
+      return parsed;
+    }
+  } catch {
+    // Ignore malformed JSON frame
+  }
+  return null;
 }
 
 export class BinaryReader {

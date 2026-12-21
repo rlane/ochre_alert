@@ -304,6 +304,7 @@ export class VfxLayer {
   private readonly flyingTracerMesh: THREE.InstancedMesh;
   private tracerWriteIdx = 0;
   private activeFlyingTracerCount = 0;
+  private directBoltCount = 0;
 
   private readonly craterMesh: THREE.InstancedMesh;
   private craterWriteIdx = 0;
@@ -686,7 +687,7 @@ export class VfxLayer {
     this.weldSparkMesh.frustumCulled = false;
     this.weldSparkMesh.renderOrder = 18;
 
-    // Fast physically flying bullet tracer bolts (short luminous streaks traveling 150-175 tiles/s)
+    // Fast physically flying 3D bullet bolts/pellets (compact pointed projectiles, NEVER long lines!)
     for (let i = 0; i < MAX_FLYING_TRACERS; i++) {
       this.flyingTracers.push({
         active: false,
@@ -698,18 +699,19 @@ export class VfxLayer {
         dirZ: 1,
         dist: 1,
         traveled: 0,
-        speed: 158,
-        streakLen: 2.3,
-        width: 0.11,
+        speed: 118,
+        streakLen: 0.62,
+        width: 0.125,
         colorHex: 0x99e1ff,
       });
     }
     this.flyingTracerMesh = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(1, 1, 1),
+      geos.bulletBolt,
       new THREE.MeshBasicMaterial({
         color: 0xffffff,
+        vertexColors: true,
         transparent: true,
-        opacity: 0.95,
+        opacity: 0.96,
         depthWrite: false,
       }),
       MAX_FLYING_TRACERS
@@ -1188,8 +1190,8 @@ export class VfxLayer {
   }
 
   /**
-   * Spawns a high-speed physically flying bullet tracer bolt (~155-175 tiles/s)
-   * traveling rapidly from muzzle `(ox,oy,oz)` to impact `(ex,ey,ez)` as a crisp short streak.
+   * Spawns a small, fast-moving 3D bullet projectile bolt traveling swiftly from muzzle
+   * `(ox,oy,oz)` to impact `(ex,ey,ez)` across frames (compact pellet, never a long line!).
    */
   public spawnFlyingTracer(
     ox: number,
@@ -1217,11 +1219,11 @@ export class VfxLayer {
     slot.dirY = dy / dist;
     slot.dirZ = dz / dist;
     slot.dist = dist;
-    slot.speed = isHeliGun ? 172 : 156;
-    slot.streakLen = Math.min(dist, isHeliGun ? 3.2 : 2.35);
-    slot.width = isHeliGun ? 0.145 : 0.105;
-    // Start slightly out of the barrel so it reads cleanly immediately on frame 1
-    slot.traveled = Math.min(dist, slot.streakLen * 0.65);
+    slot.speed = isHeliGun ? 138 : 114;
+    slot.streakLen = Math.min(dist, isHeliGun ? 0.88 : 0.58);
+    slot.width = isHeliGun ? 0.165 : 0.135;
+    // Start cleanly just outside the barrel so the flying pellet reads immediately on frame 1
+    slot.traveled = Math.min(dist, slot.streakLen * 0.85);
     slot.colorHex = isHeliGun
       ? 0xffe066
       : team === 0
@@ -1231,6 +1233,53 @@ export class VfxLayer {
           : team === 2
             ? 0xfff099
             : 0x99f6d4;
+  }
+
+  public beginDirectBolts(): void {
+    this.directBoltCount = 0;
+  }
+
+  /**
+   * Appends a single live bullet projectile from the sim projectile buffer (demo/benchmark/mock)
+   * directly into the 3D bullet-bolt instanced pool so rifle/MG shots NEVER render as 1px lines.
+   */
+  public pushDirectBulletBolt(
+    x: number,
+    y: number,
+    z: number,
+    dirX: number,
+    dirY: number,
+    dirZ: number,
+    isHeliGun: boolean,
+    team: number
+  ): void {
+    if (this.directBoltCount >= MAX_FLYING_TRACERS) return;
+    const width = isHeliGun ? 0.165 : 0.135;
+    const len = isHeliGun ? 0.88 : 0.58;
+    this.pos3.set(x, y, z);
+    const dLen = Math.hypot(dirX, dirY, dirZ);
+    if (dLen > 0.001) {
+      this.dirScratch.set(dirX / dLen, dirY / dLen, dirZ / dLen);
+      this.quat.setFromUnitVectors(this.zAxis, this.dirScratch);
+    } else {
+      this.quat.identity();
+    }
+    this.scale3.set(width, width, len);
+    this.m4.compose(this.pos3, this.quat, this.scale3);
+    this.flyingTracerMesh.setMatrixAt(this.directBoltCount, this.m4);
+    this.colorScratch.setHex(
+      isHeliGun
+        ? 0xffe066
+        : team === 0
+          ? 0xa8e6ff
+          : team === 1
+            ? 0xffb3a7
+            : team === 2
+              ? 0xfff099
+              : 0x99f6d4
+    );
+    this.flyingTracerMesh.setColorAt(this.directBoltCount, this.colorScratch);
+    this.directBoltCount++;
   }
 
   public getActiveFlyingTracerCount(): number {
@@ -1623,19 +1672,20 @@ export class VfxLayer {
       if (this.weldSparkMesh.instanceColor) this.weldSparkMesh.instanceColor.needsUpdate = true;
     }
 
-    // 1c-2. Step Fast Physically Flying Bullet Tracer Bolts (frozen cleanly when dt === 0!)
-    let nTr = 0;
+    // 1c-2. Step Fast Physically Flying 3D Bullet Bolts (frozen cleanly when dt === 0!)
+    let nTr = this.directBoltCount;
     for (let i = 0; i < MAX_FLYING_TRACERS; i++) {
       const tr = this.flyingTracers[i];
       if (!tr.active) continue;
       tr.traveled += tr.speed * dt;
       const tail = Math.max(0, tr.traveled - tr.streakLen);
       const head = Math.min(tr.dist, tr.traveled);
-      if (tail >= tr.dist || head <= tail + 0.05) {
+      if (tail >= tr.dist || head <= tail + 0.04) {
         tr.active = false;
         continue;
       }
-      const segLen = head - tail;
+      if (nTr >= MAX_FLYING_TRACERS) continue;
+      const segLen = Math.min(tr.streakLen, head - tail);
       const mid = (tail + head) * 0.5;
       this.pos3.set(
         tr.ox + tr.dirX * mid,

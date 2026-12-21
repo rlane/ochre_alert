@@ -32,6 +32,7 @@ export type WorkerInboundMessage =
   | { type: 'get_selected_order_chains'; reqId: number }
   | { type: 'select_entity_ids'; reqId: number; ids: Uint32Array }
   | { type: 'select_building_ids'; reqId: number; ids: Uint32Array }
+  | { type: 'can_place_building'; reqId: number; gx: number; gz: number; kind: number; teamId: number }
   | {
       type: 'export_bug_report';
       reqId: number;
@@ -85,6 +86,7 @@ export type WorkerOutboundMessage =
       activeBotProfilesJson?: string;
       bytes?: Uint8Array;
       slots?: Float32Array;
+      canPlace?: boolean;
       terrainHeights?: Float32Array;
       terrainTypes?: Uint8Array;
       riverSdf?: Float32Array;
@@ -133,6 +135,7 @@ interface WasmSimBridgeInstance {
   selected_order_chains_json?(): string;
   select_entity_ids?(ids: Uint32Array): number;
   select_building_ids?(ids: Uint32Array): number;
+  can_place_building?(gx: number, gz: number, kind: number, teamId: number): boolean;
   ai_catalog_json?(): string;
   active_bot_profiles_json?(): string;
   export_bug_report_json?(clientMetaJson: string): string;
@@ -541,6 +544,17 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         memoryBuffer: activeMemory.buffer as unknown as SharedArrayBuffer,
         frontIndex: activeSim.front_buffer_index(),
         ptrs: readPointers(activeSim, activeMemory.buffer),
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'can_place_building') {
+      const canPlace =
+        typeof activeSim.can_place_building === 'function'
+          ? Boolean(activeSim.can_place_building(data.gx, data.gz, data.kind, data.teamId))
+          : undefined;
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: canPlace !== undefined,
+        canPlace,
       } satisfies WorkerOutboundMessage);
     } else if (data.type === 'init_multiplayer_terrain') {
       workerPaused = true;

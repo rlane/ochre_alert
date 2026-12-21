@@ -211,7 +211,7 @@ export class HudOverlay {
               <div class="help-row"><kbd>RMB</kbd><span>Move (fires while moving) / Context</span></div>
               <div class="help-row"><kbd>RMB Drag</kbd><span>Formation line move</span></div>
               <div class="help-row"><kbd>Shift + RMB</kbd><span>Queue order</span></div>
-              <div class="help-row"><kbd>F</kbd><span>Fortify Infantry (enables Bazooka vs armor/air)</span></div>
+              <div class="help-row"><kbd>F</kbd><span>Fortify Infantry (armor cover &amp; instant Bazooka)</span></div>
               <div class="help-row"><kbd>C</kbd><span>Toggle Infantry Hold-Fire</span></div>
               <div class="help-row"><kbd>U</kbd><span>Unfortify / Ungarrison / Eject</span></div>
               <div class="help-row"><kbd>R</kbd><span>Return Heli to Helipad / Tank to Factory</span></div>
@@ -381,7 +381,7 @@ export class HudOverlay {
   }
 
   public setConnectionBanner(phase: ConnectionPhase, detail?: string): void {
-    if (phase === 'RECONNECTING' || phase === 'CONNECTING') {
+    if (phase === 'RECONNECTING') {
       this.reconnectBanner.classList.remove('hidden');
       this.reconnectBanner.textContent = detail || 'Reconnecting to server…';
     } else {
@@ -837,8 +837,8 @@ export class HudOverlay {
       btns.push(`<button class="cmd-btn${autoScrapActive ? ' active' : ''}" id="cb-auto-rec">[G] Area-Scrap</button>`);
     }
     if (hasInf) {
-      btns.push(`<button class="cmd-btn" id="cb-fort" title="Dig in sandbags — unlocks Bazookas vs tanks, buildings &amp; helicopters">[F] Fortify</button>`);
-      btns.push(`<button class="cmd-btn" id="cb-unfort" title="Pack up sandbags to move (rifles only while mobile)">[U] Unfortify</button>`);
+      btns.push(`<button class="cmd-btn" id="cb-fort" title="Dig in sandbags — armor cover &amp; instant Bazookas vs tanks, buildings &amp; helicopters">[F] Fortify</button>`);
+      btns.push(`<button class="cmd-btn" id="cb-unfort" title="Pack up sandbags to move (unfortified Infantry fire Bazookas after 3s stationary)">[U] Unfortify</button>`);
       btns.push(`<button class="cmd-btn${holdFireActive ? ' active' : ''}" id="cb-hold-fire">[C] Hold Fire</button>`);
     }
     if (hasTank) {

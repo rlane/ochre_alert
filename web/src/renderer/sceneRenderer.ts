@@ -27,7 +27,11 @@ import {
   UnitKind,
   UnitWord,
 } from '../bridge/abi';
-import type { SimBridge } from '../bridge/simBridge';
+import {
+  SAME_TEAM_BUILDING_KEEPOUT_TILES,
+  getBuildingFootprint,
+  type SimBridge,
+} from '../bridge/simBridge';
 import { StrategicIsoCamera } from './camera';
 import { FowOverlay } from './fowOverlay';
 import { createLowPolyGeometries, type LowPolyGeometrySet } from './geometries';
@@ -61,8 +65,9 @@ export interface FormationPreviewState {
 
 const MAX_ICONS = MAX_UNITS + MAX_BUILDINGS + 512;
 const MAX_RANGE_CIRCLES = 512;
-const MAX_ORDER_VERTS = MAX_UNITS * 8;
+const MAX_ORDER_VERTS = 65536;
 const MAX_ORDER_NODES = 2048;
+const MAX_KEEPOUT_VERTS = 4096;
 const MAX_HEAVY_SHELLS = 512;
 const MAX_ROCKET_DARTS = 512;
 
@@ -173,6 +178,11 @@ export class SceneRenderer {
   private readonly orderGeo: THREE.BufferGeometry;
   private readonly orderLines: THREE.LineSegments;
   private readonly orderNodeMesh: THREE.InstancedMesh;
+
+  // Faint translucent 6-tile same-team keep-out perimeter outlines shown during Engineer build placement
+  private readonly keepoutPositions = new Float32Array(MAX_KEEPOUT_VERTS * 3);
+  private readonly keepoutGeo: THREE.BufferGeometry;
+  private readonly keepoutLines: THREE.LineSegments;
 
   // Formation drag preview visuals (facing-direction arrow shaft + arrowhead + live slot dots)
   private readonly formationLinePositions = new Float32Array(6);
@@ -674,13 +684,39 @@ attribute float aTeamMask;`
       new THREE.LineBasicMaterial({
         vertexColors: true,
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.84,
         depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -8,
+        polygonOffsetUnits: -8,
       })
     );
     this.orderLines.frustumCulled = false;
     this.orderLines.renderOrder = 14;
     this.scene.add(this.orderLines);
+
+    // Subtle translucent 6-tile same-team keep-out outlines shown while Engineer build placement is active
+    this.keepoutGeo = new THREE.BufferGeometry();
+    const keepoutPosAttr = new THREE.BufferAttribute(this.keepoutPositions, 3);
+    keepoutPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.keepoutGeo.setAttribute('position', keepoutPosAttr);
+    this.keepoutGeo.setDrawRange(0, 0);
+    this.keepoutLines = new THREE.LineSegments(
+      this.keepoutGeo,
+      new THREE.LineBasicMaterial({
+        color: 0xffb703,
+        transparent: true,
+        opacity: 0.38,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -7,
+        polygonOffsetUnits: -7,
+      })
+    );
+    this.keepoutLines.visible = false;
+    this.keepoutLines.frustumCulled = false;
+    this.keepoutLines.renderOrder = 13;
+    this.scene.add(this.keepoutLines);
 
     const orderNodeGeo = new THREE.CircleGeometry(0.46, 4);
     orderNodeGeo.rotateX(-Math.PI * 0.5);
@@ -704,7 +740,9 @@ attribute float aTeamMask;`
     this.orderNodeMesh.renderOrder = 15;
     this.scene.add(this.orderNodeMesh);
 
-    // Right-drag reversed-axis formation facing arrow (shaft + arrowhead) + live slot dots
+    // Right-drag reversed-axis formation facing arrow (shaft + arrowhead) + live slot dots.
+    // All 3 MUST be `transparent: true` + `depthTest: false` + `renderOrder = 25` so Three.js
+    // sorts them in the transparent queue cleanly ABOVE `FowOverlay` (`renderOrder = 8`)!
     this.formationLineGeo = new THREE.BufferGeometry();
     this.formationLineGeo.setAttribute(
       'position',
@@ -712,7 +750,13 @@ attribute float aTeamMask;`
     );
     this.formationLine = new THREE.Line(
       this.formationLineGeo,
-      new THREE.LineBasicMaterial({ color: 0x52ffa0, depthTest: false })
+      new THREE.LineBasicMaterial({
+        color: 0x52ffa0,
+        transparent: true,
+        opacity: 0.96,
+        depthTest: false,
+        depthWrite: false,
+      })
     );
     this.formationLine.visible = false;
     this.formationLine.frustumCulled = false;
@@ -735,8 +779,9 @@ attribute float aTeamMask;`
         color: 0x52ffa0,
         side: THREE.DoubleSide,
         depthTest: false,
+        depthWrite: false,
         transparent: true,
-        opacity: 0.94,
+        opacity: 0.96,
       })
     );
     this.formationArrowMesh.visible = false;
@@ -748,7 +793,14 @@ attribute float aTeamMask;`
     dotGeo.rotateX(-Math.PI * 0.5);
     this.formationDotsMesh = makeInst(
       dotGeo,
-      new THREE.MeshBasicMaterial({ color: 0x52ffa0, depthTest: false }),
+      new THREE.MeshBasicMaterial({
+        color: 0x52ffa0,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+        depthWrite: false,
+      }),
       this.maxFormationDots
     );
     this.formationDotsMesh.renderOrder = 25;
@@ -914,6 +966,25 @@ attribute float aTeamMask;`
     if (cell === TerrainKind.Water || cell === TerrainKind.Bridge) return null;
     const groundY = Math.max(0.32, this.sim.sampleHeight(x, z));
     return cell === TerrainKind.Road ? groundY + 0.142 : groundY + 0.03;
+  }
+
+  /**
+   * Samples the draped surface height for waypoint/order lines and keep-out outlines so they
+   * cleanly hug hills, ridges, roads, and bridges without ever clipping underneath terrain.
+   */
+  private sampleOverlaySurfaceY(x: number, z: number, lift = 0.28): number {
+    const w = this.sim.getMapWidth();
+    const h = this.sim.getMapHeight();
+    const ix = Math.max(0, Math.min(w - 1, x | 0));
+    const iz = Math.max(0, Math.min(h - 1, z | 0));
+    const cell = this.sim.views.terrainTypes[iz * w + ix] as TerrainKind;
+    let baseY = Math.max(0.35, this.sim.sampleHeight(x, z));
+    if (cell === TerrainKind.Road) {
+      baseY += 0.14;
+    } else if (cell === TerrainKind.Bridge) {
+      baseY = Math.max(baseY + 0.18, 1.92);
+    }
+    return baseY + lift;
   }
 
   /**
@@ -1934,20 +2005,22 @@ attribute float aTeamMask;`
     }
 
     // Update multi-hop Shift+RMB queued order chains + waypoint diamond nodes
+    // Subdivide every segment every ~1.5 tiles along terrain/road/bridge surface so hills & ridges
+    // NEVER occlude the middle of a waypoint path!
     const orderChains = this.sim.getSelectedOrderChains();
     const nodeScale = Math.max(0.75, Math.min(2.1, frustumH * 0.028));
+    let activeOrderSegmentCount = 0;
     for (let c = 0; c < orderChains.length; c++) {
       const ch = orderChains[c];
       const wps = ch.waypoints;
       if (!wps || wps.length === 0) continue;
       let prevX = ch.x;
       let prevZ = ch.z;
-      let prevY = Math.max(0.35, this.sim.sampleHeight(prevX, prevZ)) + 0.48;
       for (let w = 0; w < wps.length; w++) {
         const wp = wps[w];
         const nextX = wp.x;
         const nextZ = wp.z;
-        const nextY = Math.max(0.35, this.sim.sampleHeight(nextX, nextZ)) + 0.48;
+        const nextY = this.sampleOverlaySurfaceY(nextX, nextZ, 0.28);
         const kindLower = (wp.kind || '').toLowerCase();
         const isAttack = kindLower.includes('attack');
         const isUtility =
@@ -1957,28 +2030,52 @@ attribute float aTeamMask;`
           kindLower.includes('reload') ||
           kindLower.includes('garrison');
         this.colorScratch.setHex(isAttack ? 0xff595e : isUtility ? 0xffd43b : 0x4ef28e);
-        if (nOrderVerts + 2 <= MAX_ORDER_VERTS) {
-          const o = nOrderVerts * 3;
-          this.orderPositions[o] = prevX;
-          this.orderPositions[o + 1] = prevY;
-          this.orderPositions[o + 2] = prevZ;
-          this.orderPositions[o + 3] = nextX;
-          this.orderPositions[o + 4] = nextY;
-          this.orderPositions[o + 5] = nextZ;
-          this.orderColors[o] = this.colorScratch.r;
-          this.orderColors[o + 1] = this.colorScratch.g;
-          this.orderColors[o + 2] = this.colorScratch.b;
-          this.orderColors[o + 3] = this.colorScratch.r;
-          this.orderColors[o + 4] = this.colorScratch.g;
-          this.orderColors[o + 5] = this.colorScratch.b;
-          nOrderVerts += 2;
+
+        const segDist = Math.hypot(nextX - prevX, nextZ - prevZ);
+        const subSteps = Math.max(1, Math.min(128, Math.ceil(segDist / 1.5)));
+        let sx0 = prevX;
+        let sz0 = prevZ;
+        let sy0 = this.sampleOverlaySurfaceY(sx0, sz0, 0.28);
+        let emittedAny = false;
+        for (let s = 1; s <= subSteps; s++) {
+          const t = s / subSteps;
+          const sx1 = prevX + (nextX - prevX) * t;
+          const sz1 = prevZ + (nextZ - prevZ) * t;
+          const midY = this.sampleOverlaySurfaceY((sx0 + sx1) * 0.5, (sz0 + sz1) * 0.5, 0.28);
+          const sy1 = this.sampleOverlaySurfaceY(sx1, sz1, 0.28);
+          const lift0 = Math.max(sy0, midY);
+          const lift1 = Math.max(sy1, midY);
+          if (nOrderVerts + 2 <= MAX_ORDER_VERTS) {
+            const o = nOrderVerts * 3;
+            this.orderPositions[o] = sx0;
+            this.orderPositions[o + 1] = lift0;
+            this.orderPositions[o + 2] = sz0;
+            this.orderPositions[o + 3] = sx1;
+            this.orderPositions[o + 4] = lift1;
+            this.orderPositions[o + 5] = sz1;
+            this.orderColors[o] = this.colorScratch.r;
+            this.orderColors[o + 1] = this.colorScratch.g;
+            this.orderColors[o + 2] = this.colorScratch.b;
+            this.orderColors[o + 3] = this.colorScratch.r;
+            this.orderColors[o + 4] = this.colorScratch.g;
+            this.orderColors[o + 5] = this.colorScratch.b;
+            nOrderVerts += 2;
+            emittedAny = true;
+          }
+          sx0 = sx1;
+          sy0 = sy1;
+          sz0 = sz1;
         }
+        if (emittedAny) {
+          activeOrderSegmentCount++;
+        }
+
         if (nOrderNodes < MAX_ORDER_NODES) {
           this.writeMatrix(
             this.orderNodeMesh,
             nOrderNodes,
             nextX,
-            nextY + 0.04,
+            nextY + 0.05,
             nextZ,
             Math.PI * 0.25,
             nodeScale,
@@ -1989,12 +2086,11 @@ attribute float aTeamMask;`
           nOrderNodes++;
         }
         prevX = nextX;
-        prevY = nextY;
         prevZ = nextZ;
       }
     }
 
-    this.activeOrderLineCount = nOrderVerts >> 1;
+    this.activeOrderLineCount = activeOrderSegmentCount;
     this.orderGeo.setDrawRange(0, nOrderVerts);
     if (nOrderVerts > 0) {
       const orderPosAttr = this.orderGeo.attributes.position as THREE.BufferAttribute;
@@ -2015,8 +2111,11 @@ attribute float aTeamMask;`
     const u32 = this.sim.views.projectilesU32;
     const frustumH = this.isoCamera.frustumHalfH;
     const allowVfx = !isPaused && this.suppressVfxFrames === 0;
-    const shellScale = Math.max(1.08, Math.min(2.1, frustumH * 0.044));
-    const rocketScale = Math.max(0.92, Math.min(1.65, frustumH * 0.034));
+    // Sleek, crisp Tank shells (scaled down for 2x faster shells, still clearly heftier than bullet bolts)
+    const shellScale = Math.max(0.72, Math.min(1.32, frustumH * 0.028));
+    const rocketScale = Math.max(0.88, Math.min(1.55, frustumH * 0.032));
+
+    this.vfx.beginDirectBolts();
 
     let verts = 0;
     let nShells = 0;
@@ -2071,7 +2170,7 @@ attribute float aTeamMask;`
         this.sfx?.playWorld('explosion', px, pz, radius / 3.2);
       }
 
-      // 3D Heavy Tank Shells & Rocket Darts oriented cleanly along flight velocity
+      // 3D Heavy Tank Shells, Rocket Darts, and Small Fast 3D Bullet Bolts (NEVER long 1px lines!)
       const dx = px - prevX;
       const dy = py - prevY;
       const dz = pz - prevZ;
@@ -2101,34 +2200,25 @@ attribute float aTeamMask;`
         this.scale3.set(rocketScale, rocketScale, rocketScale);
         this.m4.compose(this.pos3, this.quat, this.scale3);
         this.rocketDartMesh.setMatrixAt(nRockets++, this.m4);
-      }
-
-      if (verts + 2 <= MAX_PROJECTILES * 2) {
-        const v6 = verts * 3;
-        this.tracerPositions[v6] = prevX;
-        this.tracerPositions[v6 + 1] = prevY;
-        this.tracerPositions[v6 + 2] = prevZ;
-        this.tracerPositions[v6 + 3] = px;
-        this.tracerPositions[v6 + 4] = py;
-        this.tracerPositions[v6 + 5] = pz;
-
-        if (kind === ProjectileKind.TankShell) {
-          this.colorScratch.setHex(0xffd43b);
-        } else if (kind === ProjectileKind.HeliRocket || kind === ProjectileKind.Bazooka) {
-          this.colorScratch.setHex(0xff7b29);
-        } else {
-          this.colorScratch.setHex(team === 0 ? 0x7cd4ff : 0xff8a8a);
-        }
-
-        this.tracerColors[v6] = this.colorScratch.r;
-        this.tracerColors[v6 + 1] = this.colorScratch.g;
-        this.tracerColors[v6 + 2] = this.colorScratch.b;
-        this.tracerColors[v6 + 3] = 1.0;
-        this.tracerColors[v6 + 4] = 0.96;
-        this.tracerColors[v6 + 5] = 0.85;
-        verts += 2;
+      } else if (
+        kind === ProjectileKind.RifleTracer ||
+        kind === ProjectileKind.HeliGunTracer
+      ) {
+        // Render sim-buffer bullet tracers (demo/mock) as compact fast 3D bolts, never line segments!
+        this.vfx.pushDirectBulletBolt(
+          px,
+          py,
+          pz,
+          dx,
+          dy,
+          dz,
+          kind === ProjectileKind.HeliGunTracer,
+          team
+        );
       }
     }
+    // Zero 1px wireframe line segments: Tank shells, Rockets, and Bullet bolts all render as 3D meshes!
+    verts = 0;
 
     this.activeTankShellCount = nShells;
     this.tankShellMesh.count = nShells;
@@ -2334,13 +2424,13 @@ attribute float aTeamMask;`
       }
       this.formationDotsMesh.count = n;
     } else {
-      // Reversed-axis fallback matching sim contract: short drag (<=4) -> 8 abreast generous spacing,
+      // Reversed-axis fallback matching sim contract: short drag (<=4) -> 8 abreast 2x wide spacing,
       // long drag (>=22) -> 1 abreast single-file column facing (ux, uz) anchored at (x0, z0)
       const n = Math.min(preview.unitCount, this.maxFormationDots);
       const tNarrow = Math.max(0, Math.min(1, (len - 4.0) / 18.0));
       const perRow = Math.max(1, Math.min(n, Math.round(8 - 7 * tNarrow)));
-      const latStep = 2.8 * (1.35 - 0.35 * tNarrow);
-      const rowStep = 2.8;
+      const latStep = 2.8 * (2.7 - 1.7 * tNarrow);
+      const rowStep = 2.8 * (2.0 - 1.0 * tNarrow);
       // Right vector = (-uz, ux), Back vector = (-ux, -uz)
       const rightX = -uz;
       const rightZ = ux;
@@ -2357,6 +2447,95 @@ attribute float aTeamMask;`
       this.formationDotsMesh.count = n;
     }
     this.formationDotsMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private updateBuildKeepoutOutlines(buildGhost: BuildGhostState): void {
+    if (!buildGhost.active) {
+      this.keepoutLines.visible = false;
+      this.keepoutGeo.setDrawRange(0, 0);
+      return;
+    }
+
+    const bCount = this.sim.getBuildingCount();
+    const bf32 = this.sim.views.buildingsF32;
+    const bu32 = this.sim.views.buildingsU32;
+    const localTeam = this.sim.localTeamId;
+    const mapW = this.sim.getMapWidth();
+    const mapH = this.sim.getMapHeight();
+    let nVerts = 0;
+
+    const pushDrapedEdge = (ax: number, az: number, bx: number, bz: number) => {
+      const len = Math.hypot(bx - ax, bz - az);
+      const steps = Math.max(2, Math.min(16, Math.ceil(len / 2.0)));
+      let x0 = ax;
+      let z0 = az;
+      let y0 = this.sampleOverlaySurfaceY(x0, z0, 0.22);
+      for (let s = 1; s <= steps; s++) {
+        const t = s / steps;
+        const x1 = ax + (bx - ax) * t;
+        const z1 = az + (bz - az) * t;
+        const y1 = this.sampleOverlaySurfaceY(x1, z1, 0.22);
+        if (nVerts + 2 <= MAX_KEEPOUT_VERTS) {
+          const o = nVerts * 3;
+          this.keepoutPositions[o] = x0;
+          this.keepoutPositions[o + 1] = y0;
+          this.keepoutPositions[o + 2] = z0;
+          this.keepoutPositions[o + 3] = x1;
+          this.keepoutPositions[o + 4] = y1;
+          this.keepoutPositions[o + 5] = z1;
+          nVerts += 2;
+        }
+        x0 = x1;
+        y0 = y1;
+        z0 = z1;
+      }
+    };
+
+    for (let i = 0; i < bCount && nVerts + 16 <= MAX_KEEPOUT_VERTS; i++) {
+      const b = i * BUILDING_STRIDE_WORDS;
+      const bFlags = bu32[b + BuildingWord.FlagsSize] & 0xffff;
+      if ((bFlags & BuildingFlags.Alive) === 0 || (bFlags & BuildingFlags.Ruined) !== 0) continue;
+      const meta = bu32[b + BuildingWord.MetaPacked];
+      const bKind = (meta & 0xff) as BuildingKind;
+      const bTeam = (meta >>> 8) & 0xff;
+      if (
+        bTeam !== localTeam ||
+        (bKind !== BuildingKind.Barracks &&
+          bKind !== BuildingKind.Factory &&
+          bKind !== BuildingKind.Helipad)
+      ) {
+        continue;
+      }
+      const bx = bf32[b + BuildingWord.PosX];
+      const bz = bf32[b + BuildingWord.PosZ];
+      // Only outline same-team buildings within 52 tiles of the ghost or camera center
+      if (
+        Math.hypot(bx - buildGhost.x, bz - buildGhost.z) > 52 &&
+        Math.hypot(bx - this.isoCamera.targetX, bz - this.isoCamera.targetZ) > 58
+      ) {
+        continue;
+      }
+      const [fpX, fpZ] = getBuildingFootprint(bKind);
+      const rx = fpX * 0.5 + SAME_TEAM_BUILDING_KEEPOUT_TILES;
+      const rz = fpZ * 0.5 + SAME_TEAM_BUILDING_KEEPOUT_TILES;
+      const xMin = Math.max(1, bx - rx);
+      const xMax = Math.min(mapW - 2, bx + rx);
+      const zMin = Math.max(1, bz - rz);
+      const zMax = Math.min(mapH - 2, bz + rz);
+      pushDrapedEdge(xMin, zMin, xMax, zMin);
+      pushDrapedEdge(xMax, zMin, xMax, zMax);
+      pushDrapedEdge(xMax, zMax, xMin, zMax);
+      pushDrapedEdge(xMin, zMax, xMin, zMin);
+    }
+
+    this.keepoutLines.visible = nVerts > 0;
+    this.keepoutGeo.setDrawRange(0, nVerts);
+    if (nVerts > 0) {
+      const attr = this.keepoutGeo.attributes.position as THREE.BufferAttribute;
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(0, nVerts * 3);
+      attr.needsUpdate = true;
+    }
   }
 
   public render(
@@ -2445,6 +2624,7 @@ attribute float aTeamMask;`
     this.updateWorldEntities(iconBlend, animDt, isPaused);
     this.updateProjectiles(isPaused);
     this.updateFormationPreview(formationPreview);
+    this.updateBuildKeepoutOutlines(buildGhost);
 
     this.vfx.update(
       animDt,

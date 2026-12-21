@@ -6,7 +6,6 @@ import {
   BuildingWord,
   SCRAP_STRIDE_WORDS,
   ScrapWord,
-  TerrainKind,
   UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitKind,
@@ -695,44 +694,15 @@ export class InputController {
     this.buildGhost.x = gx;
     this.buildGhost.z = gz;
 
-    const half = this.buildGhost.kind === BuildingKind.Factory ? 2 : 2;
-    const types = this.sim.views.terrainTypes;
-    let valid = true;
-    this.buildGhostInvalidReason = '';
+    const placement = this.sim.checkBuildingPlacement(
+      gx,
+      gz,
+      this.buildGhost.kind,
+      this.sim.localTeamId
+    );
+    let valid = placement.valid;
+    this.buildGhostInvalidReason = placement.reason;
 
-    for (let dz = -half; dz <= half && valid; dz++) {
-      for (let dx = -half; dx <= half; dx++) {
-        const cell = types[(gz + dz) * mapW + (gx + dx)] as TerrainKind;
-        if (
-          cell === TerrainKind.Water ||
-          cell === TerrainKind.Cliff ||
-          cell === TerrainKind.Forest ||
-          cell === TerrainKind.Road ||
-          cell === TerrainKind.Bridge
-        ) {
-          valid = false;
-          this.buildGhostInvalidReason = 'Blocked terrain (must build on open ground)';
-          break;
-        }
-      }
-    }
-    if (valid) {
-      const bCount = this.sim.getBuildingCount();
-      const bf32 = this.sim.views.buildingsF32;
-      const bu32 = this.sim.views.buildingsU32;
-      for (let i = 0; i < bCount; i++) {
-        const b = i * BUILDING_STRIDE_WORDS;
-        const bFlags = bu32[b + BuildingWord.FlagsSize] & 0xffff;
-        if ((bFlags & BuildingFlags.Alive) === 0) continue;
-        const bx = bf32[b + BuildingWord.PosX];
-        const bz = bf32[b + BuildingWord.PosZ];
-        if (Math.abs(bx - gx) < 5.2 && Math.abs(bz - gz) < 5.2) {
-          valid = false;
-          this.buildGhostInvalidReason = 'Site blocked by existing structure';
-          break;
-        }
-      }
-    }
     if (valid) {
       const cost = BUILDING_COSTS[this.buildGhost.kind] ?? 1200;
       if (this.sim.getCredits() < cost) {

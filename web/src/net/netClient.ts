@@ -39,12 +39,14 @@ import {
   NetCommandOpcode,
   ServerOpcode,
   decodeFowRle,
+  decodeServerLobbyJson,
   dequantizeBallisticVel,
   dequantizeHeading,
   dequantizeRatio,
   dequantizeUnitVel,
   dequantizeWorldXZ,
   dequantizeWorldY,
+  encodeClientLobbyJson,
   pingCodeToKind,
   pingKindToCode,
   quantizeWorldXZ,
@@ -54,6 +56,11 @@ import {
   readQuantizedBuilding,
   readQuantizedScrap,
   readQuantizedUnit,
+  type ClientLobbyJsonMessage,
+  type LobbyDetailMessage,
+  type LobbyErrorMessage,
+  type LobbyLeftMessage,
+  type LobbyListMessage,
   type LobbyPlayerSlot,
   type LobbyStatePayload,
   type MatchStartPayload,
@@ -76,8 +83,15 @@ export type ConnectionPhase =
   | 'IN_MATCH'
   | 'RECONNECTING';
 
+export type LobbyServerStatus = 'connecting' | 'connected' | 'offline';
+
 export interface NetClientCallbacks {
   onPhaseChange?: (phase: ConnectionPhase, detail?: string) => void;
+  onServerStatus?: (status: LobbyServerStatus) => void;
+  onLobbyList?: (list: LobbyListMessage) => void;
+  onLobbyDetail?: (detail: LobbyDetailMessage) => void;
+  onLobbyLeft?: (left: LobbyLeftMessage) => void;
+  onLobbyError?: (err: LobbyErrorMessage) => void;
   onLobbyState?: (lobby: LobbyStatePayload) => void;
   onMatchStart?: (start: MatchStartPayload) => void;
   onShotFx?: (fx: NetShotFxEvent) => void;
@@ -143,7 +157,8 @@ interface ActiveBallistic {
 export class NetClient implements ExternalCommandSink {
   public views: SnapshotViews;
   public phase: ConnectionPhase = 'DISCONNECTED';
-  public serverUrl = 'ws://127.0.0.1:9001';
+  public serverUrl = 'ws://127.0.0.1:8080';
+  public serverStatus: LobbyServerStatus = 'offline';
   public playerName = 'Commander';
   public requestedTeam = 0;
   public isSpectator = false;
@@ -159,6 +174,9 @@ export class NetClient implements ExternalCommandSink {
   private readonly callbacks: NetClientCallbacks;
   private reconnectAttempts = 0;
   private reconnectTimer: number | null = null;
+  private lobbyRetryTimer: number | null = null;
+  private lobbyAutoRetry = false;
+  private isLobbySessionMode = false;
   private pingTimer: number | null = null;
   private intentionalDisconnect = false;
   private clientSeq = 1;
@@ -205,6 +223,9 @@ export class NetClient implements ExternalCommandSink {
     isSpectator: boolean,
     reconnectToken = 0n
   ): void {
+    this.clearLobbyRetryTimer();
+    this.lobbyAutoRetry = false;
+    this.isLobbySessionMode = false;
     this.closeSocketOnly();
     this.intentionalDisconnect = false;
     this.serverUrl = url;
@@ -215,6 +236,7 @@ export class NetClient implements ExternalCommandSink {
       this.reconnectToken = reconnectToken;
     }
 
+    this.setServerStatus('connecting');
     this.setPhase(
       this.reconnectToken !== 0n ? 'RECONNECTING' : 'CONNECTING',
       `Connecting to ${url}...`
@@ -227,6 +249,7 @@ export class NetClient implements ExternalCommandSink {
 
       ws.onopen = () => {
         this.reconnectAttempts = 0;
+        this.setServerStatus('connected');
         this.sendJoinLobby();
         this.startPingLoop();
       };
@@ -238,12 +261,13 @@ export class NetClient implements ExternalCommandSink {
       };
 
       ws.onerror = () => {
-        this.callbacks.onError?.(`WebSocket error connecting to ${url}`);
+        this.callbacks.onError?.(`Connection error for ${url}`);
       };
 
       ws.onclose = () => {
         this.stopPingLoop();
         this.ws = null;
+        this.setServerStatus('offline');
         if (!this.intentionalDisconnect && this.reconnectToken !== 0n) {
           this.scheduleReconnect();
         } else if (!this.intentionalDisconnect) {
@@ -251,9 +275,143 @@ export class NetClient implements ExternalCommandSink {
         }
       };
     } catch (err) {
-      this.callbacks.onError?.(err instanceof Error ? err.message : 'Failed to open WebSocket');
+      this.callbacks.onError?.(err instanceof Error ? err.message : 'Failed to connect to server');
+      this.setServerStatus('offline');
       this.setPhase('DISCONNECTED', 'Failed to connect');
     }
+  }
+
+  /**
+   * Connects to the multi-match lobby server using the `0x0B`/`0x8A` LobbyJson protocol
+   * with automatic 1-second retry whenever offline (no manual Connect button required!).
+   */
+  public connectLobbyServer(url: string): void {
+    this.lobbyAutoRetry = true;
+    this.isLobbySessionMode = true;
+    this.intentionalDisconnect = false;
+
+    // Keep existing open/connecting socket if targeting the exact same server URL
+    if (
+      this.serverUrl === url &&
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
+    ) {
+      if (this.ws.readyState === WebSocket.OPEN) {
+        this.setServerStatus('connected');
+        this.sendLobbyJson({ type: 'list_lobbies' });
+      }
+      return;
+    }
+
+    this.serverUrl = url;
+    this.openLobbySocket(url, false);
+  }
+
+  private openLobbySocket(url: string, isRetry: boolean): void {
+    this.clearLobbyRetryTimer();
+    this.closeSocketOnly();
+    if (!isRetry) {
+      this.setServerStatus('connecting');
+    }
+
+    try {
+      const ws = new WebSocket(url);
+      ws.binaryType = 'arraybuffer';
+      this.ws = ws;
+
+      ws.onopen = () => {
+        if (this.ws !== ws) return;
+        this.reconnectAttempts = 0;
+        this.setServerStatus('connected');
+        if (this.phase !== 'IN_MATCH') {
+          this.setPhase('LOBBY', 'Connected');
+        }
+        this.startPingLoop();
+        this.sendLobbyJson({ type: 'list_lobbies' });
+      };
+
+      ws.onmessage = (ev: MessageEvent) => {
+        if (ev.data instanceof ArrayBuffer) {
+          this.handleBinaryMessage(ev.data);
+        }
+      };
+
+      ws.onerror = () => {
+        // Silent in auto-retry directory mode; onclose schedules the 1s retry cleanly
+      };
+
+      ws.onclose = () => {
+        if (this.ws === ws) {
+          this.ws = null;
+        }
+        this.stopPingLoop();
+        this.setServerStatus('offline');
+        if (this.intentionalDisconnect) {
+          this.setPhase('DISCONNECTED');
+          return;
+        }
+        if (this.phase === 'IN_MATCH' && this.reconnectToken !== 0n) {
+          this.scheduleReconnect();
+          return;
+        }
+        this.setPhase('DISCONNECTED', 'Offline · retrying');
+        if (this.lobbyAutoRetry && this.isLobbySessionMode) {
+          this.scheduleLobbyRetry();
+        }
+      };
+    } catch {
+      this.setServerStatus('offline');
+      this.setPhase('DISCONNECTED', 'Offline · retrying');
+      if (this.lobbyAutoRetry && this.isLobbySessionMode) {
+        this.scheduleLobbyRetry();
+      }
+    }
+  }
+
+  private scheduleLobbyRetry(): void {
+    this.clearLobbyRetryTimer();
+    this.lobbyRetryTimer = window.setTimeout(() => {
+      this.lobbyRetryTimer = null;
+      if (!this.lobbyAutoRetry || !this.isLobbySessionMode || this.intentionalDisconnect) return;
+      if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+      this.openLobbySocket(this.serverUrl, true);
+    }, 1000);
+  }
+
+  private clearLobbyRetryTimer(): void {
+    if (this.lobbyRetryTimer !== null) {
+      window.clearTimeout(this.lobbyRetryTimer);
+      this.lobbyRetryTimer = null;
+    }
+  }
+
+  /**
+   * Stops background 1s lobby auto-retry when switching away from Host/Join Multiplayer tabs
+   * or closing the lobby (never disrupts an active live `IN_MATCH` connection).
+   */
+  public stopLobbyAutoConnect(): void {
+    this.lobbyAutoRetry = false;
+    this.clearLobbyRetryTimer();
+    if (this.isLobbySessionMode && this.phase !== 'IN_MATCH') {
+      this.intentionalDisconnect = true;
+      this.closeSocketOnly();
+      this.setServerStatus('offline');
+      this.setPhase('DISCONNECTED');
+    }
+  }
+
+  public sendLobbyJson(msg: ClientLobbyJsonMessage): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    this.sendRaw(encodeClientLobbyJson(msg));
+    return true;
+  }
+
+  public isSocketOpen(): boolean {
+    return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
   }
 
   /**
@@ -269,6 +427,8 @@ export class NetClient implements ExternalCommandSink {
 
   public disconnect(clearToken = true): void {
     this.intentionalDisconnect = true;
+    this.lobbyAutoRetry = false;
+    this.clearLobbyRetryTimer();
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -277,6 +437,7 @@ export class NetClient implements ExternalCommandSink {
       this.reconnectToken = 0n;
     }
     this.closeSocketOnly();
+    this.setServerStatus('offline');
     this.setPhase('DISCONNECTED');
   }
 
@@ -311,6 +472,11 @@ export class NetClient implements ExternalCommandSink {
         this.reconnectToken
       );
     }, delayMs);
+  }
+
+  private setServerStatus(status: LobbyServerStatus): void {
+    this.serverStatus = status;
+    this.callbacks.onServerStatus?.(status);
   }
 
   private setPhase(phase: ConnectionPhase, detail?: string): void {
@@ -754,6 +920,20 @@ export class NetClient implements ExternalCommandSink {
         w.writeU8(ClientOpcode.Pong);
         w.writeU64(serverTimeMs);
         this.sendRaw(w.finish());
+        break;
+      }
+      case ServerOpcode.LobbyJson: {
+        const msg = decodeServerLobbyJson(r);
+        if (!msg) break;
+        if (msg.type === 'lobby_list') {
+          this.callbacks.onLobbyList?.(msg);
+        } else if (msg.type === 'lobby_detail') {
+          this.callbacks.onLobbyDetail?.(msg);
+        } else if (msg.type === 'lobby_left') {
+          this.callbacks.onLobbyLeft?.(msg);
+        } else if (msg.type === 'lobby_error') {
+          this.callbacks.onLobbyError?.(msg);
+        }
         break;
       }
       case ServerOpcode.Error: {
@@ -1206,8 +1386,7 @@ export class NetClient implements ExternalCommandSink {
         y1: dequantizeWorldY(r.readI16()),
         z1: dequantizeWorldXZ(r.readU16()),
       };
-      this.activeShots.push({ ...fx, age: 0 });
-      if (this.activeShots.length > 256) this.activeShots.shift();
+      // Dispatched directly to VfxLayer as fast flying 3D projectile bolts (never full-span static lines!)
       this.callbacks.onShotFx?.(fx);
     }
 

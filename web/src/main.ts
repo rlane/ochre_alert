@@ -10,6 +10,7 @@ import {
   BUILDING_STRIDE_WORDS,
   BuildingKind,
   BuildingWord,
+  ProjectileKind,
   UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitKind,
@@ -29,7 +30,8 @@ import { SceneRenderer } from './renderer/sceneRenderer';
 import type { PingKind } from './renderer/vfxLayer';
 import { BugReportModal } from './ui/bugReportModal';
 import { HudOverlay } from './ui/hud';
-import { LobbyModal, type SkirmishLaunchConfig } from './ui/lobbyModal';
+import { LobbyModal, type LobbyTabId, type SkirmishLaunchConfig } from './ui/lobbyModal';
+import { resolveGameServerUrl } from './ui/petname';
 
 installClientDiagnostics();
 
@@ -111,8 +113,9 @@ declare global {
     __RTS__?: {
       setZoom: (frustumHalfH: number, targetX?: number, targetZ?: number) => void;
       jumpHome: () => void;
-      openLobby: (tab?: 'skirmish' | 'multiplayer' | 'replay') => void;
+      openLobby: (tab?: LobbyTabId | 'multiplayer') => void;
       closeLobby: () => void;
+      canPlaceBuilding: (gx: number, gz: number, kind: BuildingKind, teamId?: number) => boolean;
       startSkirmish: (
         seed?: number,
         playerCount?: number,
@@ -263,17 +266,44 @@ async function bootstrap(): Promise<void> {
 
   const netClient = new NetClient({
     onPhaseChange: (phase, detail) => {
-      lobbyModal.updateConnectionStatus(phase, detail);
       hud.setConnectionBanner(phase, detail);
     },
-    onLobbyState: (lobby) => {
-      lobbyModal.updateLobbyRoster(lobby);
+    onServerStatus: (status) => {
+      lobbyModal.setServerStatus(status);
+    },
+    onLobbyList: (list) => {
+      lobbyModal.updateLobbyList(list);
+    },
+    onLobbyDetail: (detail) => {
+      lobbyModal.updateLobbyDetail(detail);
+    },
+    onLobbyLeft: (left) => {
+      lobbyModal.handleLobbyLeft(left);
+    },
+    onLobbyError: (err) => {
+      lobbyModal.showLobbyError(err.message);
+    },
+    onShotFx: (fx) => {
+      if (document.hidden) return;
+      sceneRenderer.vfx.spawnFlyingTracer(
+        fx.x0,
+        fx.y0,
+        fx.z0,
+        fx.x1,
+        fx.y1,
+        fx.z1,
+        fx.kind === ProjectileKind.HeliGunTracer,
+        fx.teamId
+      );
+      sceneRenderer.vfx.spawnMuzzleFlash(fx.x0, fx.y0, fx.z0, 0.38, 0xfff3bf);
+      sfx.playWorld('rifle', fx.x0, fx.z0, 0.85);
     },
     onMatchStart: (start) => {
       const gen = ++matchStartGen;
       sim.localPlayerId = start.localPlayerId;
       sim.localTeamId = start.localTeamId;
       sceneRenderer.omniscientView = start.isSpectator;
+      lobbyModal.handleLobbyLeft();
       lobbyModal.close();
 
       void (async () => {
@@ -630,15 +660,55 @@ async function bootstrap(): Promise<void> {
         void launchSkirmishMatch(cfg.seed, cfg.playerCount, cfg.teamCount, cfg.botProfiles);
       }
     },
-    onConnectMultiplayer: (url, name, team, spectator) => {
-      netClient.connect(url, name, team, spectator);
+    onEnsureServerConnected: (serverHost) => {
+      netClient.connectLobbyServer(resolveGameServerUrl(serverHost));
     },
-    onDisconnectMultiplayer: () => {
-      netClient.disconnect(true);
-      void launchSkirmishMatch(1337, 2, 2);
+    onStopServerAutoConnect: () => {
+      netClient.stopLobbyAutoConnect();
     },
-    onStartMultiplayerMatch: (seed, teamCount, aiBackfill, aiProfile) => {
-      netClient.sendLobbyConfig(seed, teamCount, aiBackfill, true, 32, aiProfile);
+    onCreateMatch: (matchName, maxPlayers, commanderName, mapSeed) => {
+      netClient.sendLobbyJson({
+        type: 'create_match',
+        match_name: matchName,
+        max_players: maxPlayers,
+        commander_name: commanderName,
+        map_seed: mapSeed,
+      });
+    },
+    onJoinLobby: (matchId, commanderName) => {
+      netClient.sendLobbyJson({
+        type: 'join_lobby',
+        match_id: matchId,
+        commander_name: commanderName,
+      });
+    },
+    onLeaveLobby: () => {
+      netClient.sendLobbyJson({ type: 'leave_lobby' });
+    },
+    onUpdateLobbySettings: (settings) => {
+      netClient.sendLobbyJson({
+        type: 'update_lobby_settings',
+        ...settings,
+      });
+    },
+    onAssignSlot: (slotIndex, occupant) => {
+      netClient.sendLobbyJson({
+        type: 'assign_slot',
+        slot_index: slotIndex,
+        occupant,
+      });
+    },
+    onTakeSlot: (slotIndex) => {
+      netClient.sendLobbyJson({
+        type: 'take_slot',
+        slot_index: slotIndex,
+      });
+    },
+    onSpectateLobby: () => {
+      netClient.sendLobbyJson({ type: 'spectate' });
+    },
+    onStartHostedMatch: () => {
+      netClient.sendLobbyJson({ type: 'start_match' });
     },
     onStartLocalReplay: () => {
       if (replay.totalKeyframes === 0) {
@@ -1315,6 +1385,8 @@ async function bootstrap(): Promise<void> {
         void setPausedSafe(false);
       }
     },
+    canPlaceBuilding: (gx: number, gz: number, kind: BuildingKind, teamId?: number) =>
+      sim.canPlaceBuilding(gx, gz, kind, teamId ?? sim.localTeamId),
     startSkirmish: (seed = 1337, playerCount = 2, teamCount = 2, botProfiles?: string[]) =>
       launchSkirmishMatch(seed, playerCount, teamCount, botProfiles),
     startBenchmarkDemo: (seed = 1337, unitCount = 2000) => launchBenchmarkDemo(seed, unitCount),

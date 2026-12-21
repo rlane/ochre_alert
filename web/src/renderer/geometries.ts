@@ -114,6 +114,7 @@ export interface LowPolyGeometrySet {
   selectionRing: THREE.BufferGeometry;
   tankShell: THREE.BufferGeometry;
   rocketDart: THREE.BufferGeometry;
+  bulletBolt: THREE.BufferGeometry;
 }
 
 export function createLowPolyGeometries(): LowPolyGeometrySet {
@@ -516,15 +517,15 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
   const selectionRing = new THREE.RingGeometry(0.95, 1.22, 16);
   selectionRing.rotateX(-Math.PI * 0.5);
 
-  // 19. Heavy Tank Shell (+Z forward so lookAt aligns nose to flight direction!):
-  //     Bold bright white-gold ballistic nose + heavy glowing amber shell body + long luminous plasma wake
+  // 19. Sleek High-Velocity Tank Shell (+Z forward so lookAt aligns nose to flight direction!):
+  //     Crisp white-gold ballistic nose + compact glowing gold body + tapered amber wake (visibly heavier than rifle bolts)
   const tankShell = mergeColoredParts([
     // Hot white-gold ballistic nose cone (+Z)
-    { geo: new THREE.ConeGeometry(0.24, 0.72, 6), color: 0xfffce8, tz: 0.52, rx: Math.PI * 0.5 },
-    // Heavy glowing gold core body
-    { geo: new THREE.CylinderGeometry(0.22, 0.24, 0.92, 6), color: 0xffd43b, tz: -0.22, rx: Math.PI * 0.5 },
-    // Luminous fiery amber-orange rear wake cone (-Z)
-    { geo: new THREE.ConeGeometry(0.20, 2.35, 6), color: 0xff8c1a, tz: -1.82, rx: -Math.PI * 0.5 },
+    { geo: new THREE.ConeGeometry(0.13, 0.42, 6), color: 0xfffce8, tz: 0.28, rx: Math.PI * 0.5 },
+    // Sleek glowing gold core body
+    { geo: new THREE.CylinderGeometry(0.11, 0.13, 0.52, 6), color: 0xffd43b, tz: -0.16, rx: Math.PI * 0.5 },
+    // Compact tapered fiery amber-orange rear wake (-Z)
+    { geo: new THREE.ConeGeometry(0.10, 1.18, 6), color: 0xff8c1a, tz: -0.98, rx: -Math.PI * 0.5 },
   ]);
 
   // 20. Rocket / Bazooka Dart (+Z forward): crisp fiery warhead & tail flare
@@ -532,6 +533,13 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     { geo: new THREE.ConeGeometry(0.14, 0.46, 5), color: 0xfff3bf, tz: 0.34, rx: Math.PI * 0.5 },
     { geo: new THREE.CylinderGeometry(0.12, 0.13, 0.55, 5), color: 0xff7b29, tz: -0.14, rx: Math.PI * 0.5 },
     { geo: new THREE.ConeGeometry(0.11, 1.15, 5), color: 0xff5400, tz: -0.96, rx: -Math.PI * 0.5 },
+  ]);
+
+  // 21. Compact 3D Bullet Bolt / Pellet (+Z forward, unit length 1.0 along Z, unit diameter 1.0 in XY)
+  //     Used for Infantry rifle & Helicopter autocannon rounds — crisp flying 3D projectiles, NEVER long lines!
+  const bulletBolt = mergeColoredParts([
+    { geo: new THREE.ConeGeometry(0.5, 0.48, 5), color: 0xffffff, tz: 0.26, rx: Math.PI * 0.5 },
+    { geo: new THREE.ConeGeometry(0.46, 0.52, 5), color: 0xffe8a3, tz: -0.24, rx: -Math.PI * 0.5 },
   ]);
 
   return {
@@ -563,5 +571,6 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     selectionRing,
     tankShell,
     rocketDart,
+    bulletBolt,
   };
 }
