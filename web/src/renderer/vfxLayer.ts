@@ -61,9 +61,10 @@ interface ExplosionSlot {
 const MAX_HEALTH_BARS = 2048;
 const MAX_GROUP_BADGES = 2048;
 const MAX_CREDIT_POPUPS = 24;
-const BADGE_ATLAS_COLS = 12;
+const BADGE_ATLAS_COLS = 13;
 export const BADGE_HOLD_FIRE = 10;
 export const BADGE_LOF_BLOCKED = 11;
+export const BADGE_SUPPRESSED = 12;
 const MAX_EXPLOSIONS = 128;
 const MAX_MUZZLE_FLASHES = 96;
 const MAX_SMOKE_PUFFS = 256;
@@ -227,6 +228,39 @@ function createGroupBadgeAtlas(): THREE.CanvasTexture {
     ctx.restore();
   }
 
+  // Cell 12: Subtle heavy-suppression downward chevron pip (muted orange-red, zero clutter)
+  {
+    const ox = BADGE_SUPPRESSED * cell;
+    const cx = ox + cell * 0.5;
+    const cy = cell * 0.5;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, 22, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(24, 14, 12, 0.92)';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#d9643a';
+    ctx.stroke();
+
+    // Crisp muted orange-red double downward chevron
+    ctx.lineWidth = 4.5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#f28b5b';
+    ctx.beginPath();
+    ctx.moveTo(cx - 11, cy - 9);
+    ctx.lineTo(cx, cy + 1);
+    ctx.lineTo(cx + 11, cy - 9);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx - 11, cy + 3);
+    ctx.lineTo(cx, cy + 13);
+    ctx.lineTo(cx + 11, cy + 3);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.generateMipmaps = true;
@@ -290,6 +324,7 @@ export class VfxLayer {
   private readonly badgeOffsetSizeAttr: THREE.InstancedBufferAttribute;
   private readonly badgeDigitAttr: THREE.InstancedBufferAttribute;
   private badgeCount = 0;
+  private barsOpacity = 1.0;
 
   // 2. Explosions, Muzzle Flashes, Smoke Puffs, Engineer Weld Sparks, Persistent Craters & Rubble
   private readonly explosions: ExplosionSlot[] = [];
@@ -403,6 +438,7 @@ export class VfxLayer {
       uniforms: {
         uCamRight: { value: new THREE.Vector3(1, 0, 0) },
         uCamUp: { value: new THREE.Vector3(0, 1, 0) },
+        uOpacity: { value: 1.0 },
       },
       vertexShader: /* glsl */ `
         attribute vec3 aWorldPos;
@@ -428,12 +464,14 @@ export class VfxLayer {
         }
       `,
       fragmentShader: /* glsl */ `
+        uniform float uOpacity;
         varying vec2 vUv;
         varying float vRatio;
         varying float vMode;
         varying vec3 vCustomColor;
         varying vec2 vBarSize;
         void main() {
+          if (uOpacity <= 0.01) discard;
           // Uniform world-space 4-sided border thickness (identical on left/right/top/bottom regardless of aspect!)
           float borderW = clamp(vBarSize.y * 0.14, 0.032, 0.052);
           float bx = min(0.25, borderW / max(vBarSize.x, 0.001));
@@ -443,20 +481,20 @@ export class VfxLayer {
           // Mode < -0.5: High-contrast Empty-Ammo Reload Warning Bar (uniform white border + diagonal amber/black stripes)
           if (vMode < -0.5) {
             if (inBorder) {
-              gl_FragColor = vec4(1.0, 1.0, 1.0, 0.98);
+              gl_FragColor = vec4(1.0, 1.0, 1.0, 0.98 * uOpacity);
               return;
             }
             float stripe = step(0.5, fract((vUv.x * 5.0 + vUv.y * 1.2)));
             vec3 col = mix(vec3(0.08, 0.10, 0.14), vec3(1.0, 0.78, 0.12), stripe);
-            gl_FragColor = vec4(col, 0.98);
+            gl_FragColor = vec4(col, 0.98 * uOpacity);
             return;
           }
           // Uniform dark crisp 4-sided border (subtle warm gold highlight rim when vMode ~ 0.25 = "your own unit" in multi-player teams)
           if (inBorder) {
             if (vMode > 0.12 && vMode < 0.4) {
-              gl_FragColor = vec4(1.0, 0.86, 0.34, 0.98);
+              gl_FragColor = vec4(1.0, 0.86, 0.34, 0.98 * uOpacity);
             } else {
-              gl_FragColor = vec4(0.04, 0.06, 0.10, 0.96);
+              gl_FragColor = vec4(0.04, 0.06, 0.10, 0.96 * uOpacity);
             }
             return;
           }
@@ -469,18 +507,18 @@ export class VfxLayer {
             float divHalf = min(0.18, (borderW * 0.5) / max(segWorldW, 0.001));
             float cellPos = fract(innerX * segs);
             if (cellPos < divHalf || cellPos > 1.0 - divHalf) {
-              gl_FragColor = vec4(0.04, 0.06, 0.10, 0.96);
+              gl_FragColor = vec4(0.04, 0.06, 0.10, 0.96 * uOpacity);
               return;
             }
             if (innerX > vRatio) {
-              gl_FragColor = vec4(0.11, 0.15, 0.21, 0.88);
+              gl_FragColor = vec4(0.11, 0.15, 0.21, 0.88 * uOpacity);
               return;
             }
-            gl_FragColor = vec4(vCustomColor, 0.99);
+            gl_FragColor = vec4(vCustomColor, 0.99 * uOpacity);
             return;
           }
           if (innerX > vRatio) {
-            gl_FragColor = vec4(0.12, 0.16, 0.22, 0.82);
+            gl_FragColor = vec4(0.12, 0.16, 0.22, 0.82 * uOpacity);
             return;
           }
           vec3 fillCol;
@@ -496,7 +534,7 @@ export class VfxLayer {
               ? vec3(0.24, 0.88, 0.45)
               : (vRatio > 0.28 ? vec3(0.96, 0.72, 0.18) : vec3(0.95, 0.24, 0.24));
           }
-          gl_FragColor = vec4(fillCol, 0.95);
+          gl_FragColor = vec4(fillCol, 0.95 * uOpacity);
         }
       `,
       transparent: true,
@@ -531,6 +569,7 @@ export class VfxLayer {
         uAtlas: { value: createGroupBadgeAtlas() },
         uCamRight: { value: new THREE.Vector3(1, 0, 0) },
         uCamUp: { value: new THREE.Vector3(0, 1, 0) },
+        uOpacity: { value: 1.0 },
       },
       vertexShader: /* glsl */ `
         attribute vec3 aWorldPos;
@@ -550,11 +589,13 @@ export class VfxLayer {
       `,
       fragmentShader: /* glsl */ `
         uniform sampler2D uAtlas;
+        uniform float uOpacity;
         varying vec2 vUv;
         void main() {
+          if (uOpacity <= 0.01) discard;
           vec4 tex = texture2D(uAtlas, vUv);
           if (tex.a < 0.08) discard;
-          gl_FragColor = tex;
+          gl_FragColor = vec4(tex.rgb, tex.a * uOpacity);
         }
       `,
       transparent: true,
@@ -1092,10 +1133,18 @@ export class VfxLayer {
     this.barCount++;
   }
 
+  public setBarsOpacity(opacity: number): void {
+    const clamped = Math.max(0, Math.min(1, opacity));
+    this.barsOpacity = clamped;
+    this.barMat.uniforms.uOpacity.value = clamped;
+    this.badgeMat.uniforms.uOpacity.value = clamped;
+  }
+
   public flushBars(camera: THREE.Camera): void {
-    this.barMesh.visible = this.barCount > 0;
-    this.badgeMesh.visible = this.badgeCount > 0;
-    if (this.barCount === 0 && this.badgeCount === 0) return;
+    const show = this.barsOpacity > 0.01;
+    this.barMesh.visible = show && this.barCount > 0;
+    this.badgeMesh.visible = show && this.badgeCount > 0;
+    if (!show || (this.barCount === 0 && this.badgeCount === 0)) return;
     camera.matrixWorld.extractBasis(this.camRight, this.camUp, this.pos3);
     if (this.barCount > 0) {
       this.barMat.uniforms.uCamRight.value.copy(this.camRight);

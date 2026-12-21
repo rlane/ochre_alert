@@ -192,6 +192,14 @@ interface DirectWasmSim {
     teamCount: number,
     botProfilesJson: string
   ): void;
+  start_skirmish_with_bots_sized?(
+    seed: number,
+    playerCount: number,
+    teamCount: number,
+    mapWidth: number,
+    mapHeight: number,
+    botProfilesJson: string
+  ): void;
 }
 
 export function getBuildingProductionOptions(kind: BuildingKind): readonly UnitKind[] {
@@ -527,7 +535,9 @@ export class SimBridge {
     unitCount = 2000,
     skirmishPlayers?: number,
     skirmishTeams?: number,
-    botProfiles?: readonly string[]
+    botProfiles?: readonly string[],
+    mapWidth?: number,
+    mapHeight?: number
   ): Promise<void> {
     this.detachExternalMode();
     this.disposeWasm();
@@ -551,7 +561,9 @@ export class SimBridge {
         isSkirmish,
         skirmishPlayers,
         skirmishTeams,
-        botProfiles
+        botProfiles,
+        mapWidth,
+        mapHeight
       );
       return;
     }
@@ -561,7 +573,9 @@ export class SimBridge {
       unitCount,
       skirmishPlayers,
       skirmishTeams,
-      botProfilesJson
+      botProfilesJson,
+      mapWidth,
+      mapHeight
     );
     if (workerOutcome === 'shared_ready') {
       return;
@@ -572,7 +586,9 @@ export class SimBridge {
         unitCount,
         skirmishPlayers,
         skirmishTeams,
-        botProfilesJson
+        botProfilesJson,
+        mapWidth,
+        mapHeight
       );
       if (ok) return;
     }
@@ -582,7 +598,9 @@ export class SimBridge {
       isSkirmish,
       skirmishPlayers,
       skirmishTeams,
-      botProfiles
+      botProfiles,
+      mapWidth,
+      mapHeight
     );
   }
 
@@ -640,12 +658,14 @@ export class SimBridge {
     skirmishMode = false,
     skirmishPlayers?: number,
     skirmishTeams?: number,
-    botProfiles?: readonly string[]
+    botProfiles?: readonly string[],
+    mapWidth?: number,
+    mapHeight?: number
   ): void {
     this.sourceMode = 'LOCAL_TYPED_ARRAY';
     this.parallelEnabled = false;
     this.statusReason = reason;
-    this.views = createLocalSnapshotViews(true);
+    this.views = createLocalSnapshotViews(true, mapWidth, mapHeight);
     this.mockSim = new MockTypedArraySim(this.views, skirmishMode);
     this.cachedMapFeatures = this.mockSim.getMapFeatures();
     if (skirmishMode && skirmishPlayers && skirmishTeams) {
@@ -671,7 +691,9 @@ export class SimBridge {
     unitCount: number,
     skirmishPlayers?: number,
     skirmishTeams?: number,
-    botProfilesJson?: string
+    botProfilesJson?: string,
+    mapWidth?: number,
+    mapHeight?: number
   ): Promise<'shared_ready' | 'use_main_thread_wasm' | 'fallback'> {
     if (typeof Worker === 'undefined') {
       return Promise.resolve('use_main_thread_wasm');
@@ -773,6 +795,8 @@ export class SimBridge {
           skirmishPlayers,
           skirmishTeams,
           botProfilesJson,
+          mapWidth,
+          mapHeight,
         });
       } catch {
         window.clearTimeout(timeout);
@@ -786,7 +810,9 @@ export class SimBridge {
     unitCount: number,
     skirmishPlayers?: number,
     skirmishTeams?: number,
-    botProfilesJson?: string
+    botProfilesJson?: string,
+    mapWidth?: number,
+    mapHeight?: number
   ): Promise<boolean> {
     try {
       const wasmModuleUrl = new URL('/wasm/rts_wasm.js', globalThis.location.origin).href;
@@ -799,7 +825,19 @@ export class SimBridge {
 
       let sim: DirectWasmSim;
       if (skirmishPlayers && skirmishTeams) {
-        if (botProfilesJson && typeof mod.SimBridge.new_skirmish_with_bots === 'function') {
+        if (
+          (mapWidth || mapHeight) &&
+          typeof mod.SimBridge.new_skirmish_with_bots_sized === 'function'
+        ) {
+          sim = mod.SimBridge.new_skirmish_with_bots_sized(
+            seed,
+            skirmishPlayers,
+            skirmishTeams,
+            mapWidth ?? 256,
+            mapHeight ?? 256,
+            botProfilesJson ?? '[]'
+          );
+        } else if (botProfilesJson && typeof mod.SimBridge.new_skirmish_with_bots === 'function') {
           sim = mod.SimBridge.new_skirmish_with_bots(
             seed,
             skirmishPlayers,
@@ -1792,7 +1830,7 @@ export class SimBridge {
     }
 
     // Path 3: boot fresh WASM (e.g. joining a subsequent multiplayer match after prior disposeWasm)
-    await this.init(seedU32, 0, safePlayers, safeTeams);
+    await this.init(seedU32, 0, safePlayers, safeTeams, undefined, mapWidth, mapHeight);
     if (
       (this.getMapWidth() !== mapWidth || this.getMapHeight() !== mapHeight || seed !== seedU32) &&
       (this.worker || this.directWasmSim)

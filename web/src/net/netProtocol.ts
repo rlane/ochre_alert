@@ -76,6 +76,51 @@ export const SUPPORTED_MAP_TYPES = [
   'Moated Town Island',
 ] as const;
 
+export type MapSizeId = 'small' | 'medium' | 'large' | 'huge';
+
+export interface MapSizeSpec {
+  id: MapSizeId;
+  label: string;
+  shortLabel: string;
+  width: number;
+  height: number;
+}
+
+export const SUPPORTED_MAP_SIZES: readonly MapSizeSpec[] = [
+  { id: 'small', label: 'Small · 192×192', shortLabel: 'Small (192×192)', width: 192, height: 192 },
+  { id: 'medium', label: 'Medium · 256×256', shortLabel: 'Medium (256×256)', width: 256, height: 256 },
+  { id: 'large', label: 'Large · 320×320', shortLabel: 'Large (320×320)', width: 320, height: 320 },
+  { id: 'huge', label: 'Huge · 384×384', shortLabel: 'Huge (384×384)', width: 384, height: 384 },
+] as const;
+
+export function getMapSizeSpec(size?: string): MapSizeSpec {
+  return SUPPORTED_MAP_SIZES.find((s) => s.id === size) ?? SUPPORTED_MAP_SIZES[1];
+}
+
+export function defaultMapSizeForPlayers(maxPlayers: number): MapSizeId {
+  if (maxPlayers <= 2) return 'small';
+  if (maxPlayers <= 8) return 'medium';
+  if (maxPlayers <= 16) return 'large';
+  return 'huge';
+}
+
+export function formatMapSizeBadge(
+  mapSize?: string,
+  mapWidth?: number,
+  mapHeight?: number
+): string {
+  if (mapSize) {
+    const spec = SUPPORTED_MAP_SIZES.find((s) => s.id === mapSize);
+    if (spec) return spec.label;
+  }
+  if (mapWidth && mapHeight) {
+    const byDims = SUPPORTED_MAP_SIZES.find((s) => s.width === mapWidth && s.height === mapHeight);
+    if (byDims) return byDims.label;
+    return `${mapWidth}×${mapHeight}`;
+  }
+  return SUPPORTED_MAP_SIZES[1].label;
+}
+
 export interface LobbyListEntry {
   match_id: number;
   match_name: string;
@@ -85,6 +130,9 @@ export interface LobbyListEntry {
   max_players: number;
   team_count: number;
   map_type: string;
+  map_size?: MapSizeId;
+  map_width?: number;
+  map_height?: number;
   in_progress: boolean;
 }
 
@@ -125,6 +173,9 @@ export interface LobbyDetailMessage {
   map_seed: number;
   team_count: number;
   map_type: string;
+  map_size?: MapSizeId;
+  map_width?: number;
+  map_height?: number;
   max_players: number;
   slots: LobbyDetailSlot[];
   spectators: LobbyHumanInfo[];
@@ -152,6 +203,9 @@ export interface MatchSessionMessage {
   is_spectator: boolean;
   map_seed: number;
   map_type: string;
+  map_size?: MapSizeId;
+  map_width?: number;
+  map_height?: number;
   reconnect_token: string;
 }
 
@@ -172,6 +226,7 @@ export type ClientLobbyJsonMessage =
       map_seed?: number;
       team_count?: number;
       map_type?: string;
+      map_size?: MapSizeId;
     }
   | { type: 'join_lobby'; match_id: number; commander_name: string }
   | {
@@ -186,6 +241,7 @@ export type ClientLobbyJsonMessage =
       map_seed?: number;
       team_count?: number;
       map_type?: string;
+      map_size?: MapSizeId;
       match_name?: string;
     }
   | { type: 'assign_slot'; slot_index: number; occupant: AssignSlotTarget }

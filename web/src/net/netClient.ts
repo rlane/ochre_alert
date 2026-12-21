@@ -1,6 +1,7 @@
 import {
   ABI_VERSION,
   BUILDING_STRIDE_WORDS,
+  BuildingFlags,
   BuildingKind,
   BuildingWord,
   DEFAULT_MAP_HEIGHT,
@@ -132,6 +133,110 @@ function lerpAngle(a: number, b: number, t: number): number {
   return a + diff * t;
 }
 
+function defaultBuildingFootprintSize(kind: BuildingKind): [number, number] {
+  switch (kind) {
+    case BuildingKind.Factory:
+      return [5, 5];
+    case BuildingKind.CivilianLarge:
+      return [5, 4];
+    case BuildingKind.CivilianSmall:
+      return [3, 3];
+    default:
+      return [4, 4];
+  }
+}
+
+function buildingCollisionHeight(kind: BuildingKind): number {
+  switch (kind) {
+    case BuildingKind.Factory:
+    case BuildingKind.OilDerrick:
+      return 6.0;
+    case BuildingKind.Barracks:
+    case BuildingKind.CivilianLarge:
+      return 5.0;
+    case BuildingKind.Helipad:
+    case BuildingKind.CivilianSmall:
+    default:
+      return 4.2;
+  }
+}
+
+/**
+ * Exact 2D swept segment-vs-AABB intersection returning earliest hit parameter `t` in `[0, 1]`,
+ * matching `rts-sim/src/combat.rs::seg_aabb_hit_2d`.
+ */
+function segAabbHit2D(
+  x0: number,
+  z0: number,
+  dx: number,
+  dz: number,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number
+): number | null {
+  let tMin = 0.0;
+  let tMax = 1.0;
+
+  if (Math.abs(dx) < 1e-6) {
+    if (x0 < minX || x0 > maxX) return null;
+  } else {
+    const inv = 1.0 / dx;
+    let t1 = (minX - x0) * inv;
+    let t2 = (maxX - x0) * inv;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return null;
+  }
+
+  if (Math.abs(dz) < 1e-6) {
+    if (z0 < minZ || z0 > maxZ) return null;
+  } else {
+    const inv = 1.0 / dz;
+    let t1 = (minZ - z0) * inv;
+    let t2 = (maxZ - z0) * inv;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return null;
+  }
+
+  return tMin >= 0.0 && tMin <= 1.0 ? tMin : null;
+}
+
+function pointToSegDistSq2D(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number
+): number {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const len2 = dx * dx + dz * dz;
+  if (len2 < 1e-6) {
+    const ex = px - ax;
+    const ez = pz - az;
+    return ex * ex + ez * ez;
+  }
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / len2));
+  const cx = ax + dx * t;
+  const cz = az + dz * t;
+  const ex = px - cx;
+  const ez = pz - cz;
+  return ex * ex + ez * ez;
+}
+
 interface ActiveBallistic {
   kind: number;
   teamId: number;
@@ -216,6 +321,7 @@ export class NetClient implements ExternalCommandSink {
   private lastMatchPlayers: LobbyPlayerSlot[] = [];
   private avgDeltaIntervalMs = 65;
   private lastDeltaArrivalMs = 0;
+  private lastStepWallMs = 0;
 
   constructor(callbacks: NetClientCallbacks = {}) {
     this.callbacks = callbacks;
@@ -630,19 +736,112 @@ export class NetClient implements ExternalCommandSink {
     this.sendRaw(w.finish());
   }
 
+  /**
+   * Cleanly resets render-interpolation clocks and drains stale queued ballistics after a
+   * browser tab switch or >250 ms main-thread pause so newly fired Bazookas and Tank shells
+   * never disappear midair or drift out of sync with authoritative server snapshots.
+   */
+  public resetInterpolationAfterPause(): void {
+    const now = performance.now();
+    this.activeBallistics.length = 0;
+    this.activeShots.length = 0;
+    this.lastDeltaArrivalMs = 0;
+    this.avgDeltaIntervalMs = 65;
+    this.lastStepWallMs = now;
+    for (const slot of this.units.values()) {
+      const u = slot.cur;
+      slot.prevX = u.x;
+      slot.prevY = u.y;
+      slot.prevZ = u.z;
+      slot.prevHull = u.hullHeading;
+      slot.prevTurret = u.turretHeading;
+      slot.renderX = u.x;
+      slot.renderY = u.y;
+      slot.renderZ = u.z;
+      slot.renderHull = u.hullHeading;
+      slot.renderTurret = u.turretHeading;
+      slot.lastUpdateMs = now;
+      slot.interpDurMs = 65;
+    }
+    this.views.headerU32[HeaderWord.ProjectileCount] = 0;
+  }
+
+  private sampleTerrainHeight(x: number, z: number): number {
+    const w = this.views.headerU32[HeaderWord.MapWidth] || DEFAULT_MAP_WIDTH;
+    const h = this.views.headerU32[HeaderWord.MapHeight] || DEFAULT_MAP_HEIGHT;
+    const heights = this.views.terrainHeights;
+    if (w <= 0 || h <= 0 || heights.length < w * h) return 0;
+    const cx = Math.max(0, Math.min(w - 1, x));
+    const cz = Math.max(0, Math.min(h - 1, z));
+    const x0 = Math.floor(cx);
+    const z0 = Math.floor(cz);
+    const x1 = Math.min(w - 1, x0 + 1);
+    const z1 = Math.min(h - 1, z0 + 1);
+    const fx = cx - x0;
+    const fz = cz - z0;
+    const h00 = heights[z0 * w + x0] ?? 0;
+    const h10 = heights[z0 * w + x1] ?? h00;
+    const h01 = heights[z1 * w + x0] ?? h00;
+    const h11 = heights[z1 * w + x1] ?? h00;
+    const hx0 = h00 + (h10 - h00) * fx;
+    const hx1 = h01 + (h11 - h01) * fx;
+    return hx0 + (hx1 - hx0) * fz;
+  }
+
+  private doesBallisticHitBuilding(
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number
+  ): boolean {
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    const dy = y1 - y0;
+    const minSegX = Math.min(x0, x1) - 4.0;
+    const maxSegX = Math.max(x0, x1) + 4.0;
+    const minSegZ = Math.min(z0, z1) - 4.0;
+    const maxSegZ = Math.max(z0, z1) + 4.0;
+    for (const b of this.buildings.values()) {
+      if (
+        (b.flags & BuildingFlags.Alive) === 0 ||
+        (b.flags & BuildingFlags.Ruined) !== 0
+      ) {
+        continue;
+      }
+      if (b.x < minSegX || b.x > maxSegX || b.z < minSegZ || b.z > maxSegZ) {
+        continue;
+      }
+      const [defX, defZ] = defaultBuildingFootprintSize(b.kind);
+      const hx = (b.fpX > 0 ? b.fpX : defX) * 0.5 + 0.12;
+      const hz = (b.fpZ > 0 ? b.fpZ : defZ) * 0.5 + 0.12;
+      const t = segAabbHit2D(x0, z0, dx, dz, b.x - hx, b.x + hx, b.z - hz, b.z + hz);
+      if (t !== null) {
+        const hitY = y0 + dy * t;
+        if (hitY <= b.y + buildingCollisionHeight(b.kind)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   public sendLobbyConfig(
     mapSeed: number,
     teamCount: number,
     aiBackfill: boolean,
     startMatch: boolean,
     maxPlayers = 32,
-    aiProfile = 'standard'
+    aiProfile = 'standard',
+    mapWidth = DEFAULT_MAP_WIDTH,
+    mapHeight = DEFAULT_MAP_HEIGHT
   ): void {
     const w = new BinaryWriter(96);
     w.writeU8(ClientOpcode.LobbyConfig);
     w.writeU64(BigInt(mapSeed >>> 0));
-    w.writeU16(DEFAULT_MAP_WIDTH);
-    w.writeU16(DEFAULT_MAP_HEIGHT);
+    w.writeU16(mapWidth);
+    w.writeU16(mapHeight);
     w.writeU8(teamCount);
     w.writeU8(maxPlayers);
     w.writeU16(0); // auto-scale unit cap
@@ -1337,13 +1536,25 @@ export class NetClient implements ExternalCommandSink {
     }
 
     const now = performance.now();
-    if (this.lastDeltaArrivalMs > 0) {
-      const dtArrival = now - this.lastDeltaArrivalMs;
-      if (dtArrival > 5 && dtArrival < 400) {
-        this.avgDeltaIntervalMs = this.avgDeltaIntervalMs * 0.8 + dtArrival * 0.2;
+    // Detect background tab / render-loop pause bursts so queued deltas never poison
+    // interpolation intervals, unit poses, or stale ballistic lists!
+    const isCatchupBurst =
+      (typeof document !== 'undefined' && document.hidden) ||
+      (this.lastStepWallMs > 0 && now - this.lastStepWallMs > 250);
+    if (isCatchupBurst) {
+      this.activeBallistics.length = 0;
+      this.activeShots.length = 0;
+      this.lastDeltaArrivalMs = 0;
+      this.avgDeltaIntervalMs = 65;
+    } else {
+      if (this.lastDeltaArrivalMs > 0) {
+        const dtArrival = now - this.lastDeltaArrivalMs;
+        if (dtArrival > 5 && dtArrival < 400) {
+          this.avgDeltaIntervalMs = this.avgDeltaIntervalMs * 0.8 + dtArrival * 0.2;
+        }
       }
+      this.lastDeltaArrivalMs = now;
     }
-    this.lastDeltaArrivalMs = now;
     const adaptiveInterpMs = Math.max(55, Math.min(130, this.avgDeltaIntervalMs * 1.15));
 
     // 4. Units created / updated / destroyed
@@ -1401,12 +1612,28 @@ export class NetClient implements ExternalCommandSink {
       if (mask & 0x80) rockets = r.readU8();
 
       if (slot && u) {
-        // Blend smoothly from currently rendered pose (eliminates jitter snaps / rubber-banding!)
-        slot.prevX = slot.renderX;
-        slot.prevY = slot.renderY;
-        slot.prevZ = slot.renderZ;
-        slot.prevHull = slot.renderHull;
-        slot.prevTurret = slot.renderTurret;
+        const jumpD2 =
+          (nx - slot.renderX) * (nx - slot.renderX) + (nz - slot.renderZ) * (nz - slot.renderZ);
+        if (isCatchupBurst || jumpD2 > 36.0) {
+          // Snap cleanly while hidden / catching up / large teleport so units never streak
+          slot.prevX = nx;
+          slot.prevY = ny;
+          slot.prevZ = nz;
+          slot.prevHull = hull;
+          slot.prevTurret = turret;
+          slot.renderX = nx;
+          slot.renderY = ny;
+          slot.renderZ = nz;
+          slot.renderHull = hull;
+          slot.renderTurret = turret;
+        } else {
+          // Blend smoothly from currently rendered pose (eliminates jitter snaps / rubber-banding!)
+          slot.prevX = slot.renderX;
+          slot.prevY = slot.renderY;
+          slot.prevZ = slot.renderZ;
+          slot.prevHull = slot.renderHull;
+          slot.prevTurret = slot.renderTurret;
+        }
         u.x = nx;
         u.y = ny;
         u.z = nz;
@@ -1531,6 +1758,7 @@ export class NetClient implements ExternalCommandSink {
         vy: dequantizeBallisticVel(r.readI16()),
         vz: dequantizeBallisticVel(r.readI16()),
       };
+      if (isCatchupBurst) continue;
       this.activeBallistics.push({
         kind: ev.kind,
         teamId: ev.teamId,
@@ -1544,7 +1772,7 @@ export class NetClient implements ExternalCommandSink {
         vy: ev.vy,
         vz: ev.vz,
         age: 0,
-        maxAge: 2.0,
+        maxAge: 3.5,
       });
       if (this.activeBallistics.length > 256) this.activeBallistics.shift();
     }
@@ -1559,21 +1787,36 @@ export class NetClient implements ExternalCommandSink {
         radius: r.readU8() / 16.0,
         flags: r.readU8(),
       };
-      // Prune the matching client-stepped ballistic near this impact so shells never fly past explosions
-      let bestIdx = -1;
-      let bestD2 = 25.0; // within 5.0 tiles
-      for (let j = 0; j < this.activeBallistics.length; j++) {
-        const b = this.activeBallistics[j];
-        const dx = b.x - imp.x;
-        const dz = b.z - imp.z;
-        const d2 = dx * dx + dz * dz;
-        if (d2 < bestD2) {
-          bestD2 = d2;
-          bestIdx = j;
+      if (!isCatchupBurst) {
+        // Prune the matching client-stepped ballistic near this impact:
+        // prefer exact projectile kind match first (so a Tank explosion near firing Infantry
+        // NEVER prunes a newly launched Bazooka midair!), checking distance to swept segment.
+        let bestIdx = -1;
+        let bestD2 = 25.0; // within 5.0 tiles for same-kind match
+        for (let j = 0; j < this.activeBallistics.length; j++) {
+          const b = this.activeBallistics[j];
+          if (b.kind !== imp.kind) continue;
+          const d2 = pointToSegDistSq2D(imp.x, imp.z, b.prevX, b.prevZ, b.x, b.z);
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestIdx = j;
+          }
         }
-      }
-      if (bestIdx >= 0) {
-        this.activeBallistics.splice(bestIdx, 1);
+        if (bestIdx < 0) {
+          let fallbackD2 = 6.25; // tighter 2.5-tile fallback only for in-flight older projectiles
+          for (let j = 0; j < this.activeBallistics.length; j++) {
+            const b = this.activeBallistics[j];
+            if (b.age < 0.08) continue;
+            const d2 = pointToSegDistSq2D(imp.x, imp.z, b.prevX, b.prevZ, b.x, b.z);
+            if (d2 < fallbackD2) {
+              fallbackD2 = d2;
+              bestIdx = j;
+            }
+          }
+        }
+        if (bestIdx >= 0) {
+          this.activeBallistics.splice(bestIdx, 1);
+        }
       }
       this.callbacks.onImpact?.(imp);
     }
@@ -1622,6 +1865,12 @@ export class NetClient implements ExternalCommandSink {
    */
   public stepInterpolation(dt: number): void {
     const now = performance.now();
+    const wallGapMs = this.lastStepWallMs > 0 ? now - this.lastStepWallMs : 0;
+    if (wallGapMs > 250 || dt > 0.25) {
+      this.resetInterpolationAfterPause();
+    } else {
+      this.lastStepWallMs = now;
+    }
     const uf32 = this.views.unitsF32;
     const uu32 = this.views.unitsU32;
 
@@ -1681,7 +1930,9 @@ export class NetClient implements ExternalCommandSink {
       uu32[base + UnitWord.EntityId] = u.entityId;
       uu32[base + UnitWord.MetaPacked] = packU8x4(u.kind, u.teamId, u.ownerId, u.rockets);
       const selBit = this.selectedIds.has(u.entityId) ? UnitFlags.Selected : 0;
-      uu32[base + UnitWord.Flags] = u.flags | UnitFlags.Alive | selBit;
+      // Unpack MP wire suppression bit (`0x0100`) to canonical ABI v2 `UnitFlags.Suppressed` (`0x10000`)
+      const suppressedBit = (u.flags & 0x0100) !== 0 ? UnitFlags.Suppressed : 0;
+      uu32[base + UnitWord.Flags] = (u.flags & ~0x0100) | UnitFlags.Alive | selBit | suppressedBit;
       uu32[base + UnitWord.HpPacked] = packU16x2(u.hp, u.maxHp);
       uIdx++;
     }
@@ -1750,20 +2001,35 @@ export class NetClient implements ExternalCommandSink {
     }
 
     const stepDt = Math.max(0, Math.min(dt, 0.05));
+    const mapW = this.views.headerU32[HeaderWord.MapWidth] || DEFAULT_MAP_WIDTH;
+    const mapH = this.views.headerU32[HeaderWord.MapHeight] || DEFAULT_MAP_HEIGHT;
     for (let i = this.activeBallistics.length - 1; i >= 0; i--) {
       const b = this.activeBallistics[i];
       b.age += stepDt;
       b.prevX = b.x;
       b.prevY = b.y;
       b.prevZ = b.z;
-      b.x += b.vx * stepDt;
-      b.y += b.vy * stepDt;
-      b.z += b.vz * stepDt;
       // Match sim (`combat.rs`): ONLY TankShell has gravity (18.0 m/s^2); Bazooka & HeliRocket fly straight!
       if (b.kind === ProjectileKind.TankShell) {
         b.vy -= 18.0 * stepDt;
       }
-      if (b.age >= b.maxAge || b.y < -0.5) {
+      b.x += b.vx * stepDt;
+      b.y += b.vy * stepDt;
+      b.z += b.vz * stepDt;
+
+      const outOfBounds = b.x < 0 || b.x > mapW || b.z < 0 || b.z > mapH;
+      const groundY = this.sampleTerrainHeight(b.x, b.z);
+      const hitGround =
+        b.kind === ProjectileKind.TankShell
+          ? b.y <= groundY
+          : b.y < -0.5 || (b.age > 0.08 && b.y <= groundY - 0.15);
+      // Test TankShell swept segment collision against all alive non-ruined buildings so MP shells
+      // ALWAYS vanish cleanly at building walls instead of flying through structures!
+      const hitBuilding =
+        b.kind === ProjectileKind.TankShell &&
+        this.doesBallisticHitBuilding(b.prevX, b.prevY, b.prevZ, b.x, b.y, b.z);
+
+      if (b.age >= b.maxAge || outOfBounds || hitGround || hitBuilding) {
         this.activeBallistics.splice(i, 1);
         continue;
       }

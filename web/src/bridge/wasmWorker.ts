@@ -20,6 +20,8 @@ export type WorkerInboundMessage =
       skirmishPlayers?: number;
       skirmishTeams?: number;
       botProfilesJson?: string;
+      mapWidth?: number;
+      mapHeight?: number;
     }
   | { type: 'load_scenario'; reqId: number; name: string }
   | { type: 'load_checkpoint'; reqId: number; bytes: Uint8Array }
@@ -159,6 +161,14 @@ interface WasmSimBridgeInstance {
     teamCount: number,
     botProfilesJson: string
   ): void;
+  start_skirmish_with_bots_sized?(
+    seed: number,
+    playerCount: number,
+    teamCount: number,
+    mapWidth: number,
+    mapHeight: number,
+    botProfilesJson: string
+  ): void;
 }
 
 function readPointers(
@@ -246,6 +256,18 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
       let sim: WasmSimBridgeInstance;
       if (data.skirmishPlayers && data.skirmishTeams) {
         if (
+          (data.mapWidth || data.mapHeight) &&
+          typeof mod.SimBridge.new_skirmish_with_bots_sized === 'function'
+        ) {
+          sim = mod.SimBridge.new_skirmish_with_bots_sized(
+            data.seed,
+            data.skirmishPlayers,
+            data.skirmishTeams,
+            data.mapWidth ?? 256,
+            data.mapHeight ?? 256,
+            data.botProfilesJson ?? '[]'
+          );
+        } else if (
           data.botProfilesJson &&
           typeof mod.SimBridge.new_skirmish_with_bots === 'function'
         ) {

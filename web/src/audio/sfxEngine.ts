@@ -50,6 +50,9 @@ export class SfxEngine {
   private camX = 128;
   private camZ = 128;
   private frustumHalfH = 24;
+  private camWorldX = 128;
+  private camWorldY = 34;
+  private camWorldZ = 128;
 
   private readonly voiceEnds = new Float64Array(MAX_VOICES);
   private readonly lastPlayedMs: Record<SfxKind, number> = {
@@ -144,10 +147,20 @@ export class SfxEngine {
     }
   }
 
-  public updateListener(camX: number, camZ: number, frustumHalfH: number): void {
+  public updateListener(
+    camX: number,
+    camZ: number,
+    frustumHalfH: number,
+    camWorldX?: number,
+    camWorldY?: number,
+    camWorldZ?: number
+  ): void {
     this.camX = camX;
     this.camZ = camZ;
     this.frustumHalfH = frustumHalfH;
+    this.camWorldX = camWorldX ?? camX;
+    this.camWorldY = camWorldY ?? Math.max(10, frustumHalfH * 1.45);
+    this.camWorldZ = camWorldZ ?? camZ;
   }
 
   private unlock(): void {
@@ -222,6 +235,36 @@ export class SfxEngine {
     const zoomNorm = Math.max(0, Math.min(1, (this.frustumHalfH - 22) / 110));
     const zoomAtten = 1.0 - zoomNorm * 0.72;
     return distAtten * zoomAtten;
+  }
+
+  /**
+   * Computes camera-distance lowpass muffling cutoff (Hz) combining horizontal world distance
+   * from the shooter `(wx, wz)` AND effective camera zoom height (`frustumHalfH * 1.45`):
+   * close-up tactical combat stays punchy (~3600 Hz) and smoothly rolls down to ~500 Hz
+   * when far off-center or zoomed out toward strategic altitude.
+   */
+  private computeDistanceMuffleHz(wx: number, wz: number): number {
+    const dx = wx - this.camX;
+    const dz = wz - this.camZ;
+    const zoomHeight = Math.max(8, this.frustumHalfH * 1.45);
+    // Blend effective camera altitude with slight 3D camera world bias so both pan & zoom muffle cleanly
+    const camAlt = Math.min(220, Math.max(zoomHeight, this.camWorldY * 0.12 + zoomHeight * 0.88));
+    const worldDx = wx - (this.camX * 0.85 + this.camWorldX * 0.15);
+    const worldDz = wz - (this.camZ * 0.85 + this.camWorldZ * 0.15);
+    const horiz = Math.hypot(dx, dz) * 0.85 + Math.hypot(worldDx, worldDz) * 0.15;
+    const dist3D = Math.hypot(horiz, camAlt);
+    const t = Math.max(0, Math.min(1, (dist3D - 14) / 122));
+    return 3600 * Math.pow(500 / 3600, t);
+  }
+
+  private createDistanceMuffleNode(startSec: number, wx: number, wz: number): BiquadFilterNode {
+    const ctx = this.ctx!;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(this.computeDistanceMuffleHz(wx, wz), startSec);
+    lp.Q.value = 0.72;
+    lp.connect(this.masterGain!);
+    return lp;
   }
 
   public playUi(kind: 'orderConfirm' | 'unitReady' | 'ping'): void {
@@ -310,27 +353,45 @@ export class SfxEngine {
     try {
       switch (kind) {
         case 'rifle': {
-          // Layered realistic rifle/MG gunshot: supersonic crack + full-bodied blast + low-mid punch + outdoor tail
+          // Lower-frequency, deep punchy rifle/MG report routed through camera-distance lowpass muffling
           const pitchVar = 0.88 + Math.random() * 0.24;
           const decayVar = 0.86 + Math.random() * 0.28;
-          this.playNoiseBurst(t, 0.022 * decayVar, 3100 * pitchVar, 'highpass', gain * 0.34);
-          this.playNoiseBurst(t, 0.088 * decayVar, 1280 * pitchVar, 'lowpass', gain * 0.44);
-          this.playTone(t, 220 * pitchVar, 54, 0.058 * decayVar, gain * 0.3, 'triangle');
-          this.playNoiseBurst(t + 0.014, 0.135 * decayVar, 680 * pitchVar, 'bandpass', gain * 0.15);
+          const muffle = this.createDistanceMuffleNode(t, wx, wz);
+          // Lower crack formant (warm mid-band snap instead of harsh tinny highpass)
+          this.playNoiseBurst(t, 0.021 * decayVar, 1320 * pitchVar, 'bandpass', gain * 0.28, muffle);
+          // Full-bodied low-mid muzzle blast
+          this.playNoiseBurst(t, 0.095 * decayVar, 760 * pitchVar, 'lowpass', gain * 0.5, muffle);
+          // Deep chesty low-mid punch
+          this.playTone(t, 152 * pitchVar, 40, 0.068 * decayVar, gain * 0.38, 'triangle', muffle);
+          // Warm outdoor low-mid echo tail
+          this.playNoiseBurst(
+            t + 0.015,
+            0.142 * decayVar,
+            440 * pitchVar,
+            'bandpass',
+            gain * 0.18,
+            muffle
+          );
           break;
         }
-        case 'tankCannon':
-          this.playTone(t, 145, 34, 0.24, gain * 0.52, 'sine');
-          this.playNoiseBurst(t, 0.16, 620, 'lowpass', gain * 0.36);
+        case 'tankCannon': {
+          const muffle = this.createDistanceMuffleNode(t, wx, wz);
+          this.playTone(t, 138, 32, 0.24, gain * 0.54, 'sine', muffle);
+          this.playNoiseBurst(t, 0.17, 560, 'lowpass', gain * 0.38, muffle);
           break;
-        case 'rocket':
-          this.playNoiseBurst(t, 0.21, 1450, 'bandpass', gain * 0.26);
-          this.playTone(t, 280, 520, 0.14, gain * 0.08, 'sawtooth');
+        }
+        case 'rocket': {
+          const muffle = this.createDistanceMuffleNode(t, wx, wz);
+          this.playNoiseBurst(t, 0.21, 1280, 'bandpass', gain * 0.26, muffle);
+          this.playTone(t, 260, 480, 0.14, gain * 0.08, 'sawtooth', muffle);
           break;
-        case 'explosion':
-          this.playTone(t, 110, 26, 0.36, gain * 0.58, 'sine');
-          this.playNoiseBurst(t, 0.34, 420, 'lowpass', gain * 0.44);
+        }
+        case 'explosion': {
+          const muffle = this.createDistanceMuffleNode(t, wx, wz);
+          this.playTone(t, 110, 26, 0.36, gain * 0.58, 'sine', muffle);
+          this.playNoiseBurst(t, 0.34, 420, 'lowpass', gain * 0.44, muffle);
           break;
+        }
         case 'collapse':
           this.playTone(t, 84, 22, 0.56, gain * 0.62, 'sine');
           this.playNoiseBurst(t, 0.52, 320, 'lowpass', gain * 0.48);
@@ -358,7 +419,8 @@ export class SfxEngine {
     freqEnd: number,
     durationSec: number,
     vol: number,
-    wave: OscillatorType
+    wave: OscillatorType,
+    dest: AudioNode = this.masterGain!
   ): void {
     const ctx = this.ctx!;
     const osc = ctx.createOscillator();
@@ -371,7 +433,7 @@ export class SfxEngine {
     g.gain.setValueAtTime(Math.max(0.0001, vol), startSec);
     g.gain.exponentialRampToValueAtTime(0.0001, startSec + durationSec);
     osc.connect(g);
-    g.connect(this.masterGain!);
+    g.connect(dest);
     osc.start(startSec);
     osc.stop(startSec + durationSec + 0.01);
   }
@@ -381,7 +443,8 @@ export class SfxEngine {
     durationSec: number,
     cutoffHz: number,
     filterType: BiquadFilterType,
-    vol: number
+    vol: number,
+    dest: AudioNode = this.masterGain!
   ): void {
     const ctx = this.ctx!;
     const src = ctx.createBufferSource();
@@ -398,7 +461,7 @@ export class SfxEngine {
 
     src.connect(filter);
     filter.connect(g);
-    g.connect(this.masterGain!);
+    g.connect(dest);
     src.start(startSec, Math.random() * 0.35, durationSec + 0.01);
   }
 }

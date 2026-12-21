@@ -11,8 +11,8 @@ export class StrategicIsoCamera {
   public readonly camera: THREE.OrthographicCamera;
 
   // Map dimensions
-  public readonly mapWidth: number;
-  public readonly mapHeight: number;
+  public mapWidth: number;
+  public mapHeight: number;
 
   // Ground focus target (world X, Z)
   public targetX: number;
@@ -24,7 +24,7 @@ export class StrategicIsoCamera {
   public frustumHalfH = 22;
   public desiredFrustumHalfH = 22;
   public readonly minFrustumHalfH = 8.5;
-  public readonly maxFrustumHalfH = 152;
+  public maxFrustumHalfH = 152;
 
   // Fixed isometric direction vector: 45 deg azimuth, classic 2:1 dimetric pitch (~35.264 deg)
   private readonly isoOffsetDir = new THREE.Vector3(1, Math.SQRT2 * 0.82, 1).normalize();
@@ -48,6 +48,7 @@ export class StrategicIsoCamera {
   constructor(mapWidth: number, mapHeight: number, width: number, height: number) {
     this.mapWidth = mapWidth;
     this.mapHeight = mapHeight;
+    this.maxFrustumHalfH = Math.max(120, Math.round(Math.max(mapWidth, mapHeight) * 0.6));
     // Start centered right on the dramatic central bridgehead skirmish!
     this.targetX = mapWidth * 0.5;
     this.targetZ = mapHeight * 0.45;
@@ -67,6 +68,16 @@ export class StrategicIsoCamera {
       900
     );
 
+    this.syncCameraTransform();
+  }
+
+  public setMapSize(mapWidth: number, mapHeight: number): void {
+    this.mapWidth = mapWidth;
+    this.mapHeight = mapHeight;
+    this.maxFrustumHalfH = Math.max(120, Math.round(Math.max(mapWidth, mapHeight) * 0.6));
+    this.frustumHalfH = Math.min(this.frustumHalfH, this.maxFrustumHalfH);
+    this.desiredFrustumHalfH = Math.min(this.desiredFrustumHalfH, this.maxFrustumHalfH);
+    this.clampTargets();
     this.syncCameraTransform();
   }
 
@@ -91,11 +102,12 @@ export class StrategicIsoCamera {
   }
 
   /**
-   * Returns 0.0 (pure 3D tactical) to 1.0 (full strategic icons) crossfade factor.
+   * Returns 0.0 (pure 3D tactical) to 1.0 (full strategic icons) smoothstep cross-fade factor
+   * across `frustumHalfH` 52 -> 80 (eliminates abrupt binary visibility popping).
    */
   public getIconBlend(): number {
-    const t = (this.frustumHalfH - 28) / (68 - 28);
-    return Math.max(0, Math.min(1, t));
+    const t = Math.max(0, Math.min(1, (this.frustumHalfH - 52) / (80 - 52)));
+    return t * t * (3 - 2 * t);
   }
 
   /**

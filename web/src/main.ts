@@ -126,7 +126,9 @@ declare global {
         seed?: number,
         playerCount?: number,
         teamCount?: number,
-        botProfiles?: string[]
+        botProfiles?: string[],
+        mapWidth?: number,
+        mapHeight?: number
       ) => Promise<void>;
       startBenchmarkDemo: (seed?: number, unitCount?: number) => Promise<void>;
       getAiCatalog: () => AiProfileInfo[];
@@ -222,6 +224,8 @@ declare global {
         parallelEnabled: boolean;
         localPlayerId: number;
         localTeamId: number;
+        mapWidth: number;
+        mapHeight: number;
         unitCount: number;
         buildingCount: number;
         scrapCount: number;
@@ -390,6 +394,10 @@ async function bootstrap(): Promise<void> {
           (dt) => netClient.stepInterpolation(dt),
           start.isSpectator ? 'Spectating live server' : 'Connected to authoritative server'
         );
+        // Re-assert authoritative player/team IDs AFTER attachExternalMode so syncHudFromAbiV2()
+        // running during await prepareMultiplayerTerrain() can never clobber a Joiner back to 0!
+        sim.localPlayerId = start.localPlayerId;
+        sim.localTeamId = start.localTeamId;
         netClient.stepInterpolation(0);
         sceneRenderer.rebuildTerrain();
         if (!start.isSpectator) {
@@ -516,7 +524,9 @@ async function bootstrap(): Promise<void> {
     seed: number,
     playerCount: number,
     teamCount: number,
-    botProfiles?: readonly string[]
+    botProfiles?: readonly string[],
+    mapWidth?: number,
+    mapHeight?: number
   ) => {
     lobbyModal.close();
     netClient.disconnect(true);
@@ -528,7 +538,7 @@ async function bootstrap(): Promise<void> {
     sceneRenderer.omniscientView = false;
     sceneRenderer.fowOverlay.enabled = true;
     input.clearControlGroups();
-    await sim.init(seed, 0, playerCount, teamCount, botProfiles);
+    await sim.init(seed, 0, playerCount, teamCount, botProfiles, mapWidth, mapHeight);
     sfx.setPaused(false);
     await sim.setPaused(false);
     lobbyModal.setAiCatalog(sim.getAiCatalog());
@@ -552,7 +562,7 @@ async function bootstrap(): Promise<void> {
     sfx.setPaused(false);
     await sim.setPaused(false);
     sceneRenderer.rebuildTerrain();
-    sceneRenderer.isoCamera.setZoomImmediate(22, 128, 115);
+    sceneRenderer.isoCamera.setZoomImmediate(22, sim.getMapWidth() * 0.5, sim.getMapHeight() * 0.45);
   };
 
   const loadScenarioByName = async (name: string): Promise<boolean> => {
@@ -734,7 +744,14 @@ async function bootstrap(): Promise<void> {
       if (cfg.isBenchmark) {
         void launchBenchmarkDemo(cfg.seed, cfg.benchmarkUnits);
       } else {
-        void launchSkirmishMatch(cfg.seed, cfg.playerCount, cfg.teamCount, cfg.botProfiles);
+        void launchSkirmishMatch(
+          cfg.seed,
+          cfg.playerCount,
+          cfg.teamCount,
+          cfg.botProfiles,
+          cfg.mapWidth,
+          cfg.mapHeight
+        );
       }
     },
     onEnsureServerConnected: (serverHost) => {
@@ -743,7 +760,7 @@ async function bootstrap(): Promise<void> {
     onStopServerAutoConnect: () => {
       netClient.stopLobbyAutoConnect();
     },
-    onCreateMatch: (matchName, maxPlayers, commanderName, mapSeed) => {
+    onCreateMatch: (matchName, maxPlayers, commanderName, mapSeed, mapSize) => {
       clearSavedMpSession();
       netClient.sendLobbyJson({
         type: 'create_match',
@@ -751,6 +768,7 @@ async function bootstrap(): Promise<void> {
         max_players: maxPlayers,
         commander_name: commanderName,
         map_seed: mapSeed,
+        map_size: mapSize,
       });
     },
     onJoinLobby: (matchId, commanderName) => {
@@ -1491,8 +1509,14 @@ async function bootstrap(): Promise<void> {
     },
     canPlaceBuilding: (gx: number, gz: number, kind: BuildingKind, teamId?: number) =>
       sim.canPlaceBuilding(gx, gz, kind, teamId ?? sim.localTeamId),
-    startSkirmish: (seed = 1337, playerCount = 2, teamCount = 2, botProfiles?: string[]) =>
-      launchSkirmishMatch(seed, playerCount, teamCount, botProfiles),
+    startSkirmish: (
+      seed = 1337,
+      playerCount = 2,
+      teamCount = 2,
+      botProfiles?: string[],
+      mapWidth?: number,
+      mapHeight?: number
+    ) => launchSkirmishMatch(seed, playerCount, teamCount, botProfiles, mapWidth, mapHeight),
     startBenchmarkDemo: (seed = 1337, unitCount = 2000) => launchBenchmarkDemo(seed, unitCount),
     getAiCatalog: () => sim.getAiCatalog(),
     getActiveBotProfiles: () => sim.getActiveBotProfiles(),
@@ -1614,6 +1638,8 @@ async function bootstrap(): Promise<void> {
       parallelEnabled: sim.isParallelEnabled,
       localPlayerId: sim.localPlayerId,
       localTeamId: sim.localTeamId,
+      mapWidth: sim.getMapWidth(),
+      mapHeight: sim.getMapHeight(),
       unitCount: sim.getUnitCount(),
       buildingCount: sim.getBuildingCount(),
       scrapCount: sim.getScrapCount(),
@@ -1645,14 +1671,17 @@ async function bootstrap(): Promise<void> {
 
   let prevOwnedUnitCap = sim.telemetry.unitCapUsed;
 
-  // Guard browser tab switches: discard accumulated transient VFX & suppress audio bursts while hidden/resuming
+  // Guard browser tab switches: discard accumulated transient VFX, reset MP interpolation clock,
+  // and suppress audio bursts while hidden/resuming
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       sfx.setTabHidden(true);
       sceneRenderer.discardAccumulatedVfx();
+      netClient.resetInterpolationAfterPause();
     } else {
       sfx.setTabHidden(false);
       sceneRenderer.discardAccumulatedVfx();
+      netClient.resetInterpolationAfterPause();
       prevTime = performance.now();
       lastRenderMs = 0;
       prevOwnedUnitCap = sim.telemetry.unitCapUsed;
@@ -1683,14 +1712,15 @@ async function bootstrap(): Promise<void> {
 
     const rawGapSec = (now - prevTime) * 0.001;
     let dt: number;
-    if (rawGapSec > 0.5) {
-      // Tab sleep or window freeze > 0.5s: drain accumulated transient VFX & silence audio burst
+    if (rawGapSec > 0.25) {
+      // Tab sleep or window freeze > 0.25s: drain accumulated transient VFX, reset MP interpolation clock & silence audio burst
       sceneRenderer.discardAccumulatedVfx();
+      netClient.resetInterpolationAfterPause();
       sfx.suppressBriefly(200);
       prevOwnedUnitCap = sim.telemetry.unitCapUsed;
       dt = 0.016;
     } else {
-      dt = Math.max(0, Math.min(rawGapSec, 0.1));
+      dt = Math.max(0, Math.min(rawGapSec, 0.05));
     }
     prevTime = now;
     lastRenderMs = now;

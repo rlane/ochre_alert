@@ -51,6 +51,7 @@ import { buildTerrainVisuals, type TerrainVisuals } from './terrainMesh';
 import {
   BADGE_HOLD_FIRE,
   BADGE_LOF_BLOCKED,
+  BADGE_SUPPRESSED,
   VfxLayer,
   type BuildGhostState,
   type CraterPlacement,
@@ -153,9 +154,18 @@ export class SceneRenderer {
   private readonly textures: ProceduralTextureSuite;
   private terrainVisuals: TerrainVisuals;
 
-  // 3D world groups for smooth LOD visibility toggling
+  // 3D world groups & materials for smooth continuous strategic-zoom cross-fade
   private readonly units3DGroup = new THREE.Group();
   private readonly buildings3DGroup = new THREE.Group();
+  private readonly unitMat: THREE.MeshPhongMaterial;
+  private readonly neutralMat: THREE.MeshPhongMaterial;
+  private readonly civMat: THREE.MeshPhongMaterial;
+  private readonly shadowMat: THREE.MeshBasicMaterial;
+  private readonly ammoMat: THREE.MeshBasicMaterial;
+  private readonly selRingMat: THREE.MeshBasicMaterial;
+  private readonly ownRingMat: THREE.MeshBasicMaterial;
+  private readonly autoRingMat: THREE.MeshBasicMaterial;
+  private readonly rangeRingMat: THREE.MeshBasicMaterial;
 
   // Single-draw-call GPU Instanced Tactical Icon Billboards
   private readonly iconMesh: THREE.Mesh;
@@ -342,6 +352,7 @@ export class SceneRenderer {
       shininess: 46,
       specular: new THREE.Color(0x7c828a),
     });
+    this.unitMat = unitMat;
     unitMat.onBeforeCompile = (shader) => {
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -371,6 +382,7 @@ attribute float aTeamMask;`
       shininess: 22,
       specular: new THREE.Color(0x3b4450),
     });
+    this.neutralMat = neutralMat;
     // Dedicated civilian building material (always uses instanceColor; never shares neutralMat with
     // non-instanceColor meshes so Three.js never thrashes USE_INSTANCING_COLOR across draw calls!)
     const civMat = new THREE.MeshPhongMaterial({
@@ -378,13 +390,16 @@ attribute float aTeamMask;`
       shininess: 18,
       specular: new THREE.Color(0x3b4450),
     });
+    this.civMat = civMat;
     const shadowMat = new THREE.MeshBasicMaterial({
       color: 0x05090e,
       transparent: true,
       opacity: 0.44,
       depthWrite: false,
     });
+    this.shadowMat = shadowMat;
     const ammoMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+    this.ammoMat = ammoMat;
     const selRingMat = new THREE.MeshBasicMaterial({
       color: SELECTION_COLOR,
       side: THREE.DoubleSide,
@@ -396,6 +411,7 @@ attribute float aTeamMask;`
       polygonOffsetFactor: -7,
       polygonOffsetUnits: -7,
     });
+    this.selRingMat = selRingMat;
 
     const makeInst = (
       geo: THREE.BufferGeometry,
@@ -453,6 +469,7 @@ attribute float aTeamMask;`
       polygonOffsetFactor: -6,
       polygonOffsetUnits: -6,
     });
+    this.ownRingMat = ownRingMat;
     this.ownUnitRingMesh = makeInst(ownRingGeo, ownRingMat, MAX_UNITS, false, false);
     this.ownUnitRingMesh.renderOrder = 13;
 
@@ -491,6 +508,7 @@ attribute float aTeamMask;`
       stencilZFail: THREE.KeepStencilOp,
       stencilZPass: THREE.ReplaceStencilOp,
     });
+    this.rangeRingMat = rangeRingMat;
     this.rangeRingMesh = makeInst(rangeDiskGeo, rangeRingMat, MAX_RANGE_CIRCLES, false, false);
     this.rangeRingMesh.renderOrder = 13;
     this.rangeRingMesh.visible = false;
@@ -509,6 +527,7 @@ attribute float aTeamMask;`
       polygonOffsetFactor: -8,
       polygonOffsetUnits: -8,
     });
+    this.autoRingMat = autoRingMat;
     this.autoRangeRingMesh = makeInst(
       autoRingGeo,
       autoRingMat,
@@ -823,6 +842,7 @@ attribute float aTeamMask;`
 
     const mapW = this.sim.getMapWidth();
     const mapH = this.sim.getMapHeight();
+    this.isoCamera.setMapSize(mapW, mapH);
     this.terrainVisuals = buildTerrainVisuals(
       mapW,
       mapH,
@@ -1130,11 +1150,35 @@ attribute float aTeamMask;`
     const u32 = this.sim.views.unitsU32;
     const frustumH = this.isoCamera.frustumHalfH;
 
-    const render3D = iconBlend < 0.92;
-    const renderBuildings3D = iconBlend < 0.96;
+    // Smooth continuous opacity cross-fade across frustumHalfH 52 -> 80 (zero abrupt binary popping!):
+    // - 3D units, buildings, health/progress bars, selection/range rings, and shadows smoothly fade 1.0 -> 0.0
+    // - Only hide 3D draw calls once world3dOpacity <= 0.01 (full strategic zoom)
+    // - NATO strategic icons smoothly fade 0.0 -> 1.0
+    // - 3D forest trees (conifers & broadleafs) remain 100% visible even in full strategic zoom!
+    const world3dOpacity = 1.0 - iconBlend;
+    const render3D = world3dOpacity > 0.01;
+    const renderBuildings3D = world3dOpacity > 0.01;
+    const isCrossfading = world3dOpacity < 0.995;
+
+    this.unitMat.opacity = world3dOpacity;
+    this.unitMat.transparent = isCrossfading;
+    this.neutralMat.opacity = world3dOpacity;
+    this.neutralMat.transparent = isCrossfading;
+    this.civMat.opacity = world3dOpacity;
+    this.civMat.transparent = isCrossfading;
+    this.ammoMat.opacity = world3dOpacity;
+    this.ammoMat.transparent = isCrossfading;
+    this.shadowMat.opacity = 0.44 * world3dOpacity;
+    this.selRingMat.opacity = 0.92 * world3dOpacity;
+    this.ownRingMat.opacity = 0.48 * world3dOpacity;
+    this.autoRingMat.opacity = 0.56 * world3dOpacity;
+    this.rangeRingMat.opacity = 0.3 * world3dOpacity;
+    this.vfx.setBarsOpacity(world3dOpacity);
+
     this.units3DGroup.visible = render3D;
     this.buildings3DGroup.visible = renderBuildings3D;
-    this.terrainVisuals.setFoliageVisible(iconBlend < 0.88);
+    // Conifers, broadleafs & rocks stay 100% visible at strategic zoom; only tiny shrubs hide at full strategic zoom
+    this.terrainVisuals.setFoliageVisible(render3D);
 
     let nEng = 0;
     let nInf = 0;
@@ -1151,7 +1195,7 @@ attribute float aTeamMask;`
     let nOrderVerts = 0;
     let nOrderNodes = 0;
 
-    const showIcons = iconBlend > 0.02;
+    const showIcons = iconBlend > 0.01;
     const baseIconScale = frustumH * 0.042;
     const rotorAngle = this.elapsedSec * 19.0;
     const extrapDt = isPaused ? 0 : this.sim.interpolationDeltaSec;
@@ -1384,7 +1428,7 @@ attribute float aTeamMask;`
           );
           // Single unified directional castShadow from heliBodyMesh + heliRotorMesh (no duplicate offset shadow!)
           // Rocket ammo bar placed cleanly BELOW the helicopter (unambiguous vs HP bar above; no yellow pod attachments)
-          if (frustumH < 58) {
+          if (frustumH < 80) {
             if (rockets > 0) {
               this.vfx.pushBar(x, y - 0.95, z, rockets / 8, 2.2, 0.32, 8, 0xffd43b);
             } else {
@@ -1446,7 +1490,7 @@ attribute float aTeamMask;`
         const barW = kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 2.0 : 1.25;
         const barH = 0.24;
         const barY = y + (kind === UnitKind.Helicopter ? 2.1 : kind === UnitKind.Tank ? 1.9 : 1.45);
-        const showHpBar = (isSelected && frustumH < 64) || (hpRatio < 0.85 && frustumH < 36);
+        const showHpBar = (isSelected && frustumH < 80) || (hpRatio < 0.85 && frustumH < 44);
 
         // Show crisp world-space HP bar when selected (always!) or damaged without cluttering mid-zoom
         // In multi-player teams, your own units' HP bars get a subtle gold rim (`mode = 0.25`)
@@ -1472,12 +1516,12 @@ attribute float aTeamMask;`
         }
 
         // Subtle crisp Hold-Fire ambush indicator on friendly Infantry
-        if (
+        const showHoldFire =
           kind === UnitKind.Infantry &&
           team === localTeam &&
           (flags & UnitFlags.HoldFire) !== 0 &&
-          frustumH < 56
-        ) {
+          frustumH < 80;
+        if (showHoldFire) {
           const hfSize = 0.56;
           this.vfx.pushStatusBadge(
             x,
@@ -1490,8 +1534,29 @@ attribute float aTeamMask;`
           );
         }
 
+        // Subtle crisp heavy-suppression downward chevron pip (FoW-visible friendly & enemy units)
+        if ((flags & UnitFlags.Suppressed) !== 0 && frustumH < 80) {
+          const supSize = 0.54;
+          const supRightOff = showHoldFire
+            ? showHpBar
+              ? -(barW * 0.5 + supSize * 0.6)
+              : -supSize * 0.62
+            : showHpBar
+              ? barW * 0.5 + supSize * 0.6
+              : 0;
+          this.vfx.pushStatusBadge(
+            x,
+            barY,
+            z,
+            supRightOff,
+            showHpBar ? 0 : 0.04,
+            supSize,
+            BADGE_SUPPRESSED
+          );
+        }
+
         // Crisp amber LOF-Blocked friendly-fire safety indicator above friendly units
-        if (team === localTeam && (flags & UnitFlags.LofBlocked) !== 0 && frustumH < 56) {
+        if (team === localTeam && (flags & UnitFlags.LofBlocked) !== 0 && frustumH < 80) {
           const lofSize = kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 0.72 : 0.62;
           this.vfx.pushStatusBadge(
             x,
@@ -1533,17 +1598,6 @@ attribute float aTeamMask;`
           baseIconScale * sizeMult,
           this.colorScratch
         );
-        const isOwnUnitInMultiTeam =
-          hasTeammateOnLocalTeam && team === localTeam && owner === localPlayer;
-        if (isOwnUnitInMultiTeam && !isSelected && nOwnRing < MAX_UNITS) {
-          const ownScale = kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 1.38 : 0.84;
-          const ry =
-            kind === UnitKind.Helicopter
-              ? Math.max(0.35, this.sim.sampleHeight(x, z) + 0.16)
-              : y + 0.15;
-          this.writeMatrix(this.ownUnitRingMesh, nOwnRing, x, ry, z, 0, ownScale, 1, ownScale);
-          nOwnRing++;
-        }
 
         if (isSelected) {
           nIcons = this.pushIcon(
@@ -1788,7 +1842,7 @@ attribute float aTeamMask;`
         }
 
         // Building HP / Construction / Production / Capture / Garrison bars + RA2 burning/smoking <50% HP storytelling
-        if (!isRuined && frustumH < 72) {
+        if (!isRuined && frustumH < 80) {
           if (kind === BuildingKind.OilDerrick) {
             // Indestructible strategic structure: never render HP bar or damage fire; show capture bar only
             if ((bFlags & BuildingFlags.Capturing) !== 0 && inLiveVision) {
@@ -2059,12 +2113,13 @@ attribute float aTeamMask;`
       flush(this.autoRangeRingMesh, nAutoRing, true);
     }
 
-    // Flush 2-pass GPU Stencil firing-range circles (visible across tactical/mid/strategic whenever armed units selected)
+    // Flush 2-pass GPU Stencil firing-range circles (smoothly fade out 1.0 -> 0.0 into strategic zoom!)
     this.activeRangeCircleCount = nRangeCircles;
-    this.rangeMaskMesh.visible = nRangeCircles > 0;
-    this.rangeRingMesh.visible = nRangeCircles > 0;
-    flush(this.rangeMaskMesh, nRangeCircles, false);
-    flush(this.rangeRingMesh, nRangeCircles, false);
+    const showRangeRings = nRangeCircles > 0 && render3D;
+    this.rangeMaskMesh.visible = showRangeRings;
+    this.rangeRingMesh.visible = showRangeRings;
+    flush(this.rangeMaskMesh, showRangeRings ? nRangeCircles : 0, false);
+    flush(this.rangeRingMesh, showRangeRings ? nRangeCircles : 0, false);
 
     if (renderBuildings3D) {
       flush(this.barracksMesh, nBarracks, true);
@@ -2688,14 +2743,20 @@ attribute float aTeamMask;`
     this.sfx?.updateListener(
       this.isoCamera.targetX,
       this.isoCamera.targetZ,
-      this.isoCamera.frustumHalfH
+      this.isoCamera.frustumHalfH,
+      this.isoCamera.camera.position.x,
+      this.isoCamera.camera.position.y,
+      this.isoCamera.camera.position.z
     );
 
-    // Update exact screen-covering directional shadows (projected onto light-space axes so far-left
-    // and far-right screen corners stay 100% shadowed all the way up to just below strategic altitude;
-    // texel-snapped to eliminate shimmer; throttled to ~60Hz while camera is stationary!)
+    const iconBlend = this.isoCamera.getIconBlend();
+    const world3dOpacity = 1.0 - iconBlend;
+
+    // Update exact screen-covering directional shadows with smooth opacity fade across frustumHalfH 52 -> 80
+    // (only disabling shadow pass once world3dOpacity <= 0.01 at full strategic zoom!)
     const frustumH = this.isoCamera.frustumHalfH;
-    const shadowsActive = frustumH < 72;
+    const shadowsActive = world3dOpacity > 0.01;
+    this.sunLight.shadow.intensity = world3dOpacity;
     this.sunLight.castShadow = shadowsActive;
     if (shadowsActive) {
       const visR = frustumH * this.isoCamera.getGroundAspect() + 14;
@@ -2753,7 +2814,6 @@ attribute float aTeamMask;`
     this.fowOverlay.sync(this.sim.views.fowGrid, this.omniscientView);
     this.terrainVisuals.syncTreeFow(this.sim.views.fowGrid, this.omniscientView, this.fowOverlay.enabled);
 
-    const iconBlend = this.isoCamera.getIconBlend();
     this.updateWorldEntities(iconBlend, animDt, isPaused);
     this.updateProjectiles(isPaused);
     this.updateFormationPreview(formationPreview);

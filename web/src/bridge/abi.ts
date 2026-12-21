@@ -75,6 +75,7 @@ export const enum UnitFlags {
   HoldFire = 0x2000,
   LofBlocked = 0x4000,
   Docked = 0x8000,
+  Suppressed = 0x10000,
 }
 
 export const enum BuildingKind {

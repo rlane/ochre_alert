@@ -503,11 +503,12 @@ export function buildFoliagePropsVisuals(
   };
 
   const setCanopyVisible = (visible: boolean): void => {
-    if (coniferLayer) coniferLayer.mesh.visible = visible;
-    if (broadleafLayer) broadleafLayer.mesh.visible = visible;
+    // Keep 3D forest trees (conifers & broadleafs) AND cliff rocks 100% visible even at full strategic zoom!
+    if (coniferLayer) coniferLayer.mesh.visible = true;
+    if (broadleafLayer) broadleafLayer.mesh.visible = true;
+    if (rockLayer) rockLayer.mesh.visible = true;
+    // Only tiny ground-hugging undergrowth shrubs hide at full strategic zoom to save draw calls
     if (shrubLayer) shrubLayer.mesh.visible = visible;
-    // Keep rocky cliff boulders visible slightly longer as terrain relief
-    if (rockLayer) rockLayer.mesh.visible = visible;
   };
 
   return {
