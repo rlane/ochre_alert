@@ -42,8 +42,9 @@ use crate::types::{
     BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_RUINED, BLDG_FLAG_SELECTED,
     BLDG_FLAG_UNDER_CONSTRUCTION, BUILD_CANCEL_REFUND_RATIO, CREDIT_SOURCE_DERRICK_BOUNTY,
     CREDIT_SOURCE_SCRAP, DEFAULT_DEMO_UNITS, ENGINEER_BUILDING_REPAIR_HP_PER_SEC,
-    ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC, ENGINEER_RESPAWN_COOLDOWN_SEC, ENGINEER_SALVAGE_SEC,
-    ENGINEER_TANK_REPAIR_HP_CAP_RATIO, ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC,
+    ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC, ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO,
+    ENGINEER_RESPAWN_COOLDOWN_SEC, ENGINEER_SALVAGE_SEC, ENGINEER_TANK_REPAIR_HP_CAP_RATIO,
+    ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC,
     FORTIFY_DIG_IN_SEC, FORTIFY_PACK_UP_SEC, HELIPAD_RELOAD_SEC, HELIPAD_REPAIR_HP_PER_SEC,
     HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS, INFANTRY_REGEN_DELAY_SEC, INFANTRY_REGEN_HP_PER_SEC,
     INFANTRY_REGEN_MAX_HP_RATIO, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID,
@@ -695,6 +696,37 @@ impl World {
             }
         }
         None
+    }
+
+    /// Returns the maximum repairable HP cap for building `bldg_idx` when repaired by `team`,
+    /// or `None` if `team` cannot repair this building (dead, enemy, Oil Derrick, ruined, or
+    /// un-garrisoned / enemy-garrisoned Civilian Building).
+    #[inline]
+    pub fn building_repair_cap_for_team(&self, bldg_idx: usize, team: u8) -> Option<f32> {
+        if bldg_idx >= self.buildings.len()
+            || (self.buildings.flags[bldg_idx] & BLDG_FLAG_ALIVE) == 0
+        {
+            return None;
+        }
+        let bkind = BuildingKind::from_u8(self.buildings.kind[bldg_idx])?;
+        if bkind.is_oil_derrick() {
+            return None;
+        }
+        if bkind.is_civilian() {
+            if (self.buildings.flags[bldg_idx] & BLDG_FLAG_RUINED) != 0 {
+                return None;
+            }
+            let (occ_team, _) = self.building_garrison_occupant(bldg_idx)?;
+            if occ_team == team {
+                Some(self.buildings.max_hp[bldg_idx] * ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO)
+            } else {
+                None
+            }
+        } else if self.buildings.team[bldg_idx] == team {
+            Some(self.buildings.max_hp[bldg_idx])
+        } else {
+            None
+        }
     }
 
     /// Checks whether `team` can legally place `kind` centered at world `(cx, cz)`, enforcing:
@@ -3808,28 +3840,39 @@ impl World {
                 let pz = self.units.pos_z[i];
 
                 if self.units.auto_repair[i] != 0 {
-                    let mut best_bldg: Option<(f32, u32)> = None;
+                    // Priority 1: damaged/under-construction friendly production buildings
+                    // Priority 2: damaged friendly-garrisoned Civilian Buildings (< 2/3 HP)
+                    let mut best_prod_bldg: Option<(f32, u32)> = None;
+                    let mut best_civ_bldg: Option<(f32, u32)> = None;
                     self.spatial.for_each_building(px, pz, 26.0, |bi| {
-                        if self.buildings.team[bi] != team
-                            || (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
-                        {
+                        let Some(cap_hp) = self.building_repair_cap_for_team(bi, team) else {
                             return;
-                        }
-                        let needs_work = (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION)
-                            != 0
-                            || self.buildings.hp[bi] < self.buildings.max_hp[bi] - 1.0;
+                        };
+                        let bkind = BuildingKind::from_u8(self.buildings.kind[bi])
+                            .unwrap_or(BuildingKind::Barracks);
+                        let under_const =
+                            (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0;
+                        let needs_work = if bkind.is_civilian() {
+                            self.buildings.hp[bi] < cap_hp - 0.5
+                        } else {
+                            under_const || self.buildings.hp[bi] < cap_hp - 1.0
+                        };
                         if needs_work {
                             let d_sq = (self.buildings.pos_x[bi] - px).powi(2)
                                 + (self.buildings.pos_z[bi] - pz).powi(2);
-                            if best_bldg.is_none_or(|b| d_sq < b.0) {
-                                best_bldg = Some((d_sq, self.buildings.ids[bi]));
+                            if bkind.is_civilian() {
+                                if best_civ_bldg.is_none_or(|b| d_sq < b.0) {
+                                    best_civ_bldg = Some((d_sq, self.buildings.ids[bi]));
+                                }
+                            } else if best_prod_bldg.is_none_or(|b| d_sq < b.0) {
+                                best_prod_bldg = Some((d_sq, self.buildings.ids[bi]));
                             }
                         }
                     });
-                    if let Some((_, bid)) = best_bldg {
+                    if let Some((_, bid)) = best_prod_bldg.or(best_civ_bldg) {
                         self.units.order_queue[i].push_back(UnitOrder::RepairOrAssist { building_id: bid });
                     } else {
-                        // Prioritize damaged friendly buildings first, then nearby damaged friendly Tanks (< 50% HP)
+                        // Priority 3: nearby damaged friendly Tanks (< 50% HP)
                         let mut best_tank: Option<(f32, u32)> = None;
                         self.spatial.for_each_ground_unit(px, pz, 26.0, |ti| {
                             if ti == i || self.units.team[ti] != team {
@@ -3936,11 +3979,17 @@ impl World {
                             }
                         }
                         let full = self.buildings.garrison_units[bi].len() >= cap;
+                        let enter_r = (self.buildings.footprint_x[bi]
+                            .max(self.buildings.footprint_z[bi])
+                            as f32)
+                            * 0.5
+                            + 3.0;
+                        let probe_r = enter_r + 2.0;
                         let known_blocked = !alive
                             || !bkind.is_civilian()
                             || (friendly_inside && full)
                             || (enemy_inside && enemy_revealed)
-                            || (d_sq <= 6.5 * 6.5 && (full || enemy_inside));
+                            || (d_sq <= probe_r * probe_r && (full || enemy_inside));
                         if known_blocked {
                             self.units.order_queue[i].pop_front();
                             self.units.flags[i] &= !UNIT_FLAG_MOVING;
@@ -3958,7 +4007,29 @@ impl World {
                 }
                 UnitOrder::RepairOrAssist { building_id } => {
                     if let Some(bi) = self.buildings.index_of(building_id) {
-                        Some((self.buildings.pos_x[bi], self.buildings.pos_z[bi]))
+                        let bkind = BuildingKind::from_u8(self.buildings.kind[bi])
+                            .unwrap_or(BuildingKind::Barracks);
+                        let my_team = self.units.team[i];
+                        let alive = (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0;
+                        let valid = if !alive {
+                            false
+                        } else if bkind.is_oil_derrick() {
+                            self.buildings.team[bi] != my_team
+                        } else if let Some(cap_hp) = self.building_repair_cap_for_team(bi, my_team) {
+                            if bkind.is_civilian() {
+                                self.buildings.hp[bi] < cap_hp - 0.05
+                            } else {
+                                true
+                            }
+                        } else {
+                            false
+                        };
+                        if valid {
+                            Some((self.buildings.pos_x[bi], self.buildings.pos_z[bi]))
+                        } else {
+                            self.units.order_queue[i].pop_front();
+                            None
+                        }
                     } else {
                         self.units.order_queue[i].pop_front();
                         None
@@ -4226,11 +4297,17 @@ impl World {
                                 }
                             }
                             let full = self.buildings.garrison_units[bi].len() >= cap;
+                            let enter_r = (self.buildings.footprint_x[bi]
+                                .max(self.buildings.footprint_z[bi])
+                                as f32)
+                                * 0.5
+                                + 3.0;
+                            let probe_r = enter_r + 2.0;
                             if !alive || !bkind.is_civilian() || (friendly_inside && full) {
                                 self.units.order_queue[i].pop_front();
                                 self.units.flags[i] &= !UNIT_FLAG_MOVING;
                                 self.units.stuck_ticks[i] = 0;
-                            } else if d_sq <= 4.5 * 4.5 {
+                            } else if d_sq <= enter_r * enter_r {
                                 if !enemy_inside && !full {
                                     let uid = self.units.ids[i];
                                     self.buildings.garrison_units[bi].push(uid);
@@ -4249,7 +4326,7 @@ impl World {
                                 }
                                 self.units.stuck_ticks[i] = 0;
                                 self.units.order_queue[i].pop_front();
-                            } else if d_sq <= 6.5 * 6.5 && (full || enemy_inside) {
+                            } else if d_sq <= probe_r * probe_r && (full || enemy_inside) {
                                 self.units.flags[i] &= !UNIT_FLAG_MOVING;
                                 self.units.stuck_ticks[i] = 0;
                                 self.units.order_queue[i].pop_front();
@@ -4359,30 +4436,33 @@ impl World {
                                     }
                                 }
                             }
-                        } else if self.buildings.team[bi] != self.units.team[i] {
-                            self.units.order_queue[i].pop_front();
-                        } else {
-                            let d_sq = (self.buildings.pos_x[bi] - self.units.pos_x[i]).powi(2)
-                                + (self.buildings.pos_z[bi] - self.units.pos_z[i]).powi(2);
-                            let reach = (self.buildings.footprint_x[bi]
-                                .max(self.buildings.footprint_z[bi])
-                                as f32)
-                                * 0.65
-                                + 3.2;
-                            if d_sq <= reach * reach {
-                                self.units.flags[i] |= UNIT_FLAG_WORKING;
-                                self.buildings.engineers_working[bi] =
-                                    self.buildings.engineers_working[bi].saturating_add(1);
-                                if bi < bldg_repair_owners.len() {
-                                    bldg_repair_owners[bi].push(self.units.owner[i]);
-                                }
-                                let done = (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION)
-                                    == 0
-                                    && self.buildings.hp[bi] >= self.buildings.max_hp[bi] - 0.5;
-                                if done {
-                                    self.units.order_queue[i].pop_front();
+                        } else if let Some(cap_hp) =
+                            self.building_repair_cap_for_team(bi, self.units.team[i])
+                        {
+                            let under_const =
+                                (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0;
+                            let done_threshold = if bkind.is_civilian() { 0.05 } else { 0.5 };
+                            if !under_const && self.buildings.hp[bi] >= cap_hp - done_threshold {
+                                self.units.order_queue[i].pop_front();
+                            } else {
+                                let d_sq = (self.buildings.pos_x[bi] - self.units.pos_x[i]).powi(2)
+                                    + (self.buildings.pos_z[bi] - self.units.pos_z[i]).powi(2);
+                                let reach = (self.buildings.footprint_x[bi]
+                                    .max(self.buildings.footprint_z[bi])
+                                    as f32)
+                                    * 0.65
+                                    + 3.2;
+                                if d_sq <= reach * reach {
+                                    self.units.flags[i] |= UNIT_FLAG_WORKING;
+                                    self.buildings.engineers_working[bi] =
+                                        self.buildings.engineers_working[bi].saturating_add(1);
+                                    if bi < bldg_repair_owners.len() {
+                                        bldg_repair_owners[bi].push(self.units.owner[i]);
+                                    }
                                 }
                             }
+                        } else {
+                            self.units.order_queue[i].pop_front();
                         }
                     } else {
                         self.units.order_queue[i].pop_front();
@@ -4688,30 +4768,42 @@ impl World {
                     self.buildings.flags[bi] &= !BLDG_FLAG_UNDER_CONSTRUCTION;
                     self.counters.buildings_constructed += 1;
                 }
-            } else if self.buildings.hp[bi] < self.buildings.max_hp[bi] {
-                let max_hp = self.buildings.max_hp[bi];
-                let owners = &bldg_repair_owners[bi];
-                let n_contrib = owners.len().max(1) as f32;
-                let per_eng_nominal =
-                    (ENGINEER_BUILDING_REPAIR_HP_PER_SEC * work_mult * dt) / n_contrib;
-                let mut remaining = (max_hp - self.buildings.hp[bi]).max(0.0);
-                let mut total_gain = 0.0_f32;
-                for &owner in owners {
-                    if remaining <= 0.0 {
-                        break;
+            } else {
+                let cap_hp = if bkind.is_civilian() {
+                    if (self.buildings.flags[bi] & BLDG_FLAG_RUINED) != 0
+                        || self.building_garrison_occupant(bi).is_none()
+                    {
+                        continue;
                     }
-                    let gain = apply_paid_repair_hp(
-                        &mut self.players,
-                        owner,
-                        bkind.credit_cost(),
-                        max_hp,
-                        per_eng_nominal,
-                        remaining,
-                    );
-                    total_gain += gain;
-                    remaining = (remaining - gain).max(0.0);
+                    self.buildings.max_hp[bi] * ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO
+                } else {
+                    self.buildings.max_hp[bi]
+                };
+                if self.buildings.hp[bi] < cap_hp {
+                    let max_hp = self.buildings.max_hp[bi];
+                    let owners = &bldg_repair_owners[bi];
+                    let n_contrib = owners.len().max(1) as f32;
+                    let per_eng_nominal =
+                        (ENGINEER_BUILDING_REPAIR_HP_PER_SEC * work_mult * dt) / n_contrib;
+                    let mut remaining = (cap_hp - self.buildings.hp[bi]).max(0.0);
+                    let mut total_gain = 0.0_f32;
+                    for &owner in owners {
+                        if remaining <= 0.0 {
+                            break;
+                        }
+                        let gain = apply_paid_repair_hp(
+                            &mut self.players,
+                            owner,
+                            bkind.credit_cost(),
+                            max_hp,
+                            per_eng_nominal,
+                            remaining,
+                        );
+                        total_gain += gain;
+                        remaining = (remaining - gain).max(0.0);
+                    }
+                    self.buildings.hp[bi] = (self.buildings.hp[bi] + total_gain).min(cap_hp);
                 }
-                self.buildings.hp[bi] = (self.buildings.hp[bi] + total_gain).min(max_hp);
             }
         }
 

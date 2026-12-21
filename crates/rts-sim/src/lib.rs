@@ -52,8 +52,9 @@ pub use types::{
     ALERT_KIND_UNIT_UNDER_ATTACK, BLDG_FLAG_CAPTURING, BLDG_FLAG_REPAIRING_UNIT,
     CREDIT_SOURCE_DERRICK_BOUNTY, CREDIT_SOURCE_SCRAP, DEFAULT_DEMO_UNITS, DEFAULT_MAP_HEIGHT,
     DEFAULT_MAP_WIDTH, DEFAULT_UNIT_CAP, ENGINEER_BUILDING_REPAIR_HP_PER_SEC,
-    ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC, ENGINEER_RESPAWN_COOLDOWN_SEC,
-    ENGINEER_TANK_REPAIR_HP_CAP_RATIO, ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC,
+    ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC, ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO,
+    ENGINEER_RESPAWN_COOLDOWN_SEC, ENGINEER_TANK_REPAIR_HP_CAP_RATIO,
+    ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC,
     HELIPAD_RELOAD_SEC, HELIPAD_REPAIR_HP_PER_SEC, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS,
     INFANTRY_REGEN_DELAY_SEC, INFANTRY_REGEN_HP_PER_SEC, INFANTRY_REGEN_MAX_HP_RATIO,
     MAP_SIZE_HUGE, MAP_SIZE_LARGE, MAP_SIZE_MEDIUM, MAP_SIZE_SMALL, MAX_PLAYERS, MAX_TEAMS,
@@ -515,7 +516,17 @@ mod tests {
             world.step();
         }
         let ui = world.units.index_of(inf).unwrap();
-        assert_ne!(world.units.flags[ui] & UNIT_FLAG_GARRISONED, 0);
+        assert_ne!(
+            world.units.flags[ui] & UNIT_FLAG_GARRISONED,
+            0,
+            "inf at ({:.2},{:.2}) failed to garrison civ at ({:.2},{:.2}) kind={:?} orders={:?}",
+            world.units.pos_x[ui],
+            world.units.pos_z[ui],
+            cx,
+            cz,
+            BuildingKind::from_u8(world.buildings.kind[civ_bi]),
+            world.units.order_queue[ui]
+        );
         assert_ne!(world.units.flags[ui] & UNIT_FLAG_STEALTH, 0);
         assert!(world.counters.garrisons_entered >= 1);
 
@@ -3822,8 +3833,8 @@ mod balance_tests {
     }
 
     #[test]
-    fn building_repair_rate_75hps_coop_scaling_credit_cost_and_broke_half_speed() {
-        // 1. Solo repair at 75 HP/s + 18% building cost per full HP bar
+    fn building_repair_rate_35hps_coop_scaling_credit_cost_and_broke_half_speed() {
+        // 1. Solo repair at 35 HP/s + 18% building cost per full HP bar
         let mut w = new_open_arena(501);
         w.players[0].passive_income_per_sec = 0.0;
         w.players[0].credits = 500.0;
@@ -3838,15 +3849,15 @@ mod balance_tests {
             building_id: bid,
             shift_queue: false,
         });
-        // Step 20 ticks (1.0s) -> expect +75.0 HP and cost = 0.18 * 1200 * (75/4000) = 4.05 credits
+        // Step 20 ticks (1.0s) -> expect +35.0 HP and cost = 0.18 * 1200 * (35/4000) = 1.89 credits
         for _ in 0..20 {
             w.step();
         }
         let bi = w.buildings.index_of(bid).unwrap();
         let gained = w.buildings.hp[bi] - 2000.0;
         assert!(
-            (gained - 75.0).abs() < 0.5,
-            "solo building repair should be 75 HP/s, got {gained:.2}"
+            (gained - 35.0).abs() < 0.5,
+            "solo building repair should be 35 HP/s, got {gained:.2}"
         );
         let expected_cost = REPAIR_COST_RATIO * (BuildingKind::Barracks.credit_cost() as f32) * (gained / 4000.0);
         let spent = 500.0 - w.players[0].credits;
@@ -3855,7 +3866,7 @@ mod balance_tests {
             "expected repair cost {expected_cost:.3}, spent {spent:.3}"
         );
 
-        // 2. Cooperative scaling (2 Engineers = 75 * 1.7 = 127.5 HP/s)
+        // 2. Cooperative scaling (2 Engineers = 35 * 1.7 = 59.5 HP/s)
         let eng2 = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 115.8, 120.0, 0.0);
         w.apply_player_command(PlayerCommand::RepairOrAssist {
             player_id: 0,
@@ -3869,8 +3880,8 @@ mod balance_tests {
         }
         let coop_gained = w.buildings.hp[w.buildings.index_of(bid).unwrap()] - hp_before_coop;
         assert!(
-            (coop_gained - 75.0 * 1.7).abs() < 1.0,
-            "2-Engineer coop repair should be 127.5 HP/s, got {coop_gained:.2}"
+            (coop_gained - 35.0 * 1.7).abs() < 1.0,
+            "2-Engineer coop repair should be 59.5 HP/s, got {coop_gained:.2}"
         );
 
         // 3. Broke player (< 50 credits) repairs at 50% speed for FREE (never locked out!)
@@ -3881,8 +3892,8 @@ mod balance_tests {
         }
         let broke_gained = w.buildings.hp[w.buildings.index_of(bid).unwrap()] - hp_before_broke;
         assert!(
-            (broke_gained - 75.0 * 1.7 * 0.5).abs() < 1.0,
-            "broke player should repair at 50% speed (63.75 HP/s for 2 eng), got {broke_gained:.2}"
+            (broke_gained - 35.0 * 1.7 * 0.5).abs() < 1.0,
+            "broke player should repair at 50% speed (29.75 HP/s for 2 eng), got {broke_gained:.2}"
         );
         assert!(
             (w.players[0].credits - 20.0).abs() < 1e-4,
@@ -6785,5 +6796,417 @@ mod balance_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn engineer_repairs_garrisoned_civilian_building_up_to_two_thirds_and_stops_when_ungarrisoned() {
+        use crate::types::{BLDG_FLAG_RUINED, UNIT_FLAG_GARRISONED, UNIT_FLAG_STEALTH};
+
+        let mut w = new_open_arena(551);
+        w.players[0].passive_income_per_sec = 0.0;
+        w.players[0].credits = 500.0;
+
+        // 1. Ungarrisoned CivilianSmall (900 max HP, 2/3 cap = 600.0) cannot be repaired
+        let civ_s = w.spawn_match_building(
+            BuildingKind::CivilianSmall,
+            NEUTRAL_ID,
+            NEUTRAL_ID,
+            120.0,
+            120.0,
+            1.0,
+        );
+        let csi = w.buildings.index_of(civ_s).unwrap();
+        w.buildings.hp[csi] = 300.0;
+
+        let eng = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 123.5, 120.0, std::f32::consts::PI);
+        w.apply_player_command(PlayerCommand::RepairOrAssist {
+            player_id: 0,
+            engineer_ids: vec![eng],
+            building_id: civ_s,
+            shift_queue: false,
+        });
+        for _ in 0..10 {
+            w.step();
+        }
+        assert!(
+            (w.buildings.hp[w.buildings.index_of(civ_s).unwrap()] - 300.0).abs() < 1e-3,
+            "ungarrisoned CivilianSmall must NOT be repaired"
+        );
+        assert!(
+            w.units.order_queue[w.units.index_of(eng).unwrap()].is_empty(),
+            "order on ungarrisoned CivilianSmall should pop cleanly"
+        );
+
+        // 2. Garrison friendly Infantry inside CivilianSmall -> repairs at 35 HP/s strictly up to 2/3 (600.0 HP)
+        let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 120.0, 0.0);
+        let ii = w.units.index_of(inf).unwrap();
+        let csi = w.buildings.index_of(civ_s).unwrap();
+        w.buildings.garrison_units[csi].push(inf);
+        w.buildings.garrison_count[csi] = 1;
+        w.units.garrison_building_id[ii] = civ_s;
+        w.units.flags[ii] |= UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH;
+
+        w.apply_player_command(PlayerCommand::RepairOrAssist {
+            player_id: 0,
+            engineer_ids: vec![eng],
+            building_id: civ_s,
+            shift_queue: false,
+        });
+        // Step 20 ticks (1.0s) -> expect +35.0 HP
+        for _ in 0..20 {
+            w.step();
+        }
+        let gained_1s = w.buildings.hp[w.buildings.index_of(civ_s).unwrap()] - 300.0;
+        assert!(
+            (gained_1s - 35.0).abs() < 0.5,
+            "garrisoned CivilianSmall repair should run at 35 HP/s, got {gained_1s:.2}"
+        );
+
+        // Step 220 more ticks (11.0s) -> must reach and stop STRICTLY at 2/3 max_hp (600.0)
+        for _ in 0..220 {
+            w.step();
+        }
+        let cap_s = BuildingKind::CivilianSmall.max_hp() * ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO;
+        let final_hp_s = w.buildings.hp[w.buildings.index_of(civ_s).unwrap()];
+        assert!(
+            (final_hp_s - cap_s).abs() < 0.1,
+            "garrisoned CivilianSmall repair must stop strictly at 2/3 max_hp ({cap_s:.1}), got {final_hp_s:.2}"
+        );
+        assert!(
+            w.units.order_queue[w.units.index_of(eng).unwrap()].is_empty(),
+            "Engineer should cleanly finish RepairOrAssist once 2/3 HP cap is reached"
+        );
+
+        // 3. Garrisoned CivilianLarge (1800 max HP, 2/3 cap = 1200.0) stops immediately when Infantry leave!
+        let civ_l = w.spawn_match_building(
+            BuildingKind::CivilianLarge,
+            NEUTRAL_ID,
+            NEUTRAL_ID,
+            140.0,
+            120.0,
+            1.0,
+        );
+        let cli = w.buildings.index_of(civ_l).unwrap();
+        w.buildings.hp[cli] = 700.0;
+        let inf2 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 140.0, 120.0, 0.0);
+        let ii2 = w.units.index_of(inf2).unwrap();
+        w.buildings.garrison_units[cli].push(inf2);
+        w.buildings.garrison_count[cli] = 1;
+        w.units.garrison_building_id[ii2] = civ_l;
+        w.units.flags[ii2] |= UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH;
+
+        let eng2 = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 144.2, 120.0, std::f32::consts::PI);
+        w.apply_player_command(PlayerCommand::RepairOrAssist {
+            player_id: 0,
+            engineer_ids: vec![eng2],
+            building_id: civ_l,
+            shift_queue: false,
+        });
+        for _ in 0..20 {
+            w.step();
+        }
+        let hp_mid = w.buildings.hp[w.buildings.index_of(civ_l).unwrap()];
+        assert!(hp_mid > 730.0 && hp_mid < 740.0, "expected ~735 HP mid-repair, got {hp_mid:.2}");
+
+        // Eject garrisoned Infantry -> Engineer must immediately halt repair!
+        w.apply_player_command(PlayerCommand::Ungarrison {
+            player_id: 0,
+            building_id: civ_l,
+        });
+        for _ in 0..20 {
+            w.step();
+        }
+        let hp_after_eject = w.buildings.hp[w.buildings.index_of(civ_l).unwrap()];
+        assert!(
+            (hp_after_eject - hp_mid).abs() < 0.05,
+            "repair must stop immediately when friendly infantry ungarrison (was {hp_mid:.2}, now {hp_after_eject:.2})"
+        );
+        assert!(
+            w.units.order_queue[w.units.index_of(eng2).unwrap()].is_empty(),
+            "Engineer order should pop cleanly after building is ungarrisoned"
+        );
+
+        // 4. Ruined Civilian Building cannot be repaired even if somehow marked occupied
+        let cli = w.buildings.index_of(civ_l).unwrap();
+        w.buildings.flags[cli] |= BLDG_FLAG_RUINED;
+        let inf3 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 140.0, 120.0, 0.0);
+        let ii3 = w.units.index_of(inf3).unwrap();
+        w.buildings.garrison_units[cli].push(inf3);
+        w.buildings.garrison_count[cli] = 1;
+        w.units.garrison_building_id[ii3] = civ_l;
+        w.units.flags[ii3] |= UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH;
+        w.apply_player_command(PlayerCommand::RepairOrAssist {
+            player_id: 0,
+            engineer_ids: vec![eng2],
+            building_id: civ_l,
+            shift_queue: false,
+        });
+        for _ in 0..10 {
+            w.step();
+        }
+        assert!(
+            (w.buildings.hp[w.buildings.index_of(civ_l).unwrap()] - hp_after_eject).abs() < 0.05,
+            "ruined Civilian Building must never be repaired"
+        );
+    }
+
+    #[test]
+    fn engineer_auto_repair_prioritizes_production_then_garrisoned_civilian_then_tank() {
+        use crate::types::{UNIT_FLAG_GARRISONED, UNIT_FLAG_STEALTH};
+
+        let mut w = new_open_arena(552);
+        w.players[0].passive_income_per_sec = 0.0;
+        w.players[0].credits = 1000.0;
+
+        // Place damaged Barracks (only missing 20 HP so it finishes quickly), damaged garrisoned
+        // CivilianSmall (missing 25 HP below 2/3 cap = 600), and damaged Tank (< 50% cap = 275).
+        let rax = w.spawn_match_building(BuildingKind::Barracks, 0, 0, 114.0, 120.0, 1.0);
+        let ri = w.buildings.index_of(rax).unwrap();
+        w.buildings.hp[ri] = 3980.0;
+
+        let civ = w.spawn_match_building(
+            BuildingKind::CivilianSmall,
+            NEUTRAL_ID,
+            NEUTRAL_ID,
+            126.0,
+            120.0,
+            1.0,
+        );
+        let ci = w.buildings.index_of(civ).unwrap();
+        w.buildings.hp[ci] = 575.0; // cap is 600.0
+        let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 126.0, 120.0, 0.0);
+        let ii = w.units.index_of(inf).unwrap();
+        w.buildings.garrison_units[ci].push(inf);
+        w.buildings.garrison_count[ci] = 1;
+        w.units.garrison_building_id[ii] = civ;
+        w.units.flags[ii] |= UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH;
+
+        let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 120.0, 127.0, 0.0);
+        let ti = w.units.index_of(tank).unwrap();
+        w.units.hp[ti] = 240.0; // cap is 275.0
+
+        // Engineer starts closer to Tank & Civilian building than Barracks to prove strict priority!
+        let eng = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 121.0, 123.0, 0.0);
+        w.apply_player_command(PlayerCommand::EngineerAutoMode {
+            player_id: 0,
+            engineer_ids: vec![eng],
+            auto_repair: true,
+            auto_reclaim: false,
+            reclaim_center_x: 121.0,
+            reclaim_center_z: 123.0,
+            reclaim_radius: 16.0,
+        });
+
+        // Step 1 tick -> Engineer must pick Priority 1 (Barracks)!
+        w.step();
+        let ei = w.units.index_of(eng).unwrap();
+        assert_eq!(
+            w.units.order_queue[ei].front().copied(),
+            Some(UnitOrder::RepairOrAssist { building_id: rax }),
+            "Auto-Repair (Q) must prioritize damaged friendly production building first"
+        );
+
+        // Step until Barracks reaches full HP -> next target must be Priority 2 (garrisoned CivilianSmall)!
+        let mut selected_civ = false;
+        for _ in 0..160 {
+            w.step();
+            let ei = w.units.index_of(eng).unwrap();
+            if w.units.order_queue[ei].front().copied()
+                == Some(UnitOrder::RepairOrAssist { building_id: civ })
+            {
+                selected_civ = true;
+                break;
+            }
+        }
+        assert!(
+            selected_civ,
+            "Auto-Repair (Q) must select damaged friendly-garrisoned Civilian Building after production buildings"
+        );
+
+        // Step until CivilianSmall reaches 600.0 (2/3 cap) -> next target must be Priority 3 (Tank)!
+        let mut selected_tank = false;
+        for _ in 0..200 {
+            w.step();
+            let ei = w.units.index_of(eng).unwrap();
+            if w.units.order_queue[ei].front().copied()
+                == Some(UnitOrder::RepairUnit { unit_id: tank })
+            {
+                selected_tank = true;
+                break;
+            }
+        }
+        assert!(
+            selected_tank,
+            "Auto-Repair (Q) must move on to damaged friendly Tank (< 50% HP) after garrisoned Civilian Building reaches 2/3 HP"
+        );
+        let civ_hp = w.buildings.hp[w.buildings.index_of(civ).unwrap()];
+        assert!(
+            (civ_hp - 600.0).abs() < 0.2,
+            "garrisoned CivilianSmall should stop cleanly at 600.0 (2/3 max_hp), got {civ_hp:.2}"
+        );
+    }
+
+    #[test]
+    fn all_town_civilian_buildings_strictly_inside_urban_plazas_across_all_sizes() {
+        let sizes = [
+            MAP_SIZE_SMALL,
+            MAP_SIZE_MEDIUM,
+            MAP_SIZE_LARGE,
+            MAP_SIZE_HUGE,
+        ];
+        for dim in sizes {
+            for teams in [2u8, 4u8] {
+                for seed in [42u64, 367194u64, 99991u64] {
+                    let (grid, meta, features) = generate_procedural_map_with_features(
+                        seed,
+                        dim,
+                        dim,
+                        teams,
+                        MapBiome::TemperateTown,
+                    );
+                    let civs: Vec<_> = meta
+                        .civilian_buildings
+                        .iter()
+                        .filter(|c| c.kind.is_civilian())
+                        .collect();
+                    assert!(
+                        !civs.is_empty(),
+                        "{dim}x{dim} ({teams}T, seed={seed}) must have civilian buildings"
+                    );
+                    for civ in civs {
+                        let (fx, fz) = civ.kind.footprint();
+                        let hx = (fx as f32) * 0.5;
+                        let hz = (fz as f32) * 0.5;
+                        let corners = [
+                            (civ.x - hx, civ.z - hz),
+                            (civ.x + hx, civ.z - hz),
+                            (civ.x - hx, civ.z + hz),
+                            (civ.x + hx, civ.z + hz),
+                        ];
+                        let enclosed = features.plazas.iter().any(|p| {
+                            corners
+                                .iter()
+                                .all(|&(cx, cz)| p.contains(cx, cz, -1.5))
+                        });
+                        assert!(
+                            enclosed,
+                            "{dim}x{dim} ({teams}T, seed={seed}): {:?} at ({:.2}, {:.2}) fp=({fx},{fz}) is NOT strictly inside an UrbanPlaza with >=1.5 sidewalk margin",
+                            civ.kind, civ.x, civ.z
+                        );
+                    }
+                    // Verify no UrbanPlaza corners spill into open river water
+                    for (pi, p) in features.plazas.iter().enumerate() {
+                        let c = p.angle_rad.cos();
+                        let s = p.angle_rad.sin();
+                        for &(lx, lz) in &[
+                            (-p.half_x, -p.half_z),
+                            (p.half_x, -p.half_z),
+                            (-p.half_x, p.half_z),
+                            (p.half_x, p.half_z),
+                        ] {
+                            let wx = p.x + lx * c - lz * s;
+                            let wz = p.z + lx * s + lz * c;
+                            let sdf = grid.sample_river_sdf(wx, wz);
+                            assert!(
+                                sdf >= -0.25,
+                                "{dim}x{dim} ({teams}T, seed={seed}): plaza #{pi} corner ({wx:.2},{wz:.2}) spills into river (sdf={sdf:.2})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tank_shell_hits_fortified_infantry_on_north_bridge_edge_tick_8968_regression() {
+        use crate::types::{UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED};
+
+        // Reproduce exact tick-8968 map (seed=367194, 192x192, 2 teams) and exact unit positions:
+        // Blue Tank #32 at (80.253, 116.059) firing NE at Red fortified Infantry #51 at (86.601, 95.976)
+        // tucked against the north bridge railing (0.39 tiles from river drop-off).
+        let cfg = MatchConfig::symmetric_sized(367194, 2, 2, MAP_SIZE_SMALL, MAP_SIZE_SMALL);
+        let mut w = World::new_match(cfg);
+
+        // Clear starting units so only our exact regression actors interact
+        for ui in 0..w.units.len() {
+            w.units.flags[ui] &= !UNIT_FLAG_ALIVE;
+        }
+        w.step();
+
+        let tank_x = 80.253_f32;
+        let tank_z = 116.059_f32;
+        let inf_x = 86.601_f32;
+        let inf_z = 95.976_f32;
+        let aim = (inf_z - tank_z).atan2(inf_x - tank_x);
+
+        let tank_id = w.spawn_match_unit(UnitKind::Tank, 0, 0, tank_x, tank_z, aim);
+        let ti = w.units.index_of(tank_id).unwrap();
+        w.units.turret_heading[ti] = aim;
+        w.units.hp[ti] = 550.0;
+
+        // Non-firing spotter giving Blue vision across the central bridge (matches tick-8968 FoW)
+        let spotter_id = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 82.0, 108.0, aim);
+        let si = w.units.index_of(spotter_id).unwrap();
+        w.units.flags[si] |= UNIT_FLAG_HOLD_FIRE;
+
+        let inf_id = w.spawn_match_unit(UnitKind::Infantry, 1, 1, inf_x, inf_z, aim + std::f32::consts::PI);
+        let ii = w.units.index_of(inf_id).unwrap();
+        w.units.flags[ii] |= UNIT_FLAG_FORTIFIED | UNIT_FLAG_HOLD_FIRE;
+        w.units.hp[ii] = 80.0;
+
+        // Explicitly verify Infantry sits right on the flat bridge deck (y = 1.0)
+        assert!(
+            (w.terrain.sample_height(inf_x, inf_z) - BRIDGE_DECK_HEIGHT).abs() < 1e-3,
+            "target infantry must sit on flat bridge deck"
+        );
+
+        let mut shells_fired = 0u32;
+        let mut impacts_total = 0u32;
+        let mut impacts_near_inf = 0u32;
+        let mut impacts_overshot_river = 0u32;
+        for _ in 0..200 {
+            w.step();
+            let fx = w.drain_fx_events();
+            for s in &fx.ballistics {
+                if s.kind == ProjectileKind::TankShell {
+                    shells_fired += 1;
+                }
+            }
+            for imp in &fx.impacts {
+                if imp.kind == ProjectileKind::TankShell {
+                    impacts_total += 1;
+                    let d = ((imp.pos[0] - inf_x).powi(2) + (imp.pos[2] - inf_z).powi(2)).sqrt();
+                    if d <= 2.5 {
+                        impacts_near_inf += 1;
+                    } else if d > 6.0 {
+                        impacts_overshot_river += 1;
+                    }
+                }
+            }
+        }
+
+        let final_inf_hp = w
+            .units
+            .index_of(inf_id)
+            .map(|idx| w.units.hp[idx])
+            .unwrap_or(0.0);
+
+        assert!(
+            shells_fired >= 4 && impacts_total >= 4,
+            "Blue Tank should fire and land at least 4 shells in 200 ticks (fired={shells_fired}, landed={impacts_total})"
+        );
+        assert_eq!(
+            impacts_overshot_river, 0,
+            "ZERO Tank shells may tunnel through the bridge deck into the river (got {impacts_overshot_river})"
+        );
+        assert_eq!(
+            impacts_near_inf, impacts_total,
+            "every landed Tank shell ({impacts_total}) should detonate on the bridge deck near the fortified infantry, got {impacts_near_inf}"
+        );
+        assert!(
+            final_inf_hp < 60.0,
+            "Red fortified infantry on bridge must take reliable damage from Blue Tank (hp still {final_inf_hp:.1}/80.0)"
+        );
     }
 }

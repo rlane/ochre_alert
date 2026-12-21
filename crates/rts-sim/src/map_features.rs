@@ -929,13 +929,16 @@ pub fn build_temperate_map_features(
             crosswalks: Vec::new(),
         });
 
-        // 4. Urban Concrete Plazas framing Central River Town (flush along straight seawall) + Flank Towns
-        let (plaza_u, plaza_hx, plaza_hz) = match tier {
-            0 => (20.5_f32, 10.5_f32, 12.5_f32),
-            1 => (22.5_f32, 12.5_f32, 15.5_f32),
-            2 => (24.0_f32, 14.5_f32, 22.0_f32),
-            _ => (31.0_f32, 22.0_f32, 28.0_f32),
+        // 4. Urban Concrete Plazas framing Central River Town (ending cleanly at bridge ramp toe
+        //    |u| = 13.0 so borders join straight highway curbs with zero bridge-flare overhang) + Flank Towns
+        let (plaza_u_min, plaza_u_max, plaza_hz) = match tier {
+            0 => (13.0_f32, 36.5_f32, 15.2_f32),
+            1 => (13.0_f32, 38.5_f32, 16.0_f32),
+            2 => (13.0_f32, 38.5_f32, 25.2_f32),
+            _ => (13.0_f32, 58.5_f32, 25.5_f32),
         };
+        let plaza_u = 0.5 * (plaza_u_min + plaza_u_max);
+        let plaza_hx = 0.5 * (plaza_u_max - plaza_u_min);
         let [pw_x, pw_z] = uv_to_world(cx, cz, -plaza_u, 0.0);
         let [pe_x, pe_z] = uv_to_world(cx, cz, plaza_u, 0.0);
         features.plazas.push(UrbanPlaza {
@@ -952,25 +955,42 @@ pub fn build_temperate_map_features(
             half_z: plaza_hz,
             angle_rad: -FRAC_PI_4,
         });
-        if tier >= 1 {
-            let (flank_hx, flank_hz) = match tier {
-                1 => (7.0_f32, 6.5_f32),
-                2 => (11.5_f32, 10.5_f32),
-                _ => (12.5_f32, 11.5_f32),
-            };
-            let [pu_x, pu_z] = uv_to_world(cx, cz, -20.0 * s.min(1.2), v_up_in);
-            let [pl_x, pl_z] = uv_to_world(cx, cz, lo_out_u + 18.0 * s.min(1.2), lo_out_v);
+        if tier == 0 {
+            // Small map roadside plazas tucked cleanly into the upper/lower flank highway centerlines
+            let [pu_x, pu_z] = uv_to_world(cx, cz, -18.0, v_up_in - 7.5);
+            let [pl_x, pl_z] = uv_to_world(cx, cz, lo_out_u + 16.0, lo_out_v + 7.5);
             features.plazas.push(UrbanPlaza {
                 x: pu_x,
                 z: pu_z,
-                half_x: flank_hx,
+                half_x: 4.5,
+                half_z: 7.5,
+                angle_rad: -FRAC_PI_4,
+            });
+            features.plazas.push(UrbanPlaza {
+                x: pl_x,
+                z: pl_z,
+                half_x: 4.5,
+                half_z: 7.5,
+                angle_rad: -FRAC_PI_4,
+            });
+        } else {
+            let (up_u, up_hx, lo_u, lo_hx, flank_hz) = match tier {
+                1 => (-17.5_f32, 8.0_f32, lo_out_u + 17.0, 6.0_f32, 15.0_f32),
+                _ => (-23.0_f32, 13.5_f32, lo_out_u + 23.0, 11.5_f32, 16.2_f32),
+            };
+            let [pu_x, pu_z] = uv_to_world(cx, cz, up_u, v_up_in);
+            let [pl_x, pl_z] = uv_to_world(cx, cz, lo_u, lo_out_v);
+            features.plazas.push(UrbanPlaza {
+                x: pu_x,
+                z: pu_z,
+                half_x: up_hx,
                 half_z: flank_hz,
                 angle_rad: -FRAC_PI_4,
             });
             features.plazas.push(UrbanPlaza {
                 x: pl_x,
                 z: pl_z,
-                half_x: flank_hx,
+                half_x: lo_hx,
                 half_z: flank_hz,
                 angle_rad: -FRAC_PI_4,
             });
@@ -982,8 +1002,8 @@ pub fn build_temperate_map_features(
                 features.plazas.push(UrbanPlaza {
                     x: hx,
                     z: hz,
-                    half_x: 11.5,
-                    half_z: 10.5,
+                    half_x: 11.0,
+                    half_z: 16.2,
                     angle_rad: -FRAC_PI_4,
                 });
             }
@@ -1165,10 +1185,10 @@ pub fn build_temperate_map_features(
 
         // Civilian towns scaled strictly monotonically: Small (6) < Medium (12) < Large (20) < Huge (32)
         if tier == 0 {
-            let [w_nw_x, w_nw_z] = uv_to_world(cx, cz, -29.0, 9.5);
-            let [w_sw_x, w_sw_z] = uv_to_world(cx, cz, -29.0, -9.5);
-            let [e_se_x, e_se_z] = uv_to_world(cx, cz, 29.0, -9.5);
-            let [e_ne_x, e_ne_z] = uv_to_world(cx, cz, 29.0, 9.5);
+            let [w_nw_x, w_nw_z] = uv_to_world(cx, cz, -30.5, 9.5);
+            let [w_sw_x, w_sw_z] = uv_to_world(cx, cz, -30.5, -9.5);
+            let [e_se_x, e_se_z] = uv_to_world(cx, cz, 30.5, -9.5);
+            let [e_ne_x, e_ne_z] = uv_to_world(cx, cz, 30.5, 9.5);
             let [uh1_x, uh1_z] = uv_to_world(cx, cz, -18.0, v_up_in - 10.5);
             let [lh1_x, lh1_z] = uv_to_world(cx, cz, lo_out_u + 16.0, lo_out_v + 10.5);
             raw_civs.extend_from_slice(&[
@@ -1180,15 +1200,15 @@ pub fn build_temperate_map_features(
                 (BuildingKind::CivilianSmall, lh1_x, lh1_z),
             ]);
         } else {
-            // Core Central River Town (8 buildings)
-            let [w_nw_x, w_nw_z] = uv_to_world(cx, cz, -30.5, 9.5);
-            let [w_ne_x, w_ne_z] = uv_to_world(cx, cz, -15.5, 9.5);
-            let [w_sw_x, w_sw_z] = uv_to_world(cx, cz, -30.5, -9.5);
-            let [w_se_x, w_se_z] = uv_to_world(cx, cz, -15.5, -9.5);
-            let [e_se_x, e_se_z] = uv_to_world(cx, cz, 30.5, -9.5);
-            let [e_sw_x, e_sw_z] = uv_to_world(cx, cz, 15.5, -9.5);
-            let [e_ne_x, e_ne_z] = uv_to_world(cx, cz, 30.5, 9.5);
-            let [e_nw_x, e_nw_z] = uv_to_world(cx, cz, 15.5, 9.5);
+            // Core Central River Town (8 buildings), centered cleanly in each quadrant clear of avenues & bridge ramps
+            let [w_nw_x, w_nw_z] = uv_to_world(cx, cz, -32.5, 10.0);
+            let [w_ne_x, w_ne_z] = uv_to_world(cx, cz, -17.0, 9.5);
+            let [w_sw_x, w_sw_z] = uv_to_world(cx, cz, -32.5, -10.0);
+            let [w_se_x, w_se_z] = uv_to_world(cx, cz, -17.0, -9.5);
+            let [e_se_x, e_se_z] = uv_to_world(cx, cz, 32.5, -10.0);
+            let [e_sw_x, e_sw_z] = uv_to_world(cx, cz, 17.0, -9.5);
+            let [e_ne_x, e_ne_z] = uv_to_world(cx, cz, 32.5, 10.0);
+            let [e_nw_x, e_nw_z] = uv_to_world(cx, cz, 17.0, 9.5);
             let [uh1_x, uh1_z] = uv_to_world(cx, cz, -21.0, v_up_in - 10.5);
             let [uh2_x, uh2_z] = uv_to_world(cx, cz, -14.0, v_up_in + 10.5);
             let [lh1_x, lh1_z] = uv_to_world(cx, cz, lo_out_u + 18.0, lo_out_v + 10.5);
@@ -1409,25 +1429,54 @@ pub fn build_temperate_map_features(
         features.bridges.push(b_se);
         features.bridges.push(b_sw);
 
-        // 3. Central Town Island Plaza (inside the dry moat) + Flank Town Plazas on Large/Huge
-        let island_half = (moat_r - 10.0).max(11.5);
+        // 3. Central Town Island Plaza (strictly inside the dry moat shoreline) + Flank Town Plazas
+        let (island_hx, island_hz) = match tier {
+            0 | 1 => (13.5_f32, 13.5_f32),
+            2 => (21.0_f32, 13.5_f32),
+            _ => (22.0_f32, 22.0_f32),
+        };
         features.plazas.push(UrbanPlaza {
             x: cx,
             z: cz,
-            half_x: island_half,
-            half_z: island_half,
+            half_x: island_hx,
+            half_z: island_hz,
             angle_rad: -FRAC_PI_4,
         });
-        if tier >= 2 {
-            let fl_u = if tier == 2 { 64.0_f32 } else { 82.0_f32 };
-            let fl_h = if tier == 2 { 8.5_f32 } else { 11.5_f32 };
-            for &(pu, pv) in &[(-fl_u, 0.0), (fl_u, 0.0), (0.0, fl_u), (0.0, -fl_u)] {
+        if tier == 1 {
+            // Medium 4-team roadside flank plazas tucked cleanly into the 4 cross highways
+            for &(pu, pv, hx, hz) in &[
+                (-50.0_f32, 8.25_f32, 4.5_f32, 8.25_f32),
+                (50.0, -8.25, 4.5, 8.25),
+                (8.25, 50.0, 8.25, 4.5),
+                (-8.25, -50.0, 8.25, 4.5),
+            ] {
                 let [px, pz] = uv_to_world(cx, cz, pu, pv);
                 features.plazas.push(UrbanPlaza {
                     x: px,
                     z: pz,
-                    half_x: fl_h,
-                    half_z: fl_h,
+                    half_x: hx,
+                    half_z: hz,
+                    angle_rad: -FRAC_PI_4,
+                });
+            }
+        } else if tier >= 2 {
+            let (fl_u, fl_along, fl_across) = if tier == 2 {
+                (64.0_f32, 6.5_f32, 18.0_f32)
+            } else {
+                (82.0_f32, 11.5_f32, 18.0_f32)
+            };
+            for &(pu, pv, hx, hz) in &[
+                (-fl_u, 0.0, fl_along, fl_across),
+                (fl_u, 0.0, fl_along, fl_across),
+                (0.0, fl_u, fl_across, fl_along),
+                (0.0, -fl_u, fl_across, fl_along),
+            ] {
+                let [px, pz] = uv_to_world(cx, cz, pu, pv);
+                features.plazas.push(UrbanPlaza {
+                    x: px,
+                    z: pz,
+                    half_x: hx,
+                    half_z: hz,
                     angle_rad: -FRAC_PI_4,
                 });
             }

@@ -794,15 +794,20 @@ pub fn acquire_and_plan_fire_detailed(
 
             // Tank shells fly overhead Infantry/Engineers without direct body collision and detonate
             // on ground impact (splash) or direct Tank/Building collision: aim vertical arc directly
-            // onto the exact terrain ground elevation at the predicted impact point for foot targets!
+            // onto the exact terrain/bridge-deck elevation at the predicted impact point for foot targets!
             let aim_ty = if target_armor {
                 ty
             } else if let Some(terr) = terrain {
                 let max_x = (terr.width as f32 - 1.0).max(0.0);
                 let max_z = (terr.height as f32 - 1.0).max(0.0);
+                let target_ground_y =
+                    terr.sample_height(tx.clamp(0.0, max_x), tz.clamp(0.0, max_z));
                 let impact_x = (mx + yaw.cos() * eff_dist).clamp(0.0, max_x);
                 let impact_z = (mz + yaw.sin() * eff_dist).clamp(0.0, max_z);
-                terr.sample_height(impact_x, impact_z)
+                // If yaw spread shifts the predicted impact point off a bridge railing or cliff lip
+                // over water/low ground, keep elevation at the target's deck height so the gunner
+                // never pitches downward into the approach short of the target!
+                terr.sample_height(impact_x, impact_z).max(target_ground_y)
             } else {
                 (ty - 0.5).max(0.0)
             };
@@ -1517,10 +1522,55 @@ pub fn step_ordnance_and_splash(
         projectiles.pos_z[i] = pz1;
         projectiles.age_sec[i] += dt;
 
+        let seg_dx = px1 - px0;
+        let seg_dy = py1 - py0;
+        let seg_dz = pz1 - pz0;
+        let seg_horiz_len = (seg_dx * seg_dx + seg_dz * seg_dz).sqrt();
+
         let out_of_bounds = px1 < 0.0 || px1 > max_x || pz1 < 0.0 || pz1 > max_z;
         let expired = projectiles.age_sec[i] >= projectiles.max_age_sec[i];
-        let ground_y = terrain.sample_height(px1.clamp(0.0, max_x), pz1.clamp(0.0, max_z));
-        let hit_ground = py1 <= ground_y;
+
+        // Swept-segment terrain & bridge-deck impact check so fast shells (up to 4.4 tiles/tick)
+        // never tunnel through bridge decks, seawalls, or ridge crests between tick endpoints!
+        let mut ground_hit: Option<(f32, f32)> = None;
+        {
+            let steps = (seg_horiz_len / 0.35).ceil().clamp(1.0, 20.0) as u32;
+            let mut prev_t = 0.0_f32;
+            let mut prev_gy =
+                terrain.sample_height(px0.clamp(0.0, max_x), pz0.clamp(0.0, max_z));
+            let mut prev_clear = py0 - prev_gy;
+            for s in 1..=steps {
+                let st = (s as f32) / (steps as f32);
+                let sx = (px0 + seg_dx * st).clamp(0.0, max_x);
+                let sy = py0 + seg_dy * st;
+                let sz = (pz0 + seg_dz * st).clamp(0.0, max_z);
+                let gy = terrain.sample_height(sx, sz);
+                let clear = sy - gy;
+                if clear <= 0.0 {
+                    let gt = if prev_clear <= 0.0 {
+                        prev_t
+                    } else if (prev_clear - clear) > 1e-5 {
+                        (prev_t + (st - prev_t) * (prev_clear / (prev_clear - clear)))
+                            .clamp(0.0, 1.0)
+                    } else {
+                        st
+                    };
+                    let gx = (px0 + seg_dx * gt).clamp(0.0, max_x);
+                    let gz = (pz0 + seg_dz * gt).clamp(0.0, max_z);
+                    let impact_gy = terrain.sample_height(gx, gz);
+                    ground_hit = Some((gt, impact_gy));
+                    break;
+                }
+                prev_t = st;
+                prev_gy = gy;
+                prev_clear = clear;
+            }
+        }
+        let hit_ground = ground_hit.is_some();
+        let ground_t = ground_hit.map(|(gt, _)| gt);
+        let ground_y = ground_hit
+            .map(|(_, gy)| gy)
+            .unwrap_or_else(|| terrain.sample_height(px1.clamp(0.0, max_x), pz1.clamp(0.0, max_z)));
 
         // Purely visual Phase 0 tracer (damage == 0)
         let dmg = projectiles.damage[i];
@@ -1533,11 +1583,9 @@ pub fn step_ordnance_and_splash(
             continue;
         }
 
-        let seg_dx = px1 - px0;
-        let seg_dz = pz1 - pz0;
         let mid_x = (px0 + px1) * 0.5;
         let mid_z = (pz0 + pz1) * 0.5;
-        let seg_r = (seg_dx * seg_dx + seg_dz * seg_dz).sqrt() * 0.5 + 1.8;
+        let seg_r = seg_horiz_len * 0.5 + 1.8;
         let source_id = projectiles.source_id[i];
         let hits_air = projectiles.hits_air[i] != 0;
 
@@ -1630,11 +1678,6 @@ pub fn step_ordnance_and_splash(
 
         if hit_t.is_some() || hit_ground || expired || out_of_bounds {
             if !out_of_bounds {
-                let ground_t = if hit_ground && py0 > ground_y && (py0 - py1) > 1e-4 {
-                    Some(((py0 - ground_y) / (py0 - py1)).clamp(0.0, 1.0))
-                } else {
-                    None
-                };
                 let t = match (hit_t, ground_t) {
                     (Some(ht), Some(gt)) => {
                         if gt < ht {
@@ -1650,7 +1693,7 @@ pub fn step_ordnance_and_splash(
                     (None, None) => 1.0,
                 };
                 let ix = px0 + seg_dx * t;
-                let iy = (py0 + (py1 - py0) * t).max(ground_y);
+                let iy = (py0 + seg_dy * t).max(ground_y);
                 let iz = pz0 + seg_dz * t;
                 let splash = projectiles.splash_radius[i].max(0.8);
                 let siege_mult = projectiles.siege_mult[i];

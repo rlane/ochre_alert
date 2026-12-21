@@ -73,7 +73,10 @@ pub const STARTING_CREDITS: f32 = 1500.0;
 pub const DEFAULT_UNIT_CAP: u16 = 120;
 
 /// Solo Engineer building repair rate (HP/s; cooperative scaling `1.0 + 0.7 * (n - 1)`).
-pub const ENGINEER_BUILDING_REPAIR_HP_PER_SEC: f32 = 75.0;
+pub const ENGINEER_BUILDING_REPAIR_HP_PER_SEC: f32 = 35.0;
+
+/// Maximum HP ratio an Engineer can repair a friendly-garrisoned Civilian Building up to (`2/3` of `max_hp`).
+pub const ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO: f32 = 2.0 / 3.0;
 
 /// Solo Engineer field repair rate for friendly Tanks (HP/s; capped at 50% max HP).
 pub const ENGINEER_TANK_REPAIR_HP_PER_SEC: f32 = 28.0;
