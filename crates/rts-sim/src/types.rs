@@ -72,8 +72,59 @@ pub const STARTING_CREDITS: f32 = 1500.0;
 /// Default per-player weighted supply cap (small lobbies `<= 4` players/team).
 pub const DEFAULT_UNIT_CAP: u16 = 120;
 
-/// Solo Engineer building repair rate (HP/s; cooperative scaling `1.0 + 0.7 * (n - 1)`).
+/// Solo Engineer building repair rate (HP/s; geometric diminishing returns `2 - 0.5^(n-1)`).
 pub const ENGINEER_BUILDING_REPAIR_HP_PER_SEC: f32 = 35.0;
+
+/// Geometric diminishing-returns multiplier for `n` cooperative Engineers repairing a building:
+/// 1st = `1.0`, 2nd = `+0.5` (`1.5`), 3rd = `+0.25` (`1.75`), 4th = `+0.125` (`1.875`).
+#[inline]
+pub fn engineer_building_repair_mult(n: usize) -> f32 {
+    if n == 0 {
+        0.0
+    } else {
+        2.0 - 0.5_f32.powi((n - 1) as i32)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Artillery Call Constants ($2,000 Off-Map Barrage)
+// ---------------------------------------------------------------------------
+
+/// Credit cost to call an off-map Artillery Strike.
+pub const ARTILLERY_COST: f32 = 2000.0;
+
+/// Per-player cooldown between Artillery Calls (seconds).
+pub const ARTILLERY_COOLDOWN_SEC: f32 = 60.0;
+
+/// Warning flare duration before the first Artillery shell descends (seconds = 100 ticks at 20 Hz).
+pub const ARTILLERY_WARNING_SEC: f32 = 5.0;
+
+/// Total number of heavy shells dropped per Artillery Call.
+pub const ARTILLERY_SHELL_COUNT: u8 = 10;
+
+/// Simulation ticks between consecutive Artillery shells (`10` ticks = `0.5 s` at 20 Hz).
+pub const ARTILLERY_SHELL_INTERVAL_TICKS: u16 = 10;
+
+/// Maximum scatter radius (tiles) around aimed center when target was in live vision (`FowState::Visible`).
+pub const ARTILLERY_VISIBLE_SCATTER_RADIUS: f32 = 7.5;
+
+/// Maximum scatter radius (tiles) around aimed center when target was in explored shroud (`FowState::Shroud`).
+pub const ARTILLERY_SHROUD_SCATTER_RADIUS: f32 = 18.0;
+
+/// Core explosive damage of each Artillery shell (full `1.0x` vs buildings, `0.75x` vs fortified infantry).
+pub const ARTILLERY_CORE_DAMAGE: f32 = 260.0;
+
+/// Splash radius (tiles) of each Artillery shell (falls off linearly to `30%` at edge).
+pub const ARTILLERY_SPLASH_RADIUS: f32 = 5.5;
+
+/// Heavy suppression pulse applied on each Artillery shell impact.
+pub const ARTILLERY_SUPPRESSION_AMOUNT: f32 = 0.65;
+
+/// Suppression radius (tiles) of each Artillery shell impact.
+pub const ARTILLERY_SUPPRESSION_RADIUS: f32 = 8.0;
+
+/// Strong damage multiplier for Artillery shells against fortified Infantry (punishes entrenched blobs).
+pub const ARTILLERY_VS_FORTIFIED_INF_MULT: f32 = 0.75;
 
 /// Maximum HP ratio an Engineer can repair a friendly-garrisoned Civilian Building up to (`2/3` of `max_hp`).
 pub const ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO: f32 = 2.0 / 3.0;
@@ -361,11 +412,11 @@ impl UnitKind {
         }
     }
 
-    /// Independent turret turn rate in radians per second (Tanks only).
+    /// Independent turret turn rate in radians per second (Tanks only: `1.2` rad/s ≈ 69°/s).
     #[inline]
     pub const fn turret_turn_rate(self) -> f32 {
         match self {
-            Self::Tank => 3.4,
+            Self::Tank => 1.2,
             _ => self.hull_turn_rate(),
         }
     }
@@ -373,7 +424,7 @@ impl UnitKind {
     /// Vision radius in tile units (+50% global visibility upgrade).
     /// Strict hierarchy: Helicopter (39.0) > Tank (30.0) > Infantry (27.0) > Engineer (21.6).
     /// Engineer is exactly 80% of Infantry (`0.8 * 27.0 = 21.6`), and Tank vision (`30.0`) is
-    /// strictly shorter than `TANK_CANNON_RANGE` (`36.0`) to reward forward scouting.
+    /// strictly shorter than `TANK_CANNON_RANGE` (`54.0`) to reward forward scouting.
     #[inline]
     pub const fn vision_radius(self) -> f32 {
         match self {
@@ -480,9 +531,9 @@ impl BuildingKind {
     #[inline]
     pub const fn max_hp(self) -> f32 {
         match self {
-            Self::Barracks => 4000.0,
-            Self::Factory => 6000.0,
-            Self::Helipad => 5000.0,
+            Self::Barracks => 2000.0,
+            Self::Factory => 3000.0,
+            Self::Helipad => 2500.0,
             Self::CivilianSmall => 900.0,
             Self::CivilianLarge => 1800.0,
             Self::OilDerrick => 10_000.0,
@@ -633,6 +684,7 @@ pub enum ProjectileKind {
     TankShell = 2,
     Bazooka = 3,
     HeliRocket = 4,
+    ArtilleryShell = 5,
 }
 
 impl ProjectileKind {
@@ -644,6 +696,7 @@ impl ProjectileKind {
             2 => Self::TankShell,
             3 => Self::Bazooka,
             4 => Self::HeliRocket,
+            5 => Self::ArtilleryShell,
             _ => Self::RifleTracer,
         }
     }
@@ -794,6 +847,25 @@ pub struct PlayerState {
     pub total_scrap_collected: u32,
     pub units_killed: u32,
     pub units_lost: u32,
+    /// Remaining per-player Artillery Call cooldown in seconds (`0.0` when ready).
+    #[serde(default)]
+    pub artillery_cooldown_sec: f32,
+}
+
+/// Active off-map Artillery Call awaiting warning delay or actively dropping shells.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PendingArtilleryStrike {
+    pub player_id: u8,
+    pub team_id: u8,
+    pub target_x: f32,
+    pub target_z: f32,
+    pub aim_center_x: f32,
+    pub aim_center_z: f32,
+    pub was_visible: bool,
+    pub warning_ticks_remaining: u16,
+    pub shells_remaining: u8,
+    pub next_shell_ticks: u16,
+    pub rng_seed: u64,
 }
 
 /// Production queue stored per production building.
@@ -1012,6 +1084,17 @@ pub struct TacticalAlertEvent {
     pub player_id: u8,
 }
 
+/// One-shot warning flare FX event emitted when an Artillery Call is ordered (`FX_KIND_ARTILLERY_FLARE`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ArtilleryFlareEvent {
+    pub pos: [f32; 3],
+    pub scatter_radius: f32,
+    pub warning_sec: f32,
+    pub was_visible: bool,
+    pub team: u8,
+    pub player_id: u8,
+}
+
 /// Per-tick queue of fire-and-forget combat, economy, alert, and explosion FX events.
 #[derive(Debug, Clone, Default)]
 pub struct WorldFxQueue {
@@ -1021,6 +1104,7 @@ pub struct WorldFxQueue {
     pub unit_deaths: Vec<UnitDeathEvent>,
     pub credit_popups: Vec<CreditPopupEvent>,
     pub alerts: Vec<TacticalAlertEvent>,
+    pub artillery_flares: Vec<ArtilleryFlareEvent>,
 }
 
 impl WorldFxQueue {
@@ -1031,6 +1115,7 @@ impl WorldFxQueue {
         self.unit_deaths.clear();
         self.credit_popups.clear();
         self.alerts.clear();
+        self.artillery_flares.clear();
     }
 }
 

@@ -5,8 +5,7 @@
 //! thrashing, and shoreline/edge cells always steer cleanly toward the nearest
 //! reachable neighbor (never straight into water or cliffs).
 
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::HashMap;
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -19,7 +18,11 @@ use crate::types::TerrainCell;
 const NAV_SHIFT: u32 = 1;
 /// Goal quantization shift (`1 << 2` = 4 nav cells = 8 world tiles per shared flow field).
 const GOAL_BUCKET_SHIFT: u32 = 2;
-const MAX_CACHED_FIELDS: usize = 96;
+/// Cache capacity sized for 32-player `384x384` late-game battles (zero LRU thrashing!).
+const MAX_CACHED_FIELDS: usize = 384;
+/// Maximum stale flow fields rebuilt per tick after a building placement/destruction event
+/// (prevents single-tick 200ms+ stutter spikes in 32p battles while keeping immediate 1v1 rebuilds).
+const MAX_STALE_REBUILDS_PER_TICK: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct FlowKey {
@@ -49,13 +52,15 @@ impl FlowKey {
 }
 
 /// Precomputed 2D steering vector field over the coarse nav grid.
+/// Stores compact quantized unit vectors (`i8` scaled by `127`, 4x smaller cache footprint).
 #[derive(Debug, Clone)]
 pub struct FlowField {
     pub nav_w: usize,
     pub nav_h: usize,
-    /// Unit steering vectors `(dir_x, dir_z)` per coarse cell.
-    pub dir_x: Vec<f32>,
-    pub dir_z: Vec<f32>,
+    /// Quantized unit steering vectors `(dir_x, dir_z)` in `[-127, 127]` per coarse cell.
+    pub dir_x: Vec<i8>,
+    pub dir_z: Vec<i8>,
+    obstacle_version: u32,
     last_used_tick: u32,
 }
 
@@ -98,10 +103,10 @@ impl FlowFieldCache {
         (nx >> GOAL_BUCKET_SHIFT, nz >> GOAL_BUCKET_SHIFT)
     }
 
-    /// Invalidates cached fields whenever building occupancy changes.
+    /// Marks cost grids dirty whenever building occupancy changes, allowing cached fields
+    /// to refresh incrementally over subsequent ticks without a single-tick stutter spike.
     pub fn sync_obstacles(&mut self, terrain: &TerrainGrid) {
         if self.obstacle_version != terrain.obstacle_version {
-            self.entries.clear();
             self.cost_grids_ready = [false, false];
             self.obstacle_version = terrain.obstacle_version;
         }
@@ -136,24 +141,43 @@ impl FlowFieldCache {
             return;
         }
 
+        let obs_ver = self.obstacle_version;
         let mut missing: Vec<FlowKey> = Vec::new();
+        let mut stale: Vec<FlowKey> = Vec::new();
         for &(layer, gx, gz) in requests {
             let (bucket_x, bucket_z) = self.to_goal_bucket(gx, gz);
             let key = FlowKey::new(layer, bucket_x, bucket_z);
             if let Some(entry) = self.entries.get_mut(&key) {
                 entry.last_used_tick = tick;
+                if entry.obstacle_version != obs_ver {
+                    stale.push(key);
+                }
             } else {
                 missing.push(key);
             }
         }
-        if missing.is_empty() {
+        if missing.is_empty() && stale.is_empty() {
             return;
         }
 
         missing.sort_unstable();
         missing.dedup();
+        if !stale.is_empty() {
+            stale.sort_unstable();
+            stale.dedup();
+            // Spread obstacle-invalidation refreshes smoothly across ticks (up to 8 per tick)
+            // so building destruction in 32-player 384x384 matches never causes a frame spike.
+            let stale_budget = MAX_STALE_REBUILDS_PER_TICK.saturating_sub(missing.len().min(4));
+            if stale.len() > stale_budget {
+                stale.truncate(stale_budget);
+            }
+            missing.extend(stale);
+        }
+        if missing.is_empty() {
+            return;
+        }
 
-        // Build cached cost grids once for any layer present in the missing batch
+        // Build cached cost grids once for any layer present in the rebuild batch
         let mut need_layer = [false; 2];
         for key in &missing {
             need_layer[key.layer as usize] = true;
@@ -179,6 +203,7 @@ impl FlowFieldCache {
                 nav_h,
                 gx,
                 gz,
+                obs_ver,
                 tick,
             );
             (key, ff)
@@ -195,7 +220,7 @@ impl FlowFieldCache {
         let computed: Vec<(FlowKey, FlowField)> = missing.iter().map(build_one).collect();
 
         for (key, ff) in computed {
-            if self.entries.len() >= MAX_CACHED_FIELDS {
+            if !self.entries.contains_key(&key) && self.entries.len() >= MAX_CACHED_FIELDS {
                 if let Some((&evict_key, _)) =
                     self.entries.iter().min_by_key(|(_, f)| f.last_used_tick)
                 {
@@ -267,8 +292,8 @@ impl FlowFieldCache {
         let key = FlowKey::new(layer, gbx, gbz);
         if let Some(ff) = self.entries.get(&key) {
             let idx = (fnz as usize) * ff.nav_w + (fnx as usize);
-            let vx = ff.dir_x[idx];
-            let vz = ff.dir_z[idx];
+            let vx = (ff.dir_x[idx] as f32) * (1.0 / 127.0);
+            let vz = (ff.dir_z[idx] as f32) * (1.0 / 127.0);
             if vx * vx + vz * vz > 1e-4 {
                 return (vx, vz);
             }
@@ -590,6 +615,7 @@ fn compute_flow_field(
     nav_h: usize,
     goal_x: u16,
     goal_z: u16,
+    obstacle_version: u32,
     tick: u32,
 ) -> FlowField {
     let total = nav_w * nav_h;
@@ -617,13 +643,17 @@ fn compute_flow_field(
         }
     }
 
+    // Exact Dial's Bucket Queue (O(V + E) linear time, zero heap sift overhead!).
+    // Max single-edge weight is `(12 + 14) * 14 / 10 = 36 < 64`, so a 64-slot circular ring is exact.
+    const BUCKETS: usize = 64;
+    const BUCKET_MASK: usize = BUCKETS - 1;
     let mut dist = vec![u32::MAX; total];
-    // Pack `(dist << 20) | idx` into a single `u64` to halve heap memory bandwidth
-    const IDX_MASK: u64 = (1u64 << 20) - 1;
-    let mut heap: BinaryHeap<Reverse<u64>> = BinaryHeap::with_capacity(2048);
+    let mut buckets: [Vec<u32>; BUCKETS] = std::array::from_fn(|_| Vec::new());
     let goal_idx = gz * nav_w + gx;
     dist[goal_idx] = 0;
-    heap.push(Reverse(goal_idx as u64));
+    buckets[0].push(goal_idx as u32);
+    let mut remaining = 1usize;
+    let mut cur_d: u32 = 0;
 
     const DIRS: [(i32, i32, u32); 8] = [
         (1, 0, 10),
@@ -636,48 +666,58 @@ fn compute_flow_field(
         (-1, -1, 14),
     ];
 
-    while let Some(Reverse(packed)) = heap.pop() {
-        let d = (packed >> 20) as u32;
-        let idx = (packed & IDX_MASK) as usize;
-        if d > dist[idx] {
-            continue;
+    while remaining > 0 {
+        let mut slot = (cur_d as usize) & BUCKET_MASK;
+        while buckets[slot].is_empty() {
+            cur_d += 1;
+            slot = (cur_d as usize) & BUCKET_MASK;
         }
-        let cx = (idx % nav_w) as i32;
-        let cz = (idx / nav_w) as i32;
+        while let Some(idx_u32) = buckets[slot].pop() {
+            remaining -= 1;
+            let idx = idx_u32 as usize;
+            let d = dist[idx];
+            if d != cur_d {
+                continue;
+            }
+            let cx = (idx % nav_w) as i32;
+            let cz = (idx / nav_w) as i32;
 
-        for &(ox, oz, step_mul) in &DIRS {
-            let nx = cx + ox;
-            let nz = cz + oz;
-            if nx < 0 || nz < 0 || (nx as usize) >= nav_w || (nz as usize) >= nav_h {
-                continue;
-            }
-            let nidx = (nz as usize) * nav_w + (nx as usize);
-            let cost = cell_costs[nidx];
-            if cost == u16::MAX {
-                continue;
-            }
-            // Prevent diagonal corner cutting through impassable walls/cliffs
-            if ox != 0 && oz != 0 {
-                let adj1 = (cz as usize) * nav_w + (nx as usize);
-                let adj2 = (nz as usize) * nav_w + (cx as usize);
-                if cell_costs[adj1] == u16::MAX || cell_costs[adj2] == u16::MAX {
+            for &(ox, oz, step_mul) in &DIRS {
+                let nx = cx + ox;
+                let nz = cz + oz;
+                if nx < 0 || nz < 0 || (nx as usize) >= nav_w || (nz as usize) >= nav_h {
                     continue;
                 }
-            }
-            let nd = d.saturating_add((cost as u32) * step_mul / 10);
-            if nd < dist[nidx] {
-                dist[nidx] = nd;
-                heap.push(Reverse(((nd as u64) << 20) | (nidx as u64)));
+                let nidx = (nz as usize) * nav_w + (nx as usize);
+                let cost = cell_costs[nidx];
+                if cost == u16::MAX {
+                    continue;
+                }
+                // Prevent diagonal corner cutting through impassable walls/cliffs
+                if ox != 0 && oz != 0 {
+                    let adj1 = (cz as usize) * nav_w + (nx as usize);
+                    let adj2 = (nz as usize) * nav_w + (cx as usize);
+                    if cell_costs[adj1] == u16::MAX || cell_costs[adj2] == u16::MAX {
+                        continue;
+                    }
+                }
+                let nd = d.saturating_add((cost as u32) * step_mul / 10);
+                if nd < dist[nidx] {
+                    dist[nidx] = nd;
+                    buckets[(nd as usize) & BUCKET_MASK].push(nidx as u32);
+                    remaining += 1;
+                }
             }
         }
+        cur_d += 1;
     }
 
     // Build smooth steering vector field pointing toward lowest-cost neighbor.
     // IMPORTANT: Even shoreline/edge cells with `dist == u32::MAX` (e.g., 1 land tile + 3 water tiles)
     // point toward their lowest-`dist` reachable land neighbor so units on a riverbank steer cleanly
     // along the bank onto the bridge instead of falling back to straight-line steering into water!
-    let mut dir_x = vec![0.0_f32; total];
-    let mut dir_z = vec![0.0_f32; total];
+    let mut dir_x = vec![0i8; total];
+    let mut dir_z = vec![0i8; total];
 
     for nz in 0..nav_h {
         for nx in 0..nav_w {
@@ -728,8 +768,8 @@ fn compute_flow_field(
 
             let len = (best_dx * best_dx + best_dz * best_dz).sqrt();
             if len > 1e-4 {
-                dir_x[idx] = best_dx / len;
-                dir_z[idx] = best_dz / len;
+                dir_x[idx] = ((best_dx / len) * 127.0).round().clamp(-127.0, 127.0) as i8;
+                dir_z[idx] = ((best_dz / len) * 127.0).round().clamp(-127.0, 127.0) as i8;
             }
         }
     }
@@ -739,6 +779,7 @@ fn compute_flow_field(
         nav_h,
         dir_x,
         dir_z,
+        obstacle_version,
         last_used_tick: tick,
     }
 }

@@ -128,3 +128,19 @@ pub fn quantize_radius(r: f32) -> u8 {
 pub fn dequantize_radius(q: u8) -> f32 {
     (q as f32) / 16.0
 }
+
+/// Quantizes an artillery scatter radius `[0.0, 63.75]` tiles into `u8` (`1/4` tile precision).
+/// Matches `web/src/net/netClient.ts` (`scatterRadius = r.readU8() / 4.0`).
+#[inline]
+pub fn quantize_scatter_radius(r: f32) -> u8 {
+    if !r.is_finite() {
+        return 0;
+    }
+    (r.clamp(0.0, 63.75) * 4.0).round() as u8
+}
+
+/// Dequantizes a `u8` artillery scatter radius back into tile units.
+#[inline]
+pub fn dequantize_scatter_radius(q: u8) -> f32 {
+    (q as f32) / 4.0
+}

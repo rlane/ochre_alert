@@ -68,6 +68,7 @@ import {
   type LobbyStatePayload,
   type MatchSessionMessage,
   type MatchStartPayload,
+  type NetArtilleryFlareEvent,
   type NetBuildingState,
   type NetCreditPopupEvent,
   type NetFireBallisticEvent,
@@ -103,6 +104,7 @@ export interface NetClientCallbacks {
   onImpact?: (impact: NetImpactEvent) => void;
   onCreditPopup?: (popup: NetCreditPopupEvent) => void;
   onTacticalAlert?: (alert: NetTacticalAlertEvent) => void;
+  onArtilleryFlare?: (flare: NetArtilleryFlareEvent) => void;
   onTeamPing?: (ping: NetTeamPingEvent) => void;
   onTeamDraw?: (draw: NetTeamDrawEvent) => void;
   onMatchEnded?: (winnerTeam: number) => void;
@@ -324,6 +326,13 @@ export class NetClient implements ExternalCommandSink {
   private lastDeltaArrivalMs = 0;
   private lastStepWallMs = 0;
 
+  // Rolling 1.0-second WebSocket RX/TX bandwidth buckets (20 × 50ms slots, zero per-frame alloc)
+  private static readonly BW_BUCKET_MS = 50;
+  private static readonly BW_BUCKET_COUNT = 20;
+  private readonly bwRxBuckets = new Uint32Array(NetClient.BW_BUCKET_COUNT);
+  private readonly bwTxBuckets = new Uint32Array(NetClient.BW_BUCKET_COUNT);
+  private bwLastSlot = 0;
+
   constructor(callbacks: NetClientCallbacks = {}) {
     this.callbacks = callbacks;
     this.views = createLocalSnapshotViews(true);
@@ -373,7 +382,12 @@ export class NetClient implements ExternalCommandSink {
 
       ws.onmessage = (ev: MessageEvent) => {
         if (ev.data instanceof ArrayBuffer) {
+          this.recordRxBytes(ev.data.byteLength);
           this.handleBinaryMessage(ev.data);
+        } else if (typeof Blob !== 'undefined' && ev.data instanceof Blob) {
+          this.recordRxBytes(ev.data.size);
+        } else if (typeof ev.data === 'string') {
+          this.recordRxBytes(ev.data.length);
         }
       };
 
@@ -469,7 +483,12 @@ export class NetClient implements ExternalCommandSink {
 
       ws.onmessage = (ev: MessageEvent) => {
         if (ev.data instanceof ArrayBuffer) {
+          this.recordRxBytes(ev.data.byteLength);
           this.handleBinaryMessage(ev.data);
+        } else if (typeof Blob !== 'undefined' && ev.data instanceof Blob) {
+          this.recordRxBytes(ev.data.size);
+        } else if (typeof ev.data === 'string') {
+          this.recordRxBytes(ev.data.length);
         }
       };
 
@@ -646,6 +665,7 @@ export class NetClient implements ExternalCommandSink {
 
   private closeSocketOnly(): void {
     this.stopPingLoop();
+    this.resetBandwidthWindow();
     if (this.ws) {
       this.ws.onclose = null;
       this.ws.onerror = null;
@@ -718,8 +738,64 @@ export class NetClient implements ExternalCommandSink {
     }
   }
 
+  private advanceBandwidthWindow(nowMs: number): number {
+    const slot = Math.floor(nowMs / NetClient.BW_BUCKET_MS);
+    if (this.bwLastSlot === 0) {
+      this.bwLastSlot = slot;
+      return slot;
+    }
+    const diff = slot - this.bwLastSlot;
+    if (diff > 0) {
+      const clearCount = Math.min(NetClient.BW_BUCKET_COUNT, diff);
+      for (let i = 1; i <= clearCount; i++) {
+        const idx = (this.bwLastSlot + i) % NetClient.BW_BUCKET_COUNT;
+        this.bwRxBuckets[idx] = 0;
+        this.bwTxBuckets[idx] = 0;
+      }
+      this.bwLastSlot = slot;
+    }
+    return slot;
+  }
+
+  private resetBandwidthWindow(): void {
+    this.bwRxBuckets.fill(0);
+    this.bwTxBuckets.fill(0);
+    this.bwLastSlot = 0;
+  }
+
+  private recordRxBytes(bytes: number): void {
+    if (bytes <= 0) return;
+    const slot = this.advanceBandwidthWindow(performance.now());
+    this.bwRxBuckets[slot % NetClient.BW_BUCKET_COUNT] += bytes;
+  }
+
+  private recordTxBytes(bytes: number): void {
+    if (bytes <= 0) return;
+    const slot = this.advanceBandwidthWindow(performance.now());
+    this.bwTxBuckets[slot % NetClient.BW_BUCKET_COUNT] += bytes;
+  }
+
+  /**
+   * Returns actual WebSocket receive & transmit rates over a rolling 1.0-second window
+   * in KB/s (`1024` bytes = `1 KB`), decaying smoothly to `0` when idle.
+   */
+  public getBandwidthKBps(): { rxKBps: number; txKBps: number } {
+    this.advanceBandwidthWindow(performance.now());
+    let rxBytes = 0;
+    let txBytes = 0;
+    for (let i = 0; i < NetClient.BW_BUCKET_COUNT; i++) {
+      rxBytes += this.bwRxBuckets[i];
+      txBytes += this.bwTxBuckets[i];
+    }
+    return {
+      rxKBps: rxBytes / 1024,
+      txKBps: txBytes / 1024,
+    };
+  }
+
   private sendRaw(bytes: Uint8Array): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.recordTxBytes(bytes.byteLength);
       this.ws.send(bytes);
     }
   }
@@ -1163,6 +1239,13 @@ export class NetClient implements ExternalCommandSink {
   public sendEjectDocked(buildingId: number): void {
     const w = this.beginPlayerCommand(NetCommandOpcode.EjectDocked, false);
     w.writeU32(buildingId);
+    this.sendRaw(w.finish());
+  }
+
+  public sendArtilleryCall(x: number, z: number): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.ArtilleryCall, false);
+    w.writeF32(x);
+    w.writeF32(z);
     this.sendRaw(w.finish());
   }
 
@@ -1852,6 +1935,34 @@ export class NetClient implements ExternalCommandSink {
         this.callbacks.onTacticalAlert?.(alert);
       }
     }
+    // 9. Optional trailing ArtilleryFlare FX & local player artillery cooldown (backwards-compatible)
+    if (r.remaining >= 2) {
+      const afCount = r.readU16();
+      for (let i = 0; i < afCount && r.remaining >= 10; i++) {
+        const teamId = r.readU8();
+        const playerId = r.readU8();
+        const x = dequantizeWorldXZ(r.readU16());
+        const y = dequantizeWorldY(r.readI16());
+        const z = dequantizeWorldXZ(r.readU16());
+        const scatterRadius = r.readU8() / 4.0;
+        const isVisible = r.readU8() !== 0;
+        this.callbacks.onArtilleryFlare?.({
+          teamId,
+          playerId,
+          x,
+          y,
+          z,
+          scatterRadius,
+          isVisible,
+        });
+      }
+    }
+    if (r.remaining >= 4) {
+      const cd = r.readF32();
+      if (Number.isFinite(cd) && cd >= 0 && cd <= 600) {
+        this.callbacks.onEconomy?.({ artilleryCooldownSec: cd });
+      }
+    }
 
     this.lastAckedTick = tick;
     this.deltaCount++;
@@ -2021,7 +2132,7 @@ export class NetClient implements ExternalCommandSink {
       const outOfBounds = b.x < 0 || b.x > mapW || b.z < 0 || b.z > mapH;
       const groundY = this.sampleTerrainHeight(b.x, b.z);
       const hitGround =
-        b.kind === ProjectileKind.TankShell
+        b.kind === ProjectileKind.TankShell || b.kind === ProjectileKind.ArtilleryShell
           ? b.y <= groundY
           : b.y < -0.5 || (b.age > 0.08 && b.y <= groundY - 0.15);
       // Test TankShell swept segment collision against all alive non-ruined buildings so MP shells

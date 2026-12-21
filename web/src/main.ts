@@ -7,6 +7,9 @@ import {
   installClientDiagnostics,
 } from './bridge/clientDiagnostics';
 import {
+  ARTILLERY_SHROUD_RADIUS,
+  ARTILLERY_VISIBLE_RADIUS,
+  ARTILLERY_WARNING_SEC,
   BUILDING_STRIDE_WORDS,
   BuildingKind,
   BuildingWord,
@@ -166,7 +169,24 @@ declare global {
       getActiveFlyingTracerCount: () => number;
       getActiveRangeCircleCount: () => number;
       getActiveTankShellCount: () => number;
+      getActiveArtilleryShellCount: () => number;
       getActiveRocketCount: () => number;
+      getFowGhostCount: () => number;
+      getFowGhosts: () => Array<{
+        unitId: number;
+        kind: number;
+        team: number;
+        owner: number;
+        x: number;
+        y: number;
+        z: number;
+        lastSeenSimTimeSec: number;
+      }>;
+      getBandwidthKBps: () => { rxKBps: number; txKBps: number };
+      issueArtilleryCall: (x: number, z: number) => boolean;
+      setArtilleryMode: (enabled: boolean) => void;
+      isArtilleryModeActive: () => boolean;
+      getArtilleryStatus: () => { cooldownSec: number; cost: number; active: boolean };
       getRenderedProjectiles: () => Array<{ kind: 'shell' | 'rocket'; x: number; y: number; z: number }>;
       isStartupLobbyOpen: () => boolean;
       getFps: () => number;
@@ -431,15 +451,40 @@ async function bootstrap(): Promise<void> {
     },
     onImpact: (imp) => {
       if (document.hidden) return;
-      sceneRenderer.vfx.spawnExplosion(
-        imp.x,
-        imp.y,
-        imp.z,
-        imp.radius,
-        0xff922b,
-        true,
-        sceneRenderer.sampleCraterPlacement(imp.x, imp.z, imp.radius)
+      if (imp.kind === ProjectileKind.ArtilleryShell) {
+        const r = Math.max(5.5, imp.radius);
+        sceneRenderer.vfx.spawnArtilleryExplosion(
+          imp.x,
+          imp.y,
+          imp.z,
+          r,
+          sceneRenderer.sampleCraterPlacement(imp.x, imp.z, r)
+        );
+        sfx.playWorld('artilleryBoom', imp.x, imp.z, 1.45);
+      } else {
+        sceneRenderer.vfx.spawnExplosion(
+          imp.x,
+          imp.y,
+          imp.z,
+          imp.radius,
+          0xff922b,
+          true,
+          sceneRenderer.sampleCraterPlacement(imp.x, imp.z, imp.radius)
+        );
+      }
+    },
+    onArtilleryFlare: (fl) => {
+      if (document.hidden) return;
+      sceneRenderer.vfx.spawnArtilleryFlare(
+        fl.x,
+        fl.y,
+        fl.z,
+        fl.scatterRadius,
+        5.0,
+        fl.isVisible
       );
+      sfx.playWorld('artilleryFlare', fl.x, fl.z, 1.25);
+      input.recordTacticalAlert(fl.x, fl.z);
     },
     onCreditPopup: (cp) => {
       if (document.hidden) return;
@@ -500,6 +545,19 @@ async function bootstrap(): Promise<void> {
     onOrderRipple: (x, z, attack) => {
       sceneRenderer.vfx.spawnOrderRipple(x, z, attack);
       sfx.playUi('orderConfirm');
+    },
+    onArtilleryCalled: (x, z, isVisible) => {
+      const gy = sim.sampleHeight(x, z);
+      sceneRenderer.vfx.spawnArtilleryFlare(
+        x,
+        gy,
+        z,
+        isVisible ? ARTILLERY_VISIBLE_RADIUS : ARTILLERY_SHROUD_RADIUS,
+        ARTILLERY_WARNING_SEC,
+        isVisible
+      );
+      sfx.playWorld('artilleryFlare', x, z, 1.25);
+      input.recordTacticalAlert(x, z);
     },
     onToast: (message, level) => {
       hud.showToast(message, level);
@@ -1280,7 +1338,14 @@ async function bootstrap(): Promise<void> {
 
   const captureLiveCanvasScreenshot = (): { dataUrl: string; base64: string } => {
     try {
-      sceneRenderer.render(0, input.formationPreview, input.buildGhost, input.rallyLine, true);
+      sceneRenderer.render(
+        0,
+        input.formationPreview,
+        input.buildGhost,
+        input.rallyLine,
+        true,
+        input.artilleryTarget
+      );
       const dataUrl = canvas.toDataURL('image/png');
       if (dataUrl.startsWith(PNG_DATA_URL_PREFIX)) {
         return { dataUrl, base64: dataUrl.slice(PNG_DATA_URL_PREFIX.length) };
@@ -1576,7 +1641,29 @@ async function bootstrap(): Promise<void> {
     getActiveFlyingTracerCount: () => sceneRenderer.vfx.getActiveFlyingTracerCount(),
     getActiveRangeCircleCount: () => sceneRenderer.activeRangeCircleCount,
     getActiveTankShellCount: () => sceneRenderer.activeTankShellCount,
+    getActiveArtilleryShellCount: () => sceneRenderer.activeArtilleryShellCount,
     getActiveRocketCount: () => sceneRenderer.activeRocketCount,
+    getFowGhostCount: () => sceneRenderer.fowGhosts.count,
+    getFowGhosts: () =>
+      Array.from(sceneRenderer.fowGhosts.getGhosts().values()).map((g) => ({
+        unitId: g.unitId,
+        kind: g.kind,
+        team: g.team,
+        owner: g.owner,
+        x: g.x,
+        y: g.y,
+        z: g.z,
+        lastSeenSimTimeSec: g.lastSeenSimTimeSec,
+      })),
+    getBandwidthKBps: () => netClient.getBandwidthKBps(),
+    issueArtilleryCall: (x: number, z: number) => sim.issueArtilleryCall(x, z),
+    setArtilleryMode: (enabled: boolean) => input.setArtilleryMode(enabled),
+    isArtilleryModeActive: () => input.artilleryTarget.active,
+    getArtilleryStatus: () => ({
+      cooldownSec: sim.getArtilleryCooldownSec(),
+      cost: sim.getArtilleryCost(),
+      active: input.artilleryTarget.active,
+    }),
     getRenderedProjectiles: () => sceneRenderer.getRenderedProjectiles(),
     isStartupLobbyOpen: () => lobbyModal.visible && lobbyModal.isStartup,
     getFps: () => hud.getDisplayedFps(),
@@ -1770,7 +1857,14 @@ async function bootstrap(): Promise<void> {
     prevOwnedUnitCap = sim.telemetry.unitCapUsed;
 
     const tRen0 = performance.now();
-    sceneRenderer.render(dt, input.formationPreview, input.buildGhost, input.rallyLine, sim.isPaused);
+    sceneRenderer.render(
+      dt,
+      input.formationPreview,
+      input.buildGhost,
+      input.rallyLine,
+      sim.isPaused,
+      input.artilleryTarget
+    );
     lastRenderDurMs = performance.now() - tRen0;
 
     renderMsRing[perfWriteIdx] = lastRenderDurMs;
@@ -1779,6 +1873,9 @@ async function bootstrap(): Promise<void> {
     if (perfSampleCount < PERF_RING_LEN) perfSampleCount++;
 
     hud.netRttMs = netClient.rttMs;
+    const bw = netClient.getBandwidthKBps();
+    hud.netRxKBps = bw.rxKBps;
+    hud.netTxKBps = bw.txKBps;
     hud.update(dt, now);
 
     if (sim.dataSource !== 'REPLAY' && now - lastKeyframeCapture >= 250) {

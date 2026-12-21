@@ -212,6 +212,40 @@ function findApproachingRoadSpec(
 }
 
 /**
+ * Precomputed AABBs for road polylines cached per `MapFeatures` so frequent crater surface
+ * queries (`sampleVisualSurfaceInfo`) reject distant roads in O(1) without scanning segments.
+ */
+const roadAabbCache = new WeakMap<readonly RoadPolyline[], Float32Array>();
+
+function getRoadAabbs(roads: readonly RoadPolyline[]): Float32Array {
+  let cached = roadAabbCache.get(roads);
+  if (cached) return cached;
+  cached = new Float32Array(roads.length * 4);
+  for (let r = 0; r < roads.length; r++) {
+    const pts = roads[r].points;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const px = pts[i][0];
+      const pz = pts[i][1];
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (pz < minZ) minZ = pz;
+      if (pz > maxZ) maxZ = pz;
+    }
+    const o = r * 4;
+    cached[o] = minX;
+    cached[o + 1] = maxX;
+    cached[o + 2] = minZ;
+    cached[o + 3] = maxZ;
+  }
+  roadAabbCache.set(roads, cached);
+  return cached;
+}
+
+/**
  * Returns true if point (x, z) falls inside the asphalt width (+ optional pad) of a DIFFERENT paved road
  * (or ANY paved road when `selfIdx < 0`), so curbs & shoulder lines stop cleanly at intersections!
  */
@@ -222,11 +256,16 @@ function isPointInOtherPavedRoad(
   allRoads: readonly RoadPolyline[],
   pad = 0.08
 ): boolean {
+  const aabbs = getRoadAabbs(allRoads);
   for (let r = 0; r < allRoads.length; r++) {
     if (r === selfIdx) continue;
     const other = allRoads[r];
     if (other.kind === 'DirtTrack') continue;
     const halfW = other.width * 0.5 + pad;
+    const o = r * 4;
+    if (x < aabbs[o] - halfW || x > aabbs[o + 1] + halfW || z < aabbs[o + 2] - halfW || z > aabbs[o + 3] + halfW) {
+      continue;
+    }
     const pts = other.points;
     for (let s = 0; s < pts.length - 1; s++) {
       const [ax, az] = pts[s];
@@ -253,10 +292,15 @@ function isPointNearDirtTrack(
   allRoads: readonly RoadPolyline[],
   pad = 0.22
 ): boolean {
+  const aabbs = getRoadAabbs(allRoads);
   for (let r = 0; r < allRoads.length; r++) {
     const rd = allRoads[r];
     if (rd.kind !== 'DirtTrack') continue;
     const halfW = rd.width * 0.5 + pad;
+    const o = r * 4;
+    if (x < aabbs[o] - halfW || x > aabbs[o + 1] + halfW || z < aabbs[o + 2] - halfW || z > aabbs[o + 3] + halfW) {
+      continue;
+    }
     const pts = rd.points;
     for (let s = 0; s < pts.length - 1; s++) {
       const [ax, az] = pts[s];
@@ -2531,6 +2575,7 @@ export function sampleVisualSurfaceInfo(
     }
 
     // 5. Paved roads (+0.135 asphalt, +0.21 side curb) & Dirt tracks (+0.065)
+    const roadAabbs = getRoadAabbs(features.roads);
     for (let r = 0; r < features.roads.length; r++) {
       const rd = features.roads[r];
       const pts = rd.points;
@@ -2548,6 +2593,15 @@ export function sampleVisualSurfaceInfo(
             ? 0.32
             : 0.28;
       const maxCheckDist = isDirt ? halfW + 0.55 : halfW + curbW + 0.05;
+      const o = r * 4;
+      if (
+        x < roadAabbs[o] - maxCheckDist ||
+        x > roadAabbs[o + 1] + maxCheckDist ||
+        z < roadAabbs[o + 2] - maxCheckDist ||
+        z > roadAabbs[o + 3] + maxCheckDist
+      ) {
+        continue;
+      }
 
       let minDist = Infinity;
       for (let s = 0; s < pts.length - 1; s++) {

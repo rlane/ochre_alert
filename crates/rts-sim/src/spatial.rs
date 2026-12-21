@@ -98,6 +98,32 @@ impl SpatialHash {
         }
     }
 
+    /// Rebuilds ONLY ground & air unit buckets (leaving buildings & scrap intact — ideal for
+    /// iterative physical separation passes).
+    pub fn rebuild_units_only(&mut self, units: &UnitStore) {
+        for b in &mut self.ground_units {
+            b.clear();
+        }
+        for b in &mut self.air_units {
+            b.clear();
+        }
+        for i in 0..units.len() {
+            let flags = units.flags[i];
+            if (flags & UNIT_FLAG_ALIVE) == 0
+                || (flags & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0
+            {
+                continue;
+            }
+            let (cx, cz) = self.cell_coords(units.pos_x[i], units.pos_z[i]);
+            let idx = self.cell_idx(cx, cz);
+            if units.kind[i] == UnitKind::Helicopter as u8 {
+                self.air_units[idx].push(i as u32);
+            } else {
+                self.ground_units[idx].push(i as u32);
+            }
+        }
+    }
+
     #[inline]
     fn query_bounds(&self, x: f32, z: f32, radius: f32) -> (usize, usize, usize, usize) {
         let min_x = (((x - radius).max(0.0) as usize) >> SPATIAL_CELL_SHIFT).min(self.grid_w - 1);
@@ -108,8 +134,43 @@ impl SpatialHash {
     }
 
     #[inline]
+    fn query_aabb_bounds(
+        &self,
+        min_x: f32,
+        max_x: f32,
+        min_z: f32,
+        max_z: f32,
+    ) -> (usize, usize, usize, usize) {
+        let x0 = ((min_x.max(0.0) as usize) >> SPATIAL_CELL_SHIFT).min(self.grid_w - 1);
+        let x1 = ((max_x.max(0.0) as usize) >> SPATIAL_CELL_SHIFT).min(self.grid_w - 1);
+        let z0 = ((min_z.max(0.0) as usize) >> SPATIAL_CELL_SHIFT).min(self.grid_h - 1);
+        let z1 = ((max_z.max(0.0) as usize) >> SPATIAL_CELL_SHIFT).min(self.grid_h - 1);
+        (x0, x1, z0, z1)
+    }
+
+    #[inline]
     pub fn for_each_ground_unit<F: FnMut(usize)>(&self, x: f32, z: f32, radius: f32, mut f: F) {
         let (x0, x1, z0, z1) = self.query_bounds(x, z, radius);
+        for cz in z0..=z1 {
+            let row = cz * self.grid_w;
+            for cx in x0..=x1 {
+                for &idx in &self.ground_units[row + cx] {
+                    f(idx as usize);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn for_each_ground_unit_aabb<F: FnMut(usize)>(
+        &self,
+        min_x: f32,
+        max_x: f32,
+        min_z: f32,
+        max_z: f32,
+        mut f: F,
+    ) {
+        let (x0, x1, z0, z1) = self.query_aabb_bounds(min_x, max_x, min_z, max_z);
         for cz in z0..=z1 {
             let row = cz * self.grid_w;
             for cx in x0..=x1 {
@@ -134,8 +195,48 @@ impl SpatialHash {
     }
 
     #[inline]
+    pub fn for_each_air_unit_aabb<F: FnMut(usize)>(
+        &self,
+        min_x: f32,
+        max_x: f32,
+        min_z: f32,
+        max_z: f32,
+        mut f: F,
+    ) {
+        let (x0, x1, z0, z1) = self.query_aabb_bounds(min_x, max_x, min_z, max_z);
+        for cz in z0..=z1 {
+            let row = cz * self.grid_w;
+            for cx in x0..=x1 {
+                for &idx in &self.air_units[row + cx] {
+                    f(idx as usize);
+                }
+            }
+        }
+    }
+
+    #[inline]
     pub fn for_each_building<F: FnMut(usize)>(&self, x: f32, z: f32, radius: f32, mut f: F) {
         let (x0, x1, z0, z1) = self.query_bounds(x, z, radius);
+        for cz in z0..=z1 {
+            let row = cz * self.grid_w;
+            for cx in x0..=x1 {
+                for &idx in &self.buildings[row + cx] {
+                    f(idx as usize);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn for_each_building_aabb<F: FnMut(usize)>(
+        &self,
+        min_x: f32,
+        max_x: f32,
+        min_z: f32,
+        max_z: f32,
+        mut f: F,
+    ) {
+        let (x0, x1, z0, z1) = self.query_aabb_bounds(min_x, max_x, min_z, max_z);
         for cz in z0..=z1 {
             let row = cz * self.grid_w;
             for cx in x0..=x1 {

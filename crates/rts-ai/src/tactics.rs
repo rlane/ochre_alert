@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use rts_sim::combat::TANK_CANNON_RANGE;
 use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind, HELI_MAX_ROCKETS, NEUTRAL_ID};
 
 use crate::genome::BotGenome;
@@ -1172,9 +1173,9 @@ pub fn micro_tanks(
             continue;
         }
 
-        // 1a. Anti-Bazooka Kiting (1v1 v2+): Tank cannon range is 24.0 vs Bazooka 13.0!
+        // 1a. Anti-Bazooka Kiting (1v1 v2+): Tank cannon range is `TANK_CANNON_RANGE` (54.0) vs Bazooka 28.0!
         //     If 2+ enemy Infantry (or fortified Infantry, or when damaged) are inside 14.5 tiles,
-        //     reverse out to 19.5-tile standoff so our cannon shells them for FREE!
+        //     reverse out to 19.5-tile standoff so our cannon shells them safely!
         if !large_team && genome.strategy_version >= 2 {
             let mut threat_sum_x = 0.0_f32;
             let mut threat_sum_z = 0.0_f32;
@@ -1220,7 +1221,7 @@ pub fn micro_tanks(
 
         // 1b. Clear explosive blast zone: if a Tank accidentally parked inside the splash zone
         //     (< 6 tiles) of an enemy production building while allies are sieging it, back off
-        //     to clean cannon standoff (24-tile range) so allied Tanks & Helis can fire freely!
+        //     to clean cannon standoff so allied Tanks & Helis can fire freely!
         if let Some(eb) = obs.enemy_buildings.iter().find(|b| {
             b.kind.is_production()
                 && dist_sq(tank.x, tank.z, b.x, b.z) < 6.0 * 6.0
@@ -1231,7 +1232,7 @@ pub fn micro_tanks(
                     .any(|a| {
                         a.id != tank.id
                             && matches!(a.kind, UnitKind::Tank | UnitKind::Helicopter)
-                            && dist_sq(a.x, a.z, b.x, b.z) < 28.0 * 28.0
+                            && dist_sq(a.x, a.z, b.x, b.z) < TANK_CANNON_RANGE * TANK_CANNON_RANGE
                     })
         }) {
             if tank_since >= 20 {
@@ -1248,15 +1249,15 @@ pub fn micro_tanks(
             continue;
         }
 
-        // 1c. High-value focus-fire (v2+): snipe repairing enemy Engineers (60 HP -> 1 shell stops
-        //     140 HP/s repair!) and focus lowest-HP enemy Tanks in cannon range!
+        // 1c. High-value focus-fire (v2+): snipe repairing enemy Engineers and focus lowest-HP
+        //     enemy Tanks anywhere inside `TANK_CANNON_RANGE` (54.0 tiles when spotted!).
         if genome.strategy_version >= 2 {
             let prio_unit = obs
                 .enemy_units
                 .iter()
                 .filter(|e| {
                     matches!(e.kind, UnitKind::Engineer | UnitKind::Tank)
-                        && dist_sq(tank.x, tank.z, e.x, e.z) < 25.0 * 25.0
+                        && dist_sq(tank.x, tank.z, e.x, e.z) < TANK_CANNON_RANGE * TANK_CANNON_RANGE
                 })
                 .min_by(|a, b| {
                     let score = |e: &ObservedUnit| -> f32 {
@@ -1299,7 +1300,9 @@ pub fn micro_tanks(
                     e.kind == UnitKind::Tank && dist_sq(e.x, e.z, b.x, b.z) < 18.0 * 18.0
                 });
                 b.kind.is_production()
-                    && (is_attacker || dist_sq(tank.x, tank.z, b.x, b.z) < 48.0 * 48.0)
+                    && (is_attacker
+                        || dist_sq(tank.x, tank.z, b.x, b.z)
+                            < TANK_CANNON_RANGE * TANK_CANNON_RANGE)
                     && (finishing_blow || (!enemy_tank_near && !close_inf_near && !enemy_tank_guarding))
             })
             .min_by(|a, b| {
@@ -1381,15 +1384,17 @@ pub fn micro_tanks(
             }
         }
 
-        // In v2+, if a Tank is already stationary inside optimal cannon standoff (15.5..22.5 tiles)
-        // of a visible ground enemy, let it fire stationary (3x accuracy!) instead of walking closer!
+        // In v2+, if a Tank is already stationary inside optimal spotted cannon standoff
+        // (`15.5..(TANK_CANNON_RANGE - 2.0)` tiles) of a visible ground enemy, let it fire
+        // stationary (3x accuracy!) instead of walking closer!
         if !large_team && genome.strategy_version >= 2 && !tank.is_moving() {
+            let max_sweet = TANK_CANNON_RANGE - 2.0;
             let in_sweet_spot = obs.enemy_units.iter().any(|e| {
                 if e.kind.is_air() {
                     return false;
                 }
                 let d2 = dist_sq(tank.x, tank.z, e.x, e.z);
-                (15.5 * 15.5..=22.5 * 22.5).contains(&d2)
+                (15.5 * 15.5..=max_sweet * max_sweet).contains(&d2)
             });
             if in_sweet_spot {
                 continue;

@@ -21,7 +21,7 @@ use crate::map_features::MapFeatures;
 use crate::sim::{LastSeenCivState, World};
 use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitStore};
 use crate::terrain::{MapMetadata, TerrainGrid};
-use crate::types::{MatchStatus, MechanicsCounters, PlayerState};
+use crate::types::{MatchStatus, MechanicsCounters, PendingArtilleryStrike, PlayerState};
 
 pub const CHECKPOINT_MAGIC: &[u8; 4] = b"OAST";
 pub const CHECKPOINT_VERSION: u16 = 1;
@@ -56,6 +56,8 @@ pub struct WorldCheckpoint {
     pub camera_bounds: [f32; 4],
     #[serde(default)]
     pub last_seen_civ: Vec<HashMap<u32, LastSeenCivState>>,
+    #[serde(default)]
+    pub pending_artillery: Vec<PendingArtilleryStrike>,
 }
 
 impl World {
@@ -83,6 +85,7 @@ impl World {
             counters: self.counters.clone(),
             camera_bounds: self.camera_bounds,
             last_seen_civ: self.last_seen_civ.clone(),
+            pending_artillery: self.pending_artillery.clone(),
         };
 
         let raw = serde_json::to_vec(&cp)

@@ -113,6 +113,7 @@ export interface LowPolyGeometrySet {
   bridgeRail: THREE.BufferGeometry;
   selectionRing: THREE.BufferGeometry;
   tankShell: THREE.BufferGeometry;
+  artilleryShell: THREE.BufferGeometry;
   rocketDart: THREE.BufferGeometry;
   bulletBolt: THREE.BufferGeometry;
 }
@@ -535,6 +536,14 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     { geo: new THREE.ConeGeometry(0.11, 1.15, 5), color: 0xff5400, tz: -0.96, rx: -Math.PI * 0.5 },
   ]);
 
+  // 20b. Heavy Incoming Artillery Shell (+Z forward): bold incandescent warhead & long blazing fiery trail
+  const artilleryShell = mergeColoredParts([
+    { geo: new THREE.ConeGeometry(0.24, 0.72, 7), color: 0xffffff, tz: 0.48, rx: Math.PI * 0.5 },
+    { geo: new THREE.CylinderGeometry(0.22, 0.24, 0.88, 7), color: 0xffe066, tz: -0.26, rx: Math.PI * 0.5 },
+    { geo: new THREE.ConeGeometry(0.22, 2.15, 7), color: 0xff6b1a, tz: -1.72, rx: -Math.PI * 0.5 },
+    { geo: new THREE.ConeGeometry(0.14, 1.55, 6), color: 0xff2e00, tz: -2.45, rx: -Math.PI * 0.5 },
+  ]);
+
   // 21. Compact 3D Bullet Bolt / Pellet (+Z forward, unit length 1.0 along Z, unit diameter 1.0 in XY)
   //     Used for Infantry rifle & Helicopter autocannon rounds — crisp flying 3D projectiles, NEVER long lines!
   const bulletBolt = mergeColoredParts([
@@ -570,6 +579,7 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     bridgeRail,
     selectionRing,
     tankShell,
+    artilleryShell,
     rocketDart,
     bulletBolt,
   };

@@ -24,8 +24,15 @@ export const COMMAND_RING_CAPACITY = 1024;
 export const SNAPSHOT_HEADER_WORDS = 16;
 export const SNAPSHOT_HEADER_BYTES = SNAPSHOT_HEADER_WORDS * 4; // 64 B
 
-export const PLAYER_HUD_WORDS = 16;
-export const PLAYER_HUD_BYTES = PLAYER_HUD_WORDS * 4; // 64 B
+export const HUD_WORDS = 20;
+export const PLAYER_HUD_WORDS = HUD_WORDS;
+export const PLAYER_HUD_BYTES = PLAYER_HUD_WORDS * 4; // 80 B
+
+export const ARTILLERY_COST = 2000;
+export const ARTILLERY_COOLDOWN_SEC = 60;
+export const ARTILLERY_WARNING_SEC = 5.0;
+export const ARTILLERY_VISIBLE_RADIUS = 7.5;
+export const ARTILLERY_SHROUD_RADIUS = 18.0;
 
 export const UNIT_STRIDE_WORDS = 12;
 export const UNIT_STRIDE_BYTES = UNIT_STRIDE_WORDS * 4; // 48 B
@@ -114,6 +121,7 @@ export const enum ProjectileKind {
   TankShell = 2,
   Bazooka = 3,
   HeliRocket = 4,
+  ArtilleryShell = 5,
 }
 
 export const enum ProjectileFlags {
@@ -129,6 +137,7 @@ export const enum FxEventKind {
   UnitDeath = 4,
   CreditPopup = 5,
   TacticalAlert = 6,
+  ArtilleryFlare = 7,
 }
 
 export const enum ScrapFlags {
@@ -185,6 +194,7 @@ export const enum CommandType {
   RepairUnit = 25,
   RepairAtBuilding = 26,
   EjectDocked = 27,
+  ArtilleryCall = 28,
 }
 
 export const enum CommandFlags {
@@ -233,6 +243,10 @@ export const enum HudWord {
   SelectedBuildingQueuePacked1 = 13, // u32 (slots 4..7)
   FxEventCount = 14, // u32
   MaxFxEvents = 15, // u32
+  ArtilleryCooldownSec = 16, // f32
+  ArtilleryCost = 17, // u32
+  Reserved18 = 18, // u32
+  Reserved19 = 19, // u32
 }
 
 export const enum UnitWord {
@@ -493,6 +507,8 @@ export function createLocalSnapshotViews(
   views.hudU32[HudWord.UnitCap] = 120;
   views.hudU32[HudWord.WinningTeam] = 255;
   views.hudU32[HudWord.MaxFxEvents] = MAX_FX_EVENTS;
+  views.hudF32[HudWord.ArtilleryCooldownSec] = 0;
+  views.hudU32[HudWord.ArtilleryCost] = ARTILLERY_COST;
   return views;
 }
 

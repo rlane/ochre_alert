@@ -19,12 +19,12 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use rts_ai::{BotDifficulty, BotProfile, ManagedBot};
 use rts_proto::{
-    compute_slot_team_id, default_map_size_for_players, map_size_dimensions, map_size_from_dims,
-    normalize_map_size, normalize_map_type, CameraViewport, ClientDeltaEncoder, ClientLobbyMsg,
-    ClientMessage, ClientRole, ErrorCode, LobbyConfigData, LobbyHumanInfo, LobbySlotInfo,
-    LobbySlotView, LobbySummary, NetCommand, PlayerRosterEntry, ServerLobbyMsg, ServerMessage,
-    SlotAssignTarget, SlotOccupant, AUTO_TEAM, DEFAULT_MAP_TYPE, DEFAULT_TICK_HZ, MAX_PLAYERS,
-    NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION,
+    compute_fow_patch, compute_slot_team_id, default_map_size_for_players, map_size_dimensions,
+    map_size_from_dims, normalize_map_size, normalize_map_type, CameraViewport, ClientDeltaEncoder,
+    ClientLobbyMsg, ClientMessage, ClientRole, ErrorCode, FowPatchRun, LobbyConfigData,
+    LobbyHumanInfo, LobbySlotInfo, LobbySlotView, LobbySummary, NetCommand, PlayerRosterEntry,
+    ServerLobbyMsg, ServerMessage, SlotAssignTarget, SlotOccupant, AUTO_TEAM, DEFAULT_MAP_TYPE,
+    DEFAULT_TICK_HZ, MAX_PLAYERS, NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION,
 };
 use rts_sim::types::MapBiome;
 use rts_sim::World;
@@ -38,7 +38,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::replay::{ReplayHeader, ReplayRecorder};
 use crate::sim_adapter::{
     apply_net_command, check_match_end, create_match_world_with_biome, extract_tick_data,
-    MatchSlotSpec,
+    extract_tick_data_into, MatchSlotSpec,
 };
 
 /// Bounded outbound channel capacity per WebSocket connection.
@@ -655,6 +655,12 @@ struct MatchInstance {
     world: Arc<RwLock<Option<World>>>,
     replay: Option<ReplayRecorder>,
     replay_output_path: Option<PathBuf>,
+    /// Reusable per-team FoW grid buffers (double-buffered for zero-allocation shared team FoW diffs).
+    fow_curr: BTreeMap<u8, Vec<u8>>,
+    fow_prev: BTreeMap<u8, Vec<u8>>,
+    fow_prev_tick: Option<u32>,
+    fow_curr_teams: u32,
+    fow_prev_teams: u32,
 }
 
 impl MatchInstance {
@@ -682,6 +688,11 @@ impl MatchInstance {
             world: Arc::new(RwLock::new(None)),
             replay: None,
             replay_output_path,
+            fow_curr: BTreeMap::new(),
+            fow_prev: BTreeMap::new(),
+            fow_prev_tick: None,
+            fow_curr_teams: 0,
+            fow_prev_teams: 0,
         }
     }
 
@@ -753,6 +764,11 @@ impl MatchInstance {
             world: Arc::new(RwLock::new(None)),
             replay: None,
             replay_output_path: None,
+            fow_curr: BTreeMap::new(),
+            fow_prev: BTreeMap::new(),
+            fow_prev_tick: None,
+            fow_curr_teams: 0,
+            fow_prev_teams: 0,
         }
     }
 
@@ -3077,22 +3093,50 @@ impl ServerCore {
     fn step_match_tick(&mut self, match_id: u32) -> bool {
         let tick_limit = self.config.tick_limit;
         let cp_interval = self.effective_checkpoint_interval();
+        let tick_start = Instant::now();
 
-        let (tick_ms, executed_cmds, extracted, match_end, player_targets, spec_targets, is_legacy) = {
+        let (executed_cmds, match_end, tick_num, is_legacy, outbound_frames) = {
             let Some(m) = self.matches.get_mut(&match_id) else {
                 return false;
             };
             let queued = std::mem::take(&mut m.pending_commands);
-            let team_ids: Vec<u8> =
-                (0..m.lobby.team_count.clamp(2, rts_sim::MAX_TEAMS as u8)).collect();
 
-            let (tick_ms, executed_cmds, extracted, match_end) = {
+            // Extract FoW grids ONLY for teams that actually have a connected human player
+            // or team-scoped spectator (avoids 32x 147 KB extractions when bots dominate).
+            let mut active_team_mask = 0u32;
+            let mut active_teams = Vec::new();
+            for p in &m.players {
+                if p.conn_id.is_some() && p.team_id < 32 {
+                    let bit = 1u32 << p.team_id;
+                    if (active_team_mask & bit) == 0 {
+                        active_team_mask |= bit;
+                        active_teams.push(p.team_id);
+                    }
+                }
+            }
+            for s in &m.spectators {
+                if s.conn_id.is_some() && s.view_team < 32 {
+                    let bit = 1u32 << s.view_team;
+                    if (active_team_mask & bit) == 0 {
+                        active_team_mask |= bit;
+                        active_teams.push(s.view_team);
+                    }
+                }
+            }
+
+            // Double-buffer per-team FoW grids so `extract_tick_data_into` reuses existing
+            // 147 KB `Vec<u8>` allocations with zero per-tick FoW heap churn!
+            std::mem::swap(&mut m.fow_prev, &mut m.fow_curr);
+            m.fow_prev_teams = m.fow_curr_teams;
+            m.fow_curr_teams = active_team_mask;
+            let prev_fow_tick = m.fow_prev_tick;
+
+            let (executed_cmds, omniscient, match_end) = {
                 let mut guard = m.world.write().expect("world rwlock");
                 let Some(world) = guard.as_mut() else {
                     return false;
                 };
 
-                let t0 = Instant::now();
                 let mut executed = 0u64;
 
                 for q in &queued {
@@ -3118,8 +3162,7 @@ impl ServerCore {
 
                 world.step();
 
-                let tick_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                let extracted = extract_tick_data(world, &team_ids);
+                let omniscient = extract_tick_data_into(world, &active_teams, &mut m.fow_curr);
                 let match_end = check_match_end(world, tick_limit);
 
                 if let Some(rec) = m.replay.as_mut() {
@@ -3130,114 +3173,156 @@ impl ServerCore {
                     }
                 }
 
-                (tick_ms, executed, extracted, match_end)
+                (executed, omniscient, match_end)
             };
 
+            // Precompute each active team's FoW delta patch ONCE per team and share across all
+            // teammates on that team (e.g., 16x fewer FoW scans in 16v16 on 384x384 maps!).
+            let mut team_fow_patches: BTreeMap<u8, Vec<FowPatchRun>> = BTreeMap::new();
+            if prev_fow_tick.is_some() {
+                for &tid in &active_teams {
+                    if tid < 32 && (m.fow_prev_teams & (1u32 << tid)) != 0 {
+                        if let (Some(prev), Some(curr)) =
+                            (m.fow_prev.get(&tid), m.fow_curr.get(&tid))
+                        {
+                            if prev.len() == curr.len() {
+                                team_fow_patches.insert(tid, compute_fow_patch(prev, curr));
+                            }
+                        }
+                    }
+                }
+            }
+            m.fow_prev_tick = Some(omniscient.tick);
+
             if let Some(rec) = m.replay.as_mut() {
-                rec.record_tick(&extracted.omniscient);
+                rec.record_tick(&omniscient);
             }
 
-            let player_targets: Vec<(u8, u8, u64)> = m
-                .players
-                .iter()
-                .filter_map(|p| p.conn_id.map(|cid| (p.player_id, p.team_id, cid)))
-                .collect();
-            let spec_targets: Vec<(u64, u8)> = m
-                .spectators
-                .iter()
-                .filter_map(|s| s.conn_id.map(|cid| (cid, s.view_team)))
-                .collect();
+            // Encode per-client snapshots in a single direct pass (no O(P^2) lookups)
+            let mut outbound: Vec<(u64, Option<u8>, Vec<u8>)> =
+                Vec::with_capacity(m.players.len() + m.spectators.len());
 
-            (
-                tick_ms,
-                executed_cmds,
-                extracted,
-                match_end,
-                player_targets,
-                spec_targets,
-                m.is_legacy,
-            )
+            for slot in &mut m.players {
+                let Some(cid) = slot.conn_id else {
+                    continue;
+                };
+                let fow = m
+                    .fow_curr
+                    .get(&slot.team_id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let msg = if slot.needs_baseline {
+                    let base = slot.encoder.build_baseline(&omniscient, fow);
+                    slot.needs_baseline = false;
+                    ServerMessage::FullBaselineSnapshot(Box::new(base))
+                } else {
+                    let shared_patch = prev_fow_tick.and_then(|pt| {
+                        team_fow_patches
+                            .get(&slot.team_id)
+                            .map(|p| (pt, p.as_slice()))
+                    });
+                    let delta = slot
+                        .encoder
+                        .build_delta_with_fow_patch(&omniscient, fow, shared_patch);
+                    ServerMessage::DeltaSnapshot(Box::new(delta))
+                };
+                outbound.push((cid, Some(slot.player_id), msg.encode()));
+            }
+
+            for spec in &mut m.spectators {
+                let Some(cid) = spec.conn_id else {
+                    continue;
+                };
+                let fow = if spec.view_team == OMNISCIENT_TEAM {
+                    &[][..]
+                } else {
+                    m.fow_curr
+                        .get(&spec.view_team)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[])
+                };
+                let msg = if spec.needs_baseline {
+                    let base = spec.encoder.build_baseline(&omniscient, fow);
+                    spec.needs_baseline = false;
+                    ServerMessage::FullBaselineSnapshot(Box::new(base))
+                } else {
+                    let shared_patch = if spec.view_team == OMNISCIENT_TEAM {
+                        None
+                    } else {
+                        prev_fow_tick.and_then(|pt| {
+                            team_fow_patches
+                                .get(&spec.view_team)
+                                .map(|p| (pt, p.as_slice()))
+                        })
+                    };
+                    let delta = spec
+                        .encoder
+                        .build_delta_with_fow_patch(&omniscient, fow, shared_patch);
+                    ServerMessage::DeltaSnapshot(Box::new(delta))
+                };
+                outbound.push((cid, None, msg.encode()));
+            }
+
+            (executed_cmds, match_end, omniscient.tick, m.is_legacy, outbound)
         };
 
+        // Deliver pre-encoded frames and record metrics under a SINGLE mutex lock per tick!
+        let mut total_bytes_sent = 0u64;
+        let mut spec_bytes_sent = 0u64;
+        let mut player_bytes: Vec<(u8, u64)> = Vec::new();
+        let mut failed_players: Vec<u8> = Vec::new();
+        let mut failed_specs: Vec<u64> = Vec::new();
+
+        for (cid, pid_opt, bytes) in outbound_frames {
+            let len = bytes.len() as u64;
+            let sent = self
+                .connections
+                .get(&cid)
+                .is_some_and(|conn| conn.out_tx.try_send(bytes).is_ok());
+            if sent {
+                total_bytes_sent += len;
+                if let Some(pid) = pid_opt {
+                    player_bytes.push((pid, len));
+                } else {
+                    spec_bytes_sent += len;
+                }
+            } else if let Some(pid) = pid_opt {
+                failed_players.push(pid);
+            } else {
+                failed_specs.push(cid);
+            }
+        }
+
+        if !failed_players.is_empty() || !failed_specs.is_empty() {
+            if let Some(m) = self.matches.get_mut(&match_id) {
+                for pid in failed_players {
+                    if let Some(slot) = m.players.iter_mut().find(|p| p.player_id == pid) {
+                        slot.needs_baseline = true;
+                    }
+                }
+                for cid in failed_specs {
+                    if let Some(spec) = m.spectators.iter_mut().find(|s| s.conn_id == Some(cid)) {
+                        spec.needs_baseline = true;
+                    }
+                }
+            }
+        }
+
+        let tick_ms = tick_start.elapsed().as_secs_f64() * 1000.0;
         {
             let mut metrics = self.metrics.lock().expect("metrics");
             metrics.ticks_executed = metrics.ticks_executed.saturating_add(1);
             metrics.tick_durations_ms.push(tick_ms);
             metrics.commands_executed += executed_cmds;
-        }
-
-        for (pid, tid, cid) in player_targets {
-            let fow = extracted
-                .team_fow
-                .get(&tid)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let msg = self.matches.get_mut(&match_id).and_then(|m| {
-                m.players
-                    .iter_mut()
-                    .find(|p| p.player_id == pid)
-                    .map(|slot| {
-                        if slot.needs_baseline {
-                            let base = slot.encoder.build_baseline(&extracted.omniscient, fow);
-                            slot.needs_baseline = false;
-                            ServerMessage::FullBaselineSnapshot(Box::new(base))
-                        } else {
-                            let delta = slot.encoder.build_delta(&extracted.omniscient, fow);
-                            ServerMessage::DeltaSnapshot(Box::new(delta))
-                        }
-                    })
-            });
-            if let Some(msg) = msg {
-                if !self.send_to_conn(cid, &msg, Some(pid)) {
-                    if let Some(m) = self.matches.get_mut(&match_id) {
-                        if let Some(slot) = m.players.iter_mut().find(|p| p.player_id == pid) {
-                            slot.needs_baseline = true;
-                        }
-                    }
-                }
-            }
-        }
-
-        for (cid, view_team) in spec_targets {
-            let fow = if view_team == OMNISCIENT_TEAM {
-                &[][..]
-            } else {
-                extracted
-                    .team_fow
-                    .get(&view_team)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[])
-            };
-            let msg = self.matches.get_mut(&match_id).and_then(|m| {
-                m.spectators
-                    .iter_mut()
-                    .find(|s| s.conn_id == Some(cid))
-                    .map(|spec| {
-                        if spec.needs_baseline {
-                            let base = spec.encoder.build_baseline(&extracted.omniscient, fow);
-                            spec.needs_baseline = false;
-                            ServerMessage::FullBaselineSnapshot(Box::new(base))
-                        } else {
-                            let delta = spec.encoder.build_delta(&extracted.omniscient, fow);
-                            ServerMessage::DeltaSnapshot(Box::new(delta))
-                        }
-                    })
-            });
-            if let Some(msg) = msg {
-                if !self.send_to_conn(cid, &msg, None) {
-                    if let Some(m) = self.matches.get_mut(&match_id) {
-                        if let Some(spec) =
-                            m.spectators.iter_mut().find(|s| s.conn_id == Some(cid))
-                        {
-                            spec.needs_baseline = true;
-                        }
-                    }
-                }
+            metrics.bytes_sent_total += total_bytes_sent;
+            metrics.bytes_sent_spectators += spec_bytes_sent;
+            for (pid, len) in player_bytes {
+                *metrics.bytes_sent_per_player.entry(pid).or_insert(0) += len;
             }
         }
 
         if let Some((winning_team, reason, stats)) = match_end {
-            let tick = extracted.omniscient.tick;
+            let tick = tick_num;
             let (all_conns, replay_out) = {
                 let Some(m) = self.matches.get_mut(&match_id) else {
                     return false;

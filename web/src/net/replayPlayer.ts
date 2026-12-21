@@ -27,7 +27,7 @@ export interface ReplayKeyframe {
  * replay file, with play/pause, speed controls (0.5x..4x), and instant scrubbing.
  */
 export class ReplayPlayer {
-  public readonly views: SnapshotViews;
+  public views: SnapshotViews;
   public keyframes: ReplayKeyframe[] = [];
   public currentIndex = 0;
   public playing = false;
@@ -59,10 +59,21 @@ export class ReplayPlayer {
     const projectileCount = source.headerU32[HeaderWord.ProjectileCount];
 
     if (this.keyframes.length === 0) {
+      const srcW = source.headerU32[HeaderWord.MapWidth] || 256;
+      const srcH = source.headerU32[HeaderWord.MapHeight] || 256;
+      if (this.views.terrainHeights.length !== srcW * srcH) {
+        this.views = createLocalSnapshotViews(true, srcW, srcH);
+      }
       this.views.headerU32.set(source.headerU32);
-      this.views.terrainHeights.set(source.terrainHeights);
-      this.views.terrainTypes.set(source.terrainTypes);
-      this.views.fowGrid.set(source.fowGrid);
+      if (source.terrainHeights.length === this.views.terrainHeights.length) {
+        this.views.terrainHeights.set(source.terrainHeights);
+      }
+      if (source.terrainTypes.length === this.views.terrainTypes.length) {
+        this.views.terrainTypes.set(source.terrainTypes);
+      }
+      if (source.fowGrid.length === this.views.fowGrid.length) {
+        this.views.fowGrid.set(source.fowGrid);
+      }
     }
 
     this.keyframes.push({

@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::sim::World;
 use crate::types::{
-    MatchStatus, NEUTRAL_ID, PARALLEL_ENABLED, SIM_FLAG_DEMO_WORLD, SIM_FLAG_MATCH_OVER,
-    SIM_FLAG_PARALLEL, SIM_FLAG_PAUSED, SIM_TICK_DT,
+    MatchStatus, ARTILLERY_COST, NEUTRAL_ID, PARALLEL_ENABLED, SIM_FLAG_DEMO_WORLD,
+    SIM_FLAG_MATCH_OVER, SIM_FLAG_PARALLEL, SIM_FLAG_PAUSED, SIM_TICK_DT,
 };
 
 // ---------------------------------------------------------------------------
@@ -24,7 +24,7 @@ pub const UNIT_STRIDE_WORDS: usize = 12;
 pub const BUILDING_STRIDE_WORDS: usize = 8;
 pub const SCRAP_STRIDE_WORDS: usize = 6;
 pub const PROJECTILE_STRIDE_WORDS: usize = 8;
-pub const PLAYER_HUD_WORDS: usize = 16;
+pub const PLAYER_HUD_WORDS: usize = 20;
 pub const FX_EVENT_STRIDE_WORDS: usize = 8;
 
 pub const COMMAND_RING_HEADER_WORDS: usize = 4;
@@ -97,7 +97,7 @@ pub const PROJ_PREV_Z: usize = 5;
 pub const PROJ_META_PACKED: usize = 6;
 pub const PROJ_AGE_SEC: usize = 7;
 
-// PlayerHudBuffer word offsets (16 words = 64 B, ABI v2)
+// PlayerHudBuffer word offsets (20 words = 80 B, ABI v2; words 0..15 preserved byte-for-byte)
 pub const HUD_LOCAL_PLAYER_ID: usize = 0;
 pub const HUD_LOCAL_TEAM_ID: usize = 1;
 pub const HUD_CREDITS: usize = 2;
@@ -114,6 +114,10 @@ pub const HUD_SEL_BLDG_QUEUE_PACKED0: usize = 12;
 pub const HUD_SEL_BLDG_QUEUE_PACKED1: usize = 13;
 pub const HUD_FX_EVENT_COUNT: usize = 14;
 pub const HUD_MAX_FX_EVENTS: usize = 15;
+pub const HUD_ARTILLERY_COOLDOWN_SEC: usize = 16; // f32 remaining cooldown (0.0 when ready)
+pub const HUD_ARTILLERY_COST: usize = 17; // u32 (2000)
+pub const HUD_RESERVED_18: usize = 18; // u32 (0)
+pub const HUD_RESERVED_19: usize = 19; // u32 (0)
 
 // FxEventRecord word offsets (8 words = 32 B, ABI v2)
 pub const FX_POS_X: usize = 0;
@@ -132,6 +136,7 @@ pub const FX_KIND_ORDNANCE_LAUNCH: u8 = 3;
 pub const FX_KIND_UNIT_DEATH: u8 = 4;
 pub const FX_KIND_CREDIT_POPUP: u8 = 5;
 pub const FX_KIND_TACTICAL_ALERT: u8 = 6;
+pub const FX_KIND_ARTILLERY_FLARE: u8 = 7;
 
 // CommandRingHeader word offsets
 pub const RING_WRITE_IDX: usize = 0;
@@ -179,6 +184,7 @@ pub enum CommandType {
     RepairUnit = 25,
     RepairAtBuilding = 26,
     EjectDocked = 27,
+    ArtilleryCall = 28,
 }
 
 impl CommandType {
@@ -211,6 +217,7 @@ impl CommandType {
             25 => Self::RepairUnit,
             26 => Self::RepairAtBuilding,
             27 => Self::EjectDocked,
+            28 => Self::ArtilleryCall,
             _ => Self::Noop,
         }
     }
@@ -672,9 +679,37 @@ impl RenderSnapshotBuffer {
         }
 
         // 5. Per-tick FX events (8 words = 32 B)
-        // High-priority events (impacts/collapses, unit deaths, ordnance launches) are emitted
-        // before high-volume rifle tracers so heavy VFX/SFX triggers are never truncated.
+        // High-priority events (artillery flares, impacts/collapses, unit deaths, ordnance launches)
+        // are emitted before high-volume rifle tracers so heavy VFX/SFX triggers are never truncated.
         let mut fx_out = 0usize;
+        for flare in &world.fx.artillery_flares {
+            if fx_out >= self.max_fx_events {
+                break;
+            }
+            // Emitted to calling team unconditionally AND to any other team with live vision (FOW_VISIBLE)
+            if !world.demo_mode
+                && viewer_team != NEUTRAL_ID
+                && flare.team != viewer_team
+                && !world
+                    .fow
+                    .is_live_visible(viewer_team, flare.pos[0], flare.pos[2])
+            {
+                continue;
+            }
+            let base = fx_out * FX_EVENT_STRIDE_WORDS;
+            let meta = (FX_KIND_ARTILLERY_FLARE as u32)
+                | ((flare.team as u32) << 16)
+                | ((flare.player_id as u32) << 24);
+            self.fx_events[base + FX_POS_X] = flare.pos[0].to_bits();
+            self.fx_events[base + FX_POS_Y] = flare.pos[1].to_bits();
+            self.fx_events[base + FX_POS_Z] = flare.pos[2].to_bits();
+            self.fx_events[base + FX_END_X] = flare.scatter_radius.to_bits();
+            self.fx_events[base + FX_END_Y] = flare.warning_sec.to_bits();
+            self.fx_events[base + FX_END_Z] = (if flare.was_visible { 1.0_f32 } else { 0.0_f32 }).to_bits();
+            self.fx_events[base + FX_META_PACKED] = meta;
+            self.fx_events[base + FX_SCALE_OR_AGE] = flare.warning_sec.to_bits();
+            fx_out += 1;
+        }
         for imp in &world.fx.impacts {
             if fx_out >= self.max_fx_events {
                 break;
@@ -824,10 +859,10 @@ impl RenderSnapshotBuffer {
             fx_out += 1;
         }
 
-        // 6. Player HUD Buffer (16 words = 64 B)
+        // 6. Player HUD Buffer (20 words = 80 B; words 0..15 preserved byte-for-byte)
         let local_pid = world.local_player_id;
         let local_tid = world.local_team_id;
-        let (credits, income, u_cnt, u_cap, eng_resp) =
+        let (credits, income, u_cnt, u_cap, eng_resp, arty_cd) =
             if let Some(ps) = world.player_state(local_pid) {
                 (
                     ps.credits,
@@ -835,9 +870,10 @@ impl RenderSnapshotBuffer {
                     world.player_supply_used(local_pid),
                     ps.unit_cap as u32,
                     ps.engineer_respawn_timer,
+                    ps.artillery_cooldown_sec,
                 )
             } else {
-                (1500.0, 10.0, unit_out as u32, 120, 0.0)
+                (1500.0, 10.0, unit_out as u32, 120, 0.0, 0.0)
             };
 
         let (m_status, win_team) = match world.match_status {
@@ -886,6 +922,10 @@ impl RenderSnapshotBuffer {
         self.hud[HUD_SEL_BLDG_QUEUE_PACKED1] = q_p1;
         self.hud[HUD_FX_EVENT_COUNT] = fx_out as u32;
         self.hud[HUD_MAX_FX_EVENTS] = self.max_fx_events as u32;
+        self.hud[HUD_ARTILLERY_COOLDOWN_SEC] = arty_cd.max(0.0).to_bits();
+        self.hud[HUD_ARTILLERY_COST] = ARTILLERY_COST as u32;
+        self.hud[HUD_RESERVED_18] = 0;
+        self.hud[HUD_RESERVED_19] = 0;
 
         // 7. Header (16 words = 64 B)
         let mut sim_flags = 0u32;

@@ -451,41 +451,47 @@ export function buildFoliagePropsVisuals(
   if (shrubLayer) layers.push(shrubLayer);
   if (rockLayer) layers.push(rockLayer);
 
-  const matScratch = new THREE.Matrix4();
-  const colScratch = new THREE.Color();
-  let lastFowSig = -1;
+  const lastLayerSigs = new Int32Array(layers.length);
+  lastLayerSigs.fill(-1);
   let lastShowAll = false;
 
   const syncFow = (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean): void => {
     if (layers.length === 0) return;
     const showAll = omniscient || !fowEnabled || fowGrid.length < mapWidth * mapHeight;
-
-    let sig = showAll ? -2 : 17;
-    if (!showAll) {
-      for (let l = 0; l < layers.length; l++) {
-        const { count, cellIndices } = layers[l];
-        for (let i = 0; i < count; i++) {
-          sig = ((sig * 31) + fowGrid[cellIndices[i]]) | 0;
-        }
-      }
-    }
-    if (sig === lastFowSig && showAll === lastShowAll) return;
-    lastFowSig = sig;
+    const showAllChanged = showAll !== lastShowAll;
     lastShowAll = showAll;
 
     for (let l = 0; l < layers.length; l++) {
       const layer = layers[l];
       const { mesh, count, cellIndices, baseMatrices, baseColors } = layer;
+      let sig = showAll ? -2 : 17;
+      if (!showAll) {
+        for (let i = 0; i < count; i++) {
+          sig = (sig * 31 + fowGrid[cellIndices[i]]) | 0;
+        }
+      }
+      if (!showAllChanged && sig === lastLayerSigs[l]) continue;
+      lastLayerSigs[l] = sig;
+
+      const matArr = mesh.instanceMatrix.array as Float32Array;
+      const colArr = mesh.instanceColor ? (mesh.instanceColor.array as Float32Array) : null;
       let out = 0;
       for (let i = 0; i < count; i++) {
         const state = showAll ? FowState.Visible : fowGrid[cellIndices[i]];
         if (state === FowState.Unexplored) continue;
-        const c3 = i * 3;
-        matScratch.fromArray(baseMatrices, i * 16);
-        mesh.setMatrixAt(out, matScratch);
-        const mul = state === FowState.Shroud ? 0.44 : 1.0;
-        colScratch.setRGB(baseColors[c3] * mul, baseColors[c3 + 1] * mul, baseColors[c3 + 2] * mul);
-        mesh.setColorAt(out, colScratch);
+        const srcM = i * 16;
+        const dstM = out * 16;
+        for (let k = 0; k < 16; k++) {
+          matArr[dstM + k] = baseMatrices[srcM + k];
+        }
+        if (colArr) {
+          const c3 = i * 3;
+          const dstC = out * 3;
+          const mul = state === FowState.Shroud ? 0.44 : 1.0;
+          colArr[dstC] = baseColors[c3] * mul;
+          colArr[dstC + 1] = baseColors[c3 + 1] * mul;
+          colArr[dstC + 2] = baseColors[c3 + 2] * mul;
+        }
         out++;
       }
       mesh.count = out;

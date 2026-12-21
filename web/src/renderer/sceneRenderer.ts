@@ -34,6 +34,7 @@ import {
   type SimBridge,
 } from '../bridge/simBridge';
 import { StrategicIsoCamera } from './camera';
+import { FowGhostTracker, computeGhostOpacity } from './fowGhosts';
 import { FowOverlay } from './fowOverlay';
 import { createLowPolyGeometries, type LowPolyGeometrySet } from './geometries';
 import { GpuFrameTimer } from './gpuTimer';
@@ -53,6 +54,7 @@ import {
   BADGE_LOF_BLOCKED,
   BADGE_SUPPRESSED,
   VfxLayer,
+  type ArtilleryTargetState,
   type BuildGhostState,
   type CraterPlacement,
   type RallyLineState,
@@ -67,20 +69,24 @@ export interface FormationPreviewState {
   unitCount: number;
 }
 
-const MAX_ICONS = MAX_UNITS + MAX_BUILDINGS + 512;
+const MAX_ICONS = MAX_UNITS + MAX_BUILDINGS + 1024;
+const MAX_GHOSTS_PER_KIND = 512;
 const MAX_RANGE_CIRCLES = 512;
 const MAX_ORDER_VERTS = 65536;
 const MAX_ORDER_NODES = 2048;
 const MAX_KEEPOUT_VERTS = 4096;
 const MAX_HEAVY_SHELLS = 512;
+const MAX_ARTILLERY_SHELLS = 128;
 const MAX_ROCKET_DARTS = 512;
+const MAX_CRATERS_PER_FRAME = 6;
+const GHOST_ICON_SLATE = new THREE.Color(0x88a4c0);
 
 function getUnitWeaponRange(kind: UnitKind): number {
   switch (kind) {
     case UnitKind.Infantry:
       return 16.0;
     case UnitKind.Tank:
-      return 36.0;
+      return 54.0;
     case UnitKind.Helicopter:
       return 21.0;
     case UnitKind.Engineer:
@@ -102,11 +108,13 @@ export class SceneRenderer {
   public readonly scene: THREE.Scene;
   public readonly isoCamera: StrategicIsoCamera;
   public readonly vfx: VfxLayer;
+  public readonly fowGhosts = new FowGhostTracker();
   public fowOverlay: FowOverlay;
   public omniscientView = false;
   public activeOrderLineCount = 0;
   public activeRangeCircleCount = 0;
   public activeTankShellCount = 0;
+  public activeArtilleryShellCount = 0;
   public activeRocketCount = 0;
   public getControlGroupForEntity: ((entityId: number) => number) | null = null;
   public onTacticalAlert: ((x: number, z: number, alertKind: number) => void) | null = null;
@@ -156,8 +164,11 @@ export class SceneRenderer {
 
   // 3D world groups & materials for smooth continuous strategic-zoom cross-fade
   private readonly units3DGroup = new THREE.Group();
+  private readonly ghostUnits3DGroup = new THREE.Group();
   private readonly buildings3DGroup = new THREE.Group();
   private readonly unitMat: THREE.MeshPhongMaterial;
+  private readonly ghostUnitMat: THREE.MeshLambertMaterial;
+  private readonly ghostWorldOpacityUniform = { value: 1.0 };
   private readonly neutralMat: THREE.MeshPhongMaterial;
   private readonly civMat: THREE.MeshPhongMaterial;
   private readonly shadowMat: THREE.MeshBasicMaterial;
@@ -167,23 +178,40 @@ export class SceneRenderer {
   private readonly autoRingMat: THREE.MeshBasicMaterial;
   private readonly rangeRingMat: THREE.MeshBasicMaterial;
 
+  // FoW last-seen translucent 3D ghost unit pools + per-instance fade alpha attributes
+  private readonly ghostEngineerMesh: THREE.InstancedMesh;
+  private readonly ghostInfantryMesh: THREE.InstancedMesh;
+  private readonly ghostSandbagMesh: THREE.InstancedMesh;
+  private readonly ghostTankHullMesh: THREE.InstancedMesh;
+  private readonly ghostTankTurretMesh: THREE.InstancedMesh;
+  private readonly ghostHeliBodyMesh: THREE.InstancedMesh;
+  private readonly ghostHeliRotorMesh: THREE.InstancedMesh;
+  private readonly ghostEngAlpha: THREE.InstancedBufferAttribute;
+  private readonly ghostInfAlpha: THREE.InstancedBufferAttribute;
+  private readonly ghostSandbagAlpha: THREE.InstancedBufferAttribute;
+  private readonly ghostTankHullAlpha: THREE.InstancedBufferAttribute;
+  private readonly ghostTankTurretAlpha: THREE.InstancedBufferAttribute;
+  private readonly ghostHeliBodyAlpha: THREE.InstancedBufferAttribute;
+  private readonly ghostHeliRotorAlpha: THREE.InstancedBufferAttribute;
+
   // Single-draw-call GPU Instanced Tactical Icon Billboards
   private readonly iconMesh: THREE.Mesh;
   private readonly iconGeo: THREE.InstancedBufferGeometry;
   private readonly iconMat: THREE.ShaderMaterial;
   private readonly iconPosBuf = new Float32Array(MAX_ICONS * 3);
   private readonly iconColorBuf = new Float32Array(MAX_ICONS * 3);
-  private readonly iconMetaBuf = new Float32Array(MAX_ICONS * 2);
+  private readonly iconMetaBuf = new Float32Array(MAX_ICONS * 3); // [iconIndex, worldSize, alphaScale]
   private readonly iconPosAttr: THREE.InstancedBufferAttribute;
   private readonly iconColorAttr: THREE.InstancedBufferAttribute;
   private readonly iconMetaAttr: THREE.InstancedBufferAttribute;
 
-  // Dynamic projectile tracers (LineSegments) + 3D Heavy Tank Shells & Rocket Darts
+  // Dynamic projectile tracers (LineSegments) + 3D Heavy Tank Shells, Artillery Shells & Rocket Darts
   private readonly tracerPositions = new Float32Array(MAX_PROJECTILES * 6);
   private readonly tracerColors = new Float32Array(MAX_PROJECTILES * 6);
   private readonly tracerGeo: THREE.BufferGeometry;
   private readonly tracerLines: THREE.LineSegments;
   private readonly tankShellMesh: THREE.InstancedMesh;
+  private readonly artilleryShellMesh: THREE.InstancedMesh;
   private readonly rocketDartMesh: THREE.InstancedMesh;
 
   // Dynamic selected-unit queued order chain lines (vertex-colored) + waypoint nodes
@@ -245,6 +273,7 @@ export class SceneRenderer {
   private lastShadowX = Number.NaN;
   private lastShadowZ = Number.NaN;
   private lastShadowsActive = false;
+  private cratersSpawnedThisFrame = 0;
 
   constructor(canvas: HTMLCanvasElement, sim: SimBridge) {
     this.sim = sim;
@@ -556,6 +585,106 @@ attribute float aTeamMask;`
     );
     this.scene.add(this.units3DGroup);
 
+    // Translucent cool-desaturated FoW Last-Seen Ghost Unit material (per-instance opacity fade 0.58 -> 0.20)
+    const ghostUnitMat = new THREE.MeshLambertMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 1.0,
+      depthWrite: false,
+    });
+    this.ghostUnitMat = ghostUnitMat;
+    ghostUnitMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uGhostWorldOpacity = this.ghostWorldOpacityUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+attribute float aTeamMask;
+attribute float aGhostAlpha;
+varying float vGhostAlpha;`
+        )
+        .replace(
+          '#include <color_vertex>',
+          `vGhostAlpha = aGhostAlpha;
+#if defined( USE_COLOR_ALPHA )
+  vColor = vec4( 1.0 );
+#elif defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR )
+  vColor = vec3( 1.0 );
+#endif
+#ifdef USE_COLOR
+  vColor *= color;
+#endif
+#ifdef USE_INSTANCING_COLOR
+  vec3 coolGhost = vec3( 0.54, 0.70, 0.86 );
+  vec3 teamGhost = mix( coolGhost, instanceColor.xyz, 0.42 + 0.36 * aTeamMask );
+  vColor.xyz = mix( vColor.xyz * coolGhost, teamGhost, 0.58 );
+#endif`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform float uGhostWorldOpacity;
+varying float vGhostAlpha;`
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
+        );
+    };
+    ghostUnitMat.customProgramCacheKey = () => 'ochre-fow-ghost-unit-v1';
+
+    const makeGhostInst = (
+      srcGeo: THREE.BufferGeometry,
+      cap: number
+    ): { mesh: THREE.InstancedMesh; alphaAttr: THREE.InstancedBufferAttribute } => {
+      const geo = new THREE.BufferGeometry();
+      if (srcGeo.index) geo.setIndex(srcGeo.index);
+      for (const name of Object.keys(srcGeo.attributes)) {
+        geo.setAttribute(name, srcGeo.attributes[name]);
+      }
+      const alphaAttr = new THREE.InstancedBufferAttribute(new Float32Array(cap), 1);
+      alphaAttr.setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute('aGhostAlpha', alphaAttr);
+      const m = makeInst(geo, ghostUnitMat, cap, false, false, true);
+      m.renderOrder = 11;
+      return { mesh: m, alphaAttr };
+    };
+
+    const gEng = makeGhostInst(this.geos.engineer, MAX_GHOSTS_PER_KIND);
+    const gInf = makeGhostInst(this.geos.infantry, MAX_GHOSTS_PER_KIND);
+    const gSb = makeGhostInst(this.geos.sandbagRing, MAX_GHOSTS_PER_KIND);
+    const gTH = makeGhostInst(this.geos.tankHull, MAX_GHOSTS_PER_KIND);
+    const gTT = makeGhostInst(this.geos.tankTurret, MAX_GHOSTS_PER_KIND);
+    const gHB = makeGhostInst(this.geos.heliBody, MAX_GHOSTS_PER_KIND);
+    const gHR = makeGhostInst(this.geos.heliRotor, MAX_GHOSTS_PER_KIND);
+    this.ghostEngineerMesh = gEng.mesh;
+    this.ghostEngAlpha = gEng.alphaAttr;
+    this.ghostInfantryMesh = gInf.mesh;
+    this.ghostInfAlpha = gInf.alphaAttr;
+    this.ghostSandbagMesh = gSb.mesh;
+    this.ghostSandbagAlpha = gSb.alphaAttr;
+    this.ghostTankHullMesh = gTH.mesh;
+    this.ghostTankHullAlpha = gTH.alphaAttr;
+    this.ghostTankTurretMesh = gTT.mesh;
+    this.ghostTankTurretAlpha = gTT.alphaAttr;
+    this.ghostHeliBodyMesh = gHB.mesh;
+    this.ghostHeliBodyAlpha = gHB.alphaAttr;
+    this.ghostHeliRotorMesh = gHR.mesh;
+    this.ghostHeliRotorAlpha = gHR.alphaAttr;
+
+    this.ghostUnits3DGroup.add(
+      this.ghostEngineerMesh,
+      this.ghostInfantryMesh,
+      this.ghostSandbagMesh,
+      this.ghostTankHullMesh,
+      this.ghostTankTurretMesh,
+      this.ghostHeliBodyMesh,
+      this.ghostHeliRotorMesh
+    );
+    this.scene.add(this.ghostUnits3DGroup);
+
     // Building & Scrap InstancedMeshes (buildings cast & receive crisp unified shadows!)
     this.barracksMesh = makeInst(this.geos.barracks, unitMat, 256, true, true, true);
     this.factoryMesh = makeInst(this.geos.factory, unitMat, 256, true, true, true);
@@ -593,7 +722,7 @@ attribute float aTeamMask;`
     this.iconPosAttr.setUsage(THREE.DynamicDrawUsage);
     this.iconColorAttr = new THREE.InstancedBufferAttribute(this.iconColorBuf, 3);
     this.iconColorAttr.setUsage(THREE.DynamicDrawUsage);
-    this.iconMetaAttr = new THREE.InstancedBufferAttribute(this.iconMetaBuf, 2);
+    this.iconMetaAttr = new THREE.InstancedBufferAttribute(this.iconMetaBuf, 3);
     this.iconMetaAttr.setUsage(THREE.DynamicDrawUsage);
 
     this.iconGeo.setAttribute('aWorldPos', this.iconPosAttr);
@@ -613,7 +742,7 @@ attribute float aTeamMask;`
       vertexShader: /* glsl */ `
         attribute vec3 aWorldPos;
         attribute vec3 aColor;
-        attribute vec2 aMeta;
+        attribute vec3 aMeta;
 
         uniform float uGrid;
         uniform vec3 uCamRight;
@@ -621,6 +750,7 @@ attribute float aTeamMask;`
 
         varying vec2 vUv;
         varying vec3 vColor;
+        varying float vAlpha;
 
         void main() {
           float idx = floor(aMeta.x + 0.5);
@@ -633,6 +763,7 @@ attribute float aTeamMask;`
             1.0 - (row + 1.0 - uv.y) * cell
           );
           vColor = aColor;
+          vAlpha = aMeta.z;
 
           vec3 worldPos = aWorldPos
             + uCamRight * (position.x * aMeta.y)
@@ -646,12 +777,13 @@ attribute float aTeamMask;`
 
         varying vec2 vUv;
         varying vec3 vColor;
+        varying float vAlpha;
 
         void main() {
           vec4 tex = texture2D(uAtlas, vUv);
           if (tex.a < 0.08) discard;
           vec3 rgb = tex.rgb * vColor;
-          gl_FragColor = vec4(rgb, tex.a * uOpacity);
+          gl_FragColor = vec4(rgb, tex.a * uOpacity * vAlpha);
         }
       `,
       transparent: true,
@@ -685,13 +817,21 @@ attribute float aTeamMask;`
     this.tracerLines.renderOrder = 10;
     this.scene.add(this.tracerLines);
 
-    // Bold 3D Instanced Heavy Tank Shells & Fiery Rocket Darts (clearly larger than flying rifle/MG tracers!)
+    // Bold 3D Instanced Heavy Tank Shells, Incoming Artillery Shells & Fiery Rocket Darts
     const ordnanceMat = new THREE.MeshBasicMaterial({ vertexColors: true });
     this.tankShellMesh = makeInst(this.geos.tankShell, ordnanceMat, MAX_HEAVY_SHELLS, false, false);
     this.tankShellMesh.renderOrder = 17;
+    this.artilleryShellMesh = makeInst(
+      this.geos.artilleryShell,
+      ordnanceMat,
+      MAX_ARTILLERY_SHELLS,
+      false,
+      false
+    );
+    this.artilleryShellMesh.renderOrder = 18;
     this.rocketDartMesh = makeInst(this.geos.rocketDart, ordnanceMat, MAX_ROCKET_DARTS, false, false);
     this.rocketDartMesh.renderOrder = 17;
-    this.scene.add(this.tankShellMesh, this.rocketDartMesh);
+    this.scene.add(this.tankShellMesh, this.artilleryShellMesh, this.rocketDartMesh);
 
     // Selected unit multi-hop queued order chains (vertex-colored lines + crisp waypoint diamond nodes)
     this.orderGeo = new THREE.BufferGeometry();
@@ -860,6 +1000,7 @@ attribute float aTeamMask;`
     this.attachGpuPassHooks();
     this.vfx.clearPersistentDecals();
     this.vfx.clearTransientVfx();
+    this.fowGhosts.clear();
     this.trackedBuildings.clear();
     this.oilDerrickOwners.clear();
     this.tankRecoil.fill(0);
@@ -960,7 +1101,8 @@ attribute float aTeamMask;`
     z: number,
     icon: IconIndex,
     worldSize: number,
-    color: THREE.Color
+    color: THREE.Color,
+    alphaScale = 1.0
   ): number {
     if (idx >= MAX_ICONS) return idx;
     const p3 = idx * 3;
@@ -970,9 +1112,9 @@ attribute float aTeamMask;`
     this.iconColorBuf[p3] = color.r;
     this.iconColorBuf[p3 + 1] = color.g;
     this.iconColorBuf[p3 + 2] = color.b;
-    const p2 = idx * 2;
-    this.iconMetaBuf[p2] = icon;
-    this.iconMetaBuf[p2 + 1] = worldSize;
+    this.iconMetaBuf[p3] = icon;
+    this.iconMetaBuf[p3 + 1] = worldSize;
+    this.iconMetaBuf[p3 + 2] = alphaScale;
     return idx + 1;
   }
 
@@ -1001,6 +1143,10 @@ attribute float aTeamMask;`
    * the max footprint surface plane — strictly below selection rings `+0.17` and unit bodies).
    */
   public sampleCraterPlacement(x: number, z: number, radius = 3.2): CraterPlacement | null {
+    if (this.cratersSpawnedThisFrame >= MAX_CRATERS_PER_FRAME) {
+      return null;
+    }
+    this.cratersSpawnedThisFrame++;
     const w = this.sim.getMapWidth();
     const h = this.sim.getMapHeight();
     const heights = this.sim.views.terrainHeights;
@@ -1176,6 +1322,8 @@ attribute float aTeamMask;`
     this.vfx.setBarsOpacity(world3dOpacity);
 
     this.units3DGroup.visible = render3D;
+    this.ghostUnits3DGroup.visible = render3D;
+    this.ghostWorldOpacityUniform.value = world3dOpacity;
     this.buildings3DGroup.visible = renderBuildings3D;
     // Conifers, broadleafs & rocks stay 100% visible at strategic zoom; only tiny shrubs hide at full strategic zoom
     this.terrainVisuals.setFoliageVisible(render3D);
@@ -1608,6 +1756,120 @@ attribute float aTeamMask;`
             IconIndex.SelectionBracket,
             baseIconScale * sizeMult * 1.45,
             SELECTION_COLOR
+          );
+        }
+      }
+    }
+
+    // --- 1b. FoW Last-Seen Ghost Units (client memory, 60s sim-time timeout, both Tactical 3D & Strategic Icons) ---
+    const simTimeSec = this.sim.getSimTimeSec();
+    const isSpectator = this.sim.dataSource === 'SPECTATOR' || localPlayer === 255;
+    this.fowGhosts.update(
+      this.sim.views,
+      unitCount,
+      this.sim.getMapWidth(),
+      this.sim.getMapHeight(),
+      localTeam,
+      simTimeSec,
+      this.fowOverlay.enabled,
+      this.omniscientView,
+      isSpectator
+    );
+
+    let nGhostEng = 0;
+    let nGhostInf = 0;
+    let nGhostSandbag = 0;
+    let nGhostTank = 0;
+    let nGhostHeli = 0;
+    if (this.fowGhosts.count > 0) {
+      const gEngAlphaArr = this.ghostEngAlpha.array as Float32Array;
+      const gInfAlphaArr = this.ghostInfAlpha.array as Float32Array;
+      const gSbAlphaArr = this.ghostSandbagAlpha.array as Float32Array;
+      const gTHAlphaArr = this.ghostTankHullAlpha.array as Float32Array;
+      const gTTAlphaArr = this.ghostTankTurretAlpha.array as Float32Array;
+      const gHBAlphaArr = this.ghostHeliBodyAlpha.array as Float32Array;
+      const gHRAlphaArr = this.ghostHeliRotorAlpha.array as Float32Array;
+
+      for (const g of this.fowGhosts.getGhosts().values()) {
+        const gdx = g.x - camTx;
+        const gdz = g.z - camTz;
+        const gAlongR = gdx * gRx + gdz * gRz;
+        const gAlongF = gdx * gFx + gdz * gFz;
+        if (gAlongR < -cullHalfR || gAlongR > cullHalfR || gAlongF < -cullHalfF || gAlongF > cullHalfF) {
+          continue;
+        }
+        const ghostAlpha = computeGhostOpacity(Math.max(0, simTimeSec - g.lastSeenSimTimeSec));
+        const gy =
+          g.kind === UnitKind.Helicopter ? g.y : Math.max(g.y, this.sim.sampleHeight(g.x, g.z));
+
+        if (render3D) {
+          getTeamColor(g.team, g.owner, this.colorScratch);
+          const rotY = -g.hullHeading;
+          if (g.kind === UnitKind.Engineer && nGhostEng < MAX_GHOSTS_PER_KIND) {
+            this.writeMatrix(this.ghostEngineerMesh, nGhostEng, g.x, gy, g.z, rotY);
+            this.ghostEngineerMesh.setColorAt(nGhostEng, this.colorScratch);
+            gEngAlphaArr[nGhostEng] = ghostAlpha;
+            nGhostEng++;
+          } else if (g.kind === UnitKind.Infantry && nGhostInf < MAX_GHOSTS_PER_KIND) {
+            const isFortified = (g.flags & UnitFlags.Fortified) !== 0;
+            const infY = isFortified ? gy - 0.1 : gy;
+            this.writeMatrix(this.ghostInfantryMesh, nGhostInf, g.x, infY, g.z, rotY);
+            this.ghostInfantryMesh.setColorAt(nGhostInf, this.colorScratch);
+            gInfAlphaArr[nGhostInf] = ghostAlpha;
+            nGhostInf++;
+            if (isFortified && nGhostSandbag < MAX_GHOSTS_PER_KIND) {
+              this.writeMatrix(this.ghostSandbagMesh, nGhostSandbag, g.x, gy, g.z, 0, 1, 1, 1);
+              this.ghostSandbagMesh.setColorAt(nGhostSandbag, this.colorScratch);
+              gSbAlphaArr[nGhostSandbag] = ghostAlpha * 0.9;
+              nGhostSandbag++;
+            }
+          } else if (g.kind === UnitKind.Tank && nGhostTank < MAX_GHOSTS_PER_KIND) {
+            this.writeMatrix(this.ghostTankHullMesh, nGhostTank, g.x, gy, g.z, rotY);
+            this.ghostTankHullMesh.setColorAt(nGhostTank, this.colorScratch);
+            gTHAlphaArr[nGhostTank] = ghostAlpha;
+            this.writeMatrix(this.ghostTankTurretMesh, nGhostTank, g.x, gy, g.z, -g.turretHeading);
+            this.ghostTankTurretMesh.setColorAt(nGhostTank, this.colorScratch);
+            gTTAlphaArr[nGhostTank] = ghostAlpha;
+            nGhostTank++;
+          } else if (g.kind === UnitKind.Helicopter && nGhostHeli < MAX_GHOSTS_PER_KIND) {
+            this.writeMatrix(this.ghostHeliBodyMesh, nGhostHeli, g.x, gy, g.z, rotY);
+            this.ghostHeliBodyMesh.setColorAt(nGhostHeli, this.colorScratch);
+            gHBAlphaArr[nGhostHeli] = ghostAlpha;
+            this.writeMatrix(this.ghostHeliRotorMesh, nGhostHeli, g.x, gy, g.z, rotY);
+            this.ghostHeliRotorMesh.setColorAt(nGhostHeli, this.colorScratch);
+            gHRAlphaArr[nGhostHeli] = ghostAlpha * 0.85;
+            nGhostHeli++;
+          }
+        }
+
+        if (showIcons) {
+          getIconTeamColor(g.team, this.colorScratch);
+          this.colorScratch.lerp(GHOST_ICON_SLATE, 0.45);
+          let iconIdx: IconIndex;
+          let sizeMult = 1.0;
+          if (g.kind === UnitKind.Engineer) {
+            iconIdx = IconIndex.Engineer;
+            sizeMult = 0.82;
+          } else if (g.kind === UnitKind.Infantry) {
+            iconIdx =
+              g.flags & UnitFlags.Fortified ? IconIndex.InfantryFortified : IconIndex.Infantry;
+            sizeMult = g.flags & UnitFlags.Fortified ? 0.92 : 0.76;
+          } else if (g.kind === UnitKind.Tank) {
+            iconIdx = IconIndex.Tank;
+            sizeMult = 1.08;
+          } else {
+            iconIdx = g.aux > 0 ? IconIndex.HeliLoaded : IconIndex.HeliEmpty;
+            sizeMult = 1.12;
+          }
+          nIcons = this.pushIcon(
+            nIcons,
+            g.x,
+            gy + 2.2,
+            g.z,
+            iconIdx,
+            baseIconScale * sizeMult,
+            this.colorScratch,
+            ghostAlpha
           );
         }
       }
@@ -2111,6 +2373,26 @@ attribute float aTeamMask;`
       flush(this.selectionRingMesh, nSelRing, false);
       flush(this.ownUnitRingMesh, nOwnRing, false);
       flush(this.autoRangeRingMesh, nAutoRing, true);
+
+      const flushGhost = (
+        m: THREE.InstancedMesh,
+        alphaAttr: THREE.InstancedBufferAttribute,
+        n: number
+      ) => {
+        flush(m, n, true);
+        if (n > 0) {
+          alphaAttr.clearUpdateRanges();
+          alphaAttr.addUpdateRange(0, n);
+          alphaAttr.needsUpdate = true;
+        }
+      };
+      flushGhost(this.ghostEngineerMesh, this.ghostEngAlpha, nGhostEng);
+      flushGhost(this.ghostInfantryMesh, this.ghostInfAlpha, nGhostInf);
+      flushGhost(this.ghostSandbagMesh, this.ghostSandbagAlpha, nGhostSandbag);
+      flushGhost(this.ghostTankHullMesh, this.ghostTankHullAlpha, nGhostTank);
+      flushGhost(this.ghostTankTurretMesh, this.ghostTankTurretAlpha, nGhostTank);
+      flushGhost(this.ghostHeliBodyMesh, this.ghostHeliBodyAlpha, nGhostHeli);
+      flushGhost(this.ghostHeliRotorMesh, this.ghostHeliRotorAlpha, nGhostHeli);
     }
 
     // Flush 2-pass GPU Stencil firing-range circles (smoothly fade out 1.0 -> 0.0 into strategic zoom!)
@@ -2151,7 +2433,7 @@ attribute float aTeamMask;`
       this.iconColorAttr.addUpdateRange(0, nIcons * 3);
       this.iconColorAttr.needsUpdate = true;
       this.iconMetaAttr.clearUpdateRanges();
-      this.iconMetaAttr.addUpdateRange(0, nIcons * 2);
+      this.iconMetaAttr.addUpdateRange(0, nIcons * 3);
       this.iconMetaAttr.needsUpdate = true;
     }
 
@@ -2281,17 +2563,21 @@ attribute float aTeamMask;`
     const u32 = this.sim.views.projectilesU32;
     const frustumH = this.isoCamera.frustumHalfH;
     const allowVfx = !isPaused && this.suppressVfxFrames === 0;
+    const curTick = this.sim.getTick();
+    const isNewTick = this.suppressVfxFrames === 0 && curTick !== this.lastFxTick;
     // Smooth sub-tick interpolation factor [0..1] between Prev and Pos (frozen cleanly when paused)
     const alpha = this.sim.projectileInterpAlpha;
     const tankGravityDt2 = 18.0 * SIM_TICK_DT * SIM_TICK_DT;
     // Sleek, crisp Tank shells (scaled down for 2x faster shells, still clearly heftier than bullet bolts)
     const shellScale = Math.max(0.72, Math.min(1.32, frustumH * 0.028));
+    const artyShellScale = Math.max(1.35, Math.min(2.6, frustumH * 0.052));
     const rocketScale = Math.max(0.88, Math.min(1.55, frustumH * 0.032));
 
     this.vfx.beginDirectBolts();
 
     let verts = 0;
     let nShells = 0;
+    let nArtyShells = 0;
     let nRockets = 0;
     for (let i = 0; i < count; i++) {
       const pb = i * PROJECTILE_STRIDE_WORDS;
@@ -2324,45 +2610,71 @@ attribute float aTeamMask;`
         dirY = dy + (0.5 - alpha) * tankGravityDt2;
       }
 
-      // Smoke trail behind rockets in flight emitted from smooth interpolated position (frozen while paused)
+      // Smoke trail behind rockets and steep fiery smoke trail behind falling artillery shells
       if (
         allowVfx &&
         (kind === ProjectileKind.Bazooka || kind === ProjectileKind.HeliRocket) &&
         ((this.frameCounter + i) & 1) === 0
       ) {
         this.vfx.spawnSmokePuff(rx, ry, rz, 0.16, 0.56, 0.42, 0.66);
+      } else if (allowVfx && kind === ProjectileKind.ArtilleryShell) {
+        this.vfx.spawnSmokePuff(rx, ry, rz, 0.34, 1.25, 0.72, 0.32);
+        this.vfx.spawnMuzzleFlash(rx, ry, rz, 0.85, 0xff7b1a, 0.14);
       }
 
-      // Spawn crisp explosion shockwaves + scorch craters on explosive impacts (frozen while paused)
+      // Spawn crisp explosion shockwaves + scorch craters on explosive impacts (fires on new ticks, including paused stepTicks)
       if (
-        allowVfx &&
+        (allowVfx || isNewTick) &&
         (pFlags & ProjectileFlags.ImpactedThisTick) !== 0 &&
         (kind === ProjectileKind.TankShell ||
           kind === ProjectileKind.HeliRocket ||
-          kind === ProjectileKind.Bazooka)
+          kind === ProjectileKind.Bazooka ||
+          kind === ProjectileKind.ArtilleryShell)
       ) {
-        const radius =
-          kind === ProjectileKind.TankShell
-            ? 3.8
-            : kind === ProjectileKind.HeliRocket
-              ? 3.4
-              : 2.2;
-        const col = kind === ProjectileKind.TankShell ? 0xffb703 : 0xff6b35;
-        this.vfx.spawnExplosion(
-          px,
-          py,
-          pz,
-          radius,
-          col,
-          true,
-          this.sampleCraterPlacement(px, pz, radius)
-        );
-        this.sfx?.playWorld('explosion', px, pz, radius / 3.2);
+        if (kind === ProjectileKind.ArtilleryShell) {
+          this.vfx.spawnArtilleryExplosion(
+            px,
+            py,
+            pz,
+            5.5,
+            this.sampleCraterPlacement(px, pz, 5.5)
+          );
+          this.sfx?.playWorld('artilleryBoom', px, pz, 1.45);
+        } else {
+          const radius =
+            kind === ProjectileKind.TankShell
+              ? 3.8
+              : kind === ProjectileKind.HeliRocket
+                ? 3.4
+                : 2.2;
+          const col = kind === ProjectileKind.TankShell ? 0xffb703 : 0xff6b35;
+          this.vfx.spawnExplosion(
+            px,
+            py,
+            pz,
+            radius,
+            col,
+            true,
+            this.sampleCraterPlacement(px, pz, radius)
+          );
+          this.sfx?.playWorld('explosion', px, pz, radius / 3.2);
+        }
       }
 
-      // 3D Heavy Tank Shells, Rocket Darts, and Small Fast 3D Bullet Bolts (NEVER long 1px lines!)
+      // 3D Heavy Tank Shells, Incoming Artillery Shells, Rocket Darts, and Small Fast 3D Bullet Bolts
       const dLen = Math.hypot(dirX, dirY, dirZ);
-      if (kind === ProjectileKind.TankShell && nShells < MAX_HEAVY_SHELLS) {
+      if (kind === ProjectileKind.ArtilleryShell && nArtyShells < MAX_ARTILLERY_SHELLS) {
+        this.pos3.set(rx, ry, rz);
+        if (dLen > 0.001) {
+          this.dirScratch.set(dirX / dLen, dirY / dLen, dirZ / dLen);
+          this.quat.setFromUnitVectors(this.zAxis, this.dirScratch);
+        } else {
+          this.quat.identity();
+        }
+        this.scale3.set(artyShellScale, artyShellScale, artyShellScale);
+        this.m4.compose(this.pos3, this.quat, this.scale3);
+        this.artilleryShellMesh.setMatrixAt(nArtyShells++, this.m4);
+      } else if (kind === ProjectileKind.TankShell && nShells < MAX_HEAVY_SHELLS) {
         this.pos3.set(rx, ry, rz);
         if (dLen > 0.001) {
           this.dirScratch.set(dirX / dLen, dirY / dLen, dirZ / dLen);
@@ -2408,12 +2720,19 @@ attribute float aTeamMask;`
     verts = 0;
 
     this.activeTankShellCount = nShells;
+    this.activeArtilleryShellCount = nArtyShells;
     this.activeRocketCount = nRockets;
     this.tankShellMesh.count = nShells;
     if (nShells > 0) {
       this.tankShellMesh.instanceMatrix.clearUpdateRanges();
       this.tankShellMesh.instanceMatrix.addUpdateRange(0, nShells * 16);
       this.tankShellMesh.instanceMatrix.needsUpdate = true;
+    }
+    this.artilleryShellMesh.count = nArtyShells;
+    if (nArtyShells > 0) {
+      this.artilleryShellMesh.instanceMatrix.clearUpdateRanges();
+      this.artilleryShellMesh.instanceMatrix.addUpdateRange(0, nArtyShells * 16);
+      this.artilleryShellMesh.instanceMatrix.needsUpdate = true;
     }
     this.rocketDartMesh.count = nRockets;
     if (nRockets > 0) {
@@ -2422,12 +2741,10 @@ attribute float aTeamMask;`
       this.rocketDartMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // Consume ABI v2 one-shot FxEventRecords (ShotTracer -> flying bullet bolts, ImpactExplosion, BuildingCollapse)
+    // Consume ABI v2 one-shot FxEventRecords (ShotTracer -> flying bullet bolts, ImpactExplosion, ArtilleryFlare, BuildingCollapse)
     if (this.sim.views.headerU32[HeaderWord.AbiVersion] >= 2) {
       const fxCount = this.sim.views.hudU32[HudWord.FxEventCount];
-      const curTick = this.sim.getTick();
-      const isNewTick = allowVfx && curTick !== this.lastFxTick;
-      if (!isPaused) {
+      if (this.suppressVfxFrames === 0) {
         this.lastFxTick = curTick;
       }
 
@@ -2473,16 +2790,36 @@ attribute float aTeamMask;`
             }
           } else if (fxKind === FxEventKind.ImpactExplosion) {
             const radius = Math.max(1.8, fxF32[fb + FxEventWord.ScaleOrAge] || 3.2);
-            this.vfx.spawnExplosion(
-              ox,
-              oy,
-              oz,
-              radius,
-              0xff922b,
-              true,
-              this.sampleCraterPlacement(ox, oz, radius)
-            );
-            this.sfx?.playWorld('explosion', ox, oz, radius / 3.2);
+            if (projKind === ProjectileKind.ArtilleryShell) {
+              const artyR = Math.max(5.5, radius);
+              this.vfx.spawnArtilleryExplosion(
+                ox,
+                oy,
+                oz,
+                artyR,
+                this.sampleCraterPlacement(ox, oz, artyR)
+              );
+              this.sfx?.playWorld('artilleryBoom', ox, oz, 1.45);
+            } else {
+              this.vfx.spawnExplosion(
+                ox,
+                oy,
+                oz,
+                radius,
+                0xff922b,
+                true,
+                this.sampleCraterPlacement(ox, oz, radius)
+              );
+              this.sfx?.playWorld('explosion', ox, oz, radius / 3.2);
+            }
+          } else if (fxKind === FxEventKind.ArtilleryFlare) {
+            const scatterRadius = fxF32[fb + FxEventWord.EndX] || 7.5;
+            const durationSec =
+              fxF32[fb + FxEventWord.EndY] || fxF32[fb + FxEventWord.ScaleOrAge] || 5.0;
+            const isVisible = fxF32[fb + FxEventWord.EndZ] >= 0.5;
+            this.vfx.spawnArtilleryFlare(ox, oy, oz, scatterRadius, durationSec, isVisible);
+            this.sfx?.playWorld('artilleryFlare', ox, oz, 1.25);
+            this.onTacticalAlert?.(ox, oz, FxEventKind.ArtilleryFlare);
           } else if (fxKind === FxEventKind.BuildingCollapse) {
             const radius = Math.max(3.6, fxF32[fb + FxEventWord.ScaleOrAge] || 4.8);
             const fpX = fxF32[fb + FxEventWord.EndY] || 3.6;
@@ -2499,6 +2836,7 @@ attribute float aTeamMask;`
             this.vfx.spawnRubblePile(ox, this.sim.sampleHeight(ox, oz), oz, rubbleScale);
             this.sfx?.playWorld('collapse', ox, oz, 1.25);
           } else if (fxKind === FxEventKind.UnitDeath) {
+            this.fowGhosts.notifyUnitDeath(ox, oz, 1.5);
             const deadKind = projKind as unknown as UnitKind;
             if (deadKind === UnitKind.Helicopter) {
               this.vfx.spawnExplosion(ox, oy, oz, 3.6, 0xff6b35, false);
@@ -2731,8 +3069,10 @@ attribute float aTeamMask;`
     formationPreview: FormationPreviewState,
     buildGhost: BuildGhostState,
     rallyLine: RallyLineState,
-    isPaused = false
+    isPaused = false,
+    artilleryTarget?: ArtilleryTargetState
   ): void {
+    this.cratersSpawnedThisFrame = 0;
     const animDt = isPaused ? 0 : dt;
     this.elapsedSec += animDt;
     if (!isPaused) {
@@ -2824,7 +3164,8 @@ attribute float aTeamMask;`
       this.isoCamera.frustumHalfH,
       (x, z) => this.sim.sampleHeight(x, z),
       buildGhost,
-      rallyLine
+      rallyLine,
+      artilleryTarget
     );
 
     if (this.suppressVfxFrames > 0) {
@@ -2841,6 +3182,7 @@ attribute float aTeamMask;`
     this.terrainVisuals.dispose();
     this.textures.dispose();
     this.fowOverlay.dispose();
+    this.ghostUnitMat.dispose();
     this.renderer.dispose();
   }
 }

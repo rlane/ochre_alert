@@ -694,4 +694,85 @@ pub mod benchmark {
             );
         }
     }
+
+    #[test]
+    fn bugreport_tick75298_tank_routes_around_scattered_friendly_fortified_cluster() {
+        // Reproduces bug report tick-75298: Tank #9979 stuck nose-to-sandbag against a scattered
+        // diagonal cluster of friendly entrenched Infantry near a road bend while open grass
+        // lies right beside it (tested both calm and while actively firing at a distant enemy!).
+        for with_combat in [false, true] {
+            let mut w = make_open_arena();
+            // Horizontal-to-NE road bend matching tick-75298 screenshot
+            for ix in 70..=104_u32 {
+                for iz in 108..=112_u32 {
+                    w.terrain.set_cell(ix, iz, TerrainCell::Road, 1.0);
+                }
+            }
+            for k in 0..22_u32 {
+                for ox in 0..=4_u32 {
+                    w.terrain.set_cell(102 + k + ox, 110 - k, TerrainCell::Road, 1.0);
+                }
+            }
+            w.flow_fields = crate::pathfind::FlowFieldCache::new(w.terrain.width, w.terrain.height);
+
+            // Scattered diagonal friendly fortified Infantry cluster right ahead of the Tank
+            // (exact relative layout from tick-75298 screenshot: sandbag directly south of nose,
+            // another south of that, 3 more staggered SE along road bend, 2 NW on grass)
+            let fort_positions = [
+                (100.0_f32, 102.6_f32), // directly nose-to-sandbag south of tank!
+                (100.1, 106.4),
+                (103.3, 104.0),
+                (103.5, 107.6),
+                (106.8, 105.6),
+                (96.6, 94.2),
+                (91.8, 91.6),
+            ];
+            for (fx, fz) in fort_positions {
+                let uid = w.spawn_match_unit(UnitKind::Infantry, 0, 0, fx, fz, 0.0);
+                let ui = w.units.index_of(uid).unwrap();
+                w.units.flags[ui] |= UNIT_FLAG_FORTIFIED;
+            }
+            // Flanking friendly tanks along the road bend
+            w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.2, 111.4, -1.2);
+            w.spawn_match_unit(UnitKind::Tank, 0, 0, 106.5, 110.2, -1.5);
+            w.spawn_match_unit(UnitKind::Tank, 0, 0, 92.2, 98.2, -0.5);
+
+            // Tank #9979 starting nose-to-sandbag facing South (+FRAC_PI_2) directly into (100.0, 102.6)
+            let tank_id = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 100.0, FRAC_PI_2);
+
+            if with_combat {
+                // Enemy Tank to the NE so Tank #9979 actively fires while trying to route past sandbags
+                let enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 122.0, 88.0, std::f32::consts::PI);
+                let ei = w.units.index_of(enemy).unwrap();
+                w.units.hp[ei] = 5000.0;
+                w.units.max_hp[ei] = 5000.0;
+                w.units.weapon_cd[ei] = 999.0;
+            }
+
+            w.refresh_spatial_and_fow();
+            // Order Tank #9979 South-Southeast across the road bend to (102.0, 122.0)
+            w.apply_player_command(PlayerCommand::Move {
+                player_id: 0,
+                unit_ids: vec![tank_id],
+                x: 102.0,
+                z: 122.0,
+                shift_queue: false,
+            });
+
+            for _ in 0..220 {
+                w.step();
+            }
+
+            let ti = w.units.index_of(tank_id).expect("Tank alive");
+            let px = w.units.pos_x[ti];
+            let pz = w.units.pos_z[ti];
+            let err = (px - 102.0).hypot(pz - 122.0);
+            assert!(
+                pz >= 115.0 && err <= 7.5,
+                "tick-75298 regression (with_combat={with_combat}): Tank stuck nose-to-sandbag at ({px:.2},{pz:.2}), err={err:.2}, moving={}, ord={:?}",
+                (w.units.flags[ti] & UNIT_FLAG_MOVING) != 0,
+                w.units.order_queue[ti].front()
+            );
+        }
+    }
 }

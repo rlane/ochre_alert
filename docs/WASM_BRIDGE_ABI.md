@@ -55,7 +55,7 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 `0=Open`, `1=Road`, `2=Forest`, `3=Cliff`, `4=Water`, `5=Bridge`.
 
 ### Projectile / Tracer Kind (`u8`)
-`0=RifleTracer`, `1=HeliGunTracer`, `2=TankShell`, `3=Bazooka`, `4=HeliRocket`.
+`0=RifleTracer`, `1=HeliGunTracer`, `2=TankShell`, `3=Bazooka`, `4=HeliRocket`, `5=ArtilleryShell`.
 
 ### Fog of War Cell Value (`u8`)
 `0=Unexplored`, `1=Shroud`, `2=Visible`.
@@ -96,7 +96,7 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 ### 3.5 `ProjectileRenderRecord` — 8 words (32 B)
 `[0..2]=pos_x/y/z(f32)`, `[3..5]=prev_x/y/z(f32)`, `[6]=meta_packed(kind|team<<8|flags_u16<<16)`, `[7]=age_sec(f32)`.
 
-### 3.6 `PlayerHudBuffer` — 16 words (64 B, NEW in ABI v2)
+### 3.6 `PlayerHudBuffer` — 20 words (80 B, ABI v2; words `0..15` preserved byte-for-byte)
 Pointer: `sim.hud_ptr()`.
 
 | Word | Type | Field | Description |
@@ -117,6 +117,10 @@ Pointer: `sim.hud_ptr()`.
 | `13` | `u32` | `selected_building_queue_packed1` | Queue slots `4..7` (`UnitKind` packed 1 byte each) |
 | `14` | `u32` | `fx_event_count` | Active FX events written for this tick (`0..max_fx_events`) |
 | `15` | `u32` | `max_fx_events` | Capacity (`512`) |
+| `16` | `f32` | `artillery_cooldown_sec` | Remaining Artillery Call cooldown in seconds (`0.0` when ready) |
+| `17` | `u32` | `artillery_cost` | Artillery Call credit cost (`2000`) |
+| `18` | `u32` | `reserved_18` | Reserved (`0`) |
+| `19` | `u32` | `reserved_19` | Reserved (`0`) |
 
 ### 3.7 `FxEventRecord` — 8 words (32 B, NEW in ABI v2)
 Pointer: `sim.fx_events_ptr()`. Dense array of `hud[14]` one-shot FX events emitted on the latest tick (FoW-culled to `local_team_id`; high-priority collapses/impacts/deaths/launches are packed ahead of rifle tracers).
@@ -132,12 +136,13 @@ Pointer: `sim.fx_events_ptr()`. Dense array of `hud[14]` one-shot FX events emit
 | `fx_kind` | Name | `sub_kind` (bits `8..15`) | `extra` (bits `24..31`) | Typical Use |
 | :---: | :--- | :--- | :--- | :--- |
 | `0` | `ShotTracer` | `ProjectileKind` (`0=RifleTracer`, `1=HeliGunTracer`) | `0` | Swept-ray tracer + rifle/autocannon muzzle flash & SFX |
-| `1` | `ImpactExplosion` | `ProjectileKind` (`2=TankShell`, `3=Bazooka`, `4=HeliRocket`) | `0` | Fireball, shockwave, smoke, persistent ground scorch crater, explosion SFX |
+| `1` | `ImpactExplosion` | `ProjectileKind` (`2=TankShell`, `3=Bazooka`, `4=HeliRocket`, `5=ArtilleryShell`) | `0` | Fireball, shockwave, smoke, persistent ground scorch crater, explosion SFX |
 | `2` | `BuildingCollapse` | `ProjectileKind::TankShell` (`2`) | `BuildingKind` (`0..4`; `3=CivSmall`, `4=CivLarge`) | Large collapse blast, rubble pile (`fp_x × fp_z`), collapse rumble SFX |
 | `3` | `OrdnanceLaunch` | `ProjectileKind` (`2=TankShell`, `3=Bazooka`, `4=HeliRocket`) | `0` | Cannon/bazooka/rocket directional muzzle flash, recoil kick, launch SFX |
 | `4` | `UnitDeath` | `UnitKind` (`0=Eng`, `1=Inf`, `2=Tank`, `3=Heli`) | `0` | Vehicle/mid-air Heli death fireball & unit death SFX |
 | `5` | `CreditPopup` | `source` (`0=ScrapSalvage`, `1=DerrickBounty`) | `player_id` (`0..31`) | Floating `+$200`/`+$325`/`+$250` credit popup (`end_x` and `scale_or_age` = `amount`; filtered to `viewer_team`) |
 | `6` | `TacticalAlert` | `alert_kind` (`0=DerrickCaptured`, `1=EngineerRespawned`, `2=BuildingUnderAttack`, `3=UnitUnderAttack`) | `player_id` (`0..31`, or `255` team-wide) | Space jump-to-last-alert world coordinates (`pos_x/y/z`; filtered to `viewer_team`; under-attack throttled to 5s per player) |
+| `7` | `ArtilleryFlare` | `0` | `player_id` (`0..31`) | Artillery Call warning flare (`pos_x/y/z = target_pos (ground_y)`, `end_x = nominal_scatter_radius (7.5 or 18.0)`, `end_y = 5.0` warning sec, `end_z = 1.0` if Visible else `0.0`, `scale_or_age = 5.0`; emitted to calling team unconditionally AND to any other team with live `FOW_VISIBLE (2)` at target) |
 
 ### 3.8 Terrain, River SDF & Fog of War Arrays
 Row-major (`z * map_width + x`):
@@ -190,6 +195,7 @@ JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`point
 | `25` | `RepairUnit` | `target_entity_id=tank_unit_id` (selected Engineers field-repair friendly Tank at `28 HP/s` solo, capped strictly at `50%` HP) |
 | `26` | `RepairAtBuilding` | `target_entity_id=building_id` (`0` = nearest free Factory for Tanks / Helipad for Helicopters; units enter building one at a time and repair to `100%` HP) |
 | `27` | `EjectDocked` | `target_entity_id=building_id` (`0` = selected building; immediately ejects docked Tank/Helicopter from Factory/Helipad at current HP) |
+| `28` | `ArtilleryCall` | `arg0=target_x, arg1=target_z` (costs `$2,000`, `60s` per-player cooldown, requires Explored `>=1` FoW; `5.0s` warning flare then `10` shells every `0.5s` with `7.5`-tile Visible / `18.0`-tile Shroud scatter) |
 
 ### Command Flags (`cmd_flags_u16`, upper 16 bits of word `[1]`)
 `0x0001=SHIFT_QUEUE`, `0x0002=ADDITIVE`, `0x0004=SUBTRACTIVE`, `0x0008=FORMATION`.
@@ -241,7 +247,7 @@ sim.units_ptr(): number;
 sim.buildings_ptr(): number;
 sim.scrap_ptr(): number;
 sim.projectiles_ptr(): number;
-sim.hud_ptr(): number;                // NEW in ABI v2 (16 words / 64 B)
+sim.hud_ptr(): number;                // NEW in ABI v2 (20 words / 80 B)
 sim.fx_events_ptr(): number;          // NEW in ABI v2 (512 * 8 words)
 sim.terrain_heights_ptr(): number;
 sim.terrain_types_ptr(): number;

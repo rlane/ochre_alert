@@ -1004,7 +1004,7 @@ impl SimBridge {
         self.snapshots.front().projectiles.as_ptr() as usize
     }
 
-    /// Byte offset of `PlayerHudBuffer` (`16 x u32` = 64 B, ABI v2) in WASM memory.
+    /// Byte offset of `PlayerHudBuffer` (`20 x u32` = 80 B, ABI v2) in WASM memory.
     pub fn hud_ptr(&self) -> usize {
         self.snapshots.front().hud.as_ptr() as usize
     }
@@ -2004,5 +2004,85 @@ mod tests {
             }
         }
         assert!(found, "Suppressed unit must appear in WASM snapshot with UNIT_FLAG_SUPPRESSED");
+    }
+
+    #[test]
+    fn wasm_artillery_call_ring_command_hud_words_and_flare_abi() {
+        use rts_sim::abi::{
+            FX_END_X, FX_END_Y, FX_END_Z, FX_EVENT_STRIDE_WORDS, FX_KIND_ARTILLERY_FLARE,
+            FX_META_PACKED, FX_SCALE_OR_AGE, HDR_PROJECTILE_COUNT, HUD_ARTILLERY_COOLDOWN_SEC,
+            HUD_ARTILLERY_COST, HUD_CREDITS, HUD_FX_EVENT_COUNT, HUD_RESERVED_18, HUD_RESERVED_19,
+            PLAYER_HUD_WORDS, PROJ_META_PACKED, PROJECTILE_STRIDE_WORDS,
+        };
+        use rts_sim::{
+            ProjectileKind, ARTILLERY_COOLDOWN_SEC, ARTILLERY_COST,
+            ARTILLERY_VISIBLE_SCATTER_RADIUS, ARTILLERY_WARNING_SEC,
+        };
+
+        let mut bridge = SimBridge::new_skirmish(42, 2, 2);
+        bridge.world.players[0].credits = 3500.0;
+        let tx = bridge.world.units.pos_x[0];
+        let tz = bridge.world.units.pos_z[0];
+
+        // Push CommandType::ArtilleryCall (opcode 28) via lock-free SPSC command ring
+        assert!(bridge.command_ring.push(&SimCommand {
+            cmd_type: CommandType::ArtilleryCall,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: 0,
+            param0: 0,
+            arg0: tx,
+            arg1: tz,
+            arg2: 0.0,
+            arg3: 0.0,
+        }));
+        bridge.tick();
+
+        let front = bridge.snapshots.front();
+        assert_eq!(front.hud.len(), PLAYER_HUD_WORDS);
+        assert_eq!(PLAYER_HUD_WORDS, 20);
+        assert!(f32::from_bits(front.hud[HUD_CREDITS]) < 3500.0 - ARTILLERY_COST + 10.0);
+        let cd = f32::from_bits(front.hud[HUD_ARTILLERY_COOLDOWN_SEC]);
+        assert!(
+            (cd - (ARTILLERY_COOLDOWN_SEC - SIM_TICK_DT)).abs() < 0.1,
+            "HUD[16] artillery_cooldown_sec expected ~59.95, got {cd}"
+        );
+        assert_eq!(front.hud[HUD_ARTILLERY_COST], 2000);
+        assert_eq!(front.hud[HUD_RESERVED_18], 0);
+        assert_eq!(front.hud[HUD_RESERVED_19], 0);
+
+        let fx_n = front.hud[HUD_FX_EVENT_COUNT] as usize;
+        let mut saw_flare = false;
+        for k in 0..fx_n {
+            let base = k * FX_EVENT_STRIDE_WORDS;
+            let meta = front.fx_events[base + FX_META_PACKED];
+            if (meta & 0xFF) as u8 == FX_KIND_ARTILLERY_FLARE {
+                saw_flare = true;
+                assert!((f32::from_bits(front.fx_events[base + FX_END_X]) - ARTILLERY_VISIBLE_SCATTER_RADIUS).abs() < 1e-3);
+                assert!((f32::from_bits(front.fx_events[base + FX_END_Y]) - ARTILLERY_WARNING_SEC).abs() < 1e-3);
+                assert!((f32::from_bits(front.fx_events[base + FX_END_Z]) - 1.0).abs() < 1e-3);
+                assert!((f32::from_bits(front.fx_events[base + FX_SCALE_OR_AGE]) - ARTILLERY_WARNING_SEC).abs() < 1e-3);
+            }
+        }
+        assert!(saw_flare, "ArtilleryCall via WASM ring must emit FX_KIND_ARTILLERY_FLARE (7)");
+
+        // Step past 5.0s warning (100 ticks) and confirm ProjectileKind::ArtilleryShell (5) spawns in snapshot!
+        let mut saw_artillery_proj = false;
+        for _ in 0..120 {
+            bridge.tick();
+            let f = bridge.snapshots.front();
+            let pn = f.header[HDR_PROJECTILE_COUNT] as usize;
+            for p in 0..pn {
+                let pkind = (f.projectiles[p * PROJECTILE_STRIDE_WORDS + PROJ_META_PACKED] & 0xFF) as u8;
+                if pkind == ProjectileKind::ArtilleryShell as u8 {
+                    saw_artillery_proj = true;
+                }
+            }
+        }
+        assert!(
+            saw_artillery_proj,
+            "Descending ProjectileKind::ArtilleryShell (5) must appear in WASM projectile buffer"
+        );
     }
 }

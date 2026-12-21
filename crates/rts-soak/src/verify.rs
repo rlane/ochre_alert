@@ -171,6 +171,24 @@ pub fn audit_client_view(view: &ClientViewState, viewer_player: u8, viewer_team:
                 ));
             }
         }
+        for af in &view.last_artillery_flares {
+            if af.team != viewer_team {
+                let state = fow_at_quantized(
+                    &view.fow_grid,
+                    view.map_width,
+                    view.map_height,
+                    af.pos_x,
+                    af.pos_z,
+                );
+                if state != FowState::Visible as u8 {
+                    leaks += 1;
+                    errors.push(format!(
+                        "FoW LEAK p={viewer_player}/t={viewer_team} tick={}: received enemy artillery flare outside Visible FoW (state={state})",
+                        view.tick
+                    ));
+                }
+            }
+        }
     }
 
     // 4. Economy & unit cap checks on replicated player state

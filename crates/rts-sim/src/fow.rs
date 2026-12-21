@@ -279,17 +279,20 @@ fn stamp_team_vision(
             let wz = (fz as f32 + 0.5) * cell_scale;
             let dz = wz - e.z;
             let dz_sq = dz * dz;
+            if dz_sq > r_sq {
+                continue;
+            }
             let row = (fz as usize) * fow_w;
 
             for fx in min_x..=max_x {
+                let idx = row + (fx as usize);
+                if grid[idx] == FowState::Visible as u8 {
+                    continue;
+                }
                 let wx = (fx as f32 + 0.5) * cell_scale;
                 let dx = wx - e.x;
                 let dist_sq = dx * dx + dz_sq;
                 if dist_sq > r_sq {
-                    continue;
-                }
-                let idx = row + (fx as usize);
-                if grid[idx] == FowState::Visible as u8 {
                     continue;
                 }
                 // Elevation LOS check for ground units across cliffs

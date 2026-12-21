@@ -4,6 +4,7 @@ import {
   BuildingFlags,
   BuildingKind,
   BuildingWord,
+  FowState,
   SCRAP_STRIDE_WORDS,
   ScrapWord,
   UNIT_STRIDE_WORDS,
@@ -20,7 +21,12 @@ import {
 } from '../bridge/simBridge';
 import type { StrategicIsoCamera } from '../renderer/camera';
 import type { FormationPreviewState } from '../renderer/sceneRenderer';
-import type { BuildGhostState, PingKind, RallyLineState } from '../renderer/vfxLayer';
+import type {
+  ArtilleryTargetState,
+  BuildGhostState,
+  PingKind,
+  RallyLineState,
+} from '../renderer/vfxLayer';
 
 export type ToastLevel = 'info' | 'warn' | 'error';
 
@@ -28,6 +34,7 @@ export interface InputCallbacks {
   onTeamPing?: (x: number, z: number, kind: PingKind) => void;
   onTeamDrawStroke?: (coords: number[]) => void;
   onOrderRipple?: (x: number, z: number, attack: boolean) => void;
+  onArtilleryCalled?: (x: number, z: number, isVisible: boolean) => void;
   onToast?: (message: string, level?: ToastLevel) => void;
   onTogglePause?: () => void;
   onToggleHelp?: () => void;
@@ -104,6 +111,13 @@ export class InputController {
     toZ: 0,
   };
 
+  public readonly artilleryTarget: ArtilleryTargetState = {
+    active: false,
+    x: 0,
+    z: 0,
+    fowState: FowState.Unexplored,
+  };
+
   public activePingMode: PingKind | null = null;
   public drawModeActive = false;
 
@@ -142,6 +156,10 @@ export class InputController {
   private lastClickBuildingId = 0;
   private engineerCycleIdx = 0;
   private lastAlertPos: { x: number; z: number } | null = null;
+
+  private lastMouseX = 0;
+  private lastMouseY = 0;
+  private hasMousePos = false;
 
   private buildGhostInvalidReason = '';
 
@@ -208,6 +226,60 @@ export class InputController {
     this.canvas.style.cursor = enabled ? 'crosshair' : 'crosshair';
   }
 
+  public setArtilleryMode(enabled: boolean): void {
+    if (!enabled) {
+      this.artilleryTarget.active = false;
+      this.canvas.style.cursor = 'crosshair';
+      return;
+    }
+    if (
+      this.sim.localPlayerId === 255 ||
+      this.sim.dataSource === 'SPECTATOR' ||
+      this.sim.dataSource === 'REPLAY'
+    ) {
+      return;
+    }
+    const cd = this.sim.getArtilleryCooldownSec();
+    if (cd > 0) {
+      this.callbacks.onToast?.(`Artillery recharging (${Math.ceil(cd)}s)`, 'warn');
+      return;
+    }
+    const cost = this.sim.getArtilleryCost();
+    if (this.sim.getCredits() < cost) {
+      this.callbacks.onToast?.(`Insufficient credits ($${cost.toLocaleString()} required)`, 'warn');
+      return;
+    }
+    this.cancelToolModes();
+    this.artilleryTarget.active = true;
+    this.canvas.style.cursor = 'crosshair';
+    const rect = this.canvas.getBoundingClientRect();
+    if (this.hasMousePos) {
+      this.updateArtilleryTargetAt(this.lastMouseX, this.lastMouseY, rect);
+    } else {
+      const cx = this.isoCamera.targetX;
+      const cz = this.isoCamera.targetZ;
+      this.artilleryTarget.x = cx;
+      this.artilleryTarget.z = cz;
+      this.artilleryTarget.fowState = this.sim.getFowStateAt(cx, cz);
+    }
+  }
+
+  public toggleArtilleryMode(): void {
+    this.setArtilleryMode(!this.artilleryTarget.active);
+  }
+
+  private updateArtilleryTargetAt(clientX: number, clientY: number, rect: DOMRect): void {
+    if (this.isoCamera.screenToGround(clientX, clientY, rect, this.groundHit)) {
+      const mapW = this.sim.getMapWidth();
+      const mapH = this.sim.getMapHeight();
+      const x = Math.max(0.5, Math.min(mapW - 0.5, this.groundHit.x));
+      const z = Math.max(0.5, Math.min(mapH - 0.5, this.groundHit.z));
+      this.artilleryTarget.x = x;
+      this.artilleryTarget.z = z;
+      this.artilleryTarget.fowState = this.sim.getFowStateAt(x, z);
+    }
+  }
+
   public clearControlGroups(): void {
     this.controlGroups.clear();
     this.entityToGroup.clear();
@@ -263,6 +335,7 @@ export class InputController {
 
   public cancelToolModes(): void {
     this.buildGhost.active = false;
+    this.artilleryTarget.active = false;
     this.activePingMode = null;
     this.drawModeActive = false;
     this.isFreehandDrawing = false;
@@ -311,7 +384,12 @@ export class InputController {
     if (code === 'Escape') {
       if (this.callbacks.isHelpOpen?.()) {
         this.callbacks.onCloseHelp?.();
-      } else if (this.buildGhost.active || this.activePingMode || this.drawModeActive) {
+      } else if (
+        this.buildGhost.active ||
+        this.artilleryTarget.active ||
+        this.activePingMode ||
+        this.drawModeActive
+      ) {
         this.cancelToolModes();
       } else {
         this.sim.clearSelection();
@@ -405,6 +483,8 @@ export class InputController {
       this.startBuildPlacement(BuildingKind.Factory);
     } else if (code === 'KeyN') {
       this.startBuildPlacement(BuildingKind.Helipad);
+    } else if (code === 'KeyK') {
+      this.toggleArtilleryMode();
     } else if (code === 'KeyE') {
       this.cycleFriendlyEngineer();
     } else if (code === 'KeyH') {
@@ -497,6 +577,36 @@ export class InputController {
     }
 
     if (e.button === 0) {
+      // 0. Artillery Barrage target confirmation
+      if (this.artilleryTarget.active) {
+        this.updateArtilleryTargetAt(e.clientX, e.clientY, rect);
+        if (this.artilleryTarget.fowState === FowState.Unexplored) {
+          this.callbacks.onToast?.('Cannot target unexplored territory', 'error');
+          return;
+        }
+        const cd = this.sim.getArtilleryCooldownSec();
+        if (cd > 0) {
+          this.callbacks.onToast?.(`Artillery recharging (${Math.ceil(cd)}s)`, 'warn');
+          this.cancelToolModes();
+          return;
+        }
+        const cost = this.sim.getArtilleryCost();
+        if (this.sim.getCredits() < cost) {
+          this.callbacks.onToast?.(`Insufficient credits ($${cost.toLocaleString()} required)`, 'warn');
+          this.cancelToolModes();
+          return;
+        }
+        const tx = this.artilleryTarget.x;
+        const tz = this.artilleryTarget.z;
+        const isVisible = this.artilleryTarget.fowState === FowState.Visible;
+        const ok = this.sim.issueArtilleryCall(tx, tz);
+        if (ok) {
+          this.callbacks.onArtilleryCalled?.(tx, tz, isVisible);
+        }
+        this.cancelToolModes();
+        return;
+      }
+
       // 1. Tactical Ping placement
       if (this.activePingMode) {
         if (this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) {
@@ -550,7 +660,12 @@ export class InputController {
 
     if (e.button === 2) {
       // Cancel active placement/tool modes on RMB
-      if (this.buildGhost.active || this.activePingMode || this.drawModeActive) {
+      if (
+        this.buildGhost.active ||
+        this.artilleryTarget.active ||
+        this.activePingMode ||
+        this.drawModeActive
+      ) {
         this.cancelToolModes();
         return;
       }
@@ -585,6 +700,9 @@ export class InputController {
   };
 
   private readonly onMouseMove = (e: MouseEvent): void => {
+    this.lastMouseX = e.clientX;
+    this.lastMouseY = e.clientY;
+    this.hasMousePos = true;
     if (this.callbacks.isModalOpen?.()) return;
     const rect = this.canvas.getBoundingClientRect();
 
@@ -613,6 +731,10 @@ export class InputController {
       if (this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) {
         this.updateBuildGhostAt(this.groundHit.x, this.groundHit.z);
       }
+    }
+
+    if (this.artilleryTarget.active) {
+      this.updateArtilleryTargetAt(e.clientX, e.clientY, rect);
     }
 
     if (this.isLeftDragging) {
@@ -1383,6 +1505,22 @@ export class InputController {
         const len = Math.hypot(panRight, panUp);
         const speed = this.isoCamera.frustumHalfH * 1.65 * Math.min(dt, 0.05);
         this.isoCamera.panByScreenAxes((panRight / len) * speed, (panUp / len) * speed);
+      }
+    }
+
+    if (this.artilleryTarget.active) {
+      if (
+        this.sim.getArtilleryCooldownSec() > 0 ||
+        this.sim.getCredits() < this.sim.getArtilleryCost() ||
+        this.sim.dataSource === 'SPECTATOR' ||
+        this.sim.dataSource === 'REPLAY'
+      ) {
+        this.cancelToolModes();
+      } else {
+        this.artilleryTarget.fowState = this.sim.getFowStateAt(
+          this.artilleryTarget.x,
+          this.artilleryTarget.z
+        );
       }
     }
 

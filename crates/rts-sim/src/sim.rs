@@ -27,36 +27,40 @@ use crate::demo::generate_phase0_demo;
 use crate::fow::FowSystem;
 use crate::map_features::MapFeatures;
 use crate::pathfind::{FlowFieldCache, NavLayer};
-use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitSpawn, UnitStore};
+use crate::soa::{BuildingStore, ProjectileSpawn, ProjectileStore, ScrapStore, UnitSpawn, UnitStore};
 use crate::spatial::SpatialHash;
 use crate::terrain::{
     generate_procedural_map_with_features, MapMetadata, TerrainGrid, FOOTPRINT_OFFSETS_8,
     SAME_TEAM_BUILDING_KEEPOUT_TILES,
 };
 use crate::types::{
-    oil_derrick_income_per_player, turn_toward, wrap_angle, BuildingKind, CreditPopupEvent,
-    MatchConfig, MatchStatus, MechanicsCounters, PlayerCommand, PlayerState, ProjectileKind,
+    engineer_building_repair_mult, oil_derrick_income_per_player, turn_toward, wrap_angle,
+    ArtilleryFlareEvent, BuildingKind, CreditPopupEvent, FowState, MatchConfig, MatchStatus,
+    MechanicsCounters, PendingArtilleryStrike, PlayerCommand, PlayerState, ProjectileKind, Rng,
     TacticalAlertEvent, TerrainCell, UnitKind, UnitOrder, WorldFxQueue,
     ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_DERRICK_CAPTURED, ALERT_KIND_ENGINEER_RESPAWNED,
-    ALERT_KIND_UNIT_UNDER_ATTACK, BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING,
-    BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_RUINED, BLDG_FLAG_SELECTED,
-    BLDG_FLAG_UNDER_CONSTRUCTION, BUILD_CANCEL_REFUND_RATIO, CREDIT_SOURCE_DERRICK_BOUNTY,
-    CREDIT_SOURCE_SCRAP, DEFAULT_DEMO_UNITS, ENGINEER_BUILDING_REPAIR_HP_PER_SEC,
+    ALERT_KIND_UNIT_UNDER_ATTACK, ARTILLERY_COOLDOWN_SEC, ARTILLERY_CORE_DAMAGE, ARTILLERY_COST,
+    ARTILLERY_SHELL_COUNT, ARTILLERY_SHELL_INTERVAL_TICKS, ARTILLERY_SHROUD_SCATTER_RADIUS,
+    ARTILLERY_SPLASH_RADIUS, ARTILLERY_VISIBLE_SCATTER_RADIUS, ARTILLERY_WARNING_SEC,
+    BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
+    BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_RUINED, BLDG_FLAG_SELECTED, BLDG_FLAG_UNDER_CONSTRUCTION,
+    BUILD_CANCEL_REFUND_RATIO, CREDIT_SOURCE_DERRICK_BOUNTY, CREDIT_SOURCE_SCRAP,
+    DEFAULT_DEMO_UNITS, ENGINEER_BUILDING_REPAIR_HP_PER_SEC,
     ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC, ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO,
     ENGINEER_RESPAWN_COOLDOWN_SEC, ENGINEER_SALVAGE_SEC, ENGINEER_TANK_REPAIR_HP_CAP_RATIO,
-    ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC,
-    FORTIFY_DIG_IN_SEC, FORTIFY_PACK_UP_SEC, HELIPAD_RELOAD_SEC, HELIPAD_REPAIR_HP_PER_SEC,
-    HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS, INFANTRY_REGEN_DELAY_SEC, INFANTRY_REGEN_HP_PER_SEC,
-    INFANTRY_REGEN_MAX_HP_RATIO, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID,
-    OIL_DERRICK_CAPTURE_BOUNTY, OIL_DERRICK_CAPTURE_DECAY_PER_SEC, OIL_DERRICK_CAPTURE_HOLD_TICKS,
-    OIL_DERRICK_CAPTURE_SEC, PROJ_FLAG_IMPACTED, REPAIR_BROKE_CREDITS_THRESHOLD,
-    REPAIR_BROKE_SPEED_MULT, REPAIR_COST_RATIO, SCRAP_FLAG_ACTIVE, SCRAP_FLAG_SALVAGING,
-    SIM_TICK_DT, STEALTH_DETECT_RADIUS, SUPPRESSION_DECAY_PER_SEC, SUPPRESSION_FLAG_THRESHOLD,
-    SUPPRESSION_MOVE_SLOW_MAX, TANK_READY_RACK_MAX, TANK_READY_RACK_REFILL_SEC, UNIT_FLAG_ALIVE,
-    UNIT_FLAG_AUTO_REPAIR, UNIT_FLAG_AUTO_SCRAP, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED,
-    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED,
-    UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED, UNIT_FLAG_SELECTED,
-    UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH, UNIT_FLAG_SUPPRESSED, UNIT_FLAG_WORKING,
+    ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC, FORTIFY_DIG_IN_SEC,
+    FORTIFY_PACK_UP_SEC, HELIPAD_RELOAD_SEC, HELIPAD_REPAIR_HP_PER_SEC, HELI_HOVER_ALTITUDE,
+    HELI_MAX_ROCKETS, INFANTRY_REGEN_DELAY_SEC, INFANTRY_REGEN_HP_PER_SEC,
+    INFANTRY_REGEN_MAX_HP_RATIO, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID, OIL_DERRICK_CAPTURE_BOUNTY,
+    OIL_DERRICK_CAPTURE_DECAY_PER_SEC, OIL_DERRICK_CAPTURE_HOLD_TICKS, OIL_DERRICK_CAPTURE_SEC,
+    PROJ_FLAG_IMPACTED, REPAIR_BROKE_CREDITS_THRESHOLD, REPAIR_BROKE_SPEED_MULT, REPAIR_COST_RATIO,
+    SCRAP_FLAG_ACTIVE, SCRAP_FLAG_SALVAGING, SIM_TICK_DT, SIM_TICK_HZ, STEALTH_DETECT_RADIUS,
+    SUPPRESSION_DECAY_PER_SEC, SUPPRESSION_FLAG_THRESHOLD, SUPPRESSION_MOVE_SLOW_MAX,
+    TANK_READY_RACK_MAX, TANK_READY_RACK_REFILL_SEC, UNIT_FLAG_ALIVE, UNIT_FLAG_AUTO_REPAIR,
+    UNIT_FLAG_AUTO_SCRAP, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
+    UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_LOW_AMMO,
+    UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED, UNIT_FLAG_SELECTED, UNIT_FLAG_SHOOTING,
+    UNIT_FLAG_STEALTH, UNIT_FLAG_SUPPRESSED, UNIT_FLAG_WORKING,
 };
 
 /// Quantitative pathing, steering, footprint legality, and continuous motion diagnostics for automated playtesting.
@@ -156,10 +160,14 @@ pub struct World {
     pub camera_bounds: [f32; 4],
     /// Per-team sticky last-seen Civilian Building state (`[team_idx][building_id]`) for FoW (#27).
     pub last_seen_civ: Vec<HashMap<u32, LastSeenCivState>>,
+    /// Active off-map Artillery Calls (serialized in checkpoints so rewind/reconnect preserve strikes).
+    pub pending_artillery: Vec<PendingArtilleryStrike>,
 
     unit_step_scratch: Vec<UnitStepOut>,
     combat_aim_scratch: Vec<Option<PlannedCombat>>,
     prev_pos_scratch: Vec<(f32, f32)>,
+    sep_push_x: Vec<f32>,
+    sep_push_z: Vec<f32>,
 
     // Per-player tactical under-attack alert throttle timestamps (last tick emitted)
     last_bldg_alert_tick: [u32; MAX_PLAYERS],
@@ -201,9 +209,12 @@ impl World {
             counters: MechanicsCounters::default(),
             camera_bounds: [0.0, 0.0, w as f32, h as f32],
             last_seen_civ: vec![HashMap::new(); MAX_TEAMS],
+            pending_artillery: Vec::new(),
             unit_step_scratch: Vec::with_capacity(unit_capacity),
             combat_aim_scratch: Vec::with_capacity(unit_capacity),
             prev_pos_scratch: Vec::with_capacity(unit_capacity),
+            sep_push_x: Vec::with_capacity(unit_capacity),
+            sep_push_z: Vec::with_capacity(unit_capacity),
             last_bldg_alert_tick: [0; MAX_PLAYERS],
             last_unit_alert_tick: [0; MAX_PLAYERS],
             motion_angular_thrash_events: 0,
@@ -264,6 +275,7 @@ impl World {
                 total_scrap_collected: 0,
                 units_killed: 0,
                 units_lost: 0,
+                artillery_cooldown_sec: 0.0,
             })
             .collect();
 
@@ -284,6 +296,7 @@ impl World {
                 total_scrap_collected: 0,
                 units_killed: 0,
                 units_lost: 0,
+                artillery_cooldown_sec: 0.0,
             };
 
             let slot_in_team = team_slot_counts[tid];
@@ -429,9 +442,12 @@ impl World {
                 v.resize_with(MAX_TEAMS, HashMap::new);
                 v
             },
+            pending_artillery: cp.pending_artillery,
             unit_step_scratch: Vec::with_capacity(cap),
             combat_aim_scratch: Vec::with_capacity(cap),
             prev_pos_scratch: Vec::with_capacity(cap),
+            sep_push_x: Vec::with_capacity(cap),
+            sep_push_z: Vec::with_capacity(cap),
             last_bldg_alert_tick: [0; MAX_PLAYERS],
             last_unit_alert_tick: [0; MAX_PLAYERS],
             motion_angular_thrash_events: 0,
@@ -1791,6 +1807,8 @@ impl World {
                         ps.credits += refund;
                     }
                     self.buildings.hp[bi] = 0.0;
+                    self.buildings.flags[bi] &= !BLDG_FLAG_ALIVE;
+                    self.sync_player_supply_counts();
                     return;
                 }
                 if slot < self.buildings.queue[bi].items.len() {
@@ -2013,6 +2031,196 @@ impl World {
         }
         self.eject_docked_unit_internal(ui, bi, false);
         true
+    }
+
+    /// Authoritative Artillery Call ($2,000, 60s per-player cooldown, requires Explored/Visible FoW).
+    ///
+    /// Deducts credits & starts cooldown immediately, emits `ArtilleryFlareEvent` (visible to the
+    /// calling team unconditionally and to any other team with live `FowState::Visible` vision at
+    /// the target), and queues a `PendingArtilleryStrike` that drops 10 heavy shells after `5.0s`.
+    pub fn call_artillery(&mut self, player_id: u8, target_x: f32, target_z: f32) -> bool {
+        if !target_x.is_finite() || !target_z.is_finite() {
+            return false;
+        }
+        let map_w = self.terrain.width as f32;
+        let map_h = self.terrain.height as f32;
+        if target_x < 0.0 || target_x > map_w || target_z < 0.0 || target_z > map_h {
+            return false;
+        }
+        let tx = target_x.clamp(1.0, (map_w - 1.0).max(1.0));
+        let tz = target_z.clamp(1.0, (map_h - 1.0).max(1.0));
+
+        let Some(ps) = self.players.get(player_id as usize) else {
+            return false;
+        };
+        if ps.credits < ARTILLERY_COST || ps.artillery_cooldown_sec > 0.0 {
+            return false;
+        }
+        let team_id = ps.team_id;
+        let fow_state = self.fow.state_at(team_id, tx, tz);
+        // Strictly reject Unexplored (0) cells; allow Shroud (1) and Visible (2)
+        if fow_state == FowState::Unexplored {
+            return false;
+        }
+
+        // Deduct cost upfront & arm 60s per-player cooldown
+        let ps_mut = &mut self.players[player_id as usize];
+        ps_mut.credits -= ARTILLERY_COST;
+        ps_mut.artillery_cooldown_sec = ARTILLERY_COOLDOWN_SEC;
+
+        let was_visible = fow_state == FowState::Visible;
+        let seed = ((self.tick as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            ^ ((player_id as u64) << 48)
+            ^ ((tx.to_bits() as u64) << 16)
+            ^ (tz.to_bits() as u64)
+            ^ ((self.pending_artillery.len() as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9));
+        let mut rng = Rng::new(seed);
+
+        let bias_ang = rng.range_f32(0.0, TAU);
+        let bias_r = if was_visible {
+            rng.range_f32(0.0, 1.5)
+        } else {
+            rng.range_f32(6.0, 12.0)
+        };
+        let aim_center_x = (tx + bias_ang.cos() * bias_r).clamp(1.0, (map_w - 1.0).max(1.0));
+        let aim_center_z = (tz + bias_ang.sin() * bias_r).clamp(1.0, (map_h - 1.0).max(1.0));
+        let warning_ticks = (ARTILLERY_WARNING_SEC * (SIM_TICK_HZ as f32)).round() as u16;
+
+        self.pending_artillery.push(PendingArtilleryStrike {
+            player_id,
+            team_id,
+            target_x: tx,
+            target_z: tz,
+            aim_center_x,
+            aim_center_z,
+            was_visible,
+            warning_ticks_remaining: warning_ticks,
+            shells_remaining: ARTILLERY_SHELL_COUNT,
+            next_shell_ticks: 0,
+            rng_seed: rng.next_u64(),
+        });
+
+        let ground_y = self.terrain.sample_height(tx, tz);
+        self.fx.artillery_flares.push(ArtilleryFlareEvent {
+            pos: [tx, ground_y, tz],
+            scatter_radius: if was_visible {
+                ARTILLERY_VISIBLE_SCATTER_RADIUS
+            } else {
+                ARTILLERY_SHROUD_SCATTER_RADIUS
+            },
+            warning_sec: ARTILLERY_WARNING_SEC,
+            was_visible,
+            team: team_id,
+            player_id,
+        });
+        true
+    }
+
+    /// Advances active `PendingArtilleryStrike` warning timers and spawns descending
+    /// `ProjectileKind::ArtilleryShell` ordnance deterministically.
+    fn step_pending_artillery(&mut self) {
+        if self.pending_artillery.is_empty() {
+            return;
+        }
+        let max_x = (self.terrain.width as f32 - 1.0).max(1.0);
+        let max_z = (self.terrain.height as f32 - 1.0).max(1.0);
+        let initial_warning_ticks = (ARTILLERY_WARNING_SEC / SIM_TICK_DT).round().max(1.0) as u16;
+
+        let mut idx = 0usize;
+        while idx < self.pending_artillery.len() {
+            // Emit the ArtilleryFlare FX on the first tick after call_artillery() so that
+            // `world.step()`'s start-of-tick `self.fx.clear()` never erases flares queued
+            // by command-ring / network commands applied just before `world.step()`.
+            if self.pending_artillery[idx].warning_ticks_remaining == initial_warning_ticks {
+                let s = &self.pending_artillery[idx];
+                let ground_y = self.terrain.sample_height(s.target_x, s.target_z);
+                self.fx.artillery_flares.push(ArtilleryFlareEvent {
+                    pos: [s.target_x, ground_y, s.target_z],
+                    scatter_radius: if s.was_visible {
+                        ARTILLERY_VISIBLE_SCATTER_RADIUS
+                    } else {
+                        ARTILLERY_SHROUD_SCATTER_RADIUS
+                    },
+                    warning_sec: ARTILLERY_WARNING_SEC,
+                    was_visible: s.was_visible,
+                    team: s.team_id,
+                    player_id: s.player_id,
+                });
+            }
+            let strike = &mut self.pending_artillery[idx];
+            if strike.warning_ticks_remaining > 0 {
+                strike.warning_ticks_remaining -= 1;
+                if strike.warning_ticks_remaining > 0 {
+                    idx += 1;
+                    continue;
+                }
+            }
+            if strike.next_shell_ticks > 0 {
+                strike.next_shell_ticks -= 1;
+                idx += 1;
+                continue;
+            }
+            if strike.shells_remaining > 0 {
+                let mut rng = Rng::new(strike.rng_seed);
+                // Deterministic Box-Muller 2D Gaussian radial scatter clamped to max scatter radius
+                let sigma = if strike.was_visible { 3.2_f32 } else { 10.5_f32 };
+                let max_r = if strike.was_visible {
+                    ARTILLERY_VISIBLE_SCATTER_RADIUS
+                } else {
+                    ARTILLERY_SHROUD_SCATTER_RADIUS
+                };
+                let u1 = rng.next_f32().clamp(1e-6, 1.0);
+                let u2 = rng.next_f32();
+                let r = ((-2.0 * u1.ln()).sqrt() * sigma).min(max_r);
+                let theta = u2 * TAU;
+                let impact_x = (strike.aim_center_x + theta.cos() * r).clamp(1.0, max_x);
+                let impact_z = (strike.aim_center_z + theta.sin() * r).clamp(1.0, max_z);
+                let impact_y = self.terrain.sample_height(impact_x, impact_z);
+
+                // Steep descent from y = impact_y + 62.0 with slight horizontal drift (~8 tiles)
+                // over ~0.75 s flight time straight into each impact point
+                let drift_ang = if strike.team_id == 1 {
+                    std::f32::consts::PI
+                } else {
+                    0.0_f32
+                } + rng.range_f32(-0.22, 0.22);
+                let drift_dist = 8.0_f32;
+                let spawn_x = (impact_x - drift_ang.cos() * drift_dist).clamp(0.5, max_x);
+                let spawn_z = (impact_z - drift_ang.sin() * drift_dist).clamp(0.5, max_z);
+                let spawn_y = impact_y + 62.0;
+                let flight_t = 0.75_f32;
+
+                self.projectiles.spawn_ordnance(ProjectileSpawn {
+                    x: spawn_x,
+                    y: spawn_y,
+                    z: spawn_z,
+                    vx: (impact_x - spawn_x) / flight_t,
+                    vy: (impact_y - spawn_y) / flight_t,
+                    vz: (impact_z - spawn_z) / flight_t,
+                    kind: ProjectileKind::ArtilleryShell,
+                    team: strike.team_id,
+                    owner: strike.player_id,
+                    source_id: 0,
+                    damage: ARTILLERY_CORE_DAMAGE,
+                    splash_radius: ARTILLERY_SPLASH_RADIUS,
+                    siege_mult: 1.0,
+                    hits_air: false,
+                    max_age_sec: flight_t + 0.25,
+                });
+
+                strike.rng_seed = rng.next_u64();
+                strike.shells_remaining -= 1;
+                if strike.shells_remaining > 0 {
+                    strike.next_shell_ticks = ARTILLERY_SHELL_INTERVAL_TICKS.saturating_sub(1);
+                }
+            }
+
+            if self.pending_artillery[idx].shells_remaining == 0 {
+                self.pending_artillery.remove(idx);
+            } else {
+                idx += 1;
+            }
+        }
     }
 
     #[inline]
@@ -2912,6 +3120,9 @@ impl World {
                 };
                 self.eject_docked_unit(player_id, bid);
             }
+            CommandType::ArtilleryCall => {
+                self.call_artillery(player_id, cmd.arg0, cmd.arg1);
+            }
         }
     }
 
@@ -3087,6 +3298,7 @@ impl World {
             &self.terrain,
             &self.spatial,
             &self.flow_fields,
+            &self.fow,
             self.tick,
             &mut self.unit_step_scratch,
         );
@@ -3281,7 +3493,21 @@ impl World {
                 let min_far_sq = if let Some(UnitOrder::AttackEntity { target_id }) = front_ord {
                     let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
                     let stop_r = match kind {
-                        UnitKind::Tank => 27.0_f32,
+                        UnitKind::Tank => {
+                            let my_team = self.units.team[i];
+                            let target_vis = self
+                                .units
+                                .index_of(target_id)
+                                .is_some_and(|ti| self.fow.is_unit_visible_to_team(&self.units, ti, my_team))
+                                || self.buildings.index_of(target_id).is_some_and(|bi| {
+                                    self.fow.is_live_visible(
+                                        my_team,
+                                        self.buildings.pos_x[bi],
+                                        self.buildings.pos_z[bi],
+                                    )
+                                });
+                            if target_vis { 52.0_f32 } else { 27.0_f32 }
+                        }
                         UnitKind::Helicopter => 14.0_f32,
                         UnitKind::Infantry => {
                             let is_baz_target = self.buildings.index_of(target_id).is_some()
@@ -3315,8 +3541,10 @@ impl World {
                 } else {
                     20.25_f32
                 };
-                let actively_fighting =
-                    self.units.weapon_cd[i] > 0.0 || self.units.secondary_cd[i] > 0.0;
+                // Only AttackEntity stops to fight in range; Move/FormationSlot are fire-while-moving
+                // so Tank cannon reload cooldowns must NEVER blind stuck detection (tick-75298 fix!).
+                let actively_fighting = matches!(front_ord, Some(UnitOrder::AttackEntity { .. }))
+                    && (self.units.weapon_cd[i] > 0.0 || self.units.secondary_cd[i] > 0.0);
                 let actively_working = (self.units.flags[i] & UNIT_FLAG_WORKING) != 0;
                 let yielding = self
                     .unit_step_scratch
@@ -3413,14 +3641,15 @@ impl World {
         let max_z = self.terrain.height as f32 - 2.0;
         let sim_time = (self.tick as f32) * SIM_TICK_DT;
 
-        let mut push_x = vec![0.0_f32; n];
-        let mut push_z = vec![0.0_f32; n];
+        self.sep_push_x.resize(n, 0.0);
+        self.sep_push_z.resize(n, 0.0);
 
         for _iter in 0..iterations {
-            self.spatial
-                .rebuild(&self.units, &self.buildings, &self.scrap);
-            push_x.fill(0.0);
-            push_z.fill(0.0);
+            self.spatial.rebuild_units_only(&self.units);
+            self.sep_push_x.fill(0.0);
+            self.sep_push_z.fill(0.0);
+            let push_x = &mut self.sep_push_x;
+            let push_z = &mut self.sep_push_z;
 
             for i in 0..n {
                 let fi = self.units.flags[i];
@@ -3435,6 +3664,7 @@ impl World {
                 let i_fort = (fi & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
                 let i_moving = (fi & UNIT_FLAG_MOVING) != 0;
                 let i_reloading = i_air && self.units.reload_progress[i] > 0.0;
+                let i_immovable = i_fort || i_reloading;
 
                 let query_r = (ri + 1.35) * 1.52;
                 let mut resolve_pair = |j: usize| {
@@ -3445,11 +3675,16 @@ impl World {
                     if (fj & UNIT_FLAG_ALIVE) == 0 || (fj & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                         return;
                     }
+                    let j_fort = (fj & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
+                    let j_reloading = i_air && self.units.reload_progress[j] > 0.0;
+                    let j_immovable = j_fort || j_reloading;
+                    // Fast skip for fortified-vs-fortified pairs (huge speedup in 120-unit entrenched blobs!)
+                    if i_immovable && j_immovable {
+                        return;
+                    }
                     let kind_j = UnitKind::from_u8(self.units.kind[j]).unwrap_or(UnitKind::Infantry);
                     let rj = kind_j.radius();
-                    let j_fort = (fj & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
                     let j_moving = (fj & UNIT_FLAG_MOVING) != 0;
-                    let j_reloading = i_air && self.units.reload_progress[j] > 0.0;
                     let same_team = self.units.team[i] == self.units.team[j];
 
                     // Preserve Tank Crush: do NOT push a moving Tank away from unfortified enemy Infantry/Engineer!
@@ -3545,9 +3780,10 @@ impl World {
             }
 
             // Apply clamped displacements strictly respecting terrain & building passability
+            let mut any_moved = false;
             for i in 0..n {
-                let mut dx = push_x[i];
-                let mut dz = push_z[i];
+                let mut dx = self.sep_push_x[i];
+                let mut dz = self.sep_push_z[i];
                 let mag_sq = dx * dx + dz * dz;
                 if mag_sq < 1e-7 {
                     continue;
@@ -3579,6 +3815,7 @@ impl World {
                 {
                     self.units.pos_x[i] = nx;
                     self.units.pos_z[i] = nz;
+                    any_moved = true;
                 } else if is_unit_footprint_fully_clear(
                     &self.terrain,
                     &self.buildings,
@@ -3589,6 +3826,7 @@ impl World {
                     margin,
                 ) {
                     self.units.pos_x[i] = nx;
+                    any_moved = true;
                 } else if is_unit_footprint_fully_clear(
                     &self.terrain,
                     &self.buildings,
@@ -3599,6 +3837,7 @@ impl World {
                     margin,
                 ) {
                     self.units.pos_z[i] = nz;
+                    any_moved = true;
                 } else {
                     // Half-step along displacement if full step grazed a bank or wall
                     let hx = (ox + dx * 0.5).clamp(min_b, max_x);
@@ -3614,8 +3853,12 @@ impl World {
                     ) {
                         self.units.pos_x[i] = hx;
                         self.units.pos_z[i] = hz;
+                        any_moved = true;
                     }
                 }
+            }
+            if !any_moved {
+                break;
             }
         }
 
@@ -4195,14 +4438,54 @@ impl World {
                 self.units.reload_progress[i] = 0.0;
             }
 
-            // Belt-and-suspenders safety: if a unit is marked DOCKED without a matching dock order, eject it!
-            if (self.units.flags[i] & UNIT_FLAG_DOCKED) != 0
-                && !matches!(
+            // Belt-and-suspenders supply & visibility invariant (tick-131697 audit):
+            // 1. If a unit is marked DOCKED without a valid alive building actively holding its slot
+            //    and matching dock order, eject it immediately so no unit is ever invisibly stuck!
+            if (self.units.flags[i] & UNIT_FLAG_DOCKED) != 0 {
+                let uid = self.units.ids[i];
+                let bid = self.units.docked_building_id[i];
+                let has_dock_ord = matches!(
                     self.units.order_queue[i].front(),
                     Some(UnitOrder::HelipadReload { .. } | UnitOrder::RepairAtBuilding { .. })
-                )
-            {
-                self.eject_docked_unit_by_index(i, false);
+                );
+                let valid_slot = bid != 0
+                    && self.buildings.index_of(bid).is_some_and(|bi| {
+                        (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+                            && (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) == 0
+                            && self.buildings.reloading_heli_id[bi] == uid
+                    });
+                if !has_dock_ord || !valid_slot {
+                    self.eject_docked_unit_by_index(i, false);
+                }
+            }
+
+            // 2. If a unit is marked GARRISONED without a valid alive civilian building referencing it,
+            //    immediately un-garrison it onto passable ground so no invisible ghost leaks supply!
+            if (self.units.flags[i] & UNIT_FLAG_GARRISONED) != 0 {
+                let uid = self.units.ids[i];
+                let gbid = self.units.garrison_building_id[i];
+                let valid_garr = gbid != 0
+                    && self.buildings.index_of(gbid).is_some_and(|bi| {
+                        (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+                            && BuildingKind::from_u8(self.buildings.kind[bi])
+                                .is_some_and(BuildingKind::is_civilian)
+                            && self.buildings.garrison_units[bi].contains(&uid)
+                    });
+                if !valid_garr {
+                    let (ex, ez) = self.find_clear_unit_spawn(
+                        UnitKind::Infantry,
+                        self.units.team[i],
+                        self.units.pos_x[i],
+                        self.units.pos_z[i],
+                    );
+                    self.units.pos_x[i] = ex;
+                    self.units.pos_z[i] = ez;
+                    self.units.pos_y[i] = self.terrain.sample_height(ex, ez);
+                    self.units.target_x[i] = ex;
+                    self.units.target_z[i] = ez;
+                    self.units.garrison_building_id[i] = 0;
+                    self.units.flags[i] &= !(UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH);
+                }
             }
 
             // 1. Infantry slow passive HP healing (ground & garrisoned: 1.0 HP/s after 10.0 s out of combat,
@@ -4276,7 +4559,7 @@ impl World {
                     self.units.order_queue[i].pop_front();
                 }
                 UnitOrder::Garrison { building_id } => {
-                    if kind == UnitKind::Infantry {
+                    if kind == UnitKind::Infantry && (self.units.flags[i] & UNIT_FLAG_GARRISONED) == 0 {
                         if let Some(bi) = self.buildings.index_of(building_id) {
                             let bkind = BuildingKind::from_u8(self.buildings.kind[bi])
                                 .unwrap_or(BuildingKind::CivilianSmall);
@@ -4780,11 +5063,13 @@ impl World {
                     self.buildings.max_hp[bi]
                 };
                 if self.buildings.hp[bi] < cap_hp {
+                    // Geometric diminishing returns for building repair: 1st=1.0, 2nd=+0.5, 3rd=+0.25, ...
+                    let repair_mult = engineer_building_repair_mult(eng_n as usize);
                     let max_hp = self.buildings.max_hp[bi];
                     let owners = &bldg_repair_owners[bi];
                     let n_contrib = owners.len().max(1) as f32;
                     let per_eng_nominal =
-                        (ENGINEER_BUILDING_REPAIR_HP_PER_SEC * work_mult * dt) / n_contrib;
+                        (ENGINEER_BUILDING_REPAIR_HP_PER_SEC * repair_mult * dt) / n_contrib;
                     let mut remaining = (cap_hp - self.buildings.hp[bi]).max(0.0);
                     let mut total_gain = 0.0_f32;
                     for &owner in owners {
@@ -5295,6 +5580,8 @@ impl World {
             &mut self.counters,
         );
 
+        self.step_pending_artillery();
+
         step_ordnance_and_splash(
             &mut self.projectiles,
             &mut self.units,
@@ -5358,10 +5645,13 @@ impl World {
     }
 
     fn step_economy_production_victory(&mut self, dt: f32) {
-        // 1. Fixed passive income (+10 credits/s base + sub-linear Oil Derrick bonus)
+        // 1. Fixed passive income (+10 credits/s base + sub-linear Oil Derrick bonus) & Artillery cooldowns
         self.refresh_team_derrick_incomes();
         for p in &mut self.players {
             p.credits += p.passive_income_per_sec * dt;
+            if p.artillery_cooldown_sec > 0.0 {
+                p.artillery_cooldown_sec = (p.artillery_cooldown_sec - dt).max(0.0);
+            }
         }
 
         // 2. Production building queues & unit spawning (weighted supply cap)
@@ -5430,6 +5720,8 @@ impl World {
                         rx: self.buildings.queue[bi].rally_x,
                         rz: self.buildings.queue[bi].rally_z,
                     });
+                } else {
+                    self.buildings.queue[bi].progress_sec = unit_kind.build_time_sec();
                 }
             }
         }
@@ -5835,6 +6127,7 @@ fn compute_match_unit_steps(
     terrain: &TerrainGrid,
     spatial: &SpatialHash,
     flow_fields: &FlowFieldCache,
+    fow: &FowSystem,
     tick: u32,
     out_slice: &mut [UnitStepOut],
 ) {
@@ -5848,6 +6141,7 @@ fn compute_match_unit_steps(
                 terrain,
                 spatial,
                 flow_fields,
+                fow,
                 tick,
             );
         });
@@ -5863,6 +6157,7 @@ fn compute_match_unit_steps(
                 terrain,
                 spatial,
                 flow_fields,
+                fow,
                 tick,
             );
         }
@@ -5878,6 +6173,7 @@ fn step_single_match_unit(
     terrain: &TerrainGrid,
     spatial: &SpatialHash,
     flow_fields: &FlowFieldCache,
+    fow: &FowSystem,
     tick: u32,
 ) -> UnitStepOut {
     let dt = SIM_TICK_DT;
@@ -5956,7 +6252,16 @@ fn step_single_match_unit(
         let stop_r = match front_order {
             Some(UnitOrder::FormationSlot { .. }) => 0.22,
             Some(UnitOrder::AttackEntity { target_id }) => match kind {
-                UnitKind::Tank => 27.0,
+                UnitKind::Tank => {
+                    let my_team = units.team[i];
+                    let target_vis = units
+                        .index_of(target_id)
+                        .is_some_and(|ti| fow.is_unit_visible_to_team(units, ti, my_team))
+                        || buildings.index_of(target_id).is_some_and(|bi| {
+                            fow.is_live_visible(my_team, buildings.pos_x[bi], buildings.pos_z[bi])
+                        });
+                    if target_vis { 52.0 } else { 27.0 }
+                }
                 UnitKind::Helicopter => 14.0,
                 UnitKind::Infantry => {
                     let is_baz_target = buildings.index_of(target_id).is_some()
@@ -6560,10 +6865,21 @@ fn step_single_match_unit(
                         crate::wall_pathing::FlankScanResult::Bypass(plan) => {
                             let single_unit_thresh = (my_r * 2.6).max(2.2);
                             let tight_bump_sq = (my_r * 3.6).powi(2);
+                            let scallop_sq = ((my_r + 0.55) * 1.72).powi(2);
                             if plan.gap_dist <= single_unit_thresh {
-                                // Single stationary blocker / wall corner: smooth 50° go-around arc
-                                steer_x = base_dir_x * 0.64 + plan.tangent_x * 0.77;
-                                steer_z = base_dir_z * 0.64 + plan.tangent_z * 0.77;
+                                // Single stationary blocker / scattered cluster edge: if a Tank
+                                // on a Move order is already nose-to-sandbag, peel slightly away
+                                // from the blocker normal; keep FormationSlot & Infantry arcs crisp!
+                                if kind == UnitKind::Tank
+                                    && !is_formation_slot
+                                    && b_d_sq < scallop_sq
+                                {
+                                    steer_x = plan.tangent_x * 0.88 - plan.normal_x * 0.47;
+                                    steer_z = plan.tangent_z * 0.88 - plan.normal_z * 0.47;
+                                } else {
+                                    steer_x = base_dir_x * 0.64 + plan.tangent_x * 0.77;
+                                    steer_z = base_dir_z * 0.64 + plan.tangent_z * 0.77;
+                                }
                                 if prev_wall_ticks > 0 {
                                     out_wall_side = if plan.side > 0.0 { 1 } else { -1 };
                                     out_wall_ticks = prev_wall_ticks.saturating_sub(1);
@@ -6576,7 +6892,6 @@ fn step_single_match_unit(
                                 // the wall's separation envelope instead of catching on the next unit!
                                 out_wall_side = if plan.side > 0.0 { 1 } else { -1 };
                                 out_wall_ticks = 32;
-                                let scallop_sq = ((my_r + 0.55) * 1.72).powi(2);
                                 let away_w = if b_d_sq < scallop_sq {
                                     0.65
                                 } else if b_d_sq < tight_bump_sq {
@@ -6952,8 +7267,8 @@ fn step_single_match_unit(
                         + units.vel_z[i] * units.vel_z[i])
                         <= 0.25 * 0.25;
                     // #17: Tanks smoothly pivot in place when stopped (`vel <= 0.25`), settling
-                    // into a FormationSlot, OR facing sharply (> ~60°) into a friendly wall
-                    // while initiating a wall-bypass turn!
+                    // into a FormationSlot, OR facing into a friendly wall/sandbag while
+                    // initiating a wall-bypass turn!
                     let pivoting_in_place = (kind == UnitKind::Tank
                         && ((pre_heading_err > 0.85
                             && out_wall_side == 0
@@ -7037,6 +7352,7 @@ fn step_single_match_unit(
                         // Kill vibration via convoy velocity matching: clamp inward closing speed toward
                         // any adjacent friendly unit to at most that ally's outward speed (0 if stationary)!
                         let mut blocked_by_ally = false;
+                        let mut blocked_by_static_ally = false;
                         let mut primary_block_n: Option<(f32, f32)> = None;
                         let mut damp_inward = |oi: usize| {
                             if oi == i || units.team[oi] != my_team {
@@ -7081,6 +7397,9 @@ fn step_single_match_unit(
                                     step_vx -= nx * excess;
                                     step_vz -= nz * excess;
                                     blocked_by_ally = true;
+                                    if (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0 {
+                                        blocked_by_static_ally = true;
+                                    }
                                     if primary_block_n.is_none() {
                                         primary_block_n = Some((nx, nz));
                                     }
@@ -7095,7 +7414,8 @@ fn step_single_match_unit(
 
                         // If a FormationSlot, Wall-Bypass, or in-transit Move unit (`dist > crowd_r`)
                         // got head-on blocked by a friendly ally, apply a smooth tangential courtesy
-                        // slide so it glides around instead of freezing outside its destination!
+                        // slide (trying BOTH sides if the preferred side is occupied by a static ally!)
+                        // so tracked Tanks glide around scattered sandbags instead of freezing!
                         let mut eff_speed_sq = step_vx * step_vx + step_vz * step_vz;
                         if (is_formation_slot
                             || out_wall_side != 0
@@ -7111,34 +7431,50 @@ fn step_single_match_unit(
                                 let tx = -nz;
                                 let tz = nx;
                                 let g_dot = tx * goal_dir_x + tz * goal_dir_z;
-                                let sign = if g_dot.abs() > 0.12 {
+                                let pref_sign = if g_dot.abs() > 0.12 {
                                     g_dot.signum()
                                 } else if (units.ids[i] & 1) == 0 {
                                     1.0
                                 } else {
                                     -1.0
                                 };
-                                let tvx = tx * sign * speed * 0.65;
-                                let tvz = tz * sign * speed * 0.65;
-                                let probe_x = (pos_x + tx * sign * (my_r * 1.6).max(0.9))
-                                    .clamp(min_b, max_x);
-                                let probe_z = (pos_z + tz * sign * (my_r * 1.6).max(0.9))
-                                    .clamp(min_b, max_z);
-                                if is_formation_slot
-                                    || (can_move_to(probe_x, probe_z)
-                                        && !is_static_ally_at(probe_x, probe_z))
-                                {
-                                    step_vx = tvx;
-                                    step_vz = tvz;
-                                    eff_speed_sq = step_vx * step_vx + step_vz * step_vz;
+                                let signs: &[f32] = if blocked_by_static_ally {
+                                    &[pref_sign, -pref_sign]
+                                } else {
+                                    &[pref_sign]
+                                };
+                                for &sign in signs {
+                                    let probe_x = (pos_x + tx * sign * (my_r * 1.6).max(0.9))
+                                        .clamp(min_b, max_x);
+                                    let probe_z = (pos_z + tz * sign * (my_r * 1.6).max(0.9))
+                                        .clamp(min_b, max_z);
+                                    if is_formation_slot
+                                        || (can_move_to(probe_x, probe_z)
+                                            && !is_static_ally_at(probe_x, probe_z))
+                                    {
+                                        step_vx = tx * sign * speed * 0.65;
+                                        step_vz = tz * sign * speed * 0.65;
+                                        eff_speed_sq = step_vx * step_vx + step_vz * step_vz;
+                                        if kind == UnitKind::Tank && blocked_by_static_ally {
+                                            hull = turn_toward(
+                                                hull,
+                                                (tz * sign).atan2(tx * sign),
+                                                kind.hull_turn_rate() * 1.35 * dt,
+                                            );
+                                        }
+                                        break;
+                                    }
                                 }
                             }
                         }
 
                         if eff_speed_sq < (speed * 0.35) * (speed * 0.35) {
-                            // Wedged behind allies with no clear tangential path -> stop cleanly (0 vibration)
+                            // Wedged behind allies with no clear tangential path -> stop cleanly (0 vibration).
+                            // IMPORTANT (tick-75298 fix): only treat as polite `yielding_to_ally` when
+                            // blocked by a MOVING ally! When frozen against a static/fortified ally, keep
+                            // `yielding_to_ally = false` so stuck/pinch escape fires within 0.5s!
                             flags &= !UNIT_FLAG_MOVING;
-                            yielding_to_ally = blocked_by_ally;
+                            yielding_to_ally = blocked_by_ally && !blocked_by_static_ally;
                             if blocked_by_ally
                                 && is_move_like
                                 && dist <= crowd_r

@@ -7,17 +7,18 @@ use std::collections::BTreeMap;
 
 use rts_proto::{
     pack_unit_wire_flags, quantize_angle, quantize_ballistic_vel, quantize_coord, quantize_height,
-    quantize_hp, quantize_radius, quantize_ratio, quantize_vel, BuildingQueueState,
-    CreditPopupFxEvent, FireBallisticEvent, FortifyMode, HoldFireMode, ImpactEvent,
-    LobbyConfigData, MatchEndReason, NetCommand, OmniscientTickView, PlayerEconomyState,
-    PlayerMatchStats, QuantizedBuilding, QuantizedScrap, QuantizedUnit, ShotFxEvent,
-    TacticalAlertFxEvent, NET_CMD_FLAG_SHIFT_QUEUE,
+    quantize_hp, quantize_radius, quantize_ratio, quantize_scatter_radius, quantize_vel,
+    ArtilleryFlareFxEvent, BuildingQueueState, CreditPopupFxEvent, FireBallisticEvent, FortifyMode,
+    HoldFireMode, ImpactEvent, LobbyConfigData, MatchEndReason, NetCommand, OmniscientTickView,
+    PlayerEconomyState, PlayerMatchStats, QuantizedBuilding, QuantizedScrap, QuantizedUnit,
+    ShotFxEvent, TacticalAlertFxEvent, NET_CMD_FLAG_SHIFT_QUEUE,
 };
 use rts_sim::types::{
-    BuildingKind, MatchConfig, MatchStatus, PlayerCommand, PlayerSlotConfig, UnitKind,
-    BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
+    BuildingKind, MatchConfig, MatchStatus, PlayerCommand, PlayerSlotConfig, ProjectileKind,
+    UnitKind, BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
     BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_UNDER_CONSTRUCTION, HELIPAD_RELOAD_SEC, HELI_MAX_ROCKETS,
-    NEUTRAL_ID, PASSIVE_INCOME_PER_SEC, SCRAP_FLAG_ACTIVE, STARTING_CREDITS, UNIT_FLAG_ALIVE,
+    NEUTRAL_ID, PASSIVE_INCOME_PER_SEC, SCRAP_FLAG_ACTIVE, SIM_TICK_DT, STARTING_CREDITS,
+    UNIT_FLAG_ALIVE,
 };
 use rts_sim::World;
 
@@ -335,22 +336,47 @@ pub fn apply_net_command(world: &mut World, player_id: u8, flags: u8, cmd: &NetC
         NetCommand::EjectDocked { building_id } => {
             world.eject_docked_unit(player_id, *building_id);
         }
+        NetCommand::ArtilleryCall { x, z } => {
+            world.call_artillery(player_id, *x, *z);
+        }
     }
 }
 
 /// Extracts the omniscient quantized snapshot and per-team full-resolution FoW grids from `world`.
 pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
+    let mut team_fow = BTreeMap::new();
+    let omniscient = extract_tick_data_into(world, team_ids, &mut team_fow);
+    ExtractedTickData {
+        omniscient,
+        team_fow,
+    }
+}
+
+/// Zero-reallocation variant of [`extract_tick_data`] that reuses per-team `Vec<u8>` FoW buffers
+/// across ticks (eliminating `147 KB × active_teams` heap churn per tick on `384×384` maps).
+pub fn extract_tick_data_into(
+    world: &World,
+    team_ids: &[u8],
+    team_fow: &mut BTreeMap<u8, Vec<u8>>,
+) -> OmniscientTickView {
     let w = world.terrain.width as u16;
     let h = world.terrain.height as u16;
     let cell_count = (w as usize) * (h as usize);
 
-    // 1. Units + authoritative per-team visibility bitmask
+    // 1. Units + authoritative per-team visibility bitmask + single-pass live supply accumulation
     let u = &world.units;
     let mut units = Vec::with_capacity(u.len());
     let mut unit_team_vis_mask = Vec::with_capacity(u.len());
+    let mut supply_by_player = [0u32; rts_sim::MAX_PLAYERS];
+    let mut bldg_counts = [0u8; rts_sim::MAX_PLAYERS];
     for i in 0..u.len() {
         if (u.flags[i] & UNIT_FLAG_ALIVE) == 0 {
             continue;
+        }
+        let owner_idx = u.owner[i] as usize;
+        if owner_idx < supply_by_player.len() {
+            let uk = UnitKind::from_u8(u.kind[i]).unwrap_or(UnitKind::Infantry);
+            supply_by_player[owner_idx] = supply_by_player[owner_idx].saturating_add(uk.supply_cost());
         }
         let mut vis_mask = 0u32;
         for &team in team_ids {
@@ -377,20 +403,25 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
         });
     }
 
-    // 2. Buildings + production queues + per-player building count
+    // 2. Buildings + production queues + per-player building count & queued supply
     let b = &world.buildings;
     let mut buildings = Vec::with_capacity(b.len());
     let mut production_queues = Vec::new();
-    let mut bldg_counts: BTreeMap<u8, u8> = BTreeMap::new();
 
     for i in 0..b.len() {
         if (b.flags[i] & BLDG_FLAG_ALIVE) == 0 {
             continue;
         }
         let kind = BuildingKind::from_u8(b.kind[i]).unwrap_or(BuildingKind::Barracks);
-        if kind.is_production() {
-            let e = bldg_counts.entry(b.owner[i]).or_insert(0);
-            *e = e.saturating_add(1);
+        let owner_idx = b.owner[i] as usize;
+        if kind.is_production() && owner_idx < bldg_counts.len() {
+            bldg_counts[owner_idx] = bldg_counts[owner_idx].saturating_add(1);
+        }
+        if owner_idx < supply_by_player.len() {
+            for &qk in &b.queue[i].items {
+                supply_by_player[owner_idx] =
+                    supply_by_player[owner_idx].saturating_add(qk.supply_cost());
+            }
         }
         let (hp_q, build_progress_q, aux_byte, flags_out, bldg_team, bldg_owner) =
             if kind.is_oil_derrick() {
@@ -547,13 +578,32 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
         });
     }
 
-    // 4. Per-player economy states
+    // 4. Per-player economy states & live artillery cooldowns
     let mut players = Vec::with_capacity(world.players.len());
+    let mut player_artillery_cooldowns = Vec::new();
     for p in &world.players {
-        let bcount = *bldg_counts.get(&p.player_id).unwrap_or(&0);
+        let pid_idx = p.player_id as usize;
+        let bcount = if pid_idx < bldg_counts.len() {
+            bldg_counts[pid_idx]
+        } else {
+            0
+        };
         let respawn_ticks = (p.engineer_respawn_timer.max(0.0) * (rts_sim::SIM_TICK_HZ as f32))
             .round() as u16;
-        let supply_used = world.player_supply_used(p.player_id).min(u16::MAX as u32) as u16;
+        let supply_raw = if pid_idx < supply_by_player.len() {
+            supply_by_player[pid_idx]
+        } else {
+            world.player_supply_used(p.player_id)
+        };
+        debug_assert_eq!(
+            supply_raw,
+            world.player_supply_used(p.player_id),
+            "single-pass supply tally must exactly match World::player_supply_used"
+        );
+        let supply_used = supply_raw.min(u16::MAX as u32) as u16;
+        if p.artillery_cooldown_sec > 0.0 {
+            player_artillery_cooldowns.push((p.player_id, p.artillery_cooldown_sec));
+        }
         players.push(PlayerEconomyState {
             player_id: p.player_id,
             team_id: p.team_id,
@@ -567,7 +617,7 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
         });
     }
 
-    // 5. Fire-and-forget ballistic & explosion FX from current tick
+    // 5. Fire-and-forget ballistic, artillery, & explosion FX from current tick
     let shot_fx: Vec<ShotFxEvent> = world
         .fx
         .shots
@@ -584,7 +634,7 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
         })
         .collect();
 
-    let ballistics: Vec<FireBallisticEvent> = world
+    let mut ballistics: Vec<FireBallisticEvent> = world
         .fx
         .ballistics
         .iter()
@@ -600,13 +650,35 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
         })
         .collect();
 
+    // Synthesize FireBallisticEvent for newly spawned descending ArtilleryShell projectiles
+    // (`step_pending_artillery` spawns directly into `world.projectiles` before `step_ordnance_and_splash`,
+    // so newly spawned shells have `age_sec <= SIM_TICK_DT * 1.5` at tick end).
+    let projs = &world.projectiles;
+    for pi in 0..projs.len() {
+        if projs.kind[pi] == ProjectileKind::ArtilleryShell as u8
+            && projs.age_sec[pi] <= SIM_TICK_DT * 1.5
+        {
+            ballistics.push(FireBallisticEvent {
+                kind: ProjectileKind::ArtilleryShell as u8,
+                team: projs.team[pi],
+                origin_x: quantize_coord(projs.pos_x[pi]),
+                origin_y: quantize_height(projs.pos_y[pi]),
+                origin_z: quantize_coord(projs.pos_z[pi]),
+                vel_x: quantize_ballistic_vel(projs.vel_x[pi]),
+                vel_y: quantize_ballistic_vel(projs.vel_y[pi]),
+                vel_z: quantize_ballistic_vel(projs.vel_z[pi]),
+            });
+        }
+    }
+
     let impacts: Vec<ImpactEvent> = world
         .fx
         .impacts
         .iter()
         .map(|e| ImpactEvent {
+            // `5` is `ProjectileKind::ArtilleryShell` (matches `web/src/main.ts`); use `6` for building collapse!
             kind: if e.is_building_collapse {
-                5
+                6
             } else {
                 e.kind as u8
             },
@@ -647,19 +719,42 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
         })
         .collect();
 
-    // 6. Per-team full-resolution FoW grids & sticky last-seen Civilian Building state (#27)
-    let mut team_fow = BTreeMap::new();
+    let artillery_flares: Vec<ArtilleryFlareFxEvent> = world
+        .fx
+        .artillery_flares
+        .iter()
+        .map(|e| ArtilleryFlareFxEvent {
+            team: e.team,
+            player_id: e.player_id,
+            pos_x: quantize_coord(e.pos[0]),
+            pos_y: quantize_height(e.pos[1]),
+            pos_z: quantize_coord(e.pos[2]),
+            scatter_radius_q4: quantize_scatter_radius(e.scatter_radius),
+            is_visible: u8::from(e.was_visible),
+        })
+        .collect();
+
+    // 6. Per-team full-resolution FoW grids (reusing existing Vec<u8> buffers) & sticky last-seen Civilian Buildings (#27)
     let mut team_last_seen_civ: BTreeMap<u8, BTreeMap<u32, rts_sim::sim::LastSeenCivState>> =
         BTreeMap::new();
+    let mut seen_team_mask = 0u32;
     for &team in team_ids {
-        if team_fow.contains_key(&team) {
-            continue;
+        if team < 32 {
+            let bit = 1u32 << team;
+            if (seen_team_mask & bit) != 0 {
+                continue;
+            }
+            seen_team_mask |= bit;
         }
-        let mut grid = vec![0u8; cell_count];
+        let grid = team_fow
+            .entry(team)
+            .or_insert_with(|| vec![0u8; cell_count]);
+        if grid.len() != cell_count {
+            grid.resize(cell_count, 0);
+        }
         world
             .fow
-            .write_to_tile_grid(team, &mut grid, world.terrain.width, world.terrain.height);
-        team_fow.insert(team, grid);
+            .write_to_tile_grid(team, grid, world.terrain.width, world.terrain.height);
         if let Some(civ_map) = world.last_seen_civ.get(team as usize) {
             if !civ_map.is_empty() {
                 let sorted = civ_map.iter().map(|(&bid, &st)| (bid, st)).collect();
@@ -668,26 +763,25 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
         }
     }
 
-    ExtractedTickData {
-        omniscient: OmniscientTickView {
-            tick: world.tick,
-            map_width: w,
-            map_height: h,
-            units,
-            unit_team_vis_mask,
-            buildings,
-            team_last_seen_civ,
-            scrap,
-            scrap_team_vis_mask,
-            players,
-            production_queues,
-            shot_fx,
-            ballistics,
-            impacts,
-            credit_popups,
-            tactical_alerts,
-        },
-        team_fow,
+    OmniscientTickView {
+        tick: world.tick,
+        map_width: w,
+        map_height: h,
+        units,
+        unit_team_vis_mask,
+        buildings,
+        team_last_seen_civ,
+        scrap,
+        scrap_team_vis_mask,
+        players,
+        production_queues,
+        shot_fx,
+        ballistics,
+        impacts,
+        credit_popups,
+        tactical_alerts,
+        artillery_flares,
+        player_artillery_cooldowns,
     }
 }
 
@@ -1181,5 +1275,339 @@ mod tests {
                 .unwrap_or_else(|| panic!("expected Team 1 {label} ({bid}) visible to Team 0"));
             assert_eq!(b.team, 1, "Red Team 1 {label} must replicate with team=1, never 0");
         }
+    }
+
+    #[test]
+    fn artillery_call_end_to_end_replicates_flare_shells_impacts_and_cooldown() {
+        use rts_proto::{dequantize_scatter_radius, ServerMessage};
+        use rts_sim::types::{
+            ARTILLERY_COOLDOWN_SEC, ARTILLERY_COST, ARTILLERY_SHELL_COUNT,
+            ARTILLERY_VISIBLE_SCATTER_RADIUS,
+        };
+
+        let mut world = World::new_match(MatchConfig::skirmish_1v1(77));
+        world.players[0].credits = 5000.0;
+        let (x0, z0) = (world.units.pos_x[0], world.units.pos_z[0]);
+        let target_x = (x0 + 8.0).min(world.terrain.width as f32 - 8.0);
+        let target_z = z0;
+
+        // Place unarmed Engineer spotters for both teams within vision radius (~20 tiles) so
+        // both teams maintain live FowState::Visible over the target zone without killing each other
+        let _friendly_spotter =
+            world.spawn_match_unit(UnitKind::Engineer, 0, 0, target_x - 12.0, target_z, 0.0);
+        let _enemy_scout =
+            world.spawn_match_unit(UnitKind::Engineer, 1, 1, target_x + 12.0, target_z, 0.0);
+        world.refresh_spatial_and_fow();
+
+        let init = extract_tick_data(&world, &[0, 1]);
+        let mut enc0 = ClientDeltaEncoder::new(0, 0);
+        let mut enc1 = ClientDeltaEncoder::new(1, 1);
+        let mut view0 = ClientViewState::default();
+        let mut view1 = ClientViewState::default();
+        view0
+            .apply_baseline(&enc0.build_baseline(&init.omniscient, &init.team_fow[&0]))
+            .unwrap();
+        view1
+            .apply_baseline(&enc1.build_baseline(&init.omniscient, &init.team_fow[&1]))
+            .unwrap();
+
+        // Issue wire NetCommand::ArtilleryCall (0x17) for Player 0
+        apply_net_command(
+            &mut world,
+            0,
+            0,
+            &NetCommand::ArtilleryCall {
+                x: target_x,
+                z: target_z,
+            },
+        );
+        assert!((world.players[0].credits - (5000.0 - ARTILLERY_COST)).abs() < 1.0);
+        assert!((world.players[0].artillery_cooldown_sec - ARTILLERY_COOLDOWN_SEC).abs() < 0.05);
+
+        let mut saw_flare_p0 = false;
+        let mut saw_flare_p1 = false;
+        let mut saw_cd_p0 = false;
+        let mut arty_ballistics_p0 = 0usize;
+        let mut arty_impacts_p0 = 0usize;
+        let mut arty_impacts_p1 = 0usize;
+
+        for _ in 0..240 {
+            world.step();
+            let td = extract_tick_data(&world, &[0, 1]);
+            let d0 = enc0.build_delta(&td.omniscient, &td.team_fow[&0]);
+            let d1 = enc1.build_delta(&td.omniscient, &td.team_fow[&1]);
+
+            // Wire encode/decode parity check
+            let d0_rt = match ServerMessage::decode(
+                &ServerMessage::DeltaSnapshot(Box::new(d0.clone())).encode(),
+            )
+            .unwrap()
+            {
+                ServerMessage::DeltaSnapshot(d) => *d,
+                other => panic!("unexpected: {other:?}"),
+            };
+            assert_eq!(d0_rt.artillery_flares, d0.artillery_flares);
+            assert_eq!(d0_rt.artillery_cooldown_sec, d0.artillery_cooldown_sec);
+            assert_eq!(d0_rt.ballistics, d0.ballistics);
+            assert_eq!(d0_rt.impacts, d0.impacts);
+
+            if !d0.artillery_flares.is_empty() {
+                saw_flare_p0 = true;
+                let fl = d0.artillery_flares[0];
+                assert_eq!(fl.team, 0);
+                assert_eq!(fl.player_id, 0);
+                assert_eq!(fl.is_visible, 1);
+                assert!(
+                    (dequantize_scatter_radius(fl.scatter_radius_q4)
+                        - ARTILLERY_VISIBLE_SCATTER_RADIUS)
+                        .abs()
+                        < 0.3
+                );
+            }
+            if !d1.artillery_flares.is_empty() {
+                saw_flare_p1 = true;
+            }
+            if let Some(cd) = d0.artillery_cooldown_sec {
+                if cd > 50.0 {
+                    saw_cd_p0 = true;
+                }
+            }
+            assert_eq!(
+                d1.artillery_cooldown_sec, None,
+                "Player 1 never called artillery so cooldown must remain omitted"
+            );
+
+            arty_ballistics_p0 += d0
+                .ballistics
+                .iter()
+                .filter(|b| b.kind == ProjectileKind::ArtilleryShell as u8)
+                .count();
+            arty_impacts_p0 += d0
+                .impacts
+                .iter()
+                .filter(|im| im.kind == ProjectileKind::ArtilleryShell as u8 && im.flags == 0)
+                .count();
+            arty_impacts_p1 += d1
+                .impacts
+                .iter()
+                .filter(|im| im.kind == ProjectileKind::ArtilleryShell as u8 && im.flags == 0)
+                .count();
+
+            view0.apply_delta(&d0_rt).unwrap();
+            view1.apply_delta(&d1).unwrap();
+        }
+
+        assert!(saw_flare_p0, "calling team MUST receive ArtilleryFlare FX");
+        assert!(
+            saw_flare_p1,
+            "enemy team with live FOW_VISIBLE on target tile MUST receive ArtilleryFlare FX"
+        );
+        assert!(saw_cd_p0, "calling player MUST receive live artillery_cooldown_sec");
+        assert_eq!(
+            arty_ballistics_p0, ARTILLERY_SHELL_COUNT as usize,
+            "all 10 descending ArtilleryShell projectiles must replicate as FireBallisticEvent"
+        );
+        assert_eq!(
+            arty_impacts_p0, ARTILLERY_SHELL_COUNT as usize,
+            "all 10 ArtilleryShell impacts must replicate with kind=5"
+        );
+        assert!(
+            arty_impacts_p1 >= 1,
+            "enemy watching target area must receive visible ArtilleryShell impacts"
+        );
+    }
+
+    #[test]
+    fn mp_unit_cap_supply_parity_across_live_queued_docked_and_garrisoned() {
+        let mut world = World::new_match(MatchConfig::skirmish_1v1(131697));
+        world.players[0].credits = 20_000.0;
+        let (x0, z0) = (world.units.pos_x[0], world.units.pos_z[0]);
+        let bar = world.spawn_match_building(BuildingKind::Barracks, 0, 0, x0 + 6.0, z0, 1.0);
+        let fac = world.spawn_match_building(BuildingKind::Factory, 0, 0, x0 + 14.0, z0, 1.0);
+        let civ = world.spawn_match_building(
+            BuildingKind::CivilianSmall,
+            NEUTRAL_ID,
+            NEUTRAL_ID,
+            x0 + 6.0,
+            z0 + 8.0,
+            1.0,
+        );
+        let tank = world.spawn_match_unit(UnitKind::Tank, 0, 0, x0 + 14.0, z0 + 4.0, 0.0);
+        let inf = world.spawn_match_unit(UnitKind::Infantry, 0, 0, x0 + 6.0, z0 + 6.0, 0.0);
+        // Damage tank so it docks into Factory for repair
+        if let Some(ti) = world.units.index_of(tank) {
+            world.units.hp[ti] = world.units.max_hp[ti] * 0.4;
+        }
+        apply_net_command(
+            &mut world,
+            0,
+            0,
+            &NetCommand::RepairAtBuilding {
+                unit_ids: vec![tank],
+                building_id: fac,
+            },
+        );
+        apply_net_command(
+            &mut world,
+            0,
+            0,
+            &NetCommand::Garrison {
+                unit_ids: vec![inf],
+                building_id: civ,
+            },
+        );
+        apply_net_command(
+            &mut world,
+            0,
+            0,
+            &NetCommand::QueueUnit {
+                building_id: bar,
+                unit_kind: UnitKind::Infantry as u8,
+                count: 2,
+            },
+        );
+        apply_net_command(
+            &mut world,
+            0,
+            0,
+            &NetCommand::QueueUnit {
+                building_id: fac,
+                unit_kind: UnitKind::Tank as u8,
+                count: 1,
+            },
+        );
+
+        let mut enc0 = ClientDeltaEncoder::new(0, 0);
+        let mut view0 = ClientViewState::default();
+        let td0 = extract_tick_data(&world, &[0, 1]);
+        view0
+            .apply_baseline(&enc0.build_baseline(&td0.omniscient, &td0.team_fow[&0]))
+            .unwrap();
+
+        for step in 0..80 {
+            if step == 30 {
+                // Cancel queued Tank slot 0 -> supply must immediately match World::player_supply_used
+                apply_net_command(
+                    &mut world,
+                    0,
+                    0,
+                    &NetCommand::CancelQueue {
+                        building_id: fac,
+                        slot_index: 0,
+                    },
+                );
+            }
+            world.step();
+            let td = extract_tick_data(&world, &[0, 1]);
+            let d = enc0.build_delta(&td.omniscient, &td.team_fow[&0]);
+            view0.apply_delta(&d).unwrap();
+
+            let expected = world.player_supply_used(0) as u16;
+            assert_eq!(
+                view0.players[&0].unit_count, expected,
+                "tick {}: MP replicated unit_count must match exact World::player_supply_used",
+                world.tick
+            );
+        }
+    }
+
+    #[test]
+    fn mp_32p_384x384_delta_encode_benchmark_under_budget() {
+        use rts_proto::{compute_fow_patch, FowPatchRun, ServerMessage};
+        use std::time::Instant;
+
+        // Build a 32-player 4-team (8v8v8v8) 384x384 world with ~500 active units
+        let mut slots = Vec::with_capacity(32);
+        for pid in 0..32u8 {
+            slots.push(MatchSlotSpec {
+                player_id: pid,
+                team_id: pid / 8,
+                is_ai: false,
+                name: format!("P{pid}"),
+            });
+        }
+        let lobby = LobbyConfigData {
+            map_seed: 101985,
+            map_width: 384,
+            map_height: 384,
+            team_count: 4,
+            max_players: 32,
+            unit_cap_per_player: 0,
+            ai_backfill: false,
+            ai_difficulty: 1,
+            ai_profile: "standard".to_string(),
+        };
+        let mut world = create_match_world(&lobby, &slots);
+        // Spawn ~480 combat units across all 32 players near center for realistic 32p load (~512 total)
+        for pid in 0..32u8 {
+            let tid = pid / 8;
+            let angle = (pid as f32 / 32.0) * std::f32::consts::TAU;
+            let cx = 192.0 + angle.cos() * 48.0;
+            let cz = 192.0 + angle.sin() * 48.0;
+            for k in 0..15u32 {
+                let uk = if k < 3 {
+                    UnitKind::Tank
+                } else {
+                    UnitKind::Infantry
+                };
+                let ox = (k % 5) as f32 * 2.5 - 5.0;
+                let oz = (k / 5) as f32 * 2.5 - 2.5;
+                world.spawn_match_unit(uk, pid, tid, cx + ox, cz + oz, angle);
+            }
+        }
+        world.refresh_spatial_and_fow();
+
+        let active_teams = [0u8, 1, 2, 3];
+        let mut fow_curr: BTreeMap<u8, Vec<u8>> = BTreeMap::new();
+        let mut fow_prev: BTreeMap<u8, Vec<u8>> = BTreeMap::new();
+        let mut encoders: Vec<(u8, ClientDeltaEncoder)> = (0..32u8)
+            .map(|pid| (pid / 8, ClientDeltaEncoder::new(pid, pid / 8)))
+            .collect();
+
+        // Warmup baseline tick
+        let init_omni = extract_tick_data_into(&world, &active_teams, &mut fow_curr);
+        for (tid, enc) in &mut encoders {
+            let _ = enc.build_baseline(&init_omni, &fow_curr[tid]);
+        }
+        let mut prev_tick = init_omni.tick;
+
+        // Measure 20 ticks of sim + extract_tick_data_into + shared team FoW diff + 32x delta encode + wire serialize
+        let mut total_ms = 0.0_f64;
+        let mut max_ms = 0.0_f64;
+        for _ in 0..20 {
+            let t0 = Instant::now();
+            world.step();
+            std::mem::swap(&mut fow_prev, &mut fow_curr);
+            let omni = extract_tick_data_into(&world, &active_teams, &mut fow_curr);
+            let mut patches: BTreeMap<u8, Vec<FowPatchRun>> = BTreeMap::new();
+            for &tid in &active_teams {
+                patches.insert(tid, compute_fow_patch(&fow_prev[&tid], &fow_curr[&tid]));
+            }
+            let mut bytes_total = 0usize;
+            for (tid, enc) in &mut encoders {
+                let d = enc.build_delta_with_fow_patch(
+                    &omni,
+                    &fow_curr[tid],
+                    Some((prev_tick, patches[tid].as_slice())),
+                );
+                bytes_total += ServerMessage::DeltaSnapshot(Box::new(d)).encode().len();
+            }
+            assert!(bytes_total > 0);
+            prev_tick = omni.tick;
+            let dt = t0.elapsed().as_secs_f64() * 1000.0;
+            total_ms += dt;
+            if dt > max_ms {
+                max_ms = dt;
+            }
+        }
+        let avg_ms = total_ms / 20.0;
+        eprintln!(
+            "[bench] 32p 384x384 ~512u sim+extract+32x_delta+encode: avg={avg_ms:.2}ms max={max_ms:.2}ms"
+        );
+        // Must stay comfortably below the 50 ms (20 Hz) tick budget even in debug-opt test profile!
+        assert!(
+            avg_ms < 50.0,
+            "32p 384x384 server tick+32x delta avg={avg_ms:.2}ms exceeded 50ms budget!"
+        );
     }
 }

@@ -30,7 +30,7 @@ export const enum ClientOpcode {
   LobbyJson = 0x0b,
 }
 
-// NetCommand Sub-Opcodes inside 0x03 PlayerCommand (0x01..0x16)
+// NetCommand Sub-Opcodes inside 0x03 PlayerCommand (0x01..0x17)
 export const enum NetCommandOpcode {
   Move = 0x01,
   FormationMove = 0x02,
@@ -54,6 +54,7 @@ export const enum NetCommandOpcode {
   RepairUnit = 0x14,
   RepairAtBuilding = 0x15,
   EjectDocked = 0x16,
+  ArtilleryCall = 0x17,
 }
 
 // Server -> Client Opcodes (0x81..0x8F)
@@ -692,6 +693,16 @@ export interface NetTacticalAlertEvent {
   z: number;
 }
 
+export interface NetArtilleryFlareEvent {
+  teamId: number;
+  playerId: number;
+  x: number;
+  y: number;
+  z: number;
+  scatterRadius: number;
+  isVisible: boolean;
+}
+
 export interface NetTeamPingEvent {
   playerId: number;
   teamId: number;
@@ -727,15 +738,15 @@ export function defaultUnitMaxHp(kind: UnitKind): number {
 export function defaultBuildingMaxHp(kind: BuildingKind): number {
   switch (kind) {
     case BuildingKind.Barracks:
-      return 4000;
+      return 2000;
     case BuildingKind.Factory:
-      return 6000;
+      return 3000;
     case BuildingKind.Helipad:
-      return 5000;
+      return 2500;
     case BuildingKind.CivilianSmall:
-      return 1200;
+      return 900;
     case BuildingKind.CivilianLarge:
-      return 2400;
+      return 1800;
     case BuildingKind.OilDerrick:
       return 10000;
     default:

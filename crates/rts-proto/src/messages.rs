@@ -1136,6 +1136,45 @@ impl TacticalAlertFxEvent {
     }
 }
 
+/// One-shot Artillery Call warning flare FX (`FX_KIND_ARTILLERY_FLARE = 7`, 10 bytes on wire).
+/// Routed to the calling team unconditionally AND any other team with `FowState::Visible` on the tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtilleryFlareFxEvent {
+    pub team: u8,
+    pub player_id: u8,
+    pub pos_x: u16,
+    pub pos_y: i16,
+    pub pos_z: u16,
+    /// Quantized scatter radius (`radius * 4.0`, `0.25`-tile resolution, matching `netClient.ts`).
+    pub scatter_radius_q4: u8,
+    /// `1` if target tile was in `FowState::Visible`, `0` if called into `FowState::Shroud`.
+    pub is_visible: u8,
+}
+
+impl ArtilleryFlareFxEvent {
+    pub fn encode(&self, w: &mut WireWriter) {
+        w.write_u8(self.team);
+        w.write_u8(self.player_id);
+        w.write_u16(self.pos_x);
+        w.write_i16(self.pos_y);
+        w.write_u16(self.pos_z);
+        w.write_u8(self.scatter_radius_q4);
+        w.write_u8(self.is_visible);
+    }
+
+    pub fn decode(r: &mut WireReader<'_>) -> Result<Self, ProtoError> {
+        Ok(Self {
+            team: r.read_u8()?,
+            player_id: r.read_u8()?,
+            pos_x: r.read_u16()?,
+            pos_y: r.read_i16()?,
+            pos_z: r.read_u16()?,
+            scatter_radius_q4: r.read_u8()?,
+            is_visible: r.read_u8()?,
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Player Commands (Client -> Server)
 // ---------------------------------------------------------------------------
@@ -1239,6 +1278,11 @@ pub enum NetCommand {
     /// ABI v2 command `EjectDocked = 27` (`0x16` on wire): ejects docked Tank/Heli from Factory/Helipad.
     EjectDocked {
         building_id: u32,
+    },
+    /// ABI v2 command `ArtilleryCall = 28` (`0x17` on wire): calls $2,000 off-map artillery strike at `(x, z)`.
+    ArtilleryCall {
+        x: f32,
+        z: f32,
     },
 }
 
@@ -1641,6 +1685,11 @@ impl NetCommand {
                 w.write_u8(0x16);
                 w.write_u32(*building_id);
             }
+            Self::ArtilleryCall { x, z } => {
+                w.write_u8(0x17);
+                w.write_f32(*x);
+                w.write_f32(*z);
+            }
         }
     }
 
@@ -1741,6 +1790,10 @@ impl NetCommand {
             }),
             0x16 => Ok(Self::EjectDocked {
                 building_id: r.read_u32()?,
+            }),
+            0x17 => Ok(Self::ArtilleryCall {
+                x: r.read_f32()?,
+                z: r.read_f32()?,
             }),
             other => Err(ProtoError::InvalidOpcode(other)),
         }
@@ -1856,7 +1909,7 @@ impl FullBaselineSnapshot {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeltaSnapshot {
     pub tick: u32,
     pub base_tick: u32,
@@ -1881,6 +1934,12 @@ pub struct DeltaSnapshot {
     /// Backwards-compatible optional trailing FX: Space-jump tactical alerts (`FX_KIND_TACTICAL_ALERT = 6`).
     #[serde(default)]
     pub tactical_alerts: Vec<TacticalAlertFxEvent>,
+    /// Backwards-compatible optional trailing FX: Artillery warning flares (`FX_KIND_ARTILLERY_FLARE = 7`).
+    #[serde(default)]
+    pub artillery_flares: Vec<ArtilleryFlareFxEvent>,
+    /// Backwards-compatible optional trailing local player live artillery cooldown (seconds).
+    #[serde(default)]
+    pub artillery_cooldown_sec: Option<f32>,
 }
 
 impl DeltaSnapshot {
@@ -1966,9 +2025,14 @@ impl DeltaSnapshot {
             e.encode(w);
         }
 
-        // Backwards-compatible optional trailing credit popups & tactical alerts:
-        // omitted when both are empty (0 bytes overhead on routine ticks, legacy readers stop at impacts).
-        if !self.credit_popups.is_empty() || !self.tactical_alerts.is_empty() {
+        // Backwards-compatible optional trailing FX & artillery cooldown:
+        // omitted when all trailing sections are empty (0 bytes overhead on routine ticks).
+        let has_cooldown = self.artillery_cooldown_sec.is_some();
+        let has_flares = !self.artillery_flares.is_empty() || has_cooldown;
+        let has_alerts_or_popups =
+            !self.credit_popups.is_empty() || !self.tactical_alerts.is_empty() || has_flares;
+
+        if has_alerts_or_popups {
             let cp_len = self.credit_popups.len().min(u16::MAX as usize);
             w.write_u16(cp_len as u16);
             for e in &self.credit_popups[..cp_len] {
@@ -1980,6 +2044,16 @@ impl DeltaSnapshot {
             for e in &self.tactical_alerts[..ta_len] {
                 e.encode(w);
             }
+        }
+        if has_flares {
+            let af_len = self.artillery_flares.len().min(u16::MAX as usize);
+            w.write_u16(af_len as u16);
+            for e in &self.artillery_flares[..af_len] {
+                e.encode(w);
+            }
+        }
+        if let Some(cd) = self.artillery_cooldown_sec {
+            w.write_f32(cd);
         }
     }
 
@@ -2083,6 +2157,21 @@ impl DeltaSnapshot {
             }
         }
 
+        let mut artillery_flares = Vec::new();
+        if r.remaining() > 0 {
+            let af_len = r.read_u16()? as usize;
+            artillery_flares.reserve(af_len);
+            for _ in 0..af_len {
+                artillery_flares.push(ArtilleryFlareFxEvent::decode(r)?);
+            }
+        }
+
+        let artillery_cooldown_sec = if r.remaining() >= 4 {
+            Some(r.read_f32()?)
+        } else {
+            None
+        };
+
         Ok(Self {
             tick,
             base_tick,
@@ -2103,6 +2192,8 @@ impl DeltaSnapshot {
             impacts,
             credit_popups,
             tactical_alerts,
+            artillery_flares,
+            artillery_cooldown_sec,
         })
     }
 }
@@ -2344,7 +2435,7 @@ impl ClientMessage {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMessage {
     LobbyState {
         protocol_version: u16,

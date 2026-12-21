@@ -15,6 +15,8 @@ export type SfxKind =
   | 'tankCannon'
   | 'rocket'
   | 'explosion'
+  | 'artilleryFlare'
+  | 'artilleryBoom'
   | 'collapse'
   | 'weld'
   | 'orderConfirm'
@@ -22,13 +24,15 @@ export type SfxKind =
   | 'ping'
   | 'derrickCapture';
 
-const MAX_VOICES = 12;
+const MAX_VOICES = 14;
 
 const SFX_COOLDOWN_MS: Record<SfxKind, number> = {
   rifle: 55,
   tankCannon: 75,
   rocket: 80,
   explosion: 85,
+  artilleryFlare: 250,
+  artilleryBoom: 110,
   collapse: 180,
   weld: 260,
   orderConfirm: 60,
@@ -60,6 +64,8 @@ export class SfxEngine {
     tankCannon: 0,
     rocket: 0,
     explosion: 0,
+    artilleryFlare: 0,
+    artilleryBoom: 0,
     collapse: 0,
     weld: 0,
     orderConfirm: 0,
@@ -306,6 +312,8 @@ export class SfxEngine {
       | 'tankCannon'
       | 'rocket'
       | 'explosion'
+      | 'artilleryFlare'
+      | 'artilleryBoom'
       | 'collapse'
       | 'weld'
       | 'derrickCapture',
@@ -329,24 +337,35 @@ export class SfxEngine {
     if (nowMs < this.suppressUntilMs) return;
     if (nowMs - this.lastPlayedMs[kind] < SFX_COOLDOWN_MS[kind]) return;
 
-    const gain = this.computeSpatialGain(wx, wz) * Math.max(0.3, Math.min(1.5, intensity));
+    // Artillery flares and heavy barrages carry further across the theater than small arms
+    const rawGain = this.computeSpatialGain(wx, wz) * Math.max(0.3, Math.min(1.6, intensity));
+    const gain =
+      kind === 'artilleryFlare'
+        ? Math.max(0.16, rawGain)
+        : kind === 'artilleryBoom'
+          ? Math.max(0.08, rawGain * 1.15)
+          : rawGain;
     if (gain < 0.04) return;
 
     const t = this.ctx.currentTime;
     const dur =
-      kind === 'collapse'
-        ? 0.58
-        : kind === 'derrickCapture'
-          ? 0.46
-          : kind === 'explosion'
-            ? 0.38
-            : kind === 'tankCannon'
-              ? 0.24
-              : kind === 'rocket'
-                ? 0.22
-                : kind === 'rifle'
-                  ? 0.16
-                  : 0.06;
+      kind === 'artilleryBoom'
+        ? 0.78
+        : kind === 'artilleryFlare'
+          ? 0.85
+          : kind === 'collapse'
+            ? 0.58
+            : kind === 'derrickCapture'
+              ? 0.46
+              : kind === 'explosion'
+                ? 0.38
+                : kind === 'tankCannon'
+                  ? 0.24
+                  : kind === 'rocket'
+                    ? 0.22
+                    : kind === 'rifle'
+                      ? 0.16
+                      : 0.06;
     if (!this.claimVoiceSlot(t, dur)) return;
     this.lastPlayedMs[kind] = nowMs;
 
@@ -390,6 +409,30 @@ export class SfxEngine {
           const muffle = this.createDistanceMuffleNode(t, wx, wz);
           this.playTone(t, 110, 26, 0.36, gain * 0.58, 'sine', muffle);
           this.playNoiseBurst(t, 0.34, 420, 'lowpass', gain * 0.44, muffle);
+          break;
+        }
+        case 'artilleryFlare': {
+          // Urgent incoming artillery radio cue + sizzling red signal flare + distant descending whistle
+          this.playTone(t, 880, 880, 0.08, gain * 0.26, 'triangle');
+          this.playTone(t + 0.11, 1175, 1175, 0.1, gain * 0.28, 'triangle');
+          const muffle = this.createDistanceMuffleNode(t, wx, wz);
+          this.playNoiseBurst(t + 0.04, 0.72, 2200, 'bandpass', gain * 0.22, muffle);
+          this.playTone(t + 0.24, 960, 320, 0.56, gain * 0.18, 'sine', muffle);
+          break;
+        }
+        case 'artilleryBoom': {
+          // Deep, heavy, chest-thumping artillery barrage detonation (distance-muffled)
+          const pitchVar = 0.9 + Math.random() * 0.2;
+          const muffle = this.createDistanceMuffleNode(t, wx, wz);
+          // Sub-bass shockwave punch
+          this.playTone(t, 76 * pitchVar, 19, 0.68, gain * 0.72, 'sine', muffle);
+          // Heavy low-mid detonation blast
+          this.playTone(t, 132 * pitchVar, 34, 0.34, gain * 0.44, 'triangle', muffle);
+          // Thunderous rolling explosion roar
+          this.playNoiseBurst(t, 0.64, 340 * pitchVar, 'lowpass', gain * 0.62, muffle);
+          // Sharp initial concussive crack + debris rumble tail
+          this.playNoiseBurst(t, 0.11, 980 * pitchVar, 'bandpass', gain * 0.34, muffle);
+          this.playNoiseBurst(t + 0.14, 0.62, 240, 'lowpass', gain * 0.32, muffle);
           break;
         }
         case 'collapse':

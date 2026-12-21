@@ -21,7 +21,10 @@ pub use delta::{
     ClientViewState, FilteredTickView, OmniscientTickView, SIM_UNIT_FLAG_SUPPRESSED,
     WIRE_UNIT_FLAG_SUPPRESSED,
 };
-pub use fow::{apply_fow_patch, compute_fow_patch, decode_fow_rle, encode_fow_rle, FowPatchRun};
+pub use fow::{
+    apply_fow_patch, compute_fow_patch, decode_fow_rle, encode_fow_rle, encode_fow_rle_uniform,
+    FowPatchRun,
+};
 pub use lobby_json::{
     compute_slot_team_id, default_map_size_for_players, map_size_dimensions, map_size_from_dims,
     normalize_map_size, normalize_map_type, ClientLobbyMsg, LobbyHumanInfo, LobbySlotView,
@@ -30,22 +33,23 @@ pub use lobby_json::{
     SUPPORTED_MAP_TYPES,
 };
 pub use messages::{
-    BuildingDelta, BuildingQueueState, ClientMessage, ClientRole, CreditPopupFxEvent,
-    DeltaSnapshot, ErrorCode, FireBallisticEvent, FortifyMode, FullBaselineSnapshot, HoldFireMode,
-    ImpactEvent, LobbyConfigData, LobbySlotInfo, MatchEndReason, NetCommand, PingKind,
-    PlayerEconomyState, PlayerMatchStats, PlayerRosterEntry, QuantizedBuilding, QuantizedScrap,
-    QuantizedUnit, ScrapDelta, ServerMessage, ShotFxEvent, TacticalAlertFxEvent, UnitDelta,
-    AUTO_TEAM, BLDG_DIRTY_FLAGS, BLDG_DIRTY_GARRISON, BLDG_DIRTY_HP, BLDG_DIRTY_OWNER_TEAM,
-    BLDG_DIRTY_PROGRESS, DEFAULT_TICK_HZ, MAX_PLAYERS, NET_CMD_FLAG_SHIFT_QUEUE, NO_PLAYER,
-    OMNISCIENT_TEAM, PROTOCOL_VERSION, SCRAP_DIRTY_FLAGS, SCRAP_DIRTY_VALUE, UNIT_DIRTY_FLAGS,
-    UNIT_DIRTY_HP, UNIT_DIRTY_HULL, UNIT_DIRTY_POS_XZ, UNIT_DIRTY_POS_Y, UNIT_DIRTY_ROCKETS,
-    UNIT_DIRTY_TURRET, UNIT_DIRTY_VEL_XZ,
+    ArtilleryFlareFxEvent, BuildingDelta, BuildingQueueState, ClientMessage, ClientRole,
+    CreditPopupFxEvent, DeltaSnapshot, ErrorCode, FireBallisticEvent, FortifyMode,
+    FullBaselineSnapshot, HoldFireMode, ImpactEvent, LobbyConfigData, LobbySlotInfo,
+    MatchEndReason, NetCommand, PingKind, PlayerEconomyState, PlayerMatchStats, PlayerRosterEntry,
+    QuantizedBuilding, QuantizedScrap, QuantizedUnit, ScrapDelta, ServerMessage, ShotFxEvent,
+    TacticalAlertFxEvent, UnitDelta, AUTO_TEAM, BLDG_DIRTY_FLAGS, BLDG_DIRTY_GARRISON,
+    BLDG_DIRTY_HP, BLDG_DIRTY_OWNER_TEAM, BLDG_DIRTY_PROGRESS, DEFAULT_TICK_HZ, MAX_PLAYERS,
+    NET_CMD_FLAG_SHIFT_QUEUE, NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION, SCRAP_DIRTY_FLAGS,
+    SCRAP_DIRTY_VALUE, UNIT_DIRTY_FLAGS, UNIT_DIRTY_HP, UNIT_DIRTY_HULL, UNIT_DIRTY_POS_XZ,
+    UNIT_DIRTY_POS_Y, UNIT_DIRTY_ROCKETS, UNIT_DIRTY_TURRET, UNIT_DIRTY_VEL_XZ,
 };
 pub use quant::{
     dequantize_angle, dequantize_ballistic_vel, dequantize_coord, dequantize_height,
-    dequantize_radius, dequantize_ratio, dequantize_vel, quantize_angle, quantize_ballistic_vel,
-    quantize_coord, quantize_height, quantize_hp, quantize_radius, quantize_ratio, quantize_vel,
-    BALLISTIC_VEL_SCALE, COORD_SCALE, UNIT_VEL_SCALE,
+    dequantize_radius, dequantize_ratio, dequantize_scatter_radius, dequantize_vel, quantize_angle,
+    quantize_ballistic_vel, quantize_coord, quantize_height, quantize_hp, quantize_radius,
+    quantize_ratio, quantize_scatter_radius, quantize_vel, BALLISTIC_VEL_SCALE, COORD_SCALE,
+    UNIT_VEL_SCALE,
 };
 
 #[cfg(test)]
@@ -211,6 +215,7 @@ mod tests {
                 building_id: 0,
             },
             NetCommand::EjectDocked { building_id: 501 },
+            NetCommand::ArtilleryCall { x: 128.5, z: 96.25 },
         ];
 
         let mut messages = vec![
@@ -438,6 +443,16 @@ mod tests {
                 pos_y: quantize_height(1.5),
                 pos_z: quantize_coord(128.0),
             }],
+            artillery_flares: vec![ArtilleryFlareFxEvent {
+                team: 0,
+                player_id: 0,
+                pos_x: quantize_coord(112.0),
+                pos_y: quantize_height(2.0),
+                pos_z: quantize_coord(128.0),
+                scatter_radius_q4: quantize_scatter_radius(7.5),
+                is_visible: 1,
+            }],
+            artillery_cooldown_sec: Some(59.95),
         };
 
         let messages = vec![
@@ -1884,5 +1899,111 @@ mod tests {
         assert_ne!(view0.units[&2].flags & WIRE_UNIT_FLAG_SUPPRESSED, 0);
         assert_eq!(view1.units[&1].flags & WIRE_UNIT_FLAG_SUPPRESSED, 0);
         assert_ne!(view1.units[&2].flags & WIRE_UNIT_FLAG_SUPPRESSED, 0);
+    }
+
+    #[test]
+    fn artillery_wire_command_flare_fow_routing_and_cooldown_roundtrip() {
+        // 1. Exact wire layout check for NetCommand::ArtilleryCall (0x17, f32 x, f32 z)
+        let cmd_msg = ClientMessage::PlayerCommand {
+            client_seq: 42,
+            flags: 0,
+            command: NetCommand::ArtilleryCall {
+                x: 112.5,
+                z: 196.25,
+            },
+        };
+        let cmd_bytes = cmd_msg.encode();
+        // 1 (OP_C_PLAYER_COMMAND=0x03) + 4 (seq) + 1 (flags) + 1 (0x17) + 4 (x) + 4 (z) = 15 bytes
+        assert_eq!(cmd_bytes.len(), 15);
+        assert_eq!(cmd_bytes[0], 0x03);
+        assert_eq!(cmd_bytes[6], 0x17);
+        assert_eq!(ClientMessage::decode(&cmd_bytes).unwrap(), cmd_msg);
+
+        // 2. Exact scatter radius quantization (quarter-tile precision matching netClient.ts)
+        assert_eq!(quantize_scatter_radius(7.5), 30);
+        assert!((dequantize_scatter_radius(30) - 7.5).abs() < 1e-6);
+        assert_eq!(quantize_scatter_radius(18.0), 72);
+        assert!((dequantize_scatter_radius(72) - 18.0).abs() < 1e-6);
+
+        // 3. Flare FoW routing: calling team sees flare unconditionally (even in Shroud),
+        //    enemy team sees flare ONLY when tile is FowState::Visible!
+        let (w, h) = (64u16, 64u16);
+        let mut fow_t0 = vec![FowState::Shroud as u8; (w as usize) * (h as usize)];
+        let mut fow_t1 = vec![FowState::Shroud as u8; (w as usize) * (h as usize)];
+        // Team 1 has live vision ONLY on (12, 12), NOT on (40, 40)
+        fow_t1[12 * (w as usize) + 12] = FowState::Visible as u8;
+        fow_t0[12 * (w as usize) + 12] = FowState::Visible as u8;
+
+        let mut world = OmniscientTickView {
+            tick: 10,
+            map_width: w,
+            map_height: h,
+            ..Default::default()
+        };
+        let mut enc0 = ClientDeltaEncoder::new(0, 0);
+        let mut enc1 = ClientDeltaEncoder::new(1, 1);
+        let mut view0 = ClientViewState::default();
+        let mut view1 = ClientViewState::default();
+        view0.apply_baseline(&enc0.build_baseline(&world, &fow_t0)).unwrap();
+        view1.apply_baseline(&enc1.build_baseline(&world, &fow_t1)).unwrap();
+
+        world.tick = 11;
+        world.artillery_flares = vec![
+            // Visible flare at (12, 12) -> BOTH Team 0 (caller) and Team 1 (live vision) must receive it
+            ArtilleryFlareFxEvent {
+                team: 0,
+                player_id: 0,
+                pos_x: quantize_coord(12.5),
+                pos_y: quantize_height(1.0),
+                pos_z: quantize_coord(12.5),
+                scatter_radius_q4: quantize_scatter_radius(7.5),
+                is_visible: 1,
+            },
+            // Shroud flare at (40, 40) -> Team 0 (caller) receives it, Team 1 (in shroud) MUST NOT
+            ArtilleryFlareFxEvent {
+                team: 0,
+                player_id: 0,
+                pos_x: quantize_coord(40.5),
+                pos_y: quantize_height(1.0),
+                pos_z: quantize_coord(40.5),
+                scatter_radius_q4: quantize_scatter_radius(18.0),
+                is_visible: 0,
+            },
+        ];
+        world.player_artillery_cooldowns = vec![(0, 60.0)];
+
+        let d0 = enc0.build_delta(&world, &fow_t0);
+        let d1 = enc1.build_delta(&world, &fow_t1);
+
+        // Wire roundtrip both deltas
+        let d0_rt = match ServerMessage::decode(&ServerMessage::DeltaSnapshot(Box::new(d0.clone())).encode()).unwrap() {
+            ServerMessage::DeltaSnapshot(d) => *d,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(d0_rt, d0);
+        assert_eq!(d0_rt.artillery_flares.len(), 2);
+        assert_eq!(d0_rt.artillery_cooldown_sec, Some(60.0));
+
+        assert_eq!(d1.artillery_flares.len(), 1);
+        assert_eq!(d1.artillery_flares[0].pos_x, quantize_coord(12.5));
+        assert_eq!(d1.artillery_cooldown_sec, None);
+
+        view0.apply_delta(&d0_rt).unwrap();
+        view1.apply_delta(&d1).unwrap();
+        assert_eq!(view0.artillery_cooldown_sec, Some(60.0));
+        assert_eq!(view1.last_artillery_flares.len(), 1);
+
+        // Cooldown expires back to 0.0 -> emits Some(0.0) once, then None on subsequent ticks!
+        world.tick = 12;
+        world.artillery_flares.clear();
+        world.player_artillery_cooldowns.clear();
+        let d0_done = enc0.build_delta(&world, &fow_t0);
+        assert_eq!(d0_done.artillery_cooldown_sec, Some(0.0));
+        view0.apply_delta(&d0_done).unwrap();
+        assert_eq!(view0.artillery_cooldown_sec, Some(0.0));
+
+        world.tick = 13;
+        let d0_idle = enc0.build_delta(&world, &fow_t0);
+        assert_eq!(d0_idle.artillery_cooldown_sec, None);
     }
 }

@@ -88,6 +88,8 @@ export class HudOverlay {
   private readonly helpModal: HTMLElement;
   private readonly muteBtn: HTMLButtonElement;
   private readonly drawBtn: HTMLButtonElement;
+  private readonly artilleryBtn: HTMLButtonElement;
+  private readonly artilleryLabel: HTMLElement;
   private readonly pingButtons: NodeListOf<HTMLButtonElement>;
 
   private lastHudUpdate = 0;
@@ -99,6 +101,8 @@ export class HudOverlay {
   private toastTimer: number | null = null;
   private helpOpen = false;
   public netRttMs = 0;
+  public netRxKBps = 0;
+  public netTxKBps = 0;
 
   constructor(
     root: HTMLElement,
@@ -122,6 +126,7 @@ export class HudOverlay {
           <button class="cmd-btn ping-btn" data-ping="scrap" title="Ping Scrap salvage location"><svg class="hud-ico" viewBox="0 0 16 16"><polygon points="8,1.5 13.5,5 13.5,11 8,14.5 2.5,11 2.5,5"/><circle cx="8" cy="8" r="2"/></svg>Scrap</button>
           <button class="cmd-btn ping-btn" data-ping="repair" title="Ping Repair needed"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M8 2.5v11M2.5 8h11"/></svg>Rep</button>
           <button class="cmd-btn" id="btn-draw" title="Freehand drawing (or Alt+Drag)"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M2.5 13.5l2.5-.6L13 4.9 11.1 3l-8 8-.6 2.5z"/></svg>Draw</button>
+          <button class="cmd-btn cmd-artillery" id="btn-artillery" title="Artillery Barrage ($2,000 · 60s cooldown) [K]"><svg class="hud-ico" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5"/><circle cx="8" cy="8" r="1.5"/><path d="M8 1v2.5M8 12.5V15M1 8h2.5M12.5 8H15"/></svg><span id="btn-artillery-label">Arty $2k [K]</span></button>
           <select id="spec-view" class="cmd-btn hidden" title="Spectator Vision Mode">
             <option value="omniscient">Spec: All</option>
             <option value="0">Team 1 FoW</option>
@@ -131,7 +136,7 @@ export class HudOverlay {
         </div>
 
         <div class="hud-panel hud-economy">
-          <span class="badge badge-ok hidden" id="hud-mp-rtt">MP</span>
+          <span class="badge badge-ok badge-mp-net hidden" id="hud-mp-rtt">MP   0MS  ↓ 0.0 ↑ 0.0 KB/S</span>
           <div class="metric">
             <span class="metric-label">Credits</span>
             <div>
@@ -221,6 +226,7 @@ export class HudOverlay {
               <div class="help-row"><kbd>R</kbd><span>Return Heli to Helipad / Tank to Factory</span></div>
               <div class="help-row"><kbd>X</kbd><span>Stop selected units</span></div>
               <div class="help-row"><kbd>E</kbd><span>Cycle friendly Engineer</span></div>
+              <div class="help-row"><kbd>K</kbd><span>Artillery Barrage ($2,000)</span></div>
             </div>
             <div>
               <div class="help-section-title">Engineer</div>
@@ -290,6 +296,8 @@ export class HudOverlay {
     this.helpModal = root.querySelector('#help-modal')!;
     this.muteBtn = root.querySelector('#btn-mute') as HTMLButtonElement;
     this.drawBtn = root.querySelector('#btn-draw') as HTMLButtonElement;
+    this.artilleryBtn = root.querySelector('#btn-artillery') as HTMLButtonElement;
+    this.artilleryLabel = root.querySelector('#btn-artillery-label')!;
     this.pingButtons = root.querySelectorAll<HTMLButtonElement>('.ping-btn');
 
     this.bindStaticButtons(root);
@@ -309,6 +317,9 @@ export class HudOverlay {
 
     this.drawBtn.addEventListener('click', () => {
       this.input.setDrawMode(!this.input.drawModeActive);
+    });
+    this.artilleryBtn.addEventListener('click', () => {
+      this.input.toggleArtilleryMode();
     });
     this.pingButtons.forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -445,11 +456,26 @@ export class HudOverlay {
 
     const src = this.sim.dataSource;
 
-    // Live multiplayer RTT pill (hidden in offline skirmish to keep zero transport chrome)
-    if (src === 'MULTIPLAYER') {
+    // Live multiplayer RTT + rolling 1.0s RX/TX bandwidth pill (strictly fixed-width tabular-nums, zero reflow!)
+    if (src === 'MULTIPLAYER' || src === 'SPECTATOR') {
       this.mpRttBadge.classList.remove('hidden');
-      this.mpRttBadge.textContent = this.netRttMs > 0 ? `MP ${this.netRttMs}ms` : 'MP';
-      this.mpRttBadge.className = this.netRttMs >= 100 ? 'badge badge-warn' : 'badge badge-ok';
+      const rttStr = Math.max(0, Math.min(999, Math.round(this.netRttMs)))
+        .toString()
+        .padStart(3, ' ');
+      const formatKBps = (val: number): string => {
+        const v = Math.max(0, Number.isFinite(val) ? val : 0);
+        if (v < 99.95) {
+          return v.toFixed(1).padStart(4, ' ');
+        }
+        return Math.min(9999, Math.round(v)).toString().padStart(4, ' ');
+      };
+      const rxStr = formatKBps(this.netRxKBps);
+      const txStr = formatKBps(this.netTxKBps);
+      this.mpRttBadge.textContent = `MP ${rttStr}MS  ↓${rxStr} ↑${txStr} KB/S`;
+      this.mpRttBadge.className =
+        this.netRttMs >= 100
+          ? 'badge badge-warn badge-mp-net'
+          : 'badge badge-ok badge-mp-net';
     } else {
       this.mpRttBadge.classList.add('hidden');
     }
@@ -466,14 +492,31 @@ export class HudOverlay {
       this.replayTickLabel.textContent = `Tick #${this.replay.currentTick} (${this.replay.currentIndex + 1}/${this.replay.totalKeyframes})`;
     }
 
-    // Active tool highlights
+    // Active tool highlights & persistent fixed-width Artillery Call button
     this.drawBtn.classList.toggle('active', this.input.drawModeActive);
     this.pingButtons.forEach((btn) => {
       btn.classList.toggle('active', this.input.activePingMode === btn.dataset.ping);
     });
 
-    // Economy & fixed-width padded Tick Time + FPS
     const t = this.sim.telemetry;
+    const isSpectatorOrReplay =
+      src === 'SPECTATOR' || src === 'REPLAY' || this.sim.localPlayerId === 255;
+    const artyCd = Math.max(0, t.artilleryCooldownSec);
+    const artyCost = t.artilleryCost || 2000;
+    const artyReady = !isSpectatorOrReplay && artyCd <= 0 && t.credits >= artyCost;
+    const artyActive = this.input.artilleryTarget.active && artyReady;
+    const artyLabelText =
+      artyCd > 0
+        ? `Arty ${Math.min(99, Math.ceil(artyCd)).toString().padStart(2, ' ')}s [K]`
+        : `Arty $${Math.round(artyCost / 1000)}k [K]`;
+    if (this.artilleryLabel.textContent !== artyLabelText) {
+      this.artilleryLabel.textContent = artyLabelText;
+    }
+    this.artilleryBtn.disabled = !artyReady;
+    this.artilleryBtn.classList.toggle('active', artyActive);
+    this.artilleryBtn.classList.toggle('cmd-unaffordable', !artyReady);
+
+    // Economy & fixed-width padded Tick Time + FPS
     this.creditsVal.textContent = `$${t.credits.toLocaleString()}`;
     const inc = Math.max(0, Math.round(t.incomePerSec));
     this.incomeVal.textContent = `+${inc}/s`;

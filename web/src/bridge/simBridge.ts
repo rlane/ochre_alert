@@ -1,4 +1,5 @@
 import {
+  ARTILLERY_COST,
   BUILDING_STRIDE_WORDS,
   BuildingFlags,
   BuildingKind,
@@ -9,6 +10,7 @@ import {
   CommandRingHeaderWord,
   CommandType,
   CommandWord,
+  FowState,
   HeaderWord,
   HudWord,
   MAX_FX_EVENTS,
@@ -91,6 +93,8 @@ export interface PlayerHudTelemetry {
   unitCapMax: number;
   engineerRespawnSec: number;
   winnerTeam: number | null; // null = match in progress
+  artilleryCooldownSec: number;
+  artilleryCost: number;
 }
 
 export interface PlayerOrderTarget {
@@ -133,6 +137,7 @@ export interface ExternalCommandSink {
   sendRepairUnit(engineerIds: number[], targetUnitId: number, shiftQueue: boolean): void;
   sendRepairAtBuilding(unitIds: number[], buildingId: number, shiftQueue: boolean): void;
   sendEjectDocked(buildingId: number): void;
+  sendArtilleryCall(x: number, z: number): void;
 }
 
 interface DirectWasmSim {
@@ -321,6 +326,9 @@ export class SimBridge {
   private canPlaceWasmSupported = true;
   private orderVersion = 0;
   public readonly localOrderChains = new Map<number, OrderChainWaypoint[]>();
+  private readonly fallbackOrderChains: UnitOrderChain[] = [];
+  private readonly seenOrderIds = new Set<number>();
+  private readonly liveBuildingIds = new Set<number>();
 
   public getMapFeatures(): MapFeatures {
     return this.cachedMapFeatures;
@@ -402,8 +410,8 @@ export class SimBridge {
     }
 
     // Fallback when WASM selected_order_chains_json() is not yet present or in mock/multiplayer mode
-    if (this.localOrderChains.size === 0) return this.cachedWasmOrderChains;
-    const out: UnitOrderChain[] = [];
+    this.fallbackOrderChains.length = 0;
+    if (this.localOrderChains.size === 0) return this.fallbackOrderChains;
     const f32 = this.views.unitsF32;
     const u32 = this.views.unitsU32;
     for (let i = 0; i < this.selectedCount; i++) {
@@ -412,7 +420,7 @@ export class SimBridge {
       const entityId = u32[base + UnitWord.EntityId];
       const wps = this.localOrderChains.get(entityId);
       if (wps && wps.length > 0) {
-        out.push({
+        this.fallbackOrderChains.push({
           unit_id: entityId,
           x: f32[base + UnitWord.PosX],
           z: f32[base + UnitWord.PosZ],
@@ -420,7 +428,7 @@ export class SimBridge {
         });
       }
     }
-    return out;
+    return this.fallbackOrderChains;
   }
 
   /**
@@ -524,6 +532,8 @@ export class SimBridge {
     unitCapMax: 120,
     engineerRespawnSec: 0,
     winnerTeam: null,
+    artilleryCooldownSec: 0,
+    artilleryCost: ARTILLERY_COST,
   };
 
   private externalSink: ExternalCommandSink | null = null;
@@ -574,6 +584,7 @@ export class SimBridge {
     this.buildingQueues.clear();
     this.buildingRallyPoints.clear();
     this.selectedCount = 0;
+    this.telemetry.artilleryCooldownSec = 0;
     this.clearSelectedBuildingsLocal();
 
     const botProfilesJson =
@@ -702,6 +713,7 @@ export class SimBridge {
     this.externalSink = sink;
     this.externalStepHook = stepHook;
     this.selectedCount = 0;
+    this.telemetry.artilleryCooldownSec = 0;
     this.clearSelectedBuildingsLocal();
     this.playerOrderTargets.clear();
     this.localOrderChains.clear();
@@ -1615,6 +1627,13 @@ export class SimBridge {
     this.telemetry.unitCapMax = hu[HudWord.UnitCap] || 120;
     this.telemetry.engineerRespawnSec = hf[HudWord.EngineerRespawnSec];
 
+    const rawArtyCd = hf[HudWord.ArtilleryCooldownSec];
+    this.telemetry.artilleryCooldownSec =
+      Number.isFinite(rawArtyCd) && rawArtyCd > 0 && rawArtyCd <= 600 ? rawArtyCd : 0;
+    const rawArtyCost = hu[HudWord.ArtilleryCost];
+    this.telemetry.artilleryCost =
+      rawArtyCost >= 100 && rawArtyCost <= 100000 ? rawArtyCost : ARTILLERY_COST;
+
     const winTeam = hu[HudWord.WinningTeam];
     this.telemetry.winnerTeam = winTeam === 255 ? null : winTeam;
 
@@ -1640,7 +1659,9 @@ export class SimBridge {
     const u32 = this.views.unitsU32;
     const trackOrders = this.playerOrderTargets.size > 0;
     const curTick = this.getTick();
-    let seenOrderIds: Set<number> | null = trackOrders ? new Set<number>() : null;
+    if (trackOrders) {
+      this.seenOrderIds.clear();
+    }
 
     let n = 0;
     let ownedSupply = 0;
@@ -1664,7 +1685,7 @@ export class SimBridge {
         const entityId = u32[base + UnitWord.EntityId];
         const ord = this.playerOrderTargets.get(entityId);
         if (ord) {
-          seenOrderIds!.add(entityId);
+          this.seenOrderIds.add(entityId);
           const dx = f32[base + UnitWord.PosX] - ord.x;
           const dz = f32[base + UnitWord.PosZ] - ord.z;
           const moving = (flags & UnitFlags.Moving) !== 0;
@@ -1690,9 +1711,9 @@ export class SimBridge {
       }
     }
 
-    if (trackOrders && seenOrderIds) {
+    if (trackOrders) {
       for (const id of this.playerOrderTargets.keys()) {
-        if (!seenOrderIds.has(id)) {
+        if (!this.seenOrderIds.has(id)) {
           this.playerOrderTargets.delete(id);
           this.localOrderChains.delete(id);
         }
@@ -1710,18 +1731,18 @@ export class SimBridge {
     if (this.selectedBuildingIds.length > 0) {
       const bCount = this.getBuildingCount();
       const bu32 = this.views.buildingsU32;
-      const liveSet = new Set<number>();
+      this.liveBuildingIds.clear();
       for (let i = 0; i < bCount; i++) {
         const b = i * BUILDING_STRIDE_WORDS;
         const bFlags = bu32[b + BuildingWord.FlagsSize] & 0xffff;
         if ((bFlags & 0x0001) !== 0) {
-          liveSet.add(bu32[b + BuildingWord.EntityId]);
+          this.liveBuildingIds.add(bu32[b + BuildingWord.EntityId]);
         }
       }
       let write = 0;
       for (let i = 0; i < this.selectedBuildingIds.length; i++) {
         const bid = this.selectedBuildingIds[i];
-        if (liveSet.has(bid)) {
+        if (this.liveBuildingIds.has(bid)) {
           this.selectedBuildingIds[write++] = bid;
         } else {
           this.selectedBuildingSet.delete(bid);
@@ -1834,6 +1855,24 @@ export class SimBridge {
 
   public getCredits(): number {
     return this.telemetry.credits;
+  }
+
+  public getArtilleryCooldownSec(): number {
+    return this.telemetry.artilleryCooldownSec;
+  }
+
+  public getArtilleryCost(): number {
+    return this.telemetry.artilleryCost || ARTILLERY_COST;
+  }
+
+  public getFowStateAt(x: number, z: number): FowState {
+    const w = this.getMapWidth();
+    const h = this.getMapHeight();
+    const fow = this.views.fowGrid;
+    if (w <= 0 || h <= 0 || fow.length < w * h) return FowState.Visible;
+    const ix = Math.max(0, Math.min(w - 1, Math.floor(x)));
+    const iz = Math.max(0, Math.min(h - 1, Math.floor(z)));
+    return fow[iz * w + ix] as FowState;
   }
 
   /**
@@ -2853,6 +2892,28 @@ export class SimBridge {
       return;
     }
     this.pushCommand(CommandType.EjectDocked, CommandFlags.None, buildingId);
+  }
+
+  public issueArtilleryCall(x: number, z: number): boolean {
+    if (
+      this.localPlayerId === 255 ||
+      this.sourceMode === 'SPECTATOR' ||
+      this.sourceMode === 'REPLAY'
+    ) {
+      return false;
+    }
+    const cost = this.getArtilleryCost();
+    if (this.getCredits() < cost || this.getArtilleryCooldownSec() > 0) {
+      return false;
+    }
+    if (this.getFowStateAt(x, z) === FowState.Unexplored) {
+      return false;
+    }
+    if (this.externalSink) {
+      this.externalSink.sendArtilleryCall(x, z);
+      return true;
+    }
+    return this.pushCommand(CommandType.ArtilleryCall, CommandFlags.None, 0, 0, x, z, 0, 0);
   }
 
   public issueGarrison(buildingId: number, x: number, z: number, shiftQueue = false): boolean {
