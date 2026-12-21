@@ -21,10 +21,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Rust toolchain
+      - name: Setup Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+
+      - name: Setup Rust nightly toolchain (multi-threaded WASM + rayon)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: wasm32-unknown-unknown
+          components: rust-src
 
       - name: Cache Cargo build
         uses: Swatinem/rust-cache@v2
@@ -37,8 +43,8 @@ jobs:
             fi
           fi
 
-      - name: Build WASM (single-threaded for GitHub Pages)
-        run: ./scripts/build-wasm.sh --single
+      - name: Build WASM (multi-threaded + single-threaded fallback)
+        run: ./scripts/build-wasm.sh --both
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

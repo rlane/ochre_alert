@@ -44,6 +44,7 @@ import { MockTypedArraySim } from './mockSim';
 import type { WorkerInboundMessage, WorkerOutboundMessage } from './wasmWorker';
 
 declare const __HAS_WASM_PKG__: boolean;
+declare const __HAS_WASM_SINGLE_PKG__: boolean;
 declare const __GIT_COMMIT__: string;
 
 export interface PathingTelemetryReport {
@@ -265,10 +266,28 @@ export function getBuildingFootprint(kind: BuildingKind): [number, number] {
   }
 }
 
-function resolveWasmModuleUrl(): string {
+function resolveWasmModuleUrl(variant: 'threaded' | 'single' = 'threaded'): string {
   const rawBase = import.meta.env.BASE_URL || '/';
   const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
-  return new URL(`${base}wasm/rts_wasm.js`, globalThis.location.href).href;
+  const dir = variant === 'single' ? 'wasm-single' : 'wasm';
+  return new URL(`${base}${dir}/rts_wasm.js`, globalThis.location.href).href;
+}
+
+async function waitForPendingCoiReload(): Promise<boolean> {
+  if (globalThis.crossOriginIsolated === true) {
+    return false;
+  }
+  const reloadPromise = (
+    globalThis as typeof globalThis & { __COI_RELOAD_PROMISE__?: Promise<boolean> }
+  ).__COI_RELOAD_PROMISE__;
+  if (!reloadPromise) {
+    return false;
+  }
+  try {
+    return Boolean(await reloadPromise);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -560,7 +579,19 @@ export class SimBridge {
     const botProfilesJson =
       botProfiles && botProfiles.length > 0 ? JSON.stringify(botProfiles) : undefined;
     const hasWasmPkg = typeof __HAS_WASM_PKG__ !== 'undefined' ? __HAS_WASM_PKG__ : false;
+    const hasWasmSinglePkg =
+      typeof __HAS_WASM_SINGLE_PKG__ !== 'undefined' ? __HAS_WASM_SINGLE_PKG__ : false;
     const isSkirmish = Boolean(skirmishPlayers && skirmishTeams);
+
+    // If coi-serviceworker.js is actively triggering a one-shot reload to enable
+    // crossOriginIsolated, skip downloading/booting WASM on the doomed document.
+    if (await waitForPendingCoiReload()) {
+      this.statusReason = 'Enabling cross-origin isolation...';
+      await new Promise<void>((resolve) => {
+        globalThis.setTimeout(resolve, 2000);
+      });
+    }
+
     if (!hasWasmPkg) {
       this.activateLocalFallback(
         'Local ABI v2 TypedArray Sim (WASM binary not built)',
@@ -574,20 +605,13 @@ export class SimBridge {
       return;
     }
 
-    const workerOutcome = await this.tryBootWasmWorker(
-      seed,
-      unitCount,
-      skirmishPlayers,
-      skirmishTeams,
-      botProfilesJson,
-      mapWidth,
-      mapHeight
-    );
-    if (workerOutcome === 'shared_ready') {
-      return;
-    }
-    if (workerOutcome === 'use_main_thread_wasm') {
-      const ok = await this.tryBootDirectWasm(
+    const canUseThreadedWasm =
+      globalThis.crossOriginIsolated === true &&
+      typeof SharedArrayBuffer !== 'undefined' &&
+      typeof Worker !== 'undefined';
+
+    if (canUseThreadedWasm) {
+      const workerOutcome = await this.tryBootWasmWorker(
         seed,
         unitCount,
         skirmishPlayers,
@@ -596,7 +620,55 @@ export class SimBridge {
         mapWidth,
         mapHeight
       );
-      if (ok) return;
+      if (workerOutcome === 'shared_ready') {
+        return;
+      }
+
+      // If `wasm/` was built single-threaded (`use_main_thread_wasm`), boot it directly first;
+      // otherwise worker/threaded boot failed, so prefer `wasm-single/` fallback.
+      const directVariants: Array<'threaded' | 'single'> =
+        workerOutcome === 'use_main_thread_wasm'
+          ? hasWasmSinglePkg
+            ? ['threaded', 'single']
+            : ['threaded']
+          : hasWasmSinglePkg
+            ? ['single']
+            : [];
+
+      for (const variant of directVariants) {
+        const ok = await this.tryBootDirectWasm(
+          seed,
+          unitCount,
+          skirmishPlayers,
+          skirmishTeams,
+          botProfilesJson,
+          mapWidth,
+          mapHeight,
+          variant
+        );
+        if (ok) return;
+      }
+    } else {
+      // Non-isolated environment (e.g. Service Workers blocked / Shift+Reload):
+      // boot single-threaded WASM directly from `wasm-single/`, falling back to
+      // `wasm/` if `wasm-single/` was not built locally.
+      const directVariants: Array<'single' | 'threaded'> = hasWasmSinglePkg
+        ? ['single', 'threaded']
+        : ['threaded'];
+
+      for (const variant of directVariants) {
+        const ok = await this.tryBootDirectWasm(
+          seed,
+          unitCount,
+          skirmishPlayers,
+          skirmishTeams,
+          botProfilesJson,
+          mapWidth,
+          mapHeight,
+          variant
+        );
+        if (ok) return;
+      }
     }
 
     this.activateLocalFallback(
@@ -807,7 +879,7 @@ export class SimBridge {
           botProfilesJson,
           mapWidth,
           mapHeight,
-          wasmModuleUrl: resolveWasmModuleUrl(),
+          wasmModuleUrl: resolveWasmModuleUrl('threaded'),
         });
       } catch {
         window.clearTimeout(timeout);
@@ -823,10 +895,11 @@ export class SimBridge {
     skirmishTeams?: number,
     botProfilesJson?: string,
     mapWidth?: number,
-    mapHeight?: number
+    mapHeight?: number,
+    variant: 'threaded' | 'single' = 'threaded'
   ): Promise<boolean> {
     try {
-      const wasmModuleUrl = resolveWasmModuleUrl();
+      const wasmModuleUrl = resolveWasmModuleUrl(variant);
       const mod = await import(/* @vite-ignore */ wasmModuleUrl);
       const wasmExports = typeof mod.default === 'function' ? await mod.default() : null;
       const memory: WebAssembly.Memory | undefined = wasmExports?.memory;

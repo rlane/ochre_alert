@@ -9,7 +9,12 @@ const COOP_COEP_HEADERS = {
   'Cross-Origin-Resource-Policy': 'same-origin',
 } as const;
 
-const HAS_WASM_PKG = fs.existsSync(path.resolve(__dirname, 'public/wasm/rts_wasm.js'));
+const HAS_WASM_PKG =
+  fs.existsSync(path.resolve(__dirname, 'public/wasm/rts_wasm.js')) ||
+  fs.existsSync(path.resolve(__dirname, 'public/wasm-single/rts_wasm.js'));
+const HAS_WASM_SINGLE_PKG = fs.existsSync(
+  path.resolve(__dirname, 'public/wasm-single/rts_wasm.js')
+);
 
 function resolveGitCommit(): string {
   const fromEnv = process.env.OA_GIT_COMMIT?.trim();
@@ -55,6 +60,7 @@ export default defineConfig({
   plugins: [crossOriginIsolationPlugin()],
   define: {
     __HAS_WASM_PKG__: JSON.stringify(HAS_WASM_PKG),
+    __HAS_WASM_SINGLE_PKG__: JSON.stringify(HAS_WASM_SINGLE_PKG),
     __GIT_COMMIT__: JSON.stringify(GIT_COMMIT),
   },
   server: {
