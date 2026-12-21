@@ -47,6 +47,14 @@ pub struct UnitStore {
     /// Seconds elapsed since this unit last took damage (Infantry passively regenerate after 3.0 s).
     #[serde(default)]
     pub time_since_damaged: Vec<f32>,
+    /// Consecutive seconds this unit has been stationary (`speed <= 0.25`, not fortifying).
+    /// Unfortified ground Infantry can fire Bazookas once `stationary_sec >= 3.0`.
+    #[serde(default)]
+    pub stationary_sec: Vec<f32>,
+    /// `1` after a unit has arrived at a `FormationSlot` destination (cleared on non-formation orders).
+    /// Allows stopped formation Tanks to smoothly recenter turrets to forward hull facing after 3.0 s.
+    #[serde(default)]
+    pub formation_arrived: Vec<u8>,
     pub fortify_timer: Vec<f32>,
     pub fortify_target: Vec<u8>, // 0 = unfortified, 1 = fortified
     pub reveal_timer: Vec<f32>,
@@ -160,6 +168,8 @@ impl UnitStore {
             weapon_cd: Vec::with_capacity(cap),
             secondary_cd: Vec::with_capacity(cap),
             time_since_damaged: Vec::with_capacity(cap),
+            stationary_sec: Vec::with_capacity(cap),
+            formation_arrived: Vec::with_capacity(cap),
             fortify_timer: Vec::with_capacity(cap),
             fortify_target: Vec::with_capacity(cap),
             reveal_timer: Vec::with_capacity(cap),
@@ -204,6 +214,12 @@ impl UnitStore {
         let n = self.ids.len();
         if self.time_since_damaged.len() != n {
             self.time_since_damaged.resize(n, 10.0);
+        }
+        if self.stationary_sec.len() != n {
+            self.stationary_sec.resize(n, 0.0);
+        }
+        if self.formation_arrived.len() != n {
+            self.formation_arrived.resize(n, 0);
         }
         if self.docked_building_id.len() != n {
             self.docked_building_id.resize(n, 0);
@@ -310,6 +326,8 @@ impl UnitStore {
         self.weapon_cd.push(0.0);
         self.secondary_cd.push(0.0);
         self.time_since_damaged.push(10.0);
+        self.stationary_sec.push(0.0);
+        self.formation_arrived.push(0);
         self.fortify_timer.push(0.0);
         self.fortify_target.push(0);
         self.reveal_timer.push(0.0);
@@ -372,6 +390,8 @@ impl UnitStore {
         self.weapon_cd.swap_remove(idx);
         self.secondary_cd.swap_remove(idx);
         self.time_since_damaged.swap_remove(idx);
+        self.stationary_sec.swap_remove(idx);
+        self.formation_arrived.swap_remove(idx);
         self.fortify_timer.swap_remove(idx);
         self.fortify_target.swap_remove(idx);
         self.reveal_timer.swap_remove(idx);

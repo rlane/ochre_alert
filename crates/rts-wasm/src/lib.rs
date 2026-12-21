@@ -767,6 +767,16 @@ impl SimBridge {
             .preview_formation_slots(self.world.local_player_id, x0, z0, x1, z1)
     }
 
+    /// Checks whether `team_id` can legally place building `kind` (`0=Barracks, 1=Factory, 2=Helipad`)
+    /// at integer tile center `(gx, gz)`, enforcing Open terrain, `4`-tile forest clearance, and
+    /// `6`-tile edge-to-edge same-team production building keep-out.
+    pub fn can_place_building(&self, gx: i32, gz: i32, kind: u8, team_id: u8) -> bool {
+        let Some(bkind) = rts_sim::BuildingKind::from_u8(kind) else {
+            return false;
+        };
+        self.world.can_place_building_for_team(gx, gz, bkind, team_id)
+    }
+
     /// Exports the full Shift+RMB queued order chains for all currently selected local-player units (#9)
     /// as JSON: `Array<{ unit_id: number, x: number, z: number, waypoints: Array<{ kind: string, x: number, z: number }> }>`.
     pub fn selected_order_chains_json(&self) -> String {
@@ -1840,5 +1850,42 @@ mod tests {
         // Local tick() stays paused at tick 0
         bridge.tick();
         assert_eq!(bridge.world.tick, 0);
+    }
+
+    #[test]
+    fn wasm_can_place_building_enforces_forest_4tile_and_same_team_6tile_keepout() {
+        use rts_sim::{BuildingKind, TerrainCell};
+
+        let mut bridge = SimBridge::new_skirmish(42, 2, 2);
+        // Clear a clean open patch in the center for deterministic checks
+        for iz in 105..=145_u32 {
+            for ix in 105..=145_u32 {
+                bridge.world.terrain.set_cell(ix, iz, TerrainCell::Open, 1.0);
+                let idx = bridge.world.terrain.index(ix, iz);
+                bridge.world.terrain.building_occ[idx] = 0;
+                bridge.world.terrain.river_sdf[idx] = 50.0;
+            }
+        }
+        bridge.world.buildings = rts_sim::BuildingStore::with_capacity(8);
+
+        assert!(bridge.can_place_building(120, 120, BuildingKind::Barracks as u8, 0));
+        // Invalid building kind returns false cleanly
+        assert!(!bridge.can_place_building(120, 120, 99, 0));
+
+        // 4-tile forest clearance
+        bridge.world.terrain.set_cell(125, 120, TerrainCell::Forest, 1.0);
+        assert!(!bridge.can_place_building(120, 120, BuildingKind::Barracks as u8, 0));
+        bridge.world.terrain.set_cell(125, 120, TerrainCell::Open, 1.0);
+        bridge.world.terrain.set_cell(126, 120, TerrainCell::Forest, 1.0);
+        assert!(bridge.can_place_building(120, 120, BuildingKind::Barracks as u8, 0));
+        bridge.world.terrain.set_cell(126, 120, TerrainCell::Open, 1.0);
+
+        // 6-tile same-team keep-out
+        bridge
+            .world
+            .spawn_match_building(BuildingKind::Barracks, 0, 0, 120.0, 120.0, 1.0);
+        assert!(!bridge.can_place_building(129, 120, BuildingKind::Barracks as u8, 0));
+        assert!(bridge.can_place_building(130, 120, BuildingKind::Barracks as u8, 0));
+        assert!(bridge.can_place_building(126, 120, BuildingKind::Barracks as u8, 1));
     }
 }

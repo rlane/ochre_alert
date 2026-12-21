@@ -15,10 +15,16 @@ use crate::types::{
 /// Result of scanning left & right flanks around a blocking friendly wall.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FlankBypassPlan {
-    /// Chosen lateral direction (`+1.0` = left `(-dir_z, dir_x)`, `-1.0` = right `(dir_z, -dir_x)`).
+    /// Chosen lateral direction (`+1.0` = left-side flank, `-1.0` = right-side flank).
     pub side: f32,
     /// Estimated lateral distance (tiles) to the open flank gap on the chosen side.
     pub gap_dist: f32,
+    /// Unit steering tangent pointing along the wall face toward the chosen open flank.
+    pub tangent_x: f32,
+    pub tangent_z: f32,
+    /// Unit wall normal pointing INTO the wall (negate to step cleanly out of wall scallops).
+    pub normal_x: f32,
+    pub normal_z: f32,
     /// True if a genuinely open, terrain-passable flank gap was found.
     pub found_open_gap: bool,
 }
@@ -56,7 +62,99 @@ where
 
     let step_w = (my_r * 2.15).max(1.75);
     let ahead_d = (my_r * 2.35).max(1.8);
-    let max_steps: usize = 16; // scans up to ~28–43 tiles per flank
+    let max_steps: usize = 22; // scans up to ~38–59 tiles per flank (handles 8–16+ unit walls!)
+
+    // Estimate the actual wall line orientation via 2D PCA over nearby stationary/fortified
+    // same-team wall units! On diagonal walls (e.g., 45° fortified Infantry line along a road
+    // anchored in forest at one end), scanning along the true wall tangent keeps every probe
+    // parallel to the wall face instead of falsely stepping across or short of the diagonal wall.
+    let mut wall_pts: [(f32, f32); 24] = [(0.0, 0.0); 24];
+    let mut wall_n = 0usize;
+    let probe_cx = pos_x + dir_x * (ahead_d * 0.85);
+    let probe_cz = pos_z + dir_z * (ahead_d * 0.85);
+    let wall_cluster_r = (my_r * 6.0 + 5.0).max(8.5);
+    spatial.for_each_ground_unit(probe_cx, probe_cz, wall_cluster_r, |oi| {
+        if wall_n >= wall_pts.len() || oi == unit_idx || units.team[oi] != my_team {
+            return;
+        }
+        let of = units.flags[oi];
+        if (of & UNIT_FLAG_ALIVE) == 0 || (of & UNIT_FLAG_GARRISONED) != 0 {
+            return;
+        }
+        let is_fort = (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
+        let is_idle_wall = (of & UNIT_FLAG_MOVING) == 0
+            && (units.order_queue[oi].is_empty()
+                || matches!(
+                    units.order_queue[oi].front(),
+                    Some(crate::types::UnitOrder::AttackEntity { .. })
+                ));
+        if !is_fort && !is_idle_wall {
+            return;
+        }
+        wall_pts[wall_n] = (units.pos_x[oi], units.pos_z[oi]);
+        wall_n += 1;
+    });
+
+    let (scan_lat_x, scan_lat_z, scan_fwd_x, scan_fwd_z) = if wall_n >= 2 {
+        let inv_n = 1.0 / (wall_n as f32);
+        let mut mx = 0.0_f32;
+        let mut mz = 0.0_f32;
+        for &(wx, wz) in &wall_pts[..wall_n] {
+            mx += wx;
+            mz += wz;
+        }
+        mx *= inv_n;
+        mz *= inv_n;
+        let mut cxx = 0.0_f32;
+        let mut cxz = 0.0_f32;
+        let mut czz = 0.0_f32;
+        for &(wx, wz) in &wall_pts[..wall_n] {
+            let dx = wx - mx;
+            let dz = wz - mz;
+            cxx += dx * dx;
+            cxz += dx * dz;
+            czz += dz * dz;
+        }
+        let trace = cxx + czz;
+        let diff = cxx - czz;
+        let disc = (diff * diff + 4.0 * cxz * cxz).sqrt();
+        // Only adopt wall PCA orientation when the wall cluster is genuinely elongated
+        if trace > 1.0 && disc > trace * 0.35 {
+            let lambda = 0.5 * (trace + disc);
+            let (mut tx, mut tz) = if cxz.abs() > 1e-4 {
+                (lambda - czz, cxz)
+            } else if cxx >= czz {
+                (1.0, 0.0)
+            } else {
+                (0.0, 1.0)
+            };
+            let tlen = (tx * tx + tz * tz).sqrt().max(1e-4);
+            tx /= tlen;
+            tz /= tlen;
+            // Wall normal perpendicular to wall tangent, ALWAYS oriented from unit toward
+            // the wall centroid `(mx, mz)` so road-tilted flow-field directions NEVER trick
+            // the scanner into probing straight through the wall!
+            let mut nx = tz;
+            let mut nz = -tx;
+            let to_wall_x = mx - pos_x;
+            let to_wall_z = mz - pos_z;
+            if nx * to_wall_x + nz * to_wall_z < 0.0 {
+                nx = -nx;
+                nz = -nz;
+            }
+            // Orient tangent consistently with `left = (-dir_z, dir_x)` (or `(-nz, nx)` if near-perpendicular)
+            let lat_dot = tx * left_x + tz * left_z;
+            if lat_dot < -0.05 || (lat_dot.abs() <= 0.05 && (tx * (-nz) + tz * nx) < 0.0) {
+                tx = -tx;
+                tz = -tz;
+            }
+            (tx, tz, nx, nz)
+        } else {
+            (left_x, left_z, dir_x, dir_z)
+        }
+    } else {
+        (left_x, left_z, dir_x, dir_z)
+    };
 
     // Helper: true if `(qx, qz)` is free of stationary/slower same-team units AND terrain-clear.
     let is_flank_cell_open = |qx: f32, qz: f32| -> bool {
@@ -99,14 +197,14 @@ where
         !blocked
     };
 
-    // Scan each side `(side_sign = +1.0 left, -1.0 right)` outward until we find a gap OR hit
-    // an impassable static wall (cliff/water/forest/building) along the lateral approach corridor.
+    // Scan each side `(side_sign = +1.0 left, -1.0 right)` outward along the wall tangent until
+    // we find a gap OR hit an impassable static wall (cliff/water/forest/building) along the corridor.
     let scan_side = |side_sign: f32| -> Option<f32> {
         for s in 1..=max_steps {
             let lat = (s as f32) * step_w;
             // Lateral travel corridor beside the wall must itself be passable
-            let side_x = pos_x + left_x * side_sign * lat;
-            let side_z = pos_z + left_z * side_sign * lat;
+            let side_x = pos_x + scan_lat_x * side_sign * lat;
+            let side_z = pos_z + scan_lat_z * side_sign * lat;
             if side_x < min_b
                 || side_x > max_x
                 || side_z < min_b
@@ -116,14 +214,14 @@ where
                 // Static obstacle anchors this flank -> dead end!
                 return None;
             }
-            // Probe 3 forward depths (wall plane + mid + clear beyond) so thin fortified
-            // infantry walls can never fall between depth samples!
-            let d1 = ahead_d * 0.62;
-            let d2 = ahead_d * 1.22;
-            let d3 = ahead_d * 1.85;
-            if is_flank_cell_open(side_x + dir_x * d1, side_z + dir_z * d1)
-                && is_flank_cell_open(side_x + dir_x * d2, side_z + dir_z * d2)
-                && is_flank_cell_open(side_x + dir_x * d3, side_z + dir_z * d3)
+            // Probe 3 forward depths across the wall normal (wall plane + mid + clear beyond)
+            // so thin fortified infantry walls can never fall between depth samples!
+            let d1 = ahead_d * 0.58;
+            let d2 = ahead_d * 1.18;
+            let d3 = ahead_d * 1.82;
+            if is_flank_cell_open(side_x + scan_fwd_x * d1, side_z + scan_fwd_z * d1)
+                && is_flank_cell_open(side_x + scan_fwd_x * d2, side_z + scan_fwd_z * d2)
+                && is_flank_cell_open(side_x + scan_fwd_x * d3, side_z + scan_fwd_z * d3)
             {
                 return Some(lat);
             }
@@ -160,12 +258,20 @@ where
                 Some(FlankBypassPlan {
                     side: 1.0,
                     gap_dist: lg,
+                    tangent_x: scan_lat_x,
+                    tangent_z: scan_lat_z,
+                    normal_x: scan_fwd_x,
+                    normal_z: scan_fwd_z,
                     found_open_gap: true,
                 })
             } else {
                 Some(FlankBypassPlan {
                     side: -1.0,
                     gap_dist: rg,
+                    tangent_x: -scan_lat_x,
+                    tangent_z: -scan_lat_z,
+                    normal_x: scan_fwd_x,
+                    normal_z: scan_fwd_z,
                     found_open_gap: true,
                 })
             }
@@ -173,11 +279,19 @@ where
         (Some(lg), None) => Some(FlankBypassPlan {
             side: 1.0,
             gap_dist: lg,
+            tangent_x: scan_lat_x,
+            tangent_z: scan_lat_z,
+            normal_x: scan_fwd_x,
+            normal_z: scan_fwd_z,
             found_open_gap: true,
         }),
         (None, Some(rg)) => Some(FlankBypassPlan {
             side: -1.0,
             gap_dist: rg,
+            tangent_x: -scan_lat_x,
+            tangent_z: -scan_lat_z,
+            normal_x: scan_fwd_x,
+            normal_z: scan_fwd_z,
             found_open_gap: true,
         }),
         (None, None) => None,

@@ -41,7 +41,7 @@ pub use soa::{
 pub use spatial::SpatialHash;
 pub use terrain::{
     generate_procedural_map, generate_procedural_map_with_features, CivilianPlacement, MapMetadata,
-    SpawnRegion, TerrainGrid,
+    SpawnRegion, TerrainGrid, BUILDING_FOREST_CLEARANCE_TILES, SAME_TEAM_BUILDING_KEEPOUT_TILES,
 };
 pub use types::{
     oil_derrick_income_per_player, BuildingKind, CreditPopupEvent, FireBallisticEvent, FowState,
@@ -1666,9 +1666,9 @@ mod balance_tests {
     #[test]
     fn rps_2_long_range_tank_outranges_and_defeats_fortified_infantry() {
         let mut w = new_open_arena(102);
-        let tank_id = w.spawn_match_unit(UnitKind::Tank, 0, 0, 114.0, 128.0, 0.0);
+        // 2 Fortified Infantry at 28.6 tiles (strictly outside 28-tile bazooka range, inside 30-tile Tank sight & 36-tile Tank range)
+        let tank_id = w.spawn_match_unit(UnitKind::Tank, 0, 0, 99.5, 128.0, 0.0);
 
-        // 2 Fortified Infantry at 14 tiles (outside 13-tile bazooka range, inside 24-tile Tank range)
         let inf_a = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 128.0, 126.2, std::f32::consts::PI);
         let inf_b = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 128.0, 129.8, std::f32::consts::PI);
         for uid in [inf_a, inf_b] {
@@ -1678,7 +1678,7 @@ mod balance_tests {
         w.refresh_spatial_and_fow();
 
         // #18: Tank shells are very ineffective against fortified Infantry (~0.10x raw damage),
-        // so fortified Infantry survive many shells (> 20s) while Tank safely outranges them at 14 tiles.
+        // so fortified Infantry survive many shells (> 20s) while Tank safely outranges them at 29.5 tiles.
         let mut shells_fired = 0usize;
         for _ in 1..=400 {
             w.step();
@@ -1691,7 +1691,7 @@ mod balance_tests {
         }
         assert!(
             shells_fired >= 7,
-            "Tank at 14 tiles should fire sustained shells, got {shells_fired}"
+            "Tank at 29.5 tiles should fire sustained shells, got {shells_fired}"
         );
         assert!(
             alive_count(&w, 1, UnitKind::Infantry) >= 1,
@@ -1703,7 +1703,7 @@ mod balance_tests {
             .expect("Tank should survive outranging Fortified Infantry");
         assert!(
             (w.units.hp[ti] - UnitKind::Tank.max_hp()).abs() < 1e-3,
-            "Tank at 14 tiles should outrange Infantry bazookas and take 0 dmg, hp={}",
+            "Tank at 29.5 tiles should outrange 28-tile Infantry bazookas and take 0 dmg, hp={}",
             w.units.hp[ti]
         );
     }
@@ -4045,8 +4045,8 @@ mod balance_tests {
         )
         .expect("Tank should acquire moving enemy Tank");
         assert!(
-            lead_aim > 0.08,
-            "Tank ballistic lead should aim ahead (+Z) of South-moving target, got aim={lead_aim:.4} rad"
+            lead_aim > 0.04 && lead_aim < 0.12,
+            "2x-speed Tank ballistic lead should aim cleanly ahead (+Z) of South-moving target (~0.061 rad), got aim={lead_aim:.4} rad"
         );
 
         // 4. 1.8-tile Proximity Fuze on Helicopter air-to-air rocket passing 1.65 tiles off-center of enemy Heli
@@ -4309,8 +4309,8 @@ mod balance_tests {
 
         let mut w = new_open_arena(512);
         let shooter = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 120.0, 0.0);
-        // Friendly Infantry directly in the firing corridor between Tank and enemy Tank
-        let _ally = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 108.0, 120.0, 0.0);
+        // Friendly Tank directly in the firing corridor between Tank and enemy Tank
+        let _ally = w.spawn_match_unit(UnitKind::Tank, 0, 0, 108.0, 120.0, 0.0);
         let _enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 122.0, 120.0, std::f32::consts::PI);
 
         w.step();
@@ -5425,8 +5425,6 @@ mod balance_tests {
 
     #[test]
     fn unfortified_infantry_attack_entity_walks_into_bazooka_range_of_building_tank_and_helicopter() {
-        use crate::combat::INF_BAZOOKA_RANGE;
-
         // Test BOTH single Infantry and an 8-Infantry squad ordered AttackEntity on a distant
         // Building, Tank, and Helicopter (~36 tiles away): EVERY Infantry must walk all the way
         // inside Bazooka engagement range (<= 13.0 tiles), never stalling 20-30 tiles away!
@@ -5475,42 +5473,487 @@ mod balance_tests {
                 shift_queue: false,
             });
 
-            // 36 tiles / 4.2 tiles/s ≈ 8.6 s = 172 ticks; allow 260 ticks for full squad fan-out
+            // 36 tiles / 4.2 tiles/s ≈ 8.6 s = 172 ticks; allow 260 ticks for full squad walk-in + 3.0s stationary wait + automatic Bazooka fire!
+            let mut auto_bazookas = 0usize;
             for _ in 0..260 {
                 w.step();
-            }
-
-            for (idx, &uid) in squad.iter().enumerate() {
-                let ui = w.units.index_of(uid).expect("squad Infantry alive");
-                let d = ((w.units.pos_x[ui] - tx).powi(2) + (w.units.pos_z[ui] - tz).powi(2)).sqrt();
-                assert!(
-                    d <= INF_BAZOOKA_RANGE,
-                    "Infantry #{idx} ordered AttackEntity on distant {target_kind} must walk within <= {INF_BAZOOKA_RANGE} tiles (ended at {d:.2} tiles, pos=({:.1},{:.1}))",
-                    w.units.pos_x[ui],
-                    w.units.pos_z[ui]
-                );
-            }
-
-            // Now fortify the arrived squad and verify they immediately unleash Bazookas once dug in!
-            w.apply_player_command(PlayerCommand::Fortify {
-                player_id: 0,
-                unit_ids: squad.clone(),
-                enable: Some(true),
-                shift_queue: false,
-            });
-            let mut bazookas_after_fortify = 0usize;
-            for _ in 0..90 {
-                w.step();
-                bazookas_after_fortify += w
+                auto_bazookas += w
                     .fx
                     .ballistics
                     .iter()
                     .filter(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
                     .count();
             }
+
+            for (idx, &uid) in squad.iter().enumerate() {
+                let ui = w.units.index_of(uid).expect("squad Infantry alive");
+                let d = ((w.units.pos_x[ui] - tx).powi(2) + (w.units.pos_z[ui] - tz).powi(2)).sqrt();
+                assert!(
+                    d <= 24.5,
+                    "Infantry #{idx} ordered AttackEntity on distant {target_kind} must walk inside Bazooka range (<= 24.5, ended at {d:.2} tiles, pos=({:.1},{:.1}))",
+                    w.units.pos_x[ui],
+                    w.units.pos_z[ui]
+                );
+            }
             assert!(
-                bazookas_after_fortify >= 4,
-                "Arrived squad targeting {target_kind} should unleash Bazookas after fortifying (got {bazookas_after_fortify})"
+                auto_bazookas >= 4,
+                "Unfortified squad ordered AttackEntity on distant {target_kind} must stop cleanly, wait 3.0s, and automatically fire Bazookas (got {auto_bazookas})"
+            );
+        }
+    }
+
+    #[test]
+    fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
+        use crate::combat::{HELI_ROCKET_RANGE, INF_BAZOOKA_RANGE, TANK_CANNON_RANGE};
+
+        const {
+            assert!(INF_BAZOOKA_RANGE > HELI_ROCKET_RANGE);
+            assert!(INF_BAZOOKA_RANGE < TANK_CANNON_RANGE);
+            assert!(INF_BAZOOKA_RANGE > UnitKind::Infantry.vision_radius());
+        }
+        assert!((INF_BAZOOKA_RANGE - 28.0).abs() < 1e-4);
+
+        // 1. Unfortified ground Infantry at 25 tiles: 0 Bazookas during < 3.0s (first 58 ticks),
+        //    then automatically fires Bazookas at >= 3.0s and hits the Tank at 25 tiles!
+        let mut w = new_open_arena(701);
+        let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+        let tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 125.0, 128.0, std::f32::consts::PI);
+        let ti = w.units.index_of(tank).unwrap();
+        w.units.weapon_cd[ti] = 99.0;
+        let init_tank_hp = w.units.hp[ti];
+        w.refresh_spatial_and_fow();
+
+        let mut early_baz = 0usize;
+        for _ in 0..58 {
+            w.step();
+            early_baz += w
+                .fx
+                .ballistics
+                .iter()
+                .filter(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
+                .count();
+        }
+        assert_eq!(early_baz, 0, "unfortified Infantry must wait 3.0s before firing Bazookas");
+
+        // Moving resets stationary_sec to 0.0
+        w.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![inf],
+            x: 100.0,
+            z: 126.0,
+            shift_queue: false,
+        });
+        for _ in 0..4 {
+            w.step();
+        }
+        let ui = w.units.index_of(inf).unwrap();
+        assert!(
+            w.units.stationary_sec[ui] < 0.25,
+            "moving must reset stationary_sec, got {}",
+            w.units.stationary_sec[ui]
+        );
+
+        // Stop and wait 3.0s + sustained Bazooka fire -> projectiles reach and damage Tank at 25 tiles!
+        w.apply_player_command(PlayerCommand::Stop {
+            player_id: 0,
+            unit_ids: vec![inf],
+        });
+        let mut post_wait_baz = 0usize;
+        for _ in 0..220 {
+            w.step();
+            post_wait_baz += w
+                .fx
+                .ballistics
+                .iter()
+                .filter(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
+                .count();
+        }
+        assert!(
+            post_wait_baz >= 3,
+            "unfortified Infantry must fire Bazookas after 3.0s stationary at 25 tiles (got {post_wait_baz})"
+        );
+        let ti = w.units.index_of(tank).unwrap();
+        assert!(
+            w.units.hp[ti] < init_tank_hp,
+            "25-tile Bazooka projectile must reach and damage enemy Tank"
+        );
+
+        // 2. Fortified Infantry at 27.5 tiles (with friendly forward spotter) fires on tick 1
+        //    and projectile max lifetime comfortably covers >= 34.0 tiles!
+        let mut w2 = new_open_arena(702);
+        let fort_inf = w2.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+        let fui = w2.units.index_of(fort_inf).unwrap();
+        w2.units.flags[fui] |= UNIT_FLAG_FORTIFIED;
+        // Forward spotter off to the side so 27.5-tile Tank (beyond 27.0 Inf sight) is visible
+        let _spotter = w2.spawn_match_unit(UnitKind::Engineer, 0, 0, 120.0, 118.0, 0.0);
+        let far_tank = w2.spawn_match_unit(UnitKind::Tank, 1, 1, 127.5, 128.0, std::f32::consts::PI);
+        let fti = w2.units.index_of(far_tank).unwrap();
+        w2.units.weapon_cd[fti] = 99.0;
+        w2.refresh_spatial_and_fow();
+
+        w2.step();
+        assert_eq!(w2.projectiles.len(), 1, "Fortified Infantry must fire Bazooka immediately on tick 1 at 27.5 tiles");
+        let speed = w2.projectiles.vel_x[0].hypot(w2.projectiles.vel_z[0]);
+        let max_reach = speed * w2.projectiles.max_age_sec[0];
+        assert!(
+            max_reach >= 34.0,
+            "Bazooka projectile max reach ({max_reach:.1}) must comfortably cover >= 34.0 tiles"
+        );
+    }
+
+    #[test]
+    fn formation_tank_turret_recenters_forward_on_arrival_while_regular_stopped_tank_holds_aim() {
+        use crate::types::wrap_angle;
+
+        let mut w = new_open_arena(703);
+        let form_tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 120.0, 0.0);
+        let idle_tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 140.0, 0.0);
+        // Point both turrets 90° off-axis (South) with fresh combat timer
+        for tid in [form_tank, idle_tank] {
+            let ti = w.units.index_of(tid).unwrap();
+            w.units.turret_heading[ti] = std::f32::consts::FRAC_PI_2;
+            w.units.no_target_ticks[ti] = 0;
+        }
+
+        // Order `form_tank` to a short FormationMove facing North (-PI/2)
+        let (cx, cz, facing_rad, spacing) =
+            crate::formation::drag_line_to_formation_params(110.0, 120.0, 110.0, 116.0, 1);
+        w.apply_player_command(PlayerCommand::FormationMove {
+            player_id: 0,
+            unit_ids: vec![form_tank],
+            center_x: cx,
+            center_z: cz,
+            facing_rad,
+            spacing,
+            shift_queue: false,
+        });
+
+        // Drive to slot (~40 ticks), reset turret off-axis right on arrival to simulate post-combat arrival
+        for _ in 0..80 {
+            w.step();
+        }
+        let fti = w.units.index_of(form_tank).unwrap();
+        assert_eq!(w.units.formation_arrived[fti], 1, "Formation Tank should record arrival");
+        w.units.turret_heading[fti] = wrap_angle(w.units.hull_heading[fti] + std::f32::consts::FRAC_PI_2);
+        w.units.no_target_ticks[fti] = 0;
+
+        // Wait 4.0s (80 ticks: 60 ticks idle + 20 ticks smooth turret turn) while completely stopped
+        for _ in 0..85 {
+            w.step();
+        }
+
+        let fti = w.units.index_of(form_tank).unwrap();
+        let iti = w.units.index_of(idle_tank).unwrap();
+        let form_turret_err =
+            wrap_angle(w.units.turret_heading[fti] - w.units.hull_heading[fti]).abs();
+        let idle_turret_err =
+            wrap_angle(w.units.turret_heading[iti] - w.units.hull_heading[iti]).abs();
+        assert!(
+            form_turret_err < 0.08,
+            "Stopped FormationSlot Tank must smoothly recenter turret to hull/formation forward after 3.0s (err={form_turret_err:.3})"
+        );
+        assert!(
+            idle_turret_err > 1.2,
+            "Regular non-formation stopped Tank must keep holding its last combat turret aim (err={idle_turret_err:.3})"
+        );
+    }
+
+    #[test]
+    fn tank_shell_2x_speed_overhead_infantry_immunity_and_ff_garrisoned_civilian_tick11000() {
+        use crate::combat::TANK_SHELL_SPEED;
+
+        assert!((TANK_SHELL_SPEED - 88.0).abs() < 1e-4);
+
+        // 1. Overhead Infantry immunity: friendly Infantry mid-flight does NOT block Tank LOF
+        //    and does NOT take direct-hit damage; shell flies overhead and hits enemy Tank at 22 tiles!
+        let mut w = new_open_arena(704);
+        let shooter = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
+        let mid_ally_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 110.0, 128.0, 0.0);
+        let mid_enemy_inf = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 114.0, 128.0, std::f32::consts::PI);
+        let target_tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 122.0, 128.0, std::f32::consts::PI);
+        for uid in [mid_ally_inf, mid_enemy_inf, target_tank] {
+            let ui = w.units.index_of(uid).unwrap();
+            w.units.weapon_cd[ui] = 99.0;
+            w.units.secondary_cd[ui] = 99.0;
+        }
+        w.refresh_spatial_and_fow();
+        w.apply_player_command(PlayerCommand::AttackEntity {
+            player_id: 0,
+            unit_ids: vec![shooter],
+            target_id: target_tank,
+            shift_queue: false,
+        });
+
+        w.step();
+        let si = w.units.index_of(shooter).unwrap();
+        assert_eq!(
+            w.units.flags[si] & UNIT_FLAG_LOF_BLOCKED,
+            0,
+            "Friendly Infantry in mid-flight corridor must NOT block Tank firing"
+        );
+        assert_eq!(w.projectiles.len(), 1, "Tank should fire immediately over overhead Infantry");
+        let proj_spd = w.projectiles.vel_x[0].hypot(w.projectiles.vel_z[0]);
+        assert!(
+            (proj_spd - 88.0).abs() < 0.5,
+            "Tank shell speed must be 2x (88.0 tiles/s), got {proj_spd:.2}"
+        );
+
+        let init_target_hp = w.units.hp[w.units.index_of(target_tank).unwrap()];
+        for _ in 0..10 {
+            w.step();
+        }
+        assert_eq!(
+            w.units.hp[w.units.index_of(mid_ally_inf).unwrap()],
+            UnitKind::Infantry.max_hp(),
+            "Overhead friendly Infantry must take 0 direct-hit damage from passing Tank shell"
+        );
+        assert_eq!(
+            w.units.hp[w.units.index_of(mid_enemy_inf).unwrap()],
+            UnitKind::Infantry.max_hp(),
+            "Overhead enemy Infantry mid-flight must take 0 direct-hit damage from passing Tank shell"
+        );
+        assert!(
+            w.units.hp[w.units.index_of(target_tank).unwrap()] < init_target_hp,
+            "Tank shell passing over overhead Infantry must hit the enemy Tank beyond them"
+        );
+
+        // 2. Splash STILL damages enemy Infantry when Tank aims at them (ground impact detonation!)
+        let mut ws = new_open_arena(705);
+        let t_splash = ws.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
+        let e_inf = ws.spawn_match_unit(UnitKind::Infantry, 1, 1, 118.0, 128.0, std::f32::consts::PI);
+        let eii = ws.units.index_of(e_inf).unwrap();
+        ws.units.weapon_cd[eii] = 99.0;
+        ws.refresh_spatial_and_fow();
+        let e_hp0 = ws.units.hp[ws.units.index_of(e_inf).unwrap()];
+        for _ in 0..20 {
+            ws.step();
+        }
+        let e_hp1 = ws.units.index_of(e_inf).map_or(0.0, |i| ws.units.hp[i]);
+        assert!(
+            e_hp1 < e_hp0,
+            "Tank shell detonating at aimed ground impact point must splash-damage Infantry (before={e_hp0}, after={e_hp1})"
+        );
+        let _ = t_splash;
+
+        // 3. Bug Report tick-11000 regression: Friendly-garrisoned neutral Civilian Building
+        //    in direct firing corridor OR inside impact splash radius MUST hold fire & protect building!
+        for case in ["corridor", "splash"] {
+            let mut wf = new_open_arena(706);
+            let tank = wf.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
+            let (civ_x, enemy_x) = if case == "corridor" {
+                (110.0_f32, 122.0_f32)
+            } else {
+                (118.0_f32, 120.5_f32)
+            };
+            let civ_id = wf.spawn_match_building(
+                BuildingKind::CivilianSmall,
+                NEUTRAL_ID,
+                NEUTRAL_ID,
+                civ_x,
+                128.0,
+                1.0,
+            );
+            let cbi = wf.buildings.index_of(civ_id).unwrap();
+            let garr_inf = wf.spawn_match_unit(UnitKind::Infantry, 0, 0, civ_x, 128.0, 0.0);
+            let gui = wf.units.index_of(garr_inf).unwrap();
+            wf.units.flags[gui] |= UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH;
+            wf.units.garrison_building_id[gui] = civ_id;
+            wf.units.weapon_cd[gui] = 99.0;
+            wf.units.secondary_cd[gui] = 99.0;
+            wf.buildings.garrison_units[cbi].push(garr_inf);
+            wf.buildings.garrison_count[cbi] = 1;
+
+            let enemy = wf.spawn_match_unit(UnitKind::Tank, 1, 1, enemy_x, 128.0, std::f32::consts::PI);
+            let ei = wf.units.index_of(enemy).unwrap();
+            wf.units.weapon_cd[ei] = 99.0;
+            wf.refresh_spatial_and_fow();
+            let civ_hp0 = wf.buildings.hp[wf.buildings.index_of(civ_id).unwrap()];
+
+            for _ in 0..40 {
+                wf.step();
+            }
+            let ti = wf.units.index_of(tank).unwrap();
+            assert_ne!(
+                wf.units.flags[ti] & UNIT_FLAG_LOF_BLOCKED,
+                0,
+                "tick-11000 ({case}): Tank must set UNIT_FLAG_LOF_BLOCKED when friendly-garrisoned Civilian Building is in {case}"
+            );
+            assert_eq!(
+                wf.buildings.hp[wf.buildings.index_of(civ_id).unwrap()],
+                civ_hp0,
+                "tick-11000 ({case}): Tank must deal 0 friendly-fire damage to friendly-garrisoned Civilian Building"
+            );
+            assert_eq!(wf.counters.friendly_fire_hits, 0);
+        }
+    }
+
+    #[test]
+    fn building_keepout_zones_6tile_same_team_and_4tile_forest() {
+        let mut w = new_open_arena(707);
+        // Barracks at (120, 120) occupies [118..122) x [118..122), footprint cells 118..=121
+        assert!(w.can_place_building_for_team(120, 120, BuildingKind::Barracks, 0));
+
+        // 1. Forest clearance: forest tile at ix=125 is Chebyshev distance 4 from cell 121 (gap=3 < 4) -> BLOCKED!
+        w.terrain.set_cell(125, 120, TerrainCell::Forest, 1.0);
+        assert!(
+            !w.terrain.can_place_building_with_forest_clearance(120, 120, BuildingKind::Barracks),
+            "Forest at Chebyshev distance 4 (gap=3) from footprint must block placement"
+        );
+        assert!(!w.can_place_building_for_team(120, 120, BuildingKind::Barracks, 0));
+
+        // Move forest tile to ix=126 (Chebyshev distance 5 from cell 121 -> 4 open tiles gap) -> ALLOWED!
+        w.terrain.set_cell(125, 120, TerrainCell::Open, 1.0);
+        w.terrain.set_cell(126, 120, TerrainCell::Forest, 1.0);
+        assert!(
+            w.terrain.can_place_building_with_forest_clearance(120, 120, BuildingKind::Barracks),
+            "Forest at Chebyshev distance 5 (4 full clear tiles edge-to-edge) must be allowed"
+        );
+        assert!(w.can_place_building_for_team(120, 120, BuildingKind::Barracks, 0));
+
+        // 2. Same-team 6-tile edge-to-edge building keep-out:
+        //    Place Team 0 Barracks (4x4, half=2.0) at (100, 120).
+        w.spawn_match_building(BuildingKind::Barracks, 0, 0, 100.0, 120.0, 1.0);
+        // Another Team 0 Barracks at (109, 120): gap = 9 - (2 + 2) = 5.0 < 6.0 -> BLOCKED!
+        assert!(
+            !w.can_place_building_for_team(109, 120, BuildingKind::Barracks, 0),
+            "Same-team building with 5-tile edge gap (< 6) must be rejected"
+        );
+        // At (110, 120): gap = 10 - (2 + 2) = 6.0 >= 6.0 -> ALLOWED!
+        assert!(
+            w.can_place_building_for_team(110, 120, BuildingKind::Barracks, 0),
+            "Same-team building with exact 6-tile edge gap must be allowed"
+        );
+        // Factory (5x5, half=2.5) at (110, 120): gap = 10 - (2 + 2.5) = 5.5 < 6.0 -> BLOCKED; at (111, 120): gap = 6.5 -> ALLOWED!
+        assert!(!w.can_place_building_for_team(110, 120, BuildingKind::Factory, 0));
+        assert!(w.can_place_building_for_team(111, 120, BuildingKind::Factory, 0));
+        // Enemy Team 1 Barracks at (106, 120): gap = 2.0 (non-overlapping) -> ALLOWED!
+        assert!(
+            w.can_place_building_for_team(106, 120, BuildingKind::Barracks, 1),
+            "Keep-out applies to same-team structures only; enemy non-overlapping placement stays allowed"
+        );
+    }
+
+    #[test]
+    fn bugreport_tick3419_engineer_zero_vibration_against_buildings() {
+        // Exact tick-3419 geometry: Barracks at (35.5, 208.5) (occupying z=206..=210, x=33..=37),
+        // Engineer at (35.91, 205.38) ordered Move to (32.5, 205.5) inside the same 8x8 flow bucket
+        // (bucket (4,25), whose coarse center at x=36..38 previously caused 2-tick ping-pong vibration!).
+        let mut w = new_open_arena(708);
+        w.spawn_match_building(BuildingKind::Barracks, 0, 0, 35.5, 208.5, 1.0);
+        let eng = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 35.91, 205.384, std::f32::consts::PI);
+        w.refresh_spatial_and_fow();
+        w.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![eng],
+            x: 32.5,
+            z: 205.5,
+            shift_queue: false,
+        });
+
+        let mut prev = (35.91_f32, 205.384_f32);
+        let mut prev_dir = (0.0_f32, 0.0_f32);
+        let mut flips = 0u32;
+        for _ in 0..80 {
+            w.step();
+            let ui = w.units.index_of(eng).unwrap();
+            let px = w.units.pos_x[ui];
+            let pz = w.units.pos_z[ui];
+            let dx = px - prev.0;
+            let dz = pz - prev.1;
+            let d = dx.hypot(dz);
+            if d > 0.01 {
+                if dx * prev_dir.0 + dz * prev_dir.1 < -0.001 {
+                    flips += 1;
+                }
+                prev_dir = (dx / d, dz / d);
+            }
+            prev = (px, pz);
+        }
+        let ui = w.units.index_of(eng).unwrap();
+        let goal_err = (w.units.pos_x[ui] - 32.5).hypot(w.units.pos_z[ui] - 205.5);
+        assert_eq!(
+            flips, 0,
+            "tick-3419 regression: Engineer gliding past Barracks corner must have 0 vibration flips (got {flips})"
+        );
+        assert!(
+            goal_err < 1.7,
+            "tick-3419 regression: Engineer must reach destination smoothly (err={goal_err:.2})"
+        );
+    }
+
+    #[test]
+    fn bugreport_tick14595_tanks_formation_bypass_8_fortified_infantry_road_line() {
+        // Exact tick-14595 geometry: diagonal 8-unit line of fortified friendly Infantry along a
+        // SW-to-NE diagonal road, anchored against Forest at the SW end with an open NE end,
+        // and 4 friendly Tanks ordered via FormationMove across to the NW side!
+        let mut w = new_open_arena(709);
+        // Diagonal road cells + Forest anchoring SW end
+        for k in 0..24_i32 {
+            let rx = 56 + k;
+            let rz = 56 - k;
+            for ox in -1..=3_i32 {
+                let ix = (rx + ox).clamp(4, 250) as u32;
+                let iz = rz.clamp(4, 250) as u32;
+                w.terrain.set_cell(ix, iz, TerrainCell::Road, 1.0);
+            }
+        }
+        for iz in 50..=58_u32 {
+            for ix in 48..=58_u32 {
+                w.terrain.set_cell(ix, iz, TerrainCell::Forest, 1.0);
+            }
+        }
+        w.flow_fields = FlowFieldCache::new(w.terrain.width, w.terrain.height);
+
+        // 8 fortified friendly Infantry from (57.77, 53.30) to (71.67, 38.85)
+        let wall_coords = [
+            (57.77_f32, 53.30_f32),
+            (59.76, 51.23),
+            (61.74, 49.17),
+            (63.73, 47.11),
+            (65.71, 45.04),
+            (67.70, 42.98),
+            (69.69, 40.92),
+            (71.67, 38.85),
+        ];
+        for (wx, wz) in wall_coords {
+            let uid = w.spawn_match_unit(UnitKind::Infantry, 0, 0, wx, wz, -std::f32::consts::FRAC_PI_2);
+            let ui = w.units.index_of(uid).unwrap();
+            w.units.flags[ui] |= UNIT_FLAG_FORTIFIED;
+        }
+
+        // 4 friendly Tanks queued along the SE road face
+        let tanks = vec![
+            w.spawn_match_unit(UnitKind::Tank, 0, 0, 73.50, 40.63, -2.5),
+            w.spawn_match_unit(UnitKind::Tank, 0, 0, 71.11, 43.05, -2.5),
+            w.spawn_match_unit(UnitKind::Tank, 0, 0, 68.63, 45.38, -2.5),
+            w.spawn_match_unit(UnitKind::Tank, 0, 0, 70.56, 49.62, -2.5),
+        ];
+        w.refresh_spatial_and_fow();
+
+        let (cx, cz, facing_rad, spacing) =
+            crate::formation::drag_line_to_formation_params(45.2, 37.4, 49.2, 37.4, tanks.len());
+        w.apply_player_command(PlayerCommand::FormationMove {
+            player_id: 0,
+            unit_ids: tanks.clone(),
+            center_x: cx,
+            center_z: cz,
+            facing_rad,
+            spacing,
+            shift_queue: false,
+        });
+
+        for _ in 0..340 {
+            w.step();
+        }
+
+        for (k, &tid) in tanks.iter().enumerate() {
+            let ui = w.units.index_of(tid).expect("Tank alive");
+            let px = w.units.pos_x[ui];
+            let pz = w.units.pos_z[ui];
+            assert!(
+                px < 56.0 && w.units.order_queue[ui].is_empty(),
+                "tick-14595 regression: Tank #{k} must bypass 8-fortified-Infantry line around open NE flank and reach its FormationSlot (pos=({px:.2},{pz:.2}), ord={:?})",
+                w.units.order_queue[ui].front()
             );
         }
     }

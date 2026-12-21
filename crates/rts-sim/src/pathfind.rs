@@ -221,13 +221,24 @@ impl FlowFieldCache {
         let (fbx, fbz) = self.to_goal_bucket(from_x, from_z);
         let (gbx, gbz) = self.to_goal_bucket(goal_x, goal_z);
 
-        // If already inside the destination 8-tile bucket and straight path is footprint-clear,
-        // steer directly to the unit's exact personal dispersed slot.
+        // If already inside the destination 8-tile bucket:
+        // 1. Steer directly when the straight line is footprint-clear.
+        // 2. Otherwise run an exact zero-allocation 17x17 local world-tile BFS around the obstacle
+        //    so units NEVER fall through to the coarse 8-tile bucket-center sink (which otherwise
+        //    points *away* from the personal goal and causes 2-tick ping-pong vibration across the
+        //    nav-cell boundary beside building walls, e.g. bug report `tick-3419`!).
         let unit_kind = layer.sample_unit_kind();
         if fbx == gbx && fbz == gbz {
-            let mid_x = (from_x + goal_x) * 0.5;
-            let mid_z = (from_z + goal_z) * 0.5;
-            if terrain.is_unit_footprint_passable(unit_kind, mid_x, mid_z, 0.05) {
+            let margin = unit_kind.footprint_clearance_margin();
+            let straight_clear = [0.33_f32, 0.50, 0.67].iter().all(|&t| {
+                terrain.is_unit_footprint_passable(
+                    unit_kind,
+                    from_x + (goal_x - from_x) * t,
+                    from_z + (goal_z - from_z) * t,
+                    margin,
+                )
+            });
+            if straight_clear {
                 let dx = goal_x - from_x;
                 let dz = goal_z - from_z;
                 let len = (dx * dx + dz * dz).sqrt();
@@ -237,6 +248,20 @@ impl FlowFieldCache {
                     (0.0, 0.0)
                 };
             }
+            if let Some(dir) =
+                local_bucket_bfs_direction(from_x, from_z, goal_x, goal_z, unit_kind, terrain)
+            {
+                return dir;
+            }
+            // Fallback directly toward goal rather than bouncing back to the coarse bucket center
+            let dx = goal_x - from_x;
+            let dz = goal_z - from_z;
+            let len = (dx * dx + dz * dz).sqrt();
+            return if len > 1e-4 {
+                (dx / len, dz / len)
+            } else {
+                (0.0, 0.0)
+            };
         }
 
         let key = FlowKey::new(layer, gbx, gbz);
@@ -263,6 +288,188 @@ impl FlowFieldCache {
     pub fn cached_count(&self) -> usize {
         self.entries.len()
     }
+}
+
+/// Zero-allocation 17×17 local world-tile BFS used inside the destination 8-tile bucket whenever
+/// a building corner or obstacle grazes the straight line from `from` to `goal`.
+fn local_bucket_bfs_direction(
+    from_x: f32,
+    from_z: f32,
+    goal_x: f32,
+    goal_z: f32,
+    unit_kind: crate::types::UnitKind,
+    terrain: &TerrainGrid,
+) -> Option<(f32, f32)> {
+    const HALF: i32 = 8;
+    const DIM: usize = (HALF as usize) * 2 + 1; // 17
+    const CELLS: usize = DIM * DIM; // 289
+
+    let fx = from_x.floor() as i32;
+    let fz = from_z.floor() as i32;
+    let gx = goal_x.floor() as i32;
+    let gz = goal_z.floor() as i32;
+
+    let orig_x = ((fx + gx) / 2) - HALF;
+    let orig_z = ((fz + gz) / 2) - HALF;
+
+    let flx = fx - orig_x;
+    let flz = fz - orig_z;
+    let mut glx = gx - orig_x;
+    let mut glz = gz - orig_z;
+    if flx < 0 || flz < 0 || flx >= DIM as i32 || flz >= DIM as i32 {
+        return None;
+    }
+    if glx < 0 || glz < 0 || glx >= DIM as i32 || glz >= DIM as i32 {
+        return None;
+    }
+
+    let margin = unit_kind.footprint_clearance_margin();
+    let max_wx = terrain.width as i32 - 2;
+    let max_wz = terrain.height as i32 - 2;
+
+    // Pass 0: full footprint passability; Pass 1 fallback: center passability for tight corners
+    for strict in [true, false] {
+        let mut pass = [false; CELLS];
+        for lz in 0..DIM {
+            let wz = orig_z + lz as i32;
+            if wz < 2 || wz >= max_wz {
+                continue;
+            }
+            for lx in 0..DIM {
+                let wx = orig_x + lx as i32;
+                if wx < 2 || wx >= max_wx {
+                    continue;
+                }
+                let cx = wx as f32 + 0.5;
+                let cz = wz as f32 + 0.5;
+                pass[lz * DIM + lx] = if strict {
+                    terrain.is_unit_footprint_passable(unit_kind, cx, cz, margin)
+                } else {
+                    terrain.is_passable(unit_kind, cx, cz)
+                };
+            }
+        }
+
+        // If goal tile is blocked, snap to nearest passable local tile around goal
+        if !pass[glz as usize * DIM + glx as usize] {
+            let mut found = None;
+            'snap: for r in 1..=4_i32 {
+                for dz in -r..=r {
+                    for dx in -r..=r {
+                        let nx = glx + dx;
+                        let nz = glz + dz;
+                        if nx >= 0
+                            && nz >= 0
+                            && nx < DIM as i32
+                            && nz < DIM as i32
+                            && pass[nz as usize * DIM + nx as usize]
+                        {
+                            found = Some((nx, nz));
+                            break 'snap;
+                        }
+                    }
+                }
+            }
+            if let Some((nx, nz)) = found {
+                glx = nx;
+                glz = nz;
+            } else {
+                continue;
+            }
+        }
+
+        let mut dist = [u16::MAX; CELLS];
+        let mut queue = [0u16; CELLS];
+        let mut head = 0usize;
+        let mut tail = 0usize;
+
+        let gidx = glz as usize * DIM + glx as usize;
+        let fidx = flz as usize * DIM + flx as usize;
+        dist[gidx] = 0;
+        queue[tail] = gidx as u16;
+        tail += 1;
+
+        const NBRS: [(i32, i32); 8] = [
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (1, 1),
+            (-1, 1),
+            (1, -1),
+            (-1, -1),
+        ];
+
+        while head < tail {
+            let cur = queue[head] as usize;
+            head += 1;
+            let cx = (cur % DIM) as i32;
+            let cz = (cur / DIM) as i32;
+            let next_d = dist[cur].saturating_add(1);
+            for &(ox, oz) in &NBRS {
+                let nx = cx + ox;
+                let nz = cz + oz;
+                if nx < 0 || nz < 0 || nx >= DIM as i32 || nz >= DIM as i32 {
+                    continue;
+                }
+                let nidx = nz as usize * DIM + nx as usize;
+                if dist[nidx] != u16::MAX {
+                    continue;
+                }
+                if !pass[nidx] && nidx != fidx {
+                    continue;
+                }
+                // Prevent diagonal corner-cutting across two blocked cardinal neighbors
+                if ox != 0
+                    && oz != 0
+                    && (!pass[cz as usize * DIM + nx as usize]
+                        || !pass[nz as usize * DIM + cx as usize])
+                {
+                    continue;
+                }
+                dist[nidx] = next_d;
+                queue[tail] = nidx as u16;
+                tail += 1;
+            }
+        }
+
+        // Pick the passable neighbor of `from` with minimum BFS distance (tie-break toward goal)
+        let mut best: Option<(u16, f32, f32, f32)> = None;
+        for &(ox, oz) in &NBRS {
+            let nx = flx + ox;
+            let nz = flz + oz;
+            if nx < 0 || nz < 0 || nx >= DIM as i32 || nz >= DIM as i32 {
+                continue;
+            }
+            let nidx = nz as usize * DIM + nx as usize;
+            let d = dist[nidx];
+            if d == u16::MAX || !pass[nidx] {
+                continue;
+            }
+            if ox != 0
+                && oz != 0
+                && (!pass[flz as usize * DIM + nx as usize]
+                    || !pass[nz as usize * DIM + flx as usize])
+            {
+                continue;
+            }
+            let wx = (orig_x + nx) as f32 + 0.5;
+            let wz = (orig_z + nz) as f32 + 0.5;
+            let g_sq = (wx - goal_x).powi(2) + (wz - goal_z).powi(2);
+            if best.is_none_or(|b| d < b.0 || (d == b.0 && g_sq < b.1)) {
+                best = Some((d, g_sq, wx, wz));
+            }
+        }
+        if let Some((_, _, wx, wz)) = best {
+            let vx = wx - from_x;
+            let vz = wz - from_z;
+            let len = (vx * vx + vz * vz).sqrt();
+            if len > 1e-4 {
+                return Some((vx / len, vz / len));
+            }
+        }
+    }
+    None
 }
 
 /// Builds the cached `nav_w * nav_h` coarse cost grid for `layer` once per `obstacle_version`.

@@ -201,13 +201,14 @@ pub fn compute_formation_assignments(
 }
 
 /// Reversed-axis RMB-drag constants:
-/// - Short drag (`<= 4.0` tiles): 8 abreast at generous `1.35x` lateral spacing.
-/// - Long drag (`>= 22.0` tiles): single-file column (`1` abreast).
+/// - Short drag (`<= 4.0` tiles): 8 abreast at generous `2.70x` lateral/row spacing (2x wider!).
+/// - Long drag (`>= 22.0` tiles): single-file column (`1` abreast, `1.0x` normal spacing).
 pub const REVERSED_DRAG_SHORT_TILES: f32 = 4.0;
 pub const REVERSED_DRAG_LONG_TILES: f32 = 22.0;
 pub const REVERSED_DRAG_MAX_COLS: usize = 8;
+pub const REVERSED_DRAG_MAX_SPACING_MULT: f32 = 2.70;
 
-/// Computes target column count (`1..=8`) and lateral spacing multiplier (`1.0..=1.35`)
+/// Computes target column count (`1..=8`) and lateral/row spacing multiplier (`1.0..=2.70`)
 /// from a reversed-axis RMB drag length in tiles.
 #[inline]
 pub fn reversed_drag_cols_and_spacing_mult(drag_len: f32) -> (usize, f32) {
@@ -217,7 +218,8 @@ pub fn reversed_drag_cols_and_spacing_mult(drag_len: f32) -> (usize, f32) {
     let cols = (REVERSED_DRAG_MAX_COLS as f32 - ((REVERSED_DRAG_MAX_COLS - 1) as f32) * t)
         .round()
         .clamp(1.0, REVERSED_DRAG_MAX_COLS as f32) as usize;
-    let spacing_mult = 1.35 - 0.35 * t;
+    let spacing_mult =
+        REVERSED_DRAG_MAX_SPACING_MULT - (REVERSED_DRAG_MAX_SPACING_MULT - 1.0) * t;
     (cols, spacing_mult)
 }
 
@@ -260,7 +262,7 @@ fn build_archetype_grid(
     let max_x = terrain.width as f32 - 2.5;
     let max_z = terrain.height as f32 - 2.5;
 
-    let (cols, col_step) = if let Some(drag_len) = reversed_drag_len {
+    let (cols, col_step, eff_row_depth) = if let Some(drag_len) = reversed_drag_len {
         let (target_cols, spacing_mult) = reversed_drag_cols_and_spacing_mult(drag_len);
         let cols = target_cols.clamp(1, count);
         let step = if cols <= 1 {
@@ -268,7 +270,8 @@ fn build_archetype_grid(
         } else {
             min_step * spacing_mult
         };
-        (cols, step)
+        let r_depth = row_depth * spacing_mult;
+        (cols, step, r_depth)
     } else {
         let max_fit_cols = if intended_span <= 0.1 {
             ((count as f32).sqrt().ceil() as usize).max(1)
@@ -284,7 +287,7 @@ fn build_archetype_grid(
         } else {
             (intended_span / ((cols - 1) as f32)).clamp(min_step, min_step * 1.35)
         };
-        (cols, step)
+        (cols, step, row_depth)
     };
     let rows = count.div_ceil(cols);
 
@@ -292,7 +295,7 @@ fn build_archetype_grid(
     for row in 0..rows {
         let remaining = count - row * cols;
         let row_cols = remaining.min(cols);
-        let depth = start_depth + (row as f32) * row_depth;
+        let depth = start_depth + (row as f32) * eff_row_depth;
         for c in 0..row_cols {
             let lateral = (c as f32 - (row_cols.saturating_sub(1) as f32) * 0.5) * col_step;
             let sx = (center_x + lateral * right_x + depth * back_x).clamp(2.5, max_x);
@@ -301,7 +304,7 @@ fn build_archetype_grid(
         }
     }
 
-    let end_depth = start_depth + ((rows.saturating_sub(1)) as f32) * row_depth;
+    let end_depth = start_depth + ((rows.saturating_sub(1)) as f32) * eff_row_depth;
     (slots, end_depth)
 }
 
@@ -1335,7 +1338,7 @@ pub mod benchmark {
         world.select_entity_ids(0, &inf_ids);
         world.refresh_spatial_and_fow();
 
-        // 1. Short drag (3 tiles North: -Z) -> 8 abreast along X at generous ~1.35x spacing!
+        // 1. Short drag (3 tiles North: -Z) -> 8 abreast along X at 2x wider ~2.70x spacing!
         let short_pts = world.preview_formation_slots(0, 110.0, 120.0, 110.0, 117.0);
         assert_eq!(short_pts.len(), 16);
         let mut xs: Vec<f32> = short_pts.as_chunks::<2>().0.iter().map(|p| p[0]).collect();
@@ -1344,10 +1347,10 @@ pub mod benchmark {
         zs.sort_by(|a, b| a.total_cmp(b));
         let short_lat_span = xs.last().unwrap() - xs.first().unwrap();
         let short_depth_span = zs.last().unwrap() - zs.first().unwrap();
-        let expected_lat = 7.0 * super::archetype_min_spacing(UnitKind::Infantry) * 1.35;
+        let expected_lat = 7.0 * super::archetype_min_spacing(UnitKind::Infantry) * 2.70;
         assert!(
             (short_lat_span - expected_lat).abs() < 0.25,
-            "short drag should lay 8 abreast at ~1.35x spacing ({expected_lat:.2}), got {short_lat_span:.2}"
+            "short drag should lay 8 abreast at ~2.70x spacing ({expected_lat:.2}), got {short_lat_span:.2}"
         );
         assert!(
             short_depth_span < 0.1,

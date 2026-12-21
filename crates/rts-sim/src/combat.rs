@@ -18,10 +18,35 @@ use crate::types::{
 
 /// Weapon range constants (tiles, DESIGN.md Section 4 + 50% Tank range upgrade).
 pub const INF_RIFLE_RANGE: f32 = 16.0;
-pub const INF_BAZOOKA_RANGE: f32 = 13.0;
+pub const INF_BAZOOKA_RANGE: f32 = 28.0;
+pub const INF_BAZOOKA_UNFORTIFIED_WAIT_SEC: f32 = 3.0;
 pub const TANK_CANNON_RANGE: f32 = 36.0;
+pub const TANK_SHELL_SPEED: f32 = 88.0;
+pub const TANK_SHELL_GRAVITY: f32 = 18.0;
 pub const HELI_GUN_RANGE: f32 = 17.0;
 pub const HELI_ROCKET_RANGE: f32 = 21.0;
+
+/// Returns `true` if building `bi` belongs to `team` OR is a neutral Civilian Building
+/// currently garrisoned by at least one alive unit of `team`.
+#[inline]
+pub fn is_friendly_building(
+    buildings: &BuildingStore,
+    units: &UnitStore,
+    bi: usize,
+    team: u8,
+) -> bool {
+    if buildings.team[bi] == team {
+        return true;
+    }
+    if buildings.team[bi] == NEUTRAL_ID && !buildings.garrison_units[bi].is_empty() {
+        return buildings.garrison_units[bi].iter().any(|&uid| {
+            units
+                .index_of(uid)
+                .is_some_and(|ui| (units.flags[ui] & UNIT_FLAG_ALIVE) != 0 && units.team[ui] == team)
+        });
+    }
+    false
+}
 
 /// Additional anti-fortified resistance applied to Tank shells hitting fortified Infantry
 /// on top of base `FORTIFY_DAMAGE_MULT` (`0.34 * 0.28 ~= 0.095x` raw tank shell damage).
@@ -243,13 +268,22 @@ pub fn acquire_and_plan_fire_detailed(
     let is_moving = (flags & UNIT_FLAG_MOVING) != 0;
     let is_fortified = (flags & UNIT_FLAG_FORTIFIED) != 0;
     let is_garrisoned = (flags & UNIT_FLAG_GARRISONED) != 0;
-    // Only fortified ground Infantry and garrisoned Infantry (in fortified Civilian Building cover)
-    // can fire Bazookas; unfortified ground Infantry NEVER fire Bazookas.
-    let can_use_bazooka = is_fortified || is_garrisoned;
+    let stationary_sec = units.stationary_sec.get(i).copied().unwrap_or(0.0);
+    // Fortified or garrisoned Infantry fire Bazookas immediately (0.0s);
+    // unfortified ground Infantry fire Bazookas once stationary for >= 3.0s.
+    let can_use_bazooka = is_fortified
+        || is_garrisoned
+        || (!is_moving && stationary_sec >= INF_BAZOOKA_UNFORTIFIED_WAIT_SEC - 1e-3);
     let rockets = units.rocket_count[i];
 
     let max_range = match kind {
-        UnitKind::Infantry => INF_RIFLE_RANGE,
+        UnitKind::Infantry => {
+            if can_use_bazooka {
+                INF_BAZOOKA_RANGE.max(INF_RIFLE_RANGE)
+            } else {
+                INF_RIFLE_RANGE
+            }
+        }
         UnitKind::Tank => TANK_CANNON_RANGE,
         UnitKind::Helicopter => {
             if rockets > 0 {
@@ -302,11 +336,14 @@ pub fn acquire_and_plan_fire_detailed(
         {
             return;
         }
-        // Fortified-only Bazookas: Infantry engage Tanks, Buildings, AND Helicopters exclusively
-        // with Bazookas (never rifle vs Helicopter!), and ONLY when fortified (`UNIT_FLAG_FORTIFIED`)
-        // or garrisoned inside a Civilian Building (`UNIT_FLAG_GARRISONED`).
+        // Infantry engage Tanks, Buildings, AND Helicopters exclusively with Bazookas
+        // (never rifle vs Helicopter!), immediately when fortified/garrisoned or after 3.0s stationary;
+        // Infantry engage enemy Infantry/Engineers with Rifles within `INF_RIFLE_RANGE` (16.0).
         let inf_use_bazooka = kind == UnitKind::Infantry && (is_armor_or_bldg || is_air);
         if inf_use_bazooka && (!can_use_bazooka || d_sq > INF_BAZOOKA_RANGE * INF_BAZOOKA_RANGE) {
+            return;
+        }
+        if kind == UnitKind::Infantry && !inf_use_bazooka && d_sq > INF_RIFLE_RANGE * INF_RIFLE_RANGE {
             return;
         }
         let eff_prio = prio;
@@ -628,20 +665,21 @@ pub fn acquire_and_plan_fire_detailed(
                 }
                 let eff_dist = ((tx - mx).powi(2) + (tz - mz).powi(2)).sqrt().max(0.5);
                 let (speed, yaw, flight_t, max_age_sec) = if target_air {
-                    // Crisp ground-to-air Bazooka lead + fast 32 tiles/s rocket + 1.8-tile proximity fuze
-                    let air_speed = 32.0;
+                    // Crisp ground-to-air Bazooka lead + fast 34 tiles/s rocket + 1.8-tile proximity fuze
+                    // Lifetime comfortably covers >= 34.0 tiles (at 28t: ~43 tiles max range).
+                    let air_speed = 34.0;
                     let (lead_aim, lead_dist, ft) = compute_ballistic_lead(
-                        mx, mz, tx, tz, tvx, tvz, eff_dist, air_speed, 8.0, 0.08, 0.9,
+                        mx, mz, tx, tz, tvx, tvz, eff_dist, air_speed, 10.0, 0.08, 1.6,
                     );
                     let sp = spread_angle(lead_dist, INF_BAZOOKA_RANGE, 0.015, 0.055, 1.5, false, 0.0)
                         * if is_fortified { 0.75 } else { 1.0 };
-                    (air_speed, lead_aim + det_signed(my_id, tick) * sp, ft, ft + 0.30)
+                    (air_speed, lead_aim + det_signed(my_id, tick) * sp, ft, ft + 0.45)
                 } else {
-                    let gnd_speed = 24.0;
+                    let gnd_speed = 26.0;
                     let sp = spread_angle(dist, INF_BAZOOKA_RANGE, 0.025, 0.09, 1.5, false, 0.0)
                         * if is_fortified { 0.75 } else { 1.0 };
-                    let ft = (eff_dist / gnd_speed).clamp(0.08, 0.9);
-                    (gnd_speed, base_muzzle_yaw + det_signed(my_id, tick) * sp, ft, ft + 0.25)
+                    let ft = (eff_dist / gnd_speed).clamp(0.08, 1.8);
+                    (gnd_speed, base_muzzle_yaw + det_signed(my_id, tick) * sp, ft, ft + 0.45)
                 };
                 let vy = (ty - my) / flight_t;
                 let action = FireAction::SpawnOrdnance {
@@ -703,10 +741,10 @@ pub fn acquire_and_plan_fire_detailed(
             }
         }
         UnitKind::Tank => {
-            // 1st-order ballistic velocity lead for moving targets (clamped to 8 tiles)
-            let speed = 44.0;
+            // 1st-order ballistic velocity lead for moving targets (clamped to 8 tiles) at 2x shell speed (88 tiles/s)
+            let speed = TANK_SHELL_SPEED;
             let (lead_aim, lead_dist, flight_t) =
-                compute_ballistic_lead(px, pz, tx, tz, tvx, tvz, dist, speed, 8.0, 0.08, 1.5);
+                compute_ballistic_lead(px, pz, tx, tz, tvx, tvz, dist, speed, 8.0, 0.04, 0.80);
             // Require turret roughly aligned with lead aim before firing cannon
             let turret_err = crate::types::wrap_angle(lead_aim - units.turret_heading[i]).abs();
             if units.weapon_cd[i] > 0.0 || turret_err > 0.35 {
@@ -719,8 +757,21 @@ pub fn acquire_and_plan_fire_detailed(
             let sp = spread_angle(lead_dist, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, is_moving, 0.09);
             let yaw = lead_aim + det_signed(my_id, tick) * sp;
             let muzzle_y = py + 0.95;
-            let gravity = 9.0_f32;
-            let vy = (ty - muzzle_y) / flight_t + 0.5 * gravity * flight_t;
+            let gravity = TANK_SHELL_GRAVITY;
+            // Tank shells fly overhead Infantry/Engineers without direct body collision and detonate
+            // on ground impact (splash) or direct Tank/Building collision: aim vertical arc directly
+            // onto the ground impact point for Infantry/Engineer targets so shells land cleanly on target.
+            let aim_ty = if target_armor {
+                ty
+            } else {
+                (ty - 0.5).max(0.0)
+            };
+            let vy = (aim_ty - muzzle_y) / flight_t + 0.5 * gravity * flight_t;
+            let max_age_sec = if target_armor {
+                flight_t + 0.30
+            } else {
+                flight_t + 0.12
+            };
             let action = FireAction::SpawnOrdnance {
                 shooter_idx: i,
                 consume_rocket: false,
@@ -739,7 +790,7 @@ pub fn acquire_and_plan_fire_detailed(
                     splash_radius: TANK_SPLASH_RADIUS,
                     siege_mult: 1.45,
                     hits_air: false,
-                    max_age_sec: flight_t + 0.45,
+                    max_age_sec,
                 },
             };
             Some(PlannedCombat {
@@ -866,10 +917,18 @@ fn is_shot_safe_from_friendly_fire(
     spatial: &SpatialHash,
 ) -> bool {
     let mut safe = true;
+    let shooter_garrison_bid = units.garrison_building_id[shooter_idx];
 
-    // 1. Explosive splash danger zone around target impact point
+    // 1. Explosive splash danger zone around target impact point (including near-side hull/wall
+    //    detonation point `[target - 1.6*u, target]` so shells detonating on an enemy Tank's front
+    //    armor or Building front wall never splash a friendly unit hugging its front face!).
+    let ux = (tx - px) / dist.max(0.01);
+    let uz = (tz - pz) / dist.max(0.01);
     if splash_radius > 0.01 {
-        let query_r = splash_radius + 1.8;
+        let near_pull = if !target_air && dist > 3.5 { 1.65_f32 } else { 0.0 };
+        let near_x = tx - ux * near_pull;
+        let near_z = tz - uz * near_pull;
+        let query_r = splash_radius + near_pull + 1.8;
         let check_ally_splash = |ai: usize, safe_flag: &mut bool| {
             if !*safe_flag || ai == shooter_idx || units.team[ai] != my_team {
                 return;
@@ -880,9 +939,19 @@ fn is_shot_safe_from_friendly_fire(
             }
             let ak = UnitKind::from_u8(units.kind[ai]).unwrap_or(UnitKind::Infantry);
             let danger_r = splash_radius + ak.radius() + 0.35;
-            let d_sq = (units.pos_x[ai] - tx).powi(2) + (units.pos_z[ai] - tz).powi(2);
-            if d_sq < danger_r * danger_r {
+            let danger_sq = danger_r * danger_r;
+            let ax = units.pos_x[ai];
+            let az = units.pos_z[ai];
+            let d_sq = (ax - tx).powi(2) + (az - tz).powi(2);
+            if d_sq < danger_sq {
                 *safe_flag = false;
+                return;
+            }
+            if near_pull > 0.0 {
+                let d_near_sq = (ax - near_x).powi(2) + (az - near_z).powi(2);
+                if d_near_sq < danger_sq {
+                    *safe_flag = false;
+                }
             }
         };
         if target_air {
@@ -899,7 +968,8 @@ fn is_shot_safe_from_friendly_fire(
             spatial.for_each_building(tx, tz, splash_radius + 3.5, |bi| {
                 if !safe
                     || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
-                    || buildings.team[bi] != my_team
+                    || buildings.ids[bi] == shooter_garrison_bid
+                    || !is_friendly_building(buildings, units, bi, my_team)
                 {
                     return;
                 }
@@ -918,8 +988,6 @@ fn is_shot_safe_from_friendly_fire(
     }
 
     // 2. Altitude-aware line-of-fire corridor check
-    let ux = (tx - px) / dist.max(0.01);
-    let uz = (tz - pz) / dist.max(0.01);
     let mx = (px + tx) * 0.5;
     let mz = (pz + tz) * 0.5;
     let mid_r = dist * 0.5 + 2.2;
@@ -927,13 +995,21 @@ fn is_shot_safe_from_friendly_fire(
 
     let shooter_air = shooter_kind.is_air();
     if !shooter_air && !target_air {
-        // Ground-to-ground: check ground allies and friendly buildings along the corridor
+        // Ground-to-ground: check ground allies and friendly (or friendly-garrisoned) buildings along corridor
         spatial.for_each_ground_unit(mx, mz, mid_r, |ai| {
             if !safe || ai == shooter_idx || units.team[ai] != my_team {
                 return;
             }
             let af = units.flags[ai];
             if (af & UNIT_FLAG_ALIVE) == 0 || (af & UNIT_FLAG_GARRISONED) != 0 {
+                return;
+            }
+            let ak = UnitKind::from_u8(units.kind[ai]).unwrap_or(UnitKind::Infantry);
+            // Tank shells fly overhead friendly Infantry & Engineers mid-flight without direct-hit collision;
+            // splash safety near the impact point is already enforced above!
+            if shooter_kind == UnitKind::Tank
+                && matches!(ak, UnitKind::Infantry | UnitKind::Engineer)
+            {
                 return;
             }
             let rx = units.pos_x[ai] - px;
@@ -944,7 +1020,6 @@ fn is_shot_safe_from_friendly_fire(
             }
             let perp_x = rx - ux * t;
             let perp_z = rz - uz * t;
-            let ak = UnitKind::from_u8(units.kind[ai]).unwrap_or(UnitKind::Infantry);
             let corridor = ak.radius() + t * (spread * 0.75) + 0.28;
             if perp_x * perp_x + perp_z * perp_z < corridor * corridor {
                 safe = false;
@@ -954,24 +1029,36 @@ fn is_shot_safe_from_friendly_fire(
             return false;
         }
         if dist > 0.85 {
-            let max_bt = (dist - 0.4).max(0.4);
-            spatial.for_each_building(mx, mz, mid_r + 2.5, |bi| {
+            let seg_len = (dist - 0.8).max(0.1);
+            let seg_ox = px + ux * 0.4;
+            let seg_oz = pz + uz * 0.4;
+            spatial.for_each_building(mx, mz, mid_r + 3.0, |bi| {
                 if !safe
                     || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
-                    || buildings.team[bi] != my_team
+                    || buildings.ids[bi] == shooter_garrison_bid
+                    || !is_friendly_building(buildings, units, bi, my_team)
                 {
                     return;
                 }
                 let rx = buildings.pos_x[bi] - px;
                 let rz = buildings.pos_z[bi] - pz;
-                let t = (rx * ux + rz * uz).clamp(0.4, max_bt);
-                let sx = px + ux * t;
-                let sz = pz + uz * t;
-                let hx = (buildings.footprint_x[bi] as f32) * 0.5;
-                let hz = (buildings.footprint_z[bi] as f32) * 0.5;
-                let dx = ((sx - buildings.pos_x[bi]).abs() - hx).max(0.0);
-                let dz = ((sz - buildings.pos_z[bi]).abs() - hz).max(0.0);
-                if dx * dx + dz * dz < 0.35 * 0.35 {
+                let t = (rx * ux + rz * uz).clamp(0.4, dist);
+                let spread_pad = (t * spread * 0.80).clamp(0.0, 1.5);
+                let pad = 0.45 + spread_pad;
+                let hx = (buildings.footprint_x[bi] as f32) * 0.5 + pad;
+                let hz = (buildings.footprint_z[bi] as f32) * 0.5 + pad;
+                if seg_aabb_hit_2d(
+                    seg_ox,
+                    seg_oz,
+                    ux * seg_len,
+                    uz * seg_len,
+                    buildings.pos_x[bi] - hx,
+                    buildings.pos_x[bi] + hx,
+                    buildings.pos_z[bi] - hz,
+                    buildings.pos_z[bi] + hz,
+                )
+                .is_some()
+                {
                     safe = false;
                 }
             });
@@ -1275,7 +1362,7 @@ fn resolve_swept_ray_hit(
     } else if let Some(bi) = hit_bldg {
         let bkind = BuildingKind::from_u8(buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
         if !bkind.is_indestructible() {
-            if buildings.team[bi] == shooter_team {
+            if is_friendly_building(buildings, units, bi, shooter_team) {
                 counters.friendly_fire_hits += 1;
             } else if buildings.team[bi] != NEUTRAL_ID {
                 fx.alerts.push(TacticalAlertEvent {
@@ -1324,7 +1411,7 @@ pub fn step_ordnance_and_splash(
 
         let pkind = ProjectileKind::from_u8(projectiles.kind[i]);
         if pkind == ProjectileKind::TankShell {
-            projectiles.vel_y[i] -= 9.0 * dt;
+            projectiles.vel_y[i] -= TANK_SHELL_GRAVITY * dt;
         }
 
         let px1 = px0 + projectiles.vel_x[i] * dt;
@@ -1402,7 +1489,16 @@ pub fn step_ordnance_and_splash(
                 if units.ids[ui] == source_id || (units.flags[ui] & UNIT_FLAG_ALIVE) == 0 {
                     return;
                 }
-                let r = UnitKind::from_u8(units.kind[ui]).map_or(0.5, |k| k.radius()) + 0.45;
+                let uk = UnitKind::from_u8(units.kind[ui]).unwrap_or(UnitKind::Infantry);
+                // Tank shells skip direct body collision with Infantry & Engineers mid-flight
+                // (they only detonate on direct hit with Tanks, Buildings, or their ground impact point,
+                // where splash damage still hits nearby Infantry & Engineers).
+                if pkind == ProjectileKind::TankShell
+                    && matches!(uk, UnitKind::Infantry | UnitKind::Engineer)
+                {
+                    return;
+                }
+                let r = uk.radius() + 0.45;
                 if let Some(t) = ray_circle_2d(px0, pz0, seg_dx, seg_dz, units.pos_x[ui], units.pos_z[ui], r) {
                     if hit_t.is_none_or(|cur| t < cur) {
                         hit_t = Some(t);
@@ -1439,7 +1535,25 @@ pub fn step_ordnance_and_splash(
 
         if hit_t.is_some() || hit_ground || expired || out_of_bounds {
             if !out_of_bounds {
-                let t = hit_t.unwrap_or(1.0);
+                let ground_t = if hit_ground && py0 > ground_y && (py0 - py1) > 1e-4 {
+                    Some(((py0 - ground_y) / (py0 - py1)).clamp(0.0, 1.0))
+                } else {
+                    None
+                };
+                let t = match (hit_t, ground_t) {
+                    (Some(ht), Some(gt)) => {
+                        if gt < ht {
+                            hit_unit_idx = None;
+                            hit_bldg_idx = None;
+                            gt
+                        } else {
+                            ht
+                        }
+                    }
+                    (Some(ht), None) => ht,
+                    (None, Some(gt)) => gt,
+                    (None, None) => 1.0,
+                };
                 let ix = px0 + seg_dx * t;
                 let iy = (py0 + (py1 - py0) * t).max(ground_y);
                 let iz = pz0 + seg_dz * t;
@@ -1552,7 +1666,7 @@ pub fn step_ordnance_and_splash(
                             }
                             SPLASH_DAMAGE_MULT * (1.0 - (d / splash) * 0.65).max(0.25)
                         };
-                        if buildings.team[bi] == team {
+                        if is_friendly_building(buildings, units, bi, team) {
                             counters.friendly_fire_hits += 1;
                         } else if buildings.team[bi] != NEUTRAL_ID {
                             fx.alerts.push(TacticalAlertEvent {

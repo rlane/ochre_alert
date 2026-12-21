@@ -12,6 +12,13 @@ use crate::types::{BuildingKind, FowState, MapBiome, NavLayer, TerrainCell, Unit
 
 pub use crate::map_features::BRIDGE_DECK_HEIGHT;
 
+/// Minimum required tile clearance between any building footprint cell and any `TerrainCell::Forest` tile.
+/// No forest tile may exist within Chebyshev distance `<= 4` tiles of any footprint cell (4 clear tiles edge-to-edge).
+pub const BUILDING_FOREST_CLEARANCE_TILES: i32 = 4;
+
+/// Minimum edge-to-edge tile gap required between alive production buildings belonging to the same team.
+pub const SAME_TEAM_BUILDING_KEEPOUT_TILES: f32 = 6.0;
+
 /// 8 unit-circle perimeter offsets (cardinals + diagonals) for multi-point footprint legality checks.
 pub const FOOTPRINT_OFFSETS_8: [(f32, f32); 8] = [
     (1.0, 0.0),
@@ -473,6 +480,52 @@ impl TerrainGrid {
             }
         }
         true
+    }
+
+    /// Checks whether a building footprint centered at `(cx, cz)` is buildable AND has no
+    /// `TerrainCell::Forest` tile within [`BUILDING_FOREST_CLEARANCE_TILES`] (`4`) tiles
+    /// (Chebyshev) of any footprint cell.
+    pub fn can_place_building_with_forest_clearance_at(
+        &self,
+        kind: BuildingKind,
+        cx: f32,
+        cz: f32,
+    ) -> bool {
+        if !self.can_place_building(kind, cx, cz) {
+            return false;
+        }
+        let (fp_x, fp_z) = kind.footprint();
+        let hx = (fp_x as f32) * 0.5;
+        let hz = (fp_z as f32) * 0.5;
+        let min_x = (cx - hx + 0.01).floor() as i32;
+        let max_x = (cx + hx - 0.01).floor() as i32;
+        let min_z = (cz - hz + 0.01).floor() as i32;
+        let max_z = (cz + hz - 0.01).floor() as i32;
+
+        let scan_min_x = (min_x - BUILDING_FOREST_CLEARANCE_TILES).max(0);
+        let scan_max_x = (max_x + BUILDING_FOREST_CLEARANCE_TILES).min(self.width as i32 - 1);
+        let scan_min_z = (min_z - BUILDING_FOREST_CLEARANCE_TILES).max(0);
+        let scan_max_z = (max_z + BUILDING_FOREST_CLEARANCE_TILES).min(self.height as i32 - 1);
+
+        for iz in scan_min_z..=scan_max_z {
+            for ix in scan_min_x..=scan_max_x {
+                if self.cell_at(ix as u32, iz as u32) == TerrainCell::Forest {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Integer-grid convenience wrapper for [`Self::can_place_building_with_forest_clearance_at`].
+    #[inline]
+    pub fn can_place_building_with_forest_clearance(
+        &self,
+        gx: i32,
+        gz: i32,
+        kind: BuildingKind,
+    ) -> bool {
+        self.can_place_building_with_forest_clearance_at(kind, gx as f32, gz as f32)
     }
 
     /// Marks or clears a building's footprint in `building_occ` and bumps `obstacle_version`.
