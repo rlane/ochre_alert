@@ -176,13 +176,13 @@ interface DirectWasmSim {
   ): string;
   load_bug_report_state?(json: string): void;
   start_skirmish?(seed: number, playerCount: number, teamCount: number): void;
-  init_multiplayer_terrain?(
+  init_multiplayer_map?(
     seed: number,
     mapWidth: number,
     mapHeight: number,
     teamCount: number
   ): void;
-  git_commit?(): string;
+  build_git_commit?(): string;
   start_skirmish_with_bots?(
     seed: number,
     playerCount: number,
@@ -807,11 +807,13 @@ export class SimBridge {
         this.cachedActiveBotProfiles = parseActiveBotProfilesJson(sim.active_bot_profiles_json());
       }
       const wasmCommit =
-        typeof mod.git_commit === 'function'
-          ? mod.git_commit()
-          : typeof sim.git_commit === 'function'
-            ? sim.git_commit()
-            : undefined;
+        typeof mod.build_git_commit === 'function'
+          ? mod.build_git_commit()
+          : typeof mod.SimBridge?.build_git_commit === 'function'
+            ? mod.SimBridge.build_git_commit()
+            : typeof sim.build_git_commit === 'function'
+              ? sim.build_git_commit()
+              : undefined;
       if (typeof wasmCommit === 'string' && wasmCommit.trim()) {
         this.cachedGitCommit = wasmCommit.trim();
       }
@@ -1699,7 +1701,7 @@ export class SimBridge {
     if (this.worker) {
       const res = await this.sendWorkerRpc({
         type: 'init_multiplayer_terrain',
-        seed: seedU32,
+        seed,
         mapWidth,
         mapHeight,
         playerCount: safePlayers,
@@ -1712,8 +1714,8 @@ export class SimBridge {
 
     // Fast path 2: reuse active direct main-thread WASM instance
     if (this.directWasmSim && this.directWasmMemory) {
-      if (typeof this.directWasmSim.init_multiplayer_terrain === 'function') {
-        this.directWasmSim.init_multiplayer_terrain(seedU32, mapWidth, mapHeight, safeTeams);
+      if (typeof this.directWasmSim.init_multiplayer_map === 'function') {
+        this.directWasmSim.init_multiplayer_map(seed, mapWidth, mapHeight, safeTeams);
       } else if (typeof this.directWasmSim.start_skirmish === 'function') {
         this.directWasmSim.start_skirmish(seedU32, safePlayers, safeTeams);
       }
@@ -1740,12 +1742,12 @@ export class SimBridge {
     // Path 3: boot fresh WASM (e.g. joining a subsequent multiplayer match after prior disposeWasm)
     await this.init(seedU32, 0, safePlayers, safeTeams);
     if (
-      (this.getMapWidth() !== mapWidth || this.getMapHeight() !== mapHeight) &&
+      (this.getMapWidth() !== mapWidth || this.getMapHeight() !== mapHeight || seed !== seedU32) &&
       (this.worker || this.directWasmSim)
     ) {
       return this.prepareMultiplayerTerrain(
         targetViews,
-        seedU32,
+        seed,
         mapWidth,
         mapHeight,
         safePlayers,

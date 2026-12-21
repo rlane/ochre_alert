@@ -143,13 +143,13 @@ interface WasmSimBridgeInstance {
   ): string;
   load_bug_report_state?(json: string): void;
   start_skirmish?(seed: number, playerCount: number, teamCount: number): void;
-  init_multiplayer_terrain?(
+  init_multiplayer_map?(
     seed: number,
     mapWidth: number,
     mapHeight: number,
     teamCount: number
   ): void;
-  git_commit?(): string;
+  build_git_commit?(): string;
   start_skirmish_with_bots?(
     seed: number,
     playerCount: number,
@@ -276,11 +276,13 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
           ? sim.active_bot_profiles_json()
           : undefined;
       const gitCommit =
-        typeof mod.git_commit === 'function'
-          ? mod.git_commit()
-          : typeof sim.git_commit === 'function'
-            ? sim.git_commit()
-            : undefined;
+        typeof mod.build_git_commit === 'function'
+          ? mod.build_git_commit()
+          : typeof mod.SimBridge?.build_git_commit === 'function'
+            ? mod.SimBridge.build_git_commit()
+            : typeof sim.build_git_commit === 'function'
+              ? sim.build_git_commit()
+              : undefined;
 
       const ptrs = readPointers(sim, memory.buffer);
       const readyMsg: WorkerOutboundMessage = {
@@ -544,11 +546,10 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
       workerPaused = true;
       const safeTeams = Math.max(2, Math.min(8, data.teamCount | 0));
       const safePlayers = Math.max(safeTeams, Math.min(32, data.playerCount | 0));
-      const seedU32 = data.seed >>> 0;
-      if (typeof activeSim.init_multiplayer_terrain === 'function') {
-        activeSim.init_multiplayer_terrain(seedU32, data.mapWidth, data.mapHeight, safeTeams);
+      if (typeof activeSim.init_multiplayer_map === 'function') {
+        activeSim.init_multiplayer_map(data.seed, data.mapWidth, data.mapHeight, safeTeams);
       } else if (typeof activeSim.start_skirmish === 'function') {
-        activeSim.start_skirmish(seedU32, safePlayers, safeTeams);
+        activeSim.start_skirmish(data.seed >>> 0, safePlayers, safeTeams);
       } else {
         throw new Error('WASM SimBridge missing multiplayer terrain initializer');
       }
@@ -564,6 +565,8 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         ptrs.riverSdfPtr && ptrs.riverSdfLen === cells
           ? new Float32Array(new Float32Array(activeMemory.buffer, ptrs.riverSdfPtr, cells))
           : undefined;
+      const rawCommit =
+        typeof activeSim.build_git_commit === 'function' ? activeSim.build_git_commit() : undefined;
       self.postMessage({
         type: 'rpc_result',
         reqId: data.reqId,
@@ -575,8 +578,7 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         terrainHeights,
         terrainTypes,
         riverSdf,
-        gitCommit:
-          typeof activeSim.git_commit === 'function' ? activeSim.git_commit() : undefined,
+        gitCommit: typeof rawCommit === 'string' && rawCommit.trim() ? rawCommit.trim() : undefined,
       } satisfies WorkerOutboundMessage);
     } else if (data.type === 'export_bug_report') {
       const description = data.description ?? '';
