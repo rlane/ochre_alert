@@ -8,7 +8,9 @@ use rts_proto::{
     NetCommand, PingKind, ServerLobbyMsg, ServerMessage, SlotAssignTarget, SlotOccupant, AUTO_TEAM,
     NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION,
 };
-use rts_server::{GameServer, ReplayReader, ServerConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS};
+use rts_server::{
+    GameServer, ReplayReader, ServerConfig, TlsConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS,
+};
 use tokio::time::timeout;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
@@ -400,7 +402,7 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
     forked_world.step();
     assert_eq!(forked_world.tick, mid_tick + 1);
 
-    // Verify CLI --verify-replay and --extract-checkpoint flags end-to-end on real files
+    // Verify CLI replay and bugreport subcommands end-to-end on real files
     let tmp_dir = std::env::temp_dir().join(format!("oa_replay_cli_test_{}", std::process::id()));
     std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
     let replay_file = tmp_dir.join("match.oareplay");
@@ -409,18 +411,35 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
 
     let bin = env!("CARGO_BIN_EXE_rts-server");
     let verify_out = std::process::Command::new(bin)
-        .args(["--verify-replay", replay_file.to_str().unwrap()])
+        .args(["replay", "verify", replay_file.to_str().unwrap()])
         .output()
-        .expect("run --verify-replay");
+        .expect("run replay verify");
     assert!(
         verify_out.status.success(),
-        "--verify-replay failed: {}",
+        "replay verify failed: {}",
         String::from_utf8_lossy(&verify_out.stderr)
+    );
+
+    let scrub_out = std::process::Command::new(bin)
+        .args([
+            "replay",
+            "scrub",
+            replay_file.to_str().unwrap(),
+            "--tick",
+            &mid_tick.to_string(),
+        ])
+        .output()
+        .expect("run replay scrub");
+    assert!(
+        scrub_out.status.success(),
+        "replay scrub failed: {}",
+        String::from_utf8_lossy(&scrub_out.stderr)
     );
 
     let extract_out = std::process::Command::new(bin)
         .args([
-            "--extract-checkpoint",
+            "replay",
+            "extract-checkpoint",
             replay_file.to_str().unwrap(),
             "--tick",
             &mid_tick.to_string(),
@@ -428,10 +447,10 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
             out_state.to_str().unwrap(),
         ])
         .output()
-        .expect("run --extract-checkpoint");
+        .expect("run replay extract-checkpoint");
     assert!(
         extract_out.status.success(),
-        "--extract-checkpoint failed: {}",
+        "replay extract-checkpoint failed: {}",
         String::from_utf8_lossy(&extract_out.stderr)
     );
     let cli_bytes = std::fs::read(&out_state).expect("read extracted .oastate");
@@ -439,11 +458,12 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
         rts_sim::World::from_checkpoint_bytes(&cli_bytes).expect("load CLI extracted .oastate");
     assert_eq!(cli_world.tick, mid_tick);
 
-    // Verify CLI --export-bug-report and --inspect-bug-report round-trip
+    // Verify CLI bugreport export and inspect round-trip
     let bug_file = tmp_dir.join("report.oabug.json");
     let export_out = std::process::Command::new(bin)
         .args([
-            "--export-bug-report",
+            "bugreport",
+            "export",
             replay_file.to_str().unwrap(),
             "--tick",
             &mid_tick.to_string(),
@@ -451,20 +471,20 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
             bug_file.to_str().unwrap(),
         ])
         .output()
-        .expect("run --export-bug-report");
+        .expect("run bugreport export");
     assert!(
         export_out.status.success(),
-        "--export-bug-report failed: {}",
+        "bugreport export failed: {}",
         String::from_utf8_lossy(&export_out.stderr)
     );
 
     let inspect_out = std::process::Command::new(bin)
-        .args(["--inspect-bug-report", bug_file.to_str().unwrap()])
+        .args(["bugreport", "inspect", bug_file.to_str().unwrap()])
         .output()
-        .expect("run --inspect-bug-report");
+        .expect("run bugreport inspect");
     assert!(
         inspect_out.status.success(),
-        "--inspect-bug-report failed: {}",
+        "bugreport inspect failed: {}",
         String::from_utf8_lossy(&inspect_out.stderr)
     );
 
@@ -482,16 +502,17 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
     let png_out = tmp_dir.join("extracted.png");
     let inspect_png_out = std::process::Command::new(bin)
         .args([
-            "--inspect-bug-report",
+            "bugreport",
+            "inspect",
             bug_file.to_str().unwrap(),
             "--extract-screenshot",
             png_out.to_str().unwrap(),
         ])
         .output()
-        .expect("run --inspect-bug-report --extract-screenshot");
+        .expect("run bugreport inspect --extract-screenshot");
     assert!(
         inspect_png_out.status.success(),
-        "--inspect-bug-report --extract-screenshot failed: {}",
+        "bugreport inspect --extract-screenshot failed: {}",
         String::from_utf8_lossy(&inspect_png_out.stderr)
     );
     let stdout_str = String::from_utf8_lossy(&inspect_png_out.stdout);
@@ -2104,4 +2125,298 @@ async fn lobby_map_size_defaults_by_player_count_host_override_and_launch_small_
     assert!(view_large.tick >= 4);
 
     let _ = server.shutdown().await;
+}
+
+/// Helper to generate an ephemeral self-signed PEM certificate + key for `localhost` / `127.0.0.1`
+/// and write them to a fresh temporary directory.
+fn generate_temp_tls_fixture(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf, String) {
+    let certified = rcgen::generate_simple_self_signed(vec![
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+    ])
+    .expect("generate self-signed test cert");
+    let cert_pem = certified.cert.pem();
+    let key_pem = certified.key_pair.serialize_pem();
+
+    let dir = std::env::temp_dir().join(format!("oa_tls_test_{tag}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp tls dir");
+    let cert_path = dir.join("cert.pem");
+    let key_path = dir.join("key.pem");
+    std::fs::write(&cert_path, &cert_pem).expect("write cert.pem");
+    std::fs::write(&key_path, &key_pem).expect("write key.pem");
+    (dir, cert_path, key_path, cert_pem)
+}
+
+/// Connects a real TLS-encrypted `wss://` WebSocket client verifying the server against `cert_pem`.
+async fn connect_wss_with_pem(
+    addr: std::net::SocketAddr,
+    cert_pem: &str,
+) -> tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
+    let mut root_store = rustls::RootCertStore::empty();
+    let mut reader = std::io::BufReader::new(cert_pem.as_bytes());
+    for cert in rustls_pemfile::certs(&mut reader) {
+        root_store
+            .add(cert.expect("parse fixture cert"))
+            .expect("add fixture cert to root store");
+    }
+    #[allow(deprecated)]
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let client_cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("valid tls protocol versions")
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+    let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(client_cfg));
+
+    let tcp = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("tcp connect to tls server");
+    let server_name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+    let tls_stream = connector
+        .connect(server_name, tcp)
+        .await
+        .expect("tls handshake with wss server");
+
+    let (ws, _) = tokio_tungstenite::client_async(
+        format!("wss://localhost:{}", addr.port()),
+        tls_stream,
+    )
+    .await
+    .expect("websocket upgrade over tls");
+    ws
+}
+
+#[tokio::test]
+async fn tls_wss_end_to_end_lobby_list_create_match_and_rejects_plain_ws() {
+    let (tmp_dir, cert_path, key_path, cert_pem) = generate_temp_tls_fixture("e2e");
+
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        tls: Some(TlsConfig {
+            cert_path,
+            key_path,
+        }),
+        tick_interval: Duration::from_millis(10),
+        max_matches: 4,
+        record_replay: false,
+        ..ServerConfig::default()
+    };
+
+    let server = GameServer::spawn(cfg).await.expect("spawn TLS server");
+    assert!(server.is_tls());
+    assert!(
+        server.ws_url().starts_with("wss://"),
+        "expected wss:// url, got {}",
+        server.ws_url()
+    );
+
+    // 1. Plain unencrypted ws:// MUST NOT succeed against a TLS server
+    let plain_url = format!("ws://{}", server.addr());
+    assert!(
+        connect_async(&plain_url).await.is_err(),
+        "plain ws:// connection should fail against wss:// TLS server"
+    );
+
+    // 2. Real TLS wss:// client connects, receives lobby_list, creates a match, and receives lobby_detail
+    let mut wss = connect_wss_with_pem(server.addr(), &cert_pem).await;
+
+    let initial = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(Ok(Message::Binary(data))) = wss.next().await {
+                if let Ok(ServerMessage::LobbyJson { json }) = ServerMessage::decode(&data) {
+                    return ServerLobbyMsg::from_json(&json).expect("parse LobbyList");
+                }
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for initial lobby_list over TLS");
+
+    match initial {
+        ServerLobbyMsg::LobbyList {
+            max_matches,
+            active_matches,
+            lobbies,
+        } => {
+            assert_eq!(max_matches, 4);
+            assert_eq!(active_matches, 0);
+            assert!(lobbies.is_empty());
+        }
+        other => panic!("expected LobbyList over TLS, got {other:?}"),
+    }
+
+    let create_frame = ClientMessage::lobby_json(&ClientLobbyMsg::CreateMatch {
+        match_name: "TLS Encrypted Match".to_string(),
+        max_players: 4,
+        commander_name: "TlsCommander".to_string(),
+        map_seed: Some(777),
+        team_count: Some(2),
+        map_type: Some("Temperate River Town".to_string()),
+        map_size: Some("small".to_string()),
+    })
+    .encode();
+    wss.send(Message::Binary(create_frame.into()))
+        .await
+        .expect("send create_match over TLS");
+
+    let detail = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(Ok(Message::Binary(data))) = wss.next().await {
+                if let Ok(ServerMessage::LobbyJson { json }) = ServerMessage::decode(&data) {
+                    let msg = ServerLobbyMsg::from_json(&json).expect("parse ServerLobbyMsg");
+                    if matches!(msg, ServerLobbyMsg::LobbyDetail { .. }) {
+                        return msg;
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for lobby_detail over TLS");
+
+    match detail {
+        ServerLobbyMsg::LobbyDetail {
+            match_name,
+            map_seed,
+            max_players,
+            map_size,
+            slots,
+            ..
+        } => {
+            assert_eq!(match_name, "TLS Encrypted Match");
+            assert_eq!(map_seed, 777);
+            assert_eq!(max_players, 4);
+            assert_eq!(map_size, "small");
+            assert_eq!(slots.len(), 4);
+        }
+        other => panic!("expected LobbyDetail over TLS, got {other:?}"),
+    }
+
+    let _ = server.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn cli_requires_tls_by_default_and_serves_plain_ws_with_no_tls() {
+    let bin = env!("CARGO_BIN_EXE_rts-server");
+
+    // 1. All --help invocations succeed cleanly
+    for help_args in [
+        vec!["--help"],
+        vec!["serve", "--help"],
+        vec!["replay", "--help"],
+        vec!["bugreport", "--help"],
+        vec!["benchmark", "--help"],
+    ] {
+        let out = std::process::Command::new(bin)
+            .args(&help_args)
+            .output()
+            .expect("run --help");
+        assert!(
+            out.status.success(),
+            "rts-server {:?} failed: {}",
+            help_args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 2. Running without --tls-cert/--tls-key and without --no-tls exits with a clear friendly error
+    let missing_tls = std::process::Command::new(bin)
+        .args(["serve", "--bind", "127.0.0.1", "--port", "0"])
+        .output()
+        .expect("run without tls");
+    assert!(
+        !missing_tls.status.success(),
+        "serve without TLS or --no-tls must fail cleanly"
+    );
+    let stderr = String::from_utf8_lossy(&missing_tls.stderr);
+    assert!(
+        stderr.contains("--tls-cert")
+            && stderr.contains("--tls-key")
+            && stderr.contains("--no-tls"),
+        "expected friendly TLS guidance in stderr, got: {stderr}"
+    );
+
+    // 3. Running with --no-tls serves plain ws:// cleanly
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("pick free port");
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let mut child = std::process::Command::new(bin)
+        .args([
+            "serve",
+            "--no-tls",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "--max-matches",
+            "2",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn rts-server --no-tls");
+
+    let url = format!("ws://127.0.0.1:{port}");
+    let mut ws_opt = None;
+    for _ in 0..40 {
+        if let Ok((ws, _)) = connect_async(&url).await {
+            ws_opt = Some(ws);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut ws = ws_opt.expect("connect to rts-server --no-tls over plain ws://");
+
+    match recv_lobby_json(&mut ws).await {
+        ServerLobbyMsg::LobbyList {
+            max_matches,
+            active_matches,
+            ..
+        } => {
+            assert_eq!(max_matches, 2);
+            assert_eq!(active_matches, 0);
+        }
+        other => panic!("expected LobbyList from --no-tls CLI server, got {other:?}"),
+    }
+
+    send_lobby_json(
+        &mut ws,
+        &ClientLobbyMsg::CreateMatch {
+            match_name: "Plain WS Dev Match".to_string(),
+            max_players: 2,
+            commander_name: "LocalDev".to_string(),
+            map_seed: Some(123),
+            team_count: Some(2),
+            map_type: None,
+            map_size: None,
+        },
+    )
+    .await;
+    match recv_lobby_detail(&mut ws).await {
+        ServerLobbyMsg::LobbyDetail {
+            match_name,
+            map_seed,
+            ..
+        } => {
+            assert_eq!(match_name, "Plain WS Dev Match");
+            assert_eq!(map_seed, 123);
+        }
+        other => panic!("expected LobbyDetail from --no-tls CLI server, got {other:?}"),
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+
+    // 4. benchmark subcommand runs cleanly
+    let bench_out = std::process::Command::new(bin)
+        .args(["benchmark", "--ticks", "2", "--units", "20"])
+        .output()
+        .expect("run benchmark");
+    assert!(
+        bench_out.status.success(),
+        "benchmark failed: {}",
+        String::from_utf8_lossy(&bench_out.stderr)
+    );
 }

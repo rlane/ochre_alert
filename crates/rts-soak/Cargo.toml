@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+clap = { workspace = true }
 futures-util = "0.3"
 rts-ai = { path = "../rts-ai" }
 rts-proto = { path = "../rts-proto" }

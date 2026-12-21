@@ -1,480 +1,270 @@
 //! Authoritative game server CLI entry point for **Ochre Alert**.
 //!
 //! Usage:
-//! - Live WebSocket server (default 20 Hz, port 8080, up to 8 concurrent matches):
-//!   `rts-server --port 8080 --max-matches 8 --tick-hz 20 --players 32 --teams 2`
-//! - Legacy bind syntax is also supported:
-//!   `rts-server --bind 0.0.0.0:9001 --tick-hz 20 --max-players 32 --teams 2 --replay match.oareplay`
-//! - Verify & scrub a recorded Zstd replay:
-//!   `rts-server --verify-replay match.oareplay [--scrub-tick 200]`
-//! - Extract a forkable `WorldCheckpoint` (`.oastate`) from a recorded replay at tick `T`:
-//!   `rts-server --extract-checkpoint match.oareplay --tick 200 --out slice.oastate`
-//! - Export or inspect a canonical `.oabug.json` bug report bundle:
-//!   `rts-server --export-bug-report match.oareplay --tick 200 --out report.oabug.json`
-//!   `rts-server --inspect-bug-report report.oabug.json [--extract-screenshot live.png]`
+//! - Live TLS (`wss://`, default) multiplayer server:
+//!   `rts-server serve --tls-cert cert.pem --tls-key key.pem [--bind 0.0.0.0] [--port 8080] [--max-matches 8]`
+//! - Local unencrypted (`ws://`) dev / test server:
+//!   `rts-server serve --no-tls [--bind 0.0.0.0] [--port 8080]`
+//!   (or omit `serve`: `rts-server --no-tls --port 8080`)
+//! - Verify, scrub, or extract checkpoints from a recorded Zstd `.oareplay`:
+//!   `rts-server replay verify match.oareplay`
+//!   `rts-server replay scrub match.oareplay --tick 200`
+//!   `rts-server replay extract-checkpoint match.oareplay --tick 200 --out slice.oastate`
+//! - Inspect or export a canonical `.oabug.json` bug report bundle:
+//!   `rts-server bugreport inspect report.oabug.json [--extract-screenshot live.png]`
+//!   `rts-server bugreport export match.oareplay --tick 200 --out report.oabug.json`
 //! - Quick headless simulation benchmark:
-//!   `rts-server --benchmark --ticks 40 --units 2000`
+//!   `rts-server benchmark --ticks 40 --units 2000`
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use clap::{Args, Parser, Subcommand};
 use rts_ai::{BotDifficulty, SkirmishBot};
-use rts_proto::{BugReportBundle, LobbyConfigData, PROTOCOL_VERSION};
+use rts_proto::{BugReportBundle, PROTOCOL_VERSION};
 use rts_server::{
-    verify_bug_report_bundle, GameServer, ReplayReader, ServerConfig,
+    verify_bug_report_bundle, GameServer, ReplayReader, ServerConfig, TlsConfig,
     DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES,
 };
 use rts_sim::{World, DEFAULT_DEMO_UNITS, SIM_TICK_HZ};
 
+const DEFAULT_BIND_ADDR: &str = "0.0.0.0";
+const DEFAULT_PORT: u16 = 8080;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "rts-server",
+    version,
+    about = "Ochre Alert authoritative multiplayer game server and replay/bugreport CLI"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
+    #[command(flatten)]
+    serve: ServeArgs,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run the authoritative multiplayer WebSocket server (default when no subcommand is given)
+    Serve(ServeArgs),
+    /// Inspect, scrub, or extract checkpoints from recorded `.oareplay` files
+    Replay {
+        #[command(subcommand)]
+        action: ReplayAction,
+    },
+    /// Inspect or export canonical `.oabug.json` bug report bundles
+    Bugreport {
+        #[command(subcommand)]
+        action: BugreportAction,
+    },
+    /// Run a headless simulation tick benchmark
+    Benchmark(BenchmarkArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+struct ServeArgs {
+    /// IP address to bind (also accepts legacy `IP:PORT` syntax)
+    #[arg(long, value_name = "ADDR", default_value = DEFAULT_BIND_ADDR)]
+    bind: String,
+
+    /// TCP port to listen on
+    #[arg(long, value_name = "PORT", default_value_t = DEFAULT_PORT)]
+    port: u16,
+
+    /// Maximum concurrent open lobbies and active matches
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = DEFAULT_MAX_MATCHES,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    max_matches: u32,
+
+    /// Grace window (seconds) to keep an active match alive after all humans disconnect
+    #[arg(long, value_name = "SECS", default_value_t = DEFAULT_EMPTY_MATCH_GRACE_SECS)]
+    empty_match_grace_secs: u64,
+
+    /// Path to PEM-encoded TLS certificate chain file (required unless `--no-tls` is set)
+    #[arg(long, value_name = "PATH")]
+    tls_cert: Option<PathBuf>,
+
+    /// Path to PEM-encoded TLS private key file (required unless `--no-tls` is set)
+    #[arg(long, value_name = "PATH")]
+    tls_key: Option<PathBuf>,
+
+    /// Explicit opt-out from default TLS (`wss://`) to serve plain `ws://` for local dev or tests
+    #[arg(long, conflicts_with_all = ["tls_cert", "tls_key"])]
+    no_tls: bool,
+
+    /// Optional output path to save a Zstd `.oareplay` recording
+    #[arg(long, value_name = "PATH")]
+    replay: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+enum ReplayAction {
+    /// Verify the integrity of a recorded `.oareplay` file
+    Verify {
+        /// Path to the `.oareplay` file
+        file: PathBuf,
+    },
+    /// Verify and scrub a recorded `.oareplay` file to a specific tick
+    Scrub {
+        /// Path to the `.oareplay` file
+        file: PathBuf,
+        /// Simulation tick to scrub to
+        #[arg(long, value_name = "T")]
+        tick: u32,
+    },
+    /// Extract a forkable `WorldCheckpoint` (`.oastate`) from a `.oareplay` at a specific tick
+    ExtractCheckpoint {
+        /// Path to the `.oareplay` file
+        file: PathBuf,
+        /// Simulation tick to extract the checkpoint at
+        #[arg(long, value_name = "T")]
+        tick: u32,
+        /// Destination `.oastate` file path
+        #[arg(long, value_name = "PATH")]
+        out: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum BugreportAction {
+    /// Verify and inspect a `.oabug.json` bug report bundle
+    Inspect {
+        /// Path to the `.oabug.json` file
+        file: PathBuf,
+        /// Optional destination path to extract the embedded PNG screenshot
+        #[arg(long, value_name = "PATH")]
+        extract_screenshot: Option<PathBuf>,
+    },
+    /// Export a `.oabug.json` bug report bundle from a `.oareplay` file at a specific tick
+    Export {
+        /// Path to the input `.oareplay` file
+        replay: PathBuf,
+        /// Simulation tick to export
+        #[arg(long, value_name = "T")]
+        tick: u32,
+        /// Destination `.oabug.json` file path
+        #[arg(long, value_name = "PATH")]
+        out: PathBuf,
+    },
+}
+
+#[derive(Debug, Args)]
+struct BenchmarkArgs {
+    /// Number of simulation ticks to run
+    #[arg(long, value_name = "N", default_value_t = 40)]
+    ticks: u32,
+
+    /// Number of units to spawn in the demo world
+    #[arg(long, value_name = "N", default_value_t = DEFAULT_DEMO_UNITS)]
+    units: usize,
+}
+
+fn resolve_bind_addr(bind: &str, port: u16) -> Result<SocketAddr, String> {
+    if let Ok(ip) = bind.parse::<IpAddr>() {
+        return Ok(SocketAddr::new(ip, port));
+    }
+    if let Ok(sa) = bind.parse::<SocketAddr>() {
+        let effective_port = if port != DEFAULT_PORT { port } else { sa.port() };
+        return Ok(SocketAddr::new(sa.ip(), effective_port));
+    }
+    Err(format!(
+        "invalid --bind address '{bind}': expected an IP address (e.g. 0.0.0.0 or 127.0.0.1) or IP:PORT"
+    ))
+}
+
+fn resolve_tls_config(args: &ServeArgs) -> Result<Option<TlsConfig>, String> {
+    if args.no_tls {
+        return Ok(None);
+    }
+
+    match (&args.tls_cert, &args.tls_key) {
+        (Some(cert_path), Some(key_path)) => Ok(Some(TlsConfig {
+            cert_path: cert_path.clone(),
+            key_path: key_path.clone(),
+        })),
+        (cert, key) => {
+            let missing = match (cert.is_some(), key.is_some()) {
+                (false, false) => "both --tls-cert <PATH> and --tls-key <PATH>",
+                (false, true) => "--tls-cert <PATH>",
+                (true, false) => "--tls-key <PATH>",
+                (true, true) => unreachable!(),
+            };
+            Err(format!(
+                "TLS (wss://) is enabled by default, but {missing} was not provided.\n\
+                 \n\
+                 To serve encrypted wss://, pass both PEM files:\n\
+                   rts-server serve --tls-cert <cert.pem> --tls-key <key.pem>\n\
+                 \n\
+                 To serve unencrypted ws:// for local development or automated tests, pass --no-tls:\n\
+                   rts-server serve --no-tls"
+            ))
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
-    let mut bind_addr: SocketAddr = "0.0.0.0:8080".parse().expect("valid default bind");
-    let mut tick_hz: u32 = SIM_TICK_HZ;
-    let mut max_matches: u32 = DEFAULT_MAX_MATCHES;
-    let mut empty_match_grace_secs: u64 = DEFAULT_EMPTY_MATCH_GRACE_SECS;
-    let mut max_players: u8 = 32;
-    let mut team_count: u8 = 2;
-    let mut map_seed: u64 = 42;
-    let mut auto_start = false;
-    let mut ai_backfill = true;
-    let mut ai_profile = "standard".to_string();
-    let mut replay_path: Option<PathBuf> = None;
-    let mut verify_replay: Option<PathBuf> = None;
-    let mut scrub_tick: Option<u32> = None;
-    let mut extract_checkpoint: Option<PathBuf> = None;
-    let mut export_bug_report: Option<PathBuf> = None;
-    let mut inspect_bug_report: Option<PathBuf> = None;
-    let mut extract_screenshot: Option<PathBuf> = None;
-    let mut extract_tick: Option<u32> = None;
-    let mut extract_out: Option<PathBuf> = None;
-    let mut benchmark_mode = false;
-    let mut bench_ticks: u32 = 40;
-    let mut bench_units: usize = DEFAULT_DEMO_UNITS;
+    let cli = Cli::parse();
 
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--bind" => {
-                if let Some(v) = args.next().and_then(|s| s.parse().ok()) {
-                    bind_addr = v;
-                }
-            }
-            "--port" => {
-                if let Some(port) = args.next().and_then(|s| s.parse::<u16>().ok()) {
-                    bind_addr.set_port(port);
-                }
-            }
-            "--max-matches" => {
-                if let Some(v) = args.next().and_then(|s| s.parse::<u32>().ok()) {
-                    max_matches = v.max(1);
-                }
-            }
-            "--empty-match-grace-secs" => {
-                if let Some(v) = args.next().and_then(|s| s.parse::<u64>().ok()) {
-                    empty_match_grace_secs = v;
-                }
-            }
-            "--tick-hz" => {
-                if let Some(v) = args.next().and_then(|s| s.parse::<u32>().ok()) {
-                    tick_hz = v.clamp(1, 1000);
-                }
-            }
-            "--max-players" | "--players" => {
-                if let Some(v) = args.next().and_then(|s| s.parse::<u8>().ok()) {
-                    max_players = v.clamp(2, 32);
-                }
-            }
-            "--auto-start" => {
-                auto_start = true;
-            }
-            "--teams" => {
-                if let Some(v) = args.next().and_then(|s| s.parse::<u8>().ok()) {
-                    team_count = v.clamp(2, 32);
-                }
-            }
-            "--seed" => {
-                if let Some(v) = args.next().and_then(|s| s.parse().ok()) {
-                    map_seed = v;
-                }
-            }
-            "--no-ai-backfill" => {
-                ai_backfill = false;
-            }
-            "--ai-profile" => {
-                if let Some(v) = args.next() {
-                    ai_profile = v;
-                }
-            }
-            "--replay" => {
-                if let Some(v) = args.next() {
-                    replay_path = Some(PathBuf::from(v));
-                }
-            }
-            "--verify-replay" => {
-                if let Some(v) = args.next() {
-                    verify_replay = Some(PathBuf::from(v));
-                }
-            }
-            "--scrub-tick" => {
-                if let Some(v) = args.next().and_then(|s| s.parse().ok()) {
-                    scrub_tick = Some(v);
-                }
-            }
-            "--extract-checkpoint" => {
-                if let Some(v) = args.next() {
-                    extract_checkpoint = Some(PathBuf::from(v));
-                }
-            }
-            "--export-bug-report" => {
-                if let Some(v) = args.next() {
-                    export_bug_report = Some(PathBuf::from(v));
-                }
-            }
-            "--inspect-bug-report" => {
-                if let Some(v) = args.next() {
-                    inspect_bug_report = Some(PathBuf::from(v));
-                }
-            }
-            "--extract-screenshot" => {
-                if let Some(v) = args.next() {
-                    extract_screenshot = Some(PathBuf::from(v));
-                }
-            }
-            "--tick" => {
-                if let Some(v) = args.next().and_then(|s| s.parse().ok()) {
-                    extract_tick = Some(v);
-                }
-            }
-            "--out" => {
-                if let Some(v) = args.next() {
-                    extract_out = Some(PathBuf::from(v));
-                }
-            }
-            "--benchmark" => {
-                benchmark_mode = true;
-            }
-            "--ticks" => {
-                if let Some(v) = args.next().and_then(|s| s.parse().ok()) {
-                    bench_ticks = v;
-                }
-            }
-            "--units" => {
-                if let Some(v) = args.next().and_then(|s| s.parse().ok()) {
-                    bench_units = v;
-                }
-            }
-            _ => {}
-        }
+    match cli.command {
+        Some(Command::Serve(args)) => run_serve(args).await,
+        None => run_serve(cli.serve).await,
+        Some(Command::Replay { action }) => run_replay(action),
+        Some(Command::Bugreport { action }) => run_bugreport(action),
+        Some(Command::Benchmark(args)) => run_headless_benchmark(args.ticks, args.units),
     }
+}
 
-    if let Some(bug_path) = inspect_bug_report {
-        let json = match std::fs::read_to_string(&bug_path) {
-            Ok(s) => s,
-            Err(err) => {
-                eprintln!("Failed to read bug report {:?}: {}", bug_path, err);
-                std::process::exit(1);
-            }
-        };
-        let bundle = match BugReportBundle::from_json(&json) {
-            Ok(b) => b,
-            Err(err) => {
-                eprintln!("Invalid bug report {:?}: {}", bug_path, err);
-                std::process::exit(1);
-            }
-        };
-        match verify_bug_report_bundle(&bundle) {
-            Ok(v) => {
-                let desc_display = if v.description.trim().is_empty() {
-                    "<none>"
-                } else {
-                    v.description.trim()
-                };
-                let commit_display = v.git_commit.as_deref().unwrap_or("<unknown>");
-                let screenshot_status = match &v.screenshot_png_bytes {
-                    Some(png) => format!("present ({} bytes)", png.len()),
-                    None => "none".to_string(),
-                };
-
-                println!("Description: {}", desc_display);
-                println!(
-                    "Ochre Alert bug report verified: {:?} | commit={} | mode={} | seed={} | tick={} | units={} | buildings={} | scrap={} | wire_cmds={} | sim_cmds={} | replayed={} | server_replay={} | screenshot={} | recent_errors={}",
-                    bug_path,
-                    commit_display,
-                    v.mode,
-                    v.map_seed,
-                    v.tick,
-                    v.unit_count,
-                    v.building_count,
-                    v.scrap_count,
-                    v.replay_command_count,
-                    v.replay_sim_command_count,
-                    v.replayed_from_initial,
-                    v.server_replay_verified,
-                    screenshot_status,
-                    v.recent_errors.len(),
-                );
-
-                if let Some(ref png_out) = extract_screenshot {
-                    match &v.screenshot_png_bytes {
-                        Some(png) => {
-                            if let Some(parent) = png_out.parent() {
-                                if !parent.as_os_str().is_empty() {
-                                    let _ = std::fs::create_dir_all(parent);
-                                }
-                            }
-                            if let Err(err) = std::fs::write(png_out, png) {
-                                eprintln!(
-                                    "Failed to write extracted screenshot {:?}: {}",
-                                    png_out, err
-                                );
-                                std::process::exit(1);
-                            }
-                            println!(
-                                "Extracted screenshot PNG: {:?} ({} bytes)",
-                                png_out,
-                                png.len()
-                            );
-                        }
-                        None => {
-                            eprintln!(
-                                "No embedded screenshot_png_b64 in bug report {:?}",
-                                bug_path
-                            );
-                            std::process::exit(1);
-                        }
-                    }
-                }
-
-                if !v.recent_errors.is_empty() {
-                    println!("Recent client errors ({}):", v.recent_errors.len());
-                    for err_line in v.recent_errors.iter().take(10) {
-                        println!("  - {}", err_line);
-                    }
-                }
-
-                if !v.selected_entity_diagnostics.is_empty() {
-                    println!(
-                        "Selected entity diagnostics ({}):",
-                        v.selected_entity_diagnostics.len()
-                    );
-                    for line in &v.selected_entity_diagnostics {
-                        println!("  {}", line);
-                    }
-                }
-            }
-            Err(err) => {
-                eprintln!("Bug report verification failed for {:?}: {}", bug_path, err);
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
-
-    if let Some(replay_in) = export_bug_report {
-        let Some(out_path) = extract_out else {
-            eprintln!(
-                "Usage: rts-server --export-bug-report <in.oareplay> --tick <T> --out <report.oabug.json>"
-            );
-            std::process::exit(1);
-        };
-        let raw_bytes = match std::fs::read(&replay_in) {
-            Ok(b) => b,
-            Err(err) => {
-                eprintln!("Failed to read replay {:?}: {}", replay_in, err);
-                std::process::exit(1);
-            }
-        };
-        let reader = match ReplayReader::from_zstd_bytes(&raw_bytes) {
-            Ok(r) => r,
-            Err(err) => {
-                eprintln!("Failed to decode replay {:?}: {}", replay_in, err);
-                std::process::exit(1);
-            }
-        };
-        let target_tick = extract_tick.unwrap_or_else(|| reader.last_tick().unwrap_or(0) / 2);
-        let bundle = match reader.export_bug_report_at(
-            target_tick,
-            Some(&raw_bytes),
-            serde_json::json!({ "source": "rts-server-cli" }),
-        ) {
-            Ok(b) => b,
-            Err(err) => {
-                eprintln!(
-                    "Failed to export bug report at tick {} from {:?}: {}",
-                    target_tick, replay_in, err
-                );
-                std::process::exit(1);
-            }
-        };
-        let json = match bundle.to_json_pretty() {
-            Ok(s) => s,
-            Err(err) => {
-                eprintln!("Failed to serialize bug report: {}", err);
-                std::process::exit(1);
-            }
-        };
-        if let Some(parent) = out_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-        }
-        if let Err(err) = std::fs::write(&out_path, &json) {
-            eprintln!("Failed to write bug report {:?}: {}", out_path, err);
+async fn run_serve(args: ServeArgs) {
+    let bind_addr = match resolve_bind_addr(&args.bind, args.port) {
+        Ok(addr) => addr,
+        Err(err) => {
+            eprintln!("Error: {err}");
             std::process::exit(1);
         }
-        println!(
-            "Exported Ochre Alert bug report: {:?} -> {:?} | tick={} | bytes={} | cmds={}",
-            replay_in,
-            out_path,
-            bundle.tick,
-            json.len(),
-            bundle.replay_commands.len(),
-        );
-        return;
-    }
+    };
 
-    if let Some(replay_in) = extract_checkpoint {
-        let Some(out_path) = extract_out else {
-            eprintln!(
-                "Usage: rts-server --extract-checkpoint <in.oareplay> --tick <T> --out <slice.oastate>"
-            );
+    let tls = match resolve_tls_config(&args) {
+        Ok(t) => t,
+        Err(err) => {
+            eprintln!("Error: {err}");
             std::process::exit(1);
-        };
-        let reader = match ReplayReader::from_file(&replay_in) {
-            Ok(r) => r,
-            Err(err) => {
-                eprintln!("Failed to load replay {:?}: {}", replay_in, err);
-                std::process::exit(1);
-            }
-        };
-        let target_tick = extract_tick.unwrap_or_else(|| reader.last_tick().unwrap_or(0) / 2);
-        match reader.extract_checkpoint_at(target_tick) {
-            Ok((actual_tick, cp_bytes)) => {
-                let restored = match World::from_checkpoint_bytes(&cp_bytes) {
-                    Ok(w) => w,
-                    Err(err) => {
-                        eprintln!("Extracted checkpoint failed validation: {}", err);
-                        std::process::exit(1);
-                    }
-                };
-                if let Some(parent) = out_path.parent() {
-                    if !parent.as_os_str().is_empty() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                }
-                if let Err(err) = std::fs::write(&out_path, &cp_bytes) {
-                    eprintln!("Failed to write checkpoint {:?}: {}", out_path, err);
-                    std::process::exit(1);
-                }
-                println!(
-                    "Extracted Ochre Alert checkpoint: {:?} -> {:?} | tick={} | bytes={} | units={} | buildings={} | scrap={}",
-                    replay_in,
-                    out_path,
-                    actual_tick,
-                    cp_bytes.len(),
-                    restored.units.len(),
-                    restored.buildings.len(),
-                    restored.scrap.len(),
-                );
-            }
-            Err(err) => {
-                eprintln!(
-                    "Failed to extract checkpoint at tick {} from {:?}: {}",
-                    target_tick, replay_in, err
-                );
-                std::process::exit(1);
-            }
         }
-        return;
-    }
-
-    if let Some(path) = verify_replay {
-        match ReplayReader::from_file(&path).and_then(|r| {
-            let summary = r.verify_integrity()?;
-            let scrubbed = if let Some(t) = scrub_tick {
-                Some(r.scrub_to_tick(t)?)
-            } else {
-                None
-            };
-            Ok((summary, scrubbed))
-        }) {
-            Ok((summary, scrubbed)) => {
-                println!(
-                    "Ochre Alert replay verified: {:?} | seed={} | map={}x{} | keyframes={} | checkpoints={} | deltas={} | cmds={} | ticks={}..={} | final_units={} | final_bldgs={} | ended={}",
-                    path,
-                    summary.map_seed,
-                    summary.map_width,
-                    summary.map_height,
-                    summary.keyframe_count,
-                    summary.checkpoint_count,
-                    summary.delta_count,
-                    summary.command_count,
-                    summary.first_tick,
-                    summary.last_tick,
-                    summary.final_unit_count,
-                    summary.final_building_count,
-                    summary.match_ended,
-                );
-                if let Some(view) = scrubbed {
-                    println!(
-                        "  scrubbed tick={} | units={} | buildings={} | scrap={}",
-                        view.tick,
-                        view.units.len(),
-                        view.buildings.len(),
-                        view.scrap.len()
-                    );
-                }
-            }
-            Err(err) => {
-                eprintln!("Replay verification failed for {:?}: {}", path, err);
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
-
-    if benchmark_mode {
-        run_headless_benchmark(bench_ticks, bench_units);
-        return;
-    }
+    };
 
     let cfg = ServerConfig {
         bind_addr,
-        tick_interval: Duration::from_secs_f64(1.0 / (tick_hz as f64)),
-        max_matches,
-        empty_match_grace: Duration::from_secs(empty_match_grace_secs),
-        auto_start_when_full: auto_start,
-        default_lobby: LobbyConfigData {
-            map_seed,
-            team_count,
-            max_players,
-            ai_backfill,
-            ai_profile,
-            ..LobbyConfigData::default()
-        },
-        record_replay: replay_path.is_some(),
-        replay_output_path: replay_path.clone(),
+        tls,
+        max_matches: args.max_matches,
+        empty_match_grace: Duration::from_secs(args.empty_match_grace_secs),
+        record_replay: args.replay.is_some(),
+        replay_output_path: args.replay.clone(),
         ..ServerConfig::default()
     };
 
     let handle = match GameServer::spawn(cfg).await {
         Ok(h) => h,
         Err(err) => {
-            eprintln!("Failed to start Ochre Alert server on {}: {}", bind_addr, err);
+            eprintln!("Failed to start Ochre Alert server on {bind_addr}: {err}");
             std::process::exit(1);
         }
     };
 
     println!(
-        "Ochre Alert authoritative server listening on {} | proto=v{} | tick={}Hz | max_matches={} | empty_grace={}s | max_players={} | teams={} | parallel={}",
+        "Ochre Alert authoritative server listening on {} | proto=v{} | tls={} | tick={}Hz | max_matches={} | empty_grace={}s | parallel={}",
         handle.ws_url(),
         PROTOCOL_VERSION,
-        tick_hz,
-        max_matches,
-        empty_match_grace_secs,
-        max_players,
-        team_count,
+        handle.is_tls(),
+        SIM_TICK_HZ,
+        args.max_matches,
+        args.empty_match_grace_secs,
         rts_sim::PARALLEL_ENABLED,
     );
 
@@ -490,6 +280,266 @@ async fn main() {
         report.metrics.bytes_sent_total,
         report.metrics.reconnects_completed,
     );
+}
+
+fn run_replay(action: ReplayAction) {
+    match action {
+        ReplayAction::Verify { file } => run_replay_verify(&file, None),
+        ReplayAction::Scrub { file, tick } => run_replay_verify(&file, Some(tick)),
+        ReplayAction::ExtractCheckpoint { file, tick, out } => {
+            let reader = match ReplayReader::from_file(&file) {
+                Ok(r) => r,
+                Err(err) => {
+                    eprintln!("Failed to load replay {:?}: {}", file, err);
+                    std::process::exit(1);
+                }
+            };
+            match reader.extract_checkpoint_at(tick) {
+                Ok((actual_tick, cp_bytes)) => {
+                    let restored = match World::from_checkpoint_bytes(&cp_bytes) {
+                        Ok(w) => w,
+                        Err(err) => {
+                            eprintln!("Extracted checkpoint failed validation: {}", err);
+                            std::process::exit(1);
+                        }
+                    };
+                    if let Some(parent) = out.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                    }
+                    if let Err(err) = std::fs::write(&out, &cp_bytes) {
+                        eprintln!("Failed to write checkpoint {:?}: {}", out, err);
+                        std::process::exit(1);
+                    }
+                    println!(
+                        "Extracted Ochre Alert checkpoint: {:?} -> {:?} | tick={} | bytes={} | units={} | buildings={} | scrap={}",
+                        file,
+                        out,
+                        actual_tick,
+                        cp_bytes.len(),
+                        restored.units.len(),
+                        restored.buildings.len(),
+                        restored.scrap.len(),
+                    );
+                }
+                Err(err) => {
+                    eprintln!(
+                        "Failed to extract checkpoint at tick {} from {:?}: {}",
+                        tick, file, err
+                    );
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+}
+
+fn run_replay_verify(path: &PathBuf, scrub_tick: Option<u32>) {
+    match ReplayReader::from_file(path).and_then(|r| {
+        let summary = r.verify_integrity()?;
+        let scrubbed = if let Some(t) = scrub_tick {
+            Some(r.scrub_to_tick(t)?)
+        } else {
+            None
+        };
+        Ok((summary, scrubbed))
+    }) {
+        Ok((summary, scrubbed)) => {
+            println!(
+                "Ochre Alert replay verified: {:?} | seed={} | map={}x{} | keyframes={} | checkpoints={} | deltas={} | cmds={} | ticks={}..={} | final_units={} | final_bldgs={} | ended={}",
+                path,
+                summary.map_seed,
+                summary.map_width,
+                summary.map_height,
+                summary.keyframe_count,
+                summary.checkpoint_count,
+                summary.delta_count,
+                summary.command_count,
+                summary.first_tick,
+                summary.last_tick,
+                summary.final_unit_count,
+                summary.final_building_count,
+                summary.match_ended,
+            );
+            if let Some(view) = scrubbed {
+                println!(
+                    "  scrubbed tick={} | units={} | buildings={} | scrap={}",
+                    view.tick,
+                    view.units.len(),
+                    view.buildings.len(),
+                    view.scrap.len()
+                );
+            }
+        }
+        Err(err) => {
+            eprintln!("Replay verification failed for {:?}: {}", path, err);
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run_bugreport(action: BugreportAction) {
+    match action {
+        BugreportAction::Inspect {
+            file,
+            extract_screenshot,
+        } => {
+            let json = match std::fs::read_to_string(&file) {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("Failed to read bug report {:?}: {}", file, err);
+                    std::process::exit(1);
+                }
+            };
+            let bundle = match BugReportBundle::from_json(&json) {
+                Ok(b) => b,
+                Err(err) => {
+                    eprintln!("Invalid bug report {:?}: {}", file, err);
+                    std::process::exit(1);
+                }
+            };
+            match verify_bug_report_bundle(&bundle) {
+                Ok(v) => {
+                    let desc_display = if v.description.trim().is_empty() {
+                        "<none>"
+                    } else {
+                        v.description.trim()
+                    };
+                    let commit_display = v.git_commit.as_deref().unwrap_or("<unknown>");
+                    let screenshot_status = match &v.screenshot_png_bytes {
+                        Some(png) => format!("present ({} bytes)", png.len()),
+                        None => "none".to_string(),
+                    };
+
+                    println!("Description: {}", desc_display);
+                    println!(
+                        "Ochre Alert bug report verified: {:?} | commit={} | mode={} | seed={} | tick={} | units={} | buildings={} | scrap={} | wire_cmds={} | sim_cmds={} | replayed={} | server_replay={} | screenshot={} | recent_errors={}",
+                        file,
+                        commit_display,
+                        v.mode,
+                        v.map_seed,
+                        v.tick,
+                        v.unit_count,
+                        v.building_count,
+                        v.scrap_count,
+                        v.replay_command_count,
+                        v.replay_sim_command_count,
+                        v.replayed_from_initial,
+                        v.server_replay_verified,
+                        screenshot_status,
+                        v.recent_errors.len(),
+                    );
+
+                    if let Some(ref png_out) = extract_screenshot {
+                        match &v.screenshot_png_bytes {
+                            Some(png) => {
+                                if let Some(parent) = png_out.parent() {
+                                    if !parent.as_os_str().is_empty() {
+                                        let _ = std::fs::create_dir_all(parent);
+                                    }
+                                }
+                                if let Err(err) = std::fs::write(png_out, png) {
+                                    eprintln!(
+                                        "Failed to write extracted screenshot {:?}: {}",
+                                        png_out, err
+                                    );
+                                    std::process::exit(1);
+                                }
+                                println!(
+                                    "Extracted screenshot PNG: {:?} ({} bytes)",
+                                    png_out,
+                                    png.len()
+                                );
+                            }
+                            None => {
+                                eprintln!(
+                                    "No embedded screenshot_png_b64 in bug report {:?}",
+                                    file
+                                );
+                                std::process::exit(1);
+                            }
+                        }
+                    }
+
+                    if !v.recent_errors.is_empty() {
+                        println!("Recent client errors ({}):", v.recent_errors.len());
+                        for err_line in v.recent_errors.iter().take(10) {
+                            println!("  - {}", err_line);
+                        }
+                    }
+
+                    if !v.selected_entity_diagnostics.is_empty() {
+                        println!(
+                            "Selected entity diagnostics ({}):",
+                            v.selected_entity_diagnostics.len()
+                        );
+                        for line in &v.selected_entity_diagnostics {
+                            println!("  {}", line);
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Bug report verification failed for {:?}: {}", file, err);
+                    std::process::exit(1);
+                }
+            }
+        }
+        BugreportAction::Export { replay, tick, out } => {
+            let raw_bytes = match std::fs::read(&replay) {
+                Ok(b) => b,
+                Err(err) => {
+                    eprintln!("Failed to read replay {:?}: {}", replay, err);
+                    std::process::exit(1);
+                }
+            };
+            let reader = match ReplayReader::from_zstd_bytes(&raw_bytes) {
+                Ok(r) => r,
+                Err(err) => {
+                    eprintln!("Failed to decode replay {:?}: {}", replay, err);
+                    std::process::exit(1);
+                }
+            };
+            let bundle = match reader.export_bug_report_at(
+                tick,
+                Some(&raw_bytes),
+                serde_json::json!({ "source": "rts-server-cli" }),
+            ) {
+                Ok(b) => b,
+                Err(err) => {
+                    eprintln!(
+                        "Failed to export bug report at tick {} from {:?}: {}",
+                        tick, replay, err
+                    );
+                    std::process::exit(1);
+                }
+            };
+            let json = match bundle.to_json_pretty() {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("Failed to serialize bug report: {}", err);
+                    std::process::exit(1);
+                }
+            };
+            if let Some(parent) = out.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+            }
+            if let Err(err) = std::fs::write(&out, &json) {
+                eprintln!("Failed to write bug report {:?}: {}", out, err);
+                std::process::exit(1);
+            }
+            println!(
+                "Exported Ochre Alert bug report: {:?} -> {:?} | tick={} | bytes={} | cmds={}",
+                replay,
+                out,
+                bundle.tick,
+                json.len(),
+                bundle.replay_commands.len(),
+            );
+        }
+    }
 }
 
 fn run_headless_benchmark(ticks: u32, unit_count: usize) {
@@ -525,4 +575,184 @@ fn run_headless_benchmark(ticks: u32, unit_count: usize) {
         elapsed_ms,
         avg_ms,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn clap_cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn default_serve_and_explicit_serve_parse_cleanly() {
+        let cli = Cli::try_parse_from(["rts-server"]).expect("default serve parses");
+        assert!(cli.command.is_none());
+        assert_eq!(cli.serve.bind, "0.0.0.0");
+        assert_eq!(cli.serve.port, 8080);
+        assert_eq!(cli.serve.max_matches, DEFAULT_MAX_MATCHES);
+        assert_eq!(
+            cli.serve.empty_match_grace_secs,
+            DEFAULT_EMPTY_MATCH_GRACE_SECS
+        );
+        assert!(!cli.serve.no_tls);
+        assert!(resolve_tls_config(&cli.serve).is_err());
+
+        let cli_tls = Cli::try_parse_from([
+            "rts-server",
+            "serve",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "9443",
+            "--max-matches",
+            "4",
+            "--empty-match-grace-secs",
+            "120",
+            "--tls-cert",
+            "cert.pem",
+            "--tls-key",
+            "key.pem",
+            "--replay",
+            "out.oareplay",
+        ])
+        .expect("explicit serve with TLS parses");
+        match cli_tls.command {
+            Some(Command::Serve(args)) => {
+                assert_eq!(
+                    resolve_bind_addr(&args.bind, args.port).unwrap(),
+                    "127.0.0.1:9443".parse::<SocketAddr>().unwrap()
+                );
+                assert_eq!(args.max_matches, 4);
+                assert_eq!(args.empty_match_grace_secs, 120);
+                let tls = resolve_tls_config(&args)
+                    .expect("valid tls config")
+                    .expect("tls enabled");
+                assert_eq!(tls.cert_path, PathBuf::from("cert.pem"));
+                assert_eq!(tls.key_path, PathBuf::from("key.pem"));
+                assert_eq!(args.replay, Some(PathBuf::from("out.oareplay")));
+            }
+            other => panic!("expected Serve subcommand, got {other:?}"),
+        }
+
+        let cli_no_tls =
+            Cli::try_parse_from(["rts-server", "--no-tls", "--port", "18080"]).expect("no-tls");
+        assert!(cli_no_tls.serve.no_tls);
+        assert!(resolve_tls_config(&cli_no_tls.serve).unwrap().is_none());
+        assert_eq!(
+            resolve_bind_addr(&cli_no_tls.serve.bind, cli_no_tls.serve.port).unwrap(),
+            "0.0.0.0:18080".parse::<SocketAddr>().unwrap()
+        );
+    }
+
+    #[test]
+    fn obsolete_serve_flags_are_rejected() {
+        for bad_args in [
+            vec!["rts-server", "--players", "4"],
+            vec!["rts-server", "--max-players", "8"],
+            vec!["rts-server", "--teams", "2"],
+            vec!["rts-server", "--seed", "42"],
+            vec!["rts-server", "--auto-start"],
+            vec!["rts-server", "--ai-profile", "standard"],
+            vec!["rts-server", "--no-ai-backfill"],
+            vec!["rts-server", "--tick-hz", "20"],
+            vec![
+                "rts-server",
+                "serve",
+                "--no-tls",
+                "--tls-cert",
+                "cert.pem",
+            ],
+        ] {
+            assert!(
+                Cli::try_parse_from(&bad_args).is_err(),
+                "expected {:?} to be rejected",
+                bad_args
+            );
+        }
+    }
+
+    #[test]
+    fn replay_bugreport_and_benchmark_subcommands_parse() {
+        assert!(matches!(
+            Cli::try_parse_from(["rts-server", "replay", "verify", "a.oareplay"])
+                .unwrap()
+                .command,
+            Some(Command::Replay {
+                action: ReplayAction::Verify { .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["rts-server", "replay", "scrub", "a.oareplay", "--tick", "50"])
+                .unwrap()
+                .command,
+            Some(Command::Replay {
+                action: ReplayAction::Scrub { tick: 50, .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "rts-server",
+                "replay",
+                "extract-checkpoint",
+                "a.oareplay",
+                "--tick",
+                "50",
+                "--out",
+                "slice.oastate"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Replay {
+                action: ReplayAction::ExtractCheckpoint { tick: 50, .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "rts-server",
+                "bugreport",
+                "inspect",
+                "r.oabug.json",
+                "--extract-screenshot",
+                "shot.png"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Bugreport {
+                action: BugreportAction::Inspect {
+                    extract_screenshot: Some(_),
+                    ..
+                }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "rts-server",
+                "bugreport",
+                "export",
+                "a.oareplay",
+                "--tick",
+                "100",
+                "--out",
+                "r.oabug.json"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Bugreport {
+                action: BugreportAction::Export { tick: 100, .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["rts-server", "benchmark", "--ticks", "20", "--units", "500"])
+                .unwrap()
+                .command,
+            Some(Command::Benchmark(BenchmarkArgs {
+                ticks: 20,
+                units: 500
+            }))
+        ));
+    }
 }

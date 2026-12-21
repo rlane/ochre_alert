@@ -9,6 +9,8 @@
 //!   delta streaming, mid-match reconnection, and Zstd replay recording.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::File;
+use std::io::{self, BufReader};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
@@ -26,9 +28,11 @@ use rts_proto::{
 };
 use rts_sim::types::MapBiome;
 use rts_sim::World;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
+use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::replay::{ReplayHeader, ReplayRecorder};
@@ -50,11 +54,105 @@ pub const DEFAULT_MAX_MATCHES: u32 = 8;
 /// connected human disconnects so players can rejoin seamlessly (`5 minutes`).
 pub const DEFAULT_EMPTY_MATCH_GRACE_SECS: u64 = 300;
 
+/// TLS certificate chain and private key configuration for serving `wss://`.
+#[derive(Debug, Clone)]
+pub struct TlsConfig {
+    /// Path to a PEM-encoded certificate chain file.
+    pub cert_path: PathBuf,
+    /// Path to a PEM-encoded private key file (PKCS#8, PKCS#1 RSA, or SEC1 EC).
+    pub key_path: PathBuf,
+}
+
+/// Loads a PEM certificate chain and private key into a [`TlsAcceptor`] using the pure-Rust
+/// `ring` cryptographic provider.
+pub fn load_tls_acceptor(tls: &TlsConfig) -> io::Result<TlsAcceptor> {
+    let cert_file = File::open(&tls.cert_path).map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!(
+                "failed to open TLS certificate '{}': {err}",
+                tls.cert_path.display()
+            ),
+        )
+    })?;
+    let mut cert_reader = BufReader::new(cert_file);
+    let certs: Vec<_> = rustls_pemfile::certs(&mut cert_reader)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "failed to parse PEM certificates from '{}': {err}",
+                    tls.cert_path.display()
+                ),
+            )
+        })?;
+    if certs.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "no PEM certificates found in '{}'",
+                tls.cert_path.display()
+            ),
+        ));
+    }
+
+    let key_file = File::open(&tls.key_path).map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!(
+                "failed to open TLS private key '{}': {err}",
+                tls.key_path.display()
+            ),
+        )
+    })?;
+    let mut key_reader = BufReader::new(key_file);
+    let key = rustls_pemfile::private_key(&mut key_reader)
+        .map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "failed to parse PEM private key from '{}': {err}",
+                    tls.key_path.display()
+                ),
+            )
+        })?
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("no PEM private key found in '{}'", tls.key_path.display()),
+            )
+        })?;
+
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let server_config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("failed to configure TLS protocol versions: {err}"),
+            )
+        })?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid TLS certificate/key pair: {err}"),
+            )
+        })?;
+
+    Ok(TlsAcceptor::from(Arc::new(server_config)))
+}
+
 /// Configuration for spinning up an authoritative [`GameServer`].
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     /// TCP bind address (`127.0.0.1:0` binds an ephemeral OS port for tests/soak).
     pub bind_addr: SocketAddr,
+    /// Optional TLS configuration (`Some` serves encrypted `wss://`, `None` serves plain `ws://`).
+    pub tls: Option<TlsConfig>,
     /// Fixed simulation tick interval (default: 50 ms = 20 Hz; tunable for fast soak tests).
     pub tick_interval: Duration,
     /// Maximum concurrent open lobbies + active running matches (default: `8`).
@@ -85,6 +183,7 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             bind_addr: "127.0.0.1:8080".parse().expect("valid default bind addr"),
+            tls: None,
             tick_interval: Duration::from_millis(50),
             max_matches: DEFAULT_MAX_MATCHES,
             empty_match_grace: Duration::from_secs(DEFAULT_EMPTY_MATCH_GRACE_SECS),
@@ -164,6 +263,7 @@ type MatchWorldsMap = Arc<RwLock<BTreeMap<u32, Arc<RwLock<Option<World>>>>>>;
 /// Live handle to a running authoritative [`GameServer`].
 pub struct ServerHandle {
     addr: SocketAddr,
+    tls_enabled: bool,
     worlds: MatchWorldsMap,
     metrics: Arc<Mutex<ServerMetrics>>,
     replay_snapshot: Arc<Mutex<Option<Vec<u8>>>>,
@@ -177,9 +277,15 @@ impl ServerHandle {
         self.addr
     }
 
-    /// WebSocket URL (`ws://<addr>`).
+    /// Returns `true` if this server is serving TLS-encrypted `wss://` connections.
+    pub fn is_tls(&self) -> bool {
+        self.tls_enabled
+    }
+
+    /// WebSocket URL (`wss://<addr>` when TLS is enabled, `ws://<addr>` otherwise).
     pub fn ws_url(&self) -> String {
-        format!("ws://{}", self.addr)
+        let scheme = if self.tls_enabled { "wss" } else { "ws" };
+        format!("{scheme}://{}", self.addr)
     }
 
     /// Runs a read-only closure against the authoritative [`World`] of the legacy match (`0`),
@@ -258,6 +364,12 @@ pub struct GameServer;
 impl GameServer {
     /// Spawns a live authoritative WebSocket game server on the current Tokio runtime.
     pub async fn spawn(config: ServerConfig) -> std::io::Result<ServerHandle> {
+        let tls_acceptor = match config.tls.as_ref() {
+            Some(tls_cfg) => Some(load_tls_acceptor(tls_cfg)?),
+            None => None,
+        };
+        let tls_enabled = tls_acceptor.is_some();
+
         let listener = TcpListener::bind(config.bind_addr).await?;
         let addr = listener.local_addr()?;
 
@@ -281,7 +393,23 @@ impl GameServer {
                                 let conn_id = next_conn_id;
                                 next_conn_id = next_conn_id.wrapping_add(1).max(1);
                                 let tx = accept_tx.clone();
-                                tokio::spawn(handle_ws_connection(conn_id, stream, tx));
+                                let acceptor = tls_acceptor.clone();
+                                tokio::spawn(async move {
+                                    let _ = stream.set_nodelay(true);
+                                    match acceptor {
+                                        Some(tls) => match tls.accept(stream).await {
+                                            Ok(tls_stream) => {
+                                                handle_ws_connection(conn_id, tls_stream, tx).await;
+                                            }
+                                            Err(_) => {
+                                                // TLS handshake failed (e.g., plain ws:// probe); drop quietly.
+                                            }
+                                        },
+                                        None => {
+                                            handle_ws_connection(conn_id, stream, tx).await;
+                                        }
+                                    }
+                                });
                             }
                             Err(_) => break,
                         }
@@ -303,6 +431,7 @@ impl GameServer {
 
         Ok(ServerHandle {
             addr,
+            tls_enabled,
             worlds,
             metrics,
             replay_snapshot,
@@ -337,12 +466,13 @@ enum ControlEvent {
     Shutdown,
 }
 
-async fn handle_ws_connection(
+async fn handle_ws_connection<S>(
     conn_id: u64,
-    stream: TcpStream,
+    stream: S,
     inbound_tx: mpsc::UnboundedSender<InboundEvent>,
-) {
-    let _ = stream.set_nodelay(true);
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let Ok(ws_stream) = tokio_tungstenite::accept_async(stream).await else {
         return;
     };

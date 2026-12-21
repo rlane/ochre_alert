@@ -224,6 +224,7 @@ pub async fn run_soak_scenario_full(scenario: &SoakScenario) -> SoakRunFullOutpu
 
     let server_cfg = ServerConfig {
         bind_addr: "127.0.0.1:0".parse().expect("valid loopback addr"),
+        tls: None,
         tick_interval: scenario.tick_interval,
         max_matches: rts_server::DEFAULT_MAX_MATCHES,
         empty_match_grace: Duration::from_secs(rts_server::DEFAULT_EMPTY_MATCH_GRACE_SECS),

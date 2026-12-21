@@ -53,10 +53,39 @@ cd web && npm run dev
 
 **Authoritative multiplayer server (concurrent lobbies):**
 
+TLS (`wss://`) is enabled by default and requires PEM certificate chain (`--tls-cert`) and private key (`--tls-key`) files:
+
 ```bash
-cargo run --release -p rts-server -- --port 8080 --max-matches 8
+# Production / TLS (wss://, default)
+cargo run --release -p rts-server -- serve \
+  --tls-cert /path/to/fullchain.pem \
+  --tls-key /path/to/privkey.pem \
+  --bind 0.0.0.0 --port 8080 --max-matches 8
+
+# Local development / automated tests (explicit plain ws:// opt-out)
+cargo run --release -p rts-server -- serve --no-tls --port 8080 --max-matches 8
+```
+
+`rts-server` also provides subcommands for replay, bug report, and benchmark workflows (`serve` is the default when omitted):
+
+```bash
+# Replay verification, scrubbing, and checkpoint extraction
+rts-server replay verify match.oareplay
+rts-server replay scrub match.oareplay --tick 200
+rts-server replay extract-checkpoint match.oareplay --tick 200 --out slice.oastate
+
+# Bug report inspection and export
+rts-server bugreport inspect report.oabug.json [--extract-screenshot live.png]
+rts-server bugreport export match.oareplay --tick 200 --out report.oabug.json
+
+# Headless simulation benchmark
+rts-server benchmark --ticks 40 --units 2000
 ```
 
 ## Design Documentation
 
 See [`DESIGN.md`](DESIGN.md) for full unit/building mechanics, economy, map tiers, networking, AI profiles, and architecture details.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).

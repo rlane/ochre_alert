@@ -8,7 +8,7 @@ All multi-byte integers and floats are **little-endian** (matching x86_64, ARM64
 
 ## 1. Framing & Versioning
 
-- **Transport:** Binary WebSocket messages (RFC 6455 opcode `0x02`). Each WebSocket binary frame contains **exactly one** protocol packet.
+- **Transport:** Binary WebSocket messages (RFC 6455 opcode `0x02`) served over **TLS (`wss://`) by default** via `rustls`/`tokio-rustls` (`rts-server serve --tls-cert <cert.pem> --tls-key <key.pem>`). Plain unencrypted `ws://` requires an explicit `--no-tls` opt-out for local development or automated tests. Each WebSocket binary frame contains **exactly one** protocol packet.
 - **Stream / Replay Framing:** When written to files or byte streams (e.g., Zstd replays), packets are prefixed with a `u32` LE byte length.
 - **Packet Envelope:**
   - Byte `0`: `opcode: u8`
@@ -441,7 +441,7 @@ Recorded by `rts-server` as a Zstd-compressed binary stream:
 
 ## 9. Canonical Bug Report Bundle (`.oabug.json` v1)
 
-Defined in `crates/rts-proto/src/bug_report.rs` (`BugReportBundle`, pure Rust & `wasm32`-clean) so browser WASM (`F9` pause + description dialog), `rts-server` (`--export-bug-report` / `--inspect-bug-report [--extract-screenshot <out.png>]`), and developer/agent tooling share one backwards-compatible self-contained JSON format:
+Defined in `crates/rts-proto/src/bug_report.rs` (`BugReportBundle`, pure Rust & `wasm32`-clean) so browser WASM (`F9` pause + description dialog), `rts-server` (`bugreport export` / `bugreport inspect [--extract-screenshot <out.png>]`), and developer/agent tooling share one backwards-compatible self-contained JSON format:
 
 - `format`: `"ochre-alert-bug-report"`
 - `version`: `1`

@@ -14,6 +14,6 @@ pub use replay::{
     REPLAY_MAGIC,
 };
 pub use server::{
-    GameServer, ServerConfig, ServerHandle, ServerMetrics, ServerShutdownReport,
-    DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES,
+    load_tls_acceptor, GameServer, ServerConfig, ServerHandle, ServerMetrics, ServerShutdownReport,
+    TlsConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES,
 };
