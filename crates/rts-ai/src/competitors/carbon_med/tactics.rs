@@ -402,12 +402,13 @@ impl TacticalMemory {
             let stuck_at_site = dt_build > 110
                 && eng.is_some_and(|e| dist_sq(e.x, e.z, pb.x, pb.z) < 6.5 * 6.5);
             let timed_out = dt_build > 680 || stuck_at_site;
+            let site_blocked = !super::planner::is_valid_build_site(obs, pb.kind, pb.x, pb.z);
             if foundation_spawned {
                 self.pending_build = None;
                 self.build_retry_count = 0;
                 self.failed_build_sites.clear();
-            } else if eng.is_none() || idle_failed || timed_out {
-                if idle_failed || timed_out {
+            } else if eng.is_none() || idle_failed || timed_out || site_blocked {
+                if idle_failed || timed_out || site_blocked {
                     if self.failed_build_sites.len() >= 32 {
                         self.failed_build_sites.remove(0);
                     }
@@ -2078,15 +2079,17 @@ pub fn micro_infantry(
             continue;
         }
 
-        let on_forest = is_forest_tile(obs, inf.x, inf.z);
         let d_home2 = dist_sq(inf.x, inf.z, home_x, home_z);
         let near_own_half = d_home2 < 56.0 * 56.0;
         // Only fortify on the forward/lateral side of home so our rear-tucked Factory sites stay 100% clear!
         let forward_dot =
             (inf.x - home_x) * (opp_x - home_x) + (inf.z - home_z) * (opp_z - home_z);
         let not_in_rear_build_zone = forward_dot >= -25.0 || d_home2 > 18.0 * 18.0;
-        // Tanks move at 5.4 t/s and Fortify dig-in takes 3.5s (18.9 tiles!) -> trigger anti-crush at 16.8t!
-        let tank_closing = !on_forest && nearest_tank_d2.is_some_and(|d2| d2 < 16.8 * 16.8);
+        // Anti-armor & Anti-air Fortify: fortified Infantry unlock Bazookas vs Tanks & Helicopters!
+        let tank_closing = nearest_tank_d2.is_some_and(|d2| d2 < 16.8 * 16.8);
+        let heli_closing = obs.enemy_units.iter().any(|e| {
+            e.kind == UnitKind::Helicopter && dist_sq(inf.x, inf.z, e.x, e.z) <= 14.5 * 14.5
+        });
         let defending_engage = !is_attacker
             && near_own_half
             && not_in_rear_build_zone
@@ -2106,6 +2109,7 @@ pub fn micro_infantry(
             && !inf.is_moving();
 
         if (tank_closing
+            || heli_closing
             || proactive_rush_wall
             || ((defending_engage || defensive_ring_hold) && fortified_count < max_fortified))
             && mem.needs_fortify_order(inf, true, obs.tick)
@@ -3912,13 +3916,6 @@ fn siege_arc_point(
     let raw_x = (bx + base_ang.cos() * standoff).clamp(6.0, max_x);
     let raw_z = (bz + base_ang.sin() * standoff).clamp(6.0, max_z);
     obs.find_nearest_fair_passable(nav_kind, raw_x, raw_z, 8)
-}
-
-#[inline]
-fn is_forest_tile(obs: &BotObservation<'_>, x: f32, z: f32) -> bool {
-    let ix = (x.floor() as i32).clamp(0, obs.map_width as i32 - 1) as u32;
-    let iz = (z.floor() as i32).clamp(0, obs.map_height as i32 - 1) as u32;
-    obs.terrain.cell_at(ix, iz) == TerrainCell::Forest
 }
 
 /// Home-anchored symmetric FoW frontier sweep across our own half of the map (`flank_pref` = `+1`

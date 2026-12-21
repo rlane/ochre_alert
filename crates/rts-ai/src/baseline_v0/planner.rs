@@ -43,20 +43,7 @@ pub fn desired_next_building(
         }
     }
 
-    let has_many_allies = obs.ally_units.len() + obs.ally_buildings.len() >= 3;
-    // In large team games, balance opening roles per team (~37.5% Barracks, ~37.5% Factory, ~25% Helipad)
-    // using the per-team slot index so 2-team (16v16) and 4-team (8v8v8v8 / 4v4v4v4) teams stay symmetric.
-    let role_slot = (obs.player_id / obs.team_count.max(1)) % 8;
-    let fast_factory_role = has_many_allies && allow_full_tech && matches!(role_slot, 1 | 4 | 7);
-    let fast_helipad_role = has_many_allies && allow_full_tech && matches!(role_slot, 2 | 5);
-
-    // 1. Opening structure: standard Barracks first, with team-role Factory/Helipad specialists in large team games
-    if fast_factory_role && factories == 0 {
-        return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
-    }
-    if fast_helipad_role && helipads == 0 {
-        return Some((BuildingKind::Helipad, BuildingKind::Helipad.credit_cost() as f32));
-    }
+    // 1. Opening structure: every player opens Barracks first, then expands to T2 via `focus`.
     if barracks == 0 {
         return Some((BuildingKind::Barracks, BuildingKind::Barracks.credit_cost() as f32));
     }
@@ -174,6 +161,7 @@ pub fn is_valid_build_site(
         && check_list(&obs.ally_buildings)
         && check_list(&obs.enemy_buildings)
         && check_list(&obs.civilian_buildings)
+        && check_list(&obs.oil_derricks)
 }
 
 /// Deterministic spiral search for a valid build site near `(anchor_x, anchor_z)`.
@@ -189,7 +177,7 @@ pub fn find_build_site(
     let base_angle = ((player_id as f32) * 1.618 + (attempt_offset as f32) * 0.93) % std::f32::consts::TAU;
 
     // Try expanding rings from 3 tiles out to 46 tiles out
-    for ring in 1..=14 {
+    for ring in 1..=18 {
         let radius = (ring as f32) * 3.3;
         let samples = (8 + ring * 2).min(24);
         for s in 0..samples {

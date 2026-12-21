@@ -518,8 +518,20 @@ pub fn micro_infantry(
             continue;
         }
 
-        // Anti-crush emergency fortify if an enemy Tank is bearing down within 9 tiles!
-        let tank_closing = nearest_tank_d2.is_some_and(|d2| d2 < 9.0 * 9.0);
+        // Anti-armor & Anti-air fortify (fortified Infantry unlock Bazookas vs Tanks & Helicopters!)
+        let nearest_heli_d2 = obs
+            .enemy_units
+            .iter()
+            .filter(|e| e.kind == UnitKind::Helicopter)
+            .map(|e| dist_sq(inf.x, inf.z, e.x, e.z))
+            .min_by(f32::total_cmp);
+        let tank_closing = nearest_tank_d2.is_some_and(|d2| d2 < 14.0 * 14.0);
+        let heli_closing = nearest_heli_d2.is_some_and(|d2| d2 <= 14.5 * 14.5);
+        if tank_closing || heli_closing {
+            fortify_on.push(inf.id);
+            fortified_count += 1;
+            continue;
+        }
         // Tactical frontline fortify when defending (don't stall an active assault wave!)
         let frontline_hold = !is_attacker
             && nearest_enemy_d2.is_some_and(|d2| (9.0 * 9.0..=21.0 * 21.0).contains(&d2));
@@ -531,7 +543,7 @@ pub fn micro_infantry(
             && dist_sq(inf.x, inf.z, home_x, home_z) < 42.0 * 42.0
             && !inf.is_moving();
 
-        if (tank_closing || frontline_hold || guard_fortify) && fortified_count < max_fortified {
+        if (frontline_hold || guard_fortify) && fortified_count < max_fortified {
             fortify_on.push(inf.id);
             fortified_count += 1;
             continue;

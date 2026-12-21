@@ -1497,9 +1497,12 @@ pub fn micro_infantry(
             continue;
         }
 
-        // Anti-crush emergency fortify if an enemy Tank is closing!
+        // Anti-armor & Anti-air emergency fortify: fortified Infantry unlock Bazookas vs Tanks & Helicopters!
         let tank_closing = nearest_tank_d2.is_some_and(|d2| d2 < 14.5 * 14.5);
-        if tank_closing {
+        let heli_closing = obs.enemy_units.iter().any(|e| {
+            e.kind == UnitKind::Helicopter && dist_sq(inf.x, inf.z, e.x, e.z) <= 14.5 * 14.5
+        });
+        if tank_closing || heli_closing {
             fortify_urgent.push(inf.id);
             fortified_count += 1;
             continue;

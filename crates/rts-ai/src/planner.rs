@@ -46,19 +46,10 @@ pub fn desired_next_building(
     }
 
     let has_many_allies = obs.ally_units.len() + obs.ally_buildings.len() >= 3;
-    // In large team games, balance opening roles per team (~37.5% Barracks, ~37.5% Factory, ~25% Helipad)
-    // using the per-team slot index so 2-team (16v16) and 4-team (8v8v8v8 / 4v4v4v4) teams stay symmetric.
-    let role_slot = (obs.player_id / obs.team_count.max(1)) % 8;
-    let fast_factory_role = has_many_allies && allow_full_tech && matches!(role_slot, 1 | 4 | 7);
-    let fast_helipad_role = has_many_allies && allow_full_tech && matches!(role_slot, 2 | 5);
 
-    // 1. Opening structure: standard Barracks first, with team-role Factory/Helipad specialists in large team games
-    if fast_factory_role && factories == 0 {
-        return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
-    }
-    if fast_helipad_role && helipads == 0 {
-        return Some((BuildingKind::Helipad, BuildingKind::Helipad.credit_cost() as f32));
-    }
+    // 1. Opening structure: EVERY player opens Barracks first (immediately affordable with starting
+    //    credits so large 8v8v8v8 / 16v16 teams never sit idle waiting 50-70s for T2 credits).
+    //    Team T2 specialization (Factory vs Helipad) naturally balances via `focus` once Barracks is up.
     if barracks == 0 {
         return Some((BuildingKind::Barracks, BuildingKind::Barracks.credit_cost() as f32));
     }
@@ -227,8 +218,8 @@ pub fn find_build_site(
         ((player_id as f32) * 1.618 + (attempt_offset as f32) * 0.93) % std::f32::consts::TAU
     };
 
-    // Try expanding rings from 3 tiles out to 46 tiles out
-    for ring in 1..=14 {
+    // Try expanding rings from 3 tiles out to ~59 tiles out (covers dense 8v8v8v8 / 16v16 base corners)
+    for ring in 1..=18 {
         let radius = (ring as f32) * 3.3;
         let samples = (8 + ring * 2).min(24);
         for s in 0..samples {
@@ -315,6 +306,7 @@ pub fn plan_production(
     });
 
     // Reserve credits for Factory/Helipad expansion once we have basic early defense
+    let has_many_allies = obs.ally_units.len() + obs.ally_buildings.len() >= 3;
     let small_map = obs.map_width.min(obs.map_height) <= 210;
     let enemy_air_threat = obs
         .enemy_units
@@ -323,7 +315,12 @@ pub fn plan_production(
     let saving_for_tech =
         if let Some((next_bldg, _)) = desired_next_building(obs, focus, allow_heavy_production, genome)
         {
-            let min_inf_needed = if genome.strategy_version >= 3 {
+            let min_inf_needed = if has_many_allies {
+                // In large team games (4v4+/8v8v8v8/16v16), teammates share early Infantry
+                // screening across 4-16 Barracks, so transition to Factory/Helipad after 2 Infantry
+                // instead of endlessly re-spending credits on Infantry as frontline scouts trade.
+                2
+            } else if genome.strategy_version >= 3 {
                 // Fast-Factory discipline: 4-5 fortified defending Infantry hold early pressure
                 // while getting Factory ~50-90s faster!
                 if small_map {
@@ -338,8 +335,8 @@ pub fn plan_production(
             };
             let have_min_defense =
                 inf_count >= min_inf_needed && eng_count >= genome.tech_save_min_eng;
-            // Once already banked >= 600-700 cr toward T2, lock in savings so losing 1 scout doesn't
-            // cause Barracks to blow the entire Factory bank on Infantry!
+            // Once already banked >= 600-700 cr toward T2 (or >= 350 cr in large teams), lock in
+            // savings so losing 1 scout doesn't cause Barracks to blow the entire Factory/Helipad bank!
             let lock_thresh = if genome.strategy_version >= 3 {
                 650.0
             } else if genome.strategy_version >= 2 && small_map {
@@ -347,12 +344,13 @@ pub fn plan_production(
             } else {
                 700.0
             };
-            let locked_in = genome.strategy_version >= 1
-                && budget >= lock_thresh
-                && eng_count >= 1
-                && (genome.strategy_version < 2
-                    || (genome.strategy_version >= 3 && inf_count >= 2)
-                    || inf_count >= 3);
+            let locked_in = (has_many_allies && budget >= 350.0 && eng_count >= 1)
+                || (genome.strategy_version >= 1
+                    && budget >= lock_thresh
+                    && eng_count >= 1
+                    && (genome.strategy_version < 2
+                        || (genome.strategy_version >= 3 && inf_count >= 2)
+                        || inf_count >= 3));
             if next_bldg != BuildingKind::Barracks && (have_min_defense || locked_in) && !under_attack
             {
                 next_bldg.credit_cost() as f32

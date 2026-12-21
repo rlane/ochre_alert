@@ -203,6 +203,10 @@ fn default_ai_profile() -> String {
     "standard".to_string()
 }
 
+fn default_match_team_count() -> u8 {
+    2
+}
+
 /// Lobby match settings shared between `LobbyConfig` and `LobbyState`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LobbyConfigData {
@@ -2342,6 +2346,10 @@ pub enum ServerMessage {
         reconnect_token: u64,
         unit_cap: u16,
         roster: Vec<PlayerRosterEntry>,
+        /// Number of teams in the match (`2..=MAX_TEAMS`). Encoded as a backwards-compatible
+        /// trailing byte after `roster`; legacy frames infer from `roster` max `team_id + 1`.
+        #[serde(default = "default_match_team_count")]
+        team_count: u8,
     },
     FullBaselineSnapshot(Box<FullBaselineSnapshot>),
     DeltaSnapshot(Box<DeltaSnapshot>),
@@ -2422,6 +2430,7 @@ impl ServerMessage {
                 reconnect_token,
                 unit_cap,
                 roster,
+                team_count,
             } => {
                 w.write_u8(OP_S_MATCH_START);
                 w.write_u64(*map_seed);
@@ -2438,6 +2447,7 @@ impl ServerMessage {
                 for entry in &roster[..len] {
                     entry.encode(&mut w);
                 }
+                w.write_u8((*team_count).clamp(2, rts_sim::MAX_TEAMS as u8));
             }
             Self::FullBaselineSnapshot(snap) => {
                 w.write_u8(OP_S_FULL_BASELINE);
@@ -2568,6 +2578,17 @@ impl ServerMessage {
                 for _ in 0..len {
                     roster.push(PlayerRosterEntry::decode(&mut r)?);
                 }
+                let team_count = if r.remaining() > 0 {
+                    r.read_u8()?.clamp(2, rts_sim::MAX_TEAMS as u8)
+                } else {
+                    roster
+                        .iter()
+                        .map(|e| e.team_id)
+                        .max()
+                        .unwrap_or(1)
+                        .saturating_add(1)
+                        .clamp(2, rts_sim::MAX_TEAMS as u8)
+                };
                 Self::MatchStart {
                     map_seed,
                     map_width,
@@ -2579,6 +2600,7 @@ impl ServerMessage {
                     reconnect_token,
                     unit_cap,
                     roster,
+                    team_count,
                 }
             }
             OP_S_FULL_BASELINE => {

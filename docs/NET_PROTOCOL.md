@@ -207,6 +207,7 @@ Sent on match start, spectator join, and mid-match reconnect before `FullBaselin
 | `reconnect_token` | `u64` | Secret session token used in `JoinLobby` to reconnect mid-match |
 | `unit_cap` | `u16` | Effective per-player unit cap |
 | `roster` | `Vec<PlayerRosterEntry>` | `u8` count of `(player_id: u8, team_id: u8, is_ai: bool, name: ShortString)` |
+| `team_count` | `u8` *(optional trailing)* | Authoritative number of teams (`2..=32`, e.g. `2` for 1v1..16v16, `4` for 4v4v4v4 / 8v8v8v8) used for deterministic map/terrain generation. Omitted in legacy frames → inferred from `max(roster.team_id) + 1` (clamped `>= 2`). |
 
 ### `0x83 FullBaselineSnapshot`
 Sent once on match start, on mid-match reconnect, on spectator view switch, or if a client falls past the server's delta history window. Strictly filtered to `viewer_team`'s Fog of War.

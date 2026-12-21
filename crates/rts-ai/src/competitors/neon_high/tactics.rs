@@ -1123,10 +1123,13 @@ pub fn micro_infantry(
             continue;
         }
 
-        // 2a. Emergency anti-crush Fortify if enemy Tank is bearing down!
+        // 2a. Emergency anti-armor & anti-air Fortify: fortified Infantry unlock Bazookas!
         //     Dig-in takes 3.5s and Tanks move 5.4 t/s (~18.9 tiles) -> trigger at 17.5 tiles!
         let tank_closing = nearest_tank_d2.is_some_and(|d2| d2 < 17.5 * 17.5);
-        if tank_closing && fortified_count < max_fortified + 2 {
+        let heli_closing = obs.enemy_units.iter().any(|e| {
+            e.kind == UnitKind::Helicopter && dist_sq(inf.x, inf.z, e.x, e.z) <= 14.5 * 14.5
+        });
+        if tank_closing || heli_closing {
             fortify_urgent.push(inf.id);
             fortified_count += 1;
             continue;

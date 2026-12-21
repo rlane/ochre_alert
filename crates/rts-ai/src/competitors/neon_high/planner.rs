@@ -52,13 +52,7 @@ pub fn desired_next_building(
     let is_large_team = ally_entities >= 14;
     let role_slot = (obs.player_id / obs.team_count.max(1)) % 8;
 
-    // 1. Opening structure: always Barracks first in 1v1/2v2; balanced roles in 4v4+/16v16
-    if is_large_team && allow_full_tech && matches!(role_slot, 1 | 4 | 7) && factories == 0 {
-        return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
-    }
-    if is_large_team && allow_full_tech && matches!(role_slot, 2 | 5) && helipads == 0 {
-        return Some((BuildingKind::Helipad, BuildingKind::Helipad.credit_cost() as f32));
-    }
+    // 1. Opening structure: every player opens Barracks first; large teams specialize T2 via focus.
     if barracks == 0 {
         return Some((BuildingKind::Barracks, BuildingKind::Barracks.credit_cost() as f32));
     }

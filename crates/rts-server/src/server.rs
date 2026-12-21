@@ -1407,6 +1407,7 @@ impl ServerCore {
             reconnect_token,
             unit_cap,
             roster: self.build_roster(),
+            team_count,
         }
     }
 

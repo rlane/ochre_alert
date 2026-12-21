@@ -190,16 +190,16 @@ async fn main() -> ExitCode {
     } else if quick {
         vec![
             SoakScenario::realtime_20hz_reconnect(101),
-            SoakScenario::match_16v16("32p-16v16-seed42", 42, 3800),
-            SoakScenario::match_8v8v8v8("32p-8v8v8v8-seed77", 77, 3800),
+            SoakScenario::match_16v16("32p-16v16-seed42", 42, 10000),
+            SoakScenario::match_8v8v8v8("32p-8v8v8v8-seed77", 77, 10000),
         ]
     } else {
         vec![
             SoakScenario::realtime_20hz_reconnect(101),
-            SoakScenario::match_16v16("32p-16v16-seed42", 42, 3800),
-            SoakScenario::match_16v16("32p-16v16-seed2025", 2025, 3800),
-            SoakScenario::match_8v8v8v8("32p-8v8v8v8-seed77", 77, 3800),
-            SoakScenario::match_8v8v8v8("32p-8v8v8v8-seed909", 909, 3800),
+            SoakScenario::match_16v16("32p-16v16-seed42", 42, 10000),
+            SoakScenario::match_16v16("32p-16v16-seed2025", 2025, 10000),
+            SoakScenario::match_8v8v8v8("32p-8v8v8v8-seed77", 77, 10000),
+            SoakScenario::match_8v8v8v8("32p-8v8v8v8-seed909", 909, 10000),
             SoakScenario::match_32p_to_victory(314),
         ]
     };

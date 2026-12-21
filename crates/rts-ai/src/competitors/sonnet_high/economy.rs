@@ -137,7 +137,7 @@ impl Economy {
         } else {
             toward + std::f32::consts::PI
         };
-        for ring in 1..14 {
+        for ring in 1..19 {
             let r = 3.0 + ring as f32 * 3.0;
             for step in 0..20 {
                 let turn = ((step + 1) / 2) as f32 * if step % 2 == 0 { 1.0 } else { -1.0 };

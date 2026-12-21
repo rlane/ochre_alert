@@ -70,10 +70,11 @@ impl TacticalMemory {
                 b.kind == pb.kind && dist_sq(b.x, b.z, pb.x, pb.z) < 9.0 * 9.0
             });
             let timed_out = obs.tick.saturating_sub(pb.issued_tick) > 220;
+            let site_blocked = !crate::planner::is_valid_build_site(obs, pb.kind, pb.x, pb.z);
             if foundation_spawned {
                 self.pending_build = None;
                 self.build_retry_count = 0;
-            } else if !eng_alive || timed_out {
+            } else if !eng_alive || timed_out || site_blocked {
                 self.pending_build = None;
                 self.build_retry_count = self.build_retry_count.wrapping_add(1);
             }
@@ -487,10 +488,16 @@ pub fn micro_engineers(
         }
 
         // 2c. Capture visible neutral/enemy Oil Derricks (+1 credit/s team-wide!) with spare or
-        //     post-opening Engineers, cooperating with teammates already capturing the same Derrick.
-        let can_capture_derrick = eng_idx >= 1
+        //     post-opening Engineers, cooperating with teammates already capturing the same Derrick
+        //     (unless high-value scrap wreckage is much closer nearby!).
+        let has_close_scrap = obs
+            .visible_scrap
+            .iter()
+            .any(|s| !claimed_scrap.contains(&s.id) && dist_sq(eng.x, eng.z, s.x, s.z) < 42.0 * 42.0);
+        let can_capture_derrick = (eng_idx >= 1
             || (!obs.my_buildings.is_empty()
-                && desired_next_building(obs, focus, allow_full_tech, genome).is_none());
+                && desired_next_building(obs, focus, allow_full_tech, genome).is_none()))
+            && !has_close_scrap;
         if can_capture_derrick {
             let best_derrick = obs
                 .oil_derricks
@@ -713,11 +720,17 @@ pub fn micro_infantry(
 
     for inf in &infantry {
         let is_attacker = mem.is_attacker(inf.id);
-        // Check nearest enemy Tank & nearest any enemy
+        // Check nearest enemy Tank, Helicopter & nearest any enemy
         let nearest_tank_d2 = obs
             .enemy_units
             .iter()
             .filter(|e| e.kind == UnitKind::Tank)
+            .map(|e| dist_sq(inf.x, inf.z, e.x, e.z))
+            .min_by(f32::total_cmp);
+        let nearest_heli_d2 = obs
+            .enemy_units
+            .iter()
+            .filter(|e| e.kind == UnitKind::Helicopter)
             .map(|e| dist_sq(inf.x, inf.z, e.x, e.z))
             .min_by(f32::total_cmp);
         let nearest_enemy_d2 = obs
@@ -726,12 +739,16 @@ pub fn micro_infantry(
             .map(|e| dist_sq(inf.x, inf.z, e.x, e.z))
             .min_by(f32::total_cmp);
 
-        // 1. Fortify / Unfortify logic
+        // 1. Fortify / Unfortify logic (fortified Infantry unlock anti-armor / anti-air Bazookas!)
         if inf.is_fortified() || inf.is_fortifying() {
-            // Unfortify if coast is clear (no enemy within 30 tiles) and we're part of a wave or safe
+            // Stay fortified while an enemy unit is within 30 tiles or a sieged enemy building is in Bazooka range
             let enemy_nearby = nearest_enemy_d2.is_some_and(|d2| d2 < 30.0 * 30.0);
+            let bldg_in_bazooka_range = obs.enemy_buildings.iter().any(|b| {
+                b.kind.is_production() && dist_sq(inf.x, inf.z, b.x, b.z) < 14.0 * 14.0
+            });
             let near_home = dist_sq(inf.x, inf.z, home_x, home_z) < 28.0 * 28.0;
-            let should_advance = !enemy_nearby && (is_attacker || !near_home || infantry.len() >= 5);
+            let should_advance =
+                !enemy_nearby && !bldg_in_bazooka_range && (is_attacker || !near_home || infantry.len() >= 5);
             if should_advance && !inf.is_fortifying() {
                 fortify_off.push(inf.id);
                 fortified_count = fortified_count.saturating_sub(1);
@@ -739,13 +756,18 @@ pub fn micro_infantry(
             continue;
         }
 
-        // Anti-crush emergency fortify if an enemy Tank is bearing down!
-        // In large team games, keep two-thirds of active assault Infantry mobile for Bazooka
-        // flanking while defenders and 1v1 squads always dig in.
+        // Anti-armor & Anti-air Fortify: only fortified (or garrisoned) Infantry can fire Bazookas,
+        // so dig in cleanly whenever an enemy Tank or Helicopter is in engagement range!
         let ft_r2 = genome.inf_fortify_tank_dist * genome.inf_fortify_tank_dist;
         let large_team = obs.ally_units.len() + obs.ally_buildings.len() >= 3;
-        let allow_anti_crush_fortify = !large_team || !is_attacker || inf.id.is_multiple_of(3);
-        let tank_closing = allow_anti_crush_fortify && nearest_tank_d2.is_some_and(|d2| d2 < ft_r2);
+        let tank_closing = nearest_tank_d2.is_some_and(|d2| d2 < ft_r2.max(14.5 * 14.5));
+        let heli_in_bazooka_range = nearest_heli_d2.is_some_and(|d2| d2 <= 14.5 * 14.5);
+        // Urgent Bazooka deployment against Tanks/Helicopters bypasses conservative idle cap
+        if tank_closing || heli_in_bazooka_range {
+            fortify_on.push(inf.id);
+            fortified_count += 1;
+            continue;
+        }
         // Tactical frontline fortify when defending (don't stall an active assault wave!)
         let frontline_hold = !is_attacker
             && nearest_enemy_d2.is_some_and(|d2| (9.0 * 9.0..=21.0 * 21.0).contains(&d2));
@@ -757,7 +779,7 @@ pub fn micro_infantry(
             && dist_sq(inf.x, inf.z, home_x, home_z) < 42.0 * 42.0
             && !inf.is_moving();
 
-        if (tank_closing || frontline_hold || guard_fortify) && fortified_count < max_fortified {
+        if (frontline_hold || guard_fortify) && fortified_count < max_fortified {
             fortify_on.push(inf.id);
             fortified_count += 1;
             continue;
@@ -805,7 +827,7 @@ pub fn micro_infantry(
             }
         }
 
-        // 2a. Anti-Air focus-fire: Infantry rifles deal 44.4 DPS vs Helicopters!
+        // 2a. Anti-Air close-in: move within Bazooka range of nearby Helicopters so we can fortify & fire!
         if genome.strategy_version >= 2 {
             if let Some(heli_target) = obs
                 .enemy_units
@@ -1573,14 +1595,19 @@ pub fn micro_helicopters(
             });
 
         if let Some(target) = high_value_target {
-            let aa_near = genome.strategy_version >= 2
+            // Only back off from fortified/garrisoned Infantry within Bazooka reach (13.0t):
+            // unfortified Infantry cannot fire Bazookas or rifles at Helicopters, and once outside
+            // 14.5t standoff we issue AttackEntity so the Helicopter aligns its nose to fire rockets!
+            let aa_too_close = genome.strategy_version >= 2
                 && !target.kind.is_air()
                 && heli.rocket_count > 0
                 && obs.enemy_units.iter().any(|e| {
-                    e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, target.x, target.z) < 15.0 * 15.0
+                    e.kind == UnitKind::Infantry
+                        && (e.is_fortified() || e.is_fortifying() || e.is_garrisoned())
+                        && dist_sq(e.x, e.z, heli.x, heli.z) < 14.5 * 14.5
                 });
-            if aa_near {
-                // Hover at 18.5-tile rocket standoff (outside 16-tile Infantry rifle range!)
+            if aa_too_close {
+                // Pull back to 18.5-tile rocket standoff (outside 13-tile fortified Bazooka range!)
                 let dx = home_x - target.x;
                 let dz = home_z - target.z;
                 let d = (dx * dx + dz * dz).sqrt().max(1.0);

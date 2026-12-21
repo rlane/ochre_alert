@@ -1412,16 +1412,17 @@ pub fn micro_infantry(
             continue;
         }
 
-        // Anti-crush emergency fortify: 18.5t for defenders (3.5s dig-in vs 5.4 t/s Tank),
-        // tighter 12.5t for attackers so mid-push Infantry don't freeze behind marching Tanks!
-        let tank_closing_crit = !in_forest
-            && nearest_tank_d2.is_some_and(|d2| {
-                if is_attacker {
-                    d2 < 12.5 * 12.5
-                } else {
-                    d2 < 18.5 * 18.5
-                }
-            });
+        // Anti-armor & Anti-air emergency fortify: fortified Infantry unlock Bazookas vs Tanks & Helicopters!
+        let tank_closing_crit = nearest_tank_d2.is_some_and(|d2| {
+            if is_attacker {
+                d2 < 14.5 * 14.5
+            } else {
+                d2 < 18.5 * 18.5
+            }
+        });
+        let heli_in_bazooka_range = obs.enemy_units.iter().any(|e| {
+            e.kind == UnitKind::Helicopter && dist_sq(inf.x, inf.z, e.x, e.z) <= 14.5 * 14.5
+        });
         let tank_closing_def = !is_attacker && nearest_tank_d2.is_some_and(|d2| d2 < 21.5 * 21.5);
         let frontline_hold = !is_attacker
             && nearest_ground_d2.is_some_and(|d2| d2 <= 22.0 * 22.0);
@@ -1432,7 +1433,7 @@ pub fn micro_infantry(
             && dist_sq(inf.x, inf.z, home_x, home_z) <= 42.0 * 42.0
             && (in_forest || defending_pressure || fortified_count < 3);
 
-        if tank_closing_crit {
+        if tank_closing_crit || heli_in_bazooka_range {
             fortify_crit.push(inf.id);
             fortified_count += 1;
             continue;

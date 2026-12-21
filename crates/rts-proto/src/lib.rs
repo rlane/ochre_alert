@@ -450,6 +450,7 @@ mod tests {
                     is_ai: false,
                     name: "Host".to_string(),
                 }],
+                team_count: 4,
             },
             ServerMessage::FullBaselineSnapshot(Box::new(baseline)),
             ServerMessage::DeltaSnapshot(Box::new(delta)),
@@ -1654,5 +1655,56 @@ mod tests {
         assert_eq!(b_rescout.owner, NEUTRAL_ID);
         assert_eq!(b_rescout.garrison_count, 0);
         assert_ne!(b_rescout.flags & BLDG_FLAG_RUINED, 0);
+    }
+
+    #[test]
+    fn match_start_team_count_roundtrip_and_legacy_decode() {
+        let msg = ServerMessage::MatchStart {
+            map_seed: 346977,
+            map_width: 256,
+            map_height: 256,
+            tick_hz: DEFAULT_TICK_HZ,
+            your_player_id: 0,
+            your_team_id: 0,
+            is_spectator: false,
+            reconnect_token: 0xDEAD_BEEF,
+            unit_cap: 100,
+            roster: vec![
+                PlayerRosterEntry {
+                    player_id: 0,
+                    team_id: 0,
+                    is_ai: false,
+                    name: "Host".to_string(),
+                },
+                PlayerRosterEntry {
+                    player_id: 1,
+                    team_id: 1,
+                    is_ai: true,
+                    name: "Bot 2".to_string(),
+                },
+                PlayerRosterEntry {
+                    player_id: 2,
+                    team_id: 2,
+                    is_ai: true,
+                    name: "Bot 3".to_string(),
+                },
+                PlayerRosterEntry {
+                    player_id: 3,
+                    team_id: 3,
+                    is_ai: true,
+                    name: "Bot 4".to_string(),
+                },
+            ],
+            team_count: 4,
+        };
+        let encoded = msg.encode();
+        let decoded = ServerMessage::decode(&encoded).expect("decode MatchStart with team_count");
+        assert_eq!(decoded, msg);
+
+        // Legacy wire frame lacking trailing `team_count` byte must infer team_count = 4 from roster!
+        let legacy_bytes = &encoded[..encoded.len() - 1];
+        let legacy_decoded =
+            ServerMessage::decode(legacy_bytes).expect("decode legacy MatchStart without team_count");
+        assert_eq!(legacy_decoded, msg);
     }
 }

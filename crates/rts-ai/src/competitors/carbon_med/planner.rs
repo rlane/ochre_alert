@@ -152,17 +152,7 @@ pub fn desired_next_building(
     let is_big_team = distinct_allies >= 3;
     let is_2v2 = distinct_allies == 1 || distinct_allies == 2;
 
-    let role_slot = (obs.player_id / obs.team_count.max(1)) % 8;
-    let fast_factory_role = is_big_team && allow_full_tech && matches!(role_slot, 1 | 4 | 7);
-    let fast_helipad_role = is_big_team && allow_full_tech && matches!(role_slot, 2 | 5);
-
-    // 1. Opening structure: Barracks first in 1v1 & 2v2
-    if fast_factory_role && bc.factories == 0 {
-        return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
-    }
-    if fast_helipad_role && bc.helipads == 0 {
-        return Some((BuildingKind::Helipad, BuildingKind::Helipad.credit_cost() as f32));
-    }
+    // 1. Opening structure: every player opens Barracks first; team T2 roles specialize via focus after Barracks.
     if bc.barracks == 0 {
         return Some((BuildingKind::Barracks, BuildingKind::Barracks.credit_cost() as f32));
     }
@@ -359,14 +349,14 @@ pub fn find_build_site(
         let away_ang = toward_center + std::f32::consts::PI;
         let side = if kind == BuildingKind::Helipad { 0.55 } else { -0.35 };
         away_ang + side + ((attempt_offset as f32) * 0.75)
-    } else if obs.my_buildings.is_empty() && attempt_offset == 0 {
+    } else if obs.my_buildings.is_empty() && attempt_offset == 0 && obs.ally_units.len() < 3 {
         toward_center + ((player_id % 2) as f32 - 0.5) * 0.25
     } else {
         (toward_center + (player_id as f32) * 1.15 + (attempt_offset as f32) * 0.93)
             % std::f32::consts::TAU
     };
 
-    for ring in 1..=16 {
+    for ring in 1..=18 {
         let radius = if ring == 1 && obs.my_buildings.is_empty() {
             3.8
         } else {

@@ -358,6 +358,7 @@ pub async fn run_simulated_player_client(
                         your_player_id,
                         your_team_id,
                         reconnect_token: tok,
+                        team_count: server_team_count,
                         ..
                     } => {
                         outcome.player_id = your_player_id;
@@ -371,7 +372,7 @@ pub async fn run_simulated_player_client(
                                 map_seed,
                                 map_width as u32,
                                 map_height as u32,
-                                team_count,
+                                server_team_count,
                                 MapBiome::TemperateTown,
                             );
                             terrain = Some(grid);
