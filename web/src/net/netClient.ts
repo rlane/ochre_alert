@@ -141,7 +141,7 @@ interface ActiveBallistic {
  * - Camera frustum interest reporting, spectator team view switching, & team pings/drawings
  */
 export class NetClient implements ExternalCommandSink {
-  public readonly views: SnapshotViews;
+  public views: SnapshotViews;
   public phase: ConnectionPhase = 'DISCONNECTED';
   public serverUrl = 'ws://127.0.0.1:9001';
   public playerName = 'Commander';
@@ -179,6 +179,13 @@ export class NetClient implements ExternalCommandSink {
     shiftQueue: boolean;
   }> = [];
   private lastMapSeed = 0;
+  private lastLobbyTeamCount = 0;
+  private lastLobbyMapSeed = 0n;
+  private lastLobbyAiProfile = 'standard';
+  private lastMatchTeamCount = 0;
+  private lastMatchPlayerCount = 0;
+  private lastMatchAiProfile = 'standard';
+  private lastMatchPlayers: LobbyPlayerSlot[] = [];
   private avgDeltaIntervalMs = 65;
   private lastDeltaArrivalMs = 0;
 
@@ -453,6 +460,16 @@ export class NetClient implements ExternalCommandSink {
     rttMs: number;
     lastAckedTick: number;
     mapSeed: number;
+    playerCount: number;
+    teamCount: number;
+    aiProfile: string;
+    botProfiles: string[];
+    activeBotProfiles: Array<{
+      player_id: number;
+      team_id: number;
+      profile_id: string;
+      display_name: string;
+    }>;
     baselineCount: number;
     deltaCount: number;
     unitCount: number;
@@ -460,12 +477,26 @@ export class NetClient implements ExternalCommandSink {
     scrapCount: number;
     recentSentCommands: Array<{ tick: number; seq: number; opcode: number; shiftQueue: boolean }>;
   } {
+    const profileId = this.lastMatchAiProfile || this.lastLobbyAiProfile || 'standard';
+    const aiPlayers = this.lastMatchPlayers.filter((p) => p.isAi);
+    const botProfiles = aiPlayers.map(() => profileId);
+    const activeBotProfiles = aiPlayers.map((p) => ({
+      player_id: p.playerId,
+      team_id: p.teamId,
+      profile_id: profileId,
+      display_name: p.name,
+    }));
     return {
       serverUrl: this.serverUrl,
       phase: this.phase,
       rttMs: this.rttMs,
       lastAckedTick: this.lastAckedTick,
       mapSeed: this.lastMapSeed,
+      playerCount: this.lastMatchPlayerCount,
+      teamCount: this.lastMatchTeamCount,
+      aiProfile: profileId,
+      botProfiles,
+      activeBotProfiles,
       baselineCount: this.baselineCount,
       deltaCount: this.deltaCount,
       unitCount: this.units.size,
@@ -766,6 +797,9 @@ export class NetClient implements ExternalCommandSink {
 
     this.localPlayerId = yourPlayerId;
     this.localTeamId = yourTeamId;
+    this.lastLobbyTeamCount = teamCount;
+    this.lastLobbyMapSeed = mapSeed;
+    this.lastLobbyAiProfile = aiProfile;
     if (!matchStarted) {
       this.setPhase('LOBBY', `Connected (${players.length}/${maxPlayers} slots)`);
     }
@@ -817,13 +851,36 @@ export class NetClient implements ExternalCommandSink {
       });
     }
 
+    const maxRosterTeamId = players.reduce(
+      (maxId, p) => (p.teamId < 255 && p.teamId > maxId ? p.teamId : maxId),
+      1
+    );
+    const inferredTeamCount = Math.max(2, maxRosterTeamId + 1);
+    const trailingTeamCount = r.remaining >= 1 ? r.readU8() : 0;
+    const teamCount =
+      trailingTeamCount >= 2
+        ? trailingTeamCount
+        : this.lastLobbyTeamCount >= 2 && this.lastLobbyMapSeed === mapSeed
+          ? Math.max(inferredTeamCount, this.lastLobbyTeamCount)
+          : inferredTeamCount;
+    const aiProfile = this.lastLobbyAiProfile || 'standard';
+
     this.localPlayerId = localPlayerId;
     this.localTeamId = localTeamId;
     this.isSpectator = isSpectator;
     this.reconnectToken = reconnectToken;
     this.lastMapSeed = Number(mapSeed);
+    this.lastMatchTeamCount = teamCount;
+    this.lastMatchPlayerCount = Math.max(players.length, teamCount);
+    this.lastMatchAiProfile = aiProfile;
+    this.lastMatchPlayers = players;
     this.sentCommandLog.length = 0;
 
+    if (this.views.terrainHeights.length !== mapWidth * mapHeight) {
+      this.views = createLocalSnapshotViews(true, mapWidth, mapHeight);
+      this.views.headerU32[HeaderWord.AbiVersion] = ABI_VERSION;
+      this.views.headerF32[HeaderWord.TickDtSec] = SIM_TICK_DT;
+    }
     this.views.headerU32[HeaderWord.MapWidth] = mapWidth;
     this.views.headerU32[HeaderWord.MapHeight] = mapHeight;
     this.setPhase('IN_MATCH', isSpectator ? 'Spectating Match' : 'Live Authoritative Match');
@@ -832,12 +889,14 @@ export class NetClient implements ExternalCommandSink {
       mapSeed,
       mapWidth,
       mapHeight,
+      teamCount,
       tickHz,
       localPlayerId,
       localTeamId,
       isSpectator,
       reconnectToken,
       unitCap,
+      aiProfile,
       players,
     });
   }

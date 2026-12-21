@@ -356,12 +356,14 @@ export interface MatchStartPayload {
   mapSeed: bigint;
   mapWidth: number;
   mapHeight: number;
+  teamCount: number;
   tickHz: number;
   localPlayerId: number;
   localTeamId: number;
   isSpectator: boolean;
   reconnectToken: bigint;
   unitCap: number;
+  aiProfile: string;
   players: LobbyPlayerSlot[];
 }
 

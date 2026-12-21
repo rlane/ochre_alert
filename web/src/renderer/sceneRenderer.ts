@@ -530,7 +530,7 @@ attribute float aTeamMask;`
     this.civSmallMesh = makeInst(this.geos.civilianSmall, civMat, 512, true, true, true);
     this.civLargeMesh = makeInst(this.geos.civilianLarge, civMat, 512, true, true, true);
     this.oilDerrickMesh = makeInst(this.geos.oilDerrick, unitMat, 64, true, true, true);
-    this.oilPumpjackMesh = makeInst(this.geos.oilPumpjackBeam, neutralMat, 64, true, true);
+    this.oilPumpjackMesh = makeInst(this.geos.oilPumpjackBeam, unitMat, 64, true, true, true);
     this.ruinedRubbleMesh = makeInst(this.geos.rubblePile, neutralMat, 256, true, true);
     this.garrisonFlagMesh = makeInst(this.geos.garrisonFlag, unitMat, 512, true, false, true);
     this.scrapMesh = makeInst(this.geos.scrap, neutralMat, MAX_SCRAP, true, false);
@@ -1049,10 +1049,12 @@ attribute float aTeamMask;`
       }
 
       const x = f32[base + UnitWord.PosX] + f32[base + UnitWord.VelX] * extrapDt;
-      const y = f32[base + UnitWord.PosY];
+      const rawY = f32[base + UnitWord.PosY];
       const z = f32[base + UnitWord.PosZ] + f32[base + UnitWord.VelZ] * extrapDt;
       const meta = u32[base + UnitWord.MetaPacked];
       const kind = (meta & 0xff) as UnitKind;
+      // Keep ground units cleanly grounded on sloped terrain (preserving elevated bridge & ramp decks)
+      const y = kind === UnitKind.Helicopter ? rawY : Math.max(rawY, this.sim.sampleHeight(x, z));
       const team = (meta >>> 8) & 0xff;
       const owner = (meta >>> 16) & 0xff;
       const rockets = (meta >>> 24) & 0xff;
@@ -1562,8 +1564,14 @@ attribute float aTeamMask;`
             case BuildingKind.OilDerrick: {
               if (nOilDerrick < 64) {
                 if (team === 255) {
-                  this.colorScratch.setHex(0x7e8a99);
-                  if (!inLiveVision) this.colorScratch.multiplyScalar(0.5);
+                  // Crisp warm sandstone/ochre neutral trim clearly distinct from sunlit steel & all 4 teams
+                  this.colorScratch.setHex(0xdfd6c5);
+                } else {
+                  // Vibrant canonical team primary color for team-shared strategic Oil Derricks
+                  this.colorScratch.setHex(getTeamPrimaryHex(team));
+                }
+                if (!inLiveVision) {
+                  this.colorScratch.multiplyScalar(0.55);
                 }
                 this.writeMatrix(this.oilDerrickMesh, nOilDerrick, x, y, z, 0, 1, 1, 1);
                 this.oilDerrickMesh.setColorAt(nOilDerrick, this.colorScratch);
@@ -1580,6 +1588,7 @@ attribute float aTeamMask;`
                   0,
                   beamAngle
                 );
+                this.oilPumpjackMesh.setColorAt(nOilDerrick, this.colorScratch);
                 nOilDerrick++;
               }
               break;
@@ -1897,7 +1906,7 @@ attribute float aTeamMask;`
       flush(this.civSmallMesh, nCivSmall, true);
       flush(this.civLargeMesh, nCivLarge, true);
       flush(this.oilDerrickMesh, nOilDerrick, true);
-      flush(this.oilPumpjackMesh, nOilDerrick, false);
+      flush(this.oilPumpjackMesh, nOilDerrick, true);
       flush(this.ruinedRubbleMesh, nRuinedRubble, false);
       flush(this.garrisonFlagMesh, nGarFlags, true);
       flush(this.scrapMesh, nScrap3D, false);

@@ -211,7 +211,7 @@ export class HudOverlay {
               <div class="help-row"><kbd>RMB</kbd><span>Move (fires while moving) / Context</span></div>
               <div class="help-row"><kbd>RMB Drag</kbd><span>Formation line move</span></div>
               <div class="help-row"><kbd>Shift + RMB</kbd><span>Queue order</span></div>
-              <div class="help-row"><kbd>F</kbd><span>Fortify infantry</span></div>
+              <div class="help-row"><kbd>F</kbd><span>Fortify Infantry (enables Bazooka vs armor/air)</span></div>
               <div class="help-row"><kbd>C</kbd><span>Toggle Infantry Hold-Fire</span></div>
               <div class="help-row"><kbd>U</kbd><span>Unfortify / Ungarrison / Eject</span></div>
               <div class="help-row"><kbd>R</kbd><span>Return Heli to Helipad / Tank to Factory</span></div>
@@ -837,8 +837,8 @@ export class HudOverlay {
       btns.push(`<button class="cmd-btn${autoScrapActive ? ' active' : ''}" id="cb-auto-rec">[G] Area-Scrap</button>`);
     }
     if (hasInf) {
-      btns.push(`<button class="cmd-btn" id="cb-fort">[F] Fortify</button>`);
-      btns.push(`<button class="cmd-btn" id="cb-unfort">[U] Unfortify</button>`);
+      btns.push(`<button class="cmd-btn" id="cb-fort" title="Dig in sandbags — unlocks Bazookas vs tanks, buildings &amp; helicopters">[F] Fortify</button>`);
+      btns.push(`<button class="cmd-btn" id="cb-unfort" title="Pack up sandbags to move (rifles only while mobile)">[U] Unfortify</button>`);
       btns.push(`<button class="cmd-btn${holdFireActive ? ' active' : ''}" id="cb-hold-fire">[C] Hold Fire</button>`);
     }
     if (hasTank) {

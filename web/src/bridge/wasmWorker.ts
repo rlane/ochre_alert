@@ -39,7 +39,16 @@ export type WorkerInboundMessage =
       description?: string;
       screenshotPngB64?: string;
     }
-  | { type: 'load_bug_report'; reqId: number; json: string };
+  | { type: 'load_bug_report'; reqId: number; json: string }
+  | {
+      type: 'init_multiplayer_terrain';
+      reqId: number;
+      seed: number;
+      mapWidth: number;
+      mapHeight: number;
+      playerCount: number;
+      teamCount: number;
+    };
 
 export type WorkerOutboundMessage =
   | {
@@ -52,6 +61,7 @@ export type WorkerOutboundMessage =
       mapFeaturesJson?: string;
       aiCatalogJson?: string;
       activeBotProfilesJson?: string;
+      gitCommit?: string;
     }
   | {
       type: 'swap';
@@ -75,6 +85,10 @@ export type WorkerOutboundMessage =
       activeBotProfilesJson?: string;
       bytes?: Uint8Array;
       slots?: Float32Array;
+      terrainHeights?: Float32Array;
+      terrainTypes?: Uint8Array;
+      riverSdf?: Float32Array;
+      gitCommit?: string;
     }
   | {
       type: 'use_main_thread_wasm';
@@ -128,6 +142,14 @@ interface WasmSimBridgeInstance {
     clientMetaJson: string
   ): string;
   load_bug_report_state?(json: string): void;
+  start_skirmish?(seed: number, playerCount: number, teamCount: number): void;
+  init_multiplayer_terrain?(
+    seed: number,
+    mapWidth: number,
+    mapHeight: number,
+    teamCount: number
+  ): void;
+  git_commit?(): string;
   start_skirmish_with_bots?(
     seed: number,
     playerCount: number,
@@ -253,6 +275,12 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         typeof sim.active_bot_profiles_json === 'function'
           ? sim.active_bot_profiles_json()
           : undefined;
+      const gitCommit =
+        typeof mod.git_commit === 'function'
+          ? mod.git_commit()
+          : typeof sim.git_commit === 'function'
+            ? sim.git_commit()
+            : undefined;
 
       const ptrs = readPointers(sim, memory.buffer);
       const readyMsg: WorkerOutboundMessage = {
@@ -267,6 +295,7 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
           typeof sim.map_features_json === 'function' ? sim.map_features_json() : undefined,
         aiCatalogJson,
         activeBotProfilesJson,
+        gitCommit: typeof gitCommit === 'string' && gitCommit.trim() ? gitCommit.trim() : undefined,
       };
       self.postMessage(readyMsg);
 
@@ -510,6 +539,44 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         memoryBuffer: activeMemory.buffer as unknown as SharedArrayBuffer,
         frontIndex: activeSim.front_buffer_index(),
         ptrs: readPointers(activeSim, activeMemory.buffer),
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'init_multiplayer_terrain') {
+      workerPaused = true;
+      const safeTeams = Math.max(2, Math.min(8, data.teamCount | 0));
+      const safePlayers = Math.max(safeTeams, Math.min(32, data.playerCount | 0));
+      const seedU32 = data.seed >>> 0;
+      if (typeof activeSim.init_multiplayer_terrain === 'function') {
+        activeSim.init_multiplayer_terrain(seedU32, data.mapWidth, data.mapHeight, safeTeams);
+      } else if (typeof activeSim.start_skirmish === 'function') {
+        activeSim.start_skirmish(seedU32, safePlayers, safeTeams);
+      } else {
+        throw new Error('WASM SimBridge missing multiplayer terrain initializer');
+      }
+      const ptrs = readPointers(activeSim, activeMemory.buffer);
+      const cells = ptrs.mapWidth * ptrs.mapHeight;
+      const terrainHeights = new Float32Array(
+        new Float32Array(activeMemory.buffer, ptrs.terrainHeightsPtr, cells)
+      );
+      const terrainTypes = new Uint8Array(
+        new Uint8Array(activeMemory.buffer, ptrs.terrainTypesPtr, cells)
+      );
+      const riverSdf =
+        ptrs.riverSdfPtr && ptrs.riverSdfLen === cells
+          ? new Float32Array(new Float32Array(activeMemory.buffer, ptrs.riverSdfPtr, cells))
+          : undefined;
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
+        mapFeaturesJson:
+          typeof activeSim.map_features_json === 'function'
+            ? activeSim.map_features_json()
+            : undefined,
+        terrainHeights,
+        terrainTypes,
+        riverSdf,
+        gitCommit:
+          typeof activeSim.git_commit === 'function' ? activeSim.git_commit() : undefined,
       } satisfies WorkerOutboundMessage);
     } else if (data.type === 'export_bug_report') {
       const description = data.description ?? '';

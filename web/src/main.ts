@@ -259,6 +259,7 @@ async function bootstrap(): Promise<void> {
   let lobbyModal: LobbyModal;
   let bugReportModal: BugReportModal;
   let input: InputController;
+  let matchStartGen = 0;
 
   const netClient = new NetClient({
     onPhaseChange: (phase, detail) => {
@@ -269,28 +270,43 @@ async function bootstrap(): Promise<void> {
       lobbyModal.updateLobbyRoster(lobby);
     },
     onMatchStart: (start) => {
-      if (sim.views !== netClient.views) {
-        netClient.views.terrainHeights.set(sim.views.terrainHeights);
-        netClient.views.terrainTypes.set(sim.views.terrainTypes);
-      }
+      const gen = ++matchStartGen;
       sim.localPlayerId = start.localPlayerId;
       sim.localTeamId = start.localTeamId;
       sceneRenderer.omniscientView = start.isSpectator;
-      sim.attachExternalMode(
-        start.isSpectator ? 'SPECTATOR' : 'MULTIPLAYER',
-        netClient.views,
-        start.isSpectator ? null : netClient,
-        (dt) => netClient.stepInterpolation(dt),
-        start.isSpectator ? 'Spectating live server' : 'Connected to authoritative server'
-      );
-      sceneRenderer.rebuildTerrain();
       lobbyModal.close();
-      if (!start.isSpectator) {
-        window.setTimeout(() => {
+
+      void (async () => {
+        const playerCount = Math.max(start.players.length, start.teamCount);
+        await sim.prepareMultiplayerTerrain(
+          netClient.views,
+          Number(start.mapSeed),
+          start.mapWidth,
+          start.mapHeight,
+          playerCount,
+          start.teamCount
+        );
+        if (gen !== matchStartGen || netClient.phase !== 'IN_MATCH') {
+          return;
+        }
+        sim.attachExternalMode(
+          start.isSpectator ? 'SPECTATOR' : 'MULTIPLAYER',
+          netClient.views,
+          start.isSpectator ? null : netClient,
+          (dt) => netClient.stepInterpolation(dt),
+          start.isSpectator ? 'Spectating live server' : 'Connected to authoritative server'
+        );
+        sceneRenderer.rebuildTerrain();
+        if (!start.isSpectator) {
           input.jumpToHomeBase(true);
           input.selectStartingEngineer();
-        }, 200);
-      }
+          window.setTimeout(() => {
+            if (gen !== matchStartGen || netClient.phase !== 'IN_MATCH') return;
+            input.jumpToHomeBase(true);
+            input.selectStartingEngineer();
+          }, 220);
+        }
+      })();
     },
     onImpact: (imp) => {
       if (document.hidden) return;
@@ -1101,7 +1117,10 @@ async function bootstrap(): Promise<void> {
         fowEnabled: sceneRenderer.fowOverlay.enabled,
         omniscientView: sceneRenderer.omniscientView,
       },
-      activeBotProfiles: sim.getActiveBotProfiles(),
+      activeBotProfiles:
+        sim.dataSource === 'MULTIPLAYER' || sim.dataSource === 'SPECTATOR'
+          ? netClient.getClientBugReportSnapshot().activeBotProfiles
+          : sim.getActiveBotProfiles(),
       recent_errors: getRecentClientErrors(),
     };
   };
@@ -1123,6 +1142,7 @@ async function bootstrap(): Promise<void> {
     if (mpSnap) {
       clientMeta.clientSnapshot = mpSnap;
     }
+    const gitCommit = sim.getGitCommit();
     return JSON.stringify(
       {
         format: 'ochre-alert-bug-report',
@@ -1130,6 +1150,7 @@ async function bootstrap(): Promise<void> {
         protocol_version: 1,
         description,
         ...(shotB64 ? { screenshot_png_b64: shotB64 } : {}),
+        ...(gitCommit ? { git_commit: gitCommit } : {}),
         mode: sim.dataSource.toLowerCase(),
         tick: sim.getTick(),
         map_seed: mpSnap?.mapSeed ?? 0,
@@ -1139,9 +1160,9 @@ async function bootstrap(): Promise<void> {
         local_team_id: sim.localTeamId,
         initial_setup: {
           kind: sim.dataSource.toLowerCase(),
-          player_count: 0,
-          team_count: 0,
-          bot_profiles: [],
+          player_count: mpSnap?.playerCount ?? 0,
+          team_count: mpSnap?.teamCount ?? 0,
+          bot_profiles: mpSnap?.botProfiles ?? [],
         },
         replay_commands: [],
         replay_sim_commands: [],

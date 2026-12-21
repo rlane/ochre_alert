@@ -42,6 +42,7 @@ import { MockTypedArraySim } from './mockSim';
 import type { WorkerInboundMessage, WorkerOutboundMessage } from './wasmWorker';
 
 declare const __HAS_WASM_PKG__: boolean;
+declare const __GIT_COMMIT__: string;
 
 export interface PathingTelemetryReport {
   tick: number;
@@ -174,6 +175,14 @@ interface DirectWasmSim {
     clientMetaJson: string
   ): string;
   load_bug_report_state?(json: string): void;
+  start_skirmish?(seed: number, playerCount: number, teamCount: number): void;
+  init_multiplayer_terrain?(
+    seed: number,
+    mapWidth: number,
+    mapHeight: number,
+    teamCount: number
+  ): void;
+  git_commit?(): string;
   start_skirmish_with_bots?(
     seed: number,
     playerCount: number,
@@ -237,6 +246,10 @@ export class SimBridge {
   private cachedMapFeatures: MapFeatures = emptyMapFeatures();
   private cachedAiCatalog: AiProfileInfo[] = [...DEFAULT_AI_CATALOG];
   private cachedActiveBotProfiles: ActiveBotProfileInfo[] = [];
+  private cachedGitCommit: string | null =
+    typeof __GIT_COMMIT__ === 'string' && __GIT_COMMIT__.trim().length > 0
+      ? __GIT_COMMIT__.trim()
+      : null;
   private cachedPreviewSlots: Float32Array | null = null;
   private previewReqKey = '';
   private previewInFlight = false;
@@ -249,6 +262,10 @@ export class SimBridge {
 
   public getMapFeatures(): MapFeatures {
     return this.cachedMapFeatures;
+  }
+
+  public getGitCommit(): string | null {
+    return this.cachedGitCommit;
   }
 
   public getAiCatalog(): AiProfileInfo[] {
@@ -667,6 +684,9 @@ export class SimBridge {
             if (msg.activeBotProfilesJson !== undefined) {
               this.cachedActiveBotProfiles = parseActiveBotProfilesJson(msg.activeBotProfilesJson);
             }
+            if (msg.gitCommit && msg.gitCommit.trim()) {
+              this.cachedGitCommit = msg.gitCommit.trim();
+            }
             finish('shared_ready');
           } else if (msg.type === 'swap') {
             this.measuredTickMs = msg.lastTickMs;
@@ -682,6 +702,9 @@ export class SimBridge {
             }
             if (msg.activeBotProfilesJson !== undefined) {
               this.cachedActiveBotProfiles = parseActiveBotProfilesJson(msg.activeBotProfilesJson);
+            }
+            if (msg.gitCommit && msg.gitCommit.trim()) {
+              this.cachedGitCommit = msg.gitCommit.trim();
             }
             const resolver = this.pendingRpcs.get(msg.reqId);
             if (resolver) {
@@ -782,6 +805,15 @@ export class SimBridge {
       }
       if (typeof sim.active_bot_profiles_json === 'function') {
         this.cachedActiveBotProfiles = parseActiveBotProfilesJson(sim.active_bot_profiles_json());
+      }
+      const wasmCommit =
+        typeof mod.git_commit === 'function'
+          ? mod.git_commit()
+          : typeof sim.git_commit === 'function'
+            ? sim.git_commit()
+            : undefined;
+      if (typeof wasmCommit === 'string' && wasmCommit.trim()) {
+        this.cachedGitCommit = wasmCommit.trim();
       }
 
       this.parallelEnabled =
@@ -885,6 +917,14 @@ export class SimBridge {
           screenshotPngB64?: string;
         }
       | { type: 'load_bug_report'; json: string }
+      | {
+          type: 'init_multiplayer_terrain';
+          seed: number;
+          mapWidth: number;
+          mapHeight: number;
+          playerCount: number;
+          teamCount: number;
+        }
   ): Promise<Extract<WorkerOutboundMessage, { type: 'rpc_result' }>> {
     if (!this.worker) {
       return Promise.resolve({
@@ -1619,12 +1659,126 @@ export class SimBridge {
     return this.telemetry.credits;
   }
 
+  /**
+   * Generates the exact authoritative terrain heightfield, cell types, smooth river SDF,
+   * and vector `MapFeatures` matching the server's `(seed, mapWidth, mapHeight, teamCount)`
+   * and copies them into `targetViews` before attaching multiplayer mode.
+   */
+  public async prepareMultiplayerTerrain(
+    targetViews: SnapshotViews,
+    seed: number,
+    mapWidth: number,
+    mapHeight: number,
+    playerCount: number,
+    teamCount: number
+  ): Promise<boolean> {
+    const safeTeams = Math.max(2, Math.min(8, teamCount | 0));
+    const safePlayers = Math.max(safeTeams, Math.min(32, playerCount | 0));
+    const seedU32 = seed >>> 0;
+    const expectedCells = mapWidth * mapHeight;
+
+    const applyCopiedTerrain = (
+      heights: Float32Array,
+      types: Uint8Array,
+      riverSdf: Float32Array | null | undefined
+    ): boolean => {
+      if (
+        heights.length !== targetViews.terrainHeights.length ||
+        types.length !== targetViews.terrainTypes.length
+      ) {
+        return false;
+      }
+      targetViews.terrainHeights.set(heights);
+      targetViews.terrainTypes.set(types);
+      targetViews.riverSdf =
+        riverSdf && riverSdf.length === expectedCells ? new Float32Array(riverSdf) : null;
+      return true;
+    };
+
+    // Fast path 1: reuse active WASM worker (~15ms, zero worker respawn)
+    if (this.worker) {
+      const res = await this.sendWorkerRpc({
+        type: 'init_multiplayer_terrain',
+        seed: seedU32,
+        mapWidth,
+        mapHeight,
+        playerCount: safePlayers,
+        teamCount: safeTeams,
+      });
+      if (res.ok && res.terrainHeights && res.terrainTypes) {
+        return applyCopiedTerrain(res.terrainHeights, res.terrainTypes, res.riverSdf);
+      }
+    }
+
+    // Fast path 2: reuse active direct main-thread WASM instance
+    if (this.directWasmSim && this.directWasmMemory) {
+      if (typeof this.directWasmSim.init_multiplayer_terrain === 'function') {
+        this.directWasmSim.init_multiplayer_terrain(seedU32, mapWidth, mapHeight, safeTeams);
+      } else if (typeof this.directWasmSim.start_skirmish === 'function') {
+        this.directWasmSim.start_skirmish(seedU32, safePlayers, safeTeams);
+      }
+      const buf = this.directWasmMemory.buffer;
+      const isShared =
+        typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+      this.bindWasmViews(
+        buf,
+        isShared,
+        this.directWasmSim.front_buffer_index(),
+        this.readDirectWasmPointers(this.directWasmSim, buf)
+      );
+      this.cachedMapFeatures =
+        typeof this.directWasmSim.map_features_json === 'function'
+          ? parseMapFeaturesJson(this.directWasmSim.map_features_json()) ?? emptyMapFeatures()
+          : emptyMapFeatures();
+      return applyCopiedTerrain(
+        this.views.terrainHeights,
+        this.views.terrainTypes,
+        this.views.riverSdf
+      );
+    }
+
+    // Path 3: boot fresh WASM (e.g. joining a subsequent multiplayer match after prior disposeWasm)
+    await this.init(seedU32, 0, safePlayers, safeTeams);
+    if (
+      (this.getMapWidth() !== mapWidth || this.getMapHeight() !== mapHeight) &&
+      (this.worker || this.directWasmSim)
+    ) {
+      return this.prepareMultiplayerTerrain(
+        targetViews,
+        seedU32,
+        mapWidth,
+        mapHeight,
+        safePlayers,
+        safeTeams
+      );
+    }
+    return applyCopiedTerrain(
+      this.views.terrainHeights,
+      this.views.terrainTypes,
+      this.views.riverSdf
+    );
+  }
+
   public sampleHeight(x: number, z: number): number {
     const w = this.getMapWidth();
     const h = this.getMapHeight();
-    const ix = Math.max(0, Math.min(w - 1, x | 0));
-    const iz = Math.max(0, Math.min(h - 1, z | 0));
-    return this.views.terrainHeights[iz * w + ix] ?? 0;
+    if (w <= 0 || h <= 0) return 0;
+    const cx = Math.max(0, Math.min(w - 1, x));
+    const cz = Math.max(0, Math.min(h - 1, z));
+    const x0 = Math.floor(cx);
+    const z0 = Math.floor(cz);
+    const x1 = Math.min(w - 1, x0 + 1);
+    const z1 = Math.min(h - 1, z0 + 1);
+    const fx = cx - x0;
+    const fz = cz - z0;
+    const heights = this.views.terrainHeights;
+    const h00 = heights[z0 * w + x0] ?? 0;
+    const h10 = heights[z0 * w + x1] ?? h00;
+    const h01 = heights[z1 * w + x0] ?? h00;
+    const h11 = heights[z1 * w + x1] ?? h00;
+    const hx0 = h00 + (h10 - h00) * fx;
+    const hx1 = h01 + (h11 - h01) * fx;
+    return hx0 + (hx1 - hx0) * fz;
   }
 
   public pushCommand(

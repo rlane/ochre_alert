@@ -362,7 +362,7 @@ export interface SnapshotViews {
   readonly fxEventsU32: Uint32Array;
   readonly terrainHeights: Float32Array;
   readonly terrainTypes: Uint8Array;
-  readonly riverSdf: Float32Array | null;
+  riverSdf: Float32Array | null;
   readonly fowGrid: Uint8Array;
   readonly cmdHeader: Uint32Array;
   readonly cmdRingU32: Uint32Array;
@@ -449,8 +449,12 @@ export function computeLocalBufferLayout(
   };
 }
 
-export function createLocalSnapshotViews(preferShared = true): SnapshotViews {
-  const layout = computeLocalBufferLayout();
+export function createLocalSnapshotViews(
+  preferShared = true,
+  mapWidth = DEFAULT_MAP_WIDTH,
+  mapHeight = DEFAULT_MAP_HEIGHT
+): SnapshotViews {
+  const layout = computeLocalBufferLayout(mapWidth, mapHeight);
   const canUseSAB =
     preferShared &&
     typeof SharedArrayBuffer !== 'undefined' &&
@@ -477,8 +481,8 @@ export function createLocalSnapshotViews(preferShared = true): SnapshotViews {
     maxScrap: MAX_SCRAP,
     maxProjectiles: MAX_PROJECTILES,
     maxFxEvents: MAX_FX_EVENTS,
-    mapWidth: DEFAULT_MAP_WIDTH,
-    mapHeight: DEFAULT_MAP_HEIGHT,
+    mapWidth,
+    mapHeight,
     cmdCapacity: COMMAND_RING_CAPACITY,
   });
 
