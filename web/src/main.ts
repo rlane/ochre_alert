@@ -37,7 +37,7 @@ import type { PingKind } from './renderer/vfxLayer';
 import { BugReportModal } from './ui/bugReportModal';
 import { HudOverlay } from './ui/hud';
 import { LobbyModal, type LobbyTabId, type SkirmishLaunchConfig } from './ui/lobbyModal';
-import { resolveGameServerUrl } from './ui/petname';
+import { resolveGameServerUrl } from './net/serverUrl';
 
 installClientDiagnostics();
 
@@ -282,6 +282,21 @@ async function bootstrap(): Promise<void> {
     lobbyModal?.setSavedSession(null);
   };
 
+  let lastRenderMs = 0;
+  let renderedFrameCount = 0;
+  let gameOverAutoPaused = false;
+
+  const setPausedSafe = async (paused: boolean): Promise<void> => {
+    try {
+      await Promise.race([
+        sim.setPaused(paused),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 400)),
+      ]);
+    } catch {
+      // Never allow pause RPC errors to block UI state transitions
+    }
+  };
+
   const netClient = new NetClient({
     onPhaseChange: (phase, detail) => {
       hud?.setConnectionBanner(phase, detail);
@@ -356,8 +371,11 @@ async function bootstrap(): Promise<void> {
       sim.localPlayerId = start.localPlayerId;
       sim.localTeamId = start.localTeamId;
       sim.telemetry.winnerTeam = null;
+      gameOverAutoPaused = false;
       sceneRenderer.omniscientView = start.isSpectator;
+      lastRenderMs = 0;
       sfx.setPaused(false);
+      void setPausedSafe(false);
       activeMpSeed = Number(start.mapSeed);
 
       if (lobbyModal.visible) {
@@ -461,11 +479,12 @@ async function bootstrap(): Promise<void> {
       sim.telemetry.winnerTeam = winnerTeam;
       clearSavedMpSession();
       activeMpSeed = -1;
+      gameOverAutoPaused = true;
+      lastRenderMs = 0;
+      sfx.setPaused(true);
+      void setPausedSafe(true);
     },
   });
-
-  let lastRenderMs = 0;
-  let renderedFrameCount = 0;
 
   input = new InputController(canvas, boxEl, sceneRenderer.isoCamera, sim, {
     onTeamPing: (x, z, kind) => {
@@ -533,6 +552,7 @@ async function bootstrap(): Promise<void> {
     clearSavedMpSession();
     activeMpSeed = -1;
     sim.telemetry.winnerTeam = null;
+    gameOverAutoPaused = false;
     sim.localPlayerId = 0;
     sim.localTeamId = 0;
     sceneRenderer.omniscientView = false;
@@ -553,6 +573,7 @@ async function bootstrap(): Promise<void> {
     clearSavedMpSession();
     activeMpSeed = -1;
     sim.telemetry.winnerTeam = null;
+    gameOverAutoPaused = false;
     sim.localPlayerId = 0;
     sim.localTeamId = 0;
     sceneRenderer.omniscientView = true;
@@ -571,6 +592,7 @@ async function bootstrap(): Promise<void> {
     clearSavedMpSession();
     activeMpSeed = -1;
     sim.telemetry.winnerTeam = null;
+    gameOverAutoPaused = false;
     input.clearControlGroups();
     const ok = await sim.loadScenario(name);
     if (!ok) return false;
@@ -596,6 +618,7 @@ async function bootstrap(): Promise<void> {
     clearSavedMpSession();
     activeMpSeed = -1;
     sim.telemetry.winnerTeam = null;
+    gameOverAutoPaused = false;
     input.clearControlGroups();
     const ok = await sim.loadCheckpoint(bytes);
     if (!ok) return false;
@@ -615,6 +638,7 @@ async function bootstrap(): Promise<void> {
     clearSavedMpSession();
     activeMpSeed = -1;
     sim.telemetry.winnerTeam = null;
+    gameOverAutoPaused = false;
     input.clearControlGroups();
     const ok = await sim.loadBugReportState(jsonStr);
     if (!ok) return false;
@@ -826,6 +850,7 @@ async function bootstrap(): Promise<void> {
       replay.scrubTo(0);
       replay.playing = true;
       sceneRenderer.omniscientView = true;
+      gameOverAutoPaused = false;
       sfx.setPaused(false);
       void sim.setPaused(false);
       sim.attachExternalMode(
@@ -842,6 +867,7 @@ async function bootstrap(): Promise<void> {
         if (ok) {
           replay.playing = true;
           sceneRenderer.omniscientView = true;
+          gameOverAutoPaused = false;
           sfx.setPaused(false);
           void sim.setPaused(false);
           sim.attachExternalMode(
@@ -1403,17 +1429,6 @@ async function bootstrap(): Promise<void> {
   let bugReportWasReplayPlaying = false;
   let pendingBugScreenshotB64 = '';
 
-  const setPausedSafe = async (paused: boolean): Promise<void> => {
-    try {
-      await Promise.race([
-        sim.setPaused(paused),
-        new Promise<void>((resolve) => window.setTimeout(resolve, 400)),
-      ]);
-    } catch {
-      // Never allow pause RPC errors to block opening or closing the bug report dialog
-    }
-  };
-
   const restorePauseStateAfterBugReport = async (): Promise<void> => {
     pendingBugScreenshotB64 = '';
     const canPauseSim =
@@ -1732,6 +1747,21 @@ async function bootstrap(): Promise<void> {
     const simWallMs = performance.now() - tSim0;
     const simTickMs = sim.getLastTickMs();
     lastSimDurMs = simTickMs > 0 ? simTickMs : simWallMs;
+
+    // Auto-pause the instant Game Over (Victory or Defeat) is detected so sim stepping,
+    // animations, and SFX freeze cleanly while camera/HUD/Lobby controls stay responsive.
+    if (sim.telemetry.winnerTeam !== null) {
+      if (!gameOverAutoPaused) {
+        gameOverAutoPaused = true;
+        if (!sim.isPaused) {
+          lastRenderMs = 0;
+          sfx.setPaused(true);
+          void setPausedSafe(true);
+        }
+      }
+    } else {
+      gameOverAutoPaused = false;
+    }
 
     // Subtle unit-ready chime when local player completes training a unit (only while unpaused)
     if (!sim.isPaused && sim.telemetry.unitCapUsed > prevOwnedUnitCap && sim.getTick() > 20) {

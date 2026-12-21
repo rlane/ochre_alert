@@ -1,11 +1,8 @@
 /**
- * 2-word Commander Petname generator + `localStorage` persistence (`ochre_alert_commander_name`),
- * plus clean Game Server host-to-WebSocket URL resolution (defaulting to port 8080, zero `ws://` required).
+ * 2-word Commander Petname generator + `localStorage` persistence (`ochre_alert_commander_name`).
  */
 
 export const COMMANDER_NAME_STORAGE_KEY = 'ochre_alert_commander_name';
-export const DEFAULT_GAME_SERVER_HOST = '127.0.0.1';
-export const DEFAULT_GAME_SERVER_PORT = 8080;
 
 const ADJECTIVES = [
   'Amber',
@@ -105,48 +102,4 @@ export function saveCommanderName(raw: string): string {
     // Ignore restricted storage environments
   }
   return cleaned;
-}
-
-/**
- * Resolves a plain game server address (e.g. `127.0.0.1`, `127.0.0.1:9001`, `play.example.com`)
- * into a WebSocket endpoint, defaulting to port `8080` and using `wss://` on HTTPS pages.
- */
-export function resolveGameServerUrl(rawInput: string): string {
-  let trimmed = rawInput.trim();
-  if (!trimmed) {
-    trimmed = DEFAULT_GAME_SERVER_HOST;
-  }
-
-  let scheme: 'ws://' | 'wss://' =
-    typeof window !== 'undefined' && window.location?.protocol === 'https:' ? 'wss://' : 'ws://';
-
-  if (/^wss:\/\//i.test(trimmed)) {
-    scheme = 'wss://';
-    trimmed = trimmed.slice(6);
-  } else if (/^https:\/\//i.test(trimmed)) {
-    scheme = 'wss://';
-    trimmed = trimmed.slice(8);
-  } else if (/^ws:\/\//i.test(trimmed)) {
-    scheme = 'ws://';
-    trimmed = trimmed.slice(5);
-  } else if (/^http:\/\//i.test(trimmed)) {
-    scheme = 'ws://';
-    trimmed = trimmed.slice(7);
-  }
-
-  const slashIdx = trimmed.indexOf('/');
-  const hostPort = (slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx)) || DEFAULT_GAME_SERVER_HOST;
-  const path = slashIdx === -1 ? '' : trimmed.slice(slashIdx);
-
-  // Detect explicit :port (supporting IPv6 brackets like [::1]:8080)
-  let hasPort = false;
-  if (hostPort.startsWith('[')) {
-    const closeBracket = hostPort.indexOf(']');
-    hasPort = closeBracket !== -1 && hostPort.indexOf(':', closeBracket) !== -1;
-  } else {
-    hasPort = hostPort.includes(':');
-  }
-
-  const fullHost = hasPort ? hostPort : `${hostPort}:${DEFAULT_GAME_SERVER_PORT}`;
-  return `${scheme}${fullHost}${path}`;
 }

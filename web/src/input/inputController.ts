@@ -749,6 +749,8 @@ export class InputController {
         }
         return false;
       }
+      const isCivilian =
+        bHit.kind === BuildingKind.CivilianSmall || bHit.kind === BuildingKind.CivilianLarge;
       if (bHit.team === localTeam) {
         if (
           hasDamagedTank &&
@@ -768,19 +770,22 @@ export class InputController {
           this.callbacks.onOrderRipple?.(bHit.x, bHit.z, false);
           return true;
         }
-        if (
-          hasEngineer &&
-          (bHit.hpRatio < 0.99 || (bHit.flags & BuildingFlags.UnderConstruction) !== 0)
-        ) {
-          this.sim.issueRepairOrAssist(bHit.entityId, bHit.x, bHit.z, shiftQueue);
-          return true;
+        if (hasEngineer) {
+          const canRepairCivilian =
+            isCivilian &&
+            (bHit.flags & BuildingFlags.Ruined) === 0 &&
+            bHit.hpRatio < 2 / 3 - 1e-4;
+          const canRepairStructure =
+            !isCivilian &&
+            (bHit.hpRatio < 0.99 || (bHit.flags & BuildingFlags.UnderConstruction) !== 0);
+          if (canRepairCivilian || canRepairStructure) {
+            this.sim.issueRepairOrAssist(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+            this.callbacks.onOrderRipple?.(bHit.x, bHit.z, false);
+            return true;
+          }
         }
       }
-      if (
-        hasInfantry &&
-        (bHit.kind === BuildingKind.CivilianSmall || bHit.kind === BuildingKind.CivilianLarge) &&
-        (bHit.flags & BuildingFlags.Ruined) === 0
-      ) {
+      if (hasInfantry && isCivilian && (bHit.flags & BuildingFlags.Ruined) === 0) {
         this.sim.issueGarrison(bHit.entityId, bHit.x, bHit.z, shiftQueue);
         return true;
       }

@@ -3,7 +3,9 @@
  * seamless browser-refresh / tab-reopen Rejoin alongside in-game transient auto-reconnect.
  */
 
-import { DEFAULT_GAME_SERVER_HOST } from '../ui/petname';
+import { normalizeServerHost } from './serverUrl';
+
+export { normalizeServerHost };
 
 export const MP_SESSION_STORAGE_KEY = 'ochre_alert_mp_session';
 
@@ -17,11 +19,6 @@ export interface SavedMultiplayerSession {
   commanderName: string;
   isSpectator?: boolean;
   savedAt: number;
-}
-
-export function normalizeServerHost(raw: string | null | undefined): string {
-  const trimmed = (raw ?? '').trim();
-  return trimmed || DEFAULT_GAME_SERVER_HOST;
 }
 
 export function loadSavedMpSession(): SavedMultiplayerSession | null {

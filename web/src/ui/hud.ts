@@ -418,13 +418,27 @@ export class HudOverlay {
       }
     }
 
-    // Always sync pause badge immediately (even on 10 FPS paused frame cadence)
+    // Always sync pause badge & Victory/Defeat overlay immediately (even on 10 FPS paused frame cadence)
+    const winnerTeam = this.sim.telemetry.winnerTeam;
     const showPaused =
       this.sim.isPaused &&
+      winnerTeam === null &&
       this.sim.dataSource !== 'MULTIPLAYER' &&
       this.sim.dataSource !== 'SPECTATOR' &&
       this.sim.dataSource !== 'REPLAY';
     this.pausedBanner.classList.toggle('hidden', !showPaused);
+
+    if (winnerTeam !== null) {
+      const won = winnerTeam === this.sim.localTeamId;
+      this.victoryTitle.textContent = won ? 'VICTORY' : 'DEFEAT';
+      this.victoryTitle.style.color = won ? '#4ef28e' : '#ff595e';
+      this.victorySub.textContent = won
+        ? 'All opposing production structures have been destroyed.'
+        : `Team ${winnerTeam + 1} achieved total theater dominance.`;
+      this.victoryOverlay.classList.remove('hidden');
+    } else {
+      this.victoryOverlay.classList.add('hidden');
+    }
 
     if (nowMs - this.lastHudUpdate < 95) return;
     this.lastHudUpdate = nowMs;
@@ -467,19 +481,6 @@ export class HudOverlay {
     const tickMs = Math.max(0, Math.min(999.9, this.sim.getLastTickMs()));
     this.tickVal.textContent = `${tickMs.toFixed(1).padStart(5, ' ')}ms`;
     this.fpsVal.textContent = String(this.displayedFps).padStart(3, ' ');
-
-    // Victory/Defeat banner
-    if (t.winnerTeam !== null) {
-      const won = t.winnerTeam === this.sim.localTeamId;
-      this.victoryTitle.textContent = won ? 'VICTORY' : 'DEFEAT';
-      this.victoryTitle.style.color = won ? '#4ef28e' : '#ff595e';
-      this.victorySub.textContent = won
-        ? 'All opposing production structures have been destroyed.'
-        : `Team ${t.winnerTeam + 1} achieved total theater dominance.`;
-      this.victoryOverlay.classList.remove('hidden');
-    } else {
-      this.victoryOverlay.classList.add('hidden');
-    }
 
     this.updateSelectionAndCommandCard();
   }

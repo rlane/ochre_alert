@@ -87,6 +87,30 @@ function pushQuad(
   }
 }
 
+function pushTriOriented(
+  b: MeshBuilder,
+  ax: number, ay: number, az: number, au: number, av: number,
+  bx: number, by: number, bz: number, bu: number, bv: number,
+  cx: number, cy: number, cz: number, cu: number, cv: number,
+  r = 1, g = 1, bl = 1,
+  wantNx = 0, wantNy = 1, wantNz = 0
+): void {
+  const e1x = bx - ax;
+  const e1y = by - ay;
+  const e1z = bz - az;
+  const e2x = cx - ax;
+  const e2y = cy - ay;
+  const e2z = cz - az;
+  const nx = e1y * e2z - e1z * e2y;
+  const ny = e1z * e2x - e1x * e2z;
+  const nz = e1x * e2y - e1y * e2x;
+  if (nx * wantNx + ny * wantNy + nz * wantNz >= 0) {
+    pushTri(b, ax, ay, az, au, av, bx, by, bz, bu, bv, cx, cy, cz, cu, cv, r, g, bl);
+  } else {
+    pushTri(b, ax, ay, az, au, av, cx, cy, cz, cu, cv, bx, by, bz, bu, bv, r, g, bl);
+  }
+}
+
 function finalizeGeometry(b: MeshBuilder, includeAlpha = false): THREE.BufferGeometry | null {
   if (b.positions.length === 0) return null;
   const geo = new THREE.BufferGeometry();
@@ -887,16 +911,112 @@ function appendCrosswalk(
 }
 
 /**
+ * Returns true if world point `(x, z)` falls inside the exact asphalt surface (+ `pad`) of any
+ * 3D bridge span or its tapered approach ramps (matching `appendBridge3D` 1:1!).
+ */
+function isPointInBridgeAsphalt(
+  x: number,
+  z: number,
+  allRoads: readonly RoadPolyline[],
+  bridges: readonly BridgeSpan[],
+  pad = 0.0
+): boolean {
+  for (let i = 0; i < bridges.length; i++) {
+    const br = bridges[i];
+    const dx = br.x1 - br.x0;
+    const dz = br.z1 - br.z0;
+    const spanLen = Math.hypot(dx, dz);
+    if (spanLen < 0.5) continue;
+    const ux = dx / spanLen;
+    const uz = dz / spanLen;
+    const rampLen = bridgeRampLen(br);
+    const along = (x - br.x0) * ux + (z - br.z0) * uz;
+    const alongPad = Math.max(0, pad);
+    if (along < -rampLen - alongPad || along > spanLen + rampLen + alongPad) continue;
+
+    const halfW = br.width * 0.5;
+    let localHalfW = halfW;
+    if (along < 0) {
+      const startSpec = findApproachingRoadSpec(
+        br.x0 - ux * rampLen,
+        br.z0 - uz * rampLen,
+        allRoads,
+        halfW
+      );
+      const t = Math.max(0, Math.min(1, (along + rampLen) / rampLen));
+      localHalfW = startSpec.halfW + (halfW - startSpec.halfW) * t;
+    } else if (along > spanLen) {
+      const endSpec = findApproachingRoadSpec(
+        br.x1 + ux * rampLen,
+        br.z1 + uz * rampLen,
+        allRoads,
+        halfW
+      );
+      const t = Math.max(0, Math.min(1, (along - spanLen) / rampLen));
+      localHalfW = halfW + (endSpec.halfW - halfW) * t;
+    }
+
+    const across = Math.abs(-(x - br.x0) * uz + (z - br.z0) * ux);
+    if (across <= localHalfW + pad) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true if world point `(x, z)` falls inside the asphalt hub (+ `pad`) of any resolved
+ * multi-road junction (including rounded corner fillets).
+ */
+function isPointInJunctionAsphalt(
+  x: number,
+  z: number,
+  junctions: readonly ResolvedJunction[],
+  pad = 0.0
+): boolean {
+  for (let i = 0; i < junctions.length; i++) {
+    const j = junctions[i];
+    const poly = j.perimeter;
+    if (poly.length < 3) continue;
+    const dx = x - j.x;
+    const dz = z - j.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > j.radius + Math.max(0, pad) + 2.5) continue;
+    if (dist <= Math.max(0.01, pad)) return true;
+
+    // Junction hub is star-shaped around `(j.x, j.z)`: shrink query radially by `pad` to expand polygon by `pad`
+    const scale = (dist - pad) / dist;
+    const qx = j.x + dx * scale;
+    const qz = j.z + dz * scale;
+
+    let inside = false;
+    for (let a = 0, b = poly.length - 1; a < poly.length; b = a++) {
+      const ax = poly[a].x;
+      const az = poly[a].z;
+      const bx = poly[b].x;
+      const bz = poly[b].z;
+      if (az > qz !== bz > qz && qx < ((bx - ax) * (qz - az)) / (bz - az) + ax) {
+        inside = !inside;
+      }
+    }
+    if (inside) return true;
+  }
+  return false;
+}
+
+/**
  * Builds weathered concrete flagstone Urban Plazas with crisp beveled stone curb rims
- * framing civilian town blocks.
+ * framing civilian town blocks and connecting flush into adjacent road, junction, and bridge curbs.
  */
 function appendUrbanPlaza(
   plaza: UrbanPlaza,
   allRoads: readonly RoadPolyline[],
   bridges: readonly BridgeSpan[],
+  junctions: readonly ResolvedJunction[],
   mapWidth: number,
   mapHeight: number,
   heights: Float32Array,
+  riverSdf: Float32Array,
   plazaBuilder: MeshBuilder,
   curbBuilder: MeshBuilder
 ): void {
@@ -910,10 +1030,11 @@ function appendUrbanPlaza(
     plaza.z + lx * sin + lz * cos,
   ];
 
-  // Subdivide plaza finely (1.5m) so it hugs terrain elevation cleanly with zero grass poke-through
-  const segX = Math.max(4, Math.ceil((hx * 2) / 1.5));
-  const segZ = Math.max(4, Math.ceil((hz * 2) / 1.5));
+  // Subdivide plaza finely (1.25m) so it hugs terrain elevation cleanly with zero grass poke-through
+  const segX = Math.max(4, Math.ceil((hx * 2) / 1.25));
+  const segZ = Math.max(4, Math.ceil((hz * 2) / 1.25));
   const uvScale = 0.22;
+  const minPlazaY = WATER_LEVEL_Y + 0.25;
 
   for (let iz = 0; iz < segZ; iz++) {
     const lz0 = -hz + (iz / segZ) * (hz * 2);
@@ -927,14 +1048,19 @@ function appendUrbanPlaza(
       const [cx, cz] = toWorld(lx1, lz1);
       const [dx, dz] = toWorld(lx1, lz0);
 
-      // Skip plaza tiles whose center lies strictly inside a paved road (eliminates coplanar road-plaza Z-fighting & seams!)
+      // Skip plaza tiles strictly inside paved road/junction/bridge asphalt or open water
+      // (outer brick edges still tuck cleanly under road curbs & flared bridge parapets!)
       const qmx = (ax + bx + cx + dx) * 0.25;
       const qmz = (az + bz + cz + dz) * 0.25;
-      if (isPointInOtherPavedRoad(qmx, qmz, -1, allRoads, -0.35)) {
+      if (
+        isPointInOtherPavedRoad(qmx, qmz, -1, allRoads, -0.35) ||
+        isPointInBridgeAsphalt(qmx, qmz, allRoads, bridges, -0.35) ||
+        isPointInJunctionAsphalt(qmx, qmz, junctions, -0.35) ||
+        sampleTerrainSafe(qmx, qmz, mapWidth, mapHeight, riverSdf) < 0.08
+      ) {
         continue;
       }
 
-      const minPlazaY = WATER_LEVEL_Y + 0.25;
       const ay = Math.max(minPlazaY, sampleTerrainSafe(ax, az, mapWidth, mapHeight, heights)) + 0.075;
       const by = Math.max(minPlazaY, sampleTerrainSafe(bx, bz, mapWidth, mapHeight, heights)) + 0.075;
       const cy = Math.max(minPlazaY, sampleTerrainSafe(cx, cz, mapWidth, mapHeight, heights)) + 0.075;
@@ -951,77 +1077,292 @@ function appendUrbanPlaza(
     }
   }
 
-  // Crisp beveled concrete curb perimeter anchoring plaza into surrounding meadow
+  // Crisp beveled concrete curb perimeter anchoring plaza into meadow and connecting flush into
+  // road curbs, junction fillets, and flared bridge approach parapets (zero gaps, zero stubs!).
+  const curbW = 0.36;
+  const curbTopLift = 0.198; // Matches road curb (+0.210) within 1.2cm -> flush join, zero Z-fighting
+  const curbSkirtDrop = 0.16;
+  const curbInnerBot = 0.06;
+
   const corners: [number, number][] = [
     toWorld(-hx, -hz),
     toWorld(-hx, hz),
     toWorld(hx, hz),
     toWorld(hx, -hz),
   ];
-  const outerCorners: [number, number][] = [
-    toWorld(-hx - 0.36, -hz - 0.36),
-    toWorld(-hx - 0.36, hz + 0.36),
-    toWorld(hx + 0.36, hz + 0.36),
-    toWorld(hx + 0.36, -hz - 0.36),
+  // Local outward unit normals for edges 0..3: (-1,0), (0,+1), (+1,0), (0,-1)
+  const localNormals: [number, number][] = [
+    [-1, 0],
+    [0, 1],
+    [1, 0],
+    [0, -1],
   ];
+  const outNormals: [number, number][] = localNormals.map(([lnx, lnz]) => [
+    lnx * cos - lnz * sin,
+    lnx * sin + lnz * cos,
+  ]);
 
-  const minPlazaY = WATER_LEVEL_Y + 0.25;
+  const sampleCurbBaseY = (x: number, z: number): number =>
+    Math.max(minPlazaY, sampleRoadSurfaceY(x, z, mapWidth, mapHeight, heights, riverSdf));
+
+  // Block strictly on asphalt (+0.06m safety margin) & open water so curbs tuck cleanly inside
+  // road/junction/bridge curbs (0.28-0.62m wide) without ever spilling onto dark asphalt!
+  const isBlocked = (x: number, z: number): boolean =>
+    isPointInOtherPavedRoad(x, z, -1, allRoads, 0.06) ||
+    isPointInBridgeAsphalt(x, z, allRoads, bridges, 0.06) ||
+    isPointInJunctionAsphalt(x, z, junctions, 0.06) ||
+    sampleTerrainSafe(x, z, mapWidth, mapHeight, riverSdf) < 0.08;
+
+  // 1. Emit crisp single-quad 90° outer corner caps wherever a corner is free of roads/bridges
+  const cornerEmitted: boolean[] = [false, false, false, false];
+  for (let c = 0; c < 4; c++) {
+    const prev = (c + 3) & 3;
+    const [icx, icz] = corners[c];
+    const [pnx, pnz] = outNormals[prev];
+    const [cnx, cnz] = outNormals[c];
+    const ppx = icx + pnx * curbW;
+    const ppz = icz + pnz * curbW;
+    const cpx = icx + cnx * curbW;
+    const cpz = icz + cnz * curbW;
+    const ocx = icx + (pnx + cnx) * curbW;
+    const ocz = icz + (pnz + cnz) * curbW;
+
+    if (
+      !isBlocked(icx, icz) &&
+      !isBlocked(ppx, ppz) &&
+      !isBlocked(cpx, cpz) &&
+      !isBlocked(ocx, ocz)
+    ) {
+      cornerEmitted[c] = true;
+      const yIc = sampleCurbBaseY(icx, icz) + curbTopLift;
+      const yPp = sampleCurbBaseY(ppx, ppz) + curbTopLift;
+      const yCp = sampleCurbBaseY(cpx, cpz) + curbTopLift;
+      const yOc = sampleCurbBaseY(ocx, ocz) + curbTopLift;
+
+      // Top cap (+Y)
+      pushQuad(
+        curbBuilder,
+        icx, yIc, icz, 0.2, 0.2,
+        ppx, yPp, ppz, 0, 0.2,
+        ocx, yOc, ocz, 0, 0,
+        cpx, yCp, cpz, 0.2, 0,
+        0.78, 0.77, 0.74
+      );
+      // Outer face along prev edge normal
+      pushQuad(
+        curbBuilder,
+        ppx, yPp - curbTopLift - curbSkirtDrop, ppz, 0, 0,
+        ocx, yOc - curbTopLift - curbSkirtDrop, ocz, 0, 0.2,
+        ocx, yOc, ocz, 0.1, 0.2,
+        ppx, yPp, ppz, 0.1, 0,
+        0.56, 0.55, 0.52, 1, 1, 1, 1,
+        pnx, 0, pnz
+      );
+      // Outer face along current edge normal
+      pushQuad(
+        curbBuilder,
+        ocx, yOc - curbTopLift - curbSkirtDrop, ocz, 0, 0,
+        cpx, yCp - curbTopLift - curbSkirtDrop, cpz, 0, 0.2,
+        cpx, yCp, cpz, 0.1, 0.2,
+        ocx, yOc, ocz, 0.1, 0,
+        0.56, 0.55, 0.52, 1, 1, 1, 1,
+        cnx, 0, cnz
+      );
+    }
+  }
+
+  // 2. Emit finely clipped straight curb edges with exact binary-searched joins & diagonal bridge miters
   for (let e = 0; e < 4; e++) {
     const next = (e + 1) & 3;
     const [cx0, cz0] = corners[e];
     const [cx1, cz1] = corners[next];
-    const [ocx0, ocz0] = outerCorners[e];
-    const [ocx1, ocz1] = outerCorners[next];
     const edgeLen = Math.hypot(cx1 - cx0, cz1 - cz0);
-    const steps = Math.max(2, Math.ceil(edgeLen / 0.85));
-    const outNx = (ocx0 + ocx1) * 0.5 - plaza.x;
-    const outNz = (ocz0 + ocz1) * 0.5 - plaza.z;
+    if (edgeLen < 0.05) continue;
+    const tx = (cx1 - cx0) / edgeLen;
+    const tz = (cz1 - cz0) / edgeLen;
+    const [onx, onz] = outNormals[e];
 
-    for (let s = 0; s < steps; s++) {
-      const t0 = s / steps;
-      const t1 = (s + 1) / steps;
-      const ix0 = cx0 + (cx1 - cx0) * t0;
-      const iz0 = cz0 + (cz1 - cz0) * t0;
-      const ix1 = cx0 + (cx1 - cx0) * t1;
-      const iz1 = cz0 + (cz1 - cz0) * t1;
-      const ox0 = ocx0 + (ocx1 - ocx0) * t0;
-      const oz0 = ocz0 + (ocz1 - ocz0) * t0;
-      const ox1 = ocx0 + (ocx1 - ocx0) * t1;
-      const oz1 = ocz0 + (ocz1 - ocz0) * t1;
+    const ptIn = (s: number): [number, number] => [cx0 + tx * s, cz0 + tz * s];
+    const ptOut = (s: number): [number, number] => [
+      cx0 + tx * s + onx * curbW,
+      cz0 + tz * s + onz * curbW,
+    ];
+    const pairBlocked = (s: number): boolean => {
+      const [ix, iz] = ptIn(s);
+      const [ox, oz] = ptOut(s);
+      return isBlocked(ix, iz) || isBlocked(ox, oz);
+    };
 
-      const emx = (ix0 + ix1 + ox0 + ox1) * 0.25;
-      const emz = (iz0 + iz1 + oz0 + oz1) * 0.25;
-      // Never slice white plaza border curb across roads, bridge ramps, or bridge pillars!
-      if (
-        isPointInOtherPavedRoad(emx, emz, -1, allRoads, 0.55) ||
-        isPointInOtherPavedRoad(ix0, iz0, -1, allRoads, 0.45) ||
-        isPointInOtherPavedRoad(ix1, iz1, -1, allRoads, 0.45) ||
-        isPointInAnyBridge(emx, emz, bridges, 0.75, 0.78, true)
-      ) {
-        continue;
+    // If an adjacent edge was blocked right at a corner (flush road-adjacent plaza), extend this
+    // edge by up to `curbW` so it tucks cleanly into the adjacent road curb with zero gap!
+    const sStart = !cornerEmitted[e] && !pairBlocked(0) ? -curbW : 0;
+    const sEnd = !cornerEmitted[next] && !pairBlocked(edgeLen) ? edgeLen + curbW : edgeLen;
+
+    const emitCurbQuad = (sa: number, sb: number): void => {
+      if (sb - sa < 0.01) return;
+      const [ix0, iz0] = ptIn(sa);
+      const [ix1, iz1] = ptIn(sb);
+      const [ox0, oz0] = ptOut(sa);
+      const [ox1, oz1] = ptOut(sb);
+
+      const base0 = sampleCurbBaseY((ix0 + ox0) * 0.5, (iz0 + oz0) * 0.5);
+      const base1 = sampleCurbBaseY((ix1 + ox1) * 0.5, (iz1 + oz1) * 0.5);
+      const top0 = base0 + curbTopLift;
+      const top1 = base1 + curbTopLift;
+      const botOut0 = base0 - curbSkirtDrop;
+      const botOut1 = base1 - curbSkirtDrop;
+      const botIn0 = base0 + curbInnerBot;
+      const botIn1 = base1 + curbInnerBot;
+
+      // Curb top (+Y)
+      pushQuad(
+        curbBuilder,
+        ox0, top0, oz0, 0, sa * 0.18,
+        ix0, top0, iz0, 0.12, sa * 0.18,
+        ix1, top1, iz1, 0.12, sb * 0.18,
+        ox1, top1, oz1, 0, sb * 0.18,
+        0.78, 0.77, 0.74
+      );
+      // Curb outer vertical face (+outNormal)
+      pushQuad(
+        curbBuilder,
+        ox0, botOut0, oz0, 0, sa * 0.18,
+        ox1, botOut1, oz1, 0, sb * 0.18,
+        ox1, top1, oz1, 0.1, sb * 0.18,
+        ox0, top0, oz0, 0.1, sa * 0.18,
+        0.56, 0.55, 0.52, 1, 1, 1, 1,
+        onx, 0, onz
+      );
+      // Curb inner vertical face (-outNormal, stepping cleanly down to brick plaza surface)
+      pushQuad(
+        curbBuilder,
+        ix1, botIn1, iz1, 0.1, sb * 0.18,
+        ix0, botIn0, iz0, 0.1, sa * 0.18,
+        ix0, top0, iz0, 0, sa * 0.18,
+        ix1, top1, iz1, 0, sb * 0.18,
+        0.64, 0.63, 0.60, 1, 1, 1, 1,
+        -onx, 0, -onz
+      );
+    };
+
+    // Diagonal miter cap when meeting an oblique curb (e.g., flared bridge approach ramp)
+    const emitMiterCap = (sSplit: number, dir: 1 | -1): void => {
+      const probe = sSplit + dir * 0.015;
+      const [pix, piz] = ptIn(probe);
+      const [pox, poz] = ptOut(probe);
+      const inHit = isBlocked(pix, piz);
+      const outHit = isBlocked(pox, poz);
+      if (inHit === outHit) return;
+
+      const limit =
+        dir > 0
+          ? Math.min(sEnd, sSplit + 0.85)
+          : Math.max(sStart, sSplit - 0.85);
+      if (Math.abs(limit - sSplit) < 0.015) return;
+
+      let lo = sSplit;
+      let hi = limit;
+      const testOther = (s: number): boolean => {
+        const [px, pz] = inHit ? ptOut(s) : ptIn(s);
+        return isBlocked(px, pz);
+      };
+      // Only emit an oblique miter when the other side stays unblocked at probe AND cleanly hits
+      // the same road/bridge boundary within 0.85m (prevents needle triangles on parallel grazes).
+      if (testOther(probe) || !testOther(hi)) return;
+      for (let iter = 0; iter < 8; iter++) {
+        const mid = (lo + hi) * 0.5;
+        if (testOther(mid)) {
+          hi = mid;
+        } else {
+          lo = mid;
+        }
       }
+      const sOther = lo;
+      if (Math.abs(sOther - sSplit) < 0.015) return;
 
-      const iy0 = Math.max(minPlazaY, sampleTerrainSafe(ix0, iz0, mapWidth, mapHeight, heights)) + 0.105;
-      const iy1 = Math.max(minPlazaY, sampleTerrainSafe(ix1, iz1, mapWidth, mapHeight, heights)) + 0.105;
-      const oy0 = iy0 - 0.36;
-      const oy1 = iy1 - 0.36;
-      pushQuad(
-        curbBuilder,
-        ox0, iy0, oz0, 0, 0,
-        ix0, iy0, iz0, 0.2, 0,
-        ix1, iy1, iz1, 0.2, 1,
-        ox1, iy1, oz1, 0, 1,
-        0.82, 0.80, 0.76
-      );
-      pushQuad(
-        curbBuilder,
-        ox0, oy0, oz0, 0, 0,
-        ox0, iy0, oz0, 0.2, 0,
-        ox1, iy1, oz1, 0.2, 1,
-        ox1, oy1, oz1, 0, 1,
-        0.58, 0.56, 0.53, 1, 1, 1, 1,
-        outNx, 0, outNz
-      );
+      const [ix0, iz0] = ptIn(sSplit);
+      const [ox0, oz0] = ptOut(sSplit);
+      const base0 = sampleCurbBaseY((ix0 + ox0) * 0.5, (iz0 + oz0) * 0.5);
+      const top0 = base0 + curbTopLift;
+
+      if (!inHit) {
+        // Inner side continues to sOther while outer side stops at sSplit
+        const [ix1, iz1] = ptIn(sOther);
+        const base1 = sampleCurbBaseY(ix1, iz1);
+        const top1 = base1 + curbTopLift;
+        pushTriOriented(
+          curbBuilder,
+          ix0, top0, iz0, 0.12, 0,
+          ox0, top0, oz0, 0, 0,
+          ix1, top1, iz1, 0.12, 1,
+          0.78, 0.77, 0.74,
+          0, 1, 0
+        );
+        pushQuad(
+          curbBuilder,
+          ix1, base1 + curbInnerBot, iz1, 0.1, 1,
+          ix0, base0 + curbInnerBot, iz0, 0.1, 0,
+          ix0, top0, iz0, 0, 0,
+          ix1, top1, iz1, 0, 1,
+          0.64, 0.63, 0.60, 1, 1, 1, 1,
+          -onx, 0, -onz
+        );
+      } else {
+        // Outer side continues to sOther while inner side stops at sSplit
+        const [ox1, oz1] = ptOut(sOther);
+        const base1 = sampleCurbBaseY(ox1, oz1);
+        const top1 = base1 + curbTopLift;
+        pushTriOriented(
+          curbBuilder,
+          ix0, top0, iz0, 0.12, 0,
+          ox0, top0, oz0, 0, 0,
+          ox1, top1, oz1, 0, 1,
+          0.78, 0.77, 0.74,
+          0, 1, 0
+        );
+        pushQuad(
+          curbBuilder,
+          ox0, base0 - curbSkirtDrop, oz0, 0, 0,
+          ox1, base1 - curbSkirtDrop, oz1, 0, 1,
+          ox1, top1, oz1, 0.1, 1,
+          ox0, top0, oz0, 0.1, 0,
+          0.56, 0.55, 0.52, 1, 1, 1, 1,
+          onx, 0, onz
+        );
+      }
+    };
+
+    const spanLen = sEnd - sStart;
+    const steps = Math.max(8, Math.ceil(spanLen / 0.25));
+    let prevS = sStart;
+    let prevBlk = pairBlocked(prevS);
+    for (let i = 1; i <= steps; i++) {
+      const curS = sStart + (spanLen * i) / steps;
+      const curBlk = pairBlocked(curS);
+      if (!prevBlk && !curBlk) {
+        emitCurbQuad(prevS, curS);
+      } else if (prevBlk !== curBlk) {
+        // Binary search exact boundary to < 1mm precision
+        let lo = prevS;
+        let hi = curS;
+        for (let iter = 0; iter < 8; iter++) {
+          const mid = (lo + hi) * 0.5;
+          if (pairBlocked(mid) === prevBlk) {
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+        if (!prevBlk) {
+          emitCurbQuad(prevS, lo);
+          emitMiterCap(lo, 1);
+        } else {
+          emitMiterCap(hi, -1);
+          emitCurbQuad(hi, curS);
+        }
+      }
+      prevS = curS;
+      prevBlk = curBlk;
     }
   }
 }
@@ -1471,6 +1812,11 @@ function appendBridge3D(
  * edge intersections so incoming road ribbons weld flush onto the unified asphalt hub
  * with zero blunt overlaps, zero interior curbs, and smooth curved outer curb fillets.
  */
+interface JunctionBoundaryPt {
+  x: number;
+  z: number;
+}
+
 interface ResolvedJunctionArm {
   angle: number; // normalized [0, 2*PI)
   halfW: number;
@@ -1483,6 +1829,138 @@ interface ResolvedJunction {
   z: number;
   radius: number;
   arms: ResolvedJunctionArm[];
+  perimeter: JunctionBoundaryPt[];
+  filletCurves: Array<{ pts: JunctionBoundaryPt[]; isHighway: boolean }>;
+}
+
+function buildJunctionPerimeterAndFillets(
+  jx: number,
+  jz: number,
+  arms: readonly ResolvedJunctionArm[]
+): {
+  perimeter: JunctionBoundaryPt[];
+  filletCurves: Array<{ pts: JunctionBoundaryPt[]; isHighway: boolean }>;
+} {
+  const n = arms.length;
+  const perimeter: JunctionBoundaryPt[] = [];
+  const filletCurves: Array<{ pts: JunctionBoundaryPt[]; isHighway: boolean }> = [];
+
+  for (let k = 0; k < n; k++) {
+    const cur = arms[k];
+    const next = arms[(k + 1) % n];
+
+    const dx0 = Math.cos(cur.angle);
+    const dz0 = Math.sin(cur.angle);
+    const nx0 = -dz0;
+    const nz0 = dx0;
+
+    const dx1 = Math.cos(next.angle);
+    const dz1 = Math.sin(next.angle);
+    const nx1 = -dz1;
+    const nz1 = dx1;
+
+    const pMinusX = jx + dx0 * cur.trimDist - nx0 * cur.halfW;
+    const pMinusZ = jz + dz0 * cur.trimDist - nz0 * cur.halfW;
+    const pPlusX = jx + dx0 * cur.trimDist + nx0 * cur.halfW;
+    const pPlusZ = jz + dz0 * cur.trimDist + nz0 * cur.halfW;
+
+    const nMinusX = jx + dx1 * next.trimDist - nx1 * next.halfW;
+    const nMinusZ = jz + dz1 * next.trimDist - nz1 * next.halfW;
+
+    perimeter.push({ x: pMinusX, z: pMinusZ });
+    perimeter.push({ x: pPlusX, z: pPlusZ });
+
+    const dTheta = normAngle2Pi(next.angle - cur.angle);
+    const curvePts: JunctionBoundaryPt[] = [{ x: pPlusX, z: pPlusZ }];
+
+    if (dTheta > 0.22 && dTheta < Math.PI - 0.14) {
+      const sinT = Math.sin(dTheta);
+      const cosT = Math.cos(dTheta);
+      const tInt = (cur.halfW * cosT + next.halfW) / sinT;
+      const vx = jx + dx0 * tInt + nx0 * cur.halfW;
+      const vz = jz + dz0 * tInt + nz0 * cur.halfW;
+      const segs = 8;
+      for (let s = 1; s < segs; s++) {
+        const t = s / segs;
+        const omt = 1 - t;
+        curvePts.push({
+          x: omt * omt * pPlusX + 2 * omt * t * vx + t * t * nMinusX,
+          z: omt * omt * pPlusZ + 2 * omt * t * vz + t * t * nMinusZ,
+        });
+      }
+    } else if (dTheta <= Math.PI + 0.14) {
+      const segs = 4;
+      for (let s = 1; s < segs; s++) {
+        const t = s / segs;
+        curvePts.push({
+          x: pPlusX + (nMinusX - pPlusX) * t,
+          z: pPlusZ + (nMinusZ - pPlusZ) * t,
+        });
+      }
+    } else {
+      const t0x = -dx0;
+      const t0z = -dz0;
+      const t1x = -dx1;
+      const t1z = -dz1;
+      const det = t0z * t1x - t0x * t1z;
+      let builtRoundedFork = false;
+      if (Math.abs(det) > 0.08) {
+        const rx = nMinusX - pPlusX;
+        const rz = nMinusZ - pPlusZ;
+        const s0 = (-rx * t1z + rz * t1x) / det;
+        const s1 = (t0x * rz - t0z * rx) / det;
+        if (s0 > 0.6 && s1 > 0.6 && s0 < 34 && s1 < 34) {
+          const vx = pPlusX + t0x * s0;
+          const vz = pPlusZ + t0z * s0;
+          const rCurve = Math.min(2.8, Math.min(s0, s1) * 0.62);
+          const q0x = pPlusX + t0x * (s0 - rCurve);
+          const q0z = pPlusZ + t0z * (s0 - rCurve);
+          const q1x = nMinusX + t1x * (s1 - rCurve);
+          const q1z = nMinusZ + t1z * (s1 - rCurve);
+          if (s0 - rCurve > 0.35) {
+            curvePts.push({ x: (pPlusX + q0x) * 0.5, z: (pPlusZ + q0z) * 0.5 });
+          }
+          curvePts.push({ x: q0x, z: q0z });
+          const segs = 10;
+          for (let s = 1; s < segs; s++) {
+            const t = s / segs;
+            const omt = 1 - t;
+            curvePts.push({
+              x: omt * omt * q0x + 2 * omt * t * vx + t * t * q1x,
+              z: omt * omt * q0z + 2 * omt * t * vz + t * t * q1z,
+            });
+          }
+          curvePts.push({ x: q1x, z: q1z });
+          if (s1 - rCurve > 0.35) {
+            curvePts.push({ x: (q1x + nMinusX) * 0.5, z: (q1z + nMinusZ) * 0.5 });
+          }
+          builtRoundedFork = true;
+        }
+      }
+      if (!builtRoundedFork) {
+        const rBack = Math.max(cur.halfW, next.halfW) + 0.65;
+        const aStart = normAngle2Pi(Math.atan2(pPlusZ - jz, pPlusX - jx));
+        const sweep = normAngle2Pi(Math.atan2(nMinusZ - jz, nMinusX - jx) - aStart);
+        const segs = 10;
+        for (let s = 1; s < segs; s++) {
+          const a = aStart + (sweep * s) / segs;
+          curvePts.push({ x: jx + Math.cos(a) * rBack, z: jz + Math.sin(a) * rBack });
+        }
+      }
+    }
+
+    curvePts.push({ x: nMinusX, z: nMinusZ });
+
+    for (let p = 1; p < curvePts.length - 1; p++) {
+      perimeter.push(curvePts[p]);
+    }
+    filletCurves.push({
+      pts: curvePts,
+      isHighway: cur.kind === 'Highway' || next.kind === 'Highway',
+    });
+  }
+
+  return { perimeter, filletCurves };
 }
 
 function normAngle2Pi(a: number): number {
@@ -1601,11 +2079,14 @@ function resolveRoadJunctions(
       }
     }
 
+    const geom = buildJunctionPerimeterAndFillets(raw.x, raw.z, arms);
     resolved.push({
       x: raw.x,
       z: raw.z,
       radius: Math.max(raw.radius || 3.4, ...arms.map((a) => a.trimDist)),
       arms,
+      perimeter: geom.perimeter,
+      filletCurves: geom.filletCurves,
     });
   }
 
@@ -1789,137 +2270,8 @@ function appendRoadJunction(
   const uvScale = 0.2;
 
   const cyCenter = sampleRoadSurfaceY(j.x, j.z, mapWidth, mapHeight, heights, riverSdf) + roadLift;
-
-  interface BoundaryPt {
-    x: number;
-    z: number;
-  }
-  const perimeter: BoundaryPt[] = [];
-  const filletCurves: Array<{ pts: BoundaryPt[]; isHighway: boolean }> = [];
-
-  for (let k = 0; k < n; k++) {
-    const cur = j.arms[k];
-    const next = j.arms[(k + 1) % n];
-
-    const dx0 = Math.cos(cur.angle);
-    const dz0 = Math.sin(cur.angle);
-    const nx0 = -dz0; // increasing-angle side normal (+a)
-    const nz0 = dx0;
-
-    const dx1 = Math.cos(next.angle);
-    const dz1 = Math.sin(next.angle);
-    const nx1 = -dz1;
-    const nz1 = dx1;
-
-    // Arm k mouth points: pMinus (decreasing-angle edge) -> pPlus (increasing-angle edge)
-    const pMinusX = j.x + dx0 * cur.trimDist - nx0 * cur.halfW;
-    const pMinusZ = j.z + dz0 * cur.trimDist - nz0 * cur.halfW;
-    const pPlusX = j.x + dx0 * cur.trimDist + nx0 * cur.halfW;
-    const pPlusZ = j.z + dz0 * cur.trimDist + nz0 * cur.halfW;
-
-    const nMinusX = j.x + dx1 * next.trimDist - nx1 * next.halfW;
-    const nMinusZ = j.z + dz1 * next.trimDist - nz1 * next.halfW;
-
-    // Open mouth segment (no curb across open road entrance)
-    perimeter.push({ x: pMinusX, z: pMinusZ });
-    perimeter.push({ x: pPlusX, z: pPlusZ });
-
-    // Build smooth tangential outer fillet curve from pPlus(k) to pMinus(k+1)
-    const dTheta = normAngle2Pi(next.angle - cur.angle);
-    const curvePts: BoundaryPt[] = [{ x: pPlusX, z: pPlusZ }];
-
-    if (dTheta > 0.22 && dTheta < Math.PI - 0.14) {
-      // Case A: Inner corner (< 180°, e.g., 45° or 90° wedge) — exact tangent Quadratic Bézier fillet
-      const sinT = Math.sin(dTheta);
-      const cosT = Math.cos(dTheta);
-      const tInt = (cur.halfW * cosT + next.halfW) / sinT;
-      const vx = j.x + dx0 * tInt + nx0 * cur.halfW;
-      const vz = j.z + dz0 * tInt + nz0 * cur.halfW;
-      const segs = 8;
-      for (let s = 1; s < segs; s++) {
-        const t = s / segs;
-        const omt = 1 - t;
-        curvePts.push({
-          x: omt * omt * pPlusX + 2 * omt * t * vx + t * t * nMinusX,
-          z: omt * omt * pPlusZ + 2 * omt * t * vz + t * t * nMinusZ,
-        });
-      }
-    } else if (dTheta <= Math.PI + 0.14) {
-      // Case B1: Straight ~180° T-junction back curb — crisp unbroken straight edge
-      const segs = 4;
-      for (let s = 1; s < segs; s++) {
-        const t = s / segs;
-        curvePts.push({
-          x: pPlusX + (nMinusX - pPlusX) * t,
-          z: pPlusZ + (nMinusZ - pPlusZ) * t,
-        });
-      }
-    } else {
-      // Case B2: Wide exterior sweep (> 180°, e.g., 270° back of a 3-way 45° start convergence!)
-      // Intersect backward-extended outer road edges -> straight tangent curbs + smooth rounded turnaround nose
-      const t0x = -dx0;
-      const t0z = -dz0;
-      const t1x = -dx1;
-      const t1z = -dz1;
-      const det = t0z * t1x - t0x * t1z;
-      let builtRoundedFork = false;
-      if (Math.abs(det) > 0.08) {
-        const rx = nMinusX - pPlusX;
-        const rz = nMinusZ - pPlusZ;
-        const s0 = (-rx * t1z + rz * t1x) / det;
-        const s1 = (t0x * rz - t0z * rx) / det;
-        if (s0 > 0.6 && s1 > 0.6 && s0 < 34 && s1 < 34) {
-          const vx = pPlusX + t0x * s0;
-          const vz = pPlusZ + t0z * s0;
-          const rCurve = Math.min(2.8, Math.min(s0, s1) * 0.62);
-          const q0x = pPlusX + t0x * (s0 - rCurve);
-          const q0z = pPlusZ + t0z * (s0 - rCurve);
-          const q1x = nMinusX + t1x * (s1 - rCurve);
-          const q1z = nMinusZ + t1z * (s1 - rCurve);
-          if (s0 - rCurve > 0.35) {
-            curvePts.push({ x: (pPlusX + q0x) * 0.5, z: (pPlusZ + q0z) * 0.5 });
-          }
-          curvePts.push({ x: q0x, z: q0z });
-          const segs = 10;
-          for (let s = 1; s < segs; s++) {
-            const t = s / segs;
-            const omt = 1 - t;
-            curvePts.push({
-              x: omt * omt * q0x + 2 * omt * t * vx + t * t * q1x,
-              z: omt * omt * q0z + 2 * omt * t * vz + t * t * q1z,
-            });
-          }
-          curvePts.push({ x: q1x, z: q1z });
-          if (s1 - rCurve > 0.35) {
-            curvePts.push({ x: (q1x + nMinusX) * 0.5, z: (q1z + nMinusZ) * 0.5 });
-          }
-          builtRoundedFork = true;
-        }
-      }
-      if (!builtRoundedFork) {
-        // Fallback smooth circular turnaround arc behind hub
-        const rBack = Math.max(cur.halfW, next.halfW) + 0.65;
-        const aStart = normAngle2Pi(Math.atan2(pPlusZ - j.z, pPlusX - j.x));
-        const sweep = normAngle2Pi(Math.atan2(nMinusZ - j.z, nMinusX - j.x) - aStart);
-        const segs = 10;
-        for (let s = 1; s < segs; s++) {
-          const a = aStart + (sweep * s) / segs;
-          curvePts.push({ x: j.x + Math.cos(a) * rBack, z: j.z + Math.sin(a) * rBack });
-        }
-      }
-    }
-
-    curvePts.push({ x: nMinusX, z: nMinusZ });
-
-    // Append interior fillet points to closed asphalt perimeter (skipping first/last already pushed by mouths)
-    for (let p = 1; p < curvePts.length - 1; p++) {
-      perimeter.push(curvePts[p]);
-    }
-    filletCurves.push({
-      pts: curvePts,
-      isHighway: cur.kind === 'Highway' || next.kind === 'Highway',
-    });
-  }
+  const perimeter = j.perimeter;
+  const filletCurves = j.filletCurves;
 
   // 1. Unified seamless asphalt hub fan from (j.x, j.z) to every perimeter edge
   const pCount = perimeter.length;
@@ -2172,8 +2524,8 @@ export function sampleVisualSurfaceInfo(
       if (ax <= plaza.half_x + 0.38 && az <= plaza.half_z + 0.38) {
         const onCurb =
           (ax > plaza.half_x || az > plaza.half_z) &&
-          !isPointInOtherPavedRoad(x, z, -1, features.roads, 0.45);
-        const plazaY = Math.max(minPlazaY, baseH) + (onCurb ? 0.105 : 0.075);
+          !isPointInOtherPavedRoad(x, z, -1, features.roads, 0.06);
+        const plazaY = Math.max(minPlazaY, baseH) + (onCurb ? 0.198 : 0.075);
         if (plazaY > surfaceY) surfaceY = plazaY;
       }
     }
@@ -2279,24 +2631,25 @@ export function buildRoadBridgeVisuals(
   const masonryBuilder = createBuilder();
   const railBuilder = createBuilder();
 
-  // 1. Urban concrete flagstone plazas (curbs clipped cleanly against roads & bridges/ramps!)
+  // 1. Resolve multi-road asphalt junctions first so urban plaza curbs & road ribbons clip cleanly
+  const resolvedJunctions = resolveRoadJunctions(features, features.bridges);
+  const trimmedRoads = trimRoadsAtJunctions(features.roads, resolvedJunctions);
+
+  // 2. Urban concrete flagstone plazas (curbs connect flush to road, junction & flared bridge curbs!)
   for (let i = 0; i < features.plazas.length; i++) {
     appendUrbanPlaza(
       features.plazas[i],
       features.roads,
       features.bridges,
+      resolvedJunctions,
       mapWidth,
       mapHeight,
       heights,
+      riverSdf,
       plazaBuilder,
       curbBuilder
     );
   }
-
-  // 2. Unified multi-road asphalt junctions (3-way 45° start convergences, T-junctions, 4-way intersections)
-  //    and cleanly mouth-trimmed vector road ribbons (zero blunt overlapping road ends or interior curbs!)
-  const resolvedJunctions = resolveRoadJunctions(features, features.bridges);
-  const trimmedRoads = trimRoadsAtJunctions(features.roads, resolvedJunctions);
 
   for (let i = 0; i < resolvedJunctions.length; i++) {
     appendRoadJunction(

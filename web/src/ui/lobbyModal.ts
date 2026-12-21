@@ -3,10 +3,8 @@ import {
   formatAiOptionLabel,
   type AiProfileInfo,
 } from '../bridge/aiCatalog';
-import {
-  normalizeServerHost,
-  type SavedMultiplayerSession,
-} from '../net/mpSessionStorage';
+import type { SavedMultiplayerSession } from '../net/mpSessionStorage';
+import { DEFAULT_GAME_SERVER_HOST, normalizeServerHost } from '../net/serverUrl';
 import type { LobbyServerStatus } from '../net/netClient';
 import {
   SUPPORTED_MAP_SIZES,
@@ -21,11 +19,7 @@ import {
   type LobbyListMessage,
   type MapSizeId,
 } from '../net/netProtocol';
-import {
-  DEFAULT_GAME_SERVER_HOST,
-  loadCommanderName,
-  saveCommanderName,
-} from './petname';
+import { loadCommanderName, saveCommanderName } from './petname';
 
 export type SkirmishPresetId = '1v1' | '1v1v1v1' | '2v2' | '4v4' | 'benchmark';
 export type LobbyTabId = 'skirmish' | 'host' | 'join' | 'replay';

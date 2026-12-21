@@ -1,3 +1,4 @@
+import { DEFAULT_GAME_SERVER_HOST, resolveGameServerUrl } from './serverUrl';
 import {
   ABI_VERSION,
   BUILDING_STRIDE_WORDS,
@@ -265,7 +266,7 @@ interface ActiveBallistic {
 export class NetClient implements ExternalCommandSink {
   public views: SnapshotViews;
   public phase: ConnectionPhase = 'DISCONNECTED';
-  public serverUrl = 'ws://127.0.0.1:8080';
+  public serverUrl = resolveGameServerUrl(DEFAULT_GAME_SERVER_HOST);
   public serverStatus: LobbyServerStatus = 'offline';
   public playerName = 'Commander';
   public requestedTeam = 0;

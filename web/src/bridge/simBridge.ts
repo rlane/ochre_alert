@@ -1550,7 +1550,9 @@ export class SimBridge {
     const clampedDt = Math.min(frameDt, 0.05);
 
     if (this.externalStepHook) {
-      this.externalStepHook(clampedDt);
+      if (!this.pausedState || this.sourceMode === 'REPLAY') {
+        this.externalStepHook(clampedDt);
+      }
       this.refreshSelectedCache();
       return;
     }
