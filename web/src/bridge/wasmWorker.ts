@@ -4,11 +4,13 @@
  */
 
 import {
+  COMMAND_RING_CAPACITY,
   HeaderWord,
   HudWord,
   MAX_FX_EVENTS,
   PLAYER_HUD_WORDS,
   SNAPSHOT_HEADER_WORDS,
+  checkAbiVersion,
   type WasmBufferPointers,
 } from './abi';
 
@@ -61,7 +63,6 @@ export type WorkerOutboundMessage =
       frontIndex: number;
       ptrs: WasmBufferPointers;
       parallelEnabled: boolean;
-      abiVersion: number;
       mapFeaturesJson?: string;
       aiCatalogJson?: string;
       activeBotProfilesJson?: string;
@@ -222,7 +223,7 @@ function readPointers(
       typeof sim.hud_ptr === 'function' ? hud[HudWord.MaxFxEvents] || MAX_FX_EVENTS : MAX_FX_EVENTS,
     mapWidth: hdr[HeaderWord.MapWidth],
     mapHeight: hdr[HeaderWord.MapHeight],
-    cmdCapacity: cmdHdr[2] || 1024,
+    cmdCapacity: cmdHdr[2] || COMMAND_RING_CAPACITY,
   };
 }
 
@@ -324,6 +325,7 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         sim = new mod.SimBridge(data.seed, data.unitCount);
       }
 
+      checkAbiVersion(sim.abi_version());
       activeSim = sim;
       activeMemory = memory;
       workerPaused = false;
@@ -355,7 +357,6 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         ptrs,
         parallelEnabled:
           typeof sim.parallel_enabled === 'function' ? Boolean(sim.parallel_enabled()) : false,
-        abiVersion: typeof sim.abi_version === 'function' ? Number(sim.abi_version()) : 2,
         mapFeaturesJson:
           typeof sim.map_features_json === 'function' ? sim.map_features_json() : undefined,
         aiCatalogJson,

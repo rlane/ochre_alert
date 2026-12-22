@@ -1,42 +1,4 @@
-export const UnitKind = {
-  Engineer: 0,
-  Infantry: 1,
-  Tank: 2,
-  Helicopter: 3,
-};
-
-export const UnitFlags = {
-  Alive: 0x0001,
-  Moving: 0x0002,
-  Shooting: 0x0004,
-  Fortifying: 0x0008,
-  Fortified: 0x0010,
-  Stealth: 0x0020,
-  Revealed: 0x0040,
-  Garrisoned: 0x0080,
-  Selected: 0x0100,
-  LowAmmo: 0x0200,
-  Working: 0x0400,
-};
-
-export const BuildingKind = {
-  Barracks: 0,
-  Factory: 1,
-  Helipad: 2,
-  CivilianSmall: 3,
-  CivilianLarge: 4,
-  OilDerrick: 5,
-};
-
-export const BuildingFlags = {
-  Alive: 0x0001,
-  UnderConstruction: 0x0002,
-  Producing: 0x0004,
-  ReloadingHeli: 0x0008,
-  Ruined: 0x0010,
-  Selected: 0x0020,
-  Capturing: 0x0040,
-};
+export { BuildingFlags, BuildingKind, UnitFlags, UnitKind } from './generated/enums.mjs';
 
 export function createSliceResult(sliceId, viewport) {
   return {

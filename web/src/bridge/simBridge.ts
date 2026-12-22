@@ -1,5 +1,9 @@
 import {
+  AREA_SCRAP_RADIUS,
   ARTILLERY_COST,
+  BUILDING_FOOTPRINTS,
+  BUILDING_FOREST_CLEARANCE_TILES,
+  BUILDING_PRODUCES,
   BUILDING_STRIDE_WORDS,
   BuildingFlags,
   BuildingKind,
@@ -10,23 +14,30 @@ import {
   CommandRingHeaderWord,
   CommandType,
   CommandWord,
+  DEFAULT_UNIT_CAP,
   FowState,
   HeaderWord,
   HudWord,
   MAX_FX_EVENTS,
   MAX_SMOKE_CLOUDS,
   MAX_UNITS,
+  PASSIVE_INCOME_PER_SEC,
   PLAYER_HUD_WORDS,
+  SAME_TEAM_BUILDING_KEEPOUT_TILES,
   SIM_TICK_DT,
   SMOKE_COST,
   SNAPSHOT_HEADER_WORDS,
+  STARTING_CREDITS,
   SimFlags,
   TerrainKind,
+  UNIT_COSTS,
   UNIT_STRIDE_WORDS,
+  UNIT_SUPPLY,
   UnitFlags,
   UnitKind,
   UnitWord,
   attachSnapshotViews,
+  checkAbiVersion,
   createLocalSnapshotViews,
   packCommandSender,
   type SnapshotViews,
@@ -229,11 +240,16 @@ interface DirectWasmSim {
   player_income_per_sec?(playerId: number): number;
 }
 
+/** Order of the unit buttons in the command bar. */
+const PRODUCTION_BUTTON_ORDER: readonly UnitKind[] = [
+  UnitKind.Infantry,
+  UnitKind.Engineer,
+  UnitKind.Tank,
+  UnitKind.Helicopter,
+];
+
 export function getBuildingProductionOptions(kind: BuildingKind): readonly UnitKind[] {
-  if (kind === BuildingKind.Barracks) return [UnitKind.Infantry, UnitKind.Engineer];
-  if (kind === BuildingKind.Factory) return [UnitKind.Tank];
-  if (kind === BuildingKind.Helipad) return [UnitKind.Helicopter];
-  return [];
+  return PRODUCTION_BUTTON_ORDER.filter((unit) => buildingCanProduceUnit(kind, unit));
 }
 
 export function getMultiBuildingProductionOptions(kinds: readonly BuildingKind[]): UnitKind[] {
@@ -254,42 +270,7 @@ export function getMultiBuildingProductionOptions(kinds: readonly BuildingKind[]
 }
 
 export function buildingCanProduceUnit(bKind: BuildingKind, uKind: UnitKind): boolean {
-  return getBuildingProductionOptions(bKind).includes(uKind);
-}
-
-export const UNIT_COSTS: Record<UnitKind, number> = {
-  [UnitKind.Engineer]: 100,
-  [UnitKind.Infantry]: 80,
-  [UnitKind.Tank]: 400,
-  [UnitKind.Helicopter]: 650,
-};
-
-export const BUILDING_COSTS: Record<number, number> = {
-  [BuildingKind.Barracks]: 1200,
-  [BuildingKind.Factory]: 2200,
-  [BuildingKind.Helipad]: 2000,
-};
-
-export const BUILDING_FOREST_CLEARANCE_TILES = 4;
-export const SAME_TEAM_BUILDING_KEEPOUT_TILES = 6.0;
-
-export function getBuildingFootprint(kind: BuildingKind): [number, number] {
-  switch (kind) {
-    case BuildingKind.Barracks:
-      return [4, 4];
-    case BuildingKind.Factory:
-      return [5, 5];
-    case BuildingKind.Helipad:
-      return [4, 4];
-    case BuildingKind.CivilianSmall:
-      return [3, 3];
-    case BuildingKind.CivilianLarge:
-      return [5, 4];
-    case BuildingKind.OilDerrick:
-      return [4, 4];
-    default:
-      return [4, 4];
-  }
+  return BUILDING_PRODUCES[bKind]?.includes(uKind) ?? false;
 }
 
 function resolveWasmModuleUrl(variant: 'threaded' | 'single' = 'threaded'): string {
@@ -576,10 +557,10 @@ export class SimBridge {
   public readonly buildingQueues = new Map<number, ProductionQueueItem[]>();
 
   public telemetry: PlayerHudTelemetry = {
-    credits: 1500,
-    incomePerSec: 10,
+    credits: STARTING_CREDITS,
+    incomePerSec: PASSIVE_INCOME_PER_SEC,
     unitCapUsed: 0,
-    unitCapMax: 120,
+    unitCapMax: DEFAULT_UNIT_CAP,
     engineerRespawnSec: 0,
     winnerTeam: null,
     artilleryCooldownSec: 0,
@@ -612,7 +593,7 @@ export class SimBridge {
   private accumulator = 0;
   private measuredTickMs = 0;
   private subTickSec = 0;
-  private creditsFloat = 1500;
+  private creditsFloat = STARTING_CREDITS;
 
   constructor() {
     this.views = createLocalSnapshotViews(true);
@@ -1039,6 +1020,7 @@ export class SimBridge {
       } else {
         sim = new mod.SimBridge(seed, unitCount);
       }
+      checkAbiVersion(sim.abi_version());
       this.directWasmSim = sim;
       this.directWasmMemory = memory;
       const isShared =
@@ -1791,7 +1773,7 @@ export class SimBridge {
       const owner = (meta >>> 16) & 0xff;
       if (owner === this.localPlayerId && alive) {
         const kind = (meta & 0xff) as UnitKind;
-        ownedSupply += kind === UnitKind.Helicopter ? 4 : kind === UnitKind.Tank ? 3 : 1;
+        ownedSupply += UNIT_SUPPLY[kind];
       }
 
       if (trackOrders && alive && !garrisoned && !docked) {
@@ -2145,7 +2127,7 @@ export class SimBridge {
     const types = this.views.terrainTypes;
     const riverSdf = this.views.riverSdf;
     const hasRiverSdf = riverSdf !== null && riverSdf.length === mapW * mapH;
-    const [fx, fz] = getBuildingFootprint(kind);
+    const [fx, fz] = BUILDING_FOOTPRINTS[kind];
     const {
       minX: minFootX,
       maxX: maxFootX,
@@ -2208,7 +2190,7 @@ export class SimBridge {
       const meta = bu32[b + BuildingWord.MetaPacked];
       const bKind = (meta & 0xff) as BuildingKind;
       const bTeam = (meta >>> 8) & 0xff;
-      const [bfx, bfz] = getBuildingFootprint(bKind);
+      const [bfx, bfz] = BUILDING_FOOTPRINTS[bKind];
       const hxB = bfx * 0.5;
       const hzB = bfz * 0.5;
       const dx = Math.abs(bf32[b + BuildingWord.PosX] - gx);
@@ -2892,7 +2874,7 @@ export class SimBridge {
       return;
     }
     const mask = (nextRepair ? 1 : 0) | (nextScrap ? 2 : 0);
-    this.pushCommand(CommandType.SetEngineerAuto, CommandFlags.None, 0, mask, centerX, centerZ, 28, 0);
+    this.pushCommand(CommandType.SetEngineerAuto, CommandFlags.None, 0, mask, centerX, centerZ, AREA_SCRAP_RADIUS, 0);
   }
 
   public getSelectedInfantryHoldFireState(): {

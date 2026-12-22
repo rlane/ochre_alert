@@ -90,6 +90,9 @@ pub const STARTING_CREDITS: f32 = 1500.0;
 /// Default per-player weighted supply cap (small lobbies `<= 4` players/team).
 pub const DEFAULT_UNIT_CAP: u16 = 120;
 
+/// Distance (tiles) within which an idle Engineer with Auto-Repair on looks for work.
+pub const ENGINEER_AUTO_REPAIR_RADIUS: f32 = 26.0;
+
 /// Solo Engineer building repair rate (HP/s; geometric diminishing returns `2 - 0.5^(n-1)`).
 pub const ENGINEER_BUILDING_REPAIR_HP_PER_SEC: f32 = 35.0;
 

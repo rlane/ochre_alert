@@ -1,6 +1,8 @@
 import { DEFAULT_GAME_SERVER_HOST, resolveGameServerUrl } from './serverUrl';
 import {
   ABI_VERSION,
+  AREA_SCRAP_RADIUS,
+  BUILDING_FOOTPRINTS,
   BUILDING_STRIDE_WORDS,
   BuildingFlags,
   BuildingKind,
@@ -19,6 +21,7 @@ import {
   SMOKE_CLOUD_STRIDE_WORDS,
   ScrapWord,
   SmokeCloudWord,
+  TANK_SHELL_GRAVITY,
   UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitKind,
@@ -146,19 +149,6 @@ function lerpAngle(a: number, b: number, t: number): number {
   while (diff > Math.PI) diff -= Math.PI * 2;
   while (diff < -Math.PI) diff += Math.PI * 2;
   return a + diff * t;
-}
-
-function defaultBuildingFootprintSize(kind: BuildingKind): [number, number] {
-  switch (kind) {
-    case BuildingKind.Factory:
-      return [5, 5];
-    case BuildingKind.CivilianLarge:
-      return [5, 4];
-    case BuildingKind.CivilianSmall:
-      return [3, 3];
-    default:
-      return [4, 4];
-  }
 }
 
 function buildingCollisionHeight(kind: BuildingKind): number {
@@ -900,7 +890,7 @@ export class NetClient implements ExternalCommandSink {
       if (b.x < minSegX || b.x > maxSegX || b.z < minSegZ || b.z > maxSegZ) {
         continue;
       }
-      const [defX, defZ] = defaultBuildingFootprintSize(b.kind);
+      const [defX, defZ] = BUILDING_FOOTPRINTS[b.kind];
       const hx = (b.fpX > 0 ? b.fpX : defX) * 0.5 + 0.12;
       const hz = (b.fpZ > 0 ? b.fpZ : defZ) * 0.5 + 0.12;
       const t = segAabbHit2D(x0, z0, dx, dz, b.x - hx, b.x + hx, b.z - hz, b.z + hz);
@@ -1187,7 +1177,7 @@ export class NetClient implements ExternalCommandSink {
     w2.writeBool(autoReclaim);
     w2.writeF32(cx);
     w2.writeF32(cz);
-    w2.writeF32(28.0);
+    w2.writeF32(AREA_SCRAP_RADIUS);
     this.sendRaw(w2.finish());
   }
 
@@ -2142,9 +2132,9 @@ export class NetClient implements ExternalCommandSink {
       b.prevX = b.x;
       b.prevY = b.y;
       b.prevZ = b.z;
-      // Match sim (`combat.rs`): ONLY TankShell has gravity (18.0 m/s^2); Bazooka & HeliRocket fly straight!
+      // Match sim (`combat.rs`): ONLY TankShell has gravity; Bazooka & HeliRocket fly straight!
       if (b.kind === ProjectileKind.TankShell) {
-        b.vy -= 18.0 * stepDt;
+        b.vy -= TANK_SHELL_GRAVITY * stepDt;
       }
       b.x += b.vx * stepDt;
       b.y += b.vy * stepDt;

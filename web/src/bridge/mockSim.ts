@@ -179,7 +179,7 @@ export class MockTypedArraySim {
     this.v.cmdHeader[CommandRingHeaderWord.WriteIdx] = 0;
     this.v.cmdHeader[CommandRingHeaderWord.ReadIdx] = 0;
     this.v.cmdHeader[CommandRingHeaderWord.Capacity] = COMMAND_RING_CAPACITY;
-    this.v.cmdHeader[CommandRingHeaderWord.StrideWords] = COMMAND_STRIDE_WORDS;
+    this.v.cmdHeader[CommandRingHeaderWord.RecordWords] = COMMAND_STRIDE_WORDS;
   }
 
   public sampleHeight(x: number, z: number): number {
@@ -604,7 +604,7 @@ export class MockTypedArraySim {
             unitU32[base + UnitWord.Flags] |= UnitFlags.Selected;
           }
         }
-      } else if (cmdType === CommandType.Move || cmdType === CommandType.AttackMove) {
+      } else if (cmdType === CommandType.Move) {
         // Count selected units first for grid or formation-line placement
         let selTotal = 0;
         for (let i = 0; i < this.unitCount; i++) {

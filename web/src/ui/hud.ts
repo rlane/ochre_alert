@@ -1,16 +1,19 @@
 import {
   ARTILLERY_COST,
+  BUILDING_COSTS,
+  BUILDING_GARRISON_CAPACITY,
   BuildingFlags,
   BuildingKind,
+  DERRICK_INCOME_PER_PLAYER,
+  SMOKE_COOLDOWN_SEC,
   SMOKE_COST,
+  UNIT_COSTS,
   UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitKind,
   UnitWord,
 } from '../bridge/abi';
 import {
-  BUILDING_COSTS,
-  UNIT_COSTS,
   getMultiBuildingProductionOptions,
   type SimBridge,
 } from '../bridge/simBridge';
@@ -23,7 +26,7 @@ import type { ConnectionPhase } from '../net/netClient';
 import type { ReplayPlayer } from '../net/replayPlayer';
 import type { StrategicIsoCamera } from '../renderer/camera';
 import type { PingKind } from '../renderer/vfxLayer';
-import { derrickIncomePerPlayer, spectatorViewOptions } from './matchInfo';
+import { spectatorViewOptions } from './matchInfo';
 
 export interface HudCallbacks {
   onOpenLobby: () => void;
@@ -172,11 +175,11 @@ export class HudOverlay {
                 <path d="M16 2.5v5.5M16 24v5.5M2.5 16H8M24 16h5.5" stroke-width="2"/>
                 <path d="M12.5 19.5l7.2-7.2c1.2-1.2 2.9-1.7 3.8-1.4.3.9-.2 2.6-1.4 3.8l-7.2 7.2-3.4 1 1-3.4z" fill="currentColor" stroke="currentColor" stroke-width="1"/>
               </svg>
-              <span class="ability-label" id="btn-artillery-label">(K) ARTILLERY - $1000</span>
+              <span class="ability-label" id="btn-artillery-label">(K) ARTILLERY - $${ARTILLERY_COST}</span>
             </div>
             <div class="ability-cd-overlay hidden" id="btn-artillery-cd"></div>
           </button>
-          <button class="ability-btn ability-smoke" id="btn-smoke" title="Smoke Barrage ($500 · 30s cooldown) [M]">
+          <button class="ability-btn ability-smoke" id="btn-smoke" title="Smoke Barrage ($${SMOKE_COST} · ${SMOKE_COOLDOWN_SEC}s cooldown) [M]">
             <div class="ability-content">
               <svg class="ability-ico" viewBox="0 0 32 32" aria-hidden="true">
                 <path d="M9.5 21.5h13a4.5 4.5 0 0 0 .6-8.95A6.2 6.2 0 0 0 11.2 10a4.8 4.8 0 0 0-1.7 9.3" fill="currentColor" fill-opacity="0.24" stroke-width="1.9"/>
@@ -185,7 +188,7 @@ export class HudOverlay {
                 <rect x="13" y="23" width="6" height="5.5" rx="1.2" fill="currentColor" fill-opacity="0.72" stroke-width="1.4"/>
                 <path d="M16 21.5v1.5" stroke-width="1.6"/>
               </svg>
-              <span class="ability-label" id="btn-smoke-label">(M) SMOKE - $500</span>
+              <span class="ability-label" id="btn-smoke-label">(M) SMOKE - $${SMOKE_COST}</span>
             </div>
             <div class="ability-cd-overlay hidden" id="btn-smoke-cd"></div>
           </button>
@@ -259,8 +262,8 @@ export class HudOverlay {
               <div class="help-row"><kbd>R</kbd><span>Return Heli to Helipad / Tank to Factory</span></div>
               <div class="help-row"><kbd>X</kbd><span>Stop selected units</span></div>
               <div class="help-row"><kbd>E</kbd><span>Cycle friendly Engineer</span></div>
-              <div class="help-row"><kbd>K</kbd><span>Artillery Barrage ($1000)</span></div>
-              <div class="help-row"><kbd>M</kbd><span>Smoke Barrage ($500)</span></div>
+              <div class="help-row"><kbd>K</kbd><span>Artillery Barrage ($${ARTILLERY_COST})</span></div>
+              <div class="help-row"><kbd>M</kbd><span>Smoke Barrage ($${SMOKE_COST})</span></div>
             </div>
             <div>
               <div class="help-section-title">Engineer</div>
@@ -683,7 +686,7 @@ export class HudOverlay {
         } else {
           const teamTag = first.team === this.sim.localTeamId ? ' (Allied)' : '';
           pills.push(
-            `<span class="unit-pill" style="border-color:#4ef28e;">Team ${first.team + 1}${teamTag} (+${derrickIncomePerPlayer(this.sim.getTeamSizes().get(first.team) ?? 1)}/s per player)</span>`
+            `<span class="unit-pill" style="border-color:#4ef28e;">Team ${first.team + 1}${teamTag} (+${DERRICK_INCOME_PER_PLAYER[this.sim.getTeamSizes().get(first.team) ?? 1]}/s per player)</span>`
           );
         }
         if ((first.flags & BuildingFlags.Capturing) !== 0) {
@@ -706,7 +709,7 @@ export class HudOverlay {
         selectedBldgs.length === 1 &&
         (first.kind === BuildingKind.CivilianSmall || first.kind === BuildingKind.CivilianLarge)
       ) {
-        const cap = first.kind === BuildingKind.CivilianLarge ? 12 : 6;
+        const cap = BUILDING_GARRISON_CAPACITY[first.kind];
         pills.push(
           `<span class="unit-pill" style="border-color:#52c4ff;">Garrison: ${first.garrison} / ${cap}</span>`
         );

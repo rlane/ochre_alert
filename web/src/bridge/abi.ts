@@ -1,342 +1,50 @@
 /**
- * Zero-copy typed-array ABI matching `/home/rlane/rts/docs/WASM_BRIDGE_ABI.md` (v2)
- * byte-for-byte.
+ * Typed-array views of the simulation's memory. The record layouts, enums and flags come from
+ * the Rust simulation (`crates/rts-sim/src/abi.rs`) through `./generated/abi`.
  *
  * All records consist exclusively of 32-bit little-endian words (f32 / u32) with
  * zero implicit padding and zero per-frame JS object allocations.
  */
 
-export const ABI_VERSION = 2;
-export const SIM_TICK_HZ = 20;
-export const SIM_TICK_DT = 0.05;
+import {
+  ABI_VERSION,
+  BUILDING_STRIDE_WORDS,
+  COMMAND_RING_CAPACITY,
+  COMMAND_RING_HEADER_WORDS,
+  COMMAND_STRIDE_WORDS,
+  FX_EVENT_STRIDE_WORDS,
+  HudWord,
+  MAX_BUILDINGS,
+  MAX_FX_EVENTS,
+  MAX_PROJECTILES,
+  MAX_SCRAP,
+  MAX_SMOKE_CLOUDS,
+  MAX_UNITS,
+  PLAYER_HUD_WORDS,
+  PROJECTILE_STRIDE_WORDS,
+  SCRAP_STRIDE_WORDS,
+  SMOKE_CLOUD_STRIDE_WORDS,
+  SNAPSHOT_HEADER_WORDS,
+  UNIT_STRIDE_WORDS,
+} from './generated/abi';
+import {
+  ARTILLERY_COST,
+  DEFAULT_MAP_HEIGHT,
+  DEFAULT_MAP_WIDTH,
+  DEFAULT_UNIT_CAP,
+  PASSIVE_INCOME_PER_SEC,
+  STARTING_CREDITS,
+} from './generated/balance';
 
-export const DEFAULT_MAP_WIDTH = 256;
-export const DEFAULT_MAP_HEIGHT = 256;
-export const DEFAULT_MAP_CELLS = DEFAULT_MAP_WIDTH * DEFAULT_MAP_HEIGHT;
+export * from './generated/abi';
+export * from './generated/balance';
 
-export const MAX_UNITS = 4096;
-export const MAX_BUILDINGS = 1024;
-export const MAX_SCRAP = 2048;
-export const MAX_PROJECTILES = 2048;
-export const MAX_FX_EVENTS = 512;
-export const COMMAND_RING_CAPACITY = 1024;
+/** Radius (tiles) that Engineers with Area-Scrap on collect from. Clients choose this. */
+export const AREA_SCRAP_RADIUS = 28;
 
-export const SNAPSHOT_HEADER_WORDS = 16;
-export const SNAPSHOT_HEADER_BYTES = SNAPSHOT_HEADER_WORDS * 4; // 64 B
+const BYTES_PER_WORD = 4;
 
-export const HUD_WORDS = 20;
-export const PLAYER_HUD_WORDS = HUD_WORDS;
-export const PLAYER_HUD_BYTES = PLAYER_HUD_WORDS * 4; // 80 B
-
-export const ARTILLERY_COST = 1000;
-export const ARTILLERY_COOLDOWN_SEC = 60;
-export const ARTILLERY_IMPACT_DELAY_SEC = 15.0;
-export const ARTILLERY_WARNING_SEC = ARTILLERY_IMPACT_DELAY_SEC;
-export const ARTILLERY_VISIBLE_RADIUS = 11.25;
-export const ARTILLERY_SHROUD_RADIUS = 27.0;
-
-export const SMOKE_COST = 500;
-export const SMOKE_COOLDOWN_SEC = 30;
-export const SMOKE_IMPACT_DELAY_SEC = 6.0;
-export const SMOKE_VISIBLE_RADIUS = 11.25;
-export const SMOKE_SHROUD_RADIUS = 27.0;
-export const SMOKE_CLOUD_RADIUS = 7.0;
-export const SMOKE_CLOUD_DURATION_SEC = 25.0;
-
-export const MAX_SMOKE_CLOUDS = 64;
-export const SMOKE_CLOUD_STRIDE_WORDS = 4;
-export const SMOKE_CLOUD_STRIDE_BYTES = SMOKE_CLOUD_STRIDE_WORDS * 4; // 16 B
-
-export const UNIT_STRIDE_WORDS = 12;
-export const UNIT_STRIDE_BYTES = UNIT_STRIDE_WORDS * 4; // 48 B
-
-export const BUILDING_STRIDE_WORDS = 8;
-export const BUILDING_STRIDE_BYTES = BUILDING_STRIDE_WORDS * 4; // 32 B
-
-export const SCRAP_STRIDE_WORDS = 6;
-export const SCRAP_STRIDE_BYTES = SCRAP_STRIDE_WORDS * 4; // 24 B
-
-export const PROJECTILE_STRIDE_WORDS = 8;
-export const PROJECTILE_STRIDE_BYTES = PROJECTILE_STRIDE_WORDS * 4; // 32 B
-
-export const FX_EVENT_STRIDE_WORDS = 8;
-export const FX_EVENT_STRIDE_BYTES = FX_EVENT_STRIDE_WORDS * 4; // 32 B
-
-export const COMMAND_RING_HEADER_WORDS = 4;
-export const COMMAND_RING_HEADER_BYTES = COMMAND_RING_HEADER_WORDS * 4; // 16 B
-
-export const COMMAND_STRIDE_WORDS = 8;
-export const COMMAND_STRIDE_BYTES = COMMAND_STRIDE_WORDS * 4; // 32 B
-
-// --- Enums ---
-
-export const enum UnitKind {
-  Engineer = 0,
-  Infantry = 1,
-  Tank = 2,
-  Helicopter = 3,
-}
-
-export const enum UnitFlags {
-  None = 0,
-  Alive = 0x0001,
-  Moving = 0x0002,
-  Shooting = 0x0004,
-  Fortifying = 0x0008,
-  Fortified = 0x0010,
-  Stealth = 0x0020,
-  Revealed = 0x0040,
-  Garrisoned = 0x0080,
-  Selected = 0x0100,
-  LowAmmo = 0x0200,
-  Working = 0x0400,
-  AutoRepair = 0x0800,
-  AutoScrap = 0x1000,
-  HoldFire = 0x2000,
-  LofBlocked = 0x4000,
-  Docked = 0x8000,
-  Suppressed = 0x10000,
-}
-
-export const enum BuildingKind {
-  Barracks = 0,
-  Factory = 1,
-  Helipad = 2,
-  CivilianSmall = 3,
-  CivilianLarge = 4,
-  OilDerrick = 5,
-}
-
-export const enum BuildingFlags {
-  None = 0,
-  Alive = 0x0001,
-  UnderConstruction = 0x0002,
-  Producing = 0x0004,
-  ReloadingHeli = 0x0008,
-  Ruined = 0x0010,
-  Selected = 0x0020,
-  Capturing = 0x0040,
-  RepairingUnit = 0x0080,
-}
-
-export const enum TerrainKind {
-  Open = 0,
-  Road = 1,
-  Forest = 2,
-  Cliff = 3,
-  Water = 4,
-  Bridge = 5,
-}
-
-export const enum ProjectileKind {
-  RifleTracer = 0,
-  HeliGunTracer = 1,
-  TankShell = 2,
-  Bazooka = 3,
-  HeliRocket = 4,
-  ArtilleryShell = 5,
-  SmokeShell = 6,
-}
-
-export const enum ProjectileFlags {
-  Active = 0x0001,
-  ImpactedThisTick = 0x0002,
-}
-
-export const enum FxEventKind {
-  ShotTracer = 0,
-  ImpactExplosion = 1,
-  BuildingCollapse = 2,
-  OrdnanceLaunch = 3,
-  UnitDeath = 4,
-  CreditPopup = 5,
-  TacticalAlert = 6,
-  ArtilleryFlare = 7,
-  MapPing = 8,
-}
-
-export const enum ScrapFlags {
-  Active = 0x01,
-  BeingSalvaged = 0x02,
-}
-
-export const enum FowState {
-  Unexplored = 0,
-  Shroud = 1,
-  Visible = 2,
-}
-
-export const enum MatchStatus {
-  InProgress = 0,
-  Victory = 1,
-  Defeat = 2,
-  Draw = 3,
-}
-
-export const enum SimFlags {
-  ParallelEnabled = 1 << 0,
-  Paused = 1 << 1,
-  DemoWorld = 1 << 2,
-  MatchOver = 1 << 3,
-}
-
-export const enum CommandType {
-  Noop = 0,
-  Move = 1,
-  AttackMove = 2,
-  Stop = 3,
-  ToggleFortify = 4,
-  SelectBox = 5,
-  SelectEntity = 6,
-  ClearSelection = 7,
-  BuildStructure = 8,
-  QueueUnit = 9,
-  ReturnToHelipad = 10,
-  SetCameraBounds = 11,
-  SetSimPaused = 12,
-  ResetDemo = 13,
-  AttackEntity = 14,
-  Garrison = 15,
-  Ungarrison = 16,
-  RepairOrAssist = 17,
-  CollectScrap = 18,
-  SetEngineerAuto = 19,
-  CancelQueue = 20,
-  SetRally = 21,
-  StartSkirmish = 22,
-  SelectBuilding = 23,
-  HoldFire = 24,
-  RepairUnit = 25,
-  RepairAtBuilding = 26,
-  EjectDocked = 27,
-  ArtilleryCall = 28,
-  SmokeCall = 29,
-  MapPing = 30,
-}
-
-export const enum CommandFlags {
-  None = 0,
-  ShiftQueue = 0x0001,
-  Additive = 0x0002,
-  Subtractive = 0x0004,
-  Formation = 0x0008,
-}
-
-// --- Word offsets inside each record ---
-
-export const enum HeaderWord {
-  AbiVersion = 0,
-  Tick = 1,
-  SimTimeSec = 2, // f32
-  TickDtSec = 3, // f32
-  MapWidth = 4,
-  MapHeight = 5,
-  UnitCount = 6,
-  BuildingCount = 7,
-  ScrapCount = 8,
-  ProjectileCount = 9,
-  MaxUnits = 10,
-  MaxBuildings = 11,
-  MaxScrap = 12,
-  MaxProjectiles = 13,
-  LastTickMs = 14, // f32
-  SimFlags = 15,
-}
-
-export const enum HudWord {
-  LocalPlayerId = 0, // u32
-  LocalTeamId = 1, // u32
-  Credits = 2, // f32
-  IncomePerSec = 3, // f32
-  UnitCount = 4, // u32
-  UnitCap = 5, // u32
-  MatchStatus = 6, // u32 (0..3)
-  WinningTeam = 7, // u32 (255 = none)
-  EngineerRespawnSec = 8, // f32
-  SelectedBuildingId = 9, // u32
-  SelectedBuildingQueueLen = 10, // u32
-  SelectedBuildingProgress = 11, // f32
-  SelectedBuildingQueuePacked0 = 12, // u32 (slots 0..3)
-  SelectedBuildingQueuePacked1 = 13, // u32 (slots 4..7)
-  FxEventCount = 14, // u32
-  MaxFxEvents = 15, // u32
-  ArtilleryCooldownSec = 16, // f32
-  ArtilleryCost = 17, // u32
-  SmokeCooldownSec = 18, // f32
-  SmokeCloudCount = 19, // u32
-}
-
-export const enum SmokeCloudWord {
-  PosX = 0, // f32
-  PosZ = 1, // f32
-  Radius = 2, // f32
-  RemainingSec = 3, // f32
-}
-
-export const enum UnitWord {
-  PosX = 0,
-  PosY = 1,
-  PosZ = 2,
-  VelX = 3,
-  VelZ = 4,
-  HullHeading = 5,
-  TurretHeading = 6,
-  HpRatio = 7,
-  EntityId = 8,
-  MetaPacked = 9,
-  Flags = 10,
-  HpPacked = 11,
-}
-
-export const enum BuildingWord {
-  PosX = 0,
-  PosY = 1,
-  PosZ = 2,
-  HpRatio = 3,
-  BuildProgress = 4,
-  EntityId = 5,
-  MetaPacked = 6,
-  FlagsSize = 7,
-}
-
-export const enum ScrapWord {
-  PosX = 0,
-  PosY = 1,
-  PosZ = 2,
-  Rotation = 3,
-  EntityId = 4,
-  ValuePacked = 5,
-}
-
-export const enum ProjectileWord {
-  PosX = 0,
-  PosY = 1,
-  PosZ = 2,
-  PrevX = 3,
-  PrevY = 4,
-  PrevZ = 5,
-  MetaPacked = 6,
-  AgeSec = 7,
-}
-
-export const enum FxEventWord {
-  PosX = 0, // f32
-  PosY = 1, // f32
-  PosZ = 2, // f32
-  EndX = 3, // f32
-  EndY = 4, // f32
-  EndZ = 5, // f32
-  MetaPacked = 6, // u32: fx_kind | (proj_kind << 8) | (team_id << 16)
-  ScaleOrAge = 7, // f32
-}
-
-export const enum CommandRingHeaderWord {
-  WriteIdx = 0,
-  ReadIdx = 1,
-  Capacity = 2,
-  StrideWords = 3,
-}
-
+/** Word offsets of a command record; matches `SimCommand::encode_words` in Rust. */
 export const enum CommandWord {
   CmdType = 0,
   SenderFlags = 1,
@@ -438,28 +146,28 @@ export function computeLocalBufferLayout(
   let off = 0;
 
   const headerOffset = off;
-  off = align8(off + SNAPSHOT_HEADER_BYTES);
+  off = align8(off + SNAPSHOT_HEADER_WORDS * BYTES_PER_WORD);
 
   const hudOffset = off;
-  off = align8(off + PLAYER_HUD_BYTES);
+  off = align8(off + PLAYER_HUD_WORDS * BYTES_PER_WORD);
 
   const unitsOffset = off;
-  off = align8(off + MAX_UNITS * UNIT_STRIDE_BYTES);
+  off = align8(off + MAX_UNITS * UNIT_STRIDE_WORDS * BYTES_PER_WORD);
 
   const buildingsOffset = off;
-  off = align8(off + MAX_BUILDINGS * BUILDING_STRIDE_BYTES);
+  off = align8(off + MAX_BUILDINGS * BUILDING_STRIDE_WORDS * BYTES_PER_WORD);
 
   const scrapOffset = off;
-  off = align8(off + MAX_SCRAP * SCRAP_STRIDE_BYTES);
+  off = align8(off + MAX_SCRAP * SCRAP_STRIDE_WORDS * BYTES_PER_WORD);
 
   const projectilesOffset = off;
-  off = align8(off + MAX_PROJECTILES * PROJECTILE_STRIDE_BYTES);
+  off = align8(off + MAX_PROJECTILES * PROJECTILE_STRIDE_WORDS * BYTES_PER_WORD);
 
   const fxEventsOffset = off;
-  off = align8(off + MAX_FX_EVENTS * FX_EVENT_STRIDE_BYTES);
+  off = align8(off + MAX_FX_EVENTS * FX_EVENT_STRIDE_WORDS * BYTES_PER_WORD);
 
   const smokeCloudsOffset = off;
-  off = align8(off + MAX_SMOKE_CLOUDS * SMOKE_CLOUD_STRIDE_BYTES);
+  off = align8(off + MAX_SMOKE_CLOUDS * SMOKE_CLOUD_STRIDE_WORDS * BYTES_PER_WORD);
 
   const terrainHeightsOffset = off;
   off = align8(off + cells * 4);
@@ -471,10 +179,10 @@ export function computeLocalBufferLayout(
   off = align8(off + cells);
 
   const cmdHeaderOffset = off;
-  off = align8(off + COMMAND_RING_HEADER_BYTES);
+  off = align8(off + COMMAND_RING_HEADER_WORDS * BYTES_PER_WORD);
 
   const cmdRingOffset = off;
-  off = align8(off + COMMAND_RING_CAPACITY * COMMAND_STRIDE_BYTES);
+  off = align8(off + COMMAND_RING_CAPACITY * COMMAND_STRIDE_WORDS * BYTES_PER_WORD);
 
   return {
     headerOffset,
@@ -533,9 +241,9 @@ export function createLocalSnapshotViews(
   });
 
   // Default local HUD values
-  views.hudF32[HudWord.Credits] = 1500;
-  views.hudF32[HudWord.IncomePerSec] = 10;
-  views.hudU32[HudWord.UnitCap] = 120;
+  views.hudF32[HudWord.Credits] = STARTING_CREDITS;
+  views.hudF32[HudWord.IncomePerSec] = PASSIVE_INCOME_PER_SEC;
+  views.hudU32[HudWord.UnitCap] = DEFAULT_UNIT_CAP;
   views.hudU32[HudWord.WinningTeam] = 255;
   views.hudU32[HudWord.MaxFxEvents] = MAX_FX_EVENTS;
   views.hudF32[HudWord.ArtilleryCooldownSec] = 0;
@@ -622,4 +330,15 @@ export function attachSnapshotViews(
     cmdRingU32: new Uint32Array(backing, p.cmdRingPtr, p.cmdCapacity * COMMAND_STRIDE_WORDS),
     cmdRingF32: new Float32Array(backing, p.cmdRingPtr, p.cmdCapacity * COMMAND_STRIDE_WORDS),
   };
+}
+
+/** Throws if the loaded WASM module lays out memory differently from this client. */
+export function checkAbiVersion(wasmVersion: number): void {
+  if (wasmVersion !== ABI_VERSION) {
+    const message =
+      `The WASM module has ABI version ${wasmVersion}, but this client needs ${ABI_VERSION}. ` +
+      'Rebuild it with scripts/build-wasm.sh, or reload without the browser cache.';
+    console.error(message);
+    throw new Error(message);
+  }
 }

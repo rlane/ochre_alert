@@ -3,7 +3,12 @@
  * byte-for-byte. All multi-byte numbers are little-endian (`DataView(..., true)`).
  */
 
-import { BuildingKind, UnitKind } from '../bridge/abi';
+import {
+  BUILDING_MAX_HP,
+  BuildingKind,
+  UNIT_MAX_HP,
+  UnitKind,
+} from '../bridge/abi';
 import type { PingKind } from '../renderer/vfxLayer';
 
 export const NET_PROTOCOL_VERSION = 1;
@@ -732,40 +737,6 @@ export interface NetTeamDrawEvent {
   coords: number[];
 }
 
-export function defaultUnitMaxHp(kind: UnitKind): number {
-  switch (kind) {
-    case UnitKind.Engineer:
-      return 60;
-    case UnitKind.Infantry:
-      return 80;
-    case UnitKind.Tank:
-      return 550;
-    case UnitKind.Helicopter:
-      return 260;
-    default:
-      return 100;
-  }
-}
-
-export function defaultBuildingMaxHp(kind: BuildingKind): number {
-  switch (kind) {
-    case BuildingKind.Barracks:
-      return 2000;
-    case BuildingKind.Factory:
-      return 3000;
-    case BuildingKind.Helipad:
-      return 2500;
-    case BuildingKind.CivilianSmall:
-      return 900;
-    case BuildingKind.CivilianLarge:
-      return 1800;
-    case BuildingKind.OilDerrick:
-      return 10000;
-    default:
-      return 2000;
-  }
-}
-
 export function readQuantizedUnit(r: BinaryReader): NetUnitState {
   const entityId = r.readU32();
   const kind = r.readU8() as UnitKind;
@@ -781,7 +752,7 @@ export function readQuantizedUnit(r: BinaryReader): NetUnitState {
   const hp = r.readU16();
   const flags = r.readU16();
   const rockets = r.readU8();
-  const maxHp = Math.max(defaultUnitMaxHp(kind), hp, 1);
+  const maxHp = Math.max(UNIT_MAX_HP[kind], hp, 1);
   return {
     entityId,
     kind,
@@ -816,7 +787,7 @@ export function readQuantizedBuilding(r: BinaryReader): NetBuildingState {
   const flags = r.readU16();
   const fpX = r.readU8();
   const fpZ = r.readU8();
-  const maxHp = Math.max(defaultBuildingMaxHp(kind), hp, 1);
+  const maxHp = Math.max(BUILDING_MAX_HP[kind], hp, 1);
   return {
     entityId,
     kind,

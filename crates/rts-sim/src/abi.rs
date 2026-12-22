@@ -43,8 +43,8 @@ pub const DEFAULT_COMMAND_RING_CAPACITY: usize = 1024;
 // SnapshotHeader word indices (16 words = 64 B)
 pub const HDR_ABI_VERSION: usize = 0;
 pub const HDR_TICK: usize = 1;
-pub const HDR_SIM_TIME_SEC: usize = 2;
-pub const HDR_TICK_DT_SEC: usize = 3;
+pub const HDR_SIM_TIME_SEC: usize = 2; // f32
+pub const HDR_TICK_DT_SEC: usize = 3; // f32
 pub const HDR_MAP_WIDTH: usize = 4;
 pub const HDR_MAP_HEIGHT: usize = 5;
 pub const HDR_UNIT_COUNT: usize = 6;
@@ -55,7 +55,7 @@ pub const HDR_MAX_UNITS: usize = 10;
 pub const HDR_MAX_BUILDINGS: usize = 11;
 pub const HDR_MAX_SCRAP: usize = 12;
 pub const HDR_MAX_PROJECTILES: usize = 13;
-pub const HDR_LAST_TICK_MS: usize = 14;
+pub const HDR_LAST_TICK_MS: usize = 14; // f32
 pub const HDR_SIM_FLAGS: usize = 15;
 
 // UnitRenderRecord word offsets (12 words = 48 B)
@@ -103,24 +103,30 @@ pub const PROJ_AGE_SEC: usize = 7;
 // PlayerHudBuffer word offsets (20 words = 80 B, ABI v2; words 0..15 preserved byte-for-byte)
 pub const HUD_LOCAL_PLAYER_ID: usize = 0;
 pub const HUD_LOCAL_TEAM_ID: usize = 1;
-pub const HUD_CREDITS: usize = 2;
-pub const HUD_INCOME_PER_SEC: usize = 3;
+pub const HUD_CREDITS: usize = 2; // f32
+pub const HUD_INCOME_PER_SEC: usize = 3; // f32
 pub const HUD_UNIT_COUNT: usize = 4;
 pub const HUD_UNIT_CAP: usize = 5;
-pub const HUD_MATCH_STATUS: usize = 6; // 0=InProgress, 1=Victory, 2=Defeat, 3=Draw
+pub const HUD_MATCH_STATUS: usize = 6; // MATCH_STATUS_*
 pub const HUD_WINNING_TEAM: usize = 7; // 255 if none
-pub const HUD_ENG_RESPAWN_SEC: usize = 8;
-pub const HUD_SEL_BLDG_ID: usize = 9;
-pub const HUD_SEL_BLDG_QUEUE_LEN: usize = 10;
-pub const HUD_SEL_BLDG_PROGRESS: usize = 11;
-pub const HUD_SEL_BLDG_QUEUE_PACKED0: usize = 12;
-pub const HUD_SEL_BLDG_QUEUE_PACKED1: usize = 13;
+pub const HUD_ENGINEER_RESPAWN_SEC: usize = 8; // f32
+pub const HUD_SELECTED_BUILDING_ID: usize = 9;
+pub const HUD_SELECTED_BUILDING_QUEUE_LEN: usize = 10;
+pub const HUD_SELECTED_BUILDING_PROGRESS: usize = 11; // f32
+pub const HUD_SELECTED_BUILDING_QUEUE_PACKED0: usize = 12;
+pub const HUD_SELECTED_BUILDING_QUEUE_PACKED1: usize = 13;
 pub const HUD_FX_EVENT_COUNT: usize = 14;
 pub const HUD_MAX_FX_EVENTS: usize = 15;
 pub const HUD_ARTILLERY_COOLDOWN_SEC: usize = 16; // f32 remaining cooldown (0.0 when ready)
 pub const HUD_ARTILLERY_COST: usize = 17; // u32 (1000)
 pub const HUD_SMOKE_COOLDOWN_SEC: usize = 18; // f32 remaining Smoke Barrage cooldown (0.0 when ready)
 pub const HUD_SMOKE_CLOUD_COUNT: usize = 19; // u32 active smoke cloud count (0..=64)
+
+// HUD_MATCH_STATUS values, as seen by the local team
+pub const MATCH_STATUS_IN_PROGRESS: u32 = 0;
+pub const MATCH_STATUS_VICTORY: u32 = 1;
+pub const MATCH_STATUS_DEFEAT: u32 = 2;
+pub const MATCH_STATUS_DRAW: u32 = 3;
 
 // SmokeCloudRenderRecord word offsets (4 f32 words = 16 B, ABI v2)
 pub const SMOKE_POS_X: usize = 0;
@@ -152,7 +158,7 @@ pub const FX_KIND_MAP_PING: u8 = 8;
 pub const RING_WRITE_IDX: usize = 0;
 pub const RING_READ_IDX: usize = 1;
 pub const RING_CAPACITY: usize = 2;
-pub const RING_STRIDE_WORDS: usize = 3;
+pub const RING_RECORD_WORDS: usize = 3;
 
 // Command flags (upper 16 bits of word [1])
 pub const CMD_FLAG_SHIFT_QUEUE: u16 = 0x0001;
@@ -920,15 +926,15 @@ impl RenderSnapshotBuffer {
             };
 
         let (m_status, win_team) = match world.match_status {
-            MatchStatus::InProgress => (0u32, NEUTRAL_ID as u32),
+            MatchStatus::InProgress => (MATCH_STATUS_IN_PROGRESS, NEUTRAL_ID as u32),
             MatchStatus::Victory { winning_team } => {
                 if winning_team == local_tid {
-                    (1u32, winning_team as u32)
+                    (MATCH_STATUS_VICTORY, winning_team as u32)
                 } else {
-                    (2u32, winning_team as u32)
+                    (MATCH_STATUS_DEFEAT, winning_team as u32)
                 }
             }
-            MatchStatus::Draw => (3u32, NEUTRAL_ID as u32),
+            MatchStatus::Draw => (MATCH_STATUS_DRAW, NEUTRAL_ID as u32),
         };
 
         let mut q_len = 0u32;
@@ -957,12 +963,12 @@ impl RenderSnapshotBuffer {
         self.hud[HUD_UNIT_CAP] = u_cap;
         self.hud[HUD_MATCH_STATUS] = m_status;
         self.hud[HUD_WINNING_TEAM] = win_team;
-        self.hud[HUD_ENG_RESPAWN_SEC] = eng_resp.to_bits();
-        self.hud[HUD_SEL_BLDG_ID] = world.selected_building_id;
-        self.hud[HUD_SEL_BLDG_QUEUE_LEN] = q_len;
-        self.hud[HUD_SEL_BLDG_PROGRESS] = q_prog.to_bits();
-        self.hud[HUD_SEL_BLDG_QUEUE_PACKED0] = q_p0;
-        self.hud[HUD_SEL_BLDG_QUEUE_PACKED1] = q_p1;
+        self.hud[HUD_ENGINEER_RESPAWN_SEC] = eng_resp.to_bits();
+        self.hud[HUD_SELECTED_BUILDING_ID] = world.selected_building_id;
+        self.hud[HUD_SELECTED_BUILDING_QUEUE_LEN] = q_len;
+        self.hud[HUD_SELECTED_BUILDING_PROGRESS] = q_prog.to_bits();
+        self.hud[HUD_SELECTED_BUILDING_QUEUE_PACKED0] = q_p0;
+        self.hud[HUD_SELECTED_BUILDING_QUEUE_PACKED1] = q_p1;
         self.hud[HUD_FX_EVENT_COUNT] = fx_out as u32;
         self.hud[HUD_MAX_FX_EVENTS] = self.max_fx_events as u32;
         self.hud[HUD_ARTILLERY_COOLDOWN_SEC] = arty_cd.max(0.0).to_bits();

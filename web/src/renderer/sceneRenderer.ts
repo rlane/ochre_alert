@@ -1,16 +1,21 @@
 import * as THREE from 'three';
 import type { SfxEngine } from '../audio/sfxEngine';
 import {
+  AREA_SCRAP_RADIUS,
   ARTILLERY_IMPACT_DELAY_SEC,
   ARTILLERY_VISIBLE_RADIUS,
+  BUILDING_FOOTPRINTS,
+  BUILDING_GARRISON_CAPACITY,
   BUILDING_STRIDE_WORDS,
   BuildingFlags,
   BuildingKind,
   BuildingWord,
+  ENGINEER_AUTO_REPAIR_RADIUS,
   FX_EVENT_STRIDE_WORDS,
   FowState,
   FxEventKind,
   FxEventWord,
+  HELI_MAX_ROCKETS,
   HeaderWord,
   HudWord,
   MAX_BUILDINGS,
@@ -19,22 +24,21 @@ import {
   PROJECTILE_STRIDE_WORDS,
   ProjectileKind,
   ProjectileWord,
+  SAME_TEAM_BUILDING_KEEPOUT_TILES,
   SCRAP_STRIDE_WORDS,
   SIM_TICK_DT,
   SMOKE_CLOUD_RADIUS,
   SMOKE_IMPACT_DELAY_SEC,
   ScrapWord,
+  TANK_SHELL_GRAVITY,
   TerrainKind,
   UNIT_STRIDE_WORDS,
+  UNIT_WEAPON_RANGE,
   UnitFlags,
   UnitKind,
   UnitWord,
 } from '../bridge/abi';
-import {
-  SAME_TEAM_BUILDING_KEEPOUT_TILES,
-  getBuildingFootprint,
-  type SimBridge,
-} from '../bridge/simBridge';
+import type { SimBridge } from '../bridge/simBridge';
 import { pingCodeToKind } from '../net/netProtocol';
 import { StrategicIsoCamera } from './camera';
 import { FowGhostTracker, computeGhostOpacity } from './fowGhosts';
@@ -83,20 +87,6 @@ const MAX_ARTILLERY_SHELLS = 128;
 const MAX_ROCKET_DARTS = 512;
 const MAX_CRATERS_PER_FRAME = 6;
 const GHOST_ICON_SLATE = new THREE.Color(0x88a4c0);
-
-function getUnitWeaponRange(kind: UnitKind): number {
-  switch (kind) {
-    case UnitKind.Infantry:
-      return 16.0;
-    case UnitKind.Tank:
-      return 54.0;
-    case UnitKind.Helicopter:
-      return 21.0;
-    case UnitKind.Engineer:
-    default:
-      return 0;
-  }
-}
 
 /**
  * Low-Poly 3D Isometric WebGL2 Renderer using Three.js `InstancedMesh`,
@@ -1402,7 +1392,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       // Subtle firing-range circles for selected armed units (2-pass GPU Stencil outer union boundary!)
       // Collected before off-screen unit culling so a circle extending into the viewport never pops out!
       if (isSelected && owner === localPlayer && nRangeCircles < MAX_RANGE_CIRCLES) {
-        const wRange = getUnitWeaponRange(kind);
+        const wRange = UNIT_WEAPON_RANGE[kind];
         if (wRange > 0) {
           const ry = Math.max(0.35, this.sim.sampleHeight(x, z)) + 0.24;
           const innerR = Math.max(0.5, wRange - rangeBorderW);
@@ -1551,7 +1541,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
           // Rocket ammo bar placed cleanly BELOW the helicopter (unambiguous vs HP bar above; no yellow pod attachments)
           if (frustumH < 80) {
             if (rockets > 0) {
-              this.vfx.pushBar(x, y - 0.95, z, rockets / 8, 2.2, 0.32, 8, 0xffd43b);
+              this.vfx.pushBar(x, y - 0.95, z, rockets / HELI_MAX_ROCKETS, 2.2, 0.32, HELI_MAX_ROCKETS, 0xffd43b);
             } else {
               this.vfx.pushBar(x, y - 0.95, z, 1.0, 2.2, 0.36, -1, 0xffd43b);
             }
@@ -1585,7 +1575,17 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
             const ringY = Math.max(0.35, y) + 0.22;
             if ((flags & UnitFlags.AutoRepair) !== 0 && nAutoRing < this.maxAutoRangeRings) {
               this.colorScratch.setHex(0x2dd4bf);
-              this.writeMatrix(this.autoRangeRingMesh, nAutoRing, x, ringY, z, 0, 26.0, 1, 26.0);
+              this.writeMatrix(
+                this.autoRangeRingMesh,
+                nAutoRing,
+                x,
+                ringY,
+                z,
+                0,
+                ENGINEER_AUTO_REPAIR_RADIUS,
+                1,
+                ENGINEER_AUTO_REPAIR_RADIUS
+              );
               this.autoRangeRingMesh.setColorAt(nAutoRing, this.colorScratch);
               nAutoRing++;
             }
@@ -1598,9 +1598,9 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
                 ringY + 0.02,
                 z,
                 0,
-                28.0,
+                AREA_SCRAP_RADIUS,
                 1,
-                28.0
+                AREA_SCRAP_RADIUS
               );
               this.autoRangeRingMesh.setColorAt(nAutoRing, this.colorScratch);
               nAutoRing++;
@@ -2161,7 +2161,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
               }
             }
             if (garrison > 0 && (kind === BuildingKind.CivilianSmall || kind === BuildingKind.CivilianLarge)) {
-              const cap = kind === BuildingKind.CivilianLarge ? 12 : 6;
+              const cap = BUILDING_GARRISON_CAPACITY[kind];
               const flagY = kind === BuildingKind.CivilianLarge ? y + 3.05 : y + 2.55;
               const garTeamHex = getTeamPrimaryHex(team);
               this.colorScratch.setHex(garTeamHex);
@@ -2563,7 +2563,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     const isNewTick = this.suppressVfxFrames === 0 && curTick !== this.lastFxTick;
     // Smooth sub-tick interpolation factor [0..1] between Prev and Pos (frozen cleanly when paused)
     const alpha = this.sim.projectileInterpAlpha;
-    const tankGravityDt2 = 18.0 * SIM_TICK_DT * SIM_TICK_DT;
+    const tankGravityDt2 = TANK_SHELL_GRAVITY * SIM_TICK_DT * SIM_TICK_DT;
     // Sleek, crisp Tank shells (scaled down for 2x faster shells, still clearly heftier than bullet bolts)
     const shellScale = Math.max(0.72, Math.min(1.32, frustumH * 0.028));
     const artyShellScale = Math.max(1.35, Math.min(2.6, frustumH * 0.052));
@@ -2601,7 +2601,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       let dirY = dy;
       const dirZ = dz;
       if (kind === ProjectileKind.TankShell && alpha < 0.999) {
-        // Exact parabolic curve & smooth pitch tangent for TankShell gravity (18.0 m/s^2) over 0.05s tick
+        // Exact parabolic curve & smooth pitch tangent for TankShell gravity over 0.05s tick
         ry += 0.5 * tankGravityDt2 * alpha * (1 - alpha);
         dirY = dy + (0.5 - alpha) * tankGravityDt2;
       }
@@ -3041,7 +3041,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       ) {
         continue;
       }
-      const [fpX, fpZ] = getBuildingFootprint(bKind);
+      const [fpX, fpZ] = BUILDING_FOOTPRINTS[bKind];
       const rx = fpX * 0.5 + SAME_TEAM_BUILDING_KEEPOUT_TILES;
       const rz = fpZ * 0.5 + SAME_TEAM_BUILDING_KEEPOUT_TILES;
       const xMin = Math.max(1, bx - rx);

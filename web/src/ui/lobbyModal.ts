@@ -1,3 +1,4 @@
+import { STARTING_CREDITS } from '../bridge/abi';
 import {
   AI_DIFFICULTY_TIERS,
   DEFAULT_AI_CATALOG,
@@ -78,6 +79,9 @@ export interface LobbyModalCallbacks {
   onLoadCheckpointFile: (file: File) => void;
   onLoadBugReportFile: (file: File) => Promise<{ ok: boolean; error?: string }>;
 }
+
+/** Hint for the 1v1 preset. */
+const HINT_1V1 = `You command Team 1 (Allied Blue) with zero AI teammates. Start with 1 Engineer and $${STARTING_CREDITS.toLocaleString()} credits — press B to place a Barracks!`;
 
 const TEAM_COLORS = ['#3b9cff', '#ff4d57', '#f0b429', '#2ecc71'] as const;
 const TEAM_NAMES = ['Allied Blue', 'Crimson', 'Ochre Gold', 'Emerald'] as const;
@@ -309,7 +313,7 @@ export class LobbyModal {
           </div>
 
           <div class="replay-panel-copy" id="sk-preset-hint">
-            You command Team 1 (Allied Blue) with zero AI teammates. Start with 1 Engineer and $1,500 credits — press B to place a Barracks!
+            ${HINT_1V1}
           </div>
           <div id="lobby-bugreport-error" class="lobby-inline-error hidden" role="alert"></div>
           <div class="modal-actions modal-actions-split">
@@ -822,7 +826,7 @@ export class LobbyModal {
     switch (preset) {
       case '1v1':
         this.presetHintEl.textContent =
-          'You command Team 1 (Allied Blue) with zero AI teammates. Start with 1 Engineer and $1,500 credits — press B to place a Barracks!';
+          HINT_1V1;
         break;
       case '1v1v1v1':
         this.presetHintEl.textContent =

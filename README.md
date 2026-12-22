@@ -59,6 +59,8 @@ UPDATE_GOLDEN=1 cargo test --workspace golden
 
 They depend on how the C math library rounds, so they match on glibc 2.41+ (Debian 13, the CI image). If a failure says your math library differs, see `crates/rts-testkit`.
 
+**Generated client constants** (`web/src/bridge/generated/`, `tools/playtest/lib/generated/`) hold the record layouts, flags, costs, HP, ranges and other values that the web client shares with the simulation. Change them in Rust, then run the command above; tests fail while the files are out of date. If a memory layout changes, also raise `ABI_VERSION` in `crates/rts-sim/src/abi.rs`, so that the client rejects an old WASM build. To share another value, add it to `crates/rts-sim/tests/client_constants.rs`.
+
 ## Run Locally
 
 **Browser skirmish (dev server with COOP/COEP headers):**

@@ -46,7 +46,8 @@ use crate::types::{
     ARTILLERY_WARNING_SEC, BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING,
     BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_RUINED, BLDG_FLAG_SELECTED,
     BLDG_FLAG_UNDER_CONSTRUCTION, BUILD_CANCEL_REFUND_RATIO, CREDIT_SOURCE_DERRICK_BOUNTY,
-    CREDIT_SOURCE_SCRAP, DEFAULT_DEMO_UNITS, ENGINEER_BUILDING_REPAIR_HP_PER_SEC,
+    CREDIT_SOURCE_SCRAP, DEFAULT_DEMO_UNITS, ENGINEER_AUTO_REPAIR_RADIUS,
+    ENGINEER_BUILDING_REPAIR_HP_PER_SEC,
     ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC, ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO,
     ENGINEER_RESPAWN_COOLDOWN_SEC, ENGINEER_SALVAGE_SEC, ENGINEER_TANK_REPAIR_HP_CAP_RATIO,
     ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC, FORTIFY_DIG_IN_SEC,
@@ -4446,7 +4447,7 @@ impl World {
                     // Priority 2: damaged friendly-garrisoned Civilian Buildings (< 2/3 HP)
                     let mut best_prod_bldg: Option<(f32, u32)> = None;
                     let mut best_civ_bldg: Option<(f32, u32)> = None;
-                    self.spatial.for_each_building(px, pz, 26.0, |bi| {
+                    self.spatial.for_each_building(px, pz, ENGINEER_AUTO_REPAIR_RADIUS, |bi| {
                         let Some(cap_hp) = self.building_repair_cap_for_team(bi, team) else {
                             return;
                         };
@@ -4476,7 +4477,7 @@ impl World {
                     } else {
                         // Priority 3: nearby damaged friendly Tanks (< 50% HP)
                         let mut best_tank: Option<(f32, u32)> = None;
-                        self.spatial.for_each_ground_unit(px, pz, 26.0, |ti| {
+                        self.spatial.for_each_ground_unit(px, pz, ENGINEER_AUTO_REPAIR_RADIUS, |ti| {
                             if ti == i || self.units.team[ti] != team {
                                 return;
                             }

@@ -3,6 +3,8 @@
  * and `rts-ai::BotManager::active_profiles_json()`.
  */
 
+import { AI_INCOME_MULTIPLIERS } from './generated/balance';
+
 export interface AiProfileInfo {
   id: string;
   display_name: string;
@@ -30,11 +32,17 @@ export const DEFAULT_AI_PROFILE_ID = 'neon_high';
 export const DEFAULT_AI_DIFFICULTY = 1;
 
 export const AI_DIFFICULTY_TIERS: readonly AiDifficultyTier[] = [
-  { value: 0, name: 'Easy', label: 'Easy (70% AI income)', incomeMultiplier: 0.7 },
-  { value: 1, name: 'Normal', label: 'Normal (100% AI income)', incomeMultiplier: 1.0 },
-  { value: 2, name: 'Hard', label: 'Hard (130% AI income)', incomeMultiplier: 1.3 },
-  { value: 3, name: 'Brutal', label: 'Brutal (160% AI income)', incomeMultiplier: 1.6 },
-] as const;
+  aiTier(0, 'Easy'),
+  aiTier(1, 'Normal'),
+  aiTier(2, 'Hard'),
+  aiTier(3, 'Brutal'),
+];
+
+function aiTier(value: number, name: string): AiDifficultyTier {
+  const incomeMultiplier = AI_INCOME_MULTIPLIERS[value];
+  const label = `${name} (${Math.round(incomeMultiplier * 100)}% AI income)`;
+  return { value, name, label, incomeMultiplier };
+}
 
 export function clampAiDifficulty(difficulty?: number): number {
   if (typeof difficulty !== 'number' || !Number.isFinite(difficulty)) {

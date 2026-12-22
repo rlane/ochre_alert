@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  BUILDING_COSTS,
   BUILDING_STRIDE_WORDS,
   BuildingFlags,
   BuildingKind,
@@ -7,14 +8,13 @@ import {
   FowState,
   SCRAP_STRIDE_WORDS,
   ScrapWord,
+  UNIT_COSTS,
   UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitKind,
   UnitWord,
 } from '../bridge/abi';
 import {
-  BUILDING_COSTS,
-  UNIT_COSTS,
   getBuildingProductionOptions,
   getMultiBuildingProductionOptions,
   type SimBridge,
@@ -909,7 +909,7 @@ export class InputController {
     this.buildGhostInvalidReason = placement.reason;
 
     if (valid) {
-      const cost = BUILDING_COSTS[this.buildGhost.kind] ?? 1200;
+      const cost = BUILDING_COSTS[this.buildGhost.kind];
       if (this.sim.getCredits() < cost) {
         valid = false;
         this.buildGhostInvalidReason = `Insufficient credits ($${cost.toLocaleString()} required)`;
