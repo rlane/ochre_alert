@@ -34,7 +34,7 @@ pub const MAX_TEAMS: usize = 8;
 /// Neutral team/owner sentinel ID.
 pub const NEUTRAL_ID: u8 = 255;
 
-/// Fixed passive credit income per player (credits/sec, DESIGN.md Section 3).
+/// Fixed passive credit income per player (credits/sec, docs/SIM_MECHANICS.md).
 pub const PASSIVE_INCOME_PER_SEC: f32 = 10.0;
 
 /// Canonical AI difficulty base-income multiplier (`0=Easy: 0.70x`, `1=Normal: 1.00x`,
@@ -381,7 +381,7 @@ impl UnitKind {
         }
     }
 
-    /// Baseline max HP from DESIGN.md Section 4.
+    /// Baseline max HP from docs/SIM_MECHANICS.md.
     #[inline]
     pub const fn max_hp(self) -> f32 {
         match self {
@@ -392,7 +392,7 @@ impl UnitKind {
         }
     }
 
-    /// Baseline credit cost from DESIGN.md Section 4.
+    /// Baseline credit cost from docs/SIM_MECHANICS.md.
     #[inline]
     pub const fn credit_cost(self) -> u16 {
         match self {
@@ -508,7 +508,7 @@ impl UnitKind {
     }
 }
 
-/// Distinct ground passability layers matching DESIGN.md Section 7.
+/// Distinct ground passability layers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NavLayer {
     /// Open, Road, Bridge, Forest (Engineers & Infantry).
@@ -585,7 +585,7 @@ impl BuildingKind {
         }
     }
 
-    /// Solo Engineer build time in seconds (DESIGN.md Section 4).
+    /// Solo Engineer build time in seconds (docs/SIM_MECHANICS.md).
     #[inline]
     pub const fn build_time_sec(self) -> f32 {
         match self {
@@ -935,7 +935,7 @@ pub struct PlayerState {
     pub derrick_income_bonus: f32,
     pub unit_count: u16,
     pub unit_cap: u16,
-    /// Counts down from `ENGINEER_RESPAWN_COOLDOWN_SEC` when player has 0 Engineers & 0 Barracks.
+    /// Counts up to `ENGINEER_RESPAWN_COOLDOWN_SEC` while the player has 0 Engineers & 0 Barracks.
     pub engineer_respawn_timer: f32,
     /// True once this player has owned at least one production building (for win-condition grace).
     pub has_built_production: bool,

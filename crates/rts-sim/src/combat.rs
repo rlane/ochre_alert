@@ -23,7 +23,7 @@ use crate::types::{
     UNIT_FLAG_SUPPRESSED,
 };
 
-/// Weapon range constants (tiles, DESIGN.md Section 4 + Tank cannon +50% long-range upgrade).
+/// Weapon range constants (tiles).
 pub const INF_RIFLE_RANGE: f32 = 16.0;
 pub const INF_BAZOOKA_RANGE: f32 = 28.0;
 pub const INF_BAZOOKA_UNFORTIFIED_WAIT_SEC: f32 = 3.0;

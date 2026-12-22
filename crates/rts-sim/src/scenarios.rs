@@ -1,4 +1,4 @@
-//! Six deterministic curated playtest micro-scenarios for Ochre Alert.
+//! Eight deterministic curated playtest micro-scenarios for Ochre Alert.
 //!
 //! Accessible via `World::new_scenario(name)` (and `SimBridge::load_scenario(name)` in WASM)
 //! for rapid, reproducible playtesting of pathing, anti-bunching, stealth/garrison ambushes,

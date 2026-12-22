@@ -39,7 +39,7 @@ Active features: `512×512` procedural albedo+normal texture suite (`18` GPU tex
 | **GPU Resource Leaks (`Δgeo` / `Δtex`)** | 0 / 0 | 0 / 0 | **0 / 0** (`49` geos, `18` textures flat) |
 
 ### Native Authoritative Server Reference (`rts-server`)
-- `cargo run --release -p rts-server -- --benchmark --ticks 200 --units 2000` (`parallel=true`, `map=256×256`, `units=2000`, `buildings=30`, `scrap=48`):
+- `cargo run --release -p rts-server -- benchmark --ticks 200 --units 2000` (`parallel=true`, `map=256×256`, `units=2000`, `buildings=30`, `scrap=48`):
   - **Total:** `34.71 ms` for 200 ticks → **`0.174 ms / tick` average** (`0.35%` of the `50 ms` 20 Hz server tick budget).
 - Full 6-match 32-player live WebSocket release soak (`rts-soak` on `d4cdb39` incl. 4-team moated-island maps): `6/6 PASS`, worst `p99 = 23.14 ms` (`<< 50 ms` budget), `0` FoW leaks, `54/54` exact reconnect parity.
 

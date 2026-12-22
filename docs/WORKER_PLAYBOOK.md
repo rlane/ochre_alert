@@ -5,7 +5,6 @@ Follow these operational rules to maximize AI strength per wall-minute and per t
 ## 1. Ownership & Fair Play
 - Edit **ONLY** inside your assigned folder: `crates/rts-ai/src/competitors/<bot_id>/`.
 - You may split your code into clean submodules inside your folder (e.g., `economy.rs`, `combat.rs`, `scouting.rs`) and maintain your own `<bot_id>/NOTES.md` (`<= 60` lines) as your persistent cross-round memory.
-- You may import optional fair-play plumbing from `crate::common::*` (`PrioritizedCommandQueue`, `ShadowQueueTracker`, `fair_is_valid_build_site`, `fair_find_build_site`, `find_high_ground_waypoints`, geometry helpers) instead of duplicating boilerplate.
 - Never touch `crates/rts-sim`, `crates/rts-arena`, shared `crates/rts-ai/src/*.rs`, or other competitors' folders.
 - **Original work only:** Write your own strategy & code. Neutral round reports focus strictly on observable match behavior and replay telemetry (not competitor internals) so distinct architectures continue to diverge.
 - **No map-generator overfitting:** Official tournaments rotate to **unseen seeds (`--suite round:<N>`)** every round (plus periodic `--suite val` and `2v2` checks). Do NOT hardcode spawn/Derrick coordinates or overfit to `mini` seeds `101, 105, 109, 114`.
