@@ -19,7 +19,6 @@ import {
   BuildingKind,
   BuildingWord,
   ProjectileKind,
-  SMOKE_CLOUD_RADIUS,
   SMOKE_IMPACT_DELAY_SEC,
   SMOKE_SHROUD_RADIUS,
   SMOKE_VISIBLE_RADIUS,
@@ -42,9 +41,14 @@ import {
   type SavedMultiplayerSession,
 } from './net/mpSessionStorage';
 import { NetClient } from './net/netClient';
-import { pingKindToCode } from './net/netProtocol';
+import {
+  NET_IMPACT_BUILDING_COLLAPSE,
+  NET_IMPACT_UNIT_DEATH,
+  pingKindToCode,
+} from './net/netProtocol';
 import { ReplayPlayer } from './net/replayPlayer';
 import type { GpuPerfStats } from './renderer/gpuTimer';
+import { getTeamPrimaryHex } from './renderer/palette';
 import { SceneRenderer } from './renderer/sceneRenderer';
 import type { PingKind } from './renderer/vfxLayer';
 import { BugReportModal } from './ui/bugReportModal';
@@ -395,6 +399,7 @@ async function bootstrap(): Promise<void> {
       }
       lobbyModal.showLobbyError(err.message);
     },
+    onBaseline: () => sceneRenderer.forgetTrackedBuildings(),
     onShotFx: (fx) => {
       if (document.hidden) return;
       sceneRenderer.vfx.spawnFlyingTracer(
@@ -458,6 +463,9 @@ async function bootstrap(): Promise<void> {
         if (gen !== matchStartGen || netClient.phase !== 'IN_MATCH') {
           return;
         }
+        sim.multiplayerTeams = start.players
+          .filter((p) => !p.isSpectator)
+          .map((p) => p.teamId);
         sim.attachExternalMode(
           targetMode,
           netClient.views,
@@ -483,53 +491,23 @@ async function bootstrap(): Promise<void> {
       })();
     },
     onImpact: (imp) => {
+      if (imp.kind === NET_IMPACT_UNIT_DEATH) {
+        // Runs even while hidden: it also clears the dead unit's fog ghost.
+        sceneRenderer.playUnitDeathFx(imp.x, imp.y, imp.z, imp.flags as UnitKind);
+        return;
+      }
       if (document.hidden) return;
-      const isBuildingCollapse = (imp.flags & 1) !== 0 || imp.kind === 7;
-      if (imp.kind === ProjectileKind.ArtilleryShell) {
-        const r = Math.max(5.5, imp.radius);
-        sceneRenderer.vfx.spawnArtilleryExplosion(
-          imp.x,
-          imp.y,
-          imp.z,
-          r,
-          sceneRenderer.sampleCraterPlacement(imp.x, imp.z, r)
-        );
-        sfx.playWorld('artilleryBoom', imp.x, imp.z, 1.45);
-      } else if (imp.kind === ProjectileKind.SmokeShell) {
-        const r = Math.max(4.0, imp.radius || SMOKE_CLOUD_RADIUS);
-        sceneRenderer.vfx.spawnSmokeShellImpact(imp.x, imp.y, imp.z, r);
-        sfx.playWorld('smokePop', imp.x, imp.z, 1.0);
-      } else if (isBuildingCollapse) {
-        const r = Math.max(3.6, imp.radius);
-        sceneRenderer.vfx.spawnExplosion(
-          imp.x,
-          imp.y,
-          imp.z,
-          r,
-          0xff4d4d,
-          true,
-          sceneRenderer.sampleCraterPlacement(imp.x, imp.z, r)
-        );
-        sceneRenderer.vfx.spawnRubblePile(imp.x, sim.sampleHeight(imp.x, imp.z), imp.z, 1.15);
-        sfx.playWorld('collapse', imp.x, imp.z, 1.25);
+      if (imp.kind === NET_IMPACT_BUILDING_COLLAPSE) {
+        sceneRenderer.playBuildingCollapseFx(imp.x, imp.y, imp.z, imp.radius, imp.flags >> 1);
       } else {
-        sceneRenderer.vfx.spawnExplosion(
-          imp.x,
-          imp.y,
-          imp.z,
-          imp.radius,
-          0xff922b,
-          true,
-          sceneRenderer.sampleCraterPlacement(imp.x, imp.z, imp.radius)
-        );
-        sfx.playWorld('explosion', imp.x, imp.z, imp.radius / 3.2);
+        sceneRenderer.playImpactFx(imp.x, imp.y, imp.z, imp.kind, imp.radius);
       }
     },
     onArtilleryFlare: (fl) => {
       if (document.hidden) return;
       const isSmoke = fl.strikeKind === 1;
       const durationSec = isSmoke ? SMOKE_IMPACT_DELAY_SEC : ARTILLERY_IMPACT_DELAY_SEC;
-      sceneRenderer.vfx.spawnArtilleryFlare(
+      sceneRenderer.playArtilleryFlareFx(
         fl.x,
         fl.y,
         fl.z,
@@ -538,7 +516,6 @@ async function bootstrap(): Promise<void> {
         fl.isVisible,
         isSmoke
       );
-      sfx.playWorld(isSmoke ? 'smokeFlare' : 'artilleryFlare', fl.x, fl.z, 1.15);
       input.recordTacticalAlert(fl.x, fl.z);
     },
     onCreditPopup: (cp) => {
@@ -567,7 +544,7 @@ async function bootstrap(): Promise<void> {
       }
     },
     onTeamDraw: (d) => {
-      sceneRenderer.vfx.addDrawStroke(d.coords, d.teamId === 0 ? 0x52c4ff : 0xff6b6b);
+      sceneRenderer.vfx.addDrawStroke(d.coords, getTeamPrimaryHex(d.teamId));
     },
     onEconomy: (eco) => {
       Object.assign(sim.telemetry, eco);
@@ -601,7 +578,7 @@ async function bootstrap(): Promise<void> {
       sfx.playUi('ping');
     },
     onTeamDrawStroke: (coords) => {
-      sceneRenderer.vfx.addDrawStroke(coords, sim.localTeamId === 0 ? 0x52c4ff : 0xff6b6b);
+      sceneRenderer.vfx.addDrawStroke(coords, getTeamPrimaryHex(sim.localTeamId));
       netClient.sendTeamDrawStroke(coords);
     },
     onOrderRipple: (x, z, attack) => {
@@ -674,6 +651,9 @@ async function bootstrap(): Promise<void> {
   input.jumpToHomeBase(true);
   input.selectStartingEngineer();
 
+  /** Starts another match with the last skirmish's settings on a new map. */
+  let rematch = (newSeed: number): Promise<void> => launchSkirmishMatch(newSeed, 2, 2);
+
   const launchSkirmishMatch = async (
     seed: number,
     playerCount: number,
@@ -682,7 +662,17 @@ async function bootstrap(): Promise<void> {
     mapWidth?: number,
     mapHeight?: number,
     aiDifficulty = DEFAULT_AI_DIFFICULTY
-  ) => {
+  ): Promise<void> => {
+    rematch = (newSeed) =>
+      launchSkirmishMatch(
+        newSeed,
+        playerCount,
+        teamCount,
+        botProfiles,
+        mapWidth,
+        mapHeight,
+        aiDifficulty
+      );
     lobbyModal.close();
     netClient.disconnect(true);
     clearSavedMpSession();
@@ -731,6 +721,36 @@ async function bootstrap(): Promise<void> {
     sceneRenderer.isoCamera.setZoomImmediate(22, sim.getMapWidth() * 0.5, sim.getMapHeight() * 0.45);
   };
 
+  /** Runs a scenario or checkpoint load; on failure tells the player and reopens the lobby. */
+  const tryLocalLoad = async (load: () => Promise<boolean>): Promise<boolean> => {
+    let reason = 'the WebAssembly simulation is not available';
+    try {
+      // Multiplayer and replays shut the local simulation down.
+      if (!sim.hasLocalSim) await sim.init(1337, 0, 2, 2);
+      if (await load()) return true;
+    } catch (err) {
+      reason = err instanceof Error ? err.message : String(err);
+    }
+    hud.showToast(`Could not load: ${reason}`, 'warn');
+    lobbyModal.open('replay');
+    return false;
+  };
+
+  const playReplay = (statusNote: string): void => {
+    netClient.disconnect(true);
+    clearSavedMpSession();
+    activeMpSeed = -1;
+    sim.telemetry.winnerTeam = null;
+    gameOverAutoPaused = false;
+    input.clearControlGroups();
+    replay.playing = true;
+    sceneRenderer.omniscientView = true;
+    sfx.setPaused(false);
+    void sim.setPaused(false);
+    sim.attachExternalMode('REPLAY', replay.views, null, (dt) => replay.step(dt), statusNote);
+    sceneRenderer.rebuildTerrain();
+  };
+
   const loadScenarioByName = async (name: string): Promise<boolean> => {
     lobbyModal.close();
     netClient.disconnect(true);
@@ -739,8 +759,7 @@ async function bootstrap(): Promise<void> {
     sim.telemetry.winnerTeam = null;
     gameOverAutoPaused = false;
     input.clearControlGroups();
-    const ok = await sim.loadScenario(name);
-    if (!ok) return false;
+    if (!(await tryLocalLoad(() => sim.loadScenario(name)))) return false;
     sfx.setPaused(false);
     await sim.setPaused(false);
     sceneRenderer.omniscientView = name === 'strategic_zoom_32p';
@@ -765,8 +784,7 @@ async function bootstrap(): Promise<void> {
     sim.telemetry.winnerTeam = null;
     gameOverAutoPaused = false;
     input.clearControlGroups();
-    const ok = await sim.loadCheckpoint(bytes);
-    if (!ok) return false;
+    if (!(await tryLocalLoad(() => sim.loadCheckpoint(bytes)))) return false;
     sfx.setPaused(false);
     await sim.setPaused(false);
     sceneRenderer.omniscientView = false;
@@ -994,36 +1012,15 @@ async function bootstrap(): Promise<void> {
         replay.captureKeyframe(sim.views);
       }
       replay.scrubTo(0);
-      replay.playing = true;
-      sceneRenderer.omniscientView = true;
-      gameOverAutoPaused = false;
-      sfx.setPaused(false);
-      void sim.setPaused(false);
-      sim.attachExternalMode(
-        'REPLAY',
-        replay.views,
-        null,
-        (dt) => replay.step(dt),
-        'Playing recorded match replay'
-      );
-      sceneRenderer.rebuildTerrain();
+      playReplay('Playing recorded match replay');
     },
     onLoadReplayFile: (file) => {
       void replay.loadFile(file).then((ok) => {
         if (ok) {
-          replay.playing = true;
-          sceneRenderer.omniscientView = true;
-          gameOverAutoPaused = false;
-          sfx.setPaused(false);
-          void sim.setPaused(false);
-          sim.attachExternalMode(
-            'REPLAY',
-            replay.views,
-            null,
-            (dt) => replay.step(dt),
-            `Replay: ${file.name}`
-          );
-          sceneRenderer.rebuildTerrain();
+          playReplay(`Replay: ${file.name}`);
+        } else {
+          hud.showToast(`${file.name} is not a replay this viewer can play`, 'warn');
+          lobbyModal.open('replay');
         }
       });
     },
@@ -1043,6 +1040,7 @@ async function bootstrap(): Promise<void> {
       lobbyModal.open();
     },
     onSpectatorViewChange: (view) => {
+      sceneRenderer.forgetTrackedBuildings();
       if (view === 'omniscient') {
         sceneRenderer.omniscientView = true;
         if (netClient.phase === 'IN_MATCH') netClient.sendSetSpectatorView(255);
@@ -1057,7 +1055,7 @@ async function bootstrap(): Promise<void> {
       void launchSkirmishMatch(1337, 2, 2);
     },
     onRematch: () => {
-      void launchSkirmishMatch(Math.floor(Math.random() * 99999) + 1, 2, 2);
+      void rematch(Math.floor(Math.random() * 99999) + 1);
     },
     onToggleMute: () => sfx.toggleMute(),
     onLeaveReconnectingMatch: () => {
@@ -1068,6 +1066,12 @@ async function bootstrap(): Promise<void> {
       lobbyModal.open('join');
     },
   });
+
+  sim.onWorkerCrash = () => {
+    hud.showToast('The simulation crashed. Start a new match to continue.', 'warn');
+    lobbyModal.open();
+  };
+  replay.onSeek = () => sceneRenderer.forgetTrackedBuildings();
 
   // Check localStorage for an active multiplayer session so browser refresh / tab reopen offers instant Rejoin
   const savedMpSession = loadSavedMpSession();

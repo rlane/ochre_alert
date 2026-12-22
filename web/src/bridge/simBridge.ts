@@ -49,6 +49,7 @@ import {
   type MapFeatures,
 } from './mapFeatures';
 import { MockTypedArraySim } from './mockSim';
+import { footprintTileBounds } from './placementRules';
 import type { WorkerInboundMessage, WorkerOutboundMessage } from './wasmWorker';
 
 declare const __HAS_WASM_PKG__: boolean;
@@ -348,6 +349,10 @@ export class SimBridge {
   private canPlaceCacheValue: boolean | null = null;
   private canPlaceInFlight = false;
   private canPlaceWasmSupported = true;
+  /** Called if the simulation worker dies mid-match; the sim is frozen until the next `init`. */
+  public onWorkerCrash: (() => void) | null = null;
+  /** Team of every player in the current multiplayer match, or null offline. */
+  public multiplayerTeams: readonly number[] | null = null;
   private orderVersion = 0;
   public readonly localOrderChains = new Map<number, OrderChainWaypoint[]>();
   private readonly fallbackOrderChains: UnitOrderChain[] = [];
@@ -624,6 +629,7 @@ export class SimBridge {
     mapHeight?: number,
     aiDifficulty = DEFAULT_AI_DIFFICULTY
   ): Promise<void> {
+    this.multiplayerTeams = null;
     this.detachExternalMode();
     this.disposeWasm();
     this.playerOrderTargets.clear();
@@ -870,6 +876,7 @@ export class SimBridge {
       }, 6000);
 
       try {
+        this.canPlaceWasmSupported = true;
         this.worker = new Worker(new URL('./wasmWorker.ts', import.meta.url), {
           type: 'module',
         });
@@ -943,6 +950,7 @@ export class SimBridge {
         };
 
         this.worker.onerror = () => {
+          const crashedAfterBoot = settled;
           window.clearTimeout(timeout);
           this.worker?.terminate();
           this.worker = null;
@@ -951,6 +959,7 @@ export class SimBridge {
           }
           this.pendingRpcs.clear();
           finish('use_main_thread_wasm');
+          if (crashedAfterBoot) this.onWorkerCrash?.();
         };
 
         this.worker.postMessage({
@@ -1267,6 +1276,22 @@ export class SimBridge {
       return this.getTick();
     }
     return this.getTick();
+  }
+
+  /** Number of players on each team. Offline, the human is always on team 0. */
+  public getTeamSizes(): Map<number, number> {
+    const teams = this.multiplayerTeams ?? [
+      0,
+      ...this.cachedActiveBotProfiles.map((b) => b.team_id),
+    ];
+    const sizes = new Map<number, number>();
+    for (const t of teams) sizes.set(t, (sizes.get(t) ?? 0) + 1);
+    return sizes;
+  }
+
+  /** Whether scenarios and checkpoints can be loaded without calling `init` first. */
+  public get hasLocalSim(): boolean {
+    return this.worker !== null || this.directWasmSim !== null;
   }
 
   public async loadScenario(name: string): Promise<boolean> {
@@ -2123,17 +2148,12 @@ export class SimBridge {
     const riverSdf = this.views.riverSdf;
     const hasRiverSdf = riverSdf !== null && riverSdf.length === mapW * mapH;
     const [fx, fz] = getBuildingFootprint(kind);
-    const halfX = Math.floor(fx / 2);
-    const halfZ = Math.floor(fz / 2);
-    const maxDx = Math.max(fx - halfX - 1, halfX);
-    const maxDz = Math.max(fz - halfZ - 1, halfZ);
-    const bx = Math.floor(gx);
-    const bz = Math.floor(gz);
-
-    const minFootX = bx - halfX;
-    const maxFootX = bx + maxDx;
-    const minFootZ = bz - halfZ;
-    const maxFootZ = bz + maxDz;
+    const {
+      minX: minFootX,
+      maxX: maxFootX,
+      minZ: minFootZ,
+      maxZ: maxFootZ,
+    } = footprintTileBounds(gx, gz, fx, fz);
 
     // 1. Footprint terrain + river SDF check
     for (let iz = minFootZ; iz <= maxFootZ; iz++) {
@@ -2251,7 +2271,8 @@ export class SimBridge {
             if (res.ok && typeof res.canPlace === 'boolean') {
               this.canPlaceCacheKey = key;
               this.canPlaceCacheValue = res.canPlace;
-            } else if (!res.ok) {
+            } else if (!res.ok && !res.error) {
+              // No error means this WASM build lacks the call; real failures may be temporary.
               this.canPlaceWasmSupported = false;
             }
           })

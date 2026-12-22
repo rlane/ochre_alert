@@ -531,7 +531,7 @@ export class LobbyModal {
             </label>
             <label class="cmd-btn" style="display:inline-flex;align-items:center;gap:6px;">
               <span>Load Replay File…</span>
-              <input type="file" id="rp-file" accept=".json,.oareplay,.zst" style="display:none;" />
+              <input type="file" id="rp-file" accept=".json" style="display:none;" />
             </label>
           </div>
         </div>
@@ -1171,6 +1171,7 @@ export class LobbyModal {
     const cpInput = this.root.querySelector('#rp-checkpoint') as HTMLInputElement;
     cpInput.addEventListener('change', () => {
       const f = cpInput.files?.[0];
+      cpInput.value = ''; // lets the same file be picked again
       if (f) {
         this.callbacks.onLoadCheckpointFile(f);
         this.close();
@@ -1180,6 +1181,7 @@ export class LobbyModal {
     const fileInput = this.root.querySelector('#rp-file') as HTMLInputElement;
     fileInput.addEventListener('change', () => {
       const f = fileInput.files?.[0];
+      fileInput.value = '';
       if (f) {
         this.callbacks.onLoadReplayFile(f);
         this.close();

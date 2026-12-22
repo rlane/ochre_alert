@@ -68,6 +68,7 @@ import {
   readQuantizedBuilding,
   readQuantizedScrap,
   readQuantizedUnit,
+  NET_IMPACT_BUILDING_COLLAPSE,
   type ClientLobbyJsonMessage,
   type LobbyDetailMessage,
   type LobbyErrorMessage,
@@ -109,6 +110,8 @@ export interface NetClientCallbacks {
   onMatchSession?: (session: MatchSessionMessage) => void;
   onLobbyState?: (lobby: LobbyStatePayload) => void;
   onMatchStart?: (start: MatchStartPayload) => void;
+  /** The whole world state was replaced (join, reconnect or spectator view switch). */
+  onBaseline?: () => void;
   onShotFx?: (fx: NetShotFxEvent) => void;
   onImpact?: (impact: NetImpactEvent) => void;
   onCreditPopup?: (popup: NetCreditPopupEvent) => void;
@@ -1585,6 +1588,7 @@ export class NetClient implements ExternalCommandSink {
 
     this.lastAckedTick = tick;
     this.baselineCount++;
+    this.callbacks.onBaseline?.();
     this.views.hudU32[HudWord.SmokeCloudCount] = 0;
     this.views.headerU32[HeaderWord.Tick] = tick;
     this.views.headerF32[HeaderWord.SimTimeSec] = tick * SIM_TICK_DT;
@@ -1890,7 +1894,7 @@ export class NetClient implements ExternalCommandSink {
         radius: r.readU8() / 16.0,
         flags: r.readU8(),
       };
-      if (!isCatchupBurst) {
+      if (!isCatchupBurst && imp.kind < NET_IMPACT_BUILDING_COLLAPSE) {
         // Prune the matching client-stepped ballistic near this impact:
         // prefer exact projectile kind match first (so a Tank explosion near firing Infantry
         // NEVER prunes a newly launched Bazooka midair!), checking distance to swept segment.

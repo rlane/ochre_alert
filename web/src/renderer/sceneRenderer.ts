@@ -268,6 +268,8 @@ export class SceneRenderer {
       kind: BuildingKind;
       fpX: number;
       seenFrame: number;
+      /** Whether the building was in live vision the last time it was present. */
+      inLiveVision: boolean;
       burningSeeded: boolean;
     }
   >();
@@ -1149,6 +1151,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       this.sim.getMapWidth(),
       this.sim.getMapHeight(),
       this.sim.views.terrainHeights,
+      this.terrainVisuals.surfaceHeights,
       this.sim.views.riverSdf,
       this.sim.views.terrainTypes,
       this.sim.getMapFeatures()
@@ -1170,11 +1173,12 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     const w = this.sim.getMapWidth();
     const h = this.sim.getMapHeight();
     const heights = this.sim.views.terrainHeights;
+    const ground = this.terrainVisuals.surfaceHeights;
     const riverSdf = this.sim.views.riverSdf;
     const types = this.sim.views.terrainTypes;
     const features = this.sim.getMapFeatures();
 
-    const center = sampleVisualSurfaceInfo(x, z, w, h, heights, riverSdf, types, features);
+    const center = sampleVisualSurfaceInfo(x, z, w, h, heights, ground, riverSdf, types, features);
     if (!center) return null;
 
     // On bridge decks/ramps, clamp crater scale gently so decals stay cleanly inside the guardrails
@@ -1191,7 +1195,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     const edgeR = Math.max(0.7, worldHalfR * 0.94);
 
     const sampleAt = (sx: number, sz: number): number | null => {
-      const s = sampleVisualSurfaceInfo(sx, sz, w, h, heights, riverSdf, types, features);
+      const s = sampleVisualSurfaceInfo(sx, sz, w, h, heights, ground, riverSdf, types, features);
       return s ? s.y : null;
     };
 
@@ -1301,6 +1305,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
         kind,
         fpX: fpX > 0 ? fpX : kind === BuildingKind.CivilianLarge || kind === BuildingKind.Factory ? 4 : 3,
         seenFrame: this.frameCounter,
+        inLiveVision: false,
         burningSeeded: bf32[b + BuildingWord.HpRatio] < 0.5,
       });
     }
@@ -1944,6 +1949,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
             kind,
             fpX: fpX > 0 ? fpX : kind === BuildingKind.CivilianLarge || kind === BuildingKind.Factory ? 4 : 3,
             seenFrame: this.frameCounter,
+            inLiveVision: false,
             burningSeeded: false,
           };
           this.trackedBuildings.set(entityId, trackedInfo);
@@ -1952,6 +1958,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
 
       // Explored shroud keeps buildings visible (dimmed); unexplored hides structures
       const inLiveVision = team === localTeam || this.isCellVisible(x, z);
+      if (trackedInfo) trackedInfo.inLiveVision = inLiveVision;
       if (!inLiveVision && !this.isCellExplored(x, z)) continue;
 
       if (kind === BuildingKind.OilDerrick && entityId > 0) {
@@ -2308,7 +2315,8 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
         ) {
           const rScale = Math.max(0.92, Math.min(1.5, info.fpX / 3.4));
           this.vfx.spawnRubblePile(info.x, info.y, info.z, rScale);
-          if (this.suppressVfxFrames === 0) {
+          // A building that vanished out of sight fell some time ago: leave rubble, no blast.
+          if (this.suppressVfxFrames === 0 && info.inLiveVision) {
             this.vfx.spawnExplosion(
               info.x,
               info.y + 0.4,
@@ -2858,32 +2866,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
               this.sfx?.playWorld('rocket', ox, oz, 0.95);
             }
           } else if (fxKind === FxEventKind.ImpactExplosion) {
-            const radius = Math.max(1.8, fxF32[fb + FxEventWord.ScaleOrAge] || 3.2);
-            if (projKind === ProjectileKind.ArtilleryShell) {
-              const artyR = Math.max(5.5, radius);
-              this.vfx.spawnArtilleryExplosion(
-                ox,
-                oy,
-                oz,
-                artyR,
-                this.sampleCraterPlacement(ox, oz, artyR)
-              );
-              this.sfx?.playWorld('artilleryBoom', ox, oz, 1.45);
-            } else if (projKind === ProjectileKind.SmokeShell) {
-              this.vfx.spawnSmokeShellImpact(ox, oy, oz, Math.max(4.0, radius));
-              this.sfx?.playWorld('smokePop', ox, oz, 1.0);
-            } else {
-              this.vfx.spawnExplosion(
-                ox,
-                oy,
-                oz,
-                radius,
-                0xff922b,
-                true,
-                this.sampleCraterPlacement(ox, oz, radius)
-              );
-              this.sfx?.playWorld('explosion', ox, oz, radius / 3.2);
-            }
+            this.playImpactFx(ox, oy, oz, projKind, fxF32[fb + FxEventWord.ScaleOrAge]);
           } else if (fxKind === FxEventKind.ArtilleryFlare) {
             const strikeKind = (meta >>> 8) & 0xff;
             const isSmoke = strikeKind === 1;
@@ -2892,52 +2875,18 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
             const durationSec =
               fxF32[fb + FxEventWord.EndY] || fxF32[fb + FxEventWord.ScaleOrAge] || defaultDur;
             const isVisible = fxF32[fb + FxEventWord.EndZ] >= 0.5;
-            this.vfx.spawnArtilleryFlare(
-              ox,
-              oy,
-              oz,
-              scatterRadius,
-              durationSec,
-              isVisible,
-              isSmoke
-            );
-            this.sfx?.playWorld(isSmoke ? 'smokeFlare' : 'artilleryFlare', ox, oz, 1.15);
+            this.playArtilleryFlareFx(ox, oy, oz, scatterRadius, durationSec, isVisible, isSmoke);
             this.onTacticalAlert?.(ox, oz, FxEventKind.ArtilleryFlare);
           } else if (fxKind === FxEventKind.BuildingCollapse) {
-            const radius = Math.max(3.6, fxF32[fb + FxEventWord.ScaleOrAge] || 4.8);
-            const fpX = fxF32[fb + FxEventWord.EndY] || 3.6;
-            const rubbleScale = Math.max(0.85, Math.min(1.55, fpX / 3.4));
-            this.vfx.spawnExplosion(
+            this.playBuildingCollapseFx(
               ox,
               oy,
               oz,
-              radius,
-              0xff4d4d,
-              true,
-              this.sampleCraterPlacement(ox, oz, radius)
+              fxF32[fb + FxEventWord.ScaleOrAge],
+              fxF32[fb + FxEventWord.EndY]
             );
-            this.vfx.spawnRubblePile(ox, this.sim.sampleHeight(ox, oz), oz, rubbleScale);
-            this.sfx?.playWorld('collapse', ox, oz, 1.25);
           } else if (fxKind === FxEventKind.UnitDeath) {
-            this.fowGhosts.notifyUnitDeath(ox, oz, 1.5);
-            const deadKind = projKind as unknown as UnitKind;
-            if (deadKind === UnitKind.Helicopter) {
-              this.vfx.spawnExplosion(ox, oy, oz, 3.6, 0xff6b35, false);
-              this.sfx?.playWorld('explosion', ox, oz, 1.15);
-            } else if (deadKind === UnitKind.Tank) {
-              this.vfx.spawnExplosion(
-                ox,
-                oy,
-                oz,
-                3.2,
-                0xff922b,
-                true,
-                this.sampleCraterPlacement(ox, oz, 3.2)
-              );
-              this.sfx?.playWorld('explosion', ox, oz, 1.05);
-            } else {
-              this.vfx.spawnSmokePuff(ox, oy + 0.3, oz, 0.22, 0.62, 0.55, 0.35);
-            }
+            this.playUnitDeathFx(ox, oy, oz, projKind as unknown as UnitKind);
           } else if (fxKind === FxEventKind.CreditPopup) {
             const playerId = (meta >>> 24) & 0xff;
             if (
@@ -2984,6 +2933,80 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       tColAttr.addUpdateRange(0, verts * 3);
       tColAttr.needsUpdate = true;
     }
+  }
+
+  /**
+   * Call when the building list is replaced rather than advanced (view switch, replay seek, new
+   * baseline), so that buildings missing from the new list are not shown collapsing.
+   */
+  public forgetTrackedBuildings(): void {
+    this.trackedBuildings.clear();
+  }
+
+  // One-shot effects, shared by the offline FX buffer and the multiplayer callbacks in main.ts.
+
+  public playImpactFx(
+    x: number,
+    y: number,
+    z: number,
+    kind: ProjectileKind,
+    eventRadius: number
+  ): void {
+    const radius = Math.max(1.8, eventRadius || 3.2);
+    if (kind === ProjectileKind.ArtilleryShell) {
+      const r = Math.max(5.5, radius);
+      this.vfx.spawnArtilleryExplosion(x, y, z, r, this.sampleCraterPlacement(x, z, r));
+      this.sfx?.playWorld('artilleryBoom', x, z, 1.45);
+    } else if (kind === ProjectileKind.SmokeShell) {
+      this.vfx.spawnSmokeShellImpact(x, y, z, Math.max(4.0, eventRadius || SMOKE_CLOUD_RADIUS));
+      this.sfx?.playWorld('smokePop', x, z, 1.0);
+    } else {
+      const crater = this.sampleCraterPlacement(x, z, radius);
+      this.vfx.spawnExplosion(x, y, z, radius, 0xff922b, true, crater);
+      this.sfx?.playWorld('explosion', x, z, radius / 3.2);
+    }
+  }
+
+  public playBuildingCollapseFx(
+    x: number,
+    y: number,
+    z: number,
+    eventRadius: number,
+    footprintX: number
+  ): void {
+    const radius = Math.max(3.6, eventRadius || 4.8);
+    const rubbleScale = Math.max(0.85, Math.min(1.55, (footprintX || 3.6) / 3.4));
+    const crater = this.sampleCraterPlacement(x, z, radius);
+    this.vfx.spawnExplosion(x, y, z, radius, 0xff4d4d, true, crater);
+    this.vfx.spawnRubblePile(x, this.sim.sampleHeight(x, z), z, rubbleScale);
+    this.sfx?.playWorld('collapse', x, z, 1.25);
+  }
+
+  public playUnitDeathFx(x: number, y: number, z: number, kind: UnitKind): void {
+    this.fowGhosts.notifyUnitDeath(x, z, 1.5);
+    if (kind === UnitKind.Helicopter) {
+      this.vfx.spawnExplosion(x, y, z, 3.6, 0xff6b35, false);
+      this.sfx?.playWorld('explosion', x, z, 1.15);
+    } else if (kind === UnitKind.Tank) {
+      const crater = this.sampleCraterPlacement(x, z, 3.2);
+      this.vfx.spawnExplosion(x, y, z, 3.2, 0xff922b, true, crater);
+      this.sfx?.playWorld('explosion', x, z, 1.05);
+    } else {
+      this.vfx.spawnSmokePuff(x, y + 0.3, z, 0.22, 0.62, 0.55, 0.35);
+    }
+  }
+
+  public playArtilleryFlareFx(
+    x: number,
+    y: number,
+    z: number,
+    scatterRadius: number,
+    durationSec: number,
+    isVisible: boolean,
+    isSmoke: boolean
+  ): void {
+    this.vfx.spawnArtilleryFlare(x, y, z, scatterRadius, durationSec, isVisible, isSmoke);
+    this.sfx?.playWorld(isSmoke ? 'smokeFlare' : 'artilleryFlare', x, z, 1.15);
   }
 
   public updateFormationPreview(preview: FormationPreviewState): void {

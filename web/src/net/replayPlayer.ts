@@ -140,9 +140,14 @@ export class ReplayPlayer {
     }
   }
 
+  /** Called when playback jumps instead of advancing by one keyframe. */
+  public onSeek: (() => void) | null = null;
+
   public scrubTo(index: number): void {
     if (this.keyframes.length === 0) return;
-    this.currentIndex = Math.max(0, Math.min(this.keyframes.length - 1, index | 0));
+    const next = Math.max(0, Math.min(this.keyframes.length - 1, index | 0));
+    if (next !== this.currentIndex + 1) this.onSeek?.();
+    this.currentIndex = next;
     const kf = this.keyframes[this.currentIndex];
     this.views.headerU32[HeaderWord.Tick] = kf.tick;
     this.views.headerF32[HeaderWord.SimTimeSec] = kf.simTimeSec;

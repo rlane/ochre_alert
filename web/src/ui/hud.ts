@@ -23,6 +23,7 @@ import type { ConnectionPhase } from '../net/netClient';
 import type { ReplayPlayer } from '../net/replayPlayer';
 import type { StrategicIsoCamera } from '../renderer/camera';
 import type { PingKind } from '../renderer/vfxLayer';
+import { derrickIncomePerPlayer, spectatorViewOptions } from './matchInfo';
 
 export interface HudCallbacks {
   onOpenLobby: () => void;
@@ -84,6 +85,7 @@ export class HudOverlay {
   private readonly replayTickLabel: HTMLElement;
   private readonly replayPlayBtn: HTMLButtonElement;
   private readonly spectatorSelect: HTMLSelectElement;
+  private spectatorOptionsHtml = spectatorViewOptions([0, 1]);
   private readonly victoryOverlay: HTMLElement;
   private readonly victoryTitle: HTMLElement;
   private readonly victorySub: HTMLElement;
@@ -134,9 +136,7 @@ export class HudOverlay {
             <button class="cmd-btn ping-btn" data-ping="repair" title="Ping Repair needed"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M8 2.5v11M2.5 8h11"/></svg>Rep</button>
             <button class="cmd-btn" id="btn-draw" title="Freehand drawing (or Alt+Drag)"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M2.5 13.5l2.5-.6L13 4.9 11.1 3l-8 8-.6 2.5z"/></svg>Draw</button>
             <select id="spec-view" class="cmd-btn hidden" title="Spectator Vision Mode">
-              <option value="omniscient">Spec: All</option>
-              <option value="0">Team 1 FoW</option>
-              <option value="1">Team 2 FoW</option>
+              ${this.spectatorOptionsHtml}
             </select>
           </div>
 
@@ -524,6 +524,14 @@ export class HudOverlay {
     // Spectator & Replay HUD chrome
     this.spectatorSelect.classList.toggle('hidden', src !== 'SPECTATOR' && src !== 'REPLAY');
     this.replayBar.classList.toggle('hidden', src !== 'REPLAY');
+    const viewOptions = spectatorViewOptions(this.sim.getTeamSizes().keys());
+    if (viewOptions !== this.spectatorOptionsHtml) {
+      const chosen = this.spectatorSelect.value;
+      this.spectatorOptionsHtml = viewOptions;
+      this.spectatorSelect.innerHTML = viewOptions;
+      this.spectatorSelect.value = chosen;
+      if (this.spectatorSelect.selectedIndex < 0) this.spectatorSelect.value = 'omniscient';
+    }
     if (src === 'REPLAY') {
       this.replaySlider.max = String(Math.max(0, this.replay.totalKeyframes - 1));
       if (document.activeElement !== this.replaySlider) {
@@ -675,7 +683,7 @@ export class HudOverlay {
         } else {
           const teamTag = first.team === this.sim.localTeamId ? ' (Allied)' : '';
           pills.push(
-            `<span class="unit-pill" style="border-color:#4ef28e;">Team ${first.team + 1}${teamTag} (+1/s per player)</span>`
+            `<span class="unit-pill" style="border-color:#4ef28e;">Team ${first.team + 1}${teamTag} (+${derrickIncomePerPlayer(this.sim.getTeamSizes().get(first.team) ?? 1)}/s per player)</span>`
           );
         }
         if ((first.flags & BuildingFlags.Capturing) !== 0) {

@@ -669,7 +669,13 @@ export interface NetFireBallisticEvent {
   vz: number;
 }
 
+/** `NetImpactEvent.kind` for a collapsing building; `flags` is `1 | footprintX << 1`. */
+export const NET_IMPACT_BUILDING_COLLAPSE = 7;
+/** `NetImpactEvent.kind` for a unit's death; `flags` is its `UnitKind`. */
+export const NET_IMPACT_UNIT_DEATH = 8;
+
 export interface NetImpactEvent {
+  /** A `ProjectileKind`, or one of the `NET_IMPACT_*` values. */
   kind: number;
   x: number;
   y: number;
