@@ -99,9 +99,6 @@ struct ServeArgs {
     #[arg(long, conflicts_with_all = ["tls_cert", "tls_key"])]
     no_tls: bool,
 
-    /// Optional output path to save a Zstd `.oareplay` recording
-    #[arg(long, value_name = "PATH")]
-    replay: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -244,8 +241,7 @@ async fn run_serve(args: ServeArgs) {
         tls,
         max_matches: args.max_matches,
         empty_match_grace: Duration::from_secs(args.empty_match_grace_secs),
-        record_replay: args.replay.is_some(),
-        replay_output_path: args.replay.clone(),
+        record_replay: false,
         ..ServerConfig::default()
     };
 
@@ -616,8 +612,6 @@ mod tests {
             "cert.pem",
             "--tls-key",
             "key.pem",
-            "--replay",
-            "out.oareplay",
         ])
         .expect("explicit serve with TLS parses");
         match cli_tls.command {
@@ -633,7 +627,6 @@ mod tests {
                     .expect("tls enabled");
                 assert_eq!(tls.cert_path, PathBuf::from("cert.pem"));
                 assert_eq!(tls.key_path, PathBuf::from("key.pem"));
-                assert_eq!(args.replay, Some(PathBuf::from("out.oareplay")));
             }
             other => panic!("expected Serve subcommand, got {other:?}"),
         }
@@ -659,6 +652,7 @@ mod tests {
             vec!["rts-server", "--ai-profile", "standard"],
             vec!["rts-server", "--no-ai-backfill"],
             vec!["rts-server", "--tick-hz", "20"],
+            vec!["rts-server", "--replay", "out.oareplay"],
             vec![
                 "rts-server",
                 "serve",

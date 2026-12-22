@@ -8,7 +8,7 @@
 //! - Up to 32 players + spectators per match, per-slot AI bot profiles, strict per-team FoW
 //!   delta streaming, mid-match reconnection, and Zstd replay recording.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, BufReader};
 use std::net::SocketAddr;
@@ -173,8 +173,6 @@ pub struct ServerConfig {
     /// Optional cadence in ticks for embedding forkable `WorldCheckpoint` (`.oastate`) frames
     /// inside `.oareplay` recordings (`None` = match `replay_keyframe_interval`, `Some(0)` = disabled).
     pub replay_checkpoint_interval: Option<u32>,
-    /// Optional path to write the Zstd `.oareplay` file when match ends or server shuts down.
-    pub replay_output_path: Option<PathBuf>,
     /// Optional hard tick limit after which matches end cleanly (`MatchEndReason::TickLimit`).
     pub tick_limit: Option<u32>,
 }
@@ -193,7 +191,6 @@ impl Default for ServerConfig {
             record_replay: true,
             replay_keyframe_interval: 100,
             replay_checkpoint_interval: None,
-            replay_output_path: None,
             tick_limit: None,
         }
     }
@@ -203,7 +200,8 @@ impl Default for ServerConfig {
 #[derive(Debug, Clone, Default)]
 pub struct ServerMetrics {
     pub ticks_executed: u32,
-    pub tick_durations_ms: Vec<f64>,
+    /// Most recent [`TICK_DURATION_WINDOW`] match-tick durations, oldest first.
+    pub tick_durations_ms: VecDeque<f64>,
     pub bytes_sent_total: u64,
     pub bytes_sent_per_player: BTreeMap<u8, u64>,
     pub bytes_sent_spectators: u64,
@@ -220,12 +218,22 @@ pub struct ServerMetrics {
     pub active_bot_profiles: Vec<(u8, u8, String)>,
 }
 
+/// Tick durations kept for percentile metrics (10 minutes of one match at 20 Hz).
+const TICK_DURATION_WINDOW: usize = 12_000;
+
 impl ServerMetrics {
+    fn record_tick_duration(&mut self, ms: f64) {
+        if self.tick_durations_ms.len() >= TICK_DURATION_WINDOW {
+            self.tick_durations_ms.pop_front();
+        }
+        self.tick_durations_ms.push_back(ms);
+    }
+
     pub fn percentile_tick_ms(&self, pct: f64) -> f64 {
         if self.tick_durations_ms.is_empty() {
             return 0.0;
         }
-        let mut sorted = self.tick_durations_ms.clone();
+        let mut sorted: Vec<f64> = self.tick_durations_ms.iter().copied().collect();
         sorted.sort_by(|a, b| a.total_cmp(b));
         let idx = (((sorted.len() - 1) as f64) * pct.clamp(0.0, 1.0)).round() as usize;
         sorted[idx]
@@ -657,7 +665,7 @@ struct MatchInstance {
     match_started: bool,
     match_ended: bool,
     /// Instant when the last connected human disconnected from an active non-legacy match.
-    /// Cleared immediately if any human rejoins; expires after `ServerConfig::empty_match_grace`.
+    /// For a legacy match, also set when it ends. Cleared immediately if any human rejoins; expires after `ServerConfig::empty_match_grace`.
     empty_since: Option<Instant>,
 
     // Active simulation runtime state
@@ -668,7 +676,6 @@ struct MatchInstance {
 
     world: Arc<RwLock<Option<World>>>,
     replay: Option<ReplayRecorder>,
-    replay_output_path: Option<PathBuf>,
     /// Reusable per-team FoW grid buffers (double-buffered for zero-allocation shared team FoW diffs).
     fow_curr: BTreeMap<u8, Vec<u8>>,
     fow_prev: BTreeMap<u8, Vec<u8>>,
@@ -678,7 +685,7 @@ struct MatchInstance {
 }
 
 impl MatchInstance {
-    fn new_legacy(default_lobby: LobbyConfigData, replay_output_path: Option<PathBuf>) -> Self {
+    fn new_legacy(default_lobby: LobbyConfigData) -> Self {
         let map_size = map_size_from_dims(default_lobby.map_width, default_lobby.map_height).to_string();
         Self {
             match_id: LEGACY_MATCH_ID,
@@ -701,7 +708,6 @@ impl MatchInstance {
             pending_commands: Vec::new(),
             world: Arc::new(RwLock::new(None)),
             replay: None,
-            replay_output_path,
             fow_curr: BTreeMap::new(),
             fow_prev: BTreeMap::new(),
             fow_prev_tick: None,
@@ -779,7 +785,6 @@ impl MatchInstance {
             pending_commands: Vec::new(),
             world: Arc::new(RwLock::new(None)),
             replay: None,
-            replay_output_path: None,
             fow_curr: BTreeMap::new(),
             fow_prev: BTreeMap::new(),
             fow_prev_tick: None,
@@ -1157,10 +1162,7 @@ impl ServerCore {
 
     fn ensure_legacy_match(&mut self) -> &mut MatchInstance {
         if !self.matches.contains_key(&LEGACY_MATCH_ID) {
-            let m = MatchInstance::new_legacy(
-                self.config.default_lobby.clone(),
-                self.config.replay_output_path.clone(),
-            );
+            let m = MatchInstance::new_legacy(self.config.default_lobby.clone());
             self.worlds
                 .write()
                 .expect("worlds rwlock")
@@ -1171,6 +1173,21 @@ impl ServerCore {
         self.matches
             .get_mut(&LEGACY_MATCH_ID)
             .expect("legacy match exists")
+    }
+
+    /// Returns everyone still connected to the match to the lobby directory, then removes it.
+    fn release_and_remove_match(&mut self, match_id: u32) {
+        let conns = self
+            .matches
+            .get(&match_id)
+            .map(MatchInstance::all_connected_conns)
+            .unwrap_or_default();
+        for cid in conns {
+            if let Some(conn) = self.connections.get_mut(&cid) {
+                conn.membership = ConnMembership::Directory;
+            }
+        }
+        self.remove_match(match_id);
     }
 
     fn remove_match(&mut self, match_id: u32) {
@@ -1236,10 +1253,6 @@ impl ServerCore {
         }
 
         let replay_bytes = self.encode_primary_replay_bytes();
-        if let (Some(ref path), Some(ref bytes)) = (&self.config.replay_output_path, &replay_bytes)
-        {
-            let _ = std::fs::write(path, bytes);
-        }
         *self.replay_snapshot.lock().expect("replay mutex") = replay_bytes.clone();
         let final_metrics = self.metrics.lock().expect("metrics mutex").clone();
 
@@ -1360,6 +1373,8 @@ impl ServerCore {
                         }
                     }
                     broadcast_dir = true;
+                } else if !m.has_any_connected_human() && m.empty_since.is_none() {
+                    m.empty_since = Some(Instant::now());
                 }
             }
         }
@@ -1715,10 +1730,11 @@ impl ServerCore {
             .matches
             .iter()
             .filter(|(_, m)| {
-                !m.is_legacy
-                    && m.match_started
+                let ended_legacy = m.is_legacy && m.match_ended;
+                let abandoned = (m.match_started || m.is_legacy)
                     && !m.match_ended
-                    && !m.has_any_connected_human()
+                    && !m.has_any_connected_human();
+                (ended_legacy || abandoned)
                     && m.empty_since.is_some_and(|since| since.elapsed() >= grace)
             })
             .map(|(&id, _)| id)
@@ -1727,7 +1743,7 @@ impl ServerCore {
             return false;
         }
         for match_id in expired_empty {
-            self.remove_match(match_id);
+            self.release_and_remove_match(match_id);
         }
         true
     }
@@ -1857,6 +1873,7 @@ impl ServerCore {
         let name = sanitize_name(&commander_name, &fallback, 32);
 
         // Auto-assign: first unoccupied slot, else first bot slot, else spectators
+        let max_spectators = self.config.max_spectators as usize;
         let target_slot = m
             .lobby_slots
             .iter()
@@ -1872,7 +1889,10 @@ impl ServerCore {
                 client_id: conn_id,
                 name: name.clone(),
             };
-        } else if !m.lobby_spectators.contains(&conn_id) {
+        } else if m.lobby_spectators.len() >= max_spectators {
+            self.send_spectators_full(conn_id);
+            return;
+        } else {
             m.lobby_spectators.push(conn_id);
         }
         m.lobby_humans.insert(conn_id, name);
@@ -2000,6 +2020,7 @@ impl ServerCore {
         slot_index: u8,
         occupant: SlotAssignTarget,
     ) {
+        let max_spectators = self.config.max_spectators as usize;
         let Some(match_id) = self.require_open_lobby_host(conn_id) else {
             return;
         };
@@ -2009,6 +2030,14 @@ impl ServerCore {
         let idx = slot_index as usize;
         if idx >= m.lobby_slots.len() {
             self.send_lobby_error(conn_id, "invalid_slot", "slot_index out of range");
+            return;
+        }
+
+        // Giving a player's slot to a bot, or emptying it, turns that player into a spectator.
+        let displaces_player = !matches!(occupant, SlotAssignTarget::Human { .. })
+            && matches!(m.lobby_slots[idx].occupant, SlotOccupantState::Human { .. });
+        if displaces_player && m.lobby_spectators.len() >= max_spectators {
+            self.send_spectators_full(conn_id);
             return;
         }
 
@@ -2146,18 +2175,24 @@ impl ServerCore {
     }
 
     fn handle_json_spectate(&mut self, conn_id: u64) {
+        let max_spectators = self.config.max_spectators as usize;
         let Some(match_id) = self.require_open_lobby_member(conn_id) else {
             return;
         };
         let Some(m) = self.matches.get_mut(&match_id) else {
             return;
         };
+        if m.lobby_spectators.contains(&conn_id) {
+            return;
+        }
+        if m.lobby_spectators.len() >= max_spectators {
+            self.send_spectators_full(conn_id);
+            return;
+        }
         if let Some(old_idx) = m.find_human_slot(conn_id) {
             m.lobby_slots[old_idx].occupant = SlotOccupantState::Unoccupied;
         }
-        if !m.lobby_spectators.contains(&conn_id) {
-            m.lobby_spectators.push(conn_id);
-        }
+        m.lobby_spectators.push(conn_id);
         self.broadcast_lobby_detail(match_id);
     }
 
@@ -2490,6 +2525,10 @@ impl ServerCore {
         }
     }
 
+    fn send_spectators_full(&self, conn_id: u64) {
+        self.send_lobby_error(conn_id, "lobby_full", "spectator slots full");
+    }
+
     fn send_lobby_error(&self, conn_id: u64, code: &str, message: &str) {
         let msg = ServerMessage::lobby_json(&ServerLobbyMsg::LobbyError {
             code: code.to_string(),
@@ -2521,6 +2560,23 @@ impl ServerCore {
                 ),
             );
             return;
+        }
+
+        if let Some(ConnMembership::InMatch { match_id, .. }) =
+            self.connections.get(&conn_id).map(|c| c.membership)
+        {
+            let in_open_lobby = self
+                .matches
+                .get(&match_id)
+                .is_some_and(|m| !m.is_legacy && !m.match_started);
+            if in_open_lobby {
+                // Vacate the old seat first, or it stays occupied by a player who left.
+                self.handle_json_leave_lobby(conn_id, false);
+                self.broadcast_lobby_list_to_directory();
+            } else if reconnect_token == 0 {
+                self.send_error(conn_id, ErrorCode::InvalidCommand, "already in a match");
+                return;
+            }
         }
 
         if let Some(conn) = self.connections.get_mut(&conn_id) {
@@ -2659,7 +2715,15 @@ impl ServerCore {
             }
         }
 
-        let _ = self.ensure_legacy_match();
+        // A finished match nobody is watching must not block the next one.
+        if self
+            .matches
+            .get(&LEGACY_MATCH_ID)
+            .is_some_and(|m| m.match_ended && !m.has_any_connected_human())
+        {
+            self.remove_match(LEGACY_MATCH_ID);
+        }
+        self.ensure_legacy_match();
 
         // 2. Spectator join (allowed in lobby OR mid-match)
         if role == ClientRole::Spectator {
@@ -3113,17 +3177,7 @@ impl ServerCore {
 
         if !ended_non_legacy.is_empty() {
             for match_id in ended_non_legacy {
-                let conns = self
-                    .matches
-                    .get(&match_id)
-                    .map(MatchInstance::all_connected_conns)
-                    .unwrap_or_default();
-                for cid in conns {
-                    if let Some(conn) = self.connections.get_mut(&cid) {
-                        conn.membership = ConnMembership::Directory;
-                    }
-                }
-                self.remove_match(match_id);
+                self.release_and_remove_match(match_id);
             }
             dir_dirty = true;
         }
@@ -3396,7 +3450,7 @@ impl ServerCore {
         {
             let mut metrics = self.metrics.lock().expect("metrics");
             metrics.ticks_executed = metrics.ticks_executed.saturating_add(1);
-            metrics.tick_durations_ms.push(tick_ms);
+            metrics.record_tick_duration(tick_ms);
             metrics.commands_executed += executed_cmds;
             metrics.bytes_sent_total += total_bytes_sent;
             metrics.bytes_sent_spectators += spec_bytes_sent;
@@ -3407,7 +3461,7 @@ impl ServerCore {
 
         if let Some((winning_team, reason, stats)) = match_end {
             let tick = tick_num;
-            let (all_conns, replay_out) = {
+            let all_conns = {
                 let Some(m) = self.matches.get_mut(&match_id) else {
                     return false;
                 };
@@ -3415,12 +3469,11 @@ impl ServerCore {
                 if let Some(rec) = m.replay.as_mut() {
                     rec.record_match_ended(tick, winning_team, reason, &stats);
                 }
-                let conns = m.all_connected_conns();
-                let replay_out = m
-                    .replay_output_path
-                    .clone()
-                    .and_then(|p| m.encode_replay_bytes().map(|b| (p, b)));
-                (conns, replay_out)
+                if is_legacy {
+                    // Kept readable for the grace window, then reaped.
+                    m.empty_since = Some(Instant::now());
+                }
+                m.all_connected_conns()
             };
 
             {
@@ -3440,10 +3493,7 @@ impl ServerCore {
                 stats,
             };
             for cid in all_conns {
-                let _ = self.send_to_conn(cid, &end_msg, None);
-            }
-            if let Some((path, bytes)) = replay_out {
-                let _ = std::fs::write(path, bytes);
+                self.send_reliable(cid, &end_msg);
             }
             return !is_legacy;
         }
@@ -3675,6 +3725,21 @@ impl ServerCore {
         }
     }
 
+    /// Delivers `msg` even if the client's queue is full, by waiting for room in a separate task.
+    /// For one-off messages that nothing later repeats; the wait ends if the client disconnects.
+    fn send_reliable(&self, conn_id: u64, msg: &ServerMessage) {
+        if self.send_to_conn(conn_id, msg, None) {
+            return;
+        }
+        if let Some(conn) = self.connections.get(&conn_id) {
+            let tx = conn.out_tx.clone();
+            let bytes = msg.encode();
+            tokio::spawn(async move {
+                let _ = tx.send(bytes).await;
+            });
+        }
+    }
+
     fn update_connection_counts(&self) {
         let mut active_players = 0usize;
         let mut active_spectators = 0usize;
@@ -3686,5 +3751,144 @@ impl ServerCore {
         metrics.active_players = active_players;
         metrics.active_spectators = active_spectators;
         metrics.active_matches = self.matches.len();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn core_with(config: ServerConfig) -> ServerCore {
+        ServerCore::new(
+            config,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        )
+    }
+
+    fn connect(core: &mut ServerCore, conn_id: u64, capacity: usize) -> mpsc::Receiver<Vec<u8>> {
+        let (out_tx, out_rx) = mpsc::channel(capacity);
+        let (close_tx, _) = oneshot::channel();
+        core.handle_inbound(InboundEvent::Connected {
+            conn_id,
+            out_tx,
+            close_tx,
+        });
+        out_rx
+    }
+
+    fn create_lobby(core: &mut ServerCore, conn_id: u64, max_players: u8) -> u32 {
+        core.handle_json_create_match(
+            conn_id,
+            "m".into(),
+            max_players,
+            "host".into(),
+            Some(1),
+            None,
+            None,
+            None,
+            None,
+        );
+        *core.matches.keys().last().unwrap()
+    }
+
+    fn legacy_join(core: &mut ServerCore, conn_id: u64) {
+        core.handle_legacy_join(
+            conn_id,
+            PROTOCOL_VERSION,
+            ClientRole::Player,
+            AUTO_TEAM,
+            0,
+            "p".into(),
+        );
+    }
+
+    #[tokio::test]
+    async fn reliable_send_waits_for_queue_space() {
+        let mut core = core_with(ServerConfig::default());
+        let mut rx = connect(&mut core, 1, 1); // the directory listing fills the queue
+        let msg = ServerMessage::MatchEnded {
+            tick: 9,
+            winning_team: 1,
+            reason: rts_proto::MatchEndReason::Elimination,
+            stats: vec![],
+        };
+        core.send_reliable(1, &msg);
+        let _directory = rx.recv().await.unwrap();
+        assert_eq!(rx.recv().await.unwrap(), msg.encode());
+    }
+
+    #[test]
+    fn tick_duration_history_is_bounded() {
+        let mut m = ServerMetrics::default();
+        for i in 0..TICK_DURATION_WINDOW + 5 {
+            m.record_tick_duration(i as f64);
+        }
+        assert_eq!(m.tick_durations_ms.len(), TICK_DURATION_WINDOW);
+        assert_eq!(m.tick_durations_ms[0], 5.0);
+    }
+
+    #[test]
+    fn legacy_match_frees_its_slot_when_abandoned_or_ended() {
+        for ended in [false, true] {
+            let mut core = core_with(ServerConfig {
+                empty_match_grace: Duration::ZERO,
+                ..ServerConfig::default()
+            });
+            let _rx = connect(&mut core, 1, 64);
+            legacy_join(&mut core, 1);
+            core.reap_expired_empty_matches();
+            assert!(core.matches.contains_key(&LEGACY_MATCH_ID), "still in use");
+            if ended {
+                let m = core.matches.get_mut(&LEGACY_MATCH_ID).unwrap();
+                m.match_started = true;
+                m.match_ended = true;
+                m.empty_since = Some(Instant::now());
+            } else {
+                core.handle_disconnect(1);
+            }
+            core.reap_expired_empty_matches();
+            assert!(core.matches.is_empty(), "ended={ended}");
+            if ended {
+                assert_eq!(core.connections[&1].membership, ConnMembership::Directory);
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_join_vacates_the_open_lobby_seat() {
+        let mut core = core_with(ServerConfig::default());
+        let _host = connect(&mut core, 1, 64);
+        let _guest = connect(&mut core, 2, 64);
+        let id = create_lobby(&mut core, 1, 4);
+        core.handle_json_join_lobby(2, id, "guest".into());
+        assert!(core.matches[&id].find_human_slot(2).is_some());
+        legacy_join(&mut core, 2);
+        assert!(core.matches[&id].find_human_slot(2).is_none());
+        assert!(!core.matches[&id].lobby_humans.contains_key(&2));
+        // A second join from the same connection must not claim another seat.
+        legacy_join(&mut core, 2);
+        assert_eq!(core.matches[&LEGACY_MATCH_ID].players.len(), 1);
+    }
+
+    #[test]
+    fn open_lobby_enforces_spectator_limit() {
+        let mut core = core_with(ServerConfig {
+            max_spectators: 1,
+            ..ServerConfig::default()
+        });
+        let _rx: Vec<_> = (1..=4).map(|c| connect(&mut core, c, 64)).collect();
+        let id = create_lobby(&mut core, 1, 2);
+        core.handle_json_join_lobby(2, id, "b".into());
+        core.handle_json_join_lobby(3, id, "c".into()); // slots full: becomes the one spectator
+        assert_eq!(core.matches[&id].lobby_spectators, vec![3]);
+        core.handle_json_join_lobby(4, id, "d".into());
+        assert!(!core.matches[&id].lobby_humans.contains_key(&4));
+        core.handle_json_spectate(2);
+        assert!(core.matches[&id].find_human_slot(2).is_some());
+        core.handle_json_assign_slot(1, 1, SlotAssignTarget::Unoccupied);
+        assert!(core.matches[&id].find_human_slot(2).is_some());
+        assert_eq!(core.matches[&id].lobby_spectators, vec![3]);
     }
 }

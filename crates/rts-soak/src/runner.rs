@@ -234,7 +234,6 @@ pub async fn run_soak_scenario_full(scenario: &SoakScenario) -> SoakRunFullOutpu
         record_replay: true,
         replay_keyframe_interval: scenario.replay_keyframe_interval,
         replay_checkpoint_interval: Some(scenario.replay_keyframe_interval.max(250)),
-        replay_output_path: None,
         tick_limit: Some(scenario.tick_limit),
     };
 
@@ -337,7 +336,7 @@ pub async fn run_soak_scenario_full(scenario: &SoakScenario) -> SoakRunFullOutpu
     loop {
         tokio::time::sleep(Duration::from_millis(90)).await;
         let m = server.metrics();
-        let latest_tick_ms = m.tick_durations_ms.last().copied().unwrap_or(0.0);
+        let latest_tick_ms = m.tick_durations_ms.back().copied().unwrap_or(0.0);
         if let Some(mut errs) = server.with_world(|w| {
             world_counters = w.counters.clone();
             anomaly_tracker.sample_world(w, latest_tick_ms);
@@ -510,7 +509,9 @@ pub async fn run_soak_scenario_full(scenario: &SoakScenario) -> SoakRunFullOutpu
     let client_n = client_outcomes.len().max(1) as f64;
     let avg_down_kbps = total_down_kbps / client_n;
     let avg_up_kbps = total_up_kbps / client_n;
-    let tick_latency = LatencyStats::from_samples(&srv_metrics.tick_durations_ms);
+    let tick_latency = LatencyStats::from_samples(
+        &srv_metrics.tick_durations_ms.iter().copied().collect::<Vec<_>>(),
+    );
 
     // Hard budget & reliability assertions
     if fow_leak_count > 0 {
