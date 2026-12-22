@@ -3,7 +3,9 @@
  * Defaults to encrypted `wss://` unless the user explicitly enters a `ws://` (or `http://`) prefix.
  */
 
-export const DEFAULT_GAME_SERVER_HOST = '127.0.0.1';
+// Public Tailscale Funnel endpoint (TLS terminated by Tailscale, proxied to rts-server :8080).
+// Includes the port, so DEFAULT_GAME_SERVER_PORT is not appended.
+export const DEFAULT_GAME_SERVER_HOST = 'ochre-alert.snowfinch-hue.ts.net:8443';
 export const DEFAULT_GAME_SERVER_PORT = 8080;
 
 export function normalizeServerHost(raw: string | null | undefined): string {

@@ -33,6 +33,10 @@ import {
 } from './lib/checks.mjs';
 import { saveScreenshot } from './lib/filmstrip.mjs';
 
+// Must match DEFAULT_GAME_SERVER_HOST in web/src/net/serverUrl.ts.
+const DEFAULT_SERVER_HOST = 'ochre-alert.snowfinch-hue.ts.net:8443';
+const DEFAULT_WSS_URL = `wss://${DEFAULT_SERVER_HOST}`;
+
 const DEFAULT_OUT_DIR =
   '/home/rlane/.gemini/antigravity-cli/brain/4f0b93e7-ccf6-4123-b27f-54fd8b408818/tls_plaza_bridge_verify';
 
@@ -677,7 +681,7 @@ async function main() {
       window.WebSocket.CLOSED = NativeWS.CLOSED;
     });
 
-    // Clear any saved server host so default '127.0.0.1' is exercised
+    // Clear any saved server host so the default Game Server host is exercised
     await page.evaluate(() => {
       try {
         localStorage.removeItem('ochre_alert_server_host');
@@ -700,13 +704,13 @@ async function main() {
     res.metrics.hostDefaultCheck = hostDefaultCheck;
     console.log('  Host default check:', JSON.stringify(hostDefaultCheck));
 
-    if (hostDefaultCheck.defaultValue !== '127.0.0.1') {
+    if (hostDefaultCheck.defaultValue !== DEFAULT_SERVER_HOST) {
       addFinding(
         res,
         'P0',
         '@playtester-tls',
-        'HOST_DEFAULT_NOT_127',
-        `Expected Game Server default '127.0.0.1', got '${hostDefaultCheck.defaultValue}'`
+        'HOST_DEFAULT_MISMATCH',
+        `Expected Game Server default '${DEFAULT_SERVER_HOST}', got '${hostDefaultCheck.defaultValue}'`
       );
     }
     if (hostDefaultCheck.hasWebSocketText) {
@@ -718,13 +722,13 @@ async function main() {
         'Found forbidden "WebSocket" text in DOM'
       );
     }
-    if (!hostDefaultCheck.wsUrls.some((u) => u === 'wss://127.0.0.1:8080' || u === 'wss://127.0.0.1:8080/')) {
+    if (!hostDefaultCheck.wsUrls.some((u) => u === DEFAULT_WSS_URL || u === `${DEFAULT_WSS_URL}/`)) {
       addFinding(
         res,
         'P0',
         '@playtester-tls',
         'DEFAULT_WSS_NOT_ATTEMPTED',
-        `Expected default wss://127.0.0.1:8080 attempt, saw: ${JSON.stringify(hostDefaultCheck.wsUrls)}`
+        `Expected default ${DEFAULT_WSS_URL} attempt, saw: ${JSON.stringify(hostDefaultCheck.wsUrls)}`
       );
     }
 

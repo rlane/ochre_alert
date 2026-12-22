@@ -310,7 +310,7 @@ export class LobbyModal {
                   type="text"
                   id="host-server-input"
                   value="${escapeHtml(this.serverHost)}"
-                  placeholder="127.0.0.1"
+                  placeholder="${escapeHtml(DEFAULT_GAME_SERVER_HOST)}"
                   autocomplete="off"
                   spellcheck="false"
                 />
@@ -422,7 +422,7 @@ export class LobbyModal {
                   type="text"
                   id="join-server-input"
                   value="${escapeHtml(this.serverHost)}"
-                  placeholder="127.0.0.1"
+                  placeholder="${escapeHtml(DEFAULT_GAME_SERVER_HOST)}"
                   autocomplete="off"
                   spellcheck="false"
                 />
