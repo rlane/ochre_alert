@@ -436,14 +436,16 @@ impl EvalSummary {
             ff_sum / n, cr_sum / n, rl_sum / n, ss_sum / n, sd_sum / n
         );
         println!(
-            "  Cmds A (tot={}): Mov={} Form={} Atk={} Q={} Bld={} Rep={} Scr={} Frt={} Gar={} Rel={}",
+            "  Cmds A (tot={}): Mov={} Form={} Atk={} Q={} Bld={} Rep={} Scr={} Frt={} Gar={} Rel={} | Arty={} Smk={} Dock={} FldR={} HF={} Ping={}",
             cmd_a.total(), cmd_a.move_cmd, cmd_a.formation_move, cmd_a.attack_entity, cmd_a.queue_unit,
-            cmd_a.build_order, cmd_a.repair_assist, cmd_a.collect_scrap, cmd_a.fortify, cmd_a.garrison, cmd_a.heli_reload
+            cmd_a.build_order, cmd_a.repair_assist, cmd_a.collect_scrap, cmd_a.fortify, cmd_a.garrison, cmd_a.heli_reload,
+            cmd_a.artillery_call, cmd_a.smoke_call, cmd_a.repair_at_building, cmd_a.repair_unit, cmd_a.hold_fire, cmd_a.map_ping
         );
         println!(
-            "  Cmds B (tot={}): Mov={} Form={} Atk={} Q={} Bld={} Rep={} Scr={} Frt={} Gar={} Rel={}",
+            "  Cmds B (tot={}): Mov={} Form={} Atk={} Q={} Bld={} Rep={} Scr={} Frt={} Gar={} Rel={} | Arty={} Smk={} Dock={} FldR={} HF={} Ping={}",
             cmd_b.total(), cmd_b.move_cmd, cmd_b.formation_move, cmd_b.attack_entity, cmd_b.queue_unit,
-            cmd_b.build_order, cmd_b.repair_assist, cmd_b.collect_scrap, cmd_b.fortify, cmd_b.garrison, cmd_b.heli_reload
+            cmd_b.build_order, cmd_b.repair_assist, cmd_b.collect_scrap, cmd_b.fortify, cmd_b.garrison, cmd_b.heli_reload,
+            cmd_b.artillery_call, cmd_b.smoke_call, cmd_b.repair_at_building, cmd_b.repair_unit, cmd_b.hold_fire, cmd_b.map_ping
         );
 
         // Per-biome breakdown
