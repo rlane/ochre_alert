@@ -1794,7 +1794,7 @@ export class VfxLayer {
   }
 
   /**
-   * Appends a single live bullet projectile from the sim projectile buffer (demo/benchmark/mock)
+   * Appends a single live bullet projectile from the sim projectile buffer (demo/benchmark)
    * directly into the 3D bullet-bolt instanced pool so rifle/MG shots NEVER render as 1px lines.
    */
   public pushDirectBulletBolt(

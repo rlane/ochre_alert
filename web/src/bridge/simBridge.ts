@@ -29,7 +29,6 @@ import {
   TerrainKind,
   UNIT_COSTS,
   UNIT_STRIDE_WORDS,
-  UNIT_SUPPLY,
   UnitFlags,
   UnitKind,
   UnitWord,
@@ -42,8 +41,6 @@ import {
 import {
   DEFAULT_AI_CATALOG,
   DEFAULT_AI_DIFFICULTY,
-  DEFAULT_AI_PROFILE_ID,
-  aiIncomeMultiplierForDifficulty,
   clampAiDifficulty,
   parseActiveBotProfilesJson,
   parseAiCatalogJson,
@@ -55,7 +52,6 @@ import {
   parseMapFeaturesJson,
   type MapFeatures,
 } from './mapFeatures';
-import { MockTypedArraySim } from './mockSim';
 import { footprintTileBounds } from './placementRules';
 import {
   createWasmSim,
@@ -98,7 +94,7 @@ export interface PathingTelemetryReport {
 export type DataSourceMode =
   | 'WASM_RAYON'
   | 'WASM_LIVE'
-  | 'LOCAL_TYPED_ARRAY'
+  | 'NOT_LOADED'
   | 'MULTIPLAYER'
   | 'SPECTATOR'
   | 'REPLAY';
@@ -237,8 +233,6 @@ export class SimBridge {
   private cachedAiCatalog: AiProfileInfo[] = [...DEFAULT_AI_CATALOG];
   private cachedActiveBotProfiles: ActiveBotProfileInfo[] = [];
   private cachedPlayerIncomes: number[] | null = null;
-  private lastSkirmishAiDifficulty = DEFAULT_AI_DIFFICULTY;
-  private lastSkirmishPlayerCount = 2;
   private cachedGitCommit: string | null =
     typeof __GIT_COMMIT__ === 'string' && __GIT_COMMIT__.trim().length > 0
       ? __GIT_COMMIT__.trim()
@@ -294,9 +288,6 @@ export class SimBridge {
     }
     if (pid === this.localPlayerId) {
       return this.telemetry.incomePerSec;
-    }
-    if (pid < this.lastSkirmishPlayerCount) {
-      return 10 * aiIncomeMultiplierForDifficulty(this.lastSkirmishAiDifficulty);
     }
     return 0;
   }
@@ -488,7 +479,6 @@ export class SimBridge {
   private externalSink: ExternalCommandSink | null = null;
   private externalStepHook: ((dt: number) => void) | null = null;
 
-  private mockSim: MockTypedArraySim | null = null;
   private directWasmSim: WasmSim | null = null;
   private directWasmMemory: WebAssembly.Memory | null = null;
   private worker: Worker | null = null;
@@ -502,13 +492,12 @@ export class SimBridge {
   private wasmViewCache: [SnapshotViews | null, SnapshotViews | null] = [null, null];
   private wasmViewBacking: ArrayBufferLike | null = null;
 
-  private sourceMode: DataSourceMode = 'LOCAL_TYPED_ARRAY';
+  private sourceMode: DataSourceMode = 'NOT_LOADED';
   private parallelEnabled = false;
-  private statusReason = 'Initializing simulation...';
-  private accumulator = 0;
+  /** Why the last attempt to load the simulation failed. */
+  private loadError = '';
   private measuredTickMs = 0;
   private subTickSec = 0;
-  private creditsFloat = STARTING_CREDITS;
 
   constructor() {
     this.views = createLocalSnapshotViews(true);
@@ -534,8 +523,6 @@ export class SimBridge {
     this.hasWasmOrderChains = false;
     this.cachedPlayerIncomes = null;
     const clampedDifficulty = clampAiDifficulty(aiDifficulty);
-    this.lastSkirmishAiDifficulty = clampedDifficulty;
-    this.lastSkirmishPlayerCount = skirmishPlayers ?? 2;
     this.buildingQueues.clear();
     this.buildingRallyPoints.clear();
     this.selectedCount = 0;
@@ -549,7 +536,6 @@ export class SimBridge {
     const hasWasmPkg = typeof __HAS_WASM_PKG__ !== 'undefined' ? __HAS_WASM_PKG__ : false;
     const hasWasmSinglePkg =
       typeof __HAS_WASM_SINGLE_PKG__ !== 'undefined' ? __HAS_WASM_SINGLE_PKG__ : false;
-    const isSkirmish = Boolean(skirmishPlayers && skirmishTeams);
     const setup: SimSetup = {
       seed,
       unitCount,
@@ -564,23 +550,13 @@ export class SimBridge {
     // If coi-serviceworker.js is actively triggering a one-shot reload to enable
     // crossOriginIsolated, skip downloading/booting WASM on the doomed document.
     if (await waitForPendingCoiReload()) {
-      this.statusReason = 'Enabling cross-origin isolation...';
       await new Promise<void>((resolve) => {
         globalThis.setTimeout(resolve, 2000);
       });
     }
 
     if (!hasWasmPkg) {
-      this.activateLocalFallback(
-        'Local ABI v2 TypedArray Sim (WASM binary not built)',
-        isSkirmish,
-        skirmishPlayers,
-        skirmishTeams,
-        botProfiles,
-        mapWidth,
-        mapHeight
-      );
-      return;
+      throw new Error('The simulation has not been built: run scripts/build-wasm.sh.');
     }
 
     const canUseThreadedWasm =
@@ -623,15 +599,7 @@ export class SimBridge {
       }
     }
 
-    this.activateLocalFallback(
-      'Local ABI v2 TypedArray Sim (WASM fallback)',
-      isSkirmish,
-      skirmishPlayers,
-      skirmishTeams,
-      botProfiles,
-      mapWidth,
-      mapHeight
-    );
+    throw new Error(this.loadError);
   }
 
   /**
@@ -642,14 +610,11 @@ export class SimBridge {
     mode: 'MULTIPLAYER' | 'SPECTATOR' | 'REPLAY',
     views: SnapshotViews,
     sink: ExternalCommandSink | null,
-    stepHook: (dt: number) => void,
-    statusNote: string
+    stepHook: (dt: number) => void
   ): void {
     this.disposeWasm();
-    this.mockSim = null;
     this.sourceMode = mode;
     this.parallelEnabled = false;
-    this.statusReason = statusNote;
     this.views = views;
     this.externalSink = sink;
     this.externalStepHook = stepHook;
@@ -686,39 +651,6 @@ export class SimBridge {
     this.pausedState = false;
   }
 
-  private activateLocalFallback(
-    reason: string,
-    skirmishMode = false,
-    skirmishPlayers?: number,
-    skirmishTeams?: number,
-    botProfiles?: readonly string[],
-    mapWidth?: number,
-    mapHeight?: number
-  ): void {
-    this.sourceMode = 'LOCAL_TYPED_ARRAY';
-    this.parallelEnabled = false;
-    this.statusReason = reason;
-    this.views = createLocalSnapshotViews(true, mapWidth, mapHeight);
-    this.mockSim = new MockTypedArraySim(this.views, skirmishMode);
-    this.cachedMapFeatures = this.mockSim.getMapFeatures();
-    if (skirmishMode && skirmishPlayers && skirmishTeams) {
-      const bots: ActiveBotProfileInfo[] = [];
-      for (let p = 1; p < skirmishPlayers; p++) {
-        const pid = botProfiles?.[p - 1] ?? DEFAULT_AI_PROFILE_ID;
-        const info = this.cachedAiCatalog.find((c) => c.id === pid) ?? this.cachedAiCatalog[0];
-        bots.push({
-          player_id: p,
-          team_id: p % skirmishTeams,
-          profile_id: info.id,
-          display_name: info.display_name,
-        });
-      }
-      this.cachedActiveBotProfiles = bots;
-    } else {
-      this.cachedActiveBotProfiles = [];
-    }
-  }
-
   private tryBootWasmWorker(setup: SimSetup): Promise<'shared_ready' | 'use_main_thread_wasm' | 'fallback'> {
     if (
       typeof Worker === 'undefined' ||
@@ -737,6 +669,7 @@ export class SimBridge {
       };
 
       const timeout = window.setTimeout(() => {
+        this.loadError = 'The simulation worker did not start in time.';
         this.worker?.terminate();
         this.worker = null;
         finish('fallback');
@@ -753,9 +686,6 @@ export class SimBridge {
             window.clearTimeout(timeout);
             this.sourceMode = msg.parallelEnabled ? 'WASM_RAYON' : 'WASM_LIVE';
             this.parallelEnabled = msg.parallelEnabled;
-            this.statusReason = msg.parallelEnabled
-              ? 'rts-wasm (rayon SharedArrayBuffer)'
-              : 'rts-wasm (worker SharedArrayBuffer)';
             this.bindWasmViews(msg.memoryBuffer, true, msg.frontIndex, msg.ptrs);
             this.cachedMapFeatures = parseMapFeaturesJson(msg.mapFeaturesJson) ?? emptyMapFeatures();
             this.cachedAiCatalog = parseAiCatalogJson(msg.aiCatalogJson);
@@ -795,6 +725,7 @@ export class SimBridge {
             this.worker = null;
             finish('use_main_thread_wasm');
           } else {
+            this.loadError = msg.reason;
             window.clearTimeout(timeout);
             this.worker?.terminate();
             this.worker = null;
@@ -848,9 +779,9 @@ export class SimBridge {
       this.cachedGitCommit = mod.build_git_commit().trim() || this.cachedGitCommit;
       this.parallelEnabled = sim.parallel_enabled();
       this.sourceMode = this.parallelEnabled ? 'WASM_RAYON' : 'WASM_LIVE';
-      this.statusReason = 'rts-wasm (zero-copy linear memory)';
       return true;
-    } catch {
+    } catch (err) {
+      this.loadError = err instanceof Error ? err.message : String(err);
       return false;
     }
   }
@@ -961,8 +892,6 @@ export class SimBridge {
     if (this.directWasmSim) {
       this.directWasmSim.set_paused(paused);
       this.ensureDirectWasmViewsFresh();
-    } else if (this.mockSim) {
-      this.pushCommand(CommandType.SetSimPaused, CommandFlags.None, 0, paused ? 1 : 0);
     }
   }
 
@@ -991,11 +920,6 @@ export class SimBridge {
         readBufferPointers(this.directWasmSim, buf)
       );
       this.syncHudFromAbiV2();
-      this.refreshSelectedCache();
-      return this.getTick();
-    }
-    if (this.mockSim) {
-      for (let i = 0; i < n; i++) this.mockSim.step(SIM_TICK_DT);
       this.refreshSelectedCache();
       return this.getTick();
     }
@@ -1229,82 +1153,7 @@ export class SimBridge {
     if (this.directWasmSim) {
       return JSON.parse(this.directWasmSim.pathing_telemetry_json()) as PathingTelemetryReport;
     }
-    return this.computeFallbackPathingTelemetry();
-  }
-
-  private computeFallbackPathingTelemetry(): PathingTelemetryReport {
-    const count = this.getUnitCount();
-    const f32 = this.views.unitsF32;
-    const u32 = this.views.unitsU32;
-    let moving = 0;
-    let groundOverlap = 0;
-    let severeGround = 0;
-    let airOverlap = 0;
-    let severeAir = 0;
-    let worstRatio = 0;
-    let minNeighbor = 999;
-
-    const rad = (k: UnitKind) => (k === UnitKind.Tank ? 1.25 : k === UnitKind.Helicopter ? 1.2 : 0.55);
-
-    for (let i = 0; i < count; i++) {
-      const bi = i * UNIT_STRIDE_WORDS;
-      const fi = u32[bi + UnitWord.Flags];
-      if ((fi & UnitFlags.Alive) === 0 || (fi & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0) continue;
-      if (fi & UnitFlags.Moving) moving++;
-      const ki = (u32[bi + UnitWord.MetaPacked] & 0xff) as UnitKind;
-      const airI = ki === UnitKind.Helicopter;
-      const xi = f32[bi + UnitWord.PosX];
-      const zi = f32[bi + UnitWord.PosZ];
-      const ri = rad(ki);
-
-      for (let j = i + 1; j < count; j++) {
-        const bj = j * UNIT_STRIDE_WORDS;
-        const fj = u32[bj + UnitWord.Flags];
-        if ((fj & UnitFlags.Alive) === 0 || (fj & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0) continue;
-        const kj = (u32[bj + UnitWord.MetaPacked] & 0xff) as UnitKind;
-        if ((kj === UnitKind.Helicopter) !== airI) continue;
-        const dx = f32[bj + UnitWord.PosX] - xi;
-        const dz = f32[bj + UnitWord.PosZ] - zi;
-        const minD = ri + rad(kj);
-        const d2 = dx * dx + dz * dz;
-        const d = Math.sqrt(d2);
-        if (d < minNeighbor) minNeighbor = d;
-        if (d < minD) {
-          const ratio = (minD - d) / minD;
-          if (airI) {
-            airOverlap++;
-            if (ratio > 0.35) severeAir++;
-          } else {
-            groundOverlap++;
-            if (ratio > 0.35) severeGround++;
-          }
-          if (ratio > worstRatio) worstRatio = ratio;
-        }
-      }
-    }
-
-    return {
-      tick: this.getTick(),
-      unit_count: count,
-      moving_count: moving,
-      stuck_moving_count: 0,
-      heading_jitter_count: 0,
-      ground_overlap_pairs: groundOverlap,
-      severe_ground_overlap_pairs: severeGround,
-      air_overlap_pairs: airOverlap,
-      severe_air_overlap_pairs: severeAir,
-      worst_overlap_ratio: worstRatio,
-      min_neighbor_dist: minNeighbor === 999 ? 0 : minNeighbor,
-      illegal_terrain_count: 0,
-      building_overlap_count: 0,
-      footprint_terrain_violations: 0,
-      footprint_building_violations: 0,
-      avg_arrival_spread: 0,
-      avg_path_tortuosity: 1.0,
-      angular_thrash_events: 0,
-      stutter_ticks: 0,
-      chokepoint_crossings: 0,
-    };
+    throw new Error('There is no local simulation to measure.');
   }
 
   public get isDemoMode(): boolean {
@@ -1313,10 +1162,6 @@ export class SimBridge {
 
   public get isParallelEnabled(): boolean {
     return this.parallelEnabled;
-  }
-
-  public get statusNote(): string {
-    return this.statusReason;
   }
 
   public get isSharedArrayBufferActive(): boolean {
@@ -1348,9 +1193,6 @@ export class SimBridge {
     if (this.sourceMode === 'WASM_RAYON' || this.sourceMode === 'WASM_LIVE') {
       return Math.max(0, Math.min(1, this.subTickSec / SIM_TICK_DT));
     }
-    if (this.sourceMode === 'LOCAL_TYPED_ARRAY') {
-      return Math.max(0, Math.min(1, this.accumulator / (SIM_TICK_DT * 0.5)));
-    }
     return 1.0;
   }
 
@@ -1372,17 +1214,7 @@ export class SimBridge {
       return;
     }
 
-    this.creditsFloat += clampedDt * this.telemetry.incomePerSec;
-
-    if (this.sourceMode === 'LOCAL_TYPED_ARRAY' && this.mockSim) {
-      this.accumulator += clampedDt;
-      const subDt = SIM_TICK_DT * 0.5;
-      while (this.accumulator >= subDt) {
-        this.mockSim.step(subDt);
-        this.accumulator -= subDt;
-      }
-      this.telemetry.credits = this.mockSim.getCredits();
-    } else if (this.directWasmSim && this.directWasmMemory) {
+    if (this.directWasmSim && this.directWasmMemory) {
       this.ensureDirectWasmViewsFresh();
       this.subTickSec += clampedDt;
       const t0 = performance.now();
@@ -1396,10 +1228,8 @@ export class SimBridge {
         const ptrs = readBufferPointers(this.directWasmSim, buf);
         this.bindWasmViews(buf, isShared, this.directWasmSim.front_buffer_index(), ptrs);
       }
-      this.telemetry.credits = Math.floor(this.creditsFloat);
     } else {
       this.subTickSec = Math.min(this.subTickSec + clampedDt, SIM_TICK_DT);
-      this.telemetry.credits = Math.floor(this.creditsFloat);
     }
 
     this.syncHudFromAbiV2();
@@ -1462,7 +1292,6 @@ export class SimBridge {
     }
 
     let n = 0;
-    let ownedSupply = 0;
     for (let i = 0; i < count; i++) {
       const base = i * UNIT_STRIDE_WORDS;
       const flags = u32[base + UnitWord.Flags];
@@ -1472,13 +1301,6 @@ export class SimBridge {
       if (alive && !garrisoned && (flags & UnitFlags.Selected) !== 0) {
         this.selectedIndices[n++] = i;
       }
-      const meta = u32[base + UnitWord.MetaPacked];
-      const owner = (meta >>> 16) & 0xff;
-      if (owner === this.localPlayerId && alive) {
-        const kind = (meta & 0xff) as UnitKind;
-        ownedSupply += UNIT_SUPPLY[kind];
-      }
-
       if (trackOrders && alive && !garrisoned && !docked) {
         const entityId = u32[base + UnitWord.EntityId];
         const ord = this.playerOrderTargets.get(entityId);
@@ -1519,12 +1341,6 @@ export class SimBridge {
     }
 
     this.selectedCount = n;
-    // In WASM_RAYON / WASM_LIVE / MULTIPLAYER, authoritative weighted supply (live + queued)
-    // comes directly from PlayerHudBuffer / NetPlayerEconomy; only compute locally for mock fallback.
-    if (this.sourceMode === 'LOCAL_TYPED_ARRAY') {
-      this.telemetry.unitCapUsed = ownedSupply;
-    }
-
     // Prune dead/destroyed buildings from selectedBuildingIds
     if (this.selectedBuildingIds.length > 0) {
       const bCount = this.getBuildingCount();
@@ -2798,7 +2614,6 @@ export class SimBridge {
     const cost = UNIT_COSTS[unitKind];
     if (this.telemetry.credits >= cost) {
       this.telemetry.credits -= cost;
-      this.creditsFloat = Math.max(0, this.creditsFloat - cost);
       const q = this.buildingQueues.get(buildingId) ?? [];
       if (q.length < 8) {
         q.push({ unitKind, progress: 0 });
@@ -2837,8 +2652,7 @@ export class SimBridge {
     this.pushCommand(CommandType.CancelQueue, CommandFlags.None, buildingId, slot);
     const q = this.buildingQueues.get(buildingId);
     if (q && slot >= 0 && slot < q.length) {
-      const [removed] = q.splice(slot, 1);
-      this.creditsFloat += UNIT_COSTS[removed.unitKind];
+      q.splice(slot, 1);
     }
   }
 

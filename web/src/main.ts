@@ -53,6 +53,7 @@ import { SceneRenderer } from './renderer/sceneRenderer';
 import type { PingKind } from './renderer/vfxLayer';
 import { BugReportModal } from './ui/bugReportModal';
 import { HudOverlay } from './ui/hud';
+import { showLoadFailure } from './ui/loadFailure';
 import { LobbyModal, type LobbyTabId, type SkirmishLaunchConfig } from './ui/lobbyModal';
 import { resolveGameServerUrl } from './net/serverUrl';
 
@@ -318,7 +319,15 @@ async function bootstrap(): Promise<void> {
 
   // Default boot: playable 1v1 Offline Skirmish — Human (Player 0, Team 0) vs. 1 AI (Player 1, Team 1)
   const sim = new SimBridge();
-  await sim.init(1337, 0, 2, 2, [DEFAULT_AI_PROFILE_ID]);
+  const initSim = async (...args: Parameters<SimBridge['init']>): Promise<void> => {
+    try {
+      await sim.init(...args);
+    } catch (err) {
+      showLoadFailure(appRoot, err);
+      throw err;
+    }
+  };
+  await initSim(1337, 0, 2, 2, [DEFAULT_AI_PROFILE_ID]);
 
   const replay = new ReplayPlayer();
   const sfx = new SfxEngine();
@@ -452,14 +461,19 @@ async function bootstrap(): Promise<void> {
 
       void (async () => {
         const playerCount = Math.max(start.players.length, start.teamCount);
-        await sim.prepareMultiplayerTerrain(
-          netClient.views,
-          Number(start.mapSeed),
-          start.mapWidth,
-          start.mapHeight,
-          playerCount,
-          start.teamCount
-        );
+        try {
+          await sim.prepareMultiplayerTerrain(
+            netClient.views,
+            Number(start.mapSeed),
+            start.mapWidth,
+            start.mapHeight,
+            playerCount,
+            start.teamCount
+          );
+        } catch (err) {
+          showLoadFailure(appRoot, err);
+          throw err;
+        }
         if (gen !== matchStartGen || netClient.phase !== 'IN_MATCH') {
           return;
         }
@@ -470,8 +484,7 @@ async function bootstrap(): Promise<void> {
           targetMode,
           netClient.views,
           start.isSpectator ? null : netClient,
-          (dt) => netClient.stepInterpolation(dt),
-          start.isSpectator ? 'Spectating live server' : 'Connected to authoritative server'
+          (dt) => netClient.stepInterpolation(dt)
         );
         // Re-assert authoritative player/team IDs AFTER attachExternalMode so syncHudFromAbiV2()
         // running during await prepareMultiplayerTerrain() can never clobber a Joiner back to 0!
@@ -680,7 +693,7 @@ async function bootstrap(): Promise<void> {
     sceneRenderer.omniscientView = false;
     sceneRenderer.fowOverlay.enabled = true;
     input.clearControlGroups();
-    await sim.init(
+    await initSim(
       seed,
       0,
       playerCount,
@@ -710,7 +723,7 @@ async function bootstrap(): Promise<void> {
     sceneRenderer.omniscientView = true;
     sceneRenderer.fowOverlay.enabled = false;
     input.clearControlGroups();
-    await sim.init(seed, unitCount);
+    await initSim(seed, unitCount);
     sfx.setPaused(false);
     await sim.setPaused(false);
     sceneRenderer.rebuildTerrain();
@@ -732,7 +745,7 @@ async function bootstrap(): Promise<void> {
     return false;
   };
 
-  const playReplay = (statusNote: string): void => {
+  const playReplay = (): void => {
     netClient.disconnect(true);
     clearSavedMpSession();
     activeMpSeed = -1;
@@ -742,7 +755,7 @@ async function bootstrap(): Promise<void> {
     replay.playing = true;
     sceneRenderer.omniscientView = true;
     sfx.setPaused(false);
-    sim.attachExternalMode('REPLAY', replay.views, null, (dt) => replay.step(dt), statusNote);
+    sim.attachExternalMode('REPLAY', replay.views, null, (dt) => replay.step(dt));
     void setPausedSafe(false);
     sceneRenderer.rebuildTerrain();
   };
@@ -1008,12 +1021,12 @@ async function bootstrap(): Promise<void> {
         replay.captureKeyframe(sim.views);
       }
       replay.scrubTo(0);
-      playReplay('Playing recorded match replay');
+      playReplay();
     },
     onLoadReplayFile: (file) => {
       void replay.loadFile(file).then((ok) => {
         if (ok) {
-          playReplay(`Replay: ${file.name}`);
+          playReplay();
         } else {
           hud.showToast(`${file.name} is not a replay this viewer can play`, 'warn');
           lobbyModal.open('replay');
@@ -1505,7 +1518,7 @@ async function bootstrap(): Promise<void> {
       screenshotPngB64 !== undefined ? screenshotPngB64 : captureLiveCanvasScreenshot().base64;
     const wasmJson = await sim.exportBugReportJson(clientMeta, description, shotB64);
     if (wasmJson) return wasmJson;
-    // Graceful client-side fallback when WASM export isn't available (e.g., multiplayer/replay/mock)
+    // Multiplayer and replays have no local simulation to export, so describe what the client has.
     const mpSnap =
       sim.dataSource === 'MULTIPLAYER' || sim.dataSource === 'SPECTATOR'
         ? netClient.getClientBugReportSnapshot()
@@ -2035,4 +2048,6 @@ async function bootstrap(): Promise<void> {
   requestAnimationFrame(loop);
 }
 
-void bootstrap();
+bootstrap().catch((err) => {
+  console.error("Startup failed:", err);
+});

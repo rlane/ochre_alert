@@ -2675,7 +2675,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
         kind === ProjectileKind.RifleTracer ||
         kind === ProjectileKind.HeliGunTracer
       ) {
-        // Render sim-buffer bullet tracers (demo/mock) as compact fast 3D bolts, never line segments!
+        // Render sim-buffer bullet tracers (demo) as compact fast 3D bolts, never line segments!
         this.vfx.pushDirectBulletBolt(
           rx,
           ry,

@@ -52,11 +52,6 @@ export function clampAiDifficulty(difficulty?: number): number {
   return n >= 0 && n <= 3 ? n : DEFAULT_AI_DIFFICULTY;
 }
 
-export function aiIncomeMultiplierForDifficulty(difficulty?: number): number {
-  const tier = AI_DIFFICULTY_TIERS[clampAiDifficulty(difficulty)];
-  return tier ? tier.incomeMultiplier : 1.0;
-}
-
 export function formatAiDifficultyLabel(difficulty?: number): string {
   const tier = AI_DIFFICULTY_TIERS[clampAiDifficulty(difficulty)];
   return tier ? tier.label : AI_DIFFICULTY_TIERS[DEFAULT_AI_DIFFICULTY].label;

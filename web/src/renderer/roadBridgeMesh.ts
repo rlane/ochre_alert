@@ -2022,7 +2022,7 @@ function angleDiffAbs(a: number, b: number): number {
 
 /**
  * Builds resolved multi-road paved junctions from `features.junctions` plus automatic
- * client-side fallback detection from `features.roads` (for legacy checkpoints / mock mode).
+ * client-side fallback detection from `features.roads` (for legacy checkpoints).
  */
 function resolveRoadJunctions(
   features: MapFeatures,
@@ -2649,7 +2649,7 @@ export function sampleVisualSurfaceInfo(
     }
   }
 
-  // Fallback for Road / Bridge cells in mock/legacy modes lacking vector MapFeatures
+  // Fallback for Road / Bridge cells in legacy checkpoints lacking vector MapFeatures
   if (cell === TerrainKind.Road) {
     const fallbackRoadY = baseH + 0.135;
     if (fallbackRoadY > surfaceY) surfaceY = fallbackRoadY;

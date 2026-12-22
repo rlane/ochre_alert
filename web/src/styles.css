@@ -617,6 +617,22 @@ body,
   backdrop-filter: none;
 }
 
+/* Above every other dialog: the game behind it can't be used. */
+.load-failure-backdrop {
+  background: #000000;
+  z-index: 200;
+}
+
+.load-failure-backdrop p {
+  margin-top: 10px;
+}
+
+.load-failure-reason {
+  color: var(--text-muted);
+  font-family: monospace;
+  overflow-wrap: anywhere;
+}
+
 .modal-card {
   width: min(680px, 94vw);
   max-height: 86vh;

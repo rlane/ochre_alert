@@ -366,3 +366,21 @@ export async function runMpRejoin({ session: joiner, browser, previewUrl, outDir
     await server.stop();
   }
 }
+
+/** Without the simulation the game can't run, and must say so instead of showing a blank page. */
+export async function runLoadFailure({ session, previewUrl, outDir, result }) {
+  const { page } = session;
+  await page.route('**/*.wasm', (route) => route.abort());
+  await page.goto(previewUrl, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#load-failure', POLL);
+  const reason = await page.textContent('#load-failure-reason');
+  expectThat(result, reason.trim() !== '', 'NO_FAILURE_REASON', 'The failure screen gives no reason');
+  await checkDialogFits(session, result, 'load failure');
+  await capture(session, result, outDir, 'load_failure.png');
+
+  await page.unroute('**/*.wasm');
+  // The blocked requests and the failed start are what this slice is about.
+  for (const log of [session.consoleErrors, session.pageErrors, session.failedRequests]) log.length = 0;
+  await page.click('#load-failure-reload');
+  await page.waitForFunction(() => Boolean(window.__RTS__?.isStartupLobbyOpen()), null, POLL);
+}

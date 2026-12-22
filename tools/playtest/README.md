@@ -16,7 +16,7 @@ node tools/playtest/run-playtest.mjs --slices=bridge_pathing,opening_build,fores
 node tools/playtest/run-playtest.mjs --slices=all --checkpoint=/path/to/slice.oastate --out-dir=/path/to/artifacts
 
 # Lobby, F9 dialog and rejoin (mp_rejoin needs `cargo build -p rts-server`)
-node tools/playtest/run-playtest.mjs --slices=lobby_ai_picker,lobby_bug_report,bug_report_dialog,mp_rejoin,mode_switching,mode_switching_main_thread
+node tools/playtest/run-playtest.mjs --slices=lobby_ai_picker,lobby_bug_report,bug_report_dialog,mp_rejoin,load_failure,mode_switching,mode_switching_main_thread
 
 # Quick boot + HUD baseline audit (1280x720 and 1920x1080)
 node tools/playtest/run-playtest.mjs --baseline-only
