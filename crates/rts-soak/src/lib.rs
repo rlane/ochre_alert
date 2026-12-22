@@ -9,7 +9,7 @@ pub mod runner;
 pub mod verify;
 
 pub use client::{
-    client_view_to_observation, run_simulated_player_client, run_spectator_client,
+    run_simulated_player_client, run_spectator_client,
     SimulatedClientOutcome, SpectatorOutcome,
 };
 pub use impairment::{

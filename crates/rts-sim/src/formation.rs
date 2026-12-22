@@ -233,7 +233,6 @@ pub fn drag_line_to_formation_params(
     z0: f32,
     x1: f32,
     z1: f32,
-    _unit_count: usize,
 ) -> (f32, f32, f32, f32) {
     let dx = x1 - x0;
     let dz = z1 - z0;
@@ -1278,7 +1277,7 @@ pub mod benchmark {
         assert_eq!(preview.len(), ids.len() * 2);
 
         let (cx, cz, facing_rad, spacing) =
-            super::drag_line_to_formation_params(x0, z0, x1, z1, ids.len());
+            super::drag_line_to_formation_params(x0, z0, x1, z1);
         // Verify reversed-axis contract: anchored at (x0, z0), facing along (x1-x0, z1-z0), negative spacing = -drag_len
         assert!((cx - x0).abs() < 1e-4 && (cz - z0).abs() < 1e-4);
         let expected_facing = (z1 - z0).atan2(x1 - x0);
@@ -1396,7 +1395,7 @@ pub mod benchmark {
         let t1 = w2.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 120.0, 0.0);
         let t2 = w2.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 126.0, 0.0);
         let (cx, cz, facing_rad, spacing) =
-            super::drag_line_to_formation_params(112.0, 120.0, 112.0, 116.0, 2);
+            super::drag_line_to_formation_params(112.0, 120.0, 112.0, 116.0);
         assert!((facing_rad - (-FRAC_PI_2)).abs() < 1e-4);
         w2.apply_player_command(PlayerCommand::FormationMove {
             player_id: 0,

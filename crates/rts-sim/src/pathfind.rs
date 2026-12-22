@@ -309,10 +309,6 @@ impl FlowFieldCache {
             (0.0, 0.0)
         }
     }
-
-    pub fn cached_count(&self) -> usize {
-        self.entries.len()
-    }
 }
 
 /// Zero-allocation 17×17 local world-tile BFS used inside the destination 8-tile bucket whenever

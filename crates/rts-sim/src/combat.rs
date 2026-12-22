@@ -224,30 +224,6 @@ fn compute_ballistic_lead(
     (ldz.atan2(ldx), ldist, flight_t)
 }
 
-/// Read-only target acquisition for a single unit (safe to execute in parallel via `rayon`).
-pub fn acquire_and_plan_fire(
-    i: usize,
-    tick: u32,
-    units: &UnitStore,
-    buildings: &BuildingStore,
-    spatial: &SpatialHash,
-    fow: &FowSystem,
-    forced_target_id: u32,
-) -> Option<(f32, Option<FireAction>)> {
-    let plan = acquire_and_plan_fire_detailed(
-        i,
-        tick,
-        units,
-        buildings,
-        spatial,
-        fow,
-        None,
-        &[],
-        forced_target_id,
-    )?;
-    Some((plan.aim_angle, plan.action))
-}
-
 /// Detailed read-only target acquisition returning aim angle, optional fire action, and LOF-blocked status.
 #[allow(clippy::too_many_arguments)]
 pub fn acquire_and_plan_fire_detailed(

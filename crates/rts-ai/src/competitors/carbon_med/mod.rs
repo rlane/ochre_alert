@@ -21,9 +21,6 @@ use tactics::{
     TacticalMemory,
 };
 
-/// Embedded binary verification tag to confirm `rts-arena` linked this exact build.
-pub const CARBON_BUILD_SIGNATURE: &str = "CARBON_MED_R6_FINAL";
-
 #[derive(Debug, Clone)]
 pub struct Competitor {
     pub player_id: u8,
@@ -40,7 +37,6 @@ pub struct Competitor {
 
 impl Competitor {
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
-        let _ = std::hint::black_box(CARBON_BUILD_SIGNATURE);
         let mut genome = BotGenome::default();
         genome.name = "carbon_med".to_string();
         genome.decision_interval = 6;

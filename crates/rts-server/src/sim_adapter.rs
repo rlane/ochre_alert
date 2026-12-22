@@ -39,11 +39,6 @@ pub struct ExtractedTickData {
     pub team_fow: BTreeMap<u8, Vec<u8>>,
 }
 
-/// Builds a fresh authoritative `rts_sim::World` from lobby settings and slot roster.
-pub fn create_match_world(lobby: &LobbyConfigData, slots: &[MatchSlotSpec]) -> World {
-    create_match_world_with_biome(lobby, slots, rts_sim::types::MapBiome::TemperateTown)
-}
-
 /// Builds a fresh authoritative `rts_sim::World` with an explicit [`rts_sim::types::MapBiome`].
 pub fn create_match_world_with_biome(
     lobby: &LobbyConfigData,
@@ -1797,7 +1792,11 @@ mod tests {
             ai_difficulty: 1,
             ai_profile: "standard".to_string(),
         };
-        let mut world = create_match_world(&lobby, &slots);
+        let mut world = create_match_world_with_biome(
+            &lobby,
+            &slots,
+            rts_sim::types::MapBiome::TemperateTown,
+        );
         // Spawn ~480 combat units across all 32 players near center for realistic 32p load (~512 total)
         for pid in 0..32u8 {
             let tid = pid / 8;

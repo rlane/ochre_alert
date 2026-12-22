@@ -50,18 +50,6 @@ pub struct SpectatorOutcome {
     pub errors: Vec<String>,
 }
 
-/// Converts a client's wire-replicated [`ClientViewState`] into a strictly FoW-compliant
-/// [`BotObservation`] so `rts-ai` plays exclusively from network-delivered data!
-pub fn client_view_to_observation<'a>(
-    view: &'a ClientViewState,
-    terrain: &'a TerrainGrid,
-    player_id: u8,
-    team_id: u8,
-    team_count: u8,
-) -> BotObservation<'a> {
-    client_view_to_observation_with_pings(view, terrain, player_id, team_id, team_count, &[])
-}
-
 /// Converts a client's wire-replicated [`ClientViewState`] + recent team pings into a strictly
 /// FoW-compliant [`BotObservation`].
 pub fn client_view_to_observation_with_pings<'a>(

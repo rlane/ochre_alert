@@ -529,17 +529,6 @@ impl TerrainGrid {
         true
     }
 
-    /// Integer-grid convenience wrapper for [`Self::can_place_building_with_forest_clearance_at`].
-    #[inline]
-    pub fn can_place_building_with_forest_clearance(
-        &self,
-        gx: i32,
-        gz: i32,
-        kind: BuildingKind,
-    ) -> bool {
-        self.can_place_building_with_forest_clearance_at(kind, gx as f32, gz as f32)
-    }
-
     /// Marks or clears a building's footprint in `building_occ` and bumps `obstacle_version`.
     /// Covers every tile intersecting the exact centered AABB `[cx - fp_x/2, cx + fp_x/2] × [cz - fp_z/2, cz + fp_z/2]`.
     pub fn set_building_footprint(
@@ -642,50 +631,6 @@ impl TerrainGrid {
             }
         }
         self.find_nearest_passable(unit_kind, cx, cz, max_radius)
-    }
-
-    /// Encodes binary terrain layers (`heights` LE f32 + `cells` u8) for map storage.
-    pub fn encode_binary_layers(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.heights.len() * 4 + self.cells.len() + 8);
-        out.extend_from_slice(&self.width.to_le_bytes());
-        out.extend_from_slice(&self.height.to_le_bytes());
-        for &h in &self.heights {
-            out.extend_from_slice(&h.to_le_bytes());
-        }
-        out.extend_from_slice(&self.cells);
-        out
-    }
-
-    /// Decodes binary terrain layers produced by [`Self::encode_binary_layers`].
-    pub fn decode_binary_layers(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() < 8 {
-            return None;
-        }
-        let width = u32::from_le_bytes(bytes[0..4].try_into().ok()?);
-        let height = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
-        let cells_n = (width as usize).checked_mul(height as usize)?;
-        let expected = 8 + cells_n * 4 + cells_n;
-        if bytes.len() != expected {
-            return None;
-        }
-        let mut heights = Vec::with_capacity(cells_n);
-        let mut off = 8;
-        for _ in 0..cells_n {
-            heights.push(f32::from_le_bytes(bytes[off..off + 4].try_into().ok()?));
-            off += 4;
-        }
-        let cells = bytes[off..off + cells_n].to_vec();
-        Some(Self {
-            width,
-            height,
-            heights,
-            cells,
-            river_sdf: vec![32.0; cells_n],
-            bridges: Vec::new(),
-            fow: vec![FowState::Unexplored as u8; cells_n],
-            building_occ: vec![0; cells_n],
-            obstacle_version: 1,
-        })
     }
 }
 
@@ -1176,101 +1121,6 @@ fn rasterize_oriented_bridge(grid: &mut TerrainGrid, bridge: &BridgeSpan) {
                         grid.cells[idx] = TerrainCell::Road as u8;
                     }
                 }
-            }
-        }
-    }
-}
-
-pub fn paint_road_segment(
-    grid: &mut TerrainGrid,
-    x0: f32,
-    z0: f32,
-    x1: f32,
-    z1: f32,
-    half_width: f32,
-) {
-    let dx = x1 - x0;
-    let dz = z1 - z0;
-    let len = (dx * dx + dz * dz).sqrt().max(1.0);
-    let steps = (len * 2.0).ceil() as u32;
-    let bridge_half_width = half_width + 1.0;
-    let r_ceil = bridge_half_width.ceil() as i32;
-
-    for s in 0..=steps {
-        let t = (s as f32) / (steps as f32);
-        let cx = x0 + dx * t;
-        let cz = z0 + dz * t;
-        let bix = cx.floor() as i32;
-        let biz = cz.floor() as i32;
-
-        for oz in -r_ceil..=r_ceil {
-            for ox in -r_ceil..=r_ceil {
-                let ix = bix + ox;
-                let iz = biz + oz;
-                if !grid.in_bounds(ix, iz) {
-                    continue;
-                }
-                let px = ix as f32 + 0.5;
-                let pz = iz as f32 + 0.5;
-                let dist = ((px - cx).powi(2) + (pz - cz).powi(2)).sqrt();
-                let ux = ix as u32;
-                let uz = iz as u32;
-                let cur = grid.cell_at(ux, uz);
-                if (cur == TerrainCell::Water || cur == TerrainCell::Bridge)
-                    && dist <= bridge_half_width
-                {
-                    grid.set_cell(ux, uz, TerrainCell::Bridge, BRIDGE_DECK_HEIGHT);
-                } else if dist <= half_width && cur != TerrainCell::Cliff {
-                    let h = grid.height_at(ux, uz).max(0.5);
-                    grid.set_cell(ux, uz, TerrainCell::Road, h);
-                }
-            }
-        }
-    }
-}
-
-/// Smoothly ramps non-water land/road cells adjacent to bridges up toward [`BRIDGE_DECK_HEIGHT`]
-/// so Infantry, Engineers, and Tanks transition cleanly onto elevated bridge decks without dipping
-/// underneath or snapping vertically at bridge ends.
-pub fn smooth_bridge_approaches(grid: &mut TerrainGrid) {
-    let w = grid.width as i32;
-    let h = grid.height as i32;
-    let cells = grid.cells.clone();
-    let heights = grid.heights.clone();
-
-    for iz in 0..h {
-        for ix in 0..w {
-            let idx = (iz as usize) * (grid.width as usize) + (ix as usize);
-            let cur = TerrainCell::from_u8(cells[idx]);
-            if matches!(cur, TerrainCell::Water | TerrainCell::Bridge | TerrainCell::Cliff) {
-                continue;
-            }
-            let mut min_d_sq = i32::MAX;
-            for dz in -3..=3 {
-                let nz = iz + dz;
-                if nz < 0 || nz >= h {
-                    continue;
-                }
-                for dx in -3..=3 {
-                    let nx = ix + dx;
-                    if nx < 0 || nx >= w {
-                        continue;
-                    }
-                    let nidx = (nz as usize) * (grid.width as usize) + (nx as usize);
-                    if cells[nidx] == TerrainCell::Bridge as u8 {
-                        let d_sq = dx * dx + dz * dz;
-                        if d_sq < min_d_sq {
-                            min_d_sq = d_sq;
-                        }
-                    }
-                }
-            }
-            if min_d_sq <= 9 {
-                let d = (min_d_sq as f32).sqrt();
-                let t = (1.0 - (d - 0.8) / 2.6).clamp(0.0, 1.0);
-                let base_h = heights[idx];
-                let ramped = base_h * (1.0 - t) + BRIDGE_DECK_HEIGHT * t;
-                grid.heights[idx] = base_h.max(ramped);
             }
         }
     }

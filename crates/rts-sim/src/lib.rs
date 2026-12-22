@@ -70,7 +70,7 @@ pub use types::{
     MAP_PING_DURATION_TICKS, MAP_PING_MAX_PER_TEAM, MAP_PING_RATE_LIMIT_TICKS, MAP_SIZE_HUGE,
     MAP_SIZE_LARGE, MAP_SIZE_MEDIUM, MAP_SIZE_SMALL, MAX_PLAYERS, MAX_TEAMS,
     MIN_COVER_FORTIFY_DAMAGE_MULT, NEUTRAL_ID, OIL_DERRICK_CAPTURE_BOUNTY, OIL_DERRICK_CAPTURE_SEC,
-    OIL_DERRICK_INCOME_BONUS_PER_SEC, PARALLEL_ENABLED, PASSIVE_INCOME_PER_SEC,
+    PARALLEL_ENABLED, PASSIVE_INCOME_PER_SEC,
     REPAIR_BROKE_CREDITS_THRESHOLD, REPAIR_BROKE_SPEED_MULT, REPAIR_COST_RATIO, SIM_TICK_DT,
     SIM_TICK_HZ, SMOKE_CLOSE_VISION_RADIUS, SMOKE_CLOUD_DURATION_SEC, SMOKE_CLOUD_RADIUS,
     SMOKE_COOLDOWN_SEC, SMOKE_COST, SMOKE_IMPACT_DELAY_SEC, SMOKE_SHELL_COUNT, STARTING_CREDITS,
@@ -345,10 +345,6 @@ mod tests {
         assert_eq!(parsed.team_count, 4);
         assert_eq!(parsed.spawn_regions.len(), 4);
 
-        let bin = w4t.terrain.encode_binary_layers();
-        let decoded = TerrainGrid::decode_binary_layers(&bin).unwrap();
-        assert_eq!(decoded.width, w4t.terrain.width);
-        assert_eq!(decoded.cells, w4t.terrain.cells);
     }
 
     #[test]
@@ -1603,7 +1599,7 @@ mod balance_tests {
         FX_KIND_IMPACT_EXPLOSION, FX_KIND_ORDNANCE_LAUNCH, FX_KIND_SHOT_TRACER,
         FX_KIND_UNIT_DEATH, FX_META_PACKED, FX_POS_Y, FX_SCALE_OR_AGE, HUD_FX_EVENT_COUNT,
     };
-    use crate::combat::{acquire_and_plan_fire, execute_fire_actions, spread_angle};
+    use crate::combat::{acquire_and_plan_fire_detailed, execute_fire_actions, spread_angle};
     use crate::types::{
         COLLAPSE_EJECT_HP_RATIO, UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO,
         UNIT_FLAG_MOVING, UNIT_FLAG_STEALTH,
@@ -2000,17 +1996,19 @@ mod balance_tests {
                 w.units.weapon_cd[si] = 0.0;
                 w.units.hp[ti] = UnitKind::Infantry.max_hp();
                 w.fx.clear();
-                let (_, act) = acquire_and_plan_fire(
+                let plan = acquire_and_plan_fire_detailed(
                     si,
                     tick,
                     &w.units,
                     &w.buildings,
                     &w.spatial,
                     &w.fow,
+                    None,
+                    &[],
                     target,
                 )
                 .expect("target should be in range");
-                if let Some(fire) = act {
+                if let Some(fire) = plan.action {
                     execute_fire_actions(
                         &[fire],
                         &mut w.units,
@@ -3679,7 +3677,7 @@ mod balance_tests {
         // Zero junctions on bridges
         for j in &mf2.junctions {
             assert!(
-                !mf2.is_on_bridge(j.x, j.z, 0.5, 0.5),
+                !mf2.bridges.iter().any(|b| b.contains_deck(j.x, j.z, 0.5, 0.5)),
                 "junction ({:.1},{:.1}) must not sit on a bridge deck",
                 j.x,
                 j.z
@@ -3948,7 +3946,6 @@ mod balance_tests {
         w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 120.0, 0.0); // 3
         w.spawn_match_unit(UnitKind::Infantry, 0, 0, 102.0, 120.0, 0.0); // +1 = 4
         assert_eq!(w.player_supply_used(0), 4);
-        assert_eq!(w.player_unit_count(0), 4);
 
         // Queue a Helicopter (+4 => 8/10)
         w.apply_player_command(PlayerCommand::QueueUnit {
@@ -4071,16 +4068,19 @@ mod balance_tests {
         wl.units.vel_z[mi] = 5.4; // moving South at full Tank speed
         wl.refresh_spatial_and_fow();
         let ti = wl.units.index_of(tank).unwrap();
-        let (lead_aim, _) = acquire_and_plan_fire(
+        let lead_aim = acquire_and_plan_fire_detailed(
             ti,
             wl.tick,
             &wl.units,
             &wl.buildings,
             &wl.spatial,
             &wl.fow,
+            None,
+            &[],
             0,
         )
-        .expect("Tank should acquire moving enemy Tank");
+        .expect("Tank should acquire moving enemy Tank")
+        .aim_angle;
         assert!(
             lead_aim > 0.04 && lead_aim < 0.12,
             "2x-speed Tank ballistic lead should aim cleanly ahead (+Z) of South-moving target (~0.061 rad), got aim={lead_aim:.4} rad"
@@ -5692,7 +5692,7 @@ mod balance_tests {
 
         // Order `form_tank` to a short FormationMove facing North (-PI/2)
         let (cx, cz, facing_rad, spacing) =
-            crate::formation::drag_line_to_formation_params(110.0, 120.0, 110.0, 116.0, 1);
+            crate::formation::drag_line_to_formation_params(110.0, 120.0, 110.0, 116.0);
         w.apply_player_command(PlayerCommand::FormationMove {
             player_id: 0,
             unit_ids: vec![form_tank],
@@ -5871,7 +5871,7 @@ mod balance_tests {
         // 1. Forest clearance: forest tile at ix=125 is Chebyshev distance 4 from cell 121 (gap=3 < 4) -> BLOCKED!
         w.terrain.set_cell(125, 120, TerrainCell::Forest, 1.0);
         assert!(
-            !w.terrain.can_place_building_with_forest_clearance(120, 120, BuildingKind::Barracks),
+            !w.terrain.can_place_building_with_forest_clearance_at(BuildingKind::Barracks, 120.0, 120.0),
             "Forest at Chebyshev distance 4 (gap=3) from footprint must block placement"
         );
         assert!(!w.can_place_building_for_team(120, 120, BuildingKind::Barracks, 0));
@@ -5880,7 +5880,7 @@ mod balance_tests {
         w.terrain.set_cell(125, 120, TerrainCell::Open, 1.0);
         w.terrain.set_cell(126, 120, TerrainCell::Forest, 1.0);
         assert!(
-            w.terrain.can_place_building_with_forest_clearance(120, 120, BuildingKind::Barracks),
+            w.terrain.can_place_building_with_forest_clearance_at(BuildingKind::Barracks, 120.0, 120.0),
             "Forest at Chebyshev distance 5 (4 full clear tiles edge-to-edge) must be allowed"
         );
         assert!(w.can_place_building_for_team(120, 120, BuildingKind::Barracks, 0));
@@ -6006,7 +6006,7 @@ mod balance_tests {
         w.refresh_spatial_and_fow();
 
         let (cx, cz, facing_rad, spacing) =
-            crate::formation::drag_line_to_formation_params(45.2, 37.4, 49.2, 37.4, tanks.len());
+            crate::formation::drag_line_to_formation_params(45.2, 37.4, 49.2, 37.4);
         w.apply_player_command(PlayerCommand::FormationMove {
             player_id: 0,
             unit_ids: tanks.clone(),
@@ -7188,7 +7188,7 @@ mod balance_tests {
         let mut impacts_overshot_river = 0u32;
         for _ in 0..200 {
             w.step();
-            let fx = w.drain_fx_events();
+            let fx = std::mem::take(&mut w.fx);
             for s in &fx.ballistics {
                 if s.kind == ProjectileKind::TankShell {
                     shells_fired += 1;

@@ -132,7 +132,6 @@ pub struct TacticalMemory {
     pub observer_2_id: Option<u32>,
     pub pre_t2_spotter_used: bool,
     pub pre_t2_observer_attempts: u8,
-    pub pre_t2_observer_2_used: bool,
     pub scout_phase: u32,
     pub seen_own_tank_ids: BTreeSet<u32>,
     pub wounded_tank_until: BTreeMap<u32, u32>,
@@ -1880,7 +1879,6 @@ pub fn micro_infantry(
             mem.pre_t2_observer_attempts += 1;
         }
     }
-    let _ = mem.pre_t2_observer_2_used;
     if has_t2 && !mem.committed_attackers.is_empty() {
         mem.observer_id = None;
         mem.observer_2_id = None;

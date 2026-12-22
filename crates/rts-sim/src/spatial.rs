@@ -8,7 +8,6 @@ use crate::types::{
 
 /// Cell size in world tiles (8x8 -> 32x32 grid for a 256x256 map).
 pub const SPATIAL_CELL_SHIFT: u32 = 3;
-pub const SPATIAL_CELL_SIZE: f32 = (1u32 << SPATIAL_CELL_SHIFT) as f32;
 
 /// Contiguous bucketed spatial hash for ground units, air units, buildings, and scrap.
 #[derive(Debug, Clone)]

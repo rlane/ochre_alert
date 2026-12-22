@@ -212,7 +212,7 @@ impl FowSystem {
     }
 
     #[inline]
-    pub fn is_explored(&self, team: u8, x: f32, z: f32) -> bool {
+    fn is_explored(&self, team: u8, x: f32, z: f32) -> bool {
         self.state_at(team, x, z) != FowState::Unexplored
     }
 

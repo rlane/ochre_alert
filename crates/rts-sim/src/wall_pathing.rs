@@ -4,11 +4,11 @@
 //! flank exists around either side, with O(local) spatial-hash scanning and per-unit side
 //! commitment hysteresis (zero oscillation, zero thrash, negligible 32-player CPU overhead).
 
-use crate::soa::{BuildingStore, UnitStore};
+use crate::soa::UnitStore;
 use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::{
-    UnitKind, BLDG_FLAG_ALIVE, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
+    UnitKind, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
     UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING,
 };
 
@@ -47,7 +47,6 @@ pub enum FlankScanResult {
 #[allow(clippy::too_many_arguments)]
 pub fn scan_friendly_wall_flank<F>(
     unit_idx: usize,
-    unit_id: u32,
     kind: UnitKind,
     my_team: u8,
     pos_x: f32,
@@ -57,7 +56,6 @@ pub fn scan_friendly_wall_flank<F>(
     prev_side: i8,
     units: &UnitStore,
     terrain: &TerrainGrid,
-    buildings: &BuildingStore,
     spatial: &SpatialHash,
     can_move_to: F,
 ) -> FlankScanResult
@@ -252,9 +250,6 @@ where
         None
     };
 
-    // Unused parameter guard (buildings already checked via can_move_to)
-    let _ = (buildings.len(), BLDG_FLAG_ALIVE);
-
     let left_gap = scan_side(1.0);
     let right_gap = scan_side(-1.0);
 
@@ -267,7 +262,6 @@ where
             // instead of colliding head-on along the wall face.
             let left_cost = lg - if prev_side > 0 { step_w * 3.0 } else { 0.0 };
             let right_cost = rg - if prev_side < 0 { step_w * 3.0 } else { 0.0 };
-            let _ = unit_id;
             let choose_left = if (left_cost - right_cost).abs() < 0.35 {
                 if prev_side != 0 {
                     prev_side > 0

@@ -187,14 +187,6 @@ impl BugReportBundle {
         self
     }
 
-    /// Encodes raw PNG bytes as base64 and stores them in `screenshot_png_b64`.
-    pub fn with_screenshot_png_bytes(mut self, png_bytes: &[u8]) -> Self {
-        if !png_bytes.is_empty() {
-            self.screenshot_png_b64 = Some(encode_base64(png_bytes));
-        }
-        self
-    }
-
     /// Serializes this bundle to formatted JSON (`.oabug.json`).
     pub fn to_json_pretty(&self) -> Result<String, String> {
         serde_json::to_string_pretty(self).map_err(|e| format!("bug report serialize error: {e}"))

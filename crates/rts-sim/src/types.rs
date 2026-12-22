@@ -59,10 +59,6 @@ pub const MAP_PING_MAX_PER_TEAM: usize = 32;
 /// Minimum per-player cooldown between map pings (`40` ticks = `2.0 s` at 20 Hz).
 pub const MAP_PING_RATE_LIMIT_TICKS: u32 = 40;
 
-/// Default per-player Oil Derrick passive income bonus (16v16 / >4 players per team).
-/// See [`oil_derrick_income_per_player`] for sub-linear team-size scaling (`+3 / +2 / +1 cr/s`).
-pub const OIL_DERRICK_INCOME_BONUS_PER_SEC: f32 = 1.0;
-
 /// One-time credit bounty awarded on Oil Derrick capture completion (split across distinct contributing owners).
 pub const OIL_DERRICK_CAPTURE_BOUNTY: f32 = 250.0;
 
@@ -503,16 +499,6 @@ impl UnitKind {
             Self::Engineer | Self::Infantry => 0.06,
             Self::Tank => 0.14,
             Self::Helicopter => 0.0,
-        }
-    }
-
-    /// Which production building trains this unit.
-    #[inline]
-    pub const fn producer_building(self) -> BuildingKind {
-        match self {
-            Self::Engineer | Self::Infantry => BuildingKind::Barracks,
-            Self::Tank => BuildingKind::Factory,
-            Self::Helicopter => BuildingKind::Helipad,
         }
     }
 

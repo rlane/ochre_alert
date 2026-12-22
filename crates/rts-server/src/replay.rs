@@ -182,7 +182,6 @@ pub struct ReplayRecorder {
     raw_stream: WireWriter,
     has_initial_keyframe: bool,
     last_keyframe_tick: u32,
-    zstd_level: i32,
 }
 
 impl ReplayRecorder {
@@ -195,14 +194,7 @@ impl ReplayRecorder {
             raw_stream,
             has_initial_keyframe: false,
             last_keyframe_tick: 0,
-            zstd_level: 3,
         }
-    }
-
-    /// Sets Zstd compression level (default `3`).
-    pub fn with_zstd_level(mut self, level: i32) -> Self {
-        self.zstd_level = level;
-        self
     }
 
     /// Records an executed player/AI command at `tick`.
@@ -266,15 +258,8 @@ impl ReplayRecorder {
 
     /// Produces a compressed Zstd `.oareplay` byte buffer from everything recorded so far.
     pub fn encode_zstd(&self) -> Result<Vec<u8>, ReplayError> {
-        let compressed = zstd::stream::encode_all(self.raw_stream.as_slice(), self.zstd_level)?;
+        let compressed = zstd::stream::encode_all(self.raw_stream.as_slice(), 3)?;
         Ok(compressed)
-    }
-
-    /// Compresses and writes the replay to `path`.
-    pub fn save_to_file(&self, path: &Path) -> Result<usize, ReplayError> {
-        let bytes = self.encode_zstd()?;
-        fs::write(path, &bytes)?;
-        Ok(bytes.len())
     }
 
     fn write_record(&mut self, rec_type: u8, payload: &[u8]) {
@@ -1128,7 +1113,8 @@ mod tests {
         );
 
         // Invalid non-PNG screenshot magic must fail cleanly
-        let bad_bundle = bundle.with_screenshot_png_bytes(b"NOT_A_PNG");
+        let mut bad_bundle = bundle;
+        bad_bundle.screenshot_png_b64 = Some("Tk9UX0FfUE5H".to_string());
         assert!(verify_bug_report_bundle(&bad_bundle).is_err());
     }
 }

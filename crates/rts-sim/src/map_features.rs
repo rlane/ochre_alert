@@ -469,14 +469,6 @@ impl MapFeatures {
             .any(|b| b.contains_deck(x, z, b.ramp_len + margin, margin))
     }
 
-    /// True if `(x, z)` lies inside any oriented bridge deck.
-    #[inline]
-    pub fn is_on_bridge(&self, x: f32, z: f32, extra_along: f32, extra_lat: f32) -> bool {
-        self.bridges
-            .iter()
-            .any(|b| b.contains_deck(x, z, extra_along, extra_lat))
-    }
-
     /// Populates [`MapFeatures::junctions`] by clustering all paved (`!= DirtTrack`) road
     /// vertices within `1.15` tiles, deduplicating colinear/seam arms within `~10°`, skipping
     /// bridge decks/ramps, and retaining multi-road hubs with `>= 3` distinct outward arms.

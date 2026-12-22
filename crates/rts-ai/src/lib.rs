@@ -7,7 +7,6 @@
 
 pub mod apm;
 pub mod baseline_v0;
-pub mod common;
 pub mod competitors;
 pub mod genome;
 #[cfg(feature = "hof_anchors")]
@@ -27,7 +26,6 @@ pub use observe::{
 pub use planner::TechFocus;
 pub use tactics::{PendingBuild, TacticalMemory};
 
-use rts_sim::abi::SimCommand;
 use rts_sim::{PlayerCommand, World};
 
 use crate::planner::{pick_exploration_target, plan_production};
@@ -193,22 +191,6 @@ impl SkirmishBot {
 
         // Enforce strict human-fair 120 APM ceiling (rolling 60s <= 120, 1s burst <= 6)
         self.apm.admit_commands(tick, cmds)
-    }
-
-    /// Legacy Phase 0 entry point kept for backwards compatibility with callers still expecting `SimCommand`.
-    /// Prefer [`Self::think_player_commands`] for full Phase 1-3 gameplay.
-    pub fn think(&mut self, world: &World) -> Vec<SimCommand> {
-        let tick = world.tick;
-        if tick.saturating_sub(self.last_decision_tick) < self.decision_interval_ticks {
-            return Vec::new();
-        }
-        self.last_decision_tick = tick;
-        Vec::new()
-    }
-
-    /// Exposes read-only tactical memory for diagnostics/tests.
-    pub fn memory(&self) -> &TacticalMemory {
-        &self.memory
     }
 }
 
@@ -523,11 +505,6 @@ impl BotManager {
         Self {
             bots: bots.into_iter().map(ManagedBot::from_skirmish).collect(),
         }
-    }
-
-    /// Constructs a manager directly from polymorphic [`ManagedBot`] instances.
-    pub fn from_managed(bots: Vec<ManagedBot>) -> Self {
-        Self { bots }
     }
 
     /// Creates standard bots for all AI-flagged slots in a [`World`]

@@ -18,7 +18,7 @@ pub use codec::{ProtoError, WireReader, WireWriter};
 pub use delta::{
     building_fow_state, fow_at_quantized, is_scrap_visible, is_smoke_cloud_visible,
     is_unit_visible, pack_unit_wire_flags, sanitize_building_for_viewer, sanitize_unit_for_viewer,
-    CameraViewport, ClientDeltaEncoder, ClientViewState, FilteredTickView, OmniscientTickView,
+    CameraViewport, ClientDeltaEncoder, ClientViewState, OmniscientTickView,
     SIM_UNIT_FLAG_SUPPRESSED, WIRE_UNIT_FLAG_SUPPRESSED,
 };
 pub use fow::{

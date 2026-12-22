@@ -1164,12 +1164,6 @@ impl World {
         self.player_live_supply(player_id) + self.player_queued_supply(player_id)
     }
 
-    /// Alias for [`Self::player_supply_used`] reporting weighted supply consistently across HUD & cap checks.
-    #[inline]
-    pub fn player_unit_count(&self, player_id: u8) -> u32 {
-        self.player_supply_used(player_id)
-    }
-
     /// Weighted supply cap for `player_id`.
     #[inline]
     pub fn player_unit_cap(&self, player_id: u8) -> u32 {
@@ -1215,11 +1209,6 @@ impl World {
             MatchStatus::Victory { winning_team } => Some(winning_team),
             _ => None,
         }
-    }
-
-    /// Takes the accumulated FX events from the latest tick and leaves `self.fx` empty.
-    pub fn drain_fx_events(&mut self) -> WorldFxQueue {
-        std::mem::take(&mut self.fx)
     }
 
     /// Finds the nearest world position where `kind`'s full 8-point footprint (`radius + margin`)
@@ -1561,7 +1550,7 @@ impl World {
             return Vec::new();
         }
         let (cx, cz, facing_rad, spacing) =
-            crate::formation::drag_line_to_formation_params(x0, z0, x1, z1, inputs.len());
+            crate::formation::drag_line_to_formation_params(x0, z0, x1, z1);
         let assignments = crate::formation::compute_formation_assignments(
             &inputs,
             cx,
@@ -7214,7 +7203,6 @@ fn step_single_match_unit(
                     {
                         crate::wall_pathing::scan_friendly_wall_flank(
                             i,
-                            units.ids[i],
                             kind,
                             my_team,
                             pos_x,
@@ -7224,7 +7212,6 @@ fn step_single_match_unit(
                             prev_wall_side,
                             units,
                             terrain,
-                            buildings,
                             spatial,
                             can_move_to,
                         )
@@ -8462,7 +8449,3 @@ fn step_demo_projectiles(projs: &mut ProjectileStore, terrain: &TerrainGrid) {
         }
     }
 }
-
-/// Unused TAU import guard if needed by callers.
-#[allow(dead_code)]
-const _TAU_REF: f32 = TAU;
