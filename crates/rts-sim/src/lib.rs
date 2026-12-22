@@ -8691,4 +8691,39 @@ mod balance_tests {
         let ui = w.units.index_of(uid).unwrap();
         assert_ne!(w.units.flags[ui] & UNIT_FLAG_GARRISONED, 0, "x={}", w.units.pos_x[ui]);
     }
+
+    /// Covers HP values that land just under full after a repair tick.
+    #[test]
+    fn docked_repair_always_finishes_and_uses_rally_point() {
+        for (bkind, ukind) in [
+            (BuildingKind::Factory, UnitKind::Tank),
+            (BuildingKind::Helipad, UnitKind::Helicopter),
+        ] {
+            for step in 0..20 {
+                let mut w = new_open_arena(906);
+                w.players[0].credits = 5000.0;
+                let bid = w.spawn_match_building(bkind, 0, 0, 120.0, 120.0, 1.0);
+                let bi = w.buildings.index_of(bid).unwrap();
+                w.buildings.queue[bi].rally_x = 150.0;
+                w.buildings.queue[bi].rally_z = 120.0;
+                let uid = w.spawn_match_unit(ukind, 0, 0, 124.5, 120.0, 0.0);
+                let ui = w.units.index_of(uid).unwrap();
+                w.units.hp[ui] = w.units.max_hp[ui] - 10.0 - step as f32 * 0.25;
+                w.order_repair_at_building(0, &[uid], bid, false);
+                let mut docked = false;
+                for _ in 0..80 {
+                    w.step();
+                    let ui = w.units.index_of(uid).unwrap();
+                    let now = (w.units.flags[ui] & UNIT_FLAG_DOCKED) != 0;
+                    if docked && !now {
+                        break;
+                    }
+                    docked = now;
+                }
+                let ui = w.units.index_of(uid).unwrap();
+                assert_eq!(w.units.hp[ui], w.units.max_hp[ui], "{ukind:?} step {step}");
+                assert!(!w.units.order_queue[ui].is_empty(), "{ukind:?} step {step}: no rally order");
+            }
+        }
+    }
 }

@@ -200,6 +200,10 @@ fn order_requires_unfortified(order: &UnitOrder) -> bool {
     )
 }
 
+/// HP a unit may be short of its maximum and still count as fully repaired. Every docking check
+/// shares this: if they differ, a unit can be evicted from its bay before its repair completes.
+const FULL_HP_TOLERANCE: f32 = 0.05;
+
 impl World {
     /// Creates an empty world backed by `terrain`.
     pub fn new(terrain: TerrainGrid, unit_capacity: usize) -> Self {
@@ -2198,7 +2202,7 @@ impl World {
                         continue;
                     }
                     let needs_service = self.units.rocket_count[ui] < HELI_MAX_ROCKETS
-                        || self.units.hp[ui] < self.units.max_hp[ui] - 0.5;
+                        || self.unit_needs_hp_repair(ui);
                     // For auto-assign (`building_id == 0`, hotkey `R`), skip helicopters that
                     // already have BOTH full rockets AND full HP so they never clog pads.
                     if building_id == 0 && !needs_service {
@@ -2228,7 +2232,7 @@ impl World {
                     if building_id != 0 && explicit_bkind != Some(BuildingKind::Factory) {
                         continue;
                     }
-                    let needs_repair = self.units.hp[ui] < self.units.max_hp[ui] - 0.5;
+                    let needs_repair = self.unit_needs_hp_repair(ui);
                     if building_id == 0 && !needs_repair {
                         continue;
                     }
@@ -2844,7 +2848,7 @@ impl World {
                     return false;
                 }
                 let needs_service = self.units.rocket_count[ui] < HELI_MAX_ROCKETS
-                    || self.units.hp[ui] < self.units.max_hp[ui] - 0.5;
+                    || self.unit_needs_hp_repair(ui);
                 if !needs_service {
                     return false;
                 }
@@ -2869,7 +2873,7 @@ impl World {
                 if self.units.kind[ui] != UnitKind::Tank as u8 {
                     return false;
                 }
-                if self.units.hp[ui] >= self.units.max_hp[ui] - 0.5 {
+                if !self.unit_needs_hp_repair(ui) {
                     return false;
                 }
                 let has_matching_order = matches!(
@@ -2880,6 +2884,11 @@ impl World {
             }
             _ => false,
         }
+    }
+
+    #[inline]
+    fn unit_needs_hp_repair(&self, ui: usize) -> bool {
+        self.units.hp[ui] < self.units.max_hp[ui] - FULL_HP_TOLERANCE
     }
 
     /// Backwards-compatible alias for Helipad slot occupancy check.
@@ -5193,7 +5202,7 @@ impl World {
 
                                 if already_docked || d_sq <= dock_r_sq {
                                     let needs_rockets = self.units.rocket_count[i] < HELI_MAX_ROCKETS;
-                                    let needs_hp = self.units.hp[i] < self.units.max_hp[i] - 0.05;
+                                    let needs_hp = self.unit_needs_hp_repair(i);
                                     if !needs_rockets && !needs_hp {
                                         if already_docked {
                                             self.units.hp[i] = self.units.max_hp[i];
@@ -5253,8 +5262,7 @@ impl World {
                                             // Auto-exit once BOTH full rockets AND 100% HP
                                             let done_rockets =
                                                 self.units.rocket_count[i] >= HELI_MAX_ROCKETS;
-                                            let done_hp =
-                                                self.units.hp[i] >= self.units.max_hp[i] - 0.05;
+                                            let done_hp = !self.unit_needs_hp_repair(i);
                                             if done_rockets && done_hp {
                                                 self.units.hp[i] = self.units.max_hp[i];
                                                 self.eject_docked_unit_internal(i, bi, true);
@@ -5306,7 +5314,7 @@ impl World {
                                     door_d_sq <= 2.75 * 2.75 || center_d_sq <= 5.6 * 5.6;
 
                                 if already_docked || in_entry_range {
-                                    let needs_hp = self.units.hp[i] < self.units.max_hp[i] - 0.05;
+                                    let needs_hp = self.unit_needs_hp_repair(i);
                                     if !needs_hp {
                                         if already_docked {
                                             self.units.hp[i] = self.units.max_hp[i];
@@ -5347,7 +5355,7 @@ impl World {
                                             );
                                             self.units.hp[i] = (self.units.hp[i] + gain).min(max_hp);
 
-                                            if self.units.hp[i] >= max_hp - 0.05 {
+                                            if !self.unit_needs_hp_repair(i) {
                                                 self.units.hp[i] = max_hp;
                                                 self.eject_docked_unit_internal(i, bi, true);
                                             }
