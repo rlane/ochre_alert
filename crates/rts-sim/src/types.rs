@@ -954,7 +954,9 @@ pub struct PlayerState {
     /// True once this player has owned at least one production building (for win-condition grace).
     pub has_built_production: bool,
     pub total_scrap_collected: u32,
-    pub units_killed: u32,
+    /// Enemy-owned buildings this player landed the final hit on.
+    #[serde(default)]
+    pub buildings_destroyed: u32,
     pub units_lost: u32,
     /// Remaining per-player Artillery Call cooldown in seconds (`0.0` when ready).
     #[serde(default)]
@@ -1298,6 +1300,8 @@ pub struct WorldFxQueue {
     pub credit_popups: Vec<CreditPopupEvent>,
     pub alerts: Vec<TacticalAlertEvent>,
     pub artillery_flares: Vec<ArtilleryFlareEvent>,
+    /// Player id credited with each enemy building destroyed this tick.
+    pub building_kills: Vec<u8>,
 }
 
 impl WorldFxQueue {
@@ -1309,6 +1313,7 @@ impl WorldFxQueue {
         self.credit_popups.clear();
         self.alerts.clear();
         self.artillery_flares.clear();
+        self.building_kills.clear();
     }
 }
 

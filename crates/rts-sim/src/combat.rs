@@ -1326,7 +1326,7 @@ pub fn execute_fire_actions(
                 damage,
                 kind,
                 team,
-                owner: _,
+                owner,
                 hits_air,
             } => {
                 if shooter_idx >= units.len() || (units.flags[shooter_idx] & UNIT_FLAG_ALIVE) == 0 {
@@ -1349,6 +1349,7 @@ pub fn execute_fire_actions(
                 let final_end = resolve_swept_ray_hit(
                     shooter_id,
                     team,
+                    owner,
                     origin,
                     end,
                     damage,
@@ -1428,6 +1429,7 @@ pub fn execute_fire_actions(
 fn resolve_swept_ray_hit(
     shooter_id: u32,
     shooter_team: u8,
+    shooter_owner: u8,
     origin: [f32; 3],
     end: [f32; 3],
     damage: f32,
@@ -1564,7 +1566,7 @@ fn resolve_swept_ray_hit(
                     player_id: buildings.owner[bi],
                 });
             }
-            buildings.hp[bi] = (buildings.hp[bi] - damage * 0.5).max(0.0);
+            damage_building(buildings, bi, damage * 0.5, shooter_team, shooter_owner, fx);
         }
     }
 
@@ -1864,6 +1866,7 @@ pub fn step_ordnance_and_splash(
                 let splash = projectiles.splash_radius[i].max(0.8);
                 let siege_mult = projectiles.siege_mult[i];
                 let team = projectiles.team[i];
+                let owner = projectiles.owner[i];
 
                 projectiles.flags[i] |= PROJ_FLAG_IMPACTED;
 
@@ -1989,7 +1992,7 @@ pub fn step_ordnance_and_splash(
                                 player_id: buildings.owner[bi],
                             });
                         }
-                        buildings.hp[bi] = (buildings.hp[bi] - dmg * siege_mult * falloff).max(0.0);
+                        damage_building(buildings, bi, dmg * siege_mult * falloff, team, owner, fx);
                     });
 
                     // Heavy explosives obliterate battlefield scrap piles (DESIGN.md Section 3)
@@ -2581,6 +2584,23 @@ fn ray_circle_2d(ox: f32, oz: f32, dx: f32, dz: f32, cx: f32, cz: f32, r: f32) -
 
 /// Helper to remove dead buildings, handle Civilian Building collapse ejection (at 25% HP!),
 /// remove dead units (spawning 50% scrap!), and clean inactive scrap piles.
+/// Applies damage to a building and credits `attacker_player` if it destroys an enemy's.
+fn damage_building(
+    buildings: &mut BuildingStore,
+    bi: usize,
+    amount: f32,
+    attacker_team: u8,
+    attacker_player: u8,
+    fx: &mut WorldFxQueue,
+) {
+    let was_standing = buildings.hp[bi] > 0.0;
+    buildings.hp[bi] = (buildings.hp[bi] - amount).max(0.0);
+    let is_enemy = buildings.team[bi] != NEUTRAL_ID && buildings.team[bi] != attacker_team;
+    if was_standing && buildings.hp[bi] <= 0.0 && is_enemy {
+        fx.building_kills.push(attacker_player);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn cleanup_destroyed_entities(
     units: &mut UnitStore,
@@ -2592,6 +2612,12 @@ pub fn cleanup_destroyed_entities(
     fx: &mut WorldFxQueue,
     counters: &mut MechanicsCounters,
 ) {
+    for pid in fx.building_kills.drain(..) {
+        if let Some(p) = players.iter_mut().find(|p| p.player_id == pid) {
+            p.buildings_destroyed += 1;
+        }
+    }
+
     // 1. Destroyed buildings (including Civilian Building collapse -> eject surviving Infantry at low HP!)
     let mut bi = 0;
     while bi < buildings.len() {

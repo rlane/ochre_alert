@@ -867,7 +867,7 @@ pub fn check_match_end(
             team_id: p.team_id,
             units_produced: p.unit_count as u32 + p.units_lost,
             units_lost: p.units_lost,
-            buildings_destroyed: p.units_killed,
+            buildings_destroyed: p.buildings_destroyed,
             scrap_collected: p.total_scrap_collected,
         })
         .collect();

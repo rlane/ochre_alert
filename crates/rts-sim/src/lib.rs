@@ -8726,4 +8726,39 @@ mod balance_tests {
             }
         }
     }
+
+    #[test]
+    fn destroying_an_enemy_building_credits_the_player_who_did_it() {
+        let mut w = new_open_arena(907);
+        let own = w.spawn_match_building(BuildingKind::Barracks, 0, 0, 100.0, 100.0, 1.0);
+        let enemy = w.spawn_match_building(BuildingKind::Barracks, 1, 1, 150.0, 150.0, 1.0);
+        for id in [own, enemy] {
+            let bi = w.buildings.index_of(id).unwrap();
+            w.buildings.hp[bi] = 1.0;
+            let (x, z) = (w.buildings.pos_x[bi], w.buildings.pos_z[bi]);
+            w.projectiles.spawn_ordnance(crate::soa::ProjectileSpawn {
+                x,
+                y: 3.0,
+                z,
+                vx: 0.0,
+                vy: -60.0,
+                vz: 0.0,
+                kind: ProjectileKind::TankShell,
+                team: 0,
+                owner: 0,
+                source_id: 0,
+                damage: 500.0,
+                splash_radius: 2.0,
+                siege_mult: 1.0,
+                hits_air: false,
+                max_age_sec: 2.0,
+            });
+        }
+        for _ in 0..5 {
+            w.step();
+        }
+        assert!(w.buildings.index_of(own).is_none() && w.buildings.index_of(enemy).is_none());
+        assert_eq!(w.players[0].buildings_destroyed, 1, "own building must not count");
+        assert_eq!(w.players[1].buildings_destroyed, 0);
+    }
 }
