@@ -16,6 +16,7 @@ bot_sonnet_high = ["rts-ai/bot_sonnet_high"]
 hof_anchors = ["rts-ai/hof_anchors"]
 
 [dependencies]
+clap = { workspace = true }
 rts-sim = { path = "../rts-sim", default-features = false }
 rts-ai = { path = "../rts-ai", default-features = false }
 rayon = { workspace = true }

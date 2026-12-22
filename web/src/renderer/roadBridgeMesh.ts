@@ -1,5 +1,15 @@
 import * as THREE from 'three';
-import type { BridgeSpan, CrosswalkMarker, MapFeatures, RiverSpline, RoadPolyline, UrbanPlaza } from '../bridge/mapFeatures';
+import { TerrainKind } from '../bridge/abi';
+import type {
+  BridgeSpan,
+  CrosswalkMarker,
+  MapFeatures,
+  RiverSpline,
+  RoadJunctionArm,
+  RoadKind,
+  RoadPolyline,
+  UrbanPlaza,
+} from '../bridge/mapFeatures';
 import type { ProceduralTextureSuite } from './proceduralTextures';
 
 const WATER_LEVEL_Y = 0.28;
@@ -77,6 +87,30 @@ function pushQuad(
   }
 }
 
+function pushTriOriented(
+  b: MeshBuilder,
+  ax: number, ay: number, az: number, au: number, av: number,
+  bx: number, by: number, bz: number, bu: number, bv: number,
+  cx: number, cy: number, cz: number, cu: number, cv: number,
+  r = 1, g = 1, bl = 1,
+  wantNx = 0, wantNy = 1, wantNz = 0
+): void {
+  const e1x = bx - ax;
+  const e1y = by - ay;
+  const e1z = bz - az;
+  const e2x = cx - ax;
+  const e2y = cy - ay;
+  const e2z = cz - az;
+  const nx = e1y * e2z - e1z * e2y;
+  const ny = e1z * e2x - e1x * e2z;
+  const nz = e1x * e2y - e1y * e2x;
+  if (nx * wantNx + ny * wantNy + nz * wantNz >= 0) {
+    pushTri(b, ax, ay, az, au, av, bx, by, bz, bu, bv, cx, cy, cz, cu, cv, r, g, bl);
+  } else {
+    pushTri(b, ax, ay, az, au, av, cx, cy, cz, cu, cv, bx, by, bz, bu, bv, r, g, bl);
+  }
+}
+
 function finalizeGeometry(b: MeshBuilder, includeAlpha = false): THREE.BufferGeometry | null {
   if (b.positions.length === 0) return null;
   const geo = new THREE.BufferGeometry();
@@ -151,9 +185,9 @@ function findApproachingRoadSpec(
   allRoads: readonly RoadPolyline[],
   fallbackHalfW: number
 ): { halfW: number; curbW: number } {
-  let bestDist = 4.5;
-  let bestHalfW = Math.min(fallbackHalfW, 2.3);
-  let bestCurbW = 0.34;
+  let bestDist = Math.max(5.5, fallbackHalfW * 2.1);
+  let bestHalfW = fallbackHalfW;
+  let bestCurbW = fallbackHalfW >= 2.8 ? 0.38 : 0.34;
   for (let r = 0; r < allRoads.length; r++) {
     const rd = allRoads[r];
     if (rd.kind === 'DirtTrack') continue;
@@ -170,11 +204,45 @@ function findApproachingRoadSpec(
       if (d < bestDist) {
         bestDist = d;
         bestHalfW = Math.min(fallbackHalfW, rd.width * 0.5);
-        bestCurbW = rd.kind === 'Highway' ? 0.34 : 0.28;
+        bestCurbW = rd.kind === 'Highway' ? (rd.width >= 5.5 ? 0.38 : 0.34) : (rd.width >= 4.2 ? 0.32 : 0.28);
       }
     }
   }
   return { halfW: bestHalfW, curbW: bestCurbW };
+}
+
+/**
+ * Precomputed AABBs for road polylines cached per `MapFeatures` so frequent crater surface
+ * queries (`sampleVisualSurfaceInfo`) reject distant roads in O(1) without scanning segments.
+ */
+const roadAabbCache = new WeakMap<readonly RoadPolyline[], Float32Array>();
+
+function getRoadAabbs(roads: readonly RoadPolyline[]): Float32Array {
+  let cached = roadAabbCache.get(roads);
+  if (cached) return cached;
+  cached = new Float32Array(roads.length * 4);
+  for (let r = 0; r < roads.length; r++) {
+    const pts = roads[r].points;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const px = pts[i][0];
+      const pz = pts[i][1];
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (pz < minZ) minZ = pz;
+      if (pz > maxZ) maxZ = pz;
+    }
+    const o = r * 4;
+    cached[o] = minX;
+    cached[o + 1] = maxX;
+    cached[o + 2] = minZ;
+    cached[o + 3] = maxZ;
+  }
+  roadAabbCache.set(roads, cached);
+  return cached;
 }
 
 /**
@@ -188,11 +256,16 @@ function isPointInOtherPavedRoad(
   allRoads: readonly RoadPolyline[],
   pad = 0.08
 ): boolean {
+  const aabbs = getRoadAabbs(allRoads);
   for (let r = 0; r < allRoads.length; r++) {
     if (r === selfIdx) continue;
     const other = allRoads[r];
     if (other.kind === 'DirtTrack') continue;
     const halfW = other.width * 0.5 + pad;
+    const o = r * 4;
+    if (x < aabbs[o] - halfW || x > aabbs[o + 1] + halfW || z < aabbs[o + 2] - halfW || z > aabbs[o + 3] + halfW) {
+      continue;
+    }
     const pts = other.points;
     for (let s = 0; s < pts.length - 1; s++) {
       const [ax, az] = pts[s];
@@ -219,10 +292,15 @@ function isPointNearDirtTrack(
   allRoads: readonly RoadPolyline[],
   pad = 0.22
 ): boolean {
+  const aabbs = getRoadAabbs(allRoads);
   for (let r = 0; r < allRoads.length; r++) {
     const rd = allRoads[r];
     if (rd.kind !== 'DirtTrack') continue;
     const halfW = rd.width * 0.5 + pad;
+    const o = r * 4;
+    if (x < aabbs[o] - halfW || x > aabbs[o + 1] + halfW || z < aabbs[o + 2] - halfW || z > aabbs[o + 3] + halfW) {
+      continue;
+    }
     const pts = rd.points;
     for (let s = 0; s < pts.length - 1; s++) {
       const [ax, az] = pts[s];
@@ -371,7 +449,7 @@ function appendRoadPolyline(
   const halfW = road.width * 0.5;
   const isDirt = road.kind === 'DirtTrack';
   const isHighway = road.kind === 'Highway';
-  const curbW = isDirt ? 0 : isHighway ? 0.34 : 0.28;
+  const curbW = isDirt ? 0 : isHighway ? (road.width >= 5.5 ? 0.38 : 0.34) : (road.width >= 4.2 ? 0.32 : 0.28);
   const roadLift = isDirt ? 0.065 : 0.135;
 
   // Subdivide segments finely (~0.65 world units) while keeping interior bend miter zones clean
@@ -504,30 +582,8 @@ function appendRoadPolyline(
     }
   }
 
-  // Smooth octagonal asphalt elbow join pads at sharp 45°/90° polyline bends (zero inner-corner gap!)
-  if (!isDirt) {
-    for (let i = 1; i < nPts - 1; i++) {
-      if (!isCorner[i]) continue;
-      const cx = pts[i][0];
-      const cz = pts[i][1];
-      if (isPointInAnyBridge(cx, cz, bridges, 0.0, 0.58, true)) continue;
-      const cy = sampleRoadSurfaceY(cx, cz, mapWidth, mapHeight, heights, riverSdf) + roadLift - 0.002;
-      const rPad = halfW * miterScale[i] + 0.14;
-      const sides = 10;
-      for (let s = 0; s < sides; s++) {
-        const a0 = (s / sides) * Math.PI * 2;
-        const a1 = ((s + 1) / sides) * Math.PI * 2;
-        pushTri(
-          asphaltBuilder,
-          cx, cy, cz, 0.5, 0.5,
-          cx + Math.cos(a1) * rPad, cy, cz + Math.sin(a1) * rPad, 0.5 + Math.cos(a1) * 0.5, 0.5 + Math.sin(a1) * 0.5,
-          cx + Math.cos(a0) * rPad, cy, cz + Math.sin(a0) * rPad, 0.5 + Math.cos(a0) * 0.5, 0.5 + Math.sin(a0) * 0.5,
-          1, 1, 1
-        );
-      }
-    }
-  }
-
+  // Adjacent ribbon segments already share exact mitered edge coordinates `(lx, lz)` / `(rx, rz)`,
+  // so no overlapping octagonal elbow disc is needed (eliminates protruding corner flaps & Z-fighting!).
   for (let i = 0; i < nPts - 1; i++) {
     const mx = (pts[i][0] + pts[i + 1][0]) * 0.5;
     const mz = (pts[i][1] + pts[i + 1][1]) * 0.5;
@@ -899,16 +955,112 @@ function appendCrosswalk(
 }
 
 /**
+ * Returns true if world point `(x, z)` falls inside the exact asphalt surface (+ `pad`) of any
+ * 3D bridge span or its tapered approach ramps (matching `appendBridge3D` 1:1!).
+ */
+function isPointInBridgeAsphalt(
+  x: number,
+  z: number,
+  allRoads: readonly RoadPolyline[],
+  bridges: readonly BridgeSpan[],
+  pad = 0.0
+): boolean {
+  for (let i = 0; i < bridges.length; i++) {
+    const br = bridges[i];
+    const dx = br.x1 - br.x0;
+    const dz = br.z1 - br.z0;
+    const spanLen = Math.hypot(dx, dz);
+    if (spanLen < 0.5) continue;
+    const ux = dx / spanLen;
+    const uz = dz / spanLen;
+    const rampLen = bridgeRampLen(br);
+    const along = (x - br.x0) * ux + (z - br.z0) * uz;
+    const alongPad = Math.max(0, pad);
+    if (along < -rampLen - alongPad || along > spanLen + rampLen + alongPad) continue;
+
+    const halfW = br.width * 0.5;
+    let localHalfW = halfW;
+    if (along < 0) {
+      const startSpec = findApproachingRoadSpec(
+        br.x0 - ux * rampLen,
+        br.z0 - uz * rampLen,
+        allRoads,
+        halfW
+      );
+      const t = Math.max(0, Math.min(1, (along + rampLen) / rampLen));
+      localHalfW = startSpec.halfW + (halfW - startSpec.halfW) * t;
+    } else if (along > spanLen) {
+      const endSpec = findApproachingRoadSpec(
+        br.x1 + ux * rampLen,
+        br.z1 + uz * rampLen,
+        allRoads,
+        halfW
+      );
+      const t = Math.max(0, Math.min(1, (along - spanLen) / rampLen));
+      localHalfW = halfW + (endSpec.halfW - halfW) * t;
+    }
+
+    const across = Math.abs(-(x - br.x0) * uz + (z - br.z0) * ux);
+    if (across <= localHalfW + pad) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true if world point `(x, z)` falls inside the asphalt hub (+ `pad`) of any resolved
+ * multi-road junction (including rounded corner fillets).
+ */
+function isPointInJunctionAsphalt(
+  x: number,
+  z: number,
+  junctions: readonly ResolvedJunction[],
+  pad = 0.0
+): boolean {
+  for (let i = 0; i < junctions.length; i++) {
+    const j = junctions[i];
+    const poly = j.perimeter;
+    if (poly.length < 3) continue;
+    const dx = x - j.x;
+    const dz = z - j.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > j.radius + Math.max(0, pad) + 2.5) continue;
+    if (dist <= Math.max(0.01, pad)) return true;
+
+    // Junction hub is star-shaped around `(j.x, j.z)`: shrink query radially by `pad` to expand polygon by `pad`
+    const scale = (dist - pad) / dist;
+    const qx = j.x + dx * scale;
+    const qz = j.z + dz * scale;
+
+    let inside = false;
+    for (let a = 0, b = poly.length - 1; a < poly.length; b = a++) {
+      const ax = poly[a].x;
+      const az = poly[a].z;
+      const bx = poly[b].x;
+      const bz = poly[b].z;
+      if (az > qz !== bz > qz && qx < ((bx - ax) * (qz - az)) / (bz - az) + ax) {
+        inside = !inside;
+      }
+    }
+    if (inside) return true;
+  }
+  return false;
+}
+
+/**
  * Builds weathered concrete flagstone Urban Plazas with crisp beveled stone curb rims
- * framing civilian town blocks.
+ * framing civilian town blocks and connecting flush into adjacent road, junction, and bridge curbs.
  */
 function appendUrbanPlaza(
   plaza: UrbanPlaza,
   allRoads: readonly RoadPolyline[],
   bridges: readonly BridgeSpan[],
+  junctions: readonly ResolvedJunction[],
   mapWidth: number,
   mapHeight: number,
   heights: Float32Array,
+  riverSdf: Float32Array,
   plazaBuilder: MeshBuilder,
   curbBuilder: MeshBuilder
 ): void {
@@ -922,10 +1074,11 @@ function appendUrbanPlaza(
     plaza.z + lx * sin + lz * cos,
   ];
 
-  // Subdivide plaza finely (1.5m) so it hugs terrain elevation cleanly with zero grass poke-through
-  const segX = Math.max(4, Math.ceil((hx * 2) / 1.5));
-  const segZ = Math.max(4, Math.ceil((hz * 2) / 1.5));
+  // Subdivide plaza finely (1.25m) so it hugs terrain elevation cleanly with zero grass poke-through
+  const segX = Math.max(4, Math.ceil((hx * 2) / 1.25));
+  const segZ = Math.max(4, Math.ceil((hz * 2) / 1.25));
   const uvScale = 0.22;
+  const minPlazaY = WATER_LEVEL_Y + 0.25;
 
   for (let iz = 0; iz < segZ; iz++) {
     const lz0 = -hz + (iz / segZ) * (hz * 2);
@@ -939,11 +1092,23 @@ function appendUrbanPlaza(
       const [cx, cz] = toWorld(lx1, lz1);
       const [dx, dz] = toWorld(lx1, lz0);
 
-      const minPlazaY = WATER_LEVEL_Y + 0.72;
-      const ay = Math.max(minPlazaY, sampleTerrainSafe(ax, az, mapWidth, mapHeight, heights)) + 0.085;
-      const by = Math.max(minPlazaY, sampleTerrainSafe(bx, bz, mapWidth, mapHeight, heights)) + 0.085;
-      const cy = Math.max(minPlazaY, sampleTerrainSafe(cx, cz, mapWidth, mapHeight, heights)) + 0.085;
-      const dy = Math.max(minPlazaY, sampleTerrainSafe(dx, dz, mapWidth, mapHeight, heights)) + 0.085;
+      // Skip plaza tiles strictly inside paved road/junction/bridge asphalt or open water
+      // (outer brick edges still tuck cleanly under road curbs & flared bridge parapets!)
+      const qmx = (ax + bx + cx + dx) * 0.25;
+      const qmz = (az + bz + cz + dz) * 0.25;
+      if (
+        isPointInOtherPavedRoad(qmx, qmz, -1, allRoads, -0.35) ||
+        isPointInBridgeAsphalt(qmx, qmz, allRoads, bridges, -0.35) ||
+        isPointInJunctionAsphalt(qmx, qmz, junctions, -0.35) ||
+        sampleTerrainSafe(qmx, qmz, mapWidth, mapHeight, riverSdf) < 0.08
+      ) {
+        continue;
+      }
+
+      const ay = Math.max(minPlazaY, sampleTerrainSafe(ax, az, mapWidth, mapHeight, heights)) + 0.075;
+      const by = Math.max(minPlazaY, sampleTerrainSafe(bx, bz, mapWidth, mapHeight, heights)) + 0.075;
+      const cy = Math.max(minPlazaY, sampleTerrainSafe(cx, cz, mapWidth, mapHeight, heights)) + 0.075;
+      const dy = Math.max(minPlazaY, sampleTerrainSafe(dx, dz, mapWidth, mapHeight, heights)) + 0.075;
 
       pushQuad(
         plazaBuilder,
@@ -956,75 +1121,292 @@ function appendUrbanPlaza(
     }
   }
 
-  // Crisp beveled concrete curb perimeter anchoring plaza into surrounding meadow
+  // Crisp beveled concrete curb perimeter anchoring plaza into meadow and connecting flush into
+  // road curbs, junction fillets, and flared bridge approach parapets (zero gaps, zero stubs!).
+  const curbW = 0.36;
+  const curbTopLift = 0.198; // Matches road curb (+0.210) within 1.2cm -> flush join, zero Z-fighting
+  const curbSkirtDrop = 0.16;
+  const curbInnerBot = 0.06;
+
   const corners: [number, number][] = [
     toWorld(-hx, -hz),
     toWorld(-hx, hz),
     toWorld(hx, hz),
     toWorld(hx, -hz),
   ];
-  const outerCorners: [number, number][] = [
-    toWorld(-hx - 0.36, -hz - 0.36),
-    toWorld(-hx - 0.36, hz + 0.36),
-    toWorld(hx + 0.36, hz + 0.36),
-    toWorld(hx + 0.36, -hz - 0.36),
+  // Local outward unit normals for edges 0..3: (-1,0), (0,+1), (+1,0), (0,-1)
+  const localNormals: [number, number][] = [
+    [-1, 0],
+    [0, 1],
+    [1, 0],
+    [0, -1],
   ];
+  const outNormals: [number, number][] = localNormals.map(([lnx, lnz]) => [
+    lnx * cos - lnz * sin,
+    lnx * sin + lnz * cos,
+  ]);
 
-  const minPlazaY = WATER_LEVEL_Y + 0.72;
+  const sampleCurbBaseY = (x: number, z: number): number =>
+    Math.max(minPlazaY, sampleRoadSurfaceY(x, z, mapWidth, mapHeight, heights, riverSdf));
+
+  // Block strictly on asphalt (+0.06m safety margin) & open water so curbs tuck cleanly inside
+  // road/junction/bridge curbs (0.28-0.62m wide) without ever spilling onto dark asphalt!
+  const isBlocked = (x: number, z: number): boolean =>
+    isPointInOtherPavedRoad(x, z, -1, allRoads, 0.06) ||
+    isPointInBridgeAsphalt(x, z, allRoads, bridges, 0.06) ||
+    isPointInJunctionAsphalt(x, z, junctions, 0.06) ||
+    sampleTerrainSafe(x, z, mapWidth, mapHeight, riverSdf) < 0.08;
+
+  // 1. Emit crisp single-quad 90° outer corner caps wherever a corner is free of roads/bridges
+  const cornerEmitted: boolean[] = [false, false, false, false];
+  for (let c = 0; c < 4; c++) {
+    const prev = (c + 3) & 3;
+    const [icx, icz] = corners[c];
+    const [pnx, pnz] = outNormals[prev];
+    const [cnx, cnz] = outNormals[c];
+    const ppx = icx + pnx * curbW;
+    const ppz = icz + pnz * curbW;
+    const cpx = icx + cnx * curbW;
+    const cpz = icz + cnz * curbW;
+    const ocx = icx + (pnx + cnx) * curbW;
+    const ocz = icz + (pnz + cnz) * curbW;
+
+    if (
+      !isBlocked(icx, icz) &&
+      !isBlocked(ppx, ppz) &&
+      !isBlocked(cpx, cpz) &&
+      !isBlocked(ocx, ocz)
+    ) {
+      cornerEmitted[c] = true;
+      const yIc = sampleCurbBaseY(icx, icz) + curbTopLift;
+      const yPp = sampleCurbBaseY(ppx, ppz) + curbTopLift;
+      const yCp = sampleCurbBaseY(cpx, cpz) + curbTopLift;
+      const yOc = sampleCurbBaseY(ocx, ocz) + curbTopLift;
+
+      // Top cap (+Y)
+      pushQuad(
+        curbBuilder,
+        icx, yIc, icz, 0.2, 0.2,
+        ppx, yPp, ppz, 0, 0.2,
+        ocx, yOc, ocz, 0, 0,
+        cpx, yCp, cpz, 0.2, 0,
+        0.78, 0.77, 0.74
+      );
+      // Outer face along prev edge normal
+      pushQuad(
+        curbBuilder,
+        ppx, yPp - curbTopLift - curbSkirtDrop, ppz, 0, 0,
+        ocx, yOc - curbTopLift - curbSkirtDrop, ocz, 0, 0.2,
+        ocx, yOc, ocz, 0.1, 0.2,
+        ppx, yPp, ppz, 0.1, 0,
+        0.56, 0.55, 0.52, 1, 1, 1, 1,
+        pnx, 0, pnz
+      );
+      // Outer face along current edge normal
+      pushQuad(
+        curbBuilder,
+        ocx, yOc - curbTopLift - curbSkirtDrop, ocz, 0, 0,
+        cpx, yCp - curbTopLift - curbSkirtDrop, cpz, 0, 0.2,
+        cpx, yCp, cpz, 0.1, 0.2,
+        ocx, yOc, ocz, 0.1, 0,
+        0.56, 0.55, 0.52, 1, 1, 1, 1,
+        cnx, 0, cnz
+      );
+    }
+  }
+
+  // 2. Emit finely clipped straight curb edges with exact binary-searched joins & diagonal bridge miters
   for (let e = 0; e < 4; e++) {
     const next = (e + 1) & 3;
     const [cx0, cz0] = corners[e];
     const [cx1, cz1] = corners[next];
-    const [ocx0, ocz0] = outerCorners[e];
-    const [ocx1, ocz1] = outerCorners[next];
     const edgeLen = Math.hypot(cx1 - cx0, cz1 - cz0);
-    const steps = Math.max(2, Math.ceil(edgeLen / 0.85));
-    const outNx = (ocx0 + ocx1) * 0.5 - plaza.x;
-    const outNz = (ocz0 + ocz1) * 0.5 - plaza.z;
+    if (edgeLen < 0.05) continue;
+    const tx = (cx1 - cx0) / edgeLen;
+    const tz = (cz1 - cz0) / edgeLen;
+    const [onx, onz] = outNormals[e];
 
-    for (let s = 0; s < steps; s++) {
-      const t0 = s / steps;
-      const t1 = (s + 1) / steps;
-      const ix0 = cx0 + (cx1 - cx0) * t0;
-      const iz0 = cz0 + (cz1 - cz0) * t0;
-      const ix1 = cx0 + (cx1 - cx0) * t1;
-      const iz1 = cz0 + (cz1 - cz0) * t1;
-      const ox0 = ocx0 + (ocx1 - ocx0) * t0;
-      const oz0 = ocz0 + (ocz1 - ocz0) * t0;
-      const ox1 = ocx0 + (ocx1 - ocx0) * t1;
-      const oz1 = ocz0 + (ocz1 - ocz0) * t1;
+    const ptIn = (s: number): [number, number] => [cx0 + tx * s, cz0 + tz * s];
+    const ptOut = (s: number): [number, number] => [
+      cx0 + tx * s + onx * curbW,
+      cz0 + tz * s + onz * curbW,
+    ];
+    const pairBlocked = (s: number): boolean => {
+      const [ix, iz] = ptIn(s);
+      const [ox, oz] = ptOut(s);
+      return isBlocked(ix, iz) || isBlocked(ox, oz);
+    };
 
-      const emx = (ix0 + ix1 + ox0 + ox1) * 0.25;
-      const emz = (iz0 + iz1 + oz0 + oz1) * 0.25;
-      // Ticket 1: never slice white plaza border curb across roads, bridge ramps, or bridge pillars!
-      if (
-        isPointInOtherPavedRoad(emx, emz, -1, allRoads, 0.42) ||
-        isPointInAnyBridge(emx, emz, bridges, 0.75, 0.78, true)
-      ) {
-        continue;
+    // If an adjacent edge was blocked right at a corner (flush road-adjacent plaza), extend this
+    // edge by up to `curbW` so it tucks cleanly into the adjacent road curb with zero gap!
+    const sStart = !cornerEmitted[e] && !pairBlocked(0) ? -curbW : 0;
+    const sEnd = !cornerEmitted[next] && !pairBlocked(edgeLen) ? edgeLen + curbW : edgeLen;
+
+    const emitCurbQuad = (sa: number, sb: number): void => {
+      if (sb - sa < 0.01) return;
+      const [ix0, iz0] = ptIn(sa);
+      const [ix1, iz1] = ptIn(sb);
+      const [ox0, oz0] = ptOut(sa);
+      const [ox1, oz1] = ptOut(sb);
+
+      const base0 = sampleCurbBaseY((ix0 + ox0) * 0.5, (iz0 + oz0) * 0.5);
+      const base1 = sampleCurbBaseY((ix1 + ox1) * 0.5, (iz1 + oz1) * 0.5);
+      const top0 = base0 + curbTopLift;
+      const top1 = base1 + curbTopLift;
+      const botOut0 = base0 - curbSkirtDrop;
+      const botOut1 = base1 - curbSkirtDrop;
+      const botIn0 = base0 + curbInnerBot;
+      const botIn1 = base1 + curbInnerBot;
+
+      // Curb top (+Y)
+      pushQuad(
+        curbBuilder,
+        ox0, top0, oz0, 0, sa * 0.18,
+        ix0, top0, iz0, 0.12, sa * 0.18,
+        ix1, top1, iz1, 0.12, sb * 0.18,
+        ox1, top1, oz1, 0, sb * 0.18,
+        0.78, 0.77, 0.74
+      );
+      // Curb outer vertical face (+outNormal)
+      pushQuad(
+        curbBuilder,
+        ox0, botOut0, oz0, 0, sa * 0.18,
+        ox1, botOut1, oz1, 0, sb * 0.18,
+        ox1, top1, oz1, 0.1, sb * 0.18,
+        ox0, top0, oz0, 0.1, sa * 0.18,
+        0.56, 0.55, 0.52, 1, 1, 1, 1,
+        onx, 0, onz
+      );
+      // Curb inner vertical face (-outNormal, stepping cleanly down to brick plaza surface)
+      pushQuad(
+        curbBuilder,
+        ix1, botIn1, iz1, 0.1, sb * 0.18,
+        ix0, botIn0, iz0, 0.1, sa * 0.18,
+        ix0, top0, iz0, 0, sa * 0.18,
+        ix1, top1, iz1, 0, sb * 0.18,
+        0.64, 0.63, 0.60, 1, 1, 1, 1,
+        -onx, 0, -onz
+      );
+    };
+
+    // Diagonal miter cap when meeting an oblique curb (e.g., flared bridge approach ramp)
+    const emitMiterCap = (sSplit: number, dir: 1 | -1): void => {
+      const probe = sSplit + dir * 0.015;
+      const [pix, piz] = ptIn(probe);
+      const [pox, poz] = ptOut(probe);
+      const inHit = isBlocked(pix, piz);
+      const outHit = isBlocked(pox, poz);
+      if (inHit === outHit) return;
+
+      const limit =
+        dir > 0
+          ? Math.min(sEnd, sSplit + 0.85)
+          : Math.max(sStart, sSplit - 0.85);
+      if (Math.abs(limit - sSplit) < 0.015) return;
+
+      let lo = sSplit;
+      let hi = limit;
+      const testOther = (s: number): boolean => {
+        const [px, pz] = inHit ? ptOut(s) : ptIn(s);
+        return isBlocked(px, pz);
+      };
+      // Only emit an oblique miter when the other side stays unblocked at probe AND cleanly hits
+      // the same road/bridge boundary within 0.85m (prevents needle triangles on parallel grazes).
+      if (testOther(probe) || !testOther(hi)) return;
+      for (let iter = 0; iter < 8; iter++) {
+        const mid = (lo + hi) * 0.5;
+        if (testOther(mid)) {
+          hi = mid;
+        } else {
+          lo = mid;
+        }
       }
+      const sOther = lo;
+      if (Math.abs(sOther - sSplit) < 0.015) return;
 
-      const iy0 = Math.max(minPlazaY, sampleTerrainSafe(ix0, iz0, mapWidth, mapHeight, heights)) + 0.115;
-      const iy1 = Math.max(minPlazaY, sampleTerrainSafe(ix1, iz1, mapWidth, mapHeight, heights)) + 0.115;
-      const oy0 = iy0 - 0.36;
-      const oy1 = iy1 - 0.36;
-      pushQuad(
-        curbBuilder,
-        ox0, iy0, oz0, 0, 0,
-        ix0, iy0, iz0, 0.2, 0,
-        ix1, iy1, iz1, 0.2, 1,
-        ox1, iy1, oz1, 0, 1,
-        0.82, 0.80, 0.76
-      );
-      pushQuad(
-        curbBuilder,
-        ox0, oy0, oz0, 0, 0,
-        ox0, iy0, oz0, 0.2, 0,
-        ox1, iy1, oz1, 0.2, 1,
-        ox1, oy1, oz1, 0, 1,
-        0.58, 0.56, 0.53, 1, 1, 1, 1,
-        outNx, 0, outNz
-      );
+      const [ix0, iz0] = ptIn(sSplit);
+      const [ox0, oz0] = ptOut(sSplit);
+      const base0 = sampleCurbBaseY((ix0 + ox0) * 0.5, (iz0 + oz0) * 0.5);
+      const top0 = base0 + curbTopLift;
+
+      if (!inHit) {
+        // Inner side continues to sOther while outer side stops at sSplit
+        const [ix1, iz1] = ptIn(sOther);
+        const base1 = sampleCurbBaseY(ix1, iz1);
+        const top1 = base1 + curbTopLift;
+        pushTriOriented(
+          curbBuilder,
+          ix0, top0, iz0, 0.12, 0,
+          ox0, top0, oz0, 0, 0,
+          ix1, top1, iz1, 0.12, 1,
+          0.78, 0.77, 0.74,
+          0, 1, 0
+        );
+        pushQuad(
+          curbBuilder,
+          ix1, base1 + curbInnerBot, iz1, 0.1, 1,
+          ix0, base0 + curbInnerBot, iz0, 0.1, 0,
+          ix0, top0, iz0, 0, 0,
+          ix1, top1, iz1, 0, 1,
+          0.64, 0.63, 0.60, 1, 1, 1, 1,
+          -onx, 0, -onz
+        );
+      } else {
+        // Outer side continues to sOther while inner side stops at sSplit
+        const [ox1, oz1] = ptOut(sOther);
+        const base1 = sampleCurbBaseY(ox1, oz1);
+        const top1 = base1 + curbTopLift;
+        pushTriOriented(
+          curbBuilder,
+          ix0, top0, iz0, 0.12, 0,
+          ox0, top0, oz0, 0, 0,
+          ox1, top1, oz1, 0, 1,
+          0.78, 0.77, 0.74,
+          0, 1, 0
+        );
+        pushQuad(
+          curbBuilder,
+          ox0, base0 - curbSkirtDrop, oz0, 0, 0,
+          ox1, base1 - curbSkirtDrop, oz1, 0, 1,
+          ox1, top1, oz1, 0.1, 1,
+          ox0, top0, oz0, 0.1, 0,
+          0.56, 0.55, 0.52, 1, 1, 1, 1,
+          onx, 0, onz
+        );
+      }
+    };
+
+    const spanLen = sEnd - sStart;
+    const steps = Math.max(8, Math.ceil(spanLen / 0.25));
+    let prevS = sStart;
+    let prevBlk = pairBlocked(prevS);
+    for (let i = 1; i <= steps; i++) {
+      const curS = sStart + (spanLen * i) / steps;
+      const curBlk = pairBlocked(curS);
+      if (!prevBlk && !curBlk) {
+        emitCurbQuad(prevS, curS);
+      } else if (prevBlk !== curBlk) {
+        // Binary search exact boundary to < 1mm precision
+        let lo = prevS;
+        let hi = curS;
+        for (let iter = 0; iter < 8; iter++) {
+          const mid = (lo + hi) * 0.5;
+          if (pairBlocked(mid) === prevBlk) {
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+        if (!prevBlk) {
+          emitCurbQuad(prevS, lo);
+          emitMiterCap(lo, 1);
+        } else {
+          emitMiterCap(hi, -1);
+          emitCurbQuad(hi, curS);
+        }
+      }
+      prevS = curS;
+      prevBlk = curBlk;
     }
   }
 }
@@ -1276,7 +1658,8 @@ function appendBridge3D(
   const profileS: number[] = [-rampLen, 0, spanLen, spanLen + rampLen];
   const profileY: number[] = [startGroundY, deckY, deckY, endGroundY];
   const profileHalfW: number[] = [startSpec.halfW, halfW, halfW, endSpec.halfW];
-  const profileCurbW: number[] = [startSpec.curbW, 0.44, 0.44, endSpec.curbW];
+  const bridgeCurbW = Math.max(0.44, Math.min(0.62, halfW * 0.16));
+  const profileCurbW: number[] = [startSpec.curbW, bridgeCurbW, bridgeCurbW, endSpec.curbW];
   const profileParapetH: number[] = [0.075, 0.34, 0.34, 0.075];
 
   const pt = (s: number, lat: number): [number, number] => [
@@ -1468,6 +1851,811 @@ function appendBridge3D(
   }
 }
 
+/**
+ * Resolved junction hub with exact per-arm trim distances computed from adjacent-arm
+ * edge intersections so incoming road ribbons weld flush onto the unified asphalt hub
+ * with zero blunt overlaps, zero interior curbs, and smooth curved outer curb fillets.
+ */
+interface JunctionBoundaryPt {
+  x: number;
+  z: number;
+}
+
+interface ResolvedJunctionArm {
+  angle: number; // normalized [0, 2*PI)
+  halfW: number;
+  kind: RoadKind;
+  trimDist: number;
+}
+
+interface ResolvedJunction {
+  x: number;
+  z: number;
+  radius: number;
+  arms: ResolvedJunctionArm[];
+  perimeter: JunctionBoundaryPt[];
+  filletCurves: Array<{ pts: JunctionBoundaryPt[]; isHighway: boolean }>;
+}
+
+function buildJunctionPerimeterAndFillets(
+  jx: number,
+  jz: number,
+  arms: readonly ResolvedJunctionArm[]
+): {
+  perimeter: JunctionBoundaryPt[];
+  filletCurves: Array<{ pts: JunctionBoundaryPt[]; isHighway: boolean }>;
+} {
+  const n = arms.length;
+  const perimeter: JunctionBoundaryPt[] = [];
+  const filletCurves: Array<{ pts: JunctionBoundaryPt[]; isHighway: boolean }> = [];
+
+  for (let k = 0; k < n; k++) {
+    const cur = arms[k];
+    const next = arms[(k + 1) % n];
+
+    const dx0 = Math.cos(cur.angle);
+    const dz0 = Math.sin(cur.angle);
+    const nx0 = -dz0;
+    const nz0 = dx0;
+
+    const dx1 = Math.cos(next.angle);
+    const dz1 = Math.sin(next.angle);
+    const nx1 = -dz1;
+    const nz1 = dx1;
+
+    const pMinusX = jx + dx0 * cur.trimDist - nx0 * cur.halfW;
+    const pMinusZ = jz + dz0 * cur.trimDist - nz0 * cur.halfW;
+    const pPlusX = jx + dx0 * cur.trimDist + nx0 * cur.halfW;
+    const pPlusZ = jz + dz0 * cur.trimDist + nz0 * cur.halfW;
+
+    const nMinusX = jx + dx1 * next.trimDist - nx1 * next.halfW;
+    const nMinusZ = jz + dz1 * next.trimDist - nz1 * next.halfW;
+
+    perimeter.push({ x: pMinusX, z: pMinusZ });
+    perimeter.push({ x: pPlusX, z: pPlusZ });
+
+    const dTheta = normAngle2Pi(next.angle - cur.angle);
+    const curvePts: JunctionBoundaryPt[] = [{ x: pPlusX, z: pPlusZ }];
+
+    if (dTheta > 0.22 && dTheta < Math.PI - 0.14) {
+      const sinT = Math.sin(dTheta);
+      const cosT = Math.cos(dTheta);
+      const tInt = (cur.halfW * cosT + next.halfW) / sinT;
+      const vx = jx + dx0 * tInt + nx0 * cur.halfW;
+      const vz = jz + dz0 * tInt + nz0 * cur.halfW;
+      const segs = 8;
+      for (let s = 1; s < segs; s++) {
+        const t = s / segs;
+        const omt = 1 - t;
+        curvePts.push({
+          x: omt * omt * pPlusX + 2 * omt * t * vx + t * t * nMinusX,
+          z: omt * omt * pPlusZ + 2 * omt * t * vz + t * t * nMinusZ,
+        });
+      }
+    } else if (dTheta <= Math.PI + 0.14) {
+      const segs = 4;
+      for (let s = 1; s < segs; s++) {
+        const t = s / segs;
+        curvePts.push({
+          x: pPlusX + (nMinusX - pPlusX) * t,
+          z: pPlusZ + (nMinusZ - pPlusZ) * t,
+        });
+      }
+    } else {
+      const t0x = -dx0;
+      const t0z = -dz0;
+      const t1x = -dx1;
+      const t1z = -dz1;
+      const det = t0z * t1x - t0x * t1z;
+      let builtRoundedFork = false;
+      if (Math.abs(det) > 0.08) {
+        const rx = nMinusX - pPlusX;
+        const rz = nMinusZ - pPlusZ;
+        const s0 = (-rx * t1z + rz * t1x) / det;
+        const s1 = (t0x * rz - t0z * rx) / det;
+        if (s0 > 0.6 && s1 > 0.6 && s0 < 34 && s1 < 34) {
+          const vx = pPlusX + t0x * s0;
+          const vz = pPlusZ + t0z * s0;
+          const rCurve = Math.min(2.8, Math.min(s0, s1) * 0.62);
+          const q0x = pPlusX + t0x * (s0 - rCurve);
+          const q0z = pPlusZ + t0z * (s0 - rCurve);
+          const q1x = nMinusX + t1x * (s1 - rCurve);
+          const q1z = nMinusZ + t1z * (s1 - rCurve);
+          if (s0 - rCurve > 0.35) {
+            curvePts.push({ x: (pPlusX + q0x) * 0.5, z: (pPlusZ + q0z) * 0.5 });
+          }
+          curvePts.push({ x: q0x, z: q0z });
+          const segs = 10;
+          for (let s = 1; s < segs; s++) {
+            const t = s / segs;
+            const omt = 1 - t;
+            curvePts.push({
+              x: omt * omt * q0x + 2 * omt * t * vx + t * t * q1x,
+              z: omt * omt * q0z + 2 * omt * t * vz + t * t * q1z,
+            });
+          }
+          curvePts.push({ x: q1x, z: q1z });
+          if (s1 - rCurve > 0.35) {
+            curvePts.push({ x: (q1x + nMinusX) * 0.5, z: (q1z + nMinusZ) * 0.5 });
+          }
+          builtRoundedFork = true;
+        }
+      }
+      if (!builtRoundedFork) {
+        const rBack = Math.max(cur.halfW, next.halfW) + 0.65;
+        const aStart = normAngle2Pi(Math.atan2(pPlusZ - jz, pPlusX - jx));
+        const sweep = normAngle2Pi(Math.atan2(nMinusZ - jz, nMinusX - jx) - aStart);
+        const segs = 10;
+        for (let s = 1; s < segs; s++) {
+          const a = aStart + (sweep * s) / segs;
+          curvePts.push({ x: jx + Math.cos(a) * rBack, z: jz + Math.sin(a) * rBack });
+        }
+      }
+    }
+
+    curvePts.push({ x: nMinusX, z: nMinusZ });
+
+    for (let p = 1; p < curvePts.length - 1; p++) {
+      perimeter.push(curvePts[p]);
+    }
+    filletCurves.push({
+      pts: curvePts,
+      isHighway: cur.kind === 'Highway' || next.kind === 'Highway',
+    });
+  }
+
+  return { perimeter, filletCurves };
+}
+
+function normAngle2Pi(a: number): number {
+  const tau = Math.PI * 2;
+  let r = a % tau;
+  if (r < 0) r += tau;
+  return r;
+}
+
+function angleDiffAbs(a: number, b: number): number {
+  let d = Math.abs(normAngle2Pi(a) - normAngle2Pi(b));
+  if (d > Math.PI) d = Math.PI * 2 - d;
+  return d;
+}
+
+/**
+ * Builds resolved multi-road paved junctions from `features.junctions` plus automatic
+ * client-side fallback detection from `features.roads` (for legacy checkpoints / mock mode).
+ */
+function resolveRoadJunctions(
+  features: MapFeatures,
+  bridges: readonly BridgeSpan[]
+): ResolvedJunction[] {
+  const rawList: Array<{ x: number; z: number; radius: number; arms: RoadJunctionArm[] }> = [];
+
+  if (features.junctions && features.junctions.length > 0) {
+    for (const j of features.junctions) {
+      const pavedArms = j.arms.filter((a) => a.kind !== 'DirtTrack');
+      if (pavedArms.length >= 3) {
+        rawList.push({ x: j.x, z: j.z, radius: j.radius, arms: pavedArms });
+      }
+    }
+  } else {
+    // Fallback detection: cluster shared paved road endpoints / vertices with >= 3 outgoing arms
+    const clusters: Array<{ x: number; z: number; arms: RoadJunctionArm[] }> = [];
+    const addArmAt = (vx: number, vz: number, ox: number, oz: number, halfW: number, kind: RoadKind) => {
+      const dx = ox - vx;
+      const dz = oz - vz;
+      if (Math.hypot(dx, dz) < 0.25) return;
+      const angle_rad = Math.atan2(dz, dx);
+      let c = clusters.find((cl) => Math.hypot(cl.x - vx, cl.z - vz) < 1.15);
+      if (!c) {
+        c = { x: vx, z: vz, arms: [] };
+        clusters.push(c);
+      }
+      c.arms.push({ angle_rad, half_width: halfW, kind });
+    };
+
+    for (const rd of features.roads) {
+      if (rd.kind === 'DirtTrack' || rd.points.length < 2) continue;
+      const hw = rd.width * 0.5;
+      for (let i = 0; i < rd.points.length; i++) {
+        const [px, pz] = rd.points[i];
+        if (i > 0) addArmAt(px, pz, rd.points[i - 1][0], rd.points[i - 1][1], hw, rd.kind);
+        if (i + 1 < rd.points.length) {
+          addArmAt(px, pz, rd.points[i + 1][0], rd.points[i + 1][1], hw, rd.kind);
+        }
+      }
+    }
+    for (const c of clusters) {
+      if (c.arms.length >= 3) {
+        const maxHw = Math.max(2.2, ...c.arms.map((a) => a.half_width));
+        rawList.push({ x: c.x, z: c.z, radius: maxHw + 1.6, arms: c.arms });
+      }
+    }
+  }
+
+  const resolved: ResolvedJunction[] = [];
+  for (const raw of rawList) {
+    if (isPointInAnyBridge(raw.x, raw.z, bridges, 1.0, 0.85, true)) continue;
+
+    // Normalize & deduplicate arms within ~10 deg
+    const sorted = raw.arms
+      .map((a) => ({
+        angle: normAngle2Pi(a.angle_rad),
+        halfW: Math.max(1.2, a.half_width),
+        kind: a.kind,
+        trimDist: Math.max(raw.radius || 3.4, a.half_width + 1.35),
+      }))
+      .sort((a, b) => a.angle - b.angle);
+
+    const arms: ResolvedJunctionArm[] = [];
+    for (const arm of sorted) {
+      const dup = arms.find((e) => angleDiffAbs(e.angle, arm.angle) < 0.17);
+      if (dup) {
+        if (arm.halfW > dup.halfW) {
+          dup.halfW = arm.halfW;
+          dup.kind = arm.kind;
+        }
+      } else {
+        arms.push(arm);
+      }
+    }
+    if (arms.length < 3) continue;
+
+    // Compute exact per-arm trimDist from adjacent-arm outer-edge intersection + smooth fillet setback
+    const n = arms.length;
+    for (let k = 0; k < n; k++) {
+      const cur = arms[k];
+      const next = arms[(k + 1) % n];
+      const dTheta = normAngle2Pi(next.angle - cur.angle);
+      if (dTheta > 0.22 && dTheta < Math.PI - 0.14) {
+        const sinT = Math.sin(dTheta);
+        const cosT = Math.cos(dTheta);
+        const tCur = (cur.halfW * cosT + next.halfW) / sinT;
+        const tNext = (next.halfW * cosT + cur.halfW) / sinT;
+        // Larger setback on 90° corners for generous curb return; compact smooth gore nose on 45° forks
+        const filletSetback = dTheta < 1.1 ? 1.35 : 1.75;
+        const maxTrim = Math.max(11.5, (cur.halfW + next.halfW) * 2.2 + 2.0);
+        cur.trimDist = Math.max(cur.trimDist, Math.min(maxTrim, tCur + filletSetback));
+        next.trimDist = Math.max(next.trimDist, Math.min(maxTrim, tNext + filletSetback));
+      } else {
+        const baseD = Math.max(cur.halfW, next.halfW) + 1.45;
+        cur.trimDist = Math.max(cur.trimDist, baseD);
+        next.trimDist = Math.max(next.trimDist, baseD);
+      }
+    }
+
+    const geom = buildJunctionPerimeterAndFillets(raw.x, raw.z, arms);
+    resolved.push({
+      x: raw.x,
+      z: raw.z,
+      radius: Math.max(raw.radius || 3.4, ...arms.map((a) => a.trimDist)),
+      arms,
+      perimeter: geom.perimeter,
+      filletCurves: geom.filletCurves,
+    });
+  }
+
+  return resolved;
+}
+
+function findMatchingJunctionArm(
+  j: ResolvedJunction,
+  dirX: number,
+  dirZ: number
+): ResolvedJunctionArm | null {
+  const ang = normAngle2Pi(Math.atan2(dirZ, dirX));
+  let best: ResolvedJunctionArm | null = null;
+  let bestDiff = 0.42; // ~24 deg tolerance
+  for (const arm of j.arms) {
+    const diff = angleDiffAbs(arm.angle, ang);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = arm;
+    }
+  }
+  return best;
+}
+
+function trimPolylineStart(pts: [number, number][], trimLen: number): [number, number][] {
+  if (pts.length < 2 || trimLen <= 0.01) return pts;
+  let rem = trimLen;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [ax, az] = pts[i];
+    const [bx, bz] = pts[i + 1];
+    const seg = Math.hypot(bx - ax, bz - az);
+    if (seg < 1e-4) continue;
+    if (rem < seg - 0.05) {
+      const t = rem / seg;
+      return [[ax + (bx - ax) * t, az + (bz - az) * t], ...pts.slice(i + 1)];
+    }
+    rem -= seg;
+  }
+  return [];
+}
+
+function trimPolylineEnd(pts: [number, number][], trimLen: number): [number, number][] {
+  if (pts.length < 2 || trimLen <= 0.01) return pts;
+  const rev = [...pts].reverse();
+  const trimmed = trimPolylineStart(rev, trimLen);
+  return trimmed.reverse();
+}
+
+/**
+ * Splits & trims every paved road polyline cleanly at resolved junction arm mouths so road ribbons,
+ * curbs, shoulders, and centerlines weld flush to the junction perimeter with zero overlap!
+ */
+function trimRoadsAtJunctions(
+  roads: readonly RoadPolyline[],
+  junctions: readonly ResolvedJunction[]
+): RoadPolyline[] {
+  if (junctions.length === 0) return [...roads];
+  const out: RoadPolyline[] = [];
+
+  for (const rd of roads) {
+    if (rd.kind === 'DirtTrack' || rd.points.length < 2) {
+      out.push(rd);
+      continue;
+    }
+
+    // First split polyline at any interior vertex or segment interior passing directly through a junction
+    const chunks: [number, number][][] = [];
+    let cur: [number, number][] = [rd.points[0]];
+
+    for (let i = 0; i < rd.points.length - 1; i++) {
+      const [ax, az] = rd.points[i];
+      const [bx, bz] = rd.points[i + 1];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len2 = dx * dx + dz * dz;
+      const len = Math.sqrt(len2);
+
+      // Find any junctions lying strictly inside this segment (t in (0.01, 0.99))
+      const splits: Array<{ t: number; x: number; z: number }> = [];
+      if (len > 0.5) {
+        for (const j of junctions) {
+          const t = ((j.x - ax) * dx + (j.z - az) * dz) / len2;
+          if (t > 0.01 && t < 0.99) {
+            const px = ax + dx * t;
+            const pz = az + dz * t;
+            if (Math.hypot(j.x - px, j.z - pz) < 0.85) {
+              splits.push({ t, x: j.x, z: j.z });
+            }
+          }
+        }
+      }
+      splits.sort((a, b) => a.t - b.t);
+
+      for (const sp of splits) {
+        cur.push([sp.x, sp.z]);
+        if (cur.length >= 2) chunks.push(cur);
+        cur = [[sp.x, sp.z]];
+      }
+
+      cur.push([bx, bz]);
+      // If bx, bz itself is an interior vertex sitting on a junction, split here too
+      if (i + 1 < rd.points.length - 1) {
+        const hitJ = junctions.find((j) => Math.hypot(j.x - bx, j.z - bz) < 0.9);
+        if (hitJ) {
+          if (cur.length >= 2) chunks.push(cur);
+          cur = [[bx, bz]];
+        }
+      }
+    }
+    if (cur.length >= 2) chunks.push(cur);
+
+    // Trim each chunk's start and end cleanly to the exact armTrimDist of any junction it touches
+    let crosswalksAttached = false;
+    for (let c of chunks) {
+      if (c.length < 2) continue;
+      // Start endpoint
+      const sJ = junctions.find((j) => Math.hypot(j.x - c[0][0], j.z - c[0][1]) < 0.95);
+      if (sJ) {
+        const arm = findMatchingJunctionArm(sJ, c[1][0] - c[0][0], c[1][1] - c[0][1]);
+        if (arm) {
+          // Account for slight offset if endpoint isn't exactly at (sJ.x, sJ.z)
+          const off = Math.hypot(c[0][0] - sJ.x, c[0][1] - sJ.z);
+          c = trimPolylineStart(c, Math.max(0, arm.trimDist - off));
+        }
+      }
+      if (c.length < 2) continue;
+      // End endpoint
+      const last = c.length - 1;
+      const eJ = junctions.find((j) => Math.hypot(j.x - c[last][0], j.z - c[last][1]) < 0.95);
+      if (eJ) {
+        const arm = findMatchingJunctionArm(
+          eJ,
+          c[last - 1][0] - c[last][0],
+          c[last - 1][1] - c[last][1]
+        );
+        if (arm) {
+          const off = Math.hypot(c[last][0] - eJ.x, c[last][1] - eJ.z);
+          c = trimPolylineEnd(c, Math.max(0, arm.trimDist - off));
+        }
+      }
+      if (c.length >= 2) {
+        out.push({
+          kind: rd.kind,
+          width: rd.width,
+          points: c,
+          crosswalks: crosswalksAttached ? [] : rd.crosswalks,
+        });
+        crosswalksAttached = true;
+      }
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Renders one unified, continuous asphalt junction hub with smooth tangential outer curb fillets
+ * and highway shoulder edge lines (zero overlapping blunt road ends, zero interior curb crossings!).
+ */
+function appendRoadJunction(
+  j: ResolvedJunction,
+  allRoads: readonly RoadPolyline[],
+  mapWidth: number,
+  mapHeight: number,
+  heights: Float32Array,
+  riverSdf: Float32Array,
+  asphaltBuilder: MeshBuilder,
+  curbBuilder: MeshBuilder,
+  markingBuilder: MeshBuilder
+): void {
+  const n = j.arms.length;
+  if (n < 3) return;
+
+  const roadLift = 0.135;
+  const curbH = 0.075;
+  const skirtDrop = 0.16;
+  const markLift = 0.022;
+  const isHighwayHub = j.arms.some((a) => a.kind === 'Highway');
+  const maxArmHalfW = Math.max(...j.arms.map((a) => a.halfW));
+  const curbW = isHighwayHub ? (maxArmHalfW >= 2.75 ? 0.38 : 0.34) : (maxArmHalfW >= 2.1 ? 0.32 : 0.28);
+  const uvScale = 0.2;
+
+  const cyCenter = sampleRoadSurfaceY(j.x, j.z, mapWidth, mapHeight, heights, riverSdf) + roadLift;
+  const perimeter = j.perimeter;
+  const filletCurves = j.filletCurves;
+
+  // 1. Unified seamless asphalt hub fan from (j.x, j.z) to every perimeter edge
+  const pCount = perimeter.length;
+  for (let i = 0; i < pCount; i++) {
+    const a = perimeter[i];
+    const b = perimeter[(i + 1) % pCount];
+    const ay = sampleRoadSurfaceY(a.x, a.z, mapWidth, mapHeight, heights, riverSdf) + roadLift;
+    const by = sampleRoadSurfaceY(b.x, b.z, mapWidth, mapHeight, heights, riverSdf) + roadLift;
+    pushTri(
+      asphaltBuilder,
+      j.x, cyCenter, j.z, 0.5, 0.5,
+      a.x, ay, a.z, 0.5 + (a.x - j.x) * uvScale, 0.5 + (a.z - j.z) * uvScale,
+      b.x, by, b.z, 0.5 + (b.x - j.x) * uvScale, 0.5 + (b.z - j.z) * uvScale,
+      1, 1, 1
+    );
+    // Ensure upward normal regardless of winding
+    const lastIdx = asphaltBuilder.normals.length - 2;
+    if (asphaltBuilder.normals[lastIdx] < 0) {
+      // Swap last two vertices so +Y normal faces up cleanly
+      const pi = asphaltBuilder.positions.length;
+      for (let k = 0; k < 3; k++) {
+        const tmp = asphaltBuilder.positions[pi - 6 + k];
+        asphaltBuilder.positions[pi - 6 + k] = asphaltBuilder.positions[pi - 3 + k];
+        asphaltBuilder.positions[pi - 3 + k] = tmp;
+      }
+      const ui = asphaltBuilder.uvs.length;
+      for (let k = 0; k < 2; k++) {
+        const tmp = asphaltBuilder.uvs[ui - 4 + k];
+        asphaltBuilder.uvs[ui - 4 + k] = asphaltBuilder.uvs[ui - 2 + k];
+        asphaltBuilder.uvs[ui - 2 + k] = tmp;
+      }
+      for (let v = 0; v < 3; v++) {
+        asphaltBuilder.normals[asphaltBuilder.normals.length - 9 + v * 3] *= -1;
+        asphaltBuilder.normals[asphaltBuilder.normals.length - 8 + v * 3] *= -1;
+        asphaltBuilder.normals[asphaltBuilder.normals.length - 7 + v * 3] *= -1;
+      }
+    }
+  }
+
+  // 2. Smooth raised concrete outer curbs & subtle highway shoulder edge lines along ONLY outer fillets
+  for (const fc of filletCurves) {
+    const pts = fc.pts;
+    const m = pts.length;
+    if (m < 2) continue;
+
+    // Precompute smooth vertex outward normals (away from junction asphalt)
+    const outX = new Float32Array(m);
+    const outZ = new Float32Array(m);
+    const dist = new Float32Array(m);
+    for (let i = 0; i < m; i++) {
+      if (i > 0) dist[i] = dist[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+      let nx = 0;
+      let nz = 0;
+      if (i > 0) {
+        const ex = pts[i].x - pts[i - 1].x;
+        const ez = pts[i].z - pts[i - 1].z;
+        const l = Math.hypot(ex, ez) || 1;
+        nx += ez / l;
+        nz += -ex / l;
+      }
+      if (i + 1 < m) {
+        const ex = pts[i + 1].x - pts[i].x;
+        const ez = pts[i + 1].z - pts[i].z;
+        const l = Math.hypot(ex, ez) || 1;
+        nx += ez / l;
+        nz += -ex / l;
+      }
+      const nl = Math.hypot(nx, nz) || 1;
+      outX[i] = nx / nl;
+      outZ[i] = nz / nl;
+    }
+
+    for (let i = 0; i < m - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+      if (segLen < 0.02) continue;
+      const midX = (a.x + b.x) * 0.5 + ((outX[i] + outX[i + 1]) * 0.5) * (curbW * 0.5);
+      const midZ = (a.z + b.z) * 0.5 + ((outZ[i] + outZ[i + 1]) * 0.5) * (curbW * 0.5);
+      if (isPointNearDirtTrack(midX, midZ, allRoads, 0.2)) continue;
+
+      const ay = sampleRoadSurfaceY(a.x, a.z, mapWidth, mapHeight, heights, riverSdf) + roadLift;
+      const by = sampleRoadSurfaceY(b.x, b.z, mapWidth, mapHeight, heights, riverSdf) + roadLift;
+      const caX = a.x + outX[i] * curbW;
+      const caZ = a.z + outZ[i] * curbW;
+      const cbX = b.x + outX[i + 1] * curbW;
+      const cbZ = b.z + outZ[i + 1] * curbW;
+      const v0 = dist[i] * 0.18;
+      const v1 = dist[i + 1] * 0.18;
+
+      // Guard against tight gore inner fold-back
+      const dirDot = (cbX - caX) * (b.x - a.x) + (cbZ - caZ) * (b.z - a.z);
+      if (dirDot > 0.0005) {
+        // Curb top (+Y)
+        pushQuad(
+          curbBuilder,
+          caX, ay + curbH, caZ, 0, v0,
+          a.x, ay + curbH, a.z, 0.12, v0,
+          b.x, by + curbH, b.z, 0.12, v1,
+          cbX, by + curbH, cbZ, 0, v1,
+          0.78, 0.77, 0.74
+        );
+        // Curb outer vertical face
+        pushQuad(
+          curbBuilder,
+          caX, ay - skirtDrop, caZ, 0, v0,
+          cbX, by - skirtDrop, cbZ, 0, v1,
+          cbX, by + curbH, cbZ, 0.1, v1,
+          caX, ay + curbH, caZ, 0.1, v0,
+          0.56, 0.55, 0.52, 1, 1, 1, 1,
+          (outX[i] + outX[i + 1]) * 0.5, 0, (outZ[i] + outZ[i + 1]) * 0.5
+        );
+      }
+
+      // Subtle continuous pale-white highway edge line wrapping smoothly around outer curb fillet
+      if (fc.isHighway) {
+        const inset = 0.22;
+        const lineHalf = 0.045;
+        const iaX = a.x - outX[i] * (inset - lineHalf);
+        const iaZ = a.z - outZ[i] * (inset - lineHalf);
+        const oaX = a.x - outX[i] * (inset + lineHalf);
+        const oaZ = a.z - outZ[i] * (inset + lineHalf);
+        const ibX = b.x - outX[i + 1] * (inset - lineHalf);
+        const ibZ = b.z - outZ[i + 1] * (inset - lineHalf);
+        const obX = b.x - outX[i + 1] * (inset + lineHalf);
+        const obZ = b.z - outZ[i + 1] * (inset + lineHalf);
+        pushQuad(
+          markingBuilder,
+          iaX, ay + markLift, iaZ, 0, 0,
+          oaX, ay + markLift, oaZ, 1, 0,
+          obX, by + markLift, obZ, 1, 1,
+          ibX, by + markLift, ibZ, 0, 1,
+          0.78, 0.79, 0.8
+        );
+      }
+    }
+  }
+}
+
+export interface VisualSurfaceSample {
+  y: number;
+  /** Non-null when `(x, z)` lies on a bridge deck/ramp: remaining distance to the nearest parapet edge. */
+  bridgeEdgeClearance: number | null;
+}
+
+/**
+ * Samples the exact rendered surface elevation at world `(x, z)` matching `buildRoadBridgeVisuals`
+ * (including terrain heightfield, urban plazas + perimeter curbs, paved roads + curbs + junctions,
+ * dirt tracks, and true 3D bridge decks & sloped approach ramps).
+ *
+ * Returns `null` strictly over open river water (off bridges) so scorch decals never float on water.
+ */
+export function sampleVisualSurfaceInfo(
+  x: number,
+  z: number,
+  mapWidth: number,
+  mapHeight: number,
+  heights: Float32Array,
+  riverSdf: Float32Array | null,
+  terrainTypes: Uint8Array,
+  features: MapFeatures | null
+): VisualSurfaceSample | null {
+  const sampleRoadY = (px: number, pz: number): number => {
+    const h = sampleTerrainSafe(px, pz, mapWidth, mapHeight, heights);
+    if (!riverSdf) return h;
+    const sdf = sampleTerrainSafe(px, pz, mapWidth, mapHeight, riverSdf);
+    return Math.max(sdf < 0.4 ? WATER_LEVEL_Y + 0.55 : h, h);
+  };
+
+  // 1. Check 3D bridges & sloped approach ramps first (matches `appendBridge3D` 1:1!)
+  if (features && features.bridges.length > 0) {
+    for (let i = 0; i < features.bridges.length; i++) {
+      const br = features.bridges[i];
+      const dx = br.x1 - br.x0;
+      const dz = br.z1 - br.z0;
+      const spanLen = Math.hypot(dx, dz);
+      if (spanLen < 0.5) continue;
+      const ux = dx / spanLen;
+      const uz = dz / spanLen;
+      const rampLen = bridgeRampLen(br);
+      const along = (x - br.x0) * ux + (z - br.z0) * uz;
+      if (along < -rampLen - 0.22 || along > spanLen + rampLen + 0.22) continue;
+
+      const halfW = br.width * 0.5;
+      const startToeX = br.x0 - ux * rampLen;
+      const startToeZ = br.z0 - uz * rampLen;
+      const endToeX = br.x1 + ux * rampLen;
+      const endToeZ = br.z1 + uz * rampLen;
+
+      let localHalfW = halfW;
+      if (along < 0) {
+        const startSpec = findApproachingRoadSpec(startToeX, startToeZ, features.roads, halfW);
+        const t = Math.max(0, Math.min(1, (along + rampLen) / rampLen));
+        localHalfW = startSpec.halfW + (halfW - startSpec.halfW) * t;
+      } else if (along > spanLen) {
+        const endSpec = findApproachingRoadSpec(endToeX, endToeZ, features.roads, halfW);
+        const t = Math.max(0, Math.min(1, (along - spanLen) / rampLen));
+        localHalfW = halfW + (endSpec.halfW - halfW) * t;
+      }
+
+      const across = Math.abs(-(x - br.x0) * uz + (z - br.z0) * ux);
+      if (across <= localHalfW + 0.08) {
+        const deckY = br.deck_height + 0.08;
+        let y: number;
+        if (along < 0) {
+          const startGroundY = sampleRoadY(startToeX, startToeZ) + 0.135;
+          const t = Math.max(0, Math.min(1, (along + rampLen) / rampLen));
+          y = startGroundY + (deckY - startGroundY) * t;
+        } else if (along > spanLen) {
+          const endGroundY = sampleRoadY(endToeX, endToeZ) + 0.135;
+          const t = Math.max(0, Math.min(1, (along - spanLen) / rampLen));
+          y = deckY + (endGroundY - deckY) * t;
+        } else {
+          y = deckY;
+        }
+        return {
+          y,
+          bridgeEdgeClearance: Math.max(0, localHalfW - across),
+        };
+      }
+    }
+  }
+
+  // 2. Reject open river water (not on a bridge deck/ramp)
+  const ix = Math.max(0, Math.min(mapWidth - 1, x | 0));
+  const iz = Math.max(0, Math.min(mapHeight - 1, z | 0));
+  const cell = terrainTypes[iz * mapWidth + ix] as TerrainKind;
+  const sdf = riverSdf ? sampleTerrainSafe(x, z, mapWidth, mapHeight, riverSdf) : cell === TerrainKind.Water ? -1.0 : 1.0;
+  if (cell === TerrainKind.Water || sdf < 0.05) {
+    return null;
+  }
+
+  // 3. Base sculpted terrain height
+  const baseH = Math.max(WATER_LEVEL_Y + 0.04, sampleTerrainSafe(x, z, mapWidth, mapHeight, heights));
+  let surfaceY = baseH;
+
+  if (features) {
+    // 4. Urban concrete flagstone plazas (+0.075 interior, +0.105 beveled curb rim)
+    const minPlazaY = WATER_LEVEL_Y + 0.25;
+    for (let i = 0; i < features.plazas.length; i++) {
+      const plaza = features.plazas[i];
+      const dx = x - plaza.x;
+      const dz = z - plaza.z;
+      const cos = Math.cos(plaza.angle_rad);
+      const sin = Math.sin(plaza.angle_rad);
+      const lx = dx * cos + dz * sin;
+      const lz = -dx * sin + dz * cos;
+      const ax = Math.abs(lx);
+      const az = Math.abs(lz);
+      if (ax <= plaza.half_x + 0.38 && az <= plaza.half_z + 0.38) {
+        const onCurb =
+          (ax > plaza.half_x || az > plaza.half_z) &&
+          !isPointInOtherPavedRoad(x, z, -1, features.roads, 0.06);
+        const plazaY = Math.max(minPlazaY, baseH) + (onCurb ? 0.198 : 0.075);
+        if (plazaY > surfaceY) surfaceY = plazaY;
+      }
+    }
+
+    // 5. Paved roads (+0.135 asphalt, +0.21 side curb) & Dirt tracks (+0.065)
+    const roadAabbs = getRoadAabbs(features.roads);
+    for (let r = 0; r < features.roads.length; r++) {
+      const rd = features.roads[r];
+      const pts = rd.points;
+      if (pts.length < 2) continue;
+      const halfW = rd.width * 0.5;
+      const isDirt = rd.kind === 'DirtTrack';
+      const isHighway = rd.kind === 'Highway';
+      const curbW = isDirt
+        ? 0
+        : isHighway
+          ? rd.width >= 5.5
+            ? 0.38
+            : 0.34
+          : rd.width >= 4.2
+            ? 0.32
+            : 0.28;
+      const maxCheckDist = isDirt ? halfW + 0.55 : halfW + curbW + 0.05;
+      const o = r * 4;
+      if (
+        x < roadAabbs[o] - maxCheckDist ||
+        x > roadAabbs[o + 1] + maxCheckDist ||
+        z < roadAabbs[o + 2] - maxCheckDist ||
+        z > roadAabbs[o + 3] + maxCheckDist
+      ) {
+        continue;
+      }
+
+      let minDist = Infinity;
+      for (let s = 0; s < pts.length - 1; s++) {
+        const [ax, az] = pts[s];
+        const [bx, bz] = pts[s + 1];
+        const sdx = bx - ax;
+        const sdz = bz - az;
+        const len2 = sdx * sdx + sdz * sdz;
+        if (len2 < 1e-6) continue;
+        const t = Math.max(0, Math.min(1, ((x - ax) * sdx + (z - az) * sdz) / len2));
+        const d = Math.hypot(x - (ax + sdx * t), z - (az + sdz * t));
+        if (d < minDist) minDist = d;
+      }
+      if (minDist <= maxCheckDist) {
+        const roadBaseY = sampleRoadY(x, z);
+        if (isDirt) {
+          const dirtY = roadBaseY + 0.065;
+          if (dirtY > surfaceY) surfaceY = dirtY;
+        } else if (minDist <= halfW + 0.02) {
+          const roadY = roadBaseY + 0.135;
+          if (roadY > surfaceY) surfaceY = roadY;
+        } else if (
+          !isPointInOtherPavedRoad(x, z, r, features.roads, 0.24) &&
+          !isPointNearDirtTrack(x, z, features.roads, 0.18)
+        ) {
+          // Only raise for side curb if not inside an intersecting paved road or dirt curb-cut
+          const curbY = roadBaseY + 0.135 + 0.075;
+          if (curbY > surfaceY) surfaceY = curbY;
+        }
+      }
+    }
+
+    // 6. Multi-road paved junctions
+    for (let j = 0; j < features.junctions.length; j++) {
+      const junc = features.junctions[j];
+      if (Math.hypot(x - junc.x, z - junc.z) <= junc.radius + 0.35) {
+        const jY = sampleRoadY(x, z) + 0.135;
+        if (jY > surfaceY) surfaceY = jY;
+      }
+    }
+  }
+
+  // Fallback for Road / Bridge cells in mock/legacy modes lacking vector MapFeatures
+  if (cell === TerrainKind.Road) {
+    const fallbackRoadY = baseH + 0.135;
+    if (fallbackRoadY > surfaceY) surfaceY = fallbackRoadY;
+  } else if (cell === TerrainKind.Bridge) {
+    const fallbackBridgeY = Math.max(baseH + 0.135, 1.98);
+    if (fallbackBridgeY > surfaceY) surfaceY = fallbackBridgeY;
+  }
+
+  return { y: surfaceY, bridgeEdgeClearance: null };
+}
+
 export interface RoadBridgeVisuals {
   group: THREE.Group;
   dispose: () => void;
@@ -1497,25 +2685,44 @@ export function buildRoadBridgeVisuals(
   const masonryBuilder = createBuilder();
   const railBuilder = createBuilder();
 
-  // 1. Urban concrete flagstone plazas (curbs clipped cleanly against roads & bridges/ramps!)
+  // 1. Resolve multi-road asphalt junctions first so urban plaza curbs & road ribbons clip cleanly
+  const resolvedJunctions = resolveRoadJunctions(features, features.bridges);
+  const trimmedRoads = trimRoadsAtJunctions(features.roads, resolvedJunctions);
+
+  // 2. Urban concrete flagstone plazas (curbs connect flush to road, junction & flared bridge curbs!)
   for (let i = 0; i < features.plazas.length; i++) {
     appendUrbanPlaza(
       features.plazas[i],
       features.roads,
       features.bridges,
+      resolvedJunctions,
       mapWidth,
       mapHeight,
       heights,
+      riverSdf,
       plazaBuilder,
       curbBuilder
     );
   }
 
-  // 2. Vector roads (Highway, UrbanStreet, DirtTrack)
-  for (let i = 0; i < features.roads.length; i++) {
+  for (let i = 0; i < resolvedJunctions.length; i++) {
+    appendRoadJunction(
+      resolvedJunctions[i],
+      trimmedRoads,
+      mapWidth,
+      mapHeight,
+      heights,
+      riverSdf,
+      asphaltBuilder,
+      curbBuilder,
+      markingBuilder
+    );
+  }
+
+  for (let i = 0; i < trimmedRoads.length; i++) {
     appendRoadPolyline(
       i,
-      features.roads,
+      trimmedRoads,
       features.bridges,
       mapWidth,
       mapHeight,
@@ -1577,15 +2784,13 @@ export function buildRoadBridgeVisuals(
     group.add(mesh);
   };
 
-  // Plazas (weathered concrete flagstones + subtle normal relief)
+  // Plazas (weathered concrete flagstones + subtle normal relief; matte Lambert avoids GGX cost)
   addMesh(
     plazaBuilder,
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshLambertMaterial({
       map: textures.plazaAlbedo,
       normalMap: textures.plazaNormal,
       normalScale: new THREE.Vector2(0.55, 0.55),
-      roughness: 0.88,
-      metalness: 0.04,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -1598,14 +2803,12 @@ export function buildRoadBridgeVisuals(
   // Feathered country dirt tracks (renderOrder 4 so dusty gravel apron feathers smoothly onto highway shoulder!)
   addMesh(
     dirtBuilder,
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshLambertMaterial({
       map: textures.dirtAlbedo,
       normalMap: textures.dirtNormal,
       normalScale: new THREE.Vector2(0.65, 0.65),
       vertexColors: true,
       transparent: true,
-      roughness: 0.94,
-      metalness: 0.0,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -3,
@@ -1620,18 +2823,16 @@ export function buildRoadBridgeVisuals(
   // Paved Asphalt Roads & Bridge Decks
   addMesh(
     asphaltBuilder,
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshLambertMaterial({
       map: textures.asphaltAlbedo,
       normalMap: textures.asphaltNormal,
       normalScale: new THREE.Vector2(0.55, 0.55),
       vertexColors: true,
-      roughness: 0.82,
-      metalness: 0.06,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     }),
-    true,
+    false,
     true,
     3
   );
@@ -1639,10 +2840,8 @@ export function buildRoadBridgeVisuals(
   // Road Curbs, Plaza Edges, Seawall Coping & Bridge Parapets
   addMesh(
     curbBuilder,
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshLambertMaterial({
       vertexColors: true,
-      roughness: 0.84,
-      metalness: 0.05,
     }),
     true,
     true,
@@ -1652,13 +2851,11 @@ export function buildRoadBridgeVisuals(
   // Cut-Stone Ashlar Masonry Seawalls & Bridge Abutments/Piers
   addMesh(
     masonryBuilder,
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshLambertMaterial({
       map: textures.seawallAlbedo,
       normalMap: textures.seawallNormal,
       normalScale: new THREE.Vector2(0.85, 0.85),
       vertexColors: true,
-      roughness: 0.86,
-      metalness: 0.04,
     }),
     true,
     true,

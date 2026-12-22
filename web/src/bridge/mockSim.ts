@@ -144,6 +144,7 @@ export class MockTypedArraySim {
       biome: 'Temperate',
       rivers: [{ points: riverPts }],
       roads,
+      junctions: [],
       bridges,
       plazas: [
         { x: 128, z: this.riverCenterZ(128) - 18, half_x: 12, half_z: 8, angle_rad: 0 },

@@ -9,7 +9,11 @@ pub mod server;
 pub mod sim_adapter;
 
 pub use replay::{
-    ReplayCheckpointEntry, ReplayCommandEntry, ReplayError, ReplayHeader, ReplayMatchEnded,
-    ReplayReader, ReplayRecorder, ReplaySummary, REPLAY_MAGIC,
+    verify_bug_report_bundle, BugReportVerification, ReplayCheckpointEntry, ReplayCommandEntry,
+    ReplayError, ReplayHeader, ReplayMatchEnded, ReplayReader, ReplayRecorder, ReplaySummary,
+    REPLAY_MAGIC,
 };
-pub use server::{GameServer, ServerConfig, ServerHandle, ServerMetrics, ServerShutdownReport};
+pub use server::{
+    load_tls_acceptor, GameServer, ServerConfig, ServerHandle, ServerMetrics, ServerShutdownReport,
+    TlsConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES,
+};

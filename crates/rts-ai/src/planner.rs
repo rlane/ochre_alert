@@ -46,19 +46,10 @@ pub fn desired_next_building(
     }
 
     let has_many_allies = obs.ally_units.len() + obs.ally_buildings.len() >= 3;
-    // In large team games, balance opening roles per team (~37.5% Barracks, ~37.5% Factory, ~25% Helipad)
-    // using the per-team slot index so 2-team (16v16) and 4-team (8v8v8v8 / 4v4v4v4) teams stay symmetric.
-    let role_slot = (obs.player_id / obs.team_count.max(1)) % 8;
-    let fast_factory_role = has_many_allies && allow_full_tech && matches!(role_slot, 1 | 4 | 7);
-    let fast_helipad_role = has_many_allies && allow_full_tech && matches!(role_slot, 2 | 5);
 
-    // 1. Opening structure: standard Barracks first, with team-role Factory/Helipad specialists in large team games
-    if fast_factory_role && factories == 0 {
-        return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
-    }
-    if fast_helipad_role && helipads == 0 {
-        return Some((BuildingKind::Helipad, BuildingKind::Helipad.credit_cost() as f32));
-    }
+    // 1. Opening structure: EVERY player opens Barracks first (immediately affordable with starting
+    //    credits so large 8v8v8v8 / 16v16 teams never sit idle waiting 50-70s for T2 credits).
+    //    Team T2 specialization (Factory vs Helipad) naturally balances via `focus` once Barracks is up.
     if barracks == 0 {
         return Some((BuildingKind::Barracks, BuildingKind::Barracks.credit_cost() as f32));
     }
@@ -146,15 +137,24 @@ pub fn desired_next_building(
     None
 }
 
-/// Checks if a building footprint centered at `(cx, cz)` is clear of impassable terrain
-/// and all currently observed buildings (plus a 2-tile egress buffer so tanks don't get stuck!).
+/// Minimum Chebyshev tile clearance from any `TerrainCell::Forest` tile (matches `rts-sim`).
+pub const AI_BUILDING_FOREST_CLEARANCE_TILES: i32 = 4;
+
+/// Minimum edge-to-edge Chebyshev gap (tiles) between same-team production buildings
+/// (matches `rts-sim`'s `6.0`-tile keep-out plus `0.55`-tile rounding safety margin).
+pub const AI_SAME_TEAM_BUILDING_KEEPOUT_TILES: f32 = 6.55;
+
+/// Checks if a building footprint centered at `(cx, cz)` is clear of impassable terrain,
+/// respects the `4`-tile forest clearance, respects the `6`-tile edge-to-edge same-team
+/// production building keep-out, and maintains `other_spacing` clearance from other buildings.
 ///
-/// Strictly uses only static terrain cells (`Open | Road`) + FoW-visible buildings (no maphack!).
-pub fn is_valid_build_site(
+/// Strictly uses only static terrain cells + FoW-visible buildings (no maphack!).
+pub fn is_valid_build_site_with_spacing(
     obs: &BotObservation<'_>,
     kind: BuildingKind,
     cx: f32,
     cz: f32,
+    other_spacing: f32,
 ) -> bool {
     let (fx, fz) = kind.footprint();
     let half_x = (fx as i32) / 2;
@@ -164,33 +164,78 @@ pub fn is_valid_build_site(
     let w = obs.map_width as i32;
     let h = obs.map_height as i32;
 
-    // Match `TerrainGrid::can_place_building` bounds + check Open/Road cells
+    // Match `TerrainGrid::can_place_building` bounds + check Open cells & river SDF
     let span_x = (fx as i32 - half_x - 1).max(half_x);
     let span_z = (fz as i32 - half_z - 1).max(half_z);
-    for dz in -half_z..=span_z {
-        let iz = bz + dz;
-        if iz < 5 || iz >= h - 5 {
-            return false;
-        }
-        for dx in -half_x..=span_x {
-            let ix = bx + dx;
-            if ix < 5 || ix >= w - 5 {
+    let min_x = bx - half_x;
+    let max_x = bx + span_x;
+    let min_z = bz - half_z;
+    let max_z = bz + span_z;
+
+    if min_x < 5 || max_x >= w - 5 || min_z < 5 || max_z >= h - 5 {
+        return false;
+    }
+
+    let sdf_ok = obs.terrain.river_sdf.len() == obs.terrain.cells.len();
+    for iz in min_z..=max_z {
+        for ix in min_x..=max_x {
+            let ux = ix as u32;
+            let uz = iz as u32;
+            if obs.terrain.cell_at(ux, uz) != TerrainCell::Open {
                 return false;
             }
-            let cell = obs.terrain.cell_at(ix as u32, iz as u32);
-            if !matches!(cell, TerrainCell::Open | TerrainCell::Road) {
+            if sdf_ok && obs.terrain.river_sdf[obs.terrain.index(ux, uz)] < 0.75 {
                 return false;
             }
         }
     }
 
-    // Check clearance against all visible buildings (own, ally, enemy, civilian)
-    // with extra 2.5-tile spacing so units can always exit and maneuver cleanly.
+    // 4-tile Chebyshev forest clearance around the entire footprint
+    let f_min_x = (min_x - AI_BUILDING_FOREST_CLEARANCE_TILES).max(0);
+    let f_max_x = (max_x + AI_BUILDING_FOREST_CLEARANCE_TILES).min(w - 1);
+    let f_min_z = (min_z - AI_BUILDING_FOREST_CLEARANCE_TILES).max(0);
+    let f_max_z = (max_z + AI_BUILDING_FOREST_CLEARANCE_TILES).min(h - 1);
+    for iz in f_min_z..=f_max_z {
+        for ix in f_min_x..=f_max_x {
+            if obs.terrain.cell_at(ix as u32, iz as u32) == TerrainCell::Forest {
+                return false;
+            }
+        }
+    }
+
+    // Check 6-tile edge-to-edge Chebyshev keep-out against same-team production buildings,
+    // and normal egress clearance against enemy/civilian/OilDerrick structures.
+    let hx_a = (fx as f32) * 0.5;
+    let hz_a = (fz as f32) * 0.5;
     let my_rad = (fx.max(fz) as f32) * 0.5;
-    let check_list = |list: &[ObservedBuilding]| -> bool {
+
+    let check_friendly = |list: &[ObservedBuilding]| -> bool {
+        for b in list {
+            if b.kind.is_production() {
+                let hx_b = (b.footprint_x as f32) * 0.5;
+                let hz_b = (b.footprint_z as f32) * 0.5;
+                let gap_x = (b.x - cx).abs() - (hx_a + hx_b);
+                let gap_z = (b.z - cz).abs() - (hz_a + hz_b);
+                if gap_x.max(gap_z) < AI_SAME_TEAM_BUILDING_KEEPOUT_TILES {
+                    return false;
+                }
+            } else {
+                let b_rad = (b.footprint_x.max(b.footprint_z) as f32) * 0.5;
+                let min_dist = my_rad + b_rad + other_spacing;
+                let dx = b.x - cx;
+                let dz = b.z - cz;
+                if dx * dx + dz * dz < min_dist * min_dist {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+
+    let check_other = |list: &[ObservedBuilding]| -> bool {
         for b in list {
             let b_rad = (b.footprint_x.max(b.footprint_z) as f32) * 0.5;
-            let min_dist = my_rad + b_rad + 2.5;
+            let min_dist = my_rad + b_rad + other_spacing;
             let dx = b.x - cx;
             let dz = b.z - cz;
             if dx * dx + dz * dz < min_dist * min_dist {
@@ -200,11 +245,22 @@ pub fn is_valid_build_site(
         true
     };
 
-    check_list(&obs.my_buildings)
-        && check_list(&obs.ally_buildings)
-        && check_list(&obs.enemy_buildings)
-        && check_list(&obs.civilian_buildings)
-        && check_list(&obs.oil_derricks)
+    check_friendly(&obs.my_buildings)
+        && check_friendly(&obs.ally_buildings)
+        && check_other(&obs.enemy_buildings)
+        && check_other(&obs.civilian_buildings)
+        && check_other(&obs.oil_derricks)
+}
+
+/// Checks if a building footprint centered at `(cx, cz)` is legal under FoW-only vision
+/// with default `2.5`-tile non-production egress spacing.
+pub fn is_valid_build_site(
+    obs: &BotObservation<'_>,
+    kind: BuildingKind,
+    cx: f32,
+    cz: f32,
+) -> bool {
+    is_valid_build_site_with_spacing(obs, kind, cx, cz, 2.5)
 }
 
 /// Deterministic spiral search for a valid build site near `(anchor_x, anchor_z)`.
@@ -227,10 +283,11 @@ pub fn find_build_site(
         ((player_id as f32) * 1.618 + (attempt_offset as f32) * 0.93) % std::f32::consts::TAU
     };
 
-    // Try expanding rings from 3 tiles out to 46 tiles out
-    for ring in 1..=14 {
+    // Try expanding rings from 3 tiles out to ~99 tiles out (covers dense 8v8v8v8 / 16v16 base corners
+    // under the 6-tile same-team keep-out + 4-tile forest clearance rules)
+    for ring in 1..=30 {
         let radius = (ring as f32) * 3.3;
-        let samples = (8 + ring * 2).min(24);
+        let samples = (8 + ring * 2).min(32);
         for s in 0..samples {
             let ang = base_angle + (s as f32) * (std::f32::consts::TAU / (samples as f32));
             let cx = (anchor_x + ang.cos() * radius).floor() + 0.5;
@@ -268,12 +325,7 @@ pub fn plan_production(
         }
     }
 
-    let mut queued_total = 0usize;
-    for b in &obs.my_buildings {
-        queued_total += b.queue_len;
-    }
-
-    let effective_units = (obs.economy.unit_count as usize).max(obs.my_units.len()) + queued_total;
+    let effective_units = obs.effective_supply_used();
     let unit_cap = obs.economy.unit_cap as usize;
 
     // Set rally point once on each newly completed building toward the frontline/center
@@ -320,6 +372,7 @@ pub fn plan_production(
     });
 
     // Reserve credits for Factory/Helipad expansion once we have basic early defense
+    let has_many_allies = obs.ally_units.len() + obs.ally_buildings.len() >= 3;
     let small_map = obs.map_width.min(obs.map_height) <= 210;
     let enemy_air_threat = obs
         .enemy_units
@@ -328,7 +381,12 @@ pub fn plan_production(
     let saving_for_tech =
         if let Some((next_bldg, _)) = desired_next_building(obs, focus, allow_heavy_production, genome)
         {
-            let min_inf_needed = if genome.strategy_version >= 3 {
+            let min_inf_needed = if has_many_allies {
+                // In large team games (4v4+/8v8v8v8/16v16), teammates share early Infantry
+                // screening across 4-16 Barracks, so transition to Factory/Helipad after 2 Infantry
+                // instead of endlessly re-spending credits on Infantry as frontline scouts trade.
+                2
+            } else if genome.strategy_version >= 3 {
                 // Fast-Factory discipline: 4-5 fortified defending Infantry hold early pressure
                 // while getting Factory ~50-90s faster!
                 if small_map {
@@ -343,8 +401,8 @@ pub fn plan_production(
             };
             let have_min_defense =
                 inf_count >= min_inf_needed && eng_count >= genome.tech_save_min_eng;
-            // Once already banked >= 600-700 cr toward T2, lock in savings so losing 1 scout doesn't
-            // cause Barracks to blow the entire Factory bank on Infantry!
+            // Once already banked >= 600-700 cr toward T2 (or >= 350 cr in large teams), lock in
+            // savings so losing 1 scout doesn't cause Barracks to blow the entire Factory/Helipad bank!
             let lock_thresh = if genome.strategy_version >= 3 {
                 650.0
             } else if genome.strategy_version >= 2 && small_map {
@@ -352,12 +410,13 @@ pub fn plan_production(
             } else {
                 700.0
             };
-            let locked_in = genome.strategy_version >= 1
-                && budget >= lock_thresh
-                && eng_count >= 1
-                && (genome.strategy_version < 2
-                    || (genome.strategy_version >= 3 && inf_count >= 2)
-                    || inf_count >= 3);
+            let locked_in = (has_many_allies && budget >= 350.0 && eng_count >= 1)
+                || (genome.strategy_version >= 1
+                    && budget >= lock_thresh
+                    && eng_count >= 1
+                    && (genome.strategy_version < 2
+                        || (genome.strategy_version >= 3 && inf_count >= 2)
+                        || inf_count >= 3));
             if next_bldg != BuildingKind::Barracks && (have_min_defense || locked_in) && !under_attack
             {
                 next_bldg.credit_cost() as f32
@@ -397,12 +456,16 @@ pub fn plan_production(
         1
     };
     let target_helis = if allow_heavy_production {
-        ((unit_cap as f32 * genome.heli_cap_ratio).round() as usize).clamp(2, 18)
+        ((unit_cap as f32 * genome.heli_cap_ratio / UnitKind::Helicopter.supply_cost() as f32)
+            .round() as usize)
+            .clamp(2, 18)
     } else {
         1
     };
     let target_tanks = if allow_heavy_production {
-        ((unit_cap as f32 * genome.tank_cap_ratio).round() as usize).clamp(4, 24)
+        ((unit_cap as f32 * genome.tank_cap_ratio / UnitKind::Tank.supply_cost() as f32).round()
+            as usize)
+            .clamp(4, 24)
     } else {
         2
     };
@@ -429,7 +492,9 @@ pub fn plan_production(
                 } else {
                     false
                 };
-                if heli_count < target_helis {
+                if heli_count < target_helis
+                    && remaining_cap >= UnitKind::Helicopter.supply_cost() as usize
+                {
                     if avail >= cost {
                         out_cmds.push(PlayerCommand::QueueUnit {
                             player_id: obs.player_id,
@@ -439,7 +504,7 @@ pub fn plan_production(
                         avail -= cost;
                         budget -= cost;
                         heli_count += 1;
-                        remaining_cap -= 1;
+                        remaining_cap -= UnitKind::Helicopter.supply_cost() as usize;
                     } else if reserve_heli && b.queue_len == 0 && saving_for_tech <= 0.0 {
                         need_reserve_heli = true;
                     }
@@ -453,7 +518,9 @@ pub fn plan_production(
                 } else {
                     false
                 };
-                if tank_count < target_tanks {
+                if tank_count < target_tanks
+                    && remaining_cap >= UnitKind::Tank.supply_cost() as usize
+                {
                     if avail >= cost {
                         out_cmds.push(PlayerCommand::QueueUnit {
                             player_id: obs.player_id,
@@ -463,7 +530,7 @@ pub fn plan_production(
                         avail -= cost;
                         budget -= cost;
                         tank_count += 1;
-                        remaining_cap -= 1;
+                        remaining_cap -= UnitKind::Tank.supply_cost() as usize;
                     } else if reserve_tank && b.queue_len == 0 && saving_for_tech <= 0.0 {
                         need_reserve_tank = true;
                     }
@@ -531,7 +598,10 @@ pub fn plan_production(
         if remaining_cap == 0 || !b.is_complete() || b.kind != BuildingKind::Barracks || b.queue_len >= max_queue {
             continue;
         }
-        if eng_count < desired_engs && budget >= UnitKind::Engineer.credit_cost() as f32 {
+        if eng_count < desired_engs
+            && remaining_cap >= UnitKind::Engineer.supply_cost() as usize
+            && budget >= UnitKind::Engineer.credit_cost() as f32
+        {
             let cost = UnitKind::Engineer.credit_cost() as f32;
             out_cmds.push(PlayerCommand::QueueUnit {
                 player_id: obs.player_id,
@@ -542,8 +612,11 @@ pub fn plan_production(
             avail = (avail - cost).max(0.0);
             inf_avail = (inf_avail - cost).max(0.0);
             eng_count += 1;
-            remaining_cap -= 1;
-        } else if inf_count < max_inf && inf_avail >= UnitKind::Infantry.credit_cost() as f32 {
+            remaining_cap -= UnitKind::Engineer.supply_cost() as usize;
+        } else if inf_count < max_inf
+            && remaining_cap >= UnitKind::Infantry.supply_cost() as usize
+            && inf_avail >= UnitKind::Infantry.credit_cost() as f32
+        {
             let cost = UnitKind::Infantry.credit_cost() as f32;
             out_cmds.push(PlayerCommand::QueueUnit {
                 player_id: obs.player_id,
@@ -554,7 +627,7 @@ pub fn plan_production(
             inf_avail -= cost;
             budget -= cost;
             inf_count += 1;
-            remaining_cap -= 1;
+            remaining_cap -= UnitKind::Infantry.supply_cost() as usize;
         }
     }
 }

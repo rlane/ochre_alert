@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use rts_sim::types::{BuildingKind, PlayerCommand, TerrainCell, UnitKind};
+use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind};
 
 use crate::apm::{ApmLimiter, CommandPriority};
 use crate::observe::{BotObservation, ObservedBuilding};
@@ -70,9 +70,11 @@ pub fn point_toward(
 
 /// Strictly FoW-fair build site validator.
 ///
-/// Checks only static terrain cells (`Open | Road`), map edge margins (`>= 5` tiles),
-/// and clearance against currently observed buildings (own, ally, enemy, civilian, and
-/// oil derricks) — NEVER reading `terrain.building_occ`.
+/// Enforces all authoritative `rts-sim` placement constraints under strict FoW:
+/// - `TerrainCell::Open` only (roads are disallowed) and `river_sdf >= 0.75`,
+/// - `4`-tile Chebyshev forest clearance,
+/// - `6`-tile edge-to-edge Chebyshev keep-out from same-team production buildings,
+/// - `extra_clearance` egress buffer from other visible buildings (never reading `building_occ`).
 pub fn fair_is_valid_build_site(
     obs: &BotObservation<'_>,
     kind: BuildingKind,
@@ -80,50 +82,7 @@ pub fn fair_is_valid_build_site(
     cz: f32,
     extra_clearance: f32,
 ) -> bool {
-    let (fx, fz) = kind.footprint();
-    let half_x = (fx as i32) / 2;
-    let half_z = (fz as i32) / 2;
-    let bx = cx.floor() as i32;
-    let bz = cz.floor() as i32;
-    let w = obs.map_width as i32;
-    let h = obs.map_height as i32;
-
-    let span_x = (fx as i32 - half_x - 1).max(half_x);
-    let span_z = (fz as i32 - half_z - 1).max(half_z);
-    for dz in -half_z..=span_z {
-        let iz = bz + dz;
-        if iz < 5 || iz >= h - 5 {
-            return false;
-        }
-        for dx in -half_x..=span_x {
-            let ix = bx + dx;
-            if ix < 5 || ix >= w - 5 {
-                return false;
-            }
-            let cell = obs.terrain.cell_at(ix as u32, iz as u32);
-            if !matches!(cell, TerrainCell::Open | TerrainCell::Road) {
-                return false;
-            }
-        }
-    }
-
-    let my_rad = (fx.max(fz) as f32) * 0.5;
-    let clear = |list: &[ObservedBuilding]| -> bool {
-        for b in list {
-            let b_rad = (b.footprint_x.max(b.footprint_z) as f32) * 0.5;
-            let min_dist = my_rad + b_rad + extra_clearance;
-            if dist_sq(b.x, b.z, cx, cz) < min_dist * min_dist {
-                return false;
-            }
-        }
-        true
-    };
-
-    clear(&obs.my_buildings)
-        && clear(&obs.ally_buildings)
-        && clear(&obs.enemy_buildings)
-        && clear(&obs.civilian_buildings)
-        && clear(&obs.oil_derricks)
+    crate::planner::is_valid_build_site_with_spacing(obs, kind, cx, cz, extra_clearance)
 }
 
 /// Deterministic spiral search for a strictly FoW-fair build site near `(anchor_x, anchor_z)`.

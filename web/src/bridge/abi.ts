@@ -24,8 +24,28 @@ export const COMMAND_RING_CAPACITY = 1024;
 export const SNAPSHOT_HEADER_WORDS = 16;
 export const SNAPSHOT_HEADER_BYTES = SNAPSHOT_HEADER_WORDS * 4; // 64 B
 
-export const PLAYER_HUD_WORDS = 16;
-export const PLAYER_HUD_BYTES = PLAYER_HUD_WORDS * 4; // 64 B
+export const HUD_WORDS = 20;
+export const PLAYER_HUD_WORDS = HUD_WORDS;
+export const PLAYER_HUD_BYTES = PLAYER_HUD_WORDS * 4; // 80 B
+
+export const ARTILLERY_COST = 1000;
+export const ARTILLERY_COOLDOWN_SEC = 60;
+export const ARTILLERY_IMPACT_DELAY_SEC = 15.0;
+export const ARTILLERY_WARNING_SEC = ARTILLERY_IMPACT_DELAY_SEC;
+export const ARTILLERY_VISIBLE_RADIUS = 11.25;
+export const ARTILLERY_SHROUD_RADIUS = 27.0;
+
+export const SMOKE_COST = 500;
+export const SMOKE_COOLDOWN_SEC = 30;
+export const SMOKE_IMPACT_DELAY_SEC = 6.0;
+export const SMOKE_VISIBLE_RADIUS = 11.25;
+export const SMOKE_SHROUD_RADIUS = 27.0;
+export const SMOKE_CLOUD_RADIUS = 7.0;
+export const SMOKE_CLOUD_DURATION_SEC = 25.0;
+
+export const MAX_SMOKE_CLOUDS = 64;
+export const SMOKE_CLOUD_STRIDE_WORDS = 4;
+export const SMOKE_CLOUD_STRIDE_BYTES = SMOKE_CLOUD_STRIDE_WORDS * 4; // 16 B
 
 export const UNIT_STRIDE_WORDS = 12;
 export const UNIT_STRIDE_BYTES = UNIT_STRIDE_WORDS * 4; // 48 B
@@ -72,6 +92,10 @@ export const enum UnitFlags {
   Working = 0x0400,
   AutoRepair = 0x0800,
   AutoScrap = 0x1000,
+  HoldFire = 0x2000,
+  LofBlocked = 0x4000,
+  Docked = 0x8000,
+  Suppressed = 0x10000,
 }
 
 export const enum BuildingKind {
@@ -92,6 +116,7 @@ export const enum BuildingFlags {
   Ruined = 0x0010,
   Selected = 0x0020,
   Capturing = 0x0040,
+  RepairingUnit = 0x0080,
 }
 
 export const enum TerrainKind {
@@ -109,6 +134,8 @@ export const enum ProjectileKind {
   TankShell = 2,
   Bazooka = 3,
   HeliRocket = 4,
+  ArtilleryShell = 5,
+  SmokeShell = 6,
 }
 
 export const enum ProjectileFlags {
@@ -122,6 +149,9 @@ export const enum FxEventKind {
   BuildingCollapse = 2,
   OrdnanceLaunch = 3,
   UnitDeath = 4,
+  CreditPopup = 5,
+  TacticalAlert = 6,
+  ArtilleryFlare = 7,
 }
 
 export const enum ScrapFlags {
@@ -174,6 +204,12 @@ export const enum CommandType {
   SetRally = 21,
   StartSkirmish = 22,
   SelectBuilding = 23,
+  HoldFire = 24,
+  RepairUnit = 25,
+  RepairAtBuilding = 26,
+  EjectDocked = 27,
+  ArtilleryCall = 28,
+  SmokeCall = 29,
 }
 
 export const enum CommandFlags {
@@ -222,6 +258,17 @@ export const enum HudWord {
   SelectedBuildingQueuePacked1 = 13, // u32 (slots 4..7)
   FxEventCount = 14, // u32
   MaxFxEvents = 15, // u32
+  ArtilleryCooldownSec = 16, // f32
+  ArtilleryCost = 17, // u32
+  SmokeCooldownSec = 18, // f32
+  SmokeCloudCount = 19, // u32
+}
+
+export const enum SmokeCloudWord {
+  PosX = 0, // f32
+  PosZ = 1, // f32
+  Radius = 2, // f32
+  RemainingSec = 3, // f32
 }
 
 export const enum UnitWord {
@@ -350,9 +397,10 @@ export interface SnapshotViews {
   readonly projectilesU32: Uint32Array;
   readonly fxEventsF32: Float32Array;
   readonly fxEventsU32: Uint32Array;
+  readonly smokeClouds: Float32Array;
   readonly terrainHeights: Float32Array;
   readonly terrainTypes: Uint8Array;
-  readonly riverSdf: Float32Array | null;
+  riverSdf: Float32Array | null;
   readonly fowGrid: Uint8Array;
   readonly cmdHeader: Uint32Array;
   readonly cmdRingU32: Uint32Array;
@@ -367,6 +415,7 @@ export interface SnapshotBufferLayout {
   scrapOffset: number;
   projectilesOffset: number;
   fxEventsOffset: number;
+  smokeCloudsOffset: number;
   terrainHeightsOffset: number;
   terrainTypesOffset: number;
   fowGridOffset: number;
@@ -407,6 +456,9 @@ export function computeLocalBufferLayout(
   const fxEventsOffset = off;
   off = align8(off + MAX_FX_EVENTS * FX_EVENT_STRIDE_BYTES);
 
+  const smokeCloudsOffset = off;
+  off = align8(off + MAX_SMOKE_CLOUDS * SMOKE_CLOUD_STRIDE_BYTES);
+
   const terrainHeightsOffset = off;
   off = align8(off + cells * 4);
 
@@ -430,6 +482,7 @@ export function computeLocalBufferLayout(
     scrapOffset,
     projectilesOffset,
     fxEventsOffset,
+    smokeCloudsOffset,
     terrainHeightsOffset,
     terrainTypesOffset,
     fowGridOffset,
@@ -439,8 +492,12 @@ export function computeLocalBufferLayout(
   };
 }
 
-export function createLocalSnapshotViews(preferShared = true): SnapshotViews {
-  const layout = computeLocalBufferLayout();
+export function createLocalSnapshotViews(
+  preferShared = true,
+  mapWidth = DEFAULT_MAP_WIDTH,
+  mapHeight = DEFAULT_MAP_HEIGHT
+): SnapshotViews {
+  const layout = computeLocalBufferLayout(mapWidth, mapHeight);
   const canUseSAB =
     preferShared &&
     typeof SharedArrayBuffer !== 'undefined' &&
@@ -457,6 +514,7 @@ export function createLocalSnapshotViews(preferShared = true): SnapshotViews {
     scrapPtr: layout.scrapOffset,
     projectilesPtr: layout.projectilesOffset,
     fxEventsPtr: layout.fxEventsOffset,
+    smokeCloudsPtr: layout.smokeCloudsOffset,
     terrainHeightsPtr: layout.terrainHeightsOffset,
     terrainTypesPtr: layout.terrainTypesOffset,
     fowGridPtr: layout.fowGridOffset,
@@ -467,17 +525,21 @@ export function createLocalSnapshotViews(preferShared = true): SnapshotViews {
     maxScrap: MAX_SCRAP,
     maxProjectiles: MAX_PROJECTILES,
     maxFxEvents: MAX_FX_EVENTS,
-    mapWidth: DEFAULT_MAP_WIDTH,
-    mapHeight: DEFAULT_MAP_HEIGHT,
+    mapWidth,
+    mapHeight,
     cmdCapacity: COMMAND_RING_CAPACITY,
   });
 
   // Default local HUD values
   views.hudF32[HudWord.Credits] = 1500;
   views.hudF32[HudWord.IncomePerSec] = 10;
-  views.hudU32[HudWord.UnitCap] = 50;
+  views.hudU32[HudWord.UnitCap] = 120;
   views.hudU32[HudWord.WinningTeam] = 255;
   views.hudU32[HudWord.MaxFxEvents] = MAX_FX_EVENTS;
+  views.hudF32[HudWord.ArtilleryCooldownSec] = 0;
+  views.hudU32[HudWord.ArtilleryCost] = ARTILLERY_COST;
+  views.hudF32[HudWord.SmokeCooldownSec] = 0;
+  views.hudU32[HudWord.SmokeCloudCount] = 0;
   return views;
 }
 
@@ -489,6 +551,7 @@ export interface WasmBufferPointers {
   scrapPtr: number;
   projectilesPtr: number;
   fxEventsPtr: number;
+  smokeCloudsPtr?: number;
   terrainHeightsPtr: number;
   terrainTypesPtr: number;
   riverSdfPtr?: number;
@@ -542,6 +605,10 @@ export function attachSnapshotViews(
     ),
     fxEventsF32: new Float32Array(backing, p.fxEventsPtr, maxFx * FX_EVENT_STRIDE_WORDS),
     fxEventsU32: new Uint32Array(backing, p.fxEventsPtr, maxFx * FX_EVENT_STRIDE_WORDS),
+    smokeClouds:
+      p.smokeCloudsPtr && p.smokeCloudsPtr > 0
+        ? new Float32Array(backing, p.smokeCloudsPtr, MAX_SMOKE_CLOUDS * SMOKE_CLOUD_STRIDE_WORDS)
+        : new Float32Array(MAX_SMOKE_CLOUDS * SMOKE_CLOUD_STRIDE_WORDS),
     terrainHeights: new Float32Array(backing, p.terrainHeightsPtr, cells),
     terrainTypes: new Uint8Array(backing, p.terrainTypesPtr, cells),
     riverSdf:

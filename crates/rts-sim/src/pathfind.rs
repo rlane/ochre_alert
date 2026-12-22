@@ -5,8 +5,7 @@
 //! thrashing, and shoreline/edge cells always steer cleanly toward the nearest
 //! reachable neighbor (never straight into water or cliffs).
 
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::HashMap;
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -19,7 +18,11 @@ use crate::types::TerrainCell;
 const NAV_SHIFT: u32 = 1;
 /// Goal quantization shift (`1 << 2` = 4 nav cells = 8 world tiles per shared flow field).
 const GOAL_BUCKET_SHIFT: u32 = 2;
-const MAX_CACHED_FIELDS: usize = 96;
+/// Cache capacity sized for 32-player `384x384` late-game battles (zero LRU thrashing!).
+const MAX_CACHED_FIELDS: usize = 384;
+/// Maximum stale flow fields rebuilt per tick after a building placement/destruction event
+/// (prevents single-tick 200ms+ stutter spikes in 32p battles while keeping immediate 1v1 rebuilds).
+const MAX_STALE_REBUILDS_PER_TICK: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct FlowKey {
@@ -49,13 +52,15 @@ impl FlowKey {
 }
 
 /// Precomputed 2D steering vector field over the coarse nav grid.
+/// Stores compact quantized unit vectors (`i8` scaled by `127`, 4x smaller cache footprint).
 #[derive(Debug, Clone)]
 pub struct FlowField {
     pub nav_w: usize,
     pub nav_h: usize,
-    /// Unit steering vectors `(dir_x, dir_z)` per coarse cell.
-    pub dir_x: Vec<f32>,
-    pub dir_z: Vec<f32>,
+    /// Quantized unit steering vectors `(dir_x, dir_z)` in `[-127, 127]` per coarse cell.
+    pub dir_x: Vec<i8>,
+    pub dir_z: Vec<i8>,
+    obstacle_version: u32,
     last_used_tick: u32,
 }
 
@@ -98,10 +103,10 @@ impl FlowFieldCache {
         (nx >> GOAL_BUCKET_SHIFT, nz >> GOAL_BUCKET_SHIFT)
     }
 
-    /// Invalidates cached fields whenever building occupancy changes.
+    /// Marks cost grids dirty whenever building occupancy changes, allowing cached fields
+    /// to refresh incrementally over subsequent ticks without a single-tick stutter spike.
     pub fn sync_obstacles(&mut self, terrain: &TerrainGrid) {
         if self.obstacle_version != terrain.obstacle_version {
-            self.entries.clear();
             self.cost_grids_ready = [false, false];
             self.obstacle_version = terrain.obstacle_version;
         }
@@ -136,24 +141,43 @@ impl FlowFieldCache {
             return;
         }
 
+        let obs_ver = self.obstacle_version;
         let mut missing: Vec<FlowKey> = Vec::new();
+        let mut stale: Vec<FlowKey> = Vec::new();
         for &(layer, gx, gz) in requests {
             let (bucket_x, bucket_z) = self.to_goal_bucket(gx, gz);
             let key = FlowKey::new(layer, bucket_x, bucket_z);
             if let Some(entry) = self.entries.get_mut(&key) {
                 entry.last_used_tick = tick;
+                if entry.obstacle_version != obs_ver {
+                    stale.push(key);
+                }
             } else {
                 missing.push(key);
             }
         }
-        if missing.is_empty() {
+        if missing.is_empty() && stale.is_empty() {
             return;
         }
 
         missing.sort_unstable();
         missing.dedup();
+        if !stale.is_empty() {
+            stale.sort_unstable();
+            stale.dedup();
+            // Spread obstacle-invalidation refreshes smoothly across ticks (up to 8 per tick)
+            // so building destruction in 32-player 384x384 matches never causes a frame spike.
+            let stale_budget = MAX_STALE_REBUILDS_PER_TICK.saturating_sub(missing.len().min(4));
+            if stale.len() > stale_budget {
+                stale.truncate(stale_budget);
+            }
+            missing.extend(stale);
+        }
+        if missing.is_empty() {
+            return;
+        }
 
-        // Build cached cost grids once for any layer present in the missing batch
+        // Build cached cost grids once for any layer present in the rebuild batch
         let mut need_layer = [false; 2];
         for key in &missing {
             need_layer[key.layer as usize] = true;
@@ -179,6 +203,7 @@ impl FlowFieldCache {
                 nav_h,
                 gx,
                 gz,
+                obs_ver,
                 tick,
             );
             (key, ff)
@@ -195,7 +220,7 @@ impl FlowFieldCache {
         let computed: Vec<(FlowKey, FlowField)> = missing.iter().map(build_one).collect();
 
         for (key, ff) in computed {
-            if self.entries.len() >= MAX_CACHED_FIELDS {
+            if !self.entries.contains_key(&key) && self.entries.len() >= MAX_CACHED_FIELDS {
                 if let Some((&evict_key, _)) =
                     self.entries.iter().min_by_key(|(_, f)| f.last_used_tick)
                 {
@@ -221,13 +246,24 @@ impl FlowFieldCache {
         let (fbx, fbz) = self.to_goal_bucket(from_x, from_z);
         let (gbx, gbz) = self.to_goal_bucket(goal_x, goal_z);
 
-        // If already inside the destination 8-tile bucket and straight path is footprint-clear,
-        // steer directly to the unit's exact personal dispersed slot.
+        // If already inside the destination 8-tile bucket:
+        // 1. Steer directly when the straight line is footprint-clear.
+        // 2. Otherwise run an exact zero-allocation 17x17 local world-tile BFS around the obstacle
+        //    so units NEVER fall through to the coarse 8-tile bucket-center sink (which otherwise
+        //    points *away* from the personal goal and causes 2-tick ping-pong vibration across the
+        //    nav-cell boundary beside building walls, e.g. bug report `tick-3419`!).
         let unit_kind = layer.sample_unit_kind();
         if fbx == gbx && fbz == gbz {
-            let mid_x = (from_x + goal_x) * 0.5;
-            let mid_z = (from_z + goal_z) * 0.5;
-            if terrain.is_unit_footprint_passable(unit_kind, mid_x, mid_z, 0.05) {
+            let margin = unit_kind.footprint_clearance_margin();
+            let straight_clear = [0.33_f32, 0.50, 0.67].iter().all(|&t| {
+                terrain.is_unit_footprint_passable(
+                    unit_kind,
+                    from_x + (goal_x - from_x) * t,
+                    from_z + (goal_z - from_z) * t,
+                    margin,
+                )
+            });
+            if straight_clear {
                 let dx = goal_x - from_x;
                 let dz = goal_z - from_z;
                 let len = (dx * dx + dz * dz).sqrt();
@@ -237,13 +273,27 @@ impl FlowFieldCache {
                     (0.0, 0.0)
                 };
             }
+            if let Some(dir) =
+                local_bucket_bfs_direction(from_x, from_z, goal_x, goal_z, unit_kind, terrain)
+            {
+                return dir;
+            }
+            // Fallback directly toward goal rather than bouncing back to the coarse bucket center
+            let dx = goal_x - from_x;
+            let dz = goal_z - from_z;
+            let len = (dx * dx + dz * dz).sqrt();
+            return if len > 1e-4 {
+                (dx / len, dz / len)
+            } else {
+                (0.0, 0.0)
+            };
         }
 
         let key = FlowKey::new(layer, gbx, gbz);
         if let Some(ff) = self.entries.get(&key) {
             let idx = (fnz as usize) * ff.nav_w + (fnx as usize);
-            let vx = ff.dir_x[idx];
-            let vz = ff.dir_z[idx];
+            let vx = (ff.dir_x[idx] as f32) * (1.0 / 127.0);
+            let vz = (ff.dir_z[idx] as f32) * (1.0 / 127.0);
             if vx * vx + vz * vz > 1e-4 {
                 return (vx, vz);
             }
@@ -263,6 +313,188 @@ impl FlowFieldCache {
     pub fn cached_count(&self) -> usize {
         self.entries.len()
     }
+}
+
+/// Zero-allocation 17×17 local world-tile BFS used inside the destination 8-tile bucket whenever
+/// a building corner or obstacle grazes the straight line from `from` to `goal`.
+fn local_bucket_bfs_direction(
+    from_x: f32,
+    from_z: f32,
+    goal_x: f32,
+    goal_z: f32,
+    unit_kind: crate::types::UnitKind,
+    terrain: &TerrainGrid,
+) -> Option<(f32, f32)> {
+    const HALF: i32 = 8;
+    const DIM: usize = (HALF as usize) * 2 + 1; // 17
+    const CELLS: usize = DIM * DIM; // 289
+
+    let fx = from_x.floor() as i32;
+    let fz = from_z.floor() as i32;
+    let gx = goal_x.floor() as i32;
+    let gz = goal_z.floor() as i32;
+
+    let orig_x = ((fx + gx) / 2) - HALF;
+    let orig_z = ((fz + gz) / 2) - HALF;
+
+    let flx = fx - orig_x;
+    let flz = fz - orig_z;
+    let mut glx = gx - orig_x;
+    let mut glz = gz - orig_z;
+    if flx < 0 || flz < 0 || flx >= DIM as i32 || flz >= DIM as i32 {
+        return None;
+    }
+    if glx < 0 || glz < 0 || glx >= DIM as i32 || glz >= DIM as i32 {
+        return None;
+    }
+
+    let margin = unit_kind.footprint_clearance_margin();
+    let max_wx = terrain.width as i32 - 2;
+    let max_wz = terrain.height as i32 - 2;
+
+    // Pass 0: full footprint passability; Pass 1 fallback: center passability for tight corners
+    for strict in [true, false] {
+        let mut pass = [false; CELLS];
+        for lz in 0..DIM {
+            let wz = orig_z + lz as i32;
+            if wz < 2 || wz >= max_wz {
+                continue;
+            }
+            for lx in 0..DIM {
+                let wx = orig_x + lx as i32;
+                if wx < 2 || wx >= max_wx {
+                    continue;
+                }
+                let cx = wx as f32 + 0.5;
+                let cz = wz as f32 + 0.5;
+                pass[lz * DIM + lx] = if strict {
+                    terrain.is_unit_footprint_passable(unit_kind, cx, cz, margin)
+                } else {
+                    terrain.is_passable(unit_kind, cx, cz)
+                };
+            }
+        }
+
+        // If goal tile is blocked, snap to nearest passable local tile around goal
+        if !pass[glz as usize * DIM + glx as usize] {
+            let mut found = None;
+            'snap: for r in 1..=4_i32 {
+                for dz in -r..=r {
+                    for dx in -r..=r {
+                        let nx = glx + dx;
+                        let nz = glz + dz;
+                        if nx >= 0
+                            && nz >= 0
+                            && nx < DIM as i32
+                            && nz < DIM as i32
+                            && pass[nz as usize * DIM + nx as usize]
+                        {
+                            found = Some((nx, nz));
+                            break 'snap;
+                        }
+                    }
+                }
+            }
+            if let Some((nx, nz)) = found {
+                glx = nx;
+                glz = nz;
+            } else {
+                continue;
+            }
+        }
+
+        let mut dist = [u16::MAX; CELLS];
+        let mut queue = [0u16; CELLS];
+        let mut head = 0usize;
+        let mut tail = 0usize;
+
+        let gidx = glz as usize * DIM + glx as usize;
+        let fidx = flz as usize * DIM + flx as usize;
+        dist[gidx] = 0;
+        queue[tail] = gidx as u16;
+        tail += 1;
+
+        const NBRS: [(i32, i32); 8] = [
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (1, 1),
+            (-1, 1),
+            (1, -1),
+            (-1, -1),
+        ];
+
+        while head < tail {
+            let cur = queue[head] as usize;
+            head += 1;
+            let cx = (cur % DIM) as i32;
+            let cz = (cur / DIM) as i32;
+            let next_d = dist[cur].saturating_add(1);
+            for &(ox, oz) in &NBRS {
+                let nx = cx + ox;
+                let nz = cz + oz;
+                if nx < 0 || nz < 0 || nx >= DIM as i32 || nz >= DIM as i32 {
+                    continue;
+                }
+                let nidx = nz as usize * DIM + nx as usize;
+                if dist[nidx] != u16::MAX {
+                    continue;
+                }
+                if !pass[nidx] && nidx != fidx {
+                    continue;
+                }
+                // Prevent diagonal corner-cutting across two blocked cardinal neighbors
+                if ox != 0
+                    && oz != 0
+                    && (!pass[cz as usize * DIM + nx as usize]
+                        || !pass[nz as usize * DIM + cx as usize])
+                {
+                    continue;
+                }
+                dist[nidx] = next_d;
+                queue[tail] = nidx as u16;
+                tail += 1;
+            }
+        }
+
+        // Pick the passable neighbor of `from` with minimum BFS distance (tie-break toward goal)
+        let mut best: Option<(u16, f32, f32, f32)> = None;
+        for &(ox, oz) in &NBRS {
+            let nx = flx + ox;
+            let nz = flz + oz;
+            if nx < 0 || nz < 0 || nx >= DIM as i32 || nz >= DIM as i32 {
+                continue;
+            }
+            let nidx = nz as usize * DIM + nx as usize;
+            let d = dist[nidx];
+            if d == u16::MAX || !pass[nidx] {
+                continue;
+            }
+            if ox != 0
+                && oz != 0
+                && (!pass[flz as usize * DIM + nx as usize]
+                    || !pass[nz as usize * DIM + flx as usize])
+            {
+                continue;
+            }
+            let wx = (orig_x + nx) as f32 + 0.5;
+            let wz = (orig_z + nz) as f32 + 0.5;
+            let g_sq = (wx - goal_x).powi(2) + (wz - goal_z).powi(2);
+            if best.is_none_or(|b| d < b.0 || (d == b.0 && g_sq < b.1)) {
+                best = Some((d, g_sq, wx, wz));
+            }
+        }
+        if let Some((_, _, wx, wz)) = best {
+            let vx = wx - from_x;
+            let vz = wz - from_z;
+            let len = (vx * vx + vz * vz).sqrt();
+            if len > 1e-4 {
+                return Some((vx / len, vz / len));
+            }
+        }
+    }
+    None
 }
 
 /// Builds the cached `nav_w * nav_h` coarse cost grid for `layer` once per `obstacle_version`.
@@ -383,6 +615,7 @@ fn compute_flow_field(
     nav_h: usize,
     goal_x: u16,
     goal_z: u16,
+    obstacle_version: u32,
     tick: u32,
 ) -> FlowField {
     let total = nav_w * nav_h;
@@ -410,13 +643,17 @@ fn compute_flow_field(
         }
     }
 
+    // Exact Dial's Bucket Queue (O(V + E) linear time, zero heap sift overhead!).
+    // Max single-edge weight is `(12 + 14) * 14 / 10 = 36 < 64`, so a 64-slot circular ring is exact.
+    const BUCKETS: usize = 64;
+    const BUCKET_MASK: usize = BUCKETS - 1;
     let mut dist = vec![u32::MAX; total];
-    // Pack `(dist << 20) | idx` into a single `u64` to halve heap memory bandwidth
-    const IDX_MASK: u64 = (1u64 << 20) - 1;
-    let mut heap: BinaryHeap<Reverse<u64>> = BinaryHeap::with_capacity(2048);
+    let mut buckets: [Vec<u32>; BUCKETS] = std::array::from_fn(|_| Vec::new());
     let goal_idx = gz * nav_w + gx;
     dist[goal_idx] = 0;
-    heap.push(Reverse(goal_idx as u64));
+    buckets[0].push(goal_idx as u32);
+    let mut remaining = 1usize;
+    let mut cur_d: u32 = 0;
 
     const DIRS: [(i32, i32, u32); 8] = [
         (1, 0, 10),
@@ -429,48 +666,58 @@ fn compute_flow_field(
         (-1, -1, 14),
     ];
 
-    while let Some(Reverse(packed)) = heap.pop() {
-        let d = (packed >> 20) as u32;
-        let idx = (packed & IDX_MASK) as usize;
-        if d > dist[idx] {
-            continue;
+    while remaining > 0 {
+        let mut slot = (cur_d as usize) & BUCKET_MASK;
+        while buckets[slot].is_empty() {
+            cur_d += 1;
+            slot = (cur_d as usize) & BUCKET_MASK;
         }
-        let cx = (idx % nav_w) as i32;
-        let cz = (idx / nav_w) as i32;
+        while let Some(idx_u32) = buckets[slot].pop() {
+            remaining -= 1;
+            let idx = idx_u32 as usize;
+            let d = dist[idx];
+            if d != cur_d {
+                continue;
+            }
+            let cx = (idx % nav_w) as i32;
+            let cz = (idx / nav_w) as i32;
 
-        for &(ox, oz, step_mul) in &DIRS {
-            let nx = cx + ox;
-            let nz = cz + oz;
-            if nx < 0 || nz < 0 || (nx as usize) >= nav_w || (nz as usize) >= nav_h {
-                continue;
-            }
-            let nidx = (nz as usize) * nav_w + (nx as usize);
-            let cost = cell_costs[nidx];
-            if cost == u16::MAX {
-                continue;
-            }
-            // Prevent diagonal corner cutting through impassable walls/cliffs
-            if ox != 0 && oz != 0 {
-                let adj1 = (cz as usize) * nav_w + (nx as usize);
-                let adj2 = (nz as usize) * nav_w + (cx as usize);
-                if cell_costs[adj1] == u16::MAX || cell_costs[adj2] == u16::MAX {
+            for &(ox, oz, step_mul) in &DIRS {
+                let nx = cx + ox;
+                let nz = cz + oz;
+                if nx < 0 || nz < 0 || (nx as usize) >= nav_w || (nz as usize) >= nav_h {
                     continue;
                 }
-            }
-            let nd = d.saturating_add((cost as u32) * step_mul / 10);
-            if nd < dist[nidx] {
-                dist[nidx] = nd;
-                heap.push(Reverse(((nd as u64) << 20) | (nidx as u64)));
+                let nidx = (nz as usize) * nav_w + (nx as usize);
+                let cost = cell_costs[nidx];
+                if cost == u16::MAX {
+                    continue;
+                }
+                // Prevent diagonal corner cutting through impassable walls/cliffs
+                if ox != 0 && oz != 0 {
+                    let adj1 = (cz as usize) * nav_w + (nx as usize);
+                    let adj2 = (nz as usize) * nav_w + (cx as usize);
+                    if cell_costs[adj1] == u16::MAX || cell_costs[adj2] == u16::MAX {
+                        continue;
+                    }
+                }
+                let nd = d.saturating_add((cost as u32) * step_mul / 10);
+                if nd < dist[nidx] {
+                    dist[nidx] = nd;
+                    buckets[(nd as usize) & BUCKET_MASK].push(nidx as u32);
+                    remaining += 1;
+                }
             }
         }
+        cur_d += 1;
     }
 
     // Build smooth steering vector field pointing toward lowest-cost neighbor.
     // IMPORTANT: Even shoreline/edge cells with `dist == u32::MAX` (e.g., 1 land tile + 3 water tiles)
     // point toward their lowest-`dist` reachable land neighbor so units on a riverbank steer cleanly
     // along the bank onto the bridge instead of falling back to straight-line steering into water!
-    let mut dir_x = vec![0.0_f32; total];
-    let mut dir_z = vec![0.0_f32; total];
+    let mut dir_x = vec![0i8; total];
+    let mut dir_z = vec![0i8; total];
 
     for nz in 0..nav_h {
         for nx in 0..nav_w {
@@ -521,8 +768,8 @@ fn compute_flow_field(
 
             let len = (best_dx * best_dx + best_dz * best_dz).sqrt();
             if len > 1e-4 {
-                dir_x[idx] = best_dx / len;
-                dir_z[idx] = best_dz / len;
+                dir_x[idx] = ((best_dx / len) * 127.0).round().clamp(-127.0, 127.0) as i8;
+                dir_z[idx] = ((best_dz / len) * 127.0).round().clamp(-127.0, 127.0) as i8;
             }
         }
     }
@@ -532,6 +779,7 @@ fn compute_flow_field(
         nav_h,
         dir_x,
         dir_z,
+        obstacle_version,
         last_used_tick: tick,
     }
 }

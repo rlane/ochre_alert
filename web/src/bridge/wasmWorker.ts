@@ -20,6 +20,9 @@ export type WorkerInboundMessage =
       skirmishPlayers?: number;
       skirmishTeams?: number;
       botProfilesJson?: string;
+      mapWidth?: number;
+      mapHeight?: number;
+      wasmModuleUrl?: string;
     }
   | { type: 'load_scenario'; reqId: number; name: string }
   | { type: 'load_checkpoint'; reqId: number; bytes: Uint8Array }
@@ -28,7 +31,28 @@ export type WorkerInboundMessage =
   | { type: 'step_ticks'; reqId: number; count: number }
   | { type: 'get_pathing_telemetry'; reqId: number }
   | { type: 'reset_motion_metrics'; reqId: number }
-  | { type: 'preview_formation_slots'; reqId: number; x0: number; z0: number; x1: number; z1: number };
+  | { type: 'preview_formation_slots'; reqId: number; x0: number; z0: number; x1: number; z1: number }
+  | { type: 'get_selected_order_chains'; reqId: number }
+  | { type: 'select_entity_ids'; reqId: number; ids: Uint32Array }
+  | { type: 'select_building_ids'; reqId: number; ids: Uint32Array }
+  | { type: 'can_place_building'; reqId: number; gx: number; gz: number; kind: number; teamId: number }
+  | {
+      type: 'export_bug_report';
+      reqId: number;
+      clientMetaJson: string;
+      description?: string;
+      screenshotPngB64?: string;
+    }
+  | { type: 'load_bug_report'; reqId: number; json: string }
+  | {
+      type: 'init_multiplayer_terrain';
+      reqId: number;
+      seed: number;
+      mapWidth: number;
+      mapHeight: number;
+      playerCount: number;
+      teamCount: number;
+    };
 
 export type WorkerOutboundMessage =
   | {
@@ -41,6 +65,7 @@ export type WorkerOutboundMessage =
       mapFeaturesJson?: string;
       aiCatalogJson?: string;
       activeBotProfilesJson?: string;
+      gitCommit?: string;
     }
   | {
       type: 'swap';
@@ -64,6 +89,11 @@ export type WorkerOutboundMessage =
       activeBotProfilesJson?: string;
       bytes?: Uint8Array;
       slots?: Float32Array;
+      canPlace?: boolean;
+      terrainHeights?: Float32Array;
+      terrainTypes?: Uint8Array;
+      riverSdf?: Float32Array;
+      gitCommit?: string;
     }
   | {
       type: 'use_main_thread_wasm';
@@ -84,6 +114,7 @@ interface WasmSimBridgeInstance {
   scrap_ptr(): number;
   projectiles_ptr(): number;
   fx_events_ptr?(): number;
+  smoke_clouds_ptr?(): number;
   terrain_heights_ptr(): number;
   terrain_types_ptr(): number;
   river_sdf_ptr?(): number;
@@ -105,12 +136,39 @@ interface WasmSimBridgeInstance {
   pathing_telemetry_json?(): string;
   reset_motion_metrics?(): void;
   preview_formation_slots?(x0: number, z0: number, x1: number, z1: number): Float32Array;
+  selected_order_chains_json?(): string;
+  select_entity_ids?(ids: Uint32Array): number;
+  select_building_ids?(ids: Uint32Array): number;
+  can_place_building?(gx: number, gz: number, kind: number, teamId: number): boolean;
   ai_catalog_json?(): string;
   active_bot_profiles_json?(): string;
+  export_bug_report_json?(clientMetaJson: string): string;
+  export_bug_report_with_details_json?(
+    description: string,
+    screenshotPngB64: string,
+    clientMetaJson: string
+  ): string;
+  load_bug_report_state?(json: string): void;
+  start_skirmish?(seed: number, playerCount: number, teamCount: number): void;
+  init_multiplayer_map?(
+    seed: number,
+    mapWidth: number,
+    mapHeight: number,
+    teamCount: number
+  ): void;
+  build_git_commit?(): string;
   start_skirmish_with_bots?(
     seed: number,
     playerCount: number,
     teamCount: number,
+    botProfilesJson: string
+  ): void;
+  start_skirmish_with_bots_sized?(
+    seed: number,
+    playerCount: number,
+    teamCount: number,
+    mapWidth: number,
+    mapHeight: number,
     botProfilesJson: string
   ): void;
 }
@@ -135,6 +193,7 @@ function readPointers(
     projectilesPtr: sim.projectiles_ptr(),
     fxEventsPtr:
       typeof sim.fx_events_ptr === 'function' ? sim.fx_events_ptr() : sim.projectiles_ptr(),
+    smokeCloudsPtr: typeof sim.smoke_clouds_ptr === 'function' ? sim.smoke_clouds_ptr() : 0,
     terrainHeightsPtr: sim.terrain_heights_ptr(),
     terrainTypesPtr: sim.terrain_types_ptr(),
     riverSdfPtr: typeof sim.river_sdf_ptr === 'function' ? sim.river_sdf_ptr() : 0,
@@ -170,7 +229,10 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
 
   if (data.type === 'init') {
     try {
-      const wasmModuleUrl = new URL('/wasm/rts_wasm.js', self.location.origin).href;
+      const rawBase = import.meta.env.BASE_URL || '/';
+      const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+      const wasmModuleUrl =
+        data.wasmModuleUrl ?? new URL(`${base}wasm/rts_wasm.js`, self.location.origin).href;
       const mod = await import(/* @vite-ignore */ wasmModuleUrl);
       const wasmExports = typeof mod.default === 'function' ? await mod.default() : null;
       const memory: WebAssembly.Memory | undefined = wasmExports?.memory;
@@ -200,6 +262,18 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
       let sim: WasmSimBridgeInstance;
       if (data.skirmishPlayers && data.skirmishTeams) {
         if (
+          (data.mapWidth || data.mapHeight) &&
+          typeof mod.SimBridge.new_skirmish_with_bots_sized === 'function'
+        ) {
+          sim = mod.SimBridge.new_skirmish_with_bots_sized(
+            data.seed,
+            data.skirmishPlayers,
+            data.skirmishTeams,
+            data.mapWidth ?? 256,
+            data.mapHeight ?? 256,
+            data.botProfilesJson ?? '[]'
+          );
+        } else if (
           data.botProfilesJson &&
           typeof mod.SimBridge.new_skirmish_with_bots === 'function'
         ) {
@@ -232,6 +306,14 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         typeof sim.active_bot_profiles_json === 'function'
           ? sim.active_bot_profiles_json()
           : undefined;
+      const gitCommit =
+        typeof mod.build_git_commit === 'function'
+          ? mod.build_git_commit()
+          : typeof mod.SimBridge?.build_git_commit === 'function'
+            ? mod.SimBridge.build_git_commit()
+            : typeof sim.build_git_commit === 'function'
+              ? sim.build_git_commit()
+              : undefined;
 
       const ptrs = readPointers(sim, memory.buffer);
       const readyMsg: WorkerOutboundMessage = {
@@ -246,6 +328,7 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
           typeof sim.map_features_json === 'function' ? sim.map_features_json() : undefined,
         aiCatalogJson,
         activeBotProfilesJson,
+        gitCommit: typeof gitCommit === 'string' && gitCommit.trim() ? gitCommit.trim() : undefined,
       };
       self.postMessage(readyMsg);
 
@@ -407,6 +490,28 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         ok: true,
         json,
       } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'load_bug_report') {
+      if (typeof activeSim.load_bug_report_state !== 'function') {
+        throw new Error('load_bug_report_state not exported by current WASM binary');
+      }
+      activeSim.load_bug_report_state(data.json);
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
+        memoryBuffer: activeMemory.buffer as unknown as SharedArrayBuffer,
+        frontIndex: activeSim.front_buffer_index(),
+        ptrs: readPointers(activeSim, activeMemory.buffer),
+        tick: readTick(activeSim, activeMemory.buffer),
+        mapFeaturesJson:
+          typeof activeSim.map_features_json === 'function'
+            ? activeSim.map_features_json()
+            : undefined,
+        activeBotProfilesJson:
+          typeof activeSim.active_bot_profiles_json === 'function'
+            ? activeSim.active_bot_profiles_json()
+            : undefined,
+      } satisfies WorkerOutboundMessage);
     } else if (data.type === 'reset_motion_metrics') {
       if (typeof activeSim.reset_motion_metrics === 'function') {
         activeSim.reset_motion_metrics();
@@ -426,6 +531,127 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         reqId: data.reqId,
         ok: true,
         slots,
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'get_selected_order_chains') {
+      const json =
+        typeof activeSim.selected_order_chains_json === 'function'
+          ? activeSim.selected_order_chains_json()
+          : '[]';
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
+        json,
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'select_entity_ids') {
+      if (typeof activeSim.select_building_ids === 'function') {
+        activeSim.select_building_ids(new Uint32Array(0));
+      }
+      if (typeof activeSim.select_entity_ids === 'function') {
+        activeSim.select_entity_ids(data.ids);
+      }
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
+        memoryBuffer: activeMemory.buffer as unknown as SharedArrayBuffer,
+        frontIndex: activeSim.front_buffer_index(),
+        ptrs: readPointers(activeSim, activeMemory.buffer),
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'select_building_ids') {
+      if (typeof activeSim.select_entity_ids === 'function') {
+        activeSim.select_entity_ids(new Uint32Array(0));
+      }
+      if (typeof activeSim.select_building_ids === 'function') {
+        activeSim.select_building_ids(data.ids);
+      }
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
+        memoryBuffer: activeMemory.buffer as unknown as SharedArrayBuffer,
+        frontIndex: activeSim.front_buffer_index(),
+        ptrs: readPointers(activeSim, activeMemory.buffer),
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'can_place_building') {
+      const canPlace =
+        typeof activeSim.can_place_building === 'function'
+          ? Boolean(activeSim.can_place_building(data.gx, data.gz, data.kind, data.teamId))
+          : undefined;
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: canPlace !== undefined,
+        canPlace,
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'init_multiplayer_terrain') {
+      workerPaused = true;
+      const safeTeams = Math.max(2, Math.min(8, data.teamCount | 0));
+      const safePlayers = Math.max(safeTeams, Math.min(32, data.playerCount | 0));
+      if (typeof activeSim.init_multiplayer_map === 'function') {
+        activeSim.init_multiplayer_map(data.seed, data.mapWidth, data.mapHeight, safeTeams);
+      } else if (typeof activeSim.start_skirmish === 'function') {
+        activeSim.start_skirmish(data.seed >>> 0, safePlayers, safeTeams);
+      } else {
+        throw new Error('WASM SimBridge missing multiplayer terrain initializer');
+      }
+      const ptrs = readPointers(activeSim, activeMemory.buffer);
+      const cells = ptrs.mapWidth * ptrs.mapHeight;
+      const terrainHeights = new Float32Array(
+        new Float32Array(activeMemory.buffer, ptrs.terrainHeightsPtr, cells)
+      );
+      const terrainTypes = new Uint8Array(
+        new Uint8Array(activeMemory.buffer, ptrs.terrainTypesPtr, cells)
+      );
+      const riverSdf =
+        ptrs.riverSdfPtr && ptrs.riverSdfLen === cells
+          ? new Float32Array(new Float32Array(activeMemory.buffer, ptrs.riverSdfPtr, cells))
+          : undefined;
+      const rawCommit =
+        typeof activeSim.build_git_commit === 'function' ? activeSim.build_git_commit() : undefined;
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
+        mapFeaturesJson:
+          typeof activeSim.map_features_json === 'function'
+            ? activeSim.map_features_json()
+            : undefined,
+        terrainHeights,
+        terrainTypes,
+        riverSdf,
+        gitCommit: typeof rawCommit === 'string' && rawCommit.trim() ? rawCommit.trim() : undefined,
+      } satisfies WorkerOutboundMessage);
+    } else if (data.type === 'export_bug_report') {
+      const description = data.description ?? '';
+      const screenshotPngB64 = data.screenshotPngB64 ?? '';
+      let json: string;
+      if (typeof activeSim.export_bug_report_with_details_json === 'function') {
+        json = activeSim.export_bug_report_with_details_json(
+          description,
+          screenshotPngB64,
+          data.clientMetaJson
+        );
+      } else if (typeof activeSim.export_bug_report_json === 'function') {
+        const raw = activeSim.export_bug_report_json(data.clientMetaJson);
+        if (description || screenshotPngB64) {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          parsed.description = description;
+          if (screenshotPngB64) {
+            parsed.screenshot_png_b64 = screenshotPngB64;
+          }
+          json = JSON.stringify(parsed, null, 2);
+        } else {
+          json = raw;
+        }
+      } else {
+        throw new Error('export_bug_report_json not exported by current WASM binary');
+      }
+      self.postMessage({
+        type: 'rpc_result',
+        reqId: data.reqId,
+        ok: true,
+        json,
       } satisfies WorkerOutboundMessage);
     }
   } catch (err) {

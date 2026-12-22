@@ -1,0 +1,91 @@
+# Ochre Alert
+
+An isometric, *Red Alert 2*-inspired combined-arms real-time strategy game with seamless *Supreme Commander*-style continuous strategic zoom, built on a multi-core Rust/WebAssembly simulation and supporting up to **32-player** team multiplayer (`1v1` to `16v16` and `8v8v8v8`).
+
+**Play online:** [rlane.github.io/ochre_alert](https://rlane.github.io/ochre_alert/)
+
+## Install Dependencies
+
+On Ubuntu (22.04 / 24.04+), install all required system, Rust, WASM, and Node.js dependencies in one step:
+
+```bash
+./scripts/setup-ubuntu.sh
+```
+
+Or install manually:
+- **Rust** (`stable` + `nightly` with `rust-src` and `wasm32-unknown-unknown` targets)
+- **`wasm-pack`** (`cargo install wasm-pack`)
+- **Node.js 20+** and `npm`
+
+## Build
+
+```bash
+# Build multi-threaded WASM module (use --single for stable single-threaded fallback)
+./scripts/build-wasm.sh
+
+# Build web frontend
+cd web && npm install && npm run build
+
+# Build native authoritative multiplayer server
+cargo build --release -p rts-server
+```
+
+## Test
+
+```bash
+# Rust workspace unit & integration tests
+cargo test --workspace -- --test-threads=1
+
+# Clippy lints across all crates and targets
+cargo clippy --workspace --all-targets -- -D warnings
+
+# Quick multi-player live WebSocket soak check
+cargo run --release -p rts-soak -- --quick
+```
+
+## Run Locally
+
+**Browser skirmish (dev server with COOP/COEP headers):**
+
+```bash
+cd web && npm run dev
+```
+
+**Authoritative multiplayer server (concurrent lobbies):**
+
+TLS (`wss://`) is enabled by default and requires PEM certificate chain (`--tls-cert`) and private key (`--tls-key`) files:
+
+```bash
+# Production / TLS (wss://, default)
+cargo run --release -p rts-server -- serve \
+  --tls-cert /path/to/fullchain.pem \
+  --tls-key /path/to/privkey.pem \
+  --bind 0.0.0.0 --port 8080 --max-matches 8
+
+# Local development / automated tests (explicit plain ws:// opt-out)
+cargo run --release -p rts-server -- serve --no-tls --port 8080 --max-matches 8
+```
+
+`rts-server` also provides subcommands for replay, bug report, and benchmark workflows (`serve` is the default when omitted):
+
+```bash
+# Replay verification, scrubbing, and checkpoint extraction
+rts-server replay verify match.oareplay
+rts-server replay scrub match.oareplay --tick 200
+rts-server replay extract-checkpoint match.oareplay --tick 200 --out slice.oastate
+
+# Bug report inspection and export
+rts-server bugreport inspect report.oabug.json [--extract-screenshot live.png]
+rts-server bugreport export match.oareplay --tick 200 --out report.oabug.json
+
+# Headless simulation benchmark
+rts-server benchmark --ticks 40 --units 2000
+```
+
+## Design Documentation
+
+See [`DESIGN.md`](DESIGN.md) for full unit/building mechanics, economy, map tiers, networking, AI profiles, and architecture details.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).

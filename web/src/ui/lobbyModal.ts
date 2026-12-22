@@ -3,16 +3,35 @@ import {
   formatAiOptionLabel,
   type AiProfileInfo,
 } from '../bridge/aiCatalog';
-import type { ConnectionPhase } from '../net/netClient';
-import type { LobbyStatePayload } from '../net/netProtocol';
+import type { SavedMultiplayerSession } from '../net/mpSessionStorage';
+import { DEFAULT_GAME_SERVER_HOST, normalizeServerHost } from '../net/serverUrl';
+import type { LobbyServerStatus } from '../net/netClient';
+import {
+  SUPPORTED_MAP_SIZES,
+  SUPPORTED_MAP_TYPES,
+  defaultMapSizeForPlayers,
+  formatMapSizeBadge,
+  getMapSizeSpec,
+  type AssignSlotTarget,
+  type LobbyDetailMessage,
+  type LobbyLeftMessage,
+  type LobbyListEntry,
+  type LobbyListMessage,
+  type MapSizeId,
+} from '../net/netProtocol';
+import { loadCommanderName, saveCommanderName } from './petname';
 
 export type SkirmishPresetId = '1v1' | '1v1v1v1' | '2v2' | '4v4' | 'benchmark';
+export type LobbyTabId = 'skirmish' | 'host' | 'join' | 'replay';
 
 export interface SkirmishLaunchConfig {
   preset: SkirmishPresetId;
   seed: number;
   playerCount: number;
   teamCount: number;
+  mapSize: MapSizeId;
+  mapWidth: number;
+  mapHeight: number;
   isBenchmark: boolean;
   benchmarkUnits: number;
   /** Ordered 1:1 for AI slots `player_id = 1..playerCount-1` matching `MatchConfig::symmetric`. */
@@ -21,91 +40,211 @@ export interface SkirmishLaunchConfig {
 
 export interface LobbyModalCallbacks {
   onStartSkirmish: (config: SkirmishLaunchConfig) => void;
-  onConnectMultiplayer: (
-    url: string,
-    playerName: string,
-    teamId: number,
-    isSpectator: boolean
-  ) => void;
-  onDisconnectMultiplayer: () => void;
-  onStartMultiplayerMatch: (
+  onEnsureServerConnected: (serverHost: string) => void;
+  onStopServerAutoConnect: () => void;
+  onCreateMatch: (
+    matchName: string,
+    maxPlayers: number,
+    commanderName: string,
     mapSeed: number,
-    teamCount: number,
-    aiBackfill: boolean,
-    aiProfile: string
+    mapSize: MapSizeId
   ) => void;
+  onJoinLobby: (matchId: number, commanderName: string) => void;
+  onLeaveLobby: () => void;
+  onUpdateLobbySettings: (settings: {
+    map_seed?: number;
+    team_count?: number;
+    map_type?: string;
+    map_size?: MapSizeId;
+    match_name?: string;
+  }) => void;
+  onAssignSlot: (slotIndex: number, occupant: AssignSlotTarget) => void;
+  onTakeSlot: (slotIndex: number) => void;
+  onSpectateLobby: () => void;
+  onStartHostedMatch: () => void;
+  onRejoinMatch: (session: SavedMultiplayerSession) => void;
+  onDismissSavedSession: () => void;
   onStartLocalReplay: () => void;
   onLoadReplayFile: (file: File) => void;
   onLoadScenario: (name: string) => void;
   onLoadCheckpointFile: (file: File) => void;
+  onLoadBugReportFile: (file: File) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const TEAM_COLORS = ['#3b9cff', '#ff4d57', '#f0b429', '#2ecc71'] as const;
 const TEAM_NAMES = ['Allied Blue', 'Crimson', 'Ochre Gold', 'Emerald'] as const;
 
 interface AiSlotDescriptor {
-  aiSlotIndex: number; // 0..playerCount-2 -> maps to botProfiles[aiSlotIndex] & player_id = aiSlotIndex + 1
+  aiSlotIndex: number;
   playerId: number;
   teamId: number;
   label: string;
   color: string;
 }
 
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function randomSeed(): number {
+  return Math.floor(Math.random() * 999999) + 1;
+}
+
 /**
- * Mode Switcher & 32-Player Lobby Modal for Ochre Alert:
- * - Offline Skirmish (1v1 Human vs AI default, 1v1v1v1 FFA, 2v2/4v4 Team with per-slot AI Picker,
- *   or 2,000-Unit Auto Benchmark)
- * - Multiplayer Match (Connect to rts-server WebSocket, up to 32 slots, AI backfill bot picker, Spectator)
- * - Replay Viewer (Curated Scenarios, Live Buffered Replay, or .oastate / .replay files)
+ * Mode Switcher & Multi-Match Lobby Modal for Ochre Alert:
+ * - Clean `OCHRE ALERT` header + persistent 2-word petname Commander Name (`localStorage`)
+ * - Offline Skirmish (1v1, 1v1v1v1 FFA, 2v2, 4v4 with per-slot AI Picker, Benchmark, Load Bug Report)
+ * - Host Multiplayer (auto-connect + 1s retry, Create Match -> full Host Match Lobby with slot swaps & bots)
+ * - Join Multiplayer (auto-connect + 1s retry, live Open Lobbies directory -> Joined Lobby with Swap/Spectate)
+ * - Replay Viewer (Curated Scenarios, Live Buffered Replay, .oastate / .replay files)
  */
 export class LobbyModal {
   private readonly root: HTMLDivElement;
   private readonly callbacks: LobbyModalCallbacks;
 
-  private activeTab: 'skirmish' | 'multiplayer' | 'replay' = 'skirmish';
+  private activeTab: LobbyTabId = 'skirmish';
   private aiCatalog: AiProfileInfo[] = [...DEFAULT_AI_CATALOG];
   private singleOpponentProfile = 'standard';
   private readonly multiSlotProfiles = new Map<string, string[]>();
 
+  private commanderName: string;
+  private serverHost: string = DEFAULT_GAME_SERVER_HOST;
+  private lastConnectedServerHost = '';
+  private serverStatus: LobbyServerStatus = 'offline';
+  private serverEditTimer: number | null = null;
+  private openLobbies: LobbyListEntry[] = [];
+  private lastRenderedLobbyListKey = '';
+  private currentLobby: LobbyDetailMessage | null = null;
+  private savedSession: SavedMultiplayerSession | null = null;
+  private liveRejoinEntry: LobbyListEntry | null = null;
+
+  // Header & Rejoin Banner
+  private commanderNameInput!: HTMLInputElement;
+  private closeBtn!: HTMLButtonElement;
+  private rejoinBannerEl!: HTMLElement;
+  private rejoinTextEl!: HTMLElement;
+  private rejoinBtn!: HTMLButtonElement;
+  private rejoinDismissBtn!: HTMLButtonElement;
+
+  // Offline Skirmish
   private presetSelect!: HTMLSelectElement;
+  private skMapSizeSelect!: HTMLSelectElement;
+  private skMapSizeOverridden = false;
+  private skMapSizeManualValue: MapSizeId = 'small';
   private singleAiWrap!: HTMLElement;
   private singleAiSelect!: HTMLSelectElement;
   private rosterWrap!: HTMLElement;
   private rosterTitleEl!: HTMLElement;
   private rosterListEl!: HTMLElement;
   private setAllAiSelect!: HTMLSelectElement;
-  private mpAiCheck!: HTMLInputElement;
-  private mpAiProfileSelect!: HTMLSelectElement;
-  private mpStatusEl!: HTMLElement;
-  private mpRosterEl!: HTMLElement;
-  private mpConnectBtn!: HTMLButtonElement;
-  private mpStartBtn!: HTMLButtonElement;
-  private replayInfoEl!: HTMLElement;
   private presetHintEl!: HTMLElement;
+  private bugReportErrorEl!: HTMLElement;
+  private bugReportInput!: HTMLInputElement;
+
+  // Host Multiplayer
+  private hostCreateView!: HTMLElement;
+  private hostLobbyView!: HTMLElement;
+  private hostServerInput!: HTMLInputElement;
+  private hostConnStatusEl!: HTMLElement;
+  private hostMatchNameInput!: HTMLInputElement;
+  private hostMaxPlayersInput!: HTMLInputElement;
+  private hostMapSizeSelect!: HTMLSelectElement;
+  private hostMapSizeOverridden = false;
+  private hostCreateBtn!: HTMLButtonElement;
+  private hostErrorEl!: HTMLElement;
+  private hostLobbyTitleEl!: HTMLElement;
+  private hostLobbyCountEl!: HTMLElement;
+  private hostLobbySeedInput!: HTMLInputElement;
+  private hostLobbySeedRandBtn!: HTMLButtonElement;
+  private hostLobbyTeamsSelect!: HTMLSelectElement;
+  private hostLobbyMapTypeSelect!: HTMLSelectElement;
+  private hostLobbyMapSizeSelect!: HTMLSelectElement;
+  private hostSlotListEl!: HTMLElement;
+  private hostSpectatorsEl!: HTMLElement;
+  private hostLobbyErrorEl!: HTMLElement;
+  private hostLeaveBtn!: HTMLButtonElement;
+  private hostStartBtn!: HTMLButtonElement;
+
+  // Join Multiplayer
+  private joinDirectoryView!: HTMLElement;
+  private joinLobbyView!: HTMLElement;
+  private joinServerInput!: HTMLInputElement;
+  private joinConnStatusEl!: HTMLElement;
+  private joinErrorEl!: HTMLElement;
+  private joinLobbyListEl!: HTMLElement;
+  private joinLobbyTitleEl!: HTMLElement;
+  private joinLobbyMetaEl!: HTMLElement;
+  private joinSlotListEl!: HTMLElement;
+  private joinSpectatorsEl!: HTMLElement;
+  private joinLobbyErrorEl!: HTMLElement;
+  private joinLeaveBtn!: HTMLButtonElement;
+  private joinSpectateBtn!: HTMLButtonElement;
+
+  // Replay Viewer
+  private replayInfoEl!: HTMLElement;
 
   private isOpen = false;
+  private startupMode = false;
 
   constructor(parent: HTMLElement, callbacks: LobbyModalCallbacks) {
     this.callbacks = callbacks;
+    this.commanderName = loadCommanderName();
+    const initialSeed = randomSeed();
+    const mapTypeOptions = SUPPORTED_MAP_TYPES.map(
+      (m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`
+    ).join('');
+    const mapSizeOptions = (selectedId: MapSizeId) =>
+      SUPPORTED_MAP_SIZES.map(
+        (s) =>
+          `<option value="${s.id}"${s.id === selectedId ? ' selected' : ''}>${escapeHtml(s.label)}</option>`
+      ).join('');
 
     this.root = document.createElement('div');
     this.root.className = 'modal-backdrop hidden';
     this.root.innerHTML = `
-      <div class="modal-card">
-        <div class="modal-header">
-          <div>
-            <div class="modal-title">OCHRE ALERT · COMMAND LOBBY</div>
-            <div class="modal-subtitle">Up to 32-Player Isometric Combined-Arms RTS · WebAssembly + SharedArrayBuffer</div>
+      <div class="modal-card lobby-modal-card">
+        <div class="modal-header lobby-header-bar">
+          <div class="modal-title">OCHRE ALERT</div>
+          <div class="lobby-header-right">
+            <label class="commander-name-field">
+              <span>Commander</span>
+              <input
+                type="text"
+                id="lobby-commander-name"
+                value="${escapeHtml(this.commanderName)}"
+                maxlength="24"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </label>
+            <button class="cmd-btn" id="lobby-close">Close</button>
           </div>
-          <button class="cmd-btn" id="lobby-close">Close</button>
         </div>
 
         <div class="modal-tabs">
           <button class="tab-btn active" data-tab="skirmish">Offline Skirmish</button>
-          <button class="tab-btn" data-tab="multiplayer">Multiplayer / Spectate</button>
+          <button class="tab-btn" data-tab="host">Host Multiplayer</button>
+          <button class="tab-btn" data-tab="join">Join Multiplayer</button>
           <button class="tab-btn" data-tab="replay">Replay Viewer</button>
         </div>
 
+        <div id="lobby-rejoin-banner" class="lobby-rejoin-banner hidden">
+          <div class="lobby-rejoin-info">
+            <span class="lobby-rejoin-dot"></span>
+            <span class="lobby-rejoin-text" id="lobby-rejoin-text">Active match in progress</span>
+          </div>
+          <div class="lobby-rejoin-actions">
+            <button class="cmd-btn cmd-primary" id="lobby-rejoin-btn">Rejoin</button>
+            <button class="cmd-btn lobby-rejoin-dismiss" id="lobby-rejoin-dismiss">Dismiss</button>
+          </div>
+        </div>
+
+        <!-- OFFLINE SKIRMISH -->
         <div class="tab-pane" id="pane-skirmish">
           <div class="sk-top-grid">
             <label class="form-field">
@@ -119,8 +258,14 @@ export class LobbyModal {
               </select>
             </label>
             <label class="form-field">
+              <span>Map Size</span>
+              <select id="sk-map-size">
+                ${mapSizeOptions('small')}
+              </select>
+            </label>
+            <label class="form-field">
               <span>Map Seed</span>
-              <input type="number" id="sk-seed" value="1337" min="1" max="999999" />
+              <input type="number" id="sk-seed" value="${initialSeed}" min="1" max="999999" />
             </label>
           </div>
 
@@ -145,71 +290,192 @@ export class LobbyModal {
           <div class="replay-panel-copy" id="sk-preset-hint">
             You command Team 1 (Allied Blue) with zero AI teammates. Start with 1 Engineer and $1,500 credits — press B to place a Barracks!
           </div>
-          <div class="modal-actions">
+          <div id="lobby-bugreport-error" class="lobby-inline-error hidden" role="alert"></div>
+          <div class="modal-actions modal-actions-split">
+            <label class="cmd-btn lobby-file-btn" id="btn-load-bugreport">
+              <span>Load Bug Report (.oabug.json)</span>
+              <input type="file" id="lobby-bugreport-file" accept=".oabug.json,.json" style="display:none;" />
+            </label>
             <button class="cmd-btn cmd-primary" id="sk-launch">Launch Match</button>
           </div>
         </div>
 
-        <div class="tab-pane hidden" id="pane-multiplayer">
-          <div class="form-grid">
-            <label class="form-field">
-              <span>Server WebSocket URL</span>
-              <input type="text" id="mp-url" value="ws://127.0.0.1:9001" />
-            </label>
-            <label class="form-field">
-              <span>Commander Name</span>
-              <input type="text" id="mp-name" value="Commander-1" maxlength="24" />
-            </label>
-            <label class="form-field">
-              <span>Team Slot</span>
-              <select id="mp-team">
-                <option value="0">Team 1 (Allied Blue)</option>
-                <option value="1">Team 2 (Crimson Red)</option>
-                <option value="2">Team 3 (Ochre Gold)</option>
-                <option value="3">Team 4 (Emerald)</option>
-              </select>
-            </label>
-            <label class="form-field">
-              <span>Map Seed</span>
-              <input type="number" id="mp-seed" value="1337" />
-            </label>
-            <label class="form-field">
-              <span>Teams</span>
-              <select id="mp-team-count">
-                <option value="2" selected>2 Teams (up to 16v16)</option>
-                <option value="4">4 Teams (up to 8v8v8v8)</option>
-              </select>
-            </label>
-            <label class="form-check">
-              <input type="checkbox" id="mp-spec" />
-              <span>Join as Spectator (Omniscient / Team FoW)</span>
-            </label>
-          </div>
+        <!-- HOST MULTIPLAYER -->
+        <div class="tab-pane hidden" id="pane-host">
+          <div id="host-create-view">
+            <div class="mp-server-bar">
+              <label class="form-field mp-server-field">
+                <span>Game Server</span>
+                <input
+                  type="text"
+                  id="host-server-input"
+                  value="${escapeHtml(this.serverHost)}"
+                  placeholder="127.0.0.1"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+              </label>
+              <div class="mp-conn-pill mp-conn-offline" id="host-conn-status">
+                <span class="mp-conn-dot"></span>
+                <span class="mp-conn-text">Offline · retrying</span>
+              </div>
+            </div>
 
-          <div class="mp-ai-row">
-            <label class="form-check">
-              <input type="checkbox" id="mp-ai" checked />
-              <span>Backfill Empty Slots with AI Bots</span>
-            </label>
-            <label class="form-field">
-              <span>AI Backfill Bot</span>
-              <select id="mp-ai-profile"></select>
-            </label>
-          </div>
+            <div class="mp-create-grid">
+              <label class="form-field">
+                <span>Match Name</span>
+                <input
+                  type="text"
+                  id="host-match-name"
+                  value="Ochre Skirmish"
+                  maxlength="32"
+                  autocomplete="off"
+                />
+              </label>
+              <label class="form-field">
+                <span>Players (2–32)</span>
+                <input
+                  type="number"
+                  id="host-max-players"
+                  value="4"
+                  min="2"
+                  max="32"
+                />
+              </label>
+              <label class="form-field">
+                <span>Map Size</span>
+                <select id="host-map-size">
+                  ${mapSizeOptions('medium')}
+                </select>
+              </label>
+            </div>
 
-          <div class="mp-status-bar">
-            <span id="mp-status" class="metric-label">DISCONNECTED</span>
-            <div style="display:flex;gap:8px;">
-              <button class="cmd-btn cmd-primary" id="mp-connect">Connect</button>
-              <button class="cmd-btn" id="mp-start" disabled>Start Match</button>
+            <div id="host-error" class="lobby-inline-error hidden" role="alert"></div>
+
+            <div class="modal-actions">
+              <button class="cmd-btn cmd-primary" id="host-create-btn" disabled>Create Match</button>
             </div>
           </div>
 
-          <div class="roster-box" id="mp-roster">
-            Connect to an authoritative <code>rts-server</code> instance to view the 32-player lobby roster.
+          <div id="host-lobby-view" class="hidden">
+            <div class="mp-lobby-topbar">
+              <div class="mp-lobby-heading">
+                <span class="mp-lobby-name" id="host-lobby-title">Ochre Skirmish</span>
+                <span class="mp-lobby-badge" id="host-lobby-count">1 / 4</span>
+              </div>
+              <div class="mp-lobby-settings-grid">
+                <label class="form-field">
+                  <span>Map Seed</span>
+                  <div class="mp-seed-wrap">
+                    <input type="number" id="host-lobby-seed" value="${initialSeed}" min="1" max="999999999" />
+                    <button type="button" class="cmd-btn mp-seed-rand" id="host-lobby-seed-rand" title="Randomize Map Seed">↻</button>
+                  </div>
+                </label>
+                <label class="form-field">
+                  <span>Number of Teams</span>
+                  <select id="host-lobby-teams">
+                    <option value="2">2 Teams</option>
+                    <option value="3">3 Teams</option>
+                    <option value="4">4 Teams</option>
+                  </select>
+                </label>
+                <label class="form-field">
+                  <span>Map Type</span>
+                  <select id="host-lobby-map-type">
+                    ${mapTypeOptions}
+                  </select>
+                </label>
+                <label class="form-field">
+                  <span>Map Size</span>
+                  <select id="host-lobby-map-size">
+                    ${mapSizeOptions('medium')}
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div class="mp-slots-card">
+              <div class="mp-slots-header">
+                <span>Player Slots</span>
+                <span class="mp-slots-hint">Select a player to swap slots, pick an AI bot, or leave Unoccupied</span>
+              </div>
+              <div class="mp-slot-list" id="host-slot-list"></div>
+            </div>
+
+            <div class="mp-spectators-strip" id="host-spectators">Spectators: None</div>
+            <div id="host-lobby-error" class="lobby-inline-error hidden" role="alert"></div>
+
+            <div class="modal-actions modal-actions-split">
+              <button class="cmd-btn" id="host-leave-btn">Leave Lobby</button>
+              <button class="cmd-btn cmd-primary" id="host-start-btn">Start Match</button>
+            </div>
           </div>
         </div>
 
+        <!-- JOIN MULTIPLAYER -->
+        <div class="tab-pane hidden" id="pane-join">
+          <div id="join-directory-view">
+            <div class="mp-server-bar">
+              <label class="form-field mp-server-field">
+                <span>Game Server</span>
+                <input
+                  type="text"
+                  id="join-server-input"
+                  value="${escapeHtml(this.serverHost)}"
+                  placeholder="127.0.0.1"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+              </label>
+              <div class="mp-conn-pill mp-conn-offline" id="join-conn-status">
+                <span class="mp-conn-dot"></span>
+                <span class="mp-conn-text">Offline · retrying</span>
+              </div>
+            </div>
+
+            <div id="join-error" class="lobby-inline-error hidden" role="alert"></div>
+
+            <div class="mp-directory-card">
+              <div class="mp-slots-header">
+                <span>Open Lobbies</span>
+                <span class="mp-slots-hint">Live match list updates automatically</span>
+              </div>
+              <div class="mp-directory-list" id="join-lobby-list">
+                <div class="mp-empty-state">Connecting to game server…</div>
+              </div>
+            </div>
+          </div>
+
+          <div id="join-lobby-view" class="hidden">
+            <div class="mp-lobby-topbar">
+              <div class="mp-lobby-heading">
+                <span class="mp-lobby-name" id="join-lobby-title">Match Lobby</span>
+                <div class="mp-readonly-meta" id="join-lobby-meta"></div>
+              </div>
+            </div>
+
+            <div class="mp-slots-card">
+              <div class="mp-slots-header">
+                <span>Player Slots</span>
+                <span class="mp-slots-hint">Click Swap on any Unoccupied or AI slot to move there</span>
+              </div>
+              <div class="mp-slot-list" id="join-slot-list"></div>
+            </div>
+
+            <div class="mp-spectators-strip" id="join-spectators">Spectators: None</div>
+            <div id="join-lobby-error" class="lobby-inline-error hidden" role="alert"></div>
+
+            <div class="modal-actions modal-actions-split">
+              <div class="mp-join-actions-left">
+                <button class="cmd-btn" id="join-leave-btn">Leave Lobby</button>
+                <button class="cmd-btn" id="join-spectate-btn">Spectate</button>
+              </div>
+              <span class="mp-waiting-copy">Waiting for host to start match…</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- REPLAY VIEWER -->
         <div class="tab-pane hidden" id="pane-replay">
           <div class="replay-panel-copy" id="replay-info">
             Ochre Alert continuously buffers recent match keyframes in memory, or you can load a saved replay / <code>.oastate</code> checkpoint slice or launch a curated playtest scenario.
@@ -247,27 +513,126 @@ export class LobbyModal {
 
     parent.appendChild(this.root);
 
+    // Header & Rejoin Banner
+    this.commanderNameInput = this.root.querySelector('#lobby-commander-name') as HTMLInputElement;
+    this.closeBtn = this.root.querySelector('#lobby-close') as HTMLButtonElement;
+    this.rejoinBannerEl = this.root.querySelector('#lobby-rejoin-banner')!;
+    this.rejoinTextEl = this.root.querySelector('#lobby-rejoin-text')!;
+    this.rejoinBtn = this.root.querySelector('#lobby-rejoin-btn') as HTMLButtonElement;
+    this.rejoinDismissBtn = this.root.querySelector('#lobby-rejoin-dismiss') as HTMLButtonElement;
+
+    // Skirmish
     this.presetSelect = this.root.querySelector('#sk-preset') as HTMLSelectElement;
+    this.skMapSizeSelect = this.root.querySelector('#sk-map-size') as HTMLSelectElement;
     this.singleAiWrap = this.root.querySelector('#sk-single-ai-wrap')!;
     this.singleAiSelect = this.root.querySelector('#sk-opponent-ai') as HTMLSelectElement;
     this.rosterWrap = this.root.querySelector('#sk-roster-wrap')!;
     this.rosterTitleEl = this.root.querySelector('#sk-roster-title')!;
     this.rosterListEl = this.root.querySelector('#sk-roster-list')!;
     this.setAllAiSelect = this.root.querySelector('#sk-set-all-ai') as HTMLSelectElement;
-    this.mpAiCheck = this.root.querySelector('#mp-ai') as HTMLInputElement;
-    this.mpAiProfileSelect = this.root.querySelector('#mp-ai-profile') as HTMLSelectElement;
-    this.mpStatusEl = this.root.querySelector('#mp-status')!;
-    this.mpRosterEl = this.root.querySelector('#mp-roster')!;
-    this.mpConnectBtn = this.root.querySelector('#mp-connect') as HTMLButtonElement;
-    this.mpStartBtn = this.root.querySelector('#mp-start') as HTMLButtonElement;
-    this.replayInfoEl = this.root.querySelector('#replay-info')!;
     this.presetHintEl = this.root.querySelector('#sk-preset-hint')!;
+    this.bugReportErrorEl = this.root.querySelector('#lobby-bugreport-error')!;
+    this.bugReportInput = this.root.querySelector('#lobby-bugreport-file') as HTMLInputElement;
+
+    // Host
+    this.hostCreateView = this.root.querySelector('#host-create-view')!;
+    this.hostLobbyView = this.root.querySelector('#host-lobby-view')!;
+    this.hostServerInput = this.root.querySelector('#host-server-input') as HTMLInputElement;
+    this.hostConnStatusEl = this.root.querySelector('#host-conn-status')!;
+    this.hostMatchNameInput = this.root.querySelector('#host-match-name') as HTMLInputElement;
+    this.hostMaxPlayersInput = this.root.querySelector('#host-max-players') as HTMLInputElement;
+    this.hostMapSizeSelect = this.root.querySelector('#host-map-size') as HTMLSelectElement;
+    this.hostCreateBtn = this.root.querySelector('#host-create-btn') as HTMLButtonElement;
+    this.hostErrorEl = this.root.querySelector('#host-error')!;
+    this.hostLobbyTitleEl = this.root.querySelector('#host-lobby-title')!;
+    this.hostLobbyCountEl = this.root.querySelector('#host-lobby-count')!;
+    this.hostLobbySeedInput = this.root.querySelector('#host-lobby-seed') as HTMLInputElement;
+    this.hostLobbySeedRandBtn = this.root.querySelector('#host-lobby-seed-rand') as HTMLButtonElement;
+    this.hostLobbyTeamsSelect = this.root.querySelector('#host-lobby-teams') as HTMLSelectElement;
+    this.hostLobbyMapTypeSelect = this.root.querySelector('#host-lobby-map-type') as HTMLSelectElement;
+    this.hostLobbyMapSizeSelect = this.root.querySelector('#host-lobby-map-size') as HTMLSelectElement;
+    this.hostSlotListEl = this.root.querySelector('#host-slot-list')!;
+    this.hostSpectatorsEl = this.root.querySelector('#host-spectators')!;
+    this.hostLobbyErrorEl = this.root.querySelector('#host-lobby-error')!;
+    this.hostLeaveBtn = this.root.querySelector('#host-leave-btn') as HTMLButtonElement;
+    this.hostStartBtn = this.root.querySelector('#host-start-btn') as HTMLButtonElement;
+
+    // Join
+    this.joinDirectoryView = this.root.querySelector('#join-directory-view')!;
+    this.joinLobbyView = this.root.querySelector('#join-lobby-view')!;
+    this.joinServerInput = this.root.querySelector('#join-server-input') as HTMLInputElement;
+    this.joinConnStatusEl = this.root.querySelector('#join-conn-status')!;
+    this.joinErrorEl = this.root.querySelector('#join-error')!;
+    this.joinLobbyListEl = this.root.querySelector('#join-lobby-list')!;
+    this.joinLobbyTitleEl = this.root.querySelector('#join-lobby-title')!;
+    this.joinLobbyMetaEl = this.root.querySelector('#join-lobby-meta')!;
+    this.joinSlotListEl = this.root.querySelector('#join-slot-list')!;
+    this.joinSpectatorsEl = this.root.querySelector('#join-spectators')!;
+    this.joinLobbyErrorEl = this.root.querySelector('#join-lobby-error')!;
+    this.joinLeaveBtn = this.root.querySelector('#join-leave-btn') as HTMLButtonElement;
+    this.joinSpectateBtn = this.root.querySelector('#join-spectate-btn') as HTMLButtonElement;
+
+    // Replay
+    this.replayInfoEl = this.root.querySelector('#replay-info')!;
 
     this.populateAiSelectOptions(this.singleAiSelect, this.singleOpponentProfile);
-    this.populateAiSelectOptions(this.mpAiProfileSelect, 'standard');
     this.populateSetAllSelect();
     this.renderSkirmishAiControls('1v1');
+    this.renderConnectionStatus();
+    this.renderOpenLobbies();
     this.bindEvents();
+  }
+
+  public getCommanderName(): string {
+    const val = this.commanderNameInput.value.trim();
+    return val || this.commanderName;
+  }
+
+  public getServerHost(): string {
+    return normalizeServerHost(this.serverHost);
+  }
+
+  public setSavedSession(session: SavedMultiplayerSession | null): void {
+    this.savedSession = session;
+    if (session) {
+      if (
+        document.activeElement !== this.hostServerInput &&
+        document.activeElement !== this.joinServerInput
+      ) {
+        this.syncServerHostInputs(session.serverHost, false, false);
+      }
+      this.syncLiveRejoinEntry();
+    } else {
+      this.liveRejoinEntry = null;
+    }
+    this.renderRejoinBanner();
+    this.renderOpenLobbies();
+  }
+
+  private syncLiveRejoinEntry(): void {
+    if (!this.savedSession) {
+      this.liveRejoinEntry = null;
+      return;
+    }
+    if (normalizeServerHost(this.serverHost) !== normalizeServerHost(this.savedSession.serverHost)) {
+      this.liveRejoinEntry = null;
+      return;
+    }
+    this.liveRejoinEntry =
+      this.openLobbies.find(
+        (l) => l.match_id === this.savedSession!.matchId && l.in_progress
+      ) ?? null;
+  }
+
+  private renderRejoinBanner(): void {
+    if (!this.savedSession || !this.liveRejoinEntry || this.currentLobby !== null) {
+      this.rejoinBannerEl.classList.add('hidden');
+      return;
+    }
+    const name = this.liveRejoinEntry.match_name || this.savedSession.matchName;
+    this.rejoinTextEl.textContent = `Match in progress · ${this.liveRejoinEntry.map_type} (${this.liveRejoinEntry.team_count} Teams)`;
+    this.rejoinBtn.textContent = `Rejoin "${name}"`;
+    this.rejoinBannerEl.classList.remove('hidden');
   }
 
   public setAiCatalog(catalog: readonly AiProfileInfo[]): void {
@@ -278,14 +643,17 @@ export class LobbyModal {
     if (!validIds.has(this.singleOpponentProfile)) {
       this.singleOpponentProfile = fallbackId;
     }
-    const prevMp = this.mpAiProfileSelect.value;
     this.populateAiSelectOptions(this.singleAiSelect, this.singleOpponentProfile);
-    this.populateAiSelectOptions(
-      this.mpAiProfileSelect,
-      validIds.has(prevMp) ? prevMp : fallbackId
-    );
     this.populateSetAllSelect();
     this.renderSkirmishAiControls(this.presetSelect.value as SkirmishPresetId);
+    if (this.currentLobby) {
+      this.renderActiveLobbyView();
+    }
+  }
+
+  private getBotDisplayName(profileId: string): string {
+    const found = this.aiCatalog.find((p) => p.id === profileId);
+    return found ? formatAiOptionLabel(found) : profileId;
   }
 
   private populateAiSelectOptions(select: HTMLSelectElement, selectedId: string): void {
@@ -330,7 +698,6 @@ export class LobbyModal {
       return [];
     }
 
-    // Build exact slot descriptors matching `MatchConfig::symmetric` (`team_id = player_id % team_count`)
     const raw: AiSlotDescriptor[] = [];
     const teamCounters = [0, 0, 0, 0];
     for (let p = 1; p < playerCount; p++) {
@@ -354,7 +721,6 @@ export class LobbyModal {
       });
     }
 
-    // Group Team 1 Allies first, then Team 2..4 Opponents for effortless visual scanning
     raw.sort((a, b) => a.teamId - b.teamId || a.playerId - b.playerId);
     return raw;
   }
@@ -444,22 +810,30 @@ export class LobbyModal {
 
   private resolvePreset(preset: SkirmishPresetId, seed: number): SkirmishLaunchConfig {
     if (preset === 'benchmark') {
+      const spec = getMapSizeSpec('medium');
       return {
         preset,
         seed,
         playerCount: 2,
         teamCount: 2,
+        mapSize: spec.id,
+        mapWidth: spec.width,
+        mapHeight: spec.height,
         isBenchmark: true,
         benchmarkUnits: 2000,
         botProfiles: [],
       };
     }
+    const spec = getMapSizeSpec(this.skMapSizeSelect.value);
     if (preset === '1v1') {
       return {
         preset,
         seed,
         playerCount: 2,
         teamCount: 2,
+        mapSize: spec.id,
+        mapWidth: spec.width,
+        mapHeight: spec.height,
         isBenchmark: false,
         benchmarkUnits: 0,
         botProfiles: [this.singleAiSelect.value || this.singleOpponentProfile || 'standard'],
@@ -470,7 +844,6 @@ export class LobbyModal {
     const teamCount = preset === '1v1v1v1' ? 4 : 2;
     const aiCount = playerCount - 1;
     const profiles = [...this.getOrInitMultiProfiles(preset, aiCount)];
-    // Read live DOM selects directly so any programmatic or user select change is guaranteed fresh
     this.rosterListEl.querySelectorAll<HTMLSelectElement>('.ai-slot-select').forEach((sel) => {
       const idx = Number(sel.dataset.aiSlot);
       if (!Number.isNaN(idx) && idx >= 0 && idx < aiCount) {
@@ -482,30 +855,119 @@ export class LobbyModal {
       seed,
       playerCount,
       teamCount,
+      mapSize: spec.id,
+      mapWidth: spec.width,
+      mapHeight: spec.height,
       isBenchmark: false,
       benchmarkUnits: 0,
       botProfiles: profiles,
     };
   }
 
+  private syncServerHostInputs(nextHost: string, triggerReconnect: boolean, immediate = false): void {
+    const normalized = nextHost.trim() || DEFAULT_GAME_SERVER_HOST;
+    this.serverHost = nextHost;
+    if (this.hostServerInput.value !== nextHost) {
+      this.hostServerInput.value = nextHost;
+    }
+    if (this.joinServerInput.value !== nextHost) {
+      this.joinServerInput.value = nextHost;
+    }
+    if (!triggerReconnect) return;
+    // Skip redundant reconnect on blur/change if we already connected to this exact host
+    if (
+      immediate &&
+      normalized === this.lastConnectedServerHost &&
+      (this.serverStatus === 'connected' || this.serverStatus === 'connecting')
+    ) {
+      return;
+    }
+    if (this.serverEditTimer !== null) {
+      window.clearTimeout(this.serverEditTimer);
+      this.serverEditTimer = null;
+    }
+    const reconnect = () => {
+      if (this.isOpen && (this.activeTab === 'host' || this.activeTab === 'join')) {
+        this.lastConnectedServerHost = this.serverHost.trim() || DEFAULT_GAME_SERVER_HOST;
+        this.callbacks.onEnsureServerConnected(this.serverHost);
+      }
+    };
+    if (immediate) {
+      reconnect();
+    } else {
+      this.serverEditTimer = window.setTimeout(reconnect, 280);
+    }
+  }
+
   private bindEvents(): void {
-    this.root.querySelector('#lobby-close')!.addEventListener('click', () => this.close());
+    this.closeBtn.addEventListener('click', () => {
+      if (!this.startupMode) this.close();
+    });
     this.root.addEventListener('click', (e) => {
-      if (e.target === this.root) this.close();
+      if (e.target === this.root && !this.startupMode) this.close();
     });
 
+    // Persistent Commander Name (localStorage)
+    const persistName = (normalizeInput: boolean) => {
+      const raw = this.commanderNameInput.value;
+      if (normalizeInput || raw.trim().length > 0) {
+        this.commanderName = saveCommanderName(raw);
+        if (normalizeInput) {
+          this.commanderNameInput.value = this.commanderName;
+        }
+      }
+    };
+    this.commanderNameInput.addEventListener('input', () => persistName(false));
+    this.commanderNameInput.addEventListener('blur', () => persistName(true));
+    this.commanderNameInput.addEventListener('change', () => persistName(true));
+
+    // Rejoin Banner actions
+    this.rejoinBtn.addEventListener('click', () => {
+      if (!this.savedSession) return;
+      this.clearAllErrors();
+      this.commanderName = saveCommanderName(this.commanderNameInput.value);
+      this.commanderNameInput.value = this.commanderName;
+      this.callbacks.onRejoinMatch(this.savedSession);
+    });
+    this.rejoinDismissBtn.addEventListener('click', () => {
+      this.savedSession = null;
+      this.liveRejoinEntry = null;
+      this.renderRejoinBanner();
+      this.renderOpenLobbies();
+      this.callbacks.onDismissSavedSession();
+      if (this.activeTab !== 'host' && this.activeTab !== 'join' && !this.currentLobby) {
+        this.lastConnectedServerHost = '';
+        this.callbacks.onStopServerAutoConnect();
+      }
+    });
+
+    // Tabs
     const tabs = this.root.querySelectorAll<HTMLButtonElement>('.tab-btn');
     tabs.forEach((btn) => {
       btn.addEventListener('click', () => {
-        const tab = btn.dataset.tab as 'skirmish' | 'multiplayer' | 'replay';
+        const tab = btn.dataset.tab as LobbyTabId;
         this.switchTab(tab);
       });
     });
 
+    // Offline Skirmish
     this.presetSelect.addEventListener('change', () => {
       const preset = this.presetSelect.value as SkirmishPresetId;
+      this.skMapSizeSelect.disabled = preset === 'benchmark';
+      if (preset === 'benchmark') {
+        this.skMapSizeSelect.value = 'medium';
+      } else if (this.skMapSizeOverridden) {
+        this.skMapSizeSelect.value = this.skMapSizeManualValue;
+      } else {
+        this.skMapSizeSelect.value = preset === '1v1' ? 'small' : 'medium';
+      }
       this.updatePresetHint(preset);
       this.renderSkirmishAiControls(preset);
+    });
+
+    this.skMapSizeSelect.addEventListener('change', () => {
+      this.skMapSizeOverridden = true;
+      this.skMapSizeManualValue = getMapSizeSpec(this.skMapSizeSelect.value).id;
     });
 
     this.singleAiSelect.addEventListener('change', () => {
@@ -528,36 +990,128 @@ export class LobbyModal {
     });
 
     this.root.querySelector('#sk-launch')!.addEventListener('click', () => {
+      this.clearAllErrors();
       const seed = Number((this.root.querySelector('#sk-seed') as HTMLInputElement).value) || 1337;
       const preset = this.presetSelect.value as SkirmishPresetId;
       this.callbacks.onStartSkirmish(this.resolvePreset(preset, seed));
       this.close();
     });
 
-    this.mpAiCheck.addEventListener('change', () => {
-      this.mpAiProfileSelect.disabled = !this.mpAiCheck.checked;
-    });
-
-    this.mpConnectBtn.addEventListener('click', () => {
-      if (this.mpConnectBtn.dataset.connected === '1') {
-        this.callbacks.onDisconnectMultiplayer();
+    this.bugReportInput.addEventListener('change', () => {
+      const f = this.bugReportInput.files?.[0];
+      if (!f) {
+        this.bugReportInput.value = '';
         return;
       }
-      const url = (this.root.querySelector('#mp-url') as HTMLInputElement).value.trim();
-      const name = (this.root.querySelector('#mp-name') as HTMLInputElement).value.trim() || 'Commander';
-      const team = Number((this.root.querySelector('#mp-team') as HTMLSelectElement).value) || 0;
-      const isSpec = (this.root.querySelector('#mp-spec') as HTMLInputElement).checked;
-      this.callbacks.onConnectMultiplayer(url, name, team, isSpec);
+      this.clearAllErrors();
+      void this.callbacks
+        .onLoadBugReportFile(f)
+        .then((res) => {
+          if (res.ok) {
+            this.close();
+          } else {
+            this.showBugReportError(res.error || 'Failed to load bug report.');
+          }
+        })
+        .catch((err) => {
+          this.showBugReportError(
+            err instanceof Error ? err.message : 'Failed to load bug report.'
+          );
+        })
+        .finally(() => {
+          this.bugReportInput.value = '';
+        });
     });
 
-    this.mpStartBtn.addEventListener('click', () => {
-      const seed = Number((this.root.querySelector('#mp-seed') as HTMLInputElement).value) || 1337;
-      const teams = Number((this.root.querySelector('#mp-team-count') as HTMLSelectElement).value) || 2;
-      const ai = this.mpAiCheck.checked;
-      const aiProfile = this.mpAiProfileSelect.value || 'standard';
-      this.callbacks.onStartMultiplayerMatch(seed, teams, ai, aiProfile);
+    // Shared Game Server inputs (auto-connect + 1s retry, NO Connect button!)
+    const bindServerInput = (inputEl: HTMLInputElement) => {
+      inputEl.addEventListener('input', () => {
+        this.syncServerHostInputs(inputEl.value, true, false);
+      });
+      inputEl.addEventListener('change', () => {
+        this.syncServerHostInputs(inputEl.value.trim() || DEFAULT_GAME_SERVER_HOST, true, true);
+      });
+      inputEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          this.syncServerHostInputs(inputEl.value.trim() || DEFAULT_GAME_SERVER_HOST, true, true);
+        }
+      });
+    };
+    bindServerInput(this.hostServerInput);
+    bindServerInput(this.joinServerInput);
+
+    // Host Multiplayer: Auto-default Map Size from Number of Players unless manually overridden
+    const syncHostDefaultMapSize = () => {
+      if (this.hostMapSizeOverridden) return;
+      const rawPlayers = Number(this.hostMaxPlayersInput.value);
+      if (!Number.isFinite(rawPlayers)) return;
+      const clamped = Math.max(2, Math.min(32, Math.round(rawPlayers)));
+      this.hostMapSizeSelect.value = defaultMapSizeForPlayers(clamped);
+    };
+    this.hostMaxPlayersInput.addEventListener('input', syncHostDefaultMapSize);
+    this.hostMaxPlayersInput.addEventListener('change', syncHostDefaultMapSize);
+    this.hostMapSizeSelect.addEventListener('change', () => {
+      this.hostMapSizeOverridden = true;
     });
 
+    // Host Multiplayer: Create Match
+    this.hostCreateBtn.addEventListener('click', () => {
+      if (this.serverStatus !== 'connected') return;
+      this.clearAllErrors();
+      this.commanderName = saveCommanderName(this.commanderNameInput.value);
+      this.commanderNameInput.value = this.commanderName;
+      const matchName = this.hostMatchNameInput.value.trim() || 'Ochre Skirmish';
+      const rawPlayers = Number(this.hostMaxPlayersInput.value);
+      const maxPlayers = Math.max(2, Math.min(32, Math.round(Number.isFinite(rawPlayers) ? rawPlayers : 4)));
+      this.hostMaxPlayersInput.value = String(maxPlayers);
+      const mapSize = getMapSizeSpec(this.hostMapSizeSelect.value).id;
+      this.callbacks.onCreateMatch(matchName, maxPlayers, this.commanderName, randomSeed(), mapSize);
+    });
+
+    // Host Multiplayer: Lobby Settings
+    const pushHostSettings = () => {
+      if (!this.currentLobby) return;
+      const rawSeed = Number(this.hostLobbySeedInput.value);
+      const seed = Math.max(1, Math.min(999999999, Math.round(Number.isFinite(rawSeed) ? rawSeed : randomSeed())));
+      const teamCount = Math.max(2, Math.min(4, Number(this.hostLobbyTeamsSelect.value) || 2));
+      const mapType = this.hostLobbyMapTypeSelect.value || SUPPORTED_MAP_TYPES[0];
+      const mapSize = getMapSizeSpec(this.hostLobbyMapSizeSelect.value).id;
+      this.callbacks.onUpdateLobbySettings({
+        map_seed: seed,
+        team_count: teamCount,
+        map_type: mapType,
+        map_size: mapSize,
+      });
+    };
+    this.hostLobbySeedInput.addEventListener('change', pushHostSettings);
+    this.hostLobbySeedRandBtn.addEventListener('click', () => {
+      this.hostLobbySeedInput.value = String(randomSeed());
+      pushHostSettings();
+    });
+    this.hostLobbyTeamsSelect.addEventListener('change', pushHostSettings);
+    this.hostLobbyMapTypeSelect.addEventListener('change', pushHostSettings);
+    this.hostLobbyMapSizeSelect.addEventListener('change', pushHostSettings);
+
+    this.hostLeaveBtn.addEventListener('click', () => {
+      this.clearAllErrors();
+      this.callbacks.onLeaveLobby();
+    });
+    this.hostStartBtn.addEventListener('click', () => {
+      this.clearAllErrors();
+      this.callbacks.onStartHostedMatch();
+    });
+
+    // Join Multiplayer: Lobby Actions
+    this.joinLeaveBtn.addEventListener('click', () => {
+      this.clearAllErrors();
+      this.callbacks.onLeaveLobby();
+    });
+    this.joinSpectateBtn.addEventListener('click', () => {
+      this.clearAllErrors();
+      this.callbacks.onSpectateLobby();
+    });
+
+    // Replay Viewer
     this.root.querySelector('#rp-load-scenario')!.addEventListener('click', () => {
       const name = (this.root.querySelector('#rp-scenario') as HTMLSelectElement).value;
       this.callbacks.onLoadScenario(name);
@@ -588,62 +1142,499 @@ export class LobbyModal {
     });
   }
 
-  public switchTab(tab: 'skirmish' | 'multiplayer' | 'replay'): void {
-    this.activeTab = tab;
-    this.root.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((b) => {
-      b.classList.toggle('active', b.dataset.tab === tab);
-    });
-    this.root.querySelector('#pane-skirmish')!.classList.toggle('hidden', tab !== 'skirmish');
-    this.root.querySelector('#pane-multiplayer')!.classList.toggle('hidden', tab !== 'multiplayer');
-    this.root.querySelector('#pane-replay')!.classList.toggle('hidden', tab !== 'replay');
+  private showBugReportError(message: string): void {
+    this.bugReportErrorEl.textContent = message;
+    this.bugReportErrorEl.classList.remove('hidden');
   }
 
-  public open(tab?: 'skirmish' | 'multiplayer' | 'replay'): void {
-    if (tab) this.switchTab(tab);
+  private clearAllErrors(): void {
+    for (const el of [
+      this.bugReportErrorEl,
+      this.hostErrorEl,
+      this.hostLobbyErrorEl,
+      this.joinErrorEl,
+      this.joinLobbyErrorEl,
+    ]) {
+      el.textContent = '';
+      el.classList.add('hidden');
+    }
+  }
+
+  public showLobbyError(message: string): void {
+    const target =
+      this.activeTab === 'host'
+        ? this.currentLobby
+          ? this.hostLobbyErrorEl
+          : this.hostErrorEl
+        : this.currentLobby
+          ? this.joinLobbyErrorEl
+          : this.joinErrorEl;
+    target.textContent = message;
+    target.classList.remove('hidden');
+  }
+
+  public switchTab(tab: LobbyTabId | 'multiplayer'): void {
+    const normalized: LobbyTabId = tab === 'multiplayer' ? 'host' : tab;
+    this.clearAllErrors();
+    this.activeTab = normalized;
+    this.root.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === normalized);
+    });
+    this.root.querySelector('#pane-skirmish')!.classList.toggle('hidden', normalized !== 'skirmish');
+    this.root.querySelector('#pane-host')!.classList.toggle('hidden', normalized !== 'host');
+    this.root.querySelector('#pane-join')!.classList.toggle('hidden', normalized !== 'join');
+    this.root.querySelector('#pane-replay')!.classList.toggle('hidden', normalized !== 'replay');
+
+    if (normalized === 'host' || normalized === 'join') {
+      if (this.isOpen) {
+        this.lastConnectedServerHost = this.getServerHost();
+        this.callbacks.onEnsureServerConnected(this.serverHost);
+      }
+      this.renderActiveLobbyView();
+    } else if (this.savedSession && this.isOpen) {
+      this.lastConnectedServerHost = normalizeServerHost(this.savedSession.serverHost);
+      this.callbacks.onEnsureServerConnected(this.savedSession.serverHost);
+    } else if (!this.currentLobby) {
+      this.lastConnectedServerHost = '';
+      this.callbacks.onStopServerAutoConnect();
+    }
+    this.renderRejoinBanner();
+  }
+
+  public open(tab?: LobbyTabId | 'multiplayer'): void {
+    this.clearAllErrors();
+    this.startupMode = false;
+    this.root.classList.remove('lobby-startup-backdrop');
+    this.closeBtn.classList.remove('hidden');
     this.isOpen = true;
     this.root.classList.remove('hidden');
+    if (tab) {
+      this.switchTab(tab);
+    } else if (this.activeTab === 'host' || this.activeTab === 'join') {
+      this.lastConnectedServerHost = this.getServerHost();
+      this.callbacks.onEnsureServerConnected(this.serverHost);
+    } else if (this.savedSession) {
+      this.lastConnectedServerHost = normalizeServerHost(this.savedSession.serverHost);
+      this.callbacks.onEnsureServerConnected(this.savedSession.serverHost);
+    }
+    this.renderRejoinBanner();
+  }
+
+  public openStartup(): void {
+    this.clearAllErrors();
+    this.startupMode = true;
+    this.root.classList.add('lobby-startup-backdrop');
+    this.closeBtn.classList.add('hidden');
+    this.isOpen = true;
+    this.root.classList.remove('hidden');
+    this.switchTab('skirmish');
   }
 
   public close(): void {
+    this.clearAllErrors();
+    this.startupMode = false;
+    this.root.classList.remove('lobby-startup-backdrop');
+    this.closeBtn.classList.remove('hidden');
     this.isOpen = false;
     this.root.classList.add('hidden');
+    if (this.serverEditTimer !== null) {
+      window.clearTimeout(this.serverEditTimer);
+      this.serverEditTimer = null;
+    }
+    this.callbacks.onStopServerAutoConnect();
   }
 
   public get visible(): boolean {
     return this.isOpen;
   }
 
-  public updateConnectionStatus(phase: ConnectionPhase, detail?: string): void {
-    this.mpStatusEl.textContent = detail ? `${phase}: ${detail}` : phase;
-    const connected =
-      phase === 'LOBBY' ||
-      phase === 'IN_MATCH' ||
-      phase === 'CONNECTING' ||
-      phase === 'RECONNECTING';
-    this.mpConnectBtn.dataset.connected = connected ? '1' : '0';
-    this.mpConnectBtn.textContent = connected ? 'Disconnect' : 'Connect';
-    this.mpStartBtn.disabled = phase !== 'LOBBY';
+  public get isStartup(): boolean {
+    return this.startupMode;
   }
 
-  public updateLobbyRoster(lobby: LobbyStatePayload): void {
-    if (lobby.players.length === 0) {
-      this.mpRosterEl.textContent = 'Lobby connected — waiting for players...';
+  public getCurrentTab(): LobbyTabId {
+    return this.activeTab;
+  }
+
+  public setServerStatus(status: LobbyServerStatus): void {
+    if (this.serverStatus === status) return;
+    this.serverStatus = status;
+    if (status === 'offline') {
+      this.liveRejoinEntry = null;
+      if (this.currentLobby) {
+        this.currentLobby = null;
+        this.renderActiveLobbyView();
+      }
+      this.renderRejoinBanner();
+    }
+    this.renderConnectionStatus();
+    this.renderOpenLobbies();
+  }
+
+  private renderConnectionStatus(): void {
+    const label =
+      this.serverStatus === 'connected'
+        ? 'Connected'
+        : this.serverStatus === 'connecting'
+          ? 'Connecting…'
+          : 'Offline · retrying';
+    const cls =
+      this.serverStatus === 'connected'
+        ? 'mp-conn-pill mp-conn-online'
+        : this.serverStatus === 'connecting'
+          ? 'mp-conn-pill mp-conn-connecting'
+          : 'mp-conn-pill mp-conn-offline';
+
+    for (const el of [this.hostConnStatusEl, this.joinConnStatusEl]) {
+      el.className = cls;
+      const txt = el.querySelector('.mp-conn-text');
+      if (txt) txt.textContent = label;
+    }
+    this.hostCreateBtn.disabled = this.serverStatus !== 'connected';
+  }
+
+  public updateLobbyList(msg: LobbyListMessage): void {
+    this.openLobbies = Array.isArray(msg.lobbies) ? msg.lobbies : [];
+    const hadSessionOnThisHost =
+      this.savedSession !== null &&
+      normalizeServerHost(this.serverHost) === normalizeServerHost(this.savedSession.serverHost);
+    this.syncLiveRejoinEntry();
+    if (hadSessionOnThisHost && !this.liveRejoinEntry && this.serverStatus === 'connected') {
+      // Authoritative lobby_list confirmed the saved match is no longer active on this server
+      this.savedSession = null;
+      this.callbacks.onDismissSavedSession();
+    }
+    this.renderRejoinBanner();
+    this.renderOpenLobbies();
+  }
+
+  private renderOpenLobbies(): void {
+    if (this.serverStatus !== 'connected') {
+      const key = `status:${this.serverStatus}`;
+      if (key === this.lastRenderedLobbyListKey) return;
+      this.lastRenderedLobbyListKey = key;
+      const copy =
+        this.serverStatus === 'connecting'
+          ? 'Connecting to game server…'
+          : 'Game server offline — retrying every 1s…';
+      this.joinLobbyListEl.innerHTML = `<div class="mp-empty-state">${copy}</div>`;
       return;
     }
-    const aiInfo = lobby.aiProfile
-      ? this.aiCatalog.find((p) => p.id === lobby.aiProfile)?.display_name ?? lobby.aiProfile
-      : '';
-    const aiTag = lobby.aiBackfill && aiInfo ? ` · AI: ${aiInfo}` : '';
-    const rows = lobby.players
-      .map(
-        (p) =>
-          `<div class="roster-row">
-            <span><strong>${p.name}</strong> ${p.isAi ? '[AI]' : p.isSpectator ? '[SPEC]' : ''}</span>
-            <span>Team ${p.teamId + 1} · ${p.isConnected ? 'ONLINE' : 'OFFLINE'}</span>
-          </div>`
-      )
-      .join('');
-    this.mpRosterEl.innerHTML = `<div class="roster-head">Slots: ${lobby.players.length}/${lobby.maxPlayers} · Seed #${lobby.mapSeed.toString()}${aiTag}</div>${rows}`;
+
+    const rejoinEntry = this.savedSession && this.liveRejoinEntry ? this.liveRejoinEntry : null;
+    const open = this.openLobbies.filter((l) => !l.in_progress);
+    const key = `open:${rejoinEntry ? `${rejoinEntry.match_id}:${rejoinEntry.match_name}:${rejoinEntry.human_count}` : 'none'}:${JSON.stringify(open)}`;
+    if (key === this.lastRenderedLobbyListKey) return;
+    this.lastRenderedLobbyListKey = key;
+
+    if (!rejoinEntry && open.length === 0) {
+      this.joinLobbyListEl.innerHTML = `<div class="mp-empty-state">No open matches found</div>`;
+      return;
+    }
+
+    this.joinLobbyListEl.innerHTML = '';
+
+    if (rejoinEntry && this.savedSession) {
+      const sessionSnapshot = this.savedSession;
+      const row = document.createElement('div');
+      row.className = 'mp-directory-row mp-directory-row-rejoin';
+      row.dataset.matchId = String(rejoinEntry.match_id);
+
+      const info = document.createElement('div');
+      info.className = 'mp-directory-info';
+      info.innerHTML = `
+        <div class="mp-directory-title">
+          ${escapeHtml(rejoinEntry.match_name)}
+          <span class="mp-inprogress-tag">In Progress</span>
+        </div>
+        <div class="mp-directory-meta">
+          <span>Host: <strong>${escapeHtml(rejoinEntry.host_name)}</strong></span>
+          <span>Players: <strong>${rejoinEntry.human_count} / ${rejoinEntry.max_players}</strong></span>
+          <span>${rejoinEntry.team_count} Teams</span>
+          <span>${escapeHtml(formatMapSizeBadge(rejoinEntry.map_size, rejoinEntry.map_width, rejoinEntry.map_height))}</span>
+          <span>${escapeHtml(rejoinEntry.map_type)}</span>
+        </div>
+      `;
+
+      const rejoinBtn = document.createElement('button');
+      rejoinBtn.className = 'cmd-btn cmd-primary mp-rejoin-row-btn';
+      rejoinBtn.dataset.rejoinMatchId = String(rejoinEntry.match_id);
+      rejoinBtn.textContent = 'Rejoin';
+      rejoinBtn.addEventListener('click', () => {
+        this.clearAllErrors();
+        this.commanderName = saveCommanderName(this.commanderNameInput.value);
+        this.commanderNameInput.value = this.commanderName;
+        this.callbacks.onRejoinMatch(sessionSnapshot);
+      });
+
+      row.appendChild(info);
+      row.appendChild(rejoinBtn);
+      this.joinLobbyListEl.appendChild(row);
+    }
+
+    for (const entry of open) {
+      const row = document.createElement('div');
+      row.className = 'mp-directory-row';
+      row.dataset.matchId = String(entry.match_id);
+
+      const info = document.createElement('div');
+      info.className = 'mp-directory-info';
+      info.innerHTML = `
+        <div class="mp-directory-title">${escapeHtml(entry.match_name)}</div>
+        <div class="mp-directory-meta">
+          <span>Host: <strong>${escapeHtml(entry.host_name)}</strong></span>
+          <span>Players: <strong>${entry.human_count} / ${entry.max_players}</strong></span>
+          <span>${entry.team_count} Teams</span>
+          <span>${escapeHtml(formatMapSizeBadge(entry.map_size, entry.map_width, entry.map_height))}</span>
+          <span>${escapeHtml(entry.map_type)}</span>
+        </div>
+      `;
+
+      const joinBtn = document.createElement('button');
+      joinBtn.className = 'cmd-btn cmd-primary mp-join-row-btn';
+      joinBtn.textContent = 'Join';
+      joinBtn.addEventListener('click', () => {
+        this.clearAllErrors();
+        this.commanderName = saveCommanderName(this.commanderNameInput.value);
+        this.commanderNameInput.value = this.commanderName;
+        this.callbacks.onJoinLobby(entry.match_id, this.commanderName);
+      });
+
+      row.appendChild(info);
+      row.appendChild(joinBtn);
+      this.joinLobbyListEl.appendChild(row);
+    }
+  }
+
+  public updateLobbyDetail(lobby: LobbyDetailMessage): void {
+    this.clearAllErrors();
+    this.currentLobby = lobby;
+    const isHost = lobby.host_client_id === lobby.your_client_id;
+    // Automatically align active tab to Host vs Join lobby view (including host transfer!)
+    if (isHost && this.activeTab !== 'host') {
+      this.switchTab('host');
+      return;
+    }
+    if (!isHost && this.activeTab !== 'join') {
+      this.switchTab('join');
+      return;
+    }
+    this.renderActiveLobbyView();
+  }
+
+  public handleLobbyLeft(_msg?: LobbyLeftMessage): void {
+    this.currentLobby = null;
+    this.renderActiveLobbyView();
+  }
+
+  private renderActiveLobbyView(): void {
+    const lobby = this.currentLobby;
+    const isHost = lobby !== null && lobby.host_client_id === lobby.your_client_id;
+
+    // Host tab views
+    const showHostLobby = lobby !== null && isHost;
+    this.hostCreateView.classList.toggle('hidden', showHostLobby);
+    this.hostLobbyView.classList.toggle('hidden', !showHostLobby);
+
+    // Join tab views
+    const showJoinLobby = lobby !== null && !isHost;
+    this.joinDirectoryView.classList.toggle('hidden', showJoinLobby);
+    this.joinLobbyView.classList.toggle('hidden', !showJoinLobby);
+    this.renderRejoinBanner();
+
+    if (!lobby) return;
+
+    const specText =
+      lobby.spectators.length > 0
+        ? `Spectators (${lobby.spectators.length}): ${lobby.spectators
+            .map((s) => (s.client_id === lobby.your_client_id ? `${s.name} (You)` : s.name))
+            .join(', ')}`
+        : 'Spectators: None';
+
+    if (showHostLobby) {
+      this.hostLobbyTitleEl.textContent = lobby.match_name;
+      const occupiedCount = lobby.slots.filter((s) => s.occupant.kind !== 'unoccupied').length;
+      this.hostLobbyCountEl.textContent = `${occupiedCount} / ${lobby.max_players} slots · ${lobby.connected_humans.length} human${lobby.connected_humans.length === 1 ? '' : 's'}`;
+
+      if (document.activeElement !== this.hostLobbySeedInput) {
+        this.hostLobbySeedInput.value = String(lobby.map_seed);
+      }
+      this.hostLobbyTeamsSelect.value = String(lobby.team_count);
+      if (
+        Array.from(this.hostLobbyMapTypeSelect.options).some((o) => o.value === lobby.map_type)
+      ) {
+        this.hostLobbyMapTypeSelect.value = lobby.map_type;
+      }
+      this.hostLobbyMapSizeSelect.value =
+        lobby.map_size || defaultMapSizeForPlayers(lobby.max_players);
+
+      // Build map of human client_id -> current slot_index for clear swap hints
+      const humanSlotMap = new Map<number, number>();
+      for (const s of lobby.slots) {
+        if (s.occupant.kind === 'human') {
+          humanSlotMap.set(s.occupant.client_id, s.slot_index);
+        }
+      }
+
+      this.hostSlotListEl.innerHTML = '';
+      for (const slot of lobby.slots) {
+        const row = document.createElement('div');
+        row.className = 'mp-slot-row';
+        row.dataset.slotIndex = String(slot.slot_index);
+
+        const teamColor = TEAM_COLORS[slot.team_id] ?? '#8f9bb0';
+        const badge = document.createElement('div');
+        badge.className = 'mp-slot-team';
+        badge.innerHTML = `
+          <span class="mp-slot-num">#${slot.slot_index + 1}</span>
+          <span class="ai-team-dot" style="background:${teamColor};"></span>
+          <span>Team ${slot.team_id + 1}</span>
+        `;
+
+        const sel = document.createElement('select');
+        sel.className = 'mp-slot-select';
+        sel.dataset.slotIndex = String(slot.slot_index);
+        sel.setAttribute('aria-label', `Slot ${slot.slot_index + 1} occupant`);
+
+        const humanGroup = document.createElement('optgroup');
+        humanGroup.label = 'Players';
+        for (const h of lobby.connected_humans) {
+          const opt = document.createElement('option');
+          opt.value = `human:${h.client_id}`;
+          const curSlot = humanSlotMap.get(h.client_id);
+          const youTag = h.client_id === lobby.your_client_id ? ' (You)' : '';
+          const swapTag =
+            curSlot !== undefined && curSlot !== slot.slot_index
+              ? ` · swap #${curSlot + 1}`
+              : curSlot === undefined
+                ? ' · spectator'
+                : '';
+          opt.textContent = `${h.name}${youTag}${swapTag}`;
+          if (slot.occupant.kind === 'human' && slot.occupant.client_id === h.client_id) {
+            opt.selected = true;
+          }
+          humanGroup.appendChild(opt);
+        }
+        sel.appendChild(humanGroup);
+
+        const botGroup = document.createElement('optgroup');
+        botGroup.label = 'AI Bots';
+        for (const p of this.aiCatalog) {
+          const opt = document.createElement('option');
+          opt.value = `bot:${p.id}`;
+          opt.textContent = `AI: ${formatAiOptionLabel(p)}`;
+          if (slot.occupant.kind === 'bot' && slot.occupant.profile === p.id) {
+            opt.selected = true;
+          }
+          botGroup.appendChild(opt);
+        }
+        sel.appendChild(botGroup);
+
+        const unoccOpt = document.createElement('option');
+        unoccOpt.value = 'unoccupied';
+        unoccOpt.textContent = 'Unoccupied';
+        if (slot.occupant.kind === 'unoccupied') {
+          unoccOpt.selected = true;
+        }
+        sel.appendChild(unoccOpt);
+
+        sel.addEventListener('change', () => {
+          const val = sel.value;
+          if (val === 'unoccupied') {
+            this.callbacks.onAssignSlot(slot.slot_index, { kind: 'unoccupied' });
+          } else if (val.startsWith('human:')) {
+            const clientId = Number(val.slice(6));
+            if (Number.isFinite(clientId)) {
+              this.callbacks.onAssignSlot(slot.slot_index, {
+                kind: 'human',
+                client_id: clientId,
+              });
+            }
+          } else if (val.startsWith('bot:')) {
+            this.callbacks.onAssignSlot(slot.slot_index, {
+              kind: 'bot',
+              profile: val.slice(4),
+            });
+          }
+        });
+
+        row.appendChild(badge);
+        row.appendChild(sel);
+        this.hostSlotListEl.appendChild(row);
+      }
+
+      this.hostSpectatorsEl.textContent = specText;
+    }
+
+    if (showJoinLobby) {
+      this.joinLobbyTitleEl.textContent = lobby.match_name;
+      this.joinLobbyMetaEl.innerHTML = `
+        <span class="mp-meta-chip">Seed #${lobby.map_seed}</span>
+        <span class="mp-meta-chip">${lobby.team_count} Teams</span>
+        <span class="mp-meta-chip">${escapeHtml(formatMapSizeBadge(lobby.map_size, lobby.map_width, lobby.map_height))}</span>
+        <span class="mp-meta-chip">${escapeHtml(lobby.map_type)}</span>
+      `;
+
+      const isLocalSpectating = lobby.spectators.some((s) => s.client_id === lobby.your_client_id);
+      this.joinSpectateBtn.disabled = isLocalSpectating;
+      this.joinSpectateBtn.textContent = isLocalSpectating ? 'Spectating' : 'Spectate';
+
+      this.joinSlotListEl.innerHTML = '';
+      for (const slot of lobby.slots) {
+        const row = document.createElement('div');
+        row.className = 'mp-slot-row mp-slot-row-readonly';
+        row.dataset.slotIndex = String(slot.slot_index);
+
+        const teamColor = TEAM_COLORS[slot.team_id] ?? '#8f9bb0';
+        const badge = document.createElement('div');
+        badge.className = 'mp-slot-team';
+        badge.innerHTML = `
+          <span class="mp-slot-num">#${slot.slot_index + 1}</span>
+          <span class="ai-team-dot" style="background:${teamColor};"></span>
+          <span>Team ${slot.team_id + 1}</span>
+        `;
+
+        const occ = document.createElement('div');
+        occ.className = 'mp-slot-occupant';
+        if (slot.occupant.kind === 'human') {
+          const isYou = slot.occupant.client_id === lobby.your_client_id;
+          const isSlotHost = slot.occupant.client_id === lobby.host_client_id;
+          const tags = [isYou ? 'You' : '', isSlotHost ? 'Host' : '']
+            .filter(Boolean)
+            .map((t) => `<span class="mp-role-tag">${t}</span>`)
+            .join('');
+          occ.innerHTML = `<strong>${escapeHtml(slot.occupant.name)}</strong>${tags}`;
+          if (isYou) row.classList.add('mp-slot-row-self');
+        } else if (slot.occupant.kind === 'bot') {
+          occ.innerHTML = `<span class="mp-occ-bot">AI · ${escapeHtml(this.getBotDisplayName(slot.occupant.profile))}</span>`;
+        } else {
+          occ.innerHTML = `<span class="mp-occ-empty">Unoccupied</span>`;
+        }
+
+        row.appendChild(badge);
+        row.appendChild(occ);
+
+        if (slot.occupant.kind === 'unoccupied' || slot.occupant.kind === 'bot') {
+          const swapBtn = document.createElement('button');
+          swapBtn.className = 'cmd-btn mp-swap-btn';
+          swapBtn.dataset.takeSlot = String(slot.slot_index);
+          swapBtn.textContent = isLocalSpectating ? 'Join Slot' : 'Swap';
+          swapBtn.addEventListener('click', () => {
+            this.clearAllErrors();
+            this.callbacks.onTakeSlot(slot.slot_index);
+          });
+          row.appendChild(swapBtn);
+        } else {
+          const spacer = document.createElement('span');
+          spacer.className = 'mp-swap-spacer';
+          row.appendChild(spacer);
+        }
+
+        this.joinSlotListEl.appendChild(row);
+      }
+
+      this.joinSpectatorsEl.textContent = specText;
+    }
   }
 
   public updateReplayCount(keyframes: number): void {
@@ -651,9 +1642,5 @@ export class LobbyModal {
       keyframes > 0
         ? `Buffered ${keyframes} live match keyframes in memory (ready for instant scrubbing), or load a saved replay file from disk.`
         : 'Waiting for match keyframes to buffer, or load a saved replay file from disk.';
-  }
-
-  public getCurrentTab(): string {
-    return this.activeTab;
   }
 }

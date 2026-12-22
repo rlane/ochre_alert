@@ -1,10 +1,16 @@
-//! Authoritative multi-core WebSocket game server (`tokio` + `tokio-tungstenite` + `rts-sim`).
+//! Authoritative multi-match WebSocket game server (`tokio` + `tokio-tungstenite` + `rts-sim`).
 //!
 //! Designed both as a standalone binary and as an embeddable library (`GameServer::spawn`)
-//! supporting ephemeral ports (`127.0.0.1:0`), up to 32 players + spectators, AI backfill,
-//! strict per-team FoW delta streaming, mid-match reconnection, and Zstd replay recording.
+//! supporting:
+//! - Multiple independent concurrent lobbies & active matches (`--max-matches <N>`, default `8`),
+//! - Host/Join JSON lobby protocol (`0x0B ClientLobbyJson` / `0x8A ServerLobbyJson`),
+//! - Full backwards-compatibility with legacy `0x01 JoinLobby` / `0x02 LobbyConfig` (`rts-soak`),
+//! - Up to 32 players + spectators per match, per-slot AI bot profiles, strict per-team FoW
+//!   delta streaming, mid-match reconnection, and Zstd replay recording.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::File;
+use std::io::{self, BufReader};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
@@ -13,36 +19,152 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use rts_ai::{BotDifficulty, BotProfile, ManagedBot};
 use rts_proto::{
-    CameraViewport, ClientDeltaEncoder, ClientMessage, ClientRole, ErrorCode, LobbyConfigData,
-    LobbySlotInfo, NetCommand, PlayerRosterEntry, ServerMessage, AUTO_TEAM, DEFAULT_TICK_HZ,
-    MAX_PLAYERS, NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION,
+    compute_fow_patch, compute_slot_team_id, default_map_size_for_players, map_size_dimensions,
+    map_size_from_dims, normalize_map_size, normalize_map_type, CameraViewport, ClientDeltaEncoder,
+    ClientLobbyMsg, ClientMessage, ClientRole, ErrorCode, FowPatchRun, LobbyConfigData,
+    LobbyHumanInfo, LobbySlotInfo, LobbySlotView, LobbySummary, NetCommand, PlayerRosterEntry,
+    ServerLobbyMsg, ServerMessage, SlotAssignTarget, SlotOccupant, AUTO_TEAM, DEFAULT_MAP_TYPE,
+    DEFAULT_TICK_HZ, MAX_PLAYERS, NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION,
 };
+use rts_sim::types::MapBiome;
 use rts_sim::World;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
+use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::replay::{ReplayHeader, ReplayRecorder};
 use crate::sim_adapter::{
-    apply_net_command, check_match_end, create_match_world, extract_tick_data, MatchSlotSpec,
+    apply_net_command, check_match_end, create_match_world_with_biome, extract_tick_data,
+    extract_tick_data_into, MatchSlotSpec,
 };
 
 /// Bounded outbound channel capacity per WebSocket connection.
 const OUTBOUND_QUEUE_CAPACITY: usize = 256;
+
+/// Reserved match ID for legacy `0x01 JoinLobby` / `0x02 LobbyConfig` clients (`rts-soak`).
+const LEGACY_MATCH_ID: u32 = 0;
+
+/// Default maximum concurrent lobbies + active matches per server process.
+pub const DEFAULT_MAX_MATCHES: u32 = 8;
+
+/// Default grace period (in seconds) to keep an active match alive after the last
+/// connected human disconnects so players can rejoin seamlessly (`5 minutes`).
+pub const DEFAULT_EMPTY_MATCH_GRACE_SECS: u64 = 300;
+
+/// TLS certificate chain and private key configuration for serving `wss://`.
+#[derive(Debug, Clone)]
+pub struct TlsConfig {
+    /// Path to a PEM-encoded certificate chain file.
+    pub cert_path: PathBuf,
+    /// Path to a PEM-encoded private key file (PKCS#8, PKCS#1 RSA, or SEC1 EC).
+    pub key_path: PathBuf,
+}
+
+/// Loads a PEM certificate chain and private key into a [`TlsAcceptor`] using the pure-Rust
+/// `ring` cryptographic provider.
+pub fn load_tls_acceptor(tls: &TlsConfig) -> io::Result<TlsAcceptor> {
+    let cert_file = File::open(&tls.cert_path).map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!(
+                "failed to open TLS certificate '{}': {err}",
+                tls.cert_path.display()
+            ),
+        )
+    })?;
+    let mut cert_reader = BufReader::new(cert_file);
+    let certs: Vec<_> = rustls_pemfile::certs(&mut cert_reader)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "failed to parse PEM certificates from '{}': {err}",
+                    tls.cert_path.display()
+                ),
+            )
+        })?;
+    if certs.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "no PEM certificates found in '{}'",
+                tls.cert_path.display()
+            ),
+        ));
+    }
+
+    let key_file = File::open(&tls.key_path).map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!(
+                "failed to open TLS private key '{}': {err}",
+                tls.key_path.display()
+            ),
+        )
+    })?;
+    let mut key_reader = BufReader::new(key_file);
+    let key = rustls_pemfile::private_key(&mut key_reader)
+        .map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "failed to parse PEM private key from '{}': {err}",
+                    tls.key_path.display()
+                ),
+            )
+        })?
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("no PEM private key found in '{}'", tls.key_path.display()),
+            )
+        })?;
+
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let server_config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("failed to configure TLS protocol versions: {err}"),
+            )
+        })?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid TLS certificate/key pair: {err}"),
+            )
+        })?;
+
+    Ok(TlsAcceptor::from(Arc::new(server_config)))
+}
 
 /// Configuration for spinning up an authoritative [`GameServer`].
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     /// TCP bind address (`127.0.0.1:0` binds an ephemeral OS port for tests/soak).
     pub bind_addr: SocketAddr,
+    /// Optional TLS configuration (`Some` serves encrypted `wss://`, `None` serves plain `ws://`).
+    pub tls: Option<TlsConfig>,
     /// Fixed simulation tick interval (default: 50 ms = 20 Hz; tunable for fast soak tests).
     pub tick_interval: Duration,
-    /// Default lobby settings before host overrides via `LobbyConfig`.
+    /// Maximum concurrent open lobbies + active running matches (default: `8`).
+    pub max_matches: u32,
+    /// Grace window to keep an active in-progress match alive with 0 connected humans
+    /// before destroying it and reclaiming its `--max-matches` slot (default: `300s`).
+    pub empty_match_grace: Duration,
+    /// Default lobby settings for legacy `0x01 JoinLobby` matches and baseline defaults.
     pub default_lobby: LobbyConfigData,
-    /// Maximum concurrent spectator connections.
+    /// Maximum concurrent spectator connections per match.
     pub max_spectators: u8,
-    /// If true, automatically starts the match once `default_lobby.max_players` humans join.
+    /// If true, automatically starts the legacy match once `default_lobby.max_players` humans join.
     pub auto_start_when_full: bool,
     /// Enable Zstd omniscient replay recording.
     pub record_replay: bool,
@@ -53,15 +175,18 @@ pub struct ServerConfig {
     pub replay_checkpoint_interval: Option<u32>,
     /// Optional path to write the Zstd `.oareplay` file when match ends or server shuts down.
     pub replay_output_path: Option<PathBuf>,
-    /// Optional hard tick limit after which the match ends cleanly (`MatchEndReason::TickLimit`).
+    /// Optional hard tick limit after which matches end cleanly (`MatchEndReason::TickLimit`).
     pub tick_limit: Option<u32>,
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            bind_addr: "127.0.0.1:9001".parse().expect("valid default bind addr"),
+            bind_addr: "127.0.0.1:8080".parse().expect("valid default bind addr"),
+            tls: None,
             tick_interval: Duration::from_millis(50),
+            max_matches: DEFAULT_MAX_MATCHES,
+            empty_match_grace: Duration::from_secs(DEFAULT_EMPTY_MATCH_GRACE_SECS),
             default_lobby: LobbyConfigData::default(),
             max_spectators: 16,
             auto_start_when_full: false,
@@ -84,13 +209,14 @@ pub struct ServerMetrics {
     pub bytes_sent_spectators: u64,
     pub active_players: usize,
     pub active_spectators: usize,
+    pub active_matches: usize,
     pub reconnects_completed: u64,
     pub commands_received: u64,
     pub commands_executed: u64,
     pub match_started: bool,
     pub match_ended: bool,
     pub winner_team: Option<u8>,
-    /// Active AI backfill bots instantiated for the match: `(player_id, team_id, profile_id)`.
+    /// Active AI bots instantiated for the most recently started match: `(player_id, team_id, profile_id)`.
     pub active_bot_profiles: Vec<(u8, u8, String)>,
 }
 
@@ -132,10 +258,13 @@ pub struct ServerShutdownReport {
     pub replay_bytes: Option<Vec<u8>>,
 }
 
+type MatchWorldsMap = Arc<RwLock<BTreeMap<u32, Arc<RwLock<Option<World>>>>>>;
+
 /// Live handle to a running authoritative [`GameServer`].
 pub struct ServerHandle {
     addr: SocketAddr,
-    world: Arc<RwLock<Option<World>>>,
+    tls_enabled: bool,
+    worlds: MatchWorldsMap,
     metrics: Arc<Mutex<ServerMetrics>>,
     replay_snapshot: Arc<Mutex<Option<Vec<u8>>>>,
     control_tx: mpsc::UnboundedSender<ControlEvent>,
@@ -148,16 +277,45 @@ impl ServerHandle {
         self.addr
     }
 
-    /// WebSocket URL (`ws://<addr>`).
-    pub fn ws_url(&self) -> String {
-        format!("ws://{}", self.addr)
+    /// Returns `true` if this server is serving TLS-encrypted `wss://` connections.
+    pub fn is_tls(&self) -> bool {
+        self.tls_enabled
     }
 
-    /// Runs a read-only closure against the authoritative [`World`] (for soak anti-leakage
-    /// and post-reconnect parity verification). Returns `None` if match has not started yet.
+    /// WebSocket URL (`wss://<addr>` when TLS is enabled, `ws://<addr>` otherwise).
+    pub fn ws_url(&self) -> String {
+        let scheme = if self.tls_enabled { "wss" } else { "ws" };
+        format!("{scheme}://{}", self.addr)
+    }
+
+    /// Runs a read-only closure against the authoritative [`World`] of the legacy match (`0`),
+    /// or the lowest-ID active match if no legacy match exists.
     pub fn with_world<R>(&self, f: impl FnOnce(&World) -> R) -> Option<R> {
-        let guard = self.world.read().expect("world rwlock poisoned");
+        let world_arc = {
+            let map = self.worlds.read().expect("worlds rwlock poisoned");
+            if let Some(w) = map.get(&LEGACY_MATCH_ID) {
+                Arc::clone(w)
+            } else {
+                map.values().next().cloned()?
+            }
+        };
+        let guard = world_arc.read().expect("world rwlock poisoned");
         guard.as_ref().map(f)
+    }
+
+    /// Runs a read-only closure against a specific `match_id`'s authoritative [`World`].
+    pub fn with_match_world<R>(&self, match_id: u32, f: impl FnOnce(&World) -> R) -> Option<R> {
+        let world_arc = {
+            let map = self.worlds.read().expect("worlds rwlock poisoned");
+            map.get(&match_id).cloned()?
+        };
+        let guard = world_arc.read().expect("world rwlock poisoned");
+        guard.as_ref().map(f)
+    }
+
+    /// Number of currently live lobbies + running matches on this server.
+    pub fn active_match_count(&self) -> usize {
+        self.metrics.lock().expect("metrics mutex poisoned").active_matches
     }
 
     /// Returns a snapshot of current server metrics.
@@ -182,7 +340,7 @@ impl ServerHandle {
         rx.await.ok().flatten()
     }
 
-    /// Triggers match start programmatically (useful for headless harnesses in addition to `LobbyConfig`).
+    /// Triggers match start programmatically on the legacy match (`0`).
     pub fn force_start_match(&self) {
         let _ = self.control_tx.send(ControlEvent::ForceStart);
     }
@@ -206,10 +364,16 @@ pub struct GameServer;
 impl GameServer {
     /// Spawns a live authoritative WebSocket game server on the current Tokio runtime.
     pub async fn spawn(config: ServerConfig) -> std::io::Result<ServerHandle> {
+        let tls_acceptor = match config.tls.as_ref() {
+            Some(tls_cfg) => Some(load_tls_acceptor(tls_cfg)?),
+            None => None,
+        };
+        let tls_enabled = tls_acceptor.is_some();
+
         let listener = TcpListener::bind(config.bind_addr).await?;
         let addr = listener.local_addr()?;
 
-        let world = Arc::new(RwLock::new(None));
+        let worlds: MatchWorldsMap = Arc::new(RwLock::new(BTreeMap::new()));
         let metrics = Arc::new(Mutex::new(ServerMetrics::default()));
         let replay_snapshot = Arc::new(Mutex::new(None));
 
@@ -217,7 +381,6 @@ impl GameServer {
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let (accept_shutdown_tx, mut accept_shutdown_rx) = oneshot::channel::<()>();
 
-        // Accept loop task
         let accept_tx = inbound_tx.clone();
         tokio::spawn(async move {
             let mut next_conn_id = 1u64;
@@ -230,7 +393,23 @@ impl GameServer {
                                 let conn_id = next_conn_id;
                                 next_conn_id = next_conn_id.wrapping_add(1).max(1);
                                 let tx = accept_tx.clone();
-                                tokio::spawn(handle_ws_connection(conn_id, stream, tx));
+                                let acceptor = tls_acceptor.clone();
+                                tokio::spawn(async move {
+                                    let _ = stream.set_nodelay(true);
+                                    match acceptor {
+                                        Some(tls) => match tls.accept(stream).await {
+                                            Ok(tls_stream) => {
+                                                handle_ws_connection(conn_id, tls_stream, tx).await;
+                                            }
+                                            Err(_) => {
+                                                // TLS handshake failed (e.g., plain ws:// probe); drop quietly.
+                                            }
+                                        },
+                                        None => {
+                                            handle_ws_connection(conn_id, stream, tx).await;
+                                        }
+                                    }
+                                });
                             }
                             Err(_) => break,
                         }
@@ -239,12 +418,12 @@ impl GameServer {
             }
         });
 
-        let core_world = Arc::clone(&world);
+        let core_worlds = Arc::clone(&worlds);
         let core_metrics = Arc::clone(&metrics);
         let core_replay = Arc::clone(&replay_snapshot);
 
         let join_handle = tokio::spawn(async move {
-            let mut core = ServerCore::new(config, core_world, core_metrics, core_replay);
+            let mut core = ServerCore::new(config, core_worlds, core_metrics, core_replay);
             let report = core.run(inbound_rx, control_rx).await;
             let _ = accept_shutdown_tx.send(());
             report
@@ -252,7 +431,8 @@ impl GameServer {
 
         Ok(ServerHandle {
             addr,
-            world,
+            tls_enabled,
+            worlds,
             metrics,
             replay_snapshot,
             control_tx,
@@ -269,6 +449,7 @@ enum InboundEvent {
     Connected {
         conn_id: u64,
         out_tx: mpsc::Sender<Vec<u8>>,
+        close_tx: oneshot::Sender<()>,
     },
     Message {
         conn_id: u64,
@@ -285,21 +466,27 @@ enum ControlEvent {
     Shutdown,
 }
 
-async fn handle_ws_connection(
+async fn handle_ws_connection<S>(
     conn_id: u64,
-    stream: TcpStream,
+    stream: S,
     inbound_tx: mpsc::UnboundedSender<InboundEvent>,
-) {
-    let _ = stream.set_nodelay(true);
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let Ok(ws_stream) = tokio_tungstenite::accept_async(stream).await else {
         return;
     };
 
     let (mut ws_sink, mut ws_read) = ws_stream.split();
     let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(OUTBOUND_QUEUE_CAPACITY);
+    let (close_tx, mut close_rx) = oneshot::channel::<()>();
 
     if inbound_tx
-        .send(InboundEvent::Connected { conn_id, out_tx })
+        .send(InboundEvent::Connected {
+            conn_id,
+            out_tx,
+            close_tx,
+        })
         .is_err()
     {
         return;
@@ -314,24 +501,38 @@ async fn handle_ws_connection(
         let _ = ws_sink.close().await;
     });
 
-    while let Some(frame_res) = ws_read.next().await {
-        match frame_res {
-            Ok(Message::Binary(data)) => match ClientMessage::decode(&data) {
-                Ok(msg) => {
-                    if inbound_tx
-                        .send(InboundEvent::Message { conn_id, msg })
-                        .is_err()
-                    {
-                        break;
-                    }
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut close_rx => {
+                break;
+            }
+            frame_opt = ws_read.next() => {
+                let Some(frame_res) = frame_opt else {
+                    break;
+                };
+                match frame_res {
+                    Ok(Message::Binary(data)) => match ClientMessage::decode(&data) {
+                        Ok(msg) => {
+                            if inbound_tx
+                                .send(InboundEvent::Message { conn_id, msg })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(_) => {
+                            // Malformed frame: ignore safely so server remains resilient
+                        }
+                    },
+                    Ok(Message::Close(_)) => break,
+                    Ok(Message::Ping(_))
+                    | Ok(Message::Pong(_))
+                    | Ok(Message::Text(_))
+                    | Ok(Message::Frame(_)) => {}
+                    Err(_) => break,
                 }
-                Err(_) => {
-                    // Malformed frame: ignore safely or let server remain resilient
-                }
-            },
-            Ok(Message::Close(_)) => break,
-            Ok(Message::Ping(_)) | Ok(Message::Pong(_)) | Ok(Message::Text(_)) | Ok(Message::Frame(_)) => {}
-            Err(_) => break,
+            }
         }
     }
 
@@ -340,14 +541,44 @@ async fn handle_ws_connection(
 }
 
 // ---------------------------------------------------------------------------
-// Authoritative Server Core Actor
+// Per-Match & Lobby State Structures
 // ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+enum SlotOccupantState {
+    Human { client_id: u64, name: String },
+    Bot { profile: BotProfile },
+    Unoccupied,
+}
+
+impl SlotOccupantState {
+    fn to_wire(&self) -> SlotOccupant {
+        match self {
+            Self::Human { client_id, name } => SlotOccupant::Human {
+                client_id: *client_id,
+                name: name.clone(),
+            },
+            Self::Bot { profile } => SlotOccupant::Bot {
+                profile: profile.id().to_string(),
+            },
+            Self::Unoccupied => SlotOccupant::Unoccupied,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LobbySlotEntry {
+    slot_index: u8,
+    team_id: u8,
+    occupant: SlotOccupantState,
+}
 
 struct PlayerSession {
     player_id: u8,
     team_id: u8,
     name: String,
     is_ai: bool,
+    bot_profile: Option<BotProfile>,
     reconnect_token: u64,
     conn_id: Option<u64>,
     encoder: ClientDeltaEncoder,
@@ -355,22 +586,35 @@ struct PlayerSession {
 }
 
 struct SpectatorSession {
-    conn_id: u64,
+    conn_id: Option<u64>,
     name: String,
     view_team: u8,
+    reconnect_token: u64,
     encoder: ClientDeltaEncoder,
     needs_baseline: bool,
 }
 
-enum ConnRole {
-    Unjoined,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MatchConnRole {
+    LobbyMember,
     Player(u8),
     Spectator,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnMembership {
+    Directory,
+    InMatch {
+        match_id: u32,
+        role: MatchConnRole,
+    },
+}
+
 struct ConnectionHandle {
     out_tx: mpsc::Sender<Vec<u8>>,
-    role: ConnRole,
+    close_tx: Option<oneshot::Sender<()>>,
+    membership: ConnMembership,
+    is_legacy: bool,
 }
 
 struct QueuedPlayerCommand {
@@ -379,61 +623,543 @@ struct QueuedPlayerCommand {
     command: NetCommand,
 }
 
-struct ServerCore {
-    config: ServerConfig,
+struct MatchInstance {
+    match_id: u32,
+    is_legacy: bool,
+    match_name: String,
+    map_type: String,
+    map_size: String,
     lobby: LobbyConfigData,
-    host_player_id: Option<u8>,
+
+    // JSON Host/Join open-lobby state
+    lobby_slots: Vec<LobbySlotEntry>,
+    lobby_humans: BTreeMap<u64, String>,
+    lobby_spectators: Vec<u64>,
+    host_client_id: Option<u64>,
+
+    // Legacy 0x01/0x02 host tracking
+    legacy_host_player_id: Option<u8>,
+
     match_started: bool,
     match_ended: bool,
-    token_rng: rts_sim::types::Rng,
+    /// Instant when the last connected human disconnected from an active non-legacy match.
+    /// Cleared immediately if any human rejoins; expires after `ServerConfig::empty_match_grace`.
+    empty_since: Option<Instant>,
 
-    connections: HashMap<u64, ConnectionHandle>,
+    // Active simulation runtime state
     players: Vec<PlayerSession>,
-    spectators: HashMap<u64, SpectatorSession>,
+    spectators: Vec<SpectatorSession>,
     bots: Vec<ManagedBot>,
     pending_commands: Vec<QueuedPlayerCommand>,
 
     world: Arc<RwLock<Option<World>>>,
+    replay: Option<ReplayRecorder>,
+    replay_output_path: Option<PathBuf>,
+    /// Reusable per-team FoW grid buffers (double-buffered for zero-allocation shared team FoW diffs).
+    fow_curr: BTreeMap<u8, Vec<u8>>,
+    fow_prev: BTreeMap<u8, Vec<u8>>,
+    fow_prev_tick: Option<u32>,
+    fow_curr_teams: u32,
+    fow_prev_teams: u32,
+}
+
+impl MatchInstance {
+    fn new_legacy(default_lobby: LobbyConfigData, replay_output_path: Option<PathBuf>) -> Self {
+        let map_size = map_size_from_dims(default_lobby.map_width, default_lobby.map_height).to_string();
+        Self {
+            match_id: LEGACY_MATCH_ID,
+            is_legacy: true,
+            match_name: "Default Match".to_string(),
+            map_type: DEFAULT_MAP_TYPE.to_string(),
+            map_size,
+            lobby: default_lobby,
+            lobby_slots: Vec::new(),
+            lobby_humans: BTreeMap::new(),
+            lobby_spectators: Vec::new(),
+            host_client_id: None,
+            legacy_host_player_id: None,
+            match_started: false,
+            match_ended: false,
+            empty_since: None,
+            players: Vec::new(),
+            spectators: Vec::new(),
+            bots: Vec::new(),
+            pending_commands: Vec::new(),
+            world: Arc::new(RwLock::new(None)),
+            replay: None,
+            replay_output_path,
+            fow_curr: BTreeMap::new(),
+            fow_prev: BTreeMap::new(),
+            fow_prev_tick: None,
+            fow_curr_teams: 0,
+            fow_prev_teams: 0,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_json_lobby(
+        match_id: u32,
+        match_name: String,
+        host_conn_id: u64,
+        commander_name: String,
+        max_players: u8,
+        team_count: u8,
+        map_seed: u64,
+        map_type: String,
+        map_size: String,
+        default_lobby: &LobbyConfigData,
+    ) -> Self {
+        let max_players = max_players.clamp(2, MAX_PLAYERS);
+        let team_count = team_count.clamp(2, max_players.min(rts_sim::MAX_TEAMS as u8));
+        let (map_width, map_height) = map_size_dimensions(&map_size);
+        let mut lobby = default_lobby.clone();
+        lobby.map_seed = map_seed;
+        lobby.map_width = map_width;
+        lobby.map_height = map_height;
+        lobby.max_players = max_players;
+        lobby.team_count = team_count;
+        lobby.ai_backfill = false;
+
+        let mut lobby_slots = Vec::with_capacity(max_players as usize);
+        for idx in 0..max_players {
+            let occupant = if idx == 0 {
+                SlotOccupantState::Human {
+                    client_id: host_conn_id,
+                    name: commander_name.clone(),
+                }
+            } else {
+                SlotOccupantState::Bot {
+                    profile: BotProfile::Standard,
+                }
+            };
+            lobby_slots.push(LobbySlotEntry {
+                slot_index: idx,
+                team_id: compute_slot_team_id(idx, max_players, team_count),
+                occupant,
+            });
+        }
+
+        let mut lobby_humans = BTreeMap::new();
+        lobby_humans.insert(host_conn_id, commander_name);
+
+        Self {
+            match_id,
+            is_legacy: false,
+            match_name,
+            map_type,
+            map_size,
+            lobby,
+            lobby_slots,
+            lobby_humans,
+            lobby_spectators: Vec::new(),
+            host_client_id: Some(host_conn_id),
+            legacy_host_player_id: None,
+            match_started: false,
+            match_ended: false,
+            empty_since: None,
+            players: Vec::new(),
+            spectators: Vec::new(),
+            bots: Vec::new(),
+            pending_commands: Vec::new(),
+            world: Arc::new(RwLock::new(None)),
+            replay: None,
+            replay_output_path: None,
+            fow_curr: BTreeMap::new(),
+            fow_prev: BTreeMap::new(),
+            fow_prev_tick: None,
+            fow_curr_teams: 0,
+            fow_prev_teams: 0,
+        }
+    }
+
+    fn recompute_slot_teams(&mut self) {
+        let max_p = self.lobby_slots.len() as u8;
+        let tc = self.lobby.team_count.clamp(2, max_p.min(rts_sim::MAX_TEAMS as u8));
+        self.lobby.team_count = tc;
+        for slot in &mut self.lobby_slots {
+            slot.team_id = compute_slot_team_id(slot.slot_index, max_p, tc);
+        }
+    }
+
+    fn find_human_slot(&self, client_id: u64) -> Option<usize> {
+        self.lobby_slots.iter().position(|s| {
+            matches!(
+                s.occupant,
+                SlotOccupantState::Human { client_id: cid, .. } if cid == client_id
+            )
+        })
+    }
+
+    fn summary(&self) -> LobbySummary {
+        let host_name = self
+            .host_client_id
+            .and_then(|cid| self.lobby_humans.get(&cid).cloned())
+            .or_else(|| {
+                self.players
+                    .iter()
+                    .find(|p| !p.is_ai)
+                    .map(|p| p.name.clone())
+            })
+            .unwrap_or_else(|| "Host".to_string());
+        let (human_count, disconnected_humans) = if self.match_started {
+            let connected = self
+                .players
+                .iter()
+                .filter(|p| !p.is_ai && p.conn_id.is_some())
+                .count()
+                + self
+                    .spectators
+                    .iter()
+                    .filter(|s| s.conn_id.is_some())
+                    .count();
+            let disconnected = self
+                .players
+                .iter()
+                .filter(|p| !p.is_ai && p.conn_id.is_none())
+                .count()
+                + self
+                    .spectators
+                    .iter()
+                    .filter(|s| s.conn_id.is_none())
+                    .count();
+            (
+                connected.min(u8::MAX as usize) as u8,
+                disconnected.min(u8::MAX as usize) as u8,
+            )
+        } else {
+            (self.lobby_humans.len().min(u8::MAX as usize) as u8, 0)
+        };
+        LobbySummary {
+            match_id: self.match_id,
+            match_name: self.match_name.clone(),
+            host_name,
+            human_count,
+            disconnected_humans,
+            max_players: self.lobby.max_players,
+            team_count: self.lobby.team_count,
+            map_type: self.map_type.clone(),
+            map_size: self.map_size.clone(),
+            map_width: self.lobby.map_width,
+            map_height: self.lobby.map_height,
+            in_progress: self.match_started,
+        }
+    }
+
+    fn detail_for(&self, your_client_id: u64) -> ServerLobbyMsg {
+        let slots = self
+            .lobby_slots
+            .iter()
+            .map(|s| LobbySlotView {
+                slot_index: s.slot_index,
+                team_id: s.team_id,
+                occupant: s.occupant.to_wire(),
+            })
+            .collect();
+        let spectators = self
+            .lobby_spectators
+            .iter()
+            .filter_map(|&cid| {
+                self.lobby_humans.get(&cid).map(|name| LobbyHumanInfo {
+                    client_id: cid,
+                    name: name.clone(),
+                })
+            })
+            .collect();
+        let connected_humans = self
+            .lobby_humans
+            .iter()
+            .map(|(&cid, name)| LobbyHumanInfo {
+                client_id: cid,
+                name: name.clone(),
+            })
+            .collect();
+        ServerLobbyMsg::LobbyDetail {
+            match_id: self.match_id,
+            match_name: self.match_name.clone(),
+            host_client_id: self.host_client_id.unwrap_or(0),
+            your_client_id,
+            map_seed: self.lobby.map_seed,
+            team_count: self.lobby.team_count,
+            map_type: self.map_type.clone(),
+            map_size: self.map_size.clone(),
+            map_width: self.lobby.map_width,
+            map_height: self.lobby.map_height,
+            max_players: self.lobby.max_players,
+            slots,
+            spectators,
+            connected_humans,
+        }
+    }
+
+    fn pick_next_host(&self) -> Option<u64> {
+        for s in &self.lobby_slots {
+            if let SlotOccupantState::Human { client_id, .. } = s.occupant {
+                if self.lobby_humans.contains_key(&client_id) {
+                    return Some(client_id);
+                }
+            }
+        }
+        for &cid in &self.lobby_spectators {
+            if self.lobby_humans.contains_key(&cid) {
+                return Some(cid);
+            }
+        }
+        self.lobby_humans.keys().next().copied()
+    }
+
+    fn build_roster(&self) -> Vec<PlayerRosterEntry> {
+        self.players
+            .iter()
+            .map(|p| PlayerRosterEntry {
+                player_id: p.player_id,
+                team_id: p.team_id,
+                is_ai: p.is_ai,
+                name: p.name.clone(),
+            })
+            .collect()
+    }
+
+    fn make_match_session_msg(
+        &self,
+        player_id: u8,
+        team_id: u8,
+        is_spectator: bool,
+        reconnect_token: u64,
+    ) -> ServerMessage {
+        ServerMessage::lobby_json(&ServerLobbyMsg::MatchSession {
+            match_id: self.match_id,
+            match_name: self.match_name.clone(),
+            player_id,
+            team_id,
+            is_spectator,
+            map_seed: self.lobby.map_seed,
+            map_type: self.map_type.clone(),
+            map_size: self.map_size.clone(),
+            map_width: self.lobby.map_width,
+            map_height: self.lobby.map_height,
+            reconnect_token: reconnect_token.to_string(),
+        })
+    }
+
+    fn make_match_start_msg(
+        &self,
+        your_player_id: u8,
+        your_team_id: u8,
+        is_spectator: bool,
+        reconnect_token: u64,
+    ) -> ServerMessage {
+        let team_count = self.lobby.team_count.clamp(2, rts_sim::MAX_TEAMS as u8);
+        let players_per_team = self.players.len().div_ceil(team_count as usize);
+        let unit_cap = if self.lobby.unit_cap_per_player == 0 {
+            if players_per_team <= 4 {
+                120
+            } else if players_per_team <= 8 {
+                100
+            } else {
+                90
+            }
+        } else {
+            self.lobby.unit_cap_per_player
+        };
+        ServerMessage::MatchStart {
+            map_seed: self.lobby.map_seed,
+            map_width: self.lobby.map_width,
+            map_height: self.lobby.map_height,
+            tick_hz: DEFAULT_TICK_HZ,
+            your_player_id,
+            your_team_id,
+            is_spectator,
+            reconnect_token,
+            unit_cap,
+            roster: self.build_roster(),
+            team_count,
+        }
+    }
+
+    fn current_tick(&self) -> u32 {
+        self.world
+            .read()
+            .expect("world rwlock")
+            .as_ref()
+            .map(|w| w.tick)
+            .unwrap_or(0)
+    }
+
+    fn pick_team_for_legacy_join(&self, preferred: u8) -> u8 {
+        let team_count = self.lobby.team_count.clamp(2, rts_sim::MAX_TEAMS as u8);
+        if preferred != AUTO_TEAM && preferred < team_count {
+            return preferred;
+        }
+        let mut counts = vec![0usize; team_count as usize];
+        for p in &self.players {
+            if (p.team_id as usize) < counts.len() {
+                counts[p.team_id as usize] += 1;
+            }
+        }
+        counts
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, &c)| c)
+            .map(|(t, _)| t as u8)
+            .unwrap_or(0)
+    }
+
+    fn has_any_connected_human(&self) -> bool {
+        let connected_player = self.players.iter().any(|p| !p.is_ai && p.conn_id.is_some());
+        let connected_spec = self.spectators.iter().any(|s| s.conn_id.is_some());
+        if self.match_started {
+            connected_player || connected_spec
+        } else {
+            !self.lobby_humans.is_empty() || connected_player || connected_spec
+        }
+    }
+
+    fn connected_spectator_count(&self) -> usize {
+        self.spectators.iter().filter(|s| s.conn_id.is_some()).count()
+    }
+
+    fn all_connected_conns(&self) -> Vec<u64> {
+        let mut out = Vec::new();
+        if self.match_started {
+            for p in &self.players {
+                if let Some(cid) = p.conn_id {
+                    out.push(cid);
+                }
+            }
+            for s in &self.spectators {
+                if let Some(cid) = s.conn_id {
+                    out.push(cid);
+                }
+            }
+        } else {
+            out.extend(self.lobby_humans.keys().copied());
+            for p in &self.players {
+                if let Some(cid) = p.conn_id {
+                    if !out.contains(&cid) {
+                        out.push(cid);
+                    }
+                }
+            }
+            for s in &self.spectators {
+                if let Some(cid) = s.conn_id {
+                    if !out.contains(&cid) {
+                        out.push(cid);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn encode_replay_bytes(&self) -> Option<Vec<u8>> {
+        self.replay.as_ref().and_then(|r| r.encode_zstd().ok())
+    }
+}
+
+fn map_type_to_biome(map_type: &str) -> MapBiome {
+    if map_type.eq_ignore_ascii_case("Moated Town Island") {
+        MapBiome::UrbanRiver
+    } else {
+        MapBiome::TemperateTown
+    }
+}
+
+fn sanitize_name(raw: &str, fallback: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.chars().take(max_chars).collect()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Authoritative Multi-Match Server Core Actor
+// ---------------------------------------------------------------------------
+
+struct ServerCore {
+    config: ServerConfig,
+    token_rng: rts_sim::types::Rng,
+    next_match_id: u32,
+
+    connections: HashMap<u64, ConnectionHandle>,
+    matches: BTreeMap<u32, MatchInstance>,
+
+    worlds: MatchWorldsMap,
     metrics: Arc<Mutex<ServerMetrics>>,
     replay_snapshot: Arc<Mutex<Option<Vec<u8>>>>,
-    replay: Option<ReplayRecorder>,
 }
 
 impl ServerCore {
     fn new(
         config: ServerConfig,
-        world: Arc<RwLock<Option<World>>>,
+        worlds: MatchWorldsMap,
         metrics: Arc<Mutex<ServerMetrics>>,
         replay_snapshot: Arc<Mutex<Option<Vec<u8>>>>,
     ) -> Self {
-        let lobby = config.default_lobby.clone();
-        let seed_mix = lobby.map_seed ^ 0xA5A5_5A5A_1234_5678;
+        let seed_mix = config.default_lobby.map_seed ^ 0xA5A5_5A5A_1234_5678;
         Self {
             config,
-            lobby,
-            host_player_id: None,
-            match_started: false,
-            match_ended: false,
             token_rng: rts_sim::types::Rng::new(seed_mix),
+            next_match_id: 1,
             connections: HashMap::new(),
-            players: Vec::new(),
-            spectators: HashMap::new(),
-            bots: Vec::new(),
-            pending_commands: Vec::new(),
-            world,
+            matches: BTreeMap::new(),
+            worlds,
             metrics,
             replay_snapshot,
-            replay: None,
         }
     }
 
     fn alloc_token(&mut self) -> u64 {
         loop {
             let tok = self.token_rng.next_u64();
-            if tok != 0 && self.players.iter().all(|p| p.reconnect_token != tok) {
+            if tok != 0
+                && self.matches.values().all(|m| {
+                    m.players.iter().all(|p| p.reconnect_token != tok)
+                        && m.spectators.iter().all(|s| s.reconnect_token != tok)
+                })
+            {
                 return tok;
             }
         }
+    }
+
+    fn supersede_conn(&mut self, old_conn_id: u64) {
+        if let Some(mut old) = self.connections.remove(&old_conn_id) {
+            if let Some(close_tx) = old.close_tx.take() {
+                let _ = close_tx.send(());
+            }
+        }
+    }
+
+    fn effective_checkpoint_interval(&self) -> u32 {
+        self.config
+            .replay_checkpoint_interval
+            .unwrap_or_else(|| self.config.replay_keyframe_interval.max(1))
+    }
+
+    fn ensure_legacy_match(&mut self) -> &mut MatchInstance {
+        if !self.matches.contains_key(&LEGACY_MATCH_ID) {
+            let m = MatchInstance::new_legacy(
+                self.config.default_lobby.clone(),
+                self.config.replay_output_path.clone(),
+            );
+            self.worlds
+                .write()
+                .expect("worlds rwlock")
+                .insert(LEGACY_MATCH_ID, Arc::clone(&m.world));
+            self.matches.insert(LEGACY_MATCH_ID, m);
+            self.update_connection_counts();
+        }
+        self.matches
+            .get_mut(&LEGACY_MATCH_ID)
+            .expect("legacy match exists")
+    }
+
+    fn remove_match(&mut self, match_id: u32) {
+        self.matches.remove(&match_id);
+        self.worlds.write().expect("worlds rwlock").remove(&match_id);
+        self.update_connection_counts();
     }
 
     async fn run(
@@ -441,7 +1167,8 @@ impl ServerCore {
         mut inbound_rx: mpsc::UnboundedReceiver<InboundEvent>,
         mut control_rx: mpsc::UnboundedReceiver<ControlEvent>,
     ) -> ServerShutdownReport {
-        let mut ticker = tokio::time::interval(self.config.tick_interval.max(Duration::from_millis(1)));
+        let mut ticker =
+            tokio::time::interval(self.config.tick_interval.max(Duration::from_millis(1)));
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
         loop {
@@ -451,12 +1178,17 @@ impl ServerCore {
                 ctrl = control_rx.recv() => {
                     match ctrl {
                         Some(ControlEvent::ForceStart) => {
-                            if !self.match_started {
-                                self.start_match();
+                            let _ = self.ensure_legacy_match();
+                            let already = self
+                                .matches
+                                .get(&LEGACY_MATCH_ID)
+                                .is_some_and(|m| m.match_started);
+                            if !already {
+                                self.start_legacy_match(LEGACY_MATCH_ID);
                             }
                         }
                         Some(ControlEvent::SnapshotReplay(reply)) => {
-                            let bytes = self.encode_replay_bytes();
+                            let bytes = self.encode_primary_replay_bytes();
                             let _ = reply.send(bytes);
                         }
                         Some(ControlEvent::Shutdown) | None => {
@@ -481,15 +1213,14 @@ impl ServerCore {
                     while let Ok(more) = inbound_rx.try_recv() {
                         self.handle_inbound(more);
                     }
-                    if self.match_started && !self.match_ended {
-                        self.step_simulation_tick();
-                    }
+                    self.step_all_active_matches();
                 }
             }
         }
 
-        let replay_bytes = self.encode_replay_bytes();
-        if let (Some(ref path), Some(ref bytes)) = (&self.config.replay_output_path, &replay_bytes) {
+        let replay_bytes = self.encode_primary_replay_bytes();
+        if let (Some(ref path), Some(ref bytes)) = (&self.config.replay_output_path, &replay_bytes)
+        {
             let _ = std::fs::write(path, bytes);
         }
         *self.replay_snapshot.lock().expect("replay mutex") = replay_bytes.clone();
@@ -501,47 +1232,42 @@ impl ServerCore {
         }
     }
 
-    fn encode_replay_bytes(&self) -> Option<Vec<u8>> {
-        self.replay.as_ref().and_then(|r| r.encode_zstd().ok())
-    }
-
-    fn effective_checkpoint_interval(&self) -> u32 {
-        self.config
-            .replay_checkpoint_interval
-            .unwrap_or_else(|| self.config.replay_keyframe_interval.max(1))
+    fn encode_primary_replay_bytes(&self) -> Option<Vec<u8>> {
+        if let Some(m) = self.matches.get(&LEGACY_MATCH_ID) {
+            if let Some(bytes) = m.encode_replay_bytes() {
+                return Some(bytes);
+            }
+        }
+        for m in self.matches.values() {
+            if let Some(bytes) = m.encode_replay_bytes() {
+                return Some(bytes);
+            }
+        }
+        None
     }
 
     fn handle_inbound(&mut self, event: InboundEvent) {
         match event {
-            InboundEvent::Connected { conn_id, out_tx } => {
+            InboundEvent::Connected {
+                conn_id,
+                out_tx,
+                close_tx,
+            } => {
                 self.connections.insert(
                     conn_id,
                     ConnectionHandle {
                         out_tx,
-                        role: ConnRole::Unjoined,
+                        close_tx: Some(close_tx),
+                        membership: ConnMembership::Directory,
+                        is_legacy: false,
                     },
                 );
+                // Immediately push live open & active lobbies directory to every newly connected client
+                let list_msg = ServerMessage::lobby_json(&self.build_lobby_list_msg());
+                let _ = self.send_to_conn(conn_id, &list_msg, None);
             }
             InboundEvent::Disconnected { conn_id } => {
-                if let Some(conn) = self.connections.remove(&conn_id) {
-                    match conn.role {
-                        ConnRole::Player(pid) => {
-                            if let Some(slot) = self.players.iter_mut().find(|p| p.player_id == pid) {
-                                if slot.conn_id == Some(conn_id) {
-                                    slot.conn_id = None;
-                                }
-                            }
-                            if !self.match_started {
-                                self.broadcast_lobby_state();
-                            }
-                        }
-                        ConnRole::Spectator => {
-                            self.spectators.remove(&conn_id);
-                        }
-                        ConnRole::Unjoined => {}
-                    }
-                    self.update_connection_counts();
-                }
+                self.handle_disconnect(conn_id);
             }
             InboundEvent::Message { conn_id, msg } => {
                 self.handle_client_message(conn_id, msg);
@@ -549,8 +1275,99 @@ impl ServerCore {
         }
     }
 
+    fn handle_disconnect(&mut self, conn_id: u64) {
+        let Some(conn) = self.connections.remove(&conn_id) else {
+            return;
+        };
+        let ConnMembership::InMatch { match_id, role } = conn.membership else {
+            self.update_connection_counts();
+            return;
+        };
+
+        let mut broadcast_dir = false;
+        let mut broadcast_detail = false;
+        let mut broadcast_legacy_lobby = false;
+        let mut should_remove_match = false;
+
+        if let Some(m) = self.matches.get_mut(&match_id) {
+            if !m.is_legacy && !m.match_started {
+                // Open JSON lobby disconnect -> vacate slot / transfer host / reclaim if empty
+                if let Some(slot_idx) = m.find_human_slot(conn_id) {
+                    m.lobby_slots[slot_idx].occupant = SlotOccupantState::Unoccupied;
+                }
+                m.lobby_spectators.retain(|&c| c != conn_id);
+                m.lobby_humans.remove(&conn_id);
+
+                if m.lobby_humans.is_empty() {
+                    should_remove_match = true;
+                } else {
+                    if m.host_client_id == Some(conn_id) {
+                        m.host_client_id = m.pick_next_host();
+                    }
+                    broadcast_detail = true;
+                }
+                broadcast_dir = true;
+            } else {
+                // Running match OR legacy lobby disconnect:
+                // NEVER spawn AI takeover for disconnected humans; units hold/auto-defend until rejoin!
+                match role {
+                    MatchConnRole::Player(pid) => {
+                        if let Some(slot) = m.players.iter_mut().find(|p| p.player_id == pid) {
+                            if slot.conn_id == Some(conn_id) {
+                                slot.conn_id = None;
+                            }
+                        }
+                        if m.is_legacy && !m.match_started {
+                            broadcast_legacy_lobby = true;
+                        }
+                    }
+                    MatchConnRole::Spectator => {
+                        if let Some(pos) =
+                            m.spectators.iter().position(|s| s.conn_id == Some(conn_id))
+                        {
+                            if m.spectators[pos].reconnect_token != 0 && m.match_started {
+                                m.spectators[pos].conn_id = None;
+                            } else {
+                                m.spectators.remove(pos);
+                            }
+                        }
+                    }
+                    MatchConnRole::LobbyMember => {}
+                }
+                if !m.is_legacy {
+                    if !m.has_any_connected_human() {
+                        if self.config.empty_match_grace.is_zero() || m.match_ended {
+                            should_remove_match = true;
+                        } else if m.empty_since.is_none() {
+                            m.empty_since = Some(Instant::now());
+                        }
+                    }
+                    broadcast_dir = true;
+                }
+            }
+        }
+
+        if should_remove_match {
+            self.remove_match(match_id);
+        } else {
+            if broadcast_detail {
+                self.broadcast_lobby_detail(match_id);
+            }
+            if broadcast_legacy_lobby {
+                self.broadcast_legacy_lobby_state(match_id);
+            }
+            self.update_connection_counts();
+        }
+        if broadcast_dir {
+            self.broadcast_lobby_list_to_directory();
+        }
+    }
+
     fn handle_client_message(&mut self, conn_id: u64, msg: ClientMessage) {
         match msg {
+            ClientMessage::LobbyJson { json } => {
+                self.handle_lobby_json(conn_id, &json);
+            }
             ClientMessage::JoinLobby {
                 protocol_version,
                 role,
@@ -558,7 +1375,7 @@ impl ServerCore {
                 reconnect_token,
                 player_name,
             } => {
-                self.handle_join(
+                self.handle_legacy_join(
                     conn_id,
                     protocol_version,
                     role,
@@ -571,22 +1388,28 @@ impl ServerCore {
                 config,
                 start_match,
             } => {
-                self.handle_lobby_config(conn_id, config, start_match);
+                self.handle_legacy_lobby_config(conn_id, config, start_match);
             }
             ClientMessage::PlayerCommand {
                 client_seq: _,
                 flags,
                 command,
             } => {
-                if let Some(ConnRole::Player(pid)) = self.connections.get(&conn_id).map(|c| &c.role) {
-                    let pid = *pid;
+                let membership = self.connections.get(&conn_id).map(|c| c.membership);
+                if let Some(ConnMembership::InMatch {
+                    match_id,
+                    role: MatchConnRole::Player(pid),
+                }) = membership
+                {
                     self.metrics.lock().expect("metrics").commands_received += 1;
-                    if self.match_started && !self.match_ended {
-                        self.pending_commands.push(QueuedPlayerCommand {
-                            player_id: pid,
-                            flags,
-                            command,
-                        });
+                    if let Some(m) = self.matches.get_mut(&match_id) {
+                        if m.match_started && !m.match_ended {
+                            m.pending_commands.push(QueuedPlayerCommand {
+                                player_id: pid,
+                                flags,
+                                command,
+                            });
+                        }
                     }
                 } else {
                     self.send_error(
@@ -597,15 +1420,19 @@ impl ServerCore {
                 }
             }
             ClientMessage::TeamPing { ping_kind, x, z } => {
-                if let Some(ConnRole::Player(pid)) = self.connections.get(&conn_id).map(|c| &c.role) {
-                    let pid = *pid;
-                    if let Some(team_id) = self
-                        .players
-                        .iter()
-                        .find(|p| p.player_id == pid)
-                        .map(|p| p.team_id)
-                    {
-                        let tick = self.current_tick();
+                let membership = self.connections.get(&conn_id).map(|c| c.membership);
+                if let Some(ConnMembership::InMatch {
+                    match_id,
+                    role: MatchConnRole::Player(pid),
+                }) = membership
+                {
+                    let info = self.matches.get(&match_id).and_then(|m| {
+                        m.players
+                            .iter()
+                            .find(|p| p.player_id == pid)
+                            .map(|p| (p.team_id, m.current_tick()))
+                    });
+                    if let Some((team_id, tick)) = info {
                         let msg = ServerMessage::TeamPingBroadcast {
                             sender_player_id: pid,
                             team_id,
@@ -614,20 +1441,24 @@ impl ServerCore {
                             z,
                             tick,
                         };
-                        self.broadcast_to_team_and_omniscient(team_id, &msg);
+                        self.broadcast_to_team_and_omniscient(match_id, team_id, &msg);
                     }
                 }
             }
             ClientMessage::TeamDrawStroke { stroke_id, points } => {
-                if let Some(ConnRole::Player(pid)) = self.connections.get(&conn_id).map(|c| &c.role) {
-                    let pid = *pid;
-                    if let Some(team_id) = self
-                        .players
-                        .iter()
-                        .find(|p| p.player_id == pid)
-                        .map(|p| p.team_id)
-                    {
-                        let tick = self.current_tick();
+                let membership = self.connections.get(&conn_id).map(|c| c.membership);
+                if let Some(ConnMembership::InMatch {
+                    match_id,
+                    role: MatchConnRole::Player(pid),
+                }) = membership
+                {
+                    let info = self.matches.get(&match_id).and_then(|m| {
+                        m.players
+                            .iter()
+                            .find(|p| p.player_id == pid)
+                            .map(|p| (p.team_id, m.current_tick()))
+                    });
+                    if let Some((team_id, tick)) = info {
                         let msg = ServerMessage::TeamDrawBroadcast {
                             sender_player_id: pid,
                             team_id,
@@ -635,7 +1466,7 @@ impl ServerCore {
                             tick,
                             points,
                         };
-                        self.broadcast_to_team_and_omniscient(team_id, &msg);
+                        self.broadcast_to_team_and_omniscient(match_id, team_id, &msg);
                     }
                 }
             }
@@ -653,72 +1484,978 @@ impl ServerCore {
                     max_z,
                     zoom_level,
                 };
-                if let Some(conn) = self.connections.get(&conn_id) {
-                    match conn.role {
-                        ConnRole::Player(pid) => {
-                            if let Some(p) = self.players.iter_mut().find(|p| p.player_id == pid) {
-                                p.encoder.camera = vp;
+                if let Some(ConnMembership::InMatch { match_id, role }) =
+                    self.connections.get(&conn_id).map(|c| c.membership)
+                {
+                    if let Some(m) = self.matches.get_mut(&match_id) {
+                        match role {
+                            MatchConnRole::Player(pid) => {
+                                if let Some(p) = m.players.iter_mut().find(|p| p.player_id == pid) {
+                                    p.encoder.camera = vp;
+                                }
                             }
-                        }
-                        ConnRole::Spectator => {
-                            if let Some(s) = self.spectators.get_mut(&conn_id) {
-                                s.encoder.camera = vp;
+                            MatchConnRole::Spectator => {
+                                if let Some(s) =
+                                    m.spectators.iter_mut().find(|s| s.conn_id == Some(conn_id))
+                                {
+                                    s.encoder.camera = vp;
+                                }
                             }
+                            MatchConnRole::LobbyMember => {}
                         }
-                        ConnRole::Unjoined => {}
                     }
                 }
             }
             ClientMessage::SnapshotAck { ack_tick } => {
-                if let Some(conn) = self.connections.get(&conn_id) {
-                    match conn.role {
-                        ConnRole::Player(pid) => {
-                            if let Some(p) = self.players.iter_mut().find(|p| p.player_id == pid) {
-                                p.encoder.acked_tick = p.encoder.acked_tick.max(ack_tick);
+                if let Some(ConnMembership::InMatch { match_id, role }) =
+                    self.connections.get(&conn_id).map(|c| c.membership)
+                {
+                    if let Some(m) = self.matches.get_mut(&match_id) {
+                        match role {
+                            MatchConnRole::Player(pid) => {
+                                if let Some(p) = m.players.iter_mut().find(|p| p.player_id == pid) {
+                                    p.encoder.acked_tick = p.encoder.acked_tick.max(ack_tick);
+                                }
                             }
-                        }
-                        ConnRole::Spectator => {
-                            if let Some(s) = self.spectators.get_mut(&conn_id) {
-                                s.encoder.acked_tick = s.encoder.acked_tick.max(ack_tick);
+                            MatchConnRole::Spectator => {
+                                if let Some(s) =
+                                    m.spectators.iter_mut().find(|s| s.conn_id == Some(conn_id))
+                                {
+                                    s.encoder.acked_tick = s.encoder.acked_tick.max(ack_tick);
+                                }
                             }
+                            MatchConnRole::LobbyMember => {}
                         }
-                        ConnRole::Unjoined => {}
                     }
                 }
             }
             ClientMessage::Ping { client_time_ms } => {
+                let tick = match self.connections.get(&conn_id).map(|c| c.membership) {
+                    Some(ConnMembership::InMatch { match_id, .. }) => self
+                        .matches
+                        .get(&match_id)
+                        .map(|m| m.current_tick())
+                        .unwrap_or(0),
+                    _ => 0,
+                };
                 let pong = ServerMessage::Pong {
                     client_time_ms,
-                    server_tick: self.current_tick(),
+                    server_tick: tick,
                 };
                 let _ = self.send_to_conn(conn_id, &pong, None);
             }
             ClientMessage::Pong { .. } => {}
             ClientMessage::SetSpectatorView { team_id } => {
-                let valid = team_id == OMNISCIENT_TEAM || team_id < self.lobby.team_count;
-                if !valid {
-                    self.send_error(conn_id, ErrorCode::InvalidCommand, "invalid spectator team");
-                    return;
-                }
-                if let Some(spec) = self.spectators.get_mut(&conn_id) {
-                    spec.view_team = team_id;
-                    spec.encoder.set_viewer_team(team_id);
-                    spec.needs_baseline = true;
-                    if self.match_started {
-                        self.send_single_spectator_baseline(conn_id);
-                    }
-                } else {
+                let Some(ConnMembership::InMatch {
+                    match_id,
+                    role: MatchConnRole::Spectator,
+                }) = self.connections.get(&conn_id).map(|c| c.membership)
+                else {
                     self.send_error(
                         conn_id,
                         ErrorCode::Unauthorized,
                         "only spectators may switch spectator view",
                     );
+                    return;
+                };
+                let Some(m) = self.matches.get_mut(&match_id) else {
+                    return;
+                };
+                let valid = team_id == OMNISCIENT_TEAM || team_id < m.lobby.team_count;
+                if !valid {
+                    self.send_error(conn_id, ErrorCode::InvalidCommand, "invalid spectator team");
+                    return;
+                }
+                let started = m.match_started;
+                if let Some(spec) =
+                    m.spectators.iter_mut().find(|s| s.conn_id == Some(conn_id))
+                {
+                    spec.view_team = team_id;
+                    spec.encoder.set_viewer_team(team_id);
+                    spec.needs_baseline = true;
+                }
+                if started {
+                    self.send_single_spectator_baseline(match_id, conn_id);
                 }
             }
         }
     }
 
-    fn handle_join(
+    // -----------------------------------------------------------------------
+    // Multi-Match Host/Join JSON Lobby Protocol (`0x0B` / `0x8A`)
+    // -----------------------------------------------------------------------
+
+    fn handle_lobby_json(&mut self, conn_id: u64, raw_json: &str) {
+        let parsed = match ClientLobbyMsg::from_json(raw_json) {
+            Ok(m) => m,
+            Err(err) => {
+                self.send_lobby_error(
+                    conn_id,
+                    "invalid_request",
+                    &format!("malformed lobby json: {err}"),
+                );
+                return;
+            }
+        };
+
+        match parsed {
+            ClientLobbyMsg::ListLobbies => {
+                let msg = ServerMessage::lobby_json(&self.build_lobby_list_msg());
+                let _ = self.send_to_conn(conn_id, &msg, None);
+            }
+            ClientLobbyMsg::CreateMatch {
+                match_name,
+                max_players,
+                commander_name,
+                map_seed,
+                team_count,
+                map_type,
+                map_size,
+            } => {
+                self.handle_json_create_match(
+                    conn_id,
+                    match_name,
+                    max_players,
+                    commander_name,
+                    map_seed,
+                    team_count,
+                    map_type,
+                    map_size,
+                );
+            }
+            ClientLobbyMsg::JoinLobby {
+                match_id,
+                commander_name,
+            } => {
+                self.handle_json_join_lobby(conn_id, match_id, commander_name);
+            }
+            ClientLobbyMsg::LeaveLobby => {
+                self.handle_json_leave_lobby(conn_id, true);
+            }
+            ClientLobbyMsg::UpdateLobbySettings {
+                map_seed,
+                team_count,
+                map_type,
+                map_size,
+                match_name,
+            } => {
+                self.handle_json_update_settings(
+                    conn_id, map_seed, team_count, map_type, map_size, match_name,
+                );
+            }
+            ClientLobbyMsg::AssignSlot {
+                slot_index,
+                occupant,
+            } => {
+                self.handle_json_assign_slot(conn_id, slot_index, occupant);
+            }
+            ClientLobbyMsg::TakeSlot { slot_index } => {
+                self.handle_json_take_slot(conn_id, slot_index);
+            }
+            ClientLobbyMsg::Spectate => {
+                self.handle_json_spectate(conn_id);
+            }
+            ClientLobbyMsg::StartMatch => {
+                self.handle_json_start_match(conn_id);
+            }
+            ClientLobbyMsg::RejoinMatch {
+                match_id,
+                reconnect_token,
+                commander_name,
+            } => {
+                self.handle_json_rejoin_match(conn_id, match_id, reconnect_token, commander_name);
+            }
+        }
+    }
+
+    fn reap_expired_empty_matches(&mut self) -> bool {
+        let grace = self.config.empty_match_grace;
+        let expired_empty: Vec<u32> = self
+            .matches
+            .iter()
+            .filter(|(_, m)| {
+                !m.is_legacy
+                    && m.match_started
+                    && !m.match_ended
+                    && !m.has_any_connected_human()
+                    && m.empty_since.is_some_and(|since| since.elapsed() >= grace)
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        if expired_empty.is_empty() {
+            return false;
+        }
+        for match_id in expired_empty {
+            self.remove_match(match_id);
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_json_create_match(
+        &mut self,
+        conn_id: u64,
+        match_name: String,
+        max_players: u8,
+        commander_name: String,
+        map_seed: Option<u64>,
+        team_count: Option<u8>,
+        map_type: Option<String>,
+        map_size: Option<String>,
+    ) {
+        // If already in a running match, reject; if in an open lobby, leave it cleanly first
+        if let Some(ConnMembership::InMatch { match_id, .. }) =
+            self.connections.get(&conn_id).map(|c| c.membership)
+        {
+            if self.matches.get(&match_id).is_some_and(|m| m.match_started) {
+                self.send_lobby_error(conn_id, "invalid_request", "already in an active match");
+                return;
+            }
+            self.handle_json_leave_lobby(conn_id, false);
+        }
+
+        // Reap any empty matches whose grace window has already elapsed before checking max_matches
+        let reaped = self.reap_expired_empty_matches();
+
+        let max_matches = self.config.max_matches.max(1) as usize;
+        if self.matches.len() >= max_matches {
+            if reaped {
+                self.broadcast_lobby_list_to_directory();
+            }
+            self.send_lobby_error(
+                conn_id,
+                "server_full",
+                &format!(
+                    "Server has reached maximum concurrent matches ({})",
+                    self.config.max_matches.max(1)
+                ),
+            );
+            return;
+        }
+
+        let match_id = self.next_match_id;
+        self.next_match_id = self.next_match_id.wrapping_add(1).max(1);
+
+        let clean_match_name = sanitize_name(&match_name, "Ochre Skirmish", 48);
+        let clean_cmdr = sanitize_name(&commander_name, "Commander", 32);
+        let clamped_players = max_players.clamp(2, MAX_PLAYERS);
+        let clamped_teams = team_count
+            .unwrap_or(2)
+            .clamp(2, clamped_players.min(rts_sim::MAX_TEAMS as u8));
+        let resolved_seed =
+            map_seed.unwrap_or_else(|| (self.token_rng.next_u64() % 999_999_999) + 1);
+        let resolved_map = normalize_map_type(map_type.as_deref());
+        let default_size = default_map_size_for_players(clamped_players);
+        let resolved_size = normalize_map_size(map_size.as_deref(), default_size);
+
+        let m = MatchInstance::new_json_lobby(
+            match_id,
+            clean_match_name,
+            conn_id,
+            clean_cmdr,
+            clamped_players,
+            clamped_teams,
+            resolved_seed,
+            resolved_map,
+            resolved_size,
+            &self.config.default_lobby,
+        );
+        self.worlds
+            .write()
+            .expect("worlds rwlock")
+            .insert(match_id, Arc::clone(&m.world));
+        self.matches.insert(match_id, m);
+
+        if let Some(conn) = self.connections.get_mut(&conn_id) {
+            conn.membership = ConnMembership::InMatch {
+                match_id,
+                role: MatchConnRole::LobbyMember,
+            };
+        }
+
+        self.update_connection_counts();
+        self.broadcast_lobby_detail(match_id);
+        self.broadcast_lobby_list_to_directory();
+    }
+
+    fn handle_json_join_lobby(&mut self, conn_id: u64, match_id: u32, commander_name: String) {
+        if let Some(ConnMembership::InMatch {
+            match_id: cur_id, ..
+        }) = self.connections.get(&conn_id).map(|c| c.membership)
+        {
+            if cur_id == match_id {
+                self.broadcast_lobby_detail(match_id);
+                return;
+            }
+            if self.matches.get(&cur_id).is_some_and(|m| m.match_started) {
+                self.send_lobby_error(conn_id, "invalid_request", "already in an active match");
+                return;
+            }
+            self.handle_json_leave_lobby(conn_id, false);
+        }
+
+        let Some(m) = self.matches.get_mut(&match_id) else {
+            self.send_lobby_error(conn_id, "not_found", "match not found");
+            return;
+        };
+        if m.is_legacy {
+            self.send_lobby_error(conn_id, "not_found", "match not found");
+            return;
+        }
+        if m.match_started {
+            self.send_lobby_error(conn_id, "already_started", "match has already started");
+            return;
+        }
+
+        let fallback = format!("Commander {conn_id}");
+        let name = sanitize_name(&commander_name, &fallback, 32);
+
+        // Auto-assign: first unoccupied slot, else first bot slot, else spectators
+        let target_slot = m
+            .lobby_slots
+            .iter()
+            .position(|s| matches!(s.occupant, SlotOccupantState::Unoccupied))
+            .or_else(|| {
+                m.lobby_slots
+                    .iter()
+                    .position(|s| matches!(s.occupant, SlotOccupantState::Bot { .. }))
+            });
+
+        if let Some(idx) = target_slot {
+            m.lobby_slots[idx].occupant = SlotOccupantState::Human {
+                client_id: conn_id,
+                name: name.clone(),
+            };
+        } else if !m.lobby_spectators.contains(&conn_id) {
+            m.lobby_spectators.push(conn_id);
+        }
+        m.lobby_humans.insert(conn_id, name);
+
+        if let Some(conn) = self.connections.get_mut(&conn_id) {
+            conn.membership = ConnMembership::InMatch {
+                match_id,
+                role: MatchConnRole::LobbyMember,
+            };
+        }
+
+        self.update_connection_counts();
+        self.broadcast_lobby_detail(match_id);
+        self.broadcast_lobby_list_to_directory();
+    }
+
+    fn handle_json_leave_lobby(&mut self, conn_id: u64, notify_client: bool) {
+        let Some(ConnMembership::InMatch { match_id, .. }) =
+            self.connections.get(&conn_id).map(|c| c.membership)
+        else {
+            return;
+        };
+        let Some(m) = self.matches.get_mut(&match_id) else {
+            if let Some(conn) = self.connections.get_mut(&conn_id) {
+                conn.membership = ConnMembership::Directory;
+            }
+            return;
+        };
+        if m.is_legacy || m.match_started {
+            if notify_client {
+                self.send_lobby_error(
+                    conn_id,
+                    "invalid_request",
+                    "cannot leave lobby after match start",
+                );
+            }
+            return;
+        }
+
+        if let Some(slot_idx) = m.find_human_slot(conn_id) {
+            m.lobby_slots[slot_idx].occupant = SlotOccupantState::Unoccupied;
+        }
+        m.lobby_spectators.retain(|&c| c != conn_id);
+        m.lobby_humans.remove(&conn_id);
+
+        if let Some(conn) = self.connections.get_mut(&conn_id) {
+            conn.membership = ConnMembership::Directory;
+        }
+
+        let should_remove = m.lobby_humans.is_empty();
+        if !should_remove && m.host_client_id == Some(conn_id) {
+            m.host_client_id = m.pick_next_host();
+        }
+
+        if should_remove {
+            self.remove_match(match_id);
+        } else {
+            self.broadcast_lobby_detail(match_id);
+            self.update_connection_counts();
+        }
+
+        if notify_client {
+            let left = ServerMessage::lobby_json(&ServerLobbyMsg::LobbyLeft {
+                match_id,
+                reason: "left".to_string(),
+            });
+            let _ = self.send_to_conn(conn_id, &left, None);
+        }
+        self.broadcast_lobby_list_to_directory();
+    }
+
+    fn handle_json_update_settings(
+        &mut self,
+        conn_id: u64,
+        map_seed: Option<u64>,
+        team_count: Option<u8>,
+        map_type: Option<String>,
+        map_size: Option<String>,
+        match_name: Option<String>,
+    ) {
+        let Some(match_id) = self.require_open_lobby_host(conn_id) else {
+            return;
+        };
+        let Some(m) = self.matches.get_mut(&match_id) else {
+            return;
+        };
+
+        if let Some(seed) = map_seed {
+            m.lobby.map_seed = seed;
+        }
+        if let Some(tc) = team_count {
+            let max_p = m.lobby_slots.len() as u8;
+            m.lobby.team_count = tc.clamp(2, max_p.min(rts_sim::MAX_TEAMS as u8));
+            m.recompute_slot_teams();
+        }
+        if let Some(mt) = map_type {
+            m.map_type = normalize_map_type(Some(&mt));
+        }
+        if let Some(ms) = map_size {
+            let normalized = normalize_map_size(Some(&ms), &m.map_size);
+            let (mw, mh) = map_size_dimensions(&normalized);
+            m.map_size = normalized;
+            m.lobby.map_width = mw;
+            m.lobby.map_height = mh;
+        }
+        if let Some(name) = match_name {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                m.match_name = trimmed.chars().take(48).collect();
+            }
+        }
+
+        self.broadcast_lobby_detail(match_id);
+        self.broadcast_lobby_list_to_directory();
+    }
+
+    fn handle_json_assign_slot(
+        &mut self,
+        conn_id: u64,
+        slot_index: u8,
+        occupant: SlotAssignTarget,
+    ) {
+        let Some(match_id) = self.require_open_lobby_host(conn_id) else {
+            return;
+        };
+        let Some(m) = self.matches.get_mut(&match_id) else {
+            return;
+        };
+        let idx = slot_index as usize;
+        if idx >= m.lobby_slots.len() {
+            self.send_lobby_error(conn_id, "invalid_slot", "slot_index out of range");
+            return;
+        }
+
+        match occupant {
+            SlotAssignTarget::Human {
+                client_id: target_cid,
+            } => {
+                let Some(target_name) = m.lobby_humans.get(&target_cid).cloned() else {
+                    self.send_lobby_error(
+                        conn_id,
+                        "invalid_request",
+                        "selected human player is not connected to this lobby",
+                    );
+                    return;
+                };
+                if let Some(old_idx) = m.find_human_slot(target_cid) {
+                    if old_idx != idx {
+                        // CRITICAL: Swap the two slots cleanly!
+                        let prev_target = std::mem::replace(
+                            &mut m.lobby_slots[idx].occupant,
+                            SlotOccupantState::Unoccupied,
+                        );
+                        let moved_human = std::mem::replace(
+                            &mut m.lobby_slots[old_idx].occupant,
+                            prev_target,
+                        );
+                        m.lobby_slots[idx].occupant = moved_human;
+                    }
+                } else {
+                    // Moving from spectators into slot `idx`
+                    m.lobby_spectators.retain(|&c| c != target_cid);
+                    let prev = std::mem::replace(
+                        &mut m.lobby_slots[idx].occupant,
+                        SlotOccupantState::Human {
+                            client_id: target_cid,
+                            name: target_name,
+                        },
+                    );
+                    if let SlotOccupantState::Human {
+                        client_id: displaced_cid,
+                        ..
+                    } = prev
+                    {
+                        if !m.lobby_spectators.contains(&displaced_cid) {
+                            m.lobby_spectators.push(displaced_cid);
+                        }
+                    }
+                }
+            }
+            SlotAssignTarget::Bot { profile } => {
+                let resolved =
+                    BotProfile::from_id(profile.trim()).unwrap_or(BotProfile::Standard);
+                let prev = std::mem::replace(
+                    &mut m.lobby_slots[idx].occupant,
+                    SlotOccupantState::Bot { profile: resolved },
+                );
+                if let SlotOccupantState::Human {
+                    client_id: displaced_cid,
+                    ..
+                } = prev
+                {
+                    if !m.lobby_spectators.contains(&displaced_cid) {
+                        m.lobby_spectators.push(displaced_cid);
+                    }
+                }
+            }
+            SlotAssignTarget::Unoccupied => {
+                let prev = std::mem::replace(
+                    &mut m.lobby_slots[idx].occupant,
+                    SlotOccupantState::Unoccupied,
+                );
+                if let SlotOccupantState::Human {
+                    client_id: displaced_cid,
+                    ..
+                } = prev
+                {
+                    if !m.lobby_spectators.contains(&displaced_cid) {
+                        m.lobby_spectators.push(displaced_cid);
+                    }
+                }
+            }
+        }
+
+        self.broadcast_lobby_detail(match_id);
+    }
+
+    fn handle_json_take_slot(&mut self, conn_id: u64, slot_index: u8) {
+        let Some(match_id) = self.require_open_lobby_member(conn_id) else {
+            return;
+        };
+        let Some(m) = self.matches.get_mut(&match_id) else {
+            return;
+        };
+        let idx = slot_index as usize;
+        if idx >= m.lobby_slots.len() {
+            self.send_lobby_error(conn_id, "invalid_slot", "slot_index out of range");
+            return;
+        }
+        match &m.lobby_slots[idx].occupant {
+            SlotOccupantState::Human { client_id, .. } if *client_id == conn_id => {
+                return;
+            }
+            SlotOccupantState::Human { .. } => {
+                self.send_lobby_error(
+                    conn_id,
+                    "slot_taken",
+                    "cannot take a slot occupied by another human player",
+                );
+                return;
+            }
+            SlotOccupantState::Unoccupied | SlotOccupantState::Bot { .. } => {}
+        }
+
+        if let Some(old_idx) = m.find_human_slot(conn_id) {
+            let target_occ = std::mem::replace(
+                &mut m.lobby_slots[idx].occupant,
+                SlotOccupantState::Unoccupied,
+            );
+            let me = std::mem::replace(&mut m.lobby_slots[old_idx].occupant, target_occ);
+            m.lobby_slots[idx].occupant = me;
+        } else {
+            let name = m
+                .lobby_humans
+                .get(&conn_id)
+                .cloned()
+                .unwrap_or_else(|| format!("Commander {conn_id}"));
+            m.lobby_spectators.retain(|&c| c != conn_id);
+            m.lobby_slots[idx].occupant = SlotOccupantState::Human {
+                client_id: conn_id,
+                name,
+            };
+        }
+
+        self.broadcast_lobby_detail(match_id);
+    }
+
+    fn handle_json_spectate(&mut self, conn_id: u64) {
+        let Some(match_id) = self.require_open_lobby_member(conn_id) else {
+            return;
+        };
+        let Some(m) = self.matches.get_mut(&match_id) else {
+            return;
+        };
+        if let Some(old_idx) = m.find_human_slot(conn_id) {
+            m.lobby_slots[old_idx].occupant = SlotOccupantState::Unoccupied;
+        }
+        if !m.lobby_spectators.contains(&conn_id) {
+            m.lobby_spectators.push(conn_id);
+        }
+        self.broadcast_lobby_detail(match_id);
+    }
+
+    fn handle_json_start_match(&mut self, conn_id: u64) {
+        let Some(match_id) = self.require_open_lobby_host(conn_id) else {
+            return;
+        };
+
+        // Gather non-unoccupied slots and validate >= 2 players across >= 2 teams
+        let (occupied_entries, spectators_list, lobby_cfg, map_type) = {
+            let Some(m) = self.matches.get(&match_id) else {
+                return;
+            };
+            let occupied: Vec<LobbySlotEntry> = m
+                .lobby_slots
+                .iter()
+                .filter(|s| !matches!(s.occupant, SlotOccupantState::Unoccupied))
+                .cloned()
+                .collect();
+            let distinct_teams: BTreeSet<u8> = occupied.iter().map(|s| s.team_id).collect();
+            if occupied.len() < 2 || distinct_teams.len() < 2 {
+                self.send_lobby_error(
+                    conn_id,
+                    "cannot_start",
+                    "Need at least 2 occupied slots on at least 2 different teams to start",
+                );
+                return;
+            }
+            let specs: Vec<(u64, String)> = m
+                .lobby_spectators
+                .iter()
+                .filter_map(|&cid| m.lobby_humans.get(&cid).map(|n| (cid, n.clone())))
+                .collect();
+            (occupied, specs, m.lobby.clone(), m.map_type.clone())
+        };
+
+        // Allocate reconnect tokens upfront for all occupied slots AND spectators
+        let mut tokens = Vec::with_capacity(occupied_entries.len());
+        for _ in 0..occupied_entries.len() {
+            tokens.push(self.alloc_token());
+        }
+        let mut spec_tokens = Vec::with_capacity(spectators_list.len());
+        for _ in 0..spectators_list.len() {
+            spec_tokens.push(self.alloc_token());
+        }
+
+        // Build active PlayerSessions & SpectatorSessions omitting all Unoccupied slots
+        let mut players = Vec::with_capacity(occupied_entries.len());
+        let mut conn_role_updates: Vec<(u64, MatchConnRole)> = Vec::new();
+        for (i, entry) in occupied_entries.into_iter().enumerate() {
+            let pid = i as u8;
+            let tid = entry.team_id;
+            let tok = tokens[i];
+            match entry.occupant {
+                SlotOccupantState::Human { client_id, name } => {
+                    conn_role_updates.push((client_id, MatchConnRole::Player(pid)));
+                    players.push(PlayerSession {
+                        player_id: pid,
+                        team_id: tid,
+                        name,
+                        is_ai: false,
+                        bot_profile: None,
+                        reconnect_token: tok,
+                        conn_id: Some(client_id),
+                        encoder: ClientDeltaEncoder::new(pid, tid),
+                        needs_baseline: true,
+                    });
+                }
+                SlotOccupantState::Bot { profile } => {
+                    players.push(PlayerSession {
+                        player_id: pid,
+                        team_id: tid,
+                        name: format!("{} ({})", profile.display_name(), pid + 1),
+                        is_ai: true,
+                        bot_profile: Some(profile),
+                        reconnect_token: tok,
+                        conn_id: None,
+                        encoder: ClientDeltaEncoder::new(pid, tid),
+                        needs_baseline: false,
+                    });
+                }
+                SlotOccupantState::Unoccupied => unreachable!(),
+            }
+        }
+
+        let mut spectators = Vec::with_capacity(spectators_list.len());
+        for ((cid, name), spec_tok) in spectators_list.into_iter().zip(spec_tokens) {
+            conn_role_updates.push((cid, MatchConnRole::Spectator));
+            spectators.push(SpectatorSession {
+                conn_id: Some(cid),
+                name,
+                view_team: OMNISCIENT_TEAM,
+                reconnect_token: spec_tok,
+                encoder: ClientDeltaEncoder::new(NO_PLAYER, OMNISCIENT_TEAM),
+                needs_baseline: true,
+            });
+        }
+
+        for (cid, role) in conn_role_updates {
+            if let Some(conn) = self.connections.get_mut(&cid) {
+                conn.membership = ConnMembership::InMatch { match_id, role };
+            }
+        }
+
+        let difficulty = match lobby_cfg.ai_difficulty {
+            0 => BotDifficulty::Easy,
+            2 => BotDifficulty::Hard,
+            _ => BotDifficulty::Normal,
+        };
+        let biome = map_type_to_biome(&map_type);
+
+        if let Some(m) = self.matches.get_mut(&match_id) {
+            m.players = players;
+            m.spectators = spectators;
+        }
+        self.finalize_match_start(match_id, difficulty, biome);
+        self.broadcast_lobby_list_to_directory();
+    }
+
+    fn handle_json_rejoin_match(
+        &mut self,
+        conn_id: u64,
+        match_id: u32,
+        reconnect_token_str: String,
+        _commander_name: Option<String>,
+    ) {
+        let Ok(token) = reconnect_token_str.trim().parse::<u64>() else {
+            self.send_lobby_error(conn_id, "rejoin_failed", "invalid reconnect token");
+            return;
+        };
+        if token == 0 {
+            self.send_lobby_error(conn_id, "rejoin_failed", "invalid reconnect token");
+            return;
+        }
+
+        // Reject if caller is already actively connected to a running match
+        let leave_open_lobby = match self.connections.get(&conn_id).map(|c| c.membership) {
+            Some(ConnMembership::InMatch {
+                match_id: cur_id, ..
+            }) => {
+                if self.matches.get(&cur_id).is_some_and(|m| m.match_started) {
+                    self.send_lobby_error(
+                        conn_id,
+                        "rejoin_failed",
+                        "already connected to an active match",
+                    );
+                    return;
+                }
+                true
+            }
+            _ => false,
+        };
+
+        enum RejoinTarget {
+            Player(usize),
+            Spectator(usize),
+        }
+
+        let target = {
+            let Some(m) = self.matches.get(&match_id) else {
+                self.send_lobby_error(
+                    conn_id,
+                    "rejoin_failed",
+                    "match no longer exists or has expired",
+                );
+                return;
+            };
+            if !m.match_started {
+                self.send_lobby_error(conn_id, "rejoin_failed", "match has not started yet");
+                return;
+            }
+            if m.match_ended {
+                self.send_lobby_error(conn_id, "rejoin_failed", "match has already ended");
+                return;
+            }
+            if let Some(idx) = m
+                .players
+                .iter()
+                .position(|p| !p.is_ai && p.reconnect_token == token)
+            {
+                RejoinTarget::Player(idx)
+            } else if let Some(idx) = m
+                .spectators
+                .iter()
+                .position(|s| s.reconnect_token == token)
+            {
+                RejoinTarget::Spectator(idx)
+            } else {
+                self.send_lobby_error(
+                    conn_id,
+                    "rejoin_failed",
+                    "invalid reconnect token for this match",
+                );
+                return;
+            }
+        };
+
+        // Only leave an open lobby AFTER validating the rejoin target & token
+        if leave_open_lobby {
+            self.handle_json_leave_lobby(conn_id, false);
+        }
+
+        let (old_conn, role, player_id_opt, session_msg, start_msg, is_legacy) = {
+            let m = self.matches.get_mut(&match_id).expect("match exists");
+            // Cancel any active empty-match grace timer immediately!
+            m.empty_since = None;
+            let is_legacy = m.is_legacy;
+            match target {
+                RejoinTarget::Player(idx) => {
+                    let old_conn = m.players[idx].conn_id;
+                    let pid = m.players[idx].player_id;
+                    let tid = m.players[idx].team_id;
+                    m.players[idx].conn_id = Some(conn_id);
+                    m.players[idx].encoder.reset_for_reconnect();
+                    m.players[idx].needs_baseline = true;
+                    let session_msg = m.make_match_session_msg(pid, tid, false, token);
+                    let start_msg = m.make_match_start_msg(pid, tid, false, token);
+                    (
+                        old_conn,
+                        MatchConnRole::Player(pid),
+                        Some(pid),
+                        session_msg,
+                        start_msg,
+                        is_legacy,
+                    )
+                }
+                RejoinTarget::Spectator(idx) => {
+                    let old_conn = m.spectators[idx].conn_id;
+                    let view_team = m.spectators[idx].view_team;
+                    m.spectators[idx].conn_id = Some(conn_id);
+                    m.spectators[idx].encoder.reset_for_reconnect();
+                    m.spectators[idx].needs_baseline = true;
+                    let session_msg = m.make_match_session_msg(NO_PLAYER, view_team, true, token);
+                    let start_msg = m.make_match_start_msg(NO_PLAYER, view_team, true, token);
+                    (
+                        old_conn,
+                        MatchConnRole::Spectator,
+                        None,
+                        session_msg,
+                        start_msg,
+                        is_legacy,
+                    )
+                }
+            }
+        };
+
+        if let Some(old_id) = old_conn {
+            if old_id != conn_id {
+                self.supersede_conn(old_id);
+            }
+        }
+        if let Some(conn) = self.connections.get_mut(&conn_id) {
+            conn.membership = ConnMembership::InMatch { match_id, role };
+        }
+        self.metrics.lock().expect("metrics").reconnects_completed += 1;
+        self.update_connection_counts();
+
+        // Deliver exact rejoin sequence: 0x8A match_session -> 0x82 MatchStart -> 0x83 FullBaselineSnapshot
+        let _ = self.send_to_conn(conn_id, &session_msg, player_id_opt);
+        let _ = self.send_to_conn(conn_id, &start_msg, player_id_opt);
+        match player_id_opt {
+            Some(pid) => self.send_single_player_baseline(match_id, pid),
+            None => self.send_single_spectator_baseline(match_id, conn_id),
+        }
+
+        if !is_legacy {
+            self.broadcast_lobby_list_to_directory();
+        }
+    }
+
+    fn require_open_lobby_member(&self, conn_id: u64) -> Option<u32> {
+        let Some(ConnMembership::InMatch { match_id, .. }) =
+            self.connections.get(&conn_id).map(|c| c.membership)
+        else {
+            self.send_lobby_error(conn_id, "not_found", "not currently in a lobby");
+            return None;
+        };
+        let Some(m) = self.matches.get(&match_id) else {
+            self.send_lobby_error(conn_id, "not_found", "lobby no longer exists");
+            return None;
+        };
+        if m.is_legacy || m.match_started {
+            self.send_lobby_error(conn_id, "already_started", "match has already started");
+            return None;
+        }
+        Some(match_id)
+    }
+
+    fn require_open_lobby_host(&self, conn_id: u64) -> Option<u32> {
+        let match_id = self.require_open_lobby_member(conn_id)?;
+        let m = self.matches.get(&match_id)?;
+        if m.host_client_id != Some(conn_id) {
+            self.send_lobby_error(conn_id, "not_host", "only the lobby host may perform this action");
+            return None;
+        }
+        Some(match_id)
+    }
+
+    fn build_lobby_list_msg(&self) -> ServerLobbyMsg {
+        let lobbies: Vec<LobbySummary> = self
+            .matches
+            .values()
+            .filter(|m| !m.is_legacy && !m.match_ended)
+            .map(MatchInstance::summary)
+            .collect();
+        ServerLobbyMsg::LobbyList {
+            max_matches: self.config.max_matches.max(1),
+            active_matches: self.matches.len() as u32,
+            lobbies,
+        }
+    }
+
+    fn broadcast_lobby_list_to_directory(&self) {
+        let msg = ServerMessage::lobby_json(&self.build_lobby_list_msg());
+        let targets: Vec<u64> = self
+            .connections
+            .iter()
+            .filter(|(_, c)| !c.is_legacy && c.membership == ConnMembership::Directory)
+            .map(|(&cid, _)| cid)
+            .collect();
+        for cid in targets {
+            let _ = self.send_to_conn(cid, &msg, None);
+        }
+    }
+
+    fn broadcast_lobby_detail(&self, match_id: u32) {
+        let Some(m) = self.matches.get(&match_id) else {
+            return;
+        };
+        let member_ids: Vec<u64> = m.lobby_humans.keys().copied().collect();
+        for cid in member_ids {
+            let msg = ServerMessage::lobby_json(&m.detail_for(cid));
+            let _ = self.send_to_conn(cid, &msg, None);
+        }
+    }
+
+    fn send_lobby_error(&self, conn_id: u64, code: &str, message: &str) {
+        let msg = ServerMessage::lobby_json(&ServerLobbyMsg::LobbyError {
+            code: code.to_string(),
+            message: message.to_string(),
+        });
+        let _ = self.send_to_conn(conn_id, &msg, None);
+    }
+
+    // -----------------------------------------------------------------------
+    // Legacy `0x01 JoinLobby` / `0x02 LobbyConfig` Flow (`rts-soak` & compat)
+    // -----------------------------------------------------------------------
+
+    fn handle_legacy_join(
         &mut self,
         conn_id: u64,
         protocol_version: u16,
@@ -739,161 +2476,283 @@ impl ServerCore {
             return;
         }
 
-        // 1. Mid-match / lobby reconnect path
+        if let Some(conn) = self.connections.get_mut(&conn_id) {
+            conn.is_legacy = true;
+        }
+
+        // 1. Mid-match / lobby reconnect path (works across ALL active matches!)
         if reconnect_token != 0 {
-            let slot_idx = self
-                .players
-                .iter()
-                .position(|p| p.reconnect_token == reconnect_token && !p.is_ai);
-            let Some(idx) = slot_idx else {
-                self.send_error(conn_id, ErrorCode::InvalidToken, "unknown reconnect token");
-                return;
+            let found_player = self.matches.iter().find_map(|(&mid, m)| {
+                if m.match_ended {
+                    return None;
+                }
+                m.players
+                    .iter()
+                    .position(|p| p.reconnect_token == reconnect_token && !p.is_ai)
+                    .map(|idx| (mid, idx))
+            });
+            let found_spec = if found_player.is_none() {
+                self.matches.iter().find_map(|(&mid, m)| {
+                    if m.match_ended {
+                        return None;
+                    }
+                    m.spectators
+                        .iter()
+                        .position(|s| s.reconnect_token == reconnect_token)
+                        .map(|idx| (mid, idx))
+                })
+            } else {
+                None
             };
 
-            let old_conn = self.players[idx].conn_id;
-            let pid = self.players[idx].player_id;
-            let tid = self.players[idx].team_id;
-            if let Some(old_id) = old_conn {
-                if old_id != conn_id {
-                    self.connections.remove(&old_id);
+            if let Some((match_id, idx)) = found_player {
+                let (old_conn, pid, started, is_legacy, session_msg, start_msg) = {
+                    let m = self.matches.get_mut(&match_id).expect("match exists");
+                    m.empty_since = None;
+                    let old_conn = m.players[idx].conn_id;
+                    let pid = m.players[idx].player_id;
+                    let tid = m.players[idx].team_id;
+                    m.players[idx].conn_id = Some(conn_id);
+                    m.players[idx].encoder.reset_for_reconnect();
+                    m.players[idx].needs_baseline = true;
+                    let session_msg = if m.match_started && !m.is_legacy {
+                        Some(m.make_match_session_msg(pid, tid, false, reconnect_token))
+                    } else {
+                        None
+                    };
+                    let start_msg = if m.match_started {
+                        Some(m.make_match_start_msg(pid, tid, false, reconnect_token))
+                    } else {
+                        None
+                    };
+                    (old_conn, pid, m.match_started, m.is_legacy, session_msg, start_msg)
+                };
+
+                if let Some(old_id) = old_conn {
+                    if old_id != conn_id {
+                        self.supersede_conn(old_id);
+                    }
                 }
+                if let Some(conn) = self.connections.get_mut(&conn_id) {
+                    conn.membership = ConnMembership::InMatch {
+                        match_id,
+                        role: MatchConnRole::Player(pid),
+                    };
+                }
+                self.metrics.lock().expect("metrics").reconnects_completed += 1;
+                self.update_connection_counts();
+
+                if started {
+                    if let Some(msg) = session_msg {
+                        let _ = self.send_to_conn(conn_id, &msg, Some(pid));
+                    }
+                    if let Some(msg) = start_msg {
+                        let _ = self.send_to_conn(conn_id, &msg, Some(pid));
+                    }
+                    self.send_single_player_baseline(match_id, pid);
+                    if !is_legacy {
+                        self.broadcast_lobby_list_to_directory();
+                    }
+                } else {
+                    self.broadcast_legacy_lobby_state(match_id);
+                }
+                return;
+            } else if let Some((match_id, idx)) = found_spec {
+                let (old_conn, started, is_legacy, session_msg, start_msg) = {
+                    let m = self.matches.get_mut(&match_id).expect("match exists");
+                    m.empty_since = None;
+                    let old_conn = m.spectators[idx].conn_id;
+                    let view_team = m.spectators[idx].view_team;
+                    m.spectators[idx].conn_id = Some(conn_id);
+                    m.spectators[idx].encoder.reset_for_reconnect();
+                    m.spectators[idx].needs_baseline = true;
+                    let session_msg = if m.match_started && !m.is_legacy {
+                        Some(m.make_match_session_msg(NO_PLAYER, view_team, true, reconnect_token))
+                    } else {
+                        None
+                    };
+                    let start_msg = if m.match_started {
+                        Some(m.make_match_start_msg(NO_PLAYER, view_team, true, reconnect_token))
+                    } else {
+                        None
+                    };
+                    (old_conn, m.match_started, m.is_legacy, session_msg, start_msg)
+                };
+
+                if let Some(old_id) = old_conn {
+                    if old_id != conn_id {
+                        self.supersede_conn(old_id);
+                    }
+                }
+                if let Some(conn) = self.connections.get_mut(&conn_id) {
+                    conn.membership = ConnMembership::InMatch {
+                        match_id,
+                        role: MatchConnRole::Spectator,
+                    };
+                }
+                self.metrics.lock().expect("metrics").reconnects_completed += 1;
+                self.update_connection_counts();
+
+                if started {
+                    if let Some(msg) = session_msg {
+                        let _ = self.send_to_conn(conn_id, &msg, None);
+                    }
+                    if let Some(msg) = start_msg {
+                        let _ = self.send_to_conn(conn_id, &msg, None);
+                    }
+                    self.send_single_spectator_baseline(match_id, conn_id);
+                    if !is_legacy {
+                        self.broadcast_lobby_list_to_directory();
+                    }
+                }
+                return;
+            } else {
+                self.send_error(conn_id, ErrorCode::InvalidToken, "unknown reconnect token");
+                return;
             }
-            self.players[idx].conn_id = Some(conn_id);
-            self.players[idx].encoder.reset_for_reconnect();
-            self.players[idx].needs_baseline = true;
+        }
+
+        let _ = self.ensure_legacy_match();
+
+        // 2. Spectator join (allowed in lobby OR mid-match)
+        if role == ClientRole::Spectator {
+            let max_specs = self.config.max_spectators as usize;
+            let (started, start_msg) = {
+                let m = self.matches.get_mut(&LEGACY_MATCH_ID).expect("legacy match");
+                if m.connected_spectator_count() >= max_specs {
+                    self.send_error(conn_id, ErrorCode::LobbyFull, "spectator slots full");
+                    return;
+                }
+                let view_team = if preferred_team < m.lobby.team_count {
+                    preferred_team
+                } else {
+                    OMNISCIENT_TEAM
+                };
+                let name = if player_name.trim().is_empty() {
+                    format!("Spectator {}", m.connected_spectator_count() + 1)
+                } else {
+                    player_name
+                };
+                m.spectators.push(SpectatorSession {
+                    conn_id: Some(conn_id),
+                    name,
+                    view_team,
+                    reconnect_token: 0,
+                    encoder: ClientDeltaEncoder::new(NO_PLAYER, view_team),
+                    needs_baseline: true,
+                });
+                let start_msg = if m.match_started {
+                    Some(m.make_match_start_msg(NO_PLAYER, view_team, true, 0))
+                } else {
+                    None
+                };
+                (m.match_started, start_msg)
+            };
+
             if let Some(conn) = self.connections.get_mut(&conn_id) {
-                conn.role = ConnRole::Player(pid);
+                conn.membership = ConnMembership::InMatch {
+                    match_id: LEGACY_MATCH_ID,
+                    role: MatchConnRole::Spectator,
+                };
             }
-            self.metrics.lock().expect("metrics").reconnects_completed += 1;
             self.update_connection_counts();
 
-            if self.match_started {
-                let start_msg = self.make_match_start_msg(pid, tid, false, reconnect_token);
-                let _ = self.send_to_conn(conn_id, &start_msg, Some(pid));
-                self.send_single_player_baseline(pid);
+            if started {
+                if let Some(msg) = start_msg {
+                    let _ = self.send_to_conn(conn_id, &msg, None);
+                }
+                self.send_single_spectator_baseline(LEGACY_MATCH_ID, conn_id);
             } else {
-                self.broadcast_lobby_state();
+                self.broadcast_legacy_lobby_state(LEGACY_MATCH_ID);
             }
             return;
         }
 
-        // 2. Spectator join (allowed in lobby OR mid-match!)
-        if role == ClientRole::Spectator {
-            if self.spectators.len() >= self.config.max_spectators as usize {
-                self.send_error(conn_id, ErrorCode::LobbyFull, "spectator slots full");
+        // 3. Fresh legacy player join
+        {
+            let m = self.matches.get(&LEGACY_MATCH_ID).expect("legacy match");
+            if m.match_started {
+                self.send_error(
+                    conn_id,
+                    ErrorCode::MatchAlreadyStarted,
+                    "match already started; join as spectator or pass reconnect_token",
+                );
                 return;
             }
-            let view_team = if preferred_team < self.lobby.team_count {
-                preferred_team
-            } else {
-                OMNISCIENT_TEAM
-            };
+            let cap = m.lobby.max_players.clamp(2, MAX_PLAYERS) as usize;
+            if m.players.len() >= cap {
+                self.send_error(conn_id, ErrorCode::LobbyFull, "lobby is full");
+                return;
+            }
+        }
+
+        let token = self.alloc_token();
+        let (player_id, should_auto_start) = {
+            let m = self.matches.get_mut(&LEGACY_MATCH_ID).expect("legacy match");
+            let cap = m.lobby.max_players.clamp(2, MAX_PLAYERS) as usize;
+            let player_id = m.players.len() as u8;
+            let team_id = m.pick_team_for_legacy_join(preferred_team);
             let name = if player_name.trim().is_empty() {
-                format!("Spectator {}", self.spectators.len() + 1)
+                format!("Player {}", player_id + 1)
             } else {
                 player_name
             };
-            self.spectators.insert(
-                conn_id,
-                SpectatorSession {
-                    conn_id,
-                    name,
-                    view_team,
-                    encoder: ClientDeltaEncoder::new(NO_PLAYER, view_team),
-                    needs_baseline: true,
-                },
-            );
-            if let Some(conn) = self.connections.get_mut(&conn_id) {
-                conn.role = ConnRole::Spectator;
+            if m.legacy_host_player_id.is_none() {
+                m.legacy_host_player_id = Some(player_id);
             }
-            self.update_connection_counts();
-
-            if self.match_started {
-                let start_msg = self.make_match_start_msg(NO_PLAYER, view_team, true, 0);
-                let _ = self.send_to_conn(conn_id, &start_msg, None);
-                self.send_single_spectator_baseline(conn_id);
-            } else {
-                self.broadcast_lobby_state();
-            }
-            return;
-        }
-
-        // 3. Fresh player join
-        if self.match_started {
-            self.send_error(
-                conn_id,
-                ErrorCode::MatchAlreadyStarted,
-                "match already started; join as spectator or pass reconnect_token",
-            );
-            return;
-        }
-
-        let cap = self.lobby.max_players.clamp(2, MAX_PLAYERS) as usize;
-        if self.players.len() >= cap {
-            self.send_error(conn_id, ErrorCode::LobbyFull, "lobby is full");
-            return;
-        }
-
-        let player_id = self.players.len() as u8;
-        let team_id = self.pick_team_for_join(preferred_team);
-        let token = self.alloc_token();
-        let name = if player_name.trim().is_empty() {
-            format!("Player {}", player_id + 1)
-        } else {
-            player_name
+            m.players.push(PlayerSession {
+                player_id,
+                team_id,
+                name,
+                is_ai: false,
+                bot_profile: None,
+                reconnect_token: token,
+                conn_id: Some(conn_id),
+                encoder: ClientDeltaEncoder::new(player_id, team_id),
+                needs_baseline: true,
+            });
+            (
+                player_id,
+                self.config.auto_start_when_full && m.players.len() >= cap,
+            )
         };
 
-        if self.host_player_id.is_none() {
-            self.host_player_id = Some(player_id);
-        }
-
-        self.players.push(PlayerSession {
-            player_id,
-            team_id,
-            name,
-            is_ai: false,
-            reconnect_token: token,
-            conn_id: Some(conn_id),
-            encoder: ClientDeltaEncoder::new(player_id, team_id),
-            needs_baseline: true,
-        });
         if let Some(conn) = self.connections.get_mut(&conn_id) {
-            conn.role = ConnRole::Player(player_id);
+            conn.membership = ConnMembership::InMatch {
+                match_id: LEGACY_MATCH_ID,
+                role: MatchConnRole::Player(player_id),
+            };
         }
         self.update_connection_counts();
-        self.broadcast_lobby_state();
+        self.broadcast_legacy_lobby_state(LEGACY_MATCH_ID);
 
-        if self.config.auto_start_when_full && self.players.len() >= cap {
-            self.start_match();
+        if should_auto_start {
+            self.start_legacy_match(LEGACY_MATCH_ID);
         }
     }
 
-    fn pick_team_for_join(&self, preferred: u8) -> u8 {
-        let team_count = self.lobby.team_count.clamp(2, rts_sim::MAX_TEAMS as u8);
-        if preferred != AUTO_TEAM && preferred < team_count {
-            return preferred;
-        }
-        let mut counts = vec![0usize; team_count as usize];
-        for p in &self.players {
-            if (p.team_id as usize) < counts.len() {
-                counts[p.team_id as usize] += 1;
-            }
-        }
-        counts
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, &c)| c)
-            .map(|(t, _)| t as u8)
-            .unwrap_or(0)
-    }
-
-    fn handle_lobby_config(
+    fn handle_legacy_lobby_config(
         &mut self,
         conn_id: u64,
         mut cfg: LobbyConfigData,
         start_match: bool,
     ) {
-        if self.match_started {
+        let Some(ConnMembership::InMatch {
+            match_id,
+            role: MatchConnRole::Player(pid),
+        }) = self.connections.get(&conn_id).map(|c| c.membership)
+        else {
+            self.send_error(
+                conn_id,
+                ErrorCode::Unauthorized,
+                "only lobby host may configure",
+            );
+            return;
+        };
+        let Some(m) = self.matches.get_mut(&match_id) else {
+            return;
+        };
+        if m.match_started {
             self.send_error(
                 conn_id,
                 ErrorCode::MatchAlreadyStarted,
@@ -901,12 +2760,12 @@ impl ServerCore {
             );
             return;
         }
-        let is_host = match self.connections.get(&conn_id).map(|c| &c.role) {
-            Some(ConnRole::Player(pid)) => self.host_player_id == Some(*pid),
-            _ => false,
-        };
-        if !is_host {
-            self.send_error(conn_id, ErrorCode::Unauthorized, "only lobby host may configure");
+        if m.legacy_host_player_id != Some(pid) {
+            self.send_error(
+                conn_id,
+                ErrorCode::Unauthorized,
+                "only lobby host may configure",
+            );
             return;
         }
 
@@ -917,44 +2776,68 @@ impl ServerCore {
         let resolved_profile =
             BotProfile::from_id(cfg.ai_profile.trim()).unwrap_or(BotProfile::Standard);
         cfg.ai_profile = resolved_profile.id().to_string();
-        self.lobby = cfg;
+        m.lobby = cfg;
 
-        // Ensure existing players belong to valid teams
-        for p in &mut self.players {
-            if p.team_id >= self.lobby.team_count {
-                p.team_id %= self.lobby.team_count;
+        for p in &mut m.players {
+            if p.team_id >= m.lobby.team_count {
+                p.team_id %= m.lobby.team_count;
                 p.encoder.set_viewer_team(p.team_id);
             }
         }
 
-        self.broadcast_lobby_state();
+        self.broadcast_legacy_lobby_state(match_id);
         if start_match {
-            self.start_match();
+            self.start_legacy_match(match_id);
         }
     }
 
-    fn start_match(&mut self) {
-        if self.match_started {
-            return;
+    fn start_legacy_match(&mut self, match_id: u32) {
+        let (bot_profile, difficulty, needed_bots) = {
+            let Some(m) = self.matches.get_mut(&match_id) else {
+                return;
+            };
+            if m.match_started {
+                return;
+            }
+            let team_count = m.lobby.team_count.clamp(2, rts_sim::MAX_TEAMS as u8);
+            let max_players = m.lobby.max_players.clamp(team_count, MAX_PLAYERS);
+            let bot_profile =
+                BotProfile::from_id(m.lobby.ai_profile.trim()).unwrap_or(BotProfile::Standard);
+            m.lobby.ai_profile = bot_profile.id().to_string();
+
+            let target_count = if m.lobby.ai_backfill {
+                max_players as usize
+            } else {
+                m.players.len().max(2)
+            };
+            let needed = target_count.saturating_sub(m.players.len());
+            let difficulty = match m.lobby.ai_difficulty {
+                0 => BotDifficulty::Easy,
+                2 => BotDifficulty::Hard,
+                _ => BotDifficulty::Normal,
+            };
+            (bot_profile, difficulty, needed)
+        };
+
+        let mut tokens = Vec::with_capacity(needed_bots);
+        for _ in 0..needed_bots {
+            tokens.push(self.alloc_token());
         }
-        let team_count = self.lobby.team_count.clamp(2, rts_sim::MAX_TEAMS as u8);
-        let max_players = self.lobby.max_players.clamp(team_count, MAX_PLAYERS);
 
-        let bot_profile =
-            BotProfile::from_id(self.lobby.ai_profile.trim()).unwrap_or(BotProfile::Standard);
-        self.lobby.ai_profile = bot_profile.id().to_string();
-
-        // AI backfill up to max_players
-        if self.lobby.ai_backfill {
-            while (self.players.len() as u8) < max_players {
-                let pid = self.players.len() as u8;
-                let tid = self.pick_team_for_join(AUTO_TEAM);
-                let token = self.alloc_token();
-                self.players.push(PlayerSession {
+        if let Some(m) = self.matches.get_mut(&match_id) {
+            for token in tokens {
+                let pid = m.players.len() as u8;
+                let tid = if m.players.len() == 1 && !m.lobby.ai_backfill {
+                    if m.players[0].team_id == 0 { 1 } else { 0 }
+                } else {
+                    m.pick_team_for_legacy_join(AUTO_TEAM)
+                };
+                m.players.push(PlayerSession {
                     player_id: pid,
                     team_id: tid,
                     name: format!("{} ({})", bot_profile.display_name(), pid + 1),
                     is_ai: true,
+                    bot_profile: Some(bot_profile),
                     reconnect_token: token,
                     conn_id: None,
                     encoder: ClientDeltaEncoder::new(pid, tid),
@@ -963,132 +2846,175 @@ impl ServerCore {
             }
         }
 
-        // Ensure at least 2 players across 2 teams if started solo without backfill
-        if self.players.len() < 2 {
-            let pid = self.players.len() as u8;
-            let tid = if self.players.first().map(|p| p.team_id) == Some(0) {
-                1
-            } else {
-                0
+        self.finalize_match_start(match_id, difficulty, MapBiome::TemperateTown);
+    }
+
+    // -----------------------------------------------------------------------
+    // Shared Authoritative Match Startup, Simulation Ticking & Snapshots
+    // -----------------------------------------------------------------------
+
+    fn finalize_match_start(&mut self, match_id: u32, difficulty: BotDifficulty, biome: MapBiome) {
+        let record_replay = self.config.record_replay;
+        let keyframe_interval = self.config.replay_keyframe_interval.max(1);
+        let cp_interval = self.effective_checkpoint_interval();
+
+        let (extracted, player_targets, spec_targets, active_bot_profiles) = {
+            let Some(m) = self.matches.get_mut(&match_id) else {
+                return;
             };
-            let token = self.alloc_token();
-            self.players.push(PlayerSession {
-                player_id: pid,
-                team_id: tid,
-                name: format!("{} ({})", bot_profile.display_name(), pid + 1),
-                is_ai: true,
-                reconnect_token: token,
-                conn_id: None,
-                encoder: ClientDeltaEncoder::new(pid, tid),
-                needs_baseline: false,
-            });
-        }
-
-        let slots: Vec<MatchSlotSpec> = self
-            .players
-            .iter()
-            .map(|p| MatchSlotSpec {
-                player_id: p.player_id,
-                team_id: p.team_id,
-                is_ai: p.is_ai,
-                name: p.name.clone(),
-            })
-            .collect();
-
-        let new_world = create_match_world(&self.lobby, &slots);
-        let team_ids: Vec<u8> = (0..team_count).collect();
-        let extracted = extract_tick_data(&new_world, &team_ids);
-
-        // Instantiate AI bots for AI slots using the selected BotProfile
-        let difficulty = match self.lobby.ai_difficulty {
-            0 => BotDifficulty::Easy,
-            2 => BotDifficulty::Hard,
-            _ => BotDifficulty::Normal,
-        };
-        self.bots = self
-            .players
-            .iter()
-            .filter(|p| p.is_ai)
-            .map(|p| bot_profile.instantiate(p.player_id, p.team_id, difficulty))
-            .collect();
-        let active_bot_profiles: Vec<(u8, u8, String)> = self
-            .bots
-            .iter()
-            .map(|b| (b.player_id, b.team_id, b.profile.id().to_string()))
-            .collect();
-
-        // Initialize Zstd replay recorder
-        if self.config.record_replay {
-            let header = ReplayHeader {
-                protocol_version: PROTOCOL_VERSION,
-                map_seed: self.lobby.map_seed,
-                map_width: new_world.terrain.width as u16,
-                map_height: new_world.terrain.height as u16,
-                tick_hz: DEFAULT_TICK_HZ,
-                keyframe_interval: self.config.replay_keyframe_interval.max(1),
-                roster: self.build_roster(),
-            };
-            let mut rec = ReplayRecorder::new(header);
-            rec.record_tick(&extracted.omniscient);
-            let cp_interval = self.effective_checkpoint_interval();
-            if cp_interval > 0 {
-                if let Ok(cp_bytes) = new_world.to_checkpoint_bytes() {
-                    rec.record_checkpoint(new_world.tick, &cp_bytes);
-                }
+            if m.match_started {
+                return;
             }
-            self.replay = Some(rec);
-        }
+            let team_count = m.lobby.team_count.clamp(2, rts_sim::MAX_TEAMS as u8);
 
-        // Publish authoritative World
-        *self.world.write().expect("world rwlock") = Some(new_world);
-        self.match_started = true;
-        {
-            let mut m = self.metrics.lock().expect("metrics");
+            let slots: Vec<MatchSlotSpec> = m
+                .players
+                .iter()
+                .map(|p| MatchSlotSpec {
+                    player_id: p.player_id,
+                    team_id: p.team_id,
+                    is_ai: p.is_ai,
+                    name: p.name.clone(),
+                })
+                .collect();
+
+            let new_world = create_match_world_with_biome(&m.lobby, &slots, biome);
+            let team_ids: Vec<u8> = (0..team_count).collect();
+            let extracted = extract_tick_data(&new_world, &team_ids);
+
+            m.bots = m
+                .players
+                .iter()
+                .filter(|p| p.is_ai)
+                .map(|p| {
+                    let prof = p.bot_profile.unwrap_or(BotProfile::Standard);
+                    prof.instantiate(p.player_id, p.team_id, difficulty)
+                })
+                .collect();
+
+            let active_bot_profiles: Vec<(u8, u8, String)> = m
+                .bots
+                .iter()
+                .map(|b| (b.player_id, b.team_id, b.profile.id().to_string()))
+                .collect();
+
+            if record_replay {
+                let header = ReplayHeader {
+                    protocol_version: PROTOCOL_VERSION,
+                    map_seed: m.lobby.map_seed,
+                    map_width: new_world.terrain.width as u16,
+                    map_height: new_world.terrain.height as u16,
+                    tick_hz: DEFAULT_TICK_HZ,
+                    keyframe_interval,
+                    roster: m.build_roster(),
+                };
+                let mut rec = ReplayRecorder::new(header);
+                rec.record_tick(&extracted.omniscient);
+                if cp_interval > 0 {
+                    if let Ok(cp_bytes) = new_world.to_checkpoint_bytes() {
+                        rec.record_checkpoint(new_world.tick, &cp_bytes);
+                    }
+                }
+                m.replay = Some(rec);
+            }
+
+            *m.world.write().expect("world rwlock") = Some(new_world);
             m.match_started = true;
-            m.active_bot_profiles = active_bot_profiles;
+
+            let player_targets: Vec<(u8, u8, u64, Option<ServerMessage>, ServerMessage)> = m
+                .players
+                .iter()
+                .filter_map(|p| {
+                    p.conn_id.map(|cid| {
+                        let session_msg = if !m.is_legacy {
+                            Some(m.make_match_session_msg(
+                                p.player_id,
+                                p.team_id,
+                                false,
+                                p.reconnect_token,
+                            ))
+                        } else {
+                            None
+                        };
+                        let start_msg =
+                            m.make_match_start_msg(p.player_id, p.team_id, false, p.reconnect_token);
+                        (p.player_id, p.team_id, cid, session_msg, start_msg)
+                    })
+                })
+                .collect();
+
+            let spec_targets: Vec<(u64, u8, Option<ServerMessage>, ServerMessage)> = m
+                .spectators
+                .iter()
+                .filter_map(|s| {
+                    s.conn_id.map(|cid| {
+                        let session_msg = if !m.is_legacy {
+                            Some(m.make_match_session_msg(
+                                NO_PLAYER,
+                                s.view_team,
+                                true,
+                                s.reconnect_token,
+                            ))
+                        } else {
+                            None
+                        };
+                        let start_msg = m.make_match_start_msg(
+                            NO_PLAYER,
+                            s.view_team,
+                            true,
+                            s.reconnect_token,
+                        );
+                        (cid, s.view_team, session_msg, start_msg)
+                    })
+                })
+                .collect();
+
+            (extracted, player_targets, spec_targets, active_bot_profiles)
+        };
+
+        {
+            let mut metrics = self.metrics.lock().expect("metrics");
+            metrics.match_started = true;
+            metrics.active_bot_profiles = active_bot_profiles;
         }
+        self.update_connection_counts();
 
-        // Send MatchStart + initial FullBaselineSnapshot to every connected player
-        let player_ids_and_conns: Vec<(u8, u8, u64, u64)> = self
-            .players
-            .iter()
-            .filter_map(|p| {
-                p.conn_id
-                    .map(|cid| (p.player_id, p.team_id, p.reconnect_token, cid))
-            })
-            .collect();
-
-        for (pid, tid, token, cid) in player_ids_and_conns {
-            let start_msg = self.make_match_start_msg(pid, tid, false, token);
+        for (pid, tid, cid, session_msg, start_msg) in player_targets {
+            if let Some(smsg) = session_msg {
+                let _ = self.send_to_conn(cid, &smsg, Some(pid));
+            }
             let _ = self.send_to_conn(cid, &start_msg, Some(pid));
-
             let fow = extracted
                 .team_fow
                 .get(&tid)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            if let Some(slot) = self.players.iter_mut().find(|p| p.player_id == pid) {
-                let baseline = slot.encoder.build_baseline(&extracted.omniscient, fow);
-                slot.needs_baseline = false;
-                let msg = ServerMessage::FullBaselineSnapshot(Box::new(baseline));
+            let base_msg = self.matches.get_mut(&match_id).and_then(|m| {
+                m.players
+                    .iter_mut()
+                    .find(|p| p.player_id == pid)
+                    .map(|slot| {
+                        let base = slot.encoder.build_baseline(&extracted.omniscient, fow);
+                        slot.needs_baseline = false;
+                        ServerMessage::FullBaselineSnapshot(Box::new(base))
+                    })
+            });
+            if let Some(msg) = base_msg {
                 if !self.send_to_conn(cid, &msg, Some(pid)) {
-                    if let Some(slot2) = self.players.iter_mut().find(|p| p.player_id == pid) {
-                        slot2.needs_baseline = true;
+                    if let Some(m) = self.matches.get_mut(&match_id) {
+                        if let Some(slot) = m.players.iter_mut().find(|p| p.player_id == pid) {
+                            slot.needs_baseline = true;
+                        }
                     }
                 }
             }
         }
 
-        // Send MatchStart + FullBaselineSnapshot to every connected spectator
-        let spec_conns: Vec<(u64, u8)> = self
-            .spectators
-            .values()
-            .map(|s| (s.conn_id, s.view_team))
-            .collect();
-        for (cid, view_team) in spec_conns {
-            let start_msg = self.make_match_start_msg(NO_PLAYER, view_team, true, 0);
+        for (cid, view_team, session_msg, start_msg) in spec_targets {
+            if let Some(smsg) = session_msg {
+                let _ = self.send_to_conn(cid, &smsg, None);
+            }
             let _ = self.send_to_conn(cid, &start_msg, None);
-
             let fow = if view_team == OMNISCIENT_TEAM {
                 &[][..]
             } else {
@@ -1098,251 +3024,408 @@ impl ServerCore {
                     .map(Vec::as_slice)
                     .unwrap_or(&[])
             };
-            if let Some(spec) = self.spectators.get_mut(&cid) {
-                let baseline = spec.encoder.build_baseline(&extracted.omniscient, fow);
-                spec.needs_baseline = false;
-                let msg = ServerMessage::FullBaselineSnapshot(Box::new(baseline));
+            let base_msg = self.matches.get_mut(&match_id).and_then(|m| {
+                m.spectators
+                    .iter_mut()
+                    .find(|s| s.conn_id == Some(cid))
+                    .map(|spec| {
+                        let base = spec.encoder.build_baseline(&extracted.omniscient, fow);
+                        spec.needs_baseline = false;
+                        ServerMessage::FullBaselineSnapshot(Box::new(base))
+                    })
+            });
+            if let Some(msg) = base_msg {
                 if !self.send_to_conn(cid, &msg, None) {
-                    if let Some(spec2) = self.spectators.get_mut(&cid) {
-                        spec2.needs_baseline = true;
+                    if let Some(m) = self.matches.get_mut(&match_id) {
+                        if let Some(spec) =
+                            m.spectators.iter_mut().find(|s| s.conn_id == Some(cid))
+                        {
+                            spec.needs_baseline = true;
+                        }
                     }
                 }
             }
         }
     }
 
-    fn step_simulation_tick(&mut self) {
-        let queued = std::mem::take(&mut self.pending_commands);
-        let team_ids: Vec<u8> = (0..self.lobby.team_count.clamp(2, rts_sim::MAX_TEAMS as u8)).collect();
-        let tick_limit = self.config.tick_limit;
+    fn step_all_active_matches(&mut self) {
+        // Reclaim any empty active non-legacy matches whose grace window has elapsed
+        let mut dir_dirty = self.reap_expired_empty_matches();
 
-        let (tick_ms, executed_cmds, extracted, match_end) = {
-            let mut guard = self.world.write().expect("world rwlock");
-            let Some(world) = guard.as_mut() else {
-                return;
-            };
-
-            let t0 = Instant::now();
-
-            // 1. Apply validated inbound player commands
-            let mut executed = 0u64;
-            for q in &queued {
-                apply_net_command(world, q.player_id, q.flags, &q.command);
-                executed += 1;
-                if let Some(rec) = self.replay.as_mut() {
-                    rec.record_command(world.tick, q.player_id, q.flags, &q.command);
-                }
-            }
-
-            // 2. Step AI bots (strictly reading their own team's FoW via rts-ai)
-            for bot in &mut self.bots {
-                let bot_cmds = bot.think_player_commands(world);
-                for cmd in bot_cmds {
-                    if let Some(rec) = self.replay.as_mut() {
-                        for (flags, ncmd) in NetCommand::from_player_command(&cmd) {
-                            rec.record_command(world.tick, bot.player_id, flags, &ncmd);
-                        }
-                    }
-                    world.apply_player_command(cmd);
-                    executed += 1;
-                }
-            }
-
-            // 3. Advance fixed 20 Hz simulation tick
-            world.step();
-
-            let tick_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            let extracted = extract_tick_data(world, &team_ids);
-            let match_end = check_match_end(world, tick_limit);
-
-            // Periodically embed forkable WorldCheckpoint (.oastate) into replay stream
-            if let Some(rec) = self.replay.as_mut() {
-                let cp_interval = self
-                    .config
-                    .replay_checkpoint_interval
-                    .unwrap_or_else(|| self.config.replay_keyframe_interval.max(1));
-                if cp_interval > 0 && world.tick.is_multiple_of(cp_interval) {
-                    if let Ok(cp_bytes) = world.to_checkpoint_bytes() {
-                        rec.record_checkpoint(world.tick, &cp_bytes);
-                    }
-                }
-            }
-
-            (tick_ms, executed, extracted, match_end)
-        };
-
-        // Record metrics
-        {
-            let mut m = self.metrics.lock().expect("metrics");
-            m.ticks_executed = m.ticks_executed.saturating_add(1);
-            m.tick_durations_ms.push(tick_ms);
-            m.commands_executed += executed_cmds;
-        }
-
-        // Record omniscient replay tick
-        if let Some(rec) = self.replay.as_mut() {
-            rec.record_tick(&extracted.omniscient);
-        }
-
-        // Broadcast FoW-culled delta (or resync baseline) to every connected player
-        let player_targets: Vec<(u8, u8, u64)> = self
-            .players
+        let active_ids: Vec<u32> = self
+            .matches
             .iter()
-            .filter_map(|p| p.conn_id.map(|cid| (p.player_id, p.team_id, cid)))
+            .filter(|(_, m)| m.match_started && !m.match_ended)
+            .map(|(&id, _)| id)
             .collect();
 
-        for (pid, tid, cid) in player_targets {
-            let fow = extracted
-                .team_fow
-                .get(&tid)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+        let mut ended_non_legacy = Vec::new();
+        for match_id in active_ids {
+            if self.step_match_tick(match_id) {
+                ended_non_legacy.push(match_id);
+            }
+        }
 
-            let msg = {
-                let Some(slot) = self.players.iter_mut().find(|p| p.player_id == pid) else {
+        if !ended_non_legacy.is_empty() {
+            for match_id in ended_non_legacy {
+                let conns = self
+                    .matches
+                    .get(&match_id)
+                    .map(MatchInstance::all_connected_conns)
+                    .unwrap_or_default();
+                for cid in conns {
+                    if let Some(conn) = self.connections.get_mut(&cid) {
+                        conn.membership = ConnMembership::Directory;
+                    }
+                }
+                self.remove_match(match_id);
+            }
+            dir_dirty = true;
+        }
+
+        if dir_dirty {
+            self.broadcast_lobby_list_to_directory();
+        }
+    }
+
+    /// Steps one active match by one simulation tick. Returns `true` if a non-legacy match ended
+    /// and its slot should be reclaimed immediately.
+    fn step_match_tick(&mut self, match_id: u32) -> bool {
+        let tick_limit = self.config.tick_limit;
+        let cp_interval = self.effective_checkpoint_interval();
+        let tick_start = Instant::now();
+
+        let (executed_cmds, match_end, tick_num, is_legacy, outbound_frames) = {
+            let Some(m) = self.matches.get_mut(&match_id) else {
+                return false;
+            };
+            let queued = std::mem::take(&mut m.pending_commands);
+
+            // Extract FoW grids ONLY for teams that actually have a connected human player
+            // or team-scoped spectator (avoids 32x 147 KB extractions when bots dominate).
+            let mut active_team_mask = 0u32;
+            let mut active_teams = Vec::new();
+            for p in &m.players {
+                if p.conn_id.is_some() && p.team_id < 32 {
+                    let bit = 1u32 << p.team_id;
+                    if (active_team_mask & bit) == 0 {
+                        active_team_mask |= bit;
+                        active_teams.push(p.team_id);
+                    }
+                }
+            }
+            for s in &m.spectators {
+                if s.conn_id.is_some() && s.view_team < 32 {
+                    let bit = 1u32 << s.view_team;
+                    if (active_team_mask & bit) == 0 {
+                        active_team_mask |= bit;
+                        active_teams.push(s.view_team);
+                    }
+                }
+            }
+
+            // Double-buffer per-team FoW grids so `extract_tick_data_into` reuses existing
+            // 147 KB `Vec<u8>` allocations with zero per-tick FoW heap churn!
+            std::mem::swap(&mut m.fow_prev, &mut m.fow_curr);
+            m.fow_prev_teams = m.fow_curr_teams;
+            m.fow_curr_teams = active_team_mask;
+            let prev_fow_tick = m.fow_prev_tick;
+
+            let (executed_cmds, omniscient, match_end) = {
+                let mut guard = m.world.write().expect("world rwlock");
+                let Some(world) = guard.as_mut() else {
+                    return false;
+                };
+
+                let mut executed = 0u64;
+
+                for q in &queued {
+                    apply_net_command(world, q.player_id, q.flags, &q.command);
+                    executed += 1;
+                    if let Some(rec) = m.replay.as_mut() {
+                        rec.record_command(world.tick, q.player_id, q.flags, &q.command);
+                    }
+                }
+
+                for bot in &mut m.bots {
+                    let bot_cmds = bot.think_player_commands(world);
+                    for cmd in bot_cmds {
+                        if let Some(rec) = m.replay.as_mut() {
+                            for (flags, ncmd) in NetCommand::from_player_command(&cmd) {
+                                rec.record_command(world.tick, bot.player_id, flags, &ncmd);
+                            }
+                        }
+                        world.apply_player_command(cmd);
+                        executed += 1;
+                    }
+                }
+
+                world.step();
+
+                let omniscient = extract_tick_data_into(world, &active_teams, &mut m.fow_curr);
+                let match_end = check_match_end(world, tick_limit);
+
+                if let Some(rec) = m.replay.as_mut() {
+                    if cp_interval > 0 && world.tick.is_multiple_of(cp_interval) {
+                        if let Ok(cp_bytes) = world.to_checkpoint_bytes() {
+                            rec.record_checkpoint(world.tick, &cp_bytes);
+                        }
+                    }
+                }
+
+                (executed, omniscient, match_end)
+            };
+
+            // Precompute each active team's FoW delta patch ONCE per team and share across all
+            // teammates on that team (e.g., 16x fewer FoW scans in 16v16 on 384x384 maps!).
+            let mut team_fow_patches: BTreeMap<u8, Vec<FowPatchRun>> = BTreeMap::new();
+            if prev_fow_tick.is_some() {
+                for &tid in &active_teams {
+                    if tid < 32 && (m.fow_prev_teams & (1u32 << tid)) != 0 {
+                        if let (Some(prev), Some(curr)) =
+                            (m.fow_prev.get(&tid), m.fow_curr.get(&tid))
+                        {
+                            if prev.len() == curr.len() {
+                                team_fow_patches.insert(tid, compute_fow_patch(prev, curr));
+                            }
+                        }
+                    }
+                }
+            }
+            m.fow_prev_tick = Some(omniscient.tick);
+
+            if let Some(rec) = m.replay.as_mut() {
+                rec.record_tick(&omniscient);
+            }
+
+            // Encode per-client snapshots in a single direct pass (no O(P^2) lookups)
+            let mut outbound: Vec<(u64, Option<u8>, Vec<u8>)> =
+                Vec::with_capacity(m.players.len() + m.spectators.len());
+
+            for slot in &mut m.players {
+                let Some(cid) = slot.conn_id else {
                     continue;
                 };
-                if slot.needs_baseline {
-                    let base = slot.encoder.build_baseline(&extracted.omniscient, fow);
+                let fow = m
+                    .fow_curr
+                    .get(&slot.team_id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let msg = if slot.needs_baseline {
+                    let base = slot.encoder.build_baseline(&omniscient, fow);
                     slot.needs_baseline = false;
                     ServerMessage::FullBaselineSnapshot(Box::new(base))
                 } else {
-                    let delta = slot.encoder.build_delta(&extracted.omniscient, fow);
+                    let shared_patch = prev_fow_tick.and_then(|pt| {
+                        team_fow_patches
+                            .get(&slot.team_id)
+                            .map(|p| (pt, p.as_slice()))
+                    });
+                    let delta = slot
+                        .encoder
+                        .build_delta_with_fow_patch(&omniscient, fow, shared_patch);
                     ServerMessage::DeltaSnapshot(Box::new(delta))
-                }
-            };
-
-            if !self.send_to_conn(cid, &msg, Some(pid)) {
-                if let Some(slot) = self.players.iter_mut().find(|p| p.player_id == pid) {
-                    slot.needs_baseline = true;
-                }
+                };
+                outbound.push((cid, Some(slot.player_id), msg.encode()));
             }
-        }
 
-        // Broadcast to every connected spectator
-        let spec_targets: Vec<(u64, u8)> = self
-            .spectators
-            .values()
-            .map(|s| (s.conn_id, s.view_team))
-            .collect();
-
-        for (cid, view_team) in spec_targets {
-            let fow = if view_team == OMNISCIENT_TEAM {
-                &[][..]
-            } else {
-                extracted
-                    .team_fow
-                    .get(&view_team)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[])
-            };
-
-            let msg = {
-                let Some(spec) = self.spectators.get_mut(&cid) else {
+            for spec in &mut m.spectators {
+                let Some(cid) = spec.conn_id else {
                     continue;
                 };
-                if spec.needs_baseline {
-                    let base = spec.encoder.build_baseline(&extracted.omniscient, fow);
+                let fow = if spec.view_team == OMNISCIENT_TEAM {
+                    &[][..]
+                } else {
+                    m.fow_curr
+                        .get(&spec.view_team)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[])
+                };
+                let msg = if spec.needs_baseline {
+                    let base = spec.encoder.build_baseline(&omniscient, fow);
                     spec.needs_baseline = false;
                     ServerMessage::FullBaselineSnapshot(Box::new(base))
                 } else {
-                    let delta = spec.encoder.build_delta(&extracted.omniscient, fow);
+                    let shared_patch = if spec.view_team == OMNISCIENT_TEAM {
+                        None
+                    } else {
+                        prev_fow_tick.and_then(|pt| {
+                            team_fow_patches
+                                .get(&spec.view_team)
+                                .map(|p| (pt, p.as_slice()))
+                        })
+                    };
+                    let delta = spec
+                        .encoder
+                        .build_delta_with_fow_patch(&omniscient, fow, shared_patch);
                     ServerMessage::DeltaSnapshot(Box::new(delta))
-                }
-            };
+                };
+                outbound.push((cid, None, msg.encode()));
+            }
 
-            if !self.send_to_conn(cid, &msg, None) {
-                if let Some(spec) = self.spectators.get_mut(&cid) {
-                    spec.needs_baseline = true;
+            (executed_cmds, match_end, omniscient.tick, m.is_legacy, outbound)
+        };
+
+        // Deliver pre-encoded frames and record metrics under a SINGLE mutex lock per tick!
+        let mut total_bytes_sent = 0u64;
+        let mut spec_bytes_sent = 0u64;
+        let mut player_bytes: Vec<(u8, u64)> = Vec::new();
+        let mut failed_players: Vec<u8> = Vec::new();
+        let mut failed_specs: Vec<u64> = Vec::new();
+
+        for (cid, pid_opt, bytes) in outbound_frames {
+            let len = bytes.len() as u64;
+            let sent = self
+                .connections
+                .get(&cid)
+                .is_some_and(|conn| conn.out_tx.try_send(bytes).is_ok());
+            if sent {
+                total_bytes_sent += len;
+                if let Some(pid) = pid_opt {
+                    player_bytes.push((pid, len));
+                } else {
+                    spec_bytes_sent += len;
+                }
+            } else if let Some(pid) = pid_opt {
+                failed_players.push(pid);
+            } else {
+                failed_specs.push(cid);
+            }
+        }
+
+        if !failed_players.is_empty() || !failed_specs.is_empty() {
+            if let Some(m) = self.matches.get_mut(&match_id) {
+                for pid in failed_players {
+                    if let Some(slot) = m.players.iter_mut().find(|p| p.player_id == pid) {
+                        slot.needs_baseline = true;
+                    }
+                }
+                for cid in failed_specs {
+                    if let Some(spec) = m.spectators.iter_mut().find(|s| s.conn_id == Some(cid)) {
+                        spec.needs_baseline = true;
+                    }
                 }
             }
         }
 
-        // Handle match end
-        if let Some((winning_team, reason, stats)) = match_end {
-            self.match_ended = true;
-            let tick = extracted.omniscient.tick;
-            if let Some(rec) = self.replay.as_mut() {
-                rec.record_match_ended(tick, winning_team, reason, &stats);
+        let tick_ms = tick_start.elapsed().as_secs_f64() * 1000.0;
+        {
+            let mut metrics = self.metrics.lock().expect("metrics");
+            metrics.ticks_executed = metrics.ticks_executed.saturating_add(1);
+            metrics.tick_durations_ms.push(tick_ms);
+            metrics.commands_executed += executed_cmds;
+            metrics.bytes_sent_total += total_bytes_sent;
+            metrics.bytes_sent_spectators += spec_bytes_sent;
+            for (pid, len) in player_bytes {
+                *metrics.bytes_sent_per_player.entry(pid).or_insert(0) += len;
             }
-            {
-                let mut m = self.metrics.lock().expect("metrics");
+        }
+
+        if let Some((winning_team, reason, stats)) = match_end {
+            let tick = tick_num;
+            let (all_conns, replay_out) = {
+                let Some(m) = self.matches.get_mut(&match_id) else {
+                    return false;
+                };
                 m.match_ended = true;
-                m.winner_team = if winning_team == 255 {
+                if let Some(rec) = m.replay.as_mut() {
+                    rec.record_match_ended(tick, winning_team, reason, &stats);
+                }
+                let conns = m.all_connected_conns();
+                let replay_out = m
+                    .replay_output_path
+                    .clone()
+                    .and_then(|p| m.encode_replay_bytes().map(|b| (p, b)));
+                (conns, replay_out)
+            };
+
+            {
+                let mut metrics = self.metrics.lock().expect("metrics");
+                metrics.match_ended = true;
+                metrics.winner_team = if winning_team == 255 {
                     None
                 } else {
                     Some(winning_team)
                 };
             }
+
             let end_msg = ServerMessage::MatchEnded {
                 tick,
                 winning_team,
                 reason,
                 stats,
             };
-            let all_conns: Vec<u64> = self.connections.keys().copied().collect();
             for cid in all_conns {
                 let _ = self.send_to_conn(cid, &end_msg, None);
             }
-            if let (Some(ref path), Some(bytes)) =
-                (&self.config.replay_output_path, self.encode_replay_bytes())
-            {
-                let _ = std::fs::write(path, &bytes);
+            if let Some((path, bytes)) = replay_out {
+                let _ = std::fs::write(path, bytes);
             }
+            return !is_legacy;
         }
+
+        false
     }
 
-    fn send_single_player_baseline(&mut self, player_id: u8) {
-        let Some((tid, cid)) = self
-            .players
-            .iter()
-            .find(|p| p.player_id == player_id)
-            .and_then(|p| p.conn_id.map(|c| (p.team_id, c)))
-        else {
+    fn send_single_player_baseline(&mut self, match_id: u32, player_id: u8) {
+        let Some((tid, cid, extracted)) = self.matches.get(&match_id).and_then(|m| {
+            let (tid, cid) = m
+                .players
+                .iter()
+                .find(|p| p.player_id == player_id)
+                .and_then(|p| p.conn_id.map(|c| (p.team_id, c)))?;
+            let guard = m.world.read().expect("world rwlock");
+            let world = guard.as_ref()?;
+            Some((tid, cid, extract_tick_data(world, &[tid])))
+        }) else {
             return;
         };
 
-        let extracted = {
-            let guard = self.world.read().expect("world rwlock");
-            let Some(world) = guard.as_ref() else {
-                return;
-            };
-            extract_tick_data(world, &[tid])
-        };
         let fow = extracted
             .team_fow
             .get(&tid)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-
-        if let Some(slot) = self.players.iter_mut().find(|p| p.player_id == player_id) {
-            let base = slot.encoder.build_baseline(&extracted.omniscient, fow);
-            slot.needs_baseline = false;
-            let msg = ServerMessage::FullBaselineSnapshot(Box::new(base));
+        let msg = self.matches.get_mut(&match_id).and_then(|m| {
+            m.players
+                .iter_mut()
+                .find(|p| p.player_id == player_id)
+                .map(|slot| {
+                    let base = slot.encoder.build_baseline(&extracted.omniscient, fow);
+                    slot.needs_baseline = false;
+                    ServerMessage::FullBaselineSnapshot(Box::new(base))
+                })
+        });
+        if let Some(msg) = msg {
             if !self.send_to_conn(cid, &msg, Some(player_id)) {
-                if let Some(slot2) = self.players.iter_mut().find(|p| p.player_id == player_id) {
-                    slot2.needs_baseline = true;
+                if let Some(m) = self.matches.get_mut(&match_id) {
+                    if let Some(slot) = m.players.iter_mut().find(|p| p.player_id == player_id) {
+                        slot.needs_baseline = true;
+                    }
                 }
             }
         }
     }
 
-    fn send_single_spectator_baseline(&mut self, conn_id: u64) {
-        let Some(view_team) = self.spectators.get(&conn_id).map(|s| s.view_team) else {
+    fn send_single_spectator_baseline(&mut self, match_id: u32, conn_id: u64) {
+        let Some((view_team, extracted)) = self.matches.get(&match_id).and_then(|m| {
+            let view_team = m
+                .spectators
+                .iter()
+                .find(|s| s.conn_id == Some(conn_id))
+                .map(|s| s.view_team)?;
+            let team_slice: Vec<u8> = if view_team == OMNISCIENT_TEAM {
+                Vec::new()
+            } else {
+                vec![view_team]
+            };
+            let guard = m.world.read().expect("world rwlock");
+            let world = guard.as_ref()?;
+            Some((view_team, extract_tick_data(world, &team_slice)))
+        }) else {
             return;
         };
-        let team_slice: Vec<u8> = if view_team == OMNISCIENT_TEAM {
-            Vec::new()
-        } else {
-            vec![view_team]
-        };
-        let extracted = {
-            let guard = self.world.read().expect("world rwlock");
-            let Some(world) = guard.as_ref() else {
-                return;
-            };
-            extract_tick_data(world, &team_slice)
-        };
+
         let fow = if view_team == OMNISCIENT_TEAM {
             &[][..]
         } else {
@@ -1352,64 +3435,34 @@ impl ServerCore {
                 .map(Vec::as_slice)
                 .unwrap_or(&[])
         };
-        if let Some(spec) = self.spectators.get_mut(&conn_id) {
-            let base = spec.encoder.build_baseline(&extracted.omniscient, fow);
-            spec.needs_baseline = false;
-            let msg = ServerMessage::FullBaselineSnapshot(Box::new(base));
+        let msg = self.matches.get_mut(&match_id).and_then(|m| {
+            m.spectators
+                .iter_mut()
+                .find(|s| s.conn_id == Some(conn_id))
+                .map(|spec| {
+                    let base = spec.encoder.build_baseline(&extracted.omniscient, fow);
+                    spec.needs_baseline = false;
+                    ServerMessage::FullBaselineSnapshot(Box::new(base))
+                })
+        });
+        if let Some(msg) = msg {
             if !self.send_to_conn(conn_id, &msg, None) {
-                if let Some(spec2) = self.spectators.get_mut(&conn_id) {
-                    spec2.needs_baseline = true;
+                if let Some(m) = self.matches.get_mut(&match_id) {
+                    if let Some(spec) =
+                        m.spectators.iter_mut().find(|s| s.conn_id == Some(conn_id))
+                    {
+                        spec.needs_baseline = true;
+                    }
                 }
             }
         }
     }
 
-    fn build_roster(&self) -> Vec<PlayerRosterEntry> {
-        self.players
-            .iter()
-            .map(|p| PlayerRosterEntry {
-                player_id: p.player_id,
-                team_id: p.team_id,
-                is_ai: p.is_ai,
-                name: p.name.clone(),
-            })
-            .collect()
-    }
-
-    fn make_match_start_msg(
-        &self,
-        your_player_id: u8,
-        your_team_id: u8,
-        is_spectator: bool,
-        reconnect_token: u64,
-    ) -> ServerMessage {
-        let unit_cap = if self.lobby.unit_cap_per_player == 0 {
-            if self.players.len() <= 8 {
-                60
-            } else if self.players.len() <= 16 {
-                50
-            } else {
-                45
-            }
-        } else {
-            self.lobby.unit_cap_per_player
+    fn broadcast_legacy_lobby_state(&self, match_id: u32) {
+        let Some(m) = self.matches.get(&match_id) else {
+            return;
         };
-        ServerMessage::MatchStart {
-            map_seed: self.lobby.map_seed,
-            map_width: self.lobby.map_width,
-            map_height: self.lobby.map_height,
-            tick_hz: DEFAULT_TICK_HZ,
-            your_player_id,
-            your_team_id,
-            is_spectator,
-            reconnect_token,
-            unit_cap,
-            roster: self.build_roster(),
-        }
-    }
-
-    fn broadcast_lobby_state(&self) {
-        let mut slots: Vec<LobbySlotInfo> = self
+        let mut slots: Vec<LobbySlotInfo> = m
             .players
             .iter()
             .map(|p| LobbySlotInfo {
@@ -1421,62 +3474,80 @@ impl ServerCore {
                 name: p.name.clone(),
             })
             .collect();
-        for s in self.spectators.values() {
-            slots.push(LobbySlotInfo {
-                player_id: NO_PLAYER,
-                team_id: s.view_team,
-                is_ai: false,
-                is_connected: true,
-                is_spectator: true,
-                name: s.name.clone(),
-            });
+        for s in &m.spectators {
+            if s.conn_id.is_some() {
+                slots.push(LobbySlotInfo {
+                    player_id: NO_PLAYER,
+                    team_id: s.view_team,
+                    is_ai: false,
+                    is_connected: true,
+                    is_spectator: true,
+                    name: s.name.clone(),
+                });
+            }
         }
 
         for (&cid, conn) in &self.connections {
-            let (your_player_id, your_team_id, is_host) = match conn.role {
-                ConnRole::Player(pid) => {
-                    let tid = self
+            let ConnMembership::InMatch {
+                match_id: mid,
+                role,
+            } = conn.membership
+            else {
+                continue;
+            };
+            if mid != match_id {
+                continue;
+            }
+            let (your_player_id, your_team_id, is_host) = match role {
+                MatchConnRole::Player(pid) => {
+                    let tid = m
                         .players
                         .iter()
                         .find(|p| p.player_id == pid)
                         .map(|p| p.team_id)
                         .unwrap_or(0);
-                    (pid, tid, self.host_player_id == Some(pid))
+                    (pid, tid, m.legacy_host_player_id == Some(pid))
                 }
-                ConnRole::Spectator => (
+                MatchConnRole::Spectator => (
                     NO_PLAYER,
-                    self.spectators
-                        .get(&cid)
+                    m.spectators
+                        .iter()
+                        .find(|s| s.conn_id == Some(cid))
                         .map(|s| s.view_team)
                         .unwrap_or(OMNISCIENT_TEAM),
                     false,
                 ),
-                ConnRole::Unjoined => continue,
+                MatchConnRole::LobbyMember => continue,
             };
             let msg = ServerMessage::LobbyState {
                 protocol_version: PROTOCOL_VERSION,
                 your_player_id,
                 your_team_id,
                 is_host,
-                match_started: self.match_started,
-                config: self.lobby.clone(),
+                match_started: m.match_started,
+                config: m.lobby.clone(),
                 slots: slots.clone(),
             };
             let _ = self.send_to_conn(cid, &msg, None);
         }
     }
 
-    fn broadcast_to_team_and_omniscient(&self, team_id: u8, msg: &ServerMessage) {
-        for p in &self.players {
+    fn broadcast_to_team_and_omniscient(&self, match_id: u32, team_id: u8, msg: &ServerMessage) {
+        let Some(m) = self.matches.get(&match_id) else {
+            return;
+        };
+        for p in &m.players {
             if p.team_id == team_id {
                 if let Some(cid) = p.conn_id {
                     let _ = self.send_to_conn(cid, msg, Some(p.player_id));
                 }
             }
         }
-        for s in self.spectators.values() {
+        for s in &m.spectators {
             if s.view_team == OMNISCIENT_TEAM || s.view_team == team_id {
-                let _ = self.send_to_conn(s.conn_id, msg, None);
+                if let Some(cid) = s.conn_id {
+                    let _ = self.send_to_conn(cid, msg, None);
+                }
             }
         }
     }
@@ -1505,7 +3576,13 @@ impl ServerCore {
             m.bytes_sent_total += len;
             if let Some(pid) = player_id_for_metrics {
                 *m.bytes_sent_per_player.entry(pid).or_insert(0) += len;
-            } else if matches!(conn.role, ConnRole::Spectator) {
+            } else if matches!(
+                conn.membership,
+                ConnMembership::InMatch {
+                    role: MatchConnRole::Spectator,
+                    ..
+                }
+            ) {
                 m.bytes_sent_spectators += len;
             }
             true
@@ -1514,18 +3591,16 @@ impl ServerCore {
         }
     }
 
-    fn current_tick(&self) -> u32 {
-        self.world
-            .read()
-            .expect("world rwlock")
-            .as_ref()
-            .map(|w| w.tick)
-            .unwrap_or(0)
-    }
-
     fn update_connection_counts(&self) {
-        let mut m = self.metrics.lock().expect("metrics");
-        m.active_players = self.players.iter().filter(|p| p.conn_id.is_some()).count();
-        m.active_spectators = self.spectators.len();
+        let mut active_players = 0usize;
+        let mut active_spectators = 0usize;
+        for m in self.matches.values() {
+            active_players += m.players.iter().filter(|p| p.conn_id.is_some()).count();
+            active_spectators += m.connected_spectator_count();
+        }
+        let mut metrics = self.metrics.lock().expect("metrics");
+        metrics.active_players = active_players;
+        metrics.active_spectators = active_spectators;
+        metrics.active_matches = self.matches.len();
     }
 }

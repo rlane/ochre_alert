@@ -12,6 +12,13 @@ use crate::types::{BuildingKind, FowState, MapBiome, NavLayer, TerrainCell, Unit
 
 pub use crate::map_features::BRIDGE_DECK_HEIGHT;
 
+/// Minimum required tile clearance between any building footprint cell and any `TerrainCell::Forest` tile.
+/// No forest tile may exist within Chebyshev distance `<= 4` tiles of any footprint cell (4 clear tiles edge-to-edge).
+pub const BUILDING_FOREST_CLEARANCE_TILES: i32 = 4;
+
+/// Minimum edge-to-edge tile gap required between alive production buildings belonging to the same team.
+pub const SAME_TEAM_BUILDING_KEEPOUT_TILES: f32 = 6.0;
+
 /// 8 unit-circle perimeter offsets (cardinals + diagonals) for multi-point footprint legality checks.
 pub const FOOTPRINT_OFFSETS_8: [(f32, f32); 8] = [
     (1.0, 0.0),
@@ -216,6 +223,11 @@ impl TerrainGrid {
             self.river_sdf.fill(32.0);
             return;
         }
+        let spawn_dry_r = if self.width.min(self.height) <= 208 {
+            21.0
+        } else {
+            28.0
+        };
         for iz in 0..self.height {
             let z = iz as f32 + 0.5;
             for ix in 0..self.width {
@@ -225,7 +237,7 @@ impl TerrainGrid {
                     .iter()
                     .map(|sr| ((x - sr.center_x).powi(2) + (z - sr.center_z).powi(2)).sqrt())
                     .fold(f32::MAX, f32::min);
-                let sdf = if min_spawn_dist <= 28.0 {
+                let sdf = if min_spawn_dist <= spawn_dry_r {
                     raw_sdf.max(6.0)
                 } else {
                     raw_sdf
@@ -459,7 +471,7 @@ impl TerrainGrid {
                 let ux = ix as u32;
                 let uz = iz as u32;
                 let cell = self.cell_at(ux, uz);
-                if !matches!(cell, TerrainCell::Open | TerrainCell::Road) {
+                if cell != TerrainCell::Open {
                     return false;
                 }
                 if self.river_sdf.len() == self.cells.len()
@@ -473,6 +485,52 @@ impl TerrainGrid {
             }
         }
         true
+    }
+
+    /// Checks whether a building footprint centered at `(cx, cz)` is buildable AND has no
+    /// `TerrainCell::Forest` tile within [`BUILDING_FOREST_CLEARANCE_TILES`] (`4`) tiles
+    /// (Chebyshev) of any footprint cell.
+    pub fn can_place_building_with_forest_clearance_at(
+        &self,
+        kind: BuildingKind,
+        cx: f32,
+        cz: f32,
+    ) -> bool {
+        if !self.can_place_building(kind, cx, cz) {
+            return false;
+        }
+        let (fp_x, fp_z) = kind.footprint();
+        let hx = (fp_x as f32) * 0.5;
+        let hz = (fp_z as f32) * 0.5;
+        let min_x = (cx - hx + 0.01).floor() as i32;
+        let max_x = (cx + hx - 0.01).floor() as i32;
+        let min_z = (cz - hz + 0.01).floor() as i32;
+        let max_z = (cz + hz - 0.01).floor() as i32;
+
+        let scan_min_x = (min_x - BUILDING_FOREST_CLEARANCE_TILES).max(0);
+        let scan_max_x = (max_x + BUILDING_FOREST_CLEARANCE_TILES).min(self.width as i32 - 1);
+        let scan_min_z = (min_z - BUILDING_FOREST_CLEARANCE_TILES).max(0);
+        let scan_max_z = (max_z + BUILDING_FOREST_CLEARANCE_TILES).min(self.height as i32 - 1);
+
+        for iz in scan_min_z..=scan_max_z {
+            for ix in scan_min_x..=scan_max_x {
+                if self.cell_at(ix as u32, iz as u32) == TerrainCell::Forest {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Integer-grid convenience wrapper for [`Self::can_place_building_with_forest_clearance_at`].
+    #[inline]
+    pub fn can_place_building_with_forest_clearance(
+        &self,
+        gx: i32,
+        gz: i32,
+        kind: BuildingKind,
+    ) -> bool {
+        self.can_place_building_with_forest_clearance_at(kind, gx as f32, gz as f32)
     }
 
     /// Marks or clears a building's footprint in `building_occ` and bumps `obstacle_version`.
@@ -658,6 +716,14 @@ pub fn generate_procedural_map_with_features(
     let cz = hf * 0.5;
     let phase = ((seed % 1024) as f32) * 0.017;
 
+    let scale_down = ((width.min(height) as f32) / 256.0).min(1.0);
+    let spawn_r_2t = (26.0 * scale_down).max(20.0);
+    let spawn_r_4t = (24.0 * scale_down).max(18.0);
+    let spawn_cliff_keepout = 34.0 * scale_down;
+    let spawn_dry_r = if width.min(height) <= 208 { 21.0 } else { 28.0 };
+    let spawn_forest_keepout = 26.0 * scale_down;
+    let spawn_civ_keepout = 24.0 * scale_down;
+
     // Determine symmetric spawn regions per team
     let spawn_regions: Vec<SpawnRegion> = if teams == 2 {
         vec![
@@ -665,13 +731,13 @@ pub fn generate_procedural_map_with_features(
                 team_id: 0,
                 center_x: wf * 0.175,
                 center_z: hf * 0.825,
-                radius: 26.0,
+                radius: spawn_r_2t,
             },
             SpawnRegion {
                 team_id: 1,
                 center_x: wf * 0.825,
                 center_z: hf * 0.175,
-                radius: 26.0,
+                radius: spawn_r_2t,
             },
         ]
     } else if teams == 4 {
@@ -680,25 +746,25 @@ pub fn generate_procedural_map_with_features(
                 team_id: 0,
                 center_x: wf * 0.18,
                 center_z: hf * 0.82,
-                radius: 24.0,
+                radius: spawn_r_4t,
             },
             SpawnRegion {
                 team_id: 1,
                 center_x: wf * 0.82,
                 center_z: hf * 0.18,
-                radius: 24.0,
+                radius: spawn_r_4t,
             },
             SpawnRegion {
                 team_id: 2,
                 center_x: wf * 0.18,
                 center_z: hf * 0.18,
-                radius: 24.0,
+                radius: spawn_r_4t,
             },
             SpawnRegion {
                 team_id: 3,
                 center_x: wf * 0.82,
                 center_z: hf * 0.82,
-                radius: 24.0,
+                radius: spawn_r_4t,
             },
         ]
     } else {
@@ -710,7 +776,7 @@ pub fn generate_procedural_map_with_features(
                     team_id: t,
                     center_x: cx + ang.cos() * ring_r,
                     center_z: cz + ang.sin() * ring_r,
-                    radius: 20.0,
+                    radius: (20.0 * scale_down).max(16.0),
                 }
             })
             .collect()
@@ -759,7 +825,7 @@ pub fn generate_procedural_map_with_features(
             let mut cell = TerrainCell::Open;
 
             // Sculpted rocky cliff plateaus & ridge escarpments
-            if min_spawn_dist > 34.0 {
+            if min_spawn_dist > spawn_cliff_keepout {
                 for cliff in &features.cliffs {
                     let (add_h, is_cliff) = cliff.evaluate(x, z);
                     if add_h > 0.001 {
@@ -774,7 +840,7 @@ pub fn generate_procedural_map_with_features(
             // Smooth continuous river Signed Distance Field (zero staircase edges!)
             let (raw_sdf, bank_style) = features.sample_river_sdf(x, z);
             // Keep spawn regions guaranteed dry
-            let sdf = if min_spawn_dist <= 28.0 {
+            let sdf = if min_spawn_dist <= spawn_dry_r {
                 raw_sdf.max(6.0)
             } else {
                 raw_sdf
@@ -803,7 +869,7 @@ pub fn generate_procedural_map_with_features(
         }
     }
 
-    // Pass 2: Organic stealth forest clusters (keeping spawn zones, plazas, water & cliffs clear)
+    // Pass 2: Organic stealth forest clusters (keeping spawn zones, plazas, Oil Derrick pads, water & cliffs clear)
     for fc in &features.forests {
         let min_x = ((fc.x - fc.radius * 1.25).floor() as i32).max(2) as u32;
         let max_x = ((fc.x + fc.radius * 1.25).ceil() as i32).min(width as i32 - 3) as u32;
@@ -816,8 +882,14 @@ pub fn generate_procedural_map_with_features(
                 let pz = iz as f32 + 0.5;
                 let near_spawn = spawn_regions
                     .iter()
-                    .any(|sr| ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt() < 26.0);
-                if near_spawn || features.plazas.iter().any(|p| p.contains(px, pz, 2.0)) {
+                    .any(|sr| ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt() < spawn_forest_keepout);
+                let near_derrick = raw_civs.iter().any(|&(kind, dx, dz)| {
+                    kind.is_oil_derrick() && (px - dx).powi(2) + (pz - dz).powi(2) < 6.5 * 6.5
+                });
+                if near_spawn
+                    || near_derrick
+                    || features.plazas.iter().any(|p| p.contains(px, pz, 2.0))
+                {
                     continue;
                 }
                 let idx = grid.index(ix, iz);
@@ -854,12 +926,13 @@ pub fn generate_procedural_map_with_features(
     // hilltop & countryside pads sit 100% flush with zero floating corners.
     let mut civilian_buildings: Vec<CivilianPlacement> = Vec::new();
     for &(kind, rx, rz) in &raw_civs {
+        let search_r = if kind.is_oil_derrick() { 22 } else { 14 };
         if let Some((px, pz)) =
-            find_clear_civilian_site(&grid, &features, &civilian_buildings, kind, rx, rz, 14)
+            find_clear_civilian_site(&grid, &features, &civilian_buildings, kind, rx, rz, search_r)
         {
             let near_spawn = spawn_regions
                 .iter()
-                .any(|sr| ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt() < 24.0);
+                .any(|sr| ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt() < spawn_civ_keepout);
             if !near_spawn {
                 if kind.is_oil_derrick() {
                     level_flat_building_pad(&mut grid, px, pz, 3.1, 4.8);

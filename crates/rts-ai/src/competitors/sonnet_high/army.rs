@@ -174,7 +174,7 @@ impl Army {
     ) {
         let (strikers, reserve): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) =
             army.iter().partition(|u| self.strike.contains(&u.id));
-        let near_cap = usize::from(obs.economy.unit_count) + 8 >= usize::from(obs.economy.unit_cap);
+        let near_cap = obs.effective_supply_used() * 4 >= usize::from(obs.economy.unit_cap) * 3;
 
         // Come home if the base cannot hold without the strike force.
         if threat >= 5.0 && threat > power(&reserve) * 1.3 + 2.0 && !strikers.is_empty() {
@@ -288,27 +288,33 @@ impl Army {
                 continue;
             }
             let foe = nearest(obs, u.x, u.z, 26.0, |e| e.kind != UnitKind::Engineer);
-            let tank_close = nearest(obs, u.x, u.z, 11.0, |e| e.kind == UnitKind::Tank).is_some();
+            let tank_close = nearest(obs, u.x, u.z, 14.5, |e| e.kind == UnitKind::Tank).is_some();
+            let heli_in_range =
+                nearest(obs, u.x, u.z, 14.5, |e| e.kind == UnitKind::Helicopter).is_some();
             let (hx, hz) = intel.home();
             let holding = intel.rush && !striking && dist(u.x, u.z, hx, hz) < 24.0;
             if u.is_fortified() || u.is_fortifying() {
                 if !holding
-                    && !tank_close && (foe.is_none() || (striking && foe.is_some_and(|f| f.1 > 18.0))) {
+                    && !tank_close
+                    && !heli_in_range
+                    && (foe.is_none() || (striking && foe.is_some_and(|f| f.1 > 18.0)))
+                {
                     pack_up.push(u);
                 }
                 continue;
             }
-            if let Some((heli, _)) =
-                nearest(obs, u.x, u.z, 22.0, |e| e.kind == UnitKind::Helicopter)
-            {
-                attacks.entry(heli.id).or_default().push(u);
-            } else if tank_close
+            if tank_close
+                || heli_in_range
                 || (!striking && defending && foe.is_some_and(|f| f.1 < 16.0))
                 || (holding
                     && (foe.is_some_and(|f| f.1 < 24.0)
                         || (obs.tick > 2000 && dist(u.x, u.z, goal.0, goal.1) < 9.0)))
             {
                 dig_in.push(u);
+            } else if let Some((heli, _)) =
+                nearest(obs, u.x, u.z, 26.0, |e| e.kind == UnitKind::Helicopter)
+            {
+                attacks.entry(heli.id).or_default().push(u);
             } else if let Some((eng, _)) =
                 nearest(obs, u.x, u.z, 19.0, |e| e.kind == UnitKind::Engineer)
             {

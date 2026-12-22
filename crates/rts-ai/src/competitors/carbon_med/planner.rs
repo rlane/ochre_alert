@@ -7,7 +7,7 @@ use rts_sim::types::{BuildingKind, FowState, PlayerCommand, TerrainCell, UnitKin
 
 use crate::apm::CommandPriority;
 use crate::genome::BotGenome;
-use crate::observe::{BotObservation, ObservedBuilding};
+use crate::observe::BotObservation;
 
 use super::tactics::{PrioritizedCmd, RememberedBuilding, TacticalMemory};
 
@@ -152,17 +152,7 @@ pub fn desired_next_building(
     let is_big_team = distinct_allies >= 3;
     let is_2v2 = distinct_allies == 1 || distinct_allies == 2;
 
-    let role_slot = (obs.player_id / obs.team_count.max(1)) % 8;
-    let fast_factory_role = is_big_team && allow_full_tech && matches!(role_slot, 1 | 4 | 7);
-    let fast_helipad_role = is_big_team && allow_full_tech && matches!(role_slot, 2 | 5);
-
-    // 1. Opening structure: Barracks first in 1v1 & 2v2
-    if fast_factory_role && bc.factories == 0 {
-        return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
-    }
-    if fast_helipad_role && bc.helipads == 0 {
-        return Some((BuildingKind::Helipad, BuildingKind::Helipad.credit_cost() as f32));
-    }
+    // 1. Opening structure: every player opens Barracks first; team T2 roles specialize via focus after Barracks.
     if bc.barracks == 0 {
         return Some((BuildingKind::Barracks, BuildingKind::Barracks.credit_cost() as f32));
     }
@@ -255,6 +245,10 @@ pub fn is_valid_build_site(
     cx: f32,
     cz: f32,
 ) -> bool {
+    if !crate::planner::is_valid_build_site_with_spacing(obs, kind, cx, cz, 2.6) {
+        return false;
+    }
+
     let (fx, fz) = kind.footprint();
     let half_x = (fx as i32) / 2;
     let half_z = (fz as i32) / 2;
@@ -266,7 +260,7 @@ pub fn is_valid_build_site(
     let span_x = (fx as i32 - half_x - 1).max(half_x);
     let span_z = (fz as i32 - half_z - 1).max(half_z);
 
-    // Check footprint + 1-tile riverbank margin so `TerrainGrid::can_place_building` never rejects on `river_sdf < 0.75`
+    // Extra 1-tile riverbank/cliff safety ring around footprint
     for dz in -(half_z + 1)..=(span_z + 1) {
         let iz = bz + dz;
         if iz < 4 || iz >= h - 4 {
@@ -283,15 +277,8 @@ pub fn is_valid_build_site(
                 if dz >= -half_z && dz <= span_z && dx >= -half_x && dx <= span_x {
                     return false;
                 }
-                // On outer 1-tile margin, reject Water/Cliff (riverbank!), allow Forest outside footprint
                 let c = obs.terrain.cell_at(ix as u32, iz as u32);
                 if matches!(c, TerrainCell::Water | TerrainCell::Cliff | TerrainCell::Bridge) {
-                    return false;
-                }
-            }
-            if dz >= -half_z && dz <= span_z && dx >= -half_x && dx <= span_x {
-                let cell = obs.terrain.cell_at(ix as u32, iz as u32);
-                if !matches!(cell, TerrainCell::Open | TerrainCell::Road) {
                     return false;
                 }
             }
@@ -308,36 +295,15 @@ pub fn is_valid_build_site(
         }
     }
 
-    let my_rad = (fx.max(fz) as f32) * 0.5;
-    let check_list = |list: &[ObservedBuilding]| -> bool {
-        for b in list {
-            let b_rad = (b.footprint_x.max(b.footprint_z) as f32) * 0.5;
-            let min_dist = my_rad + b_rad + 2.6;
-            let dx = b.x - cx;
-            let dz = b.z - cz;
-            if dx * dx + dz * dz < min_dist * min_dist {
-                return false;
-            }
-        }
-        true
-    };
-
     // Never pick a build site occupied by our own fortified units or enemy units
-    let clear_of_units = !obs.my_units.iter().any(|u| {
+    !obs.my_units.iter().any(|u| {
         (u.is_fortified() || u.is_fortifying())
             && (u.x - cx).abs() <= (fx as f32 * 0.5 + 1.4)
             && (u.z - cz).abs() <= (fz as f32 * 0.5 + 1.4)
     }) && !obs.enemy_units.iter().any(|e| {
         (e.x - cx).abs() <= (fx as f32 * 0.5 + 2.0)
             && (e.z - cz).abs() <= (fz as f32 * 0.5 + 2.0)
-    });
-
-    clear_of_units
-        && check_list(&obs.my_buildings)
-        && check_list(&obs.ally_buildings)
-        && check_list(&obs.enemy_buildings)
-        && check_list(&obs.civilian_buildings)
-        && check_list(&obs.oil_derricks)
+    })
 }
 
 /// Deterministic spiral search for a valid build site near `(anchor_x, anchor_z)`, skipping
@@ -359,20 +325,20 @@ pub fn find_build_site(
         let away_ang = toward_center + std::f32::consts::PI;
         let side = if kind == BuildingKind::Helipad { 0.55 } else { -0.35 };
         away_ang + side + ((attempt_offset as f32) * 0.75)
-    } else if obs.my_buildings.is_empty() && attempt_offset == 0 {
+    } else if obs.my_buildings.is_empty() && attempt_offset == 0 && obs.ally_units.len() < 3 {
         toward_center + ((player_id % 2) as f32 - 0.5) * 0.25
     } else {
         (toward_center + (player_id as f32) * 1.15 + (attempt_offset as f32) * 0.93)
             % std::f32::consts::TAU
     };
 
-    for ring in 1..=16 {
+    for ring in 1..=30 {
         let radius = if ring == 1 && obs.my_buildings.is_empty() {
             3.8
         } else {
             (ring as f32) * 3.3 + 1.0
         };
-        let samples = (8 + ring * 2).min(24);
+        let samples = (8 + ring * 2).min(32);
         for s in 0..samples {
             let step_idx = if s % 2 == 0 {
                 (s / 2) as f32
@@ -420,12 +386,10 @@ pub fn plan_production(
     let pending_eng = usize::from(mem.has_pending_engineer(obs.tick));
     let mut effective_eng = eng_count + pending_eng;
 
-    let mut queued_total = 0usize;
     let mut barracks_queued = 0usize;
     let mut factory_queued = 0usize;
     let mut helipad_queued = 0usize;
     for b in &obs.my_buildings {
-        queued_total += b.queue_len;
         match b.kind {
             BuildingKind::Barracks => barracks_queued += b.queue_len,
             BuildingKind::Factory => factory_queued += b.queue_len,
@@ -434,7 +398,7 @@ pub fn plan_production(
         }
     }
 
-    let effective_units = (obs.economy.unit_count as usize).max(obs.my_units.len()) + queued_total;
+    let effective_units = obs.effective_supply_used();
     let unit_cap = obs.economy.unit_cap as usize;
 
     // 1. Set rally point once on each newly completed production building
@@ -615,12 +579,14 @@ pub fn plan_production(
 
     let max_heavy_q = if allow_heavy_production { 2 } else { 1 };
     let target_helis = if allow_heavy_production {
-        ((unit_cap as f32 * 0.30).round() as usize).clamp(3, 18)
+        ((unit_cap as f32 * 0.30 / UnitKind::Helicopter.supply_cost() as f32).round() as usize)
+            .clamp(3, 18)
     } else {
         1
     };
     let target_tanks = if allow_heavy_production {
-        ((unit_cap as f32 * 0.56).round() as usize).clamp(5, 28)
+        ((unit_cap as f32 * 0.56 / UnitKind::Tank.supply_cost() as f32).round() as usize)
+            .clamp(5, 28)
     } else {
         2
     };
@@ -630,7 +596,11 @@ pub fn plan_production(
 
     // 3a. Helipad production
     for b in &obs.my_buildings {
-        if remaining_cap == 0 || !b.is_complete() || b.kind != BuildingKind::Helipad || b.queue_len >= max_heavy_q {
+        if remaining_cap < UnitKind::Helicopter.supply_cost() as usize
+            || !b.is_complete()
+            || b.kind != BuildingKind::Helipad
+            || b.queue_len >= max_heavy_q
+        {
             continue;
         }
         let eff_helis = heli_count + helipad_queued;
@@ -654,7 +624,7 @@ pub fn plan_production(
                 avail -= cost;
                 budget -= cost;
                 helipad_queued += 1;
-                remaining_cap -= 1;
+                remaining_cap -= UnitKind::Helicopter.supply_cost() as usize;
             } else if want_heli_prio && b.queue_len == 0 && saving_for_tech <= 0.0 {
                 need_reserve_heli = true;
             }
@@ -664,7 +634,11 @@ pub fn plan_production(
     // 3b. Factory production
     if !need_urgent_aa_rifles {
         for b in &obs.my_buildings {
-            if remaining_cap == 0 || !b.is_complete() || b.kind != BuildingKind::Factory || b.queue_len >= max_heavy_q {
+            if remaining_cap < UnitKind::Tank.supply_cost() as usize
+                || !b.is_complete()
+                || b.kind != BuildingKind::Factory
+                || b.queue_len >= max_heavy_q
+            {
                 continue;
             }
             let eff_tanks = tank_count + factory_queued;
@@ -690,7 +664,7 @@ pub fn plan_production(
                     avail = (avail - cost).max(0.0);
                     budget -= cost;
                     factory_queued += 1;
-                    remaining_cap -= 1;
+                    remaining_cap -= UnitKind::Tank.supply_cost() as usize;
                 } else if b.queue_len <= 1 && (saving_for_tech <= 0.0 || b.queue_len == 0) && !yield_to_heli {
                     need_reserve_tank = true;
                 }
@@ -853,6 +827,7 @@ pub fn plan_production(
 
         if !want_scout_inf_first
             && effective_eng < desired_engs
+            && remaining_cap >= UnitKind::Engineer.supply_cost() as usize
             && can_afford_eng
             && b.queue_len == 0
         {
@@ -869,13 +844,17 @@ pub fn plan_production(
             inf_avail = (inf_avail - eng_cost).max(0.0);
             effective_eng += 1;
             barracks_queued += 1;
-            remaining_cap -= 1;
+            remaining_cap -= UnitKind::Engineer.supply_cost() as usize;
             continue;
         }
 
         let eff_inf = inf_count + barracks_queued.saturating_sub(pending_eng);
         let inf_cost = UnitKind::Infantry.credit_cost() as f32;
-        if eff_inf < max_inf && inf_avail >= inf_cost && !hold_for_aa_batch {
+        if eff_inf < max_inf
+            && remaining_cap >= UnitKind::Infantry.supply_cost() as usize
+            && inf_avail >= inf_cost
+            && !hold_for_aa_batch
+        {
             out_cmds.push(PrioritizedCmd::new(
                 CommandPriority::MacroProduction,
                 PlayerCommand::QueueUnit {
@@ -888,7 +867,7 @@ pub fn plan_production(
             avail = (avail - inf_cost).max(0.0);
             inf_avail -= inf_cost;
             barracks_queued += 1;
-            remaining_cap -= 1;
+            remaining_cap -= UnitKind::Infantry.supply_cost() as usize;
         }
     }
 }

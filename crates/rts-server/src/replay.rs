@@ -17,9 +17,10 @@ use std::io;
 use std::path::Path;
 
 use rts_proto::{
-    ClientDeltaEncoder, ClientViewState, DeltaSnapshot, FullBaselineSnapshot, MatchEndReason,
-    NetCommand, OmniscientTickView, PlayerMatchStats, PlayerRosterEntry, ProtoError, WireReader,
-    WireWriter, NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION,
+    BugReportBundle, BugReportCommand, BugReportInitialSetup, ClientDeltaEncoder, ClientViewState,
+    DeltaSnapshot, FullBaselineSnapshot, MatchEndReason, NetCommand, OmniscientTickView,
+    PlayerMatchStats, PlayerRosterEntry, ProtoError, WireReader, WireWriter, NO_PLAYER,
+    OMNISCIENT_TEAM, PROTOCOL_VERSION,
 };
 use rts_sim::World;
 
@@ -440,6 +441,69 @@ impl ReplayReader {
         Ok((world.tick, out_bytes))
     }
 
+    /// Exports a canonical `.oabug.json` [`BugReportBundle`] at `tick`, embedding the exact
+    /// `.oastate` snapshot at `tick`, the initial tick-0 checkpoint (when present), all executed
+    /// commands up to `tick`, and optionally the raw `.oareplay` stream.
+    pub fn export_bug_report_at(
+        &self,
+        tick: u32,
+        raw_replay_bytes: Option<&[u8]>,
+        client_meta: serde_json::Value,
+    ) -> Result<BugReportBundle, String> {
+        let (actual_tick, current_state) = self.extract_checkpoint_at(tick)?;
+        let initial_state = self
+            .checkpoints
+            .first()
+            .filter(|c| c.tick == 0)
+            .map(|c| c.bytes.as_slice());
+
+        let replay_commands: Vec<BugReportCommand> = self
+            .commands
+            .iter()
+            .filter(|c| c.tick < actual_tick)
+            .map(|c| BugReportCommand {
+                tick: c.tick,
+                player_id: c.player_id,
+                flags: c.flags,
+                command: c.command.clone(),
+            })
+            .collect();
+
+        let team_count = self
+            .header
+            .roster
+            .iter()
+            .map(|r| r.team_id)
+            .max()
+            .map(|m| m.saturating_add(1))
+            .unwrap_or(2)
+            .max(2);
+
+        let setup = BugReportInitialSetup {
+            kind: "multiplayer".to_string(),
+            scenario_name: None,
+            player_count: self.header.roster.len() as u8,
+            team_count,
+            bot_profiles: Vec::new(),
+        };
+
+        Ok(BugReportBundle::new(
+            "multiplayer",
+            actual_tick,
+            self.header.map_seed,
+            self.header.map_width,
+            self.header.map_height,
+            NO_PLAYER,
+            OMNISCIENT_TEAM,
+            setup,
+            replay_commands,
+            initial_state,
+            &current_state,
+            raw_replay_bytes,
+            client_meta,
+        ))
+    }
+
     /// Returns the highest tick recorded in the replay.
     pub fn last_tick(&self) -> Option<u32> {
         let kf_max = self.keyframes.last().map(|k| k.tick);
@@ -529,6 +593,267 @@ impl ReplayReader {
             match_ended: self.match_ended.is_some(),
         })
     }
+}
+
+/// PNG file header magic bytes (`\x89PNG\r\n\x1a\n`).
+const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+/// Verification and diagnostic summary produced by [`verify_bug_report_bundle`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BugReportVerification {
+    pub description: String,
+    pub git_commit: Option<String>,
+    pub screenshot_png_bytes: Option<Vec<u8>>,
+    pub recent_errors: Vec<String>,
+    pub mode: String,
+    pub tick: u32,
+    pub map_seed: u64,
+    pub unit_count: usize,
+    pub building_count: usize,
+    pub scrap_count: usize,
+    pub replay_command_count: usize,
+    pub replay_sim_command_count: usize,
+    pub replayed_from_initial: bool,
+    pub server_replay_verified: bool,
+    pub selected_entity_diagnostics: Vec<String>,
+}
+
+fn extract_u32_array(obj: &serde_json::Value, keys: &[&str]) -> Vec<u32> {
+    for &k in keys {
+        if let Some(arr) = obj.get(k).and_then(|v| v.as_array()) {
+            return arr
+                .iter()
+                .filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()))
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+fn extract_recent_errors(client_meta: &serde_json::Value) -> Vec<String> {
+    for key in ["recent_errors", "recentErrors", "errors"] {
+        if let Some(arr) = client_meta.get(key).and_then(|v| v.as_array()) {
+            return arr
+                .iter()
+                .map(|v| match v.as_str() {
+                    Some(s) => s.to_string(),
+                    None => v.to_string(),
+                })
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+fn collect_selected_entity_diagnostics(
+    world: &World,
+    client_meta: &serde_json::Value,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let Some(sel) = client_meta.get("selection") else {
+        return lines;
+    };
+
+    let mut sel_units = extract_u32_array(sel, &["unitIds", "unit_ids", "units"]);
+    let mut sel_bldgs = extract_u32_array(sel, &["buildingIds", "building_ids", "buildings"]);
+
+    // Also tolerate flat `ids` if a custom tool wrote `{ selection: { ids: [...] } }`
+    if sel_units.is_empty() && sel_bldgs.is_empty() {
+        for id in extract_u32_array(sel, &["ids"]) {
+            if world.units.index_of(id).is_some() {
+                sel_units.push(id);
+            } else if world.buildings.index_of(id).is_some() {
+                sel_bldgs.push(id);
+            }
+        }
+    }
+
+    for uid in sel_units {
+        if let Some(ui) = world.units.index_of(uid) {
+            let kind = rts_sim::UnitKind::from_u8(world.units.kind[ui])
+                .map(|k| format!("{k:?}"))
+                .unwrap_or_else(|| format!("Kind({})", world.units.kind[ui]));
+            let (x, y, z) = (
+                world.units.pos_x[ui],
+                world.units.pos_y[ui],
+                world.units.pos_z[ui],
+            );
+            let orders: Vec<String> = world.units.order_queue[ui]
+                .iter()
+                .map(|o| format!("{o:?}"))
+                .collect();
+            let orders_str = if orders.is_empty() {
+                "[]".to_string()
+            } else {
+                format!("[{}]", orders.join(", "))
+            };
+            lines.push(format!(
+                "unit #{uid} ({kind}) owner={} team={} pos=({x:.2},{y:.2},{z:.2}) hp={:.0}/{:.0} rockets={} flags=0x{:04x} orders={orders_str}",
+                world.units.owner[ui],
+                world.units.team[ui],
+                world.units.hp[ui],
+                world.units.max_hp[ui],
+                world.units.rocket_count[ui],
+                world.units.flags[ui],
+            ));
+
+            // Dump nearby Helipads (especially reloading_heli_id) for selected Helicopters
+            // and nearby buildings within 14 tiles for any selected unit.
+            let is_heli = world.units.kind[ui] == rts_sim::UnitKind::Helicopter as u8;
+            let search_radius = if is_heli { 45.0_f32 } else { 14.0_f32 };
+            for bi in 0..world.buildings.len() {
+                let bkind_u8 = world.buildings.kind[bi];
+                let is_helipad = bkind_u8 == rts_sim::BuildingKind::Helipad as u8;
+                let dist = (world.buildings.pos_x[bi] - x).hypot(world.buildings.pos_z[bi] - z);
+                if dist <= search_radius && (!is_heli || is_helipad || dist <= 14.0) {
+                    let bkind = rts_sim::BuildingKind::from_u8(bkind_u8)
+                        .map(|k| format!("{k:?}"))
+                        .unwrap_or_else(|| format!("Kind({bkind_u8})"));
+                    let rel_id = world.buildings.reloading_heli_id[bi];
+                    lines.push(format!(
+                        "  nearby bldg #{} ({bkind}) dist={dist:.1} owner={} team={} pos=({:.1},{:.1}) hp={:.0}/{:.0} flags=0x{:04x} reloading_heli_id={rel_id}",
+                        world.buildings.ids[bi],
+                        world.buildings.owner[bi],
+                        world.buildings.team[bi],
+                        world.buildings.pos_x[bi],
+                        world.buildings.pos_z[bi],
+                        world.buildings.hp[bi],
+                        world.buildings.max_hp[bi],
+                        world.buildings.flags[bi],
+                    ));
+                }
+            }
+        } else {
+            lines.push(format!("unit #{uid}: NOT FOUND in checkpoint World"));
+        }
+    }
+
+    for bid in sel_bldgs {
+        if let Some(bi) = world.buildings.index_of(bid) {
+            let bkind_u8 = world.buildings.kind[bi];
+            let bkind = rts_sim::BuildingKind::from_u8(bkind_u8)
+                .map(|k| format!("{k:?}"))
+                .unwrap_or_else(|| format!("Kind({bkind_u8})"));
+            let cap_team = world
+                .buildings
+                .capture_team
+                .get(bi)
+                .copied()
+                .unwrap_or(rts_sim::NEUTRAL_ID);
+            let cap_prog = world
+                .buildings
+                .capture_progress
+                .get(bi)
+                .copied()
+                .unwrap_or(0.0);
+            lines.push(format!(
+                "bldg #{bid} ({bkind}) owner={} team={} pos=({:.2},{:.2},{:.2}) hp={:.0}/{:.0} build_prog={:.2} flags=0x{:04x} queue_len={} garrison={} reloading_heli_id={} capture=({cap_team},{cap_prog:.2})",
+                world.buildings.owner[bi],
+                world.buildings.team[bi],
+                world.buildings.pos_x[bi],
+                world.buildings.pos_y[bi],
+                world.buildings.pos_z[bi],
+                world.buildings.hp[bi],
+                world.buildings.max_hp[bi],
+                world.buildings.build_progress[bi],
+                world.buildings.flags[bi],
+                world.buildings.queue[bi].items.len(),
+                world.buildings.garrison_count[bi],
+                world.buildings.reloading_heli_id[bi],
+            ));
+        } else {
+            lines.push(format!("bldg #{bid}: NOT FOUND in checkpoint World"));
+        }
+    }
+
+    lines
+}
+
+/// Validates a canonical `.oabug.json` [`BugReportBundle`]:
+/// - Restores `current_state_b64` into `rts_sim::World` and asserts tick parity.
+/// - Decodes and validates `screenshot_png_b64` (checking PNG magic bytes if present).
+/// - Extracts `recent_errors` and dumps rich `World` diagnostics for selected entities in `client_meta.selection`.
+/// - When `initial_state_b64` is present and wire commands were recorded (without raw `SimBridge`
+///   commands), replays `replay_commands` forward to `bundle.tick` and verifies tick parity.
+/// - When `server_replay_b64` is present, verifies Zstd `.oareplay` integrity.
+pub fn verify_bug_report_bundle(bundle: &BugReportBundle) -> Result<BugReportVerification, String> {
+    let cur_bytes = bundle.decode_current_state_bytes()?;
+    let cur_world = World::from_checkpoint_bytes(&cur_bytes)
+        .map_err(|e| format!("failed to restore current_state_b64: {e}"))?;
+    if cur_world.tick != bundle.tick {
+        return Err(format!(
+            "bug report tick mismatch: metadata tick={} vs checkpoint tick={}",
+            bundle.tick, cur_world.tick
+        ));
+    }
+
+    let screenshot_png_bytes = bundle.decode_screenshot_png_bytes()?;
+    if let Some(ref png) = screenshot_png_bytes {
+        if png.len() < PNG_MAGIC.len() || png[..PNG_MAGIC.len()] != PNG_MAGIC {
+            return Err("embedded screenshot_png_b64 does not start with valid PNG magic".to_string());
+        }
+    }
+
+    let recent_errors = extract_recent_errors(&bundle.client_meta);
+    let selected_entity_diagnostics =
+        collect_selected_entity_diagnostics(&cur_world, &bundle.client_meta);
+
+    let mut replayed_from_initial = false;
+    if bundle.replay_sim_commands.is_empty() {
+        if let Some(init_bytes) = bundle.decode_initial_state_bytes()? {
+            let mut replay_world = World::from_checkpoint_bytes(&init_bytes)
+                .map_err(|e| format!("failed to restore initial_state_b64: {e}"))?;
+            let mut cmd_idx = bundle
+                .replay_commands
+                .partition_point(|c| c.tick < replay_world.tick);
+            while replay_world.tick < bundle.tick {
+                let t = replay_world.tick;
+                while cmd_idx < bundle.replay_commands.len()
+                    && bundle.replay_commands[cmd_idx].tick == t
+                {
+                    let c = &bundle.replay_commands[cmd_idx];
+                    apply_net_command(&mut replay_world, c.player_id, c.flags, &c.command);
+                    cmd_idx += 1;
+                }
+                replay_world.step();
+            }
+            if replay_world.tick != bundle.tick {
+                return Err(format!(
+                    "replayed tick {} did not reach bundle tick {}",
+                    replay_world.tick, bundle.tick
+                ));
+            }
+            replayed_from_initial = true;
+        }
+    }
+
+    let mut server_replay_verified = false;
+    if let Some(rep_bytes) = bundle.decode_server_replay_bytes()? {
+        let reader = ReplayReader::from_zstd_bytes(&rep_bytes)
+            .map_err(|e| format!("failed to decode server_replay_b64: {e}"))?;
+        reader
+            .verify_integrity()
+            .map_err(|e| format!("embedded server replay failed integrity check: {e}"))?;
+        server_replay_verified = true;
+    }
+
+    Ok(BugReportVerification {
+        description: bundle.description.clone(),
+        git_commit: bundle.git_commit.clone(),
+        screenshot_png_bytes,
+        recent_errors,
+        mode: bundle.mode.clone(),
+        tick: bundle.tick,
+        map_seed: bundle.map_seed,
+        unit_count: cur_world.units.len(),
+        building_count: cur_world.buildings.len(),
+        scrap_count: cur_world.scrap.len(),
+        replay_command_count: bundle.replay_commands.len(),
+        replay_sim_command_count: bundle.replay_sim_commands.len(),
+        replayed_from_initial,
+        server_replay_verified,
+        selected_entity_diagnostics,
+    })
 }
 
 #[cfg(test)]
@@ -714,5 +1039,96 @@ mod tests {
             w14.step();
         }
         assert_eq!(w14.tick, 24);
+
+        // 3. Export canonical .oabug.json BugReportBundle at tick 14 and verify round-trip + replay
+        let bundle = reader
+            .export_bug_report_at(
+                14,
+                Some(&zstd_bytes),
+                serde_json::json!({ "note": "unit test bug report" }),
+            )
+            .expect("export bug report");
+        let json = bundle.to_json_pretty().expect("serialize bug report");
+        let reparsed = BugReportBundle::from_json(&json).expect("reparse bug report");
+        let verified = verify_bug_report_bundle(&reparsed).expect("verify bug report");
+        assert_eq!(verified.tick, 14);
+        assert_eq!(verified.map_seed, 555);
+        assert!(verified.replayed_from_initial);
+        assert!(verified.server_replay_verified);
+        assert_eq!(verified.replay_command_count, 1);
+    }
+
+    #[test]
+    fn verify_bug_report_extracts_description_screenshot_errors_and_selection_diagnostics() {
+        use rts_proto::encode_base64;
+        use rts_sim::{BuildingKind, MatchConfig, UnitKind};
+
+        let mut world = World::new_match(MatchConfig::skirmish_1v1(77));
+        let hx = world.units.pos_x[0];
+        let hz = world.units.pos_z[0];
+        let pad_id = world.spawn_match_building(BuildingKind::Helipad, 0, 0, hx + 6.0, hz, 1.0);
+        let heli_id = world.spawn_match_unit(UnitKind::Helicopter, 0, 0, hx + 6.0, hz, 0.0);
+        let heli_idx = world.units.index_of(heli_id).unwrap();
+        world.units.rocket_count[heli_idx] = 0;
+        world.apply_player_command(rts_sim::PlayerCommand::HelipadReload {
+            player_id: 0,
+            heli_ids: vec![heli_id],
+            helipad_id: pad_id,
+            shift_queue: false,
+        });
+        world.step();
+
+        let cp = world.to_checkpoint_bytes().expect("cp");
+        let png_bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+
+        let bundle = BugReportBundle::new(
+            "skirmish",
+            world.tick,
+            77,
+            world.terrain.width as u16,
+            world.terrain.height as u16,
+            0,
+            0,
+            BugReportInitialSetup::default(),
+            vec![],
+            None,
+            &cp,
+            None,
+            serde_json::json!({
+                "recent_errors": ["WebGL warning: test"],
+                "selection": {
+                    "unitIds": [heli_id],
+                    "buildingIds": [pad_id]
+                }
+            }),
+        )
+        .with_details(
+            "Helicopter did not reload at helipad",
+            Some(encode_base64(&png_bytes)),
+            Some("abc1234".to_string()),
+        );
+
+        let v = verify_bug_report_bundle(&bundle).expect("verify bundle");
+        assert_eq!(v.description, "Helicopter did not reload at helipad");
+        assert_eq!(v.git_commit.as_deref(), Some("abc1234"));
+        assert_eq!(v.screenshot_png_bytes.as_deref(), Some(&png_bytes[..]));
+        assert_eq!(v.recent_errors, vec!["WebGL warning: test".to_string()]);
+        let joined = v.selected_entity_diagnostics.join("\n");
+        assert!(
+            joined.contains(&format!("unit #{heli_id} (Helicopter)")),
+            "expected unit diagnostic in:\n{joined}"
+        );
+        assert!(
+            joined.contains(&format!("reloading_heli_id={heli_id}")),
+            "expected helipad reloading_heli_id diagnostic in:\n{joined}"
+        );
+        assert!(
+            joined.contains(&format!("bldg #{pad_id} (Helipad)")),
+            "expected selected building diagnostic in:\n{joined}"
+        );
+
+        // Invalid non-PNG screenshot magic must fail cleanly
+        let bad_bundle = bundle.with_screenshot_png_bytes(b"NOT_A_PNG");
+        assert!(verify_bug_report_bundle(&bad_bundle).is_err());
     }
 }

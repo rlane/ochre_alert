@@ -86,6 +86,9 @@ fn derrick_targets<'a>(obs: &'a BotObservation<'_>, intel: &Intel) -> Vec<&'a Ob
 }
 
 fn site_is_clear(obs: &BotObservation<'_>, kind: BuildingKind, cx: f32, cz: f32) -> bool {
+    if !crate::planner::is_valid_build_site_with_spacing(obs, kind, cx, cz, 3.0) {
+        return false;
+    }
     let (fx, fz) = kind.footprint();
     let (hx, hz) = (i32::from(fx) / 2, i32::from(fz) / 2);
     let (bx, bz) = (cx.floor() as i32, cz.floor() as i32);
@@ -100,7 +103,7 @@ fn site_is_clear(obs: &BotObservation<'_>, kind: BuildingKind, cx: f32, cz: f32)
                 return false;
             }
             let cell = terrain.cell_at(ix as u32, iz as u32);
-            if !matches!(cell, TerrainCell::Open | TerrainCell::Road) {
+            if cell != TerrainCell::Open {
                 return false;
             }
             if sdf_ok && terrain.river_sdf[terrain.index(ix as u32, iz as u32)] < 0.8 {
@@ -108,17 +111,7 @@ fn site_is_clear(obs: &BotObservation<'_>, kind: BuildingKind, cx: f32, cz: f32)
             }
         }
     }
-    let radius = f32::from(fx.max(fz)) * 0.5;
-    obs.my_buildings
-        .iter()
-        .chain(&obs.ally_buildings)
-        .chain(&obs.enemy_buildings)
-        .chain(&obs.civilian_buildings)
-        .chain(&obs.oil_derricks)
-        .all(|b| {
-            let other = f32::from(b.footprint_x.max(b.footprint_z)) * 0.5;
-            dist(b.x, b.z, cx, cz) >= radius + other + 3.0
-        })
+    true
 }
 
 impl Economy {
@@ -137,11 +130,11 @@ impl Economy {
         } else {
             toward + std::f32::consts::PI
         };
-        for ring in 1..14 {
-            let r = 3.0 + ring as f32 * 3.0;
-            for step in 0..20 {
+        for ring in 1..=28 {
+            let r = 3.0 + ring as f32 * 3.2;
+            for step in 0..28 {
                 let turn = ((step + 1) / 2) as f32 * if step % 2 == 0 { 1.0 } else { -1.0 };
-                let a = base + turn * std::f32::consts::TAU / 20.0;
+                let a = base + turn * std::f32::consts::TAU / 28.0;
                 let x = (hx + a.cos() * r).floor() + 0.5;
                 let z = (hz + a.sin() * r).floor() + 0.5;
                 let failed = self
@@ -227,8 +220,8 @@ impl Economy {
         orders: &mut Orders,
         reserve: f32,
     ) {
-        let queued: usize = obs.my_buildings.iter().map(|b| b.queue_len).sum();
-        if obs.my_units.len() + queued >= usize::from(obs.economy.unit_cap) {
+        let mut remaining_supply = obs.remaining_supply();
+        if remaining_supply == 0 {
             return;
         }
         let mut credits = obs.economy.credits;
@@ -284,9 +277,13 @@ impl Economy {
             } else {
                 credits - reserve
             };
-            if spare >= cost && (infantry >= 3 || pressure == 0.0) {
+            if spare >= cost
+                && remaining_supply >= UnitKind::Tank.supply_cost() as usize
+                && (infantry >= 3 || pressure == 0.0)
+            {
                 orders.train(obs, b.id, UnitKind::Tank);
                 credits -= cost;
+                remaining_supply -= UnitKind::Tank.supply_cost() as usize;
             } else if b.queue_len == 0 {
                 tank_fund = cost;
             }
@@ -307,9 +304,13 @@ impl Economy {
                 } else {
                     reserve
                 };
-                if credits >= eng_cost && (engineers < 2 || credits - held >= eng_cost) {
+                if credits >= eng_cost
+                    && remaining_supply >= UnitKind::Engineer.supply_cost() as usize
+                    && (engineers < 2 || credits - held >= eng_cost)
+                {
                     orders.train(obs, b.id, UnitKind::Engineer);
                     credits -= eng_cost;
+                    remaining_supply -= UnitKind::Engineer.supply_cost() as usize;
                 }
                 continue;
             }
@@ -321,9 +322,12 @@ impl Economy {
             let tank_saving = if has_factory { 400.0 } else { 0.0 };
             let surplus = infantry < 18 && free - tank_fund.max(tank_saving) >= cost + 200.0;
             let bare = infantry < 3 && credits >= cost;
-            if core || surplus || dying || bare {
+            if (core || surplus || dying || bare)
+                && remaining_supply >= UnitKind::Infantry.supply_cost() as usize
+            {
                 orders.train(obs, b.id, UnitKind::Infantry);
                 credits -= cost;
+                remaining_supply -= UnitKind::Infantry.supply_cost() as usize;
             }
         }
     }

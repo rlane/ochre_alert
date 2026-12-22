@@ -6,6 +6,7 @@
 /web/dist/
 /web/node_modules/
 /web/public/wasm/
+/web/public/wasm-single/
 
 # Recorded match replays
 *.oareplay

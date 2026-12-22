@@ -1,3 +1,4 @@
+import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
@@ -8,7 +9,29 @@ const COOP_COEP_HEADERS = {
   'Cross-Origin-Resource-Policy': 'same-origin',
 } as const;
 
-const HAS_WASM_PKG = fs.existsSync(path.resolve(__dirname, 'public/wasm/rts_wasm.js'));
+const HAS_WASM_PKG =
+  fs.existsSync(path.resolve(__dirname, 'public/wasm/rts_wasm.js')) ||
+  fs.existsSync(path.resolve(__dirname, 'public/wasm-single/rts_wasm.js'));
+const HAS_WASM_SINGLE_PKG = fs.existsSync(
+  path.resolve(__dirname, 'public/wasm-single/rts_wasm.js')
+);
+
+function resolveGitCommit(): string {
+  const fromEnv = process.env.OA_GIT_COMMIT?.trim();
+  if (fromEnv) return fromEnv;
+  try {
+    return execSync('git rev-parse --short HEAD', {
+      cwd: path.resolve(__dirname, '..'),
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .toString('utf8')
+      .trim();
+  } catch {
+    return '';
+  }
+}
+
+const GIT_COMMIT = resolveGitCommit();
 
 function crossOriginIsolationPlugin(): Plugin {
   return {
@@ -33,9 +56,12 @@ function crossOriginIsolationPlugin(): Plugin {
 }
 
 export default defineConfig({
+  base: process.env.VITE_BASE_PATH ?? '/',
   plugins: [crossOriginIsolationPlugin()],
   define: {
     __HAS_WASM_PKG__: JSON.stringify(HAS_WASM_PKG),
+    __HAS_WASM_SINGLE_PKG__: JSON.stringify(HAS_WASM_SINGLE_PKG),
+    __GIT_COMMIT__: JSON.stringify(GIT_COMMIT),
   },
   server: {
     headers: COOP_COEP_HEADERS,

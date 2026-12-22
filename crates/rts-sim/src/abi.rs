@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::sim::World;
 use crate::types::{
-    MatchStatus, NEUTRAL_ID, PARALLEL_ENABLED, SIM_FLAG_DEMO_WORLD, SIM_FLAG_MATCH_OVER,
-    SIM_FLAG_PARALLEL, SIM_FLAG_PAUSED, SIM_TICK_DT,
+    MatchStatus, ARTILLERY_COST, MAX_SMOKE_CLOUDS as TYPES_MAX_SMOKE_CLOUDS, NEUTRAL_ID,
+    PARALLEL_ENABLED, SIM_FLAG_DEMO_WORLD, SIM_FLAG_MATCH_OVER, SIM_FLAG_PARALLEL,
+    SIM_FLAG_PAUSED, SIM_TICK_DT,
 };
 
 // ---------------------------------------------------------------------------
@@ -24,8 +25,10 @@ pub const UNIT_STRIDE_WORDS: usize = 12;
 pub const BUILDING_STRIDE_WORDS: usize = 8;
 pub const SCRAP_STRIDE_WORDS: usize = 6;
 pub const PROJECTILE_STRIDE_WORDS: usize = 8;
-pub const PLAYER_HUD_WORDS: usize = 16;
+pub const PLAYER_HUD_WORDS: usize = 20;
 pub const FX_EVENT_STRIDE_WORDS: usize = 8;
+pub const MAX_SMOKE_CLOUDS: usize = TYPES_MAX_SMOKE_CLOUDS;
+pub const SMOKE_CLOUD_STRIDE_WORDS: usize = 4;
 
 pub const COMMAND_RING_HEADER_WORDS: usize = 4;
 pub const COMMAND_STRIDE_WORDS: usize = 8;
@@ -97,7 +100,7 @@ pub const PROJ_PREV_Z: usize = 5;
 pub const PROJ_META_PACKED: usize = 6;
 pub const PROJ_AGE_SEC: usize = 7;
 
-// PlayerHudBuffer word offsets (16 words = 64 B, ABI v2)
+// PlayerHudBuffer word offsets (20 words = 80 B, ABI v2; words 0..15 preserved byte-for-byte)
 pub const HUD_LOCAL_PLAYER_ID: usize = 0;
 pub const HUD_LOCAL_TEAM_ID: usize = 1;
 pub const HUD_CREDITS: usize = 2;
@@ -114,6 +117,16 @@ pub const HUD_SEL_BLDG_QUEUE_PACKED0: usize = 12;
 pub const HUD_SEL_BLDG_QUEUE_PACKED1: usize = 13;
 pub const HUD_FX_EVENT_COUNT: usize = 14;
 pub const HUD_MAX_FX_EVENTS: usize = 15;
+pub const HUD_ARTILLERY_COOLDOWN_SEC: usize = 16; // f32 remaining cooldown (0.0 when ready)
+pub const HUD_ARTILLERY_COST: usize = 17; // u32 (1000)
+pub const HUD_SMOKE_COOLDOWN_SEC: usize = 18; // f32 remaining Smoke Barrage cooldown (0.0 when ready)
+pub const HUD_SMOKE_CLOUD_COUNT: usize = 19; // u32 active smoke cloud count (0..=64)
+
+// SmokeCloudRenderRecord word offsets (4 f32 words = 16 B, ABI v2)
+pub const SMOKE_POS_X: usize = 0;
+pub const SMOKE_POS_Z: usize = 1;
+pub const SMOKE_RADIUS: usize = 2;
+pub const SMOKE_REMAINING_SEC: usize = 3;
 
 // FxEventRecord word offsets (8 words = 32 B, ABI v2)
 pub const FX_POS_X: usize = 0;
@@ -130,6 +143,9 @@ pub const FX_KIND_IMPACT_EXPLOSION: u8 = 1;
 pub const FX_KIND_BUILDING_COLLAPSE: u8 = 2;
 pub const FX_KIND_ORDNANCE_LAUNCH: u8 = 3;
 pub const FX_KIND_UNIT_DEATH: u8 = 4;
+pub const FX_KIND_CREDIT_POPUP: u8 = 5;
+pub const FX_KIND_TACTICAL_ALERT: u8 = 6;
+pub const FX_KIND_ARTILLERY_FLARE: u8 = 7;
 
 // CommandRingHeader word offsets
 pub const RING_WRITE_IDX: usize = 0;
@@ -172,6 +188,13 @@ pub enum CommandType {
     SetRally = 21,
     StartSkirmish = 22,
     SelectBuilding = 23,
+    // ABI v2 gameplay extensions (100% backwards-compatible)
+    HoldFire = 24,
+    RepairUnit = 25,
+    RepairAtBuilding = 26,
+    EjectDocked = 27,
+    ArtilleryCall = 28,
+    SmokeCall = 29,
 }
 
 impl CommandType {
@@ -200,6 +223,12 @@ impl CommandType {
             21 => Self::SetRally,
             22 => Self::StartSkirmish,
             23 => Self::SelectBuilding,
+            24 => Self::HoldFire,
+            25 => Self::RepairUnit,
+            26 => Self::RepairAtBuilding,
+            27 => Self::EjectDocked,
+            28 => Self::ArtilleryCall,
+            29 => Self::SmokeCall,
             _ => Self::Noop,
         }
     }
@@ -349,6 +378,7 @@ pub struct RenderSnapshotBuffer {
     pub projectiles: Vec<u32>,
     pub hud: Vec<u32>,
     pub fx_events: Vec<u32>,
+    pub smoke_clouds: Vec<u32>,
 }
 
 impl RenderSnapshotBuffer {
@@ -371,6 +401,7 @@ impl RenderSnapshotBuffer {
             projectiles: vec![0u32; max_projectiles * PROJECTILE_STRIDE_WORDS],
             hud: vec![0u32; PLAYER_HUD_WORDS],
             fx_events: vec![0u32; DEFAULT_MAX_FX_EVENTS * FX_EVENT_STRIDE_WORDS],
+            smoke_clouds: vec![0u32; MAX_SMOKE_CLOUDS * SMOKE_CLOUD_STRIDE_WORDS],
         }
     }
 
@@ -485,41 +516,108 @@ impl RenderSnapshotBuffer {
                     } else {
                         (1.0_f32, 1.0_f32, NEUTRAL_ID, b.team[i], b.owner[i], fl)
                     }
+                } else if bkind.is_production() {
+                    let max_hp = b.max_hp[i].max(1.0);
+                    let hp_r = (b.hp[i] / max_hp).clamp(0.0, 1.0);
+                    let prod_visible = world.demo_mode
+                        || viewer_team == NEUTRAL_ID
+                        || b.team[i] == viewer_team;
+                    let under_construction =
+                        (b.flags[i] & crate::types::BLDG_FLAG_UNDER_CONSTRUCTION) != 0;
+                    let producing = (b.flags[i] & crate::types::BLDG_FLAG_PRODUCING) != 0;
+                    let mut fl = b.flags[i]
+                        & !(crate::types::BLDG_FLAG_PRODUCING
+                            | crate::types::BLDG_FLAG_RELOADING_HELI
+                            | crate::types::BLDG_FLAG_REPAIRING_UNIT);
+                    let mut prod_byte = 0u8;
+                    let mut pub_prog = b.build_progress[i];
+
+                    if prod_visible && !under_construction {
+                        if producing && !b.queue[i].items.is_empty() {
+                            let build_time = b.queue[i].items[0].build_time_sec().max(0.1);
+                            let ratio = (b.queue[i].progress_sec / build_time).clamp(0.0, 1.0);
+                            prod_byte = (ratio * 255.0).round() as u8;
+                            fl |= crate::types::BLDG_FLAG_PRODUCING;
+                        }
+                        let svc_uid = b.reloading_heli_id[i];
+                        if svc_uid != 0 {
+                            if let Some(di) = world.units.index_of(svc_uid) {
+                                let d_hp_r = (world.units.hp[di] / world.units.max_hp[di].max(1.0))
+                                    .clamp(0.0, 1.0);
+                                let needs_hp = world.units.hp[di] < world.units.max_hp[di] - 0.5;
+                                if bkind == crate::types::BuildingKind::Factory {
+                                    fl |= crate::types::BLDG_FLAG_REPAIRING_UNIT;
+                                    pub_prog = d_hp_r;
+                                } else if bkind == crate::types::BuildingKind::Helipad {
+                                    fl |= crate::types::BLDG_FLAG_RELOADING_HELI;
+                                    if needs_hp {
+                                        fl |= crate::types::BLDG_FLAG_REPAIRING_UNIT;
+                                    }
+                                    let needs_rockets = world.units.rocket_count[di]
+                                        < crate::types::HELI_MAX_ROCKETS;
+                                    let rel_p = (world.units.reload_progress[di]
+                                        / crate::types::HELIPAD_RELOAD_SEC)
+                                        .clamp(0.0, 1.0);
+                                    pub_prog = match (needs_hp, needs_rockets) {
+                                        (true, true) => d_hp_r.min(rel_p),
+                                        (true, false) => d_hp_r,
+                                        (false, true) => rel_p,
+                                        (false, false) => 1.0,
+                                    };
+                                }
+                            }
+                        } else if (b.flags[i] & crate::types::BLDG_FLAG_RELOADING_HELI) != 0 {
+                            // Preserve demo-mode visual helipad indicator flag
+                            fl |= crate::types::BLDG_FLAG_RELOADING_HELI;
+                        }
+                    }
+
+                    (hp_r, pub_prog, prod_byte, b.team[i], b.owner[i], fl)
                 } else {
                     let max_hp = b.max_hp[i].max(1.0);
                     let hp_r = (b.hp[i] / max_hp).clamp(0.0, 1.0);
-                    // Derive visible occupant team/owner/garrison count on civilian buildings while strictly
-                    // preserving stealth (stealthed enemy garrisons remain masked as neutral `255` with count `0`).
-                    let (garrison_visible, vis_team, vis_owner) = if b.garrison_count[i] == 0 {
-                        (0u8, b.team[i], b.owner[i])
+                    // #27: Civilian Building garrison visibility in live Visible (non-FoW) tiles
+                    // and sticky last-seen retention in Explored (Shroud) FoW (zero live leaks!).
+                    let (live_garr, live_team, live_owner) = if b.garrison_count[i] == 0 {
+                        (0u8, NEUTRAL_ID, NEUTRAL_ID)
                     } else {
-                        let mut occ_team = b.team[i];
-                        let mut occ_owner = b.owner[i];
-                        let mut any_friendly = false;
-                        let mut any_revealed = false;
-                        for &uid in &b.garrison_units[i] {
-                            if let Some(ui) = world.units.index_of(uid) {
-                                if occ_team == NEUTRAL_ID {
-                                    occ_team = world.units.team[ui];
-                                    occ_owner = world.units.owner[ui];
-                                }
-                                if world.units.team[ui] == viewer_team {
-                                    any_friendly = true;
-                                }
-                                if (world.units.flags[ui] & crate::types::UNIT_FLAG_REVEALED) != 0 {
-                                    any_revealed = true;
+                        let (occ_team, occ_owner) = world
+                            .building_garrison_occupant(i)
+                            .unwrap_or((b.team[i], b.owner[i]));
+                        (b.garrison_count[i], occ_team, occ_owner)
+                    };
+                    let (garrison_visible, vis_team, vis_owner, vis_flags) = if world.demo_mode
+                        || viewer_team == NEUTRAL_ID
+                        || live_team == viewer_team
+                    {
+                        (live_garr, live_team, live_owner, b.flags[i])
+                    } else {
+                        match world.fow.state_at(viewer_team, b.pos_x[i], b.pos_z[i]) {
+                            crate::types::FowState::Visible => {
+                                (live_garr, live_team, live_owner, b.flags[i])
+                            }
+                            crate::types::FowState::Shroud => {
+                                if let Some(ls) = world.last_seen_civ_state(viewer_team, b.ids[i]) {
+                                    let mut fl = b.flags[i] & !crate::types::BLDG_FLAG_RUINED;
+                                    if ls.ruined {
+                                        fl |= crate::types::BLDG_FLAG_RUINED;
+                                    }
+                                    (ls.garrison_count, ls.team, ls.owner, fl)
+                                } else {
+                                    (
+                                        0u8,
+                                        NEUTRAL_ID,
+                                        NEUTRAL_ID,
+                                        b.flags[i] & !crate::types::BLDG_FLAG_RUINED,
+                                    )
                                 }
                             }
-                        }
-                        if world.demo_mode
-                            || viewer_team == NEUTRAL_ID
-                            || b.team[i] == viewer_team
-                            || any_friendly
-                            || any_revealed
-                        {
-                            (b.garrison_count[i], occ_team, occ_owner)
-                        } else {
-                            (0u8, NEUTRAL_ID, NEUTRAL_ID)
+                            crate::types::FowState::Unexplored => (
+                                0u8,
+                                NEUTRAL_ID,
+                                NEUTRAL_ID,
+                                b.flags[i] & !crate::types::BLDG_FLAG_RUINED,
+                            ),
                         }
                     };
                     (
@@ -528,7 +626,7 @@ impl RenderSnapshotBuffer {
                         garrison_visible,
                         vis_team,
                         vis_owner,
-                        b.flags[i],
+                        vis_flags,
                     )
                 };
             let meta_packed = (b.kind[i] as u32)
@@ -594,9 +692,39 @@ impl RenderSnapshotBuffer {
         }
 
         // 5. Per-tick FX events (8 words = 32 B)
-        // High-priority events (impacts/collapses, unit deaths, ordnance launches) are emitted
-        // before high-volume rifle tracers so heavy VFX/SFX triggers are never truncated.
+        // High-priority events (artillery flares, impacts/collapses, unit deaths, ordnance launches)
+        // are emitted before high-volume rifle tracers so heavy VFX/SFX triggers are never truncated.
         let mut fx_out = 0usize;
+        for flare in &world.fx.artillery_flares {
+            if fx_out >= self.max_fx_events {
+                break;
+            }
+            // Emitted to calling team unconditionally AND to any other team with live vision (FOW_VISIBLE)
+            if !world.demo_mode
+                && viewer_team != NEUTRAL_ID
+                && flare.team != viewer_team
+                && !world
+                    .fow
+                    .is_live_visible(viewer_team, flare.pos[0], flare.pos[2])
+            {
+                continue;
+            }
+            let base = fx_out * FX_EVENT_STRIDE_WORDS;
+            let sub_kind = if flare.is_smoke { 1u32 } else { 0u32 };
+            let meta = (FX_KIND_ARTILLERY_FLARE as u32)
+                | (sub_kind << 8)
+                | ((flare.team as u32) << 16)
+                | ((flare.player_id as u32) << 24);
+            self.fx_events[base + FX_POS_X] = flare.pos[0].to_bits();
+            self.fx_events[base + FX_POS_Y] = flare.pos[1].to_bits();
+            self.fx_events[base + FX_POS_Z] = flare.pos[2].to_bits();
+            self.fx_events[base + FX_END_X] = flare.scatter_radius.to_bits();
+            self.fx_events[base + FX_END_Y] = flare.warning_sec.to_bits();
+            self.fx_events[base + FX_END_Z] = (if flare.was_visible { 1.0_f32 } else { 0.0_f32 }).to_bits();
+            self.fx_events[base + FX_META_PACKED] = meta;
+            self.fx_events[base + FX_SCALE_OR_AGE] = flare.warning_sec.to_bits();
+            fx_out += 1;
+        }
         for imp in &world.fx.impacts {
             if fx_out >= self.max_fx_events {
                 break;
@@ -654,6 +782,50 @@ impl RenderSnapshotBuffer {
             self.fx_events[base + FX_SCALE_OR_AGE] = death.kind.radius().to_bits();
             fx_out += 1;
         }
+        for pop in &world.fx.credit_popups {
+            if fx_out >= self.max_fx_events {
+                break;
+            }
+            if !world.demo_mode && viewer_team != NEUTRAL_ID && pop.team != viewer_team {
+                continue;
+            }
+            let base = fx_out * FX_EVENT_STRIDE_WORDS;
+            let meta = (FX_KIND_CREDIT_POPUP as u32)
+                | ((pop.source as u32) << 8)
+                | ((pop.team as u32) << 16)
+                | ((pop.player_id as u32) << 24);
+            self.fx_events[base + FX_POS_X] = pop.pos[0].to_bits();
+            self.fx_events[base + FX_POS_Y] = pop.pos[1].to_bits();
+            self.fx_events[base + FX_POS_Z] = pop.pos[2].to_bits();
+            self.fx_events[base + FX_END_X] = pop.amount.to_bits();
+            self.fx_events[base + FX_END_Y] = 0u32;
+            self.fx_events[base + FX_END_Z] = 0u32;
+            self.fx_events[base + FX_META_PACKED] = meta;
+            self.fx_events[base + FX_SCALE_OR_AGE] = pop.amount.to_bits();
+            fx_out += 1;
+        }
+        for alert in &world.fx.alerts {
+            if fx_out >= self.max_fx_events {
+                break;
+            }
+            if !world.demo_mode && viewer_team != NEUTRAL_ID && alert.team != viewer_team {
+                continue;
+            }
+            let base = fx_out * FX_EVENT_STRIDE_WORDS;
+            let meta = (FX_KIND_TACTICAL_ALERT as u32)
+                | ((alert.alert_kind as u32) << 8)
+                | ((alert.team as u32) << 16)
+                | ((alert.player_id as u32) << 24);
+            self.fx_events[base + FX_POS_X] = alert.pos[0].to_bits();
+            self.fx_events[base + FX_POS_Y] = alert.pos[1].to_bits();
+            self.fx_events[base + FX_POS_Z] = alert.pos[2].to_bits();
+            self.fx_events[base + FX_END_X] = 0u32;
+            self.fx_events[base + FX_END_Y] = 0u32;
+            self.fx_events[base + FX_END_Z] = 0u32;
+            self.fx_events[base + FX_META_PACKED] = meta;
+            self.fx_events[base + FX_SCALE_OR_AGE] = 1.0_f32.to_bits();
+            fx_out += 1;
+        }
         for ball in &world.fx.ballistics {
             if fx_out >= self.max_fx_events {
                 break;
@@ -702,20 +874,39 @@ impl RenderSnapshotBuffer {
             fx_out += 1;
         }
 
-        // 6. Player HUD Buffer (16 words = 64 B)
+        // 5b. Live Smoke Clouds (4 f32 words = 16 B, capped at MAX_SMOKE_CLOUDS = 64)
+        let mut smoke_out = 0usize;
+        for cloud in &world.smoke_clouds {
+            if smoke_out >= MAX_SMOKE_CLOUDS {
+                break;
+            }
+            if cloud.remaining_sec <= 0.0 {
+                continue;
+            }
+            let base = smoke_out * SMOKE_CLOUD_STRIDE_WORDS;
+            self.smoke_clouds[base + SMOKE_POS_X] = cloud.x.to_bits();
+            self.smoke_clouds[base + SMOKE_POS_Z] = cloud.z.to_bits();
+            self.smoke_clouds[base + SMOKE_RADIUS] = cloud.radius.to_bits();
+            self.smoke_clouds[base + SMOKE_REMAINING_SEC] = cloud.remaining_sec.to_bits();
+            smoke_out += 1;
+        }
+
+        // 6. Player HUD Buffer (20 words = 80 B; words 0..15 preserved byte-for-byte)
         let local_pid = world.local_player_id;
         let local_tid = world.local_team_id;
-        let (credits, income, u_cnt, u_cap, eng_resp) =
+        let (credits, income, u_cnt, u_cap, eng_resp, arty_cd, smoke_cd) =
             if let Some(ps) = world.player_state(local_pid) {
                 (
                     ps.credits,
                     ps.passive_income_per_sec,
-                    ps.unit_count as u32,
+                    world.player_supply_used(local_pid),
                     ps.unit_cap as u32,
                     ps.engineer_respawn_timer,
+                    ps.artillery_cooldown_sec,
+                    ps.smoke_cooldown_sec,
                 )
             } else {
-                (1500.0, 10.0, unit_out as u32, 50, 0.0)
+                (1500.0, 10.0, unit_out as u32, 120, 0.0, 0.0, 0.0)
             };
 
         let (m_status, win_team) = match world.match_status {
@@ -764,6 +955,10 @@ impl RenderSnapshotBuffer {
         self.hud[HUD_SEL_BLDG_QUEUE_PACKED1] = q_p1;
         self.hud[HUD_FX_EVENT_COUNT] = fx_out as u32;
         self.hud[HUD_MAX_FX_EVENTS] = self.max_fx_events as u32;
+        self.hud[HUD_ARTILLERY_COOLDOWN_SEC] = arty_cd.max(0.0).to_bits();
+        self.hud[HUD_ARTILLERY_COST] = ARTILLERY_COST as u32;
+        self.hud[HUD_SMOKE_COOLDOWN_SEC] = smoke_cd.max(0.0).to_bits();
+        self.hud[HUD_SMOKE_CLOUD_COUNT] = smoke_out as u32;
 
         // 7. Header (16 words = 64 B)
         let mut sim_flags = 0u32;

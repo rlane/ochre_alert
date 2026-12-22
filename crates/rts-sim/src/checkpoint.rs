@@ -12,14 +12,18 @@
 //! and encode with `deflate` (`codec = 2`, via `miniz_oxide`), guaranteeing 100% seamless
 //! round-trip compatibility between native server/soak tools and the browser WASM runtime.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::fow::FowSystem;
 use crate::map_features::MapFeatures;
-use crate::sim::World;
+use crate::sim::{LastSeenCivState, World};
 use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitStore};
 use crate::terrain::{MapMetadata, TerrainGrid};
-use crate::types::{MatchStatus, MechanicsCounters, PlayerState};
+use crate::types::{
+    MatchStatus, MechanicsCounters, PendingArtilleryStrike, PlayerState, SmokeCloud,
+};
 
 pub const CHECKPOINT_MAGIC: &[u8; 4] = b"OAST";
 pub const CHECKPOINT_VERSION: u16 = 1;
@@ -52,6 +56,12 @@ pub struct WorldCheckpoint {
     pub projectiles: ProjectileStore,
     pub counters: MechanicsCounters,
     pub camera_bounds: [f32; 4],
+    #[serde(default)]
+    pub last_seen_civ: Vec<HashMap<u32, LastSeenCivState>>,
+    #[serde(default)]
+    pub pending_artillery: Vec<PendingArtilleryStrike>,
+    #[serde(default)]
+    pub smoke_clouds: Vec<SmokeCloud>,
 }
 
 impl World {
@@ -78,6 +88,9 @@ impl World {
             projectiles: self.projectiles.clone(),
             counters: self.counters.clone(),
             camera_bounds: self.camera_bounds,
+            last_seen_civ: self.last_seen_civ.clone(),
+            pending_artillery: self.pending_artillery.clone(),
+            smoke_clouds: self.smoke_clouds.clone(),
         };
 
         let raw = serde_json::to_vec(&cp)

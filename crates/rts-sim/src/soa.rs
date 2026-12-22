@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::{
     BuildingKind, ProductionQueue, ProjectileKind, UnitKind, UnitOrder, BLDG_FLAG_ALIVE,
-    BLDG_FLAG_UNDER_CONSTRUCTION, PROJ_FLAG_ACTIVE, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE,
+    BLDG_FLAG_UNDER_CONSTRUCTION, PROJ_FLAG_ACTIVE, SCRAP_FLAG_ACTIVE, TANK_READY_RACK_MAX,
+    UNIT_FLAG_ALIVE,
 };
 
 /// Contiguous SoA storage for all mobile units (Engineer, Infantry, Tank, Helicopter).
@@ -44,10 +45,43 @@ pub struct UnitStore {
     // Combat, stance, stealth, garrison, engineer & helipad timers
     pub weapon_cd: Vec<f32>,
     pub secondary_cd: Vec<f32>,
+    /// Suppression meter (`0.0..=1.0`) built up by nearby enemy shots & ordnance.
+    #[serde(default)]
+    pub suppression: Vec<f32>,
+    /// Brief hold timer (seconds) after enemy fire before `suppression` decays.
+    #[serde(default)]
+    pub suppression_hold_sec: Vec<f32>,
+    /// Internal Tank 4-shell ready rack count (`0..=4`, initialized to `4`).
+    #[serde(default)]
+    pub ready_rack: Vec<u8>,
+    /// Idle non-firing accumulator (seconds) replenishing Tank `ready_rack` every `3.5 s`.
+    #[serde(default)]
+    pub ready_rack_refill_sec: Vec<f32>,
+    /// Seconds elapsed since this unit last took damage (Infantry passively regenerate after 10.0 s).
+    #[serde(default)]
+    pub time_since_damaged: Vec<f32>,
+    /// Consecutive seconds this unit has been stationary (`speed <= 0.25`, not fortifying).
+    /// Unfortified ground Infantry can fire Bazookas once `stationary_sec >= 3.0`.
+    #[serde(default)]
+    pub stationary_sec: Vec<f32>,
+    /// `1` after a unit has arrived at a `FormationSlot` destination (cleared on non-formation orders).
+    /// Allows stopped formation Tanks to smoothly recenter turrets to forward hull facing after 3.0 s.
+    #[serde(default)]
+    pub formation_arrived: Vec<u8>,
     pub fortify_timer: Vec<f32>,
     pub fortify_target: Vec<u8>, // 0 = unfortified, 1 = fortified
     pub reveal_timer: Vec<f32>,
     pub garrison_building_id: Vec<u32>,
+    /// Building entity ID (`Factory` or `Helipad`) this unit is currently docked inside (`0` if not docked).
+    #[serde(default)]
+    pub docked_building_id: Vec<u32>,
+    /// Last combat target aim angle in radians (used to detect Helicopter retreat `> 90°` from target).
+    #[serde(default)]
+    pub last_combat_aim: Vec<f32>,
+    /// `1` while a Helicopter is executing a retreat Move/Formation order (`> 90°` away from combat target),
+    /// releasing nose-lock so it turns forward and flees at full `10.5` speed.
+    #[serde(default)]
+    pub heli_retreat_mode: Vec<u8>,
     pub auto_repair: Vec<u8>,
     pub auto_reclaim: Vec<u8>,
     pub reclaim_center_x: Vec<f32>,
@@ -90,6 +124,29 @@ pub struct UnitStore {
     pub bridge_entry_x: Vec<f32>,
     #[serde(skip)]
     pub bridge_entry_z: Vec<f32>,
+    /// Persistent lateral flank commitment (`+1` left, `-1` right, `0` none) when bypassing a friendly wall.
+    #[serde(default)]
+    pub wall_bypass_side: Vec<i8>,
+    /// Remaining ticks to hold `wall_bypass_side` while rounding the corner of a friendly wall.
+    #[serde(default)]
+    pub wall_bypass_ticks: Vec<u8>,
+    /// Actual post-separation displacement X/Z from the previous tick (anti-vibration reversal detector).
+    #[serde(default)]
+    pub prev_disp_x: Vec<f32>,
+    #[serde(default)]
+    pub prev_disp_z: Vec<f32>,
+    /// Accumulated tick-to-tick oscillation / pinch-cancellation counter (`0..=30`).
+    #[serde(default)]
+    pub osc_ticks: Vec<u8>,
+    /// Committed pinch-escape heading in radians when peeling cleanly out of a multi-contact corner.
+    #[serde(default)]
+    pub escape_heading: Vec<f32>,
+    /// Remaining ticks to hold `escape_heading` before re-evaluating direct pathing.
+    #[serde(default)]
+    pub escape_ticks: Vec<u8>,
+    /// Cooldown ticks to hold cleanly settled (`vel = 0`) when completely boxed in with 0 open escape paths.
+    #[serde(default)]
+    pub osc_settle_ticks: Vec<u8>,
 
     #[serde(skip)]
     id_to_index: HashMap<u32, usize>,
@@ -140,10 +197,20 @@ impl UnitStore {
             order_queue: Vec::with_capacity(cap),
             weapon_cd: Vec::with_capacity(cap),
             secondary_cd: Vec::with_capacity(cap),
+            suppression: Vec::with_capacity(cap),
+            suppression_hold_sec: Vec::with_capacity(cap),
+            ready_rack: Vec::with_capacity(cap),
+            ready_rack_refill_sec: Vec::with_capacity(cap),
+            time_since_damaged: Vec::with_capacity(cap),
+            stationary_sec: Vec::with_capacity(cap),
+            formation_arrived: Vec::with_capacity(cap),
             fortify_timer: Vec::with_capacity(cap),
             fortify_target: Vec::with_capacity(cap),
             reveal_timer: Vec::with_capacity(cap),
             garrison_building_id: Vec::with_capacity(cap),
+            docked_building_id: Vec::with_capacity(cap),
+            last_combat_aim: Vec::with_capacity(cap),
+            heli_retreat_mode: Vec::with_capacity(cap),
             auto_repair: Vec::with_capacity(cap),
             auto_reclaim: Vec::with_capacity(cap),
             reclaim_center_x: Vec::with_capacity(cap),
@@ -166,6 +233,14 @@ impl UnitStore {
             on_bridge: Vec::with_capacity(cap),
             bridge_entry_x: Vec::with_capacity(cap),
             bridge_entry_z: Vec::with_capacity(cap),
+            wall_bypass_side: Vec::with_capacity(cap),
+            wall_bypass_ticks: Vec::with_capacity(cap),
+            prev_disp_x: Vec::with_capacity(cap),
+            prev_disp_z: Vec::with_capacity(cap),
+            osc_ticks: Vec::with_capacity(cap),
+            escape_heading: Vec::with_capacity(cap),
+            escape_ticks: Vec::with_capacity(cap),
+            osc_settle_ticks: Vec::with_capacity(cap),
             id_to_index: HashMap::with_capacity(cap),
         }
     }
@@ -177,6 +252,36 @@ impl UnitStore {
             self.id_to_index.insert(id, idx);
         }
         let n = self.ids.len();
+        if self.suppression.len() != n {
+            self.suppression.resize(n, 0.0);
+        }
+        if self.suppression_hold_sec.len() != n {
+            self.suppression_hold_sec.resize(n, 0.0);
+        }
+        if self.ready_rack.len() != n {
+            self.ready_rack.resize(n, TANK_READY_RACK_MAX);
+        }
+        if self.ready_rack_refill_sec.len() != n {
+            self.ready_rack_refill_sec.resize(n, 0.0);
+        }
+        if self.time_since_damaged.len() != n {
+            self.time_since_damaged.resize(n, 10.0);
+        }
+        if self.stationary_sec.len() != n {
+            self.stationary_sec.resize(n, 0.0);
+        }
+        if self.formation_arrived.len() != n {
+            self.formation_arrived.resize(n, 0);
+        }
+        if self.docked_building_id.len() != n {
+            self.docked_building_id.resize(n, 0);
+        }
+        if self.last_combat_aim.len() != n {
+            self.last_combat_aim.resize(n, 0.0);
+        }
+        if self.heli_retreat_mode.len() != n {
+            self.heli_retreat_mode.resize(n, 0);
+        }
         if self.prev_heading_delta.len() != n {
             self.prev_heading_delta.resize(n, 0.0);
         }
@@ -222,6 +327,30 @@ impl UnitStore {
         if self.bridge_entry_z.len() != n {
             self.bridge_entry_z = self.pos_z.clone();
         }
+        if self.wall_bypass_side.len() != n {
+            self.wall_bypass_side.resize(n, 0);
+        }
+        if self.wall_bypass_ticks.len() != n {
+            self.wall_bypass_ticks.resize(n, 0);
+        }
+        if self.prev_disp_x.len() != n {
+            self.prev_disp_x.resize(n, 0.0);
+        }
+        if self.prev_disp_z.len() != n {
+            self.prev_disp_z.resize(n, 0.0);
+        }
+        if self.osc_ticks.len() != n {
+            self.osc_ticks.resize(n, 0);
+        }
+        if self.escape_heading.len() != n {
+            self.escape_heading.resize(n, 0.0);
+        }
+        if self.escape_ticks.len() != n {
+            self.escape_ticks.resize(n, 0);
+        }
+        if self.osc_settle_ticks.len() != n {
+            self.osc_settle_ticks.resize(n, 0);
+        }
     }
 
     #[inline]
@@ -266,10 +395,20 @@ impl UnitStore {
         self.order_queue.push(VecDeque::new());
         self.weapon_cd.push(0.0);
         self.secondary_cd.push(0.0);
+        self.suppression.push(0.0);
+        self.suppression_hold_sec.push(0.0);
+        self.ready_rack.push(TANK_READY_RACK_MAX);
+        self.ready_rack_refill_sec.push(0.0);
+        self.time_since_damaged.push(10.0);
+        self.stationary_sec.push(0.0);
+        self.formation_arrived.push(0);
         self.fortify_timer.push(0.0);
         self.fortify_target.push(0);
         self.reveal_timer.push(0.0);
         self.garrison_building_id.push(0);
+        self.docked_building_id.push(0);
+        self.last_combat_aim.push(spec.heading);
+        self.heli_retreat_mode.push(0);
         self.auto_repair.push(0);
         self.auto_reclaim.push(0);
         self.reclaim_center_x.push(spec.pos_x);
@@ -292,6 +431,14 @@ impl UnitStore {
         self.on_bridge.push(0);
         self.bridge_entry_x.push(spec.pos_x);
         self.bridge_entry_z.push(spec.pos_z);
+        self.wall_bypass_side.push(0);
+        self.wall_bypass_ticks.push(0);
+        self.prev_disp_x.push(0.0);
+        self.prev_disp_z.push(0.0);
+        self.osc_ticks.push(0);
+        self.escape_heading.push(spec.heading);
+        self.escape_ticks.push(0);
+        self.osc_settle_ticks.push(0);
         self.id_to_index.insert(spec.id, idx);
         idx
     }
@@ -322,10 +469,20 @@ impl UnitStore {
         self.order_queue.swap_remove(idx);
         self.weapon_cd.swap_remove(idx);
         self.secondary_cd.swap_remove(idx);
+        self.suppression.swap_remove(idx);
+        self.suppression_hold_sec.swap_remove(idx);
+        self.ready_rack.swap_remove(idx);
+        self.ready_rack_refill_sec.swap_remove(idx);
+        self.time_since_damaged.swap_remove(idx);
+        self.stationary_sec.swap_remove(idx);
+        self.formation_arrived.swap_remove(idx);
         self.fortify_timer.swap_remove(idx);
         self.fortify_target.swap_remove(idx);
         self.reveal_timer.swap_remove(idx);
         self.garrison_building_id.swap_remove(idx);
+        self.docked_building_id.swap_remove(idx);
+        self.last_combat_aim.swap_remove(idx);
+        self.heli_retreat_mode.swap_remove(idx);
         self.auto_repair.swap_remove(idx);
         self.auto_reclaim.swap_remove(idx);
         self.reclaim_center_x.swap_remove(idx);
@@ -348,6 +505,14 @@ impl UnitStore {
         self.on_bridge.swap_remove(idx);
         self.bridge_entry_x.swap_remove(idx);
         self.bridge_entry_z.swap_remove(idx);
+        self.wall_bypass_side.swap_remove(idx);
+        self.wall_bypass_ticks.swap_remove(idx);
+        self.prev_disp_x.swap_remove(idx);
+        self.prev_disp_z.swap_remove(idx);
+        self.osc_ticks.swap_remove(idx);
+        self.escape_heading.swap_remove(idx);
+        self.escape_ticks.swap_remove(idx);
+        self.osc_settle_ticks.swap_remove(idx);
 
         if idx < self.ids.len() {
             let moved_id = self.ids[idx];

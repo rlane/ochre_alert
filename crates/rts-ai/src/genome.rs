@@ -249,7 +249,9 @@ impl BotGenome {
         self.wave_max_wait_ticks = self.wave_max_wait_ticks.clamp(80, 600);
         self.staging_dist = self.staging_dist.clamp(12.0, 48.0);
         self.tank_crush_radius = self.tank_crush_radius.clamp(10.0, 48.0);
-        self.tank_siege_standoff = self.tank_siege_standoff.clamp(14.0, 22.5);
+        self.tank_siege_standoff = self
+            .tank_siege_standoff
+            .clamp(14.0, rts_sim::combat::TANK_CANNON_RANGE - 4.0);
         self.inf_flank_standoff = self.inf_flank_standoff.clamp(8.5, 13.0);
         self.inf_fortify_tank_dist = self.inf_fortify_tank_dist.clamp(6.0, 18.0);
         self.inf_fortify_max_ratio = self.inf_fortify_max_ratio.clamp(0.10, 0.65);

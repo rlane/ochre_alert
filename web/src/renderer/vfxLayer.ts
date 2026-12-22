@@ -1,5 +1,17 @@
 import * as THREE from 'three';
-import { BuildingKind } from '../bridge/abi';
+import {
+  ARTILLERY_IMPACT_DELAY_SEC,
+  ARTILLERY_SHROUD_RADIUS,
+  ARTILLERY_VISIBLE_RADIUS,
+  BuildingKind,
+  FowState,
+  MAX_SMOKE_CLOUDS,
+  SMOKE_CLOUD_DURATION_SEC,
+  SMOKE_CLOUD_STRIDE_WORDS,
+  SMOKE_SHROUD_RADIUS,
+  SMOKE_VISIBLE_RADIUS,
+  SmokeCloudWord,
+} from '../bridge/abi';
 import type { LowPolyGeometrySet } from './geometries';
 
 export type PingKind = 'attack' | 'defend' | 'scrap' | 'repair';
@@ -29,6 +41,14 @@ export interface BuildGhostState {
   valid: boolean;
 }
 
+export interface ArtilleryTargetState {
+  active: boolean;
+  mode: 'artillery' | 'smoke';
+  x: number;
+  z: number;
+  fowState: FowState;
+}
+
 export interface RallyLineState {
   active: boolean;
   fromX: number;
@@ -37,6 +57,14 @@ export interface RallyLineState {
   toX: number;
   toY: number;
   toZ: number;
+}
+
+export interface CraterPlacement {
+  y: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  radius?: number;
 }
 
 interface ExplosionSlot {
@@ -51,16 +79,60 @@ interface ExplosionSlot {
 }
 
 const MAX_HEALTH_BARS = 2048;
-const MAX_GROUP_BADGES = 1024;
+const MAX_GROUP_BADGES = 2048;
+const MAX_CREDIT_POPUPS = 24;
+const BADGE_ATLAS_COLS = 13;
+export const BADGE_HOLD_FIRE = 10;
+export const BADGE_LOF_BLOCKED = 11;
+export const BADGE_SUPPRESSED = 12;
 const MAX_EXPLOSIONS = 128;
 const MAX_MUZZLE_FLASHES = 96;
-const MAX_SMOKE_PUFFS = 256;
+const MAX_SMOKE_PUFFS = 512;
 const MAX_WELD_SPARKS = 160;
+const MAX_FLYING_TRACERS = 384;
 const MAX_SCORCH_CRATERS = 512;
 const MAX_RUBBLE_PILES = 128;
 const MAX_TREAD_TRACKS = 384;
 const MAX_ORDER_RIPPLES = 32;
 const MAX_DRAW_VERTS = 4096;
+const MAX_ARTILLERY_FLARES = 16;
+const ARTY_RETICLE_SEGS = 64;
+const ARTY_RETICLE_MAX_VERTS = (ARTY_RETICLE_SEGS + 16) * 2;
+const SMOKE_CLOUD_PUFFS_PER_CLOUD = 14;
+const MAX_SMOKE_CLOUD_PUFFS = MAX_SMOKE_CLOUDS * SMOKE_CLOUD_PUFFS_PER_CLOUD;
+
+export interface ArtilleryFlareSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  age: number;
+  maxAge: number;
+  isVisible: boolean;
+  isSmoke: boolean;
+  smokeAccum: number;
+  thumpsFired: number;
+  thumpCount: number;
+  thumpStartSec: number;
+  thumpIntervalSec: number;
+}
+
+interface FlyingTracerSlot {
+  active: boolean;
+  ox: number;
+  oy: number;
+  oz: number;
+  dirX: number;
+  dirY: number;
+  dirZ: number;
+  dist: number;
+  traveled: number;
+  speed: number;
+  streakLen: number;
+  width: number;
+  colorHex: number;
+}
 
 interface MuzzleFlashSlot {
   active: boolean;
@@ -81,11 +153,13 @@ interface SmokePuffSlot {
   vx: number;
   vy: number;
   vz: number;
+  drag: number;
   age: number;
   maxAge: number;
   startScale: number;
   endScale: number;
   shade: number;
+  colorHex: number;
 }
 
 interface WeldSparkSlot {
@@ -102,20 +176,17 @@ interface WeldSparkSlot {
 
 function createGroupBadgeAtlas(): THREE.CanvasTexture {
   const cell = 64;
-  const cols = 10;
+  const cols = BADGE_ATLAS_COLS;
   const canvas = document.createElement('canvas');
   canvas.width = cell * cols;
   canvas.height = cell;
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  for (let d = 0; d < cols; d++) {
-    const ox = d * cell;
+  const drawRoundedBg = (ox: number, fill: string, stroke: string) => {
     const pad = 5;
     const w = cell - pad * 2;
     const r = 10;
-
-    ctx.save();
     ctx.beginPath();
     ctx.moveTo(ox + pad + r, pad);
     ctx.lineTo(ox + pad + w - r, pad);
@@ -127,18 +198,110 @@ function createGroupBadgeAtlas(): THREE.CanvasTexture {
     ctx.lineTo(ox + pad, pad + r);
     ctx.quadraticCurveTo(ox + pad, pad, ox + pad + r, pad);
     ctx.closePath();
-
-    ctx.fillStyle = '#0b121c';
+    ctx.fillStyle = fill;
     ctx.fill();
     ctx.lineWidth = 4.5;
-    ctx.strokeStyle = '#ffd43b';
+    ctx.strokeStyle = stroke;
     ctx.stroke();
+  };
 
+  for (let d = 0; d < 10; d++) {
+    const ox = d * cell;
+    ctx.save();
+    drawRoundedBg(ox, '#0b121c', '#ffd43b');
     ctx.fillStyle = '#ffffff';
     ctx.font = '900 38px "JetBrains Mono", ui-monospace, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(String(d), ox + cell * 0.5, cell * 0.52);
+    ctx.restore();
+  }
+
+  // Cell 10: Infantry Hold-Fire / Ambush indicator (muted amber cease-fire reticle pip)
+  {
+    const ox = BADGE_HOLD_FIRE * cell;
+    const cx = ox + cell * 0.5;
+    const cy = cell * 0.5;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, 22, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(13, 19, 28, 0.94)';
+    ctx.fill();
+    ctx.lineWidth = 4.5;
+    ctx.strokeStyle = '#e5a93c';
+    ctx.stroke();
+
+    // Inner muted-amber cease-fire dot + crisp diagonal bar
+    ctx.beginPath();
+    ctx.arc(cx, cy, 7.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#e5a93c';
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(cx - 13, cy + 13);
+    ctx.lineTo(cx + 13, cy - 13);
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#ffe3a3';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Cell 11: LOF-Blocked friendly-fire safety amber warning badge
+  {
+    const ox = BADGE_LOF_BLOCKED * cell;
+    const cx = ox + cell * 0.5;
+    const cy = cell * 0.5;
+    ctx.save();
+    drawRoundedBg(ox, 'rgba(32, 22, 6, 0.95)', '#ffb703');
+
+    // Crisp amber prohibited-fire ring + diagonal slash
+    ctx.beginPath();
+    ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+    ctx.lineWidth = 4.5;
+    ctx.strokeStyle = '#ffb703';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx - 10.5, cy - 10.5);
+    ctx.lineTo(cx + 10.5, cy + 10.5);
+    ctx.lineWidth = 4.5;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#ffd166';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Cell 12: Subtle heavy-suppression downward chevron pip (muted orange-red, zero clutter)
+  {
+    const ox = BADGE_SUPPRESSED * cell;
+    const cx = ox + cell * 0.5;
+    const cy = cell * 0.5;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, 22, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(24, 14, 12, 0.92)';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#d9643a';
+    ctx.stroke();
+
+    // Crisp muted orange-red double downward chevron
+    ctx.lineWidth = 4.5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#f28b5b';
+    ctx.beginPath();
+    ctx.moveTo(cx - 11, cy - 9);
+    ctx.lineTo(cx, cy + 1);
+    ctx.lineTo(cx + 11, cy - 9);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx - 11, cy + 3);
+    ctx.lineTo(cx, cy + 13);
+    ctx.lineTo(cx + 11, cy + 3);
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -149,6 +312,17 @@ function createGroupBadgeAtlas(): THREE.CanvasTexture {
   tex.magFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
   return tex;
+}
+
+interface CreditPopupSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  age: number;
+  maxAge: number;
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
 }
 
 interface OrderRippleSlot {
@@ -194,6 +368,7 @@ export class VfxLayer {
   private readonly badgeOffsetSizeAttr: THREE.InstancedBufferAttribute;
   private readonly badgeDigitAttr: THREE.InstancedBufferAttribute;
   private badgeCount = 0;
+  private barsOpacity = 1.0;
 
   // 2. Explosions, Muzzle Flashes, Smoke Puffs, Engineer Weld Sparks, Persistent Craters & Rubble
   private readonly explosions: ExplosionSlot[] = [];
@@ -212,23 +387,87 @@ export class VfxLayer {
   private readonly weldSparkMesh: THREE.InstancedMesh;
   private sparkWriteIdx = 0;
 
+  private readonly flyingTracers: FlyingTracerSlot[] = [];
+  private readonly flyingTracerMesh: THREE.InstancedMesh;
+  private tracerWriteIdx = 0;
+  private activeFlyingTracerCount = 0;
+  private directBoltCount = 0;
+
   private readonly craterMesh: THREE.InstancedMesh;
   private craterWriteIdx = 0;
   private craterCount = 0;
+  private craterDirtyMin = MAX_SCORCH_CRATERS;
+  private craterDirtyMax = -1;
 
   private readonly rubbleMesh: THREE.InstancedMesh;
   private readonly rubbleXZ = new Float32Array(MAX_RUBBLE_PILES * 2);
   private rubbleWriteIdx = 0;
   private rubbleCount = 0;
+  private rubbleDirtyMin = MAX_RUBBLE_PILES;
+  private rubbleDirtyMax = -1;
 
   private readonly treadTrackMesh: THREE.InstancedMesh;
   private treadWriteIdx = 0;
   private treadCount = 0;
+  private treadDirtyMin = MAX_TREAD_TRACKS;
+  private treadDirtyMax = -1;
   private vfxRandState = 0x9e3779b9;
+
+  // 2d. Subtler Artillery & Smoke Warning Markers (tall rising colored signal smoke plume + crisp ground crosshairs ONLY)
+  public readonly artilleryFlares: ArtilleryFlareSlot[] = [];
+  private readonly artyFlareCanisterMesh: THREE.InstancedMesh;
+  private readonly artyFlareInnerRingMesh: THREE.InstancedMesh;
+  private readonly artyFlareCrossMesh: THREE.InstancedMesh;
+  private readonly artyFlareCrossMat: THREE.MeshBasicMaterial;
+  private readonly artyFlareRingMat: THREE.MeshBasicMaterial;
+  private readonly artyFlareCanisterMat: THREE.MeshBasicMaterial;
+
+  // 2e. FoW-Aware Artillery & Smoke Targeting Reticle (ring + crosshair + accuracy label, rendered cleanly above FoW)
+  private readonly artyReticleGroup = new THREE.Group();
+  private readonly artyReticleLinePos = new Float32Array(ARTY_RETICLE_MAX_VERTS * 3);
+  private readonly artyReticleLineGeo: THREE.BufferGeometry;
+  private readonly artyReticleLineMat: THREE.LineBasicMaterial;
+  private readonly artyReticleLines: THREE.LineSegments;
+  private readonly artyReticleDisc: THREE.Mesh;
+  private readonly artyReticleDiscMat: THREE.MeshBasicMaterial;
+  private readonly artyReticleLabelSprite: THREE.Sprite;
+  private readonly artyReticleLabelMat: THREE.SpriteMaterial;
+  private readonly artyLabelTexVisible: THREE.CanvasTexture;
+  private readonly artyLabelTexShroud: THREE.CanvasTexture;
+  private readonly artyLabelTexBlocked: THREE.CanvasTexture;
+  private readonly smokeLabelTexVisible: THREE.CanvasTexture;
+  private readonly smokeLabelTexShroud: THREE.CanvasTexture;
+  private artyReticleLastLabelState = -1;
+
+  // 2f. Active Volumetric 3D Smoke Clouds + Grounded Footprint Mist + Strategic Zoom Smoke Discs
+  private readonly smokeCloudPuffGeo: THREE.InstancedBufferGeometry;
+  private readonly smokeCloudPuffMat: THREE.ShaderMaterial;
+  private readonly smokeCloudPuffMesh: THREE.Mesh;
+  private readonly smokeCloudPuffPosRad = new Float32Array(MAX_SMOKE_CLOUD_PUFFS * 4);
+  private readonly smokeCloudPuffStyle = new Float32Array(MAX_SMOKE_CLOUD_PUFFS * 3);
+  private readonly smokeCloudPuffPosRadAttr: THREE.InstancedBufferAttribute;
+  private readonly smokeCloudPuffStyleAttr: THREE.InstancedBufferAttribute;
+
+  private readonly smokeCloudBaseGeo: THREE.InstancedBufferGeometry;
+  private readonly smokeCloudBaseMat: THREE.ShaderMaterial;
+  private readonly smokeCloudBaseMesh: THREE.Mesh;
+  private readonly smokeCloudStratGeo: THREE.InstancedBufferGeometry;
+  private readonly smokeCloudStratMat: THREE.ShaderMaterial;
+  private readonly smokeCloudStratMesh: THREE.Mesh;
+  private readonly smokeCloudDiscPosRad = new Float32Array(MAX_SMOKE_CLOUDS * 4);
+  private readonly smokeCloudDiscAlpha = new Float32Array(MAX_SMOKE_CLOUDS);
+  private readonly smokeCloudDiscPosRadAttr: THREE.InstancedBufferAttribute;
+  private readonly smokeCloudDiscAlphaAttr: THREE.InstancedBufferAttribute;
+  private smokeCloudAnimTime = 0;
 
   // 2b. Ground Move / Attack-Move Command Confirmation Ripples
   private readonly orderRipples: OrderRippleSlot[] = [];
   private readonly orderRippleMesh: THREE.InstancedMesh;
+
+  // 2c. Floating Gold Credit Popups (+$200 / +$250)
+  private readonly creditPopups: CreditPopupSlot[] = [];
+  private readonly creditPopupTextures = new Map<string, THREE.CanvasTexture>();
+  private creditPopupWriteIdx = 0;
 
   // 3. Build Ghost Preview
   private readonly ghostGroup = new THREE.Group();
@@ -262,11 +501,16 @@ export class VfxLayer {
   private readonly m4 = new THREE.Matrix4();
   private readonly pos3 = new THREE.Vector3();
   private readonly quat = new THREE.Quaternion();
+  private readonly quatTilt = new THREE.Quaternion();
+  private readonly quatSpin = new THREE.Quaternion();
+  private readonly normScratch = new THREE.Vector3();
   private readonly scale3 = new THREE.Vector3();
   private readonly colorScratch = new THREE.Color();
   private readonly camRight = new THREE.Vector3();
   private readonly camUp = new THREE.Vector3();
   private readonly upAxis = new THREE.Vector3(0, 1, 0);
+  private readonly zAxis = new THREE.Vector3(0, 0, 1);
+  private readonly dirScratch = new THREE.Vector3();
 
   constructor(geos: LowPolyGeometrySet, craterDecalTex?: THREE.Texture) {
     // --- 1. Health / Progress Bars ---
@@ -291,6 +535,7 @@ export class VfxLayer {
       uniforms: {
         uCamRight: { value: new THREE.Vector3(1, 0, 0) },
         uCamUp: { value: new THREE.Vector3(0, 1, 0) },
+        uOpacity: { value: 1.0 },
       },
       vertexShader: /* glsl */ `
         attribute vec3 aWorldPos;
@@ -302,11 +547,13 @@ export class VfxLayer {
         varying float vRatio;
         varying float vMode;
         varying vec3 vCustomColor;
+        varying vec2 vBarSize;
         void main() {
           vUv = uv;
           vRatio = clamp(aBarMeta.x, 0.0, 1.0);
           vMode = aBarMeta.w;
           vCustomColor = aBarColor;
+          vBarSize = aBarMeta.yz;
           vec3 wp = aWorldPos
             + uCamRight * (position.x * aBarMeta.y)
             + uCamUp * (position.y * aBarMeta.z);
@@ -314,50 +561,66 @@ export class VfxLayer {
         }
       `,
       fragmentShader: /* glsl */ `
+        uniform float uOpacity;
         varying vec2 vUv;
         varying float vRatio;
         varying float vMode;
         varying vec3 vCustomColor;
+        varying vec2 vBarSize;
         void main() {
-          // Mode < -0.5: High-contrast Empty-Ammo Reload Warning Bar (white border + diagonal amber/black hazard stripes)
+          if (uOpacity <= 0.01) discard;
+          // Uniform world-space 4-sided border thickness (identical on left/right/top/bottom regardless of aspect!)
+          float borderW = clamp(vBarSize.y * 0.14, 0.032, 0.052);
+          float bx = min(0.25, borderW / max(vBarSize.x, 0.001));
+          float by = min(0.28, borderW / max(vBarSize.y, 0.001));
+          bool inBorder = vUv.x < bx || vUv.x > 1.0 - bx || vUv.y < by || vUv.y > 1.0 - by;
+
+          // Mode < -0.5: High-contrast Empty-Ammo Reload Warning Bar (uniform white border + diagonal amber/black stripes)
           if (vMode < -0.5) {
-            if (vUv.x < 0.05 || vUv.x > 0.95 || vUv.y < 0.15 || vUv.y > 0.85) {
-              gl_FragColor = vec4(1.0, 1.0, 1.0, 0.98);
+            if (inBorder) {
+              gl_FragColor = vec4(1.0, 1.0, 1.0, 0.98 * uOpacity);
               return;
             }
             float stripe = step(0.5, fract((vUv.x * 5.0 + vUv.y * 1.2)));
             vec3 col = mix(vec3(0.08, 0.10, 0.14), vec3(1.0, 0.78, 0.12), stripe);
-            gl_FragColor = vec4(col, 0.98);
+            gl_FragColor = vec4(col, 0.98 * uOpacity);
             return;
           }
-          // Dark crisp border
-          if (vUv.x < 0.04 || vUv.x > 0.96 || vUv.y < 0.14 || vUv.y > 0.86) {
-            gl_FragColor = vec4(0.04, 0.06, 0.10, 0.96);
+          // Uniform dark crisp 4-sided border (subtle warm gold highlight rim when vMode ~ 0.25 = "your own unit" in multi-player teams)
+          if (inBorder) {
+            if (vMode > 0.12 && vMode < 0.4) {
+              gl_FragColor = vec4(1.0, 0.86, 0.34, 0.98 * uOpacity);
+            } else {
+              gl_FragColor = vec4(0.04, 0.06, 0.10, 0.96 * uOpacity);
+            }
             return;
           }
-          float innerX = (vUv.x - 0.04) / 0.92;
+          float innerX = (vUv.x - bx) / max(1.0 - 2.0 * bx, 0.001);
           // Segmented occupancy / ammo pips when vMode >= 2.0 (value = segment count)
           if (vMode >= 2.0) {
             float segs = floor(vMode + 0.5);
+            float innerWorldW = max(vBarSize.x - 2.0 * borderW, 0.001);
+            float segWorldW = innerWorldW / segs;
+            float divHalf = min(0.18, (borderW * 0.5) / max(segWorldW, 0.001));
             float cellPos = fract(innerX * segs);
-            if (cellPos < 0.11 || cellPos > 0.89) {
-              gl_FragColor = vec4(0.04, 0.06, 0.10, 0.96);
+            if (cellPos < divHalf || cellPos > 1.0 - divHalf) {
+              gl_FragColor = vec4(0.04, 0.06, 0.10, 0.96 * uOpacity);
               return;
             }
             if (innerX > vRatio) {
-              gl_FragColor = vec4(0.11, 0.15, 0.21, 0.88);
+              gl_FragColor = vec4(0.11, 0.15, 0.21, 0.88 * uOpacity);
               return;
             }
-            gl_FragColor = vec4(vCustomColor, 0.99);
+            gl_FragColor = vec4(vCustomColor, 0.99 * uOpacity);
             return;
           }
           if (innerX > vRatio) {
-            gl_FragColor = vec4(0.12, 0.16, 0.22, 0.82);
+            gl_FragColor = vec4(0.12, 0.16, 0.22, 0.82 * uOpacity);
             return;
           }
           vec3 fillCol;
           if (vMode > 1.25 && vMode < 1.75) {
-            // Capturing-team colored progress bar (Oil Derrick capture 0..100%)
+            // Custom-colored progress bar (Oil Derrick capture / Production unit training 0..100%)
             fillCol = vCustomColor;
           } else if (vMode > 0.5) {
             // Construction progress bar (gold)
@@ -368,7 +631,7 @@ export class VfxLayer {
               ? vec3(0.24, 0.88, 0.45)
               : (vRatio > 0.28 ? vec3(0.96, 0.72, 0.18) : vec3(0.95, 0.24, 0.24));
           }
-          gl_FragColor = vec4(fillCol, 0.95);
+          gl_FragColor = vec4(fillCol, 0.95 * uOpacity);
         }
       `,
       transparent: true,
@@ -403,6 +666,7 @@ export class VfxLayer {
         uAtlas: { value: createGroupBadgeAtlas() },
         uCamRight: { value: new THREE.Vector3(1, 0, 0) },
         uCamUp: { value: new THREE.Vector3(0, 1, 0) },
+        uOpacity: { value: 1.0 },
       },
       vertexShader: /* glsl */ `
         attribute vec3 aWorldPos;
@@ -412,8 +676,8 @@ export class VfxLayer {
         uniform vec3 uCamUp;
         varying vec2 vUv;
         void main() {
-          float d = clamp(floor(aDigit + 0.5), 0.0, 9.0);
-          vUv = vec2((d + uv.x) * 0.1, uv.y);
+          float d = clamp(floor(aDigit + 0.5), 0.0, ${BADGE_ATLAS_COLS - 1}.0);
+          vUv = vec2((d + uv.x) / ${BADGE_ATLAS_COLS}.0, uv.y);
           vec3 wp = aWorldPos
             + uCamRight * (aOffsetSize.x + position.x * aOffsetSize.z)
             + uCamUp * (aOffsetSize.y + position.y * aOffsetSize.z);
@@ -422,11 +686,13 @@ export class VfxLayer {
       `,
       fragmentShader: /* glsl */ `
         uniform sampler2D uAtlas;
+        uniform float uOpacity;
         varying vec2 vUv;
         void main() {
+          if (uOpacity <= 0.01) discard;
           vec4 tex = texture2D(uAtlas, vUv);
           if (tex.a < 0.08) discard;
-          gl_FragColor = tex;
+          gl_FragColor = vec4(tex.rgb, tex.a * uOpacity);
         }
       `,
       transparent: true,
@@ -522,11 +788,13 @@ export class VfxLayer {
         vx: 0,
         vy: 0,
         vz: 0,
+        drag: 0.96,
         age: 0,
         maxAge: 0.85,
         startScale: 0.25,
         endScale: 1.15,
         shade: 0.35,
+        colorHex: 0,
       });
     }
     this.smokePuffMesh = new THREE.InstancedMesh(
@@ -534,7 +802,7 @@ export class VfxLayer {
       new THREE.MeshLambertMaterial({
         color: 0xffffff,
         transparent: true,
-        opacity: 0.62,
+        opacity: 0.72,
         depthWrite: false,
       }),
       MAX_SMOKE_PUFFS
@@ -570,6 +838,50 @@ export class VfxLayer {
     this.weldSparkMesh.frustumCulled = false;
     this.weldSparkMesh.renderOrder = 18;
 
+    // Fast physically flying 3D bullet bolts/pellets (compact pointed projectiles, NEVER long lines!)
+    for (let i = 0; i < MAX_FLYING_TRACERS; i++) {
+      this.flyingTracers.push({
+        active: false,
+        ox: 0,
+        oy: 0,
+        oz: 0,
+        dirX: 0,
+        dirY: 0,
+        dirZ: 1,
+        dist: 1,
+        traveled: 0,
+        speed: 118,
+        streakLen: 0.62,
+        width: 0.125,
+        colorHex: 0x99e1ff,
+      });
+    }
+    this.flyingTracerMesh = new THREE.InstancedMesh(
+      geos.bulletBolt,
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.96,
+        depthWrite: false,
+      }),
+      MAX_FLYING_TRACERS
+    );
+    this.flyingTracerMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    {
+      const white = new THREE.Color(0xffffff);
+      for (let i = 0; i < MAX_FLYING_TRACERS; i++) {
+        this.flyingTracerMesh.setColorAt(i, white);
+      }
+      if (this.flyingTracerMesh.instanceColor) {
+        this.flyingTracerMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+        this.flyingTracerMesh.instanceColor.needsUpdate = true;
+      }
+    }
+    this.flyingTracerMesh.count = 0;
+    this.flyingTracerMesh.frustumCulled = false;
+    this.flyingTracerMesh.renderOrder = 16;
+
     const craterGeo = craterDecalTex
       ? (() => {
           const g = new THREE.PlaneGeometry(2.6, 2.6);
@@ -583,6 +895,7 @@ export class VfxLayer {
         ? new THREE.MeshLambertMaterial({
             map: craterDecalTex,
             transparent: true,
+            depthTest: true,
             depthWrite: false,
             polygonOffset: true,
             polygonOffsetFactor: -5,
@@ -590,6 +903,8 @@ export class VfxLayer {
           })
         : new THREE.MeshLambertMaterial({
             vertexColors: true,
+            depthTest: true,
+            depthWrite: false,
             polygonOffset: true,
             polygonOffsetFactor: -5,
             polygonOffsetUnits: -5,
@@ -619,8 +934,8 @@ export class VfxLayer {
         opacity: 0.34,
         depthWrite: false,
         polygonOffset: true,
-        polygonOffsetFactor: -4,
-        polygonOffsetUnits: -4,
+        polygonOffsetFactor: -0.5,
+        polygonOffsetUnits: -1,
       }),
       MAX_TREAD_TRACKS
     );
@@ -632,6 +947,7 @@ export class VfxLayer {
       this.muzzleFlashMesh,
       this.smokePuffMesh,
       this.weldSparkMesh,
+      this.flyingTracerMesh,
       this.craterMesh,
       this.rubbleMesh,
       this.treadTrackMesh
@@ -665,6 +981,31 @@ export class VfxLayer {
     this.orderRippleMesh.frustumCulled = false;
     this.orderRippleMesh.renderOrder = 23;
     this.group.add(this.orderRippleMesh);
+
+    // --- 2c. Floating Credit Popups Pool ---
+    for (let i = 0; i < MAX_CREDIT_POPUPS; i++) {
+      const mat = new THREE.SpriteMaterial({
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        opacity: 1,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      sprite.frustumCulled = false;
+      sprite.renderOrder = 28;
+      this.group.add(sprite);
+      this.creditPopups.push({
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        age: 0,
+        maxAge: 1.55,
+        sprite,
+        mat,
+      });
+    }
 
     // --- 3. Engineer Build Ghost ---
     this.ghostMat = new THREE.MeshBasicMaterial({
@@ -767,6 +1108,385 @@ export class VfxLayer {
     this.drawLines.frustumCulled = false;
     this.drawLines.renderOrder = 26;
     this.group.add(this.drawLines);
+
+    // --- 7. Subtler Artillery & Smoke Warning Markers (tall rising colored signal smoke plume + crisp ground crosshairs ONLY) ---
+    for (let i = 0; i < MAX_ARTILLERY_FLARES; i++) {
+      this.artilleryFlares.push({
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        radius: ARTILLERY_VISIBLE_RADIUS,
+        age: 0,
+        maxAge: ARTILLERY_IMPACT_DELAY_SEC,
+        isVisible: true,
+        isSmoke: false,
+        smokeAccum: 0,
+        thumpsFired: 0,
+        thumpCount: 6,
+        thumpStartSec: 2.2,
+        thumpIntervalSec: 0.5,
+      });
+    }
+    const flareCanisterGeo = new THREE.CylinderGeometry(0.18, 0.22, 0.56, 10);
+    this.artyFlareCanisterMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.92,
+      depthTest: true,
+      depthWrite: false,
+    });
+    this.artyFlareCanisterMesh = new THREE.InstancedMesh(
+      flareCanisterGeo,
+      this.artyFlareCanisterMat,
+      MAX_ARTILLERY_FLARES
+    );
+    this.artyFlareCanisterMesh.count = 0;
+    this.artyFlareCanisterMesh.frustumCulled = false;
+    this.artyFlareCanisterMesh.renderOrder = 22;
+
+    const flareInnerRingGeo = new THREE.RingGeometry(0.84, 1.0, 36);
+    flareInnerRingGeo.rotateX(-Math.PI * 0.5);
+    this.artyFlareRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.88,
+      depthTest: false,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    this.artyFlareInnerRingMesh = new THREE.InstancedMesh(
+      flareInnerRingGeo,
+      this.artyFlareRingMat,
+      MAX_ARTILLERY_FLARES
+    );
+    this.artyFlareInnerRingMesh.count = 0;
+    this.artyFlareInnerRingMesh.frustumCulled = false;
+    this.artyFlareInnerRingMesh.renderOrder = 24;
+
+    // Crisp gapped tactical ground crosshairs (+) centered on the target
+    const flareCrossGeo = new THREE.BufferGeometry();
+    const cw = 0.085;
+    const gap = 0.24;
+    const cl = 1.0;
+    flareCrossGeo.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute(
+        [
+          // -X arm
+          -cl, 0, -cw,  -gap, 0, -cw,  -gap, 0, cw,
+          -cl, 0, -cw,  -gap, 0, cw,  -cl, 0, cw,
+          // +X arm
+          gap, 0, -cw,  cl, 0, -cw,  cl, 0, cw,
+          gap, 0, -cw,  cl, 0, cw,  gap, 0, cw,
+          // -Z arm
+          -cw, 0, -cl,  cw, 0, -cl,  cw, 0, -gap,
+          -cw, 0, -cl,  cw, 0, -gap,  -cw, 0, -gap,
+          // +Z arm
+          -cw, 0, gap,  cw, 0, gap,  cw, 0, cl,
+          -cw, 0, gap,  cw, 0, cl,  -cw, 0, cl,
+        ],
+        3
+      )
+    );
+    this.artyFlareCrossMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+      depthTest: false,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    this.artyFlareCrossMesh = new THREE.InstancedMesh(
+      flareCrossGeo,
+      this.artyFlareCrossMat,
+      MAX_ARTILLERY_FLARES
+    );
+    this.artyFlareCrossMesh.count = 0;
+    this.artyFlareCrossMesh.frustumCulled = false;
+    this.artyFlareCrossMesh.renderOrder = 24;
+
+    {
+      const white = new THREE.Color(0xffffff);
+      const flareMeshes = [
+        this.artyFlareCanisterMesh,
+        this.artyFlareInnerRingMesh,
+        this.artyFlareCrossMesh,
+      ];
+      for (const mesh of flareMeshes) {
+        for (let i = 0; i < MAX_ARTILLERY_FLARES; i++) {
+          mesh.setColorAt(i, white);
+        }
+        if (mesh.instanceColor) {
+          mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+          mesh.instanceColor.needsUpdate = true;
+        }
+      }
+    }
+    this.group.add(
+      this.artyFlareInnerRingMesh,
+      this.artyFlareCrossMesh,
+      this.artyFlareCanisterMesh
+    );
+
+    // --- 7b. Active Volumetric 3D Smoke Clouds + Grounded Footprint Mist + Strategic Smoke Discs ---
+    const puffSrcGeo = new THREE.IcosahedronGeometry(1.0, 2);
+    this.smokeCloudPuffGeo = new THREE.InstancedBufferGeometry();
+    if (puffSrcGeo.index) this.smokeCloudPuffGeo.index = puffSrcGeo.index;
+    this.smokeCloudPuffGeo.attributes.position = puffSrcGeo.attributes.position;
+    this.smokeCloudPuffGeo.attributes.normal = puffSrcGeo.attributes.normal;
+    this.smokeCloudPuffPosRadAttr = new THREE.InstancedBufferAttribute(this.smokeCloudPuffPosRad, 4);
+    this.smokeCloudPuffPosRadAttr.setUsage(THREE.DynamicDrawUsage);
+    this.smokeCloudPuffStyleAttr = new THREE.InstancedBufferAttribute(this.smokeCloudPuffStyle, 3);
+    this.smokeCloudPuffStyleAttr.setUsage(THREE.DynamicDrawUsage);
+    this.smokeCloudPuffGeo.setAttribute('aPuffPosRad', this.smokeCloudPuffPosRadAttr);
+    this.smokeCloudPuffGeo.setAttribute('aPuffStyle', this.smokeCloudPuffStyleAttr);
+    this.smokeCloudPuffGeo.instanceCount = 0;
+
+    this.smokeCloudPuffMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uWorldOpacity: { value: 1.0 },
+      },
+      vertexShader: /* glsl */ `
+        attribute vec4 aPuffPosRad;
+        attribute vec3 aPuffStyle;
+        varying vec3 vWorldNormal;
+        varying vec3 vViewNormal;
+        varying float vAlpha;
+        varying float vShade;
+        varying float vLocalY;
+        void main() {
+          vAlpha = aPuffStyle.x;
+          vShade = aPuffStyle.z;
+          vLocalY = position.y;
+          vec3 localPos = vec3(position.x, position.y * aPuffStyle.y, position.z) * aPuffPosRad.w;
+          vec3 wp = aPuffPosRad.xyz + localPos;
+          vec3 n = normalize(vec3(normal.x, normal.y / max(aPuffStyle.y, 0.25), normal.z));
+          vWorldNormal = n;
+          vViewNormal = normalize(mat3(viewMatrix) * n);
+          gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uWorldOpacity;
+        varying vec3 vWorldNormal;
+        varying vec3 vViewNormal;
+        varying float vAlpha;
+        varying float vShade;
+        varying float vLocalY;
+        void main() {
+          float a = vAlpha * uWorldOpacity;
+          if (a <= 0.01) discard;
+          vec3 sunDir = normalize(vec3(-0.52, 0.78, -0.34));
+          float ndl = dot(normalize(vWorldNormal), sunDir) * 0.5 + 0.5;
+          float topGrad = smoothstep(-0.85, 0.85, vLocalY);
+          vec3 shadowCol = vec3(0.56, 0.61, 0.68);
+          vec3 litCol = vec3(0.92, 0.95, 0.98);
+          vec3 col = mix(shadowCol, litCol, clamp(ndl * 0.65 + topGrad * 0.35, 0.0, 1.0));
+          col *= (0.90 + 0.14 * vShade);
+          float facing = abs(normalize(vViewNormal).z);
+          float edgeSoft = smoothstep(0.10, 0.72, facing);
+          float finalAlpha = clamp(a * (0.28 + 0.68 * edgeSoft), 0.0, 0.90);
+          gl_FragColor = vec4(col, finalAlpha);
+        }
+      `,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+    });
+    this.smokeCloudPuffMesh = new THREE.Mesh(this.smokeCloudPuffGeo, this.smokeCloudPuffMat);
+    this.smokeCloudPuffMesh.frustumCulled = false;
+    this.smokeCloudPuffMesh.visible = false;
+    this.smokeCloudPuffMesh.renderOrder = 16;
+
+    const smokeDiscSrc = new THREE.CircleGeometry(1.0, 32);
+    smokeDiscSrc.rotateX(-Math.PI * 0.5);
+    this.smokeCloudDiscPosRadAttr = new THREE.InstancedBufferAttribute(this.smokeCloudDiscPosRad, 4);
+    this.smokeCloudDiscPosRadAttr.setUsage(THREE.DynamicDrawUsage);
+    this.smokeCloudDiscAlphaAttr = new THREE.InstancedBufferAttribute(this.smokeCloudDiscAlpha, 1);
+    this.smokeCloudDiscAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+
+    const makeSmokeDiscGeo = () => {
+      const g = new THREE.InstancedBufferGeometry();
+      if (smokeDiscSrc.index) g.index = smokeDiscSrc.index;
+      g.attributes.position = smokeDiscSrc.attributes.position;
+      g.setAttribute('aDiscPosRad', this.smokeCloudDiscPosRadAttr);
+      g.setAttribute('aDiscAlpha', this.smokeCloudDiscAlphaAttr);
+      g.instanceCount = 0;
+      return g;
+    };
+
+    const smokeDiscVert = /* glsl */ `
+      attribute vec4 aDiscPosRad;
+      attribute float aDiscAlpha;
+      varying vec2 vLocalXZ;
+      varying float vAlpha;
+      void main() {
+        vLocalXZ = position.xz;
+        vAlpha = aDiscAlpha;
+        vec3 wp = aDiscPosRad.xyz + vec3(position.x * aDiscPosRad.w, 0.0, position.z * aDiscPosRad.w);
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }
+    `;
+
+    this.smokeCloudBaseGeo = makeSmokeDiscGeo();
+    this.smokeCloudBaseMat = new THREE.ShaderMaterial({
+      uniforms: { uOpacity: { value: 1.0 } },
+      vertexShader: smokeDiscVert,
+      fragmentShader: /* glsl */ `
+        uniform float uOpacity;
+        varying vec2 vLocalXZ;
+        varying float vAlpha;
+        void main() {
+          float r = length(vLocalXZ);
+          float a = vAlpha * uOpacity;
+          if (r > 1.0 || a <= 0.01) discard;
+          float feather = smoothstep(1.0, 0.52, r);
+          float rim = smoothstep(0.98, 0.86, r) * (1.0 - smoothstep(0.86, 0.78, r)) * 0.25;
+          vec3 col = mix(vec3(0.76, 0.82, 0.88), vec3(0.90, 0.93, 0.96), feather);
+          gl_FragColor = vec4(col, clamp((feather * 0.44 + rim) * a, 0.0, 0.65));
+        }
+      `,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    this.smokeCloudBaseMesh = new THREE.Mesh(this.smokeCloudBaseGeo, this.smokeCloudBaseMat);
+    this.smokeCloudBaseMesh.frustumCulled = false;
+    this.smokeCloudBaseMesh.visible = false;
+    this.smokeCloudBaseMesh.renderOrder = 14;
+
+    this.smokeCloudStratGeo = makeSmokeDiscGeo();
+    this.smokeCloudStratMat = new THREE.ShaderMaterial({
+      uniforms: { uOpacity: { value: 0.0 } },
+      vertexShader: smokeDiscVert,
+      fragmentShader: /* glsl */ `
+        uniform float uOpacity;
+        varying vec2 vLocalXZ;
+        varying float vAlpha;
+        void main() {
+          float r = length(vLocalXZ);
+          float a = vAlpha * uOpacity;
+          if (r > 1.0 || a <= 0.01) discard;
+          float core = smoothstep(1.0, 0.35, r);
+          float rim = smoothstep(1.0, 0.90, r) * (1.0 - smoothstep(0.90, 0.78, r));
+          vec3 col = mix(vec3(0.74, 0.82, 0.90), vec3(0.92, 0.95, 0.98), core);
+          float finalAlpha = clamp((core * 0.56 + rim * 0.36) * a, 0.0, 0.78);
+          gl_FragColor = vec4(col, finalAlpha);
+        }
+      `,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.smokeCloudStratMesh = new THREE.Mesh(this.smokeCloudStratGeo, this.smokeCloudStratMat);
+    this.smokeCloudStratMesh.frustumCulled = false;
+    this.smokeCloudStratMesh.visible = false;
+    this.smokeCloudStratMesh.renderOrder = 19;
+
+    this.group.add(this.smokeCloudBaseMesh, this.smokeCloudPuffMesh, this.smokeCloudStratMesh);
+
+    // --- 8. FoW-Aware Artillery & Smoke Targeting Reticle ---
+    this.artyReticleLineGeo = new THREE.BufferGeometry();
+    const artyPosAttr = new THREE.BufferAttribute(this.artyReticleLinePos, 3);
+    artyPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.artyReticleLineGeo.setAttribute('position', artyPosAttr);
+    this.artyReticleLineGeo.setDrawRange(0, 0);
+    this.artyReticleLineMat = new THREE.LineBasicMaterial({
+      color: 0xffc83d,
+      transparent: true,
+      opacity: 0.96,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.artyReticleLines = new THREE.LineSegments(this.artyReticleLineGeo, this.artyReticleLineMat);
+    this.artyReticleLines.frustumCulled = false;
+    this.artyReticleLines.renderOrder = 26;
+
+    const artyDiscGeo = new THREE.CircleGeometry(1.0, 56);
+    artyDiscGeo.rotateX(-Math.PI * 0.5);
+    this.artyReticleDiscMat = new THREE.MeshBasicMaterial({
+      color: 0xffc83d,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.11,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.artyReticleDisc = new THREE.Mesh(artyDiscGeo, this.artyReticleDiscMat);
+    this.artyReticleDisc.frustumCulled = false;
+    this.artyReticleDisc.renderOrder = 25;
+
+    this.artyLabelTexVisible = this.createReticleLabelTexture('HIGH ACCURACY', '#ffd43b', '#1b1406');
+    this.artyLabelTexShroud = this.createReticleLabelTexture('LOW ACCURACY — SHROUD', '#ff922b', '#221105');
+    this.artyLabelTexBlocked = this.createReticleLabelTexture('UNEXPLORED', '#ff595e', '#26080a');
+    this.smokeLabelTexVisible = this.createReticleLabelTexture('SMOKE — HIGH ACCURACY', '#9be2ff', '#091824');
+    this.smokeLabelTexShroud = this.createReticleLabelTexture('SMOKE — LOW ACCURACY', '#7cb3d9', '#0b1622');
+
+    this.artyReticleLabelMat = new THREE.SpriteMaterial({
+      map: this.artyLabelTexVisible,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.artyReticleLabelSprite = new THREE.Sprite(this.artyReticleLabelMat);
+    this.artyReticleLabelSprite.frustumCulled = false;
+    this.artyReticleLabelSprite.renderOrder = 27;
+
+    this.artyReticleGroup.add(
+      this.artyReticleDisc,
+      this.artyReticleLines,
+      this.artyReticleLabelSprite
+    );
+    this.artyReticleGroup.visible = false;
+    this.group.add(this.artyReticleGroup);
+  }
+
+  private createReticleLabelTexture(
+    text: string,
+    fgColor: string,
+    bgColor: string
+  ): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 72;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    ctx.font = '800 30px "JetBrains Mono", ui-monospace, monospace';
+    const textW = Math.min(476, Math.ceil(ctx.measureText(text).width) + 34);
+    const rx = (canvas.width - textW) * 0.5;
+    const ry = 10;
+    const rh = 52;
+
+    ctx.fillStyle = bgColor;
+    ctx.globalAlpha = 0.88;
+    ctx.fillRect(rx, ry, textW, rh);
+    ctx.globalAlpha = 1.0;
+    ctx.strokeStyle = fgColor;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(rx + 1.5, ry + 1.5, textW - 3, rh - 3);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = fgColor;
+    ctx.fillText(text, canvas.width * 0.5, canvas.height * 0.5 + 1);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    return tex;
   }
 
   public beginBars(): void {
@@ -793,6 +1513,75 @@ export class VfxLayer {
     this.badgeOffsetSizeBuf[i3 + 2] = worldSize;
     this.badgeDigitBuf[this.badgeCount] = digit;
     this.badgeCount++;
+  }
+
+  public pushStatusBadge(
+    x: number,
+    y: number,
+    z: number,
+    rightOffset: number,
+    upOffset: number,
+    worldSize: number,
+    badgeIndex: number
+  ): void {
+    if (this.badgeCount >= MAX_GROUP_BADGES || badgeIndex < 10 || badgeIndex >= BADGE_ATLAS_COLS) return;
+    const i3 = this.badgeCount * 3;
+    this.badgePosBuf[i3] = x;
+    this.badgePosBuf[i3 + 1] = y;
+    this.badgePosBuf[i3 + 2] = z;
+    this.badgeOffsetSizeBuf[i3] = rightOffset;
+    this.badgeOffsetSizeBuf[i3 + 1] = upOffset;
+    this.badgeOffsetSizeBuf[i3 + 2] = worldSize;
+    this.badgeDigitBuf[this.badgeCount] = badgeIndex;
+    this.badgeCount++;
+  }
+
+  private getCreditPopupTexture(label: string): THREE.CanvasTexture {
+    const cached = this.creditPopupTextures.get(label);
+    if (cached) return cached;
+    const canvas = document.createElement('canvas');
+    canvas.width = 192;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.font = '900 40px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = 'rgba(8, 12, 18, 0.94)';
+    ctx.strokeText(label, 96, 34);
+    ctx.fillStyle = '#ffd43b';
+    ctx.fillText(label, 96, 34);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    if (this.creditPopupTextures.size < 32) {
+      this.creditPopupTextures.set(label, tex);
+    }
+    return tex;
+  }
+
+  public spawnCreditPopup(x: number, y: number, z: number, amount: number): void {
+    const rounded = Math.round(amount);
+    if (rounded <= 0) return;
+    const slot = this.creditPopups[this.creditPopupWriteIdx];
+    this.creditPopupWriteIdx = (this.creditPopupWriteIdx + 1) % MAX_CREDIT_POPUPS;
+    const label = `+$${rounded}`;
+    slot.active = true;
+    slot.x = x;
+    slot.y = Math.max(0.4, y) + 1.8;
+    slot.z = z;
+    slot.age = 0;
+    slot.maxAge = 1.55;
+    slot.mat.map = this.getCreditPopupTexture(label);
+    slot.mat.opacity = 1;
+    slot.mat.needsUpdate = true;
+    slot.sprite.position.set(slot.x, slot.y, slot.z);
+    slot.sprite.visible = true;
   }
 
   public pushBar(
@@ -822,25 +1611,45 @@ export class VfxLayer {
     this.barCount++;
   }
 
+  public setBarsOpacity(opacity: number): void {
+    const clamped = Math.max(0, Math.min(1, opacity));
+    this.barsOpacity = clamped;
+    this.barMat.uniforms.uOpacity.value = clamped;
+    this.badgeMat.uniforms.uOpacity.value = clamped;
+  }
+
   public flushBars(camera: THREE.Camera): void {
-    this.barMesh.visible = this.barCount > 0;
-    this.badgeMesh.visible = this.badgeCount > 0;
-    if (this.barCount === 0 && this.badgeCount === 0) return;
+    const show = this.barsOpacity > 0.01;
+    this.barMesh.visible = show && this.barCount > 0;
+    this.badgeMesh.visible = show && this.badgeCount > 0;
+    if (!show || (this.barCount === 0 && this.badgeCount === 0)) return;
     camera.matrixWorld.extractBasis(this.camRight, this.camUp, this.pos3);
     if (this.barCount > 0) {
       this.barMat.uniforms.uCamRight.value.copy(this.camRight);
       this.barMat.uniforms.uCamUp.value.copy(this.camUp);
       this.barGeo.instanceCount = this.barCount;
+      this.barPosAttr.clearUpdateRanges();
+      this.barPosAttr.addUpdateRange(0, this.barCount * 3);
       this.barPosAttr.needsUpdate = true;
+      this.barMetaAttr.clearUpdateRanges();
+      this.barMetaAttr.addUpdateRange(0, this.barCount * 4);
       this.barMetaAttr.needsUpdate = true;
+      this.barColorAttr.clearUpdateRanges();
+      this.barColorAttr.addUpdateRange(0, this.barCount * 3);
       this.barColorAttr.needsUpdate = true;
     }
     if (this.badgeCount > 0) {
       this.badgeMat.uniforms.uCamRight.value.copy(this.camRight);
       this.badgeMat.uniforms.uCamUp.value.copy(this.camUp);
       this.badgeGeo.instanceCount = this.badgeCount;
+      this.badgePosAttr.clearUpdateRanges();
+      this.badgePosAttr.addUpdateRange(0, this.badgeCount * 3);
       this.badgePosAttr.needsUpdate = true;
+      this.badgeOffsetSizeAttr.clearUpdateRanges();
+      this.badgeOffsetSizeAttr.addUpdateRange(0, this.badgeCount * 3);
       this.badgeOffsetSizeAttr.needsUpdate = true;
+      this.badgeDigitAttr.clearUpdateRanges();
+      this.badgeDigitAttr.addUpdateRange(0, this.badgeCount);
       this.badgeDigitAttr.needsUpdate = true;
     }
   }
@@ -877,20 +1686,163 @@ export class VfxLayer {
     return ((x >>> 0) % 10000) * 0.0001;
   }
 
+  /**
+   * Clears all transient in-flight / one-shot VFX (explosions, tracers, muzzle flashes,
+   * smoke puffs, sparks, order ripples, floating credit popups) while preserving persistent
+   * battlefield decals (craters, rubble, tread tracks) and team pings/drawings.
+   */
+  public clearTransientVfx(): void {
+    for (let i = 0; i < MAX_EXPLOSIONS; i++) this.explosions[i].active = false;
+    this.shockRingMesh.count = 0;
+    this.blastCoreMesh.count = 0;
+    for (let i = 0; i < MAX_MUZZLE_FLASHES; i++) this.muzzleFlashes[i].active = false;
+    this.muzzleFlashMesh.count = 0;
+    for (let i = 0; i < MAX_SMOKE_PUFFS; i++) this.smokePuffs[i].active = false;
+    this.smokePuffMesh.count = 0;
+    for (let i = 0; i < MAX_WELD_SPARKS; i++) this.weldSparks[i].active = false;
+    this.weldSparkMesh.count = 0;
+    for (let i = 0; i < MAX_FLYING_TRACERS; i++) this.flyingTracers[i].active = false;
+    this.flyingTracerMesh.count = 0;
+    this.activeFlyingTracerCount = 0;
+    for (let i = 0; i < MAX_ORDER_RIPPLES; i++) this.orderRipples[i].active = false;
+    this.orderRippleMesh.count = 0;
+    for (let i = 0; i < MAX_CREDIT_POPUPS; i++) {
+      this.creditPopups[i].active = false;
+      this.creditPopups[i].sprite.visible = false;
+    }
+    for (let i = 0; i < MAX_ARTILLERY_FLARES; i++) {
+      this.artilleryFlares[i].active = false;
+    }
+    this.artyFlareCanisterMesh.count = 0;
+    this.artyFlareInnerRingMesh.count = 0;
+    this.artyFlareCrossMesh.count = 0;
+    this.smokeCloudPuffMesh.visible = false;
+    this.smokeCloudPuffGeo.instanceCount = 0;
+    this.smokeCloudBaseMesh.visible = false;
+    this.smokeCloudBaseGeo.instanceCount = 0;
+    this.smokeCloudStratMesh.visible = false;
+    this.smokeCloudStratGeo.instanceCount = 0;
+  }
+
   public clearPersistentDecals(): void {
     this.craterWriteIdx = 0;
     this.craterCount = 0;
+    this.craterDirtyMin = MAX_SCORCH_CRATERS;
+    this.craterDirtyMax = -1;
     this.craterMesh.count = 0;
     this.rubbleWriteIdx = 0;
     this.rubbleCount = 0;
+    this.rubbleDirtyMin = MAX_RUBBLE_PILES;
+    this.rubbleDirtyMax = -1;
     this.rubbleMesh.count = 0;
     this.treadWriteIdx = 0;
     this.treadCount = 0;
+    this.treadDirtyMin = MAX_TREAD_TRACKS;
+    this.treadDirtyMax = -1;
     this.treadTrackMesh.count = 0;
-    for (let i = 0; i < MAX_EXPLOSIONS; i++) this.explosions[i].active = false;
-    for (let i = 0; i < MAX_MUZZLE_FLASHES; i++) this.muzzleFlashes[i].active = false;
-    for (let i = 0; i < MAX_SMOKE_PUFFS; i++) this.smokePuffs[i].active = false;
-    for (let i = 0; i < MAX_WELD_SPARKS; i++) this.weldSparks[i].active = false;
+    this.clearTransientVfx();
+    this.pings.length = 0;
+    this.pingRingMesh.count = 0;
+    this.pingCoreMesh.count = 0;
+    this.drawStrokes.length = 0;
+    this.drawGeo.setDrawRange(0, 0);
+  }
+
+  /**
+   * Spawns a small, fast-moving 3D bullet projectile bolt traveling swiftly from muzzle
+   * `(ox,oy,oz)` to impact `(ex,ey,ez)` across frames (compact pellet, never a long line!).
+   */
+  public spawnFlyingTracer(
+    ox: number,
+    oy: number,
+    oz: number,
+    ex: number,
+    ey: number,
+    ez: number,
+    isHeliGun: boolean,
+    team: number
+  ): void {
+    const dx = ex - ox;
+    const dy = ey - oy;
+    const dz = ez - oz;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 0.25) return;
+
+    const slot = this.flyingTracers[this.tracerWriteIdx];
+    this.tracerWriteIdx = (this.tracerWriteIdx + 1) % MAX_FLYING_TRACERS;
+    slot.active = true;
+    slot.ox = ox;
+    slot.oy = oy;
+    slot.oz = oz;
+    slot.dirX = dx / dist;
+    slot.dirY = dy / dist;
+    slot.dirZ = dz / dist;
+    slot.dist = dist;
+    slot.speed = isHeliGun ? 138 : 114;
+    slot.streakLen = Math.min(dist, isHeliGun ? 0.88 : 0.58);
+    slot.width = isHeliGun ? 0.165 : 0.135;
+    // Start cleanly just outside the barrel so the flying pellet reads immediately on frame 1
+    slot.traveled = Math.min(dist, slot.streakLen * 0.85);
+    slot.colorHex = isHeliGun
+      ? 0xffe066
+      : team === 0
+        ? 0xa8e6ff
+        : team === 1
+          ? 0xffb3a7
+          : team === 2
+            ? 0xfff099
+            : 0x99f6d4;
+  }
+
+  public beginDirectBolts(): void {
+    this.directBoltCount = 0;
+  }
+
+  /**
+   * Appends a single live bullet projectile from the sim projectile buffer (demo/benchmark/mock)
+   * directly into the 3D bullet-bolt instanced pool so rifle/MG shots NEVER render as 1px lines.
+   */
+  public pushDirectBulletBolt(
+    x: number,
+    y: number,
+    z: number,
+    dirX: number,
+    dirY: number,
+    dirZ: number,
+    isHeliGun: boolean,
+    team: number
+  ): void {
+    if (this.directBoltCount >= MAX_FLYING_TRACERS) return;
+    const width = isHeliGun ? 0.165 : 0.135;
+    const len = isHeliGun ? 0.88 : 0.58;
+    this.pos3.set(x, y, z);
+    const dLen = Math.hypot(dirX, dirY, dirZ);
+    if (dLen > 0.001) {
+      this.dirScratch.set(dirX / dLen, dirY / dLen, dirZ / dLen);
+      this.quat.setFromUnitVectors(this.zAxis, this.dirScratch);
+    } else {
+      this.quat.identity();
+    }
+    this.scale3.set(width, width, len);
+    this.m4.compose(this.pos3, this.quat, this.scale3);
+    this.flyingTracerMesh.setMatrixAt(this.directBoltCount, this.m4);
+    this.colorScratch.setHex(
+      isHeliGun
+        ? 0xffe066
+        : team === 0
+          ? 0xa8e6ff
+          : team === 1
+            ? 0xffb3a7
+            : team === 2
+              ? 0xfff099
+              : 0x99f6d4
+    );
+    this.flyingTracerMesh.setColorAt(this.directBoltCount, this.colorScratch);
+    this.directBoltCount++;
+  }
+
+  public getActiveFlyingTracerCount(): number {
+    return this.activeFlyingTracerCount;
   }
 
   public spawnTreadTrack(x: number, y: number, z: number, rotY: number): void {
@@ -898,13 +1850,14 @@ export class VfxLayer {
     this.treadWriteIdx = (this.treadWriteIdx + 1) % MAX_TREAD_TRACKS;
     if (this.treadCount < MAX_TREAD_TRACKS) this.treadCount++;
 
-    this.pos3.set(x, Math.max(0.32, y) + 0.085, z);
+    this.pos3.set(x, Math.max(0.32, y) + 0.022, z);
     this.quat.setFromAxisAngle(this.upAxis, rotY);
     this.scale3.set(1, 1, 1);
     this.m4.compose(this.pos3, this.quat, this.scale3);
     this.treadTrackMesh.setMatrixAt(idx, this.m4);
     this.treadTrackMesh.count = this.treadCount;
-    this.treadTrackMesh.instanceMatrix.needsUpdate = true;
+    if (idx < this.treadDirtyMin) this.treadDirtyMin = idx;
+    if (idx > this.treadDirtyMax) this.treadDirtyMax = idx;
   }
 
   public spawnDamageFire(x: number, y: number, z: number, intense = false): void {
@@ -974,22 +1927,30 @@ export class VfxLayer {
     startScale = 0.28,
     endScale = 1.15,
     maxAge = 0.85,
-    shade = 0.42
+    shade = 0.42,
+    colorHex = 0,
+    vyOverride?: number,
+    dragOverride = 0.96,
+    driftSpread = 0.7,
+    vxBias = 0,
+    vzBias = 0
   ): void {
     const slot = this.smokePuffs[this.smokeWriteIdx];
     this.smokeWriteIdx = (this.smokeWriteIdx + 1) % MAX_SMOKE_PUFFS;
     slot.active = true;
-    slot.x = x + (this.nextRand() - 0.5) * 0.4;
+    slot.x = x + (this.nextRand() - 0.5) * 0.35;
     slot.y = y;
-    slot.z = z + (this.nextRand() - 0.5) * 0.4;
-    slot.vx = (this.nextRand() - 0.5) * 0.7;
-    slot.vy = 1.1 + this.nextRand() * 1.15;
-    slot.vz = (this.nextRand() - 0.5) * 0.7;
+    slot.z = z + (this.nextRand() - 0.5) * 0.35;
+    slot.vx = vxBias + (this.nextRand() - 0.5) * driftSpread;
+    slot.vy = vyOverride !== undefined ? vyOverride : 1.1 + this.nextRand() * 1.15;
+    slot.vz = vzBias + (this.nextRand() - 0.5) * driftSpread;
+    slot.drag = dragOverride;
     slot.age = 0;
     slot.maxAge = maxAge;
     slot.startScale = startScale;
     slot.endScale = endScale;
     slot.shade = shade;
+    slot.colorHex = colorHex;
   }
 
   public spawnWeldSpark(x: number, y: number, z: number): void {
@@ -1008,19 +1969,37 @@ export class VfxLayer {
     slot.maxAge = 0.24 + this.nextRand() * 0.12;
   }
 
-  public spawnScorchCrater(x: number, y: number, z: number, radius = 1.35): void {
+  public spawnScorchCrater(
+    x: number,
+    y: number,
+    z: number,
+    radius = 1.35,
+    nx = 0,
+    ny = 1,
+    nz = 0
+  ): void {
     const idx = this.craterWriteIdx;
     this.craterWriteIdx = (this.craterWriteIdx + 1) % MAX_SCORCH_CRATERS;
     if (this.craterCount < MAX_SCORCH_CRATERS) this.craterCount++;
 
-    this.pos3.set(x, Math.max(0.32, y) + 0.095, z);
-    this.quat.setFromAxisAngle(this.upAxis, this.nextRand() * Math.PI * 2);
-    const sc = Math.max(0.75, Math.min(2.6, radius * 0.52));
+    this.pos3.set(x, Math.max(0.32, y), z);
+    this.normScratch.set(nx, ny, nz);
+    const nLen = this.normScratch.length();
+    if (nLen > 0.001) {
+      this.normScratch.multiplyScalar(1 / nLen);
+    } else {
+      this.normScratch.set(0, 1, 0);
+    }
+    this.quatSpin.setFromAxisAngle(this.upAxis, this.nextRand() * Math.PI * 2);
+    this.quatTilt.setFromUnitVectors(this.upAxis, this.normScratch);
+    this.quat.multiplyQuaternions(this.quatTilt, this.quatSpin);
+    const sc = Math.max(0.6, Math.min(2.6, radius * 0.52));
     this.scale3.set(sc, 1, sc);
     this.m4.compose(this.pos3, this.quat, this.scale3);
     this.craterMesh.setMatrixAt(idx, this.m4);
     this.craterMesh.count = this.craterCount;
-    this.craterMesh.instanceMatrix.needsUpdate = true;
+    if (idx < this.craterDirtyMin) this.craterDirtyMin = idx;
+    if (idx > this.craterDirtyMax) this.craterDirtyMax = idx;
   }
 
   public hasRubbleNear(x: number, z: number, radius = 2.0): boolean {
@@ -1047,7 +2026,8 @@ export class VfxLayer {
     this.m4.compose(this.pos3, this.quat, this.scale3);
     this.rubbleMesh.setMatrixAt(idx, this.m4);
     this.rubbleMesh.count = this.rubbleCount;
-    this.rubbleMesh.instanceMatrix.needsUpdate = true;
+    if (idx < this.rubbleDirtyMin) this.rubbleDirtyMin = idx;
+    if (idx > this.rubbleDirtyMax) this.rubbleDirtyMax = idx;
   }
 
   public spawnExplosion(
@@ -1056,14 +2036,22 @@ export class VfxLayer {
     z: number,
     radius = 3.2,
     colorHex = 0xff922b,
-    leaveCrater = true
+    leaveCrater = true,
+    groundSurface?: number | CraterPlacement | null
   ): void {
+    const surfaceY =
+      typeof groundSurface === 'number'
+        ? groundSurface
+        : groundSurface && typeof groundSurface === 'object'
+          ? groundSurface.y
+          : null;
+    const ringBaseY = surfaceY !== null ? surfaceY : Math.max(0.32, y);
     for (let i = 0; i < MAX_EXPLOSIONS; i++) {
       const slot = this.explosions[i];
       if (!slot.active) {
         slot.active = true;
         slot.x = x;
-        slot.y = y;
+        slot.y = ringBaseY;
         slot.z = z;
         slot.age = 0;
         slot.maxAge = radius > 4 ? 0.58 : 0.36;
@@ -1088,8 +2076,330 @@ export class VfxLayer {
     }
     this.spawnMuzzleFlash(x, y + 0.45, z, Math.min(1.8, radius * 0.42), 0xfff3bf);
 
-    if (leaveCrater && y < 2.8) {
-      this.spawnScorchCrater(x, y, z, radius);
+    if (leaveCrater && groundSurface !== null) {
+      const craterY = surfaceY !== null ? surfaceY : y + 0.035;
+      if (y - craterY < 2.8) {
+        if (groundSurface && typeof groundSurface === 'object') {
+          this.spawnScorchCrater(
+            x,
+            craterY,
+            z,
+            groundSurface.radius ?? radius,
+            groundSurface.nx,
+            groundSurface.ny,
+            groundSurface.nz
+          );
+        } else {
+          this.spawnScorchCrater(x, craterY, z, radius);
+        }
+      }
+    }
+  }
+
+  public spawnArtilleryFlare(
+    x: number,
+    y: number,
+    z: number,
+    radius = ARTILLERY_VISIBLE_RADIUS,
+    durationSec = ARTILLERY_IMPACT_DELAY_SEC,
+    isVisible = true,
+    isSmoke = false
+  ): void {
+    const clampedRadius = Math.max(4.0, Math.min(32.0, radius || ARTILLERY_VISIBLE_RADIUS));
+    const clampedDuration = Math.max(1.0, durationSec || ARTILLERY_IMPACT_DELAY_SEC);
+    const clampedY = Math.max(0.32, y);
+
+    // Deduplicate against an immediately-triggered local flare at the same coordinates
+    for (let i = 0; i < MAX_ARTILLERY_FLARES; i++) {
+      const existing = this.artilleryFlares[i];
+      if (!existing.active || existing.age > 1.2 || existing.isSmoke !== isSmoke) continue;
+      const dx = existing.x - x;
+      const dz = existing.z - z;
+      if (dx * dx + dz * dz <= 4.0) {
+        existing.y = clampedY;
+        existing.radius = clampedRadius;
+        existing.maxAge = clampedDuration;
+        existing.isVisible = isVisible;
+        return;
+      }
+    }
+
+    let slot = this.artilleryFlares[0];
+    for (let i = 0; i < MAX_ARTILLERY_FLARES; i++) {
+      if (!this.artilleryFlares[i].active) {
+        slot = this.artilleryFlares[i];
+        break;
+      }
+      if (this.artilleryFlares[i].age > slot.age) {
+        slot = this.artilleryFlares[i];
+      }
+    }
+    slot.active = true;
+    slot.x = x;
+    slot.y = clampedY;
+    slot.z = z;
+    slot.radius = clampedRadius;
+    slot.age = 0;
+    slot.maxAge = clampedDuration;
+    slot.isVisible = isVisible;
+    slot.isSmoke = isSmoke;
+    slot.smokeAccum = 0;
+    slot.thumpsFired = 0;
+    slot.thumpCount = isSmoke ? 4 : 6;
+    slot.thumpStartSec = isSmoke ? 1.5 : 2.2;
+    slot.thumpIntervalSec = 0.5;
+
+    // Seed initial ground-level colored signal smoke wisps so the plume grows steadily from the ground to ~14-16 units tall over 5 seconds
+    const smokeCol = isSmoke ? 0xcad9e8 : 0xdc3e1f;
+    for (let p = 0; p < 2; p++) {
+      this.spawnSmokePuff(
+        x + (this.nextRand() - 0.5) * 0.25,
+        slot.y + 0.18 + p * 0.22,
+        z + (this.nextRand() - 0.5) * 0.25,
+        0.34,
+        1.5,
+        5.2,
+        0.65,
+        smokeCol,
+        3.0 + this.nextRand() * 0.45,
+        0.996,
+        0.32,
+        0.22,
+        0.12
+      );
+    }
+  }
+
+  /**
+   * Muffled smoke canister pop & billowing pale grey-white puff ring on `SmokeShell` ground impact
+   * (zero damage, zero crater, zero fireball!).
+   */
+  public spawnSmokeShellImpact(x: number, y: number, z: number, radius = 7.0): void {
+    const baseY = Math.max(0.32, y) + 0.25;
+    const count = 10;
+    const colors = [0xdbe5ef, 0xc8d5e2, 0xe8eff6];
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2 + this.nextRand() * 0.4;
+      const dist = 0.4 + this.nextRand() * Math.min(2.6, radius * 0.35);
+      this.spawnSmokePuff(
+        x + Math.cos(ang) * dist,
+        baseY + this.nextRand() * 0.45,
+        z + Math.sin(ang) * dist,
+        0.75,
+        2.35,
+        1.75 + this.nextRand() * 0.4,
+        0.82,
+        colors[i % colors.length],
+        1.15 + this.nextRand() * 0.85,
+        0.95,
+        0.8,
+        Math.cos(ang) * 2.4,
+        Math.sin(ang) * 2.4
+      );
+    }
+  }
+
+  /**
+   * Syncs live simulation smoke clouds (`hudU32[19]` count, `[x, z, radius, remainingSec]` per cloud)
+   * into lush, billowing volumetric 3D cloud clusters (tactical zoom) and soft pale-grey smoke discs
+   * (strategic zoom), swelling smoothly over the first 1.5s and dissipating smoothly over the final 3.5s.
+   */
+  public syncSmokeClouds(
+    smokeClouds: Float32Array,
+    cloudCount: number,
+    dt: number,
+    iconBlend: number,
+    sampleHeight: (x: number, z: number) => number,
+    isExplored: (x: number, z: number) => boolean
+  ): void {
+    this.smokeCloudAnimTime += dt;
+    const clampedCount = Math.max(0, Math.min(MAX_SMOKE_CLOUDS, cloudCount | 0));
+    const world3dOpacity = 1.0 - iconBlend;
+    const show3D = world3dOpacity > 0.01;
+    const showStrat = iconBlend > 0.01;
+
+    if (clampedCount === 0) {
+      this.smokeCloudPuffMesh.visible = false;
+      this.smokeCloudPuffGeo.instanceCount = 0;
+      this.smokeCloudBaseMesh.visible = false;
+      this.smokeCloudBaseGeo.instanceCount = 0;
+      this.smokeCloudStratMesh.visible = false;
+      this.smokeCloudStratGeo.instanceCount = 0;
+      return;
+    }
+
+    let nPuffs = 0;
+    let nDiscs = 0;
+    const tAnim = this.smokeCloudAnimTime;
+
+    for (let i = 0; i < clampedCount; i++) {
+      const off = i * SMOKE_CLOUD_STRIDE_WORDS;
+      const cx = smokeClouds[off + SmokeCloudWord.PosX];
+      const cz = smokeClouds[off + SmokeCloudWord.PosZ];
+      const radius = smokeClouds[off + SmokeCloudWord.Radius];
+      const remaining = smokeClouds[off + SmokeCloudWord.RemainingSec];
+      if (!(radius > 0.25) || !(remaining > 0.0)) continue;
+      if (!isExplored(cx, cz)) continue;
+
+      const elapsed = Math.max(0, SMOKE_CLOUD_DURATION_SEC - remaining);
+      const rawIn = Math.min(1.0, elapsed / 1.5);
+      const swellIn = rawIn * rawIn * (3.0 - 2.0 * rawIn);
+      const rawOut = Math.min(1.0, Math.max(0.0, remaining / 3.5));
+      const fadeOut = rawOut * rawOut * (3.0 - 2.0 * rawOut);
+      const envelope = swellIn * fadeOut;
+      if (envelope <= 0.005) continue;
+
+      const gy = Math.max(0.32, sampleHeight(cx, cz));
+      const effRadius = radius * (0.38 + 0.62 * swellIn);
+      const seed = cx * 0.37 + cz * 0.61;
+
+      // Grounded base disc & strategic zoom overlay disc share exact footprint buffers
+      const d4 = nDiscs * 4;
+      this.smokeCloudDiscPosRad[d4] = cx;
+      this.smokeCloudDiscPosRad[d4 + 1] = gy + 0.16;
+      this.smokeCloudDiscPosRad[d4 + 2] = cz;
+      this.smokeCloudDiscPosRad[d4 + 3] = effRadius;
+      this.smokeCloudDiscAlpha[nDiscs] = envelope;
+      nDiscs++;
+
+      if (!show3D) continue;
+
+      const pushPuff = (
+        px: number,
+        py: number,
+        pz: number,
+        prad: number,
+        alpha: number,
+        yStretch: number,
+        shade: number
+      ) => {
+        if (nPuffs >= MAX_SMOKE_CLOUD_PUFFS) return;
+        const p4 = nPuffs * 4;
+        const p3 = nPuffs * 3;
+        this.smokeCloudPuffPosRad[p4] = px;
+        this.smokeCloudPuffPosRad[p4 + 1] = py;
+        this.smokeCloudPuffPosRad[p4 + 2] = pz;
+        this.smokeCloudPuffPosRad[p4 + 3] = prad;
+        this.smokeCloudPuffStyle[p3] = alpha;
+        this.smokeCloudPuffStyle[p3 + 1] = yStretch;
+        this.smokeCloudPuffStyle[p3 + 2] = shade;
+        nPuffs++;
+      };
+
+      // 1. Dense billowing central dome (rises ~5-6.5 units high at full swell)
+      const coreBob = Math.sin(tAnim * 0.85 + seed) * 0.25;
+      pushPuff(
+        cx,
+        gy + (2.3 + coreBob) * (0.45 + 0.55 * swellIn),
+        cz,
+        effRadius * 0.54,
+        envelope * 0.92,
+        0.78,
+        0.95
+      );
+
+      // 2. Inner ring of 6 elevated churning cloud lobes (4.5-6.8 units tall crest)
+      for (let k = 0; k < 6; k++) {
+        const ang = (k / 6) * Math.PI * 2 + seed * 0.7 + Math.sin(tAnim * 0.35 + k) * 0.14;
+        const ringR = effRadius * (0.36 + 0.08 * Math.sin(seed + k * 2.1));
+        const px = cx + Math.cos(ang) * ringR;
+        const pz = cz + Math.sin(ang) * ringR;
+        const pgy = Math.max(0.32, sampleHeight(px, pz));
+        const bob = Math.sin(tAnim * 1.05 + seed + k * 1.3) * 0.32;
+        const h = (2.6 + (k & 1) * 1.15 + bob) * (0.42 + 0.58 * swellIn);
+        const prad = effRadius * (0.37 + 0.05 * Math.cos(tAnim * 0.9 + k * 1.7));
+        pushPuff(px, pgy + h, pz, prad, envelope * 0.84, 0.72, 0.6 + (k % 3) * 0.2);
+      }
+
+      // 3. Outer ring of 7 perimeter billowing lobes covering the exact `radius = 7.0` footprint
+      for (let k = 0; k < 7; k++) {
+        const ang = (k / 7) * Math.PI * 2 + seed * 1.3 + 0.45 - Math.cos(tAnim * 0.3 + k) * 0.11;
+        const ringR = effRadius * 0.68;
+        const px = cx + Math.cos(ang) * ringR;
+        const pz = cz + Math.sin(ang) * ringR;
+        const pgy = Math.max(0.32, sampleHeight(px, pz));
+        const bob = Math.cos(tAnim * 0.95 + seed * 1.4 + k * 1.1) * 0.24;
+        const h = (1.55 + (k % 2) * 0.75 + bob) * (0.45 + 0.55 * swellIn);
+        const prad = effRadius * (0.33 + 0.04 * Math.sin(tAnim * 0.8 + k * 2.3));
+        pushPuff(px, pgy + h, pz, prad, envelope * 0.74, 0.64, 0.35 + (k % 3) * 0.22);
+      }
+    }
+
+    this.smokeCloudPuffMat.uniforms.uWorldOpacity.value = world3dOpacity;
+    this.smokeCloudPuffMesh.visible = show3D && nPuffs > 0;
+    this.smokeCloudPuffGeo.instanceCount = nPuffs;
+    if (show3D && nPuffs > 0) {
+      this.smokeCloudPuffPosRadAttr.clearUpdateRanges();
+      this.smokeCloudPuffPosRadAttr.addUpdateRange(0, nPuffs * 4);
+      this.smokeCloudPuffPosRadAttr.needsUpdate = true;
+      this.smokeCloudPuffStyleAttr.clearUpdateRanges();
+      this.smokeCloudPuffStyleAttr.addUpdateRange(0, nPuffs * 3);
+      this.smokeCloudPuffStyleAttr.needsUpdate = true;
+    }
+
+    this.smokeCloudBaseMat.uniforms.uOpacity.value = world3dOpacity;
+    this.smokeCloudBaseMesh.visible = show3D && nDiscs > 0;
+    this.smokeCloudBaseGeo.instanceCount = nDiscs;
+
+    this.smokeCloudStratMat.uniforms.uOpacity.value = iconBlend;
+    this.smokeCloudStratMesh.visible = showStrat && nDiscs > 0;
+    this.smokeCloudStratGeo.instanceCount = nDiscs;
+
+    if (nDiscs > 0) {
+      this.smokeCloudDiscPosRadAttr.clearUpdateRanges();
+      this.smokeCloudDiscPosRadAttr.addUpdateRange(0, nDiscs * 4);
+      this.smokeCloudDiscPosRadAttr.needsUpdate = true;
+      this.smokeCloudDiscAlphaAttr.clearUpdateRanges();
+      this.smokeCloudDiscAlphaAttr.addUpdateRange(0, nDiscs);
+      this.smokeCloudDiscAlphaAttr.needsUpdate = true;
+    }
+  }
+
+  public spawnArtilleryExplosion(
+    x: number,
+    y: number,
+    z: number,
+    radius = 5.5,
+    groundSurface?: number | CraterPlacement | null
+  ): void {
+    const r = Math.max(5.0, radius);
+    // Primary massive fiery shockwave + scorched crater
+    this.spawnExplosion(x, y, z, r, 0xff5a1f, true, groundSurface);
+    // Secondary bright incandescent inner blast wave
+    const surfaceY =
+      typeof groundSurface === 'number'
+        ? groundSurface
+        : groundSurface && typeof groundSurface === 'object'
+          ? groundSurface.y
+          : Math.max(0.32, y);
+    for (let i = 0; i < MAX_EXPLOSIONS; i++) {
+      const slot = this.explosions[i];
+      if (!slot.active) {
+        slot.active = true;
+        slot.x = x;
+        slot.y = surfaceY + 0.08;
+        slot.z = z;
+        slot.age = 0;
+        slot.maxAge = 0.78;
+        slot.maxRadius = r * 1.28;
+        slot.colorHex = 0xffd166;
+        break;
+      }
+    }
+    // Tall billowing smoke column + blinding central fireball flashes
+    this.spawnMuzzleFlash(x, y + 0.9, z, 2.35, 0xfffce8, 0.24);
+    this.spawnMuzzleFlash(x, y + 1.5, z, 1.85, 0xff6b1a, 0.38);
+    for (let p = 0; p < 7; p++) {
+      const spread = p * 0.28;
+      this.spawnSmokePuff(
+        x + (this.nextRand() - 0.5) * spread,
+        y + 0.5 + p * 0.65,
+        z + (this.nextRand() - 0.5) * spread,
+        0.55 + p * 0.14,
+        1.85 + p * 0.32,
+        1.35 + p * 0.18,
+        p < 2 ? 0.14 : 0.22 + p * 0.03
+      );
     }
   }
 
@@ -1134,8 +2444,43 @@ export class VfxLayer {
     frustumHalfH: number,
     sampleHeight: (x: number, z: number) => number,
     buildGhost: BuildGhostState,
-    rallyLine: RallyLineState
+    rallyLine: RallyLineState,
+    artilleryTarget?: ArtilleryTargetState,
+    iconBlend = 0,
+    onDistantThump?: (x: number, z: number, isSmoke: boolean) => void
   ): void {
+    // 0. Flush deferred partial GPU buffer updates for persistent decals (craters, rubble, tread tracks)
+    if (this.craterDirtyMax >= this.craterDirtyMin) {
+      this.craterMesh.instanceMatrix.clearUpdateRanges();
+      this.craterMesh.instanceMatrix.addUpdateRange(
+        this.craterDirtyMin * 16,
+        (this.craterDirtyMax - this.craterDirtyMin + 1) * 16
+      );
+      this.craterMesh.instanceMatrix.needsUpdate = true;
+      this.craterDirtyMin = MAX_SCORCH_CRATERS;
+      this.craterDirtyMax = -1;
+    }
+    if (this.rubbleDirtyMax >= this.rubbleDirtyMin) {
+      this.rubbleMesh.instanceMatrix.clearUpdateRanges();
+      this.rubbleMesh.instanceMatrix.addUpdateRange(
+        this.rubbleDirtyMin * 16,
+        (this.rubbleDirtyMax - this.rubbleDirtyMin + 1) * 16
+      );
+      this.rubbleMesh.instanceMatrix.needsUpdate = true;
+      this.rubbleDirtyMin = MAX_RUBBLE_PILES;
+      this.rubbleDirtyMax = -1;
+    }
+    if (this.treadDirtyMax >= this.treadDirtyMin) {
+      this.treadTrackMesh.instanceMatrix.clearUpdateRanges();
+      this.treadTrackMesh.instanceMatrix.addUpdateRange(
+        this.treadDirtyMin * 16,
+        (this.treadDirtyMax - this.treadDirtyMin + 1) * 16
+      );
+      this.treadTrackMesh.instanceMatrix.needsUpdate = true;
+      this.treadDirtyMin = MAX_TREAD_TRACKS;
+      this.treadDirtyMax = -1;
+    }
+
     // 1. Step Explosions
     let nExp = 0;
     for (let i = 0; i < MAX_EXPLOSIONS; i++) {
@@ -1169,10 +2514,22 @@ export class VfxLayer {
     this.shockRingMesh.count = nExp;
     this.blastCoreMesh.count = nExp;
     if (nExp > 0) {
+      this.shockRingMesh.instanceMatrix.clearUpdateRanges();
+      this.shockRingMesh.instanceMatrix.addUpdateRange(0, nExp * 16);
       this.shockRingMesh.instanceMatrix.needsUpdate = true;
+      this.blastCoreMesh.instanceMatrix.clearUpdateRanges();
+      this.blastCoreMesh.instanceMatrix.addUpdateRange(0, nExp * 16);
       this.blastCoreMesh.instanceMatrix.needsUpdate = true;
-      if (this.shockRingMesh.instanceColor) this.shockRingMesh.instanceColor.needsUpdate = true;
-      if (this.blastCoreMesh.instanceColor) this.blastCoreMesh.instanceColor.needsUpdate = true;
+      if (this.shockRingMesh.instanceColor) {
+        this.shockRingMesh.instanceColor.clearUpdateRanges();
+        this.shockRingMesh.instanceColor.addUpdateRange(0, nExp * 3);
+        this.shockRingMesh.instanceColor.needsUpdate = true;
+      }
+      if (this.blastCoreMesh.instanceColor) {
+        this.blastCoreMesh.instanceColor.clearUpdateRanges();
+        this.blastCoreMesh.instanceColor.addUpdateRange(0, nExp * 3);
+        this.blastCoreMesh.instanceColor.needsUpdate = true;
+      }
     }
 
     // 1a. Step Muzzle Flashes
@@ -1203,8 +2560,14 @@ export class VfxLayer {
     }
     this.muzzleFlashMesh.count = nMuz;
     if (nMuz > 0) {
+      this.muzzleFlashMesh.instanceMatrix.clearUpdateRanges();
+      this.muzzleFlashMesh.instanceMatrix.addUpdateRange(0, nMuz * 16);
       this.muzzleFlashMesh.instanceMatrix.needsUpdate = true;
-      if (this.muzzleFlashMesh.instanceColor) this.muzzleFlashMesh.instanceColor.needsUpdate = true;
+      if (this.muzzleFlashMesh.instanceColor) {
+        this.muzzleFlashMesh.instanceColor.clearUpdateRanges();
+        this.muzzleFlashMesh.instanceColor.addUpdateRange(0, nMuz * 3);
+        this.muzzleFlashMesh.instanceColor.needsUpdate = true;
+      }
     }
 
     // 1b. Step Smoke Puffs (explosions, collapses, rocket smoke trails)
@@ -1221,7 +2584,9 @@ export class VfxLayer {
       s.x += s.vx * dt;
       s.y += s.vy * dt;
       s.z += s.vz * dt;
-      s.vy *= 0.96;
+      if (dt > 0) {
+        s.vy *= Math.pow(s.drag, dt * 60.0);
+      }
       const sc = s.startScale + (s.endScale - s.startScale) * t;
       const fade = 1.0 - t * 0.72;
       const grey = s.shade * fade + (1.0 - fade) * 0.14;
@@ -1230,14 +2595,24 @@ export class VfxLayer {
       this.scale3.set(sc, sc * 0.82, sc);
       this.m4.compose(this.pos3, this.quat, this.scale3);
       this.smokePuffMesh.setMatrixAt(nSmoke, this.m4);
-      this.colorScratch.setRGB(grey, grey, grey * 1.03);
+      if (s.colorHex !== 0) {
+        this.colorScratch.setHex(s.colorHex).multiplyScalar(0.52 + 0.48 * fade);
+      } else {
+        this.colorScratch.setRGB(grey, grey, grey * 1.03);
+      }
       this.smokePuffMesh.setColorAt(nSmoke, this.colorScratch);
       nSmoke++;
     }
     this.smokePuffMesh.count = nSmoke;
     if (nSmoke > 0) {
+      this.smokePuffMesh.instanceMatrix.clearUpdateRanges();
+      this.smokePuffMesh.instanceMatrix.addUpdateRange(0, nSmoke * 16);
       this.smokePuffMesh.instanceMatrix.needsUpdate = true;
-      if (this.smokePuffMesh.instanceColor) this.smokePuffMesh.instanceColor.needsUpdate = true;
+      if (this.smokePuffMesh.instanceColor) {
+        this.smokePuffMesh.instanceColor.clearUpdateRanges();
+        this.smokePuffMesh.instanceColor.addUpdateRange(0, nSmoke * 3);
+        this.smokePuffMesh.instanceColor.needsUpdate = true;
+      }
     }
 
     // 1c. Step Engineer Welding Sparks
@@ -1267,8 +2642,56 @@ export class VfxLayer {
     }
     this.weldSparkMesh.count = nSpk;
     if (nSpk > 0) {
+      this.weldSparkMesh.instanceMatrix.clearUpdateRanges();
+      this.weldSparkMesh.instanceMatrix.addUpdateRange(0, nSpk * 16);
       this.weldSparkMesh.instanceMatrix.needsUpdate = true;
-      if (this.weldSparkMesh.instanceColor) this.weldSparkMesh.instanceColor.needsUpdate = true;
+      if (this.weldSparkMesh.instanceColor) {
+        this.weldSparkMesh.instanceColor.clearUpdateRanges();
+        this.weldSparkMesh.instanceColor.addUpdateRange(0, nSpk * 3);
+        this.weldSparkMesh.instanceColor.needsUpdate = true;
+      }
+    }
+
+    // 1c-2. Step Fast Physically Flying 3D Bullet Bolts (frozen cleanly when dt === 0!)
+    let nTr = this.directBoltCount;
+    for (let i = 0; i < MAX_FLYING_TRACERS; i++) {
+      const tr = this.flyingTracers[i];
+      if (!tr.active) continue;
+      tr.traveled += tr.speed * dt;
+      const tail = Math.max(0, tr.traveled - tr.streakLen);
+      const head = Math.min(tr.dist, tr.traveled);
+      if (tail >= tr.dist || head <= tail + 0.04) {
+        tr.active = false;
+        continue;
+      }
+      if (nTr >= MAX_FLYING_TRACERS) continue;
+      const segLen = Math.min(tr.streakLen, head - tail);
+      const mid = (tail + head) * 0.5;
+      this.pos3.set(
+        tr.ox + tr.dirX * mid,
+        tr.oy + tr.dirY * mid,
+        tr.oz + tr.dirZ * mid
+      );
+      this.dirScratch.set(tr.dirX, tr.dirY, tr.dirZ);
+      this.quat.setFromUnitVectors(this.zAxis, this.dirScratch);
+      this.scale3.set(tr.width, tr.width, segLen);
+      this.m4.compose(this.pos3, this.quat, this.scale3);
+      this.flyingTracerMesh.setMatrixAt(nTr, this.m4);
+      this.colorScratch.setHex(tr.colorHex);
+      this.flyingTracerMesh.setColorAt(nTr, this.colorScratch);
+      nTr++;
+    }
+    this.activeFlyingTracerCount = nTr;
+    this.flyingTracerMesh.count = nTr;
+    if (nTr > 0) {
+      this.flyingTracerMesh.instanceMatrix.clearUpdateRanges();
+      this.flyingTracerMesh.instanceMatrix.addUpdateRange(0, nTr * 16);
+      this.flyingTracerMesh.instanceMatrix.needsUpdate = true;
+      if (this.flyingTracerMesh.instanceColor) {
+        this.flyingTracerMesh.instanceColor.clearUpdateRanges();
+        this.flyingTracerMesh.instanceColor.addUpdateRange(0, nTr * 3);
+        this.flyingTracerMesh.instanceColor.needsUpdate = true;
+      }
     }
 
     // 1b. Step Ground Order Confirmation Ripples
@@ -1296,8 +2719,35 @@ export class VfxLayer {
     }
     this.orderRippleMesh.count = nRip;
     if (nRip > 0) {
+      this.orderRippleMesh.instanceMatrix.clearUpdateRanges();
+      this.orderRippleMesh.instanceMatrix.addUpdateRange(0, nRip * 16);
       this.orderRippleMesh.instanceMatrix.needsUpdate = true;
-      if (this.orderRippleMesh.instanceColor) this.orderRippleMesh.instanceColor.needsUpdate = true;
+      if (this.orderRippleMesh.instanceColor) {
+        this.orderRippleMesh.instanceColor.clearUpdateRanges();
+        this.orderRippleMesh.instanceColor.addUpdateRange(0, nRip * 3);
+        this.orderRippleMesh.instanceColor.needsUpdate = true;
+      }
+    }
+
+    // 1d. Step Floating Gold Credit Popups (dt === 0 when paused -> frozen cleanly!)
+    const popupBaseH = Math.max(1.15, Math.min(3.4, frustumHalfH * 0.052));
+    for (let i = 0; i < MAX_CREDIT_POPUPS; i++) {
+      const p = this.creditPopups[i];
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.maxAge) {
+        p.active = false;
+        p.sprite.visible = false;
+        continue;
+      }
+      p.y += dt * 2.15;
+      const t = p.age / p.maxAge;
+      const popScale = t < 0.12 ? 0.78 + (t / 0.12) * 0.28 : 1.0;
+      const alpha = t > 0.65 ? Math.max(0, 1.0 - (t - 0.65) / 0.35) : 1.0;
+      p.mat.opacity = alpha;
+      p.sprite.position.set(p.x, p.y, p.z);
+      p.sprite.scale.set(popupBaseH * 3.0 * popScale, popupBaseH * popScale, 1);
+      p.sprite.visible = true;
     }
 
     // 2. Build Ghost
@@ -1369,10 +2819,253 @@ export class VfxLayer {
     this.pingRingMesh.count = nPings;
     this.pingCoreMesh.count = nPings;
     if (nPings > 0) {
+      this.pingRingMesh.instanceMatrix.clearUpdateRanges();
+      this.pingRingMesh.instanceMatrix.addUpdateRange(0, nPings * 16);
       this.pingRingMesh.instanceMatrix.needsUpdate = true;
+      this.pingCoreMesh.instanceMatrix.clearUpdateRanges();
+      this.pingCoreMesh.instanceMatrix.addUpdateRange(0, nPings * 16);
       this.pingCoreMesh.instanceMatrix.needsUpdate = true;
-      if (this.pingRingMesh.instanceColor) this.pingRingMesh.instanceColor.needsUpdate = true;
-      if (this.pingCoreMesh.instanceColor) this.pingCoreMesh.instanceColor.needsUpdate = true;
+      if (this.pingRingMesh.instanceColor) {
+        this.pingRingMesh.instanceColor.clearUpdateRanges();
+        this.pingRingMesh.instanceColor.addUpdateRange(0, nPings * 3);
+        this.pingRingMesh.instanceColor.needsUpdate = true;
+      }
+      if (this.pingCoreMesh.instanceColor) {
+        this.pingCoreMesh.instanceColor.clearUpdateRanges();
+        this.pingCoreMesh.instanceColor.addUpdateRange(0, nPings * 3);
+        this.pingCoreMesh.instanceColor.needsUpdate = true;
+      }
+    }
+
+    // 4b. Step Subtler Artillery & Smoke Warning Markers (tall rising colored signal smoke plume + crisp ground crosshairs ONLY + pause-aware distant battery thumps)
+    const world3dOpacity = 1.0 - iconBlend;
+    this.artyFlareCanisterMat.opacity = 0.9 * world3dOpacity;
+    this.artyFlareRingMat.opacity = 0.86 * world3dOpacity;
+    this.artyFlareCrossMat.opacity = 0.9 * world3dOpacity;
+    const showGroundFlare3D = world3dOpacity > 0.02;
+
+    let nFlares = 0;
+    for (let i = 0; i < MAX_ARTILLERY_FLARES; i++) {
+      const fl = this.artilleryFlares[i];
+      if (!fl.active) continue;
+      fl.age += dt;
+      if (fl.age >= fl.maxAge) {
+        fl.active = false;
+        continue;
+      }
+
+      // Pause-aware distant howitzer/mortar battery firing thumps (only advances while dt > 0!)
+      if (dt > 0) {
+        while (
+          fl.thumpsFired < fl.thumpCount &&
+          fl.age >= fl.thumpStartSec + fl.thumpsFired * fl.thumpIntervalSec
+        ) {
+          fl.thumpsFired++;
+          onDistantThump?.(fl.x, fl.z, fl.isSmoke);
+        }
+      }
+
+      const t = fl.age / fl.maxAge;
+      const fadeOut = t > 0.88 ? Math.max(0.08, 1.0 - (t - 0.88) / 0.12) : 1.0;
+
+      const fy = Math.max(0.35, sampleHeight(fl.x, fl.z));
+      // Continuous colored signal smoke plume growing steadily from ground to ~14-16 units tall over 5 seconds
+      if (dt > 0 && fl.age < fl.maxAge - 0.5) {
+        fl.smokeAccum += dt;
+        while (fl.smokeAccum >= 0.11) {
+          fl.smokeAccum -= 0.11;
+          const r = this.nextRand();
+          const smokeCol = fl.isSmoke
+            ? r > 0.5
+              ? 0xcbdbe8
+              : 0xdce8f2
+            : r > 0.5
+              ? 0xd9381e
+              : 0xe84f24;
+          this.spawnSmokePuff(
+            fl.x + (this.nextRand() - 0.5) * 0.28,
+            fy + 0.18,
+            fl.z + (this.nextRand() - 0.5) * 0.28,
+            0.34,
+            1.58,
+            5.2,
+            fl.isSmoke ? 0.82 : 0.58,
+            smokeCol,
+            3.05 + this.nextRand() * 0.5,
+            0.996,
+            0.34,
+            0.24,
+            0.14
+          );
+        }
+      }
+
+      if (!showGroundFlare3D) continue;
+
+      const markerHex = fl.isSmoke ? 0x9be2ff : 0xff5a2a;
+      const canisterHex = fl.isSmoke ? 0x9fb5c8 : 0xc93a1e;
+
+      // Grounded subtle signal smoke canister at center
+      this.pos3.set(fl.x, fy + 0.24, fl.z);
+      this.quat.setFromAxisAngle(this.zAxis, 0.25);
+      this.scale3.set(1, 1, 1);
+      this.m4.compose(this.pos3, this.quat, this.scale3);
+      this.artyFlareCanisterMesh.setMatrixAt(nFlares, this.m4);
+      this.colorScratch.setHex(canisterHex).multiplyScalar(fadeOut);
+      this.artyFlareCanisterMesh.setColorAt(nFlares, this.colorScratch);
+
+      // Crisp ground crosshairs at target center (NO giant oscillating danger ring or vertical light cone!)
+      this.quat.identity();
+      const innerR = 1.65;
+      this.pos3.set(fl.x, fy + 0.32, fl.z);
+      this.scale3.set(innerR, 1, innerR);
+      this.m4.compose(this.pos3, this.quat, this.scale3);
+      this.artyFlareInnerRingMesh.setMatrixAt(nFlares, this.m4);
+      this.colorScratch.setHex(markerHex).multiplyScalar(fadeOut);
+      this.artyFlareInnerRingMesh.setColorAt(nFlares, this.colorScratch);
+
+      const crossR = 2.45;
+      this.pos3.set(fl.x, fy + 0.34, fl.z);
+      this.scale3.set(crossR, 1, crossR);
+      this.m4.compose(this.pos3, this.quat, this.scale3);
+      this.artyFlareCrossMesh.setMatrixAt(nFlares, this.m4);
+      this.colorScratch.setHex(markerHex).multiplyScalar(fadeOut);
+      this.artyFlareCrossMesh.setColorAt(nFlares, this.colorScratch);
+
+      nFlares++;
+    }
+    const flareMeshes = [
+      this.artyFlareCanisterMesh,
+      this.artyFlareInnerRingMesh,
+      this.artyFlareCrossMesh,
+    ];
+    for (const mesh of flareMeshes) {
+      mesh.visible = showGroundFlare3D && nFlares > 0;
+      mesh.count = nFlares;
+      if (nFlares > 0) {
+        mesh.instanceMatrix.clearUpdateRanges();
+        mesh.instanceMatrix.addUpdateRange(0, nFlares * 16);
+        mesh.instanceMatrix.needsUpdate = true;
+        if (mesh.instanceColor) {
+          mesh.instanceColor.clearUpdateRanges();
+          mesh.instanceColor.addUpdateRange(0, nFlares * 3);
+          mesh.instanceColor.needsUpdate = true;
+        }
+      }
+    }
+
+    // 4c. FoW-Aware Artillery & Smoke Targeting Reticle
+    if (artilleryTarget && artilleryTarget.active) {
+      this.artyReticleGroup.visible = true;
+      const cx = artilleryTarget.x;
+      const cz = artilleryTarget.z;
+      const fow = artilleryTarget.fowState;
+      const isSmokeMode = artilleryTarget.mode === 'smoke';
+      const isVisible = fow === FowState.Visible;
+      const isShroud = fow === FowState.Shroud;
+      const radius = isShroud
+        ? isSmokeMode
+          ? SMOKE_SHROUD_RADIUS
+          : ARTILLERY_SHROUD_RADIUS
+        : isSmokeMode
+          ? SMOKE_VISIBLE_RADIUS
+          : ARTILLERY_VISIBLE_RADIUS;
+      const colorHex = isSmokeMode
+        ? isVisible
+          ? 0x9be2ff
+          : isShroud
+            ? 0x7cb3d9
+            : 0xff4444
+        : isVisible
+          ? 0xffc83d
+          : isShroud
+            ? 0xff8c24
+            : 0xff4444;
+
+      this.artyReticleLineMat.color.setHex(colorHex);
+      this.artyReticleDiscMat.color.setHex(colorHex);
+      this.artyReticleDiscMat.opacity = isVisible ? 0.11 : isShroud ? 0.07 : 0.13;
+
+      const centerY = Math.max(0.35, sampleHeight(cx, cz)) + 0.55;
+      this.artyReticleDisc.position.set(cx, centerY - 0.04, cz);
+      this.artyReticleDisc.scale.set(radius, 1, radius);
+
+      let v = 0;
+      const pos = this.artyReticleLinePos;
+      const pushSeg = (ax: number, az: number, bx: number, bz: number) => {
+        if (v + 2 > ARTY_RETICLE_MAX_VERTS) return;
+        const ay = Math.max(0.35, sampleHeight(ax, az)) + 0.58;
+        const by = Math.max(0.35, sampleHeight(bx, bz)) + 0.58;
+        const o = v * 3;
+        pos[o] = ax;
+        pos[o + 1] = ay;
+        pos[o + 2] = az;
+        pos[o + 3] = bx;
+        pos[o + 4] = by;
+        pos[o + 5] = bz;
+        v += 2;
+      };
+
+      const step = (Math.PI * 2) / ARTY_RETICLE_SEGS;
+      for (let i = 0; i < ARTY_RETICLE_SEGS; i++) {
+        // Dashed ring for Shroud (low accuracy), solid ring for Visible & Unexplored
+        if (isShroud && (i & 1) === 1) continue;
+        const a0 = i * step;
+        const a1 = (i + 1) * step;
+        pushSeg(
+          cx + Math.cos(a0) * radius,
+          cz + Math.sin(a0) * radius,
+          cx + Math.cos(a1) * radius,
+          cz + Math.sin(a1) * radius
+        );
+      }
+
+      if (isVisible || isShroud) {
+        // Crisp tactical crosshair arms (inner + outer ticks)
+        const innerGap = Math.max(1.1, radius * 0.14);
+        const armOuter = radius * 0.58;
+        pushSeg(cx - armOuter, cz, cx - innerGap, cz);
+        pushSeg(cx + innerGap, cz, cx + armOuter, cz);
+        pushSeg(cx, cz - armOuter, cx, cz - innerGap);
+        pushSeg(cx, cz + innerGap, cx, cz + armOuter);
+        // Outer cardinal notch ticks protruding slightly outside the ring
+        const tick = Math.max(0.9, radius * 0.12);
+        pushSeg(cx - radius - tick, cz, cx - radius + tick * 0.5, cz);
+        pushSeg(cx + radius - tick * 0.5, cz, cx + radius + tick, cz);
+        pushSeg(cx, cz - radius - tick, cx, cz - radius + tick * 0.5);
+        pushSeg(cx, cz + radius - tick * 0.5, cx, cz + radius + tick);
+      } else {
+        // Bold red blocked X across the reticle for Unexplored
+        const xr = radius * 0.65;
+        pushSeg(cx - xr, cz - xr, cx + xr, cz + xr);
+        pushSeg(cx - xr, cz + xr, cx + xr, cz - xr);
+      }
+
+      this.artyReticleLineGeo.setDrawRange(0, v);
+      const attr = this.artyReticleLineGeo.attributes.position as THREE.BufferAttribute;
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(0, v * 3);
+      attr.needsUpdate = true;
+
+      const labelStateKey = (isSmokeMode ? 16 : 0) | fow;
+      if (this.artyReticleLastLabelState !== labelStateKey) {
+        this.artyReticleLastLabelState = labelStateKey;
+        this.artyReticleLabelMat.map = isVisible
+          ? isSmokeMode
+            ? this.smokeLabelTexVisible
+            : this.artyLabelTexVisible
+          : isShroud
+            ? isSmokeMode
+              ? this.smokeLabelTexShroud
+              : this.artyLabelTexShroud
+            : this.artyLabelTexBlocked;
+        this.artyReticleLabelMat.needsUpdate = true;
+      }
+      const labelH = Math.max(1.6, Math.min(8.5, frustumHalfH * 0.068));
+      this.artyReticleLabelSprite.position.set(cx, centerY + 1.8 + frustumHalfH * 0.04, cz);
+      this.artyReticleLabelSprite.scale.set(labelH * (512 / 72), labelH, 1);
+    } else {
+      this.artyReticleGroup.visible = false;
     }
 
     // 5. Freehand Team Drawings
@@ -1414,8 +3107,14 @@ export class VfxLayer {
     }
     this.drawGeo.setDrawRange(0, verts);
     if (verts > 0) {
-      (this.drawGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-      (this.drawGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+      const dPos = this.drawGeo.attributes.position as THREE.BufferAttribute;
+      const dCol = this.drawGeo.attributes.color as THREE.BufferAttribute;
+      dPos.clearUpdateRanges();
+      dPos.addUpdateRange(0, verts * 3);
+      dPos.needsUpdate = true;
+      dCol.clearUpdateRanges();
+      dCol.addUpdateRange(0, verts * 3);
+      dCol.needsUpdate = true;
     }
   }
 }

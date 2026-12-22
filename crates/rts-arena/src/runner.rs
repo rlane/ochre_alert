@@ -3,9 +3,9 @@
 use rayon::prelude::*;
 use rts_ai::{ApmLimiter, BotDifficulty, BotObservation};
 use rts_sim::types::{
-    BuildingKind, MapBiome, MatchConfig, UnitKind, BLDG_FLAG_ALIVE, BLDG_FLAG_UNDER_CONSTRUCTION,
-    NEUTRAL_ID, OIL_DERRICK_INCOME_BONUS_PER_SEC, PASSIVE_INCOME_PER_SEC, SIM_TICK_DT, SIM_TICK_HZ,
-    UNIT_FLAG_ALIVE,
+    oil_derrick_income_per_player, BuildingKind, MapBiome, MatchConfig, UnitKind, BLDG_FLAG_ALIVE,
+    BLDG_FLAG_UNDER_CONSTRUCTION, NEUTRAL_ID, OIL_DERRICK_CAPTURE_BOUNTY, PASSIVE_INCOME_PER_SEC,
+    SIM_TICK_DT, SIM_TICK_HZ, UNIT_FLAG_ALIVE,
 };
 use rts_sim::World;
 
@@ -336,9 +336,11 @@ pub fn run_single_match(
                     let prev = derrick_prev_team.insert(bid, t as u8).unwrap_or(NEUTRAL_ID);
                     if prev != t as u8 {
                         derricks_captured[t] += 1;
+                        derrick_bonus_credits[t] += OIL_DERRICK_CAPTURE_BOUNTY;
                     }
                     derrick_held_secs[t] += 1.0;
-                    derrick_bonus_credits[t] += OIL_DERRICK_INCOME_BONUS_PER_SEC * players_per_team;
+                    derrick_bonus_credits[t] +=
+                        oil_derrick_income_per_player(players_per_team as usize) * players_per_team;
                     continue;
                 }
                 if !bk.is_production() {

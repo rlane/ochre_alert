@@ -1,10 +1,10 @@
 //! Macro economy planner, building placement spiral search, and FoW-only scout selector.
 
-use rts_sim::types::{BuildingKind, FowState, PlayerCommand, TerrainCell, UnitKind};
+use rts_sim::types::{BuildingKind, FowState, PlayerCommand, UnitKind};
 
 use super::rush::RushPhase;
 use crate::genome::BotGenome;
-use crate::observe::{BotObservation, ObservedBuilding};
+use crate::observe::BotObservation;
 
 /// Desired next building to construct, if any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,19 +48,8 @@ pub fn desired_next_building(
     }
 
     let has_many_allies = obs.ally_units.len() + obs.ally_buildings.len() >= 3;
-    // In large team games, balance opening roles per team (~37.5% Barracks, ~37.5% Factory, ~25% Helipad)
-    // using the per-team slot index so 2-team (16v16) and 4-team (8v8v8v8 / 4v4v4v4) teams stay symmetric.
-    let role_slot = (obs.player_id / obs.team_count.max(1)) % 8;
-    let fast_factory_role = has_many_allies && allow_full_tech && matches!(role_slot, 1 | 4 | 7);
-    let fast_helipad_role = has_many_allies && allow_full_tech && matches!(role_slot, 2 | 5);
 
-    // 1. Opening structure: standard Barracks first, with team-role Factory/Helipad specialists in large team games
-    if fast_factory_role && factories == 0 {
-        return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
-    }
-    if fast_helipad_role && helipads == 0 {
-        return Some((BuildingKind::Helipad, BuildingKind::Helipad.credit_cost() as f32));
-    }
+    // 1. Opening structure: every player opens Barracks first so large team games expand immediately.
     if barracks == 0 {
         return Some((BuildingKind::Barracks, BuildingKind::Barracks.credit_cost() as f32));
     }
@@ -172,55 +161,7 @@ pub fn is_valid_build_site(
     cx: f32,
     cz: f32,
 ) -> bool {
-    let (fx, fz) = kind.footprint();
-    let half_x = (fx as i32) / 2;
-    let half_z = (fz as i32) / 2;
-    let bx = cx.floor() as i32;
-    let bz = cz.floor() as i32;
-    let w = obs.map_width as i32;
-    let h = obs.map_height as i32;
-
-    // Match `TerrainGrid::can_place_building` bounds + check Open/Road cells
-    let span_x = (fx as i32 - half_x - 1).max(half_x);
-    let span_z = (fz as i32 - half_z - 1).max(half_z);
-    for dz in -half_z..=span_z {
-        let iz = bz + dz;
-        if iz < 5 || iz >= h - 5 {
-            return false;
-        }
-        for dx in -half_x..=span_x {
-            let ix = bx + dx;
-            if ix < 5 || ix >= w - 5 {
-                return false;
-            }
-            let cell = obs.terrain.cell_at(ix as u32, iz as u32);
-            if !matches!(cell, TerrainCell::Open | TerrainCell::Road) {
-                return false;
-            }
-        }
-    }
-
-    // Check clearance against all visible buildings (own, ally, enemy, civilian)
-    // with extra 2.5-tile spacing so units can always exit and maneuver cleanly.
-    let my_rad = (fx.max(fz) as f32) * 0.5;
-    let check_list = |list: &[ObservedBuilding]| -> bool {
-        for b in list {
-            let b_rad = (b.footprint_x.max(b.footprint_z) as f32) * 0.5;
-            let min_dist = my_rad + b_rad + 2.5;
-            let dx = b.x - cx;
-            let dz = b.z - cz;
-            if dx * dx + dz * dz < min_dist * min_dist {
-                return false;
-            }
-        }
-        true
-    };
-
-    check_list(&obs.my_buildings)
-        && check_list(&obs.ally_buildings)
-        && check_list(&obs.enemy_buildings)
-        && check_list(&obs.civilian_buildings)
-        && check_list(&obs.oil_derricks)
+    crate::planner::is_valid_build_site(obs, kind, cx, cz)
 }
 
 /// Deterministic spiral search for a valid build site near `(anchor_x, anchor_z)`.
@@ -243,10 +184,10 @@ pub fn find_build_site(
         ((player_id as f32) * 1.618 + (attempt_offset as f32) * 0.93) % std::f32::consts::TAU
     };
 
-    // Try expanding rings from 3 tiles out to 46 tiles out
-    for ring in 1..=14 {
+    // Try expanding rings from 3 tiles out to ~99 tiles out (handles 6-tile keep-out & 4-tile forest)
+    for ring in 1..=30 {
         let radius = (ring as f32) * 3.3;
-        let samples = (8 + ring * 2).min(24);
+        let samples = (8 + ring * 2).min(32);
         for s in 0..samples {
             let ang = base_angle + (s as f32) * (std::f32::consts::TAU / (samples as f32));
             let cx = (anchor_x + ang.cos() * radius).floor() + 0.5;
@@ -297,12 +238,7 @@ pub fn plan_production(
         }
     }
 
-    let mut queued_total = 0usize;
-    for b in &obs.my_buildings {
-        queued_total += b.queue_len;
-    }
-
-    let effective_units = (obs.economy.unit_count as usize).max(obs.my_units.len()) + queued_total;
+    let effective_units = obs.effective_supply_used();
     let unit_cap = obs.economy.unit_cap as usize;
 
     // Set rally point once on each newly completed building toward the frontline/center
@@ -445,12 +381,16 @@ pub fn plan_production(
         1
     };
     let target_helis = if allow_heavy_production {
-        ((unit_cap as f32 * genome.heli_cap_ratio).round() as usize).clamp(2, 18)
+        ((unit_cap as f32 * genome.heli_cap_ratio / UnitKind::Helicopter.supply_cost() as f32)
+            .round() as usize)
+            .clamp(2, 18)
     } else {
         1
     };
     let target_tanks = if allow_heavy_production {
-        ((unit_cap as f32 * genome.tank_cap_ratio).round() as usize).clamp(4, 24)
+        ((unit_cap as f32 * genome.tank_cap_ratio / UnitKind::Tank.supply_cost() as f32).round()
+            as usize)
+            .clamp(4, 24)
     } else {
         2
     };
@@ -477,7 +417,9 @@ pub fn plan_production(
                 } else {
                     false
                 };
-                if heli_count < target_helis {
+                if heli_count < target_helis
+                    && remaining_cap >= UnitKind::Helicopter.supply_cost() as usize
+                {
                     if avail >= cost {
                         out_cmds.push(PlayerCommand::QueueUnit {
                             player_id: obs.player_id,
@@ -487,7 +429,7 @@ pub fn plan_production(
                         avail -= cost;
                         budget -= cost;
                         heli_count += 1;
-                        remaining_cap -= 1;
+                        remaining_cap -= UnitKind::Helicopter.supply_cost() as usize;
                     } else if reserve_heli && b.queue_len == 0 && saving_for_tech <= 0.0 {
                         need_reserve_heli = true;
                     }
@@ -501,7 +443,9 @@ pub fn plan_production(
                 } else {
                     false
                 };
-                if tank_count < target_tanks {
+                if tank_count < target_tanks
+                    && remaining_cap >= UnitKind::Tank.supply_cost() as usize
+                {
                     // Saving for another building never idles a running Factory.
                     if avail >= cost || (b.queue_len == 0 && budget >= cost) {
                         out_cmds.push(PlayerCommand::QueueUnit {
@@ -512,7 +456,7 @@ pub fn plan_production(
                         avail = (avail - cost).max(0.0);
                         budget -= cost;
                         tank_count += 1;
-                        remaining_cap -= 1;
+                        remaining_cap -= UnitKind::Tank.supply_cost() as usize;
                     } else if reserve_tank && b.queue_len == 0 && saving_for_tech <= 0.0 {
                         need_reserve_tank = true;
                     }
@@ -604,6 +548,7 @@ pub fn plan_production(
         let eng_in_flight = obs.tick.saturating_sub(*last_eng_queue_tick) < 200;
         if eng_count < desired_engs
             && !eng_in_flight
+            && remaining_cap >= UnitKind::Engineer.supply_cost() as usize
             && budget >= UnitKind::Engineer.credit_cost() as f32
         {
             *last_eng_queue_tick = obs.tick;
@@ -617,9 +562,10 @@ pub fn plan_production(
             avail = (avail - cost).max(0.0);
             inf_avail = (inf_avail - cost).max(0.0);
             eng_count += 1;
-            remaining_cap -= 1;
+            remaining_cap -= UnitKind::Engineer.supply_cost() as usize;
         } else if !(eng_count == 0 && !eng_in_flight && inf_count >= 1)
             && inf_count + b.queue_len < max_inf
+            && remaining_cap >= UnitKind::Infantry.supply_cost() as usize
             && inf_avail >= UnitKind::Infantry.credit_cost() as f32
         {
             let cost = UnitKind::Infantry.credit_cost() as f32;
@@ -632,7 +578,7 @@ pub fn plan_production(
             inf_avail -= cost;
             budget -= cost;
             inf_count += 1;
-            remaining_cap -= 1;
+            remaining_cap -= UnitKind::Infantry.supply_cost() as usize;
         }
     }
 }

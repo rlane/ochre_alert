@@ -203,7 +203,9 @@ function makeDataTexture(
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.generateMipmaps = true;
-  tex.anisotropy = Math.min(16, Math.max(4, maxAnisotropy));
+  // Cap anisotropy to 4x: at the fixed ~35° isometric pitch, max geometric foreshortening is <2:1,
+  // so 16x AF wastes TMU cycles on iGPUs with no visible sharpness gain.
+  tex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
   tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   tex.needsUpdate = true;
   return tex;

@@ -7,7 +7,8 @@
 //!   garrison collapse, manual Helipad reloads, cooperative Engineers, and auto-respawn.
 //! - Phase 0 stress-test demo mode (`World::new_phase0_demo`) with 2,000 autonomous units.
 
-use std::f32::consts::TAU;
+use std::collections::HashMap;
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -19,31 +20,48 @@ use crate::abi::{
 };
 use crate::checkpoint::WorldCheckpoint;
 use crate::combat::{
-    acquire_and_plan_fire, cleanup_destroyed_entities, execute_fire_actions, resolve_tank_crush,
-    step_ordnance_and_splash, FireAction,
+    acquire_and_plan_fire_detailed, cleanup_destroyed_entities, execute_fire_actions,
+    resolve_tank_crush, step_ordnance_and_splash, FireAction, PlannedCombat,
 };
 use crate::demo::generate_phase0_demo;
 use crate::fow::FowSystem;
 use crate::map_features::MapFeatures;
 use crate::pathfind::{FlowFieldCache, NavLayer};
-use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitSpawn, UnitStore};
+use crate::soa::{BuildingStore, ProjectileSpawn, ProjectileStore, ScrapStore, UnitSpawn, UnitStore};
 use crate::spatial::SpatialHash;
 use crate::terrain::{
     generate_procedural_map_with_features, MapMetadata, TerrainGrid, FOOTPRINT_OFFSETS_8,
+    SAME_TEAM_BUILDING_KEEPOUT_TILES,
 };
 use crate::types::{
-    turn_toward, wrap_angle, BuildingKind, MatchConfig, MatchStatus, MechanicsCounters,
-    PlayerCommand, PlayerState, ProjectileKind, TerrainCell, UnitKind, UnitOrder, WorldFxQueue,
-    BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
+    engineer_building_repair_mult, is_pos_in_smoke, oil_derrick_income_per_player, turn_toward,
+    wrap_angle, ArtilleryFlareEvent, BuildingKind, CreditPopupEvent, FowState, MatchConfig,
+    MatchStatus, MechanicsCounters, PendingArtilleryStrike, PlayerCommand, PlayerState,
+    ProjectileKind, Rng, SmokeCloud, TacticalAlertEvent, TerrainCell, UnitKind, UnitOrder,
+    WorldFxQueue, ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_DERRICK_CAPTURED,
+    ALERT_KIND_ENGINEER_RESPAWNED, ALERT_KIND_UNIT_UNDER_ATTACK, ARTILLERY_COOLDOWN_SEC,
+    ARTILLERY_CORE_DAMAGE, ARTILLERY_COST, ARTILLERY_FLIGHT_SEC, ARTILLERY_SHELL_COUNT,
+    ARTILLERY_SHELL_INTERVAL_TICKS, ARTILLERY_SHROUD_SCATTER_RADIUS, ARTILLERY_SPLASH_RADIUS,
+    ARTILLERY_VISIBLE_SCATTER_RADIUS, ARTILLERY_WARNING_SEC, BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING,
+    BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_RUINED,
     BLDG_FLAG_SELECTED, BLDG_FLAG_UNDER_CONSTRUCTION, BUILD_CANCEL_REFUND_RATIO,
-    DEFAULT_DEMO_UNITS, ENGINEER_RESPAWN_COOLDOWN_SEC, ENGINEER_SALVAGE_SEC, FORTIFY_DIG_IN_SEC,
-    FORTIFY_PACK_UP_SEC, HELIPAD_RELOAD_SEC, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS, MAX_TEAMS,
-    NEUTRAL_ID, OIL_DERRICK_CAPTURE_DECAY_PER_SEC, OIL_DERRICK_CAPTURE_HOLD_TICKS,
-    OIL_DERRICK_CAPTURE_SEC, OIL_DERRICK_INCOME_BONUS_PER_SEC, PROJ_FLAG_IMPACTED,
-    SCRAP_FLAG_ACTIVE, SCRAP_FLAG_SALVAGING, SIM_TICK_DT, STEALTH_DETECT_RADIUS, UNIT_FLAG_ALIVE,
-    UNIT_FLAG_AUTO_REPAIR, UNIT_FLAG_AUTO_SCRAP, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED,
-    UNIT_FLAG_SELECTED, UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH, UNIT_FLAG_WORKING,
+    CREDIT_SOURCE_DERRICK_BOUNTY, CREDIT_SOURCE_SCRAP, DEFAULT_DEMO_UNITS,
+    ENGINEER_BUILDING_REPAIR_HP_PER_SEC, ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC,
+    ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO, ENGINEER_RESPAWN_COOLDOWN_SEC, ENGINEER_SALVAGE_SEC,
+    ENGINEER_TANK_REPAIR_HP_CAP_RATIO, ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC,
+    FORTIFY_DIG_IN_SEC, FORTIFY_PACK_UP_SEC, HELIPAD_RELOAD_SEC, HELIPAD_REPAIR_HP_PER_SEC,
+    HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS, INFANTRY_REGEN_DELAY_SEC, INFANTRY_REGEN_HP_PER_SEC,
+    INFANTRY_REGEN_MAX_HP_RATIO, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID, OIL_DERRICK_CAPTURE_BOUNTY,
+    OIL_DERRICK_CAPTURE_DECAY_PER_SEC, OIL_DERRICK_CAPTURE_HOLD_TICKS, OIL_DERRICK_CAPTURE_SEC,
+    PROJ_FLAG_IMPACTED, REPAIR_BROKE_CREDITS_THRESHOLD, REPAIR_BROKE_SPEED_MULT, REPAIR_COST_RATIO,
+    SCRAP_FLAG_ACTIVE, SCRAP_FLAG_SALVAGING, SIM_TICK_DT, SIM_TICK_HZ, SMOKE_CLOSE_VISION_RADIUS,
+    SMOKE_CLOUD_RADIUS, SMOKE_COOLDOWN_SEC, SMOKE_COST, SMOKE_IMPACT_DELAY_SEC, SMOKE_SHELL_COUNT,
+    STEALTH_DETECT_RADIUS, SUPPRESSION_DECAY_PER_SEC, SUPPRESSION_FLAG_THRESHOLD,
+    SUPPRESSION_MOVE_SLOW_MAX, TANK_READY_RACK_MAX, TANK_READY_RACK_REFILL_SEC, UNIT_FLAG_ALIVE,
+    UNIT_FLAG_AUTO_REPAIR, UNIT_FLAG_AUTO_SCRAP, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED,
+    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED,
+    UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED, UNIT_FLAG_SELECTED,
+    UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH, UNIT_FLAG_SUPPRESSED, UNIT_FLAG_WORKING,
 };
 
 /// Quantitative pathing, steering, footprint legality, and continuous motion diagnostics for automated playtesting.
@@ -94,6 +112,20 @@ struct UnitStepOut {
     spawn_tracer: bool,
     reached_goal: bool,
     yielding_to_ally: bool,
+    wall_bypass_side: i8,
+    wall_bypass_ticks: u8,
+    escape_heading: f32,
+    escape_ticks: u8,
+    osc_settle_ticks: u8,
+}
+
+/// Sticky last-seen state of a Civilian Building stored per team for Fog-of-War memory (#27).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastSeenCivState {
+    pub team: u8,
+    pub owner: u8,
+    pub garrison_count: u8,
+    pub ruined: bool,
 }
 
 /// Complete authoritative/client simulation world state.
@@ -127,10 +159,22 @@ pub struct World {
     /// Cumulative mechanics instrumentation counters for tests & 32-player soak assertions.
     pub counters: MechanicsCounters,
     pub camera_bounds: [f32; 4],
+    /// Per-team sticky last-seen Civilian Building state (`[team_idx][building_id]`) for FoW (#27).
+    pub last_seen_civ: Vec<HashMap<u32, LastSeenCivState>>,
+    /// Active off-map Artillery & Smoke Calls (serialized in checkpoints so rewind/reconnect preserve strikes).
+    pub pending_artillery: Vec<PendingArtilleryStrike>,
+    /// Live battlefield smoke clouds blocking FoW sight lines and clamping close-range visibility.
+    pub smoke_clouds: Vec<SmokeCloud>,
 
     unit_step_scratch: Vec<UnitStepOut>,
-    combat_aim_scratch: Vec<Option<(f32, Option<FireAction>)>>,
+    combat_aim_scratch: Vec<Option<PlannedCombat>>,
     prev_pos_scratch: Vec<(f32, f32)>,
+    sep_push_x: Vec<f32>,
+    sep_push_z: Vec<f32>,
+
+    // Per-player tactical under-attack alert throttle timestamps (last tick emitted)
+    last_bldg_alert_tick: [u32; MAX_PLAYERS],
+    last_unit_alert_tick: [u32; MAX_PLAYERS],
 
     // Continuous per-tick motion telemetry counters (resettable via `reset_motion_metrics()`)
     motion_angular_thrash_events: u32,
@@ -167,9 +211,16 @@ impl World {
             fx: WorldFxQueue::default(),
             counters: MechanicsCounters::default(),
             camera_bounds: [0.0, 0.0, w as f32, h as f32],
+            last_seen_civ: vec![HashMap::new(); MAX_TEAMS],
+            pending_artillery: Vec::new(),
+            smoke_clouds: Vec::new(),
             unit_step_scratch: Vec::with_capacity(unit_capacity),
             combat_aim_scratch: Vec::with_capacity(unit_capacity),
             prev_pos_scratch: Vec::with_capacity(unit_capacity),
+            sep_push_x: Vec::with_capacity(unit_capacity),
+            sep_push_z: Vec::with_capacity(unit_capacity),
+            last_bldg_alert_tick: [0; MAX_PLAYERS],
+            last_unit_alert_tick: [0; MAX_PLAYERS],
             motion_angular_thrash_events: 0,
             motion_stutter_ticks: 0,
             motion_chokepoint_crossings: 0,
@@ -228,6 +279,8 @@ impl World {
                 total_scrap_collected: 0,
                 units_killed: 0,
                 units_lost: 0,
+                artillery_cooldown_sec: 0.0,
+                smoke_cooldown_sec: 0.0,
             })
             .collect();
 
@@ -248,6 +301,8 @@ impl World {
                 total_scrap_collected: 0,
                 units_killed: 0,
                 units_lost: 0,
+                artillery_cooldown_sec: 0.0,
+                smoke_cooldown_sec: 0.0,
             };
 
             let slot_in_team = team_slot_counts[tid];
@@ -299,6 +354,7 @@ impl World {
         world.map_metadata = Some(meta);
         world.spatial.rebuild(&world.units, &world.buildings, &world.scrap);
         world.fow.update(&world.terrain, &world.units, &world.buildings);
+        world.update_last_seen_civilian_buildings();
         world.fow.write_to_tile_grid(
             world.local_team_id,
             &mut world.terrain.fow,
@@ -344,6 +400,9 @@ impl World {
         if cp.terrain.bridges.is_empty() && !cp.map_features.bridges.is_empty() {
             cp.terrain.bridges = cp.map_features.bridges.clone();
         }
+        if cp.map_features.junctions.is_empty() && !cp.map_features.roads.is_empty() {
+            cp.map_features.compute_road_junctions();
+        }
         cp.terrain.building_occ = vec![0; cells_n];
         for bi in 0..cp.buildings.len() {
             if (cp.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
@@ -382,15 +441,29 @@ impl World {
             fx: WorldFxQueue::default(),
             counters: cp.counters,
             camera_bounds: cp.camera_bounds,
+            last_seen_civ: if cp.last_seen_civ.len() >= MAX_TEAMS {
+                cp.last_seen_civ
+            } else {
+                let mut v = cp.last_seen_civ;
+                v.resize_with(MAX_TEAMS, HashMap::new);
+                v
+            },
+            pending_artillery: cp.pending_artillery,
+            smoke_clouds: cp.smoke_clouds,
             unit_step_scratch: Vec::with_capacity(cap),
             combat_aim_scratch: Vec::with_capacity(cap),
             prev_pos_scratch: Vec::with_capacity(cap),
+            sep_push_x: Vec::with_capacity(cap),
+            sep_push_z: Vec::with_capacity(cap),
+            last_bldg_alert_tick: [0; MAX_PLAYERS],
+            last_unit_alert_tick: [0; MAX_PLAYERS],
             motion_angular_thrash_events: 0,
             motion_stutter_ticks: 0,
             motion_chokepoint_crossings: 0,
         };
         world.spatial
             .rebuild(&world.units, &world.buildings, &world.scrap);
+        world.update_last_seen_civilian_buildings();
         world.fow.write_to_tile_grid(
             world.local_team_id,
             &mut world.terrain.fow,
@@ -429,13 +502,20 @@ impl World {
         self.spatial
             .rebuild(&self.units, &self.buildings, &self.scrap);
         self.fow
-            .update(&self.terrain, &self.units, &self.buildings);
+            .update_with_smoke(&self.terrain, &self.units, &self.buildings, &self.smoke_clouds);
+        self.update_last_seen_civilian_buildings();
         self.fow.write_to_tile_grid(
             self.local_team_id,
             &mut self.terrain.fow,
             self.terrain.width,
             self.terrain.height,
         );
+    }
+
+    /// Returns a slice of all currently active battlefield smoke clouds (for `rts-server` & ABI snapshots).
+    #[inline]
+    pub fn active_smoke_clouds(&self) -> &[SmokeCloud] {
+        &self.smoke_clouds
     }
 
     /// Computes quantitative pathing, overlap/bunching, jitter, and terrain compliance metrics.
@@ -454,7 +534,7 @@ impl World {
 
         for i in 0..n {
             let fi = self.units.flags[i];
-            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                 continue;
             }
             tel.unit_count += 1;
@@ -507,7 +587,7 @@ impl World {
                     return;
                 }
                 let fj = self.units.flags[j];
-                if (fj & UNIT_FLAG_ALIVE) == 0 || (fj & UNIT_FLAG_GARRISONED) != 0 {
+                if (fj & UNIT_FLAG_ALIVE) == 0 || (fj & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                     return;
                 }
                 let kind_j = UnitKind::from_u8(self.units.kind[j]).unwrap_or(UnitKind::Infantry);
@@ -580,7 +660,7 @@ impl World {
         let mut tort_cnt = 0usize;
         for i in 0..n {
             let fi = self.units.flags[i];
-            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                 continue;
             }
             let arc = self.units.motion_arc_len.get(i).copied().unwrap_or(0.0);
@@ -620,7 +700,80 @@ impl World {
 
     #[inline]
     pub fn is_unit_visible_to_team(&self, unit_idx: usize, viewer_team: u8) -> bool {
-        self.fow.is_unit_visible_to_team(&self.units, unit_idx, viewer_team)
+        let flags = self.units.flags[unit_idx];
+        if (flags & UNIT_FLAG_ALIVE) == 0 {
+            return false;
+        }
+        if self.units.team[unit_idx] == viewer_team
+            || viewer_team == NEUTRAL_ID
+            || self.fow.omniscient_override
+        {
+            return true;
+        }
+        if (flags & UNIT_FLAG_DOCKED) != 0 {
+            return false;
+        }
+        if !self.smoke_clouds.is_empty() {
+            let ux = self.units.pos_x[unit_idx];
+            let uz = self.units.pos_z[unit_idx];
+            if is_pos_in_smoke(&self.smoke_clouds, ux, uz) {
+                let close_r = SMOKE_CLOSE_VISION_RADIUS;
+                let close_r_sq = close_r * close_r;
+                let mut has_close_observer = false;
+                self.spatial.for_each_ground_unit(ux, uz, close_r + 0.5, |oi| {
+                    if has_close_observer
+                        || self.units.team[oi] != viewer_team
+                        || (self.units.flags[oi] & UNIT_FLAG_ALIVE) == 0
+                        || (self.units.flags[oi] & UNIT_FLAG_DOCKED) != 0
+                    {
+                        return;
+                    }
+                    let dx = self.units.pos_x[oi] - ux;
+                    let dz = self.units.pos_z[oi] - uz;
+                    if dx * dx + dz * dz <= close_r_sq {
+                        has_close_observer = true;
+                    }
+                });
+                if !has_close_observer {
+                    self.spatial.for_each_air_unit(ux, uz, close_r + 0.5, |oi| {
+                        if has_close_observer
+                            || self.units.team[oi] != viewer_team
+                            || (self.units.flags[oi] & UNIT_FLAG_ALIVE) == 0
+                            || (self.units.flags[oi] & UNIT_FLAG_DOCKED) != 0
+                        {
+                            return;
+                        }
+                        let dx = self.units.pos_x[oi] - ux;
+                        let dz = self.units.pos_z[oi] - uz;
+                        if dx * dx + dz * dz <= close_r_sq {
+                            has_close_observer = true;
+                        }
+                    });
+                }
+                if !has_close_observer {
+                    self.spatial.for_each_building(ux, uz, close_r + 3.0, |bi| {
+                        if has_close_observer
+                            || self.buildings.team[bi] != viewer_team
+                            || (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+                        {
+                            return;
+                        }
+                        let dx = self.buildings.pos_x[bi] - ux;
+                        let dz = self.buildings.pos_z[bi] - uz;
+                        if dx * dx + dz * dz <= close_r_sq {
+                            has_close_observer = true;
+                        }
+                    });
+                }
+                if !has_close_observer {
+                    return false;
+                }
+                let stealthed = (flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0;
+                return !(stealthed && (flags & UNIT_FLAG_REVEALED) == 0);
+            }
+        }
+        self.fow
+            .is_unit_visible_to_team(&self.units, unit_idx, viewer_team)
     }
 
     #[inline]
@@ -647,9 +800,361 @@ impl World {
         None
     }
 
+    /// Returns the maximum repairable HP cap for building `bldg_idx` when repaired by `team`,
+    /// or `None` if `team` cannot repair this building (dead, enemy, Oil Derrick, ruined, or
+    /// un-garrisoned / enemy-garrisoned Civilian Building).
+    #[inline]
+    pub fn building_repair_cap_for_team(&self, bldg_idx: usize, team: u8) -> Option<f32> {
+        if bldg_idx >= self.buildings.len()
+            || (self.buildings.flags[bldg_idx] & BLDG_FLAG_ALIVE) == 0
+        {
+            return None;
+        }
+        let bkind = BuildingKind::from_u8(self.buildings.kind[bldg_idx])?;
+        if bkind.is_oil_derrick() {
+            return None;
+        }
+        if bkind.is_civilian() {
+            if (self.buildings.flags[bldg_idx] & BLDG_FLAG_RUINED) != 0 {
+                return None;
+            }
+            let (occ_team, _) = self.building_garrison_occupant(bldg_idx)?;
+            if occ_team == team {
+                Some(self.buildings.max_hp[bldg_idx] * ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO)
+            } else {
+                None
+            }
+        } else if self.buildings.team[bldg_idx] == team {
+            Some(self.buildings.max_hp[bldg_idx])
+        } else {
+            None
+        }
+    }
+
+    /// Checks whether `team` can legally place `kind` centered at world `(cx, cz)`, enforcing:
+    /// 1. Open buildable terrain (`river_sdf >= 0.75`, `building_occ == 0`)
+    /// 2. `4`-tile forest clearance (no `TerrainCell::Forest` within 4 tiles Chebyshev of any footprint cell)
+    /// 3. Non-overlap against all alive buildings
+    /// 4. `6`-tile edge-to-edge keep-out gap against all alive same-team production buildings (`Barracks`/`Factory`/`Helipad`).
+    pub fn can_place_building_at_for_team(
+        &self,
+        kind: BuildingKind,
+        cx: f32,
+        cz: f32,
+        team: u8,
+    ) -> bool {
+        if !self
+            .terrain
+            .can_place_building_with_forest_clearance_at(kind, cx, cz)
+        {
+            return false;
+        }
+        let (fp_x, fp_z) = kind.footprint();
+        let hx_a = (fp_x as f32) * 0.5;
+        let hz_a = (fp_z as f32) * 0.5;
+        let enforce_team_keepout = team != NEUTRAL_ID && kind.is_production();
+
+        for bi in 0..self.buildings.len() {
+            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+                continue;
+            }
+            let hx_b = (self.buildings.footprint_x[bi] as f32) * 0.5;
+            let hz_b = (self.buildings.footprint_z[bi] as f32) * 0.5;
+            let gap_x = (cx - self.buildings.pos_x[bi]).abs() - (hx_a + hx_b);
+            let gap_z = (cz - self.buildings.pos_z[bi]).abs() - (hz_a + hz_b);
+            let edge_gap = gap_x.max(gap_z);
+
+            if edge_gap < -0.01 {
+                return false;
+            }
+            if enforce_team_keepout && self.buildings.team[bi] == team {
+                let bkind =
+                    BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
+                if bkind.is_production() && edge_gap < SAME_TEAM_BUILDING_KEEPOUT_TILES - 1e-4 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Integer-grid building placement helper enforcing `4`-tile forest clearance and `6`-tile
+    /// same-team building keep-out (shared by sim, AI bots, and `SimBridge::can_place_building`).
+    #[inline]
+    pub fn can_place_building_for_team(
+        &self,
+        gx: i32,
+        gz: i32,
+        kind: BuildingKind,
+        team: u8,
+    ) -> bool {
+        self.can_place_building_at_for_team(kind, gx as f32, gz as f32, team)
+    }
+
+    /// Returns the sticky last-seen Civilian Building state for `viewer_team` and `building_id` (#27).
+    #[inline]
+    pub fn last_seen_civ_state(&self, viewer_team: u8, building_id: u32) -> Option<LastSeenCivState> {
+        self.last_seen_civ
+            .get(viewer_team as usize)
+            .and_then(|map| map.get(&building_id).copied())
+    }
+
+    /// Updates each team's sticky last-seen Civilian Building memory whenever a Civilian Building
+    /// lies inside that team's live Visible (non-FoW) vision (#27).
+    pub fn update_last_seen_civilian_buildings(&mut self) {
+        let teams_n = (self.team_count as usize).clamp(1, MAX_TEAMS);
+        if self.last_seen_civ.len() < teams_n {
+            self.last_seen_civ.resize_with(teams_n, HashMap::new);
+        }
+        for bi in 0..self.buildings.len() {
+            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+                continue;
+            }
+            let bkind =
+                BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
+            if !bkind.is_civilian() {
+                continue;
+            }
+            let bid = self.buildings.ids[bi];
+            let bx = self.buildings.pos_x[bi];
+            let bz = self.buildings.pos_z[bi];
+            let garr_count = self.buildings.garrison_count[bi];
+            let ruined = (self.buildings.flags[bi] & BLDG_FLAG_RUINED) != 0;
+            let (occ_team, occ_owner) = if garr_count > 0 {
+                self.building_garrison_occupant(bi)
+                    .unwrap_or((self.buildings.team[bi], self.buildings.owner[bi]))
+            } else {
+                (NEUTRAL_ID, NEUTRAL_ID)
+            };
+            let live_state = LastSeenCivState {
+                team: occ_team,
+                owner: occ_owner,
+                garrison_count: garr_count,
+                ruined,
+            };
+            for (t_idx, team_map) in self.last_seen_civ.iter_mut().enumerate().take(teams_n) {
+                let team_id = t_idx as u8;
+                if occ_team == team_id || self.fow.is_live_visible(team_id, bx, bz) {
+                    team_map.insert(bid, live_state);
+                }
+            }
+        }
+    }
+
+    /// Exports every selected local-player unit's full queued order chain as JSON (#9):
+    /// `Array<{ unit_id: number, x: number, z: number, waypoints: Array<{ kind: string, x: number, z: number }> }>`.
+    pub fn selected_order_chains_json(&self, player_id: u8) -> String {
+        #[derive(Serialize)]
+        struct Waypoint {
+            kind: &'static str,
+            x: f32,
+            z: f32,
+        }
+        #[derive(Serialize)]
+        struct Chain {
+            unit_id: u32,
+            x: f32,
+            z: f32,
+            waypoints: Vec<Waypoint>,
+        }
+
+        let viewer_team = if self.demo_mode {
+            NEUTRAL_ID
+        } else {
+            self.player_team(player_id)
+        };
+        let mut chains: Vec<Chain> = Vec::new();
+        for i in 0..self.units.len() {
+            let flags = self.units.flags[i];
+            if (flags & UNIT_FLAG_ALIVE) == 0
+                || (flags & UNIT_FLAG_SELECTED) == 0
+                || (flags & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0
+            {
+                continue;
+            }
+            if !self.demo_mode && self.units.owner[i] != player_id {
+                continue;
+            }
+            if self.units.order_queue[i].is_empty() {
+                continue;
+            }
+            let ux = self.units.pos_x[i];
+            let uz = self.units.pos_z[i];
+            let mut prev_x = ux;
+            let mut prev_z = uz;
+            let mut waypoints: Vec<Waypoint> = Vec::with_capacity(self.units.order_queue[i].len());
+            for &ord in &self.units.order_queue[i] {
+                let resolved: Option<(&'static str, f32, f32)> = match ord {
+                    UnitOrder::Move { x, z } => Some(("move", x, z)),
+                    UnitOrder::FormationSlot { x, z, .. } => Some(("formation", x, z)),
+                    UnitOrder::AttackEntity { target_id } => {
+                        if let Some(ti) = self.units.index_of(target_id) {
+                            if (self.units.flags[ti] & UNIT_FLAG_ALIVE) != 0
+                                && (self.demo_mode || self.is_unit_visible_to_team(ti, viewer_team))
+                            {
+                                Some(("attack", self.units.pos_x[ti], self.units.pos_z[ti]))
+                            } else {
+                                None
+                            }
+                        } else if let Some(bi) = self.buildings.index_of(target_id) {
+                            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
+                                Some(("attack", self.buildings.pos_x[bi], self.buildings.pos_z[bi]))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                    UnitOrder::Fortify { enable } => Some((
+                        if enable { "fortify" } else { "unfortify" },
+                        prev_x,
+                        prev_z,
+                    )),
+                    UnitOrder::Garrison { building_id } => self
+                        .buildings
+                        .index_of(building_id)
+                        .filter(|&bi| (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0)
+                        .map(|bi| ("garrison", self.buildings.pos_x[bi], self.buildings.pos_z[bi])),
+                    UnitOrder::Build { x, z, .. } => Some(("build", x, z)),
+                    UnitOrder::RepairOrAssist { building_id } => self
+                        .buildings
+                        .index_of(building_id)
+                        .filter(|&bi| (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0)
+                        .map(|bi| ("repair", self.buildings.pos_x[bi], self.buildings.pos_z[bi])),
+                    UnitOrder::RepairUnit { unit_id } => self
+                        .units
+                        .index_of(unit_id)
+                        .filter(|&ti| (self.units.flags[ti] & UNIT_FLAG_ALIVE) != 0)
+                        .map(|ti| ("repair_unit", self.units.pos_x[ti], self.units.pos_z[ti])),
+                    UnitOrder::CollectScrap { scrap_id } => self
+                        .scrap
+                        .index_of(scrap_id)
+                        .filter(|&si| (self.scrap.flags[si] & SCRAP_FLAG_ACTIVE) != 0)
+                        .map(|si| ("scrap", self.scrap.pos_x[si], self.scrap.pos_z[si])),
+                    UnitOrder::AreaCollectScrap {
+                        center_x, center_z, ..
+                    } => Some(("scrap", center_x, center_z)),
+                    UnitOrder::HelipadReload { helipad_id } => self
+                        .buildings
+                        .index_of(helipad_id)
+                        .filter(|&bi| (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0)
+                        .map(|bi| ("reload", self.buildings.pos_x[bi], self.buildings.pos_z[bi])),
+                    UnitOrder::RepairAtBuilding { building_id } => self
+                        .buildings
+                        .index_of(building_id)
+                        .filter(|&bi| (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0)
+                        .map(|bi| {
+                            (
+                                "repair_at_building",
+                                self.buildings.pos_x[bi],
+                                self.buildings.pos_z[bi],
+                            )
+                        }),
+                };
+                if let Some((kind, wx, wz)) = resolved {
+                    prev_x = wx;
+                    prev_z = wz;
+                    waypoints.push(Waypoint {
+                        kind,
+                        x: wx,
+                        z: wz,
+                    });
+                }
+            }
+            if !waypoints.is_empty() {
+                chains.push(Chain {
+                    unit_id: self.units.ids[i],
+                    x: ux,
+                    z: uz,
+                    waypoints,
+                });
+            }
+        }
+        serde_json::to_string(&chains).unwrap_or_else(|_| "[]".to_string())
+    }
+
     #[inline]
     pub fn player_state(&self, player_id: u8) -> Option<&PlayerState> {
         self.players.get(player_id as usize)
+    }
+
+    /// Weighted supply currently used by live units owned by `player_id` (Engineer=1, Infantry=1, Tank=3, Heli=4).
+    pub fn player_live_supply(&self, player_id: u8) -> u32 {
+        let mut total = 0u32;
+        for i in 0..self.units.len() {
+            if (self.units.flags[i] & UNIT_FLAG_ALIVE) != 0 && self.units.owner[i] == player_id {
+                let k = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+                total += k.supply_cost();
+            }
+        }
+        total
+    }
+
+    /// Weighted supply currently reserved by queued production items owned by `player_id`.
+    pub fn player_queued_supply(&self, player_id: u8) -> u32 {
+        let mut total = 0u32;
+        for bi in 0..self.buildings.len() {
+            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+                && self.buildings.owner[bi] == player_id
+            {
+                for &k in &self.buildings.queue[bi].items {
+                    total += k.supply_cost();
+                }
+            }
+        }
+        total
+    }
+
+    /// Total weighted supply used by `player_id` (live units + queued production).
+    #[inline]
+    pub fn player_supply_used(&self, player_id: u8) -> u32 {
+        self.player_live_supply(player_id) + self.player_queued_supply(player_id)
+    }
+
+    /// Alias for [`Self::player_supply_used`] reporting weighted supply consistently across HUD & cap checks.
+    #[inline]
+    pub fn player_unit_count(&self, player_id: u8) -> u32 {
+        self.player_supply_used(player_id)
+    }
+
+    /// Weighted supply cap for `player_id`.
+    #[inline]
+    pub fn player_unit_cap(&self, player_id: u8) -> u32 {
+        self.players
+            .get(player_id as usize)
+            .map_or(0, |p| p.unit_cap as u32)
+    }
+
+    /// Synchronizes every player's `PlayerState::unit_count` with exact live + queued weighted supply.
+    pub fn sync_player_supply_counts(&mut self) {
+        let p_len = self.players.len();
+        if p_len == 0 {
+            return;
+        }
+        let mut totals = vec![0u32; p_len];
+        for i in 0..self.units.len() {
+            if (self.units.flags[i] & UNIT_FLAG_ALIVE) != 0 {
+                let o = self.units.owner[i] as usize;
+                if o < p_len {
+                    let k = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+                    totals[o] += k.supply_cost();
+                }
+            }
+        }
+        for bi in 0..self.buildings.len() {
+            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
+                let o = self.buildings.owner[bi] as usize;
+                if o < p_len {
+                    for &k in &self.buildings.queue[bi].items {
+                        totals[o] += k.supply_cost();
+                    }
+                }
+            }
+        }
+        for (pid, &s) in totals.iter().enumerate() {
+            self.players[pid].unit_count = s.min(u16::MAX as u32) as u16;
+        }
     }
 
     #[inline]
@@ -738,7 +1243,7 @@ impl World {
             }
             for i in 0..self.units.len() {
                 let f = self.units.flags[i];
-                if (f & UNIT_FLAG_ALIVE) == 0 || (f & UNIT_FLAG_GARRISONED) != 0 {
+                if (f & UNIT_FLAG_ALIVE) == 0 || (f & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                     continue;
                 }
                 let ok = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
@@ -817,7 +1322,7 @@ impl World {
             }
             for ui in 0..self.units.len() {
                 let f = self.units.flags[ui];
-                if (f & UNIT_FLAG_ALIVE) == 0 || (f & UNIT_FLAG_GARRISONED) != 0 {
+                if (f & UNIT_FLAG_ALIVE) == 0 || (f & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                     continue;
                 }
                 let ok = UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Infantry);
@@ -916,7 +1421,7 @@ impl World {
             phase: ((id % 64) as f32) * 0.1,
         });
         if let Some(ps) = self.players.get_mut(owner as usize) {
-            ps.unit_count = ps.unit_count.saturating_add(1);
+            ps.unit_count = ps.unit_count.saturating_add(kind.supply_cost() as u16);
         }
         id
     }
@@ -941,7 +1446,7 @@ impl World {
         // Push any non-garrisoned ground units standing inside the newly claimed footprint clear
         for ui in 0..self.units.len() {
             let flags = self.units.flags[ui];
-            if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_GARRISONED) != 0 {
+            if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                 continue;
             }
             let uk = UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Infantry);
@@ -1112,6 +1617,9 @@ impl World {
             } => {
                 for uid in unit_ids {
                     if let Some(ui) = self.owned_unit_index(player_id, uid) {
+                        if (self.units.flags[ui] & UNIT_FLAG_DOCKED) != 0 {
+                            self.eject_docked_unit_by_index(ui, false);
+                        }
                         self.units.order_queue[ui].clear();
                         self.units.target_x[ui] = self.units.pos_x[ui];
                         self.units.target_z[ui] = self.units.pos_z[ui];
@@ -1119,6 +1627,11 @@ impl World {
                         self.units.vel_z[ui] = 0.0;
                         self.units.flags[ui] &= !(UNIT_FLAG_MOVING | UNIT_FLAG_WORKING);
                         self.units.has_manual_order[ui] = 1;
+                        self.units.formation_arrived[ui] = 0;
+                        if self.units.kind[ui] == UnitKind::Helicopter as u8 {
+                            self.units.reload_progress[ui] = 0.0;
+                            self.release_helipad_slot_for_heli(uid);
+                        }
                     }
                 }
             }
@@ -1170,6 +1683,12 @@ impl World {
                 let Some(bi) = self.buildings.index_of(building_id) else {
                     return;
                 };
+                let bkind = BuildingKind::from_u8(self.buildings.kind[bi])
+                    .unwrap_or(BuildingKind::CivilianSmall);
+                if matches!(bkind, BuildingKind::Factory | BuildingKind::Helipad) {
+                    self.eject_docked_unit(player_id, building_id);
+                    return;
+                }
                 let bx = self.buildings.pos_x[bi];
                 let bz = self.buildings.pos_z[bi];
                 let occupants = self.buildings.garrison_units[bi].clone();
@@ -1230,6 +1749,18 @@ impl World {
                 building_id,
                 shift_queue,
             } => {
+                // If target entity ID is a friendly Tank unit, dispatch Engineer field tank repair (capped at 50% HP)!
+                if let Some(ti) = self.units.index_of(building_id) {
+                    let my_team = self.player_team(player_id);
+                    if (self.units.flags[ti] & UNIT_FLAG_ALIVE) != 0
+                        && (self.units.flags[ti] & UNIT_FLAG_DOCKED) == 0
+                        && self.units.kind[ti] == UnitKind::Tank as u8
+                        && self.units.team[ti] == my_team
+                    {
+                        self.order_repair_unit(player_id, &engineer_ids, building_id, shift_queue);
+                        return;
+                    }
+                }
                 for uid in engineer_ids {
                     if let Some(ui) = self.owned_unit_index(player_id, uid) {
                         if self.units.kind[ui] == UnitKind::Engineer as u8 {
@@ -1305,31 +1836,7 @@ impl World {
                 helipad_id,
                 shift_queue,
             } => {
-                let team = self.player_team(player_id);
-                for uid in heli_ids {
-                    if let Some(ui) = self.owned_unit_index(player_id, uid) {
-                        if self.units.kind[ui] != UnitKind::Helicopter as u8 {
-                            continue;
-                        }
-                        let pad_id = if helipad_id != 0 {
-                            helipad_id
-                        } else {
-                            self.find_nearest_friendly_helipad(
-                                team,
-                                self.units.pos_x[ui],
-                                self.units.pos_z[ui],
-                            )
-                            .unwrap_or(0)
-                        };
-                        if pad_id != 0 {
-                            self.push_unit_order(
-                                ui,
-                                UnitOrder::HelipadReload { helipad_id: pad_id },
-                                shift_queue,
-                            );
-                        }
-                    }
-                }
+                self.order_repair_at_building(player_id, &heli_ids, helipad_id, shift_queue);
             }
             PlayerCommand::QueueUnit {
                 player_id,
@@ -1350,14 +1857,16 @@ impl World {
                     return;
                 }
                 let cost = kind.credit_cost() as f32;
+                let supply_used = self.player_supply_used(player_id);
                 let Some(ps) = self.players.get_mut(player_id as usize) else {
                     return;
                 };
-                if ps.credits < cost {
+                if ps.credits < cost || supply_used + kind.supply_cost() > ps.unit_cap as u32 {
                     return;
                 }
-                // Upfront payment (DESIGN.md Section 3)
+                // Upfront payment + weighted supply reservation (DESIGN.md Section 3)
                 ps.credits -= cost;
+                ps.unit_count = (supply_used + kind.supply_cost()).min(u16::MAX as u32) as u16;
                 self.buildings.queue[bi].items.push(kind);
                 self.buildings.flags[bi] |= BLDG_FLAG_PRODUCING;
             }
@@ -1384,6 +1893,8 @@ impl World {
                         ps.credits += refund;
                     }
                     self.buildings.hp[bi] = 0.0;
+                    self.buildings.flags[bi] &= !BLDG_FLAG_ALIVE;
+                    self.sync_player_supply_counts();
                     return;
                 }
                 if slot < self.buildings.queue[bi].items.len() {
@@ -1394,9 +1905,10 @@ impl World {
                     if self.buildings.queue[bi].items.is_empty() {
                         self.buildings.flags[bi] &= !BLDG_FLAG_PRODUCING;
                     }
-                    // 100% refund on canceled queued unit (DESIGN.md Section 3)
+                    // 100% refund & supply release on canceled queued unit (DESIGN.md Section 3)
                     if let Some(ps) = self.players.get_mut(player_id as usize) {
                         ps.credits += removed.credit_cost() as f32;
+                        ps.unit_count = ps.unit_count.saturating_sub(removed.supply_cost() as u16);
                     }
                 }
             }
@@ -1414,6 +1926,453 @@ impl World {
                             z.clamp(2.5, self.terrain.height as f32 - 2.5);
                     }
                 }
+            }
+        }
+    }
+
+    /// Toggles or explicitly sets Hold-Fire / Ambush mode (`UNIT_FLAG_HOLD_FIRE`) on owned Infantry.
+    ///
+    /// When `enable` is `None`, uses group-sync toggle: if any targeted Infantry has Hold-Fire OFF,
+    /// enables Hold-Fire for all targeted Infantry; otherwise disables it for all.
+    pub fn set_hold_fire(&mut self, player_id: u8, unit_ids: &[u32], enable: Option<bool>) {
+        let mut inf_indices = Vec::new();
+        for &uid in unit_ids {
+            if let Some(ui) = self.owned_unit_index(player_id, uid) {
+                if self.units.kind[ui] == UnitKind::Infantry as u8 {
+                    inf_indices.push(ui);
+                }
+            }
+        }
+        if inf_indices.is_empty() {
+            return;
+        }
+        let desired = enable.unwrap_or_else(|| {
+            inf_indices
+                .iter()
+                .any(|&ui| (self.units.flags[ui] & UNIT_FLAG_HOLD_FIRE) == 0)
+        });
+        for ui in inf_indices {
+            if desired {
+                self.units.flags[ui] |= UNIT_FLAG_HOLD_FIRE;
+            } else {
+                self.units.flags[ui] &= !UNIT_FLAG_HOLD_FIRE;
+            }
+        }
+    }
+
+    /// Orders owned Engineers to field-repair a friendly damaged Tank (up to `50%` of Tank `max_hp`).
+    pub fn order_repair_unit(
+        &mut self,
+        player_id: u8,
+        engineer_ids: &[u32],
+        target_unit_id: u32,
+        shift_queue: bool,
+    ) {
+        let Some(ti) = self.units.index_of(target_unit_id) else {
+            return;
+        };
+        let my_team = self.player_team(player_id);
+        if (self.units.flags[ti] & UNIT_FLAG_ALIVE) == 0
+            || (self.units.flags[ti] & UNIT_FLAG_DOCKED) != 0
+            || self.units.kind[ti] != UnitKind::Tank as u8
+            || self.units.team[ti] != my_team
+        {
+            return;
+        }
+        for &uid in engineer_ids {
+            if let Some(ui) = self.owned_unit_index(player_id, uid) {
+                if self.units.kind[ui] == UnitKind::Engineer as u8 {
+                    self.push_unit_order(
+                        ui,
+                        UnitOrder::RepairUnit {
+                            unit_id: target_unit_id,
+                        },
+                        shift_queue,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Orders owned Tanks to dock inside a friendly completed Factory for 100% HP repair, and/or
+    /// owned Helicopters to dock inside a friendly completed Helipad for reload + 100% HP repair.
+    /// When `building_id == 0`, auto-assigns each unit needing service to the nearest free matching building.
+    pub fn order_repair_at_building(
+        &mut self,
+        player_id: u8,
+        unit_ids: &[u32],
+        building_id: u32,
+        shift_queue: bool,
+    ) {
+        let team = self.player_team(player_id);
+        let explicit_bkind = if building_id != 0 {
+            self.buildings.index_of(building_id).and_then(|bi| {
+                if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+                    && (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) == 0
+                    && self.buildings.team[bi] == team
+                {
+                    BuildingKind::from_u8(self.buildings.kind[bi])
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+
+        let mut assigned_pads: Vec<u32> = Vec::new();
+        let mut assigned_factories: Vec<u32> = Vec::new();
+        for &uid in unit_ids {
+            let Some(ui) = self.owned_unit_index(player_id, uid) else {
+                continue;
+            };
+            let uk = UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Infantry);
+            match uk {
+                UnitKind::Helicopter => {
+                    if building_id != 0 && explicit_bkind != Some(BuildingKind::Helipad) {
+                        continue;
+                    }
+                    let needs_service = self.units.rocket_count[ui] < HELI_MAX_ROCKETS
+                        || self.units.hp[ui] < self.units.max_hp[ui] - 0.5;
+                    // For auto-assign (`building_id == 0`, hotkey `R`), skip helicopters that
+                    // already have BOTH full rockets AND full HP so they never clog pads.
+                    if building_id == 0 && !needs_service {
+                        continue;
+                    }
+                    let pad_id = if building_id != 0 {
+                        building_id
+                    } else {
+                        self.find_nearest_friendly_helipad(
+                            team,
+                            self.units.pos_x[ui],
+                            self.units.pos_z[ui],
+                            &assigned_pads,
+                        )
+                        .unwrap_or(0)
+                    };
+                    if pad_id != 0 {
+                        assigned_pads.push(pad_id);
+                        self.push_unit_order(
+                            ui,
+                            UnitOrder::HelipadReload { helipad_id: pad_id },
+                            shift_queue,
+                        );
+                    }
+                }
+                UnitKind::Tank => {
+                    if building_id != 0 && explicit_bkind != Some(BuildingKind::Factory) {
+                        continue;
+                    }
+                    let needs_repair = self.units.hp[ui] < self.units.max_hp[ui] - 0.5;
+                    if building_id == 0 && !needs_repair {
+                        continue;
+                    }
+                    let fac_id = if building_id != 0 {
+                        building_id
+                    } else {
+                        self.find_nearest_friendly_factory(
+                            team,
+                            self.units.pos_x[ui],
+                            self.units.pos_z[ui],
+                            &assigned_factories,
+                        )
+                        .unwrap_or(0)
+                    };
+                    if fac_id != 0 {
+                        assigned_factories.push(fac_id);
+                        self.push_unit_order(
+                            ui,
+                            UnitOrder::RepairAtBuilding {
+                                building_id: fac_id,
+                            },
+                            shift_queue,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Immediately ejects any unit currently docked inside `building_id` (Factory or Helipad) at its
+    /// current HP and releases the service slot. Returns `true` if a unit was ejected.
+    pub fn eject_docked_unit(&mut self, player_id: u8, building_id: u32) -> bool {
+        let Some(bi) = self.buildings.index_of(building_id) else {
+            return false;
+        };
+        let slot_uid = self.buildings.reloading_heli_id[bi];
+        if slot_uid == 0 {
+            return false;
+        }
+        let Some(ui) = self.units.index_of(slot_uid) else {
+            self.buildings.reloading_heli_id[bi] = 0;
+            self.buildings.flags[bi] &= !(BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT);
+            return false;
+        };
+        if !self.demo_mode
+            && self.buildings.owner[bi] != player_id
+            && self.units.owner[ui] != player_id
+        {
+            return false;
+        }
+        self.eject_docked_unit_internal(ui, bi, false);
+        true
+    }
+
+    /// Authoritative Artillery Call ($1,000, 60s per-player cooldown, requires Explored/Visible FoW).
+    ///
+    /// Deducts credits & starts cooldown immediately, emits `ArtilleryFlareEvent` (`sub_kind = 0`,
+    /// `warning_sec = 15.0`, visible to calling team unconditionally and to any other team with live
+    /// `FowState::Visible` vision at the target), and queues a `PendingArtilleryStrike` that drops
+    /// `6` heavy shells spaced every `0.5s`, with the 1st shell impacting at exact `15.0s` (`300` ticks).
+    pub fn call_artillery(&mut self, player_id: u8, target_x: f32, target_z: f32) -> bool {
+        self.call_barrage_internal(player_id, target_x, target_z, false)
+    }
+
+    /// Authoritative Smoke Barrage Call ($500, 30s per-player cooldown, requires Explored/Visible FoW).
+    ///
+    /// Deducts credits & starts cooldown immediately, emits `ArtilleryFlareEvent` (`sub_kind = 1`,
+    /// `warning_sec = 6.0`, visible to calling team + live-vision observers), and queues a
+    /// `PendingArtilleryStrike` (`is_smoke = true`) that drops `4` zero-damage `SmokeShell` canisters
+    /// spaced every `0.5s` with identical Visible/Shroud scatter, 1st impact at exact `6.0s` (`120` ticks).
+    pub fn call_smoke(&mut self, player_id: u8, target_x: f32, target_z: f32) -> bool {
+        self.call_barrage_internal(player_id, target_x, target_z, true)
+    }
+
+    fn call_barrage_internal(
+        &mut self,
+        player_id: u8,
+        target_x: f32,
+        target_z: f32,
+        is_smoke: bool,
+    ) -> bool {
+        if !target_x.is_finite() || !target_z.is_finite() {
+            return false;
+        }
+        let map_w = self.terrain.width as f32;
+        let map_h = self.terrain.height as f32;
+        if target_x < 0.0 || target_x > map_w || target_z < 0.0 || target_z > map_h {
+            return false;
+        }
+        let tx = target_x.clamp(1.0, (map_w - 1.0).max(1.0));
+        let tz = target_z.clamp(1.0, (map_h - 1.0).max(1.0));
+
+        let (cost, cooldown_sec, total_delay_sec, shell_count) = if is_smoke {
+            (
+                SMOKE_COST,
+                SMOKE_COOLDOWN_SEC,
+                SMOKE_IMPACT_DELAY_SEC,
+                SMOKE_SHELL_COUNT,
+            )
+        } else {
+            (
+                ARTILLERY_COST,
+                ARTILLERY_COOLDOWN_SEC,
+                ARTILLERY_WARNING_SEC,
+                ARTILLERY_SHELL_COUNT,
+            )
+        };
+
+        let Some(ps) = self.players.get(player_id as usize) else {
+            return false;
+        };
+        let cur_cd = if is_smoke {
+            ps.smoke_cooldown_sec
+        } else {
+            ps.artillery_cooldown_sec
+        };
+        if ps.credits < cost || cur_cd > 0.0 {
+            return false;
+        }
+        let team_id = ps.team_id;
+        let fow_state = self.fow.state_at(team_id, tx, tz);
+        // Strictly reject Unexplored (0) cells; allow Shroud (1) and Visible (2)
+        if fow_state == FowState::Unexplored {
+            return false;
+        }
+
+        // Deduct cost upfront & arm per-player cooldown
+        let ps_mut = &mut self.players[player_id as usize];
+        ps_mut.credits -= cost;
+        if is_smoke {
+            ps_mut.smoke_cooldown_sec = cooldown_sec;
+        } else {
+            ps_mut.artillery_cooldown_sec = cooldown_sec;
+        }
+
+        let was_visible = fow_state == FowState::Visible;
+        let seed = ((self.tick as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            ^ ((player_id as u64) << 48)
+            ^ ((tx.to_bits() as u64) << 16)
+            ^ (tz.to_bits() as u64)
+            ^ ((self.pending_artillery.len() as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9))
+            ^ (if is_smoke { 0x94D0_49BB_1331_11EB } else { 0 });
+        let mut rng = Rng::new(seed);
+
+        let bias_ang = rng.range_f32(0.0, TAU);
+        let bias_r = if was_visible {
+            rng.range_f32(0.0, 2.25)
+        } else {
+            rng.range_f32(9.0, 18.0)
+        };
+        let aim_center_x = (tx + bias_ang.cos() * bias_r).clamp(1.0, (map_w - 1.0).max(1.0));
+        let aim_center_z = (tz + bias_ang.sin() * bias_r).clamp(1.0, (map_h - 1.0).max(1.0));
+        // Pre-spawn wait = total call-to-first-impact minus 0.75s (15-tick) shell descent flight
+        // -> Artillery: (15.0 - 0.75) * 20 = 285 ticks wait, spawns tick 286, impacts tick 300 (15.0s)
+        // -> Smoke:     (6.0  - 0.75) * 20 = 105 ticks wait, spawns tick 106, impacts tick 120 (6.0s)
+        let pre_spawn_ticks =
+            ((total_delay_sec - ARTILLERY_FLIGHT_SEC).max(0.0) * (SIM_TICK_HZ as f32)).round()
+                as u16;
+
+        self.pending_artillery.push(PendingArtilleryStrike {
+            player_id,
+            team_id,
+            target_x: tx,
+            target_z: tz,
+            aim_center_x,
+            aim_center_z,
+            was_visible,
+            warning_ticks_remaining: pre_spawn_ticks,
+            shells_remaining: shell_count,
+            next_shell_ticks: 0,
+            rng_seed: rng.next_u64(),
+            is_smoke,
+            flare_emitted: false,
+        });
+
+        let ground_y = self.terrain.sample_height(tx, tz);
+        self.fx.artillery_flares.push(ArtilleryFlareEvent {
+            pos: [tx, ground_y, tz],
+            scatter_radius: if was_visible {
+                ARTILLERY_VISIBLE_SCATTER_RADIUS
+            } else {
+                ARTILLERY_SHROUD_SCATTER_RADIUS
+            },
+            warning_sec: total_delay_sec,
+            was_visible,
+            team: team_id,
+            player_id,
+            is_smoke,
+        });
+        true
+    }
+
+    /// Advances active `PendingArtilleryStrike` warning timers and spawns descending
+    /// `ProjectileKind::ArtilleryShell` / `ProjectileKind::SmokeShell` ordnance deterministically.
+    fn step_pending_artillery(&mut self) {
+        if self.pending_artillery.is_empty() {
+            return;
+        }
+        let max_x = (self.terrain.width as f32 - 1.0).max(1.0);
+        let max_z = (self.terrain.height as f32 - 1.0).max(1.0);
+
+        let mut idx = 0usize;
+        while idx < self.pending_artillery.len() {
+            // Emit the ArtilleryFlare FX on the first tick after call_artillery()/call_smoke() so that
+            // `world.step()`'s start-of-tick `self.fx.clear()` never erases flares queued
+            // by command-ring / network commands applied just before `world.step()`.
+            if !self.pending_artillery[idx].flare_emitted {
+                self.pending_artillery[idx].flare_emitted = true;
+                let s = &self.pending_artillery[idx];
+                let ground_y = self.terrain.sample_height(s.target_x, s.target_z);
+                self.fx.artillery_flares.push(ArtilleryFlareEvent {
+                    pos: [s.target_x, ground_y, s.target_z],
+                    scatter_radius: if s.was_visible {
+                        ARTILLERY_VISIBLE_SCATTER_RADIUS
+                    } else {
+                        ARTILLERY_SHROUD_SCATTER_RADIUS
+                    },
+                    warning_sec: if s.is_smoke {
+                        SMOKE_IMPACT_DELAY_SEC
+                    } else {
+                        ARTILLERY_WARNING_SEC
+                    },
+                    was_visible: s.was_visible,
+                    team: s.team_id,
+                    player_id: s.player_id,
+                    is_smoke: s.is_smoke,
+                });
+            }
+            let strike = &mut self.pending_artillery[idx];
+            if strike.warning_ticks_remaining > 0 {
+                strike.warning_ticks_remaining -= 1;
+                idx += 1;
+                continue;
+            }
+            if strike.next_shell_ticks > 0 {
+                strike.next_shell_ticks -= 1;
+                idx += 1;
+                continue;
+            }
+            if strike.shells_remaining > 0 {
+                let mut rng = Rng::new(strike.rng_seed);
+                // Deterministic Box-Muller 2D Gaussian radial scatter clamped to max scatter radius
+                let sigma = if strike.was_visible { 4.8_f32 } else { 15.75_f32 };
+                let max_r = if strike.was_visible {
+                    ARTILLERY_VISIBLE_SCATTER_RADIUS
+                } else {
+                    ARTILLERY_SHROUD_SCATTER_RADIUS
+                };
+                let u1 = rng.next_f32().clamp(1e-6, 1.0);
+                let u2 = rng.next_f32();
+                let r = ((-2.0 * u1.ln()).sqrt() * sigma).min(max_r);
+                let theta = u2 * TAU;
+                let impact_x = (strike.aim_center_x + theta.cos() * r).clamp(1.0, max_x);
+                let impact_z = (strike.aim_center_z + theta.sin() * r).clamp(1.0, max_z);
+                let impact_y = self.terrain.sample_height(impact_x, impact_z);
+
+                // Steep descent from y = impact_y + 60.0 with slight horizontal drift (~8 tiles)
+                // over exact 0.75 s (15 ticks) flight time straight into each impact point
+                let drift_ang = if strike.team_id == 1 {
+                    std::f32::consts::PI
+                } else {
+                    0.0_f32
+                } + rng.range_f32(-0.22, 0.22);
+                let drift_dist = 8.0_f32;
+                let spawn_x = (impact_x - drift_ang.cos() * drift_dist).clamp(0.5, max_x);
+                let spawn_z = (impact_z - drift_ang.sin() * drift_dist).clamp(0.5, max_z);
+                let spawn_y = impact_y + 60.0;
+                let flight_t = ARTILLERY_FLIGHT_SEC;
+
+                let (kind, damage, splash_radius) = if strike.is_smoke {
+                    (ProjectileKind::SmokeShell, 0.0, SMOKE_CLOUD_RADIUS)
+                } else {
+                    (
+                        ProjectileKind::ArtilleryShell,
+                        ARTILLERY_CORE_DAMAGE,
+                        ARTILLERY_SPLASH_RADIUS,
+                    )
+                };
+
+                self.projectiles.spawn_ordnance(ProjectileSpawn {
+                    x: spawn_x,
+                    y: spawn_y,
+                    z: spawn_z,
+                    vx: (impact_x - spawn_x) / flight_t,
+                    vy: (impact_y - spawn_y - 0.01) / flight_t,
+                    vz: (impact_z - spawn_z) / flight_t,
+                    kind,
+                    team: strike.team_id,
+                    owner: strike.player_id,
+                    source_id: 0,
+                    damage,
+                    splash_radius,
+                    siege_mult: 1.0,
+                    hits_air: false,
+                    max_age_sec: flight_t + 0.25,
+                });
+
+                strike.rng_seed = rng.next_u64();
+                strike.shells_remaining -= 1;
+                if strike.shells_remaining > 0 {
+                    strike.next_shell_ticks = ARTILLERY_SHELL_INTERVAL_TICKS.saturating_sub(1);
+                }
+            }
+
+            if self.pending_artillery[idx].shells_remaining == 0 {
+                self.pending_artillery.remove(idx);
+            } else {
+                idx += 1;
             }
         }
     }
@@ -1439,11 +2398,69 @@ impl World {
 
     fn push_unit_order(&mut self, ui: usize, order: UnitOrder, shift_queue: bool) {
         if !shift_queue {
+            let same_dock_order = match (self.units.order_queue[ui].front(), order) {
+                (
+                    Some(UnitOrder::HelipadReload { helipad_id: prev }),
+                    UnitOrder::HelipadReload { helipad_id: next },
+                ) => *prev == next,
+                (
+                    Some(UnitOrder::RepairAtBuilding { building_id: prev }),
+                    UnitOrder::RepairAtBuilding { building_id: next },
+                ) => *prev == next,
+                _ => false,
+            };
+            if !same_dock_order {
+                if (self.units.flags[ui] & UNIT_FLAG_DOCKED) != 0 {
+                    self.eject_docked_unit_by_index(ui, false);
+                }
+                if self.units.kind[ui] == UnitKind::Helicopter as u8 {
+                    self.units.reload_progress[ui] = 0.0;
+                    let uid = self.units.ids[ui];
+                    self.release_helipad_slot_for_heli(uid);
+                }
+            }
+            // Helicopter retreat nose-lock release: if player issues an explicit Move/Formation
+            // order strictly > 90° (with 5° margin so exact 90° sideways strafing stays nose-locked)
+            // away from current combat target/facing, immediately release nose-lock so the
+            // Helicopter turns forward and flees at full 10.5 speed!
+            if self.units.kind[ui] == UnitKind::Helicopter as u8 {
+                const RETREAT_ORDER_RAD: f32 = FRAC_PI_2 + 0.09; // ~95°
+                match order {
+                    UnitOrder::Move { x, z } | UnitOrder::FormationSlot { x, z, .. } => {
+                        let dx = x - self.units.pos_x[ui];
+                        let dz = z - self.units.pos_z[ui];
+                        if dx * dx + dz * dz > 2.25 {
+                            let move_ang = dz.atan2(dx);
+                            let ref_aim = if self.units.no_target_ticks[ui] < 12 {
+                                self.units.last_combat_aim[ui]
+                            } else {
+                                self.units.hull_heading[ui]
+                            };
+                            if wrap_angle(move_ang - ref_aim).abs() > RETREAT_ORDER_RAD {
+                                self.units.heli_retreat_mode[ui] = 1;
+                                self.units.no_target_ticks[ui] =
+                                    self.units.no_target_ticks[ui].max(12);
+                            } else {
+                                self.units.heli_retreat_mode[ui] = 0;
+                            }
+                        } else {
+                            self.units.heli_retreat_mode[ui] = 0;
+                        }
+                    }
+                    _ => {
+                        self.units.heli_retreat_mode[ui] = 0;
+                    }
+                }
+            }
             self.units.order_queue[ui].clear();
+            self.units.formation_arrived[ui] = 0;
         }
         self.units.order_queue[ui].push_back(order);
         self.units.has_manual_order[ui] = 1;
         self.units.stuck_ticks[ui] = 0;
+        self.units.osc_ticks[ui] = 0;
+        self.units.escape_ticks[ui] = 0;
+        self.units.osc_settle_ticks[ui] = 0;
         self.units.progress_anchor_x[ui] = self.units.pos_x[ui];
         self.units.progress_anchor_z[ui] = self.units.pos_z[ui];
         if !shift_queue {
@@ -1599,8 +2616,227 @@ impl World {
         selected
     }
 
-    fn find_nearest_friendly_helipad(&self, team: u8, x: f32, z: f32) -> Option<u32> {
-        let mut best: Option<(f32, u32)> = None;
+    /// Maximum horizontal distance (tiles) from a Helipad center within which a Helicopter can
+    /// dock and reload/repair.
+    const HELIPAD_DOCK_RADIUS: f32 = 4.2;
+
+    /// Returns `true` iff building `bi` is an alive completed Helipad or Factory whose single
+    /// service slot (`reloading_heli_id[bi]`) is STILL actively held by a valid same-team unit
+    /// needing service (`Helipad`: Helicopter needing rockets OR HP; `Factory`: Tank needing HP).
+    fn is_building_service_slot_occupied(&self, bi: usize) -> bool {
+        if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+            || (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0
+        {
+            return false;
+        }
+        let bkind = BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
+        let cur_id = self.buildings.reloading_heli_id[bi];
+        if cur_id == 0 {
+            return false;
+        }
+        let Some(ui) = self.units.index_of(cur_id) else {
+            return false;
+        };
+        if (self.units.flags[ui] & UNIT_FLAG_ALIVE) == 0
+            || self.units.team[ui] != self.buildings.team[bi]
+        {
+            return false;
+        }
+        let bid = self.buildings.ids[bi];
+        let docked_here =
+            (self.units.flags[ui] & UNIT_FLAG_DOCKED) != 0 && self.units.docked_building_id[ui] == bid;
+
+        match bkind {
+            BuildingKind::Helipad => {
+                if self.units.kind[ui] != UnitKind::Helicopter as u8 {
+                    return false;
+                }
+                let needs_service = self.units.rocket_count[ui] < HELI_MAX_ROCKETS
+                    || self.units.hp[ui] < self.units.max_hp[ui] - 0.5;
+                if !needs_service {
+                    return false;
+                }
+                let has_matching_order = matches!(
+                    self.units.order_queue[ui].front(),
+                    Some(UnitOrder::HelipadReload { helipad_id }) if *helipad_id == bid
+                ) || matches!(
+                    self.units.order_queue[ui].front(),
+                    Some(UnitOrder::RepairAtBuilding { building_id }) if *building_id == bid
+                );
+                if !has_matching_order {
+                    return false;
+                }
+                if docked_here {
+                    return true;
+                }
+                let d_sq = (self.buildings.pos_x[bi] - self.units.pos_x[ui]).powi(2)
+                    + (self.buildings.pos_z[bi] - self.units.pos_z[ui]).powi(2);
+                d_sq <= Self::HELIPAD_DOCK_RADIUS * Self::HELIPAD_DOCK_RADIUS
+            }
+            BuildingKind::Factory => {
+                if self.units.kind[ui] != UnitKind::Tank as u8 {
+                    return false;
+                }
+                if self.units.hp[ui] >= self.units.max_hp[ui] - 0.5 {
+                    return false;
+                }
+                let has_matching_order = matches!(
+                    self.units.order_queue[ui].front(),
+                    Some(UnitOrder::RepairAtBuilding { building_id }) if *building_id == bid
+                );
+                has_matching_order && docked_here
+            }
+            _ => false,
+        }
+    }
+
+    /// Backwards-compatible alias for Helipad slot occupancy check.
+    #[inline]
+    fn is_helipad_actively_occupied(&self, bi: usize) -> bool {
+        self.is_building_service_slot_occupied(bi)
+    }
+
+    /// Clears any building service occupancy slot currently referencing `unit_id`.
+    fn release_helipad_slot_for_heli(&mut self, unit_id: u32) {
+        if unit_id == 0 {
+            return;
+        }
+        for bi in 0..self.buildings.len() {
+            if self.buildings.reloading_heli_id[bi] == unit_id {
+                self.buildings.reloading_heli_id[bi] = 0;
+                self.buildings.flags[bi] &= !(BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT);
+            }
+        }
+    }
+
+    /// Ejects docked unit `ui` from whatever Factory/Helipad it is currently docked inside.
+    fn eject_docked_unit_by_index(&mut self, ui: usize, move_to_rally: bool) {
+        let bid = self.units.docked_building_id[ui];
+        if let Some(bi) = self.buildings.index_of(bid) {
+            self.eject_docked_unit_internal(ui, bi, move_to_rally);
+        } else {
+            let uid = self.units.ids[ui];
+            self.units.flags[ui] &= !UNIT_FLAG_DOCKED;
+            self.units.docked_building_id[ui] = 0;
+            self.units.reload_progress[ui] = 0.0;
+            self.release_helipad_slot_for_heli(uid);
+        }
+    }
+
+    /// Places docked unit `ui` outside building `bi`'s front door at its current HP,
+    /// releases `bi`'s service slot, and optionally moves toward `bi`'s rally point.
+    fn eject_docked_unit_internal(&mut self, ui: usize, bi: usize, move_to_rally: bool) {
+        let uid = self.units.ids[ui];
+        let bid = self.buildings.ids[bi];
+        let uk = UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Tank);
+        let uteam = self.units.team[ui];
+        let bkind = BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Factory);
+        let bteam = self.buildings.team[bi];
+        let bx = self.buildings.pos_x[bi];
+        let bz = self.buildings.pos_z[bi];
+        let rx = self.buildings.queue[bi].rally_x;
+        let rz = self.buildings.queue[bi].rally_z;
+
+        let (sx, sz, door_heading) =
+            self.find_building_door_spawn(bkind, bteam, bx, bz, uk, uteam);
+        let ground_y = self.terrain.sample_height(sx, sz);
+        let sy = if uk.is_air() {
+            ground_y.max(0.0) + HELI_HOVER_ALTITUDE
+        } else {
+            ground_y
+        };
+        let rally_dist_sq = (rx - sx).powi(2) + (rz - sz).powi(2);
+        let heading = if move_to_rally && rally_dist_sq > 4.0 {
+            (rz - sz).atan2(rx - sx)
+        } else {
+            door_heading
+        };
+
+        self.units.pos_x[ui] = sx;
+        self.units.pos_y[ui] = sy;
+        self.units.pos_z[ui] = sz;
+        self.units.target_x[ui] = sx;
+        self.units.target_z[ui] = sz;
+        self.units.vel_x[ui] = 0.0;
+        self.units.vel_z[ui] = 0.0;
+        self.units.hull_heading[ui] = heading;
+        self.units.turret_heading[ui] = heading;
+        self.units.flags[ui] &= !(UNIT_FLAG_DOCKED | UNIT_FLAG_MOVING | UNIT_FLAG_WORKING);
+        self.units.docked_building_id[ui] = 0;
+        self.units.reload_progress[ui] = 0.0;
+
+        if self.buildings.reloading_heli_id[bi] == uid {
+            self.buildings.reloading_heli_id[bi] = 0;
+        }
+        self.buildings.flags[bi] &= !(BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT);
+
+        if matches!(
+            self.units.order_queue[ui].front(),
+            Some(UnitOrder::RepairAtBuilding { building_id }) if *building_id == bid
+        ) || matches!(
+            self.units.order_queue[ui].front(),
+            Some(UnitOrder::HelipadReload { helipad_id }) if *helipad_id == bid
+        ) {
+            self.units.order_queue[ui].pop_front();
+        }
+
+        if move_to_rally && self.units.order_queue[ui].is_empty() && rally_dist_sq > 4.0 {
+            let (gx, gz) = if uk.is_air() {
+                (rx, rz)
+            } else {
+                self.terrain.find_nearest_footprint_passable(
+                    uk,
+                    rx,
+                    rz,
+                    uk.footprint_clearance_margin(),
+                    6,
+                )
+            };
+            self.units.order_queue[ui].push_back(UnitOrder::Move { x: gx, z: gz });
+        }
+    }
+
+    fn find_nearest_friendly_factory(
+        &self,
+        team: u8,
+        x: f32,
+        z: f32,
+        already_assigned: &[u32],
+    ) -> Option<u32> {
+        let mut best_free: Option<(f32, u32)> = None;
+        let mut best_any: Option<(f32, u32)> = None;
+        for bi in 0..self.buildings.len() {
+            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+                || (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0
+                || self.buildings.team[bi] != team
+                || self.buildings.kind[bi] != BuildingKind::Factory as u8
+            {
+                continue;
+            }
+            let fid = self.buildings.ids[bi];
+            let d_sq =
+                (self.buildings.pos_x[bi] - x).powi(2) + (self.buildings.pos_z[bi] - z).powi(2);
+            if best_any.is_none_or(|b| d_sq < b.0) {
+                best_any = Some((d_sq, fid));
+            }
+            let free =
+                !self.is_building_service_slot_occupied(bi) && !already_assigned.contains(&fid);
+            if free && best_free.is_none_or(|b| d_sq < b.0) {
+                best_free = Some((d_sq, fid));
+            }
+        }
+        best_free.or(best_any).map(|b| b.1)
+    }
+
+    fn find_nearest_friendly_helipad(
+        &self,
+        team: u8,
+        x: f32,
+        z: f32,
+        already_assigned: &[u32],
+    ) -> Option<u32> {
+        let mut best_free: Option<(f32, u32)> = None;
+        let mut best_any: Option<(f32, u32)> = None;
         for bi in 0..self.buildings.len() {
             if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
                 || (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0
@@ -1609,12 +2845,18 @@ impl World {
             {
                 continue;
             }
-            let d_sq = (self.buildings.pos_x[bi] - x).powi(2) + (self.buildings.pos_z[bi] - z).powi(2);
-            if best.is_none_or(|b| d_sq < b.0) {
-                best = Some((d_sq, self.buildings.ids[bi]));
+            let pid = self.buildings.ids[bi];
+            let d_sq =
+                (self.buildings.pos_x[bi] - x).powi(2) + (self.buildings.pos_z[bi] - z).powi(2);
+            if best_any.is_none_or(|b| d_sq < b.0) {
+                best_any = Some((d_sq, pid));
+            }
+            let free = !self.is_helipad_actively_occupied(bi) && !already_assigned.contains(&pid);
+            if free && best_free.is_none_or(|b| d_sq < b.0) {
+                best_free = Some((d_sq, pid));
             }
         }
-        best.map(|b| b.1)
+        best_free.or(best_any).map(|b| b.1)
     }
 
     fn selected_unit_ids(&self, player_id: u8) -> Vec<u32> {
@@ -1670,7 +2912,7 @@ impl World {
                 if let Some(ui) = self.units.index_of(cmd.target_entity_id) {
                     let flags = self.units.flags[ui];
                     if (flags & UNIT_FLAG_ALIVE) != 0
-                        && (flags & UNIT_FLAG_GARRISONED) == 0
+                        && (flags & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) == 0
                         && (self.demo_mode || self.units.owner[ui] == player_id)
                     {
                         if subtractive {
@@ -1738,7 +2980,7 @@ impl World {
                 let subtractive = (cmd.flags & CMD_FLAG_SUBTRACTIVE) != 0;
 
                 for i in 0..self.units.len() {
-                    if (self.units.flags[i] & UNIT_FLAG_GARRISONED) != 0 {
+                    if (self.units.flags[i] & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                         continue;
                     }
                     let own_ok = self.demo_mode || self.units.owner[i] == player_id;
@@ -1987,7 +3229,56 @@ impl World {
                 let packed = cmd.target_entity_id;
                 let players = ((packed & 0xFF) as u8).max(2);
                 let teams = (((packed >> 8) & 0xFF) as u8).max(2);
-                *self = World::new_match(MatchConfig::symmetric(seed, players, teams));
+                let cfg = if cmd.arg0 >= 64.0 && cmd.arg1 >= 64.0 {
+                    MatchConfig::symmetric_sized(
+                        seed,
+                        players,
+                        teams,
+                        cmd.arg0.round() as u32,
+                        cmd.arg1.round() as u32,
+                    )
+                } else {
+                    MatchConfig::symmetric(seed, players, teams)
+                };
+                *self = World::new_match(cfg);
+            }
+            CommandType::HoldFire => {
+                let explicit_enable = match cmd.param0 {
+                    1 => Some(true),
+                    2 => Some(false),
+                    _ => None,
+                };
+                let mut unit_ids = self.selected_unit_ids(player_id);
+                // If no field units are selected and a garrisoned Civilian Building is selected,
+                // apply Hold-Fire cleanly to owned garrisoned Infantry inside it!
+                if unit_ids.is_empty() && self.selected_building_id != 0 {
+                    if let Some(bi) = self.buildings.index_of(self.selected_building_id) {
+                        unit_ids = self.buildings.garrison_units[bi].clone();
+                    }
+                }
+                self.set_hold_fire(player_id, &unit_ids, explicit_enable);
+            }
+            CommandType::RepairUnit => {
+                let engineer_ids = self.selected_unit_ids(player_id);
+                self.order_repair_unit(player_id, &engineer_ids, cmd.target_entity_id, shift);
+            }
+            CommandType::RepairAtBuilding => {
+                let unit_ids = self.selected_unit_ids(player_id);
+                self.order_repair_at_building(player_id, &unit_ids, cmd.target_entity_id, shift);
+            }
+            CommandType::EjectDocked => {
+                let bid = if cmd.target_entity_id != 0 {
+                    cmd.target_entity_id
+                } else {
+                    self.selected_building_id
+                };
+                self.eject_docked_unit(player_id, bid);
+            }
+            CommandType::ArtilleryCall => {
+                self.call_artillery(player_id, cmd.arg0, cmd.arg1);
+            }
+            CommandType::SmokeCall => {
+                self.call_smoke(player_id, cmd.arg0, cmd.arg1);
             }
         }
     }
@@ -2164,6 +3455,7 @@ impl World {
             &self.terrain,
             &self.spatial,
             &self.flow_fields,
+            &self.fow,
             self.tick,
             &mut self.unit_step_scratch,
         );
@@ -2189,8 +3481,27 @@ impl World {
             self.units.hull_heading[i] = out.hull_heading;
             self.units.turret_heading[i] = out.turret_heading;
             self.units.flags[i] = out.flags;
+            self.units.wall_bypass_side[i] = out.wall_bypass_side;
+            self.units.wall_bypass_ticks[i] = out.wall_bypass_ticks;
+            self.units.escape_heading[i] = out.escape_heading;
+            self.units.escape_ticks[i] = out.escape_ticks;
+            self.units.osc_settle_ticks[i] = out.osc_settle_ticks;
             self.units.weapon_cd[i] = (self.units.weapon_cd[i] - dt).max(0.0);
             self.units.secondary_cd[i] = (self.units.secondary_cd[i] - dt).max(0.0);
+
+            // Smooth suppression hold & decay (1.0 -> 0.0 over 4.5 s after 0.5 s hold)
+            if self.units.suppression_hold_sec[i] > 0.0 {
+                self.units.suppression_hold_sec[i] =
+                    (self.units.suppression_hold_sec[i] - dt).max(0.0);
+            } else if self.units.suppression[i] > 0.0 {
+                self.units.suppression[i] =
+                    (self.units.suppression[i] - SUPPRESSION_DECAY_PER_SEC * dt).max(0.0);
+            }
+            if self.units.suppression[i] >= SUPPRESSION_FLAG_THRESHOLD {
+                self.units.flags[i] |= UNIT_FLAG_SUPPRESSED;
+            } else {
+                self.units.flags[i] &= !UNIT_FLAG_SUPPRESSED;
+            }
 
             if out.reached_goal
                 && matches!(
@@ -2198,8 +3509,19 @@ impl World {
                     Some(UnitOrder::Move { .. } | UnitOrder::FormationSlot { .. })
                 )
             {
+                let was_formation = matches!(
+                    self.units.order_queue[i].front(),
+                    Some(UnitOrder::FormationSlot { .. })
+                );
                 self.units.order_queue[i].pop_front();
                 self.units.stuck_ticks[i] = 0;
+                self.units.osc_ticks[i] = 0;
+                self.units.escape_ticks[i] = 0;
+                self.units.osc_settle_ticks[i] = 0;
+                self.units.heli_retreat_mode[i] = 0;
+                if was_formation {
+                    self.units.formation_arrived[i] = 1;
+                }
             }
         }
 
@@ -2207,24 +3529,187 @@ impl World {
         self.resolve_iterative_separation(4);
         // 3c. Multi-point footprint clearance relaxation (guarantees 0 water/cliff/forest/building overhangs)
         self.resolve_footprint_clearance();
+        // 3c2. Update per-unit stationary timer (`stationary_sec`: resets whenever speed > 0.25 or fortifying;
+        //      unfortified ground Infantry unlock Bazookas once stationary_sec >= 3.0 s)
+        for i in 0..self.units.len() {
+            let fi = self.units.flags[i];
+            let spd_sq = self.units.vel_x[i] * self.units.vel_x[i]
+                + self.units.vel_z[i] * self.units.vel_z[i];
+            if spd_sq > 0.25 * 0.25 || (fi & UNIT_FLAG_FORTIFYING) != 0 {
+                self.units.stationary_sec[i] = 0.0;
+            } else if (fi & UNIT_FLAG_ALIVE) != 0
+                && (fi & UNIT_FLAG_DOCKED) == 0
+                && (fi & UNIT_FLAG_MOVING) == 0
+            {
+                self.units.stationary_sec[i] = (self.units.stationary_sec[i] + dt).min(60.0);
+            }
+        }
         // 3d. Continuous per-tick motion telemetry (tortuosity, angular thrash > 110° in 0.5s, stutter, bridge crossings)
         self.record_motion_telemetry();
+
+        // 3e. Systematic per-unit anti-vibration reversal & pinch-cancellation detector (runs post-separation
+        //     and post-footprint-clearance so steering <-> separation <-> building-pushout fights are caught
+        //     within 1-2 ticks and resolved via Smart Pinch Escape or clean zero-jitter settling!).
+        for i in 0..self.units.len() {
+            let fi = self.units.flags[i];
+            if (fi & UNIT_FLAG_ALIVE) == 0
+                || (fi & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED | UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0
+            {
+                self.units.osc_ticks[i] = 0;
+                self.units.prev_disp_x[i] = 0.0;
+                self.units.prev_disp_z[i] = 0.0;
+                continue;
+            }
+            let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+            if kind.is_air() {
+                continue;
+            }
+            let front_ord = self.units.order_queue[i].front().copied();
+            let active_move = matches!(
+                front_ord,
+                Some(
+                    UnitOrder::Move { .. }
+                        | UnitOrder::FormationSlot { .. }
+                        | UnitOrder::AttackEntity { .. }
+                        | UnitOrder::Build { .. }
+                        | UnitOrder::RepairOrAssist { .. }
+                        | UnitOrder::CollectScrap { .. }
+                        | UnitOrder::Garrison { .. }
+                        | UnitOrder::RepairUnit { .. }
+                        | UnitOrder::RepairAtBuilding { .. }
+                )
+            );
+            let yielding = self
+                .unit_step_scratch
+                .get(i)
+                .is_some_and(|o| o.yielding_to_ally);
+            if !active_move || yielding || (fi & UNIT_FLAG_WORKING) != 0 {
+                self.units.osc_ticks[i] = self.units.osc_ticks[i].saturating_sub(1);
+                if !active_move {
+                    self.units.prev_disp_x[i] = 0.0;
+                    self.units.prev_disp_z[i] = 0.0;
+                }
+                continue;
+            }
+
+            let (px0, pz0) = self
+                .prev_pos_scratch
+                .get(i)
+                .copied()
+                .unwrap_or((self.units.pos_x[i], self.units.pos_z[i]));
+            let adx = self.units.pos_x[i] - px0;
+            let adz = self.units.pos_z[i] - pz0;
+            let act_len = (adx * adx + adz * adz).sqrt();
+            let pdx = self.units.prev_disp_x[i];
+            let pdz = self.units.prev_disp_z[i];
+            let prev_len = (pdx * pdx + pdz * pdz).sqrt();
+            let cmd_vx = self.units.vel_x[i];
+            let cmd_vz = self.units.vel_z[i];
+            let cmd_step = (cmd_vx * cmd_vx + cmd_vz * cmd_vz).sqrt() * dt;
+
+            let reversed = act_len > 0.015
+                && prev_len > 0.015
+                && (adx * pdx + adz * pdz) < -0.35 * act_len * prev_len;
+            let pinched_back = cmd_step > 0.05
+                && (act_len < cmd_step * 0.25 || (adx * cmd_vx + adz * cmd_vz) < -0.005);
+
+            if reversed {
+                self.units.osc_ticks[i] = self.units.osc_ticks[i].saturating_add(3).min(30);
+            } else if pinched_back {
+                self.units.osc_ticks[i] = self.units.osc_ticks[i].saturating_add(2).min(30);
+            } else if act_len > 0.03
+                && (prev_len <= 0.015 || (adx * pdx + adz * pdz) > 0.40 * act_len * prev_len)
+            {
+                self.units.osc_ticks[i] = self.units.osc_ticks[i].saturating_sub(1);
+            }
+
+            if act_len > 0.01 {
+                self.units.prev_disp_x[i] = adx;
+                self.units.prev_disp_z[i] = adz;
+            }
+        }
 
         // Track movement progress / stuck detection after separation settles
         if self.tick.is_multiple_of(5) {
             for i in 0..self.units.len() {
+                let front_ord = self.units.order_queue[i].front().copied();
                 let active_move = matches!(
-                    self.units.order_queue[i].front(),
-                    Some(UnitOrder::Move { .. } | UnitOrder::FormationSlot { .. })
+                    front_ord,
+                    Some(
+                        UnitOrder::Move { .. }
+                            | UnitOrder::FormationSlot { .. }
+                            | UnitOrder::AttackEntity { .. }
+                            | UnitOrder::Build { .. }
+                            | UnitOrder::RepairOrAssist { .. }
+                            | UnitOrder::CollectScrap { .. }
+                            | UnitOrder::Garrison { .. }
+                            | UnitOrder::RepairUnit { .. }
+                            | UnitOrder::RepairAtBuilding { .. }
+                    )
                 );
-                let actively_fighting =
-                    self.units.weapon_cd[i] > 0.0 || self.units.secondary_cd[i] > 0.0;
+                let min_far_sq = if let Some(UnitOrder::AttackEntity { target_id }) = front_ord {
+                    let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+                    let stop_r = match kind {
+                        UnitKind::Tank => {
+                            let my_team = self.units.team[i];
+                            let target_vis = self
+                                .units
+                                .index_of(target_id)
+                                .is_some_and(|ti| self.fow.is_unit_visible_to_team(&self.units, ti, my_team))
+                                || self.buildings.index_of(target_id).is_some_and(|bi| {
+                                    self.fow.is_live_visible(
+                                        my_team,
+                                        self.buildings.pos_x[bi],
+                                        self.buildings.pos_z[bi],
+                                    )
+                                });
+                            if target_vis { 52.0_f32 } else { 27.0_f32 }
+                        }
+                        UnitKind::Helicopter => 14.0_f32,
+                        UnitKind::Infantry => {
+                            let is_baz_target = self.buildings.index_of(target_id).is_some()
+                                || self.units.index_of(target_id).is_some_and(|ti| {
+                                    matches!(
+                                        UnitKind::from_u8(self.units.kind[ti]),
+                                        Some(UnitKind::Tank | UnitKind::Helicopter)
+                                    )
+                                });
+                            if is_baz_target {
+                                22.5_f32
+                            } else {
+                                12.5_f32
+                            }
+                        }
+                        UnitKind::Engineer => 2.5_f32,
+                    };
+                    (stop_r + 1.5) * (stop_r + 1.5)
+                } else if matches!(
+                    front_ord,
+                    Some(
+                        UnitOrder::Build { .. }
+                            | UnitOrder::RepairOrAssist { .. }
+                            | UnitOrder::CollectScrap { .. }
+                            | UnitOrder::Garrison { .. }
+                            | UnitOrder::RepairUnit { .. }
+                            | UnitOrder::RepairAtBuilding { .. }
+                    )
+                ) {
+                    3.2 * 3.2
+                } else {
+                    20.25_f32
+                };
+                // Only AttackEntity stops to fight in range; Move/FormationSlot are fire-while-moving
+                // so Tank cannon reload cooldowns must NEVER blind stuck detection (tick-75298 fix!).
+                let actively_fighting = matches!(front_ord, Some(UnitOrder::AttackEntity { .. }))
+                    && (self.units.weapon_cd[i] > 0.0 || self.units.secondary_cd[i] > 0.0);
+                let actively_working = (self.units.flags[i] & UNIT_FLAG_WORKING) != 0;
                 let yielding = self
                     .unit_step_scratch
                     .get(i)
                     .is_some_and(|o| o.yielding_to_ally);
                 if active_move
                     && !actively_fighting
+                    && !actively_working
                     && !yielding
                     && (self.units.flags[i] & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) == 0
                 {
@@ -2232,7 +3717,7 @@ impl World {
                     let dz = self.units.pos_z[i] - self.units.progress_anchor_z[i];
                     let gx = self.units.target_x[i] - self.units.pos_x[i];
                     let gz = self.units.target_z[i] - self.units.pos_z[i];
-                    if dx * dx + dz * dz < 0.09 && gx * gx + gz * gz > 20.25 {
+                    if dx * dx + dz * dz < 0.09 && gx * gx + gz * gz > min_far_sq {
                         self.units.stuck_ticks[i] = self.units.stuck_ticks[i].saturating_add(5);
                     } else {
                         self.units.stuck_ticks[i] = 0;
@@ -2266,6 +3751,27 @@ impl World {
         // 6. Parallel target acquisition -> batched swept-ray & ordnance -> splash & cleanup
         self.step_combat();
 
+        // 6b. Tank internal 4-shell ready-rack refill while not firing (`weapon_cd <= 0.0`)
+        for i in 0..self.units.len() {
+            if (self.units.flags[i] & UNIT_FLAG_ALIVE) != 0
+                && self.units.kind[i] == UnitKind::Tank as u8
+                && self.units.weapon_cd[i] <= 0.0
+                && self.units.ready_rack[i] < TANK_READY_RACK_MAX
+            {
+                self.units.ready_rack_refill_sec[i] += dt;
+                while self.units.ready_rack_refill_sec[i] + 1e-4 >= TANK_READY_RACK_REFILL_SEC
+                    && self.units.ready_rack[i] < TANK_READY_RACK_MAX
+                {
+                    self.units.ready_rack_refill_sec[i] =
+                        (self.units.ready_rack_refill_sec[i] - TANK_READY_RACK_REFILL_SEC).max(0.0);
+                    self.units.ready_rack[i] += 1;
+                }
+                if self.units.ready_rack[i] >= TANK_READY_RACK_MAX {
+                    self.units.ready_rack_refill_sec[i] = 0.0;
+                }
+            }
+        }
+
         // 7. Economy, production queues, Engineer auto-respawn, victory check
         self.step_economy_production_victory(dt);
 
@@ -2292,18 +3798,19 @@ impl World {
         let max_z = self.terrain.height as f32 - 2.0;
         let sim_time = (self.tick as f32) * SIM_TICK_DT;
 
-        let mut push_x = vec![0.0_f32; n];
-        let mut push_z = vec![0.0_f32; n];
+        self.sep_push_x.resize(n, 0.0);
+        self.sep_push_z.resize(n, 0.0);
 
         for _iter in 0..iterations {
-            self.spatial
-                .rebuild(&self.units, &self.buildings, &self.scrap);
-            push_x.fill(0.0);
-            push_z.fill(0.0);
+            self.spatial.rebuild_units_only(&self.units);
+            self.sep_push_x.fill(0.0);
+            self.sep_push_z.fill(0.0);
+            let push_x = &mut self.sep_push_x;
+            let push_z = &mut self.sep_push_z;
 
             for i in 0..n {
                 let fi = self.units.flags[i];
-                if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+                if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                     continue;
                 }
                 let kind_i = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
@@ -2314,6 +3821,7 @@ impl World {
                 let i_fort = (fi & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
                 let i_moving = (fi & UNIT_FLAG_MOVING) != 0;
                 let i_reloading = i_air && self.units.reload_progress[i] > 0.0;
+                let i_immovable = i_fort || i_reloading;
 
                 let query_r = (ri + 1.35) * 1.52;
                 let mut resolve_pair = |j: usize| {
@@ -2321,14 +3829,19 @@ impl World {
                         return;
                     }
                     let fj = self.units.flags[j];
-                    if (fj & UNIT_FLAG_ALIVE) == 0 || (fj & UNIT_FLAG_GARRISONED) != 0 {
+                    if (fj & UNIT_FLAG_ALIVE) == 0 || (fj & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
+                        return;
+                    }
+                    let j_fort = (fj & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
+                    let j_reloading = i_air && self.units.reload_progress[j] > 0.0;
+                    let j_immovable = j_fort || j_reloading;
+                    // Fast skip for fortified-vs-fortified pairs (huge speedup in 120-unit entrenched blobs!)
+                    if i_immovable && j_immovable {
                         return;
                     }
                     let kind_j = UnitKind::from_u8(self.units.kind[j]).unwrap_or(UnitKind::Infantry);
                     let rj = kind_j.radius();
-                    let j_fort = (fj & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
                     let j_moving = (fj & UNIT_FLAG_MOVING) != 0;
-                    let j_reloading = i_air && self.units.reload_progress[j] > 0.0;
                     let same_team = self.units.team[i] == self.units.team[j];
 
                     // Preserve Tank Crush: do NOT push a moving Tank away from unfortified enemy Infantry/Engineer!
@@ -2424,9 +3937,10 @@ impl World {
             }
 
             // Apply clamped displacements strictly respecting terrain & building passability
+            let mut any_moved = false;
             for i in 0..n {
-                let mut dx = push_x[i];
-                let mut dz = push_z[i];
+                let mut dx = self.sep_push_x[i];
+                let mut dz = self.sep_push_z[i];
                 let mag_sq = dx * dx + dz * dz;
                 if mag_sq < 1e-7 {
                     continue;
@@ -2458,6 +3972,7 @@ impl World {
                 {
                     self.units.pos_x[i] = nx;
                     self.units.pos_z[i] = nz;
+                    any_moved = true;
                 } else if is_unit_footprint_fully_clear(
                     &self.terrain,
                     &self.buildings,
@@ -2468,6 +3983,7 @@ impl World {
                     margin,
                 ) {
                     self.units.pos_x[i] = nx;
+                    any_moved = true;
                 } else if is_unit_footprint_fully_clear(
                     &self.terrain,
                     &self.buildings,
@@ -2478,6 +3994,7 @@ impl World {
                     margin,
                 ) {
                     self.units.pos_z[i] = nz;
+                    any_moved = true;
                 } else {
                     // Half-step along displacement if full step grazed a bank or wall
                     let hx = (ox + dx * 0.5).clamp(min_b, max_x);
@@ -2493,15 +4010,19 @@ impl World {
                     ) {
                         self.units.pos_x[i] = hx;
                         self.units.pos_z[i] = hz;
+                        any_moved = true;
                     }
                 }
+            }
+            if !any_moved {
+                break;
             }
         }
 
         // Refresh Y elevation / hover altitude after final separation pass
         for i in 0..n {
             let fi = self.units.flags[i];
-            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                 continue;
             }
             let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
@@ -2524,7 +4045,7 @@ impl World {
 
         for i in 0..n {
             let fi = self.units.flags[i];
-            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                 continue;
             }
             let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
@@ -2603,7 +4124,7 @@ impl World {
         let n = self.units.len().min(self.prev_pos_scratch.len());
         for i in 0..n {
             let fi = self.units.flags[i];
-            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & UNIT_FLAG_GARRISONED) != 0 {
+            if (fi & UNIT_FLAG_ALIVE) == 0 || (fi & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                 continue;
             }
             let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
@@ -2624,10 +4145,10 @@ impl World {
             let immobile = (fi & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
 
             // 2. Angular thrash detection: hull heading reversal > 110° within 0.5 s (10 ticks)
-            //    (skip Infantry actively locking hull facing onto combat targets).
-            let inf_aim_locked = self.units.kind[i] == UnitKind::Infantry as u8
+            //    (skip Infantry & Helicopters actively locking hull facing onto combat targets).
+            let combat_aim_locked = matches!(kind, UnitKind::Infantry | UnitKind::Helicopter)
                 && self.units.no_target_ticks[i] < 12;
-            if active_move && !immobile && !inf_aim_locked && (fi & UNIT_FLAG_MOVING) != 0 {
+            if active_move && !immobile && !combat_aim_locked && (fi & UNIT_FLAG_MOVING) != 0 {
                 let hull = self.units.hull_heading[i];
                 let hist_len = self.units.heading_hist_len[i] as usize;
                 let mut thrashed = false;
@@ -2706,7 +4227,7 @@ impl World {
 
         for i in 0..self.units.len() {
             if (self.units.flags[i] & UNIT_FLAG_ALIVE) == 0
-                || (self.units.flags[i] & UNIT_FLAG_GARRISONED) != 0
+                || (self.units.flags[i] & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0
             {
                 continue;
             }
@@ -2719,26 +4240,63 @@ impl World {
                 let pz = self.units.pos_z[i];
 
                 if self.units.auto_repair[i] != 0 {
-                    let mut best_bldg: Option<(f32, u32)> = None;
+                    // Priority 1: damaged/under-construction friendly production buildings
+                    // Priority 2: damaged friendly-garrisoned Civilian Buildings (< 2/3 HP)
+                    let mut best_prod_bldg: Option<(f32, u32)> = None;
+                    let mut best_civ_bldg: Option<(f32, u32)> = None;
                     self.spatial.for_each_building(px, pz, 26.0, |bi| {
-                        if self.buildings.team[bi] != team
-                            || (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
-                        {
+                        let Some(cap_hp) = self.building_repair_cap_for_team(bi, team) else {
                             return;
-                        }
-                        let needs_work = (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION)
-                            != 0
-                            || self.buildings.hp[bi] < self.buildings.max_hp[bi] - 1.0;
+                        };
+                        let bkind = BuildingKind::from_u8(self.buildings.kind[bi])
+                            .unwrap_or(BuildingKind::Barracks);
+                        let under_const =
+                            (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0;
+                        let needs_work = if bkind.is_civilian() {
+                            self.buildings.hp[bi] < cap_hp - 0.5
+                        } else {
+                            under_const || self.buildings.hp[bi] < cap_hp - 1.0
+                        };
                         if needs_work {
                             let d_sq = (self.buildings.pos_x[bi] - px).powi(2)
                                 + (self.buildings.pos_z[bi] - pz).powi(2);
-                            if best_bldg.is_none_or(|b| d_sq < b.0) {
-                                best_bldg = Some((d_sq, self.buildings.ids[bi]));
+                            if bkind.is_civilian() {
+                                if best_civ_bldg.is_none_or(|b| d_sq < b.0) {
+                                    best_civ_bldg = Some((d_sq, self.buildings.ids[bi]));
+                                }
+                            } else if best_prod_bldg.is_none_or(|b| d_sq < b.0) {
+                                best_prod_bldg = Some((d_sq, self.buildings.ids[bi]));
                             }
                         }
                     });
-                    if let Some((_, bid)) = best_bldg {
+                    if let Some((_, bid)) = best_prod_bldg.or(best_civ_bldg) {
                         self.units.order_queue[i].push_back(UnitOrder::RepairOrAssist { building_id: bid });
+                    } else {
+                        // Priority 3: nearby damaged friendly Tanks (< 50% HP)
+                        let mut best_tank: Option<(f32, u32)> = None;
+                        self.spatial.for_each_ground_unit(px, pz, 26.0, |ti| {
+                            if ti == i || self.units.team[ti] != team {
+                                return;
+                            }
+                            let tf = self.units.flags[ti];
+                            if (tf & UNIT_FLAG_ALIVE) == 0
+                                || (tf & UNIT_FLAG_DOCKED) != 0
+                                || self.units.kind[ti] != UnitKind::Tank as u8
+                            {
+                                return;
+                            }
+                            let cap_hp = self.units.max_hp[ti] * ENGINEER_TANK_REPAIR_HP_CAP_RATIO;
+                            if self.units.hp[ti] < cap_hp - 0.5 {
+                                let d_sq = (self.units.pos_x[ti] - px).powi(2)
+                                    + (self.units.pos_z[ti] - pz).powi(2);
+                                if best_tank.is_none_or(|b| d_sq < b.0) {
+                                    best_tank = Some((d_sq, self.units.ids[ti]));
+                                }
+                            }
+                        });
+                        if let Some((_, tid)) = best_tank {
+                            self.units.order_queue[i].push_back(UnitOrder::RepairUnit { unit_id: tid });
+                        }
                     }
                 }
 
@@ -2775,9 +4333,20 @@ impl World {
                 UnitOrder::Build { x, z, .. } => Some((x, z)),
                 UnitOrder::AttackEntity { target_id } => {
                     if let Some(ti) = self.units.index_of(target_id) {
-                        Some((self.units.pos_x[ti], self.units.pos_z[ti]))
+                        let tf = self.units.flags[ti];
+                        if (tf & UNIT_FLAG_ALIVE) != 0 && (tf & UNIT_FLAG_DOCKED) == 0 {
+                            Some((self.units.pos_x[ti], self.units.pos_z[ti]))
+                        } else {
+                            self.units.order_queue[i].pop_front();
+                            None
+                        }
                     } else if let Some(bi) = self.buildings.index_of(target_id) {
-                        Some((self.buildings.pos_x[bi], self.buildings.pos_z[bi]))
+                        if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
+                            Some((self.buildings.pos_x[bi], self.buildings.pos_z[bi]))
+                        } else {
+                            self.units.order_queue[i].pop_front();
+                            None
+                        }
                     } else {
                         self.units.order_queue[i].pop_front();
                         None
@@ -2810,11 +4379,17 @@ impl World {
                             }
                         }
                         let full = self.buildings.garrison_units[bi].len() >= cap;
+                        let enter_r = (self.buildings.footprint_x[bi]
+                            .max(self.buildings.footprint_z[bi])
+                            as f32)
+                            * 0.5
+                            + 3.0;
+                        let probe_r = enter_r + 2.0;
                         let known_blocked = !alive
                             || !bkind.is_civilian()
                             || (friendly_inside && full)
                             || (enemy_inside && enemy_revealed)
-                            || (d_sq <= 6.5 * 6.5 && (full || enemy_inside));
+                            || (d_sq <= probe_r * probe_r && (full || enemy_inside));
                         if known_blocked {
                             self.units.order_queue[i].pop_front();
                             self.units.flags[i] &= !UNIT_FLAG_MOVING;
@@ -2832,7 +4407,74 @@ impl World {
                 }
                 UnitOrder::RepairOrAssist { building_id } => {
                     if let Some(bi) = self.buildings.index_of(building_id) {
-                        Some((self.buildings.pos_x[bi], self.buildings.pos_z[bi]))
+                        let bkind = BuildingKind::from_u8(self.buildings.kind[bi])
+                            .unwrap_or(BuildingKind::Barracks);
+                        let my_team = self.units.team[i];
+                        let alive = (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0;
+                        let valid = if !alive {
+                            false
+                        } else if bkind.is_oil_derrick() {
+                            self.buildings.team[bi] != my_team
+                        } else if let Some(cap_hp) = self.building_repair_cap_for_team(bi, my_team) {
+                            if bkind.is_civilian() {
+                                self.buildings.hp[bi] < cap_hp - 0.05
+                            } else {
+                                true
+                            }
+                        } else {
+                            false
+                        };
+                        if valid {
+                            Some((self.buildings.pos_x[bi], self.buildings.pos_z[bi]))
+                        } else {
+                            self.units.order_queue[i].pop_front();
+                            None
+                        }
+                    } else {
+                        self.units.order_queue[i].pop_front();
+                        None
+                    }
+                }
+                UnitOrder::RepairUnit { unit_id } => {
+                    if let Some(ti) = self.units.index_of(unit_id) {
+                        let tf = self.units.flags[ti];
+                        let cap_hp = self.units.max_hp[ti] * ENGINEER_TANK_REPAIR_HP_CAP_RATIO;
+                        if (tf & UNIT_FLAG_ALIVE) != 0
+                            && (tf & UNIT_FLAG_DOCKED) == 0
+                            && self.units.kind[ti] == UnitKind::Tank as u8
+                            && self.units.team[ti] == self.units.team[i]
+                            && self.units.hp[ti] < cap_hp - 0.05
+                        {
+                            Some((self.units.pos_x[ti], self.units.pos_z[ti]))
+                        } else {
+                            self.units.order_queue[i].pop_front();
+                            None
+                        }
+                    } else {
+                        self.units.order_queue[i].pop_front();
+                        None
+                    }
+                }
+                UnitOrder::RepairAtBuilding { building_id } => {
+                    if let Some(bi) = self.buildings.index_of(building_id) {
+                        let bkind = BuildingKind::from_u8(self.buildings.kind[bi])
+                            .unwrap_or(BuildingKind::Factory);
+                        let valid_bldg = (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+                            && (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) == 0
+                            && self.buildings.team[bi] == self.units.team[i];
+                        if !valid_bldg {
+                            self.units.order_queue[i].pop_front();
+                            None
+                        } else if bkind == BuildingKind::Factory {
+                            let door_dir = if self.buildings.team[bi] == 1 { -1.0_f32 } else { 1.0_f32 };
+                            let dx = (self.buildings.pos_x[bi] + door_dir * 4.35)
+                                .clamp(2.5, self.terrain.width as f32 - 2.5);
+                            let dz = self.buildings.pos_z[bi]
+                                .clamp(2.5, self.terrain.height as f32 - 2.5);
+                            Some((dx, dz))
+                        } else {
+                            Some((self.buildings.pos_x[bi], self.buildings.pos_z[bi]))
+                        }
                     } else {
                         self.units.order_queue[i].pop_front();
                         None
@@ -2904,17 +4546,35 @@ impl World {
     }
 
     fn step_unit_mechanics(&mut self, dt: f32) {
-        // Reset per-tick engineer work counters and helipad flags
+        // Reset per-tick engineer work counters and building service flags
         self.buildings.engineers_working.fill(0);
-        for f in &mut self.buildings.flags {
-            *f &= !BLDG_FLAG_RELOADING_HELI;
+        for bi in 0..self.buildings.len() {
+            self.buildings.flags[bi] &= !(BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT);
+            // Reclaim any leaked Factory/Helipad slot whose previous occupant moved away, cancelled
+            // its service order, finished repair/reload, or died (prevents permanent lockouts!).
+            let slot_uid = self.buildings.reloading_heli_id[bi];
+            if slot_uid != 0 && !self.is_building_service_slot_occupied(bi) {
+                let bid = self.buildings.ids[bi];
+                if let Some(ui) = self.units.index_of(slot_uid) {
+                    if (self.units.flags[ui] & UNIT_FLAG_DOCKED) != 0
+                        && self.units.docked_building_id[ui] == bid
+                    {
+                        self.eject_docked_unit_internal(ui, bi, false);
+                    }
+                }
+                self.buildings.reloading_heli_id[bi] = 0;
+            }
         }
         for f in &mut self.scrap.flags {
             *f &= !SCRAP_FLAG_SALVAGING;
         }
-        // Per-building cooperative Oil Derrick capture tallies: (eng_count[team], last_owner[team])
-        let mut derrick_caps: Vec<([u8; MAX_TEAMS], [u8; MAX_TEAMS])> =
-            vec![([0u8; MAX_TEAMS], [0u8; MAX_TEAMS]); self.buildings.len()];
+        // Per-building cooperative Oil Derrick capture tallies: (eng_count[team], last_owner[team], owner_mask[team])
+        let mut derrick_caps: Vec<([u8; MAX_TEAMS], [u8; MAX_TEAMS], [u32; MAX_TEAMS])> =
+            vec![([0u8; MAX_TEAMS], [0u8; MAX_TEAMS], [0u32; MAX_TEAMS]); self.buildings.len()];
+        // Per-building repairing Engineer owner IDs (for continuous 18% credit cost deduction)
+        let mut bldg_repair_owners: Vec<Vec<u8>> = vec![Vec::new(); self.buildings.len()];
+        // Per-Tank field repairing Engineer owner IDs (for cooperative 28 HP/s repair capped at 50% HP)
+        let mut tank_repair_owners: Vec<(usize, Vec<u8>)> = Vec::new();
 
         let mut i = 0;
         while i < self.units.len() {
@@ -2925,7 +4585,81 @@ impl World {
             self.units.flags[i] &= !UNIT_FLAG_WORKING;
             let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
 
-            // 1. Infantry Fortify transition timer
+            // Clear stale Helicopter reload progress whenever not actively holding a dock/reload order
+            if kind == UnitKind::Helicopter
+                && !matches!(
+                    self.units.order_queue[i].front(),
+                    Some(UnitOrder::HelipadReload { .. } | UnitOrder::RepairAtBuilding { .. })
+                )
+            {
+                self.units.reload_progress[i] = 0.0;
+            }
+
+            // Belt-and-suspenders supply & visibility invariant (tick-131697 audit):
+            // 1. If a unit is marked DOCKED without a valid alive building actively holding its slot
+            //    and matching dock order, eject it immediately so no unit is ever invisibly stuck!
+            if (self.units.flags[i] & UNIT_FLAG_DOCKED) != 0 {
+                let uid = self.units.ids[i];
+                let bid = self.units.docked_building_id[i];
+                let has_dock_ord = matches!(
+                    self.units.order_queue[i].front(),
+                    Some(UnitOrder::HelipadReload { .. } | UnitOrder::RepairAtBuilding { .. })
+                );
+                let valid_slot = bid != 0
+                    && self.buildings.index_of(bid).is_some_and(|bi| {
+                        (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+                            && (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) == 0
+                            && self.buildings.reloading_heli_id[bi] == uid
+                    });
+                if !has_dock_ord || !valid_slot {
+                    self.eject_docked_unit_by_index(i, false);
+                }
+            }
+
+            // 2. If a unit is marked GARRISONED without a valid alive civilian building referencing it,
+            //    immediately un-garrison it onto passable ground so no invisible ghost leaks supply!
+            if (self.units.flags[i] & UNIT_FLAG_GARRISONED) != 0 {
+                let uid = self.units.ids[i];
+                let gbid = self.units.garrison_building_id[i];
+                let valid_garr = gbid != 0
+                    && self.buildings.index_of(gbid).is_some_and(|bi| {
+                        (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+                            && BuildingKind::from_u8(self.buildings.kind[bi])
+                                .is_some_and(BuildingKind::is_civilian)
+                            && self.buildings.garrison_units[bi].contains(&uid)
+                    });
+                if !valid_garr {
+                    let (ex, ez) = self.find_clear_unit_spawn(
+                        UnitKind::Infantry,
+                        self.units.team[i],
+                        self.units.pos_x[i],
+                        self.units.pos_z[i],
+                    );
+                    self.units.pos_x[i] = ex;
+                    self.units.pos_z[i] = ez;
+                    self.units.pos_y[i] = self.terrain.sample_height(ex, ez);
+                    self.units.target_x[i] = ex;
+                    self.units.target_z[i] = ez;
+                    self.units.garrison_building_id[i] = 0;
+                    self.units.flags[i] &= !(UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH);
+                }
+            }
+
+            // 1. Infantry slow passive HP healing (ground & garrisoned: 1.0 HP/s after 10.0 s out of combat,
+            //    strictly capped at 65% of max_hp without ever lowering HP if already >= 65%)
+            if kind == UnitKind::Infantry {
+                self.units.time_since_damaged[i] = (self.units.time_since_damaged[i] + dt).min(60.0);
+                let regen_cap = self.units.max_hp[i] * INFANTRY_REGEN_MAX_HP_RATIO;
+                if self.units.time_since_damaged[i] >= INFANTRY_REGEN_DELAY_SEC
+                    && self.units.hp[i] > 0.0
+                    && self.units.hp[i] < regen_cap
+                {
+                    self.units.hp[i] =
+                        (self.units.hp[i] + INFANTRY_REGEN_HP_PER_SEC * dt).min(regen_cap);
+                }
+            }
+
+            // 2. Infantry Fortify transition timer
             if kind == UnitKind::Infantry && (self.units.flags[i] & UNIT_FLAG_FORTIFYING) != 0 {
                 self.units.fortify_timer[i] -= dt;
                 if self.units.fortify_timer[i] <= 0.0 {
@@ -2982,7 +4716,7 @@ impl World {
                     self.units.order_queue[i].pop_front();
                 }
                 UnitOrder::Garrison { building_id } => {
-                    if kind == UnitKind::Infantry {
+                    if kind == UnitKind::Infantry && (self.units.flags[i] & UNIT_FLAG_GARRISONED) == 0 {
                         if let Some(bi) = self.buildings.index_of(building_id) {
                             let bkind = BuildingKind::from_u8(self.buildings.kind[bi])
                                 .unwrap_or(BuildingKind::CivilianSmall);
@@ -3003,11 +4737,17 @@ impl World {
                                 }
                             }
                             let full = self.buildings.garrison_units[bi].len() >= cap;
+                            let enter_r = (self.buildings.footprint_x[bi]
+                                .max(self.buildings.footprint_z[bi])
+                                as f32)
+                                * 0.5
+                                + 3.0;
+                            let probe_r = enter_r + 2.0;
                             if !alive || !bkind.is_civilian() || (friendly_inside && full) {
                                 self.units.order_queue[i].pop_front();
                                 self.units.flags[i] &= !UNIT_FLAG_MOVING;
                                 self.units.stuck_ticks[i] = 0;
-                            } else if d_sq <= 4.5 * 4.5 {
+                            } else if d_sq <= enter_r * enter_r {
                                 if !enemy_inside && !full {
                                     let uid = self.units.ids[i];
                                     self.buildings.garrison_units[bi].push(uid);
@@ -3026,7 +4766,7 @@ impl World {
                                 }
                                 self.units.stuck_ticks[i] = 0;
                                 self.units.order_queue[i].pop_front();
-                            } else if d_sq <= 6.5 * 6.5 && (full || enemy_inside) {
+                            } else if d_sq <= probe_r * probe_r && (full || enemy_inside) {
                                 self.units.flags[i] &= !UNIT_FLAG_MOVING;
                                 self.units.stuck_ticks[i] = 0;
                                 self.units.order_queue[i].pop_front();
@@ -3046,8 +4786,10 @@ impl World {
                     z,
                 } => {
                     // DESIGN.md Section 3: site is NOT reserved or paid until Engineer arrives!
+                    let (fx, fz) = bkind.footprint();
+                    let build_trigger_r = (fx.max(fz) as f32) * 0.5 + 3.2;
                     let d_sq = (x - self.units.pos_x[i]).powi(2) + (z - self.units.pos_z[i]).powi(2);
-                    if d_sq <= 5.2 * 5.2 {
+                    if d_sq <= build_trigger_r * build_trigger_r {
                         let owner = self.units.owner[i];
                         let team = self.units.team[i];
                         let cost = bkind.credit_cost() as f32;
@@ -3056,11 +4798,11 @@ impl World {
                             .get(owner as usize)
                             .is_some_and(|p| p.credits >= cost);
 
-                        if can_afford && self.terrain.can_place_building(bkind, x, z) {
+                        if can_afford && self.can_place_building_at_for_team(bkind, x, z, team) {
                             self.players[owner as usize].credits -= cost;
                             let bid = self.spawn_match_building(bkind, team, owner, x, z, 0.05);
-                            // Push Engineer clear of footprint if overlapping the newly started structure
-                            let emargin = UnitKind::Engineer.footprint_clearance_margin();
+                            // Ensure Engineer stands cleanly outside the building's collision & pushout envelope
+                            let emargin = UnitKind::Engineer.footprint_clearance_margin() + 0.25;
                             let ux = self.units.pos_x[i];
                             let uz = self.units.pos_z[i];
                             if !self
@@ -3084,6 +4826,14 @@ impl World {
                                 self.units.pos_z[i] = ez;
                                 self.units.pos_y[i] = self.terrain.sample_height(ex, ez);
                             }
+                            // Halt cleanly facing the newly started construction site (zero vibration!)
+                            let bx_now = self.units.pos_x[i];
+                            let bz_now = self.units.pos_z[i];
+                            self.units.vel_x[i] = 0.0;
+                            self.units.vel_z[i] = 0.0;
+                            self.units.hull_heading[i] = (z - bz_now).atan2(x - bx_now);
+                            self.units.flags[i] =
+                                (self.units.flags[i] & !UNIT_FLAG_MOVING) | UNIT_FLAG_WORKING;
                             self.units.order_queue[i].pop_front();
                             self.units.order_queue[i]
                                 .push_front(UnitOrder::RepairOrAssist { building_id: bid });
@@ -3116,33 +4866,77 @@ impl World {
                                     self.units.flags[i] |= UNIT_FLAG_WORKING;
                                     let t = my_team as usize;
                                     if bi < derrick_caps.len() && t < MAX_TEAMS {
+                                        let eng_owner = self.units.owner[i];
                                         derrick_caps[bi].0[t] =
                                             derrick_caps[bi].0[t].saturating_add(1);
-                                        derrick_caps[bi].1[t] = self.units.owner[i];
+                                        derrick_caps[bi].1[t] = eng_owner;
+                                        if (eng_owner as usize) < MAX_PLAYERS {
+                                            derrick_caps[bi].2[t] |= 1u32 << eng_owner;
+                                        }
                                     }
                                 }
                             }
-                        } else if self.buildings.team[bi] != self.units.team[i] {
-                            self.units.order_queue[i].pop_front();
-                        } else {
-                            let d_sq = (self.buildings.pos_x[bi] - self.units.pos_x[i]).powi(2)
-                                + (self.buildings.pos_z[bi] - self.units.pos_z[i]).powi(2);
-                            let reach = (self.buildings.footprint_x[bi]
-                                .max(self.buildings.footprint_z[bi])
-                                as f32)
-                                * 0.65
-                                + 3.2;
-                            if d_sq <= reach * reach {
-                                self.units.flags[i] |= UNIT_FLAG_WORKING;
-                                self.buildings.engineers_working[bi] =
-                                    self.buildings.engineers_working[bi].saturating_add(1);
-                                let done = (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION)
-                                    == 0
-                                    && self.buildings.hp[bi] >= self.buildings.max_hp[bi] - 0.5;
-                                if done {
-                                    self.units.order_queue[i].pop_front();
+                        } else if let Some(cap_hp) =
+                            self.building_repair_cap_for_team(bi, self.units.team[i])
+                        {
+                            let under_const =
+                                (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0;
+                            let done_threshold = if bkind.is_civilian() { 0.05 } else { 0.5 };
+                            if !under_const && self.buildings.hp[bi] >= cap_hp - done_threshold {
+                                self.units.order_queue[i].pop_front();
+                            } else {
+                                let d_sq = (self.buildings.pos_x[bi] - self.units.pos_x[i]).powi(2)
+                                    + (self.buildings.pos_z[bi] - self.units.pos_z[i]).powi(2);
+                                let reach = (self.buildings.footprint_x[bi]
+                                    .max(self.buildings.footprint_z[bi])
+                                    as f32)
+                                    * 0.65
+                                    + 3.2;
+                                if d_sq <= reach * reach {
+                                    self.units.flags[i] |= UNIT_FLAG_WORKING;
+                                    self.buildings.engineers_working[bi] =
+                                        self.buildings.engineers_working[bi].saturating_add(1);
+                                    if bi < bldg_repair_owners.len() {
+                                        bldg_repair_owners[bi].push(self.units.owner[i]);
+                                    }
                                 }
                             }
+                        } else {
+                            self.units.order_queue[i].pop_front();
+                        }
+                    } else {
+                        self.units.order_queue[i].pop_front();
+                    }
+                }
+                UnitOrder::RepairUnit { unit_id } => {
+                    if kind == UnitKind::Engineer {
+                        if let Some(ti) = self.units.index_of(unit_id) {
+                            let tf = self.units.flags[ti];
+                            let cap_hp = self.units.max_hp[ti] * ENGINEER_TANK_REPAIR_HP_CAP_RATIO;
+                            let valid = (tf & UNIT_FLAG_ALIVE) != 0
+                                && (tf & UNIT_FLAG_DOCKED) == 0
+                                && self.units.kind[ti] == UnitKind::Tank as u8
+                                && self.units.team[ti] == self.units.team[i]
+                                && self.units.hp[ti] < cap_hp - 0.05;
+                            if !valid {
+                                self.units.order_queue[i].pop_front();
+                            } else {
+                                let d_sq = (self.units.pos_x[ti] - self.units.pos_x[i]).powi(2)
+                                    + (self.units.pos_z[ti] - self.units.pos_z[i]).powi(2);
+                                if d_sq <= 3.9 * 3.9 {
+                                    self.units.flags[i] |= UNIT_FLAG_WORKING;
+                                    let eng_owner = self.units.owner[i];
+                                    if let Some((_, owners)) =
+                                        tank_repair_owners.iter_mut().find(|(idx, _)| *idx == ti)
+                                    {
+                                        owners.push(eng_owner);
+                                    } else {
+                                        tank_repair_owners.push((ti, vec![eng_owner]));
+                                    }
+                                }
+                            }
+                        } else {
+                            self.units.order_queue[i].pop_front();
                         }
                     } else {
                         self.units.order_queue[i].pop_front();
@@ -3162,11 +4956,22 @@ impl World {
                                 self.units.salvage_progress[i] += dt;
                                 if self.units.salvage_progress[i] >= ENGINEER_SALVAGE_SEC {
                                     let val = self.scrap.credit_value[si];
-                                    let owner = self.units.owner[i] as usize;
-                                    if let Some(ps) = self.players.get_mut(owner) {
+                                    let owner = self.units.owner[i];
+                                    if let Some(ps) = self.players.get_mut(owner as usize) {
                                         ps.credits += val as f32;
                                         ps.total_scrap_collected += val as u32;
                                     }
+                                    self.fx.credit_popups.push(CreditPopupEvent {
+                                        pos: [
+                                            self.scrap.pos_x[si],
+                                            self.scrap.pos_y[si] + 1.0,
+                                            self.scrap.pos_z[si],
+                                        ],
+                                        amount: val as f32,
+                                        player_id: owner,
+                                        team: self.units.team[i],
+                                        source: CREDIT_SOURCE_SCRAP,
+                                    });
                                     self.scrap.flags[si] &= !SCRAP_FLAG_ACTIVE;
                                     self.counters.scrap_collected += 1;
                                     self.units.salvage_progress[i] = 0.0;
@@ -3187,34 +4992,189 @@ impl World {
                                 && self.buildings.team[bi] == self.units.team[i]
                                 && self.buildings.kind[bi] == BuildingKind::Helipad as u8;
                             if !pad_ok {
+                                if (self.units.flags[i] & UNIT_FLAG_DOCKED) != 0 {
+                                    self.eject_docked_unit_by_index(i, false);
+                                }
                                 self.units.reload_progress[i] = 0.0;
                                 self.units.order_queue[i].pop_front();
                             } else {
+                                let uid = self.units.ids[i];
+                                let already_docked = (self.units.flags[i] & UNIT_FLAG_DOCKED) != 0
+                                    && self.units.docked_building_id[i] == helipad_id
+                                    && self.buildings.reloading_heli_id[bi] == uid;
                                 let d_sq = (self.buildings.pos_x[bi] - self.units.pos_x[i]).powi(2)
                                     + (self.buildings.pos_z[bi] - self.units.pos_z[i]).powi(2);
-                                if d_sq <= 3.8 * 3.8 {
-                                    let uid = self.units.ids[i];
-                                    let cur_slot = self.buildings.reloading_heli_id[bi];
-                                    let slot_free = cur_slot == 0
-                                        || cur_slot == uid
-                                        || self.units.index_of(cur_slot).is_none();
-                                    if slot_free {
-                                        self.buildings.reloading_heli_id[bi] = uid;
-                                        self.buildings.flags[bi] |= BLDG_FLAG_RELOADING_HELI;
-                                        self.units.reload_progress[i] += dt;
-                                        if self.units.reload_progress[i] >= HELIPAD_RELOAD_SEC {
-                                            self.units.rocket_count[i] = HELI_MAX_ROCKETS;
-                                            self.units.flags[i] &= !UNIT_FLAG_LOW_AMMO;
+                                let dock_r_sq =
+                                    Self::HELIPAD_DOCK_RADIUS * Self::HELIPAD_DOCK_RADIUS;
+
+                                if already_docked || d_sq <= dock_r_sq {
+                                    let needs_rockets = self.units.rocket_count[i] < HELI_MAX_ROCKETS;
+                                    let needs_hp = self.units.hp[i] < self.units.max_hp[i] - 0.05;
+                                    if !needs_rockets && !needs_hp {
+                                        if already_docked {
+                                            self.units.hp[i] = self.units.max_hp[i];
+                                            self.eject_docked_unit_internal(i, bi, true);
+                                        } else {
                                             self.units.reload_progress[i] = 0.0;
-                                            self.buildings.reloading_heli_id[bi] = 0;
-                                            self.counters.heli_reloads_completed += 1;
+                                            self.units.flags[i] &= !UNIT_FLAG_LOW_AMMO;
                                             self.units.order_queue[i].pop_front();
+                                        }
+                                    } else {
+                                        let cur_slot = self.buildings.reloading_heli_id[bi];
+                                        let slot_free = cur_slot == 0
+                                            || cur_slot == uid
+                                            || !self.is_building_service_slot_occupied(bi);
+                                        if slot_free {
+                                            // Enter Helipad hangar bay (one at a time, UNIT_FLAG_DOCKED)
+                                            self.buildings.reloading_heli_id[bi] = uid;
+                                            self.buildings.flags[bi] |= BLDG_FLAG_RELOADING_HELI;
+                                            self.units.docked_building_id[i] = helipad_id;
+                                            self.units.flags[i] |= UNIT_FLAG_DOCKED;
+                                            self.units.flags[i] &= !(UNIT_FLAG_MOVING
+                                                | UNIT_FLAG_SHOOTING
+                                                | UNIT_FLAG_LOF_BLOCKED);
+                                            self.units.pos_x[i] = self.buildings.pos_x[bi];
+                                            self.units.pos_z[i] = self.buildings.pos_z[bi];
+                                            self.units.vel_x[i] = 0.0;
+                                            self.units.vel_z[i] = 0.0;
+
+                                            // Reload rockets if < 8
+                                            if needs_rockets {
+                                                self.units.reload_progress[i] += dt;
+                                                if self.units.reload_progress[i] >= HELIPAD_RELOAD_SEC {
+                                                    self.units.rocket_count[i] = HELI_MAX_ROCKETS;
+                                                    self.units.flags[i] &= !UNIT_FLAG_LOW_AMMO;
+                                                    self.units.reload_progress[i] = 0.0;
+                                                    self.counters.heli_reloads_completed += 1;
+                                                }
+                                            }
+                                            // Repair HP at 50 HP/s to 100% HP (18% cost, 50% speed if broke)
+                                            if needs_hp {
+                                                self.buildings.flags[bi] |= BLDG_FLAG_REPAIRING_UNIT;
+                                                let owner = self.units.owner[i];
+                                                let max_hp = self.units.max_hp[i];
+                                                let missing = (max_hp - self.units.hp[i]).max(0.0);
+                                                let gain = apply_paid_repair_hp(
+                                                    &mut self.players,
+                                                    owner,
+                                                    UnitKind::Helicopter.credit_cost(),
+                                                    max_hp,
+                                                    HELIPAD_REPAIR_HP_PER_SEC * dt,
+                                                    missing,
+                                                );
+                                                self.units.hp[i] =
+                                                    (self.units.hp[i] + gain).min(max_hp);
+                                            }
+
+                                            // Auto-exit once BOTH full rockets AND 100% HP
+                                            let done_rockets =
+                                                self.units.rocket_count[i] >= HELI_MAX_ROCKETS;
+                                            let done_hp =
+                                                self.units.hp[i] >= self.units.max_hp[i] - 0.05;
+                                            if done_rockets && done_hp {
+                                                self.units.hp[i] = self.units.max_hp[i];
+                                                self.eject_docked_unit_internal(i, bi, true);
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    self.units.reload_progress[i] = 0.0;
+                                }
+                            }
+                        } else {
+                            if (self.units.flags[i] & UNIT_FLAG_DOCKED) != 0 {
+                                self.eject_docked_unit_by_index(i, false);
+                            }
+                            self.units.reload_progress[i] = 0.0;
+                            self.units.order_queue[i].pop_front();
+                        }
+                    } else {
+                        self.units.order_queue[i].pop_front();
+                    }
+                }
+                UnitOrder::RepairAtBuilding { building_id } => {
+                    if kind == UnitKind::Tank {
+                        if let Some(bi) = self.buildings.index_of(building_id) {
+                            let fac_ok = (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+                                && (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) == 0
+                                && self.buildings.team[bi] == self.units.team[i]
+                                && self.buildings.kind[bi] == BuildingKind::Factory as u8;
+                            if !fac_ok {
+                                if (self.units.flags[i] & UNIT_FLAG_DOCKED) != 0 {
+                                    self.eject_docked_unit_by_index(i, false);
+                                }
+                                self.units.order_queue[i].pop_front();
+                            } else {
+                                let uid = self.units.ids[i];
+                                let already_docked = (self.units.flags[i] & UNIT_FLAG_DOCKED) != 0
+                                    && self.units.docked_building_id[i] == building_id
+                                    && self.buildings.reloading_heli_id[bi] == uid;
+                                let door_dir =
+                                    if self.buildings.team[bi] == 1 { -1.0_f32 } else { 1.0_f32 };
+                                let door_x = self.buildings.pos_x[bi] + door_dir * 4.35;
+                                let door_z = self.buildings.pos_z[bi];
+                                let door_d_sq = (door_x - self.units.pos_x[i]).powi(2)
+                                    + (door_z - self.units.pos_z[i]).powi(2);
+                                let center_d_sq =
+                                    (self.buildings.pos_x[bi] - self.units.pos_x[i]).powi(2)
+                                        + (self.buildings.pos_z[bi] - self.units.pos_z[i]).powi(2);
+                                let in_entry_range =
+                                    door_d_sq <= 2.75 * 2.75 || center_d_sq <= 5.6 * 5.6;
+
+                                if already_docked || in_entry_range {
+                                    let needs_hp = self.units.hp[i] < self.units.max_hp[i] - 0.05;
+                                    if !needs_hp {
+                                        if already_docked {
+                                            self.units.hp[i] = self.units.max_hp[i];
+                                            self.eject_docked_unit_internal(i, bi, true);
+                                        } else {
+                                            self.units.order_queue[i].pop_front();
+                                        }
+                                    } else {
+                                        let cur_slot = self.buildings.reloading_heli_id[bi];
+                                        let slot_free = cur_slot == 0
+                                            || cur_slot == uid
+                                            || !self.is_building_service_slot_occupied(bi);
+                                        if slot_free {
+                                            // Enter Factory repair bay (one at a time, UNIT_FLAG_DOCKED)
+                                            self.buildings.reloading_heli_id[bi] = uid;
+                                            self.buildings.flags[bi] |= BLDG_FLAG_REPAIRING_UNIT;
+                                            self.units.docked_building_id[i] = building_id;
+                                            self.units.flags[i] |= UNIT_FLAG_DOCKED;
+                                            self.units.flags[i] &= !(UNIT_FLAG_MOVING
+                                                | UNIT_FLAG_SHOOTING
+                                                | UNIT_FLAG_LOF_BLOCKED);
+                                            self.units.pos_x[i] = self.buildings.pos_x[bi];
+                                            self.units.pos_z[i] = self.buildings.pos_z[bi];
+                                            self.units.vel_x[i] = 0.0;
+                                            self.units.vel_z[i] = 0.0;
+
+                                            // Repair Tank at 70 HP/s to 100% HP (18% cost, 50% speed if broke)
+                                            let owner = self.units.owner[i];
+                                            let max_hp = self.units.max_hp[i];
+                                            let missing = (max_hp - self.units.hp[i]).max(0.0);
+                                            let gain = apply_paid_repair_hp(
+                                                &mut self.players,
+                                                owner,
+                                                UnitKind::Tank.credit_cost(),
+                                                max_hp,
+                                                FACTORY_REPAIR_HP_PER_SEC * dt,
+                                                missing,
+                                            );
+                                            self.units.hp[i] = (self.units.hp[i] + gain).min(max_hp);
+
+                                            if self.units.hp[i] >= max_hp - 0.05 {
+                                                self.units.hp[i] = max_hp;
+                                                self.eject_docked_unit_internal(i, bi, true);
+                                            }
                                         }
                                     }
                                 }
                             }
                         } else {
-                            self.units.reload_progress[i] = 0.0;
+                            if (self.units.flags[i] & UNIT_FLAG_DOCKED) != 0 {
+                                self.eject_docked_unit_by_index(i, false);
+                            }
                             self.units.order_queue[i].pop_front();
                         }
                     } else {
@@ -3227,7 +5187,7 @@ impl World {
             i += 1;
         }
 
-        // Apply stacked cooperative Engineer construction & repair progress to buildings
+        // Apply stacked cooperative Engineer construction & paid repair progress to buildings
         for bi in 0..self.buildings.len() {
             let eng_n = self.buildings.engineers_working[bi];
             if eng_n == 0 || (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
@@ -3248,14 +5208,85 @@ impl World {
                     self.buildings.flags[bi] &= !BLDG_FLAG_UNDER_CONSTRUCTION;
                     self.counters.buildings_constructed += 1;
                 }
-            } else if self.buildings.hp[bi] < self.buildings.max_hp[bi] {
-                let repair_rate = 140.0 * work_mult;
-                self.buildings.hp[bi] =
-                    (self.buildings.hp[bi] + repair_rate * dt).min(self.buildings.max_hp[bi]);
+            } else {
+                let cap_hp = if bkind.is_civilian() {
+                    if (self.buildings.flags[bi] & BLDG_FLAG_RUINED) != 0
+                        || self.building_garrison_occupant(bi).is_none()
+                    {
+                        continue;
+                    }
+                    self.buildings.max_hp[bi] * ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO
+                } else {
+                    self.buildings.max_hp[bi]
+                };
+                if self.buildings.hp[bi] < cap_hp {
+                    // Geometric diminishing returns for building repair: 1st=1.0, 2nd=+0.5, 3rd=+0.25, ...
+                    let repair_mult = engineer_building_repair_mult(eng_n as usize);
+                    let max_hp = self.buildings.max_hp[bi];
+                    let owners = &bldg_repair_owners[bi];
+                    let n_contrib = owners.len().max(1) as f32;
+                    let per_eng_nominal =
+                        (ENGINEER_BUILDING_REPAIR_HP_PER_SEC * repair_mult * dt) / n_contrib;
+                    let mut remaining = (cap_hp - self.buildings.hp[bi]).max(0.0);
+                    let mut total_gain = 0.0_f32;
+                    for &owner in owners {
+                        if remaining <= 0.0 {
+                            break;
+                        }
+                        let gain = apply_paid_repair_hp(
+                            &mut self.players,
+                            owner,
+                            bkind.credit_cost(),
+                            max_hp,
+                            per_eng_nominal,
+                            remaining,
+                        );
+                        total_gain += gain;
+                        remaining = (remaining - gain).max(0.0);
+                    }
+                    self.buildings.hp[bi] = (self.buildings.hp[bi] + total_gain).min(cap_hp);
+                }
             }
         }
 
-        // Apply 60-second linear cooperative Engineer capture, grace hold, and decay on Oil Derricks
+        // Apply cooperative Engineer field repair to friendly Tanks (28 HP/s solo, capped strictly at 50% HP!)
+        for (ti, owners) in tank_repair_owners {
+            if ti >= self.units.len()
+                || (self.units.flags[ti] & UNIT_FLAG_ALIVE) == 0
+                || (self.units.flags[ti] & UNIT_FLAG_DOCKED) != 0
+            {
+                continue;
+            }
+            let max_hp = self.units.max_hp[ti];
+            let cap_hp = max_hp * ENGINEER_TANK_REPAIR_HP_CAP_RATIO;
+            let mut remaining = (cap_hp - self.units.hp[ti]).max(0.0);
+            if remaining <= 0.0 {
+                continue;
+            }
+            let n = owners.len().max(1);
+            let work_mult = 1.0 + 0.7 * ((n - 1) as f32);
+            let per_eng_nominal =
+                (ENGINEER_TANK_REPAIR_HP_PER_SEC * work_mult * dt) / (n as f32);
+            let mut total_gain = 0.0_f32;
+            for &owner in &owners {
+                if remaining <= 0.0 {
+                    break;
+                }
+                let gain = apply_paid_repair_hp(
+                    &mut self.players,
+                    owner,
+                    UnitKind::Tank.credit_cost(),
+                    max_hp,
+                    per_eng_nominal,
+                    remaining,
+                );
+                total_gain += gain;
+                remaining = (remaining - gain).max(0.0);
+            }
+            self.units.hp[ti] = (self.units.hp[ti] + total_gain).min(cap_hp);
+        }
+
+        // Apply 40-second linear cooperative Engineer capture, grace hold, decay, and +$250 bounty on Oil Derricks
         let mut any_derrick_flipped = false;
         for bi in 0..self.buildings.len() {
             if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
@@ -3271,6 +5302,10 @@ impl World {
                 .get(bi)
                 .map(|c| c.1)
                 .unwrap_or([0u8; MAX_TEAMS]);
+            let owner_masks = derrick_caps
+                .get(bi)
+                .map(|c| c.2)
+                .unwrap_or([0u32; MAX_TEAMS]);
 
             let mut best_team = NEUTRAL_ID;
             let mut best_cnt = 0u8;
@@ -3312,6 +5347,10 @@ impl World {
                 if self.buildings.capture_team[bi] == best_team
                     && self.buildings.capture_progress[bi] >= 1.0 - 1e-6
                 {
+                    let prev_team = self.buildings.team[bi];
+                    let bx = self.buildings.pos_x[bi];
+                    let by = self.buildings.pos_y[bi];
+                    let bz = self.buildings.pos_z[bi];
                     self.buildings.team[bi] = best_team;
                     self.buildings.owner[bi] = owners[best_team as usize];
                     self.buildings.capture_team[bi] = NEUTRAL_ID;
@@ -3320,6 +5359,55 @@ impl World {
                     self.counters.derricks_captured =
                         self.counters.derricks_captured.saturating_add(1);
                     any_derrick_flipped = true;
+
+                    // Award one-time +$250 capture bounty split evenly across distinct contributing owners
+                    let mask = owner_masks[best_team as usize];
+                    let n_distinct = mask.count_ones();
+                    if n_distinct > 0 {
+                        let share = OIL_DERRICK_CAPTURE_BOUNTY / (n_distinct as f32);
+                        for pid in 0..MAX_PLAYERS {
+                            if (mask & (1u32 << pid)) != 0 {
+                                if let Some(ps) = self.players.get_mut(pid) {
+                                    ps.credits += share;
+                                }
+                                self.fx.credit_popups.push(CreditPopupEvent {
+                                    pos: [bx, by + 2.5, bz],
+                                    amount: share,
+                                    player_id: pid as u8,
+                                    team: best_team,
+                                    source: CREDIT_SOURCE_DERRICK_BOUNTY,
+                                });
+                            }
+                        }
+                    } else {
+                        let fallback_owner = owners[best_team as usize];
+                        if let Some(ps) = self.players.get_mut(fallback_owner as usize) {
+                            ps.credits += OIL_DERRICK_CAPTURE_BOUNTY;
+                        }
+                        self.fx.credit_popups.push(CreditPopupEvent {
+                            pos: [bx, by + 2.5, bz],
+                            amount: OIL_DERRICK_CAPTURE_BOUNTY,
+                            player_id: fallback_owner,
+                            team: best_team,
+                            source: CREDIT_SOURCE_DERRICK_BOUNTY,
+                        });
+                    }
+
+                    // Emit tactical alerts for capturing team (and previous owning team if stolen)
+                    self.fx.alerts.push(TacticalAlertEvent {
+                        pos: [bx, by, bz],
+                        alert_kind: ALERT_KIND_DERRICK_CAPTURED,
+                        team: best_team,
+                        player_id: NEUTRAL_ID,
+                    });
+                    if prev_team != NEUTRAL_ID && prev_team != best_team {
+                        self.fx.alerts.push(TacticalAlertEvent {
+                            pos: [bx, by, bz],
+                            alert_kind: ALERT_KIND_DERRICK_CAPTURED,
+                            team: prev_team,
+                            player_id: NEUTRAL_ID,
+                        });
+                    }
                 }
             } else if best_cnt > 0 {
                 // Contested tie: hold current progress without decaying
@@ -3355,7 +5443,7 @@ impl World {
     }
 
     /// Synchronizes every active player's `passive_income_per_sec` with their team's owned
-    /// Oil Derricks (`+1.0 credit/s` to every player on the owning team per Oil Derrick).
+    /// Oil Derricks scaled sub-linearly by team size (`+3 cr/s` 1v1, `+2 cr/s` 2v2–4v4, `+1 cr/s` 5v5+).
     pub fn refresh_team_derrick_incomes(&mut self) {
         let mut derricks_by_team = [0u32; MAX_TEAMS];
         for bi in 0..self.buildings.len() {
@@ -3369,6 +5457,16 @@ impl World {
                 derricks_by_team[t] += 1;
             }
         }
+        let mut team_sizes = [0usize; MAX_TEAMS];
+        for p in &self.players {
+            let base = (p.passive_income_per_sec - p.derrick_income_bonus).max(0.0);
+            if base > 0.0 {
+                let t = p.team_id as usize;
+                if t < MAX_TEAMS {
+                    team_sizes[t] += 1;
+                }
+            }
+        }
         for p in &mut self.players {
             let base = (p.passive_income_per_sec - p.derrick_income_bonus).max(0.0);
             if base <= 0.0 {
@@ -3377,7 +5475,8 @@ impl World {
             }
             let t = p.team_id as usize;
             let bonus = if t < MAX_TEAMS {
-                (derricks_by_team[t] as f32) * OIL_DERRICK_INCOME_BONUS_PER_SEC
+                let per_derrick = oil_derrick_income_per_player(team_sizes[t].max(1));
+                (derricks_by_team[t] as f32) * per_derrick
             } else {
                 0.0
             };
@@ -3436,8 +5535,18 @@ impl World {
             }
         }
 
-        // Parallel per-team FoW update + local team tile grid copy
-        self.fow.update(&self.terrain, &self.units, &self.buildings);
+        // Decay active smoke clouds before FoW update so vision restores cleanly at exact expiration
+        if !self.smoke_clouds.is_empty() {
+            self.smoke_clouds.retain_mut(|c| {
+                c.remaining_sec -= dt;
+                c.remaining_sec > 1e-3
+            });
+        }
+
+        // Parallel per-team FoW update (with smoke LoS blocking) + sticky last-seen Civilian Buildings (#27)
+        self.fow
+            .update_with_smoke(&self.terrain, &self.units, &self.buildings, &self.smoke_clouds);
+        self.update_last_seen_civilian_buildings();
         self.fow.write_to_tile_grid(
             self.local_team_id,
             &mut self.terrain.fow,
@@ -3456,6 +5565,8 @@ impl World {
         let buildings = &self.buildings;
         let spatial = &self.spatial;
         let fow = &self.fow;
+        let terrain = &self.terrain;
+        let smoke_clouds = &self.smoke_clouds;
         let tick = self.tick;
 
         #[cfg(feature = "parallel")]
@@ -3468,7 +5579,17 @@ impl World {
                         Some(UnitOrder::AttackEntity { target_id }) => *target_id,
                         _ => 0,
                     };
-                    *slot = acquire_and_plan_fire(i, tick, units, buildings, spatial, fow, forced);
+                    *slot = acquire_and_plan_fire_detailed(
+                        i,
+                        tick,
+                        units,
+                        buildings,
+                        spatial,
+                        fow,
+                        Some(terrain),
+                        smoke_clouds,
+                        forced,
+                    );
                 });
         }
 
@@ -3479,44 +5600,143 @@ impl World {
                     Some(UnitOrder::AttackEntity { target_id }) => *target_id,
                     _ => 0,
                 };
-                *slot = acquire_and_plan_fire(i, tick, units, buildings, spatial, fow, forced);
+                *slot = acquire_and_plan_fire_detailed(
+                    i,
+                    tick,
+                    units,
+                    buildings,
+                    spatial,
+                    fow,
+                    Some(terrain),
+                    smoke_clouds,
+                    forced,
+                );
             }
         }
 
-        // Update turret/aim headings (with 5.0 s Tank turret forward auto-center) & gather deterministic fire batch
+        // Update turret/aim headings (#4 Tank turret reset ONLY while moving, #17 Tank turn-in-place
+        // toward target when stopped, Helicopter retreat nose-lock, and LOF-blocked indicator)
+        // & gather deterministic fire batch
         let mut actions: Vec<FireAction> = Vec::new();
         for i in 0..n {
             let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
-            if let Some((aim_angle, maybe_action)) = self.combat_aim_scratch[i] {
-                self.units.no_target_ticks[i] = 0;
+            let speed_sq = self.units.vel_x[i] * self.units.vel_x[i]
+                + self.units.vel_z[i] * self.units.vel_z[i];
+            let is_moving_fast = speed_sq > 0.25 * 0.25;
+
+            if let Some(plan) = self.combat_aim_scratch[i] {
+                let aim_angle = plan.aim_angle;
+                if plan.lof_blocked {
+                    self.units.flags[i] |= UNIT_FLAG_LOF_BLOCKED;
+                } else {
+                    self.units.flags[i] &= !UNIT_FLAG_LOF_BLOCKED;
+                }
+                self.units.last_combat_aim[i] = aim_angle;
+
                 if kind == UnitKind::Tank {
+                    self.units.no_target_ticks[i] = 0;
+                    // Stopped Tanks keep hull facing fixed and rotate ONLY their turret toward enemies.
                     self.units.turret_heading[i] = turn_toward(
                         self.units.turret_heading[i],
                         aim_angle,
                         kind.turret_turn_rate() * SIM_TICK_DT,
                     );
                 } else if kind == UnitKind::Infantry {
+                    self.units.no_target_ticks[i] = 0;
                     // Infantry always face their combat target even when walking backwards or strafing!
                     self.units.hull_heading[i] = aim_angle;
                     self.units.turret_heading[i] = aim_angle;
+                } else if kind == UnitKind::Helicopter {
+                    // Release nose-lock on retreat: if player ordered Move/Formation strictly > 90°
+                    // away from combat target (or actively flying > 130° away), let the Helicopter
+                    // turn forward and flee at full 10.5 speed instead of reverse-crawling at 45%!
+                    let retreating = match self.units.order_queue[i].front().copied() {
+                        Some(UnitOrder::Move { x, z } | UnitOrder::FormationSlot { x, z, .. }) => {
+                            let dx = x - self.units.pos_x[i];
+                            let dz = z - self.units.pos_z[i];
+                            if dx * dx + dz * dz > 2.25 {
+                                let ang_diff = wrap_angle(dz.atan2(dx) - aim_angle).abs();
+                                if self.units.heli_retreat_mode[i] != 0 || ang_diff > 2.27 {
+                                    self.units.heli_retreat_mode[i] = 1;
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                self.units.heli_retreat_mode[i] = 0;
+                                false
+                            }
+                        }
+                        _ => {
+                            self.units.heli_retreat_mode[i] = 0;
+                            false
+                        }
+                    };
+                    if retreating {
+                        self.units.no_target_ticks[i] = self.units.no_target_ticks[i].max(12);
+                    } else {
+                        self.units.no_target_ticks[i] = 0;
+                        // Helicopters rotate their nose (`hull_heading`) smoothly toward their target
+                        // to align rockets (±9°) and chin gun (±22.5°) while hovering or strafing!
+                        let new_h = turn_toward(
+                            self.units.hull_heading[i],
+                            aim_angle,
+                            kind.hull_turn_rate() * SIM_TICK_DT,
+                        );
+                        self.units.hull_heading[i] = new_h;
+                        self.units.turret_heading[i] = new_h;
+                    }
                 } else {
+                    self.units.no_target_ticks[i] = 0;
                     self.units.turret_heading[i] = aim_angle;
                 }
-                if let Some(act) = maybe_action {
+                if let Some(act) = plan.action {
                     actions.push(act);
                 }
             } else {
-                self.units.no_target_ticks[i] = self.units.no_target_ticks[i].saturating_add(1);
-                if kind == UnitKind::Tank && self.units.no_target_ticks[i] >= 100 {
-                    let hull = self.units.hull_heading[i];
-                    self.units.turret_heading[i] = turn_toward(
-                        self.units.turret_heading[i],
-                        hull,
-                        kind.turret_turn_rate() * SIM_TICK_DT,
-                    );
+                self.units.flags[i] &= !UNIT_FLAG_LOF_BLOCKED;
+                if kind == UnitKind::Tank {
+                    // #4: Moving Tanks reset turret forward after 5.0 s (100 ticks) without a target;
+                    // stopped Tanks that arrived at a FormationSlot smoothly recenter turret to forward
+                    // hull/formation facing after 3.0 s (60 ticks) without a target; regular stopped
+                    // non-formation Tanks keep holding their last combat turret aim!
+                    let in_formation_rest = !is_moving_fast
+                        && (self.units.formation_arrived[i] != 0
+                            || matches!(
+                                self.units.order_queue[i].front(),
+                                Some(UnitOrder::FormationSlot { .. })
+                            ));
+                    if is_moving_fast {
+                        self.units.no_target_ticks[i] =
+                            self.units.no_target_ticks[i].saturating_add(1);
+                        if self.units.no_target_ticks[i] >= 100 {
+                            let hull = self.units.hull_heading[i];
+                            self.units.turret_heading[i] = turn_toward(
+                                self.units.turret_heading[i],
+                                hull,
+                                kind.turret_turn_rate() * SIM_TICK_DT,
+                            );
+                        }
+                    } else if in_formation_rest {
+                        self.units.no_target_ticks[i] =
+                            self.units.no_target_ticks[i].saturating_add(1);
+                        if self.units.no_target_ticks[i] >= 60 {
+                            let hull = self.units.hull_heading[i];
+                            self.units.turret_heading[i] = turn_toward(
+                                self.units.turret_heading[i],
+                                hull,
+                                kind.turret_turn_rate() * SIM_TICK_DT,
+                            );
+                        }
+                    }
+                } else {
+                    self.units.no_target_ticks[i] =
+                        self.units.no_target_ticks[i].saturating_add(1);
                 }
             }
         }
+
+        let alerts_before_combat = self.fx.alerts.len();
 
         execute_fire_actions(
             &actions,
@@ -3529,7 +5749,9 @@ impl World {
             &mut self.counters,
         );
 
-        step_ordnance_and_splash(
+        self.step_pending_artillery();
+
+        let spawned_smoke = step_ordnance_and_splash(
             &mut self.projectiles,
             &mut self.units,
             &mut self.buildings,
@@ -3538,7 +5760,61 @@ impl World {
             &self.spatial,
             &mut self.fx,
             &mut self.counters,
+            &mut self.smoke_clouds,
         );
+        if spawned_smoke {
+            self.fow.update_with_smoke(
+                &self.terrain,
+                &self.units,
+                &self.buildings,
+                &self.smoke_clouds,
+            );
+            self.fow.write_to_tile_grid(
+                self.local_team_id,
+                &mut self.terrain.fow,
+                self.terrain.width,
+                self.terrain.height,
+            );
+        }
+
+        // Throttle high-frequency under-attack tactical alerts (5.0s = 100 ticks per player per type)
+        if self.fx.alerts.len() > alerts_before_combat {
+            const ALERT_COOLDOWN_TICKS: u32 = 100;
+            let raw_tail = self.fx.alerts.split_off(alerts_before_combat);
+            for ev in raw_tail {
+                let pid = ev.player_id as usize;
+                let keep = match ev.alert_kind {
+                    ALERT_KIND_BUILDING_UNDER_ATTACK => {
+                        if pid < MAX_PLAYERS
+                            && (self.last_bldg_alert_tick[pid] == 0
+                                || self.tick.saturating_sub(self.last_bldg_alert_tick[pid])
+                                    >= ALERT_COOLDOWN_TICKS)
+                        {
+                            self.last_bldg_alert_tick[pid] = self.tick.max(1);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    ALERT_KIND_UNIT_UNDER_ATTACK => {
+                        if pid < MAX_PLAYERS
+                            && (self.last_unit_alert_tick[pid] == 0
+                                || self.tick.saturating_sub(self.last_unit_alert_tick[pid])
+                                    >= ALERT_COOLDOWN_TICKS)
+                        {
+                            self.last_unit_alert_tick[pid] = self.tick.max(1);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => true,
+                };
+                if keep {
+                    self.fx.alerts.push(ev);
+                }
+            }
+        }
 
         cleanup_destroyed_entities(
             &mut self.units,
@@ -3553,13 +5829,19 @@ impl World {
     }
 
     fn step_economy_production_victory(&mut self, dt: f32) {
-        // 1. Fixed passive income (+10 credits/s base + 1 credit/s per team-owned Oil Derrick)
+        // 1. Fixed passive income (+10 credits/s base + sub-linear Oil Derrick bonus) & Artillery/Smoke cooldowns
         self.refresh_team_derrick_incomes();
         for p in &mut self.players {
             p.credits += p.passive_income_per_sec * dt;
+            if p.artillery_cooldown_sec > 0.0 {
+                p.artillery_cooldown_sec = (p.artillery_cooldown_sec - dt).max(0.0);
+            }
+            if p.smoke_cooldown_sec > 0.0 {
+                p.smoke_cooldown_sec = (p.smoke_cooldown_sec - dt).max(0.0);
+            }
         }
 
-        // 2. Production building queues & unit spawning
+        // 2. Production building queues & unit spawning (weighted supply cap)
         struct TrainedSpawn {
             bkind: BuildingKind,
             kind: UnitKind,
@@ -3571,6 +5853,17 @@ impl World {
             rz: f32,
         }
         let mut spawns: Vec<TrainedSpawn> = Vec::new();
+        let mut live_supply_by_player = vec![0u32; self.players.len()];
+        for ui in 0..self.units.len() {
+            if (self.units.flags[ui] & UNIT_FLAG_ALIVE) != 0 {
+                let o = self.units.owner[ui] as usize;
+                if o < live_supply_by_player.len() {
+                    let k = UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Infantry);
+                    live_supply_by_player[o] += k.supply_cost();
+                }
+            }
+        }
+
         for bi in 0..self.buildings.len() {
             if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
                 || (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0
@@ -3589,15 +5882,20 @@ impl World {
 
             self.buildings.queue[bi].progress_sec += dt;
             if self.buildings.queue[bi].progress_sec >= unit_kind.build_time_sec() {
-                let under_cap = self
-                    .players
-                    .get(owner as usize)
-                    .is_some_and(|p| p.unit_count < p.unit_cap);
+                let unit_supply = unit_kind.supply_cost();
+                let under_cap = self.players.get(owner as usize).is_some_and(|p| {
+                    live_supply_by_player[owner as usize] + unit_supply <= p.unit_cap as u32
+                });
                 if under_cap {
+                    live_supply_by_player[owner as usize] += unit_supply;
                     self.buildings.queue[bi].items.remove(0);
                     self.buildings.queue[bi].progress_sec = 0.0;
                     if self.buildings.queue[bi].items.is_empty() {
                         self.buildings.flags[bi] &= !BLDG_FLAG_PRODUCING;
+                    }
+                    // Release queued supply now; `spawn_match_unit` adds live supply immediately below
+                    if let Some(ps) = self.players.get_mut(owner as usize) {
+                        ps.unit_count = ps.unit_count.saturating_sub(unit_supply as u16);
                     }
                     spawns.push(TrainedSpawn {
                         bkind,
@@ -3609,6 +5907,8 @@ impl World {
                         rx: self.buildings.queue[bi].rally_x,
                         rz: self.buildings.queue[bi].rally_z,
                     });
+                } else {
+                    self.buildings.queue[bi].progress_sec = unit_kind.build_time_sec();
                 }
             }
         }
@@ -3652,13 +5952,15 @@ impl World {
             }
         }
 
-        // 3. Automatic Engineer Respawn (DESIGN.md Section 2):
-        // If a player has 0 Engineers and 0 Barracks, respawn a free Engineer at the safest
-        // surviving teammate Barracks after ENGINEER_RESPAWN_COOLDOWN_SEC.
+        // 3. Automatic Engineer Respawn (DESIGN.md Section 2 + Fallback Soft-Lock Protection):
+        // If a player has 0 Engineers and 0 Barracks:
+        //   - First check surviving teammate Barracks (12.0s cooldown)
+        //   - Fallback to any surviving friendly (own or teammate) Factory or Helipad (18.0s cooldown)
         let p_len = self.players.len();
         let mut eng_counts = vec![0u32; p_len];
         let mut own_barracks = vec![0u32; p_len];
         let mut team_barracks: Vec<Vec<usize>> = vec![Vec::new(); self.team_count as usize];
+        let mut team_fallback_prod: Vec<Vec<usize>> = vec![Vec::new(); self.team_count as usize];
 
         for ui in 0..self.units.len() {
             if (self.units.flags[ui] & UNIT_FLAG_ALIVE) != 0
@@ -3672,35 +5974,53 @@ impl World {
         }
 
         for bi in 0..self.buildings.len() {
-            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
-                && (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) == 0
-                && self.buildings.kind[bi] == BuildingKind::Barracks as u8
+            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+                || (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0
             {
-                let o = self.buildings.owner[bi] as usize;
-                let t = self.buildings.team[bi] as usize;
+                continue;
+            }
+            let bkind = BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
+            let o = self.buildings.owner[bi] as usize;
+            let t = self.buildings.team[bi] as usize;
+            if bkind == BuildingKind::Barracks {
                 if o < p_len {
                     own_barracks[o] += 1;
                 }
                 if t < team_barracks.len() {
                     team_barracks[t].push(bi);
                 }
+            } else if matches!(bkind, BuildingKind::Factory | BuildingKind::Helipad)
+                && t < team_fallback_prod.len()
+            {
+                team_fallback_prod[t].push(bi);
             }
         }
 
-        let mut respawns: Vec<(u8, u8, u8, f32, f32)> = Vec::new();
+        let mut respawns: Vec<(u8, u8, BuildingKind, u8, f32, f32)> = Vec::new();
+        let cx = self.terrain.width as f32 * 0.5;
+        let cz = self.terrain.height as f32 * 0.5;
         for pid in 0..p_len {
             if self.players[pid].passive_income_per_sec <= 0.0 {
                 continue;
             }
             let tid = self.players[pid].team_id as usize;
             if eng_counts[pid] == 0 && own_barracks[pid] == 0 {
-                if tid < team_barracks.len() && !team_barracks[tid].is_empty() {
+                let candidate = if tid < team_barracks.len() && !team_barracks[tid].is_empty() {
+                    Some((&team_barracks[tid], ENGINEER_RESPAWN_COOLDOWN_SEC))
+                } else if tid < team_fallback_prod.len() && !team_fallback_prod[tid].is_empty() {
+                    Some((
+                        &team_fallback_prod[tid],
+                        ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC,
+                    ))
+                } else {
+                    None
+                };
+
+                if let Some((pool, cooldown_sec)) = candidate {
                     self.players[pid].engineer_respawn_timer += dt;
-                    if self.players[pid].engineer_respawn_timer >= ENGINEER_RESPAWN_COOLDOWN_SEC {
-                        // Pick rear-most/safest teammate Barracks (farthest from map center)
-                        let cx = self.terrain.width as f32 * 0.5;
-                        let cz = self.terrain.height as f32 * 0.5;
-                        let best_bi = *team_barracks[tid]
+                    if self.players[pid].engineer_respawn_timer >= cooldown_sec {
+                        // Pick rear-most/safest friendly structure (farthest from map center)
+                        let best_bi = *pool
                             .iter()
                             .max_by(|&&a, &&b| {
                                 let da = (self.buildings.pos_x[a] - cx).powi(2)
@@ -3710,30 +6030,43 @@ impl World {
                                 da.total_cmp(&db)
                             })
                             .unwrap();
+                        let bkind = BuildingKind::from_u8(self.buildings.kind[best_bi])
+                            .unwrap_or(BuildingKind::Barracks);
                         let bx = self.buildings.pos_x[best_bi];
                         let bz = self.buildings.pos_z[best_bi];
                         let bteam = self.buildings.team[best_bi];
-                        respawns.push((self.players[pid].team_id, pid as u8, bteam, bx, bz));
+                        respawns.push((self.players[pid].team_id, pid as u8, bkind, bteam, bx, bz));
                         self.players[pid].engineer_respawn_timer = 0.0;
                     }
+                } else {
+                    self.players[pid].engineer_respawn_timer = 0.0;
                 }
             } else {
                 self.players[pid].engineer_respawn_timer = 0.0;
             }
         }
 
-        for (team, owner, bteam, bx, bz) in respawns {
+        for (team, owner, bkind, bteam, bx, bz) in respawns {
             let (sx, sz, door_heading) = self.find_building_door_spawn(
-                BuildingKind::Barracks,
+                bkind,
                 bteam,
                 bx,
                 bz,
                 UnitKind::Engineer,
                 team,
             );
+            let sy = self.terrain.sample_height(sx, sz);
             self.spawn_match_unit(UnitKind::Engineer, team, owner, sx, sz, door_heading);
             self.counters.engineer_respawns += 1;
+            self.fx.alerts.push(TacticalAlertEvent {
+                pos: [sx, sy, sz],
+                alert_kind: ALERT_KIND_ENGINEER_RESPAWNED,
+                team,
+                player_id: owner,
+            });
         }
+
+        self.sync_player_supply_counts();
 
         // 4. Victory condition (DESIGN.md Section 2):
         // A team wins when ALL enemy production buildings (Barracks, Factory, Helipad) are destroyed.
@@ -3787,6 +6120,37 @@ impl World {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Paid Repair Helper (18% proportional cost, 50% speed free when broke < 50 cr)
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn apply_paid_repair_hp(
+    players: &mut [PlayerState],
+    owner: u8,
+    credit_cost: u16,
+    max_hp: f32,
+    nominal_hp: f32,
+    remaining_missing: f32,
+) -> f32 {
+    if remaining_missing <= 0.0 || nominal_hp <= 0.0 {
+        return 0.0;
+    }
+    let full_gain = nominal_hp.min(remaining_missing);
+    if credit_cost == 0 {
+        return full_gain;
+    }
+    let cost_per_hp = REPAIR_COST_RATIO * (credit_cost as f32) / max_hp.max(1.0);
+    let tick_cost = full_gain * cost_per_hp;
+    if let Some(ps) = players.get_mut(owner as usize) {
+        if ps.credits >= REPAIR_BROKE_CREDITS_THRESHOLD && ps.credits >= tick_cost {
+            ps.credits -= tick_cost;
+            return full_gain;
+        }
+    }
+    (nominal_hp * REPAIR_BROKE_SPEED_MULT).min(remaining_missing)
 }
 
 // ---------------------------------------------------------------------------
@@ -3950,6 +6314,7 @@ fn compute_match_unit_steps(
     terrain: &TerrainGrid,
     spatial: &SpatialHash,
     flow_fields: &FlowFieldCache,
+    fow: &FowSystem,
     tick: u32,
     out_slice: &mut [UnitStepOut],
 ) {
@@ -3963,6 +6328,7 @@ fn compute_match_unit_steps(
                 terrain,
                 spatial,
                 flow_fields,
+                fow,
                 tick,
             );
         });
@@ -3978,6 +6344,7 @@ fn compute_match_unit_steps(
                 terrain,
                 spatial,
                 flow_fields,
+                fow,
                 tick,
             );
         }
@@ -3993,6 +6360,7 @@ fn step_single_match_unit(
     terrain: &TerrainGrid,
     spatial: &SpatialHash,
     flow_fields: &FlowFieldCache,
+    fow: &FowSystem,
     tick: u32,
 ) -> UnitStepOut {
     let dt = SIM_TICK_DT;
@@ -4011,7 +6379,7 @@ fn step_single_match_unit(
     let max_x = terrain.width as f32 - 2.0;
     let max_z = terrain.height as f32 - 2.0;
 
-    if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_GARRISONED) != 0 {
+    if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
         return UnitStepOut {
             pos_x,
             pos_y: units.pos_y[i],
@@ -4027,6 +6395,11 @@ fn step_single_match_unit(
             spawn_tracer: false,
             reached_goal: false,
             yielding_to_ally: false,
+            wall_bypass_side: 0,
+            wall_bypass_ticks: 0,
+            escape_heading: hull,
+            escape_ticks: 0,
+            osc_settle_ticks: 0,
         };
     }
 
@@ -4034,6 +6407,17 @@ fn step_single_match_unit(
     let mut vel_z = 0.0_f32;
     let mut reached_goal = false;
     let mut yielding_to_ally = false;
+    let prev_wall_side = units.wall_bypass_side.get(i).copied().unwrap_or(0);
+    let prev_wall_ticks = units.wall_bypass_ticks.get(i).copied().unwrap_or(0);
+    let mut out_wall_side = 0i8;
+    let mut out_wall_ticks = 0u8;
+    let prev_escape_heading = units.escape_heading.get(i).copied().unwrap_or(hull);
+    let prev_escape_ticks = units.escape_ticks.get(i).copied().unwrap_or(0);
+    let prev_osc_ticks = units.osc_ticks.get(i).copied().unwrap_or(0);
+    let prev_settle_ticks = units.osc_settle_ticks.get(i).copied().unwrap_or(0);
+    let mut out_escape_heading = prev_escape_heading;
+    let mut out_escape_ticks = 0u8;
+    let mut out_settle_ticks = 0u8;
 
     let immobile = (flags & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
 
@@ -4051,19 +6435,88 @@ fn step_single_match_unit(
             _ => None,
         };
         let is_formation_slot = formation_facing.is_some();
+        let is_working = (units.flags[i] & UNIT_FLAG_WORKING) != 0;
         let stop_r = match front_order {
             Some(UnitOrder::FormationSlot { .. }) => 0.22,
-            Some(UnitOrder::AttackEntity { .. }) => match kind {
-                UnitKind::Tank => 18.0,
+            Some(UnitOrder::AttackEntity { target_id }) => match kind {
+                UnitKind::Tank => {
+                    let my_team = units.team[i];
+                    let target_vis = units
+                        .index_of(target_id)
+                        .is_some_and(|ti| fow.is_unit_visible_to_team(units, ti, my_team))
+                        || buildings.index_of(target_id).is_some_and(|bi| {
+                            fow.is_live_visible(my_team, buildings.pos_x[bi], buildings.pos_z[bi])
+                        });
+                    if target_vis { 52.0 } else { 27.0 }
+                }
                 UnitKind::Helicopter => 14.0,
-                UnitKind::Infantry => 11.0,
+                UnitKind::Infantry => {
+                    let is_baz_target = buildings.index_of(target_id).is_some()
+                        || units.index_of(target_id).is_some_and(|ti| {
+                            matches!(
+                                UnitKind::from_u8(units.kind[ti]),
+                                Some(UnitKind::Tank | UnitKind::Helicopter)
+                            )
+                        });
+                    if is_baz_target {
+                        22.5
+                    } else {
+                        12.5
+                    }
+                }
                 UnitKind::Engineer => 2.5,
             },
-            Some(UnitOrder::Build { .. }) => 4.2,
-            Some(UnitOrder::RepairOrAssist { .. }) => 4.2,
+            Some(UnitOrder::Build { kind: bkind, .. }) => {
+                let (fx, fz) = bkind.footprint();
+                // Clean standoff strictly outside the building AABB + clearance pushout zone
+                (fx.max(fz) as f32) * 0.5 + kind.radius() + 1.95
+            }
+            Some(UnitOrder::RepairOrAssist { building_id }) => {
+                let fp_max = buildings
+                    .index_of(building_id)
+                    .map_or(4.0, |bi| buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32);
+                let base_standoff = fp_max * 0.5 + kind.radius() + 1.95;
+                // Hysteresis: once actively channeling (`UNIT_FLAG_WORKING`) inside work reach,
+                // stay completely stationary (`vel = 0`) instead of creeping into the building wall!
+                if is_working {
+                    (fp_max * 0.65 + 2.85).max(base_standoff + 0.65)
+                } else {
+                    base_standoff
+                }
+            }
+            Some(UnitOrder::RepairUnit { .. }) => {
+                // Clean non-vibrating standoff outside Tank separation radius (1.25 + 0.55 = 1.80, sep ~2.57);
+                // matches work reach (3.9) once working so Engineer halts immediately on first repair tick!
+                if is_working {
+                    3.9
+                } else {
+                    3.0
+                }
+            }
+            Some(UnitOrder::RepairAtBuilding { building_id }) => {
+                // Approach Factory front door closely if slot is open; wait politely outside if another Tank is inside
+                let slot_busy = buildings
+                    .index_of(building_id)
+                    .is_some_and(|bi| buildings.reloading_heli_id[bi] != 0);
+                if slot_busy {
+                    3.4
+                } else {
+                    1.8
+                }
+            }
             Some(UnitOrder::Garrison { .. }) => 3.5,
             Some(UnitOrder::CollectScrap { .. }) => 2.5,
-            Some(UnitOrder::HelipadReload { .. }) => 2.2,
+            Some(UnitOrder::HelipadReload { helipad_id }) => {
+                let slot_busy = buildings.index_of(helipad_id).is_some_and(|bi| {
+                    let slot = buildings.reloading_heli_id[bi];
+                    slot != 0 && slot != units.ids[i]
+                });
+                if units.reload_progress[i] > 0.0 || slot_busy {
+                    3.2
+                } else {
+                    1.6
+                }
+            }
             _ => 1.6,
         };
 
@@ -4077,7 +6530,21 @@ fn step_single_match_unit(
         };
 
         if dist_sq <= effective_stop_r * effective_stop_r {
-            if let Some(slot_facing) = formation_facing {
+            if matches!(
+                front_order,
+                Some(
+                    UnitOrder::Build { .. }
+                        | UnitOrder::RepairOrAssist { .. }
+                        | UnitOrder::RepairUnit { .. }
+                )
+            ) && dist_sq > 1e-4
+            {
+                // Halt cleanly with vel = 0 and face the structure or Tank being worked on
+                let face_target = dz.atan2(dx);
+                hull = turn_toward(hull, face_target, kind.hull_turn_rate() * dt);
+                reached_goal = true;
+                flags &= !UNIT_FLAG_MOVING;
+            } else if let Some(slot_facing) = formation_facing {
                 let margin = kind.footprint_clearance_margin();
                 let target_ok = kind.is_air()
                     || is_unit_footprint_fully_clear(
@@ -4088,7 +6555,8 @@ fn step_single_match_unit(
                     pos_z = target_z;
                 }
                 let inf_combat_facing =
-                    kind == UnitKind::Infantry && units.no_target_ticks[i] < 12;
+                    matches!(kind, UnitKind::Infantry | UnitKind::Tank)
+                        && units.no_target_ticks[i] < 12;
                 if !inf_combat_facing {
                     hull = turn_toward(hull, slot_facing, kind.hull_turn_rate() * dt);
                 }
@@ -4106,7 +6574,7 @@ fn step_single_match_unit(
                         return;
                     }
                     let of = units.flags[oi];
-                    if (of & UNIT_FLAG_ALIVE) == 0 || (of & UNIT_FLAG_GARRISONED) != 0 {
+                    if (of & UNIT_FLAG_ALIVE) == 0 || (of & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                         return;
                     }
                     if (of & UNIT_FLAG_MOVING) != 0 {
@@ -4148,7 +6616,13 @@ fn step_single_match_unit(
                     // Step perpendicular to the oncoming ally's path (away from its centerline)
                     let side = if (units.ids[i] & 1) == 0 { 1.0 } else { -1.0 };
                     let margin = kind.footprint_clearance_margin();
-                    let step_spd = kind.move_speed() * 0.85;
+                    let supp = units.suppression.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                    let supp_speed_mult = if matches!(kind, UnitKind::Infantry | UnitKind::Engineer) {
+                        1.0 - SUPPRESSION_MOVE_SLOW_MAX * supp
+                    } else {
+                        1.0
+                    };
+                    let step_spd = kind.move_speed() * 0.85 * supp_speed_mult;
                     let try_step = |s: f32| -> Option<(f32, f32, f32, f32)> {
                         let vx = perp_x * s * step_spd;
                         let vz = perp_z * s * step_spd;
@@ -4177,6 +6651,15 @@ fn step_single_match_unit(
                     }
                     flags &= !UNIT_FLAG_MOVING;
                 }
+            } else if matches!(front_order, Some(UnitOrder::AttackEntity { .. })) {
+                // Halt cleanly inside weapon range and face the AttackEntity target
+                // (so unfortified Infantry are already facing a Building/Tank/Helicopter ready to fortify!)
+                if dist_sq > 1e-4 && kind != UnitKind::Tank {
+                    let face_target = dz.atan2(dx);
+                    hull = turn_toward(hull, face_target, kind.hull_turn_rate() * dt);
+                }
+                reached_goal = true;
+                flags &= !UNIT_FLAG_MOVING;
             } else {
                 reached_goal = true;
                 flags &= !UNIT_FLAG_MOVING;
@@ -4187,20 +6670,38 @@ fn step_single_match_unit(
             let goal_dir_x = dx / dist;
             let goal_dir_z = dz / dist;
 
-            // Crowd-aware arrival completion applies ONLY to generic single-point Move blobs,
-            // NEVER to distinct personal FormationSlot targets!
+            // Crowd-aware arrival completion applies ONLY to generic single-point Move blobs
+            // when stationary non-fortified allies are ACTUALLY settled near our destination
+            // (`o_goal_dist <= 0.65 * crowd_r` and closer to our goal than we are — NEVER an
+            // unrelated or fortified friendly wall standing 8+ tiles short of our destination!).
             let is_move_like = matches!(front_order, Some(UnitOrder::Move { .. }));
-            let crowd_r = (my_r * 8.5).max(10.5);
+            let (crowd_r, arrived_blob_r) = if kind == UnitKind::Tank {
+                (7.5_f32, 6.2_f32)
+            } else {
+                let cr = (my_r * 8.5).max(10.5);
+                (cr, cr)
+            };
+            let arrived_blob_r_sq = arrived_blob_r * arrived_blob_r;
             let mut blocking_allies = 0u32;
             let mut direct_arrived_blocker = false;
-            if is_move_like && dist <= crowd_r {
+            if is_move_like && dist <= crowd_r && prev_wall_ticks == 0 {
                 let my_team = units.team[i];
                 let mut count_allies = |oi: usize| {
                     if oi == i || units.team[oi] != my_team {
                         return;
                     }
                     let of = units.flags[oi];
-                    if (of & UNIT_FLAG_ALIVE) == 0 || (of & UNIT_FLAG_MOVING) != 0 {
+                    if (of & UNIT_FLAG_ALIVE) == 0
+                        || (of & UNIT_FLAG_MOVING) != 0
+                        || (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0
+                    {
+                        return;
+                    }
+                    // Only count arrived allies genuinely settled near our destination
+                    // (within 65% of crowd_r — excludes walls standing 8+ tiles short of goal).
+                    let odx = units.pos_x[oi] - target_x;
+                    let odz = units.pos_z[oi] - target_z;
+                    if odx * odx + odz * odz > arrived_blob_r_sq {
                         return;
                     }
                     let ko = UnitKind::from_u8(units.kind[oi]).unwrap_or(UnitKind::Infantry);
@@ -4218,21 +6719,42 @@ fn step_single_match_unit(
                     }
                 };
                 if kind.is_air() {
-                    spatial.for_each_air_unit(pos_x, pos_z, my_r * 4.5 + 1.5, &mut count_allies);
+                    spatial.for_each_air_unit(
+                        pos_x,
+                        pos_z,
+                        my_r * 4.5 + 1.5,
+                        &mut count_allies,
+                    );
                 } else {
-                    spatial.for_each_ground_unit(pos_x, pos_z, my_r * 4.5 + 1.5, &mut count_allies);
+                    spatial.for_each_ground_unit(
+                        pos_x,
+                        pos_z,
+                        my_r * 4.5 + 1.5,
+                        &mut count_allies,
+                    );
                 }
             }
 
             if is_move_like
                 && dist <= crowd_r
-                && (direct_arrived_blocker || blocking_allies >= 2 || units.stuck_ticks[i] >= 10)
+                && prev_wall_ticks == 0
+                && (direct_arrived_blocker
+                    || blocking_allies >= 2
+                    || (units.stuck_ticks[i] >= 10 && blocking_allies >= 1))
             {
                 reached_goal = true;
                 flags &= !UNIT_FLAG_MOVING;
             } else {
                 let (mut steer_x, mut steer_z) = if let Some(layer) = NavLayer::for_unit(kind) {
-                    if dist_sq > 9.0 {
+                    if dist_sq > 9.0
+                        && (prev_wall_ticks == 0
+                            || !terrain.is_unit_footprint_passable(
+                                kind,
+                                pos_x + goal_dir_x * (my_r * 2.5),
+                                pos_z + goal_dir_z * (my_r * 2.5),
+                                kind.footprint_clearance_margin(),
+                            ))
+                    {
                         flow_fields.sample_direction(layer, pos_x, pos_z, target_x, target_z, terrain)
                     } else {
                         (goal_dir_x, goal_dir_z)
@@ -4258,8 +6780,8 @@ fn step_single_match_unit(
                 let base_dir_z = steer_z;
 
                 // Track closest slower/stationary/oncoming friendly blocker in the forward cone
-                // (dist_sq, is_stationary, is_oncoming, to_x, to_z)
-                let mut closest_blocker: Option<(f32, bool, bool, f32, f32)> = None;
+                // (dist_sq, is_stationary, is_static_wall, is_oncoming, to_x, to_z)
+                let mut closest_blocker: Option<(f32, bool, bool, bool, f32, f32)> = None;
                 // Track an approaching friendly Tank when we are an unfortified Infantry/Engineer
                 // holding or near a FormationSlot so we politely sidestep perpendicular to its path!
                 let mut incoming_ally_tank: Option<(f32, f32, f32)> = None; // (dist_sq, tank_vx, tank_vz)
@@ -4270,7 +6792,7 @@ fn step_single_match_unit(
                         return;
                     }
                     let of = units.flags[oi];
-                    if (of & UNIT_FLAG_ALIVE) == 0 || (of & UNIT_FLAG_GARRISONED) != 0 {
+                    if (of & UNIT_FLAG_ALIVE) == 0 || (of & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                         return;
                     }
                     let kind_o = UnitKind::from_u8(units.kind[oi]).unwrap_or(UnitKind::Infantry);
@@ -4352,21 +6874,69 @@ fn step_single_match_unit(
                             && matches!(kind_o, UnitKind::Infantry | UnitKind::Engineer)
                             && (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) == 0;
                         if !tank_passing_inf {
-                            let cone_r = (my_r + kind_o.radius())
-                                * if is_formation_slot { 1.75 } else { 1.90 };
+                            let cone_mult = if prev_wall_ticks > 0 {
+                                2.35
+                            } else if is_formation_slot {
+                                1.75
+                            } else {
+                                1.90
+                            };
+                            let cone_r = (my_r + kind_o.radius()) * cone_mult;
                             if d_sq > 1e-4 && d_sq < cone_r * cone_r {
                                 let d = d_sq.sqrt();
-                                let fwd = (to_x * base_dir_x + to_z * base_dir_z) / d;
+                                let (ref_dir_x, ref_dir_z) = if prev_wall_ticks > 0 {
+                                    (goal_dir_x, goal_dir_z)
+                                } else {
+                                    (base_dir_x, base_dir_z)
+                                };
+                                let fwd = (to_x * ref_dir_x + to_z * ref_dir_z) / d;
                                 let o_fwd_speed =
-                                    units.vel_x[oi] * base_dir_x + units.vel_z[oi] * base_dir_z;
+                                    units.vel_x[oi] * ref_dir_x + units.vel_z[oi] * ref_dir_z;
                                 let o_stat = (of & UNIT_FLAG_MOVING) == 0
                                     || (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
+                                let o_is_fort = (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
+                                let o_ally_bypassing =
+                                    units.wall_bypass_ticks.get(oi).copied().unwrap_or(0) > 0
+                                        && units.wall_bypass_side.get(oi).copied().unwrap_or(0) != 0;
+                                let o_idle_wall = (of & UNIT_FLAG_MOVING) == 0
+                                    && (units.order_queue[oi].is_empty()
+                                        || matches!(
+                                            units.order_queue[oi].front(),
+                                            Some(UnitOrder::AttackEntity { .. })
+                                        ));
+                                // For `FormationSlot` orders, only treat immobile fortified walls
+                                // (or allies already bypassing one) as a static wall so unfortified
+                                // formation squadmates keep using smooth courtesy-sidestep without thrash!
+                                let o_static_wall = if is_formation_slot {
+                                    o_is_fort || o_ally_bypassing
+                                } else {
+                                    o_is_fort || o_ally_bypassing || o_idle_wall
+                                };
                                 let o_oncoming = !o_stat && o_fwd_speed < -0.25;
-                                if fwd > 0.55
-                                    && (o_stat || o_oncoming || o_fwd_speed < my_nominal_speed * 0.55)
+                                let o_spd_sq = units.vel_x[oi] * units.vel_x[oi]
+                                    + units.vel_z[oi] * units.vel_z[oi];
+                                // When already committed to a friendly-wall bypass lane, ignore
+                                // squadmates briskly moving along the same bypass lane!
+                                let o_slow_blocker = if prev_wall_side != 0 {
+                                    o_static_wall || o_spd_sq < (my_nominal_speed * 0.35).powi(2)
+                                } else {
+                                    o_stat || o_oncoming || o_fwd_speed < my_nominal_speed * 0.55
+                                };
+                                let min_fwd = if prev_wall_ticks > 0 && o_static_wall {
+                                    0.25
+                                } else {
+                                    0.55
+                                };
+                                let perp = (to_x * (-ref_dir_z) + to_z * ref_dir_x).abs();
+                                let in_corridor =
+                                    !o_static_wall || perp < (my_r + kind_o.radius()) * 1.44;
+                                if fwd > min_fwd
+                                    && in_corridor
+                                    && o_slow_blocker
                                     && closest_blocker.is_none_or(|b| d_sq < b.0)
                                 {
-                                    closest_blocker = Some((d_sq, o_stat, o_oncoming, to_x, to_z));
+                                    closest_blocker =
+                                        Some((d_sq, o_stat, o_static_wall, o_oncoming, to_x, to_z));
                                 }
                             }
                         }
@@ -4422,55 +6992,242 @@ fn step_single_match_unit(
                     };
                     steer_x = perp_x * chosen;
                     steer_z = perp_z * chosen;
-                } else if let Some((b_d_sq, b_stationary, b_oncoming, _b_to_x, _b_to_z)) =
-                    closest_blocker
+                } else if let Some((
+                    b_d_sq,
+                    b_stationary,
+                    b_static_wall,
+                    b_oncoming,
+                    _b_to_x,
+                    _b_to_z,
+                )) = closest_blocker
                 {
                     let left_x = -base_dir_z;
                     let left_z = base_dir_x;
                     let probe_d = (my_r * 2.2).max(1.3);
-                    // Right-Hand Rule (COLREGs): oncoming units BOTH bear right (-1.0) so they
-                    // pass port-to-port with 0 deadlock & 0 thrash; steady per-unit sign otherwise.
-                    let prefer_left = if b_oncoming {
-                        false
+
+                    // Friendly-Wall Flank-Bypass Scanner (#2 + tick-14595 fix): works for BOTH
+                    // `Move` and `FormationSlot` orders when hitting a fortified/idle friendly wall
+                    // (excluding units already settling right at their final goal/slot!).
+                    let b_goal_sq = (pos_x + _b_to_x - target_x).powi(2)
+                        + (pos_z + _b_to_z - target_z).powi(2);
+                    let settling_at_goal = if is_formation_slot {
+                        dist <= 4.5 || b_goal_sq <= 5.0 * 5.0
                     } else {
-                        (units.ids[i] & 1) == 0
+                        is_move_like
+                            && ((dist <= crowd_r && blocking_allies > 0)
+                                || b_goal_sq <= arrived_blob_r_sq)
                     };
-                    let mut detoured = false;
-                    // Try gentle 44° arc first, then wider 74° arc on FormationSlot for narrow banks
-                    let arcs: &[(f32, f32)] = if is_formation_slot {
-                        &[(0.72, 0.69), (0.28, 0.96)]
+                    let flank_scan = if !kind.is_air()
+                        && !b_oncoming
+                        && !settling_at_goal
+                        && (b_static_wall || prev_wall_ticks > 0)
+                    {
+                        crate::wall_pathing::scan_friendly_wall_flank(
+                            i,
+                            units.ids[i],
+                            kind,
+                            my_team,
+                            pos_x,
+                            pos_z,
+                            goal_dir_x,
+                            goal_dir_z,
+                            prev_wall_side,
+                            units,
+                            terrain,
+                            buildings,
+                            spatial,
+                            can_move_to,
+                        )
                     } else {
-                        &[(0.72, 0.69)]
+                        crate::wall_pathing::FlankScanResult::Blocked
                     };
-                    for &(fwd_w, side_w) in arcs {
-                        let left_ok = can_move_to(
-                            (pos_x + (base_dir_x * fwd_w + left_x * side_w) * probe_d)
-                                .clamp(min_b, max_x),
-                            (pos_z + (base_dir_z * fwd_w + left_z * side_w) * probe_d)
-                                .clamp(min_b, max_z),
-                        );
-                        let right_ok = can_move_to(
-                            (pos_x + (base_dir_x * fwd_w - left_x * side_w) * probe_d)
-                                .clamp(min_b, max_x),
-                            (pos_z + (base_dir_z * fwd_w - left_z * side_w) * probe_d)
-                                .clamp(min_b, max_z),
-                        );
-                        if left_ok || right_ok {
-                            let side = if (prefer_left && left_ok) || !right_ok {
-                                1.0_f32
+
+                    match flank_scan {
+                        crate::wall_pathing::FlankScanResult::ClearAhead => {
+                            // Wide passable gap straight ahead (e.g. sparse fortified Infantry):
+                            // cancel any stale wall-bypass commitment and drive cleanly through!
+                            out_wall_side = 0;
+                            out_wall_ticks = 0;
+                        }
+                        crate::wall_pathing::FlankScanResult::Bypass(plan) => {
+                            let single_unit_thresh = (my_r * 2.6).max(2.2);
+                            let tight_bump_sq = (my_r * 3.6).powi(2);
+                            let scallop_sq = ((my_r + 0.55) * 1.72).powi(2);
+                            if plan.gap_dist <= single_unit_thresh {
+                                // Single stationary blocker / scattered cluster edge: if a Tank
+                                // on a Move order is already nose-to-sandbag, peel slightly away
+                                // from the blocker normal; keep FormationSlot & Infantry arcs crisp!
+                                if kind == UnitKind::Tank
+                                    && !is_formation_slot
+                                    && b_d_sq < scallop_sq
+                                {
+                                    steer_x = plan.tangent_x * 0.88 - plan.normal_x * 0.47;
+                                    steer_z = plan.tangent_z * 0.88 - plan.normal_z * 0.47;
+                                } else {
+                                    steer_x = base_dir_x * 0.64 + plan.tangent_x * 0.77;
+                                    steer_z = base_dir_z * 0.64 + plan.tangent_z * 0.77;
+                                }
+                                if prev_wall_ticks > 0 {
+                                    out_wall_side = if plan.side > 0.0 { 1 } else { -1 };
+                                    out_wall_ticks = prev_wall_ticks.saturating_sub(1);
+                                }
                             } else {
-                                -1.0_f32
+                                // Multi-unit friendly wall: commit flank side & glide smoothly along
+                                // the true wall-face tangent (`plan.tangent_x/z`) around the open end!
+                                // If tucked inside the separation scallop between two wall units, blend
+                                // strongly outward along `-plan.normal` so the unit steps cleanly outside
+                                // the wall's separation envelope instead of catching on the next unit!
+                                out_wall_side = if plan.side > 0.0 { 1 } else { -1 };
+                                out_wall_ticks = 32;
+                                let away_w = if b_d_sq < scallop_sq {
+                                    0.65
+                                } else if b_d_sq < tight_bump_sq {
+                                    0.30
+                                } else {
+                                    0.0
+                                };
+                                steer_x =
+                                    plan.tangent_x * (1.0 - away_w * 0.30) - plan.normal_x * away_w;
+                                steer_z =
+                                    plan.tangent_z * (1.0 - away_w * 0.30) - plan.normal_z * away_w;
+                            }
+                        }
+                        crate::wall_pathing::FlankScanResult::Blocked => {
+                            // Right-Hand Rule (COLREGs): oncoming units BOTH bear right (-1.0) so they
+                            // pass port-to-port with 0 deadlock & 0 thrash; steady per-unit sign otherwise.
+                            let prefer_left = if b_oncoming {
+                                false
+                            } else if prev_wall_side != 0 {
+                                prev_wall_side > 0
+                            } else {
+                                (units.ids[i] & 1) == 0
                             };
-                            steer_x = base_dir_x * fwd_w + left_x * side * side_w;
-                            steer_z = base_dir_z * fwd_w + left_z * side * side_w;
-                            detoured = true;
-                            break;
+                            let mut detoured = false;
+                            // Try gentle 44° arc first, then wider 74° arc on FormationSlot for narrow banks
+                            let arcs: &[(f32, f32)] = if is_formation_slot {
+                                &[(0.72, 0.69), (0.28, 0.96)]
+                            } else {
+                                &[(0.72, 0.69), (0.18, 0.98)]
+                            };
+                            for &(fwd_w, side_w) in arcs {
+                                let left_ok = can_move_to(
+                                    (pos_x + (base_dir_x * fwd_w + left_x * side_w) * probe_d)
+                                        .clamp(min_b, max_x),
+                                    (pos_z + (base_dir_z * fwd_w + left_z * side_w) * probe_d)
+                                        .clamp(min_b, max_z),
+                                );
+                                let right_ok = can_move_to(
+                                    (pos_x + (base_dir_x * fwd_w - left_x * side_w) * probe_d)
+                                        .clamp(min_b, max_x),
+                                    (pos_z + (base_dir_z * fwd_w - left_z * side_w) * probe_d)
+                                        .clamp(min_b, max_z),
+                                );
+                                if left_ok || right_ok {
+                                    let side = if (prefer_left && left_ok) || !right_ok {
+                                        1.0_f32
+                                    } else {
+                                        -1.0_f32
+                                    };
+                                    steer_x = base_dir_x * fwd_w + left_x * side * side_w;
+                                    steer_z = base_dir_z * fwd_w + left_z * side * side_w;
+                                    detoured = true;
+                                    break;
+                                }
+                            }
+                            if !detoured
+                                && b_stationary
+                                && b_d_sq < (my_r * 3.0).powi(2)
+                                && !is_formation_slot
+                            {
+                                // No passable detour around a stationary ally -> yield cleanly instead of shoving!
+                                yield_behind_blocker = true;
+                            }
                         }
                     }
-                    if !detoured && b_stationary && b_d_sq < (my_r * 3.0).powi(2) && !is_formation_slot
-                    {
-                        // No passable detour around a stationary ally -> yield cleanly instead of shoving!
-                        yield_behind_blocker = true;
+                } else if !kind.is_air()
+                    && prev_wall_ticks > 0
+                    && prev_wall_side != 0
+                    && (!is_formation_slot || dist > 3.5)
+                {
+                    // Rounding the corner of a friendly wall: keep flank memory alive until we
+                    // have strictly passed the wall-end unit's plane (`fwd < -0.6`), never cutting
+                    // diagonally back into the corner unit!
+                    out_wall_side = prev_wall_side;
+                    out_wall_ticks = prev_wall_ticks - 1;
+                    let left_x = -goal_dir_z;
+                    let left_z = goal_dir_x;
+                    let side_f = prev_wall_side as f32;
+                    let mut corner_vec: Option<(f32, f32, f32, f32)> = None; // (d_sq, ox, oz, inward)
+                    let probe_r = (my_r * 4.8).max(4.0);
+                    spatial.for_each_ground_unit(pos_x, pos_z, probe_r + 1.5, |oi| {
+                        if oi == i || units.team[oi] != my_team {
+                            return;
+                        }
+                        let of = units.flags[oi];
+                        if (of & UNIT_FLAG_ALIVE) == 0 || (of & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
+                            return;
+                        }
+                        let ko = UnitKind::from_u8(units.kind[oi]).unwrap_or(UnitKind::Infantry);
+                        let is_wall = (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0
+                            || ((of & UNIT_FLAG_MOVING) == 0
+                                && (units.order_queue[oi].is_empty()
+                                    || matches!(
+                                        units.order_queue[oi].front(),
+                                        Some(UnitOrder::AttackEntity { .. })
+                                    )));
+                        if !is_wall {
+                            return;
+                        }
+                        let ox = units.pos_x[oi] - pos_x;
+                        let oz = units.pos_z[oi] - pos_z;
+                        let d_sq = ox * ox + oz * oz;
+                        let chk = (my_r + ko.radius()) * 3.15;
+                        if d_sq > 1e-4 && d_sq < chk * chk {
+                            let fwd = ox * goal_dir_x + oz * goal_dir_z;
+                            let inward = -(ox * left_x + oz * left_z) * side_f;
+                            if fwd > -0.65 && corner_vec.is_none_or(|c| d_sq < c.0) {
+                                corner_vec = Some((d_sq, ox, oz, inward));
+                            }
+                        }
+                    });
+                    if let Some((cd_sq, cox, coz, inward)) = corner_vec {
+                        let cd = cd_sq.sqrt().max(1e-4);
+                        let cnx = cox / cd;
+                        let cnz = coz / cd;
+                        let (cand_sx, cand_sz, next_ticks) = if inward < 0.35 {
+                            // Still approaching the end of a diagonal/offset wall in our flank
+                            // direction: keep gliding smoothly outward along `left * side_f` (and
+                            // away from the wall normal) until we genuinely clear the corner unit!
+                            (
+                                left_x * side_f * 0.92 - cnx * 0.32,
+                                left_z * side_f * 0.92 - cnz * 0.32,
+                                out_wall_ticks.max(12),
+                            )
+                        } else {
+                            // Past the corner unit laterally: sweep cleanly forward around it!
+                            let mut tx = -cnz;
+                            let mut tz = cnx;
+                            if tx * goal_dir_x + tz * goal_dir_z < 0.0 {
+                                tx = -tx;
+                                tz = -tz;
+                            }
+                            (tx * 0.94 - cnx * 0.25, tz * 0.94 - cnz * 0.25, out_wall_ticks.max(10))
+                        };
+                        let clen = (cand_sx * cand_sx + cand_sz * cand_sz).sqrt().max(1e-4);
+                        let probe = (my_r * 2.1).max(1.15);
+                        let px_probe = (pos_x + (cand_sx / clen) * probe).clamp(min_b, max_x);
+                        let pz_probe = (pos_z + (cand_sz / clen) * probe).clamp(min_b, max_z);
+                        if can_move_to(px_probe, pz_probe) {
+                            steer_x = cand_sx;
+                            steer_z = cand_sz;
+                            out_wall_ticks = next_ticks;
+                        } else {
+                            // Corner-rounding tangent runs straight into a building/terrain wall
+                            // (e.g., pinched between a Barracks and a fortified cluster): drop stale
+                            // wall-bypass state so obstacle-aware escape can take the open side!
+                            out_wall_side = 0;
+                            out_wall_ticks = 0;
+                        }
                     }
                 }
 
@@ -4480,20 +7237,183 @@ fn step_single_match_unit(
                     steer_z /= slen;
                 }
 
-                // If a unit has been pinched for >= 10 ticks against a building/forest corner,
-                // peel tangentially around the obstacle with a steady per-unit side bias (no thrash).
-                if !kind.is_air()
-                    && !yield_behind_blocker
-                    && units.stuck_ticks.get(i).copied().unwrap_or(0) >= 10
-                {
-                    let sign = if (units.ids[i] & 1) == 0 {
-                        1.0_f32
-                    } else {
-                        -1.0_f32
+                // Helper: true if `(qx, qz)` overlaps a stationary/fortified same-team unit.
+                let is_static_ally_at = |qx: f32, qz: f32| -> bool {
+                    if kind.is_air() {
+                        return false;
+                    }
+                    let mut hit = false;
+                    spatial.for_each_ground_unit(qx, qz, my_r + 1.85, |oi| {
+                        if hit || oi == i || units.team[oi] != my_team {
+                            return;
+                        }
+                        let of = units.flags[oi];
+                        if (of & UNIT_FLAG_ALIVE) == 0
+                            || (of & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0
+                        {
+                            return;
+                        }
+                        let is_static = (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0
+                            || (of & UNIT_FLAG_MOVING) == 0;
+                        if !is_static {
+                            return;
+                        }
+                        let ko = UnitKind::from_u8(units.kind[oi]).unwrap_or(UnitKind::Infantry);
+                        let r_min = (my_r + ko.radius()) * 1.32;
+                        let adx = units.pos_x[oi] - qx;
+                        let adz = units.pos_z[oi] - qz;
+                        if adx * adx + adz * adz < r_min * r_min {
+                            hit = true;
+                        }
+                    });
+                    hit
+                };
+
+                // Systematic Anti-Oscillation & Smart Pinch Escape (ground units):
+                // Replaces blind ±0.85 rad stuck peel with obstacle-aware 12-direction escape
+                // probing, heading commitment, and zero-jitter settling when truly boxed in!
+                if !kind.is_air() && !yield_behind_blocker && !(is_formation_slot && dist < 3.0) {
+                    let probe1 = (my_r * 2.0).max(1.1);
+                    let probe2 = (my_r * 4.2).max(2.3);
+                    let dir_clear = |ax: f32, az: f32, d: f32| -> bool {
+                        let qx = (pos_x + ax * d).clamp(min_b, max_x);
+                        let qz = (pos_z + az * d).clamp(min_b, max_z);
+                        can_move_to(qx, qz) && !is_static_ally_at(qx, qz)
                     };
-                    let peel_ang = steer_z.atan2(steer_x) + sign * 0.85;
-                    steer_x = peel_ang.cos();
-                    steer_z = peel_ang.sin();
+
+                    let find_pinch_escape = || -> Option<f32> {
+                        let prev_vx = units.vel_x[i];
+                        let prev_vz = units.vel_z[i];
+                        let prev_spd = (prev_vx * prev_vx + prev_vz * prev_vz).sqrt();
+                        let (pvx, pvz) = if prev_spd > 0.25 {
+                            (prev_vx / prev_spd, prev_vz / prev_spd)
+                        } else {
+                            (0.0, 0.0)
+                        };
+                        let probe3 = probe2 * 1.65;
+                        let probe4 = probe2 * 2.40;
+                        let mut best: Option<(f32, f32)> = None;
+                        // Pass 0: require 2-step clearance (`probe1` & `probe2`); Pass 1: `probe1` only
+                        for require_far in [true, false] {
+                            for k in 0..12 {
+                                let ang = (k as f32) * (TAU / 12.0);
+                                let ax = ang.cos();
+                                let az = ang.sin();
+                                if !dir_clear(ax, az, probe1) {
+                                    continue;
+                                }
+                                if require_far && !dir_clear(ax, az, probe2) {
+                                    continue;
+                                }
+                                // Reward genuinely deep open corridors (e.g. passing around a
+                                // 4x4 building + fortified cluster) and strongly align with true
+                                // `goal_dir` rather than the flow-field direction that led into the pinch!
+                                let mut depth_bonus = 0.0_f32;
+                                if dir_clear(ax, az, probe3) {
+                                    depth_bonus += 0.55;
+                                    if dir_clear(ax, az, probe4) {
+                                        depth_bonus += 0.55;
+                                    }
+                                }
+                                let goal_align = ax * goal_dir_x + az * goal_dir_z;
+                                let persist = ax * pvx + az * pvz;
+                                // Slight penalty for going straight back along the flow-field ray
+                                // when that direction differs from `goal_dir` and caused a pinch
+                                let ff_trap_pen = if (base_dir_x * goal_dir_x + base_dir_z * goal_dir_z) < 0.65
+                                    && (ax * base_dir_x + az * base_dir_z) > 0.70
+                                {
+                                    -0.65
+                                } else {
+                                    0.0
+                                };
+                                let score = goal_align * 1.25 + persist * 0.25 + depth_bonus + ff_trap_pen;
+                                if best.is_none_or(|b| score > b.0) {
+                                    best = Some((score, ang));
+                                }
+                            }
+                            if best.is_some() {
+                                break;
+                            }
+                        }
+                        best.map(|(_, ang)| ang)
+                    };
+
+                    if prev_settle_ticks > 0 {
+                        // Boxed-in settle cooldown: stay 100% still (`vel = 0`, zero jitter) until
+                        // cooldown ticks down or a periodic re-check discovers an open escape gap!
+                        let recheck = prev_settle_ticks == 1 || prev_settle_ticks.is_multiple_of(6);
+                        if recheck {
+                            if let Some(esc_ang) = find_pinch_escape() {
+                                out_escape_heading = esc_ang;
+                                out_escape_ticks = 44;
+                                out_settle_ticks = 0;
+                                out_wall_side = 0;
+                                out_wall_ticks = 0;
+                                steer_x = esc_ang.cos();
+                                steer_z = esc_ang.sin();
+                            } else {
+                                out_settle_ticks = prev_settle_ticks.saturating_sub(1).max(6);
+                                yield_behind_blocker = true;
+                            }
+                        } else {
+                            out_settle_ticks = prev_settle_ticks - 1;
+                            yield_behind_blocker = true;
+                        }
+                    } else if prev_escape_ticks > 0 {
+                        let ex = prev_escape_heading.cos();
+                        let ez = prev_escape_heading.sin();
+                        // Release early ONLY once the true `goal_dir` corridor is completely clear
+                        // (3 depth probes: `probe1`, `probe2`, `probe2 * 1.55`) — NEVER abort escape
+                        // to follow a static flow field back into the fortified cluster we just fled!
+                        let goal_corridor_open = prev_escape_ticks <= 36
+                            && dir_clear(goal_dir_x, goal_dir_z, probe1)
+                            && dir_clear(goal_dir_x, goal_dir_z, probe2)
+                            && dir_clear(goal_dir_x, goal_dir_z, probe2 * 1.55);
+                        if goal_corridor_open {
+                            // Clear of the building/cluster corner: steer smoothly toward goal!
+                            steer_x = goal_dir_x;
+                            steer_z = goal_dir_z;
+                            out_escape_ticks = 0;
+                            out_wall_side = 0;
+                            out_wall_ticks = 0;
+                        } else if dir_clear(ex, ez, probe1) {
+                            steer_x = ex;
+                            steer_z = ez;
+                            out_escape_heading = prev_escape_heading;
+                            out_escape_ticks = prev_escape_ticks - 1;
+                            out_wall_side = 0;
+                            out_wall_ticks = 0;
+                        } else if let Some(esc_ang) = find_pinch_escape() {
+                            steer_x = esc_ang.cos();
+                            steer_z = esc_ang.sin();
+                            out_escape_heading = esc_ang;
+                            out_escape_ticks = 44;
+                            out_wall_side = 0;
+                            out_wall_ticks = 0;
+                        } else {
+                            out_escape_ticks = 0;
+                            out_settle_ticks = 12;
+                            yield_behind_blocker = true;
+                        }
+                    } else if (out_wall_side == 0
+                        && units.stuck_ticks.get(i).copied().unwrap_or(0) >= 10)
+                        || prev_osc_ticks >= if out_wall_side != 0 || is_formation_slot { 7 } else { 4 }
+                    {
+                        if let Some(esc_ang) = find_pinch_escape() {
+                            steer_x = esc_ang.cos();
+                            steer_z = esc_ang.sin();
+                            out_escape_heading = esc_ang;
+                            out_escape_ticks = 48;
+                            out_wall_side = 0;
+                            out_wall_ticks = 0;
+                        } else {
+                            // Completely boxed in on all 360° -> settle cleanly to vel=0 (0 vibration!)
+                            out_settle_ticks = 12;
+                            out_wall_side = 0;
+                            out_wall_ticks = 0;
+                            yield_behind_blocker = true;
+                        }
+                    }
                 }
 
                 if yield_behind_blocker {
@@ -4505,7 +7425,14 @@ fn step_single_match_unit(
                 } else {
                     let desired_heading = steer_z.atan2(steer_x);
                     let cell = terrain.cell_at_world(pos_x, pos_z);
-                    let base_speed = kind.move_speed() * cell.speed_multiplier(kind);
+                    let supp = units.suppression.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                    let supp_speed_mult = if matches!(kind, UnitKind::Infantry | UnitKind::Engineer) {
+                        1.0 - SUPPRESSION_MOVE_SLOW_MAX * supp
+                    } else {
+                        1.0
+                    };
+                    let base_speed =
+                        kind.move_speed() * cell.speed_multiplier(kind) * supp_speed_mult;
 
                     // Infantry keep facing their active/recent combat target (even while walking
                     // backwards or strafing!) and smoothly turn back to movement velocity after
@@ -4513,11 +7440,32 @@ fn step_single_match_unit(
                     // along `desired_heading` (no vehicle-style U-turn overshoot).
                     let inf_combat_facing =
                         kind == UnitKind::Infantry && units.no_target_ticks[i] < 12;
+                    let heli_retreating = kind == UnitKind::Helicopter
+                        && units.heli_retreat_mode[i] != 0
+                        && matches!(
+                            front_order,
+                            Some(UnitOrder::Move { .. } | UnitOrder::FormationSlot { .. })
+                        );
+                    let heli_combat_facing = kind == UnitKind::Helicopter
+                        && units.no_target_ticks[i] < 12
+                        && !heli_retreating;
                     let pre_heading_err = wrap_angle(desired_heading - hull).abs();
-                    let pivoting_in_place = is_formation_slot
-                        && matches!(kind, UnitKind::Tank | UnitKind::Helicopter)
-                        && pre_heading_err > 0.85;
-                    let turn_rate = if pivoting_in_place {
+                    let tank_zero_vel = (units.vel_x[i] * units.vel_x[i]
+                        + units.vel_z[i] * units.vel_z[i])
+                        <= 0.25 * 0.25;
+                    // #17: Tanks smoothly pivot in place when stopped (`vel <= 0.25`), settling
+                    // into a FormationSlot, OR facing into a friendly wall/sandbag while
+                    // initiating a wall-bypass turn!
+                    let pivoting_in_place = (kind == UnitKind::Tank
+                        && ((pre_heading_err > 0.85
+                            && out_wall_side == 0
+                            && (tank_zero_vel || is_formation_slot))
+                            || (out_wall_side != 0 && pre_heading_err > 1.35)))
+                        || (is_formation_slot
+                            && kind == UnitKind::Helicopter
+                            && !heli_combat_facing
+                            && pre_heading_err > 0.85);
+                    let turn_rate = if (pivoting_in_place && is_formation_slot) || out_wall_side != 0 {
                         kind.hull_turn_rate() * 1.35
                     } else {
                         kind.hull_turn_rate()
@@ -4526,12 +7474,20 @@ fn step_single_match_unit(
                     // spinning their torso 180° back and forth (0 angular thrash).
                     let sidestepping_for_armor = incoming_ally_tank.is_some()
                         && matches!(kind, UnitKind::Infantry | UnitKind::Engineer);
-                    if !inf_combat_facing && !sidestepping_for_armor {
+                    if !inf_combat_facing && !heli_combat_facing && !sidestepping_for_armor {
                         hull = turn_toward(hull, desired_heading, turn_rate * dt);
                     }
                     let move_heading = match kind {
                         UnitKind::Infantry | UnitKind::Engineer => desired_heading,
-                        UnitKind::Tank | UnitKind::Helicopter => hull,
+                        UnitKind::Tank => hull,
+                        UnitKind::Helicopter => {
+                            if heli_combat_facing {
+                                // Strafe/reverse along `desired_heading` while nose stays locked on target
+                                desired_heading
+                            } else {
+                                hull
+                            }
+                        }
                     };
 
                     // FormationSlot exact arrival snap & smooth deceleration (0 overshoot, 0 orbiting)
@@ -4539,13 +7495,14 @@ fn step_single_match_unit(
                     if is_formation_slot
                         && dist <= base_speed * dt * 1.15
                         && (matches!(kind, UnitKind::Infantry | UnitKind::Engineer)
+                            || heli_combat_facing
                             || post_heading_err < 0.90)
                         && can_move_to(target_x, target_z)
                     {
                         pos_x = target_x;
                         pos_z = target_z;
                         if let Some(slot_facing) = formation_facing {
-                            if !inf_combat_facing {
+                            if !inf_combat_facing && !heli_combat_facing {
                                 hull = turn_toward(hull, slot_facing, kind.hull_turn_rate() * dt);
                             }
                         }
@@ -4555,8 +7512,13 @@ fn step_single_match_unit(
                         // Tracked Tank / Helicopter pivots cleanly on the spot before rolling out
                         // (prevents wide U-turn arcs & neighbor collisions on 90°/180° turns).
                         flags |= UNIT_FLAG_MOVING;
+                        yielding_to_ally = true;
                     } else {
                         let mut speed = base_speed;
+                        if kind == UnitKind::Helicopter {
+                            // Slower off-axis strafing/reversing when moving away from helicopter nose facing
+                            speed *= crate::combat::helicopter_strafe_speed_mult(move_heading, hull);
+                        }
                         if is_formation_slot {
                             // Decelerate smoothly in the final 1.35 tiles for crisp slot settling
                             let decel_r = (base_speed * 0.42).max(1.35);
@@ -4577,13 +7539,14 @@ fn step_single_match_unit(
                         // Kill vibration via convoy velocity matching: clamp inward closing speed toward
                         // any adjacent friendly unit to at most that ally's outward speed (0 if stationary)!
                         let mut blocked_by_ally = false;
+                        let mut blocked_by_static_ally = false;
                         let mut primary_block_n: Option<(f32, f32)> = None;
                         let mut damp_inward = |oi: usize| {
                             if oi == i || units.team[oi] != my_team {
                                 return;
                             }
                             let of = units.flags[oi];
-                            if (of & UNIT_FLAG_ALIVE) == 0 || (of & UNIT_FLAG_GARRISONED) != 0 {
+                            if (of & UNIT_FLAG_ALIVE) == 0 || (of & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                                 return;
                             }
                             let ko = UnitKind::from_u8(units.kind[oi]).unwrap_or(UnitKind::Infantry);
@@ -4621,6 +7584,9 @@ fn step_single_match_unit(
                                     step_vx -= nx * excess;
                                     step_vz -= nz * excess;
                                     blocked_by_ally = true;
+                                    if (of & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0 {
+                                        blocked_by_static_ally = true;
+                                    }
                                     if primary_block_n.is_none() {
                                         primary_block_n = Some((nx, nz));
                                     }
@@ -4633,35 +7599,75 @@ fn step_single_match_unit(
                             spatial.for_each_ground_unit(pos_x, pos_z, my_r * 3.0 + 1.5, &mut damp_inward);
                         }
 
-                        // If a FormationSlot unit got head-on blocked by a friendly ally, add a
-                        // gentle tangential courtesy slide so it smoothly walks around instead of freezing!
+                        // If a FormationSlot, Wall-Bypass, or in-transit Move unit (`dist > crowd_r`)
+                        // got head-on blocked by a friendly ally, apply a smooth tangential courtesy
+                        // slide (trying BOTH sides if the preferred side is occupied by a static ally!)
+                        // so tracked Tanks glide around scattered sandbags instead of freezing!
                         let mut eff_speed_sq = step_vx * step_vx + step_vz * step_vz;
-                        if is_formation_slot
+                        if (is_formation_slot
+                            || out_wall_side != 0
+                            || (is_move_like && dist > crowd_r))
                             && blocked_by_ally
                             && eff_speed_sq < (speed * 0.40) * (speed * 0.40)
                         {
-                            if let Some((nx, nz)) = primary_block_n {
+                            if out_wall_side != 0 {
+                                step_vx = steer_x * speed * 0.72;
+                                step_vz = steer_z * speed * 0.72;
+                                eff_speed_sq = step_vx * step_vx + step_vz * step_vz;
+                            } else if let Some((nx, nz)) = primary_block_n {
                                 let tx = -nz;
                                 let tz = nx;
                                 let g_dot = tx * goal_dir_x + tz * goal_dir_z;
-                                let sign = if g_dot.abs() > 0.12 {
+                                let pref_sign = if g_dot.abs() > 0.12 {
                                     g_dot.signum()
                                 } else if (units.ids[i] & 1) == 0 {
                                     1.0
                                 } else {
                                     -1.0
                                 };
-                                step_vx = tx * sign * speed * 0.65;
-                                step_vz = tz * sign * speed * 0.65;
-                                eff_speed_sq = step_vx * step_vx + step_vz * step_vz;
+                                let signs: &[f32] = if blocked_by_static_ally {
+                                    &[pref_sign, -pref_sign]
+                                } else {
+                                    &[pref_sign]
+                                };
+                                for &sign in signs {
+                                    let probe_x = (pos_x + tx * sign * (my_r * 1.6).max(0.9))
+                                        .clamp(min_b, max_x);
+                                    let probe_z = (pos_z + tz * sign * (my_r * 1.6).max(0.9))
+                                        .clamp(min_b, max_z);
+                                    if is_formation_slot
+                                        || (can_move_to(probe_x, probe_z)
+                                            && !is_static_ally_at(probe_x, probe_z))
+                                    {
+                                        step_vx = tx * sign * speed * 0.65;
+                                        step_vz = tz * sign * speed * 0.65;
+                                        eff_speed_sq = step_vx * step_vx + step_vz * step_vz;
+                                        if kind == UnitKind::Tank && blocked_by_static_ally {
+                                            hull = turn_toward(
+                                                hull,
+                                                (tz * sign).atan2(tx * sign),
+                                                kind.hull_turn_rate() * 1.35 * dt,
+                                            );
+                                        }
+                                        break;
+                                    }
+                                }
                             }
                         }
 
                         if eff_speed_sq < (speed * 0.35) * (speed * 0.35) {
-                            // Wedged behind allies with no clear tangential path -> stop cleanly (0 vibration)
+                            // Wedged behind allies with no clear tangential path -> stop cleanly (0 vibration).
+                            // IMPORTANT (tick-75298 fix): only treat as polite `yielding_to_ally` when
+                            // blocked by a MOVING ally! When frozen against a static/fortified ally, keep
+                            // `yielding_to_ally = false` so stuck/pinch escape fires within 0.5s!
                             flags &= !UNIT_FLAG_MOVING;
-                            yielding_to_ally = blocked_by_ally;
-                            if blocked_by_ally && is_move_like && dist <= crowd_r {
+                            yielding_to_ally = blocked_by_ally && !blocked_by_static_ally;
+                            if blocked_by_ally
+                                && is_move_like
+                                && dist <= crowd_r
+                                && blocking_allies > 0
+                                && out_wall_side == 0
+                            {
                                 reached_goal = true;
                             }
                         } else {
@@ -4675,27 +7681,140 @@ fn step_single_match_unit(
                                 vel_z = step_vz;
                                 flags |= UNIT_FLAG_MOVING;
                             } else {
-                                // Smooth footprint-aware tangent wall-sliding (handles 45° diagonal bridges, riverbanks, building corners)
+                                // Smooth normal-projected & footprint-aware tangent wall-sliding
+                                // (handles building corners, 45° diagonal bridges, riverbanks, and
+                                // avoids bouncing back into stationary/fortified friendly clusters!).
                                 let mut slid = false;
-                                const SLIDE_OFFSETS: [f32; 8] =
-                                    [0.35, -0.35, 0.72, -0.72, 1.12, -1.12, 1.48, -1.48];
-                                for &off in &SLIDE_OFFSETS {
-                                    let ang = move_heading + off;
-                                    let svx = ang.cos() * speed * 0.85;
-                                    let svz = ang.sin() * speed * 0.85;
-                                    let sx = (pos_x + svx * dt).clamp(min_b, max_x);
-                                    let sz = (pos_z + svz * dt).clamp(min_b, max_z);
-                                    if can_move_to(sx, sz) {
-                                        pos_x = sx;
-                                        pos_z = sz;
-                                        vel_x = svx;
-                                        vel_z = svz;
-                                        if !inf_combat_facing {
-                                            hull = turn_toward(hull, ang, kind.hull_turn_rate() * dt);
+                                if !kind.is_air() {
+                                    let (tx, tz, t_viol) = terrain.footprint_clearance_vector(
+                                        kind,
+                                        cand_x,
+                                        cand_z,
+                                        my_r + margin,
+                                    );
+                                    let (bx, bz, b_viol) = building_aabb_clearance_vector(
+                                        buildings,
+                                        spatial,
+                                        cand_x,
+                                        cand_z,
+                                        my_r + margin,
+                                    );
+                                    if t_viol > 0 || b_viol > 0 {
+                                        let nx = tx + bx;
+                                        let nz = tz + bz;
+                                        let nlen = (nx * nx + nz * nz).sqrt();
+                                        if nlen > 1e-4 {
+                                            let ux = nx / nlen;
+                                            let uz = nz / nlen;
+                                            // Remove inward component along obstacle normal (-u)
+                                            let vn = step_vx * ux + step_vz * uz;
+                                            let mut pvx = if vn < 0.0 {
+                                                step_vx - ux * vn
+                                            } else {
+                                                step_vx
+                                            };
+                                            let mut pvz = if vn < 0.0 {
+                                                step_vz - uz * vn
+                                            } else {
+                                                step_vz
+                                            };
+                                            let p_len = (pvx * pvx + pvz * pvz).sqrt();
+                                            if p_len < speed * 0.25 {
+                                                // Head-on impact: pick tangent aligned with previous
+                                                // velocity / bypass side / goal so we glide consistently.
+                                                let tan_x = -uz;
+                                                let tan_z = ux;
+                                                let ref_x = if units.vel_x[i] * units.vel_x[i]
+                                                    + units.vel_z[i] * units.vel_z[i]
+                                                    > 0.25
+                                                {
+                                                    units.vel_x[i]
+                                                } else {
+                                                    goal_dir_x
+                                                };
+                                                let ref_z = if units.vel_x[i] * units.vel_x[i]
+                                                    + units.vel_z[i] * units.vel_z[i]
+                                                    > 0.25
+                                                {
+                                                    units.vel_z[i]
+                                                } else {
+                                                    goal_dir_z
+                                                };
+                                                let t_sign = if tan_x * ref_x + tan_z * ref_z >= 0.0
+                                                {
+                                                    1.0
+                                                } else {
+                                                    -1.0
+                                                };
+                                                pvx = tan_x * t_sign * speed * 0.85;
+                                                pvz = tan_z * t_sign * speed * 0.85;
+                                            } else {
+                                                let scale = (speed * 0.85) / p_len;
+                                                pvx *= scale;
+                                                pvz *= scale;
+                                            }
+                                            let sx = (pos_x + pvx * dt).clamp(min_b, max_x);
+                                            let sz = (pos_z + pvz * dt).clamp(min_b, max_z);
+                                            if can_move_to(sx, sz) && !is_static_ally_at(sx, sz) {
+                                                pos_x = sx;
+                                                pos_z = sz;
+                                                vel_x = pvx;
+                                                vel_z = pvz;
+                                                let ang = pvz.atan2(pvx);
+                                                if !inf_combat_facing {
+                                                    hull = turn_toward(
+                                                        hull,
+                                                        ang,
+                                                        kind.hull_turn_rate() * dt,
+                                                    );
+                                                }
+                                                flags |= UNIT_FLAG_MOVING;
+                                                slid = true;
+                                            }
                                         }
-                                        flags |= UNIT_FLAG_MOVING;
-                                        slid = true;
-                                        break;
+                                    }
+                                }
+
+                                if !slid {
+                                    // Order slide probes by current velocity/bypass consistency so
+                                    // wall-sliding never flips +/- tick-to-tick!
+                                    let prefer_pos = if out_wall_side != 0 {
+                                        out_wall_side > 0
+                                    } else {
+                                        let cross = move_heading.cos() * units.vel_z[i]
+                                            - move_heading.sin() * units.vel_x[i];
+                                        if cross.abs() > 0.15 {
+                                            cross > 0.0
+                                        } else {
+                                            (units.ids[i] & 1) == 0
+                                        }
+                                    };
+                                    let slide_mags: [f32; 4] = [0.35, 0.72, 1.12, 1.48];
+                                    let first_s = if prefer_pos { 1.0_f32 } else { -1.0_f32 };
+                                    'slide: for &mag in &slide_mags {
+                                        for &s in &[first_s, -first_s] {
+                                            let ang = move_heading + mag * s;
+                                            let svx = ang.cos() * speed * 0.85;
+                                            let svz = ang.sin() * speed * 0.85;
+                                            let sx = (pos_x + svx * dt).clamp(min_b, max_x);
+                                            let sz = (pos_z + svz * dt).clamp(min_b, max_z);
+                                            if can_move_to(sx, sz) && !is_static_ally_at(sx, sz) {
+                                                pos_x = sx;
+                                                pos_z = sz;
+                                                vel_x = svx;
+                                                vel_z = svz;
+                                                if !inf_combat_facing {
+                                                    hull = turn_toward(
+                                                        hull,
+                                                        ang,
+                                                        kind.hull_turn_rate() * dt,
+                                                    );
+                                                }
+                                                flags |= UNIT_FLAG_MOVING;
+                                                slid = true;
+                                                break 'slide;
+                                            }
+                                        }
                                     }
                                 }
                                 if !slid {
@@ -4793,6 +7912,11 @@ fn step_single_match_unit(
         spawn_tracer: false,
         reached_goal,
         yielding_to_ally,
+        wall_bypass_side: out_wall_side,
+        wall_bypass_ticks: out_wall_ticks,
+        escape_heading: out_escape_heading,
+        escape_ticks: out_escape_ticks,
+        osc_settle_ticks: out_settle_ticks,
     }
 }
 
@@ -4849,7 +7973,7 @@ fn step_single_demo_unit(
     let max_x = terrain.width as f32 - 2.0;
     let max_z = terrain.height as f32 - 2.0;
 
-    if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_GARRISONED) != 0 {
+    if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
         return UnitStepOut {
             pos_x,
             pos_y: units.pos_y[i],
@@ -4865,6 +7989,11 @@ fn step_single_demo_unit(
             spawn_tracer: false,
             reached_goal: false,
             yielding_to_ally: false,
+            wall_bypass_side: 0,
+            wall_bypass_ticks: 0,
+            escape_heading: hull,
+            escape_ticks: 0,
+            osc_settle_ticks: 0,
         };
     }
 
@@ -4874,7 +8003,9 @@ fn step_single_demo_unit(
 
     if (flags & UNIT_FLAG_FORTIFIED) != 0 {
         flags &= !UNIT_FLAG_MOVING;
-        let scan_angle = (128.0 - pos_z).atan2(128.0 - pos_x) + 0.35 * (sim_time * 0.9 + phase).sin();
+        let map_cx = terrain.width as f32 * 0.5;
+        let map_cz = terrain.height as f32 * 0.5;
+        let scan_angle = (map_cz - pos_z).atan2(map_cx - pos_x) + 0.35 * (sim_time * 0.9 + phase).sin();
         hull = turn_toward(hull, scan_angle, 2.0 * dt);
         turret = hull;
     } else {
@@ -4984,7 +8115,9 @@ fn step_single_demo_unit(
     }
 
     if kind != UnitKind::Engineer {
-        let dist_center_sq = (pos_x - 128.0).powi(2) + (pos_z - 128.0).powi(2);
+        let map_cx = terrain.width as f32 * 0.5;
+        let map_cz = terrain.height as f32 * 0.5;
+        let dist_center_sq = (pos_x - map_cx).powi(2) + (pos_z - map_cz).powi(2);
         if dist_center_sq < 62.0 * 62.0
             && (tick.wrapping_add(id.wrapping_mul(13))).is_multiple_of(73)
         {
@@ -5008,6 +8141,11 @@ fn step_single_demo_unit(
         spawn_tracer,
         reached_goal: false,
         yielding_to_ally: false,
+        wall_bypass_side: 0,
+        wall_bypass_ticks: 0,
+        escape_heading: hull,
+        escape_ticks: 0,
+        osc_settle_ticks: 0,
     }
 }
 

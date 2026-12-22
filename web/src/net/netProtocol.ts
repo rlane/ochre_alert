@@ -15,7 +15,7 @@ export const NO_PLAYER = 255;
 
 export const NET_CMD_FLAG_SHIFT_QUEUE = 0x01;
 
-// Client -> Server Opcodes (0x01..0x0A)
+// Client -> Server Opcodes (0x01..0x0B)
 export const enum ClientOpcode {
   JoinLobby = 0x01,
   LobbyConfig = 0x02,
@@ -27,9 +27,10 @@ export const enum ClientOpcode {
   Ping = 0x08,
   Pong = 0x09,
   SetSpectatorView = 0x0a,
+  LobbyJson = 0x0b,
 }
 
-// NetCommand Sub-Opcodes inside 0x03 PlayerCommand (0x01..0x12)
+// NetCommand Sub-Opcodes inside 0x03 PlayerCommand (0x01..0x18)
 export const enum NetCommandOpcode {
   Move = 0x01,
   FormationMove = 0x02,
@@ -49,6 +50,12 @@ export const enum NetCommandOpcode {
   CancelQueue = 0x10,
   CancelBuilding = 0x11,
   SetRally = 0x12,
+  HoldFire = 0x13,
+  RepairUnit = 0x14,
+  RepairAtBuilding = 0x15,
+  EjectDocked = 0x16,
+  ArtilleryCall = 0x17,
+  SmokeCall = 0x18,
 }
 
 // Server -> Client Opcodes (0x81..0x8F)
@@ -62,8 +69,187 @@ export const enum ServerOpcode {
   MatchEnded = 0x87,
   Pong = 0x88,
   Ping = 0x89,
+  LobbyJson = 0x8a,
   Error = 0x8f,
 }
+
+export const SUPPORTED_MAP_TYPES = [
+  'Temperate River Town',
+  'Moated Town Island',
+] as const;
+
+export type MapSizeId = 'small' | 'medium' | 'large' | 'huge';
+
+export interface MapSizeSpec {
+  id: MapSizeId;
+  label: string;
+  shortLabel: string;
+  width: number;
+  height: number;
+}
+
+export const SUPPORTED_MAP_SIZES: readonly MapSizeSpec[] = [
+  { id: 'small', label: 'Small · 192×192', shortLabel: 'Small (192×192)', width: 192, height: 192 },
+  { id: 'medium', label: 'Medium · 256×256', shortLabel: 'Medium (256×256)', width: 256, height: 256 },
+  { id: 'large', label: 'Large · 320×320', shortLabel: 'Large (320×320)', width: 320, height: 320 },
+  { id: 'huge', label: 'Huge · 384×384', shortLabel: 'Huge (384×384)', width: 384, height: 384 },
+] as const;
+
+export function getMapSizeSpec(size?: string): MapSizeSpec {
+  return SUPPORTED_MAP_SIZES.find((s) => s.id === size) ?? SUPPORTED_MAP_SIZES[1];
+}
+
+export function defaultMapSizeForPlayers(maxPlayers: number): MapSizeId {
+  if (maxPlayers <= 2) return 'small';
+  if (maxPlayers <= 8) return 'medium';
+  if (maxPlayers <= 16) return 'large';
+  return 'huge';
+}
+
+export function formatMapSizeBadge(
+  mapSize?: string,
+  mapWidth?: number,
+  mapHeight?: number
+): string {
+  if (mapSize) {
+    const spec = SUPPORTED_MAP_SIZES.find((s) => s.id === mapSize);
+    if (spec) return spec.label;
+  }
+  if (mapWidth && mapHeight) {
+    const byDims = SUPPORTED_MAP_SIZES.find((s) => s.width === mapWidth && s.height === mapHeight);
+    if (byDims) return byDims.label;
+    return `${mapWidth}×${mapHeight}`;
+  }
+  return SUPPORTED_MAP_SIZES[1].label;
+}
+
+export interface LobbyListEntry {
+  match_id: number;
+  match_name: string;
+  host_name: string;
+  human_count: number;
+  disconnected_humans?: number;
+  max_players: number;
+  team_count: number;
+  map_type: string;
+  map_size?: MapSizeId;
+  map_width?: number;
+  map_height?: number;
+  in_progress: boolean;
+}
+
+export interface LobbyListMessage {
+  type: 'lobby_list';
+  max_matches: number;
+  active_matches: number;
+  lobbies: LobbyListEntry[];
+}
+
+export type LobbySlotOccupant =
+  | { kind: 'human'; client_id: number; name: string }
+  | { kind: 'bot'; profile: string }
+  | { kind: 'unoccupied' };
+
+export type AssignSlotTarget =
+  | { kind: 'human'; client_id: number }
+  | { kind: 'bot'; profile: string }
+  | { kind: 'unoccupied' };
+
+export interface LobbyDetailSlot {
+  slot_index: number;
+  team_id: number;
+  occupant: LobbySlotOccupant;
+}
+
+export interface LobbyHumanInfo {
+  client_id: number;
+  name: string;
+}
+
+export interface LobbyDetailMessage {
+  type: 'lobby_detail';
+  match_id: number;
+  match_name: string;
+  host_client_id: number;
+  your_client_id: number;
+  map_seed: number;
+  team_count: number;
+  map_type: string;
+  map_size?: MapSizeId;
+  map_width?: number;
+  map_height?: number;
+  max_players: number;
+  slots: LobbyDetailSlot[];
+  spectators: LobbyHumanInfo[];
+  connected_humans: LobbyHumanInfo[];
+}
+
+export interface LobbyLeftMessage {
+  type: 'lobby_left';
+  match_id: number;
+  reason: string;
+}
+
+export interface LobbyErrorMessage {
+  type: 'lobby_error';
+  code: string;
+  message: string;
+}
+
+export interface MatchSessionMessage {
+  type: 'match_session';
+  match_id: number;
+  match_name: string;
+  player_id: number;
+  team_id: number;
+  is_spectator: boolean;
+  map_seed: number;
+  map_type: string;
+  map_size?: MapSizeId;
+  map_width?: number;
+  map_height?: number;
+  reconnect_token: string;
+}
+
+export type ServerLobbyJsonMessage =
+  | LobbyListMessage
+  | LobbyDetailMessage
+  | LobbyLeftMessage
+  | LobbyErrorMessage
+  | MatchSessionMessage;
+
+export type ClientLobbyJsonMessage =
+  | { type: 'list_lobbies' }
+  | {
+      type: 'create_match';
+      match_name: string;
+      max_players: number;
+      commander_name: string;
+      map_seed?: number;
+      team_count?: number;
+      map_type?: string;
+      map_size?: MapSizeId;
+    }
+  | { type: 'join_lobby'; match_id: number; commander_name: string }
+  | {
+      type: 'rejoin_match';
+      match_id: number;
+      reconnect_token: string;
+      commander_name?: string;
+    }
+  | { type: 'leave_lobby' }
+  | {
+      type: 'update_lobby_settings';
+      map_seed?: number;
+      team_count?: number;
+      map_type?: string;
+      map_size?: MapSizeId;
+      match_name?: string;
+    }
+  | { type: 'assign_slot'; slot_index: number; occupant: AssignSlotTarget }
+  | { type: 'take_slot'; slot_index: number }
+  | { type: 'spectate' }
+  | { type: 'start_match' };
 
 // --- Quantization Helpers (Section 2 of NET_PROTOCOL.md) ---
 
@@ -204,9 +390,38 @@ export class BinaryWriter {
     }
   }
 
+  public writeByteBlob(bytes: Uint8Array): void {
+    this.writeU32(bytes.byteLength);
+    this.ensure(bytes.byteLength);
+    this.u8.set(bytes, this.offset);
+    this.offset += bytes.byteLength;
+  }
+
   public finish(): Uint8Array {
     return this.u8.slice(0, this.offset);
   }
+}
+
+export function encodeClientLobbyJson(msg: ClientLobbyJsonMessage): Uint8Array {
+  const payload = textEncoder.encode(JSON.stringify(msg));
+  const w = new BinaryWriter(5 + payload.byteLength);
+  w.writeU8(ClientOpcode.LobbyJson);
+  w.writeByteBlob(payload);
+  return w.finish();
+}
+
+export function decodeServerLobbyJson(r: BinaryReader): ServerLobbyJsonMessage | null {
+  if (r.remaining < 4) return null;
+  const blob = r.readByteBlob();
+  try {
+    const parsed = JSON.parse(textDecoder.decode(blob)) as ServerLobbyJsonMessage;
+    if (parsed && typeof parsed === 'object' && typeof parsed.type === 'string') {
+      return parsed;
+    }
+  } catch {
+    // Ignore malformed JSON frame
+  }
+  return null;
 }
 
 export class BinaryReader {
@@ -352,12 +567,14 @@ export interface MatchStartPayload {
   mapSeed: bigint;
   mapWidth: number;
   mapHeight: number;
+  teamCount: number;
   tickHz: number;
   localPlayerId: number;
   localTeamId: number;
   isSpectator: boolean;
   reconnectToken: bigint;
   unitCap: number;
+  aiProfile: string;
   players: LobbyPlayerSlot[];
 }
 
@@ -458,6 +675,37 @@ export interface NetImpactEvent {
   flags: number;
 }
 
+export interface NetCreditPopupEvent {
+  source: number;
+  teamId: number;
+  playerId: number;
+  x: number;
+  y: number;
+  z: number;
+  amount: number;
+}
+
+export interface NetTacticalAlertEvent {
+  alertKind: number;
+  teamId: number;
+  playerId: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface NetArtilleryFlareEvent {
+  teamId: number;
+  playerId: number;
+  x: number;
+  y: number;
+  z: number;
+  scatterRadius: number;
+  isVisible: boolean;
+  /** `0` = Artillery Barrage, `1` = Smoke Barrage */
+  strikeKind: number;
+}
+
 export interface NetTeamPingEvent {
   playerId: number;
   teamId: number;
@@ -493,15 +741,15 @@ export function defaultUnitMaxHp(kind: UnitKind): number {
 export function defaultBuildingMaxHp(kind: BuildingKind): number {
   switch (kind) {
     case BuildingKind.Barracks:
-      return 4000;
+      return 2000;
     case BuildingKind.Factory:
-      return 6000;
+      return 3000;
     case BuildingKind.Helipad:
-      return 5000;
+      return 2500;
     case BuildingKind.CivilianSmall:
-      return 1200;
+      return 900;
     case BuildingKind.CivilianLarge:
-      return 2400;
+      return 1800;
     case BuildingKind.OilDerrick:
       return 10000;
     default:

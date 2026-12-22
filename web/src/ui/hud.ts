@@ -1,6 +1,8 @@
 import {
+  ARTILLERY_COST,
   BuildingFlags,
   BuildingKind,
+  SMOKE_COST,
   UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitKind,
@@ -28,6 +30,7 @@ export interface HudCallbacks {
   onExitReplay: () => void;
   onRematch: () => void;
   onToggleMute: () => boolean;
+  onLeaveReconnectingMatch?: () => void;
 }
 
 const UNIT_NAMES: Record<UnitKind, string> = {
@@ -74,6 +77,7 @@ export class HudOverlay {
   private readonly cmdBar: HTMLElement;
   private readonly pausedBanner: HTMLElement;
   private readonly reconnectBanner: HTMLElement;
+  private readonly reconnectBannerText: HTMLElement;
   private readonly toastBanner: HTMLElement;
   private readonly replayBar: HTMLElement;
   private readonly replaySlider: HTMLInputElement;
@@ -86,6 +90,12 @@ export class HudOverlay {
   private readonly helpModal: HTMLElement;
   private readonly muteBtn: HTMLButtonElement;
   private readonly drawBtn: HTMLButtonElement;
+  private readonly artilleryBtn: HTMLButtonElement;
+  private readonly artilleryLabel: HTMLElement;
+  private readonly artilleryCdOverlay: HTMLElement;
+  private readonly smokeBtn: HTMLButtonElement;
+  private readonly smokeLabel: HTMLElement;
+  private readonly smokeCdOverlay: HTMLElement;
   private readonly pingButtons: NodeListOf<HTMLButtonElement>;
 
   private lastHudUpdate = 0;
@@ -93,9 +103,12 @@ export class HudOverlay {
   private fpsFrameCount = 0;
   private displayedFps = 60;
   private lastCmdCardKey = '';
+  private lastSelBodyHtml = '';
   private toastTimer: number | null = null;
   private helpOpen = false;
   public netRttMs = 0;
+  public netRxKBps = 0;
+  public netTxKBps = 0;
 
   constructor(
     root: HTMLElement,
@@ -112,49 +125,79 @@ export class HudOverlay {
     this.callbacks = callbacks;
 
     root.innerHTML = `
-      <div class="hud-top">
-        <div class="hud-panel hud-team-tools">
-          <button class="cmd-btn ping-btn" data-ping="attack" title="Ping Attack location"><svg class="hud-ico" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3"/></svg>Atk</button>
-          <button class="cmd-btn ping-btn" data-ping="defend" title="Ping Defend location"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M8 1.5L13.5 4v4c0 3.3-2.3 5.5-5.5 6.5C4.8 13.5 2.5 11.3 2.5 8V4L8 1.5z"/></svg>Def</button>
-          <button class="cmd-btn ping-btn" data-ping="scrap" title="Ping Scrap salvage location"><svg class="hud-ico" viewBox="0 0 16 16"><polygon points="8,1.5 13.5,5 13.5,11 8,14.5 2.5,11 2.5,5"/><circle cx="8" cy="8" r="2"/></svg>Scrap</button>
-          <button class="cmd-btn ping-btn" data-ping="repair" title="Ping Repair needed"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M8 2.5v11M2.5 8h11"/></svg>Rep</button>
-          <button class="cmd-btn" id="btn-draw" title="Freehand drawing (or Alt+Drag)"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M2.5 13.5l2.5-.6L13 4.9 11.1 3l-8 8-.6 2.5z"/></svg>Draw</button>
-          <select id="spec-view" class="cmd-btn hidden" title="Spectator Vision Mode">
-            <option value="omniscient">Spec: All</option>
-            <option value="0">Team 1 FoW</option>
-            <option value="1">Team 2 FoW</option>
-          </select>
-          <button class="cmd-btn cmd-primary" id="btn-lobby"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h12"/></svg>Lobby</button>
-        </div>
+      <div class="hud-top-region">
+        <div class="hud-top">
+          <div class="hud-panel hud-team-tools">
+            <button class="cmd-btn ping-btn" data-ping="attack" title="Ping Attack location"><svg class="hud-ico" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3"/></svg>Atk</button>
+            <button class="cmd-btn ping-btn" data-ping="defend" title="Ping Defend location"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M8 1.5L13.5 4v4c0 3.3-2.3 5.5-5.5 6.5C4.8 13.5 2.5 11.3 2.5 8V4L8 1.5z"/></svg>Def</button>
+            <button class="cmd-btn ping-btn" data-ping="scrap" title="Ping Scrap salvage location"><svg class="hud-ico" viewBox="0 0 16 16"><polygon points="8,1.5 13.5,5 13.5,11 8,14.5 2.5,11 2.5,5"/><circle cx="8" cy="8" r="2"/></svg>Scrap</button>
+            <button class="cmd-btn ping-btn" data-ping="repair" title="Ping Repair needed"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M8 2.5v11M2.5 8h11"/></svg>Rep</button>
+            <button class="cmd-btn" id="btn-draw" title="Freehand drawing (or Alt+Drag)"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M2.5 13.5l2.5-.6L13 4.9 11.1 3l-8 8-.6 2.5z"/></svg>Draw</button>
+            <select id="spec-view" class="cmd-btn hidden" title="Spectator Vision Mode">
+              <option value="omniscient">Spec: All</option>
+              <option value="0">Team 1 FoW</option>
+              <option value="1">Team 2 FoW</option>
+            </select>
+          </div>
 
-        <div class="hud-panel hud-economy">
-          <span class="badge badge-ok hidden" id="hud-mp-rtt">MP</span>
-          <div class="metric">
-            <span class="metric-label">Credits</span>
-            <div>
-              <span class="credits-val" id="hud-credits">$1,500</span>
-              <span class="income-rate" id="hud-income">+10/s</span>
+          <div class="hud-panel hud-economy">
+            <span class="badge badge-ok badge-mp-net hidden" id="hud-mp-rtt">MP   0MS  ↓ 0.0 ↑ 0.0 KB/S</span>
+            <div class="metric">
+              <span class="metric-label">Credits</span>
+              <div>
+                <span class="credits-val" id="hud-credits">$1,500</span>
+                <span class="income-rate" id="hud-income">+10/s</span>
+              </div>
+            </div>
+            <div class="metric" title="Weighted Supply (Eng: 1, Inf: 1, Tank: 3, Heli: 4)">
+              <span class="metric-label">Cap</span>
+              <span class="metric-value" id="hud-cap">0 / 120</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Tick</span>
+              <span class="metric-value metric-fixed-tick" id="hud-tick">  0.0ms</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">FPS</span>
+              <span class="metric-value metric-fixed-fps" id="hud-fps"> 60</span>
             </div>
           </div>
-          <div class="metric">
-            <span class="metric-label">Cap</span>
-            <span class="metric-value" id="hud-cap">0 / 50</span>
-          </div>
-          <div class="metric">
-            <span class="metric-label">Tick</span>
-            <span class="metric-value metric-fixed-tick" id="hud-tick">  0.0ms</span>
-          </div>
-          <div class="metric">
-            <span class="metric-label">FPS</span>
-            <span class="metric-value metric-fixed-fps" id="hud-fps"> 60</span>
-          </div>
+        </div>
+
+        <div class="hud-abilities" id="hud-abilities">
+          <button class="ability-btn ability-artillery" id="btn-artillery" title="Artillery Barrage ($1,000 · 60s cooldown) [K]">
+            <div class="ability-content">
+              <svg class="ability-ico" viewBox="0 0 32 32" aria-hidden="true">
+                <circle cx="16" cy="16" r="10.5" stroke-width="1.8" opacity="0.72"/>
+                <path d="M16 2.5v5.5M16 24v5.5M2.5 16H8M24 16h5.5" stroke-width="2"/>
+                <path d="M12.5 19.5l7.2-7.2c1.2-1.2 2.9-1.7 3.8-1.4.3.9-.2 2.6-1.4 3.8l-7.2 7.2-3.4 1 1-3.4z" fill="currentColor" stroke="currentColor" stroke-width="1"/>
+              </svg>
+              <span class="ability-label" id="btn-artillery-label">(K) ARTILLERY - $1000</span>
+            </div>
+            <div class="ability-cd-overlay hidden" id="btn-artillery-cd"></div>
+          </button>
+          <button class="ability-btn ability-smoke" id="btn-smoke" title="Smoke Barrage ($500 · 30s cooldown) [M]">
+            <div class="ability-content">
+              <svg class="ability-ico" viewBox="0 0 32 32" aria-hidden="true">
+                <path d="M9.5 21.5h13a4.5 4.5 0 0 0 .6-8.95A6.2 6.2 0 0 0 11.2 10a4.8 4.8 0 0 0-1.7 9.3" fill="currentColor" fill-opacity="0.24" stroke-width="1.9"/>
+                <circle cx="12.5" cy="16.5" r="2.2" fill="currentColor" fill-opacity="0.45" stroke="none"/>
+                <circle cx="18.2" cy="15.2" r="2.8" fill="currentColor" fill-opacity="0.45" stroke="none"/>
+                <rect x="13" y="23" width="6" height="5.5" rx="1.2" fill="currentColor" fill-opacity="0.72" stroke-width="1.4"/>
+                <path d="M16 21.5v1.5" stroke-width="1.6"/>
+              </svg>
+              <span class="ability-label" id="btn-smoke-label">(M) SMOKE - $500</span>
+            </div>
+            <div class="ability-cd-overlay hidden" id="btn-smoke-cd"></div>
+          </button>
         </div>
       </div>
 
       <div id="paused-banner" class="paused-banner hidden">PAUSED</div>
 
       <div id="reconnect-banner" class="reconnect-banner hidden">
-        Reconnecting to authoritative server…
+        <span class="reconnect-banner-dot"></span>
+        <span id="reconnect-banner-text">Reconnecting to match…</span>
+        <button class="cmd-btn reconnect-leave-btn" id="btn-reconnect-leave">Leave</button>
       </div>
 
       <div id="toast-banner" class="toast-banner hidden"></div>
@@ -194,6 +237,7 @@ export class HudOverlay {
               <div class="help-row"><kbd>Mouse Wheel</kbd><span>Zoom toward cursor</span></div>
               <div class="help-row"><kbd>Tab</kbd><span>Toggle tactical / full map</span></div>
               <div class="help-row"><kbd>H</kbd><span>Jump to base</span></div>
+              <div class="help-row"><kbd>Space</kbd><span>Jump to last alert / ping</span></div>
             </div>
             <div>
               <div class="help-section-title">Selection &amp; Control Groups</div>
@@ -209,11 +253,14 @@ export class HudOverlay {
               <div class="help-row"><kbd>RMB</kbd><span>Move (fires while moving) / Context</span></div>
               <div class="help-row"><kbd>RMB Drag</kbd><span>Formation line move</span></div>
               <div class="help-row"><kbd>Shift + RMB</kbd><span>Queue order</span></div>
-              <div class="help-row"><kbd>F</kbd><span>Fortify infantry</span></div>
-              <div class="help-row"><kbd>U</kbd><span>Unfortify / Ungarrison</span></div>
-              <div class="help-row"><kbd>R</kbd><span>Helicopter reload at Helipad</span></div>
+              <div class="help-row"><kbd>F</kbd><span>Fortify Infantry (armor cover &amp; instant Bazooka)</span></div>
+              <div class="help-row"><kbd>C</kbd><span>Toggle Infantry Hold-Fire</span></div>
+              <div class="help-row"><kbd>U</kbd><span>Unfortify / Ungarrison / Eject</span></div>
+              <div class="help-row"><kbd>R</kbd><span>Return Heli to Helipad / Tank to Factory</span></div>
               <div class="help-row"><kbd>X</kbd><span>Stop selected units</span></div>
               <div class="help-row"><kbd>E</kbd><span>Cycle friendly Engineer</span></div>
+              <div class="help-row"><kbd>K</kbd><span>Artillery Barrage ($1000)</span></div>
+              <div class="help-row"><kbd>M</kbd><span>Smoke Barrage ($500)</span></div>
             </div>
             <div>
               <div class="help-section-title">Engineer</div>
@@ -225,14 +272,15 @@ export class HudOverlay {
             </div>
             <div>
               <div class="help-section-title">Production Buildings</div>
-              <div class="help-row"><kbd>Z / X / C / V</kbd><span>Queue unit by menu slot (1–4)</span></div>
+              <div class="help-row"><kbd>Z / X / C / V</kbd><span>Queue unit (Barracks: Z=Inf, X=Eng)</span></div>
               <div class="help-row"><kbd>RMB Ground</kbd><span>Set rally point on selected</span></div>
             </div>
             <div>
               <div class="help-section-title">Team &amp; System</div>
               <div class="help-row"><kbd>Alt + Drag</kbd><span>Freehand map drawing</span></div>
               <div class="help-row"><kbd>P</kbd><span>Pause offline skirmish</span></div>
-              <div class="help-row"><kbd>M</kbd><span>Toggle audio mute</span></div>
+              <div class="help-row"><kbd>F9</kbd><span>Pause &amp; open Bug Report dialog</span></div>
+              <div class="help-row"><kbd>Shift + F9</kbd><span>Download GPU/perf stats JSON</span></div>
               <div class="help-row"><kbd>?</kbd><span>Toggle this help screen</span></div>
               <div class="help-row"><kbd>Esc</kbd><span>Cancel mode / Close</span></div>
             </div>
@@ -250,7 +298,8 @@ export class HudOverlay {
         </div>
 
         <div class="hud-corner-tools">
-          <button class="hud-help-btn" id="btn-mute" title="Toggle Audio Mute (M)" aria-label="Toggle Audio Mute"><svg class="hud-ico" viewBox="0 0 16 16"><polygon points="2.5,6 5.8,6 9.5,3 9.5,13 5.8,10 2.5,10"/><path d="M11.8 5.2a3.8 3.8 0 0 1 0 5.6"/><path d="M13.6 3.5a6.2 6.2 0 0 1 0 9"/></svg></button>
+          <button class="hud-help-btn hud-lobby-btn" id="btn-lobby" title="Open Lobby &amp; Match Menu"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h12"/></svg>Lobby</button>
+          <button class="hud-help-btn" id="btn-mute" title="Toggle Audio Mute" aria-label="Toggle Audio Mute"><svg class="hud-ico" viewBox="0 0 16 16"><polygon points="2.5,6 5.8,6 9.5,3 9.5,13 5.8,10 2.5,10"/><path d="M11.8 5.2a3.8 3.8 0 0 1 0 5.6"/><path d="M13.6 3.5a6.2 6.2 0 0 1 0 9"/></svg></button>
           <button class="hud-help-btn" id="btn-help" title="Controls & Keybindings (?)" aria-label="Controls Help">?</button>
         </div>
       </div>
@@ -268,6 +317,7 @@ export class HudOverlay {
     this.cmdBar = root.querySelector('#hud-cmd-bar')!;
     this.pausedBanner = root.querySelector('#paused-banner')!;
     this.reconnectBanner = root.querySelector('#reconnect-banner')!;
+    this.reconnectBannerText = root.querySelector('#reconnect-banner-text')!;
     this.toastBanner = root.querySelector('#toast-banner')!;
     this.replayBar = root.querySelector('#replay-bar')!;
     this.replaySlider = root.querySelector('#rp-slider') as HTMLInputElement;
@@ -280,6 +330,12 @@ export class HudOverlay {
     this.helpModal = root.querySelector('#help-modal')!;
     this.muteBtn = root.querySelector('#btn-mute') as HTMLButtonElement;
     this.drawBtn = root.querySelector('#btn-draw') as HTMLButtonElement;
+    this.artilleryBtn = root.querySelector('#btn-artillery') as HTMLButtonElement;
+    this.artilleryLabel = root.querySelector('#btn-artillery-label')!;
+    this.artilleryCdOverlay = root.querySelector('#btn-artillery-cd')!;
+    this.smokeBtn = root.querySelector('#btn-smoke') as HTMLButtonElement;
+    this.smokeLabel = root.querySelector('#btn-smoke-label')!;
+    this.smokeCdOverlay = root.querySelector('#btn-smoke-cd')!;
     this.pingButtons = root.querySelectorAll<HTMLButtonElement>('.ping-btn');
 
     this.bindStaticButtons(root);
@@ -299,6 +355,12 @@ export class HudOverlay {
 
     this.drawBtn.addEventListener('click', () => {
       this.input.setDrawMode(!this.input.drawModeActive);
+    });
+    this.artilleryBtn.addEventListener('click', () => {
+      this.input.toggleArtilleryMode();
+    });
+    this.smokeBtn.addEventListener('click', () => {
+      this.input.toggleSmokeMode();
     });
     this.pingButtons.forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -335,6 +397,9 @@ export class HudOverlay {
     root.querySelector('#btn-victory-lobby')!.addEventListener('click', () => {
       this.victoryOverlay.classList.add('hidden');
       this.callbacks.onOpenLobby();
+    });
+    root.querySelector('#btn-reconnect-leave')!.addEventListener('click', () => {
+      this.callbacks.onLeaveReconnectingMatch?.();
     });
   }
 
@@ -376,9 +441,9 @@ export class HudOverlay {
   }
 
   public setConnectionBanner(phase: ConnectionPhase, detail?: string): void {
-    if (phase === 'RECONNECTING' || phase === 'CONNECTING') {
+    if (phase === 'RECONNECTING') {
       this.reconnectBanner.classList.remove('hidden');
-      this.reconnectBanner.textContent = detail || 'Reconnecting to server…';
+      this.reconnectBannerText.textContent = detail || 'Reconnecting to match…';
     } else {
       this.reconnectBanner.classList.add('hidden');
     }
@@ -405,24 +470,53 @@ export class HudOverlay {
       }
     }
 
-    // Always sync pause badge immediately (even on 10 FPS paused frame cadence)
+    // Always sync pause badge & Victory/Defeat overlay immediately (even on 10 FPS paused frame cadence)
+    const winnerTeam = this.sim.telemetry.winnerTeam;
     const showPaused =
       this.sim.isPaused &&
+      winnerTeam === null &&
       this.sim.dataSource !== 'MULTIPLAYER' &&
       this.sim.dataSource !== 'SPECTATOR' &&
       this.sim.dataSource !== 'REPLAY';
     this.pausedBanner.classList.toggle('hidden', !showPaused);
+
+    if (winnerTeam !== null) {
+      const won = winnerTeam === this.sim.localTeamId;
+      this.victoryTitle.textContent = won ? 'VICTORY' : 'DEFEAT';
+      this.victoryTitle.style.color = won ? '#4ef28e' : '#ff595e';
+      this.victorySub.textContent = won
+        ? 'All opposing production structures have been destroyed.'
+        : `Team ${winnerTeam + 1} achieved total theater dominance.`;
+      this.victoryOverlay.classList.remove('hidden');
+    } else {
+      this.victoryOverlay.classList.add('hidden');
+    }
 
     if (nowMs - this.lastHudUpdate < 95) return;
     this.lastHudUpdate = nowMs;
 
     const src = this.sim.dataSource;
 
-    // Live multiplayer RTT pill (hidden in offline skirmish to keep zero transport chrome)
-    if (src === 'MULTIPLAYER') {
+    // Live multiplayer RTT + rolling 1.0s RX/TX bandwidth pill (strictly fixed-width tabular-nums, zero reflow!)
+    if (src === 'MULTIPLAYER' || src === 'SPECTATOR') {
       this.mpRttBadge.classList.remove('hidden');
-      this.mpRttBadge.textContent = this.netRttMs > 0 ? `MP ${this.netRttMs}ms` : 'MP';
-      this.mpRttBadge.className = this.netRttMs >= 100 ? 'badge badge-warn' : 'badge badge-ok';
+      const rttStr = Math.max(0, Math.min(999, Math.round(this.netRttMs)))
+        .toString()
+        .padStart(3, ' ');
+      const formatKBps = (val: number): string => {
+        const v = Math.max(0, Number.isFinite(val) ? val : 0);
+        if (v < 99.95) {
+          return v.toFixed(1).padStart(4, ' ');
+        }
+        return Math.min(9999, Math.round(v)).toString().padStart(4, ' ');
+      };
+      const rxStr = formatKBps(this.netRxKBps);
+      const txStr = formatKBps(this.netTxKBps);
+      this.mpRttBadge.textContent = `MP ${rttStr}MS  ↓${rxStr} ↑${txStr} KB/S`;
+      this.mpRttBadge.className =
+        this.netRttMs >= 100
+          ? 'badge badge-warn badge-mp-net'
+          : 'badge badge-ok badge-mp-net';
     } else {
       this.mpRttBadge.classList.add('hidden');
     }
@@ -439,14 +533,68 @@ export class HudOverlay {
       this.replayTickLabel.textContent = `Tick #${this.replay.currentTick} (${this.replay.currentIndex + 1}/${this.replay.totalKeyframes})`;
     }
 
-    // Active tool highlights
+    // Active tool highlights & persistent fixed-width Artillery Call button
     this.drawBtn.classList.toggle('active', this.input.drawModeActive);
     this.pingButtons.forEach((btn) => {
       btn.classList.toggle('active', this.input.activePingMode === btn.dataset.ping);
     });
 
-    // Economy & fixed-width padded Tick Time + FPS
     const t = this.sim.telemetry;
+    const isUnavailableMode =
+      src === 'SPECTATOR' ||
+      src === 'REPLAY' ||
+      this.sim.localPlayerId === 255 ||
+      t.winnerTeam !== null;
+
+    const artyCd = Math.max(0, t.artilleryCooldownSec);
+    const artyCost = t.artilleryCost || ARTILLERY_COST;
+    const artyReady = !isUnavailableMode && artyCd <= 0 && t.credits >= artyCost;
+    const artyActive =
+      this.input.artilleryTarget.active &&
+      this.input.artilleryTarget.mode === 'artillery' &&
+      artyReady;
+    const artyLabelText = `(K) ARTILLERY - $${artyCost}`;
+    if (this.artilleryLabel.textContent !== artyLabelText) {
+      this.artilleryLabel.textContent = artyLabelText;
+    }
+    this.artilleryBtn.disabled = !artyReady;
+    this.artilleryBtn.classList.toggle('active', artyActive);
+    this.artilleryBtn.classList.toggle('ability-unavailable', !artyReady);
+    if (artyCd > 0) {
+      const cdText = `${Math.ceil(artyCd)}s`;
+      if (this.artilleryCdOverlay.textContent !== cdText) {
+        this.artilleryCdOverlay.textContent = cdText;
+      }
+      this.artilleryCdOverlay.classList.remove('hidden');
+    } else {
+      this.artilleryCdOverlay.classList.add('hidden');
+    }
+
+    const smokeCd = Math.max(0, t.smokeCooldownSec);
+    const smokeCost = t.smokeCost || SMOKE_COST;
+    const smokeReady = !isUnavailableMode && smokeCd <= 0 && t.credits >= smokeCost;
+    const smokeActive =
+      this.input.artilleryTarget.active &&
+      this.input.artilleryTarget.mode === 'smoke' &&
+      smokeReady;
+    const smokeLabelText = `(M) SMOKE - $${smokeCost}`;
+    if (this.smokeLabel.textContent !== smokeLabelText) {
+      this.smokeLabel.textContent = smokeLabelText;
+    }
+    this.smokeBtn.disabled = !smokeReady;
+    this.smokeBtn.classList.toggle('active', smokeActive);
+    this.smokeBtn.classList.toggle('ability-unavailable', !smokeReady);
+    if (smokeCd > 0) {
+      const cdText = `${Math.ceil(smokeCd)}s`;
+      if (this.smokeCdOverlay.textContent !== cdText) {
+        this.smokeCdOverlay.textContent = cdText;
+      }
+      this.smokeCdOverlay.classList.remove('hidden');
+    } else {
+      this.smokeCdOverlay.classList.add('hidden');
+    }
+
+    // Economy & fixed-width padded Tick Time + FPS
     this.creditsVal.textContent = `$${t.credits.toLocaleString()}`;
     const inc = Math.max(0, Math.round(t.incomePerSec));
     this.incomeVal.textContent = `+${inc}/s`;
@@ -454,19 +602,6 @@ export class HudOverlay {
     const tickMs = Math.max(0, Math.min(999.9, this.sim.getLastTickMs()));
     this.tickVal.textContent = `${tickMs.toFixed(1).padStart(5, ' ')}ms`;
     this.fpsVal.textContent = String(this.displayedFps).padStart(3, ' ');
-
-    // Victory/Defeat banner
-    if (t.winnerTeam !== null) {
-      const won = t.winnerTeam === this.sim.localTeamId;
-      this.victoryTitle.textContent = won ? 'VICTORY' : 'DEFEAT';
-      this.victoryTitle.style.color = won ? '#4ef28e' : '#ff595e';
-      this.victorySub.textContent = won
-        ? 'All opposing production structures have been destroyed.'
-        : `Team ${t.winnerTeam + 1} achieved total theater dominance.`;
-      this.victoryOverlay.classList.remove('hidden');
-    } else {
-      this.victoryOverlay.classList.add('hidden');
-    }
 
     this.updateSelectionAndCommandCard();
   }
@@ -519,11 +654,17 @@ export class HudOverlay {
 
       let totalQueueLen = 0;
       let leadUnitKind: UnitKind | null = null;
+      let leadQueueProg = 0;
+      let producingBldg: (typeof readyProds)[number] | undefined;
       for (const b of readyProds) {
+        if (!producingBldg && (b.flags & BuildingFlags.Producing) !== 0) {
+          producingBldg = b;
+        }
         const q = this.sim.buildingQueues.get(b.id) ?? [];
         totalQueueLen += q.length;
         if (leadUnitKind === null && q.length > 0) {
           leadUnitKind = q[0].unitKind;
+          leadQueueProg = q[0].progress;
         }
       }
 
@@ -557,17 +698,44 @@ export class HudOverlay {
         selectedBldgs.length === 1 &&
         (first.kind === BuildingKind.CivilianSmall || first.kind === BuildingKind.CivilianLarge)
       ) {
-        const cap = first.kind === BuildingKind.CivilianLarge ? 10 : 6;
+        const cap = first.kind === BuildingKind.CivilianLarge ? 12 : 6;
         pills.push(
           `<span class="unit-pill" style="border-color:#52c4ff;">Garrison: ${first.garrison} / ${cap}</span>`
         );
       }
 
+      const dockCapableBldg = readyProds.find(
+        (b) => b.kind === BuildingKind.Factory || b.kind === BuildingKind.Helipad
+      );
+      const servicingBldg = readyProds.find(
+        (b) =>
+          (b.kind === BuildingKind.Factory || b.kind === BuildingKind.Helipad) &&
+          (b.flags & (BuildingFlags.RepairingUnit | BuildingFlags.ReloadingHeli)) !== 0
+      );
+      if (servicingBldg) {
+        const repPct = Math.round(Math.max(0, Math.min(1, servicingBldg.buildProgress)) * 100);
+        const tag =
+          servicingBldg.kind === BuildingKind.Factory
+            ? `Repairing Tank (${repPct}%)`
+            : `Servicing Heli (${repPct}%)`;
+        pills.push(`<span class="unit-pill" style="border-color:#34d399;">${tag}</span>`);
+      }
+
       if (readyProds.length > 0) {
         if (totalQueueLen > 0 && leadUnitKind !== null) {
           const extra = totalQueueLen > 1 ? ` +${totalQueueLen - 1}` : '';
+          const rawProg =
+            producingBldg !== undefined
+              ? Math.max(0, Math.min(1, producingBldg.garrison / 255))
+              : Math.max(0, Math.min(1, leadQueueProg));
+          const pct = Math.round(rawProg * 100);
           pills.push(
-            `<span class="unit-pill" style="border-color:#4ef28e;">Queue (${totalQueueLen}): ${UNIT_NAMES[leadUnitKind]}${extra}</span>`
+            `<span class="unit-pill" style="border-color:#4ef28e;">Queue (${totalQueueLen}): ${UNIT_NAMES[leadUnitKind]} (${pct}%)${extra}</span>`
+          );
+        } else if (producingBldg !== undefined) {
+          const pct = Math.round(Math.max(0, Math.min(1, producingBldg.garrison / 255)) * 100);
+          pills.push(
+            `<span class="unit-pill" style="border-color:#4ef28e;">Producing (${pct}%)</span>`
           );
         } else {
           pills.push(`<span class="unit-pill unit-pill-muted">Queue: Empty</span>`);
@@ -575,18 +743,32 @@ export class HudOverlay {
       }
 
       this.selBody.className = 'selection-counts';
-      this.selBody.innerHTML = pills.join('');
+      const bHtml = pills.join('');
+      if (bHtml !== this.lastSelBodyHtml) {
+        this.lastSelBodyHtml = bHtml;
+        this.selBody.innerHTML = bHtml;
+      }
 
       const options = getMultiBuildingProductionOptions(readyProds.map((b) => b.kind));
       const optSig = options.join(',');
       const isCivilianSingle =
         selectedBldgs.length === 1 &&
         (first.kind === BuildingKind.CivilianSmall || first.kind === BuildingKind.CivilianLarge);
-      const cardKey = `b:${selectedBldgs.map((b) => b.id).join(',')}:${optSig}:${isCivilianSingle}:${totalQueueLen > 0}`;
+      const ejectTargetId = servicingBldg?.id ?? dockCapableBldg?.id ?? 0;
+      const hasDockedUnit = servicingBldg !== undefined;
+      const showEjectBtn = dockCapableBldg !== undefined;
+      const cardKey = `b:${selectedBldgs.map((b) => b.id).join(',')}:${optSig}:${isCivilianSingle}:${totalQueueLen > 0}:${showEjectBtn}:${hasDockedUnit}:${ejectTargetId}`;
       if (cardKey !== this.lastCmdCardKey) {
         this.lastCmdCardKey = cardKey;
-        this.renderBuildingCommandBar(options, totalQueueLen > 0, isCivilianSingle ? first.id : 0);
+        this.renderBuildingCommandBar(
+          options,
+          totalQueueLen > 0,
+          isCivilianSingle ? first.id : 0,
+          showEjectBtn ? ejectTargetId : 0,
+          hasDockedUnit
+        );
       }
+      this.syncProductionButtonAffordability();
       return;
     }
 
@@ -596,7 +778,10 @@ export class HudOverlay {
 
     if (selCount === 0) {
       this.selBody.className = 'selection-empty hidden';
-      this.selBody.textContent = '';
+      if (this.lastSelBodyHtml !== '') {
+        this.lastSelBodyHtml = '';
+        this.selBody.textContent = '';
+      }
       const cardKey = 'empty';
       if (cardKey !== this.lastCmdCardKey) {
         this.lastCmdCardKey = cardKey;
@@ -616,6 +801,7 @@ export class HudOverlay {
     let nEng = 0;
     let nInf = 0;
     let nFortified = 0;
+    let nHoldFire = 0;
     let nTank = 0;
     let nHeli = 0;
     let nHeliEmpty = 0;
@@ -631,6 +817,7 @@ export class HudOverlay {
       else if (kind === UnitKind.Infantry) {
         nInf++;
         if (flags & UnitFlags.Fortified) nFortified++;
+        if (flags & UnitFlags.HoldFire) nHoldFire++;
       } else if (kind === UnitKind.Tank) nTank++;
       else if (kind === UnitKind.Helicopter) {
         nHeli++;
@@ -645,9 +832,12 @@ export class HudOverlay {
       );
     }
     if (nInf > 0) {
-      const fortNote = nFortified > 0 ? ` (${nFortified} Fortified)` : '';
+      const notes: string[] = [];
+      if (nFortified > 0) notes.push(`${nFortified} Fortified`);
+      if (nHoldFire > 0) notes.push(nHoldFire === nInf ? 'Hold Fire' : `${nHoldFire} Hold Fire`);
+      const infNote = notes.length > 0 ? ` (${notes.join(', ')})` : '';
       pills.push(
-        `<span class="unit-pill"><span class="unit-dot" style="background:#4dabf7"></span>Infantry ×${nInf}${fortNote}</span>`
+        `<span class="unit-pill"><span class="unit-dot" style="background:#4dabf7"></span>Infantry ×${nInf}${infNote}</span>`
       );
     }
     if (nTank > 0) {
@@ -663,34 +853,57 @@ export class HudOverlay {
     }
 
     this.selBody.className = 'selection-counts';
-    this.selBody.innerHTML = pills.join('');
+    const uHtml = pills.join('');
+    if (uHtml !== this.lastSelBodyHtml) {
+      this.lastSelBodyHtml = uHtml;
+      this.selBody.innerHTML = uHtml;
+    }
 
     const engAuto = this.sim.getSelectedEngineerAutoState();
-    const cardKey = `u:${nEng > 0}:${nInf > 0}:${nHeli > 0}:${this.input.buildGhost.active ? this.input.buildGhost.kind : -1}:${engAuto.allAutoRepair}:${engAuto.allAutoScrap}`;
+    const infHoldFire = this.sim.getSelectedInfantryHoldFireState();
+    const cardKey = `u:${nEng > 0}:${nInf > 0}:${nTank > 0}:${nHeli > 0}:${this.input.buildGhost.active ? this.input.buildGhost.kind : -1}:${engAuto.allAutoRepair}:${engAuto.allAutoScrap}:${infHoldFire.allHoldFire}`;
     if (cardKey !== this.lastCmdCardKey) {
       this.lastCmdCardKey = cardKey;
       this.renderUnitCommandBar(
         nEng > 0,
         nInf > 0,
+        nTank > 0,
         nHeli > 0,
         engAuto.allAutoRepair,
-        engAuto.allAutoScrap
+        engAuto.allAutoScrap,
+        infHoldFire.allHoldFire
       );
     }
+  }
+
+  private syncProductionButtonAffordability(): void {
+    const credits = this.sim.getCredits();
+    this.cmdBar.querySelectorAll<HTMLButtonElement>('[data-q]').forEach((btn) => {
+      const uk = Number(btn.dataset.q) as UnitKind;
+      const cost = UNIT_COSTS[uk] ?? 0;
+      const unaffordable = credits < cost;
+      btn.disabled = unaffordable;
+      btn.classList.toggle('cmd-unaffordable', unaffordable);
+    });
   }
 
   private renderBuildingCommandBar(
     options: readonly UnitKind[],
     hasQueuedItems: boolean,
-    civilianBuildingId: number
+    civilianBuildingId: number,
+    ejectBuildingId = 0,
+    hasDockedUnit = false
   ): void {
+    const credits = this.sim.getCredits();
     const btns: string[] = [];
     for (let slot = 0; slot < options.length; slot++) {
       const unitKind = options[slot];
       const key = PRODUCTION_SLOT_KEYS[slot] ?? '';
       const badge = key ? `[${key}] ` : '';
+      const cost = UNIT_COSTS[unitKind];
+      const unaffordable = credits < cost;
       btns.push(
-        `<button class="cmd-btn" data-q="${unitKind}">${badge}${UNIT_NAMES[unitKind]} ($${UNIT_COSTS[unitKind]})</button>`
+        `<button class="cmd-btn${unaffordable ? ' cmd-unaffordable' : ''}" data-q="${unitKind}"${unaffordable ? ' disabled' : ''}>${badge}${UNIT_NAMES[unitKind]} ($${cost})</button>`
       );
     }
 
@@ -698,6 +911,11 @@ export class HudOverlay {
       btns.push(
         `<button class="cmd-btn" id="cb-cancel-q"${hasQueuedItems ? '' : ' disabled'}>Cancel Last</button>`
       );
+      if (ejectBuildingId > 0) {
+        btns.push(
+          `<button class="cmd-btn${hasDockedUnit ? ' active' : ''}" id="cb-eject"${hasDockedUnit ? '' : ' disabled'}>[U] Eject</button>`
+        );
+      }
     } else if (civilianBuildingId > 0) {
       btns.push(`<button class="cmd-btn" id="cb-ungarrison">[U] Ungarrison</button>`);
     }
@@ -705,12 +923,20 @@ export class HudOverlay {
     this.cmdBar.innerHTML = btns.join('');
     this.cmdBar.querySelectorAll<HTMLButtonElement>('[data-q]').forEach((b) => {
       b.addEventListener('click', () => {
-        this.sim.issueQueueUnitDistributed(Number(b.dataset.q) as UnitKind);
+        const uk = Number(b.dataset.q) as UnitKind;
+        if (this.sim.getCredits() < UNIT_COSTS[uk]) return;
+        this.sim.issueQueueUnitDistributed(uk);
+        this.syncProductionButtonAffordability();
       });
     });
     this.cmdBar.querySelector('#cb-cancel-q')?.addEventListener('click', () => {
       if (hasQueuedItems) {
         this.sim.issueCancelQueueDistributed();
+      }
+    });
+    this.cmdBar.querySelector('#cb-eject')?.addEventListener('click', () => {
+      if (ejectBuildingId > 0 && hasDockedUnit) {
+        this.sim.issueEjectDocked(ejectBuildingId);
       }
     });
     this.cmdBar.querySelector('#cb-ungarrison')?.addEventListener('click', () => {
@@ -723,9 +949,11 @@ export class HudOverlay {
   private renderUnitCommandBar(
     hasEng: boolean,
     hasInf: boolean,
+    hasTank: boolean,
     hasHeli: boolean,
     autoRepairActive: boolean,
-    autoScrapActive: boolean
+    autoScrapActive: boolean,
+    holdFireActive: boolean
   ): void {
     const btns: string[] = [];
     if (hasEng) {
@@ -739,8 +967,12 @@ export class HudOverlay {
       btns.push(`<button class="cmd-btn${autoScrapActive ? ' active' : ''}" id="cb-auto-rec">[G] Area-Scrap</button>`);
     }
     if (hasInf) {
-      btns.push(`<button class="cmd-btn" id="cb-fort">[F] Fortify</button>`);
-      btns.push(`<button class="cmd-btn" id="cb-unfort">[U] Unfortify</button>`);
+      btns.push(`<button class="cmd-btn" id="cb-fort" title="Dig in sandbags — armor cover &amp; instant Bazookas vs tanks, buildings &amp; helicopters">[F] Fortify</button>`);
+      btns.push(`<button class="cmd-btn" id="cb-unfort" title="Pack up sandbags to move (unfortified Infantry fire Bazookas after 3s stationary)">[U] Unfortify</button>`);
+      btns.push(`<button class="cmd-btn${holdFireActive ? ' active' : ''}" id="cb-hold-fire">[C] Hold Fire</button>`);
+    }
+    if (hasTank) {
+      btns.push(`<button class="cmd-btn" id="cb-tank-repair">[R] Factory Repair</button>`);
     }
     if (hasHeli) {
       btns.push(`<button class="cmd-btn" id="cb-reload">[R] Helipad Reload</button>`);
@@ -760,7 +992,9 @@ export class HudOverlay {
     });
     this.cmdBar.querySelector('#cb-fort')?.addEventListener('click', () => this.sim.issueFortify('fortify'));
     this.cmdBar.querySelector('#cb-unfort')?.addEventListener('click', () => this.sim.issueFortify('unfortify'));
-    this.cmdBar.querySelector('#cb-reload')?.addEventListener('click', () => this.sim.issueReturnToHelipad(0));
+    this.cmdBar.querySelector('#cb-hold-fire')?.addEventListener('click', () => this.sim.issueHoldFire('toggle'));
+    this.cmdBar.querySelector('#cb-tank-repair')?.addEventListener('click', () => this.sim.issueRepairAtBuilding(0, 0, 0, false));
+    this.cmdBar.querySelector('#cb-reload')?.addEventListener('click', () => this.sim.issueRepairAtBuilding(0, 0, 0, false));
     this.cmdBar.querySelector('#cb-stop')?.addEventListener('click', () => this.sim.issueStop());
   }
 }

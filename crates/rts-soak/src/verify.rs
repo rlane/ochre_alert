@@ -4,13 +4,15 @@
 use std::collections::BTreeSet;
 
 use rts_proto::{
-    dequantize_coord, fow_at_quantized, is_scrap_visible, is_unit_visible,
+    building_fow_state, dequantize_coord, fow_at_quantized, is_scrap_visible, is_unit_visible,
     sanitize_unit_for_viewer, ClientViewState, OMNISCIENT_TEAM,
 };
 use rts_server::{ReplayReader, ReplaySummary};
 use rts_sim::types::{
-    BuildingKind, FowState, BLDG_FLAG_ALIVE, NEUTRAL_ID, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
+    BuildingKind, FowState, BLDG_FLAG_ALIVE, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
+    BLDG_FLAG_REPAIRING_UNIT, NEUTRAL_ID, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
+    UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_REVEALED,
+    UNIT_FLAG_STEALTH,
 };
 use rts_sim::World;
 
@@ -55,6 +57,20 @@ pub fn audit_client_view(view: &ClientViewState, viewer_player: u8, viewer_team:
                     view.tick
                 ));
             }
+            if (flags & UNIT_FLAG_DOCKED) != 0 {
+                leaks += 1;
+                errors.push(format!(
+                    "FoW LEAK p={viewer_player}/t={viewer_team} tick={}: received docked enemy unit {id}",
+                    view.tick
+                ));
+            }
+            if (flags & (UNIT_FLAG_HOLD_FIRE | UNIT_FLAG_LOF_BLOCKED)) != 0 {
+                leaks += 1;
+                errors.push(format!(
+                    "FoW LEAK p={viewer_player}/t={viewer_team} tick={}: enemy unit {id} leaked private stance flags 0x{:04x}",
+                    view.tick, u.flags
+                ));
+            }
             if (flags & UNIT_FLAG_STEALTH) != 0 && (flags & UNIT_FLAG_REVEALED) == 0 {
                 leaks += 1;
                 errors.push(format!(
@@ -86,16 +102,91 @@ pub fn audit_client_view(view: &ClientViewState, viewer_player: u8, viewer_team:
             }
         }
 
-        // 3. Check enemy/neutral civilian buildings never leak enemy garrison counts
+        // 3. Check buildings for FoW anti-leakage:
+        //    - Non-friendly buildings must never appear in Unexplored tiles.
+        //    - Civilian buildings (#27) expose live garrison in Visible tiles and sticky last-seen
+        //      in Explored Shroud, but MUST NEVER leak non-neutral team or garrison_count when
+        //      their center tile is Unexplored.
+        //    - Enemy production buildings must never leak producing/reloading/repairing flags.
         for (&id, b) in &view.buildings {
             let is_civ = b.kind == BuildingKind::CivilianSmall as u8
                 || b.kind == BuildingKind::CivilianLarge as u8;
-            if is_civ && b.team != viewer_team && b.garrison_count > 0 {
+            if b.team != viewer_team {
+                let fp_fow = building_fow_state(&view.fow_grid, view.map_width, view.map_height, b);
+                if fp_fow == FowState::Unexplored as u8 {
+                    leaks += 1;
+                    errors.push(format!(
+                        "FoW LEAK p={viewer_player}/t={viewer_team} tick={}: unexplored building {id} (kind={}) leaked",
+                        view.tick, b.kind
+                    ));
+                }
+            }
+            if is_civ && b.team != viewer_team && (b.garrison_count > 0 || b.team != NEUTRAL_ID) {
+                let center_fow = fow_at_quantized(
+                    &view.fow_grid,
+                    view.map_width,
+                    view.map_height,
+                    b.pos_x,
+                    b.pos_z,
+                );
+                if center_fow == FowState::Unexplored as u8 {
+                    leaks += 1;
+                    errors.push(format!(
+                        "FoW LEAK p={viewer_player}/t={viewer_team} tick={}: unexplored civilian building {id} leaked team={} garrison_count={}",
+                        view.tick, b.team, b.garrison_count
+                    ));
+                }
+            }
+            if !is_civ
+                && b.kind != BuildingKind::OilDerrick as u8
+                && b.team != viewer_team
+                && (b.flags
+                    & (BLDG_FLAG_PRODUCING | BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT))
+                    != 0
+            {
                 leaks += 1;
                 errors.push(format!(
-                    "FoW LEAK p={viewer_player}/t={viewer_team} tick={}: civilian building {id} leaked enemy garrison_count={}",
-                    view.tick, b.garrison_count
+                    "FoW LEAK p={viewer_player}/t={viewer_team} tick={}: enemy building {id} leaked production/service flags 0x{:04x}",
+                    view.tick, b.flags
                 ));
+            }
+        }
+
+        // 3b. Check enemy credit popups and tactical alerts never leak across teams
+        for cp in &view.last_credit_popups {
+            if cp.team != viewer_team {
+                leaks += 1;
+                errors.push(format!(
+                    "FoW LEAK p={viewer_player}/t={viewer_team} tick={}: received enemy credit popup for team {}",
+                    view.tick, cp.team
+                ));
+            }
+        }
+        for ta in &view.last_tactical_alerts {
+            if ta.team != viewer_team {
+                leaks += 1;
+                errors.push(format!(
+                    "FoW LEAK p={viewer_player}/t={viewer_team} tick={}: received enemy tactical alert for team {}",
+                    view.tick, ta.team
+                ));
+            }
+        }
+        for af in &view.last_artillery_flares {
+            if af.team != viewer_team {
+                let state = fow_at_quantized(
+                    &view.fow_grid,
+                    view.map_width,
+                    view.map_height,
+                    af.pos_x,
+                    af.pos_z,
+                );
+                if state != FowState::Visible as u8 {
+                    leaks += 1;
+                    errors.push(format!(
+                        "FoW LEAK p={viewer_player}/t={viewer_team} tick={}: received enemy artillery flare outside Visible FoW (state={state})",
+                        view.tick
+                    ));
+                }
             }
         }
     }

@@ -4,9 +4,9 @@ import {
   BuildingFlags,
   BuildingKind,
   BuildingWord,
+  FowState,
   SCRAP_STRIDE_WORDS,
   ScrapWord,
-  TerrainKind,
   UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitKind,
@@ -14,13 +14,19 @@ import {
 } from '../bridge/abi';
 import {
   BUILDING_COSTS,
+  UNIT_COSTS,
   getBuildingProductionOptions,
   getMultiBuildingProductionOptions,
   type SimBridge,
 } from '../bridge/simBridge';
 import type { StrategicIsoCamera } from '../renderer/camera';
 import type { FormationPreviewState } from '../renderer/sceneRenderer';
-import type { BuildGhostState, PingKind, RallyLineState } from '../renderer/vfxLayer';
+import type {
+  ArtilleryTargetState,
+  BuildGhostState,
+  PingKind,
+  RallyLineState,
+} from '../renderer/vfxLayer';
 
 export type ToastLevel = 'info' | 'warn' | 'error';
 
@@ -28,12 +34,17 @@ export interface InputCallbacks {
   onTeamPing?: (x: number, z: number, kind: PingKind) => void;
   onTeamDrawStroke?: (coords: number[]) => void;
   onOrderRipple?: (x: number, z: number, attack: boolean) => void;
+  onArtilleryCalled?: (x: number, z: number, isVisible: boolean) => void;
+  onSmokeCalled?: (x: number, z: number, isVisible: boolean) => void;
   onToast?: (message: string, level?: ToastLevel) => void;
   onTogglePause?: () => void;
   onToggleHelp?: () => void;
   onCloseHelp?: () => void;
   isHelpOpen?: () => boolean;
+  isModalOpen?: () => boolean;
   onToggleMute?: () => void;
+  onDownloadPerfStats?: () => void;
+  onSaveBugReport?: () => void;
 }
 
 export const PRODUCTION_SLOT_KEYS = ['Z', 'X', 'C', 'V'] as const;
@@ -101,6 +112,14 @@ export class InputController {
     toZ: 0,
   };
 
+  public readonly artilleryTarget: ArtilleryTargetState = {
+    active: false,
+    mode: 'artillery',
+    x: 0,
+    z: 0,
+    fowState: FowState.Unexplored,
+  };
+
   public activePingMode: PingKind | null = null;
   public drawModeActive = false;
 
@@ -138,6 +157,11 @@ export class InputController {
   private lastClickBuildingTime = 0;
   private lastClickBuildingId = 0;
   private engineerCycleIdx = 0;
+  private lastAlertPos: { x: number; z: number } | null = null;
+
+  private lastMouseX = 0;
+  private lastMouseY = 0;
+  private hasMousePos = false;
 
   private buildGhostInvalidReason = '';
 
@@ -204,11 +228,138 @@ export class InputController {
     this.canvas.style.cursor = enabled ? 'crosshair' : 'crosshair';
   }
 
+  public setArtilleryMode(enabled: boolean): void {
+    if (!enabled) {
+      if (this.artilleryTarget.mode === 'artillery') {
+        this.artilleryTarget.active = false;
+        this.canvas.style.cursor = 'crosshair';
+      }
+      return;
+    }
+    if (
+      this.sim.localPlayerId === 255 ||
+      this.sim.dataSource === 'SPECTATOR' ||
+      this.sim.dataSource === 'REPLAY' ||
+      this.sim.telemetry.winnerTeam !== null
+    ) {
+      return;
+    }
+    const cd = this.sim.getArtilleryCooldownSec();
+    if (cd > 0) {
+      this.callbacks.onToast?.(`Artillery recharging (${Math.ceil(cd)}s)`, 'warn');
+      return;
+    }
+    const cost = this.sim.getArtilleryCost();
+    if (this.sim.getCredits() < cost) {
+      this.callbacks.onToast?.(`Insufficient credits ($${cost.toLocaleString()} required)`, 'warn');
+      return;
+    }
+    this.cancelToolModes();
+    this.artilleryTarget.mode = 'artillery';
+    this.artilleryTarget.active = true;
+    this.canvas.style.cursor = 'crosshair';
+    const rect = this.canvas.getBoundingClientRect();
+    if (this.hasMousePos) {
+      this.updateArtilleryTargetAt(this.lastMouseX, this.lastMouseY, rect);
+    } else {
+      const cx = this.isoCamera.targetX;
+      const cz = this.isoCamera.targetZ;
+      this.artilleryTarget.x = cx;
+      this.artilleryTarget.z = cz;
+      this.artilleryTarget.fowState = this.sim.getFowStateAt(cx, cz);
+    }
+  }
+
+  public toggleArtilleryMode(): void {
+    const isArtyActive =
+      this.artilleryTarget.active && this.artilleryTarget.mode === 'artillery';
+    this.setArtilleryMode(!isArtyActive);
+  }
+
+  public setSmokeMode(enabled: boolean): void {
+    if (!enabled) {
+      if (this.artilleryTarget.mode === 'smoke') {
+        this.artilleryTarget.active = false;
+        this.canvas.style.cursor = 'crosshair';
+      }
+      return;
+    }
+    if (
+      this.sim.localPlayerId === 255 ||
+      this.sim.dataSource === 'SPECTATOR' ||
+      this.sim.dataSource === 'REPLAY' ||
+      this.sim.telemetry.winnerTeam !== null
+    ) {
+      return;
+    }
+    const cd = this.sim.getSmokeCooldownSec();
+    if (cd > 0) {
+      this.callbacks.onToast?.(`Smoke recharging (${Math.ceil(cd)}s)`, 'warn');
+      return;
+    }
+    const cost = this.sim.getSmokeCost();
+    if (this.sim.getCredits() < cost) {
+      this.callbacks.onToast?.(`Insufficient credits ($${cost.toLocaleString()} required)`, 'warn');
+      return;
+    }
+    this.cancelToolModes();
+    this.artilleryTarget.mode = 'smoke';
+    this.artilleryTarget.active = true;
+    this.canvas.style.cursor = 'crosshair';
+    const rect = this.canvas.getBoundingClientRect();
+    if (this.hasMousePos) {
+      this.updateArtilleryTargetAt(this.lastMouseX, this.lastMouseY, rect);
+    } else {
+      const cx = this.isoCamera.targetX;
+      const cz = this.isoCamera.targetZ;
+      this.artilleryTarget.x = cx;
+      this.artilleryTarget.z = cz;
+      this.artilleryTarget.fowState = this.sim.getFowStateAt(cx, cz);
+    }
+  }
+
+  public toggleSmokeMode(): void {
+    const isSmokeActive =
+      this.artilleryTarget.active && this.artilleryTarget.mode === 'smoke';
+    this.setSmokeMode(!isSmokeActive);
+  }
+
+  private updateArtilleryTargetAt(clientX: number, clientY: number, rect: DOMRect): void {
+    if (this.isoCamera.screenToGround(clientX, clientY, rect, this.groundHit)) {
+      const mapW = this.sim.getMapWidth();
+      const mapH = this.sim.getMapHeight();
+      const x = Math.max(0.5, Math.min(mapW - 0.5, this.groundHit.x));
+      const z = Math.max(0.5, Math.min(mapH - 0.5, this.groundHit.z));
+      this.artilleryTarget.x = x;
+      this.artilleryTarget.z = z;
+      this.artilleryTarget.fowState = this.sim.getFowStateAt(x, z);
+    }
+  }
+
   public clearControlGroups(): void {
     this.controlGroups.clear();
     this.entityToGroup.clear();
     this.lastGroupKeyDigit = -1;
     this.lastGroupKeyTime = 0;
+    this.lastAlertPos = null;
+  }
+
+  public recordTacticalAlert(x: number, z: number): void {
+    this.lastAlertPos = { x, z };
+  }
+
+  public getLastAlertPos(): { x: number; z: number } | null {
+    return this.lastAlertPos ? { ...this.lastAlertPos } : null;
+  }
+
+  public jumpToLastAlert(): boolean {
+    if (!this.lastAlertPos) return false;
+    this.isoCamera.desiredTargetX = this.lastAlertPos.x;
+    this.isoCamera.desiredTargetZ = this.lastAlertPos.z;
+    if (this.isoCamera.desiredFrustumHalfH > 40) {
+      this.isoCamera.desiredFrustumHalfH = 26;
+    }
+    return true;
   }
 
   public getControlGroupForEntity(entityId: number): number {
@@ -229,8 +380,18 @@ export class InputController {
     }
   }
 
+  public clearHeldKeys(): void {
+    this.keysDown.clear();
+    this.isMiddlePanning = false;
+    this.isLeftDragging = false;
+    this.isRightDragging = false;
+    this.formationPreview.active = false;
+    this.boxEl.classList.add('hidden');
+  }
+
   public cancelToolModes(): void {
     this.buildGhost.active = false;
+    this.artilleryTarget.active = false;
     this.activePingMode = null;
     this.drawModeActive = false;
     this.isFreehandDrawing = false;
@@ -239,8 +400,26 @@ export class InputController {
   }
 
   private isTypingInInput(e: KeyboardEvent): boolean {
-    const tag = (e.target as HTMLElement | null)?.tagName;
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    const target = e.target as HTMLElement | null;
+    const tag = target?.tagName;
+    if (
+      target &&
+      !target.closest('.hidden') &&
+      (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable)
+    ) {
+      return true;
+    }
+    const active = document.activeElement as HTMLElement | null;
+    if (!active || active.closest('.hidden')) {
+      return false;
+    }
+    const activeTag = active.tagName;
+    return (
+      activeTag === 'INPUT' ||
+      activeTag === 'TEXTAREA' ||
+      activeTag === 'SELECT' ||
+      Boolean(active.isContentEditable)
+    );
   }
 
   private readonly onContextMenu = (e: MouseEvent): void => {
@@ -248,7 +427,7 @@ export class InputController {
   };
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
-    if (this.isTypingInInput(e)) return;
+    if (this.callbacks.isModalOpen?.() || this.isTypingInInput(e)) return;
     const code = e.code;
     this.keysDown.add(code);
 
@@ -261,7 +440,12 @@ export class InputController {
     if (code === 'Escape') {
       if (this.callbacks.isHelpOpen?.()) {
         this.callbacks.onCloseHelp?.();
-      } else if (this.buildGhost.active || this.activePingMode || this.drawModeActive) {
+      } else if (
+        this.buildGhost.active ||
+        this.artilleryTarget.active ||
+        this.activePingMode ||
+        this.drawModeActive
+      ) {
         this.cancelToolModes();
       } else {
         this.sim.clearSelection();
@@ -280,8 +464,13 @@ export class InputController {
       return;
     }
 
-    if (code === 'KeyM') {
-      this.callbacks.onToggleMute?.();
+    if (code === 'F9') {
+      e.preventDefault();
+      if (e.shiftKey) {
+        this.callbacks.onDownloadPerfStats?.();
+      } else {
+        this.callbacks.onSaveBugReport?.();
+      }
       return;
     }
 
@@ -293,7 +482,10 @@ export class InputController {
         if (prods.length > 0) {
           const options = getMultiBuildingProductionOptions(prods.map((p) => p.kind));
           if (slotIdx < options.length) {
-            this.sim.issueQueueUnitDistributed(options[slotIdx]);
+            const unitKind = options[slotIdx];
+            if (this.sim.getCredits() >= UNIT_COSTS[unitKind]) {
+              this.sim.issueQueueUnitDistributed(unitKind);
+            }
             return;
           }
         }
@@ -302,11 +494,18 @@ export class InputController {
 
     if (code === 'KeyF') {
       this.sim.issueFortify('fortify');
+    } else if (code === 'KeyC') {
+      this.sim.issueHoldFire('toggle');
     } else if (code === 'KeyU') {
       if (this.sim.getSelectedEntityIdsOfKind(UnitKind.Infantry).length > 0) {
         this.sim.issueFortify('unfortify');
       } else if (this.sim.selectedBuildingId > 0) {
-        this.sim.issueUngarrison(this.sim.selectedBuildingId);
+        const b = this.sim.findBuildingById(this.sim.selectedBuildingId);
+        if (b && (b.kind === BuildingKind.Factory || b.kind === BuildingKind.Helipad)) {
+          this.sim.issueEjectDocked(this.sim.selectedBuildingId);
+        } else {
+          this.sim.issueUngarrison(this.sim.selectedBuildingId);
+        }
       }
     } else if (code === 'KeyQ') {
       if (this.sim.getSelectedEntityIdsOfKind(UnitKind.Engineer).length > 0) {
@@ -320,9 +519,14 @@ export class InputController {
       this.sim.issueStop();
     } else if (code === 'KeyR') {
       const helis = this.sim.getSelectedEntityIdsOfKind(UnitKind.Helicopter);
-      if (helis.length > 0) {
-        const padId = this.findNearestFriendlyHelipad();
-        this.sim.issueReturnToHelipad(padId, e.shiftKey);
+      const tanks = this.sim.getSelectedEntityIdsOfKind(UnitKind.Tank);
+      if (helis.length > 0 || tanks.length > 0) {
+        this.sim.issueRepairAtBuilding(0, 0, 0, e.shiftKey);
+      }
+    } else if (code === 'Space') {
+      if (!this.callbacks.isHelpOpen?.()) {
+        e.preventDefault();
+        this.jumpToLastAlert();
       }
     } else if (code === 'KeyB') {
       this.startBuildPlacement(BuildingKind.Barracks);
@@ -330,6 +534,10 @@ export class InputController {
       this.startBuildPlacement(BuildingKind.Factory);
     } else if (code === 'KeyN') {
       this.startBuildPlacement(BuildingKind.Helipad);
+    } else if (code === 'KeyK') {
+      this.toggleArtilleryMode();
+    } else if (code === 'KeyM') {
+      this.toggleSmokeMode();
     } else if (code === 'KeyE') {
       this.cycleFriendlyEngineer();
     } else if (code === 'KeyH') {
@@ -402,12 +610,14 @@ export class InputController {
   };
 
   private readonly onWheel = (e: WheelEvent): void => {
+    if (this.callbacks.isModalOpen?.()) return;
     e.preventDefault();
     const rect = this.canvas.getBoundingClientRect();
     this.isoCamera.zoomAtCursor(e.deltaY, e.clientX, e.clientY, rect);
   };
 
   private readonly onMouseDown = (e: MouseEvent): void => {
+    if (this.callbacks.isModalOpen?.()) return;
     const rect = this.canvas.getBoundingClientRect();
 
     if (e.button === 1) {
@@ -420,6 +630,55 @@ export class InputController {
     }
 
     if (e.button === 0) {
+      // 0. Artillery / Smoke Barrage target confirmation
+      if (this.artilleryTarget.active) {
+        this.updateArtilleryTargetAt(e.clientX, e.clientY, rect);
+        if (this.artilleryTarget.fowState === FowState.Unexplored) {
+          this.callbacks.onToast?.('Cannot target unexplored territory', 'error');
+          return;
+        }
+        const tx = this.artilleryTarget.x;
+        const tz = this.artilleryTarget.z;
+        const isVisible = this.artilleryTarget.fowState === FowState.Visible;
+        if (this.artilleryTarget.mode === 'smoke') {
+          const cd = this.sim.getSmokeCooldownSec();
+          if (cd > 0) {
+            this.callbacks.onToast?.(`Smoke recharging (${Math.ceil(cd)}s)`, 'warn');
+            this.cancelToolModes();
+            return;
+          }
+          const cost = this.sim.getSmokeCost();
+          if (this.sim.getCredits() < cost) {
+            this.callbacks.onToast?.(`Insufficient credits ($${cost.toLocaleString()} required)`, 'warn');
+            this.cancelToolModes();
+            return;
+          }
+          const ok = this.sim.issueSmokeCall(tx, tz);
+          if (ok) {
+            this.callbacks.onSmokeCalled?.(tx, tz, isVisible);
+          }
+        } else {
+          const cd = this.sim.getArtilleryCooldownSec();
+          if (cd > 0) {
+            this.callbacks.onToast?.(`Artillery recharging (${Math.ceil(cd)}s)`, 'warn');
+            this.cancelToolModes();
+            return;
+          }
+          const cost = this.sim.getArtilleryCost();
+          if (this.sim.getCredits() < cost) {
+            this.callbacks.onToast?.(`Insufficient credits ($${cost.toLocaleString()} required)`, 'warn');
+            this.cancelToolModes();
+            return;
+          }
+          const ok = this.sim.issueArtilleryCall(tx, tz);
+          if (ok) {
+            this.callbacks.onArtilleryCalled?.(tx, tz, isVisible);
+          }
+        }
+        this.cancelToolModes();
+        return;
+      }
+
       // 1. Tactical Ping placement
       if (this.activePingMode) {
         if (this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) {
@@ -473,7 +732,12 @@ export class InputController {
 
     if (e.button === 2) {
       // Cancel active placement/tool modes on RMB
-      if (this.buildGhost.active || this.activePingMode || this.drawModeActive) {
+      if (
+        this.buildGhost.active ||
+        this.artilleryTarget.active ||
+        this.activePingMode ||
+        this.drawModeActive
+      ) {
         this.cancelToolModes();
         return;
       }
@@ -508,6 +772,10 @@ export class InputController {
   };
 
   private readonly onMouseMove = (e: MouseEvent): void => {
+    this.lastMouseX = e.clientX;
+    this.lastMouseY = e.clientY;
+    this.hasMousePos = true;
+    if (this.callbacks.isModalOpen?.()) return;
     const rect = this.canvas.getBoundingClientRect();
 
     if (this.isMiddlePanning) {
@@ -537,6 +805,10 @@ export class InputController {
       }
     }
 
+    if (this.artilleryTarget.active) {
+      this.updateArtilleryTargetAt(e.clientX, e.clientY, rect);
+    }
+
     if (this.isLeftDragging) {
       this.dragCurX = e.clientX;
       this.dragCurY = e.clientY;
@@ -562,6 +834,7 @@ export class InputController {
   };
 
   private readonly onMouseUp = (e: MouseEvent): void => {
+    if (this.callbacks.isModalOpen?.()) return;
     if (e.button === 1 || this.isMiddlePanning) {
       this.isMiddlePanning = false;
       this.canvas.style.cursor = 'crosshair';
@@ -601,7 +874,7 @@ export class InputController {
       const p = this.formationPreview;
       if (p.active) {
         this.sim.issueFormationLine(p.x0, p.z0, p.x1, p.z1, this.rightShiftQueued);
-        this.callbacks.onOrderRipple?.((p.x0 + p.x1) * 0.5, (p.z0 + p.z1) * 0.5, false);
+        this.callbacks.onOrderRipple?.(p.x0, p.z0, false);
         p.active = false;
       }
     }
@@ -615,38 +888,15 @@ export class InputController {
     this.buildGhost.x = gx;
     this.buildGhost.z = gz;
 
-    const half = this.buildGhost.kind === BuildingKind.Factory ? 2 : 2;
-    const types = this.sim.views.terrainTypes;
-    let valid = true;
-    this.buildGhostInvalidReason = '';
+    const placement = this.sim.checkBuildingPlacement(
+      gx,
+      gz,
+      this.buildGhost.kind,
+      this.sim.localTeamId
+    );
+    let valid = placement.valid;
+    this.buildGhostInvalidReason = placement.reason;
 
-    for (let dz = -half; dz <= half && valid; dz++) {
-      for (let dx = -half; dx <= half; dx++) {
-        const cell = types[(gz + dz) * mapW + (gx + dx)] as TerrainKind;
-        if (cell === TerrainKind.Water || cell === TerrainKind.Cliff || cell === TerrainKind.Forest) {
-          valid = false;
-          this.buildGhostInvalidReason = 'Blocked terrain (water, cliff, or forest)';
-          break;
-        }
-      }
-    }
-    if (valid) {
-      const bCount = this.sim.getBuildingCount();
-      const bf32 = this.sim.views.buildingsF32;
-      const bu32 = this.sim.views.buildingsU32;
-      for (let i = 0; i < bCount; i++) {
-        const b = i * BUILDING_STRIDE_WORDS;
-        const bFlags = bu32[b + BuildingWord.FlagsSize] & 0xffff;
-        if ((bFlags & BuildingFlags.Alive) === 0) continue;
-        const bx = bf32[b + BuildingWord.PosX];
-        const bz = bf32[b + BuildingWord.PosZ];
-        if (Math.abs(bx - gx) < 5.2 && Math.abs(bz - gz) < 5.2) {
-          valid = false;
-          this.buildGhostInvalidReason = 'Site blocked by existing structure';
-          break;
-        }
-      }
-    }
     if (valid) {
       const cost = BUILDING_COSTS[this.buildGhost.kind] ?? 1200;
       if (this.sim.getCredits() < cost) {
@@ -655,6 +905,17 @@ export class InputController {
       }
     }
     this.buildGhost.valid = valid;
+  }
+
+  private hasDamagedSelectedTank(): boolean {
+    const u32 = this.sim.views.unitsU32;
+    const f32 = this.sim.views.unitsF32;
+    for (let i = 0; i < this.sim.selectedCount; i++) {
+      const base = this.sim.selectedIndices[i] * UNIT_STRIDE_WORDS;
+      if (((u32[base + UnitWord.MetaPacked] & 0xff) as UnitKind) !== UnitKind.Tank) continue;
+      if (f32[base + UnitWord.HpRatio] < 0.995) return true;
+    }
+    return false;
   }
 
   private tryContextRightClick(
@@ -666,6 +927,7 @@ export class InputController {
     const hasEngineer = this.sim.getSelectedEntityIdsOfKind(UnitKind.Engineer).length > 0;
     const hasInfantry = this.sim.getSelectedEntityIdsOfKind(UnitKind.Infantry).length > 0;
     const hasHeli = this.sim.getSelectedEntityIdsOfKind(UnitKind.Helicopter).length > 0;
+    const hasDamagedTank = this.hasDamagedSelectedTank();
     const localTeam = this.sim.localTeamId;
 
     // 1. Check Buildings under cursor
@@ -681,28 +943,43 @@ export class InputController {
         }
         return false;
       }
+      const isCivilian =
+        bHit.kind === BuildingKind.CivilianSmall || bHit.kind === BuildingKind.CivilianLarge;
       if (bHit.team === localTeam) {
+        if (
+          hasDamagedTank &&
+          bHit.kind === BuildingKind.Factory &&
+          (bHit.flags & BuildingFlags.UnderConstruction) === 0
+        ) {
+          this.sim.issueRepairAtBuilding(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+          this.callbacks.onOrderRipple?.(bHit.x, bHit.z, false);
+          return true;
+        }
         if (
           hasHeli &&
           bHit.kind === BuildingKind.Helipad &&
           (bHit.flags & BuildingFlags.UnderConstruction) === 0
         ) {
-          this.sim.issueReturnToHelipad(bHit.entityId, shiftQueue);
+          this.sim.issueRepairAtBuilding(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+          this.callbacks.onOrderRipple?.(bHit.x, bHit.z, false);
           return true;
         }
-        if (
-          hasEngineer &&
-          (bHit.hpRatio < 0.99 || (bHit.flags & BuildingFlags.UnderConstruction) !== 0)
-        ) {
-          this.sim.issueRepairOrAssist(bHit.entityId, bHit.x, bHit.z, shiftQueue);
-          return true;
+        if (hasEngineer) {
+          const canRepairCivilian =
+            isCivilian &&
+            (bHit.flags & BuildingFlags.Ruined) === 0 &&
+            bHit.hpRatio < 2 / 3 - 1e-4;
+          const canRepairStructure =
+            !isCivilian &&
+            (bHit.hpRatio < 0.99 || (bHit.flags & BuildingFlags.UnderConstruction) !== 0);
+          if (canRepairCivilian || canRepairStructure) {
+            this.sim.issueRepairOrAssist(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+            this.callbacks.onOrderRipple?.(bHit.x, bHit.z, false);
+            return true;
+          }
         }
       }
-      if (
-        hasInfantry &&
-        (bHit.kind === BuildingKind.CivilianSmall || bHit.kind === BuildingKind.CivilianLarge) &&
-        (bHit.flags & BuildingFlags.Ruined) === 0
-      ) {
+      if (hasInfantry && isCivilian && (bHit.flags & BuildingFlags.Ruined) === 0) {
         this.sim.issueGarrison(bHit.entityId, bHit.x, bHit.z, shiftQueue);
         return true;
       }
@@ -733,13 +1010,62 @@ export class InputController {
       }
     }
 
-    // 3. Check Enemy unit under cursor -> AttackEntity
     const uCount = this.sim.getUnitCount();
     const uf32 = this.sim.views.unitsF32;
     const uu32 = this.sim.views.unitsU32;
+
+    // 2b. Check Friendly Damaged Tank (< 50% HP) under cursor for Engineers -> Field RepairUnit
+    if (hasEngineer) {
+      for (let i = 0; i < uCount; i++) {
+        const base = i * UNIT_STRIDE_WORDS;
+        const flags = uu32[base + UnitWord.Flags];
+        if (
+          (flags & UnitFlags.Alive) === 0 ||
+          (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
+        ) {
+          continue;
+        }
+        const meta = uu32[base + UnitWord.MetaPacked];
+        const kind = (meta & 0xff) as UnitKind;
+        const team = (meta >>> 8) & 0xff;
+        if (kind !== UnitKind.Tank || team !== localTeam) continue;
+        const hpPacked = uu32[base + UnitWord.HpPacked];
+        const hp = hpPacked & 0xffff;
+        const maxHp = hpPacked >>> 16;
+        const hpRatio = uf32[base + UnitWord.HpRatio];
+        const eligible = maxHp > 0 ? hp < maxHp * 0.5 : hpRatio < 0.5;
+        if (!eligible) continue;
+
+        const ux = uf32[base + UnitWord.PosX];
+        const uy = uf32[base + UnitWord.PosY];
+        const uz = uf32[base + UnitWord.PosZ];
+        this.isoCamera.worldToScreen(
+          ux,
+          uy + unitVisualCenterOffsetY(UnitKind.Tank),
+          uz,
+          rect,
+          this.screenPt
+        );
+        const dx = this.screenPt.x - clientX;
+        const dy = this.screenPt.y - clientY;
+        if (dx * dx + dy * dy < 32 * 32) {
+          this.sim.issueRepairUnit(uu32[base + UnitWord.EntityId], ux, uz, shiftQueue);
+          this.callbacks.onOrderRipple?.(ux, uz, false);
+          return true;
+        }
+      }
+    }
+
+    // 3. Check Enemy unit under cursor -> AttackEntity
     for (let i = 0; i < uCount; i++) {
       const base = i * UNIT_STRIDE_WORDS;
-      if ((uu32[base + UnitWord.Flags] & UnitFlags.Alive) === 0) continue;
+      const flags = uu32[base + UnitWord.Flags];
+      if (
+        (flags & UnitFlags.Alive) === 0 ||
+        (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
+      ) {
+        continue;
+      }
       const team = (uu32[base + UnitWord.MetaPacked] >>> 8) & 0xff;
       if (team === localTeam) continue;
       const ux = uf32[base + UnitWord.PosX];
@@ -881,21 +1207,6 @@ export class InputController {
     return best;
   }
 
-  private findNearestFriendlyHelipad(): number {
-    const count = this.sim.getBuildingCount();
-    const bu32 = this.sim.views.buildingsU32;
-    for (let i = 0; i < count; i++) {
-      const b = i * BUILDING_STRIDE_WORDS;
-      const meta = bu32[b + BuildingWord.MetaPacked];
-      const kind = (meta & 0xff) as BuildingKind;
-      const team = (meta >>> 8) & 0xff;
-      if (kind === BuildingKind.Helipad && team === this.sim.localTeamId) {
-        return bu32[b + BuildingWord.EntityId];
-      }
-    }
-    return 0;
-  }
-
   private cycleFriendlyEngineer(): void {
     if (this.sim.localPlayerId === 255) return;
     const count = this.sim.getUnitCount();
@@ -904,7 +1215,13 @@ export class InputController {
     const engs: number[] = [];
     for (let i = 0; i < count; i++) {
       const base = i * UNIT_STRIDE_WORDS;
-      if ((uu32[base + UnitWord.Flags] & UnitFlags.Alive) === 0) continue;
+      const flags = uu32[base + UnitWord.Flags];
+      if (
+        (flags & UnitFlags.Alive) === 0 ||
+        (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
+      ) {
+        continue;
+      }
       const meta = uu32[base + UnitWord.MetaPacked];
       const kind = (meta & 0xff) as UnitKind;
       const owner = (meta >>> 16) & 0xff;
@@ -971,6 +1288,37 @@ export class InputController {
     return null;
   }
 
+  /**
+   * Automatically selects the local player's starting Engineer at match start so
+   * the Engineer build command card is immediately active on tick 0.
+   */
+  public selectStartingEngineer(): boolean {
+    if (this.sim.localPlayerId === 255) return false;
+    const count = this.sim.getUnitCount();
+    const uu32 = this.sim.views.unitsU32;
+    for (let i = 0; i < count; i++) {
+      const base = i * UNIT_STRIDE_WORDS;
+      const flags = uu32[base + UnitWord.Flags];
+      if (
+        (flags & UnitFlags.Alive) === 0 ||
+        (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
+      ) {
+        continue;
+      }
+      const meta = uu32[base + UnitWord.MetaPacked];
+      const kind = (meta & 0xff) as UnitKind;
+      const owner = (meta >>> 16) & 0xff;
+      if (kind === UnitKind.Engineer && owner === this.sim.localPlayerId) {
+        const entityId = uu32[base + UnitWord.EntityId];
+        if (entityId > 0) {
+          this.sim.selectUnitsByEntityIds([entityId]);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   public jumpToHomeBase(immediate = false): void {
     const pt = this.getHomeFocusPoint();
     const tx = pt?.x ?? 44;
@@ -1010,7 +1358,12 @@ export class InputController {
     for (let i = 0; i < count; i++) {
       const base = i * UNIT_STRIDE_WORDS;
       const flags = u32[base + UnitWord.Flags];
-      if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
+      if (
+        (flags & UnitFlags.Alive) === 0 ||
+        (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
+      ) {
+        continue;
+      }
       const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
       if (owner !== localPlayer) continue;
 
@@ -1055,7 +1408,12 @@ export class InputController {
       for (let i = 0; i < count; i++) {
         const base = i * UNIT_STRIDE_WORDS;
         const flags = u32[base + UnitWord.Flags];
-        if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
+        if (
+          (flags & UnitFlags.Alive) === 0 ||
+          (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
+        ) {
+          continue;
+        }
         const meta = u32[base + UnitWord.MetaPacked];
         const owner = (meta >>> 16) & 0xff;
         if (owner !== localPlayer) continue;
@@ -1159,6 +1517,10 @@ export class InputController {
       const targetKind = (meta & 0xff) as UnitKind;
       for (let i = 0; i < count; i++) {
         const base = i * UNIT_STRIDE_WORDS;
+        const f = u32[base + UnitWord.Flags];
+        if ((f & UnitFlags.Alive) === 0 || (f & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0) {
+          continue;
+        }
         const m = u32[base + UnitWord.MetaPacked];
         if ((m & 0xff) !== targetKind || ((m >>> 16) & 0xff) !== localPlayer) continue;
         this.isoCamera.worldToScreen(
@@ -1186,18 +1548,56 @@ export class InputController {
     this.sim.refreshSelectedCache();
   }
 
-  public update(dt: number): void {
-    let panRight = 0;
-    let panUp = 0;
-    if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) panRight += 1;
-    if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) panRight -= 1;
-    if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) panUp += 1;
-    if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) panUp -= 1;
+  public isCameraInteracting(): boolean {
+    return (
+      this.isMiddlePanning ||
+      this.isLeftDragging ||
+      this.isRightDragging ||
+      this.keysDown.has('KeyW') ||
+      this.keysDown.has('KeyA') ||
+      this.keysDown.has('KeyS') ||
+      this.keysDown.has('KeyD') ||
+      this.keysDown.has('ArrowUp') ||
+      this.keysDown.has('ArrowDown') ||
+      this.keysDown.has('ArrowLeft') ||
+      this.keysDown.has('ArrowRight')
+    );
+  }
 
-    if (panRight !== 0 || panUp !== 0) {
-      const len = Math.hypot(panRight, panUp);
-      const speed = this.isoCamera.frustumHalfH * 1.65 * Math.min(dt, 0.05);
-      this.isoCamera.panByScreenAxes((panRight / len) * speed, (panUp / len) * speed);
+  public update(dt: number): void {
+    if (!this.callbacks.isModalOpen?.()) {
+      let panRight = 0;
+      let panUp = 0;
+      if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) panRight += 1;
+      if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) panRight -= 1;
+      if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) panUp += 1;
+      if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) panUp -= 1;
+
+      if (panRight !== 0 || panUp !== 0) {
+        const len = Math.hypot(panRight, panUp);
+        const speed = this.isoCamera.frustumHalfH * 1.65 * Math.min(dt, 0.05);
+        this.isoCamera.panByScreenAxes((panRight / len) * speed, (panUp / len) * speed);
+      }
+    }
+
+    if (this.artilleryTarget.active) {
+      const isSmoke = this.artilleryTarget.mode === 'smoke';
+      const cd = isSmoke ? this.sim.getSmokeCooldownSec() : this.sim.getArtilleryCooldownSec();
+      const cost = isSmoke ? this.sim.getSmokeCost() : this.sim.getArtilleryCost();
+      if (
+        cd > 0 ||
+        this.sim.getCredits() < cost ||
+        this.sim.dataSource === 'SPECTATOR' ||
+        this.sim.dataSource === 'REPLAY' ||
+        this.sim.telemetry.winnerTeam !== null
+      ) {
+        this.cancelToolModes();
+      } else {
+        this.artilleryTarget.fowState = this.sim.getFowStateAt(
+          this.artilleryTarget.x,
+          this.artilleryTarget.z
+        );
+      }
     }
 
     // Update rally point visual when a production building with a rally is selected

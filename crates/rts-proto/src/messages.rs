@@ -59,6 +59,7 @@ pub const OP_C_SNAPSHOT_ACK: u8 = 0x07;
 pub const OP_C_PING: u8 = 0x08;
 pub const OP_C_PONG: u8 = 0x09;
 pub const OP_C_SET_SPECTATOR_VIEW: u8 = 0x0A;
+pub const OP_C_LOBBY_JSON: u8 = 0x0B;
 
 pub const OP_S_LOBBY_STATE: u8 = 0x81;
 pub const OP_S_MATCH_START: u8 = 0x82;
@@ -69,6 +70,7 @@ pub const OP_S_TEAM_DRAW: u8 = 0x86;
 pub const OP_S_MATCH_ENDED: u8 = 0x87;
 pub const OP_S_PONG: u8 = 0x88;
 pub const OP_S_PING: u8 = 0x89;
+pub const OP_S_LOBBY_JSON: u8 = 0x8A;
 pub const OP_S_ERROR: u8 = 0x8F;
 
 // ---------------------------------------------------------------------------
@@ -107,6 +109,25 @@ impl FortifyMode {
             1 => Ok(Self::Fortify),
             2 => Ok(Self::Unfortify),
             _ => Err(ProtoError::InvalidEnumValue("FortifyMode", v)),
+        }
+    }
+}
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HoldFireMode {
+    Toggle = 0,
+    Enable = 1,
+    Disable = 2,
+}
+
+impl HoldFireMode {
+    pub fn from_u8(v: u8) -> Result<Self, ProtoError> {
+        match v {
+            0 => Ok(Self::Toggle),
+            1 => Ok(Self::Enable),
+            2 => Ok(Self::Disable),
+            _ => Err(ProtoError::InvalidEnumValue("HoldFireMode", v)),
         }
     }
 }
@@ -184,6 +205,10 @@ fn default_ai_profile() -> String {
     "standard".to_string()
 }
 
+fn default_match_team_count() -> u8 {
+    2
+}
+
 /// Lobby match settings shared between `LobbyConfig` and `LobbyState`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LobbyConfigData {
@@ -209,7 +234,7 @@ impl Default for LobbyConfigData {
             map_height: rts_sim::DEFAULT_MAP_HEIGHT as u16,
             team_count: 2,
             max_players: 32,
-            unit_cap_per_player: 50,
+            unit_cap_per_player: rts_sim::DEFAULT_UNIT_CAP,
             ai_backfill: true,
             ai_difficulty: 1,
             ai_profile: default_ai_profile(),
@@ -1036,6 +1061,176 @@ impl ImpactEvent {
     }
 }
 
+/// One-shot floating credit award FX (`FX_KIND_CREDIT_POPUP = 5`, 11 bytes on wire).
+/// Strictly filtered to owning player / team under Fog of War.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreditPopupFxEvent {
+    /// `0 = ScrapSalvage`, `1 = DerrickBounty`
+    pub source: u8,
+    pub team: u8,
+    pub player_id: u8,
+    pub pos_x: u16,
+    pub pos_y: i16,
+    pub pos_z: u16,
+    /// Rounded credit amount awarded (e.g. `200`, `325`, `250`).
+    pub amount: u16,
+}
+
+impl CreditPopupFxEvent {
+    pub fn encode(&self, w: &mut WireWriter) {
+        w.write_u8(self.source);
+        w.write_u8(self.team);
+        w.write_u8(self.player_id);
+        w.write_u16(self.pos_x);
+        w.write_i16(self.pos_y);
+        w.write_u16(self.pos_z);
+        w.write_u16(self.amount);
+    }
+
+    pub fn decode(r: &mut WireReader<'_>) -> Result<Self, ProtoError> {
+        Ok(Self {
+            source: r.read_u8()?,
+            team: r.read_u8()?,
+            player_id: r.read_u8()?,
+            pos_x: r.read_u16()?,
+            pos_y: r.read_i16()?,
+            pos_z: r.read_u16()?,
+            amount: r.read_u16()?,
+        })
+    }
+}
+
+/// One-shot tactical alert FX (`FX_KIND_TACTICAL_ALERT = 6`, 9 bytes on wire).
+/// Strictly filtered to owning player / team under Fog of War.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TacticalAlertFxEvent {
+    /// `0 = DerrickCaptured`, `1 = EngineerRespawned`, `2 = BuildingUnderAttack`, `3 = UnitUnderAttack`
+    pub alert_kind: u8,
+    pub team: u8,
+    /// Affected player ID (`0..31`), or `255` (`NEUTRAL_ID`) for team-wide alerts.
+    pub player_id: u8,
+    pub pos_x: u16,
+    pub pos_y: i16,
+    pub pos_z: u16,
+}
+
+impl TacticalAlertFxEvent {
+    pub fn encode(&self, w: &mut WireWriter) {
+        w.write_u8(self.alert_kind);
+        w.write_u8(self.team);
+        w.write_u8(self.player_id);
+        w.write_u16(self.pos_x);
+        w.write_i16(self.pos_y);
+        w.write_u16(self.pos_z);
+    }
+
+    pub fn decode(r: &mut WireReader<'_>) -> Result<Self, ProtoError> {
+        Ok(Self {
+            alert_kind: r.read_u8()?,
+            team: r.read_u8()?,
+            player_id: r.read_u8()?,
+            pos_x: r.read_u16()?,
+            pos_y: r.read_i16()?,
+            pos_z: r.read_u16()?,
+        })
+    }
+}
+
+/// One-shot Artillery / Smoke Barrage warning flare FX (`FX_KIND_ARTILLERY_FLARE = 7`, 10 bytes on wire).
+/// Routed to the calling team unconditionally AND any other team with `FowState::Visible` on the tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtilleryFlareFxEvent {
+    pub team: u8,
+    pub player_id: u8,
+    pub pos_x: u16,
+    pub pos_y: i16,
+    pub pos_z: u16,
+    /// Quantized scatter radius (`radius * 4.0`, `0.25`-tile resolution, matching `netClient.ts`).
+    pub scatter_radius_q4: u8,
+    /// Packed flags byte matching `web/src/net/netClient.ts`:
+    /// - Bit 0 (`0x01`): `1` if target tile was in `FowState::Visible`, `0` if called into `FowState::Shroud`.
+    /// - Bit 1 (`0x02`): `1` if Smoke Barrage (`strikeKind = 1`), `0` if Artillery Call (`strikeKind = 0`).
+    pub is_visible: u8,
+}
+
+impl ArtilleryFlareFxEvent {
+    /// Packs `was_visible` (bit 0) and `is_smoke` (bit 1) into the wire `is_visible` byte.
+    #[inline]
+    pub const fn pack_flags(was_visible: bool, is_smoke: bool) -> u8 {
+        (was_visible as u8) | ((is_smoke as u8) << 1)
+    }
+
+    /// Returns `true` if the target tile was in `FowState::Visible` (bit 0).
+    #[inline]
+    pub const fn target_was_visible(&self) -> bool {
+        (self.is_visible & 0x01) != 0
+    }
+
+    /// Returns `true` if this flare corresponds to a Smoke Barrage (`strikeKind == 1`, bit 1).
+    #[inline]
+    pub const fn is_smoke_strike(&self) -> bool {
+        ((self.is_visible >> 1) & 0x7f) == 1
+    }
+
+    pub fn encode(&self, w: &mut WireWriter) {
+        w.write_u8(self.team);
+        w.write_u8(self.player_id);
+        w.write_u16(self.pos_x);
+        w.write_i16(self.pos_y);
+        w.write_u16(self.pos_z);
+        w.write_u8(self.scatter_radius_q4);
+        w.write_u8(self.is_visible);
+    }
+
+    pub fn decode(r: &mut WireReader<'_>) -> Result<Self, ProtoError> {
+        Ok(Self {
+            team: r.read_u8()?,
+            player_id: r.read_u8()?,
+            pos_x: r.read_u16()?,
+            pos_y: r.read_i16()?,
+            pos_z: r.read_u16()?,
+            scatter_radius_q4: r.read_u8()?,
+            is_visible: r.read_u8()?,
+        })
+    }
+}
+
+/// Active battlefield smoke cloud replicated in `DeltaSnapshot` trailing section (8 bytes on wire).
+/// Matches `web/src/net/netClient.ts` byte-for-byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuantizedSmokeCloud {
+    /// Quantized world X (`x * 64.0`).
+    pub pos_x: u16,
+    /// Quantized world Z (`z * 64.0`).
+    pub pos_z: u16,
+    /// Quantized cloud radius (`round(radius * 4.0)`, `0.25`-tile resolution).
+    pub radius_q4: u8,
+    /// Quantized remaining lifetime in deciseconds (`round(remaining_sec * 10.0)`).
+    pub remaining_ds: u16,
+    /// Reserved flags byte (`0`).
+    pub flags: u8,
+}
+
+impl QuantizedSmokeCloud {
+    pub fn encode(&self, w: &mut WireWriter) {
+        w.write_u16(self.pos_x);
+        w.write_u16(self.pos_z);
+        w.write_u8(self.radius_q4);
+        w.write_u16(self.remaining_ds);
+        w.write_u8(self.flags);
+    }
+
+    pub fn decode(r: &mut WireReader<'_>) -> Result<Self, ProtoError> {
+        Ok(Self {
+            pos_x: r.read_u16()?,
+            pos_z: r.read_u16()?,
+            radius_q4: r.read_u8()?,
+            remaining_ds: r.read_u16()?,
+            flags: r.read_u8()?,
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Player Commands (Client -> Server)
 // ---------------------------------------------------------------------------
@@ -1120,6 +1315,35 @@ pub enum NetCommand {
         x: f32,
         z: f32,
         target_entity_id: u32,
+    },
+    /// ABI v2 command `HoldFire = 24` (`0x13` on wire).
+    HoldFire {
+        unit_ids: Vec<u32>,
+        mode: HoldFireMode,
+    },
+    /// ABI v2 command `RepairUnit = 25` (`0x14` on wire): Engineer field-repairs friendly Tank (cap 50% HP).
+    RepairUnit {
+        engineer_ids: Vec<u32>,
+        target_unit_id: u32,
+    },
+    /// ABI v2 command `RepairAtBuilding = 26` (`0x15` on wire): Tank/Heli docks at Factory/Helipad (`0` = auto nearest).
+    RepairAtBuilding {
+        unit_ids: Vec<u32>,
+        building_id: u32,
+    },
+    /// ABI v2 command `EjectDocked = 27` (`0x16` on wire): ejects docked Tank/Heli from Factory/Helipad.
+    EjectDocked {
+        building_id: u32,
+    },
+    /// ABI v2 command `ArtilleryCall = 28` (`0x17` on wire): calls $1,000 off-map artillery strike at `(x, z)`.
+    ArtilleryCall {
+        x: f32,
+        z: f32,
+    },
+    /// ABI v2 command `SmokeCall = 29` (`0x18` on wire): calls $500 off-map smoke barrage at `(x, z)`.
+    SmokeCall {
+        x: f32,
+        z: f32,
     },
 }
 
@@ -1497,6 +1721,41 @@ impl NetCommand {
                 w.write_f32(*z);
                 w.write_u32(*target_entity_id);
             }
+            Self::HoldFire { unit_ids, mode } => {
+                w.write_u8(0x13);
+                w.write_u32_vec(unit_ids);
+                w.write_u8(*mode as u8);
+            }
+            Self::RepairUnit {
+                engineer_ids,
+                target_unit_id,
+            } => {
+                w.write_u8(0x14);
+                w.write_u32_vec(engineer_ids);
+                w.write_u32(*target_unit_id);
+            }
+            Self::RepairAtBuilding {
+                unit_ids,
+                building_id,
+            } => {
+                w.write_u8(0x15);
+                w.write_u32_vec(unit_ids);
+                w.write_u32(*building_id);
+            }
+            Self::EjectDocked { building_id } => {
+                w.write_u8(0x16);
+                w.write_u32(*building_id);
+            }
+            Self::ArtilleryCall { x, z } => {
+                w.write_u8(0x17);
+                w.write_f32(*x);
+                w.write_f32(*z);
+            }
+            Self::SmokeCall { x, z } => {
+                w.write_u8(0x18);
+                w.write_f32(*x);
+                w.write_f32(*z);
+            }
         }
     }
 
@@ -1582,6 +1841,29 @@ impl NetCommand {
                 x: r.read_f32()?,
                 z: r.read_f32()?,
                 target_entity_id: r.read_u32()?,
+            }),
+            0x13 => Ok(Self::HoldFire {
+                unit_ids: r.read_u32_vec(MAX_CMD_UNITS)?,
+                mode: HoldFireMode::from_u8(r.read_u8()?)?,
+            }),
+            0x14 => Ok(Self::RepairUnit {
+                engineer_ids: r.read_u32_vec(MAX_CMD_UNITS)?,
+                target_unit_id: r.read_u32()?,
+            }),
+            0x15 => Ok(Self::RepairAtBuilding {
+                unit_ids: r.read_u32_vec(MAX_CMD_UNITS)?,
+                building_id: r.read_u32()?,
+            }),
+            0x16 => Ok(Self::EjectDocked {
+                building_id: r.read_u32()?,
+            }),
+            0x17 => Ok(Self::ArtilleryCall {
+                x: r.read_f32()?,
+                z: r.read_f32()?,
+            }),
+            0x18 => Ok(Self::SmokeCall {
+                x: r.read_f32()?,
+                z: r.read_f32()?,
             }),
             other => Err(ProtoError::InvalidOpcode(other)),
         }
@@ -1697,7 +1979,7 @@ impl FullBaselineSnapshot {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeltaSnapshot {
     pub tick: u32,
     pub base_tick: u32,
@@ -1716,6 +1998,25 @@ pub struct DeltaSnapshot {
     pub shot_fx: Vec<ShotFxEvent>,
     pub ballistics: Vec<FireBallisticEvent>,
     pub impacts: Vec<ImpactEvent>,
+    /// Backwards-compatible optional trailing FX: floating credit popups (`FX_KIND_CREDIT_POPUP = 5`).
+    #[serde(default)]
+    pub credit_popups: Vec<CreditPopupFxEvent>,
+    /// Backwards-compatible optional trailing FX: Space-jump tactical alerts (`FX_KIND_TACTICAL_ALERT = 6`).
+    #[serde(default)]
+    pub tactical_alerts: Vec<TacticalAlertFxEvent>,
+    /// Backwards-compatible optional trailing FX: Artillery / Smoke warning flares (`FX_KIND_ARTILLERY_FLARE = 7`).
+    #[serde(default)]
+    pub artillery_flares: Vec<ArtilleryFlareFxEvent>,
+    /// Backwards-compatible optional trailing local player live artillery cooldown (seconds).
+    #[serde(default)]
+    pub artillery_cooldown_sec: Option<f32>,
+    /// Backwards-compatible optional trailing local player live smoke barrage cooldown (seconds).
+    #[serde(default)]
+    pub smoke_cooldown_sec: Option<f32>,
+    /// Backwards-compatible optional trailing active smoke clouds (8 B each, FoW-filtered).
+    /// `Some(vec![])` explicitly clears client smoke clouds on expiry; `None` omits the section.
+    #[serde(default)]
+    pub smoke_clouds: Option<Vec<QuantizedSmokeCloud>>,
 }
 
 impl DeltaSnapshot {
@@ -1799,6 +2100,49 @@ impl DeltaSnapshot {
         w.write_u16(im_len as u16);
         for e in &self.impacts[..im_len] {
             e.encode(w);
+        }
+
+        // Backwards-compatible optional trailing FX, cooldowns & active smoke clouds:
+        // omitted when all trailing sections are empty (0 bytes overhead on routine ticks).
+        let has_smoke_clouds = self.smoke_clouds.is_some();
+        let has_smoke_cooldown = self.smoke_cooldown_sec.is_some() || has_smoke_clouds;
+        let has_cooldown = self.artillery_cooldown_sec.is_some() || has_smoke_cooldown;
+        let has_flares = !self.artillery_flares.is_empty() || has_cooldown;
+        let has_alerts_or_popups =
+            !self.credit_popups.is_empty() || !self.tactical_alerts.is_empty() || has_flares;
+
+        if has_alerts_or_popups {
+            let cp_len = self.credit_popups.len().min(u16::MAX as usize);
+            w.write_u16(cp_len as u16);
+            for e in &self.credit_popups[..cp_len] {
+                e.encode(w);
+            }
+
+            let ta_len = self.tactical_alerts.len().min(u16::MAX as usize);
+            w.write_u16(ta_len as u16);
+            for e in &self.tactical_alerts[..ta_len] {
+                e.encode(w);
+            }
+        }
+        if has_flares {
+            let af_len = self.artillery_flares.len().min(u16::MAX as usize);
+            w.write_u16(af_len as u16);
+            for e in &self.artillery_flares[..af_len] {
+                e.encode(w);
+            }
+        }
+        if has_cooldown {
+            w.write_f32(self.artillery_cooldown_sec.unwrap_or(0.0));
+        }
+        if has_smoke_cooldown {
+            w.write_f32(self.smoke_cooldown_sec.unwrap_or(0.0));
+        }
+        if let Some(ref clouds) = self.smoke_clouds {
+            let sc_len = clouds.len().min(u16::MAX as usize);
+            w.write_u16(sc_len as u16);
+            for c in &clouds[..sc_len] {
+                c.encode(w);
+            }
         }
     }
 
@@ -1884,6 +2228,59 @@ impl DeltaSnapshot {
             impacts.push(ImpactEvent::decode(r)?);
         }
 
+        let mut credit_popups = Vec::new();
+        if r.remaining() > 0 {
+            let cp_len = r.read_u16()? as usize;
+            credit_popups.reserve(cp_len);
+            for _ in 0..cp_len {
+                credit_popups.push(CreditPopupFxEvent::decode(r)?);
+            }
+        }
+
+        let mut tactical_alerts = Vec::new();
+        if r.remaining() > 0 {
+            let ta_len = r.read_u16()? as usize;
+            tactical_alerts.reserve(ta_len);
+            for _ in 0..ta_len {
+                tactical_alerts.push(TacticalAlertFxEvent::decode(r)?);
+            }
+        }
+
+        let mut artillery_flares = Vec::new();
+        if r.remaining() > 0 {
+            let af_len = r.read_u16()? as usize;
+            artillery_flares.reserve(af_len);
+            for _ in 0..af_len {
+                artillery_flares.push(ArtilleryFlareFxEvent::decode(r)?);
+            }
+        }
+
+        let artillery_cooldown_sec = if r.remaining() >= 4 {
+            Some(r.read_f32()?)
+        } else {
+            None
+        };
+
+        let smoke_cooldown_sec = if r.remaining() >= 4 {
+            Some(r.read_f32()?)
+        } else {
+            None
+        };
+
+        let smoke_clouds = if r.remaining() >= 2 {
+            let sc_len = r.read_u16()? as usize;
+            if sc_len > 256 {
+                return Err(ProtoError::LengthLimitExceeded("smoke_clouds", sc_len, 256));
+            }
+            let mut clouds = Vec::with_capacity(sc_len);
+            for _ in 0..sc_len {
+                clouds.push(QuantizedSmokeCloud::decode(r)?);
+            }
+            Some(clouds)
+        } else {
+            None
+        };
+
         Ok(Self {
             tick,
             base_tick,
@@ -1902,6 +2299,12 @@ impl DeltaSnapshot {
             shot_fx,
             ballistics,
             impacts,
+            credit_popups,
+            tactical_alerts,
+            artillery_flares,
+            artillery_cooldown_sec,
+            smoke_cooldown_sec,
+            smoke_clouds,
         })
     }
 }
@@ -1956,9 +2359,18 @@ pub enum ClientMessage {
     SetSpectatorView {
         team_id: u8,
     },
+    LobbyJson {
+        json: String,
+    },
 }
 
 impl ClientMessage {
+    pub fn lobby_json(msg: &crate::lobby_json::ClientLobbyMsg) -> Self {
+        Self::LobbyJson {
+            json: msg.to_json(),
+        }
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut w = WireWriter::with_capacity(64);
         match self {
@@ -2046,6 +2458,10 @@ impl ClientMessage {
                 w.write_u8(OP_C_SET_SPECTATOR_VIEW);
                 w.write_u8(*team_id);
             }
+            Self::LobbyJson { json } => {
+                w.write_u8(OP_C_LOBBY_JSON);
+                w.write_blob(json.as_bytes());
+            }
         }
         w.into_bytes()
     }
@@ -2118,6 +2534,11 @@ impl ClientMessage {
             OP_C_SET_SPECTATOR_VIEW => Self::SetSpectatorView {
                 team_id: r.read_u8()?,
             },
+            OP_C_LOBBY_JSON => {
+                let bytes = r.read_blob(crate::lobby_json::MAX_LOBBY_JSON_BYTES)?;
+                let json = String::from_utf8(bytes).map_err(|_| ProtoError::InvalidUtf8)?;
+                Self::LobbyJson { json }
+            }
             other => return Err(ProtoError::InvalidOpcode(other)),
         };
         r.ensure_eof()?;
@@ -2125,7 +2546,7 @@ impl ClientMessage {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMessage {
     LobbyState {
         protocol_version: u16,
@@ -2147,6 +2568,10 @@ pub enum ServerMessage {
         reconnect_token: u64,
         unit_cap: u16,
         roster: Vec<PlayerRosterEntry>,
+        /// Number of teams in the match (`2..=MAX_TEAMS`). Encoded as a backwards-compatible
+        /// trailing byte after `roster`; legacy frames infer from `roster` max `team_id + 1`.
+        #[serde(default = "default_match_team_count")]
+        team_count: u8,
     },
     FullBaselineSnapshot(Box<FullBaselineSnapshot>),
     DeltaSnapshot(Box<DeltaSnapshot>),
@@ -2178,6 +2603,9 @@ pub enum ServerMessage {
     Ping {
         server_time_ms: u64,
     },
+    LobbyJson {
+        json: String,
+    },
     Error {
         code: ErrorCode,
         message: String,
@@ -2185,6 +2613,12 @@ pub enum ServerMessage {
 }
 
 impl ServerMessage {
+    pub fn lobby_json(msg: &crate::lobby_json::ServerLobbyMsg) -> Self {
+        Self::LobbyJson {
+            json: msg.to_json(),
+        }
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut w = WireWriter::with_capacity(256);
         match self {
@@ -2227,6 +2661,7 @@ impl ServerMessage {
                 reconnect_token,
                 unit_cap,
                 roster,
+                team_count,
             } => {
                 w.write_u8(OP_S_MATCH_START);
                 w.write_u64(*map_seed);
@@ -2243,6 +2678,7 @@ impl ServerMessage {
                 for entry in &roster[..len] {
                     entry.encode(&mut w);
                 }
+                w.write_u8((*team_count).clamp(2, rts_sim::MAX_TEAMS as u8));
             }
             Self::FullBaselineSnapshot(snap) => {
                 w.write_u8(OP_S_FULL_BASELINE);
@@ -2315,6 +2751,10 @@ impl ServerMessage {
                 w.write_u8(OP_S_PING);
                 w.write_u64(*server_time_ms);
             }
+            Self::LobbyJson { json } => {
+                w.write_u8(OP_S_LOBBY_JSON);
+                w.write_blob(json.as_bytes());
+            }
             Self::Error { code, message } => {
                 w.write_u8(OP_S_ERROR);
                 w.write_u8(*code as u8);
@@ -2373,6 +2813,17 @@ impl ServerMessage {
                 for _ in 0..len {
                     roster.push(PlayerRosterEntry::decode(&mut r)?);
                 }
+                let team_count = if r.remaining() > 0 {
+                    r.read_u8()?.clamp(2, rts_sim::MAX_TEAMS as u8)
+                } else {
+                    roster
+                        .iter()
+                        .map(|e| e.team_id)
+                        .max()
+                        .unwrap_or(1)
+                        .saturating_add(1)
+                        .clamp(2, rts_sim::MAX_TEAMS as u8)
+                };
                 Self::MatchStart {
                     map_seed,
                     map_width,
@@ -2384,6 +2835,7 @@ impl ServerMessage {
                     reconnect_token,
                     unit_cap,
                     roster,
+                    team_count,
                 }
             }
             OP_S_FULL_BASELINE => {
@@ -2442,6 +2894,11 @@ impl ServerMessage {
             OP_S_PING => Self::Ping {
                 server_time_ms: r.read_u64()?,
             },
+            OP_S_LOBBY_JSON => {
+                let bytes = r.read_blob(crate::lobby_json::MAX_LOBBY_JSON_BYTES)?;
+                let json = String::from_utf8(bytes).map_err(|_| ProtoError::InvalidUtf8)?;
+                Self::LobbyJson { json }
+            }
             OP_S_ERROR => Self::Error {
                 code: ErrorCode::from_u8(r.read_u8()?)?,
                 message: r.read_msg_str()?,

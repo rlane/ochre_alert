@@ -3,23 +3,50 @@ import './styles.css';
 import { SfxEngine } from './audio/sfxEngine';
 import type { ActiveBotProfileInfo, AiProfileInfo } from './bridge/aiCatalog';
 import {
+  getRecentClientErrors,
+  installClientDiagnostics,
+} from './bridge/clientDiagnostics';
+import {
+  ARTILLERY_IMPACT_DELAY_SEC,
+  ARTILLERY_SHROUD_RADIUS,
+  ARTILLERY_VISIBLE_RADIUS,
   BUILDING_STRIDE_WORDS,
   BuildingKind,
   BuildingWord,
+  ProjectileKind,
+  SMOKE_CLOUD_RADIUS,
+  SMOKE_IMPACT_DELAY_SEC,
+  SMOKE_SHROUD_RADIUS,
+  SMOKE_VISIBLE_RADIUS,
   UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitKind,
   UnitWord,
 } from './bridge/abi';
 import type { MapFeatures } from './bridge/mapFeatures';
-import { SimBridge, type PathingTelemetryReport } from './bridge/simBridge';
+import {
+  SimBridge,
+  type PathingTelemetryReport,
+  type UnitOrderChain,
+} from './bridge/simBridge';
 import { InputController } from './input/inputController';
+import {
+  clearMpSession,
+  loadSavedMpSession,
+  saveMpSession,
+  type SavedMultiplayerSession,
+} from './net/mpSessionStorage';
 import { NetClient } from './net/netClient';
 import { ReplayPlayer } from './net/replayPlayer';
+import type { GpuPerfStats } from './renderer/gpuTimer';
 import { SceneRenderer } from './renderer/sceneRenderer';
 import type { PingKind } from './renderer/vfxLayer';
+import { BugReportModal } from './ui/bugReportModal';
 import { HudOverlay } from './ui/hud';
-import { LobbyModal, type SkirmishLaunchConfig } from './ui/lobbyModal';
+import { LobbyModal, type LobbyTabId, type SkirmishLaunchConfig } from './ui/lobbyModal';
+import { resolveGameServerUrl } from './net/serverUrl';
+
+installClientDiagnostics();
 
 export interface HudLayoutAudit {
   ok: boolean;
@@ -75,8 +102,16 @@ export interface RendererPerfStats {
   geometries: number;
   textures: number;
   renderMs: { p50: number; p95: number; p99: number; last: number };
+  gpuMs: GpuPerfStats;
   simStepMs: { p50: number; p95: number; p99: number; last: number };
   fps: number;
+  pixelRatio: number;
+  nativeDevicePixelRatio: number;
+  antialias: boolean;
+  msaaSamples: number;
+  canvasSize: { width: number; height: number };
+  viewportSize: { width: number; height: number };
+  webglRenderer: string | null;
   jsHeapMB: number | null;
   unitCount: number;
   buildingCount: number;
@@ -91,13 +126,16 @@ declare global {
     __RTS__?: {
       setZoom: (frustumHalfH: number, targetX?: number, targetZ?: number) => void;
       jumpHome: () => void;
-      openLobby: (tab?: 'skirmish' | 'multiplayer' | 'replay') => void;
+      openLobby: (tab?: LobbyTabId | 'multiplayer') => void;
       closeLobby: () => void;
+      canPlaceBuilding: (gx: number, gz: number, kind: BuildingKind, teamId?: number) => boolean;
       startSkirmish: (
         seed?: number,
         playerCount?: number,
         teamCount?: number,
-        botProfiles?: string[]
+        botProfiles?: string[],
+        mapWidth?: number,
+        mapHeight?: number
       ) => Promise<void>;
       startBenchmarkDemo: (seed?: number, unitCount?: number) => Promise<void>;
       getAiCatalog: () => AiProfileInfo[];
@@ -105,6 +143,7 @@ declare global {
       loadScenario: (name: string) => Promise<boolean>;
       loadCheckpoint: (bytes: Uint8Array | number[]) => Promise<boolean>;
       saveCheckpoint: () => Promise<number[] | null>;
+      loadBugReportJson: (jsonStr: string) => Promise<boolean>;
       setPaused: (paused: boolean) => Promise<void>;
       isPaused: () => boolean;
       stepTicks: (count: number) => Promise<number>;
@@ -123,13 +162,56 @@ declare global {
       getSelectedSummary: () => SelectedSummary;
       getSelectedBuildingIds: () => number[];
       isHelpOpen: () => boolean;
+      isBugReportModalOpen: () => boolean;
+      openBugReportModal: () => void;
       isSkirmishPaused: () => boolean;
       getControlGroupForEntity: (entityId: number) => number;
       getRenderedFrameCount: () => number;
       getVisibleEntitiesSample: (limit?: number) => VisibleEntitySample;
       getActiveOrderLineCount: () => number;
+      getSelectedOrderChains: () => readonly UnitOrderChain[];
+      getActiveFlyingTracerCount: () => number;
+      getActiveRangeCircleCount: () => number;
+      getActiveTankShellCount: () => number;
+      getActiveArtilleryShellCount: () => number;
+      getActiveSmokeShellCount: () => number;
+      getSmokeCloudCount: () => number;
+      getActiveRocketCount: () => number;
+      getFowGhostCount: () => number;
+      getFowGhosts: () => Array<{
+        unitId: number;
+        kind: number;
+        team: number;
+        owner: number;
+        x: number;
+        y: number;
+        z: number;
+        lastSeenSimTimeSec: number;
+      }>;
+      getBandwidthKBps: () => { rxKBps: number; txKBps: number };
+      issueArtilleryCall: (x: number, z: number) => boolean;
+      setArtilleryMode: (enabled: boolean) => void;
+      isArtilleryModeActive: () => boolean;
+      getArtilleryStatus: () => { cooldownSec: number; cost: number; active: boolean };
+      issueSmokeCall: (x: number, z: number) => boolean;
+      setSmokeMode: (enabled: boolean) => void;
+      isSmokeModeActive: () => boolean;
+      getSmokeStatus: () => {
+        cooldownSec: number;
+        cost: number;
+        active: boolean;
+        cloudCount: number;
+      };
+      getRenderedProjectiles: () => Array<{ kind: 'shell' | 'rocket'; x: number; y: number; z: number }>;
+      isStartupLobbyOpen: () => boolean;
       getFps: () => number;
       getRendererPerfStats: () => RendererPerfStats;
+      downloadPerfStats: () => RendererPerfStats;
+      exportBugReportJson: (description?: string, screenshotPngB64?: string) => Promise<string | null>;
+      saveBugReport: (description?: string, screenshotPngB64?: string) => Promise<string | null>;
+      getAnimationTimeSec: () => number;
+      isPausedInteractionBoostActive: () => boolean;
+      isAudioPaused: () => boolean;
       isMuted: () => boolean;
       setMuted: (muted: boolean) => void;
       connectMultiplayer: (url: string, name?: string, team?: number, spectator?: boolean) => void;
@@ -142,6 +224,7 @@ declare global {
       simulateDisconnect: () => void;
       disconnectMultiplayer: () => void;
       addPing: (x: number, z: number, kind?: PingKind) => void;
+      getLastAlertPosition: () => { x: number; z: number } | null;
       toggleFow: () => void;
       setOmniscient: (enabled: boolean) => void;
       selectOwnedUnits: () => number;
@@ -176,6 +259,8 @@ declare global {
         parallelEnabled: boolean;
         localPlayerId: number;
         localTeamId: number;
+        mapWidth: number;
+        mapHeight: number;
         unitCount: number;
         buildingCount: number;
         scrapCount: number;
@@ -222,42 +307,243 @@ async function bootstrap(): Promise<void> {
 
   let hud: HudOverlay;
   let lobbyModal: LobbyModal;
+  let bugReportModal: BugReportModal;
   let input: InputController;
+  let matchStartGen = 0;
+  let activeMpSeed = -1;
+
+  const clearSavedMpSession = () => {
+    clearMpSession();
+    lobbyModal?.setSavedSession(null);
+  };
+
+  let lastRenderMs = 0;
+  let renderedFrameCount = 0;
+  let gameOverAutoPaused = false;
+
+  const setPausedSafe = async (paused: boolean): Promise<void> => {
+    try {
+      await Promise.race([
+        sim.setPaused(paused),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 400)),
+      ]);
+    } catch {
+      // Never allow pause RPC errors to block UI state transitions
+    }
+  };
 
   const netClient = new NetClient({
     onPhaseChange: (phase, detail) => {
-      lobbyModal.updateConnectionStatus(phase, detail);
-      hud.setConnectionBanner(phase, detail);
+      hud?.setConnectionBanner(phase, detail);
     },
-    onLobbyState: (lobby) => {
-      lobbyModal.updateLobbyRoster(lobby);
+    onServerStatus: (status) => {
+      lobbyModal.setServerStatus(status);
+    },
+    onLobbyList: (list) => {
+      lobbyModal.updateLobbyList(list);
+    },
+    onLobbyDetail: (detail) => {
+      lobbyModal.updateLobbyDetail(detail);
+    },
+    onLobbyLeft: (left) => {
+      lobbyModal.handleLobbyLeft(left);
+    },
+    onMatchSession: (session) => {
+      const saved: SavedMultiplayerSession = {
+        serverHost: lobbyModal.getServerHost(),
+        matchId: session.match_id,
+        matchName: session.match_name,
+        reconnectToken: session.reconnect_token,
+        playerId: session.player_id,
+        teamId: session.team_id,
+        commanderName: lobbyModal.getCommanderName(),
+        isSpectator: session.is_spectator,
+        savedAt: Date.now(),
+      };
+      saveMpSession(saved);
+      lobbyModal.setSavedSession(saved);
+    },
+    onLobbyError: (err) => {
+      if (err.code === 'rejoin_failed') {
+        clearSavedMpSession();
+        activeMpSeed = -1;
+        hud.setConnectionBanner('DISCONNECTED');
+        if (!lobbyModal.visible) {
+          lobbyModal.open('join');
+        }
+        lobbyModal.showLobbyError(err.message || 'Unable to rejoin match.');
+        hud.showToast(err.message || 'Unable to rejoin match.', 'warn');
+        return;
+      }
+      lobbyModal.showLobbyError(err.message);
+    },
+    onShotFx: (fx) => {
+      if (document.hidden) return;
+      sceneRenderer.vfx.spawnFlyingTracer(
+        fx.x0,
+        fx.y0,
+        fx.z0,
+        fx.x1,
+        fx.y1,
+        fx.z1,
+        fx.kind === ProjectileKind.HeliGunTracer,
+        fx.teamId
+      );
+      sceneRenderer.vfx.spawnMuzzleFlash(fx.x0, fx.y0, fx.z0, 0.38, 0xfff3bf);
+      sfx.playWorld('rifle', fx.x0, fx.z0, 0.85);
     },
     onMatchStart: (start) => {
-      if (sim.views !== netClient.views) {
-        netClient.views.terrainHeights.set(sim.views.terrainHeights);
-        netClient.views.terrainTypes.set(sim.views.terrainTypes);
-      }
+      const gen = ++matchStartGen;
+      const targetMode = start.isSpectator ? 'SPECTATOR' : 'MULTIPLAYER';
+      const isMidMatchReconnect =
+        sim.dataSource === targetMode &&
+        sim.views === netClient.views &&
+        activeMpSeed === Number(start.mapSeed) &&
+        sim.getMapWidth() === start.mapWidth &&
+        sim.getMapHeight() === start.mapHeight &&
+        !lobbyModal.visible;
+
       sim.localPlayerId = start.localPlayerId;
       sim.localTeamId = start.localTeamId;
+      sim.telemetry.winnerTeam = null;
+      gameOverAutoPaused = false;
       sceneRenderer.omniscientView = start.isSpectator;
-      sim.attachExternalMode(
-        start.isSpectator ? 'SPECTATOR' : 'MULTIPLAYER',
-        netClient.views,
-        start.isSpectator ? null : netClient,
-        (dt) => netClient.stepInterpolation(dt),
-        start.isSpectator ? 'Spectating live server' : 'Connected to authoritative server'
-      );
-      sceneRenderer.rebuildTerrain();
-      lobbyModal.close();
-      if (!start.isSpectator) {
-        window.setTimeout(() => input.jumpToHomeBase(true), 200);
+      lastRenderMs = 0;
+      sfx.setPaused(false);
+      void setPausedSafe(false);
+      activeMpSeed = Number(start.mapSeed);
+
+      if (lobbyModal.visible) {
+        lobbyModal.handleLobbyLeft();
+        lobbyModal.close();
+      } else {
+        lobbyModal.handleLobbyLeft();
       }
+
+      // Seamless mid-match transient auto-reconnect: keep existing terrain & camera intact!
+      if (isMidMatchReconnect) {
+        sceneRenderer.discardAccumulatedVfx();
+        hud.showToast('Reconnected to match', 'info');
+        return;
+      }
+
+      void (async () => {
+        const playerCount = Math.max(start.players.length, start.teamCount);
+        await sim.prepareMultiplayerTerrain(
+          netClient.views,
+          Number(start.mapSeed),
+          start.mapWidth,
+          start.mapHeight,
+          playerCount,
+          start.teamCount
+        );
+        if (gen !== matchStartGen || netClient.phase !== 'IN_MATCH') {
+          return;
+        }
+        sim.attachExternalMode(
+          targetMode,
+          netClient.views,
+          start.isSpectator ? null : netClient,
+          (dt) => netClient.stepInterpolation(dt),
+          start.isSpectator ? 'Spectating live server' : 'Connected to authoritative server'
+        );
+        // Re-assert authoritative player/team IDs AFTER attachExternalMode so syncHudFromAbiV2()
+        // running during await prepareMultiplayerTerrain() can never clobber a Joiner back to 0!
+        sim.localPlayerId = start.localPlayerId;
+        sim.localTeamId = start.localTeamId;
+        netClient.stepInterpolation(0);
+        sceneRenderer.rebuildTerrain();
+        if (!start.isSpectator) {
+          input.jumpToHomeBase(true);
+          input.selectStartingEngineer();
+          window.setTimeout(() => {
+            if (gen !== matchStartGen || netClient.phase !== 'IN_MATCH') return;
+            input.jumpToHomeBase(true);
+            input.selectStartingEngineer();
+          }, 220);
+        }
+      })();
     },
     onImpact: (imp) => {
-      sceneRenderer.vfx.spawnExplosion(imp.x, imp.y, imp.z, imp.radius, 0xff922b);
+      if (document.hidden) return;
+      const isBuildingCollapse = (imp.flags & 1) !== 0 || imp.kind === 7;
+      if (imp.kind === ProjectileKind.ArtilleryShell) {
+        const r = Math.max(5.5, imp.radius);
+        sceneRenderer.vfx.spawnArtilleryExplosion(
+          imp.x,
+          imp.y,
+          imp.z,
+          r,
+          sceneRenderer.sampleCraterPlacement(imp.x, imp.z, r)
+        );
+        sfx.playWorld('artilleryBoom', imp.x, imp.z, 1.45);
+      } else if (imp.kind === ProjectileKind.SmokeShell) {
+        const r = Math.max(4.0, imp.radius || SMOKE_CLOUD_RADIUS);
+        sceneRenderer.vfx.spawnSmokeShellImpact(imp.x, imp.y, imp.z, r);
+        sfx.playWorld('smokePop', imp.x, imp.z, 1.0);
+      } else if (isBuildingCollapse) {
+        const r = Math.max(3.6, imp.radius);
+        sceneRenderer.vfx.spawnExplosion(
+          imp.x,
+          imp.y,
+          imp.z,
+          r,
+          0xff4d4d,
+          true,
+          sceneRenderer.sampleCraterPlacement(imp.x, imp.z, r)
+        );
+        sceneRenderer.vfx.spawnRubblePile(imp.x, sim.sampleHeight(imp.x, imp.z), imp.z, 1.15);
+        sfx.playWorld('collapse', imp.x, imp.z, 1.25);
+      } else {
+        sceneRenderer.vfx.spawnExplosion(
+          imp.x,
+          imp.y,
+          imp.z,
+          imp.radius,
+          0xff922b,
+          true,
+          sceneRenderer.sampleCraterPlacement(imp.x, imp.z, imp.radius)
+        );
+        sfx.playWorld('explosion', imp.x, imp.z, imp.radius / 3.2);
+      }
+    },
+    onArtilleryFlare: (fl) => {
+      if (document.hidden) return;
+      const isSmoke = fl.strikeKind === 1;
+      const durationSec = isSmoke ? SMOKE_IMPACT_DELAY_SEC : ARTILLERY_IMPACT_DELAY_SEC;
+      sceneRenderer.vfx.spawnArtilleryFlare(
+        fl.x,
+        fl.y,
+        fl.z,
+        fl.scatterRadius,
+        durationSec,
+        fl.isVisible,
+        isSmoke
+      );
+      sfx.playWorld(isSmoke ? 'smokeFlare' : 'artilleryFlare', fl.x, fl.z, 1.15);
+      input.recordTacticalAlert(fl.x, fl.z);
+    },
+    onCreditPopup: (cp) => {
+      if (document.hidden) return;
+      if (
+        cp.amount > 0 &&
+        (cp.playerId === sim.localPlayerId ||
+          (cp.playerId === 255 && cp.teamId === sim.localTeamId))
+      ) {
+        sceneRenderer.vfx.spawnCreditPopup(cp.x, cp.y, cp.z, cp.amount);
+      }
+    },
+    onTacticalAlert: (ta) => {
+      if (
+        ta.teamId === sim.localTeamId &&
+        (ta.playerId === sim.localPlayerId || ta.playerId === 255)
+      ) {
+        input.recordTacticalAlert(ta.x, ta.z);
+      }
     },
     onTeamPing: (p) => {
       sceneRenderer.vfx.addPing(p.x, p.z, p.kind);
+      input.recordTacticalAlert(p.x, p.z);
     },
     onTeamDraw: (d) => {
       sceneRenderer.vfx.addDrawStroke(d.coords, d.teamId === 0 ? 0x52c4ff : 0xff6b6b);
@@ -273,15 +559,19 @@ async function bootstrap(): Promise<void> {
     },
     onMatchEnded: (winnerTeam) => {
       sim.telemetry.winnerTeam = winnerTeam;
+      clearSavedMpSession();
+      activeMpSeed = -1;
+      gameOverAutoPaused = true;
+      lastRenderMs = 0;
+      sfx.setPaused(true);
+      void setPausedSafe(true);
     },
   });
-
-  let lastRenderMs = 0;
-  let renderedFrameCount = 0;
 
   input = new InputController(canvas, boxEl, sceneRenderer.isoCamera, sim, {
     onTeamPing: (x, z, kind) => {
       sceneRenderer.vfx.addPing(x, z, kind);
+      input.recordTacticalAlert(x, z);
       netClient.sendTeamPing(x, z, kind);
       sfx.playUi('ping');
     },
@@ -293,12 +583,42 @@ async function bootstrap(): Promise<void> {
       sceneRenderer.vfx.spawnOrderRipple(x, z, attack);
       sfx.playUi('orderConfirm');
     },
+    onArtilleryCalled: (x, z, isVisible) => {
+      const gy = sim.sampleHeight(x, z);
+      sceneRenderer.vfx.spawnArtilleryFlare(
+        x,
+        gy,
+        z,
+        isVisible ? ARTILLERY_VISIBLE_RADIUS : ARTILLERY_SHROUD_RADIUS,
+        ARTILLERY_IMPACT_DELAY_SEC,
+        isVisible,
+        false
+      );
+      sfx.playWorld('artilleryFlare', x, z, 1.15);
+      input.recordTacticalAlert(x, z);
+    },
+    onSmokeCalled: (x, z, isVisible) => {
+      const gy = sim.sampleHeight(x, z);
+      sceneRenderer.vfx.spawnArtilleryFlare(
+        x,
+        gy,
+        z,
+        isVisible ? SMOKE_VISIBLE_RADIUS : SMOKE_SHROUD_RADIUS,
+        SMOKE_IMPACT_DELAY_SEC,
+        isVisible,
+        true
+      );
+      sfx.playWorld('smokeFlare', x, z, 1.1);
+      input.recordTacticalAlert(x, z);
+    },
     onToast: (message, level) => {
       hud.showToast(message, level);
     },
     onTogglePause: () => {
       lastRenderMs = 0;
-      void sim.setPaused(!sim.isPaused);
+      const nextPaused = !sim.isPaused;
+      sfx.setPaused(nextPaused);
+      void sim.setPaused(nextPaused);
     },
     onToggleHelp: () => {
       hud.toggleHelp();
@@ -307,55 +627,87 @@ async function bootstrap(): Promise<void> {
       hud.closeHelp();
     },
     isHelpOpen: () => hud.isHelpOpen(),
+    isModalOpen: () => Boolean(bugReportModal?.isOpen || lobbyModal?.visible),
     onToggleMute: () => {
       const muted = sfx.toggleMute();
       hud.setMuteVisual(muted);
     },
+    onDownloadPerfStats: () => {
+      downloadPerfStats();
+    },
+    onSaveBugReport: () => {
+      void openBugReportDialog();
+    },
   });
 
   sceneRenderer.getControlGroupForEntity = (entityId) => input.getControlGroupForEntity(entityId);
+  sceneRenderer.onTacticalAlert = (x, z) => {
+    input.recordTacticalAlert(x, z);
+  };
 
-  // Immediately center camera on Player 0's starting Engineer on boot!
+  // Immediately center camera on Player 0's starting Engineer & select it on boot!
   input.jumpToHomeBase(true);
+  input.selectStartingEngineer();
 
   const launchSkirmishMatch = async (
     seed: number,
     playerCount: number,
     teamCount: number,
-    botProfiles?: readonly string[]
+    botProfiles?: readonly string[],
+    mapWidth?: number,
+    mapHeight?: number
   ) => {
+    lobbyModal.close();
     netClient.disconnect(true);
+    clearSavedMpSession();
+    activeMpSeed = -1;
     sim.telemetry.winnerTeam = null;
+    gameOverAutoPaused = false;
     sim.localPlayerId = 0;
     sim.localTeamId = 0;
     sceneRenderer.omniscientView = false;
     sceneRenderer.fowOverlay.enabled = true;
     input.clearControlGroups();
-    await sim.init(seed, 0, playerCount, teamCount, botProfiles);
+    await sim.init(seed, 0, playerCount, teamCount, botProfiles, mapWidth, mapHeight);
+    sfx.setPaused(false);
+    await sim.setPaused(false);
     lobbyModal.setAiCatalog(sim.getAiCatalog());
     sceneRenderer.rebuildTerrain();
     input.jumpToHomeBase(true);
+    input.selectStartingEngineer();
   };
 
   const launchBenchmarkDemo = async (seed: number, unitCount: number) => {
+    lobbyModal.close();
     netClient.disconnect(true);
+    clearSavedMpSession();
+    activeMpSeed = -1;
     sim.telemetry.winnerTeam = null;
+    gameOverAutoPaused = false;
     sim.localPlayerId = 0;
     sim.localTeamId = 0;
     sceneRenderer.omniscientView = true;
     sceneRenderer.fowOverlay.enabled = false;
     input.clearControlGroups();
     await sim.init(seed, unitCount);
+    sfx.setPaused(false);
+    await sim.setPaused(false);
     sceneRenderer.rebuildTerrain();
-    sceneRenderer.isoCamera.setZoomImmediate(22, 128, 115);
+    sceneRenderer.isoCamera.setZoomImmediate(22, sim.getMapWidth() * 0.5, sim.getMapHeight() * 0.45);
   };
 
   const loadScenarioByName = async (name: string): Promise<boolean> => {
+    lobbyModal.close();
     netClient.disconnect(true);
+    clearSavedMpSession();
+    activeMpSeed = -1;
     sim.telemetry.winnerTeam = null;
+    gameOverAutoPaused = false;
     input.clearControlGroups();
     const ok = await sim.loadScenario(name);
     if (!ok) return false;
+    sfx.setPaused(false);
+    await sim.setPaused(false);
     sceneRenderer.omniscientView = name === 'strategic_zoom_32p';
     sceneRenderer.fowOverlay.enabled = name !== 'strategic_zoom_32p';
     sceneRenderer.rebuildTerrain();
@@ -371,11 +723,17 @@ async function bootstrap(): Promise<void> {
   };
 
   const loadCheckpointBytes = async (bytes: Uint8Array): Promise<boolean> => {
+    lobbyModal.close();
     netClient.disconnect(true);
+    clearSavedMpSession();
+    activeMpSeed = -1;
     sim.telemetry.winnerTeam = null;
+    gameOverAutoPaused = false;
     input.clearControlGroups();
     const ok = await sim.loadCheckpoint(bytes);
     if (!ok) return false;
+    sfx.setPaused(false);
+    await sim.setPaused(false);
     sceneRenderer.omniscientView = false;
     sceneRenderer.fowOverlay.enabled = true;
     sceneRenderer.rebuildTerrain();
@@ -384,23 +742,216 @@ async function bootstrap(): Promise<void> {
     return true;
   };
 
+  const loadBugReportJson = async (jsonStr: string): Promise<boolean> => {
+    lobbyModal.close();
+    netClient.disconnect(true);
+    clearSavedMpSession();
+    activeMpSeed = -1;
+    sim.telemetry.winnerTeam = null;
+    gameOverAutoPaused = false;
+    input.clearControlGroups();
+    const ok = await sim.loadBugReportState(jsonStr);
+    if (!ok) return false;
+    let parsed: {
+      local_player_id?: number;
+      local_team_id?: number;
+      client_meta?: {
+        camera?: { targetX?: number; targetZ?: number; frustumHalfH?: number };
+        ui?: { fowEnabled?: boolean; omniscientView?: boolean };
+      };
+    } | null = null;
+    try {
+      parsed = JSON.parse(jsonStr);
+    } catch {
+      parsed = null;
+    }
+    if (typeof parsed?.local_player_id === 'number') {
+      sim.localPlayerId = parsed.local_player_id;
+    }
+    if (typeof parsed?.local_team_id === 'number') {
+      sim.localTeamId = parsed.local_team_id;
+    }
+    sceneRenderer.omniscientView = Boolean(parsed?.client_meta?.ui?.omniscientView ?? false);
+    sceneRenderer.fowOverlay.enabled = parsed?.client_meta?.ui?.fowEnabled ?? true;
+    sceneRenderer.rebuildTerrain();
+    const cam = parsed?.client_meta?.camera;
+    if (
+      cam &&
+      typeof cam.frustumHalfH === 'number' &&
+      typeof cam.targetX === 'number' &&
+      typeof cam.targetZ === 'number'
+    ) {
+      sceneRenderer.isoCamera.setZoomImmediate(cam.frustumHalfH, cam.targetX, cam.targetZ);
+    } else {
+      input.jumpToHomeBase(true);
+    }
+    lastRenderMs = 0;
+    return true;
+  };
+
+  const loadBugReportFromFile = async (
+    file: File
+  ): Promise<{ ok: boolean; error?: string }> => {
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      return { ok: false, error: 'Unable to read selected file.' };
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      const raw = JSON.parse(text);
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return { ok: false, error: 'Invalid bug report: expected a JSON object.' };
+      }
+      parsed = raw as Record<string, unknown>;
+    } catch {
+      return { ok: false, error: 'Invalid bug report: file is not valid JSON.' };
+    }
+
+    if (parsed.format !== undefined && parsed.format !== 'ochre-alert-bug-report') {
+      return {
+        ok: false,
+        error: `Unsupported file format "${String(parsed.format)}". Expected an Ochre Alert .oabug.json file.`,
+      };
+    }
+
+    const stateB64 = parsed.current_state_b64;
+    if (typeof stateB64 !== 'string' || stateB64.trim().length === 0) {
+      return {
+        ok: false,
+        error: 'Invalid bug report: missing current_state_b64 snapshot.',
+      };
+    }
+
+    const wasPaused = sim.isPaused;
+    try {
+      if (
+        sim.dataSource === 'MULTIPLAYER' ||
+        sim.dataSource === 'SPECTATOR' ||
+        sim.dataSource === 'REPLAY'
+      ) {
+        await sim.init(1337, 0, 2, 2);
+      }
+
+      // Freeze worker BEFORE restoring state so zero ticks elapse after load
+      lastRenderMs = 0;
+      sfx.setPaused(true);
+      await sim.setPaused(true);
+
+      const ok = await loadBugReportJson(text);
+      if (!ok) {
+        if (!wasPaused) {
+          sfx.setPaused(false);
+          await sim.setPaused(false);
+        }
+        return { ok: false, error: 'Failed to load bug report state into simulation.' };
+      }
+
+      // Guarantee paused at exact restored tick
+      lastRenderMs = 0;
+      sfx.setPaused(true);
+      await sim.setPaused(true);
+
+      const tick = sim.getTick();
+      const rawDesc = typeof parsed.description === 'string' ? parsed.description.trim() : '';
+      const shortDesc =
+        rawDesc.length > 48 ? `${rawDesc.slice(0, 47).trimEnd()}…` : rawDesc;
+      const toastMsg = shortDesc
+        ? `Loaded bug report (tick ${tick}) — paused · "${shortDesc}"`
+        : `Loaded bug report (tick ${tick}) — paused`;
+      hud.showToast(toastMsg, 'info');
+      return { ok: true };
+    } catch (err) {
+      if (!wasPaused) {
+        sfx.setPaused(false);
+        void sim.setPaused(false);
+      }
+      const detail = err instanceof Error ? err.message : String(err);
+      return { ok: false, error: `Invalid or corrupted bug report: ${detail}` };
+    }
+  };
+
   lobbyModal = new LobbyModal(appRoot, {
     onStartSkirmish: (cfg: SkirmishLaunchConfig) => {
       if (cfg.isBenchmark) {
         void launchBenchmarkDemo(cfg.seed, cfg.benchmarkUnits);
       } else {
-        void launchSkirmishMatch(cfg.seed, cfg.playerCount, cfg.teamCount, cfg.botProfiles);
+        void launchSkirmishMatch(
+          cfg.seed,
+          cfg.playerCount,
+          cfg.teamCount,
+          cfg.botProfiles,
+          cfg.mapWidth,
+          cfg.mapHeight
+        );
       }
     },
-    onConnectMultiplayer: (url, name, team, spectator) => {
-      netClient.connect(url, name, team, spectator);
+    onEnsureServerConnected: (serverHost) => {
+      netClient.connectLobbyServer(resolveGameServerUrl(serverHost));
     },
-    onDisconnectMultiplayer: () => {
-      netClient.disconnect(true);
-      void launchSkirmishMatch(1337, 2, 2);
+    onStopServerAutoConnect: () => {
+      netClient.stopLobbyAutoConnect();
     },
-    onStartMultiplayerMatch: (seed, teamCount, aiBackfill, aiProfile) => {
-      netClient.sendLobbyConfig(seed, teamCount, aiBackfill, true, 32, aiProfile);
+    onCreateMatch: (matchName, maxPlayers, commanderName, mapSeed, mapSize) => {
+      clearSavedMpSession();
+      netClient.sendLobbyJson({
+        type: 'create_match',
+        match_name: matchName,
+        max_players: maxPlayers,
+        commander_name: commanderName,
+        map_seed: mapSeed,
+        map_size: mapSize,
+      });
+    },
+    onJoinLobby: (matchId, commanderName) => {
+      clearSavedMpSession();
+      netClient.sendLobbyJson({
+        type: 'join_lobby',
+        match_id: matchId,
+        commander_name: commanderName,
+      });
+    },
+    onLeaveLobby: () => {
+      netClient.sendLobbyJson({ type: 'leave_lobby' });
+    },
+    onUpdateLobbySettings: (settings) => {
+      netClient.sendLobbyJson({
+        type: 'update_lobby_settings',
+        ...settings,
+      });
+    },
+    onAssignSlot: (slotIndex, occupant) => {
+      netClient.sendLobbyJson({
+        type: 'assign_slot',
+        slot_index: slotIndex,
+        occupant,
+      });
+    },
+    onTakeSlot: (slotIndex) => {
+      netClient.sendLobbyJson({
+        type: 'take_slot',
+        slot_index: slotIndex,
+      });
+    },
+    onSpectateLobby: () => {
+      netClient.sendLobbyJson({ type: 'spectate' });
+    },
+    onStartHostedMatch: () => {
+      netClient.sendLobbyJson({ type: 'start_match' });
+    },
+    onRejoinMatch: (session) => {
+      netClient.rejoinMatch(
+        resolveGameServerUrl(session.serverHost),
+        session.matchId,
+        session.reconnectToken,
+        lobbyModal.getCommanderName(),
+        session.matchName
+      );
+    },
+    onDismissSavedSession: () => {
+      clearSavedMpSession();
     },
     onStartLocalReplay: () => {
       if (replay.totalKeyframes === 0) {
@@ -409,6 +960,9 @@ async function bootstrap(): Promise<void> {
       replay.scrubTo(0);
       replay.playing = true;
       sceneRenderer.omniscientView = true;
+      gameOverAutoPaused = false;
+      sfx.setPaused(false);
+      void sim.setPaused(false);
       sim.attachExternalMode(
         'REPLAY',
         replay.views,
@@ -423,6 +977,9 @@ async function bootstrap(): Promise<void> {
         if (ok) {
           replay.playing = true;
           sceneRenderer.omniscientView = true;
+          gameOverAutoPaused = false;
+          sfx.setPaused(false);
+          void sim.setPaused(false);
           sim.attachExternalMode(
             'REPLAY',
             replay.views,
@@ -440,6 +997,7 @@ async function bootstrap(): Promise<void> {
     onLoadCheckpointFile: (file) => {
       void file.arrayBuffer().then((buf) => loadCheckpointBytes(new Uint8Array(buf)));
     },
+    onLoadBugReportFile: (file) => loadBugReportFromFile(file),
   });
   lobbyModal.setAiCatalog(sim.getAiCatalog());
 
@@ -466,7 +1024,24 @@ async function bootstrap(): Promise<void> {
       void launchSkirmishMatch(Math.floor(Math.random() * 99999) + 1, 2, 2);
     },
     onToggleMute: () => sfx.toggleMute(),
+    onLeaveReconnectingMatch: () => {
+      netClient.disconnect(true);
+      clearSavedMpSession();
+      activeMpSeed = -1;
+      hud.setConnectionBanner('DISCONNECTED');
+      lobbyModal.open('join');
+    },
   });
+
+  // Check localStorage for an active multiplayer session so browser refresh / tab reopen offers instant Rejoin
+  const savedMpSession = loadSavedMpSession();
+  if (savedMpSession) {
+    lobbyModal.setSavedSession(savedMpSession);
+  }
+  // Start game with Lobby modal open over an opaque solid black background (sim paused until match launch)
+  sfx.setPaused(true);
+  await sim.setPaused(true);
+  lobbyModal.openStartup();
 
   const getOwnedUnits = () => {
     const out: Array<{
@@ -660,7 +1235,12 @@ async function bootstrap(): Promise<void> {
     for (let i = 0; i < uCount && units.length < limit; i++) {
       const base = i * UNIT_STRIDE_WORDS;
       const flags = uu32[base + UnitWord.Flags];
-      if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
+      if (
+        (flags & UnitFlags.Alive) === 0 ||
+        (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
+      ) {
+        continue;
+      }
       const meta = uu32[base + UnitWord.MetaPacked];
       const kind = (meta & 0xff) as UnitKind;
       const x = uf32[base + UnitWord.PosX] + uf32[base + UnitWord.VelX] * extrapDt;
@@ -743,6 +1323,17 @@ async function bootstrap(): Promise<void> {
     return { p50: at(0.5), p95: at(0.95), p99: at(0.99), last: Number(last.toFixed(3)) };
   };
 
+  const glCtx = sceneRenderer.renderer.getContext();
+  const glAttrs = glCtx.getContextAttributes();
+  const msaaSamples = Number(glCtx.getParameter(glCtx.SAMPLES) ?? 0);
+  const dbgRendererExt = glCtx.getExtension('WEBGL_debug_renderer_info');
+  const webglRendererStr = dbgRendererExt
+    ? String(glCtx.getParameter(dbgRendererExt.UNMASKED_RENDERER_WEBGL) ?? '')
+    : String(glCtx.getParameter(glCtx.RENDERER) ?? '') || null;
+  const webglVendorStr = dbgRendererExt
+    ? String(glCtx.getParameter(dbgRendererExt.UNMASKED_VENDOR_WEBGL) ?? '')
+    : String(glCtx.getParameter(glCtx.VENDOR) ?? '') || null;
+
   const getRendererPerfStats = (): RendererPerfStats => {
     const info = sceneRenderer.renderer.info;
     const perfMem = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory;
@@ -756,8 +1347,16 @@ async function bootstrap(): Promise<void> {
       geometries: info.memory.geometries,
       textures: info.memory.textures,
       renderMs: computePercentiles(renderMsRing, perfSampleCount, lastRenderDurMs),
+      gpuMs: sceneRenderer.gpuTimer.getStats(),
       simStepMs: computePercentiles(simStepMsRing, perfSampleCount, lastSimDurMs),
       fps: hud.getDisplayedFps(),
+      pixelRatio: sceneRenderer.renderer.getPixelRatio(),
+      nativeDevicePixelRatio: window.devicePixelRatio || 1,
+      antialias: Boolean(glAttrs?.antialias),
+      msaaSamples,
+      canvasSize: { width: canvas.width, height: canvas.height },
+      viewportSize: { width: window.innerWidth, height: window.innerHeight },
+      webglRenderer: webglRendererStr,
       jsHeapMB,
       unitCount: sim.getUnitCount(),
       buildingCount: sim.getBuildingCount(),
@@ -768,6 +1367,263 @@ async function bootstrap(): Promise<void> {
     };
   };
 
+  const downloadPerfStats = (): RendererPerfStats => {
+    const stats = getRendererPerfStats();
+    const json = JSON.stringify(stats, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'perf_stats.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const gpuSummary = stats.gpuMs.supported
+      ? `GPU p50: ${stats.gpuMs.p50.toFixed(2)}ms`
+      : `CPU render p50: ${stats.renderMs.p50.toFixed(2)}ms`;
+    hud.showToast(`Downloaded perf_stats.json (${gpuSummary}, ${stats.fps} FPS)`, 'info');
+    return stats;
+  };
+
+  const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
+
+  const captureLiveCanvasScreenshot = (): { dataUrl: string; base64: string } => {
+    try {
+      sceneRenderer.render(
+        0,
+        input.formationPreview,
+        input.buildGhost,
+        input.rallyLine,
+        true,
+        input.artilleryTarget
+      );
+      const dataUrl = canvas.toDataURL('image/png');
+      if (dataUrl.startsWith(PNG_DATA_URL_PREFIX)) {
+        return { dataUrl, base64: dataUrl.slice(PNG_DATA_URL_PREFIX.length) };
+      }
+      return { dataUrl: '', base64: '' };
+    } catch {
+      return { dataUrl: '', base64: '' };
+    }
+  };
+
+  const getBugReportModeLabel = (): string => {
+    if (sim.dataSource === 'MULTIPLAYER') return 'Multiplayer';
+    if (sim.dataSource === 'SPECTATOR') return 'Spectator';
+    if (sim.dataSource === 'REPLAY') return 'Replay';
+    if (sim.isDemoMode) return 'Benchmark';
+    return 'Skirmish';
+  };
+
+  const buildBugReportClientMeta = (): Record<string, unknown> => {
+    const selectedSummary = getSelectedSummary();
+    const selectedBuildingIds = [...sim.selectedBuildingIds];
+    const fps = hud.getDisplayedFps();
+    const tickMs = Number(Math.max(0, sim.getLastTickMs()).toFixed(3));
+    return {
+      capturedAtIso: new Date().toISOString(),
+      dataSource: sim.dataSource,
+      isPaused: sim.isPaused,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      devicePixelRatio: window.devicePixelRatio || 1,
+      fps,
+      tickMs,
+      webgl: {
+        renderer: webglRendererStr,
+        vendor: webglVendorStr,
+      },
+      camera: {
+        targetX: Number(sceneRenderer.isoCamera.targetX.toFixed(2)),
+        targetZ: Number(sceneRenderer.isoCamera.targetZ.toFixed(2)),
+        frustumHalfH: Number(sceneRenderer.isoCamera.frustumHalfH.toFixed(2)),
+        zoomMode: sceneRenderer.isoCamera.getZoomMode(),
+      },
+      selection: {
+        unitIds: selectedSummary.entityIds,
+        buildingIds: selectedBuildingIds,
+        units: selectedSummary,
+        buildings: selectedBuildingIds,
+      },
+      ui: {
+        lobbyOpen: lobbyModal.visible,
+        helpOpen: hud.isHelpOpen(),
+        bugReportOpen: bugReportModal.isOpen,
+        fowEnabled: sceneRenderer.fowOverlay.enabled,
+        omniscientView: sceneRenderer.omniscientView,
+      },
+      activeBotProfiles:
+        sim.dataSource === 'MULTIPLAYER' || sim.dataSource === 'SPECTATOR'
+          ? netClient.getClientBugReportSnapshot().activeBotProfiles
+          : sim.getActiveBotProfiles(),
+      recent_errors: getRecentClientErrors(),
+    };
+  };
+
+  const exportBugReportJson = async (
+    description = '',
+    screenshotPngB64?: string
+  ): Promise<string | null> => {
+    const clientMeta = buildBugReportClientMeta();
+    const shotB64 =
+      screenshotPngB64 !== undefined ? screenshotPngB64 : captureLiveCanvasScreenshot().base64;
+    const wasmJson = await sim.exportBugReportJson(clientMeta, description, shotB64);
+    if (wasmJson) return wasmJson;
+    // Graceful client-side fallback when WASM export isn't available (e.g., multiplayer/replay/mock)
+    const mpSnap =
+      sim.dataSource === 'MULTIPLAYER' || sim.dataSource === 'SPECTATOR'
+        ? netClient.getClientBugReportSnapshot()
+        : null;
+    if (mpSnap) {
+      clientMeta.clientSnapshot = mpSnap;
+    }
+    const gitCommit = sim.getGitCommit();
+    return JSON.stringify(
+      {
+        format: 'ochre-alert-bug-report',
+        version: 1,
+        protocol_version: 1,
+        description,
+        ...(shotB64 ? { screenshot_png_b64: shotB64 } : {}),
+        ...(gitCommit ? { git_commit: gitCommit } : {}),
+        mode: sim.dataSource.toLowerCase(),
+        tick: sim.getTick(),
+        map_seed: mpSnap?.mapSeed ?? 0,
+        map_width: sim.getMapWidth(),
+        map_height: sim.getMapHeight(),
+        local_player_id: sim.localPlayerId,
+        local_team_id: sim.localTeamId,
+        initial_setup: {
+          kind: sim.dataSource.toLowerCase(),
+          player_count: mpSnap?.playerCount ?? 0,
+          team_count: mpSnap?.teamCount ?? 0,
+          bot_profiles: mpSnap?.botProfiles ?? [],
+        },
+        replay_commands: [],
+        replay_sim_commands: [],
+        selection_events: [],
+        current_state_b64: '',
+        client_meta: clientMeta,
+      },
+      null,
+      2
+    );
+  };
+
+  const saveBugReport = async (
+    description = '',
+    screenshotPngB64?: string
+  ): Promise<string | null> => {
+    try {
+      const json = await exportBugReportJson(description, screenshotPngB64);
+      if (!json) {
+        hud.showToast('Unable to export bug report', 'warn');
+        return null;
+      }
+      const tick = sim.getTick();
+      const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const filename = `ochre-alert-bugreport-tick-${tick}-${ts}.oabug.json`;
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 15000);
+      hud.showToast(`Saved bug report (tick ${tick})`, 'info');
+      return filename;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Bug report export failed';
+      hud.showToast(msg, 'error');
+      return null;
+    }
+  };
+
+  let bugReportOpening = false;
+  let bugReportWasPaused = false;
+  let bugReportWasReplayPlaying = false;
+  let pendingBugScreenshotB64 = '';
+
+  const restorePauseStateAfterBugReport = async (): Promise<void> => {
+    pendingBugScreenshotB64 = '';
+    const canPauseSim =
+      sim.dataSource !== 'MULTIPLAYER' &&
+      sim.dataSource !== 'SPECTATOR' &&
+      sim.dataSource !== 'REPLAY';
+    if (canPauseSim && !bugReportWasPaused && sim.isPaused) {
+      lastRenderMs = 0;
+      sfx.setPaused(false);
+      await setPausedSafe(false);
+    }
+    if (sim.dataSource === 'REPLAY' && bugReportWasReplayPlaying) {
+      replay.playing = true;
+    }
+  };
+
+  bugReportModal = new BugReportModal(appRoot, {
+    onSave: async (description: string) => {
+      const filename = await saveBugReport(description, pendingBugScreenshotB64);
+      if (!filename) return false;
+      await restorePauseStateAfterBugReport();
+      return true;
+    },
+    onCancel: () => {
+      void restorePauseStateAfterBugReport();
+    },
+  });
+
+  const openBugReportDialog = async (): Promise<void> => {
+    if (bugReportModal.isOpen || bugReportOpening) return;
+    bugReportOpening = true;
+    try {
+      // 1. Record prior pause state & freeze simulation/animations/audio BEFORE capturing
+      //    so the modal header, live screenshot, and exported checkpoint share the exact same tick!
+      bugReportWasPaused = sim.isPaused;
+      bugReportWasReplayPlaying = replay.playing;
+      input.clearHeldKeys();
+
+      const canPauseSim =
+        sim.dataSource !== 'MULTIPLAYER' &&
+        sim.dataSource !== 'SPECTATOR' &&
+        sim.dataSource !== 'REPLAY';
+      if (canPauseSim && !bugReportWasPaused) {
+        lastRenderMs = 0;
+        sfx.setPaused(true);
+        await setPausedSafe(true);
+      } else if (sim.dataSource === 'REPLAY' && replay.playing) {
+        replay.playing = false;
+      }
+
+      // 2. Capture live WebGL canvas synchronously BEFORE showing the modal (zero modal occlusion)
+      const shot = captureLiveCanvasScreenshot();
+      pendingBugScreenshotB64 = shot.base64;
+
+      // 3. Open compact dark-ochre modal with auto-focused description textarea
+      bugReportModal.open({
+        tick: sim.getTick(),
+        modeLabel: getBugReportModeLabel(),
+        isMultiplayer: sim.dataSource === 'MULTIPLAYER' || sim.dataSource === 'SPECTATOR',
+        screenshotDataUrl: shot.dataUrl,
+      });
+    } finally {
+      bugReportOpening = false;
+    }
+  };
+
+  let lastUserInteractionMs = -10000;
+  const markUserInteraction = (): void => {
+    lastUserInteractionMs = performance.now();
+  };
+  window.addEventListener('pointermove', markUserInteraction, { passive: true });
+  window.addEventListener('pointerdown', markUserInteraction, { passive: true });
+  window.addEventListener('wheel', markUserInteraction, { passive: true });
+  window.addEventListener('keydown', markUserInteraction, { passive: true });
+
+  const isPausedInteractionBoostActive = (): boolean =>
+    sim.isPaused && (performance.now() - lastUserInteractionMs < 3000 || input.isCameraInteracting());
+
   // Expose full playtest, telemetry, & automated verification hooks
   window.__RTS__ = {
     setZoom: (frustumHalfH: number, targetX?: number, targetZ?: number) => {
@@ -775,9 +1631,24 @@ async function bootstrap(): Promise<void> {
     },
     jumpHome: () => input.jumpToHomeBase(true),
     openLobby: (tab) => lobbyModal.open(tab),
-    closeLobby: () => lobbyModal.close(),
-    startSkirmish: (seed = 1337, playerCount = 2, teamCount = 2, botProfiles?: string[]) =>
-      launchSkirmishMatch(seed, playerCount, teamCount, botProfiles),
+    closeLobby: () => {
+      const wasStartup = lobbyModal.isStartup;
+      lobbyModal.close();
+      if (wasStartup && sim.isPaused) {
+        sfx.setPaused(false);
+        void setPausedSafe(false);
+      }
+    },
+    canPlaceBuilding: (gx: number, gz: number, kind: BuildingKind, teamId?: number) =>
+      sim.canPlaceBuilding(gx, gz, kind, teamId ?? sim.localTeamId),
+    startSkirmish: (
+      seed = 1337,
+      playerCount = 2,
+      teamCount = 2,
+      botProfiles?: string[],
+      mapWidth?: number,
+      mapHeight?: number
+    ) => launchSkirmishMatch(seed, playerCount, teamCount, botProfiles, mapWidth, mapHeight),
     startBenchmarkDemo: (seed = 1337, unitCount = 2000) => launchBenchmarkDemo(seed, unitCount),
     getAiCatalog: () => sim.getAiCatalog(),
     getActiveBotProfiles: () => sim.getActiveBotProfiles(),
@@ -788,14 +1659,20 @@ async function bootstrap(): Promise<void> {
       const b = await sim.saveCheckpoint();
       return b ? Array.from(b) : null;
     },
+    loadBugReportJson,
     setPaused: (paused: boolean) => {
       lastRenderMs = 0;
+      sfx.setPaused(paused);
       return sim.setPaused(paused);
     },
     isPaused: () => sim.isPaused,
     isSkirmishPaused: () => sim.isPaused,
     getSelectedBuildingIds: () => [...sim.selectedBuildingIds],
     isHelpOpen: () => hud.isHelpOpen(),
+    isBugReportModalOpen: () => bugReportModal.isOpen,
+    openBugReportModal: () => {
+      void openBugReportDialog();
+    },
     getControlGroupForEntity: (entityId: number) => input.getControlGroupForEntity(entityId),
     getRenderedFrameCount: () => renderedFrameCount,
     stepTicks: (count: number) => sim.stepTicks(count),
@@ -812,8 +1689,56 @@ async function bootstrap(): Promise<void> {
     getSelectedSummary,
     getVisibleEntitiesSample,
     getActiveOrderLineCount: () => sceneRenderer.activeOrderLineCount,
+    getSelectedOrderChains: () => sim.getSelectedOrderChains(),
+    getActiveFlyingTracerCount: () => sceneRenderer.vfx.getActiveFlyingTracerCount(),
+    getActiveRangeCircleCount: () => sceneRenderer.activeRangeCircleCount,
+    getActiveTankShellCount: () => sceneRenderer.activeTankShellCount,
+    getActiveArtilleryShellCount: () => sceneRenderer.activeArtilleryShellCount,
+    getActiveSmokeShellCount: () => sceneRenderer.activeSmokeShellCount,
+    getSmokeCloudCount: () => sim.getSmokeCloudCount(),
+    getActiveRocketCount: () => sceneRenderer.activeRocketCount,
+    getFowGhostCount: () => sceneRenderer.fowGhosts.count,
+    getFowGhosts: () =>
+      Array.from(sceneRenderer.fowGhosts.getGhosts().values()).map((g) => ({
+        unitId: g.unitId,
+        kind: g.kind,
+        team: g.team,
+        owner: g.owner,
+        x: g.x,
+        y: g.y,
+        z: g.z,
+        lastSeenSimTimeSec: g.lastSeenSimTimeSec,
+      })),
+    getBandwidthKBps: () => netClient.getBandwidthKBps(),
+    issueArtilleryCall: (x: number, z: number) => sim.issueArtilleryCall(x, z),
+    setArtilleryMode: (enabled: boolean) => input.setArtilleryMode(enabled),
+    isArtilleryModeActive: () =>
+      input.artilleryTarget.active && input.artilleryTarget.mode === 'artillery',
+    getArtilleryStatus: () => ({
+      cooldownSec: sim.getArtilleryCooldownSec(),
+      cost: sim.getArtilleryCost(),
+      active: input.artilleryTarget.active && input.artilleryTarget.mode === 'artillery',
+    }),
+    issueSmokeCall: (x: number, z: number) => sim.issueSmokeCall(x, z),
+    setSmokeMode: (enabled: boolean) => input.setSmokeMode(enabled),
+    isSmokeModeActive: () =>
+      input.artilleryTarget.active && input.artilleryTarget.mode === 'smoke',
+    getSmokeStatus: () => ({
+      cooldownSec: sim.getSmokeCooldownSec(),
+      cost: sim.getSmokeCost(),
+      active: input.artilleryTarget.active && input.artilleryTarget.mode === 'smoke',
+      cloudCount: sim.getSmokeCloudCount(),
+    }),
+    getRenderedProjectiles: () => sceneRenderer.getRenderedProjectiles(),
+    isStartupLobbyOpen: () => lobbyModal.visible && lobbyModal.isStartup,
     getFps: () => hud.getDisplayedFps(),
     getRendererPerfStats,
+    downloadPerfStats,
+    exportBugReportJson,
+    saveBugReport,
+    getAnimationTimeSec: () => sceneRenderer.getAnimationTimeSec(),
+    isPausedInteractionBoostActive,
+    isAudioPaused: () => sfx.isPaused(),
     isMuted: () => sfx.isMuted(),
     setMuted: (muted: boolean) => {
       sfx.setMuted(muted);
@@ -826,8 +1751,16 @@ async function bootstrap(): Promise<void> {
       netClient.sendLobbyConfig(seed, teamCount, aiBackfill, true, 32, aiProfile);
     },
     simulateDisconnect: () => netClient.simulateNetworkDrop(),
-    disconnectMultiplayer: () => netClient.disconnect(true),
-    addPing: (x, z, kind = 'attack') => sceneRenderer.vfx.addPing(x, z, kind),
+    disconnectMultiplayer: () => {
+      netClient.disconnect(true);
+      clearSavedMpSession();
+      activeMpSeed = -1;
+    },
+    addPing: (x, z, kind = 'attack') => {
+      sceneRenderer.vfx.addPing(x, z, kind);
+      input.recordTacticalAlert(x, z);
+    },
+    getLastAlertPosition: () => input.getLastAlertPos(),
     toggleFow: () => {
       sceneRenderer.fowOverlay.enabled = !sceneRenderer.fowOverlay.enabled;
     },
@@ -841,7 +1774,10 @@ async function bootstrap(): Promise<void> {
       let selected = 0;
       for (let i = 0; i < count; i++) {
         const base = i * UNIT_STRIDE_WORDS;
-        if ((u32[base + UnitWord.Flags] & UnitFlags.Alive) === 0) continue;
+        const f = u32[base + UnitWord.Flags];
+        if ((f & UnitFlags.Alive) === 0 || (f & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0) {
+          continue;
+        }
         const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
         if (owner === sim.localPlayerId) {
           sim.setUnitSelectedLocal(i, true);
@@ -869,6 +1805,8 @@ async function bootstrap(): Promise<void> {
       parallelEnabled: sim.isParallelEnabled,
       localPlayerId: sim.localPlayerId,
       localTeamId: sim.localTeamId,
+      mapWidth: sim.getMapWidth(),
+      mapHeight: sim.getMapHeight(),
       unitCount: sim.getUnitCount(),
       buildingCount: sim.getBuildingCount(),
       scrapCount: sim.getScrapCount(),
@@ -900,14 +1838,57 @@ async function bootstrap(): Promise<void> {
 
   let prevOwnedUnitCap = sim.telemetry.unitCapUsed;
 
+  // Guard browser tab switches: discard accumulated transient VFX, reset MP interpolation clock,
+  // and suppress audio bursts while hidden/resuming
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      sfx.setTabHidden(true);
+      sceneRenderer.discardAccumulatedVfx();
+      netClient.resetInterpolationAfterPause();
+    } else {
+      sfx.setTabHidden(false);
+      sceneRenderer.discardAccumulatedVfx();
+      netClient.resetInterpolationAfterPause();
+      prevTime = performance.now();
+      lastRenderMs = 0;
+      prevOwnedUnitCap = sim.telemetry.unitCapUsed;
+    }
+  });
+
   const loop = (now: number) => {
-    // Throttle rendering cleanly to 10 FPS while offline skirmish is paused
-    if (sim.isPaused && now - lastRenderMs < 100) {
+    if (document.hidden) {
+      prevTime = now;
+      sceneRenderer.discardAccumulatedVfx();
       requestAnimationFrame(loop);
       return;
     }
 
-    const dt = Math.max(0, Math.min((now - prevTime) * 0.001, 0.1));
+    // Sync WebAudio pause state with sim pause cleanly
+    if (sfx.isPaused() !== sim.isPaused) {
+      sfx.setPaused(sim.isPaused);
+    }
+
+    // Throttle rendering cleanly to 10 FPS while offline skirmish is paused & idle,
+    // lifting immediately to full 60+ FPS for 3 seconds after any user interaction!
+    const interactionBoost =
+      now - lastUserInteractionMs < 3000 || input.isCameraInteracting();
+    if (sim.isPaused && !interactionBoost && now - lastRenderMs < 100) {
+      requestAnimationFrame(loop);
+      return;
+    }
+
+    const rawGapSec = (now - prevTime) * 0.001;
+    let dt: number;
+    if (rawGapSec > 0.25) {
+      // Tab sleep or window freeze > 0.25s: drain accumulated transient VFX, reset MP interpolation clock & silence audio burst
+      sceneRenderer.discardAccumulatedVfx();
+      netClient.resetInterpolationAfterPause();
+      sfx.suppressBriefly(200);
+      prevOwnedUnitCap = sim.telemetry.unitCapUsed;
+      dt = 0.016;
+    } else {
+      dt = Math.max(0, Math.min(rawGapSec, 0.05));
+    }
     prevTime = now;
     lastRenderMs = now;
     renderedFrameCount++;
@@ -919,14 +1900,36 @@ async function bootstrap(): Promise<void> {
     const simTickMs = sim.getLastTickMs();
     lastSimDurMs = simTickMs > 0 ? simTickMs : simWallMs;
 
-    // Subtle unit-ready chime when local player completes training a unit
-    if (sim.telemetry.unitCapUsed > prevOwnedUnitCap && sim.getTick() > 20) {
+    // Auto-pause the instant Game Over (Victory or Defeat) is detected so sim stepping,
+    // animations, and SFX freeze cleanly while camera/HUD/Lobby controls stay responsive.
+    if (sim.telemetry.winnerTeam !== null) {
+      if (!gameOverAutoPaused) {
+        gameOverAutoPaused = true;
+        if (!sim.isPaused) {
+          lastRenderMs = 0;
+          sfx.setPaused(true);
+          void setPausedSafe(true);
+        }
+      }
+    } else {
+      gameOverAutoPaused = false;
+    }
+
+    // Subtle unit-ready chime when local player completes training a unit (only while unpaused)
+    if (!sim.isPaused && sim.telemetry.unitCapUsed > prevOwnedUnitCap && sim.getTick() > 20) {
       sfx.playUi('unitReady');
     }
     prevOwnedUnitCap = sim.telemetry.unitCapUsed;
 
     const tRen0 = performance.now();
-    sceneRenderer.render(dt, input.formationPreview, input.buildGhost, input.rallyLine);
+    sceneRenderer.render(
+      dt,
+      input.formationPreview,
+      input.buildGhost,
+      input.rallyLine,
+      sim.isPaused,
+      input.artilleryTarget
+    );
     lastRenderDurMs = performance.now() - tRen0;
 
     renderMsRing[perfWriteIdx] = lastRenderDurMs;
@@ -935,6 +1938,9 @@ async function bootstrap(): Promise<void> {
     if (perfSampleCount < PERF_RING_LEN) perfSampleCount++;
 
     hud.netRttMs = netClient.rttMs;
+    const bw = netClient.getBandwidthKBps();
+    hud.netRxKBps = bw.rxKBps;
+    hud.netTxKBps = bw.txKBps;
     hud.update(dt, now);
 
     if (sim.dataSource !== 'REPLAY' && now - lastKeyframeCapture >= 250) {
