@@ -1,0 +1,18 @@
+//! Tests of the game rules, one file per mechanic.
+
+mod combat;
+mod economy;
+mod engineers;
+mod fog;
+mod garrison;
+mod helicopters;
+mod infantry;
+mod maps;
+mod matchups;
+mod movement;
+mod orders;
+mod performance;
+mod snapshots;
+mod support;
+mod support_calls;
+mod world;
