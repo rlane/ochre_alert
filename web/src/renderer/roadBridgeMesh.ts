@@ -2474,6 +2474,8 @@ export function sampleVisualSurfaceInfo(
   mapWidth: number,
   mapHeight: number,
   heights: Float32Array,
+  /** Rendered ground heights (`TerrainVisuals.surfaceHeights`); roads and plazas use `heights`. */
+  surfaceHeights: Float32Array,
   riverSdf: Float32Array | null,
   terrainTypes: Uint8Array,
   features: MapFeatures | null
@@ -2548,9 +2550,12 @@ export function sampleVisualSurfaceInfo(
     return null;
   }
 
-  // 3. Base sculpted terrain height
+  // 3. Base height for paved surfaces, and the rendered ground height
   const baseH = Math.max(WATER_LEVEL_Y + 0.04, sampleTerrainSafe(x, z, mapWidth, mapHeight, heights));
-  let surfaceY = baseH;
+  let surfaceY = Math.max(
+    WATER_LEVEL_Y + 0.02,
+    sampleTerrainSafe(x, z, mapWidth, mapHeight, surfaceHeights)
+  );
 
   if (features) {
     // 4. Urban concrete flagstone plazas (+0.075 interior, +0.105 beveled curb rim)

@@ -493,11 +493,11 @@ export class SfxEngine {
     const nowMs = performance.now();
     if (nowMs < this.suppressUntilMs) return;
     if (nowMs - this.lastPlayedMs[kind] < SFX_COOLDOWN_MS[kind]) return;
-    this.lastPlayedMs[kind] = nowMs;
 
     const t = this.ctx.currentTime;
     const voice = this.claimVoiceSlot(t, 0.2, SFX_PRIORITY[kind], this.masterGain);
     if (!voice) return;
+    this.lastPlayedMs[kind] = nowMs;
 
     try {
       if (kind === 'orderConfirm') {

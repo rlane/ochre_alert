@@ -12,6 +12,8 @@ const SDF_ENCODE_RANGE = 10.0; // maps [-10..+10] -> [0..1] in splatMap.R
 export interface TerrainVisuals {
   group: THREE.Group;
   terrainMesh: THREE.Mesh;
+  /** Rendered ground height per tile, after riverbed, bank and seawall sculpting. */
+  surfaceHeights: Float32Array;
   waterMesh: THREE.Mesh | null;
   setFoliageVisible: (visible: boolean) => void;
   syncTreeFow: (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean) => void;
@@ -98,6 +100,30 @@ function distToSegment(px: number, pz: number, ax: number, az: number, bx: numbe
  *
  * ZERO checkerboard tiling, ZERO 5% tile-edge blurring, ZERO jagged staircase shorelines!
  */
+/** Rendered ground height for a tile: sim height bent into riverbeds, banks and seawalls. */
+export function sculptedTerrainY(height: number, riverSdf: number, seawall: number): number {
+  if (riverSdf < 0.0) {
+    // Smooth riverbed bowl, always below the water surface.
+    const depthT = Math.min(1.0, -riverSdf / 2.2);
+    return Math.min(height, WATER_LEVEL_Y - 0.14 - depthT * (WATER_LEVEL_Y - RIVERBED_MIN_Y));
+  }
+  if (seawall >= 0.4 && riverSdf < 1.35) {
+    // Tuck terrain below the seawall's coping so it never pokes through the stone.
+    const wallT = Math.max(0, Math.min(1, (riverSdf - 0.35) / 1.0));
+    const tuckY = WATER_LEVEL_Y - 0.12;
+    return tuckY + (height - tuckY) * (wallT * wallT);
+  }
+  if (riverSdf < 1.8) {
+    // Gentle bank that stays above water on all dry land, so the visible waterline matches
+    // where the sim allows movement.
+    const bankT = riverSdf / 1.8;
+    const smoothT = bankT * bankT * (3 - 2 * bankT);
+    const shoreY = WATER_LEVEL_Y + 0.02;
+    return shoreY + (Math.max(shoreY, height) - shoreY) * smoothT;
+  }
+  return height;
+}
+
 export function buildTerrainVisuals(
   mapWidth: number,
   mapHeight: number,
@@ -212,30 +238,14 @@ export function buildTerrainVisuals(
   // Pre-bake low-frequency static meadow/dirt fBM noise once per vertex (eliminates 36 sin() calls/pixel!)
   const terrainNoiseArr = new Float32Array(nCells * 3);
 
+  const surfaceHeights = new Float32Array(nCells);
+
   for (let z = 0; z < mapHeight; z++) {
     for (let x = 0; x < mapWidth; x++) {
       const idx = z * mapWidth + x;
       const sdf = riverSdf[idx];
-      let vy = heights[idx];
-      if (sdf < 0.0) {
-        // Smooth riverbed bowl below WATER_LEVEL_Y (submerged cleanly under SDF river surface)
-        const depthT = Math.min(1.0, -sdf / 2.2);
-        const bedY = WATER_LEVEL_Y - 0.14 - depthT * (WATER_LEVEL_Y - RIVERBED_MIN_Y);
-        vy = Math.min(vy, bedY);
-      } else if (seawallSmooth[idx] >= 0.4 && sdf < 1.35) {
-        // Behind urban 3D cut-stone seawalls, tuck terrain below coping cap so ZERO green
-        // triangular terrain teeth can ever poke out past the stone seawall!
-        const wallT = Math.max(0, Math.min(1, (sdf - 0.35) / 1.0));
-        const tuckY = WATER_LEVEL_Y - 0.12;
-        vy = tuckY + (vy - tuckY) * (wallT * wallT);
-      } else if (sdf < 1.8) {
-        // Gentle sloped rural sandy riverbank staying >= 0.30 (above WATER_LEVEL_Y=0.28)
-        // for all dry land sdf >= 0.0 so visual waterline aligns 1:1 with sim passability!
-        const bankT = sdf / 1.8;
-        const smoothT = bankT * bankT * (3 - 2 * bankT);
-        const shoreY = WATER_LEVEL_Y + 0.02;
-        vy = shoreY + (Math.max(shoreY, vy) - shoreY) * smoothT;
-      }
+      const vy = sculptedTerrainY(heights[idx], sdf, seawallSmooth[idx]);
+      surfaceHeights[idx] = vy;
       posAttr.setY(idx, vy);
       const n3 = idx * 3;
       terrainNoiseArr[n3] = tFbmJs(x * 0.032, z * 0.032);
@@ -613,6 +623,7 @@ vec3 tTriW = vec3(0.0);
   return {
     group,
     terrainMesh,
+    surfaceHeights,
     waterMesh,
     setFoliageVisible: foliage.setCanopyVisible,
     syncTreeFow: foliage.syncFow,

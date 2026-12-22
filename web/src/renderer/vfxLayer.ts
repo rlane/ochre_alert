@@ -1559,10 +1559,19 @@ export class VfxLayer {
     tex.minFilter = THREE.LinearFilter;
     tex.magFilter = THREE.LinearFilter;
     tex.needsUpdate = true;
-    if (this.creditPopupTextures.size < 32) {
-      this.creditPopupTextures.set(label, tex);
-    }
+    this.creditPopupTextures.set(label, tex);
+    if (this.creditPopupTextures.size > 32) this.evictUnusedCreditPopupTexture(tex);
     return tex;
+  }
+
+  /** Frees the oldest cached label that no visible popup is using. */
+  private evictUnusedCreditPopupTexture(keep: THREE.CanvasTexture): void {
+    for (const [label, tex] of this.creditPopupTextures) {
+      if (tex === keep || this.creditPopups.some((p) => p.active && p.mat.map === tex)) continue;
+      tex.dispose();
+      this.creditPopupTextures.delete(label);
+      return;
+    }
   }
 
   public spawnCreditPopup(x: number, y: number, z: number, amount: number): void {
