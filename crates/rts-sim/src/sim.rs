@@ -191,6 +191,15 @@ pub struct World {
     motion_chokepoint_crossings: u32,
 }
 
+/// Whether a unit must pack up its fortification to carry out `order`.
+#[inline]
+fn order_requires_unfortified(order: &UnitOrder) -> bool {
+    matches!(
+        order,
+        UnitOrder::Move { .. } | UnitOrder::FormationSlot { .. } | UnitOrder::Garrison { .. }
+    )
+}
+
 impl World {
     /// Creates an empty world backed by `terrain`.
     pub fn new(terrain: TerrainGrid, unit_capacity: usize) -> Self {
@@ -2623,16 +2632,43 @@ impl World {
             self.units.heading_hist_len[ui] = 0;
             self.units.heading_hist_head[ui] = 0;
         }
-        // If moving while fortified in demo mode, unfortify immediately; in match mode, pack up cleanly
-        if matches!(order, UnitOrder::Move { .. } | UnitOrder::FormationSlot { .. }) {
+        if order_requires_unfortified(&order) {
             if self.demo_mode {
                 self.units.flags[ui] &= !UNIT_FLAG_FORTIFIED;
-            } else if (self.units.flags[ui] & UNIT_FLAG_FORTIFIED) != 0 {
-                self.units.fortify_target[ui] = 0;
-                self.units.fortify_timer[ui] = FORTIFY_PACK_UP_SEC;
-                self.units.flags[ui] |= UNIT_FLAG_FORTIFYING;
+            } else {
+                self.set_fortify_target(ui, false);
             }
         }
+    }
+
+    /// Starts digging in or packing up. No-op if the unit is already in, or already heading to,
+    /// the requested state. Reversing mid-transition keeps the progress made so far, so repeated
+    /// orders never restart the timer.
+    fn set_fortify_target(&mut self, ui: usize, enable: bool) {
+        let transitioning = (self.units.flags[ui] & UNIT_FLAG_FORTIFYING) != 0;
+        let fortified = (self.units.flags[ui] & UNIT_FLAG_FORTIFIED) != 0;
+        let heading_to_fortified = if transitioning {
+            self.units.fortify_target[ui] == 1
+        } else {
+            fortified
+        };
+        if enable == heading_to_fortified {
+            return;
+        }
+        let progress = if !transitioning {
+            f32::from(u8::from(fortified))
+        } else if heading_to_fortified {
+            (1.0 - self.units.fortify_timer[ui] / FORTIFY_DIG_IN_SEC).clamp(0.0, 1.0)
+        } else {
+            (self.units.fortify_timer[ui] / FORTIFY_PACK_UP_SEC).clamp(0.0, 1.0)
+        };
+        self.units.fortify_target[ui] = u8::from(enable);
+        self.units.fortify_timer[ui] = if enable {
+            ((1.0 - progress) * FORTIFY_DIG_IN_SEC).max(SIM_TICK_DT)
+        } else {
+            (progress * FORTIFY_PACK_UP_SEC).max(SIM_TICK_DT)
+        };
+        self.units.flags[ui] |= UNIT_FLAG_FORTIFYING;
     }
 
     /// Distributes Move group goals in a radius-aware centered grid so units arrive in crisp,
@@ -4847,39 +4883,15 @@ impl World {
                 continue;
             };
 
+            // A queued order can reach the front after the unit has dug in.
+            if order_requires_unfortified(&order) {
+                self.set_fortify_target(i, false);
+            }
+
             match order {
                 UnitOrder::Fortify { enable } => {
                     if kind == UnitKind::Infantry {
-                        let already = (self.units.flags[i] & UNIT_FLAG_FORTIFIED) != 0;
-                        let transitioning = (self.units.flags[i] & UNIT_FLAG_FORTIFYING) != 0;
-                        let cur_target = if transitioning {
-                            self.units.fortify_target[i] == 1
-                        } else {
-                            already
-                        };
-                        if enable != cur_target {
-                            // Preserve continuous animation progress when reversing mid-transition
-                            let cur_prog = if transitioning {
-                                if self.units.fortify_target[i] == 1 {
-                                    (1.0 - self.units.fortify_timer[i] / FORTIFY_DIG_IN_SEC)
-                                        .clamp(0.0, 1.0)
-                                } else {
-                                    (self.units.fortify_timer[i] / FORTIFY_PACK_UP_SEC)
-                                        .clamp(0.0, 1.0)
-                                }
-                            } else if already {
-                                1.0
-                            } else {
-                                0.0
-                            };
-                            self.units.fortify_target[i] = u8::from(enable);
-                            self.units.fortify_timer[i] = if enable {
-                                ((1.0 - cur_prog) * FORTIFY_DIG_IN_SEC).max(SIM_TICK_DT)
-                            } else {
-                                (cur_prog * FORTIFY_PACK_UP_SEC).max(SIM_TICK_DT)
-                            };
-                            self.units.flags[i] |= UNIT_FLAG_FORTIFYING;
-                        }
+                        self.set_fortify_target(i, enable);
                     }
                     self.units.order_queue[i].pop_front();
                 }
@@ -4927,7 +4939,11 @@ impl World {
                                     self.units.vel_x[i] = 0.0;
                                     self.units.vel_z[i] = 0.0;
                                     self.units.flags[i] |= UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH;
-                                    self.units.flags[i] &= !(UNIT_FLAG_MOVING | UNIT_FLAG_FORTIFIED);
+                                    self.units.flags[i] &= !(UNIT_FLAG_MOVING
+                                        | UNIT_FLAG_FORTIFIED
+                                        | UNIT_FLAG_FORTIFYING);
+                                    self.units.fortify_target[i] = 0;
+                                    self.units.fortify_timer[i] = 0.0;
                                     self.counters.garrisons_entered += 1;
                                 } else {
                                     self.units.flags[i] &= !UNIT_FLAG_MOVING;

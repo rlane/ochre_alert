@@ -8599,4 +8599,96 @@ mod balance_tests {
             }
         }
     }
+
+    fn dig_in(w: &mut World, uid: u32, ticks: usize) {
+        w.apply_player_command(PlayerCommand::Fortify {
+            player_id: 0,
+            unit_ids: vec![uid],
+            enable: Some(true),
+            shift_queue: false,
+        });
+        for _ in 0..ticks {
+            w.step();
+        }
+    }
+
+    fn move_unit(w: &mut World, uid: u32, x: f32, z: f32, shift_queue: bool) {
+        w.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![uid],
+            x,
+            z,
+            shift_queue,
+        });
+    }
+
+    #[test]
+    fn move_order_cancels_an_unfinished_dig_in() {
+        let mut w = new_open_arena(902);
+        let uid = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 120.0, 0.0);
+        dig_in(&mut w, uid, 20);
+        move_unit(&mut w, uid, 135.0, 120.0, false);
+        for _ in 0..160 {
+            w.step();
+        }
+        let ui = w.units.index_of(uid).unwrap();
+        assert_eq!(w.units.flags[ui] & UNIT_FLAG_FORTIFIED, 0);
+        assert!(w.units.pos_x[ui] > 130.0, "stayed at x={}", w.units.pos_x[ui]);
+    }
+
+    #[test]
+    fn move_queued_behind_fortify_is_carried_out() {
+        let mut w = new_open_arena(903);
+        let uid = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 120.0, 0.0);
+        dig_in(&mut w, uid, 0);
+        move_unit(&mut w, uid, 135.0, 120.0, true);
+        for _ in 0..200 {
+            w.step();
+        }
+        let ui = w.units.index_of(uid).unwrap();
+        assert!(w.units.pos_x[ui] > 130.0, "stayed at x={}", w.units.pos_x[ui]);
+    }
+
+    #[test]
+    fn repeated_move_orders_do_not_restart_pack_up() {
+        let mut w = new_open_arena(904);
+        let uid = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 120.0, 0.0);
+        dig_in(&mut w, uid, 80);
+        // Pack-up takes 2 s (40 ticks); re-issue the order every 5 ticks throughout.
+        for t in 0..45 {
+            if t % 5 == 0 {
+                move_unit(&mut w, uid, 135.0, 120.0, false);
+            }
+            w.step();
+        }
+        let ui = w.units.index_of(uid).unwrap();
+        assert_eq!(w.units.flags[ui] & UNIT_FLAG_FORTIFIED, 0);
+        assert!(w.units.pos_x[ui] > 120.2, "never left");
+    }
+
+    #[test]
+    fn fortified_infantry_pack_up_to_garrison() {
+        let mut w = new_open_arena(905);
+        let civ = w.spawn_match_building(
+            BuildingKind::CivilianSmall,
+            NEUTRAL_ID,
+            NEUTRAL_ID,
+            135.0,
+            120.0,
+            1.0,
+        );
+        let uid = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 120.0, 0.0);
+        dig_in(&mut w, uid, 80);
+        w.apply_player_command(PlayerCommand::Garrison {
+            player_id: 0,
+            unit_ids: vec![uid],
+            building_id: civ,
+            shift_queue: false,
+        });
+        for _ in 0..200 {
+            w.step();
+        }
+        let ui = w.units.index_of(uid).unwrap();
+        assert_ne!(w.units.flags[ui] & UNIT_FLAG_GARRISONED, 0, "x={}", w.units.pos_x[ui]);
+    }
 }
