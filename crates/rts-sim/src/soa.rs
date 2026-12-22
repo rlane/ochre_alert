@@ -171,6 +171,27 @@ pub struct UnitSpawn {
 }
 
 impl UnitStore {
+    /// Kind-specific byte shown to clients: fortify progress (`0..=255`) for Infantry, rockets
+    /// left for Helicopters.
+    pub fn aux_byte(&self, i: usize) -> u8 {
+        if self.kind[i] != crate::types::UnitKind::Infantry as u8 {
+            return self.rocket_count[i];
+        }
+        let flags = self.flags[i];
+        let progress = if (flags & crate::types::UNIT_FLAG_FORTIFYING) != 0 {
+            if self.fortify_target[i] == 1 {
+                1.0 - self.fortify_timer[i] / crate::types::FORTIFY_DIG_IN_SEC
+            } else {
+                self.fortify_timer[i] / crate::types::FORTIFY_PACK_UP_SEC
+            }
+        } else if (flags & crate::types::UNIT_FLAG_FORTIFIED) != 0 {
+            1.0
+        } else {
+            0.0
+        };
+        (progress.clamp(0.0, 1.0) * 255.0).round() as u8
+    }
+
     pub fn with_capacity(cap: usize) -> Self {
         Self {
             ids: Vec::with_capacity(cap),

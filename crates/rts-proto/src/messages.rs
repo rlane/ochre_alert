@@ -1030,8 +1030,14 @@ impl FireBallisticEvent {
     }
 }
 
+/// [`ImpactEvent::kind`] for a collapsing building; `flags` is `1 | footprint_x << 1`.
+pub const IMPACT_KIND_BUILDING_COLLAPSE: u8 = 7;
+/// [`ImpactEvent::kind`] for a unit's death; `flags` is its `UnitKind`.
+pub const IMPACT_KIND_UNIT_DEATH: u8 = 8;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImpactEvent {
+    /// A `ProjectileKind`, or one of the `IMPACT_KIND_*` values.
     pub kind: u8,
     pub pos_x: u16,
     pub pos_y: i16,

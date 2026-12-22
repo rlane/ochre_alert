@@ -38,7 +38,7 @@ pub use messages::{
     FullBaselineSnapshot, HoldFireMode, ImpactEvent, LobbyConfigData, LobbySlotInfo,
     MatchEndReason, NetCommand, PingKind, PlayerEconomyState, PlayerMatchStats, PlayerRosterEntry,
     QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ScrapDelta,
-    ServerMessage, ShotFxEvent, TacticalAlertFxEvent, UnitDelta, AUTO_TEAM, BLDG_DIRTY_FLAGS,
+    ServerMessage, ShotFxEvent, TacticalAlertFxEvent, UnitDelta, IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH, AUTO_TEAM, BLDG_DIRTY_FLAGS,
     BLDG_DIRTY_GARRISON, BLDG_DIRTY_HP, BLDG_DIRTY_OWNER_TEAM, BLDG_DIRTY_PROGRESS,
     DEFAULT_TICK_HZ, MAX_PLAYERS, NET_CMD_FLAG_SHIFT_QUEUE, NO_PLAYER, OMNISCIENT_TEAM,
     PROTOCOL_VERSION, SCRAP_DIRTY_FLAGS, SCRAP_DIRTY_VALUE, UNIT_DIRTY_FLAGS, UNIT_DIRTY_HP,
@@ -2277,5 +2277,14 @@ mod tests {
         assert_eq!(d0_idle.artillery_cooldown_sec, None);
         assert_eq!(d0_idle.smoke_cooldown_sec, None);
         assert_eq!(d0_idle.smoke_clouds, None);
+    }
+
+    #[test]
+    fn fortify_progress_reaches_clients() {
+        let mut u = make_unit(1, UnitKind::Infantry, 0, 10.0, 10.0, UNIT_FLAG_ALIVE);
+        u.rocket_count = 128;
+        assert_eq!(sanitize_unit_for_viewer(u, 1).rocket_count, 128);
+        u.kind = UnitKind::Tank as u8;
+        assert_eq!(sanitize_unit_for_viewer(u, 1).rocket_count, 0);
     }
 }

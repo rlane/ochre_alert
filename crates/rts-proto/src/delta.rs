@@ -350,9 +350,10 @@ pub fn sanitize_unit_for_viewer(mut u: QuantizedUnit, viewer_team: u8) -> Quanti
         u.flags &=
             !((UNIT_FLAG_HOLD_FIRE | UNIT_FLAG_LOF_BLOCKED | UNIT_FLAG_DOCKED) as u16);
     }
-    // Keep rocket count visible for readability (DESIGN.md Section 6: rocket indicator on helicopters),
-    // but zero for non-helicopters.
-    if u.kind != rts_sim::UnitKind::Helicopter as u8 {
+    // `rocket_count` carries rockets for helicopters (DESIGN.md Section 6) and fortify progress for
+    // infantry (`UnitStore::aux_byte`); it means nothing for other kinds.
+    if u.kind != rts_sim::UnitKind::Helicopter as u8 && u.kind != rts_sim::UnitKind::Infantry as u8
+    {
         u.rocket_count = 0;
     }
     u

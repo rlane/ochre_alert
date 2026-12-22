@@ -349,7 +349,7 @@ Supported `"type"` values:
 | `turret_heading` | `u8` | 1 B | `0..=255` |
 | `hp` | `u16` | 2 B | Exact rounded HP |
 | `flags` | `u16` | 2 B | Low 16 bits of ABI `UNIT_FLAG_*` with wire bit `0x0100` (`WIRE_UNIT_FLAG_SUPPRESSED`) carrying `UNIT_FLAG_SUPPRESSED` (`0x0001_0000`, set when `suppression >= 0.45`, replicated for BOTH friendly and FoW-visible enemy units; client-local `UNIT_FLAG_SELECTED` is stripped before packing and clients unpack wire bit `0x0100` -> `0x0001_0000` before applying local selection). `UNIT_FLAG_HOLD_FIRE = 0x2000`, `UNIT_FLAG_LOF_BLOCKED = 0x4000`, and `UNIT_FLAG_DOCKED = 0x8000` are replicated for friendly/omniscient viewers and strictly masked to `0` for opposing teams; docked enemy units are never sent. |
-| `rocket_count` | `u8` | 1 B | `0..=8` for Helicopter (masked `0` for non-heli) |
+| `rocket_count` | `u8` | 1 B | `0..=8` for Helicopter; fortify progress `0..=255` for Infantry; `0` otherwise |
 
 *(Total: 22 bytes on creation)*
 
@@ -401,7 +401,7 @@ Supported `"type"` values:
 ### 6.7 Fire-and-Forget Ballistic FX Events
 - **`ShotFxEvent` (14 bytes):** `kind: u8` (`0=RifleTracer, 1=HeliGunTracer`), `team: u8`, `origin_x: u16`, `origin_y: i16`, `origin_z: u16`, `end_x: u16`, `end_y: i16`, `end_z: u16`.
 - **`FireBallisticEvent` (14 bytes):** `kind: u8` (`2=TankShell, 3=Bazooka, 4=HeliRocket, 5=ArtilleryShell, 6=SmokeShell`), `team: u8`, `origin_x: u16`, `origin_y: i16`, `origin_z: u16`, `vel_x: i16`, `vel_y: i16`, `vel_z: i16`.
-- **`ImpactEvent` (10 bytes):** `kind: u8` (`ProjectileKind` `2..=6` where `5=ArtilleryShell`, `6=SmokeShell`, or `7=BuildingCollapse` with `flags=1`), `pos_x: u16`, `pos_y: i16`, `pos_z: u16`, `radius_q8: u8` (`radius * 16.0`), `flags: u8` (`1=is_building_collapse`).
+- **`ImpactEvent` (10 bytes):** `kind: u8` (`ProjectileKind` `2..=6` where `5=ArtilleryShell`, `6=SmokeShell`, `7=BuildingCollapse`, or `8=UnitDeath`), `pos_x: u16`, `pos_y: i16`, `pos_z: u16`, `radius_q8: u8` (`radius * 16.0`), `flags: u8` (`1 | footprint_x << 1` for a collapse, the `UnitKind` for a unit death, else `0`).
 - **`CreditPopupFxEvent` (11 bytes, optional trailing in `DeltaSnapshot`):** `source: u8` (`0=ScrapSalvage`, `1=DerrickBounty`), `team: u8`, `player_id: u8`, `pos_x: u16`, `pos_y: i16`, `pos_z: u16`, `amount: u16` (rounded credit award). Strictly filtered to owning player / team (`viewer_team == OMNISCIENT_TEAM` or matching `team` and `player_id`).
 - **`TacticalAlertFxEvent` (9 bytes, optional trailing in `DeltaSnapshot`):** `alert_kind: u8` (`0=DerrickCaptured`, `1=EngineerRespawned`, `2=BuildingUnderAttack`, `3=UnitUnderAttack`), `team: u8`, `player_id: u8` (`0..=31` or `255` team-wide), `pos_x: u16`, `pos_y: i16`, `pos_z: u16`. Strictly filtered to owning player / team.
 - **`ArtilleryFlareFxEvent` (10 bytes, optional trailing in `DeltaSnapshot`):** `team: u8`, `player_id: u8`, `pos_x: u16`, `pos_y: i16`, `pos_z: u16`, `scatter_radius_q4: u8` (`round(clamp(radius, 0, 63.75) * 4.0)`, decoded as `q / 4.0`), `is_visible: u8` packed flags byte (`bit 0`: `1` = target tile in `Visible`, `0` = `Shroud`; `bit 1`: `1` = Smoke Barrage `strikeKind=1`, `0` = Artillery Call `strikeKind=0`). Routed to the calling team unconditionally AND any other team with `FowState::Visible (2)` on `(pos_x, pos_z)`.

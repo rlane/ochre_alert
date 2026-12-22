@@ -12,7 +12,8 @@ use rts_proto::{
     CreditPopupFxEvent, FireBallisticEvent, FortifyMode, HoldFireMode, ImpactEvent,
     LobbyConfigData, MatchEndReason, NetCommand, OmniscientTickView, PlayerEconomyState,
     PlayerMatchStats, QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit,
-    ShotFxEvent, TacticalAlertFxEvent, NET_CMD_FLAG_SHIFT_QUEUE,
+    ShotFxEvent, TacticalAlertFxEvent, IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH,
+    NET_CMD_FLAG_SHIFT_QUEUE,
 };
 use rts_sim::types::{
     BuildingKind, MatchConfig, MatchStatus, PlayerCommand, PlayerSlotConfig, ProjectileKind,
@@ -429,7 +430,7 @@ pub fn extract_tick_data_into(
             turret_heading: quantize_angle(u.turret_heading[i]),
             hp: quantize_hp(u.hp[i]),
             flags: pack_unit_wire_flags(u.flags[i]),
-            rocket_count: u.rocket_count[i],
+            rocket_count: u.aux_byte(i),
         });
     }
 
@@ -712,10 +713,8 @@ pub fn extract_tick_data_into(
         .impacts
         .iter()
         .map(|e| ImpactEvent {
-            // `5` is `ProjectileKind::ArtilleryShell`, `6` is `ProjectileKind::SmokeShell`;
-            // use `7` (with `flags = 1`) for building collapse (matches `web/src/main.ts`)!
             kind: if e.is_building_collapse {
-                7
+                IMPACT_KIND_BUILDING_COLLAPSE
             } else {
                 e.kind as u8
             },
@@ -723,8 +722,20 @@ pub fn extract_tick_data_into(
             pos_y: quantize_height(e.pos[1]),
             pos_z: quantize_coord(e.pos[2]),
             radius_q8: quantize_radius(e.radius),
-            flags: u8::from(e.is_building_collapse),
+            flags: if e.is_building_collapse {
+                1 | (e.footprint[0] << 1)
+            } else {
+                0
+            },
         })
+        .chain(world.fx.unit_deaths.iter().map(|e| ImpactEvent {
+            kind: IMPACT_KIND_UNIT_DEATH,
+            pos_x: quantize_coord(e.pos[0]),
+            pos_y: quantize_height(e.pos[1]),
+            pos_z: quantize_coord(e.pos[2]),
+            radius_q8: 0,
+            flags: e.kind as u8,
+        }))
         .collect();
 
     let credit_popups: Vec<CreditPopupFxEvent> = world
@@ -1619,7 +1630,7 @@ mod tests {
             assert!(dequantize_smoke_remaining(c.remaining_ds) > 15.0);
         }
 
-        // Verify building collapse replicates as kind=7, flags=1 (never colliding with SmokeShell=6)
+        // Verify building collapse replicates as kind=7 with the footprint in flags (never colliding with SmokeShell=6)
         world.fx.clear();
         world.fx.impacts.push(rts_sim::types::ImpactEvent {
             pos: [target_x, 1.0, target_z],
@@ -1633,7 +1644,20 @@ mod tests {
         let td_collapse = extract_tick_data(&world, &[0, 1]);
         assert_eq!(td_collapse.omniscient.impacts.len(), 1);
         assert_eq!(td_collapse.omniscient.impacts[0].kind, 7);
-        assert_eq!(td_collapse.omniscient.impacts[0].flags, 1);
+        assert_eq!(td_collapse.omniscient.impacts[0].flags, 1 | (4 << 1));
+
+        // Unit deaths replicate as kind=8 with the unit kind in flags.
+        world.fx.clear();
+        world.fx.unit_deaths.push(rts_sim::types::UnitDeathEvent {
+            pos: [target_x, 1.0, target_z],
+            heading: 0.0,
+            kind: UnitKind::Tank,
+            team: 1,
+        });
+        let td_death = extract_tick_data(&world, &[0, 1]);
+        assert_eq!(td_death.omniscient.impacts.len(), 1);
+        assert_eq!(td_death.omniscient.impacts[0].kind, IMPACT_KIND_UNIT_DEATH);
+        assert_eq!(td_death.omniscient.impacts[0].flags, UnitKind::Tank as u8);
 
         // Advance until all smoke clouds expire (~25s = 500 ticks) and verify client view clears to empty!
         for _ in 0..520 {
