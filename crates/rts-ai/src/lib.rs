@@ -1720,4 +1720,38 @@ mod tests {
         assert!((BotDifficulty::Hard.income_multiplier() - 1.30).abs() < 1e-5);
         assert!((BotDifficulty::Brutal.income_multiplier() - 1.60).abs() < 1e-5);
     }
+
+    /// Two copies of each bot watch the same match and must issue identical orders every tick.
+    /// Iterating a `HashMap` while issuing orders breaks this: each map has its own random order.
+    #[test]
+    fn every_bot_profile_is_reproducible() {
+        let first_difference = |profile: BotProfile| {
+            let mut cfg = MatchConfig::skirmish_1v1(101);
+            cfg.passive_income_per_sec = 45.0;
+            let mut world = World::new_match(cfg);
+            let bots = || [0, 1].map(|p| profile.instantiate(p, p, BotDifficulty::Hard));
+            let (mut a, mut b) = (bots(), bots());
+            while world.tick < 5000 && world.winner_team().is_none() {
+                for (bot_a, bot_b) in a.iter_mut().zip(&mut b) {
+                    let cmds = bot_a.think_player_commands(&world);
+                    if cmds != bot_b.think_player_commands(&world) {
+                        return Some((profile, world.tick));
+                    }
+                    for cmd in cmds {
+                        world.apply_player_command(cmd);
+                    }
+                }
+                world.step();
+            }
+            None
+        };
+        let differences: Vec<_> = std::thread::scope(|s| {
+            let runs: Vec<_> = BotProfile::ALL
+                .iter()
+                .map(|&p| s.spawn(move || first_difference(p)))
+                .collect();
+            runs.into_iter().filter_map(|r| r.join().unwrap()).collect()
+        });
+        assert!(differences.is_empty(), "bots differ between runs: {differences:?}");
+    }
 }

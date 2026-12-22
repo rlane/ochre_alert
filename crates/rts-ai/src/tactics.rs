@@ -2,7 +2,7 @@
 //!
 //! Strictly consumes FoW-filtered [`BotObservation`] and emits validated [`PlayerCommand`]s.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use rts_sim::combat::TANK_CANNON_RANGE;
 use rts_sim::types::{
@@ -32,22 +32,22 @@ pub struct TacticalMemory {
     pub build_retry_count: u32,
     pub rallied_buildings: Vec<u32>,
     /// Helicopters currently returning to / reloading at a friendly Helipad.
-    pub reloading_helis: HashSet<u32>,
+    pub reloading_helis: BTreeSet<u32>,
     /// Tanks currently returning to dock inside a friendly Factory for 100% HP repair.
-    pub docking_tanks: HashSet<u32>,
+    pub docking_tanks: BTreeSet<u32>,
     /// Last simulation tick this bot emitted a team map ping (for clean throttling).
     pub last_ping_tick: Option<u32>,
     /// Last-seen positions of enemy production buildings (remembered even in shroud).
     pub remembered_enemy_buildings: Vec<(f32, f32)>,
     /// Civilian building IDs recently observed firing garrisoned enemy shots (`id -> last_seen_tick`).
-    pub contested_civ_buildings: HashMap<u32, u32>,
+    pub contested_civ_buildings: BTreeMap<u32, u32>,
     /// Committed exploration/attack sector so armies don't oscillate mid-march.
     pub committed_sector: Option<(f32, f32, u32)>,
     /// Units already released into an active combined-arms assault wave (newly built units stage first!).
-    pub committed_attackers: HashSet<u32>,
+    pub committed_attackers: BTreeSet<u32>,
     pub wave_state_tick: u32,
     /// Cooldown tick per unit ID to avoid spamming redundant orders every tick.
-    pub last_order_tick: HashMap<u32, u32>,
+    pub last_order_tick: BTreeMap<u32, u32>,
     /// Synchronized group-order ticks for Infantry & Tank formations (prevents staggered 1-unit Move spam!).
     pub last_inf_group_cmd_tick: u32,
     pub last_tank_group_cmd_tick: u32,
@@ -109,7 +109,7 @@ impl TacticalMemory {
 
         // 4. Prune dead units from last_order_tick periodically
         if obs.tick.is_multiple_of(100) {
-            let alive: HashSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
+            let alive: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
             self.last_order_tick.retain(|id, _| alive.contains(id));
         }
 
@@ -194,7 +194,7 @@ impl TacticalMemory {
         }
 
         // 7. Per-wave reserve release (prevents 1-by-1 trickle feeding!)
-        let alive_ids: HashSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
+        let alive_ids: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
         self.committed_attackers.retain(|id| alive_ids.contains(id));
 
         let mut reserve_ids: Vec<u32> = Vec::new();
@@ -362,8 +362,8 @@ pub fn micro_engineers(
     }
 
     let (home_x, home_z) = mem.home(obs);
-    let mut assigned: HashSet<u32> = HashSet::new();
-    let mut claimed_scrap: HashSet<u32> = HashSet::new();
+    let mut assigned: BTreeSet<u32> = BTreeSet::new();
+    let mut claimed_scrap: BTreeSet<u32> = BTreeSet::new();
     if let Some(pb) = mem.pending_build {
         assigned.insert(pb.engineer_id);
     }
@@ -823,7 +823,7 @@ pub fn micro_infantry(
     }
 
     let (home_x, home_z) = mem.home(obs);
-    let mut garrison_candidates: HashMap<u32, u8> = HashMap::new();
+    let mut garrison_candidates: BTreeMap<u32, u8> = BTreeMap::new();
     for civ in &obs.civilian_buildings {
         if civ.hp > civ.max_hp * 0.35
             && (civ.team == NEUTRAL_ID || civ.team == obs.team_id)
@@ -843,8 +843,8 @@ pub fn micro_infantry(
     let mut fortify_off: Vec<u32> = Vec::new();
     let mut hold_fire_on: Vec<u32> = Vec::new();
     let mut hold_fire_off: Vec<u32> = Vec::new();
-    let mut garrison_batches: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut inf_attack_batches: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut garrison_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut inf_attack_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
 
     for inf in &infantry {
         let is_attacker = mem.is_attacker(inf.id);
@@ -1214,13 +1214,13 @@ pub fn micro_tanks(
                 && b.hp >= b.max_hp * 0.35
         })
         .collect();
-    let mut claimed_factories: HashSet<u32> = HashSet::new();
+    let mut claimed_factories: BTreeSet<u32> = BTreeSet::new();
 
     let (home_x, home_z) = mem.home(obs);
     let large_team = obs.ally_units.len() + obs.ally_buildings.len() >= 3;
     let mut attack_tanks: Vec<u32> = Vec::new();
     let mut staging_tanks: Vec<u32> = Vec::new();
-    let mut tank_attack_batches: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut tank_attack_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
 
     for tank in &tanks {
         let is_attacker = mem.is_attacker(tank.id);

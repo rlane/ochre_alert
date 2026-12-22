@@ -3,7 +3,7 @@
 //! Strictly consumes FoW-filtered [`BotObservation`] and emits prioritized [`PlayerCommand`]s
 //! via [`CmdQueue`] so tactical memory only mutates for admitted commands.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use rts_sim::types::{BuildingKind, PlayerCommand, TerrainCell, UnitKind, HELI_MAX_ROCKETS, NEUTRAL_ID};
 
@@ -31,21 +31,21 @@ pub struct TacticalMemory {
     pub build_retry_count: u32,
     pub rallied_buildings: Vec<u32>,
     /// Helicopters currently returning to / reloading at a friendly Helipad.
-    pub reloading_helis: HashSet<u32>,
+    pub reloading_helis: BTreeSet<u32>,
     /// Last-seen positions of enemy production buildings (remembered even in shroud).
     pub remembered_enemy_buildings: Vec<(f32, f32)>,
     /// Civilian building IDs recently observed housing revealed enemy fire or already under
     /// allied urban demolition (100% FoW-fair).
-    pub contested_civ_buildings: HashMap<u32, u32>,
+    pub contested_civ_buildings: BTreeMap<u32, u32>,
     /// Committed exploration/attack sector so armies don't oscillate mid-march.
     pub committed_sector: Option<(f32, f32, u32)>,
     /// Units already released into an active combined-arms assault wave (newly built units stage first!).
-    pub committed_attackers: HashSet<u32>,
+    pub committed_attackers: BTreeSet<u32>,
     pub wave_state_tick: u32,
     /// Cooldown tick per unit ID (ONLY updated for APM-admitted commands!).
-    pub last_order_tick: HashMap<u32, u32>,
+    pub last_order_tick: BTreeMap<u32, u32>,
     /// Last role issued to each friendly Engineer (to preempt salvage for urgent build/repair).
-    pub eng_roles: HashMap<u32, EngRole>,
+    pub eng_roles: BTreeMap<u32, EngRole>,
     /// Synchronized group-order ticks for Infantry & Tank formations.
     pub last_inf_group_cmd_tick: u32,
     pub last_tank_group_cmd_tick: u32,
@@ -60,9 +60,9 @@ pub struct TacticalMemory {
     pub scout_step: u8,
     pub scout_phase: u32,
     /// Tracks every unique own Tank ID ever seen (latches `opening_armor_secured` once >= 2).
-    pub seen_own_tank_ids: HashSet<u32>,
+    pub seen_own_tank_ids: BTreeSet<u32>,
     /// Hysteresis set for wounded Tanks pulling back to 22.6t (enter <46%, hold <52%).
-    pub wounded_tanks: HashSet<u32>,
+    pub wounded_tanks: BTreeSet<u32>,
     /// Last tick a real early Infantry rush was confirmed in FoW.
     pub rush_detected_tick: u32,
     /// Last tick >= 8 enemy Infantry were spotted anywhere (pre-Factory, no armor).
@@ -202,7 +202,7 @@ impl TacticalMemory {
 
         // 5. Prune dead units periodically
         if obs.tick.is_multiple_of(100) {
-            let alive: HashSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
+            let alive: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
             self.last_order_tick.retain(|id, _| alive.contains(id));
             self.eng_roles.retain(|id, _| alive.contains(id));
         }
@@ -286,7 +286,7 @@ impl TacticalMemory {
         }
 
         // 8. Per-wave reserve release (prevents 1-by-1 trickle feeding!)
-        let alive_ids: HashSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
+        let alive_ids: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
         self.committed_attackers.retain(|id| alive_ids.contains(id));
 
         let mut reserve_ids: Vec<u32> = Vec::new();
@@ -530,8 +530,8 @@ pub fn micro_engineers(
     }
 
     let (home_x, home_z) = mem.home(obs);
-    let mut assigned: HashSet<u32> = HashSet::new();
-    let mut claimed_scrap: HashSet<u32> = HashSet::new();
+    let mut assigned: BTreeSet<u32> = BTreeSet::new();
+    let mut claimed_scrap: BTreeSet<u32> = BTreeSet::new();
     if let Some(pb) = mem.pending_build {
         assigned.insert(pb.engineer_id);
     }
@@ -1094,7 +1094,7 @@ pub fn micro_infantry(
         return;
     }
 
-    let mut garrison_candidates: HashMap<u32, u8> = HashMap::new();
+    let mut garrison_candidates: BTreeMap<u32, u8> = BTreeMap::new();
     for civ in &obs.civilian_buildings {
         if civ.hp > civ.max_hp * 0.42
             && (civ.team == NEUTRAL_ID || civ.team == obs.team_id)
@@ -1136,9 +1136,9 @@ pub fn micro_infantry(
     let mut fortify_crit: Vec<u32> = Vec::new();
     let mut fortify_def: Vec<u32> = Vec::new();
     let mut fortify_off: Vec<u32> = Vec::new();
-    let mut garrison_batches: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut inf_attack_batches: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut aa_attack_batches: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut garrison_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut inf_attack_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut aa_attack_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
 
     // Immediate CriticalSurvival retreat on Lanchester wave abort (instead of dying in place!)
     // During an early Infantry rush, pull staging tight to Barracks (8.5t) so reinforcements form
@@ -1829,8 +1829,8 @@ pub fn micro_tanks(
     }
     let mut attack_tanks: Vec<u32> = Vec::new();
     let mut staging_tanks: Vec<u32> = Vec::new();
-    let mut tank_attack_batches: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut eng_snipe_batches: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut tank_attack_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut eng_snipe_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     // Cap Engineer-sniping to AT MOST 1 Tank per enemy Engineer so 1 bait Engineer can't pull
     // our entire Tank line off focus-firing enemy Tanks!
     // Army-wide synchronized Tank focus-fire target computed from ENGAGED / ATTACKER Tanks only
@@ -1876,7 +1876,7 @@ pub fn micro_tanks(
         })
         .map(|e| e.id);
 
-    let mut eng_snipe_claimed: HashSet<u32> = HashSet::new();
+    let mut eng_snipe_claimed: BTreeSet<u32> = BTreeSet::new();
 
     for tank in &tanks {
         let is_attacker = mem.is_attacker(tank.id);
@@ -2483,7 +2483,7 @@ pub fn micro_helicopters(
         .collect();
 
     let (home_x, home_z) = mem.home(obs);
-    let mut reload_batches: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut reload_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
 
     for heli in &helis {
         // 1. MANDATORY MANUAL HELIPAD RELOAD (use 7/8 rockets when healthy, retreat early if damaged!)
