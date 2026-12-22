@@ -18,15 +18,12 @@ import {
   FowState,
   HeaderWord,
   HudWord,
-  MAX_FX_EVENTS,
   MAX_SMOKE_CLOUDS,
   MAX_UNITS,
   PASSIVE_INCOME_PER_SEC,
-  PLAYER_HUD_WORDS,
   SAME_TEAM_BUILDING_KEEPOUT_TILES,
   SIM_TICK_DT,
   SMOKE_COST,
-  SNAPSHOT_HEADER_WORDS,
   STARTING_CREDITS,
   SimFlags,
   TerrainKind,
@@ -37,7 +34,6 @@ import {
   UnitKind,
   UnitWord,
   attachSnapshotViews,
-  checkAbiVersion,
   createLocalSnapshotViews,
   packCommandSender,
   type SnapshotViews,
@@ -61,6 +57,14 @@ import {
 } from './mapFeatures';
 import { MockTypedArraySim } from './mockSim';
 import { footprintTileBounds } from './placementRules';
+import {
+  createWasmSim,
+  isSharedBuffer,
+  loadWasmModule,
+  readBufferPointers,
+  type SimSetup,
+  type WasmSim,
+} from './wasmModule';
 import type { WorkerOutboundMessage } from './wasmWorker';
 
 declare const __HAS_WASM_PKG__: boolean;
@@ -161,85 +165,6 @@ export interface ExternalCommandSink {
   sendSmokeCall(x: number, z: number): void;
 }
 
-interface DirectWasmSim {
-  tick(): void;
-  step_elapsed_ms(elapsedMs: number, maxSteps: number): number;
-  front_buffer_index(): number;
-  snapshot_header_ptr(): number;
-  hud_ptr?(): number;
-  units_ptr(): number;
-  buildings_ptr(): number;
-  scrap_ptr(): number;
-  projectiles_ptr(): number;
-  fx_events_ptr?(): number;
-  smoke_clouds_ptr?(): number;
-  terrain_heights_ptr(): number;
-  terrain_types_ptr(): number;
-  river_sdf_ptr?(): number;
-  river_sdf_len?(): number;
-  map_features_json?(): string;
-  fow_grid_ptr(): number;
-  command_ring_header_ptr(): number;
-  command_ring_data_ptr(): number;
-  abi_version(): number;
-  parallel_enabled(): boolean;
-  set_last_tick_ms?(ms: number): void;
-  load_scenario?(name: string): void;
-  load_checkpoint?(bytes: Uint8Array): void;
-  save_checkpoint?(): Uint8Array;
-  set_paused?(paused: boolean): void;
-  is_paused?(): boolean;
-  step_ticks?(count: number): void;
-  pathing_telemetry_json?(): string;
-  reset_motion_metrics?(): void;
-  preview_formation_slots?(x0: number, z0: number, x1: number, z1: number): Float32Array;
-  selected_order_chains_json?(): string;
-  select_entity_ids?(ids: Uint32Array): number;
-  select_building_ids?(ids: Uint32Array): number;
-  can_place_building?(gx: number, gz: number, kind: number, teamId: number): boolean;
-  ai_catalog_json?(): string;
-  active_bot_profiles_json?(): string;
-  export_bug_report_json?(clientMetaJson: string): string;
-  export_bug_report_with_details_json?(
-    description: string,
-    screenshotPngB64: string,
-    clientMetaJson: string
-  ): string;
-  load_bug_report_state?(json: string): void;
-  start_skirmish?(seed: number, playerCount: number, teamCount: number): void;
-  init_multiplayer_map?(
-    seed: number,
-    mapWidth: number,
-    mapHeight: number,
-    teamCount: number
-  ): void;
-  build_git_commit?(): string;
-  start_skirmish_with_bots?(
-    seed: number,
-    playerCount: number,
-    teamCount: number,
-    botProfilesJson: string
-  ): void;
-  start_skirmish_with_bots_sized?(
-    seed: number,
-    playerCount: number,
-    teamCount: number,
-    mapWidth: number,
-    mapHeight: number,
-    botProfilesJson: string
-  ): void;
-  start_skirmish_with_bots_configured?(
-    seed: number,
-    playerCount: number,
-    teamCount: number,
-    mapWidth: number,
-    mapHeight: number,
-    botProfilesJson: string,
-    aiDifficulty: number
-  ): void;
-  player_income_per_sec?(playerId: number): number;
-}
-
 /** Order of the unit buttons in the command bar. */
 const PRODUCTION_BUTTON_ORDER: readonly UnitKind[] = [
   UnitKind.Infantry,
@@ -328,7 +253,6 @@ export class SimBridge {
   private canPlaceCacheKey = '';
   private canPlaceCacheValue: boolean | null = null;
   private canPlaceInFlight = false;
-  private canPlaceWasmSupported = true;
   /** Called if the simulation worker dies mid-match; the sim is frozen until the next `init`. */
   public onWorkerCrash: (() => void) | null = null;
   /** Team of every player in the current multiplayer match, or null offline. */
@@ -362,7 +286,7 @@ export class SimBridge {
   public getPlayerIncome(playerId: number): number {
     const pid = playerId | 0;
     if (pid < 0 || pid >= 32) return 0;
-    if (this.directWasmSim && typeof this.directWasmSim.player_income_per_sec === 'function') {
+    if (this.directWasmSim) {
       return this.directWasmSim.player_income_per_sec(pid);
     }
     if (this.cachedPlayerIncomes && pid < this.cachedPlayerIncomes.length) {
@@ -399,10 +323,7 @@ export class SimBridge {
     const tick = this.getTick();
     const key = `${tick}:${this.selectedCount}:${this.orderVersion}`;
     if (key !== this.orderChainsReqKey) {
-      if (
-        this.directWasmSim &&
-        typeof this.directWasmSim.selected_order_chains_json === 'function'
-      ) {
+      if (this.directWasmSim) {
         this.orderChainsReqKey = key;
         this.hasWasmOrderChains = true;
         try {
@@ -486,10 +407,7 @@ export class SimBridge {
       }
       return new Float32Array(0);
     }
-    if (
-      this.directWasmSim &&
-      typeof this.directWasmSim.preview_formation_slots === 'function'
-    ) {
+    if (this.directWasmSim) {
       const slots = this.directWasmSim.preview_formation_slots(x0, z0, x1, z1);
       this.cachedPreviewSlots = slots;
       return slots;
@@ -511,10 +429,7 @@ export class SimBridge {
     if (this.selectedCount === 0) return null;
     const key = `${this.selectedCount}:${x0.toFixed(1)},${z0.toFixed(1)},${x1.toFixed(1)},${z1.toFixed(1)}`;
     if (key !== this.previewReqKey) {
-      if (
-        this.directWasmSim &&
-        typeof this.directWasmSim.preview_formation_slots === 'function'
-      ) {
+      if (this.directWasmSim) {
         this.previewReqKey = key;
         this.cachedPreviewSlots = this.directWasmSim.preview_formation_slots(x0, z0, x1, z1);
       } else if (this.worker && !this.previewInFlight) {
@@ -574,7 +489,7 @@ export class SimBridge {
   private externalStepHook: ((dt: number) => void) | null = null;
 
   private mockSim: MockTypedArraySim | null = null;
-  private directWasmSim: DirectWasmSim | null = null;
+  private directWasmSim: WasmSim | null = null;
   private directWasmMemory: WebAssembly.Memory | null = null;
   private worker: Worker | null = null;
   private nextRpcId = 1;
@@ -635,6 +550,16 @@ export class SimBridge {
     const hasWasmSinglePkg =
       typeof __HAS_WASM_SINGLE_PKG__ !== 'undefined' ? __HAS_WASM_SINGLE_PKG__ : false;
     const isSkirmish = Boolean(skirmishPlayers && skirmishTeams);
+    const setup: SimSetup = {
+      seed,
+      unitCount,
+      skirmishPlayers,
+      skirmishTeams,
+      botProfilesJson,
+      mapWidth,
+      mapHeight,
+      aiDifficulty: clampedDifficulty,
+    };
 
     // If coi-serviceworker.js is actively triggering a one-shot reload to enable
     // crossOriginIsolated, skip downloading/booting WASM on the doomed document.
@@ -664,16 +589,7 @@ export class SimBridge {
       typeof Worker !== 'undefined';
 
     if (canUseThreadedWasm) {
-      const workerOutcome = await this.tryBootWasmWorker(
-        seed,
-        unitCount,
-        skirmishPlayers,
-        skirmishTeams,
-        botProfilesJson,
-        mapWidth,
-        mapHeight,
-        clampedDifficulty
-      );
+      const workerOutcome = await this.tryBootWasmWorker(setup);
       if (workerOutcome === 'shared_ready') {
         return;
       }
@@ -690,17 +606,7 @@ export class SimBridge {
             : [];
 
       for (const variant of directVariants) {
-        const ok = await this.tryBootDirectWasm(
-          seed,
-          unitCount,
-          skirmishPlayers,
-          skirmishTeams,
-          botProfilesJson,
-          mapWidth,
-          mapHeight,
-          variant,
-          clampedDifficulty
-        );
+        const ok = await this.tryBootDirectWasm(setup, variant);
         if (ok) return;
       }
     } else {
@@ -712,17 +618,7 @@ export class SimBridge {
         : ['threaded'];
 
       for (const variant of directVariants) {
-        const ok = await this.tryBootDirectWasm(
-          seed,
-          unitCount,
-          skirmishPlayers,
-          skirmishTeams,
-          botProfilesJson,
-          mapWidth,
-          mapHeight,
-          variant,
-          clampedDifficulty
-        );
+        const ok = await this.tryBootDirectWasm(setup, variant);
         if (ok) return;
       }
     }
@@ -823,16 +719,7 @@ export class SimBridge {
     }
   }
 
-  private tryBootWasmWorker(
-    seed: number,
-    unitCount: number,
-    skirmishPlayers?: number,
-    skirmishTeams?: number,
-    botProfilesJson?: string,
-    mapWidth?: number,
-    mapHeight?: number,
-    aiDifficulty = DEFAULT_AI_DIFFICULTY
-  ): Promise<'shared_ready' | 'use_main_thread_wasm' | 'fallback'> {
+  private tryBootWasmWorker(setup: SimSetup): Promise<'shared_ready' | 'use_main_thread_wasm' | 'fallback'> {
     if (
       typeof Worker === 'undefined' ||
       typeof SharedArrayBuffer === 'undefined' ||
@@ -856,7 +743,6 @@ export class SimBridge {
       }, 6000);
 
       try {
-        this.canPlaceWasmSupported = true;
         this.worker = new Worker(new URL('./wasmWorker.ts', import.meta.url), {
           type: 'module',
         });
@@ -872,27 +758,17 @@ export class SimBridge {
               : 'rts-wasm (worker SharedArrayBuffer)';
             this.bindWasmViews(msg.memoryBuffer, true, msg.frontIndex, msg.ptrs);
             this.cachedMapFeatures = parseMapFeaturesJson(msg.mapFeaturesJson) ?? emptyMapFeatures();
-            if (msg.aiCatalogJson) {
-              this.cachedAiCatalog = parseAiCatalogJson(msg.aiCatalogJson);
-            }
-            if (msg.activeBotProfilesJson !== undefined) {
-              this.cachedActiveBotProfiles = parseActiveBotProfilesJson(msg.activeBotProfilesJson);
-            }
-            if (msg.playerIncomes) {
-              this.cachedPlayerIncomes = msg.playerIncomes;
-            }
-            if (msg.gitCommit && msg.gitCommit.trim()) {
-              this.cachedGitCommit = msg.gitCommit.trim();
-            }
+            this.cachedAiCatalog = parseAiCatalogJson(msg.aiCatalogJson);
+            this.cachedActiveBotProfiles = parseActiveBotProfilesJson(msg.activeBotProfilesJson);
+            this.cachedPlayerIncomes = msg.playerIncomes;
+            this.cachedGitCommit = msg.gitCommit || this.cachedGitCommit;
             finish('shared_ready');
           } else if (msg.type === 'swap') {
             this.measuredTickMs = msg.lastTickMs;
             if (!this.pausedState) {
               this.subTickSec = 0;
             }
-            if (msg.playerIncomes) {
-              this.cachedPlayerIncomes = msg.playerIncomes;
-            }
+            this.cachedPlayerIncomes = msg.playerIncomes;
             this.bindWasmViews(msg.memoryBuffer, true, msg.frontIndex, msg.ptrs);
           } else if (msg.type === 'rpc_result') {
             if (msg.memoryBuffer && msg.ptrs !== undefined && msg.frontIndex !== undefined) {
@@ -907,9 +783,6 @@ export class SimBridge {
             }
             if (msg.playerIncomes) {
               this.cachedPlayerIncomes = msg.playerIncomes;
-            }
-            if (msg.gitCommit && msg.gitCommit.trim()) {
-              this.cachedGitCommit = msg.gitCommit.trim();
             }
             const resolver = this.pendingRpcs.get(msg.reqId);
             if (resolver) {
@@ -944,14 +817,7 @@ export class SimBridge {
 
         this.worker.postMessage({
           type: 'init',
-          seed,
-          unitCount,
-          skirmishPlayers,
-          skirmishTeams,
-          botProfilesJson,
-          mapWidth,
-          mapHeight,
-          aiDifficulty,
+          setup,
           wasmModuleUrl: resolveWasmModuleUrl('threaded'),
         });
       } catch {
@@ -962,146 +828,31 @@ export class SimBridge {
   }
 
   private async tryBootDirectWasm(
-    seed: number,
-    unitCount: number,
-    skirmishPlayers?: number,
-    skirmishTeams?: number,
-    botProfilesJson?: string,
-    mapWidth?: number,
-    mapHeight?: number,
-    variant: 'threaded' | 'single' = 'threaded',
-    aiDifficulty = DEFAULT_AI_DIFFICULTY
+    setup: SimSetup,
+    variant: 'threaded' | 'single'
   ): Promise<boolean> {
     try {
-      const wasmModuleUrl = resolveWasmModuleUrl(variant);
-      const mod = await import(/* @vite-ignore */ wasmModuleUrl);
-      const wasmExports = typeof mod.default === 'function' ? await mod.default() : null;
-      const memory: WebAssembly.Memory | undefined = wasmExports?.memory;
-      if (!memory || typeof mod.SimBridge !== 'function') {
-        return false;
-      }
-
-      let sim: DirectWasmSim;
-      if (skirmishPlayers && skirmishTeams) {
-        if (typeof mod.SimBridge.new_skirmish_with_bots_configured === 'function') {
-          sim = mod.SimBridge.new_skirmish_with_bots_configured(
-            seed,
-            skirmishPlayers,
-            skirmishTeams,
-            mapWidth ?? 256,
-            mapHeight ?? 256,
-            botProfilesJson ?? '[]',
-            aiDifficulty
-          );
-        } else if (
-          (mapWidth || mapHeight) &&
-          typeof mod.SimBridge.new_skirmish_with_bots_sized === 'function'
-        ) {
-          sim = mod.SimBridge.new_skirmish_with_bots_sized(
-            seed,
-            skirmishPlayers,
-            skirmishTeams,
-            mapWidth ?? 256,
-            mapHeight ?? 256,
-            botProfilesJson ?? '[]'
-          );
-        } else if (botProfilesJson && typeof mod.SimBridge.new_skirmish_with_bots === 'function') {
-          sim = mod.SimBridge.new_skirmish_with_bots(
-            seed,
-            skirmishPlayers,
-            skirmishTeams,
-            botProfilesJson
-          );
-        } else if (typeof mod.SimBridge.new_skirmish === 'function') {
-          sim = mod.SimBridge.new_skirmish(seed, skirmishPlayers, skirmishTeams);
-        } else {
-          sim = new mod.SimBridge(seed, unitCount);
-        }
-      } else {
-        sim = new mod.SimBridge(seed, unitCount);
-      }
-      checkAbiVersion(sim.abi_version());
+      const { mod, memory } = await loadWasmModule(resolveWasmModuleUrl(variant));
+      const sim = createWasmSim(mod, setup);
       this.directWasmSim = sim;
       this.directWasmMemory = memory;
-      const isShared =
-        typeof SharedArrayBuffer !== 'undefined' && memory.buffer instanceof SharedArrayBuffer;
-
-      const ptrs = this.readDirectWasmPointers(sim, memory.buffer);
-      this.bindWasmViews(memory.buffer, isShared, sim.front_buffer_index(), ptrs);
-      this.cachedMapFeatures =
-        typeof sim.map_features_json === 'function'
-          ? parseMapFeaturesJson(sim.map_features_json()) ?? emptyMapFeatures()
-          : emptyMapFeatures();
-      const catJson =
-        typeof mod.ai_catalog_json === 'function'
-          ? mod.ai_catalog_json()
-          : typeof sim.ai_catalog_json === 'function'
-            ? sim.ai_catalog_json()
-            : undefined;
-      if (catJson) {
-        this.cachedAiCatalog = parseAiCatalogJson(catJson);
-      }
-      if (typeof sim.active_bot_profiles_json === 'function') {
-        this.cachedActiveBotProfiles = parseActiveBotProfilesJson(sim.active_bot_profiles_json());
-      }
-      const wasmCommit =
-        typeof mod.build_git_commit === 'function'
-          ? mod.build_git_commit()
-          : typeof mod.SimBridge?.build_git_commit === 'function'
-            ? mod.SimBridge.build_git_commit()
-            : typeof sim.build_git_commit === 'function'
-              ? sim.build_git_commit()
-              : undefined;
-      if (typeof wasmCommit === 'string' && wasmCommit.trim()) {
-        this.cachedGitCommit = wasmCommit.trim();
-      }
-
-      this.parallelEnabled =
-        typeof sim.parallel_enabled === 'function' ? Boolean(sim.parallel_enabled()) : false;
+      this.bindWasmViews(
+        memory.buffer,
+        isSharedBuffer(memory.buffer),
+        sim.front_buffer_index(),
+        readBufferPointers(sim, memory.buffer)
+      );
+      this.cachedMapFeatures = parseMapFeaturesJson(sim.map_features_json()) ?? emptyMapFeatures();
+      this.cachedAiCatalog = parseAiCatalogJson(mod.ai_catalog_json());
+      this.cachedActiveBotProfiles = parseActiveBotProfilesJson(sim.active_bot_profiles_json());
+      this.cachedGitCommit = mod.build_git_commit().trim() || this.cachedGitCommit;
+      this.parallelEnabled = sim.parallel_enabled();
       this.sourceMode = this.parallelEnabled ? 'WASM_RAYON' : 'WASM_LIVE';
       this.statusReason = 'rts-wasm (zero-copy linear memory)';
       return true;
     } catch {
       return false;
     }
-  }
-
-  private readDirectWasmPointers(
-    sim: DirectWasmSim,
-    memoryBuffer: ArrayBufferLike
-  ): WasmBufferPointers {
-    const headerPtr = sim.snapshot_header_ptr();
-    const hdr = new Uint32Array(memoryBuffer, headerPtr, SNAPSHOT_HEADER_WORDS);
-    const hudPtr = typeof sim.hud_ptr === 'function' ? sim.hud_ptr() : headerPtr;
-    const hud = new Uint32Array(memoryBuffer, hudPtr, PLAYER_HUD_WORDS);
-    const cmdHeaderPtr = sim.command_ring_header_ptr();
-    const cmdHdr = new Uint32Array(memoryBuffer, cmdHeaderPtr, 4);
-
-    return {
-      headerPtr,
-      hudPtr,
-      unitsPtr: sim.units_ptr(),
-      buildingsPtr: sim.buildings_ptr(),
-      scrapPtr: sim.scrap_ptr(),
-      projectilesPtr: sim.projectiles_ptr(),
-      fxEventsPtr: typeof sim.fx_events_ptr === 'function' ? sim.fx_events_ptr() : sim.projectiles_ptr(),
-      smokeCloudsPtr: typeof sim.smoke_clouds_ptr === 'function' ? sim.smoke_clouds_ptr() : 0,
-      terrainHeightsPtr: sim.terrain_heights_ptr(),
-      terrainTypesPtr: sim.terrain_types_ptr(),
-      riverSdfPtr: typeof sim.river_sdf_ptr === 'function' ? sim.river_sdf_ptr() : 0,
-      riverSdfLen: typeof sim.river_sdf_len === 'function' ? sim.river_sdf_len() : 0,
-      fowGridPtr: sim.fow_grid_ptr(),
-      cmdHeaderPtr,
-      cmdRingPtr: sim.command_ring_data_ptr(),
-      maxUnits: hdr[HeaderWord.MaxUnits],
-      maxBuildings: hdr[HeaderWord.MaxBuildings],
-      maxScrap: hdr[HeaderWord.MaxScrap],
-      maxProjectiles: hdr[HeaderWord.MaxProjectiles],
-      maxFxEvents: typeof sim.hud_ptr === 'function' ? (hud[HudWord.MaxFxEvents] || MAX_FX_EVENTS) : MAX_FX_EVENTS,
-      mapWidth: hdr[HeaderWord.MapWidth],
-      mapHeight: hdr[HeaderWord.MapHeight],
-      cmdCapacity: cmdHdr[2] || COMMAND_RING_CAPACITY,
-    };
   }
 
   private bindWasmViews(
@@ -1155,8 +906,8 @@ export class SimBridge {
       | {
           type: 'export_bug_report';
           clientMetaJson: string;
-          description?: string;
-          screenshotPngB64?: string;
+          description: string;
+          screenshotPngB64: string;
         }
       | { type: 'load_bug_report'; json: string }
       | {
@@ -1164,7 +915,6 @@ export class SimBridge {
           seed: number;
           mapWidth: number;
           mapHeight: number;
-          playerCount: number;
           teamCount: number;
         }
   ): Promise<Extract<WorkerOutboundMessage, { type: 'rpc_result' }>> {
@@ -1191,9 +941,8 @@ export class SimBridge {
     if (!this.directWasmSim || !this.directWasmMemory) return;
     const buf = this.directWasmMemory.buffer;
     if (this.wasmViewBacking !== buf) {
-      const isShared =
-        typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
-      const ptrs = this.readDirectWasmPointers(this.directWasmSim, buf);
+      const isShared = isSharedBuffer(buf);
+      const ptrs = readBufferPointers(this.directWasmSim, buf);
       this.bindWasmViews(buf, isShared, this.directWasmSim.front_buffer_index(), ptrs);
     }
   }
@@ -1209,7 +958,7 @@ export class SimBridge {
       }
       return;
     }
-    if (this.directWasmSim && typeof this.directWasmSim.set_paused === 'function') {
+    if (this.directWasmSim) {
       this.directWasmSim.set_paused(paused);
       this.ensureDirectWasmViewsFresh();
     } else if (this.mockSim) {
@@ -1231,20 +980,15 @@ export class SimBridge {
       return res.tick ?? this.getTick();
     }
     if (this.directWasmSim && this.directWasmMemory) {
-      if (typeof this.directWasmSim.step_ticks === 'function') {
-        this.directWasmSim.step_ticks(n);
-      } else {
-        for (let i = 0; i < n; i++) this.directWasmSim.tick();
-      }
+      this.directWasmSim.step_ticks(n);
       const buf = this.directWasmMemory.buffer;
-      const isShared =
-        typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+      const isShared = isSharedBuffer(buf);
       this.subTickSec = this.pausedState ? SIM_TICK_DT : 0;
       this.bindWasmViews(
         buf,
         isShared,
         this.directWasmSim.front_buffer_index(),
-        this.readDirectWasmPointers(this.directWasmSim, buf)
+        readBufferPointers(this.directWasmSim, buf)
       );
       this.syncHudFromAbiV2();
       this.refreshSelectedCache();
@@ -1292,27 +1036,22 @@ export class SimBridge {
       this.refreshSelectedCache();
       return true;
     }
-    if (this.directWasmSim && this.directWasmMemory && typeof this.directWasmSim.load_scenario === 'function') {
+    if (this.directWasmSim && this.directWasmMemory) {
       this.directWasmSim.load_scenario(name);
       const buf = this.directWasmMemory.buffer;
-      const isShared =
-        typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+      const isShared = isSharedBuffer(buf);
       this.subTickSec = this.pausedState ? SIM_TICK_DT : 0;
       this.bindWasmViews(
         buf,
         isShared,
         this.directWasmSim.front_buffer_index(),
-        this.readDirectWasmPointers(this.directWasmSim, buf)
+        readBufferPointers(this.directWasmSim, buf)
       );
       this.cachedMapFeatures =
-        typeof this.directWasmSim.map_features_json === 'function'
-          ? parseMapFeaturesJson(this.directWasmSim.map_features_json()) ?? emptyMapFeatures()
-          : emptyMapFeatures();
-      if (typeof this.directWasmSim.active_bot_profiles_json === 'function') {
-        this.cachedActiveBotProfiles = parseActiveBotProfilesJson(
-          this.directWasmSim.active_bot_profiles_json()
-        );
-      }
+        parseMapFeaturesJson(this.directWasmSim.map_features_json()) ?? emptyMapFeatures();
+      this.cachedActiveBotProfiles = parseActiveBotProfilesJson(
+        this.directWasmSim.active_bot_profiles_json()
+      );
       this.selectedCount = 0;
       this.clearSelectedBuildingsLocal();
       this.playerOrderTargets.clear();
@@ -1343,31 +1082,22 @@ export class SimBridge {
       this.refreshSelectedCache();
       return true;
     }
-    if (
-      this.directWasmSim &&
-      this.directWasmMemory &&
-      typeof this.directWasmSim.load_checkpoint === 'function'
-    ) {
+    if (this.directWasmSim && this.directWasmMemory) {
       this.directWasmSim.load_checkpoint(bytes);
       const buf = this.directWasmMemory.buffer;
-      const isShared =
-        typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+      const isShared = isSharedBuffer(buf);
       this.subTickSec = this.pausedState ? SIM_TICK_DT : 0;
       this.bindWasmViews(
         buf,
         isShared,
         this.directWasmSim.front_buffer_index(),
-        this.readDirectWasmPointers(this.directWasmSim, buf)
+        readBufferPointers(this.directWasmSim, buf)
       );
       this.cachedMapFeatures =
-        typeof this.directWasmSim.map_features_json === 'function'
-          ? parseMapFeaturesJson(this.directWasmSim.map_features_json()) ?? emptyMapFeatures()
-          : emptyMapFeatures();
-      if (typeof this.directWasmSim.active_bot_profiles_json === 'function') {
-        this.cachedActiveBotProfiles = parseActiveBotProfilesJson(
-          this.directWasmSim.active_bot_profiles_json()
-        );
-      }
+        parseMapFeaturesJson(this.directWasmSim.map_features_json()) ?? emptyMapFeatures();
+      this.cachedActiveBotProfiles = parseActiveBotProfilesJson(
+        this.directWasmSim.active_bot_profiles_json()
+      );
       this.selectedCount = 0;
       this.clearSelectedBuildingsLocal();
       this.playerOrderTargets.clear();
@@ -1390,7 +1120,7 @@ export class SimBridge {
       }
       return res.bytes ?? null;
     }
-    if (this.directWasmSim && typeof this.directWasmSim.save_checkpoint === 'function') {
+    if (this.directWasmSim) {
       const bytes = this.directWasmSim.save_checkpoint();
       this.ensureDirectWasmViewsFresh();
       return bytes;
@@ -1415,28 +1145,13 @@ export class SimBridge {
       return null;
     }
     if (this.directWasmSim) {
-      if (typeof this.directWasmSim.export_bug_report_with_details_json === 'function') {
-        const out = this.directWasmSim.export_bug_report_with_details_json(
-          description,
-          screenshotPngB64,
-          metaJson
-        );
-        this.ensureDirectWasmViewsFresh();
-        return out;
-      }
-      if (typeof this.directWasmSim.export_bug_report_json === 'function') {
-        const raw = this.directWasmSim.export_bug_report_json(metaJson);
-        this.ensureDirectWasmViewsFresh();
-        if (description || screenshotPngB64) {
-          const parsed = JSON.parse(raw) as Record<string, unknown>;
-          parsed.description = description;
-          if (screenshotPngB64) {
-            parsed.screenshot_png_b64 = screenshotPngB64;
-          }
-          return JSON.stringify(parsed, null, 2);
-        }
-        return raw;
-      }
+      const out = this.directWasmSim.export_bug_report_with_details_json(
+        description,
+        screenshotPngB64,
+        metaJson
+      );
+      this.ensureDirectWasmViewsFresh();
+      return out;
     }
     return null;
   }
@@ -1458,31 +1173,22 @@ export class SimBridge {
       this.refreshSelectedCache();
       return true;
     }
-    if (
-      this.directWasmSim &&
-      this.directWasmMemory &&
-      typeof this.directWasmSim.load_bug_report_state === 'function'
-    ) {
+    if (this.directWasmSim && this.directWasmMemory) {
       this.directWasmSim.load_bug_report_state(json);
       const buf = this.directWasmMemory.buffer;
-      const isShared =
-        typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+      const isShared = isSharedBuffer(buf);
       this.subTickSec = this.pausedState ? SIM_TICK_DT : 0;
       this.bindWasmViews(
         buf,
         isShared,
         this.directWasmSim.front_buffer_index(),
-        this.readDirectWasmPointers(this.directWasmSim, buf)
+        readBufferPointers(this.directWasmSim, buf)
       );
       this.cachedMapFeatures =
-        typeof this.directWasmSim.map_features_json === 'function'
-          ? parseMapFeaturesJson(this.directWasmSim.map_features_json()) ?? emptyMapFeatures()
-          : emptyMapFeatures();
-      if (typeof this.directWasmSim.active_bot_profiles_json === 'function') {
-        this.cachedActiveBotProfiles = parseActiveBotProfilesJson(
-          this.directWasmSim.active_bot_profiles_json()
-        );
-      }
+        parseMapFeaturesJson(this.directWasmSim.map_features_json()) ?? emptyMapFeatures();
+      this.cachedActiveBotProfiles = parseActiveBotProfilesJson(
+        this.directWasmSim.active_bot_profiles_json()
+      );
       this.selectedCount = 0;
       this.clearSelectedBuildingsLocal();
       this.playerOrderTargets.clear();
@@ -1505,7 +1211,7 @@ export class SimBridge {
       }
       return;
     }
-    if (this.directWasmSim && typeof this.directWasmSim.reset_motion_metrics === 'function') {
+    if (this.directWasmSim) {
       this.directWasmSim.reset_motion_metrics();
     }
   }
@@ -1520,7 +1226,7 @@ export class SimBridge {
       }
       return JSON.parse(res.json) as PathingTelemetryReport;
     }
-    if (this.directWasmSim && typeof this.directWasmSim.pathing_telemetry_json === 'function') {
+    if (this.directWasmSim) {
       return JSON.parse(this.directWasmSim.pathing_telemetry_json()) as PathingTelemetryReport;
     }
     return this.computeFallbackPathingTelemetry();
@@ -1683,14 +1389,11 @@ export class SimBridge {
       const steps = this.directWasmSim.step_elapsed_ms(clampedDt * 1000, 4);
       if (steps > 0) {
         this.measuredTickMs = (performance.now() - t0) / steps;
-        if (typeof this.directWasmSim.set_last_tick_ms === 'function') {
-          this.directWasmSim.set_last_tick_ms(this.measuredTickMs);
-        }
+        this.directWasmSim.set_last_tick_ms(this.measuredTickMs);
         this.subTickSec = Math.max(0, Math.min(SIM_TICK_DT, this.subTickSec - steps * SIM_TICK_DT));
         const buf = this.directWasmMemory.buffer;
-        const isShared =
-          typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
-        const ptrs = this.readDirectWasmPointers(this.directWasmSim, buf);
+        const isShared = isSharedBuffer(buf);
+        const ptrs = readBufferPointers(this.directWasmSim, buf);
         this.bindWasmViews(buf, isShared, this.directWasmSim.front_buffer_index(), ptrs);
       }
       this.telemetry.credits = Math.floor(this.creditsFloat);
@@ -2029,7 +1732,6 @@ export class SimBridge {
         seed,
         mapWidth,
         mapHeight,
-        playerCount: safePlayers,
         teamCount: safeTeams,
       });
       if (res.ok && res.terrainHeights && res.terrainTypes) {
@@ -2039,25 +1741,18 @@ export class SimBridge {
 
     // Fast path 2: reuse active direct main-thread WASM instance
     if (this.directWasmSim && this.directWasmMemory) {
-      if (typeof this.directWasmSim.init_multiplayer_map === 'function') {
-        this.directWasmSim.init_multiplayer_map(seed, mapWidth, mapHeight, safeTeams);
-      } else if (typeof this.directWasmSim.start_skirmish === 'function') {
-        this.directWasmSim.start_skirmish(seedU32, safePlayers, safeTeams);
-      }
+      this.directWasmSim.init_multiplayer_map(seed, mapWidth, mapHeight, safeTeams);
       const buf = this.directWasmMemory.buffer;
-      const isShared =
-        typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+      const isShared = isSharedBuffer(buf);
       this.subTickSec = this.pausedState ? SIM_TICK_DT : 0;
       this.bindWasmViews(
         buf,
         isShared,
         this.directWasmSim.front_buffer_index(),
-        this.readDirectWasmPointers(this.directWasmSim, buf)
+        readBufferPointers(this.directWasmSim, buf)
       );
       this.cachedMapFeatures =
-        typeof this.directWasmSim.map_features_json === 'function'
-          ? parseMapFeaturesJson(this.directWasmSim.map_features_json()) ?? emptyMapFeatures()
-          : emptyMapFeatures();
+        parseMapFeaturesJson(this.directWasmSim.map_features_json()) ?? emptyMapFeatures();
       return applyCopiedTerrain(
         this.views.terrainHeights,
         this.views.terrainTypes,
@@ -2230,10 +1925,10 @@ export class SimBridge {
   ): boolean {
     const ix = gx | 0;
     const iz = gz | 0;
-    if (this.directWasmSim && typeof this.directWasmSim.can_place_building === 'function') {
-      return Boolean(this.directWasmSim.can_place_building(ix, iz, kind, teamId));
+    if (this.directWasmSim) {
+      return this.directWasmSim.can_place_building(ix, iz, kind, teamId);
     }
-    if (this.worker && this.canPlaceWasmSupported) {
+    if (this.worker) {
       const key = `${this.getBuildingCount()}:${ix},${iz},${kind},${teamId}`;
       if (key === this.canPlaceCacheKey && this.canPlaceCacheValue !== null) {
         return this.canPlaceCacheValue;
@@ -2251,9 +1946,6 @@ export class SimBridge {
             if (res.ok && typeof res.canPlace === 'boolean') {
               this.canPlaceCacheKey = key;
               this.canPlaceCacheValue = res.canPlace;
-            } else if (!res.ok && !res.error) {
-              // No error means this WASM build lacks the call; real failures may be temporary.
-              this.canPlaceWasmSupported = false;
             }
           })
           .finally(() => {
@@ -2539,9 +2231,7 @@ export class SimBridge {
   } {
     const canAtomicWasmSelect =
       !this.externalSink &&
-      (Boolean(this.worker) ||
-        (this.directWasmSim !== null &&
-          typeof this.directWasmSim.select_entity_ids === 'function'));
+      (this.worker !== null || this.directWasmSim !== null);
 
     if (canAtomicWasmSelect) {
       this.clearSelectionLocalOnly();
@@ -2553,8 +2243,8 @@ export class SimBridge {
       if (canAtomicWasmSelect) {
         if (this.worker) {
           void this.sendWorkerRpc({ type: 'select_entity_ids', ids: new Uint32Array(0) });
-        } else if (this.directWasmSim?.select_entity_ids) {
-          this.directWasmSim.select_building_ids?.(new Uint32Array(0));
+        } else if (this.directWasmSim) {
+          this.directWasmSim.select_building_ids(new Uint32Array(0));
           this.directWasmSim.select_entity_ids(new Uint32Array(0));
         }
       }
@@ -2594,8 +2284,8 @@ export class SimBridge {
       const idArr = Uint32Array.from(survivingIds);
       if (this.worker) {
         void this.sendWorkerRpc({ type: 'select_entity_ids', ids: idArr });
-      } else if (this.directWasmSim?.select_entity_ids) {
-        this.directWasmSim.select_building_ids?.(new Uint32Array(0));
+      } else if (this.directWasmSim) {
+        this.directWasmSim.select_building_ids(new Uint32Array(0));
         this.directWasmSim.select_entity_ids(idArr);
       }
     }

@@ -1218,6 +1218,60 @@ mod tests {
     };
     use rts_sim::types::UNIT_FLAG_SELECTED;
 
+    /// Finds `name(params)` in `source` and returns how many parameters it takes, ignoring `self`.
+    fn param_count(source: &str, name: &str, prefix: &str) -> Option<usize> {
+        let start = source.find(&format!("{prefix}{name}("))? + prefix.len() + name.len() + 1;
+        let params = &source[start..start + source[start..].find(')')?];
+        Some(
+            params
+                .split(',')
+                .map(str::trim)
+                .filter(|p| !p.is_empty() && !p.ends_with("self"))
+                .count(),
+        )
+    }
+
+    /// The web client calls these methods without checking that they exist.
+    #[test]
+    fn every_method_the_web_client_declares_is_exported() {
+        let client = include_str!("../../../web/src/bridge/wasmModule.ts");
+        let rust = include_str!("lib.rs");
+        let begin = client
+            .find("// wasm-interface-begin")
+            .expect("begin marker");
+        let end = client.find("// wasm-interface-end").expect("end marker");
+
+        let mut checked = 0;
+        for line in client[begin..end].lines() {
+            // A method is declared as `  name(...`, indented by exactly two spaces.
+            let Some((name, _)) = line.strip_prefix("  ").and_then(|l| l.split_once('(')) else {
+                continue;
+            };
+            if name.is_empty()
+                || !name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || "_0123456789".contains(c))
+            {
+                continue;
+            }
+            let in_client = param_count(&client[begin..end], name, "  ");
+            let in_rust = param_count(rust, name, "pub fn ");
+            assert!(
+                in_rust.is_some(),
+                "wasmModule.ts declares {name}, which rts-wasm doesn't export"
+            );
+            assert_eq!(
+                in_client, in_rust,
+                "{name} takes a different number of arguments in Rust"
+            );
+            checked += 1;
+        }
+        assert!(
+            checked >= 40,
+            "only found {checked} methods; has the format of wasmModule.ts changed?"
+        );
+    }
+
     #[test]
     fn bridge_initializes_swaps_buffers_and_processes_command_ring() {
         let mut bridge = SimBridge::new(42, 256);
