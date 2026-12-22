@@ -169,10 +169,13 @@ impl TacticalMemory {
                 b.kind == pb.kind && dist_sq(b.x, b.z, pb.x, pb.z) < 9.5 * 9.5
             });
             let elapsed = obs.tick.saturating_sub(pb.issued_tick);
-            // If Engineer stopped being busy after >= 8 ticks without spawning a foundation,
+            // If Engineer stopped being busy after >= 12 ticks without spawning a foundation,
             // the BuildOrder failed on arrival (blocked or low credits) -> retry immediately!
-            let failed_early = elapsed >= 8 && eng.is_some_and(|e| !e.is_busy && !e.is_working());
-            let timed_out = elapsed > 180;
+            // Round 8: Never time out a walking Engineer at 9s (180t) when returning from a
+            // distant Oil Derrick on 256/320 maps — allow up to 480 ticks while actively moving!
+            let eng_moving = eng.is_some_and(|e| e.is_busy || e.is_moving() || e.is_working());
+            let failed_early = elapsed >= 12 && !eng_moving;
+            let timed_out = if eng_moving { elapsed > 480 } else { elapsed > 180 };
             if foundation_spawned {
                 self.pending_build = None;
                 self.prestaged_site = None;
@@ -397,20 +400,32 @@ impl TacticalMemory {
             .my_buildings
             .iter()
             .any(|b| b.kind == BuildingKind::Helipad);
-        if has_helipad || self.intel.own_under_attack || self.intel.own_bldg_taking_heavy_dmg {
+        let alive_tanks_now = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+        let alive_inf_now = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
+        if has_helipad
+            || self.intel.own_under_attack
+            || self.intel.own_bldg_taking_heavy_dmg
+            || (!self.intel.enemy_has_air && (alive_tanks_now < 4 || alive_inf_now < 4))
+        {
             self.saving_helipad_latch = false;
         } else if obs
             .my_buildings
             .iter()
             .any(|b| b.kind == BuildingKind::Factory && b.is_complete())
         {
-            let alive_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
             let large_map = obs.map_width.max(obs.map_height) >= 300;
-            // Latch Helipad vs Enemy Air OR when holding a commanding 5+ Tank army on 320x320
-            // (so Helis cross rivers & spot for 54t Tanks without sacrificing early Tank tempo!).
-            if (self.intel.enemy_has_air && alive_tanks >= 2 && obs.economy.credits >= 1000.0)
-                || (large_map && self.intel.owned_derricks >= 3 && alive_tanks >= 5 && obs.economy.credits >= 700.0)
-                || (self.intel.owned_derricks >= 2 && alive_tanks >= 6 && obs.economy.credits >= 1100.0)
+            // Round 8: Only latch Helipad when vs Enemy Air OR genuinely close to $2,000 with a
+            // healthy Tank+Infantry core — prevents permanent Infantry-freeze deadlock!
+            if (self.intel.enemy_has_air && alive_tanks_now >= 2 && obs.economy.credits >= 1000.0)
+                || (large_map
+                    && self.intel.owned_derricks >= 3
+                    && alive_tanks_now >= 6
+                    && alive_inf_now >= 5
+                    && obs.economy.credits >= 1350.0)
+                || (self.intel.owned_derricks >= 2
+                    && alive_tanks_now >= 7
+                    && alive_inf_now >= 5
+                    && obs.economy.credits >= 1550.0)
             {
                 self.saving_helipad_latch = true;
             }
@@ -465,17 +480,17 @@ impl TacticalMemory {
 
         let mut best: Option<(f32, f32, f32)> = None;
         for (cx, cz) in candidates {
-            // Strict friendly-fire safety: ZERO friendly/ally units or buildings within 19.0t!
+            // Strict friendly-fire safety: ZERO friendly/ally units within 17.5t or buildings within 18.5t!
             let friendly_in_blast = obs
                 .my_units
                 .iter()
                 .chain(obs.ally_units.iter())
-                .any(|u| !u.is_docked() && dist_sq(u.x, u.z, cx, cz) < 19.0 * 19.0)
+                .any(|u| !u.is_docked() && dist_sq(u.x, u.z, cx, cz) < 17.5 * 17.5)
                 || obs
                     .my_buildings
                     .iter()
                     .chain(obs.ally_buildings.iter())
-                    .any(|b| dist_sq(b.x, b.z, cx, cz) < 20.0 * 20.0);
+                    .any(|b| dist_sq(b.x, b.z, cx, cz) < 18.5 * 18.5);
             if friendly_in_blast {
                 continue;
             }
@@ -547,7 +562,7 @@ impl TacticalMemory {
             }
 
             // Require genuinely high stationary value (lower threshold when we already float $1,000!)
-            let min_score = if obs.economy.credits >= 980.0 { 540.0 } else { 700.0 };
+            let min_score = if obs.economy.credits >= 980.0 { 480.0 } else { 580.0 };
             if score >= min_score && best.is_none_or(|b| score > b.2) {
                 best = Some((cx, cz, score));
             }
@@ -559,12 +574,16 @@ impl TacticalMemory {
             .iter()
             .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
             .count();
+        let large_map = obs.map_width.max(obs.map_height) >= 300;
+        let stalemate_tick = if large_map { 9000 } else { 10200 };
         if let Some((_, _, sc)) = best {
-            // NEVER stall midgame Factory production (< 9.0 min): only top off if already >= $820.
-            // Past 9.0 min (tick >= 10800) with >= 5 alive Tanks and a visible fortified/base
-            // cluster, cleanly reserve $1,000 (~45s at 2-3 Derricks) to shatter bridge/base stalemates!
-            let near_ready = obs.economy.credits >= 820.0 && alive_tanks >= 4 && sc >= 680.0;
-            let late_stalemate = obs.tick >= 10800 && alive_tanks >= 5 && sc >= 660.0;
+            // NEVER stall midgame Factory production (< 7.5-8.5 min): only top off if already >= $800.
+            // Past 7.5 min on 320x320 (8.5 min on 256/192) with >= 5 alive Tanks (or >= 4 past 9.5m)
+            // and a visible fortified/base cluster, reserve $1,000 cleanly to shatter stalemates!
+            let near_ready = obs.economy.credits >= 800.0 && alive_tanks >= 4 && sc >= 560.0;
+            let late_stalemate = ((obs.tick >= stalemate_tick && alive_tanks >= 5)
+                || (obs.tick >= 11400 && alive_tanks >= 4))
+                && sc >= 580.0;
             if (near_ready || late_stalemate)
                 && !self.intel.own_under_attack
                 && obs.economy.artillery_cooldown_sec <= 0.0
@@ -617,7 +636,13 @@ impl TacticalMemory {
                 }
             }
             let near_own = obs.my_buildings.iter().any(|b| {
-                let r = if e.kind.is_air() { 52.0 } else { 48.0 };
+                let r = if e.kind == UnitKind::Tank {
+                    58.0
+                } else if e.kind.is_air() {
+                    54.0
+                } else {
+                    48.0
+                };
                 dist_sq(e.x, e.z, b.x, b.z) < r * r
             });
             if near_own {
@@ -996,9 +1021,16 @@ impl TacticalMemory {
                     });
                     self.last_order_tick.insert(*engineer_id, tick);
                 }
+                PlayerCommand::CollectScrap {
+                    engineer_ids, x, z, ..
+                } => {
+                    for &id in engineer_ids {
+                        self.last_order_tick.insert(id, tick);
+                        self.last_move_target.insert(id, (*x, *z));
+                    }
+                }
                 PlayerCommand::RepairOrAssist { engineer_ids, .. }
                 | PlayerCommand::RepairUnit { engineer_ids, .. }
-                | PlayerCommand::CollectScrap { engineer_ids, .. }
                 | PlayerCommand::EngineerAutoMode { engineer_ids, .. } => {
                     for &id in engineer_ids {
                         self.last_order_tick.insert(id, tick);
@@ -1175,37 +1207,42 @@ impl TacticalMemory {
         let wp1_dot = (wp1.0 - cx) * perp_x + (wp1.1 - cz) * perp_z;
         let s1 = if wp1_dot >= 0.0 { -1.0 } else { 1.0 };
 
-        // 2 & 3. Outer off-road flanks on our half (discovers 2nd & 3rd natural Derricks!)
-        let flank_lat = (map_min * 0.28).clamp(48.0, 114.0);
-        let flank_back = (map_min * 0.14).clamp(24.0, 58.0);
+        // 2..5. Map-size-calibrated Derrick sweep order:
+        //   - On 192/256 maps (< 300): check outer flanks FIRST (matches R7's #1 2.4 Derricks/game
+        //     & ~235s Factory!), then near-home lateral pockets.
+        //   - On 320x320 maps (>= 300): check near-home pockets FIRST (catches close edge Derricks
+        //     like UrbanRiver #5 by t=70s -> 200s Factory & 84% UrbanRiver score!), then outer flanks.
         let mk_wp = |bx: f32, bz: f32| {
             let rx = bx.clamp(14.0, obs.map_width as f32 - 14.0);
             let rz = bz.clamp(14.0, obs.map_height as f32 - 14.0);
             obs.find_nearest_fair_passable(UnitKind::Infantry, rx, rz, 10)
         };
-        let wp2 = mk_wp(
+        let flank_lat = (map_min * 0.28).clamp(48.0, 114.0);
+        let flank_back = (map_min * 0.14).clamp(24.0, 58.0);
+        let outer_a = mk_wp(
             cx - fwd_x * flank_back + perp_x * s1 * flank_lat,
             cz - fwd_z * flank_back + perp_z * s1 * flank_lat,
         );
-        let wp3 = mk_wp(
+        let outer_b = mk_wp(
             cx - fwd_x * flank_back - perp_x * s1 * flank_lat,
             cz - fwd_z * flank_back - perp_z * s1 * flank_lat,
         );
-
-        // 4 & 5. Near-home lateral pockets (~20-35% from home along map edges — catches close
-        //        edge Derricks on 320x320 UrbanRiver & mirrored biomes!)
         let near_lat = (map_min * 0.24).clamp(38.0, 88.0);
         let near_fwd = (map_min * 0.22).clamp(32.0, 76.0);
-        let wp4 = mk_wp(
+        let near_a = mk_wp(
             hx + fwd_x * near_fwd + perp_x * s1 * near_lat,
             hz + fwd_z * near_fwd + perp_z * s1 * near_lat,
         );
-        let wp5 = mk_wp(
+        let near_b = mk_wp(
             hx + fwd_x * near_fwd - perp_x * s1 * near_lat,
             hz + fwd_z * near_fwd - perp_z * s1 * near_lat,
         );
 
-        [wp1, wp2, wp3, wp4, wp5]
+        if obs.map_width.max(obs.map_height) >= 300 {
+            [wp1, near_a, near_b, outer_a, outer_b]
+        } else {
+            [wp1, outer_a, outer_b, near_a, near_b]
+        }
     }
 
     /// Safe perimeter observation post ~26 tiles short of the mirrored opposite corner

@@ -24,13 +24,75 @@ pub struct SupportState {
     pub docking: BTreeMap<u32, u32>,
     /// Best Artillery target found this decision (`x, z, value`).
     pub arty_target: Option<(f32, f32, f32)>,
+    /// Smoke aim point found this decision (`x, z, value`).
+    pub smoke_target: Option<(f32, f32, f32)>,
+}
+
+const SMOKE_COST: f32 = 500.0;
+/// Threat value (enemy Tank = 1.0, dug-in Bazooka = 0.5) a cloud must blind before we pay for it.
+const SMOKE_FIRE_VALUE: f32 = 3.0;
+
+/// Smoke aim: blind enemy Tanks shelling our base / army from range, or dug-in Bazookas facing our
+/// Tanks (anything in smoke only fights at 3.5t, so our Tanks keep shelling buildings outside it).
+fn best_smoke_target(obs: &BotObservation<'_>) -> Option<(f32, f32, f32)> {
+    let my_tanks: Vec<_> = obs
+        .my_units
+        .iter()
+        .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
+        .collect();
+    let threat = |e: &crate::observe::ObservedUnit| -> f32 {
+        match e.kind {
+            UnitKind::Tank => {
+                let near_base = obs
+                    .my_buildings
+                    .iter()
+                    .any(|b| b.kind != BuildingKind::OilDerrick && dist_sq(b.x, b.z, e.x, e.z) < 56.0 * 56.0);
+                let near_army = my_tanks.iter().any(|t| dist_sq(t.x, t.z, e.x, e.z) < 56.0 * 56.0);
+                if near_base { 1.0 } else if near_army { 0.7 } else { 0.0 }
+            }
+            UnitKind::Infantry if e.is_fortified() || e.is_garrisoned() || !e.is_moving() => {
+                if my_tanks.iter().any(|t| dist_sq(t.x, t.z, e.x, e.z) < 31.0 * 31.0) { 0.5 } else { 0.0 }
+            }
+            _ => 0.0,
+        }
+    };
+    let mut best: Option<(f32, f32, f32)> = None;
+    for c in &obs.enemy_units {
+        if threat(c) <= 0.0 || obs.fow_at(c.x, c.z) == FowState::Unexplored {
+            continue;
+        }
+        // Centre the cloud on the local threat cluster.
+        let (mut sx, mut sz, mut v) = (0.0, 0.0, 0.0);
+        for e in &obs.enemy_units {
+            let w = threat(e);
+            if w > 0.0 && dist_sq(e.x, e.z, c.x, c.z) < 9.0 * 9.0 {
+                sx += e.x * w;
+                sz += e.z * w;
+                v += w;
+            }
+        }
+        if v <= 0.0 {
+            continue;
+        }
+        let (x, z) = (sx / v, sz / v);
+        // Never blind our own Tanks or already-smoked ground.
+        if my_tanks.iter().any(|t| dist_sq(t.x, t.z, x, z) < 10.0 * 10.0)
+            || obs.smoke_clouds.iter().any(|s| dist_sq(s.x, s.z, x, z) < (s.radius + 3.0).powi(2))
+        {
+            continue;
+        }
+        if best.map_or(true, |(_, _, bv)| v > bv) {
+            best = Some((x, z, v));
+        }
+    }
+    best
 }
 
 fn enemy_unit_value(kind: UnitKind) -> f32 {
     match kind {
         UnitKind::Infantry => 80.0 * 0.85,
         UnitKind::Engineer => 100.0 * 0.85,
-        UnitKind::Tank => 400.0 * 0.45,
+        UnitKind::Tank => 400.0 * 0.6,
         UnitKind::Helicopter => 0.0,
     }
 }
@@ -132,12 +194,17 @@ impl SupportState {
             .my_buildings
             .iter()
             .any(|b| b.kind == BuildingKind::Factory && b.is_complete());
-        self.arty_target = if has_factory && obs.tick >= 20 * 360 {
+        self.arty_target = if has_factory && obs.tick >= 20 * 330 {
             best_arty_target(obs)
         } else {
             None
         };
-        match self.arty_target {
+        self.smoke_target = if has_factory && obs.economy.smoke_cooldown_sec <= 0.0 {
+            best_smoke_target(obs).filter(|t| t.2 >= SMOKE_FIRE_VALUE)
+        } else {
+            None
+        };
+        let mut reserve = match self.arty_target {
             Some((_, _, v))
                 if v >= ARTY_SAVE_VALUE
                     && obs.economy.artillery_cooldown_sec <= 4.0
@@ -146,15 +213,32 @@ impl SupportState {
                 ARTY_COST
             }
             _ => 0.0,
+        };
+        // (A standing fund cost ~5 Tanks/game: 33.7% vs hof:r5_opus fast. Bank only on a live target.)
+        if self.smoke_target.is_some() {
+            reserve += SMOKE_COST;
         }
+        reserve
     }
 
     /// Issues the Artillery strike (if any) and Factory dock orders for battered Tanks.
     pub fn act(&mut self, obs: &BotObservation<'_>, out: &mut Vec<PlayerCommand>) {
+        let mut credits = obs.economy.credits;
+        if let Some((x, z, v)) = self.smoke_target {
+            if credits >= SMOKE_COST {
+                if std::env::var("OPUS_DEBUG").is_ok() {
+                    eprintln!("[opus smoke t={}] ({x:.0},{z:.0}) value={v:.1}", obs.tick / 20);
+                }
+                credits -= SMOKE_COST;
+                out.push(PlayerCommand::SmokeCall { player_id: obs.player_id, x, z });
+            }
+        }
+        // Stalemates: a cheaper bar once both armies have dug in.
+        let fire_value = if obs.tick >= 20 * 600 { ARTY_FIRE_VALUE * 0.7 } else { ARTY_FIRE_VALUE };
         if let Some((x, z, v)) = self.arty_target {
-            if v >= ARTY_FIRE_VALUE
+            if v >= fire_value
                 && obs.economy.artillery_cooldown_sec <= 0.0
-                && obs.economy.credits >= ARTY_COST
+                && credits >= ARTY_COST
             {
                 if std::env::var("OPUS_DEBUG").is_ok() {
                     eprintln!("[opus arty t={}] ({x:.0},{z:.0}) value={v:.0}", obs.tick / 20);

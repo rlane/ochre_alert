@@ -103,12 +103,12 @@ pub fn desired_next_building(
     } else if early_air_support_2v2 {
         my_tanks >= 3 || (mem.intel.enemy_has_air && my_tanks >= 2) || obs.economy.credits >= 1650.0
     } else {
-        // Round 6: Only invest 2000 cr in Helipad vs Enemy Air OR when we already hold a dominant
-        // 5+ Tank core (or large-map 3-Derrick surplus) so we never sacrifice early Tank tempo!
+        // Round 8: Only invest 2000 cr in Helipad vs Enemy Air OR when we already hold a dominant
+        // 6+ Tank core with strong credit surplus so we NEVER starve Tank/Infantry tempo!
         (mem.intel.enemy_has_air && my_tanks >= 2)
-            || (large_map && mem.intel.owned_derricks >= 3 && my_tanks >= 5 && obs.economy.credits >= 950.0)
-            || (rich_derricks && my_tanks >= 6 && obs.economy.credits >= 1350.0)
-            || obs.economy.credits >= 2050.0
+            || (large_map && mem.intel.owned_derricks >= 3 && my_tanks >= 6 && obs.economy.credits >= 1400.0)
+            || (rich_derricks && my_tanks >= 7 && obs.economy.credits >= 1600.0)
+            || obs.economy.credits >= 2100.0
     };
 
     match effective_focus {
@@ -323,16 +323,30 @@ pub fn plan_production(
     // - Stage 1 (`enemy_inf_rush` staging, NOT crossing midfield): build a lean 8-9 fortified
     //   Barracks wall (trips opus_med's pre-launch abort for ~400 cr while keeping Oil Derricks!).
     // - Stage 2 (`enemy_rush_advancing`): escalate to 12-16 defenders + 3rd repair Engineer!
-    // - Round 7 safety: if our perimeter observer died blind (never saw enemy base) before t=160s,
-    //   hold 8 fortified Infantry instead of 3 so a surprise 25-Inf rush can't insta-wipe our base!
-    let observer_blind = !has_factory
-        && obs.tick >= 1600
-        && obs.tick < 3400
+    // - Round 8 safety: only trigger `observer_blind` if BOTH observers died blind (strong rush
+    //   signal -> 10 fortified defenders on 192/256, 8 on 320!) OR after t=105s (135s on 320x320
+    //   since crossing a 320x320 river map takes ~95s!) — eliminates false-alarm Infantry spend
+    //   against macro rivals while crushing surprise 27-Inf rushes!
+    let large_map_macro = obs.map_width.max(obs.map_height) >= 300;
+    let both_lost_tick = if large_map_macro { 2200 } else { 1500 };
+    let blind_tick = if large_map_macro { 2700 } else { 2100 };
+    let both_observers_lost_blind = !has_factory
+        && obs.tick >= both_lost_tick
+        && obs.tick < 3600
+        && mem.perimeter_obs_dispatches >= 2
         && mem.perimeter_obs_1.is_none()
         && mem.remembered_enemy_buildings.is_empty()
         && !mem.intel.enemy_inf_rush;
-    let base_min_inf = if observer_blind {
-        8
+    let observer_blind = !has_factory
+        && obs.tick >= blind_tick
+        && obs.tick < 3600
+        && mem.perimeter_obs_1.is_none()
+        && mem.remembered_enemy_buildings.is_empty()
+        && !mem.intel.enemy_inf_rush;
+    let base_min_inf = if both_observers_lost_blind {
+        if large_map_macro { 7 } else { 10 }
+    } else if observer_blind {
+        if large_map_macro { 6 } else { 8 }
     } else if small_map {
         4
     } else {
@@ -398,10 +412,18 @@ pub fn plan_production(
         if next_bldg == BuildingKind::Barracks {
             0.0
         } else if next_bldg == BuildingKind::Helipad {
-            // Only reserve for Helipad when we latched it or have strong core + safe base!
+            // Round 8: NEVER starve core Infantry screen (< 4 Inf) when saving for Helipad!
             if !mem.intel.own_under_attack
+                && inf_count >= 4
                 && (mem.saving_helipad_latch || (inf_count >= dynamic_def_inf && eng_count >= 1))
             {
+                cost
+            } else {
+                0.0
+            }
+        } else if has_factory {
+            // Round 8: 2nd Factory is strictly surplus-driven; NEVER freeze core Infantry (< 5 Inf)!
+            if !mem.intel.own_under_attack && inf_count >= 5 && eng_count >= 1 {
                 cost
             } else {
                 0.0
@@ -414,11 +436,26 @@ pub fn plan_production(
                 .iter()
                 .any(|b| b.is_complete() && b.hp < b.max_hp * 0.48)
                 && inf_count < 11;
+            // Round 8 Anti-Camp Escape: if >=8 enemy Infantry are camping our Barracks while we
+            // only have <=5 Infantry and already float >=$1,650 (with healthy Barracks > 48% HP),
+            // STOP trickle-feeding 80-cr Infantry 1-by-1 into 16 rifles and lock Factory immediately!
+            let barracks_healthy_enough = obs
+                .my_buildings
+                .iter()
+                .any(|b| b.kind == BuildingKind::Barracks && b.is_complete() && b.hp > b.max_hp * 0.48);
+            let escape_camp_to_factory = advancing_inf_rush
+                && mem.intel.enemy_inf_near_base >= 8
+                && inf_count <= 5
+                && eng_count >= 1
+                && budget >= (cost - 550.0)
+                && barracks_healthy_enough;
             // Two-Phase Anti-Rush Factory Transition:
             // - Phase 1: Build the full 11-14 fortified wall FIRST (never die with 2000 cr & 8 Inf!).
-            // - Phase 2: Once >= 12 Inf are alive (or >= 10 post-t=220s when base isn't swarmed)
-            //   and credits >= 1450, lock Factory savings so Tanks beat the rusher by 30-80s!
-            let close_lock = if advancing_inf_rush {
+            // - Phase 2: Once >= 12 Inf are alive (or escape_camp_to_factory) and credits >= 1500,
+            //   lock Factory savings so Tanks beat the rusher by 30-80s!
+            let close_lock = if escape_camp_to_factory {
+                true
+            } else if advancing_inf_rush {
                 budget >= (cost - 700.0)
                     && eng_count >= 1
                     && inf_count >= 12
@@ -434,7 +471,7 @@ pub fn plan_production(
             };
             let min_mid_inf = if mem.intel.enemy_inf_rush {
                 8
-            } else if observer_blind {
+            } else if both_observers_lost_blind || observer_blind {
                 base_min_inf
             } else {
                 2
@@ -563,13 +600,17 @@ pub fn plan_production(
         }
         if b.kind == BuildingKind::Factory && tank_count < target_tanks {
             let cost = UnitKind::Tank.credit_cost() as f32;
-            // Non-blocking 2nd-Factory exemption: NEVER let 2nd-Factory savings idle Factory #1!
+            // Non-blocking 2nd-Factory exemption: NEVER let distant 2nd-Factory savings idle Factory #1,
+            // EXCEPT when an Engineer has an active pending_build, Artillery is reserving, or Helipad is latched!
             let idle_exempt = has_factory
                 && b.queue_len == 0
+                && mem.pending_build.is_none()
+                && !mem.saving_helipad_latch
+                && artillery_reserve <= 0.0
                 && reserve_for_heli_before_tank <= 0.0
                 && saving_for_tech > 0.0
                 && budget >= cost
-                && budget + 320.0 < saving_for_tech;
+                && budget + 520.0 < saving_for_tech;
             if tank_avail >= cost || idle_exempt {
                 out_cmds.push((
                     CommandPriority::MacroProduction,
@@ -633,7 +674,18 @@ pub fn plan_production(
         0.0
     };
 
-    let mut inf_avail = (avail - heavy_reserve).max(0.0);
+    // Round 8: Never let saving_for_tech (Helipad/2nd Factory) or Artillery reserve starve our
+    // core 4-Infantry spotting screen once Factory is live!
+    let emergency_spotter_inf = has_factory
+        && inf_count < 4
+        && mem.pending_build.is_none()
+        && artillery_reserve <= 0.0
+        && budget >= UnitKind::Infantry.credit_cost() as f32;
+    let mut inf_avail = if emergency_spotter_inf {
+        (budget - heavy_reserve).max(UnitKind::Infantry.credit_cost() as f32)
+    } else {
+        (avail - heavy_reserve).max(0.0)
+    };
 
     // 6. Priority 2: Barracks produces exact needed Engineers and Infantry screen
     let max_inf = if !allow_heavy_production {

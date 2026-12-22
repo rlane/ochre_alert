@@ -232,7 +232,7 @@ pub fn desired_next_building(
     // 3. Mid/Late-game 2nd Factory & surplus scaling (accelerated by +3 cr/s + $250 Oil Derricks!)
     if bc.factories < 2
         && bc.complete_factories >= 1
-        && ((my_tanks >= 5 && obs.economy.credits >= 1350.0) || obs.economy.credits >= 1650.0)
+        && ((my_tanks >= 4 && obs.economy.credits >= 1150.0) || obs.economy.credits >= 1550.0)
     {
         return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
     }
@@ -500,13 +500,18 @@ pub fn plan_production(
         let cap = if attackers_near_base >= 4 { 20 } else { 18 };
         ((rush_est * 4) / 5 + 3).clamp(12, cap)
     } else if mem.enemy_rush_detected {
-        // With 2 Oil Derricks (+$500 + 16 cr/s!), 11-12 pre-fortified Infantry (0.34x dmg = 35+ EHP)
-        // crushes 25-29 rusher waves even when half the enemy army staged in FoW, while costing <20s!
-        let base_wall = if small_map { 12 } else { 11 };
+        // Stage-1 rush screen (enemy still at home, not yet advancing across midfield):
+        // - Confirmed heavy mass-Infantry all-in (`rush_est >= 12`, e.g. 17-27 Inf): build 10-13
+        //   pre-fortified defenders (0.34x dmg = 35+ EHP).
+        // - Moderate home screen (`rush_est < 12`): build 7-8 defenders so we NEVER over-delay our
+        //   Factory against macro opponents who simply built 8-10 home guards!
         if rush_est >= 12 {
+            let base_wall = if small_map { 11 } else { 10 };
             ((rush_est * 3) / 4 + 2).clamp(base_wall, 13)
+        } else if small_map {
+            8
         } else {
-            base_wall
+            7
         }
     } else {
         3
@@ -575,8 +580,8 @@ pub fn plan_production(
             }
         } else if next_bldg == BuildingKind::Factory && bc.factories == 1 && !serious_emergency {
             // Only reserve for 2nd Factory when Factory #1 already has a Tank actively training
-            // (or budget >= 1800) so we NEVER stall active front-line Tank production!
-            if (factory_queued >= 1 && tank_count >= 5 && budget >= 1350.0) || budget >= 1800.0 {
+            // (or budget >= 1780) so we NEVER stall active front-line Tank production!
+            if (factory_queued >= 1 && tank_count >= 4 && budget >= 1150.0) || budget >= 1780.0 {
                 next_bldg.credit_cost() as f32
             } else {
                 0.0
@@ -614,10 +619,12 @@ pub fn plan_production(
         && ((inf_count + barracks_queued.saturating_sub(pending_eng)) < aa_rifle_floor
             || (mem.recent_enemy_tanks == 0 && tank_count + factory_queued >= 3));
 
-    // Off-map support tactical charge window:
-    // - A single Factory spends $400 every 12s (33.3 cr/s > 16 cr/s income), so credits never pass
-    //   $400 unless we deliberately hold 1 brief window when a high-leverage Smoke ($500 = +$100!)
-    //   or Artillery ($1,000 when we already field >= 4 Tanks matching/leading enemy armor!) is ready!
+    // Off-map support tactical charge window (Round 8 Zero-Freeze Discipline):
+    // - NEVER freeze an empty Factory (`b.queue_len == 0`) for $1,000 Artillery (which previously
+    //   stalled midgame Tank reinforcements for 45s and aborted at 3 Tanks with Arty=0!).
+    // - Instead, hold ONLY the double-queue slot (`b.queue_len >= 1`) + excess Infantry when a live
+    //   `FowState::Visible` Artillery target (`11.25t` tight scatter!) or multi-Tank Smoke blind is
+    //   ready, maintaining ~100% continuous Factory #1 Tank uptime!
     let enemy_tanks_vis = obs
         .enemy_units
         .iter()
@@ -633,23 +640,27 @@ pub fn plan_production(
     let wounded_tank_under_fire = obs.my_units.iter().any(|u| {
         u.kind == UnitKind::Tank
             && !u.is_docked()
-            && u.hp < u.max_hp * 0.52
+            && u.hp < u.max_hp * 0.50
             && enemy_tanks_vis >= 1
     });
+    let known_enemy_base =
+        !obs.enemy_buildings.is_empty() || !mem.remembered_enemy_buildings.is_empty();
+    let dominant_stalemate_arty =
+        tank_count >= 12 && tank_count >= enemy_tanks_vis * 2 + 4 && known_enemy_base;
     let live_arty_target = obs
         .enemy_buildings
         .iter()
         .any(|b| b.kind.is_production() && obs.fow_at(b.x, b.z) == FowState::Visible)
         || enemy_static_fort_or_armor >= 4
-        || (tank_count >= 4 && !mem.remembered_enemy_buildings.is_empty());
-    // Failsafe `< 1030` / `< 530`: if `micro_support_abilities` vetoed a strike on the previous tick
-    // for friendly-fire proximity, immediately release the credits back to Tank production!
+        || dominant_stalemate_arty;
     let want_arty_charge = has_t2
         && !serious_emergency
         && saving_for_tech <= 0.0
         && budget < 1030.0
         && obs.economy.artillery_cooldown_sec <= 0.0
-        && tank_count >= 4
+        && ((tank_count >= 5 && factory_queued >= 1)
+            || (tank_count >= 4 && budget >= 740.0)
+            || dominant_stalemate_arty)
         && tank_count >= mem.recent_enemy_tanks
         && live_arty_target;
     let want_smoke_charge = has_t2
@@ -659,7 +670,7 @@ pub fn plan_production(
         && obs.economy.smoke_cooldown_sec <= 0.0
         && tank_count >= 2
         && (wounded_tank_under_fire
-            || (tank_count >= 3 && (enemy_tanks_vis >= 2 || (enemy_tanks_vis >= 1 && enemy_static_fort_or_armor >= 2))));
+            || (tank_count >= 3 && (enemy_tanks_vis >= 2 || (enemy_tanks_vis >= 1 && enemy_static_fort_or_armor >= 3))));
     let support_ability_reserve = if want_arty_charge {
         1000.0
     } else if want_smoke_charge {
@@ -752,13 +763,16 @@ pub fn plan_production(
                     && saving_for_tech >= 1900.0
                     && tank_count >= 3
                     && !serious_emergency;
+                let brief_ability_finish_hold = (want_smoke_charge && budget >= 390.0)
+                    || (want_arty_charge
+                        && ((budget >= 820.0 && tank_count >= 5) || dominant_stalemate_arty));
                 let non_blocking_idle_exempt = b.queue_len == 0
                     && budget >= cost
                     && !actively_banking_counter_air_pad
-                    && support_ability_reserve <= 0.0
+                    && !brief_ability_finish_hold
                     && (saving_for_tech <= 0.0
                         || budget >= saving_for_tech + cost
-                        || budget + 420.0 < saving_for_tech);
+                        || budget + 380.0 < saving_for_tech);
                 let eff_avail = (avail - support_ability_reserve).max(0.0);
                 if (eff_avail >= cost || non_blocking_idle_exempt) && !yield_to_heli {
                     out_cmds.push(PrioritizedCmd::new(
@@ -858,15 +872,31 @@ pub fn plan_production(
         .count();
     let barracks_camped = attackers_near_base >= 3 && inf_count + tank_count * 2 < 4;
 
-    // Round 6 Oil Derrick Economy (`+3.0 cr/s + $250` bounty, 40s capture):
-    // A 3rd pre-T2 Engineer ($100) captures our 2nd natural Derrick for +$250 instant bounty (+$150
-    // immediate profit!) + +3.0 cr/s, accelerating Factory timing by 20-30s!
+    let own_half_derricks_total = obs
+        .oil_derricks
+        .iter()
+        .filter(|d| {
+            let dh = (d.x - home_x).powi(2) + (d.z - home_z).powi(2);
+            let do_sq = (d.x - opp_x).powi(2) + (d.z - opp_z).powi(2);
+            dh <= do_sq * 1.08
+        })
+        .count();
+
+    // Round 6/8 Oil Derrick Economy (`+3.0 cr/s + $250` bounty, 40s capture):
+    // On >=256x256 maps (2+ natural Derricks per side), a 3rd pre-T2 Engineer ($100) captures our
+    // 2nd natural Derrick for +$250 instant bounty (+$150 immediate profit!) + +3.0 cr/s!
+    // On compact <=210 (`192x192`) maps (typically 1 natural Derrick per side), skip the 3rd pre-T2
+    // Engineer unless >=2 natural Derricks are actually spotted, saving $100 + 6s Factory tempo!
     let want_pre_t2_third_eng = !has_t2
         && !serious_emergency
         && (!mem.enemy_rush_advancing || inf_count >= 8)
         && inf_count >= 2
         && owned_derricks < 2
-        && (capturable_derricks >= 1 || obs.tick < 1800)
+        && (if small_map {
+            own_half_derricks_total >= 2 && capturable_derricks >= 1
+        } else {
+            capturable_derricks >= 1 || obs.tick < 1800
+        })
         && budget < 1800.0;
 
     let desired_engs = if !allow_heavy_production || barracks_camped {
@@ -889,9 +919,16 @@ pub fn plan_production(
     let max_inf = if !allow_heavy_production {
         4
     } else if has_t2 {
-        // Weighted supply cap is 120 (Tank=3, Heli=4, Inf=1): cap Infantry screen at 15 (18 vs Air)
-        // so 80%+ of supply & credits go into 54-range Tanks and 39-vision Helicopters!
-        if enemy_air { 18 } else { 15 }
+        // Round 8 Eco Discipline: Stop churning $800+ into Infantry #9..#15 during single-Factory
+        // armor wars! Keep a crisp 6-9 Infantry screen + stealth spotters so all scrap & Derrick
+        // income converts into 54t Tanks, 2nd Factory, and $1,000 Visible Artillery!
+        if enemy_air {
+            18
+        } else if (bc.factories >= 2 && budget >= 850.0) || mem.recent_enemy_inf >= 14 {
+            12
+        } else {
+            desired_inf_screen.clamp(6, 9)
+        }
     } else if serious_emergency || mem.enemy_rush_advancing {
         if saving_for_tech > 0.0 && !serious_emergency {
             pre_t2_inf_goal

@@ -1,6 +1,6 @@
 # sonnet_high — Persistent Engineering Notes (Claude Sonnet 5.5 High)
 
-## State (End of Round 7)
+## State (End of Round 8; code unchanged vs R7)
 - Files: `mod.rs`, `economy.rs`, `army.rs`, `intel.rs`, `scout.rs`, `orders.rs` (~1.8k LOC, strict FoW, <=120 APM).
 - R5 bot under the new sim rules (pre-change baseline): 25% vs carbon_med (check), ~19% vs hof:r5_opus (fast).
 
@@ -28,7 +28,20 @@
 - Results (fast): neon 31% -> **50.8%** (7-6-3TO); opus_med **63.9%** (8-4-4TO); hof:r5_opus ~44% before the artillery gate.
 - Single 1-game traces are chaotic (trace seed/biome args barely change the map); use `fast` evals to judge.
 
+## Round 8 Experiments (all reverted; fast suite vs neon_high, 16 games, 5 of 8 evals used)
+- Trace seed 10803 vs neon: `intel.rush` latched at t=120s from neon's 7-8 opening Infantry (`total>=7 && engineers<=1`),
+  so the rush hedge poured all cash into Infantry up to 16 -> Factory 302s vs neon 223s (1 Derrick, lost at ~719s).
+- Tightened that clause to also need `close>=3` (+ 2nd scout at 4 Inf): Factory 231s (parity with neon!) but
+  fast vs neon fell 60.4% (baseline, Factory 260s) -> 35.5-36.8%; vs hof:r5_opus 62.5%. FASTER FACTORY WITH FEWER
+  INFANTRY LOSES: the mass-Infantry hedge screen is what wins the 300-450s Tank trade vs neon. Reverted.
+- Baseline R7 code measured 60.4% vs neon fast this round (official R7 was 25%; fast suite seeds differ, noisy).
+- Neon also grabs a 2nd Derrick at ~167s (134,60-type mid spots); we stay at 1 until >400s. Unfixed macro leak.
+- Trace shows Smoke by neon (1 call) and our Arty=0/Smk=0 even in 700s games.
+
 ## Ideas Not Yet Done
+- Keep the hedge but fund the Factory sooner another way: skip 3rd Engineer, lower Infantry cap at 12, or
+  Barracks queue depth 1 after 8 Infantry; do not weaken `rush` detection (proved harmful).
+- 2nd Derrick: dispatch 2 Engineers + 2 Infantry escort to mid derricks by t=150s.
 - Smoke/HoldFire spotters untouched; Tank vs fortified Bazooka (28t) trap: Tanks still target fortified Infantry (0.095x).
 - Engineer RepairUnit / EngineerAutoMode; 3rd Derrick contest (neon takes ours late at ~530-610s).
 - Tank skittish logic still uses 14.5t Bazooka reach; kiting at 28t with the 54t cannon could be big.

@@ -19,7 +19,7 @@ use rts_sim::types::UnitKind;
 use crate::apm::{ApmLimiter, CommandPriority};
 
 /// Build tag (printed only in `OPUS_DEBUG` traces; also lets self-tests verify the binary).
-pub const OPUS_BUILD_TAG: &str = "opus-med-r7";
+pub const OPUS_BUILD_TAG: &str = "opus-med-r8";
 use crate::competitors::CompetitorBot;
 use crate::genome::BotGenome;
 use crate::observe::BotObservation;
@@ -274,6 +274,7 @@ fn command_priority(obs: &BotObservation<'_>, c: &PlayerCommand) -> CommandPrior
     match c {
         PlayerCommand::HelipadReload { .. }
         | PlayerCommand::ArtilleryCall { .. }
+        | PlayerCommand::SmokeCall { .. }
         | PlayerCommand::RepairAtBuilding { .. } => CommandPriority::CriticalSurvival,
         PlayerCommand::Fortify { enable, .. } => {
             if *enable == Some(false) {
