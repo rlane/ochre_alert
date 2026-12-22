@@ -29,6 +29,13 @@ pub struct BugReportInitialSetup {
     /// Resolved `BotProfile` IDs for AI slots (when applicable).
     #[serde(default)]
     pub bot_profiles: Vec<String>,
+    /// AI difficulty (`0=Easy` .. `3=Brutal`). Reports saved before this field existed read as Normal.
+    #[serde(default = "normal_ai_difficulty")]
+    pub ai_difficulty: u8,
+}
+
+fn normal_ai_difficulty() -> u8 {
+    1
 }
 
 impl Default for BugReportInitialSetup {
@@ -39,6 +46,7 @@ impl Default for BugReportInitialSetup {
             player_count: 2,
             team_count: 2,
             bot_profiles: Vec::new(),
+            ai_difficulty: normal_ai_difficulty(),
         }
     }
 }

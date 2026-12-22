@@ -484,7 +484,7 @@ impl ReplayReader {
             scenario_name: None,
             player_count: self.header.roster.len() as u8,
             team_count,
-            bot_profiles: Vec::new(),
+            ..BugReportInitialSetup::default()
         };
 
         Ok(BugReportBundle::new(

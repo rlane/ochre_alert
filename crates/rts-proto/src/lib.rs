@@ -1370,6 +1370,7 @@ mod tests {
                 player_count: 2,
                 team_count: 2,
                 bot_profiles: vec!["opus_med".to_string()],
+                ai_difficulty: 3,
             },
             vec![BugReportCommand {
                 tick: 12,
