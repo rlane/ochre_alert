@@ -1,0 +1,347 @@
+//! A unit's order queue: where the current order sends the unit, and what it does there.
+//!
+//! Each file holds one family of orders: a `*_goal` function that picks the destination, and the
+//! function that carries the order out on arrival.
+
+mod derricks;
+mod docking;
+mod engineers;
+mod garrison;
+
+use crate::pathfind::NavLayer;
+use crate::sim::World;
+use crate::types::{
+    wrap_angle, UnitKind, UnitOrder, BLDG_FLAG_ALIVE, FORTIFY_DIG_IN_SEC, FORTIFY_PACK_UP_SEC,
+    INFANTRY_REGEN_DELAY_SEC, INFANTRY_REGEN_HP_PER_SEC, INFANTRY_REGEN_MAX_HP_RATIO,
+    SCRAP_FLAG_SALVAGING, SIM_TICK_DT, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED,
+    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_WORKING,
+};
+use engineers::Crews;
+use std::f32::consts::FRAC_PI_2;
+
+/// Where an order sends a unit.
+#[derive(Clone, Copy)]
+enum Goal {
+    At(f32, f32),
+    /// The order needs no movement.
+    Here,
+    /// The order can't be carried out any more.
+    Cancel,
+}
+
+impl World {
+    pub(super) fn push_unit_order(&mut self, ui: usize, order: UnitOrder, shift_queue: bool) {
+        if !shift_queue {
+            let same_dock_order = match (self.units.order_queue[ui].front(), order) {
+                (
+                    Some(UnitOrder::HelipadReload { helipad_id: prev }),
+                    UnitOrder::HelipadReload { helipad_id: next },
+                ) => *prev == next,
+                (
+                    Some(UnitOrder::RepairAtBuilding { building_id: prev }),
+                    UnitOrder::RepairAtBuilding { building_id: next },
+                ) => *prev == next,
+                _ => false,
+            };
+            if !same_dock_order {
+                if (self.units.flags[ui] & UNIT_FLAG_DOCKED) != 0 {
+                    self.eject_docked_unit_by_index(ui, false);
+                }
+                if self.units.kind[ui] == UnitKind::Helicopter as u8 {
+                    self.units.reload_progress[ui] = 0.0;
+                    let uid = self.units.ids[ui];
+                    self.release_helipad_slot_for_heli(uid);
+                }
+            }
+            if self.units.kind[ui] == UnitKind::Helicopter as u8 {
+                self.units.heli_retreat_mode[ui] = u8::from(self.is_retreat_order(ui, &order));
+                if self.units.heli_retreat_mode[ui] != 0 {
+                    self.units.no_target_ticks[ui] = self.units.no_target_ticks[ui].max(12);
+                }
+            }
+            self.units.order_queue[ui].clear();
+            self.units.formation_arrived[ui] = 0;
+        }
+        self.units.order_queue[ui].push_back(order);
+        self.units.has_manual_order[ui] = 1;
+        self.units.stuck_ticks[ui] = 0;
+        self.units.osc_ticks[ui] = 0;
+        self.units.escape_ticks[ui] = 0;
+        self.units.osc_settle_ticks[ui] = 0;
+        self.units.progress_anchor_x[ui] = self.units.pos_x[ui];
+        self.units.progress_anchor_z[ui] = self.units.pos_z[ui];
+        if !shift_queue {
+            self.units.heading_hist_len[ui] = 0;
+            self.units.heading_hist_head[ui] = 0;
+        }
+        if order_requires_unfortified(&order) {
+            if self.demo_mode {
+                self.units.flags[ui] &= !UNIT_FLAG_FORTIFIED;
+            } else {
+                self.set_fortify_target(ui, false);
+            }
+        }
+    }
+
+    /// Whether `order` sends helicopter `ui` away from what it is shooting at. It then turns and
+    /// flees at full speed, instead of keeping its nose on the target and flying backwards.
+    fn is_retreat_order(&self, ui: usize, order: &UnitOrder) -> bool {
+        // A little over 90°, so that a helicopter strafing exactly sideways keeps its aim.
+        const RETREAT_ORDER_RAD: f32 = FRAC_PI_2 + 0.09;
+        let (UnitOrder::Move { x, z } | UnitOrder::FormationSlot { x, z, .. }) = *order else {
+            return false;
+        };
+        let dx = x - self.units.pos_x[ui];
+        let dz = z - self.units.pos_z[ui];
+        if dx * dx + dz * dz <= 2.25 {
+            return false;
+        }
+        let ref_aim = if self.units.no_target_ticks[ui] < 12 {
+            self.units.last_combat_aim[ui]
+        } else {
+            self.units.hull_heading[ui]
+        };
+        wrap_angle(dz.atan2(dx) - ref_aim).abs() > RETREAT_ORDER_RAD
+    }
+
+    /// Starts digging in or packing up. No-op if the unit is already in, or already heading to,
+    /// the requested state. Reversing mid-transition keeps the progress made so far, so repeated
+    /// orders never restart the timer.
+    pub(super) fn set_fortify_target(&mut self, ui: usize, enable: bool) {
+        let transitioning = (self.units.flags[ui] & UNIT_FLAG_FORTIFYING) != 0;
+        let fortified = (self.units.flags[ui] & UNIT_FLAG_FORTIFIED) != 0;
+        let heading_to_fortified = if transitioning {
+            self.units.fortify_target[ui] == 1
+        } else {
+            fortified
+        };
+        if enable == heading_to_fortified {
+            return;
+        }
+        let progress = if !transitioning {
+            f32::from(u8::from(fortified))
+        } else if heading_to_fortified {
+            (1.0 - self.units.fortify_timer[ui] / FORTIFY_DIG_IN_SEC).clamp(0.0, 1.0)
+        } else {
+            (self.units.fortify_timer[ui] / FORTIFY_PACK_UP_SEC).clamp(0.0, 1.0)
+        };
+        self.units.fortify_target[ui] = u8::from(enable);
+        self.units.fortify_timer[ui] = if enable {
+            ((1.0 - progress) * FORTIFY_DIG_IN_SEC).max(SIM_TICK_DT)
+        } else {
+            (progress * FORTIFY_PACK_UP_SEC).max(SIM_TICK_DT)
+        };
+        self.units.flags[ui] |= UNIT_FLAG_FORTIFYING;
+    }
+
+    /// Sets every unit's destination from the order at the front of its queue, and requests the
+    /// flow fields that lead there. Orders that can no longer be carried out are dropped.
+    pub(super) fn prepare_order_targets_and_flow_fields(&mut self) {
+        let mut ff_requests: Vec<(NavLayer, f32, f32)> = Vec::new();
+
+        for i in 0..self.units.len() {
+            if (self.units.flags[i] & UNIT_FLAG_ALIVE) == 0
+                || (self.units.flags[i] & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0
+            {
+                continue;
+            }
+            let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+
+            if kind == UnitKind::Engineer && self.units.order_queue[i].is_empty() {
+                self.find_work_for_idle_engineer(i);
+            }
+
+            let goal = match self.units.order_queue[i].front().copied() {
+                Some(order) => self.order_goal(i, order),
+                None => Goal::Here,
+            };
+            if let Goal::Cancel = goal {
+                self.units.order_queue[i].pop_front();
+            }
+            let Goal::At(gx, gz) = goal else {
+                self.units.target_x[i] = self.units.pos_x[i];
+                self.units.target_z[i] = self.units.pos_z[i];
+                continue;
+            };
+
+            self.units.target_x[i] = gx;
+            self.units.target_z[i] = gz;
+            let dist_sq = (gx - self.units.pos_x[i]).powi(2) + (gz - self.units.pos_z[i]).powi(2);
+            if dist_sq > 9.0 {
+                if let Some(layer) = NavLayer::for_unit(kind) {
+                    ff_requests.push((layer, gx, gz));
+                }
+            }
+        }
+
+        self.flow_fields
+            .ensure_fields(&self.terrain, &ff_requests, self.tick);
+    }
+
+    /// Where unit `i` has to go to carry out `order`.
+    fn order_goal(&mut self, i: usize, order: UnitOrder) -> Goal {
+        match order {
+            UnitOrder::Move { x, z }
+            | UnitOrder::FormationSlot { x, z, .. }
+            | UnitOrder::Build { x, z, .. } => Goal::At(x, z),
+            UnitOrder::Fortify { .. } => Goal::Here,
+            UnitOrder::AttackEntity { target_id } => self.attack_goal(target_id),
+            UnitOrder::Garrison { building_id } => self.garrison_goal(i, building_id),
+            UnitOrder::RepairOrAssist { building_id } => self.repair_building_goal(i, building_id),
+            UnitOrder::RepairUnit { unit_id } => self.repair_tank_goal(i, unit_id),
+            UnitOrder::CollectScrap { scrap_id } => self.scrap_goal(scrap_id),
+            UnitOrder::AreaCollectScrap {
+                center_x,
+                center_z,
+                radius,
+            } => self.scrap_area_goal(i, center_x, center_z, radius),
+            UnitOrder::HelipadReload { helipad_id } => self.helipad_goal(helipad_id),
+            UnitOrder::RepairAtBuilding { building_id } => self.repair_bay_goal(i, building_id),
+        }
+    }
+
+    fn attack_goal(&self, target_id: u32) -> Goal {
+        if let Some(ti) = self.units.index_of(target_id) {
+            let tf = self.units.flags[ti];
+            if (tf & UNIT_FLAG_ALIVE) != 0 && (tf & UNIT_FLAG_DOCKED) == 0 {
+                return Goal::At(self.units.pos_x[ti], self.units.pos_z[ti]);
+            }
+        } else if let Some(bi) = self.buildings.index_of(target_id) {
+            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
+                return self.building_center(bi);
+            }
+        }
+        Goal::Cancel
+    }
+
+    fn building_center(&self, bi: usize) -> Goal {
+        Goal::At(self.buildings.pos_x[bi], self.buildings.pos_z[bi])
+    }
+
+    fn dist_sq_to_building(&self, i: usize, bi: usize) -> f32 {
+        (self.buildings.pos_x[bi] - self.units.pos_x[i]).powi(2)
+            + (self.buildings.pos_z[bi] - self.units.pos_z[i]).powi(2)
+    }
+
+    /// Lets units that have reached their destination do what they were ordered to do there.
+    pub(super) fn carry_out_orders(&mut self, dt: f32) {
+        self.buildings.engineers_working.fill(0);
+        self.reset_service_bays();
+        for f in &mut self.scrap.flags {
+            *f &= !SCRAP_FLAG_SALVAGING;
+        }
+        let mut crews = Crews::new(self.buildings.len());
+
+        for i in 0..self.units.len() {
+            if (self.units.flags[i] & UNIT_FLAG_ALIVE) == 0 {
+                continue;
+            }
+            self.units.flags[i] &= !UNIT_FLAG_WORKING;
+            let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+
+            // Units inside a building are invisible, so make sure none is stuck there.
+            self.release_stale_docking(i, kind);
+            self.release_stale_garrison(i);
+            if kind == UnitKind::Infantry {
+                self.regenerate_infantry(i, dt);
+                self.step_fortify_timer(i, dt);
+            }
+
+            let Some(order) = self.units.order_queue[i].front().copied() else {
+                continue;
+            };
+            // A queued order can reach the front after the unit has dug in.
+            if order_requires_unfortified(&order) {
+                self.set_fortify_target(i, false);
+            }
+            self.carry_out_order(i, kind, order, dt, &mut crews);
+        }
+
+        self.advance_construction_and_repair(&crews, dt);
+        self.repair_tanks_in_field(&crews, dt);
+        self.step_derrick_capture(&crews, dt);
+    }
+
+    fn carry_out_order(
+        &mut self,
+        i: usize,
+        kind: UnitKind,
+        order: UnitOrder,
+        dt: f32,
+        crews: &mut Crews,
+    ) {
+        let able = match order {
+            UnitOrder::Garrison { .. } => kind == UnitKind::Infantry,
+            UnitOrder::RepairUnit { .. } => kind == UnitKind::Engineer,
+            UnitOrder::HelipadReload { .. } => kind == UnitKind::Helicopter,
+            UnitOrder::RepairAtBuilding { .. } => kind == UnitKind::Tank,
+            _ => true,
+        };
+        if !able {
+            self.units.order_queue[i].pop_front();
+            return;
+        }
+        match order {
+            UnitOrder::Fortify { enable } => {
+                if kind == UnitKind::Infantry {
+                    self.set_fortify_target(i, enable);
+                }
+                self.units.order_queue[i].pop_front();
+            }
+            UnitOrder::Garrison { building_id } => self.enter_garrison(i, building_id),
+            UnitOrder::Build { kind, x, z } => self.start_building(i, kind, x, z),
+            UnitOrder::RepairOrAssist { building_id } => {
+                self.work_on_building(i, building_id, crews);
+            }
+            UnitOrder::RepairUnit { unit_id } => self.work_on_tank(i, unit_id, crews),
+            UnitOrder::CollectScrap { scrap_id } => self.salvage_scrap(i, scrap_id, dt),
+            UnitOrder::HelipadReload { helipad_id } => self.use_helipad(i, helipad_id, dt),
+            UnitOrder::RepairAtBuilding { building_id } => {
+                self.use_repair_bay(i, building_id, dt);
+            }
+            // Movement and combat carry these out.
+            UnitOrder::Move { .. }
+            | UnitOrder::FormationSlot { .. }
+            | UnitOrder::AttackEntity { .. }
+            | UnitOrder::AreaCollectScrap { .. } => {}
+        }
+    }
+
+    /// Infantry slowly recover some of their health once they have been out of combat for a while.
+    fn regenerate_infantry(&mut self, i: usize, dt: f32) {
+        self.units.time_since_damaged[i] = (self.units.time_since_damaged[i] + dt).min(60.0);
+        let regen_cap = self.units.max_hp[i] * INFANTRY_REGEN_MAX_HP_RATIO;
+        if self.units.time_since_damaged[i] >= INFANTRY_REGEN_DELAY_SEC
+            && self.units.hp[i] > 0.0
+            && self.units.hp[i] < regen_cap
+        {
+            self.units.hp[i] = (self.units.hp[i] + INFANTRY_REGEN_HP_PER_SEC * dt).min(regen_cap);
+        }
+    }
+
+    fn step_fortify_timer(&mut self, i: usize, dt: f32) {
+        if (self.units.flags[i] & UNIT_FLAG_FORTIFYING) == 0 {
+            return;
+        }
+        self.units.fortify_timer[i] -= dt;
+        if self.units.fortify_timer[i] <= 0.0 {
+            self.units.fortify_timer[i] = 0.0;
+            self.units.flags[i] &= !UNIT_FLAG_FORTIFYING;
+            if self.units.fortify_target[i] == 1 {
+                self.units.flags[i] |= UNIT_FLAG_FORTIFIED;
+                self.counters.fortifies_completed += 1;
+            } else {
+                self.units.flags[i] &= !UNIT_FLAG_FORTIFIED;
+            }
+        }
+    }
+}
+
+/// Whether a unit must pack up its fortification to carry out `order`.
+#[inline]
+pub(super) fn order_requires_unfortified(order: &UnitOrder) -> bool {
+    matches!(
+        order,
+        UnitOrder::Move { .. } | UnitOrder::FormationSlot { .. } | UnitOrder::Garrison { .. }
+    )
+}

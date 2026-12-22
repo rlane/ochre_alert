@@ -11,11 +11,9 @@ mod barrages;
 mod combat_step;
 mod commands;
 mod demo_step;
-mod docking;
 mod economy;
 mod footprint;
 mod groups;
-mod mechanics;
 mod orders;
 mod placement;
 mod selection;
@@ -840,7 +838,7 @@ impl World {
             .rebuild(&self.units, &self.buildings, &self.scrap);
 
         // 4. Stances, Garrison, Engineer construction/repair/salvage, Helipad reload, Tank crush
-        self.step_unit_mechanics(dt);
+        self.carry_out_orders(dt);
         resolve_tank_crush(
             &mut self.units,
             &mut self.scrap,

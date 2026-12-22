@@ -663,7 +663,8 @@ impl World {
                     let pad_id = if building_id != 0 {
                         building_id
                     } else {
-                        self.find_nearest_friendly_helipad(
+                        self.find_nearest_service_building(
+                            BuildingKind::Helipad,
                             team,
                             self.units.pos_x[ui],
                             self.units.pos_z[ui],
@@ -691,7 +692,8 @@ impl World {
                     let fac_id = if building_id != 0 {
                         building_id
                     } else {
-                        self.find_nearest_friendly_factory(
+                        self.find_nearest_service_building(
+                            BuildingKind::Factory,
                             team,
                             self.units.pos_x[ui],
                             self.units.pos_z[ui],
