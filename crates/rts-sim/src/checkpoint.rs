@@ -165,6 +165,7 @@ impl World {
         cp.units.rebuild_index();
         cp.buildings.rebuild_index();
         cp.scrap.rebuild_index();
+        cp.projectiles.fill_missing_columns();
 
         Ok(World::from_checkpoint_struct(cp))
     }

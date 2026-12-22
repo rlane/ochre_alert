@@ -11,145 +11,270 @@ use crate::types::{
     UNIT_FLAG_ALIVE,
 };
 
-/// Contiguous SoA storage for all mobile units (Engineer, Infantry, Tank, Helicopter).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct UnitStore {
-    pub ids: Vec<u32>,
-    pub kind: Vec<u8>,
-    pub team: Vec<u8>,
-    pub owner: Vec<u8>,
+/// Declares a Structure-of-Arrays store: one `Vec` per column, all the same length.
+///
+/// Each column is written once, as
+///
+/// ```text
+/// pub name: Type = value_for_a_new_row;
+/// ```
+///
+/// and the macro generates the struct field, `with_capacity`, the spawn function, and removal.
+/// To add a column, add that one line. The value can use the spawn function's arguments and any
+/// `let` from its setup block.
+///
+/// Checkpoints store the columns by name, in the order written here. A column that a checkpoint
+/// may lack (`#[serde(default)]` for one added later, `#[serde(skip)]` for one never saved) must
+/// also say how to fill it after loading:
+///
+/// - `, missing = value` uses the same value for every row
+/// - `, missing_from = other_column` copies another column
+///
+/// `by_id: name` adds an entity ID to row index lookup, and needs a column called `ids`.
+macro_rules! soa_store {
+    (
+        $(#[$meta:meta])*
+        pub struct $Store:ident $(by_id: $index:ident)? {
+            $(
+                $(#[$col_meta:meta])*
+                pub $col:ident: $ty:ty = $value:expr
+                    $(, missing = $missing:expr)?
+                    $(, missing_from = $missing_from:ident)?;
+            )*
+        }
 
-    pub pos_x: Vec<f32>,
-    pub pos_y: Vec<f32>,
-    pub pos_z: Vec<f32>,
-    pub vel_x: Vec<f32>,
-    pub vel_z: Vec<f32>,
+        $(#[$spawn_meta:meta])*
+        pub fn $spawn:ident($($arg:ident: $arg_ty:ty),* $(,)?) { $($setup:tt)* }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+        pub struct $Store {
+            $( $(#[$col_meta])* pub $col: Vec<$ty>, )*
+            $( #[serde(skip)] $index: HashMap<u32, usize>, )?
+        }
 
-    pub hull_heading: Vec<f32>,
-    pub turret_heading: Vec<f32>,
+        impl $Store {
+            pub fn with_capacity(cap: usize) -> Self {
+                Self {
+                    $( $col: Vec::with_capacity(cap), )*
+                    $( $index: HashMap::with_capacity(cap), )?
+                }
+            }
 
-    pub hp: Vec<f32>,
-    pub max_hp: Vec<f32>,
-    pub flags: Vec<u32>,
-    pub rocket_count: Vec<u8>,
+            $(#[$spawn_meta])*
+            pub fn $spawn(&mut self, $($arg: $arg_ty),*) -> usize {
+                let idx = self.len();
+                $($setup)*
+                $( self.$col.push($value); )*
+                $( self.$index.insert(self.ids[idx], idx); )?
+                idx
+            }
 
-    // Navigation & Phase 0/1 orders
-    pub target_x: Vec<f32>,
-    pub target_z: Vec<f32>,
-    pub home_x: Vec<f32>,
-    pub home_z: Vec<f32>,
-    pub phase: Vec<f32>,
-    pub has_manual_order: Vec<u8>,
-    pub order_queue: Vec<VecDeque<UnitOrder>>,
+            /// Fills the columns a loaded checkpoint did not contain.
+            pub fn fill_missing_columns(&mut self) {
+                $(
+                    $(
+                        if self.$col.len() != self.len() {
+                            self.$col.resize(self.len(), $missing);
+                        }
+                    )?
+                    $(
+                        if self.$col.len() != self.len() {
+                            self.$col = self.$missing_from.clone();
+                        }
+                    )?
+                )*
+            }
 
-    // Combat, stance, stealth, garrison, engineer & helipad timers
-    pub weapon_cd: Vec<f32>,
-    pub secondary_cd: Vec<f32>,
-    /// Suppression meter (`0.0..=1.0`) built up by nearby enemy shots & ordnance.
-    #[serde(default)]
-    pub suppression: Vec<f32>,
-    /// Brief hold timer (seconds) after enemy fire before `suppression` decays.
-    #[serde(default)]
-    pub suppression_hold_sec: Vec<f32>,
-    /// Internal Tank 4-shell ready rack count (`0..=4`, initialized to `4`).
-    #[serde(default)]
-    pub ready_rack: Vec<u8>,
-    /// Idle non-firing accumulator (seconds) replenishing Tank `ready_rack` every `3.5 s`.
-    #[serde(default)]
-    pub ready_rack_refill_sec: Vec<f32>,
-    /// Seconds elapsed since this unit last took damage (Infantry passively regenerate after 10.0 s).
-    #[serde(default)]
-    pub time_since_damaged: Vec<f32>,
-    /// Consecutive seconds this unit has been stationary (`speed <= 0.25`, not fortifying).
-    /// Unfortified ground Infantry can fire Bazookas once `stationary_sec >= 3.0`.
-    #[serde(default)]
-    pub stationary_sec: Vec<f32>,
-    /// `1` after a unit has arrived at a `FormationSlot` destination (cleared on non-formation orders).
-    /// Allows stopped formation Tanks to smoothly recenter turrets to forward hull facing after 3.0 s.
-    #[serde(default)]
-    pub formation_arrived: Vec<u8>,
-    pub fortify_timer: Vec<f32>,
-    pub fortify_target: Vec<u8>, // 0 = unfortified, 1 = fortified
-    pub reveal_timer: Vec<f32>,
-    pub garrison_building_id: Vec<u32>,
-    /// Building entity ID (`Factory` or `Helipad`) this unit is currently docked inside (`0` if not docked).
-    #[serde(default)]
-    pub docked_building_id: Vec<u32>,
-    /// Last combat target aim angle in radians (used to detect Helicopter retreat `> 90°` from target).
-    #[serde(default)]
-    pub last_combat_aim: Vec<f32>,
-    /// `1` while a Helicopter is executing a retreat Move/Formation order (`> 90°` away from combat target),
-    /// releasing nose-lock so it turns forward and flees at full `10.5` speed.
-    #[serde(default)]
-    pub heli_retreat_mode: Vec<u8>,
-    pub auto_repair: Vec<u8>,
-    pub auto_reclaim: Vec<u8>,
-    pub reclaim_center_x: Vec<f32>,
-    pub reclaim_center_z: Vec<f32>,
-    pub reclaim_radius: Vec<f32>,
-    pub salvage_progress: Vec<f32>,
-    pub reload_progress: Vec<f32>,
+            fn swap_remove_row(&mut self, idx: usize) {
+                $( self.$col.swap_remove(idx); )*
+            }
 
-    // Pathing & steering telemetry / crowd-arrival tracking
-    #[serde(default)]
-    pub prev_heading_delta: Vec<f32>,
-    #[serde(default)]
-    pub heading_flip_ticks: Vec<u8>,
-    #[serde(default)]
-    pub progress_anchor_x: Vec<f32>,
-    #[serde(default)]
-    pub progress_anchor_z: Vec<f32>,
-    #[serde(default)]
-    pub stuck_ticks: Vec<u16>,
-    /// Ticks since this unit last acquired/engaged a combat target (Tanks center turret at >= 100 ticks / 5.0 s).
-    #[serde(default)]
-    pub no_target_ticks: Vec<u16>,
+            #[cfg(test)]
+            fn column_lens(&self) -> Vec<(&'static str, usize)> {
+                vec![ $( (stringify!($col), self.$col.len()), )* ]
+            }
+        }
 
-    // Transient continuous per-tick motion telemetry (not serialized into checkpoints; resettable)
-    #[serde(skip)]
-    pub motion_start_x: Vec<f32>,
-    #[serde(skip)]
-    pub motion_start_z: Vec<f32>,
-    #[serde(skip)]
-    pub motion_arc_len: Vec<f32>,
-    #[serde(skip)]
-    pub heading_hist: Vec<[f32; 10]>,
-    #[serde(skip)]
-    pub heading_hist_len: Vec<u8>,
-    #[serde(skip)]
-    pub heading_hist_head: Vec<u8>,
-    #[serde(skip)]
-    pub on_bridge: Vec<u8>,
-    #[serde(skip)]
-    pub bridge_entry_x: Vec<f32>,
-    #[serde(skip)]
-    pub bridge_entry_z: Vec<f32>,
-    /// Persistent lateral flank commitment (`+1` left, `-1` right, `0` none) when bypassing a friendly wall.
-    #[serde(default)]
-    pub wall_bypass_side: Vec<i8>,
-    /// Remaining ticks to hold `wall_bypass_side` while rounding the corner of a friendly wall.
-    #[serde(default)]
-    pub wall_bypass_ticks: Vec<u8>,
-    /// Actual post-separation displacement X/Z from the previous tick (anti-vibration reversal detector).
-    #[serde(default)]
-    pub prev_disp_x: Vec<f32>,
-    #[serde(default)]
-    pub prev_disp_z: Vec<f32>,
-    /// Accumulated tick-to-tick oscillation / pinch-cancellation counter (`0..=30`).
-    #[serde(default)]
-    pub osc_ticks: Vec<u8>,
-    /// Committed pinch-escape heading in radians when peeling cleanly out of a multi-contact corner.
-    #[serde(default)]
-    pub escape_heading: Vec<f32>,
-    /// Remaining ticks to hold `escape_heading` before re-evaluating direct pathing.
-    #[serde(default)]
-    pub escape_ticks: Vec<u8>,
-    /// Cooldown ticks to hold cleanly settled (`vel = 0`) when completely boxed in with 0 open escape paths.
-    #[serde(default)]
-    pub osc_settle_ticks: Vec<u8>,
+        $(
+            impl $Store {
+                #[inline]
+                pub fn len(&self) -> usize {
+                    self.ids.len()
+                }
 
-    #[serde(skip)]
-    id_to_index: HashMap<u32, usize>,
+                #[inline]
+                pub fn is_empty(&self) -> bool {
+                    self.ids.is_empty()
+                }
+
+                #[inline]
+                pub fn index_of(&self, entity_id: u32) -> Option<usize> {
+                    self.$index.get(&entity_id).copied()
+                }
+
+                /// Restores the ID lookup and unsaved columns after loading a checkpoint.
+                pub fn rebuild_index(&mut self) {
+                    self.$index = self.ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+                    self.fill_missing_columns();
+                }
+
+                /// Removes row `idx` by moving the last row into its place. Returns the removed ID.
+                pub fn swap_remove(&mut self, idx: usize) -> u32 {
+                    let removed_id = self.ids[idx];
+                    self.swap_remove_row(idx);
+                    self.$index.remove(&removed_id);
+                    if let Some(&moved_id) = self.ids.get(idx) {
+                        self.$index.insert(moved_id, idx);
+                    }
+                    removed_id
+                }
+            }
+        )?
+    };
+}
+
+soa_store! {
+    /// Contiguous SoA storage for all mobile units (Engineer, Infantry, Tank, Helicopter).
+    pub struct UnitStore by_id: id_to_index {
+        pub ids: u32 = spec.id;
+        pub kind: u8 = spec.kind as u8;
+        pub team: u8 = spec.team;
+        pub owner: u8 = spec.owner;
+
+        pub pos_x: f32 = spec.pos_x;
+        pub pos_y: f32 = spec.pos_y;
+        pub pos_z: f32 = spec.pos_z;
+        pub vel_x: f32 = 0.0;
+        pub vel_z: f32 = 0.0;
+
+        pub hull_heading: f32 = spec.heading;
+        pub turret_heading: f32 = spec.heading;
+
+        pub hp: f32 = max_hp;
+        pub max_hp: f32 = max_hp;
+        pub flags: u32 = UNIT_FLAG_ALIVE | spec.extra_flags;
+        pub rocket_count: u8 = spec.rocket_count;
+
+        // Navigation & Phase 0/1 orders
+        pub target_x: f32 = spec.target_x;
+        pub target_z: f32 = spec.target_z;
+        pub home_x: f32 = spec.pos_x;
+        pub home_z: f32 = spec.pos_z;
+        pub phase: f32 = spec.phase;
+        pub has_manual_order: u8 = 0;
+        pub order_queue: VecDeque<UnitOrder> = VecDeque::new();
+
+        // Combat, stance, stealth, garrison, engineer & helipad timers
+        pub weapon_cd: f32 = 0.0;
+        pub secondary_cd: f32 = 0.0;
+        /// Suppression meter (`0.0..=1.0`) built up by nearby enemy shots & ordnance.
+        #[serde(default)]
+        pub suppression: f32 = 0.0, missing = 0.0;
+        /// Brief hold timer (seconds) after enemy fire before `suppression` decays.
+        #[serde(default)]
+        pub suppression_hold_sec: f32 = 0.0, missing = 0.0;
+        /// Internal Tank 4-shell ready rack count (`0..=4`, initialized to `4`).
+        #[serde(default)]
+        pub ready_rack: u8 = TANK_READY_RACK_MAX, missing = TANK_READY_RACK_MAX;
+        /// Idle non-firing accumulator (seconds) replenishing Tank `ready_rack` every `3.5 s`.
+        #[serde(default)]
+        pub ready_rack_refill_sec: f32 = 0.0, missing = 0.0;
+        /// Seconds elapsed since this unit last took damage (Infantry passively regenerate after 10.0 s).
+        #[serde(default)]
+        pub time_since_damaged: f32 = 10.0, missing = 10.0;
+        /// Consecutive seconds this unit has been stationary (`speed <= 0.25`, not fortifying).
+        /// Unfortified ground Infantry can fire Bazookas once `stationary_sec >= 3.0`.
+        #[serde(default)]
+        pub stationary_sec: f32 = 0.0, missing = 0.0;
+        /// `1` after a unit has arrived at a `FormationSlot` destination (cleared on non-formation orders).
+        /// Allows stopped formation Tanks to smoothly recenter turrets to forward hull facing after 3.0 s.
+        #[serde(default)]
+        pub formation_arrived: u8 = 0, missing = 0;
+        pub fortify_timer: f32 = 0.0;
+        pub fortify_target: u8 = 0; // 0 = unfortified, 1 = fortified
+        pub reveal_timer: f32 = 0.0;
+        pub garrison_building_id: u32 = 0;
+        /// Building entity ID (`Factory` or `Helipad`) this unit is currently docked inside (`0` if not docked).
+        #[serde(default)]
+        pub docked_building_id: u32 = 0, missing = 0;
+        /// Last combat target aim angle in radians (used to detect Helicopter retreat `> 90°` from target).
+        #[serde(default)]
+        pub last_combat_aim: f32 = spec.heading, missing = 0.0;
+        /// `1` while a Helicopter is executing a retreat Move/Formation order (`> 90°` away from combat target),
+        /// releasing nose-lock so it turns forward and flees at full `10.5` speed.
+        #[serde(default)]
+        pub heli_retreat_mode: u8 = 0, missing = 0;
+        pub auto_repair: u8 = 0;
+        pub auto_reclaim: u8 = 0;
+        pub reclaim_center_x: f32 = spec.pos_x;
+        pub reclaim_center_z: f32 = spec.pos_z;
+        pub reclaim_radius: f32 = 24.0;
+        pub salvage_progress: f32 = 0.0;
+        pub reload_progress: f32 = 0.0;
+
+        // Pathing & steering telemetry / crowd-arrival tracking
+        #[serde(default)]
+        pub prev_heading_delta: f32 = 0.0, missing = 0.0;
+        #[serde(default)]
+        pub heading_flip_ticks: u8 = 0, missing = 0;
+        #[serde(default)]
+        pub progress_anchor_x: f32 = spec.pos_x, missing_from = pos_x;
+        #[serde(default)]
+        pub progress_anchor_z: f32 = spec.pos_z, missing_from = pos_z;
+        #[serde(default)]
+        pub stuck_ticks: u16 = 0, missing = 0;
+        /// Ticks since this unit last acquired/engaged a combat target (Tanks center turret at >= 100 ticks / 5.0 s).
+        #[serde(default)]
+        pub no_target_ticks: u16 = 100, missing = 100;
+
+        // Transient continuous per-tick motion telemetry (not serialized into checkpoints; resettable)
+        #[serde(skip)]
+        pub motion_start_x: f32 = spec.pos_x, missing_from = pos_x;
+        #[serde(skip)]
+        pub motion_start_z: f32 = spec.pos_z, missing_from = pos_z;
+        #[serde(skip)]
+        pub motion_arc_len: f32 = 0.0, missing = 0.0;
+        #[serde(skip)]
+        pub heading_hist: [f32; 10] = [0.0; 10], missing = [0.0; 10];
+        #[serde(skip)]
+        pub heading_hist_len: u8 = 0, missing = 0;
+        #[serde(skip)]
+        pub heading_hist_head: u8 = 0, missing = 0;
+        #[serde(skip)]
+        pub on_bridge: u8 = 0, missing = 0;
+        #[serde(skip)]
+        pub bridge_entry_x: f32 = spec.pos_x, missing_from = pos_x;
+        #[serde(skip)]
+        pub bridge_entry_z: f32 = spec.pos_z, missing_from = pos_z;
+        /// Persistent lateral flank commitment (`+1` left, `-1` right, `0` none) when bypassing a friendly wall.
+        #[serde(default)]
+        pub wall_bypass_side: i8 = 0, missing = 0;
+        /// Remaining ticks to hold `wall_bypass_side` while rounding the corner of a friendly wall.
+        #[serde(default)]
+        pub wall_bypass_ticks: u8 = 0, missing = 0;
+        /// Actual post-separation displacement X/Z from the previous tick (anti-vibration reversal detector).
+        #[serde(default)]
+        pub prev_disp_x: f32 = 0.0, missing = 0.0;
+        #[serde(default)]
+        pub prev_disp_z: f32 = 0.0, missing = 0.0;
+        /// Accumulated tick-to-tick oscillation / pinch-cancellation counter (`0..=30`).
+        #[serde(default)]
+        pub osc_ticks: u8 = 0, missing = 0;
+        /// Committed pinch-escape heading in radians when peeling cleanly out of a multi-contact corner.
+        #[serde(default)]
+        pub escape_heading: f32 = spec.heading, missing = 0.0;
+        /// Remaining ticks to hold `escape_heading` before re-evaluating direct pathing.
+        #[serde(default)]
+        pub escape_ticks: u8 = 0, missing = 0;
+        /// Cooldown ticks to hold cleanly settled (`vel = 0`) when completely boxed in with 0 open escape paths.
+        #[serde(default)]
+        pub osc_settle_ticks: u8 = 0, missing = 0;
+    }
+
+    pub fn spawn(spec: UnitSpawn) {
+        let max_hp = spec.kind.max_hp();
+    }
 }
 
 /// Parameters for spawning a unit into [`UnitStore`].
@@ -191,457 +316,47 @@ impl UnitStore {
         };
         (progress.clamp(0.0, 1.0) * 255.0).round() as u8
     }
-
-    pub fn with_capacity(cap: usize) -> Self {
-        Self {
-            ids: Vec::with_capacity(cap),
-            kind: Vec::with_capacity(cap),
-            team: Vec::with_capacity(cap),
-            owner: Vec::with_capacity(cap),
-            pos_x: Vec::with_capacity(cap),
-            pos_y: Vec::with_capacity(cap),
-            pos_z: Vec::with_capacity(cap),
-            vel_x: Vec::with_capacity(cap),
-            vel_z: Vec::with_capacity(cap),
-            hull_heading: Vec::with_capacity(cap),
-            turret_heading: Vec::with_capacity(cap),
-            hp: Vec::with_capacity(cap),
-            max_hp: Vec::with_capacity(cap),
-            flags: Vec::with_capacity(cap),
-            rocket_count: Vec::with_capacity(cap),
-            target_x: Vec::with_capacity(cap),
-            target_z: Vec::with_capacity(cap),
-            home_x: Vec::with_capacity(cap),
-            home_z: Vec::with_capacity(cap),
-            phase: Vec::with_capacity(cap),
-            has_manual_order: Vec::with_capacity(cap),
-            order_queue: Vec::with_capacity(cap),
-            weapon_cd: Vec::with_capacity(cap),
-            secondary_cd: Vec::with_capacity(cap),
-            suppression: Vec::with_capacity(cap),
-            suppression_hold_sec: Vec::with_capacity(cap),
-            ready_rack: Vec::with_capacity(cap),
-            ready_rack_refill_sec: Vec::with_capacity(cap),
-            time_since_damaged: Vec::with_capacity(cap),
-            stationary_sec: Vec::with_capacity(cap),
-            formation_arrived: Vec::with_capacity(cap),
-            fortify_timer: Vec::with_capacity(cap),
-            fortify_target: Vec::with_capacity(cap),
-            reveal_timer: Vec::with_capacity(cap),
-            garrison_building_id: Vec::with_capacity(cap),
-            docked_building_id: Vec::with_capacity(cap),
-            last_combat_aim: Vec::with_capacity(cap),
-            heli_retreat_mode: Vec::with_capacity(cap),
-            auto_repair: Vec::with_capacity(cap),
-            auto_reclaim: Vec::with_capacity(cap),
-            reclaim_center_x: Vec::with_capacity(cap),
-            reclaim_center_z: Vec::with_capacity(cap),
-            reclaim_radius: Vec::with_capacity(cap),
-            salvage_progress: Vec::with_capacity(cap),
-            reload_progress: Vec::with_capacity(cap),
-            prev_heading_delta: Vec::with_capacity(cap),
-            heading_flip_ticks: Vec::with_capacity(cap),
-            progress_anchor_x: Vec::with_capacity(cap),
-            progress_anchor_z: Vec::with_capacity(cap),
-            stuck_ticks: Vec::with_capacity(cap),
-            no_target_ticks: Vec::with_capacity(cap),
-            motion_start_x: Vec::with_capacity(cap),
-            motion_start_z: Vec::with_capacity(cap),
-            motion_arc_len: Vec::with_capacity(cap),
-            heading_hist: Vec::with_capacity(cap),
-            heading_hist_len: Vec::with_capacity(cap),
-            heading_hist_head: Vec::with_capacity(cap),
-            on_bridge: Vec::with_capacity(cap),
-            bridge_entry_x: Vec::with_capacity(cap),
-            bridge_entry_z: Vec::with_capacity(cap),
-            wall_bypass_side: Vec::with_capacity(cap),
-            wall_bypass_ticks: Vec::with_capacity(cap),
-            prev_disp_x: Vec::with_capacity(cap),
-            prev_disp_z: Vec::with_capacity(cap),
-            osc_ticks: Vec::with_capacity(cap),
-            escape_heading: Vec::with_capacity(cap),
-            escape_ticks: Vec::with_capacity(cap),
-            osc_settle_ticks: Vec::with_capacity(cap),
-            id_to_index: HashMap::with_capacity(cap),
-        }
-    }
-
-    pub fn rebuild_index(&mut self) {
-        self.id_to_index.clear();
-        self.id_to_index.reserve(self.ids.len());
-        for (idx, &id) in self.ids.iter().enumerate() {
-            self.id_to_index.insert(id, idx);
-        }
-        let n = self.ids.len();
-        if self.suppression.len() != n {
-            self.suppression.resize(n, 0.0);
-        }
-        if self.suppression_hold_sec.len() != n {
-            self.suppression_hold_sec.resize(n, 0.0);
-        }
-        if self.ready_rack.len() != n {
-            self.ready_rack.resize(n, TANK_READY_RACK_MAX);
-        }
-        if self.ready_rack_refill_sec.len() != n {
-            self.ready_rack_refill_sec.resize(n, 0.0);
-        }
-        if self.time_since_damaged.len() != n {
-            self.time_since_damaged.resize(n, 10.0);
-        }
-        if self.stationary_sec.len() != n {
-            self.stationary_sec.resize(n, 0.0);
-        }
-        if self.formation_arrived.len() != n {
-            self.formation_arrived.resize(n, 0);
-        }
-        if self.docked_building_id.len() != n {
-            self.docked_building_id.resize(n, 0);
-        }
-        if self.last_combat_aim.len() != n {
-            self.last_combat_aim.resize(n, 0.0);
-        }
-        if self.heli_retreat_mode.len() != n {
-            self.heli_retreat_mode.resize(n, 0);
-        }
-        if self.prev_heading_delta.len() != n {
-            self.prev_heading_delta.resize(n, 0.0);
-        }
-        if self.heading_flip_ticks.len() != n {
-            self.heading_flip_ticks.resize(n, 0);
-        }
-        if self.progress_anchor_x.len() != n {
-            self.progress_anchor_x = self.pos_x.clone();
-        }
-        if self.progress_anchor_z.len() != n {
-            self.progress_anchor_z = self.pos_z.clone();
-        }
-        if self.stuck_ticks.len() != n {
-            self.stuck_ticks.resize(n, 0);
-        }
-        if self.no_target_ticks.len() != n {
-            self.no_target_ticks.resize(n, 100);
-        }
-        if self.motion_start_x.len() != n {
-            self.motion_start_x = self.pos_x.clone();
-        }
-        if self.motion_start_z.len() != n {
-            self.motion_start_z = self.pos_z.clone();
-        }
-        if self.motion_arc_len.len() != n {
-            self.motion_arc_len.resize(n, 0.0);
-        }
-        if self.heading_hist.len() != n {
-            self.heading_hist.resize(n, [0.0; 10]);
-        }
-        if self.heading_hist_len.len() != n {
-            self.heading_hist_len.resize(n, 0);
-        }
-        if self.heading_hist_head.len() != n {
-            self.heading_hist_head.resize(n, 0);
-        }
-        if self.on_bridge.len() != n {
-            self.on_bridge.resize(n, 0);
-        }
-        if self.bridge_entry_x.len() != n {
-            self.bridge_entry_x = self.pos_x.clone();
-        }
-        if self.bridge_entry_z.len() != n {
-            self.bridge_entry_z = self.pos_z.clone();
-        }
-        if self.wall_bypass_side.len() != n {
-            self.wall_bypass_side.resize(n, 0);
-        }
-        if self.wall_bypass_ticks.len() != n {
-            self.wall_bypass_ticks.resize(n, 0);
-        }
-        if self.prev_disp_x.len() != n {
-            self.prev_disp_x.resize(n, 0.0);
-        }
-        if self.prev_disp_z.len() != n {
-            self.prev_disp_z.resize(n, 0.0);
-        }
-        if self.osc_ticks.len() != n {
-            self.osc_ticks.resize(n, 0);
-        }
-        if self.escape_heading.len() != n {
-            self.escape_heading.resize(n, 0.0);
-        }
-        if self.escape_ticks.len() != n {
-            self.escape_ticks.resize(n, 0);
-        }
-        if self.osc_settle_ticks.len() != n {
-            self.osc_settle_ticks.resize(n, 0);
-        }
-    }
-
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.ids.len()
-    }
-
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
-    }
-
-    #[inline]
-    pub fn index_of(&self, entity_id: u32) -> Option<usize> {
-        self.id_to_index.get(&entity_id).copied()
-    }
-
-    pub fn spawn(&mut self, spec: UnitSpawn) -> usize {
-        let idx = self.ids.len();
-        let max_hp = spec.kind.max_hp();
-        self.ids.push(spec.id);
-        self.kind.push(spec.kind as u8);
-        self.team.push(spec.team);
-        self.owner.push(spec.owner);
-        self.pos_x.push(spec.pos_x);
-        self.pos_y.push(spec.pos_y);
-        self.pos_z.push(spec.pos_z);
-        self.vel_x.push(0.0);
-        self.vel_z.push(0.0);
-        self.hull_heading.push(spec.heading);
-        self.turret_heading.push(spec.heading);
-        self.hp.push(max_hp);
-        self.max_hp.push(max_hp);
-        self.flags.push(UNIT_FLAG_ALIVE | spec.extra_flags);
-        self.rocket_count.push(spec.rocket_count);
-        self.target_x.push(spec.target_x);
-        self.target_z.push(spec.target_z);
-        self.home_x.push(spec.pos_x);
-        self.home_z.push(spec.pos_z);
-        self.phase.push(spec.phase);
-        self.has_manual_order.push(0);
-        self.order_queue.push(VecDeque::new());
-        self.weapon_cd.push(0.0);
-        self.secondary_cd.push(0.0);
-        self.suppression.push(0.0);
-        self.suppression_hold_sec.push(0.0);
-        self.ready_rack.push(TANK_READY_RACK_MAX);
-        self.ready_rack_refill_sec.push(0.0);
-        self.time_since_damaged.push(10.0);
-        self.stationary_sec.push(0.0);
-        self.formation_arrived.push(0);
-        self.fortify_timer.push(0.0);
-        self.fortify_target.push(0);
-        self.reveal_timer.push(0.0);
-        self.garrison_building_id.push(0);
-        self.docked_building_id.push(0);
-        self.last_combat_aim.push(spec.heading);
-        self.heli_retreat_mode.push(0);
-        self.auto_repair.push(0);
-        self.auto_reclaim.push(0);
-        self.reclaim_center_x.push(spec.pos_x);
-        self.reclaim_center_z.push(spec.pos_z);
-        self.reclaim_radius.push(24.0);
-        self.salvage_progress.push(0.0);
-        self.reload_progress.push(0.0);
-        self.prev_heading_delta.push(0.0);
-        self.heading_flip_ticks.push(0);
-        self.progress_anchor_x.push(spec.pos_x);
-        self.progress_anchor_z.push(spec.pos_z);
-        self.stuck_ticks.push(0);
-        self.no_target_ticks.push(100);
-        self.motion_start_x.push(spec.pos_x);
-        self.motion_start_z.push(spec.pos_z);
-        self.motion_arc_len.push(0.0);
-        self.heading_hist.push([0.0; 10]);
-        self.heading_hist_len.push(0);
-        self.heading_hist_head.push(0);
-        self.on_bridge.push(0);
-        self.bridge_entry_x.push(spec.pos_x);
-        self.bridge_entry_z.push(spec.pos_z);
-        self.wall_bypass_side.push(0);
-        self.wall_bypass_ticks.push(0);
-        self.prev_disp_x.push(0.0);
-        self.prev_disp_z.push(0.0);
-        self.osc_ticks.push(0);
-        self.escape_heading.push(spec.heading);
-        self.escape_ticks.push(0);
-        self.osc_settle_ticks.push(0);
-        self.id_to_index.insert(spec.id, idx);
-        idx
-    }
-
-    pub fn swap_remove(&mut self, idx: usize) -> u32 {
-        let removed_id = self.ids.swap_remove(idx);
-        self.id_to_index.remove(&removed_id);
-        self.kind.swap_remove(idx);
-        self.team.swap_remove(idx);
-        self.owner.swap_remove(idx);
-        self.pos_x.swap_remove(idx);
-        self.pos_y.swap_remove(idx);
-        self.pos_z.swap_remove(idx);
-        self.vel_x.swap_remove(idx);
-        self.vel_z.swap_remove(idx);
-        self.hull_heading.swap_remove(idx);
-        self.turret_heading.swap_remove(idx);
-        self.hp.swap_remove(idx);
-        self.max_hp.swap_remove(idx);
-        self.flags.swap_remove(idx);
-        self.rocket_count.swap_remove(idx);
-        self.target_x.swap_remove(idx);
-        self.target_z.swap_remove(idx);
-        self.home_x.swap_remove(idx);
-        self.home_z.swap_remove(idx);
-        self.phase.swap_remove(idx);
-        self.has_manual_order.swap_remove(idx);
-        self.order_queue.swap_remove(idx);
-        self.weapon_cd.swap_remove(idx);
-        self.secondary_cd.swap_remove(idx);
-        self.suppression.swap_remove(idx);
-        self.suppression_hold_sec.swap_remove(idx);
-        self.ready_rack.swap_remove(idx);
-        self.ready_rack_refill_sec.swap_remove(idx);
-        self.time_since_damaged.swap_remove(idx);
-        self.stationary_sec.swap_remove(idx);
-        self.formation_arrived.swap_remove(idx);
-        self.fortify_timer.swap_remove(idx);
-        self.fortify_target.swap_remove(idx);
-        self.reveal_timer.swap_remove(idx);
-        self.garrison_building_id.swap_remove(idx);
-        self.docked_building_id.swap_remove(idx);
-        self.last_combat_aim.swap_remove(idx);
-        self.heli_retreat_mode.swap_remove(idx);
-        self.auto_repair.swap_remove(idx);
-        self.auto_reclaim.swap_remove(idx);
-        self.reclaim_center_x.swap_remove(idx);
-        self.reclaim_center_z.swap_remove(idx);
-        self.reclaim_radius.swap_remove(idx);
-        self.salvage_progress.swap_remove(idx);
-        self.reload_progress.swap_remove(idx);
-        self.prev_heading_delta.swap_remove(idx);
-        self.heading_flip_ticks.swap_remove(idx);
-        self.progress_anchor_x.swap_remove(idx);
-        self.progress_anchor_z.swap_remove(idx);
-        self.stuck_ticks.swap_remove(idx);
-        self.no_target_ticks.swap_remove(idx);
-        self.motion_start_x.swap_remove(idx);
-        self.motion_start_z.swap_remove(idx);
-        self.motion_arc_len.swap_remove(idx);
-        self.heading_hist.swap_remove(idx);
-        self.heading_hist_len.swap_remove(idx);
-        self.heading_hist_head.swap_remove(idx);
-        self.on_bridge.swap_remove(idx);
-        self.bridge_entry_x.swap_remove(idx);
-        self.bridge_entry_z.swap_remove(idx);
-        self.wall_bypass_side.swap_remove(idx);
-        self.wall_bypass_ticks.swap_remove(idx);
-        self.prev_disp_x.swap_remove(idx);
-        self.prev_disp_z.swap_remove(idx);
-        self.osc_ticks.swap_remove(idx);
-        self.escape_heading.swap_remove(idx);
-        self.escape_ticks.swap_remove(idx);
-        self.osc_settle_ticks.swap_remove(idx);
-
-        if idx < self.ids.len() {
-            let moved_id = self.ids[idx];
-            self.id_to_index.insert(moved_id, idx);
-        }
-        removed_id
-    }
 }
 
-/// Contiguous SoA storage for production structures and destructible civilian buildings.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct BuildingStore {
-    pub ids: Vec<u32>,
-    pub kind: Vec<u8>,
-    pub team: Vec<u8>,
-    pub owner: Vec<u8>,
-    pub pos_x: Vec<f32>,
-    pub pos_y: Vec<f32>,
-    pub pos_z: Vec<f32>,
-    pub hp: Vec<f32>,
-    pub max_hp: Vec<f32>,
-    pub build_progress: Vec<f32>,
-    pub garrison_count: Vec<u8>,
-    pub flags: Vec<u16>,
-    pub footprint_x: Vec<u8>,
-    pub footprint_z: Vec<u8>,
-    pub queue: Vec<ProductionQueue>,
-    pub garrison_units: Vec<Vec<u32>>,
-    pub reloading_heli_id: Vec<u32>,
-    pub engineers_working: Vec<u8>,
-    /// Team currently channeling capture on an `OilDerrick` (`NEUTRAL_ID` = 255 = none).
-    #[serde(default)]
-    pub capture_team: Vec<u8>,
-    /// Normalized capture progress (`0.0..=1.0`) for `capture_team` on an `OilDerrick`.
-    #[serde(default)]
-    pub capture_progress: Vec<f32>,
-    /// Ticks remaining before abandoned capture progress begins decaying back to `0.0`.
-    #[serde(default)]
-    pub capture_hold_ticks: Vec<u16>,
-
-    #[serde(skip)]
-    id_to_index: HashMap<u32, usize>,
-}
-
-impl BuildingStore {
-    pub fn with_capacity(cap: usize) -> Self {
-        Self {
-            ids: Vec::with_capacity(cap),
-            kind: Vec::with_capacity(cap),
-            team: Vec::with_capacity(cap),
-            owner: Vec::with_capacity(cap),
-            pos_x: Vec::with_capacity(cap),
-            pos_y: Vec::with_capacity(cap),
-            pos_z: Vec::with_capacity(cap),
-            hp: Vec::with_capacity(cap),
-            max_hp: Vec::with_capacity(cap),
-            build_progress: Vec::with_capacity(cap),
-            garrison_count: Vec::with_capacity(cap),
-            flags: Vec::with_capacity(cap),
-            footprint_x: Vec::with_capacity(cap),
-            footprint_z: Vec::with_capacity(cap),
-            queue: Vec::with_capacity(cap),
-            garrison_units: Vec::with_capacity(cap),
-            reloading_heli_id: Vec::with_capacity(cap),
-            engineers_working: Vec::with_capacity(cap),
-            capture_team: Vec::with_capacity(cap),
-            capture_progress: Vec::with_capacity(cap),
-            capture_hold_ticks: Vec::with_capacity(cap),
-            id_to_index: HashMap::with_capacity(cap),
-        }
-    }
-
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.ids.len()
-    }
-
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
-    }
-
-    #[inline]
-    pub fn index_of(&self, entity_id: u32) -> Option<usize> {
-        self.id_to_index.get(&entity_id).copied()
-    }
-
-    pub fn rebuild_index(&mut self) {
-        self.id_to_index.clear();
-        self.id_to_index.reserve(self.ids.len());
-        for (idx, &id) in self.ids.iter().enumerate() {
-            self.id_to_index.insert(id, idx);
-        }
-        let n = self.ids.len();
-        if self.capture_team.len() < n {
-            self.capture_team.resize(n, crate::types::NEUTRAL_ID);
-        }
-        if self.capture_progress.len() < n {
-            self.capture_progress.resize(n, 0.0);
-        }
-        if self.capture_hold_ticks.len() < n {
-            self.capture_hold_ticks.resize(n, 0);
-        }
+soa_store! {
+    /// Contiguous SoA storage for production structures and destructible civilian buildings.
+    pub struct BuildingStore by_id: id_to_index {
+        pub ids: u32 = id;
+        pub kind: u8 = kind as u8;
+        pub team: u8 = team;
+        pub owner: u8 = owner;
+        pub pos_x: f32 = pos_x;
+        pub pos_y: f32 = pos_y;
+        pub pos_z: f32 = pos_z;
+        pub hp: f32 = max_hp * clamped_progress.clamp(0.05, 1.0);
+        pub max_hp: f32 = max_hp;
+        pub build_progress: f32 = clamped_progress;
+        pub garrison_count: u8 = 0;
+        pub flags: u16 = flags;
+        pub footprint_x: u8 = fx;
+        pub footprint_z: u8 = fz;
+        pub queue: ProductionQueue = ProductionQueue {
+            items: Vec::new(),
+            progress_sec: 0.0,
+            rally_x: default_rally_x,
+            rally_z: pos_z,
+        };
+        pub garrison_units: Vec<u32> = Vec::new();
+        pub reloading_heli_id: u32 = 0;
+        pub engineers_working: u8 = 0;
+        /// Team currently channeling capture on an `OilDerrick` (`NEUTRAL_ID` = 255 = none).
+        #[serde(default)]
+        pub capture_team: u8 = crate::types::NEUTRAL_ID, missing = crate::types::NEUTRAL_ID;
+        /// Normalized capture progress (`0.0..=1.0`) for `capture_team` on an `OilDerrick`.
+        #[serde(default)]
+        pub capture_progress: f32 = 0.0, missing = 0.0;
+        /// Ticks remaining before abandoned capture progress begins decaying back to `0.0`.
+        #[serde(default)]
+        pub capture_hold_ticks: u16 = 0, missing = 0;
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn spawn(
-        &mut self,
         id: u32,
         kind: BuildingKind,
         team: u8,
@@ -651,8 +366,7 @@ impl BuildingStore {
         pos_z: f32,
         build_progress: f32,
         extra_flags: u16,
-    ) -> usize {
-        let idx = self.ids.len();
+    ) {
         let max_hp = kind.max_hp();
         let (fx, fz) = kind.footprint();
         let clamped_progress = build_progress.clamp(0.0, 1.0);
@@ -660,193 +374,64 @@ impl BuildingStore {
         if clamped_progress < 1.0 {
             flags |= BLDG_FLAG_UNDER_CONSTRUCTION;
         }
-        self.ids.push(id);
-        self.kind.push(kind as u8);
-        self.team.push(team);
-        self.owner.push(owner);
-        self.pos_x.push(pos_x);
-        self.pos_y.push(pos_y);
-        self.pos_z.push(pos_z);
-        self.hp.push(max_hp * clamped_progress.clamp(0.05, 1.0));
-        self.max_hp.push(max_hp);
-        self.build_progress.push(clamped_progress);
-        self.garrison_count.push(0);
-        self.flags.push(flags);
-        self.footprint_x.push(fx);
-        self.footprint_z.push(fz);
         let door_dir = if team == 1 { -1.0_f32 } else { 1.0_f32 };
         let default_rally_x = match kind {
             BuildingKind::Barracks => pos_x + door_dir * 3.6,
             BuildingKind::Factory => pos_x + door_dir * 5.0,
             _ => pos_x + door_dir * ((fx as f32) * 0.5 + 1.8),
         };
-        self.queue.push(ProductionQueue {
-            items: Vec::new(),
-            progress_sec: 0.0,
-            rally_x: default_rally_x,
-            rally_z: pos_z,
-        });
-        self.garrison_units.push(Vec::new());
-        self.reloading_heli_id.push(0);
-        self.engineers_working.push(0);
-        self.capture_team.push(crate::types::NEUTRAL_ID);
-        self.capture_progress.push(0.0);
-        self.capture_hold_ticks.push(0);
-        self.id_to_index.insert(id, idx);
-        idx
-    }
-
-    pub fn swap_remove(&mut self, idx: usize) -> u32 {
-        let removed_id = self.ids.swap_remove(idx);
-        self.id_to_index.remove(&removed_id);
-        self.kind.swap_remove(idx);
-        self.team.swap_remove(idx);
-        self.owner.swap_remove(idx);
-        self.pos_x.swap_remove(idx);
-        self.pos_y.swap_remove(idx);
-        self.pos_z.swap_remove(idx);
-        self.hp.swap_remove(idx);
-        self.max_hp.swap_remove(idx);
-        self.build_progress.swap_remove(idx);
-        self.garrison_count.swap_remove(idx);
-        self.flags.swap_remove(idx);
-        self.footprint_x.swap_remove(idx);
-        self.footprint_z.swap_remove(idx);
-        self.queue.swap_remove(idx);
-        self.garrison_units.swap_remove(idx);
-        self.reloading_heli_id.swap_remove(idx);
-        self.engineers_working.swap_remove(idx);
-        self.capture_team.swap_remove(idx);
-        self.capture_progress.swap_remove(idx);
-        self.capture_hold_ticks.swap_remove(idx);
-
-        if idx < self.ids.len() {
-            let moved_id = self.ids[idx];
-            self.id_to_index.insert(moved_id, idx);
-        }
-        removed_id
     }
 }
 
-/// Contiguous SoA storage for salvageable battlefield scrap piles (50% unit wreckage).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ScrapStore {
-    pub ids: Vec<u32>,
-    pub pos_x: Vec<f32>,
-    pub pos_y: Vec<f32>,
-    pub pos_z: Vec<f32>,
-    pub rotation: Vec<f32>,
-    pub credit_value: Vec<u16>,
-    pub source_kind: Vec<u8>,
-    pub flags: Vec<u8>,
-
-    #[serde(skip)]
-    id_to_index: HashMap<u32, usize>,
-}
-
-impl ScrapStore {
-    pub fn with_capacity(cap: usize) -> Self {
-        Self {
-            ids: Vec::with_capacity(cap),
-            pos_x: Vec::with_capacity(cap),
-            pos_y: Vec::with_capacity(cap),
-            pos_z: Vec::with_capacity(cap),
-            rotation: Vec::with_capacity(cap),
-            credit_value: Vec::with_capacity(cap),
-            source_kind: Vec::with_capacity(cap),
-            flags: Vec::with_capacity(cap),
-            id_to_index: HashMap::with_capacity(cap),
-        }
+soa_store! {
+    /// Contiguous SoA storage for salvageable battlefield scrap piles (50% unit wreckage).
+    pub struct ScrapStore by_id: id_to_index {
+        pub ids: u32 = id;
+        pub pos_x: f32 = pos_x;
+        pub pos_y: f32 = pos_y;
+        pub pos_z: f32 = pos_z;
+        pub rotation: f32 = rotation;
+        pub credit_value: u16 = source_kind.scrap_value();
+        pub source_kind: u8 = source_kind as u8;
+        pub flags: u8 = SCRAP_FLAG_ACTIVE;
     }
 
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.ids.len()
-    }
-
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
-    }
-
-    #[inline]
-    pub fn index_of(&self, entity_id: u32) -> Option<usize> {
-        self.id_to_index.get(&entity_id).copied()
-    }
-
-    pub fn rebuild_index(&mut self) {
-        self.id_to_index.clear();
-        self.id_to_index.reserve(self.ids.len());
-        for (idx, &id) in self.ids.iter().enumerate() {
-            self.id_to_index.insert(id, idx);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub fn spawn(
-        &mut self,
         id: u32,
         pos_x: f32,
         pos_y: f32,
         pos_z: f32,
         rotation: f32,
         source_kind: UnitKind,
-    ) -> usize {
-        let idx = self.ids.len();
-        self.ids.push(id);
-        self.pos_x.push(pos_x);
-        self.pos_y.push(pos_y);
-        self.pos_z.push(pos_z);
-        self.rotation.push(rotation);
-        self.credit_value.push(source_kind.scrap_value());
-        self.source_kind.push(source_kind as u8);
-        self.flags.push(SCRAP_FLAG_ACTIVE);
-        self.id_to_index.insert(id, idx);
-        idx
-    }
-
-    pub fn swap_remove(&mut self, idx: usize) -> u32 {
-        let removed_id = self.ids.swap_remove(idx);
-        self.id_to_index.remove(&removed_id);
-        self.pos_x.swap_remove(idx);
-        self.pos_y.swap_remove(idx);
-        self.pos_z.swap_remove(idx);
-        self.rotation.swap_remove(idx);
-        self.credit_value.swap_remove(idx);
-        self.source_kind.swap_remove(idx);
-        self.flags.swap_remove(idx);
-
-        if idx < self.ids.len() {
-            let moved_id = self.ids[idx];
-            self.id_to_index.insert(moved_id, idx);
-        }
-        removed_id
-    }
+    ) {}
 }
 
-/// Contiguous SoA storage for active physical ordnance and short-lived tracers.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ProjectileStore {
-    pub pos_x: Vec<f32>,
-    pub pos_y: Vec<f32>,
-    pub pos_z: Vec<f32>,
-    pub prev_x: Vec<f32>,
-    pub prev_y: Vec<f32>,
-    pub prev_z: Vec<f32>,
-    pub vel_x: Vec<f32>,
-    pub vel_y: Vec<f32>,
-    pub vel_z: Vec<f32>,
-    pub kind: Vec<u8>,
-    pub team: Vec<u8>,
-    pub owner: Vec<u8>,
-    pub source_id: Vec<u32>,
-    pub damage: Vec<f32>,
-    pub splash_radius: Vec<f32>,
-    pub siege_mult: Vec<f32>,
-    pub hits_air: Vec<u8>,
-    pub flags: Vec<u16>,
-    pub age_sec: Vec<f32>,
-    pub max_age_sec: Vec<f32>,
+soa_store! {
+    /// Contiguous SoA storage for active physical ordnance and short-lived tracers.
+    pub struct ProjectileStore {
+        pub pos_x: f32 = s.x;
+        pub pos_y: f32 = s.y;
+        pub pos_z: f32 = s.z;
+        pub prev_x: f32 = s.x;
+        pub prev_y: f32 = s.y;
+        pub prev_z: f32 = s.z;
+        pub vel_x: f32 = s.vx;
+        pub vel_y: f32 = s.vy;
+        pub vel_z: f32 = s.vz;
+        pub kind: u8 = s.kind as u8;
+        pub team: u8 = s.team;
+        pub owner: u8 = s.owner;
+        pub source_id: u32 = s.source_id;
+        pub damage: f32 = s.damage;
+        pub splash_radius: f32 = s.splash_radius;
+        pub siege_mult: f32 = s.siege_mult;
+        pub hits_air: u8 = if s.hits_air { 1 } else { 0 };
+        pub flags: u16 = PROJ_FLAG_ACTIVE;
+        pub age_sec: f32 = 0.0;
+        pub max_age_sec: f32 = s.max_age_sec;
+    }
+
+    pub fn spawn_ordnance(s: ProjectileSpawn) {}
 }
 
 /// Full specification for spawning physical ordnance.
@@ -870,31 +455,6 @@ pub struct ProjectileSpawn {
 }
 
 impl ProjectileStore {
-    pub fn with_capacity(cap: usize) -> Self {
-        Self {
-            pos_x: Vec::with_capacity(cap),
-            pos_y: Vec::with_capacity(cap),
-            pos_z: Vec::with_capacity(cap),
-            prev_x: Vec::with_capacity(cap),
-            prev_y: Vec::with_capacity(cap),
-            prev_z: Vec::with_capacity(cap),
-            vel_x: Vec::with_capacity(cap),
-            vel_y: Vec::with_capacity(cap),
-            vel_z: Vec::with_capacity(cap),
-            kind: Vec::with_capacity(cap),
-            team: Vec::with_capacity(cap),
-            owner: Vec::with_capacity(cap),
-            source_id: Vec::with_capacity(cap),
-            damage: Vec::with_capacity(cap),
-            splash_radius: Vec::with_capacity(cap),
-            siege_mult: Vec::with_capacity(cap),
-            hits_air: Vec::with_capacity(cap),
-            flags: Vec::with_capacity(cap),
-            age_sec: Vec::with_capacity(cap),
-            max_age_sec: Vec::with_capacity(cap),
-        }
-    }
-
     #[inline]
     pub fn len(&self) -> usize {
         self.pos_x.len()
@@ -938,49 +498,121 @@ impl ProjectileStore {
         });
     }
 
-    pub fn spawn_ordnance(&mut self, s: ProjectileSpawn) {
-        self.pos_x.push(s.x);
-        self.pos_y.push(s.y);
-        self.pos_z.push(s.z);
-        self.prev_x.push(s.x);
-        self.prev_y.push(s.y);
-        self.prev_z.push(s.z);
-        self.vel_x.push(s.vx);
-        self.vel_y.push(s.vy);
-        self.vel_z.push(s.vz);
-        self.kind.push(s.kind as u8);
-        self.team.push(s.team);
-        self.owner.push(s.owner);
-        self.source_id.push(s.source_id);
-        self.damage.push(s.damage);
-        self.splash_radius.push(s.splash_radius);
-        self.siege_mult.push(s.siege_mult);
-        self.hits_air.push(if s.hits_air { 1 } else { 0 });
-        self.flags.push(PROJ_FLAG_ACTIVE);
-        self.age_sec.push(0.0);
-        self.max_age_sec.push(s.max_age_sec);
+    /// Removes row `idx` by moving the last row into its place.
+    pub fn swap_remove(&mut self, idx: usize) {
+        self.swap_remove_row(idx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn units() -> UnitStore {
+        let mut store = UnitStore::default();
+        for id in [10, 11, 12] {
+            store.spawn(UnitSpawn {
+                id,
+                kind: UnitKind::Tank,
+                team: 0,
+                owner: 0,
+                pos_x: id as f32,
+                pos_y: 0.0,
+                pos_z: -(id as f32),
+                heading: 0.5,
+                target_x: 0.0,
+                target_z: 0.0,
+                rocket_count: 0,
+                extra_flags: 0,
+                phase: 0.0,
+            });
+        }
+        store
     }
 
-    pub fn swap_remove(&mut self, idx: usize) {
-        self.pos_x.swap_remove(idx);
-        self.pos_y.swap_remove(idx);
-        self.pos_z.swap_remove(idx);
-        self.prev_x.swap_remove(idx);
-        self.prev_y.swap_remove(idx);
-        self.prev_z.swap_remove(idx);
-        self.vel_x.swap_remove(idx);
-        self.vel_y.swap_remove(idx);
-        self.vel_z.swap_remove(idx);
-        self.kind.swap_remove(idx);
-        self.team.swap_remove(idx);
-        self.owner.swap_remove(idx);
-        self.source_id.swap_remove(idx);
-        self.damage.swap_remove(idx);
-        self.splash_radius.swap_remove(idx);
-        self.siege_mult.swap_remove(idx);
-        self.hits_air.swap_remove(idx);
-        self.flags.swap_remove(idx);
-        self.age_sec.swap_remove(idx);
-        self.max_age_sec.swap_remove(idx);
+    fn buildings() -> BuildingStore {
+        let mut store = BuildingStore::default();
+        for id in [10, 11, 12] {
+            store.spawn(id, BuildingKind::Factory, 0, 0, id as f32, 0.0, 0.0, 1.0, 0);
+        }
+        store
+    }
+
+    fn scrap() -> ScrapStore {
+        let mut store = ScrapStore::default();
+        for id in [10, 11, 12] {
+            store.spawn(id, id as f32, 0.0, 0.0, 0.0, UnitKind::Tank);
+        }
+        store
+    }
+
+    fn projectiles() -> ProjectileStore {
+        let mut store = ProjectileStore::default();
+        for i in 0..3 {
+            let x = i as f32;
+            store.spawn(
+                x,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                ProjectileKind::RifleTracer,
+                0,
+                1.0,
+            );
+        }
+        store
+    }
+
+    fn assert_lens(lens: Vec<(&'static str, usize)>, expected: usize) {
+        for (name, len) in lens {
+            assert_eq!(len, expected, "column `{name}` has the wrong length");
+        }
+    }
+
+    #[test]
+    fn swap_remove_keeps_ids_pointing_at_their_rows() {
+        let mut store = units();
+        assert_eq!(store.swap_remove(0), 10);
+        assert_lens(store.column_lens(), 2);
+        assert_eq!(store.index_of(10), None);
+        assert_eq!(store.index_of(12), Some(0));
+        assert_eq!(store.pos_x[0], 12.0);
+
+        // Removing the last row moves nothing.
+        assert_eq!(store.swap_remove(1), 11);
+        assert_eq!(store.index_of(11), None);
+        assert_eq!(store.index_of(12), Some(0));
+    }
+
+    /// Loads each store from JSON with one column removed at a time. A checkpoint that is
+    /// accepted must end up with every column filled; this fails for a `#[serde(default)]` or
+    /// `#[serde(skip)]` column declared without `missing` or `missing_from`.
+    macro_rules! check_missing_columns {
+        ($store:expr, $Store:ty) => {{
+            let full = serde_json::to_value($store).unwrap();
+            let names: Vec<String> = full.as_object().unwrap().keys().cloned().collect();
+            for name in std::iter::once(None).chain(names.iter().map(Some)) {
+                let mut json = full.clone();
+                if let Some(name) = name {
+                    json.as_object_mut().unwrap().remove(name);
+                }
+                if let Ok(mut store) = serde_json::from_value::<$Store>(json) {
+                    store.fill_missing_columns();
+                    assert_lens(store.column_lens(), 3);
+                } else {
+                    assert!(name.is_some(), "a complete store did not load");
+                }
+            }
+        }};
+    }
+
+    #[test]
+    fn loading_fills_every_column_a_checkpoint_may_lack() {
+        check_missing_columns!(units(), UnitStore);
+        check_missing_columns!(buildings(), BuildingStore);
+        check_missing_columns!(scrap(), ScrapStore);
+        check_missing_columns!(projectiles(), ProjectileStore);
     }
 }
