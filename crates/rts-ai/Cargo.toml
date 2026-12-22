@@ -26,3 +26,6 @@ hof_anchors = []
 rts-sim = { path = "../rts-sim", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+rts-testkit = { path = "../rts-testkit" }

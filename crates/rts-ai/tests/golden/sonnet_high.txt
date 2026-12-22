@@ -1,0 +1,36 @@
+seed 7 Hard
+tick 250 orders=2,2 digest=c535d7c3d5e96647,3b363862f2f57d50
+tick 500 orders=4,4 digest=97158b8dc58b4843,4f74f437b6463dc3
+tick 750 orders=7,7 digest=674e1cba4e3071b7,ddc0136284fe5fac
+tick 1000 orders=14,14 digest=35d59b223654a0e5,a80d171d79983b71
+tick 1250 orders=25,25 digest=5fc6dfa5ed51e370,1d092d335b40bcc3
+tick 1500 orders=51,54 digest=2df1b03db8740257,e198bf836df89735
+tick 1750 orders=93,91 digest=85523a6d360fca1a,da16b5a1c91cb54e
+tick 2000 orders=129,129 digest=fb2ffb81c07a810d,018b9eb7e176aa4d
+tick 2250 orders=136,136 digest=ab34c0559e66342d,b8d3b01ee0b42e1c
+tick 2500 orders=149,149 digest=2ca83006bb5970a3,5bd277ef3f840904
+tick 2750 orders=177,173 digest=5c4eedae8dc39b6a,44b1cd55c9a756e3
+tick 3000 orders=214,208 digest=4080e7425a8c7a09,4b7df6f0365a47a9
+tick 3250 orders=244,249 digest=b2d138331987e334,ed3e7878cde8f7c1
+tick 3500 orders=258,260 digest=6f4a7f83380981b7,25674ce1fa80074d
+tick 3750 orders=273,271 digest=1f0f57c8523684e9,ea01dcf3315cfb55
+tick 4000 orders=296,299 digest=cab986cce2add654,fb270c8697d8042b
+ended at tick 4000: InProgress
+seed 8 Easy
+tick 250 orders=2,2 digest=00591eace97b31af,37b75f3537e7d851
+tick 500 orders=2,2 digest=00591eace97b31af,37b75f3537e7d851
+tick 750 orders=7,7 digest=c9d57fd9ff108ece,4145147162681ef8
+tick 1000 orders=14,13 digest=f79bed1893cc96f1,db9f560ccea6caaf
+tick 1250 orders=23,24 digest=462b25f1122cd871,0d29a8277d5dfc65
+tick 1500 orders=35,38 digest=4a05a601463b9dbf,828a1d5ba960b2eb
+tick 1750 orders=55,54 digest=ce4db196a18b6ee1,53d8f5354bbb4d24
+tick 2000 orders=69,62 digest=d6c72dace3a1fa89,27ccd5d46067ce35
+tick 2250 orders=81,67 digest=466e50f78d93444e,dd58eb864a275659
+tick 2500 orders=103,82 digest=9122a251825960b7,5176be0d584f5bde
+tick 2750 orders=126,107 digest=e7edaa5d5bc29c64,92c874ad93e15a1d
+tick 3000 orders=156,132 digest=9092bf6a019d99e0,1a5ceacc6338837c
+tick 3250 orders=187,165 digest=bcbe93ee08b5117d,9a6f5835b20b51d6
+tick 3500 orders=204,188 digest=bac7c76fd4f85b2d,66ae2cce2905be93
+tick 3750 orders=226,205 digest=bbeea4743e83f9da,ff3df0a60f331e23
+tick 4000 orders=252,233 digest=ac72635752a1ac8e,627dca631c5697fd
+ended at tick 4000: InProgress

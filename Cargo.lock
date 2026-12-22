@@ -594,6 +594,7 @@ name = "rts-ai"
 version = "0.1.0"
 dependencies = [
  "rts-sim",
+ "rts-testkit",
  "serde",
  "serde_json",
 ]
