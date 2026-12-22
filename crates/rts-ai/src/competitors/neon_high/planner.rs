@@ -47,10 +47,8 @@ pub fn desired_next_building(
         }
     }
 
-    let ally_entities = obs.ally_units.len() + obs.ally_buildings.len();
-    let is_2v2 = ally_entities >= 1 && ally_entities < 14;
-    let is_large_team = ally_entities >= 14;
-    let role_slot = (obs.player_id / obs.team_count.max(1)) % 8;
+    let is_2v2 = mem.is_2v2();
+    let is_large_team = mem.is_large_team();
 
     // 1. Opening structure: every player opens Barracks first; large teams specialize T2 via focus.
     if barracks == 0 {
@@ -95,15 +93,19 @@ pub fn desired_next_building(
         TechFocus::ArmorFirst
     };
 
-    let early_air_support_2v2 = is_2v2 && (role_slot % 2 == 1);
+    let early_air_support_2v2 = is_2v2 && !mem.is_lead_2v2_slot(obs);
     let large_map = obs.map_width.max(obs.map_height) >= 300;
     let rich_derricks = mem.intel.owned_derricks >= 2;
     let allow_second_t2 = if mem.saving_helipad_latch {
         true
     } else if early_air_support_2v2 {
-        my_tanks >= 3 || (mem.intel.enemy_has_air && my_tanks >= 2) || obs.economy.credits >= 1650.0
+        // Round 9 2v2: Wing slot adds Helipad (39t spotter + anti-armor/air) ONLY after building
+        // a solid 5-Tank armor core (or vs enemy air) so we NEVER starve 2v2 Tank tempo!
+        (mem.intel.enemy_has_air && my_tanks >= 2)
+            || (rich_derricks && my_tanks >= 5 && obs.economy.credits >= 1500.0)
+            || obs.economy.credits >= 2050.0
     } else {
-        // Round 8: Only invest 2000 cr in Helipad vs Enemy Air OR when we already hold a dominant
+        // Round 8/9: Only invest 2000 cr in Helipad vs Enemy Air OR when we already hold a dominant
         // 6+ Tank core with strong credit surplus so we NEVER starve Tank/Infantry tempo!
         (mem.intel.enemy_has_air && my_tanks >= 2)
             || (large_map && mem.intel.owned_derricks >= 3 && my_tanks >= 6 && obs.economy.credits >= 1400.0)
@@ -116,14 +118,14 @@ pub fn desired_next_building(
             if factories == 0 {
                 return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
             }
-            // Round 6: Unlock Helipad (39t spotter + anti-armor/base burst) once we have 3-4 Tanks + strong eco!
+            // Round 6/9: Unlock Helipad (39t spotter + anti-armor/base burst) once armor core is strong
             if helipads == 0 && allow_second_t2 {
                 return Some((BuildingKind::Helipad, BuildingKind::Helipad.credit_cost() as f32));
             }
             // Scale 2nd Factory once rich with 2+ Derricks or big surplus (non-blocking via idle_exempt)
-            if !is_2v2
-                && factories < 2
-                && ((rich_derricks && my_tanks >= 4 && obs.economy.credits >= 1750.0)
+            if factories < 2
+                && ((!is_2v2 && rich_derricks && my_tanks >= 4 && obs.economy.credits >= 1750.0)
+                    || (is_2v2 && rich_derricks && my_tanks >= 5 && obs.economy.credits >= 1950.0)
                     || (my_tanks >= 5 && obs.economy.credits >= 2100.0))
             {
                 return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
@@ -176,6 +178,7 @@ pub fn is_valid_build_site(
 /// - For Factory/Helipad, biases toward the safe rear side away from map center.
 pub fn find_build_site(
     obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
     kind: BuildingKind,
     anchor_x: f32,
     anchor_z: f32,
@@ -183,23 +186,64 @@ pub fn find_build_site(
     attempt_offset: u32,
 ) -> Option<(f32, f32)> {
     let is_opening_barracks = kind == BuildingKind::Barracks && obs.my_buildings.is_empty();
+    let nearest_ally_eng = if is_opening_barracks {
+        obs.ally_units
+            .iter()
+            .filter(|u| u.kind == UnitKind::Engineer)
+            .min_by(|a, b| {
+                dist_sq(anchor_x, anchor_z, a.x, a.z)
+                    .total_cmp(&dist_sq(anchor_x, anchor_z, b.x, b.z))
+            })
+            .map(|u| (u.x, u.z))
+    } else {
+        None
+    };
 
+    // Round 9 2v2 Zero-Collision Placement:
+    // - Opening Barracks: bias away from teammate starting Engineer AND enforce 11.5t clearance
+    //   so BOTH teammates start Barracks on tick 1 without colliding on the 6-tile keep-out!
+    // - T2 Factory/Helipad: split lead vs wing slot ±0.55 rad around rear vector so teammates
+    //   never pre-stage onto the same site!
     let base_angle = if matches!(kind, BuildingKind::Factory | BuildingKind::Helipad) {
         let away_ang = (anchor_z - obs.map_height as f32 * 0.5)
             .atan2(anchor_x - obs.map_width as f32 * 0.5);
-        away_ang + ((attempt_offset as f32) * 0.75)
+        let slot_bias = if mem.is_2v2() {
+            if mem.is_lead_2v2_slot(obs) { -0.55 } else { 0.55 }
+        } else {
+            0.0
+        };
+        away_ang + slot_bias + ((attempt_offset as f32) * 0.75)
+    } else if let Some((ax, az)) = nearest_ally_eng {
+        (anchor_z - az).atan2(anchor_x - ax) + ((attempt_offset as f32) * 0.85)
     } else {
         ((player_id as f32) * 1.618 + (attempt_offset as f32) * 0.93) % std::f32::consts::TAU
+    };
+
+    let clear_of_ally_eng = |cx: f32, cz: f32| -> bool {
+        if !is_opening_barracks {
+            return true;
+        }
+        obs.ally_units
+            .iter()
+            .filter(|u| u.kind == UnitKind::Engineer)
+            .all(|u| dist_sq(cx, cz, u.x, u.z) >= 11.5 * 11.5)
     };
 
     if is_opening_barracks && attempt_offset == 0 {
         // Immediate build-in-place check within Engineer's 5.2-tile build reach!
         for radius in [2.6_f32, 3.8_f32] {
             for s in 0..8 {
-                let ang = base_angle + (s as f32) * (std::f32::consts::TAU / 8.0);
+                let signed_step = if s == 0 {
+                    0.0
+                } else if s % 2 == 1 {
+                    ((s + 1) / 2) as f32
+                } else {
+                    -((s / 2) as f32)
+                };
+                let ang = base_angle + signed_step * (std::f32::consts::TAU / 8.0);
                 let cx = (anchor_x + ang.cos() * radius).floor() + 0.5;
                 let cz = (anchor_z + ang.sin() * radius).floor() + 0.5;
-                if is_valid_build_site(obs, kind, cx, cz) {
+                if clear_of_ally_eng(cx, cz) && is_valid_build_site(obs, kind, cx, cz) {
                     return Some((cx, cz));
                 }
             }
@@ -222,7 +266,7 @@ pub fn find_build_site(
             let ang = base_angle + signed_step * (std::f32::consts::TAU / (samples as f32));
             let cx = (anchor_x + ang.cos() * radius).floor() + 0.5;
             let cz = (anchor_z + ang.sin() * radius).floor() + 0.5;
-            if is_valid_build_site(obs, kind, cx, cz) {
+            if (ring > 4 || clear_of_ally_eng(cx, cz)) && is_valid_build_site(obs, kind, cx, cz) {
                 return Some((cx, cz));
             }
         }
@@ -328,6 +372,8 @@ pub fn plan_production(
     //   since crossing a 320x320 river map takes ~95s!) — eliminates false-alarm Infantry spend
     //   against macro rivals while crushing surprise 27-Inf rushes!
     let large_map_macro = obs.map_width.max(obs.map_height) >= 300;
+    let is_2v2_macro = mem.is_2v2();
+    let ts_macro = mem.team_size().max(1);
     let both_lost_tick = if large_map_macro { 2200 } else { 1500 };
     let blind_tick = if large_map_macro { 2700 } else { 2100 };
     let both_observers_lost_blind = !has_factory
@@ -343,42 +389,64 @@ pub fn plan_production(
         && mem.perimeter_obs_1.is_none()
         && mem.remembered_enemy_buildings.is_empty()
         && !mem.intel.enemy_inf_rush;
-    let base_min_inf = if both_observers_lost_blind {
-        if large_map_macro { 7 } else { 10 }
+    // Round 9: Calibrated blind-guard floor prevents 25-53s Factory delays vs macro rivals
+    // (`10919` carbon_med & `10983` sonnet_high + 2v2!) while still holding early rushes cleanly
+    // until `advancing_inf_rush` breaks Factory lock!
+    let base_min_inf = if is_2v2_macro {
+        if both_observers_lost_blind {
+            5
+        } else if observer_blind {
+            4
+        } else {
+            3
+        }
+    } else if both_observers_lost_blind {
+        if large_map_macro { 5 } else { 7 }
     } else if observer_blind {
-        if large_map_macro { 6 } else { 8 }
+        if large_map_macro { 4 } else { 5 }
     } else if small_map {
         4
     } else {
         3
     };
     let advancing_inf_rush = !has_factory
-        && (mem.intel.enemy_rush_advancing || mem.intel.enemy_inf_near_base >= 4);
+        && (mem.intel.enemy_rush_advancing || mem.intel.enemy_inf_near_base >= 4 * ts_macro);
     let active_inf_rush = !has_factory
         && !mem.intel.rush_repelled
         && (mem.intel.enemy_inf_rush || advancing_inf_rush);
     let peak_inf_threat = mem
         .intel
         .enemy_inf_peak
-        .max(mem.intel.enemy_inf_near_base);
+        .max(mem.intel.enemy_inf_near_base)
+        .div_ceil(ts_macro);
     let dynamic_def_inf = if mem.intel.enemy_air_near_base > 0 || mem.intel.enemy_has_air {
-        base_min_inf.max(6)
+        base_min_inf.max(if is_2v2_macro { 5 } else { 6 })
     } else if advancing_inf_rush {
-        // Round 6 (2000 HP Barracks!): Hold 12-15 fortified defenders vs 20-27 Inf all-ins!
-        ((peak_inf_threat * 2 / 3) + 4).clamp(11, 15)
+        // Round 6/9: Hold fortified defenders vs Inf all-ins (scaled per player in 2v2!)
+        if is_2v2_macro {
+            ((peak_inf_threat * 2 / 3) + 3).clamp(8, 12)
+        } else {
+            ((peak_inf_threat * 2 / 3) + 4).clamp(11, 15)
+        }
     } else if active_inf_rush {
-        // Scale proactively when perimeter observer spots 10-18 Infantry massing before launch!
+        // Scale proactively when perimeter observer spots Infantry massing before launch!
         if peak_inf_threat >= 10 {
-            ((peak_inf_threat * 2 / 3) + 2).clamp(10, 13)
+            if is_2v2_macro {
+                ((peak_inf_threat * 2 / 3) + 1).clamp(7, 10)
+            } else {
+                ((peak_inf_threat * 2 / 3) + 2).clamp(10, 13)
+            }
+        } else if is_2v2_macro {
+            6
         } else if small_map {
             9
         } else {
             8
         }
     } else if !has_factory && mem.intel.enemy_inf_rush {
-        // Post-repel Factory transition: keep 8 defenders while banking cleanly for Factory!
-        8
-    } else if mem.intel.enemy_inf_near_base >= 2 {
+        // Post-repel Factory transition: keep lean wall while banking cleanly for Factory!
+        if is_2v2_macro { 6 } else { 8 }
+    } else if mem.intel.enemy_inf_near_base >= 2 * ts_macro {
         base_min_inf.max(5)
     } else if mem.intel.enemy_tanks_near_base > 0 && !has_factory {
         6
@@ -470,7 +538,7 @@ pub fn plan_production(
                 budget >= (cost - 550.0) && eng_count >= 1 && inf_count >= 2 && !critical_danger
             };
             let min_mid_inf = if mem.intel.enemy_inf_rush {
-                8
+                if is_2v2_macro { 6 } else { 8 }
             } else if both_observers_lost_blind || observer_blind {
                 base_min_inf
             } else {
@@ -480,7 +548,7 @@ pub fn plan_production(
                 && budget >= 850.0
                 && eng_count >= 2
                 && inf_count >= min_mid_inf
-                && mem.intel.enemy_total_near_base < 3
+                && mem.intel.enemy_total_near_base < 3 * ts_macro
                 && !critical_danger;
 
             if have_defense || close_lock || mid_lock {
@@ -635,13 +703,17 @@ pub fn plan_production(
 
     // 5. Heavy reserve: PROTECT LIVE TANK #1/#2/#3 TEMPO while keeping enough Infantry Rifles
     //    to spot for 54t Tanks AND clear enemy Fortified Infantry (which take 0.095x from Tanks!).
-    let heavy_inf_opp = mem.intel.enemy_inf_peak >= 12;
+    //    Round 9 2v2 Fix: Scale `heavy_inf_opp` by `ts_macro` and keep per-player `min_inf_screen`
+    //    lean in 2v2 (both teammates screen together!) so Barracks NEVER starves Factory Tanks!
+    let heavy_inf_opp = mem.intel.enemy_inf_peak >= 12 * ts_macro;
     let min_inf_screen = if enemy_air_only {
-        10
+        if is_2v2_macro { 7 } else { 10 }
     } else if mem.intel.enemy_has_air || mem.intel.enemy_air_near_base > 0 {
-        7
+        if is_2v2_macro { 5 } else { 7 }
     } else if has_factory && tank_count >= 3 {
-        if heavy_inf_opp {
+        if is_2v2_macro {
+            if heavy_inf_opp { 6 } else { 5 }
+        } else if heavy_inf_opp {
             9
         } else if small_map {
             7
@@ -649,7 +721,9 @@ pub fn plan_production(
             6
         }
     } else if has_factory {
-        if heavy_inf_opp {
+        if is_2v2_macro {
+            if heavy_inf_opp { 5 } else { 4 }
+        } else if heavy_inf_opp {
             7
         } else if small_map {
             5
@@ -708,11 +782,18 @@ pub fn plan_production(
         }
         // Train 1st Infantry BEFORE 2nd Engineer so our hilltop Oil Derrick scout departs at t=28s
         // (6s earlier!), while Engineer #2 still pops at t=34s!
+        // Round 9: Core Engineers #1-#2 draw from `budget`, while optional Engineer #3 respects
+        // `heavy_reserve` (`inf_avail`) so replacing a forward medic NEVER starves a $400 Tank!
         let want_scout_inf_first = !has_factory && inf_count == 0 && eng_count >= 1;
+        let eng_pool = if eng_count >= 2 && has_factory && !mem.intel.own_bldg_taking_heavy_dmg {
+            inf_avail
+        } else {
+            budget
+        };
         if !want_scout_inf_first
             && eng_count < desired_engs
             && remaining_cap >= UnitKind::Engineer.supply_cost() as usize
-            && budget >= UnitKind::Engineer.credit_cost() as f32
+            && eng_pool >= UnitKind::Engineer.credit_cost() as f32
         {
             let cost = UnitKind::Engineer.credit_cost() as f32;
             out_cmds.push((

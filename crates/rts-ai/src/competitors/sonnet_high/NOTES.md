@@ -1,7 +1,7 @@
 # sonnet_high — Persistent Engineering Notes (Claude Sonnet 5.5 High)
 
-## State (End of Round 8; code unchanged vs R7)
-- Files: `mod.rs`, `economy.rs`, `army.rs`, `intel.rs`, `scout.rs`, `orders.rs` (~1.8k LOC, strict FoW, <=120 APM).
+## State (End of Round 9)
+- Files: `mod.rs`, `economy.rs`, `army.rs`, `intel.rs`, `scout.rs`, `orders.rs` (~1.8k LOC, strict FoW, <=100 APM).
 - R5 bot under the new sim rules (pre-change baseline): 25% vs carbon_med (check), ~19% vs hof:r5_opus (fast).
 
 ## Round 6 Changes (all measured)
@@ -12,8 +12,6 @@
 2. Rush Factory saving now allowed while pressure <= 0.6*defence (was pressure == 0).
 3. **Army ranges updated** for new rules: Infantry dig-in vs Tanks/Helis out to 27t (Bazooka 28t, fortified only);
    Tank target radius 25 -> 40, siege radius 30 -> 46 (cannon 54t); fortified Infantry ranked last (Tank dmg 0.095x).
-- Results: vs neon_high fast 16-0; vs carbon_med check 4-0 then 3-1; vs current 3-1; free traces vs carbon 3/3 wins.
-- Factory timing ~225-250s (carbon ~225s); with a rush hedge vs opus ~300-312s.
 
 ## Round 7 Changes (fast suite, 16 games each, vs R6 baseline H2H in brackets)
 1. **Factory builder held at the site** (economy.rs): the job's Engineer used to wander to Derricks/scrap and the
@@ -26,7 +24,6 @@
 5. **ArtilleryCall** only as a cash sink (credits>=1800, Factory built, cooldown 0, Visible cluster >=5 stationary/fortified,
    no own unit within 16t). Ungated (>=1500, no Factory) it fired 29x/16 games, delayed the Factory to 425s: BAD.
 - Results (fast): neon 31% -> **50.8%** (7-6-3TO); opus_med **63.9%** (8-4-4TO); hof:r5_opus ~44% before the artillery gate.
-- Single 1-game traces are chaotic (trace seed/biome args barely change the map); use `fast` evals to judge.
 
 ## Round 8 Experiments (all reverted; fast suite vs neon_high, 16 games, 5 of 8 evals used)
 - Trace seed 10803 vs neon: `intel.rush` latched at t=120s from neon's 7-8 opening Infantry (`total>=7 && engineers<=1`),
@@ -34,18 +31,26 @@
 - Tightened that clause to also need `close>=3` (+ 2nd scout at 4 Inf): Factory 231s (parity with neon!) but
   fast vs neon fell 60.4% (baseline, Factory 260s) -> 35.5-36.8%; vs hof:r5_opus 62.5%. FASTER FACTORY WITH FEWER
   INFANTRY LOSES: the mass-Infantry hedge screen is what wins the 300-450s Tank trade vs neon. Reverted.
-- Baseline R7 code measured 60.4% vs neon fast this round (official R7 was 25%; fast suite seeds differ, noisy).
-- Neon also grabs a 2nd Derrick at ~167s (134,60-type mid spots); we stay at 1 until >400s. Unfixed macro leak.
-- Trace shows Smoke by neon (1 call) and our Arty=0/Smk=0 even in 700s games.
 
 ## Ideas Not Yet Done
 - Keep the hedge but fund the Factory sooner another way: skip 3rd Engineer, lower Infantry cap at 12, or
   Barracks queue depth 1 after 8 Infantry; do not weaken `rush` detection (proved harmful).
 - 2nd Derrick: dispatch 2 Engineers + 2 Infantry escort to mid derricks by t=150s.
-- Smoke/HoldFire spotters untouched; Tank vs fortified Bazooka (28t) trap: Tanks still target fortified Infantry (0.095x).
 - Engineer RepairUnit / EngineerAutoMode; 3rd Derrick contest (neon takes ours late at ~530-610s).
 - Tank skittish logic still uses 14.5t Bazooka reach; kiting at 28t with the 54t cannon could be big.
-- Directional armor: face Tanks (FormationMove) / flank enemy Tanks from the rear (1.65x).
 - 2nd Barracks during sustained rush; Engineer auto_repair; use Infantry as forward spotters for 54t cannons.
-- Timeouts vs opus remain (4/16): closing out leads (siege Barracks 2000HP) still slow.
-- Eval budget: `check` costs 2 units per call in practice — plan for it.
+
+## Round 9 (100 APM + official 2v2; 4 eval units used)
+- Bot APM mean ~63 in 2v2 / ~60-78 in 1v1: the 100 cap never dropped a command (drop=0), so no churn cut was needed.
+- 2v2 trace reading: trace `cr`/unit columns are TEAM totals (2 bots); per-bot cash is half. Each bot builds its own
+  Barracks (t=1s), Factory and Derrick crews; the 6-tile keep-out + ally buildings are already honoured by
+  `planner::is_valid_build_site_with_spacing`, so no site collisions were seen.
+- Change (economy.rs `TEAM_SCREEN`): in team games the teammate's Infantry count (`obs.ally_units`) joins the Infantry
+  screen/hedge/rush targets, scaled x1.5 for the pair (1v1 path is bit-identical). Factory 302s -> 292s in 2v2.
+- check2v2 (4 games each, noisy): vs current 75% (3-1) both ways; vs neon_high 50.0% (2-2) baseline -> 49.4% (1-1-2TO)
+  with TEAM_SCREEN. check (1v1): vs current 50% (2-2), vs neon 62.8% (2-1-1TO). Treat TEAM_SCREEN as neutral-to-slightly-good.
+- 2v2 still slow to close (avg 930s, timeouts). Factory 290s vs neon 266s remains the macro gap.
+## Round 9 Ideas Not Done
+- 2v2: MapPing Attack/Defend coordination (neon sends ~146 pings/4 games, we send 0); split Factory roles (only one
+  bot saves for Factory early, the other pumps Infantry/Derrick crews); shared Derrick assignment to avoid double crews.
+- 2v2: use ally Tanks as push anchors (join strike when ally army is within 40t), and Engineer RepairUnit on ally Tanks.

@@ -404,9 +404,13 @@ impl TacticalMemory {
         // Attacking a defended base at parity loses badly, so early on demand a real edge; winning
         // a fight at home lowers the prior and releases the counter-attack at once.
         let prior_factor = 1.3 - 0.6 * (waited as f32 / 3600.0).min(1.0);
-        let need = (enemy_power * margin + 2.0)
-            .max(base_need)
-            .max(self.enemy_army_prior(obs) * prior_factor);
+        // Late game the symmetric prior overstates a broken enemy (it ignores their lost
+        // buildings/income) and stalls the close-out into a timeout: bound it by what we see.
+        let mut prior_need = self.enemy_army_prior(obs) * prior_factor;
+        if obs.tick > 9600 {
+            prior_need = prior_need.min(enemy_power * 1.6 + 8.0);
+        }
+        let need = (enemy_power * margin + 2.0).max(base_need).max(prior_need);
 
         // 7a. Tactical retreat: the committed wave is outgunned near its centroid (or has been
         //     whittled down far below a viable strike force) -> regroup at home.

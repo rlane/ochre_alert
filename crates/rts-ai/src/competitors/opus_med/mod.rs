@@ -40,6 +40,7 @@ pub struct Competitor {
     initialized: bool,
     memory: TacticalMemory,
     support: support::SupportState,
+    dedupe: OrderDedupe,
     pub apm: ApmLimiter,
 }
 
@@ -67,6 +68,7 @@ impl Competitor {
             initialized: false,
             memory: TacticalMemory::default(),
             support: support::SupportState::default(),
+            dedupe: OrderDedupe::default(),
             apm: ApmLimiter::default(),
         }
     }
@@ -195,6 +197,9 @@ impl CompetitorBot for Competitor {
             );
         }
 
+        // 100 APM: drop orders that merely repeat one still in effect for every unit addressed.
+        let cmds = self.dedupe.filter(obs, cmds);
+
         // Priority-aware APM budgeting with rollback of dropped orders.
         let mut prioritized: Vec<(CommandPriority, PlayerCommand)> =
             cmds.into_iter().map(|c| (command_priority(obs, &c), c)).collect();
@@ -242,7 +247,93 @@ impl CompetitorBot for Competitor {
                 }
             }
         }
-        self.apm.admit_prioritized(tick, prioritized)
+        let admitted = self.apm.admit_prioritized(tick, prioritized);
+        self.dedupe.record(tick, &admitted);
+        admitted
+    }
+}
+
+/// Last admitted unit order: (kind tag, target x/z or entity id, tick).
+#[derive(Debug, Clone, Copy)]
+struct LastOrder {
+    tag: u8,
+    x: f32,
+    z: f32,
+    tick: u32,
+}
+
+/// Command-churn filter: re-issuing an identical move/attack/fortify to units that are already
+/// executing it costs APM and does nothing.
+#[derive(Debug, Clone, Default)]
+pub struct OrderDedupe {
+    last: std::collections::BTreeMap<u32, LastOrder>,
+}
+
+fn order_key(c: &PlayerCommand) -> Option<(u8, f32, f32, &[u32])> {
+    match c {
+        PlayerCommand::Move { unit_ids, x, z, shift_queue: false, .. } => Some((1, *x, *z, unit_ids)),
+        PlayerCommand::AttackMove { unit_ids, x, z, shift_queue: false, .. } => {
+            Some((2, *x, *z, unit_ids))
+        }
+        PlayerCommand::FormationMove { unit_ids, center_x, center_z, shift_queue: false, .. } => {
+            Some((3, *center_x, *center_z, unit_ids))
+        }
+        PlayerCommand::AttackEntity { unit_ids, target_id, shift_queue: false, .. } => {
+            Some((4, *target_id as f32, 0.0, unit_ids))
+        }
+        PlayerCommand::Fortify { unit_ids, enable: Some(true), .. } => Some((5, 0.0, 0.0, unit_ids)),
+        _ => None,
+    }
+}
+
+impl OrderDedupe {
+    fn filter(&mut self, obs: &BotObservation<'_>, cmds: Vec<PlayerCommand>) -> Vec<PlayerCommand> {
+        if obs.tick % 600 == 0 {
+            let alive: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
+            self.last.retain(|id, _| alive.contains(id));
+        }
+        cmds.into_iter()
+            .filter(|c| {
+                let Some((tag, x, z, ids)) = order_key(c) else { return true };
+                if ids.is_empty() {
+                    return true;
+                }
+                !ids.iter().all(|id| {
+                    let Some(u) = obs.my_units.iter().find(|u| u.id == *id) else { return true };
+                    let Some(lo) = self.last.get(id) else { return false };
+                    if lo.tag != tag || obs.tick.saturating_sub(lo.tick) > 240 {
+                        return false;
+                    }
+                    match tag {
+                        4 => lo.x == x,
+                        5 => u.is_fortified() || u.is_fortifying(),
+                        _ => {
+                            // Same destination (within 3t) and the unit is still on its way.
+                            let same = (lo.x - x).powi(2) + (lo.z - z).powi(2) < 9.0;
+                            same && u.is_moving()
+                        }
+                    }
+                })
+            })
+            .collect()
+    }
+
+    fn record(&mut self, tick: u32, admitted: &[PlayerCommand]) {
+        for c in admitted {
+            match order_key(c) {
+                Some((tag, x, z, ids)) => {
+                    for id in ids {
+                        self.last.insert(*id, LastOrder { tag, x, z, tick });
+                    }
+                }
+                None => {
+                    // Any other unit order supersedes the remembered one.
+                    for id in command_unit_ids(c) {
+                        self.last.remove(&id);
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -10,6 +10,9 @@ use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
 use super::intel::{strength, Intel};
 use super::orders::{dist, Orders};
 
+/// Count the teammate's Infantry toward the shared screen (2v2).
+const TEAM_SCREEN: bool = true;
+
 #[derive(Clone, Copy)]
 struct Job {
     kind: BuildingKind,
@@ -230,7 +233,16 @@ impl Economy {
             .iter()
             .any(|b| b.kind == BuildingKind::Factory && b.is_complete());
         let engineers = units(obs, UnitKind::Engineer) + orders.training_count(UnitKind::Engineer);
-        let infantry = units(obs, UnitKind::Infantry) + orders.training_count(UnitKind::Infantry);
+        let own_infantry = units(obs, UnitKind::Infantry) + orders.training_count(UnitKind::Infantry);
+        // In team games the teammate's Infantry is part of the same screen.
+        let ally_infantry = obs
+            .ally_units
+            .iter()
+            .filter(|u| u.kind == UnitKind::Infantry)
+            .count();
+        let infantry = if TEAM_SCREEN { own_infantry + ally_infantry } else { own_infantry };
+        // Two allied bots face two enemies: scale the screens by 1.5 per team instead of 2x.
+        let team_scale = if TEAM_SCREEN && !obs.ally_units.is_empty() { 1.5 } else { 1.0 };
         let (pressure, defence) = base_pressure(obs);
         let banked = !has_factory && reserve > 0.0 && credits >= 2150.0 && pressure == 0.0;
         let tanks = units(obs, UnitKind::Tank) + orders.training_count(UnitKind::Tank);
@@ -296,8 +308,8 @@ impl Economy {
         {
             // Early insurance against a mass-Infantry opener; a confirmed rush gets all spare cash.
             let hedge = !has_factory
-                && ((obs.tick < 3200 && infantry < if intel.enemy_infantry() >= 4 { 8 } else { 5 })
-                    || (intel.rush && obs.tick < 4400 && infantry < 16 && credits >= 400.0));
+                && ((obs.tick < 3200 && (infantry as f32) < team_scale * if intel.enemy_infantry() >= 4 { 8.0 } else { 5.0 })
+                    || (intel.rush && obs.tick < 4400 && (infantry as f32) < team_scale * 16.0 && credits >= 400.0));
             let depth = if intel.rush && hedge { 3 } else if intel.hot || hedge { 2 } else { 1 };
             if banked || b.queue_len >= depth {
                 continue;
@@ -321,12 +333,12 @@ impl Economy {
             }
             let cost = f32::from(UnitKind::Infantry.credit_cost());
             let free = credits - reserve;
-            let core = infantry < screen && (free >= cost || (pressure > 0.0 && credits >= cost));
+            let core = (infantry as f32) < team_scale * screen as f32 && (free >= cost || (pressure > 0.0 && credits >= cost));
             // A base being overrun has no use for savings.
             let dying = pressure > defence + 1.0 && credits >= cost;
             let tank_saving = if has_factory { 400.0 } else { 0.0 };
-            let surplus = infantry < 18 && free - tank_fund.max(tank_saving) >= cost + 200.0;
-            let bare = infantry < 3 && credits >= cost;
+            let surplus = own_infantry < 18 && infantry < 30 && free - tank_fund.max(tank_saving) >= cost + 200.0;
+            let bare = own_infantry < 3 && credits >= cost;
             if (core || surplus || dying || bare || (hedge && credits >= cost))
                 && remaining_supply >= UnitKind::Infantry.supply_cost() as usize
             {

@@ -1,30 +1,30 @@
 # neon_high — Persistent Engineering Notes (Gemini Neon High)
 
-## Current State (End of Round 8)
+## Current State (End of Round 9)
 - **Files:** `mod.rs`, `state.rs`, `planner.rs`, `tactics.rs`, `NOTES.md`.
-- **Core Identity:** Defending #1 Champion (R7: `2152.1` Elo, `82.7%`, `32-5-3`, `0` drops) hardened in Round 8 across all 4 biomes & map sizes: non-zigzagging stealth perimeter scouts, anti-camp Factory escape, deadlock-free Helipad/2nd-Factory savings, map-size-calibrated Factory docking (`RepairAtBuilding`) & Derrick sweeps, clean late-stalemate `ArtilleryCall`, and `58t` Tank-range base defense.
+- **Core Identity:** Defending 3-time #1 Champion (R8: `2148.5` Elo, `82.0%`, `30-4-6`, `0` drops) upgraded for Round 9's **hard 100 APM cap** and **Official 2v2** alongside **1v1**: low-churn 100 APM budgeting, exact 2v2 team-size/rush/screen scaling, zero-collision tick-1 Barracks/T2 placement, parallel 2v2 Derrick sweep/capture, `Attack` ping wave sync & double-team focus, vanguard Tank centroid, wider `<46%` HP combat docking, and team-scaled 2v2 `ArtilleryCall`.
 
-## Round 8 Root-Cause Fixes Implemented
-1. **SnowyAlpine `10847 B` Rush-Camp Wipeout Fix (`planner.rs`, `tactics.rs`):**
-   - Removed 12s `flank_sign` oscillation (`±36t` mid-map zig-zag) on `perimeter_obs_1` -> fixed flank per dispatch (`+1` then `-1`) so observers reliably reach enemy perimeter Forests.
-   - Added anti-camp Factory lock (`escape_camp_to_factory`) when `>=8` enemy Infantry camp Barracks with `<=5` defenders & `>=$1,650` credits, and blocked unarmed 3.5s `Fortify` while already inside `<15.5t` of `>=4` rifles.
-   - Flipped `10847 opus(A) vs neon(B)` from a `483s` (`my_fac=None`) wipeout into a `t=564s` `6-0` Tank win (`5000hp`).
-2. **Helipad-Latch Infantry-Freeze Deadlock & `UrbanRiver` 320x320 Fixes (`state.rs`, `planner.rs`):**
-   - Fixed `saving_helipad_latch` + Factory `idle_exempt` permanently freezing Barracks at `I=0` for 6+ minutes (`10783` `7-3` Tank throw -> flipped to `t=742s` `11-0` Tank win with `scr=2200 vs 0`, `Dock=15`, `Arty=2`).
-   - Extended `pending_build` walking timeout (`180 -> 480` ticks while moving) and blocked `idle_exempt` during `pending_build` / `artillery_reserve` / `saving_helipad_latch` (eliminated `Bld=5` 33s Factory delays on `320x320`).
-   - Calibrated `large_map` (`>=300`) `observer_blind` timing (`2200/2700` ticks) and near-first Derrick sweep order (`>=300` only; kept faster outer-first order on `<300` maps!) + `target_nat_derricks=1` on `192x192` + fortified-guard unpack fallback.
-3. **Full-Map Factory Dock Repair, `58t` Base Defense, Clean `SmokeCall` & Active `ArtilleryCall` (`state.rs`, `tactics.rs`):**
-   - Scaled `RepairAtBuilding` combat dock radius from `95t` to `(map_diag * 0.45).clamp(110..165t)` (`<46%` HP) and staging dock to `map_diag * 0.85` (`<70%` HP).
-   - Expanded base defense detection in `update_enemy_intel` & `pick_ground_combat_target` to full `58t` Tank cannon radius around EVERY own building.
-   - Gated Case-B `SmokeCall` (`>=$850` cr, never during `artillery_reserve`, never `<26t` of enemy base, only when genuinely outgunned) and lowered late-stalemate `ArtilleryCall` threshold (`7.5m` on 320, `8.5m` on 256/192) -> active `Arty=1..2` base finishers (`10847 A` flipped `798s` loss -> `615s` win with `[ARTY]` Factory kill!).
+## Round 9 Root-Cause Fixes Implemented
+1. **100 APM Churn Elimination (`state.rs`, `tactics.rs`):**
+   - Eliminated idle staging `FormationMove` spam (`staging_group` / `staging_tanks` skip re-issue when already parked within `10.5/12.5t`), deduplicated `AttackEntity` via `last_attack_target` (`65/75t` refresh when unchanged), smoothed Engineer walk refresh (`140/165t`) & perimeter-observer kite cooldown (`12t`).
+   - Slashed mean APM from `77.2` (R8) down to **`46.9–68.9` APM** across 1v1 & 2v2 with **`0` drops** under the strict 100 APM cap.
+2. **1v1 Early Factory Tempo & Midgame Tank-Trade Recovery (`planner.rs`, `state.rs`, `tactics.rs`):**
+   - Calibrated `observer_blind` / `both_observers_lost_blind` guard floors (`5/7` on 192/256, `4/5` on 320; watch distance `29t`) + early Factory builder pre-recall at `$1,550` (`eng_idx == 0`) -> flipped BOTH Round 8 worst losses (`10919` vs `carbon_med` -> `t=644s` `6-0` win; `10983` vs `sonnet_high` -> `t=698s` `6-0` win, `d=4 vs 2`) while holding `10847` vs `opus_med` rush (`t=750s` win).
+   - Fixed midgame Tank snowballs vs high-docking rivals (`carbon_med`): expanded `in_enemy_base` wave-abort radius (`42 -> 58t`), doubled regroup cooldown (`4.5s -> 9.0s`), required `>=3` committed Tanks before 1-Tank trickle, extended `<46%` HP combat dock radius to `map_diag * 0.78`, raised 3rd-Eng field repair radius (`34 -> 46t`), and anchored spotters/medics to `vanguard_tank_centroid`.
+   - Jumped `1v1 mini` vs `carbon_med` from **`60.4% (4-2-2)` -> `82.4% (5-0-3, 0 losses, +195.6 Elo)`**, `Dock 25 -> 69`, `Scrap 725 -> 1175 vs 700`!
+3. **True 2v2 Architecture (`state.rs`, `planner.rs`, `tactics.rs`):**
+   - Replaced broken `ally_entities >= 14` with permanent `seen_ally_players` (`team_size()`, `is_2v2()`, `is_lead_2v2_slot()`).
+   - Scaled `enemy_inf_rush`, `enemy_rush_advancing`, `dynamic_def_inf`, and `heavy_inf_opp` (`12 * team_size`) by team size, kept 2v2 `min_inf_screen` lean (`4–6`), and made Engineer #3 respect `heavy_reserve` — stopping Barracks/Eng-3 from starving Factory Tanks (`2v2 mini` vs `sonnet_high`: `15.2 -> 21.2` Tanks/game, `56.5% -> 63.1%`, `>=50%` all 4 biomes!).
+   - Added zero-collision tick-1 Barracks placement (`11.5t` ally Eng clearance) & `±0.55 rad` T2 flank split (`Bld=4.0/game`), `±9.5t` staging split, opposite-flank parallel Derrick scouting & capture splitting, `MapPing::Attack` wave sync (`>=2` Tanks) + double-team targeting, shared team Tank focus-fire centroid, and team-scaled 2v2 `ArtilleryCall`.
 
-## Round 8 Verification & A/B Results (`ARENA_ROUND=8`, 8/8 evals, 0 APM drops, 0 warnings)
-- **vs `current` (`check`, 4g):** **`4-0-0 (100.0%, +798.3 Elo)`**, `Factory 230.0s`, `Derricks 2.5`.
-- **vs `opus_med` (`mini`, 8g):** **`7-0-1 (92.3%, 100.0% decisive WR, +432.6 Elo)`**, `Arty=2 Dock=25 FldR=48 HF=115`, `Lost 42.4 vs 71.6`.
-- **vs #2 `sonnet_high` (`check`, 4g):** **`3-1-0 (75.0%, +190.8 Elo)`** (`Factory 236.8s vs 288.8s`, `Derricks 2.2 vs 1.5`).
-- **Final 10-game Free Trace Sweep (post-map-size waypoint split):** **`5-3-0 (62.5%)`** across all 8 `mini` games vs R7 `sonnet_high` (`>=50%` on all 4 biomes: `DesertIndustrial 2-0`, `TemperateTown 1-1`, `SnowyAlpine 1-1`, `UrbanRiver 1-1`, `Arty=4`!), PLUS **`2-0`** on both R7 `10847` worst losses (`564s` vs `opus_med`, `615s` vs `sonnet_high`).
+## Round 9 Verification & A/B Results (`ARENA_ROUND=9`, 8/8 evals, 0 APM drops, 0 warnings)
+- **1v1 `check` (4g each):** vs `current` **`4-0 (100.0%, +798.3 Elo)`** (`46.9` APM, Fac `221.5s`); vs `opus_med` **`3-0-1 (85.0%, 100% decisive WR, +301.3 Elo)`** (`57.4` APM).
+- **1v1 `mini` (8g) vs `carbon_med`:** **`5-0-3 (82.4%, 100% decisive WR, +268.7 Elo)`** (`>=56.8%` all 4 biomes, `Dock=69`, `Arty=7`, `66.9` APM).
+- **2v2 `check2v2` (4g each):** vs `current` **`4-0 (100.0%, +798.3 Elo)`** (`55.8` APM, `Bld=4.0/g`); vs `opus_med` **`4-0 (100.0%, +798.3 Elo)`** (`60.1` APM, Fac `217.8s` down from `247.2s`, `Arty=4`, `Bld=4.0/g`).
+- **2v2 `mini` (8g) vs `carbon_med`:** **`7-1-0 (87.5%, +338.0 Elo)`** (`Arty=17`, `Scrap 1600 vs 475`, `Derricks 3.0 vs 2.0`, `64.9` APM) — plus Batch 3 flipped the 1 loss (`101` swapped) to a `6-2` Tank edge (`Arty=5`).
+- **2v2 `mini` (8g) vs `sonnet_high`:** **`4-2-2 (63.1%, +93.5 Elo)`** (`>=50%` all 4 biomes, `21.2` Tanks/g, `Dock=118`, `FldR=470`, `Arty=15`, `68.9` APM).
 
-## Key A/B Lessons & Top Hypotheses for Round 9
-1. **Never send Engineers into shrouded mid-map scrap (`>64t`):** Opening shrouded scrap across our half spiked Engineer deaths (`5.2 -> 9.8-12.0/game`); keep shrouded scrap strictly `<64t` rear home while maximizing escorted live-visible scrap.
-2. **Never nerf 2-Bazooka Tank kiting or pull `55-60%` HP Tanks mid-push:** Dropping `should_kite_inf` or adding `want_dock_postfight` collapsed `check` vs `sonnet_high` from `75% -> 25%`; keep `46%` combat dock + 2-Bazooka kiting.
-3. **Vanguard Centroid & `LOF_BLOCKED` Concaves:** On deep pushes with reinforcements streaming from home, anchoring forward spotters, 3rd Engineer medic, and `FormationMove` concaves to the forward Tank vanguard (plus lateral `is_lof_blocked()` sidestep) can sharpen midgame Tank trades vs high-docking rivals.
+## Key A/B Lessons & Top Hypotheses for Round 10
+1. **Never sidestep `is_lof_blocked()` Tanks sideways in combat:** Lateral `FormationMove` during Tank duels exposed `1.15x` side armor, added moving spread, and dropped focus-fire cycles (`10983` & `105` regressed until reverted).
+2. **Protect early 2v2 Derrick Engineers from contested mid-flank patrols:** In `101` 2v2 unswapped vs `sonnet_high`, losing 3 unescorted Engineers at Derrick #3 delayed Factories 46s; escorting the 2nd Derrick with 2 Infantry or aborting a contested Derrick after 1 Engineer death would lock in early 2v2 tempo.
+3. **2nd Factory & Helipad conversion on 3-Derrick `320x320` 2v2 maps:** Once holding 3+ Derricks with `>=5` Tanks, accelerating 2nd Factory / 1-wing Helipad spotting can break `1080s` Tank-docking stalemates faster.
