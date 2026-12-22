@@ -85,8 +85,9 @@ pub fn desired_next_building(
         + mem.queued_count(UnitKind::Helicopter);
 
     // 2. First T2: Factory-first in 1v1 and 2v2 for superior tempo, siege, and crush defense.
-    //    Second T2 (Helipad): unlock once we have an active armor core (3+ Tanks, or 2+ Tanks
-    //    for the air-support slot in 2v2, or enemy air threat, or big credit surplus).
+    //    Round 10: Prioritize 2nd Factory BEFORE Helipad when enemy has NO air (doubles Tank
+    //    throughput AND doubles 70 HP/s Tank repair dock bays!). Build Helipad immediately vs air,
+    //    or after 2nd Factory on rich maps.
     let effective_focus = if is_large_team {
         focus
     } else {
@@ -96,21 +97,19 @@ pub fn desired_next_building(
     let early_air_support_2v2 = is_2v2 && !mem.is_lead_2v2_slot(obs);
     let large_map = obs.map_width.max(obs.map_height) >= 300;
     let rich_derricks = mem.intel.owned_derricks >= 2;
+    let want_second_factory = factories == 1
+        && ((!is_2v2 && rich_derricks && my_tanks >= 5 && obs.economy.credits >= 1650.0)
+            || (is_2v2 && rich_derricks && my_tanks >= 5 && obs.economy.credits >= 1750.0)
+            || (my_tanks >= 6 && obs.economy.credits >= 2000.0));
     let allow_second_t2 = if mem.saving_helipad_latch {
         true
+    } else if mem.intel.enemy_has_air && my_tanks >= 2 {
+        true
     } else if early_air_support_2v2 {
-        // Round 9 2v2: Wing slot adds Helipad (39t spotter + anti-armor/air) ONLY after building
-        // a solid 5-Tank armor core (or vs enemy air) so we NEVER starve 2v2 Tank tempo!
-        (mem.intel.enemy_has_air && my_tanks >= 2)
-            || (rich_derricks && my_tanks >= 5 && obs.economy.credits >= 1500.0)
-            || obs.economy.credits >= 2050.0
+        factories >= 2 && rich_derricks && my_tanks >= 6 && obs.economy.credits >= 1750.0
     } else {
-        // Round 8/9: Only invest 2000 cr in Helipad vs Enemy Air OR when we already hold a dominant
-        // 6+ Tank core with strong credit surplus so we NEVER starve Tank/Infantry tempo!
-        (mem.intel.enemy_has_air && my_tanks >= 2)
-            || (large_map && mem.intel.owned_derricks >= 3 && my_tanks >= 6 && obs.economy.credits >= 1400.0)
-            || (rich_derricks && my_tanks >= 7 && obs.economy.credits >= 1600.0)
-            || obs.economy.credits >= 2100.0
+        (factories >= 2 && large_map && mem.intel.owned_derricks >= 3 && my_tanks >= 7 && obs.economy.credits >= 1650.0)
+            || (factories >= 2 && rich_derricks && my_tanks >= 8 && obs.economy.credits >= 1950.0)
     };
 
     match effective_focus {
@@ -118,17 +117,14 @@ pub fn desired_next_building(
             if factories == 0 {
                 return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
             }
-            // Round 6/9: Unlock Helipad (39t spotter + anti-armor/base burst) once armor core is strong
-            if helipads == 0 && allow_second_t2 {
+            if helipads == 0 && mem.intel.enemy_has_air && allow_second_t2 {
                 return Some((BuildingKind::Helipad, BuildingKind::Helipad.credit_cost() as f32));
             }
-            // Scale 2nd Factory once rich with 2+ Derricks or big surplus (non-blocking via idle_exempt)
-            if factories < 2
-                && ((!is_2v2 && rich_derricks && my_tanks >= 4 && obs.economy.credits >= 1750.0)
-                    || (is_2v2 && rich_derricks && my_tanks >= 5 && obs.economy.credits >= 1950.0)
-                    || (my_tanks >= 5 && obs.economy.credits >= 2100.0))
-            {
+            if want_second_factory {
                 return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
+            }
+            if helipads == 0 && allow_second_t2 {
+                return Some((BuildingKind::Helipad, BuildingKind::Helipad.credit_cost() as f32));
             }
         }
         TechFocus::AirFirst => {
@@ -229,6 +225,16 @@ pub fn find_build_site(
             .all(|u| dist_sq(cx, cz, u.x, u.z) >= 11.5 * 11.5)
     };
 
+    // Round 10 (`ca370cd`): Exact footprint snapping — 5x5 Factory uses half-tile centers (`x.5`),
+    // while 4x4 Barracks & Helipad use whole-tile centers (`x.0`) so footprints never bloat +1 tile!
+    let snap_center = |v: f32| -> f32 {
+        if kind == BuildingKind::Factory {
+            v.floor() + 0.5
+        } else {
+            v.round()
+        }
+    };
+
     if is_opening_barracks && attempt_offset == 0 {
         // Immediate build-in-place check within Engineer's 5.2-tile build reach!
         for radius in [2.6_f32, 3.8_f32] {
@@ -241,8 +247,8 @@ pub fn find_build_site(
                     -((s / 2) as f32)
                 };
                 let ang = base_angle + signed_step * (std::f32::consts::TAU / 8.0);
-                let cx = (anchor_x + ang.cos() * radius).floor() + 0.5;
-                let cz = (anchor_z + ang.sin() * radius).floor() + 0.5;
+                let cx = snap_center(anchor_x + ang.cos() * radius);
+                let cz = snap_center(anchor_z + ang.sin() * radius);
                 if clear_of_ally_eng(cx, cz) && is_valid_build_site(obs, kind, cx, cz) {
                     return Some((cx, cz));
                 }
@@ -264,8 +270,8 @@ pub fn find_build_site(
                 -((s / 2) as f32)
             };
             let ang = base_angle + signed_step * (std::f32::consts::TAU / (samples as f32));
-            let cx = (anchor_x + ang.cos() * radius).floor() + 0.5;
-            let cz = (anchor_z + ang.sin() * radius).floor() + 0.5;
+            let cx = snap_center(anchor_x + ang.cos() * radius);
+            let cz = snap_center(anchor_z + ang.sin() * radius);
             if (ring > 4 || clear_of_ally_eng(cx, cz)) && is_valid_build_site(obs, kind, cx, cz) {
                 return Some((cx, cz));
             }
@@ -389,23 +395,19 @@ pub fn plan_production(
         && mem.perimeter_obs_1.is_none()
         && mem.remembered_enemy_buildings.is_empty()
         && !mem.intel.enemy_inf_rush;
-    // Round 9: Calibrated blind-guard floor prevents 25-53s Factory delays vs macro rivals
-    // (`10919` carbon_med & `10983` sonnet_high + 2v2!) while still holding early rushes cleanly
-    // until `advancing_inf_rush` breaks Factory lock!
+    // Round 10: Keep pre-Factory blind guard lean (`3-5` Inf, never `7` without spotting an actual
+    // Infantry rush!) — fixes the 25s 192x192 Factory deficit vs macro rivals (`carbon_med`), while
+    // `active_inf_rush` / `advancing_inf_rush` still break Factory lock immediately vs real rushes!
     let base_min_inf = if is_2v2_macro {
         if both_observers_lost_blind {
-            5
-        } else if observer_blind {
             4
         } else {
             3
         }
     } else if both_observers_lost_blind {
-        if large_map_macro { 5 } else { 7 }
-    } else if observer_blind {
         if large_map_macro { 4 } else { 5 }
-    } else if small_map {
-        4
+    } else if observer_blind {
+        if large_map_macro { 3 } else { 4 }
     } else {
         3
     };
@@ -454,9 +456,16 @@ pub fn plan_production(
         base_min_inf
     };
 
-    // Unlock Engineer #3 cleanly once 2 Tanks have existed/queued (`opening_armor_done`, zero
-    // delay to Tank #1-#2, capped at 3 Engineers so we never drain Tank credits on 5+ Engineers!).
+    // Unlock Engineer #3 early on 256/320 1v1 maps (2-3 natural Derricks: 1 captures Derrick #2
+    // while 2 build Factory in 23.5s instead of 40s!), and after 2 Tanks on 192x192 / 2v2!
     let opening_armor_done = tank_count >= 2 || mem.seen_own_tank_ids.len() >= 2;
+    let early_macro_3rd_eng = !is_2v2_macro
+        && !small_map
+        && !has_factory
+        && !active_inf_rush
+        && !mem.intel.own_under_attack
+        && inf_count >= 2
+        && budget < 1100.0;
     let want_third_eng = has_factory
         && opening_armor_done
         && (budget >= 200.0 || !mem.remembered_scrap.is_empty() || mem.intel.has_unowned_derrick);
@@ -468,6 +477,7 @@ pub fn plan_production(
     } else if enemy_camping_barracks {
         1
     } else if want_third_eng
+        || early_macro_3rd_eng
         || (advancing_inf_rush && inf_count >= 10 && !enemy_camping_barracks && budget < 1450.0)
         || (mem.intel.own_bldg_taking_heavy_dmg && !enemy_camping_barracks)
     {
@@ -573,11 +583,12 @@ pub fn plan_production(
     let mut avail = (budget - saving_for_tech.max(artillery_reserve)).max(0.0);
     let mut remaining_cap = unit_cap.saturating_sub(effective_units);
 
-    // Keep queue depth tight normally (1 when < 850 cr), but allow 2 under active Infantry rush
-    // so Barracks produces emergency defenders with ZERO idle ticks!
-    let max_queue = if !allow_heavy_production {
+    // Round 10: Keep Factory/Helipad queue depth 2 (proven +6.8 Tanks/game in 2v2!) while
+    // `artillery_reserve` cleanly gates `avail` whenever late-game Artillery is ready to save!
+    let heavy_max_queue = if !allow_heavy_production { 1 } else { 2 };
+    let barracks_max_queue = if !allow_heavy_production {
         1
-    } else if budget >= 850.0 || active_inf_rush || mem.intel.own_under_attack {
+    } else if budget >= 950.0 || active_inf_rush || mem.intel.own_under_attack {
         2
     } else {
         1
@@ -620,7 +631,7 @@ pub fn plan_production(
     for b in &obs.my_buildings {
         if remaining_cap < UnitKind::Helicopter.supply_cost() as usize
             || !b.is_complete()
-            || b.queue_len >= max_queue
+            || b.queue_len >= heavy_max_queue
         {
             continue;
         }
@@ -662,7 +673,7 @@ pub fn plan_production(
     for b in &obs.my_buildings {
         if remaining_cap < UnitKind::Tank.supply_cost() as usize
             || !b.is_complete()
-            || b.queue_len >= max_queue
+            || b.queue_len >= heavy_max_queue
         {
             continue;
         }
@@ -701,26 +712,17 @@ pub fn plan_production(
         }
     }
 
-    // 5. Heavy reserve: PROTECT LIVE TANK #1/#2/#3 TEMPO while keeping enough Infantry Rifles
-    //    to spot for 54t Tanks AND clear enemy Fortified Infantry (which take 0.095x from Tanks!).
-    //    Round 9 2v2 Fix: Scale `heavy_inf_opp` by `ts_macro` and keep per-player `min_inf_screen`
-    //    lean in 2v2 (both teammates screen together!) so Barracks NEVER starves Factory Tanks!
+    // 5. Heavy reserve: PROTECT CONTINUOUS FACTORY TANK UPTIME while keeping a reliable Infantry
+    //    spotting/anti-fortify screen alive!
+    //    Round 10 Root Fix: Reserve `$360` whenever a Factory only has `queue_len == 1` (was `$100`),
+    //    and cap `max_inf` sensibly post-Factory so Barracks NEVER burns thousands of Tank credits
+    //    massing 15-20 Infantry (`Q=175` -> ~`75`, matching `carbon_med`'s 10-Tank midgame timing!).
     let heavy_inf_opp = mem.intel.enemy_inf_peak >= 12 * ts_macro;
     let min_inf_screen = if enemy_air_only {
         if is_2v2_macro { 7 } else { 10 }
     } else if mem.intel.enemy_has_air || mem.intel.enemy_air_near_base > 0 {
         if is_2v2_macro { 5 } else { 7 }
     } else if has_factory && tank_count >= 3 {
-        if is_2v2_macro {
-            if heavy_inf_opp { 6 } else { 5 }
-        } else if heavy_inf_opp {
-            9
-        } else if small_map {
-            7
-        } else {
-            6
-        }
-    } else if has_factory {
         if is_2v2_macro {
             if heavy_inf_opp { 5 } else { 4 }
         } else if heavy_inf_opp {
@@ -729,6 +731,16 @@ pub fn plan_production(
             5
         } else {
             4
+        }
+    } else if has_factory {
+        if is_2v2_macro {
+            if heavy_inf_opp { 4 } else { 3 }
+        } else if heavy_inf_opp {
+            6
+        } else if small_map {
+            4
+        } else {
+            3
         }
     } else {
         dynamic_def_inf
@@ -740,7 +752,7 @@ pub fn plan_production(
         } else if need_reserve_heli {
             UnitKind::Helicopter.credit_cost() as f32
         } else if need_partial_tank_reserve {
-            if tank_count < 3 { 240.0 } else { 100.0 }
+            360.0
         } else {
             0.0
         }
@@ -748,10 +760,11 @@ pub fn plan_production(
         0.0
     };
 
-    // Round 8: Never let saving_for_tech (Helipad/2nd Factory) or Artillery reserve starve our
-    // core 4-Infantry spotting screen once Factory is live!
+    // Round 8/10: Never let saving_for_tech (Helipad/2nd Factory) or Artillery reserve starve our
+    // core 3-Infantry spotting screen once Factory is live!
+    let spotter_floor = if is_2v2_macro { 3 } else { 4 };
     let emergency_spotter_inf = has_factory
-        && inf_count < 4
+        && inf_count < spotter_floor
         && mem.pending_build.is_none()
         && artillery_reserve <= 0.0
         && budget >= UnitKind::Infantry.credit_cost() as f32;
@@ -764,10 +777,16 @@ pub fn plan_production(
     // 6. Priority 2: Barracks produces exact needed Engineers and Infantry screen
     let max_inf = if !allow_heavy_production {
         4
-    } else if has_factory && has_helipad {
-        ((unit_cap as f32 * 0.36).round() as usize).max(min_inf_screen + 2)
+    } else if enemy_air_only {
+        ((unit_cap as f32 * 0.32).round() as usize).clamp(min_inf_screen + 2, 18)
     } else if has_factory || has_helipad {
-        ((unit_cap as f32 * 0.42).round() as usize).max(min_inf_screen + 2)
+        if heavy_inf_opp {
+            min_inf_screen + 4
+        } else if is_2v2_macro {
+            min_inf_screen + 2
+        } else {
+            min_inf_screen + 3
+        }
     } else {
         dynamic_def_inf
     };
@@ -776,7 +795,7 @@ pub fn plan_production(
         if remaining_cap == 0
             || !b.is_complete()
             || b.kind != BuildingKind::Barracks
-            || b.queue_len >= max_queue
+            || b.queue_len >= barracks_max_queue
         {
             continue;
         }

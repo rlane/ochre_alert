@@ -308,7 +308,7 @@ impl Economy {
         {
             // Early insurance against a mass-Infantry opener; a confirmed rush gets all spare cash.
             let hedge = !has_factory
-                && ((obs.tick < 3200 && (infantry as f32) < team_scale * if intel.enemy_infantry() >= 4 { 8.0 } else { 5.0 })
+                && ((obs.tick < 3200 && (infantry as f32) < team_scale * if intel.enemy_infantry() >= 4 * if obs.ally_units.is_empty() { 1 } else { 2 } { 8.0 } else { 5.0 })
                     || (intel.rush && obs.tick < 4400 && (infantry as f32) < team_scale * 16.0 && credits >= 400.0));
             let depth = if intel.rush && hedge { 3 } else if intel.hot || hedge { 2 } else { 1 };
             if banked || b.queue_len >= depth {

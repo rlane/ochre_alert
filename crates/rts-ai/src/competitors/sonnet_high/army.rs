@@ -309,15 +309,16 @@ impl Army {
             let looked = intel
                 .base_seen_at
                 .is_some_and(|t| obs.tick.saturating_sub(t) < 900);
+            // Attack late and in strength: the defender's dug-in screen wins small pushes.
             let min_tanks = if looked && !intel.has_seen_armor() && !intel.factory_seen {
-                2
+                5
             } else {
-                3
+                6
             };
             if obs.tick >= self.regroup_until
                 && !intel.rush
                 && threat < POKE
-                && ((tanks >= min_tanks && ready >= needed) || tanks >= 5 || (near_cap && ready >= 8.0))
+                && ((tanks >= min_tanks && ready >= needed) || tanks >= 8 || (near_cap && ready >= 8.0))
             {
                 self.strike = reserve.iter().map(|u| u.id).collect();
             }
@@ -508,33 +509,19 @@ impl Army {
             }
         }
 
-        // Stay out of Bazooka reach (13) while the cannon (24) keeps working.
-        // A lone rifleman against a healthy hull is not worth holding fire for.
-        let swarm = obs
-            .enemy_units
+        let siege_in_reach = obs
+            .enemy_buildings
             .iter()
-            .filter(|e| e.kind == UnitKind::Infantry && dist(e.x, e.z, u.x, u.z) < 16.0)
-            .count();
-        let skittish = swarm >= 2 || hp < 0.55;
-        if let Some((inf, d)) = nearest(obs, u.x, u.z, 14.5, |e| e.kind == UnitKind::Infantry)
-            .filter(|_| skittish)
-        {
-            let (x, z) = step(inf.x, inf.z, u.x, u.z, 20.0);
-            if obs.is_fair_passable(UnitKind::Tank, x, z) {
-                orders.move_to(obs, CommandPriority::CriticalSurvival, &[u], x, z);
-                return;
-            }
-            if d < 14.5 {
-                attacks.entry(inf.id).or_default().push(u);
-                return;
-            }
-        }
-
+            .any(|b| b.kind.is_production() && dist(b.x, b.z, u.x, u.z) < 46.0);
         // Shared focus: repairing Engineers, then the weakest Tank, then Infantry.
         let target = obs
             .enemy_units
             .iter()
             .filter(|e| e.kind != UnitKind::Helicopter && dist(e.x, e.z, u.x, u.z) < 40.0)
+            // Shells barely scratch dug-in Infantry: with a base in reach, shoot that instead.
+            .filter(|e| {
+                !(e.kind == UnitKind::Infantry && e.is_fortified() && siege_in_reach)
+            })
             .min_by(|a, b| {
                 let rank = |e: &ObservedUnit| match e.kind {
                     UnitKind::Engineer if e.is_working() => 0.0,

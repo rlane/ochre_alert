@@ -134,7 +134,14 @@ impl Intel {
         }
         let teching = self.armor_seen || self.factory_seen;
         let early = obs.tick < 3000;
-        let massed = close >= 6 || (early && (total >= 9 || (total >= 7 && engineers <= 1)));
+        // Every opposing player fields a normal opening, so the alarm levels scale with them.
+        let foes = if obs.ally_buildings.is_empty() && obs.ally_units.is_empty() {
+            1
+        } else {
+            2
+        };
+        let massed = close >= 6 * foes
+            || (early && (total >= 9 * foes || (total >= 7 * foes && engineers <= foes)));
         if obs.tick < 5200 && !teching && massed {
             self.rush = true;
         }

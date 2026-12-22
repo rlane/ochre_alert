@@ -21,6 +21,8 @@ pub enum RushPhase {
     Done,
 }
 
+/// The opener lost its value against current rivals: it cost ~60s of Factory time for no kill.
+const RUSH_ENABLED: bool = false;
 /// Infantry needed before the first wave leaves home.
 const LAUNCH_INF: usize = 17;
 /// Latest launch tick (must land before the first enemy Tank) and the floor size for it.
@@ -53,7 +55,7 @@ pub fn update_rush(obs: &BotObservation<'_>, mem: &mut TacticalMemory) {
     }
     let has_allies = !obs.ally_units.is_empty() || !obs.ally_buildings.is_empty();
     let has_t2 = obs.my_units.iter().any(|u| u.kind == UnitKind::Tank);
-    if has_allies || obs.team_count != 2 || has_t2 {
+    if !RUSH_ENABLED || has_allies || obs.team_count != 2 || has_t2 {
         finish(obs, mem, false);
         return;
     }
@@ -461,7 +463,7 @@ pub fn scout_home_half(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: 
             .saturating_sub(mem.last_order_tick.get(&s.id).copied().unwrap_or(0));
         let goal_seen = mem.scout_goals[slot]
             .is_none_or(|g| obs.fow_at(g.0, g.1) != FowState::Unexplored);
-        if since < 20 || (s.is_moving() && since < 300 && !goal_seen) {
+        if since < 60 || (s.is_moving() && since < 300 && !goal_seen) {
             continue;
         }
         let want_left = slot == 0;

@@ -499,6 +499,7 @@ pub fn plan_production(
     let mut inf_avail = (avail - heavy_reserve).max(0.0);
 
     // Priority 2: Barracks produces Engineers and Infantry
+    let team = !obs.ally_units.is_empty() || !obs.ally_buildings.is_empty();
     let desired_engs = if !allow_heavy_production {
         1
     } else if genome.strategy_version >= 1 {
@@ -509,7 +510,7 @@ pub fn plan_production(
         } else if tank_count >= 1 && has_factory {
             // Salvage and Derrick crews pay for themselves once armor can cover them.
             let piles = obs.visible_scrap.iter().filter(|s| s.credit_value >= 100).count();
-            if tank_count >= 2 && piles >= 2 { 4 } else { 3 }
+            if tank_count >= 2 && piles >= 2 { 3 + team as usize } else { 2 + team as usize }
         } else {
             2
         }
@@ -545,7 +546,10 @@ pub fn plan_production(
             continue;
         }
         // Engineers still in a Barracks queue are invisible in `my_units`: don't double-queue.
-        let eng_in_flight = obs.tick.saturating_sub(*last_eng_queue_tick) < 200;
+        // Replacements are rationed: a stream of 100 cr Engineers into a lost field buys nothing.
+        let eng_gap = if eng_count == 0 || team { 200 } else { 800 };
+        let eng_in_flight = *last_eng_queue_tick > 0
+            && obs.tick.saturating_sub(*last_eng_queue_tick) < eng_gap;
         if eng_count < desired_engs
             && !eng_in_flight
             && remaining_cap >= UnitKind::Engineer.supply_cost() as usize

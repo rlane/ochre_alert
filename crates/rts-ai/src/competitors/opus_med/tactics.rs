@@ -21,6 +21,17 @@ pub struct PendingBuild {
     pub issued_tick: u32,
 }
 
+/// Tank cannons reach 54 tiles; leave a little slack for target movement.
+const FOCUS_R: f32 = 52.0;
+/// Infantry dig in once armor or air comes within Bazooka reach.
+const DIG_IN_R: f32 = 25.0;
+/// Fortified Bazookas reach 28 tiles.
+const KITE_R: f32 = 30.0;
+/// Infantry lead: they see 27 tiles, so this spots targets for the 54-tile cannons.
+const SCREEN_LEAD: f32 = 14.0;
+/// Where attacking Tanks park relative to a visible ground enemy.
+const TANK_STANDOFF: f32 = 38.0;
+
 /// Persistent tactical memory for a single bot across decision ticks.
 #[derive(Debug, Clone, Default)]
 pub struct TacticalMemory {
@@ -398,7 +409,7 @@ impl TacticalMemory {
         let near_cap = (obs.economy.unit_count as usize) * 4 >= (obs.economy.unit_cap as usize) * 3;
         let enemy_power = self.enemy_power_est(obs.tick);
         let margin = 1.15 + 0.1 * (self.retreats.min(2) as f32);
-        let base_need = if has_t2 { 19.0 } else { 12.0 };
+        let base_need = if has_t2 { 24.0 } else { 12.0 };
         // The symmetric-economy prior fades the longer we wait, so it can delay but never lock us.
         let waited = obs.tick.saturating_sub(self.wave_state_tick);
         // Attacking a defended base at parity loses badly, so early on demand a real edge; winning
@@ -410,7 +421,21 @@ impl TacticalMemory {
         if obs.tick > 9600 {
             prior_need = prior_need.min(enemy_power * 1.6 + 8.0);
         }
-        let need = (enemy_power * margin + 2.0).max(base_need).max(prior_need);
+        // Teams launch together: sightings cover both rivals, so weigh them against both armies.
+        let ally_power: f32 = obs
+            .ally_units
+            .iter()
+            .filter(|u| !u.is_garrisoned())
+            .map(|u| unit_power(u.kind))
+            .sum();
+        let team = !obs.ally_units.is_empty() || !obs.ally_buildings.is_empty();
+        let base_need = if team { base_need * 1.2 } else { base_need };
+        let need = (enemy_power * margin + 2.0).max(base_need).max(prior_need + ally_power);
+        let ally_calls = obs.team_pings.iter().any(|p| {
+            p.player_id != obs.player_id
+                && p.kind == rts_sim::types::MapPingKind::Attack
+                && p.age_ticks < 240
+        });
 
         // 7a. Tactical retreat: the committed wave is outgunned near its centroid (or has been
         //     whittled down far below a viable strike force) -> regroup at home.
@@ -418,12 +443,12 @@ impl TacticalMemory {
             let cx = csx / ccnt as f32;
             let cz = csz / ccnt as f32;
             let far_from_home = dist_sq(cx, cz, hx, hz) > 45.0 * 45.0;
-            let local_enemy = self.enemy_power_near(obs.tick, cx, cz, 30.0);
+            let local_enemy = self.enemy_power_near(obs.tick, cx, cz, 45.0);
             let local_mine: f32 = obs
                 .my_units
                 .iter()
                 .chain(obs.ally_units.iter())
-                .filter(|u| !u.is_garrisoned() && dist_sq(u.x, u.z, cx, cz) < 32.0 * 32.0)
+                .filter(|u| !u.is_garrisoned() && dist_sq(u.x, u.z, cx, cz) < 42.0 * 42.0)
                 .map(|u| unit_power(u.kind) * (0.4 + 0.6 * (u.hp / u.max_hp.max(1.0)).clamp(0.0, 1.0)))
                 .sum();
             // Walking away hands over the wreck field and takes free hits, so only a clear
@@ -442,7 +467,7 @@ impl TacticalMemory {
                 tolerance += 0.1;
             }
             let outgunned = local_enemy > local_mine * tolerance + 1.0;
-            let depleted = committed_power + reserve_power * 0.5 < need * 0.55;
+            let depleted = committed_power + reserve_power * 0.5 + ally_power < need * 0.55;
             if outgunned || depleted {
                 for id in std::mem::take(&mut self.committed_attackers) {
                     self.last_order_tick.remove(&id);
@@ -471,7 +496,7 @@ impl TacticalMemory {
             return;
         }
 
-        let total_power = reserve_power + committed_power;
+        let total_power = reserve_power + committed_power + ally_power;
 
         let reserve_tanks = obs
             .my_units
@@ -485,7 +510,8 @@ impl TacticalMemory {
             // Pre-tech the Infantry timing attack is our only offensive; after it we hold and tech.
             false
         } else {
-            (reserve_tanks >= 3 && total_power >= need)
+            (reserve_tanks >= if team { 3 } else { 4 } && total_power >= need)
+                || (ally_calls && reserve_tanks >= 2 && total_power >= need * 0.8)
                 || (near_cap && total_power >= (enemy_power * 1.1 + 3.0).max(need * 0.8))
                 || (waited >= 2400 && reserve_tanks >= 3 && total_power >= need * 0.85)
                 // Clearly ahead on trades: press before the rival rebuilds.
@@ -1065,13 +1091,16 @@ pub fn micro_infantry(
     }
 
     let mut fortified_count = infantry.iter().filter(|u| u.is_fortified() || u.is_fortifying()).count();
-    let max_fortified = ((infantry.len() as f32 * genome.inf_fortify_max_ratio).round() as usize).clamp(1, 8);
+    // Teams keep a mobile reserve; a lone player digs the whole reserve in (check2v2 38% vs 13%).
+    let team = !obs.ally_units.is_empty() || !obs.ally_buildings.is_empty();
+    let (fort_ratio, fort_cap) = if team { (0.5, 8) } else { (genome.inf_fortify_max_ratio, 16) };
+    let max_fortified =
+        ((infantry.len() as f32 * fort_ratio).round() as usize).clamp(1, fort_cap);
 
     let mut attack_group: Vec<u32> = Vec::new();
     let mut staging_group: Vec<u32> = Vec::new();
     let mut fortify_on: Vec<u32> = Vec::new();
     let mut plant: Vec<u32> = Vec::new();
-    let mut fortify_off: Vec<u32> = Vec::new();
     let mut garrison_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     let mut inf_attack_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
 
@@ -1090,26 +1119,44 @@ pub fn micro_infantry(
             .map(|e| dist_sq(inf.x, inf.z, e.x, e.z))
             .min_by(f32::total_cmp);
 
+        let nearest_combat_d2 = obs
+            .enemy_units
+            .iter()
+            .filter(|e| e.kind != UnitKind::Engineer)
+            .map(|e| dist_sq(inf.x, inf.z, e.x, e.z))
+            .min_by(f32::total_cmp);
+
         // 1. Fortify / Unfortify logic
         if inf.is_fortified() || inf.is_fortifying() {
-            // Unfortify if coast is clear (no enemy within 30 tiles) and we're part of a wave or safe
+            // Dug-in units only leave to follow a wave or when stranded far from home; the next
+            // move order packs them up by itself.
             let enemy_nearby = nearest_enemy_d2.is_some_and(|d2| d2 < 30.0 * 30.0);
-            let near_home = dist_sq(inf.x, inf.z, home_x, home_z) < 28.0 * 28.0;
-            let should_advance = !enemy_nearby && (is_attacker || !near_home || infantry.len() >= 5);
-            if should_advance && !inf.is_fortifying() {
-                fortify_off.push(inf.id);
-                fortified_count = fortified_count.saturating_sub(1);
+            let stranded = dist_sq(inf.x, inf.z, home_x, home_z) > 50.0 * 50.0;
+            if enemy_nearby || inf.is_fortifying() || !(is_attacker || stranded) {
+                continue;
             }
-            continue;
         }
 
         // Anti-armor & Anti-air fortify: only fortified Infantry fire Bazookas!
-        let ft_r2 = genome.inf_fortify_tank_dist * genome.inf_fortify_tank_dist;
-        let tank_closing = nearest_tank_d2.is_some_and(|d2| d2 < ft_r2.max(14.5 * 14.5));
+                // An advancing screen must keep up with its Tanks: it digs in late.
+        let dig_r = if is_attacker { 15.0 } else { DIG_IN_R };
+        let tank_closing = nearest_tank_d2.is_some_and(|d2| d2 < dig_r * dig_r);
         let heli_closing = obs.enemy_units.iter().any(|e| {
-            e.kind == UnitKind::Helicopter && dist_sq(inf.x, inf.z, e.x, e.z) <= 14.5 * 14.5
+            e.kind == UnitKind::Helicopter && dist_sq(inf.x, inf.z, e.x, e.z) <= dig_r * dig_r
         });
-        if tank_closing || heli_closing {
+        // Screen doctrine: once the wave meets resistance with cannons in support, the screen digs
+        // in and spots while the Tanks shell from far outside return fire.
+        let screen_hold = is_attacker
+            && !team
+            && nearest_combat_d2.is_some_and(|d2| d2 < 23.0 * 23.0)
+            && obs
+                .my_units
+                .iter()
+                .chain(obs.ally_units.iter())
+                .filter(|t| t.kind == UnitKind::Tank && dist_sq(t.x, t.z, inf.x, inf.z) < 42.0 * 42.0)
+                .count()
+                >= 2;
+        if tank_closing || heli_closing || screen_hold {
             fortify_on.push(inf.id);
             fortified_count += 1;
             continue;
@@ -1121,8 +1168,7 @@ pub fn micro_infantry(
         // Proactive chokepoint/defensive fortify for 1-2 Infantry near staging/home
         let guard_fortify = !is_attacker
             && mem.rush == RushPhase::Done
-            && fortified_count < 2
-            && (inf.id % 4 == 0)
+            && (!team || (fortified_count < 2 && inf.id % 4 == 0))
             && dist_sq(inf.x, inf.z, home_x, home_z) > 12.0 * 12.0
             && dist_sq(inf.x, inf.z, home_x, home_z) < 42.0 * 42.0
             && !inf.is_moving();
@@ -1161,12 +1207,13 @@ pub fn micro_infantry(
         } else {
             genome.inf_garrison_range
         };
-        if allow_garrison && (!inf.is_busy || !inf.is_moving()) && inf_since >= 25 {
+        if allow_garrison && (!inf.is_busy || !inf.is_moving()) && inf_since >= 160 {
             if let Some(civ) = obs
                 .civilian_buildings
                 .iter()
                 .filter(|c| {
                     garrison_candidates.get(&c.id).copied().unwrap_or(0) > 0
+                        && dist_sq(c.x, c.z, home_x, home_z) < 40.0 * 40.0
                         && dist_sq(inf.x, inf.z, c.x, c.z) < garr_range * garr_range
                 })
                 .min_by(|a, b| {
@@ -1303,14 +1350,6 @@ pub fn micro_infantry(
             shift_queue: false,
         });
     }
-    if !fortify_off.is_empty() {
-        out_cmds.push(PlayerCommand::Fortify {
-            player_id: obs.player_id,
-            unit_ids: fortify_off,
-            enable: Some(false),
-            shift_queue: false,
-        });
-    }
     for (bid, uids) in garrison_batches {
         out_cmds.push(PlayerCommand::Garrison {
             player_id: obs.player_id,
@@ -1345,10 +1384,10 @@ pub fn micro_infantry(
                 .iter()
                 .filter(|e| !e.kind.is_air() && e.kind != UnitKind::Engineer)
                 .map(|e| (dist_sq(e.x, e.z, ax, az).sqrt(), e.x, e.z))
-                .filter(|e| e.0 < 38.0)
+                .filter(|e| e.0 < 52.0)
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((d, ex, ez)) = foe {
-                let step = 4.0 / d.max(1.0);
+                let step = SCREEN_LEAD.min(d * 0.5) / d.max(1.0);
                 let (x, z) = obs.find_nearest_fair_passable(
                     UnitKind::Infantry,
                     ax + (ex - ax) * step,
@@ -1413,8 +1452,10 @@ pub fn micro_infantry(
             });
         }
     }
+    let stage = pick_ground_combat_target(obs, mem, genome, false, false);
+    drop_settled(obs, mem, &mut staging_group, stage, 9.0);
     if !staging_group.is_empty() {
-        let (tx, tz) = pick_ground_combat_target(obs, mem, genome, false, false);
+        let (tx, tz) = stage;
         for &id in &staging_group {
             mem.last_order_tick.insert(id, obs.tick);
         }
@@ -1463,6 +1504,9 @@ pub fn micro_tanks(
     let mut staging_tanks: Vec<u32> = Vec::new();
     let mut tank_attack_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     let mut pledged: BTreeMap<u32, f32> = BTreeMap::new();
+    // Tanks backing off from Bazookas leave together on one order.
+    let mut kiters: Vec<u32> = Vec::new();
+    let mut kite_vec = (0.0_f32, 0.0_f32);
 
     for tank in &tanks {
         let is_attacker = mem.is_attacker(tank.id);
@@ -1588,7 +1632,7 @@ pub fn micro_tanks(
             let dx = victim.x - tank.x;
             let dz = victim.z - tank.z;
             let d = (dx * dx + dz * dz).sqrt().max(0.5);
-            let retrack_cd = if d < 14.0 { 6 } else { 12 };
+            let retrack_cd = 16;
             if tank_since >= retrack_cd {
                 let mut target = (victim.x, victim.z);
                 for over in [2.5_f32, 1.4, 0.8] {
@@ -1615,13 +1659,16 @@ pub fn micro_tanks(
         //     If 2+ enemy Infantry (or fortified Infantry, or when damaged) are inside 14.5 tiles,
         //     reverse out to 19.5-tile standoff so our cannon shells them for FREE!
         if genome.strategy_version >= 2 {
+            let near_base = dist_sq(tank.x, tank.z, home_x, home_z) < 34.0 * 34.0;
             let mut threat_sum_x = 0.0_f32;
             let mut threat_sum_z = 0.0_f32;
             let mut close_inf_cnt = 0usize;
             let mut has_fort_close = false;
             for e in &obs.enemy_units {
                 if e.kind == UnitKind::Infantry && !e.is_garrisoned() {
-                    if dist_sq(tank.x, tank.z, e.x, e.z) < 14.5 * 14.5 {
+                    // Bazookas reach 28 tiles but only from a planted shooter.
+                    let r = if e.is_fortified() && !near_base { KITE_R } else { 17.0 };
+                    if dist_sq(tank.x, tank.z, e.x, e.z) < r * r {
                         threat_sum_x += e.x;
                         threat_sum_z += e.z;
                         close_inf_cnt += 1;
@@ -1634,23 +1681,11 @@ pub fn micro_tanks(
             let should_kite = close_inf_cnt >= 2
                 || (close_inf_cnt >= 1 && (has_fort_close || tank.hp < tank.max_hp * 0.75));
             if should_kite {
-                if tank_since >= 18 {
-                    let ex = threat_sum_x / (close_inf_cnt as f32);
-                    let ez = threat_sum_z / (close_inf_cnt as f32);
-                    let away_x = tank.x - ex;
-                    let away_z = tank.z - ez;
-                    let ad = (away_x * away_x + away_z * away_z).sqrt().max(0.5);
-                    let raw_x = (ex + (away_x / ad) * 19.5).clamp(5.0, obs.map_width as f32 - 5.0);
-                    let raw_z = (ez + (away_z / ad) * 19.5).clamp(5.0, obs.map_height as f32 - 5.0);
-                    let (kx, kz) = obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 6);
-                    out_cmds.push(PlayerCommand::Move {
-                        player_id: obs.player_id,
-                        unit_ids: vec![tank.id],
-                        x: kx,
-                        z: kz,
-                        shift_queue: false,
-                    });
-                    mem.last_order_tick.insert(tank.id, obs.tick);
+                if tank_since >= 40 {
+                    kiters.push(tank.id);
+                    let n = close_inf_cnt as f32;
+                    kite_vec.0 += tank.x - threat_sum_x / n;
+                    kite_vec.1 += tank.z - threat_sum_z / n;
                 }
                 continue;
             }
@@ -1692,22 +1727,22 @@ pub fn micro_tanks(
         let armor_close = obs
             .enemy_units
             .iter()
-            .any(|e| e.kind == UnitKind::Tank && dist_sq(tank.x, tank.z, e.x, e.z) < 25.0 * 25.0);
+            .any(|e| e.kind == UnitKind::Tank && dist_sq(tank.x, tank.z, e.x, e.z) < 50.0 * 50.0);
         let mut pick: Option<(f32, &ObservedUnit)> = None;
         for e in &obs.enemy_units {
             let d = dist_sq(tank.x, tank.z, e.x, e.z).sqrt();
             let done = pledged.get(&e.id).copied().unwrap_or(0.0);
             let cost = match e.kind {
-                UnitKind::Tank if d < 25.0 => {
+                UnitKind::Tank if d < FOCUS_R => {
                     let guns = tanks
                         .iter()
-                        .filter(|t| dist_sq(t.x, t.z, e.x, e.z) < 25.0 * 25.0)
+                        .filter(|t| dist_sq(t.x, t.z, e.x, e.z) < FOCUS_R * FOCUS_R)
                         .count()
                         .max(1) as f32;
                     let doomed = if done >= e.hp { 20.0 } else { 0.0 };
                     (e.hp / 98.0).ceil() / guns * 4.0 + d * 0.12 + doomed
                 }
-                UnitKind::Engineer if d < 23.0 && !armor_close && done <= 0.0 => {
+                UnitKind::Engineer if d < 40.0 && !armor_close && done <= 0.0 => {
                     d * 0.12 + if e.is_working() { 0.0 } else { 6.0 }
                 }
                 _ => continue,
@@ -1726,7 +1761,7 @@ pub fn micro_tanks(
                     && !o.kind.is_air()
                     && dist_sq(o.x, o.z, tank.x, tank.z) < d * d
             });
-            if !tank.is_moving() && !tank.is_busy && d < 23.0 && nearest_is_target {
+            if !tank.is_moving() && !tank.is_busy && d < 50.0 && nearest_is_target {
                 continue;
             }
             let retarget = mem.tank_targets.get(&tank.id) != Some(&target.id);
@@ -1742,11 +1777,11 @@ pub fn micro_tanks(
         let enemy_tank_near = obs
             .enemy_units
             .iter()
-            .any(|e| e.kind == UnitKind::Tank && dist_sq(tank.x, tank.z, e.x, e.z) < 24.0 * 24.0);
+            .any(|e| e.kind == UnitKind::Tank && dist_sq(tank.x, tank.z, e.x, e.z) < 50.0 * 50.0);
         let close_inf_near = obs.enemy_units.iter().any(|e| {
             e.kind == UnitKind::Infantry
                 && !e.is_garrisoned()
-                && dist_sq(tank.x, tank.z, e.x, e.z) < 13.5 * 13.5
+                && dist_sq(tank.x, tank.z, e.x, e.z) < 24.0 * 24.0
         });
         let siege_bldg = obs
             .enemy_buildings
@@ -1843,11 +1878,11 @@ pub fn micro_tanks(
         // of a visible ground enemy, let it fire stationary (3x accuracy!) instead of walking closer!
         if genome.strategy_version >= 2 && !tank.is_moving() {
             let in_sweet_spot = obs.enemy_units.iter().any(|e| {
-                if e.kind.is_air() {
+                if e.kind.is_air() || e.is_fortified() || e.is_garrisoned() {
                     return false;
                 }
                 let d2 = dist_sq(tank.x, tank.z, e.x, e.z);
-                d2 >= 15.5 * 15.5 && d2 <= 22.5 * 22.5
+                (18.0 * 18.0..=50.0 * 50.0).contains(&d2)
             });
             if in_sweet_spot {
                 continue;
@@ -1863,6 +1898,26 @@ pub fn micro_tanks(
         }
     }
 
+    if !kiters.is_empty() {
+        let (cx, cz) = unit_group_centroid(&tanks, &kiters, home_x, home_z);
+        let n = (kite_vec.0 * kite_vec.0 + kite_vec.1 * kite_vec.1).sqrt().max(0.5);
+        let (x, z) = obs.find_nearest_fair_passable(
+            UnitKind::Tank,
+            (cx + kite_vec.0 / n * 12.0).clamp(5.0, obs.map_width as f32 - 5.0),
+            (cz + kite_vec.1 / n * 12.0).clamp(5.0, obs.map_height as f32 - 5.0),
+            6,
+        );
+        for &id in &kiters {
+            mem.last_order_tick.insert(id, obs.tick);
+        }
+        out_cmds.push(PlayerCommand::Move {
+            player_id: obs.player_id,
+            unit_ids: kiters,
+            x,
+            z,
+            shift_queue: false,
+        });
+    }
     for (tid, uids) in tank_attack_batches {
         out_cmds.push(PlayerCommand::AttackEntity {
             player_id: obs.player_id,
@@ -1885,7 +1940,7 @@ pub fn micro_tanks(
         let contact = obs
             .enemy_units
             .iter()
-            .any(|e| dist_sq(e.x, e.z, lead_x, lead_z) < 27.0 * 27.0)
+            .any(|e| dist_sq(e.x, e.z, lead_x, lead_z) < 50.0 * 50.0)
             || obs
                 .enemy_buildings
                 .iter()
@@ -1916,9 +1971,9 @@ pub fn micro_tanks(
             let dz = tz - cz;
             let d = (dx * dx + dz * dz).sqrt().max(1.0);
             let facing = dz.atan2(dx);
-            let (fx, fz) = if d > 19.5 && d < 50.0 {
-                let raw_x = (tx - (dx / d) * 19.0).clamp(5.0, obs.map_width as f32 - 5.0);
-                let raw_z = (tz - (dz / d) * 19.0).clamp(5.0, obs.map_height as f32 - 5.0);
+            let (fx, fz) = if d < 70.0 && d > TANK_STANDOFF {
+                let raw_x = (tx - (dx / d) * TANK_STANDOFF).clamp(5.0, obs.map_width as f32 - 5.0);
+                let raw_z = (tz - (dz / d) * TANK_STANDOFF).clamp(5.0, obs.map_height as f32 - 5.0);
                 obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 8)
             } else {
                 (tx, tz)
@@ -1952,8 +2007,10 @@ pub fn micro_tanks(
             });
         }
     }
+    let stage = pick_ground_combat_target(obs, mem, genome, true, false);
+    drop_settled(obs, mem, &mut staging_tanks, stage, 11.0);
     if !staging_tanks.is_empty() {
-        let (tx, tz) = pick_ground_combat_target(obs, mem, genome, true, false);
+        let (tx, tz) = stage;
         for &id in &staging_tanks {
             mem.last_order_tick.insert(id, obs.tick);
         }
@@ -2269,6 +2326,10 @@ fn pick_ground_combat_target(
         return mem.staging_point(obs, genome.staging_dist);
     }
 
+    // Teammates rank targets from the same anchor, so both armies converge on one of them.
+    let own_home = (home_x, home_z);
+    let (home_x, home_z) = team_anchor(obs, own_home);
+
     // 2. Attack visible enemy production buildings (spread Tanks on a wide center firing arc
     //    and send Infantry to flank wings so Infantry never stand inside Tank LoF corridors!)
     if prefer_buildings {
@@ -2330,6 +2391,7 @@ fn pick_ground_combat_target(
         return siege_arc_point(obs, eb.x, eb.z, home_x, home_z, genome.inf_flank_standoff, true);
     }
 
+    let (home_x, home_z) = own_home;
     // 4b. Enemy-held Oil Derricks outside their base: each is +3 cr/s for them and, once our
     //     Engineers recapture it, +3 cr/s and a $250 bounty for us.
     if let Some(d) = enemy_derrick_target(obs, mem) {
@@ -2351,6 +2413,69 @@ fn pick_ground_combat_target(
         mem.scout_phase,
         false,
     )
+}
+
+/// Mean of all team production buildings (identical for both teammates); own home without allies.
+fn team_anchor(obs: &BotObservation<'_>, home: (f32, f32)) -> (f32, f32) {
+    if obs.ally_buildings.is_empty() {
+        return home;
+    }
+    let (mut x, mut z, mut n) = (0.0_f32, 0.0_f32, 0.0_f32);
+    for b in obs.my_buildings.iter().chain(obs.ally_buildings.iter()) {
+        if b.kind.is_production() {
+            x += b.x;
+            z += b.z;
+            n += 1.0;
+        }
+    }
+    if n > 0.0 { (x / n, z / n) } else { home }
+}
+
+/// Units already standing at the staging point need no order; the rest wait for a shared one
+/// (at most one staging move per unit kind every 2 seconds).
+fn drop_settled(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    ids: &mut Vec<u32>,
+    at: (f32, f32),
+    r: f32,
+) {
+    ids.retain(|id| {
+        obs.my_units
+            .iter()
+            .find(|u| u.id == *id)
+            .is_some_and(|u| dist_sq(u.x, u.z, at.0, at.1) > r * r)
+    });
+    let tick = if r < 10.0 { &mut mem.last_inf_group_cmd_tick } else { &mut mem.last_tank_group_cmd_tick };
+    if ids.is_empty() {
+        return;
+    }
+    if obs.tick.saturating_sub(*tick) < 40 {
+        ids.clear();
+    } else {
+        *tick = obs.tick;
+    }
+}
+
+/// Tells teammates where our wave is going (and that it is going at all).
+pub fn ping_wave(obs: &BotObservation<'_>, mem: &TacticalMemory, genome: &BotGenome, out: &mut Vec<PlayerCommand>) {
+    if obs.ally_buildings.is_empty() && obs.ally_units.is_empty() {
+        return;
+    }
+    let fresh = obs
+        .team_pings
+        .iter()
+        .any(|p| p.player_id == obs.player_id && p.age_ticks < 200);
+    if mem.committed_attackers.len() < 3 || fresh {
+        return;
+    }
+    let (x, z) = pick_ground_combat_target(obs, mem, genome, true, true);
+    out.push(PlayerCommand::MapPing {
+        player_id: obs.player_id,
+        kind: rts_sim::types::MapPingKind::Attack,
+        x,
+        z,
+    });
 }
 
 /// Computes a per-player standoff siege point on a clean firing concave around `(bx, bz)`

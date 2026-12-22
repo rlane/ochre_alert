@@ -3,6 +3,7 @@
 //!
 //! Strictly consumes [`BotObservation`] and static terrain queries (zero FoW/maphack violations).
 
+use rts_sim::terrain::footprint_tile_bounds;
 use rts_sim::types::{BuildingKind, FowState, MapPingKind, PlayerCommand, TerrainCell, UnitKind};
 
 use crate::apm::CommandPriority;
@@ -255,6 +256,18 @@ pub fn desired_next_building(
     None
 }
 
+/// Snaps a building center coordinate so even footprints (`4x4` Barracks/Helipad) land on whole
+/// numbers (`x.0` -> exact `4x4` tiles) and odd footprints (`5x5` Factory) land on half-tiles
+/// (`x.5` -> exact `5x5` tiles) after `ca370cd` exact `footprint_tile_bounds` checking.
+#[inline]
+pub fn snap_build_center(coord: f32, footprint: u8) -> f32 {
+    if footprint.is_multiple_of(2) {
+        coord.round()
+    } else {
+        coord.floor() + 0.5
+    }
+}
+
 /// Checks if a building footprint centered at `(cx, cz)` is clear of impassable terrain,
 /// riverbanks (`is_terrain_passable` with 1-tile safety ring ensures `river_sdf >= 0.75`!),
 /// bridges, and all observed buildings (`+2.6` tile egress buffer).
@@ -269,31 +282,23 @@ pub fn is_valid_build_site(
     }
 
     let (fx, fz) = kind.footprint();
-    let half_x = (fx as i32) / 2;
-    let half_z = (fz as i32) / 2;
-    let bx = cx.floor() as i32;
-    let bz = cz.floor() as i32;
+    let (min_x, max_x, min_z, max_z) = footprint_tile_bounds(cx, cz, fx, fz);
     let w = obs.map_width as i32;
     let h = obs.map_height as i32;
 
-    let span_x = (fx as i32 - half_x - 1).max(half_x);
-    let span_z = (fz as i32 - half_z - 1).max(half_z);
-
-    // Extra 1-tile riverbank/cliff safety ring around footprint
-    for dz in -(half_z + 1)..=(span_z + 1) {
-        let iz = bz + dz;
+    // Extra 1-tile riverbank/cliff safety ring around exact footprint
+    for iz in (min_z - 1)..=(max_z + 1) {
         if iz < 4 || iz >= h - 4 {
             return false;
         }
-        for dx in -(half_x + 1)..=(span_x + 1) {
-            let ix = bx + dx;
+        for ix in (min_x - 1)..=(max_x + 1) {
             if ix < 4 || ix >= w - 4 {
                 return false;
             }
             let wx = ix as f32 + 0.5;
             let wz = iz as f32 + 0.5;
             if !obs.terrain.is_terrain_passable(UnitKind::Tank, wx, wz) {
-                if dz >= -half_z && dz <= span_z && dx >= -half_x && dx <= span_x {
+                if iz >= min_z && iz <= max_z && ix >= min_x && ix <= max_x {
                     return false;
                 }
                 let c = obs.terrain.cell_at(ix as u32, iz as u32);
@@ -388,24 +393,25 @@ pub fn find_build_site(
             % std::f32::consts::TAU
     };
 
+    let (fx, fz) = kind.footprint();
     if obs.my_buildings.is_empty() && attempt_offset == 0 {
-        let sx = anchor_x.floor() + 0.5;
-        let sz = anchor_z.floor() + 0.5;
+        let sx = snap_build_center(anchor_x, fx);
+        let sz = snap_build_center(anchor_z, fz);
         let recently_failed = failed_sites
             .iter()
-            .any(|&(fx, fz)| (sx - fx).powi(2) + (sz - fz).powi(2) < 3.6 * 3.6);
+            .any(|&(rx, rz)| (sx - rx).powi(2) + (sz - rz).powi(2) < 3.6 * 3.6);
         if !recently_failed && is_valid_build_site(obs, kind, sx, sz) {
             return Some((sx, sz));
         }
     }
 
-    for ring in 1..=30 {
+    for ring in 1..=38 {
         let radius = if ring == 1 && obs.my_buildings.is_empty() {
             3.8
         } else {
-            (ring as f32) * 3.3 + 1.0
+            (ring as f32) * 3.2 + 1.0
         };
-        let samples = (8 + ring * 2).min(32);
+        let samples = (8 + ring * 2).min(36);
         for s in 0..samples {
             let step_idx = if s % 2 == 0 {
                 (s / 2) as f32
@@ -413,11 +419,11 @@ pub fn find_build_site(
                 -(((s + 1) / 2) as f32)
             };
             let ang = base_angle + step_idx * (std::f32::consts::TAU / (samples as f32));
-            let cx = (anchor_x + ang.cos() * radius).floor() + 0.5;
-            let cz = (anchor_z + ang.sin() * radius).floor() + 0.5;
+            let cx = snap_build_center(anchor_x + ang.cos() * radius, fx);
+            let cz = snap_build_center(anchor_z + ang.sin() * radius, fz);
             let recently_failed = failed_sites
                 .iter()
-                .any(|&(fx, fz)| (cx - fx).powi(2) + (cz - fz).powi(2) < 3.6 * 3.6);
+                .any(|&(rx, rz)| (cx - rx).powi(2) + (cz - rz).powi(2) < 3.6 * 3.6);
             if !recently_failed && is_valid_build_site(obs, kind, cx, cz) {
                 return Some((cx, cz));
             }
@@ -577,10 +583,16 @@ pub fn plan_production(
             let have_opening_screen = !mem.enemy_rush_advancing
                 && effective_eng >= 2
                 && (inf_count + barracks_queued.saturating_sub(pending_eng)) >= pre_t2_inf_goal;
-            let close_to_factory_lock = budget >= 1860.0
+            let min_lock_inf = if mem.enemy_rush_detected && rush_est >= 9 {
+                9
+            } else {
+                3
+            };
+            let close_to_factory_lock = budget >= 1820.0
                 && effective_eng >= 1
-                && inf_count >= 9
-                && attackers_near_base <= 2;
+                && inf_count >= min_lock_inf
+                && !mem.enemy_rush_advancing
+                && attackers_near_base <= 1;
             let locked_in = budget >= 600.0
                 && effective_eng >= 2
                 && inf_count >= pre_t2_inf_goal
@@ -696,15 +708,28 @@ pub fn plan_production(
             && u.hp < u.max_hp * 0.50
             && enemy_tanks_vis >= 1
     });
+    let team_tanks = tank_count
+        + obs
+            .ally_units
+            .iter()
+            .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
+            .count();
+    let my_arty_slot = !is_2v2 || ((obs.tick / 1200) as usize + team_slot).is_multiple_of(2);
     let known_enemy_base =
         !obs.enemy_buildings.is_empty() || !mem.remembered_enemy_buildings.is_empty();
     let dominant_stalemate_arty = known_enemy_base
+        && my_arty_slot
         && ((bc.complete_factories >= 2
             && tank_count >= 5
             && tank_count >= enemy_tanks_vis + 1)
             || (tank_count >= 7
                 && tank_count >= enemy_tanks_vis + 3
                 && obs.tick >= 8400)
+            || (is_2v2
+                && tank_count >= 4
+                && team_tanks >= 8
+                && team_tanks >= enemy_tanks_vis * 2 + 2
+                && obs.tick >= 7200)
             || (tank_count >= 9 && tank_count >= enemy_tanks_vis * 2 + 3));
     let live_arty_target = obs
         .enemy_buildings
@@ -714,13 +739,14 @@ pub fn plan_production(
         || dominant_stalemate_arty;
     let want_arty_charge = has_t2
         && !serious_emergency
+        && my_arty_slot
         && saving_for_tech <= 0.0
         && budget < 1030.0
         && obs.economy.artillery_cooldown_sec <= 0.0
         && ((tank_count >= 5 && factory_queued >= 1)
-            || (tank_count >= 4 && budget >= 700.0)
-            || dominant_stalemate_arty)
-        && tank_count >= mem.recent_enemy_tanks
+            || (tank_count >= 4 && budget >= 620.0)
+            || (dominant_stalemate_arty && budget >= 520.0))
+        && (tank_count >= mem.recent_enemy_tanks || (is_2v2 && team_tanks >= mem.recent_enemy_tanks + 2))
         && live_arty_target;
     let want_smoke_charge = has_t2
         && !serious_emergency
@@ -888,16 +914,18 @@ pub fn plan_production(
     } else if enemy_air {
         (mem.peak_enemy_air_seen + 5).clamp(6, 8)
     } else if has_factory && opening_armor_secured {
-        let by_tanks = (tank_count + 4).clamp(5, 8);
-        let by_enemy = if mem.recent_enemy_inf >= 7 { 7 } else { 5 };
+        let by_tanks = (tank_count + 4).clamp(6, 10);
+        let by_enemy = if mem.recent_enemy_inf >= 7 { 8 } else { 6 };
         by_tanks.max(by_enemy)
     } else {
         3
     };
 
-    // CRITICAL R9 FIX: When our Factory is EMPTY (`factory_queued == 0`) and waiting for $400 to start
+    // CRITICAL R9/R10 FIX: When our Factory is EMPTY (`factory_queued == 0`) and waiting for $400 to start
     // a Tank whenever enemy ground armor is present (`!enemy_air || mem.recent_enemy_tanks >= 1`),
     // NEVER let `emergency_inf_floor = 5..7` drop `heavy_reserve` to 0.0!
+    // Conversely, when Factory is ALREADY busy training (`factory_queued >= 1`), let Barracks top up
+    // our 6-10 Infantry screen immediately (and keep >= 4 Infantry alive even while saving for 2nd Factory!).
     let eff_inf_now = inf_count + barracks_queued.saturating_sub(pending_eng);
     let empty_factory_tank_priority = has_factory
         && (!enemy_air || mem.recent_enemy_tanks >= 1)
@@ -921,8 +949,8 @@ pub fn plan_production(
             if factory_queued == 0 {
                 UnitKind::Tank.credit_cost() as f32
             } else if opening_armor_secured && eff_inf_now < desired_inf_screen {
-                // Factory is actively building a Tank (12.0s) -> allow Barracks to top up our 5-8 Inf screen!
-                40.0
+                // Factory is actively building a Tank (12.0s) -> allow Barracks to top up our 6-10 Inf screen!
+                0.0
             } else {
                 260.0
             }
@@ -935,14 +963,27 @@ pub fn plan_production(
         0.0
     };
 
-    let mut inf_avail = (avail
-        - heavy_reserve
-        - if eff_inf_now >= 4 {
-            support_ability_reserve
-        } else {
-            0.0
-        })
-    .max(0.0);
+    let min_screen_during_t2_scaling = has_factory
+        && opening_armor_secured
+        && saving_for_tech > 0.0
+        && budget < 1850.0
+        && !empty_factory_tank_priority
+        && eff_inf_now < 4
+        && budget >= UnitKind::Infantry.credit_cost() as f32;
+    let mut inf_avail = if min_screen_during_t2_scaling {
+        (avail - heavy_reserve)
+            .max(UnitKind::Infantry.credit_cost() as f32)
+            .min(budget)
+    } else {
+        (avail
+            - heavy_reserve
+            - if eff_inf_now >= 4 {
+                support_ability_reserve
+            } else {
+                0.0
+            })
+        .max(0.0)
+    };
 
     // 4. Barracks Engineers & Infantry (3rd Field Engineer permanently unlocked once opening 2 Tanks are secured!)
     let opp_x = (obs.map_width as f32 - home_x).clamp(16.0, obs.map_width as f32 - 16.0);
@@ -1023,7 +1064,7 @@ pub fn plan_production(
         } else if enemy_air {
             9
         } else {
-            desired_inf_screen.clamp(6, 9)
+            desired_inf_screen.clamp(6, 10)
         }
     } else if serious_emergency || mem.enemy_rush_advancing {
         if saving_for_tech > 0.0 && !serious_emergency {
@@ -1203,6 +1244,25 @@ pub fn pick_exploration_target(
         return (fair_ox, fair_oz);
     }
 
+    // Sweep an 8-point ring (`22t` & `42t`) around `(opp_x, opp_z)` for Unexplored enemy base pockets
+    // (2v2 twin bases & offset Factories!) BEFORE wandering to far map corners!
+    for &ring_r in &[22.0_f32, 42.0] {
+        for k in 0..8usize {
+            let idx = (k + (scout_phase as usize) + (obs.player_id as usize)) % 8;
+            let ang = (idx as f32) * (std::f32::consts::TAU / 8.0);
+            let rx = (opp_x + ang.cos() * ring_r).clamp(12.0, w - 12.0);
+            let rz = (opp_z + ang.sin() * ring_r).clamp(12.0, h - 12.0);
+            let (fx, fz) = if for_air {
+                (rx, rz)
+            } else {
+                obs.find_nearest_fair_passable(UnitKind::Tank, rx, rz, 10)
+            };
+            if obs.fow_at(fx, fz) == FowState::Unexplored {
+                return (fx, fz);
+            }
+        }
+    }
+
     if obs.team_count > 2 {
         for &(qx, qz) in &[
             (opp_x, home_z.clamp(16.0, h - 16.0)),
@@ -1220,8 +1280,7 @@ pub fn pick_exploration_target(
     }
 
     let grid = 7usize;
-    let mut best_unexplored: Option<(f32, f32, f32)> = None;
-    let mut best_shroud: Option<(f32, f32, f32)> = None;
+    let mut best_candidate: Option<(f32, f32, f32)> = None;
 
     for gz in 0..grid {
         for gx in 0..grid {
@@ -1240,31 +1299,21 @@ pub fn pick_exploration_target(
             };
 
             let fow = obs.fow_at(cx, cz);
+            if fow == FowState::Visible {
+                continue;
+            }
             let dist_home = ((cx - home_x).powi(2) + (cz - home_z).powi(2)).sqrt();
             let dist_opp = ((cx - opp_x).powi(2) + (cz - opp_z).powi(2)).sqrt();
             let hash = ((gx * 7 + gz * 13 + (obs.player_id as usize) * 5 + (scout_phase as usize) * 3) % 11) as f32;
-            let score = dist_home - dist_opp * 0.35 + hash * 1.6;
-
-            match fow {
-                FowState::Unexplored => {
-                    if best_unexplored.is_none_or(|b| score > b.0) {
-                        best_unexplored = Some((score, cx, cz));
-                    }
-                }
-                FowState::Shroud => {
-                    if best_shroud.is_none_or(|b| score > b.0) {
-                        best_shroud = Some((score, cx, cz));
-                    }
-                }
-                FowState::Visible => {}
+            let unexplored_bonus = if fow == FowState::Unexplored { 46.0 } else { 0.0 };
+            let score = dist_home * 0.45 - dist_opp * 1.25 + unexplored_bonus + hash * 1.8;
+            if best_candidate.is_none_or(|b| score > b.0) {
+                best_candidate = Some((score, cx, cz));
             }
         }
     }
 
-    if let Some((_, x, z)) = best_unexplored {
-        return (x, z);
-    }
-    if let Some((_, x, z)) = best_shroud {
+    if let Some((_, x, z)) = best_candidate {
         return (x, z);
     }
 

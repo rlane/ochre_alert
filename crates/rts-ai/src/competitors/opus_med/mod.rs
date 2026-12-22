@@ -19,14 +19,14 @@ use rts_sim::types::UnitKind;
 use crate::apm::{ApmLimiter, CommandPriority};
 
 /// Build tag (printed only in `OPUS_DEBUG` traces; also lets self-tests verify the binary).
-pub const OPUS_BUILD_TAG: &str = "opus-med-r8";
+pub const OPUS_BUILD_TAG: &str = "opus-med-r10";
 use crate::competitors::CompetitorBot;
 use crate::genome::BotGenome;
 use crate::observe::BotObservation;
 use crate::BotDifficulty;
 use planner::{pick_exploration_target, plan_production, TechFocus, ThreatInfo};
 use rush::{micro_rush, scout_home_half};
-use tactics::{micro_engineers, micro_helicopters, micro_infantry, micro_tanks, TacticalMemory};
+use tactics::{ping_wave, micro_engineers, micro_helicopters, micro_infantry, micro_tanks, TacticalMemory};
 
 #[derive(Debug, Clone)]
 pub struct Competitor {
@@ -50,7 +50,10 @@ impl Competitor {
         genome.name = "opus_med".to_string();
         // Leaner tech-save floor: threat-scaled production adds defenders on demand.
         genome.tech_save_min_inf = 3;
-        genome.inf_fortify_max_ratio = 0.5;
+        genome.inf_fortify_max_ratio = 1.0;
+        // Cannon range is 54, Bazooka range 28.
+        genome.tank_siege_standoff = 38.0;
+        genome.inf_garrison_range = 18.0;
         genome.clamp();
         let decision_interval_ticks = match difficulty {
             BotDifficulty::Easy => 30,
@@ -104,6 +107,10 @@ impl CompetitorBot for Competitor {
         self.initialized = true;
         self.last_decision_tick = tick;
 
+        // Two-team games open on armor for both teammates.
+        if obs.team_count == 2 {
+            self.focus = TechFocus::ArmorFirst;
+        }
         self.memory.refresh(obs, &self.genome);
 
         // Snapshot mutable order bookkeeping so APM-dropped commands can be rolled back
@@ -166,6 +173,7 @@ impl CompetitorBot for Competitor {
         micro_infantry(obs, &mut self.memory, &self.genome, &mut cmds);
         micro_tanks(obs, &mut self.memory, &self.genome, &mut cmds);
         micro_helicopters(obs, &mut self.memory, &self.genome, &mut cmds);
+        ping_wave(obs, &self.memory, &self.genome, &mut cmds);
         self.support.shield_docking(&mut cmds);
         self.support.act(obs, &mut cmds);
 
@@ -249,6 +257,11 @@ impl CompetitorBot for Competitor {
         }
         let admitted = self.apm.admit_prioritized(tick, prioritized);
         self.dedupe.record(tick, &admitted);
+        if std::env::var("OPUS_CMDS").is_ok() {
+            for c in &admitted {
+                eprintln!("[cmd p{} t={}] {:?}", obs.player_id, tick / 20, c);
+            }
+        }
         admitted
     }
 }

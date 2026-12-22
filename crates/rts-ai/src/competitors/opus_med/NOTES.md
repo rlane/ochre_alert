@@ -1,9 +1,22 @@
 # opus_med — Persistent Engineering Notes (Claude Opus 5.5 Medium)
 
-## Current State (Round 9, tag `opus-med-r8`)
-- **Files:** `mod.rs`, `planner.rs`, `rush.rs`, `tactics.rs`, `support.rs` (R5 snapshot frozen as `hof:r5_opus`).
-- **Core Identity:** Adaptive 2-minute mass-Infantry rush (`rush.rs`) with abort / transition into Tank macro.
-- **R5 result:** #1 on `mini` (77.8%), #3 on unseen `round:6` (67.1%, 12 timeouts, Factory 428s).
+## Current State (Round 10, tag `opus-med-r10`)
+- **Files:** `mod.rs`, `planner.rs`, `rush.rs`, `tactics.rs`, `support.rs`.
+- **Core Identity:** fast Factory (~207s 1v1, ~215s 2v2), long-range Tanks, team waves in 2v2.
+- The Infantry rush is OFF (`RUSH_ENABLED=false` in rush.rs); only Derrick scouting still runs there.
+
+## Round 10 (80 APM cap, anchor hof:prev1 = R9 neon_high)
+- ROOT CAUSE found: tactics used stale ranges (Tank 24 / Bazooka 13; really 54 / 28). Now focus fire at
+  52t, siege and formation standoff 38t, kiting from fortified Infantry at 30t, screen leads by 14t.
+- APM ~73 -> 32-38 mean: shared staging moves (`drop_settled`, 2s), group kiting, no explicit
+  unfortify, scouts re-ordered every 3s, garrisons only near home. ~45 APM is now UNUSED.
+- 2v2: ArmorFirst for both, ally power counted in wave need/retreat, `MapPing::Attack` on waves pulls the
+  ally in, shared target ranking (`team_anchor`).
+- 1v1 only: whole reserve digs in, attack screen digs in at 23t (`screen_hold`), Engineers rationed.
+  The same rules in 2v2 scored 13% vs 38% without them, so they are gated by `team`.
+- Evals (4 games each, noisy; neon_high = hof:prev1 this round, so both check halves were identical):
+  1v1 13.2% (0-3-1) -> 30.2% (0-2-2, ahead in both timeouts); 2v2 37.6% (1-2-1).
+- Still no decisive 1v1 win in checks; losses trade evenly on credits, then lose the late fights.
 
 ## Rounds 6-7 (condensed)
 - R6: `enemy_derrick_target` (mirror of unseen own-half Derricks) as wave target; Engineers capture
@@ -31,13 +44,7 @@
   Factory ~215s). Not yet using team_pings / shared-Derrick plans.
 
 ## Ideas for Next Round
-- Factory delay after the rush is partly Engineer travel (117t from a far Derrick ~32s): pre-stage a
-  builder at home once credits >= cost-800. 2v2: ping Attack on wave targets, split Derricks with ally.
-- Smoke only pays off when affordable: pre-bank $500 right before a committed wave push (not a standing fund).
-- Side-B rush abort into a long float is the main neon_high loss. Try using artillery on the visible wall
-  (fortified Infantry take 0.75x = 195/shell, enough to kill) right before launching, or tech straight away.
-- Opponents will harden vs the rush (fortified Bazookas hit 28t; garrisons). Watch for rush stalls and
-  make the Factory transition faster when the rush stalls.
-- Mirror stalemates: use 54t Tank range with Infantry spotters to siege 2500-3000 HP buildings from
-  outside Bazooka range, and use directional armor (attack Tanks from the flank).
-- 0 Helicopters built so far. Moving Infantry can't fire Bazookas, so Helicopters may be strong vs Infantry blobs.
+- Spend the spare APM: per-Tank facing (front armor 0.65x), finer focus fire, FieldRepair (neon uses it).
+- 2v2 loses ~165 units/game vs ~98, 40 of them Engineers: ration Engineers alone (untested by itself).
+- Friendly fire is high (18-39 per game): keep Infantry out of the Tank lane.
+- Test launch thresholds (`base_need` 24, 3-4 Tanks) and defensive counter-attacks.

@@ -26,8 +26,8 @@ pub struct Scouts {
     unreachable: Vec<(f32, f32)>,
     observers: [Option<u32>; 2],
     observers_sent: u8,
-    /// Highest walkable ground on each flank of our half, read from static terrain once.
-    peaks: Option<[Option<(f32, f32)>; 2]>,
+    /// Hilltops on our half, read from static terrain once.
+    hills: Option<Vec<(f32, f32)>>,
 }
 
 /// Which side of the home -> enemy axis a point lies on (0 or 1).
@@ -36,28 +36,37 @@ fn flank_of(home: (f32, f32), enemy: (f32, f32), x: f32, z: f32) -> usize {
     usize::from(side < 0.0)
 }
 
-fn find_peaks(obs: &BotObservation<'_>, intel: &Intel) -> [Option<(f32, f32)>; 2] {
+/// Distinct hilltops on our half, read from static terrain: vantage points, and where high-value
+/// neutral structures tend to sit.
+fn find_hills(obs: &BotObservation<'_>, intel: &Intel) -> Vec<(f32, f32)> {
     let home = intel.home();
     let enemy = intel.enemy_anchor(obs);
-    let mut best: [Option<(f32, f32, f32)>; 2] = [None, None];
-    for iz in (10..obs.map_height.saturating_sub(10)).step_by(4) {
-        for ix in (10..obs.map_width.saturating_sub(10)).step_by(4) {
+    let mut spots: Vec<(f32, f32, f32)> = Vec::new();
+    for iz in (10..obs.map_height.saturating_sub(10)).step_by(3) {
+        for ix in (10..obs.map_width.saturating_sub(10)).step_by(3) {
             let (x, z) = (ix as f32 + 0.5, iz as f32 + 0.5);
             let out = dist(x, z, home.0, home.1);
-            if out < 40.0
-                || out > dist(x, z, enemy.0, enemy.1)
+            if out < 30.0
+                || out > dist(x, z, enemy.0, enemy.1) * 1.1
                 || !obs.terrain.is_terrain_passable(UnitKind::Infantry, x, z)
             {
                 continue;
             }
-            let height = obs.terrain.sample_height(x, z);
-            let flank = flank_of(home, enemy, x, z);
-            if best[flank].is_none_or(|b| height > b.0) {
-                best[flank] = Some((height, x, z));
-            }
+            spots.push((obs.terrain.sample_height(x, z), x, z));
         }
     }
-    best.map(|b| b.map(|(_, x, z)| (x, z)))
+    let top = spots.iter().map(|s| s.0).fold(0.0_f32, f32::max);
+    spots.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut hills: Vec<(f32, f32)> = Vec::new();
+    for (h, x, z) in spots {
+        if h < top * 0.8 || hills.len() >= 8 {
+            break;
+        }
+        if hills.iter().all(|&(hx, hz)| dist(hx, hz, x, z) > 28.0) {
+            hills.push((x, z));
+        }
+    }
+    hills
 }
 
 impl Scouts {
@@ -147,8 +156,8 @@ impl Scouts {
             .iter()
             .filter(|u| u.kind == UnitKind::Infantry && !u.is_fortified() && !u.is_fortifying())
             .collect();
-        if self.peaks.is_none() {
-            self.peaks = Some(find_peaks(obs, intel));
+        if self.hills.is_none() {
+            self.hills = Some(find_hills(obs, intel));
         }
         self.observe(obs, intel, orders, &infantry);
         for flank in 0..2 {
@@ -221,17 +230,30 @@ impl Scouts {
             obs.fow_at(x, z) == FowState::Unexplored
                 && !self.unreachable.iter().any(|&(ux, uz)| dist(ux, uz, x, z) < 6.0)
         };
-        // Vantage points first: own flank, then the other.
-        if let Some(peaks) = self.peaks {
-            for (x, z) in [peaks[flank], peaks[1 - flank]].into_iter().flatten() {
-                if open(x, z) {
-                    return Some(Goal {
-                        x,
-                        z,
-                        since: obs.tick,
-                    });
-                }
-            }
+        // Maps are point-symmetric: a Derrick seen over there has a twin on this side.
+        let (w, h) = (obs.map_width as f32, obs.map_height as f32);
+        let twins = obs.oil_derricks.iter().map(|d| (w - d.x, h - d.z));
+        // Twins and hilltops first: own flank, then nearest.
+        let vantage = twins
+            .chain(self.hills.iter().flatten().copied())
+            .filter(|&(x, z)| open(x, z) && dist(x, z, hx, hz) <= dist(x, z, ex, ez) * 1.1)
+            .min_by(|a, b| {
+                let cost = |p: &(f32, f32)| {
+                    dist(unit.x, unit.z, p.0, p.1)
+                        + if flank_of((hx, hz), (ex, ez), p.0, p.1) != flank {
+                            90.0
+                        } else {
+                            0.0
+                        }
+                };
+                cost(a).total_cmp(&cost(b))
+            });
+        if let Some((x, z)) = vantage {
+            return Some(Goal {
+                x,
+                z,
+                since: obs.tick,
+            });
         }
         // Then the frontier, on a grid anchored at home so both spawns sweep alike.
         let len = dist(hx, hz, ex, ez).max(1.0);

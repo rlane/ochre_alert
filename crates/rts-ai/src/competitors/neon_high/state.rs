@@ -429,32 +429,34 @@ impl TacticalMemory {
             .my_buildings
             .iter()
             .any(|b| b.kind == BuildingKind::Helipad);
+        let factory_count = obs
+            .my_buildings
+            .iter()
+            .filter(|b| b.kind == BuildingKind::Factory && b.is_complete())
+            .count();
         let alive_tanks_now = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
         let alive_inf_now = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
         if has_helipad
             || self.intel.own_under_attack
             || self.intel.own_bldg_taking_heavy_dmg
-            || (!self.intel.enemy_has_air && (alive_tanks_now < 4 || alive_inf_now < 4))
+            || (!self.intel.enemy_has_air && (factory_count < 2 || alive_tanks_now < 5 || alive_inf_now < 3))
         {
             self.saving_helipad_latch = false;
-        } else if obs
-            .my_buildings
-            .iter()
-            .any(|b| b.kind == BuildingKind::Factory && b.is_complete())
-        {
+        } else if factory_count >= 1 {
             let large_map = obs.map_width.max(obs.map_height) >= 300;
-            // Round 8: Only latch Helipad when vs Enemy Air OR genuinely close to $2,000 with a
-            // healthy Tank+Infantry core — prevents permanent Infantry-freeze deadlock!
+            // Round 10: Latch Helipad immediately vs Enemy Air, otherwise only AFTER 2nd Factory!
             if (self.intel.enemy_has_air && alive_tanks_now >= 2 && obs.economy.credits >= 1000.0)
-                || (large_map
+                || (factory_count >= 2
+                    && large_map
                     && self.intel.owned_derricks >= 3
-                    && alive_tanks_now >= 6
-                    && alive_inf_now >= 5
-                    && obs.economy.credits >= 1350.0)
-                || (self.intel.owned_derricks >= 2
                     && alive_tanks_now >= 7
-                    && alive_inf_now >= 5
-                    && obs.economy.credits >= 1550.0)
+                    && alive_inf_now >= 4
+                    && obs.economy.credits >= 1500.0)
+                || (factory_count >= 2
+                    && self.intel.owned_derricks >= 2
+                    && alive_tanks_now >= 8
+                    && alive_inf_now >= 4
+                    && obs.economy.credits >= 1750.0)
             {
                 self.saving_helipad_latch = true;
             }
@@ -591,7 +593,7 @@ impl TacticalMemory {
             }
 
             // Require genuinely high stationary value (lower threshold when we already float $1,000!)
-            let min_score = if obs.economy.credits >= 980.0 { 480.0 } else { 580.0 };
+            let min_score = if obs.economy.credits >= 980.0 { 460.0 } else { 540.0 };
             if score >= min_score && best.is_none_or(|b| score > b.2) {
                 best = Some((cx, cz, score));
             }
@@ -615,31 +617,30 @@ impl TacticalMemory {
         let enough_tanks_late = alive_tanks >= 5 || (self.is_2v2() && alive_tanks >= 3 && team_alive_tanks >= 6);
         let enough_tanks_very_late = alive_tanks >= 4 || (self.is_2v2() && alive_tanks >= 2 && team_alive_tanks >= 4);
         if let Some((_, _, sc)) = best {
-            // NEVER stall midgame Factory production (< 7.5-8.5 min): only top off if already >= $800.
-            // Past 7.5 min on 320x320 (8.5 min on 256/192) with a healthy Tank core and a visible
-            // fortified/base cluster, reserve $1,000 cleanly to shatter stalemates!
-            let near_ready = obs.economy.credits >= 800.0 && enough_tanks_near && sc >= 560.0;
+            // Round 10: Fire mid/late Artillery decisively without midgame freezes!
+            // - Midgame: only top off when already >= $780 (`near_ready`).
+            // - Late stalemate (>= 450s on 320x320, >= 510s on 192/256): cleanly save up to $1,000
+            //   (capped at 45s / 900 ticks) to break entrenched bases & convert leads into kills!
+            let near_ready = obs.economy.credits >= 780.0 && enough_tanks_near && sc >= 540.0;
             let late_stalemate = ((obs.tick >= stalemate_tick && enough_tanks_late)
                 || (obs.tick >= 11400 && enough_tanks_very_late))
-                && sc >= 580.0;
+                && sc >= 560.0;
             if (near_ready || late_stalemate)
                 && !self.intel.own_under_attack
                 && obs.economy.artillery_cooldown_sec <= 0.0
             {
                 let start = *self.artillery_reserve_start_tick.get_or_insert(obs.tick);
-                if obs.tick.saturating_sub(start) > 1200 {
+                if obs.tick.saturating_sub(start) > 900 {
                     self.artillery_reserve_start_tick = None;
                 }
             } else {
                 self.artillery_reserve_start_tick = None;
             }
         } else if let Some(start) = self.artillery_reserve_start_tick {
-            // Keep an active late-game Artillery reserve latched if spotter flickers briefly (< 55s),
-            // abort immediately if under attack or Tank count collapses!
             if self.intel.own_under_attack
                 || !enough_tanks_very_late
                 || obs.economy.artillery_cooldown_sec > 0.0
-                || obs.tick.saturating_sub(start) > 1200
+                || obs.tick.saturating_sub(start) > 900
             {
                 self.artillery_reserve_start_tick = None;
             }
@@ -735,7 +736,7 @@ impl TacticalMemory {
         if !self.intel.enemy_has_armor
             && obs.tick < 4800
             && ((obs.tick < 2400 && recent_inf >= 5 * ts && recent_eng <= ts)
-                || (obs.tick < 2400 && recent_inf >= 7 * ts)
+                || (obs.tick < 2400 && recent_inf >= 8 * ts)
                 || recent_inf >= 9 * ts
                 || inf_near >= 4 * ts
                 || inf_on_our_half >= 4 * ts)
@@ -1328,28 +1329,18 @@ impl TacticalMemory {
             base_s1
         };
 
-        // 2..5. Map-size-calibrated Derrick sweep order:
-        //   - On 192/256 maps (< 300): check outer flanks FIRST (matches R7's #1 2.4 Derricks/game
-        //     & ~235s Factory!), then near-home lateral pockets.
-        //   - On 320x320 maps (>= 300): check near-home pockets FIRST (catches close edge Derricks
-        //     like UrbanRiver #5 by t=70s -> 200s Factory & 84% UrbanRiver score!), then outer flanks.
+        // 2..5. Round 10 Geometry-Fixed Derrick Sweep:
+        //   - Previous `near_lat > near_fwd` steered >45 deg off diagonal (BEHIND our base!),
+        //     missing 256/320 flank Derricks by 90-190s!
+        //   - Fixed `±32 deg` forward flank rays (`near_fwd > near_lat`) sweep cleanly across our
+        //     entire half with 27t vision, and in 2v2 BOTH teammates sweep opposite flanks from t=29s!
         let mk_wp = |bx: f32, bz: f32| {
             let rx = bx.clamp(14.0, obs.map_width as f32 - 14.0);
             let rz = bz.clamp(14.0, obs.map_height as f32 - 14.0);
             obs.find_nearest_fair_passable(UnitKind::Infantry, rx, rz, 10)
         };
-        let flank_lat = (map_min * 0.28).clamp(48.0, 114.0);
-        let flank_back = (map_min * 0.14).clamp(24.0, 58.0);
-        let outer_a = mk_wp(
-            cx - fwd_x * flank_back + perp_x * s1 * flank_lat,
-            cz - fwd_z * flank_back + perp_z * s1 * flank_lat,
-        );
-        let outer_b = mk_wp(
-            cx - fwd_x * flank_back - perp_x * s1 * flank_lat,
-            cz - fwd_z * flank_back - perp_z * s1 * flank_lat,
-        );
-        let near_lat = (map_min * 0.24).clamp(38.0, 88.0);
-        let near_fwd = (map_min * 0.22).clamp(32.0, 76.0);
+        let near_fwd = (map_min * 0.26).clamp(36.0, 86.0);
+        let near_lat = (map_min * 0.165).clamp(24.0, 56.0);
         let near_a = mk_wp(
             hx + fwd_x * near_fwd + perp_x * s1 * near_lat,
             hz + fwd_z * near_fwd + perp_z * s1 * near_lat,
@@ -1358,17 +1349,29 @@ impl TacticalMemory {
             hx + fwd_x * near_fwd - perp_x * s1 * near_lat,
             hz + fwd_z * near_fwd - perp_z * s1 * near_lat,
         );
+        let flank_back = (map_min * 0.10).clamp(16.0, 34.0);
+        let flank_lat = (map_min * 0.30).clamp(46.0, 98.0);
+        let outer_a = mk_wp(
+            cx - fwd_x * flank_back + perp_x * s1 * flank_lat,
+            cz - fwd_z * flank_back + perp_z * s1 * flank_lat,
+        );
+        let outer_b = mk_wp(
+            cx - fwd_x * flank_back - perp_x * s1 * flank_lat,
+            cz - fwd_z * flank_back - perp_z * s1 * flank_lat,
+        );
 
-        if obs.map_width.max(obs.map_height) >= 300 {
-            if self.is_2v2() && !self.is_lead_2v2_slot(obs) {
+        let large_or_med = obs.map_width.max(obs.map_height) >= 240;
+        if large_or_med {
+            if self.is_2v2() {
+                // Lead & Wing have opposite `s1` -> BOTH sweep their own near->outer flank simultaneously!
                 [near_a, outer_a, wp1, near_b, outer_b]
             } else {
-                [wp1, near_a, near_b, outer_a, outer_b]
+                [near_a, near_b, wp1, outer_a, outer_b]
             }
         } else if self.is_2v2() && !self.is_lead_2v2_slot(obs) {
-            [outer_a, near_a, wp1, outer_b, near_b]
+            [near_a, outer_a, wp1, outer_b, near_b]
         } else {
-            [wp1, outer_a, outer_b, near_a, near_b]
+            [wp1, near_a, outer_a, near_b, outer_b]
         }
     }
 
