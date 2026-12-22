@@ -1,6 +1,8 @@
 import {
+  ARTILLERY_COST,
   BuildingFlags,
   BuildingKind,
+  SMOKE_COST,
   UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitKind,
@@ -90,6 +92,10 @@ export class HudOverlay {
   private readonly drawBtn: HTMLButtonElement;
   private readonly artilleryBtn: HTMLButtonElement;
   private readonly artilleryLabel: HTMLElement;
+  private readonly artilleryCdOverlay: HTMLElement;
+  private readonly smokeBtn: HTMLButtonElement;
+  private readonly smokeLabel: HTMLElement;
+  private readonly smokeCdOverlay: HTMLElement;
   private readonly pingButtons: NodeListOf<HTMLButtonElement>;
 
   private lastHudUpdate = 0;
@@ -119,43 +125,70 @@ export class HudOverlay {
     this.callbacks = callbacks;
 
     root.innerHTML = `
-      <div class="hud-top">
-        <div class="hud-panel hud-team-tools">
-          <button class="cmd-btn ping-btn" data-ping="attack" title="Ping Attack location"><svg class="hud-ico" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3"/></svg>Atk</button>
-          <button class="cmd-btn ping-btn" data-ping="defend" title="Ping Defend location"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M8 1.5L13.5 4v4c0 3.3-2.3 5.5-5.5 6.5C4.8 13.5 2.5 11.3 2.5 8V4L8 1.5z"/></svg>Def</button>
-          <button class="cmd-btn ping-btn" data-ping="scrap" title="Ping Scrap salvage location"><svg class="hud-ico" viewBox="0 0 16 16"><polygon points="8,1.5 13.5,5 13.5,11 8,14.5 2.5,11 2.5,5"/><circle cx="8" cy="8" r="2"/></svg>Scrap</button>
-          <button class="cmd-btn ping-btn" data-ping="repair" title="Ping Repair needed"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M8 2.5v11M2.5 8h11"/></svg>Rep</button>
-          <button class="cmd-btn" id="btn-draw" title="Freehand drawing (or Alt+Drag)"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M2.5 13.5l2.5-.6L13 4.9 11.1 3l-8 8-.6 2.5z"/></svg>Draw</button>
-          <button class="cmd-btn cmd-artillery" id="btn-artillery" title="Artillery Barrage ($2,000 · 60s cooldown) [K]"><svg class="hud-ico" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5"/><circle cx="8" cy="8" r="1.5"/><path d="M8 1v2.5M8 12.5V15M1 8h2.5M12.5 8H15"/></svg><span id="btn-artillery-label">Arty $2k [K]</span></button>
-          <select id="spec-view" class="cmd-btn hidden" title="Spectator Vision Mode">
-            <option value="omniscient">Spec: All</option>
-            <option value="0">Team 1 FoW</option>
-            <option value="1">Team 2 FoW</option>
-          </select>
-          <button class="cmd-btn cmd-primary" id="btn-lobby"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h12"/></svg>Lobby</button>
-        </div>
+      <div class="hud-top-region">
+        <div class="hud-top">
+          <div class="hud-panel hud-team-tools">
+            <button class="cmd-btn ping-btn" data-ping="attack" title="Ping Attack location"><svg class="hud-ico" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3"/></svg>Atk</button>
+            <button class="cmd-btn ping-btn" data-ping="defend" title="Ping Defend location"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M8 1.5L13.5 4v4c0 3.3-2.3 5.5-5.5 6.5C4.8 13.5 2.5 11.3 2.5 8V4L8 1.5z"/></svg>Def</button>
+            <button class="cmd-btn ping-btn" data-ping="scrap" title="Ping Scrap salvage location"><svg class="hud-ico" viewBox="0 0 16 16"><polygon points="8,1.5 13.5,5 13.5,11 8,14.5 2.5,11 2.5,5"/><circle cx="8" cy="8" r="2"/></svg>Scrap</button>
+            <button class="cmd-btn ping-btn" data-ping="repair" title="Ping Repair needed"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M8 2.5v11M2.5 8h11"/></svg>Rep</button>
+            <button class="cmd-btn" id="btn-draw" title="Freehand drawing (or Alt+Drag)"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M2.5 13.5l2.5-.6L13 4.9 11.1 3l-8 8-.6 2.5z"/></svg>Draw</button>
+            <select id="spec-view" class="cmd-btn hidden" title="Spectator Vision Mode">
+              <option value="omniscient">Spec: All</option>
+              <option value="0">Team 1 FoW</option>
+              <option value="1">Team 2 FoW</option>
+            </select>
+          </div>
 
-        <div class="hud-panel hud-economy">
-          <span class="badge badge-ok badge-mp-net hidden" id="hud-mp-rtt">MP   0MS  ↓ 0.0 ↑ 0.0 KB/S</span>
-          <div class="metric">
-            <span class="metric-label">Credits</span>
-            <div>
-              <span class="credits-val" id="hud-credits">$1,500</span>
-              <span class="income-rate" id="hud-income">+10/s</span>
+          <div class="hud-panel hud-economy">
+            <span class="badge badge-ok badge-mp-net hidden" id="hud-mp-rtt">MP   0MS  ↓ 0.0 ↑ 0.0 KB/S</span>
+            <div class="metric">
+              <span class="metric-label">Credits</span>
+              <div>
+                <span class="credits-val" id="hud-credits">$1,500</span>
+                <span class="income-rate" id="hud-income">+10/s</span>
+              </div>
+            </div>
+            <div class="metric" title="Weighted Supply (Eng: 1, Inf: 1, Tank: 3, Heli: 4)">
+              <span class="metric-label">Cap</span>
+              <span class="metric-value" id="hud-cap">0 / 120</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Tick</span>
+              <span class="metric-value metric-fixed-tick" id="hud-tick">  0.0ms</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">FPS</span>
+              <span class="metric-value metric-fixed-fps" id="hud-fps"> 60</span>
             </div>
           </div>
-          <div class="metric" title="Weighted Supply (Eng: 1, Inf: 1, Tank: 3, Heli: 4)">
-            <span class="metric-label">Cap</span>
-            <span class="metric-value" id="hud-cap">0 / 120</span>
-          </div>
-          <div class="metric">
-            <span class="metric-label">Tick</span>
-            <span class="metric-value metric-fixed-tick" id="hud-tick">  0.0ms</span>
-          </div>
-          <div class="metric">
-            <span class="metric-label">FPS</span>
-            <span class="metric-value metric-fixed-fps" id="hud-fps"> 60</span>
-          </div>
+        </div>
+
+        <div class="hud-abilities" id="hud-abilities">
+          <button class="ability-btn ability-artillery" id="btn-artillery" title="Artillery Barrage ($1,000 · 60s cooldown) [K]">
+            <div class="ability-content">
+              <svg class="ability-ico" viewBox="0 0 32 32" aria-hidden="true">
+                <circle cx="16" cy="16" r="10.5" stroke-width="1.8" opacity="0.72"/>
+                <path d="M16 2.5v5.5M16 24v5.5M2.5 16H8M24 16h5.5" stroke-width="2"/>
+                <path d="M12.5 19.5l7.2-7.2c1.2-1.2 2.9-1.7 3.8-1.4.3.9-.2 2.6-1.4 3.8l-7.2 7.2-3.4 1 1-3.4z" fill="currentColor" stroke="currentColor" stroke-width="1"/>
+              </svg>
+              <span class="ability-label" id="btn-artillery-label">(K) ARTILLERY - $1000</span>
+            </div>
+            <div class="ability-cd-overlay hidden" id="btn-artillery-cd"></div>
+          </button>
+          <button class="ability-btn ability-smoke" id="btn-smoke" title="Smoke Barrage ($500 · 30s cooldown) [M]">
+            <div class="ability-content">
+              <svg class="ability-ico" viewBox="0 0 32 32" aria-hidden="true">
+                <path d="M9.5 21.5h13a4.5 4.5 0 0 0 .6-8.95A6.2 6.2 0 0 0 11.2 10a4.8 4.8 0 0 0-1.7 9.3" fill="currentColor" fill-opacity="0.24" stroke-width="1.9"/>
+                <circle cx="12.5" cy="16.5" r="2.2" fill="currentColor" fill-opacity="0.45" stroke="none"/>
+                <circle cx="18.2" cy="15.2" r="2.8" fill="currentColor" fill-opacity="0.45" stroke="none"/>
+                <rect x="13" y="23" width="6" height="5.5" rx="1.2" fill="currentColor" fill-opacity="0.72" stroke-width="1.4"/>
+                <path d="M16 21.5v1.5" stroke-width="1.6"/>
+              </svg>
+              <span class="ability-label" id="btn-smoke-label">(M) SMOKE - $500</span>
+            </div>
+            <div class="ability-cd-overlay hidden" id="btn-smoke-cd"></div>
+          </button>
         </div>
       </div>
 
@@ -226,7 +259,8 @@ export class HudOverlay {
               <div class="help-row"><kbd>R</kbd><span>Return Heli to Helipad / Tank to Factory</span></div>
               <div class="help-row"><kbd>X</kbd><span>Stop selected units</span></div>
               <div class="help-row"><kbd>E</kbd><span>Cycle friendly Engineer</span></div>
-              <div class="help-row"><kbd>K</kbd><span>Artillery Barrage ($2,000)</span></div>
+              <div class="help-row"><kbd>K</kbd><span>Artillery Barrage ($1000)</span></div>
+              <div class="help-row"><kbd>M</kbd><span>Smoke Barrage ($500)</span></div>
             </div>
             <div>
               <div class="help-section-title">Engineer</div>
@@ -245,7 +279,6 @@ export class HudOverlay {
               <div class="help-section-title">Team &amp; System</div>
               <div class="help-row"><kbd>Alt + Drag</kbd><span>Freehand map drawing</span></div>
               <div class="help-row"><kbd>P</kbd><span>Pause offline skirmish</span></div>
-              <div class="help-row"><kbd>M</kbd><span>Toggle audio mute</span></div>
               <div class="help-row"><kbd>F9</kbd><span>Pause &amp; open Bug Report dialog</span></div>
               <div class="help-row"><kbd>Shift + F9</kbd><span>Download GPU/perf stats JSON</span></div>
               <div class="help-row"><kbd>?</kbd><span>Toggle this help screen</span></div>
@@ -265,7 +298,8 @@ export class HudOverlay {
         </div>
 
         <div class="hud-corner-tools">
-          <button class="hud-help-btn" id="btn-mute" title="Toggle Audio Mute (M)" aria-label="Toggle Audio Mute"><svg class="hud-ico" viewBox="0 0 16 16"><polygon points="2.5,6 5.8,6 9.5,3 9.5,13 5.8,10 2.5,10"/><path d="M11.8 5.2a3.8 3.8 0 0 1 0 5.6"/><path d="M13.6 3.5a6.2 6.2 0 0 1 0 9"/></svg></button>
+          <button class="hud-help-btn hud-lobby-btn" id="btn-lobby" title="Open Lobby &amp; Match Menu"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h12"/></svg>Lobby</button>
+          <button class="hud-help-btn" id="btn-mute" title="Toggle Audio Mute" aria-label="Toggle Audio Mute"><svg class="hud-ico" viewBox="0 0 16 16"><polygon points="2.5,6 5.8,6 9.5,3 9.5,13 5.8,10 2.5,10"/><path d="M11.8 5.2a3.8 3.8 0 0 1 0 5.6"/><path d="M13.6 3.5a6.2 6.2 0 0 1 0 9"/></svg></button>
           <button class="hud-help-btn" id="btn-help" title="Controls & Keybindings (?)" aria-label="Controls Help">?</button>
         </div>
       </div>
@@ -298,6 +332,10 @@ export class HudOverlay {
     this.drawBtn = root.querySelector('#btn-draw') as HTMLButtonElement;
     this.artilleryBtn = root.querySelector('#btn-artillery') as HTMLButtonElement;
     this.artilleryLabel = root.querySelector('#btn-artillery-label')!;
+    this.artilleryCdOverlay = root.querySelector('#btn-artillery-cd')!;
+    this.smokeBtn = root.querySelector('#btn-smoke') as HTMLButtonElement;
+    this.smokeLabel = root.querySelector('#btn-smoke-label')!;
+    this.smokeCdOverlay = root.querySelector('#btn-smoke-cd')!;
     this.pingButtons = root.querySelectorAll<HTMLButtonElement>('.ping-btn');
 
     this.bindStaticButtons(root);
@@ -320,6 +358,9 @@ export class HudOverlay {
     });
     this.artilleryBtn.addEventListener('click', () => {
       this.input.toggleArtilleryMode();
+    });
+    this.smokeBtn.addEventListener('click', () => {
+      this.input.toggleSmokeMode();
     });
     this.pingButtons.forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -499,22 +540,59 @@ export class HudOverlay {
     });
 
     const t = this.sim.telemetry;
-    const isSpectatorOrReplay =
-      src === 'SPECTATOR' || src === 'REPLAY' || this.sim.localPlayerId === 255;
+    const isUnavailableMode =
+      src === 'SPECTATOR' ||
+      src === 'REPLAY' ||
+      this.sim.localPlayerId === 255 ||
+      t.winnerTeam !== null;
+
     const artyCd = Math.max(0, t.artilleryCooldownSec);
-    const artyCost = t.artilleryCost || 2000;
-    const artyReady = !isSpectatorOrReplay && artyCd <= 0 && t.credits >= artyCost;
-    const artyActive = this.input.artilleryTarget.active && artyReady;
-    const artyLabelText =
-      artyCd > 0
-        ? `Arty ${Math.min(99, Math.ceil(artyCd)).toString().padStart(2, ' ')}s [K]`
-        : `Arty $${Math.round(artyCost / 1000)}k [K]`;
+    const artyCost = t.artilleryCost || ARTILLERY_COST;
+    const artyReady = !isUnavailableMode && artyCd <= 0 && t.credits >= artyCost;
+    const artyActive =
+      this.input.artilleryTarget.active &&
+      this.input.artilleryTarget.mode === 'artillery' &&
+      artyReady;
+    const artyLabelText = `(K) ARTILLERY - $${artyCost}`;
     if (this.artilleryLabel.textContent !== artyLabelText) {
       this.artilleryLabel.textContent = artyLabelText;
     }
     this.artilleryBtn.disabled = !artyReady;
     this.artilleryBtn.classList.toggle('active', artyActive);
-    this.artilleryBtn.classList.toggle('cmd-unaffordable', !artyReady);
+    this.artilleryBtn.classList.toggle('ability-unavailable', !artyReady);
+    if (artyCd > 0) {
+      const cdText = `${Math.ceil(artyCd)}s`;
+      if (this.artilleryCdOverlay.textContent !== cdText) {
+        this.artilleryCdOverlay.textContent = cdText;
+      }
+      this.artilleryCdOverlay.classList.remove('hidden');
+    } else {
+      this.artilleryCdOverlay.classList.add('hidden');
+    }
+
+    const smokeCd = Math.max(0, t.smokeCooldownSec);
+    const smokeCost = t.smokeCost || SMOKE_COST;
+    const smokeReady = !isUnavailableMode && smokeCd <= 0 && t.credits >= smokeCost;
+    const smokeActive =
+      this.input.artilleryTarget.active &&
+      this.input.artilleryTarget.mode === 'smoke' &&
+      smokeReady;
+    const smokeLabelText = `(M) SMOKE - $${smokeCost}`;
+    if (this.smokeLabel.textContent !== smokeLabelText) {
+      this.smokeLabel.textContent = smokeLabelText;
+    }
+    this.smokeBtn.disabled = !smokeReady;
+    this.smokeBtn.classList.toggle('active', smokeActive);
+    this.smokeBtn.classList.toggle('ability-unavailable', !smokeReady);
+    if (smokeCd > 0) {
+      const cdText = `${Math.ceil(smokeCd)}s`;
+      if (this.smokeCdOverlay.textContent !== cdText) {
+        this.smokeCdOverlay.textContent = cdText;
+      }
+      this.smokeCdOverlay.classList.remove('hidden');
+    } else {
+      this.smokeCdOverlay.classList.add('hidden');
+    }
 
     // Economy & fixed-width padded Tick Time + FPS
     this.creditsVal.textContent = `$${t.credits.toLocaleString()}`;

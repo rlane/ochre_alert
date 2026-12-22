@@ -7,13 +7,17 @@ import {
   installClientDiagnostics,
 } from './bridge/clientDiagnostics';
 import {
+  ARTILLERY_IMPACT_DELAY_SEC,
   ARTILLERY_SHROUD_RADIUS,
   ARTILLERY_VISIBLE_RADIUS,
-  ARTILLERY_WARNING_SEC,
   BUILDING_STRIDE_WORDS,
   BuildingKind,
   BuildingWord,
   ProjectileKind,
+  SMOKE_CLOUD_RADIUS,
+  SMOKE_IMPACT_DELAY_SEC,
+  SMOKE_SHROUD_RADIUS,
+  SMOKE_VISIBLE_RADIUS,
   UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitKind,
@@ -170,6 +174,8 @@ declare global {
       getActiveRangeCircleCount: () => number;
       getActiveTankShellCount: () => number;
       getActiveArtilleryShellCount: () => number;
+      getActiveSmokeShellCount: () => number;
+      getSmokeCloudCount: () => number;
       getActiveRocketCount: () => number;
       getFowGhostCount: () => number;
       getFowGhosts: () => Array<{
@@ -187,6 +193,15 @@ declare global {
       setArtilleryMode: (enabled: boolean) => void;
       isArtilleryModeActive: () => boolean;
       getArtilleryStatus: () => { cooldownSec: number; cost: number; active: boolean };
+      issueSmokeCall: (x: number, z: number) => boolean;
+      setSmokeMode: (enabled: boolean) => void;
+      isSmokeModeActive: () => boolean;
+      getSmokeStatus: () => {
+        cooldownSec: number;
+        cost: number;
+        active: boolean;
+        cloudCount: number;
+      };
       getRenderedProjectiles: () => Array<{ kind: 'shell' | 'rocket'; x: number; y: number; z: number }>;
       isStartupLobbyOpen: () => boolean;
       getFps: () => number;
@@ -451,6 +466,7 @@ async function bootstrap(): Promise<void> {
     },
     onImpact: (imp) => {
       if (document.hidden) return;
+      const isBuildingCollapse = (imp.flags & 1) !== 0 || imp.kind === 7;
       if (imp.kind === ProjectileKind.ArtilleryShell) {
         const r = Math.max(5.5, imp.radius);
         sceneRenderer.vfx.spawnArtilleryExplosion(
@@ -461,6 +477,23 @@ async function bootstrap(): Promise<void> {
           sceneRenderer.sampleCraterPlacement(imp.x, imp.z, r)
         );
         sfx.playWorld('artilleryBoom', imp.x, imp.z, 1.45);
+      } else if (imp.kind === ProjectileKind.SmokeShell) {
+        const r = Math.max(4.0, imp.radius || SMOKE_CLOUD_RADIUS);
+        sceneRenderer.vfx.spawnSmokeShellImpact(imp.x, imp.y, imp.z, r);
+        sfx.playWorld('smokePop', imp.x, imp.z, 1.0);
+      } else if (isBuildingCollapse) {
+        const r = Math.max(3.6, imp.radius);
+        sceneRenderer.vfx.spawnExplosion(
+          imp.x,
+          imp.y,
+          imp.z,
+          r,
+          0xff4d4d,
+          true,
+          sceneRenderer.sampleCraterPlacement(imp.x, imp.z, r)
+        );
+        sceneRenderer.vfx.spawnRubblePile(imp.x, sim.sampleHeight(imp.x, imp.z), imp.z, 1.15);
+        sfx.playWorld('collapse', imp.x, imp.z, 1.25);
       } else {
         sceneRenderer.vfx.spawnExplosion(
           imp.x,
@@ -471,19 +504,23 @@ async function bootstrap(): Promise<void> {
           true,
           sceneRenderer.sampleCraterPlacement(imp.x, imp.z, imp.radius)
         );
+        sfx.playWorld('explosion', imp.x, imp.z, imp.radius / 3.2);
       }
     },
     onArtilleryFlare: (fl) => {
       if (document.hidden) return;
+      const isSmoke = fl.strikeKind === 1;
+      const durationSec = isSmoke ? SMOKE_IMPACT_DELAY_SEC : ARTILLERY_IMPACT_DELAY_SEC;
       sceneRenderer.vfx.spawnArtilleryFlare(
         fl.x,
         fl.y,
         fl.z,
         fl.scatterRadius,
-        5.0,
-        fl.isVisible
+        durationSec,
+        fl.isVisible,
+        isSmoke
       );
-      sfx.playWorld('artilleryFlare', fl.x, fl.z, 1.25);
+      sfx.playWorld(isSmoke ? 'smokeFlare' : 'artilleryFlare', fl.x, fl.z, 1.15);
       input.recordTacticalAlert(fl.x, fl.z);
     },
     onCreditPopup: (cp) => {
@@ -553,10 +590,25 @@ async function bootstrap(): Promise<void> {
         gy,
         z,
         isVisible ? ARTILLERY_VISIBLE_RADIUS : ARTILLERY_SHROUD_RADIUS,
-        ARTILLERY_WARNING_SEC,
-        isVisible
+        ARTILLERY_IMPACT_DELAY_SEC,
+        isVisible,
+        false
       );
-      sfx.playWorld('artilleryFlare', x, z, 1.25);
+      sfx.playWorld('artilleryFlare', x, z, 1.15);
+      input.recordTacticalAlert(x, z);
+    },
+    onSmokeCalled: (x, z, isVisible) => {
+      const gy = sim.sampleHeight(x, z);
+      sceneRenderer.vfx.spawnArtilleryFlare(
+        x,
+        gy,
+        z,
+        isVisible ? SMOKE_VISIBLE_RADIUS : SMOKE_SHROUD_RADIUS,
+        SMOKE_IMPACT_DELAY_SEC,
+        isVisible,
+        true
+      );
+      sfx.playWorld('smokeFlare', x, z, 1.1);
       input.recordTacticalAlert(x, z);
     },
     onToast: (message, level) => {
@@ -1642,6 +1694,8 @@ async function bootstrap(): Promise<void> {
     getActiveRangeCircleCount: () => sceneRenderer.activeRangeCircleCount,
     getActiveTankShellCount: () => sceneRenderer.activeTankShellCount,
     getActiveArtilleryShellCount: () => sceneRenderer.activeArtilleryShellCount,
+    getActiveSmokeShellCount: () => sceneRenderer.activeSmokeShellCount,
+    getSmokeCloudCount: () => sim.getSmokeCloudCount(),
     getActiveRocketCount: () => sceneRenderer.activeRocketCount,
     getFowGhostCount: () => sceneRenderer.fowGhosts.count,
     getFowGhosts: () =>
@@ -1658,11 +1712,22 @@ async function bootstrap(): Promise<void> {
     getBandwidthKBps: () => netClient.getBandwidthKBps(),
     issueArtilleryCall: (x: number, z: number) => sim.issueArtilleryCall(x, z),
     setArtilleryMode: (enabled: boolean) => input.setArtilleryMode(enabled),
-    isArtilleryModeActive: () => input.artilleryTarget.active,
+    isArtilleryModeActive: () =>
+      input.artilleryTarget.active && input.artilleryTarget.mode === 'artillery',
     getArtilleryStatus: () => ({
       cooldownSec: sim.getArtilleryCooldownSec(),
       cost: sim.getArtilleryCost(),
-      active: input.artilleryTarget.active,
+      active: input.artilleryTarget.active && input.artilleryTarget.mode === 'artillery',
+    }),
+    issueSmokeCall: (x: number, z: number) => sim.issueSmokeCall(x, z),
+    setSmokeMode: (enabled: boolean) => input.setSmokeMode(enabled),
+    isSmokeModeActive: () =>
+      input.artilleryTarget.active && input.artilleryTarget.mode === 'smoke',
+    getSmokeStatus: () => ({
+      cooldownSec: sim.getSmokeCooldownSec(),
+      cost: sim.getSmokeCost(),
+      active: input.artilleryTarget.active && input.artilleryTarget.mode === 'smoke',
+      cloudCount: sim.getSmokeCloudCount(),
     }),
     getRenderedProjectiles: () => sceneRenderer.getRenderedProjectiles(),
     isStartupLobbyOpen: () => lobbyModal.visible && lobbyModal.isStartup,

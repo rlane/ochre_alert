@@ -16,7 +16,11 @@ export type SfxKind =
   | 'rocket'
   | 'explosion'
   | 'artilleryFlare'
+  | 'artilleryThump'
   | 'artilleryBoom'
+  | 'smokeFlare'
+  | 'smokeThump'
+  | 'smokePop'
   | 'collapse'
   | 'weld'
   | 'orderConfirm'
@@ -32,7 +36,11 @@ const SFX_COOLDOWN_MS: Record<SfxKind, number> = {
   rocket: 80,
   explosion: 85,
   artilleryFlare: 250,
+  artilleryThump: 120,
   artilleryBoom: 110,
+  smokeFlare: 250,
+  smokeThump: 120,
+  smokePop: 90,
   collapse: 180,
   weld: 260,
   orderConfirm: 60,
@@ -65,7 +73,11 @@ export class SfxEngine {
     rocket: 0,
     explosion: 0,
     artilleryFlare: 0,
+    artilleryThump: 0,
     artilleryBoom: 0,
+    smokeFlare: 0,
+    smokeThump: 0,
+    smokePop: 0,
     collapse: 0,
     weld: 0,
     orderConfirm: 0,
@@ -313,7 +325,11 @@ export class SfxEngine {
       | 'rocket'
       | 'explosion'
       | 'artilleryFlare'
+      | 'artilleryThump'
       | 'artilleryBoom'
+      | 'smokeFlare'
+      | 'smokeThump'
+      | 'smokePop'
       | 'collapse'
       | 'weld'
       | 'derrickCapture',
@@ -337,14 +353,22 @@ export class SfxEngine {
     if (nowMs < this.suppressUntilMs) return;
     if (nowMs - this.lastPlayedMs[kind] < SFX_COOLDOWN_MS[kind]) return;
 
-    // Artillery flares and heavy barrages carry further across the theater than small arms
+    // Artillery flares, distant off-map battery thumps, and heavy barrages carry further across the theater
     const rawGain = this.computeSpatialGain(wx, wz) * Math.max(0.3, Math.min(1.6, intensity));
     const gain =
       kind === 'artilleryFlare'
         ? Math.max(0.16, rawGain)
-        : kind === 'artilleryBoom'
-          ? Math.max(0.08, rawGain * 1.15)
-          : rawGain;
+        : kind === 'artilleryThump'
+          ? Math.max(0.2, rawGain * 0.9)
+          : kind === 'artilleryBoom'
+            ? Math.max(0.08, rawGain * 1.15)
+            : kind === 'smokeFlare'
+              ? Math.max(0.14, rawGain * 0.85)
+              : kind === 'smokeThump'
+                ? Math.max(0.13, rawGain * 0.72)
+                : kind === 'smokePop'
+                  ? Math.max(0.06, rawGain * 0.95)
+                  : rawGain;
     if (gain < 0.04) return;
 
     const t = this.ctx.currentTime;
@@ -353,19 +377,27 @@ export class SfxEngine {
         ? 0.78
         : kind === 'artilleryFlare'
           ? 0.85
-          : kind === 'collapse'
-            ? 0.58
-            : kind === 'derrickCapture'
-              ? 0.46
-              : kind === 'explosion'
-                ? 0.38
-                : kind === 'tankCannon'
-                  ? 0.24
-                  : kind === 'rocket'
-                    ? 0.22
-                    : kind === 'rifle'
-                      ? 0.16
-                      : 0.06;
+          : kind === 'artilleryThump'
+            ? 0.62
+            : kind === 'smokeFlare'
+              ? 0.62
+              : kind === 'smokePop'
+                ? 0.65
+                : kind === 'smokeThump'
+                  ? 0.34
+                  : kind === 'collapse'
+                    ? 0.58
+                    : kind === 'derrickCapture'
+                      ? 0.46
+                      : kind === 'explosion'
+                        ? 0.38
+                        : kind === 'tankCannon'
+                          ? 0.24
+                          : kind === 'rocket'
+                            ? 0.22
+                            : kind === 'rifle'
+                              ? 0.16
+                              : 0.06;
     if (!this.claimVoiceSlot(t, dur)) return;
     this.lastPlayedMs[kind] = nowMs;
 
@@ -412,12 +444,52 @@ export class SfxEngine {
           break;
         }
         case 'artilleryFlare': {
-          // Urgent incoming artillery radio cue + sizzling red signal flare + distant descending whistle
-          this.playTone(t, 880, 880, 0.08, gain * 0.26, 'triangle');
-          this.playTone(t + 0.11, 1175, 1175, 0.1, gain * 0.28, 'triangle');
+          // Subtler incoming artillery radio cue + sizzling signal smoke canister hiss
+          this.playTone(t, 820, 820, 0.075, gain * 0.22, 'triangle');
+          this.playTone(t + 0.1, 1080, 1080, 0.09, gain * 0.24, 'triangle');
           const muffle = this.createDistanceMuffleNode(t, wx, wz);
-          this.playNoiseBurst(t + 0.04, 0.72, 2200, 'bandpass', gain * 0.22, muffle);
-          this.playTone(t + 0.24, 960, 320, 0.56, gain * 0.18, 'sine', muffle);
+          this.playNoiseBurst(t + 0.04, 0.72, 2050, 'bandpass', gain * 0.2, muffle);
+          break;
+        }
+        case 'artilleryThump': {
+          // Heavy, muffled, atmospheric distant howitzer battery firing thump (45-85 Hz sub-bass + rumble)
+          const pitchVar = 0.92 + Math.random() * 0.16;
+          const lp = this.ctx!.createBiquadFilter();
+          lp.type = 'lowpass';
+          lp.frequency.setValueAtTime(210, t);
+          lp.Q.value = 0.85;
+          lp.connect(this.masterGain!);
+          this.playTone(t, 78 * pitchVar, 42, 0.44, gain * 0.74, 'sine', lp);
+          this.playTone(t + 0.015, 54 * pitchVar, 32, 0.56, gain * 0.56, 'triangle', lp);
+          this.playNoiseBurst(t, 0.54, 165 * pitchVar, 'lowpass', gain * 0.58, lp);
+          break;
+        }
+        case 'smokeFlare': {
+          // Clean tactical smoke call chirp + soft signal smoke canister hiss
+          this.playTone(t, 720, 720, 0.065, gain * 0.18, 'triangle');
+          const muffle = this.createDistanceMuffleNode(t, wx, wz);
+          this.playNoiseBurst(t + 0.03, 0.55, 1850, 'bandpass', gain * 0.22, muffle);
+          break;
+        }
+        case 'smokeThump': {
+          // Softer distant mortar / smoke-launcher tube thump
+          const pitchVar = 0.92 + Math.random() * 0.16;
+          const lp = this.ctx!.createBiquadFilter();
+          lp.type = 'lowpass';
+          lp.frequency.setValueAtTime(270, t);
+          lp.Q.value = 0.75;
+          lp.connect(this.masterGain!);
+          this.playTone(t, 96 * pitchVar, 48, 0.26, gain * 0.48, 'sine', lp);
+          this.playNoiseBurst(t, 0.25, 220 * pitchVar, 'lowpass', gain * 0.34, lp);
+          break;
+        }
+        case 'smokePop': {
+          // Muffled smoke canister pop + pressurized billowing smoke release hiss (zero fireball crack)
+          const pitchVar = 0.9 + Math.random() * 0.2;
+          const muffle = this.createDistanceMuffleNode(t, wx, wz);
+          this.playTone(t, 152 * pitchVar, 52, 0.15, gain * 0.34, 'triangle', muffle);
+          this.playNoiseBurst(t, 0.3, 380 * pitchVar, 'lowpass', gain * 0.24, muffle);
+          this.playNoiseBurst(t + 0.02, 0.62, 1080 * pitchVar, 'bandpass', gain * 0.36, muffle);
           break;
         }
         case 'artilleryBoom': {

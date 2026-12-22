@@ -19,10 +19,13 @@ use crate::fow::{
 use crate::messages::{
     ArtilleryFlareFxEvent, BuildingQueueState, CreditPopupFxEvent, DeltaSnapshot,
     FireBallisticEvent, FullBaselineSnapshot, ImpactEvent, PlayerEconomyState, QuantizedBuilding,
-    QuantizedScrap, QuantizedUnit, ShotFxEvent, TacticalAlertFxEvent, NO_PLAYER, OMNISCIENT_TEAM,
-    UNIT_DIRTY_FLAGS, UNIT_DIRTY_HP, UNIT_DIRTY_ROCKETS,
+    QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ShotFxEvent, TacticalAlertFxEvent,
+    NO_PLAYER, OMNISCIENT_TEAM, UNIT_DIRTY_FLAGS, UNIT_DIRTY_HP, UNIT_DIRTY_ROCKETS,
 };
-use crate::quant::{dequantize_ballistic_vel, dequantize_coord, dequantize_height, quantize_coord};
+use crate::quant::{
+    dequantize_ballistic_vel, dequantize_coord, dequantize_height, dequantize_scatter_radius,
+    quantize_coord,
+};
 
 /// Viewport bounds reported by `CameraInterest` (in quantized 1/64 tile coords).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +90,10 @@ pub struct OmniscientTickView {
     pub artillery_flares: Vec<ArtilleryFlareFxEvent>,
     /// Per-player live artillery cooldown in seconds (`(player_id, cooldown_sec)` for players with `> 0.0`).
     pub player_artillery_cooldowns: Vec<(u8, f32)>,
+    /// Per-player live smoke barrage cooldown in seconds (`(player_id, cooldown_sec)` for players with `> 0.0`).
+    pub player_smoke_cooldowns: Vec<(u8, f32)>,
+    /// Active battlefield smoke clouds (`remaining_sec > 0.0`).
+    pub smoke_clouds: Vec<QuantizedSmokeCloud>,
 }
 
 impl OmniscientTickView {
@@ -94,6 +101,15 @@ impl OmniscientTickView {
     #[inline]
     pub fn player_artillery_cooldown(&self, player_id: u8) -> f32 {
         self.player_artillery_cooldowns
+            .iter()
+            .find_map(|&(pid, cd)| if pid == player_id { Some(cd.max(0.0)) } else { None })
+            .unwrap_or(0.0)
+    }
+
+    /// Returns the live smoke barrage cooldown (seconds) for `player_id`, or `0.0` when ready.
+    #[inline]
+    pub fn player_smoke_cooldown(&self, player_id: u8) -> f32 {
+        self.player_smoke_cooldowns
             .iter()
             .find_map(|&(pid, cd)| if pid == player_id { Some(cd.max(0.0)) } else { None })
             .unwrap_or(0.0)
@@ -216,9 +232,10 @@ fn is_ballistic_visible(
     if fow_at_quantized(fow_grid, w, h, e.origin_x, e.origin_z) == FowState::Visible as u8 {
         return true;
     }
-    // Descending off-map artillery shells spawn ~8 tiles up-wind of impact: reveal them if
+    // Descending off-map artillery & smoke shells spawn ~8 tiles up-wind of impact: reveal them if
     // the viewer has live vision on the target zone where the shell descends!
-    if e.kind == ProjectileKind::ArtilleryShell as u8 {
+    if e.kind == ProjectileKind::ArtilleryShell as u8 || e.kind == ProjectileKind::SmokeShell as u8
+    {
         let vy = dequantize_ballistic_vel(e.vel_y);
         if vy < -1.0 {
             let oy = dequantize_height(e.origin_y).max(0.0);
@@ -235,7 +252,7 @@ fn is_ballistic_visible(
     false
 }
 
-/// Strict per-team FoW visibility predicate for an Artillery warning flare (`FX_KIND_ARTILLERY_FLARE = 7`).
+/// Strict per-team FoW visibility predicate for an Artillery / Smoke warning flare (`FX_KIND_ARTILLERY_FLARE = 7`).
 /// Routed unconditionally to the calling team AND to any other team with `FowState::Visible` on the tile.
 #[inline]
 fn is_artillery_flare_visible(
@@ -248,6 +265,55 @@ fn is_artillery_flare_visible(
     viewer_team == OMNISCIENT_TEAM
         || e.team == viewer_team
         || fow_at_quantized(fow_grid, w, h, e.pos_x, e.pos_z) == FowState::Visible as u8
+}
+
+/// Per-team FoW visibility predicate for an active battlefield smoke cloud.
+///
+/// Visible whenever `viewer_team == OMNISCIENT_TEAM`, OR the cloud's center tile is at least
+/// `FowState::Shroud` (explored or live-visible), OR any tile within the cloud's radius is
+/// at least `FowState::Shroud` — ensuring players always see smoke blocking their FoW while
+/// unexplored territory never leaks hidden smoke drops.
+#[inline]
+pub fn is_smoke_cloud_visible(
+    cloud: &QuantizedSmokeCloud,
+    viewer_team: u8,
+    fow_grid: &[u8],
+    map_width: u16,
+    map_height: u16,
+) -> bool {
+    if viewer_team == OMNISCIENT_TEAM {
+        return true;
+    }
+    let w = map_width as usize;
+    let h = map_height as usize;
+    if w == 0 || h == 0 || fow_grid.len() < w * h {
+        return false;
+    }
+    if fow_at_quantized(fow_grid, map_width, map_height, cloud.pos_x, cloud.pos_z)
+        >= FowState::Shroud as u8
+    {
+        return true;
+    }
+    let cx = dequantize_coord(cloud.pos_x);
+    let cz = dequantize_coord(cloud.pos_z);
+    let r = dequantize_scatter_radius(cloud.radius_q4);
+    let r2 = r * r;
+    let min_tx = ((cx - r).floor() as isize).clamp(0, w as isize - 1) as usize;
+    let max_tx = ((cx + r).floor() as isize).clamp(0, w as isize - 1) as usize;
+    let min_tz = ((cz - r).floor() as isize).clamp(0, h as isize - 1) as usize;
+    let max_tz = ((cz + r).floor() as isize).clamp(0, h as isize - 1) as usize;
+    for tz in min_tz..=max_tz {
+        let row = tz * w;
+        let dz = (tz as f32 + 0.5) - cz;
+        let dz2 = dz * dz;
+        for tx in min_tx..=max_tx {
+            let dx = (tx as f32 + 0.5) - cx;
+            if dx * dx + dz2 <= r2 && fow_grid[row + tx] >= FowState::Shroud as u8 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Wire bit `0x0100` in [`QuantizedUnit::flags`] carrying `UNIT_FLAG_SUPPRESSED` (`0x0001_0000`).
@@ -368,6 +434,8 @@ pub struct FilteredTickView {
     pub tactical_alerts: Vec<TacticalAlertFxEvent>,
     pub artillery_flares: Vec<ArtilleryFlareFxEvent>,
     pub artillery_cooldown_sec: f32,
+    pub smoke_cooldown_sec: f32,
+    pub smoke_clouds: Vec<QuantizedSmokeCloud>,
 }
 
 /// Server-side per-client delta encoder with FoW culling, shroud building memory, and interest tiers.
@@ -392,6 +460,10 @@ pub struct ClientDeltaEncoder {
     explored_buildings: HashMap<u32, (QuantizedBuilding, u32)>,
     /// Last replicated local player artillery cooldown (`-1.0` forces sync on next delta).
     sent_artillery_cooldown: f32,
+    /// Last replicated local player smoke barrage cooldown (`-1.0` forces sync on next delta).
+    sent_smoke_cooldown: f32,
+    /// True if the previous delta replicated >= 1 active smoke cloud (so expiry emits `Some(vec![])` once).
+    had_smoke_clouds: bool,
 }
 
 impl ClientDeltaEncoder {
@@ -412,6 +484,8 @@ impl ClientDeltaEncoder {
             sent_queues: HashMap::new(),
             explored_buildings: HashMap::new(),
             sent_artillery_cooldown: 0.0,
+            sent_smoke_cooldown: 0.0,
+            had_smoke_clouds: false,
         }
     }
 
@@ -458,6 +532,8 @@ impl ClientDeltaEncoder {
         self.sent_players.clear();
         self.sent_queues.clear();
         self.sent_artillery_cooldown = -1.0;
+        self.sent_smoke_cooldown = -1.0;
+        self.had_smoke_clouds = false;
     }
 
     /// Resolves visible state for a single live building under FoW, updating `self.explored_buildings`.
@@ -677,9 +753,17 @@ impl ClientDeltaEncoder {
             .iter()
             .copied()
             .filter(|e| {
-                self.viewer_team == OMNISCIENT_TEAM
-                    || fow_at_quantized(&fow_grid, w, h, e.pos_x, e.pos_z)
-                        == FowState::Visible as u8
+                if self.viewer_team == OMNISCIENT_TEAM {
+                    return true;
+                }
+                let state = fow_at_quantized(&fow_grid, w, h, e.pos_x, e.pos_z);
+                if e.kind == ProjectileKind::SmokeShell as u8 && e.flags == 0 {
+                    // SmokeShell immediately spawns a SmokeCloud on the same tick before FoW
+                    // refresh, transitioning its tile from Visible -> Shroud! Allow explored/visible.
+                    state >= FowState::Shroud as u8
+                } else {
+                    state == FowState::Visible as u8
+                }
             })
             .collect();
 
@@ -722,6 +806,17 @@ impl ClientDeltaEncoder {
         } else {
             world.player_artillery_cooldown(self.viewer_player_id)
         };
+        let smoke_cooldown_sec = if self.viewer_player_id == NO_PLAYER {
+            0.0
+        } else {
+            world.player_smoke_cooldown(self.viewer_player_id)
+        };
+        let smoke_clouds: Vec<QuantizedSmokeCloud> = world
+            .smoke_clouds
+            .iter()
+            .copied()
+            .filter(|c| is_smoke_cloud_visible(c, self.viewer_team, &fow_grid, w, h))
+            .collect();
 
         FilteredTickView {
             tick: world.tick,
@@ -741,6 +836,8 @@ impl ClientDeltaEncoder {
             tactical_alerts,
             artillery_flares,
             artillery_cooldown_sec,
+            smoke_cooldown_sec,
+            smoke_clouds,
         }
     }
 
@@ -879,6 +976,17 @@ impl ClientDeltaEncoder {
         } else {
             0.0
         };
+        let curr_smoke_cd = if self.viewer_player_id == NO_PLAYER {
+            0.0
+        } else {
+            world.player_smoke_cooldown(self.viewer_player_id)
+        };
+        self.sent_smoke_cooldown = if self.viewer_player_id != NO_PLAYER && curr_smoke_cd > 0.0 {
+            -1.0
+        } else {
+            0.0
+        };
+        self.had_smoke_clouds = false;
 
         FullBaselineSnapshot {
             tick: world.tick,
@@ -1198,9 +1306,17 @@ impl ClientDeltaEncoder {
             .iter()
             .copied()
             .filter(|e| {
-                is_omni
-                    || fow_at_quantized(fow_slice, w, h, e.pos_x, e.pos_z)
-                        == FowState::Visible as u8
+                if is_omni {
+                    return true;
+                }
+                let state = fow_at_quantized(fow_slice, w, h, e.pos_x, e.pos_z);
+                if e.kind == ProjectileKind::SmokeShell as u8 && e.flags == 0 {
+                    // SmokeShell immediately spawns a SmokeCloud on the same tick before FoW
+                    // refresh, transitioning its tile from Visible -> Shroud! Allow explored/visible.
+                    state >= FowState::Shroud as u8
+                } else {
+                    state == FowState::Visible as u8
+                }
             })
             .collect();
 
@@ -1237,19 +1353,60 @@ impl ClientDeltaEncoder {
             .filter(|e| is_artillery_flare_visible(e, self.viewer_team, fow_slice, w, h))
             .collect();
 
-        // 8. Local player's live artillery cooldown (emitted only when active or transitioning to 0.0)
-        let artillery_cooldown_sec = if self.viewer_player_id == NO_PLAYER {
-            None
+        // 8. Local player's live artillery & smoke cooldowns + FoW-filtered active smoke clouds.
+        // Trailing fields are positional on the wire (artillery_cooldown_sec -> smoke_cooldown_sec -> smoke_clouds),
+        // so whenever a later field is emitted, earlier cooldowns carry the player's exact live values.
+        let visible_smoke_clouds: Vec<QuantizedSmokeCloud> = world
+            .smoke_clouds
+            .iter()
+            .copied()
+            .filter(|c| is_smoke_cloud_visible(c, self.viewer_team, fow_slice, w, h))
+            .collect();
+        let emit_smoke_clouds = !visible_smoke_clouds.is_empty() || self.had_smoke_clouds;
+        let smoke_clouds = if emit_smoke_clouds {
+            self.had_smoke_clouds = !visible_smoke_clouds.is_empty();
+            Some(visible_smoke_clouds)
         } else {
-            let curr_cd = world.player_artillery_cooldown(self.viewer_player_id);
-            let changed = (curr_cd - self.sent_artillery_cooldown).abs() >= 0.04
-                || (curr_cd <= 0.0 && self.sent_artillery_cooldown != 0.0);
-            if changed {
-                self.sent_artillery_cooldown = curr_cd;
-                Some(curr_cd)
-            } else {
-                None
+            None
+        };
+
+        let curr_arty_cd = if self.viewer_player_id == NO_PLAYER {
+            0.0
+        } else {
+            world.player_artillery_cooldown(self.viewer_player_id)
+        };
+        let curr_smoke_cd = if self.viewer_player_id == NO_PLAYER {
+            0.0
+        } else {
+            world.player_smoke_cooldown(self.viewer_player_id)
+        };
+
+        let smoke_cd_changed = self.viewer_player_id != NO_PLAYER
+            && ((curr_smoke_cd - self.sent_smoke_cooldown).abs() >= 0.04
+                || (curr_smoke_cd <= 0.0 && self.sent_smoke_cooldown != 0.0));
+        let emit_smoke_cd = smoke_cd_changed || emit_smoke_clouds;
+
+        let arty_cd_changed = self.viewer_player_id != NO_PLAYER
+            && ((curr_arty_cd - self.sent_artillery_cooldown).abs() >= 0.04
+                || (curr_arty_cd <= 0.0 && self.sent_artillery_cooldown != 0.0));
+        let emit_arty_cd = arty_cd_changed || emit_smoke_cd;
+
+        let artillery_cooldown_sec = if emit_arty_cd {
+            if self.viewer_player_id != NO_PLAYER {
+                self.sent_artillery_cooldown = curr_arty_cd;
             }
+            Some(curr_arty_cd)
+        } else {
+            None
+        };
+
+        let smoke_cooldown_sec = if emit_smoke_cd {
+            if self.viewer_player_id != NO_PLAYER {
+                self.sent_smoke_cooldown = curr_smoke_cd;
+            }
+            Some(curr_smoke_cd)
+        } else {
+            None
         };
 
         self.last_sent_tick = world.tick;
@@ -1276,6 +1433,8 @@ impl ClientDeltaEncoder {
             tactical_alerts,
             artillery_flares,
             artillery_cooldown_sec,
+            smoke_cooldown_sec,
+            smoke_clouds,
         }
     }
 }
@@ -1323,6 +1482,8 @@ pub struct ClientViewState {
     pub last_tactical_alerts: Vec<TacticalAlertFxEvent>,
     pub last_artillery_flares: Vec<ArtilleryFlareFxEvent>,
     pub artillery_cooldown_sec: Option<f32>,
+    pub smoke_cooldown_sec: Option<f32>,
+    pub smoke_clouds: Vec<QuantizedSmokeCloud>,
 }
 
 impl ClientViewState {
@@ -1370,6 +1531,8 @@ impl ClientViewState {
         self.last_tactical_alerts.clear();
         self.last_artillery_flares.clear();
         self.artillery_cooldown_sec = None;
+        self.smoke_cooldown_sec = None;
+        self.smoke_clouds.clear();
         Ok(())
     }
 
@@ -1438,6 +1601,12 @@ impl ClientViewState {
         self.last_artillery_flares = delta.artillery_flares.clone();
         if let Some(cd) = delta.artillery_cooldown_sec {
             self.artillery_cooldown_sec = Some(cd);
+        }
+        if let Some(cd) = delta.smoke_cooldown_sec {
+            self.smoke_cooldown_sec = Some(cd);
+        }
+        if let Some(ref clouds) = delta.smoke_clouds {
+            self.smoke_clouds = clouds.clone();
         }
         self.tick = delta.tick;
         Ok(())

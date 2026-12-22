@@ -7,18 +7,19 @@ use std::collections::BTreeMap;
 
 use rts_proto::{
     pack_unit_wire_flags, quantize_angle, quantize_ballistic_vel, quantize_coord, quantize_height,
-    quantize_hp, quantize_radius, quantize_ratio, quantize_scatter_radius, quantize_vel,
-    ArtilleryFlareFxEvent, BuildingQueueState, CreditPopupFxEvent, FireBallisticEvent, FortifyMode,
-    HoldFireMode, ImpactEvent, LobbyConfigData, MatchEndReason, NetCommand, OmniscientTickView,
-    PlayerEconomyState, PlayerMatchStats, QuantizedBuilding, QuantizedScrap, QuantizedUnit,
+    quantize_hp, quantize_radius, quantize_ratio, quantize_scatter_radius,
+    quantize_smoke_remaining, quantize_vel, ArtilleryFlareFxEvent, BuildingQueueState,
+    CreditPopupFxEvent, FireBallisticEvent, FortifyMode, HoldFireMode, ImpactEvent,
+    LobbyConfigData, MatchEndReason, NetCommand, OmniscientTickView, PlayerEconomyState,
+    PlayerMatchStats, QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit,
     ShotFxEvent, TacticalAlertFxEvent, NET_CMD_FLAG_SHIFT_QUEUE,
 };
 use rts_sim::types::{
     BuildingKind, MatchConfig, MatchStatus, PlayerCommand, PlayerSlotConfig, ProjectileKind,
     UnitKind, BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
     BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_UNDER_CONSTRUCTION, HELIPAD_RELOAD_SEC, HELI_MAX_ROCKETS,
-    NEUTRAL_ID, PASSIVE_INCOME_PER_SEC, SCRAP_FLAG_ACTIVE, SIM_TICK_DT, STARTING_CREDITS,
-    UNIT_FLAG_ALIVE,
+    MAX_SMOKE_CLOUDS, NEUTRAL_ID, PASSIVE_INCOME_PER_SEC, SCRAP_FLAG_ACTIVE, SIM_TICK_DT,
+    STARTING_CREDITS, UNIT_FLAG_ALIVE,
 };
 use rts_sim::World;
 
@@ -339,6 +340,9 @@ pub fn apply_net_command(world: &mut World, player_id: u8, flags: u8, cmd: &NetC
         NetCommand::ArtilleryCall { x, z } => {
             world.call_artillery(player_id, *x, *z);
         }
+        NetCommand::SmokeCall { x, z } => {
+            world.call_smoke(player_id, *x, *z);
+        }
     }
 }
 
@@ -578,9 +582,10 @@ pub fn extract_tick_data_into(
         });
     }
 
-    // 4. Per-player economy states & live artillery cooldowns
+    // 4. Per-player economy states & live artillery / smoke cooldowns
     let mut players = Vec::with_capacity(world.players.len());
     let mut player_artillery_cooldowns = Vec::new();
+    let mut player_smoke_cooldowns = Vec::new();
     for p in &world.players {
         let pid_idx = p.player_id as usize;
         let bcount = if pid_idx < bldg_counts.len() {
@@ -603,6 +608,9 @@ pub fn extract_tick_data_into(
         let supply_used = supply_raw.min(u16::MAX as u32) as u16;
         if p.artillery_cooldown_sec > 0.0 {
             player_artillery_cooldowns.push((p.player_id, p.artillery_cooldown_sec));
+        }
+        if p.smoke_cooldown_sec > 0.0 {
+            player_smoke_cooldowns.push((p.player_id, p.smoke_cooldown_sec));
         }
         players.push(PlayerEconomyState {
             player_id: p.player_id,
@@ -650,16 +658,18 @@ pub fn extract_tick_data_into(
         })
         .collect();
 
-    // Synthesize FireBallisticEvent for newly spawned descending ArtilleryShell projectiles
+    // Synthesize FireBallisticEvent for newly spawned descending ArtilleryShell & SmokeShell projectiles
     // (`step_pending_artillery` spawns directly into `world.projectiles` before `step_ordnance_and_splash`,
     // so newly spawned shells have `age_sec <= SIM_TICK_DT * 1.5` at tick end).
     let projs = &world.projectiles;
     for pi in 0..projs.len() {
-        if projs.kind[pi] == ProjectileKind::ArtilleryShell as u8
+        let pkind = projs.kind[pi];
+        if (pkind == ProjectileKind::ArtilleryShell as u8
+            || pkind == ProjectileKind::SmokeShell as u8)
             && projs.age_sec[pi] <= SIM_TICK_DT * 1.5
         {
             ballistics.push(FireBallisticEvent {
-                kind: ProjectileKind::ArtilleryShell as u8,
+                kind: pkind,
                 team: projs.team[pi],
                 origin_x: quantize_coord(projs.pos_x[pi]),
                 origin_y: quantize_height(projs.pos_y[pi]),
@@ -676,9 +686,10 @@ pub fn extract_tick_data_into(
         .impacts
         .iter()
         .map(|e| ImpactEvent {
-            // `5` is `ProjectileKind::ArtilleryShell` (matches `web/src/main.ts`); use `6` for building collapse!
+            // `5` is `ProjectileKind::ArtilleryShell`, `6` is `ProjectileKind::SmokeShell`;
+            // use `7` (with `flags = 1`) for building collapse (matches `web/src/main.ts`)!
             kind: if e.is_building_collapse {
-                6
+                7
             } else {
                 e.kind as u8
             },
@@ -730,7 +741,21 @@ pub fn extract_tick_data_into(
             pos_y: quantize_height(e.pos[1]),
             pos_z: quantize_coord(e.pos[2]),
             scatter_radius_q4: quantize_scatter_radius(e.scatter_radius),
-            is_visible: u8::from(e.was_visible),
+            is_visible: ArtilleryFlareFxEvent::pack_flags(e.was_visible, e.is_smoke),
+        })
+        .collect();
+
+    let smoke_clouds: Vec<QuantizedSmokeCloud> = world
+        .active_smoke_clouds()
+        .iter()
+        .filter(|c| c.remaining_sec > 0.0)
+        .take(MAX_SMOKE_CLOUDS)
+        .map(|c| QuantizedSmokeCloud {
+            pos_x: quantize_coord(c.x),
+            pos_z: quantize_coord(c.z),
+            radius_q4: quantize_scatter_radius(c.radius),
+            remaining_ds: quantize_smoke_remaining(c.remaining_sec),
+            flags: 0,
         })
         .collect();
 
@@ -782,6 +807,8 @@ pub fn extract_tick_data_into(
         tactical_alerts,
         artillery_flares,
         player_artillery_cooldowns,
+        player_smoke_cooldowns,
+        smoke_clouds,
     }
 }
 
@@ -1288,15 +1315,17 @@ mod tests {
         let mut world = World::new_match(MatchConfig::skirmish_1v1(77));
         world.players[0].credits = 5000.0;
         let (x0, z0) = (world.units.pos_x[0], world.units.pos_z[0]);
-        let target_x = (x0 + 8.0).min(world.terrain.width as f32 - 8.0);
-        let target_z = z0;
+        let target_x = (x0 + 8.0).clamp(24.0, world.terrain.width as f32 - 24.0);
+        let target_z = z0.clamp(24.0, world.terrain.height as f32 - 24.0);
 
-        // Place unarmed Engineer spotters for both teams within vision radius (~20 tiles) so
-        // both teams maintain live FowState::Visible over the target zone without killing each other
-        let _friendly_spotter =
-            world.spawn_match_unit(UnitKind::Engineer, 0, 0, target_x - 12.0, target_z, 0.0);
+        // Place unarmed Engineer spotters safely outside the 13.5-tile scatter + 5.5-tile splash
+        // envelope so both teams maintain uninterrupted live FowState::Visible across the full impact zone.
+        let _friendly_spotter_w =
+            world.spawn_match_unit(UnitKind::Engineer, 0, 0, target_x - 19.5, target_z, 0.0);
+        let _friendly_spotter_e =
+            world.spawn_match_unit(UnitKind::Engineer, 0, 0, target_x + 19.5, target_z, 0.0);
         let _enemy_scout =
-            world.spawn_match_unit(UnitKind::Engineer, 1, 1, target_x + 12.0, target_z, 0.0);
+            world.spawn_match_unit(UnitKind::Engineer, 1, 1, target_x, target_z + 19.5, 0.0);
         world.refresh_spatial_and_fow();
 
         let init = extract_tick_data(&world, &[0, 1]);
@@ -1331,7 +1360,7 @@ mod tests {
         let mut arty_impacts_p0 = 0usize;
         let mut arty_impacts_p1 = 0usize;
 
-        for _ in 0..240 {
+        for _ in 0..420 {
             world.step();
             let td = extract_tick_data(&world, &[0, 1]);
             let d0 = enc0.build_delta(&td.omniscient, &td.team_fow[&0]);
@@ -1405,15 +1434,195 @@ mod tests {
         assert!(saw_cd_p0, "calling player MUST receive live artillery_cooldown_sec");
         assert_eq!(
             arty_ballistics_p0, ARTILLERY_SHELL_COUNT as usize,
-            "all 10 descending ArtilleryShell projectiles must replicate as FireBallisticEvent"
+            "all ArtilleryShell projectiles must replicate as FireBallisticEvent"
         );
         assert_eq!(
             arty_impacts_p0, ARTILLERY_SHELL_COUNT as usize,
-            "all 10 ArtilleryShell impacts must replicate with kind=5"
+            "all ArtilleryShell impacts must replicate with kind=5"
         );
         assert!(
             arty_impacts_p1 >= 1,
             "enemy watching target area must receive visible ArtilleryShell impacts"
+        );
+    }
+
+    #[test]
+    fn smoke_call_end_to_end_replicates_flare_shells_impacts_clouds_and_cooldown() {
+        use rts_proto::{
+            dequantize_scatter_radius, dequantize_smoke_remaining, ServerMessage,
+        };
+        use rts_sim::types::{
+            ARTILLERY_VISIBLE_SCATTER_RADIUS, SMOKE_CLOUD_RADIUS, SMOKE_COOLDOWN_SEC, SMOKE_COST,
+            SMOKE_SHELL_COUNT,
+        };
+
+        let mut world = World::new_match(MatchConfig::skirmish_1v1(88));
+        world.players[0].credits = 5000.0;
+        let (x0, z0) = (world.units.pos_x[0], world.units.pos_z[0]);
+        let target_x = (x0 + 8.0).clamp(24.0, world.terrain.width as f32 - 24.0);
+        let target_z = z0.clamp(24.0, world.terrain.height as f32 - 24.0);
+
+        // Place unarmed Engineer spotters around the target zone so both teams explore & observe
+        // the entire scatter disk without combat interference.
+        let _friendly_spotter_w =
+            world.spawn_match_unit(UnitKind::Engineer, 0, 0, target_x - 16.0, target_z, 0.0);
+        let _friendly_spotter_e =
+            world.spawn_match_unit(UnitKind::Engineer, 0, 0, target_x + 16.0, target_z, 0.0);
+        let _enemy_scout =
+            world.spawn_match_unit(UnitKind::Engineer, 1, 1, target_x, target_z + 16.0, 0.0);
+        world.refresh_spatial_and_fow();
+
+        let init = extract_tick_data(&world, &[0, 1]);
+        let mut enc0 = ClientDeltaEncoder::new(0, 0);
+        let mut enc1 = ClientDeltaEncoder::new(1, 1);
+        let mut view0 = ClientViewState::default();
+        let mut view1 = ClientViewState::default();
+        view0
+            .apply_baseline(&enc0.build_baseline(&init.omniscient, &init.team_fow[&0]))
+            .unwrap();
+        view1
+            .apply_baseline(&enc1.build_baseline(&init.omniscient, &init.team_fow[&1]))
+            .unwrap();
+
+        // Issue wire NetCommand::SmokeCall (0x18) for Player 0
+        apply_net_command(
+            &mut world,
+            0,
+            0,
+            &NetCommand::SmokeCall {
+                x: target_x,
+                z: target_z,
+            },
+        );
+        assert!((world.players[0].credits - (5000.0 - SMOKE_COST)).abs() < 1.0);
+        assert!((world.players[0].smoke_cooldown_sec - SMOKE_COOLDOWN_SEC).abs() < 0.05);
+
+        let mut saw_flare_p0 = false;
+        let mut saw_flare_p1 = false;
+        let mut saw_smoke_cd_p0 = false;
+        let mut smoke_ballistics_p0 = 0usize;
+        let mut smoke_impacts_p0 = 0usize;
+        let mut max_clouds_p0 = 0usize;
+        let mut max_clouds_p1 = 0usize;
+
+        for _ in 0..180 {
+            world.step();
+            let td = extract_tick_data(&world, &[0, 1]);
+            let d0 = enc0.build_delta(&td.omniscient, &td.team_fow[&0]);
+            let d1 = enc1.build_delta(&td.omniscient, &td.team_fow[&1]);
+
+            let d0_rt = match ServerMessage::decode(
+                &ServerMessage::DeltaSnapshot(Box::new(d0.clone())).encode(),
+            )
+            .unwrap()
+            {
+                ServerMessage::DeltaSnapshot(d) => *d,
+                other => panic!("unexpected: {other:?}"),
+            };
+            assert_eq!(d0_rt, d0);
+
+            if !d0.artillery_flares.is_empty() {
+                saw_flare_p0 = true;
+                let fl = d0.artillery_flares[0];
+                assert_eq!(fl.team, 0);
+                assert_eq!(fl.player_id, 0);
+                assert!(fl.target_was_visible());
+                assert!(
+                    fl.is_smoke_strike(),
+                    "SmokeCall flare must set bit 1 (is_smoke=1), got flags=0x{:02x}",
+                    fl.is_visible
+                );
+                assert!(
+                    (dequantize_scatter_radius(fl.scatter_radius_q4)
+                        - ARTILLERY_VISIBLE_SCATTER_RADIUS)
+                        .abs()
+                        < 0.3
+                );
+            }
+            if !d1.artillery_flares.is_empty() {
+                saw_flare_p1 = true;
+                assert!(d1.artillery_flares[0].is_smoke_strike());
+            }
+            if let Some(cd) = d0.smoke_cooldown_sec {
+                if cd > 25.0 {
+                    saw_smoke_cd_p0 = true;
+                }
+            }
+
+            smoke_ballistics_p0 += d0
+                .ballistics
+                .iter()
+                .filter(|b| b.kind == ProjectileKind::SmokeShell as u8)
+                .count();
+            smoke_impacts_p0 += d0
+                .impacts
+                .iter()
+                .filter(|im| im.kind == ProjectileKind::SmokeShell as u8 && im.flags == 0)
+                .count();
+
+            view0.apply_delta(&d0_rt).unwrap();
+            view1.apply_delta(&d1).unwrap();
+            max_clouds_p0 = max_clouds_p0.max(view0.smoke_clouds.len());
+            max_clouds_p1 = max_clouds_p1.max(view1.smoke_clouds.len());
+        }
+
+        assert!(saw_flare_p0, "calling team MUST receive smoke flare FX");
+        assert!(
+            saw_flare_p1,
+            "enemy team with live FOW_VISIBLE on target tile MUST receive smoke flare FX"
+        );
+        assert!(saw_smoke_cd_p0, "calling player MUST receive live smoke_cooldown_sec");
+        assert_eq!(
+            smoke_ballistics_p0, SMOKE_SHELL_COUNT as usize,
+            "all 4 descending SmokeShell canisters must replicate as FireBallisticEvent (kind=6)"
+        );
+        assert_eq!(
+            smoke_impacts_p0, SMOKE_SHELL_COUNT as usize,
+            "all 4 SmokeShell impacts must replicate with kind=6, flags=0"
+        );
+        assert_eq!(
+            max_clouds_p0, SMOKE_SHELL_COUNT as usize,
+            "all 4 active smoke clouds must replicate to Team 0"
+        );
+        assert_eq!(
+            max_clouds_p1, SMOKE_SHELL_COUNT as usize,
+            "all 4 active smoke clouds in explored area must replicate to Team 1"
+        );
+        for c in &view0.smoke_clouds {
+            assert!((dequantize_scatter_radius(c.radius_q4) - SMOKE_CLOUD_RADIUS).abs() < 0.26);
+            assert!(dequantize_smoke_remaining(c.remaining_ds) > 15.0);
+        }
+
+        // Verify building collapse replicates as kind=7, flags=1 (never colliding with SmokeShell=6)
+        world.fx.clear();
+        world.fx.impacts.push(rts_sim::types::ImpactEvent {
+            pos: [target_x, 1.0, target_z],
+            radius: 4.0,
+            kind: ProjectileKind::TankShell,
+            team: 0,
+            is_building_collapse: true,
+            building_kind: BuildingKind::Barracks as u8,
+            footprint: [4, 4],
+        });
+        let td_collapse = extract_tick_data(&world, &[0, 1]);
+        assert_eq!(td_collapse.omniscient.impacts.len(), 1);
+        assert_eq!(td_collapse.omniscient.impacts[0].kind, 7);
+        assert_eq!(td_collapse.omniscient.impacts[0].flags, 1);
+
+        // Advance until all smoke clouds expire (~25s = 500 ticks) and verify client view clears to empty!
+        for _ in 0..520 {
+            world.step();
+            let td = extract_tick_data(&world, &[0, 1]);
+            let d0 = enc0.build_delta(&td.omniscient, &td.team_fow[&0]);
+            view0.apply_delta(&d0).unwrap();
+        }
+        assert!(
+            world.active_smoke_clouds().is_empty(),
+            "all smoke clouds must expire after 25s"
+        );
+        assert!(
+            view0.smoke_clouds.is_empty(),
+            "client replicated smoke_clouds must clear cleanly when last cloud expires"
         );
     }
 

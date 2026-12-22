@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import type { SfxEngine } from '../audio/sfxEngine';
 import {
+  ARTILLERY_IMPACT_DELAY_SEC,
+  ARTILLERY_VISIBLE_RADIUS,
   BUILDING_STRIDE_WORDS,
   BuildingFlags,
   BuildingKind,
@@ -21,6 +23,8 @@ import {
   ProjectileWord,
   SCRAP_STRIDE_WORDS,
   SIM_TICK_DT,
+  SMOKE_CLOUD_RADIUS,
+  SMOKE_IMPACT_DELAY_SEC,
   ScrapWord,
   TerrainKind,
   UNIT_STRIDE_WORDS,
@@ -115,6 +119,7 @@ export class SceneRenderer {
   public activeRangeCircleCount = 0;
   public activeTankShellCount = 0;
   public activeArtilleryShellCount = 0;
+  public activeSmokeShellCount = 0;
   public activeRocketCount = 0;
   public getControlGroupForEntity: ((entityId: number) => number) | null = null;
   public onTacticalAlert: ((x: number, z: number, alertKind: number) => void) | null = null;
@@ -212,6 +217,7 @@ export class SceneRenderer {
   private readonly tracerLines: THREE.LineSegments;
   private readonly tankShellMesh: THREE.InstancedMesh;
   private readonly artilleryShellMesh: THREE.InstancedMesh;
+  private readonly smokeShellMesh: THREE.InstancedMesh;
   private readonly rocketDartMesh: THREE.InstancedMesh;
 
   // Dynamic selected-unit queued order chain lines (vertex-colored) + waypoint nodes
@@ -829,9 +835,22 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       false
     );
     this.artilleryShellMesh.renderOrder = 18;
+    this.smokeShellMesh = makeInst(
+      this.geos.smokeShell,
+      ordnanceMat,
+      MAX_ARTILLERY_SHELLS,
+      false,
+      false
+    );
+    this.smokeShellMesh.renderOrder = 18;
     this.rocketDartMesh = makeInst(this.geos.rocketDart, ordnanceMat, MAX_ROCKET_DARTS, false, false);
     this.rocketDartMesh.renderOrder = 17;
-    this.scene.add(this.tankShellMesh, this.artilleryShellMesh, this.rocketDartMesh);
+    this.scene.add(
+      this.tankShellMesh,
+      this.artilleryShellMesh,
+      this.smokeShellMesh,
+      this.rocketDartMesh
+    );
 
     // Selected unit multi-hop queued order chains (vertex-colored lines + crisp waypoint diamond nodes)
     this.orderGeo = new THREE.BufferGeometry();
@@ -2344,6 +2363,29 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       }
     }
 
+    // --- 4. Strategic Map Crosshairs Icons for Active Artillery & Smoke Barrages ---
+    if (showIcons) {
+      const flares = this.vfx.artilleryFlares;
+      for (let i = 0; i < flares.length; i++) {
+        const fl = flares[i];
+        if (!fl.active) continue;
+        const t = fl.age / Math.max(0.1, fl.maxAge);
+        const fadeOut = t > 0.88 ? Math.max(0.12, 1.0 - (t - 0.88) / 0.12) : 1.0;
+        const fy = Math.max(0.35, this.sim.sampleHeight(fl.x, fl.z));
+        this.colorScratch.setHex(fl.isSmoke ? 0x9be2ff : 0xff5a2a);
+        nIcons = this.pushIcon(
+          nIcons,
+          fl.x,
+          fy + 3.8,
+          fl.z,
+          IconIndex.ArtilleryCrosshair,
+          baseIconScale * 1.55,
+          this.colorScratch,
+          fadeOut
+        );
+      }
+    }
+
     // Flush instanced meshes (upload only active 0..n range; skip empty pools!)
     const flush = (m: THREE.InstancedMesh, n: number, hasColor: boolean) => {
       m.count = n;
@@ -2571,6 +2613,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     // Sleek, crisp Tank shells (scaled down for 2x faster shells, still clearly heftier than bullet bolts)
     const shellScale = Math.max(0.72, Math.min(1.32, frustumH * 0.028));
     const artyShellScale = Math.max(1.35, Math.min(2.6, frustumH * 0.052));
+    const smokeShellScale = Math.max(1.15, Math.min(2.2, frustumH * 0.044));
     const rocketScale = Math.max(0.88, Math.min(1.55, frustumH * 0.032));
 
     this.vfx.beginDirectBolts();
@@ -2578,6 +2621,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     let verts = 0;
     let nShells = 0;
     let nArtyShells = 0;
+    let nSmokeShells = 0;
     let nRockets = 0;
     for (let i = 0; i < count; i++) {
       const pb = i * PROJECTILE_STRIDE_WORDS;
@@ -2620,6 +2664,8 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       } else if (allowVfx && kind === ProjectileKind.ArtilleryShell) {
         this.vfx.spawnSmokePuff(rx, ry, rz, 0.34, 1.25, 0.72, 0.32);
         this.vfx.spawnMuzzleFlash(rx, ry, rz, 0.85, 0xff7b1a, 0.14);
+      } else if (allowVfx && kind === ProjectileKind.SmokeShell) {
+        this.vfx.spawnSmokePuff(rx, ry, rz, 0.24, 0.96, 0.8, 0.86, 0xd8e4ef, 0.45, 0.94, 0.28);
       }
 
       // Spawn crisp explosion shockwaves + scorch craters on explosive impacts (fires on new ticks, including paused stepTicks)
@@ -2629,7 +2675,8 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
         (kind === ProjectileKind.TankShell ||
           kind === ProjectileKind.HeliRocket ||
           kind === ProjectileKind.Bazooka ||
-          kind === ProjectileKind.ArtilleryShell)
+          kind === ProjectileKind.ArtilleryShell ||
+          kind === ProjectileKind.SmokeShell)
       ) {
         if (kind === ProjectileKind.ArtilleryShell) {
           this.vfx.spawnArtilleryExplosion(
@@ -2640,6 +2687,9 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
             this.sampleCraterPlacement(px, pz, 5.5)
           );
           this.sfx?.playWorld('artilleryBoom', px, pz, 1.45);
+        } else if (kind === ProjectileKind.SmokeShell) {
+          this.vfx.spawnSmokeShellImpact(px, py, pz, SMOKE_CLOUD_RADIUS);
+          this.sfx?.playWorld('smokePop', px, pz, 1.0);
         } else {
           const radius =
             kind === ProjectileKind.TankShell
@@ -2674,6 +2724,17 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
         this.scale3.set(artyShellScale, artyShellScale, artyShellScale);
         this.m4.compose(this.pos3, this.quat, this.scale3);
         this.artilleryShellMesh.setMatrixAt(nArtyShells++, this.m4);
+      } else if (kind === ProjectileKind.SmokeShell && nSmokeShells < MAX_ARTILLERY_SHELLS) {
+        this.pos3.set(rx, ry, rz);
+        if (dLen > 0.001) {
+          this.dirScratch.set(dirX / dLen, dirY / dLen, dirZ / dLen);
+          this.quat.setFromUnitVectors(this.zAxis, this.dirScratch);
+        } else {
+          this.quat.identity();
+        }
+        this.scale3.set(smokeShellScale, smokeShellScale, smokeShellScale);
+        this.m4.compose(this.pos3, this.quat, this.scale3);
+        this.smokeShellMesh.setMatrixAt(nSmokeShells++, this.m4);
       } else if (kind === ProjectileKind.TankShell && nShells < MAX_HEAVY_SHELLS) {
         this.pos3.set(rx, ry, rz);
         if (dLen > 0.001) {
@@ -2721,6 +2782,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
 
     this.activeTankShellCount = nShells;
     this.activeArtilleryShellCount = nArtyShells;
+    this.activeSmokeShellCount = nSmokeShells;
     this.activeRocketCount = nRockets;
     this.tankShellMesh.count = nShells;
     if (nShells > 0) {
@@ -2733,6 +2795,12 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       this.artilleryShellMesh.instanceMatrix.clearUpdateRanges();
       this.artilleryShellMesh.instanceMatrix.addUpdateRange(0, nArtyShells * 16);
       this.artilleryShellMesh.instanceMatrix.needsUpdate = true;
+    }
+    this.smokeShellMesh.count = nSmokeShells;
+    if (nSmokeShells > 0) {
+      this.smokeShellMesh.instanceMatrix.clearUpdateRanges();
+      this.smokeShellMesh.instanceMatrix.addUpdateRange(0, nSmokeShells * 16);
+      this.smokeShellMesh.instanceMatrix.needsUpdate = true;
     }
     this.rocketDartMesh.count = nRockets;
     if (nRockets > 0) {
@@ -2800,6 +2868,9 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
                 this.sampleCraterPlacement(ox, oz, artyR)
               );
               this.sfx?.playWorld('artilleryBoom', ox, oz, 1.45);
+            } else if (projKind === ProjectileKind.SmokeShell) {
+              this.vfx.spawnSmokeShellImpact(ox, oy, oz, Math.max(4.0, radius));
+              this.sfx?.playWorld('smokePop', ox, oz, 1.0);
             } else {
               this.vfx.spawnExplosion(
                 ox,
@@ -2813,12 +2884,23 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
               this.sfx?.playWorld('explosion', ox, oz, radius / 3.2);
             }
           } else if (fxKind === FxEventKind.ArtilleryFlare) {
-            const scatterRadius = fxF32[fb + FxEventWord.EndX] || 7.5;
+            const strikeKind = (meta >>> 8) & 0xff;
+            const isSmoke = strikeKind === 1;
+            const scatterRadius = fxF32[fb + FxEventWord.EndX] || ARTILLERY_VISIBLE_RADIUS;
+            const defaultDur = isSmoke ? SMOKE_IMPACT_DELAY_SEC : ARTILLERY_IMPACT_DELAY_SEC;
             const durationSec =
-              fxF32[fb + FxEventWord.EndY] || fxF32[fb + FxEventWord.ScaleOrAge] || 5.0;
+              fxF32[fb + FxEventWord.EndY] || fxF32[fb + FxEventWord.ScaleOrAge] || defaultDur;
             const isVisible = fxF32[fb + FxEventWord.EndZ] >= 0.5;
-            this.vfx.spawnArtilleryFlare(ox, oy, oz, scatterRadius, durationSec, isVisible);
-            this.sfx?.playWorld('artilleryFlare', ox, oz, 1.25);
+            this.vfx.spawnArtilleryFlare(
+              ox,
+              oy,
+              oz,
+              scatterRadius,
+              durationSec,
+              isVisible,
+              isSmoke
+            );
+            this.sfx?.playWorld(isSmoke ? 'smokeFlare' : 'artilleryFlare', ox, oz, 1.15);
             this.onTacticalAlert?.(ox, oz, FxEventKind.ArtilleryFlare);
           } else if (fxKind === FxEventKind.BuildingCollapse) {
             const radius = Math.max(3.6, fxF32[fb + FxEventWord.ScaleOrAge] || 4.8);
@@ -3159,13 +3241,26 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     this.updateFormationPreview(formationPreview);
     this.updateBuildKeepoutOutlines(buildGhost);
 
+    this.vfx.syncSmokeClouds(
+      this.sim.smokeClouds,
+      this.sim.getSmokeCloudCount(),
+      animDt,
+      iconBlend,
+      (x, z) => this.sim.sampleHeight(x, z),
+      (x, z) => this.isCellExplored(x, z)
+    );
+
     this.vfx.update(
       animDt,
       this.isoCamera.frustumHalfH,
       (x, z) => this.sim.sampleHeight(x, z),
       buildGhost,
       rallyLine,
-      artilleryTarget
+      artilleryTarget,
+      iconBlend,
+      (tx, tz, isSmoke) => {
+        this.sfx?.playWorld(isSmoke ? 'smokeThump' : 'artilleryThump', tx, tz, 1.15);
+      }
     );
 
     if (this.suppressVfxFrames > 0) {

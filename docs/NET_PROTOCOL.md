@@ -107,7 +107,7 @@ Authoritative gameplay order. The server validates entity ownership, credits, un
 | :--- | :---: | :--- |
 | `client_seq` | `u32` | Client-monotonic command sequence number |
 | `flags` | `u8` | Bit 0 (`0x01`): `NET_CMD_FLAG_SHIFT_QUEUE` |
-| `cmd_opcode` | `u8` | Sub-opcode (`0x01..=0x17`) |
+| `cmd_opcode` | `u8` | Sub-opcode (`0x01..=0x18`) |
 | `cmd_payload` | varies | Sub-opcode payload below |
 
 #### `NetCommand` Sub-Opcodes
@@ -135,7 +135,8 @@ Authoritative gameplay order. The server validates entity ownership, credits, un
 | `0x14` | `RepairUnit` | `engineer_ids: Vec<u32>`, `target_unit_id: u32` (Engineer field-repairs friendly Tank up to 50% HP; ABI `CommandType::RepairUnit = 25`) |
 | `0x15` | `RepairAtBuilding` | `unit_ids: Vec<u32>`, `building_id: u32` (`0` = nearest free Factory for Tanks / Helipad for Helicopters; docks for 100% HP repair/reload; ABI `CommandType::RepairAtBuilding = 26`) |
 | `0x16` | `EjectDocked` | `building_id: u32` (immediately ejects docked Tank/Helicopter from Factory/Helipad at current HP; ABI `CommandType::EjectDocked = 27`) |
-| `0x17` | `ArtilleryCall` | `x: f32`, `z: f32` (calls $2,000 off-map artillery barrage at `(x, z)` with 60s per-player cooldown; ABI `CommandType::ArtilleryCall = 28`) |
+| `0x17` | `ArtilleryCall` | `x: f32`, `z: f32` (calls $1,000 off-map artillery barrage at `(x, z)` with 60s per-player cooldown; ABI `CommandType::ArtilleryCall = 28`) |
+| `0x18` | `SmokeCall` | `x: f32`, `z: f32` (calls $500 off-map smoke barrage at `(x, z)` with 30s per-player cooldown; ABI `CommandType::SmokeCall = 29`) |
 
 ### `0x04 TeamPing`
 | Field | Type | Description |
@@ -266,8 +267,10 @@ Sent every tick (or per interest tier) containing only FoW-culled creations, dir
 | `impacts` | `Vec<ImpactEvent>` | `u16` count of impact/explosion events (FoW culled) |
 | `credit_popups` | `Vec<CreditPopupFxEvent>` *(optional trailing)* | `u16` count of floating credit award FX (`FX_KIND_CREDIT_POPUP = 5`, masked to owning player/team). Omitted together with subsequent trailing fields when all trailing sections are empty (0 B overhead on routine ticks, backwards-compatible with legacy readers). |
 | `tactical_alerts` | `Vec<TacticalAlertFxEvent>` *(optional trailing)* | `u16` count of Space-jump tactical alert FX (`FX_KIND_TACTICAL_ALERT = 6`, masked to owning player/team). |
-| `artillery_flares` | `Vec<ArtilleryFlareFxEvent>` *(optional trailing)* | `u16` count of Artillery warning flare FX (`FX_KIND_ARTILLERY_FLARE = 7`, routed to calling team unconditionally AND any other team with `FowState::Visible` on the target tile). |
-| `artillery_cooldown_sec` | `f32` *(optional trailing)* | Calling player's live remaining Artillery Call cooldown in seconds (`0.0` when ready); omitted on routine ticks when unchanged at `0.0`. |
+| `artillery_flares` | `Vec<ArtilleryFlareFxEvent>` *(optional trailing)* | `u16` count of Artillery / Smoke warning flare FX (`FX_KIND_ARTILLERY_FLARE = 7`, routed to calling team unconditionally AND any other team with `FowState::Visible` on the target tile). |
+| `artillery_cooldown_sec` | `f32` *(optional trailing)* | Calling player's live remaining Artillery Call cooldown in seconds (`0.0` when ready); omitted on routine ticks when unchanged at `0.0` and no later trailing smoke fields are emitted. |
+| `smoke_cooldown_sec` | `f32` *(optional trailing)* | Calling player's live remaining Smoke Barrage cooldown in seconds (`0.0` when ready); emitted whenever changed or whenever `smoke_clouds` is emitted (preceded by `artillery_cooldown_sec`). |
+| `smoke_clouds` | `Vec<QuantizedSmokeCloud>` *(optional trailing)* | `u16` count of active battlefield smoke clouds (8 bytes each, filtered to clouds whose center or radius overlaps `FowState::Shroud`/`Visible`); emitted while active and once as count `0` on expiry so clients clear `SmokeCloudCount` cleanly, then omitted on routine ticks. |
 
 ### `0x85 TeamPingBroadcast`
 Delivered ONLY to teammates (and omniscient spectators).
@@ -396,11 +399,12 @@ Supported `"type"` values:
 
 ### 6.7 Fire-and-Forget Ballistic FX Events
 - **`ShotFxEvent` (14 bytes):** `kind: u8` (`0=RifleTracer, 1=HeliGunTracer`), `team: u8`, `origin_x: u16`, `origin_y: i16`, `origin_z: u16`, `end_x: u16`, `end_y: i16`, `end_z: u16`.
-- **`FireBallisticEvent` (14 bytes):** `kind: u8` (`2=TankShell, 3=Bazooka, 4=HeliRocket, 5=ArtilleryShell`), `team: u8`, `origin_x: u16`, `origin_y: i16`, `origin_z: u16`, `vel_x: i16`, `vel_y: i16`, `vel_z: i16`.
-- **`ImpactEvent` (10 bytes):** `kind: u8` (`ProjectileKind` `2..=5` where `5=ArtilleryShell`, or `6=BuildingCollapse` with `flags=1`), `pos_x: u16`, `pos_y: i16`, `pos_z: u16`, `radius_q8: u8` (`radius * 16.0`), `flags: u8` (`1=is_building_collapse`).
+- **`FireBallisticEvent` (14 bytes):** `kind: u8` (`2=TankShell, 3=Bazooka, 4=HeliRocket, 5=ArtilleryShell, 6=SmokeShell`), `team: u8`, `origin_x: u16`, `origin_y: i16`, `origin_z: u16`, `vel_x: i16`, `vel_y: i16`, `vel_z: i16`.
+- **`ImpactEvent` (10 bytes):** `kind: u8` (`ProjectileKind` `2..=6` where `5=ArtilleryShell`, `6=SmokeShell`, or `7=BuildingCollapse` with `flags=1`), `pos_x: u16`, `pos_y: i16`, `pos_z: u16`, `radius_q8: u8` (`radius * 16.0`), `flags: u8` (`1=is_building_collapse`).
 - **`CreditPopupFxEvent` (11 bytes, optional trailing in `DeltaSnapshot`):** `source: u8` (`0=ScrapSalvage`, `1=DerrickBounty`), `team: u8`, `player_id: u8`, `pos_x: u16`, `pos_y: i16`, `pos_z: u16`, `amount: u16` (rounded credit award). Strictly filtered to owning player / team (`viewer_team == OMNISCIENT_TEAM` or matching `team` and `player_id`).
 - **`TacticalAlertFxEvent` (9 bytes, optional trailing in `DeltaSnapshot`):** `alert_kind: u8` (`0=DerrickCaptured`, `1=EngineerRespawned`, `2=BuildingUnderAttack`, `3=UnitUnderAttack`), `team: u8`, `player_id: u8` (`0..=31` or `255` team-wide), `pos_x: u16`, `pos_y: i16`, `pos_z: u16`. Strictly filtered to owning player / team.
-- **`ArtilleryFlareFxEvent` (10 bytes, optional trailing in `DeltaSnapshot`):** `team: u8`, `player_id: u8`, `pos_x: u16`, `pos_y: i16`, `pos_z: u16`, `scatter_radius_q4: u8` (`round(clamp(radius, 0, 63.75) * 4.0)`, decoded as `q / 4.0`), `is_visible: u8` (`1` = target tile in `Visible`, `0` = `Shroud`). Routed to the calling team unconditionally AND any other team with `FowState::Visible (2)` on `(pos_x, pos_z)`.
+- **`ArtilleryFlareFxEvent` (10 bytes, optional trailing in `DeltaSnapshot`):** `team: u8`, `player_id: u8`, `pos_x: u16`, `pos_y: i16`, `pos_z: u16`, `scatter_radius_q4: u8` (`round(clamp(radius, 0, 63.75) * 4.0)`, decoded as `q / 4.0`), `is_visible: u8` packed flags byte (`bit 0`: `1` = target tile in `Visible`, `0` = `Shroud`; `bit 1`: `1` = Smoke Barrage `strikeKind=1`, `0` = Artillery Call `strikeKind=0`). Routed to the calling team unconditionally AND any other team with `FowState::Visible (2)` on `(pos_x, pos_z)`.
+- **`QuantizedSmokeCloud` (8 bytes, optional trailing in `DeltaSnapshot`):** `pos_x: u16`, `pos_z: u16` (quantized `* 64`), `radius_q4: u8` (`round(clamp(radius, 0, 63.75) * 4.0)`, decoded as `q / 4.0`), `remaining_ds: u16` (`round(clamp(remaining_sec, 0, 6553.5) * 10.0)`, decoded as `q / 10.0`), `flags: u8` (`0`, reserved). Routed to teams whose FoW has at least `FowState::Shroud (1)` on the cloud center or any tile within its radius.
 
 ### 6.8 `PlayerEconomyState` (16 bytes)
 - `player_id: u8`, `team_id: u8`, `credits: u32`, `income_per_sec: u16` (fixed-point `* 10`, e.g. `100` = `10.0/s`), `unit_count: u16` (weighted supply used: live + queued; Engineer=1, Infantry=1, Tank=3, Helicopter=4), `unit_cap: u16` (weighted supply cap: `120` for `<=4`/team, `100` for `5–8`/team, `90` for `>8`/team), `engineer_respawn_ticks: u16`, `building_count: u8`, `alive: bool`.

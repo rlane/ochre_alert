@@ -16,10 +16,10 @@ pub use bug_report::{
 
 pub use codec::{ProtoError, WireReader, WireWriter};
 pub use delta::{
-    building_fow_state, fow_at_quantized, is_scrap_visible, is_unit_visible, pack_unit_wire_flags,
-    sanitize_building_for_viewer, sanitize_unit_for_viewer, CameraViewport, ClientDeltaEncoder,
-    ClientViewState, FilteredTickView, OmniscientTickView, SIM_UNIT_FLAG_SUPPRESSED,
-    WIRE_UNIT_FLAG_SUPPRESSED,
+    building_fow_state, fow_at_quantized, is_scrap_visible, is_smoke_cloud_visible,
+    is_unit_visible, pack_unit_wire_flags, sanitize_building_for_viewer, sanitize_unit_for_viewer,
+    CameraViewport, ClientDeltaEncoder, ClientViewState, FilteredTickView, OmniscientTickView,
+    SIM_UNIT_FLAG_SUPPRESSED, WIRE_UNIT_FLAG_SUPPRESSED,
 };
 pub use fow::{
     apply_fow_patch, compute_fow_patch, decode_fow_rle, encode_fow_rle, encode_fow_rle_uniform,
@@ -37,19 +37,20 @@ pub use messages::{
     CreditPopupFxEvent, DeltaSnapshot, ErrorCode, FireBallisticEvent, FortifyMode,
     FullBaselineSnapshot, HoldFireMode, ImpactEvent, LobbyConfigData, LobbySlotInfo,
     MatchEndReason, NetCommand, PingKind, PlayerEconomyState, PlayerMatchStats, PlayerRosterEntry,
-    QuantizedBuilding, QuantizedScrap, QuantizedUnit, ScrapDelta, ServerMessage, ShotFxEvent,
-    TacticalAlertFxEvent, UnitDelta, AUTO_TEAM, BLDG_DIRTY_FLAGS, BLDG_DIRTY_GARRISON,
-    BLDG_DIRTY_HP, BLDG_DIRTY_OWNER_TEAM, BLDG_DIRTY_PROGRESS, DEFAULT_TICK_HZ, MAX_PLAYERS,
-    NET_CMD_FLAG_SHIFT_QUEUE, NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION, SCRAP_DIRTY_FLAGS,
-    SCRAP_DIRTY_VALUE, UNIT_DIRTY_FLAGS, UNIT_DIRTY_HP, UNIT_DIRTY_HULL, UNIT_DIRTY_POS_XZ,
-    UNIT_DIRTY_POS_Y, UNIT_DIRTY_ROCKETS, UNIT_DIRTY_TURRET, UNIT_DIRTY_VEL_XZ,
+    QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ScrapDelta,
+    ServerMessage, ShotFxEvent, TacticalAlertFxEvent, UnitDelta, AUTO_TEAM, BLDG_DIRTY_FLAGS,
+    BLDG_DIRTY_GARRISON, BLDG_DIRTY_HP, BLDG_DIRTY_OWNER_TEAM, BLDG_DIRTY_PROGRESS,
+    DEFAULT_TICK_HZ, MAX_PLAYERS, NET_CMD_FLAG_SHIFT_QUEUE, NO_PLAYER, OMNISCIENT_TEAM,
+    PROTOCOL_VERSION, SCRAP_DIRTY_FLAGS, SCRAP_DIRTY_VALUE, UNIT_DIRTY_FLAGS, UNIT_DIRTY_HP,
+    UNIT_DIRTY_HULL, UNIT_DIRTY_POS_XZ, UNIT_DIRTY_POS_Y, UNIT_DIRTY_ROCKETS, UNIT_DIRTY_TURRET,
+    UNIT_DIRTY_VEL_XZ,
 };
 pub use quant::{
     dequantize_angle, dequantize_ballistic_vel, dequantize_coord, dequantize_height,
-    dequantize_radius, dequantize_ratio, dequantize_scatter_radius, dequantize_vel, quantize_angle,
-    quantize_ballistic_vel, quantize_coord, quantize_height, quantize_hp, quantize_radius,
-    quantize_ratio, quantize_scatter_radius, quantize_vel, BALLISTIC_VEL_SCALE, COORD_SCALE,
-    UNIT_VEL_SCALE,
+    dequantize_radius, dequantize_ratio, dequantize_scatter_radius, dequantize_smoke_remaining,
+    dequantize_vel, quantize_angle, quantize_ballistic_vel, quantize_coord, quantize_height,
+    quantize_hp, quantize_radius, quantize_ratio, quantize_scatter_radius,
+    quantize_smoke_remaining, quantize_vel, BALLISTIC_VEL_SCALE, COORD_SCALE, UNIT_VEL_SCALE,
 };
 
 #[cfg(test)]
@@ -216,6 +217,7 @@ mod tests {
             },
             NetCommand::EjectDocked { building_id: 501 },
             NetCommand::ArtilleryCall { x: 128.5, z: 96.25 },
+            NetCommand::SmokeCall { x: 144.25, z: 88.75 },
         ];
 
         let mut messages = vec![
@@ -443,16 +445,35 @@ mod tests {
                 pos_y: quantize_height(1.5),
                 pos_z: quantize_coord(128.0),
             }],
-            artillery_flares: vec![ArtilleryFlareFxEvent {
-                team: 0,
-                player_id: 0,
-                pos_x: quantize_coord(112.0),
-                pos_y: quantize_height(2.0),
-                pos_z: quantize_coord(128.0),
-                scatter_radius_q4: quantize_scatter_radius(7.5),
-                is_visible: 1,
-            }],
+            artillery_flares: vec![
+                ArtilleryFlareFxEvent {
+                    team: 0,
+                    player_id: 0,
+                    pos_x: quantize_coord(112.0),
+                    pos_y: quantize_height(2.0),
+                    pos_z: quantize_coord(128.0),
+                    scatter_radius_q4: quantize_scatter_radius(7.5),
+                    is_visible: ArtilleryFlareFxEvent::pack_flags(true, false),
+                },
+                ArtilleryFlareFxEvent {
+                    team: 0,
+                    player_id: 0,
+                    pos_x: quantize_coord(120.0),
+                    pos_y: quantize_height(2.0),
+                    pos_z: quantize_coord(128.0),
+                    scatter_radius_q4: quantize_scatter_radius(11.25),
+                    is_visible: ArtilleryFlareFxEvent::pack_flags(true, true),
+                },
+            ],
             artillery_cooldown_sec: Some(59.95),
+            smoke_cooldown_sec: Some(29.5),
+            smoke_clouds: Some(vec![QuantizedSmokeCloud {
+                pos_x: quantize_coord(120.0),
+                pos_z: quantize_coord(128.0),
+                radius_q4: quantize_scatter_radius(7.0),
+                remaining_ds: quantize_smoke_remaining(24.3),
+                flags: 0,
+            }]),
         };
 
         let messages = vec![
@@ -2005,5 +2026,166 @@ mod tests {
         world.tick = 13;
         let d0_idle = enc0.build_delta(&world, &fow_t0);
         assert_eq!(d0_idle.artillery_cooldown_sec, None);
+    }
+
+    #[test]
+    fn smoke_wire_command_flare_cooldown_and_clouds_roundtrip() {
+        // 1. Exact wire layout check for NetCommand::SmokeCall (0x18, f32 x, f32 z)
+        let cmd_msg = ClientMessage::PlayerCommand {
+            client_seq: 99,
+            flags: 0,
+            command: NetCommand::SmokeCall {
+                x: 84.5,
+                z: 132.25,
+            },
+        };
+        let cmd_bytes = cmd_msg.encode();
+        // 1 (OP_C_PLAYER_COMMAND=0x03) + 4 (seq) + 1 (flags) + 1 (0x18) + 4 (x) + 4 (z) = 15 bytes
+        assert_eq!(cmd_bytes.len(), 15);
+        assert_eq!(cmd_bytes[0], 0x03);
+        assert_eq!(cmd_bytes[6], 0x18);
+        assert_eq!(ClientMessage::decode(&cmd_bytes).unwrap(), cmd_msg);
+
+        // 2. ArtilleryFlareFxEvent packed byte layout: bit 0 = isVisible, bit 1 = strikeKind (1=smoke)
+        assert_eq!(ArtilleryFlareFxEvent::pack_flags(false, false), 0x00);
+        assert_eq!(ArtilleryFlareFxEvent::pack_flags(true, false), 0x01);
+        assert_eq!(ArtilleryFlareFxEvent::pack_flags(false, true), 0x02);
+        assert_eq!(ArtilleryFlareFxEvent::pack_flags(true, true), 0x03);
+        let smoke_flare = ArtilleryFlareFxEvent {
+            team: 0,
+            player_id: 0,
+            pos_x: quantize_coord(12.5),
+            pos_y: quantize_height(1.0),
+            pos_z: quantize_coord(12.5),
+            scatter_radius_q4: quantize_scatter_radius(11.25),
+            is_visible: ArtilleryFlareFxEvent::pack_flags(true, true),
+        };
+        assert!(smoke_flare.target_was_visible());
+        assert!(smoke_flare.is_smoke_strike());
+        let mut w_fl = WireWriter::default();
+        smoke_flare.encode(&mut w_fl);
+        assert_eq!(w_fl.as_slice().len(), 10);
+        assert_eq!(w_fl.as_slice()[9], 0x03);
+
+        // 3. QuantizedSmokeCloud exact 8-byte layout matching netClient.ts
+        let cloud_vis = QuantizedSmokeCloud {
+            pos_x: quantize_coord(12.5),
+            pos_z: quantize_coord(14.0),
+            radius_q4: quantize_scatter_radius(7.0),
+            remaining_ds: quantize_smoke_remaining(24.7),
+            flags: 0,
+        };
+        assert_eq!(cloud_vis.radius_q4, 28);
+        assert_eq!(cloud_vis.remaining_ds, 247);
+        assert!((dequantize_smoke_remaining(cloud_vis.remaining_ds) - 24.7).abs() < 1e-4);
+        let mut w_sc = WireWriter::default();
+        cloud_vis.encode(&mut w_sc);
+        assert_eq!(w_sc.as_slice().len(), 8);
+
+        // 4. FoW filtering for smoke clouds + cooldown & expiry transitions
+        let (w, h) = (64u16, 64u16);
+        let mut fow_t0 = vec![FowState::Unexplored as u8; (w as usize) * (h as usize)];
+        let mut fow_t1 = vec![FowState::Unexplored as u8; (w as usize) * (h as usize)];
+        // Team 0 explores [0..20, 0..20] (Shroud/Visible); Team 1 only explores [0..16, 0..16]
+        for z in 0..20 {
+            for x in 0..20 {
+                fow_t0[z * (w as usize) + x] = FowState::Visible as u8;
+            }
+        }
+        for z in 0..16 {
+            for x in 0..16 {
+                fow_t1[z * (w as usize) + x] = FowState::Shroud as u8;
+            }
+        }
+        // Cloud 1 at (12.5, 14.0) r=7 -> visible to both Team 0 (Visible) and Team 1 (Shroud)
+        // Cloud 2 at (22.0, 14.0) r=7 -> center is Unexplored for Team 1, but edge (x=15.0) touches Team 1 Shroud!
+        // Cloud 3 at (50.0, 50.0) r=7 -> completely in Unexplored for both -> MUST be culled!
+        let cloud_edge = QuantizedSmokeCloud {
+            pos_x: quantize_coord(22.0),
+            pos_z: quantize_coord(14.0),
+            radius_q4: quantize_scatter_radius(7.0),
+            remaining_ds: quantize_smoke_remaining(20.0),
+            flags: 0,
+        };
+        let cloud_hidden = QuantizedSmokeCloud {
+            pos_x: quantize_coord(50.0),
+            pos_z: quantize_coord(50.0),
+            radius_q4: quantize_scatter_radius(7.0),
+            remaining_ds: quantize_smoke_remaining(20.0),
+            flags: 0,
+        };
+
+        let mut world = OmniscientTickView {
+            tick: 10,
+            map_width: w,
+            map_height: h,
+            ..Default::default()
+        };
+        let mut enc0 = ClientDeltaEncoder::new(0, 0);
+        let mut enc1 = ClientDeltaEncoder::new(1, 1);
+        let mut view0 = ClientViewState::default();
+        let mut view1 = ClientViewState::default();
+        view0.apply_baseline(&enc0.build_baseline(&world, &fow_t0)).unwrap();
+        view1.apply_baseline(&enc1.build_baseline(&world, &fow_t1)).unwrap();
+
+        // Tick 11: smoke cooldown active + clouds active
+        world.tick = 11;
+        world.artillery_flares = vec![smoke_flare];
+        world.player_smoke_cooldowns = vec![(0, 30.0)];
+        world.smoke_clouds = vec![cloud_vis, cloud_edge, cloud_hidden];
+
+        let d0 = enc0.build_delta(&world, &fow_t0);
+        let d1 = enc1.build_delta(&world, &fow_t1);
+
+        // Full wire round-trip
+        let d0_rt = match ServerMessage::decode(
+            &ServerMessage::DeltaSnapshot(Box::new(d0.clone())).encode(),
+        )
+        .unwrap()
+        {
+            ServerMessage::DeltaSnapshot(d) => *d,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(d0_rt, d0);
+        assert_eq!(d0_rt.artillery_cooldown_sec, Some(0.0));
+        assert_eq!(d0_rt.smoke_cooldown_sec, Some(30.0));
+        assert_eq!(d0_rt.smoke_clouds.as_ref().unwrap().len(), 2);
+        // Team 1 also sees both cloud_vis (center in shroud) and cloud_edge (edge overlaps shroud), NOT cloud_hidden
+        assert_eq!(d1.smoke_clouds.as_ref().unwrap().len(), 2);
+        assert_eq!(d1.smoke_cooldown_sec, Some(0.0));
+
+        view0.apply_delta(&d0_rt).unwrap();
+        view1.apply_delta(&d1).unwrap();
+        assert_eq!(view0.smoke_cooldown_sec, Some(30.0));
+        assert_eq!(view0.smoke_clouds.len(), 2);
+        assert_eq!(view1.smoke_clouds.len(), 2);
+
+        // Tick 12: smoke clouds expire + cooldown expires -> emits Some(vec![]) once so client clears SmokeCloudCount!
+        world.tick = 12;
+        world.artillery_flares.clear();
+        world.player_smoke_cooldowns.clear();
+        world.smoke_clouds.clear();
+        let d0_clear = enc0.build_delta(&world, &fow_t0);
+        assert_eq!(d0_clear.smoke_cooldown_sec, Some(0.0));
+        assert_eq!(d0_clear.smoke_clouds, Some(Vec::new()));
+        let d0_clear_rt = match ServerMessage::decode(
+            &ServerMessage::DeltaSnapshot(Box::new(d0_clear.clone())).encode(),
+        )
+        .unwrap()
+        {
+            ServerMessage::DeltaSnapshot(d) => *d,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(d0_clear_rt, d0_clear);
+        view0.apply_delta(&d0_clear_rt).unwrap();
+        assert_eq!(view0.smoke_cooldown_sec, Some(0.0));
+        assert!(view0.smoke_clouds.is_empty());
+
+        // Tick 13: routine idle tick -> all trailing fields omitted (None)
+        world.tick = 13;
+        let d0_idle = enc0.build_delta(&world, &fow_t0);
+        assert_eq!(d0_idle.artillery_cooldown_sec, None);
+        assert_eq!(d0_idle.smoke_cooldown_sec, None);
+        assert_eq!(d0_idle.smoke_clouds, None);
     }
 }

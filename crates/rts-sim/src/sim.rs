@@ -34,33 +34,34 @@ use crate::terrain::{
     SAME_TEAM_BUILDING_KEEPOUT_TILES,
 };
 use crate::types::{
-    engineer_building_repair_mult, oil_derrick_income_per_player, turn_toward, wrap_angle,
-    ArtilleryFlareEvent, BuildingKind, CreditPopupEvent, FowState, MatchConfig, MatchStatus,
-    MechanicsCounters, PendingArtilleryStrike, PlayerCommand, PlayerState, ProjectileKind, Rng,
-    TacticalAlertEvent, TerrainCell, UnitKind, UnitOrder, WorldFxQueue,
-    ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_DERRICK_CAPTURED, ALERT_KIND_ENGINEER_RESPAWNED,
-    ALERT_KIND_UNIT_UNDER_ATTACK, ARTILLERY_COOLDOWN_SEC, ARTILLERY_CORE_DAMAGE, ARTILLERY_COST,
-    ARTILLERY_SHELL_COUNT, ARTILLERY_SHELL_INTERVAL_TICKS, ARTILLERY_SHROUD_SCATTER_RADIUS,
-    ARTILLERY_SPLASH_RADIUS, ARTILLERY_VISIBLE_SCATTER_RADIUS, ARTILLERY_WARNING_SEC,
-    BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
-    BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_RUINED, BLDG_FLAG_SELECTED, BLDG_FLAG_UNDER_CONSTRUCTION,
-    BUILD_CANCEL_REFUND_RATIO, CREDIT_SOURCE_DERRICK_BOUNTY, CREDIT_SOURCE_SCRAP,
-    DEFAULT_DEMO_UNITS, ENGINEER_BUILDING_REPAIR_HP_PER_SEC,
-    ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC, ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO,
-    ENGINEER_RESPAWN_COOLDOWN_SEC, ENGINEER_SALVAGE_SEC, ENGINEER_TANK_REPAIR_HP_CAP_RATIO,
-    ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC, FORTIFY_DIG_IN_SEC,
-    FORTIFY_PACK_UP_SEC, HELIPAD_RELOAD_SEC, HELIPAD_REPAIR_HP_PER_SEC, HELI_HOVER_ALTITUDE,
-    HELI_MAX_ROCKETS, INFANTRY_REGEN_DELAY_SEC, INFANTRY_REGEN_HP_PER_SEC,
+    engineer_building_repair_mult, is_pos_in_smoke, oil_derrick_income_per_player, turn_toward,
+    wrap_angle, ArtilleryFlareEvent, BuildingKind, CreditPopupEvent, FowState, MatchConfig,
+    MatchStatus, MechanicsCounters, PendingArtilleryStrike, PlayerCommand, PlayerState,
+    ProjectileKind, Rng, SmokeCloud, TacticalAlertEvent, TerrainCell, UnitKind, UnitOrder,
+    WorldFxQueue, ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_DERRICK_CAPTURED,
+    ALERT_KIND_ENGINEER_RESPAWNED, ALERT_KIND_UNIT_UNDER_ATTACK, ARTILLERY_COOLDOWN_SEC,
+    ARTILLERY_CORE_DAMAGE, ARTILLERY_COST, ARTILLERY_FLIGHT_SEC, ARTILLERY_SHELL_COUNT,
+    ARTILLERY_SHELL_INTERVAL_TICKS, ARTILLERY_SHROUD_SCATTER_RADIUS, ARTILLERY_SPLASH_RADIUS,
+    ARTILLERY_VISIBLE_SCATTER_RADIUS, ARTILLERY_WARNING_SEC, BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING,
+    BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_RUINED,
+    BLDG_FLAG_SELECTED, BLDG_FLAG_UNDER_CONSTRUCTION, BUILD_CANCEL_REFUND_RATIO,
+    CREDIT_SOURCE_DERRICK_BOUNTY, CREDIT_SOURCE_SCRAP, DEFAULT_DEMO_UNITS,
+    ENGINEER_BUILDING_REPAIR_HP_PER_SEC, ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC,
+    ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO, ENGINEER_RESPAWN_COOLDOWN_SEC, ENGINEER_SALVAGE_SEC,
+    ENGINEER_TANK_REPAIR_HP_CAP_RATIO, ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC,
+    FORTIFY_DIG_IN_SEC, FORTIFY_PACK_UP_SEC, HELIPAD_RELOAD_SEC, HELIPAD_REPAIR_HP_PER_SEC,
+    HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS, INFANTRY_REGEN_DELAY_SEC, INFANTRY_REGEN_HP_PER_SEC,
     INFANTRY_REGEN_MAX_HP_RATIO, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID, OIL_DERRICK_CAPTURE_BOUNTY,
     OIL_DERRICK_CAPTURE_DECAY_PER_SEC, OIL_DERRICK_CAPTURE_HOLD_TICKS, OIL_DERRICK_CAPTURE_SEC,
     PROJ_FLAG_IMPACTED, REPAIR_BROKE_CREDITS_THRESHOLD, REPAIR_BROKE_SPEED_MULT, REPAIR_COST_RATIO,
-    SCRAP_FLAG_ACTIVE, SCRAP_FLAG_SALVAGING, SIM_TICK_DT, SIM_TICK_HZ, STEALTH_DETECT_RADIUS,
-    SUPPRESSION_DECAY_PER_SEC, SUPPRESSION_FLAG_THRESHOLD, SUPPRESSION_MOVE_SLOW_MAX,
-    TANK_READY_RACK_MAX, TANK_READY_RACK_REFILL_SEC, UNIT_FLAG_ALIVE, UNIT_FLAG_AUTO_REPAIR,
-    UNIT_FLAG_AUTO_SCRAP, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_LOW_AMMO,
-    UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED, UNIT_FLAG_SELECTED, UNIT_FLAG_SHOOTING,
-    UNIT_FLAG_STEALTH, UNIT_FLAG_SUPPRESSED, UNIT_FLAG_WORKING,
+    SCRAP_FLAG_ACTIVE, SCRAP_FLAG_SALVAGING, SIM_TICK_DT, SIM_TICK_HZ, SMOKE_CLOSE_VISION_RADIUS,
+    SMOKE_CLOUD_RADIUS, SMOKE_COOLDOWN_SEC, SMOKE_COST, SMOKE_IMPACT_DELAY_SEC, SMOKE_SHELL_COUNT,
+    STEALTH_DETECT_RADIUS, SUPPRESSION_DECAY_PER_SEC, SUPPRESSION_FLAG_THRESHOLD,
+    SUPPRESSION_MOVE_SLOW_MAX, TANK_READY_RACK_MAX, TANK_READY_RACK_REFILL_SEC, UNIT_FLAG_ALIVE,
+    UNIT_FLAG_AUTO_REPAIR, UNIT_FLAG_AUTO_SCRAP, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED,
+    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED,
+    UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED, UNIT_FLAG_SELECTED,
+    UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH, UNIT_FLAG_SUPPRESSED, UNIT_FLAG_WORKING,
 };
 
 /// Quantitative pathing, steering, footprint legality, and continuous motion diagnostics for automated playtesting.
@@ -160,8 +161,10 @@ pub struct World {
     pub camera_bounds: [f32; 4],
     /// Per-team sticky last-seen Civilian Building state (`[team_idx][building_id]`) for FoW (#27).
     pub last_seen_civ: Vec<HashMap<u32, LastSeenCivState>>,
-    /// Active off-map Artillery Calls (serialized in checkpoints so rewind/reconnect preserve strikes).
+    /// Active off-map Artillery & Smoke Calls (serialized in checkpoints so rewind/reconnect preserve strikes).
     pub pending_artillery: Vec<PendingArtilleryStrike>,
+    /// Live battlefield smoke clouds blocking FoW sight lines and clamping close-range visibility.
+    pub smoke_clouds: Vec<SmokeCloud>,
 
     unit_step_scratch: Vec<UnitStepOut>,
     combat_aim_scratch: Vec<Option<PlannedCombat>>,
@@ -210,6 +213,7 @@ impl World {
             camera_bounds: [0.0, 0.0, w as f32, h as f32],
             last_seen_civ: vec![HashMap::new(); MAX_TEAMS],
             pending_artillery: Vec::new(),
+            smoke_clouds: Vec::new(),
             unit_step_scratch: Vec::with_capacity(unit_capacity),
             combat_aim_scratch: Vec::with_capacity(unit_capacity),
             prev_pos_scratch: Vec::with_capacity(unit_capacity),
@@ -276,6 +280,7 @@ impl World {
                 units_killed: 0,
                 units_lost: 0,
                 artillery_cooldown_sec: 0.0,
+                smoke_cooldown_sec: 0.0,
             })
             .collect();
 
@@ -297,6 +302,7 @@ impl World {
                 units_killed: 0,
                 units_lost: 0,
                 artillery_cooldown_sec: 0.0,
+                smoke_cooldown_sec: 0.0,
             };
 
             let slot_in_team = team_slot_counts[tid];
@@ -443,6 +449,7 @@ impl World {
                 v
             },
             pending_artillery: cp.pending_artillery,
+            smoke_clouds: cp.smoke_clouds,
             unit_step_scratch: Vec::with_capacity(cap),
             combat_aim_scratch: Vec::with_capacity(cap),
             prev_pos_scratch: Vec::with_capacity(cap),
@@ -495,7 +502,7 @@ impl World {
         self.spatial
             .rebuild(&self.units, &self.buildings, &self.scrap);
         self.fow
-            .update(&self.terrain, &self.units, &self.buildings);
+            .update_with_smoke(&self.terrain, &self.units, &self.buildings, &self.smoke_clouds);
         self.update_last_seen_civilian_buildings();
         self.fow.write_to_tile_grid(
             self.local_team_id,
@@ -503,6 +510,12 @@ impl World {
             self.terrain.width,
             self.terrain.height,
         );
+    }
+
+    /// Returns a slice of all currently active battlefield smoke clouds (for `rts-server` & ABI snapshots).
+    #[inline]
+    pub fn active_smoke_clouds(&self) -> &[SmokeCloud] {
+        &self.smoke_clouds
     }
 
     /// Computes quantitative pathing, overlap/bunching, jitter, and terrain compliance metrics.
@@ -687,7 +700,80 @@ impl World {
 
     #[inline]
     pub fn is_unit_visible_to_team(&self, unit_idx: usize, viewer_team: u8) -> bool {
-        self.fow.is_unit_visible_to_team(&self.units, unit_idx, viewer_team)
+        let flags = self.units.flags[unit_idx];
+        if (flags & UNIT_FLAG_ALIVE) == 0 {
+            return false;
+        }
+        if self.units.team[unit_idx] == viewer_team
+            || viewer_team == NEUTRAL_ID
+            || self.fow.omniscient_override
+        {
+            return true;
+        }
+        if (flags & UNIT_FLAG_DOCKED) != 0 {
+            return false;
+        }
+        if !self.smoke_clouds.is_empty() {
+            let ux = self.units.pos_x[unit_idx];
+            let uz = self.units.pos_z[unit_idx];
+            if is_pos_in_smoke(&self.smoke_clouds, ux, uz) {
+                let close_r = SMOKE_CLOSE_VISION_RADIUS;
+                let close_r_sq = close_r * close_r;
+                let mut has_close_observer = false;
+                self.spatial.for_each_ground_unit(ux, uz, close_r + 0.5, |oi| {
+                    if has_close_observer
+                        || self.units.team[oi] != viewer_team
+                        || (self.units.flags[oi] & UNIT_FLAG_ALIVE) == 0
+                        || (self.units.flags[oi] & UNIT_FLAG_DOCKED) != 0
+                    {
+                        return;
+                    }
+                    let dx = self.units.pos_x[oi] - ux;
+                    let dz = self.units.pos_z[oi] - uz;
+                    if dx * dx + dz * dz <= close_r_sq {
+                        has_close_observer = true;
+                    }
+                });
+                if !has_close_observer {
+                    self.spatial.for_each_air_unit(ux, uz, close_r + 0.5, |oi| {
+                        if has_close_observer
+                            || self.units.team[oi] != viewer_team
+                            || (self.units.flags[oi] & UNIT_FLAG_ALIVE) == 0
+                            || (self.units.flags[oi] & UNIT_FLAG_DOCKED) != 0
+                        {
+                            return;
+                        }
+                        let dx = self.units.pos_x[oi] - ux;
+                        let dz = self.units.pos_z[oi] - uz;
+                        if dx * dx + dz * dz <= close_r_sq {
+                            has_close_observer = true;
+                        }
+                    });
+                }
+                if !has_close_observer {
+                    self.spatial.for_each_building(ux, uz, close_r + 3.0, |bi| {
+                        if has_close_observer
+                            || self.buildings.team[bi] != viewer_team
+                            || (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+                        {
+                            return;
+                        }
+                        let dx = self.buildings.pos_x[bi] - ux;
+                        let dz = self.buildings.pos_z[bi] - uz;
+                        if dx * dx + dz * dz <= close_r_sq {
+                            has_close_observer = true;
+                        }
+                    });
+                }
+                if !has_close_observer {
+                    return false;
+                }
+                let stealthed = (flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0;
+                return !(stealthed && (flags & UNIT_FLAG_REVEALED) == 0);
+            }
+        }
+        self.fow
+            .is_unit_visible_to_team(&self.units, unit_idx, viewer_team)
     }
 
     #[inline]
@@ -2033,12 +2119,33 @@ impl World {
         true
     }
 
-    /// Authoritative Artillery Call ($2,000, 60s per-player cooldown, requires Explored/Visible FoW).
+    /// Authoritative Artillery Call ($1,000, 60s per-player cooldown, requires Explored/Visible FoW).
     ///
-    /// Deducts credits & starts cooldown immediately, emits `ArtilleryFlareEvent` (visible to the
-    /// calling team unconditionally and to any other team with live `FowState::Visible` vision at
-    /// the target), and queues a `PendingArtilleryStrike` that drops 10 heavy shells after `5.0s`.
+    /// Deducts credits & starts cooldown immediately, emits `ArtilleryFlareEvent` (`sub_kind = 0`,
+    /// `warning_sec = 15.0`, visible to calling team unconditionally and to any other team with live
+    /// `FowState::Visible` vision at the target), and queues a `PendingArtilleryStrike` that drops
+    /// `6` heavy shells spaced every `0.5s`, with the 1st shell impacting at exact `15.0s` (`300` ticks).
     pub fn call_artillery(&mut self, player_id: u8, target_x: f32, target_z: f32) -> bool {
+        self.call_barrage_internal(player_id, target_x, target_z, false)
+    }
+
+    /// Authoritative Smoke Barrage Call ($500, 30s per-player cooldown, requires Explored/Visible FoW).
+    ///
+    /// Deducts credits & starts cooldown immediately, emits `ArtilleryFlareEvent` (`sub_kind = 1`,
+    /// `warning_sec = 6.0`, visible to calling team + live-vision observers), and queues a
+    /// `PendingArtilleryStrike` (`is_smoke = true`) that drops `4` zero-damage `SmokeShell` canisters
+    /// spaced every `0.5s` with identical Visible/Shroud scatter, 1st impact at exact `6.0s` (`120` ticks).
+    pub fn call_smoke(&mut self, player_id: u8, target_x: f32, target_z: f32) -> bool {
+        self.call_barrage_internal(player_id, target_x, target_z, true)
+    }
+
+    fn call_barrage_internal(
+        &mut self,
+        player_id: u8,
+        target_x: f32,
+        target_z: f32,
+        is_smoke: bool,
+    ) -> bool {
         if !target_x.is_finite() || !target_z.is_finite() {
             return false;
         }
@@ -2050,10 +2157,31 @@ impl World {
         let tx = target_x.clamp(1.0, (map_w - 1.0).max(1.0));
         let tz = target_z.clamp(1.0, (map_h - 1.0).max(1.0));
 
+        let (cost, cooldown_sec, total_delay_sec, shell_count) = if is_smoke {
+            (
+                SMOKE_COST,
+                SMOKE_COOLDOWN_SEC,
+                SMOKE_IMPACT_DELAY_SEC,
+                SMOKE_SHELL_COUNT,
+            )
+        } else {
+            (
+                ARTILLERY_COST,
+                ARTILLERY_COOLDOWN_SEC,
+                ARTILLERY_WARNING_SEC,
+                ARTILLERY_SHELL_COUNT,
+            )
+        };
+
         let Some(ps) = self.players.get(player_id as usize) else {
             return false;
         };
-        if ps.credits < ARTILLERY_COST || ps.artillery_cooldown_sec > 0.0 {
+        let cur_cd = if is_smoke {
+            ps.smoke_cooldown_sec
+        } else {
+            ps.artillery_cooldown_sec
+        };
+        if ps.credits < cost || cur_cd > 0.0 {
             return false;
         }
         let team_id = ps.team_id;
@@ -2063,28 +2191,38 @@ impl World {
             return false;
         }
 
-        // Deduct cost upfront & arm 60s per-player cooldown
+        // Deduct cost upfront & arm per-player cooldown
         let ps_mut = &mut self.players[player_id as usize];
-        ps_mut.credits -= ARTILLERY_COST;
-        ps_mut.artillery_cooldown_sec = ARTILLERY_COOLDOWN_SEC;
+        ps_mut.credits -= cost;
+        if is_smoke {
+            ps_mut.smoke_cooldown_sec = cooldown_sec;
+        } else {
+            ps_mut.artillery_cooldown_sec = cooldown_sec;
+        }
 
         let was_visible = fow_state == FowState::Visible;
         let seed = ((self.tick as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
             ^ ((player_id as u64) << 48)
             ^ ((tx.to_bits() as u64) << 16)
             ^ (tz.to_bits() as u64)
-            ^ ((self.pending_artillery.len() as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9));
+            ^ ((self.pending_artillery.len() as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9))
+            ^ (if is_smoke { 0x94D0_49BB_1331_11EB } else { 0 });
         let mut rng = Rng::new(seed);
 
         let bias_ang = rng.range_f32(0.0, TAU);
         let bias_r = if was_visible {
-            rng.range_f32(0.0, 1.5)
+            rng.range_f32(0.0, 2.25)
         } else {
-            rng.range_f32(6.0, 12.0)
+            rng.range_f32(9.0, 18.0)
         };
         let aim_center_x = (tx + bias_ang.cos() * bias_r).clamp(1.0, (map_w - 1.0).max(1.0));
         let aim_center_z = (tz + bias_ang.sin() * bias_r).clamp(1.0, (map_h - 1.0).max(1.0));
-        let warning_ticks = (ARTILLERY_WARNING_SEC * (SIM_TICK_HZ as f32)).round() as u16;
+        // Pre-spawn wait = total call-to-first-impact minus 0.75s (15-tick) shell descent flight
+        // -> Artillery: (15.0 - 0.75) * 20 = 285 ticks wait, spawns tick 286, impacts tick 300 (15.0s)
+        // -> Smoke:     (6.0  - 0.75) * 20 = 105 ticks wait, spawns tick 106, impacts tick 120 (6.0s)
+        let pre_spawn_ticks =
+            ((total_delay_sec - ARTILLERY_FLIGHT_SEC).max(0.0) * (SIM_TICK_HZ as f32)).round()
+                as u16;
 
         self.pending_artillery.push(PendingArtilleryStrike {
             player_id,
@@ -2094,10 +2232,12 @@ impl World {
             aim_center_x,
             aim_center_z,
             was_visible,
-            warning_ticks_remaining: warning_ticks,
-            shells_remaining: ARTILLERY_SHELL_COUNT,
+            warning_ticks_remaining: pre_spawn_ticks,
+            shells_remaining: shell_count,
             next_shell_ticks: 0,
             rng_seed: rng.next_u64(),
+            is_smoke,
+            flare_emitted: false,
         });
 
         let ground_y = self.terrain.sample_height(tx, tz);
@@ -2108,30 +2248,31 @@ impl World {
             } else {
                 ARTILLERY_SHROUD_SCATTER_RADIUS
             },
-            warning_sec: ARTILLERY_WARNING_SEC,
+            warning_sec: total_delay_sec,
             was_visible,
             team: team_id,
             player_id,
+            is_smoke,
         });
         true
     }
 
     /// Advances active `PendingArtilleryStrike` warning timers and spawns descending
-    /// `ProjectileKind::ArtilleryShell` ordnance deterministically.
+    /// `ProjectileKind::ArtilleryShell` / `ProjectileKind::SmokeShell` ordnance deterministically.
     fn step_pending_artillery(&mut self) {
         if self.pending_artillery.is_empty() {
             return;
         }
         let max_x = (self.terrain.width as f32 - 1.0).max(1.0);
         let max_z = (self.terrain.height as f32 - 1.0).max(1.0);
-        let initial_warning_ticks = (ARTILLERY_WARNING_SEC / SIM_TICK_DT).round().max(1.0) as u16;
 
         let mut idx = 0usize;
         while idx < self.pending_artillery.len() {
-            // Emit the ArtilleryFlare FX on the first tick after call_artillery() so that
+            // Emit the ArtilleryFlare FX on the first tick after call_artillery()/call_smoke() so that
             // `world.step()`'s start-of-tick `self.fx.clear()` never erases flares queued
             // by command-ring / network commands applied just before `world.step()`.
-            if self.pending_artillery[idx].warning_ticks_remaining == initial_warning_ticks {
+            if !self.pending_artillery[idx].flare_emitted {
+                self.pending_artillery[idx].flare_emitted = true;
                 let s = &self.pending_artillery[idx];
                 let ground_y = self.terrain.sample_height(s.target_x, s.target_z);
                 self.fx.artillery_flares.push(ArtilleryFlareEvent {
@@ -2141,19 +2282,22 @@ impl World {
                     } else {
                         ARTILLERY_SHROUD_SCATTER_RADIUS
                     },
-                    warning_sec: ARTILLERY_WARNING_SEC,
+                    warning_sec: if s.is_smoke {
+                        SMOKE_IMPACT_DELAY_SEC
+                    } else {
+                        ARTILLERY_WARNING_SEC
+                    },
                     was_visible: s.was_visible,
                     team: s.team_id,
                     player_id: s.player_id,
+                    is_smoke: s.is_smoke,
                 });
             }
             let strike = &mut self.pending_artillery[idx];
             if strike.warning_ticks_remaining > 0 {
                 strike.warning_ticks_remaining -= 1;
-                if strike.warning_ticks_remaining > 0 {
-                    idx += 1;
-                    continue;
-                }
+                idx += 1;
+                continue;
             }
             if strike.next_shell_ticks > 0 {
                 strike.next_shell_ticks -= 1;
@@ -2163,7 +2307,7 @@ impl World {
             if strike.shells_remaining > 0 {
                 let mut rng = Rng::new(strike.rng_seed);
                 // Deterministic Box-Muller 2D Gaussian radial scatter clamped to max scatter radius
-                let sigma = if strike.was_visible { 3.2_f32 } else { 10.5_f32 };
+                let sigma = if strike.was_visible { 4.8_f32 } else { 15.75_f32 };
                 let max_r = if strike.was_visible {
                     ARTILLERY_VISIBLE_SCATTER_RADIUS
                 } else {
@@ -2177,8 +2321,8 @@ impl World {
                 let impact_z = (strike.aim_center_z + theta.sin() * r).clamp(1.0, max_z);
                 let impact_y = self.terrain.sample_height(impact_x, impact_z);
 
-                // Steep descent from y = impact_y + 62.0 with slight horizontal drift (~8 tiles)
-                // over ~0.75 s flight time straight into each impact point
+                // Steep descent from y = impact_y + 60.0 with slight horizontal drift (~8 tiles)
+                // over exact 0.75 s (15 ticks) flight time straight into each impact point
                 let drift_ang = if strike.team_id == 1 {
                     std::f32::consts::PI
                 } else {
@@ -2187,22 +2331,32 @@ impl World {
                 let drift_dist = 8.0_f32;
                 let spawn_x = (impact_x - drift_ang.cos() * drift_dist).clamp(0.5, max_x);
                 let spawn_z = (impact_z - drift_ang.sin() * drift_dist).clamp(0.5, max_z);
-                let spawn_y = impact_y + 62.0;
-                let flight_t = 0.75_f32;
+                let spawn_y = impact_y + 60.0;
+                let flight_t = ARTILLERY_FLIGHT_SEC;
+
+                let (kind, damage, splash_radius) = if strike.is_smoke {
+                    (ProjectileKind::SmokeShell, 0.0, SMOKE_CLOUD_RADIUS)
+                } else {
+                    (
+                        ProjectileKind::ArtilleryShell,
+                        ARTILLERY_CORE_DAMAGE,
+                        ARTILLERY_SPLASH_RADIUS,
+                    )
+                };
 
                 self.projectiles.spawn_ordnance(ProjectileSpawn {
                     x: spawn_x,
                     y: spawn_y,
                     z: spawn_z,
                     vx: (impact_x - spawn_x) / flight_t,
-                    vy: (impact_y - spawn_y) / flight_t,
+                    vy: (impact_y - spawn_y - 0.01) / flight_t,
                     vz: (impact_z - spawn_z) / flight_t,
-                    kind: ProjectileKind::ArtilleryShell,
+                    kind,
                     team: strike.team_id,
                     owner: strike.player_id,
                     source_id: 0,
-                    damage: ARTILLERY_CORE_DAMAGE,
-                    splash_radius: ARTILLERY_SPLASH_RADIUS,
+                    damage,
+                    splash_radius,
                     siege_mult: 1.0,
                     hits_air: false,
                     max_age_sec: flight_t + 0.25,
@@ -3122,6 +3276,9 @@ impl World {
             }
             CommandType::ArtilleryCall => {
                 self.call_artillery(player_id, cmd.arg0, cmd.arg1);
+            }
+            CommandType::SmokeCall => {
+                self.call_smoke(player_id, cmd.arg0, cmd.arg1);
             }
         }
     }
@@ -5378,8 +5535,17 @@ impl World {
             }
         }
 
-        // Parallel per-team FoW update + sticky last-seen Civilian Buildings (#27) + local team tile grid copy
-        self.fow.update(&self.terrain, &self.units, &self.buildings);
+        // Decay active smoke clouds before FoW update so vision restores cleanly at exact expiration
+        if !self.smoke_clouds.is_empty() {
+            self.smoke_clouds.retain_mut(|c| {
+                c.remaining_sec -= dt;
+                c.remaining_sec > 1e-3
+            });
+        }
+
+        // Parallel per-team FoW update (with smoke LoS blocking) + sticky last-seen Civilian Buildings (#27)
+        self.fow
+            .update_with_smoke(&self.terrain, &self.units, &self.buildings, &self.smoke_clouds);
         self.update_last_seen_civilian_buildings();
         self.fow.write_to_tile_grid(
             self.local_team_id,
@@ -5400,6 +5566,7 @@ impl World {
         let spatial = &self.spatial;
         let fow = &self.fow;
         let terrain = &self.terrain;
+        let smoke_clouds = &self.smoke_clouds;
         let tick = self.tick;
 
         #[cfg(feature = "parallel")]
@@ -5420,6 +5587,7 @@ impl World {
                         spatial,
                         fow,
                         Some(terrain),
+                        smoke_clouds,
                         forced,
                     );
                 });
@@ -5440,6 +5608,7 @@ impl World {
                     spatial,
                     fow,
                     Some(terrain),
+                    smoke_clouds,
                     forced,
                 );
             }
@@ -5582,7 +5751,7 @@ impl World {
 
         self.step_pending_artillery();
 
-        step_ordnance_and_splash(
+        let spawned_smoke = step_ordnance_and_splash(
             &mut self.projectiles,
             &mut self.units,
             &mut self.buildings,
@@ -5591,7 +5760,22 @@ impl World {
             &self.spatial,
             &mut self.fx,
             &mut self.counters,
+            &mut self.smoke_clouds,
         );
+        if spawned_smoke {
+            self.fow.update_with_smoke(
+                &self.terrain,
+                &self.units,
+                &self.buildings,
+                &self.smoke_clouds,
+            );
+            self.fow.write_to_tile_grid(
+                self.local_team_id,
+                &mut self.terrain.fow,
+                self.terrain.width,
+                self.terrain.height,
+            );
+        }
 
         // Throttle high-frequency under-attack tactical alerts (5.0s = 100 ticks per player per type)
         if self.fx.alerts.len() > alerts_before_combat {
@@ -5645,12 +5829,15 @@ impl World {
     }
 
     fn step_economy_production_victory(&mut self, dt: f32) {
-        // 1. Fixed passive income (+10 credits/s base + sub-linear Oil Derrick bonus) & Artillery cooldowns
+        // 1. Fixed passive income (+10 credits/s base + sub-linear Oil Derrick bonus) & Artillery/Smoke cooldowns
         self.refresh_team_derrick_incomes();
         for p in &mut self.players {
             p.credits += p.passive_income_per_sec * dt;
             if p.artillery_cooldown_sec > 0.0 {
                 p.artillery_cooldown_sec = (p.artillery_cooldown_sec - dt).max(0.0);
+            }
+            if p.smoke_cooldown_sec > 0.0 {
+                p.smoke_cooldown_sec = (p.smoke_cooldown_sec - dt).max(0.0);
             }
         }
 

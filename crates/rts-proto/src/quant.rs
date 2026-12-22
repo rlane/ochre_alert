@@ -144,3 +144,19 @@ pub fn quantize_scatter_radius(r: f32) -> u8 {
 pub fn dequantize_scatter_radius(q: u8) -> f32 {
     (q as f32) / 4.0
 }
+
+/// Quantizes a smoke cloud remaining lifetime `[0.0, 6553.5]` seconds into deciseconds (`u16`).
+/// Matches `web/src/net/netClient.ts` (`remainingSec = r.readU16() / 10.0`).
+#[inline]
+pub fn quantize_smoke_remaining(sec: f32) -> u16 {
+    if !sec.is_finite() {
+        return 0;
+    }
+    (sec.clamp(0.0, 6553.5) * 10.0).round() as u16
+}
+
+/// Dequantizes a `u16` decisecond smoke cloud remaining lifetime back into seconds.
+#[inline]
+pub fn dequantize_smoke_remaining(q: u16) -> f32 {
+    (q as f32) / 10.0
+}

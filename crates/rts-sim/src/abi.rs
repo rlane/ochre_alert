@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::sim::World;
 use crate::types::{
-    MatchStatus, ARTILLERY_COST, NEUTRAL_ID, PARALLEL_ENABLED, SIM_FLAG_DEMO_WORLD,
-    SIM_FLAG_MATCH_OVER, SIM_FLAG_PARALLEL, SIM_FLAG_PAUSED, SIM_TICK_DT,
+    MatchStatus, ARTILLERY_COST, MAX_SMOKE_CLOUDS as TYPES_MAX_SMOKE_CLOUDS, NEUTRAL_ID,
+    PARALLEL_ENABLED, SIM_FLAG_DEMO_WORLD, SIM_FLAG_MATCH_OVER, SIM_FLAG_PARALLEL,
+    SIM_FLAG_PAUSED, SIM_TICK_DT,
 };
 
 // ---------------------------------------------------------------------------
@@ -26,6 +27,8 @@ pub const SCRAP_STRIDE_WORDS: usize = 6;
 pub const PROJECTILE_STRIDE_WORDS: usize = 8;
 pub const PLAYER_HUD_WORDS: usize = 20;
 pub const FX_EVENT_STRIDE_WORDS: usize = 8;
+pub const MAX_SMOKE_CLOUDS: usize = TYPES_MAX_SMOKE_CLOUDS;
+pub const SMOKE_CLOUD_STRIDE_WORDS: usize = 4;
 
 pub const COMMAND_RING_HEADER_WORDS: usize = 4;
 pub const COMMAND_STRIDE_WORDS: usize = 8;
@@ -115,9 +118,15 @@ pub const HUD_SEL_BLDG_QUEUE_PACKED1: usize = 13;
 pub const HUD_FX_EVENT_COUNT: usize = 14;
 pub const HUD_MAX_FX_EVENTS: usize = 15;
 pub const HUD_ARTILLERY_COOLDOWN_SEC: usize = 16; // f32 remaining cooldown (0.0 when ready)
-pub const HUD_ARTILLERY_COST: usize = 17; // u32 (2000)
-pub const HUD_RESERVED_18: usize = 18; // u32 (0)
-pub const HUD_RESERVED_19: usize = 19; // u32 (0)
+pub const HUD_ARTILLERY_COST: usize = 17; // u32 (1000)
+pub const HUD_SMOKE_COOLDOWN_SEC: usize = 18; // f32 remaining Smoke Barrage cooldown (0.0 when ready)
+pub const HUD_SMOKE_CLOUD_COUNT: usize = 19; // u32 active smoke cloud count (0..=64)
+
+// SmokeCloudRenderRecord word offsets (4 f32 words = 16 B, ABI v2)
+pub const SMOKE_POS_X: usize = 0;
+pub const SMOKE_POS_Z: usize = 1;
+pub const SMOKE_RADIUS: usize = 2;
+pub const SMOKE_REMAINING_SEC: usize = 3;
 
 // FxEventRecord word offsets (8 words = 32 B, ABI v2)
 pub const FX_POS_X: usize = 0;
@@ -185,6 +194,7 @@ pub enum CommandType {
     RepairAtBuilding = 26,
     EjectDocked = 27,
     ArtilleryCall = 28,
+    SmokeCall = 29,
 }
 
 impl CommandType {
@@ -218,6 +228,7 @@ impl CommandType {
             26 => Self::RepairAtBuilding,
             27 => Self::EjectDocked,
             28 => Self::ArtilleryCall,
+            29 => Self::SmokeCall,
             _ => Self::Noop,
         }
     }
@@ -367,6 +378,7 @@ pub struct RenderSnapshotBuffer {
     pub projectiles: Vec<u32>,
     pub hud: Vec<u32>,
     pub fx_events: Vec<u32>,
+    pub smoke_clouds: Vec<u32>,
 }
 
 impl RenderSnapshotBuffer {
@@ -389,6 +401,7 @@ impl RenderSnapshotBuffer {
             projectiles: vec![0u32; max_projectiles * PROJECTILE_STRIDE_WORDS],
             hud: vec![0u32; PLAYER_HUD_WORDS],
             fx_events: vec![0u32; DEFAULT_MAX_FX_EVENTS * FX_EVENT_STRIDE_WORDS],
+            smoke_clouds: vec![0u32; MAX_SMOKE_CLOUDS * SMOKE_CLOUD_STRIDE_WORDS],
         }
     }
 
@@ -697,7 +710,9 @@ impl RenderSnapshotBuffer {
                 continue;
             }
             let base = fx_out * FX_EVENT_STRIDE_WORDS;
+            let sub_kind = if flare.is_smoke { 1u32 } else { 0u32 };
             let meta = (FX_KIND_ARTILLERY_FLARE as u32)
+                | (sub_kind << 8)
                 | ((flare.team as u32) << 16)
                 | ((flare.player_id as u32) << 24);
             self.fx_events[base + FX_POS_X] = flare.pos[0].to_bits();
@@ -859,10 +874,27 @@ impl RenderSnapshotBuffer {
             fx_out += 1;
         }
 
+        // 5b. Live Smoke Clouds (4 f32 words = 16 B, capped at MAX_SMOKE_CLOUDS = 64)
+        let mut smoke_out = 0usize;
+        for cloud in &world.smoke_clouds {
+            if smoke_out >= MAX_SMOKE_CLOUDS {
+                break;
+            }
+            if cloud.remaining_sec <= 0.0 {
+                continue;
+            }
+            let base = smoke_out * SMOKE_CLOUD_STRIDE_WORDS;
+            self.smoke_clouds[base + SMOKE_POS_X] = cloud.x.to_bits();
+            self.smoke_clouds[base + SMOKE_POS_Z] = cloud.z.to_bits();
+            self.smoke_clouds[base + SMOKE_RADIUS] = cloud.radius.to_bits();
+            self.smoke_clouds[base + SMOKE_REMAINING_SEC] = cloud.remaining_sec.to_bits();
+            smoke_out += 1;
+        }
+
         // 6. Player HUD Buffer (20 words = 80 B; words 0..15 preserved byte-for-byte)
         let local_pid = world.local_player_id;
         let local_tid = world.local_team_id;
-        let (credits, income, u_cnt, u_cap, eng_resp, arty_cd) =
+        let (credits, income, u_cnt, u_cap, eng_resp, arty_cd, smoke_cd) =
             if let Some(ps) = world.player_state(local_pid) {
                 (
                     ps.credits,
@@ -871,9 +903,10 @@ impl RenderSnapshotBuffer {
                     ps.unit_cap as u32,
                     ps.engineer_respawn_timer,
                     ps.artillery_cooldown_sec,
+                    ps.smoke_cooldown_sec,
                 )
             } else {
-                (1500.0, 10.0, unit_out as u32, 120, 0.0, 0.0)
+                (1500.0, 10.0, unit_out as u32, 120, 0.0, 0.0, 0.0)
             };
 
         let (m_status, win_team) = match world.match_status {
@@ -924,8 +957,8 @@ impl RenderSnapshotBuffer {
         self.hud[HUD_MAX_FX_EVENTS] = self.max_fx_events as u32;
         self.hud[HUD_ARTILLERY_COOLDOWN_SEC] = arty_cd.max(0.0).to_bits();
         self.hud[HUD_ARTILLERY_COST] = ARTILLERY_COST as u32;
-        self.hud[HUD_RESERVED_18] = 0;
-        self.hud[HUD_RESERVED_19] = 0;
+        self.hud[HUD_SMOKE_COOLDOWN_SEC] = smoke_cd.max(0.0).to_bits();
+        self.hud[HUD_SMOKE_CLOUD_COUNT] = smoke_out as u32;
 
         // 7. Header (16 words = 64 B)
         let mut sim_flags = 0u32;

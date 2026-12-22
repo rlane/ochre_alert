@@ -8,13 +8,17 @@ import {
   DEFAULT_MAP_HEIGHT,
   DEFAULT_MAP_WIDTH,
   HeaderWord,
+  HudWord,
+  MAX_SMOKE_CLOUDS,
   PROJECTILE_STRIDE_WORDS,
   ProjectileFlags,
   ProjectileKind,
   ProjectileWord,
   SCRAP_STRIDE_WORDS,
   SIM_TICK_DT,
+  SMOKE_CLOUD_STRIDE_WORDS,
   ScrapWord,
+  SmokeCloudWord,
   UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitKind,
@@ -1249,6 +1253,13 @@ export class NetClient implements ExternalCommandSink {
     this.sendRaw(w.finish());
   }
 
+  public sendSmokeCall(x: number, z: number): void {
+    const w = this.beginPlayerCommand(NetCommandOpcode.SmokeCall, false);
+    w.writeF32(x);
+    w.writeF32(z);
+    this.sendRaw(w.finish());
+  }
+
   // --- Server -> Client Decoders (Section 5 & 6 of NET_PROTOCOL.md) ---
 
   private handleBinaryMessage(data: ArrayBuffer): void {
@@ -1567,6 +1578,7 @@ export class NetClient implements ExternalCommandSink {
 
     this.lastAckedTick = tick;
     this.baselineCount++;
+    this.views.hudU32[HudWord.SmokeCloudCount] = 0;
     this.views.headerU32[HeaderWord.Tick] = tick;
     this.views.headerF32[HeaderWord.SimTimeSec] = tick * SIM_TICK_DT;
     this.sendSnapshotAck(tick);
@@ -1935,7 +1947,7 @@ export class NetClient implements ExternalCommandSink {
         this.callbacks.onTacticalAlert?.(alert);
       }
     }
-    // 9. Optional trailing ArtilleryFlare FX & local player artillery cooldown (backwards-compatible)
+    // 9. Optional trailing ArtilleryFlare FX, cooldowns & active smoke clouds (backwards-compatible)
     if (r.remaining >= 2) {
       const afCount = r.readU16();
       for (let i = 0; i < afCount && r.remaining >= 10; i++) {
@@ -1945,7 +1957,9 @@ export class NetClient implements ExternalCommandSink {
         const y = dequantizeWorldY(r.readI16());
         const z = dequantizeWorldXZ(r.readU16());
         const scatterRadius = r.readU8() / 4.0;
-        const isVisible = r.readU8() !== 0;
+        const visFlags = r.readU8();
+        const isVisible = (visFlags & 1) !== 0;
+        const strikeKind = (visFlags >> 1) & 0x7f;
         this.callbacks.onArtilleryFlare?.({
           teamId,
           playerId,
@@ -1954,6 +1968,7 @@ export class NetClient implements ExternalCommandSink {
           z,
           scatterRadius,
           isVisible,
+          strikeKind,
         });
       }
     }
@@ -1962,6 +1977,35 @@ export class NetClient implements ExternalCommandSink {
       if (Number.isFinite(cd) && cd >= 0 && cd <= 600) {
         this.callbacks.onEconomy?.({ artilleryCooldownSec: cd });
       }
+    }
+    if (r.remaining >= 4) {
+      const smokeCd = r.readF32();
+      if (Number.isFinite(smokeCd) && smokeCd >= 0 && smokeCd <= 600) {
+        this.callbacks.onEconomy?.({ smokeCooldownSec: smokeCd });
+      }
+    }
+    if (r.remaining >= 2) {
+      const scCount = r.readU16();
+      const clamped = Math.min(MAX_SMOKE_CLOUDS, scCount);
+      const scBuf = this.views.smokeClouds;
+      let written = 0;
+      for (let i = 0; i < scCount && r.remaining >= 8; i++) {
+        const sx = dequantizeWorldXZ(r.readU16());
+        const sz = dequantizeWorldXZ(r.readU16());
+        const radius = r.readU8() / 4.0;
+        const remainingSec = r.readU16() / 10.0;
+        r.readU8(); // flags (reserved)
+        if (written < clamped) {
+          const off = written * SMOKE_CLOUD_STRIDE_WORDS;
+          scBuf[off + SmokeCloudWord.PosX] = sx;
+          scBuf[off + SmokeCloudWord.PosZ] = sz;
+          scBuf[off + SmokeCloudWord.Radius] = radius;
+          scBuf[off + SmokeCloudWord.RemainingSec] = remainingSec;
+          written++;
+        }
+      }
+      this.views.hudU32[HudWord.SmokeCloudCount] = written;
+      this.callbacks.onEconomy?.({ smokeCloudCount: written });
     }
 
     this.lastAckedTick = tick;
@@ -2132,7 +2176,9 @@ export class NetClient implements ExternalCommandSink {
       const outOfBounds = b.x < 0 || b.x > mapW || b.z < 0 || b.z > mapH;
       const groundY = this.sampleTerrainHeight(b.x, b.z);
       const hitGround =
-        b.kind === ProjectileKind.TankShell || b.kind === ProjectileKind.ArtilleryShell
+        b.kind === ProjectileKind.TankShell ||
+        b.kind === ProjectileKind.ArtilleryShell ||
+        b.kind === ProjectileKind.SmokeShell
           ? b.y <= groundY
           : b.y < -0.5 || (b.age > 0.08 && b.y <= groundY - 0.15);
       // Test TankShell swept segment collision against all alive non-ruined buildings so MP shells

@@ -6,12 +6,14 @@ use crate::soa::{BuildingStore, ProjectileSpawn, ProjectileStore, ScrapStore, Un
 use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::{
-    BuildingKind, FireBallisticEvent, ImpactEvent, MechanicsCounters, PlayerState, ProjectileKind,
-    ShotFxEvent, TacticalAlertEvent, TerrainCell, UnitDeathEvent, UnitKind, UnitOrder, WorldFxQueue,
-    ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_UNIT_UNDER_ATTACK, ARTILLERY_SUPPRESSION_AMOUNT,
-    ARTILLERY_SUPPRESSION_RADIUS, ARTILLERY_VS_FORTIFIED_INF_MULT, BLDG_FLAG_ALIVE,
-    COVER_DAMAGE_MULT, FORTIFY_DAMAGE_MULT, HELI_HOVER_ALTITUDE, MIN_COVER_FORTIFY_DAMAGE_MULT,
-    NEUTRAL_ID, PROJ_FLAG_IMPACTED, SCRAP_FLAG_ACTIVE, SIM_TICK_DT, STEALTH_FIRE_REVEAL_SEC,
+    is_pos_in_smoke, BuildingKind, FireBallisticEvent, ImpactEvent, MechanicsCounters, PlayerState,
+    ProjectileKind, ShotFxEvent, SmokeCloud, TacticalAlertEvent, TerrainCell, UnitDeathEvent,
+    UnitKind, UnitOrder, WorldFxQueue, ALERT_KIND_BUILDING_UNDER_ATTACK,
+    ALERT_KIND_UNIT_UNDER_ATTACK, ARTILLERY_SUPPRESSION_AMOUNT, ARTILLERY_SUPPRESSION_RADIUS,
+    ARTILLERY_VS_FORTIFIED_INF_MULT, BLDG_FLAG_ALIVE, COVER_DAMAGE_MULT, FORTIFY_DAMAGE_MULT,
+    HELI_HOVER_ALTITUDE, MAX_SMOKE_CLOUDS, MIN_COVER_FORTIFY_DAMAGE_MULT, NEUTRAL_ID,
+    PROJ_FLAG_IMPACTED, SCRAP_FLAG_ACTIVE, SIM_TICK_DT, SMOKE_CLOSE_VISION_RADIUS,
+    SMOKE_CLOUD_DURATION_SEC, SMOKE_CLOUD_RADIUS, STEALTH_FIRE_REVEAL_SEC,
     SUPPRESSION_BULLET_AMOUNT, SUPPRESSION_FLAG_THRESHOLD, SUPPRESSION_HOLD_SEC,
     SUPPRESSION_RADIUS, SUPPRESSION_ROCKET_AMOUNT, SUPPRESSION_SPREAD_INCREASE_MAX,
     SUPPRESSION_TANK_RELOAD_INCREASE_MAX, SUPPRESSION_TANK_SHELL_AMOUNT, TANK_BASE_RELOAD_SEC,
@@ -240,6 +242,7 @@ pub fn acquire_and_plan_fire(
         spatial,
         fow,
         None,
+        &[],
         forced_target_id,
     )?;
     Some((plan.aim_angle, plan.action))
@@ -255,6 +258,7 @@ pub fn acquire_and_plan_fire_detailed(
     spatial: &SpatialHash,
     fow: &FowSystem,
     terrain: Option<&TerrainGrid>,
+    smoke_clouds: &[SmokeCloud],
     forced_target_id: u32,
 ) -> Option<PlannedCombat> {
     let flags = units.flags[i];
@@ -472,13 +476,64 @@ pub fn acquire_and_plan_fire_detailed(
         raw_candidates.clear();
     };
 
+    // Smoke visibility & engagement rule:
+    // Whenever EITHER shooter OR target is inside an active smoke cloud, require
+    // `dist(shooter, target) <= SMOKE_CLOSE_VISION_RADIUS` (3.5 tiles) so units in smoke
+    // are only visible to and can only engage units very close to them.
+    let has_smoke = !smoke_clouds.is_empty();
+    let shooter_in_smoke = has_smoke && is_pos_in_smoke(smoke_clouds, px, pz);
+    let smoke_close_r_sq = SMOKE_CLOSE_VISION_RADIUS * SMOKE_CLOSE_VISION_RADIUS;
+    let unit_scan_range = if shooter_in_smoke {
+        max_range.min(SMOKE_CLOSE_VISION_RADIUS)
+    } else {
+        max_range
+    };
+
+    let can_engage_unit = |ti: usize| -> bool {
+        let tf = units.flags[ti];
+        if (tf & UNIT_FLAG_ALIVE) == 0 || (tf & UNIT_FLAG_DOCKED) != 0 {
+            return false;
+        }
+        if units.team[ti] == my_team {
+            return false;
+        }
+        if has_smoke {
+            let tx = units.pos_x[ti];
+            let tz = units.pos_z[ti];
+            let target_in_smoke = is_pos_in_smoke(smoke_clouds, tx, tz);
+            if shooter_in_smoke || target_in_smoke {
+                let dx = tx - px;
+                let dz = tz - pz;
+                if dx * dx + dz * dz > smoke_close_r_sq {
+                    return false;
+                }
+                let stealthed = (tf & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0;
+                return !(stealthed && (tf & UNIT_FLAG_REVEALED) == 0);
+            }
+        }
+        fow.is_unit_visible_to_team(units, ti, my_team)
+    };
+
+    let can_engage_building = |bi: usize| -> bool {
+        let bx = buildings.pos_x[bi];
+        let bz = buildings.pos_z[bi];
+        if has_smoke {
+            let target_in_smoke = is_pos_in_smoke(smoke_clouds, bx, bz);
+            if shooter_in_smoke || target_in_smoke {
+                let dx = bx - px;
+                let dz = bz - pz;
+                let br = (buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32) * 0.5;
+                let edge_dist = (dx * dx + dz * dz).sqrt() - br;
+                return edge_dist <= SMOKE_CLOSE_VISION_RADIUS;
+            }
+        }
+        fow.is_live_visible(my_team, bx, bz)
+    };
+
     // 1. Forced attack target if valid and visible
     if forced_target_id != 0 {
         if let Some(ti) = units.index_of(forced_target_id) {
-            if (units.flags[ti] & UNIT_FLAG_DOCKED) == 0
-                && units.team[ti] != my_team
-                && fow.is_unit_visible_to_team(units, ti, my_team)
-            {
+            if can_engage_unit(ti) {
                 let tk = UnitKind::from_u8(units.kind[ti]).unwrap_or(UnitKind::Infantry);
                 push_candidate(
                     &mut raw_candidates,
@@ -499,7 +554,7 @@ pub fn acquire_and_plan_fire_detailed(
             if !bkind.is_indestructible()
                 && (buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
                 && buildings.team[bi] != my_team
-                && fow.is_live_visible(my_team, buildings.pos_x[bi], buildings.pos_z[bi])
+                && can_engage_building(bi)
             {
                 push_candidate(
                     &mut raw_candidates,
@@ -524,11 +579,8 @@ pub fn acquire_and_plan_fire_detailed(
         && ((kind == UnitKind::Infantry && can_use_bazooka)
             || (kind == UnitKind::Helicopter && rockets > 0))
     {
-        spatial.for_each_air_unit(px, pz, max_range, |ti| {
-            if ti == i || units.team[ti] == my_team {
-                return;
-            }
-            if !fow.is_unit_visible_to_team(units, ti, my_team) {
+        spatial.for_each_air_unit(px, pz, unit_scan_range, |ti| {
+            if ti == i || !can_engage_unit(ti) {
                 return;
             }
             let prio = if kind == UnitKind::Infantry { 2.4 } else { 1.8 };
@@ -550,11 +602,8 @@ pub fn acquire_and_plan_fire_detailed(
 
     // 3. Scan nearby ground units
     if !hold_fire && best_safe.is_none() {
-        spatial.for_each_ground_unit(px, pz, max_range, |ti| {
-            if ti == i || units.team[ti] == my_team {
-                return;
-            }
-            if !fow.is_unit_visible_to_team(units, ti, my_team) {
+        spatial.for_each_ground_unit(px, pz, unit_scan_range, |ti| {
+            if ti == i || !can_engage_unit(ti) {
                 return;
             }
             let tk = UnitKind::from_u8(units.kind[ti]).unwrap_or(UnitKind::Infantry);
@@ -583,7 +632,12 @@ pub fn acquire_and_plan_fire_detailed(
 
     // 4. Scan enemy buildings (and garrisoned enemy civilian buildings!)
     if !hold_fire && best_safe.is_none() && (kind != UnitKind::Infantry || can_use_bazooka) {
-        spatial.for_each_building(px, pz, max_range, |bi| {
+        let bldg_scan_range = if shooter_in_smoke {
+            max_range.min(SMOKE_CLOSE_VISION_RADIUS + 3.0)
+        } else {
+            max_range
+        };
+        spatial.for_each_building(px, pz, bldg_scan_range, |bi| {
             if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
                 return;
             }
@@ -607,7 +661,7 @@ pub fn acquire_and_plan_fire_detailed(
                     return;
                 }
             }
-            if !fow.is_live_visible(my_team, buildings.pos_x[bi], buildings.pos_z[bi]) {
+            if !can_engage_building(bi) {
                 return;
             }
             let prio = if kind == UnitKind::Tank { 1.4 } else { 0.85 };
@@ -1549,10 +1603,12 @@ pub fn step_ordnance_and_splash(
     spatial: &SpatialHash,
     fx: &mut WorldFxQueue,
     counters: &mut MechanicsCounters,
-) {
+    smoke_clouds: &mut Vec<SmokeCloud>,
+) -> bool {
     let dt = SIM_TICK_DT;
     let max_x = terrain.width as f32 - 1.0;
     let max_z = terrain.height as f32 - 1.0;
+    let mut spawned_smoke = false;
 
     let mut i = 0;
     while i < projectiles.len() {
@@ -1625,6 +1681,52 @@ pub fn step_ordnance_and_splash(
         let ground_y = ground_hit
             .map(|(_, gy)| gy)
             .unwrap_or_else(|| terrain.sample_height(px1.clamp(0.0, max_x), pz1.clamp(0.0, max_z)));
+
+        // Smoke Barrage canisters: 0 damage, 0 suppression, no craters/fireballs;
+        // on ground impact spawn a SmokeCloud (cap 64, evict oldest) + SmokeShell ImpactExplosion FX.
+        if pkind == ProjectileKind::SmokeShell {
+            if hit_ground || expired || out_of_bounds {
+                if !out_of_bounds {
+                    let t = ground_t.unwrap_or(1.0);
+                    let ix = (px0 + seg_dx * t).clamp(0.0, max_x);
+                    let iy = (py0 + seg_dy * t).max(ground_y);
+                    let iz = (pz0 + seg_dz * t).clamp(0.0, max_z);
+                    let team = projectiles.team[i];
+                    if smoke_clouds.len() >= MAX_SMOKE_CLOUDS {
+                        let mut oldest_idx = 0usize;
+                        let mut min_rem = f32::INFINITY;
+                        for (ci, c) in smoke_clouds.iter().enumerate() {
+                            if c.remaining_sec < min_rem {
+                                min_rem = c.remaining_sec;
+                                oldest_idx = ci;
+                            }
+                        }
+                        smoke_clouds.remove(oldest_idx);
+                    }
+                    smoke_clouds.push(SmokeCloud {
+                        x: ix,
+                        z: iz,
+                        radius: SMOKE_CLOUD_RADIUS,
+                        remaining_sec: SMOKE_CLOUD_DURATION_SEC,
+                        max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+                    });
+                    spawned_smoke = true;
+                    fx.impacts.push(ImpactEvent {
+                        pos: [ix, iy, iz],
+                        radius: SMOKE_CLOUD_RADIUS,
+                        kind: ProjectileKind::SmokeShell,
+                        team,
+                        is_building_collapse: false,
+                        building_kind: 0,
+                        footprint: [0, 0],
+                    });
+                }
+                projectiles.swap_remove(i);
+            } else {
+                i += 1;
+            }
+            continue;
+        }
 
         // Purely visual Phase 0 tracer (damage == 0)
         let dmg = projectiles.damage[i];
@@ -1918,7 +2020,9 @@ pub fn step_ordnance_and_splash(
                     ProjectileKind::Bazooka | ProjectileKind::HeliRocket => {
                         (SUPPRESSION_ROCKET_AMOUNT, SUPPRESSION_RADIUS)
                     }
-                    ProjectileKind::RifleTracer | ProjectileKind::HeliGunTracer => {
+                    ProjectileKind::RifleTracer
+                    | ProjectileKind::HeliGunTracer
+                    | ProjectileKind::SmokeShell => {
                         (SUPPRESSION_BULLET_AMOUNT, SUPPRESSION_RADIUS)
                     }
                 };
@@ -1957,7 +2061,9 @@ pub fn step_ordnance_and_splash(
                     ProjectileKind::Bazooka | ProjectileKind::HeliRocket => {
                         SUPPRESSION_ROCKET_AMOUNT
                     }
-                    ProjectileKind::RifleTracer | ProjectileKind::HeliGunTracer => {
+                    ProjectileKind::RifleTracer
+                    | ProjectileKind::HeliGunTracer
+                    | ProjectileKind::SmokeShell => {
                         SUPPRESSION_BULLET_AMOUNT
                     }
                 };
@@ -1977,6 +2083,7 @@ pub fn step_ordnance_and_splash(
             i += 1;
         }
     }
+    spawned_smoke
 }
 
 /// Applies a single proximity-weighted suppression pulse to enemy unit `ui`.

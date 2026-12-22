@@ -87,29 +87,32 @@ pub fn engineer_building_repair_mult(n: usize) -> f32 {
 }
 
 // ---------------------------------------------------------------------------
-// Artillery Call Constants ($2,000 Off-Map Barrage)
+// Artillery Call ($1,000 Off-Map Barrage) & Smoke Barrage ($500) Constants
 // ---------------------------------------------------------------------------
 
 /// Credit cost to call an off-map Artillery Strike.
-pub const ARTILLERY_COST: f32 = 2000.0;
+pub const ARTILLERY_COST: f32 = 1000.0;
 
 /// Per-player cooldown between Artillery Calls (seconds).
 pub const ARTILLERY_COOLDOWN_SEC: f32 = 60.0;
 
-/// Warning flare duration before the first Artillery shell descends (seconds = 100 ticks at 20 Hz).
-pub const ARTILLERY_WARNING_SEC: f32 = 5.0;
+/// Total warning duration from Artillery Call to first shell impact (seconds = 300 ticks at 20 Hz).
+pub const ARTILLERY_WARNING_SEC: f32 = 15.0;
+
+/// Steep descent flight duration of Artillery and Smoke shells (seconds = 15 ticks at 20 Hz).
+pub const ARTILLERY_FLIGHT_SEC: f32 = 0.75;
 
 /// Total number of heavy shells dropped per Artillery Call.
-pub const ARTILLERY_SHELL_COUNT: u8 = 10;
+pub const ARTILLERY_SHELL_COUNT: u8 = 6;
 
-/// Simulation ticks between consecutive Artillery shells (`10` ticks = `0.5 s` at 20 Hz).
+/// Simulation ticks between consecutive Artillery/Smoke shells (`10` ticks = `0.5 s` at 20 Hz).
 pub const ARTILLERY_SHELL_INTERVAL_TICKS: u16 = 10;
 
 /// Maximum scatter radius (tiles) around aimed center when target was in live vision (`FowState::Visible`).
-pub const ARTILLERY_VISIBLE_SCATTER_RADIUS: f32 = 7.5;
+pub const ARTILLERY_VISIBLE_SCATTER_RADIUS: f32 = 11.25;
 
 /// Maximum scatter radius (tiles) around aimed center when target was in explored shroud (`FowState::Shroud`).
-pub const ARTILLERY_SHROUD_SCATTER_RADIUS: f32 = 18.0;
+pub const ARTILLERY_SHROUD_SCATTER_RADIUS: f32 = 27.0;
 
 /// Core explosive damage of each Artillery shell (full `1.0x` vs buildings, `0.75x` vs fortified infantry).
 pub const ARTILLERY_CORE_DAMAGE: f32 = 260.0;
@@ -125,6 +128,30 @@ pub const ARTILLERY_SUPPRESSION_RADIUS: f32 = 8.0;
 
 /// Strong damage multiplier for Artillery shells against fortified Infantry (punishes entrenched blobs).
 pub const ARTILLERY_VS_FORTIFIED_INF_MULT: f32 = 0.75;
+
+/// Credit cost to call an off-map Smoke Barrage.
+pub const SMOKE_COST: f32 = 500.0;
+
+/// Per-player cooldown between Smoke Barrage calls (seconds).
+pub const SMOKE_COOLDOWN_SEC: f32 = 30.0;
+
+/// Number of descending smoke canisters dropped per Smoke Barrage (`4` shells spaced every `0.5 s`).
+pub const SMOKE_SHELL_COUNT: u8 = 4;
+
+/// Total duration from Smoke Barrage call to first smoke canister impact (seconds = 120 ticks at 20 Hz).
+pub const SMOKE_IMPACT_DELAY_SEC: f32 = 6.0;
+
+/// Radius (tiles) of each smoke cloud spawned by an impacting `SmokeShell`.
+pub const SMOKE_CLOUD_RADIUS: f32 = 7.0;
+
+/// Lifetime (seconds) of each active smoke cloud (`500` ticks at 20 Hz).
+pub const SMOKE_CLOUD_DURATION_SEC: f32 = 25.0;
+
+/// Close-range-only visibility & engagement radius (tiles) whenever shooter or target is inside smoke.
+pub const SMOKE_CLOSE_VISION_RADIUS: f32 = 3.5;
+
+/// Maximum simultaneously active battlefield smoke clouds (oldest evicted if exceeded).
+pub const MAX_SMOKE_CLOUDS: usize = 64;
 
 /// Maximum HP ratio an Engineer can repair a friendly-garrisoned Civilian Building up to (`2/3` of `max_hp`).
 pub const ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO: f32 = 2.0 / 3.0;
@@ -685,6 +712,7 @@ pub enum ProjectileKind {
     Bazooka = 3,
     HeliRocket = 4,
     ArtilleryShell = 5,
+    SmokeShell = 6,
 }
 
 impl ProjectileKind {
@@ -697,6 +725,7 @@ impl ProjectileKind {
             3 => Self::Bazooka,
             4 => Self::HeliRocket,
             5 => Self::ArtilleryShell,
+            6 => Self::SmokeShell,
             _ => Self::RifleTracer,
         }
     }
@@ -850,9 +879,12 @@ pub struct PlayerState {
     /// Remaining per-player Artillery Call cooldown in seconds (`0.0` when ready).
     #[serde(default)]
     pub artillery_cooldown_sec: f32,
+    /// Remaining per-player Smoke Barrage cooldown in seconds (`0.0` when ready).
+    #[serde(default)]
+    pub smoke_cooldown_sec: f32,
 }
 
-/// Active off-map Artillery Call awaiting warning delay or actively dropping shells.
+/// Active off-map Artillery Call or Smoke Barrage awaiting warning delay or actively dropping shells.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingArtilleryStrike {
     pub player_id: u8,
@@ -866,6 +898,36 @@ pub struct PendingArtilleryStrike {
     pub shells_remaining: u8,
     pub next_shell_ticks: u16,
     pub rng_seed: u64,
+    #[serde(default)]
+    pub is_smoke: bool,
+    #[serde(default)]
+    pub flare_emitted: bool,
+}
+
+/// Active battlefield smoke cloud blocking Fog-of-War sight lines and limiting visibility
+/// to close range (`SMOKE_CLOSE_VISION_RADIUS = 3.5` tiles).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SmokeCloud {
+    pub x: f32,
+    pub z: f32,
+    pub radius: f32,
+    pub remaining_sec: f32,
+    pub max_duration_sec: f32,
+}
+
+/// Returns `true` if world position `(x, z)` lies inside any active smoke cloud.
+#[inline]
+pub fn is_pos_in_smoke(smoke_clouds: &[SmokeCloud], x: f32, z: f32) -> bool {
+    for c in smoke_clouds {
+        if c.remaining_sec > 0.0 {
+            let dx = x - c.x;
+            let dz = z - c.z;
+            if dx * dx + dz * dz <= c.radius * c.radius {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Production queue stored per production building.
@@ -1084,7 +1146,7 @@ pub struct TacticalAlertEvent {
     pub player_id: u8,
 }
 
-/// One-shot warning flare FX event emitted when an Artillery Call is ordered (`FX_KIND_ARTILLERY_FLARE`).
+/// One-shot warning flare FX event emitted when an Artillery Call or Smoke Barrage is ordered (`FX_KIND_ARTILLERY_FLARE`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ArtilleryFlareEvent {
     pub pos: [f32; 3],
@@ -1093,6 +1155,9 @@ pub struct ArtilleryFlareEvent {
     pub was_visible: bool,
     pub team: u8,
     pub player_id: u8,
+    /// `false` (`sub_kind = 0`) for Artillery (`15.0s`), `true` (`sub_kind = 1`) for Smoke (`6.0s`).
+    #[serde(default)]
+    pub is_smoke: bool,
 }
 
 /// Per-tick queue of fire-and-forget combat, economy, alert, and explosion FX events.

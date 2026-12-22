@@ -33,6 +33,7 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 | `MAX_SCRAP` | `2048` | 6 words (24 B) | 49,152 B |
 | `MAX_PROJECTILES` | `2048` | 8 words (32 B) | 65,536 B |
 | `MAX_FX_EVENTS` | `512` | 8 words (32 B) | 16,384 B |
+| `MAX_SMOKE_CLOUDS` | `64` | 4 words (16 B) | 1,024 B |
 | `COMMAND_RING_CAPACITY` | `1024` | 8 words (32 B) | 32,768 B |
 
 ---
@@ -55,7 +56,7 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 `0=Open`, `1=Road`, `2=Forest`, `3=Cliff`, `4=Water`, `5=Bridge`.
 
 ### Projectile / Tracer Kind (`u8`)
-`0=RifleTracer`, `1=HeliGunTracer`, `2=TankShell`, `3=Bazooka`, `4=HeliRocket`, `5=ArtilleryShell`.
+`0=RifleTracer`, `1=HeliGunTracer`, `2=TankShell`, `3=Bazooka`, `4=HeliRocket`, `5=ArtilleryShell`, `6=SmokeShell`.
 
 ### Fog of War Cell Value (`u8`)
 `0=Unexplored`, `1=Shroud`, `2=Visible`.
@@ -118,9 +119,9 @@ Pointer: `sim.hud_ptr()`.
 | `14` | `u32` | `fx_event_count` | Active FX events written for this tick (`0..max_fx_events`) |
 | `15` | `u32` | `max_fx_events` | Capacity (`512`) |
 | `16` | `f32` | `artillery_cooldown_sec` | Remaining Artillery Call cooldown in seconds (`0.0` when ready) |
-| `17` | `u32` | `artillery_cost` | Artillery Call credit cost (`2000`) |
-| `18` | `u32` | `reserved_18` | Reserved (`0`) |
-| `19` | `u32` | `reserved_19` | Reserved (`0`) |
+| `17` | `u32` | `artillery_cost` | Artillery Call credit cost (`1000`) |
+| `18` | `f32` | `smoke_cooldown_sec` | Remaining Smoke Barrage cooldown in seconds (`0.0` when ready) |
+| `19` | `u32` | `smoke_cloud_count` | Active battlefield smoke cloud count (`0..=64`) |
 
 ### 3.7 `FxEventRecord` — 8 words (32 B, NEW in ABI v2)
 Pointer: `sim.fx_events_ptr()`. Dense array of `hud[14]` one-shot FX events emitted on the latest tick (FoW-culled to `local_team_id`; high-priority collapses/impacts/deaths/launches are packed ahead of rifle tracers).
@@ -136,13 +137,17 @@ Pointer: `sim.fx_events_ptr()`. Dense array of `hud[14]` one-shot FX events emit
 | `fx_kind` | Name | `sub_kind` (bits `8..15`) | `extra` (bits `24..31`) | Typical Use |
 | :---: | :--- | :--- | :--- | :--- |
 | `0` | `ShotTracer` | `ProjectileKind` (`0=RifleTracer`, `1=HeliGunTracer`) | `0` | Swept-ray tracer + rifle/autocannon muzzle flash & SFX |
-| `1` | `ImpactExplosion` | `ProjectileKind` (`2=TankShell`, `3=Bazooka`, `4=HeliRocket`, `5=ArtilleryShell`) | `0` | Fireball, shockwave, smoke, persistent ground scorch crater, explosion SFX |
+| `1` | `ImpactExplosion` | `ProjectileKind` (`2=TankShell`, `3=Bazooka`, `4=HeliRocket`, `5=ArtilleryShell`, `6=SmokeShell`) | `0` | Fireball, shockwave, smoke, persistent ground scorch crater, explosion SFX (`6=SmokeShell` plays muffled smoke canister pop/hiss & puff with 0 damage/craters, `radius=7.0`) |
 | `2` | `BuildingCollapse` | `ProjectileKind::TankShell` (`2`) | `BuildingKind` (`0..4`; `3=CivSmall`, `4=CivLarge`) | Large collapse blast, rubble pile (`fp_x × fp_z`), collapse rumble SFX |
 | `3` | `OrdnanceLaunch` | `ProjectileKind` (`2=TankShell`, `3=Bazooka`, `4=HeliRocket`) | `0` | Cannon/bazooka/rocket directional muzzle flash, recoil kick, launch SFX |
 | `4` | `UnitDeath` | `UnitKind` (`0=Eng`, `1=Inf`, `2=Tank`, `3=Heli`) | `0` | Vehicle/mid-air Heli death fireball & unit death SFX |
 | `5` | `CreditPopup` | `source` (`0=ScrapSalvage`, `1=DerrickBounty`) | `player_id` (`0..31`) | Floating `+$200`/`+$325`/`+$250` credit popup (`end_x` and `scale_or_age` = `amount`; filtered to `viewer_team`) |
 | `6` | `TacticalAlert` | `alert_kind` (`0=DerrickCaptured`, `1=EngineerRespawned`, `2=BuildingUnderAttack`, `3=UnitUnderAttack`) | `player_id` (`0..31`, or `255` team-wide) | Space jump-to-last-alert world coordinates (`pos_x/y/z`; filtered to `viewer_team`; under-attack throttled to 5s per player) |
-| `7` | `ArtilleryFlare` | `0` | `player_id` (`0..31`) | Artillery Call warning flare (`pos_x/y/z = target_pos (ground_y)`, `end_x = nominal_scatter_radius (7.5 or 18.0)`, `end_y = 5.0` warning sec, `end_z = 1.0` if Visible else `0.0`, `scale_or_age = 5.0`; emitted to calling team unconditionally AND to any other team with live `FOW_VISIBLE (2)` at target) |
+| `7` | `ArtilleryFlare` | `0=Artillery`, `1=Smoke` | `player_id` (`0..31`) | Artillery Call / Smoke Barrage warning flare (`pos_x/y/z = target_pos (ground_y)`, `end_x = nominal_scatter_radius (11.25 or 27.0)`, `end_y = 15.0` for Artillery / `6.0` for Smoke, `end_z = 1.0` if Visible else `0.0`, `scale_or_age = end_y`; emitted to calling team unconditionally AND to any other team with live `FOW_VISIBLE (2)` at target) |
+
+### 3.7b Live Smoke Cloud Buffer — `MAX_SMOKE_CLOUDS = 64` × 4 `f32` words (16 B each)
+Pointer: `sim.smoke_clouds_ptr()`. Dense array of `hud[19]` (`smoke_cloud_count`) active smoke clouds (`remaining_sec > 0`):
+`[0]=pos_x (f32)`, `[1]=pos_z (f32)`, `[2]=radius (f32, 7.0)`, `[3]=remaining_sec (f32, 25.0 -> 0.0)`.
 
 ### 3.8 Terrain, River SDF & Fog of War Arrays
 Row-major (`z * map_width + x`):
@@ -195,7 +200,8 @@ JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`point
 | `25` | `RepairUnit` | `target_entity_id=tank_unit_id` (selected Engineers field-repair friendly Tank at `28 HP/s` solo, capped strictly at `50%` HP) |
 | `26` | `RepairAtBuilding` | `target_entity_id=building_id` (`0` = nearest free Factory for Tanks / Helipad for Helicopters; units enter building one at a time and repair to `100%` HP) |
 | `27` | `EjectDocked` | `target_entity_id=building_id` (`0` = selected building; immediately ejects docked Tank/Helicopter from Factory/Helipad at current HP) |
-| `28` | `ArtilleryCall` | `arg0=target_x, arg1=target_z` (costs `$2,000`, `60s` per-player cooldown, requires Explored `>=1` FoW; `5.0s` warning flare then `10` shells every `0.5s` with `7.5`-tile Visible / `18.0`-tile Shroud scatter) |
+| `28` | `ArtilleryCall` | `arg0=target_x, arg1=target_z` (costs `$1,000`, `60s` per-player cooldown, requires Explored `>=1` FoW; `15.0s` total call-to-first-impact with `0.75s` shell flight then `6` shells every `0.5s` with `11.25`-tile Visible / `27.0`-tile Shroud scatter) |
+| `29` | `SmokeCall` | `arg0=target_x, arg1=target_z` (costs `$500`, `30s` per-player cooldown, requires Explored `>=1` FoW; `6.0s` total call-to-first-impact with `0.75s` shell flight then `4` smoke shells every `0.5s` with `11.25`-tile Visible / `27.0`-tile Shroud scatter; spawns 0-damage `7.0`-tile smoke clouds lasting `25.0s` that block FoW sight lines and clamp smoke visibility/combat to `3.5` tiles) |
 
 ### Command Flags (`cmd_flags_u16`, upper 16 bits of word `[1]`)
 `0x0001=SHIFT_QUEUE`, `0x0002=ADDITIVE`, `0x0004=SUBTRACTIVE`, `0x0008=FORMATION`.
@@ -249,6 +255,7 @@ sim.scrap_ptr(): number;
 sim.projectiles_ptr(): number;
 sim.hud_ptr(): number;                // NEW in ABI v2 (20 words / 80 B)
 sim.fx_events_ptr(): number;          // NEW in ABI v2 (512 * 8 words)
+sim.smoke_clouds_ptr(): number;       // NEW in ABI v2 (64 * 4 f32 words)
 sim.terrain_heights_ptr(): number;
 sim.terrain_types_ptr(): number;
 sim.river_sdf_ptr(): number;          // Float32Array (map_width * map_height)

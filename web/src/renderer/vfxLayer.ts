@@ -1,10 +1,16 @@
 import * as THREE from 'three';
 import {
+  ARTILLERY_IMPACT_DELAY_SEC,
   ARTILLERY_SHROUD_RADIUS,
   ARTILLERY_VISIBLE_RADIUS,
-  ARTILLERY_WARNING_SEC,
   BuildingKind,
   FowState,
+  MAX_SMOKE_CLOUDS,
+  SMOKE_CLOUD_DURATION_SEC,
+  SMOKE_CLOUD_STRIDE_WORDS,
+  SMOKE_SHROUD_RADIUS,
+  SMOKE_VISIBLE_RADIUS,
+  SmokeCloudWord,
 } from '../bridge/abi';
 import type { LowPolyGeometrySet } from './geometries';
 
@@ -37,6 +43,7 @@ export interface BuildGhostState {
 
 export interface ArtilleryTargetState {
   active: boolean;
+  mode: 'artillery' | 'smoke';
   x: number;
   z: number;
   fowState: FowState;
@@ -80,7 +87,7 @@ export const BADGE_LOF_BLOCKED = 11;
 export const BADGE_SUPPRESSED = 12;
 const MAX_EXPLOSIONS = 128;
 const MAX_MUZZLE_FLASHES = 96;
-const MAX_SMOKE_PUFFS = 256;
+const MAX_SMOKE_PUFFS = 512;
 const MAX_WELD_SPARKS = 160;
 const MAX_FLYING_TRACERS = 384;
 const MAX_SCORCH_CRATERS = 512;
@@ -91,8 +98,10 @@ const MAX_DRAW_VERTS = 4096;
 const MAX_ARTILLERY_FLARES = 16;
 const ARTY_RETICLE_SEGS = 64;
 const ARTY_RETICLE_MAX_VERTS = (ARTY_RETICLE_SEGS + 16) * 2;
+const SMOKE_CLOUD_PUFFS_PER_CLOUD = 14;
+const MAX_SMOKE_CLOUD_PUFFS = MAX_SMOKE_CLOUDS * SMOKE_CLOUD_PUFFS_PER_CLOUD;
 
-interface ArtilleryFlareSlot {
+export interface ArtilleryFlareSlot {
   active: boolean;
   x: number;
   y: number;
@@ -101,7 +110,12 @@ interface ArtilleryFlareSlot {
   age: number;
   maxAge: number;
   isVisible: boolean;
+  isSmoke: boolean;
   smokeAccum: number;
+  thumpsFired: number;
+  thumpCount: number;
+  thumpStartSec: number;
+  thumpIntervalSec: number;
 }
 
 interface FlyingTracerSlot {
@@ -139,6 +153,7 @@ interface SmokePuffSlot {
   vx: number;
   vy: number;
   vz: number;
+  drag: number;
   age: number;
   maxAge: number;
   startScale: number;
@@ -398,17 +413,16 @@ export class VfxLayer {
   private treadDirtyMax = -1;
   private vfxRandState = 0x9e3779b9;
 
-  // 2d. Artillery Signal Flares (5-second glowing flare canister + light column + crimson smoke plume + pulsing danger perimeter ring + inner target cross/ring)
-  private readonly artilleryFlares: ArtilleryFlareSlot[] = [];
+  // 2d. Subtler Artillery & Smoke Warning Markers (tall rising colored signal smoke plume + crisp ground crosshairs ONLY)
+  public readonly artilleryFlares: ArtilleryFlareSlot[] = [];
   private readonly artyFlareCanisterMesh: THREE.InstancedMesh;
-  private readonly artyFlareCoreMesh: THREE.InstancedMesh;
-  private readonly artyFlareBeamMesh: THREE.InstancedMesh;
-  private readonly artyFlareDiscMesh: THREE.InstancedMesh;
-  private readonly artyFlareRingMesh: THREE.InstancedMesh;
   private readonly artyFlareInnerRingMesh: THREE.InstancedMesh;
   private readonly artyFlareCrossMesh: THREE.InstancedMesh;
+  private readonly artyFlareCrossMat: THREE.MeshBasicMaterial;
+  private readonly artyFlareRingMat: THREE.MeshBasicMaterial;
+  private readonly artyFlareCanisterMat: THREE.MeshBasicMaterial;
 
-  // 2e. FoW-Aware Artillery Targeting Reticle (ring + crosshair + accuracy label, rendered cleanly above FoW)
+  // 2e. FoW-Aware Artillery & Smoke Targeting Reticle (ring + crosshair + accuracy label, rendered cleanly above FoW)
   private readonly artyReticleGroup = new THREE.Group();
   private readonly artyReticleLinePos = new Float32Array(ARTY_RETICLE_MAX_VERTS * 3);
   private readonly artyReticleLineGeo: THREE.BufferGeometry;
@@ -421,7 +435,30 @@ export class VfxLayer {
   private readonly artyLabelTexVisible: THREE.CanvasTexture;
   private readonly artyLabelTexShroud: THREE.CanvasTexture;
   private readonly artyLabelTexBlocked: THREE.CanvasTexture;
+  private readonly smokeLabelTexVisible: THREE.CanvasTexture;
+  private readonly smokeLabelTexShroud: THREE.CanvasTexture;
   private artyReticleLastLabelState = -1;
+
+  // 2f. Active Volumetric 3D Smoke Clouds + Grounded Footprint Mist + Strategic Zoom Smoke Discs
+  private readonly smokeCloudPuffGeo: THREE.InstancedBufferGeometry;
+  private readonly smokeCloudPuffMat: THREE.ShaderMaterial;
+  private readonly smokeCloudPuffMesh: THREE.Mesh;
+  private readonly smokeCloudPuffPosRad = new Float32Array(MAX_SMOKE_CLOUD_PUFFS * 4);
+  private readonly smokeCloudPuffStyle = new Float32Array(MAX_SMOKE_CLOUD_PUFFS * 3);
+  private readonly smokeCloudPuffPosRadAttr: THREE.InstancedBufferAttribute;
+  private readonly smokeCloudPuffStyleAttr: THREE.InstancedBufferAttribute;
+
+  private readonly smokeCloudBaseGeo: THREE.InstancedBufferGeometry;
+  private readonly smokeCloudBaseMat: THREE.ShaderMaterial;
+  private readonly smokeCloudBaseMesh: THREE.Mesh;
+  private readonly smokeCloudStratGeo: THREE.InstancedBufferGeometry;
+  private readonly smokeCloudStratMat: THREE.ShaderMaterial;
+  private readonly smokeCloudStratMesh: THREE.Mesh;
+  private readonly smokeCloudDiscPosRad = new Float32Array(MAX_SMOKE_CLOUDS * 4);
+  private readonly smokeCloudDiscAlpha = new Float32Array(MAX_SMOKE_CLOUDS);
+  private readonly smokeCloudDiscPosRadAttr: THREE.InstancedBufferAttribute;
+  private readonly smokeCloudDiscAlphaAttr: THREE.InstancedBufferAttribute;
+  private smokeCloudAnimTime = 0;
 
   // 2b. Ground Move / Attack-Move Command Confirmation Ripples
   private readonly orderRipples: OrderRippleSlot[] = [];
@@ -751,6 +788,7 @@ export class VfxLayer {
         vx: 0,
         vy: 0,
         vz: 0,
+        drag: 0.96,
         age: 0,
         maxAge: 0.85,
         startScale: 0.25,
@@ -1071,7 +1109,7 @@ export class VfxLayer {
     this.drawLines.renderOrder = 26;
     this.group.add(this.drawLines);
 
-    // --- 7. Artillery Signal Flares (5s pulsing danger ring + inner target cross/ring + glowing flare canister & upward light column) ---
+    // --- 7. Subtler Artillery & Smoke Warning Markers (tall rising colored signal smoke plume + crisp ground crosshairs ONLY) ---
     for (let i = 0; i < MAX_ARTILLERY_FLARES; i++) {
       this.artilleryFlares.push({
         active: false,
@@ -1080,170 +1118,104 @@ export class VfxLayer {
         z: 0,
         radius: ARTILLERY_VISIBLE_RADIUS,
         age: 0,
-        maxAge: ARTILLERY_WARNING_SEC,
+        maxAge: ARTILLERY_IMPACT_DELAY_SEC,
         isVisible: true,
+        isSmoke: false,
         smokeAccum: 0,
+        thumpsFired: 0,
+        thumpCount: 6,
+        thumpStartSec: 2.2,
+        thumpIntervalSec: 0.5,
       });
     }
-    const flareCanisterGeo = new THREE.CylinderGeometry(0.24, 0.28, 0.72, 10);
+    const flareCanisterGeo = new THREE.CylinderGeometry(0.18, 0.22, 0.56, 10);
+    this.artyFlareCanisterMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.92,
+      depthTest: true,
+      depthWrite: false,
+    });
     this.artyFlareCanisterMesh = new THREE.InstancedMesh(
       flareCanisterGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.98,
-        depthTest: false,
-        depthWrite: false,
-      }),
+      this.artyFlareCanisterMat,
       MAX_ARTILLERY_FLARES
     );
     this.artyFlareCanisterMesh.count = 0;
     this.artyFlareCanisterMesh.frustumCulled = false;
-    this.artyFlareCanisterMesh.renderOrder = 25;
+    this.artyFlareCanisterMesh.renderOrder = 22;
 
-    const flareCoreGeo = new THREE.OctahedronGeometry(0.68, 1);
-    this.artyFlareCoreMesh = new THREE.InstancedMesh(
-      flareCoreGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.99,
-        depthTest: false,
-        depthWrite: false,
-      }),
-      MAX_ARTILLERY_FLARES
-    );
-    this.artyFlareCoreMesh.count = 0;
-    this.artyFlareCoreMesh.frustumCulled = false;
-    this.artyFlareCoreMesh.renderOrder = 26;
-
-    const flareBeamGeo = new THREE.CylinderGeometry(0.32, 0.92, 13.5, 12, 1, true);
-    flareBeamGeo.translate(0, 6.75, 0);
-    this.artyFlareBeamMesh = new THREE.InstancedMesh(
-      flareBeamGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.52,
-        blending: THREE.AdditiveBlending,
-        depthTest: false,
-        depthWrite: false,
-      }),
-      MAX_ARTILLERY_FLARES
-    );
-    this.artyFlareBeamMesh.count = 0;
-    this.artyFlareBeamMesh.frustumCulled = false;
-    this.artyFlareBeamMesh.renderOrder = 25;
-
-    const flareDiscGeo = new THREE.CircleGeometry(1.0, 56);
-    flareDiscGeo.rotateX(-Math.PI * 0.5);
-    this.artyFlareDiscMesh = new THREE.InstancedMesh(
-      flareDiscGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.11,
-        depthTest: false,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -3,
-        polygonOffsetUnits: -3,
-      }),
-      MAX_ARTILLERY_FLARES
-    );
-    this.artyFlareDiscMesh.count = 0;
-    this.artyFlareDiscMesh.frustumCulled = false;
-    this.artyFlareDiscMesh.renderOrder = 24;
-
-    const flareRingGeo = new THREE.RingGeometry(0.945, 1.0, 64);
-    flareRingGeo.rotateX(-Math.PI * 0.5);
-    this.artyFlareRingMesh = new THREE.InstancedMesh(
-      flareRingGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.9,
-        depthTest: false,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -4,
-        polygonOffsetUnits: -4,
-      }),
-      MAX_ARTILLERY_FLARES
-    );
-    this.artyFlareRingMesh.count = 0;
-    this.artyFlareRingMesh.frustumCulled = false;
-    this.artyFlareRingMesh.renderOrder = 25;
-
-    const flareInnerRingGeo = new THREE.RingGeometry(0.82, 1.0, 32);
+    const flareInnerRingGeo = new THREE.RingGeometry(0.84, 1.0, 36);
     flareInnerRingGeo.rotateX(-Math.PI * 0.5);
+    this.artyFlareRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.88,
+      depthTest: false,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
     this.artyFlareInnerRingMesh = new THREE.InstancedMesh(
       flareInnerRingGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.92,
-        depthTest: false,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -4,
-        polygonOffsetUnits: -4,
-      }),
+      this.artyFlareRingMat,
       MAX_ARTILLERY_FLARES
     );
     this.artyFlareInnerRingMesh.count = 0;
     this.artyFlareInnerRingMesh.frustumCulled = false;
-    this.artyFlareInnerRingMesh.renderOrder = 25;
+    this.artyFlareInnerRingMesh.renderOrder = 24;
 
-    // Crisp horizontal target cross (+) centered on the flare canister
+    // Crisp gapped tactical ground crosshairs (+) centered on the target
     const flareCrossGeo = new THREE.BufferGeometry();
-    const cw = 0.12;
+    const cw = 0.085;
+    const gap = 0.24;
     const cl = 1.0;
     flareCrossGeo.setAttribute(
       'position',
       new THREE.Float32BufferAttribute(
         [
-          // X-arm
-          -cl, 0, -cw,  cl, 0, -cw,  cl, 0, cw,
-          -cl, 0, -cw,  cl, 0, cw,  -cl, 0, cw,
-          // Z-arm
-          -cw, 0, -cl,  cw, 0, -cl,  cw, 0, cl,
-          -cw, 0, -cl,  cw, 0, cl,  -cw, 0, cl,
+          // -X arm
+          -cl, 0, -cw,  -gap, 0, -cw,  -gap, 0, cw,
+          -cl, 0, -cw,  -gap, 0, cw,  -cl, 0, cw,
+          // +X arm
+          gap, 0, -cw,  cl, 0, -cw,  cl, 0, cw,
+          gap, 0, -cw,  cl, 0, cw,  gap, 0, cw,
+          // -Z arm
+          -cw, 0, -cl,  cw, 0, -cl,  cw, 0, -gap,
+          -cw, 0, -cl,  cw, 0, -gap,  -cw, 0, -gap,
+          // +Z arm
+          -cw, 0, gap,  cw, 0, gap,  cw, 0, cl,
+          -cw, 0, gap,  cw, 0, cl,  -cw, 0, cl,
         ],
         3
       )
     );
+    this.artyFlareCrossMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+      depthTest: false,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
     this.artyFlareCrossMesh = new THREE.InstancedMesh(
       flareCrossGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.92,
-        depthTest: false,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -4,
-        polygonOffsetUnits: -4,
-      }),
+      this.artyFlareCrossMat,
       MAX_ARTILLERY_FLARES
     );
     this.artyFlareCrossMesh.count = 0;
     this.artyFlareCrossMesh.frustumCulled = false;
-    this.artyFlareCrossMesh.renderOrder = 25;
+    this.artyFlareCrossMesh.renderOrder = 24;
 
     {
       const white = new THREE.Color(0xffffff);
       const flareMeshes = [
         this.artyFlareCanisterMesh,
-        this.artyFlareCoreMesh,
-        this.artyFlareBeamMesh,
-        this.artyFlareDiscMesh,
-        this.artyFlareRingMesh,
         this.artyFlareInnerRingMesh,
         this.artyFlareCrossMesh,
       ];
@@ -1258,16 +1230,172 @@ export class VfxLayer {
       }
     }
     this.group.add(
-      this.artyFlareDiscMesh,
-      this.artyFlareRingMesh,
       this.artyFlareInnerRingMesh,
       this.artyFlareCrossMesh,
-      this.artyFlareCanisterMesh,
-      this.artyFlareBeamMesh,
-      this.artyFlareCoreMesh
+      this.artyFlareCanisterMesh
     );
 
-    // --- 8. FoW-Aware Artillery Targeting Reticle ---
+    // --- 7b. Active Volumetric 3D Smoke Clouds + Grounded Footprint Mist + Strategic Smoke Discs ---
+    const puffSrcGeo = new THREE.IcosahedronGeometry(1.0, 2);
+    this.smokeCloudPuffGeo = new THREE.InstancedBufferGeometry();
+    if (puffSrcGeo.index) this.smokeCloudPuffGeo.index = puffSrcGeo.index;
+    this.smokeCloudPuffGeo.attributes.position = puffSrcGeo.attributes.position;
+    this.smokeCloudPuffGeo.attributes.normal = puffSrcGeo.attributes.normal;
+    this.smokeCloudPuffPosRadAttr = new THREE.InstancedBufferAttribute(this.smokeCloudPuffPosRad, 4);
+    this.smokeCloudPuffPosRadAttr.setUsage(THREE.DynamicDrawUsage);
+    this.smokeCloudPuffStyleAttr = new THREE.InstancedBufferAttribute(this.smokeCloudPuffStyle, 3);
+    this.smokeCloudPuffStyleAttr.setUsage(THREE.DynamicDrawUsage);
+    this.smokeCloudPuffGeo.setAttribute('aPuffPosRad', this.smokeCloudPuffPosRadAttr);
+    this.smokeCloudPuffGeo.setAttribute('aPuffStyle', this.smokeCloudPuffStyleAttr);
+    this.smokeCloudPuffGeo.instanceCount = 0;
+
+    this.smokeCloudPuffMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uWorldOpacity: { value: 1.0 },
+      },
+      vertexShader: /* glsl */ `
+        attribute vec4 aPuffPosRad;
+        attribute vec3 aPuffStyle;
+        varying vec3 vWorldNormal;
+        varying vec3 vViewNormal;
+        varying float vAlpha;
+        varying float vShade;
+        varying float vLocalY;
+        void main() {
+          vAlpha = aPuffStyle.x;
+          vShade = aPuffStyle.z;
+          vLocalY = position.y;
+          vec3 localPos = vec3(position.x, position.y * aPuffStyle.y, position.z) * aPuffPosRad.w;
+          vec3 wp = aPuffPosRad.xyz + localPos;
+          vec3 n = normalize(vec3(normal.x, normal.y / max(aPuffStyle.y, 0.25), normal.z));
+          vWorldNormal = n;
+          vViewNormal = normalize(mat3(viewMatrix) * n);
+          gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uWorldOpacity;
+        varying vec3 vWorldNormal;
+        varying vec3 vViewNormal;
+        varying float vAlpha;
+        varying float vShade;
+        varying float vLocalY;
+        void main() {
+          float a = vAlpha * uWorldOpacity;
+          if (a <= 0.01) discard;
+          vec3 sunDir = normalize(vec3(-0.52, 0.78, -0.34));
+          float ndl = dot(normalize(vWorldNormal), sunDir) * 0.5 + 0.5;
+          float topGrad = smoothstep(-0.85, 0.85, vLocalY);
+          vec3 shadowCol = vec3(0.56, 0.61, 0.68);
+          vec3 litCol = vec3(0.92, 0.95, 0.98);
+          vec3 col = mix(shadowCol, litCol, clamp(ndl * 0.65 + topGrad * 0.35, 0.0, 1.0));
+          col *= (0.90 + 0.14 * vShade);
+          float facing = abs(normalize(vViewNormal).z);
+          float edgeSoft = smoothstep(0.10, 0.72, facing);
+          float finalAlpha = clamp(a * (0.28 + 0.68 * edgeSoft), 0.0, 0.90);
+          gl_FragColor = vec4(col, finalAlpha);
+        }
+      `,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+    });
+    this.smokeCloudPuffMesh = new THREE.Mesh(this.smokeCloudPuffGeo, this.smokeCloudPuffMat);
+    this.smokeCloudPuffMesh.frustumCulled = false;
+    this.smokeCloudPuffMesh.visible = false;
+    this.smokeCloudPuffMesh.renderOrder = 16;
+
+    const smokeDiscSrc = new THREE.CircleGeometry(1.0, 32);
+    smokeDiscSrc.rotateX(-Math.PI * 0.5);
+    this.smokeCloudDiscPosRadAttr = new THREE.InstancedBufferAttribute(this.smokeCloudDiscPosRad, 4);
+    this.smokeCloudDiscPosRadAttr.setUsage(THREE.DynamicDrawUsage);
+    this.smokeCloudDiscAlphaAttr = new THREE.InstancedBufferAttribute(this.smokeCloudDiscAlpha, 1);
+    this.smokeCloudDiscAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+
+    const makeSmokeDiscGeo = () => {
+      const g = new THREE.InstancedBufferGeometry();
+      if (smokeDiscSrc.index) g.index = smokeDiscSrc.index;
+      g.attributes.position = smokeDiscSrc.attributes.position;
+      g.setAttribute('aDiscPosRad', this.smokeCloudDiscPosRadAttr);
+      g.setAttribute('aDiscAlpha', this.smokeCloudDiscAlphaAttr);
+      g.instanceCount = 0;
+      return g;
+    };
+
+    const smokeDiscVert = /* glsl */ `
+      attribute vec4 aDiscPosRad;
+      attribute float aDiscAlpha;
+      varying vec2 vLocalXZ;
+      varying float vAlpha;
+      void main() {
+        vLocalXZ = position.xz;
+        vAlpha = aDiscAlpha;
+        vec3 wp = aDiscPosRad.xyz + vec3(position.x * aDiscPosRad.w, 0.0, position.z * aDiscPosRad.w);
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }
+    `;
+
+    this.smokeCloudBaseGeo = makeSmokeDiscGeo();
+    this.smokeCloudBaseMat = new THREE.ShaderMaterial({
+      uniforms: { uOpacity: { value: 1.0 } },
+      vertexShader: smokeDiscVert,
+      fragmentShader: /* glsl */ `
+        uniform float uOpacity;
+        varying vec2 vLocalXZ;
+        varying float vAlpha;
+        void main() {
+          float r = length(vLocalXZ);
+          float a = vAlpha * uOpacity;
+          if (r > 1.0 || a <= 0.01) discard;
+          float feather = smoothstep(1.0, 0.52, r);
+          float rim = smoothstep(0.98, 0.86, r) * (1.0 - smoothstep(0.86, 0.78, r)) * 0.25;
+          vec3 col = mix(vec3(0.76, 0.82, 0.88), vec3(0.90, 0.93, 0.96), feather);
+          gl_FragColor = vec4(col, clamp((feather * 0.44 + rim) * a, 0.0, 0.65));
+        }
+      `,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    this.smokeCloudBaseMesh = new THREE.Mesh(this.smokeCloudBaseGeo, this.smokeCloudBaseMat);
+    this.smokeCloudBaseMesh.frustumCulled = false;
+    this.smokeCloudBaseMesh.visible = false;
+    this.smokeCloudBaseMesh.renderOrder = 14;
+
+    this.smokeCloudStratGeo = makeSmokeDiscGeo();
+    this.smokeCloudStratMat = new THREE.ShaderMaterial({
+      uniforms: { uOpacity: { value: 0.0 } },
+      vertexShader: smokeDiscVert,
+      fragmentShader: /* glsl */ `
+        uniform float uOpacity;
+        varying vec2 vLocalXZ;
+        varying float vAlpha;
+        void main() {
+          float r = length(vLocalXZ);
+          float a = vAlpha * uOpacity;
+          if (r > 1.0 || a <= 0.01) discard;
+          float core = smoothstep(1.0, 0.35, r);
+          float rim = smoothstep(1.0, 0.90, r) * (1.0 - smoothstep(0.90, 0.78, r));
+          vec3 col = mix(vec3(0.74, 0.82, 0.90), vec3(0.92, 0.95, 0.98), core);
+          float finalAlpha = clamp((core * 0.56 + rim * 0.36) * a, 0.0, 0.78);
+          gl_FragColor = vec4(col, finalAlpha);
+        }
+      `,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.smokeCloudStratMesh = new THREE.Mesh(this.smokeCloudStratGeo, this.smokeCloudStratMat);
+    this.smokeCloudStratMesh.frustumCulled = false;
+    this.smokeCloudStratMesh.visible = false;
+    this.smokeCloudStratMesh.renderOrder = 19;
+
+    this.group.add(this.smokeCloudBaseMesh, this.smokeCloudPuffMesh, this.smokeCloudStratMesh);
+
+    // --- 8. FoW-Aware Artillery & Smoke Targeting Reticle ---
     this.artyReticleLineGeo = new THREE.BufferGeometry();
     const artyPosAttr = new THREE.BufferAttribute(this.artyReticleLinePos, 3);
     artyPosAttr.setUsage(THREE.DynamicDrawUsage);
@@ -1301,6 +1429,8 @@ export class VfxLayer {
     this.artyLabelTexVisible = this.createReticleLabelTexture('HIGH ACCURACY', '#ffd43b', '#1b1406');
     this.artyLabelTexShroud = this.createReticleLabelTexture('LOW ACCURACY — SHROUD', '#ff922b', '#221105');
     this.artyLabelTexBlocked = this.createReticleLabelTexture('UNEXPLORED', '#ff595e', '#26080a');
+    this.smokeLabelTexVisible = this.createReticleLabelTexture('SMOKE — HIGH ACCURACY', '#9be2ff', '#091824');
+    this.smokeLabelTexShroud = this.createReticleLabelTexture('SMOKE — LOW ACCURACY', '#7cb3d9', '#0b1622');
 
     this.artyReticleLabelMat = new THREE.SpriteMaterial({
       map: this.artyLabelTexVisible,
@@ -1584,12 +1714,14 @@ export class VfxLayer {
       this.artilleryFlares[i].active = false;
     }
     this.artyFlareCanisterMesh.count = 0;
-    this.artyFlareCoreMesh.count = 0;
-    this.artyFlareBeamMesh.count = 0;
-    this.artyFlareDiscMesh.count = 0;
-    this.artyFlareRingMesh.count = 0;
     this.artyFlareInnerRingMesh.count = 0;
     this.artyFlareCrossMesh.count = 0;
+    this.smokeCloudPuffMesh.visible = false;
+    this.smokeCloudPuffGeo.instanceCount = 0;
+    this.smokeCloudBaseMesh.visible = false;
+    this.smokeCloudBaseGeo.instanceCount = 0;
+    this.smokeCloudStratMesh.visible = false;
+    this.smokeCloudStratGeo.instanceCount = 0;
   }
 
   public clearPersistentDecals(): void {
@@ -1796,17 +1928,23 @@ export class VfxLayer {
     endScale = 1.15,
     maxAge = 0.85,
     shade = 0.42,
-    colorHex = 0
+    colorHex = 0,
+    vyOverride?: number,
+    dragOverride = 0.96,
+    driftSpread = 0.7,
+    vxBias = 0,
+    vzBias = 0
   ): void {
     const slot = this.smokePuffs[this.smokeWriteIdx];
     this.smokeWriteIdx = (this.smokeWriteIdx + 1) % MAX_SMOKE_PUFFS;
     slot.active = true;
-    slot.x = x + (this.nextRand() - 0.5) * 0.4;
+    slot.x = x + (this.nextRand() - 0.5) * 0.35;
     slot.y = y;
-    slot.z = z + (this.nextRand() - 0.5) * 0.4;
-    slot.vx = (this.nextRand() - 0.5) * 0.7;
-    slot.vy = 1.1 + this.nextRand() * 1.15;
-    slot.vz = (this.nextRand() - 0.5) * 0.7;
+    slot.z = z + (this.nextRand() - 0.5) * 0.35;
+    slot.vx = vxBias + (this.nextRand() - 0.5) * driftSpread;
+    slot.vy = vyOverride !== undefined ? vyOverride : 1.1 + this.nextRand() * 1.15;
+    slot.vz = vzBias + (this.nextRand() - 0.5) * driftSpread;
+    slot.drag = dragOverride;
     slot.age = 0;
     slot.maxAge = maxAge;
     slot.startScale = startScale;
@@ -1963,17 +2101,18 @@ export class VfxLayer {
     y: number,
     z: number,
     radius = ARTILLERY_VISIBLE_RADIUS,
-    durationSec = ARTILLERY_WARNING_SEC,
-    isVisible = true
+    durationSec = ARTILLERY_IMPACT_DELAY_SEC,
+    isVisible = true,
+    isSmoke = false
   ): void {
-    const clampedRadius = Math.max(4.0, Math.min(28.0, radius || ARTILLERY_VISIBLE_RADIUS));
-    const clampedDuration = Math.max(1.0, durationSec || ARTILLERY_WARNING_SEC);
+    const clampedRadius = Math.max(4.0, Math.min(32.0, radius || ARTILLERY_VISIBLE_RADIUS));
+    const clampedDuration = Math.max(1.0, durationSec || ARTILLERY_IMPACT_DELAY_SEC);
     const clampedY = Math.max(0.32, y);
 
     // Deduplicate against an immediately-triggered local flare at the same coordinates
     for (let i = 0; i < MAX_ARTILLERY_FLARES; i++) {
       const existing = this.artilleryFlares[i];
-      if (!existing.active || existing.age > 1.2) continue;
+      if (!existing.active || existing.age > 1.2 || existing.isSmoke !== isSmoke) continue;
       const dx = existing.x - x;
       const dz = existing.z - z;
       if (dx * dx + dz * dz <= 4.0) {
@@ -2003,29 +2142,216 @@ export class VfxLayer {
     slot.age = 0;
     slot.maxAge = clampedDuration;
     slot.isVisible = isVisible;
+    slot.isSmoke = isSmoke;
     slot.smokeAccum = 0;
+    slot.thumpsFired = 0;
+    slot.thumpCount = isSmoke ? 4 : 6;
+    slot.thumpStartSec = isSmoke ? 1.5 : 2.2;
+    slot.thumpIntervalSec = 0.5;
 
-    // Immediate incandescent flare ignition flash + sparks + staggered rising crimson-orange signal smoke column
-    this.spawnMuzzleFlash(x, slot.y + 0.55, z, 1.55, 0xfff3bf, 0.38);
-    this.spawnMuzzleFlash(x, slot.y + 0.7, z, 1.25, 0xff4500, 0.45);
-    const flareSmokeColors = [0xff3b1f, 0xff5a22, 0xff702b];
-    for (let p = 0; p < 7; p++) {
-      const h = 0.55 + p * 0.72;
-      const driftX = (this.nextRand() - 0.5) * (0.25 + p * 0.14);
-      const driftZ = (this.nextRand() - 0.5) * (0.25 + p * 0.14);
+    // Seed initial ground-level colored signal smoke wisps so the plume grows steadily from the ground to ~14-16 units tall over 5 seconds
+    const smokeCol = isSmoke ? 0xcad9e8 : 0xdc3e1f;
+    for (let p = 0; p < 2; p++) {
       this.spawnSmokePuff(
-        x + driftX,
-        slot.y + h,
-        z + driftZ,
-        0.52 + p * 0.16,
-        1.75 + p * 0.24,
-        1.65 + p * 0.14,
-        0.52,
-        flareSmokeColors[p % flareSmokeColors.length]
+        x + (this.nextRand() - 0.5) * 0.25,
+        slot.y + 0.18 + p * 0.22,
+        z + (this.nextRand() - 0.5) * 0.25,
+        0.34,
+        1.5,
+        5.2,
+        0.65,
+        smokeCol,
+        3.0 + this.nextRand() * 0.45,
+        0.996,
+        0.32,
+        0.22,
+        0.12
       );
     }
-    for (let s = 0; s < 4; s++) {
-      this.spawnWeldSpark(x, slot.y + 0.5, z);
+  }
+
+  /**
+   * Muffled smoke canister pop & billowing pale grey-white puff ring on `SmokeShell` ground impact
+   * (zero damage, zero crater, zero fireball!).
+   */
+  public spawnSmokeShellImpact(x: number, y: number, z: number, radius = 7.0): void {
+    const baseY = Math.max(0.32, y) + 0.25;
+    const count = 10;
+    const colors = [0xdbe5ef, 0xc8d5e2, 0xe8eff6];
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2 + this.nextRand() * 0.4;
+      const dist = 0.4 + this.nextRand() * Math.min(2.6, radius * 0.35);
+      this.spawnSmokePuff(
+        x + Math.cos(ang) * dist,
+        baseY + this.nextRand() * 0.45,
+        z + Math.sin(ang) * dist,
+        0.75,
+        2.35,
+        1.75 + this.nextRand() * 0.4,
+        0.82,
+        colors[i % colors.length],
+        1.15 + this.nextRand() * 0.85,
+        0.95,
+        0.8,
+        Math.cos(ang) * 2.4,
+        Math.sin(ang) * 2.4
+      );
+    }
+  }
+
+  /**
+   * Syncs live simulation smoke clouds (`hudU32[19]` count, `[x, z, radius, remainingSec]` per cloud)
+   * into lush, billowing volumetric 3D cloud clusters (tactical zoom) and soft pale-grey smoke discs
+   * (strategic zoom), swelling smoothly over the first 1.5s and dissipating smoothly over the final 3.5s.
+   */
+  public syncSmokeClouds(
+    smokeClouds: Float32Array,
+    cloudCount: number,
+    dt: number,
+    iconBlend: number,
+    sampleHeight: (x: number, z: number) => number,
+    isExplored: (x: number, z: number) => boolean
+  ): void {
+    this.smokeCloudAnimTime += dt;
+    const clampedCount = Math.max(0, Math.min(MAX_SMOKE_CLOUDS, cloudCount | 0));
+    const world3dOpacity = 1.0 - iconBlend;
+    const show3D = world3dOpacity > 0.01;
+    const showStrat = iconBlend > 0.01;
+
+    if (clampedCount === 0) {
+      this.smokeCloudPuffMesh.visible = false;
+      this.smokeCloudPuffGeo.instanceCount = 0;
+      this.smokeCloudBaseMesh.visible = false;
+      this.smokeCloudBaseGeo.instanceCount = 0;
+      this.smokeCloudStratMesh.visible = false;
+      this.smokeCloudStratGeo.instanceCount = 0;
+      return;
+    }
+
+    let nPuffs = 0;
+    let nDiscs = 0;
+    const tAnim = this.smokeCloudAnimTime;
+
+    for (let i = 0; i < clampedCount; i++) {
+      const off = i * SMOKE_CLOUD_STRIDE_WORDS;
+      const cx = smokeClouds[off + SmokeCloudWord.PosX];
+      const cz = smokeClouds[off + SmokeCloudWord.PosZ];
+      const radius = smokeClouds[off + SmokeCloudWord.Radius];
+      const remaining = smokeClouds[off + SmokeCloudWord.RemainingSec];
+      if (!(radius > 0.25) || !(remaining > 0.0)) continue;
+      if (!isExplored(cx, cz)) continue;
+
+      const elapsed = Math.max(0, SMOKE_CLOUD_DURATION_SEC - remaining);
+      const rawIn = Math.min(1.0, elapsed / 1.5);
+      const swellIn = rawIn * rawIn * (3.0 - 2.0 * rawIn);
+      const rawOut = Math.min(1.0, Math.max(0.0, remaining / 3.5));
+      const fadeOut = rawOut * rawOut * (3.0 - 2.0 * rawOut);
+      const envelope = swellIn * fadeOut;
+      if (envelope <= 0.005) continue;
+
+      const gy = Math.max(0.32, sampleHeight(cx, cz));
+      const effRadius = radius * (0.38 + 0.62 * swellIn);
+      const seed = cx * 0.37 + cz * 0.61;
+
+      // Grounded base disc & strategic zoom overlay disc share exact footprint buffers
+      const d4 = nDiscs * 4;
+      this.smokeCloudDiscPosRad[d4] = cx;
+      this.smokeCloudDiscPosRad[d4 + 1] = gy + 0.16;
+      this.smokeCloudDiscPosRad[d4 + 2] = cz;
+      this.smokeCloudDiscPosRad[d4 + 3] = effRadius;
+      this.smokeCloudDiscAlpha[nDiscs] = envelope;
+      nDiscs++;
+
+      if (!show3D) continue;
+
+      const pushPuff = (
+        px: number,
+        py: number,
+        pz: number,
+        prad: number,
+        alpha: number,
+        yStretch: number,
+        shade: number
+      ) => {
+        if (nPuffs >= MAX_SMOKE_CLOUD_PUFFS) return;
+        const p4 = nPuffs * 4;
+        const p3 = nPuffs * 3;
+        this.smokeCloudPuffPosRad[p4] = px;
+        this.smokeCloudPuffPosRad[p4 + 1] = py;
+        this.smokeCloudPuffPosRad[p4 + 2] = pz;
+        this.smokeCloudPuffPosRad[p4 + 3] = prad;
+        this.smokeCloudPuffStyle[p3] = alpha;
+        this.smokeCloudPuffStyle[p3 + 1] = yStretch;
+        this.smokeCloudPuffStyle[p3 + 2] = shade;
+        nPuffs++;
+      };
+
+      // 1. Dense billowing central dome (rises ~5-6.5 units high at full swell)
+      const coreBob = Math.sin(tAnim * 0.85 + seed) * 0.25;
+      pushPuff(
+        cx,
+        gy + (2.3 + coreBob) * (0.45 + 0.55 * swellIn),
+        cz,
+        effRadius * 0.54,
+        envelope * 0.92,
+        0.78,
+        0.95
+      );
+
+      // 2. Inner ring of 6 elevated churning cloud lobes (4.5-6.8 units tall crest)
+      for (let k = 0; k < 6; k++) {
+        const ang = (k / 6) * Math.PI * 2 + seed * 0.7 + Math.sin(tAnim * 0.35 + k) * 0.14;
+        const ringR = effRadius * (0.36 + 0.08 * Math.sin(seed + k * 2.1));
+        const px = cx + Math.cos(ang) * ringR;
+        const pz = cz + Math.sin(ang) * ringR;
+        const pgy = Math.max(0.32, sampleHeight(px, pz));
+        const bob = Math.sin(tAnim * 1.05 + seed + k * 1.3) * 0.32;
+        const h = (2.6 + (k & 1) * 1.15 + bob) * (0.42 + 0.58 * swellIn);
+        const prad = effRadius * (0.37 + 0.05 * Math.cos(tAnim * 0.9 + k * 1.7));
+        pushPuff(px, pgy + h, pz, prad, envelope * 0.84, 0.72, 0.6 + (k % 3) * 0.2);
+      }
+
+      // 3. Outer ring of 7 perimeter billowing lobes covering the exact `radius = 7.0` footprint
+      for (let k = 0; k < 7; k++) {
+        const ang = (k / 7) * Math.PI * 2 + seed * 1.3 + 0.45 - Math.cos(tAnim * 0.3 + k) * 0.11;
+        const ringR = effRadius * 0.68;
+        const px = cx + Math.cos(ang) * ringR;
+        const pz = cz + Math.sin(ang) * ringR;
+        const pgy = Math.max(0.32, sampleHeight(px, pz));
+        const bob = Math.cos(tAnim * 0.95 + seed * 1.4 + k * 1.1) * 0.24;
+        const h = (1.55 + (k % 2) * 0.75 + bob) * (0.45 + 0.55 * swellIn);
+        const prad = effRadius * (0.33 + 0.04 * Math.sin(tAnim * 0.8 + k * 2.3));
+        pushPuff(px, pgy + h, pz, prad, envelope * 0.74, 0.64, 0.35 + (k % 3) * 0.22);
+      }
+    }
+
+    this.smokeCloudPuffMat.uniforms.uWorldOpacity.value = world3dOpacity;
+    this.smokeCloudPuffMesh.visible = show3D && nPuffs > 0;
+    this.smokeCloudPuffGeo.instanceCount = nPuffs;
+    if (show3D && nPuffs > 0) {
+      this.smokeCloudPuffPosRadAttr.clearUpdateRanges();
+      this.smokeCloudPuffPosRadAttr.addUpdateRange(0, nPuffs * 4);
+      this.smokeCloudPuffPosRadAttr.needsUpdate = true;
+      this.smokeCloudPuffStyleAttr.clearUpdateRanges();
+      this.smokeCloudPuffStyleAttr.addUpdateRange(0, nPuffs * 3);
+      this.smokeCloudPuffStyleAttr.needsUpdate = true;
+    }
+
+    this.smokeCloudBaseMat.uniforms.uOpacity.value = world3dOpacity;
+    this.smokeCloudBaseMesh.visible = show3D && nDiscs > 0;
+    this.smokeCloudBaseGeo.instanceCount = nDiscs;
+
+    this.smokeCloudStratMat.uniforms.uOpacity.value = iconBlend;
+    this.smokeCloudStratMesh.visible = showStrat && nDiscs > 0;
+    this.smokeCloudStratGeo.instanceCount = nDiscs;
+
+    if (nDiscs > 0) {
+      this.smokeCloudDiscPosRadAttr.clearUpdateRanges();
+      this.smokeCloudDiscPosRadAttr.addUpdateRange(0, nDiscs * 4);
+      this.smokeCloudDiscPosRadAttr.needsUpdate = true;
+      this.smokeCloudDiscAlphaAttr.clearUpdateRanges();
+      this.smokeCloudDiscAlphaAttr.addUpdateRange(0, nDiscs);
+      this.smokeCloudDiscAlphaAttr.needsUpdate = true;
     }
   }
 
@@ -2119,7 +2445,9 @@ export class VfxLayer {
     sampleHeight: (x: number, z: number) => number,
     buildGhost: BuildGhostState,
     rallyLine: RallyLineState,
-    artilleryTarget?: ArtilleryTargetState
+    artilleryTarget?: ArtilleryTargetState,
+    iconBlend = 0,
+    onDistantThump?: (x: number, z: number, isSmoke: boolean) => void
   ): void {
     // 0. Flush deferred partial GPU buffer updates for persistent decals (craters, rubble, tread tracks)
     if (this.craterDirtyMax >= this.craterDirtyMin) {
@@ -2257,7 +2585,7 @@ export class VfxLayer {
       s.y += s.vy * dt;
       s.z += s.vz * dt;
       if (dt > 0) {
-        s.vy *= 0.96;
+        s.vy *= Math.pow(s.drag, dt * 60.0);
       }
       const sc = s.startScale + (s.endScale - s.startScale) * t;
       const fade = 1.0 - t * 0.72;
@@ -2509,7 +2837,13 @@ export class VfxLayer {
       }
     }
 
-    // 4b. Step Artillery Signal Flares (canister + incandescent core + upward light column + crimson smoke plume + exact scatterRadius danger ring & inner target cross/ring)
+    // 4b. Step Subtler Artillery & Smoke Warning Markers (tall rising colored signal smoke plume + crisp ground crosshairs ONLY + pause-aware distant battery thumps)
+    const world3dOpacity = 1.0 - iconBlend;
+    this.artyFlareCanisterMat.opacity = 0.9 * world3dOpacity;
+    this.artyFlareRingMat.opacity = 0.86 * world3dOpacity;
+    this.artyFlareCrossMat.opacity = 0.9 * world3dOpacity;
+    const showGroundFlare3D = world3dOpacity > 0.02;
+
     let nFlares = 0;
     for (let i = 0; i < MAX_ARTILLERY_FLARES; i++) {
       const fl = this.artilleryFlares[i];
@@ -2519,111 +2853,94 @@ export class VfxLayer {
         fl.active = false;
         continue;
       }
-      const t = fl.age / fl.maxAge;
-      const pulse = 0.7 + 0.3 * Math.sin(fl.age * 11.0);
-      const fadeOut = t > 0.88 ? Math.max(0.08, 1.0 - (t - 0.88) / 0.12) : 1.0;
 
-      const fy = Math.max(0.35, sampleHeight(fl.x, fl.z));
-      // Continuous rising crimson-orange signal smoke plume + incandescent sparks while unpaused
+      // Pause-aware distant howitzer/mortar battery firing thumps (only advances while dt > 0!)
       if (dt > 0) {
-        fl.smokeAccum += dt;
-        while (fl.smokeAccum >= 0.085) {
-          fl.smokeAccum -= 0.085;
-          const smokeCol = this.nextRand() > 0.45 ? 0xff4d22 : 0xff6b2b;
-          this.spawnSmokePuff(
-            fl.x + (this.nextRand() - 0.5) * 0.35,
-            fy + 0.65,
-            fl.z + (this.nextRand() - 0.5) * 0.35,
-            0.52,
-            2.15,
-            1.85,
-            0.52,
-            smokeCol
-          );
-          this.spawnWeldSpark(fl.x, fy + 0.48, fl.z);
+        while (
+          fl.thumpsFired < fl.thumpCount &&
+          fl.age >= fl.thumpStartSec + fl.thumpsFired * fl.thumpIntervalSec
+        ) {
+          fl.thumpsFired++;
+          onDistantThump?.(fl.x, fl.z, fl.isSmoke);
         }
       }
 
-      const zoomScale = Math.max(1.0, frustumHalfH * 0.028);
+      const t = fl.age / fl.maxAge;
+      const fadeOut = t > 0.88 ? Math.max(0.08, 1.0 - (t - 0.88) / 0.12) : 1.0;
 
-      // Signal flare canister at (pos_x, ground_y + 0.35, pos_z)
-      this.pos3.set(fl.x, fy + 0.35, fl.z);
-      this.quat.setFromAxisAngle(this.zAxis, 0.22);
-      this.scale3.set(zoomScale, zoomScale, zoomScale);
+      const fy = Math.max(0.35, sampleHeight(fl.x, fl.z));
+      // Continuous colored signal smoke plume growing steadily from ground to ~14-16 units tall over 5 seconds
+      if (dt > 0 && fl.age < fl.maxAge - 0.5) {
+        fl.smokeAccum += dt;
+        while (fl.smokeAccum >= 0.11) {
+          fl.smokeAccum -= 0.11;
+          const r = this.nextRand();
+          const smokeCol = fl.isSmoke
+            ? r > 0.5
+              ? 0xcbdbe8
+              : 0xdce8f2
+            : r > 0.5
+              ? 0xd9381e
+              : 0xe84f24;
+          this.spawnSmokePuff(
+            fl.x + (this.nextRand() - 0.5) * 0.28,
+            fy + 0.18,
+            fl.z + (this.nextRand() - 0.5) * 0.28,
+            0.34,
+            1.58,
+            5.2,
+            fl.isSmoke ? 0.82 : 0.58,
+            smokeCol,
+            3.05 + this.nextRand() * 0.5,
+            0.996,
+            0.34,
+            0.24,
+            0.14
+          );
+        }
+      }
+
+      if (!showGroundFlare3D) continue;
+
+      const markerHex = fl.isSmoke ? 0x9be2ff : 0xff5a2a;
+      const canisterHex = fl.isSmoke ? 0x9fb5c8 : 0xc93a1e;
+
+      // Grounded subtle signal smoke canister at center
+      this.pos3.set(fl.x, fy + 0.24, fl.z);
+      this.quat.setFromAxisAngle(this.zAxis, 0.25);
+      this.scale3.set(1, 1, 1);
       this.m4.compose(this.pos3, this.quat, this.scale3);
       this.artyFlareCanisterMesh.setMatrixAt(nFlares, this.m4);
-      this.colorScratch.setHex(0xe63918).multiplyScalar(fadeOut);
+      this.colorScratch.setHex(canisterHex).multiplyScalar(fadeOut);
       this.artyFlareCanisterMesh.setColorAt(nFlares, this.colorScratch);
 
-      // Bright incandescent glowing flare core
-      const coreScale = (1.0 + 0.38 * pulse) * zoomScale;
-      this.pos3.set(fl.x, fy + 0.62, fl.z);
-      this.quat.setFromAxisAngle(this.upAxis, fl.age * 3.6);
-      this.scale3.set(coreScale, coreScale, coreScale);
-      this.m4.compose(this.pos3, this.quat, this.scale3);
-      this.artyFlareCoreMesh.setMatrixAt(nFlares, this.m4);
-      this.colorScratch.setHex(pulse > 0.82 ? 0xfff3bf : 0xff5a1f).multiplyScalar(fadeOut);
-      this.artyFlareCoreMesh.setColorAt(nFlares, this.colorScratch);
-
-      // Soft upward red-orange signal light column
-      const beamScaleXZ = zoomScale * (0.92 + 0.24 * pulse);
-      this.pos3.set(fl.x, fy + 0.35, fl.z);
+      // Crisp ground crosshairs at target center (NO giant oscillating danger ring or vertical light cone!)
       this.quat.identity();
-      this.scale3.set(beamScaleXZ, 1.0 + 0.25 * Math.sin(fl.age * 5.0), beamScaleXZ);
-      this.m4.compose(this.pos3, this.quat, this.scale3);
-      this.artyFlareBeamMesh.setMatrixAt(nFlares, this.m4);
-      this.colorScratch.setHex(0xff551f).multiplyScalar(fadeOut * (0.72 + 0.28 * pulse));
-      this.artyFlareBeamMesh.setColorAt(nFlares, this.colorScratch);
-
-      const zoneHex = fl.isVisible ? 0xff4522 : 0xff8c24;
-      const ringPulse = 0.992 + 0.008 * Math.sin(fl.age * 8.0);
-      const rScaled = fl.radius * ringPulse;
-
-      // Subtle translucent danger-zone fill disc at exact scatterRadius
-      this.pos3.set(fl.x, fy + 0.42, fl.z);
-      this.scale3.set(rScaled, 1, rScaled);
-      this.m4.compose(this.pos3, this.quat, this.scale3);
-      this.artyFlareDiscMesh.setMatrixAt(nFlares, this.m4);
-      this.colorScratch.setHex(zoneHex).multiplyScalar(fadeOut * (0.65 + 0.35 * pulse));
-      this.artyFlareDiscMesh.setColorAt(nFlares, this.colorScratch);
-
-      // Clean, crisp, pulsing danger-zone perimeter ring at exact scatterRadius
-      this.pos3.set(fl.x, fy + 0.48, fl.z);
-      this.scale3.set(rScaled, 1, rScaled);
-      this.m4.compose(this.pos3, this.quat, this.scale3);
-      this.artyFlareRingMesh.setMatrixAt(nFlares, this.m4);
-      this.colorScratch.setHex(zoneHex).multiplyScalar(fadeOut * (0.78 + 0.22 * pulse));
-      this.artyFlareRingMesh.setColorAt(nFlares, this.colorScratch);
-
-      // Crisp inner target ring & target cross (+) around the flare
-      const innerR = Math.max(1.5, Math.min(2.4, fl.radius * 0.22));
-      this.pos3.set(fl.x, fy + 0.5, fl.z);
+      const innerR = 1.65;
+      this.pos3.set(fl.x, fy + 0.32, fl.z);
       this.scale3.set(innerR, 1, innerR);
       this.m4.compose(this.pos3, this.quat, this.scale3);
       this.artyFlareInnerRingMesh.setMatrixAt(nFlares, this.m4);
-      this.colorScratch.setHex(0xffd166).multiplyScalar(fadeOut * (0.8 + 0.2 * pulse));
+      this.colorScratch.setHex(markerHex).multiplyScalar(fadeOut);
       this.artyFlareInnerRingMesh.setColorAt(nFlares, this.colorScratch);
 
-      const crossR = innerR * 1.25;
-      this.pos3.set(fl.x, fy + 0.51, fl.z);
+      const crossR = 2.45;
+      this.pos3.set(fl.x, fy + 0.34, fl.z);
       this.scale3.set(crossR, 1, crossR);
       this.m4.compose(this.pos3, this.quat, this.scale3);
       this.artyFlareCrossMesh.setMatrixAt(nFlares, this.m4);
-      this.colorScratch.setHex(0xffd166).multiplyScalar(fadeOut * (0.82 + 0.18 * pulse));
+      this.colorScratch.setHex(markerHex).multiplyScalar(fadeOut);
       this.artyFlareCrossMesh.setColorAt(nFlares, this.colorScratch);
 
       nFlares++;
     }
     const flareMeshes = [
       this.artyFlareCanisterMesh,
-      this.artyFlareCoreMesh,
-      this.artyFlareBeamMesh,
-      this.artyFlareDiscMesh,
-      this.artyFlareRingMesh,
       this.artyFlareInnerRingMesh,
       this.artyFlareCrossMesh,
     ];
     for (const mesh of flareMeshes) {
+      mesh.visible = showGroundFlare3D && nFlares > 0;
       mesh.count = nFlares;
       if (nFlares > 0) {
         mesh.instanceMatrix.clearUpdateRanges();
@@ -2637,16 +2954,33 @@ export class VfxLayer {
       }
     }
 
-    // 4c. FoW-Aware Artillery Targeting Reticle
+    // 4c. FoW-Aware Artillery & Smoke Targeting Reticle
     if (artilleryTarget && artilleryTarget.active) {
       this.artyReticleGroup.visible = true;
       const cx = artilleryTarget.x;
       const cz = artilleryTarget.z;
       const fow = artilleryTarget.fowState;
+      const isSmokeMode = artilleryTarget.mode === 'smoke';
       const isVisible = fow === FowState.Visible;
       const isShroud = fow === FowState.Shroud;
-      const radius = isShroud ? ARTILLERY_SHROUD_RADIUS : ARTILLERY_VISIBLE_RADIUS;
-      const colorHex = isVisible ? 0xffc83d : isShroud ? 0xff8c24 : 0xff4444;
+      const radius = isShroud
+        ? isSmokeMode
+          ? SMOKE_SHROUD_RADIUS
+          : ARTILLERY_SHROUD_RADIUS
+        : isSmokeMode
+          ? SMOKE_VISIBLE_RADIUS
+          : ARTILLERY_VISIBLE_RADIUS;
+      const colorHex = isSmokeMode
+        ? isVisible
+          ? 0x9be2ff
+          : isShroud
+            ? 0x7cb3d9
+            : 0xff4444
+        : isVisible
+          ? 0xffc83d
+          : isShroud
+            ? 0xff8c24
+            : 0xff4444;
 
       this.artyReticleLineMat.color.setHex(colorHex);
       this.artyReticleDiscMat.color.setHex(colorHex);
@@ -2713,12 +3047,17 @@ export class VfxLayer {
       attr.addUpdateRange(0, v * 3);
       attr.needsUpdate = true;
 
-      if (this.artyReticleLastLabelState !== fow) {
-        this.artyReticleLastLabelState = fow;
+      const labelStateKey = (isSmokeMode ? 16 : 0) | fow;
+      if (this.artyReticleLastLabelState !== labelStateKey) {
+        this.artyReticleLastLabelState = labelStateKey;
         this.artyReticleLabelMat.map = isVisible
-          ? this.artyLabelTexVisible
+          ? isSmokeMode
+            ? this.smokeLabelTexVisible
+            : this.artyLabelTexVisible
           : isShroud
-            ? this.artyLabelTexShroud
+            ? isSmokeMode
+              ? this.smokeLabelTexShroud
+              : this.artyLabelTexShroud
             : this.artyLabelTexBlocked;
         this.artyReticleLabelMat.needsUpdate = true;
       }

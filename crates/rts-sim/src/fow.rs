@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 use crate::soa::{BuildingStore, ScrapStore, UnitStore};
 use crate::terrain::TerrainGrid;
 use crate::types::{
-    BuildingKind, FowState, TerrainCell, UnitKind, BLDG_FLAG_ALIVE, MAX_TEAMS, NEUTRAL_ID,
-    SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED,
-    UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
+    BuildingKind, FowState, SmokeCloud, TerrainCell, UnitKind, BLDG_FLAG_ALIVE, MAX_SMOKE_CLOUDS,
+    MAX_TEAMS, NEUTRAL_ID, SCRAP_FLAG_ACTIVE, SMOKE_CLOSE_VISION_RADIUS, UNIT_FLAG_ALIVE,
+    UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED, UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
 };
 
 /// FoW grid cell shift (`1 << 1` = 2 world tiles per FoW cell -> `128x128` per team).
@@ -59,12 +59,25 @@ impl FowSystem {
         (fx, fz)
     }
 
-    /// Recomputes live vision and updates explored shroud across all teams in parallel.
+    /// Recomputes live vision and updates explored shroud across all teams in parallel (no smoke).
     pub fn update(
         &mut self,
         terrain: &TerrainGrid,
         units: &UnitStore,
         buildings: &BuildingStore,
+    ) {
+        self.update_with_smoke(terrain, units, buildings, &[]);
+    }
+
+    /// Recomputes live vision and updates explored shroud across all teams in parallel,
+    /// applying smoke cloud sight-line blocking and close-range-only vision when `smoke_clouds`
+    /// contains active clouds (`remaining_sec > 0.0`). Zero overhead when `smoke_clouds` is empty.
+    pub fn update_with_smoke(
+        &mut self,
+        terrain: &TerrainGrid,
+        units: &UnitStore,
+        buildings: &BuildingStore,
+        smoke_clouds: &[SmokeCloud],
     ) {
         if self.omniscient_override {
             for grid in &mut self.teams {
@@ -119,6 +132,17 @@ impl FowSystem {
             });
         }
 
+        // Compact stack-friendly active smoke cloud circles `(cx, cz, r, r_sq)` once per tick.
+        let mut active_smoke = [(0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32); MAX_SMOKE_CLOUDS];
+        let mut active_smoke_len = 0usize;
+        for c in smoke_clouds {
+            if c.remaining_sec > 0.0 && active_smoke_len < MAX_SMOKE_CLOUDS {
+                active_smoke[active_smoke_len] = (c.x, c.z, c.radius, c.radius * c.radius);
+                active_smoke_len += 1;
+            }
+        }
+        let smoke_slice = &active_smoke[..active_smoke_len];
+
         let fow_w = self.fow_w;
         let fow_h = self.fow_h;
 
@@ -128,14 +152,14 @@ impl FowSystem {
                 .par_iter_mut()
                 .zip(emitters.par_iter())
                 .for_each(|(grid, team_emitters)| {
-                    stamp_team_vision(grid, fow_w, fow_h, terrain, team_emitters);
+                    stamp_team_vision(grid, fow_w, fow_h, terrain, team_emitters, smoke_slice);
                 });
         }
 
         #[cfg(not(feature = "parallel"))]
         {
             for (grid, team_emitters) in self.teams.iter_mut().zip(emitters.iter()) {
-                stamp_team_vision(grid, fow_w, fow_h, terrain, team_emitters);
+                stamp_team_vision(grid, fow_w, fow_h, terrain, team_emitters, smoke_slice);
             }
         }
     }
@@ -254,6 +278,7 @@ fn stamp_team_vision(
     fow_h: usize,
     terrain: &TerrainGrid,
     emitters: &[VisionEmitter],
+    active_smoke: &[(f32, f32, f32, f32)],
 ) {
     // Downgrade previous live vision (`2`) to explored shroud (`1`); keep `0` unexplored.
     for cell in grid.iter_mut() {
@@ -264,7 +289,56 @@ fn stamp_team_vision(
 
     let cell_scale = (1u32 << FOW_SHIFT) as f32;
 
+    // Zero-overhead fast path when no smoke clouds exist on the battlefield.
+    if active_smoke.is_empty() {
+        for e in emitters {
+            stamp_emitter_unblocked(grid, fow_w, fow_h, terrain, e, e.radius, cell_scale);
+        }
+        return;
+    }
+
+    let close_r = SMOKE_CLOSE_VISION_RADIUS;
+    let close_r_sq = close_r * close_r;
+    let mut near_smoke = [(0.0_f32, 0.0_f32, 0.0_f32); MAX_SMOKE_CLOUDS];
+
     for e in emitters {
+        let mut near_count = 0usize;
+        let mut obs_in_smoke = false;
+
+        // Fast circle-circle overlap reject against active smoke clouds.
+        for &(cx, cz, cr, cr_sq) in active_smoke {
+            let sdx = cx - e.x;
+            let sdz = cz - e.z;
+            let sum_r = e.radius + cr;
+            if sdx.abs() > sum_r || sdz.abs() > sum_r {
+                continue;
+            }
+            let d_sq = sdx * sdx + sdz * sdz;
+            if d_sq <= sum_r * sum_r {
+                if d_sq <= cr_sq {
+                    obs_in_smoke = true;
+                    break;
+                }
+                near_smoke[near_count] = (cx, cz, cr_sq);
+                near_count += 1;
+            }
+        }
+
+        if obs_in_smoke {
+            // Observer INSIDE smoke: effective vision strictly clamped to SMOKE_CLOSE_VISION_RADIUS (3.5 tiles).
+            let eff_r = e.radius.min(close_r);
+            stamp_emitter_unblocked(grid, fow_w, fow_h, terrain, e, eff_r, cell_scale);
+            continue;
+        }
+
+        if near_count == 0 {
+            // Observer's vision circle does not overlap any smoke cloud -> untouched fast path.
+            stamp_emitter_unblocked(grid, fow_w, fow_h, terrain, e, e.radius, cell_scale);
+            continue;
+        }
+
+        // Observer OUTSIDE all smoke clouds with >= 1 smoke cloud overlapping its vision circle:
+        // block any tile inside smoke (> 3.5 tiles away) or whose 2D sight-line segment intersects a smoke cloud.
         let r_cells = (e.radius / cell_scale).ceil() as i32;
         let r_sq = e.radius * e.radius;
         let ecx = (e.x / cell_scale).floor() as i32;
@@ -274,6 +348,7 @@ fn stamp_team_vision(
         let max_z = (ecz + r_cells).min(fow_h as i32 - 1);
         let min_x = (ecx - r_cells).max(0);
         let max_x = (ecx + r_cells).min(fow_w as i32 - 1);
+        let local_smoke = &near_smoke[..near_count];
 
         for fz in min_z..=max_z {
             let wz = (fz as f32 + 0.5) * cell_scale;
@@ -295,6 +370,11 @@ fn stamp_team_vision(
                 if dist_sq > r_sq {
                     continue;
                 }
+                if dist_sq > close_r_sq
+                    && is_sightline_blocked_by_smoke(e.x, e.z, dx, dz, dist_sq, local_smoke)
+                {
+                    continue;
+                }
                 // Elevation LOS check for ground units across cliffs
                 if !e.is_air && dist_sq > 16.0 && is_blocked_by_cliff(terrain, e.x, e.z, e.y, wx, wz)
                 {
@@ -304,6 +384,86 @@ fn stamp_team_vision(
             }
         }
     }
+}
+
+#[inline]
+fn stamp_emitter_unblocked(
+    grid: &mut [u8],
+    fow_w: usize,
+    fow_h: usize,
+    terrain: &TerrainGrid,
+    e: &VisionEmitter,
+    radius: f32,
+    cell_scale: f32,
+) {
+    let r_cells = (radius / cell_scale).ceil() as i32;
+    let r_sq = radius * radius;
+    let ecx = (e.x / cell_scale).floor() as i32;
+    let ecz = (e.z / cell_scale).floor() as i32;
+
+    let min_z = (ecz - r_cells).max(0);
+    let max_z = (ecz + r_cells).min(fow_h as i32 - 1);
+    let min_x = (ecx - r_cells).max(0);
+    let max_x = (ecx + r_cells).min(fow_w as i32 - 1);
+
+    for fz in min_z..=max_z {
+        let wz = (fz as f32 + 0.5) * cell_scale;
+        let dz = wz - e.z;
+        let dz_sq = dz * dz;
+        if dz_sq > r_sq {
+            continue;
+        }
+        let row = (fz as usize) * fow_w;
+
+        for fx in min_x..=max_x {
+            let idx = row + (fx as usize);
+            if grid[idx] == FowState::Visible as u8 {
+                continue;
+            }
+            let wx = (fx as f32 + 0.5) * cell_scale;
+            let dx = wx - e.x;
+            let dist_sq = dx * dx + dz_sq;
+            if dist_sq > r_sq {
+                continue;
+            }
+            // Elevation LOS check for ground units across cliffs
+            if !e.is_air && dist_sq > 16.0 && is_blocked_by_cliff(terrain, e.x, e.z, e.y, wx, wz) {
+                continue;
+            }
+            grid[idx] = FowState::Visible as u8;
+        }
+    }
+}
+
+/// Exact 2D segment-vs-circle intersection check for an observer OUTSIDE all `smoke_circles`
+/// `(cx, cz, cr_sq)` looking along `(dx, dz)` with squared length `dist_sq > 0`.
+/// Returns `true` both when the endpoint `(ox + dx, oz + dz)` lies inside a smoke cloud
+/// (`t = 1`) and when the sight-line segment passes through a smoke cloud (`t in (0, 1)`).
+#[inline]
+fn is_sightline_blocked_by_smoke(
+    ox: f32,
+    oz: f32,
+    dx: f32,
+    dz: f32,
+    dist_sq: f32,
+    smoke_circles: &[(f32, f32, f32)],
+) -> bool {
+    let inv_len_sq = 1.0 / dist_sq;
+    for &(cx, cz, cr_sq) in smoke_circles {
+        let oc_x = cx - ox;
+        let oc_z = cz - oz;
+        let proj = oc_x * dx + oc_z * dz;
+        if proj <= 0.0 {
+            continue;
+        }
+        let t = (proj * inv_len_sq).min(1.0);
+        let cdx = dx * t - oc_x;
+        let cdz = dz * t - oc_z;
+        if cdx * cdx + cdz * cdz <= cr_sq {
+            return true;
+        }
+    }
+    false
 }
 
 #[inline]

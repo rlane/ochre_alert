@@ -30,7 +30,7 @@ export const enum ClientOpcode {
   LobbyJson = 0x0b,
 }
 
-// NetCommand Sub-Opcodes inside 0x03 PlayerCommand (0x01..0x17)
+// NetCommand Sub-Opcodes inside 0x03 PlayerCommand (0x01..0x18)
 export const enum NetCommandOpcode {
   Move = 0x01,
   FormationMove = 0x02,
@@ -55,6 +55,7 @@ export const enum NetCommandOpcode {
   RepairAtBuilding = 0x15,
   EjectDocked = 0x16,
   ArtilleryCall = 0x17,
+  SmokeCall = 0x18,
 }
 
 // Server -> Client Opcodes (0x81..0x8F)
@@ -701,6 +702,8 @@ export interface NetArtilleryFlareEvent {
   z: number;
   scatterRadius: number;
   isVisible: boolean;
+  /** `0` = Artillery Barrage, `1` = Smoke Barrage */
+  strikeKind: number;
 }
 
 export interface NetTeamPingEvent {

@@ -23,6 +23,7 @@ export const enum IconIndex {
   Scrap = 10, // (2,2)
   SelectionBracket = 11, // (3,2)
   OilDerrick = 12, // (0,3)
+  ArtilleryCrosshair = 13, // (1,3)
 }
 
 export function createTacticalIconAtlas(): THREE.CanvasTexture {
@@ -308,6 +309,50 @@ export function createTacticalIconAtlas(): THREE.CanvasTexture {
     // Crisp specular droplet glint
     ctx.beginPath();
     ctx.arc(cx - r * 0.16, cy + r * 0.18, r * 0.13, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+  });
+
+  // 13: Artillery / Smoke Strategic Target Crosshairs (crisp high-contrast ring + protruding arms + center pip)
+  drawCell(IconIndex.ArtilleryCrosshair, (cx, cy, r) => {
+    const ringR = r * 0.72;
+    const armIn = r * 0.36;
+    const armOut = r * 1.12;
+
+    const strokePaths = () => {
+      ctx.beginPath();
+      ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(cx - armOut, cy);
+      ctx.lineTo(cx - armIn, cy);
+      ctx.moveTo(cx + armIn, cy);
+      ctx.lineTo(cx + armOut, cy);
+      ctx.moveTo(cx, cy - armOut);
+      ctx.lineTo(cx, cy - armIn);
+      ctx.moveTo(cx, cy + armIn);
+      ctx.lineTo(cx, cy + armOut);
+      ctx.stroke();
+    };
+
+    // Bold dark outline for instant readability over bright grass/roads/snow
+    ctx.strokeStyle = '#090d14';
+    ctx.lineWidth = 17;
+    strokePaths();
+
+    // Crisp white tactical crosshairs (tinted orange-red for Artillery or cyan-white for Smoke)
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 8.5;
+    strokePaths();
+
+    // Central target pip
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.17, 0, Math.PI * 2);
+    ctx.fillStyle = '#090d14';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.1, 0, Math.PI * 2);
     ctx.fillStyle = '#ffffff';
     ctx.fill();
   });

@@ -35,6 +35,7 @@ export interface InputCallbacks {
   onTeamDrawStroke?: (coords: number[]) => void;
   onOrderRipple?: (x: number, z: number, attack: boolean) => void;
   onArtilleryCalled?: (x: number, z: number, isVisible: boolean) => void;
+  onSmokeCalled?: (x: number, z: number, isVisible: boolean) => void;
   onToast?: (message: string, level?: ToastLevel) => void;
   onTogglePause?: () => void;
   onToggleHelp?: () => void;
@@ -113,6 +114,7 @@ export class InputController {
 
   public readonly artilleryTarget: ArtilleryTargetState = {
     active: false,
+    mode: 'artillery',
     x: 0,
     z: 0,
     fowState: FowState.Unexplored,
@@ -228,14 +230,17 @@ export class InputController {
 
   public setArtilleryMode(enabled: boolean): void {
     if (!enabled) {
-      this.artilleryTarget.active = false;
-      this.canvas.style.cursor = 'crosshair';
+      if (this.artilleryTarget.mode === 'artillery') {
+        this.artilleryTarget.active = false;
+        this.canvas.style.cursor = 'crosshair';
+      }
       return;
     }
     if (
       this.sim.localPlayerId === 255 ||
       this.sim.dataSource === 'SPECTATOR' ||
-      this.sim.dataSource === 'REPLAY'
+      this.sim.dataSource === 'REPLAY' ||
+      this.sim.telemetry.winnerTeam !== null
     ) {
       return;
     }
@@ -250,6 +255,7 @@ export class InputController {
       return;
     }
     this.cancelToolModes();
+    this.artilleryTarget.mode = 'artillery';
     this.artilleryTarget.active = true;
     this.canvas.style.cursor = 'crosshair';
     const rect = this.canvas.getBoundingClientRect();
@@ -265,7 +271,57 @@ export class InputController {
   }
 
   public toggleArtilleryMode(): void {
-    this.setArtilleryMode(!this.artilleryTarget.active);
+    const isArtyActive =
+      this.artilleryTarget.active && this.artilleryTarget.mode === 'artillery';
+    this.setArtilleryMode(!isArtyActive);
+  }
+
+  public setSmokeMode(enabled: boolean): void {
+    if (!enabled) {
+      if (this.artilleryTarget.mode === 'smoke') {
+        this.artilleryTarget.active = false;
+        this.canvas.style.cursor = 'crosshair';
+      }
+      return;
+    }
+    if (
+      this.sim.localPlayerId === 255 ||
+      this.sim.dataSource === 'SPECTATOR' ||
+      this.sim.dataSource === 'REPLAY' ||
+      this.sim.telemetry.winnerTeam !== null
+    ) {
+      return;
+    }
+    const cd = this.sim.getSmokeCooldownSec();
+    if (cd > 0) {
+      this.callbacks.onToast?.(`Smoke recharging (${Math.ceil(cd)}s)`, 'warn');
+      return;
+    }
+    const cost = this.sim.getSmokeCost();
+    if (this.sim.getCredits() < cost) {
+      this.callbacks.onToast?.(`Insufficient credits ($${cost.toLocaleString()} required)`, 'warn');
+      return;
+    }
+    this.cancelToolModes();
+    this.artilleryTarget.mode = 'smoke';
+    this.artilleryTarget.active = true;
+    this.canvas.style.cursor = 'crosshair';
+    const rect = this.canvas.getBoundingClientRect();
+    if (this.hasMousePos) {
+      this.updateArtilleryTargetAt(this.lastMouseX, this.lastMouseY, rect);
+    } else {
+      const cx = this.isoCamera.targetX;
+      const cz = this.isoCamera.targetZ;
+      this.artilleryTarget.x = cx;
+      this.artilleryTarget.z = cz;
+      this.artilleryTarget.fowState = this.sim.getFowStateAt(cx, cz);
+    }
+  }
+
+  public toggleSmokeMode(): void {
+    const isSmokeActive =
+      this.artilleryTarget.active && this.artilleryTarget.mode === 'smoke';
+    this.setSmokeMode(!isSmokeActive);
   }
 
   private updateArtilleryTargetAt(clientX: number, clientY: number, rect: DOMRect): void {
@@ -408,11 +464,6 @@ export class InputController {
       return;
     }
 
-    if (code === 'KeyM') {
-      this.callbacks.onToggleMute?.();
-      return;
-    }
-
     if (code === 'F9') {
       e.preventDefault();
       if (e.shiftKey) {
@@ -485,6 +536,8 @@ export class InputController {
       this.startBuildPlacement(BuildingKind.Helipad);
     } else if (code === 'KeyK') {
       this.toggleArtilleryMode();
+    } else if (code === 'KeyM') {
+      this.toggleSmokeMode();
     } else if (code === 'KeyE') {
       this.cycleFriendlyEngineer();
     } else if (code === 'KeyH') {
@@ -577,31 +630,50 @@ export class InputController {
     }
 
     if (e.button === 0) {
-      // 0. Artillery Barrage target confirmation
+      // 0. Artillery / Smoke Barrage target confirmation
       if (this.artilleryTarget.active) {
         this.updateArtilleryTargetAt(e.clientX, e.clientY, rect);
         if (this.artilleryTarget.fowState === FowState.Unexplored) {
           this.callbacks.onToast?.('Cannot target unexplored territory', 'error');
           return;
         }
-        const cd = this.sim.getArtilleryCooldownSec();
-        if (cd > 0) {
-          this.callbacks.onToast?.(`Artillery recharging (${Math.ceil(cd)}s)`, 'warn');
-          this.cancelToolModes();
-          return;
-        }
-        const cost = this.sim.getArtilleryCost();
-        if (this.sim.getCredits() < cost) {
-          this.callbacks.onToast?.(`Insufficient credits ($${cost.toLocaleString()} required)`, 'warn');
-          this.cancelToolModes();
-          return;
-        }
         const tx = this.artilleryTarget.x;
         const tz = this.artilleryTarget.z;
         const isVisible = this.artilleryTarget.fowState === FowState.Visible;
-        const ok = this.sim.issueArtilleryCall(tx, tz);
-        if (ok) {
-          this.callbacks.onArtilleryCalled?.(tx, tz, isVisible);
+        if (this.artilleryTarget.mode === 'smoke') {
+          const cd = this.sim.getSmokeCooldownSec();
+          if (cd > 0) {
+            this.callbacks.onToast?.(`Smoke recharging (${Math.ceil(cd)}s)`, 'warn');
+            this.cancelToolModes();
+            return;
+          }
+          const cost = this.sim.getSmokeCost();
+          if (this.sim.getCredits() < cost) {
+            this.callbacks.onToast?.(`Insufficient credits ($${cost.toLocaleString()} required)`, 'warn');
+            this.cancelToolModes();
+            return;
+          }
+          const ok = this.sim.issueSmokeCall(tx, tz);
+          if (ok) {
+            this.callbacks.onSmokeCalled?.(tx, tz, isVisible);
+          }
+        } else {
+          const cd = this.sim.getArtilleryCooldownSec();
+          if (cd > 0) {
+            this.callbacks.onToast?.(`Artillery recharging (${Math.ceil(cd)}s)`, 'warn');
+            this.cancelToolModes();
+            return;
+          }
+          const cost = this.sim.getArtilleryCost();
+          if (this.sim.getCredits() < cost) {
+            this.callbacks.onToast?.(`Insufficient credits ($${cost.toLocaleString()} required)`, 'warn');
+            this.cancelToolModes();
+            return;
+          }
+          const ok = this.sim.issueArtilleryCall(tx, tz);
+          if (ok) {
+            this.callbacks.onArtilleryCalled?.(tx, tz, isVisible);
+          }
         }
         this.cancelToolModes();
         return;
@@ -1509,11 +1581,15 @@ export class InputController {
     }
 
     if (this.artilleryTarget.active) {
+      const isSmoke = this.artilleryTarget.mode === 'smoke';
+      const cd = isSmoke ? this.sim.getSmokeCooldownSec() : this.sim.getArtilleryCooldownSec();
+      const cost = isSmoke ? this.sim.getSmokeCost() : this.sim.getArtilleryCost();
       if (
-        this.sim.getArtilleryCooldownSec() > 0 ||
-        this.sim.getCredits() < this.sim.getArtilleryCost() ||
+        cd > 0 ||
+        this.sim.getCredits() < cost ||
         this.sim.dataSource === 'SPECTATOR' ||
-        this.sim.dataSource === 'REPLAY'
+        this.sim.dataSource === 'REPLAY' ||
+        this.sim.telemetry.winnerTeam !== null
       ) {
         this.cancelToolModes();
       } else {

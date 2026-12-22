@@ -1136,7 +1136,7 @@ impl TacticalAlertFxEvent {
     }
 }
 
-/// One-shot Artillery Call warning flare FX (`FX_KIND_ARTILLERY_FLARE = 7`, 10 bytes on wire).
+/// One-shot Artillery / Smoke Barrage warning flare FX (`FX_KIND_ARTILLERY_FLARE = 7`, 10 bytes on wire).
 /// Routed to the calling team unconditionally AND any other team with `FowState::Visible` on the tile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtilleryFlareFxEvent {
@@ -1147,11 +1147,31 @@ pub struct ArtilleryFlareFxEvent {
     pub pos_z: u16,
     /// Quantized scatter radius (`radius * 4.0`, `0.25`-tile resolution, matching `netClient.ts`).
     pub scatter_radius_q4: u8,
-    /// `1` if target tile was in `FowState::Visible`, `0` if called into `FowState::Shroud`.
+    /// Packed flags byte matching `web/src/net/netClient.ts`:
+    /// - Bit 0 (`0x01`): `1` if target tile was in `FowState::Visible`, `0` if called into `FowState::Shroud`.
+    /// - Bit 1 (`0x02`): `1` if Smoke Barrage (`strikeKind = 1`), `0` if Artillery Call (`strikeKind = 0`).
     pub is_visible: u8,
 }
 
 impl ArtilleryFlareFxEvent {
+    /// Packs `was_visible` (bit 0) and `is_smoke` (bit 1) into the wire `is_visible` byte.
+    #[inline]
+    pub const fn pack_flags(was_visible: bool, is_smoke: bool) -> u8 {
+        (was_visible as u8) | ((is_smoke as u8) << 1)
+    }
+
+    /// Returns `true` if the target tile was in `FowState::Visible` (bit 0).
+    #[inline]
+    pub const fn target_was_visible(&self) -> bool {
+        (self.is_visible & 0x01) != 0
+    }
+
+    /// Returns `true` if this flare corresponds to a Smoke Barrage (`strikeKind == 1`, bit 1).
+    #[inline]
+    pub const fn is_smoke_strike(&self) -> bool {
+        ((self.is_visible >> 1) & 0x7f) == 1
+    }
+
     pub fn encode(&self, w: &mut WireWriter) {
         w.write_u8(self.team);
         w.write_u8(self.player_id);
@@ -1171,6 +1191,42 @@ impl ArtilleryFlareFxEvent {
             pos_z: r.read_u16()?,
             scatter_radius_q4: r.read_u8()?,
             is_visible: r.read_u8()?,
+        })
+    }
+}
+
+/// Active battlefield smoke cloud replicated in `DeltaSnapshot` trailing section (8 bytes on wire).
+/// Matches `web/src/net/netClient.ts` byte-for-byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuantizedSmokeCloud {
+    /// Quantized world X (`x * 64.0`).
+    pub pos_x: u16,
+    /// Quantized world Z (`z * 64.0`).
+    pub pos_z: u16,
+    /// Quantized cloud radius (`round(radius * 4.0)`, `0.25`-tile resolution).
+    pub radius_q4: u8,
+    /// Quantized remaining lifetime in deciseconds (`round(remaining_sec * 10.0)`).
+    pub remaining_ds: u16,
+    /// Reserved flags byte (`0`).
+    pub flags: u8,
+}
+
+impl QuantizedSmokeCloud {
+    pub fn encode(&self, w: &mut WireWriter) {
+        w.write_u16(self.pos_x);
+        w.write_u16(self.pos_z);
+        w.write_u8(self.radius_q4);
+        w.write_u16(self.remaining_ds);
+        w.write_u8(self.flags);
+    }
+
+    pub fn decode(r: &mut WireReader<'_>) -> Result<Self, ProtoError> {
+        Ok(Self {
+            pos_x: r.read_u16()?,
+            pos_z: r.read_u16()?,
+            radius_q4: r.read_u8()?,
+            remaining_ds: r.read_u16()?,
+            flags: r.read_u8()?,
         })
     }
 }
@@ -1279,8 +1335,13 @@ pub enum NetCommand {
     EjectDocked {
         building_id: u32,
     },
-    /// ABI v2 command `ArtilleryCall = 28` (`0x17` on wire): calls $2,000 off-map artillery strike at `(x, z)`.
+    /// ABI v2 command `ArtilleryCall = 28` (`0x17` on wire): calls $1,000 off-map artillery strike at `(x, z)`.
     ArtilleryCall {
+        x: f32,
+        z: f32,
+    },
+    /// ABI v2 command `SmokeCall = 29` (`0x18` on wire): calls $500 off-map smoke barrage at `(x, z)`.
+    SmokeCall {
         x: f32,
         z: f32,
     },
@@ -1690,6 +1751,11 @@ impl NetCommand {
                 w.write_f32(*x);
                 w.write_f32(*z);
             }
+            Self::SmokeCall { x, z } => {
+                w.write_u8(0x18);
+                w.write_f32(*x);
+                w.write_f32(*z);
+            }
         }
     }
 
@@ -1792,6 +1858,10 @@ impl NetCommand {
                 building_id: r.read_u32()?,
             }),
             0x17 => Ok(Self::ArtilleryCall {
+                x: r.read_f32()?,
+                z: r.read_f32()?,
+            }),
+            0x18 => Ok(Self::SmokeCall {
                 x: r.read_f32()?,
                 z: r.read_f32()?,
             }),
@@ -1934,12 +2004,19 @@ pub struct DeltaSnapshot {
     /// Backwards-compatible optional trailing FX: Space-jump tactical alerts (`FX_KIND_TACTICAL_ALERT = 6`).
     #[serde(default)]
     pub tactical_alerts: Vec<TacticalAlertFxEvent>,
-    /// Backwards-compatible optional trailing FX: Artillery warning flares (`FX_KIND_ARTILLERY_FLARE = 7`).
+    /// Backwards-compatible optional trailing FX: Artillery / Smoke warning flares (`FX_KIND_ARTILLERY_FLARE = 7`).
     #[serde(default)]
     pub artillery_flares: Vec<ArtilleryFlareFxEvent>,
     /// Backwards-compatible optional trailing local player live artillery cooldown (seconds).
     #[serde(default)]
     pub artillery_cooldown_sec: Option<f32>,
+    /// Backwards-compatible optional trailing local player live smoke barrage cooldown (seconds).
+    #[serde(default)]
+    pub smoke_cooldown_sec: Option<f32>,
+    /// Backwards-compatible optional trailing active smoke clouds (8 B each, FoW-filtered).
+    /// `Some(vec![])` explicitly clears client smoke clouds on expiry; `None` omits the section.
+    #[serde(default)]
+    pub smoke_clouds: Option<Vec<QuantizedSmokeCloud>>,
 }
 
 impl DeltaSnapshot {
@@ -2025,9 +2102,11 @@ impl DeltaSnapshot {
             e.encode(w);
         }
 
-        // Backwards-compatible optional trailing FX & artillery cooldown:
+        // Backwards-compatible optional trailing FX, cooldowns & active smoke clouds:
         // omitted when all trailing sections are empty (0 bytes overhead on routine ticks).
-        let has_cooldown = self.artillery_cooldown_sec.is_some();
+        let has_smoke_clouds = self.smoke_clouds.is_some();
+        let has_smoke_cooldown = self.smoke_cooldown_sec.is_some() || has_smoke_clouds;
+        let has_cooldown = self.artillery_cooldown_sec.is_some() || has_smoke_cooldown;
         let has_flares = !self.artillery_flares.is_empty() || has_cooldown;
         let has_alerts_or_popups =
             !self.credit_popups.is_empty() || !self.tactical_alerts.is_empty() || has_flares;
@@ -2052,8 +2131,18 @@ impl DeltaSnapshot {
                 e.encode(w);
             }
         }
-        if let Some(cd) = self.artillery_cooldown_sec {
-            w.write_f32(cd);
+        if has_cooldown {
+            w.write_f32(self.artillery_cooldown_sec.unwrap_or(0.0));
+        }
+        if has_smoke_cooldown {
+            w.write_f32(self.smoke_cooldown_sec.unwrap_or(0.0));
+        }
+        if let Some(ref clouds) = self.smoke_clouds {
+            let sc_len = clouds.len().min(u16::MAX as usize);
+            w.write_u16(sc_len as u16);
+            for c in &clouds[..sc_len] {
+                c.encode(w);
+            }
         }
     }
 
@@ -2172,6 +2261,26 @@ impl DeltaSnapshot {
             None
         };
 
+        let smoke_cooldown_sec = if r.remaining() >= 4 {
+            Some(r.read_f32()?)
+        } else {
+            None
+        };
+
+        let smoke_clouds = if r.remaining() >= 2 {
+            let sc_len = r.read_u16()? as usize;
+            if sc_len > 256 {
+                return Err(ProtoError::LengthLimitExceeded("smoke_clouds", sc_len, 256));
+            }
+            let mut clouds = Vec::with_capacity(sc_len);
+            for _ in 0..sc_len {
+                clouds.push(QuantizedSmokeCloud::decode(r)?);
+            }
+            Some(clouds)
+        } else {
+            None
+        };
+
         Ok(Self {
             tick,
             base_tick,
@@ -2194,6 +2303,8 @@ impl DeltaSnapshot {
             tactical_alerts,
             artillery_flares,
             artillery_cooldown_sec,
+            smoke_cooldown_sec,
+            smoke_clouds,
         })
     }
 }

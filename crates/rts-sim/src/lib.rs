@@ -24,7 +24,8 @@ pub use abi::{
     ABI_VERSION, FX_KIND_ARTILLERY_FLARE, FX_KIND_BUILDING_COLLAPSE, FX_KIND_CREDIT_POPUP,
     FX_KIND_IMPACT_EXPLOSION, FX_KIND_ORDNANCE_LAUNCH, FX_KIND_SHOT_TRACER,
     FX_KIND_TACTICAL_ALERT, FX_KIND_UNIT_DEATH, HUD_ARTILLERY_COOLDOWN_SEC, HUD_ARTILLERY_COST,
-    PLAYER_HUD_WORDS,
+    HUD_SMOKE_CLOUD_COUNT, HUD_SMOKE_COOLDOWN_SEC, MAX_SMOKE_CLOUDS, PLAYER_HUD_WORDS,
+    SMOKE_CLOUD_STRIDE_WORDS, SMOKE_POS_X, SMOKE_POS_Z, SMOKE_RADIUS, SMOKE_REMAINING_SEC,
 };
 pub use checkpoint::{WorldCheckpoint, CHECKPOINT_MAGIC, CHECKPOINT_VERSION};
 pub use fow::FowSystem;
@@ -46,34 +47,36 @@ pub use terrain::{
     SpawnRegion, TerrainGrid, BUILDING_FOREST_CLEARANCE_TILES, SAME_TEAM_BUILDING_KEEPOUT_TILES,
 };
 pub use types::{
-    engineer_building_repair_mult, oil_derrick_income_per_player, ArtilleryFlareEvent,
-    BuildingKind, CreditPopupEvent, FireBallisticEvent, FowState, ImpactEvent, MapBiome,
-    MatchConfig, MatchStatus, MechanicsCounters, PendingArtilleryStrike, PlayerCommand,
-    PlayerSlotConfig, PlayerState, ProductionQueue, ProjectileKind, ShotFxEvent,
+    engineer_building_repair_mult, is_pos_in_smoke, oil_derrick_income_per_player,
+    ArtilleryFlareEvent, BuildingKind, CreditPopupEvent, FireBallisticEvent, FowState, ImpactEvent,
+    MapBiome, MatchConfig, MatchStatus, MechanicsCounters, PendingArtilleryStrike, PlayerCommand,
+    PlayerSlotConfig, PlayerState, ProductionQueue, ProjectileKind, ShotFxEvent, SmokeCloud,
     TacticalAlertEvent, TerrainCell, UnitDeathEvent, UnitKind, UnitOrder, WorldFxQueue,
     ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_DERRICK_CAPTURED, ALERT_KIND_ENGINEER_RESPAWNED,
     ALERT_KIND_UNIT_UNDER_ATTACK, ARTILLERY_COOLDOWN_SEC, ARTILLERY_CORE_DAMAGE, ARTILLERY_COST,
-    ARTILLERY_SHELL_COUNT, ARTILLERY_SHELL_INTERVAL_TICKS, ARTILLERY_SHROUD_SCATTER_RADIUS,
-    ARTILLERY_SPLASH_RADIUS, ARTILLERY_SUPPRESSION_AMOUNT, ARTILLERY_SUPPRESSION_RADIUS,
-    ARTILLERY_VISIBLE_SCATTER_RADIUS, ARTILLERY_VS_FORTIFIED_INF_MULT, ARTILLERY_WARNING_SEC,
-    BLDG_FLAG_CAPTURING, BLDG_FLAG_REPAIRING_UNIT,
-    CREDIT_SOURCE_DERRICK_BOUNTY, CREDIT_SOURCE_SCRAP, DEFAULT_DEMO_UNITS, DEFAULT_MAP_HEIGHT,
-    DEFAULT_MAP_WIDTH, DEFAULT_UNIT_CAP, ENGINEER_BUILDING_REPAIR_HP_PER_SEC,
-    ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC, ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO,
-    ENGINEER_RESPAWN_COOLDOWN_SEC, ENGINEER_TANK_REPAIR_HP_CAP_RATIO,
-    ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC,
+    ARTILLERY_FLIGHT_SEC, ARTILLERY_SHELL_COUNT, ARTILLERY_SHELL_INTERVAL_TICKS,
+    ARTILLERY_SHROUD_SCATTER_RADIUS, ARTILLERY_SPLASH_RADIUS, ARTILLERY_SUPPRESSION_AMOUNT,
+    ARTILLERY_SUPPRESSION_RADIUS, ARTILLERY_VISIBLE_SCATTER_RADIUS,
+    ARTILLERY_VS_FORTIFIED_INF_MULT, ARTILLERY_WARNING_SEC, BLDG_FLAG_CAPTURING,
+    BLDG_FLAG_REPAIRING_UNIT, CREDIT_SOURCE_DERRICK_BOUNTY, CREDIT_SOURCE_SCRAP,
+    DEFAULT_DEMO_UNITS, DEFAULT_MAP_HEIGHT, DEFAULT_MAP_WIDTH, DEFAULT_UNIT_CAP,
+    ENGINEER_BUILDING_REPAIR_HP_PER_SEC, ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC,
+    ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO, ENGINEER_RESPAWN_COOLDOWN_SEC,
+    ENGINEER_TANK_REPAIR_HP_CAP_RATIO, ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC,
     HELIPAD_RELOAD_SEC, HELIPAD_REPAIR_HP_PER_SEC, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS,
     INFANTRY_REGEN_DELAY_SEC, INFANTRY_REGEN_HP_PER_SEC, INFANTRY_REGEN_MAX_HP_RATIO,
     MAP_SIZE_HUGE, MAP_SIZE_LARGE, MAP_SIZE_MEDIUM, MAP_SIZE_SMALL, MAX_PLAYERS, MAX_TEAMS,
     MIN_COVER_FORTIFY_DAMAGE_MULT, NEUTRAL_ID, OIL_DERRICK_CAPTURE_BOUNTY, OIL_DERRICK_CAPTURE_SEC,
     OIL_DERRICK_INCOME_BONUS_PER_SEC, PARALLEL_ENABLED, PASSIVE_INCOME_PER_SEC,
     REPAIR_BROKE_CREDITS_THRESHOLD, REPAIR_BROKE_SPEED_MULT, REPAIR_COST_RATIO, SIM_TICK_DT,
-    SIM_TICK_HZ, STARTING_CREDITS, SUPPRESSION_BULLET_AMOUNT, SUPPRESSION_DECAY_PER_SEC,
-    SUPPRESSION_FLAG_THRESHOLD, SUPPRESSION_HOLD_SEC, SUPPRESSION_MOVE_SLOW_MAX,
-    SUPPRESSION_RADIUS, SUPPRESSION_ROCKET_AMOUNT, SUPPRESSION_SPREAD_INCREASE_MAX,
-    SUPPRESSION_TANK_RELOAD_INCREASE_MAX, SUPPRESSION_TANK_SHELL_AMOUNT, TANK_BASE_RELOAD_SEC,
-    TANK_EMPTY_RACK_RELOAD_SPEED, TANK_READY_RACK_MAX, TANK_READY_RACK_REFILL_SEC,
-    UNIT_FLAG_DOCKED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_SUPPRESSED,
+    SIM_TICK_HZ, SMOKE_CLOSE_VISION_RADIUS, SMOKE_CLOUD_DURATION_SEC, SMOKE_CLOUD_RADIUS,
+    SMOKE_COOLDOWN_SEC, SMOKE_COST, SMOKE_IMPACT_DELAY_SEC, SMOKE_SHELL_COUNT, STARTING_CREDITS,
+    SUPPRESSION_BULLET_AMOUNT, SUPPRESSION_DECAY_PER_SEC, SUPPRESSION_FLAG_THRESHOLD,
+    SUPPRESSION_HOLD_SEC, SUPPRESSION_MOVE_SLOW_MAX, SUPPRESSION_RADIUS, SUPPRESSION_ROCKET_AMOUNT,
+    SUPPRESSION_SPREAD_INCREASE_MAX, SUPPRESSION_TANK_RELOAD_INCREASE_MAX,
+    SUPPRESSION_TANK_SHELL_AMOUNT, TANK_BASE_RELOAD_SEC, TANK_EMPTY_RACK_RELOAD_SPEED,
+    TANK_READY_RACK_MAX, TANK_READY_RACK_REFILL_SEC, UNIT_FLAG_DOCKED, UNIT_FLAG_HOLD_FIRE,
+    UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_SUPPRESSED,
 };
 
 #[cfg(test)]
@@ -7447,17 +7450,18 @@ mod balance_tests {
     fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint() {
         use crate::abi::{
             FX_END_X, FX_END_Y, FX_END_Z, FX_EVENT_STRIDE_WORDS, FX_META_PACKED, FX_POS_X,
-            FX_POS_Z, FX_SCALE_OR_AGE, HUD_FX_EVENT_COUNT, HUD_RESERVED_18, HUD_RESERVED_19,
+            FX_POS_Z, FX_SCALE_OR_AGE, HUD_FX_EVENT_COUNT, HUD_SMOKE_CLOUD_COUNT,
+            HUD_SMOKE_COOLDOWN_SEC,
         };
 
         let mut w = new_open_arena(9001);
-        w.players[0].credits = 1500.0;
+        w.players[0].credits = 950.0;
         w.players[1].credits = 5000.0;
         // Put a Team 0 scout at (100, 128) -> (100, 128) is Visible, (200, 200) is Unexplored
         w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
         w.refresh_spatial_and_fow();
 
-        // 1. Rejects insufficient credits (< $2,000)
+        // 1. Rejects insufficient credits (< $1,000)
         assert!(!w.call_artillery(0, 100.0, 128.0));
         w.players[0].credits = 4500.0;
 
@@ -7466,9 +7470,9 @@ mod balance_tests {
         assert!(!w.call_artillery(0, 200.0, 200.0));
         assert!((w.players[0].credits - 4500.0).abs() < 1e-3);
 
-        // 3. Call on Visible target (112, 128) -> succeeds, deducts $2,000, sets 60s cooldown, emits flare
+        // 3. Call on Visible target (112, 128) -> succeeds, deducts $1,000, sets 60s cooldown, emits flare
         assert_eq!(w.fow.state_at(0, 112.0, 128.0), FowState::Visible);
-        // Place entrenched enemy Infantry, enemy Factory, and friendly Infantry in blast zone (FF test!)
+        // Place entrenched enemy Infantry, enemy Factory, and far Infantry in suppression zone
         let enemy_fort = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 112.0, 128.0, std::f32::consts::PI);
         let efi = w.units.index_of(enemy_fort).unwrap();
         w.units.flags[efi] |= UNIT_FLAG_FORTIFIED;
@@ -7476,8 +7480,9 @@ mod balance_tests {
         let enemy_fac = w.spawn_match_building(BuildingKind::Factory, 1, 1, 112.0, 134.0, 1.0);
         w.refresh_spatial_and_fow();
 
+        let call_tick = w.tick;
         assert!(w.call_artillery(0, 112.0, 128.0));
-        assert!((w.players[0].credits - 2500.0).abs() < 1e-3);
+        assert!((w.players[0].credits - 3500.0).abs() < 1e-3);
         assert!((w.players[0].artillery_cooldown_sec - ARTILLERY_COOLDOWN_SEC).abs() < 1e-3);
         // Rejects second call while on cooldown
         assert!(!w.call_artillery(0, 112.0, 128.0));
@@ -7490,13 +7495,13 @@ mod balance_tests {
         assert_eq!(snap.hud.len(), PLAYER_HUD_WORDS);
         assert_eq!(PLAYER_HUD_WORDS, 20);
         assert!((f32::from_bits(snap.hud[HUD_ARTILLERY_COOLDOWN_SEC]) - 60.0).abs() < 1e-3);
-        assert_eq!(snap.hud[HUD_ARTILLERY_COST], 2000);
-        assert_eq!(snap.hud[HUD_RESERVED_18], 0);
-        assert_eq!(snap.hud[HUD_RESERVED_19], 0);
+        assert_eq!(snap.hud[HUD_ARTILLERY_COST], 1000);
+        assert!((f32::from_bits(snap.hud[HUD_SMOKE_COOLDOWN_SEC]) - 0.0).abs() < 1e-6);
+        assert_eq!(snap.hud[HUD_SMOKE_CLOUD_COUNT], 0);
         assert!(snap.hud[HUD_FX_EVENT_COUNT] >= 1);
         let meta = snap.fx_events[FX_META_PACKED];
         assert_eq!((meta & 0xFF) as u8, FX_KIND_ARTILLERY_FLARE);
-        assert_eq!(((meta >> 8) & 0xFF) as u8, 0);
+        assert_eq!(((meta >> 8) & 0xFF) as u8, 0); // sub_kind = 0 (Artillery)
         assert_eq!(((meta >> 16) & 0xFF) as u8, 0); // team 0
         assert_eq!(((meta >> 24) & 0xFF) as u8, 0); // player 0
         assert!((f32::from_bits(snap.fx_events[FX_POS_X]) - 112.0).abs() < 1e-3);
@@ -7531,16 +7536,20 @@ mod balance_tests {
             (w2.players[0].artillery_cooldown_sec - w.players[0].artillery_cooldown_sec).abs() < 1e-5
         );
 
-        // Step remaining warning + full 10-shell barrage (~180 ticks) and verify all 10 shells impact!
-        let mut impact_count = 0u32;
+        // Step remaining warning + full 6-shell barrage and verify exact 15.0s (300-tick) first impact!
+        let mut impact_ticks: Vec<u32> = Vec::new();
+        let mut first_spawn_tick: Option<u32> = None;
         let mut max_dist_from_target = 0.0_f32;
         let mut saw_supp = false;
         let mut prev_proj_n = 0usize;
-        for _ in 0..200 {
+        for _ in 0..340 {
             w2.step();
             if w2.projectiles.len() > prev_proj_n {
                 for pi in 0..w2.projectiles.len() {
                     if w2.projectiles.kind[pi] == ProjectileKind::ArtilleryShell as u8 {
+                        if first_spawn_tick.is_none() {
+                            first_spawn_tick = Some(w2.tick);
+                        }
                         assert!(w2.projectiles.pos_y[pi] <= 70.0);
                     }
                 }
@@ -7553,36 +7562,55 @@ mod balance_tests {
             }
             for imp in &w2.fx.impacts {
                 if imp.kind == ProjectileKind::ArtilleryShell {
-                    impact_count += 1;
+                    impact_ticks.push(w2.tick);
                     assert!((imp.radius - ARTILLERY_SPLASH_RADIUS).abs() < 1e-3);
                     let d = (imp.pos[0] - 112.0).hypot(imp.pos[2] - 128.0);
                     max_dist_from_target = max_dist_from_target.max(d);
                 }
             }
         }
+        assert_eq!(ARTILLERY_SHELL_COUNT, 6);
         assert_eq!(
-            impact_count, ARTILLERY_SHELL_COUNT as u32,
-            "All 10 Artillery shells must land and emit ImpactExplosion"
+            impact_ticks.len(),
+            ARTILLERY_SHELL_COUNT as usize,
+            "All 6 Artillery shells must land and emit ImpactExplosion"
         );
+        assert_eq!(
+            first_spawn_tick,
+            Some(call_tick + 286),
+            "1st Artillery shell must spawn right after 285-tick (14.25s) pre-spawn wait"
+        );
+        assert_eq!(
+            impact_ticks[0],
+            call_tick + 300,
+            "1st Artillery shell must impact at EXACT 15.0s (300 ticks after call)"
+        );
+        for pair in impact_ticks.windows(2) {
+            assert_eq!(
+                pair[1] - pair[0],
+                ARTILLERY_SHELL_INTERVAL_TICKS as u32,
+                "Consecutive Artillery impacts must be spaced by 10 ticks (0.5s)"
+            );
+        }
         assert!(
-            max_dist_from_target <= ARTILLERY_VISIBLE_SCATTER_RADIUS + 1.6,
-            "Visible artillery shells must stay within bias(1.5)+scatter(7.5), max={max_dist_from_target:.2}"
+            max_dist_from_target <= ARTILLERY_VISIBLE_SCATTER_RADIUS + 2.25 + 0.05,
+            "Visible artillery shells must stay within bias(2.25)+scatter(11.25), max={max_dist_from_target:.2}"
         );
         assert!(saw_supp, "Artillery shells must inflict heavy suppression across 8-tile radius");
         let fac_hp = w2
             .buildings
             .index_of(enemy_fac)
             .map_or(0.0, |bi| w2.buildings.hp[bi]);
+        let fort_damaged_or_dead = w2
+            .units
+            .index_of(enemy_fort)
+            .is_none_or(|ui| w2.units.hp[ui] < UnitKind::Infantry.max_hp());
         assert!(
-            fac_hp < BuildingKind::Factory.max_hp() - 100.0,
-            "Artillery must deal heavy 1.0x damage to buildings (Factory hp={fac_hp:.1})"
-        );
-        assert!(
-            w2.units.index_of(enemy_fort).is_none(),
-            "Fortified infantry directly under visible artillery barrage must be killed (0.75x vs fortified)"
+            fac_hp < BuildingKind::Factory.max_hp() || fort_damaged_or_dead,
+            "Visible artillery barrage must damage targets in impact zone (fac_hp={fac_hp:.1})"
         );
 
-        // 5. Shroud target: move scout away so tile becomes Shroud (1), verify wide scatter & enemy hidden flare!
+        // 5. Shroud target: move scout away so tile becomes Shroud (1), verify +50% wide scatter & enemy hidden flare!
         let mut ws = new_open_arena(9002);
         ws.players[0].credits = 5000.0;
         let scout = ws.spawn_match_unit(UnitKind::Infantry, 0, 0, 150.0, 150.0, 0.0);
@@ -7601,8 +7629,8 @@ mod balance_tests {
         assert!(!strike.was_visible);
         let bias = (strike.aim_center_x - 150.0).hypot(strike.aim_center_z - 150.0);
         assert!(
-            (5.9..=12.1).contains(&bias),
-            "Shroud aim bias must be in 6.0..12.0 tiles, got {bias:.2}"
+            (8.9..=18.1).contains(&bias),
+            "Shroud aim bias (+50%) must be in 9.0..18.0 tiles, got {bias:.2}"
         );
         // Team 1 has NO vision at (150, 150) -> MUST NOT see the warning flare!
         ws.local_player_id = 1;
@@ -7613,7 +7641,7 @@ mod balance_tests {
                 == FX_KIND_ARTILLERY_FLARE
         });
         assert!(!enemy_sees_flare, "Enemy without live vision must NOT see FX_KIND_ARTILLERY_FLARE");
-        // Calling team (Team 0) sees Shroud flare unconditionally with end_x=18.0, end_z=0.0!
+        // Calling team (Team 0) sees Shroud flare unconditionally with end_x=27.0, end_z=0.0!
         ws.local_player_id = 0;
         ws.local_team_id = 0;
         snap.write_from_world(&ws, 1.0);
@@ -7778,5 +7806,474 @@ mod balance_tests {
         assert_eq!(w.player_queued_supply(0), 0);
         assert_eq!(w.player_supply_used(0), 0);
         assert_eq!(w.players[0].unit_count, 0);
+    }
+
+    #[test]
+    fn smoke_barrage_cost_cooldown_fow_scatter_timing_zero_damage_duration_and_cap() {
+        use crate::abi::{
+            FX_END_X, FX_END_Y, FX_END_Z, FX_META_PACKED, FX_SCALE_OR_AGE, HUD_FX_EVENT_COUNT,
+            HUD_SMOKE_CLOUD_COUNT, HUD_SMOKE_COOLDOWN_SEC, SMOKE_CLOUD_STRIDE_WORDS, SMOKE_POS_X,
+            SMOKE_POS_Z, SMOKE_RADIUS, SMOKE_REMAINING_SEC,
+        };
+
+        let mut w = new_open_arena(9101);
+        w.players[0].credits = 450.0;
+        let scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+        let victim_inf = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 112.0, 128.0, std::f32::consts::PI);
+        let victim_fac = w.spawn_match_building(BuildingKind::Factory, 1, 1, 112.0, 134.0, 1.0);
+        // Set HoldFire on scout & victim so they don't shoot each other while we verify 0 smoke damage!
+        let si = w.units.index_of(scout).unwrap();
+        w.units.flags[si] |= UNIT_FLAG_HOLD_FIRE;
+        let vi = w.units.index_of(victim_inf).unwrap();
+        w.units.flags[vi] |= UNIT_FLAG_HOLD_FIRE;
+        w.refresh_spatial_and_fow();
+
+        // 1. Rejects insufficient credits (< $500)
+        assert!(!w.call_smoke(0, 112.0, 128.0));
+        w.players[0].credits = 1500.0;
+
+        // 2. Strictly rejects Unexplored (FoW == 0)
+        assert_eq!(w.fow.state_at(0, 210.0, 210.0), FowState::Unexplored);
+        assert!(!w.call_smoke(0, 210.0, 210.0));
+        assert!((w.players[0].credits - 1500.0).abs() < 1e-3);
+
+        // 3. Call smoke on Visible target (112, 128) -> deducts $500, sets 30s cooldown, emits sub_kind=1 flare
+        let call_tick = w.tick;
+        assert!(w.call_smoke(0, 112.0, 128.0));
+        assert!((w.players[0].credits - 1000.0).abs() < 1e-3);
+        assert!((w.players[0].smoke_cooldown_sec - SMOKE_COOLDOWN_SEC).abs() < 1e-3);
+        // Rejects second smoke call while on cooldown
+        assert!(!w.call_smoke(0, 112.0, 128.0));
+
+        // Verify ABI HUD words 18..19 and flare sub_kind=1, end_y=6.0
+        let mut snap = RenderSnapshotBuffer::new(256, 64, 64, 128);
+        w.local_player_id = 0;
+        w.local_team_id = 0;
+        snap.write_from_world(&w, 1.0);
+        assert!((f32::from_bits(snap.hud[HUD_SMOKE_COOLDOWN_SEC]) - 30.0).abs() < 1e-3);
+        assert_eq!(snap.hud[HUD_SMOKE_CLOUD_COUNT], 0);
+        assert!(snap.hud[HUD_FX_EVENT_COUNT] >= 1);
+        let meta = snap.fx_events[FX_META_PACKED];
+        assert_eq!((meta & 0xFF) as u8, FX_KIND_ARTILLERY_FLARE);
+        assert_eq!(((meta >> 8) & 0xFF) as u8, 1); // sub_kind = 1 (Smoke)
+        assert!((f32::from_bits(snap.fx_events[FX_END_X]) - ARTILLERY_VISIBLE_SCATTER_RADIUS).abs() < 1e-3);
+        assert!((f32::from_bits(snap.fx_events[FX_END_Y]) - SMOKE_IMPACT_DELAY_SEC).abs() < 1e-3);
+        assert!((f32::from_bits(snap.fx_events[FX_END_Z]) - 1.0).abs() < 1e-3);
+        assert!((f32::from_bits(snap.fx_events[FX_SCALE_OR_AGE]) - SMOKE_IMPACT_DELAY_SEC).abs() < 1e-3);
+
+        // 4. Step through 6.0s first impact + 4 smoke shells every 0.5s
+        let mut impact_ticks = Vec::new();
+        let mut first_spawn_tick = None;
+        let mut max_dist = 0.0_f32;
+        for _ in 0..170 {
+            w.step();
+            for pi in 0..w.projectiles.len() {
+                if w.projectiles.kind[pi] == ProjectileKind::SmokeShell as u8 && first_spawn_tick.is_none() {
+                    first_spawn_tick = Some(w.tick);
+                }
+            }
+            for imp in &w.fx.impacts {
+                if imp.kind == ProjectileKind::SmokeShell {
+                    impact_ticks.push(w.tick);
+                    assert!((imp.radius - SMOKE_CLOUD_RADIUS).abs() < 1e-3);
+                    assert!(!imp.is_building_collapse);
+                    max_dist = max_dist.max((imp.pos[0] - 112.0).hypot(imp.pos[2] - 128.0));
+                }
+            }
+        }
+        assert_eq!(impact_ticks.len(), SMOKE_SHELL_COUNT as usize);
+        assert_eq!(first_spawn_tick, Some(call_tick + 106), "1st smoke shell spawns after 105-tick (5.25s) wait");
+        assert_eq!(impact_ticks[0], call_tick + 120, "1st smoke shell impacts at EXACT 6.0s (120 ticks)");
+        for pair in impact_ticks.windows(2) {
+            assert_eq!(pair[1] - pair[0], ARTILLERY_SHELL_INTERVAL_TICKS as u32);
+        }
+        assert!(
+            max_dist <= ARTILLERY_VISIBLE_SCATTER_RADIUS + 2.25 + 0.05,
+            "Visible smoke scatter must match artillery bounds (<= 13.5), got {max_dist:.2}"
+        );
+        assert_eq!(w.active_smoke_clouds().len(), 4);
+
+        // Verify 0 damage and 0 suppression to units & buildings!
+        let vi2 = w.units.index_of(victim_inf).unwrap();
+        assert!((w.units.hp[vi2] - UnitKind::Infantry.max_hp()).abs() < 1e-3);
+        assert!(w.units.suppression[vi2] < 1e-3);
+        let fi2 = w.buildings.index_of(victim_fac).unwrap();
+        assert!((w.buildings.hp[fi2] - BuildingKind::Factory.max_hp()).abs() < 1e-3);
+
+        // Verify live smoke buffer ABI & checkpoint serialization roundtrip
+        snap.write_from_world(&w, 1.0);
+        assert_eq!(snap.hud[HUD_SMOKE_CLOUD_COUNT], 4);
+        for (c, cloud) in w.smoke_clouds.iter().enumerate().take(4) {
+            let base = c * SMOKE_CLOUD_STRIDE_WORDS;
+            assert!((f32::from_bits(snap.smoke_clouds[base + SMOKE_POS_X]) - cloud.x).abs() < 1e-4);
+            assert!((f32::from_bits(snap.smoke_clouds[base + SMOKE_POS_Z]) - cloud.z).abs() < 1e-4);
+            assert!((f32::from_bits(snap.smoke_clouds[base + SMOKE_RADIUS]) - SMOKE_CLOUD_RADIUS).abs() < 1e-4);
+            assert!((f32::from_bits(snap.smoke_clouds[base + SMOKE_REMAINING_SEC]) - cloud.remaining_sec).abs() < 1e-4);
+        }
+
+        let cp = w.to_checkpoint_bytes().expect("checkpoint smoke world");
+        let mut w_cp = World::from_checkpoint_bytes(&cp).expect("restore smoke world");
+        assert_eq!(w_cp.smoke_clouds.len(), 4);
+        assert!((w_cp.players[0].smoke_cooldown_sec - w.players[0].smoke_cooldown_sec).abs() < 1e-4);
+
+        // Step past 25.0s cloud lifetime -> all 4 clouds expire cleanly!
+        for _ in 0..520 {
+            w_cp.step();
+        }
+        assert!(w_cp.smoke_clouds.is_empty(), "All smoke clouds must expire after 25s");
+
+        // 5. Shroud smoke call: identical Shroud bias (9.0..18.0) & scatter (27.0)
+        let mut ws = new_open_arena(9102);
+        ws.players[0].credits = 2000.0;
+        let sc = ws.spawn_match_unit(UnitKind::Infantry, 0, 0, 150.0, 150.0, 0.0);
+        ws.refresh_spatial_and_fow();
+        let sci = ws.units.index_of(sc).unwrap();
+        ws.units.pos_x[sci] = 40.0;
+        ws.units.pos_z[sci] = 40.0;
+        ws.refresh_spatial_and_fow();
+        assert_eq!(ws.fow.state_at(0, 150.0, 150.0), FowState::Shroud);
+        assert!(ws.call_smoke(0, 150.0, 150.0));
+        let st = &ws.pending_artillery[0];
+        assert!(st.is_smoke && !st.was_visible);
+        let bias = (st.aim_center_x - 150.0).hypot(st.aim_center_z - 150.0);
+        assert!((8.9..=18.1).contains(&bias), "Smoke Shroud bias expected 9..18, got {bias:.2}");
+
+        // 6. Cap at MAX_SMOKE_CLOUDS (64) evicting oldest cleanly
+        let mut wc = new_open_arena(9103);
+        for k in 0..MAX_SMOKE_CLOUDS {
+            wc.smoke_clouds.push(SmokeCloud {
+                x: 80.0 + (k as f32),
+                z: 120.0,
+                radius: SMOKE_CLOUD_RADIUS,
+                remaining_sec: 5.0 + (k as f32) * 0.2,
+                max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+            });
+        }
+        wc.projectiles.spawn_ordnance(ProjectileSpawn {
+            x: 150.0,
+            y: 1.5,
+            z: 150.0,
+            vx: 0.0,
+            vy: -60.0,
+            vz: 0.0,
+            kind: ProjectileKind::SmokeShell,
+            team: 0,
+            owner: 0,
+            source_id: 0,
+            damage: 0.0,
+            splash_radius: SMOKE_CLOUD_RADIUS,
+            siege_mult: 1.0,
+            hits_air: false,
+            max_age_sec: 1.0,
+        });
+        wc.step();
+        assert_eq!(wc.smoke_clouds.len(), MAX_SMOKE_CLOUDS);
+        // Oldest cloud (x = 80.0, remaining_sec = 5.0) was evicted; newest cloud at (150, 150) is present!
+        assert!(!wc.smoke_clouds.iter().any(|c| (c.x - 80.0).abs() < 0.1));
+        assert!(wc.smoke_clouds.iter().any(|c| (c.x - 150.0).abs() < 0.5 && (c.z - 150.0).abs() < 0.5));
+    }
+
+    #[test]
+    fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
+        use crate::combat::acquire_and_plan_fire_detailed;
+
+        // (a) Unit behind smoke cloud is hidden in FoW
+        let mut w = new_open_arena(9201);
+        let obs = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 90.0, 128.0, 0.0);
+        let behind = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 110.0, 128.0, std::f32::consts::PI);
+        w.refresh_spatial_and_fow();
+        let bi = w.units.index_of(behind).unwrap();
+        assert_eq!(w.fow.state_at(0, 110.0, 128.0), FowState::Visible);
+        assert!(w.is_unit_visible_to_team(bi, 0), "Without smoke, unit 20 tiles away is visible");
+
+        // Place a 7-tile smoke cloud directly between obs (90, 128) and behind (110, 128)
+        w.smoke_clouds.push(SmokeCloud {
+            x: 100.0,
+            z: 128.0,
+            radius: SMOKE_CLOUD_RADIUS,
+            remaining_sec: SMOKE_CLOUD_DURATION_SEC,
+            max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+        });
+        w.refresh_spatial_and_fow();
+        assert_ne!(
+            w.fow.state_at(0, 110.0, 128.0),
+            FowState::Visible,
+            "(a) Tile behind smoke cloud must be blocked in FoW"
+        );
+        assert!(
+            !w.is_unit_visible_to_team(bi, 0),
+            "(a) Unit behind smoke cloud must be hidden from observer team"
+        );
+        // Side tile NOT behind smoke remains visible
+        assert_eq!(
+            w.fow.state_at(0, 90.0, 144.0),
+            FowState::Visible,
+            "(a) Unobstructed flank tile remains visible"
+        );
+        let oi = w.units.index_of(obs).unwrap();
+        assert!(
+            acquire_and_plan_fire_detailed(
+                oi,
+                w.tick,
+                &w.units,
+                &w.buildings,
+                &w.spatial,
+                &w.fow,
+                Some(&w.terrain),
+                &w.smoke_clouds,
+                0,
+            )
+            .is_none(),
+            "(a) Observer cannot auto-acquire enemy behind smoke"
+        );
+
+        // (b) Unit inside smoke only reveals <= 3.5 tiles
+        let mut wb = new_open_arena(9202);
+        let _in_smoke = wb.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 120.0, 0.0);
+        wb.smoke_clouds.push(SmokeCloud {
+            x: 120.0,
+            z: 120.0,
+            radius: SMOKE_CLOUD_RADIUS,
+            remaining_sec: SMOKE_CLOUD_DURATION_SEC,
+            max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+        });
+        wb.refresh_spatial_and_fow();
+        assert_eq!(wb.fow.state_at(0, 120.0, 120.0), FowState::Visible);
+        assert_eq!(wb.fow.state_at(0, 122.5, 120.0), FowState::Visible);
+        assert_ne!(
+            wb.fow.state_at(0, 126.0, 120.0),
+            FowState::Visible,
+            "(b) Unit inside smoke must NOT reveal tiles > 3.5 tiles away"
+        );
+        assert_ne!(
+            wb.fow.state_at(0, 132.0, 120.0),
+            FowState::Visible,
+            "(b) Unit inside smoke must NOT reveal tiles outside smoke > 3.5 tiles away"
+        );
+
+        // (c) Enemy outside smoke cannot see/shoot unit inside smoke from > 3.5 tiles
+        //     (even if a friendly scout IS within <= 3.5 tiles AND even with forced AttackEntity!)
+        let mut wc = new_open_arena(9203);
+        let tank_far = wc.spawn_match_unit(UnitKind::Tank, 0, 0, 108.0, 120.0, 0.0); // 12 tiles away
+        let enemy_in_smoke = wc.spawn_match_unit(UnitKind::Infantry, 1, 1, 120.0, 120.0, std::f32::consts::PI);
+        wc.smoke_clouds.push(SmokeCloud {
+            x: 120.0,
+            z: 120.0,
+            radius: SMOKE_CLOUD_RADIUS,
+            remaining_sec: SMOKE_CLOUD_DURATION_SEC,
+            max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+        });
+        wc.refresh_spatial_and_fow();
+        let eisi = wc.units.index_of(enemy_in_smoke).unwrap();
+        let tfi = wc.units.index_of(tank_far).unwrap();
+        assert!(
+            !wc.is_unit_visible_to_team(eisi, 0),
+            "(c) Enemy inside smoke must be hidden from Tank 12 tiles away"
+        );
+        assert!(
+            acquire_and_plan_fire_detailed(
+                tfi,
+                wc.tick,
+                &wc.units,
+                &wc.buildings,
+                &wc.spatial,
+                &wc.fow,
+                Some(&wc.terrain),
+                &wc.smoke_clouds,
+                enemy_in_smoke,
+            )
+            .is_none(),
+            "(c) Tank 12 tiles away must NOT shoot unit in smoke (even with forced AttackEntity)"
+        );
+        // Add a friendly scout within 2.5 tiles (<= 3.5) -> Team 0 sees target via scout,
+        // scout CAN shoot target, but Tank 12 tiles away STILL CANNOT snipe target inside smoke!
+        let close_scout = wc.spawn_match_unit(UnitKind::Infantry, 0, 0, 117.5, 120.0, 0.0);
+        wc.refresh_spatial_and_fow();
+        let eisi = wc.units.index_of(enemy_in_smoke).unwrap();
+        let tfi = wc.units.index_of(tank_far).unwrap();
+        let csi = wc.units.index_of(close_scout).unwrap();
+        assert!(
+            wc.is_unit_visible_to_team(eisi, 0),
+            "(e) Friendly scout within 2.5 tiles (<= 3.5) CAN see enemy in smoke"
+        );
+        assert!(
+            acquire_and_plan_fire_detailed(
+                csi,
+                wc.tick,
+                &wc.units,
+                &wc.buildings,
+                &wc.spatial,
+                &wc.fow,
+                Some(&wc.terrain),
+                &wc.smoke_clouds,
+                0,
+            )
+            .is_some(),
+            "(e) Scout within <= 3.5 tiles CAN engage enemy in smoke"
+        );
+        assert!(
+            acquire_and_plan_fire_detailed(
+                tfi,
+                wc.tick,
+                &wc.units,
+                &wc.buildings,
+                &wc.spatial,
+                &wc.fow,
+                Some(&wc.terrain),
+                &wc.smoke_clouds,
+                enemy_in_smoke,
+            )
+            .is_none(),
+            "(c) Tank 12 tiles away STILL cannot snipe enemy in smoke even when scout is close!"
+        );
+
+        // (d) Unit inside smoke cannot shoot enemy > 3.5 tiles away even if teammate outside smoke spots them!
+        let mut wd = new_open_arena(9204);
+        let smoker_tank = wd.spawn_match_unit(UnitKind::Tank, 0, 0, 120.0, 120.0, 0.0);
+        let _spotter = wd.spawn_match_unit(UnitKind::Infantry, 0, 0, 132.0, 130.0, 0.0);
+        let distant_enemy = wd.spawn_match_unit(UnitKind::Tank, 1, 1, 132.0, 120.0, std::f32::consts::PI); // 12 tiles away
+        wd.smoke_clouds.push(SmokeCloud {
+            x: 120.0,
+            z: 120.0,
+            radius: SMOKE_CLOUD_RADIUS,
+            remaining_sec: SMOKE_CLOUD_DURATION_SEC,
+            max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+        });
+        wd.refresh_spatial_and_fow();
+        let dei = wd.units.index_of(distant_enemy).unwrap();
+        let sti = wd.units.index_of(smoker_tank).unwrap();
+        assert!(
+            wd.is_unit_visible_to_team(dei, 0),
+            "Teammate spotter outside smoke sees distant enemy"
+        );
+        assert!(
+            acquire_and_plan_fire_detailed(
+                sti,
+                wd.tick,
+                &wd.units,
+                &wd.buildings,
+                &wd.spatial,
+                &wd.fow,
+                Some(&wd.terrain),
+                &wd.smoke_clouds,
+                0,
+            )
+            .is_none(),
+            "(d) Unit inside smoke must NOT auto-acquire enemy 12 tiles away even if teammate spots them"
+        );
+        assert!(
+            acquire_and_plan_fire_detailed(
+                sti,
+                wd.tick,
+                &wd.units,
+                &wd.buildings,
+                &wd.spatial,
+                &wd.fow,
+                Some(&wd.terrain),
+                &wd.smoke_clouds,
+                distant_enemy,
+            )
+            .is_none(),
+            "(d) Unit inside smoke must NOT fire at forced enemy 12 tiles away"
+        );
+
+        // (e) Enemy walking within <= 3.5 tiles of unit inside smoke CAN be engaged by unit inside smoke!
+        let close_enemy = wd.spawn_match_unit(UnitKind::Infantry, 1, 1, 123.0, 120.0, std::f32::consts::PI); // 3.0 tiles away
+        let cei_init = wd.units.index_of(close_enemy).unwrap();
+        // Fortify close_enemy so its AT Bazooka can immediately engage the Tank inside smoke (no 3s unfortified wait)
+        wd.units.flags[cei_init] |= UNIT_FLAG_FORTIFIED;
+        wd.refresh_spatial_and_fow();
+        let sti = wd.units.index_of(smoker_tank).unwrap();
+        let cei = wd.units.index_of(close_enemy).unwrap();
+        assert!(
+            acquire_and_plan_fire_detailed(
+                sti,
+                wd.tick,
+                &wd.units,
+                &wd.buildings,
+                &wd.spatial,
+                &wd.fow,
+                Some(&wd.terrain),
+                &wd.smoke_clouds,
+                0,
+            )
+            .is_some(),
+            "(e) Unit inside smoke CAN engage enemy 3.0 tiles (<= 3.5) away"
+        );
+        assert!(
+            acquire_and_plan_fire_detailed(
+                cei,
+                wd.tick,
+                &wd.units,
+                &wd.buildings,
+                &wd.spatial,
+                &wd.fow,
+                Some(&wd.terrain),
+                &wd.smoke_clouds,
+                0,
+            )
+            .is_some(),
+            "(e) Enemy 3.0 tiles (<= 3.5) away CAN engage unit inside smoke"
+        );
+
+        // (f) Vision & engagement restore cleanly when smoke expires after 25.0s (500 ticks)
+        let mut wf = new_open_arena(9205);
+        let obs_f = wf.spawn_match_unit(UnitKind::Infantry, 0, 0, 90.0, 128.0, 0.0);
+        let tgt_f = wf.spawn_match_unit(UnitKind::Infantry, 1, 1, 108.0, 128.0, std::f32::consts::PI);
+        let ofi = wf.units.index_of(obs_f).unwrap();
+        let tgi = wf.units.index_of(tgt_f).unwrap();
+        wf.units.flags[ofi] |= UNIT_FLAG_HOLD_FIRE;
+        wf.units.flags[tgi] |= UNIT_FLAG_HOLD_FIRE;
+        wf.smoke_clouds.push(SmokeCloud {
+            x: 99.0,
+            z: 128.0,
+            radius: SMOKE_CLOUD_RADIUS,
+            remaining_sec: SMOKE_CLOUD_DURATION_SEC,
+            max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+        });
+        wf.refresh_spatial_and_fow();
+        assert!(!wf.is_unit_visible_to_team(wf.units.index_of(tgt_f).unwrap(), 0));
+
+        // After 499 ticks (24.95s): smoke is still active -> target still hidden!
+        for _ in 0..499 {
+            wf.step();
+        }
+        assert_eq!(wf.smoke_clouds.len(), 1);
+        assert!(!wf.is_unit_visible_to_team(wf.units.index_of(tgt_f).unwrap(), 0));
+
+        // On tick 500 (exact 25.00s): smoke expires and vision restores cleanly!
+        wf.step();
+        assert!(wf.smoke_clouds.is_empty());
+        assert_eq!(wf.fow.state_at(0, 108.0, 128.0), FowState::Visible);
+        assert!(wf.is_unit_visible_to_team(wf.units.index_of(tgt_f).unwrap(), 0));
+
+        // Perf sanity check: FoW update with 16 active smoke clouds across 80 units runs well under budget
+        let mut wp = new_open_arena(9206);
+        for k in 0..40 {
+            let fx = 60.0 + ((k % 10) as f32) * 14.0;
+            let fz = 80.0 + ((k / 10) as f32) * 18.0;
+            wp.spawn_match_unit(UnitKind::Tank, 0, 0, fx, fz, 0.0);
+            wp.spawn_match_unit(UnitKind::Infantry, 1, 1, fx + 4.0, fz + 60.0, 0.0);
+        }
+        for s in 0..16 {
+            wp.smoke_clouds.push(SmokeCloud {
+                x: 80.0 + ((s % 4) as f32) * 28.0,
+                z: 90.0 + ((s / 4) as f32) * 24.0,
+                radius: SMOKE_CLOUD_RADIUS,
+                remaining_sec: SMOKE_CLOUD_DURATION_SEC,
+                max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+            });
+        }
+        wp.spatial.rebuild(&wp.units, &wp.buildings, &wp.scrap);
+        let t0 = std::time::Instant::now();
+        for _ in 0..20 {
+            wp.fow
+                .update_with_smoke(&wp.terrain, &wp.units, &wp.buildings, &wp.smoke_clouds);
+        }
+        let avg_ms = t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
+        assert!(
+            avg_ms < 25.0,
+            "FoW update with 16 smoke clouds & 80 units should be fast (got {avg_ms:.2} ms/tick)"
+        );
     }
 }

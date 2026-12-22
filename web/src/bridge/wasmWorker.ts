@@ -114,6 +114,7 @@ interface WasmSimBridgeInstance {
   scrap_ptr(): number;
   projectiles_ptr(): number;
   fx_events_ptr?(): number;
+  smoke_clouds_ptr?(): number;
   terrain_heights_ptr(): number;
   terrain_types_ptr(): number;
   river_sdf_ptr?(): number;
@@ -192,6 +193,7 @@ function readPointers(
     projectilesPtr: sim.projectiles_ptr(),
     fxEventsPtr:
       typeof sim.fx_events_ptr === 'function' ? sim.fx_events_ptr() : sim.projectiles_ptr(),
+    smokeCloudsPtr: typeof sim.smoke_clouds_ptr === 'function' ? sim.smoke_clouds_ptr() : 0,
     terrainHeightsPtr: sim.terrain_heights_ptr(),
     terrainTypesPtr: sim.terrain_types_ptr(),
     riverSdfPtr: typeof sim.river_sdf_ptr === 'function' ? sim.river_sdf_ptr() : 0,

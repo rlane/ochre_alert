@@ -1014,6 +1014,11 @@ impl SimBridge {
         self.snapshots.front().fx_events.as_ptr() as usize
     }
 
+    /// Byte offset of flat `SmokeCloudRenderRecord` array (`MAX_SMOKE_CLOUDS * 4 x f32`, ABI v2) in WASM memory.
+    pub fn smoke_clouds_ptr(&self) -> usize {
+        self.snapshots.front().smoke_clouds.as_ptr() as usize
+    }
+
     /// Byte offset of `terrain_heights` (`Float32Array`, `map_width * map_height`).
     pub fn terrain_heights_ptr(&self) -> usize {
         self.world.terrain.heights.as_ptr() as usize
@@ -1106,6 +1111,7 @@ mod tests {
         assert_ne!(bridge.projectiles_ptr(), 0);
         assert_ne!(bridge.hud_ptr(), 0);
         assert_ne!(bridge.fx_events_ptr(), 0);
+        assert_ne!(bridge.smoke_clouds_ptr(), 0);
         assert_ne!(bridge.terrain_heights_ptr(), 0);
         assert_ne!(bridge.terrain_types_ptr(), 0);
         assert_ne!(bridge.river_sdf_ptr(), 0);
@@ -2011,8 +2017,8 @@ mod tests {
         use rts_sim::abi::{
             FX_END_X, FX_END_Y, FX_END_Z, FX_EVENT_STRIDE_WORDS, FX_KIND_ARTILLERY_FLARE,
             FX_META_PACKED, FX_SCALE_OR_AGE, HDR_PROJECTILE_COUNT, HUD_ARTILLERY_COOLDOWN_SEC,
-            HUD_ARTILLERY_COST, HUD_CREDITS, HUD_FX_EVENT_COUNT, HUD_RESERVED_18, HUD_RESERVED_19,
-            PLAYER_HUD_WORDS, PROJ_META_PACKED, PROJECTILE_STRIDE_WORDS,
+            HUD_ARTILLERY_COST, HUD_CREDITS, HUD_FX_EVENT_COUNT, HUD_SMOKE_CLOUD_COUNT,
+            HUD_SMOKE_COOLDOWN_SEC, PLAYER_HUD_WORDS, PROJ_META_PACKED, PROJECTILE_STRIDE_WORDS,
         };
         use rts_sim::{
             ProjectileKind, ARTILLERY_COOLDOWN_SEC, ARTILLERY_COST,
@@ -2048,9 +2054,9 @@ mod tests {
             (cd - (ARTILLERY_COOLDOWN_SEC - SIM_TICK_DT)).abs() < 0.1,
             "HUD[16] artillery_cooldown_sec expected ~59.95, got {cd}"
         );
-        assert_eq!(front.hud[HUD_ARTILLERY_COST], 2000);
-        assert_eq!(front.hud[HUD_RESERVED_18], 0);
-        assert_eq!(front.hud[HUD_RESERVED_19], 0);
+        assert_eq!(front.hud[HUD_ARTILLERY_COST], 1000);
+        assert!((f32::from_bits(front.hud[HUD_SMOKE_COOLDOWN_SEC]) - 0.0).abs() < 1e-6);
+        assert_eq!(front.hud[HUD_SMOKE_CLOUD_COUNT], 0);
 
         let fx_n = front.hud[HUD_FX_EVENT_COUNT] as usize;
         let mut saw_flare = false;
@@ -2059,6 +2065,7 @@ mod tests {
             let meta = front.fx_events[base + FX_META_PACKED];
             if (meta & 0xFF) as u8 == FX_KIND_ARTILLERY_FLARE {
                 saw_flare = true;
+                assert_eq!(((meta >> 8) & 0xFF) as u8, 0, "Artillery flare sub_kind must be 0");
                 assert!((f32::from_bits(front.fx_events[base + FX_END_X]) - ARTILLERY_VISIBLE_SCATTER_RADIUS).abs() < 1e-3);
                 assert!((f32::from_bits(front.fx_events[base + FX_END_Y]) - ARTILLERY_WARNING_SEC).abs() < 1e-3);
                 assert!((f32::from_bits(front.fx_events[base + FX_END_Z]) - 1.0).abs() < 1e-3);
@@ -2067,9 +2074,9 @@ mod tests {
         }
         assert!(saw_flare, "ArtilleryCall via WASM ring must emit FX_KIND_ARTILLERY_FLARE (7)");
 
-        // Step past 5.0s warning (100 ticks) and confirm ProjectileKind::ArtilleryShell (5) spawns in snapshot!
+        // Step past 14.25s pre-spawn delay (285 ticks) and confirm ProjectileKind::ArtilleryShell (5) spawns in snapshot!
         let mut saw_artillery_proj = false;
-        for _ in 0..120 {
+        for _ in 0..305 {
             bridge.tick();
             let f = bridge.snapshots.front();
             let pn = f.header[HDR_PROJECTILE_COUNT] as usize;
@@ -2084,5 +2091,106 @@ mod tests {
             saw_artillery_proj,
             "Descending ProjectileKind::ArtilleryShell (5) must appear in WASM projectile buffer"
         );
+    }
+
+    #[test]
+    fn wasm_smoke_call_ring_command_hud_words_flare_and_live_smoke_cloud_buffer() {
+        use rts_sim::abi::{
+            FX_END_X, FX_END_Y, FX_END_Z, FX_EVENT_STRIDE_WORDS, FX_KIND_ARTILLERY_FLARE,
+            FX_KIND_IMPACT_EXPLOSION, FX_META_PACKED, FX_SCALE_OR_AGE, HDR_PROJECTILE_COUNT,
+            HUD_CREDITS, HUD_FX_EVENT_COUNT, HUD_SMOKE_CLOUD_COUNT, HUD_SMOKE_COOLDOWN_SEC,
+            PROJ_META_PACKED, PROJECTILE_STRIDE_WORDS, SMOKE_CLOUD_STRIDE_WORDS, SMOKE_POS_X,
+            SMOKE_POS_Z, SMOKE_RADIUS, SMOKE_REMAINING_SEC,
+        };
+        use rts_sim::{
+            ProjectileKind, ARTILLERY_VISIBLE_SCATTER_RADIUS, SMOKE_CLOUD_DURATION_SEC,
+            SMOKE_CLOUD_RADIUS, SMOKE_COOLDOWN_SEC, SMOKE_COST, SMOKE_IMPACT_DELAY_SEC,
+            SMOKE_SHELL_COUNT,
+        };
+
+        let mut bridge = SimBridge::new_skirmish(42, 2, 2);
+        bridge.world.players[0].credits = 2000.0;
+        let tx = bridge.world.units.pos_x[0];
+        let tz = bridge.world.units.pos_z[0];
+
+        assert!(bridge.command_ring.push(&SimCommand {
+            cmd_type: CommandType::SmokeCall,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: 0,
+            param0: 0,
+            arg0: tx,
+            arg1: tz,
+            arg2: 0.0,
+            arg3: 0.0,
+        }));
+        bridge.tick();
+
+        let front = bridge.snapshots.front();
+        assert!(f32::from_bits(front.hud[HUD_CREDITS]) < 2000.0 - SMOKE_COST + 10.0);
+        let cd = f32::from_bits(front.hud[HUD_SMOKE_COOLDOWN_SEC]);
+        assert!(
+            (cd - (SMOKE_COOLDOWN_SEC - SIM_TICK_DT)).abs() < 0.1,
+            "HUD[18] smoke_cooldown_sec expected ~29.95, got {cd}"
+        );
+        assert_eq!(front.hud[HUD_SMOKE_CLOUD_COUNT], 0);
+
+        let fx_n = front.hud[HUD_FX_EVENT_COUNT] as usize;
+        let mut saw_smoke_flare = false;
+        for k in 0..fx_n {
+            let base = k * FX_EVENT_STRIDE_WORDS;
+            let meta = front.fx_events[base + FX_META_PACKED];
+            if (meta & 0xFF) as u8 == FX_KIND_ARTILLERY_FLARE {
+                saw_smoke_flare = true;
+                assert_eq!(((meta >> 8) & 0xFF) as u8, 1, "Smoke flare sub_kind must be 1");
+                assert!((f32::from_bits(front.fx_events[base + FX_END_X]) - ARTILLERY_VISIBLE_SCATTER_RADIUS).abs() < 1e-3);
+                assert!((f32::from_bits(front.fx_events[base + FX_END_Y]) - SMOKE_IMPACT_DELAY_SEC).abs() < 1e-3);
+                assert!((f32::from_bits(front.fx_events[base + FX_END_Z]) - 1.0).abs() < 1e-3);
+                assert!((f32::from_bits(front.fx_events[base + FX_SCALE_OR_AGE]) - SMOKE_IMPACT_DELAY_SEC).abs() < 1e-3);
+            }
+        }
+        assert!(saw_smoke_flare, "SmokeCall via WASM ring must emit FX_KIND_ARTILLERY_FLARE with sub_kind=1");
+
+        // Step across 6.0s first impact + 3 more shells every 0.5s (total 160 ticks)
+        let mut saw_smoke_proj = false;
+        let mut saw_smoke_impact = false;
+        for _ in 0..160 {
+            bridge.tick();
+            let f = bridge.snapshots.front();
+            let pn = f.header[HDR_PROJECTILE_COUNT] as usize;
+            for p in 0..pn {
+                let pkind = (f.projectiles[p * PROJECTILE_STRIDE_WORDS + PROJ_META_PACKED] & 0xFF) as u8;
+                if pkind == ProjectileKind::SmokeShell as u8 {
+                    saw_smoke_proj = true;
+                }
+            }
+            let fn_cnt = f.hud[HUD_FX_EVENT_COUNT] as usize;
+            for k in 0..fn_cnt {
+                let base = k * FX_EVENT_STRIDE_WORDS;
+                let meta = f.fx_events[base + FX_META_PACKED];
+                if (meta & 0xFF) as u8 == FX_KIND_IMPACT_EXPLOSION
+                    && ((meta >> 8) & 0xFF) as u8 == ProjectileKind::SmokeShell as u8
+                {
+                    saw_smoke_impact = true;
+                    assert!((f32::from_bits(f.fx_events[base + FX_END_X]) - SMOKE_CLOUD_RADIUS).abs() < 1e-3);
+                }
+            }
+        }
+        assert!(saw_smoke_proj, "Descending ProjectileKind::SmokeShell (6) must appear in WASM snapshot");
+        assert!(saw_smoke_impact, "SmokeShell impact must emit ImpactExplosion with sub_kind=6");
+
+        let f = bridge.snapshots.front();
+        assert_eq!(f.hud[HUD_SMOKE_CLOUD_COUNT], SMOKE_SHELL_COUNT as u32);
+        for c in 0..(SMOKE_SHELL_COUNT as usize) {
+            let base = c * SMOKE_CLOUD_STRIDE_WORDS;
+            let cx = f32::from_bits(f.smoke_clouds[base + SMOKE_POS_X]);
+            let cz = f32::from_bits(f.smoke_clouds[base + SMOKE_POS_Z]);
+            let r = f32::from_bits(f.smoke_clouds[base + SMOKE_RADIUS]);
+            let rem = f32::from_bits(f.smoke_clouds[base + SMOKE_REMAINING_SEC]);
+            assert!(cx.is_finite() && cz.is_finite());
+            assert!((r - SMOKE_CLOUD_RADIUS).abs() < 1e-3);
+            assert!(rem > 0.0 && rem <= SMOKE_CLOUD_DURATION_SEC);
+        }
     }
 }

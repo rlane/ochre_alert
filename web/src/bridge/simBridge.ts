@@ -14,9 +14,11 @@ import {
   HeaderWord,
   HudWord,
   MAX_FX_EVENTS,
+  MAX_SMOKE_CLOUDS,
   MAX_UNITS,
   PLAYER_HUD_WORDS,
   SIM_TICK_DT,
+  SMOKE_COST,
   SNAPSHOT_HEADER_WORDS,
   SimFlags,
   TerrainKind,
@@ -95,6 +97,9 @@ export interface PlayerHudTelemetry {
   winnerTeam: number | null; // null = match in progress
   artilleryCooldownSec: number;
   artilleryCost: number;
+  smokeCooldownSec: number;
+  smokeCost: number;
+  smokeCloudCount: number;
 }
 
 export interface PlayerOrderTarget {
@@ -138,6 +143,7 @@ export interface ExternalCommandSink {
   sendRepairAtBuilding(unitIds: number[], buildingId: number, shiftQueue: boolean): void;
   sendEjectDocked(buildingId: number): void;
   sendArtilleryCall(x: number, z: number): void;
+  sendSmokeCall(x: number, z: number): void;
 }
 
 interface DirectWasmSim {
@@ -151,6 +157,7 @@ interface DirectWasmSim {
   scrap_ptr(): number;
   projectiles_ptr(): number;
   fx_events_ptr?(): number;
+  smoke_clouds_ptr?(): number;
   terrain_heights_ptr(): number;
   terrain_types_ptr(): number;
   river_sdf_ptr?(): number;
@@ -534,6 +541,9 @@ export class SimBridge {
     winnerTeam: null,
     artilleryCooldownSec: 0,
     artilleryCost: ARTILLERY_COST,
+    smokeCooldownSec: 0,
+    smokeCost: SMOKE_COST,
+    smokeCloudCount: 0,
   };
 
   private externalSink: ExternalCommandSink | null = null;
@@ -585,6 +595,8 @@ export class SimBridge {
     this.buildingRallyPoints.clear();
     this.selectedCount = 0;
     this.telemetry.artilleryCooldownSec = 0;
+    this.telemetry.smokeCooldownSec = 0;
+    this.telemetry.smokeCloudCount = 0;
     this.clearSelectedBuildingsLocal();
 
     const botProfilesJson =
@@ -714,6 +726,8 @@ export class SimBridge {
     this.externalStepHook = stepHook;
     this.selectedCount = 0;
     this.telemetry.artilleryCooldownSec = 0;
+    this.telemetry.smokeCooldownSec = 0;
+    this.telemetry.smokeCloudCount = 0;
     this.clearSelectedBuildingsLocal();
     this.playerOrderTargets.clear();
     this.localOrderChains.clear();
@@ -1012,6 +1026,7 @@ export class SimBridge {
       scrapPtr: sim.scrap_ptr(),
       projectilesPtr: sim.projectiles_ptr(),
       fxEventsPtr: typeof sim.fx_events_ptr === 'function' ? sim.fx_events_ptr() : sim.projectiles_ptr(),
+      smokeCloudsPtr: typeof sim.smoke_clouds_ptr === 'function' ? sim.smoke_clouds_ptr() : 0,
       terrainHeightsPtr: sim.terrain_heights_ptr(),
       terrainTypesPtr: sim.terrain_types_ptr(),
       riverSdfPtr: typeof sim.river_sdf_ptr === 'function' ? sim.river_sdf_ptr() : 0,
@@ -1048,7 +1063,8 @@ export class SimBridge {
       cached.terrainHeights.byteOffset !== ptrs.terrainHeightsPtr ||
       cached.terrainTypes.byteOffset !== ptrs.terrainTypesPtr ||
       cached.fowGrid.byteOffset !== ptrs.fowGridPtr ||
-      (cached.riverSdf?.byteOffset ?? 0) !== (ptrs.riverSdfPtr ?? 0)
+      (cached.riverSdf?.byteOffset ?? 0) !== (ptrs.riverSdfPtr ?? 0) ||
+      (ptrs.smokeCloudsPtr ? cached.smokeClouds.byteOffset !== ptrs.smokeCloudsPtr : false)
     ) {
       cached = attachSnapshotViews(backing, isShared, ptrs);
       this.wasmViewCache[idx] = cached;
@@ -1633,6 +1649,11 @@ export class SimBridge {
     const rawArtyCost = hu[HudWord.ArtilleryCost];
     this.telemetry.artilleryCost =
       rawArtyCost >= 100 && rawArtyCost <= 100000 ? rawArtyCost : ARTILLERY_COST;
+    const rawSmokeCd = hf[HudWord.SmokeCooldownSec];
+    this.telemetry.smokeCooldownSec =
+      Number.isFinite(rawSmokeCd) && rawSmokeCd > 0 && rawSmokeCd <= 600 ? rawSmokeCd : 0;
+    this.telemetry.smokeCost = SMOKE_COST;
+    this.telemetry.smokeCloudCount = Math.min(MAX_SMOKE_CLOUDS, hu[HudWord.SmokeCloudCount] | 0);
 
     const winTeam = hu[HudWord.WinningTeam];
     this.telemetry.winnerTeam = winTeam === 255 ? null : winTeam;
@@ -1863,6 +1884,22 @@ export class SimBridge {
 
   public getArtilleryCost(): number {
     return this.telemetry.artilleryCost || ARTILLERY_COST;
+  }
+
+  public getSmokeCooldownSec(): number {
+    return this.telemetry.smokeCooldownSec;
+  }
+
+  public getSmokeCost(): number {
+    return this.telemetry.smokeCost || SMOKE_COST;
+  }
+
+  public getSmokeCloudCount(): number {
+    return Math.min(MAX_SMOKE_CLOUDS, this.views.hudU32[HudWord.SmokeCloudCount] | 0);
+  }
+
+  public get smokeClouds(): Float32Array {
+    return this.views.smokeClouds;
   }
 
   public getFowStateAt(x: number, z: number): FowState {
@@ -2898,7 +2935,8 @@ export class SimBridge {
     if (
       this.localPlayerId === 255 ||
       this.sourceMode === 'SPECTATOR' ||
-      this.sourceMode === 'REPLAY'
+      this.sourceMode === 'REPLAY' ||
+      this.telemetry.winnerTeam !== null
     ) {
       return false;
     }
@@ -2914,6 +2952,29 @@ export class SimBridge {
       return true;
     }
     return this.pushCommand(CommandType.ArtilleryCall, CommandFlags.None, 0, 0, x, z, 0, 0);
+  }
+
+  public issueSmokeCall(x: number, z: number): boolean {
+    if (
+      this.localPlayerId === 255 ||
+      this.sourceMode === 'SPECTATOR' ||
+      this.sourceMode === 'REPLAY' ||
+      this.telemetry.winnerTeam !== null
+    ) {
+      return false;
+    }
+    const cost = this.getSmokeCost();
+    if (this.getCredits() < cost || this.getSmokeCooldownSec() > 0) {
+      return false;
+    }
+    if (this.getFowStateAt(x, z) === FowState.Unexplored) {
+      return false;
+    }
+    if (this.externalSink) {
+      this.externalSink.sendSmokeCall(x, z);
+      return true;
+    }
+    return this.pushCommand(CommandType.SmokeCall, CommandFlags.None, 0, 0, x, z, 0, 0);
   }
 
   public issueGarrison(buildingId: number, x: number, z: number, shiftQueue = false): boolean {
