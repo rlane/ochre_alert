@@ -209,6 +209,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    #[ignore = "measures wall-clock time; run with `cargo test --workspace -- --ignored --test-threads=1`"]
     fn phase0_2000_unit_tick_meets_20hz_budget() {
         let mut world = World::new_phase0_demo(7, DEFAULT_DEMO_UNITS);
         let start = std::time::Instant::now();
@@ -7231,6 +7232,7 @@ mod balance_tests {
     }
 
     #[test]
+    #[ignore = "measures wall-clock time; run with `cargo test --workspace -- --ignored --test-threads=1`"]
     fn bugreport_tick101985_dense_32p_384x384_cluster_tick_budget() {
         use std::time::Instant;
 
@@ -8249,8 +8251,11 @@ mod balance_tests {
         assert!(wf.smoke_clouds.is_empty());
         assert_eq!(wf.fow.state_at(0, 108.0, 128.0), FowState::Visible);
         assert!(wf.is_unit_visible_to_team(wf.units.index_of(tgt_f).unwrap(), 0));
+    }
 
-        // Perf sanity check: FoW update with 16 active smoke clouds across 80 units runs well under budget
+    #[test]
+    #[ignore = "measures wall-clock time; run with `cargo test --workspace -- --ignored --test-threads=1`"]
+    fn fow_update_with_16_smoke_clouds_is_fast() {
         let mut wp = new_open_arena(9206);
         for k in 0..40 {
             let fx = 60.0 + ((k % 10) as f32) * 14.0;

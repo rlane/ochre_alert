@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+  # The deploy workflow runs these jobs on pushes to the default branch.
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    # Debian 13: the golden files depend on how its glibc rounds. See crates/rts-testkit.
+    container: rust:1-trixie
+    continue-on-error: ${{ matrix.may_fail || false }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: clippy
+            run: cargo clippy --workspace --all-targets -- -D warnings
+          - name: tests
+            run: cargo test --workspace
+          # The browser falls back to a serial build, which must behave the same.
+          - name: serial simulation
+            run: cargo test -p rts-sim --no-default-features
+          # Shared runners are too noisy for wall-clock budgets to block a merge.
+          - name: timing budgets
+            run: cargo test --workspace -- --ignored --test-threads=1
+            may_fail: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+      # Installs the toolchain and components from rust-toolchain.toml.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: ${{ matrix.run }}
+
+  web:
+    name: Web
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npx vite build

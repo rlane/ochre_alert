@@ -34,7 +34,13 @@ cargo build --release -p rts-server
 
 ```bash
 # Rust workspace unit & integration tests
-cargo test --workspace -- --test-threads=1
+cargo test --workspace
+
+# Timing budgets and 32-player soak matches (run on an otherwise idle machine)
+cargo test --workspace -- --ignored --test-threads=1
+
+# Frontend type check and unit tests
+cd web && npm run typecheck && npm test
 
 # Clippy lints across all crates and targets
 cargo clippy --workspace --all-targets -- -D warnings
@@ -42,6 +48,16 @@ cargo clippy --workspace --all-targets -- -D warnings
 # Quick multi-player live WebSocket soak check
 cargo run --release -p rts-soak -- --quick
 ```
+
+CI runs all of these on every pull request; only the timing budgets are allowed to fail there.
+
+**Golden files** (`crates/*/tests/golden/`) record exact simulation output and bot orders. A refactor must leave them unchanged. When you change behaviour or balance on purpose, regenerate them and commit the diff with your change:
+
+```bash
+UPDATE_GOLDEN=1 cargo test --workspace golden
+```
+
+They depend on how the C math library rounds, so they match on glibc 2.41+ (Debian 13, the CI image). If a failure says your math library differs, see `crates/rts-testkit`.
 
 ## Run Locally
 

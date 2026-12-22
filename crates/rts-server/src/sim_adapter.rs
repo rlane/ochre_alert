@@ -1771,6 +1771,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "measures wall-clock time; run with `cargo test --workspace -- --ignored --test-threads=1`"]
     fn mp_32p_384x384_delta_encode_benchmark_under_budget() {
         use rts_proto::{compute_fow_patch, FowPatchRun, ServerMessage};
         use std::time::Instant;

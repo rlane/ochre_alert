@@ -378,7 +378,6 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
     let report = server.shutdown().await;
     assert_eq!(report.metrics.reconnects_completed, 1);
     assert!(report.metrics.ticks_executed >= 15);
-    assert!(report.metrics.p99_tick_ms() < 50.0);
 
     let replay_bytes = report.replay_bytes.expect("replay bytes recorded");
     let reader = ReplayReader::from_zstd_bytes(&replay_bytes).expect("decode zstd replay");

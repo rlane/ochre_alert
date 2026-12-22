@@ -32,7 +32,7 @@ fn play(profile: BotProfile, seed: u64, difficulty: BotDifficulty) -> String {
             }
         }
         world.step();
-        if world.tick % LOG_INTERVAL_TICKS == 0 {
+        if world.tick.is_multiple_of(LOG_INTERVAL_TICKS) {
             let [(n0, d0), (n1, d1)] = orders;
             let tick = world.tick;
             writeln!(log, "tick {tick} orders={n0},{n1} digest={d0:016x},{d1:016x}").unwrap();
