@@ -153,7 +153,7 @@ export class InputController {
   private activeStrokeCoords: number[] = [];
 
   private lastClickTime = 0;
-  private lastClickUnitIdx = -1;
+  private lastClickUnitId = 0;
   private lastClickBuildingTime = 0;
   private lastClickBuildingId = 0;
   private engineerCycleIdx = 0;
@@ -190,6 +190,7 @@ export class InputController {
   private bindEvents(): void {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
     this.canvas.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mousemove', this.onMouseMove);
@@ -200,6 +201,7 @@ export class InputController {
   public dispose(): void {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
     this.canvas.removeEventListener('wheel', this.onWheel);
     this.canvas.removeEventListener('mousedown', this.onMouseDown);
     window.removeEventListener('mousemove', this.onMouseMove);
@@ -422,6 +424,11 @@ export class InputController {
     );
   }
 
+  /** Keyups are not delivered while unfocused, so held keys would otherwise stay stuck. */
+  private readonly onBlur = (): void => {
+    this.keysDown.clear();
+  };
+
   private readonly onContextMenu = (e: MouseEvent): void => {
     e.preventDefault();
   };
@@ -430,6 +437,11 @@ export class InputController {
     if (this.callbacks.isModalOpen?.() || this.isTypingInInput(e)) return;
     const code = e.code;
     this.keysDown.add(code);
+    if (e.repeat) {
+      // Holding a key must not re-trigger toggles, purchases or orders.
+      if (code === 'Tab' || code === 'Space') e.preventDefault();
+      return;
+    }
 
     if (e.key === '?' || (code === 'Slash' && e.shiftKey)) {
       e.preventDefault();
@@ -1010,78 +1022,88 @@ export class InputController {
       }
     }
 
-    const uCount = this.sim.getUnitCount();
     const uf32 = this.sim.views.unitsF32;
     const uu32 = this.sim.views.unitsU32;
 
     // 2b. Check Friendly Damaged Tank (< 50% HP) under cursor for Engineers -> Field RepairUnit
     if (hasEngineer) {
-      for (let i = 0; i < uCount; i++) {
-        const base = i * UNIT_STRIDE_WORDS;
-        const flags = uu32[base + UnitWord.Flags];
-        if (
-          (flags & UnitFlags.Alive) === 0 ||
-          (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
-        ) {
-          continue;
-        }
-        const meta = uu32[base + UnitWord.MetaPacked];
-        const kind = (meta & 0xff) as UnitKind;
-        const team = (meta >>> 8) & 0xff;
-        if (kind !== UnitKind.Tank || team !== localTeam) continue;
+      const idx = this.pickUnitAt(clientX, clientY, rect, (base, kind, team) => {
+        if (kind !== UnitKind.Tank || team !== localTeam) return false;
         const hpPacked = uu32[base + UnitWord.HpPacked];
-        const hp = hpPacked & 0xffff;
         const maxHp = hpPacked >>> 16;
-        const hpRatio = uf32[base + UnitWord.HpRatio];
-        const eligible = maxHp > 0 ? hp < maxHp * 0.5 : hpRatio < 0.5;
-        if (!eligible) continue;
-
+        return maxHp > 0
+          ? (hpPacked & 0xffff) < maxHp * 0.5
+          : uf32[base + UnitWord.HpRatio] < 0.5;
+      });
+      if (idx !== -1) {
+        const base = idx * UNIT_STRIDE_WORDS;
         const ux = uf32[base + UnitWord.PosX];
-        const uy = uf32[base + UnitWord.PosY];
         const uz = uf32[base + UnitWord.PosZ];
-        this.isoCamera.worldToScreen(
-          ux,
-          uy + unitVisualCenterOffsetY(UnitKind.Tank),
-          uz,
-          rect,
-          this.screenPt
-        );
-        const dx = this.screenPt.x - clientX;
-        const dy = this.screenPt.y - clientY;
-        if (dx * dx + dy * dy < 32 * 32) {
-          this.sim.issueRepairUnit(uu32[base + UnitWord.EntityId], ux, uz, shiftQueue);
-          this.callbacks.onOrderRipple?.(ux, uz, false);
-          return true;
-        }
+        this.sim.issueRepairUnit(uu32[base + UnitWord.EntityId], ux, uz, shiftQueue);
+        this.callbacks.onOrderRipple?.(ux, uz, false);
+        return true;
       }
     }
 
     // 3. Check Enemy unit under cursor -> AttackEntity
-    for (let i = 0; i < uCount; i++) {
+    const enemyIdx = this.pickUnitAt(clientX, clientY, rect, (_b, _k, team) => team !== localTeam);
+    if (enemyIdx !== -1) {
+      const base = enemyIdx * UNIT_STRIDE_WORDS;
+      const ux = uf32[base + UnitWord.PosX];
+      const uz = uf32[base + UnitWord.PosZ];
+      this.sim.issueAttackEntity(uu32[base + UnitWord.EntityId], ux, uz, shiftQueue);
+      this.callbacks.onOrderRipple?.(ux, uz, true);
+      return true;
+    }
+
+    return false;
+  }
+
+  /**
+   * Index of the accepted unit drawn nearest the cursor, or -1. Used for both selecting and
+   * ordering so that the two always agree on what is under the cursor.
+   */
+  private pickUnitAt(
+    clientX: number,
+    clientY: number,
+    rect: DOMRect,
+    accept: (base: number, kind: UnitKind, team: number, owner: number) => boolean
+  ): number {
+    const f32 = this.sim.views.unitsF32;
+    const u32 = this.sim.views.unitsU32;
+    const count = this.sim.getUnitCount();
+    const extrapDt = this.sim.interpolationDeltaSec;
+    let bestIdx = -1;
+    let bestDistSq = Infinity;
+    for (let i = 0; i < count; i++) {
       const base = i * UNIT_STRIDE_WORDS;
-      const flags = uu32[base + UnitWord.Flags];
+      const flags = u32[base + UnitWord.Flags];
       if (
         (flags & UnitFlags.Alive) === 0 ||
         (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
       ) {
         continue;
       }
-      const team = (uu32[base + UnitWord.MetaPacked] >>> 8) & 0xff;
-      if (team === localTeam) continue;
-      const ux = uf32[base + UnitWord.PosX];
-      const uy = uf32[base + UnitWord.PosY];
-      const uz = uf32[base + UnitWord.PosZ];
-      this.isoCamera.worldToScreen(ux, uy, uz, rect, this.screenPt);
+      const meta = u32[base + UnitWord.MetaPacked];
+      const kind = (meta & 0xff) as UnitKind;
+      if (!accept(base, kind, (meta >>> 8) & 0xff, (meta >>> 16) & 0xff)) continue;
+      this.isoCamera.worldToScreen(
+        f32[base + UnitWord.PosX] + f32[base + UnitWord.VelX] * extrapDt,
+        f32[base + UnitWord.PosY] + unitVisualCenterOffsetY(kind),
+        f32[base + UnitWord.PosZ] + f32[base + UnitWord.VelZ] * extrapDt,
+        rect,
+        this.screenPt
+      );
       const dx = this.screenPt.x - clientX;
       const dy = this.screenPt.y - clientY;
-      if (dx * dx + dy * dy < 24 * 24) {
-        this.sim.issueAttackEntity(uu32[base + UnitWord.EntityId], ux, uz, shiftQueue);
-        this.callbacks.onOrderRipple?.(ux, uz, true);
-        return true;
+      const d2 = dx * dx + dy * dy;
+      const maxR = unitHitRadiusPx(kind);
+      if (d2 <= maxR * maxR && d2 < bestDistSq) {
+        bestDistSq = d2;
+        bestIdx = i;
       }
     }
-
-    return false;
+    return bestIdx;
   }
 
   private buildingHitboxDims(kind: BuildingKind): { hx: number; hz: number; h: number } {
@@ -1400,42 +1422,10 @@ export class InputController {
     const localPlayer = this.sim.localPlayerId;
     const localTeam = this.sim.localTeamId;
 
-    let bestIdx = -1;
-    let bestDistSq = Infinity;
-
-    const extrapDt = this.sim.interpolationDeltaSec;
-    if (localPlayer !== 255) {
-      for (let i = 0; i < count; i++) {
-        const base = i * UNIT_STRIDE_WORDS;
-        const flags = u32[base + UnitWord.Flags];
-        if (
-          (flags & UnitFlags.Alive) === 0 ||
-          (flags & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0
-        ) {
-          continue;
-        }
-        const meta = u32[base + UnitWord.MetaPacked];
-        const owner = (meta >>> 16) & 0xff;
-        if (owner !== localPlayer) continue;
-        const kind = (meta & 0xff) as UnitKind;
-        const maxR = unitHitRadiusPx(kind);
-
-        this.isoCamera.worldToScreen(
-          f32[base + UnitWord.PosX] + f32[base + UnitWord.VelX] * extrapDt,
-          f32[base + UnitWord.PosY] + unitVisualCenterOffsetY(kind),
-          f32[base + UnitWord.PosZ] + f32[base + UnitWord.VelZ] * extrapDt,
-          rect,
-          this.screenPt
-        );
-        const dx = this.screenPt.x - clientX;
-        const dy = this.screenPt.y - clientY;
-        const d2 = dx * dx + dy * dy;
-        if (d2 <= maxR * maxR && d2 < bestDistSq) {
-          bestDistSq = d2;
-          bestIdx = i;
-        }
-      }
-    }
+    const bestIdx =
+      localPlayer === 255
+        ? -1
+        : this.pickUnitAt(clientX, clientY, rect, (_b, _k, _t, owner) => owner === localPlayer);
 
     if (bestIdx === -1) {
       // Allow selecting own production buildings (single, Shift+Click multi, Double-Click all visible same type),
@@ -1504,9 +1494,10 @@ export class InputController {
     }
 
     const now = performance.now();
-    const isDoubleClick = bestIdx === this.lastClickUnitIdx && now - this.lastClickTime < 350;
+    const clickedId = u32[bestIdx * UNIT_STRIDE_WORDS + UnitWord.EntityId];
+    const isDoubleClick = clickedId === this.lastClickUnitId && now - this.lastClickTime < 350;
     this.lastClickTime = now;
-    this.lastClickUnitIdx = bestIdx;
+    this.lastClickUnitId = clickedId;
 
     if (!additive) {
       this.sim.clearSelection();
