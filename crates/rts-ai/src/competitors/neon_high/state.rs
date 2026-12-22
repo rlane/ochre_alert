@@ -6,7 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rts_sim::types::{
-    BuildingKind, FowState, PlayerCommand, TerrainCell, UnitKind, HELI_MAX_ROCKETS, NEUTRAL_ID,
+    is_pos_in_smoke, BuildingKind, FowState, MapPingKind, PlayerCommand, TerrainCell, UnitKind,
+    HELI_MAX_ROCKETS, NEUTRAL_ID,
 };
 
 use crate::observe::BotObservation;
@@ -56,6 +57,20 @@ pub struct TacticalMemory {
     pub shadow_queues: BTreeMap<u32, Vec<UnitKind>>,
     /// Helicopters currently returning to / reloading at a friendly Helipad.
     pub reloading_helis: BTreeSet<u32>,
+    /// Tanks/Helicopters currently walking to or docked inside a Factory/Helipad for 100% HP repair.
+    pub docking_units: BTreeSet<u32>,
+    /// High-value visible ArtilleryCall target `(x, z, score)` computed this tick (for macro reserve).
+    pub pending_artillery_target: Option<(f32, f32, f32)>,
+    /// Tick when we started reserving credits for an Artillery strike (caps reserve at 22s).
+    pub artillery_reserve_start_tick: Option<u32>,
+    /// Last tick we emitted an ArtilleryCall, SmokeCall, or team MapPing (dedup/rate-limit).
+    pub last_artillery_tick: u32,
+    pub last_smoke_tick: u32,
+    pub last_ping_tick: u32,
+    /// Number of perimeter observers dispatched (allows 1 replacement if observer #1 dies early!).
+    pub perimeter_obs_dispatches: u8,
+    /// Active teammate Defend ping target `(x, z)` if any teammate called for help.
+    pub ally_defend_ping: Option<(f32, f32)>,
     /// Last-seen positions of enemy production buildings (remembered in shroud).
     pub remembered_enemy_buildings: Vec<(f32, f32)>,
     /// FoW-observed scrap piles remembered across shroud (`scrap_id -> (x, z, credit_value, seen_tick)`).
@@ -169,7 +184,7 @@ impl TacticalMemory {
             }
         }
 
-        // 4. Prune reloading_helis once full rockets or destroyed.
+        // 4. Prune reloading_helis & docking_units once full or destroyed.
         let alive_ids: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
         self.reloading_helis.retain(|&hid| {
             obs.my_units
@@ -177,6 +192,32 @@ impl TacticalMemory {
                 .find(|u| u.id == hid)
                 .is_some_and(|u| u.rocket_count < HELI_MAX_ROCKETS)
         });
+        self.docking_units.retain(|&uid| {
+            obs.my_units.iter().find(|u| u.id == uid).is_some_and(|u| {
+                if u.is_docked() {
+                    true
+                } else {
+                    match u.kind {
+                        UnitKind::Tank => u.hp < u.max_hp * 0.94,
+                        UnitKind::Helicopter => {
+                            u.hp < u.max_hp * 0.94 || u.rocket_count < HELI_MAX_ROCKETS
+                        }
+                        _ => false,
+                    }
+                }
+            })
+        });
+        // Check recent teammate Defend pings (strictly team-isolated in `obs.team_pings`)
+        self.ally_defend_ping = obs
+            .team_pings
+            .iter()
+            .filter(|p| {
+                p.player_id != obs.player_id
+                    && p.kind == MapPingKind::Defend
+                    && p.age_ticks <= 240
+            })
+            .min_by_key(|p| p.age_ticks)
+            .map(|p| (p.x, p.z));
         if let Some(sid) = self.scout_unit_id {
             if !alive_ids.contains(&sid) {
                 self.scout_unit_id = None;
@@ -377,6 +418,175 @@ impl TacticalMemory {
 
         // 10. Coordinated combined-arms wave release (never trickle 1-by-1!).
         self.update_wave_commitment(obs, &alive_ids);
+
+        // 11. Scan FoW-visible battlefield for prime ArtilleryCall targets (strictly FowState::Visible,
+        //     zero friendly fire within 18.5t) so macro planner & support controller coordinate cleanly.
+        self.refresh_artillery_target(obs);
+    }
+
+    fn refresh_artillery_target(&mut self, obs: &BotObservation<'_>) {
+        let has_factory = obs
+            .my_buildings
+            .iter()
+            .any(|b| b.kind == BuildingKind::Factory && b.is_complete());
+        if !has_factory || obs.economy.artillery_cooldown_sec > 2.0 {
+            self.pending_artillery_target = None;
+            self.artillery_reserve_start_tick = None;
+            return;
+        }
+
+        // Candidate centers: visible enemy production buildings, contested civilian bunkers,
+        // fortified enemy Infantry, and clustered enemy Tanks.
+        let mut candidates: Vec<(f32, f32)> = Vec::new();
+        for eb in &obs.enemy_buildings {
+            if eb.kind.is_production() && obs.fow_at(eb.x, eb.z) == FowState::Visible {
+                candidates.push((eb.x, eb.z));
+            }
+        }
+        for c in &obs.civilian_buildings {
+            if c.team != obs.team_id
+                && self.contested_civ_buildings.contains_key(&c.id)
+                && obs.fow_at(c.x, c.z) == FowState::Visible
+            {
+                candidates.push((c.x, c.z));
+            }
+        }
+        for e in &obs.enemy_units {
+            if matches!(e.kind, UnitKind::Infantry | UnitKind::Tank)
+                && (e.is_fortified() || e.is_garrisoned() || !e.is_moving())
+                && obs.fow_at(e.x, e.z) == FowState::Visible
+                && !candidates
+                    .iter()
+                    .any(|&(cx, cz)| dist_sq(cx, cz, e.x, e.z) < 7.5 * 7.5)
+            {
+                candidates.push((e.x, e.z));
+            }
+        }
+
+        let mut best: Option<(f32, f32, f32)> = None;
+        for (cx, cz) in candidates {
+            // Strict friendly-fire safety: ZERO friendly/ally units or buildings within 19.0t!
+            let friendly_in_blast = obs
+                .my_units
+                .iter()
+                .chain(obs.ally_units.iter())
+                .any(|u| !u.is_docked() && dist_sq(u.x, u.z, cx, cz) < 19.0 * 19.0)
+                || obs
+                    .my_buildings
+                    .iter()
+                    .chain(obs.ally_buildings.iter())
+                    .any(|b| dist_sq(b.x, b.z, cx, cz) < 20.0 * 20.0);
+            if friendly_in_blast {
+                continue;
+            }
+
+            let mut score = 0.0_f32;
+            let mut fort_inf = 0usize;
+            let mut static_tanks = 0usize;
+            let mut prod_bldgs = 0usize;
+            for eb in &obs.enemy_buildings {
+                if eb.kind.is_production() && dist_sq(eb.x, eb.z, cx, cz) <= 14.5 * 14.5 {
+                    let hp_bonus = if eb.hp < eb.max_hp * 0.45 { 1.15 } else { 1.0 };
+                    score += match eb.kind {
+                        BuildingKind::Factory => 360.0 * hp_bonus,
+                        BuildingKind::Helipad => 310.0 * hp_bonus,
+                        _ => 250.0 * hp_bonus,
+                    };
+                    prod_bldgs += 1;
+                }
+            }
+            for c in &obs.civilian_buildings {
+                if c.team != obs.team_id
+                    && self.contested_civ_buildings.contains_key(&c.id)
+                    && dist_sq(c.x, c.z, cx, cz) <= 13.5 * 13.5
+                {
+                    score += 240.0;
+                }
+            }
+            for e in &obs.enemy_units {
+                let d2 = dist_sq(e.x, e.z, cx, cz);
+                if d2 > 14.0 * 14.0 {
+                    continue;
+                }
+                match e.kind {
+                    UnitKind::Infantry => {
+                        if e.is_fortified() || e.is_garrisoned() {
+                            score += 185.0;
+                            fort_inf += 1;
+                        } else if !e.is_moving() {
+                            score += 105.0;
+                        } else {
+                            score += 55.0;
+                        }
+                    }
+                    UnitKind::Tank => {
+                        if !e.is_moving() || is_pos_in_smoke(&obs.smoke_clouds, e.x, e.z) {
+                            score += 240.0;
+                            static_tanks += 1;
+                        } else {
+                            score += 110.0;
+                        }
+                    }
+                    UnitKind::Engineer => {
+                        score += if e.is_working() { 150.0 } else { 85.0 };
+                    }
+                    UnitKind::Helicopter => {}
+                }
+            }
+
+            // Bonus for multi-building or fortified-wall clusters (stationary targets where
+            // 15s warning flare STILL delivers massive guaranteed value!)
+            if prod_bldgs >= 2 {
+                score += 180.0;
+            }
+            if fort_inf >= 4 {
+                score += 140.0;
+            }
+            if static_tanks >= 3 {
+                score += 120.0;
+            }
+
+            // Require genuinely high stationary value (lower threshold when we already float $1,000!)
+            let min_score = if obs.economy.credits >= 980.0 { 540.0 } else { 700.0 };
+            if score >= min_score && best.is_none_or(|b| score > b.2) {
+                best = Some((cx, cz, score));
+            }
+        }
+
+        self.pending_artillery_target = best;
+        let alive_tanks = obs
+            .my_units
+            .iter()
+            .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
+            .count();
+        if let Some((_, _, sc)) = best {
+            // NEVER stall midgame Factory production (< 9.0 min): only top off if already >= $820.
+            // Past 9.0 min (tick >= 10800) with >= 5 alive Tanks and a visible fortified/base
+            // cluster, cleanly reserve $1,000 (~45s at 2-3 Derricks) to shatter bridge/base stalemates!
+            let near_ready = obs.economy.credits >= 820.0 && alive_tanks >= 4 && sc >= 680.0;
+            let late_stalemate = obs.tick >= 10800 && alive_tanks >= 5 && sc >= 660.0;
+            if (near_ready || late_stalemate)
+                && !self.intel.own_under_attack
+                && obs.economy.artillery_cooldown_sec <= 0.0
+            {
+                let start = *self.artillery_reserve_start_tick.get_or_insert(obs.tick);
+                if obs.tick.saturating_sub(start) > 1200 {
+                    self.artillery_reserve_start_tick = None;
+                }
+            } else {
+                self.artillery_reserve_start_tick = None;
+            }
+        } else if let Some(start) = self.artillery_reserve_start_tick {
+            // Keep an active late-game Artillery reserve latched if spotter flickers briefly (< 55s),
+            // abort immediately if under attack or Tank count drops below 4!
+            if self.intel.own_under_attack
+                || alive_tanks < 4
+                || obs.economy.artillery_cooldown_sec > 0.0
+                || obs.tick.saturating_sub(start) > 1200
+            {
+                self.artillery_reserve_start_tick = None;
+            }
+        }
     }
 
     fn update_enemy_intel(&mut self, obs: &BotObservation<'_>) {
@@ -549,7 +759,7 @@ impl TacticalMemory {
             let mut atk_tanks = 0usize;
             let mut atk_helis = 0usize;
             for u in &obs.my_units {
-                if !self.committed_attackers.contains(&u.id) || u.is_garrisoned() {
+                if !self.committed_attackers.contains(&u.id) || u.is_garrisoned() || u.is_docked() {
                     continue;
                 }
                 match u.kind {
@@ -656,6 +866,8 @@ impl TacticalMemory {
         for u in &obs.my_units {
             if self.committed_attackers.contains(&u.id)
                 || u.is_garrisoned()
+                || u.is_docked()
+                || self.docking_units.contains(&u.id)
                 || self.scout_unit_id == Some(u.id)
                 || self.perimeter_obs_1 == Some(u.id)
                 || self.perimeter_obs_2 == Some(u.id)
@@ -785,6 +997,7 @@ impl TacticalMemory {
                     self.last_order_tick.insert(*engineer_id, tick);
                 }
                 PlayerCommand::RepairOrAssist { engineer_ids, .. }
+                | PlayerCommand::RepairUnit { engineer_ids, .. }
                 | PlayerCommand::CollectScrap { engineer_ids, .. }
                 | PlayerCommand::EngineerAutoMode { engineer_ids, .. } => {
                     for &id in engineer_ids {
@@ -794,6 +1007,32 @@ impl TacticalMemory {
                 PlayerCommand::HelipadReload { heli_ids, .. } => {
                     for &id in heli_ids {
                         self.reloading_helis.insert(id);
+                        self.last_order_tick.insert(id, tick);
+                    }
+                }
+                PlayerCommand::RepairAtBuilding { unit_ids, .. } => {
+                    for &id in unit_ids {
+                        self.docking_units.insert(id);
+                        self.committed_attackers.remove(&id);
+                        self.last_order_tick.insert(id, tick);
+                    }
+                }
+                PlayerCommand::EjectDocked { .. } => {
+                    // Any ejected unit will be cleanly released from docking_units next refresh
+                }
+                PlayerCommand::ArtilleryCall { .. } => {
+                    self.last_artillery_tick = tick;
+                    self.artillery_reserve_start_tick = None;
+                    self.pending_artillery_target = None;
+                }
+                PlayerCommand::SmokeCall { .. } => {
+                    self.last_smoke_tick = tick;
+                }
+                PlayerCommand::MapPing { .. } => {
+                    self.last_ping_tick = tick;
+                }
+                PlayerCommand::HoldFire { unit_ids, .. } => {
+                    for &id in unit_ids {
                         self.last_order_tick.insert(id, tick);
                     }
                 }
@@ -971,6 +1210,8 @@ impl TacticalMemory {
 
     /// Safe perimeter observation post ~26 tiles short of the mirrored opposite corner
     /// (inside 48t of enemy base, outside Barracks rifles) with optional lateral offset.
+    /// Round 7: Prefers a Forest tile within 11 tiles of the watch point so a Hold-Fire observer
+    /// gains `3.2t` stealth detection while maintaining `27.0t` radar vision over the enemy base!
     pub fn perimeter_watch_point(&self, obs: &BotObservation<'_>, lateral_offset: f32) -> (f32, f32) {
         let (hx, hz) = self.home(obs);
         let (ox, oz) = self.mirrored_enemy_corner(obs);
@@ -981,9 +1222,37 @@ impl TacticalMemory {
         let fz = dz / len;
         let px = -fz;
         let pz = fx;
-        let dist = (len - 25.0).max(20.0);
+        let dist = (len - 26.0).max(20.0);
         let rx = (hx + fx * dist + px * lateral_offset).clamp(12.0, obs.map_width as f32 - 12.0);
         let rz = (hz + fz * dist + pz * lateral_offset).clamp(12.0, obs.map_height as f32 - 12.0);
+
+        // Scan nearby static Forest tiles (within 10t of watch point, 20-38t from enemy corner)
+        let bx = rx.floor() as i32;
+        let bz = rz.floor() as i32;
+        let w = obs.map_width as i32;
+        let h = obs.map_height as i32;
+        let mut best_forest: Option<(f32, f32, f32)> = None;
+        for iz in (bz - 10).max(6)..=(bz + 10).min(h - 6) {
+            for ix in (bx - 10).max(6)..=(bx + 10).min(w - 6) {
+                if obs.terrain.cell_at(ix as u32, iz as u32) != TerrainCell::Forest {
+                    continue;
+                }
+                let cx = ix as f32 + 0.5;
+                let cz = iz as f32 + 0.5;
+                let d_opp = dist_sq(cx, cz, ox, oz).sqrt();
+                if !(20.0..=38.0).contains(&d_opp) {
+                    continue;
+                }
+                let d_ref = dist_sq(cx, cz, rx, rz).sqrt();
+                let score = d_ref + (d_opp - 27.0).abs() * 0.45;
+                if best_forest.is_none_or(|b| score < b.0) {
+                    best_forest = Some((score, cx, cz));
+                }
+            }
+        }
+        if let Some((_, fx0, fz0)) = best_forest {
+            return (fx0, fz0);
+        }
         obs.find_nearest_fair_passable(UnitKind::Infantry, rx, rz, 10)
     }
 

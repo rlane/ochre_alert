@@ -17,7 +17,9 @@ use crate::observe::BotObservation;
 use crate::BotDifficulty;
 use planner::{pick_exploration_target, plan_production, TechFocus};
 use state::TacticalMemory;
-use tactics::{micro_engineers, micro_helicopters, micro_infantry, micro_tanks};
+use tactics::{
+    micro_engineers, micro_helicopters, micro_infantry, micro_support_abilities, micro_tanks,
+};
 
 #[derive(Debug, Clone)]
 pub struct Competitor {
@@ -105,7 +107,10 @@ impl CompetitorBot for Competitor {
             &mut cmds,
         );
 
-        // 2. Engineers: Emergency Retreat, T2 Pre-Staging & Zero-Fail Build, Batched Repair, Safe Scrap
+        // 1b. Off-Map Support (ArtilleryCall, SmokeCall), Dock Ejection Safety & Team Map Pings
+        micro_support_abilities(obs, &mut self.memory, &mut cmds);
+
+        // 2. Engineers: Emergency Retreat, T2 Pre-Staging & Zero-Fail Build, Batched Repair, Field Tank Repair, Safe Scrap
         micro_engineers(obs, &mut self.memory, self.focus, allow_full_tech, &mut cmds);
 
         // 3. Infantry: Forest+Fortify Ambush, Early Scout, Forward Spotter, AA Focus, Garrison Rescue

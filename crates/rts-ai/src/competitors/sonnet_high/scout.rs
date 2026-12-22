@@ -157,7 +157,13 @@ impl Scouts {
                 self.goals[flank] = None;
             }
             // Infantry #1 sweeps our half for Derricks; a second sweeper follows a screen.
-            let needed = if flank == 0 { 1 } else { 6 };
+            let needed = if flank == 0 {
+                1
+            } else if intel.enemy_infantry() >= 4 || intel.rush {
+                6
+            } else {
+                3
+            };
             if intel.hot {
                 self.ids[flank] = None;
                 self.goals[flank] = None;

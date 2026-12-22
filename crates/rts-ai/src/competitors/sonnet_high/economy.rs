@@ -296,7 +296,7 @@ impl Economy {
         {
             // Early insurance against a mass-Infantry opener; a confirmed rush gets all spare cash.
             let hedge = !has_factory
-                && ((obs.tick < 3200 && infantry < 8)
+                && ((obs.tick < 3200 && infantry < if intel.enemy_infantry() >= 4 { 8 } else { 5 })
                     || (intel.rush && obs.tick < 4400 && infantry < 16 && credits >= 400.0));
             let depth = if intel.rush && hedge { 3 } else if intel.hot || hedge { 2 } else { 1 };
             if banked || b.queue_len >= depth {
@@ -391,9 +391,12 @@ impl Economy {
         if self.job.is_none() {
             if let Some(kind) = wanted {
                 if let Some((x, z)) = self.find_site(obs, intel, kind) {
-                    if let Some(b) = free
-                        .iter()
-                        .min_by(|a, b| dist(a.x, a.z, x, z).total_cmp(&dist(b.x, b.z, x, z)))
+                    if let Some(b) = free.iter().min_by(|a, b| {
+                        let cost = |e: &&&ObservedUnit| {
+                            dist(e.x, e.z, x, z) + if e.is_working() { 40.0 } else { 0.0 }
+                        };
+                        cost(a).total_cmp(&cost(b))
+                    })
                     {
                         self.job = Some(Job {
                             kind,
@@ -416,7 +419,8 @@ impl Economy {
                 } else if away <= 0.0 {
                     let b = free.remove(i);
                     orders.build(obs, b, job.kind, job.x, job.z);
-                } else if away <= 150.0 {
+                } else if away <= 450.0 {
+                    // Hold the builder at the site well before the money arrives.
                     let b = free.remove(i);
                     let (sx, sz) =
                         obs.find_nearest_fair_passable(UnitKind::Engineer, job.x, job.z + 4.0, 5);

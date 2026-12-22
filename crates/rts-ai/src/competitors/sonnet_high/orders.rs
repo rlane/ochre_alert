@@ -14,6 +14,7 @@ pub enum Intent {
     Attack(u32),
     Work(u32),
     Fortify(bool),
+    Dock(u32),
 }
 
 enum Effect {
@@ -75,6 +76,7 @@ impl Orders {
                 age >= 40 && !u.is_busy && !u.is_working()
             }
             (Intent::Fortify(a), Intent::Fortify(b)) if a == b => age >= 100,
+            (Intent::Dock(a), Intent::Dock(b)) if a == b => age >= 60 && !u.is_busy && !u.is_docked(),
             _ => age >= 8,
         }
     }
@@ -220,6 +222,32 @@ impl Orders {
             shift_queue: false,
         };
         self.push_units(CommandPriority::CriticalSurvival, cmd, ids, intent);
+    }
+
+    /// Send damaged Tanks into a Factory for full repair.
+    pub fn dock(&mut self, obs: &BotObservation<'_>, units: &[&ObservedUnit], building_id: u32) {
+        let intent = Intent::Dock(building_id);
+        let ids = self.stale_ids(units, intent, obs.tick);
+        if ids.is_empty() {
+            return;
+        }
+        let cmd = PlayerCommand::RepairAtBuilding {
+            player_id: obs.player_id,
+            unit_ids: ids.clone(),
+            building_id,
+            shift_queue: false,
+        };
+        self.push_units(CommandPriority::CriticalSurvival, cmd, ids, intent);
+    }
+
+    /// Off-map artillery strike; the cooldown and cost are checked by the caller.
+    pub fn artillery(&mut self, obs: &BotObservation<'_>, x: f32, z: f32) {
+        let cmd = PlayerCommand::ArtilleryCall {
+            player_id: obs.player_id,
+            x,
+            z,
+        };
+        self.push_units(CommandPriority::TacticalMicro, cmd, Vec::new(), Intent::Move(x, z));
     }
 
     pub fn build(

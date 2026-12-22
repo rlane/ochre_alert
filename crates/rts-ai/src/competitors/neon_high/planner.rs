@@ -323,7 +323,21 @@ pub fn plan_production(
     // - Stage 1 (`enemy_inf_rush` staging, NOT crossing midfield): build a lean 8-9 fortified
     //   Barracks wall (trips opus_med's pre-launch abort for ~400 cr while keeping Oil Derricks!).
     // - Stage 2 (`enemy_rush_advancing`): escalate to 12-16 defenders + 3rd repair Engineer!
-    let base_min_inf = if small_map { 4 } else { 3 };
+    // - Round 7 safety: if our perimeter observer died blind (never saw enemy base) before t=160s,
+    //   hold 8 fortified Infantry instead of 3 so a surprise 25-Inf rush can't insta-wipe our base!
+    let observer_blind = !has_factory
+        && obs.tick >= 1600
+        && obs.tick < 3400
+        && mem.perimeter_obs_1.is_none()
+        && mem.remembered_enemy_buildings.is_empty()
+        && !mem.intel.enemy_inf_rush;
+    let base_min_inf = if observer_blind {
+        8
+    } else if small_map {
+        4
+    } else {
+        3
+    };
     let advancing_inf_rush = !has_factory
         && (mem.intel.enemy_rush_advancing || mem.intel.enemy_inf_near_base >= 4);
     let active_inf_rush = !has_factory
@@ -418,7 +432,13 @@ pub fn plan_production(
             } else {
                 budget >= (cost - 550.0) && eng_count >= 1 && inf_count >= 2 && !critical_danger
             };
-            let min_mid_inf = if mem.intel.enemy_inf_rush { 8 } else { 2 };
+            let min_mid_inf = if mem.intel.enemy_inf_rush {
+                8
+            } else if observer_blind {
+                base_min_inf
+            } else {
+                2
+            };
             let mid_lock = !active_inf_rush
                 && budget >= 850.0
                 && eng_count >= 2
@@ -436,7 +456,16 @@ pub fn plan_production(
         0.0
     };
 
-    let mut avail = (budget - saving_for_tech).max(0.0);
+    let artillery_reserve = if has_factory
+        && mem.artillery_reserve_start_tick.is_some()
+        && obs.economy.artillery_cooldown_sec <= 0.0
+        && !mem.intel.own_under_attack
+    {
+        rts_sim::types::ARTILLERY_COST
+    } else {
+        0.0
+    };
+    let mut avail = (budget - saving_for_tech.max(artillery_reserve)).max(0.0);
     let mut remaining_cap = unit_cap.saturating_sub(effective_units);
 
     // Keep queue depth tight normally (1 when < 850 cr), but allow 2 under active Infantry rush

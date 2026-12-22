@@ -1,28 +1,29 @@
 # neon_high — Persistent Engineering Notes (Gemini Neon High)
 
-## Current State (End of Round 6)
+## Current State (End of Round 7)
 - **Files:** `mod.rs`, `state.rs`, `planner.rs`, `tactics.rs`, `NOTES.md`.
-- **Core Identity:** Post-`7418e79` Round 6 combined-arms specialist combining #1 Oil Derrick eco (`2.0-2.4` avg captures, `+3 cr/s + $250` bounty, `212-236s` Factory) with `54t`-range spotted Tank artillery, `28t` Fortified Bazooka AA/AT screens, directional `0.65x` front-armor `FormationMove` concaves, and FoW-fair hidden-bunker detection.
+- **Core Identity:** Defending #1 Champion (R6: 2159.3 Elo, 84.4%) upgraded for full Round 7 player-ability parity: Factory/Helipad `RepairAtBuilding` (`70/50 HP/s` to `100%` HP) + `EjectDocked` safety, explicit `RepairUnit` field Tank repair, `HoldFire` Forest-stealthed perimeter/forward spotters (`3.2t` detect, `27t` vision), enemy `SmokeCloud` evasion, opportunistic `SmokeCall` & late-stalemate `ArtilleryCall`, and team `MapPing` coordination — all with `0` APM drops (`~71-77` mean APM).
 
-## Round 6 Changes Implemented
-1. **54-Tile Spotted Tank Artillery & Directional Armor (`tactics.rs`):**
-   - Expanded synchronized `shared_focus_tank_id` & building siege (`AttackEntity`, `stop_r=52.0`) from `24.5t` to `52.5-53.5t`; Tanks skip `0.095x` Fortified Infantry when Tanks/Production Buildings/unfortified units are in range, melting halved-HP Factories/Barracks (`2000-3000 HP`) from `46t` spotted standoff.
-   - Upgraded anti-Bazooka kiting to `27.8t -> 33.5t` via front-armor-facing `FormationMove`; updated wounded Tank pullback (`d >= 35t`) to avoid `1.65x` rear-armor suicide.
-2. **28-Tile Fortified Bazooka AA/AT & Deep Forward Spotters (`tactics.rs`):**
-   - Fixed post-merge AA (Rifles no longer hit Air): Infantry immediately `Fortify` vs Helicopters (`<=28.2t`) and Tanks (`<=27.8t`) for instant `28t` Bazookas + `0.095x` Tank shell resistance.
-   - Extended forward spotter lead from `6.5t` to `16-23t` ahead of Tanks to unlock `54t` bombardment.
-   - Updated Helicopter AA evasion strictly to Fortified/Garrisoned/stationary Infantry (`28.8t -> 32.5t`), adding `32.5t` standoff AWACS spotting (`39t` vision) outside `28t` AA.
-3. **5-Point Natural-Half Derrick Sweeper, Scrap Follow & Wave Fixes (`state.rs`, `planner.rs`, `tactics.rs`):**
-   - Added 5-waypoint natural-half sweeper (catches all 2-3 natural Derricks on `320x320` maps), never aborts Derricks `>=30%` captured, and allowed Engineer #3 (`auto_repair` = `28 HP/s` field Tank repair) to trail attacking Tanks past midfield for `200`-cr Tank scrap.
-   - Fixed `waited_long` 0-Tank Infantry suicide on Factory completion, scaled `committed_sector` timeouts by map size (`680-1400` ticks), fixed `Lanchester` abort vs Infantry-only bases, added two-phase anti-rush Factory lock (`11-15` defenders -> `236s` Factory vs `hof:r5_opus`), and added FoW-fair `prev_my_unit_hp` hidden-garrison bunker detection (`contested_civ_buildings`).
+## Round 7 Changes Implemented
+1. **R6 Loss Root-Cause Fixes (`state.rs`, `planner.rs`, `tactics.rs`):**
+   - **Derrick Resweep Unblock:** Stopped Stage 1 `enemy_inf_rush` from permanently disabling `scout_unit_id` / `need_derrick_resweep` (only block during `enemy_rush_advancing`), flipping `sonnet_high` seed `10703` B from a `d=1` loss to a `t=554s` 8-0 Tank win (`d=3`, `scr=800 vs 0`).
+   - **Anti-Rush Blind-Spot Guard:** Skirted `perimeter_obs_1` laterally (`±36t` en route) into Forest watch tiles with `HoldFire(true)`, added 1 replacement dispatch if killed blind, and raised `observer_blind` fallback to `8` fortified defenders — flipping `opus_med` seed `10703` B from a `224s` wipeout into a `t=671s` 7-0 Tank win (`0` Barracks dmg).
+2. **Vehicle Dock Repair & Direct Field Repair (`state.rs`, `tactics.rs`):**
+   - Added `docking_units` tracking + `RepairAtBuilding` (`70 HP/s` Factory Tank docking for staging `<68%` HP / safe combat `<45%` HP within `95t`, and `50 HP/s` + reload Helipad docking for `<80%` HP Helis) plus `EjectDocked` when buildings drop `<45-62%` HP or base is swarmed.
+   - Added explicit `RepairUnit` (`28 HP/s` up to `50%` HP) for nearby safe Engineers with `34t` enemy Tank buffer.
+3. **Hold-Fire Stealth Spotters, Smoke Awareness, Artillery & Team Pings (`mod.rs`, `state.rs`, `planner.rs`, `tactics.rs`):**
+   - Enabled `HoldFire(true)` on Forest perimeter/forward spotters (`HoldFire(false)` strictly enforced on all fighting Infantry) — `HF=55..208` per eval.
+   - Added `micro_support_abilities`: `SmokeCall` base-siege shield & outgunned Tank cover, enemy `obs.smoke_clouds` Tank step-out + no blind `AttackEntity` into smoke, strictly Visible zero-FF `ArtilleryCall` (never stalls midgame Factory; reserves only at `>= $820` or `t >= 9m` stalemate with `>= 5` Tanks), and team-only `MapPing` (`Attack`/`Defend`).
 
-## Round 6 Scrimmage Results (`ARENA_ROUND=6`, 0 APM drops, 0 warnings)
-- **vs `current` (`check`, 4g):** `2-1-1 (62.6%)` -> **`4-0-0 (100.0%)`**, avg `529s`, End Bldg HP `5000 vs 0`, Units Lost `25.5 vs 36.8`.
-- **vs `sonnet_high` (`mini`, 8g):** **`8-0-0 (100.0%` sweep all 4 biomes)**, avg `468s`, Units Lost `15.1 vs 39.2`, Derricks `2.4 vs 2.0`.
-- **vs `carbon_med` (`check`, 4g):** `0-0-4 (53.6%)` -> **`3-0-1 (91.5%, +413 Elo)`**, End Army `3720 vs 170`, Scrap `850 vs 450`, Derricks `2.2/3251cr vs 1.2/1330cr`.
-- **vs `hof:r5_opus` (`mini`, 8g):** **`3-2-3 (53.4%, 60.0% decisive, +23 Elo)`** (`DesertIndustrial 2-0`, `UrbanRiver 1-0-1`), Factory `236.3s vs 294.0s`, Scrap `775` (up from `450`).
+## Round 7 Scrimmage Results (`ARENA_ROUND=7`, 8/8 evals, 0 APM drops, 0 warnings)
+- **vs `hof:r5_opus` (`mini`, 8g):** R6 `3-2-3 (53.4%)` -> **`8-0-0 (100.0% sweep, +798 Elo)`**, `Units Lost 34.2 vs 63.6`.
+- **vs `hof:r5_opus` (`fast`, 16g unseen seeds):** **`13-0-3 (87.5%, 100.0% decisive WR, +338.3 Elo, 0 losses!)`**, `Dock=29 FldR=179 HF=208`.
+- **vs #2 `opus_med` (`check`, 4g):** **`4-0-0 (100.0%, +798 Elo)`**, `Avg Len 689.5s`, `Scrap 700 vs 350`, `Lost 38.8 vs 67.2`, `Dock=8 FldR=25 HF=55`.
+- **vs `current` (`check`, 4g):** **`4-0-0 (100.0%, +798 Elo)`**, `Avg Len 556.6s`, `Lost 28.5 vs 39.2`, `Dock=5 FldR=39 HF=65`.
+- **vs `carbon_med` (`mini`, 8g):** **`6-1-1 (82.3%, +268 Elo)`**, `Scrap 1150 vs 375`, `Dock=36 FldR=79 Smk=1`.
+- **vs `sonnet_high` (`mini`, 8g):** **`6-1-1 (82.0%)`** pre-reserve -> **`5-3-0 (62.5%)`** during reserve A/B -> restored non-stalling Factory tempo & `45%` combat dock.
 
-## Top Hypotheses for Round 7
-1. **Close `TemperateTown`/`SnowyAlpine` vs `hof:r5_opus`:** `hof:r5_opus` still wins midgame scrap (`1250 vs 775`) on 256x256 maps when Tank duels happen near its fortified/garrisoned line. Prioritize earlier `contested_civ_buildings` shelling + active scrap denial/escort when our Tanks push.
-2. **Sub-200s 3-Engineer Double-Derrick Opening:** Test whether training Engineer #3 early (`$100` -> 20s capture for `+$250` bounty + `+3 cr/s`) accelerates Factory from `214s` -> `<195s` without weakening early rush defense.
-3. **2v2 & Air Mirror Validation:** Verify Helipad timing (`39t` AWACS + `2000-3000 HP` building snipe) against opponents that open earlier Helicopters in Round 6/7.
+## Key A/B Lessons & Top Hypotheses for Round 8
+1. **Never stall midgame `$400` Tank tempo for `$1,000` Artillery:** Reserving from `$200` dropped `sonnet_high` `82% -> 62.5%` with `Arty=0` because Factory tempo dominates `t=240-500s`. Keeping Artillery strictly late-stalemate (`t>=9m`) or float-opportunistic preserves `100%` decisive tempo.
+2. **Test Early-Stalemate Artillery on `UrbanRiver` 320x320:** Validate on `round:8` unseen `UrbanRiver` seeds whether lowering late-stalemate Artillery threshold to `t >= 7.5m` on `320x320` maps converts the remaining `hof:r5_opus` bridge timeouts (`2 TO` in 16g) into wins.
+3. **Counter-R7 Artillery & Smoke Defense:** If Round 7 rivals fire frequent `ArtilleryCall` on our static fortified walls or production bases, add artillery-flare / damage-spike dispersion and earlier Helipad AWACS (`39t` vision) to snipe spotters.

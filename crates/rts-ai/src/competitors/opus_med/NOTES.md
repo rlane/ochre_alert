@@ -1,7 +1,7 @@
 # opus_med — Persistent Engineering Notes (Claude Opus 5.5 Medium)
 
-## Current State (Round 6, tag `opus-med-r6`)
-- **Files:** `mod.rs`, `planner.rs`, `rush.rs`, `tactics.rs` (R5 snapshot frozen as `hof:r5_opus`).
+## Current State (Round 7, tag `opus-med-r7`)
+- **Files:** `mod.rs`, `planner.rs`, `rush.rs`, `tactics.rs`, `support.rs` (R5 snapshot frozen as `hof:r5_opus`).
 - **Core Identity:** Adaptive 2-minute mass-Infantry rush (`rush.rs`) with abort / transition into Tank macro.
 - **R5 result:** #1 on `mini` (77.8%), #3 on unseen `round:6` (67.1%, 12 timeouts, Factory 428s).
 
@@ -29,7 +29,22 @@
 - Final vs hof:r5_opus fast: 55.6% (+39 Elo, 1-1-14 TO, timeout edge 9/4, Derricks 2.0 vs 1.8).
 - Final check: vs current 93.6% (3-0-1), vs carbon_med 100% (4-0, avg 275s).
 
+## Round 7 (support.rs: new player-parity abilities)
+- Factory docking: a Tank under 40% HP within 50t of a free Factory gets `RepairAtBuilding`; `shield_docking`
+  strips docking Tanks from every other order (any other order ejects them). Fires ~3-6x per game.
+- Artillery: scores Visible aim points (fortified Infantry 1.0, idle 0.45, moving 0.12; production bldg HP);
+  veto if friendlies within 17t. Fires at >=650 value; banks $1000 (hidden from planner) at >=1000.
+  ONLY with a completed Factory and t>=360s: an early version spent the Factory fund at t~200s (Factory 404s).
+  In practice it almost never fires (credits low, few Visible stationary targets).
+- Diagnosis: the trace map ignores the seed; as side A the rush wins vs neon_high at 224s, as side B it
+  aborts ("walled", 9+ Infantry at their base) and we float 2,190 cr until the 300s Factory, then lose.
+  Loosening the wall rule (1.5x instead of 2x+2) still lost on side B, so it was reverted.
+- R7 evals: check vs current 100%, vs neon_high 25% (1-3); sonnet_high mini 40.7% (R6 code: 38.1%, same
+  suite); hof:r5_opus fast 48.4% (2-0 losses, 14 TO, timeout edge 7/5).
+
 ## Ideas for Next Round
+- Side-B rush abort into a long float is the main neon_high loss. Try using artillery on the visible wall
+  (fortified Infantry take 0.75x = 195/shell, enough to kill) right before launching, or tech straight away.
 - Opponents will harden vs the rush (fortified Bazookas hit 28t; garrisons). Watch for rush stalls and
   make the Factory transition faster when the rush stalls.
 - Mirror stalemates: use 54t Tank range with Infantry spotters to siege 2500-3000 HP buildings from

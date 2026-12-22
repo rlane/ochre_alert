@@ -17,8 +17,8 @@ use crate::observe::BotObservation;
 use crate::BotDifficulty;
 use planner::{pick_exploration_target, plan_production, TechFocus};
 use tactics::{
-    admit_and_commit_prioritized, micro_engineers, micro_helicopters, micro_infantry, micro_tanks,
-    TacticalMemory,
+    admit_and_commit_prioritized, micro_engineers, micro_helicopters, micro_infantry,
+    micro_support_abilities, micro_tanks, TacticalMemory,
 };
 
 #[derive(Debug, Clone)]
@@ -134,8 +134,11 @@ impl CompetitorBot for Competitor {
         // 4. Tank damaged pullback, Engineer snipes, enemy scrap denial, & 21.4-tile spotted siege
         micro_tanks(obs, &mut self.memory, &self.genome, &mut cmds);
 
-        // 5. Helicopter 19.0-tile vector standoff (outside 16.0 Inf rifles!), AWACS spot, & reloads
+        // 5. Helicopter 19.0-tile vector standoff, Helipad dock repair, & AWACS spotting
         micro_helicopters(obs, &mut self.memory, &self.genome, &mut cmds);
+
+        // 6. Off-map Artillery ($1,000), tactical Smoke ($500), and team MapPing comms
+        micro_support_abilities(obs, &mut self.memory, &mut cmds);
 
         // Enforce strict 120 APM / 6-per-sec burst limit and commit state ONLY for admitted commands
         admit_and_commit_prioritized(&mut self.apm, &mut self.memory, tick, cmds)

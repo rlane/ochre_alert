@@ -7,6 +7,7 @@
 
 pub mod planner;
 pub mod rush;
+pub mod support;
 pub mod tactics;
 
 use rts_sim::PlayerCommand;
@@ -18,7 +19,7 @@ use rts_sim::types::UnitKind;
 use crate::apm::{ApmLimiter, CommandPriority};
 
 /// Build tag (printed only in `OPUS_DEBUG` traces; also lets self-tests verify the binary).
-pub const OPUS_BUILD_TAG: &str = "opus-med-r6";
+pub const OPUS_BUILD_TAG: &str = "opus-med-r7";
 use crate::competitors::CompetitorBot;
 use crate::genome::BotGenome;
 use crate::observe::BotObservation;
@@ -38,6 +39,7 @@ pub struct Competitor {
     last_decision_tick: u32,
     initialized: bool,
     memory: TacticalMemory,
+    support: support::SupportState,
     pub apm: ApmLimiter,
 }
 
@@ -64,6 +66,7 @@ impl Competitor {
             last_decision_tick: 0,
             initialized: false,
             memory: TacticalMemory::default(),
+            support: support::SupportState::default(),
             apm: ApmLimiter::default(),
         }
     }
@@ -126,8 +129,16 @@ impl CompetitorBot for Competitor {
             enemy_power: self.memory.enemy_power_est(tick),
         };
 
+        let reserve = self.support.plan(obs);
+        let banked;
+        let prod_obs = if reserve > 0.0 {
+            banked = support::with_reserve(obs, reserve);
+            &banked
+        } else {
+            obs
+        };
         plan_production(
-            obs,
+            prod_obs,
             self.focus,
             self.difficulty != BotDifficulty::Easy,
             &self.genome,
@@ -140,7 +151,7 @@ impl CompetitorBot for Competitor {
         );
 
         micro_engineers(
-            obs,
+            prod_obs,
             &mut self.memory,
             self.focus,
             self.difficulty != BotDifficulty::Easy,
@@ -153,6 +164,8 @@ impl CompetitorBot for Competitor {
         micro_infantry(obs, &mut self.memory, &self.genome, &mut cmds);
         micro_tanks(obs, &mut self.memory, &self.genome, &mut cmds);
         micro_helicopters(obs, &mut self.memory, &self.genome, &mut cmds);
+        self.support.shield_docking(&mut cmds);
+        self.support.act(obs, &mut cmds);
 
         if std::env::var("OPUS_DEBUG").is_ok() && tick % 200 < self.decision_interval_ticks {
             let cnt = |k: UnitKind| obs.my_units.iter().filter(|u| u.kind == k).count();
@@ -248,6 +261,7 @@ fn command_unit_ids(c: &PlayerCommand) -> Vec<u32> {
         | PlayerCommand::CollectScrap { engineer_ids, .. }
         | PlayerCommand::EngineerAutoMode { engineer_ids, .. } => engineer_ids.clone(),
         PlayerCommand::HelipadReload { heli_ids, .. } => heli_ids.clone(),
+        PlayerCommand::RepairAtBuilding { unit_ids, .. } => unit_ids.clone(),
         PlayerCommand::BuildOrder { engineer_id, .. } => vec![*engineer_id],
         _ => Vec::new(),
     }
@@ -258,7 +272,9 @@ fn command_unit_ids(c: &PlayerCommand) -> Vec<u32> {
 fn command_priority(obs: &BotObservation<'_>, c: &PlayerCommand) -> CommandPriority {
     let kind_of = |id: u32| obs.my_units.iter().find(|u| u.id == id).map(|u| u.kind);
     match c {
-        PlayerCommand::HelipadReload { .. } => CommandPriority::CriticalSurvival,
+        PlayerCommand::HelipadReload { .. }
+        | PlayerCommand::ArtilleryCall { .. }
+        | PlayerCommand::RepairAtBuilding { .. } => CommandPriority::CriticalSurvival,
         PlayerCommand::Fortify { enable, .. } => {
             if *enable == Some(false) {
                 CommandPriority::ArmyMovement
