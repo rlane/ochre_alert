@@ -660,7 +660,7 @@ export class SfxEngine {
           // Loud, punchy, resonant distant heavy howitzer battery firing boom
           // (low-mid breech transient + deep sub-bass body + rolling valley echo tail)
           const pitchVar = 0.92 + Math.random() * 0.16;
-          const lp = this.ctx!.createBiquadFilter();
+          const lp = this.ctx.createBiquadFilter();
           lp.type = 'lowpass';
           lp.frequency.setValueAtTime(380, t);
           lp.Q.value = 0.9;
@@ -686,7 +686,7 @@ export class SfxEngine {
         case 'smokeThump': {
           // Punchy resonant distant mortar / smoke-launcher battery firing thump
           const pitchVar = 0.92 + Math.random() * 0.16;
-          const lp = this.ctx!.createBiquadFilter();
+          const lp = this.ctx.createBiquadFilter();
           lp.type = 'lowpass';
           lp.frequency.setValueAtTime(440, t);
           lp.Q.value = 0.85;

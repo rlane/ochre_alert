@@ -50,7 +50,7 @@ import {
 } from './mapFeatures';
 import { MockTypedArraySim } from './mockSim';
 import { footprintTileBounds } from './placementRules';
-import type { WorkerInboundMessage, WorkerOutboundMessage } from './wasmWorker';
+import type { WorkerOutboundMessage } from './wasmWorker';
 
 declare const __HAS_WASM_PKG__: boolean;
 declare const __HAS_WASM_SINGLE_PKG__: boolean;
@@ -1199,7 +1199,7 @@ export class SimBridge {
     const reqId = this.nextRpcId++;
     return new Promise((resolve) => {
       this.pendingRpcs.set(reqId, resolve);
-      this.worker!.postMessage({ ...payload, reqId } as WorkerInboundMessage);
+      this.worker!.postMessage({ ...payload, reqId });
     });
   }
 
@@ -2003,7 +2003,7 @@ export class SimBridge {
     if (w <= 0 || h <= 0 || fow.length < w * h) return FowState.Visible;
     const ix = Math.max(0, Math.min(w - 1, Math.floor(x)));
     const iz = Math.max(0, Math.min(h - 1, Math.floor(z)));
-    return fow[iz * w + ix] as FowState;
+    return fow[iz * w + ix];
   }
 
   /**
@@ -2175,7 +2175,7 @@ export class SimBridge {
           }
           return { valid: false, reason: 'Blocked terrain (must build on open ground)' };
         }
-        if (hasRiverSdf && riverSdf![row + ix] < 0.75) {
+        if (hasRiverSdf && riverSdf[row + ix] < 0.75) {
           return { valid: false, reason: 'Too close to river bank' };
         }
       }

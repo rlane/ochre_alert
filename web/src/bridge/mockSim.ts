@@ -39,7 +39,7 @@ import {
   packU8x4,
   type SnapshotViews,
 } from './abi';
-import type { MapFeatures } from './mapFeatures';
+import type { MapFeatures, RiverPoint } from './mapFeatures';
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -104,7 +104,7 @@ export class MockTypedArraySim {
   }
 
   public getMapFeatures(): MapFeatures {
-    const riverPts = [];
+    const riverPts: RiverPoint[] = [];
     for (let x = 0; x <= DEFAULT_MAP_WIDTH; x += 8) {
       const z = this.riverCenterZ(x);
       const isTown = Math.abs(x - 128) < 28;
@@ -112,7 +112,7 @@ export class MockTypedArraySim {
         x,
         z,
         half_width: 6.5,
-        bank_style: (isTown ? 'UrbanSeawall' : 'NaturalBank') as 'UrbanSeawall' | 'NaturalBank',
+        bank_style: isTown ? 'UrbanSeawall' : 'NaturalBank',
       });
     }
     const bridgeXs = [58, 128, 198];

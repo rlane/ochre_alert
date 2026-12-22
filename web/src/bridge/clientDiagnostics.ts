@@ -29,7 +29,8 @@ function formatArg(arg: unknown): string {
   try {
     return JSON.stringify(arg);
   } catch {
-    return String(arg);
+    // Circular or otherwise not JSON: "[object Foo]" is the best available.
+    return Object.prototype.toString.call(arg);
   }
 }
 

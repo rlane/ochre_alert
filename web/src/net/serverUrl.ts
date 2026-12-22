@@ -49,7 +49,7 @@ export function resolveGameServerUrl(
   const path = slashIdx === -1 ? '' : trimmed.slice(slashIdx);
 
   // Detect explicit :port (supporting IPv6 brackets like [::1]:8080)
-  let hasPort = false;
+  let hasPort: boolean;
   if (hostPort.startsWith('[')) {
     const closeBracket = hostPort.indexOf(']');
     hasPort = closeBracket !== -1 && hostPort.indexOf(':', closeBracket) !== -1;

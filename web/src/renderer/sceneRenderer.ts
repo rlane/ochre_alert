@@ -14,7 +14,6 @@ import {
   HeaderWord,
   HudWord,
   MAX_BUILDINGS,
-  MAX_PROJECTILES,
   MAX_SCRAP,
   MAX_UNITS,
   PROJECTILE_STRIDE_WORDS,
@@ -211,11 +210,7 @@ export class SceneRenderer {
   private readonly iconColorAttr: THREE.InstancedBufferAttribute;
   private readonly iconMetaAttr: THREE.InstancedBufferAttribute;
 
-  // Dynamic projectile tracers (LineSegments) + 3D Heavy Tank Shells, Artillery Shells & Rocket Darts
-  private readonly tracerPositions = new Float32Array(MAX_PROJECTILES * 6);
-  private readonly tracerColors = new Float32Array(MAX_PROJECTILES * 6);
-  private readonly tracerGeo: THREE.BufferGeometry;
-  private readonly tracerLines: THREE.LineSegments;
+  // 3D Heavy Tank Shells, Artillery Shells & Rocket Darts
   private readonly tankShellMesh: THREE.InstancedMesh;
   private readonly artilleryShellMesh: THREE.InstancedMesh;
   private readonly smokeShellMesh: THREE.InstancedMesh;
@@ -805,27 +800,6 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     this.iconMesh.renderOrder = 20;
     this.scene.add(this.iconMesh);
 
-    // Ballistic tracers / shells
-    this.tracerGeo = new THREE.BufferGeometry();
-    const tracerPosAttr = new THREE.BufferAttribute(this.tracerPositions, 3);
-    tracerPosAttr.setUsage(THREE.DynamicDrawUsage);
-    const tracerColAttr = new THREE.BufferAttribute(this.tracerColors, 3);
-    tracerColAttr.setUsage(THREE.DynamicDrawUsage);
-    this.tracerGeo.setAttribute('position', tracerPosAttr);
-    this.tracerGeo.setAttribute('color', tracerColAttr);
-    this.tracerGeo.setDrawRange(0, 0);
-    this.tracerLines = new THREE.LineSegments(
-      this.tracerGeo,
-      new THREE.LineBasicMaterial({
-        vertexColors: true,
-        transparent: true,
-        opacity: 0.9,
-      })
-    );
-    this.tracerLines.frustumCulled = false;
-    this.tracerLines.renderOrder = 10;
-    this.scene.add(this.tracerLines);
-
     // Bold 3D Instanced Heavy Tank Shells, Incoming Artillery Shells & Fiery Rocket Darts
     const ordnanceMat = new THREE.MeshBasicMaterial({ vertexColors: true });
     this.tankShellMesh = makeInst(this.geos.tankShell, ordnanceMat, MAX_HEAVY_SHELLS, false, false);
@@ -1358,8 +1332,8 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     let nSandbag = 0;
     let nTank = 0;
     let nHeli = 0;
-    let nHeliLoaded = 0;
-    let nHeliEmpty = 0;
+    const nHeliLoaded = 0;
+    const nHeliEmpty = 0;
     let nSelRing = 0;
     let nOwnRing = 0;
     let nAutoRing = 0;
@@ -1746,7 +1720,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       if (showIcons) {
         getIconTeamColor(team, this.colorScratch);
         let iconIdx: IconIndex;
-        let sizeMult = 1.0;
+        let sizeMult: number;
 
         if (kind === UnitKind.Engineer) {
           iconIdx = IconIndex.Engineer;
@@ -1871,7 +1845,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
           getIconTeamColor(g.team, this.colorScratch);
           this.colorScratch.lerp(GHOST_ICON_SLATE, 0.45);
           let iconIdx: IconIndex;
-          let sizeMult = 1.0;
+          let sizeMult: number;
           if (g.kind === UnitKind.Engineer) {
             iconIdx = IconIndex.Engineer;
             sizeMult = 0.82;
@@ -2241,7 +2215,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
           this.colorScratch.multiplyScalar(0.65);
         }
         let iconIdx = IconIndex.Civilian;
-        let mult = 0.88;
+        let mult: number;
         if (kind === BuildingKind.Barracks) {
           iconIdx = IconIndex.Barracks;
           mult = 1.05;
@@ -2627,7 +2601,6 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
 
     this.vfx.beginDirectBolts();
 
-    let verts = 0;
     let nShells = 0;
     let nArtyShells = 0;
     let nSmokeShells = 0;
@@ -2654,9 +2627,9 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       const rx = prevX + dx * alpha;
       let ry = prevY + dy * alpha;
       const rz = prevZ + dz * alpha;
-      let dirX = dx;
+      const dirX = dx;
       let dirY = dy;
-      let dirZ = dz;
+      const dirZ = dz;
       if (kind === ProjectileKind.TankShell && alpha < 0.999) {
         // Exact parabolic curve & smooth pitch tangent for TankShell gravity (18.0 m/s^2) over 0.05s tick
         ry += 0.5 * tankGravityDt2 * alpha * (1 - alpha);
@@ -2786,8 +2759,6 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
         );
       }
     }
-    // Zero 1px wireframe line segments: Tank shells, Rockets, and Bullet bolts all render as 3D meshes!
-    verts = 0;
 
     this.activeTankShellCount = nShells;
     this.activeArtilleryShellCount = nArtyShells;
@@ -2920,18 +2891,6 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
           }
         }
       }
-    }
-
-    this.tracerGeo.setDrawRange(0, verts);
-    if (verts > 0) {
-      const tPosAttr = this.tracerGeo.attributes.position as THREE.BufferAttribute;
-      const tColAttr = this.tracerGeo.attributes.color as THREE.BufferAttribute;
-      tPosAttr.clearUpdateRanges();
-      tPosAttr.addUpdateRange(0, verts * 3);
-      tPosAttr.needsUpdate = true;
-      tColAttr.clearUpdateRanges();
-      tColAttr.addUpdateRange(0, verts * 3);
-      tColAttr.needsUpdate = true;
     }
   }
 

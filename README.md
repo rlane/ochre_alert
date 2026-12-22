@@ -39,8 +39,8 @@ cargo test --workspace
 # Timing budgets and 32-player soak matches (run on an otherwise idle machine)
 cargo test --workspace -- --ignored --test-threads=1
 
-# Frontend type check and unit tests
-cd web && npm run typecheck && npm test
+# Frontend type check, lint and unit tests
+cd web && npm run typecheck && npm run lint && npm test
 
 # Clippy lints across all crates and targets
 cargo clippy --workspace --all-targets -- -D warnings

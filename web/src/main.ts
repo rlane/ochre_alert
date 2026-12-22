@@ -493,7 +493,7 @@ async function bootstrap(): Promise<void> {
     onImpact: (imp) => {
       if (imp.kind === NET_IMPACT_UNIT_DEATH) {
         // Runs even while hidden: it also clears the dead unit's fog ghost.
-        sceneRenderer.playUnitDeathFx(imp.x, imp.y, imp.z, imp.flags as UnitKind);
+        sceneRenderer.playUnitDeathFx(imp.x, imp.y, imp.z, imp.flags);
         return;
       }
       if (document.hidden) return;
@@ -812,7 +812,7 @@ async function bootstrap(): Promise<void> {
         camera?: { targetX?: number; targetZ?: number; frustumHalfH?: number };
         ui?: { fowEnabled?: boolean; omniscientView?: boolean };
       };
-    } | null = null;
+    } | null;
     try {
       parsed = JSON.parse(jsonStr);
     } catch {
@@ -866,7 +866,7 @@ async function bootstrap(): Promise<void> {
     if (parsed.format !== undefined && parsed.format !== 'ochre-alert-bug-report') {
       return {
         ok: false,
-        error: `Unsupported file format "${String(parsed.format)}". Expected an Ochre Alert .oabug.json file.`,
+        error: `Unsupported file format ${JSON.stringify(parsed.format)}. Expected an Ochre Alert .oabug.json file.`,
       };
     }
 

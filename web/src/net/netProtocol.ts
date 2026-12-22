@@ -877,7 +877,7 @@ export function readBuildingQueue(r: BinaryReader): NetBuildingQueue {
   const qLen = r.readU8();
   const queue: UnitKind[] = [];
   for (let i = 0; i < qLen; i++) {
-    queue.push(r.readU8() as UnitKind);
+    queue.push(r.readU8());
   }
   return { buildingId, progress, queue };
 }

@@ -42,7 +42,7 @@ function setup() {
     { style: {}, classList: { add() {}, remove() {}, toggle() {} } } as never,
     camera as never,
     sim as never,
-    {} as never
+    {}
   );
   const key = (type: string, code: string, repeat = false) =>
     win.dispatchEvent(Object.assign(new Event(type), { code, key: '', repeat }));
@@ -70,7 +70,7 @@ test('losing window focus releases held keys', () => {
 test('picks the nearest unit in range, not the first', () => {
   const { input, sim } = setup();
   const pick = (x: number) =>
-    (input as any).pickUnitAt(x, 100, {}, () => true) as number;
+    input['pickUnitAt'](x, 100, {} as never, () => true);
   const idAt = (i: number) => sim.views.unitsU32[i * UNIT_STRIDE_WORDS + UnitWord.EntityId];
   expect(idAt(pick(100))).toBe(ENEMY_NEAR);
   expect(idAt(pick(119))).toBe(ENEMY_FAR);

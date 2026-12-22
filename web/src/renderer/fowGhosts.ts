@@ -203,7 +203,7 @@ export class FowGhostTracker {
         this.liveVisibleEnemies.set(unitId, rec);
       }
       rec.unitId = unitId;
-      rec.kind = (meta & 0xff) as UnitKind;
+      rec.kind = (meta & 0xff);
       rec.team = team;
       rec.owner = (meta >>> 16) & 0xff;
       rec.x = x;

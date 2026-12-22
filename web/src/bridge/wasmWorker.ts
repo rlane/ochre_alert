@@ -351,7 +351,7 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
       const ptrs = readPointers(sim, memory.buffer);
       const readyMsg: WorkerOutboundMessage = {
         type: 'shared_ready',
-        memoryBuffer: memory.buffer as SharedArrayBuffer,
+        memoryBuffer: memory.buffer,
         frontIndex: sim.front_buffer_index(),
         ptrs,
         parallelEnabled:
