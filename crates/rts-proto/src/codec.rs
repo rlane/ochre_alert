@@ -13,6 +13,7 @@ pub enum ProtoError {
     InvalidFowRle(&'static str),
     BaseTickMismatch { expected: u32, got: u32 },
     TrailingBytes(usize),
+    NonFiniteFloat,
 }
 
 impl fmt::Display for ProtoError {
@@ -30,6 +31,7 @@ impl fmt::Display for ProtoError {
                 write!(f, "delta base_tick mismatch: expected {expected}, got {got}")
             }
             Self::TrailingBytes(n) => write!(f, "{n} unexpected trailing bytes"),
+            Self::NonFiniteFloat => write!(f, "NaN or infinite float"),
         }
     }
 }
@@ -222,9 +224,15 @@ impl<'a> WireReader<'a> {
     }
 
     #[inline]
+    /// Rejects NaN and infinity: `clamp` passes NaN through, so one would reach unit positions.
     pub fn read_f32(&mut self) -> Result<f32, ProtoError> {
         let b = self.read_bytes(4)?;
-        Ok(f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        let v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        if v.is_finite() {
+            Ok(v)
+        } else {
+            Err(ProtoError::NonFiniteFloat)
+        }
     }
 
     pub fn read_short_str(&mut self) -> Result<String, ProtoError> {
@@ -267,5 +275,18 @@ impl<'a> WireReader<'a> {
             out.push(self.read_u32()?);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_f32_rejects_non_finite_values() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let bytes = bad.to_le_bytes();
+            assert_eq!(WireReader::new(&bytes).read_f32(), Err(ProtoError::NonFiniteFloat));
+        }
     }
 }
