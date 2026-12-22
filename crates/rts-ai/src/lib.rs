@@ -814,6 +814,27 @@ mod tests {
     }
 
     #[test]
+    fn enemy_production_activity_is_hidden_from_bots() {
+        use rts_sim::types::{BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_REPAIRING_UNIT};
+        let activity = BLDG_FLAG_PRODUCING | BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT;
+        let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+        let eng = (0..w.units.len()).find(|&i| w.units.team[i] == 0).unwrap();
+        let (x, z) = (w.units.pos_x[eng], w.units.pos_z[eng]);
+        let mine = w.spawn_match_building(BuildingKind::Factory, 0, 0, x + 6.0, z, 1.0);
+        let theirs = w.spawn_match_building(BuildingKind::Factory, 1, 1, x - 6.0, z, 1.0);
+        for id in [mine, theirs] {
+            let bi = w.buildings.index_of(id).unwrap();
+            w.buildings.flags[bi] |= activity;
+        }
+        w.refresh_spatial_and_fow();
+        let obs = BotObservation::from_world(&w, 0, 0);
+        let own = obs.my_buildings.iter().find(|b| b.id == mine).unwrap();
+        assert_eq!(own.flags & activity, activity);
+        let enemy = obs.enemy_buildings.iter().find(|b| b.id == theirs).unwrap();
+        assert_eq!(enemy.flags & activity, 0);
+    }
+
+    #[test]
     fn bot_zero_cheating_hidden_state_mutation_invariance() {
         let mut world_a = World::new_match(MatchConfig::skirmish_1v1(42));
         // Advance a bit so Team 0 has a Barracks and units

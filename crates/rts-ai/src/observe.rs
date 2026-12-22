@@ -7,7 +7,7 @@
 
 use rts_sim::types::{
     BuildingKind, FowState, MapPingKind, SmokeCloud, UnitKind, BLDG_FLAG_ALIVE,
-    BLDG_FLAG_CAPTURING, BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_REPAIRING_UNIT,
+    BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_REPAIRING_UNIT,
     BLDG_FLAG_UNDER_CONSTRUCTION, MAP_PING_DURATION_TICKS, NEUTRAL_ID, UNIT_FLAG_ALIVE,
     UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED,
     UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING,
@@ -111,6 +111,10 @@ pub struct ObservedBuilding {
     /// Number of units currently queued in this building (own buildings only).
     pub queue_len: usize,
 }
+
+/// Activity humans cannot see on enemy buildings (mirrors `sanitize_building_for_viewer`).
+const ENEMY_HIDDEN_BLDG_FLAGS: u16 =
+    BLDG_FLAG_PRODUCING | BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT;
 
 impl ObservedBuilding {
     #[inline]
@@ -422,7 +426,7 @@ impl<'a> BotObservation<'a> {
             } else if is_civ && !is_friendly {
                 (NEUTRAL_ID, NEUTRAL_ID, 0, b.build_progress[i], b.flags[i])
             } else if !is_friendly {
-                (b_team, b_owner, 0, b.build_progress[i], b.flags[i])
+                (b_team, b_owner, 0, b.build_progress[i], b.flags[i] & !ENEMY_HIDDEN_BLDG_FLAGS)
             } else {
                 (
                     b_team,
