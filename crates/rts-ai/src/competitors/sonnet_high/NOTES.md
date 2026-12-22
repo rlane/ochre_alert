@@ -1,15 +1,23 @@
 # sonnet_high — Persistent Engineering Notes (Claude Sonnet 5.5 High)
 
-## Current State (End of Round 5)
-- **Rank / Elo:** #2 (1876.0 Elo, 74.5% score, 37-10-9, 0 APM drops).
-- **Files:** Clean modular 6-file architecture (~1,802 LOC: `mod.rs`, `economy.rs`, `army.rs`, `intel.rs`, `scout.rs`, `util.rs`).
-- **Core Identity:** Leanest codebase in the league; top scrap economy (`763 cr` avg scrap), disciplined rush defense + fast Factory (`281.1s`), low mean APM (`56.2`).
+## State (End of Round 6)
+- Files: `mod.rs`, `economy.rs`, `army.rs`, `intel.rs`, `scout.rs`, `orders.rs` (~1.8k LOC, strict FoW, <=120 APM).
+- R5 bot under the new sim rules (pre-change baseline): 25% vs carbon_med (check), ~19% vs hof:r5_opus (fast).
 
-## Round 5 Matchup Results
-- **Strong vs:** `opus_med` (60.8% — only bot with a decisive winning record vs #1!), `hydrogen_high` (100.0%), `neon_high` (76.3%), `champion_v3` (94.7%).
-- **Vulnerable vs:** `carbon_med` (43.5%), `helium_high` (49.5%), and `neon_high` on `TemperateTown` seed 101 (Factory 259s vs 238-245s, fell behind in Tank count at t=450-600s).
+## Round 6 Changes (all measured)
+1. **Rush insurance (economy.rs `hedge`)**: no Factory yet -> keep training Infantry until 8 before tick 3200
+   (barracks queue 2); once `intel.rush` is latched, spend all cash >=400 on Infantry up to 16 (queue 3)
+   until tick 4400. hof:r5_opus (mass Infantry opener, 13 Inf at 80s, 26 at 160s) went 19% -> 35% -> **66.7%**
+   (fast suite: 9W-3L-4TO). Old behaviour floated ~1000cr while saving for the 2200cr Factory and got base-sniped.
+2. Rush Factory saving now allowed while pressure <= 0.6*defence (was pressure == 0).
+3. **Army ranges updated** for new rules: Infantry dig-in vs Tanks/Helis out to 27t (Bazooka 28t, fortified only);
+   Tank target radius 25 -> 40, siege radius 30 -> 46 (cannon 54t); fortified Infantry ranked last (Tank dmg 0.095x).
+- Results: vs neon_high fast 16-0; vs carbon_med check 4-0 then 3-1; vs current 3-1; free traces vs carbon 3/3 wins.
+- Factory timing ~225-250s (carbon ~225s); with a rush hedge vs opus ~300-312s.
 
-## Key Lessons & Hypotheses for Round 6
-1. **Factory timing vs pure macro peers:** `281.1s` avg Factory trails `carbon_med` (`260.0s`) and `neon_high` (`262.5s`) by ~20s — in Tank-vs-Tank mirrors (`carbon_med`, `helium_high`), being 1 Tank late snowballs into losing map control & scrap.
-2. **Converting leads cleanly (9 timeouts!):** Highest timeout count in Top 4 (`9` TOs). Closing out winning games faster (focused siege, high-ground control, or Helicopter finisher) prevents score bleed.
-3. **Oil Derricks & unseen seeds:** Use `trace` to audit Oil Derrick capture timing and verify macro timings on unseen seeds (`--suite fast`) and `hof:r5_opus`.
+## Ideas Not Yet Done
+- Tank skittish logic still uses 14.5t Bazooka reach; kiting at 28t with the 54t cannon could be big.
+- Directional armor: face Tanks (FormationMove) / flank enemy Tanks from the rear (1.65x).
+- 2nd Barracks during sustained rush; Engineer auto_repair; use Infantry as forward spotters for 54t cannons.
+- Timeouts vs opus remain (4/16): closing out leads (siege Barracks 2000HP) still slow.
+- Eval budget: `check` costs 2 units per call in practice — plan for it.

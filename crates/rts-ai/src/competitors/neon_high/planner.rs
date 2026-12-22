@@ -97,15 +97,18 @@ pub fn desired_next_building(
 
     let early_air_support_2v2 = is_2v2 && (role_slot % 2 == 1);
     let large_map = obs.map_width.max(obs.map_height) >= 300;
+    let rich_derricks = mem.intel.owned_derricks >= 2;
     let allow_second_t2 = if mem.saving_helipad_latch {
         true
     } else if early_air_support_2v2 {
         my_tanks >= 3 || (mem.intel.enemy_has_air && my_tanks >= 2) || obs.economy.credits >= 1650.0
     } else {
+        // Round 6: Only invest 2000 cr in Helipad vs Enemy Air OR when we already hold a dominant
+        // 5+ Tank core (or large-map 3-Derrick surplus) so we never sacrifice early Tank tempo!
         (mem.intel.enemy_has_air && my_tanks >= 2)
-            || (large_map && my_tanks >= 5 && obs.economy.credits >= 1650.0)
-            || (my_tanks >= 6 && obs.economy.credits >= 1800.0)
-            || obs.economy.credits >= 2200.0
+            || (large_map && mem.intel.owned_derricks >= 3 && my_tanks >= 5 && obs.economy.credits >= 950.0)
+            || (rich_derricks && my_tanks >= 6 && obs.economy.credits >= 1350.0)
+            || obs.economy.credits >= 2050.0
     };
 
     match effective_focus {
@@ -113,18 +116,17 @@ pub fn desired_next_building(
             if factories == 0 {
                 return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
             }
-            // In pure armor mirrors (no enemy air), scale 2nd Factory before Helipad once rich!
-            // (Empty Factory #1 is exempted from the reserve so Tank production NEVER stalls!)
-            if !is_2v2
-                && !mem.intel.enemy_has_air
-                && factories < 2
-                && ((my_tanks >= 4 && obs.economy.credits >= 1550.0)
-                    || (my_tanks >= 3 && obs.economy.credits >= 1950.0))
-            {
-                return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
-            }
+            // Round 6: Unlock Helipad (39t spotter + anti-armor/base burst) once we have 3-4 Tanks + strong eco!
             if helipads == 0 && allow_second_t2 {
                 return Some((BuildingKind::Helipad, BuildingKind::Helipad.credit_cost() as f32));
+            }
+            // Scale 2nd Factory once rich with 2+ Derricks or big surplus (non-blocking via idle_exempt)
+            if !is_2v2
+                && factories < 2
+                && ((rich_derricks && my_tanks >= 4 && obs.economy.credits >= 1750.0)
+                    || (my_tanks >= 5 && obs.economy.credits >= 2100.0))
+            {
+                return Some((BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
             }
         }
         TechFocus::AirFirst => {
@@ -327,19 +329,27 @@ pub fn plan_production(
     let active_inf_rush = !has_factory
         && !mem.intel.rush_repelled
         && (mem.intel.enemy_inf_rush || advancing_inf_rush);
+    let peak_inf_threat = mem
+        .intel
+        .enemy_inf_peak
+        .max(mem.intel.enemy_inf_near_base);
     let dynamic_def_inf = if mem.intel.enemy_air_near_base > 0 || mem.intel.enemy_has_air {
         base_min_inf.max(6)
     } else if advancing_inf_rush {
-        let peak_threat = mem
-            .intel
-            .enemy_inf_peak
-            .max(mem.intel.enemy_inf_near_base);
-        ((peak_threat * 3 / 4) + 5).clamp(12, 16)
+        // Round 6 (2000 HP Barracks!): Hold 12-15 fortified defenders vs 20-27 Inf all-ins!
+        ((peak_inf_threat * 2 / 3) + 4).clamp(11, 15)
     } else if active_inf_rush {
-        if small_map { 9 } else { 8 }
+        // Scale proactively when perimeter observer spots 10-18 Infantry massing before launch!
+        if peak_inf_threat >= 10 {
+            ((peak_inf_threat * 2 / 3) + 2).clamp(10, 13)
+        } else if small_map {
+            9
+        } else {
+            8
+        }
     } else if !has_factory && mem.intel.enemy_inf_rush {
-        // Post-repel Factory transition: keep 7 defenders while banking cleanly for Factory!
-        7
+        // Post-repel Factory transition: keep 8 defenders while banking cleanly for Factory!
+        8
     } else if mem.intel.enemy_inf_near_base >= 2 {
         base_min_inf.max(5)
     } else if mem.intel.enemy_tanks_near_base > 0 && !has_factory {
@@ -362,7 +372,7 @@ pub fn plan_production(
     } else if enemy_camping_barracks {
         1
     } else if want_third_eng
-        || (advancing_inf_rush && inf_count >= 7 && !enemy_camping_barracks)
+        || (advancing_inf_rush && inf_count >= 10 && !enemy_camping_barracks && budget < 1450.0)
         || (mem.intel.own_bldg_taking_heavy_dmg && !enemy_camping_barracks)
     {
         3
@@ -388,17 +398,27 @@ pub fn plan_production(
             let critical_danger = obs
                 .my_buildings
                 .iter()
-                .any(|b| b.is_complete() && b.hp < b.max_hp * 0.55);
-            // NEVER let mid_lock or close_lock freeze Barracks during an active Infantry rush
-            // unless we already built our required Stage-1/Stage-2 defender wall!
+                .any(|b| b.is_complete() && b.hp < b.max_hp * 0.48)
+                && inf_count < 11;
+            // Two-Phase Anti-Rush Factory Transition:
+            // - Phase 1: Build the full 11-14 fortified wall FIRST (never die with 2000 cr & 8 Inf!).
+            // - Phase 2: Once >= 12 Inf are alive (or >= 10 post-t=220s when base isn't swarmed)
+            //   and credits >= 1450, lock Factory savings so Tanks beat the rusher by 30-80s!
             let close_lock = if advancing_inf_rush {
-                budget >= (cost - 100.0) && eng_count >= 1 && inf_count >= 13 && !critical_danger
+                budget >= (cost - 700.0)
+                    && eng_count >= 1
+                    && inf_count >= 12
+                    && mem.intel.enemy_inf_near_base < 12
+                    && !critical_danger
             } else if active_inf_rush {
-                budget >= (cost - 100.0) && eng_count >= 1 && inf_count >= dynamic_def_inf && !critical_danger
+                budget >= (cost - 650.0)
+                    && eng_count >= 1
+                    && inf_count >= dynamic_def_inf.min(11)
+                    && !critical_danger
             } else {
-                budget >= (cost - 500.0) && eng_count >= 1 && inf_count >= 2 && !critical_danger
+                budget >= (cost - 550.0) && eng_count >= 1 && inf_count >= 2 && !critical_danger
             };
-            let min_mid_inf = if mem.intel.enemy_inf_rush { 7 } else { 2 };
+            let min_mid_inf = if mem.intel.enemy_inf_rush { 8 } else { 2 };
             let mid_lock = !active_inf_rush
                 && budget >= 850.0
                 && eng_count >= 2
@@ -543,17 +563,29 @@ pub fn plan_production(
         }
     }
 
-    // 5. Heavy reserve: PROTECT LIVE TANK #1/#2/#3 TEMPO!
-    //    Gate the 5-6 Inf screen & low partial reserve on LIVE `tank_count >= 3` so trading down
-    //    to 1-2 Tanks NEVER starves Tank #2/#3 while Eng #3 stays unlocked for scrap!
+    // 5. Heavy reserve: PROTECT LIVE TANK #1/#2/#3 TEMPO while keeping enough Infantry Rifles
+    //    to spot for 54t Tanks AND clear enemy Fortified Infantry (which take 0.095x from Tanks!).
+    let heavy_inf_opp = mem.intel.enemy_inf_peak >= 12;
     let min_inf_screen = if enemy_air_only {
         10
     } else if mem.intel.enemy_has_air || mem.intel.enemy_air_near_base > 0 {
         7
     } else if has_factory && tank_count >= 3 {
-        if small_map { 6 } else { 5 }
+        if heavy_inf_opp {
+            9
+        } else if small_map {
+            7
+        } else {
+            6
+        }
     } else if has_factory {
-        if small_map { 4 } else { 3 }
+        if heavy_inf_opp {
+            7
+        } else if small_map {
+            5
+        } else {
+            4
+        }
     } else {
         dynamic_def_inf
     };
@@ -655,17 +687,16 @@ pub fn pick_exploration_target(
     let w = obs.map_width as f32;
     let h = obs.map_height as f32;
 
-    // 2. Before exploring random tiles, prioritize the mirrored opposite quadrant on symmetric maps
-    //    if it is still Unexplored!
-    if scout_phase == 0 {
-        let opp_x = (w - home_x).clamp(18.0, w - 18.0);
-        let opp_z = (h - home_z).clamp(18.0, h - 18.0);
-        if obs.fow_at(opp_x, opp_z) == FowState::Unexplored {
-            if for_air {
-                return (opp_x, opp_z);
-            }
-            return obs.find_nearest_fair_passable(UnitKind::Tank, opp_x, opp_z, 12);
+    // 2. Always prioritize the mirrored opposite corner on symmetric maps until it is live-cleared
+    //    (not just scout_phase == 0, which previously expired at t=21s and wandered to random corners!).
+    let opp_x = (w - home_x).clamp(18.0, w - 18.0);
+    let opp_z = (h - home_z).clamp(18.0, h - 18.0);
+    let opp_fow = obs.fow_at(opp_x, opp_z);
+    if opp_fow == FowState::Unexplored || (scout_phase % 3 == 0 && opp_fow != FowState::Visible) {
+        if for_air {
+            return (opp_x, opp_z);
         }
+        return obs.find_nearest_fair_passable(UnitKind::Tank, opp_x, opp_z, 12);
     }
 
     // 3. Scan coarse 6x6 grid preferring farthest Unexplored, then Shroud

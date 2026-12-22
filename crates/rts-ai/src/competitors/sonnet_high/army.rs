@@ -288,9 +288,9 @@ impl Army {
                 continue;
             }
             let foe = nearest(obs, u.x, u.z, 26.0, |e| e.kind != UnitKind::Engineer);
-            let tank_close = nearest(obs, u.x, u.z, 14.5, |e| e.kind == UnitKind::Tank).is_some();
+            let tank_close = nearest(obs, u.x, u.z, 27.0, |e| e.kind == UnitKind::Tank).is_some();
             let heli_in_range =
-                nearest(obs, u.x, u.z, 14.5, |e| e.kind == UnitKind::Helicopter).is_some();
+                nearest(obs, u.x, u.z, 27.0, |e| e.kind == UnitKind::Helicopter).is_some();
             let (hx, hz) = intel.home();
             let holding = intel.rush && !striking && dist(u.x, u.z, hx, hz) < 24.0;
             if u.is_fortified() || u.is_fortifying() {
@@ -423,12 +423,13 @@ impl Army {
         let target = obs
             .enemy_units
             .iter()
-            .filter(|e| e.kind != UnitKind::Helicopter && dist(e.x, e.z, u.x, u.z) < 25.0)
+            .filter(|e| e.kind != UnitKind::Helicopter && dist(e.x, e.z, u.x, u.z) < 40.0)
             .min_by(|a, b| {
                 let rank = |e: &ObservedUnit| match e.kind {
                     UnitKind::Engineer if e.is_working() => 0.0,
                     UnitKind::Tank => 100.0 + e.hp,
                     UnitKind::Engineer => 900.0,
+                    UnitKind::Infantry if e.is_fortified() => 3000.0 + e.hp,
                     _ => 1000.0 + e.hp,
                 };
                 rank(a).total_cmp(&rank(b))
@@ -441,7 +442,7 @@ impl Army {
         let building = obs
             .enemy_buildings
             .iter()
-            .filter(|b| b.kind.is_production() && dist(b.x, b.z, u.x, u.z) < 30.0)
+            .filter(|b| b.kind.is_production() && dist(b.x, b.z, u.x, u.z) < 46.0)
             .min_by(|a, b| a.hp.total_cmp(&b.hp));
         match building {
             Some(b) if !intel.danger(obs, u.x, u.z, 14.0) => {

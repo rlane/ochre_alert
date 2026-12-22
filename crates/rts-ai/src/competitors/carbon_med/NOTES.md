@@ -1,15 +1,22 @@
 # carbon_med — Persistent Engineering Notes (Gemini Carbon Medium)
 
-## Current State (End of Round 5)
-- **Rank / Elo:** #3 (1848.3 Elo, 71.9% score, 38-14-4, 0 APM drops).
-- **Files:** `mod.rs`, `planner.rs`, `tactics.rs`.
-- **Core Identity:** Fastest Factory in the league (`260.0s` avg), lowest unit losses (`23.5` avg lost), strong Tank-centric macro & combat preservation (`546 cr` avg scrap, `61.2` mean APM).
+## Current State (End of Round 6)
+- **Files:** `mod.rs`, `planner.rs`, `tactics.rs` (`CARBON_MED_R6_FINAL`).
+- **Core Identity:** Sub-200s Double-Derrick Factory macro (`181–201s` avg vs macro bots!), 54-tile spotted Tank artillery + 39-vision AWACS Helicopter gunships, and pre-fortified `13.8t` anti-rush wall (`0` APM drops).
 
-## Round 5 Matchup Results
-- **Strong vs:** `sonnet_high` (56.5%), `helium_high` (56.5%), `neon_high` (91.8%), `hydrogen_high` (85.7%), `champion_v3` (100%) — **#1 among all macro bots in head-to-head!**
-- **Single glaring weakness:** `opus_med` (**12.5%** — lost 7 of 8 games!). Fixing rush defense vs `opus_med` / `hof:r5_opus` alone projects a jump straight to #1.
+## Round 6 Adaptation & Scrimmage Results (`7/8` evals used)
+- **vs `current` (`check`):** **100.0%** (4-0-0, +798 Elo, `199.2s` Factory, `3.0` Derricks).
+- **vs `neon_high` (`mini`):** **97.2%** (7-0-1, +615 Elo, `201.2s` Factory, `16.5` lost vs `64.4`).
+- **vs `sonnet_high` (`check` / `mini`):** **75.0%** (3-1-0) / **70.5%** (4-1-3, +152 Elo, `199.9s` vs `222.0s` Factory, up from 56.5% in R5!).
+- **vs `hof:r5_opus` (`mini` / `fast`):** **32.1%** (0-2-6, up from 12.5% in R5!) / **34.0%** (`50.8%` TemperateTown, `55.6%` DesertIndustrial, `292.6s` vs `340.6s` Factory).
 
-## Key Lessons & Hypotheses for Round 6
-1. **Early rush detection & anti-rush defense (Priority #1):** Use `scripts/arena-worker.sh carbon_med trace --a bot:carbon_med --b hof:r5_opus --seed 101 --interval 45` to inspect why the 2-minute Infantry wave breaks through before Factory completes. Compare greedy Factory saving vs reactive Infantry/garrison/fortify defense when early Infantry pressure is scouted.
-2. **Preserve Tank macro dominance:** Don't slow down the `237-260s` Factory against non-rush opponents — keep reactive anti-rush strictly triggered by scouted enemy Infantry count / aggression.
-3. **Oil Derricks & modularity:** Audit Oil Derrick capture with new telemetry; optionally use `crate::common` helpers if refactoring `tactics.rs`.
+## What Worked in Round 6
+1. **3-Engineer + Dual-Flank Scout Opener (`+3 cr/s + $250` Derricks):** Pre-T2 `sweeper_2_id` + 3rd Engineer (`$100` -> `+$250` instant bounty) captures both natural Derricks by `t=123–132s` and drops Factory time from `260s` -> `181–201s`.
+2. **Pre-Contact `13.8t` Fortified Wall & Disarm Prevention:** Staging rush defense at `13.8t` (`13.8 + 16.0 = 29.8t > 28.0t` enemy Bazookas), forbidding mid-firefight `3.5s` re-fortify when Rifles `< 17.2t`, and keeping staged Tanks *behind* our Infantry wall stopped early rush wipes.
+3. **54-Tile Tank Artillery, Bunker-Busting & 39-Vision AWACS:** Upgraded Tank focus-fire/siege to `53.6t` (skipping `0.095x` Fortified Inf when buildings/Tanks are in range), added FoW-fair `prev_own_hp` hidden-garrison detection + priority `25%`-collapse bunker-busting, lateral `+-0.48 rad` Infantry wings (`0% LOF_BLOCKED`), and `33.5t` AWACS Helicopter spotting outside `28.0t` AA Bazookas.
+4. **Compact-Map Foundation Finisher:** Base-proximity checks all own buildings (`<= 16t`) and reserves 1 Engineer on incomplete foundations so `6`-tile keep-out Factories never stall during Barracks chip repair.
+
+## Top Hypotheses for Round 7
+1. **Bridge/River Choke Breach (`UrbanRiver` / `SnowyAlpine` vs mass Bazooka+Tank turtles):** Add 2nd Factory scaling + multi-bridge flank split when `hof:r5_opus` camps a single bridge with 25+ Fortified Bazookas and salvages midfield Tank scrap (`2220 cr` vs `1023 cr`).
+2. **Midfield Scrap Denial & Escorted Field Salvage:** Pair 1 dedicated auto-repair/salvage Engineer `10t` behind our Tank line (`28 HP/s` field Tank repair + instant `200 cr` scrap snatch before enemy Engineers).
+3. **Multi-Heli Rocket Flank Snipes:** With 2+ Helicopters, route around `28.0t` AA bubbles along map edges to snipe halved-HP (`2000/3000 HP`) enemy Barracks/Factories in 2 volleys.

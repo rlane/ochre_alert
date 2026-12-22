@@ -45,6 +45,7 @@ SHARED_TARGET="/home/rlane/.gemini/antigravity-cli/worktrees/rts/rts_ai_self_pla
 MAIN_REPO="/home/rlane/.gemini/antigravity-cli/worktrees/rts/rts_ai_self_play"
 export CARGO_TARGET_DIR="$SHARED_TARGET"
 export CARGO_BUILD_JOBS="$NPROC"
+export CARGO_INCREMENTAL=0
 export RAYON_NUM_THREADS="$NPROC"
 
 COMPUTE_LOCK="/tmp/rts_arena_compute.lock"
