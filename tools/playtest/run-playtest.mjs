@@ -163,6 +163,7 @@ async function main() {
           await runner({
             session,
             browser,
+            previewUrl: preview.url,
             outDir: opts.outDir,
             blindDir: opts.blindDir,
             result,

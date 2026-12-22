@@ -1,11 +1,8 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  REPO_ROOT,
   createInstrumentedPage,
-  findFreePort,
   launchPlaytestBrowser,
   startVitePreview,
 } from './lib/browser.mjs';
@@ -19,79 +16,11 @@ import {
   realDragBox,
 } from './lib/checks.mjs';
 import { renderBurstStrip, saveScreenshot } from './lib/filmstrip.mjs';
+import { startRtsServer } from './lib/server.mjs';
 import { ImpairedWsProxy } from './ws-proxy.mjs';
 
 const DEFAULT_OUT_DIR =
   '/home/rlane/.gemini/antigravity-cli/brain/addd3041-f3c6-4d9c-a7c1-1209475ee9a7/v2_mp';
-
-function findServerBinary() {
-  const rel = path.join(REPO_ROOT, 'target', 'release', 'rts-server');
-  if (fs.existsSync(rel)) return { cmd: rel, args: [] };
-  const dbg = path.join(REPO_ROOT, 'target', 'debug', 'rts-server');
-  if (fs.existsSync(dbg)) return { cmd: dbg, args: [] };
-  return { cmd: 'cargo', args: ['run', '--release', '-p', 'rts-server', '--'] };
-}
-
-async function startRtsServer({ port, teams = 2, seed = 42 }) {
-  const bin = findServerBinary();
-  const fullArgs = [
-    ...bin.args,
-    '--bind',
-    `127.0.0.1:${port}`,
-    '--tick-hz',
-    '20',
-    '--max-players',
-    '32',
-    '--teams',
-    String(teams),
-    '--seed',
-    String(seed),
-  ];
-
-  const logs = [];
-  const proc = spawn(bin.cmd, fullArgs, {
-    cwd: REPO_ROOT,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  proc.stdout.on('data', (d) => logs.push(d.toString()));
-  proc.stderr.on('data', (d) => logs.push(d.toString()));
-
-  let exited = false;
-  proc.on('exit', () => {
-    exited = true;
-  });
-
-  // Wait until TCP port is accepting connections
-  const deadline = Date.now() + 30000;
-  const net = await import('node:net');
-  while (Date.now() < deadline) {
-    if (exited) {
-      throw new Error(`rts-server exited early:\n${logs.join('')}`);
-    }
-    const ok = await new Promise((resolve) => {
-      const s = net.createConnection({ host: '127.0.0.1', port }, () => {
-        s.destroy();
-        resolve(true);
-      });
-      s.on('error', () => resolve(false));
-    });
-    if (ok) break;
-    await new Promise((r) => setTimeout(r, 200));
-  }
-
-  return {
-    port,
-    logs,
-    async stop() {
-      if (!exited && proc.pid) {
-        proc.kill('SIGTERM');
-        await new Promise((r) => setTimeout(r, 300));
-        if (!exited) proc.kill('SIGKILL');
-      }
-      proc.unref();
-    },
-  };
-}
 
 export async function runMpPlaytest({
   outDir = DEFAULT_OUT_DIR,
@@ -104,11 +33,10 @@ export async function runMpPlaytest({
   fs.mkdirSync(outDir, { recursive: true });
   if (blindDir) fs.mkdirSync(blindDir, { recursive: true });
 
-  const srvPort = await findFreePort(9120);
-  const server = await startRtsServer({ port: srvPort, teams, seed });
+  const server = await startRtsServer();
   const proxy = new ImpairedWsProxy({
     targetHost: '127.0.0.1',
-    targetPort: srvPort,
+    targetPort: server.port,
     rttMs,
     jitterMs,
   });

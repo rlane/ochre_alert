@@ -19,6 +19,7 @@ import {
   testScrollZoomCursorDrift,
 } from '../lib/checks.mjs';
 import { renderBurstStrip, renderFilmstrip, saveScreenshot } from '../lib/filmstrip.mjs';
+import { runBugReportDialog, runLobbyAiPicker, runLobbyBugReport, runMpRejoin } from './ui.mjs';
 
 function fmtTelemetrySubtitle(t) {
   if (!t) return 'no telemetry';
@@ -1008,4 +1009,8 @@ export const SLICE_REGISTRY = {
   strategic_zoom_32p: runStrategicZoom32p,
   combat_ui_stress: runCombatUiStress,
   replay_32p_checkpoint: runReplay32pCheckpoint,
+  lobby_ai_picker: runLobbyAiPicker,
+  lobby_bug_report: runLobbyBugReport,
+  bug_report_dialog: runBugReportDialog,
+  mp_rejoin: runMpRejoin,
 };

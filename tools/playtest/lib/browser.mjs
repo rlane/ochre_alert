@@ -92,8 +92,9 @@ export async function startVitePreview({ port } = {}) {
 
   const logs = [];
   const proc = spawn(
-    'npx',
-    ['vite', 'preview', '--host', '127.0.0.1', '--port', String(resolvedPort), '--strictPort'],
+    // Not through npx: stopping npx would leave the server running.
+    path.join(WEB_DIR, 'node_modules', '.bin', 'vite'),
+    ['preview', '--host', '127.0.0.1', '--port', String(resolvedPort), '--strictPort'],
     {
       cwd: WEB_DIR,
       stdio: ['ignore', 'pipe', 'pipe'],

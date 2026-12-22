@@ -7,11 +7,14 @@ Automated Playwright + Chromium playtest runner for **Ochre Alert** that exercis
 Make sure `web/dist` is built (`cd web && npm run build`), then run:
 
 ```bash
-# Run all 6 curated scenarios + 1920x1080 HUD audit
+# Run 6 curated scenarios + 1920x1080 HUD audit
 node tools/playtest/run-playtest.mjs --slices=bridge_pathing,opening_build,forest_garrison_ambush,heli_reload_micro,strategic_zoom_32p,combat_ui_stress
 
 # Include a forked 32-player mid-battle .oastate checkpoint
 node tools/playtest/run-playtest.mjs --slices=all --checkpoint=/path/to/slice.oastate --out-dir=/path/to/artifacts
+
+# Lobby, F9 dialog and rejoin (mp_rejoin needs `cargo build -p rts-server`)
+node tools/playtest/run-playtest.mjs --slices=lobby_ai_picker,lobby_bug_report,bug_report_dialog,mp_rejoin
 
 # Quick boot + HUD baseline audit (1280x720 and 1920x1080)
 node tools/playtest/run-playtest.mjs --baseline-only
@@ -25,3 +28,17 @@ node tools/playtest/run-playtest.mjs --baseline-only
 5. `strategic_zoom_32p` — 16v16 scale, scroll-wheel zoom-to-cursor drift check, `[Tab]` full-map strategic icons.
 6. `combat_ui_stress` — Mixed-selection command card, right-drag formation line move, production queue HUD stress.
 7. `replay_32p_checkpoint` — Forked live 32-player mid-battle `.oastate` checkpoint.
+8. `lobby_ai_picker` — Every bot can be picked, slot counts per preset, the picked bots play, nothing moves the human's units.
+9. `lobby_bug_report` — Loads a bug report from the lobby, twice, and shows an error for a bad file.
+10. `bug_report_dialog` — `F9` freezes the game, hotkeys stay in the text box, the saved report is complete, pause state is restored.
+11. `mp_rejoin` — Two browsers host and join through the lobby; the joiner rejoins after a page reload and after a dropped connection.
+
+## Other scripts
+- `mp-playtest.mjs` — 32-player match through `ws-proxy.mjs`, which adds latency and jitter and drops the connection. Its burst-span check fails on machines without a GPU.
+- `messy-play.mjs` — Erratic play: overlapping orders, deselecting, zooming.
+- `formation-drag-verify.mjs` — Right-drag formation orders.
+- `bench-renderer.mjs` — Renderer benchmark; see `docs/RENDERER_BENCHMARK.md`.
+- `bugreport-render.mjs` — Renders screenshots from saved bug reports.
+- `tls-plaza-bridge-verify.mjs` — Checks for two old bug reports that are not in the repository, plus the default server address.
+
+Add a new check as a slice in `slices/`, not as another script.
