@@ -189,6 +189,31 @@ impl EvalSuite {
         }
         out
     }
+
+    /// Resolves `(biome, map_size)` for a known suite seed so `rts-arena trace --seed <S>`
+    /// reproduces the exact map layout used by `eval` / `tournament` without silently
+    /// falling back to `256x256 TemperateTown`.
+    pub fn lookup_seed_defaults(seed: u64, preferred_suite: Option<Self>) -> Option<(MapBiome, u32)> {
+        if let Some(suite) = preferred_suite {
+            if let Some(&(_, biome, size, _)) = suite.matchups().iter().find(|&&(s, _, _, _)| s == seed) {
+                return Some((biome, size));
+            }
+        }
+        if seed >= 10_000 {
+            let round = ((seed - 10_000) / 100) as u32;
+            for suite in [Self::Round(round), Self::RoundFast(round)] {
+                if let Some(&(_, biome, size, _)) = suite.matchups().iter().find(|&&(s, _, _, _)| s == seed) {
+                    return Some((biome, size));
+                }
+            }
+        }
+        for suite in [Self::Mini, Self::Fast, Self::Full, Self::Val] {
+            if let Some(&(_, biome, size, _)) = suite.matchups().iter().find(|&&(s, _, _, _)| s == seed) {
+                return Some((biome, size));
+            }
+        }
+        None
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -243,10 +268,14 @@ pub fn run_single_match(
     swapped: bool,
     opts: &RunOptions,
 ) -> MatchReport {
-    let mut cfg = MatchConfig::symmetric(seed, opts.mode.player_count(), 2);
+    let mut cfg = MatchConfig::symmetric_sized(
+        seed,
+        opts.mode.player_count(),
+        2,
+        map_size,
+        map_size,
+    );
     cfg.biome = biome;
-    cfg.map_width = map_size;
-    cfg.map_height = map_size;
     cfg.passive_income_per_sec = opts.passive_income;
 
     let team_a_id: u8 = if swapped { 1 } else { 0 };
@@ -559,6 +588,7 @@ pub fn run_single_match(
     MatchReport {
         seed,
         biome: biome_name(biome).to_string(),
+        map_size,
         mode: opts.mode.label().to_string(),
         swapped,
         side_a_won,
@@ -648,10 +678,14 @@ pub fn run_trace_match(
     interval_sec: u32,
     opts: &RunOptions,
 ) {
-    let mut cfg = MatchConfig::symmetric(seed, opts.mode.player_count(), 2);
+    let mut cfg = MatchConfig::symmetric_sized(
+        seed,
+        opts.mode.player_count(),
+        2,
+        map_size,
+        map_size,
+    );
     cfg.biome = biome;
-    cfg.map_width = map_size;
-    cfg.map_height = map_size;
     cfg.passive_income_per_sec = opts.passive_income;
 
     let team_a_id: u8 = if swapped { 1 } else { 0 };
@@ -687,6 +721,7 @@ pub fn run_trace_match(
         })
         .collect();
     let mut apm_enforcers: Vec<ApmLimiter> = vec![ApmLimiter::default(); cfg.players.len()];
+    let mut cmds_team: [CommandBreakdown; 2] = Default::default();
 
     let mut derrick_prev: std::collections::BTreeMap<u32, u8> = (0..world.buildings.len())
         .filter(|&bi| world.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
@@ -719,6 +754,26 @@ pub fn run_trace_match(
             let obs = BotObservation::from_world(&world, bot.player_id(), bot.team_id());
             for cmd in bot.think_observation(&obs) {
                 if apm_enforcers[slot_idx].try_consume(tick) {
+                    let t = bot.team_id() as usize;
+                    if t < 2 {
+                        cmds_team[t].record(&cmd);
+                        let sec_u = tick / SIM_TICK_HZ;
+                        match &cmd {
+                            rts_sim::PlayerCommand::ArtilleryCall { x, z, .. } => {
+                                events.push(format!(
+                                    "  t={:4}s | [ARTY   ] {} ({}) called Artillery at ({:.0},{:.0})",
+                                    sec_u, side_tag(t as u8), side_name(t as u8), x, z
+                                ));
+                            }
+                            rts_sim::PlayerCommand::SmokeCall { x, z, .. } => {
+                                events.push(format!(
+                                    "  t={:4}s | [SMOKE  ] {} ({}) called Smoke at ({:.0},{:.0})",
+                                    sec_u, side_tag(t as u8), side_name(t as u8), x, z
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
                     all_admitted.push(cmd);
                 }
             }
@@ -850,6 +905,20 @@ pub fn run_trace_match(
         final_sec, outcome,
         pa.prod_bldgs, pa.prod_hp, pa.eng, pa.inf, pa.tank, pa.heli, pa.derricks, pa.scrap_collected,
         pb.prod_bldgs, pb.prod_hp, pb.eng, pb.inf, pb.tank, pb.heli, pb.derricks, pb.scrap_collected,
+    );
+    let ca = &cmds_team[team_a_id as usize];
+    let cb = &cmds_team[team_b_id as usize];
+    println!(
+        "  Cmds A (tot={}): Mov={} Form={} Atk={} Q={} Bld={} Rep={} Scr={} Frt={} Gar={} Rel={} | Arty={} Smk={} Dock={} FldR={} HF={} Ping={}",
+        ca.total(), ca.move_cmd, ca.formation_move, ca.attack_entity, ca.queue_unit,
+        ca.build_order, ca.repair_assist, ca.collect_scrap, ca.fortify, ca.garrison, ca.heli_reload,
+        ca.artillery_call, ca.smoke_call, ca.repair_at_building, ca.repair_unit, ca.hold_fire, ca.map_ping
+    );
+    println!(
+        "  Cmds B (tot={}): Mov={} Form={} Atk={} Q={} Bld={} Rep={} Scr={} Frt={} Gar={} Rel={} | Arty={} Smk={} Dock={} FldR={} HF={} Ping={}",
+        cb.total(), cb.move_cmd, cb.formation_move, cb.attack_entity, cb.queue_unit,
+        cb.build_order, cb.repair_assist, cb.collect_scrap, cb.fortify, cb.garrison, cb.heli_reload,
+        cb.artillery_call, cb.smoke_call, cb.repair_at_building, cb.repair_unit, cb.hold_fire, cb.map_ping
     );
     println!("--------------------------------------------------------------------------------");
     println!("KEY EVENTS ({}):", events.len());

@@ -105,13 +105,31 @@ enum ArenaCommand {
         #[arg(long, value_name = "SEED", default_value_t = 101)]
         seed: u64,
 
-        /// Map biome (`TemperateTown`, `DesertIndustrial`, `SnowyAlpine`, `UrbanRiver`)
-        #[arg(long, value_name = "BIOME", default_value = "TemperateTown", value_parser = parse_biome)]
-        biome: MapBiome,
+        /// Map biome (`TemperateTown`, `DesertIndustrial`, `SnowyAlpine`, `UrbanRiver`);
+        /// when omitted, auto-resolved from the seed's suite entry if known (else `TemperateTown`)
+        #[arg(long, value_name = "BIOME", value_parser = parse_biome)]
+        biome: Option<MapBiome>,
 
-        /// Map side length in tiles
-        #[arg(long, value_name = "SIZE", default_value_t = 256)]
-        map_size: u32,
+        /// Map side length in tiles; when omitted, auto-resolved from the seed's suite entry
+        /// if known (e.g. `192` for seed `105` / `10719`, `320` for `114` / `10783`, else `256`)
+        #[arg(long, value_name = "SIZE")]
+        map_size: Option<u32>,
+
+        /// Optional suite hint used to resolve `--biome` and `--map-size` for `--seed`
+        #[arg(long, value_name = "SUITE", value_parser = EvalSuite::parse)]
+        suite: Option<EvalSuite>,
+
+        /// Team size mode (`1v1`, `2v2`, `4v4`)
+        #[arg(long, default_value = "1v1", value_parser = MatchMode::parse)]
+        mode: MatchMode,
+
+        /// Passive credits per second per player
+        #[arg(long, default_value_t = PASSIVE_INCOME_PER_SEC)]
+        income: f32,
+
+        /// Match time limit in minutes
+        #[arg(long, default_value_t = 18)]
+        max_mins: u32,
 
         /// Swap spawn sides (A spawns on team 1, B on team 0)
         #[arg(long, default_value_t = false)]
@@ -120,9 +138,6 @@ enum ArenaCommand {
         /// Periodic snapshot interval in seconds
         #[arg(long, value_name = "SECS", default_value_t = 30)]
         interval: u32,
-
-        #[command(flatten)]
-        run: CommonRunArgs,
     },
 
     /// Run a round-robin Elo league across comma-separated bot specs
@@ -267,15 +282,28 @@ fn main() {
             seed,
             biome,
             map_size,
+            suite,
+            mode,
+            income,
+            max_mins,
             swapped,
             interval,
-            run,
         } => {
             let spec_a = BotSpec::parse(&a).unwrap_or_else(|e| panic!("{e}"));
             let spec_b = BotSpec::parse(&b).unwrap_or_else(|e| panic!("{e}"));
-            let opts = run.to_run_options();
+            let (def_biome, def_size) = EvalSuite::lookup_seed_defaults(seed, suite)
+                .unwrap_or((MapBiome::TemperateTown, 256));
+            let eff_biome = biome.unwrap_or(def_biome);
+            let eff_size = map_size.unwrap_or(def_size);
+            let opts = RunOptions {
+                mode,
+                suite: suite.unwrap_or(EvalSuite::Mini),
+                passive_income: income,
+                max_ticks: max_mins * 60 * SIM_TICK_HZ,
+                difficulty: BotDifficulty::Hard,
+            };
             run_trace_match(
-                &spec_a, &spec_b, seed, biome, map_size, swapped, interval, &opts,
+                &spec_a, &spec_b, seed, eff_biome, eff_size, swapped, interval, &opts,
             );
             println!("Elapsed wall time: {:.2}s", t0.elapsed().as_secs_f32());
         }
@@ -468,18 +496,46 @@ mod tests {
                 "--b",
                 "bot:sonnet_high",
                 "--seed",
-                "101",
+                "105",
                 "--interval",
                 "60",
             ])
             .unwrap()
             .command,
             ArenaCommand::Trace {
-                seed: 101,
+                seed: 105,
+                biome: None,
+                map_size: None,
                 interval: 60,
                 ..
             }
         ));
+
+        assert_eq!(
+            EvalSuite::lookup_seed_defaults(101, None),
+            Some((MapBiome::TemperateTown, 256))
+        );
+        assert_eq!(
+            EvalSuite::lookup_seed_defaults(105, None),
+            Some((MapBiome::DesertIndustrial, 192))
+        );
+        assert_eq!(
+            EvalSuite::lookup_seed_defaults(114, None),
+            Some((MapBiome::UrbanRiver, 320))
+        );
+        assert_eq!(
+            EvalSuite::lookup_seed_defaults(10719, None),
+            Some((MapBiome::DesertIndustrial, 192))
+        );
+        assert_eq!(
+            EvalSuite::lookup_seed_defaults(10783, None),
+            Some((MapBiome::UrbanRiver, 320))
+        );
+        assert_eq!(
+            EvalSuite::lookup_seed_defaults(105, Some(EvalSuite::Fast)),
+            Some((MapBiome::SnowyAlpine, 256))
+        );
+        assert_eq!(EvalSuite::lookup_seed_defaults(42, None), None);
 
         assert!(matches!(
             Cli::try_parse_from([

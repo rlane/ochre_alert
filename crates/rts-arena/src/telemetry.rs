@@ -165,11 +165,17 @@ pub struct TeamMetrics {
     pub timeline: Vec<TimelinePoint>,
 }
 
+fn default_map_size() -> u32 {
+    256
+}
+
 /// Complete report for a single match between Side A (`spec_a`) and Side B (`spec_b`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MatchReport {
     pub seed: u64,
     pub biome: String,
+    #[serde(default = "default_map_size")]
+    pub map_size: u32,
     pub mode: String,
     /// True if Side A was placed on Team 1 instead of Team 0.
     pub swapped: bool,
@@ -494,8 +500,8 @@ impl EvalSummary {
                 );
                 for r in losses.into_iter().take(dump_losses) {
                     println!(
-                        "  Match seed={} biome={} swapped={} dur={:.0}s score_a={:.2} (A bldg_hp={:.0} arm={:.0} vs B bldg_hp={:.0} arm={:.0})",
-                        r.seed, r.biome, r.swapped, r.duration_sec, r.score_a,
+                        "  Match seed={} biome={} size={}x{} swapped={} dur={:.0}s score_a={:.2} (A bldg_hp={:.0} arm={:.0} vs B bldg_hp={:.0} arm={:.0})",
+                        r.seed, r.biome, r.map_size, r.map_size, r.swapped, r.duration_sec, r.score_a,
                         r.team_a.final_bldg_hp, r.team_a.final_army_value,
                         r.team_b.final_bldg_hp, r.team_b.final_army_value
                     );
