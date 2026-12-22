@@ -1,5 +1,6 @@
 //! Macro economy planner, building placement spiral search, and FoW-only scout selector.
 
+use rts_sim::terrain::footprint_tile_bounds;
 use rts_sim::types::{BuildingKind, FowState, PlayerCommand, TerrainCell, UnitKind};
 
 use crate::genome::BotGenome;
@@ -157,20 +158,9 @@ pub fn is_valid_build_site_with_spacing(
     other_spacing: f32,
 ) -> bool {
     let (fx, fz) = kind.footprint();
-    let half_x = (fx as i32) / 2;
-    let half_z = (fz as i32) / 2;
-    let bx = cx.floor() as i32;
-    let bz = cz.floor() as i32;
     let w = obs.map_width as i32;
     let h = obs.map_height as i32;
-
-    // Match `TerrainGrid::can_place_building` bounds + check Open cells & river SDF
-    let span_x = (fx as i32 - half_x - 1).max(half_x);
-    let span_z = (fz as i32 - half_z - 1).max(half_z);
-    let min_x = bx - half_x;
-    let max_x = bx + span_x;
-    let min_z = bz - half_z;
-    let max_z = bz + span_z;
+    let (min_x, max_x, min_z, max_z) = footprint_tile_bounds(cx, cz, fx, fz);
 
     if min_x < 5 || max_x >= w - 5 || min_z < 5 || max_z >= h - 5 {
         return false;

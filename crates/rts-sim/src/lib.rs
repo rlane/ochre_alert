@@ -8573,4 +8573,30 @@ mod balance_tests {
             );
         }
     }
+
+    /// Every tile a building occupies must have been checked, at whole-number and half-tile centers.
+    #[test]
+    fn placement_checks_every_tile_the_building_will_occupy() {
+        for kind in [BuildingKind::Barracks, BuildingKind::Factory, BuildingKind::Helipad] {
+            for center in [120.0_f32, 120.5] {
+                let w = new_open_arena(901);
+                assert!(w.can_place_building_at_for_team(kind, center, center, 0));
+                let (fx, fz) = kind.footprint();
+                let mut stamped = w.terrain.clone();
+                stamped.set_building_footprint(7, center, center, fx, fz, true);
+                for z in 110..131_u32 {
+                    for x in 110..131_u32 {
+                        let mut t = w.terrain.clone();
+                        t.set_cell(x, z, TerrainCell::Road, 1.0);
+                        let occupied = stamped.building_occ[stamped.index(x, z)] == 7;
+                        assert_eq!(
+                            !t.can_place_building(kind, center, center),
+                            occupied,
+                            "{kind:?} at {center}: road tile ({x}, {z}), occupied={occupied}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

@@ -98,6 +98,22 @@ pub struct TerrainGrid {
     pub obstacle_version: u32,
 }
 
+/// Inclusive tile range `(min_x, max_x, min_z, max_z)` covered by a `fp_x` x `fp_z` building
+/// centered at `(cx, cz)`. Placement checks and occupancy must both use this, otherwise a
+/// building can occupy tiles that were never checked. Mirrored by `footprintTileBounds` in
+/// `web/src/bridge/placementRules.ts`.
+#[inline]
+pub fn footprint_tile_bounds(cx: f32, cz: f32, fp_x: u8, fp_z: u8) -> (i32, i32, i32, i32) {
+    let hx = (fp_x as f32) * 0.5;
+    let hz = (fp_z as f32) * 0.5;
+    (
+        (cx - hx + 0.01).floor() as i32,
+        (cx + hx - 0.01).floor() as i32,
+        (cz - hz + 0.01).floor() as i32,
+        (cz + hz - 0.01).floor() as i32,
+    )
+}
+
 impl TerrainGrid {
     pub fn new(width: u32, height: u32) -> Self {
         let len = (width as usize) * (height as usize);
@@ -453,21 +469,17 @@ impl TerrainGrid {
     /// Checks whether a building footprint centered at `(cx, cz)` is clear and buildable.
     pub fn can_place_building(&self, kind: BuildingKind, cx: f32, cz: f32) -> bool {
         let (fx, fz) = kind.footprint();
-        let half_x = (fx as i32) / 2;
-        let half_z = (fz as i32) / 2;
-        let bx = cx.floor() as i32;
-        let bz = cz.floor() as i32;
+        let (min_x, max_x, min_z, max_z) = footprint_tile_bounds(cx, cz, fx, fz);
+        if min_x < 3
+            || max_x >= (self.width as i32 - 3)
+            || min_z < 3
+            || max_z >= (self.height as i32 - 3)
+        {
+            return false;
+        }
 
-        for dz in -half_z..=(fx as i32 - half_x - 1).max(half_z) {
-            let iz = bz + dz;
-            if iz < 3 || iz >= (self.height as i32 - 3) {
-                return false;
-            }
-            for dx in -half_x..=(fx as i32 - half_x - 1).max(half_x) {
-                let ix = bx + dx;
-                if ix < 3 || ix >= (self.width as i32 - 3) {
-                    return false;
-                }
+        for iz in min_z..=max_z {
+            for ix in min_x..=max_x {
                 let ux = ix as u32;
                 let uz = iz as u32;
                 let cell = self.cell_at(ux, uz);
@@ -500,12 +512,7 @@ impl TerrainGrid {
             return false;
         }
         let (fp_x, fp_z) = kind.footprint();
-        let hx = (fp_x as f32) * 0.5;
-        let hz = (fp_z as f32) * 0.5;
-        let min_x = (cx - hx + 0.01).floor() as i32;
-        let max_x = (cx + hx - 0.01).floor() as i32;
-        let min_z = (cz - hz + 0.01).floor() as i32;
-        let max_z = (cz + hz - 0.01).floor() as i32;
+        let (min_x, max_x, min_z, max_z) = footprint_tile_bounds(cx, cz, fp_x, fp_z);
 
         let scan_min_x = (min_x - BUILDING_FOREST_CLEARANCE_TILES).max(0);
         let scan_max_x = (max_x + BUILDING_FOREST_CLEARANCE_TILES).min(self.width as i32 - 1);
@@ -544,12 +551,7 @@ impl TerrainGrid {
         fp_z: u8,
         occupy: bool,
     ) {
-        let hx = (fp_x as f32) * 0.5;
-        let hz = (fp_z as f32) * 0.5;
-        let min_x = (cx - hx + 0.01).floor() as i32;
-        let max_x = (cx + hx - 0.01).floor() as i32;
-        let min_z = (cz - hz + 0.01).floor() as i32;
-        let max_z = (cz + hz - 0.01).floor() as i32;
+        let (min_x, max_x, min_z, max_z) = footprint_tile_bounds(cx, cz, fp_x, fp_z);
 
         for iz in min_z..=max_z {
             for ix in min_x..=max_x {
