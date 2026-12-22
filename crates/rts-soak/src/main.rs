@@ -77,7 +77,10 @@ async fn main() -> ExitCode {
         );
         match mine_worst_moments(&out_dir, cli.top).await {
             Ok(manifest) => {
-                println!("\n=== MINED TOP {} WORST MOMENTS ===", manifest.slices.len());
+                println!(
+                    "\n=== MINED TOP {} WORST MOMENTS ===",
+                    manifest.slices.len()
+                );
                 for s in &manifest.slices {
                     println!(
                         "  #{} {} | {} ({}t, seed={}) tick={} score={:.1} hotspot=({:.1},{:.1}) | {}",
@@ -213,7 +216,9 @@ async fn main() -> ExitCode {
         }
         if total_civ_eject == 0 {
             all_ok = false;
-            println!("  SUITE MECHANICS GAP: total civilian_collapse_ejections == 0 across all matches");
+            println!(
+                "  SUITE MECHANICS GAP: total civilian_collapse_ejections == 0 across all matches"
+            );
         }
         if total_heli_reloads == 0 {
             all_ok = false;

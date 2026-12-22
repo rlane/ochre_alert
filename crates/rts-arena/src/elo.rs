@@ -348,7 +348,10 @@ pub fn run_league(
             let _ = writeln!(md);
         }
 
-        let _ = writeln!(md, "\n## Per-Competitor Worst Losses (Actionable Post-Mortems)\n");
+        let _ = writeln!(
+            md,
+            "\n## Per-Competitor Worst Losses (Actionable Post-Mortems)\n"
+        );
         for &idx in &rank_order {
             let _ = writeln!(md, "### `{}`\n", names[idx]);
             let losses = &mut ent_losses_log[idx];

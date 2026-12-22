@@ -60,12 +60,7 @@ impl FowSystem {
     }
 
     /// Recomputes live vision and updates explored shroud across all teams in parallel (no smoke).
-    pub fn update(
-        &mut self,
-        terrain: &TerrainGrid,
-        units: &UnitStore,
-        buildings: &BuildingStore,
-    ) {
+    pub fn update(&mut self, terrain: &TerrainGrid, units: &UnitStore, buildings: &BuildingStore) {
         self.update_with_smoke(terrain, units, buildings, &[]);
     }
 
@@ -165,7 +160,13 @@ impl FowSystem {
     }
 
     /// Writes `team`'s FoW grid upsampled into the `width * height` tile array (`TerrainGrid.fow`).
-    pub fn write_to_tile_grid(&self, team: u8, out_fow: &mut [u8], map_width: u32, map_height: u32) {
+    pub fn write_to_tile_grid(
+        &self,
+        team: u8,
+        out_fow: &mut [u8],
+        map_width: u32,
+        map_height: u32,
+    ) {
         if self.omniscient_override || (team as usize) >= self.team_count {
             out_fow.fill(FowState::Visible as u8);
             return;
@@ -224,12 +225,20 @@ impl FowSystem {
     /// - Enemy stealthed Infantry (in forest or garrisoned) are NEVER visible unless
     ///   temporarily `UNIT_FLAG_REVEALED` (firing or proximity-detected).
     #[inline]
-    pub fn is_unit_visible_to_team(&self, units: &UnitStore, unit_idx: usize, viewer_team: u8) -> bool {
+    pub fn is_unit_visible_to_team(
+        &self,
+        units: &UnitStore,
+        unit_idx: usize,
+        viewer_team: u8,
+    ) -> bool {
         let flags = units.flags[unit_idx];
         if (flags & UNIT_FLAG_ALIVE) == 0 {
             return false;
         }
-        if units.team[unit_idx] == viewer_team || viewer_team == NEUTRAL_ID || self.omniscient_override {
+        if units.team[unit_idx] == viewer_team
+            || viewer_team == NEUTRAL_ID
+            || self.omniscient_override
+        {
             return true;
         }
         if (flags & UNIT_FLAG_DOCKED) != 0 {
@@ -244,7 +253,12 @@ impl FowSystem {
 
     /// Authoritative visibility check for a scrap pile viewed by `viewer_team`.
     #[inline]
-    pub fn is_scrap_visible_to_team(&self, scrap: &ScrapStore, scrap_idx: usize, viewer_team: u8) -> bool {
+    pub fn is_scrap_visible_to_team(
+        &self,
+        scrap: &ScrapStore,
+        scrap_idx: usize,
+        viewer_team: u8,
+    ) -> bool {
         if (scrap.flags[scrap_idx] & SCRAP_FLAG_ACTIVE) == 0 {
             return false;
         }
@@ -265,10 +279,17 @@ impl FowSystem {
         if (buildings.flags[bldg_idx] & BLDG_FLAG_ALIVE) == 0 {
             return false;
         }
-        if buildings.team[bldg_idx] == viewer_team || viewer_team == NEUTRAL_ID || self.omniscient_override {
+        if buildings.team[bldg_idx] == viewer_team
+            || viewer_team == NEUTRAL_ID
+            || self.omniscient_override
+        {
             return true;
         }
-        self.is_explored(viewer_team, buildings.pos_x[bldg_idx], buildings.pos_z[bldg_idx])
+        self.is_explored(
+            viewer_team,
+            buildings.pos_x[bldg_idx],
+            buildings.pos_z[bldg_idx],
+        )
     }
 }
 
@@ -376,7 +397,9 @@ fn stamp_team_vision(
                     continue;
                 }
                 // Elevation LOS check for ground units across cliffs
-                if !e.is_air && dist_sq > 16.0 && is_blocked_by_cliff(terrain, e.x, e.z, e.y, wx, wz)
+                if !e.is_air
+                    && dist_sq > 16.0
+                    && is_blocked_by_cliff(terrain, e.x, e.z, e.y, wx, wz)
                 {
                     continue;
                 }
@@ -467,14 +490,7 @@ fn is_sightline_blocked_by_smoke(
 }
 
 #[inline]
-fn is_blocked_by_cliff(
-    terrain: &TerrainGrid,
-    ox: f32,
-    oz: f32,
-    oy: f32,
-    tx: f32,
-    tz: f32,
-) -> bool {
+fn is_blocked_by_cliff(terrain: &TerrainGrid, ox: f32, oz: f32, oy: f32, tx: f32, tz: f32) -> bool {
     let dx = tx - ox;
     let dz = tz - oz;
     // Sample 3 intermediate points along the sightline for fast cliff LOS blocking

@@ -480,35 +480,34 @@ impl MapFeatures {
         }
 
         let mut clusters: Vec<RawCluster> = Vec::new();
-        let mut add_arm =
-            |vx: f32, vz: f32, ox: f32, oz: f32, half_width: f32, kind: RoadKind| {
-                let dx = ox - vx;
-                let dz = oz - vz;
-                if dx * dx + dz * dz < 0.25 * 0.25 {
-                    return;
-                }
-                let angle_rad = dz.atan2(dx);
-                if let Some(c) = clusters
-                    .iter_mut()
-                    .find(|cl| (cl.x - vx).hypot(cl.z - vz) < 1.15)
-                {
-                    c.arms.push(JunctionArm {
+        let mut add_arm = |vx: f32, vz: f32, ox: f32, oz: f32, half_width: f32, kind: RoadKind| {
+            let dx = ox - vx;
+            let dz = oz - vz;
+            if dx * dx + dz * dz < 0.25 * 0.25 {
+                return;
+            }
+            let angle_rad = dz.atan2(dx);
+            if let Some(c) = clusters
+                .iter_mut()
+                .find(|cl| (cl.x - vx).hypot(cl.z - vz) < 1.15)
+            {
+                c.arms.push(JunctionArm {
+                    angle_rad,
+                    half_width,
+                    kind,
+                });
+            } else {
+                clusters.push(RawCluster {
+                    x: vx,
+                    z: vz,
+                    arms: vec![JunctionArm {
                         angle_rad,
                         half_width,
                         kind,
-                    });
-                } else {
-                    clusters.push(RawCluster {
-                        x: vx,
-                        z: vz,
-                        arms: vec![JunctionArm {
-                            angle_rad,
-                            half_width,
-                            kind,
-                        }],
-                    });
-                }
-            };
+                    }],
+                });
+            }
+        };
 
         for rd in &self.roads {
             if rd.kind == RoadKind::DirtTrack || rd.points.len() < 2 {
@@ -575,10 +574,7 @@ impl MapFeatures {
             if dedup.len() < 3 {
                 continue;
             }
-            let max_hw = dedup
-                .iter()
-                .map(|a| a.half_width)
-                .fold(2.0_f32, f32::max);
+            let max_hw = dedup.iter().map(|a| a.half_width).fold(2.0_f32, f32::max);
             junctions.push(RoadJunction {
                 x: c.x,
                 z: c.z,
@@ -685,7 +681,12 @@ pub fn build_temperate_map_features(
         //    and NaturalBank sandy/pebble curves through the countryside.
         let knots: &[(f32, f32, f32, BankStyle)] = &[
             (-6.0 * s, 178.0 * s, 5.4, BankStyle::NaturalBank),
-            (-26.0 * s + seed_jitter, 128.0 * s, 5.2, BankStyle::NaturalBank),
+            (
+                -26.0 * s + seed_jitter,
+                128.0 * s,
+                5.2,
+                BankStyle::NaturalBank,
+            ),
             (-16.0 * s, 90.0 * s, 4.9, BankStyle::NaturalBank),
             (0.0, v_upper, 4.8, BankStyle::NaturalBank), // Upper 90° Bridge crossing
             (u_bend, v_bend, 5.0, BankStyle::NaturalBank),
@@ -697,7 +698,12 @@ pub fn build_temperate_map_features(
             (-u_bend, -v_bend, 5.0, BankStyle::NaturalBank),
             (0.0, -v_upper, 4.8, BankStyle::NaturalBank), // Lower +45° Bridge crossing
             (16.0 * s, -90.0 * s, 4.9, BankStyle::NaturalBank),
-            (26.0 * s - seed_jitter, -128.0 * s, 5.2, BankStyle::NaturalBank),
+            (
+                26.0 * s - seed_jitter,
+                -128.0 * s,
+                5.2,
+                BankStyle::NaturalBank,
+            ),
             (6.0 * s, -178.0 * s, 5.4, BankStyle::NaturalBank),
         ];
         features
@@ -1128,14 +1134,62 @@ pub fn build_temperate_map_features(
 
         // 7. Rock Outcrops framing the sculpted cliff bases and forest glades
         let rock_defs: &[(f32, f32, f32, f32, f32)] = &[
-            (c1_x - 12.0 * cliff_scale, c1_z + 10.0 * cliff_scale, 2.3, 1.3, 0.4),
-            (c1_x + 12.0 * cliff_scale, c1_z - 9.0 * cliff_scale, 2.0, 1.1, 1.2),
-            (c2_x + 12.0 * cliff_scale, c2_z - 10.0 * cliff_scale, 2.3, 1.3, 3.5),
-            (c2_x - 12.0 * cliff_scale, c2_z + 9.0 * cliff_scale, 2.0, 1.1, 4.3),
-            (c3_x + 11.0 * cliff_scale, c3_z + 9.0 * cliff_scale, 2.4, 1.4, 0.8),
-            (c3_x + 9.0 * cliff_scale, c3_z - 12.0 * cliff_scale, 2.1, 1.2, 2.1),
-            (c4_x - 11.0 * cliff_scale, c4_z - 9.0 * cliff_scale, 2.4, 1.4, 3.9),
-            (c4_x - 9.0 * cliff_scale, c4_z + 12.0 * cliff_scale, 2.1, 1.2, 5.2),
+            (
+                c1_x - 12.0 * cliff_scale,
+                c1_z + 10.0 * cliff_scale,
+                2.3,
+                1.3,
+                0.4,
+            ),
+            (
+                c1_x + 12.0 * cliff_scale,
+                c1_z - 9.0 * cliff_scale,
+                2.0,
+                1.1,
+                1.2,
+            ),
+            (
+                c2_x + 12.0 * cliff_scale,
+                c2_z - 10.0 * cliff_scale,
+                2.3,
+                1.3,
+                3.5,
+            ),
+            (
+                c2_x - 12.0 * cliff_scale,
+                c2_z + 9.0 * cliff_scale,
+                2.0,
+                1.1,
+                4.3,
+            ),
+            (
+                c3_x + 11.0 * cliff_scale,
+                c3_z + 9.0 * cliff_scale,
+                2.4,
+                1.4,
+                0.8,
+            ),
+            (
+                c3_x + 9.0 * cliff_scale,
+                c3_z - 12.0 * cliff_scale,
+                2.1,
+                1.2,
+                2.1,
+            ),
+            (
+                c4_x - 11.0 * cliff_scale,
+                c4_z - 9.0 * cliff_scale,
+                2.4,
+                1.4,
+                3.9,
+            ),
+            (
+                c4_x - 9.0 * cliff_scale,
+                c4_z + 12.0 * cliff_scale,
+                2.1,
+                1.2,
+                5.2,
+            ),
             (90.0 * s, 146.0 * s, 1.8, 0.9, 0.9),
             (166.0 * s, 110.0 * s, 1.8, 0.9, 4.0),
             (106.0 * s, 184.0 * s, 2.0, 1.1, 1.7),
@@ -1229,8 +1283,16 @@ pub fn build_temperate_map_features(
                     (31.5, 20.5, BuildingKind::CivilianSmall),
                     (-31.0, v_up_in - 10.5, BuildingKind::CivilianLarge),
                     (-25.0, v_up_in + 10.5, BuildingKind::CivilianSmall),
-                    (lo_out_u + 29.0, lo_out_v + 10.5, BuildingKind::CivilianLarge),
-                    (lo_out_u + 27.0, lo_out_v - 10.5, BuildingKind::CivilianSmall),
+                    (
+                        lo_out_u + 29.0,
+                        lo_out_v + 10.5,
+                        BuildingKind::CivilianLarge,
+                    ),
+                    (
+                        lo_out_u + 27.0,
+                        lo_out_v - 10.5,
+                        BuildingKind::CivilianSmall,
+                    ),
                 ] {
                     let [bx, bz] = uv_to_world(cx, cz, bu, bv);
                     raw_civs.push((bkind, bx, bz));
@@ -1677,7 +1739,12 @@ pub fn build_temperate_map_features(
         ]);
 
         if tier == 1 {
-            for &(bu, bv) in &[(-50.0_f32, 12.0_f32), (50.0, -12.0), (12.0, 50.0), (-12.0, -50.0)] {
+            for &(bu, bv) in &[
+                (-50.0_f32, 12.0_f32),
+                (50.0, -12.0),
+                (12.0, 50.0),
+                (-12.0, -50.0),
+            ] {
                 let [bx, bz] = uv_to_world(cx, cz, bu, bv);
                 raw_civs.push((BuildingKind::CivilianSmall, bx, bz));
             }

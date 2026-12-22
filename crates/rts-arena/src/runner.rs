@@ -73,9 +73,9 @@ impl EvalSuite {
             return Ok(Self::Round(n));
         }
         if let Some(rest) = s.strip_prefix("round_fast:") {
-            let n: u32 = rest
-                .parse()
-                .map_err(|_| format!("Invalid round_fast suite '{s}'. Expected e.g. round_fast:6"))?;
+            let n: u32 = rest.parse().map_err(|_| {
+                format!("Invalid round_fast suite '{s}'. Expected e.g. round_fast:6")
+            })?;
             return Ok(Self::RoundFast(n));
         }
         match s {
@@ -115,20 +115,47 @@ impl EvalSuite {
             Self::Check => vec![(101, 256), (105, 192)],
             Self::Mini => vec![(101, 256), (105, 192), (109, 256), (114, 320)],
             Self::Fast => vec![
-                (101, 256), (103, 192), (105, 256), (108, 320),
-                (111, 256), (114, 192), (116, 256), (118, 320),
+                (101, 256),
+                (103, 192),
+                (105, 256),
+                (108, 320),
+                (111, 256),
+                (114, 192),
+                (116, 256),
+                (118, 320),
             ],
             Self::Full => vec![
-                (101, 256), (102, 192), (104, 256), (105, 320),
-                (106, 256), (108, 192), (109, 256), (110, 320),
-                (111, 256), (112, 192), (113, 256), (114, 320),
-                (115, 256), (116, 192), (117, 256), (118, 320),
+                (101, 256),
+                (102, 192),
+                (104, 256),
+                (105, 320),
+                (106, 256),
+                (108, 192),
+                (109, 256),
+                (110, 320),
+                (111, 256),
+                (112, 192),
+                (113, 256),
+                (114, 320),
+                (115, 256),
+                (116, 192),
+                (117, 256),
+                (118, 320),
             ],
             // Strictly disjoint unseen seeds for overfitting detection!
             Self::Val => vec![
-                (9001, 256), (9003, 192), (9005, 256), (9007, 320),
-                (9009, 256), (9011, 192), (9013, 256), (9015, 320),
-                (9017, 256), (9019, 192), (9021, 256), (9023, 320),
+                (9001, 256),
+                (9003, 192),
+                (9005, 256),
+                (9007, 320),
+                (9009, 256),
+                (9011, 192),
+                (9013, 256),
+                (9015, 320),
+                (9017, 256),
+                (9019, 192),
+                (9021, 256),
+                (9023, 320),
             ],
             // Deterministic, disjoint per-round unseen seeds!
             Self::Round(n) => {
@@ -143,8 +170,14 @@ impl EvalSuite {
             Self::RoundFast(n) => {
                 let base = 10_000u64 + (n as u64) * 100;
                 vec![
-                    (base + 3, 256), (base + 11, 192), (base + 19, 256), (base + 31, 320),
-                    (base + 47, 256), (base + 61, 192), (base + 73, 256), (base + 83, 320),
+                    (base + 3, 256),
+                    (base + 11, 192),
+                    (base + 19, 256),
+                    (base + 31, 320),
+                    (base + 47, 256),
+                    (base + 61, 192),
+                    (base + 73, 256),
+                    (base + 83, 320),
                 ]
             }
         };
@@ -224,7 +257,11 @@ pub fn run_single_match(
         .players
         .iter()
         .map(|p| {
-            let spec = if p.team_id == team_a_id { spec_a } else { spec_b };
+            let spec = if p.team_id == team_a_id {
+                spec_a
+            } else {
+                spec_b
+            };
             spec.instantiate(p.player_id, p.team_id, opts.difficulty)
         })
         .collect();
@@ -276,7 +313,12 @@ pub fn run_single_match(
         }
         for cmd in all_admitted {
             // Track units actually paid for when QueueUnit succeeds
-            if let rts_sim::PlayerCommand::QueueUnit { player_id, building_id, kind } = cmd {
+            if let rts_sim::PlayerCommand::QueueUnit {
+                player_id,
+                building_id,
+                kind,
+            } = cmd
+            {
                 let prev_q = world
                     .buildings
                     .index_of(building_id)
@@ -376,7 +418,9 @@ pub fn run_single_match(
                 }
             }
 
-            if next_mark_idx < timeline_marks_sec.len() && sec_u >= timeline_marks_sec[next_mark_idx] {
+            if next_mark_idx < timeline_marks_sec.len()
+                && sec_u >= timeline_marks_sec[next_mark_idx]
+            {
                 next_mark_idx += 1;
                 for (t, tl) in timelines.iter_mut().enumerate() {
                     tl.push(capture_timeline(&world, t as u8, sec_u));
@@ -431,7 +475,8 @@ pub fn run_single_match(
         let mut final_bldg_hp = 0.0_f32;
         let mut final_bldg_count = 0u16;
         for bi in 0..world.buildings.len() {
-            if (world.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 || world.buildings.team[bi] != tid {
+            if (world.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 || world.buildings.team[bi] != tid
+            {
                 continue;
             }
             if BuildingKind::from_u8(world.buildings.kind[bi]).is_some_and(|k| k.is_production()) {
@@ -449,7 +494,8 @@ pub fn run_single_match(
             }
         }
 
-        let army_credits_spent = units_trained[t][0] as f32 * UnitKind::Engineer.credit_cost() as f32
+        let army_credits_spent = units_trained[t][0] as f32
+            * UnitKind::Engineer.credit_cost() as f32
             + units_trained[t][1] as f32 * UnitKind::Infantry.credit_cost() as f32
             + units_trained[t][2] as f32 * UnitKind::Tank.credit_cost() as f32
             + units_trained[t][3] as f32 * UnitKind::Helicopter.credit_cost() as f32;
@@ -543,7 +589,8 @@ fn capture_timeline(world: &World, team_id: u8, sec: u32) -> TimelinePoint {
         }
     }
     for bi in 0..world.buildings.len() {
-        if (world.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 || world.buildings.team[bi] != team_id {
+        if (world.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 || world.buildings.team[bi] != team_id
+        {
             continue;
         }
         if let Some(bk) = BuildingKind::from_u8(world.buildings.kind[bi]) {
@@ -611,15 +658,31 @@ pub fn run_trace_match(
     let team_b_id: u8 = if swapped { 0 } else { 1 };
     let label_a = spec_a.label();
     let label_b = spec_b.label();
-    let side_tag = |tid: u8| -> &'static str { if tid == team_a_id { "A" } else { "B" } };
-    let side_name = |tid: u8| -> &str { if tid == team_a_id { &label_a } else { &label_b } };
+    let side_tag = |tid: u8| -> &'static str {
+        if tid == team_a_id {
+            "A"
+        } else {
+            "B"
+        }
+    };
+    let side_name = |tid: u8| -> &str {
+        if tid == team_a_id {
+            &label_a
+        } else {
+            &label_b
+        }
+    };
 
     let mut world = World::new_match(cfg.clone());
     let mut bots: Vec<BotInstance> = cfg
         .players
         .iter()
         .map(|p| {
-            let spec = if p.team_id == team_a_id { spec_a } else { spec_b };
+            let spec = if p.team_id == team_a_id {
+                spec_a
+            } else {
+                spec_b
+            };
             spec.instantiate(p.player_id, p.team_id, opts.difficulty)
         })
         .collect();
@@ -637,7 +700,15 @@ pub fn run_trace_match(
     println!("================================================================================");
     println!(
         "MATCH TRACE: {} (A, team {}) vs {} (B, team {}) | seed={} biome={} {}x{} mode={}",
-        label_a, team_a_id, label_b, team_b_id, seed, biome_name(biome), map_size, map_size, opts.mode.label()
+        label_a,
+        team_a_id,
+        label_b,
+        team_b_id,
+        seed,
+        biome_name(biome),
+        map_size,
+        map_size,
+        opts.mode.label()
     );
     println!("--------------------------------------------------------------------------------");
 
@@ -674,7 +745,12 @@ pub fn run_trace_match(
                     if prev != t && t < 2 {
                         events.push(format!(
                             "  t={:4}s | [DERRICK] {} ({}) captured Derrick #{} at ({:.0},{:.0})",
-                            sec_u, side_tag(t), side_name(t), bid, world.buildings.pos_x[bi], world.buildings.pos_z[bi]
+                            sec_u,
+                            side_tag(t),
+                            side_name(t),
+                            bid,
+                            world.buildings.pos_x[bi],
+                            world.buildings.pos_z[bi]
                         ));
                     }
                 } else if bk.is_production() && t < 2 {
@@ -686,14 +762,25 @@ pub fn run_trace_match(
                             let status = if complete { "completed" } else { "started" };
                             events.push(format!(
                                 "  t={:4}s | [BUILD  ] {} ({}) {} {:?} #{} at ({:.0},{:.0})",
-                                sec_u, side_tag(t), side_name(t), status, bk, bid, world.buildings.pos_x[bi], world.buildings.pos_z[bi]
+                                sec_u,
+                                side_tag(t),
+                                side_name(t),
+                                status,
+                                bk,
+                                bid,
+                                world.buildings.pos_x[bi],
+                                world.buildings.pos_z[bi]
                             ));
                         }
                         Some((_, _, was_done)) if !*was_done && complete => {
                             *was_done = true;
                             events.push(format!(
                                 "  t={:4}s | [FINISH ] {} ({}) completed {:?} #{}",
-                                sec_u, side_tag(t), side_name(t), bk, bid
+                                sec_u,
+                                side_tag(t),
+                                side_name(t),
+                                bk,
+                                bid
                             ));
                         }
                         _ => {}
@@ -709,7 +796,11 @@ pub fn run_trace_match(
                 if let Some((t, bk, _)) = known_prod.remove(&bid) {
                     events.push(format!(
                         "  t={:4}s | [DESTROY] {} ({}) lost {:?} #{}",
-                        sec_u, side_tag(t), side_name(t), bk, bid
+                        sec_u,
+                        side_tag(t),
+                        side_name(t),
+                        bk,
+                        bid
                     ));
                 }
             }

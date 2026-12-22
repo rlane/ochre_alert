@@ -96,10 +96,7 @@ pub fn run_genome_hillclimb(
             );
 
             // Must beat parent (> 52%) AND not collapse on any opponent
-            let pool_only_avg = det[..opponents.len()]
-                .iter()
-                .map(|d| d.1)
-                .sum::<f32>()
+            let pool_only_avg = det[..opponents.len()].iter().map(|d| d.1).sum::<f32>()
                 / opponents.len().max(1) as f32;
             if parent_score >= 0.53 && pool_only_avg >= best_avg - 0.01 {
                 let better = gen_best.as_ref().is_none_or(|gb| obj > gb.1);
@@ -152,7 +149,10 @@ pub fn run_genome_hillclimb(
             }
         } else {
             scale = (scale * 0.85).max(0.20);
-            println!("  --- Gen {gen}: no improving child; cooling mutation scale -> {:.2}", scale);
+            println!(
+                "  --- Gen {gen}: no improving child; cooling mutation scale -> {:.2}",
+                scale
+            );
         }
     }
 

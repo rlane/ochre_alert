@@ -54,7 +54,9 @@ impl fmt::Display for ReplayError {
             Self::InvalidMagic => write!(f, "invalid replay magic (expected OAR1)"),
             Self::UnsupportedVersion(v) => write!(f, "unsupported replay protocol version {v}"),
             Self::UnknownRecordType(t) => write!(f, "unknown replay record type 0x{t:02x}"),
-            Self::NoKeyframeBeforeTick(t) => write!(f, "no keyframe available at or before tick {t}"),
+            Self::NoKeyframeBeforeTick(t) => {
+                write!(f, "no keyframe available at or before tick {t}")
+            }
             Self::EmptyReplay => write!(f, "replay contains no keyframes"),
         }
     }
@@ -775,7 +777,9 @@ pub fn verify_bug_report_bundle(bundle: &BugReportBundle) -> Result<BugReportVer
     let screenshot_png_bytes = bundle.decode_screenshot_png_bytes()?;
     if let Some(ref png) = screenshot_png_bytes {
         if png.len() < PNG_MAGIC.len() || png[..PNG_MAGIC.len()] != PNG_MAGIC {
-            return Err("embedded screenshot_png_b64 does not start with valid PNG magic".to_string());
+            return Err(
+                "embedded screenshot_png_b64 does not start with valid PNG magic".to_string(),
+            );
         }
     }
 

@@ -20,8 +20,7 @@ pub fn check_golden(path: impl AsRef<Path>, actual: &str) -> Result<(), String> 
         }
         return std::fs::write(path, actual).map_err(|e| format!("{}: {e}", path.display()));
     }
-    let expected =
-        std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let expected = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     match first_difference(&expected, actual) {
         None => Ok(()),
         Some((line, want, got)) => Err(format!(
@@ -53,7 +52,14 @@ fn float_math_digest() -> u64 {
     for i in 1..20_000u16 {
         let x = std::hint::black_box(f32::from(i) * 0.0137);
         let y = std::hint::black_box(f32::from(i % 97) - 48.3);
-        for v in [x.sin(), x.cos(), y.atan2(x), x.hypot(y), x.ln(), x.powf(0.37)] {
+        for v in [
+            x.sin(),
+            x.cos(),
+            y.atan2(x),
+            x.hypot(y),
+            x.ln(),
+            x.powf(0.37),
+        ] {
             hash = (hash ^ u64::from(v.to_bits())).wrapping_mul(0x0000_0100_0000_01b3);
         }
     }

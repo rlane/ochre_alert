@@ -28,7 +28,10 @@ impl fmt::Display for ProtoError {
             }
             Self::InvalidFowRle(msg) => write!(f, "invalid FoW RLE stream: {msg}"),
             Self::BaseTickMismatch { expected, got } => {
-                write!(f, "delta base_tick mismatch: expected {expected}, got {got}")
+                write!(
+                    f,
+                    "delta base_tick mismatch: expected {expected}, got {got}"
+                )
             }
             Self::TrailingBytes(n) => write!(f, "{n} unexpected trailing bytes"),
             Self::NonFiniteFloat => write!(f, "NaN or infinite float"),
@@ -286,7 +289,10 @@ mod tests {
     fn read_f32_rejects_non_finite_values() {
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let bytes = bad.to_le_bytes();
-            assert_eq!(WireReader::new(&bytes).read_f32(), Err(ProtoError::NonFiniteFloat));
+            assert_eq!(
+                WireReader::new(&bytes).read_f32(),
+                Err(ProtoError::NonFiniteFloat)
+            );
         }
     }
 }

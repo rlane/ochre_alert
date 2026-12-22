@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::sim::World;
 use crate::types::{
     MatchStatus, ARTILLERY_COST, MAX_SMOKE_CLOUDS as TYPES_MAX_SMOKE_CLOUDS, NEUTRAL_ID,
-    PARALLEL_ENABLED, SIM_FLAG_DEMO_WORLD, SIM_FLAG_MATCH_OVER, SIM_FLAG_PARALLEL,
-    SIM_FLAG_PAUSED, SIM_TICK_DT,
+    PARALLEL_ENABLED, SIM_FLAG_DEMO_WORLD, SIM_FLAG_MATCH_OVER, SIM_FLAG_PARALLEL, SIM_FLAG_PAUSED,
+    SIM_TICK_DT,
 };
 
 // ---------------------------------------------------------------------------
@@ -261,9 +261,8 @@ pub struct SimCommand {
 impl SimCommand {
     #[inline]
     pub fn encode_words(&self) -> [u32; COMMAND_STRIDE_WORDS] {
-        let sender_flags = (self.player_id as u32)
-            | ((self.team_id as u32) << 8)
-            | ((self.flags as u32) << 16);
+        let sender_flags =
+            (self.player_id as u32) | ((self.team_id as u32) << 8) | ((self.flags as u32) << 16);
         [
             self.cmd_type as u32,
             sender_flags,
@@ -458,8 +457,8 @@ impl RenderSnapshotBuffer {
             self.units[base + UNIT_HP_RATIO] = hp_ratio.to_bits();
             self.units[base + UNIT_ENTITY_ID] = u.ids[i];
             self.units[base + UNIT_META_PACKED] = meta_packed;
-            let mut unit_flags =
-                u.flags[i] & !(crate::types::UNIT_FLAG_AUTO_REPAIR | crate::types::UNIT_FLAG_AUTO_SCRAP);
+            let mut unit_flags = u.flags[i]
+                & !(crate::types::UNIT_FLAG_AUTO_REPAIR | crate::types::UNIT_FLAG_AUTO_SCRAP);
             if u.auto_repair[i] != 0 {
                 unit_flags |= crate::types::UNIT_FLAG_AUTO_REPAIR;
             }
@@ -512,9 +511,8 @@ impl RenderSnapshotBuffer {
                 } else if bkind.is_production() {
                     let max_hp = b.max_hp[i].max(1.0);
                     let hp_r = (b.hp[i] / max_hp).clamp(0.0, 1.0);
-                    let prod_visible = world.demo_mode
-                        || viewer_team == NEUTRAL_ID
-                        || b.team[i] == viewer_team;
+                    let prod_visible =
+                        world.demo_mode || viewer_team == NEUTRAL_ID || b.team[i] == viewer_team;
                     let under_construction =
                         (b.flags[i] & crate::types::BLDG_FLAG_UNDER_CONSTRUCTION) != 0;
                     let producing = (b.flags[i] & crate::types::BLDG_FLAG_PRODUCING) != 0;
@@ -670,9 +668,8 @@ impl RenderSnapshotBuffer {
         let projectile_count = p.len().min(self.max_projectiles);
         for i in 0..projectile_count {
             let base = i * PROJECTILE_STRIDE_WORDS;
-            let meta_packed = (p.kind[i] as u32)
-                | ((p.team[i] as u32) << 8)
-                | ((p.flags[i] as u32) << 16);
+            let meta_packed =
+                (p.kind[i] as u32) | ((p.team[i] as u32) << 8) | ((p.flags[i] as u32) << 16);
 
             self.projectiles[base + PROJ_POS_X] = p.pos_x[i].to_bits();
             self.projectiles[base + PROJ_POS_Y] = p.pos_y[i].to_bits();
@@ -713,7 +710,8 @@ impl RenderSnapshotBuffer {
             self.fx_events[base + FX_POS_Z] = flare.pos[2].to_bits();
             self.fx_events[base + FX_END_X] = flare.scatter_radius.to_bits();
             self.fx_events[base + FX_END_Y] = flare.warning_sec.to_bits();
-            self.fx_events[base + FX_END_Z] = (if flare.was_visible { 1.0_f32 } else { 0.0_f32 }).to_bits();
+            self.fx_events[base + FX_END_Z] =
+                (if flare.was_visible { 1.0_f32 } else { 0.0_f32 }).to_bits();
             self.fx_events[base + FX_META_PACKED] = meta;
             self.fx_events[base + FX_SCALE_OR_AGE] = flare.warning_sec.to_bits();
             fx_out += 1;
@@ -723,7 +721,9 @@ impl RenderSnapshotBuffer {
                 break;
             }
             if !world.demo_mode
-                && !world.fow.is_live_visible(viewer_team, imp.pos[0], imp.pos[2])
+                && !world
+                    .fow
+                    .is_live_visible(viewer_team, imp.pos[0], imp.pos[2])
             {
                 continue;
             }
@@ -757,7 +757,9 @@ impl RenderSnapshotBuffer {
                 break;
             }
             if !world.demo_mode
-                && !world.fow.is_live_visible(viewer_team, death.pos[0], death.pos[2])
+                && !world
+                    .fow
+                    .is_live_visible(viewer_team, death.pos[0], death.pos[2])
             {
                 continue;
             }
@@ -847,7 +849,9 @@ impl RenderSnapshotBuffer {
                 break;
             }
             if !world.demo_mode
-                && !world.fow.is_live_visible(viewer_team, ball.origin[0], ball.origin[2])
+                && !world
+                    .fow
+                    .is_live_visible(viewer_team, ball.origin[0], ball.origin[2])
             {
                 continue;
             }
@@ -870,8 +874,12 @@ impl RenderSnapshotBuffer {
                 break;
             }
             if !world.demo_mode
-                && !world.fow.is_live_visible(viewer_team, shot.origin[0], shot.origin[2])
-                && !world.fow.is_live_visible(viewer_team, shot.end[0], shot.end[2])
+                && !world
+                    .fow
+                    .is_live_visible(viewer_team, shot.origin[0], shot.origin[2])
+                && !world
+                    .fow
+                    .is_live_visible(viewer_team, shot.end[0], shot.end[2])
             {
                 continue;
             }

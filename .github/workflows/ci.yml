@@ -23,6 +23,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: formatting
+            run: cargo fmt --all -- --check
           - name: clippy
             run: cargo clippy --workspace --all-targets -- -D warnings
           - name: tests

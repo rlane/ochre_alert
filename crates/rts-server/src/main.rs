@@ -98,7 +98,6 @@ struct ServeArgs {
     /// Explicit opt-out from default TLS (`wss://`) to serve plain `ws://` for local dev or tests
     #[arg(long, conflicts_with_all = ["tls_cert", "tls_key"])]
     no_tls: bool,
-
 }
 
 #[derive(Debug, Subcommand)]
@@ -168,7 +167,11 @@ fn resolve_bind_addr(bind: &str, port: u16) -> Result<SocketAddr, String> {
         return Ok(SocketAddr::new(ip, port));
     }
     if let Ok(sa) = bind.parse::<SocketAddr>() {
-        let effective_port = if port != DEFAULT_PORT { port } else { sa.port() };
+        let effective_port = if port != DEFAULT_PORT {
+            port
+        } else {
+            sa.port()
+        };
         return Ok(SocketAddr::new(sa.ip(), effective_port));
     }
     Err(format!(
@@ -653,13 +656,7 @@ mod tests {
             vec!["rts-server", "--no-ai-backfill"],
             vec!["rts-server", "--tick-hz", "20"],
             vec!["rts-server", "--replay", "out.oareplay"],
-            vec![
-                "rts-server",
-                "serve",
-                "--no-tls",
-                "--tls-cert",
-                "cert.pem",
-            ],
+            vec!["rts-server", "serve", "--no-tls", "--tls-cert", "cert.pem"],
         ] {
             assert!(
                 Cli::try_parse_from(&bad_args).is_err(),
@@ -680,9 +677,16 @@ mod tests {
             })
         ));
         assert!(matches!(
-            Cli::try_parse_from(["rts-server", "replay", "scrub", "a.oareplay", "--tick", "50"])
-                .unwrap()
-                .command,
+            Cli::try_parse_from([
+                "rts-server",
+                "replay",
+                "scrub",
+                "a.oareplay",
+                "--tick",
+                "50"
+            ])
+            .unwrap()
+            .command,
             Some(Command::Replay {
                 action: ReplayAction::Scrub { tick: 50, .. }
             })

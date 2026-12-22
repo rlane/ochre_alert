@@ -90,10 +90,7 @@ pub fn load_tls_acceptor(tls: &TlsConfig) -> io::Result<TlsAcceptor> {
     if certs.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!(
-                "no PEM certificates found in '{}'",
-                tls.cert_path.display()
-            ),
+            format!("no PEM certificates found in '{}'", tls.cert_path.display()),
         ));
     }
 
@@ -337,7 +334,10 @@ impl ServerHandle {
 
     /// Number of currently live lobbies + running matches on this server.
     pub fn active_match_count(&self) -> usize {
-        self.metrics.lock().expect("metrics mutex poisoned").active_matches
+        self.metrics
+            .lock()
+            .expect("metrics mutex poisoned")
+            .active_matches
     }
 
     /// Returns a snapshot of current server metrics.
@@ -626,10 +626,7 @@ enum MatchConnRole {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConnMembership {
     Directory,
-    InMatch {
-        match_id: u32,
-        role: MatchConnRole,
-    },
+    InMatch { match_id: u32, role: MatchConnRole },
 }
 
 struct ConnectionHandle {
@@ -686,7 +683,8 @@ struct MatchInstance {
 
 impl MatchInstance {
     fn new_legacy(default_lobby: LobbyConfigData) -> Self {
-        let map_size = map_size_from_dims(default_lobby.map_width, default_lobby.map_height).to_string();
+        let map_size =
+            map_size_from_dims(default_lobby.map_width, default_lobby.map_height).to_string();
         Self {
             match_id: LEGACY_MATCH_ID,
             is_legacy: true,
@@ -795,7 +793,10 @@ impl MatchInstance {
 
     fn recompute_slot_teams(&mut self) {
         let max_p = self.lobby_slots.len() as u8;
-        let tc = self.lobby.team_count.clamp(2, max_p.min(rts_sim::MAX_TEAMS as u8));
+        let tc = self
+            .lobby
+            .team_count
+            .clamp(2, max_p.min(rts_sim::MAX_TEAMS as u8));
         self.lobby.team_count = tc;
         for slot in &mut self.lobby_slots {
             slot.team_id = compute_slot_team_id(slot.slot_index, max_p, tc);
@@ -1037,7 +1038,10 @@ impl MatchInstance {
     }
 
     fn connected_spectator_count(&self) -> usize {
-        self.spectators.iter().filter(|s| s.conn_id.is_some()).count()
+        self.spectators
+            .iter()
+            .filter(|s| s.conn_id.is_some())
+            .count()
     }
 
     fn all_connected_conns(&self) -> Vec<u64> {
@@ -1192,7 +1196,10 @@ impl ServerCore {
 
     fn remove_match(&mut self, match_id: u32) {
         self.matches.remove(&match_id);
-        self.worlds.write().expect("worlds rwlock").remove(&match_id);
+        self.worlds
+            .write()
+            .expect("worlds rwlock")
+            .remove(&match_id);
         self.update_connection_counts();
     }
 
@@ -1466,7 +1473,9 @@ impl ServerCore {
                     });
                     if let Some((team_id, tick)) = info {
                         // Also inject into the authoritative World so allied AI bots observe human pings!
-                        if let Some(sim_kind) = rts_sim::types::MapPingKind::from_u8(ping_kind as u8) {
+                        if let Some(sim_kind) =
+                            rts_sim::types::MapPingKind::from_u8(ping_kind as u8)
+                        {
                             if let Some(m) = self.matches.get(&match_id) {
                                 if let Ok(mut guard) = m.world.write() {
                                     if let Some(world) = guard.as_mut() {
@@ -1614,9 +1623,7 @@ impl ServerCore {
                     return;
                 }
                 let started = m.match_started;
-                if let Some(spec) =
-                    m.spectators.iter_mut().find(|s| s.conn_id == Some(conn_id))
-                {
+                if let Some(spec) = m.spectators.iter_mut().find(|s| s.conn_id == Some(conn_id)) {
                     spec.view_team = team_id;
                     spec.encoder.set_viewer_team(team_id);
                     spec.needs_baseline = true;
@@ -2060,10 +2067,8 @@ impl ServerCore {
                             &mut m.lobby_slots[idx].occupant,
                             SlotOccupantState::Unoccupied,
                         );
-                        let moved_human = std::mem::replace(
-                            &mut m.lobby_slots[old_idx].occupant,
-                            prev_target,
-                        );
+                        let moved_human =
+                            std::mem::replace(&mut m.lobby_slots[old_idx].occupant, prev_target);
                         m.lobby_slots[idx].occupant = moved_human;
                     }
                 } else {
@@ -2088,8 +2093,7 @@ impl ServerCore {
                 }
             }
             SlotAssignTarget::Bot { profile } => {
-                let resolved =
-                    BotProfile::from_id(profile.trim()).unwrap_or(BotProfile::NeonHigh);
+                let resolved = BotProfile::from_id(profile.trim()).unwrap_or(BotProfile::NeonHigh);
                 let prev = std::mem::replace(
                     &mut m.lobby_slots[idx].occupant,
                     SlotOccupantState::Bot { profile: resolved },
@@ -2370,11 +2374,7 @@ impl ServerCore {
                 .position(|p| !p.is_ai && p.reconnect_token == token)
             {
                 RejoinTarget::Player(idx)
-            } else if let Some(idx) = m
-                .spectators
-                .iter()
-                .position(|s| s.reconnect_token == token)
-            {
+            } else if let Some(idx) = m.spectators.iter().position(|s| s.reconnect_token == token) {
                 RejoinTarget::Spectator(idx)
             } else {
                 self.send_lobby_error(
@@ -2481,7 +2481,11 @@ impl ServerCore {
         let match_id = self.require_open_lobby_member(conn_id)?;
         let m = self.matches.get(&match_id)?;
         if m.host_client_id != Some(conn_id) {
-            self.send_lobby_error(conn_id, "not_host", "only the lobby host may perform this action");
+            self.send_lobby_error(
+                conn_id,
+                "not_host",
+                "only the lobby host may perform this action",
+            );
             return None;
         }
         Some(match_id)
@@ -2628,7 +2632,14 @@ impl ServerCore {
                     } else {
                         None
                     };
-                    (old_conn, pid, m.match_started, m.is_legacy, session_msg, start_msg)
+                    (
+                        old_conn,
+                        pid,
+                        m.match_started,
+                        m.is_legacy,
+                        session_msg,
+                        start_msg,
+                    )
                 };
 
                 if let Some(old_id) = old_conn {
@@ -2679,7 +2690,13 @@ impl ServerCore {
                     } else {
                         None
                     };
-                    (old_conn, m.match_started, m.is_legacy, session_msg, start_msg)
+                    (
+                        old_conn,
+                        m.match_started,
+                        m.is_legacy,
+                        session_msg,
+                        start_msg,
+                    )
                 };
 
                 if let Some(old_id) = old_conn {
@@ -2729,7 +2746,10 @@ impl ServerCore {
         if role == ClientRole::Spectator {
             let max_specs = self.config.max_spectators as usize;
             let (started, start_msg) = {
-                let m = self.matches.get_mut(&LEGACY_MATCH_ID).expect("legacy match");
+                let m = self
+                    .matches
+                    .get_mut(&LEGACY_MATCH_ID)
+                    .expect("legacy match");
                 if m.connected_spectator_count() >= max_specs {
                     self.send_error(conn_id, ErrorCode::LobbyFull, "spectator slots full");
                     return;
@@ -2799,7 +2819,10 @@ impl ServerCore {
 
         let token = self.alloc_token();
         let (player_id, should_auto_start) = {
-            let m = self.matches.get_mut(&LEGACY_MATCH_ID).expect("legacy match");
+            let m = self
+                .matches
+                .get_mut(&LEGACY_MATCH_ID)
+                .expect("legacy match");
             let cap = m.lobby.max_players.clamp(2, MAX_PLAYERS) as usize;
             let player_id = m.players.len() as u8;
             let team_id = m.pick_team_for_legacy_join(preferred_team);
@@ -2937,7 +2960,11 @@ impl ServerCore {
             for token in tokens {
                 let pid = m.players.len() as u8;
                 let tid = if m.players.len() == 1 && !m.lobby.ai_backfill {
-                    if m.players[0].team_id == 0 { 1 } else { 0 }
+                    if m.players[0].team_id == 0 {
+                        1
+                    } else {
+                        0
+                    }
                 } else {
                     m.pick_team_for_legacy_join(AUTO_TEAM)
                 };
@@ -3045,8 +3072,12 @@ impl ServerCore {
                         } else {
                             None
                         };
-                        let start_msg =
-                            m.make_match_start_msg(p.player_id, p.team_id, false, p.reconnect_token);
+                        let start_msg = m.make_match_start_msg(
+                            p.player_id,
+                            p.team_id,
+                            false,
+                            p.reconnect_token,
+                        );
                         (p.player_id, p.team_id, cid, session_msg, start_msg)
                     })
                 })
@@ -3067,12 +3098,8 @@ impl ServerCore {
                         } else {
                             None
                         };
-                        let start_msg = m.make_match_start_msg(
-                            NO_PLAYER,
-                            s.view_team,
-                            true,
-                            s.reconnect_token,
-                        );
+                        let start_msg =
+                            m.make_match_start_msg(NO_PLAYER, s.view_team, true, s.reconnect_token);
                         (cid, s.view_team, session_msg, start_msg)
                     })
                 })
@@ -3146,8 +3173,7 @@ impl ServerCore {
             if let Some(msg) = base_msg {
                 if !self.send_to_conn(cid, &msg, None) {
                     if let Some(m) = self.matches.get_mut(&match_id) {
-                        if let Some(spec) =
-                            m.spectators.iter_mut().find(|s| s.conn_id == Some(cid))
+                        if let Some(spec) = m.spectators.iter_mut().find(|s| s.conn_id == Some(cid))
                         {
                             spec.needs_baseline = true;
                         }
@@ -3348,9 +3374,9 @@ impl ServerCore {
                             .get(&slot.team_id)
                             .map(|p| (pt, p.as_slice()))
                     });
-                    let delta = slot
-                        .encoder
-                        .build_delta_with_fow_patch(&omniscient, fow, shared_patch);
+                    let delta =
+                        slot.encoder
+                            .build_delta_with_fow_patch(&omniscient, fow, shared_patch);
                     ServerMessage::DeltaSnapshot(Box::new(delta))
                 };
                 outbound.push((cid, Some(slot.player_id), msg.encode()));
@@ -3382,9 +3408,9 @@ impl ServerCore {
                                 .map(|p| (pt, p.as_slice()))
                         })
                     };
-                    let delta = spec
-                        .encoder
-                        .build_delta_with_fow_patch(&omniscient, fow, shared_patch);
+                    let delta =
+                        spec.encoder
+                            .build_delta_with_fow_patch(&omniscient, fow, shared_patch);
                     ServerMessage::DeltaSnapshot(Box::new(delta))
                 };
                 outbound.push((cid, None, msg.encode()));
@@ -3582,8 +3608,7 @@ impl ServerCore {
         if let Some(msg) = msg {
             if !self.send_to_conn(conn_id, &msg, None) {
                 if let Some(m) = self.matches.get_mut(&match_id) {
-                    if let Some(spec) =
-                        m.spectators.iter_mut().find(|s| s.conn_id == Some(conn_id))
+                    if let Some(spec) = m.spectators.iter_mut().find(|s| s.conn_id == Some(conn_id))
                     {
                         spec.needs_baseline = true;
                     }

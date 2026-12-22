@@ -42,7 +42,8 @@ cargo test --workspace -- --ignored --test-threads=1
 # Frontend type check, lint and unit tests
 cd web && npm run typecheck && npm run lint && npm test
 
-# Clippy lints across all crates and targets
+# Formatting (leaves the bots alone) and Clippy lints
+cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 
 # Quick multi-player live WebSocket soak check

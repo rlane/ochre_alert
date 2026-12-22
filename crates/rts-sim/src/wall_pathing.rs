@@ -8,8 +8,8 @@ use crate::soa::UnitStore;
 use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::{
-    UnitKind, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING,
+    UnitKind, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED,
+    UNIT_FLAG_MOVING,
 };
 
 /// Result of scanning left & right flanks around a blocking friendly wall.
@@ -704,7 +704,8 @@ pub mod benchmark {
             }
             for k in 0..22_u32 {
                 for ox in 0..=4_u32 {
-                    w.terrain.set_cell(102 + k + ox, 110 - k, TerrainCell::Road, 1.0);
+                    w.terrain
+                        .set_cell(102 + k + ox, 110 - k, TerrainCell::Road, 1.0);
                 }
             }
             w.flow_fields = crate::pathfind::FlowFieldCache::new(w.terrain.width, w.terrain.height);
@@ -736,7 +737,8 @@ pub mod benchmark {
 
             if with_combat {
                 // Enemy Tank to the NE so Tank #9979 actively fires while trying to route past sandbags
-                let enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 122.0, 88.0, std::f32::consts::PI);
+                let enemy =
+                    w.spawn_match_unit(UnitKind::Tank, 1, 1, 122.0, 88.0, std::f32::consts::PI);
                 let ei = w.units.index_of(enemy).unwrap();
                 w.units.hp[ei] = 5000.0;
                 w.units.max_hp[ei] = 5000.0;

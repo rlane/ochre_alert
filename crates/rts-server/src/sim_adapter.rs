@@ -402,7 +402,8 @@ pub fn extract_tick_data_into(
         let owner_idx = u.owner[i] as usize;
         if owner_idx < supply_by_player.len() {
             let uk = UnitKind::from_u8(u.kind[i]).unwrap_or(UnitKind::Infantry);
-            supply_by_player[owner_idx] = supply_by_player[owner_idx].saturating_add(uk.supply_cost());
+            supply_by_player[owner_idx] =
+                supply_by_player[owner_idx].saturating_add(uk.supply_cost());
         }
         let mut vis_mask = 0u32;
         for &team in team_ids {
@@ -615,8 +616,8 @@ pub fn extract_tick_data_into(
         } else {
             0
         };
-        let respawn_ticks = (p.engineer_respawn_timer.max(0.0) * (rts_sim::SIM_TICK_HZ as f32))
-            .round() as u16;
+        let respawn_ticks =
+            (p.engineer_respawn_timer.max(0.0) * (rts_sim::SIM_TICK_HZ as f32)).round() as u16;
         let supply_raw = if pid_idx < supply_by_player.len() {
             supply_by_player[pid_idx]
         } else {
@@ -892,9 +893,14 @@ mod tests {
 
         // Pick the OilDerrick nearest to Team 0's Engineers
         let team0_eng_indices: Vec<usize> = (0..world.units.len())
-            .filter(|&i| world.units.team[i] == 0 && world.units.kind[i] == UnitKind::Engineer as u8)
+            .filter(|&i| {
+                world.units.team[i] == 0 && world.units.kind[i] == UnitKind::Engineer as u8
+            })
             .collect();
-        assert!(!team0_eng_indices.is_empty(), "expected Team 0 engineers in scenario");
+        assert!(
+            !team0_eng_indices.is_empty(),
+            "expected Team 0 engineers in scenario"
+        );
 
         let derrick_id = (0..world.buildings.len())
             .filter(|&i| world.buildings.kind[i] == BuildingKind::OilDerrick as u8)
@@ -926,7 +932,10 @@ mod tests {
             .filter(|&i| (world.units.pos_x[i] - dx).hypot(world.units.pos_z[i] - dz) < 25.0)
             .map(|i| (world.units.owner[i], world.units.ids[i]))
             .collect();
-        assert!(!team0_engs.is_empty(), "expected Team 0 engineers near derrick");
+        assert!(
+            !team0_engs.is_empty(),
+            "expected Team 0 engineers near derrick"
+        );
 
         // Group by owner and send wire RepairOrAssist commands
         team0_engs.sort_by_key(|&(owner, _)| owner);
@@ -977,8 +986,14 @@ mod tests {
             }
         }
 
-        assert!(saw_capturing, "must replicate active BLDG_FLAG_CAPTURING + capture_team=0 + progress");
-        assert!(captured, "derrick must complete capture and flip ownership to Team 0");
+        assert!(
+            saw_capturing,
+            "must replicate active BLDG_FLAG_CAPTURING + capture_team=0 + progress"
+        );
+        assert!(
+            captured,
+            "derrick must complete capture and flip ownership to Team 0"
+        );
 
         // Verify EVERY Team 0 player received the +1.0/s (+10 tenths) passive income bonus on the wire!
         let team0_players: Vec<_> = client0
@@ -1059,7 +1074,10 @@ mod tests {
             }
         }
 
-        assert!(saw_producing_flag, "Team 0 must see BLDG_FLAG_PRODUCING while training");
+        assert!(
+            saw_producing_flag,
+            "Team 0 must see BLDG_FLAG_PRODUCING while training"
+        );
         assert!(
             max_seen_prog > 64,
             "expected live advancing production progress > 25%, got {max_seen_prog}"
@@ -1068,9 +1086,7 @@ mod tests {
 
     #[test]
     fn new_wire_commands_and_fow_masking_end_to_end() {
-        use rts_sim::types::{
-            BLDG_FLAG_REPAIRING_UNIT, UNIT_FLAG_DOCKED, UNIT_FLAG_HOLD_FIRE,
-        };
+        use rts_sim::types::{BLDG_FLAG_REPAIRING_UNIT, UNIT_FLAG_DOCKED, UNIT_FLAG_HOLD_FIRE};
 
         let mut world = World::new_match(MatchConfig::skirmish_1v1(77));
         let bx = world.units.pos_x[0];
@@ -1197,8 +1213,7 @@ mod tests {
         let mut world = World::new_scenario("forest_garrison_ambush").expect("load scenario");
         let civ_bi = (0..world.buildings.len())
             .find(|&i| {
-                BuildingKind::from_u8(world.buildings.kind[i])
-                    .is_some_and(|k| k.is_civilian())
+                BuildingKind::from_u8(world.buildings.kind[i]).is_some_and(|k| k.is_civilian())
             })
             .expect("scenario has civilian building");
         let civ_id = world.buildings.ids[civ_bi];
@@ -1214,7 +1229,10 @@ mod tests {
         }
         let bi = world.buildings.index_of(civ_id).unwrap();
         let garr_count = world.buildings.garrison_count[bi];
-        assert!(garr_count > 0, "expected Team 0 infantry to garrison building");
+        assert!(
+            garr_count > 0,
+            "expected Team 0 infantry to garrison building"
+        );
 
         // Move any existing Team 1 units far away, then control Team 1 vision with a dedicated scout
         for ui in 0..world.units.len() {
@@ -1234,7 +1252,10 @@ mod tests {
             .apply_baseline(&enc1.build_baseline(&td1.omniscient, &td1.team_fow[&1]))
             .unwrap();
         let b_vis = view1.buildings[&civ_id];
-        assert_eq!(b_vis.team, 0, "Visible civilian building must expose occupant team 0");
+        assert_eq!(
+            b_vis.team, 0,
+            "Visible civilian building must expose occupant team 0"
+        );
         assert_eq!(b_vis.garrison_count, garr_count);
 
         // 2. Move scout away -> Explored Shroud, then ungarrison Team 0 in World:
@@ -1259,7 +1280,10 @@ mod tests {
             .apply_delta(&enc1.build_delta(&td2.omniscient, &td2.team_fow[&1]))
             .unwrap();
         let b_fow = view1.buildings[&civ_id];
-        assert_eq!(b_fow.team, 0, "Shroud civilian building must retain sticky team 0");
+        assert_eq!(
+            b_fow.team, 0,
+            "Shroud civilian building must retain sticky team 0"
+        );
         assert_eq!(
             b_fow.garrison_count, garr_count,
             "Shroud civilian building must retain sticky garrison count"
@@ -1297,9 +1321,16 @@ mod tests {
         let r_bar = w2.spawn_match_building(BuildingKind::Barracks, 1, 1, x0 + 6.0, z0, 1.0);
         let r_fac = w2.spawn_match_building(BuildingKind::Factory, 1, 1, x0 + 12.0, z0, 1.0);
         let r_pad = w2.spawn_match_building(BuildingKind::Helipad, 1, 1, x0 + 6.0, z0 + 6.0, 1.0);
-        let r_oil = w2.spawn_match_building(BuildingKind::OilDerrick, 1, 1, x0 + 12.0, z0 + 6.0, 1.0);
-        let r_civ =
-            w2.spawn_match_building(BuildingKind::CivilianSmall, NEUTRAL_ID, NEUTRAL_ID, x0 + 6.0, z0 - 6.0, 1.0);
+        let r_oil =
+            w2.spawn_match_building(BuildingKind::OilDerrick, 1, 1, x0 + 12.0, z0 + 6.0, 1.0);
+        let r_civ = w2.spawn_match_building(
+            BuildingKind::CivilianSmall,
+            NEUTRAL_ID,
+            NEUTRAL_ID,
+            x0 + 6.0,
+            z0 - 6.0,
+            1.0,
+        );
         let r_inf = w2.spawn_match_unit(UnitKind::Infantry, 1, 1, x0 + 6.0, z0 - 4.0, 0.0);
         w2.apply_player_command(PlayerCommand::Garrison {
             player_id: 1,
@@ -1332,7 +1363,10 @@ mod tests {
                 .buildings
                 .get(&bid)
                 .unwrap_or_else(|| panic!("expected Team 1 {label} ({bid}) visible to Team 0"));
-            assert_eq!(b.team, 1, "Red Team 1 {label} must replicate with team=1, never 0");
+            assert_eq!(
+                b.team, 1,
+                "Red Team 1 {label} must replicate with team=1, never 0"
+            );
         }
     }
 
@@ -1463,7 +1497,10 @@ mod tests {
             saw_flare_p1,
             "enemy team with live FOW_VISIBLE on target tile MUST receive ArtilleryFlare FX"
         );
-        assert!(saw_cd_p0, "calling player MUST receive live artillery_cooldown_sec");
+        assert!(
+            saw_cd_p0,
+            "calling player MUST receive live artillery_cooldown_sec"
+        );
         assert_eq!(
             arty_ballistics_p0, ARTILLERY_SHELL_COUNT as usize,
             "all ArtilleryShell projectiles must replicate as FireBallisticEvent"
@@ -1480,9 +1517,7 @@ mod tests {
 
     #[test]
     fn smoke_call_end_to_end_replicates_flare_shells_impacts_clouds_and_cooldown() {
-        use rts_proto::{
-            dequantize_scatter_radius, dequantize_smoke_remaining, ServerMessage,
-        };
+        use rts_proto::{dequantize_scatter_radius, dequantize_smoke_remaining, ServerMessage};
         use rts_sim::types::{
             ARTILLERY_VISIBLE_SCATTER_RADIUS, SMOKE_CLOUD_RADIUS, SMOKE_COOLDOWN_SEC, SMOKE_COST,
             SMOKE_SHELL_COUNT,
@@ -1603,7 +1638,10 @@ mod tests {
             saw_flare_p1,
             "enemy team with live FOW_VISIBLE on target tile MUST receive smoke flare FX"
         );
-        assert!(saw_smoke_cd_p0, "calling player MUST receive live smoke_cooldown_sec");
+        assert!(
+            saw_smoke_cd_p0,
+            "calling player MUST receive live smoke_cooldown_sec"
+        );
         assert_eq!(
             smoke_ballistics_p0, SMOKE_SHELL_COUNT as usize,
             "all 4 descending SmokeShell canisters must replicate as FireBallisticEvent (kind=6)"
@@ -1792,11 +1830,8 @@ mod tests {
             ai_difficulty: 1,
             ai_profile: "standard".to_string(),
         };
-        let mut world = create_match_world_with_biome(
-            &lobby,
-            &slots,
-            rts_sim::types::MapBiome::TemperateTown,
-        );
+        let mut world =
+            create_match_world_with_biome(&lobby, &slots, rts_sim::types::MapBiome::TemperateTown);
         // Spawn ~480 combat units across all 32 players near center for realistic 32p load (~512 total)
         for pid in 0..32u8 {
             let tid = pid / 8;

@@ -76,7 +76,11 @@ fn view_json(view: &ClientViewState) -> Value {
                 .iter()
                 .enumerate()
                 .map(|(i, kind)| {
-                    let progress = if i == 0 { dequantize_ratio(q.progress_q8) } else { 0.0 };
+                    let progress = if i == 0 {
+                        dequantize_ratio(q.progress_q8)
+                    } else {
+                        0.0
+                    };
                     json!({ "unitKind": kind, "progress": progress })
                 })
                 .collect();
@@ -175,8 +179,12 @@ fn economy(player_id: u8) -> PlayerEconomyState {
 }
 
 const LOCAL_PLAYER: u8 = 1;
-const UNIT_KINDS: [UnitKind; 4] =
-    [UnitKind::Engineer, UnitKind::Infantry, UnitKind::Tank, UnitKind::Helicopter];
+const UNIT_KINDS: [UnitKind; 4] = [
+    UnitKind::Engineer,
+    UnitKind::Infantry,
+    UnitKind::Tank,
+    UnitKind::Helicopter,
+];
 const BUILDING_KINDS: [BuildingKind; 6] = [
     BuildingKind::Barracks,
     BuildingKind::Factory,
@@ -189,7 +197,9 @@ const BUILDING_KINDS: [BuildingKind; 6] = [
 fn baseline() -> FullBaselineSnapshot {
     let cells = usize::from(MAP_W) * usize::from(MAP_H);
     // Runs both shorter and longer than the 32 cells that fit in a one-byte run.
-    let fow: Vec<u8> = (0..cells).map(|i| if i < 50 { 2 } else { (i / 7 % 3) as u8 }).collect();
+    let fow: Vec<u8> = (0..cells)
+        .map(|i| if i < 50 { 2 } else { (i / 7 % 3) as u8 })
+        .collect();
     FullBaselineSnapshot {
         tick: 1000,
         map_width: MAP_W,
@@ -198,12 +208,24 @@ fn baseline() -> FullBaselineSnapshot {
         fow_rle: encode_fow_rle(&fow),
         players: vec![economy(0), economy(LOCAL_PLAYER)],
         production_queues: vec![
-            BuildingQueueState { building_id: 101, progress_q8: 128, queue: vec![1, 1, 0] },
-            BuildingQueueState { building_id: 102, progress_q8: 5, queue: vec![2] },
+            BuildingQueueState {
+                building_id: 101,
+                progress_q8: 128,
+                queue: vec![1, 1, 0],
+            },
+            BuildingQueueState {
+                building_id: 102,
+                progress_q8: 5,
+                queue: vec![2],
+            },
         ],
         // One unit per dirty bit, one for all bits together, one to destroy.
-        units: (1..=10).map(|id| unit(id, UNIT_KINDS[id as usize % 4])).collect(),
-        buildings: (0..6).map(|i| building(101 + i, BUILDING_KINDS[i as usize])).collect(),
+        units: (1..=10)
+            .map(|id| unit(id, UNIT_KINDS[id as usize % 4]))
+            .collect(),
+        buildings: (0..6)
+            .map(|i| building(101 + i, BUILDING_KINDS[i as usize]))
+            .collect(),
         scrap: (201..=204).map(scrap).collect(),
     }
 }
@@ -290,14 +312,33 @@ fn delta(base: &FullBaselineSnapshot) -> DeltaSnapshot {
     DeltaSnapshot {
         tick: 1001,
         base_tick: 1000,
-        players: vec![PlayerEconomyState { credits: 12, ..economy(LOCAL_PLAYER) }],
+        players: vec![PlayerEconomyState {
+            credits: 12,
+            ..economy(LOCAL_PLAYER)
+        }],
         production_queues: vec![
-            BuildingQueueState { building_id: 101, progress_q8: 200, queue: vec![0] },
-            BuildingQueueState { building_id: 102, progress_q8: 0, queue: vec![] },
+            BuildingQueueState {
+                building_id: 101,
+                progress_q8: 200,
+                queue: vec![0],
+            },
+            BuildingQueueState {
+                building_id: 102,
+                progress_q8: 0,
+                queue: vec![],
+            },
         ],
         fow_patch: vec![
-            FowPatchRun { start_idx: 3, len: 10, state: 1 },
-            FowPatchRun { start_idx: 100, len: 28, state: 2 },
+            FowPatchRun {
+                start_idx: 3,
+                len: 10,
+                state: 1,
+            },
+            FowPatchRun {
+                start_idx: 100,
+                len: 28,
+                state: 2,
+            },
         ],
         units_created: vec![unit(11, UnitKind::Tank)],
         units_updated,
@@ -329,8 +370,22 @@ fn delta(base: &FullBaselineSnapshot) -> DeltaSnapshot {
             vel_z: 1600,
         }],
         impacts: vec![
-            ImpactEvent { kind: 3, pos_x: 64, pos_y: -16, pos_z: 128, radius_q8: 40, flags: 0 },
-            ImpactEvent { kind: 7, pos_x: 65, pos_y: 16, pos_z: 129, radius_q8: 80, flags: 11 },
+            ImpactEvent {
+                kind: 3,
+                pos_x: 64,
+                pos_y: -16,
+                pos_z: 128,
+                radius_q8: 40,
+                flags: 0,
+            },
+            ImpactEvent {
+                kind: 7,
+                pos_x: 65,
+                pos_y: 16,
+                pos_z: 129,
+                radius_q8: 80,
+                flags: 11,
+            },
         ],
         credit_popups: vec![CreditPopupFxEvent {
             source: 1,
@@ -361,8 +416,20 @@ fn delta(base: &FullBaselineSnapshot) -> DeltaSnapshot {
         artillery_cooldown_sec: Some(42.5),
         smoke_cooldown_sec: Some(7.25),
         smoke_clouds: Some(vec![
-            QuantizedSmokeCloud { pos_x: 6400, pos_z: 3200, radius_q4: 24, remaining_ds: 125, flags: 0 },
-            QuantizedSmokeCloud { pos_x: 1600, pos_z: 800, radius_q4: 20, remaining_ds: 3, flags: 0 },
+            QuantizedSmokeCloud {
+                pos_x: 6400,
+                pos_z: 3200,
+                radius_q4: 24,
+                remaining_ds: 125,
+                flags: 0,
+            },
+            QuantizedSmokeCloud {
+                pos_x: 1600,
+                pos_z: 800,
+                radius_q4: 20,
+                remaining_ds: 3,
+                flags: 0,
+            },
         ]),
     }
 }
@@ -371,7 +438,11 @@ fn delta(base: &FullBaselineSnapshot) -> DeltaSnapshot {
 fn frame(name: &str, msg: &ServerMessage, events: Value, view: Option<&ClientViewState>) -> Value {
     let bytes = msg.encode();
     let decoded = ServerMessage::decode(&bytes).unwrap();
-    assert_eq!(hex(&decoded.encode()), hex(&bytes), "{name} must survive a round trip");
+    assert_eq!(
+        hex(&decoded.encode()),
+        hex(&bytes),
+        "{name} must survive a round trip"
+    );
     json!({ "name": name, "hex": hex(&bytes), "events": events, "view": view.map(view_json) })
 }
 
@@ -431,8 +502,18 @@ fn server_frames() -> Vec<Value> {
         reconnect_token: u64::MAX - 5,
         unit_cap: 90,
         roster: vec![
-            PlayerRosterEntry { player_id: 0, team_id: 0, is_ai: false, name: names[0].into() },
-            PlayerRosterEntry { player_id: 1, team_id: 1, is_ai: true, name: names[1].into() },
+            PlayerRosterEntry {
+                player_id: 0,
+                team_id: 0,
+                is_ai: false,
+                name: names[0].into(),
+            },
+            PlayerRosterEntry {
+                player_id: 1,
+                team_id: 1,
+                is_ai: true,
+                name: names[1].into(),
+            },
         ],
         team_count: 3,
     };
@@ -451,7 +532,10 @@ fn server_frames() -> Vec<Value> {
     let mut view = ClientViewState::default();
     let base = baseline();
     view.apply_baseline(&base).unwrap();
-    let base_events = json!([["onEconomy", economy_json(&economy(LOCAL_PLAYER))], ["onBaseline"]]);
+    let base_events = json!([
+        ["onEconomy", economy_json(&economy(LOCAL_PLAYER))],
+        ["onBaseline"]
+    ]);
     let base_frame = frame(
         "FullBaselineSnapshot",
         &ServerMessage::FullBaselineSnapshot(Box::new(base.clone())),
@@ -462,7 +546,11 @@ fn server_frames() -> Vec<Value> {
     let d = delta(&base);
     view.apply_delta(&d).unwrap();
     let pos = |x: u16, y: i16, z: u16| {
-        (dequantize_coord(x), dequantize_height(y), dequantize_coord(z))
+        (
+            dequantize_coord(x),
+            dequantize_height(y),
+            dequantize_coord(z),
+        )
     };
     let mut events = vec![json!(["onEconomy", economy_json(&d.players[0])])];
     for s in &d.shot_fx {
@@ -513,7 +601,11 @@ fn server_frames() -> Vec<Value> {
     );
 
     // Most ticks carry none of the optional trailing sections. Smoke must persist through them.
-    let quiet = DeltaSnapshot { tick: 1002, base_tick: 1001, ..Default::default() };
+    let quiet = DeltaSnapshot {
+        tick: 1002,
+        base_tick: 1001,
+        ..Default::default()
+    };
     view.apply_delta(&quiet).unwrap();
     // The client simulates shells itself between snapshots, so it still has the earlier one.
     let mut quiet_view = view.clone();
@@ -525,7 +617,8 @@ fn server_frames() -> Vec<Value> {
         Some(&quiet_view),
     );
 
-    let lobby_json = json!({ "type": "lobby_list", "max_matches": 4, "active_matches": 0, "lobbies": [] });
+    let lobby_json =
+        json!({ "type": "lobby_list", "max_matches": 4, "active_matches": 0, "lobbies": [] });
     vec![
         frame("LobbyState", &lobby, lobby_events, None),
         frame("MatchStart", &start, start_events, None),
@@ -574,13 +667,18 @@ fn server_frames() -> Vec<Value> {
         ),
         frame(
             "LobbyJson",
-            &ServerMessage::LobbyJson { json: lobby_json.to_string() },
+            &ServerMessage::LobbyJson {
+                json: lobby_json.to_string(),
+            },
             json!([["onLobbyList", lobby_json]]),
             None,
         ),
         frame(
             "Error",
-            &ServerMessage::Error { code: ErrorCode::LobbyFull, message: "füll".into() },
+            &ServerMessage::Error {
+                code: ErrorCode::LobbyFull,
+                message: "füll".into(),
+            },
             json!([["onError", "Server Error #1: füll"]]),
             None,
         ),
@@ -625,7 +723,14 @@ fn client_frames() -> Vec<Value> {
     let (x, z) = (12.5f32, 200.25f32);
     // (shift-queued, command). The test sends them in this order, so sequence numbers match.
     let commands = [
-        (true, NetCommand::Move { unit_ids: ids(), x, z }),
+        (
+            true,
+            NetCommand::Move {
+                unit_ids: ids(),
+                x,
+                z,
+            },
+        ),
         (
             false,
             NetCommand::FormationMove {
@@ -636,10 +741,28 @@ fn client_frames() -> Vec<Value> {
                 spacing: -4.0,
             },
         ),
-        (true, NetCommand::AttackEntity { unit_ids: ids(), target_entity_id: 80_000 }),
+        (
+            true,
+            NetCommand::AttackEntity {
+                unit_ids: ids(),
+                target_entity_id: 80_000,
+            },
+        ),
         (false, NetCommand::Stop { unit_ids: ids() }),
-        (false, NetCommand::Fortify { unit_ids: ids(), mode: FortifyMode::Unfortify }),
-        (true, NetCommand::Garrison { unit_ids: ids(), building_id: 501 }),
+        (
+            false,
+            NetCommand::Fortify {
+                unit_ids: ids(),
+                mode: FortifyMode::Unfortify,
+            },
+        ),
+        (
+            true,
+            NetCommand::Garrison {
+                unit_ids: ids(),
+                building_id: 501,
+            },
+        ),
         (false, NetCommand::Ungarrison { building_id: 502 }),
         (
             true,
@@ -650,9 +773,29 @@ fn client_frames() -> Vec<Value> {
                 z,
             },
         ),
-        (true, NetCommand::RepairOrAssist { engineer_ids: ids(), building_id: 503 }),
-        (true, NetCommand::CollectScrap { engineer_ids: ids(), scrap_id: 504, x, z }),
-        (false, NetCommand::ToggleAutoRepair { engineer_ids: ids(), enabled: true }),
+        (
+            true,
+            NetCommand::RepairOrAssist {
+                engineer_ids: ids(),
+                building_id: 503,
+            },
+        ),
+        (
+            true,
+            NetCommand::CollectScrap {
+                engineer_ids: ids(),
+                scrap_id: 504,
+                x,
+                z,
+            },
+        ),
+        (
+            false,
+            NetCommand::ToggleAutoRepair {
+                engineer_ids: ids(),
+                enabled: true,
+            },
+        ),
         (
             false,
             NetCommand::ToggleAreaCollect {
@@ -671,11 +814,43 @@ fn client_frames() -> Vec<Value> {
                 count: 1,
             },
         ),
-        (false, NetCommand::CancelQueue { building_id: 507, slot_index: 2 }),
-        (false, NetCommand::SetRally { building_id: 508, x, z, target_entity_id: 0 }),
-        (false, NetCommand::HoldFire { unit_ids: ids(), mode: HoldFireMode::Disable }),
-        (true, NetCommand::RepairUnit { engineer_ids: ids(), target_unit_id: 509 }),
-        (true, NetCommand::RepairAtBuilding { unit_ids: ids(), building_id: 510 }),
+        (
+            false,
+            NetCommand::CancelQueue {
+                building_id: 507,
+                slot_index: 2,
+            },
+        ),
+        (
+            false,
+            NetCommand::SetRally {
+                building_id: 508,
+                x,
+                z,
+                target_entity_id: 0,
+            },
+        ),
+        (
+            false,
+            NetCommand::HoldFire {
+                unit_ids: ids(),
+                mode: HoldFireMode::Disable,
+            },
+        ),
+        (
+            true,
+            NetCommand::RepairUnit {
+                engineer_ids: ids(),
+                target_unit_id: 509,
+            },
+        ),
+        (
+            true,
+            NetCommand::RepairAtBuilding {
+                unit_ids: ids(),
+                building_id: 510,
+            },
+        ),
         (false, NetCommand::EjectDocked { building_id: 511 }),
         (false, NetCommand::ArtilleryCall { x, z }),
         (false, NetCommand::SmokeCall { x, z }),
@@ -686,7 +861,14 @@ fn client_frames() -> Vec<Value> {
         .map(|((shift, command), client_seq)| {
             let flags = if shift { NET_CMD_FLAG_SHIFT_QUEUE } else { 0 };
             let name = command_name(&command);
-            (name, ClientMessage::PlayerCommand { client_seq, flags, command })
+            (
+                name,
+                ClientMessage::PlayerCommand {
+                    client_seq,
+                    flags,
+                    command,
+                },
+            )
         })
         .collect();
     let q = |tiles: u16| tiles * 64;
@@ -718,10 +900,20 @@ fn client_frames() -> Vec<Value> {
                 start_match: true,
             },
         ),
-        ("TeamPing", ClientMessage::TeamPing { ping_kind: PingKind::ScrapHere, x: q(10), z: q(20) }),
+        (
+            "TeamPing",
+            ClientMessage::TeamPing {
+                ping_kind: PingKind::ScrapHere,
+                x: q(10),
+                z: q(20),
+            },
+        ),
         (
             "TeamDrawStroke",
-            ClientMessage::TeamDrawStroke { stroke_id: 1, points: vec![(q(1), q(2)), (q(3), q(4))] },
+            ClientMessage::TeamDrawStroke {
+                stroke_id: 1,
+                points: vec![(q(1), q(2)), (q(3), q(4))],
+            },
         ),
         (
             "CameraInterest",
@@ -733,27 +925,42 @@ fn client_frames() -> Vec<Value> {
                 zoom_level: q(5),
             },
         ),
-        ("SnapshotAck", ClientMessage::SnapshotAck { ack_tick: 123_456 }),
-        ("SetSpectatorView", ClientMessage::SetSpectatorView { team_id: 255 }),
+        (
+            "SnapshotAck",
+            ClientMessage::SnapshotAck { ack_tick: 123_456 },
+        ),
+        (
+            "SetSpectatorView",
+            ClientMessage::SetSpectatorView { team_id: 255 },
+        ),
     ]);
 
     // Consecutive frames with one name come from a single call in the client.
     let mut out: Vec<(&str, Vec<String>)> = Vec::new();
     for (name, msg) in frames {
         let bytes = msg.encode();
-        assert_eq!(ClientMessage::decode(&bytes).unwrap(), msg, "{name} must survive a round trip");
+        assert_eq!(
+            ClientMessage::decode(&bytes).unwrap(),
+            msg,
+            "{name} must survive a round trip"
+        );
         match out.last_mut() {
             Some((last, frames)) if *last == name => frames.push(hex(&bytes)),
             _ => out.push((name, vec![hex(&bytes)])),
         }
     }
-    out.into_iter().map(|(name, frames)| json!({ "name": name, "frames": frames })).collect()
+    out.into_iter()
+        .map(|(name, frames)| json!({ "name": name, "frames": frames }))
+        .collect()
 }
 
 #[test]
 fn golden_wire_frames() {
     let doc = json!({ "server": server_frames(), "client": client_frames() });
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/net/testdata/wireGolden.json");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../web/src/net/testdata/wireGolden.json"
+    );
     let text = serde_json::to_string_pretty(&doc).unwrap() + "\n";
     assert_all_golden([check_golden(path, &text)]);
 }

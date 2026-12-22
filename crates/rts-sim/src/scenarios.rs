@@ -71,8 +71,12 @@ fn build_opening_build() -> World {
 fn build_bridge_pathing() -> World {
     let mut world = World::new_match(MatchConfig::skirmish_1v1(42));
     // Give both teams a rear Barracks so victory check stays in progress
-    let (b0x, b0z) = world.terrain.find_nearest_passable(UnitKind::Tank, 44.0, 212.0, 8);
-    let (b1x, b1z) = world.terrain.find_nearest_passable(UnitKind::Tank, 212.0, 44.0, 8);
+    let (b0x, b0z) = world
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, 44.0, 212.0, 8);
+    let (b1x, b1z) = world
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, 212.0, 44.0, 8);
     world.spawn_match_building(BuildingKind::Barracks, 0, 0, b0x, b0z, 1.0);
     world.spawn_match_building(BuildingKind::Barracks, 1, 1, b1x, b1z, 1.0);
     world.players[0].unit_cap = 120;
@@ -141,8 +145,12 @@ fn build_bridge_pathing() -> World {
 /// to inspect deck elevation parity, smooth ramp traversal, spacing, and guardrail clearance.
 fn build_infantry_bridge() -> World {
     let mut world = World::new_match(MatchConfig::skirmish_1v1(42));
-    let (b0x, b0z) = world.terrain.find_nearest_passable(UnitKind::Tank, 44.0, 212.0, 8);
-    let (b1x, b1z) = world.terrain.find_nearest_passable(UnitKind::Tank, 212.0, 44.0, 8);
+    let (b0x, b0z) = world
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, 44.0, 212.0, 8);
+    let (b1x, b1z) = world
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, 212.0, 44.0, 8);
     world.spawn_match_building(BuildingKind::Barracks, 0, 0, b0x, b0z, 1.0);
     world.spawn_match_building(BuildingKind::Barracks, 1, 1, b1x, b1z, 1.0);
 
@@ -171,8 +179,12 @@ fn build_infantry_bridge() -> World {
 /// 3. `forest_garrison_ambush`: Infantry in forests & civilian buildings ambushing approaching Tanks.
 fn build_forest_garrison_ambush() -> World {
     let mut world = World::new_match(MatchConfig::skirmish_1v1(77));
-    let (b0x, b0z) = world.terrain.find_nearest_passable(UnitKind::Tank, 44.0, 212.0, 8);
-    let (b1x, b1z) = world.terrain.find_nearest_passable(UnitKind::Tank, 212.0, 44.0, 8);
+    let (b0x, b0z) = world
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, 44.0, 212.0, 8);
+    let (b1x, b1z) = world
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, 212.0, 44.0, 8);
     world.spawn_match_building(BuildingKind::Barracks, 0, 0, b0x, b0z, 1.0);
     world.spawn_match_building(BuildingKind::Barracks, 1, 1, b1x, b1z, 1.0);
 
@@ -254,9 +266,15 @@ fn build_forest_garrison_ambush() -> World {
 /// 4. `heli_reload_micro`: Helicopters with full & depleted rockets near friendly Helipads vs enemy armor/air.
 fn build_heli_reload_micro() -> World {
     let mut world = World::new_match(MatchConfig::skirmish_1v1(109));
-    let (p1x, p1z) = world.terrain.find_nearest_passable(UnitKind::Tank, 62.0, 192.0, 8);
-    let (p2x, p2z) = world.terrain.find_nearest_passable(UnitKind::Tank, 72.0, 196.0, 8);
-    let (b1x, b1z) = world.terrain.find_nearest_passable(UnitKind::Tank, 212.0, 44.0, 8);
+    let (p1x, p1z) = world
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, 62.0, 192.0, 8);
+    let (p2x, p2z) = world
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, 72.0, 196.0, 8);
+    let (b1x, b1z) = world
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, 212.0, 44.0, 8);
     world.spawn_match_building(BuildingKind::Helipad, 0, 0, p1x, p1z, 1.0);
     world.spawn_match_building(BuildingKind::Helipad, 0, 0, p2x, p2z, 1.0);
     world.spawn_match_building(BuildingKind::Helipad, 1, 1, b1x, b1z, 1.0);
@@ -400,10 +418,18 @@ fn build_combat_ui_stress() -> World {
     let mut world = World::new_match(MatchConfig::skirmish_1v1(555));
     world.players[0].credits = 2850.0;
 
-    let (bx, bz) = world.terrain.find_nearest_passable(UnitKind::Tank, 62.0, 192.0, 8);
-    let (fx, fz) = world.terrain.find_nearest_passable(UnitKind::Tank, 74.0, 198.0, 8);
-    let (hx, hz) = world.terrain.find_nearest_passable(UnitKind::Tank, 54.0, 182.0, 8);
-    let (eb_x, eb_z) = world.terrain.find_nearest_passable(UnitKind::Tank, 210.0, 46.0, 8);
+    let (bx, bz) = world
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, 62.0, 192.0, 8);
+    let (fx, fz) = world
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, 74.0, 198.0, 8);
+    let (hx, hz) = world
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, 54.0, 182.0, 8);
+    let (eb_x, eb_z) = world
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, 210.0, 46.0, 8);
 
     let barrack_id = world.spawn_match_building(BuildingKind::Barracks, 0, 0, bx, bz, 1.0);
     let factory_id = world.spawn_match_building(BuildingKind::Factory, 0, 0, fx, fz, 1.0);

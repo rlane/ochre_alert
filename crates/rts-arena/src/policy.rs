@@ -99,14 +99,28 @@ impl BotSpec {
         }
     }
 
-    pub fn instantiate(&self, player_id: u8, team_id: u8, difficulty: BotDifficulty) -> BotInstance {
+    pub fn instantiate(
+        &self,
+        player_id: u8,
+        team_id: u8,
+        difficulty: BotDifficulty,
+    ) -> BotInstance {
         match self {
-            Self::BaselineV0 => BotInstance::Baseline(BaselineV0Bot::new(player_id, team_id, difficulty)),
-            Self::Current => BotInstance::Skirmish(SkirmishBot::new(player_id, team_id, difficulty)),
-            Self::Genome(g) => {
-                BotInstance::Skirmish(SkirmishBot::with_genome(player_id, team_id, difficulty, g.clone()))
+            Self::BaselineV0 => {
+                BotInstance::Baseline(BaselineV0Bot::new(player_id, team_id, difficulty))
             }
-            Self::Competitor(cid) => BotInstance::Competitor(cid.create(player_id, team_id, difficulty)),
+            Self::Current => {
+                BotInstance::Skirmish(SkirmishBot::new(player_id, team_id, difficulty))
+            }
+            Self::Genome(g) => BotInstance::Skirmish(SkirmishBot::with_genome(
+                player_id,
+                team_id,
+                difficulty,
+                g.clone(),
+            )),
+            Self::Competitor(cid) => {
+                BotInstance::Competitor(cid.create(player_id, team_id, difficulty))
+            }
             Self::HofR5Opus => {
                 #[cfg(feature = "hof_anchors")]
                 {

@@ -5,9 +5,7 @@ use std::f32::consts::TAU;
 
 use serde::{Deserialize, Serialize};
 
-use crate::map_features::{
-    build_temperate_map_features, BankStyle, BridgeSpan, MapFeatures,
-};
+use crate::map_features::{build_temperate_map_features, BankStyle, BridgeSpan, MapFeatures};
 use crate::types::{BuildingKind, FowState, MapBiome, NavLayer, TerrainCell, UnitKind};
 
 pub use crate::map_features::BRIDGE_DECK_HEIGHT;
@@ -224,9 +222,7 @@ impl TerrainGrid {
     /// True when `(x, z)` lies inside any oriented 3D bridge deck footprint.
     #[inline]
     pub fn is_on_bridge_deck(&self, x: f32, z: f32) -> bool {
-        self.bridges
-            .iter()
-            .any(|b| b.contains_deck(x, z, 0.5, 0.0))
+        self.bridges.iter().any(|b| b.contains_deck(x, z, 0.5, 0.0))
     }
 
     /// Rebuilds the continuous `river_sdf` grid deterministically from [`MapFeatures::rivers`].
@@ -405,13 +401,7 @@ impl TerrainGrid {
 
     /// Multi-point 8-perimeter footprint legality check (terrain + building occupancy).
     #[inline]
-    pub fn is_footprint_passable(
-        &self,
-        x: f32,
-        z: f32,
-        radius: f32,
-        layer: NavLayer,
-    ) -> bool {
+    pub fn is_footprint_passable(&self, x: f32, z: f32, radius: f32, layer: NavLayer) -> bool {
         self.is_footprint_terrain_passable(x, z, radius, layer)
             && self.is_footprint_building_clear(x, z, radius)
     }
@@ -827,9 +817,10 @@ pub fn generate_procedural_map_with_features(
             for ix in min_x..=max_x {
                 let px = ix as f32 + 0.5;
                 let pz = iz as f32 + 0.5;
-                let near_spawn = spawn_regions
-                    .iter()
-                    .any(|sr| ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt() < spawn_forest_keepout);
+                let near_spawn = spawn_regions.iter().any(|sr| {
+                    ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt()
+                        < spawn_forest_keepout
+                });
                 let near_derrick = raw_civs.iter().any(|&(kind, dx, dz)| {
                     kind.is_oil_derrick() && (px - dx).powi(2) + (pz - dz).powi(2) < 6.5 * 6.5
                 });
@@ -861,7 +852,9 @@ pub fn generate_procedural_map_with_features(
     for road in &features.roads {
         let half_w = road.width * 0.5;
         for seg in road.points.windows(2) {
-            paint_vector_road_segment(&mut grid, seg[0][0], seg[0][1], seg[1][0], seg[1][1], half_w);
+            paint_vector_road_segment(
+                &mut grid, seg[0][0], seg[0][1], seg[1][0], seg[1][1], half_w,
+            );
         }
     }
     for bridge in &features.bridges {
@@ -874,12 +867,18 @@ pub fn generate_procedural_map_with_features(
     let mut civilian_buildings: Vec<CivilianPlacement> = Vec::new();
     for &(kind, rx, rz) in &raw_civs {
         let search_r = if kind.is_oil_derrick() { 22 } else { 14 };
-        if let Some((px, pz)) =
-            find_clear_civilian_site(&grid, &features, &civilian_buildings, kind, rx, rz, search_r)
-        {
-            let near_spawn = spawn_regions
-                .iter()
-                .any(|sr| ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt() < spawn_civ_keepout);
+        if let Some((px, pz)) = find_clear_civilian_site(
+            &grid,
+            &features,
+            &civilian_buildings,
+            kind,
+            rx,
+            rz,
+            search_r,
+        ) {
+            let near_spawn = spawn_regions.iter().any(|sr| {
+                ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt() < spawn_civ_keepout
+            });
             if !near_spawn {
                 if kind.is_oil_derrick() {
                     level_flat_building_pad(&mut grid, px, pz, 3.1, 4.8);
@@ -906,13 +905,7 @@ pub fn generate_procedural_map_with_features(
 
 /// Levels a flat, smoothly feathered ground pad centered at `(cx, cz)` so hilltop and
 /// countryside Oil Derricks sit 100% flush with zero floating foundation corners.
-fn level_flat_building_pad(
-    grid: &mut TerrainGrid,
-    cx: f32,
-    cz: f32,
-    flat_r: f32,
-    outer_r: f32,
-) {
+fn level_flat_building_pad(grid: &mut TerrainGrid, cx: f32, cz: f32, flat_r: f32, outer_r: f32) {
     let pad_h = grid.sample_height(cx, cz);
     let min_x = (cx - outer_r - 1.0).floor().max(1.0) as u32;
     let max_x = (cx + outer_r + 1.0).ceil().min((grid.width - 2) as f32) as u32;
@@ -925,7 +918,10 @@ fn level_flat_building_pad(
         for ix in min_x..=max_x {
             let px = ix as f32 + 0.5;
             let cell = grid.cell_at(ix, iz);
-            if matches!(cell, TerrainCell::Water | TerrainCell::Cliff | TerrainCell::Bridge) {
+            if matches!(
+                cell,
+                TerrainCell::Water | TerrainCell::Cliff | TerrainCell::Bridge
+            ) {
                 continue;
             }
             let d = ((px - cx).powi(2) + (pz - cz).powi(2)).sqrt();
@@ -1112,7 +1108,9 @@ fn rasterize_oriented_bridge(grid: &mut TerrainGrid, bridge: &BridgeSpan) {
                 }
             } else if let Some(blend) = bridge.elevation_blend(px, pz) {
                 // Smoothly blend land ramp approaches up to `deck_height`
-                if cur != TerrainCell::Water && cur != TerrainCell::Cliff && cur != TerrainCell::Bridge
+                if cur != TerrainCell::Water
+                    && cur != TerrainCell::Cliff
+                    && cur != TerrainCell::Bridge
                 {
                     let base_h = grid.heights[idx];
                     let ramped = base_h * (1.0 - blend) + bridge.deck_height * blend;

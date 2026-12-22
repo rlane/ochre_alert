@@ -14,9 +14,8 @@ use rts_server::{
 use tokio::time::timeout;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
-type WsStream = tokio_tungstenite::WebSocketStream<
-    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
->;
+type WsStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn send_msg(ws: &mut WsStream, msg: &ClientMessage) {
     ws.send(Message::Binary(msg.encode().into()))
@@ -82,9 +81,7 @@ async fn recv_lobby_detail(ws: &mut WsStream) -> ServerLobbyMsg {
     .expect("timed out waiting for LobbyDetail")
 }
 
-async fn recv_until_match_start_and_baseline(
-    ws: &mut WsStream,
-) -> (u8, u8, u64, ClientViewState) {
+async fn recv_until_match_start_and_baseline(ws: &mut WsStream) -> (u8, u8, u64, ClientViewState) {
     let mut player_id = 255u8;
     let mut team_id = 255u8;
     let mut token = 0u64;
@@ -333,7 +330,10 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
             break;
         }
     }
-    assert!(switched, "spectator should receive fresh baseline on view switch");
+    assert!(
+        switched,
+        "spectator should receive fresh baseline on view switch"
+    );
 
     // Mid-match DISCONNECT and RECONNECT Player 0 using reconnect_token!
     drop(p0);
@@ -366,7 +366,9 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
     // Continue receiving deltas cleanly after reconnect
     for _ in 0..5 {
         if let ServerMessage::DeltaSnapshot(d) = recv_msg(&mut p0_re).await {
-            recon_view.apply_delta(&d).expect("apply post-reconnect delta");
+            recon_view
+                .apply_delta(&d)
+                .expect("apply post-reconnect delta");
         }
     }
 
@@ -1439,7 +1441,9 @@ async fn rejoin_mid_match_units_hold_without_ai_takeover_and_live_commands_work(
                 .collect();
             let order_count: usize = (0..w.units.len())
                 .filter(|&i| w.units.owner[i] == p1_sess.player_id)
-                .map(|i| w.units.order_queue[i].len() + usize::from(w.units.has_manual_order[i] != 0))
+                .map(|i| {
+                    w.units.order_queue[i].len() + usize::from(w.units.has_manual_order[i] != 0)
+                })
                 .sum();
             (positions, order_count)
         })
@@ -1823,11 +1827,7 @@ async fn rejoin_match_error_cases_and_spectator_rejoin() {
     let _ = recv_lobby_json(&mut probe).await;
 
     // 1. Invalid token format / zero token / nonexistent match -> rejoin_failed
-    for (mid, tok) in [
-        (1, "not-a-u64"),
-        (1, "0"),
-        (9999, "123456789"),
-    ] {
+    for (mid, tok) in [(1, "not-a-u64"), (1, "0"), (9999, "123456789")] {
         send_lobby_json(
             &mut probe,
             &ClientLobbyMsg::RejoinMatch {
@@ -2071,7 +2071,10 @@ async fn lobby_map_size_defaults_by_player_count_host_override_and_launch_small_
             .find(|l| l.match_id == match_ids[idx])
             .expect("lobby entry present");
         assert_eq!(entry.map_size, *expected_size);
-        assert_eq!((entry.map_width, entry.map_height), (*expected_dim, *expected_dim));
+        assert_eq!(
+            (entry.map_width, entry.map_height),
+            (*expected_dim, *expected_dim)
+        );
     }
 
     // 2. Host of the 4p lobby overrides map_size: "medium" -> "large" (320x320) via update_lobby_settings
@@ -2143,12 +2146,17 @@ async fn lobby_map_size_defaults_by_player_count_host_override_and_launch_small_
 
 /// Helper to generate an ephemeral self-signed PEM certificate + key for `localhost` / `127.0.0.1`
 /// and write them to a fresh temporary directory.
-fn generate_temp_tls_fixture(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf, String) {
-    let certified = rcgen::generate_simple_self_signed(vec![
-        "localhost".to_string(),
-        "127.0.0.1".to_string(),
-    ])
-    .expect("generate self-signed test cert");
+fn generate_temp_tls_fixture(
+    tag: &str,
+) -> (
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    String,
+) {
+    let certified =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_string(), "127.0.0.1".to_string()])
+            .expect("generate self-signed test cert");
     let cert_pem = certified.cert.pem();
     let key_pem = certified.key_pair.serialize_pem();
 
@@ -2191,12 +2199,10 @@ async fn connect_wss_with_pem(
         .await
         .expect("tls handshake with wss server");
 
-    let (ws, _) = tokio_tungstenite::client_async(
-        format!("wss://localhost:{}", addr.port()),
-        tls_stream,
-    )
-    .await
-    .expect("websocket upgrade over tls");
+    let (ws, _) =
+        tokio_tungstenite::client_async(format!("wss://localhost:{}", addr.port()), tls_stream)
+            .await
+            .expect("websocket upgrade over tls");
     ws
 }
 
@@ -2477,7 +2483,10 @@ async fn lobby_ai_difficulty_host_only_clamping_default_neon_high_and_income_sca
             slots,
             ..
         } => {
-            assert_eq!(ai_difficulty, 1, "default MP ai_difficulty must be 1 (Normal)");
+            assert_eq!(
+                ai_difficulty, 1,
+                "default MP ai_difficulty must be 1 (Normal)"
+            );
             assert_eq!(slots.len(), 4);
             for slot in &slots[1..] {
                 assert_eq!(
@@ -2524,7 +2533,9 @@ async fn lobby_ai_difficulty_host_only_clamping_default_neon_high_and_income_sca
                 assert_eq!(code, "not_host");
                 break;
             }
-            other => panic!("expected not_host error for non-host ai_difficulty update, got {other:?}"),
+            other => {
+                panic!("expected not_host error for non-host ai_difficulty update, got {other:?}")
+            }
         }
     }
 
@@ -2712,7 +2723,11 @@ async fn multiplayer_bidirectional_map_pings_between_humans_and_allied_bots() {
     let _ = recv_lobby_detail(&mut team1_human).await;
     let _ = recv_lobby_detail(&mut team0_human).await;
 
-    send_lobby_json(&mut team1_human, &ClientLobbyMsg::TakeSlot { slot_index: 2 }).await;
+    send_lobby_json(
+        &mut team1_human,
+        &ClientLobbyMsg::TakeSlot { slot_index: 2 },
+    )
+    .await;
     let _ = recv_lobby_detail(&mut team1_human).await;
     let _ = recv_lobby_detail(&mut team0_human).await;
 

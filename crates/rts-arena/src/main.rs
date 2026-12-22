@@ -188,7 +188,11 @@ enum ArenaCommand {
         opponents: String,
 
         /// Output path for the tuned genome JSON
-        #[arg(long, value_name = "GENOME_JSON", default_value = "ai_arena/tuned_genome.json")]
+        #[arg(
+            long,
+            value_name = "GENOME_JSON",
+            default_value = "ai_arena/tuned_genome.json"
+        )]
         out: String,
 
         /// Number of hill-climbing generations
@@ -218,7 +222,11 @@ enum ArenaCommand {
         spec: String,
 
         /// Destination JSON file path
-        #[arg(long, value_name = "GENOME_JSON", default_value = "ai_arena/genome.json")]
+        #[arg(
+            long,
+            value_name = "GENOME_JSON",
+            default_value = "ai_arena/genome.json"
+        )]
         out: PathBuf,
     },
 }
@@ -266,7 +274,9 @@ fn main() {
             let spec_a = BotSpec::parse(&a).unwrap_or_else(|e| panic!("{e}"));
             let spec_b = BotSpec::parse(&b).unwrap_or_else(|e| panic!("{e}"));
             let opts = run.to_run_options();
-            run_trace_match(&spec_a, &spec_b, seed, biome, map_size, swapped, interval, &opts);
+            run_trace_match(
+                &spec_a, &spec_b, seed, biome, map_size, swapped, interval, &opts,
+            );
             println!("Elapsed wall time: {:.2}s", t0.elapsed().as_secs_f32());
         }
         ArenaCommand::League {

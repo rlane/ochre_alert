@@ -153,7 +153,10 @@ pub fn score_world_anomaly(
         ));
     }
     if tel.stuck_moving_count > 0 {
-        reasons.push(format!("stuck={}/{}", tel.stuck_moving_count, tel.moving_count));
+        reasons.push(format!(
+            "stuck={}/{}",
+            tel.stuck_moving_count, tel.moving_count
+        ));
     }
     if delta_thrash > 0 {
         reasons.push(format!("thrash=+{delta_thrash}"));
@@ -346,8 +349,7 @@ pub fn select_diverse_top_samples(
             break;
         }
         let too_close = chosen.iter().any(|c| {
-            c.match_idx == cand.match_idx
-                && c.sample.tick.abs_diff(cand.sample.tick) < min_tick_gap
+            c.match_idx == cand.match_idx && c.sample.tick.abs_diff(cand.sample.tick) < min_tick_gap
         });
         if !too_close {
             chosen.push(cand);
@@ -434,14 +436,15 @@ pub async fn mine_worst_moments(
         let (sc, _) = &match_replays[cand.match_idx];
         let reader = &readers[cand.match_idx];
 
-        let (actual_tick, oastate_bytes) = reader
-            .extract_checkpoint_at(cand.sample.tick)
-            .map_err(|e| {
-                format!(
-                    "extract_checkpoint_at({}) failed for '{}': {e}",
-                    cand.sample.tick, sc.name
-                )
-            })?;
+        let (actual_tick, oastate_bytes) =
+            reader
+                .extract_checkpoint_at(cand.sample.tick)
+                .map_err(|e| {
+                    format!(
+                        "extract_checkpoint_at({}) failed for '{}': {e}",
+                        cand.sample.tick, sc.name
+                    )
+                })?;
 
         // Verify the extracted .oastate loads cleanly & steps 5 ticks with zero violations
         let mut restored = World::from_checkpoint_bytes(&oastate_bytes)
@@ -456,8 +459,15 @@ pub async fn mine_worst_moments(
             ));
         }
 
-        let mode_tag = if sc.team_count == 4 { "8v8v8v8" } else { "16v16" };
-        let filename = format!("worst_{rank}_{mode_tag}_seed{}_t{actual_tick}.oastate", sc.seed);
+        let mode_tag = if sc.team_count == 4 {
+            "8v8v8v8"
+        } else {
+            "16v16"
+        };
+        let filename = format!(
+            "worst_{rank}_{mode_tag}_seed{}_t{actual_tick}.oastate",
+            sc.seed
+        );
         let full_path = out_dir.join(&filename);
         fs::write(&full_path, &oastate_bytes)
             .map_err(|e| format!("failed to write {}: {e}", full_path.display()))?;
@@ -542,9 +552,15 @@ mod tests {
         let picked = select_diverse_top_samples(&[m0, m1], 3, 400);
         assert_eq!(picked.len(), 3);
         // Must include m0@1000, m0@2200, and m1@1500 (skipping m0@1050 due to gap < 400)
-        assert!(picked.iter().any(|c| c.match_idx == 0 && c.sample.tick == 1000));
-        assert!(picked.iter().any(|c| c.match_idx == 0 && c.sample.tick == 2200));
-        assert!(picked.iter().any(|c| c.match_idx == 1 && c.sample.tick == 1500));
+        assert!(picked
+            .iter()
+            .any(|c| c.match_idx == 0 && c.sample.tick == 1000));
+        assert!(picked
+            .iter()
+            .any(|c| c.match_idx == 0 && c.sample.tick == 2200));
+        assert!(picked
+            .iter()
+            .any(|c| c.match_idx == 1 && c.sample.tick == 1500));
     }
 
     #[test]

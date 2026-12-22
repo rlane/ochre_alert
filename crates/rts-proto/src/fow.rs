@@ -108,12 +108,16 @@ pub fn decode_fow_rle(rle: &[u8], expected_len: usize) -> Result<Vec<u8>, ProtoE
             (header & 0x1F) as usize + 1
         };
         if out.len() + run_len > expected_len {
-            return Err(ProtoError::InvalidFowRle("decoded length exceeds grid size"));
+            return Err(ProtoError::InvalidFowRle(
+                "decoded length exceeds grid size",
+            ));
         }
         out.resize(out.len() + run_len, state);
     }
     if out.len() != expected_len {
-        return Err(ProtoError::InvalidFowRle("decoded length shorter than grid size"));
+        return Err(ProtoError::InvalidFowRle(
+            "decoded length shorter than grid size",
+        ));
     }
     Ok(out)
 }

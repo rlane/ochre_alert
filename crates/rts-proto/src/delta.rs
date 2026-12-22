@@ -102,7 +102,13 @@ impl OmniscientTickView {
     pub fn player_artillery_cooldown(&self, player_id: u8) -> f32 {
         self.player_artillery_cooldowns
             .iter()
-            .find_map(|&(pid, cd)| if pid == player_id { Some(cd.max(0.0)) } else { None })
+            .find_map(|&(pid, cd)| {
+                if pid == player_id {
+                    Some(cd.max(0.0))
+                } else {
+                    None
+                }
+            })
             .unwrap_or(0.0)
     }
 
@@ -111,20 +117,20 @@ impl OmniscientTickView {
     pub fn player_smoke_cooldown(&self, player_id: u8) -> f32 {
         self.player_smoke_cooldowns
             .iter()
-            .find_map(|&(pid, cd)| if pid == player_id { Some(cd.max(0.0)) } else { None })
+            .find_map(|&(pid, cd)| {
+                if pid == player_id {
+                    Some(cd.max(0.0))
+                } else {
+                    None
+                }
+            })
             .unwrap_or(0.0)
     }
 }
 
 /// Helper to query a team's FoW tile state safely with bounds clamping.
 #[inline]
-pub fn fow_at_quantized(
-    fow_grid: &[u8],
-    map_width: u16,
-    map_height: u16,
-    qx: u16,
-    qz: u16,
-) -> u8 {
+pub fn fow_at_quantized(fow_grid: &[u8], map_width: u16, map_height: u16, qx: u16, qz: u16) -> u8 {
     let w = map_width as usize;
     let h = map_height as usize;
     if w == 0 || h == 0 || fow_grid.len() < w * h {
@@ -347,8 +353,7 @@ pub const fn pack_unit_wire_flags(sim_flags: u32) -> u16 {
 pub fn sanitize_unit_for_viewer(mut u: QuantizedUnit, viewer_team: u8) -> QuantizedUnit {
     // Strictly mask tactical/internal stance & docking flags from opposing teams under FoW.
     if viewer_team != OMNISCIENT_TEAM && u.team != viewer_team {
-        u.flags &=
-            !((UNIT_FLAG_HOLD_FIRE | UNIT_FLAG_LOF_BLOCKED | UNIT_FLAG_DOCKED) as u16);
+        u.flags &= !((UNIT_FLAG_HOLD_FIRE | UNIT_FLAG_LOF_BLOCKED | UNIT_FLAG_DOCKED) as u16);
     }
     // `rocket_count` carries rockets for helicopters (DESIGN.md Section 6) and fortify progress for
     // infantry (`UnitStore::aux_byte`); it means nothing for other kinds.
@@ -392,9 +397,7 @@ pub fn sanitize_building_for_viewer(
             b.flags &= !BLDG_FLAG_RUINED;
         } else if !is_civ {
             b.garrison_count = 0;
-            b.flags &= !(BLDG_FLAG_PRODUCING
-                | BLDG_FLAG_RELOADING_HELI
-                | BLDG_FLAG_REPAIRING_UNIT);
+            b.flags &= !(BLDG_FLAG_PRODUCING | BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT);
             // Mask live docked vehicle repair/reload progress on completed enemy production structures.
             if (b.flags & BLDG_FLAG_UNDER_CONSTRUCTION) == 0 {
                 b.build_progress = 255;
@@ -633,7 +636,8 @@ impl ClientDeltaEncoder {
             encode_fow_rle(&self.sent_fow)
         } else {
             self.sent_fow.clear();
-            self.sent_fow.resize(expected_cells, FowState::Unexplored as u8);
+            self.sent_fow
+                .resize(expected_cells, FowState::Unexplored as u8);
             encode_fow_rle_uniform(expected_cells, FowState::Unexplored as u8)
         };
 
@@ -666,8 +670,7 @@ impl ClientDeltaEncoder {
         let team_civ_mem = world.team_last_seen_civ.get(&self.viewer_team);
         let mut buildings = Vec::with_capacity(world.buildings.len());
         for &b in &world.buildings {
-            if let Some(vis_b) =
-                self.filter_live_building(b, fow_slice, w, h, team_civ_mem, stamp)
+            if let Some(vis_b) = self.filter_live_building(b, fow_slice, w, h, team_civ_mem, stamp)
             {
                 self.sent_buildings.insert(vis_b.entity_id, (vis_b, stamp));
                 buildings.push(vis_b);
@@ -821,7 +824,8 @@ impl ClientDeltaEncoder {
                 self.sent_fow = fow_slice.to_vec();
             } else {
                 self.sent_fow.clear();
-                self.sent_fow.resize(expected_cells, FowState::Unexplored as u8);
+                self.sent_fow
+                    .resize(expected_cells, FowState::Unexplored as u8);
             }
             Vec::new()
         };

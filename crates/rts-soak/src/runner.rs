@@ -279,18 +279,8 @@ pub async fn run_soak_scenario_full(scenario: &SoakScenario) -> SoakRunFullOutpu
         let stop = Arc::clone(&stop_flag);
         let team_count = scenario.team_count;
         client_handles.push(tokio::spawn(async move {
-            run_simulated_player_client(
-                url,
-                idx,
-                team,
-                team_count,
-                diff,
-                profile,
-                dcs,
-                None,
-                stop,
-            )
-            .await
+            run_simulated_player_client(url, idx, team, team_count, diff, profile, dcs, None, stop)
+                .await
         }));
     }
 
@@ -510,7 +500,11 @@ pub async fn run_soak_scenario_full(scenario: &SoakScenario) -> SoakRunFullOutpu
     let avg_down_kbps = total_down_kbps / client_n;
     let avg_up_kbps = total_up_kbps / client_n;
     let tick_latency = LatencyStats::from_samples(
-        &srv_metrics.tick_durations_ms.iter().copied().collect::<Vec<_>>(),
+        &srv_metrics
+            .tick_durations_ms
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
     );
 
     // Hard budget & reliability assertions
@@ -645,8 +639,9 @@ pub async fn extract_midbattle_checkpoint_slice(
     if let Some(rp) = replay_out_path {
         if let Some(parent) = rp.parent() {
             if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("failed to create replay dir {}: {e}", parent.display()))?;
+                fs::create_dir_all(parent).map_err(|e| {
+                    format!("failed to create replay dir {}: {e}", parent.display())
+                })?;
             }
         }
         fs::write(rp, &replay_bytes)

@@ -31,7 +31,9 @@ fn check_cases(cases: Vec<(String, Box<dyn FnOnce() -> String + Send>)>) {
             .into_iter()
             .map(|(name, run)| s.spawn(move || check_golden(golden_path(&name), &run())))
             .collect();
-        runs.into_iter().map(|r| r.join().unwrap()).collect::<Vec<_>>()
+        runs.into_iter()
+            .map(|r| r.join().unwrap())
+            .collect::<Vec<_>>()
     }));
 }
 
@@ -70,7 +72,9 @@ fn record(mut world: World, ticks: u32, mut input: impl FnMut(&mut World)) -> St
 
 fn hash_words(seed: u64, buffers: &[&Vec<u32>]) -> u64 {
     buffers.iter().flat_map(|b| b.iter()).fold(seed, |h, &w| {
-        (h ^ u64::from(w)).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(5)
+        (h ^ u64::from(w))
+            .wrapping_mul(0x0000_0100_0000_01b3)
+            .rotate_left(5)
     })
 }
 
@@ -97,7 +101,11 @@ fn crowded_match(seed: u64, players: u8, teams: u8) -> World {
     for p in 0..players {
         let team = p % teams;
         let (hx, hz) = home(p, players);
-        for kind in [BuildingKind::Barracks, BuildingKind::Factory, BuildingKind::Helipad] {
+        for kind in [
+            BuildingKind::Barracks,
+            BuildingKind::Factory,
+            BuildingKind::Helipad,
+        ] {
             let site = (0..400)
                 .map(|_| (jitter(&mut rng, hx, 26.0), jitter(&mut rng, hz, 26.0)))
                 .find(|&(x, z)| w.can_place_building_at_for_team(kind, x, z, team));
@@ -131,18 +139,33 @@ fn run_economy_match() -> String {
     let (ex, ez) = (w.units.pos_x[ei], w.units.pos_z[ei]);
     let by_distance = |points: Vec<(u32, f32, f32)>| {
         let near = |p: &(u32, f32, f32)| (p.1 - ex).hypot(p.2 - ez);
-        points.into_iter().min_by(|a, b| near(a).total_cmp(&near(b))).unwrap()
+        points
+            .into_iter()
+            .min_by(|a, b| near(a).total_cmp(&near(b)))
+            .unwrap()
     };
     let (derrick, dx, dz) = by_distance(
         (0..w.buildings.len())
             .filter(|&i| w.buildings.kind[i] == BuildingKind::OilDerrick as u8)
-            .map(|i| (w.buildings.ids[i], w.buildings.pos_x[i], w.buildings.pos_z[i]))
+            .map(|i| {
+                (
+                    w.buildings.ids[i],
+                    w.buildings.pos_x[i],
+                    w.buildings.pos_z[i],
+                )
+            })
             .collect(),
     );
     let site = |w: &World, kind| {
         let sites = (0..60)
             .flat_map(|gx| (0..60).map(move |gz| (gx, gz)))
-            .map(|(gx, gz)| (0, ex.round() - 30.0 + gx as f32, ez.round() - 30.0 + gz as f32))
+            .map(|(gx, gz)| {
+                (
+                    0,
+                    ex.round() - 30.0 + gx as f32,
+                    ez.round() - 30.0 + gz as f32,
+                )
+            })
             .filter(|&(_, x, z)| w.can_place_building_at_for_team(kind, x, z, 0))
             .collect();
         let (_, x, z) = by_distance(sites);
@@ -175,7 +198,11 @@ fn run_economy_match() -> String {
     };
     let queue = |w: &mut World, building, kind| {
         let building_id = own(w, building);
-        w.apply_player_command(PlayerCommand::QueueUnit { player_id: 0, building_id, kind });
+        w.apply_player_command(PlayerCommand::QueueUnit {
+            player_id: 0,
+            building_id,
+            kind,
+        });
     };
 
     let log = record(w, 3200, |w| match w.tick {
@@ -198,12 +225,21 @@ fn run_economy_match() -> String {
         700 => {
             build(w, BuildingKind::Factory, false);
             let building_id = own(w, BuildingKind::Barracks);
-            let rally = PlayerCommand::SetRally { player_id: 0, building_id, x: ex, z: ez + 6.0 };
+            let rally = PlayerCommand::SetRally {
+                player_id: 0,
+                building_id,
+                x: ex,
+                z: ez + 6.0,
+            };
             w.apply_player_command(rally);
             for _ in 0..3 {
                 queue(w, BuildingKind::Barracks, UnitKind::Infantry);
             }
-            let cancel = PlayerCommand::CancelQueue { player_id: 0, building_id, slot: 1 };
+            let cancel = PlayerCommand::CancelQueue {
+                player_id: 0,
+                building_id,
+                slot: 1,
+            };
             w.apply_player_command(cancel);
         }
         1700 => {
@@ -213,7 +249,8 @@ fn run_economy_match() -> String {
             for i in 0..3 {
                 let id = w.alloc_entity_id();
                 let (x, z) = (dx + 7.0, dz - 3.0 + 3.0 * i as f32);
-                w.scrap.spawn(id, x, w.terrain.sample_height(x, z), z, 0.0, UnitKind::Tank);
+                w.scrap
+                    .spawn(id, x, w.terrain.sample_height(x, z), z, 0.0, UnitKind::Tank);
             }
             w.apply_player_command(PlayerCommand::CollectScrap {
                 player_id: 0,
@@ -250,8 +287,15 @@ fn run_economy_match() -> String {
         }
         _ => {}
     });
-    for never in ["buildings_constructed: 0,", "derricks_captured: 0,", "scrap_collected: 0,"] {
-        assert!(!log.contains(never), "the economy match no longer covers this: {log}");
+    for never in [
+        "buildings_constructed: 0,",
+        "derricks_captured: 0,",
+        "scrap_collected: 0,",
+    ] {
+        assert!(
+            !log.contains(never),
+            "the economy match no longer covers this: {log}"
+        );
     }
     log
 }
@@ -310,7 +354,11 @@ const COMMAND_COUNT: usize = 23;
 /// buildings the player does not own, which the simulation must reject.
 fn random_command(w: &World, rng: &mut Rng, player_id: u8) -> PlayerCommand {
     let players = w.players.len() as u8;
-    let actor = if rng.next_f32() < 0.05 { (player_id + 1) % players } else { player_id };
+    let actor = if rng.next_f32() < 0.05 {
+        (player_id + 1) % players
+    } else {
+        player_id
+    };
     let team = w.players[player_id as usize].team_id;
     let shift_queue = rng.next_f32() < 0.35;
 
@@ -323,7 +371,10 @@ fn random_command(w: &World, rng: &mut Rng, player_id: u8) -> PlayerCommand {
             .collect()
     };
     let units_where = |pred: &dyn Fn(usize) -> bool| -> Vec<u32> {
-        (0..w.units.len()).filter(|&i| pred(i)).map(|i| w.units.ids[i]).collect()
+        (0..w.units.len())
+            .filter(|&i| pred(i))
+            .map(|i| w.units.ids[i])
+            .collect()
     };
     let buildings_where = |pred: &dyn Fn(BuildingKind, usize) -> bool| -> Vec<u32> {
         (0..w.buildings.len())
@@ -344,7 +395,13 @@ fn random_command(w: &World, rng: &mut Rng, player_id: u8) -> PlayerCommand {
     };
 
     match rng.next_u32() as usize % COMMAND_COUNT {
-        0 => PlayerCommand::Move { player_id, unit_ids: some_units(rng, None, 0.3), x, z, shift_queue },
+        0 => PlayerCommand::Move {
+            player_id,
+            unit_ids: some_units(rng, None, 0.3),
+            x,
+            z,
+            shift_queue,
+        },
         1 => PlayerCommand::FormationMove {
             player_id,
             unit_ids: some_units(rng, None, 0.5),
@@ -371,7 +428,10 @@ fn random_command(w: &World, rng: &mut Rng, player_id: u8) -> PlayerCommand {
                 shift_queue,
             }
         }
-        4 => PlayerCommand::Stop { player_id, unit_ids: some_units(rng, None, 0.1) },
+        4 => PlayerCommand::Stop {
+            player_id,
+            unit_ids: some_units(rng, None, 0.1),
+        },
         5 => PlayerCommand::Fortify {
             player_id,
             unit_ids: some_units(rng, Some(UnitKind::Infantry), 0.4),
@@ -386,16 +446,24 @@ fn random_command(w: &World, rng: &mut Rng, player_id: u8) -> PlayerCommand {
         },
         7 => PlayerCommand::Ungarrison {
             player_id,
-            building_id: pick(rng, &buildings_where(&|k, i| {
-                k.is_civilian() && w.buildings.garrison_count[i] > 0
-            }))
+            building_id: pick(
+                rng,
+                &buildings_where(&|k, i| k.is_civilian() && w.buildings.garrison_count[i] > 0),
+            )
             .unwrap_or(0),
         },
         8 => PlayerCommand::BuildOrder {
             player_id,
             engineer_id: engineers(rng).first().copied().unwrap_or(0),
-            kind: pick(rng, &[BuildingKind::Barracks, BuildingKind::Factory, BuildingKind::Helipad])
-                .unwrap(),
+            kind: pick(
+                rng,
+                &[
+                    BuildingKind::Barracks,
+                    BuildingKind::Factory,
+                    BuildingKind::Helipad,
+                ],
+            )
+            .unwrap(),
             x: x.round(),
             z: z.round(),
             shift_queue,
@@ -409,7 +477,11 @@ fn random_command(w: &World, rng: &mut Rng, player_id: u8) -> PlayerCommand {
         10 => PlayerCommand::CollectScrap {
             player_id,
             engineer_ids: engineers(rng),
-            scrap_id: if rng.next_f32() < 0.5 { pick(rng, &w.scrap.ids).unwrap_or(0) } else { 0 },
+            scrap_id: if rng.next_f32() < 0.5 {
+                pick(rng, &w.scrap.ids).unwrap_or(0)
+            } else {
+                0
+            },
             x,
             z,
             radius: rng.range_f32(4.0, 40.0),
@@ -427,7 +499,11 @@ fn random_command(w: &World, rng: &mut Rng, player_id: u8) -> PlayerCommand {
         12 => PlayerCommand::HelipadReload {
             player_id,
             heli_ids: some_units(rng, Some(UnitKind::Helicopter), 0.7),
-            helipad_id: if rng.next_f32() < 0.5 { own_building(rng) } else { 0 },
+            helipad_id: if rng.next_f32() < 0.5 {
+                own_building(rng)
+            } else {
+                0
+            },
             shift_queue,
         },
         13 => PlayerCommand::QueueUnit {
@@ -440,7 +516,12 @@ fn random_command(w: &World, rng: &mut Rng, player_id: u8) -> PlayerCommand {
             building_id: own_building(rng),
             slot: rng.next_u32() as usize % 3,
         },
-        15 => PlayerCommand::SetRally { player_id, building_id: own_building(rng), x, z },
+        15 => PlayerCommand::SetRally {
+            player_id,
+            building_id: own_building(rng),
+            x,
+            z,
+        },
         16 => PlayerCommand::HoldFire {
             player_id,
             unit_ids: some_units(rng, None, 0.2),
@@ -449,19 +530,27 @@ fn random_command(w: &World, rng: &mut Rng, player_id: u8) -> PlayerCommand {
         17 => PlayerCommand::RepairUnit {
             player_id,
             engineer_ids: engineers(rng),
-            unit_id: pick(rng, &units_where(&|i| {
-                w.units.owner[i] == actor && w.units.hp[i] < w.units.max_hp[i]
-            }))
+            unit_id: pick(
+                rng,
+                &units_where(&|i| w.units.owner[i] == actor && w.units.hp[i] < w.units.max_hp[i]),
+            )
             .unwrap_or(0),
             shift_queue,
         },
         18 => PlayerCommand::RepairAtBuilding {
             player_id,
             unit_ids: some_units(rng, None, 0.4),
-            building_id: if rng.next_f32() < 0.5 { own_building(rng) } else { 0 },
+            building_id: if rng.next_f32() < 0.5 {
+                own_building(rng)
+            } else {
+                0
+            },
             shift_queue,
         },
-        19 => PlayerCommand::EjectDocked { player_id, building_id: own_building(rng) },
+        19 => PlayerCommand::EjectDocked {
+            player_id,
+            building_id: own_building(rng),
+        },
         20 => PlayerCommand::ArtilleryCall { player_id, x, z },
         21 => PlayerCommand::SmokeCall { player_id, x, z },
         _ => PlayerCommand::MapPing {
@@ -484,7 +573,11 @@ fn run_random_match(seed: u64, players: u8, teams: u8) -> String {
             w.apply_player_command(cmd);
         }
     });
-    assert_eq!(issued.len(), COMMAND_COUNT, "some commands were never issued: {issued:?}");
+    assert_eq!(
+        issued.len(),
+        COMMAND_COUNT,
+        "some commands were never issued: {issued:?}"
+    );
     writeln!(log, "{issued:?}").unwrap();
     log
 }
@@ -494,8 +587,14 @@ fn run_random_match(seed: u64, players: u8, teams: u8) -> String {
 fn golden_random_orders() {
     check_cases(vec![
         ("orders_2p".into(), Box::new(|| run_random_match(11, 2, 2))),
-        ("orders_4p_2t".into(), Box::new(|| run_random_match(12, 4, 2))),
-        ("orders_4p_4t".into(), Box::new(|| run_random_match(13, 4, 4))),
+        (
+            "orders_4p_2t".into(),
+            Box::new(|| run_random_match(12, 4, 2)),
+        ),
+        (
+            "orders_4p_4t".into(),
+            Box::new(|| run_random_match(13, 4, 4)),
+        ),
     ]);
 }
 
@@ -537,7 +636,11 @@ fn golden_browser_commands() {
                 cmd_type,
                 player_id: 0,
                 team_id: 0,
-                flags: if cmd_type == CommandType::SelectBox { 0 } else { (rng.next_u32() & 0xF) as u16 },
+                flags: if cmd_type == CommandType::SelectBox {
+                    0
+                } else {
+                    (rng.next_u32() & 0xF) as u16
+                },
                 target_entity_id: target,
                 param0: own_kind,
                 arg0: x,

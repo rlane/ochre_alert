@@ -302,12 +302,16 @@ impl EvalSummary {
 
     pub fn print_detailed_report(&self, dump_losses: usize) {
         let n = self.reports.len().max(1) as f32;
-        println!("================================================================================");
+        println!(
+            "================================================================================"
+        );
         println!(
             "SELF-PLAY EVAL: {} (A)  vs  {} (B)  | mode={} suite={} games={}",
             self.name_a, self.name_b, self.mode, self.suite, self.games
         );
-        println!("--------------------------------------------------------------------------------");
+        println!(
+            "--------------------------------------------------------------------------------"
+        );
         println!(
             "RESULT: A Wins={} | B Wins={} | Timeouts={} (Edge A={} / B={})",
             self.wins_a, self.wins_b, self.timeouts, self.timeout_edge_a, self.timeout_edge_b
@@ -386,24 +390,47 @@ impl EvalSummary {
             ss_sum += r.scrap_spawned as f32;
         }
 
-        println!("--------------------------------------------------------------------------------");
+        println!(
+            "--------------------------------------------------------------------------------"
+        );
         println!("TELEMETRY (per-match avg)       |      Side A       |      Side B");
-        println!("  Credit Float (avg unspent)    | {:10.0} cr     | {:10.0} cr", flt_a, flt_b);
-        println!("  Prod Idle Ratio               | {:10.1}%       | {:10.1}%", idl_a, idl_b);
-        println!("  1st Barracks / Factory / Heli | {} / {} / {} | {} / {} / {}", brk_a, fac_a, hel_a, brk_b, fac_b, hel_b);
-        println!("  Scrap Collected               | {:10.0} cr     | {:10.0} cr", scr_a, scr_b);
+        println!(
+            "  Credit Float (avg unspent)    | {:10.0} cr     | {:10.0} cr",
+            flt_a, flt_b
+        );
+        println!(
+            "  Prod Idle Ratio               | {:10.1}%       | {:10.1}%",
+            idl_a, idl_b
+        );
+        println!(
+            "  1st Barracks / Factory / Heli | {} / {} / {} | {} / {} / {}",
+            brk_a, fac_a, hel_a, brk_b, fac_b, hel_b
+        );
+        println!(
+            "  Scrap Collected               | {:10.0} cr     | {:10.0} cr",
+            scr_a, scr_b
+        );
         println!(
             "  Oil Derricks (Cap/Held/Bonus) | {:3.1}/{:4.0}s/{:4.0}cr | {:3.1}/{:4.0}s/{:4.0}cr",
             dcap_a, dsec_a, dcr_a, dcap_b, dsec_b, dcr_b
         );
-        println!("  Army Credits Trained          | {:10.0} cr     | {:10.0} cr", spn_a, spn_b);
+        println!(
+            "  Army Credits Trained          | {:10.0} cr     | {:10.0} cr",
+            spn_a, spn_b
+        );
         println!(
             "  Units Trained (E/I/T/H)       | {:3.1}/{:4.1}/{:4.1}/{:3.1} | {:3.1}/{:4.1}/{:4.1}/{:3.1}",
             tr_a[0] / n, tr_a[1] / n, tr_a[2] / n, tr_a[3] / n,
             tr_b[0] / n, tr_b[1] / n, tr_b[2] / n, tr_b[3] / n,
         );
-        println!("  Units Lost                    | {:10.1}        | {:10.1}", lst_a, lst_b);
-        println!("  End Army Value / Bldg HP      | {:6.0} / {:7.0} | {:6.0} / {:7.0}", arm_a, bhp_a, arm_b, bhp_b);
+        println!(
+            "  Units Lost                    | {:10.1}        | {:10.1}",
+            lst_a, lst_b
+        );
+        println!(
+            "  End Army Value / Bldg HP      | {:6.0} / {:7.0} | {:6.0} / {:7.0}",
+            arm_a, bhp_a, arm_b, bhp_b
+        );
         println!(
             "  Global Mechanics (avg/match)  | FF={:.1} Crush={:.1} HeliReload={:.1} ScrapSpwn={:.1} ScrapDestr={:.1}",
             ff_sum / n, cr_sum / n, rl_sum / n, ss_sum / n, sd_sum / n
@@ -420,8 +447,15 @@ impl EvalSummary {
         );
 
         // Per-biome breakdown
-        println!("--------------------------------------------------------------------------------");
-        for biome in ["TemperateTown", "DesertIndustrial", "SnowyAlpine", "UrbanRiver"] {
+        println!(
+            "--------------------------------------------------------------------------------"
+        );
+        for biome in [
+            "TemperateTown",
+            "DesertIndustrial",
+            "SnowyAlpine",
+            "UrbanRiver",
+        ] {
             let sub: Vec<&MatchReport> = self.reports.iter().filter(|r| r.biome == biome).collect();
             if sub.is_empty() {
                 continue;
@@ -432,7 +466,11 @@ impl EvalSummary {
             let sc = sub.iter().map(|r| r.score_a).sum::<f32>() / sub.len() as f32;
             println!(
                 "  Biome {:16} | A_W={} B_W={} TO={} | Score A = {:5.1}%",
-                biome, wa, wb, to, sc * 100.0
+                biome,
+                wa,
+                wb,
+                to,
+                sc * 100.0
             );
         }
 
@@ -441,12 +479,17 @@ impl EvalSummary {
             let mut losses: Vec<&MatchReport> = self
                 .reports
                 .iter()
-                .filter(|r| r.side_a_won == Some(false) || (r.side_a_won.is_none() && r.score_a < 0.5))
+                .filter(|r| {
+                    r.side_a_won == Some(false) || (r.side_a_won.is_none() && r.score_a < 0.5)
+                })
                 .collect();
             losses.sort_by(|a, b| a.score_a.total_cmp(&b.score_a));
             if !losses.is_empty() {
                 println!("--------------------------------------------------------------------------------");
-                println!("WORST LOSSES / DEFICITS FOR SIDE A (up to {}):", dump_losses);
+                println!(
+                    "WORST LOSSES / DEFICITS FOR SIDE A (up to {}):",
+                    dump_losses
+                );
                 for r in losses.into_iter().take(dump_losses) {
                     println!(
                         "  Match seed={} biome={} swapped={} dur={:.0}s score_a={:.2} (A bldg_hp={:.0} arm={:.0} vs B bldg_hp={:.0} arm={:.0})",
@@ -465,6 +508,8 @@ impl EvalSummary {
                 }
             }
         }
-        println!("================================================================================");
+        println!(
+            "================================================================================"
+        );
     }
 }

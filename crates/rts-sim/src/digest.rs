@@ -48,8 +48,11 @@ impl World {
     /// motion telemetry. The effects queue is per-tick; see [`World::fx_digest`].
     pub fn state_digest(&self) -> StateDigest {
         // Hash maps iterate in random order; sort them first.
-        let last_seen: Vec<BTreeMap<_, _>> =
-            self.last_seen_civ.iter().map(|team| team.iter().collect()).collect();
+        let last_seen: Vec<BTreeMap<_, _>> = self
+            .last_seen_civ
+            .iter()
+            .map(|team| team.iter().collect())
+            .collect();
         vec![
             ("units", digest_of(&self.units)),
             ("buildings", digest_of(&self.buildings)),
@@ -76,7 +79,12 @@ impl World {
         let fx = &self.fx;
         digest_of(&(
             (&fx.shots, &fx.ballistics, &fx.impacts, &fx.unit_deaths),
-            (&fx.credit_popups, &fx.alerts, &fx.artillery_flares, &fx.building_kills),
+            (
+                &fx.credit_popups,
+                &fx.alerts,
+                &fx.artillery_flares,
+                &fx.building_kills,
+            ),
             &self.fx_map_pings,
         ))
     }

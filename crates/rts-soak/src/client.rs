@@ -501,7 +501,8 @@ pub async fn run_simulated_player_client(
                             );
                             let cmds = b.think_observation(&obs);
                             for pcmd in cmds {
-                                for cmsg in ClientMessage::from_player_command(&mut client_seq, &pcmd)
+                                for cmsg in
+                                    ClientMessage::from_player_command(&mut client_seq, &pcmd)
                                 {
                                     let frame = cmsg.encode();
                                     outcome.bandwidth.command_frames += 1;
@@ -684,7 +685,8 @@ pub async fn run_spectator_client(
             }
             ServerMessage::MatchEnded { .. } => break,
             ServerMessage::Error { code, message } => {
-                out.errors.push(format!("spectator server error {code:?}: {message}"));
+                out.errors
+                    .push(format!("spectator server error {code:?}: {message}"));
                 break;
             }
             _ => {}

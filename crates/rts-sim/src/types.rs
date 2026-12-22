@@ -1013,21 +1013,52 @@ pub struct ProductionQueue {
 /// Individual order stored in a unit's shift-queue.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum UnitOrder {
-    Move { x: f32, z: f32 },
+    Move {
+        x: f32,
+        z: f32,
+    },
     /// Exact individual formation slot from `FormationMove` (never triggers crowd early-stop).
-    FormationSlot { x: f32, z: f32, facing_rad: f32 },
-    AttackEntity { target_id: u32 },
-    Fortify { enable: bool },
-    Garrison { building_id: u32 },
-    Build { kind: BuildingKind, x: f32, z: f32 },
-    RepairOrAssist { building_id: u32 },
+    FormationSlot {
+        x: f32,
+        z: f32,
+        facing_rad: f32,
+    },
+    AttackEntity {
+        target_id: u32,
+    },
+    Fortify {
+        enable: bool,
+    },
+    Garrison {
+        building_id: u32,
+    },
+    Build {
+        kind: BuildingKind,
+        x: f32,
+        z: f32,
+    },
+    RepairOrAssist {
+        building_id: u32,
+    },
     /// Engineer field-repairs a friendly damaged Tank up to 50% max HP.
-    RepairUnit { unit_id: u32 },
-    CollectScrap { scrap_id: u32 },
-    AreaCollectScrap { center_x: f32, center_z: f32, radius: f32 },
-    HelipadReload { helipad_id: u32 },
+    RepairUnit {
+        unit_id: u32,
+    },
+    CollectScrap {
+        scrap_id: u32,
+    },
+    AreaCollectScrap {
+        center_x: f32,
+        center_z: f32,
+        radius: f32,
+    },
+    HelipadReload {
+        helipad_id: u32,
+    },
     /// Tank docks inside a friendly completed Factory (or Helicopter inside Helipad) for 100% HP repair.
-    RepairAtBuilding { building_id: u32 },
+    RepairAtBuilding {
+        building_id: u32,
+    },
 }
 
 /// Validated gameplay command shared across `rts-sim`, `rts-proto`, `rts-server`, `rts-ai`, and `rts-wasm`.

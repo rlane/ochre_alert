@@ -39,11 +39,32 @@ pub fn generate_phase0_demo(seed: u64, unit_count: usize) -> World {
 fn spawn_team_bases(world: &mut World) {
     // Team 0 (SW base, players 0..3)
     let team0_buildings: &[(BuildingKind, u8, f32, f32, f32, u16)] = &[
-        (BuildingKind::Barracks, 0, 36.0, 218.0, 1.0, BLDG_FLAG_PRODUCING),
+        (
+            BuildingKind::Barracks,
+            0,
+            36.0,
+            218.0,
+            1.0,
+            BLDG_FLAG_PRODUCING,
+        ),
         (BuildingKind::Barracks, 1, 52.0, 224.0, 1.0, 0),
-        (BuildingKind::Factory, 0, 42.0, 204.0, 1.0, BLDG_FLAG_PRODUCING),
+        (
+            BuildingKind::Factory,
+            0,
+            42.0,
+            204.0,
+            1.0,
+            BLDG_FLAG_PRODUCING,
+        ),
         (BuildingKind::Factory, 2, 58.0, 212.0, 1.0, 0),
-        (BuildingKind::Helipad, 1, 28.0, 204.0, 1.0, BLDG_FLAG_RELOADING_HELI),
+        (
+            BuildingKind::Helipad,
+            1,
+            28.0,
+            204.0,
+            1.0,
+            BLDG_FLAG_RELOADING_HELI,
+        ),
         (BuildingKind::Helipad, 3, 30.0, 192.0, 1.0, 0),
         // Forward expansion Barracks (under construction)
         (BuildingKind::Barracks, 2, 82.0, 174.0, 0.72, 0),
@@ -51,11 +72,32 @@ fn spawn_team_bases(world: &mut World) {
 
     // Team 1 (NE base, players 4..7 — mirrored across center 256 - x, 256 - z)
     let team1_buildings: &[(BuildingKind, u8, f32, f32, f32, u16)] = &[
-        (BuildingKind::Barracks, 4, 220.0, 38.0, 1.0, BLDG_FLAG_PRODUCING),
+        (
+            BuildingKind::Barracks,
+            4,
+            220.0,
+            38.0,
+            1.0,
+            BLDG_FLAG_PRODUCING,
+        ),
         (BuildingKind::Barracks, 5, 204.0, 32.0, 1.0, 0),
-        (BuildingKind::Factory, 4, 214.0, 52.0, 1.0, BLDG_FLAG_PRODUCING),
+        (
+            BuildingKind::Factory,
+            4,
+            214.0,
+            52.0,
+            1.0,
+            BLDG_FLAG_PRODUCING,
+        ),
         (BuildingKind::Factory, 6, 198.0, 44.0, 1.0, 0),
-        (BuildingKind::Helipad, 5, 228.0, 52.0, 1.0, BLDG_FLAG_RELOADING_HELI),
+        (
+            BuildingKind::Helipad,
+            5,
+            228.0,
+            52.0,
+            1.0,
+            BLDG_FLAG_RELOADING_HELI,
+        ),
         (BuildingKind::Helipad, 7, 226.0, 64.0, 1.0, 0),
         // Forward expansion Barracks (under construction)
         (BuildingKind::Barracks, 6, 174.0, 82.0, 0.85, 0),
@@ -83,7 +125,12 @@ fn spawn_civilian_towns(world: &mut World) {
     let civs: Vec<(BuildingKind, f32, f32)> = world
         .map_metadata
         .as_ref()
-        .map(|m| m.civilian_buildings.iter().map(|c| (c.kind, c.x, c.z)).collect())
+        .map(|m| {
+            m.civilian_buildings
+                .iter()
+                .map(|c| (c.kind, c.x, c.z))
+                .collect()
+        })
         .unwrap_or_default();
 
     for (kind, px, pz) in civs {
@@ -119,9 +166,10 @@ fn spawn_battlefield_scrap(world: &mut World, rng: &mut Rng) {
             let dist = rng.range_f32(2.0, radius);
             let raw_x = cx + angle.cos() * dist;
             let raw_z = cz + angle.sin() * dist;
-            let (px, pz) = world
-                .terrain
-                .find_nearest_passable(UnitKind::Infantry, raw_x, raw_z, 10);
+            let (px, pz) =
+                world
+                    .terrain
+                    .find_nearest_passable(UnitKind::Infantry, raw_x, raw_z, 10);
             let py = world.terrain.sample_height(px, pz);
             let rot = rng.range_f32(0.0, TAU);
             let src_kind = kinds[(z_idx + n) % kinds.len()];
@@ -251,18 +299,8 @@ fn pick_initial_target(
     rng: &mut Rng,
 ) -> (f32, f32) {
     let waypoints: &[(f32, f32)] = match (team, kind) {
-        (0, UnitKind::Engineer) => &[
-            (58.0, 206.0),
-            (84.0, 174.0),
-            (108.0, 148.0),
-            (46.0, 212.0),
-        ],
-        (1, UnitKind::Engineer) => &[
-            (198.0, 50.0),
-            (172.0, 82.0),
-            (148.0, 108.0),
-            (210.0, 44.0),
-        ],
+        (0, UnitKind::Engineer) => &[(58.0, 206.0), (84.0, 174.0), (108.0, 148.0), (46.0, 212.0)],
+        (1, UnitKind::Engineer) => &[(198.0, 50.0), (172.0, 82.0), (148.0, 108.0), (210.0, 44.0)],
         (0, _) => &[
             (126.0, 130.0),
             (78.0, 78.0),

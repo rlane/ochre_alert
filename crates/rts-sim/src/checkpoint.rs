@@ -98,13 +98,13 @@ impl World {
 
         let raw = serde_json::to_vec(&cp)
             .map_err(|e| format!("failed to serialize WorldCheckpoint JSON: {e}"))?;
-        let uncompressed_len = u32::try_from(raw.len())
-            .map_err(|_| "checkpoint exceeds 4 GiB limit".to_string())?;
+        let uncompressed_len =
+            u32::try_from(raw.len()).map_err(|_| "checkpoint exceeds 4 GiB limit".to_string())?;
 
         #[cfg(not(target_arch = "wasm32"))]
         let (codec, payload) = {
-            let compressed = zstd::bulk::compress(&raw, 3)
-                .map_err(|e| format!("zstd compress failed: {e}"))?;
+            let compressed =
+                zstd::bulk::compress(&raw, 3).map_err(|e| format!("zstd compress failed: {e}"))?;
             (CODEC_ZSTD, compressed)
         };
 

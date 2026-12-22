@@ -29,7 +29,8 @@ impl ClientLinkProfile {
     /// Generates a realistic heterogeneous RTT profile (30 ms .. 240 ms RTT)
     /// across up to 32 concurrent players.
     pub fn heterogeneous(client_idx: usize, seed: u64) -> Self {
-        let mut rng = Rng::new(seed ^ ((client_idx as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+        let mut rng =
+            Rng::new(seed ^ ((client_idx as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
         // Spread clients across regional tiers: LAN/near (30-60ms), regional (70-140ms),
         // cross-continent (150-240ms).
         let rtt_ms: u64 = match client_idx % 4 {
@@ -212,7 +213,10 @@ mod tests {
             let rtt = p.base_up_ms + p.base_down_ms;
             min_rtt = min_rtt.min(rtt);
             max_rtt = max_rtt.max(rtt);
-            assert!((25..=250).contains(&rtt), "unexpected rtt {rtt} for client {i}");
+            assert!(
+                (25..=250).contains(&rtt),
+                "unexpected rtt {rtt} for client {i}"
+            );
         }
         assert!(min_rtt <= 65, "expected low-RTT clients, min={min_rtt}");
         assert!(max_rtt >= 175, "expected high-RTT clients, max={max_rtt}");

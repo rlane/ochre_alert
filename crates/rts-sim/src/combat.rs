@@ -47,9 +47,9 @@ pub fn is_friendly_building(
     }
     if buildings.team[bi] == NEUTRAL_ID && !buildings.garrison_units[bi].is_empty() {
         return buildings.garrison_units[bi].iter().any(|&uid| {
-            units
-                .index_of(uid)
-                .is_some_and(|ui| (units.flags[ui] & UNIT_FLAG_ALIVE) != 0 && units.team[ui] == team)
+            units.index_of(uid).is_some_and(|ui| {
+                (units.flags[ui] & UNIT_FLAG_ALIVE) != 0 && units.team[ui] == team
+            })
         });
     }
     false
@@ -271,7 +271,12 @@ pub fn acquire_and_plan_fire_detailed(
         || is_garrisoned
         || (!is_moving && stationary_sec >= INF_BAZOOKA_UNFORTIFIED_WAIT_SEC - 1e-3);
     let rockets = units.rocket_count[i];
-    let supp = units.suppression.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+    let supp = units
+        .suppression
+        .get(i)
+        .copied()
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
     let supp_spread_mult = 1.0 + SUPPRESSION_SPREAD_INCREASE_MAX * supp;
 
     let max_range = match kind {
@@ -333,7 +338,9 @@ pub fn acquire_and_plan_fire_detailed(
             return;
         }
         let heli_use_rockets = rockets > 0 && (is_air || is_armor_or_bldg || is_explicit);
-        if kind == UnitKind::Helicopter && !heli_use_rockets && d_sq > HELI_GUN_RANGE * HELI_GUN_RANGE
+        if kind == UnitKind::Helicopter
+            && !heli_use_rockets
+            && d_sq > HELI_GUN_RANGE * HELI_GUN_RANGE
         {
             return;
         }
@@ -341,7 +348,10 @@ pub fn acquire_and_plan_fire_detailed(
         if inf_use_bazooka && (!can_use_bazooka || d_sq > INF_BAZOOKA_RANGE * INF_BAZOOKA_RANGE) {
             return;
         }
-        if kind == UnitKind::Infantry && !inf_use_bazooka && d_sq > INF_RIFLE_RANGE * INF_RIFLE_RANGE {
+        if kind == UnitKind::Infantry
+            && !inf_use_bazooka
+            && d_sq > INF_RIFLE_RANGE * INF_RIFLE_RANGE
+        {
             return;
         }
         let score = d_sq / prio;
@@ -525,8 +535,7 @@ pub fn acquire_and_plan_fire_detailed(
                 );
             }
         } else if let Some(bi) = buildings.index_of(forced_target_id) {
-            let bkind =
-                BuildingKind::from_u8(buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
+            let bkind = BuildingKind::from_u8(buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
             if !bkind.is_indestructible()
                 && (buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
                 && buildings.team[bi] != my_team
@@ -617,8 +626,7 @@ pub fn acquire_and_plan_fire_detailed(
             if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
                 return;
             }
-            let bkind =
-                BuildingKind::from_u8(buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
+            let bkind = BuildingKind::from_u8(buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
             if bkind.is_indestructible() {
                 return;
             }
@@ -747,17 +755,28 @@ pub fn acquire_and_plan_fire_detailed(
                     let (lead_aim, lead_dist, ft) = compute_ballistic_lead(
                         mx, mz, tx, tz, tvx, tvz, eff_dist, air_speed, 10.0, 0.08, 1.6,
                     );
-                    let sp = spread_angle(lead_dist, INF_BAZOOKA_RANGE, 0.015, 0.055, 1.5, false, 0.0)
-                        * if is_fortified { 0.75 } else { 1.0 }
-                        * supp_spread_mult;
-                    (air_speed, lead_aim + det_signed(my_id, tick) * sp, ft, ft + 0.45)
+                    let sp =
+                        spread_angle(lead_dist, INF_BAZOOKA_RANGE, 0.015, 0.055, 1.5, false, 0.0)
+                            * if is_fortified { 0.75 } else { 1.0 }
+                            * supp_spread_mult;
+                    (
+                        air_speed,
+                        lead_aim + det_signed(my_id, tick) * sp,
+                        ft,
+                        ft + 0.45,
+                    )
                 } else {
                     let gnd_speed = 26.0;
                     let sp = spread_angle(dist, INF_BAZOOKA_RANGE, 0.025, 0.09, 1.5, false, 0.0)
                         * if is_fortified { 0.75 } else { 1.0 }
                         * supp_spread_mult;
                     let ft = (eff_dist / gnd_speed).clamp(0.08, 1.8);
-                    (gnd_speed, base_muzzle_yaw + det_signed(my_id, tick) * sp, ft, ft + 0.45)
+                    (
+                        gnd_speed,
+                        base_muzzle_yaw + det_signed(my_id, tick) * sp,
+                        ft,
+                        ft + 0.45,
+                    )
                 };
                 let vy = (ty - my) / flight_t;
                 let action = FireAction::SpawnOrdnance {
@@ -834,8 +853,15 @@ pub fn acquire_and_plan_fire_detailed(
                     lof_blocked: false,
                 });
             }
-            let sp = spread_angle(lead_dist, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, is_moving, 0.09)
-                * supp_spread_mult;
+            let sp = spread_angle(
+                lead_dist,
+                TANK_CANNON_RANGE,
+                0.015,
+                0.10,
+                1.8,
+                is_moving,
+                0.09,
+            ) * supp_spread_mult;
             let yaw = lead_aim + det_signed(my_id, tick) * sp;
             let muzzle_offset = 1.2_f32;
             let mx = px + yaw.cos() * muzzle_offset;
@@ -893,7 +919,8 @@ pub fn acquire_and_plan_fire_detailed(
             // Exact discrete semi-implicit Euler vertical launch velocity matching
             // `step_ordnance_and_splash` (`vel_y -= g * dt; pos_y += vel_y * dt`):
             // after time T = N*dt, y(T) = y0 + vy*T - 0.5*g*T*(T + dt).
-            let vy = (aim_ty - muzzle_y) / eff_flight_t + 0.5 * gravity * (eff_flight_t + SIM_TICK_DT);
+            let vy =
+                (aim_ty - muzzle_y) / eff_flight_t + 0.5 * gravity * (eff_flight_t + SIM_TICK_DT);
             let max_age_sec = if target_armor {
                 eff_flight_t + 0.30
             } else {
@@ -930,7 +957,19 @@ pub fn acquire_and_plan_fire_detailed(
             // 1st-order ballistic velocity lead for air-to-air rockets (clamped to 10 tiles)
             let rocket_speed = 34.0;
             let (eff_aim, rocket_dist, rocket_flight_t) = if target_air {
-                compute_ballistic_lead(px, pz, tx, tz, tvx, tvz, dist, rocket_speed, 10.0, 0.08, 1.0)
+                compute_ballistic_lead(
+                    px,
+                    pz,
+                    tx,
+                    tz,
+                    tvx,
+                    tvz,
+                    dist,
+                    rocket_speed,
+                    10.0,
+                    0.08,
+                    1.0,
+                )
             } else {
                 (aim_angle, dist, (dist / rocket_speed).clamp(0.08, 1.0))
             };
@@ -1053,7 +1092,11 @@ fn is_shot_safe_from_friendly_fire(
     let ux = (tx - px) / dist.max(0.01);
     let uz = (tz - pz) / dist.max(0.01);
     if splash_radius > 0.01 {
-        let near_pull = if !target_air && dist > 3.5 { 1.65_f32 } else { 0.0 };
+        let near_pull = if !target_air && dist > 3.5 {
+            1.65_f32
+        } else {
+            0.0
+        };
         let near_x = tx - ux * near_pull;
         let near_z = tz - uz * near_pull;
         let query_r = splash_radius + near_pull + 1.8;
@@ -1172,35 +1215,36 @@ fn is_shot_safe_from_friendly_fire(
                 pz.min(tz) - b_pad,
                 pz.max(tz) + b_pad,
                 |bi| {
-                if !safe
-                    || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
-                    || buildings.ids[bi] == shooter_garrison_bid
-                    || !is_friendly_building(buildings, units, bi, my_team)
-                {
-                    return;
-                }
-                let rx = buildings.pos_x[bi] - px;
-                let rz = buildings.pos_z[bi] - pz;
-                let t = (rx * ux + rz * uz).clamp(0.4, dist);
-                let spread_pad = (t * spread * 0.80).clamp(0.0, 1.5);
-                let pad = 0.45 + spread_pad;
-                let hx = (buildings.footprint_x[bi] as f32) * 0.5 + pad;
-                let hz = (buildings.footprint_z[bi] as f32) * 0.5 + pad;
-                if seg_aabb_hit_2d(
-                    seg_ox,
-                    seg_oz,
-                    ux * seg_len,
-                    uz * seg_len,
-                    buildings.pos_x[bi] - hx,
-                    buildings.pos_x[bi] + hx,
-                    buildings.pos_z[bi] - hz,
-                    buildings.pos_z[bi] + hz,
-                )
-                .is_some()
-                {
-                    safe = false;
-                }
-            });
+                    if !safe
+                        || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+                        || buildings.ids[bi] == shooter_garrison_bid
+                        || !is_friendly_building(buildings, units, bi, my_team)
+                    {
+                        return;
+                    }
+                    let rx = buildings.pos_x[bi] - px;
+                    let rz = buildings.pos_z[bi] - pz;
+                    let t = (rx * ux + rz * uz).clamp(0.4, dist);
+                    let spread_pad = (t * spread * 0.80).clamp(0.0, 1.5);
+                    let pad = 0.45 + spread_pad;
+                    let hx = (buildings.footprint_x[bi] as f32) * 0.5 + pad;
+                    let hz = (buildings.footprint_z[bi] as f32) * 0.5 + pad;
+                    if seg_aabb_hit_2d(
+                        seg_ox,
+                        seg_oz,
+                        ux * seg_len,
+                        uz * seg_len,
+                        buildings.pos_x[bi] - hx,
+                        buildings.pos_x[bi] + hx,
+                        buildings.pos_z[bi] - hz,
+                        buildings.pos_z[bi] + hz,
+                    )
+                    .is_some()
+                    {
+                        safe = false;
+                    }
+                },
+            );
         }
     } else if !shooter_air && target_air {
         // Ground-to-air: ray climbs quickly above ground allies; reject only close muzzle blockers
@@ -1323,19 +1367,8 @@ pub fn execute_fire_actions(
                 }
 
                 let final_end = resolve_swept_ray_hit(
-                    shooter_id,
-                    team,
-                    owner,
-                    origin,
-                    end,
-                    damage,
-                    hits_air,
-                    units,
-                    buildings,
-                    terrain,
-                    spatial,
-                    fx,
-                    counters,
+                    shooter_id, team, owner, origin, end, damage, hits_air, units, buildings,
+                    terrain, spatial, fx, counters,
                 );
                 fx.shots.push(ShotFxEvent {
                     origin,
@@ -1459,28 +1492,29 @@ fn resolve_swept_ray_hit(
             min_rz - 3.5,
             max_rz + 3.5,
             |bi| {
-            if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
-                return;
-            }
-            let hx = (buildings.footprint_x[bi] as f32) * 0.5;
-            let hz = (buildings.footprint_z[bi] as f32) * 0.5;
-            if let Some(t) = seg_aabb_hit_2d(
-                origin[0],
-                origin[2],
-                dx,
-                dz,
-                buildings.pos_x[bi] - hx,
-                buildings.pos_x[bi] + hx,
-                buildings.pos_z[bi] - hz,
-                buildings.pos_z[bi] + hz,
-            ) {
-                if t > 0.02 && t < best_t {
-                    best_t = t;
-                    hit_bldg = Some(bi);
-                    hit_unit = None;
+                if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+                    return;
                 }
-            }
-        });
+                let hx = (buildings.footprint_x[bi] as f32) * 0.5;
+                let hz = (buildings.footprint_z[bi] as f32) * 0.5;
+                if let Some(t) = seg_aabb_hit_2d(
+                    origin[0],
+                    origin[2],
+                    dx,
+                    dz,
+                    buildings.pos_x[bi] - hx,
+                    buildings.pos_x[bi] + hx,
+                    buildings.pos_z[bi] - hz,
+                    buildings.pos_z[bi] + hz,
+                ) {
+                    if t > 0.02 && t < best_t {
+                        best_t = t;
+                        hit_bldg = Some(bi);
+                        hit_unit = None;
+                    }
+                }
+            },
+        );
     }
 
     // 3. Unit hit check (checks BOTH friendly and enemy -> full friendly fire!)
@@ -1490,7 +1524,15 @@ fn resolve_swept_ray_hit(
         }
         let uk = UnitKind::from_u8(units.kind[ui]).unwrap_or(UnitKind::Infantry);
         let r = uk.radius() + 0.35;
-        if let Some(t) = ray_circle_2d(origin[0], origin[2], dx, dz, units.pos_x[ui], units.pos_z[ui], r) {
+        if let Some(t) = ray_circle_2d(
+            origin[0],
+            origin[2],
+            dx,
+            dz,
+            units.pos_x[ui],
+            units.pos_z[ui],
+            r,
+        ) {
             if t > 0.02 && t < best_t {
                 best_t = t;
                 hit_unit = Some(ui);
@@ -1536,7 +1578,11 @@ fn resolve_swept_ray_hit(
                 counters.friendly_fire_hits += 1;
             } else if buildings.team[bi] != NEUTRAL_ID {
                 fx.alerts.push(TacticalAlertEvent {
-                    pos: [buildings.pos_x[bi], buildings.pos_y[bi], buildings.pos_z[bi]],
+                    pos: [
+                        buildings.pos_x[bi],
+                        buildings.pos_y[bi],
+                        buildings.pos_z[bi],
+                    ],
                     alert_kind: ALERT_KIND_BUILDING_UNDER_ATTACK,
                     team: buildings.team[bi],
                     player_id: buildings.owner[bi],
@@ -1624,8 +1670,7 @@ pub fn step_ordnance_and_splash(
         {
             let steps = (seg_horiz_len / 0.35).ceil().clamp(1.0, 20.0) as u32;
             let mut prev_t = 0.0_f32;
-            let mut prev_gy =
-                terrain.sample_height(px0.clamp(0.0, max_x), pz0.clamp(0.0, max_z));
+            let mut prev_gy = terrain.sample_height(px0.clamp(0.0, max_x), pz0.clamp(0.0, max_z));
             let mut prev_clear = py0 - prev_gy;
             for s in 1..=steps {
                 let st = (s as f32) / (steps as f32);
@@ -1764,10 +1809,8 @@ pub fn step_ordnance_and_splash(
         } else {
             // Artillery shells descend steeply from y = +62 tiles: skip high-altitude 2D ground
             // collision so they never detonate mid-air above units/buildings on their approach!
-            let low_enough_unit =
-                pkind != ProjectileKind::ArtilleryShell || py1 <= ground_y + 2.0;
-            let low_enough_bldg =
-                pkind != ProjectileKind::ArtilleryShell || py1 <= ground_y + 3.0;
+            let low_enough_unit = pkind != ProjectileKind::ArtilleryShell || py1 <= ground_y + 2.0;
+            let low_enough_bldg = pkind != ProjectileKind::ArtilleryShell || py1 <= ground_y + 3.0;
             if low_enough_unit {
                 spatial.for_each_ground_unit(mid_x, mid_z, seg_r, |ui| {
                     if units.ids[ui] == source_id || (units.flags[ui] & UNIT_FLAG_ALIVE) == 0 {
@@ -1775,15 +1818,23 @@ pub fn step_ordnance_and_splash(
                     }
                     let uk = UnitKind::from_u8(units.kind[ui]).unwrap_or(UnitKind::Infantry);
                     // Tank & Artillery shells skip direct body collision with Infantry & Engineers mid-flight
-                    if matches!(pkind, ProjectileKind::TankShell | ProjectileKind::ArtilleryShell)
-                        && matches!(uk, UnitKind::Infantry | UnitKind::Engineer)
+                    if matches!(
+                        pkind,
+                        ProjectileKind::TankShell | ProjectileKind::ArtilleryShell
+                    ) && matches!(uk, UnitKind::Infantry | UnitKind::Engineer)
                     {
                         return;
                     }
                     let r = uk.radius() + 0.45;
-                    if let Some(t) =
-                        ray_circle_2d(px0, pz0, seg_dx, seg_dz, units.pos_x[ui], units.pos_z[ui], r)
-                    {
+                    if let Some(t) = ray_circle_2d(
+                        px0,
+                        pz0,
+                        seg_dx,
+                        seg_dz,
+                        units.pos_x[ui],
+                        units.pos_z[ui],
+                        r,
+                    ) {
                         if hit_t.is_none_or(|cur| t < cur) {
                             hit_t = Some(t);
                             hit_unit_idx = Some(ui);
@@ -1854,8 +1905,9 @@ pub fn step_ordnance_and_splash(
                             1.0
                         } else {
                             let ur = UnitKind::from_u8(units.kind[ui]).map_or(0.5, |k| k.radius());
-                            let d = (((units.pos_x[ui] - ix).powi(2) + (units.pos_z[ui] - iz).powi(2))
-                                .sqrt()
+                            let d = (((units.pos_x[ui] - ix).powi(2)
+                                + (units.pos_z[ui] - iz).powi(2))
+                            .sqrt()
                                 - ur)
                                 .max(0.0);
                             if d > splash {
@@ -1893,8 +1945,9 @@ pub fn step_ordnance_and_splash(
                             1.0
                         } else {
                             let ur = UnitKind::from_u8(units.kind[ui]).map_or(0.5, |k| k.radius());
-                            let d = (((units.pos_x[ui] - ix).powi(2) + (units.pos_z[ui] - iz).powi(2))
-                                .sqrt()
+                            let d = (((units.pos_x[ui] - ix).powi(2)
+                                + (units.pos_z[ui] - iz).powi(2))
+                            .sqrt()
                                 - ur)
                                 .max(0.0);
                             if d > splash {
@@ -1944,9 +1997,12 @@ pub fn step_ordnance_and_splash(
                         let falloff = if hit_bldg_idx == Some(bi) {
                             1.0
                         } else {
-                            let br = (buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32) * 0.45;
-                            let d = (((buildings.pos_x[bi] - ix).powi(2) + (buildings.pos_z[bi] - iz).powi(2))
-                                .sqrt()
+                            let br = (buildings.footprint_x[bi].max(buildings.footprint_z[bi])
+                                as f32)
+                                * 0.45;
+                            let d = (((buildings.pos_x[bi] - ix).powi(2)
+                                + (buildings.pos_z[bi] - iz).powi(2))
+                            .sqrt()
                                 - br)
                                 .max(0.0);
                             if d > splash {
@@ -1962,7 +2018,11 @@ pub fn step_ordnance_and_splash(
                             counters.friendly_fire_hits += 1;
                         } else if buildings.team[bi] != NEUTRAL_ID {
                             fx.alerts.push(TacticalAlertEvent {
-                                pos: [buildings.pos_x[bi], buildings.pos_y[bi], buildings.pos_z[bi]],
+                                pos: [
+                                    buildings.pos_x[bi],
+                                    buildings.pos_y[bi],
+                                    buildings.pos_z[bi],
+                                ],
                                 alert_kind: ALERT_KIND_BUILDING_UNDER_ATTACK,
                                 team: buildings.team[bi],
                                 player_id: buildings.owner[bi],
@@ -1982,7 +2042,9 @@ pub fn step_ordnance_and_splash(
                             if (scrap.flags[si] & SCRAP_FLAG_ACTIVE) == 0 {
                                 return;
                             }
-                            let d = ((scrap.pos_x[si] - ix).powi(2) + (scrap.pos_z[si] - iz).powi(2)).sqrt();
+                            let d = ((scrap.pos_x[si] - ix).powi(2)
+                                + (scrap.pos_z[si] - iz).powi(2))
+                            .sqrt();
                             if d <= splash * 0.85 {
                                 scrap.flags[si] &= !SCRAP_FLAG_ACTIVE;
                                 counters.scrap_destroyed += 1;
@@ -1995,15 +2057,15 @@ pub fn step_ordnance_and_splash(
                     ProjectileKind::ArtilleryShell => {
                         (ARTILLERY_SUPPRESSION_AMOUNT, ARTILLERY_SUPPRESSION_RADIUS)
                     }
-                    ProjectileKind::TankShell => (SUPPRESSION_TANK_SHELL_AMOUNT, SUPPRESSION_RADIUS),
+                    ProjectileKind::TankShell => {
+                        (SUPPRESSION_TANK_SHELL_AMOUNT, SUPPRESSION_RADIUS)
+                    }
                     ProjectileKind::Bazooka | ProjectileKind::HeliRocket => {
                         (SUPPRESSION_ROCKET_AMOUNT, SUPPRESSION_RADIUS)
                     }
                     ProjectileKind::RifleTracer
                     | ProjectileKind::HeliGunTracer
-                    | ProjectileKind::SmokeShell => {
-                        (SUPPRESSION_BULLET_AMOUNT, SUPPRESSION_RADIUS)
-                    }
+                    | ProjectileKind::SmokeShell => (SUPPRESSION_BULLET_AMOUNT, SUPPRESSION_RADIUS),
                 };
                 apply_suppression_point(
                     ix,
@@ -2042,9 +2104,7 @@ pub fn step_ordnance_and_splash(
                     }
                     ProjectileKind::RifleTracer
                     | ProjectileKind::HeliGunTracer
-                    | ProjectileKind::SmokeShell => {
-                        SUPPRESSION_BULLET_AMOUNT
-                    }
+                    | ProjectileKind::SmokeShell => SUPPRESSION_BULLET_AMOUNT,
                 };
                 apply_suppression_segment(
                     px0,
@@ -2146,7 +2206,8 @@ fn apply_suppression_segment(
             if units.team[ui] == shooter_team {
                 return;
             }
-            let d_sq = point_to_segment_dist_sq_2d(units.pos_x[ui], units.pos_z[ui], ax, az, bx, bz);
+            let d_sq =
+                point_to_segment_dist_sq_2d(units.pos_x[ui], units.pos_z[ui], ax, az, bx, bz);
             if d_sq <= r_sq {
                 apply_suppression_pulse(
                     units,
@@ -2163,7 +2224,8 @@ fn apply_suppression_segment(
             if units.team[ui] == shooter_team {
                 return;
             }
-            let d_sq = point_to_segment_dist_sq_2d(units.pos_x[ui], units.pos_z[ui], ax, az, bx, bz);
+            let d_sq =
+                point_to_segment_dist_sq_2d(units.pos_x[ui], units.pos_z[ui], ax, az, bx, bz);
             if d_sq <= r_sq {
                 apply_suppression_pulse(
                     units,
@@ -2175,44 +2237,38 @@ fn apply_suppression_segment(
                 );
             }
         });
-        spatial.for_each_building_aabb(
-            min_x - 2.5,
-            max_x + 2.5,
-            min_z - 2.5,
-            max_z + 2.5,
-            |bi| {
-                if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
-                    || buildings.garrison_units[bi].is_empty()
-                {
-                    return;
-                }
-                let br = (buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32) * 0.45;
-                let max_d = SUPPRESSION_RADIUS + br;
-                let d_sq = point_to_segment_dist_sq_2d(
-                    buildings.pos_x[bi],
-                    buildings.pos_z[bi],
-                    ax,
-                    az,
-                    bx,
-                    bz,
-                );
-                if d_sq <= max_d * max_d {
-                    let d = (d_sq.sqrt() - br).max(0.0);
-                    for &uid in &buildings.garrison_units[bi] {
-                        if let Some(ui) = units.index_of(uid) {
-                            apply_suppression_pulse(
-                                units,
-                                ui,
-                                shooter_team,
-                                base_amount,
-                                d,
-                                SUPPRESSION_RADIUS,
-                            );
-                        }
+        spatial.for_each_building_aabb(min_x - 2.5, max_x + 2.5, min_z - 2.5, max_z + 2.5, |bi| {
+            if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+                || buildings.garrison_units[bi].is_empty()
+            {
+                return;
+            }
+            let br = (buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32) * 0.45;
+            let max_d = SUPPRESSION_RADIUS + br;
+            let d_sq = point_to_segment_dist_sq_2d(
+                buildings.pos_x[bi],
+                buildings.pos_z[bi],
+                ax,
+                az,
+                bx,
+                bz,
+            );
+            if d_sq <= max_d * max_d {
+                let d = (d_sq.sqrt() - br).max(0.0);
+                for &uid in &buildings.garrison_units[bi] {
+                    if let Some(ui) = units.index_of(uid) {
+                        apply_suppression_pulse(
+                            units,
+                            ui,
+                            shooter_team,
+                            base_amount,
+                            d,
+                            SUPPRESSION_RADIUS,
+                        );
                     }
                 }
-            },
-        );
+            }
+        });
     }
 }
 
@@ -2715,7 +2771,8 @@ pub fn cleanup_destroyed_entities(
                     units.garrison_building_id[ui] = 0;
                     units.flags[ui] &= !(UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH);
                     // Surviving garrisoned Infantry ejected at low HP (25% max HP)
-                    let eject_hp = (units.max_hp[ui] * crate::types::COLLAPSE_EJECT_HP_RATIO).max(10.0);
+                    let eject_hp =
+                        (units.max_hp[ui] * crate::types::COLLAPSE_EJECT_HP_RATIO).max(10.0);
                     units.hp[ui] = units.hp[ui].min(eject_hp);
                     units.time_since_damaged[ui] = 0.0;
                     units.flags[ui] &= !UNIT_FLAG_HOLD_FIRE;

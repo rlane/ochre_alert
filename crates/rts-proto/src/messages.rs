@@ -820,10 +820,26 @@ impl BuildingDelta {
     pub fn decode(r: &mut WireReader<'_>) -> Result<Self, ProtoError> {
         let entity_id = r.read_u32()?;
         let m = r.read_u8()?;
-        let hp = if (m & BLDG_DIRTY_HP) != 0 { r.read_u16()? } else { 0 };
-        let build_progress = if (m & BLDG_DIRTY_PROGRESS) != 0 { r.read_u8()? } else { 0 };
-        let garrison_count = if (m & BLDG_DIRTY_GARRISON) != 0 { r.read_u8()? } else { 0 };
-        let flags = if (m & BLDG_DIRTY_FLAGS) != 0 { r.read_u16()? } else { 0 };
+        let hp = if (m & BLDG_DIRTY_HP) != 0 {
+            r.read_u16()?
+        } else {
+            0
+        };
+        let build_progress = if (m & BLDG_DIRTY_PROGRESS) != 0 {
+            r.read_u8()?
+        } else {
+            0
+        };
+        let garrison_count = if (m & BLDG_DIRTY_GARRISON) != 0 {
+            r.read_u8()?
+        } else {
+            0
+        };
+        let flags = if (m & BLDG_DIRTY_FLAGS) != 0 {
+            r.read_u16()?
+        } else {
+            0
+        };
         let (team, owner) = if (m & BLDG_DIRTY_OWNER_TEAM) != 0 {
             (r.read_u8()?, r.read_u8()?)
         } else {

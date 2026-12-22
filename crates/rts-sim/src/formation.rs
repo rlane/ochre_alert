@@ -84,11 +84,7 @@ pub fn compute_formation_assignments(
     // where short drags (<= 4 tiles) spread 8 abreast at generous 1.35x spacing and long drags
     // (>= 22 tiles) narrow continuously down to a single-file column (1 abreast).
     // Positive `spacing` preserves explicit span-based formation layouts (used by AI bots).
-    let reversed_drag_len: Option<f32> = if spacing < 0.0 {
-        Some(-spacing)
-    } else {
-        None
-    };
+    let reversed_drag_len: Option<f32> = if spacing < 0.0 { Some(-spacing) } else { None };
     let intended_span = if total_n <= 1 || reversed_drag_len.is_some() {
         0.0
     } else {
@@ -164,11 +160,8 @@ pub fn compute_formation_assignments(
     }
 
     // Air layer (Helicopters): independent altitude layer starting directly on the dragged line.
-    let air_group: Vec<FormationUnitInput> = units
-        .iter()
-        .copied()
-        .filter(|u| u.kind.is_air())
-        .collect();
+    let air_group: Vec<FormationUnitInput> =
+        units.iter().copied().filter(|u| u.kind.is_air()).collect();
     if !air_group.is_empty() {
         let (air_slots, _) = build_archetype_grid(
             UnitKind::Helicopter,
@@ -218,8 +211,7 @@ pub fn reversed_drag_cols_and_spacing_mult(drag_len: f32) -> (usize, f32) {
     let cols = (REVERSED_DRAG_MAX_COLS as f32 - ((REVERSED_DRAG_MAX_COLS - 1) as f32) * t)
         .round()
         .clamp(1.0, REVERSED_DRAG_MAX_COLS as f32) as usize;
-    let spacing_mult =
-        REVERSED_DRAG_MAX_SPACING_MULT - (REVERSED_DRAG_MAX_SPACING_MULT - 1.0) * t;
+    let spacing_mult = REVERSED_DRAG_MAX_SPACING_MULT - (REVERSED_DRAG_MAX_SPACING_MULT - 1.0) * t;
     (cols, spacing_mult)
 }
 
@@ -228,12 +220,7 @@ pub fn reversed_drag_cols_and_spacing_mult(drag_len: f32) -> (usize, f32) {
 /// - Anchor `(center_x, center_z)` = `(x0, z0)` (front line anchored at drag start).
 /// - `facing_rad = atan2(z1 - z0, x1 - x0)` (units face directly along drag direction).
 /// - `spacing = -max(0.1, hypot(x1 - x0, z1 - z0))` (negative sentinel carrying drag length).
-pub fn drag_line_to_formation_params(
-    x0: f32,
-    z0: f32,
-    x1: f32,
-    z1: f32,
-) -> (f32, f32, f32, f32) {
+pub fn drag_line_to_formation_params(x0: f32, z0: f32, x1: f32, z1: f32) -> (f32, f32, f32, f32) {
     let dx = x1 - x0;
     let dz = z1 - z0;
     let len = (dx * dx + dz * dz).sqrt().max(0.1);
@@ -799,7 +786,10 @@ pub mod benchmark {
                 tort_cnt += 1;
             }
             if !kinds[k].is_air() {
-                if !world.terrain.is_unit_footprint_passable(kinds[k], px, pz, 0.0) {
+                if !world
+                    .terrain
+                    .is_unit_footprint_passable(kinds[k], px, pz, 0.0)
+                {
                     fp_violations += 1;
                 } else {
                     // Check building overlap
@@ -1276,8 +1266,7 @@ pub mod benchmark {
         let preview = world.preview_formation_slots(0, x0, z0, x1, z1);
         assert_eq!(preview.len(), ids.len() * 2);
 
-        let (cx, cz, facing_rad, spacing) =
-            super::drag_line_to_formation_params(x0, z0, x1, z1);
+        let (cx, cz, facing_rad, spacing) = super::drag_line_to_formation_params(x0, z0, x1, z1);
         // Verify reversed-axis contract: anchored at (x0, z0), facing along (x1-x0, z1-z0), negative spacing = -drag_len
         assert!((cx - x0).abs() < 1e-4 && (cz - z0).abs() < 1e-4);
         let expected_facing = (z1 - z0).atan2(x1 - x0);

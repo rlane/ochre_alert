@@ -38,12 +38,12 @@ pub use messages::{
     FullBaselineSnapshot, HoldFireMode, ImpactEvent, LobbyConfigData, LobbySlotInfo,
     MatchEndReason, NetCommand, PingKind, PlayerEconomyState, PlayerMatchStats, PlayerRosterEntry,
     QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ScrapDelta,
-    ServerMessage, ShotFxEvent, TacticalAlertFxEvent, UnitDelta, IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH, AUTO_TEAM, BLDG_DIRTY_FLAGS,
+    ServerMessage, ShotFxEvent, TacticalAlertFxEvent, UnitDelta, AUTO_TEAM, BLDG_DIRTY_FLAGS,
     BLDG_DIRTY_GARRISON, BLDG_DIRTY_HP, BLDG_DIRTY_OWNER_TEAM, BLDG_DIRTY_PROGRESS,
-    DEFAULT_TICK_HZ, MAX_PLAYERS, NET_CMD_FLAG_SHIFT_QUEUE, NO_PLAYER, OMNISCIENT_TEAM,
-    PROTOCOL_VERSION, SCRAP_DIRTY_FLAGS, SCRAP_DIRTY_VALUE, UNIT_DIRTY_FLAGS, UNIT_DIRTY_HP,
-    UNIT_DIRTY_HULL, UNIT_DIRTY_POS_XZ, UNIT_DIRTY_POS_Y, UNIT_DIRTY_ROCKETS, UNIT_DIRTY_TURRET,
-    UNIT_DIRTY_VEL_XZ,
+    DEFAULT_TICK_HZ, IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH, MAX_PLAYERS,
+    NET_CMD_FLAG_SHIFT_QUEUE, NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION, SCRAP_DIRTY_FLAGS,
+    SCRAP_DIRTY_VALUE, UNIT_DIRTY_FLAGS, UNIT_DIRTY_HP, UNIT_DIRTY_HULL, UNIT_DIRTY_POS_XZ,
+    UNIT_DIRTY_POS_Y, UNIT_DIRTY_ROCKETS, UNIT_DIRTY_TURRET, UNIT_DIRTY_VEL_XZ,
 };
 pub use quant::{
     dequantize_angle, dequantize_ballistic_vel, dequantize_coord, dequantize_height,
@@ -217,7 +217,10 @@ mod tests {
             },
             NetCommand::EjectDocked { building_id: 501 },
             NetCommand::ArtilleryCall { x: 128.5, z: 96.25 },
-            NetCommand::SmokeCall { x: 144.25, z: 88.75 },
+            NetCommand::SmokeCall {
+                x: 144.25,
+                z: 88.75,
+            },
         ];
 
         let mut messages = vec![
@@ -1011,7 +1014,10 @@ mod tests {
         assert!(NetCommand::from_player_command(&ping_cmd).is_empty());
         let mut seq = 99u32;
         let ping_msgs = ClientMessage::from_player_command(&mut seq, &ping_cmd);
-        assert_eq!(seq, 99, "TeamPing does not consume a PlayerCommand client_seq");
+        assert_eq!(
+            seq, 99,
+            "TeamPing does not consume a PlayerCommand client_seq"
+        );
         assert_eq!(
             ping_msgs,
             vec![ClientMessage::TeamPing {
@@ -1029,7 +1035,11 @@ mod tests {
         // 1. Tile-boundary preservation: 143.996 must stay in tile 143, never rounding into 144.
         let q = quantize_coord(143.996);
         let dq = dequantize_coord(q);
-        assert_eq!(dq.floor() as u32, 143, "143.996 rounded across tile edge to {dq}");
+        assert_eq!(
+            dq.floor() as u32,
+            143,
+            "143.996 rounded across tile edge to {dq}"
+        );
         assert!((143.996 - dq).abs() <= 0.016);
 
         // 2. Defense-in-depth intersection: even if an upstream vis mask bit is set for a unit or
@@ -1161,7 +1171,10 @@ mod tests {
         let b0 = base.buildings[0];
         assert_eq!(b0.kind, BuildingKind::OilDerrick as u8);
         assert_eq!(b0.team, NEUTRAL_ID);
-        assert_eq!(b0.garrison_count, 1, "capture_team must be preserved in live vision");
+        assert_eq!(
+            b0.garrison_count, 1,
+            "capture_team must be preserved in live vision"
+        );
         assert_eq!(b0.build_progress, quantize_ratio(0.45));
         assert_ne!(b0.flags & BLDG_FLAG_CAPTURING, 0);
 
@@ -1181,7 +1194,10 @@ mod tests {
         let d2 = enc.build_delta(&world, &fow);
         client.apply_delta(&d2).unwrap();
         let b_shroud = client.buildings[&700];
-        assert_eq!(b_shroud.team, NEUTRAL_ID, "shroud must not leak unseen capture");
+        assert_eq!(
+            b_shroud.team, NEUTRAL_ID,
+            "shroud must not leak unseen capture"
+        );
         assert_eq!(b_shroud.flags & BLDG_FLAG_CAPTURING, 0);
         assert_eq!(b_shroud.build_progress, 255);
         assert_eq!(b_shroud.garrison_count, NEUTRAL_ID);
@@ -1334,7 +1350,10 @@ mod tests {
         world.buildings[0].garrison_count = quantize_ratio(0.9);
         let ally_delta = ally_enc.build_delta(&world, &fow);
         ally_view.apply_delta(&ally_delta).unwrap();
-        assert_eq!(ally_view.buildings[&500].garrison_count, quantize_ratio(0.9));
+        assert_eq!(
+            ally_view.buildings[&500].garrison_count,
+            quantize_ratio(0.9)
+        );
 
         let enemy_delta = enemy_enc.build_delta(&world, &fow);
         enemy_view.apply_delta(&enemy_delta).unwrap();
@@ -1345,7 +1364,9 @@ mod tests {
     #[test]
     fn bug_report_bundle_and_base64_roundtrip() {
         for len in [0usize, 1, 2, 3, 4, 5, 63, 64, 65, 255] {
-            let raw: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(37) ^ 0x5A) as u8).collect();
+            let raw: Vec<u8> = (0..len)
+                .map(|i| (i.wrapping_mul(37) ^ 0x5A) as u8)
+                .collect();
             let b64 = encode_base64(&raw);
             let back = decode_base64(&b64).expect("decode base64");
             assert_eq!(back, raw, "base64 mismatch for len={len}");
@@ -1485,7 +1506,10 @@ mod tests {
         };
         let encoded_a = ServerMessage::DeltaSnapshot(Box::new(alert_only.clone())).encode();
         let decoded_a = ServerMessage::decode(&encoded_a).expect("decode alert-only delta");
-        assert_eq!(decoded_a, ServerMessage::DeltaSnapshot(Box::new(alert_only)));
+        assert_eq!(
+            decoded_a,
+            ServerMessage::DeltaSnapshot(Box::new(alert_only))
+        );
     }
 
     #[test]
@@ -1587,11 +1611,17 @@ mod tests {
         let mut own_view = ClientViewState::default();
         own_view.apply_baseline(&own_base).unwrap();
         assert_ne!(own_view.units[&10].flags & (UNIT_FLAG_HOLD_FIRE as u16), 0);
-        assert_ne!(own_view.units[&10].flags & (UNIT_FLAG_LOF_BLOCKED as u16), 0);
+        assert_ne!(
+            own_view.units[&10].flags & (UNIT_FLAG_LOF_BLOCKED as u16),
+            0
+        );
         assert!(own_view.units.contains_key(&11));
         assert_ne!(own_view.units[&11].flags & (UNIT_FLAG_DOCKED as u16), 0);
         assert_ne!(own_view.buildings[&600].flags & BLDG_FLAG_REPAIRING_UNIT, 0);
-        assert_eq!(own_view.buildings[&600].build_progress, quantize_ratio(0.45));
+        assert_eq!(
+            own_view.buildings[&600].build_progress,
+            quantize_ratio(0.45)
+        );
 
         let mut world2 = world.clone();
         world2.tick = 21;
@@ -1607,8 +1637,14 @@ mod tests {
         let mut enemy_view = ClientViewState::default();
         enemy_view.apply_baseline(&enemy_base).unwrap();
         assert!(enemy_view.units.contains_key(&10));
-        assert_eq!(enemy_view.units[&10].flags & (UNIT_FLAG_HOLD_FIRE as u16), 0);
-        assert_eq!(enemy_view.units[&10].flags & (UNIT_FLAG_LOF_BLOCKED as u16), 0);
+        assert_eq!(
+            enemy_view.units[&10].flags & (UNIT_FLAG_HOLD_FIRE as u16),
+            0
+        );
+        assert_eq!(
+            enemy_view.units[&10].flags & (UNIT_FLAG_LOF_BLOCKED as u16),
+            0
+        );
         assert!(
             !enemy_view.units.contains_key(&11),
             "docked enemy Tank must NEVER be visible to opposing team"
@@ -1740,9 +1776,15 @@ mod tests {
         assert_eq!(client.buildings[&900].team, 1);
         assert_eq!(client.buildings[&900].owner, 1);
         assert_eq!(client.buildings[&900].garrison_count, 3);
-        assert_eq!(client.buildings[&902].team, 1, "enemy Barracks must stay team 1");
+        assert_eq!(
+            client.buildings[&902].team, 1,
+            "enemy Barracks must stay team 1"
+        );
         assert_eq!(client.buildings[&902].garrison_count, 0);
-        assert_eq!(client.buildings[&903].team, 1, "enemy OilDerrick must stay team 1");
+        assert_eq!(
+            client.buildings[&903].team, 1,
+            "enemy OilDerrick must stay team 1"
+        );
 
         // 2. Drop 900 into Explored Shroud AND mutate live building to empty+ruined:
         //    Client MUST retain sticky last-seen (team=1, garrison_count=3, !ruined) with zero leak!
@@ -1756,13 +1798,18 @@ mod tests {
         world.buildings[0].owner = NEUTRAL_ID;
         world.buildings[0].garrison_count = 0;
         world.buildings[0].flags |= BLDG_FLAG_RUINED;
-        client
-            .apply_delta(&enc.build_delta(&world, &fow))
-            .unwrap();
+        client.apply_delta(&enc.build_delta(&world, &fow)).unwrap();
         let b_fow = client.buildings[&900];
         assert_eq!(b_fow.team, 1, "Shroud must retain sticky last-seen team");
-        assert_eq!(b_fow.garrison_count, 3, "Shroud must retain sticky last-seen garrison count");
-        assert_eq!(b_fow.flags & BLDG_FLAG_RUINED, 0, "Shroud must not leak unseen collapse");
+        assert_eq!(
+            b_fow.garrison_count, 3,
+            "Shroud must retain sticky last-seen garrison count"
+        );
+        assert_eq!(
+            b_fow.flags & BLDG_FLAG_RUINED,
+            0,
+            "Shroud must not leak unseen collapse"
+        );
 
         // 2b. Fresh encoder (mid-match reconnect / spectator view switch) hydrated via team_last_seen_civ
         //     also receives sticky last-seen state in Shroud without leaking live mutation!
@@ -1783,22 +1830,16 @@ mod tests {
             }
         }
         world.tick = 3;
-        world
-            .team_last_seen_civ
-            .get_mut(&0)
-            .unwrap()
-            .insert(
-                900,
-                LastSeenCivState {
-                    team: NEUTRAL_ID,
-                    owner: NEUTRAL_ID,
-                    garrison_count: 0,
-                    ruined: true,
-                },
-            );
-        client
-            .apply_delta(&enc.build_delta(&world, &fow))
-            .unwrap();
+        world.team_last_seen_civ.get_mut(&0).unwrap().insert(
+            900,
+            LastSeenCivState {
+                team: NEUTRAL_ID,
+                owner: NEUTRAL_ID,
+                garrison_count: 0,
+                ruined: true,
+            },
+        );
+        client.apply_delta(&enc.build_delta(&world, &fow)).unwrap();
         let b_rescout = client.buildings[&900];
         assert_eq!(b_rescout.team, NEUTRAL_ID);
         assert_eq!(b_rescout.owner, NEUTRAL_ID);
@@ -1852,8 +1893,8 @@ mod tests {
 
         // Legacy wire frame lacking trailing `team_count` byte must infer team_count = 4 from roster!
         let legacy_bytes = &encoded[..encoded.len() - 1];
-        let legacy_decoded =
-            ServerMessage::decode(legacy_bytes).expect("decode legacy MatchStart without team_count");
+        let legacy_decoded = ServerMessage::decode(legacy_bytes)
+            .expect("decode legacy MatchStart without team_count");
         assert_eq!(legacy_decoded, msg);
     }
 
@@ -1883,7 +1924,8 @@ mod tests {
         assert_eq!(map_size_from_dims(384, 384), "huge");
 
         // Legacy JSON payloads omitting map_size/map_width/map_height/ai_difficulty must deserialize cleanly!
-        let legacy_create = r#"{"type":"create_match","match_name":"Old","max_players":4,"commander_name":"A"}"#;
+        let legacy_create =
+            r#"{"type":"create_match","match_name":"Old","max_players":4,"commander_name":"A"}"#;
         let parsed_create = ClientLobbyMsg::from_json(legacy_create).expect("legacy create_match");
         assert!(matches!(
             parsed_create,
@@ -1906,8 +1948,7 @@ mod tests {
             }
         ));
 
-        let brutal_update =
-            r#"{"type":"update_lobby_settings","ai_difficulty":3}"#;
+        let brutal_update = r#"{"type":"update_lobby_settings","ai_difficulty":3}"#;
         let parsed_brutal =
             ClientLobbyMsg::from_json(brutal_update).expect("brutal update_lobby_settings");
         assert!(matches!(
@@ -1919,8 +1960,7 @@ mod tests {
         ));
 
         let legacy_detail = r#"{"type":"lobby_detail","match_id":1,"match_name":"Old","host_client_id":1,"your_client_id":1,"map_seed":42,"team_count":2,"map_type":"Temperate River Town","max_players":4,"slots":[],"spectators":[],"connected_humans":[]}"#;
-        let parsed_detail =
-            ServerLobbyMsg::from_json(legacy_detail).expect("legacy lobby_detail");
+        let parsed_detail = ServerLobbyMsg::from_json(legacy_detail).expect("legacy lobby_detail");
         assert!(matches!(
             parsed_detail,
             ServerLobbyMsg::LobbyDetail {
@@ -1987,8 +2027,12 @@ mod tests {
         let mut enc1 = ClientDeltaEncoder::new(1, 1);
         let mut view0 = ClientViewState::default();
         let mut view1 = ClientViewState::default();
-        view0.apply_baseline(&enc0.build_baseline(&world, &fow)).unwrap();
-        view1.apply_baseline(&enc1.build_baseline(&world, &fow)).unwrap();
+        view0
+            .apply_baseline(&enc0.build_baseline(&world, &fow))
+            .unwrap();
+        view1
+            .apply_baseline(&enc1.build_baseline(&world, &fow))
+            .unwrap();
 
         assert_ne!(view0.units[&1].flags & WIRE_UNIT_FLAG_SUPPRESSED, 0);
         assert_eq!(view0.units[&2].flags & WIRE_UNIT_FLAG_SUPPRESSED, 0);
@@ -2055,8 +2099,12 @@ mod tests {
         let mut enc1 = ClientDeltaEncoder::new(1, 1);
         let mut view0 = ClientViewState::default();
         let mut view1 = ClientViewState::default();
-        view0.apply_baseline(&enc0.build_baseline(&world, &fow_t0)).unwrap();
-        view1.apply_baseline(&enc1.build_baseline(&world, &fow_t1)).unwrap();
+        view0
+            .apply_baseline(&enc0.build_baseline(&world, &fow_t0))
+            .unwrap();
+        view1
+            .apply_baseline(&enc1.build_baseline(&world, &fow_t1))
+            .unwrap();
 
         world.tick = 11;
         world.artillery_flares = vec![
@@ -2087,7 +2135,11 @@ mod tests {
         let d1 = enc1.build_delta(&world, &fow_t1);
 
         // Wire roundtrip both deltas
-        let d0_rt = match ServerMessage::decode(&ServerMessage::DeltaSnapshot(Box::new(d0.clone())).encode()).unwrap() {
+        let d0_rt = match ServerMessage::decode(
+            &ServerMessage::DeltaSnapshot(Box::new(d0.clone())).encode(),
+        )
+        .unwrap()
+        {
             ServerMessage::DeltaSnapshot(d) => *d,
             other => panic!("unexpected: {other:?}"),
         };
@@ -2124,10 +2176,7 @@ mod tests {
         let cmd_msg = ClientMessage::PlayerCommand {
             client_seq: 99,
             flags: 0,
-            command: NetCommand::SmokeCall {
-                x: 84.5,
-                z: 132.25,
-            },
+            command: NetCommand::SmokeCall { x: 84.5, z: 132.25 },
         };
         let cmd_bytes = cmd_msg.encode();
         // 1 (OP_C_PLAYER_COMMAND=0x03) + 4 (seq) + 1 (flags) + 1 (0x18) + 4 (x) + 4 (z) = 15 bytes
@@ -2215,8 +2264,12 @@ mod tests {
         let mut enc1 = ClientDeltaEncoder::new(1, 1);
         let mut view0 = ClientViewState::default();
         let mut view1 = ClientViewState::default();
-        view0.apply_baseline(&enc0.build_baseline(&world, &fow_t0)).unwrap();
-        view1.apply_baseline(&enc1.build_baseline(&world, &fow_t1)).unwrap();
+        view0
+            .apply_baseline(&enc0.build_baseline(&world, &fow_t0))
+            .unwrap();
+        view1
+            .apply_baseline(&enc1.build_baseline(&world, &fow_t1))
+            .unwrap();
 
         // Tick 11: smoke cooldown active + clouds active
         world.tick = 11;

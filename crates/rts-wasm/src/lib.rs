@@ -43,7 +43,10 @@ pub struct SimBridge {
 }
 
 fn bot_profile_ids(bots: &BotManager) -> Vec<String> {
-    bots.bots.iter().map(|b| b.profile.id().to_string()).collect()
+    bots.bots
+        .iter()
+        .map(|b| b.profile.id().to_string())
+        .collect()
 }
 
 /// Auto-selects the local player's starting Engineer at tick 0 on skirmish start (#22).
@@ -232,12 +235,7 @@ impl SimBridge {
     /// Creates a paused multiplayer/spectator map bridge whose terrain (`heights`, `cells`,
     /// `river_sdf`) and [`rts_sim::MapFeatures`] match `rts-server`'s authoritative map for
     /// `(seed, map_width, map_height, team_count)` bit-for-bit, with embedded AI disabled.
-    pub fn new_multiplayer_map(
-        seed: f64,
-        map_width: u16,
-        map_height: u16,
-        team_count: u8,
-    ) -> Self {
+    pub fn new_multiplayer_map(seed: f64, map_width: u16, map_height: u16, team_count: u8) -> Self {
         let mut bridge = Self::new(42, 16);
         bridge.init_multiplayer_map(seed, map_width, map_height, team_count);
         bridge
@@ -394,8 +392,11 @@ impl SimBridge {
             ai_difficulty,
         );
         let difficulty = BotDifficulty::from_u8(ai_difficulty);
-        let bots =
-            build_skirmish_bots_with_profiles_and_difficulty(&config, bot_profiles_json, difficulty);
+        let bots = build_skirmish_bots_with_profiles_and_difficulty(
+            &config,
+            bot_profiles_json,
+            difficulty,
+        );
         let profiles = bot_profile_ids(&bots);
         let mut world = World::new_match(config);
         auto_select_starting_engineer(&mut world);
@@ -899,7 +900,8 @@ impl SimBridge {
         let Some(bkind) = rts_sim::BuildingKind::from_u8(kind) else {
             return false;
         };
-        self.world.can_place_building_for_team(gx, gz, bkind, team_id)
+        self.world
+            .can_place_building_for_team(gx, gz, bkind, team_id)
     }
 
     /// Exports the full Shift+RMB queued order chains for all currently selected local-player units (#9)
@@ -968,11 +970,11 @@ impl SimBridge {
                     self.recording = RecordingState {
                         mode: "demo".to_string(),
                         map_seed: self
-                .world
-                .map_metadata
-                .as_ref()
-                .map(|m| m.seed)
-                .unwrap_or(0),
+                            .world
+                            .map_metadata
+                            .as_ref()
+                            .map(|m| m.seed)
+                            .unwrap_or(0),
                         initial_setup: BugReportInitialSetup {
                             kind: "demo".to_string(),
                             scenario_name: None,
@@ -1297,14 +1299,22 @@ mod tests {
         let mut bridge = SimBridge::new_skirmish(42, 2, 2);
         assert_eq!(bridge.bots.bots.len(), 1);
         assert!(
-            bridge.bots.bots.iter().all(|b| b.player_id != 0 && b.team_id != 0),
+            bridge
+                .bots
+                .bots
+                .iter()
+                .all(|b| b.player_id != 0 && b.team_id != 0),
             "Team 0 / Player 0 must have zero AI bots in 1v1 skirmish"
         );
 
         // Also check 4-team solo FFA: 0 bots on Team 0, 3 AI bots on Teams 1..3
         let ffa = SimBridge::new_skirmish(42, 4, 4);
         assert_eq!(ffa.bots.bots.len(), 3);
-        assert!(ffa.bots.bots.iter().all(|b| b.player_id != 0 && b.team_id != 0));
+        assert!(ffa
+            .bots
+            .bots
+            .iter()
+            .all(|b| b.player_id != 0 && b.team_id != 0));
 
         // Capture Player 0's starting Engineer state
         let eng0_idx = (0..bridge.world.units.len())
@@ -1323,7 +1333,13 @@ mod tests {
         let eng0_after = bridge.world.units.index_of(eng0_id).unwrap();
         assert!((bridge.world.units.pos_x[eng0_after] - start_x).abs() < 1e-4);
         assert!((bridge.world.units.pos_z[eng0_after] - start_z).abs() < 1e-4);
-        let team0_bldgs = bridge.world.buildings.team.iter().filter(|&&t| t == 0).count();
+        let team0_bldgs = bridge
+            .world
+            .buildings
+            .team
+            .iter()
+            .filter(|&&t| t == 0)
+            .count();
         assert_eq!(team0_bldgs, 0, "Team 0 must have 0 autonomous AI buildings");
 
         let expected_p0_credits = STARTING_CREDITS + 200.0 * SIM_TICK_DT * PASSIVE_INCOME_PER_SEC;
@@ -1334,8 +1350,17 @@ mod tests {
         );
 
         // Team 1 (AI) MUST have expanded autonomously and spent credits
-        let team1_bldgs = bridge.world.buildings.team.iter().filter(|&&t| t == 1).count();
-        assert!(team1_bldgs >= 1, "Team 1 AI should autonomously construct a Barracks");
+        let team1_bldgs = bridge
+            .world
+            .buildings
+            .team
+            .iter()
+            .filter(|&&t| t == 1)
+            .count();
+        assert!(
+            team1_bldgs >= 1,
+            "Team 1 AI should autonomously construct a Barracks"
+        );
         let p1_credits = bridge.world.player_state(1).unwrap().credits;
         assert!(
             p1_credits < expected_p0_credits - 800.0,
@@ -1493,7 +1518,10 @@ mod tests {
             .iter()
             .filter(|&&k| k == rts_sim::BuildingKind::OilDerrick as u8)
             .count();
-        assert_eq!(derrick_cnt, 4, "oil_derrick_capture should expose 4 Oil Derricks");
+        assert_eq!(
+            derrick_cnt, 4,
+            "oil_derrick_capture should expose 4 Oil Derricks"
+        );
     }
 
     #[test]
@@ -1501,7 +1529,8 @@ mod tests {
         let cat_free = ai_catalog_json();
         let cat_method = SimBridge::ai_catalog_json();
         assert_eq!(cat_free, cat_method);
-        let parsed: serde_json::Value = serde_json::from_str(&cat_free).expect("valid catalog JSON");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&cat_free).expect("valid catalog JSON");
         let entries = parsed.as_array().expect("catalog is JSON array");
         assert_eq!(entries.len(), 8, "catalog must list all 8 BotProfiles");
         for expected_id in [
@@ -1642,7 +1671,10 @@ mod tests {
         assert_eq!(bundle.mode, "skirmish");
         assert_eq!(bundle.tick, 100);
         assert_eq!(bundle.map_seed, 42);
-        assert_eq!(bundle.initial_setup.bot_profiles, vec!["opus_med".to_string()]);
+        assert_eq!(
+            bundle.initial_setup.bot_profiles,
+            vec!["opus_med".to_string()]
+        );
         assert_eq!(bundle.client_meta["note"], "wave16-roundtrip");
         assert_eq!(bundle.selection_events.len(), 1);
         assert_eq!(bundle.replay_sim_commands.len(), 2);
@@ -1682,7 +1714,10 @@ mod tests {
             (replayed.world.units.pos_x[rep_eng] - orig_pos.0).abs() < 1e-4
                 && (replayed.world.units.pos_z[rep_eng] - orig_pos.1).abs() < 1e-4,
             "tick-0 replay Engineer pos mismatch: {:?} vs {:?}",
-            (replayed.world.units.pos_x[rep_eng], replayed.world.units.pos_z[rep_eng]),
+            (
+                replayed.world.units.pos_x[rep_eng],
+                replayed.world.units.pos_z[rep_eng]
+            ),
             orig_pos
         );
         assert!((replayed.world.player_state(0).unwrap().credits - orig_p0_cred).abs() < 1e-3);
@@ -1694,21 +1729,28 @@ mod tests {
         use rts_sim::{BuildingKind, PlayerCommand, UnitKind, HELI_MAX_ROCKETS};
 
         let mut src = SimBridge::new_skirmish(1337, 2, 2);
-        let pad_id = src.world.spawn_match_building(BuildingKind::Helipad, 0, 0, 48.0, 200.0, 1.0);
-        let heli_old = src.world.spawn_match_unit(UnitKind::Helicopter, 0, 0, 50.0, 186.0, 0.0);
-        let heli_empty = src.world.spawn_match_unit(UnitKind::Helicopter, 0, 0, 49.5, 200.2, 0.0);
+        let pad_id = src
+            .world
+            .spawn_match_building(BuildingKind::Helipad, 0, 0, 48.0, 200.0, 1.0);
+        let heli_old = src
+            .world
+            .spawn_match_unit(UnitKind::Helicopter, 0, 0, 50.0, 186.0, 0.0);
+        let heli_empty = src
+            .world
+            .spawn_match_unit(UnitKind::Helicopter, 0, 0, 49.5, 200.2, 0.0);
         let ei = src.world.units.index_of(heli_empty).unwrap();
         src.world.units.rocket_count[ei] = 0;
         let oi = src.world.units.index_of(heli_old).unwrap();
         src.world.units.reload_progress[oi] = 1.60;
         let pi = src.world.buildings.index_of(pad_id).unwrap();
         src.world.buildings.reloading_heli_id[pi] = heli_old;
-        src.world.apply_player_command(PlayerCommand::HelipadReload {
-            player_id: 0,
-            heli_ids: vec![heli_empty],
-            helipad_id: pad_id,
-            shift_queue: false,
-        });
+        src.world
+            .apply_player_command(PlayerCommand::HelipadReload {
+                player_id: 0,
+                heli_ids: vec![heli_empty],
+                helipad_id: pad_id,
+                shift_queue: false,
+            });
         let report_json = src.export_bug_report_json("{}").unwrap();
 
         let mut restored = SimBridge::new(1, 16);
@@ -1800,8 +1842,12 @@ mod tests {
         assert_eq!(bridge.player_unit_cap(0), 120);
         assert_eq!(bridge.player_supply_used(0), 1); // 1 starting Engineer
 
-        let inf = bridge.world.spawn_match_unit(UnitKind::Infantry, 0, 0, 50.0, 200.0, 0.0);
-        let tank = bridge.world.spawn_match_unit(UnitKind::Tank, 0, 0, 56.0, 200.0, 0.0);
+        let inf = bridge
+            .world
+            .spawn_match_unit(UnitKind::Infantry, 0, 0, 50.0, 200.0, 0.0);
+        let tank = bridge
+            .world
+            .spawn_match_unit(UnitKind::Tank, 0, 0, 56.0, 200.0, 0.0);
         let fac = bridge
             .world
             .spawn_match_building(BuildingKind::Factory, 0, 0, 62.0, 200.0, 1.0);
@@ -1847,7 +1893,10 @@ mod tests {
         let ti2 = bridge.world.units.index_of(tank).unwrap();
         let fi2 = bridge.world.buildings.index_of(fac).unwrap();
         assert_ne!(bridge.world.units.flags[ti2] & UNIT_FLAG_DOCKED, 0);
-        assert_ne!(bridge.world.buildings.flags[fi2] & BLDG_FLAG_REPAIRING_UNIT, 0);
+        assert_ne!(
+            bridge.world.buildings.flags[fi2] & BLDG_FLAG_REPAIRING_UNIT,
+            0
+        );
 
         assert!(bridge.command_ring.push(&SimCommand {
             cmd_type: CommandType::EjectDocked,
@@ -1871,14 +1920,19 @@ mod tests {
         use rts_sim::{BuildingKind, UnitKind};
 
         let mut bridge = SimBridge::new_skirmish(88, 2, 2);
-        let inf = bridge.world.spawn_match_unit(UnitKind::Infantry, 0, 0, 50.0, 200.0, 0.0);
-        let tank = bridge.world.spawn_match_unit(UnitKind::Tank, 0, 0, 56.0, 200.0, 0.0);
+        let inf = bridge
+            .world
+            .spawn_match_unit(UnitKind::Infantry, 0, 0, 50.0, 200.0, 0.0);
+        let tank = bridge
+            .world
+            .spawn_match_unit(UnitKind::Tank, 0, 0, 56.0, 200.0, 0.0);
         let fac = bridge
             .world
             .spawn_match_building(BuildingKind::Factory, 0, 0, 68.0, 198.0, 1.0);
-        let enemy_bldg = bridge
-            .world
-            .spawn_match_building(BuildingKind::Barracks, 1, 1, 90.0, 196.0, 1.0);
+        let enemy_bldg =
+            bridge
+                .world
+                .spawn_match_building(BuildingKind::Barracks, 1, 1, 90.0, 196.0, 1.0);
         let tank_idx = bridge.world.units.index_of(tank).unwrap();
         bridge.world.units.hp[tank_idx] = 250.0;
 
@@ -1939,14 +1993,22 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(&json_str).expect("selected_order_chains_json must be valid JSON");
         let arr = parsed.as_array().expect("top-level JSON array");
-        assert_eq!(arr.len(), 2, "both selected units with queued orders must appear");
+        assert_eq!(
+            arr.len(),
+            2,
+            "both selected units with queued orders must appear"
+        );
 
         let tank_chain = arr
             .iter()
             .find(|e| e["unit_id"].as_u64() == Some(tank as u64))
             .expect("tank chain present");
         let wps = tank_chain["waypoints"].as_array().unwrap();
-        assert_eq!(wps.len(), 4, "tank should have Move -> Move -> Attack -> RepairAtBuilding");
+        assert_eq!(
+            wps.len(),
+            4,
+            "tank should have Move -> Move -> Attack -> RepairAtBuilding"
+        );
         assert_eq!(wps[0]["kind"], "move");
         assert_eq!(wps[1]["kind"], "move");
         assert_eq!(wps[2]["kind"], "attack");
@@ -1989,7 +2051,10 @@ mod tests {
                     found_selected = true;
                 }
             }
-            assert!(found_selected, "{label}: starting Engineer must appear in tick-0 snapshot");
+            assert!(
+                found_selected,
+                "{label}: starting Engineer must appear in tick-0 snapshot"
+            );
         };
 
         let mut b1 = SimBridge::new_skirmish(42, 2, 2);
@@ -2018,8 +2083,14 @@ mod tests {
         let wrong_2team = World::new_match(MatchConfig::symmetric(346_977, 32, 2));
 
         assert_eq!(bridge.world.team_count, 4);
-        assert!(bridge.is_paused(), "multiplayer map bridge should pause local sim stepping");
-        assert!(bridge.bots.bots.is_empty(), "multiplayer map bridge must disable offline AI bots");
+        assert!(
+            bridge.is_paused(),
+            "multiplayer map bridge should pause local sim stepping"
+        );
+        assert!(
+            bridge.bots.bots.is_empty(),
+            "multiplayer map bridge must disable offline AI bots"
+        );
         assert_eq!(bridge.world.terrain.width, 256);
         assert_eq!(bridge.world.terrain.height, 256);
         assert_eq!(bridge.snapshots.front().header[HDR_MAP_WIDTH], 256);
@@ -2028,7 +2099,10 @@ mod tests {
         // Terrain heights, cells, river_sdf, and MapFeatures must match rts-server bit-for-bit!
         assert_eq!(bridge.world.terrain.heights, server_world.terrain.heights);
         assert_eq!(bridge.world.terrain.cells, server_world.terrain.cells);
-        assert_eq!(bridge.world.terrain.river_sdf, server_world.terrain.river_sdf);
+        assert_eq!(
+            bridge.world.terrain.river_sdf,
+            server_world.terrain.river_sdf
+        );
         assert_eq!(
             bridge.map_features_json(),
             server_world.map_features.to_json().unwrap()
@@ -2040,7 +2114,10 @@ mod tests {
         // Also verify static constructor `new_multiplayer_map` produces identical terrain
         let direct = SimBridge::new_multiplayer_map(346_977.0, 256, 256, 4);
         assert_eq!(direct.world.terrain.heights, server_world.terrain.heights);
-        assert_eq!(direct.world.terrain.river_sdf, server_world.terrain.river_sdf);
+        assert_eq!(
+            direct.world.terrain.river_sdf,
+            server_world.terrain.river_sdf
+        );
         assert_eq!(direct.map_features_json(), bridge.map_features_json());
 
         // Local tick() stays paused at tick 0
@@ -2056,7 +2133,10 @@ mod tests {
         // Clear a clean open patch in the center for deterministic checks
         for iz in 105..=145_u32 {
             for ix in 105..=145_u32 {
-                bridge.world.terrain.set_cell(ix, iz, TerrainCell::Open, 1.0);
+                bridge
+                    .world
+                    .terrain
+                    .set_cell(ix, iz, TerrainCell::Open, 1.0);
                 let idx = bridge.world.terrain.index(ix, iz);
                 bridge.world.terrain.building_occ[idx] = 0;
                 bridge.world.terrain.river_sdf[idx] = 50.0;
@@ -2069,12 +2149,24 @@ mod tests {
         assert!(!bridge.can_place_building(120, 120, 99, 0));
 
         // 4-tile forest clearance
-        bridge.world.terrain.set_cell(125, 120, TerrainCell::Forest, 1.0);
+        bridge
+            .world
+            .terrain
+            .set_cell(125, 120, TerrainCell::Forest, 1.0);
         assert!(!bridge.can_place_building(120, 120, BuildingKind::Barracks as u8, 0));
-        bridge.world.terrain.set_cell(125, 120, TerrainCell::Open, 1.0);
-        bridge.world.terrain.set_cell(126, 120, TerrainCell::Forest, 1.0);
+        bridge
+            .world
+            .terrain
+            .set_cell(125, 120, TerrainCell::Open, 1.0);
+        bridge
+            .world
+            .terrain
+            .set_cell(126, 120, TerrainCell::Forest, 1.0);
         assert!(bridge.can_place_building(120, 120, BuildingKind::Barracks as u8, 0));
-        bridge.world.terrain.set_cell(126, 120, TerrainCell::Open, 1.0);
+        bridge
+            .world
+            .terrain
+            .set_cell(126, 120, TerrainCell::Open, 1.0);
 
         // 6-tile same-team keep-out
         bridge
@@ -2094,7 +2186,8 @@ mod tests {
         use rts_sim::{BuildingKind, UNIT_FLAG_SUPPRESSED};
 
         let tiers = [(192u16, 2usize), (256, 4), (320, 6), (384, 8)];
-        let mut bridge = SimBridge::new_skirmish_with_bots_sized(42, 2, 2, 192, 192, r#"["standard"]"#);
+        let mut bridge =
+            SimBridge::new_skirmish_with_bots_sized(42, 2, 2, 192, 192, r#"["standard"]"#);
 
         for (dim, expected_derricks) in tiers {
             bridge.start_skirmish_with_bots_sized(42, 4, 2, dim, dim, r#"["opus_med"]"#);
@@ -2126,7 +2219,10 @@ mod tests {
                 found = true;
             }
         }
-        assert!(found, "Suppressed unit must appear in WASM snapshot with UNIT_FLAG_SUPPRESSED");
+        assert!(
+            found,
+            "Suppressed unit must appear in WASM snapshot with UNIT_FLAG_SUPPRESSED"
+        );
     }
 
     #[test]
@@ -2135,7 +2231,7 @@ mod tests {
             FX_END_X, FX_END_Y, FX_END_Z, FX_EVENT_STRIDE_WORDS, FX_KIND_ARTILLERY_FLARE,
             FX_META_PACKED, FX_SCALE_OR_AGE, HDR_PROJECTILE_COUNT, HUD_ARTILLERY_COOLDOWN_SEC,
             HUD_ARTILLERY_COST, HUD_CREDITS, HUD_FX_EVENT_COUNT, HUD_SMOKE_CLOUD_COUNT,
-            HUD_SMOKE_COOLDOWN_SEC, PLAYER_HUD_WORDS, PROJ_META_PACKED, PROJECTILE_STRIDE_WORDS,
+            HUD_SMOKE_COOLDOWN_SEC, PLAYER_HUD_WORDS, PROJECTILE_STRIDE_WORDS, PROJ_META_PACKED,
         };
         use rts_sim::{
             ProjectileKind, ARTILLERY_COOLDOWN_SEC, ARTILLERY_COST,
@@ -2182,14 +2278,35 @@ mod tests {
             let meta = front.fx_events[base + FX_META_PACKED];
             if (meta & 0xFF) as u8 == FX_KIND_ARTILLERY_FLARE {
                 saw_flare = true;
-                assert_eq!(((meta >> 8) & 0xFF) as u8, 0, "Artillery flare sub_kind must be 0");
-                assert!((f32::from_bits(front.fx_events[base + FX_END_X]) - ARTILLERY_VISIBLE_SCATTER_RADIUS).abs() < 1e-3);
-                assert!((f32::from_bits(front.fx_events[base + FX_END_Y]) - ARTILLERY_WARNING_SEC).abs() < 1e-3);
+                assert_eq!(
+                    ((meta >> 8) & 0xFF) as u8,
+                    0,
+                    "Artillery flare sub_kind must be 0"
+                );
+                assert!(
+                    (f32::from_bits(front.fx_events[base + FX_END_X])
+                        - ARTILLERY_VISIBLE_SCATTER_RADIUS)
+                        .abs()
+                        < 1e-3
+                );
+                assert!(
+                    (f32::from_bits(front.fx_events[base + FX_END_Y]) - ARTILLERY_WARNING_SEC)
+                        .abs()
+                        < 1e-3
+                );
                 assert!((f32::from_bits(front.fx_events[base + FX_END_Z]) - 1.0).abs() < 1e-3);
-                assert!((f32::from_bits(front.fx_events[base + FX_SCALE_OR_AGE]) - ARTILLERY_WARNING_SEC).abs() < 1e-3);
+                assert!(
+                    (f32::from_bits(front.fx_events[base + FX_SCALE_OR_AGE])
+                        - ARTILLERY_WARNING_SEC)
+                        .abs()
+                        < 1e-3
+                );
             }
         }
-        assert!(saw_flare, "ArtilleryCall via WASM ring must emit FX_KIND_ARTILLERY_FLARE (7)");
+        assert!(
+            saw_flare,
+            "ArtilleryCall via WASM ring must emit FX_KIND_ARTILLERY_FLARE (7)"
+        );
 
         // Step past 14.25s pre-spawn delay (285 ticks) and confirm ProjectileKind::ArtilleryShell (5) spawns in snapshot!
         let mut saw_artillery_proj = false;
@@ -2198,7 +2315,8 @@ mod tests {
             let f = bridge.snapshots.front();
             let pn = f.header[HDR_PROJECTILE_COUNT] as usize;
             for p in 0..pn {
-                let pkind = (f.projectiles[p * PROJECTILE_STRIDE_WORDS + PROJ_META_PACKED] & 0xFF) as u8;
+                let pkind =
+                    (f.projectiles[p * PROJECTILE_STRIDE_WORDS + PROJ_META_PACKED] & 0xFF) as u8;
                 if pkind == ProjectileKind::ArtilleryShell as u8 {
                     saw_artillery_proj = true;
                 }
@@ -2216,7 +2334,7 @@ mod tests {
             FX_END_X, FX_END_Y, FX_END_Z, FX_EVENT_STRIDE_WORDS, FX_KIND_ARTILLERY_FLARE,
             FX_KIND_IMPACT_EXPLOSION, FX_META_PACKED, FX_SCALE_OR_AGE, HDR_PROJECTILE_COUNT,
             HUD_CREDITS, HUD_FX_EVENT_COUNT, HUD_SMOKE_CLOUD_COUNT, HUD_SMOKE_COOLDOWN_SEC,
-            PROJ_META_PACKED, PROJECTILE_STRIDE_WORDS, SMOKE_CLOUD_STRIDE_WORDS, SMOKE_POS_X,
+            PROJECTILE_STRIDE_WORDS, PROJ_META_PACKED, SMOKE_CLOUD_STRIDE_WORDS, SMOKE_POS_X,
             SMOKE_POS_Z, SMOKE_RADIUS, SMOKE_REMAINING_SEC,
         };
         use rts_sim::{
@@ -2260,14 +2378,35 @@ mod tests {
             let meta = front.fx_events[base + FX_META_PACKED];
             if (meta & 0xFF) as u8 == FX_KIND_ARTILLERY_FLARE {
                 saw_smoke_flare = true;
-                assert_eq!(((meta >> 8) & 0xFF) as u8, 1, "Smoke flare sub_kind must be 1");
-                assert!((f32::from_bits(front.fx_events[base + FX_END_X]) - ARTILLERY_VISIBLE_SCATTER_RADIUS).abs() < 1e-3);
-                assert!((f32::from_bits(front.fx_events[base + FX_END_Y]) - SMOKE_IMPACT_DELAY_SEC).abs() < 1e-3);
+                assert_eq!(
+                    ((meta >> 8) & 0xFF) as u8,
+                    1,
+                    "Smoke flare sub_kind must be 1"
+                );
+                assert!(
+                    (f32::from_bits(front.fx_events[base + FX_END_X])
+                        - ARTILLERY_VISIBLE_SCATTER_RADIUS)
+                        .abs()
+                        < 1e-3
+                );
+                assert!(
+                    (f32::from_bits(front.fx_events[base + FX_END_Y]) - SMOKE_IMPACT_DELAY_SEC)
+                        .abs()
+                        < 1e-3
+                );
                 assert!((f32::from_bits(front.fx_events[base + FX_END_Z]) - 1.0).abs() < 1e-3);
-                assert!((f32::from_bits(front.fx_events[base + FX_SCALE_OR_AGE]) - SMOKE_IMPACT_DELAY_SEC).abs() < 1e-3);
+                assert!(
+                    (f32::from_bits(front.fx_events[base + FX_SCALE_OR_AGE])
+                        - SMOKE_IMPACT_DELAY_SEC)
+                        .abs()
+                        < 1e-3
+                );
             }
         }
-        assert!(saw_smoke_flare, "SmokeCall via WASM ring must emit FX_KIND_ARTILLERY_FLARE with sub_kind=1");
+        assert!(
+            saw_smoke_flare,
+            "SmokeCall via WASM ring must emit FX_KIND_ARTILLERY_FLARE with sub_kind=1"
+        );
 
         // Step across 6.0s first impact + 3 more shells every 0.5s (total 160 ticks)
         let mut saw_smoke_proj = false;
@@ -2277,7 +2416,8 @@ mod tests {
             let f = bridge.snapshots.front();
             let pn = f.header[HDR_PROJECTILE_COUNT] as usize;
             for p in 0..pn {
-                let pkind = (f.projectiles[p * PROJECTILE_STRIDE_WORDS + PROJ_META_PACKED] & 0xFF) as u8;
+                let pkind =
+                    (f.projectiles[p * PROJECTILE_STRIDE_WORDS + PROJ_META_PACKED] & 0xFF) as u8;
                 if pkind == ProjectileKind::SmokeShell as u8 {
                     saw_smoke_proj = true;
                 }
@@ -2290,12 +2430,21 @@ mod tests {
                     && ((meta >> 8) & 0xFF) as u8 == ProjectileKind::SmokeShell as u8
                 {
                     saw_smoke_impact = true;
-                    assert!((f32::from_bits(f.fx_events[base + FX_END_X]) - SMOKE_CLOUD_RADIUS).abs() < 1e-3);
+                    assert!(
+                        (f32::from_bits(f.fx_events[base + FX_END_X]) - SMOKE_CLOUD_RADIUS).abs()
+                            < 1e-3
+                    );
                 }
             }
         }
-        assert!(saw_smoke_proj, "Descending ProjectileKind::SmokeShell (6) must appear in WASM snapshot");
-        assert!(saw_smoke_impact, "SmokeShell impact must emit ImpactExplosion with sub_kind=6");
+        assert!(
+            saw_smoke_proj,
+            "Descending ProjectileKind::SmokeShell (6) must appear in WASM snapshot"
+        );
+        assert!(
+            saw_smoke_impact,
+            "SmokeShell impact must emit ImpactExplosion with sub_kind=6"
+        );
 
         let f = bridge.snapshots.front();
         assert_eq!(f.hud[HUD_SMOKE_CLOUD_COUNT], SMOKE_SHELL_COUNT as u32);
@@ -2320,9 +2469,8 @@ mod tests {
         use rts_sim::MapPingKind;
 
         for (diff, expected_ai_income) in [(0u8, 7.0_f32), (1, 10.0), (2, 13.0), (3, 16.0)] {
-            let mut bridge = SimBridge::new_skirmish_with_bots_configured(
-                77, 2, 2, 256, 256, "[]", diff,
-            );
+            let mut bridge =
+                SimBridge::new_skirmish_with_bots_configured(77, 2, 2, 256, 256, "[]", diff);
             assert!(
                 (bridge.player_income_per_sec(0) - 10.0).abs() < 1e-4,
                 "Human player 0 must stay at 10.0 cr/s across all difficulties"
@@ -2338,21 +2486,21 @@ mod tests {
             assert_eq!(active[0]["profile_id"], "neon_high");
 
             // Also verify start_skirmish_with_bots_configured mutates in-place cleanly
-            bridge.start_skirmish_with_bots_configured(
-                78,
-                2,
-                2,
-                256,
-                256,
-                r#"["opus_med"]"#,
-                3,
-            );
+            bridge.start_skirmish_with_bots_configured(78, 2, 2, 256, 256, r#"["opus_med"]"#, 3);
             assert!((bridge.player_income_per_sec(0) - 10.0).abs() < 1e-4);
             assert!((bridge.player_income_per_sec(1) - 16.0).abs() < 1e-4);
         }
 
         // Verify CommandType::MapPing = 30 emits FX_KIND_MAP_PING = 8 strictly for Team 0 (never Team 1!)
-        let mut bridge = SimBridge::new_skirmish_with_bots_configured(99, 2, 2, 256, 256, r#"["baseline_v0"]"#, 1);
+        let mut bridge = SimBridge::new_skirmish_with_bots_configured(
+            99,
+            2,
+            2,
+            256,
+            256,
+            r#"["baseline_v0"]"#,
+            1,
+        );
         assert!(bridge.command_ring.push(&SimCommand {
             cmd_type: CommandType::MapPing,
             player_id: 0,
@@ -2389,7 +2537,10 @@ mod tests {
                 let kind = ((meta >> 8) & 0xFF) as u8;
                 let team = ((meta >> 16) & 0xFF) as u8;
                 let pid = ((meta >> 24) & 0xFF) as u8;
-                assert_eq!(team, 0, "Enemy Team 1 map ping must NEVER appear in Team 0 WASM snapshot");
+                assert_eq!(
+                    team, 0,
+                    "Enemy Team 1 map ping must NEVER appear in Team 0 WASM snapshot"
+                );
                 if pid == 0 && kind == MapPingKind::Defend as u8 {
                     let px = f32::from_bits(front.fx_events[base + FX_POS_X]);
                     let pz = f32::from_bits(front.fx_events[base + FX_POS_Z]);
@@ -2398,13 +2549,15 @@ mod tests {
                 }
             }
         }
-        assert!(saw_own_ping, "CommandType::MapPing (30) must publish FX_KIND_MAP_PING (8)");
+        assert!(
+            saw_own_ping,
+            "CommandType::MapPing (30) must publish FX_KIND_MAP_PING (8)"
+        );
     }
 
     #[test]
     fn bug_report_replay_uses_the_recorded_difficulty() {
-        let mut bridge =
-            SimBridge::new_skirmish_with_bots_configured(9, 2, 2, 192, 192, "[]", 3);
+        let mut bridge = SimBridge::new_skirmish_with_bots_configured(9, 2, 2, 192, 192, "[]", 3);
         bridge.step_ticks(400);
         let json = bridge.export_bug_report_json("{}").unwrap();
         let mut replayed = SimBridge::new(1, 16);
