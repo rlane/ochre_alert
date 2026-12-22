@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   createInstrumentedPage,
+  defaultOutDir,
   launchPlaytestBrowser,
   startVitePreview,
 } from './lib/browser.mjs';
@@ -21,8 +22,7 @@ import {
 } from './lib/checks.mjs';
 import { renderFilmstrip, saveScreenshot } from './lib/filmstrip.mjs';
 
-const DEFAULT_OUT_DIR =
-  '/home/rlane/.gemini/antigravity-cli/brain/addd3041-f3c6-4d9c-a7c1-1209475ee9a7/formation_drag_r1';
+const DEFAULT_OUT_DIR = defaultOutDir('formation-drag');
 
 async function realRightDragWithPreview(sess, x0, y0, x1, y1, previewOutPath) {
   await sess.page.mouse.move(x0, y0);

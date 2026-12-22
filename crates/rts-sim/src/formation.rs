@@ -1,6 +1,6 @@
 //! Formation layout, optimal non-crossing assignment, and deterministic hill-climb benchmark.
 //!
-//! See `/home/rlane/rts/docs/FORMATION_HILLCLIMB.md` for full iteration-by-iteration
+//! See `docs/FORMATION_HILLCLIMB.md` for full iteration-by-iteration
 //! benchmark results across all 8 tactical scenarios.
 
 use crate::soa::BuildingStore;

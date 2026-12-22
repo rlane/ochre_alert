@@ -1,5 +1,5 @@
 /**
- * Binary WebSocket wire protocol codec matching `/home/rlane/rts/docs/NET_PROTOCOL.md` (v1)
+ * Binary WebSocket wire protocol codec matching `docs/NET_PROTOCOL.md` (v1)
  * byte-for-byte. All multi-byte numbers are little-endian (`DataView(..., true)`).
  */
 

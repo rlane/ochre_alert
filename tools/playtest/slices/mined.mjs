@@ -20,7 +20,7 @@ function fmtV2Subtitle(t) {
 
 /**
  * Upgrade #2 — Worst-Moment Mined 32p Slices runner.
- * Reads `/tmp/ochre_worst/manifest.json`, loads each mined `.oastate` checkpoint,
+ * Reads the manifest written by `rts-soak --mine-worst DIR`, loads each mined `.oastate` checkpoint,
  * pans camera directly to the mined hotspot `(x, z)`, captures 0.15s burst strips
  * (both labeled and raw blind-critic versions) + strategic overview, and enforces
  * footprint legality + motion + overlap + HUD gates.

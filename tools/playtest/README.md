@@ -4,6 +4,8 @@ Automated Playwright + Chromium playtest runner for **Ochre Alert** that exercis
 
 ## Usage
 
+Chromium must be installed; set `CHROMIUM_PATH` if it is not found. Results go to `target/playtest/` unless you pass `--out-dir`.
+
 Make sure `web/dist` is built (`cd web && npm run build`), then run:
 
 ```bash
@@ -38,7 +40,6 @@ node tools/playtest/run-playtest.mjs --baseline-only
 - `messy-play.mjs` — Erratic play: overlapping orders, deselecting, zooming.
 - `formation-drag-verify.mjs` — Right-drag formation orders.
 - `bench-renderer.mjs` — Renderer benchmark; see `docs/RENDERER_BENCHMARK.md`.
-- `bugreport-render.mjs` — Renders screenshots from saved bug reports.
-- `tls-plaza-bridge-verify.mjs` — Checks for two old bug reports that are not in the repository, plus the default server address.
+- `bugreport-render.mjs --dir=DIR` — Renders screenshots from saved bug reports.
 
 Add a new check as a slice in `slices/`, not as another script.

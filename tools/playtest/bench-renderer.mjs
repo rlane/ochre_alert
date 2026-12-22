@@ -3,13 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   createInstrumentedPage,
+  defaultOutDir,
   launchPlaytestBrowser,
   startVitePreview,
 } from './lib/browser.mjs';
 import { checkEnvironment, checkRuntimeErrors, createSliceResult } from './lib/checks.mjs';
 
-const DEFAULT_OUT_DIR =
-  '/home/rlane/.gemini/antigravity-cli/brain/addd3041-f3c6-4d9c-a7c1-1209475ee9a7/phase4_bench';
+const DEFAULT_OUT_DIR = defaultOutDir('bench-renderer');
 
 function percentile(arr, p) {
   if (!arr || arr.length === 0) return 0;
@@ -99,16 +99,14 @@ async function samplePerfOverFrames(session, totalFrames = 120) {
 
 async function main() {
   let outDir = DEFAULT_OUT_DIR;
-  let checkpoint = '/tmp/ochre_worst/worst_1_16v16_seed42_t2921.oastate';
+  let checkpoint = null;
   let frames = 150;
   for (const a of process.argv.slice(2)) {
     if (a.startsWith('--out-dir=')) outDir = a.slice('--out-dir='.length);
     else if (a.startsWith('--checkpoint=')) checkpoint = a.slice('--checkpoint='.length);
     else if (a.startsWith('--frames=')) frames = Number(a.slice('--frames='.length)) || 150;
   }
-  if (!fs.existsSync(checkpoint) && fs.existsSync('/tmp/ochre_32p_midbattle.oastate')) {
-    checkpoint = '/tmp/ochre_32p_midbattle.oastate';
-  }
+  if (!checkpoint) console.log('No --checkpoint=FILE.oastate: skipping the mid-battle workload.');
   fs.mkdirSync(outDir, { recursive: true });
 
   const preview = await startVitePreview();
@@ -155,7 +153,7 @@ async function main() {
       console.log(`[BENCH] demo_2000_strategic:`, JSON.stringify(workloads.demo_2000_strategic.drawCalls), 'tris:', workloads.demo_2000_strategic.triangles.p50, 'renderMs:', JSON.stringify(workloads.demo_2000_strategic.renderMs));
 
       // 3. Mined 32-player late-game mid-battle checkpoint
-      if (fs.existsSync(checkpoint)) {
+      if (checkpoint) {
         const bytes = Array.from(fs.readFileSync(checkpoint));
         await session.page.evaluate(async (arr) => {
           await window.__RTS__.loadCheckpoint(new Uint8Array(arr));
@@ -182,7 +180,7 @@ async function main() {
   const report = {
     generatedAt: new Date().toISOString(),
     viewport: '1280x720',
-    checkpointUsed: fs.existsSync(checkpoint) ? checkpoint : null,
+    checkpointUsed: checkpoint,
     workloads,
     errors: result.metrics.errors,
     glEnd: result.metrics.glEnd,

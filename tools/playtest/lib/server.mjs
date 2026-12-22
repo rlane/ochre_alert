@@ -28,7 +28,7 @@ function canConnect(port) {
 
 /** Starts rts-server on a free local port without TLS. */
 export async function startRtsServer() {
-  const port = await findFreePort(9120);
+  const port = await findFreePort();
   const logs = [];
   const args = ['serve', '--bind', '127.0.0.1', '--port', String(port), '--no-tls'];
   const proc = spawn(findServerBinary(), args, {

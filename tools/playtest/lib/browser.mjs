@@ -9,12 +9,16 @@ const require = createRequire(import.meta.url);
 export const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../..');
 export const WEB_DIR = path.join(REPO_ROOT, 'web');
 
+/** Where a script writes screenshots and reports unless given --out-dir. Ignored by git. */
+export function defaultOutDir(name) {
+  return path.join(REPO_ROOT, 'target', 'playtest', name);
+}
+
 export function loadPlaywright() {
   const candidates = [
     process.env.PLAYWRIGHT_PATH,
+    path.join(WEB_DIR, 'node_modules', 'playwright-core'),
     'playwright',
-    'playwright-core',
-    '/home/rlane/woodworking/node_modules/playwright',
   ].filter(Boolean);
 
   let lastErr = null;
@@ -26,7 +30,7 @@ export function loadPlaywright() {
     }
   }
   throw new Error(
-    `Could not load playwright from [${candidates.join(', ')}]. Set PLAYWRIGHT_PATH. Last error: ${lastErr?.message}`
+    `Could not load playwright from [${candidates.join(', ')}]. Run 'npm install' in web/. Last error: ${lastErr?.message}`
   );
 }
 
@@ -44,16 +48,13 @@ export function findChromiumExecutable() {
   return undefined;
 }
 
-export async function findFreePort(startPort = 4179) {
+/** A free port chosen by the system, so that runs started together get different ones. */
+export async function findFreePort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
-    srv.unref();
-    srv.on('error', () => {
-      resolve(findFreePort(startPort + 1));
-    });
-    srv.listen(startPort, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = typeof addr === 'object' && addr ? addr.port : startPort;
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
       srv.close(() => resolve(port));
     });
   });
@@ -87,7 +88,7 @@ export async function startVitePreview({ port } = {}) {
     throw new Error(`Missing ${distIndex}. Run 'npm run build' in ${WEB_DIR} first.`);
   }
 
-  const resolvedPort = port ?? (await findFreePort(4179));
+  const resolvedPort = port ?? (await findFreePort());
   const url = `http://127.0.0.1:${resolvedPort}/`;
 
   const logs = [];

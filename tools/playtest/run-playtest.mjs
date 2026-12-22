@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   createInstrumentedPage,
+  defaultOutDir,
   launchPlaytestBrowser,
   startVitePreview,
 } from './lib/browser.mjs';
@@ -19,8 +20,7 @@ import { saveScreenshot } from './lib/filmstrip.mjs';
 import { SLICE_REGISTRY } from './slices/index.mjs';
 import { runMinedSliceEntry } from './slices/mined.mjs';
 
-const DEFAULT_OUT_DIR =
-  '/home/rlane/.gemini/antigravity-cli/brain/addd3041-f3c6-4d9c-a7c1-1209475ee9a7/playtest_out';
+const DEFAULT_OUT_DIR = defaultOutDir('slices');
 
 function parseArgs(argv) {
   const opts = {
@@ -45,7 +45,7 @@ Options:
   --slices=a,b,c            Comma-separated slice IDs or 'all' (or 'none' when running only --mined-manifest)
                             Available: ${Object.keys(SLICE_REGISTRY).join(', ')}
   --checkpoint=PATH         Path to .oastate checkpoint for replay_32p_checkpoint slice
-  --mined-manifest=PATH     Path to /tmp/ochre_worst/manifest.json (Upgrade #2 mined worst moments)
+  --mined-manifest=PATH     Path to manifest.json from rts-soak --mine-worst (Upgrade #2 mined worst moments)
   --blind-dir=DIR           Save raw telemetry-free PNGs + 0.15s burst strips for @blind-critic
   --out-dir=DIR             Output directory for screenshots, filmstrips, and JSON report
   --port=PORT               Port for vite preview (auto-selected if omitted)

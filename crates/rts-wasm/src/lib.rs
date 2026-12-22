@@ -1,6 +1,6 @@
 //! WebAssembly client simulation runtime & zero-copy `SharedArrayBuffer` bridge for **Ochre Alert**.
 //!
-//! Exposes [`SimBridge`] to TypeScript matching `/home/rlane/rts/docs/WASM_BRIDGE_ABI.md` (v2)
+//! Exposes [`SimBridge`] to TypeScript matching `docs/WASM_BRIDGE_ABI.md` (v2)
 //! byte-for-byte with zero per-frame JS allocations.
 
 use wasm_bindgen::prelude::*;

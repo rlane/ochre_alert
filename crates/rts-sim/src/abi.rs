@@ -1,6 +1,6 @@
 //! Zero-copy Render Snapshot, HUD Telemetry, FX Events, and SPSC Command Ring Buffer ABI (v2).
 //!
-//! Layout matches `/home/rlane/rts/docs/WASM_BRIDGE_ABI.md` byte-for-byte.
+//! Layout matches `docs/WASM_BRIDGE_ABI.md` byte-for-byte.
 //! All v1 record layouts (`SnapshotHeader`, `UnitRenderRecord`, `BuildingRenderRecord`,
 //! `ScrapRenderRecord`, `ProjectileRenderRecord`, `CommandRingHeader`, `CommandRecord`)
 //! are preserved verbatim; v2 adds `PlayerHudBuffer`, `FxEventRecord`, and opcodes `14..=23`.

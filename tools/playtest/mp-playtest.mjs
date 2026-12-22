@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   createInstrumentedPage,
+  defaultOutDir,
   launchPlaytestBrowser,
   startVitePreview,
 } from './lib/browser.mjs';
@@ -19,8 +20,7 @@ import { renderBurstStrip, saveScreenshot } from './lib/filmstrip.mjs';
 import { startRtsServer } from './lib/server.mjs';
 import { ImpairedWsProxy } from './ws-proxy.mjs';
 
-const DEFAULT_OUT_DIR =
-  '/home/rlane/.gemini/antigravity-cli/brain/addd3041-f3c6-4d9c-a7c1-1209475ee9a7/v2_mp';
+const DEFAULT_OUT_DIR = defaultOutDir('mp-playtest');
 
 export async function runMpPlaytest({
   outDir = DEFAULT_OUT_DIR,

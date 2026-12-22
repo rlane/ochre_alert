@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   createInstrumentedPage,
+  defaultOutDir,
   launchPlaytestBrowser,
   startVitePreview,
 } from './lib/browser.mjs';
@@ -17,9 +18,7 @@ import {
 } from './lib/checks.mjs';
 import { renderFilmstrip, saveScreenshot } from './lib/filmstrip.mjs';
 
-const DEFAULT_REPORT_DIR = '/tmp/rts-bugreport';
-const DEFAULT_OUT_DIR =
-  '/home/rlane/.gemini/antigravity-cli/brain/addd3041-f3c6-4d9c-a7c1-1209475ee9a7/bugreport_renders';
+const DEFAULT_OUT_DIR = defaultOutDir('bugreport-render');
 
 function shortLabelForFile(filename) {
   // e.g. ochre-alert-bugreport-tick-2897-2026-12-20T05-14-50.oabug.json -> tick2897_051450
@@ -29,7 +28,7 @@ function shortLabelForFile(filename) {
 }
 
 async function main() {
-  let reportDir = DEFAULT_REPORT_DIR;
+  let reportDir = null;
   let outDir = DEFAULT_OUT_DIR;
   let tag = 'before';
   let verifyFixes = false;
@@ -41,6 +40,10 @@ async function main() {
     else if (a === '--verify-fixes') verifyFixes = true;
   }
 
+  if (!reportDir) {
+    console.error('Usage: bugreport-render.mjs --dir=DIRECTORY_OF_OABUG_FILES [--out-dir=DIR] [--tag=NAME]');
+    process.exit(2);
+  }
   fs.mkdirSync(outDir, { recursive: true });
   const files = fs
     .readdirSync(reportDir)

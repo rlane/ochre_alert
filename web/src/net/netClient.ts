@@ -259,7 +259,7 @@ interface ActiveBallistic {
 }
 
 /**
- * Authoritative Multiplayer WebSocket Client implementing `/home/rlane/rts/docs/NET_PROTOCOL.md` (v1)
+ * Authoritative Multiplayer WebSocket Client implementing `docs/NET_PROTOCOL.md` (v1)
  * byte-for-byte with:
  * - Zero-copy SnapshotViews output (reuses the exact same WebGL2 instanced renderer!)
  * - Smooth ~85 ms entity interpolation + client-side fire-and-forget ballistic stepping

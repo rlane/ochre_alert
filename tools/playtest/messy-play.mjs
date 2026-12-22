@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   createInstrumentedPage,
+  defaultOutDir,
   launchPlaytestBrowser,
   startVitePreview,
 } from './lib/browser.mjs';
@@ -27,8 +28,7 @@ import {
 } from './lib/checks.mjs';
 import { renderFilmstrip, saveScreenshot } from './lib/filmstrip.mjs';
 
-const DEFAULT_OUT_DIR =
-  '/home/rlane/.gemini/antigravity-cli/brain/addd3041-f3c6-4d9c-a7c1-1209475ee9a7/v2_messy';
+const DEFAULT_OUT_DIR = defaultOutDir('messy-play');
 
 /**
  * Upgrade #4:
