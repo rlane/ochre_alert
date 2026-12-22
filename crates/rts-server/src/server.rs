@@ -313,6 +313,20 @@ impl ServerHandle {
         guard.as_ref().map(f)
     }
 
+    /// Runs a mutable closure against a specific `match_id`'s authoritative [`World`].
+    pub fn with_match_world_mut<R>(
+        &self,
+        match_id: u32,
+        f: impl FnOnce(&mut World) -> R,
+    ) -> Option<R> {
+        let world_arc = {
+            let map = self.worlds.read().expect("worlds rwlock poisoned");
+            map.get(&match_id).cloned()?
+        };
+        let mut guard = world_arc.write().expect("world rwlock poisoned");
+        guard.as_mut().map(f)
+    }
+
     /// Number of currently live lobbies + running matches on this server.
     pub fn active_match_count(&self) -> usize {
         self.metrics.lock().expect("metrics mutex poisoned").active_matches
@@ -707,6 +721,7 @@ impl MatchInstance {
         map_seed: u64,
         map_type: String,
         map_size: String,
+        ai_difficulty: u8,
         default_lobby: &LobbyConfigData,
     ) -> Self {
         let max_players = max_players.clamp(2, MAX_PLAYERS);
@@ -719,6 +734,7 @@ impl MatchInstance {
         lobby.max_players = max_players;
         lobby.team_count = team_count;
         lobby.ai_backfill = false;
+        lobby.ai_difficulty = ai_difficulty.min(3);
 
         let mut lobby_slots = Vec::with_capacity(max_players as usize);
         for idx in 0..max_players {
@@ -729,7 +745,7 @@ impl MatchInstance {
                 }
             } else {
                 SlotOccupantState::Bot {
-                    profile: BotProfile::Standard,
+                    profile: BotProfile::NeonHigh,
                 }
             };
             lobby_slots.push(LobbySlotEntry {
@@ -885,6 +901,7 @@ impl MatchInstance {
             map_width: self.lobby.map_width,
             map_height: self.lobby.map_height,
             max_players: self.lobby.max_players,
+            ai_difficulty: self.lobby.ai_difficulty.min(3),
             slots,
             spectators,
             connected_humans,
@@ -1433,6 +1450,21 @@ impl ServerCore {
                             .map(|p| (p.team_id, m.current_tick()))
                     });
                     if let Some((team_id, tick)) = info {
+                        // Also inject into the authoritative World so allied AI bots observe human pings!
+                        if let Some(sim_kind) = rts_sim::types::MapPingKind::from_u8(ping_kind as u8) {
+                            if let Some(m) = self.matches.get(&match_id) {
+                                if let Ok(mut guard) = m.world.write() {
+                                    if let Some(world) = guard.as_mut() {
+                                        world.push_map_ping(
+                                            pid,
+                                            sim_kind,
+                                            rts_proto::dequantize_coord(x),
+                                            rts_proto::dequantize_coord(z),
+                                        );
+                                    }
+                                }
+                            }
+                        }
                         let msg = ServerMessage::TeamPingBroadcast {
                             sender_player_id: pid,
                             team_id,
@@ -1611,6 +1643,7 @@ impl ServerCore {
                 team_count,
                 map_type,
                 map_size,
+                ai_difficulty,
             } => {
                 self.handle_json_create_match(
                     conn_id,
@@ -1621,6 +1654,7 @@ impl ServerCore {
                     team_count,
                     map_type,
                     map_size,
+                    ai_difficulty,
                 );
             }
             ClientLobbyMsg::JoinLobby {
@@ -1638,9 +1672,16 @@ impl ServerCore {
                 map_type,
                 map_size,
                 match_name,
+                ai_difficulty,
             } => {
                 self.handle_json_update_settings(
-                    conn_id, map_seed, team_count, map_type, map_size, match_name,
+                    conn_id,
+                    map_seed,
+                    team_count,
+                    map_type,
+                    map_size,
+                    match_name,
+                    ai_difficulty,
                 );
             }
             ClientLobbyMsg::AssignSlot {
@@ -1702,6 +1743,7 @@ impl ServerCore {
         team_count: Option<u8>,
         map_type: Option<String>,
         map_size: Option<String>,
+        ai_difficulty: Option<u8>,
     ) {
         // If already in a running match, reject; if in an open lobby, leave it cleanly first
         if let Some(ConnMembership::InMatch { match_id, .. }) =
@@ -1747,6 +1789,9 @@ impl ServerCore {
         let resolved_map = normalize_map_type(map_type.as_deref());
         let default_size = default_map_size_for_players(clamped_players);
         let resolved_size = normalize_map_size(map_size.as_deref(), default_size);
+        let resolved_difficulty = ai_difficulty
+            .unwrap_or(self.config.default_lobby.ai_difficulty)
+            .min(3);
 
         let m = MatchInstance::new_json_lobby(
             match_id,
@@ -1758,6 +1803,7 @@ impl ServerCore {
             resolved_seed,
             resolved_map,
             resolved_size,
+            resolved_difficulty,
             &self.config.default_lobby,
         );
         self.worlds
@@ -1898,6 +1944,7 @@ impl ServerCore {
         self.broadcast_lobby_list_to_directory();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_json_update_settings(
         &mut self,
         conn_id: u64,
@@ -1906,6 +1953,7 @@ impl ServerCore {
         map_type: Option<String>,
         map_size: Option<String>,
         match_name: Option<String>,
+        ai_difficulty: Option<u8>,
     ) {
         let Some(match_id) = self.require_open_lobby_host(conn_id) else {
             return;
@@ -1937,6 +1985,9 @@ impl ServerCore {
             if !trimmed.is_empty() {
                 m.match_name = trimmed.chars().take(48).collect();
             }
+        }
+        if let Some(diff) = ai_difficulty {
+            m.lobby.ai_difficulty = diff.min(3);
         }
 
         self.broadcast_lobby_detail(match_id);
@@ -2009,7 +2060,7 @@ impl ServerCore {
             }
             SlotAssignTarget::Bot { profile } => {
                 let resolved =
-                    BotProfile::from_id(profile.trim()).unwrap_or(BotProfile::Standard);
+                    BotProfile::from_id(profile.trim()).unwrap_or(BotProfile::NeonHigh);
                 let prev = std::mem::replace(
                     &mut m.lobby_slots[idx].occupant,
                     SlotOccupantState::Bot { profile: resolved },
@@ -2211,11 +2262,7 @@ impl ServerCore {
             }
         }
 
-        let difficulty = match lobby_cfg.ai_difficulty {
-            0 => BotDifficulty::Easy,
-            2 => BotDifficulty::Hard,
-            _ => BotDifficulty::Normal,
-        };
+        let difficulty = BotDifficulty::from_u8(lobby_cfg.ai_difficulty.min(3));
         let biome = map_type_to_biome(&map_type);
 
         if let Some(m) = self.matches.get_mut(&match_id) {
@@ -2773,8 +2820,9 @@ impl ServerCore {
         cfg.max_players = cfg.max_players.clamp(cfg.team_count, MAX_PLAYERS);
         cfg.map_width = cfg.map_width.clamp(64, 512);
         cfg.map_height = cfg.map_height.clamp(64, 512);
+        cfg.ai_difficulty = cfg.ai_difficulty.min(3);
         let resolved_profile =
-            BotProfile::from_id(cfg.ai_profile.trim()).unwrap_or(BotProfile::Standard);
+            BotProfile::from_id(cfg.ai_profile.trim()).unwrap_or(BotProfile::NeonHigh);
         cfg.ai_profile = resolved_profile.id().to_string();
         m.lobby = cfg;
 
@@ -2802,8 +2850,9 @@ impl ServerCore {
             let team_count = m.lobby.team_count.clamp(2, rts_sim::MAX_TEAMS as u8);
             let max_players = m.lobby.max_players.clamp(team_count, MAX_PLAYERS);
             let bot_profile =
-                BotProfile::from_id(m.lobby.ai_profile.trim()).unwrap_or(BotProfile::Standard);
+                BotProfile::from_id(m.lobby.ai_profile.trim()).unwrap_or(BotProfile::NeonHigh);
             m.lobby.ai_profile = bot_profile.id().to_string();
+            m.lobby.ai_difficulty = m.lobby.ai_difficulty.min(3);
 
             let target_count = if m.lobby.ai_backfill {
                 max_players as usize
@@ -2811,11 +2860,7 @@ impl ServerCore {
                 m.players.len().max(2)
             };
             let needed = target_count.saturating_sub(m.players.len());
-            let difficulty = match m.lobby.ai_difficulty {
-                0 => BotDifficulty::Easy,
-                2 => BotDifficulty::Hard,
-                _ => BotDifficulty::Normal,
-            };
+            let difficulty = BotDifficulty::from_u8(m.lobby.ai_difficulty);
             (bot_profile, difficulty, needed)
         };
 
@@ -2887,7 +2932,7 @@ impl ServerCore {
                 .iter()
                 .filter(|p| p.is_ai)
                 .map(|p| {
-                    let prof = p.bot_profile.unwrap_or(BotProfile::Standard);
+                    let prof = p.bot_profile.unwrap_or(BotProfile::NeonHigh);
                     prof.instantiate(p.player_id, p.team_id, difficulty)
                 })
                 .collect();
@@ -3095,7 +3140,7 @@ impl ServerCore {
         let cp_interval = self.effective_checkpoint_interval();
         let tick_start = Instant::now();
 
-        let (executed_cmds, match_end, tick_num, is_legacy, outbound_frames) = {
+        let (executed_cmds, match_end, tick_num, is_legacy, outbound_frames, bot_map_pings) = {
             let Some(m) = self.matches.get_mut(&match_id) else {
                 return false;
             };
@@ -3131,7 +3176,7 @@ impl ServerCore {
             m.fow_curr_teams = active_team_mask;
             let prev_fow_tick = m.fow_prev_tick;
 
-            let (executed_cmds, omniscient, match_end) = {
+            let (executed_cmds, omniscient, match_end, bot_map_pings) = {
                 let mut guard = m.world.write().expect("world rwlock");
                 let Some(world) = guard.as_mut() else {
                     return false;
@@ -3162,6 +3207,34 @@ impl ServerCore {
 
                 world.step();
 
+                // Drain bot-emitted map pings from `world.fx_map_pings` so human teammates (and
+                // omniscient/matching-team spectators) receive `ServerMessage::TeamPingBroadcast`.
+                // Human-emitted pings are skipped here because `ClientMessage::TeamPing` already
+                // broadcast them immediately upon receipt.
+                let mut bot_pings: Vec<(u8, ServerMessage)> = Vec::new();
+                for ev in world.fx_map_pings.drain(..) {
+                    let is_ai_sender = m
+                        .players
+                        .iter()
+                        .any(|p| p.player_id == ev.player_id && p.is_ai);
+                    if !is_ai_sender {
+                        continue;
+                    }
+                    if let Ok(ping_kind) = rts_proto::PingKind::from_u8(ev.kind as u8) {
+                        bot_pings.push((
+                            ev.team,
+                            ServerMessage::TeamPingBroadcast {
+                                sender_player_id: ev.player_id,
+                                team_id: ev.team,
+                                ping_kind,
+                                x: rts_proto::quantize_coord(ev.pos[0]),
+                                z: rts_proto::quantize_coord(ev.pos[2]),
+                                tick: world.tick,
+                            },
+                        ));
+                    }
+                }
+
                 let omniscient = extract_tick_data_into(world, &active_teams, &mut m.fow_curr);
                 let match_end = check_match_end(world, tick_limit);
 
@@ -3173,7 +3246,7 @@ impl ServerCore {
                     }
                 }
 
-                (executed, omniscient, match_end)
+                (executed, omniscient, match_end, bot_pings)
             };
 
             // Precompute each active team's FoW delta patch ONCE per team and share across all
@@ -3263,7 +3336,14 @@ impl ServerCore {
                 outbound.push((cid, None, msg.encode()));
             }
 
-            (executed_cmds, match_end, omniscient.tick, m.is_legacy, outbound)
+            (
+                executed_cmds,
+                match_end,
+                omniscient.tick,
+                m.is_legacy,
+                outbound,
+                bot_map_pings,
+            )
         };
 
         // Deliver pre-encoded frames and record metrics under a SINGLE mutex lock per tick!
@@ -3306,6 +3386,10 @@ impl ServerCore {
                     }
                 }
             }
+        }
+
+        for (team_id, ping_msg) in bot_map_pings {
+            self.broadcast_to_team_and_omniscient(match_id, team_id, &ping_msg);
         }
 
         let tick_ms = tick_start.elapsed().as_secs_f64() * 1000.0;

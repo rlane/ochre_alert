@@ -152,6 +152,7 @@ export const enum FxEventKind {
   CreditPopup = 5,
   TacticalAlert = 6,
   ArtilleryFlare = 7,
+  MapPing = 8,
 }
 
 export const enum ScrapFlags {
@@ -210,6 +211,7 @@ export const enum CommandType {
   EjectDocked = 27,
   ArtilleryCall = 28,
   SmokeCall = 29,
+  MapPing = 30,
 }
 
 export const enum CommandFlags {

@@ -31,6 +31,11 @@ import {
   packU8x4,
   type SnapshotViews,
 } from '../bridge/abi';
+import {
+  DEFAULT_AI_DIFFICULTY,
+  DEFAULT_AI_PROFILE_ID,
+  clampAiDifficulty,
+} from '../bridge/aiCatalog';
 import type {
   ExternalCommandSink,
   PlayerHudTelemetry,
@@ -321,10 +326,10 @@ export class NetClient implements ExternalCommandSink {
   private lastMapSeed = 0;
   private lastLobbyTeamCount = 0;
   private lastLobbyMapSeed = 0n;
-  private lastLobbyAiProfile = 'standard';
+  private lastLobbyAiProfile = DEFAULT_AI_PROFILE_ID;
   private lastMatchTeamCount = 0;
   private lastMatchPlayerCount = 0;
-  private lastMatchAiProfile = 'standard';
+  private lastMatchAiProfile = DEFAULT_AI_PROFILE_ID;
   private lastMatchPlayers: LobbyPlayerSlot[] = [];
   private avgDeltaIntervalMs = 65;
   private lastDeltaArrivalMs = 0;
@@ -914,9 +919,10 @@ export class NetClient implements ExternalCommandSink {
     aiBackfill: boolean,
     startMatch: boolean,
     maxPlayers = 32,
-    aiProfile = 'standard',
+    aiProfile = DEFAULT_AI_PROFILE_ID,
     mapWidth = DEFAULT_MAP_WIDTH,
-    mapHeight = DEFAULT_MAP_HEIGHT
+    mapHeight = DEFAULT_MAP_HEIGHT,
+    aiDifficulty = DEFAULT_AI_DIFFICULTY
   ): void {
     const w = new BinaryWriter(96);
     w.writeU8(ClientOpcode.LobbyConfig);
@@ -927,9 +933,9 @@ export class NetClient implements ExternalCommandSink {
     w.writeU8(maxPlayers);
     w.writeU16(0); // auto-scale unit cap
     w.writeBool(aiBackfill);
-    w.writeU8(1); // Normal AI difficulty
+    w.writeU8(clampAiDifficulty(aiDifficulty));
     w.writeBool(startMatch);
-    w.writeShortString(aiProfile || 'standard');
+    w.writeShortString(aiProfile || DEFAULT_AI_PROFILE_ID);
     this.sendRaw(w.finish());
   }
 
@@ -1031,7 +1037,7 @@ export class NetClient implements ExternalCommandSink {
     scrapCount: number;
     recentSentCommands: Array<{ tick: number; seq: number; opcode: number; shiftQueue: boolean }>;
   } {
-    const profileId = this.lastMatchAiProfile || this.lastLobbyAiProfile || 'standard';
+    const profileId = this.lastMatchAiProfile || this.lastLobbyAiProfile || DEFAULT_AI_PROFILE_ID;
     const aiPlayers = this.lastMatchPlayers.filter((p) => p.isAi);
     const botProfiles = aiPlayers.map(() => profileId);
     const activeBotProfiles = aiPlayers.map((p) => ({
@@ -1396,7 +1402,8 @@ export class NetClient implements ExternalCommandSink {
       players.push({ playerId, teamId, isAi, isConnected, isSpectator, name });
     }
 
-    const aiProfile = r.remaining > 0 ? r.readShortString() || 'standard' : 'standard';
+    const aiProfile =
+      r.remaining > 0 ? r.readShortString() || DEFAULT_AI_PROFILE_ID : DEFAULT_AI_PROFILE_ID;
 
     this.localPlayerId = yourPlayerId;
     this.localTeamId = yourTeamId;
@@ -1466,7 +1473,7 @@ export class NetClient implements ExternalCommandSink {
         : this.lastLobbyTeamCount >= 2 && this.lastLobbyMapSeed === mapSeed
           ? Math.max(inferredTeamCount, this.lastLobbyTeamCount)
           : inferredTeamCount;
-    const aiProfile = this.lastLobbyAiProfile || 'standard';
+    const aiProfile = this.lastLobbyAiProfile || DEFAULT_AI_PROFILE_ID;
 
     this.localPlayerId = localPlayerId;
     this.localTeamId = localTeamId;

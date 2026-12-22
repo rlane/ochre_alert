@@ -82,6 +82,7 @@ pub fn create_match_world_with_biome(
         unit_cap_per_player: unit_cap,
         starting_credits: STARTING_CREDITS,
         passive_income_per_sec: PASSIVE_INCOME_PER_SEC,
+        ai_income_multiplier: rts_sim::ai_income_multiplier_for_difficulty(lobby.ai_difficulty),
         players,
     };
 
@@ -320,28 +321,53 @@ pub fn apply_net_command(world: &mut World, player_id: u8, flags: u8, cmd: &NetC
                 HoldFireMode::Enable => Some(true),
                 HoldFireMode::Disable => Some(false),
             };
-            world.set_hold_fire(player_id, unit_ids, enable);
+            world.apply_player_command(PlayerCommand::HoldFire {
+                player_id,
+                unit_ids: unit_ids.clone(),
+                enable,
+            });
         }
         NetCommand::RepairUnit {
             engineer_ids,
             target_unit_id,
         } => {
-            world.order_repair_unit(player_id, engineer_ids, *target_unit_id, shift_queue);
+            world.apply_player_command(PlayerCommand::RepairUnit {
+                player_id,
+                engineer_ids: engineer_ids.clone(),
+                unit_id: *target_unit_id,
+                shift_queue,
+            });
         }
         NetCommand::RepairAtBuilding {
             unit_ids,
             building_id,
         } => {
-            world.order_repair_at_building(player_id, unit_ids, *building_id, shift_queue);
+            world.apply_player_command(PlayerCommand::RepairAtBuilding {
+                player_id,
+                unit_ids: unit_ids.clone(),
+                building_id: *building_id,
+                shift_queue,
+            });
         }
         NetCommand::EjectDocked { building_id } => {
-            world.eject_docked_unit(player_id, *building_id);
+            world.apply_player_command(PlayerCommand::EjectDocked {
+                player_id,
+                building_id: *building_id,
+            });
         }
         NetCommand::ArtilleryCall { x, z } => {
-            world.call_artillery(player_id, *x, *z);
+            world.apply_player_command(PlayerCommand::ArtilleryCall {
+                player_id,
+                x: *x,
+                z: *z,
+            });
         }
         NetCommand::SmokeCall { x, z } => {
-            world.call_smoke(player_id, *x, *z);
+            world.apply_player_command(PlayerCommand::SmokeCall {
+                player_id,
+                x: *x,
+                z: *z,
+            });
         }
     }
 }

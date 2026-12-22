@@ -179,6 +179,7 @@ export interface LobbyDetailMessage {
   map_width?: number;
   map_height?: number;
   max_players: number;
+  ai_difficulty?: number;
   slots: LobbyDetailSlot[];
   spectators: LobbyHumanInfo[];
   connected_humans: LobbyHumanInfo[];
@@ -229,6 +230,7 @@ export type ClientLobbyJsonMessage =
       team_count?: number;
       map_type?: string;
       map_size?: MapSizeId;
+      ai_difficulty?: number;
     }
   | { type: 'join_lobby'; match_id: number; commander_name: string }
   | {
@@ -245,6 +247,7 @@ export type ClientLobbyJsonMessage =
       map_type?: string;
       map_size?: MapSizeId;
       match_name?: string;
+      ai_difficulty?: number;
     }
   | { type: 'assign_slot'; slot_index: number; occupant: AssignSlotTarget }
   | { type: 'take_slot'; slot_index: number }

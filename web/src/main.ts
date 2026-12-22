@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import './styles.css';
 import { SfxEngine } from './audio/sfxEngine';
-import type { ActiveBotProfileInfo, AiProfileInfo } from './bridge/aiCatalog';
+import {
+  DEFAULT_AI_DIFFICULTY,
+  DEFAULT_AI_PROFILE_ID,
+  type ActiveBotProfileInfo,
+  type AiProfileInfo,
+} from './bridge/aiCatalog';
 import {
   getRecentClientErrors,
   installClientDiagnostics,
@@ -37,6 +42,7 @@ import {
   type SavedMultiplayerSession,
 } from './net/mpSessionStorage';
 import { NetClient } from './net/netClient';
+import { pingKindToCode } from './net/netProtocol';
 import { ReplayPlayer } from './net/replayPlayer';
 import type { GpuPerfStats } from './renderer/gpuTimer';
 import { SceneRenderer } from './renderer/sceneRenderer';
@@ -135,11 +141,21 @@ declare global {
         teamCount?: number,
         botProfiles?: string[],
         mapWidth?: number,
-        mapHeight?: number
+        mapHeight?: number,
+        aiDifficulty?: number
       ) => Promise<void>;
       startBenchmarkDemo: (seed?: number, unitCount?: number) => Promise<void>;
       getAiCatalog: () => AiProfileInfo[];
       getActiveBotProfiles: () => ActiveBotProfileInfo[];
+      getPlayerIncome: (playerId: number) => number;
+      getAudioTelemetry: () => {
+        maxVoices: number;
+        priorityHeadroomVoices: number;
+        artilleryPriority: number;
+        priorityDuckCount: number;
+        priorityPreemptCount: number;
+        combatDuckActive: boolean;
+      };
       loadScenario: (name: string) => Promise<boolean>;
       loadCheckpoint: (bytes: Uint8Array | number[]) => Promise<boolean>;
       saveCheckpoint: () => Promise<number[] | null>;
@@ -219,11 +235,13 @@ declare global {
         seed?: number,
         teamCount?: number,
         aiBackfill?: boolean,
-        aiProfile?: string
+        aiProfile?: string,
+        aiDifficulty?: number
       ) => void;
       simulateDisconnect: () => void;
       disconnectMultiplayer: () => void;
       addPing: (x: number, z: number, kind?: PingKind) => void;
+      getActivePingCount: () => number;
       getLastAlertPosition: () => { x: number; z: number } | null;
       toggleFow: () => void;
       setOmniscient: (enabled: boolean) => void;
@@ -296,7 +314,7 @@ async function bootstrap(): Promise<void> {
 
   // Default boot: playable 1v1 Offline Skirmish — Human (Player 0, Team 0) vs. 1 AI (Player 1, Team 1)
   const sim = new SimBridge();
-  await sim.init(1337, 0, 2, 2);
+  await sim.init(1337, 0, 2, 2, [DEFAULT_AI_PROFILE_ID]);
 
   const replay = new ReplayPlayer();
   const sfx = new SfxEngine();
@@ -544,6 +562,9 @@ async function bootstrap(): Promise<void> {
     onTeamPing: (p) => {
       sceneRenderer.vfx.addPing(p.x, p.z, p.kind);
       input.recordTacticalAlert(p.x, p.z);
+      if (p.playerId !== sim.localPlayerId) {
+        sfx.playUi('ping');
+      }
     },
     onTeamDraw: (d) => {
       sceneRenderer.vfx.addDrawStroke(d.coords, d.teamId === 0 ? 0x52c4ff : 0xff6b6b);
@@ -572,7 +593,11 @@ async function bootstrap(): Promise<void> {
     onTeamPing: (x, z, kind) => {
       sceneRenderer.vfx.addPing(x, z, kind);
       input.recordTacticalAlert(x, z);
-      netClient.sendTeamPing(x, z, kind);
+      if (netClient.phase === 'IN_MATCH') {
+        netClient.sendTeamPing(x, z, kind);
+      } else {
+        sim.issueMapPing(pingKindToCode(kind), x, z);
+      }
       sfx.playUi('ping');
     },
     onTeamDrawStroke: (coords) => {
@@ -655,7 +680,8 @@ async function bootstrap(): Promise<void> {
     teamCount: number,
     botProfiles?: readonly string[],
     mapWidth?: number,
-    mapHeight?: number
+    mapHeight?: number,
+    aiDifficulty = DEFAULT_AI_DIFFICULTY
   ) => {
     lobbyModal.close();
     netClient.disconnect(true);
@@ -668,7 +694,16 @@ async function bootstrap(): Promise<void> {
     sceneRenderer.omniscientView = false;
     sceneRenderer.fowOverlay.enabled = true;
     input.clearControlGroups();
-    await sim.init(seed, 0, playerCount, teamCount, botProfiles, mapWidth, mapHeight);
+    await sim.init(
+      seed,
+      0,
+      playerCount,
+      teamCount,
+      botProfiles,
+      mapWidth,
+      mapHeight,
+      aiDifficulty
+    );
     sfx.setPaused(false);
     await sim.setPaused(false);
     lobbyModal.setAiCatalog(sim.getAiCatalog());
@@ -884,7 +919,8 @@ async function bootstrap(): Promise<void> {
           cfg.teamCount,
           cfg.botProfiles,
           cfg.mapWidth,
-          cfg.mapHeight
+          cfg.mapHeight,
+          cfg.aiDifficulty
         );
       }
     },
@@ -1647,11 +1683,23 @@ async function bootstrap(): Promise<void> {
       teamCount = 2,
       botProfiles?: string[],
       mapWidth?: number,
-      mapHeight?: number
-    ) => launchSkirmishMatch(seed, playerCount, teamCount, botProfiles, mapWidth, mapHeight),
+      mapHeight?: number,
+      aiDifficulty = DEFAULT_AI_DIFFICULTY
+    ) =>
+      launchSkirmishMatch(
+        seed,
+        playerCount,
+        teamCount,
+        botProfiles,
+        mapWidth,
+        mapHeight,
+        aiDifficulty
+      ),
     startBenchmarkDemo: (seed = 1337, unitCount = 2000) => launchBenchmarkDemo(seed, unitCount),
     getAiCatalog: () => sim.getAiCatalog(),
     getActiveBotProfiles: () => sim.getActiveBotProfiles(),
+    getPlayerIncome: (playerId: number) => sim.getPlayerIncome(playerId),
+    getAudioTelemetry: () => sfx.getAudioTelemetry(),
     loadScenario: (name: string) => loadScenarioByName(name),
     loadCheckpoint: (bytes: Uint8Array | number[]) =>
       loadCheckpointBytes(bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes)),
@@ -1747,8 +1795,24 @@ async function bootstrap(): Promise<void> {
     connectMultiplayer: (url, name = 'Commander', team = 0, spectator = false) => {
       netClient.connect(url, name, team, spectator);
     },
-    startMultiplayerMatch: (seed = 1337, teamCount = 2, aiBackfill = true, aiProfile = 'standard') => {
-      netClient.sendLobbyConfig(seed, teamCount, aiBackfill, true, 32, aiProfile);
+    startMultiplayerMatch: (
+      seed = 1337,
+      teamCount = 2,
+      aiBackfill = true,
+      aiProfile = DEFAULT_AI_PROFILE_ID,
+      aiDifficulty = DEFAULT_AI_DIFFICULTY
+    ) => {
+      netClient.sendLobbyConfig(
+        seed,
+        teamCount,
+        aiBackfill,
+        true,
+        32,
+        aiProfile,
+        undefined,
+        undefined,
+        aiDifficulty
+      );
     },
     simulateDisconnect: () => netClient.simulateNetworkDrop(),
     disconnectMultiplayer: () => {
@@ -1759,7 +1823,11 @@ async function bootstrap(): Promise<void> {
     addPing: (x, z, kind = 'attack') => {
       sceneRenderer.vfx.addPing(x, z, kind);
       input.recordTacticalAlert(x, z);
+      if (netClient.phase !== 'IN_MATCH') {
+        sim.issueMapPing(pingKindToCode(kind), x, z);
+      }
     },
+    getActivePingCount: () => sceneRenderer.vfx.pings.length,
     getLastAlertPosition: () => input.getLastAlertPos(),
     toggleFow: () => {
       sceneRenderer.fowOverlay.enabled = !sceneRenderer.fowOverlay.enabled;

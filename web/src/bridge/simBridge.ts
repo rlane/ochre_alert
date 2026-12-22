@@ -34,6 +34,10 @@ import {
 } from './abi';
 import {
   DEFAULT_AI_CATALOG,
+  DEFAULT_AI_DIFFICULTY,
+  DEFAULT_AI_PROFILE_ID,
+  aiIncomeMultiplierForDifficulty,
+  clampAiDifficulty,
   parseActiveBotProfilesJson,
   parseAiCatalogJson,
   type ActiveBotProfileInfo,
@@ -213,6 +217,16 @@ interface DirectWasmSim {
     mapHeight: number,
     botProfilesJson: string
   ): void;
+  start_skirmish_with_bots_configured?(
+    seed: number,
+    playerCount: number,
+    teamCount: number,
+    mapWidth: number,
+    mapHeight: number,
+    botProfilesJson: string,
+    aiDifficulty: number
+  ): void;
+  player_income_per_sec?(playerId: number): number;
 }
 
 export function getBuildingProductionOptions(kind: BuildingKind): readonly UnitKind[] {
@@ -316,6 +330,9 @@ export class SimBridge {
   private cachedMapFeatures: MapFeatures = emptyMapFeatures();
   private cachedAiCatalog: AiProfileInfo[] = [...DEFAULT_AI_CATALOG];
   private cachedActiveBotProfiles: ActiveBotProfileInfo[] = [];
+  private cachedPlayerIncomes: number[] | null = null;
+  private lastSkirmishAiDifficulty = DEFAULT_AI_DIFFICULTY;
+  private lastSkirmishPlayerCount = 2;
   private cachedGitCommit: string | null =
     typeof __GIT_COMMIT__ === 'string' && __GIT_COMMIT__.trim().length > 0
       ? __GIT_COMMIT__.trim()
@@ -351,6 +368,28 @@ export class SimBridge {
 
   public getActiveBotProfiles(): ActiveBotProfileInfo[] {
     return this.cachedActiveBotProfiles.map((b) => ({ ...b }));
+  }
+
+  /**
+   * Returns authoritative passive income (cr/s) for any player slot `0..31`
+   * (including AI difficulty base-income scaling and captured Oil Derricks).
+   */
+  public getPlayerIncome(playerId: number): number {
+    const pid = playerId | 0;
+    if (pid < 0 || pid >= 32) return 0;
+    if (this.directWasmSim && typeof this.directWasmSim.player_income_per_sec === 'function') {
+      return this.directWasmSim.player_income_per_sec(pid);
+    }
+    if (this.cachedPlayerIncomes && pid < this.cachedPlayerIncomes.length) {
+      return this.cachedPlayerIncomes[pid];
+    }
+    if (pid === this.localPlayerId) {
+      return this.telemetry.incomePerSec;
+    }
+    if (pid < this.lastSkirmishPlayerCount) {
+      return 10 * aiIncomeMultiplierForDifficulty(this.lastSkirmishAiDifficulty);
+    }
+    return 0;
   }
 
   public clearFormationPreviewCache(): void {
@@ -582,7 +621,8 @@ export class SimBridge {
     skirmishTeams?: number,
     botProfiles?: readonly string[],
     mapWidth?: number,
-    mapHeight?: number
+    mapHeight?: number,
+    aiDifficulty = DEFAULT_AI_DIFFICULTY
   ): Promise<void> {
     this.detachExternalMode();
     this.disposeWasm();
@@ -591,6 +631,10 @@ export class SimBridge {
     this.cachedWasmOrderChains = [];
     this.orderChainsReqKey = '';
     this.hasWasmOrderChains = false;
+    this.cachedPlayerIncomes = null;
+    const clampedDifficulty = clampAiDifficulty(aiDifficulty);
+    this.lastSkirmishAiDifficulty = clampedDifficulty;
+    this.lastSkirmishPlayerCount = skirmishPlayers ?? 2;
     this.buildingQueues.clear();
     this.buildingRallyPoints.clear();
     this.selectedCount = 0;
@@ -641,7 +685,8 @@ export class SimBridge {
         skirmishTeams,
         botProfilesJson,
         mapWidth,
-        mapHeight
+        mapHeight,
+        clampedDifficulty
       );
       if (workerOutcome === 'shared_ready') {
         return;
@@ -667,7 +712,8 @@ export class SimBridge {
           botProfilesJson,
           mapWidth,
           mapHeight,
-          variant
+          variant,
+          clampedDifficulty
         );
         if (ok) return;
       }
@@ -688,7 +734,8 @@ export class SimBridge {
           botProfilesJson,
           mapWidth,
           mapHeight,
-          variant
+          variant,
+          clampedDifficulty
         );
         if (ok) return;
       }
@@ -775,7 +822,7 @@ export class SimBridge {
     if (skirmishMode && skirmishPlayers && skirmishTeams) {
       const bots: ActiveBotProfileInfo[] = [];
       for (let p = 1; p < skirmishPlayers; p++) {
-        const pid = botProfiles?.[p - 1] ?? 'standard';
+        const pid = botProfiles?.[p - 1] ?? DEFAULT_AI_PROFILE_ID;
         const info = this.cachedAiCatalog.find((c) => c.id === pid) ?? this.cachedAiCatalog[0];
         bots.push({
           player_id: p,
@@ -797,7 +844,8 @@ export class SimBridge {
     skirmishTeams?: number,
     botProfilesJson?: string,
     mapWidth?: number,
-    mapHeight?: number
+    mapHeight?: number,
+    aiDifficulty = DEFAULT_AI_DIFFICULTY
   ): Promise<'shared_ready' | 'use_main_thread_wasm' | 'fallback'> {
     if (
       typeof Worker === 'undefined' ||
@@ -843,6 +891,9 @@ export class SimBridge {
             if (msg.activeBotProfilesJson !== undefined) {
               this.cachedActiveBotProfiles = parseActiveBotProfilesJson(msg.activeBotProfilesJson);
             }
+            if (msg.playerIncomes) {
+              this.cachedPlayerIncomes = msg.playerIncomes;
+            }
             if (msg.gitCommit && msg.gitCommit.trim()) {
               this.cachedGitCommit = msg.gitCommit.trim();
             }
@@ -851,6 +902,9 @@ export class SimBridge {
             this.measuredTickMs = msg.lastTickMs;
             if (!this.pausedState) {
               this.subTickSec = 0;
+            }
+            if (msg.playerIncomes) {
+              this.cachedPlayerIncomes = msg.playerIncomes;
             }
             this.bindWasmViews(msg.memoryBuffer, true, msg.frontIndex, msg.ptrs);
           } else if (msg.type === 'rpc_result') {
@@ -863,6 +917,9 @@ export class SimBridge {
             }
             if (msg.activeBotProfilesJson !== undefined) {
               this.cachedActiveBotProfiles = parseActiveBotProfilesJson(msg.activeBotProfilesJson);
+            }
+            if (msg.playerIncomes) {
+              this.cachedPlayerIncomes = msg.playerIncomes;
             }
             if (msg.gitCommit && msg.gitCommit.trim()) {
               this.cachedGitCommit = msg.gitCommit.trim();
@@ -905,6 +962,7 @@ export class SimBridge {
           botProfilesJson,
           mapWidth,
           mapHeight,
+          aiDifficulty,
           wasmModuleUrl: resolveWasmModuleUrl('threaded'),
         });
       } catch {
@@ -922,7 +980,8 @@ export class SimBridge {
     botProfilesJson?: string,
     mapWidth?: number,
     mapHeight?: number,
-    variant: 'threaded' | 'single' = 'threaded'
+    variant: 'threaded' | 'single' = 'threaded',
+    aiDifficulty = DEFAULT_AI_DIFFICULTY
   ): Promise<boolean> {
     try {
       const wasmModuleUrl = resolveWasmModuleUrl(variant);
@@ -935,7 +994,17 @@ export class SimBridge {
 
       let sim: DirectWasmSim;
       if (skirmishPlayers && skirmishTeams) {
-        if (
+        if (typeof mod.SimBridge.new_skirmish_with_bots_configured === 'function') {
+          sim = mod.SimBridge.new_skirmish_with_bots_configured(
+            seed,
+            skirmishPlayers,
+            skirmishTeams,
+            mapWidth ?? 256,
+            mapHeight ?? 256,
+            botProfilesJson ?? '[]',
+            aiDifficulty
+          );
+        } else if (
           (mapWidth || mapHeight) &&
           typeof mod.SimBridge.new_skirmish_with_bots_sized === 'function'
         ) {
@@ -2975,6 +3044,27 @@ export class SimBridge {
       return true;
     }
     return this.pushCommand(CommandType.SmokeCall, CommandFlags.None, 0, 0, x, z, 0, 0);
+  }
+
+  public issueMapPing(pingCode: number, x: number, z: number): boolean {
+    if (
+      this.localPlayerId === 255 ||
+      this.sourceMode === 'SPECTATOR' ||
+      this.sourceMode === 'REPLAY' ||
+      this.externalSink
+    ) {
+      return false;
+    }
+    return this.pushCommand(
+      CommandType.MapPing,
+      CommandFlags.None,
+      0,
+      pingCode & 0xff,
+      x,
+      z,
+      0,
+      0
+    );
   }
 
   public issueGarrison(buildingId: number, x: number, z: number, shiftQueue = false): boolean {

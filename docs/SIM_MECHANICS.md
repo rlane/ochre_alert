@@ -5,7 +5,13 @@ Authoritative reference extracted from `crates/rts-sim/src/{types.rs, combat.rs,
 ## 1. Core Simulation, Weighted Supply & Economy
 - **Tick rate:** `20 Hz` (`dt = 0.05s`).
 - **Weighted supply cap (NEW):** Default per-player cap is **`120`** weighted supply (`Engineer = 1`, `Infantry = 1`, `Tank = 3`, `Helicopter = 4`). Use `obs.effective_supply_used()` and `obs.remaining_supply()`.
-- **Starting state:** **`1500`** credits, **`+10.0` credits/s** passive income per player, 1 starting Engineer (auto-respawns after **`12.0s`** at teammate/own Barracks, or **`18.0s`** fallback at surviving Factory/Helipad).
+- **Starting state:** **`1500`** credits, **`+10.0` credits/s** human base passive income per player, 1 starting Engineer (auto-respawns after **`12.0s`** at teammate/own Barracks, or **`18.0s`** fallback at surviving Factory/Helipad).
+- **AI Difficulty Base-Income Scaling (`MatchConfig::ai_income_multiplier`):** Applied strictly to AI slots (`slot.is_ai == true`) and preserved across Oil Derrick captures/losses (`passive_income = base_passive_income + derrick_bonus`):
+  - `0 = Easy` -> **`0.70×`** (`7.0 cr/s`)
+  - `1 = Normal` -> **`1.00×`** (`10.0 cr/s`, default)
+  - `2 = Hard` -> **`1.30×`** (`13.0 cr/s`)
+  - `3 = Brutal` -> **`1.60×`** (`16.0 cr/s`, uses Hard decision cadence)
+  - Human players ALWAYS receive **`1.00×`** (`10.0 cr/s`) base income.
 - **Build cancel refund:** **`75%`** (`BUILD_CANCEL_REFUND_RATIO = 0.75`).
 - **Scrap salvage:** Dead **Tanks (`200` cr)** and **Helicopters (`325` cr)** drop **50% cost** wreckage. Infantry & Engineers drop **0 scrap**. Salvage time: **`1.5s`**. Explosive splash destroys active scrap piles!
 - **Oil Derricks (`BuildingKind::OilDerrick`) — MAJOR BUFF:**
@@ -68,7 +74,19 @@ Authoritative reference extracted from `crates/rts-sim/src/{types.rs, combat.rs,
   - **Garrisoned Civilian Repair:** Engineers can repair friendly-garrisoned Civilian buildings up to **`2/3` max HP** (and Engineer auto-repair prioritizes Production -> Garrisoned Civilian -> Damaged Tank!).
   - **Auto-Repair Tank Field Repair:** Engineers with `auto_repair = true` (`EngineerAutoMode`) automatically field-repair nearby damaged friendly Tanks at **`28 HP/s` up to `50%` max HP**!
 
-## 5. `PlayerCommand` & Fair-Play Notes for AI Bots
-- **Available `PlayerCommand` variants:** `Move`, `FormationMove`, `AttackMove`, `AttackEntity`, `Stop`, `Fortify`, `Garrison`, `Ungarrison`, `BuildOrder`, `RepairOrAssist`, `CollectScrap`, `EngineerAutoMode`, `HelipadReload`, `QueueUnit`, `CancelQueue`, `SetRally`.
-- *(Note: Off-map `Artillery Call` ($1,000), `Smoke Barrage` ($500), manual `HoldFire`, and Factory/Helipad docking repair exist in `rts-sim` for human players, but are **not yet variants of `PlayerCommand`** — AI bots currently interact via the 16 `PlayerCommand` variants above, plus `EngineerAutoMode` which triggers automatic field Tank & garrisoned-civilian repair!)*
+## 5. `PlayerCommand`, `BotObservation` & Full Player-Ability Parity
+- **Available `PlayerCommand` variants (100% human/AI parity — all 23 commands):**
+  - **Movement & Combat:** `Move`, `FormationMove`, `AttackMove`, `AttackEntity`, `Stop`, `Fortify`, `HoldFire { player_id, unit_ids, enable: Option<bool> }` (toggles/sets `UNIT_FLAG_HOLD_FIRE` on owned Infantry, including garrisoned Infantry or owned garrisoned Civilian Building IDs).
+  - **Garrison & Buildings:** `Garrison`, `Ungarrison`, `BuildOrder`, `QueueUnit`, `CancelQueue`, `SetRally`.
+  - **Engineer & Vehicle Service:** `RepairOrAssist` (builds/repairs structures or captures Oil Derricks), `CollectScrap`, `EngineerAutoMode`, `HelipadReload`, `RepairUnit { player_id, engineer_ids, unit_id, shift_queue }` (Engineer field-repairs friendly Tank at `28 HP/s` up to `50%` HP), `RepairAtBuilding { player_id, unit_ids, building_id, shift_queue }` (docks Tank in Factory [`70 HP/s`] or Helicopter in Helipad [`50 HP/s` + reload] to `100%` HP; `building_id = 0` picks nearest free matching building), `EjectDocked { player_id, building_id }` (immediately ejects docked vehicle at current HP).
+  - **Off-Map Support & Team Comms:**
+    - `ArtilleryCall { player_id, x, z }`: **`$1,000`**, **`60 s`** cooldown, requires Explored/Visible FoW (`15.0 s` warning, `6` heavy shells at `260` core dmg, `11.25`t Visible / `27.0`t Shroud scatter, `0.75×` vs fortified Infantry).
+    - `SmokeCall { player_id, x, z }`: **`$500`**, **`30 s`** cooldown, requires Explored/Visible FoW (`6.0 s` impact, `4` smoke shells spawning `7.0`t clouds lasting `25.0 s`, blocking FoW sight lines & clamping combat/vision in smoke to `3.5`t).
+    - `MapPing { player_id, kind: MapPingKind, x, z }`: **`Attack (0)` / `Defend (1)` / `Scrap (2)` / `Repair (3)`**, clamped to map bounds, rate-limited **`40` ticks (`2.0 s`)** per player, retained **`300` ticks (`15.0 s`)**, max `32`/team, strictly isolated to own team.
+- **Full `BotObservation` Fields & Helpers (`crates/rts-ai/src/observe.rs`):**
+  - `economy`: `credits`, `unit_count`, `unit_cap`, `engineer_respawn_timer`, `artillery_cooldown_sec`, `smoke_cooldown_sec`, `passive_income_per_sec`.
+  - `ObservedUnit`: `is_fortified()`, `is_fortifying()`, `is_garrisoned()`, `is_moving()`, `is_working()`, `is_shooting()`, `is_low_ammo()`, `is_hold_fire()`, `is_lof_blocked()`, `is_docked()`, `is_suppressed()` (own docked units remain observable in `my_units` with `is_docked() == true`; enemy docked units are never leaked).
+  - `ObservedBuilding`: `is_complete()`, `is_reloading_heli()`, `is_damaged()`, `is_capturing()`, `is_repairing_unit()`.
+  - `obs.smoke_clouds: Vec<SmokeCloud>`: active battlefield smoke clouds FoW-filtered to explored/visible cells (`!= FowState::Unexplored`).
+  - `obs.team_pings: Vec<ObservedMapPing>`: active team map pings (`player_id`, `kind`, `x`, `z`, `tick`, `age_ticks`) strictly filtered to `p.team_id == obs.team_id` (NEVER leaks enemy pings!).
 - **Strict Fog of War & Hard 120 APM:** `<= 120` commands / rolling 60s (`1200` ticks) AND `<= 6` commands / rolling 1s (`20` ticks). Verified by `scripts/arena-worker.sh <bot_id> test`.

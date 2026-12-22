@@ -202,7 +202,7 @@ impl ErrorCode {
 }
 
 fn default_ai_profile() -> String {
-    "standard".to_string()
+    "neon_high".to_string()
 }
 
 fn default_match_team_count() -> u8 {
@@ -219,8 +219,9 @@ pub struct LobbyConfigData {
     pub max_players: u8,
     pub unit_cap_per_player: u16,
     pub ai_backfill: bool,
+    /// AI difficulty tier (`0=Easy 70%`, `1=Normal 100%`, `2=Hard 130%`, `3=Brutal 160%`).
     pub ai_difficulty: u8,
-    /// `BotProfile` ID used for AI backfill slots (default `"standard"`).
+    /// `BotProfile` ID used for AI backfill slots (default `"neon_high"`).
     /// Encoded as a backwards-compatible trailing `ShortString` on `0x02 LobbyConfig` and `0x81 LobbyState`.
     #[serde(default = "default_ai_profile")]
     pub ai_profile: String,
@@ -1571,6 +1572,56 @@ impl NetCommand {
                     target_entity_id: 0,
                 },
             )],
+            PlayerCommand::HoldFire {
+                unit_ids, enable, ..
+            } => vec![(
+                0,
+                Self::HoldFire {
+                    unit_ids: unit_ids.clone(),
+                    mode: match enable {
+                        None => HoldFireMode::Toggle,
+                        Some(true) => HoldFireMode::Enable,
+                        Some(false) => HoldFireMode::Disable,
+                    },
+                },
+            )],
+            PlayerCommand::RepairUnit {
+                engineer_ids,
+                unit_id,
+                shift_queue,
+                ..
+            } => vec![(
+                flag(*shift_queue),
+                Self::RepairUnit {
+                    engineer_ids: engineer_ids.clone(),
+                    target_unit_id: *unit_id,
+                },
+            )],
+            PlayerCommand::RepairAtBuilding {
+                unit_ids,
+                building_id,
+                shift_queue,
+                ..
+            } => vec![(
+                flag(*shift_queue),
+                Self::RepairAtBuilding {
+                    unit_ids: unit_ids.clone(),
+                    building_id: *building_id,
+                },
+            )],
+            PlayerCommand::EjectDocked { building_id, .. } => vec![(
+                0,
+                Self::EjectDocked {
+                    building_id: *building_id,
+                },
+            )],
+            PlayerCommand::ArtilleryCall { x, z, .. } => {
+                vec![(0, Self::ArtilleryCall { x: *x, z: *z })]
+            }
+            PlayerCommand::SmokeCall { x, z, .. } => vec![(0, Self::SmokeCall { x: *x, z: *z })],
+            // Team map pings travel over dedicated `0x04 ClientMessage::TeamPing` frames
+            // (see `ClientMessage::from_player_command`), not inside `0x03 PlayerCommand`.
+            PlayerCommand::MapPing { .. } => Vec::new(),
         }
     }
 
@@ -2371,6 +2422,32 @@ impl ClientMessage {
         }
     }
 
+    /// Converts any `rts_sim::PlayerCommand` into one or more wire [`ClientMessage`] packets,
+    /// routing `PlayerCommand::MapPing` to `0x04 TeamPing` and all gameplay commands to
+    /// `0x03 PlayerCommand` while incrementing `client_seq`.
+    pub fn from_player_command(client_seq: &mut u32, cmd: &rts_sim::PlayerCommand) -> Vec<Self> {
+        if let rts_sim::PlayerCommand::MapPing { kind, x, z, .. } = cmd {
+            let ping_kind = PingKind::from_u8(*kind as u8).unwrap_or(PingKind::Attack);
+            return vec![Self::TeamPing {
+                ping_kind,
+                x: crate::quant::quantize_coord(*x),
+                z: crate::quant::quantize_coord(*z),
+            }];
+        }
+        NetCommand::from_player_command(cmd)
+            .into_iter()
+            .map(|(flags, command)| {
+                let seq = *client_seq;
+                *client_seq = client_seq.wrapping_add(1);
+                Self::PlayerCommand {
+                    client_seq: seq,
+                    flags,
+                    command,
+                }
+            })
+            .collect()
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut w = WireWriter::with_capacity(64);
         match self {
@@ -2396,7 +2473,7 @@ impl ClientMessage {
                 config.encode(&mut w);
                 w.write_bool(*start_match);
                 let profile = if config.ai_profile.is_empty() {
-                    "standard"
+                    "neon_high"
                 } else {
                     config.ai_profile.as_str()
                 };
@@ -2644,7 +2721,7 @@ impl ServerMessage {
                     s.encode(&mut w);
                 }
                 let profile = if config.ai_profile.is_empty() {
-                    "standard"
+                    "neon_high"
                 } else {
                     config.ai_profile.as_str()
                 };

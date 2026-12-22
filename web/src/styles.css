@@ -789,7 +789,7 @@ body,
   display: flex;
   flex-direction: column;
   gap: 5px;
-  max-height: 236px;
+  max-height: 204px;
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -820,7 +820,7 @@ body,
 
 .sk-top-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.75fr) minmax(150px, 1.05fr) minmax(96px, 0.55fr);
+  grid-template-columns: minmax(0, 1.45fr) minmax(195px, 1fr);
   gap: 10px;
   margin-bottom: 10px;
 }
@@ -1281,9 +1281,17 @@ body,
 
 .mp-lobby-settings-grid {
   display: grid;
-  grid-template-columns: minmax(112px, 0.95fr) minmax(92px, 0.72fr) minmax(145px, 1.05fr) minmax(142px, 1.0fr);
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 8px;
   margin-top: 8px;
+}
+
+.mp-setting-col-2 {
+  grid-column: span 2;
+}
+
+.mp-setting-col-3 {
+  grid-column: span 3;
 }
 
 .mp-seed-wrap {
@@ -1349,7 +1357,7 @@ body,
   display: flex;
   flex-direction: column;
   gap: 5px;
-  max-height: 248px;
+  max-height: 212px;
   overflow-y: auto;
   padding-right: 3px;
 }
@@ -1418,11 +1426,18 @@ body,
   color: var(--text-main);
   min-width: 0;
   overflow: hidden;
+}
+
+.mp-occ-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .mp-role-tag {
+  flex-shrink: 0;
   padding: 1px 5px;
   border-radius: 2px;
   font-size: 10px;
@@ -1433,10 +1448,22 @@ body,
 }
 
 .mp-occ-bot {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: #b7c8db;
 }
 
 .mp-occ-empty {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-muted);
   font-style: italic;
 }

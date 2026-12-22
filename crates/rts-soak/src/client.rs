@@ -8,15 +8,18 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use rts_ai::{
-    BotDifficulty, BotObservation, ObservedBuilding, ObservedEconomy, ObservedScrap, ObservedUnit,
-    SkirmishBot,
+    BotDifficulty, BotObservation, ObservedBuilding, ObservedEconomy, ObservedMapPing,
+    ObservedScrap, ObservedUnit, SkirmishBot,
 };
 use rts_proto::{
     dequantize_coord, quantize_coord, ClientMessage, ClientRole, ClientViewState, LobbyConfigData,
-    NetCommand, ServerMessage, OMNISCIENT_TEAM, PROTOCOL_VERSION,
+    ServerMessage, OMNISCIENT_TEAM, PROTOCOL_VERSION,
 };
 use rts_sim::terrain::generate_procedural_map;
-use rts_sim::types::{BuildingKind, MapBiome, UnitKind, NEUTRAL_ID, UNIT_FLAG_WORKING};
+use rts_sim::types::{
+    BuildingKind, MapBiome, MapPingKind, SmokeCloud, UnitKind, MAP_PING_DURATION_TICKS,
+    MAP_PING_MAX_PER_TEAM, NEUTRAL_ID, SMOKE_CLOUD_DURATION_SEC, UNIT_FLAG_WORKING,
+};
 use rts_sim::TerrainGrid;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -56,6 +59,19 @@ pub fn client_view_to_observation<'a>(
     team_id: u8,
     team_count: u8,
 ) -> BotObservation<'a> {
+    client_view_to_observation_with_pings(view, terrain, player_id, team_id, team_count, &[])
+}
+
+/// Converts a client's wire-replicated [`ClientViewState`] + recent team pings into a strictly
+/// FoW-compliant [`BotObservation`].
+pub fn client_view_to_observation_with_pings<'a>(
+    view: &'a ClientViewState,
+    terrain: &'a TerrainGrid,
+    player_id: u8,
+    team_id: u8,
+    team_count: u8,
+    recent_team_pings: &[ObservedMapPing],
+) -> BotObservation<'a> {
     let economy = view
         .players
         .get(&player_id)
@@ -64,6 +80,9 @@ pub fn client_view_to_observation<'a>(
             unit_count: p.unit_count,
             unit_cap: p.unit_cap,
             engineer_respawn_timer: (p.engineer_respawn_ticks as f32) * rts_sim::SIM_TICK_DT,
+            artillery_cooldown_sec: view.artillery_cooldown_sec.unwrap_or(0.0),
+            smoke_cooldown_sec: view.smoke_cooldown_sec.unwrap_or(0.0),
+            passive_income_per_sec: (p.income_tenths_per_sec as f32) * 0.1,
         })
         .unwrap_or_default();
 
@@ -159,6 +178,27 @@ pub fn client_view_to_observation<'a>(
         })
         .collect();
 
+    let smoke_clouds: Vec<SmokeCloud> = view
+        .smoke_clouds
+        .iter()
+        .map(|c| SmokeCloud {
+            x: dequantize_coord(c.pos_x),
+            z: dequantize_coord(c.pos_z),
+            radius: (c.radius_q4 as f32) * 0.25,
+            remaining_sec: (c.remaining_ds as f32) * 0.1,
+            max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+        })
+        .collect();
+
+    let team_pings: Vec<ObservedMapPing> = recent_team_pings
+        .iter()
+        .filter(|p| view.tick.saturating_sub(p.tick) <= MAP_PING_DURATION_TICKS)
+        .map(|p| ObservedMapPing {
+            age_ticks: view.tick.saturating_sub(p.tick),
+            ..*p
+        })
+        .collect();
+
     BotObservation {
         tick: view.tick,
         player_id,
@@ -180,6 +220,8 @@ pub fn client_view_to_observation<'a>(
         civilian_buildings,
         oil_derricks,
         visible_scrap,
+        smoke_clouds,
+        team_pings,
     }
 }
 
@@ -222,6 +264,7 @@ pub async fn run_simulated_player_client(
     let mut bot: Option<SkirmishBot> = None;
     let mut terrain: Option<TerrainGrid> = None;
     let mut view = ClientViewState::default();
+    let mut recent_team_pings: Vec<ObservedMapPing> = Vec::new();
     let mut last_camera_tick: u32 = 0;
     let mut last_ack_tick: u32 = 0;
     let mut pending_reconnect_drop: Option<(u32, Vec<u8>)> = None;
@@ -457,23 +500,22 @@ pub async fn run_simulated_player_client(
 
                         // Run tactical AI strictly from network-replicated ClientViewState!
                         if let (Some(b), Some(terr)) = (bot.as_mut(), terrain.as_ref()) {
-                            let obs = client_view_to_observation(
+                            recent_team_pings.retain(|p| {
+                                view.tick.saturating_sub(p.tick) <= MAP_PING_DURATION_TICKS
+                            });
+                            let obs = client_view_to_observation_with_pings(
                                 &view,
                                 terr,
                                 outcome.player_id,
                                 outcome.team_id,
                                 team_count,
+                                &recent_team_pings,
                             );
                             let cmds = b.think_observation(&obs);
                             for pcmd in cmds {
-                                for (flags, net_cmd) in NetCommand::from_player_command(&pcmd) {
-                                    let frame = ClientMessage::PlayerCommand {
-                                        client_seq,
-                                        flags,
-                                        command: net_cmd,
-                                    }
-                                    .encode();
-                                    client_seq = client_seq.wrapping_add(1);
+                                for cmsg in ClientMessage::from_player_command(&mut client_seq, &pcmd)
+                                {
+                                    let frame = cmsg.encode();
                                     outcome.bandwidth.command_frames += 1;
                                     uplink.push(now, link_profile.sample_up_delay(&mut rng), frame);
                                 }
@@ -503,8 +545,31 @@ pub async fn run_simulated_player_client(
                         ));
                         break 'reconnect_loop;
                     }
-                    ServerMessage::TeamPingBroadcast { .. }
-                    | ServerMessage::TeamDrawBroadcast { .. }
+                    ServerMessage::TeamPingBroadcast {
+                        sender_player_id,
+                        team_id,
+                        ping_kind,
+                        x,
+                        z,
+                        tick,
+                    } => {
+                        if team_id == outcome.team_id {
+                            if let Some(kind) = MapPingKind::from_u8(ping_kind as u8) {
+                                if recent_team_pings.len() >= MAP_PING_MAX_PER_TEAM {
+                                    recent_team_pings.remove(0);
+                                }
+                                recent_team_pings.push(ObservedMapPing {
+                                    player_id: sender_player_id,
+                                    kind,
+                                    x: dequantize_coord(x),
+                                    z: dequantize_coord(z),
+                                    tick,
+                                    age_ticks: 0,
+                                });
+                            }
+                        }
+                    }
+                    ServerMessage::TeamDrawBroadcast { .. }
                     | ServerMessage::Pong { .. }
                     | ServerMessage::LobbyJson { .. } => {}
                 }

@@ -34,7 +34,7 @@ impl BaselineV0Bot {
         let decision_interval_ticks = match difficulty {
             BotDifficulty::Easy => 30,
             BotDifficulty::Normal => 15,
-            BotDifficulty::Hard => 8,
+            BotDifficulty::Hard | BotDifficulty::Brutal => 8,
         };
         Self {
             player_id,

@@ -146,6 +146,7 @@ pub const FX_KIND_UNIT_DEATH: u8 = 4;
 pub const FX_KIND_CREDIT_POPUP: u8 = 5;
 pub const FX_KIND_TACTICAL_ALERT: u8 = 6;
 pub const FX_KIND_ARTILLERY_FLARE: u8 = 7;
+pub const FX_KIND_MAP_PING: u8 = 8;
 
 // CommandRingHeader word offsets
 pub const RING_WRITE_IDX: usize = 0;
@@ -195,6 +196,7 @@ pub enum CommandType {
     EjectDocked = 27,
     ArtilleryCall = 28,
     SmokeCall = 29,
+    MapPing = 30,
 }
 
 impl CommandType {
@@ -229,6 +231,7 @@ impl CommandType {
             27 => Self::EjectDocked,
             28 => Self::ArtilleryCall,
             29 => Self::SmokeCall,
+            30 => Self::MapPing,
             _ => Self::Noop,
         }
     }
@@ -802,6 +805,29 @@ impl RenderSnapshotBuffer {
             self.fx_events[base + FX_END_Z] = 0u32;
             self.fx_events[base + FX_META_PACKED] = meta;
             self.fx_events[base + FX_SCALE_OR_AGE] = pop.amount.to_bits();
+            fx_out += 1;
+        }
+        for ping in &world.fx_map_pings {
+            if fx_out >= self.max_fx_events {
+                break;
+            }
+            // Strictly team-isolated (never leak enemy pings; demo/omniscient viewers see all)
+            if !world.demo_mode && viewer_team != NEUTRAL_ID && ping.team != viewer_team {
+                continue;
+            }
+            let base = fx_out * FX_EVENT_STRIDE_WORDS;
+            let meta = (FX_KIND_MAP_PING as u32)
+                | ((ping.kind as u32) << 8)
+                | ((ping.team as u32) << 16)
+                | ((ping.player_id as u32) << 24);
+            self.fx_events[base + FX_POS_X] = ping.pos[0].to_bits();
+            self.fx_events[base + FX_POS_Y] = ping.pos[1].to_bits();
+            self.fx_events[base + FX_POS_Z] = ping.pos[2].to_bits();
+            self.fx_events[base + FX_END_X] = 0u32;
+            self.fx_events[base + FX_END_Y] = 0u32;
+            self.fx_events[base + FX_END_Z] = 0u32;
+            self.fx_events[base + FX_META_PACKED] = meta;
+            self.fx_events[base + FX_SCALE_OR_AGE] = 1.0_f32.to_bits();
             fx_out += 1;
         }
         for alert in &world.fx.alerts {

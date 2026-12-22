@@ -5,7 +5,10 @@
 use std::collections::{HashMap, HashSet};
 
 use rts_sim::combat::TANK_CANNON_RANGE;
-use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind, HELI_MAX_ROCKETS, NEUTRAL_ID};
+use rts_sim::types::{
+    BuildingKind, FowState, MapPingKind, PlayerCommand, UnitKind, HELI_MAX_ROCKETS, NEUTRAL_ID,
+    UNIT_FLAG_STEALTH,
+};
 
 use crate::genome::BotGenome;
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
@@ -30,6 +33,10 @@ pub struct TacticalMemory {
     pub rallied_buildings: Vec<u32>,
     /// Helicopters currently returning to / reloading at a friendly Helipad.
     pub reloading_helis: HashSet<u32>,
+    /// Tanks currently returning to dock inside a friendly Factory for 100% HP repair.
+    pub docking_tanks: HashSet<u32>,
+    /// Last simulation tick this bot emitted a team map ping (for clean throttling).
+    pub last_ping_tick: Option<u32>,
     /// Last-seen positions of enemy production buildings (remembered even in shroud).
     pub remembered_enemy_buildings: Vec<(f32, f32)>,
     /// Civilian building IDs recently observed firing garrisoned enemy shots (`id -> last_seen_tick`).
@@ -87,6 +94,17 @@ impl TacticalMemory {
                 .iter()
                 .find(|u| u.id == hid)
                 .is_some_and(|u| u.rocket_count < HELI_MAX_ROCKETS)
+        });
+        // 3b. Prune docking_tanks once repaired near full HP, destroyed, or timed out undocked
+        self.docking_tanks.retain(|&tid| {
+            obs.my_units.iter().find(|u| u.id == tid).is_some_and(|u| {
+                u.is_docked()
+                    || (u.hp < u.max_hp * 0.95
+                        && obs
+                            .tick
+                            .saturating_sub(self.last_order_tick.get(&tid).copied().unwrap_or(0))
+                            < 260)
+            })
         });
 
         // 4. Prune dead units from last_order_tick periodically
@@ -183,7 +201,7 @@ impl TacticalMemory {
         let mut reserve_power = 0usize;
         let mut reserve_tanks = 0usize;
         for u in &obs.my_units {
-            if self.committed_attackers.contains(&u.id) || u.is_garrisoned() {
+            if self.committed_attackers.contains(&u.id) || u.is_garrisoned() || u.is_docked() {
                 continue;
             }
             match u.kind {
@@ -488,6 +506,113 @@ pub fn micro_engineers(
             }
         }
 
+        // 2b2. Respond to recent teammate Repair / Scrap pings when idle!
+        if !eng.is_busy && eng_since >= 30 {
+            if let Some(rping) = obs.team_pings.iter().rev().find(|p| {
+                p.player_id != obs.player_id
+                    && p.kind == MapPingKind::Repair
+                    && p.age_ticks <= 200
+                    && dist_sq(eng.x, eng.z, p.x, p.z) <= 90.0 * 90.0
+            }) {
+                if let Some(tb) = repair_targets
+                    .iter()
+                    .find(|b| dist_sq(b.x, b.z, rping.x, rping.z) <= 20.0 * 20.0)
+                {
+                    out_cmds.push(PlayerCommand::RepairOrAssist {
+                        player_id: obs.player_id,
+                        engineer_ids: vec![eng.id],
+                        building_id: tb.id,
+                        shift_queue: false,
+                    });
+                    mem.last_order_tick.insert(eng.id, obs.tick);
+                    assigned.insert(eng.id);
+                    continue;
+                }
+                if let Some(tt) = obs
+                    .my_units
+                    .iter()
+                    .chain(obs.ally_units.iter())
+                    .find(|u| {
+                        u.kind == UnitKind::Tank
+                            && !u.is_docked()
+                            && u.hp < u.max_hp * 0.48
+                            && dist_sq(u.x, u.z, rping.x, rping.z) <= 20.0 * 20.0
+                    })
+                {
+                    out_cmds.push(PlayerCommand::RepairUnit {
+                        player_id: obs.player_id,
+                        engineer_ids: vec![eng.id],
+                        unit_id: tt.id,
+                        shift_queue: false,
+                    });
+                    mem.last_order_tick.insert(eng.id, obs.tick);
+                    assigned.insert(eng.id);
+                    continue;
+                }
+            }
+            if let Some(sping) = obs.team_pings.iter().rev().find(|p| {
+                p.player_id != obs.player_id
+                    && p.kind == MapPingKind::Scrap
+                    && p.age_ticks <= 200
+                    && dist_sq(eng.x, eng.z, p.x, p.z) <= 95.0 * 95.0
+            }) {
+                let ping_safe = !obs.enemy_units.iter().any(|e| {
+                    e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, sping.x, sping.z) < 18.0 * 18.0
+                });
+                if ping_safe {
+                    if let Some(scrap) = obs.visible_scrap.iter().find(|s| {
+                        !claimed_scrap.contains(&s.id)
+                            && dist_sq(s.x, s.z, sping.x, sping.z) <= 22.0 * 22.0
+                    }) {
+                        claimed_scrap.insert(scrap.id);
+                        out_cmds.push(PlayerCommand::CollectScrap {
+                            player_id: obs.player_id,
+                            engineer_ids: vec![eng.id],
+                            scrap_id: scrap.id,
+                            x: scrap.x,
+                            z: scrap.z,
+                            radius: 36.0,
+                            shift_queue: false,
+                        });
+                        mem.last_order_tick.insert(eng.id, obs.tick);
+                        assigned.insert(eng.id);
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // 2b3. Field-repair nearby friendly damaged Tank (< 48% HP, below 50% field-repair cap)
+        if (!eng.is_busy && eng_since >= 30) || eng_since >= 70 {
+            if let Some(dmg_tank) = obs
+                .my_units
+                .iter()
+                .chain(obs.ally_units.iter())
+                .filter(|u| {
+                    u.kind == UnitKind::Tank
+                        && !u.is_docked()
+                        && u.hp < u.max_hp * 0.48
+                        && dist_sq(eng.x, eng.z, u.x, u.z) <= 42.0 * 42.0
+                        && !obs.enemy_units.iter().any(|e| {
+                            e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, u.x, u.z) < 14.0 * 14.0
+                        })
+                })
+                .min_by(|a, b| {
+                    dist_sq(eng.x, eng.z, a.x, a.z).total_cmp(&dist_sq(eng.x, eng.z, b.x, b.z))
+                })
+            {
+                out_cmds.push(PlayerCommand::RepairUnit {
+                    player_id: obs.player_id,
+                    engineer_ids: vec![eng.id],
+                    unit_id: dmg_tank.id,
+                    shift_queue: false,
+                });
+                mem.last_order_tick.insert(eng.id, obs.tick);
+                assigned.insert(eng.id);
+                continue;
+            }
+        }
+
         // 2c. Capture visible neutral/enemy Oil Derricks (+1 credit/s team-wide!) with spare or
         //     post-opening Engineers, cooperating with teammates already capturing the same Derrick
         //     (unless high-value scrap wreckage is much closer nearby!).
@@ -716,11 +841,14 @@ pub fn micro_infantry(
     let mut staging_group: Vec<u32> = Vec::new();
     let mut fortify_on: Vec<u32> = Vec::new();
     let mut fortify_off: Vec<u32> = Vec::new();
+    let mut hold_fire_on: Vec<u32> = Vec::new();
+    let mut hold_fire_off: Vec<u32> = Vec::new();
     let mut garrison_batches: HashMap<u32, Vec<u32>> = HashMap::new();
     let mut inf_attack_batches: HashMap<u32, Vec<u32>> = HashMap::new();
 
     for inf in &infantry {
         let is_attacker = mem.is_attacker(inf.id);
+        let is_stealth = (inf.flags & UNIT_FLAG_STEALTH) != 0;
         // Check nearest enemy Tank, Helicopter & nearest any enemy
         let nearest_tank_d2 = obs
             .enemy_units
@@ -739,6 +867,20 @@ pub fn micro_infantry(
             .iter()
             .map(|e| dist_sq(inf.x, inf.z, e.x, e.z))
             .min_by(f32::total_cmp);
+
+        // 0. Forest stealth ambush Hold-Fire discipline: hold fire while healthy & hidden in Forest
+        //    as an enemy Tank closes from 11..26 tiles, then open fire once within ambush range!
+        let enemy_in_close_ambush = nearest_enemy_d2.is_some_and(|d2| d2 <= 11.0 * 11.0);
+        let tank_in_approach_band =
+            nearest_tank_d2.is_some_and(|d2| (11.0 * 11.0..=26.0 * 26.0).contains(&d2));
+        if is_stealth && !inf.is_fortifying() && inf.hp >= inf.max_hp * 0.80 && tank_in_approach_band && !enemy_in_close_ambush {
+            if !inf.is_hold_fire() {
+                hold_fire_on.push(inf.id);
+            }
+            continue;
+        } else if inf.is_hold_fire() && (!is_stealth || enemy_in_close_ambush || !tank_in_approach_band) {
+            hold_fire_off.push(inf.id);
+        }
 
         // 1. Fortify / Unfortify logic (fortified Infantry fire Bazookas immediately at 28.0 range
         //    with anti-crush + 40% damage reduction; unfortified Infantry can also fire Bazookas
@@ -928,6 +1070,20 @@ pub fn micro_infantry(
         }
     }
 
+    if !hold_fire_on.is_empty() {
+        out_cmds.push(PlayerCommand::HoldFire {
+            player_id: obs.player_id,
+            unit_ids: hold_fire_on,
+            enable: Some(true),
+        });
+    }
+    if !hold_fire_off.is_empty() {
+        out_cmds.push(PlayerCommand::HoldFire {
+            player_id: obs.player_id,
+            unit_ids: hold_fire_off,
+            enable: Some(false),
+        });
+    }
     if !fortify_on.is_empty() {
         out_cmds.push(PlayerCommand::Fortify {
             player_id: obs.player_id,
@@ -1041,11 +1197,24 @@ pub fn micro_tanks(
         .my_units
         .iter()
         .copied()
-        .filter(|u| u.kind == UnitKind::Tank)
+        .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
         .collect();
     if tanks.is_empty() {
         return;
     }
+
+    let free_factories: Vec<&ObservedBuilding> = obs
+        .my_buildings
+        .iter()
+        .chain(obs.ally_buildings.iter())
+        .filter(|b| {
+            b.kind == BuildingKind::Factory
+                && b.is_complete()
+                && !b.is_repairing_unit()
+                && b.hp >= b.max_hp * 0.35
+        })
+        .collect();
+    let mut claimed_factories: HashSet<u32> = HashSet::new();
 
     let (home_x, home_z) = mem.home(obs);
     let large_team = obs.ally_units.len() + obs.ally_buildings.len() >= 3;
@@ -1057,6 +1226,37 @@ pub fn micro_tanks(
         let is_attacker = mem.is_attacker(tank.id);
         let last = mem.last_order_tick.get(&tank.id).copied().unwrap_or(0);
         let tank_since = obs.tick.saturating_sub(last);
+
+        // 0. Factory docking repair for injured Tanks (< 55% HP) when a free safe Factory exists
+        if tank.hp < tank.max_hp * 0.55 {
+            if mem.docking_tanks.contains(&tank.id) && tank_since < 180 {
+                continue;
+            }
+            if let Some(fac) = free_factories
+                .iter()
+                .filter(|f| {
+                    !claimed_factories.contains(&f.id)
+                        && dist_sq(tank.x, tank.z, f.x, f.z) <= 110.0 * 110.0
+                        && !obs.enemy_units.iter().any(|e| {
+                            e.kind == UnitKind::Tank && dist_sq(e.x, e.z, f.x, f.z) < 16.0 * 16.0
+                        })
+                })
+                .min_by(|a, b| {
+                    dist_sq(tank.x, tank.z, a.x, a.z).total_cmp(&dist_sq(tank.x, tank.z, b.x, b.z))
+                })
+            {
+                claimed_factories.insert(fac.id);
+                mem.docking_tanks.insert(tank.id);
+                mem.last_order_tick.insert(tank.id, obs.tick);
+                out_cmds.push(PlayerCommand::RepairAtBuilding {
+                    player_id: obs.player_id,
+                    unit_ids: vec![tank.id],
+                    building_id: fac.id,
+                    shift_queue: false,
+                });
+                continue;
+            }
+        }
 
         // 1. Opportunistic Tank Crush on nearby unfortified enemy Infantry or Engineers.
         //    In 1v1 v2+: NEVER suicide-dive a lone/damaged Tank 34 tiles into a Bazooka swarm!
@@ -1511,7 +1711,7 @@ pub fn micro_helicopters(
         .my_units
         .iter()
         .copied()
-        .filter(|u| u.kind == UnitKind::Helicopter)
+        .filter(|u| u.kind == UnitKind::Helicopter && !u.is_docked())
         .collect();
     if helis.is_empty() {
         return;
@@ -1528,6 +1728,33 @@ pub fn micro_helicopters(
     let (home_x, home_z) = mem.home(obs);
 
     for heli in &helis {
+        // 0. Repair-only Helipad docking when heavily damaged (< 55% HP) even with full rockets
+        if heli.rocket_count >= HELI_MAX_ROCKETS && heli.hp < heli.max_hp * 0.55 {
+            if let Some(pad) = friendly_pads
+                .iter()
+                .filter(|p| {
+                    !p.is_reloading_heli()
+                        && !p.is_repairing_unit()
+                        && p.hp >= p.max_hp * 0.35
+                })
+                .min_by(|a, b| {
+                    dist_sq(heli.x, heli.z, a.x, a.z).total_cmp(&dist_sq(heli.x, heli.z, b.x, b.z))
+                })
+            {
+                let last = mem.last_order_tick.get(&heli.id).copied().unwrap_or(0);
+                if obs.tick.saturating_sub(last) >= 60 {
+                    out_cmds.push(PlayerCommand::RepairAtBuilding {
+                        player_id: obs.player_id,
+                        unit_ids: vec![heli.id],
+                        building_id: pad.id,
+                        shift_queue: false,
+                    });
+                    mem.last_order_tick.insert(heli.id, obs.tick);
+                }
+                continue;
+            }
+        }
+
         // 1. MANDATORY MANUAL HELIPAD RELOAD: pull back after spending most of a salvo
         //    or taking anti-air fire after firing rockets so Helis survive the return trip!
         let needs_reload = heli.rocket_count <= genome.heli_reload_rockets
@@ -1735,6 +1962,305 @@ pub fn micro_helicopters(
     }
 }
 
+/// Runs off-map support & building service abilities:
+/// - Emergency `EjectDocked` when a servicing Factory/Helipad is critically damaged (`< 25%` HP)
+/// - `ArtilleryCall` (`$1,000`) on clustered visible enemy buildings / fortified Infantry (FF-safe)
+/// - `SmokeCall` (`$500`) to screen endangered damaged Tanks or cover Infantry advancing under Tank fire
+pub fn micro_support_abilities(
+    obs: &BotObservation<'_>,
+    out_cmds: &mut Vec<PlayerCommand>,
+) {
+    // 1. Emergency eject docked vehicles from critically threatened own Factory/Helipad
+    for b in &obs.my_buildings {
+        if matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad)
+            && b.is_complete()
+            && (b.is_repairing_unit() || b.is_reloading_heli())
+            && b.hp < b.max_hp * 0.25
+        {
+            out_cmds.push(PlayerCommand::EjectDocked {
+                player_id: obs.player_id,
+                building_id: b.id,
+            });
+        }
+    }
+
+    // Avoid starving our first T2 structure (Factory $2,200 / Helipad $2,000) when we have a
+    // Barracks + Engineer and haven't placed any Factory or Helipad yet.
+    let has_barracks = obs
+        .my_buildings
+        .iter()
+        .any(|b| b.kind == BuildingKind::Barracks);
+    let has_engineer = obs.my_units.iter().any(|u| u.kind == UnitKind::Engineer);
+    let has_t2 = obs
+        .my_buildings
+        .iter()
+        .any(|b| matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad));
+    let saving_for_first_t2 = has_barracks && has_engineer && !has_t2;
+    let artillery_min_credits = if saving_for_first_t2 { 3200.0 } else { 1150.0 };
+    let smoke_min_credits = if saving_for_first_t2 { 2700.0 } else { 650.0 };
+
+    // 2. Off-map Artillery Call ($1,000, 60s cd): strike dense visible enemy clusters safely
+    if obs.economy.artillery_cooldown_sec <= 0.01 && obs.economy.credits >= artillery_min_credits {
+        let mut best_target: Option<(f32, f32, f32)> = None; // (score, x, z)
+        let is_ff_safe = |tx: f32, tz: f32| -> bool {
+            let safe_r2 = 15.0 * 15.0;
+            !obs.my_units
+                .iter()
+                .chain(obs.ally_units.iter())
+                .any(|u| !u.is_docked() && dist_sq(u.x, u.z, tx, tz) < safe_r2)
+                && !obs
+                    .my_buildings
+                    .iter()
+                    .chain(obs.ally_buildings.iter())
+                    .any(|b| dist_sq(b.x, b.z, tx, tz) < safe_r2)
+        };
+
+        // Score clustered enemy production buildings
+        for eb in &obs.enemy_buildings {
+            if !eb.kind.is_production() || obs.fow_at(eb.x, eb.z) != FowState::Visible {
+                continue;
+            }
+            if !is_ff_safe(eb.x, eb.z) {
+                continue;
+            }
+            let near_bldgs = obs
+                .enemy_buildings
+                .iter()
+                .filter(|o| o.kind.is_production() && dist_sq(o.x, o.z, eb.x, eb.z) <= 10.0 * 10.0)
+                .count();
+            let near_units = obs
+                .enemy_units
+                .iter()
+                .filter(|u| !u.kind.is_air() && dist_sq(u.x, u.z, eb.x, eb.z) <= 10.0 * 10.0)
+                .count();
+            if near_bldgs >= 2 || (near_bldgs >= 1 && near_units >= 2) {
+                let score = (near_bldgs as f32) * 3.0 + (near_units as f32) * 1.25;
+                if best_target.is_none_or(|b| score > b.0) {
+                    best_target = Some((score, eb.x, eb.z));
+                }
+            }
+        }
+
+        // Score clustered visible enemy ground units (>= 3 within 10 tiles, bonus for fortified Inf / Tanks)
+        for eu in &obs.enemy_units {
+            if eu.kind.is_air() || obs.fow_at(eu.x, eu.z) != FowState::Visible {
+                continue;
+            }
+            let mut cnt = 0usize;
+            let mut score = 0.0_f32;
+            let mut sx = 0.0_f32;
+            let mut sz = 0.0_f32;
+            for other in &obs.enemy_units {
+                if other.kind.is_air() || dist_sq(other.x, other.z, eu.x, eu.z) > 10.0 * 10.0 {
+                    continue;
+                }
+                cnt += 1;
+                sx += other.x;
+                sz += other.z;
+                score += match other.kind {
+                    UnitKind::Tank => 2.2,
+                    UnitKind::Infantry if other.is_fortified() => 2.0,
+                    UnitKind::Infantry => 1.1,
+                    UnitKind::Engineer => 1.0,
+                    UnitKind::Helicopter => 0.0,
+                };
+            }
+            if cnt >= 3 {
+                let cx = sx / cnt as f32;
+                let cz = sz / cnt as f32;
+                if obs.fow_at(cx, cz) == FowState::Visible
+                    && is_ff_safe(cx, cz)
+                    && best_target.is_none_or(|b| score > b.0)
+                {
+                    best_target = Some((score, cx, cz));
+                }
+            }
+        }
+
+        if let Some((_, tx, tz)) = best_target {
+            out_cmds.push(PlayerCommand::ArtilleryCall {
+                player_id: obs.player_id,
+                x: tx,
+                z: tz,
+            });
+        }
+    }
+
+    // 3. Off-map Smoke Barrage ($500, 30s cd): screen endangered damaged Tank or advancing Infantry
+    if obs.economy.smoke_cooldown_sec <= 0.01 && obs.economy.credits >= smoke_min_credits {
+        let already_smoked = |x: f32, z: f32| -> bool {
+            obs.smoke_clouds
+                .iter()
+                .any(|c| c.remaining_sec > 2.0 && dist_sq(c.x, c.z, x, z) <= 10.0 * 10.0)
+        };
+        let mut smoke_pos: Option<(f32, f32)> = None;
+
+        // 3a. Screen endangered damaged Tank
+        for tank in &obs.my_units {
+            if tank.kind != UnitKind::Tank || tank.is_docked() || tank.hp >= tank.max_hp * 0.55 {
+                continue;
+            }
+            if let Some(threat) = obs
+                .enemy_units
+                .iter()
+                .filter(|e| {
+                    (e.kind == UnitKind::Tank
+                        || (e.kind == UnitKind::Infantry && e.is_fortified()))
+                        && dist_sq(tank.x, tank.z, e.x, e.z) <= 32.0 * 32.0
+                })
+                .min_by(|a, b| {
+                    dist_sq(tank.x, tank.z, a.x, a.z).total_cmp(&dist_sq(tank.x, tank.z, b.x, b.z))
+                })
+            {
+                let sx = (tank.x * 0.72 + threat.x * 0.28).clamp(2.0, obs.map_width as f32 - 2.0);
+                let sz = (tank.z * 0.72 + threat.z * 0.28).clamp(2.0, obs.map_height as f32 - 2.0);
+                if obs.fow_at(sx, sz) != FowState::Unexplored && !already_smoked(sx, sz) {
+                    smoke_pos = Some((sx, sz));
+                    break;
+                }
+            }
+        }
+
+        // 3b. Cover advancing Infantry under heavy enemy Tank fire
+        if smoke_pos.is_none() {
+            for et in &obs.enemy_units {
+                if et.kind != UnitKind::Tank {
+                    continue;
+                }
+                let mut cnt = 0usize;
+                let mut ix = 0.0_f32;
+                let mut iz = 0.0_f32;
+                for inf in &obs.my_units {
+                    if inf.kind == UnitKind::Infantry && !inf.is_garrisoned() {
+                        let d2 = dist_sq(inf.x, inf.z, et.x, et.z);
+                        if (14.0 * 14.0..=34.0 * 34.0).contains(&d2) {
+                            cnt += 1;
+                            ix += inf.x;
+                            iz += inf.z;
+                        }
+                    }
+                }
+                if cnt >= 2 {
+                    let cx = ix / cnt as f32;
+                    let cz = iz / cnt as f32;
+                    let sx = (cx * 0.60 + et.x * 0.40).clamp(2.0, obs.map_width as f32 - 2.0);
+                    let sz = (cz * 0.60 + et.z * 0.40).clamp(2.0, obs.map_height as f32 - 2.0);
+                    if obs.fow_at(sx, sz) != FowState::Unexplored && !already_smoked(sx, sz) {
+                        smoke_pos = Some((sx, sz));
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some((sx, sz)) = smoke_pos {
+            out_cmds.push(PlayerCommand::SmokeCall {
+                player_id: obs.player_id,
+                x: sx,
+                z: sz,
+            });
+        }
+    }
+}
+
+/// Emits throttled, actionable team map pings (`Defend`, `Repair`, `Attack`, `Scrap`)
+/// so human teammates and allied bots can coordinate seamlessly.
+pub fn micro_team_pings(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    out_cmds: &mut Vec<PlayerCommand>,
+) {
+    if mem
+        .last_ping_tick
+        .is_some_and(|t| obs.tick.saturating_sub(t) < 160)
+    {
+        return;
+    }
+    let has_recent_ping = |kind: MapPingKind, x: f32, z: f32| -> bool {
+        obs.team_pings.iter().any(|p| {
+            p.kind == kind && p.age_ticks < 160 && dist_sq(p.x, p.z, x, z) <= 24.0 * 24.0
+        })
+    };
+
+    // 1. Defend: enemy combat unit threatening our production base
+    if let Some(threat) = obs.enemy_units.iter().find(|e| {
+        e.kind != UnitKind::Engineer
+            && obs
+                .my_buildings
+                .iter()
+                .any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 45.0 * 45.0)
+    }) {
+        if !has_recent_ping(MapPingKind::Defend, threat.x, threat.z) {
+            mem.last_ping_tick = Some(obs.tick);
+            out_cmds.push(PlayerCommand::MapPing {
+                player_id: obs.player_id,
+                kind: MapPingKind::Defend,
+                x: threat.x,
+                z: threat.z,
+            });
+            return;
+        }
+    }
+
+    // 2. Repair: damaged own production building with no own Engineer already nearby working
+    if let Some(dmg_b) = obs.my_buildings.iter().find(|b| {
+        b.kind.is_production()
+            && b.is_complete()
+            && b.hp < b.max_hp * 0.72
+            && !obs.my_units.iter().any(|u| {
+                u.kind == UnitKind::Engineer
+                    && u.is_working()
+                    && dist_sq(u.x, u.z, b.x, b.z) < 10.0 * 10.0
+            })
+    }) {
+        if !has_recent_ping(MapPingKind::Repair, dmg_b.x, dmg_b.z) {
+            mem.last_ping_tick = Some(obs.tick);
+            out_cmds.push(PlayerCommand::MapPing {
+                player_id: obs.player_id,
+                kind: MapPingKind::Repair,
+                x: dmg_b.x,
+                z: dmg_b.z,
+            });
+            return;
+        }
+    }
+
+    // 3. Attack: coordinated wave launching against a visible enemy production building
+    if mem.committed_attackers.len() >= 3 {
+        if let Some(eb) = obs.enemy_buildings.iter().find(|b| b.kind.is_production()) {
+            if !has_recent_ping(MapPingKind::Attack, eb.x, eb.z) {
+                mem.last_ping_tick = Some(obs.tick);
+                out_cmds.push(PlayerCommand::MapPing {
+                    player_id: obs.player_id,
+                    kind: MapPingKind::Attack,
+                    x: eb.x,
+                    z: eb.z,
+                });
+                return;
+            }
+        }
+    }
+
+    // 4. Scrap: spotted high-value vehicle wreckage with no own Engineer nearby
+    if let Some(scrap) = obs.visible_scrap.iter().find(|s| {
+        s.credit_value >= 200
+            && !obs
+                .my_units
+                .iter()
+                .any(|u| u.kind == UnitKind::Engineer && dist_sq(u.x, u.z, s.x, s.z) < 24.0 * 24.0)
+    }) {
+        if !has_recent_ping(MapPingKind::Scrap, scrap.x, scrap.z) {
+            mem.last_ping_tick = Some(obs.tick);
+            out_cmds.push(PlayerCommand::MapPing {
+                player_id: obs.player_id,
+                kind: MapPingKind::Scrap,
+                x: scrap.x,
+                z: scrap.z,
+            });
+        }
+    }
+}
+
 /// Chooses the main ground objective (defend base -> visible enemy unit/building -> FoW exploration).
 fn pick_ground_combat_target(
     obs: &BotObservation<'_>,
@@ -1790,6 +2316,13 @@ fn pick_ground_combat_target(
         {
             return (threat.x, threat.z);
         }
+    }
+
+    // 1a2. Respond to recent teammate Defend map pings when our own base is not under immediate attack
+    if let Some(dping) = obs.team_pings.iter().rev().find(|p| {
+        p.player_id != obs.player_id && p.kind == MapPingKind::Defend && p.age_ticks <= 200
+    }) {
+        return (dping.x, dping.z);
     }
 
     // 1b. If staging for a coordinated wave and base is safe, mass at forward staging point
@@ -1858,7 +2391,14 @@ fn pick_ground_combat_target(
         return siege_arc_point(obs, eb.x, eb.z, home_x, home_z, genome.inf_flank_standoff, true);
     }
 
-    // 5. Push remembered enemy building or committed FoW exploration sector
+    // 5. Coordinate with recent teammate Attack map pings ahead of generic FoW exploration
+    if let Some(aping) = obs.team_pings.iter().rev().find(|p| {
+        p.player_id != obs.player_id && p.kind == MapPingKind::Attack && p.age_ticks <= 240
+    }) {
+        return (aping.x, aping.z);
+    }
+
+    // 6. Push remembered enemy building or committed FoW exploration sector
     if let Some(&(rx, rz)) = mem.remembered_enemy_buildings.first() {
         return (rx, rz);
     }

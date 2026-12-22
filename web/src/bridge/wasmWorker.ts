@@ -22,6 +22,7 @@ export type WorkerInboundMessage =
       botProfilesJson?: string;
       mapWidth?: number;
       mapHeight?: number;
+      aiDifficulty?: number;
       wasmModuleUrl?: string;
     }
   | { type: 'load_scenario'; reqId: number; name: string }
@@ -65,6 +66,7 @@ export type WorkerOutboundMessage =
       mapFeaturesJson?: string;
       aiCatalogJson?: string;
       activeBotProfilesJson?: string;
+      playerIncomes?: number[];
       gitCommit?: string;
     }
   | {
@@ -73,6 +75,7 @@ export type WorkerOutboundMessage =
       frontIndex: number;
       ptrs: WasmBufferPointers;
       lastTickMs: number;
+      playerIncomes?: number[];
     }
   | {
       type: 'rpc_result';
@@ -87,6 +90,7 @@ export type WorkerOutboundMessage =
       json?: string;
       mapFeaturesJson?: string;
       activeBotProfilesJson?: string;
+      playerIncomes?: number[];
       bytes?: Uint8Array;
       slots?: Float32Array;
       canPlace?: boolean;
@@ -171,6 +175,16 @@ interface WasmSimBridgeInstance {
     mapHeight: number,
     botProfilesJson: string
   ): void;
+  start_skirmish_with_bots_configured?(
+    seed: number,
+    playerCount: number,
+    teamCount: number,
+    mapWidth: number,
+    mapHeight: number,
+    botProfilesJson: string,
+    aiDifficulty: number
+  ): void;
+  player_income_per_sec?(playerId: number): number;
 }
 
 function readPointers(
@@ -218,6 +232,15 @@ function readTick(sim: WasmSimBridgeInstance, memoryBuffer: ArrayBufferLike): nu
   return hdr[HeaderWord.Tick];
 }
 
+function readPlayerIncomes(sim: WasmSimBridgeInstance): number[] | undefined {
+  if (typeof sim.player_income_per_sec !== 'function') return undefined;
+  const out = new Array<number>(32);
+  for (let p = 0; p < 32; p++) {
+    out[p] = sim.player_income_per_sec(p);
+  }
+  return out;
+}
+
 let timerId: number | null = null;
 let activeSim: WasmSimBridgeInstance | null = null;
 let activeMemory: WebAssembly.Memory | null = null;
@@ -261,7 +284,17 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
 
       let sim: WasmSimBridgeInstance;
       if (data.skirmishPlayers && data.skirmishTeams) {
-        if (
+        if (typeof mod.SimBridge.new_skirmish_with_bots_configured === 'function') {
+          sim = mod.SimBridge.new_skirmish_with_bots_configured(
+            data.seed,
+            data.skirmishPlayers,
+            data.skirmishTeams,
+            data.mapWidth ?? 256,
+            data.mapHeight ?? 256,
+            data.botProfilesJson ?? '[]',
+            data.aiDifficulty ?? 1
+          );
+        } else if (
           (data.mapWidth || data.mapHeight) &&
           typeof mod.SimBridge.new_skirmish_with_bots_sized === 'function'
         ) {
@@ -328,6 +361,7 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
           typeof sim.map_features_json === 'function' ? sim.map_features_json() : undefined,
         aiCatalogJson,
         activeBotProfilesJson,
+        playerIncomes: readPlayerIncomes(sim),
         gitCommit: typeof gitCommit === 'string' && gitCommit.trim() ? gitCommit.trim() : undefined,
       };
       self.postMessage(readyMsg);
@@ -353,6 +387,7 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
             frontIndex: activeSim.front_buffer_index(),
             ptrs: readPointers(activeSim, activeMemory.buffer),
             lastTickMs: tickMs,
+            playerIncomes: readPlayerIncomes(activeSim),
           };
           self.postMessage(swapMsg);
         }
@@ -404,6 +439,7 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
           typeof activeSim.active_bot_profiles_json === 'function'
             ? activeSim.active_bot_profiles_json()
             : undefined,
+        playerIncomes: readPlayerIncomes(activeSim),
       } satisfies WorkerOutboundMessage);
     } else if (data.type === 'load_checkpoint') {
       if (typeof activeSim.load_checkpoint !== 'function') {
@@ -426,6 +462,7 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
           typeof activeSim.active_bot_profiles_json === 'function'
             ? activeSim.active_bot_profiles_json()
             : undefined,
+        playerIncomes: readPlayerIncomes(activeSim),
       } satisfies WorkerOutboundMessage);
     } else if (data.type === 'save_checkpoint') {
       if (typeof activeSim.save_checkpoint !== 'function') {
@@ -478,6 +515,7 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         frontIndex: activeSim.front_buffer_index(),
         ptrs: readPointers(activeSim, activeMemory.buffer),
         tick: readTick(activeSim, activeMemory.buffer),
+        playerIncomes: readPlayerIncomes(activeSim),
       } satisfies WorkerOutboundMessage);
     } else if (data.type === 'get_pathing_telemetry') {
       if (typeof activeSim.pathing_telemetry_json !== 'function') {
@@ -511,6 +549,7 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
           typeof activeSim.active_bot_profiles_json === 'function'
             ? activeSim.active_bot_profiles_json()
             : undefined,
+        playerIncomes: readPlayerIncomes(activeSim),
       } satisfies WorkerOutboundMessage);
     } else if (data.type === 'reset_motion_metrics') {
       if (typeof activeSim.reset_motion_metrics === 'function') {

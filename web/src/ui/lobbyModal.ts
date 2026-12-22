@@ -1,5 +1,10 @@
 import {
+  AI_DIFFICULTY_TIERS,
   DEFAULT_AI_CATALOG,
+  DEFAULT_AI_DIFFICULTY,
+  DEFAULT_AI_PROFILE_ID,
+  clampAiDifficulty,
+  formatAiDifficultyLabel,
   formatAiOptionLabel,
   type AiProfileInfo,
 } from '../bridge/aiCatalog';
@@ -36,6 +41,8 @@ export interface SkirmishLaunchConfig {
   benchmarkUnits: number;
   /** Ordered 1:1 for AI slots `player_id = 1..playerCount-1` matching `MatchConfig::symmetric`. */
   botProfiles: string[];
+  /** Canonical AI difficulty tier (`0 = Easy 70%`, `1 = Normal 100%`, `2 = Hard 130%`, `3 = Brutal 160%`). */
+  aiDifficulty: number;
 }
 
 export interface LobbyModalCallbacks {
@@ -57,6 +64,7 @@ export interface LobbyModalCallbacks {
     map_type?: string;
     map_size?: MapSizeId;
     match_name?: string;
+    ai_difficulty?: number;
   }) => void;
   onAssignSlot: (slotIndex: number, occupant: AssignSlotTarget) => void;
   onTakeSlot: (slotIndex: number) => void;
@@ -109,7 +117,7 @@ export class LobbyModal {
 
   private activeTab: LobbyTabId = 'skirmish';
   private aiCatalog: AiProfileInfo[] = [...DEFAULT_AI_CATALOG];
-  private singleOpponentProfile = 'standard';
+  private singleOpponentProfile = DEFAULT_AI_PROFILE_ID;
   private readonly multiSlotProfiles = new Map<string, string[]>();
 
   private commanderName: string;
@@ -133,6 +141,7 @@ export class LobbyModal {
 
   // Offline Skirmish
   private presetSelect!: HTMLSelectElement;
+  private skAiDifficultySelect!: HTMLSelectElement;
   private skMapSizeSelect!: HTMLSelectElement;
   private skMapSizeOverridden = false;
   private skMapSizeManualValue: MapSizeId = 'small';
@@ -162,6 +171,7 @@ export class LobbyModal {
   private hostLobbySeedInput!: HTMLInputElement;
   private hostLobbySeedRandBtn!: HTMLButtonElement;
   private hostLobbyTeamsSelect!: HTMLSelectElement;
+  private hostLobbyAiDifficultySelect!: HTMLSelectElement;
   private hostLobbyMapTypeSelect!: HTMLSelectElement;
   private hostLobbyMapSizeSelect!: HTMLSelectElement;
   private hostSlotListEl!: HTMLElement;
@@ -202,6 +212,11 @@ export class LobbyModal {
       SUPPORTED_MAP_SIZES.map(
         (s) =>
           `<option value="${s.id}"${s.id === selectedId ? ' selected' : ''}>${escapeHtml(s.label)}</option>`
+      ).join('');
+    const aiDifficultyOptions = (selectedTier: number) =>
+      AI_DIFFICULTY_TIERS.map(
+        (tier) =>
+          `<option value="${tier.value}"${tier.value === selectedTier ? ' selected' : ''}>${escapeHtml(tier.label)}</option>`
       ).join('');
 
     this.root = document.createElement('div');
@@ -255,6 +270,12 @@ export class LobbyModal {
                 <option value="2v2">2v2 Team Skirmish — You + 1 AI Ally vs. 2 AI</option>
                 <option value="4v4">4v4 Team Skirmish — You + 3 AI Allies vs. 4 AI</option>
                 <option value="benchmark">2,000-Unit Engine Benchmark (Auto Demo)</option>
+              </select>
+            </label>
+            <label class="form-field">
+              <span>AI Difficulty</span>
+              <select id="skirmish-ai-difficulty">
+                ${aiDifficultyOptions(DEFAULT_AI_DIFFICULTY)}
               </select>
             </label>
             <label class="form-field">
@@ -364,14 +385,14 @@ export class LobbyModal {
                 <span class="mp-lobby-badge" id="host-lobby-count">1 / 4</span>
               </div>
               <div class="mp-lobby-settings-grid">
-                <label class="form-field">
+                <label class="form-field mp-setting-col-2">
                   <span>Map Seed</span>
                   <div class="mp-seed-wrap">
                     <input type="number" id="host-lobby-seed" value="${initialSeed}" min="1" max="999999999" />
                     <button type="button" class="cmd-btn mp-seed-rand" id="host-lobby-seed-rand" title="Randomize Map Seed">↻</button>
                   </div>
                 </label>
-                <label class="form-field">
+                <label class="form-field mp-setting-col-2">
                   <span>Number of Teams</span>
                   <select id="host-lobby-teams">
                     <option value="2">2 Teams</option>
@@ -379,13 +400,19 @@ export class LobbyModal {
                     <option value="4">4 Teams</option>
                   </select>
                 </label>
-                <label class="form-field">
+                <label class="form-field mp-setting-col-2">
+                  <span>AI Difficulty</span>
+                  <select id="mp-lobby-ai-difficulty">
+                    ${aiDifficultyOptions(DEFAULT_AI_DIFFICULTY)}
+                  </select>
+                </label>
+                <label class="form-field mp-setting-col-3">
                   <span>Map Type</span>
                   <select id="host-lobby-map-type">
                     ${mapTypeOptions}
                   </select>
                 </label>
-                <label class="form-field">
+                <label class="form-field mp-setting-col-3">
                   <span>Map Size</span>
                   <select id="host-lobby-map-size">
                     ${mapSizeOptions('medium')}
@@ -523,6 +550,7 @@ export class LobbyModal {
 
     // Skirmish
     this.presetSelect = this.root.querySelector('#sk-preset') as HTMLSelectElement;
+    this.skAiDifficultySelect = this.root.querySelector('#skirmish-ai-difficulty') as HTMLSelectElement;
     this.skMapSizeSelect = this.root.querySelector('#sk-map-size') as HTMLSelectElement;
     this.singleAiWrap = this.root.querySelector('#sk-single-ai-wrap')!;
     this.singleAiSelect = this.root.querySelector('#sk-opponent-ai') as HTMLSelectElement;
@@ -549,6 +577,9 @@ export class LobbyModal {
     this.hostLobbySeedInput = this.root.querySelector('#host-lobby-seed') as HTMLInputElement;
     this.hostLobbySeedRandBtn = this.root.querySelector('#host-lobby-seed-rand') as HTMLButtonElement;
     this.hostLobbyTeamsSelect = this.root.querySelector('#host-lobby-teams') as HTMLSelectElement;
+    this.hostLobbyAiDifficultySelect = this.root.querySelector(
+      '#mp-lobby-ai-difficulty'
+    ) as HTMLSelectElement;
     this.hostLobbyMapTypeSelect = this.root.querySelector('#host-lobby-map-type') as HTMLSelectElement;
     this.hostLobbyMapSizeSelect = this.root.querySelector('#host-lobby-map-size') as HTMLSelectElement;
     this.hostSlotListEl = this.root.querySelector('#host-slot-list')!;
@@ -639,7 +670,9 @@ export class LobbyModal {
     if (catalog.length === 0) return;
     this.aiCatalog = catalog.map((p) => ({ ...p }));
     const validIds = new Set(this.aiCatalog.map((p) => p.id));
-    const fallbackId = this.aiCatalog[0].id;
+    const fallbackId = validIds.has(DEFAULT_AI_PROFILE_ID)
+      ? DEFAULT_AI_PROFILE_ID
+      : this.aiCatalog[0].id;
     if (!validIds.has(this.singleOpponentProfile)) {
       this.singleOpponentProfile = fallbackId;
     }
@@ -730,7 +763,9 @@ export class LobbyModal {
     if (existing && existing.length === aiCount) {
       return existing;
     }
-    const fallback = this.aiCatalog[0]?.id ?? 'standard';
+    const fallback = this.aiCatalog.some((p) => p.id === DEFAULT_AI_PROFILE_ID)
+      ? DEFAULT_AI_PROFILE_ID
+      : (this.aiCatalog[0]?.id ?? DEFAULT_AI_PROFILE_ID);
     const next = Array.from({ length: aiCount }, (_, idx) => existing?.[idx] ?? fallback);
     this.multiSlotProfiles.set(preset, next);
     return next;
@@ -772,7 +807,7 @@ export class LobbyModal {
       sel.dataset.playerId = String(slot.playerId);
       sel.dataset.teamId = String(slot.teamId);
       sel.setAttribute('aria-label', `${slot.label} AI`);
-      this.populateAiSelectOptions(sel, profiles[slot.aiSlotIndex] ?? 'standard');
+      this.populateAiSelectOptions(sel, profiles[slot.aiSlotIndex] ?? DEFAULT_AI_PROFILE_ID);
       sel.addEventListener('change', () => {
         profiles[slot.aiSlotIndex] = sel.value;
       });
@@ -822,9 +857,11 @@ export class LobbyModal {
         isBenchmark: true,
         benchmarkUnits: 2000,
         botProfiles: [],
+        aiDifficulty: DEFAULT_AI_DIFFICULTY,
       };
     }
     const spec = getMapSizeSpec(this.skMapSizeSelect.value);
+    const aiDifficulty = clampAiDifficulty(Number(this.skAiDifficultySelect.value));
     if (preset === '1v1') {
       return {
         preset,
@@ -836,7 +873,10 @@ export class LobbyModal {
         mapHeight: spec.height,
         isBenchmark: false,
         benchmarkUnits: 0,
-        botProfiles: [this.singleAiSelect.value || this.singleOpponentProfile || 'standard'],
+        botProfiles: [
+          this.singleAiSelect.value || this.singleOpponentProfile || DEFAULT_AI_PROFILE_ID,
+        ],
+        aiDifficulty,
       };
     }
 
@@ -847,7 +887,7 @@ export class LobbyModal {
     this.rosterListEl.querySelectorAll<HTMLSelectElement>('.ai-slot-select').forEach((sel) => {
       const idx = Number(sel.dataset.aiSlot);
       if (!Number.isNaN(idx) && idx >= 0 && idx < aiCount) {
-        profiles[idx] = sel.value || 'standard';
+        profiles[idx] = sel.value || DEFAULT_AI_PROFILE_ID;
       }
     });
     return {
@@ -861,6 +901,7 @@ export class LobbyModal {
       isBenchmark: false,
       benchmarkUnits: 0,
       botProfiles: profiles,
+      aiDifficulty,
     };
   }
 
@@ -954,6 +995,7 @@ export class LobbyModal {
     this.presetSelect.addEventListener('change', () => {
       const preset = this.presetSelect.value as SkirmishPresetId;
       this.skMapSizeSelect.disabled = preset === 'benchmark';
+      this.skAiDifficultySelect.disabled = preset === 'benchmark';
       if (preset === 'benchmark') {
         this.skMapSizeSelect.value = 'medium';
       } else if (this.skMapSizeOverridden) {
@@ -1076,11 +1118,13 @@ export class LobbyModal {
       const teamCount = Math.max(2, Math.min(4, Number(this.hostLobbyTeamsSelect.value) || 2));
       const mapType = this.hostLobbyMapTypeSelect.value || SUPPORTED_MAP_TYPES[0];
       const mapSize = getMapSizeSpec(this.hostLobbyMapSizeSelect.value).id;
+      const aiDifficulty = clampAiDifficulty(Number(this.hostLobbyAiDifficultySelect.value));
       this.callbacks.onUpdateLobbySettings({
         map_seed: seed,
         team_count: teamCount,
         map_type: mapType,
         map_size: mapSize,
+        ai_difficulty: aiDifficulty,
       });
     };
     this.hostLobbySeedInput.addEventListener('change', pushHostSettings);
@@ -1089,6 +1133,7 @@ export class LobbyModal {
       pushHostSettings();
     });
     this.hostLobbyTeamsSelect.addEventListener('change', pushHostSettings);
+    this.hostLobbyAiDifficultySelect.addEventListener('change', pushHostSettings);
     this.hostLobbyMapTypeSelect.addEventListener('change', pushHostSettings);
     this.hostLobbyMapSizeSelect.addEventListener('change', pushHostSettings);
 
@@ -1442,7 +1487,18 @@ export class LobbyModal {
     this.joinLobbyView.classList.toggle('hidden', !showJoinLobby);
     this.renderRejoinBanner();
 
+    // Keep `#mp-lobby-ai-difficulty` unique and always bound to the active lobby view
+    // (editable `<select>` for Host, read-only summary pill for Joiners)
+    if (showJoinLobby) {
+      this.hostLobbyAiDifficultySelect.id = 'host-lobby-ai-difficulty';
+    } else {
+      this.joinLobbyMetaEl.innerHTML = '';
+      this.hostLobbyAiDifficultySelect.id = 'mp-lobby-ai-difficulty';
+    }
+
     if (!lobby) return;
+
+    const lobbyAiDifficulty = clampAiDifficulty(lobby.ai_difficulty);
 
     const specText =
       lobby.spectators.length > 0
@@ -1460,6 +1516,7 @@ export class LobbyModal {
         this.hostLobbySeedInput.value = String(lobby.map_seed);
       }
       this.hostLobbyTeamsSelect.value = String(lobby.team_count);
+      this.hostLobbyAiDifficultySelect.value = String(lobbyAiDifficulty);
       if (
         Array.from(this.hostLobbyMapTypeSelect.options).some((o) => o.value === lobby.map_type)
       ) {
@@ -1573,6 +1630,7 @@ export class LobbyModal {
         <span class="mp-meta-chip">${lobby.team_count} Teams</span>
         <span class="mp-meta-chip">${escapeHtml(formatMapSizeBadge(lobby.map_size, lobby.map_width, lobby.map_height))}</span>
         <span class="mp-meta-chip">${escapeHtml(lobby.map_type)}</span>
+        <span class="mp-meta-chip" id="mp-lobby-ai-difficulty" data-ai-difficulty="${lobbyAiDifficulty}">AI: ${escapeHtml(formatAiDifficultyLabel(lobbyAiDifficulty))}</span>
       `;
 
       const isLocalSpectating = lobby.spectators.some((s) => s.client_id === lobby.your_client_id);
@@ -1603,11 +1661,15 @@ export class LobbyModal {
             .filter(Boolean)
             .map((t) => `<span class="mp-role-tag">${t}</span>`)
             .join('');
-          occ.innerHTML = `<strong>${escapeHtml(slot.occupant.name)}</strong>${tags}`;
+          occ.title = slot.occupant.name;
+          occ.innerHTML = `<strong class="mp-occ-name">${escapeHtml(slot.occupant.name)}</strong>${tags}`;
           if (isYou) row.classList.add('mp-slot-row-self');
         } else if (slot.occupant.kind === 'bot') {
-          occ.innerHTML = `<span class="mp-occ-bot">AI · ${escapeHtml(this.getBotDisplayName(slot.occupant.profile))}</span>`;
+          const botLabel = `AI · ${this.getBotDisplayName(slot.occupant.profile)}`;
+          occ.title = botLabel;
+          occ.innerHTML = `<span class="mp-occ-bot">${escapeHtml(botLabel)}</span>`;
         } else {
+          occ.title = 'Unoccupied';
           occ.innerHTML = `<span class="mp-occ-empty">Unoccupied</span>`;
         }
 

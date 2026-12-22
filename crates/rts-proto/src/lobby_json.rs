@@ -25,8 +25,15 @@ fn default_map_size_string() -> String {
     DEFAULT_MAP_SIZE.to_string()
 }
 
+/// Default AI difficulty tier (`1 = Normal`, `100%` base passive income).
+pub const DEFAULT_AI_DIFFICULTY: u8 = 1;
+
 const fn default_map_dim() -> u16 {
     DEFAULT_MAP_DIM
+}
+
+const fn default_ai_difficulty() -> u8 {
+    DEFAULT_AI_DIFFICULTY
 }
 
 /// Returns the auto-default canonical `map_size` tier for a given `max_players` count:
@@ -192,6 +199,8 @@ pub enum ClientLobbyMsg {
         map_type: Option<String>,
         #[serde(default)]
         map_size: Option<String>,
+        #[serde(default)]
+        ai_difficulty: Option<u8>,
     },
     JoinLobby {
         match_id: u32,
@@ -209,6 +218,8 @@ pub enum ClientLobbyMsg {
         map_size: Option<String>,
         #[serde(default)]
         match_name: Option<String>,
+        #[serde(default)]
+        ai_difficulty: Option<u8>,
     },
     AssignSlot {
         slot_index: u8,
@@ -251,6 +262,8 @@ pub enum ServerLobbyMsg {
         #[serde(default = "default_map_dim")]
         map_height: u16,
         max_players: u8,
+        #[serde(default = "default_ai_difficulty")]
+        ai_difficulty: u8,
         slots: Vec<LobbySlotView>,
         spectators: Vec<LobbyHumanInfo>,
         connected_humans: Vec<LobbyHumanInfo>,

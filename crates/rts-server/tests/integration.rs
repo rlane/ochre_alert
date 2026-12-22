@@ -753,6 +753,7 @@ async fn multi_match_concurrent_lobbies_max_matches_and_slot_reclamation() {
             team_count: Some(2),
             map_type: Some("Temperate River Town".to_string()),
             map_size: None,
+            ai_difficulty: None,
         },
     )
     .await;
@@ -788,6 +789,7 @@ async fn multi_match_concurrent_lobbies_max_matches_and_slot_reclamation() {
             team_count: Some(2),
             map_type: Some("Moated Town Island".to_string()),
             map_size: None,
+            ai_difficulty: None,
         },
     )
     .await;
@@ -814,6 +816,7 @@ async fn multi_match_concurrent_lobbies_max_matches_and_slot_reclamation() {
             team_count: Some(2),
             map_type: None,
             map_size: None,
+            ai_difficulty: None,
         },
     )
     .await;
@@ -875,6 +878,7 @@ async fn multi_match_concurrent_lobbies_max_matches_and_slot_reclamation() {
             team_count: Some(2),
             map_type: None,
             map_size: None,
+            ai_difficulty: None,
         },
     )
     .await;
@@ -930,6 +934,7 @@ async fn lobby_slot_swap_take_slot_spectate_unoccupied_omit_and_host_transfer() 
             team_count: Some(2),
             map_type: None,
             map_size: None,
+            ai_difficulty: None,
         },
     )
     .await;
@@ -959,6 +964,7 @@ async fn lobby_slot_swap_take_slot_spectate_unoccupied_omit_and_host_transfer() 
             map_type: None,
             map_size: None,
             match_name: None,
+            ai_difficulty: None,
         },
     )
     .await;
@@ -985,6 +991,7 @@ async fn lobby_slot_swap_take_slot_spectate_unoccupied_omit_and_host_transfer() 
             map_type: None,
             map_size: None,
             match_name: None,
+            ai_difficulty: None,
         },
     )
     .await;
@@ -1349,6 +1356,7 @@ async fn rejoin_mid_match_units_hold_without_ai_takeover_and_live_commands_work(
             team_count: Some(2),
             map_type: Some("Temperate River Town".to_string()),
             map_size: None,
+            ai_difficulty: None,
         },
     )
     .await;
@@ -1555,6 +1563,7 @@ async fn solo_human_disconnect_survives_grace_window_rejoins_and_supersedes_half
             team_count: Some(2),
             map_type: None,
             map_size: None,
+            ai_difficulty: None,
         },
     )
     .await;
@@ -1680,6 +1689,7 @@ async fn empty_match_expires_after_grace_window_and_reclaims_max_matches_slot() 
             team_count: Some(2),
             map_type: None,
             map_size: None,
+            ai_difficulty: None,
         },
     )
     .await;
@@ -1710,6 +1720,7 @@ async fn empty_match_expires_after_grace_window_and_reclaims_max_matches_slot() 
             team_count: Some(2),
             map_type: None,
             map_size: None,
+            ai_difficulty: None,
         },
     )
     .await;
@@ -1771,6 +1782,7 @@ async fn empty_match_expires_after_grace_window_and_reclaims_max_matches_slot() 
             team_count: Some(2),
             map_type: None,
             map_size: None,
+            ai_difficulty: None,
         },
     )
     .await;
@@ -1849,6 +1861,7 @@ async fn rejoin_match_error_cases_and_spectator_rejoin() {
             team_count: Some(2),
             map_type: None,
             map_size: None,
+            ai_difficulty: None,
         },
     )
     .await;
@@ -2023,6 +2036,7 @@ async fn lobby_map_size_defaults_by_player_count_host_override_and_launch_small_
                 team_count: Some(2),
                 map_type: None,
                 map_size: None,
+                ai_difficulty: None,
             },
         )
         .await;
@@ -2070,6 +2084,7 @@ async fn lobby_map_size_defaults_by_player_count_host_override_and_launch_small_
             map_type: None,
             map_size: Some("large".to_string()),
             match_name: None,
+            ai_difficulty: None,
         },
     )
     .await;
@@ -2253,6 +2268,7 @@ async fn tls_wss_end_to_end_lobby_list_create_match_and_rejects_plain_ws() {
         team_count: Some(2),
         map_type: Some("Temperate River Town".to_string()),
         map_size: Some("small".to_string()),
+        ai_difficulty: None,
     })
     .encode();
     wss.send(Message::Binary(create_frame.into()))
@@ -2391,6 +2407,7 @@ async fn cli_requires_tls_by_default_and_serves_plain_ws_with_no_tls() {
             team_count: Some(2),
             map_type: None,
             map_size: None,
+            ai_difficulty: None,
         },
     )
     .await;
@@ -2419,4 +2436,490 @@ async fn cli_requires_tls_by_default_and_serves_plain_ws_with_no_tls() {
         "benchmark failed: {}",
         String::from_utf8_lossy(&bench_out.stderr)
     );
+}
+
+#[tokio::test]
+async fn lobby_ai_difficulty_host_only_clamping_default_neon_high_and_income_scaling() {
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        tick_interval: Duration::from_millis(10),
+        max_matches: 6,
+        record_replay: false,
+        ..ServerConfig::default()
+    };
+
+    let server = GameServer::spawn(cfg).await.expect("spawn server");
+    let url = server.ws_url();
+
+    // 1. Create a lobby omitting ai_difficulty -> defaults to 1 (Normal) and bot slots default to "neon_high"
+    let (mut host0, _) = connect_async(&url).await.expect("connect host0");
+    let (mut guest, _) = connect_async(&url).await.expect("connect guest");
+    let _ = recv_lobby_json(&mut host0).await;
+    let _ = recv_lobby_json(&mut guest).await;
+
+    send_lobby_json(
+        &mut host0,
+        &ClientLobbyMsg::CreateMatch {
+            match_name: "Diff Test".to_string(),
+            max_players: 4,
+            commander_name: "Host0".to_string(),
+            map_seed: Some(3100),
+            team_count: Some(2),
+            map_type: None,
+            map_size: Some("small".to_string()),
+            ai_difficulty: None,
+        },
+    )
+    .await;
+    let lobby0_id = match recv_lobby_detail(&mut host0).await {
+        ServerLobbyMsg::LobbyDetail {
+            match_id,
+            ai_difficulty,
+            slots,
+            ..
+        } => {
+            assert_eq!(ai_difficulty, 1, "default MP ai_difficulty must be 1 (Normal)");
+            assert_eq!(slots.len(), 4);
+            for slot in &slots[1..] {
+                assert_eq!(
+                    slot.occupant,
+                    SlotOccupant::Bot {
+                        profile: "neon_high".to_string()
+                    },
+                    "default MP bot slots must use neon_high"
+                );
+            }
+            match_id
+        }
+        other => panic!("expected LobbyDetail, got {other:?}"),
+    };
+
+    // 2. Non-host joins lobby and attempts to update ai_difficulty -> rejected with not_host!
+    send_lobby_json(
+        &mut guest,
+        &ClientLobbyMsg::JoinLobby {
+            match_id: lobby0_id,
+            commander_name: "Guest".to_string(),
+        },
+    )
+    .await;
+    let _ = recv_lobby_detail(&mut guest).await;
+    let _ = recv_lobby_detail(&mut host0).await;
+
+    send_lobby_json(
+        &mut guest,
+        &ClientLobbyMsg::UpdateLobbySettings {
+            map_seed: None,
+            team_count: None,
+            map_type: None,
+            map_size: None,
+            match_name: None,
+            ai_difficulty: Some(3),
+        },
+    )
+    .await;
+    loop {
+        match recv_lobby_json(&mut guest).await {
+            ServerLobbyMsg::LobbyList { .. } => continue,
+            ServerLobbyMsg::LobbyError { code, .. } => {
+                assert_eq!(code, "not_host");
+                break;
+            }
+            other => panic!("expected not_host error for non-host ai_difficulty update, got {other:?}"),
+        }
+    }
+
+    // 3. Host updates ai_difficulty to out-of-range 99 -> clamped to 3 (Brutal), then sets to 0 (Easy)
+    send_lobby_json(
+        &mut host0,
+        &ClientLobbyMsg::UpdateLobbySettings {
+            map_seed: None,
+            team_count: None,
+            map_type: None,
+            map_size: None,
+            match_name: None,
+            ai_difficulty: Some(99),
+        },
+    )
+    .await;
+    match recv_lobby_detail(&mut host0).await {
+        ServerLobbyMsg::LobbyDetail { ai_difficulty, .. } => {
+            assert_eq!(ai_difficulty, 3, "ai_difficulty must clamp to 0..=3");
+        }
+        other => panic!("expected LobbyDetail after clamping, got {other:?}"),
+    }
+    let _ = recv_lobby_detail(&mut guest).await;
+
+    // Guest leaves lobby0 so lobby0 has 1 human + 3 bots cleanly, and host sets Easy (0)
+    send_lobby_json(&mut guest, &ClientLobbyMsg::LeaveLobby).await;
+    let _ = recv_lobby_detail(&mut host0).await;
+    send_lobby_json(
+        &mut host0,
+        &ClientLobbyMsg::UpdateLobbySettings {
+            map_seed: None,
+            team_count: None,
+            map_type: None,
+            map_size: None,
+            match_name: None,
+            ai_difficulty: Some(0),
+        },
+    )
+    .await;
+    match recv_lobby_detail(&mut host0).await {
+        ServerLobbyMsg::LobbyDetail { ai_difficulty, .. } => assert_eq!(ai_difficulty, 0),
+        other => panic!("expected LobbyDetail(Easy), got {other:?}"),
+    }
+
+    // 4. Spawn 3 more 2-player lobbies for Normal(1), Hard(2), Brutal(3) and start all 4!
+    let mut hosts = vec![(host0, lobby0_id, 0u8, 7.0_f32)];
+    for (diff, expected_ai_income) in [(1u8, 10.0_f32), (2u8, 13.0_f32), (3u8, 16.0_f32)] {
+        let (mut ws, _) = connect_async(&url).await.expect("connect host");
+        let _ = recv_lobby_json(&mut ws).await;
+        send_lobby_json(
+            &mut ws,
+            &ClientLobbyMsg::CreateMatch {
+                match_name: format!("Diff {diff}"),
+                max_players: 2,
+                commander_name: format!("Host{diff}"),
+                map_seed: Some(3100 + diff as u64),
+                team_count: Some(2),
+                map_type: None,
+                map_size: Some("small".to_string()),
+                ai_difficulty: Some(diff),
+            },
+        )
+        .await;
+        let mid = match recv_lobby_detail(&mut ws).await {
+            ServerLobbyMsg::LobbyDetail {
+                match_id,
+                ai_difficulty,
+                slots,
+                ..
+            } => {
+                assert_eq!(ai_difficulty, diff);
+                assert_eq!(
+                    slots[1].occupant,
+                    SlotOccupant::Bot {
+                        profile: "neon_high".to_string()
+                    }
+                );
+                match_id
+            }
+            other => panic!("expected LobbyDetail for diff={diff}, got {other:?}"),
+        };
+        hosts.push((ws, mid, diff, expected_ai_income));
+    }
+
+    for (ws, mid, diff, expected_ai_income) in &mut hosts {
+        send_lobby_json(ws, &ClientLobbyMsg::StartMatch).await;
+        let _ = recv_match_session_start_and_baseline(ws).await;
+        let incomes: Vec<(u8, bool, f32, f32)> = server
+            .with_match_world(*mid, |w| {
+                w.players
+                    .iter()
+                    .map(|ps| {
+                        (
+                            ps.player_id,
+                            ps.player_id != 0,
+                            ps.base_passive_income_per_sec,
+                            ps.passive_income_per_sec,
+                        )
+                    })
+                    .collect()
+            })
+            .expect("match world running");
+
+        for (pid, is_ai, base_inc, live_inc) in incomes {
+            if is_ai {
+                assert!(
+                    (base_inc - *expected_ai_income).abs() < 1e-4,
+                    "diff={diff} AI player {pid}: expected base income {}, got {base_inc} (live={live_inc})",
+                    *expected_ai_income
+                );
+            } else {
+                assert!(
+                    (base_inc - 10.0).abs() < 1e-4,
+                    "diff={diff} human player {pid}: expected base income 10.0, got {base_inc}"
+                );
+            }
+        }
+    }
+
+    let report = server.shutdown().await;
+    assert!(
+        report
+            .metrics
+            .active_bot_profiles
+            .iter()
+            .all(|(_, _, prof)| prof == "neon_high"),
+        "all default MP bots should instantiate neon_high, got {:?}",
+        report.metrics.active_bot_profiles
+    );
+}
+
+#[tokio::test]
+async fn multiplayer_bidirectional_map_pings_between_humans_and_allied_bots() {
+    use rts_proto::{dequantize_coord, quantize_coord, PingKind};
+    use rts_sim::types::{MapPingKind, PlayerCommand};
+
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        tick_interval: Duration::from_millis(15),
+        max_matches: 2,
+        record_replay: false,
+        ..ServerConfig::default()
+    };
+
+    let server = GameServer::spawn(cfg).await.expect("spawn server");
+    let url = server.ws_url();
+
+    let (mut team0_human, _) = connect_async(&url).await.expect("connect team0_human");
+    let (mut team1_human, _) = connect_async(&url).await.expect("connect team1_human");
+    let (mut spectator, _) = connect_async(&url).await.expect("connect spectator");
+    let _ = recv_lobby_json(&mut team0_human).await;
+    let _ = recv_lobby_json(&mut team1_human).await;
+    let _ = recv_lobby_json(&mut spectator).await;
+
+    // Create 4-player 2-team match: slots [0,1]=Team 0, [2,3]=Team 1.
+    // Slot 0 = team0_human, Slot 1 = AI Bot (Team 0), Slot 2 = team1_human, Slot 3 = AI Bot (Team 1).
+    send_lobby_json(
+        &mut team0_human,
+        &ClientLobbyMsg::CreateMatch {
+            match_name: "Ping Parity".to_string(),
+            max_players: 4,
+            commander_name: "AlphaHuman".to_string(),
+            map_seed: Some(9876),
+            team_count: Some(2),
+            map_type: None,
+            map_size: Some("small".to_string()),
+            ai_difficulty: Some(1),
+        },
+    )
+    .await;
+    let match_id = match recv_lobby_detail(&mut team0_human).await {
+        ServerLobbyMsg::LobbyDetail { match_id, .. } => match_id,
+        other => panic!("expected LobbyDetail, got {other:?}"),
+    };
+
+    // team1_human joins (auto-takes slot 1) then moves to slot 2 (Team 1) so slot 1 becomes a Bot again!
+    send_lobby_json(
+        &mut team1_human,
+        &ClientLobbyMsg::JoinLobby {
+            match_id,
+            commander_name: "BravoHuman".to_string(),
+        },
+    )
+    .await;
+    let _ = recv_lobby_detail(&mut team1_human).await;
+    let _ = recv_lobby_detail(&mut team0_human).await;
+
+    send_lobby_json(&mut team1_human, &ClientLobbyMsg::TakeSlot { slot_index: 2 }).await;
+    let _ = recv_lobby_detail(&mut team1_human).await;
+    let _ = recv_lobby_detail(&mut team0_human).await;
+
+    // Spectator joins and moves to spectate (frees slot 3 -> host restores bot in slot 3)
+    send_lobby_json(
+        &mut spectator,
+        &ClientLobbyMsg::JoinLobby {
+            match_id,
+            commander_name: "SpecObs".to_string(),
+        },
+    )
+    .await;
+    let _ = recv_lobby_detail(&mut spectator).await;
+    let _ = recv_lobby_detail(&mut team0_human).await;
+    let _ = recv_lobby_detail(&mut team1_human).await;
+
+    send_lobby_json(&mut spectator, &ClientLobbyMsg::Spectate).await;
+    let _ = recv_lobby_detail(&mut spectator).await;
+    let _ = recv_lobby_detail(&mut team0_human).await;
+    let _ = recv_lobby_detail(&mut team1_human).await;
+
+    // Ensure slot 1 (Team 0) and slot 3 (Team 1) are bots
+    for slot_idx in [1u8, 3u8] {
+        send_lobby_json(
+            &mut team0_human,
+            &ClientLobbyMsg::AssignSlot {
+                slot_index: slot_idx,
+                occupant: SlotAssignTarget::Bot {
+                    profile: "neon_high".to_string(),
+                },
+            },
+        )
+        .await;
+        let _ = recv_lobby_detail(&mut team0_human).await;
+        let _ = recv_lobby_detail(&mut team1_human).await;
+        let _ = recv_lobby_detail(&mut spectator).await;
+    }
+
+    // Start match!
+    send_lobby_json(&mut team0_human, &ClientLobbyMsg::StartMatch).await;
+    let (t0_sess, _, _) = recv_match_session_start_and_baseline(&mut team0_human).await;
+    let (t1_sess, _, _) = recv_match_session_start_and_baseline(&mut team1_human).await;
+    let (sp_sess, _, _) = recv_match_session_start_and_baseline(&mut spectator).await;
+    assert_eq!((t0_sess.player_id, t0_sess.team_id), (0, 0));
+    assert_eq!((t1_sess.player_id, t1_sess.team_id), (2, 1));
+    assert!(sp_sess.is_spectator);
+
+    // 1. Human -> Allied Bot: team0_human sends TeamPing(Attack, 96.0, 112.0)
+    send_msg(
+        &mut team0_human,
+        &ClientMessage::TeamPing {
+            ping_kind: PingKind::Attack,
+            x: quantize_coord(96.0),
+            z: quantize_coord(112.0),
+        },
+    )
+    .await;
+
+    // Wait for team0_human & spectator to receive the broadcast
+    let mut t0_saw_human_ping = 0usize;
+    let mut sp_saw_human_ping = 0usize;
+    for _ in 0..20 {
+        if let ServerMessage::TeamPingBroadcast {
+            sender_player_id,
+            team_id,
+            ping_kind,
+            x,
+            z,
+            ..
+        } = recv_msg(&mut team0_human).await
+        {
+            if sender_player_id == 0 {
+                assert_eq!(team_id, 0);
+                assert_eq!(ping_kind, PingKind::Attack);
+                assert!((dequantize_coord(x) - 96.0).abs() < 0.1);
+                assert!((dequantize_coord(z) - 112.0).abs() < 0.1);
+                t0_saw_human_ping += 1;
+                break;
+            }
+        }
+    }
+    for _ in 0..20 {
+        if let ServerMessage::TeamPingBroadcast {
+            sender_player_id,
+            team_id,
+            ping_kind,
+            ..
+        } = recv_msg(&mut spectator).await
+        {
+            if sender_player_id == 0 {
+                assert_eq!(team_id, 0);
+                assert_eq!(ping_kind, PingKind::Attack);
+                sp_saw_human_ping += 1;
+                break;
+            }
+        }
+    }
+    assert_eq!(t0_saw_human_ping, 1);
+    assert_eq!(sp_saw_human_ping, 1);
+
+    // Confirm human ping landed inside authoritative World.map_pings for allied bots on Team 0!
+    let has_human_world_ping = server
+        .with_match_world(match_id, |w| {
+            w.map_pings.iter().any(|p| {
+                p.player_id == 0
+                    && p.team_id == 0
+                    && p.kind == MapPingKind::Attack
+                    && (p.x - 96.0).abs() < 0.2
+                    && (p.z - 112.0).abs() < 0.2
+            })
+        })
+        .expect("world exists");
+    assert!(
+        has_human_world_ping,
+        "human TeamPing must be injected into World::map_pings so allied AI bots observe it"
+    );
+
+    // 2. Allied Bot -> Human teammates: Team 0 AI bot (player_id = 1) emits PlayerCommand::MapPing
+    server
+        .with_match_world_mut(match_id, |w| {
+            w.apply_player_command(PlayerCommand::MapPing {
+                player_id: 1,
+                kind: MapPingKind::Defend,
+                x: 48.0,
+                z: 64.0,
+            });
+        })
+        .expect("inject bot MapPing");
+
+    // Collect several ticks on team0_human, spectator, and team1_human:
+    // - team0_human & spectator MUST receive player 1's Defend ping (and NEVER a duplicate of player 0's human ping!)
+    // - team1_human MUST NEVER receive any Team 0 ping (neither player 0 nor bot player 1)!
+    let mut t0_saw_bot_ping = 0usize;
+    let mut t0_dup_human_ping = 0usize;
+    let mut sp_saw_bot_ping = 0usize;
+    let mut t1_leaked_team0_pings = 0usize;
+
+    for _ in 0..25 {
+        match recv_msg(&mut team0_human).await {
+            ServerMessage::TeamPingBroadcast {
+                sender_player_id,
+                team_id,
+                ping_kind,
+                x,
+                z,
+                ..
+            } => {
+                if sender_player_id == 1 {
+                    assert_eq!(team_id, 0);
+                    assert_eq!(ping_kind, PingKind::Defend);
+                    assert!((dequantize_coord(x) - 48.0).abs() < 0.1);
+                    assert!((dequantize_coord(z) - 64.0).abs() < 0.1);
+                    t0_saw_bot_ping += 1;
+                    break;
+                } else if sender_player_id == 0 {
+                    t0_dup_human_ping += 1;
+                }
+            }
+            _ => continue,
+        }
+    }
+
+    for _ in 0..25 {
+        match recv_msg(&mut spectator).await {
+            ServerMessage::TeamPingBroadcast {
+                sender_player_id,
+                team_id,
+                ping_kind,
+                ..
+            } => {
+                if sender_player_id == 1 {
+                    assert_eq!(team_id, 0);
+                    assert_eq!(ping_kind, PingKind::Defend);
+                    sp_saw_bot_ping += 1;
+                    break;
+                }
+            }
+            _ => continue,
+        }
+    }
+
+    // Drain messages on team1_human across several ticks to prove strict team isolation
+    for _ in 0..10 {
+        if let ServerMessage::TeamPingBroadcast { team_id: 0, .. } =
+            recv_msg(&mut team1_human).await
+        {
+            t1_leaked_team0_pings += 1;
+        }
+    }
+
+    assert_eq!(
+        t0_saw_bot_ping, 1,
+        "Team 0 human must receive Team 0 bot's MapPing broadcast"
+    );
+    assert_eq!(
+        t0_dup_human_ping, 0,
+        "server must not re-broadcast human pings from World::fx_map_pings"
+    );
+    assert_eq!(
+        sp_saw_bot_ping, 1,
+        "omniscient spectator must receive bot MapPing broadcast"
+    );
+    assert_eq!(
+        t1_leaked_team0_pings, 0,
+        "opposing Team 1 human must NEVER receive Team 0 human or bot pings"
+    );
+
+    let _ = server.shutdown().await;
 }

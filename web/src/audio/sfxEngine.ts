@@ -28,18 +28,49 @@ export type SfxKind =
   | 'ping'
   | 'derrickCapture';
 
+export type SfxPriority = 0 | 1 | 2;
+
+export const SFX_PRIORITY: Readonly<Record<SfxKind, SfxPriority>> = {
+  // Priority 2 (High — Artillery & Heavy Structural): never dropped, preempts lower-priority voices
+  artilleryThump: 2,
+  smokeThump: 2,
+  artilleryBoom: 2,
+  artilleryFlare: 2,
+  collapse: 2,
+  // Priority 1 (Normal): standard combat, cues & alerts
+  tankCannon: 1,
+  rocket: 1,
+  explosion: 1,
+  smokeFlare: 1,
+  ping: 1,
+  derrickCapture: 1,
+  unitReady: 1,
+  orderConfirm: 1,
+  // Priority 0 (Low): dense ambient / rapid-fire chatter
+  rifle: 0,
+  weld: 0,
+  smokePop: 0,
+};
+
 const MAX_VOICES = 14;
+const PRIORITY_HEADROOM_VOICES = 4;
+const TOTAL_VOICES = MAX_VOICES + PRIORITY_HEADROOM_VOICES;
+
+const COMBAT_DUCK_GAIN = 0.55;
+const COMBAT_DUCK_ATTACK_SEC = 0.015;
+const COMBAT_DUCK_HOLD_SEC = 0.14;
+const COMBAT_DUCK_DURATION_SEC = 0.28;
 
 const SFX_COOLDOWN_MS: Record<SfxKind, number> = {
   rifle: 55,
   tankCannon: 75,
   rocket: 80,
   explosion: 85,
-  artilleryFlare: 250,
-  artilleryThump: 120,
-  artilleryBoom: 110,
-  smokeFlare: 250,
-  smokeThump: 120,
+  artilleryFlare: 220,
+  artilleryThump: 80,
+  artilleryBoom: 95,
+  smokeFlare: 220,
+  smokeThump: 80,
   smokePop: 90,
   collapse: 180,
   weld: 260,
@@ -49,9 +80,20 @@ const SFX_COOLDOWN_MS: Record<SfxKind, number> = {
   derrickCapture: 250,
 };
 
+function isCombatDuckableKind(kind: SfxKind): boolean {
+  return (
+    kind === 'rifle' ||
+    kind === 'tankCannon' ||
+    kind === 'rocket' ||
+    kind === 'explosion' ||
+    kind === 'weld'
+  );
+}
+
 export class SfxEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private combatBus: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
   private paused = false;
@@ -66,7 +108,12 @@ export class SfxEngine {
   private camWorldY = 34;
   private camWorldZ = 128;
 
-  private readonly voiceEnds = new Float64Array(MAX_VOICES);
+  private readonly voiceEnds = new Float64Array(TOTAL_VOICES);
+  private readonly voicePrios = new Uint8Array(TOTAL_VOICES);
+  private readonly voiceGains: Array<GainNode | null> = new Array(TOTAL_VOICES).fill(null);
+  private priorityDuckCount = 0;
+  private priorityPreemptCount = 0;
+  private combatDuckUntilAudioSec = 0;
   private readonly lastPlayedMs: Record<SfxKind, number> = {
     rifle: 0,
     tankCannon: 0,
@@ -102,8 +149,47 @@ export class SfxEngine {
       void this.ctx.close().catch(() => {});
       this.ctx = null;
       this.masterGain = null;
+      this.combatBus = null;
       this.noiseBuffer = null;
+      this.voiceGains.fill(null);
+      this.voiceEnds.fill(0);
+      this.voicePrios.fill(0);
     }
+  }
+
+  public getPriority(kind: SfxKind): SfxPriority {
+    return SFX_PRIORITY[kind];
+  }
+
+  public get lastPriorityDuckCount(): number {
+    return this.priorityDuckCount;
+  }
+
+  public get lastPriorityPreemptCount(): number {
+    return this.priorityPreemptCount;
+  }
+
+  public get artilleryPriority(): SfxPriority {
+    return SFX_PRIORITY.artilleryThump;
+  }
+
+  public getAudioTelemetry(): {
+    maxVoices: number;
+    priorityHeadroomVoices: number;
+    artilleryPriority: SfxPriority;
+    priorityDuckCount: number;
+    priorityPreemptCount: number;
+    combatDuckActive: boolean;
+  } {
+    const nowAudio = this.ctx ? this.ctx.currentTime : 0;
+    return {
+      maxVoices: MAX_VOICES,
+      priorityHeadroomVoices: PRIORITY_HEADROOM_VOICES,
+      artilleryPriority: SFX_PRIORITY.artilleryThump,
+      priorityDuckCount: this.priorityDuckCount,
+      priorityPreemptCount: this.priorityPreemptCount,
+      combatDuckActive: this.ctx !== null && nowAudio < this.combatDuckUntilAudioSec,
+    };
   }
 
   public isMuted(): boolean {
@@ -208,6 +294,11 @@ export class SfxEngine {
       master.connect(comp);
       comp.connect(ctx.destination);
 
+      // Dedicated bus for non-artillery combat sounds so artillery thumps/booms can cleanly duck them
+      const combatBus = ctx.createGain();
+      combatBus.gain.value = 1.0;
+      combatBus.connect(master);
+
       // Shared 1.0s white noise buffer allocated once
       const sr = ctx.sampleRate;
       const noiseBuf = ctx.createBuffer(1, sr, sr);
@@ -220,6 +311,7 @@ export class SfxEngine {
 
       this.ctx = ctx;
       this.masterGain = master;
+      this.combatBus = combatBus;
       this.noiseBuffer = noiseBuf;
 
       if (this.paused) {
@@ -234,14 +326,107 @@ export class SfxEngine {
     }
   }
 
-  private claimVoiceSlot(nowAudioSec: number, durationSec: number): boolean {
+  private claimVoiceSlot(
+    nowAudioSec: number,
+    durationSec: number,
+    priority: SfxPriority,
+    destination: AudioNode
+  ): GainNode | null {
+    const ctx = this.ctx!;
+    let slot = -1;
+
+    // 1. Prefer an expired slot in the primary voice pool
     for (let i = 0; i < MAX_VOICES; i++) {
       if (this.voiceEnds[i] <= nowAudioSec) {
-        this.voiceEnds[i] = nowAudioSec + durationSec;
-        return true;
+        slot = i;
+        break;
       }
     }
-    return false;
+
+    // 2. If saturated, higher-priority sounds preempt the oldest strictly lower-priority active voice
+    if (slot === -1 && priority > 0) {
+      let lowestPrio: number = priority;
+      let earliestEnd = Infinity;
+      for (let i = 0; i < MAX_VOICES; i++) {
+        const vp = this.voicePrios[i];
+        if (vp < priority) {
+          if (vp < lowestPrio || (vp === lowestPrio && this.voiceEnds[i] < earliestEnd)) {
+            lowestPrio = vp;
+            earliestEnd = this.voiceEnds[i];
+            slot = i;
+          }
+        }
+      }
+      if (slot !== -1) {
+        this.priorityPreemptCount++;
+      }
+    }
+
+    // 3. Dedicated priority headroom guarantees Priority 2 artillery sounds are NEVER dropped
+    if (slot === -1 && priority >= 2) {
+      let earliestHeadroom = Infinity;
+      let fallbackSlot = MAX_VOICES;
+      for (let i = MAX_VOICES; i < TOTAL_VOICES; i++) {
+        if (this.voiceEnds[i] <= nowAudioSec) {
+          slot = i;
+          break;
+        }
+        if (this.voiceEnds[i] < earliestHeadroom) {
+          earliestHeadroom = this.voiceEnds[i];
+          fallbackSlot = i;
+        }
+      }
+      if (slot === -1) {
+        slot = fallbackSlot;
+        this.priorityPreemptCount++;
+      }
+    }
+
+    if (slot === -1) {
+      return null;
+    }
+
+    // Cleanly fade out any preempted voice's gain node (prevents clicks/pops)
+    const prevGain = this.voiceGains[slot];
+    if (prevGain && this.voiceEnds[slot] > nowAudioSec) {
+      try {
+        prevGain.gain.cancelScheduledValues(nowAudioSec);
+        prevGain.gain.setValueAtTime(Math.max(0.0001, prevGain.gain.value), nowAudioSec);
+        prevGain.gain.exponentialRampToValueAtTime(0.0001, nowAudioSec + 0.012);
+      } catch {
+        // ignore
+      }
+    }
+
+    const voiceGain = ctx.createGain();
+    voiceGain.gain.setValueAtTime(1.0, nowAudioSec);
+    voiceGain.connect(destination);
+
+    this.voiceEnds[slot] = nowAudioSec + durationSec;
+    this.voicePrios[slot] = priority;
+    this.voiceGains[slot] = voiceGain;
+    return voiceGain;
+  }
+
+  private triggerCombatDuck(startSec: number): void {
+    const bus = this.combatBus;
+    if (!bus) return;
+    try {
+      const g = bus.gain;
+      const curVal = Math.max(COMBAT_DUCK_GAIN, Math.min(1.0, g.value));
+      g.cancelScheduledValues(startSec);
+      g.setValueAtTime(curVal, startSec);
+      g.linearRampToValueAtTime(COMBAT_DUCK_GAIN, startSec + COMBAT_DUCK_ATTACK_SEC);
+      g.setValueAtTime(COMBAT_DUCK_GAIN, startSec + COMBAT_DUCK_HOLD_SEC);
+      g.linearRampToValueAtTime(1.0, startSec + COMBAT_DUCK_DURATION_SEC);
+      this.combatDuckUntilAudioSec = Math.max(
+        this.combatDuckUntilAudioSec,
+        startSec + COMBAT_DUCK_DURATION_SEC
+      );
+      this.priorityDuckCount++;
+    } catch {
+      // ignore
+    }
   }
 
   private computeSpatialGain(wx: number, wz: number): number {
@@ -275,13 +460,22 @@ export class SfxEngine {
     return 3600 * Math.pow(500 / 3600, t);
   }
 
-  private createDistanceMuffleNode(startSec: number, wx: number, wz: number): BiquadFilterNode {
+  private createDistanceMuffleNode(
+    startSec: number,
+    wx: number,
+    wz: number,
+    dest: AudioNode = this.masterGain!,
+    minCutoffHz = 500
+  ): BiquadFilterNode {
     const ctx = this.ctx!;
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(this.computeDistanceMuffleHz(wx, wz), startSec);
+    lp.frequency.setValueAtTime(
+      Math.max(minCutoffHz, this.computeDistanceMuffleHz(wx, wz)),
+      startSec
+    );
     lp.Q.value = 0.72;
-    lp.connect(this.masterGain!);
+    lp.connect(dest);
     return lp;
   }
 
@@ -302,16 +496,17 @@ export class SfxEngine {
     this.lastPlayedMs[kind] = nowMs;
 
     const t = this.ctx.currentTime;
-    if (!this.claimVoiceSlot(t, 0.2)) return;
+    const voice = this.claimVoiceSlot(t, 0.2, SFX_PRIORITY[kind], this.masterGain);
+    if (!voice) return;
 
     try {
       if (kind === 'orderConfirm') {
-        this.playTone(t, 520, 680, 0.065, 0.14, 'triangle');
+        this.playTone(t, 520, 680, 0.065, 0.14, 'triangle', voice);
       } else if (kind === 'unitReady') {
-        this.playTone(t, 587, 587, 0.075, 0.16, 'triangle');
-        this.playTone(t + 0.075, 880, 880, 0.11, 0.16, 'triangle');
+        this.playTone(t, 587, 587, 0.075, 0.16, 'triangle', voice);
+        this.playTone(t + 0.075, 880, 880, 0.11, 0.16, 'triangle', voice);
       } else {
-        this.playTone(t, 920, 620, 0.16, 0.18, 'sine');
+        this.playTone(t, 920, 620, 0.16, 0.18, 'sine', voice);
       }
     } catch {
       // ignore
@@ -353,38 +548,38 @@ export class SfxEngine {
     if (nowMs < this.suppressUntilMs) return;
     if (nowMs - this.lastPlayedMs[kind] < SFX_COOLDOWN_MS[kind]) return;
 
-    // Artillery flares, distant off-map battery thumps, and heavy barrages carry further across the theater
+    // Artillery flares, distant off-map battery thumps, and heavy barrages carry cleanly across the entire map
     const rawGain = this.computeSpatialGain(wx, wz) * Math.max(0.3, Math.min(1.6, intensity));
     const gain =
       kind === 'artilleryFlare'
-        ? Math.max(0.16, rawGain)
+        ? Math.min(1.25, Math.max(0.28, rawGain * 1.15))
         : kind === 'artilleryThump'
-          ? Math.max(0.2, rawGain * 0.9)
+          ? Math.min(1.45, Math.max(0.62, rawGain * 1.45))
           : kind === 'artilleryBoom'
-            ? Math.max(0.08, rawGain * 1.15)
+            ? Math.min(1.5, Math.max(0.32, rawGain * 1.4))
             : kind === 'smokeFlare'
-              ? Math.max(0.14, rawGain * 0.85)
+              ? Math.min(1.1, Math.max(0.18, rawGain * 0.92))
               : kind === 'smokeThump'
-                ? Math.max(0.13, rawGain * 0.72)
+                ? Math.min(1.25, Math.max(0.38, rawGain * 1.15))
                 : kind === 'smokePop'
-                  ? Math.max(0.06, rawGain * 0.95)
+                  ? Math.max(0.08, rawGain * 0.95)
                   : rawGain;
     if (gain < 0.04) return;
 
     const t = this.ctx.currentTime;
     const dur =
       kind === 'artilleryBoom'
-        ? 0.78
+        ? 0.92
         : kind === 'artilleryFlare'
-          ? 0.85
+          ? 0.88
           : kind === 'artilleryThump'
-            ? 0.62
+            ? 0.86
             : kind === 'smokeFlare'
-              ? 0.62
+              ? 0.64
               : kind === 'smokePop'
                 ? 0.65
                 : kind === 'smokeThump'
-                  ? 0.34
+                  ? 0.48
                   : kind === 'collapse'
                     ? 0.58
                     : kind === 'derrickCapture'
@@ -398,8 +593,18 @@ export class SfxEngine {
                             : kind === 'rifle'
                               ? 0.16
                               : 0.06;
-    if (!this.claimVoiceSlot(t, dur)) return;
+
+    const priority = SFX_PRIORITY[kind];
+    const targetBus =
+      isCombatDuckableKind(kind) && this.combatBus ? this.combatBus : this.masterGain;
+    const voice = this.claimVoiceSlot(t, dur, priority, targetBus);
+    if (!voice) return;
     this.lastPlayedMs[kind] = nowMs;
+
+    // Temporarily duck non-artillery combat bus so artillery firing booms & impacts cut unmistakably through
+    if (kind === 'artilleryThump' || kind === 'artilleryBoom') {
+      this.triggerCombatDuck(t);
+    }
 
     try {
       switch (kind) {
@@ -407,7 +612,7 @@ export class SfxEngine {
           // Lower-frequency, deep punchy rifle/MG report routed through camera-distance lowpass muffling
           const pitchVar = 0.88 + Math.random() * 0.24;
           const decayVar = 0.86 + Math.random() * 0.28;
-          const muffle = this.createDistanceMuffleNode(t, wx, wz);
+          const muffle = this.createDistanceMuffleNode(t, wx, wz, voice);
           // Lower crack formant (warm mid-band snap instead of harsh tinny highpass)
           this.playNoiseBurst(t, 0.021 * decayVar, 1320 * pitchVar, 'bandpass', gain * 0.28, muffle);
           // Full-bodied low-mid muzzle blast
@@ -426,101 +631,109 @@ export class SfxEngine {
           break;
         }
         case 'tankCannon': {
-          const muffle = this.createDistanceMuffleNode(t, wx, wz);
+          const muffle = this.createDistanceMuffleNode(t, wx, wz, voice);
           this.playTone(t, 138, 32, 0.24, gain * 0.54, 'sine', muffle);
           this.playNoiseBurst(t, 0.17, 560, 'lowpass', gain * 0.38, muffle);
           break;
         }
         case 'rocket': {
-          const muffle = this.createDistanceMuffleNode(t, wx, wz);
+          const muffle = this.createDistanceMuffleNode(t, wx, wz, voice);
           this.playNoiseBurst(t, 0.21, 1280, 'bandpass', gain * 0.26, muffle);
           this.playTone(t, 260, 480, 0.14, gain * 0.08, 'sawtooth', muffle);
           break;
         }
         case 'explosion': {
-          const muffle = this.createDistanceMuffleNode(t, wx, wz);
+          const muffle = this.createDistanceMuffleNode(t, wx, wz, voice);
           this.playTone(t, 110, 26, 0.36, gain * 0.58, 'sine', muffle);
           this.playNoiseBurst(t, 0.34, 420, 'lowpass', gain * 0.44, muffle);
           break;
         }
         case 'artilleryFlare': {
-          // Subtler incoming artillery radio cue + sizzling signal smoke canister hiss
-          this.playTone(t, 820, 820, 0.075, gain * 0.22, 'triangle');
-          this.playTone(t + 0.1, 1080, 1080, 0.09, gain * 0.24, 'triangle');
-          const muffle = this.createDistanceMuffleNode(t, wx, wz);
-          this.playNoiseBurst(t + 0.04, 0.72, 2050, 'bandpass', gain * 0.2, muffle);
+          // Crisp incoming artillery radio cue + sizzling signal smoke canister hiss
+          this.playTone(t, 840, 840, 0.08, gain * 0.3, 'triangle', voice);
+          this.playTone(t + 0.1, 1100, 1100, 0.095, gain * 0.34, 'triangle', voice);
+          const muffle = this.createDistanceMuffleNode(t, wx, wz, voice, 900);
+          this.playNoiseBurst(t + 0.04, 0.78, 2100, 'bandpass', gain * 0.28, muffle);
           break;
         }
         case 'artilleryThump': {
-          // Heavy, muffled, atmospheric distant howitzer battery firing thump (45-85 Hz sub-bass + rumble)
+          // Loud, punchy, resonant distant heavy howitzer battery firing boom
+          // (low-mid breech transient + deep sub-bass body + rolling valley echo tail)
           const pitchVar = 0.92 + Math.random() * 0.16;
           const lp = this.ctx!.createBiquadFilter();
           lp.type = 'lowpass';
-          lp.frequency.setValueAtTime(210, t);
-          lp.Q.value = 0.85;
-          lp.connect(this.masterGain!);
-          this.playTone(t, 78 * pitchVar, 42, 0.44, gain * 0.74, 'sine', lp);
-          this.playTone(t + 0.015, 54 * pitchVar, 32, 0.56, gain * 0.56, 'triangle', lp);
-          this.playNoiseBurst(t, 0.54, 165 * pitchVar, 'lowpass', gain * 0.58, lp);
+          lp.frequency.setValueAtTime(380, t);
+          lp.Q.value = 0.9;
+          lp.connect(voice);
+          // Strong low-mid cannon breech transient punch (cuts cleanly on all speakers)
+          this.playTone(t, 148 * pitchVar, 46, 0.22, gain * 0.92, 'triangle', lp);
+          this.playNoiseBurst(t, 0.068, 520 * pitchVar, 'bandpass', gain * 0.62, voice);
+          // Deep chesty sub-bass howitzer body
+          this.playTone(t, 84 * pitchVar, 34, 0.58, gain * 1.05, 'sine', lp);
+          this.playTone(t + 0.012, 58 * pitchVar, 26, 0.68, gain * 0.78, 'triangle', lp);
+          // Resonant atmospheric boom + distant rolling echo tail
+          this.playNoiseBurst(t, 0.78, 240 * pitchVar, 'lowpass', gain * 0.78, lp);
+          this.playNoiseBurst(t + 0.085, 0.72, 160 * pitchVar, 'lowpass', gain * 0.5, lp);
           break;
         }
         case 'smokeFlare': {
           // Clean tactical smoke call chirp + soft signal smoke canister hiss
-          this.playTone(t, 720, 720, 0.065, gain * 0.18, 'triangle');
-          const muffle = this.createDistanceMuffleNode(t, wx, wz);
-          this.playNoiseBurst(t + 0.03, 0.55, 1850, 'bandpass', gain * 0.22, muffle);
+          this.playTone(t, 720, 720, 0.065, gain * 0.22, 'triangle', voice);
+          const muffle = this.createDistanceMuffleNode(t, wx, wz, voice, 800);
+          this.playNoiseBurst(t + 0.03, 0.58, 1850, 'bandpass', gain * 0.24, muffle);
           break;
         }
         case 'smokeThump': {
-          // Softer distant mortar / smoke-launcher tube thump
+          // Punchy resonant distant mortar / smoke-launcher battery firing thump
           const pitchVar = 0.92 + Math.random() * 0.16;
           const lp = this.ctx!.createBiquadFilter();
           lp.type = 'lowpass';
-          lp.frequency.setValueAtTime(270, t);
-          lp.Q.value = 0.75;
-          lp.connect(this.masterGain!);
-          this.playTone(t, 96 * pitchVar, 48, 0.26, gain * 0.48, 'sine', lp);
-          this.playNoiseBurst(t, 0.25, 220 * pitchVar, 'lowpass', gain * 0.34, lp);
+          lp.frequency.setValueAtTime(440, t);
+          lp.Q.value = 0.85;
+          lp.connect(voice);
+          this.playTone(t, 134 * pitchVar, 52, 0.16, gain * 0.68, 'triangle', lp);
+          this.playTone(t, 92 * pitchVar, 42, 0.36, gain * 0.74, 'sine', lp);
+          this.playNoiseBurst(t, 0.38, 290 * pitchVar, 'lowpass', gain * 0.56, lp);
           break;
         }
         case 'smokePop': {
           // Muffled smoke canister pop + pressurized billowing smoke release hiss (zero fireball crack)
           const pitchVar = 0.9 + Math.random() * 0.2;
-          const muffle = this.createDistanceMuffleNode(t, wx, wz);
+          const muffle = this.createDistanceMuffleNode(t, wx, wz, voice);
           this.playTone(t, 152 * pitchVar, 52, 0.15, gain * 0.34, 'triangle', muffle);
           this.playNoiseBurst(t, 0.3, 380 * pitchVar, 'lowpass', gain * 0.24, muffle);
           this.playNoiseBurst(t + 0.02, 0.62, 1080 * pitchVar, 'bandpass', gain * 0.36, muffle);
           break;
         }
         case 'artilleryBoom': {
-          // Deep, heavy, chest-thumping artillery barrage detonation (distance-muffled)
+          // Deep, heavy, authoritative artillery barrage detonation (with resonant floor across map)
           const pitchVar = 0.9 + Math.random() * 0.2;
-          const muffle = this.createDistanceMuffleNode(t, wx, wz);
+          const muffle = this.createDistanceMuffleNode(t, wx, wz, voice, 950);
           // Sub-bass shockwave punch
-          this.playTone(t, 76 * pitchVar, 19, 0.68, gain * 0.72, 'sine', muffle);
+          this.playTone(t, 82 * pitchVar, 18, 0.82, gain * 0.95, 'sine', muffle);
           // Heavy low-mid detonation blast
-          this.playTone(t, 132 * pitchVar, 34, 0.34, gain * 0.44, 'triangle', muffle);
+          this.playTone(t, 146 * pitchVar, 34, 0.42, gain * 0.64, 'triangle', muffle);
           // Thunderous rolling explosion roar
-          this.playNoiseBurst(t, 0.64, 340 * pitchVar, 'lowpass', gain * 0.62, muffle);
-          // Sharp initial concussive crack + debris rumble tail
-          this.playNoiseBurst(t, 0.11, 980 * pitchVar, 'bandpass', gain * 0.34, muffle);
-          this.playNoiseBurst(t + 0.14, 0.62, 240, 'lowpass', gain * 0.32, muffle);
+          this.playNoiseBurst(t, 0.74, 380 * pitchVar, 'lowpass', gain * 0.78, muffle);
+          // Sharp initial concussive crack + resonant debris rumble tail
+          this.playNoiseBurst(t, 0.13, 1050 * pitchVar, 'bandpass', gain * 0.48, muffle);
+          this.playNoiseBurst(t + 0.14, 0.74, 250, 'lowpass', gain * 0.48, muffle);
           break;
         }
         case 'collapse':
-          this.playTone(t, 84, 22, 0.56, gain * 0.62, 'sine');
-          this.playNoiseBurst(t, 0.52, 320, 'lowpass', gain * 0.48);
+          this.playTone(t, 84, 22, 0.56, gain * 0.66, 'sine', voice);
+          this.playNoiseBurst(t, 0.52, 320, 'lowpass', gain * 0.52, voice);
           break;
         case 'weld':
-          this.playNoiseBurst(t, 0.04, 3800, 'highpass', gain * 0.1);
-          this.playTone(t, 1950, 2400, 0.035, gain * 0.05, 'sawtooth');
+          this.playNoiseBurst(t, 0.04, 3800, 'highpass', gain * 0.1, voice);
+          this.playTone(t, 1950, 2400, 0.035, gain * 0.05, 'sawtooth', voice);
           break;
         case 'derrickCapture':
           // Crisp mechanical latch lock followed by rising two-tone capture chime
-          this.playNoiseBurst(t, 0.055, 2600, 'bandpass', gain * 0.22);
-          this.playTone(t, 220, 150, 0.055, gain * 0.24, 'square');
-          this.playTone(t + 0.06, 523.25, 523.25, 0.16, gain * 0.24, 'triangle');
-          this.playTone(t + 0.19, 783.99, 880.0, 0.26, gain * 0.28, 'sine');
+          this.playNoiseBurst(t, 0.055, 2600, 'bandpass', gain * 0.22, voice);
+          this.playTone(t, 220, 150, 0.055, gain * 0.24, 'square', voice);
+          this.playTone(t + 0.06, 523.25, 523.25, 0.16, gain * 0.24, 'triangle', voice);
+          this.playTone(t + 0.19, 783.99, 880.0, 0.26, gain * 0.28, 'sine', voice);
           break;
       }
     } catch {

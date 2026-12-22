@@ -590,6 +590,7 @@ pub fn evaluate_head_to_head(spec_a: &BotSpec, spec_b: &BotSpec, opts: &RunOptio
 }
 
 /// Runs a single fast diagnostic match and prints chronological key events + periodic snapshots.
+#[allow(clippy::too_many_arguments)]
 pub fn run_trace_match(
     spec_a: &BotSpec,
     spec_b: &BotSpec,
@@ -656,7 +657,7 @@ pub fn run_trace_match(
         }
         world.step();
 
-        if world.tick % SIM_TICK_HZ == 0 {
+        if world.tick.is_multiple_of(SIM_TICK_HZ) {
             let sec_u = world.tick / SIM_TICK_HZ;
             let mut alive_prod = std::collections::BTreeSet::new();
             for bi in 0..world.buildings.len() {
@@ -713,7 +714,7 @@ pub fn run_trace_match(
                 }
             }
 
-            if sec_u > 0 && sec_u % step_sec == 0 {
+            if sec_u > 0 && sec_u.is_multiple_of(step_sec) {
                 let pa = capture_timeline(&world, team_a_id, sec_u);
                 let pb = capture_timeline(&world, team_b_id, sec_u);
                 let apm_a = apm_enforcers

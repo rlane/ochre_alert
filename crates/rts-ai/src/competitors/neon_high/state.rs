@@ -827,7 +827,7 @@ impl TacticalMemory {
                         self.last_order_tick.insert(id, tick);
                     }
                 }
-                PlayerCommand::Ungarrison { .. } | PlayerCommand::CancelQueue { .. } => {}
+                _ => {}
             }
         }
     }

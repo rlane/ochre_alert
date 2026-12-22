@@ -97,9 +97,9 @@ Sent by the lobby host (or any player before start in open lobbies) to configure
 | `max_players` | `u8` | Total player slots (`2..=32`) |
 | `unit_cap_per_player` | `u16` | Per-player unit cap (`0` = auto-scale by lobby size) |
 | `ai_backfill` | `bool` | Fill empty player slots (and optionally disconnected slots) with AI bots |
-| `ai_difficulty` | `u8` | `0 = Easy`, `1 = Normal`, `2 = Hard` |
+| `ai_difficulty` | `u8` | `0 = Easy` (`70%` AI base income), `1 = Normal` (`100%`, default), `2 = Hard` (`130%`), `3 = Brutal` (`160%`) |
 | `start_match` | `bool` | `true` to transition lobby into active match |
-| `ai_profile` | `ShortString` *(optional trailing)* | `BotProfile` ID for AI backfill slots (e.g. `"standard"`, `"opus_med"`, `"sonnet_high"`, `"carbon_med"`, `"helium_high"`, `"neon_high"`, `"hydrogen_high"`, `"baseline_v0"`). Omitted in legacy frames → defaults to `"standard"`. |
+| `ai_profile` | `ShortString` *(optional trailing)* | `BotProfile` ID for AI backfill slots (e.g. `"neon_high"`, `"opus_med"`, `"sonnet_high"`, `"carbon_med"`, `"helium_high"`, `"hydrogen_high"`, `"standard"`, `"baseline_v0"`). Omitted in legacy frames → defaults to `"neon_high"`. |
 
 ### `0x03 PlayerCommand`
 Authoritative gameplay order. The server validates entity ownership, credits, unit caps, and terrain before applying to `rts-sim::World`.
@@ -139,6 +139,7 @@ Authoritative gameplay order. The server validates entity ownership, credits, un
 | `0x18` | `SmokeCall` | `x: f32`, `z: f32` (calls $500 off-map smoke barrage at `(x, z)` with 30s per-player cooldown; ABI `CommandType::SmokeCall = 29`) |
 
 ### `0x04 TeamPing`
+Sent by human players to alert teammates and allied AI bots. In addition to immediately broadcasting `0x85 TeamPingBroadcast` to connected teammates (and omniscient/matching-team spectators), `rts-server` injects `ping_kind` `0..=3` into the authoritative `World` (`World::push_map_ping`) so allied AI bots observe and respond to human map pings.
 | Field | Type | Description |
 | :--- | :---: | :--- |
 | `ping_kind` | `u8` | `0=Attack`, `1=Defend`, `2=ScrapHere`, `3=NeedRepair`, `4=Alert` |
@@ -187,14 +188,14 @@ UTF-8 JSON control frame for the multi-match Host/Join lobby directory & room pr
 
 Supported `"type"` values:
 - `"list_lobbies"`: `{}` — requests an immediate `lobby_list` directory snapshot.
-- `"create_match"`: `{ "match_name", "max_players" (2..=32), "commander_name", "map_seed"?, "team_count"?, "map_type"?, "map_size"? }` — creates an open match lobby (host placed in slot `0`, remaining slots default to `{"kind":"bot","profile":"standard"}`). `map_size` accepts `"small"` (`192×192`), `"medium"` (`256×256`), `"large"` (`320×320`), or `"huge"` (`384×384`); when omitted, auto-defaults by `max_players` (`<=2` → `"small"`, `3..=8` → `"medium"`, `9..=16` → `"large"`, `17..=32` → `"huge"`). Rejected with `lobby_error` (`"server_full"`) if active lobbies + running matches `>= --max-matches`.
+- `"create_match"`: `{ "match_name", "max_players" (2..=32), "commander_name", "map_seed"?, "team_count"?, "map_type"?, "map_size"?, "ai_difficulty"? }` — creates an open match lobby (host placed in slot `0`, remaining slots default to `{"kind":"bot","profile":"neon_high"}`). `map_size` accepts `"small"` (`192×192`), `"medium"` (`256×256`), `"large"` (`320×320`), or `"huge"` (`384×384`); when omitted, auto-defaults by `max_players` (`<=2` → `"small"`, `3..=8` → `"medium"`, `9..=16` → `"large"`, `17..=32` → `"huge"`). `ai_difficulty` accepts `0..=3` (`0=Easy 70%`, `1=Normal 100%` default, `2=Hard 130%`, `3=Brutal 160%`, clamped to `0..=3`). Rejected with `lobby_error` (`"server_full"`) if active lobbies + running matches `>= --max-matches`.
 - `"join_lobby"`: `{ "match_id", "commander_name" }` — joins an open lobby; auto-assigns first `unoccupied` slot, else first `bot` slot, else `spectators`.
 - `"leave_lobby"`: `{}` — leaves the current open lobby (transfers host to next connected human, or closes & reclaims the match if 0 humans remain).
-- `"update_lobby_settings"`: `{ "map_seed"?, "team_count"?, "map_type"?, "map_size"?, "match_name"? }` — host-only; recomputes balanced contiguous slot `team_id` blocks whenever `team_count` changes and updates `(map_width, map_height)` whenever `map_size` changes.
+- `"update_lobby_settings"`: `{ "map_seed"?, "team_count"?, "map_type"?, "map_size"?, "match_name"?, "ai_difficulty"? }` — host-only; recomputes balanced contiguous slot `team_id` blocks whenever `team_count` changes, updates `(map_width, map_height)` whenever `map_size` changes, and clamps `ai_difficulty` to `0..=3`.
 - `"assign_slot"`: `{ "slot_index", "occupant": { "kind": "human", "client_id" } | { "kind": "bot", "profile" } | { "kind": "unoccupied" } }` — host-only; if chosen human is already in `old_slot`, swaps `slot_index` and `old_slot`; otherwise moves any displaced human to `spectators`.
 - `"take_slot"`: `{ "slot_index" }` — any human in lobby; swaps caller into an `unoccupied` or `bot`-occupied slot (never kicks another human).
 - `"spectate"`: `{}` — moves caller out of their slot (setting old slot to `"unoccupied"`) into `spectators`.
-- `"start_match"`: `{}` — host-only; spawns authoritative `World` using only non-`"unoccupied"` slots (preserving exact `team_id` and per-slot `BotProfile`), sends `0x8A match_session` + binary `0x82 MatchStart` + `0x83 FullBaselineSnapshot` to all players and spectators in that lobby, and ticks the match concurrently.
+- `"start_match"`: `{}` — host-only; spawns authoritative `World` using only non-`"unoccupied"` slots (preserving exact `team_id`, per-slot `BotProfile`, and `ai_difficulty` base-income multiplier for AI slots while keeping human slots at `10.0 cr/s`), sends `0x8A match_session` + binary `0x82 MatchStart` + `0x83 FullBaselineSnapshot` to all players and spectators in that lobby, and ticks the match concurrently.
 - `"rejoin_match"`: `{ "match_id", "reconnect_token" (base-10 u64 string), "commander_name"? }` — validates that `match_id` is an active, non-ended match and `reconnect_token` matches a human player or spectator slot. Cleanly supersedes any lingering half-open socket for that token, cancels any active empty-match grace timer, re-sends `0x8A match_session` + `0x82 MatchStart` + FoW-accurate `0x83 FullBaselineSnapshot`, and resumes `0x84 DeltaSnapshot` streaming. Responds with `lobby_error` (`"rejoin_failed"`) if invalid, expired, or ended.
 
 ---
@@ -211,7 +212,7 @@ Supported `"type"` values:
 | `match_started` | `bool` | Whether match is live |
 | `config` | `LobbyConfigData` | Fixed 18-byte lobby fields (`map_seed .. ai_difficulty`) |
 | `slots` | `Vec<LobbySlotInfo>` | `u8` count of `(player_id: u8, team_id: u8, is_ai: bool, is_connected: bool, is_spectator: bool, name: ShortString)` |
-| `ai_profile` | `ShortString` *(optional trailing)* | Active `BotProfile` ID for AI backfill slots. Omitted in legacy frames → defaults to `"standard"`. |
+| `ai_profile` | `ShortString` *(optional trailing)* | Active `BotProfile` ID for AI backfill slots. Omitted in legacy frames → defaults to `"neon_high"`. |
 
 ### `0x82 MatchStart`
 Sent on match start, spectator join, and mid-match reconnect before `FullBaselineSnapshot`.
@@ -273,12 +274,12 @@ Sent every tick (or per interest tier) containing only FoW-culled creations, dir
 | `smoke_clouds` | `Vec<QuantizedSmokeCloud>` *(optional trailing)* | `u16` count of active battlefield smoke clouds (8 bytes each, filtered to clouds whose center or radius overlaps `FowState::Shroud`/`Visible`); emitted while active and once as count `0` on expiry so clients clear `SmokeCloudCount` cleanly, then omitted on routine ticks. |
 
 ### `0x85 TeamPingBroadcast`
-Delivered ONLY to teammates (and omniscient spectators).
+Delivered ONLY to teammates (and omniscient or matching-team spectators). Covers both human-originated `0x04 TeamPing` packets and AI bot-originated `PlayerCommand::MapPing` events drained from `World::fx_map_pings` each tick (never re-broadcasting human pings that were already dispatched on receipt).
 | Field | Type | Description |
 | :--- | :---: | :--- |
-| `sender_player_id` | `u8` | Player who sent ping |
+| `sender_player_id` | `u8` | Player or AI bot who emitted the ping |
 | `team_id` | `u8` | Team ID |
-| `ping_kind` | `u8` | Ping kind (`0..=4`) |
+| `ping_kind` | `u8` | Ping kind (`0..=4`; bots emit `0..=3`) |
 | `x`, `z` | `u16 × 2` | Quantized world position |
 | `tick` | `u32` | Server tick |
 
@@ -319,7 +320,7 @@ UTF-8 JSON control frame for the multi-match Host/Join lobby protocol.
 
 Supported `"type"` values:
 - `"lobby_list"`: `{ "max_matches", "active_matches", "lobbies": [{ "match_id", "match_name", "host_name", "human_count", "disconnected_humans", "max_players", "team_count", "map_type", "map_size", "map_width", "map_height", "in_progress" }] }` — sent immediately upon WebSocket connect and pushed whenever lobbies are created, updated, started, joined/disconnected, or closed. Active in-progress matches remain listed (`in_progress: true`) with live `human_count` and `disconnected_humans` counts throughout the empty-match grace window so returning clients can rejoin cleanly.
-- `"lobby_detail"`: `{ "match_id", "match_name", "host_client_id", "your_client_id", "map_seed", "team_count", "map_type", "map_size", "map_width", "map_height", "max_players", "slots": [{ "slot_index", "team_id", "occupant" }], "spectators": [{ "client_id", "name" }], "connected_humans": [{ "client_id", "name" }] }`.
+- `"lobby_detail"`: `{ "match_id", "match_name", "host_client_id", "your_client_id", "map_seed", "team_count", "map_type", "map_size", "map_width", "map_height", "max_players", "ai_difficulty", "slots": [{ "slot_index", "team_id", "occupant" }], "spectators": [{ "client_id", "name" }], "connected_humans": [{ "client_id", "name" }] }`.
 - `"lobby_left"`: `{ "match_id", "reason" }` — confirms the client left or the lobby closed.
 - `"match_session"`: `{ "match_id", "match_name", "player_id", "team_id", "is_spectator", "map_seed", "map_type", "map_size", "map_width", "map_height", "reconnect_token" }` — sent immediately before binary `0x82 MatchStart` on both initial match start and successful `rejoin_match`. `reconnect_token` is encoded as a decimal string to avoid JavaScript `2^53` integer precision loss.
 - `"lobby_error"`: `{ "code", "message" }` — structured lobby error (`"server_full"`, `"not_found"`, `"already_started"`, `"not_host"`, `"slot_taken"`, `"invalid_slot"`, `"invalid_request"`, `"cannot_start"`, `"rejoin_failed"`).

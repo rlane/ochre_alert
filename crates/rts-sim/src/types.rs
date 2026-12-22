@@ -37,6 +37,28 @@ pub const NEUTRAL_ID: u8 = 255;
 /// Fixed passive credit income per player (credits/sec, DESIGN.md Section 3).
 pub const PASSIVE_INCOME_PER_SEC: f32 = 10.0;
 
+/// Canonical AI difficulty base-income multiplier (`0=Easy: 0.70x`, `1=Normal: 1.00x`,
+/// `2=Hard: 1.30x`, `3=Brutal: 1.60x`). Human players always receive `1.00x`.
+#[inline]
+pub const fn ai_income_multiplier_for_difficulty(difficulty: u8) -> f32 {
+    match difficulty {
+        0 => 0.70,
+        1 => 1.00,
+        2 => 1.30,
+        3 => 1.60,
+        _ => 1.00,
+    }
+}
+
+/// Lifetime (ticks at 20 Hz) of an active team map ping (`300` ticks = `15.0 s`).
+pub const MAP_PING_DURATION_TICKS: u32 = 300;
+
+/// Maximum simultaneously active map pings retained per team (oldest evicted if exceeded).
+pub const MAP_PING_MAX_PER_TEAM: usize = 32;
+
+/// Minimum per-player cooldown between map pings (`40` ticks = `2.0 s` at 20 Hz).
+pub const MAP_PING_RATE_LIMIT_TICKS: u32 = 40;
+
 /// Default per-player Oil Derrick passive income bonus (16v16 / >4 players per team).
 /// See [`oil_derrick_income_per_player`] for sub-linear team-size scaling (`+3 / +2 / +1 cr/s`).
 pub const OIL_DERRICK_INCOME_BONUS_PER_SEC: f32 = 1.0;
@@ -740,6 +762,57 @@ pub enum FowState {
     Visible = 2,
 }
 
+/// Team tactical map ping kinds (matches `rts_proto::PingKind` byte-for-byte).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MapPingKind {
+    Attack = 0,
+    Defend = 1,
+    Scrap = 2,
+    Repair = 3,
+}
+
+impl MapPingKind {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Attack),
+            1 => Some(Self::Defend),
+            2 => Some(Self::Scrap),
+            3 => Some(Self::Repair),
+            _ => None,
+        }
+    }
+}
+
+/// Active team-visible tactical map ping retained on [`crate::World`] for up to `15 s` (`300` ticks).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ActiveMapPing {
+    pub player_id: u8,
+    pub team_id: u8,
+    pub kind: MapPingKind,
+    pub x: f32,
+    pub z: f32,
+    pub tick: u32,
+}
+
+/// Per-tick map ping FX event emitted strictly to teammates (`FX_KIND_MAP_PING = 8`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MapPingFxEvent {
+    pub pos: [f32; 3],
+    pub kind: MapPingKind,
+    pub team: u8,
+    pub player_id: u8,
+}
+
+fn default_ai_income_multiplier() -> f32 {
+    1.0
+}
+
+fn default_base_passive_income() -> f32 {
+    PASSIVE_INCOME_PER_SEC
+}
+
 // ---------------------------------------------------------------------------
 // Match Configuration, Player State, Production Queues & Commands
 // ---------------------------------------------------------------------------
@@ -773,6 +846,9 @@ pub struct MatchConfig {
     pub unit_cap_per_player: u16,
     pub starting_credits: f32,
     pub passive_income_per_sec: f32,
+    /// Base passive income multiplier applied exclusively to AI slots (`slot.is_ai == true`).
+    #[serde(default = "default_ai_income_multiplier")]
+    pub ai_income_multiplier: f32,
     pub players: Vec<PlayerSlotConfig>,
 }
 
@@ -829,6 +905,7 @@ impl MatchConfig {
             unit_cap_per_player: unit_cap,
             starting_credits: STARTING_CREDITS,
             passive_income_per_sec: PASSIVE_INCOME_PER_SEC,
+            ai_income_multiplier: 1.0,
             players,
         }
     }
@@ -864,6 +941,9 @@ pub struct PlayerState {
     pub team_id: u8,
     pub credits: f32,
     pub passive_income_per_sec: f32,
+    /// Base passive income before Oil Derrick bonuses (scaled by AI difficulty for AI slots).
+    #[serde(default = "default_base_passive_income")]
+    pub base_passive_income_per_sec: f32,
     /// Portion of `passive_income_per_sec` currently contributed by team-owned Oil Derricks.
     #[serde(default)]
     pub derrick_income_bonus: f32,
@@ -1066,6 +1146,54 @@ pub enum PlayerCommand {
     SetRally {
         player_id: u8,
         building_id: u32,
+        x: f32,
+        z: f32,
+    },
+    /// Sets or toggles Hold-Fire / Ambush mode (`UNIT_FLAG_HOLD_FIRE`) on owned Infantry
+    /// (supports direct Infantry unit IDs — including garrisoned Infantry — as well as
+    /// Civilian Building IDs containing owned garrisoned Infantry).
+    HoldFire {
+        player_id: u8,
+        unit_ids: Vec<u32>,
+        /// `Some(true)` = enable Hold-Fire, `Some(false)` = disable, `None` = group-sync toggle.
+        enable: Option<bool>,
+    },
+    /// Orders owned Engineers to field-repair a friendly damaged Tank up to `50%` max HP.
+    RepairUnit {
+        player_id: u8,
+        engineer_ids: Vec<u32>,
+        unit_id: u32,
+        shift_queue: bool,
+    },
+    /// Orders owned Tanks to dock at a friendly completed Factory (or Helicopters at a Helipad)
+    /// to repair up to `100%` HP. `building_id == 0` picks nearest free matching building.
+    RepairAtBuilding {
+        player_id: u8,
+        unit_ids: Vec<u32>,
+        building_id: u32,
+        shift_queue: bool,
+    },
+    /// Immediately ejects any vehicle currently docked inside `building_id` (Factory or Helipad).
+    EjectDocked {
+        player_id: u8,
+        building_id: u32,
+    },
+    /// Calls an off-map Artillery Strike (`$1,000`, `60 s` cooldown, requires Explored/Visible FoW).
+    ArtilleryCall {
+        player_id: u8,
+        x: f32,
+        z: f32,
+    },
+    /// Calls an off-map Smoke Barrage (`$500`, `30 s` cooldown, requires Explored/Visible FoW).
+    SmokeCall {
+        player_id: u8,
+        x: f32,
+        z: f32,
+    },
+    /// Emits a team-only tactical map ping (rate-limited per player, strictly isolated to own team).
+    MapPing {
+        player_id: u8,
+        kind: MapPingKind,
         x: f32,
         z: f32,
     },

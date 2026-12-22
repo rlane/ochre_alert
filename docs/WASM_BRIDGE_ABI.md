@@ -144,6 +144,7 @@ Pointer: `sim.fx_events_ptr()`. Dense array of `hud[14]` one-shot FX events emit
 | `5` | `CreditPopup` | `source` (`0=ScrapSalvage`, `1=DerrickBounty`) | `player_id` (`0..31`) | Floating `+$200`/`+$325`/`+$250` credit popup (`end_x` and `scale_or_age` = `amount`; filtered to `viewer_team`) |
 | `6` | `TacticalAlert` | `alert_kind` (`0=DerrickCaptured`, `1=EngineerRespawned`, `2=BuildingUnderAttack`, `3=UnitUnderAttack`) | `player_id` (`0..31`, or `255` team-wide) | Space jump-to-last-alert world coordinates (`pos_x/y/z`; filtered to `viewer_team`; under-attack throttled to 5s per player) |
 | `7` | `ArtilleryFlare` | `0=Artillery`, `1=Smoke` | `player_id` (`0..31`) | Artillery Call / Smoke Barrage warning flare (`pos_x/y/z = target_pos (ground_y)`, `end_x = nominal_scatter_radius (11.25 or 27.0)`, `end_y = 15.0` for Artillery / `6.0` for Smoke, `end_z = 1.0` if Visible else `0.0`, `scale_or_age = end_y`; emitted to calling team unconditionally AND to any other team with live `FOW_VISIBLE (2)` at target) |
+| `8` | `MapPing` | `MapPingKind` (`0=Attack`, `1=Defend`, `2=Scrap`, `3=Repair`) | `player_id` (`0..31`) | Team-only tactical map ping (`pos_x/y/z = clamped ground pos`, `scale_or_age = 1.0`; emitted strictly for `ev.team == viewer_team` or omniscient/demo — NEVER leaks enemy pings!) |
 
 ### 3.7b Live Smoke Cloud Buffer — `MAX_SMOKE_CLOUDS = 64` × 4 `f32` words (16 B each)
 Pointer: `sim.smoke_clouds_ptr()`. Dense array of `hud[19]` (`smoke_cloud_count`) active smoke clouds (`remaining_sec > 0`):
@@ -202,6 +203,7 @@ JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`point
 | `27` | `EjectDocked` | `target_entity_id=building_id` (`0` = selected building; immediately ejects docked Tank/Helicopter from Factory/Helipad at current HP) |
 | `28` | `ArtilleryCall` | `arg0=target_x, arg1=target_z` (costs `$1,000`, `60s` per-player cooldown, requires Explored `>=1` FoW; `15.0s` total call-to-first-impact with `0.75s` shell flight then `6` shells every `0.5s` with `11.25`-tile Visible / `27.0`-tile Shroud scatter) |
 | `29` | `SmokeCall` | `arg0=target_x, arg1=target_z` (costs `$500`, `30s` per-player cooldown, requires Explored `>=1` FoW; `6.0s` total call-to-first-impact with `0.75s` shell flight then `4` smoke shells every `0.5s` with `11.25`-tile Visible / `27.0`-tile Shroud scatter; spawns 0-damage `7.0`-tile smoke clouds lasting `25.0s` that block FoW sight lines and clamp smoke visibility/combat to `3.5` tiles) |
+| `30` | `MapPing` | `param0=ping_kind` (`0=Attack`, `1=Defend`, `2=Scrap`, `3=Repair`), `arg0=x, arg1=z` (clamped to map bounds, rate-limited 1 per `40` ticks [`2.0s`] per player, retained `300` ticks [`15.0s`], max `32`/team; emits `FX_KIND_MAP_PING = 8` strictly to teammates) |
 
 ### Command Flags (`cmd_flags_u16`, upper 16 bits of word `[1]`)
 `0x0001=SHIFT_QUEUE`, `0x0002=ADDITIVE`, `0x0004=SUBTRACTIVE`, `0x0008=FORMATION`.
@@ -215,12 +217,14 @@ const demo = new SimBridge(seed: number, unitCount: number);
 const skirmish = SimBridge.new_skirmish(seed: number, playerCount: number, teamCount: number);
 const customSkirmish = SimBridge.new_skirmish_with_bots(seed: number, playerCount: number, teamCount: number, botProfilesJson: string);
 const sizedSkirmish = SimBridge.new_skirmish_with_bots_sized(seed: number, playerCount: number, teamCount: number, mapWidth: number, mapHeight: number, botProfilesJson: string); // Supports 192×192 (Small), 256×256 (Medium), 320×320 (Large), 384×384 (Huge)
+const configuredSkirmish = SimBridge.new_skirmish_with_bots_configured(seed: number, playerCount: number, teamCount: number, mapWidth: number, mapHeight: number, botProfilesJson: string, aiDifficulty: number); // aiDifficulty: 0=Easy (0.70x), 1=Normal (1.00x), 2=Hard (1.30x), 3=Brutal (1.60x AI base income)
 const mpMap = SimBridge.new_multiplayer_map(seed: number, mapWidth: number, mapHeight: number, teamCount: number);
 sim.start_skirmish(seed: number, playerCount: number, teamCount: number): void;
 sim.start_skirmish_with_bots(seed: number, playerCount: number, teamCount: number, botProfilesJson: string): void;
 sim.start_skirmish_with_bots_sized(seed: number, playerCount: number, teamCount: number, mapWidth: number, mapHeight: number, botProfilesJson: string): void;
+sim.start_skirmish_with_bots_configured(seed: number, playerCount: number, teamCount: number, mapWidth: number, mapHeight: number, botProfilesJson: string, aiDifficulty: number): void;
 sim.init_multiplayer_map(seed: number, mapWidth: number, mapHeight: number, teamCount: number): void; // Regenerates terrain (`heights`, `cells`, `river_sdf`) & `MapFeatures` matching `rts-server` for exact `MatchStart` (`seed`, `map_width`, `map_height`, `team_count`), disables offline AI, and pauses local stepping
-ai_catalog_json(): string;                 // Also static SimBridge.ai_catalog_json(): 8-bot JSON catalog [{id, display_name, tagline, round5_elo}]
+ai_catalog_json(): string;                 // Also static SimBridge.ai_catalog_json(): 8-bot JSON catalog [{id, display_name, tagline, elo, round5_elo, tournament_round}] ordered by Round 6 standings (default "neon_high")
 build_git_commit(): string;                // Also static SimBridge.build_git_commit(): embedded `OA_GIT_COMMIT` build hash (empty string if unset)
 sim.active_bot_profiles_json(): string;    // Active AI roster JSON [{player_id, team_id, profile_id, display_name}]
 
@@ -266,6 +270,7 @@ sim.command_ring_header_ptr(): number;
 sim.command_ring_data_ptr(): number;
 sim.player_supply_used(playerId: number): number; // Weighted supply used (live + queued)
 sim.player_unit_cap(playerId: number): number;    // Weighted supply cap
+sim.player_income_per_sec(playerId: number): number; // Live passive income/sec (difficulty-scaled base for AI + Oil Derrick bonus)
 
 sim.abi_version(): number;            // 2
 sim.parallel_enabled(): boolean;

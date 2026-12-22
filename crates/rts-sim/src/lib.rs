@@ -22,7 +22,7 @@ pub mod wall_pathing;
 pub use abi::{
     CommandRingBuffer, CommandType, DoubleBufferedSnapshots, RenderSnapshotBuffer, SimCommand,
     ABI_VERSION, FX_KIND_ARTILLERY_FLARE, FX_KIND_BUILDING_COLLAPSE, FX_KIND_CREDIT_POPUP,
-    FX_KIND_IMPACT_EXPLOSION, FX_KIND_ORDNANCE_LAUNCH, FX_KIND_SHOT_TRACER,
+    FX_KIND_IMPACT_EXPLOSION, FX_KIND_MAP_PING, FX_KIND_ORDNANCE_LAUNCH, FX_KIND_SHOT_TRACER,
     FX_KIND_TACTICAL_ALERT, FX_KIND_UNIT_DEATH, HUD_ARTILLERY_COOLDOWN_SEC, HUD_ARTILLERY_COST,
     HUD_SMOKE_CLOUD_COUNT, HUD_SMOKE_COOLDOWN_SEC, MAX_SMOKE_CLOUDS, PLAYER_HUD_WORDS,
     SMOKE_CLOUD_STRIDE_WORDS, SMOKE_POS_X, SMOKE_POS_Z, SMOKE_RADIUS, SMOKE_REMAINING_SEC,
@@ -47,16 +47,17 @@ pub use terrain::{
     SpawnRegion, TerrainGrid, BUILDING_FOREST_CLEARANCE_TILES, SAME_TEAM_BUILDING_KEEPOUT_TILES,
 };
 pub use types::{
-    engineer_building_repair_mult, is_pos_in_smoke, oil_derrick_income_per_player,
-    ArtilleryFlareEvent, BuildingKind, CreditPopupEvent, FireBallisticEvent, FowState, ImpactEvent,
-    MapBiome, MatchConfig, MatchStatus, MechanicsCounters, PendingArtilleryStrike, PlayerCommand,
-    PlayerSlotConfig, PlayerState, ProductionQueue, ProjectileKind, ShotFxEvent, SmokeCloud,
-    TacticalAlertEvent, TerrainCell, UnitDeathEvent, UnitKind, UnitOrder, WorldFxQueue,
-    ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_DERRICK_CAPTURED, ALERT_KIND_ENGINEER_RESPAWNED,
-    ALERT_KIND_UNIT_UNDER_ATTACK, ARTILLERY_COOLDOWN_SEC, ARTILLERY_CORE_DAMAGE, ARTILLERY_COST,
-    ARTILLERY_FLIGHT_SEC, ARTILLERY_SHELL_COUNT, ARTILLERY_SHELL_INTERVAL_TICKS,
-    ARTILLERY_SHROUD_SCATTER_RADIUS, ARTILLERY_SPLASH_RADIUS, ARTILLERY_SUPPRESSION_AMOUNT,
-    ARTILLERY_SUPPRESSION_RADIUS, ARTILLERY_VISIBLE_SCATTER_RADIUS,
+    ai_income_multiplier_for_difficulty, engineer_building_repair_mult, is_pos_in_smoke,
+    oil_derrick_income_per_player, ActiveMapPing, ArtilleryFlareEvent, BuildingKind,
+    CreditPopupEvent, FireBallisticEvent, FowState, ImpactEvent, MapBiome, MapPingFxEvent,
+    MapPingKind, MatchConfig, MatchStatus, MechanicsCounters, PendingArtilleryStrike,
+    PlayerCommand, PlayerSlotConfig, PlayerState, ProductionQueue, ProjectileKind, ShotFxEvent,
+    SmokeCloud, TacticalAlertEvent, TerrainCell, UnitDeathEvent, UnitKind, UnitOrder,
+    WorldFxQueue, ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_DERRICK_CAPTURED,
+    ALERT_KIND_ENGINEER_RESPAWNED, ALERT_KIND_UNIT_UNDER_ATTACK, ARTILLERY_COOLDOWN_SEC,
+    ARTILLERY_CORE_DAMAGE, ARTILLERY_COST, ARTILLERY_FLIGHT_SEC, ARTILLERY_SHELL_COUNT,
+    ARTILLERY_SHELL_INTERVAL_TICKS, ARTILLERY_SHROUD_SCATTER_RADIUS, ARTILLERY_SPLASH_RADIUS,
+    ARTILLERY_SUPPRESSION_AMOUNT, ARTILLERY_SUPPRESSION_RADIUS, ARTILLERY_VISIBLE_SCATTER_RADIUS,
     ARTILLERY_VS_FORTIFIED_INF_MULT, ARTILLERY_WARNING_SEC, BLDG_FLAG_CAPTURING,
     BLDG_FLAG_REPAIRING_UNIT, CREDIT_SOURCE_DERRICK_BOUNTY, CREDIT_SOURCE_SCRAP,
     DEFAULT_DEMO_UNITS, DEFAULT_MAP_HEIGHT, DEFAULT_MAP_WIDTH, DEFAULT_UNIT_CAP,
@@ -65,7 +66,8 @@ pub use types::{
     ENGINEER_TANK_REPAIR_HP_CAP_RATIO, ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC,
     HELIPAD_RELOAD_SEC, HELIPAD_REPAIR_HP_PER_SEC, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS,
     INFANTRY_REGEN_DELAY_SEC, INFANTRY_REGEN_HP_PER_SEC, INFANTRY_REGEN_MAX_HP_RATIO,
-    MAP_SIZE_HUGE, MAP_SIZE_LARGE, MAP_SIZE_MEDIUM, MAP_SIZE_SMALL, MAX_PLAYERS, MAX_TEAMS,
+    MAP_PING_DURATION_TICKS, MAP_PING_MAX_PER_TEAM, MAP_PING_RATE_LIMIT_TICKS, MAP_SIZE_HUGE,
+    MAP_SIZE_LARGE, MAP_SIZE_MEDIUM, MAP_SIZE_SMALL, MAX_PLAYERS, MAX_TEAMS,
     MIN_COVER_FORTIFY_DAMAGE_MULT, NEUTRAL_ID, OIL_DERRICK_CAPTURE_BOUNTY, OIL_DERRICK_CAPTURE_SEC,
     OIL_DERRICK_INCOME_BONUS_PER_SEC, PARALLEL_ENABLED, PASSIVE_INCOME_PER_SEC,
     REPAIR_BROKE_CREDITS_THRESHOLD, REPAIR_BROKE_SPEED_MULT, REPAIR_COST_RATIO, SIM_TICK_DT,
@@ -8275,5 +8277,300 @@ mod balance_tests {
             avg_ms < 25.0,
             "FoW update with 16 smoke clouds & 80 units should be fast (got {avg_ms:.2} ms/tick)"
         );
+    }
+
+    #[test]
+    fn all_seven_new_player_commands_apply_cleanly_with_full_parity() {
+        use crate::abi::{
+            CommandType, FX_EVENT_STRIDE_WORDS, FX_KIND_MAP_PING, FX_META_PACKED, FX_POS_X,
+            FX_POS_Z, HUD_FX_EVENT_COUNT,
+        };
+
+        // 1. HoldFire (direct Infantry, garrisoned Infantry, and Civilian Building ID)
+        let mut w = new_open_arena(9301);
+        let inf1 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 100.0, 0.0);
+        let civ_id = w.spawn_match_building(
+            BuildingKind::CivilianSmall,
+            NEUTRAL_ID,
+            NEUTRAL_ID,
+            115.0,
+            100.0,
+            1.0,
+        );
+        let inf_g = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 117.0, 100.0, 0.0);
+        w.apply_player_command(PlayerCommand::Garrison {
+            player_id: 0,
+            unit_ids: vec![inf_g],
+            building_id: civ_id,
+            shift_queue: false,
+        });
+        for _ in 0..30 {
+            w.step();
+        }
+        assert_ne!(
+            w.units.flags[w.units.index_of(inf_g).unwrap()] & UNIT_FLAG_GARRISONED,
+            0
+        );
+        // Enable HoldFire via direct ID + Civilian Building ID
+        w.apply_player_command(PlayerCommand::HoldFire {
+            player_id: 0,
+            unit_ids: vec![inf1, civ_id],
+            enable: Some(true),
+        });
+        assert_ne!(
+            w.units.flags[w.units.index_of(inf1).unwrap()] & UNIT_FLAG_HOLD_FIRE,
+            0
+        );
+        assert_ne!(
+            w.units.flags[w.units.index_of(inf_g).unwrap()] & UNIT_FLAG_HOLD_FIRE,
+            0
+        );
+        // Toggle OFF via direct garrisoned Infantry ID
+        w.apply_player_command(PlayerCommand::HoldFire {
+            player_id: 0,
+            unit_ids: vec![inf1, inf_g],
+            enable: None,
+        });
+        assert_eq!(
+            w.units.flags[w.units.index_of(inf1).unwrap()] & UNIT_FLAG_HOLD_FIRE,
+            0
+        );
+        assert_eq!(
+            w.units.flags[w.units.index_of(inf_g).unwrap()] & UNIT_FLAG_HOLD_FIRE,
+            0
+        );
+
+        // 2. RepairUnit (Engineer field-repairs damaged Tank up to 50% HP)
+        let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 130.0, 130.0, 0.0);
+        let ti = w.units.index_of(tank).unwrap();
+        w.units.hp[ti] = 120.0;
+        let eng = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 127.0, 130.0, 0.0);
+        w.apply_player_command(PlayerCommand::RepairUnit {
+            player_id: 0,
+            engineer_ids: vec![eng],
+            unit_id: tank,
+            shift_queue: false,
+        });
+        for _ in 0..140 {
+            w.step();
+        }
+        let hp_after_field = w.units.hp[w.units.index_of(tank).unwrap()];
+        assert!(
+            hp_after_field >= UnitKind::Tank.max_hp() * 0.49
+                && hp_after_field <= UnitKind::Tank.max_hp() * 0.50 + 0.5,
+            "RepairUnit must field-repair Tank up to 50% cap, got {hp_after_field}"
+        );
+
+        // 3. RepairAtBuilding (building_id = 0 auto-picks nearest Factory) + EjectDocked
+        let fac_id = w.spawn_match_building(BuildingKind::Factory, 0, 0, 142.0, 130.0, 1.0);
+        w.apply_player_command(PlayerCommand::RepairAtBuilding {
+            player_id: 0,
+            unit_ids: vec![tank],
+            building_id: 0,
+            shift_queue: false,
+        });
+        let mut docked = false;
+        for _ in 0..100 {
+            w.step();
+            if let Some(idx) = w.units.index_of(tank) {
+                if (w.units.flags[idx] & UNIT_FLAG_DOCKED) != 0 {
+                    docked = true;
+                    break;
+                }
+            }
+        }
+        assert!(docked, "RepairAtBuilding must dock Tank inside nearest free Factory");
+        let hp_before_eject = w.units.hp[w.units.index_of(tank).unwrap()];
+        w.apply_player_command(PlayerCommand::EjectDocked {
+            player_id: 0,
+            building_id: fac_id,
+        });
+        let idx_after_eject = w.units.index_of(tank).unwrap();
+        assert_eq!(
+            w.units.flags[idx_after_eject] & UNIT_FLAG_DOCKED,
+            0,
+            "EjectDocked must immediately eject docked vehicle"
+        );
+        assert!(w.units.hp[idx_after_eject] >= hp_before_eject);
+
+        // 4. ArtilleryCall & SmokeCall via PlayerCommand
+        w.players[0].credits = 3000.0;
+        w.refresh_spatial_and_fow();
+        w.apply_player_command(PlayerCommand::ArtilleryCall {
+            player_id: 0,
+            x: 130.0,
+            z: 130.0,
+        });
+        assert!(w.players[0].artillery_cooldown_sec > 59.0);
+        assert_eq!(w.pending_artillery.len(), 1);
+        assert!(!w.pending_artillery[0].is_smoke);
+
+        w.apply_player_command(PlayerCommand::SmokeCall {
+            player_id: 0,
+            x: 135.0,
+            z: 130.0,
+        });
+        assert!(w.players[0].smoke_cooldown_sec > 29.0);
+        assert_eq!(w.pending_artillery.len(), 2);
+        assert!(w.pending_artillery[1].is_smoke);
+
+        // 5. MapPing: rate limit, clamping, cross-team FX isolation, 32/team cap, 300-tick expiry, checkpoint roundtrip
+        let mut wp = World::new_match(MatchConfig::symmetric(9302, 4, 2));
+        // Player 0 (Team 0) pings out-of-bounds -> clamped cleanly
+        wp.apply_player_command(PlayerCommand::MapPing {
+            player_id: 0,
+            kind: MapPingKind::Attack,
+            x: -50.0,
+            z: 999.0,
+        });
+        assert_eq!(wp.map_pings.len(), 1);
+        assert!((wp.map_pings[0].x - 1.0).abs() < 1e-3);
+        assert!((wp.map_pings[0].z - (wp.terrain.height as f32 - 1.0)).abs() < 1e-3);
+
+        // Rate-limited within 40 ticks for same player
+        assert!(!wp.push_map_ping(0, MapPingKind::Defend, 50.0, 50.0));
+        // Enemy player 1 (Team 1) can ping independently on the same tick
+        assert!(wp.push_map_ping(1, MapPingKind::Scrap, 120.0, 120.0));
+        assert_eq!(wp.map_pings.len(), 2);
+
+        // CommandType::MapPing = 30 via SimCommand ring path (player 2 on Team 0)
+        wp.apply_command(SimCommand {
+            cmd_type: CommandType::MapPing,
+            player_id: 2,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: 0,
+            param0: MapPingKind::Repair as u32,
+            arg0: 88.0,
+            arg1: 99.0,
+            arg2: 0.0,
+            arg3: 0.0,
+        });
+        assert_eq!(wp.map_pings.len(), 3);
+
+        // Step once and serialize RenderSnapshotBuffer for Team 0 (local_team_id = 0):
+        // MUST include Team 0 pings (p0 Attack + p2 Repair) and NEVER leak Team 1's ping!
+        wp.step();
+        let mut snap = RenderSnapshotBuffer::new(256, 128, 128, 128);
+        snap.write_from_world(&wp, 0.0);
+        let fx_cnt = snap.hud[HUD_FX_EVENT_COUNT] as usize;
+        let mut team0_pings_seen = Vec::new();
+        for k in 0..fx_cnt {
+            let base = k * FX_EVENT_STRIDE_WORDS;
+            let meta = snap.fx_events[base + FX_META_PACKED];
+            if (meta & 0xFF) as u8 == FX_KIND_MAP_PING {
+                let kind = ((meta >> 8) & 0xFF) as u8;
+                let team = ((meta >> 16) & 0xFF) as u8;
+                let pid = ((meta >> 24) & 0xFF) as u8;
+                assert_eq!(team, 0, "Enemy Team 1 map ping MUST NEVER leak into Team 0 FX buffer");
+                team0_pings_seen.push((
+                    pid,
+                    kind,
+                    f32::from_bits(snap.fx_events[base + FX_POS_X]),
+                    f32::from_bits(snap.fx_events[base + FX_POS_Z]),
+                ));
+            }
+        }
+        assert_eq!(team0_pings_seen.len(), 2);
+        assert!(team0_pings_seen.iter().any(|&(pid, k, _, _)| pid == 0 && k == MapPingKind::Attack as u8));
+        assert!(team0_pings_seen.iter().any(|&(pid, k, x, z)| {
+            pid == 2 && k == MapPingKind::Repair as u8 && (x - 88.0).abs() < 0.1 && (z - 99.0).abs() < 0.1
+        }));
+
+        // Checkpoint roundtrip preserves map_pings
+        let cp = wp.to_checkpoint_bytes().unwrap();
+        let mut restored = World::from_checkpoint_bytes(&cp).unwrap();
+        assert_eq!(restored.map_pings, wp.map_pings);
+        // Rate limit persists across checkpoint restore
+        assert!(!restored.push_map_ping(0, MapPingKind::Defend, 40.0, 40.0));
+
+        // After 40 ticks, player 0 can ping again; after 301 ticks, tick-0 pings expire automatically
+        for _ in 0..40 {
+            restored.step();
+        }
+        assert!(restored.push_map_ping(0, MapPingKind::Defend, 60.0, 70.0));
+        for _ in 0..265 {
+            restored.step();
+        }
+        // Only the tick-41 ping (age 265 <= 300) remains; all tick-0 pings (age 306 > 300) expired!
+        assert_eq!(restored.map_pings.len(), 1);
+        assert_eq!(restored.map_pings[0].kind, MapPingKind::Defend);
+
+        // Max 32 pings per team cap check
+        let mut wcap = World::new_match(MatchConfig::symmetric(9303, 32, 2));
+        for round in 0..4 {
+            for p in (0..32u8).step_by(2) {
+                wcap.push_map_ping(p, MapPingKind::Attack, 20.0 + p as f32, 20.0 + round as f32);
+            }
+            for _ in 0..MAP_PING_RATE_LIMIT_TICKS {
+                wcap.step();
+            }
+        }
+        let team0_count = wcap.map_pings.iter().filter(|p| p.team_id == 0).count();
+        assert_eq!(
+            team0_count, MAP_PING_MAX_PER_TEAM,
+            "Active pings per team must be capped at {MAP_PING_MAX_PER_TEAM}"
+        );
+    }
+
+    #[test]
+    fn ai_difficulty_base_income_scales_ai_only_and_survives_oil_derrick_capture_and_loss() {
+        for (diff, expected_ai_base) in [(0u8, 7.0_f32), (1, 10.0), (2, 13.0), (3, 16.0)] {
+            let mut cfg = MatchConfig::skirmish_1v1(9400 + diff as u64);
+            cfg.ai_income_multiplier = ai_income_multiplier_for_difficulty(diff);
+            assert!(!cfg.players[0].is_ai, "Player 0 is human");
+            assert!(cfg.players[1].is_ai, "Player 1 is AI");
+
+            let mut w = World::new_match(cfg);
+            assert!(
+                (w.players[0].passive_income_per_sec - 10.0).abs() < 1e-4,
+                "Human base income must always be 10.0 cr/s (diff={diff})"
+            );
+            assert!(
+                (w.players[1].passive_income_per_sec - expected_ai_base).abs() < 1e-4,
+                "AI base income at diff={diff} expected {expected_ai_base}, got {}",
+                w.players[1].passive_income_per_sec
+            );
+
+            // Capture an Oil Derrick for Team 1 (1v1 -> +3.0 cr/s bonus)
+            let derrick_bi = (0..w.buildings.len())
+                .find(|&bi| w.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
+                .expect("map should have an Oil Derrick");
+            w.buildings.team[derrick_bi] = 1;
+            w.buildings.owner[derrick_bi] = 1;
+            w.refresh_team_derrick_incomes();
+
+            assert!(
+                (w.players[0].passive_income_per_sec - 10.0).abs() < 1e-4,
+                "Human income unchanged when AI captures Derrick"
+            );
+            assert!(
+                (w.players[1].passive_income_per_sec - (expected_ai_base + 3.0)).abs() < 1e-4,
+                "AI income after Derrick capture must be {expected_ai_base} + 3.0, got {}",
+                w.players[1].passive_income_per_sec
+            );
+
+            // Checkpoint roundtrip preserves difficulty-scaled base income
+            let cp = w.to_checkpoint_bytes().unwrap();
+            let mut restored = World::from_checkpoint_bytes(&cp).unwrap();
+            restored.refresh_team_derrick_incomes();
+            assert!(
+                (restored.players[1].passive_income_per_sec - (expected_ai_base + 3.0)).abs() < 1e-4
+            );
+
+            // Flip Oil Derrick away from Team 1 to Team 0 -> AI drops cleanly back to expected_ai_base!
+            restored.buildings.team[derrick_bi] = 0;
+            restored.buildings.owner[derrick_bi] = 0;
+            restored.refresh_team_derrick_incomes();
+            assert!(
+                (restored.players[0].passive_income_per_sec - 13.0).abs() < 1e-4,
+                "Human income after capturing Derrick must be 13.0"
+            );
+            assert!(
+                (restored.players[1].passive_income_per_sec - expected_ai_base).abs() < 1e-4,
+                "AI income after losing Derrick must return to {expected_ai_base}, got {}",
+                restored.players[1].passive_income_per_sec
+            );
+        }
     }
 }

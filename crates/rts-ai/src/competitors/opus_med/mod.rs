@@ -52,7 +52,7 @@ impl Competitor {
         let decision_interval_ticks = match difficulty {
             BotDifficulty::Easy => 30,
             BotDifficulty::Normal => 15,
-            BotDifficulty::Hard => genome.decision_interval.clamp(4, 16),
+            BotDifficulty::Hard | BotDifficulty::Brutal => genome.decision_interval.clamp(4, 16),
         };
         Self {
             player_id,
@@ -292,8 +292,9 @@ fn command_priority(obs: &BotObservation<'_>, c: &PlayerCommand) -> CommandPrior
         PlayerCommand::FormationMove { .. }
         | PlayerCommand::AttackMove { .. }
         => CommandPriority::ArmyMovement,
-        PlayerCommand::SetRally { .. } | PlayerCommand::EngineerAutoMode { .. } => {
-            CommandPriority::Housekeeping
-        }
+        PlayerCommand::SetRally { .. }
+        | PlayerCommand::EngineerAutoMode { .. }
+        | PlayerCommand::MapPing { .. } => CommandPriority::Housekeeping,
+        _ => CommandPriority::TacticalMicro,
     }
 }

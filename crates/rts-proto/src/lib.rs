@@ -274,6 +274,7 @@ mod tests {
                 team_count: Some(2),
                 map_type: Some(DEFAULT_MAP_TYPE.to_string()),
                 map_size: Some("large".to_string()),
+                ai_difficulty: Some(2),
             }),
             ClientMessage::lobby_json(&ClientLobbyMsg::RejoinMatch {
                 match_id: 7,
@@ -952,6 +953,37 @@ mod tests {
                 helipad_id: 0,
                 shift_queue: false,
             },
+            rts_sim::PlayerCommand::HoldFire {
+                player_id: 0,
+                unit_ids: vec![11, 12],
+                enable: Some(true),
+            },
+            rts_sim::PlayerCommand::RepairUnit {
+                player_id: 0,
+                engineer_ids: vec![1],
+                unit_id: 22,
+                shift_queue: true,
+            },
+            rts_sim::PlayerCommand::RepairAtBuilding {
+                player_id: 0,
+                unit_ids: vec![22],
+                building_id: 0,
+                shift_queue: false,
+            },
+            rts_sim::PlayerCommand::EjectDocked {
+                player_id: 0,
+                building_id: 30,
+            },
+            rts_sim::PlayerCommand::ArtilleryCall {
+                player_id: 0,
+                x: 80.5,
+                z: 92.25,
+            },
+            rts_sim::PlayerCommand::SmokeCall {
+                player_id: 0,
+                x: 64.0,
+                z: 72.0,
+            },
         ];
         for (i, pcmd) in pcmds.iter().enumerate() {
             let converted = NetCommand::from_player_command(pcmd);
@@ -967,6 +999,29 @@ mod tests {
                 assert_eq!(decoded, msg);
             }
         }
+
+        // PlayerCommand::MapPing cleanly yields no NetCommand (zero panic) and maps to 0x04 TeamPing
+        // via ClientMessage::from_player_command!
+        let ping_cmd = rts_sim::PlayerCommand::MapPing {
+            player_id: 0,
+            kind: rts_sim::types::MapPingKind::Defend,
+            x: 120.25,
+            z: 84.5,
+        };
+        assert!(NetCommand::from_player_command(&ping_cmd).is_empty());
+        let mut seq = 99u32;
+        let ping_msgs = ClientMessage::from_player_command(&mut seq, &ping_cmd);
+        assert_eq!(seq, 99, "TeamPing does not consume a PlayerCommand client_seq");
+        assert_eq!(
+            ping_msgs,
+            vec![ClientMessage::TeamPing {
+                ping_kind: PingKind::Defend,
+                x: quantize_coord(120.25),
+                z: quantize_coord(84.5),
+            }]
+        );
+        let decoded_ping = ClientMessage::decode(&ping_msgs[0].encode()).expect("decode TeamPing");
+        assert_eq!(decoded_ping, ping_msgs[0]);
     }
 
     #[test]
@@ -1151,7 +1206,10 @@ mod tests {
 
     #[test]
     fn lobby_config_ai_profile_roundtrip_and_legacy_backwards_compat() {
-        for profile in ["opus_med", "sonnet_high", "standard"] {
+        assert_eq!(LobbyConfigData::default().ai_profile, "neon_high");
+        assert_eq!(LobbyConfigData::default().ai_difficulty, 1);
+
+        for profile in ["neon_high", "opus_med", "sonnet_high", "standard"] {
             let cfg = LobbyConfigData {
                 ai_profile: profile.to_string(),
                 ..LobbyConfigData::default()
@@ -1183,7 +1241,7 @@ mod tests {
             assert_eq!(sdec, smsg);
         }
 
-        // Legacy LobbyConfig frame without trailing ai_profile short string -> defaults to "standard"
+        // Legacy LobbyConfig frame without trailing ai_profile short string -> defaults to "neon_high"
         let mut legacy_c = WireWriter::with_capacity(32);
         legacy_c.write_u8(0x02); // OP_C_LOBBY_CONFIG
         LobbyConfigData::default().encode(&mut legacy_c);
@@ -1196,12 +1254,12 @@ mod tests {
                 start_match,
             } => {
                 assert!(start_match);
-                assert_eq!(config.ai_profile, "standard");
+                assert_eq!(config.ai_profile, "neon_high");
             }
             other => panic!("unexpected variant: {other:?}"),
         }
 
-        // Legacy LobbyState frame without trailing ai_profile -> defaults to "standard"
+        // Legacy LobbyState frame without trailing ai_profile -> defaults to "neon_high"
         let mut legacy_s = WireWriter::with_capacity(64);
         legacy_s.write_u8(0x81); // OP_S_LOBBY_STATE
         legacy_s.write_u16(PROTOCOL_VERSION);
@@ -1215,7 +1273,7 @@ mod tests {
             ServerMessage::decode(legacy_s.as_slice()).expect("decode legacy LobbyState");
         match decoded_s {
             ServerMessage::LobbyState { config, .. } => {
-                assert_eq!(config.ai_profile, "standard");
+                assert_eq!(config.ai_profile, "neon_high");
             }
             other => panic!("unexpected variant: {other:?}"),
         }
@@ -1823,12 +1881,16 @@ mod tests {
         assert_eq!(map_size_from_dims(320, 320), "large");
         assert_eq!(map_size_from_dims(384, 384), "huge");
 
-        // Legacy JSON payloads omitting map_size/map_width/map_height must deserialize cleanly!
+        // Legacy JSON payloads omitting map_size/map_width/map_height/ai_difficulty must deserialize cleanly!
         let legacy_create = r#"{"type":"create_match","match_name":"Old","max_players":4,"commander_name":"A"}"#;
         let parsed_create = ClientLobbyMsg::from_json(legacy_create).expect("legacy create_match");
         assert!(matches!(
             parsed_create,
-            ClientLobbyMsg::CreateMatch { map_size: None, .. }
+            ClientLobbyMsg::CreateMatch {
+                map_size: None,
+                ai_difficulty: None,
+                ..
+            }
         ));
 
         let legacy_update = r#"{"type":"update_lobby_settings","team_count":2}"#;
@@ -1836,7 +1898,34 @@ mod tests {
             ClientLobbyMsg::from_json(legacy_update).expect("legacy update_lobby_settings");
         assert!(matches!(
             parsed_update,
-            ClientLobbyMsg::UpdateLobbySettings { map_size: None, .. }
+            ClientLobbyMsg::UpdateLobbySettings {
+                map_size: None,
+                ai_difficulty: None,
+                ..
+            }
+        ));
+
+        let brutal_update =
+            r#"{"type":"update_lobby_settings","ai_difficulty":3}"#;
+        let parsed_brutal =
+            ClientLobbyMsg::from_json(brutal_update).expect("brutal update_lobby_settings");
+        assert!(matches!(
+            parsed_brutal,
+            ClientLobbyMsg::UpdateLobbySettings {
+                ai_difficulty: Some(3),
+                ..
+            }
+        ));
+
+        let legacy_detail = r#"{"type":"lobby_detail","match_id":1,"match_name":"Old","host_client_id":1,"your_client_id":1,"map_seed":42,"team_count":2,"map_type":"Temperate River Town","max_players":4,"slots":[],"spectators":[],"connected_humans":[]}"#;
+        let parsed_detail =
+            ServerLobbyMsg::from_json(legacy_detail).expect("legacy lobby_detail");
+        assert!(matches!(
+            parsed_detail,
+            ServerLobbyMsg::LobbyDetail {
+                ai_difficulty: 1,
+                ..
+            }
         ));
 
         let legacy_session = r#"{"type":"match_session","match_id":1,"match_name":"Old","player_id":0,"team_id":0,"map_seed":42,"reconnect_token":"99"}"#;

@@ -6,10 +6,12 @@
 //! or from a remote client's `ClientViewState` + `TerrainGrid` (`rts-soak`).
 
 use rts_sim::types::{
-    BuildingKind, FowState, UnitKind, BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING,
-    BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_UNDER_CONSTRUCTION, NEUTRAL_ID, UNIT_FLAG_ALIVE,
-    UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO,
-    UNIT_FLAG_MOVING, UNIT_FLAG_SHOOTING, UNIT_FLAG_WORKING,
+    BuildingKind, FowState, MapPingKind, SmokeCloud, UnitKind, BLDG_FLAG_ALIVE,
+    BLDG_FLAG_CAPTURING, BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_REPAIRING_UNIT,
+    BLDG_FLAG_UNDER_CONSTRUCTION, MAP_PING_DURATION_TICKS, NEUTRAL_ID, UNIT_FLAG_ALIVE,
+    UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED,
+    UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING,
+    UNIT_FLAG_SHOOTING, UNIT_FLAG_SUPPRESSED, UNIT_FLAG_WORKING,
 };
 use rts_sim::{TerrainGrid, World};
 
@@ -67,6 +69,26 @@ impl ObservedUnit {
     pub fn is_low_ammo(&self) -> bool {
         (self.flags & UNIT_FLAG_LOW_AMMO) != 0
     }
+
+    #[inline]
+    pub fn is_hold_fire(&self) -> bool {
+        (self.flags & UNIT_FLAG_HOLD_FIRE) != 0
+    }
+
+    #[inline]
+    pub fn is_lof_blocked(&self) -> bool {
+        (self.flags & UNIT_FLAG_LOF_BLOCKED) != 0
+    }
+
+    #[inline]
+    pub fn is_docked(&self) -> bool {
+        (self.flags & UNIT_FLAG_DOCKED) != 0
+    }
+
+    #[inline]
+    pub fn is_suppressed(&self) -> bool {
+        (self.flags & UNIT_FLAG_SUPPRESSED) != 0
+    }
 }
 
 /// FoW-visible (or explored-shroud) building record exposed to the AI planner.
@@ -110,6 +132,11 @@ impl ObservedBuilding {
     pub fn is_capturing(&self) -> bool {
         (self.flags & BLDG_FLAG_CAPTURING) != 0
     }
+
+    #[inline]
+    pub fn is_repairing_unit(&self) -> bool {
+        (self.flags & BLDG_FLAG_REPAIRING_UNIT) != 0
+    }
 }
 
 /// FoW-visible scrap pile record.
@@ -121,6 +148,17 @@ pub struct ObservedScrap {
     pub credit_value: u16,
 }
 
+/// Active team-visible tactical map ping observed by AI bots.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ObservedMapPing {
+    pub player_id: u8,
+    pub kind: MapPingKind,
+    pub x: f32,
+    pub z: f32,
+    pub tick: u32,
+    pub age_ticks: u32,
+}
+
 /// Own player economy & cap state.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ObservedEconomy {
@@ -128,6 +166,9 @@ pub struct ObservedEconomy {
     pub unit_count: u16,
     pub unit_cap: u16,
     pub engineer_respawn_timer: f32,
+    pub artillery_cooldown_sec: f32,
+    pub smoke_cooldown_sec: f32,
+    pub passive_income_per_sec: f32,
 }
 
 /// Complete, strictly FoW-compliant observation snapshot for a single bot slot.
@@ -154,6 +195,10 @@ pub struct BotObservation<'a> {
     /// Indestructible Neutral/Team-owned Oil Derricks (secondary economic objectives).
     pub oil_derricks: Vec<ObservedBuilding>,
     pub visible_scrap: Vec<ObservedScrap>,
+    /// FoW-filtered active battlefield smoke clouds (explored/visible cells only).
+    pub smoke_clouds: Vec<SmokeCloud>,
+    /// Active team-only tactical map pings (`p.team_id == team_id`, strictly never enemy pings!).
+    pub team_pings: Vec<ObservedMapPing>,
 }
 
 impl<'a> BotObservation<'a> {
@@ -272,6 +317,9 @@ impl<'a> BotObservation<'a> {
                 unit_count: world.player_supply_used(player_id).min(u16::MAX as u32) as u16,
                 unit_cap: world.player_unit_cap(player_id).min(u16::MAX as u32) as u16,
                 engineer_respawn_timer: ps.engineer_respawn_timer,
+                artillery_cooldown_sec: ps.artillery_cooldown_sec,
+                smoke_cooldown_sec: ps.smoke_cooldown_sec,
+                passive_income_per_sec: ps.passive_income_per_sec,
             })
             .unwrap_or_default();
 
@@ -433,6 +481,33 @@ impl<'a> BotObservation<'a> {
             });
         }
 
+        let smoke_clouds: Vec<SmokeCloud> = world
+            .smoke_clouds
+            .iter()
+            .copied()
+            .filter(|c| {
+                c.remaining_sec > 0.0
+                    && world.fow.state_at(team_id, c.x, c.z) != FowState::Unexplored
+            })
+            .collect();
+
+        let team_pings: Vec<ObservedMapPing> = world
+            .map_pings
+            .iter()
+            .filter(|p| {
+                p.team_id == team_id
+                    && world.tick.saturating_sub(p.tick) <= MAP_PING_DURATION_TICKS
+            })
+            .map(|p| ObservedMapPing {
+                player_id: p.player_id,
+                kind: p.kind,
+                x: p.x,
+                z: p.z,
+                tick: p.tick,
+                age_ticks: world.tick.saturating_sub(p.tick),
+            })
+            .collect();
+
         Self {
             tick: world.tick,
             player_id,
@@ -454,6 +529,8 @@ impl<'a> BotObservation<'a> {
             civilian_buildings,
             oil_derricks,
             visible_scrap,
+            smoke_clouds,
+            team_pings,
         }
     }
 }

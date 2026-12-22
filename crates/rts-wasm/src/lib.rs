@@ -100,7 +100,7 @@ fn parse_bot_profiles_json(bot_profiles_json: &str) -> Vec<BotProfile> {
     serde_json::from_str::<Vec<String>>(bot_profiles_json)
         .unwrap_or_default()
         .into_iter()
-        .map(|id| BotProfile::from_id(id.trim()).unwrap_or(BotProfile::Standard))
+        .map(|id| BotProfile::from_id(id.trim()).unwrap_or_default())
         .collect()
 }
 
@@ -113,7 +113,11 @@ fn build_skirmish_bots(config: &MatchConfig) -> BotManager {
     BotManager::for_world_players(&slots, BotDifficulty::Normal, false)
 }
 
-fn build_skirmish_bots_with_profiles(config: &MatchConfig, bot_profiles_json: &str) -> BotManager {
+fn build_skirmish_bots_with_profiles_and_difficulty(
+    config: &MatchConfig,
+    bot_profiles_json: &str,
+    difficulty: BotDifficulty,
+) -> BotManager {
     let parsed = parse_bot_profiles_json(bot_profiles_json);
     let mut ai_idx = 0usize;
     let slots: Vec<(u8, u8, bool, BotProfile)> = config
@@ -122,19 +126,19 @@ fn build_skirmish_bots_with_profiles(config: &MatchConfig, bot_profiles_json: &s
         .map(|p| {
             let profile = if p.is_ai {
                 let prof = if parsed.is_empty() {
-                    BotProfile::Standard
+                    BotProfile::default()
                 } else {
                     parsed[ai_idx % parsed.len()]
                 };
                 ai_idx += 1;
                 prof
             } else {
-                BotProfile::Standard
+                BotProfile::default()
             };
             (p.player_id, p.team_id, p.is_ai, profile)
         })
         .collect();
-    BotManager::for_world_players_with_profiles(&slots, BotDifficulty::Normal, false)
+    BotManager::for_world_players_with_profiles(&slots, difficulty, false)
 }
 
 /// Returns the JSON catalog of all available AI bot profiles (`id`, `display_name`, `tagline`, `round5_elo`).
@@ -243,6 +247,7 @@ impl SimBridge {
             unit_cap_per_player: 120,
             starting_credits: rts_sim::STARTING_CREDITS,
             passive_income_per_sec: rts_sim::PASSIVE_INCOME_PER_SEC,
+            ai_income_multiplier: 1.0,
             players: Vec::new(),
         };
         self.bots = BotManager::default();
@@ -322,7 +327,7 @@ impl SimBridge {
 
     /// Creates a playable offline skirmish match with explicit `(map_width, map_height)` dimensions
     /// (`192×192`, `256×256`, `320×320`, `384×384`) and specific `BotProfile` IDs from
-    /// `bot_profiles_json`.
+    /// `bot_profiles_json` (at Normal difficulty / `1.0x` AI base income).
     pub fn new_skirmish_with_bots_sized(
         seed: u32,
         player_count: u8,
@@ -331,14 +336,40 @@ impl SimBridge {
         map_height: u16,
         bot_profiles_json: &str,
     ) -> Self {
-        let config = MatchConfig::symmetric_sized(
+        Self::new_skirmish_with_bots_configured(
+            seed,
+            player_count,
+            team_count,
+            map_width,
+            map_height,
+            bot_profiles_json,
+            1,
+        )
+    }
+
+    /// Creates a playable offline skirmish match with explicit `(map_width, map_height)` dimensions,
+    /// `bot_profiles_json` (defaulting empty/unknown entries to `BotProfile::default()` = `"neon_high"`),
+    /// and `ai_difficulty` (`0=Easy: 0.70x`, `1=Normal: 1.00x`, `2=Hard: 1.30x`, `3=Brutal: 1.60x`).
+    pub fn new_skirmish_with_bots_configured(
+        seed: u32,
+        player_count: u8,
+        team_count: u8,
+        map_width: u16,
+        map_height: u16,
+        bot_profiles_json: &str,
+        ai_difficulty: u8,
+    ) -> Self {
+        let mut config = MatchConfig::symmetric_sized(
             seed as u64,
             player_count,
             team_count,
             map_width as u32,
             map_height as u32,
         );
-        let bots = build_skirmish_bots_with_profiles(&config, bot_profiles_json);
+        config.ai_income_multiplier = rts_sim::ai_income_multiplier_for_difficulty(ai_difficulty);
+        let difficulty = BotDifficulty::from_u8(ai_difficulty);
+        let bots =
+            build_skirmish_bots_with_profiles_and_difficulty(&config, bot_profiles_json, difficulty);
         let profiles = bot_profile_ids(&bots);
         let mut world = World::new_match(config);
         auto_select_starting_engineer(&mut world);
@@ -414,7 +445,7 @@ impl SimBridge {
 
     /// Switches the active world into a playable offline skirmish match with explicit
     /// `(map_width, map_height)` dimensions (`192×192`, `256×256`, `320×320`, `384×384`)
-    /// and specific `BotProfile` IDs from `bot_profiles_json`.
+    /// and specific `BotProfile` IDs from `bot_profiles_json` (at Normal difficulty / `1.0x`).
     pub fn start_skirmish_with_bots_sized(
         &mut self,
         seed: u32,
@@ -424,14 +455,42 @@ impl SimBridge {
         map_height: u16,
         bot_profiles_json: &str,
     ) {
-        let config = MatchConfig::symmetric_sized(
+        self.start_skirmish_with_bots_configured(
+            seed,
+            player_count,
+            team_count,
+            map_width,
+            map_height,
+            bot_profiles_json,
+            1,
+        );
+    }
+
+    /// Switches the active world into a playable offline skirmish match with explicit
+    /// `(map_width, map_height)`, `bot_profiles_json`, and `ai_difficulty`
+    /// (`0=Easy: 0.70x`, `1=Normal: 1.00x`, `2=Hard: 1.30x`, `3=Brutal: 1.60x`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_skirmish_with_bots_configured(
+        &mut self,
+        seed: u32,
+        player_count: u8,
+        team_count: u8,
+        map_width: u16,
+        map_height: u16,
+        bot_profiles_json: &str,
+        ai_difficulty: u8,
+    ) {
+        let mut config = MatchConfig::symmetric_sized(
             seed as u64,
             player_count,
             team_count,
             map_width as u32,
             map_height as u32,
         );
-        self.bots = build_skirmish_bots_with_profiles(&config, bot_profiles_json);
+        config.ai_income_multiplier = rts_sim::ai_income_multiplier_for_difficulty(ai_difficulty);
+        let difficulty = BotDifficulty::from_u8(ai_difficulty);
+        self.bots =
+            build_skirmish_bots_with_profiles_and_difficulty(&config, bot_profiles_json, difficulty);
         let profiles = bot_profile_ids(&self.bots);
         self.world = World::new_match(config);
         auto_select_starting_engineer(&mut self.world);
@@ -1064,6 +1123,14 @@ impl SimBridge {
         self.world.player_unit_cap(player_id)
     }
 
+    /// Live passive credit income per second for `player_id` (base income scaled by AI difficulty
+    /// + sub-linear Oil Derrick bonus).
+    pub fn player_income_per_sec(&self, player_id: u8) -> f32 {
+        self.world
+            .player_state(player_id)
+            .map_or(0.0, |ps| ps.passive_income_per_sec)
+    }
+
     /// Byte offset of `CommandRingHeader` (`4 x u32` = 16 B) in WASM memory.
     pub fn command_ring_header_ptr(&self) -> usize {
         self.command_ring.header_ptr() as usize
@@ -1461,7 +1528,7 @@ mod tests {
         assert_eq!(arr2.len(), 3);
         assert_eq!(arr2[0]["profile_id"], "sonnet_high");
         assert_eq!(arr2[1]["profile_id"], "opus_med");
-        assert_eq!(arr2[2]["profile_id"], "standard");
+        assert_eq!(arr2[2]["profile_id"], "neon_high");
         for _ in 0..40 {
             bridge.tick();
         }
@@ -2192,5 +2259,95 @@ mod tests {
             assert!((r - SMOKE_CLOUD_RADIUS).abs() < 1e-3);
             assert!(rem > 0.0 && rem <= SMOKE_CLOUD_DURATION_SEC);
         }
+    }
+
+    #[test]
+    fn wasm_configured_skirmish_difficulty_incomes_default_neon_high_and_map_ping_fx() {
+        use rts_sim::abi::{
+            FX_EVENT_STRIDE_WORDS, FX_KIND_MAP_PING, FX_META_PACKED, FX_POS_X, FX_POS_Z,
+            HUD_FX_EVENT_COUNT,
+        };
+        use rts_sim::MapPingKind;
+
+        for (diff, expected_ai_income) in [(0u8, 7.0_f32), (1, 10.0), (2, 13.0), (3, 16.0)] {
+            let mut bridge = SimBridge::new_skirmish_with_bots_configured(
+                77, 2, 2, 256, 256, "[]", diff,
+            );
+            assert!(
+                (bridge.player_income_per_sec(0) - 10.0).abs() < 1e-4,
+                "Human player 0 must stay at 10.0 cr/s across all difficulties"
+            );
+            assert!(
+                (bridge.player_income_per_sec(1) - expected_ai_income).abs() < 1e-4,
+                "AI player 1 at diff={diff} expected {expected_ai_income}, got {}",
+                bridge.player_income_per_sec(1)
+            );
+            // Empty bot_profiles_json defaults to Round 6 #1 "neon_high"
+            let active: serde_json::Value =
+                serde_json::from_str(&bridge.active_bot_profiles_json()).unwrap();
+            assert_eq!(active[0]["profile_id"], "neon_high");
+
+            // Also verify start_skirmish_with_bots_configured mutates in-place cleanly
+            bridge.start_skirmish_with_bots_configured(
+                78,
+                2,
+                2,
+                256,
+                256,
+                r#"["opus_med"]"#,
+                3,
+            );
+            assert!((bridge.player_income_per_sec(0) - 10.0).abs() < 1e-4);
+            assert!((bridge.player_income_per_sec(1) - 16.0).abs() < 1e-4);
+        }
+
+        // Verify CommandType::MapPing = 30 emits FX_KIND_MAP_PING = 8 strictly for Team 0 (never Team 1!)
+        let mut bridge = SimBridge::new_skirmish_with_bots_configured(99, 2, 2, 256, 256, r#"["baseline_v0"]"#, 1);
+        assert!(bridge.command_ring.push(&SimCommand {
+            cmd_type: CommandType::MapPing,
+            player_id: 0,
+            team_id: 0,
+            flags: 0,
+            target_entity_id: 0,
+            param0: MapPingKind::Defend as u32,
+            arg0: 112.0,
+            arg1: 144.0,
+            arg2: 0.0,
+            arg3: 0.0,
+        }));
+        assert!(bridge.command_ring.push(&SimCommand {
+            cmd_type: CommandType::MapPing,
+            player_id: 1,
+            team_id: 1,
+            flags: 0,
+            target_entity_id: 0,
+            param0: MapPingKind::Attack as u32,
+            arg0: 200.0,
+            arg1: 200.0,
+            arg2: 0.0,
+            arg3: 0.0,
+        }));
+        bridge.tick();
+
+        let front = bridge.snapshots.front();
+        let fx_cnt = front.hud[HUD_FX_EVENT_COUNT] as usize;
+        let mut saw_own_ping = false;
+        for k in 0..fx_cnt {
+            let base = k * FX_EVENT_STRIDE_WORDS;
+            let meta = front.fx_events[base + FX_META_PACKED];
+            if (meta & 0xFF) as u8 == FX_KIND_MAP_PING {
+                let kind = ((meta >> 8) & 0xFF) as u8;
+                let team = ((meta >> 16) & 0xFF) as u8;
+                let pid = ((meta >> 24) & 0xFF) as u8;
+                assert_eq!(team, 0, "Enemy Team 1 map ping must NEVER appear in Team 0 WASM snapshot");
+                if pid == 0 && kind == MapPingKind::Defend as u8 {
+                    let px = f32::from_bits(front.fx_events[base + FX_POS_X]);
+                    let pz = f32::from_bits(front.fx_events[base + FX_POS_Z]);
+                    assert!((px - 112.0).abs() < 0.1 && (pz - 144.0).abs() < 0.1);
+                    saw_own_ping = true;
+                }
+            }
+        }
+        assert!(saw_own_ping, "CommandType::MapPing (30) must publish FX_KIND_MAP_PING (8)");
     }
 }

@@ -16,6 +16,20 @@ pub struct CommandBreakdown {
     pub fortify: u64,
     pub garrison: u64,
     pub heli_reload: u64,
+    #[serde(default)]
+    pub hold_fire: u64,
+    #[serde(default)]
+    pub repair_unit: u64,
+    #[serde(default)]
+    pub repair_at_building: u64,
+    #[serde(default)]
+    pub eject_docked: u64,
+    #[serde(default)]
+    pub artillery_call: u64,
+    #[serde(default)]
+    pub smoke_call: u64,
+    #[serde(default)]
+    pub map_ping: u64,
     pub other: u64,
 }
 
@@ -32,7 +46,17 @@ impl CommandBreakdown {
             PlayerCommand::Fortify { .. } => self.fortify += 1,
             PlayerCommand::Garrison { .. } | PlayerCommand::Ungarrison { .. } => self.garrison += 1,
             PlayerCommand::HelipadReload { .. } => self.heli_reload += 1,
-            _ => self.other += 1,
+            PlayerCommand::HoldFire { .. } => self.hold_fire += 1,
+            PlayerCommand::RepairUnit { .. } => self.repair_unit += 1,
+            PlayerCommand::RepairAtBuilding { .. } => self.repair_at_building += 1,
+            PlayerCommand::EjectDocked { .. } => self.eject_docked += 1,
+            PlayerCommand::ArtilleryCall { .. } => self.artillery_call += 1,
+            PlayerCommand::SmokeCall { .. } => self.smoke_call += 1,
+            PlayerCommand::MapPing { .. } => self.map_ping += 1,
+            PlayerCommand::Stop { .. }
+            | PlayerCommand::EngineerAutoMode { .. }
+            | PlayerCommand::CancelQueue { .. }
+            | PlayerCommand::SetRally { .. } => self.other += 1,
         }
     }
 
@@ -47,6 +71,13 @@ impl CommandBreakdown {
         self.fortify += o.fortify;
         self.garrison += o.garrison;
         self.heli_reload += o.heli_reload;
+        self.hold_fire += o.hold_fire;
+        self.repair_unit += o.repair_unit;
+        self.repair_at_building += o.repair_at_building;
+        self.eject_docked += o.eject_docked;
+        self.artillery_call += o.artillery_call;
+        self.smoke_call += o.smoke_call;
+        self.map_ping += o.map_ping;
         self.other += o.other;
     }
 
@@ -61,6 +92,13 @@ impl CommandBreakdown {
             + self.fortify
             + self.garrison
             + self.heli_reload
+            + self.hold_fire
+            + self.repair_unit
+            + self.repair_at_building
+            + self.eject_docked
+            + self.artillery_call
+            + self.smoke_call
+            + self.map_ping
             + self.other
     }
 }

@@ -150,14 +150,19 @@ impl ApmLimiter {
     /// Classifies an arbitrary `PlayerCommand` with a sensible default priority.
     pub fn default_priority(cmd: &PlayerCommand) -> CommandPriority {
         match cmd {
-            PlayerCommand::HelipadReload { .. } | PlayerCommand::Fortify { .. } => {
-                CommandPriority::CriticalSurvival
-            }
+            PlayerCommand::HelipadReload { .. }
+            | PlayerCommand::Fortify { .. }
+            | PlayerCommand::EjectDocked { .. } => CommandPriority::CriticalSurvival,
             PlayerCommand::BuildOrder { .. } | PlayerCommand::QueueUnit { .. } => {
                 CommandPriority::MacroProduction
             }
             PlayerCommand::AttackEntity { .. }
+            | PlayerCommand::ArtilleryCall { .. }
+            | PlayerCommand::SmokeCall { .. }
             | PlayerCommand::RepairOrAssist { .. }
+            | PlayerCommand::RepairUnit { .. }
+            | PlayerCommand::RepairAtBuilding { .. }
+            | PlayerCommand::HoldFire { .. }
             | PlayerCommand::CollectScrap { .. }
             | PlayerCommand::Garrison { .. }
             | PlayerCommand::Ungarrison { .. }
@@ -166,9 +171,9 @@ impl ApmLimiter {
             | PlayerCommand::AttackMove { .. }
             | PlayerCommand::Move { .. }
             | PlayerCommand::Stop { .. } => CommandPriority::ArmyMovement,
-            PlayerCommand::SetRally { .. } | PlayerCommand::EngineerAutoMode { .. } => {
-                CommandPriority::Housekeeping
-            }
+            PlayerCommand::SetRally { .. }
+            | PlayerCommand::EngineerAutoMode { .. }
+            | PlayerCommand::MapPing { .. } => CommandPriority::Housekeeping,
         }
     }
 

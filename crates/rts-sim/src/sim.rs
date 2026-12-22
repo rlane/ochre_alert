@@ -35,23 +35,25 @@ use crate::terrain::{
 };
 use crate::types::{
     engineer_building_repair_mult, is_pos_in_smoke, oil_derrick_income_per_player, turn_toward,
-    wrap_angle, ArtilleryFlareEvent, BuildingKind, CreditPopupEvent, FowState, MatchConfig,
-    MatchStatus, MechanicsCounters, PendingArtilleryStrike, PlayerCommand, PlayerState,
-    ProjectileKind, Rng, SmokeCloud, TacticalAlertEvent, TerrainCell, UnitKind, UnitOrder,
-    WorldFxQueue, ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_DERRICK_CAPTURED,
-    ALERT_KIND_ENGINEER_RESPAWNED, ALERT_KIND_UNIT_UNDER_ATTACK, ARTILLERY_COOLDOWN_SEC,
-    ARTILLERY_CORE_DAMAGE, ARTILLERY_COST, ARTILLERY_FLIGHT_SEC, ARTILLERY_SHELL_COUNT,
-    ARTILLERY_SHELL_INTERVAL_TICKS, ARTILLERY_SHROUD_SCATTER_RADIUS, ARTILLERY_SPLASH_RADIUS,
-    ARTILLERY_VISIBLE_SCATTER_RADIUS, ARTILLERY_WARNING_SEC, BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING,
-    BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_RUINED,
-    BLDG_FLAG_SELECTED, BLDG_FLAG_UNDER_CONSTRUCTION, BUILD_CANCEL_REFUND_RATIO,
-    CREDIT_SOURCE_DERRICK_BOUNTY, CREDIT_SOURCE_SCRAP, DEFAULT_DEMO_UNITS,
-    ENGINEER_BUILDING_REPAIR_HP_PER_SEC, ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC,
-    ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO, ENGINEER_RESPAWN_COOLDOWN_SEC, ENGINEER_SALVAGE_SEC,
-    ENGINEER_TANK_REPAIR_HP_CAP_RATIO, ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC,
-    FORTIFY_DIG_IN_SEC, FORTIFY_PACK_UP_SEC, HELIPAD_RELOAD_SEC, HELIPAD_REPAIR_HP_PER_SEC,
-    HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS, INFANTRY_REGEN_DELAY_SEC, INFANTRY_REGEN_HP_PER_SEC,
-    INFANTRY_REGEN_MAX_HP_RATIO, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID, OIL_DERRICK_CAPTURE_BOUNTY,
+    wrap_angle, ActiveMapPing, ArtilleryFlareEvent, BuildingKind, CreditPopupEvent, FowState,
+    MapPingFxEvent, MapPingKind, MatchConfig, MatchStatus, MechanicsCounters,
+    PendingArtilleryStrike, PlayerCommand, PlayerState, ProjectileKind, Rng, SmokeCloud,
+    TacticalAlertEvent, TerrainCell, UnitKind, UnitOrder, WorldFxQueue,
+    ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_DERRICK_CAPTURED, ALERT_KIND_ENGINEER_RESPAWNED,
+    ALERT_KIND_UNIT_UNDER_ATTACK, ARTILLERY_COOLDOWN_SEC, ARTILLERY_CORE_DAMAGE, ARTILLERY_COST,
+    ARTILLERY_FLIGHT_SEC, ARTILLERY_SHELL_COUNT, ARTILLERY_SHELL_INTERVAL_TICKS,
+    ARTILLERY_SHROUD_SCATTER_RADIUS, ARTILLERY_SPLASH_RADIUS, ARTILLERY_VISIBLE_SCATTER_RADIUS,
+    ARTILLERY_WARNING_SEC, BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING,
+    BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_RUINED, BLDG_FLAG_SELECTED,
+    BLDG_FLAG_UNDER_CONSTRUCTION, BUILD_CANCEL_REFUND_RATIO, CREDIT_SOURCE_DERRICK_BOUNTY,
+    CREDIT_SOURCE_SCRAP, DEFAULT_DEMO_UNITS, ENGINEER_BUILDING_REPAIR_HP_PER_SEC,
+    ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC, ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO,
+    ENGINEER_RESPAWN_COOLDOWN_SEC, ENGINEER_SALVAGE_SEC, ENGINEER_TANK_REPAIR_HP_CAP_RATIO,
+    ENGINEER_TANK_REPAIR_HP_PER_SEC, FACTORY_REPAIR_HP_PER_SEC, FORTIFY_DIG_IN_SEC,
+    FORTIFY_PACK_UP_SEC, HELIPAD_RELOAD_SEC, HELIPAD_REPAIR_HP_PER_SEC, HELI_HOVER_ALTITUDE,
+    HELI_MAX_ROCKETS, INFANTRY_REGEN_DELAY_SEC, INFANTRY_REGEN_HP_PER_SEC,
+    INFANTRY_REGEN_MAX_HP_RATIO, MAP_PING_DURATION_TICKS, MAP_PING_MAX_PER_TEAM,
+    MAP_PING_RATE_LIMIT_TICKS, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID, OIL_DERRICK_CAPTURE_BOUNTY,
     OIL_DERRICK_CAPTURE_DECAY_PER_SEC, OIL_DERRICK_CAPTURE_HOLD_TICKS, OIL_DERRICK_CAPTURE_SEC,
     PROJ_FLAG_IMPACTED, REPAIR_BROKE_CREDITS_THRESHOLD, REPAIR_BROKE_SPEED_MULT, REPAIR_COST_RATIO,
     SCRAP_FLAG_ACTIVE, SCRAP_FLAG_SALVAGING, SIM_TICK_DT, SIM_TICK_HZ, SMOKE_CLOSE_VISION_RADIUS,
@@ -165,6 +167,12 @@ pub struct World {
     pub pending_artillery: Vec<PendingArtilleryStrike>,
     /// Live battlefield smoke clouds blocking FoW sight lines and clamping close-range visibility.
     pub smoke_clouds: Vec<SmokeCloud>,
+    /// Active team tactical map pings (automatically pruned after `MAP_PING_DURATION_TICKS`, max 32/team).
+    pub map_pings: Vec<ActiveMapPing>,
+    /// Per-tick map ping FX events (cleared each tick alongside `self.fx`).
+    pub fx_map_pings: Vec<MapPingFxEvent>,
+    /// Map ping FX events queued between `step()` calls so `SimBridge::tick()` always publishes them.
+    pending_map_ping_fx: Vec<MapPingFxEvent>,
 
     unit_step_scratch: Vec<UnitStepOut>,
     combat_aim_scratch: Vec<Option<PlannedCombat>>,
@@ -172,9 +180,10 @@ pub struct World {
     sep_push_x: Vec<f32>,
     sep_push_z: Vec<f32>,
 
-    // Per-player tactical under-attack alert throttle timestamps (last tick emitted)
+    // Per-player tactical under-attack alert & map-ping throttle timestamps
     last_bldg_alert_tick: [u32; MAX_PLAYERS],
     last_unit_alert_tick: [u32; MAX_PLAYERS],
+    last_map_ping_tick: [Option<u32>; MAX_PLAYERS],
 
     // Continuous per-tick motion telemetry counters (resettable via `reset_motion_metrics()`)
     motion_angular_thrash_events: u32,
@@ -214,6 +223,9 @@ impl World {
             last_seen_civ: vec![HashMap::new(); MAX_TEAMS],
             pending_artillery: Vec::new(),
             smoke_clouds: Vec::new(),
+            map_pings: Vec::new(),
+            fx_map_pings: Vec::new(),
+            pending_map_ping_fx: Vec::new(),
             unit_step_scratch: Vec::with_capacity(unit_capacity),
             combat_aim_scratch: Vec::with_capacity(unit_capacity),
             prev_pos_scratch: Vec::with_capacity(unit_capacity),
@@ -221,6 +233,7 @@ impl World {
             sep_push_z: Vec::with_capacity(unit_capacity),
             last_bldg_alert_tick: [0; MAX_PLAYERS],
             last_unit_alert_tick: [0; MAX_PLAYERS],
+            last_map_ping_tick: [None; MAX_PLAYERS],
             motion_angular_thrash_events: 0,
             motion_stutter_ticks: 0,
             motion_chokepoint_crossings: 0,
@@ -271,6 +284,7 @@ impl World {
                 team_id: 0,
                 credits: 0.0,
                 passive_income_per_sec: 0.0,
+                base_passive_income_per_sec: 0.0,
                 derrick_income_bonus: 0.0,
                 unit_count: 0,
                 unit_cap: config.unit_cap_per_player,
@@ -284,15 +298,27 @@ impl World {
             })
             .collect();
 
+        let ai_mult = if config.ai_income_multiplier.is_finite() && config.ai_income_multiplier >= 0.0
+        {
+            config.ai_income_multiplier
+        } else {
+            1.0
+        };
         let mut team_slot_counts = [0usize; 8];
         for p in &config.players {
             let pid = p.player_id as usize;
             let tid = (p.team_id % world.team_count) as usize;
+            let base_income = if p.is_ai {
+                config.passive_income_per_sec * ai_mult
+            } else {
+                config.passive_income_per_sec
+            };
             world.players[pid] = PlayerState {
                 player_id: p.player_id,
                 team_id: tid as u8,
                 credits: config.starting_credits,
-                passive_income_per_sec: config.passive_income_per_sec,
+                passive_income_per_sec: base_income,
+                base_passive_income_per_sec: base_income,
                 derrick_income_bonus: 0.0,
                 unit_count: 1,
                 unit_cap: config.unit_cap_per_player,
@@ -416,6 +442,15 @@ impl World {
                 );
             }
         }
+        let mut last_map_ping_tick = [None; MAX_PLAYERS];
+        for ping in &cp.map_pings {
+            let pid = ping.player_id as usize;
+            if pid < MAX_PLAYERS {
+                last_map_ping_tick[pid] = Some(
+                    last_map_ping_tick[pid].map_or(ping.tick, |prev: u32| prev.max(ping.tick)),
+                );
+            }
+        }
         let cap = cp.units.len().max(128);
         let mut world = Self {
             tick: cp.tick,
@@ -450,6 +485,9 @@ impl World {
             },
             pending_artillery: cp.pending_artillery,
             smoke_clouds: cp.smoke_clouds,
+            map_pings: cp.map_pings,
+            fx_map_pings: Vec::new(),
+            pending_map_ping_fx: Vec::new(),
             unit_step_scratch: Vec::with_capacity(cap),
             combat_aim_scratch: Vec::with_capacity(cap),
             prev_pos_scratch: Vec::with_capacity(cap),
@@ -457,6 +495,7 @@ impl World {
             sep_push_z: Vec::with_capacity(cap),
             last_bldg_alert_tick: [0; MAX_PLAYERS],
             last_unit_alert_tick: [0; MAX_PLAYERS],
+            last_map_ping_tick,
             motion_angular_thrash_events: 0,
             motion_stutter_ticks: 0,
             motion_chokepoint_crossings: 0,
@@ -1927,7 +1966,124 @@ impl World {
                     }
                 }
             }
+            PlayerCommand::HoldFire {
+                player_id,
+                unit_ids,
+                enable,
+            } => {
+                let mut expanded: Vec<u32> = Vec::with_capacity(unit_ids.len());
+                for id in unit_ids {
+                    if let Some(bi) = self.buildings.index_of(id) {
+                        expanded.extend_from_slice(&self.buildings.garrison_units[bi]);
+                    } else {
+                        expanded.push(id);
+                    }
+                }
+                self.set_hold_fire(player_id, &expanded, enable);
+            }
+            PlayerCommand::RepairUnit {
+                player_id,
+                engineer_ids,
+                unit_id,
+                shift_queue,
+            } => {
+                self.order_repair_unit(player_id, &engineer_ids, unit_id, shift_queue);
+            }
+            PlayerCommand::RepairAtBuilding {
+                player_id,
+                unit_ids,
+                building_id,
+                shift_queue,
+            } => {
+                self.order_repair_at_building(player_id, &unit_ids, building_id, shift_queue);
+            }
+            PlayerCommand::EjectDocked {
+                player_id,
+                building_id,
+            } => {
+                self.eject_docked_unit(player_id, building_id);
+            }
+            PlayerCommand::ArtilleryCall { player_id, x, z } => {
+                self.call_artillery(player_id, x, z);
+            }
+            PlayerCommand::SmokeCall { player_id, x, z } => {
+                self.call_smoke(player_id, x, z);
+            }
+            PlayerCommand::MapPing {
+                player_id,
+                kind,
+                x,
+                z,
+            } => {
+                self.push_map_ping(player_id, kind, x, z);
+            }
         }
+    }
+
+    /// Pushes a team-only tactical map ping for `player_id` at `(x, z)` with per-player rate
+    /// limiting (`MAP_PING_RATE_LIMIT_TICKS = 40` ticks / 2 s), clamping to map bounds, automatic
+    /// expiration (`MAP_PING_DURATION_TICKS = 300` ticks / 15 s), and cap (`32` per team).
+    /// Returns `true` if accepted.
+    pub fn push_map_ping(&mut self, player_id: u8, kind: MapPingKind, x: f32, z: f32) -> bool {
+        if !x.is_finite() || !z.is_finite() {
+            return false;
+        }
+        let pid = player_id as usize;
+        let Some(ps) = self.players.get(pid) else {
+            return false;
+        };
+        let team_id = ps.team_id;
+        if pid < MAX_PLAYERS {
+            if let Some(last_tick) = self.last_map_ping_tick[pid] {
+                if self.tick.saturating_sub(last_tick) < MAP_PING_RATE_LIMIT_TICKS {
+                    return false;
+                }
+            }
+        }
+
+        let max_x = (self.terrain.width as f32 - 1.0).max(1.0);
+        let max_z = (self.terrain.height as f32 - 1.0).max(1.0);
+        let cx = x.clamp(1.0, max_x);
+        let cz = z.clamp(1.0, max_z);
+
+        let now = self.tick;
+        self.map_pings
+            .retain(|p| now.saturating_sub(p.tick) <= MAP_PING_DURATION_TICKS);
+        let mut team_count = self
+            .map_pings
+            .iter()
+            .filter(|p| p.team_id == team_id)
+            .count();
+        while team_count >= MAP_PING_MAX_PER_TEAM {
+            if let Some(pos) = self.map_pings.iter().position(|p| p.team_id == team_id) {
+                self.map_pings.remove(pos);
+                team_count -= 1;
+            } else {
+                break;
+            }
+        }
+
+        self.map_pings.push(ActiveMapPing {
+            player_id,
+            team_id,
+            kind,
+            x: cx,
+            z: cz,
+            tick: now,
+        });
+        let ground_y = self.terrain.sample_height(cx, cz);
+        let fx_ev = MapPingFxEvent {
+            pos: [cx, ground_y, cz],
+            kind,
+            team: team_id,
+            player_id,
+        };
+        self.fx_map_pings.push(fx_ev);
+        self.pending_map_ping_fx.push(fx_ev);
+        if pid < MAX_PLAYERS {
+            self.last_map_ping_tick[pid] = Some(now);
+        }
+        true
     }
 
     /// Toggles or explicitly sets Hold-Fire / Ambush mode (`UNIT_FLAG_HOLD_FIRE`) on owned Infantry.
@@ -3280,6 +3436,11 @@ impl World {
             CommandType::SmokeCall => {
                 self.call_smoke(player_id, cmd.arg0, cmd.arg1);
             }
+            CommandType::MapPing => {
+                if let Some(kind) = MapPingKind::from_u8(cmd.param0 as u8) {
+                    self.push_map_ping(player_id, kind, cmd.arg0, cmd.arg1);
+                }
+            }
         }
     }
 
@@ -3358,6 +3519,13 @@ impl World {
         }
         self.tick = self.tick.wrapping_add(1);
         self.fx.clear();
+        self.fx_map_pings.clear();
+        if !self.pending_map_ping_fx.is_empty() {
+            self.fx_map_pings.append(&mut self.pending_map_ping_fx);
+        }
+        let now = self.tick;
+        self.map_pings
+            .retain(|p| now.saturating_sub(p.tick) <= MAP_PING_DURATION_TICKS);
 
         if self.demo_mode {
             self.step_demo_mode();
@@ -5459,8 +5627,7 @@ impl World {
         }
         let mut team_sizes = [0usize; MAX_TEAMS];
         for p in &self.players {
-            let base = (p.passive_income_per_sec - p.derrick_income_bonus).max(0.0);
-            if base > 0.0 {
+            if p.passive_income_per_sec > 0.0 && p.base_passive_income_per_sec > 0.0 {
                 let t = p.team_id as usize;
                 if t < MAX_TEAMS {
                     team_sizes[t] += 1;
@@ -5468,8 +5635,7 @@ impl World {
             }
         }
         for p in &mut self.players {
-            let base = (p.passive_income_per_sec - p.derrick_income_bonus).max(0.0);
-            if base <= 0.0 {
+            if p.passive_income_per_sec <= 0.0 || p.base_passive_income_per_sec <= 0.0 {
                 p.derrick_income_bonus = 0.0;
                 continue;
             }
@@ -5481,7 +5647,7 @@ impl World {
                 0.0
             };
             p.derrick_income_bonus = bonus;
-            p.passive_income_per_sec = base + bonus;
+            p.passive_income_per_sec = p.base_passive_income_per_sec + bonus;
         }
     }
 

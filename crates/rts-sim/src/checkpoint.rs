@@ -22,7 +22,7 @@ use crate::sim::{LastSeenCivState, World};
 use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitStore};
 use crate::terrain::{MapMetadata, TerrainGrid};
 use crate::types::{
-    MatchStatus, MechanicsCounters, PendingArtilleryStrike, PlayerState, SmokeCloud,
+    ActiveMapPing, MatchStatus, MechanicsCounters, PendingArtilleryStrike, PlayerState, SmokeCloud,
 };
 
 pub const CHECKPOINT_MAGIC: &[u8; 4] = b"OAST";
@@ -62,6 +62,8 @@ pub struct WorldCheckpoint {
     pub pending_artillery: Vec<PendingArtilleryStrike>,
     #[serde(default)]
     pub smoke_clouds: Vec<SmokeCloud>,
+    #[serde(default)]
+    pub map_pings: Vec<ActiveMapPing>,
 }
 
 impl World {
@@ -91,6 +93,7 @@ impl World {
             last_seen_civ: self.last_seen_civ.clone(),
             pending_artillery: self.pending_artillery.clone(),
             smoke_clouds: self.smoke_clouds.clone(),
+            map_pings: self.map_pings.clone(),
         };
 
         let raw = serde_json::to_vec(&cp)

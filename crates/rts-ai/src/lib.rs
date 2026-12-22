@@ -20,7 +20,10 @@ pub use apm::{ApmLimiter, CommandPriority, APM_WINDOW_TICKS, MAX_APM, MAX_BURST_
 pub use baseline_v0::BaselineV0Bot;
 pub use competitors::{CompetitorBot, CompetitorId};
 pub use genome::BotGenome;
-pub use observe::{BotObservation, ObservedBuilding, ObservedEconomy, ObservedScrap, ObservedUnit};
+pub use observe::{
+    BotObservation, ObservedBuilding, ObservedEconomy, ObservedMapPing, ObservedScrap,
+    ObservedUnit,
+};
 pub use planner::TechFocus;
 pub use tactics::{PendingBuild, TacticalMemory};
 
@@ -28,14 +31,42 @@ use rts_sim::abi::SimCommand;
 use rts_sim::{PlayerCommand, World};
 
 use crate::planner::{pick_exploration_target, plan_production};
-use crate::tactics::{micro_engineers, micro_helicopters, micro_infantry, micro_tanks};
+use crate::tactics::{
+    micro_engineers, micro_helicopters, micro_infantry, micro_support_abilities, micro_tanks,
+    micro_team_pings,
+};
 
-/// Bot tactical difficulty tier (controls decision cadence).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Bot tactical difficulty tier (controls decision cadence and AI base-income multiplier).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BotDifficulty {
-    Easy,
-    Normal,
-    Hard,
+    Easy = 0,
+    Normal = 1,
+    Hard = 2,
+    Brutal = 3,
+}
+
+impl BotDifficulty {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Easy,
+            1 => Self::Normal,
+            2 => Self::Hard,
+            3 => Self::Brutal,
+            _ => Self::Normal,
+        }
+    }
+
+    #[inline]
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub const fn income_multiplier(self) -> f32 {
+        rts_sim::ai_income_multiplier_for_difficulty(self.as_u8())
+    }
 }
 
 /// Tactical utility/state-machine bot controller bound to a single player slot.
@@ -68,7 +99,7 @@ impl SkirmishBot {
         let decision_interval_ticks = match difficulty {
             BotDifficulty::Easy => 30,
             BotDifficulty::Normal => 15,
-            BotDifficulty::Hard => genome.decision_interval.clamp(4, 16),
+            BotDifficulty::Hard | BotDifficulty::Brutal => genome.decision_interval.clamp(4, 16),
         };
         let focus = genome.resolve_focus(player_id);
         Self {
@@ -154,6 +185,12 @@ impl SkirmishBot {
         // 5. Helicopter raids, air-to-air intercept, mandatory manual Helipad reload
         micro_helicopters(obs, &mut self.memory, &self.genome, &mut cmds);
 
+        // 6. Off-map support abilities (Artillery, Smoke) & emergency EjectDocked
+        micro_support_abilities(obs, &mut cmds);
+
+        // 7. Throttled team map pings (Defend / Repair / Attack / Scrap)
+        micro_team_pings(obs, &mut self.memory, &mut cmds);
+
         // Enforce strict human-fair 120 APM ceiling (rolling 60s <= 120, 1s burst <= 6)
         self.apm.admit_commands(tick, cmds)
     }
@@ -179,21 +216,21 @@ impl SkirmishBot {
 /// multiplayer AI backfill (`rts-server`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum BotProfile {
-    /// Default balanced `SkirmishBot` (`champion_v3`, tuned for both 1v1 and 32p teams).
+    /// Round 6 #1 tournament champion (`neon_high` — 84% sweep, Fast Armor & Derricks).
     #[default]
-    Standard,
-    /// Round 5 #1 tournament bot (`opus_med` — Claude Opus 5.5 Medium).
-    OpusMed,
-    /// Round 5 #2 tournament bot (`sonnet_high` — Claude Sonnet 5.5 High).
-    SonnetHigh,
-    /// Round 5 #3 tournament bot (`carbon_med` — Gemini Carbon Medium).
-    CarbonMed,
-    /// Round 5 #4 tournament bot (`helium_high` — Gemini Helium High).
-    HeliumHigh,
-    /// Round 5 #5 tournament bot (`neon_high` — Gemini Neon High).
     NeonHigh,
-    /// Round 5 #6 tournament bot (`hydrogen_high` — Gemini Hydrogen High).
+    /// Round 6 #2 tournament bot (`opus_med` — High-APM Scrap & Relentless Micro).
+    OpusMed,
+    /// Round 6 #3 tournament bot (`sonnet_high` — Tactical Combined-Arms & Derricks).
+    SonnetHigh,
+    /// Round 6 #5 tournament bot (`carbon_med` — Fast Factory & Heavy Scrap Eco).
+    CarbonMed,
+    /// Round 5 #4 tournament bot (`helium_high` — High-Scrap Armor Pressure).
+    HeliumHigh,
+    /// Round 5 #6 tournament bot (`hydrogen_high` — High-Tempo Skirmisher).
     HydrogenHigh,
+    /// Balanced `SkirmishBot` (`standard` / `champion_v3`, Round 6 #6).
+    Standard,
     /// Original Iteration-0 anchor bot (`baseline_v0`, ideal beginner opponent).
     BaselineV0,
 }
@@ -203,7 +240,9 @@ struct BotCatalogEntry {
     id: &'static str,
     display_name: &'static str,
     tagline: &'static str,
+    elo: Option<u32>,
     round5_elo: Option<u32>,
+    tournament_round: &'static str,
 }
 
 #[derive(serde::Serialize)]
@@ -215,15 +254,15 @@ struct ActiveBotProfileEntry {
 }
 
 impl BotProfile {
-    /// Ordered list of all defined AI profiles (Standard, R5 #1..#6, Baseline v0).
+    /// Ordered list of all defined AI profiles (ranked by Official Round 6 / Round 5 standings).
     pub const ALL: &'static [BotProfile] = &[
-        Self::Standard,
+        Self::NeonHigh,
         Self::OpusMed,
         Self::SonnetHigh,
         Self::CarbonMed,
         Self::HeliumHigh,
-        Self::NeonHigh,
         Self::HydrogenHigh,
+        Self::Standard,
         Self::BaselineV0,
     ];
 
@@ -258,7 +297,8 @@ impl BotProfile {
     /// Parses a profile ID (case-insensitive, trimmed, supporting common short aliases).
     pub fn from_id(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "standard" | "default" | "champ_v3" | "champion_v3" | "current" => Some(Self::Standard),
+            "default" => Some(Self::default()),
+            "standard" | "champ_v3" | "champion_v3" | "current" => Some(Self::Standard),
             "opus_med" | "opus" => Some(Self::OpusMed),
             "sonnet_high" | "sonnet" => Some(Self::SonnetHigh),
             "carbon_med" | "carbon" => Some(Self::CarbonMed),
@@ -284,32 +324,48 @@ impl BotProfile {
         }
     }
 
-    /// Concise style/rank tag grounded in Official Round 5 tournament standings.
+    /// Concise style/rank tag grounded in Official Round 6 / Round 5 tournament standings.
     pub fn tagline(&self) -> &'static str {
         match self {
-            Self::Standard => "R5 #7 · Balanced Combined-Arms",
-            Self::OpusMed => "R5 #1 · Relentless Rush & Micro",
-            Self::SonnetHigh => "R5 #2 · Macro & Scrap King",
-            Self::CarbonMed => "R5 #3 · Fast Factory & Efficiency",
+            Self::NeonHigh => "R6 #1 · 84% Sweep · Fast Armor & Derricks",
+            Self::OpusMed => "R6 #2 · High-APM Scrap & Relentless Micro",
+            Self::SonnetHigh => "R6 #3 · Tactical Combined-Arms & Derricks",
+            Self::CarbonMed => "R6 #5 · Fast Factory & Heavy Scrap Eco",
             Self::HeliumHigh => "R5 #4 · High-Scrap Armor Pressure",
-            Self::NeonHigh => "R5 #5 · Fast Armor Timing",
             Self::HydrogenHigh => "R5 #6 · High-Tempo Skirmisher",
-            Self::BaselineV0 => "R5 #8 · Beginner Anchor AI",
+            Self::Standard => "R6 #6 · Balanced Combined-Arms",
+            Self::BaselineV0 => "Beginner Anchor AI",
         }
     }
 
-    /// Official Round 5 1v1 tournament Elo (anchored at `baseline_v0 = 1000`).
-    pub fn round5_elo(&self) -> Option<u32> {
+    /// Latest official tournament Elo (Round 6 where ranked, else Round 5 / Anchor).
+    pub fn elo(&self) -> Option<u32> {
         match self {
-            Self::Standard => Some(1340),
-            Self::OpusMed => Some(1905),
-            Self::SonnetHigh => Some(1876),
-            Self::CarbonMed => Some(1848),
+            Self::NeonHigh => Some(2159),
+            Self::OpusMed => Some(1961),
+            Self::SonnetHigh => Some(1953),
+            Self::CarbonMed => Some(1845),
             Self::HeliumHigh => Some(1827),
-            Self::NeonHigh => Some(1671),
             Self::HydrogenHigh => Some(1457),
+            Self::Standard => Some(1456),
             Self::BaselineV0 => Some(1000),
         }
+    }
+
+    /// Tournament round tag for the displayed rating (`"R6"`, `"R5"`, or `"Anchor"`).
+    pub fn tournament_round(&self) -> &'static str {
+        match self {
+            Self::NeonHigh | Self::OpusMed | Self::SonnetHigh | Self::CarbonMed | Self::Standard => {
+                "R6"
+            }
+            Self::HeliumHigh | Self::HydrogenHigh => "R5",
+            Self::BaselineV0 => "Anchor",
+        }
+    }
+
+    /// Backwards-compatible Elo accessor returning the latest official rating.
+    pub fn round5_elo(&self) -> Option<u32> {
+        self.elo()
     }
 
     /// Maps competitor profiles to their underlying [`CompetitorId`].
@@ -341,7 +397,9 @@ impl BotProfile {
                 id: p.id(),
                 display_name: p.display_name(),
                 tagline: p.tagline(),
+                elo: p.elo(),
                 round5_elo: p.round5_elo(),
+                tournament_round: p.tournament_round(),
             })
             .collect();
         serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_string())
@@ -1020,16 +1078,35 @@ mod tests {
         }
         assert_eq!(BotProfile::from_id("unknown_bot"), None);
 
+        assert_eq!(BotProfile::default(), BotProfile::NeonHigh);
+        assert_eq!(BotProfile::from_id("default"), Some(BotProfile::NeonHigh));
         let raw = BotProfile::catalog_json();
         let parsed: serde_json::Value =
             serde_json::from_str(&raw).expect("catalog_json must be valid JSON");
         let arr = parsed.as_array().expect("catalog_json must be a JSON array");
         assert_eq!(arr.len(), 8);
-        assert_eq!(arr[0]["id"], "standard");
+        assert_eq!(arr[0]["id"], "neon_high");
+        assert_eq!(arr[0]["elo"], 2159);
+        assert_eq!(arr[0]["round5_elo"], 2159);
+        assert_eq!(arr[0]["tournament_round"], "R6");
         assert_eq!(arr[1]["id"], "opus_med");
-        assert_eq!(arr[1]["round5_elo"], 1905);
+        assert_eq!(arr[1]["elo"], 1961);
+        assert_eq!(arr[2]["id"], "sonnet_high");
+        assert_eq!(arr[2]["elo"], 1953);
+        assert_eq!(arr[3]["id"], "carbon_med");
+        assert_eq!(arr[3]["elo"], 1845);
+        assert_eq!(arr[4]["id"], "helium_high");
+        assert_eq!(arr[4]["elo"], 1827);
+        assert_eq!(arr[4]["tournament_round"], "R5");
+        assert_eq!(arr[5]["id"], "hydrogen_high");
+        assert_eq!(arr[5]["elo"], 1457);
+        assert_eq!(arr[6]["id"], "standard");
+        assert_eq!(arr[6]["elo"], 1456);
+        assert_eq!(arr[6]["tournament_round"], "R6");
         assert_eq!(arr[7]["id"], "baseline_v0");
+        assert_eq!(arr[7]["elo"], 1000);
         assert_eq!(arr[7]["round5_elo"], 1000);
+        assert_eq!(arr[7]["tournament_round"], "Anchor");
     }
 
     #[test]
@@ -1365,5 +1442,261 @@ mod tests {
                 "{label} ({dim}x{dim}): expected >= 6/8 bot profiles to start production buildings within 320 ticks, got {players_with_production}/8"
             );
         }
+    }
+
+    #[test]
+    fn bot_observation_isolates_team_pings_filters_smoke_and_tracks_docked_units() {
+        use rts_sim::types::{MapPingKind, SmokeCloud, UNIT_FLAG_DOCKED};
+
+        let mut world = World::new_match(MatchConfig::symmetric(4242, 4, 2));
+        // Team 0 = players 0 & 2; Team 1 = players 1 & 3
+        assert!(world.push_map_ping(0, MapPingKind::Attack, 90.0, 95.0));
+        assert!(world.push_map_ping(1, MapPingKind::Defend, 160.0, 165.0));
+        assert!(world.push_map_ping(2, MapPingKind::Scrap, 70.0, 80.0));
+
+        // Add one smoke cloud near player 0 (visible) and one in unexplored fog far away
+        let p0x = world.units.pos_x[0];
+        let p0z = world.units.pos_z[0];
+        world.smoke_clouds.push(SmokeCloud {
+            x: p0x + 2.0,
+            z: p0z,
+            radius: 7.0,
+            remaining_sec: 20.0,
+            max_duration_sec: 25.0,
+        });
+        let far_x = if p0x > 128.0 { 12.0 } else { 244.0 };
+        let far_z = if p0z > 128.0 { 12.0 } else { 244.0 };
+        world.smoke_clouds.push(SmokeCloud {
+            x: far_x,
+            z: far_z,
+            radius: 7.0,
+            remaining_sec: 20.0,
+            max_duration_sec: 25.0,
+        });
+
+        // Mark an own Tank as docked and an enemy Tank as docked
+        let my_tank = world.spawn_match_unit(UnitKind::Tank, 0, 0, p0x + 3.0, p0z, 0.0);
+        let enemy_tank = world.spawn_match_unit(UnitKind::Tank, 1, 1, p0x + 5.0, p0z, 0.0);
+        let my_ti = world.units.index_of(my_tank).unwrap();
+        let enemy_ti = world.units.index_of(enemy_tank).unwrap();
+        world.units.flags[my_ti] |= UNIT_FLAG_DOCKED;
+        world.units.flags[enemy_ti] |= UNIT_FLAG_DOCKED;
+        world.players[0].artillery_cooldown_sec = 12.5;
+        world.players[0].smoke_cooldown_sec = 7.25;
+        world.refresh_spatial_and_fow();
+
+        let obs0 = BotObservation::from_world(&world, 0, 0);
+        assert_eq!(obs0.team_pings.len(), 2, "Team 0 must see only Team 0's 2 pings");
+        assert!(obs0.team_pings.iter().all(|p| p.player_id == 0 || p.player_id == 2));
+        assert!(
+            !obs0.team_pings.iter().any(|p| p.player_id == 1),
+            "BotObservation must NEVER leak enemy Team 1 pings"
+        );
+        assert_eq!(obs0.smoke_clouds.len(), 1, "Unexplored smoke cloud must be FoW-filtered");
+        assert!((obs0.economy.artillery_cooldown_sec - 12.5).abs() < 1e-4);
+        assert!((obs0.economy.smoke_cooldown_sec - 7.25).abs() < 1e-4);
+        assert!((obs0.economy.passive_income_per_sec - 10.0).abs() < 1e-4);
+        assert!(
+            obs0.my_units.iter().any(|u| u.id == my_tank && u.is_docked()),
+            "Own docked Tank must remain observable in my_units with is_docked() == true"
+        );
+        assert!(
+            !obs0.enemy_units.iter().any(|u| u.id == enemy_tank),
+            "Enemy docked Tank must NEVER be leaked to enemy BotObservation"
+        );
+    }
+
+    #[test]
+    fn skirmish_bot_exercises_artillery_smoke_docking_eject_hold_fire_and_team_pings() {
+        use rts_sim::types::{MapPingKind, TerrainCell, UNIT_FLAG_STEALTH};
+
+        // Helper for a clean open arena with known FoW
+        let make_arena = |seed: u64| -> World {
+            let mut w = World::new_match(MatchConfig::symmetric(seed, 4, 2));
+            for z in 70..190u32 {
+                for x in 70..190u32 {
+                    let idx = w.terrain.index(x, z);
+                    w.terrain.cells[idx] = TerrainCell::Open as u8;
+                    if !w.terrain.river_sdf.is_empty() {
+                        w.terrain.river_sdf[idx] = 10.0;
+                    }
+                    w.terrain.building_occ[idx] = 0;
+                }
+            }
+            w.buildings.flags.fill(0);
+            w.units.flags.fill(0);
+            w
+        };
+
+        // 1. ArtilleryCall on clustered visible enemy buildings (FF-safe)
+        let mut w_arty = make_arena(5001);
+        w_arty.players[0].credits = 2000.0;
+        // Friendly spotter at (108, 128): distances 18 & 23 tiles -> both > 15t FF buffer and < 27t Inf vision!
+        w_arty.spawn_match_unit(UnitKind::Infantry, 0, 0, 108.0, 128.0, 0.0);
+        w_arty.spawn_match_building(BuildingKind::Barracks, 1, 1, 126.0, 128.0, 1.0);
+        w_arty.spawn_match_building(BuildingKind::Factory, 1, 1, 131.0, 128.0, 1.0);
+        w_arty.refresh_spatial_and_fow();
+        let mut bot = SkirmishBot::new(0, 0, BotDifficulty::Hard);
+        let cmds = bot.think_player_commands(&w_arty);
+        assert!(
+            cmds.iter().any(|c| matches!(c, PlayerCommand::ArtilleryCall { .. })),
+            "SkirmishBot must call Artillery on FF-safe clustered visible enemy buildings: {cmds:?}"
+        );
+
+        // 2. SmokeCall to screen an endangered damaged Tank under enemy Tank fire
+        let mut w_smoke = make_arena(5002);
+        w_smoke.players[0].credits = 900.0;
+        let dmg_tank = w_smoke.spawn_match_unit(UnitKind::Tank, 0, 0, 110.0, 128.0, 0.0);
+        let dti = w_smoke.units.index_of(dmg_tank).unwrap();
+        w_smoke.units.hp[dti] = 200.0;
+        w_smoke.spawn_match_unit(UnitKind::Tank, 1, 1, 132.0, 128.0, std::f32::consts::PI);
+        w_smoke.refresh_spatial_and_fow();
+        let mut bot_s = SkirmishBot::new(0, 0, BotDifficulty::Hard);
+        let cmds_s = bot_s.think_player_commands(&w_smoke);
+        assert!(
+            cmds_s.iter().any(|c| matches!(c, PlayerCommand::SmokeCall { .. })),
+            "SkirmishBot must drop Smoke to screen an endangered damaged Tank: {cmds_s:?}"
+        );
+
+        // 3. HoldFire ON for healthy stealthed forest ambush Infantry at 18 tiles, OFF at 8 tiles
+        let mut w_hf = make_arena(5003);
+        let fidx = w_hf.terrain.index(110, 128);
+        w_hf.terrain.cells[fidx] = TerrainCell::Forest as u8;
+        let ambusher = w_hf.spawn_match_unit(UnitKind::Infantry, 0, 0, 110.5, 128.5, 0.0);
+        let ai = w_hf.units.index_of(ambusher).unwrap();
+        w_hf.units.flags[ai] |= UNIT_FLAG_STEALTH;
+        let etank = w_hf.spawn_match_unit(UnitKind::Tank, 1, 1, 128.5, 128.5, std::f32::consts::PI);
+        w_hf.refresh_spatial_and_fow();
+        let mut bot_hf = SkirmishBot::new(0, 0, BotDifficulty::Hard);
+        let cmds_hf = bot_hf.think_player_commands(&w_hf);
+        assert!(
+            cmds_hf.iter().any(|c| matches!(
+                c,
+                PlayerCommand::HoldFire { unit_ids, enable: Some(true), .. } if unit_ids.contains(&ambusher)
+            )),
+            "SkirmishBot must enable HoldFire for stealthed forest ambush Infantry: {cmds_hf:?}"
+        );
+        for c in cmds_hf {
+            w_hf.apply_player_command(c);
+        }
+        // Move enemy Tank into close ambush range (8 tiles) -> HoldFire turns OFF!
+        let eti = w_hf.units.index_of(etank).unwrap();
+        w_hf.units.pos_x[eti] = 118.5;
+        w_hf.tick += 20;
+        w_hf.refresh_spatial_and_fow();
+        let cmds_hf2 = bot_hf.think_player_commands(&w_hf);
+        assert!(
+            cmds_hf2.iter().any(|c| matches!(
+                c,
+                PlayerCommand::HoldFire { unit_ids, enable: Some(false), .. } if unit_ids.contains(&ambusher)
+            )),
+            "SkirmishBot must release HoldFire once enemy closes into ambush range: {cmds_hf2:?}"
+        );
+
+        // 4. RepairAtBuilding for injured Tank at free Factory + EjectDocked when Factory < 25% HP
+        let mut w_dock = make_arena(5004);
+        w_dock.players[0].credits = 200.0;
+        let fac_id = w_dock.spawn_match_building(BuildingKind::Factory, 0, 0, 100.0, 128.0, 1.0);
+        let inj_tank = w_dock.spawn_match_unit(UnitKind::Tank, 0, 0, 118.0, 128.0, 0.0);
+        let iti = w_dock.units.index_of(inj_tank).unwrap();
+        w_dock.units.hp[iti] = 240.0;
+        w_dock.refresh_spatial_and_fow();
+        let mut bot_d = SkirmishBot::new(0, 0, BotDifficulty::Hard);
+        let cmds_d = bot_d.think_player_commands(&w_dock);
+        assert!(
+            cmds_d.iter().any(|c| matches!(
+                c,
+                PlayerCommand::RepairAtBuilding { unit_ids, building_id, .. }
+                    if unit_ids.contains(&inj_tank) && *building_id == fac_id
+            )),
+            "SkirmishBot must dock injured Tank at free Factory via RepairAtBuilding: {cmds_d:?}"
+        );
+        // Simulate critically damaged servicing Factory (< 25% HP) -> emergency EjectDocked!
+        let fbi = w_dock.buildings.index_of(fac_id).unwrap();
+        w_dock.buildings.hp[fbi] = 500.0;
+        w_dock.buildings.flags[fbi] |= rts_sim::BLDG_FLAG_REPAIRING_UNIT;
+        w_dock.tick += 20;
+        let cmds_ej = bot_d.think_player_commands(&w_dock);
+        assert!(
+            cmds_ej.iter().any(|c| matches!(
+                c,
+                PlayerCommand::EjectDocked { building_id, .. } if *building_id == fac_id
+            )),
+            "SkirmishBot must emit EjectDocked when servicing Factory HP < 25%: {cmds_ej:?}"
+        );
+
+        // 4b. RepairUnit: idle Engineer field-repairs nearby damaged Tank (< 48% HP)
+        let mut w_rep = make_arena(5007);
+        w_rep.players[0].credits = 200.0;
+        w_rep.tick = 100;
+        w_rep.spawn_match_building(BuildingKind::Barracks, 0, 0, 100.0, 128.0, 1.0);
+        let eng_r = w_rep.spawn_match_unit(UnitKind::Engineer, 0, 0, 108.0, 128.0, 0.0);
+        let tank_r = w_rep.spawn_match_unit(UnitKind::Tank, 0, 0, 114.0, 128.0, 0.0);
+        let tri = w_rep.units.index_of(tank_r).unwrap();
+        w_rep.units.hp[tri] = 180.0; // < 48% of 550
+        w_rep.refresh_spatial_and_fow();
+        let mut bot_r = SkirmishBot::new(0, 0, BotDifficulty::Hard);
+        let cmds_r = bot_r.think_player_commands(&w_rep);
+        assert!(
+            cmds_r.iter().any(|c| matches!(
+                c,
+                PlayerCommand::RepairUnit { engineer_ids, unit_id, .. }
+                    if engineer_ids.contains(&eng_r) && *unit_id == tank_r
+            )),
+            "SkirmishBot must dispatch idle Engineer to field-repair damaged Tank via RepairUnit: {cmds_r:?}"
+        );
+
+        // 5. Bot creates Defend ping when base is attacked & observes teammate Attack ping!
+        let mut w_ping = make_arena(5005);
+        w_ping.players[0].credits = 100.0;
+        w_ping.spawn_match_building(BuildingKind::Barracks, 0, 0, 100.0, 128.0, 1.0);
+        // Distance 15.0 < 18.0 Barracks vision so the enemy Tank is live-visible!
+        w_ping.spawn_match_unit(UnitKind::Tank, 1, 1, 115.0, 128.0, std::f32::consts::PI);
+        w_ping.refresh_spatial_and_fow();
+        let mut bot_p = SkirmishBot::new(0, 0, BotDifficulty::Hard);
+        let cmds_p = bot_p.think_player_commands(&w_ping);
+        assert!(
+            cmds_p.iter().any(|c| matches!(
+                c,
+                PlayerCommand::MapPing { kind: MapPingKind::Defend, .. }
+            )),
+            "SkirmishBot must emit Defend MapPing when base is threatened: {cmds_p:?}"
+        );
+
+        // Observe teammate (Player 2, Team 0) Attack ping -> bot's idle attack squad moves toward ping!
+        let mut w_obs_ping = make_arena(5006);
+        w_obs_ping.players[0].credits = 100.0;
+        w_obs_ping.spawn_match_building(BuildingKind::Barracks, 0, 0, 100.0, 128.0, 1.0);
+        for k in 0..4 {
+            w_obs_ping.spawn_match_unit(UnitKind::Tank, 0, 0, 106.0 + k as f32 * 3.0, 128.0, 0.0);
+        }
+        w_obs_ping.tick = 100;
+        assert!(w_obs_ping.push_map_ping(2, MapPingKind::Attack, 165.0, 165.0));
+        w_obs_ping.refresh_spatial_and_fow();
+        let mut bot_op = SkirmishBot::new(0, 0, BotDifficulty::Hard);
+        let cmds_op = bot_op.think_player_commands(&w_obs_ping);
+        assert!(
+            cmds_op.iter().any(|c| match c {
+                PlayerCommand::Move { x, z, .. } => (*x - 165.0).abs() < 12.0 && (*z - 165.0).abs() < 12.0,
+                PlayerCommand::FormationMove { center_x, center_z, .. } => {
+                    (*center_x - 165.0).abs() < 12.0 && (*center_z - 165.0).abs() < 12.0
+                }
+                _ => false,
+            }),
+            "SkirmishBot must rally attackers toward teammate's Attack ping (165, 165): {cmds_op:?}"
+        );
+    }
+
+    #[test]
+    fn bot_difficulty_brutal_tier_helpers_match_canonical_multipliers() {
+        assert_eq!(BotDifficulty::from_u8(0), BotDifficulty::Easy);
+        assert_eq!(BotDifficulty::from_u8(1), BotDifficulty::Normal);
+        assert_eq!(BotDifficulty::from_u8(2), BotDifficulty::Hard);
+        assert_eq!(BotDifficulty::from_u8(3), BotDifficulty::Brutal);
+        assert_eq!(BotDifficulty::from_u8(99), BotDifficulty::Normal);
+        assert!((BotDifficulty::Easy.income_multiplier() - 0.70).abs() < 1e-5);
+        assert!((BotDifficulty::Normal.income_multiplier() - 1.00).abs() < 1e-5);
+        assert!((BotDifficulty::Hard.income_multiplier() - 1.30).abs() < 1e-5);
+        assert!((BotDifficulty::Brutal.income_multiplier() - 1.60).abs() < 1e-5);
     }
 }

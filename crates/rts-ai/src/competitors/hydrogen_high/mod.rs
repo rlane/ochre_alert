@@ -41,7 +41,7 @@ impl Competitor {
         let decision_interval_ticks = match difficulty {
             BotDifficulty::Easy => 30,
             BotDifficulty::Normal => 15,
-            BotDifficulty::Hard => genome.decision_interval.clamp(4, 16),
+            BotDifficulty::Hard | BotDifficulty::Brutal => genome.decision_interval.clamp(4, 16),
         };
         Self {
             player_id,

@@ -37,6 +37,7 @@ import {
   getBuildingFootprint,
   type SimBridge,
 } from '../bridge/simBridge';
+import { pingCodeToKind } from '../net/netProtocol';
 import { StrategicIsoCamera } from './camera';
 import { FowGhostTracker, computeGhostOpacity } from './fowGhosts';
 import { FowOverlay } from './fowOverlay';
@@ -2959,6 +2960,14 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
             ) {
               this.onTacticalAlert?.(ox, oz, alertKind);
             }
+          } else if (fxKind === FxEventKind.MapPing) {
+            const pingCode = (meta >>> 8) & 0xff;
+            const playerId = (meta >>> 24) & 0xff;
+            if (playerId !== this.sim.localPlayerId) {
+              this.vfx.addPing(ox, oz, pingCodeToKind(pingCode));
+              this.sfx?.playUi('ping');
+              this.onTacticalAlert?.(ox, oz, FxEventKind.MapPing);
+            }
           }
         }
       }
@@ -3259,7 +3268,12 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       artilleryTarget,
       iconBlend,
       (tx, tz, isSmoke) => {
-        this.sfx?.playWorld(isSmoke ? 'smokeThump' : 'artilleryThump', tx, tz, 1.15);
+        this.sfx?.playWorld(
+          isSmoke ? 'smokeThump' : 'artilleryThump',
+          tx,
+          tz,
+          isSmoke ? 1.25 : 1.45
+        );
       }
     );
 
