@@ -3,15 +3,18 @@
 #
 # Key optimizations:
 #   1. Auto-enables ONLY the Cargo feature(s) needed (`bot_<bot_id>`, any opponent competitor
-#      referenced in args, and `hof_anchors` only if `hof:r5_opus` is referenced).
+#      referenced in args, and `hof_anchors` for `check`/`check2v2` or when `hof:prev1` /
+#      `hof:prev2` is referenced).
 #   2. Serializes builds and `rts-arena` runs through a global compute queue lock so a
 #      single `rts-arena` or `cargo build` uses ALL available CPU cores (e.g. 4 cores)
 #      without oversubscription, keeping evals fast (~8-20s) and avoiding KV-cache expiry.
 #   3. Touches active competitor sources and snapshots a private binary `/tmp/rts-arena-<bot_id>`
 #      to prevent cross-worktree shared `CARGO_TARGET_DIR` collisions.
 #   4. Provides `trace` (1-game chronological event/snapshot debugger; FREE, does not consume
-#      eval budget) and `check` (fast 1-command 1v1 regression gate vs `current` + league #1/#2) and
-#      `check2v2` (same gate in `--mode 2v2`; 100 APM hard cap applies to every bot).
+#      eval budget), `check` (fast 1-command 1v1 regression gate vs `hof:prev1` + league #1/#2) and
+#      `check2v2` (same gate in `--mode 2v2`). The 80 APM hard cap applies to every bot.
+#      `hof:prev1` = most recent league winner (Elo anchor, 1900.0); `hof:prev2` = the winner
+#      before it. The old `current` (`champion_v3`) benchmark is retired.
 #   5. Optional per-round eval budget counter when `ARENA_ROUND=<N>` is exported
 #      (defaults to `ARENA_MAX_EVALS=8` from `ai_arena/current_leaders.env`).
 #
@@ -21,7 +24,7 @@
 #   scripts/arena-worker.sh <bot_id> trace [rts-arena trace args...]
 #   scripts/arena-worker.sh <bot_id> check [--suite check|mini]      (1v1, 1 eval unit)
 #   scripts/arena-worker.sh <bot_id> check2v2 [--suite check|mini]   (2v2, 1 eval unit)
-#   (test audits strict FoW + 100 APM: <= 100 cmds/60s, <= 6/1s)
+#   (test audits strict FoW + 80 APM: <= 80 cmds/60s, <= 6/1s)
 #   scripts/arena-worker.sh <bot_id> eval [rts-arena eval args...]
 #   scripts/arena-worker.sh <bot_id> league [rts-arena league args...]
 #   scripts/arena-worker.sh <bot_id> tune [rts-arena tune args...]
@@ -29,6 +32,7 @@
 # Examples:
 #   scripts/arena-worker.sh opus_med trace --a bot:opus_med --b bot:sonnet_high --seed 101 --interval 60
 #   scripts/arena-worker.sh carbon_med check
+#   scripts/arena-worker.sh carbon_med eval --a bot:carbon_med --b hof:prev2 --mode 2v2 --suite check
 #   scripts/arena-worker.sh opus_med eval --a bot:opus_med --b bot:carbon_med --mode 1v1 --suite mini
 
 set -euo pipefail
@@ -94,13 +98,14 @@ scan_token_for_features() {
       NEEDED_BOTS["$known"]=1
     fi
   done
-  if [[ "$tok" == *"hof:"* || "$tok" == *"hof_r5_opus"* || "$tok" == *"--include_hof"* ]]; then
+  if [[ "$tok" == *"hof:"* || "$tok" == *"hof_prev"* || "$tok" == *"hof_r"* ]]; then
     NEED_HOF=1
   fi
 }
 
 if [ "$ACTION" = "check" ] || [ "$ACTION" = "check2v2" ]; then
   scan_token_for_features "$CHECK_RIVAL"
+  NEED_HOF=1
 fi
 
 EXTRA_ARGS=()
@@ -213,8 +218,8 @@ case "$ACTION" in
     (
       flock -x 9
       build_private_bin_locked
-      echo "=== [CHECK 1/2] bot:${BOT_ID} vs current (suite=${CHECK_SUITE}) ==="
-      "$PRIVATE_BIN" eval --a "bot:${BOT_ID}" --b current --mode 1v1 --suite "$CHECK_SUITE" "${EXTRA_ARGS[@]}"
+      echo "=== [CHECK 1/2] bot:${BOT_ID} vs hof:prev1 (suite=${CHECK_SUITE}) ==="
+      "$PRIVATE_BIN" eval --a "bot:${BOT_ID}" --b hof:prev1 --mode 1v1 --suite "$CHECK_SUITE" "${EXTRA_ARGS[@]}"
       echo ""
       echo "=== [CHECK 2/2] bot:${BOT_ID} vs ${CHECK_RIVAL} (suite=${CHECK_SUITE}) ==="
       "$PRIVATE_BIN" eval --a "bot:${BOT_ID}" --b "$CHECK_RIVAL" --mode 1v1 --suite "$CHECK_SUITE" "${EXTRA_ARGS[@]}"
@@ -225,8 +230,8 @@ case "$ACTION" in
     (
       flock -x 9
       build_private_bin_locked
-      echo "=== [CHECK2V2 1/2] bot:${BOT_ID} vs current (2v2, suite=${CHECK_SUITE}) ==="
-      "$PRIVATE_BIN" eval --a "bot:${BOT_ID}" --b current --mode 2v2 --suite "$CHECK_SUITE" "${EXTRA_ARGS[@]}"
+      echo "=== [CHECK2V2 1/2] bot:${BOT_ID} vs hof:prev1 (2v2, suite=${CHECK_SUITE}) ==="
+      "$PRIVATE_BIN" eval --a "bot:${BOT_ID}" --b hof:prev1 --mode 2v2 --suite "$CHECK_SUITE" "${EXTRA_ARGS[@]}"
       echo ""
       echo "=== [CHECK2V2 2/2] bot:${BOT_ID} vs ${CHECK_RIVAL} (2v2, suite=${CHECK_SUITE}) ==="
       "$PRIVATE_BIN" eval --a "bot:${BOT_ID}" --b "$CHECK_RIVAL" --mode 2v2 --suite "$CHECK_SUITE" "${EXTRA_ARGS[@]}"

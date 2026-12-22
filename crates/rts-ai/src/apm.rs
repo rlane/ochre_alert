@@ -1,7 +1,7 @@
-//! Strict 100 APM (Actions Per Minute) rate limiter & priority budgeter for `rts-ai`.
+//! Strict 80 APM (Actions Per Minute) rate limiter & priority budgeter for `rts-ai`.
 //!
 //! Enforces human-fair command cadence:
-//! - Strictly at most `max_apm` (default `100`) [`PlayerCommand`]s in ANY sliding
+//! - Strictly at most `max_apm` (default `80`) [`PlayerCommand`]s in ANY sliding
 //!   60-second (`1200`-tick at 20 Hz) window.
 //! - Strictly at most `max_burst_per_sec` (default `6`) commands in any sliding
 //!   1-second (`20`-tick) window, preventing burst-dumping an entire minute's
@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use rts_sim::PlayerCommand;
 
 /// Hard default APM ceiling mandated for all fair self-play & skirmish bots.
-pub const MAX_APM: u32 = 100;
+pub const MAX_APM: u32 = 80;
 
 /// Simulation ticks in 1 minute (`60 s * 20 Hz = 1200` ticks).
 pub const APM_WINDOW_TICKS: u32 = 1200;

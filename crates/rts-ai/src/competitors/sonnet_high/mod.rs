@@ -10,7 +10,7 @@
 //! Fair-play rules:
 //! - Only edit files inside `crates/rts-ai/src/competitors/sonnet_high/`.
 //! - Strictly FoW-only (`BotObservation` + static terrain; NEVER `terrain.building_occ`/`fow`).
-//! - Hard 100 APM ceiling (`<= 100` commands per 60s rolling window, `<= 6` per 1s burst).
+//! - Hard 80 APM ceiling (`<= 80` commands per 60s rolling window, `<= 6` per 1s burst).
 
 mod army;
 mod economy;

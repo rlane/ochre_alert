@@ -1,7 +1,7 @@
 # Ochre Alert RTS AI — Self-Play Hill-Climbing Log
 
 Continuous self-play hill-climbing log for `rts-ai`, enforcing:
-- **Hard 120 APM Ceiling:** Rolling 60-second window `<= 120` commands AND 1-second burst `<= 6` commands (enforced both inside `SkirmishBot` via `ApmLimiter` AND independently audited/enforced in `rts-arena`).
+- **Hard 80 APM Ceiling (Round 10+; 100 in Round 9, 120 before):** Rolling 60-second window `<= 80` commands AND 1-second burst `<= 6` commands (enforced both inside `SkirmishBot` via `ApmLimiter` AND independently audited/enforced in `rts-arena`).
 - **Zero Cheating / Strict Fog of War:** Bots read strictly `BotObservation` (own/allied entities, FoW-visible enemies/scrap, masked enemy civilian garrisons, and static terrain cells only — never `terrain.building_occ` or `terrain.fow`), verified by `bot_zero_cheating_hidden_state_mutation_invariance`.
 - **Fair Mirrored Evaluation:** Every seed/biome/map-size is played twice (swapped sides) across 4 biomes (`TemperateTown`, `DesertIndustrial`, `SnowyAlpine`, `UrbanRiver`) and 3 map scales (`192x192`, `256x256`, `320x320`), plus strictly disjoint held-out validation seeds (`Val` suite `9001..9023`) and `2v2` team checks.
 

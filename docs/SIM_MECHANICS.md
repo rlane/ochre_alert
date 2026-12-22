@@ -52,7 +52,7 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). They come from `crate
 - **Tank Ready Rack:** Holds **`4` shells** at `2.4s` reload. Once empty, reload slows to `80%` speed (**`3.0s`**). Refills 1 shell per **`3.5s`** of idle non-firing time.
 - **Tank Shells vs Fortified Infantry:** an extra **`0.28×`** on top of `FORTIFY_DAMAGE_MULT` (`0.34 × 0.28 ≈ 0.095×` raw damage).
 - **Suppression:** Nearby shots/impacts within `5.5` tiles build suppression (`0.10` bullet, `0.24` rocket, `0.32` tank shell; `UNIT_FLAG_SUPPRESSED` at `>= 0.45`; decays in `4.5s` after `0.5s` hold). Full suppression applies `-20%` Inf/Eng speed, `+30%` spread, and `+25%` Tank reload cooldown.
-- **Fortify:** `0.34×` dmg, crush-immune, instant Bazookas, tighter aim (`0.72×` rifle spread, `0.75×` bazooka), `3.5s` dig-in / `2.0s` pack-up (cannot shoot while doing either).
+- **Fortify:** `0.34×` dmg, crush-immune, instant Bazookas, tighter aim (`0.72×` rifle spread, `0.75×` bazooka), `3.5s` dig-in / `2.0s` pack-up (cannot shoot while doing either). `Move`, `FormationMove`, `AttackMove` and `Garrison` orders pack up automatically, including mid dig-in or queued behind `Fortify`, so a separate unfortify order is wasted.
 - **Forest and garrison cover:** `0.60×` dmg (combined with Fortify, floored at **`0.28×`**) and stealth (`3.2`t detect / `2.5s` fire reveal). Forest blocks Tanks.
 - **Infantry Passive Healing:** After **`10.0s`** out of combat, Infantry regenerate **`1.0 HP/s`** up to **`65%` max HP**, on the ground and garrisoned.
 - **Full Friendly Fire & Splash:** Non-direct AoE splash deals `0.75×` damage. Units hold fire if an ally is in the firing corridor (`UNIT_FLAG_LOF_BLOCKED`).
@@ -69,6 +69,7 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). They come from `crate
 
 - **Placement rules (enforced by the sim):**
   - Every footprint tile must be **`TerrainCell::Open`** (so no roads or bridges) with `river_sdf >= 0.75`.
+  - A `5×5` Factory covers exactly `5×5` tiles only when centered on a half tile (`x.5`); at a whole number it covers `6×6`. The `4×4` Barracks and Helipad are the reverse.
   - **`4`-tile Chebyshev clearance from `TerrainCell::Forest`** around the entire footprint.
   - **`6`-tile edge-to-edge Chebyshev keep-out** between same-team production buildings (`Barracks`, `Factory`, `Helipad`).
   - Bots can use `crate::planner::is_valid_build_site_with_spacing`.
@@ -77,7 +78,7 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). They come from `crate
 - **Repair cost:** a full HP bar costs **`18%`** of the building/unit cost; with `< 50` credits, repair continues at **`50%` speed for free**.
 - **Garrisoned civilian repair:** Engineers can repair friendly-garrisoned Civilian buildings up to **`2/3` max HP**. Auto-repair prioritizes Production -> Garrisoned Civilian -> Damaged Tank.
 - **Tank field repair:** **`28 HP/s`** up to **`50%` max HP**, also done automatically by Engineers with `auto_repair = true` (`EngineerAutoMode`).
-- **Docked repair:** Factory `70 HP/s`, Helipad `50 HP/s`, both to `100%` HP; rocket reload takes `4.0s`.
+- **Docked repair:** Factory `70 HP/s`, Helipad `50 HP/s`, both to `100%` HP, then the unit leaves for the rally point; rocket reload takes `4.0s`.
 
 ## 5. `PlayerCommand`, `BotObservation` & Full Player-Ability Parity
 - **Available `PlayerCommand` variants (100% human/AI parity — all 23 commands):**
@@ -91,8 +92,8 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). They come from `crate
 - **Full `BotObservation` Fields & Helpers (`crates/rts-ai/src/observe.rs`):**
   - `economy`: `credits`, `unit_count`, `unit_cap`, `engineer_respawn_timer`, `artillery_cooldown_sec`, `smoke_cooldown_sec`, `passive_income_per_sec`.
   - `ObservedUnit`: `is_fortified()`, `is_fortifying()`, `is_garrisoned()`, `is_moving()`, `is_working()`, `is_shooting()`, `is_low_ammo()`, `is_hold_fire()`, `is_lof_blocked()`, `is_docked()`, `is_suppressed()` (own docked units remain observable in `my_units` with `is_docked() == true`; enemy docked units are never leaked).
-  - `ObservedBuilding`: `is_complete()`, `is_reloading_heli()`, `is_damaged()`, `is_capturing()`, `is_repairing_unit()`.
+  - `ObservedBuilding`: `is_complete()`, `is_reloading_heli()`, `is_damaged()`, `is_capturing()`, `is_repairing_unit()` (production, reload and repair activity is masked on enemy buildings).
   - `obs.smoke_clouds: Vec<SmokeCloud>`: active battlefield smoke clouds FoW-filtered to explored/visible cells (`!= FowState::Unexplored`).
   - `obs.team_pings: Vec<ObservedMapPing>`: active team map pings (`player_id`, `kind`, `x`, `z`, `tick`, `age_ticks`) strictly filtered to `p.team_id == obs.team_id` (NEVER leaks enemy pings!).
-- **Strict Fog of War & Hard 100 APM (Round 9+, was 120):** `<= 100` commands / rolling 60s (`1200` ticks) AND `<= 6` commands / rolling 1s (`20` ticks) (`crate::apm::MAX_APM`). Verified by `scripts/arena-worker.sh <bot_id> test`.
-- **Official 2v2 mode (Round 9+):** Tournaments evaluate both `1v1` and `2v2` (`--mode 2v2`, each team = 2 instances of the same bot). Each teammate has its own independent 100 APM budget. Shared Oil Derricks pay `+2.0` cr/s to EACH teammate (`+4.0` team total). Use `obs.ally_units`, `obs.ally_buildings`, `obs.team_pings` / `MapPing` to coordinate, and respect the 6-tile same-team production-building keep-out. Quick gate: `scripts/arena-worker.sh <bot_id> check2v2`.
+- **Strict Fog of War & Hard 80 APM (Round 10+; was 100 in Round 9, 120 before):** `<= 80` commands / rolling 60s (`1200` ticks) AND `<= 6` commands / rolling 1s (`20` ticks) (`crate::apm::MAX_APM`). Verified by `scripts/arena-worker.sh <bot_id> test`.
+- **Official 2v2 mode (Round 9+):** Tournaments evaluate both `1v1` and `2v2` (`--mode 2v2`, each team = 2 instances of the same bot). Each teammate has its own independent 80 APM budget. Shared Oil Derricks pay `+2.0` cr/s to EACH teammate (`+4.0` team total). Use `obs.ally_units`, `obs.ally_buildings`, `obs.team_pings` / `MapPing` to coordinate, and respect the 6-tile same-team production-building keep-out. Quick gate: `scripts/arena-worker.sh <bot_id> check2v2`.

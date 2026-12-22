@@ -1,7 +1,7 @@
 //! Frozen Iteration-0 baseline AI snapshot (`BaselineV0`).
 //!
 //! Preserves the exact original `SkirmishBot` planner & tactics from commit `fb4c363`,
-//! wrapped with the strict 100 APM limiter and fair static-terrain passability check,
+//! wrapped with the strict 80 APM limiter and fair static-terrain passability check,
 //! serving as a permanent, immutable benchmark opponent for the self-play ladder.
 
 pub mod planner;
@@ -15,7 +15,7 @@ use crate::BotDifficulty;
 use planner::{pick_exploration_target, plan_production, TechFocus};
 use tactics::{micro_engineers, micro_helicopters, micro_infantry, micro_tanks, TacticalMemory};
 
-/// Immutable Iteration-0 baseline bot (original repo logic under strict 100 APM cap).
+/// Immutable Iteration-0 baseline bot (original repo logic under strict 80 APM cap).
 #[derive(Debug, Clone)]
 pub struct BaselineV0Bot {
     pub player_id: u8,

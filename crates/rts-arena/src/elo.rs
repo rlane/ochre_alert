@@ -53,6 +53,26 @@ pub struct LeagueResult {
     pub pairwise: Vec<PairwiseRecord>,
 }
 
+/// Picks the entrant that fixes the Elo scale, as `(index, elo)`.
+///
+/// Prefers the most recent Hall-of-Fame winner (`hof_r<N>_*` with the highest round `N`) at
+/// `1900.0`, because anchoring on the far weaker `baseline_v0` (`1000.0`) adds tail noise.
+fn elo_anchor(names: &[String]) -> Option<(usize, f64)> {
+    let hof_round = |name: &str| -> Option<u32> {
+        name.strip_prefix("hof_r")?.split('_').next()?.parse().ok()
+    };
+    let position = |wanted: &str| names.iter().position(|n| n == wanted);
+    names
+        .iter()
+        .enumerate()
+        .filter_map(|(i, name)| hof_round(name).map(|round| (round, i)))
+        .max_by_key(|&(round, _)| round)
+        .map(|(_, i)| i)
+        .or_else(|| position("hof_prev1"))
+        .map(|i| (i, 1900.0))
+        .or_else(|| position("baseline_v0").map(|i| (i, 1000.0)))
+}
+
 /// Runs a full round-robin league across `entrants`, prints standings + cross-table,
 /// and optionally writes a detailed Markdown report (with worst-loss timelines per entrant).
 pub fn run_league(
@@ -180,17 +200,15 @@ pub fn run_league(
         }
     }
 
-    // Anchor Elo cleanly: prefer strong modern HoF anchor `hof_r5_opus = 1900.0` (avoids
-    // tail-noise scale compression from ~2% winrate baseline_v0), else `baseline_v0 = 1000.0`.
-    let (anchor_desc, shift) = if let Some(hi) = names.iter().position(|x| x == "hof_r5_opus") {
-        ("`hof_r5_opus = 1900.0` Elo", 1900.0 - ratings_vec[hi])
-    } else if let Some(bi) = names.iter().position(|x| x == "baseline_v0") {
-        ("`baseline_v0 = 1000.0` Elo", 1000.0 - ratings_vec[bi])
-    } else {
-        (
-            "mean = 1000.0 Elo",
+    let (anchor_desc, shift) = match elo_anchor(&names) {
+        Some((idx, elo)) => (
+            format!("`{} = {elo:.1}` Elo", names[idx]),
+            elo - ratings_vec[idx],
+        ),
+        None => (
+            "mean = 1000.0 Elo".to_string(),
             1000.0 - (ratings_vec.iter().sum::<f64>() / n.max(1) as f64),
-        )
+        ),
     };
     for r in &mut ratings_vec {
         *r += shift;
@@ -414,5 +432,24 @@ pub fn run_league(
         ratings,
         standings,
         pairwise,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::elo_anchor;
+
+    fn anchor(names: &[&str]) -> Option<(usize, f64)> {
+        elo_anchor(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn elo_anchor_prefers_the_most_recent_hof_winner() {
+        assert_eq!(anchor(&["baseline_v0", "hof_r8_neon", "hof_r9_neon"]), Some((2, 1900.0)));
+        // Rounds compare as numbers, not as text.
+        assert_eq!(anchor(&["hof_r10_carbon", "hof_r9_neon"]), Some((0, 1900.0)));
+        assert_eq!(anchor(&["baseline_v0", "hof_prev1"]), Some((1, 1900.0)));
+        assert_eq!(anchor(&["neon_high", "baseline_v0"]), Some((1, 1000.0)));
+        assert_eq!(anchor(&["neon_high", "carbon_med"]), None);
     }
 }

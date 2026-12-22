@@ -10,7 +10,9 @@ pub mod baseline_v0;
 pub mod competitors;
 pub mod genome;
 #[cfg(feature = "hof_anchors")]
-pub mod hof_r5_opus;
+pub mod hof_prev1;
+#[cfg(feature = "hof_anchors")]
+pub mod hof_prev2;
 pub mod observe;
 pub mod planner;
 pub mod tactics;
@@ -189,7 +191,7 @@ impl SkirmishBot {
         // 7. Throttled team map pings (Defend / Repair / Attack / Scrap)
         micro_team_pings(obs, &mut self.memory, &mut cmds);
 
-        // Enforce strict human-fair 100 APM ceiling (rolling 60s <= 100, 1s burst <= 6)
+        // Enforce strict human-fair 80 APM ceiling (rolling 60s <= 80, 1s burst <= 6)
         self.apm.admit_commands(tick, cmds)
     }
 }
@@ -921,7 +923,7 @@ mod tests {
 
         // Build a mid-game world with Fog of War and verify every competitor produces
         // bit-for-bit identical commands when hidden enemy state & terrain.building_occ/fow mutate,
-        // AND stays strictly <= 100 APM (<= 6 burst/sec) during live play.
+        // AND stays strictly <= 80 APM (<= 6 burst/sec) during live play.
         let mut base_world = World::new_match(MatchConfig::skirmish_1v1(42));
         let mut boot0 = SkirmishBot::new(0, 0, BotDifficulty::Hard);
         let mut boot1 = SkirmishBot::new(1, 1, BotDifficulty::Hard);
@@ -969,7 +971,7 @@ mod tests {
                 cid.as_str()
             );
 
-            // 2. Strict 100 APM + 6/s burst check over 2400 ticks (2 minutes of active play)
+            // 2. Strict 80 APM + 6/s burst check over 2400 ticks (2 minutes of active play)
             let mut cfg = MatchConfig::skirmish_1v1(101);
             cfg.passive_income_per_sec = 30.0;
             let mut w = World::new_match(cfg);

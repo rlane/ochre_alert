@@ -3,7 +3,7 @@
 //! Fair-play rules:
 //! - Only edit files inside `crates/rts-ai/src/competitors/opus_med/`.
 //! - Strictly FoW-only (`BotObservation` only; NEVER inspect `terrain.building_occ` or `terrain.fow`).
-//! - Hard 100 APM ceiling (`<= 100` commands per 60s rolling window, `<= 6` per 1s burst).
+//! - Hard 80 APM ceiling (`<= 80` commands per 60s rolling window, `<= 6` per 1s burst).
 
 pub mod planner;
 pub mod rush;
@@ -197,7 +197,7 @@ impl CompetitorBot for Competitor {
             );
         }
 
-        // 100 APM: drop orders that merely repeat one still in effect for every unit addressed.
+        // 80 APM: drop orders that merely repeat one still in effect for every unit addressed.
         let cmds = self.dedupe.filter(obs, cmds);
 
         // Priority-aware APM budgeting with rollback of dropped orders.

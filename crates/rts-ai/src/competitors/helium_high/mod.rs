@@ -3,7 +3,7 @@
 //! Fair-play rules:
 //! - Only edit files inside `crates/rts-ai/src/competitors/helium_high/`.
 //! - Strictly FoW-only (`BotObservation` only; NEVER inspect `terrain.building_occ` or `terrain.fow`).
-//! - Hard 100 APM ceiling (`<= 100` commands per 60s rolling window, `<= 6` per 1s burst).
+//! - Hard 80 APM ceiling (`<= 80` commands per 60s rolling window, `<= 6` per 1s burst).
 
 pub mod cmd;
 pub mod planner;

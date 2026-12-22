@@ -13,7 +13,7 @@ use rts_sim::PlayerCommand;
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum BotSpec {
-    /// Frozen Iteration-0 original AI (under 100 APM ceiling).
+    /// Frozen Iteration-0 original AI (under 80 APM ceiling).
     BaselineV0,
     /// Current `SkirmishBot` using default `BotGenome`.
     Current,
@@ -21,9 +21,12 @@ pub enum BotSpec {
     Genome(BotGenome),
     /// Dedicated model-agent-owned competitor bot (`crates/rts-ai/src/competitors/<id>/`).
     Competitor(CompetitorId),
-    /// Frozen Round 5 Champion (`opus_med` @ `504b6d8`) for stable cross-round Hall-of-Fame Elo.
+    /// Most recent league winner (Round 9 `neon_high` @ `79f792d`); Elo anchor at `1900.0`.
     #[cfg_attr(not(feature = "hof_anchors"), allow(dead_code))]
-    HofR5Opus,
+    HofPrev1,
+    /// Winner of the round before that (Round 8 `neon_high` @ `41823e1`).
+    #[cfg_attr(not(feature = "hof_anchors"), allow(dead_code))]
+    HofPrev2,
 }
 
 impl BotSpec {
@@ -35,15 +38,11 @@ impl BotSpec {
             "arch:armor" | "arch:armor_push" => Ok(Self::Genome(BotGenome::archetype_armor_push())),
             "arch:air" | "arch:air_raid" => Ok(Self::Genome(BotGenome::archetype_air_raid())),
             "arch:turtle" | "arch:turtle_eco" => Ok(Self::Genome(BotGenome::archetype_turtle_eco())),
-            "hof:r5_opus" | "hof_r5_opus" => {
-                #[cfg(feature = "hof_anchors")]
-                {
-                    Ok(Self::HofR5Opus)
-                }
-                #[cfg(not(feature = "hof_anchors"))]
-                {
-                    Err("Hall-of-Fame anchor 'hof:r5_opus' not compiled into this binary; rebuild with --features hof_anchors".to_string())
-                }
+            "hof:prev1" | "hof:r9_neon" | "hof_prev1" | "hof_r9_neon" => {
+                Self::require_hof(spec, Self::HofPrev1)
+            }
+            "hof:prev2" | "hof:r8_neon" | "hof_prev2" | "hof_r8_neon" => {
+                Self::require_hof(spec, Self::HofPrev2)
             }
             s if s.starts_with("bot:") => {
                 let id = &s[4..];
@@ -75,8 +74,19 @@ impl BotSpec {
             }
             path if Path::new(path).exists() => Self::from_file(Path::new(path)),
             other => Err(format!(
-                "Unknown BotSpec '{other}'. Expected: baseline, current, bot:<competitor>, arch:*, or file:<path.json>"
+                "Unknown BotSpec '{other}'. Expected: baseline, current, hof:prev1, hof:prev2, bot:<competitor>, arch:*, or file:<path.json>"
             )),
+        }
+    }
+
+    /// Rejects a Hall-of-Fame spec when the frozen snapshots are not compiled in.
+    fn require_hof(spec: &str, anchor: Self) -> Result<Self, String> {
+        if cfg!(feature = "hof_anchors") {
+            Ok(anchor)
+        } else {
+            Err(format!(
+                "Hall-of-Fame anchor '{spec}' not compiled into this binary; rebuild with --features hof_anchors"
+            ))
         }
     }
 
@@ -95,7 +105,8 @@ impl BotSpec {
             Self::Current => "current".to_string(),
             Self::Genome(g) => g.name.clone(),
             Self::Competitor(cid) => cid.as_str().to_string(),
-            Self::HofR5Opus => "hof_r5_opus".to_string(),
+            Self::HofPrev1 => "hof_r9_neon".to_string(),
+            Self::HofPrev2 => "hof_r8_neon".to_string(),
         }
     }
 
@@ -121,17 +132,17 @@ impl BotSpec {
             Self::Competitor(cid) => {
                 BotInstance::Competitor(cid.create(player_id, team_id, difficulty))
             }
-            Self::HofR5Opus => {
-                #[cfg(feature = "hof_anchors")]
-                {
-                    BotInstance::Competitor(Box::new(rts_ai::hof_r5_opus::Competitor::new(
-                        player_id, team_id, difficulty,
-                    )))
-                }
-                #[cfg(not(feature = "hof_anchors"))]
-                {
-                    panic!("hof_r5_opus requires --features hof_anchors")
-                }
+            #[cfg(feature = "hof_anchors")]
+            Self::HofPrev1 => BotInstance::Competitor(Box::new(
+                rts_ai::hof_prev1::Competitor::new(player_id, team_id, difficulty),
+            )),
+            #[cfg(feature = "hof_anchors")]
+            Self::HofPrev2 => BotInstance::Competitor(Box::new(
+                rts_ai::hof_prev2::Competitor::new(player_id, team_id, difficulty),
+            )),
+            #[cfg(not(feature = "hof_anchors"))]
+            Self::HofPrev1 | Self::HofPrev2 => {
+                panic!("{} requires --features hof_anchors", self.label())
             }
         }
     }
@@ -168,5 +179,44 @@ impl BotInstance {
             Self::Skirmish(b) => b.think_observation(obs),
             Self::Competitor(b) => b.think_observation(obs),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(feature = "hof_anchors")]
+    #[test]
+    fn hof_specs_parse_and_labels_match_bot_ids() {
+        for (specs, label) in [
+            (["hof:prev1", "hof:r9_neon"], "hof_r9_neon"),
+            (["hof:prev2", "hof:r8_neon"], "hof_r8_neon"),
+        ] {
+            for spec in specs {
+                let parsed = BotSpec::parse(spec).unwrap();
+                assert_eq!(parsed.label(), label);
+                let BotInstance::Competitor(bot) = parsed.instantiate(0, 0, BotDifficulty::Hard)
+                else {
+                    panic!("{spec} should instantiate a competitor bot");
+                };
+                assert_eq!(bot.id(), label);
+            }
+        }
+    }
+
+    #[cfg(not(feature = "hof_anchors"))]
+    #[test]
+    fn hof_specs_report_the_missing_feature() {
+        for spec in ["hof:prev1", "hof:prev2"] {
+            assert!(BotSpec::parse(spec)
+                .unwrap_err()
+                .contains("--features hof_anchors"));
+        }
+    }
+
+    #[test]
+    fn retired_hof_r5_spec_is_rejected() {
+        assert!(BotSpec::parse("hof:r5_opus").is_err());
     }
 }

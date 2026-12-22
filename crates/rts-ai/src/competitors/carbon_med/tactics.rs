@@ -6556,7 +6556,7 @@ pub fn micro_support_abilities(
     }
 }
 
-/// Deterministic priority-sorted 100-APM budgeter that:
+/// Deterministic priority-sorted 80-APM budgeter that:
 /// 1. Reserves rolling 60s APM cushion for `CriticalSurvival`, `MacroProduction`, and `TacticalMicro`
 ///    by deferring `Housekeeping`/`ArmyMovement` when rolling 60s headroom drops low,
 /// 2. Stops cleanly when `apm.available_budget(tick) == 0` (`0` internal & `0` arena APM drops!), and

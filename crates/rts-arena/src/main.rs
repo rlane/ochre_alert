@@ -8,10 +8,10 @@ mod runner;
 mod telemetry;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgAction, Args, Parser, Subcommand};
 use rts_ai::{BotDifficulty, BotGenome};
 use rts_sim::types::{MapBiome, PASSIVE_INCOME_PER_SEC, SIM_TICK_HZ};
 
@@ -22,7 +22,7 @@ use crate::runner::{
     evaluate_head_to_head, parse_biome, run_trace_match, EvalSuite, MatchMode, RunOptions,
 };
 
-const SPECS_HELP: &str = "Specs:\n  baseline | current | hof:r5_opus | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high> | arch:* | file:<path.json>";
+const SPECS_HELP: &str = "Specs:\n  baseline | current | hof:prev1 | hof:prev2 | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high> | arch:* | file:<path.json>";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -168,12 +168,20 @@ enum ArenaCommand {
         #[arg(long, value_name = "N", default_value_t = 0)]
         round: u32,
 
-        /// Include frozen anchor bots (`baseline_v0` and `champ_v3` when present)
-        #[arg(long, default_value_t = true)]
+        /// Include the frozen Iteration-0 bot (`baseline_v0`)
+        #[arg(long, default_value_t = false)]
         include_anchors: bool,
 
-        /// Include frozen Hall-of-Fame anchor (`hof:r5_opus`, requires `hof_anchors` feature)
-        #[arg(long, default_value_t = false)]
+        /// Include the previous two winners (`hof:prev1`, `hof:prev2`; requires the `hof_anchors`
+        /// feature). Disable with `--include-hof=false`
+        #[arg(
+            long,
+            action = ArgAction::Set,
+            default_value_t = true,
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "true"
+        )]
         include_hof: bool,
 
         /// Optional Markdown report output file path (defaults to `ai_arena/tournaments/round_<N>.md`)
@@ -348,16 +356,12 @@ fn main() {
                 .collect();
             if include_anchors {
                 entrants.push(BotSpec::BaselineV0);
-                let v3_path = Path::new("ai_arena/hall_of_fame/champ_v3.json");
-                if v3_path.exists() {
-                    if let Ok(v3) = BotSpec::from_file(v3_path) {
-                        entrants.push(v3);
-                    }
-                }
             }
             if include_hof {
-                if let Ok(hof) = BotSpec::parse("hof:r5_opus") {
-                    entrants.push(hof);
+                for spec in ["hof:prev1", "hof:prev2"] {
+                    entrants.push(BotSpec::parse(spec).unwrap_or_else(|e| {
+                        panic!("{e} (or pass --include-hof=false)")
+                    }));
                 }
             }
             let opts = run.to_run_options();
@@ -400,7 +404,8 @@ fn main() {
                 BotSpec::Current
                 | BotSpec::BaselineV0
                 | BotSpec::Competitor(_)
-                | BotSpec::HofR5Opus => BotGenome::default(),
+                | BotSpec::HofPrev1
+                | BotSpec::HofPrev2 => BotGenome::default(),
             };
             let opponents: Vec<BotSpec> = opponents
                 .split(',')
@@ -426,7 +431,8 @@ fn main() {
                 BotSpec::Current
                 | BotSpec::BaselineV0
                 | BotSpec::Competitor(_)
-                | BotSpec::HofR5Opus => BotGenome::default(),
+                | BotSpec::HofPrev1
+                | BotSpec::HofPrev2 => BotGenome::default(),
             };
             if let Some(parent) = out.parent() {
                 if !parent.as_os_str().is_empty() {
@@ -576,6 +582,28 @@ mod tests {
                 round: 3,
                 include_anchors: true,
                 include_hof: true,
+                ..
+            }
+        ));
+
+        assert!(matches!(
+            Cli::try_parse_from(["rts-arena", "tournament", "--round", "10"])
+                .unwrap()
+                .command,
+            ArenaCommand::Tournament {
+                round: 10,
+                include_anchors: false,
+                include_hof: true,
+                ..
+            }
+        ));
+
+        assert!(matches!(
+            Cli::try_parse_from(["rts-arena", "tournament", "--include-hof=false"])
+                .unwrap()
+                .command,
+            ArenaCommand::Tournament {
+                include_hof: false,
                 ..
             }
         ));

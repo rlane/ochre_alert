@@ -3,7 +3,7 @@
 //! Fair-play rules:
 //! - Only edit files inside `crates/rts-ai/src/competitors/carbon_med/`.
 //! - Strictly FoW-only (`BotObservation` only; NEVER inspect `terrain.building_occ` or `terrain.fow`).
-//! - Hard 100 APM ceiling (`<= 100` commands per 60s rolling window, `<= 6` per 1s burst).
+//! - Hard 80 APM ceiling (`<= 80` commands per 60s rolling window, `<= 6` per 1s burst).
 
 pub mod planner;
 pub mod tactics;
@@ -140,7 +140,7 @@ impl CompetitorBot for Competitor {
         // 6. Off-map Artillery ($1,000), tactical Smoke ($500), and team MapPing comms
         micro_support_abilities(obs, &mut self.memory, &mut cmds);
 
-        // Enforce strict 100 APM / 6-per-sec burst limit and commit state ONLY for admitted commands
+        // Enforce strict 80 APM / 6-per-sec burst limit and commit state ONLY for admitted commands
         admit_and_commit_prioritized(&mut self.apm, &mut self.memory, tick, cmds)
     }
 }
