@@ -19,6 +19,7 @@ import {
   testScrollZoomCursorDrift,
 } from '../lib/checks.mjs';
 import { renderBurstStrip, renderFilmstrip, saveScreenshot } from '../lib/filmstrip.mjs';
+import { runModeSwitching, runModeSwitchingMainThread } from './modes.mjs';
 import { runBugReportDialog, runLobbyAiPicker, runLobbyBugReport, runMpRejoin } from './ui.mjs';
 
 function fmtTelemetrySubtitle(t) {
@@ -1013,4 +1014,6 @@ export const SLICE_REGISTRY = {
   lobby_bug_report: runLobbyBugReport,
   bug_report_dialog: runBugReportDialog,
   mp_rejoin: runMpRejoin,
+  mode_switching: runModeSwitching,
+  mode_switching_main_thread: runModeSwitchingMainThread,
 };

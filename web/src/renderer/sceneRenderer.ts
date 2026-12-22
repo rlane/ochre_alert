@@ -960,7 +960,9 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     );
     this.scene.add(this.terrainVisuals.group);
 
+    const fowEnabled = this.fowOverlay.enabled;
     this.fowOverlay = new FowOverlay(mapW, mapH, this.sim.views.terrainHeights);
+    this.fowOverlay.enabled = fowEnabled;
     this.scene.add(this.fowOverlay.mesh);
     this.attachGpuPassHooks();
     this.vfx.clearPersistentDecals();

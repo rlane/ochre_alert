@@ -742,8 +742,8 @@ async function bootstrap(): Promise<void> {
     replay.playing = true;
     sceneRenderer.omniscientView = true;
     sfx.setPaused(false);
-    void setPausedSafe(false);
     sim.attachExternalMode('REPLAY', replay.views, null, (dt) => replay.step(dt), statusNote);
+    void setPausedSafe(false);
     sceneRenderer.rebuildTerrain();
   };
 

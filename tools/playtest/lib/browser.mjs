@@ -149,17 +149,36 @@ export async function launchPlaytestBrowser() {
       '--enable-webgl',
       '--ignore-gpu-blocklist',
       '--enable-features=SharedArrayBuffer',
+      // Pages served through route.fulfill() may otherwise not connect to a local server.
+      '--disable-features=LocalNetworkAccessChecks',
     ],
   });
 
   return browser;
 }
 
-export async function createInstrumentedPage(browser, url, viewport = { width: 1280, height: 720 }) {
+/** With `isolated: false` the page has no SharedArrayBuffer, so the simulation can't use a worker. */
+export async function createInstrumentedPage(
+  browser,
+  url,
+  viewport = { width: 1280, height: 720 },
+  { isolated = true } = {}
+) {
   const context = await browser.newContext({
     viewport,
     deviceScaleFactor: 1,
+    // Our service worker would add the isolation headers back.
+    serviceWorkers: isolated ? 'allow' : 'block',
   });
+  if (!isolated) {
+    await context.route(url, async (route) => {
+      const response = await route.fetch();
+      const headers = Object.fromEntries(
+        Object.entries(response.headers()).filter(([name]) => !name.startsWith('cross-origin-'))
+      );
+      await route.fulfill({ response, headers });
+    });
+  }
   const page = await context.newPage();
 
   const consoleErrors = [];
