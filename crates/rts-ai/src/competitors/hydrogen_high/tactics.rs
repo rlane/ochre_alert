@@ -593,7 +593,7 @@ impl TacticalMemory {
         }
     }
 
-    /// Updates tactical memory ONLY for commands that actually passed the 120 APM limiter.
+    /// Updates tactical memory ONLY for commands that actually passed the 100 APM limiter.
     /// Guarantees zero phantom state from dropped commands!
     pub fn record_admitted_commands(&mut self, tick: u32, cmds: &[PlayerCommand]) {
         for cmd in cmds {

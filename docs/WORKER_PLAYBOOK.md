@@ -7,8 +7,8 @@ Follow these operational rules to maximize AI strength per wall-minute and per t
 - You may split your code into clean submodules inside your folder (e.g., `economy.rs`, `combat.rs`, `scouting.rs`) and maintain your own `<bot_id>/NOTES.md` (`<= 60` lines) as your persistent cross-round memory.
 - Never touch `crates/rts-sim`, `crates/rts-arena`, shared `crates/rts-ai/src/*.rs`, or other competitors' folders.
 - **Original work only:** Write your own strategy & code. Neutral round reports focus strictly on observable match behavior and replay telemetry (not competitor internals) so distinct architectures continue to diverge.
-- **No map-generator overfitting:** Official tournaments rotate to **unseen seeds (`--suite round:<N>`)** every round (plus periodic `--suite val` and `2v2` checks). Do NOT hardcode spawn/Derrick coordinates or overfit to `mini` seeds `101, 105, 109, 114`.
-- Strict FoW + 120 APM (`<= 120`/60s, `<= 6`/1s) are verified by `scripts/arena-worker.sh <bot_id> test`.
+- **No map-generator overfitting:** Official tournaments rotate to **unseen seeds (`--suite round:<N>`)** every round (plus periodic `--suite val` checks). **From Round 9, official tournaments score BOTH `1v1` and `2v2`**. Do NOT hardcode spawn/Derrick coordinates or overfit to `mini` seeds `101, 105, 109, 114`.
+- Strict FoW + 100 APM (`<= 100`/60s, `<= 6`/1s) are verified by `scripts/arena-worker.sh <bot_id> test`.
 
 ## 2. Fast 4-Core Wrapper (`scripts/arena-worker.sh`)
 Always run builds, tests, traces, checks, and evals from your worktree root via `scripts/arena-worker.sh`:
@@ -24,6 +24,10 @@ WRAPPER="/home/rlane/.gemini/antigravity-cli/worktrees/rts/rts_ai_self_play/scri
 #    Runs 4-game `--suite check` vs `current` (champion_v3) AND vs current league #1 (or #2 if you are #1).
 "$WRAPPER" <bot_id> check
 
+# 2b. Fast 2v2 regression gate (~12-20s, 1 budget unit):
+#    4-game `--mode 2v2 --suite check` vs `current` AND vs league #1 (or #2 if you are #1).
+"$WRAPPER" <bot_id> check2v2
+
 # 3. Targeted 8-game scrimmage or frozen Hall-of-Fame benchmark (~10-20s, 1 budget unit):
 "$WRAPPER" <bot_id> eval --a bot:<bot_id> --b bot:sonnet_high --mode 1v1 --suite mini
 "$WRAPPER" <bot_id> eval --a bot:<bot_id> --b hof:r5_opus --mode 1v1 --suite mini
@@ -32,7 +36,7 @@ WRAPPER="/home/rlane/.gemini/antigravity-cli/worktrees/rts/rts_ai_self_play/scri
 # 4. Generalization check on unseen seeds (16 games, ~20-35s, 1 budget unit):
 "$WRAPPER" <bot_id> eval --a bot:<bot_id> --b hof:r5_opus --mode 1v1 --suite fast
 
-# 5. Mandatory FoW + 120 APM audit before committing (~4-6s, FREE):
+# 5. Mandatory FoW + 100 APM audit before committing (~4-6s, FREE):
 "$WRAPPER" <bot_id> test
 ```
 

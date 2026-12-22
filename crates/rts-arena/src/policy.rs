@@ -13,7 +13,7 @@ use rts_sim::PlayerCommand;
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum BotSpec {
-    /// Frozen Iteration-0 original AI (under 120 APM ceiling).
+    /// Frozen Iteration-0 original AI (under 100 APM ceiling).
     BaselineV0,
     /// Current `SkirmishBot` using default `BotGenome`.
     Current,

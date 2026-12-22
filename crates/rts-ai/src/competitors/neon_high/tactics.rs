@@ -2,7 +2,7 @@
 //! for Gemini Neon High (`neon-high`).
 //!
 //! Strictly FoW-compliant, deterministic (`BTreeMap`/`BTreeSet` only), and priority-tagged for
-//! optimal 120 APM budgeting.
+//! optimal 100 APM budgeting.
 
 use std::collections::{BTreeMap, BTreeSet};
 

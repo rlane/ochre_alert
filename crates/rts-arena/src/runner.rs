@@ -1,4 +1,4 @@
-//! Parallel mirrored self-play match runner with independent 120 APM enforcement.
+//! Parallel mirrored self-play match runner with independent 100 APM enforcement.
 
 use rayon::prelude::*;
 use rts_ai::{ApmLimiter, BotDifficulty, BotObservation};
@@ -258,7 +258,7 @@ fn biome_name(b: MapBiome) -> &'static str {
     }
 }
 
-/// Runs a single self-play match between `spec_a` and `spec_b` with independent 120 APM enforcement.
+/// Runs a single self-play match between `spec_a` and `spec_b` with independent 100 APM enforcement.
 pub fn run_single_match(
     spec_a: &BotSpec,
     spec_b: &BotSpec,
@@ -295,7 +295,7 @@ pub fn run_single_match(
         })
         .collect();
 
-    // Independent Arena-level 120 APM enforcer per player slot!
+    // Independent Arena-level 100 APM enforcer per player slot!
     let mut apm_enforcers: Vec<ApmLimiter> = vec![ApmLimiter::default(); cfg.players.len()];
     let mut cmds_team: [CommandBreakdown; 2] = Default::default();
 

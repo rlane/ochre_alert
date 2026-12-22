@@ -155,7 +155,7 @@ pub struct TeamMetrics {
     pub derrick_bonus_credits: f32,
     /// Average APM per player on this team.
     pub mean_apm: f32,
-    /// Max rolling 60-second APM observed across all players on this team (MUST be <= 120.0).
+    /// Max rolling 60-second APM observed across all players on this team (MUST be <= 100.0).
     pub peak_apm: f32,
     /// Max 1-second burst observed across all players on this team (MUST be <= 6).
     pub peak_burst: usize,

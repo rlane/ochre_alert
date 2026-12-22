@@ -10,7 +10,8 @@
 #   3. Touches active competitor sources and snapshots a private binary `/tmp/rts-arena-<bot_id>`
 #      to prevent cross-worktree shared `CARGO_TARGET_DIR` collisions.
 #   4. Provides `trace` (1-game chronological event/snapshot debugger; FREE, does not consume
-#      eval budget) and `check` (fast 1-command regression gate vs `current` + league #1/#2).
+#      eval budget) and `check` (fast 1-command 1v1 regression gate vs `current` + league #1/#2) and
+#      `check2v2` (same gate in `--mode 2v2`; 100 APM hard cap applies to every bot).
 #   5. Optional per-round eval budget counter when `ARENA_ROUND=<N>` is exported
 #      (defaults to `ARENA_MAX_EVALS=8` from `ai_arena/current_leaders.env`).
 #
@@ -18,7 +19,9 @@
 #   scripts/arena-worker.sh <bot_id> test
 #   scripts/arena-worker.sh <bot_id> build [--with bot1,bot2]
 #   scripts/arena-worker.sh <bot_id> trace [rts-arena trace args...]
-#   scripts/arena-worker.sh <bot_id> check [--suite check|mini]
+#   scripts/arena-worker.sh <bot_id> check [--suite check|mini]      (1v1, 1 eval unit)
+#   scripts/arena-worker.sh <bot_id> check2v2 [--suite check|mini]   (2v2, 1 eval unit)
+#   (test audits strict FoW + 100 APM: <= 100 cmds/60s, <= 6/1s)
 #   scripts/arena-worker.sh <bot_id> eval [rts-arena eval args...]
 #   scripts/arena-worker.sh <bot_id> league [rts-arena league args...]
 #   scripts/arena-worker.sh <bot_id> tune [rts-arena tune args...]
@@ -31,7 +34,7 @@
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
-  echo "Usage: $0 <bot_id> <test|build|trace|check|eval|league|tune> [args...]" >&2
+  echo "Usage: $0 <bot_id> <test|build|trace|check|check2v2|eval|league|tune> [args...]" >&2
   exit 1
 fi
 
@@ -96,7 +99,7 @@ scan_token_for_features() {
   fi
 }
 
-if [ "$ACTION" = "check" ]; then
+if [ "$ACTION" = "check" ] || [ "$ACTION" = "check2v2" ]; then
   scan_token_for_features "$CHECK_RIVAL"
 fi
 
@@ -111,7 +114,7 @@ while [ "$#" -gt 0 ]; do
     shift 2
     continue
   fi
-  if [ "$ACTION" = "check" ] && [ "$arg" = "--suite" ] && [ "$#" -ge 2 ]; then
+  if { [ "$ACTION" = "check" ] || [ "$ACTION" = "check2v2" ]; } && [ "$arg" = "--suite" ] && [ "$#" -ge 2 ]; then
     CHECK_SUITE="$2"
     shift 2
     continue
@@ -217,6 +220,18 @@ case "$ACTION" in
       "$PRIVATE_BIN" eval --a "bot:${BOT_ID}" --b "$CHECK_RIVAL" --mode 1v1 --suite "$CHECK_SUITE" "${EXTRA_ARGS[@]}"
     ) 9>"$COMPUTE_LOCK"
     ;;
+  check2v2)
+    check_and_increment_budget
+    (
+      flock -x 9
+      build_private_bin_locked
+      echo "=== [CHECK2V2 1/2] bot:${BOT_ID} vs current (2v2, suite=${CHECK_SUITE}) ==="
+      "$PRIVATE_BIN" eval --a "bot:${BOT_ID}" --b current --mode 2v2 --suite "$CHECK_SUITE" "${EXTRA_ARGS[@]}"
+      echo ""
+      echo "=== [CHECK2V2 2/2] bot:${BOT_ID} vs ${CHECK_RIVAL} (2v2, suite=${CHECK_SUITE}) ==="
+      "$PRIVATE_BIN" eval --a "bot:${BOT_ID}" --b "$CHECK_RIVAL" --mode 2v2 --suite "$CHECK_SUITE" "${EXTRA_ARGS[@]}"
+    ) 9>"$COMPUTE_LOCK"
+    ;;
   eval|league|tune)
     check_and_increment_budget
     (
@@ -226,7 +241,7 @@ case "$ACTION" in
     ) 9>"$COMPUTE_LOCK"
     ;;
   *)
-    echo "Unknown action '$ACTION'. Expected: test, build, trace, check, eval, league, or tune" >&2
+    echo "Unknown action '$ACTION'. Expected: test, build, trace, check, check2v2, eval, league, or tune" >&2
     exit 1
     ;;
 esac

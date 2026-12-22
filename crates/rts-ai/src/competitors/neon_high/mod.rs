@@ -3,7 +3,7 @@
 //! Fair-play rules:
 //! - Only edit files inside `crates/rts-ai/src/competitors/neon_high/`.
 //! - Strictly FoW-only (`BotObservation` only; NEVER inspect `terrain.building_occ` or `terrain.fow`).
-//! - Hard 120 APM ceiling (`<= 120` commands per 60s rolling window, `<= 6` per 1s burst).
+//! - Hard 100 APM ceiling (`<= 100` commands per 60s rolling window, `<= 6` per 1s burst).
 
 pub mod planner;
 pub mod state;
@@ -122,7 +122,7 @@ impl CompetitorBot for Competitor {
         // 5. Helicopters: Standoff Rocket Micro (>16-tile AA Range), AA Evasion, Smart Helipad Reload
         micro_helicopters(obs, &mut self.memory, &mut cmds);
 
-        // Admit strictly within 120 APM / 6-per-sec burst using explicit tactical priorities,
+        // Admit strictly within 100 APM / 6-per-sec burst using explicit tactical priorities,
         // and sync memory strictly with admitted commands so state never desyncs!
         let admitted = self.apm.admit_prioritized(tick, cmds);
         self.memory.record_admitted_commands(tick, &admitted);

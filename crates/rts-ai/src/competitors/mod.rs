@@ -9,7 +9,7 @@
 //! - `sonnet_high`   -> Claude Sonnet 5.5 (High)
 //!
 //! All competitors consume strictly FoW-filtered [`BotObservation`] and are capped at
-//! 120 APM (rolling 60s <= 120 commands, 1s burst <= 6 commands) both internally and
+//! 100 APM (rolling 60s <= 100 commands, 1s burst <= 6 commands) both internally and
 //! independently in `rts-arena`.
 
 #[allow(clippy::all)]

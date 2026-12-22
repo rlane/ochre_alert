@@ -21,7 +21,7 @@ pub struct BotGenome {
     pub forced_focus: Option<u8>,
 
     // --- Macro & Economy ---
-    /// Decision tick cadence for Hard difficulty (`4..=16`, always bounded by 120 APM).
+    /// Decision tick cadence for Hard difficulty (`4..=16`, always bounded by 100 APM).
     pub decision_interval: u32,
     /// Early Infantry cap before Factory/Helipad is built (when not under attack).
     pub pre_tech_inf_cap: usize,

@@ -189,7 +189,7 @@ impl SkirmishBot {
         // 7. Throttled team map pings (Defend / Repair / Attack / Scrap)
         micro_team_pings(obs, &mut self.memory, &mut cmds);
 
-        // Enforce strict human-fair 120 APM ceiling (rolling 60s <= 120, 1s burst <= 6)
+        // Enforce strict human-fair 100 APM ceiling (rolling 60s <= 100, 1s burst <= 6)
         self.apm.admit_commands(tick, cmds)
     }
 }
@@ -895,7 +895,7 @@ mod tests {
                 }
         assert!(
             windows[idx].len() <= MAX_APM as usize,
-            "Bot {idx} exceeded 120 APM: {} commands in 60s window at tick {tick}",
+            "Bot {idx} exceeded MAX_APM ({MAX_APM}): {} commands in 60s window at tick {tick}",
             windows[idx].len()
         );
         let burst_1s = windows[idx]
@@ -921,7 +921,7 @@ mod tests {
 
         // Build a mid-game world with Fog of War and verify every competitor produces
         // bit-for-bit identical commands when hidden enemy state & terrain.building_occ/fow mutate,
-        // AND stays strictly <= 120 APM (<= 6 burst/sec) during live play.
+        // AND stays strictly <= 100 APM (<= 6 burst/sec) during live play.
         let mut base_world = World::new_match(MatchConfig::skirmish_1v1(42));
         let mut boot0 = SkirmishBot::new(0, 0, BotDifficulty::Hard);
         let mut boot1 = SkirmishBot::new(1, 1, BotDifficulty::Hard);
@@ -969,7 +969,7 @@ mod tests {
                 cid.as_str()
             );
 
-            // 2. Strict 120 APM + 6/s burst check over 2400 ticks (2 minutes of active play)
+            // 2. Strict 100 APM + 6/s burst check over 2400 ticks (2 minutes of active play)
             let mut cfg = MatchConfig::skirmish_1v1(101);
             cfg.passive_income_per_sec = 30.0;
             let mut w = World::new_match(cfg);
@@ -994,7 +994,7 @@ mod tests {
                 }
                 assert!(
                     win.len() <= MAX_APM as usize,
-                    "Competitor '{}' exceeded 120 APM ({} in 60s) at tick {tick}",
+                    "Competitor '{}' exceeded MAX_APM ({} in 60s) at tick {tick}",
                     cid.as_str(),
                     win.len()
                 );
