@@ -1,41 +1,52 @@
-# Competing AI Worker Playbook (Round 2+)
+# Competing AI Worker Playbook (Round 6+)
 
 Follow these operational rules to maximize AI strength per wall-minute and per token.
 
 ## 1. Ownership & Fair Play
 - Edit **ONLY** inside your assigned folder: `crates/rts-ai/src/competitors/<bot_id>/`.
-- You may split your code into clean submodules inside your folder (e.g., `economy.rs`, `combat.rs`, `scouting.rs`) for faster, cleaner edits.
+- You may split your code into clean submodules inside your folder (e.g., `economy.rs`, `combat.rs`, `scouting.rs`) and maintain your own `<bot_id>/NOTES.md` (`<= 60` lines) as your persistent cross-round memory.
+- You may import optional fair-play plumbing from `crate::common::*` (`PrioritizedCommandQueue`, `ShadowQueueTracker`, `fair_is_valid_build_site`, `fair_find_build_site`, `find_high_ground_waypoints`, geometry helpers) instead of duplicating boilerplate.
 - Never touch `crates/rts-sim`, `crates/rts-arena`, shared `crates/rts-ai/src/*.rs`, or other competitors' folders.
-- **Original work only:** Do NOT copy source code from another competitor's directory (`crates/rts-ai/src/competitors/<other>/`). You may draw strategic inspiration from the neutral analysis reports, but all code in your folder must be written by you.
-- **No map-generator overfitting:** Do NOT hardcode spawn/Derrick coordinates or formulas from `crates/rts-sim/src/map_features.rs`. Use generic FoW scouting and static-terrain analysis (`obs.terrain`).
+- **Original work only:** Write your own strategy & code. Neutral round reports focus strictly on observable match behavior and replay telemetry (not competitor internals) so distinct architectures continue to diverge.
+- **No map-generator overfitting:** Official tournaments rotate to **unseen seeds (`--suite round:<N>`)** every round (plus periodic `--suite val` and `2v2` checks). Do NOT hardcode spawn/Derrick coordinates or overfit to `mini` seeds `101, 105, 109, 114`.
 - Strict FoW + 120 APM (`<= 120`/60s, `<= 6`/1s) are verified by `scripts/arena-worker.sh <bot_id> test`.
 
-## 2. Fast 4-Core Collision-Free Build & Eval (`scripts/arena-worker.sh`)
-Always run builds, tests, and evals from your worktree root via `scripts/arena-worker.sh`:
+## 2. Fast 4-Core Wrapper (`scripts/arena-worker.sh`)
+Always run builds, tests, traces, checks, and evals from your worktree root via `scripts/arena-worker.sh`:
 
 ```bash
 WRAPPER="/home/rlane/.gemini/antigravity-cli/worktrees/rts/rts_ai_self_play/scripts/arena-worker.sh"
 
-# Fast single-bot FoW + 120 APM audit (~3-6s):
+# 1. FREE single-game chronological debugger (does NOT consume eval budget!):
+#    Prints Oil Derrick captures, building completions/deaths, unit bursts & periodic snapshots.
+"$WRAPPER" <bot_id> trace --a bot:<bot_id> --b bot:opus_med --seed 101 --interval 60
+
+# 2. Fast 1-command regression gate (~12s, 1 budget unit):
+#    Runs 4-game `--suite check` vs `current` (champion_v3) AND vs current league #1 (or #2 if you are #1).
+"$WRAPPER" <bot_id> check
+
+# 3. Targeted 8-game scrimmage or frozen Hall-of-Fame benchmark (~10-20s, 1 budget unit):
+"$WRAPPER" <bot_id> eval --a bot:<bot_id> --b bot:sonnet_high --mode 1v1 --suite mini
+"$WRAPPER" <bot_id> eval --a bot:<bot_id> --b hof:r5_opus --mode 1v1 --suite mini
+"$WRAPPER" <bot_id> eval --a bot:<bot_id> --b bot:carbon_med --mode 2v2 --suite check
+
+# 4. Generalization check on unseen seeds (16 games, ~20-35s, 1 budget unit):
+"$WRAPPER" <bot_id> eval --a bot:<bot_id> --b hof:r5_opus --mode 1v1 --suite fast
+
+# 5. Mandatory FoW + 120 APM audit before committing (~4-6s, FREE):
 "$WRAPPER" <bot_id> test
-
-# Fast 4-core 8-game scrimmage vs #1 champion or baseline (~10-20s):
-"$WRAPPER" <bot_id> eval --a bot:<bot_id> --b bot:carbon_med --mode 1v1 --suite mini
-"$WRAPPER" <bot_id> eval --a bot:<bot_id> --b current --mode 1v1 --suite mini
-
-# Final validation before committing (16 games, ~20-35s):
-"$WRAPPER" <bot_id> eval --a bot:<bot_id> --b bot:carbon_med --mode 1v1 --suite fast
 ```
 
-- **Why use the wrapper?** It auto-enables ONLY the 1–2 Cargo features needed (skipping ~16k LOC of other bots), serializes builds/evals through a global compute lock so each `rts-arena` gets all **4 CPU cores** (preventing 5+ min stalls and KV-cache expirations), and writes a private `/tmp/rts-arena-<bot_id>` binary with zero cross-worktree collisions.
-- **Do NOT** run raw `cargo build` / `rts-arena` outside the wrapper.
+- **Why use the wrapper?** It auto-enables ONLY the Cargo features needed (`bot_<id>`, referenced opponents, and `hof_anchors` only if `hof:r5_opus` is referenced), serializes builds/evals on a global compute lock so every `rts-arena` run gets all **4 CPU cores**, and writes a private `/tmp/rts-arena-<bot_id>` binary with zero cross-worktree collisions.
+- **Do NOT** run raw `cargo build` or `rts-arena` outside the wrapper.
 
-## 3. Time, Eval & Token Discipline
-- **Read shared intel first:**
-  - [docs/SIM_MECHANICS.md](SIM_MECHANICS.md) (all unit/building/combat/Oil Derrick stats — no need to grep `rts-sim`).
-  - [ai_arena/reports/round_1_analysis/SUMMARY.md](../ai_arena/reports/round_1_analysis/SUMMARY.md) and individual competitor reports (strategies, improvements, weaknesses of all 6 Round 1 bots).
-  - [ai_arena/tournaments/round_1.md](../ai_arena/tournaments/round_1.md) (Round 1 Elo cross-table & your worst losses).
-- **Local eval budget:** Aim for **<= 6–8 local `rts-arena` runs** and **<= 25–30 minutes** wall time per round. Use `--suite mini` (8 games) for rapid iteration and one `--suite fast` (16 games) confirmation at the end. Leave full multi-bot cross-play to the official round-robin tournament.
-- **Targeted edits:** Use small `edit_file` patches rather than full-file `write_file` rewrites.
-- **No wasted turns:** Do **not** poll background tasks in a loop, do **not** call `sleep`, and (for Antigravity swarm workers) do **not** call `swarm_wait` to wait for a background command — just end your turn when waiting for a command notification.
-- **Finish cleanly:** Run `"$WRAPPER" <bot_id> test`, `git commit` your changes in your worktree, and immediately report your commit hash + summary (`@coordinator` for swarm workers, or concise final output for Claude Code CLI workers).
+## 3. Fresh Sessions, `NOTES.md`, & Eval Budget Discipline
+- **Fresh session per round:** Each round starts in a fresh agent session to keep context lean and costs low. At the start of every round, read:
+  1. Your own `crates/rts-ai/src/competitors/<bot_id>/NOTES.md` (your distilled history & architecture notes).
+  2. [docs/SIM_MECHANICS.md](SIM_MECHANICS.md) (authoritative unit, building, combat, high-ground, and Oil Derrick mechanics).
+  3. The latest tournament report (`ai_arena/tournaments/round_<N-1>.md`) and behavioral meta report (`ai_arena/reports/round_<N-1>_analysis/SUMMARY.md`).
+- **Update your `NOTES.md` (`<= 60` lines) before committing:** Record what you tried this round, what improved or regressed (with numbers), and top 2-3 hypotheses for next round.
+- **Diagnose before editing:** Run 1-2 `trace` commands on your worst losses to see *why* you lost (e.g., missed Oil Derricks, late Factory, unfortified Infantry getting crushed, zero Helicopters, or idle units) before changing code.
+- **Hard eval budget:** Respect the per-round cap of **<= 8 `check`/`eval` runs** (mechanically enforced when `ARENA_ROUND=<N>` is set; `trace`, `test`, and `build` are FREE). Aim for **<= 25 minutes** wall time.
+- **Targeted edits & no polling:** Prefer small `edit_file` patches. Never poll background commands in a loop or call `sleep`.
+- **Finish cleanly:** Update `<bot_id>/NOTES.md`, run `"$WRAPPER" <bot_id> test`, `git commit` inside your worktree, and immediately report your commit hash + concise summary.

@@ -13,14 +13,16 @@ use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand};
 use rts_ai::{BotDifficulty, BotGenome};
-use rts_sim::types::{PASSIVE_INCOME_PER_SEC, SIM_TICK_HZ};
+use rts_sim::types::{MapBiome, PASSIVE_INCOME_PER_SEC, SIM_TICK_HZ};
 
 use crate::elo::run_league;
 use crate::optimizer::{run_genome_hillclimb, TuneConfig};
 use crate::policy::BotSpec;
-use crate::runner::{evaluate_head_to_head, EvalSuite, MatchMode, RunOptions};
+use crate::runner::{
+    evaluate_head_to_head, parse_biome, run_trace_match, EvalSuite, MatchMode, RunOptions,
+};
 
-const SPECS_HELP: &str = "Specs:\n  baseline | current | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high> | arch:* | file:<path.json>";
+const SPECS_HELP: &str = "Specs:\n  baseline | current | hof:r5_opus | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high> | arch:* | file:<path.json>";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -40,7 +42,7 @@ struct CommonRunArgs {
     #[arg(long, default_value = "1v1", value_parser = MatchMode::parse)]
     mode: MatchMode,
 
-    /// Map/seed evaluation suite (`mini`, `fast`, `full`, `val`)
+    /// Map/seed evaluation suite (`check`, `mini`, `fast`, `full`, `val`, `round:<N>`, `round_fast:<N>`)
     #[arg(long, default_value = "fast", value_parser = EvalSuite::parse)]
     suite: EvalSuite,
 
@@ -89,6 +91,40 @@ enum ArenaCommand {
         run: CommonRunArgs,
     },
 
+    /// Trace a single match with chronological key events and periodic snapshots
+    Trace {
+        /// Side A bot spec
+        #[arg(long, value_name = "SPEC", default_value = "current")]
+        a: String,
+
+        /// Side B bot spec
+        #[arg(long, value_name = "SPEC", default_value = "baseline")]
+        b: String,
+
+        /// Deterministic map seed
+        #[arg(long, value_name = "SEED", default_value_t = 101)]
+        seed: u64,
+
+        /// Map biome (`TemperateTown`, `DesertIndustrial`, `SnowyAlpine`, `UrbanRiver`)
+        #[arg(long, value_name = "BIOME", default_value = "TemperateTown", value_parser = parse_biome)]
+        biome: MapBiome,
+
+        /// Map side length in tiles
+        #[arg(long, value_name = "SIZE", default_value_t = 256)]
+        map_size: u32,
+
+        /// Swap spawn sides (A spawns on team 1, B on team 0)
+        #[arg(long, default_value_t = false)]
+        swapped: bool,
+
+        /// Periodic snapshot interval in seconds
+        #[arg(long, value_name = "SECS", default_value_t = 30)]
+        interval: u32,
+
+        #[command(flatten)]
+        run: CommonRunArgs,
+    },
+
     /// Run a round-robin Elo league across comma-separated bot specs
     League {
         /// Comma-separated list of entrant specs
@@ -120,6 +156,10 @@ enum ArenaCommand {
         /// Include frozen anchor bots (`baseline_v0` and `champ_v3` when present)
         #[arg(long, default_value_t = true)]
         include_anchors: bool,
+
+        /// Include frozen Hall-of-Fame anchor (`hof:r5_opus`, requires `hof_anchors` feature)
+        #[arg(long, default_value_t = false)]
+        include_hof: bool,
 
         /// Optional Markdown report output file path (defaults to `ai_arena/tournaments/round_<N>.md`)
         #[arg(long, value_name = "FILE")]
@@ -213,6 +253,22 @@ fn main() {
                 fs::write(&out, json).expect("write json-out");
             }
         }
+        ArenaCommand::Trace {
+            a,
+            b,
+            seed,
+            biome,
+            map_size,
+            swapped,
+            interval,
+            run,
+        } => {
+            let spec_a = BotSpec::parse(&a).unwrap_or_else(|e| panic!("{e}"));
+            let spec_b = BotSpec::parse(&b).unwrap_or_else(|e| panic!("{e}"));
+            let opts = run.to_run_options();
+            run_trace_match(&spec_a, &spec_b, seed, biome, map_size, swapped, interval, &opts);
+            println!("Elapsed wall time: {:.2}s", t0.elapsed().as_secs_f32());
+        }
         ArenaCommand::League {
             entrants,
             md_out,
@@ -242,6 +298,7 @@ fn main() {
         ArenaCommand::Tournament {
             round,
             include_anchors,
+            include_hof,
             md_out,
             json_out,
             run,
@@ -258,6 +315,11 @@ fn main() {
                     if let Ok(v3) = BotSpec::from_file(v3_path) {
                         entrants.push(v3);
                     }
+                }
+            }
+            if include_hof {
+                if let Ok(hof) = BotSpec::parse("hof:r5_opus") {
+                    entrants.push(hof);
                 }
             }
             let opts = run.to_run_options();
@@ -297,9 +359,10 @@ fn main() {
             let base_spec = BotSpec::parse(&base).unwrap_or_else(|e| panic!("{e}"));
             let initial = match base_spec {
                 BotSpec::Genome(g) => g,
-                BotSpec::Current | BotSpec::BaselineV0 | BotSpec::Competitor(_) => {
-                    BotGenome::default()
-                }
+                BotSpec::Current
+                | BotSpec::BaselineV0
+                | BotSpec::Competitor(_)
+                | BotSpec::HofR5Opus => BotGenome::default(),
             };
             let opponents: Vec<BotSpec> = opponents
                 .split(',')
@@ -322,9 +385,10 @@ fn main() {
             let spec = BotSpec::parse(&spec).unwrap_or_else(|e| panic!("{e}"));
             let genome = match spec {
                 BotSpec::Genome(g) => g,
-                BotSpec::Current | BotSpec::BaselineV0 | BotSpec::Competitor(_) => {
-                    BotGenome::default()
-                }
+                BotSpec::Current
+                | BotSpec::BaselineV0
+                | BotSpec::Competitor(_)
+                | BotSpec::HofR5Opus => BotGenome::default(),
             };
             if let Some(parent) = out.parent() {
                 if !parent.as_os_str().is_empty() {
@@ -388,6 +452,28 @@ mod tests {
         assert!(matches!(
             Cli::try_parse_from([
                 "rts-arena",
+                "trace",
+                "--a",
+                "bot:opus_med",
+                "--b",
+                "bot:sonnet_high",
+                "--seed",
+                "101",
+                "--interval",
+                "60",
+            ])
+            .unwrap()
+            .command,
+            ArenaCommand::Trace {
+                seed: 101,
+                interval: 60,
+                ..
+            }
+        ));
+
+        assert!(matches!(
+            Cli::try_parse_from([
+                "rts-arena",
                 "league",
                 "--entrants",
                 "baseline,current",
@@ -414,6 +500,7 @@ mod tests {
                 "--round",
                 "3",
                 "--include-anchors",
+                "--include-hof",
                 "--mode",
                 "1v1",
             ])
@@ -422,6 +509,7 @@ mod tests {
             ArenaCommand::Tournament {
                 round: 3,
                 include_anchors: true,
+                include_hof: true,
                 ..
             }
         ));

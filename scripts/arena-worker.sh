@@ -1,30 +1,37 @@
 #!/usr/bin/env bash
-# Collision-free, 4-core-aware, feature-gated build/test/eval wrapper for competing AI agents.
+# Collision-free, 4-core-aware, feature-gated build/test/eval/trace/check wrapper for competing AI agents.
 #
 # Key optimizations:
-#   1. Auto-enables ONLY the Cargo feature(s) needed (`bot_<bot_id>` plus any opponent
-#      competitor referenced in eval/league args), avoiding compiling all 6 bots (~20k LOC).
+#   1. Auto-enables ONLY the Cargo feature(s) needed (`bot_<bot_id>`, any opponent competitor
+#      referenced in args, and `hof_anchors` only if `hof:r5_opus` is referenced).
 #   2. Serializes builds and `rts-arena` runs through a global compute queue lock so a
 #      single `rts-arena` or `cargo build` uses ALL available CPU cores (e.g. 4 cores)
-#      without oversubscription, keeping 8-game `mini` evals fast (~8-20s) and preventing
-#      >5 min prompt KV-cache expirations.
-#   3. Touches the active competitor sources and snapshots a private binary `/tmp/rts-arena-<bot_id>`
+#      without oversubscription, keeping evals fast (~8-20s) and avoiding KV-cache expiry.
+#   3. Touches active competitor sources and snapshots a private binary `/tmp/rts-arena-<bot_id>`
 #      to prevent cross-worktree shared `CARGO_TARGET_DIR` collisions.
+#   4. Provides `trace` (1-game chronological event/snapshot debugger; FREE, does not consume
+#      eval budget) and `check` (fast 1-command regression gate vs `current` + league #1/#2).
+#   5. Optional per-round eval budget counter when `ARENA_ROUND=<N>` is exported
+#      (defaults to `ARENA_MAX_EVALS=8` from `ai_arena/current_leaders.env`).
 #
 # Usage:
 #   scripts/arena-worker.sh <bot_id> test
 #   scripts/arena-worker.sh <bot_id> build [--with bot1,bot2]
+#   scripts/arena-worker.sh <bot_id> trace [rts-arena trace args...]
+#   scripts/arena-worker.sh <bot_id> check [--suite check|mini]
 #   scripts/arena-worker.sh <bot_id> eval [rts-arena eval args...]
 #   scripts/arena-worker.sh <bot_id> league [rts-arena league args...]
 #   scripts/arena-worker.sh <bot_id> tune [rts-arena tune args...]
 #
-# Example:
+# Examples:
+#   scripts/arena-worker.sh opus_med trace --a bot:opus_med --b bot:sonnet_high --seed 101 --interval 60
+#   scripts/arena-worker.sh carbon_med check
 #   scripts/arena-worker.sh opus_med eval --a bot:opus_med --b bot:carbon_med --mode 1v1 --suite mini
 
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
-  echo "Usage: $0 <bot_id> <test|build|eval|league|tune> [args...]" >&2
+  echo "Usage: $0 <bot_id> <test|build|trace|check|eval|league|tune> [args...]" >&2
   exit 1
 fi
 
@@ -35,12 +42,28 @@ shift 2
 export PATH="$HOME/.cargo/bin:$PATH"
 NPROC="$(nproc 2>/dev/null || echo 4)"
 SHARED_TARGET="/home/rlane/.gemini/antigravity-cli/worktrees/rts/rts_ai_self_play/target"
+MAIN_REPO="/home/rlane/.gemini/antigravity-cli/worktrees/rts/rts_ai_self_play"
 export CARGO_TARGET_DIR="$SHARED_TARGET"
 export CARGO_BUILD_JOBS="$NPROC"
+export CARGO_INCREMENTAL=0
 export RAYON_NUM_THREADS="$NPROC"
 
 COMPUTE_LOCK="/tmp/rts_arena_compute.lock"
 PRIVATE_BIN="/tmp/rts-arena-${BOT_ID}"
+
+# Load current league leaders & default eval cap if available
+TOP1="bot:opus_med"
+TOP2="bot:sonnet_high"
+DEFAULT_MAX_EVALS="8"
+if [ -f "ai_arena/current_leaders.env" ]; then
+  # shellcheck disable=SC1091
+  source "ai_arena/current_leaders.env"
+  DEFAULT_MAX_EVALS="${MAX_EVALS:-8}"
+elif [ -f "${MAIN_REPO}/ai_arena/current_leaders.env" ]; then
+  # shellcheck disable=SC1091
+  source "${MAIN_REPO}/ai_arena/current_leaders.env"
+  DEFAULT_MAX_EVALS="${MAX_EVALS:-8}"
+fi
 
 ALL_BOTS=(neon_high carbon_med helium_high hydrogen_high opus_med sonnet_high)
 
@@ -50,9 +73,32 @@ if [ ! -d "$COMP_DIR" ]; then
   exit 1
 fi
 
-# Auto-detect all competitor bots needed by this invocation (always includes $BOT_ID)
+# Auto-detect all competitor bots & optional HoF anchors needed by this invocation
 declare -A NEEDED_BOTS
 NEEDED_BOTS["$BOT_ID"]=1
+NEED_HOF=0
+
+CHECK_SUITE="check"
+CHECK_RIVAL="$TOP1"
+if [ "$CHECK_RIVAL" = "bot:${BOT_ID}" ]; then
+  CHECK_RIVAL="$TOP2"
+fi
+
+scan_token_for_features() {
+  local tok="${1//-/_}"
+  for known in "${ALL_BOTS[@]}"; do
+    if [[ "$tok" == *"$known"* ]]; then
+      NEEDED_BOTS["$known"]=1
+    fi
+  done
+  if [[ "$tok" == *"hof:"* || "$tok" == *"hof_r5_opus"* || "$tok" == *"--include_hof"* ]]; then
+    NEED_HOF=1
+  fi
+}
+
+if [ "$ACTION" = "check" ]; then
+  scan_token_for_features "$CHECK_RIVAL"
+fi
 
 EXTRA_ARGS=()
 while [ "$#" -gt 0 ]; do
@@ -60,24 +106,17 @@ while [ "$#" -gt 0 ]; do
   if [ "$ACTION" = "build" ] && [ "$arg" = "--with" ] && [ "$#" -ge 2 ]; then
     IFS=',' read -ra extras <<< "$2"
     for e in "${extras[@]}"; do
-      e="${e#bot:}"
-      e="${e//-/_}"
-      for known in "${ALL_BOTS[@]}"; do
-        if [ "$e" = "$known" ]; then
-          NEEDED_BOTS["$known"]=1
-        fi
-      done
+      scan_token_for_features "$e"
     done
     shift 2
     continue
   fi
-  # Scan any token (including comma-separated lists like --entrants bot:a,bot:b)
-  normalized="${arg//-/_}"
-  for known in "${ALL_BOTS[@]}"; do
-    if [[ "$normalized" == *"$known"* ]]; then
-      NEEDED_BOTS["$known"]=1
-    fi
-  done
+  if [ "$ACTION" = "check" ] && [ "$arg" = "--suite" ] && [ "$#" -ge 2 ]; then
+    CHECK_SUITE="$2"
+    shift 2
+    continue
+  fi
+  scan_token_for_features "$arg"
   EXTRA_ARGS+=("$arg")
   shift
 done
@@ -95,6 +134,35 @@ for b in "${ALL_BOTS[@]}"; do
   fi
 done
 
+if [ "$NEED_HOF" -eq 1 ]; then
+  if [ -n "$FEATURES_LIST" ]; then
+    FEATURES_LIST="${FEATURES_LIST},hof_anchors"
+  else
+    FEATURES_LIST="hof_anchors"
+  fi
+fi
+
+# Optional per-round eval budget gate (enabled when ARENA_ROUND is set; trace/test/build are FREE)
+check_and_increment_budget() {
+  if [ -z "${ARENA_ROUND:-}" ]; then
+    return 0
+  fi
+  local max_evals="${ARENA_MAX_EVALS:-$DEFAULT_MAX_EVALS}"
+  local count_file="/tmp/rts_arena_budget_r${ARENA_ROUND}_${BOT_ID}.count"
+  local used=0
+  if [ -f "$count_file" ]; then
+    used="$(tr -d '[:space:]' < "$count_file" || echo 0)"
+  fi
+  if [ "$used" -ge "$max_evals" ]; then
+    echo "ERROR: [Budget] Round ${ARENA_ROUND} eval limit reached for ${BOT_ID} (${used}/${max_evals})." >&2
+    echo "Use \`trace\` (free) to diagnose issues or wrap up and commit your improvements." >&2
+    exit 3
+  fi
+  used=$((used + 1))
+  echo "$used" > "$count_file"
+  echo "[Budget] Round ${ARENA_ROUND} eval ${used}/${max_evals} for ${BOT_ID} (action=${ACTION})" >&2
+}
+
 touch_active_sources() {
   for d in "${TOUCH_DIRS[@]}"; do
     if [ -d "$d" ]; then
@@ -102,6 +170,9 @@ touch_active_sources() {
     fi
   done
   touch crates/rts-ai/src/lib.rs crates/rts-ai/src/competitors/mod.rs
+  if [ -f "crates/rts-ai/src/common.rs" ]; then
+    touch crates/rts-ai/src/common.rs
+  fi
 }
 
 build_private_bin_locked() {
@@ -127,7 +198,27 @@ case "$ACTION" in
     ) 9>"$COMPUTE_LOCK"
     echo "Built private binary: $PRIVATE_BIN (features: $FEATURES_LIST, cores: $NPROC)"
     ;;
+  trace)
+    (
+      flock -x 9
+      build_private_bin_locked
+      "$PRIVATE_BIN" trace "${EXTRA_ARGS[@]}"
+    ) 9>"$COMPUTE_LOCK"
+    ;;
+  check)
+    check_and_increment_budget
+    (
+      flock -x 9
+      build_private_bin_locked
+      echo "=== [CHECK 1/2] bot:${BOT_ID} vs current (suite=${CHECK_SUITE}) ==="
+      "$PRIVATE_BIN" eval --a "bot:${BOT_ID}" --b current --mode 1v1 --suite "$CHECK_SUITE" "${EXTRA_ARGS[@]}"
+      echo ""
+      echo "=== [CHECK 2/2] bot:${BOT_ID} vs ${CHECK_RIVAL} (suite=${CHECK_SUITE}) ==="
+      "$PRIVATE_BIN" eval --a "bot:${BOT_ID}" --b "$CHECK_RIVAL" --mode 1v1 --suite "$CHECK_SUITE" "${EXTRA_ARGS[@]}"
+    ) 9>"$COMPUTE_LOCK"
+    ;;
   eval|league|tune)
+    check_and_increment_budget
     (
       flock -x 9
       build_private_bin_locked
@@ -135,7 +226,7 @@ case "$ACTION" in
     ) 9>"$COMPUTE_LOCK"
     ;;
   *)
-    echo "Unknown action '$ACTION'. Expected: test, build, eval, league, or tune" >&2
+    echo "Unknown action '$ACTION'. Expected: test, build, trace, check, eval, league, or tune" >&2
     exit 1
     ;;
 esac

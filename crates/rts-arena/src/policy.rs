@@ -21,6 +21,9 @@ pub enum BotSpec {
     Genome(BotGenome),
     /// Dedicated model-agent-owned competitor bot (`crates/rts-ai/src/competitors/<id>/`).
     Competitor(CompetitorId),
+    /// Frozen Round 5 Champion (`opus_med` @ `504b6d8`) for stable cross-round Hall-of-Fame Elo.
+    #[cfg_attr(not(feature = "hof_anchors"), allow(dead_code))]
+    HofR5Opus,
 }
 
 impl BotSpec {
@@ -32,6 +35,16 @@ impl BotSpec {
             "arch:armor" | "arch:armor_push" => Ok(Self::Genome(BotGenome::archetype_armor_push())),
             "arch:air" | "arch:air_raid" => Ok(Self::Genome(BotGenome::archetype_air_raid())),
             "arch:turtle" | "arch:turtle_eco" => Ok(Self::Genome(BotGenome::archetype_turtle_eco())),
+            "hof:r5_opus" | "hof_r5_opus" => {
+                #[cfg(feature = "hof_anchors")]
+                {
+                    Ok(Self::HofR5Opus)
+                }
+                #[cfg(not(feature = "hof_anchors"))]
+                {
+                    Err("Hall-of-Fame anchor 'hof:r5_opus' not compiled into this binary; rebuild with --features hof_anchors".to_string())
+                }
+            }
             s if s.starts_with("bot:") => {
                 let id = &s[4..];
                 let cid = CompetitorId::parse(id)
@@ -82,6 +95,7 @@ impl BotSpec {
             Self::Current => "current".to_string(),
             Self::Genome(g) => g.name.clone(),
             Self::Competitor(cid) => cid.as_str().to_string(),
+            Self::HofR5Opus => "hof_r5_opus".to_string(),
         }
     }
 
@@ -93,6 +107,18 @@ impl BotSpec {
                 BotInstance::Skirmish(SkirmishBot::with_genome(player_id, team_id, difficulty, g.clone()))
             }
             Self::Competitor(cid) => BotInstance::Competitor(cid.create(player_id, team_id, difficulty)),
+            Self::HofR5Opus => {
+                #[cfg(feature = "hof_anchors")]
+                {
+                    BotInstance::Competitor(Box::new(rts_ai::hof_r5_opus::Competitor::new(
+                        player_id, team_id, difficulty,
+                    )))
+                }
+                #[cfg(not(feature = "hof_anchors"))]
+                {
+                    panic!("hof_r5_opus requires --features hof_anchors")
+                }
+            }
         }
     }
 }

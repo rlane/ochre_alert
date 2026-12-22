@@ -942,10 +942,57 @@ pub fn micro_engineers(
     }
 }
 
-/// Nearest uncaptured, unclaimed, currently safe Oil Derrick on our half of the map.
+/// Our ground power standing within `r` of a point.
+fn my_power_near(obs: &BotObservation<'_>, x: f32, z: f32, r: f32) -> f32 {
+    obs.my_units
+        .iter()
+        .filter(|u| u.kind != UnitKind::Engineer && !u.kind.is_air())
+        .filter(|u| dist_sq(u.x, u.z, x, z) < r * r)
+        .map(|u| unit_power(u.kind))
+        .sum()
+}
+
+/// Nearest enemy-held Derrick well outside the enemy base (1v1 only). Maps are point-symmetric,
+/// so the mirror of each Derrick on our half that we have never seen is presumed theirs.
+fn enemy_derrick_target(obs: &BotObservation<'_>, mem: &TacticalMemory) -> Option<(f32, f32)> {
+    if obs.team_count != 2 || obs.tick < 3600 {
+        return None;
+    }
+    let home = mem.home(obs);
+    let foe = mirrored_home(obs, home);
+    let (w, h) = (obs.map_width as f32, obs.map_height as f32);
+    let seen = obs
+        .oil_derricks
+        .iter()
+        .filter(|d| d.team != obs.team_id && d.team != NEUTRAL_ID)
+        .map(|d| (d.x, d.z));
+    let mirrored = obs
+        .oil_derricks
+        .iter()
+        .filter(|d| dist_sq(d.x, d.z, home.0, home.1) < dist_sq(d.x, d.z, foe.0, foe.1))
+        .map(|d| (w - d.x, h - d.z))
+        .filter(|m| obs.oil_derricks.iter().all(|d| dist_sq(d.x, d.z, m.0, m.1) > 8.0 * 8.0));
+    seen.chain(mirrored)
+        .filter(|d| dist_sq(d.0, d.1, foe.0, foe.1) > 50.0 * 50.0)
+        .filter(|d| {
+            obs.enemy_buildings
+                .iter()
+                .all(|b| !b.kind.is_production() || dist_sq(b.x, b.z, d.0, d.1) > 40.0 * 40.0)
+        })
+        .min_by(|a, b| {
+            dist_sq(a.0, a.1, home.0, home.1).total_cmp(&dist_sq(b.0, b.1, home.0, home.1))
+        })
+}
+
+/// Nearest uncaptured, unclaimed, currently safe Oil Derrick: on our half, or anywhere our
+/// troops clearly hold the ground.
 fn pick_derrick(obs: &BotObservation<'_>, mem: &TacticalMemory, eng: &ObservedUnit) -> Option<u32> {
     let home = mem.home(obs);
     let foe = mirrored_home(obs, home);
+    let held = |d: &ObservedBuilding| {
+        let mine = my_power_near(obs, d.x, d.z, 18.0);
+        mine >= 4.0 && mine > 2.0 * mem.enemy_power_near(obs.tick, d.x, d.z, 26.0)
+    };
     obs.oil_derricks
         .iter()
         .filter(|d| d.team != obs.team_id)
@@ -953,9 +1000,10 @@ fn pick_derrick(obs: &BotObservation<'_>, mem: &TacticalMemory, eng: &ObservedUn
         .filter(|d| {
             obs.team_count != 2
                 || dist_sq(d.x, d.z, home.0, home.1) <= dist_sq(d.x, d.z, foe.0, foe.1) * 1.1
+                || (dist_sq(d.x, d.z, foe.0, foe.1) > 50.0 * 50.0 && held(d))
         })
         .filter(|d| {
-            !mem.enemy_seen.values().any(|s| {
+            held(d) || !mem.enemy_seen.values().any(|s| {
                 s.kind != UnitKind::Engineer
                     && obs.tick.saturating_sub(s.tick) < 300
                     && dist_sq(s.x, s.z, d.x, d.z) < 26.0 * 26.0
@@ -2213,6 +2261,7 @@ fn pick_ground_combat_target(
         }) {
             return (thief.x, thief.z);
         }
+        // (A reserve-army Derrick raid was tried in R6: it bled the army, -21..-54 Elo vs R5.)
         return mem.staging_point(obs, genome.staging_dist);
     }
 
@@ -2275,6 +2324,12 @@ fn pick_ground_combat_target(
         })
     {
         return siege_arc_point(obs, eb.x, eb.z, home_x, home_z, genome.inf_flank_standoff, true);
+    }
+
+    // 4b. Enemy-held Oil Derricks outside their base: each is +3 cr/s for them and, once our
+    //     Engineers recapture it, +3 cr/s and a $250 bounty for us.
+    if let Some(d) = enemy_derrick_target(obs, mem) {
+        return siege_arc_point(obs, d.0, d.1, home_x, home_z, 6.0, !prefer_buildings);
     }
 
     // 5. Push remembered enemy building or committed FoW exploration sector

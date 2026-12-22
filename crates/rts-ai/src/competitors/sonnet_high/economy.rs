@@ -186,7 +186,7 @@ impl Economy {
         }
         // Under a rush the screen comes first; tech money is only set aside once it stands.
         if intel.rush && kind == BuildingKind::Factory {
-            return if units(obs, UnitKind::Infantry) >= rush_screen(intel) && pressure == 0.0 {
+            return if units(obs, UnitKind::Infantry) >= rush_screen(intel) && pressure <= defence * 0.6 {
                 f32::from(kind.credit_cost())
             } else {
                 0.0
@@ -294,7 +294,12 @@ impl Economy {
             .iter()
             .filter(|b| b.kind == BuildingKind::Barracks && b.is_complete())
         {
-            if banked || b.queue_len >= if intel.hot { 2 } else { 1 } {
+            // Early insurance against a mass-Infantry opener; a confirmed rush gets all spare cash.
+            let hedge = !has_factory
+                && ((obs.tick < 3200 && infantry < 8)
+                    || (intel.rush && obs.tick < 4400 && infantry < 16 && credits >= 400.0));
+            let depth = if intel.rush && hedge { 3 } else if intel.hot || hedge { 2 } else { 1 };
+            if banked || b.queue_len >= depth {
                 continue;
             }
             let eng_cost = f32::from(UnitKind::Engineer.credit_cost());
@@ -322,7 +327,7 @@ impl Economy {
             let tank_saving = if has_factory { 400.0 } else { 0.0 };
             let surplus = infantry < 18 && free - tank_fund.max(tank_saving) >= cost + 200.0;
             let bare = infantry < 3 && credits >= cost;
-            if (core || surplus || dying || bare)
+            if (core || surplus || dying || bare || (hedge && credits >= cost))
                 && remaining_supply >= UnitKind::Infantry.supply_cost() as usize
             {
                 orders.train(obs, b.id, UnitKind::Infantry);
