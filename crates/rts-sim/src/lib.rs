@@ -7,6 +7,7 @@ pub mod abi;
 pub mod checkpoint;
 pub mod combat;
 pub mod demo;
+pub mod digest;
 pub mod formation;
 pub mod fow;
 pub mod map_features;

@@ -645,6 +645,7 @@ version = "0.1.0"
 dependencies = [
  "miniz_oxide",
  "rayon",
+ "rts-testkit",
  "ruzstd",
  "serde",
  "serde_json",
@@ -666,6 +667,10 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
 ]
+
+[[package]]
+name = "rts-testkit"
+version = "0.1.0"
 
 [[package]]
 name = "rts-wasm"
