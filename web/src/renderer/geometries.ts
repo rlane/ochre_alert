@@ -94,9 +94,6 @@ export interface LowPolyGeometrySet {
   heliBody: THREE.BufferGeometry;
   heliRotor: THREE.BufferGeometry;
   heliTailRotor: THREE.BufferGeometry;
-  heliShadow: THREE.BufferGeometry;
-  heliAmmoPods: THREE.BufferGeometry;
-  heliEmptyBeacon: THREE.BufferGeometry;
   barracks: THREE.BufferGeometry;
   factory: THREE.BufferGeometry;
   helipad: THREE.BufferGeometry;
@@ -105,7 +102,6 @@ export interface LowPolyGeometrySet {
   oilDerrick: THREE.BufferGeometry;
   oilPumpjackBeam: THREE.BufferGeometry;
   rubblePile: THREE.BufferGeometry;
-  scorchCrater: THREE.BufferGeometry;
   treadTrack: THREE.BufferGeometry;
   garrisonFlag: THREE.BufferGeometry;
   scrap: THREE.BufferGeometry;
@@ -234,29 +230,6 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
   const heliTailRotor = mergeColoredParts([
     { geo: new THREE.BoxGeometry(0.92, 0.12, 0.06), color: 0x20252d },
     { geo: new THREE.BoxGeometry(0.12, 0.92, 0.06), color: 0x20252d },
-  ]);
-
-  // 8. True Silhouette Helicopter Ground Shadow (fuselage + stub wings + tail boom + rotor blades — RA2 Pillar 7!)
-  const heliShadow = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(2.4, 0.02, 0.82), color: 0x05090e, tx: 0.1 }, // Fuselage shadow
-    { geo: new THREE.BoxGeometry(1.85, 0.02, 0.26), color: 0x05090e, tx: -1.55 }, // Tail boom shadow
-    { geo: new THREE.BoxGeometry(0.55, 0.02, 2.25), color: 0x05090e, tx: 0.15 }, // Stub wings shadow
-    { geo: new THREE.BoxGeometry(3.4, 0.02, 0.18), color: 0x05090e, ry: 0.45 }, // Rotor blade 1
-    { geo: new THREE.BoxGeometry(0.18, 0.02, 3.4), color: 0x05090e, ry: 0.45 }, // Rotor blade 2
-  ]);
-
-  // 9a. Helicopter Loaded Rocket-Pod Glow Caps
-  const heliAmmoPods = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(0.62, 0.34, 0.34), color: 0xffd43b, tx: 0.48, ty: 0.28, tz: -1.0 },
-    { geo: new THREE.BoxGeometry(0.62, 0.34, 0.34), color: 0xffd43b, tx: 0.48, ty: 0.28, tz: 1.0 },
-    { geo: new THREE.BoxGeometry(0.32, 0.26, 1.45), color: 0xffc300, tx: -0.1, ty: 1.6 },
-  ]);
-
-  // 9b. Helicopter Empty-Ammo Reload Warning Beacon
-  const heliEmptyBeacon = mergeColoredParts([
-    { geo: new THREE.OctahedronGeometry(0.62, 0), color: 0x111822, ty: 2.0 },
-    { geo: new THREE.OctahedronGeometry(0.46, 0), color: 0xffffff, ty: 2.0 },
-    { geo: new THREE.BoxGeometry(0.2, 0.74, 0.2), color: 0xffd43b, ty: 2.0 },
   ]);
 
   // 10. Barracks (4x4): RA2 concrete apron + contact AO, steel Quonset roof with ribs & team crest,
@@ -472,13 +445,6 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     { geo: new THREE.BoxGeometry(0.95, 0.24, 0.68), color: 0xa6634b, tx: 0.42, ty: 0.48, tz: 0.18, rx: -0.35, ry: 0.2 },
   ]);
 
-  // 14c. Multi-Ring Dirt/Ash-Rimmed Blast Crater (RA2 Pillar 7: exposed brown subsoil rim + ash + charred pit!)
-  const scorchCrater = mergeColoredParts([
-    { geo: new THREE.CylinderGeometry(1.18, 1.28, 0.03, 11), color: 0x5c4934, ty: 0.015 }, // Outer exposed brown dirt rim
-    { geo: new THREE.CylinderGeometry(0.84, 0.92, 0.04, 10), color: 0x332d28, ty: 0.025 }, // Mid ash ring
-    { geo: new THREE.CylinderGeometry(0.5, 0.56, 0.05, 9), color: 0x161412, ty: 0.035 }, // Charred dark blast core
-  ]);
-
   // 14d. Subtle Paired Tank Tread Track Mark (ground decal stamped behind moving armor)
   const treadTrack = mergeColoredParts([
     { geo: new THREE.BoxGeometry(0.88, 0.02, 0.34), color: 0x3f3528, ty: 0.01, tz: -0.74 },
@@ -569,9 +535,6 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     heliBody,
     heliRotor,
     heliTailRotor,
-    heliShadow,
-    heliAmmoPods,
-    heliEmptyBeacon,
     barracks,
     factory,
     helipad,
@@ -580,7 +543,6 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     oilDerrick,
     oilPumpjackBeam,
     rubblePile,
-    scorchCrater,
     treadTrack,
     garrisonFlag,
     scrap,

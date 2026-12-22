@@ -35,7 +35,6 @@ export type WorkerInboundMessage =
   | { type: 'preview_formation_slots'; reqId: number; x0: number; z0: number; x1: number; z1: number }
   | { type: 'get_selected_order_chains'; reqId: number }
   | { type: 'select_entity_ids'; reqId: number; ids: Uint32Array }
-  | { type: 'select_building_ids'; reqId: number; ids: Uint32Array }
   | { type: 'can_place_building'; reqId: number; gx: number; gz: number; kind: number; teamId: number }
   | {
       type: 'export_bug_report';
@@ -588,21 +587,6 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
       }
       if (typeof activeSim.select_entity_ids === 'function') {
         activeSim.select_entity_ids(data.ids);
-      }
-      self.postMessage({
-        type: 'rpc_result',
-        reqId: data.reqId,
-        ok: true,
-        memoryBuffer: activeMemory.buffer as unknown as SharedArrayBuffer,
-        frontIndex: activeSim.front_buffer_index(),
-        ptrs: readPointers(activeSim, activeMemory.buffer),
-      } satisfies WorkerOutboundMessage);
-    } else if (data.type === 'select_building_ids') {
-      if (typeof activeSim.select_entity_ids === 'function') {
-        activeSim.select_entity_ids(new Uint32Array(0));
-      }
-      if (typeof activeSim.select_building_ids === 'function') {
-        activeSim.select_building_ids(data.ids);
       }
       self.postMessage({
         type: 'rpc_result',

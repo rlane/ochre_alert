@@ -42,7 +42,6 @@ export interface InputCallbacks {
   onCloseHelp?: () => void;
   isHelpOpen?: () => boolean;
   isModalOpen?: () => boolean;
-  onToggleMute?: () => void;
   onDownloadPerfStats?: () => void;
   onSaveBugReport?: () => void;
 }

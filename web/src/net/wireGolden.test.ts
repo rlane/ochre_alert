@@ -84,7 +84,6 @@ const sends: Record<string, (c: NetClient) => void> = {
   RepairOrAssist: (c) => c.sendRepairOrAssist(ids, 503, true),
   CollectScrap: (c) => c.sendCollectScrap(ids, 504, x, z, true),
   EngineerAutoMode: (c) => c.sendEngineerAutoMode(ids, true, false, x, z),
-  HelipadReload: (c) => c.sendReturnToHelipad(ids, 505, true),
   QueueUnit: (c) => c.sendQueueUnit(506, UnitKind.Tank),
   CancelQueue: (c) => c.sendCancelQueue(507, 2),
   SetRally: (c) => c.sendSetRally(508, x, z),

@@ -17,7 +17,6 @@ import {
   MAX_SCRAP,
   MAX_UNITS,
   PROJECTILE_STRIDE_WORDS,
-  ProjectileFlags,
   ProjectileKind,
   ProjectileWord,
   SCRAP_STRIDE_WORDS,
@@ -137,9 +136,6 @@ export class SceneRenderer {
   private readonly heliBodyMesh: THREE.InstancedMesh;
   private readonly heliRotorMesh: THREE.InstancedMesh;
   private readonly heliTailRotorMesh: THREE.InstancedMesh;
-  private readonly heliShadowMesh: THREE.InstancedMesh;
-  private readonly heliAmmoPodsMesh: THREE.InstancedMesh;
-  private readonly heliEmptyBeaconMesh: THREE.InstancedMesh;
 
   // Building & scrap instanced meshes
   private readonly barracksMesh: THREE.InstancedMesh;
@@ -176,8 +172,6 @@ export class SceneRenderer {
   private readonly ghostWorldOpacityUniform = { value: 1.0 };
   private readonly neutralMat: THREE.MeshPhongMaterial;
   private readonly civMat: THREE.MeshPhongMaterial;
-  private readonly shadowMat: THREE.MeshBasicMaterial;
-  private readonly ammoMat: THREE.MeshBasicMaterial;
   private readonly selRingMat: THREE.MeshBasicMaterial;
   private readonly ownRingMat: THREE.MeshBasicMaterial;
   private readonly autoRingMat: THREE.MeshBasicMaterial;
@@ -424,15 +418,6 @@ attribute float aTeamMask;`
       specular: new THREE.Color(0x3b4450),
     });
     this.civMat = civMat;
-    const shadowMat = new THREE.MeshBasicMaterial({
-      color: 0x05090e,
-      transparent: true,
-      opacity: 0.44,
-      depthWrite: false,
-    });
-    this.shadowMat = shadowMat;
-    const ammoMat = new THREE.MeshBasicMaterial({ vertexColors: true });
-    this.ammoMat = ammoMat;
     const selRingMat = new THREE.MeshBasicMaterial({
       color: SELECTION_COLOR,
       side: THREE.DoubleSide,
@@ -482,9 +467,6 @@ attribute float aTeamMask;`
     this.heliBodyMesh = makeInst(this.geos.heliBody, unitMat, 1024, true, false, true);
     this.heliRotorMesh = makeInst(this.geos.heliRotor, neutralMat, 1024, true, false);
     this.heliTailRotorMesh = makeInst(this.geos.heliTailRotor, neutralMat, 1024, false, false);
-    this.heliShadowMesh = makeInst(this.geos.heliShadow, shadowMat, 1, false, false);
-    this.heliAmmoPodsMesh = makeInst(this.geos.heliAmmoPods, ammoMat, 1, false, false);
-    this.heliEmptyBeaconMesh = makeInst(this.geos.heliEmptyBeacon, ammoMat, 1, false, false);
     this.selectionRingMesh = makeInst(this.geos.selectionRing, selRingMat, MAX_UNITS + 64, false, false);
     this.selectionRingMesh.renderOrder = 14;
 
@@ -580,9 +562,6 @@ attribute float aTeamMask;`
       this.heliBodyMesh,
       this.heliRotorMesh,
       this.heliTailRotorMesh,
-      this.heliShadowMesh,
-      this.heliAmmoPodsMesh,
-      this.heliEmptyBeaconMesh,
       this.selectionRingMesh,
       this.ownUnitRingMesh,
       this.autoRangeRingMesh
@@ -1311,9 +1290,6 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     this.neutralMat.transparent = isCrossfading;
     this.civMat.opacity = world3dOpacity;
     this.civMat.transparent = isCrossfading;
-    this.ammoMat.opacity = world3dOpacity;
-    this.ammoMat.transparent = isCrossfading;
-    this.shadowMat.opacity = 0.44 * world3dOpacity;
     this.selRingMat.opacity = 0.92 * world3dOpacity;
     this.ownRingMat.opacity = 0.48 * world3dOpacity;
     this.autoRingMat.opacity = 0.56 * world3dOpacity;
@@ -1332,8 +1308,6 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     let nSandbag = 0;
     let nTank = 0;
     let nHeli = 0;
-    const nHeliLoaded = 0;
-    const nHeliEmpty = 0;
     let nSelRing = 0;
     let nOwnRing = 0;
     let nAutoRing = 0;
@@ -2392,9 +2366,6 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       flush(this.heliBodyMesh, nHeli, true);
       flush(this.heliRotorMesh, nHeli, false);
       flush(this.heliTailRotorMesh, nHeli, false);
-      flush(this.heliShadowMesh, 0, false);
-      flush(this.heliAmmoPodsMesh, nHeliLoaded, true);
-      flush(this.heliEmptyBeaconMesh, nHeliEmpty, false);
       flush(this.selectionRingMesh, nSelRing, false);
       flush(this.ownUnitRingMesh, nOwnRing, false);
       flush(this.autoRangeRingMesh, nAutoRing, true);
@@ -2610,7 +2581,6 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       const meta = u32[pb + ProjectileWord.MetaPacked];
       const kind = (meta & 0xff) as ProjectileKind;
       const team = (meta >>> 8) & 0xff;
-      const pFlags = (meta >>> 16) & 0xffff;
 
       const px = f32[pb + ProjectileWord.PosX];
       const py = f32[pb + ProjectileWord.PosY];
@@ -2648,49 +2618,6 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
         this.vfx.spawnMuzzleFlash(rx, ry, rz, 0.85, 0xff7b1a, 0.14);
       } else if (allowVfx && kind === ProjectileKind.SmokeShell) {
         this.vfx.spawnSmokePuff(rx, ry, rz, 0.24, 0.96, 0.8, 0.86, 0xd8e4ef, 0.45, 0.94, 0.28);
-      }
-
-      // Spawn crisp explosion shockwaves + scorch craters on explosive impacts (fires on new ticks, including paused stepTicks)
-      if (
-        (allowVfx || isNewTick) &&
-        (pFlags & ProjectileFlags.ImpactedThisTick) !== 0 &&
-        (kind === ProjectileKind.TankShell ||
-          kind === ProjectileKind.HeliRocket ||
-          kind === ProjectileKind.Bazooka ||
-          kind === ProjectileKind.ArtilleryShell ||
-          kind === ProjectileKind.SmokeShell)
-      ) {
-        if (kind === ProjectileKind.ArtilleryShell) {
-          this.vfx.spawnArtilleryExplosion(
-            px,
-            py,
-            pz,
-            5.5,
-            this.sampleCraterPlacement(px, pz, 5.5)
-          );
-          this.sfx?.playWorld('artilleryBoom', px, pz, 1.45);
-        } else if (kind === ProjectileKind.SmokeShell) {
-          this.vfx.spawnSmokeShellImpact(px, py, pz, SMOKE_CLOUD_RADIUS);
-          this.sfx?.playWorld('smokePop', px, pz, 1.0);
-        } else {
-          const radius =
-            kind === ProjectileKind.TankShell
-              ? 3.8
-              : kind === ProjectileKind.HeliRocket
-                ? 3.4
-                : 2.2;
-          const col = kind === ProjectileKind.TankShell ? 0xffb703 : 0xff6b35;
-          this.vfx.spawnExplosion(
-            px,
-            py,
-            pz,
-            radius,
-            col,
-            true,
-            this.sampleCraterPlacement(px, pz, radius)
-          );
-          this.sfx?.playWorld('explosion', px, pz, radius / 3.2);
-        }
       }
 
       // 3D Heavy Tank Shells, Incoming Artillery Shells, Rocket Darts, and Small Fast 3D Bullet Bolts

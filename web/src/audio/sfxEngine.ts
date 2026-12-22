@@ -157,18 +157,6 @@ export class SfxEngine {
     }
   }
 
-  public getPriority(kind: SfxKind): SfxPriority {
-    return SFX_PRIORITY[kind];
-  }
-
-  public get lastPriorityDuckCount(): number {
-    return this.priorityDuckCount;
-  }
-
-  public get lastPriorityPreemptCount(): number {
-    return this.priorityPreemptCount;
-  }
-
   public get artilleryPriority(): SfxPriority {
     return SFX_PRIORITY.artilleryThump;
   }

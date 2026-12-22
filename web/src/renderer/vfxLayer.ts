@@ -512,7 +512,7 @@ export class VfxLayer {
   private readonly zAxis = new THREE.Vector3(0, 0, 1);
   private readonly dirScratch = new THREE.Vector3();
 
-  constructor(geos: LowPolyGeometrySet, craterDecalTex?: THREE.Texture) {
+  constructor(geos: LowPolyGeometrySet, craterDecalTex: THREE.Texture) {
     // --- 1. Health / Progress Bars ---
     const quad = new THREE.PlaneGeometry(1, 1);
     this.barGeo = new THREE.InstancedBufferGeometry();
@@ -882,33 +882,19 @@ export class VfxLayer {
     this.flyingTracerMesh.frustumCulled = false;
     this.flyingTracerMesh.renderOrder = 16;
 
-    const craterGeo = craterDecalTex
-      ? (() => {
-          const g = new THREE.PlaneGeometry(2.6, 2.6);
-          g.rotateX(-Math.PI * 0.5);
-          return g;
-        })()
-      : geos.scorchCrater;
+    const craterGeo = new THREE.PlaneGeometry(2.6, 2.6);
+    craterGeo.rotateX(-Math.PI * 0.5);
     this.craterMesh = new THREE.InstancedMesh(
       craterGeo,
-      craterDecalTex
-        ? new THREE.MeshLambertMaterial({
-            map: craterDecalTex,
-            transparent: true,
-            depthTest: true,
-            depthWrite: false,
-            polygonOffset: true,
-            polygonOffsetFactor: -5,
-            polygonOffsetUnits: -5,
-          })
-        : new THREE.MeshLambertMaterial({
-            vertexColors: true,
-            depthTest: true,
-            depthWrite: false,
-            polygonOffset: true,
-            polygonOffsetFactor: -5,
-            polygonOffsetUnits: -5,
-          }),
+      new THREE.MeshLambertMaterial({
+        map: craterDecalTex,
+        transparent: true,
+        depthTest: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -5,
+        polygonOffsetUnits: -5,
+      }),
       MAX_SCORCH_CRATERS
     );
     this.craterMesh.count = 0;

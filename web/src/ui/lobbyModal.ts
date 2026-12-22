@@ -1299,10 +1299,6 @@ export class LobbyModal {
     return this.startupMode;
   }
 
-  public getCurrentTab(): LobbyTabId {
-    return this.activeTab;
-  }
-
   public setServerStatus(status: LobbyServerStatus): void {
     if (this.serverStatus === status) return;
     this.serverStatus = status;

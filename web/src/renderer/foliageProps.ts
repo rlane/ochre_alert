@@ -365,7 +365,6 @@ export function buildFoliagePropsVisuals(
   const createLayer = (
     list: number[],
     geo: THREE.BufferGeometry,
-    _roughness: number,
     castShadow: boolean,
     useTintMask = false
   ): InstancedPropLayer | null => {
@@ -441,11 +440,11 @@ export function buildFoliagePropsVisuals(
   };
 
   const layers: InstancedPropLayer[] = [];
-  const coniferLayer = createLayer(conifers, coniferGeo, 0.88, true, true);
-  const broadleafLayer = createLayer(broadleafs, broadleafGeo, 0.86, true, true);
+  const coniferLayer = createLayer(conifers, coniferGeo, true, true);
+  const broadleafLayer = createLayer(broadleafs, broadleafGeo, true, true);
   // Low ground-hugging shrubs receive shadows without adding geometry to the shadow pass
-  const shrubLayer = createLayer(shrubs, shrubGeo, 0.90, false, false);
-  const rockLayer = createLayer(rocks, rockGeo, 0.88, true, false);
+  const shrubLayer = createLayer(shrubs, shrubGeo, false, false);
+  const rockLayer = createLayer(rocks, rockGeo, true, false);
   if (coniferLayer) layers.push(coniferLayer);
   if (broadleafLayer) layers.push(broadleafLayer);
   if (shrubLayer) layers.push(shrubLayer);

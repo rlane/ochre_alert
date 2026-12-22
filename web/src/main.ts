@@ -630,10 +630,6 @@ async function bootstrap(): Promise<void> {
     },
     isHelpOpen: () => hud.isHelpOpen(),
     isModalOpen: () => Boolean(bugReportModal?.isOpen || lobbyModal?.visible),
-    onToggleMute: () => {
-      const muted = sfx.toggleMute();
-      hud.setMuteVisual(muted);
-    },
     onDownloadPerfStats: () => {
       downloadPerfStats();
     },

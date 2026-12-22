@@ -318,7 +318,6 @@ export class NetClient implements ExternalCommandSink {
   private readonly scrap = new Map<number, NetScrapState>();
   private readonly selectedIds = new Set<number>();
   private readonly queues = new Map<number, ProductionQueueItem[]>();
-  private readonly activeShots: Array<NetShotFxEvent & { age: number }> = [];
   private readonly activeBallistics: ActiveBallistic[] = [];
   private readonly sentCommandLog: Array<{
     tick: number;
@@ -833,7 +832,6 @@ export class NetClient implements ExternalCommandSink {
   public resetInterpolationAfterPause(): void {
     const now = performance.now();
     this.activeBallistics.length = 0;
-    this.activeShots.length = 0;
     this.lastDeltaArrivalMs = 0;
     this.avgDeltaIntervalMs = 65;
     this.lastStepWallMs = now;
@@ -1193,13 +1191,6 @@ export class NetClient implements ExternalCommandSink {
     this.sendRaw(w2.finish());
   }
 
-  public sendReturnToHelipad(heliIds: number[], helipadId: number, shiftQueue: boolean): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.HelipadReload, shiftQueue);
-    w.writeU32Vec(heliIds);
-    w.writeU32(helipadId);
-    this.sendRaw(w.finish());
-  }
-
   public sendQueueUnit(buildingId: number, unitKind: UnitKind): void {
     const w = this.beginPlayerCommand(NetCommandOpcode.QueueUnit, false);
     w.writeU32(buildingId);
@@ -1548,7 +1539,6 @@ export class NetClient implements ExternalCommandSink {
     this.callbacks.onProductionQueues?.(this.queues);
 
     this.units.clear();
-    this.activeShots.length = 0;
     this.activeBallistics.length = 0;
     const uCount = r.readU16();
     const now = performance.now();
@@ -1650,7 +1640,6 @@ export class NetClient implements ExternalCommandSink {
       (this.lastStepWallMs > 0 && now - this.lastStepWallMs > 250);
     if (isCatchupBurst) {
       this.activeBallistics.length = 0;
-      this.activeShots.length = 0;
       this.lastDeltaArrivalMs = 0;
       this.avgDeltaIntervalMs = 65;
     } else {
@@ -2139,33 +2128,10 @@ export class NetClient implements ExternalCommandSink {
     }
     this.views.headerU32[HeaderWord.ScrapCount] = sIdx;
 
-    // Pack transient small-arms shots & stepped ballistic ordnance
+    // Pack stepped ballistic ordnance
     const pf32 = this.views.projectilesF32;
     const pu32 = this.views.projectilesU32;
     let pIdx = 0;
-
-    for (let i = this.activeShots.length - 1; i >= 0; i--) {
-      const st = this.activeShots[i];
-      st.age += dt;
-      if (st.age > 0.14) {
-        this.activeShots.splice(i, 1);
-        continue;
-      }
-      const pb = pIdx * PROJECTILE_STRIDE_WORDS;
-      pf32[pb + ProjectileWord.PrevX] = st.x0;
-      pf32[pb + ProjectileWord.PrevY] = st.y0;
-      pf32[pb + ProjectileWord.PrevZ] = st.z0;
-      pf32[pb + ProjectileWord.PosX] = st.x1;
-      pf32[pb + ProjectileWord.PosY] = st.y1;
-      pf32[pb + ProjectileWord.PosZ] = st.z1;
-      pu32[pb + ProjectileWord.MetaPacked] = packProjectileMeta(
-        st.kind,
-        st.teamId,
-        ProjectileFlags.Active
-      );
-      pf32[pb + ProjectileWord.AgeSec] = st.age;
-      pIdx++;
-    }
 
     const stepDt = Math.max(0, Math.min(dt, 0.05));
     const mapW = this.views.headerU32[HeaderWord.MapWidth] || DEFAULT_MAP_WIDTH;

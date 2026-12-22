@@ -139,7 +139,6 @@ export interface ExternalCommandSink {
   sendRepairOrAssist(engineerIds: number[], buildingId: number, shiftQueue: boolean): void;
   sendCollectScrap(engineerIds: number[], scrapId: number, x: number, z: number, shiftQueue: boolean): void;
   sendEngineerAutoMode(engineerIds: number[], autoRepair: boolean, autoReclaim: boolean, cx: number, cz: number): void;
-  sendReturnToHelipad(heliIds: number[], helipadId: number, shiftQueue: boolean): void;
   sendQueueUnit(buildingId: number, unitKind: UnitKind): void;
   sendCancelQueue(buildingId: number, slot: number): void;
   sendSetRally(buildingId: number, x: number, z: number): void;
@@ -1170,7 +1169,6 @@ export class SimBridge {
       | { type: 'preview_formation_slots'; x0: number; z0: number; x1: number; z1: number }
       | { type: 'get_selected_order_chains' }
       | { type: 'select_entity_ids'; ids: Uint32Array }
-      | { type: 'select_building_ids'; ids: Uint32Array }
       | { type: 'can_place_building'; gx: number; gz: number; kind: number; teamId: number }
       | {
           type: 'export_bug_report';
@@ -3116,26 +3114,6 @@ export class SimBridge {
       return;
     }
     this.pushCommand(CommandType.Ungarrison, CommandFlags.None, buildingId);
-  }
-
-  public issueReturnToHelipad(helipadId = 0, shiftQueue = false): boolean {
-    const helis = this.getSelectedEntityIdsOfKind(UnitKind.Helicopter);
-    if (helis.length === 0) return false;
-    const pad = helipadId > 0 ? this.findBuildingById(helipadId) : null;
-    if (pad) {
-      for (let i = 0; i < helis.length; i++) {
-        this.setOrderTargetForEntity(helis[i], pad.x, pad.z, shiftQueue);
-      }
-    }
-    if (this.externalSink) {
-      this.externalSink.sendReturnToHelipad(helis, helipadId, shiftQueue);
-      return true;
-    }
-    return this.pushCommand(
-      CommandType.ReturnToHelipad,
-      shiftQueue ? CommandFlags.ShiftQueue : CommandFlags.None,
-      helipadId
-    );
   }
 
   public issueQueueUnit(buildingId: number, unitKind: UnitKind): boolean {

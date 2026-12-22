@@ -605,10 +605,11 @@ fn command_name(cmd: &NetCommand) -> &'static str {
         NetCommand::CollectScrap { .. } => "CollectScrap",
         NetCommand::ToggleAutoRepair { .. } => "EngineerAutoMode",
         NetCommand::ToggleAreaCollect { .. } => "EngineerAutoMode",
-        NetCommand::HelipadReload { .. } => "HelipadReload",
         NetCommand::QueueUnit { .. } => "QueueUnit",
         NetCommand::CancelQueue { .. } => "CancelQueue",
-        NetCommand::CancelBuilding { .. } => "CancelBuilding", // The client cannot send this.
+        // The client does not send these two.
+        NetCommand::HelipadReload { .. } => "HelipadReload",
+        NetCommand::CancelBuilding { .. } => "CancelBuilding",
         NetCommand::SetRally { .. } => "SetRally",
         NetCommand::HoldFire { .. } => "HoldFire",
         NetCommand::RepairUnit { .. } => "RepairUnit",
@@ -662,7 +663,6 @@ fn client_frames() -> Vec<Value> {
                 radius: 28.0,
             },
         ),
-        (true, NetCommand::HelipadReload { unit_ids: ids(), helipad_id: 505 }),
         (
             false,
             NetCommand::QueueUnit {

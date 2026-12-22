@@ -57,14 +57,9 @@ const TEAM_COLORS: THREE.Color[][] = TEAM_PALETTES_HEX.map((arr) =>
   arr.map((hex) => new THREE.Color(hex))
 );
 
-export const TEAM0_PRIMARY = new THREE.Color(0x2890ff);
-export const TEAM1_PRIMARY = new THREE.Color(0xf03e3e);
 export const NEUTRAL_COLOR = new THREE.Color(0xd8cfc2);
 export const SELECTION_COLOR = new THREE.Color(0x4ef28e);
 export const SCRAP_COLOR = new THREE.Color(0xd99b38);
-export const SANDBAG_COLOR = new THREE.Color(0xc7ad7f);
-export const AMMO_LOADED_COLOR = new THREE.Color(0xffc300);
-export const AMMO_EMPTY_COLOR = new THREE.Color(0xff2e2e);
 
 export function getTeamColor(teamId: number, ownerId: number, out: THREE.Color): THREE.Color {
   if (teamId === 255) {

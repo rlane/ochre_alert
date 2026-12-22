@@ -289,24 +289,6 @@ body,
   flex-shrink: 0;
 }
 
-.badge-tactical {
-  background: rgba(59, 156, 255, 0.18);
-  border-color: rgba(59, 156, 255, 0.55);
-  color: #7cc0ff;
-}
-
-.badge-mid {
-  background: rgba(245, 185, 66, 0.18);
-  border-color: rgba(245, 185, 66, 0.55);
-  color: #ffd166;
-}
-
-.badge-strategic {
-  background: rgba(240, 72, 72, 0.2);
-  border-color: rgba(240, 72, 72, 0.6);
-  color: #ff8c8c;
-}
-
 .hud-economy {
   display: flex;
   align-items: center;
@@ -663,12 +645,6 @@ body,
   color: var(--border-gold);
 }
 
-.modal-subtitle {
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-top: 2px;
-}
-
 .modal-tabs {
   display: flex;
   gap: 6px;
@@ -825,23 +801,6 @@ body,
   margin-bottom: 10px;
 }
 
-.mp-ai-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 14px;
-  align-items: center;
-  margin-bottom: 10px;
-}
-
-.form-check {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--text-main);
-  cursor: pointer;
-}
-
 .modal-actions {
   display: flex;
   justify-content: flex-end;
@@ -870,43 +829,6 @@ body,
   font-family: var(--font-mono);
   font-size: 11px;
   line-height: 1.4;
-}
-
-.mp-status-bar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 8px 10px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 2px;
-  margin-bottom: 10px;
-}
-
-.roster-box {
-  background: #0b1018;
-  border: 1px solid var(--border-steel);
-  border-radius: 2px;
-  padding: 10px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-muted);
-  max-height: 180px;
-  overflow-y: auto;
-}
-
-.roster-head {
-  color: var(--border-gold);
-  margin-bottom: 6px;
-  font-weight: 700;
-}
-
-.roster-row {
-  display: flex;
-  justify-content: space-between;
-  padding: 3px 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-  color: var(--text-main);
 }
 
 .replay-panel-copy {
