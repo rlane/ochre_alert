@@ -2,7 +2,9 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
+use rts_ai::gene::GenomeFile;
 use rts_ai::{
     BaselineV0Bot, BotDifficulty, BotGenome, BotObservation, CompetitorBot, CompetitorId,
     SkirmishBot,
@@ -21,6 +23,12 @@ pub enum BotSpec {
     Genome(BotGenome),
     /// Dedicated model-agent-owned competitor bot (`crates/rts-ai/src/competitors/<id>/`).
     Competitor(CompetitorId),
+    /// The same bot with a genome other than the one it ships with.
+    Evolved {
+        id: CompetitorId,
+        genome: Arc<[f32]>,
+        label: String,
+    },
     /// Most recent league winner (Round 9 `neon_high` @ `79f792d`); Elo anchor at `1900.0`.
     #[cfg_attr(not(feature = "hof_anchors"), allow(dead_code))]
     HofPrev1,
@@ -45,38 +53,55 @@ impl BotSpec {
                 Self::require_hof(spec, Self::HofPrev2)
             }
             s if s.starts_with("bot:") => {
-                let id = &s[4..];
-                let cid = CompetitorId::parse(id)
-                    .ok_or_else(|| format!("Unknown competitor bot '{id}'"))?;
-                if !cid.is_enabled() {
-                    return Err(format!(
-                        "Competitor '{}' is not enabled in this build (compile with --features bot_{})",
-                        cid.as_str(),
-                        cid.as_str()
-                    ));
-                }
-                Ok(Self::Competitor(cid))
+                Self::parse_competitor(&s[4..])
             }
-            s if CompetitorId::parse(s).is_some() => {
-                let cid = CompetitorId::parse(s).unwrap();
-                if !cid.is_enabled() {
-                    return Err(format!(
-                        "Competitor '{}' is not enabled in this build (compile with --features bot_{})",
-                        cid.as_str(),
-                        cid.as_str()
-                    ));
-                }
-                Ok(Self::Competitor(cid))
-            }
+            s if CompetitorId::parse(s).is_some() => Self::parse_competitor(s),
             s if s.starts_with("file:") => {
                 let path = &s[5..];
                 Self::from_file(Path::new(path))
             }
             path if Path::new(path).exists() => Self::from_file(Path::new(path)),
             other => Err(format!(
-                "Unknown BotSpec '{other}'. Expected: baseline, current, hof:prev1, hof:prev2, bot:<competitor>, arch:*, or file:<path.json>"
+                "Unknown BotSpec '{other}'. Expected: baseline, current, hof:prev1, hof:prev2, bot:<competitor>[@defaults|@<genome.json>], arch:*, or file:<path.json>"
             )),
         }
+    }
+
+    /// `<id>`, `<id>@defaults` (default genes) or `<id>@<genome.json>`.
+    fn parse_competitor(spec: &str) -> Result<Self, String> {
+        let (name, source) = match spec.split_once('@') {
+            Some((name, source)) => (name, Some(source)),
+            None => (spec, None),
+        };
+        let id =
+            CompetitorId::parse(name).ok_or_else(|| format!("Unknown competitor bot '{name}'"))?;
+        if !id.is_enabled() {
+            return Err(format!(
+                "Competitor '{}' is not enabled in this build (compile with --features bot_{})",
+                id.as_str(),
+                id.as_str()
+            ));
+        }
+        let Some(source) = source else {
+            return Ok(Self::Competitor(id));
+        };
+        if id.genes().is_empty() {
+            return Err(format!("Competitor '{}' has no genes", id.as_str()));
+        }
+        let genome = if source == "defaults" {
+            id.default_genome()
+        } else {
+            let raw = fs::read_to_string(source)
+                .map_err(|e| format!("Failed to read genome {source}: {e}"))?;
+            GenomeFile::parse(&raw)
+                .map_err(|e| format!("{source}: {e}"))?
+                .genome(id.genes())
+        };
+        Ok(Self::Evolved {
+            id,
+            genome: genome.into(),
+            label: format!("{}@{source}", id.as_str()),
+        })
     }
 
     /// Rejects a Hall-of-Fame spec when the frozen snapshots are not compiled in.
@@ -105,6 +130,7 @@ impl BotSpec {
             Self::Current => "current".to_string(),
             Self::Genome(g) => g.name.clone(),
             Self::Competitor(cid) => cid.as_str().to_string(),
+            Self::Evolved { label, .. } => label.clone(),
             Self::HofPrev1 => "hof_r9_neon".to_string(),
             Self::HofPrev2 => "hof_r8_neon".to_string(),
         }
@@ -132,6 +158,9 @@ impl BotSpec {
             Self::Competitor(cid) => {
                 BotInstance::Competitor(cid.create(player_id, team_id, difficulty))
             }
+            Self::Evolved { id, genome, .. } => BotInstance::Competitor(
+                id.create_with_genome(player_id, team_id, difficulty, genome),
+            ),
             #[cfg(feature = "hof_anchors")]
             Self::HofPrev1 => BotInstance::Competitor(Box::new(
                 rts_ai::hof_prev1::Competitor::new(player_id, team_id, difficulty),
@@ -218,5 +247,32 @@ mod tests {
     #[test]
     fn retired_hof_r5_spec_is_rejected() {
         assert!(BotSpec::parse("hof:r5_opus").is_err());
+    }
+
+    #[test]
+    fn genome_specs_parse() {
+        let id = CompetitorId::SonnetHigh;
+        if !id.is_enabled() {
+            return;
+        }
+        let genome_of = |spec: &str| match BotSpec::parse(spec) {
+            Ok(BotSpec::Evolved { genome, .. }) => genome.to_vec(),
+            other => panic!("{spec}: {other:?}"),
+        };
+        assert_eq!(genome_of("bot:sonnet_high@defaults"), id.default_genome());
+        assert!(matches!(
+            BotSpec::parse("bot:sonnet_high"),
+            Ok(BotSpec::Competitor(_))
+        ));
+        assert!(BotSpec::parse("bot:sonnet_high@/no/such/file.json").is_err());
+        assert!(BotSpec::parse("bot:nobody@defaults").is_err());
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../rts-ai/src/competitors/sonnet_high/genome.json"
+        );
+        assert_eq!(
+            genome_of(&format!("bot:sonnet_high@{shipped}")),
+            id.shipped_genome()
+        );
     }
 }

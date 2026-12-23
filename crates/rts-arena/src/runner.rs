@@ -46,6 +46,21 @@ impl MatchMode {
     }
 }
 
+/// First seed of the maps `evolve` searches on, and of those it holds out for its final check.
+/// Each round uses the next 10,000. Official tournament seeds stay far below.
+pub const SEARCH_SEEDS: u64 = 1_000_000;
+pub const GATE_SEEDS: u64 = 2_000_000;
+
+/// Biome and size of an evolution seed's map: the same four pairings as `mini` and `round:<N>`.
+pub fn evolution_map(seed: u64) -> (MapBiome, u32) {
+    [
+        (MapBiome::TemperateTown, 256),
+        (MapBiome::DesertIndustrial, 192),
+        (MapBiome::SnowyAlpine, 256),
+        (MapBiome::UrbanRiver, 320),
+    ][(seed % 4) as usize]
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalSuite {
     /// 4 games: 2 diverse seeds x 2 mirrored sides (ultra-fast regression smoke gate)
@@ -198,6 +213,9 @@ impl EvalSuite {
             if let Some(&(_, biome, size, _)) = suite.matchups().iter().find(|&&(s, _, _, _)| s == seed) {
                 return Some((biome, size));
             }
+        }
+        if seed >= SEARCH_SEEDS {
+            return Some(evolution_map(seed));
         }
         if seed >= 10_000 {
             let round = ((seed - 10_000) / 100) as u32;

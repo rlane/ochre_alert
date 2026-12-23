@@ -11,7 +11,7 @@ pub mod tactics;
 use rts_sim::PlayerCommand;
 
 use crate::apm::{ApmLimiter, CommandPriority};
-use crate::competitors::CompetitorBot;
+use crate::competitors::{CompetitorBot, EvolvableBot};
 use crate::genome::BotGenome;
 use crate::observe::BotObservation;
 use crate::BotDifficulty;
@@ -55,6 +55,13 @@ impl Competitor {
             memory: TacticalMemory::default(),
             apm: ApmLimiter::default(),
         }
+    }
+}
+
+// No tunable genes yet; see "Choosing genes" in docs/AI_GENOME_EVOLUTION.md.
+impl EvolvableBot for Competitor {
+    fn from_genome(player_id: u8, team_id: u8, difficulty: BotDifficulty, _genome: &[f32]) -> Self {
+        Self::new(player_id, team_id, difficulty)
     }
 }
 

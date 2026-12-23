@@ -27,7 +27,7 @@
 #   (test audits strict FoW + 80 APM: <= 80 cmds/60s, <= 6/1s)
 #   scripts/arena-worker.sh <bot_id> eval [rts-arena eval args...]
 #   scripts/arena-worker.sh <bot_id> league [rts-arena league args...]
-#   scripts/arena-worker.sh <bot_id> tune [rts-arena tune args...]
+#   (constants are tuned between rounds by scripts/evolve-round.sh, not by workers)
 #
 # Examples:
 #   scripts/arena-worker.sh opus_med trace --a bot:opus_med --b bot:sonnet_high --seed 101 --interval 60
@@ -38,7 +38,7 @@
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
-  echo "Usage: $0 <bot_id> <test|build|trace|check|check2v2|eval|league|tune> [args...]" >&2
+  echo "Usage: $0 <bot_id> <test|build|trace|check|check2v2|eval|league> [args...]" >&2
   exit 1
 fi
 
@@ -237,7 +237,7 @@ case "$ACTION" in
       "$PRIVATE_BIN" eval --a "bot:${BOT_ID}" --b "$CHECK_RIVAL" --mode 2v2 --suite "$CHECK_SUITE" "${EXTRA_ARGS[@]}"
     ) 9>"$COMPUTE_LOCK"
     ;;
-  eval|league|tune)
+  eval|league)
     check_and_increment_budget
     (
       flock -x 9
@@ -246,7 +246,7 @@ case "$ACTION" in
     ) 9>"$COMPUTE_LOCK"
     ;;
   *)
-    echo "Unknown action '$ACTION'. Expected: test, build, trace, check, check2v2, eval, league, or tune" >&2
+    echo "Unknown action '$ACTION'. Expected: test, build, trace, check, check2v2, eval, or league" >&2
     exit 1
     ;;
 esac

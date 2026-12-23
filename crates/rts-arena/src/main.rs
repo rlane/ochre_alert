@@ -1,8 +1,8 @@
 //! `rts-arena`: Headless self-play tournament, Elo ladder, telemetry analyzer, and
-//! automated genome hill-climber for Ochre Alert (`rts-ai`).
+//! genome evolution for Ochre Alert (`rts-ai`).
 
 mod elo;
-mod optimizer;
+mod evolve;
 mod policy;
 mod runner;
 mod telemetry;
@@ -12,17 +12,17 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use clap::{ArgAction, Args, Parser, Subcommand};
-use rts_ai::{BotDifficulty, BotGenome};
+use rts_ai::{BotDifficulty, BotGenome, CompetitorId};
 use rts_sim::types::{MapBiome, PASSIVE_INCOME_PER_SEC, SIM_TICK_HZ};
 
 use crate::elo::run_league;
-use crate::optimizer::{run_genome_hillclimb, TuneConfig};
+use crate::evolve::{EvolveConfig, Preset};
 use crate::policy::BotSpec;
 use crate::runner::{
     evaluate_head_to_head, parse_biome, run_trace_match, EvalSuite, MatchMode, RunOptions,
 };
 
-const SPECS_HELP: &str = "Specs:\n  baseline | current | hof:prev1 | hof:prev2 | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high> | arch:* | file:<path.json>";
+const SPECS_HELP: &str = "Specs:\n  baseline | current | hof:prev1 | hof:prev2 | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high>[@defaults|@<genome.json>] | arch:* | file:<path.json>";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -196,46 +196,40 @@ enum ArenaCommand {
         run: CommonRunArgs,
     },
 
-    /// Hill-climb a `BotGenome` against a set of opponents
-    Tune {
-        /// Starting genome spec
-        #[arg(long, value_name = "SPEC", default_value = "current")]
-        base: String,
+    /// Evolve a competitor's genes and write its `genome.json` if a better genome is found
+    Evolve {
+        /// Competitor to evolve (e.g. `sonnet_high`)
+        #[arg(long, value_name = "BOT")]
+        bot: String,
 
-        /// Comma-separated list of opponent specs
+        /// Round number; decides the maps and the random seed
+        #[arg(long, value_name = "N")]
+        round: u32,
+
+        /// Number of games: `standard` (1,120), `long` (1,920) or `overnight` (3,040), with five opponents
+        #[arg(long, default_value = "standard", value_parser = Preset::parse)]
+        preset: Preset,
+
+        /// Comma-separated opponent specs; use the field of the official tournament
         #[arg(
             long,
             value_name = "SPEC1,SPEC2,...",
-            default_value = "baseline,arch:inf_rush,arch:armor"
+            value_delimiter = ',',
+            required = true
         )]
-        opponents: String,
+        opponents: Vec<String>,
 
-        /// Output path for the tuned genome JSON
-        #[arg(
-            long,
-            value_name = "GENOME_JSON",
-            default_value = "ai_arena/tuned_genome.json"
-        )]
-        out: String,
+        /// Directory for checkpoints and records
+        #[arg(long, value_name = "DIR", default_value = "ai_arena/evolution")]
+        state_dir: PathBuf,
 
-        /// Number of hill-climbing generations
-        #[arg(long, value_name = "N", default_value_t = 3)]
-        gens: usize,
+        /// Where to write an accepted genome (defaults to the bot's own `genome.json`)
+        #[arg(long, value_name = "GENOME_JSON")]
+        out: Option<PathBuf>,
 
-        /// Candidate mutations evaluated per generation
-        #[arg(long, value_name = "N", default_value_t = 4)]
-        pop: usize,
-
-        /// Initial mutation step scale
-        #[arg(long, value_name = "FLOAT", default_value_t = 0.65)]
-        scale: f32,
-
-        /// Random seed for mutation sampling
-        #[arg(long, value_name = "SEED", default_value_t = 42)]
-        seed: u64,
-
-        #[command(flatten)]
-        run: CommonRunArgs,
+        /// Continue from this round's checkpoint, if there is one
+        #[arg(long)]
+        resume: bool,
     },
 
     /// Serialize a bot spec's `BotGenome` to a JSON file
@@ -359,9 +353,10 @@ fn main() {
             }
             if include_hof {
                 for spec in ["hof:prev1", "hof:prev2"] {
-                    entrants.push(BotSpec::parse(spec).unwrap_or_else(|e| {
-                        panic!("{e} (or pass --include-hof=false)")
-                    }));
+                    entrants.push(
+                        BotSpec::parse(spec)
+                            .unwrap_or_else(|e| panic!("{e} (or pass --include-hof=false)")),
+                    );
                 }
             }
             let opts = run.to_run_options();
@@ -388,41 +383,42 @@ fn main() {
                 json_path.display()
             );
         }
-        ArenaCommand::Tune {
-            base,
+        ArenaCommand::Evolve {
+            bot,
+            round,
+            preset,
             opponents,
+            state_dir,
             out,
-            gens,
-            pop,
-            scale,
-            seed,
-            run,
+            resume,
         } => {
-            let base_spec = BotSpec::parse(&base).unwrap_or_else(|e| panic!("{e}"));
-            let initial = match base_spec {
-                BotSpec::Genome(g) => g,
-                BotSpec::Current
-                | BotSpec::BaselineV0
-                | BotSpec::Competitor(_)
-                | BotSpec::HofPrev1
-                | BotSpec::HofPrev2 => BotGenome::default(),
-            };
+            let bot = CompetitorId::parse(&bot)
+                .filter(|id| id.is_enabled())
+                .unwrap_or_else(|| panic!("Competitor '{bot}' is unknown or not in this build"));
             let opponents: Vec<BotSpec> = opponents
-                .split(',')
-                .filter(|s| !s.trim().is_empty())
+                .iter()
                 .map(|s| BotSpec::parse(s.trim()).unwrap_or_else(|e| panic!("{e}")))
                 .collect();
-
-            let cfg = TuneConfig {
-                generations: gens,
-                children_per_gen: pop,
-                mutation_scale: scale,
-                seed,
-                out_path: out,
-                run_opts: run.to_run_options(),
-            };
-            let _winner = run_genome_hillclimb(initial, &opponents, &cfg);
-            println!("Elapsed wall time: {:.2}s", t0.elapsed().as_secs_f32());
+            let genome_path = out.unwrap_or_else(|| {
+                PathBuf::from(format!(
+                    "crates/rts-ai/src/competitors/{}/genome.json",
+                    bot.as_str()
+                ))
+            });
+            let report = evolve::run(&EvolveConfig {
+                bot,
+                round,
+                preset,
+                opponents,
+                state_dir,
+                genome_path,
+                resume,
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+            println!(
+                "Elapsed wall time: {:.0}s\n\n{report}",
+                t0.elapsed().as_secs_f32()
+            );
         }
         ArenaCommand::DumpGenome { spec, out } => {
             let spec = BotSpec::parse(&spec).unwrap_or_else(|e| panic!("{e}"));
@@ -431,6 +427,7 @@ fn main() {
                 BotSpec::Current
                 | BotSpec::BaselineV0
                 | BotSpec::Competitor(_)
+                | BotSpec::Evolved { .. }
                 | BotSpec::HofPrev1
                 | BotSpec::HofPrev2 => BotGenome::default(),
             };
@@ -611,31 +608,31 @@ mod tests {
         assert!(matches!(
             Cli::try_parse_from([
                 "rts-arena",
-                "tune",
-                "--base",
-                "current",
+                "evolve",
+                "--bot",
+                "sonnet_high",
+                "--round",
+                "11",
                 "--opponents",
-                "baseline",
-                "--out",
-                "g.json",
-                "--gens",
-                "5",
-                "--pop",
-                "6",
-                "--scale",
-                "0.5",
-                "--seed",
-                "99",
+                "bot:neon_high,hof:prev1",
+                "--resume",
             ])
             .unwrap()
             .command,
-            ArenaCommand::Tune {
-                gens: 5,
-                pop: 6,
-                seed: 99,
+            ArenaCommand::Evolve {
+                round: 11,
+                preset: Preset::Standard,
+                resume: true,
+                opponents,
                 ..
-            }
+            } if opponents.len() == 2
         ));
+
+        // Evolution seeds must not be mistaken for round seeds.
+        assert_eq!(
+            EvalSuite::lookup_seed_defaults(1_110_003, None),
+            Some((MapBiome::UrbanRiver, 320))
+        );
 
         assert!(matches!(
             Cli::try_parse_from([

@@ -35,6 +35,8 @@ inherits = "release"
 lto = false
 codegen-units = 4
 incremental = true
+# `rts-arena evolve` scores a genome that crashes its bot as a loss instead of aborting the run.
+panic = "unwind"
 
 [profile.dev]
 opt-level = 1

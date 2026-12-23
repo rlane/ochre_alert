@@ -5,6 +5,7 @@
 //! - `intel`   : FoW-only memory of enemy units and production sites.
 //! - `economy` : construction, production budget, and Engineer jobs (repair, Derricks, scrap).
 //! - `scout`   : frontier sweep over unexplored map cells.
+//! - `genes`   : tunable constants; `genome.json` holds their evolved values.
 //! - `army`    : gather / strike / retreat controller plus Tank and Infantry micro.
 //!
 //! Fair-play rules:
@@ -14,6 +15,7 @@
 
 mod army;
 mod economy;
+mod genes;
 mod intel;
 mod orders;
 mod scout;
@@ -21,7 +23,8 @@ mod scout;
 use rts_sim::PlayerCommand;
 
 use crate::apm::ApmLimiter;
-use crate::competitors::CompetitorBot;
+use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
+use crate::gene::Gene;
 use crate::observe::BotObservation;
 use crate::BotDifficulty;
 
@@ -40,6 +43,21 @@ pub struct Competitor {
 
 impl Competitor {
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
+        Self::from_genome(player_id, team_id, difficulty, &shipped_genome::<Self>())
+    }
+}
+
+impl EvolvableBot for Competitor {
+    fn genes() -> &'static [Gene] {
+        genes::GENES
+    }
+
+    fn genome_json() -> &'static str {
+        include_str!("genome.json")
+    }
+
+    fn from_genome(player_id: u8, team_id: u8, difficulty: BotDifficulty, genome: &[f32]) -> Self {
+        let params = genes::Params::decode(genome);
         let interval = match difficulty {
             BotDifficulty::Easy => 30,
             BotDifficulty::Normal => 14,
@@ -52,9 +70,9 @@ impl Competitor {
             next_tick: u32::from(player_id % 3),
             intel: intel::Intel::default(),
             orders: orders::Orders::default(),
-            economy: economy::Economy::default(),
+            economy: economy::Economy::new(params),
             scouts: scout::Scouts::default(),
-            army: army::Army::default(),
+            army: army::Army::new(params),
             apm: ApmLimiter::default(),
         }
     }

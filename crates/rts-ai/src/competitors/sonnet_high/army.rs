@@ -8,6 +8,7 @@ use crate::apm::CommandPriority;
 use crate::observe::{BotObservation, ObservedUnit};
 use rts_sim::types::{BuildingKind, FowState};
 
+use super::genes::Params;
 use super::intel::{strength, Intel};
 use super::orders::{dist, Orders};
 use super::scout::Scouts;
@@ -15,8 +16,8 @@ use super::scout::Scouts;
 /// Intrusions weaker than this are left to the reserve without stalling the offensive.
 const POKE: f32 = 4.0;
 
-#[derive(Default)]
 pub struct Army {
+    params: Params,
     strike: BTreeSet<u32>,
     regroup_until: u32,
     /// Tanks sent to a Factory for repair.
@@ -92,6 +93,16 @@ fn forest_near(obs: &BotObservation<'_>, x: f32, z: f32) -> Option<(f32, f32)> {
 }
 
 impl Army {
+    pub fn new(params: Params) -> Self {
+        Self {
+            params,
+            strike: BTreeSet::new(),
+            regroup_until: 0,
+            healing: BTreeSet::new(),
+            last_strike_call: 0,
+        }
+    }
+
     pub fn run(
         &mut self,
         obs: &BotObservation<'_>,
@@ -205,7 +216,7 @@ impl Army {
         // Worst hurt first; one patient per Factory.
         let mut hurt: Vec<&&ObservedUnit> = tanks
             .iter()
-            .filter(|t| !t.is_docked() && t.hp < t.max_hp * 0.45 && !self.healing.contains(&t.id))
+            .filter(|t| !t.is_docked() && t.hp < t.max_hp * self.params.dock_hp && !self.healing.contains(&t.id))
             .collect();
         hurt.sort_by(|a, b| a.hp.total_cmp(&b.hp));
         for t in hurt {
@@ -304,21 +315,21 @@ impl Army {
         if strikers.is_empty() {
             let tanks = reserve.iter().filter(|u| u.kind == UnitKind::Tank).count();
             let ready = power(&reserve);
-            let needed = (intel.enemy_strength() * 1.2).clamp(15.0, 30.0);
+            let needed = (intel.enemy_strength() * self.params.strike_power_ratio).clamp(15.0, 30.0);
             // Without enemy armor two Tanks are already decisive.
             let looked = intel
                 .base_seen_at
                 .is_some_and(|t| obs.tick.saturating_sub(t) < 900);
             // Attack late and in strength: the defender's dug-in screen wins small pushes.
             let min_tanks = if looked && !intel.has_seen_armor() && !intel.factory_seen {
-                5
+                self.params.strike_min_tanks - 1
             } else {
-                6
+                self.params.strike_min_tanks
             };
             if obs.tick >= self.regroup_until
                 && !intel.rush
                 && threat < POKE
-                && ((tanks >= min_tanks && ready >= needed) || tanks >= 8 || (near_cap && ready >= 8.0))
+                && ((tanks >= min_tanks && ready >= needed) || tanks >= self.params.strike_min_tanks + 2 || (near_cap && ready >= 8.0))
             {
                 self.strike = reserve.iter().map(|u| u.id).collect();
             }
@@ -333,11 +344,11 @@ impl Army {
         let (hx, hz) = intel.home();
         if !near_cap
             && local_enemy >= 6.0
-            && local_enemy > local_own * 1.1
+            && local_enemy > local_own * self.params.retreat_ratio
             && dist(cx, cz, hx, hz) > 60.0
         {
             self.strike.clear();
-            self.regroup_until = obs.tick + 140;
+            self.regroup_until = obs.tick + self.params.regroup_ticks;
         } else if power(&strikers) < 5.0 {
             self.strike.clear();
         } else if power(&reserve) >= 9.0 && threat < POKE {

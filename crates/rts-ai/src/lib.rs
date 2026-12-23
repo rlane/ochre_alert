@@ -8,6 +8,7 @@
 pub mod apm;
 pub mod baseline_v0;
 pub mod competitors;
+pub mod gene;
 pub mod genome;
 #[cfg(feature = "hof_anchors")]
 pub mod hof_prev1;
@@ -19,7 +20,7 @@ pub mod tactics;
 
 pub use apm::{ApmLimiter, CommandPriority, APM_WINDOW_TICKS, MAX_APM, MAX_BURST_PER_SEC};
 pub use baseline_v0::BaselineV0Bot;
-pub use competitors::{CompetitorBot, CompetitorId};
+pub use competitors::{CompetitorBot, CompetitorId, EvolvableBot};
 pub use genome::BotGenome;
 pub use observe::{
     BotObservation, ObservedBuilding, ObservedEconomy, ObservedMapPing, ObservedScrap,
@@ -917,8 +918,56 @@ mod tests {
         }
     }
 
+    type BotMaker = Box<dyn Fn() -> Box<dyn CompetitorBot>>;
+
     #[test]
     fn all_competitors_obey_strict_fow_and_120_apm() {
+        audit_fow_and_apm(CompetitorId::ENABLED.iter().map(|&cid| {
+            let make: BotMaker = Box::new(move || cid.create(0, 0, BotDifficulty::Hard));
+            (cid, make)
+        }));
+    }
+
+    #[test]
+    fn all_competitors_obey_strict_fow_and_120_apm_at_gene_extremes() {
+        let evolvable = CompetitorId::ENABLED.iter().filter(|cid| !cid.genes().is_empty());
+        audit_fow_and_apm(evolvable.flat_map(|&cid| {
+            [0.0, 1.0].map(|position| {
+                let genome = vec![position; cid.genes().len()];
+                let make: BotMaker =
+                    Box::new(move || cid.create_with_genome(0, 0, BotDifficulty::Hard, &genome));
+                (cid, make)
+            })
+        }));
+    }
+
+    #[test]
+    fn competitor_gene_tables_are_valid() {
+        for &cid in CompetitorId::ENABLED {
+            let genes = cid.genes();
+            let bot = cid.as_str();
+            assert!(genes.len() <= gene::MAX_GENES, "{bot} has too many genes");
+            let names: std::collections::BTreeSet<_> = genes.iter().map(|g| g.name).collect();
+            assert_eq!(names.len(), genes.len(), "{bot} has duplicate gene names");
+            for g in genes {
+                assert!(g.min < g.max, "{bot} {}: empty range", g.name);
+                assert!((g.min..=g.max).contains(&g.default), "{bot} {}: default", g.name);
+                for (position, value) in [
+                    (g.encode(g.default), g.default),
+                    (f32::NAN, g.default),
+                    (0.0, g.min),
+                    (-1.0, g.min),
+                    (1.0, g.max),
+                    (2.0, g.max),
+                ] {
+                    assert_eq!(g.decode(position), value, "{bot} {} at {position}", g.name);
+                }
+            }
+            assert_eq!(cid.shipped_genome().len(), genes.len(), "{bot}");
+        }
+    }
+
+    fn audit_fow_and_apm(bots: impl Iterator<Item = (CompetitorId, BotMaker)>) {
         use std::collections::VecDeque;
 
         // Build a mid-game world with Fog of War and verify every competitor produces
@@ -958,10 +1007,10 @@ mod tests {
         let obs_a = BotObservation::from_world(&base_world, 0, 0);
         let obs_b = BotObservation::from_world(&mutated, 0, 0);
 
-        for &cid in CompetitorId::ENABLED {
+        for (cid, make) in bots {
             // 1. Strict FoW anti-cheat invariance check
-            let mut ca = cid.create(0, 0, BotDifficulty::Hard);
-            let mut cb = cid.create(0, 0, BotDifficulty::Hard);
+            let mut ca = make();
+            let mut cb = make();
             let cmds_a = ca.think_observation(&obs_a);
             let cmds_b = cb.think_observation(&obs_b);
             assert_eq!(
@@ -975,7 +1024,7 @@ mod tests {
             let mut cfg = MatchConfig::skirmish_1v1(101);
             cfg.passive_income_per_sec = 30.0;
             let mut w = World::new_match(cfg);
-            let mut bot = cid.create(0, 0, BotDifficulty::Hard);
+            let mut bot = make();
             let mut opp = BaselineV0Bot::new(1, 1, BotDifficulty::Hard);
             let mut win: VecDeque<u32> = VecDeque::new();
 

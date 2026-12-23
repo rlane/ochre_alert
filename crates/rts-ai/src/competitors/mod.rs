@@ -33,6 +33,7 @@ pub mod sonnet_high;
 
 use rts_sim::PlayerCommand;
 
+use crate::gene::{default_genome, Gene, GenomeFile};
 use crate::observe::BotObservation;
 use crate::BotDifficulty;
 
@@ -45,6 +46,29 @@ pub trait CompetitorBot: Send {
     fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand>;
 }
 
+/// A bot built from a genome: one value in `[0, 1]` per entry of [`EvolvableBot::genes`].
+///
+/// The defaults describe a bot without genes. To adopt them, a bot overrides all three functions
+/// and makes its `new()` call `from_genome` with [`shipped_genome`].
+pub trait EvolvableBot: CompetitorBot + Sized + 'static {
+    fn genes() -> &'static [Gene] {
+        &[]
+    }
+
+    /// Contents of the bot's `genome.json`, written only by `rts-arena evolve`.
+    fn genome_json() -> &'static str {
+        r#"{ "round": 0, "genes": {} }"#
+    }
+
+    fn from_genome(player_id: u8, team_id: u8, difficulty: BotDifficulty, genome: &[f32]) -> Self;
+}
+
+/// The evolved genome compiled into a bot, fitted to its current gene table.
+pub fn shipped_genome<B: EvolvableBot>() -> Vec<f32> {
+    let file = GenomeFile::parse(B::genome_json()).expect("genome.json compiled into the bot");
+    file.genome(B::genes())
+}
+
 /// Stable identifier for all competing model-based bots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CompetitorId {
@@ -54,6 +78,50 @@ pub enum CompetitorId {
     HydrogenHigh,
     OpusMed,
     SonnetHigh,
+}
+
+/// Evaluates `$body` with `$bot` naming the concrete bot type of a [`CompetitorId`].
+macro_rules! with_bot {
+    ($id:expr, $bot:ident => $body:expr) => {
+        #[allow(unreachable_patterns)]
+        match $id {
+            #[cfg(feature = "bot_neon_high")]
+            CompetitorId::NeonHigh => {
+                use neon_high::Competitor as $bot;
+                $body
+            }
+            #[cfg(feature = "bot_carbon_med")]
+            CompetitorId::CarbonMed => {
+                use carbon_med::Competitor as $bot;
+                $body
+            }
+            #[cfg(feature = "bot_helium_high")]
+            CompetitorId::HeliumHigh => {
+                use helium_high::Competitor as $bot;
+                $body
+            }
+            #[cfg(feature = "bot_hydrogen_high")]
+            CompetitorId::HydrogenHigh => {
+                use hydrogen_high::Competitor as $bot;
+                $body
+            }
+            #[cfg(feature = "bot_opus_med")]
+            CompetitorId::OpusMed => {
+                use opus_med::Competitor as $bot;
+                $body
+            }
+            #[cfg(feature = "bot_sonnet_high")]
+            CompetitorId::SonnetHigh => {
+                use sonnet_high::Competitor as $bot;
+                $body
+            }
+            other => panic!(
+                "Competitor '{}' is not compiled into this binary; rebuild with `--features bot_{}`",
+                other.as_str(),
+                other.as_str()
+            ),
+        }
+    };
 }
 
 impl CompetitorId {
@@ -127,31 +195,37 @@ impl CompetitorId {
         }
     }
 
+    /// Builds the bot with its shipped genome.
     pub fn create(
         self,
         player_id: u8,
         team_id: u8,
         difficulty: BotDifficulty,
     ) -> Box<dyn CompetitorBot> {
-        #[allow(unreachable_patterns)]
-        match self {
-            #[cfg(feature = "bot_neon_high")]
-            Self::NeonHigh => Box::new(neon_high::Competitor::new(player_id, team_id, difficulty)),
-            #[cfg(feature = "bot_carbon_med")]
-            Self::CarbonMed => Box::new(carbon_med::Competitor::new(player_id, team_id, difficulty)),
-            #[cfg(feature = "bot_helium_high")]
-            Self::HeliumHigh => Box::new(helium_high::Competitor::new(player_id, team_id, difficulty)),
-            #[cfg(feature = "bot_hydrogen_high")]
-            Self::HydrogenHigh => Box::new(hydrogen_high::Competitor::new(player_id, team_id, difficulty)),
-            #[cfg(feature = "bot_opus_med")]
-            Self::OpusMed => Box::new(opus_med::Competitor::new(player_id, team_id, difficulty)),
-            #[cfg(feature = "bot_sonnet_high")]
-            Self::SonnetHigh => Box::new(sonnet_high::Competitor::new(player_id, team_id, difficulty)),
-            other => panic!(
-                "Competitor '{}' is not compiled into this binary; rebuild with `--features bot_{}`",
-                other.as_str(),
-                other.as_str()
-            ),
-        }
+        with_bot!(self, Bot => Box::new(Bot::new(player_id, team_id, difficulty)))
+    }
+
+    /// Builds the bot with `genome`, which has one value in `[0, 1]` per entry of `genes()`.
+    pub fn create_with_genome(
+        self,
+        player_id: u8,
+        team_id: u8,
+        difficulty: BotDifficulty,
+        genome: &[f32],
+    ) -> Box<dyn CompetitorBot> {
+        with_bot!(self, Bot => Box::new(Bot::from_genome(player_id, team_id, difficulty, genome)))
+    }
+
+    /// Tunable constants of the bot; empty if it has not adopted any.
+    pub fn genes(self) -> &'static [Gene] {
+        with_bot!(self, Bot => Bot::genes())
+    }
+
+    pub fn shipped_genome(self) -> Vec<f32> {
+        with_bot!(self, Bot => shipped_genome::<Bot>())
+    }
+
+    pub fn default_genome(self) -> Vec<f32> {
+        default_genome(self.genes())
     }
 }

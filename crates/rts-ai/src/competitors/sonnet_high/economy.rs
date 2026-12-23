@@ -7,6 +7,7 @@ use rts_sim::types::{BuildingKind, TerrainCell, UnitKind};
 use crate::apm::CommandPriority;
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
 
+use super::genes::Params;
 use super::intel::{strength, Intel};
 use super::orders::{dist, Orders};
 
@@ -21,8 +22,8 @@ struct Job {
     builder: u32,
 }
 
-#[derive(Default)]
 pub struct Economy {
+    params: Params,
     job: Option<Job>,
     failed_sites: Vec<(f32, f32)>,
 }
@@ -118,6 +119,14 @@ fn site_is_clear(obs: &BotObservation<'_>, kind: BuildingKind, cx: f32, cz: f32)
 }
 
 impl Economy {
+    pub fn new(params: Params) -> Self {
+        Self {
+            params,
+            job: None,
+            failed_sites: Vec::new(),
+        }
+    }
+
     fn find_site(
         &self,
         obs: &BotObservation<'_>,
@@ -241,8 +250,8 @@ impl Economy {
             .filter(|u| u.kind == UnitKind::Infantry)
             .count();
         let infantry = if TEAM_SCREEN { own_infantry + ally_infantry } else { own_infantry };
-        // Two allied bots face two enemies: scale the screens by 1.5 per team instead of 2x.
-        let team_scale = if TEAM_SCREEN && !obs.ally_units.is_empty() { 1.5 } else { 1.0 };
+        // Two allied bots face two enemies: scale the screens by less than 2x.
+        let team_scale = if TEAM_SCREEN && !obs.ally_units.is_empty() { self.params.team_screen_scale } else { 1.0 };
         let (pressure, defence) = base_pressure(obs);
         let banked = !has_factory && reserve > 0.0 && credits >= 2150.0 && pressure == 0.0;
         let tanks = units(obs, UnitKind::Tank) + orders.training_count(UnitKind::Tank);
@@ -266,7 +275,7 @@ impl Economy {
         } else if armor_first {
             3
         } else if has_factory {
-            6
+            self.params.screen_infantry
         } else {
             // Match what we have seen coming.
             (intel.enemy_strength().ceil() as usize + 1).clamp(3, 8)
@@ -337,7 +346,7 @@ impl Economy {
             // A base being overrun has no use for savings.
             let dying = pressure > defence + 1.0 && credits >= cost;
             let tank_saving = if has_factory { 400.0 } else { 0.0 };
-            let surplus = own_infantry < 18 && infantry < 30 && free - tank_fund.max(tank_saving) >= cost + 200.0;
+            let surplus = own_infantry < self.params.infantry_cap && infantry < 30 && free - tank_fund.max(tank_saving) >= cost + 200.0;
             let bare = own_infantry < 3 && credits >= cost;
             if (core || surplus || dying || bare || (hedge && credits >= cost))
                 && remaining_supply >= UnitKind::Infantry.supply_cost() as usize
