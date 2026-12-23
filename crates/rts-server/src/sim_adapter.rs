@@ -9,9 +9,9 @@ use rts_proto::{
     pack_unit_wire_flags, quantize_angle, quantize_ballistic_vel, quantize_coord, quantize_height,
     quantize_hp, quantize_radius, quantize_ratio, quantize_scatter_radius,
     quantize_smoke_remaining, quantize_vel, ArtilleryFlareFxEvent, BuildingQueueState,
-    CreditPopupFxEvent, FireBallisticEvent, ImpactEvent, LobbyConfigData, MatchEndReason,
-    NetCommand, OmniscientTickView, PlayerEconomyState, PlayerMatchStats, QuantizedBuilding,
-    QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ShotFxEvent, TacticalAlertFxEvent,
+    CreditPopupFxEvent, FireBallisticEvent, ImpactEvent, MatchEndReason, NetCommand,
+    OmniscientTickView, PlayerEconomyState, PlayerMatchStats, QuantizedBuilding, QuantizedScrap,
+    QuantizedSmokeCloud, QuantizedUnit, ShotFxEvent, TacticalAlertFxEvent,
     IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH,
 };
 use rts_sim::types::{
@@ -22,6 +22,8 @@ use rts_sim::types::{
     STARTING_CREDITS, UNIT_FLAG_ALIVE,
 };
 use rts_sim::World;
+
+use crate::config::MatchSettings;
 
 /// Player slot metadata needed to construct a `MatchConfig`.
 #[derive(Debug, Clone)]
@@ -40,7 +42,7 @@ pub struct ExtractedTickData {
 
 /// Builds a fresh authoritative `rts_sim::World` with an explicit [`rts_sim::types::MapBiome`].
 pub fn create_match_world_with_biome(
-    lobby: &LobbyConfigData,
+    settings: &MatchSettings,
     slots: &[MatchSlotSpec],
     biome: rts_sim::types::MapBiome,
 ) -> World {
@@ -54,30 +56,18 @@ pub fn create_match_world_with_biome(
         })
         .collect();
 
-    let team_count = lobby.team_count.clamp(2, rts_sim::MAX_TEAMS as u8);
-    let players_per_team = players.len().div_ceil(team_count as usize);
-    let unit_cap = if lobby.unit_cap_per_player == 0 {
-        if players_per_team <= 4 {
-            120
-        } else if players_per_team <= 8 {
-            100
-        } else {
-            90
-        }
-    } else {
-        lobby.unit_cap_per_player
-    };
+    let team_count = settings.team_count.clamp(2, rts_sim::MAX_TEAMS as u8);
 
     let cfg = MatchConfig {
-        seed: lobby.map_seed,
-        map_width: (lobby.map_width as u32).clamp(64, 512),
-        map_height: (lobby.map_height as u32).clamp(64, 512),
+        seed: settings.map_seed,
+        map_width: (settings.map_width as u32).clamp(64, 512),
+        map_height: (settings.map_height as u32).clamp(64, 512),
         biome,
         team_count,
-        unit_cap_per_player: unit_cap,
+        unit_cap_per_player: settings.unit_cap(players.len()),
         starting_credits: STARTING_CREDITS,
         passive_income_per_sec: PASSIVE_INCOME_PER_SEC,
-        ai_income_multiplier: rts_sim::ai_income_multiplier_for_difficulty(lobby.ai_difficulty),
+        ai_income_multiplier: rts_sim::ai_income_multiplier_for_difficulty(settings.ai_difficulty),
         players,
     };
 
@@ -1543,19 +1533,20 @@ mod tests {
                 name: format!("P{pid}"),
             });
         }
-        let lobby = LobbyConfigData {
+        let settings = MatchSettings {
             map_seed: 101985,
             map_width: 384,
             map_height: 384,
             team_count: 4,
             max_players: 32,
             unit_cap_per_player: 0,
-            ai_backfill: false,
             ai_difficulty: 1,
-            ai_profile: "standard".to_string(),
         };
-        let mut world =
-            create_match_world_with_biome(&lobby, &slots, rts_sim::types::MapBiome::TemperateTown);
+        let mut world = create_match_world_with_biome(
+            &settings,
+            &slots,
+            rts_sim::types::MapBiome::TemperateTown,
+        );
         // Spawn ~480 combat units across all 32 players near center for realistic 32p load (~512 total)
         for pid in 0..32u8 {
             let tid = pid / 8;

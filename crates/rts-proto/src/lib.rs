@@ -30,21 +30,21 @@ pub use fow::{
 pub use lobby_json::{
     compute_slot_team_id, default_map_size_for_players, map_size_dimensions, map_size_from_dims,
     normalize_map_size, normalize_map_type, ClientLobbyMsg, LobbyHumanInfo, LobbySlotView,
-    LobbySummary, ServerLobbyMsg, SlotAssignTarget, SlotOccupant, DEFAULT_MAP_DIM,
-    DEFAULT_MAP_SIZE, DEFAULT_MAP_TYPE, MAX_LOBBY_JSON_BYTES, SUPPORTED_MAP_SIZES,
+    LobbySummary, ServerLobbyMsg, SlotAssignTarget, SlotOccupant, DEFAULT_AI_DIFFICULTY,
+    DEFAULT_MAP_DIM, DEFAULT_MAP_SIZE, DEFAULT_MAP_TYPE, MAX_LOBBY_JSON_BYTES, SUPPORTED_MAP_SIZES,
     SUPPORTED_MAP_TYPES,
 };
 pub use messages::{
-    ArtilleryFlareFxEvent, BuildingDelta, BuildingQueueState, ClientMessage, ClientRole,
-    CreditPopupFxEvent, DeltaSnapshot, ErrorCode, FireBallisticEvent, FullBaselineSnapshot,
-    ImpactEvent, LobbyConfigData, LobbySlotInfo, MatchEndReason, PingKind, PlayerEconomyState,
-    PlayerMatchStats, PlayerRosterEntry, QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud,
-    QuantizedUnit, ScrapDelta, ServerMessage, ShotFxEvent, TacticalAlertFxEvent, UnitDelta,
-    AUTO_TEAM, BLDG_DIRTY_FLAGS, BLDG_DIRTY_GARRISON, BLDG_DIRTY_HP, BLDG_DIRTY_OWNER_TEAM,
-    BLDG_DIRTY_PROGRESS, DEFAULT_TICK_HZ, IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH,
-    MAX_PLAYERS, NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION, SCRAP_DIRTY_FLAGS,
-    SCRAP_DIRTY_VALUE, UNIT_DIRTY_FLAGS, UNIT_DIRTY_HP, UNIT_DIRTY_HULL, UNIT_DIRTY_POS_XZ,
-    UNIT_DIRTY_POS_Y, UNIT_DIRTY_ROCKETS, UNIT_DIRTY_TURRET, UNIT_DIRTY_VEL_XZ,
+    ArtilleryFlareFxEvent, BuildingDelta, BuildingQueueState, ClientMessage, CreditPopupFxEvent,
+    DeltaSnapshot, ErrorCode, FireBallisticEvent, FullBaselineSnapshot, ImpactEvent,
+    MatchEndReason, PingKind, PlayerEconomyState, PlayerMatchStats, PlayerRosterEntry,
+    QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ScrapDelta,
+    ServerMessage, ShotFxEvent, TacticalAlertFxEvent, UnitDelta, BLDG_DIRTY_FLAGS,
+    BLDG_DIRTY_GARRISON, BLDG_DIRTY_HP, BLDG_DIRTY_OWNER_TEAM, BLDG_DIRTY_PROGRESS,
+    DEFAULT_TICK_HZ, IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH, MAX_PLAYERS, NO_PLAYER,
+    OMNISCIENT_TEAM, PROTOCOL_VERSION, SCRAP_DIRTY_FLAGS, SCRAP_DIRTY_VALUE, UNIT_DIRTY_FLAGS,
+    UNIT_DIRTY_HP, UNIT_DIRTY_HULL, UNIT_DIRTY_POS_XZ, UNIT_DIRTY_POS_Y, UNIT_DIRTY_ROCKETS,
+    UNIT_DIRTY_TURRET, UNIT_DIRTY_VEL_XZ,
 };
 pub use quant::{
     dequantize_angle, dequantize_ballistic_vel, dequantize_coord, dequantize_height,
@@ -225,27 +225,6 @@ mod tests {
         ];
 
         let mut messages = vec![
-            ClientMessage::JoinLobby {
-                protocol_version: PROTOCOL_VERSION,
-                role: ClientRole::Player,
-                preferred_team: 2,
-                reconnect_token: 0xDEAD_BEEF_CAFE_1234,
-                player_name: "CommanderAlpha".to_string(),
-            },
-            ClientMessage::LobbyConfig {
-                config: LobbyConfigData {
-                    map_seed: 777,
-                    map_width: 256,
-                    map_height: 256,
-                    team_count: 4,
-                    max_players: 32,
-                    unit_cap_per_player: 45,
-                    ai_backfill: true,
-                    ai_difficulty: 2,
-                    ai_profile: "opus_med".to_string(),
-                },
-                start_match: true,
-            },
             ClientMessage::TeamPing {
                 ping_kind: PingKind::ScrapHere,
                 x: quantize_coord(128.5),
@@ -482,22 +461,6 @@ mod tests {
         };
 
         let messages = vec![
-            ServerMessage::LobbyState {
-                protocol_version: PROTOCOL_VERSION,
-                your_player_id: 0,
-                your_team_id: 0,
-                is_host: true,
-                match_started: false,
-                config: LobbyConfigData::default(),
-                slots: vec![LobbySlotInfo {
-                    player_id: 0,
-                    team_id: 0,
-                    is_ai: false,
-                    is_connected: true,
-                    is_spectator: false,
-                    name: "Host".to_string(),
-                }],
-            },
             ServerMessage::MatchStart {
                 map_seed: 42,
                 map_width: 256,
@@ -585,7 +548,7 @@ mod tests {
                 reconnect_token: "18446744073709551615".to_string(),
             }),
             ServerMessage::Error {
-                code: ErrorCode::InvalidToken,
+                code: ErrorCode::InvalidCommand,
                 message: "unknown reconnect token".to_string(),
             },
         ];
@@ -1146,81 +1109,6 @@ mod tests {
         assert_eq!(b_live.team, 1);
         assert_eq!(b_live.flags & BLDG_FLAG_CAPTURING, 0);
         assert_eq!(b_live.garrison_count, NEUTRAL_ID);
-    }
-
-    #[test]
-    fn lobby_config_ai_profile_roundtrip_and_legacy_backwards_compat() {
-        assert_eq!(LobbyConfigData::default().ai_profile, "neon_high");
-        assert_eq!(LobbyConfigData::default().ai_difficulty, 1);
-
-        for profile in ["neon_high", "opus_med", "sonnet_high", "standard"] {
-            let cfg = LobbyConfigData {
-                ai_profile: profile.to_string(),
-                ..LobbyConfigData::default()
-            };
-            let cmsg = ClientMessage::LobbyConfig {
-                config: cfg.clone(),
-                start_match: true,
-            };
-            let cdec = ClientMessage::decode(&cmsg.encode()).expect("decode LobbyConfig");
-            assert_eq!(cdec, cmsg);
-
-            let smsg = ServerMessage::LobbyState {
-                protocol_version: PROTOCOL_VERSION,
-                your_player_id: 0,
-                your_team_id: 0,
-                is_host: true,
-                match_started: false,
-                config: cfg,
-                slots: vec![LobbySlotInfo {
-                    player_id: 0,
-                    team_id: 0,
-                    is_ai: false,
-                    is_connected: true,
-                    is_spectator: false,
-                    name: "Host".to_string(),
-                }],
-            };
-            let sdec = ServerMessage::decode(&smsg.encode()).expect("decode LobbyState");
-            assert_eq!(sdec, smsg);
-        }
-
-        // Legacy LobbyConfig frame without trailing ai_profile short string -> defaults to "neon_high"
-        let mut legacy_c = WireWriter::with_capacity(32);
-        legacy_c.write_u8(0x02); // OP_C_LOBBY_CONFIG
-        LobbyConfigData::default().encode(&mut legacy_c);
-        legacy_c.write_bool(true);
-        let decoded_c =
-            ClientMessage::decode(legacy_c.as_slice()).expect("decode legacy LobbyConfig");
-        match decoded_c {
-            ClientMessage::LobbyConfig {
-                config,
-                start_match,
-            } => {
-                assert!(start_match);
-                assert_eq!(config.ai_profile, "neon_high");
-            }
-            other => panic!("unexpected variant: {other:?}"),
-        }
-
-        // Legacy LobbyState frame without trailing ai_profile -> defaults to "neon_high"
-        let mut legacy_s = WireWriter::with_capacity(64);
-        legacy_s.write_u8(0x81); // OP_S_LOBBY_STATE
-        legacy_s.write_u16(PROTOCOL_VERSION);
-        legacy_s.write_u8(0);
-        legacy_s.write_u8(0);
-        legacy_s.write_bool(true);
-        legacy_s.write_bool(false);
-        LobbyConfigData::default().encode(&mut legacy_s);
-        legacy_s.write_u8(0); // 0 slots
-        let decoded_s =
-            ServerMessage::decode(legacy_s.as_slice()).expect("decode legacy LobbyState");
-        match decoded_s {
-            ServerMessage::LobbyState { config, .. } => {
-                assert_eq!(config.ai_profile, "neon_high");
-            }
-            other => panic!("unexpected variant: {other:?}"),
-        }
     }
 
     #[test]

@@ -1,0 +1,96 @@
+//! Settings of the server process and of a single match.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Default maximum concurrent lobbies + active matches per server process.
+pub const DEFAULT_MAX_MATCHES: u32 = 8;
+
+/// Default grace period (in seconds) to keep an active match alive after the last
+/// connected human disconnects so players can rejoin seamlessly (`5 minutes`).
+pub const DEFAULT_EMPTY_MATCH_GRACE_SECS: u64 = 300;
+
+/// TLS certificate chain and private key configuration for serving `wss://`.
+#[derive(Debug, Clone)]
+pub struct TlsConfig {
+    /// Path to a PEM-encoded certificate chain file.
+    pub cert_path: PathBuf,
+    /// Path to a PEM-encoded private key file (PKCS#8, PKCS#1 RSA, or SEC1 EC).
+    pub key_path: PathBuf,
+}
+
+/// Configuration for spinning up an authoritative [`GameServer`](crate::GameServer).
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    /// TCP bind address (`127.0.0.1:0` binds an ephemeral OS port for tests/soak).
+    pub bind_addr: SocketAddr,
+    /// Optional TLS configuration (`Some` serves encrypted `wss://`, `None` serves plain `ws://`).
+    pub tls: Option<TlsConfig>,
+    /// Fixed simulation tick interval (default: 50 ms = 20 Hz; tunable for fast soak tests).
+    pub tick_interval: Duration,
+    /// Maximum concurrent open lobbies + active running matches (default: `8`).
+    pub max_matches: u32,
+    /// Grace window to keep an active in-progress match alive with 0 connected humans
+    /// before destroying it and reclaiming its `--max-matches` slot (default: `300s`).
+    pub empty_match_grace: Duration,
+    /// Unit cap of matches created by players (`0` = scale with team size).
+    pub unit_cap_per_player: u16,
+    /// Maximum concurrent spectator connections per match.
+    pub max_spectators: u8,
+    /// Enable Zstd omniscient replay recording.
+    pub record_replay: bool,
+    /// Keyframe cadence in ticks for Zstd replay recording (default: 100 ticks = 5 s at 20 Hz).
+    pub replay_keyframe_interval: u32,
+    /// Optional cadence in ticks for embedding forkable `WorldCheckpoint` (`.oastate`) frames
+    /// inside `.oareplay` recordings (`None` = match `replay_keyframe_interval`, `Some(0)` = disabled).
+    pub replay_checkpoint_interval: Option<u32>,
+    /// Optional hard tick limit after which matches end cleanly (`MatchEndReason::TickLimit`).
+    pub tick_limit: Option<u32>,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            bind_addr: "127.0.0.1:8080".parse().expect("valid default bind addr"),
+            tls: None,
+            tick_interval: Duration::from_millis(50),
+            max_matches: DEFAULT_MAX_MATCHES,
+            empty_match_grace: Duration::from_secs(DEFAULT_EMPTY_MATCH_GRACE_SECS),
+            unit_cap_per_player: rts_sim::DEFAULT_UNIT_CAP,
+            max_spectators: 16,
+            record_replay: true,
+            replay_keyframe_interval: 100,
+            replay_checkpoint_interval: None,
+            tick_limit: None,
+        }
+    }
+}
+
+/// What the simulation needs to know about a match besides who plays in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchSettings {
+    pub map_seed: u64,
+    pub map_width: u16,
+    pub map_height: u16,
+    pub team_count: u8,
+    pub max_players: u8,
+    /// `0` = scale with team size.
+    pub unit_cap_per_player: u16,
+    /// AI difficulty tier (`0=Easy 70%`, `1=Normal 100%`, `2=Hard 130%`, `3=Brutal 160%`).
+    pub ai_difficulty: u8,
+}
+
+impl MatchSettings {
+    /// Unit cap per player in a match of `player_count` players.
+    pub fn unit_cap(&self, player_count: usize) -> u16 {
+        if self.unit_cap_per_player != 0 {
+            return self.unit_cap_per_player;
+        }
+        match player_count.div_ceil(self.team_count.max(1) as usize) {
+            0..=4 => 120,
+            5..=8 => 100,
+            _ => 90,
+        }
+    }
+}

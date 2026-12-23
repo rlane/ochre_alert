@@ -74,32 +74,9 @@ Total: **7 bytes per changed run**.
 
 ---
 
-## 4. Client → Server Messages (`0x01 ..= 0x0B`)
+## 4. Client → Server Messages (`0x03 ..= 0x0B`)
 
-### `0x01 JoinLobby`
-Sent immediately after opening the WebSocket connection (for initial join, spectator join, or mid-match reconnect).
-| Field | Type | Description |
-| :--- | :---: | :--- |
-| `protocol_version` | `u16` | Must equal `PROTOCOL_VERSION` (`1`) |
-| `role` | `u8` | `0 = Player`, `1 = Spectator` |
-| `preferred_team` | `u8` | `0..=31`, or `255` (`AUTO_TEAM`) |
-| `reconnect_token` | `u64` | `0` for new session; non-zero token from previous `MatchStart` to seamlessly reconnect mid-match |
-| `player_name` | `ShortString` | Display name (`u8` len <= 32 + UTF-8) |
-
-### `0x02 LobbyConfig`
-Sent by the lobby host (or any player before start in open lobbies) to configure map/teams/AI and optionally start the match.
-| Field | Type | Description |
-| :--- | :---: | :--- |
-| `map_seed` | `u64` | Deterministic map generation seed |
-| `map_width` | `u16` | Map width in tiles (default `256`) |
-| `map_height` | `u16` | Map height in tiles (default `256`) |
-| `team_count` | `u8` | Number of teams (`2..=32`, e.g. `2` for 1v1..16v16, `4` for 4v4v4v4 / 8v8v8v8) |
-| `max_players` | `u8` | Total player slots (`2..=32`) |
-| `unit_cap_per_player` | `u16` | Per-player unit cap (`0` = auto-scale by lobby size) |
-| `ai_backfill` | `bool` | Fill empty player slots (and optionally disconnected slots) with AI bots |
-| `ai_difficulty` | `u8` | `0 = Easy` (`70%` AI base income), `1 = Normal` (`100%`, default), `2 = Hard` (`130%`), `3 = Brutal` (`160%`) |
-| `start_match` | `bool` | `true` to transition lobby into active match |
-| `ai_profile` | `ShortString` *(optional trailing)* | `BotProfile` ID for AI backfill slots (e.g. `"neon_high"`, `"opus_med"`, `"sonnet_high"`, `"carbon_med"`, `"helium_high"`, `"hydrogen_high"`, `"standard"`, `"baseline_v0"`). Omitted in legacy frames → defaults to `"neon_high"`. |
+Opcodes `0x01`, `0x02` and `0x81` belonged to an older binary lobby and are not used. Lobbies use `LobbyJson` (`0x0B` / `0x8A`).
 
 ### `0x03 PlayerCommand`
 Authoritative gameplay order. The server validates entity ownership, credits, unit caps, and terrain before applying to `rts-sim::World`.
@@ -202,19 +179,7 @@ Supported `"type"` values:
 
 ---
 
-## 5. Server → Client Messages (`0x81 ..= 0x8F`)
-
-### `0x81 LobbyState`
-| Field | Type | Description |
-| :--- | :---: | :--- |
-| `protocol_version` | `u16` | Server protocol version (`1`) |
-| `your_player_id` | `u8` | Assigned player slot (`255` if spectator) |
-| `your_team_id` | `u8` | Assigned team (`255` if spectator) |
-| `is_host` | `bool` | Whether this client controls lobby config/start |
-| `match_started` | `bool` | Whether match is live |
-| `config` | `LobbyConfigData` | Fixed 18-byte lobby fields (`map_seed .. ai_difficulty`) |
-| `slots` | `Vec<LobbySlotInfo>` | `u8` count of `(player_id: u8, team_id: u8, is_ai: bool, is_connected: bool, is_spectator: bool, name: ShortString)` |
-| `ai_profile` | `ShortString` *(optional trailing)* | Active `BotProfile` ID for AI backfill slots. Omitted in legacy frames → defaults to `"neon_high"`. |
+## 5. Server → Client Messages (`0x82 ..= 0x8F`)
 
 ### `0x82 MatchStart`
 Sent on match start, spectator join, and mid-match reconnect before `FullBaselineSnapshot`.
@@ -227,7 +192,7 @@ Sent on match start, spectator join, and mid-match reconnect before `FullBaselin
 | `your_player_id` | `u8` | Assigned player ID (`255` for spectator) |
 | `your_team_id` | `u8` | Assigned team ID (`255` for omniscient spectator) |
 | `is_spectator` | `bool` | `true` if spectator |
-| `reconnect_token` | `u64` | Secret session token used in `JoinLobby` to reconnect mid-match |
+| `reconnect_token` | `u64` | Secret session token used in `rejoin_match` (`0x0B`) to reconnect mid-match |
 | `unit_cap` | `u16` | Effective per-player unit cap |
 | `roster` | `Vec<PlayerRosterEntry>` | `u8` count of `(player_id: u8, team_id: u8, is_ai: bool, name: ShortString)` |
 | `team_count` | `u8` *(optional trailing)* | Authoritative number of teams (`2..=32`, e.g. `2` for 1v1..16v16, `4` for 4v4v4v4 / 8v8v8v8) used for deterministic map/terrain generation. Omitted in legacy frames → inferred from `max(roster.team_id) + 1` (clamped `>= 2`). |
@@ -330,7 +295,7 @@ Supported `"type"` values:
 ### `0x8F Error`
 | Field | Type | Description |
 | :--- | :---: | :--- |
-| `code` | `u8` | `0=ProtocolMismatch`, `1=LobbyFull`, `2=InvalidToken`, `3=InvalidCommand`, `4=MatchAlreadyStarted`, `5=Unauthorized`, `6=Internal` |
+| `code` | `u8` | `3=InvalidCommand`, `5=Unauthorized`. Lobby errors arrive as `lobby_error` in `0x8A` instead. |
 | `message` | `MessageString` | Human-readable error detail (`u16` len + UTF-8) |
 
 ---
@@ -432,7 +397,7 @@ Supported `"type"` values:
 3. **Mid-Match Reconnection & Empty-Match Grace Window:**
    - When a human player disconnects mid-match, their `player_id` slot and all units/buildings remain alive in the authoritative `World` with **no AI takeover** (units hold/auto-defend until the player returns).
    - When the last connected human disconnects from an active match, `rts-server` keeps the match alive for a configurable **5-minute grace window** (`--empty-match-grace-secs`, default `300s`). If any human rejoins before expiry, the grace timer cancels immediately; otherwise the match is destroyed and its `--max-matches` slot is reclaimed.
-   - Both JSON `0x0B rejoin_match` (`match_id` + decimal-string `reconnect_token`) and binary `0x01 JoinLobby` with a non-zero `u64` `reconnect_token` resolve the matching slot across active matches, cleanly supersede any lingering half-open socket, send `match_session` (`0x8A`, for JSON matches) + `MatchStart` (`0x82`) + `FullBaselineSnapshot` (`0x83`, containing current team FoW explored shroud + live vision + sticky `last_seen_civ` + all visible entities + current credits/queues), and resume `DeltaSnapshot` (`0x84`) streaming without interrupting other players.
+   - `0x0B rejoin_match` (`match_id` + decimal-string `reconnect_token`) finds the matching slot, cleanly supersedes any lingering half-open socket, sends `match_session` (`0x8A`) + `MatchStart` (`0x82`) + `FullBaselineSnapshot` (`0x83`, containing current team FoW explored shroud + live vision + sticky `last_seen_civ` + all visible entities + current credits/queues), and resumes `DeltaSnapshot` (`0x84`) streaming without interrupting other players.
 
 ---
 

@@ -447,49 +447,7 @@ fn frame(name: &str, msg: &ServerMessage, events: Value, view: Option<&ClientVie
 }
 
 fn server_frames() -> Vec<Value> {
-    let config = LobbyConfigData {
-        map_seed: 0x1234_5678_9ABC_DEF0,
-        map_width: MAP_W,
-        map_height: MAP_H,
-        team_count: 4,
-        max_players: 8,
-        unit_cap_per_player: 100,
-        ai_backfill: true,
-        ai_difficulty: 2,
-        ai_profile: "neon_high".into(),
-    };
     let names = ["Ada", "Bot Ünit"];
-    let lobby = ServerMessage::LobbyState {
-        protocol_version: PROTOCOL_VERSION,
-        your_player_id: LOCAL_PLAYER,
-        your_team_id: 1,
-        is_host: true,
-        match_started: false,
-        config: config.clone(),
-        slots: (0..2u8)
-            .map(|i| LobbySlotInfo {
-                player_id: i,
-                team_id: i,
-                is_ai: i == 1,
-                is_connected: i == 0,
-                is_spectator: i == 1,
-                name: names[usize::from(i)].into(),
-            })
-            .collect(),
-    };
-    let lobby_events = json!([["onLobbyState", {
-        "protocolVersion": PROTOCOL_VERSION, "yourPlayerId": LOCAL_PLAYER, "yourTeamId": 1,
-        "isHost": true, "matchStarted": false,
-        "mapSeed": config.map_seed.to_string(), "mapWidth": MAP_W, "mapHeight": MAP_H,
-        "teamCount": 4, "maxPlayers": 8, "unitCapPerPlayer": 100, "aiBackfill": true,
-        "aiDifficulty": 2, "aiProfile": "neon_high",
-        "players": [
-            { "playerId": 0, "teamId": 0, "isAi": false, "isConnected": true,
-              "isSpectator": false, "name": names[0] },
-            { "playerId": 1, "teamId": 1, "isAi": true, "isConnected": false,
-              "isSpectator": true, "name": names[1] },
-        ],
-    }]]);
 
     let start = ServerMessage::MatchStart {
         map_seed: 99,
@@ -520,7 +478,7 @@ fn server_frames() -> Vec<Value> {
     let start_events = json!([["onMatchStart", {
         "mapSeed": "99", "mapWidth": MAP_W, "mapHeight": MAP_H, "teamCount": 3, "tickHz": 20,
         "localPlayerId": LOCAL_PLAYER, "localTeamId": 1, "isSpectator": false,
-        "reconnectToken": (u64::MAX - 5).to_string(), "unitCap": 90, "aiProfile": "neon_high",
+        "reconnectToken": (u64::MAX - 5).to_string(), "unitCap": 90,
         "players": [
             { "playerId": 0, "teamId": 0, "isAi": false, "isConnected": true,
               "isSpectator": false, "name": names[0] },
@@ -620,7 +578,6 @@ fn server_frames() -> Vec<Value> {
     let lobby_json =
         json!({ "type": "lobby_list", "max_matches": 4, "active_matches": 0, "lobbies": [] });
     vec![
-        frame("LobbyState", &lobby, lobby_events, None),
         frame("MatchStart", &start, start_events, None),
         base_frame,
         delta_frame,
@@ -676,10 +633,10 @@ fn server_frames() -> Vec<Value> {
         frame(
             "Error",
             &ServerMessage::Error {
-                code: ErrorCode::LobbyFull,
+                code: ErrorCode::InvalidCommand,
                 message: "füll".into(),
             },
-            json!([["onError", "Server Error #1: füll"]]),
+            json!([["onError", "Server Error #3: füll"]]),
             None,
         ),
     ]
@@ -873,33 +830,6 @@ fn client_frames() -> Vec<Value> {
         .collect();
     let q = |tiles: u16| tiles * 64;
     frames.extend([
-        (
-            "JoinLobby",
-            ClientMessage::JoinLobby {
-                protocol_version: PROTOCOL_VERSION,
-                role: ClientRole::Spectator,
-                preferred_team: 2,
-                reconnect_token: u64::MAX - 5,
-                player_name: "Ünit".into(),
-            },
-        ),
-        (
-            "LobbyConfig",
-            ClientMessage::LobbyConfig {
-                config: LobbyConfigData {
-                    map_seed: 4_000_000_000,
-                    map_width: 192,
-                    map_height: 320,
-                    team_count: 4,
-                    max_players: 8,
-                    unit_cap_per_player: 0,
-                    ai_backfill: true,
-                    ai_difficulty: 3,
-                    ai_profile: "standard".into(),
-                },
-                start_match: true,
-            },
-        ),
         (
             "TeamPing",
             ClientMessage::TeamPing {

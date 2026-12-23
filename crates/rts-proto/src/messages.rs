@@ -18,9 +18,6 @@ pub const MAX_PLAYERS: u8 = 32;
 /// Sentinel team ID for omniscient spectators.
 pub const OMNISCIENT_TEAM: u8 = 255;
 
-/// Sentinel team ID for automatic team assignment in `JoinLobby`.
-pub const AUTO_TEAM: u8 = 255;
-
 /// Sentinel player ID for spectators / neutral entities.
 pub const NO_PLAYER: u8 = 255;
 
@@ -47,8 +44,7 @@ pub const SCRAP_DIRTY_VALUE: u8 = 0x01;
 pub const SCRAP_DIRTY_FLAGS: u8 = 0x02;
 
 // Wire opcodes
-pub const OP_C_JOIN_LOBBY: u8 = 0x01;
-pub const OP_C_LOBBY_CONFIG: u8 = 0x02;
+// 0x01, 0x02 and 0x81 belonged to the binary lobby that `LobbyJson` replaced.
 pub const OP_C_PLAYER_COMMAND: u8 = 0x03;
 pub const OP_C_TEAM_PING: u8 = 0x04;
 pub const OP_C_TEAM_DRAW_STROKE: u8 = 0x05;
@@ -59,7 +55,6 @@ pub const OP_C_PONG: u8 = 0x09;
 pub const OP_C_SET_SPECTATOR_VIEW: u8 = 0x0A;
 pub const OP_C_LOBBY_JSON: u8 = 0x0B;
 
-pub const OP_S_LOBBY_STATE: u8 = 0x81;
 pub const OP_S_MATCH_START: u8 = 0x82;
 pub const OP_S_FULL_BASELINE: u8 = 0x83;
 pub const OP_S_DELTA_SNAPSHOT: u8 = 0x84;
@@ -74,23 +69,6 @@ pub const OP_S_ERROR: u8 = 0x8F;
 // ---------------------------------------------------------------------------
 // Shared Domain Enums & Structs
 // ---------------------------------------------------------------------------
-
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ClientRole {
-    Player = 0,
-    Spectator = 1,
-}
-
-impl ClientRole {
-    pub fn from_u8(v: u8) -> Result<Self, ProtoError> {
-        match v {
-            0 => Ok(Self::Player),
-            1 => Ok(Self::Spectator),
-            _ => Err(ProtoError::InvalidEnumValue("ClientRole", v)),
-        }
-    }
-}
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,129 +115,22 @@ impl MatchEndReason {
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ErrorCode {
-    ProtocolMismatch = 0,
-    LobbyFull = 1,
-    InvalidToken = 2,
     InvalidCommand = 3,
-    MatchAlreadyStarted = 4,
     Unauthorized = 5,
-    Internal = 6,
 }
 
 impl ErrorCode {
     pub fn from_u8(v: u8) -> Result<Self, ProtoError> {
         match v {
-            0 => Ok(Self::ProtocolMismatch),
-            1 => Ok(Self::LobbyFull),
-            2 => Ok(Self::InvalidToken),
             3 => Ok(Self::InvalidCommand),
-            4 => Ok(Self::MatchAlreadyStarted),
             5 => Ok(Self::Unauthorized),
-            6 => Ok(Self::Internal),
             _ => Err(ProtoError::InvalidEnumValue("ErrorCode", v)),
         }
     }
 }
 
-fn default_ai_profile() -> String {
-    "neon_high".to_string()
-}
-
 fn default_match_team_count() -> u8 {
     2
-}
-
-/// Lobby match settings shared between `LobbyConfig` and `LobbyState`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LobbyConfigData {
-    pub map_seed: u64,
-    pub map_width: u16,
-    pub map_height: u16,
-    pub team_count: u8,
-    pub max_players: u8,
-    pub unit_cap_per_player: u16,
-    pub ai_backfill: bool,
-    /// AI difficulty tier (`0=Easy 70%`, `1=Normal 100%`, `2=Hard 130%`, `3=Brutal 160%`).
-    pub ai_difficulty: u8,
-    /// `BotProfile` ID used for AI backfill slots (default `"neon_high"`).
-    /// Encoded as a backwards-compatible trailing `ShortString` on `0x02 LobbyConfig` and `0x81 LobbyState`.
-    #[serde(default = "default_ai_profile")]
-    pub ai_profile: String,
-}
-
-impl Default for LobbyConfigData {
-    fn default() -> Self {
-        Self {
-            map_seed: 42,
-            map_width: rts_sim::DEFAULT_MAP_WIDTH as u16,
-            map_height: rts_sim::DEFAULT_MAP_HEIGHT as u16,
-            team_count: 2,
-            max_players: 32,
-            unit_cap_per_player: rts_sim::DEFAULT_UNIT_CAP,
-            ai_backfill: true,
-            ai_difficulty: 1,
-            ai_profile: default_ai_profile(),
-        }
-    }
-}
-
-impl LobbyConfigData {
-    pub fn encode(&self, w: &mut WireWriter) {
-        w.write_u64(self.map_seed);
-        w.write_u16(self.map_width);
-        w.write_u16(self.map_height);
-        w.write_u8(self.team_count);
-        w.write_u8(self.max_players);
-        w.write_u16(self.unit_cap_per_player);
-        w.write_bool(self.ai_backfill);
-        w.write_u8(self.ai_difficulty);
-    }
-
-    pub fn decode(r: &mut WireReader<'_>) -> Result<Self, ProtoError> {
-        Ok(Self {
-            map_seed: r.read_u64()?,
-            map_width: r.read_u16()?,
-            map_height: r.read_u16()?,
-            team_count: r.read_u8()?,
-            max_players: r.read_u8()?,
-            unit_cap_per_player: r.read_u16()?,
-            ai_backfill: r.read_bool()?,
-            ai_difficulty: r.read_u8()?,
-            ai_profile: default_ai_profile(),
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LobbySlotInfo {
-    pub player_id: u8,
-    pub team_id: u8,
-    pub is_ai: bool,
-    pub is_connected: bool,
-    pub is_spectator: bool,
-    pub name: String,
-}
-
-impl LobbySlotInfo {
-    pub fn encode(&self, w: &mut WireWriter) {
-        w.write_u8(self.player_id);
-        w.write_u8(self.team_id);
-        w.write_bool(self.is_ai);
-        w.write_bool(self.is_connected);
-        w.write_bool(self.is_spectator);
-        w.write_short_str(&self.name);
-    }
-
-    pub fn decode(r: &mut WireReader<'_>) -> Result<Self, ProtoError> {
-        Ok(Self {
-            player_id: r.read_u8()?,
-            team_id: r.read_u8()?,
-            is_ai: r.read_bool()?,
-            is_connected: r.read_bool()?,
-            is_spectator: r.read_bool()?,
-            name: r.read_short_str()?,
-        })
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1659,17 +1530,6 @@ impl DeltaSnapshot {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {
-    JoinLobby {
-        protocol_version: u16,
-        role: ClientRole,
-        preferred_team: u8,
-        reconnect_token: u64,
-        player_name: String,
-    },
-    LobbyConfig {
-        config: LobbyConfigData,
-        start_match: bool,
-    },
     PlayerCommand {
         client_seq: u32,
         flags: u8,
@@ -1744,34 +1604,6 @@ impl ClientMessage {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = WireWriter::with_capacity(64);
         match self {
-            Self::JoinLobby {
-                protocol_version,
-                role,
-                preferred_team,
-                reconnect_token,
-                player_name,
-            } => {
-                w.write_u8(OP_C_JOIN_LOBBY);
-                w.write_u16(*protocol_version);
-                w.write_u8(*role as u8);
-                w.write_u8(*preferred_team);
-                w.write_u64(*reconnect_token);
-                w.write_short_str(player_name);
-            }
-            Self::LobbyConfig {
-                config,
-                start_match,
-            } => {
-                w.write_u8(OP_C_LOBBY_CONFIG);
-                config.encode(&mut w);
-                w.write_bool(*start_match);
-                let profile = if config.ai_profile.is_empty() {
-                    "neon_high"
-                } else {
-                    config.ai_profile.as_str()
-                };
-                w.write_short_str(profile);
-            }
             Self::PlayerCommand {
                 client_seq,
                 flags,
@@ -1840,29 +1672,6 @@ impl ClientMessage {
         let mut r = WireReader::new(bytes);
         let op = r.read_u8()?;
         let msg = match op {
-            OP_C_JOIN_LOBBY => Self::JoinLobby {
-                protocol_version: r.read_u16()?,
-                role: ClientRole::from_u8(r.read_u8()?)?,
-                preferred_team: r.read_u8()?,
-                reconnect_token: r.read_u64()?,
-                player_name: r.read_short_str()?,
-            },
-            OP_C_LOBBY_CONFIG => {
-                let mut config = LobbyConfigData::decode(&mut r)?;
-                let start_match = r.read_bool()?;
-                if r.remaining() > 0 {
-                    let parsed = r.read_short_str()?;
-                    config.ai_profile = if parsed.is_empty() {
-                        default_ai_profile()
-                    } else {
-                        parsed
-                    };
-                }
-                Self::LobbyConfig {
-                    config,
-                    start_match,
-                }
-            }
             OP_C_PLAYER_COMMAND => Self::PlayerCommand {
                 client_seq: r.read_u32()?,
                 flags: r.read_u8()?,
@@ -1918,15 +1727,6 @@ impl ClientMessage {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMessage {
-    LobbyState {
-        protocol_version: u16,
-        your_player_id: u8,
-        your_team_id: u8,
-        is_host: bool,
-        match_started: bool,
-        config: LobbyConfigData,
-        slots: Vec<LobbySlotInfo>,
-    },
     MatchStart {
         map_seed: u64,
         map_width: u16,
@@ -1992,34 +1792,6 @@ impl ServerMessage {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = WireWriter::with_capacity(256);
         match self {
-            Self::LobbyState {
-                protocol_version,
-                your_player_id,
-                your_team_id,
-                is_host,
-                match_started,
-                config,
-                slots,
-            } => {
-                w.write_u8(OP_S_LOBBY_STATE);
-                w.write_u16(*protocol_version);
-                w.write_u8(*your_player_id);
-                w.write_u8(*your_team_id);
-                w.write_bool(*is_host);
-                w.write_bool(*match_started);
-                config.encode(&mut w);
-                let len = slots.len().min(u8::MAX as usize);
-                w.write_u8(len as u8);
-                for s in &slots[..len] {
-                    s.encode(&mut w);
-                }
-                let profile = if config.ai_profile.is_empty() {
-                    "neon_high"
-                } else {
-                    config.ai_profile.as_str()
-                };
-                w.write_short_str(profile);
-            }
             Self::MatchStart {
                 map_seed,
                 map_width,
@@ -2138,36 +1910,6 @@ impl ServerMessage {
         let mut r = WireReader::new(bytes);
         let op = r.read_u8()?;
         let msg = match op {
-            OP_S_LOBBY_STATE => {
-                let protocol_version = r.read_u16()?;
-                let your_player_id = r.read_u8()?;
-                let your_team_id = r.read_u8()?;
-                let is_host = r.read_bool()?;
-                let match_started = r.read_bool()?;
-                let mut config = LobbyConfigData::decode(&mut r)?;
-                let len = r.read_u8()? as usize;
-                let mut slots = Vec::with_capacity(len);
-                for _ in 0..len {
-                    slots.push(LobbySlotInfo::decode(&mut r)?);
-                }
-                if r.remaining() > 0 {
-                    let parsed = r.read_short_str()?;
-                    config.ai_profile = if parsed.is_empty() {
-                        default_ai_profile()
-                    } else {
-                        parsed
-                    };
-                }
-                Self::LobbyState {
-                    protocol_version,
-                    your_player_id,
-                    your_team_id,
-                    is_host,
-                    match_started,
-                    config,
-                    slots,
-                }
-            }
             OP_S_MATCH_START => {
                 let map_seed = r.read_u64()?;
                 let map_width = r.read_u16()?;

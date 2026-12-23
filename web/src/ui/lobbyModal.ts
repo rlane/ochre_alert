@@ -627,6 +627,12 @@ export class LobbyModal {
     return normalizeServerHost(this.serverHost);
   }
 
+  /** Opens the join tab with this server address, as if the player had typed it. */
+  public openServer(host: string): void {
+    this.syncServerHostInputs(host, false);
+    this.open('join');
+  }
+
   public setSavedSession(session: SavedMultiplayerSession | null): void {
     this.savedSession = session;
     if (session) {

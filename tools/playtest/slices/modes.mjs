@@ -146,7 +146,7 @@ async function exerciseModes(page, result, source) {
   await expectMode('a scenario from a replay', { ...local, fow: true, omniscient: false });
   await checkInControl('a scenario from a replay');
 
-  /** Joins a new match, then calls `leave`. A server accepts one such direct match at a time. */
+  /** Joins a new match, then calls `leave`. */
   const visitMatch = async (seed, leave) => {
     const server = await startRtsServer();
     try {

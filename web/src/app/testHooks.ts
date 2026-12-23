@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { UNIT_STRIDE_WORDS, UnitFlags, UnitWord, type BuildingKind } from '../bridge/abi';
-import { DEFAULT_AI_DIFFICULTY, DEFAULT_AI_PROFILE_ID } from '../bridge/aiCatalog';
+import { DEFAULT_AI_DIFFICULTY } from '../bridge/aiCatalog';
 import { pingKindToCode } from '../net/netProtocol';
 import type { PingKind } from '../renderer/vfxLayer';
 import type { LobbyTabId } from '../ui/lobbyModal';
@@ -176,27 +176,19 @@ export function createTestHooks(game: Game) {
       sfx.setMuted(muted);
       hud.setMuteVisual(muted);
     },
-    connectMultiplayer: (url: string, name = 'Commander', team = 0, spectator = false) => {
-      netClient.connect(url, name, team, spectator);
-    },
-    startMultiplayerMatch: (
-      seed = 1337,
-      teamCount = 2,
-      aiBackfill = true,
-      aiProfile = DEFAULT_AI_PROFILE_ID,
-      aiDifficulty = DEFAULT_AI_DIFFICULTY
-    ) => {
-      netClient.sendLobbyConfig(
-        seed,
-        teamCount,
-        aiBackfill,
-        true,
-        32,
-        aiProfile,
-        undefined,
-        undefined,
-        aiDifficulty
-      );
+    connectMultiplayer: (url: string) => lobby.openServer(url),
+    /** Hosts a match against bots on the connected server and starts it at once. */
+    startMultiplayerMatch: (seed = 1337, teamCount = 2, maxPlayers = 32) => {
+      netClient.sendLobbyJson({
+        type: 'create_match',
+        match_name: 'Test Match',
+        max_players: maxPlayers,
+        commander_name: 'Commander',
+        map_seed: seed,
+        team_count: teamCount,
+        map_size: 'medium',
+      });
+      netClient.sendLobbyJson({ type: 'start_match' });
     },
     simulateDisconnect: () => netClient.simulateNetworkDrop(),
     disconnectMultiplayer: () => session.leaveServerMatch(),

@@ -12,9 +12,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rts_ai::BotDifficulty;
-use rts_proto::LobbyConfigData;
-use rts_server::{GameServer, ReplayReader, ServerConfig};
+use rts_server::{GameServer, MatchSettings, ReplayReader, ServerConfig};
 use rts_sim::{World, SIM_TICK_DT};
+use tokio::sync::oneshot;
 
 use crate::client::{run_simulated_player_client, run_spectator_client};
 use crate::impairment::{ClientLinkProfile, DisconnectEvent};
@@ -48,8 +48,8 @@ pub struct SoakScenario {
     pub disconnect_count: usize,
     /// Offline hold duration per disconnect (real wall-clock time).
     pub offline_hold: Duration,
-    /// Optional explicit per-client team assignment override (defaults to `idx % team_count`).
-    pub team_assignments: Option<Vec<u8>>,
+    /// Team of each player slot. Empty = evenly sized teams.
+    pub slot_teams: Vec<u8>,
     /// Team 0 difficulty vs other teams (asymmetric enables fast decisive-victory soak check).
     pub team0_difficulty: BotDifficulty,
     pub other_teams_difficulty: BotDifficulty,
@@ -76,7 +76,7 @@ impl SoakScenario {
             replay_keyframe_interval: 200,
             disconnect_count: 10,
             offline_hold: Duration::from_millis(1500),
-            team_assignments: None,
+            slot_teams: Vec::new(),
             team0_difficulty: BotDifficulty::Hard,
             other_teams_difficulty: BotDifficulty::Normal,
             max_p99_tick_ms: 50.0,
@@ -101,7 +101,7 @@ impl SoakScenario {
             replay_keyframe_interval: 200,
             disconnect_count: 10,
             offline_hold: Duration::from_millis(1500),
-            team_assignments: None,
+            slot_teams: Vec::new(),
             team0_difficulty: BotDifficulty::Hard,
             other_teams_difficulty: BotDifficulty::Normal,
             max_p99_tick_ms: 50.0,
@@ -126,7 +126,7 @@ impl SoakScenario {
             replay_keyframe_interval: 60,
             disconnect_count: 8,
             offline_hold: Duration::from_millis(2200),
-            team_assignments: None,
+            slot_teams: Vec::new(),
             team0_difficulty: BotDifficulty::Normal,
             other_teams_difficulty: BotDifficulty::Normal,
             max_p99_tick_ms: 50.0,
@@ -139,10 +139,7 @@ impl SoakScenario {
     /// 32-player asymmetric (26v6) full-to-decisive-victory match over real WebSockets
     /// with heterogeneous latency, jitter, and mid-match reconnects.
     pub fn match_32p_to_victory(seed: u64) -> Self {
-        let mut teams = Vec::with_capacity(32);
-        for i in 0..32 {
-            teams.push(if i < 26 { 0 } else { 1 });
-        }
+        let slot_teams = (0..32).map(|i| u8::from(i >= 26)).collect();
         Self {
             name: format!("32p-26v6-full-victory-seed{seed}"),
             seed,
@@ -156,7 +153,7 @@ impl SoakScenario {
             replay_keyframe_interval: 300,
             disconnect_count: 8,
             offline_hold: Duration::from_millis(1200),
-            team_assignments: Some(teams),
+            slot_teams,
             team0_difficulty: BotDifficulty::Hard,
             other_teams_difficulty: BotDifficulty::Easy,
             max_p99_tick_ms: 50.0,
@@ -182,7 +179,7 @@ impl SoakScenario {
             replay_keyframe_interval: 250,
             disconnect_count: 4,
             offline_hold: Duration::from_millis(600),
-            team_assignments: None,
+            slot_teams: Vec::new(),
             team0_difficulty: BotDifficulty::Hard,
             other_teams_difficulty: BotDifficulty::Normal,
             max_p99_tick_ms: 50.0,
@@ -210,37 +207,35 @@ pub async fn run_soak_scenario_with_replay(
 /// Runs a live WebSocket soak scenario and returns report, replay bytes, and per-sample
 /// anomaly scores/hotspots for worst-moment mining.
 pub async fn run_soak_scenario_full(scenario: &SoakScenario) -> SoakRunFullOutput {
-    let lobby_cfg = LobbyConfigData {
+    let settings = MatchSettings {
         map_seed: scenario.seed,
         map_width: scenario.map_width,
         map_height: scenario.map_height,
         team_count: scenario.team_count,
         max_players: scenario.player_count as u8,
         unit_cap_per_player: scenario.unit_cap,
-        ai_backfill: false,
         ai_difficulty: 1,
-        ..LobbyConfigData::default()
     };
 
     let server_cfg = ServerConfig {
         bind_addr: "127.0.0.1:0".parse().expect("valid loopback addr"),
-        tls: None,
         tick_interval: scenario.tick_interval,
-        max_matches: rts_server::DEFAULT_MAX_MATCHES,
-        empty_match_grace: Duration::from_secs(rts_server::DEFAULT_EMPTY_MATCH_GRACE_SECS),
-        default_lobby: lobby_cfg,
-        max_spectators: 4,
-        auto_start_when_full: true,
         record_replay: true,
         replay_keyframe_interval: scenario.replay_keyframe_interval,
         replay_checkpoint_interval: Some(scenario.replay_keyframe_interval.max(250)),
         tick_limit: Some(scenario.tick_limit),
+        ..ServerConfig::default()
     };
 
     let server = GameServer::spawn(server_cfg)
         .await
         .expect("GameServer should bind and start");
     let ws_url = server.ws_url();
+    let match_id = server
+        .open_lobby(settings, scenario.slot_teams.clone())
+        .await
+        .expect("a new server has room for a match");
+    let match_world = server.match_world(match_id).expect("lobby is open");
 
     // Build deterministic mid-match disconnect schedule spread across clients and match lifetime
     let mut per_client_dcs: Vec<Vec<DisconnectEvent>> = vec![Vec::new(); scenario.player_count];
@@ -261,38 +256,43 @@ pub async fn run_soak_scenario_full(scenario: &SoakScenario) -> SoakRunFullOutpu
     }
 
     let stop_flag = Arc::new(AtomicBool::new(false));
-    let mut client_handles = Vec::with_capacity(scenario.player_count);
 
-    for (idx, dcs) in per_client_dcs.into_iter().enumerate() {
-        let team = scenario
-            .team_assignments
-            .as_ref()
-            .and_then(|v| v.get(idx).copied())
-            .unwrap_or((idx as u8) % scenario.team_count);
-        let diff = if team == 0 {
-            scenario.team0_difficulty
-        } else {
-            scenario.other_teams_difficulty
-        };
-        let profile = ClientLinkProfile::heterogeneous(idx, scenario.seed);
-        let url = ws_url.clone();
-        let stop = Arc::clone(&stop_flag);
-        let team_count = scenario.team_count;
-        client_handles.push(tokio::spawn(async move {
-            run_simulated_player_client(url, idx, team, team_count, diff, profile, dcs, None, stop)
-                .await
-        }));
-    }
-
-    // Spawn live spectator verifying omniscient + team FoW switching
+    // A live spectator verifies omniscient + team FoW switching. It hosts the match, so it joins first.
     let spec_switch_1 = (scenario.tick_limit / 4).clamp(40, 300);
     let spec_switch_2 = (scenario.tick_limit / 2).clamp(spec_switch_1 + 30, 600);
+    let (seated_tx, seated_rx) = oneshot::channel();
     let spec_handle = tokio::spawn(run_spectator_client(
         ws_url.clone(),
+        match_id,
+        seated_tx,
         spec_switch_1,
         spec_switch_2,
         Arc::clone(&stop_flag),
     ));
+    let _ = seated_rx.await; // On failure the spectator reports the error.
+
+    let mut client_handles = Vec::with_capacity(scenario.player_count);
+
+    for (idx, dcs) in per_client_dcs.into_iter().enumerate() {
+        let profile = ClientLinkProfile::heterogeneous(idx, scenario.seed);
+        let url = ws_url.clone();
+        let stop = Arc::clone(&stop_flag);
+        let team_count = scenario.team_count;
+        let difficulties = [scenario.team0_difficulty, scenario.other_teams_difficulty];
+        client_handles.push(tokio::spawn(async move {
+            run_simulated_player_client(
+                url,
+                match_id,
+                idx,
+                team_count,
+                difficulties,
+                profile,
+                dcs,
+                stop,
+            )
+            .await
+        }));
+    }
 
     // Wait for match start, then continuously audit authoritative world state until match ends
     let mut invariant_violations: Vec<String> = Vec::new();
@@ -301,8 +301,9 @@ pub async fn run_soak_scenario_full(scenario: &SoakScenario) -> SoakRunFullOutpu
         tokio::time::sleep(Duration::from_millis(50)).await;
         start_waited += 1;
     }
-    if !server.metrics().match_started {
-        server.force_start_match();
+    let started = server.metrics().match_started;
+    if !started {
+        invariant_violations.push("match did not start within 10s".to_string());
     }
 
     let mut world_counters = rts_sim::MechanicsCounters::default();
@@ -324,10 +325,13 @@ pub async fn run_soak_scenario_full(scenario: &SoakScenario) -> SoakRunFullOutpu
     };
 
     loop {
+        if !started {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(90)).await;
         let m = server.metrics();
         let latest_tick_ms = m.tick_durations_ms.back().copied().unwrap_or(0.0);
-        if let Some(mut errs) = server.with_world(|w| {
+        if let Some(mut errs) = match_world.read(|w| {
             world_counters = w.counters.clone();
             anomaly_tracker.sample_world(w, latest_tick_ms);
             let alive_derricks = count_alive_derricks(w);
@@ -387,7 +391,7 @@ pub async fn run_soak_scenario_full(scenario: &SoakScenario) -> SoakRunFullOutpu
 
     // Final authoritative world snapshot & clean server shutdown
     let mut final_team_summary = String::new();
-    if let Some((errs, counters, summary)) = server.with_world(|w| {
+    if let Some((errs, counters, summary)) = match_world.read(|w| {
         let mut t0_b = 0usize;
         let mut t1_b = 0usize;
         let mut t0_u = [0usize; 4];

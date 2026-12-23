@@ -123,18 +123,6 @@
     },
     {
       "frames": [
-        "0101000102faffffffffffffff05c39c6e6974"
-      ],
-      "name": "JoinLobby"
-    },
-    {
-      "frames": [
-        "0200286bee00000000c000400104080000010301087374616e64617264"
-      ],
-      "name": "LobbyConfig"
-    },
-    {
-      "frames": [
         "040280020005"
       ],
       "name": "TeamPing"
@@ -168,53 +156,8 @@
     {
       "events": [
         [
-          "onLobbyState",
-          {
-            "aiBackfill": true,
-            "aiDifficulty": 2,
-            "aiProfile": "neon_high",
-            "isHost": true,
-            "mapHeight": 8,
-            "mapSeed": "1311768467463790320",
-            "mapWidth": 16,
-            "matchStarted": false,
-            "maxPlayers": 8,
-            "players": [
-              {
-                "isAi": false,
-                "isConnected": true,
-                "isSpectator": false,
-                "name": "Ada",
-                "playerId": 0,
-                "teamId": 0
-              },
-              {
-                "isAi": true,
-                "isConnected": false,
-                "isSpectator": true,
-                "name": "Bot Ünit",
-                "playerId": 1,
-                "teamId": 1
-              }
-            ],
-            "protocolVersion": 1,
-            "teamCount": 4,
-            "unitCapPerPlayer": 100,
-            "yourPlayerId": 1,
-            "yourTeamId": 1
-          }
-        ]
-      ],
-      "hex": "81010001010100f0debc9a785634121000080004086400010202000000010003416461010101000109426f7420c39c6e6974096e656f6e5f68696768",
-      "name": "LobbyState",
-      "view": null
-    },
-    {
-      "events": [
-        [
           "onMatchStart",
           {
-            "aiProfile": "neon_high",
             "isSpectator": false,
             "localPlayerId": 1,
             "localTeamId": 1,
@@ -1971,10 +1914,10 @@
       "events": [
         [
           "onError",
-          "Server Error #1: füll"
+          "Server Error #3: füll"
         ]
       ],
-      "hex": "8f01050066c3bc6c6c",
+      "hex": "8f03050066c3bc6c6c",
       "name": "Error",
       "view": null
     }

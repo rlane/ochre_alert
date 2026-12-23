@@ -11,19 +11,15 @@ import {
 } from '../bridge/abi';
 import type { PingKind } from '../renderer/vfxLayer';
 
-export const NET_PROTOCOL_VERSION = 1;
 export const DEFAULT_TICK_HZ = 20;
 export const MAX_PLAYERS = 32;
 export const OMNISCIENT_TEAM = 255;
-export const AUTO_TEAM = 255;
 export const NO_PLAYER = 255;
 
 export const NET_CMD_FLAG_SHIFT_QUEUE = 0x01;
 
-// Client -> Server Opcodes (0x01..0x0B)
+// Client -> Server Opcodes (0x03..0x0B)
 export const enum ClientOpcode {
-  JoinLobby = 0x01,
-  LobbyConfig = 0x02,
   PlayerCommand = 0x03,
   TeamPing = 0x04,
   TeamDrawStroke = 0x05,
@@ -63,9 +59,8 @@ export const enum NetCommandOpcode {
   SmokeCall = 0x18,
 }
 
-// Server -> Client Opcodes (0x81..0x8F)
+// Server -> Client Opcodes (0x82..0x8F)
 export const enum ServerOpcode {
-  LobbyState = 0x81,
   MatchStart = 0x82,
   FullBaselineSnapshot = 0x83,
   DeltaSnapshot = 0x84,
@@ -553,24 +548,6 @@ export interface LobbyPlayerSlot {
   name: string;
 }
 
-export interface LobbyStatePayload {
-  protocolVersion: number;
-  yourPlayerId: number;
-  yourTeamId: number;
-  isHost: boolean;
-  matchStarted: boolean;
-  mapSeed: bigint;
-  mapWidth: number;
-  mapHeight: number;
-  teamCount: number;
-  maxPlayers: number;
-  unitCapPerPlayer: number;
-  aiBackfill: boolean;
-  aiDifficulty: number;
-  aiProfile: string;
-  players: LobbyPlayerSlot[];
-}
-
 export interface MatchStartPayload {
   mapSeed: bigint;
   mapWidth: number;
@@ -582,7 +559,6 @@ export interface MatchStartPayload {
   isSpectator: boolean;
   reconnectToken: bigint;
   unitCap: number;
-  aiProfile: string;
   players: LobbyPlayerSlot[];
 }
 

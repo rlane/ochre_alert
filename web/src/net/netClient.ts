@@ -32,11 +32,6 @@ import {
   packU8x4,
   type SnapshotViews,
 } from '../bridge/abi';
-import {
-  DEFAULT_AI_DIFFICULTY,
-  DEFAULT_AI_PROFILE_ID,
-  clampAiDifficulty,
-} from '../bridge/aiCatalog';
 import type { CommandSink, GameCommand } from '../bridge/gameCommand';
 import type { ProductionQueueItem } from '../bridge/production';
 import type { PlayerHudTelemetry } from '../bridge/simBridge';
@@ -47,7 +42,6 @@ import {
   BinaryWriter,
   ClientOpcode,
   NET_CMD_FLAG_SHIFT_QUEUE,
-  NET_PROTOCOL_VERSION,
   NetCommandOpcode,
   ServerOpcode,
   decodeFowRle,
@@ -75,7 +69,6 @@ import {
   type LobbyLeftMessage,
   type LobbyListMessage,
   type LobbyPlayerSlot,
-  type LobbyStatePayload,
   type MatchSessionMessage,
   type MatchStartPayload,
   type NetArtilleryFlareEvent,
@@ -108,7 +101,6 @@ export interface NetClientCallbacks {
   onLobbyLeft?: (left: LobbyLeftMessage) => void;
   onLobbyError?: (err: LobbyErrorMessage) => void;
   onMatchSession?: (session: MatchSessionMessage) => void;
-  onLobbyState?: (lobby: LobbyStatePayload) => void;
   onMatchStart?: (start: MatchStartPayload) => void;
   /** The whole world state was replaced (join, reconnect or spectator view switch). */
   onBaseline?: () => void;
@@ -270,8 +262,6 @@ export class NetClient implements CommandSink {
   public serverUrl = resolveGameServerUrl(DEFAULT_GAME_SERVER_HOST);
   public serverStatus: LobbyServerStatus = 'offline';
   public playerName = 'Commander';
-  public requestedTeam = 0;
-  public isSpectator = false;
   public localPlayerId = 0;
   public localTeamId = 0;
   public reconnectToken = 0n;
@@ -288,7 +278,6 @@ export class NetClient implements CommandSink {
   private reconnectTimer: number | null = null;
   private lobbyRetryTimer: number | null = null;
   private lobbyAutoRetry = false;
-  private isLobbySessionMode = false;
   private pendingRejoin: {
     matchId: number;
     reconnectToken: string;
@@ -313,12 +302,8 @@ export class NetClient implements CommandSink {
     shiftQueue: boolean;
   }> = [];
   private lastMapSeed = 0;
-  private lastLobbyTeamCount = 0;
-  private lastLobbyMapSeed = 0n;
-  private lastLobbyAiProfile = DEFAULT_AI_PROFILE_ID;
   private lastMatchTeamCount = 0;
   private lastMatchPlayerCount = 0;
-  private lastMatchAiProfile = DEFAULT_AI_PROFILE_ID;
   private lastMatchPlayers: LobbyPlayerSlot[] = [];
   private avgDeltaIntervalMs = 65;
   private lastDeltaArrivalMs = 0;
@@ -340,83 +325,12 @@ export class NetClient implements CommandSink {
     this.views.headerU32[HeaderWord.MapHeight] = DEFAULT_MAP_HEIGHT;
   }
 
-  public connect(
-    url: string,
-    playerName: string,
-    teamId: number,
-    isSpectator: boolean,
-    reconnectToken = 0n
-  ): void {
-    this.clearLobbyRetryTimer();
-    this.lobbyAutoRetry = false;
-    this.isLobbySessionMode = false;
-    this.closeSocketOnly();
-    this.intentionalDisconnect = false;
-    this.serverUrl = url;
-    this.playerName = playerName;
-    this.requestedTeam = teamId;
-    this.isSpectator = isSpectator;
-    if (reconnectToken !== 0n) {
-      this.reconnectToken = reconnectToken;
-    }
-
-    this.setServerStatus('connecting');
-    this.setPhase(
-      this.reconnectToken !== 0n ? 'RECONNECTING' : 'CONNECTING',
-      `Connecting to ${url}...`
-    );
-
-    try {
-      const ws = new WebSocket(url);
-      ws.binaryType = 'arraybuffer';
-      this.ws = ws;
-
-      ws.onopen = () => {
-        this.reconnectAttempts = 0;
-        this.setServerStatus('connected');
-        this.sendJoinLobby();
-        this.startPingLoop();
-      };
-
-      ws.onmessage = (ev: MessageEvent) => {
-        if (ev.data instanceof ArrayBuffer) {
-          this.recordRxBytes(ev.data.byteLength);
-          this.handleBinaryMessage(ev.data);
-        } else if (typeof Blob !== 'undefined' && ev.data instanceof Blob) {
-          this.recordRxBytes(ev.data.size);
-        } else if (typeof ev.data === 'string') {
-          this.recordRxBytes(ev.data.length);
-        }
-      };
-
-      ws.onerror = () => {
-        this.callbacks.onError?.(`Connection error for ${url}`);
-      };
-
-      ws.onclose = () => {
-        this.stopPingLoop();
-        this.ws = null;
-        this.setServerStatus('offline');
-        if (!this.intentionalDisconnect && this.reconnectToken !== 0n) {
-          this.scheduleReconnect();
-        } else if (!this.intentionalDisconnect) {
-          this.setPhase('DISCONNECTED', 'Connection closed');
-        }
-      };
-    } catch (err) {
-      this.callbacks.onError?.(err instanceof Error ? err.message : 'Failed to connect to server');
-      this.setServerStatus('offline');
-      this.setPhase('DISCONNECTED', 'Failed to connect');
-    }
-  }
-
   /**
    * Connects to the multi-match lobby server using the `0x0B`/`0x8A` LobbyJson protocol
    * with automatic 1-second retry whenever offline (no manual Connect button required!).
    */
   public connectLobbyServer(url: string): void {
     this.lobbyAutoRetry = true;
-    this.isLobbySessionMode = true;
     this.intentionalDisconnect = false;
 
     // Keep existing open/connecting socket if targeting the exact same server URL
@@ -512,7 +426,7 @@ export class NetClient implements CommandSink {
           return;
         }
         this.setPhase('DISCONNECTED', 'Offline · retrying');
-        if (this.lobbyAutoRetry && this.isLobbySessionMode) {
+        if (this.lobbyAutoRetry) {
           this.scheduleLobbyRetry();
         }
       };
@@ -526,7 +440,7 @@ export class NetClient implements CommandSink {
         return;
       }
       this.setPhase('DISCONNECTED', 'Offline · retrying');
-      if (this.lobbyAutoRetry && this.isLobbySessionMode) {
+      if (this.lobbyAutoRetry) {
         this.scheduleLobbyRetry();
       }
     }
@@ -547,7 +461,6 @@ export class NetClient implements CommandSink {
     this.clearReconnectTimer();
     this.intentionalDisconnect = false;
     this.lobbyAutoRetry = false;
-    this.isLobbySessionMode = true;
     this.activeMatchId = matchId;
     if (matchName) {
       this.activeMatchName = matchName;
@@ -584,7 +497,7 @@ export class NetClient implements CommandSink {
     this.clearLobbyRetryTimer();
     this.lobbyRetryTimer = window.setTimeout(() => {
       this.lobbyRetryTimer = null;
-      if (!this.lobbyAutoRetry || !this.isLobbySessionMode || this.intentionalDisconnect) return;
+      if (!this.lobbyAutoRetry || this.intentionalDisconnect) return;
       if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
         return;
       }
@@ -606,7 +519,7 @@ export class NetClient implements CommandSink {
   public stopLobbyAutoConnect(): void {
     this.lobbyAutoRetry = false;
     this.clearLobbyRetryTimer();
-    if (this.isLobbySessionMode && this.phase !== 'IN_MATCH' && this.phase !== 'RECONNECTING') {
+    if (this.phase !== 'IN_MATCH' && this.phase !== 'RECONNECTING') {
       this.intentionalDisconnect = true;
       this.pendingRejoin = null;
       this.closeSocketOnly();
@@ -687,22 +600,12 @@ export class NetClient implements CommandSink {
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       if (this.intentionalDisconnect || this.reconnectToken === 0n) return;
-      if (this.isLobbySessionMode && this.activeMatchId > 0) {
-        this.pendingRejoin = {
-          matchId: this.activeMatchId,
-          reconnectToken: this.reconnectToken.toString(),
-          commanderName: this.playerName,
-        };
-        this.openLobbySocket(this.serverUrl, true);
-      } else {
-        this.connect(
-          this.serverUrl,
-          this.playerName,
-          this.requestedTeam,
-          this.isSpectator,
-          this.reconnectToken
-        );
-      }
+      this.pendingRejoin = {
+        matchId: this.activeMatchId,
+        reconnectToken: this.reconnectToken.toString(),
+        commanderName: this.playerName,
+      };
+      this.openLobbySocket(this.serverUrl, true);
     }, 1000);
   }
 
@@ -800,17 +703,6 @@ export class NetClient implements CommandSink {
 
   // --- Client -> Server Encoders (Section 4 of NET_PROTOCOL.md) ---
 
-  private sendJoinLobby(): void {
-    const w = new BinaryWriter(96);
-    w.writeU8(ClientOpcode.JoinLobby);
-    w.writeU16(NET_PROTOCOL_VERSION);
-    w.writeU8(this.isSpectator ? 1 : 0);
-    w.writeU8(this.requestedTeam & 0xff);
-    w.writeU64(this.reconnectToken);
-    w.writeShortString(this.playerName);
-    this.sendRaw(w.finish());
-  }
-
   /**
    * Cleanly resets render-interpolation clocks and drains stale queued ballistics after a
    * browser tab switch or >250 ms main-thread pause so newly fired Bazookas and Tank shells
@@ -901,32 +793,6 @@ export class NetClient implements CommandSink {
     return false;
   }
 
-  public sendLobbyConfig(
-    mapSeed: number,
-    teamCount: number,
-    aiBackfill: boolean,
-    startMatch: boolean,
-    maxPlayers = 32,
-    aiProfile = DEFAULT_AI_PROFILE_ID,
-    mapWidth = DEFAULT_MAP_WIDTH,
-    mapHeight = DEFAULT_MAP_HEIGHT,
-    aiDifficulty = DEFAULT_AI_DIFFICULTY
-  ): void {
-    const w = new BinaryWriter(96);
-    w.writeU8(ClientOpcode.LobbyConfig);
-    w.writeU64(BigInt(mapSeed >>> 0));
-    w.writeU16(mapWidth);
-    w.writeU16(mapHeight);
-    w.writeU8(teamCount);
-    w.writeU8(maxPlayers);
-    w.writeU16(0); // auto-scale unit cap
-    w.writeBool(aiBackfill);
-    w.writeU8(clampAiDifficulty(aiDifficulty));
-    w.writeBool(startMatch);
-    w.writeShortString(aiProfile || DEFAULT_AI_PROFILE_ID);
-    this.sendRaw(w.finish());
-  }
-
   public sendSnapshotAck(ackTick: number): void {
     const w = new BinaryWriter(8);
     w.writeU8(ClientOpcode.SnapshotAck);
@@ -1010,12 +876,10 @@ export class NetClient implements CommandSink {
     mapSeed: number;
     playerCount: number;
     teamCount: number;
-    aiProfile: string;
     botProfiles: string[];
     activeBotProfiles: Array<{
       player_id: number;
       team_id: number;
-      profile_id: string;
       display_name: string;
     }>;
     baselineCount: number;
@@ -1025,13 +889,11 @@ export class NetClient implements CommandSink {
     scrapCount: number;
     recentSentCommands: Array<{ tick: number; seq: number; opcode: number; shiftQueue: boolean }>;
   } {
-    const profileId = this.lastMatchAiProfile || this.lastLobbyAiProfile || DEFAULT_AI_PROFILE_ID;
     const aiPlayers = this.lastMatchPlayers.filter((p) => p.isAi);
-    const botProfiles = aiPlayers.map(() => profileId);
+    const botProfiles = aiPlayers.map((p) => p.name);
     const activeBotProfiles = aiPlayers.map((p) => ({
       player_id: p.playerId,
       team_id: p.teamId,
-      profile_id: profileId,
       display_name: p.name,
     }));
     return {
@@ -1042,7 +904,6 @@ export class NetClient implements CommandSink {
       mapSeed: this.lastMapSeed,
       playerCount: this.lastMatchPlayerCount,
       teamCount: this.lastMatchTeamCount,
-      aiProfile: profileId,
       botProfiles,
       activeBotProfiles,
       baselineCount: this.baselineCount,
@@ -1071,9 +932,6 @@ export class NetClient implements CommandSink {
     const opcode = r.readU8() as ServerOpcode;
 
     switch (opcode) {
-      case ServerOpcode.LobbyState:
-        this.decodeLobbyState(r);
-        break;
       case ServerOpcode.MatchStart:
         this.decodeMatchStart(r);
         break;
@@ -1171,65 +1029,6 @@ export class NetClient implements CommandSink {
     }
   }
 
-  private decodeLobbyState(r: BinaryReader): void {
-    const protocolVersion = r.readU16();
-    const yourPlayerId = r.readU8();
-    const yourTeamId = r.readU8();
-    const isHost = r.readBool();
-    const matchStarted = r.readBool();
-
-    const mapSeed = r.readU64();
-    const mapWidth = r.readU16();
-    const mapHeight = r.readU16();
-    const teamCount = r.readU8();
-    const maxPlayers = r.readU8();
-    const unitCapPerPlayer = r.readU16();
-    const aiBackfill = r.readBool();
-    const aiDifficulty = r.readU8();
-
-    const slotCount = r.readU8();
-    const players: LobbyPlayerSlot[] = [];
-    for (let i = 0; i < slotCount; i++) {
-      const playerId = r.readU8();
-      const teamId = r.readU8();
-      const isAi = r.readBool();
-      const isConnected = r.readBool();
-      const isSpectator = r.readBool();
-      const name = r.readShortString();
-      players.push({ playerId, teamId, isAi, isConnected, isSpectator, name });
-    }
-
-    const aiProfile =
-      r.remaining > 0 ? r.readShortString() || DEFAULT_AI_PROFILE_ID : DEFAULT_AI_PROFILE_ID;
-
-    this.localPlayerId = yourPlayerId;
-    this.localTeamId = yourTeamId;
-    this.lastLobbyTeamCount = teamCount;
-    this.lastLobbyMapSeed = mapSeed;
-    this.lastLobbyAiProfile = aiProfile;
-    if (!matchStarted) {
-      this.setPhase('LOBBY', `Connected (${players.length}/${maxPlayers} slots)`);
-    }
-
-    this.callbacks.onLobbyState?.({
-      protocolVersion,
-      yourPlayerId,
-      yourTeamId,
-      isHost,
-      matchStarted,
-      mapSeed,
-      mapWidth,
-      mapHeight,
-      teamCount,
-      maxPlayers,
-      unitCapPerPlayer,
-      aiBackfill,
-      aiDifficulty,
-      aiProfile,
-      players,
-    });
-  }
-
   private decodeMatchStart(r: BinaryReader): void {
     const mapSeed = r.readU64();
     const mapWidth = r.readU16();
@@ -1267,19 +1066,14 @@ export class NetClient implements CommandSink {
     const teamCount =
       trailingTeamCount >= 2
         ? trailingTeamCount
-        : this.lastLobbyTeamCount >= 2 && this.lastLobbyMapSeed === mapSeed
-          ? Math.max(inferredTeamCount, this.lastLobbyTeamCount)
-          : inferredTeamCount;
-    const aiProfile = this.lastLobbyAiProfile || DEFAULT_AI_PROFILE_ID;
+        : inferredTeamCount;
 
     this.localPlayerId = localPlayerId;
     this.localTeamId = localTeamId;
-    this.isSpectator = isSpectator;
     this.reconnectToken = reconnectToken;
     this.lastMapSeed = Number(mapSeed);
     this.lastMatchTeamCount = teamCount;
     this.lastMatchPlayerCount = Math.max(players.length, teamCount);
-    this.lastMatchAiProfile = aiProfile;
     this.lastMatchPlayers = players;
     this.sentCommandLog.length = 0;
 
@@ -1303,7 +1097,6 @@ export class NetClient implements CommandSink {
       isSpectator,
       reconnectToken,
       unitCap,
-      aiProfile,
       players,
     });
   }

@@ -12,8 +12,8 @@ use rts_ai::{
     ObservedScrap, ObservedUnit, SkirmishBot,
 };
 use rts_proto::{
-    dequantize_coord, quantize_coord, ClientMessage, ClientRole, ClientViewState, LobbyConfigData,
-    ServerMessage, OMNISCIENT_TEAM, PROTOCOL_VERSION,
+    dequantize_coord, quantize_coord, ClientLobbyMsg, ClientMessage, ClientViewState,
+    ServerLobbyMsg, ServerMessage, SlotOccupant, OMNISCIENT_TEAM,
 };
 use rts_sim::terrain::generate_procedural_map;
 use rts_sim::types::{
@@ -21,6 +21,7 @@ use rts_sim::types::{
     MAP_PING_MAX_PER_TEAM, NEUTRAL_ID, SMOKE_CLOUD_DURATION_SEC, UNIT_FLAG_WORKING,
 };
 use rts_sim::TerrainGrid;
+use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::impairment::{ClientLinkProfile, DelayQueue, DisconnectEvent};
@@ -215,16 +216,18 @@ pub fn client_view_to_observation_with_pings<'a>(
 
 /// Runs one real WebSocket player client with two-way simulated latency/jitter/delay bursts,
 /// scheduled mid-match disconnects + token reconnects, FoW anti-leakage audits, and live `rts-ai` play.
+///
+/// Takes any free slot of the open lobby `match_id`. `difficulties` are those of team 0 and of
+/// every other team.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_simulated_player_client(
     ws_url: String,
+    match_id: u32,
     client_idx: usize,
-    preferred_team: u8,
     team_count: u8,
-    difficulty: BotDifficulty,
+    difficulties: [BotDifficulty; 2],
     link_profile: ClientLinkProfile,
     mut disconnects: Vec<DisconnectEvent>,
-    is_host_start: Option<LobbyConfigData>,
     stop_flag: Arc<AtomicBool>,
 ) -> SimulatedClientOutcome {
     disconnects.sort_by_key(|d| d.drop_at_tick);
@@ -233,7 +236,7 @@ pub async fn run_simulated_player_client(
     let mut outcome = SimulatedClientOutcome {
         client_idx,
         player_id: 255,
-        team_id: preferred_team,
+        team_id: 255,
         bandwidth: BandwidthTracker::default(),
         fow_leaks: 0,
         errors: Vec::new(),
@@ -273,15 +276,19 @@ pub async fn run_simulated_player_client(
         };
         let (mut ws_sink, mut ws_read) = ws_stream.split();
 
-        // Send JoinLobby (with reconnect_token if reconnecting mid-match!)
-        let join_bytes = ClientMessage::JoinLobby {
-            protocol_version: PROTOCOL_VERSION,
-            role: ClientRole::Player,
-            preferred_team,
-            reconnect_token,
-            player_name: format!("SoakBot-{client_idx:02}"),
-        }
-        .encode();
+        let join = if reconnect_token == 0 {
+            ClientLobbyMsg::JoinLobby {
+                match_id,
+                commander_name: format!("SoakBot-{client_idx:02}"),
+            }
+        } else {
+            ClientLobbyMsg::RejoinMatch {
+                match_id,
+                reconnect_token: reconnect_token.to_string(),
+                commander_name: None,
+            }
+        };
+        let join_bytes = ClientMessage::lobby_json(&join).encode();
         outcome.bandwidth.bytes_up += join_bytes.len() as u64;
         if let Err(e) = ws_sink.send(Message::Binary(join_bytes.into())).await {
             outcome
@@ -292,7 +299,6 @@ pub async fn run_simulated_player_client(
 
         let mut uplink: DelayQueue<Vec<u8>> = DelayQueue::new();
         let mut downlink: DelayQueue<ServerMessage> = DelayQueue::new();
-        let mut host_config_sent = false;
         let mut awaiting_reconnect_baseline = pending_reconnect_drop.is_some();
 
         loop {
@@ -365,21 +371,14 @@ pub async fn run_simulated_player_client(
             let mut trigger_disconnect: Option<DisconnectEvent> = None;
             while let Some(smsg) = downlink.pop_ready(now) {
                 match smsg {
-                    ServerMessage::LobbyState {
-                        is_host,
-                        match_started,
-                        ..
-                    } => {
-                        if !match_started && is_host && !host_config_sent {
-                            if let Some(cfg) = is_host_start.clone() {
-                                host_config_sent = true;
-                                let bytes = ClientMessage::LobbyConfig {
-                                    config: cfg,
-                                    start_match: true,
-                                }
-                                .encode();
-                                uplink.push(now, link_profile.sample_up_delay(&mut rng), bytes);
-                            }
+                    ServerMessage::LobbyJson { json } => {
+                        if let Ok(ServerLobbyMsg::LobbyError { code, message }) =
+                            ServerLobbyMsg::from_json(&json)
+                        {
+                            outcome
+                                .errors
+                                .push(format!("client {client_idx} lobby error {code}: {message}"));
+                            break 'reconnect_loop;
                         }
                     }
                     ServerMessage::MatchStart {
@@ -396,6 +395,7 @@ pub async fn run_simulated_player_client(
                         outcome.team_id = your_team_id;
                         reconnect_token = tok;
                         if bot.is_none() {
+                            let difficulty = difficulties[usize::from(your_team_id != 0)];
                             bot = Some(SkirmishBot::new(your_player_id, your_team_id, difficulty));
                         }
                         if terrain.is_none() {
@@ -558,9 +558,7 @@ pub async fn run_simulated_player_client(
                             }
                         }
                     }
-                    ServerMessage::TeamDrawBroadcast { .. }
-                    | ServerMessage::Pong { .. }
-                    | ServerMessage::LobbyJson { .. } => {}
+                    ServerMessage::TeamDrawBroadcast { .. } | ServerMessage::Pong { .. } => {}
                 }
             }
 
@@ -582,8 +580,13 @@ pub async fn run_simulated_player_client(
 
 /// Runs a live Spectator WebSocket client that verifies omniscient streaming AND
 /// mid-match view switching (`OMNISCIENT_TEAM -> Team 0 FoW -> OMNISCIENT_TEAM`).
+///
+/// It must be the first to join the lobby `match_id`, which makes it the host. It reports on
+/// `seated` once it has left its slot to the players, and starts the match when they fill all slots.
 pub async fn run_spectator_client(
     ws_url: String,
+    match_id: u32,
+    seated: oneshot::Sender<()>,
     switch_to_team_tick: u32,
     switch_back_tick: u32,
     stop_flag: Arc<AtomicBool>,
@@ -599,18 +602,19 @@ pub async fn run_spectator_client(
     };
     let (mut ws_sink, mut ws_read) = ws_stream.split();
 
-    let join = ClientMessage::JoinLobby {
-        protocol_version: PROTOCOL_VERSION,
-        role: ClientRole::Spectator,
-        preferred_team: OMNISCIENT_TEAM,
-        reconnect_token: 0,
-        player_name: "SoakSpectator".to_string(),
+    let join = ClientLobbyMsg::JoinLobby {
+        match_id,
+        commander_name: "SoakSpectator".to_string(),
+    };
+    for msg in [join, ClientLobbyMsg::Spectate] {
+        let frame = ClientMessage::lobby_json(&msg).encode();
+        if let Err(e) = ws_sink.send(Message::Binary(frame.into())).await {
+            out.errors.push(format!("spectator join failed: {e}"));
+            return out;
+        }
     }
-    .encode();
-    if let Err(e) = ws_sink.send(Message::Binary(join.into())).await {
-        out.errors.push(format!("spectator join failed: {e}"));
-        return out;
-    }
+    let mut seated = Some(seated);
+    let mut sent_start = false;
 
     let mut view = ClientViewState::default();
     let mut current_team_view = OMNISCIENT_TEAM;
@@ -644,6 +648,31 @@ pub async fn run_spectator_client(
         };
 
         match smsg {
+            ServerMessage::LobbyJson { json } => match ServerLobbyMsg::from_json(&json) {
+                Ok(ServerLobbyMsg::LobbyDetail {
+                    slots, spectators, ..
+                }) => {
+                    if !spectators.is_empty() {
+                        if let Some(seated) = seated.take() {
+                            let _ = seated.send(());
+                        }
+                    }
+                    let all_joined = slots
+                        .iter()
+                        .all(|s| matches!(s.occupant, SlotOccupant::Human { .. }));
+                    if all_joined && !sent_start {
+                        sent_start = true;
+                        let start = ClientMessage::lobby_json(&ClientLobbyMsg::StartMatch).encode();
+                        let _ = ws_sink.send(Message::Binary(start.into())).await;
+                    }
+                }
+                Ok(ServerLobbyMsg::LobbyError { code, message }) => {
+                    out.errors
+                        .push(format!("spectator lobby error {code}: {message}"));
+                    break;
+                }
+                _ => {}
+            },
             ServerMessage::FullBaselineSnapshot(snap) => {
                 current_team_view = snap.viewer_team;
                 if let Err(e) = view.apply_baseline(&snap) {

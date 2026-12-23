@@ -54,7 +54,7 @@ export async function runMpPlaytest({
 
       // Connect through the impaired latency/jitter WebSocket proxy!
       await session.page.evaluate((wsUrl) => {
-        window.__RTS__.connectMultiplayer(wsUrl, 'Playtester', 0, false);
+        window.__RTS__.connectMultiplayer(wsUrl);
       }, proxyInfo.url);
 
       await session.page.waitForFunction(
@@ -63,10 +63,10 @@ export async function runMpPlaytest({
         { timeout: 15000 }
       );
 
-      // Launch 32-player match (1 human + 31 AI backfill)
+      // Launch 32-player match (1 human + 31 bots)
       await session.page.evaluate(
         ({ seed, teams }) => {
-          window.__RTS__.startMultiplayerMatch(seed, teams, true);
+          window.__RTS__.startMultiplayerMatch(seed, teams);
         },
         { seed, teams }
       );

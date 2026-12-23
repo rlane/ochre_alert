@@ -109,14 +109,6 @@ const sends: Record<string, (c: NetClient) => void> = {
       (c: NetClient) => c.sendCommand(command),
     ])
   ),
-  JoinLobby: (c) => {
-    c.isSpectator = true;
-    c.requestedTeam = 2;
-    c.reconnectToken = 2n ** 64n - 6n;
-    c.playerName = 'Ünit';
-    c['sendJoinLobby']();
-  },
-  LobbyConfig: (c) => c.sendLobbyConfig(4_000_000_000, 4, true, true, 8, 'standard', 192, 320, 3),
   TeamPing: (c) => c.sendTeamPing(10, 20, 'scrap'),
   TeamDrawStroke: (c) => c.sendTeamDrawStroke([1, 2, 3, 4]),
   CameraInterest: (c) => c.sendCameraInterest(1, 2, 3, 4, 5),

@@ -4,9 +4,8 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use rts_proto::{
-    quantize_coord, ClientLobbyMsg, ClientMessage, ClientRole, ClientViewState, LobbyConfigData,
-    NetCommand, PingKind, ServerLobbyMsg, ServerMessage, SlotAssignTarget, SlotOccupant, AUTO_TEAM,
-    NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION,
+    quantize_coord, ClientLobbyMsg, ClientMessage, ClientViewState, NetCommand, PingKind,
+    ServerLobbyMsg, ServerMessage, SlotAssignTarget, SlotOccupant, NO_PLAYER, OMNISCIENT_TEAM,
 };
 use rts_server::{
     GameServer, ReplayReader, ServerConfig, TlsConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS,
@@ -81,6 +80,67 @@ async fn recv_lobby_detail(ws: &mut WsStream) -> ServerLobbyMsg {
     .expect("timed out waiting for LobbyDetail")
 }
 
+/// Hosts a match, and returns its ID once the server has confirmed the lobby.
+async fn host_match(ws: &mut WsStream, max_players: u8, team_count: u8, map_seed: u64) -> u32 {
+    send_lobby_json(
+        ws,
+        &ClientLobbyMsg::CreateMatch {
+            match_name: "Test Match".to_string(),
+            max_players,
+            commander_name: "Host".to_string(),
+            map_seed: Some(map_seed),
+            team_count: Some(team_count),
+            map_type: None,
+            map_size: Some("medium".to_string()),
+            ai_difficulty: None,
+        },
+    )
+    .await;
+    match recv_lobby_detail(ws).await {
+        ServerLobbyMsg::LobbyDetail { match_id, .. } => match_id,
+        other => panic!("expected LobbyDetail, got {other:?}"),
+    }
+}
+
+/// Joins an open lobby and moves to `slot_index`, or to the spectators if that is `None`.
+async fn join_lobby_slot(ws: &mut WsStream, match_id: u32, name: &str, slot_index: Option<u8>) {
+    send_lobby_json(
+        ws,
+        &ClientLobbyMsg::JoinLobby {
+            match_id,
+            commander_name: name.to_string(),
+        },
+    )
+    .await;
+    let seat = match slot_index {
+        Some(slot_index) => ClientLobbyMsg::TakeSlot { slot_index },
+        None => ClientLobbyMsg::Spectate,
+    };
+    send_lobby_json(ws, &seat).await;
+    for _ in 0..8 {
+        let ServerLobbyMsg::LobbyDetail {
+            your_client_id,
+            slots,
+            spectators,
+            ..
+        } = recv_lobby_detail(ws).await
+        else {
+            unreachable!()
+        };
+        let seated = match slot_index {
+            Some(i) => matches!(
+                slots[i as usize].occupant,
+                SlotOccupant::Human { client_id, .. } if client_id == your_client_id
+            ),
+            None => spectators.iter().any(|s| s.client_id == your_client_id),
+        };
+        if seated {
+            return;
+        }
+    }
+    panic!("{name} never reached slot {slot_index:?}");
+}
+
 async fn recv_until_match_start_and_baseline(ws: &mut WsStream) -> (u8, u8, u64, ClientViewState) {
     let mut player_id = 255u8;
     let mut team_id = 255u8;
@@ -90,7 +150,6 @@ async fn recv_until_match_start_and_baseline(ws: &mut WsStream) -> (u8, u8, u64,
 
     for _ in 0..32 {
         match recv_msg(ws).await {
-            ServerMessage::LobbyState { .. } => {}
             ServerMessage::MatchStart {
                 your_player_id,
                 your_team_id,
@@ -118,17 +177,7 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
     let cfg = ServerConfig {
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         tick_interval: Duration::from_millis(10),
-        default_lobby: LobbyConfigData {
-            map_seed: 1337,
-            map_width: 256,
-            map_height: 256,
-            team_count: 2,
-            max_players: 4,
-            unit_cap_per_player: 50,
-            ai_backfill: true,
-            ai_difficulty: 1,
-            ..LobbyConfigData::default()
-        },
+        unit_cap_per_player: 50,
         record_replay: true,
         replay_keyframe_interval: 10,
         ..ServerConfig::default()
@@ -137,78 +186,26 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
     let server = GameServer::spawn(cfg).await.expect("spawn server");
     let url = server.ws_url();
 
-    // Connect 2 human players on opposing teams
+    // Two humans on opposing teams of a 2v2, an omniscient spectator, and bots in the other slots
     let (mut p0, _) = connect_async(&url).await.expect("connect p0");
-    send_msg(
-        &mut p0,
-        &ClientMessage::JoinLobby {
-            protocol_version: PROTOCOL_VERSION,
-            role: ClientRole::Player,
-            preferred_team: 0,
-            reconnect_token: 0,
-            player_name: "Alpha".to_string(),
-        },
-    )
-    .await;
-    let lobby0 = recv_msg(&mut p0).await;
-    assert!(matches!(
-        lobby0,
-        ServerMessage::LobbyState {
-            your_player_id: 0,
-            your_team_id: 0,
-            is_host: true,
-            ..
-        }
-    ));
-
     let (mut p1, _) = connect_async(&url).await.expect("connect p1");
-    send_msg(
-        &mut p1,
-        &ClientMessage::JoinLobby {
-            protocol_version: PROTOCOL_VERSION,
-            role: ClientRole::Player,
-            preferred_team: 1,
-            reconnect_token: 0,
-            player_name: "Bravo".to_string(),
+    let (mut spec, _) = connect_async(&url).await.expect("connect spectator");
+    let match_id = host_match(&mut p0, 4, 2, 1337).await;
+    join_lobby_slot(&mut p1, match_id, "Bravo", Some(2)).await;
+    join_lobby_slot(&mut spec, match_id, "Observer", None).await;
+    let refill_spectators_slot = ClientLobbyMsg::AssignSlot {
+        slot_index: 1,
+        occupant: SlotAssignTarget::Bot {
+            profile: "neon_high".to_string(),
         },
-    )
-    .await;
-    let _ = recv_msg(&mut p0).await; // updated LobbyState
-    let lobby1 = recv_msg(&mut p1).await;
-    assert!(matches!(
-        lobby1,
-        ServerMessage::LobbyState {
-            your_player_id: 1,
-            your_team_id: 1,
-            is_host: false,
-            ..
-        }
-    ));
-
-    // Host configures 4-slot 2v2 with AI backfill and starts the match
-    send_msg(
-        &mut p0,
-        &ClientMessage::LobbyConfig {
-            config: LobbyConfigData {
-                map_seed: 1337,
-                map_width: 256,
-                map_height: 256,
-                team_count: 2,
-                max_players: 4,
-                unit_cap_per_player: 50,
-                ai_backfill: true,
-                ai_difficulty: 1,
-                ..LobbyConfigData::default()
-            },
-            start_match: true,
-        },
-    )
-    .await;
+    };
+    send_lobby_json(&mut p0, &refill_spectators_slot).await;
+    send_lobby_json(&mut p0, &ClientLobbyMsg::StartMatch).await;
 
     let (pid0, tid0, tok0, mut view0) = recv_until_match_start_and_baseline(&mut p0).await;
     let (pid1, tid1, _tok1, mut view1) = recv_until_match_start_and_baseline(&mut p1).await;
     assert_eq!((pid0, tid0), (0, 0));
-    assert_eq!((pid1, tid1), (1, 1));
+    assert_eq!((pid1, tid1), (2, 1));
     assert_ne!(tok0, 0);
 
     // Zero-leakage FoW check: at match start across a 256x256 map, Team 0 MUST NOT see Team 1's units!
@@ -295,19 +292,6 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
         }
     }
 
-    // Attach a live mid-match Spectator (omniscient)
-    let (mut spec, _) = connect_async(&url).await.expect("connect spectator");
-    send_msg(
-        &mut spec,
-        &ClientMessage::JoinLobby {
-            protocol_version: PROTOCOL_VERSION,
-            role: ClientRole::Spectator,
-            preferred_team: AUTO_TEAM,
-            reconnect_token: 0,
-            player_name: "Observer".to_string(),
-        },
-    )
-    .await;
     let (_spid, stid, _stok, spec_view) = recv_until_match_start_and_baseline(&mut spec).await;
     assert_eq!(stid, OMNISCIENT_TEAM);
     let has_t0 = spec_view.units.values().any(|u| u.team == 0);
@@ -340,14 +324,12 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
     tokio::time::sleep(Duration::from_millis(80)).await;
 
     let (mut p0_re, _) = connect_async(&url).await.expect("reconnect p0");
-    send_msg(
+    send_lobby_json(
         &mut p0_re,
-        &ClientMessage::JoinLobby {
-            protocol_version: PROTOCOL_VERSION,
-            role: ClientRole::Player,
-            preferred_team: 0,
-            reconnect_token: tok0,
-            player_name: "Alpha".to_string(),
+        &ClientLobbyMsg::RejoinMatch {
+            match_id,
+            reconnect_token: tok0.to_string(),
+            commander_name: None,
         },
     )
     .await;
@@ -373,7 +355,9 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
     }
 
     // Verify authoritative World inspection handle
-    let world_tick = server.with_world(|w| w.tick).expect("world exists");
+    let world_tick = server
+        .with_match_world(match_id, |w| w.tick)
+        .expect("world exists");
     assert!(world_tick >= 15);
 
     // Shutdown cleanly and verify recorded Zstd replay + keyframe scrubbing!
@@ -529,17 +513,7 @@ async fn lobby_supports_32_players_4_teams_8v8v8v8() {
     let cfg = ServerConfig {
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         tick_interval: Duration::from_millis(10),
-        default_lobby: LobbyConfigData {
-            map_seed: 2026,
-            map_width: 256,
-            map_height: 256,
-            team_count: 4,
-            max_players: 32,
-            unit_cap_per_player: 45,
-            ai_backfill: true,
-            ai_difficulty: 1,
-            ..LobbyConfigData::default()
-        },
+        unit_cap_per_player: 45,
         record_replay: false,
         ..ServerConfig::default()
     };
@@ -547,47 +521,21 @@ async fn lobby_supports_32_players_4_teams_8v8v8v8() {
     let server = GameServer::spawn(cfg).await.expect("spawn 32p server");
     let url = server.ws_url();
 
-    // Join 4 humans (1 per team) and backfill remaining 28 slots with AI = 32 players (8v8v8v8)!
+    // 4 humans (1 per team) and bots in the other 28 slots = 32 players (8v8v8v8)!
     let mut clients = Vec::new();
-    for i in 0..4u8 {
-        let (mut ws, _) = connect_async(&url).await.expect("connect");
-        send_msg(
-            &mut ws,
-            &ClientMessage::JoinLobby {
-                protocol_version: PROTOCOL_VERSION,
-                role: ClientRole::Player,
-                preferred_team: i,
-                reconnect_token: 0,
-                player_name: format!("Cmdr{i}"),
-            },
-        )
-        .await;
-        clients.push(ws);
+    for _ in 0..4 {
+        clients.push(connect_async(&url).await.expect("connect").0);
     }
-
-    // Host starts the 32-player 8v8v8v8 match
-    send_msg(
-        &mut clients[0],
-        &ClientMessage::LobbyConfig {
-            config: LobbyConfigData {
-                map_seed: 2026,
-                map_width: 256,
-                map_height: 256,
-                team_count: 4,
-                max_players: 32,
-                unit_cap_per_player: 45,
-                ai_backfill: true,
-                ai_difficulty: 1,
-                ..LobbyConfigData::default()
-            },
-            start_match: true,
-        },
-    )
-    .await;
+    let match_id = host_match(&mut clients[0], 32, 4, 2026).await;
+    for i in 1..4u8 {
+        let name = format!("Cmdr{i}");
+        join_lobby_slot(&mut clients[i as usize], match_id, &name, Some(8 * i)).await;
+    }
+    send_lobby_json(&mut clients[0], &ClientLobbyMsg::StartMatch).await;
 
     for (idx, ws) in clients.iter_mut().enumerate() {
         let (pid, tid, _tok, view) = recv_until_match_start_and_baseline(ws).await;
-        assert_eq!(pid, idx as u8);
+        assert_eq!(pid, 8 * idx as u8);
         assert_eq!(tid, idx as u8);
         assert!(
             view.units.values().all(|u| u.team == tid),
@@ -596,7 +544,7 @@ async fn lobby_supports_32_players_4_teams_8v8v8v8() {
     }
 
     let (player_count, team_counts) = server
-        .with_world(|w| {
+        .with_match_world(match_id, |w| {
             let mut tc = [0usize; 4];
             for p in &w.players {
                 tc[p.team_id as usize] += 1;
@@ -612,18 +560,10 @@ async fn lobby_supports_32_players_4_teams_8v8v8v8() {
 }
 
 #[tokio::test]
-async fn lobby_config_selects_specific_ai_backfill_profile() {
+async fn host_selects_a_specific_ai_profile_for_a_slot() {
     let cfg = ServerConfig {
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         tick_interval: Duration::from_millis(10),
-        default_lobby: LobbyConfigData {
-            map_seed: 909,
-            team_count: 2,
-            max_players: 2,
-            ai_backfill: true,
-            ai_profile: "opus_med".to_string(),
-            ..LobbyConfigData::default()
-        },
         record_replay: false,
         ..ServerConfig::default()
     };
@@ -632,67 +572,34 @@ async fn lobby_config_selects_specific_ai_backfill_profile() {
     let url = server.ws_url();
 
     let (mut host, _) = connect_async(&url).await.expect("connect host");
-    send_msg(
+    host_match(&mut host, 2, 2, 909).await;
+    send_lobby_json(
         &mut host,
-        &ClientMessage::JoinLobby {
-            protocol_version: PROTOCOL_VERSION,
-            role: ClientRole::Player,
-            preferred_team: 0,
-            reconnect_token: 0,
-            player_name: "Host".to_string(),
-        },
-    )
-    .await;
-
-    match recv_msg(&mut host).await {
-        ServerMessage::LobbyState { config, .. } => {
-            assert_eq!(config.ai_profile, "opus_med");
-        }
-        other => panic!("expected LobbyState, got {other:?}"),
-    }
-
-    // Host switches backfill AI to "sonnet_high" and starts the match
-    send_msg(
-        &mut host,
-        &ClientMessage::LobbyConfig {
-            config: LobbyConfigData {
-                map_seed: 909,
-                team_count: 2,
-                max_players: 2,
-                ai_backfill: true,
-                ai_profile: "sonnet_high".to_string(),
-                ..LobbyConfigData::default()
+        &ClientLobbyMsg::AssignSlot {
+            slot_index: 1,
+            occupant: SlotAssignTarget::Bot {
+                profile: "sonnet_high".to_string(),
             },
-            start_match: true,
         },
     )
     .await;
+    send_lobby_json(&mut host, &ClientLobbyMsg::StartMatch).await;
 
-    let mut saw_updated_lobby = false;
+    let ServerMessage::MatchStart { roster, .. } = recv_msg(&mut host).await else {
+        panic!("expected MatchStart");
+    };
+    assert_eq!(roster.len(), 2);
+    assert!(roster[1].is_ai);
+    assert!(
+        roster[1].name.contains("Sonnet High"),
+        "expected AI roster name to reflect Sonnet High, got {}",
+        roster[1].name
+    );
     let mut view = ClientViewState::default();
-    for _ in 0..16 {
-        match recv_msg(&mut host).await {
-            ServerMessage::LobbyState { config, .. } => {
-                assert_eq!(config.ai_profile, "sonnet_high");
-                saw_updated_lobby = true;
-            }
-            ServerMessage::MatchStart { roster, .. } => {
-                assert_eq!(roster.len(), 2);
-                assert!(roster[1].is_ai);
-                assert!(
-                    roster[1].name.contains("Sonnet High"),
-                    "expected AI roster name to reflect Sonnet High, got {}",
-                    roster[1].name
-                );
-            }
-            ServerMessage::FullBaselineSnapshot(base) => {
-                view.apply_baseline(&base).expect("apply baseline");
-                break;
-            }
-            other => panic!("unexpected msg: {other:?}"),
-        }
-    }
-    assert!(saw_updated_lobby);
+    let ServerMessage::FullBaselineSnapshot(base) = recv_msg(&mut host).await else {
+        panic!("expected baseline");
+    };
+    view.apply_baseline(&base).expect("apply baseline");
 
     // Step a few ticks and verify server instantiated BotProfile::SonnetHigh
     for _ in 0..5 {
