@@ -1,0 +1,497 @@
+//! The server task. It owns every lobby and match, applies what clients send, and steps the
+//! running matches at a fixed rate.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rts_proto::{
+    CameraViewport, ClientMessage, ErrorCode, LobbySummary, PingKind, ServerLobbyMsg,
+    ServerMessage, OMNISCIENT_TEAM,
+};
+use tokio::sync::mpsc;
+use tokio::time::MissedTickBehavior;
+
+use crate::config::{MatchSettings, ServerConfig};
+use crate::connection::{Connection, InboundEvent};
+use crate::handle::{ControlEvent, ServerShutdownReport, Shared};
+use crate::lobby::Lobby;
+use crate::replay::ReplayRecorder;
+use crate::running_match::RunningMatch;
+use crate::session::Viewer;
+
+pub(crate) enum Match {
+    Lobby(Lobby),
+    Running(Box<RunningMatch>),
+}
+
+impl Match {
+    fn summary(&self) -> LobbySummary {
+        match self {
+            Self::Lobby(lobby) => lobby.summary(),
+            Self::Running(running) => running.summary(),
+        }
+    }
+
+    fn connections(&self) -> Vec<u64> {
+        match self {
+            Self::Lobby(lobby) => lobby.members().collect(),
+            Self::Running(running) => running.connections().collect(),
+        }
+    }
+}
+
+pub(crate) struct ServerCore {
+    pub(crate) config: ServerConfig,
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) connections: HashMap<u64, Connection>,
+    pub(crate) matches: BTreeMap<u32, Match>,
+    next_match_id: u32,
+    token_rng: rts_sim::types::Rng,
+    last_finished_replay: Option<ReplayRecorder>,
+}
+
+impl ServerCore {
+    pub fn new(config: ServerConfig, shared: Arc<Shared>) -> Self {
+        Self {
+            config,
+            shared,
+            connections: HashMap::new(),
+            matches: BTreeMap::new(),
+            next_match_id: 1,
+            token_rng: rts_sim::types::Rng::new(42 ^ 0xA5A5_5A5A_1234_5678),
+            last_finished_replay: None,
+        }
+    }
+
+    /// Runs until the [`ServerHandle`](crate::ServerHandle) asks to shut down or is dropped.
+    pub async fn run(
+        &mut self,
+        mut inbound_rx: mpsc::UnboundedReceiver<InboundEvent>,
+        mut control_rx: mpsc::UnboundedReceiver<ControlEvent>,
+    ) -> ServerShutdownReport {
+        let tick_interval = self.config.tick_interval.max(Duration::from_millis(1));
+        let mut ticker = tokio::time::interval(tick_interval);
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+        loop {
+            tokio::select! {
+                biased;
+
+                control = control_rx.recv() => match control {
+                    Some(ControlEvent::OpenLobby { settings, slot_teams, reply }) => {
+                        let _ = reply.send(self.open_lobby(settings, &slot_teams));
+                    }
+                    Some(ControlEvent::SnapshotReplay(reply)) => {
+                        let _ = reply.send(self.encode_replay());
+                    }
+                    Some(ControlEvent::Shutdown) | None => break,
+                },
+
+                event = inbound_rx.recv() => {
+                    let Some(event) = event else { break };
+                    self.handle_inbound(event);
+                    while let Ok(more) = inbound_rx.try_recv() {
+                        self.handle_inbound(more);
+                    }
+                }
+
+                _ = ticker.tick() => {
+                    while let Ok(more) = inbound_rx.try_recv() {
+                        self.handle_inbound(more);
+                    }
+                    self.step_matches();
+                }
+            }
+        }
+
+        ServerShutdownReport {
+            metrics: self.shared.metrics().clone(),
+            replay_bytes: self.encode_replay(),
+        }
+    }
+
+    /// The recording of the first running match that has one, else of the last match to finish.
+    fn encode_replay(&self) -> Option<Vec<u8>> {
+        let running = self.matches.values().find_map(|m| match m {
+            Match::Running(running) => running.replay.as_ref(),
+            Match::Lobby(_) => None,
+        });
+        let replay = running.or(self.last_finished_replay.as_ref())?;
+        replay.encode_zstd().ok()
+    }
+
+    /// Makes a secret with which a client can come back to its match.
+    pub(crate) fn random_u64(&mut self) -> u64 {
+        self.token_rng.next_u64()
+    }
+
+    // --- Messages from clients ---
+
+    pub(crate) fn handle_inbound(&mut self, event: InboundEvent) {
+        match event {
+            InboundEvent::Connected {
+                conn_id,
+                out_tx,
+                close_tx,
+            } => {
+                let conn = Connection::new(out_tx, close_tx);
+                self.connections.insert(conn_id, conn);
+                self.send_lobby(conn_id, &self.lobby_list());
+            }
+            InboundEvent::Disconnected { conn_id } => self.handle_disconnect(conn_id),
+            InboundEvent::Message { conn_id, msg } => self.handle_message(conn_id, msg),
+        }
+    }
+
+    fn handle_disconnect(&mut self, conn_id: u64) {
+        let Some(match_id) = self.match_of(conn_id) else {
+            self.connections.remove(&conn_id);
+            return;
+        };
+        if matches!(self.matches.get(&match_id), Some(Match::Lobby(_))) {
+            self.leave_lobby(conn_id, match_id);
+            self.connections.remove(&conn_id);
+        } else {
+            self.connections.remove(&conn_id);
+            if let Some(running) = self.running_mut(match_id) {
+                running.disconnect(conn_id);
+            }
+            self.remove_abandoned_matches();
+        }
+        self.broadcast_lobby_list();
+    }
+
+    fn handle_message(&mut self, conn_id: u64, msg: ClientMessage) {
+        match msg {
+            ClientMessage::LobbyJson { json } => self.handle_lobby_json(conn_id, &json),
+            ClientMessage::PlayerCommand { flags, command, .. } => {
+                let Some((player_id, _, running)) = self.as_player(conn_id) else {
+                    let reason = "only active players may issue gameplay commands";
+                    self.send_error(conn_id, ErrorCode::Unauthorized, reason);
+                    return;
+                };
+                running.queue_command(player_id, flags, command);
+            }
+            ClientMessage::TeamPing { ping_kind, x, z } => {
+                self.handle_team_ping(conn_id, ping_kind, x, z);
+            }
+            ClientMessage::TeamDrawStroke { stroke_id, points } => {
+                if let Some((sender_player_id, team_id, running)) = self.as_player(conn_id) {
+                    let stroke = ServerMessage::TeamDrawBroadcast {
+                        sender_player_id,
+                        team_id,
+                        stroke_id,
+                        tick: running.current_tick(),
+                        points,
+                    };
+                    let match_id = running.info.match_id;
+                    self.broadcast_to_team(match_id, team_id, &stroke);
+                }
+            }
+            ClientMessage::CameraInterest {
+                min_x,
+                min_z,
+                max_x,
+                max_z,
+                zoom_level,
+            } => {
+                let camera = CameraViewport {
+                    min_x,
+                    min_z,
+                    max_x,
+                    max_z,
+                    zoom_level,
+                };
+                if let Some(running) = self.running_match_of(conn_id) {
+                    running.set_camera(conn_id, camera);
+                }
+            }
+            ClientMessage::Ping { client_time_ms } => {
+                let running = self.running_match_of(conn_id);
+                let pong = ServerMessage::Pong {
+                    client_time_ms,
+                    server_tick: running.map_or(0, |m| m.current_tick()),
+                };
+                self.send(conn_id, &pong);
+            }
+            // The transport is reliable, so deltas do not depend on acknowledgements.
+            ClientMessage::SnapshotAck { .. } | ClientMessage::Pong { .. } => {}
+            ClientMessage::SetSpectatorView { team_id } => {
+                self.handle_set_spectator_view(conn_id, team_id);
+            }
+        }
+    }
+
+    fn handle_team_ping(&mut self, conn_id: u64, ping_kind: PingKind, x: u16, z: u16) {
+        let Some((sender_player_id, team_id, running)) = self.as_player(conn_id) else {
+            return;
+        };
+        running.push_map_ping(sender_player_id, ping_kind, x, z);
+        let ping = ServerMessage::TeamPingBroadcast {
+            sender_player_id,
+            team_id,
+            ping_kind,
+            x,
+            z,
+            tick: running.current_tick(),
+        };
+        let match_id = running.info.match_id;
+        self.broadcast_to_team(match_id, team_id, &ping);
+    }
+
+    fn handle_set_spectator_view(&mut self, conn_id: u64, view_team: u8) {
+        let running = self.running_match_of(conn_id);
+        let Some(running) = running.filter(|m| m.viewer(conn_id).is_some_and(Viewer::is_spectator))
+        else {
+            let reason = "only spectators may switch spectator view";
+            self.send_error(conn_id, ErrorCode::Unauthorized, reason);
+            return;
+        };
+        if view_team != OMNISCIENT_TEAM && view_team >= running.info.settings.team_count {
+            self.send_error(conn_id, ErrorCode::InvalidCommand, "invalid spectator team");
+            return;
+        }
+        let match_id = running.info.match_id;
+        let index = running
+            .sessions
+            .iter()
+            .position(|s| s.conn_id == Some(conn_id));
+        let index = index.expect("the spectator has a session");
+        running.sessions[index].set_view_team(view_team);
+        let baseline = running.baselines(&[index]);
+        self.send_to_sessions(match_id, baseline);
+    }
+
+    // --- Matches ---
+
+    pub(crate) fn match_of(&self, conn_id: u64) -> Option<u32> {
+        self.connections.get(&conn_id)?.match_id
+    }
+
+    pub(crate) fn running_mut(&mut self, match_id: u32) -> Option<&mut RunningMatch> {
+        match self.matches.get_mut(&match_id)? {
+            Match::Running(running) => Some(running),
+            Match::Lobby(_) => None,
+        }
+    }
+
+    fn running_match_of(&mut self, conn_id: u64) -> Option<&mut RunningMatch> {
+        self.running_mut(self.match_of(conn_id)?)
+    }
+
+    /// The player ID, team and running match of a client that plays, as opposed to watches.
+    fn as_player(&mut self, conn_id: u64) -> Option<(u8, u8, &mut RunningMatch)> {
+        let running = self.running_match_of(conn_id)?;
+        match running.viewer(conn_id)? {
+            Viewer::Player { player_id, team_id } => Some((player_id, team_id, running)),
+            Viewer::Spectator { .. } => None,
+        }
+    }
+
+    /// Adds the lobby that `make` returns for a new match ID, unless the server is full.
+    pub(crate) fn add_lobby(&mut self, make: impl FnOnce(u32) -> Lobby) -> Option<u32> {
+        if self.remove_abandoned_matches() {
+            self.broadcast_lobby_list();
+        }
+        if self.matches.len() >= self.config.max_matches.max(1) as usize {
+            return None;
+        }
+        let match_id = self.next_match_id;
+        self.next_match_id = self.next_match_id.wrapping_add(1).max(1);
+        self.matches.insert(match_id, Match::Lobby(make(match_id)));
+        let mut worlds = self.shared.worlds.write().expect("worlds rwlock");
+        worlds.insert(match_id, Default::default());
+        self.shared.metrics().active_matches = self.matches.len();
+        Some(match_id)
+    }
+
+    /// Opens a lobby for [`ServerHandle::open_lobby`](crate::ServerHandle::open_lobby).
+    fn open_lobby(&mut self, settings: MatchSettings, slot_teams: &[u8]) -> Option<u32> {
+        let spectators = self.config.max_spectators;
+        let match_id =
+            self.add_lobby(|id| Lobby::unhosted(id, settings, slot_teams, spectators))?;
+        self.broadcast_lobby_list();
+        Some(match_id)
+    }
+
+    /// Removes a lobby or match. Anyone still in it returns to the list of lobbies.
+    pub(crate) fn remove_match(&mut self, match_id: u32) {
+        let Some(removed) = self.matches.remove(&match_id) else {
+            return;
+        };
+        for conn_id in removed.connections() {
+            if let Some(conn) = self.connections.get_mut(&conn_id) {
+                conn.match_id = None;
+            }
+        }
+        if let Match::Running(running) = removed {
+            self.last_finished_replay = running.replay.or(self.last_finished_replay.take());
+        }
+        let mut worlds = self.shared.worlds.write().expect("worlds rwlock");
+        worlds.remove(&match_id);
+        self.shared.metrics().active_matches = self.matches.len();
+    }
+
+    /// Removes matches that every human left longer than the grace period ago.
+    fn remove_abandoned_matches(&mut self) -> bool {
+        let grace = self.config.empty_match_grace;
+        let is_abandoned = |m: &Match| match m {
+            Match::Running(running) => running
+                .empty_since
+                .is_some_and(|since| since.elapsed() >= grace),
+            Match::Lobby(_) => false,
+        };
+        let abandoned: Vec<u32> = self
+            .matches
+            .iter()
+            .filter(|(_, m)| is_abandoned(m))
+            .map(|(&id, _)| id)
+            .collect();
+        for &match_id in &abandoned {
+            self.remove_match(match_id);
+        }
+        !abandoned.is_empty()
+    }
+
+    fn step_matches(&mut self) {
+        let mut list_changed = self.remove_abandoned_matches();
+        let running: Vec<u32> = self
+            .matches
+            .iter()
+            .filter(|(_, m)| matches!(m, Match::Running(_)))
+            .map(|(&id, _)| id)
+            .collect();
+        for match_id in running {
+            if self.step_match(match_id) {
+                self.remove_match(match_id);
+                list_changed = true;
+            }
+        }
+        if list_changed {
+            self.broadcast_lobby_list();
+        }
+    }
+
+    /// Runs one tick and sends its results. Returns whether the match has ended.
+    fn step_match(&mut self, match_id: u32) -> bool {
+        let started = Instant::now();
+        let Some(Match::Running(running)) = self.matches.get_mut(&match_id) else {
+            return false;
+        };
+        let output = running.step();
+        let mut bytes_sent = 0;
+        for (index, frame) in output.snapshots {
+            let session = &mut running.sessions[index];
+            let size = frame.len() as u64;
+            let conn = session.conn_id.and_then(|id| self.connections.get(&id));
+            if conn.is_some_and(|conn| conn.send(frame)) {
+                bytes_sent += size;
+            } else {
+                session.needs_baseline = true;
+            }
+        }
+        for (team, ping) in &output.bot_pings {
+            self.broadcast_to_team(match_id, *team, ping);
+        }
+
+        let mut metrics = self.shared.metrics();
+        metrics.ticks_executed = metrics.ticks_executed.saturating_add(1);
+        metrics.record_tick_duration(started.elapsed().as_secs_f64() * 1000.0);
+        metrics.bytes_sent_total += bytes_sent;
+        let Some(end) = output.end else {
+            return false;
+        };
+        metrics.match_ended = true;
+        metrics.winner_team = Some(end.winning_team).filter(|&team| team != 255);
+        drop(metrics);
+
+        for conn_id in self.matches[&match_id].connections() {
+            if let Some(conn) = self.connections.get(&conn_id) {
+                conn.send_reliable(&end.message);
+            }
+        }
+        true
+    }
+
+    // --- Messages to clients ---
+
+    /// Returns `false` if the client is gone or too far behind to take the message.
+    fn send(&self, conn_id: u64, msg: &ServerMessage) -> bool {
+        let Some(conn) = self.connections.get(&conn_id) else {
+            return false;
+        };
+        let frame = msg.encode();
+        let size = frame.len() as u64;
+        let sent = conn.send(frame);
+        if sent {
+            self.shared.metrics().bytes_sent_total += size;
+        }
+        sent
+    }
+
+    pub(crate) fn send_lobby(&self, conn_id: u64, msg: &ServerLobbyMsg) {
+        self.send(conn_id, &ServerMessage::lobby_json(msg));
+    }
+
+    fn send_error(&self, conn_id: u64, code: ErrorCode, message: &str) {
+        let message = message.to_string();
+        self.send(conn_id, &ServerMessage::Error { code, message });
+    }
+
+    /// Sends messages to sessions of a running match, by session index. A client that misses a
+    /// baseline gets another one with the next tick.
+    pub(crate) fn send_to_sessions(
+        &mut self,
+        match_id: u32,
+        messages: Vec<(usize, ServerMessage)>,
+    ) {
+        for (index, msg) in messages {
+            let Some(running) = self.running_mut(match_id) else {
+                return;
+            };
+            let Some(conn_id) = running.sessions[index].conn_id else {
+                continue;
+            };
+            let is_baseline = matches!(msg, ServerMessage::FullBaselineSnapshot(_));
+            if !self.send(conn_id, &msg) && is_baseline {
+                if let Some(running) = self.running_mut(match_id) {
+                    running.sessions[index].needs_baseline = true;
+                }
+            }
+        }
+    }
+
+    fn broadcast_to_team(&self, match_id: u32, team: u8, msg: &ServerMessage) {
+        let Some(Match::Running(running)) = self.matches.get(&match_id) else {
+            return;
+        };
+        for session in &running.sessions {
+            if let Some(conn_id) = session.conn_id.filter(|_| session.viewer.hears_team(team)) {
+                self.send(conn_id, msg);
+            }
+        }
+    }
+
+    fn lobby_list(&self) -> ServerLobbyMsg {
+        ServerLobbyMsg::LobbyList {
+            max_matches: self.config.max_matches.max(1),
+            active_matches: self.matches.len() as u32,
+            lobbies: self.matches.values().map(Match::summary).collect(),
+        }
+    }
+
+    pub(crate) fn send_lobby_list(&self, conn_id: u64) {
+        self.send_lobby(conn_id, &self.lobby_list());
+    }
+
+    /// Tells everyone who is not in a lobby or match which ones there are.
+    pub(crate) fn broadcast_lobby_list(&self) {
+        let list = ServerMessage::lobby_json(&self.lobby_list());
+        for (&conn_id, conn) in &self.connections {
+            if conn.match_id.is_none() {
+                self.send(conn_id, &list);
+            }
+        }
+    }
+}

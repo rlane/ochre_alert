@@ -5,18 +5,28 @@
 //! verify FoW anti-leakage and mid-match reconnect parity, and verify Zstd replays.
 
 pub mod config;
+mod connection;
+mod core;
+mod handle;
+mod lobby;
+mod lobby_requests;
+mod metrics;
 pub mod replay;
-pub mod server;
+mod running_match;
+mod server;
+mod session;
 pub mod sim_adapter;
+mod tls;
 
 pub use config::{
     MatchSettings, ServerConfig, TlsConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES,
 };
+pub use handle::{MatchWorld, ServerHandle, ServerShutdownReport};
+pub use metrics::ServerMetrics;
 pub use replay::{
     verify_bug_report_bundle, BugReportVerification, ReplayCheckpointEntry, ReplayCommandEntry,
     ReplayError, ReplayHeader, ReplayMatchEnded, ReplayReader, ReplayRecorder, ReplaySummary,
     REPLAY_MAGIC,
 };
-pub use server::{
-    load_tls_acceptor, GameServer, MatchWorld, ServerHandle, ServerMetrics, ServerShutdownReport,
-};
+pub use server::GameServer;
+pub use tls::load_tls_acceptor;

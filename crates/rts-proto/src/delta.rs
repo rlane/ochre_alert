@@ -427,7 +427,6 @@ pub struct ClientDeltaEncoder {
     /// Off-screen friendly movement replication cadence (in ticks; default 3 = ~6.7 Hz at 20 Hz).
     pub offscreen_stride_ticks: u32,
     pub last_sent_tick: u32,
-    pub acked_tick: u32,
     sent_fow: Vec<u8>,
     /// Monotonic mark-and-sweep stamp eliminating temporary `BTreeMap`/`BTreeSet` allocations per tick.
     pass_stamp: u32,
@@ -454,7 +453,6 @@ impl ClientDeltaEncoder {
             camera: CameraViewport::default(),
             offscreen_stride_ticks: 3,
             last_sent_tick: 0,
-            acked_tick: 0,
             sent_fow: Vec::new(),
             pass_stamp: 0,
             sent_units: HashMap::new(),
@@ -504,7 +502,6 @@ impl ClientDeltaEncoder {
     /// explored shroud building memory so previously scouted structures remain visible in shroud.
     pub fn reset_for_reconnect(&mut self) {
         self.last_sent_tick = 0;
-        self.acked_tick = 0;
         self.sent_fow.clear();
         self.sent_units.clear();
         self.sent_buildings.clear();
