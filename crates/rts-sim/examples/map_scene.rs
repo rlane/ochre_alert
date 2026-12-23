@@ -1,16 +1,20 @@
 //! Writes a paused, fully visible checkpoint of an authored map for `tools/playtest/map-shots.mjs`.
 //! Matches only show a client what its team has explored, so a skirmish cannot be used for this.
 //!
-//! usage: map_scene <mapId> <teams> <out.oastate> [--units]
-//!   --units  adds squads, garrisons, and helicopters above the first few buildings of each size
+//! usage: map_scene <mapId> <teams> <out.oastate> [--units] [--battle]
+//!   --units   adds squads, garrisons, and helicopters above the first few buildings of each size
+//!   --battle  sets every team's squad on a collision course at the most open spot of the map,
+//!             leaves the match running, and prints that spot
 
 use rts_sim::sim::World;
-use rts_sim::types::{BuildingKind, MapId, MatchConfig, PlayerCommand, UnitKind, NEUTRAL_ID};
+use rts_sim::types::{
+    BuildingKind, MapId, MatchConfig, PlayerCommand, TerrainCell, UnitKind, NEUTRAL_ID,
+};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [map, teams, out, rest @ ..] = args.as_slice() else {
-        panic!("usage: map_scene <mapId> <teams> <out.oastate> [--units]");
+        panic!("usage: map_scene <mapId> <teams> <out.oastate> [--units] [--battle]");
     };
     let teams: u8 = teams.parse().expect("team count");
     let mut config = MatchConfig::symmetric(1, teams, teams);
@@ -20,8 +24,12 @@ fn main() {
     if rest.iter().any(|a| a == "--units") {
         add_units(&mut world);
     }
-    world.local_team_id = NEUTRAL_ID; // Sees everything.
-    world.paused = true;
+    if rest.iter().any(|a| a == "--battle") {
+        add_battle(&mut world, teams);
+    } else {
+        world.local_team_id = NEUTRAL_ID; // Sees everything.
+        world.paused = true;
+    }
     world.refresh_spatial_and_fow();
     let bytes = world.to_checkpoint_bytes().expect("encode checkpoint");
     std::fs::write(out, bytes).expect("write checkpoint");
@@ -80,5 +88,52 @@ fn add_units(world: &mut World) {
     }
     for _ in 0..30 {
         world.step();
+    }
+}
+
+fn add_battle(world: &mut World, teams: u8) {
+    let open_tiles = |cx: i32, cz: i32| {
+        (-14..=14)
+            .flat_map(|dz| (-14..=14).map(move |dx| (cx + dx, cz + dz)))
+            .filter(|&(x, z)| world.terrain.cell_at(x as u32, z as u32) == TerrainCell::Open)
+            .count()
+    };
+    let (x, z) = (20..=236)
+        .step_by(6)
+        .flat_map(|z| (20..=236).step_by(6).map(move |x| (x, z)))
+        // Away from bases: a team that loses its first Engineer there has lost the match
+        .filter(|&(x, z)| {
+            (0..world.units.len()).all(|i| {
+                (world.units.pos_x[i] - x as f32).hypot(world.units.pos_z[i] - z as f32) > 45.0
+            })
+        })
+        .max_by_key(|&(x, z)| open_tiles(x, z))
+        .expect("the map has open ground");
+    println!("{x},{z}");
+    for team in 0..teams {
+        let angle = f32::from(team) / f32::from(teams) * std::f32::consts::TAU + 0.8;
+        let (cos, sin) = (angle.cos(), angle.sin());
+        // The viewer's team is twice as strong, so that it lives to see the aftermath
+        let (tanks, infantry) = if team == 0 { (8, 16) } else { (4, 8) };
+        let unit_ids = (0..tanks + infantry)
+            .map(|k| {
+                let (kind, slot, count, out, gap) = if k < tanks {
+                    (UnitKind::Tank, k, tanks, 11.0, 3.0)
+                } else {
+                    (UnitKind::Infantry, k - tanks, infantry, 14.0, 1.3)
+                };
+                let side = (slot as f32 - (count - 1) as f32 * 0.5) * gap;
+                let ux = x as f32 + cos * out - sin * side;
+                let uz = z as f32 + sin * out + cos * side;
+                world.spawn_match_unit(kind, team, team, ux, uz, angle + std::f32::consts::PI)
+            })
+            .collect();
+        world.apply_player_command(PlayerCommand::AttackMove {
+            player_id: team,
+            unit_ids,
+            x: x as f32,
+            z: z as f32,
+            shift_queue: false,
+        });
     }
 }

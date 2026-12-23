@@ -17,7 +17,8 @@ This document is meant to be enough for someone new to the project to do the wor
 | 6 Alpine Village | Done, in the temperate look. `node tools/playtest/map-menu-verify.mjs` starts it from the menu. The column test found and fixed a movement bug: a lone tree clipping a Tank's flank stopped it for good |
 | 7 Urban Desert | Done, in the temperate look. 16v16 bots: median step 2.4 ms and p99 17 ms, the same as a classic map (`cargo run --release -p rts-ai --example bot_match -- urban_desert 2 32 6`). Loads in about 0.4 s, also the same |
 | 8 Farmland | Done, with barns in place of office buildings. Crop balance still needs people to play it |
-| 9 and 10 | Not started |
+| 9 Snow biome | Done. Palettes are in `web/src/renderer/biomes.ts`, civilian models in `civilianModels.ts`. `node tools/playtest/biome-verify.mjs target/shots` takes the battle and fog pictures and checks for texture leaks. Temperate maps are pixel-identical to before |
+| 10 Desert biome | Not started |
 
 - [Pictures](#target-pictures)
 - [Decisions already made](#decisions-already-made)
@@ -73,7 +74,7 @@ Numbers marked *(proposed)* are starting points for playtesting, not settled bal
 Things that will surprise you:
 
 - **The lobby's Map Type does almost nothing.** `map_type_to_biome` (`server.rs:1059`) turns it into a `MapBiome`, which only sets a label. The client always rebuilds with `TemperateTown` (`rts-wasm/src/lib.rs:241`).
-- **The renderer ignores the biome.** `BiomePalette` exists (`proceduralTextures.ts:8`), but `sceneRenderer.ts` never passes one, and most ground colours are written into the shader or texture code.
+- **The renderer ignores the biome** (fixed in Phase 9)**.** `BiomePalette` exists (`proceduralTextures.ts:8`), but `sceneRenderer.ts` never passes one, and most ground colours are written into the shader or texture code.
 - **Illegal buildings are moved, not rejected.** `find_clear_civilian_site` shifts them by up to 14 tiles, or 22 for derricks.
 - **Ground is not symmetric.** The rolling hills formula in `terrain.rs` has no rotational symmetry, and neither does the forest outline.
 - **`can_place_building` tests more tiles than the footprint.** Even-sized buildings get an extra row and column. It also uses the x size for the z range. The baked data already passes this rule, so do not change it as part of this work.

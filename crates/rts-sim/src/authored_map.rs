@@ -116,15 +116,23 @@ fn map_spec(map: MapId, teams: u8) -> Option<MapSpec> {
         (MapId::Farmland, 2) => include_str!("../maps/farmland.json"),
         _ => return None,
     };
-    let (name, forest_species) = match map {
-        MapId::AlpineVillage => ("Alpine Village", ForestSpecies::Pine),
-        MapId::UrbanDesert => ("Urban Desert", ForestSpecies::Mixed),
-        MapId::Classic | MapId::Farmland => ("Farmland", ForestSpecies::Broadleaf),
+    let (name, biome, forest_species) = match map {
+        MapId::AlpineVillage => ("Alpine Village", MapBiome::SnowyAlpine, ForestSpecies::Pine),
+        MapId::UrbanDesert => (
+            "Urban Desert",
+            MapBiome::TemperateTown,
+            ForestSpecies::Mixed,
+        ),
+        MapId::Classic | MapId::Farmland => (
+            "Farmland",
+            MapBiome::TemperateTown,
+            ForestSpecies::Broadleaf,
+        ),
     };
     Some(MapSpec {
         name,
         json,
-        biome: MapBiome::TemperateTown,
+        biome,
         forest_species,
         level_ground: (map == MapId::UrbanDesert).then_some(1.0),
     })

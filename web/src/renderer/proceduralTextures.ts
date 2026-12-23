@@ -1,68 +1,30 @@
 import * as THREE from 'three';
+import type { BiomePalette } from './biomes';
 
-/**
- * Biome-extensible visual palette configuration.
- * Default is Temperate Countryside & River Town (Red Alert 2 visual bar),
- * architected cleanly so Desert and Snow biomes can swap parameters later.
- */
-export interface BiomePalette {
-  name: 'temperate' | 'desert' | 'snow';
-  grassRich: number;
-  grassWarm: number;
-  grassForest: number;
-  dirt: number;
-  cliffLight: number;
-  cliffDark: number;
-  sandBank: number;
-  waterDeep: [number, number, number];
-  waterMid: [number, number, number];
-  waterShoal: [number, number, number];
-  waterFoam: [number, number, number];
-  coniferTints: readonly number[];
-  broadleafTints: readonly number[];
-  shrubTints: readonly number[];
-  rockTints: readonly number[];
-}
-
-export const TEMPERATE_BIOME: BiomePalette = {
-  name: 'temperate',
-  grassRich: 0x528038,
-  grassWarm: 0x739441,
-  grassForest: 0x35582b,
-  dirt: 0x7c6449,
-  cliffLight: 0x867c6c,
-  cliffDark: 0x4f4940,
-  sandBank: 0xa5926e,
-  // True linear-space deep RA2 slate-navy water constants
-  waterDeep: [0.010, 0.042, 0.112],
-  waterMid: [0.019, 0.078, 0.178],
-  waterShoal: [0.044, 0.165, 0.255],
-  waterFoam: [0.19, 0.32, 0.42],
-  // Per-instance tint multipliers (paired with shaded vertex colors in geometries/foliageProps)
-  coniferTints: [0xeaf4e6, 0xd4e8ce, 0xf2f2da, 0xc8deca],
-  broadleafTints: [0x7eb856, 0x9cc862, 0x69a44a, 0xb8ca5c, 0xc4ac54],
-  shrubTints: [0x6ea84d, 0x86ba5c, 0x5d9444],
-  rockTints: [0xcac6bc, 0xb6b4ac, 0xd8d0c2],
-};
-
-export interface ProceduralTextureSuite {
+/** Textures of natural ground, which look different in every biome. */
+export interface GroundTextures {
   grassAlbedo: THREE.DataTexture;
   grassNormal: THREE.DataTexture;
   dirtAlbedo: THREE.DataTexture;
   dirtNormal: THREE.DataTexture;
   cliffAlbedo: THREE.DataTexture;
   cliffNormal: THREE.DataTexture;
+  sandBankAlbedo: THREE.DataTexture;
+  sandBankNormal: THREE.DataTexture;
+}
+
+export interface ProceduralTextureSuite extends GroundTextures {
   asphaltAlbedo: THREE.DataTexture;
   asphaltNormal: THREE.DataTexture;
   plazaAlbedo: THREE.DataTexture;
   plazaNormal: THREE.DataTexture;
   brickAlbedo: THREE.DataTexture;
   brickNormal: THREE.DataTexture;
-  sandBankAlbedo: THREE.DataTexture;
-  sandBankNormal: THREE.DataTexture;
   seawallAlbedo: THREE.DataTexture;
   seawallNormal: THREE.DataTexture;
   craterDecal: THREE.DataTexture;
+  /** Replaces the ground textures. Anything drawn with the old ones must be rebuilt. */
+  setBiome: (palette: BiomePalette) => void;
   dispose: () => void;
 }
 
@@ -213,15 +175,12 @@ function makeDataTexture(
   return tex;
 }
 
-/**
- * Generates the entire seamless 512×512 procedural albedo + normal texture suite
- * once at startup (~35–60 ms total, zero network fetches, zero per-frame GC).
- */
-export function createProceduralTextureSuite(maxAnisotropy = 8): ProceduralTextureSuite {
+function createGroundTextures(palette: BiomePalette, maxAnisotropy: number): GroundTextures {
   const N = TEX_SIZE;
   const pixels = N * N;
+  const { ground, dirt, cliff, bank } = palette;
 
-  // --- 1. Lush Temperate Meadow Grass (painterly RA2 olive-emerald + blades + clover) ---
+  // --- 1. Ground Cover (temperate: painterly RA2 olive-emerald grass + blades + clover) ---
   const grassCol = new Uint8Array(pixels * 4);
   const grassH = new Float32Array(pixels);
   for (let y = 0; y < N; y++) {
@@ -239,22 +198,25 @@ export function createProceduralTextureSuite(maxAnisotropy = 8): ProceduralTextu
       // Natural clover / sunlit patch variation (rich RA2 temperate meadow range)
       const warmPatch = Math.max(0, Math.min(1, (macro - 0.36) * 2.2));
       const tuft = bladesA * 0.55 + bladesB * 0.45;
-      const soilPeek = Math.max(0, 0.24 - med) * 2.1;
+      const soilPeek = Math.max(0, 0.24 - med) * ground.bareStrength;
 
-      let r = 74 + warmPatch * 34 + (tuft - 0.5) * 32 + (micro - 0.5) * 14;
-      let g = 114 + warmPatch * 30 + (tuft - 0.5) * 40 + (micro - 0.5) * 16;
-      let b = 46 + warmPatch * 10 + (tuft - 0.5) * 18 + (micro - 0.5) * 10;
+      let r =
+        ground.base[0] + warmPatch * ground.macro[0] + (tuft - 0.5) * ground.mid[0] + (micro - 0.5) * ground.grain[0];
+      let g =
+        ground.base[1] + warmPatch * ground.macro[1] + (tuft - 0.5) * ground.mid[1] + (micro - 0.5) * ground.grain[1];
+      let b =
+        ground.base[2] + warmPatch * ground.macro[2] + (tuft - 0.5) * ground.mid[2] + (micro - 0.5) * ground.grain[2];
 
       // Subtle warm earth peeking through deeper tufts
-      r = r * (1 - soilPeek) + 106 * soilPeek;
-      g = g * (1 - soilPeek) + 86 * soilPeek;
-      b = b * (1 - soilPeek) + 56 * soilPeek;
+      r = r * (1 - soilPeek) + ground.bare[0] * soilPeek;
+      g = g * (1 - soilPeek) + ground.bare[1] * soilPeek;
+      b = b * (1 - soilPeek) + ground.bare[2] * soilPeek;
 
       // Occasional tiny pale wildflower / dry straw speckle
       if (micro > 0.992 && med > 0.52) {
-        r += 48;
-        g += 46;
-        b += 24;
+        r += ground.speck[0];
+        g += ground.speck[1];
+        b += ground.speck[2];
       }
 
       const o = idx * 4;
@@ -265,7 +227,7 @@ export function createProceduralTextureSuite(maxAnisotropy = 8): ProceduralTextu
       grassH[idx] = macro * 0.22 + med * 0.28 + tuft * 0.42 + micro * 0.08;
     }
   }
-  const grassNorm = buildNormalFromHeight(grassH, N, 2.2);
+  const grassNorm = buildNormalFromHeight(grassH, N, ground.bumpStrength);
 
   // --- 2. Organic Earth / Packed Country Dirt Track ---
   const dirtCol = new Uint8Array(pixels * 4);
@@ -281,9 +243,12 @@ export function createProceduralTextureSuite(maxAnisotropy = 8): ProceduralTextu
       const pebble = tileWorley(u, v, 28, 281);
       const isPebble = pebble.f1 < 0.22 ? (0.22 - pebble.f1) / 0.22 : 0;
 
-      let r = 122 + (macro - 0.5) * 34 + (med - 0.5) * 26 + (grain - 0.5) * 18;
-      let g = 97 + (macro - 0.5) * 28 + (med - 0.5) * 22 + (grain - 0.5) * 14;
-      let b = 69 + (macro - 0.5) * 20 + (med - 0.5) * 16 + (grain - 0.5) * 12;
+      let r =
+        dirt.base[0] + (macro - 0.5) * dirt.macro[0] + (med - 0.5) * dirt.mid[0] + (grain - 0.5) * dirt.grain[0];
+      let g =
+        dirt.base[1] + (macro - 0.5) * dirt.macro[1] + (med - 0.5) * dirt.mid[1] + (grain - 0.5) * dirt.grain[1];
+      let b =
+        dirt.base[2] + (macro - 0.5) * dirt.macro[2] + (med - 0.5) * dirt.mid[2] + (grain - 0.5) * dirt.grain[2];
 
       if (isPebble > 0) {
         const pShade = 126 + pebble.id * 48;
@@ -321,10 +286,9 @@ export function createProceduralTextureSuite(maxAnisotropy = 8): ProceduralTextu
 
       const lit = 0.5 + strata * 0.24 + (fine - 0.5) * 0.28 + (block.id - 0.5) * 0.16;
       const crevice = 1.0 - crack * 0.52;
-      // Warm grey-ochre slate stone
-      const r = (108 + lit * 48) * crevice;
-      const g = (102 + lit * 44) * crevice;
-      const b = (92 + lit * 38) * crevice;
+      const r = (cliff.base[0] + lit * cliff.lit[0]) * crevice;
+      const g = (cliff.base[1] + lit * cliff.lit[1]) * crevice;
+      const b = (cliff.base[2] + lit * cliff.lit[2]) * crevice;
 
       const o = idx * 4;
       cliffCol[o] = clampByte(r);
@@ -336,7 +300,70 @@ export function createProceduralTextureSuite(maxAnisotropy = 8): ProceduralTextu
   }
   const cliffNorm = buildNormalFromHeight(cliffH, N, 4.4);
 
-  // --- 4. Weathered Dark Charcoal Asphalt (aggregate grain + subtle tire polish) ---
+  // --- 4. Rural Sandy / Pebble Riverbank ---
+  const bankCol = new Uint8Array(pixels * 4);
+  const bankH = new Float32Array(pixels);
+  for (let y = 0; y < N; y++) {
+    const v = y / N;
+    for (let x = 0; x < N; x++) {
+      const u = x / N;
+      const idx = y * N + x;
+      const macro = tileFbm(u, v, 4, 3, 607);
+      const ripple = Math.sin(u * Math.PI * 10 + macro * 3.5) * 0.5 + 0.5;
+      const pebble = tileWorley(u, v, 34, 631);
+      const pBump = pebble.f1 < 0.27 ? (0.27 - pebble.f1) / 0.27 : 0;
+      const grain = tileHash(x, y, N, 653);
+
+      let r =
+        bank.base[0] + (macro - 0.5) * bank.macro[0] + (ripple - 0.5) * bank.mid[0] + (grain - 0.5) * bank.grain[0];
+      let g =
+        bank.base[1] + (macro - 0.5) * bank.macro[1] + (ripple - 0.5) * bank.mid[1] + (grain - 0.5) * bank.grain[1];
+      let b =
+        bank.base[2] + (macro - 0.5) * bank.macro[2] + (ripple - 0.5) * bank.mid[2] + (grain - 0.5) * bank.grain[2];
+
+      if (pBump > 0) {
+        const tone = 96 + pebble.id * 70;
+        r = r * (1 - pBump * 0.65) + tone * pBump * 0.65;
+        g = g * (1 - pBump * 0.65) + tone * 0.96 * pBump * 0.65;
+        b = b * (1 - pBump * 0.65) + tone * 0.88 * pBump * 0.65;
+      }
+
+      const o = idx * 4;
+      bankCol[o] = clampByte(r);
+      bankCol[o + 1] = clampByte(g);
+      bankCol[o + 2] = clampByte(b);
+      bankCol[o + 3] = 255;
+      bankH[idx] = macro * 0.22 + ripple * 0.16 + pBump * 0.52 + grain * 0.1;
+    }
+  }
+  const bankNorm = buildNormalFromHeight(bankH, N, 2.6);
+
+  return {
+    grassAlbedo: makeDataTexture(grassCol, N, true, maxAnisotropy),
+    grassNormal: makeDataTexture(grassNorm, N, false, maxAnisotropy),
+    dirtAlbedo: makeDataTexture(dirtCol, N, true, maxAnisotropy),
+    dirtNormal: makeDataTexture(dirtNorm, N, false, maxAnisotropy),
+    cliffAlbedo: makeDataTexture(cliffCol, N, true, maxAnisotropy),
+    cliffNormal: makeDataTexture(cliffNorm, N, false, maxAnisotropy),
+    sandBankAlbedo: makeDataTexture(bankCol, N, true, maxAnisotropy),
+    sandBankNormal: makeDataTexture(bankNorm, N, false, maxAnisotropy),
+  };
+}
+
+/**
+ * Generates the entire seamless 512×512 procedural albedo + normal texture suite
+ * once at startup (zero network fetches, zero per-frame GC). `setBiome` later remakes only the
+ * ground textures.
+ */
+export function createProceduralTextureSuite(
+  palette: BiomePalette,
+  maxAnisotropy = 8
+): ProceduralTextureSuite {
+  const N = TEX_SIZE;
+  const pixels = N * N;
+  let ground = createGroundTextures(palette, maxAnisotropy);
+
+  // --- 5. Weathered Dark Charcoal Asphalt (aggregate grain + subtle tire polish) ---
   const aspCol = new Uint8Array(pixels * 4);
   const aspH = new Float32Array(pixels);
   for (let y = 0; y < N; y++) {
@@ -370,7 +397,7 @@ export function createProceduralTextureSuite(maxAnisotropy = 8): ProceduralTextu
   }
   const aspNorm = buildNormalFromHeight(aspH, N, 1.8);
 
-  // --- 5. Weathered Urban Concrete Flagstone Plaza & Sidewalk Slabs ---
+  // --- 6. Weathered Urban Concrete Flagstone Plaza & Sidewalk Slabs ---
   const plazaCol = new Uint8Array(pixels * 4);
   const plazaH = new Float32Array(pixels);
   const SLABS = 8;
@@ -415,7 +442,7 @@ export function createProceduralTextureSuite(maxAnisotropy = 8): ProceduralTextu
   }
   const plazaNorm = buildNormalFromHeight(plazaH, N, 2.4);
 
-  // --- 5b. Village Brick Paving: basket weave, pairs of bricks turning a quarter in alternate cells ---
+  // --- 6b. Village Brick Paving: basket weave, pairs of bricks turning a quarter in alternate cells ---
   const brickCol = new Uint8Array(pixels * 4);
   const brickH = new Float32Array(pixels);
   const WEAVE = 8;
@@ -451,41 +478,6 @@ export function createProceduralTextureSuite(maxAnisotropy = 8): ProceduralTextu
     }
   }
   const brickNorm = buildNormalFromHeight(brickH, N, 2.0);
-
-  // --- 6. Rural Sandy / Pebble Riverbank ---
-  const bankCol = new Uint8Array(pixels * 4);
-  const bankH = new Float32Array(pixels);
-  for (let y = 0; y < N; y++) {
-    const v = y / N;
-    for (let x = 0; x < N; x++) {
-      const u = x / N;
-      const idx = y * N + x;
-      const macro = tileFbm(u, v, 4, 3, 607);
-      const ripple = Math.sin(u * Math.PI * 10 + macro * 3.5) * 0.5 + 0.5;
-      const pebble = tileWorley(u, v, 34, 631);
-      const pBump = pebble.f1 < 0.27 ? (0.27 - pebble.f1) / 0.27 : 0;
-      const grain = tileHash(x, y, N, 653);
-
-      let r = 158 + (macro - 0.5) * 28 + (ripple - 0.5) * 14 + (grain - 0.5) * 16;
-      let g = 141 + (macro - 0.5) * 24 + (ripple - 0.5) * 12 + (grain - 0.5) * 14;
-      let b = 108 + (macro - 0.5) * 20 + (ripple - 0.5) * 10 + (grain - 0.5) * 12;
-
-      if (pBump > 0) {
-        const tone = 96 + pebble.id * 70;
-        r = r * (1 - pBump * 0.65) + tone * pBump * 0.65;
-        g = g * (1 - pBump * 0.65) + tone * 0.96 * pBump * 0.65;
-        b = b * (1 - pBump * 0.65) + tone * 0.88 * pBump * 0.65;
-      }
-
-      const o = idx * 4;
-      bankCol[o] = clampByte(r);
-      bankCol[o + 1] = clampByte(g);
-      bankCol[o + 2] = clampByte(b);
-      bankCol[o + 3] = 255;
-      bankH[idx] = macro * 0.22 + ripple * 0.16 + pBump * 0.52 + grain * 0.1;
-    }
-  }
-  const bankNorm = buildNormalFromHeight(bankH, N, 2.6);
 
   // --- 7. Cut-Stone Ashlar Masonry Seawall & Bridge Abutment Courses ---
   const wallCol = new Uint8Array(pixels * 4);
@@ -599,60 +591,44 @@ export function createProceduralTextureSuite(maxAnisotropy = 8): ProceduralTextu
     }
   }
 
-  const grassAlbedo = makeDataTexture(grassCol, N, true, maxAnisotropy);
-  const grassNormal = makeDataTexture(grassNorm, N, false, maxAnisotropy);
-  const dirtAlbedo = makeDataTexture(dirtCol, N, true, maxAnisotropy);
-  const dirtNormal = makeDataTexture(dirtNorm, N, false, maxAnisotropy);
-  const cliffAlbedo = makeDataTexture(cliffCol, N, true, maxAnisotropy);
-  const cliffNormal = makeDataTexture(cliffNorm, N, false, maxAnisotropy);
   const asphaltAlbedo = makeDataTexture(aspCol, N, true, maxAnisotropy);
   const asphaltNormal = makeDataTexture(aspNorm, N, false, maxAnisotropy);
   const plazaAlbedo = makeDataTexture(plazaCol, N, true, maxAnisotropy);
   const plazaNormal = makeDataTexture(plazaNorm, N, false, maxAnisotropy);
   const brickAlbedo = makeDataTexture(brickCol, N, true, maxAnisotropy);
   const brickNormal = makeDataTexture(brickNorm, N, false, maxAnisotropy);
-  const sandBankAlbedo = makeDataTexture(bankCol, N, true, maxAnisotropy);
-  const sandBankNormal = makeDataTexture(bankNorm, N, false, maxAnisotropy);
   const seawallAlbedo = makeDataTexture(wallCol, N, true, maxAnisotropy);
   const seawallNormal = makeDataTexture(wallNorm, N, false, maxAnisotropy);
   const craterDecal = makeDataTexture(craterData, CN, true, maxAnisotropy, false);
 
-  return {
-    grassAlbedo,
-    grassNormal,
-    dirtAlbedo,
-    dirtNormal,
-    cliffAlbedo,
-    cliffNormal,
+  const suite: ProceduralTextureSuite = {
+    ...ground,
     asphaltAlbedo,
     asphaltNormal,
     plazaAlbedo,
     plazaNormal,
     brickAlbedo,
     brickNormal,
-    sandBankAlbedo,
-    sandBankNormal,
     seawallAlbedo,
     seawallNormal,
     craterDecal,
+    setBiome: (next) => {
+      for (const texture of Object.values(ground)) texture.dispose();
+      ground = createGroundTextures(next, maxAnisotropy);
+      Object.assign(suite, ground);
+    },
     dispose: () => {
-      grassAlbedo.dispose();
-      grassNormal.dispose();
-      dirtAlbedo.dispose();
-      dirtNormal.dispose();
-      cliffAlbedo.dispose();
-      cliffNormal.dispose();
+      for (const texture of Object.values(ground)) texture.dispose();
       asphaltAlbedo.dispose();
       asphaltNormal.dispose();
       plazaAlbedo.dispose();
       plazaNormal.dispose();
       brickAlbedo.dispose();
       brickNormal.dispose();
-      sandBankAlbedo.dispose();
-      sandBankNormal.dispose();
       seawallAlbedo.dispose();
       seawallNormal.dispose();
       craterDecal.dispose();
     },
   };
+  return suite;
 }

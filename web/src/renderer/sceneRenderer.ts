@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { SfxEngine } from '../audio/sfxEngine';
 import { BUILDING_FOOTPRINTS } from '../bridge/generated/balance';
 import type { SimBridge } from '../bridge/simBridge';
+import { biomePalette, type BiomePalette } from './biomes';
 import { StrategicIsoCamera } from './camera';
 import type { FowGhostTracker } from './fowGhosts';
 import { FowOverlay } from './fowOverlay';
@@ -74,6 +75,7 @@ export class SceneRenderer {
   private readonly icons: IconLayer;
   private readonly keepoutOutlines: KeepoutOutlines;
   private readonly formationLine: FormationLine;
+  private palette: BiomePalette;
   private terrainVisuals: TerrainVisuals;
   private mutedFrames = 0;
   /** `BuildingWatch.version` for which crops were last cleared from under the buildings. */
@@ -98,9 +100,13 @@ export class SceneRenderer {
     // Where `renderOrder` is the same, the order in which things are created here decides which
     // is drawn first.
     this.scene.background = new THREE.Color(0x0d1520);
-    this.lighting = new Lighting(this.isoCamera);
+    this.palette = biomePalette(sim.getMapFeatures().biome);
+    this.lighting = new Lighting(this.isoCamera, this.palette);
     this.geometries = createLowPolyGeometries();
-    this.textures = createProceduralTextureSuite(this.renderer.capabilities.getMaxAnisotropy());
+    this.textures = createProceduralTextureSuite(
+      this.palette,
+      this.renderer.capabilities.getMaxAnisotropy()
+    );
     this.terrainVisuals = this.createTerrain();
     this.fowOverlay = this.createFog();
     this.surface = new VisibleSurface(sim, () => this.terrainVisuals.surface);
@@ -120,7 +126,7 @@ export class SceneRenderer {
     const { context, geometries, materials, surface } = this;
     this.units = new UnitRenderer(context, geometries, materials);
     this.ghosts = new GhostRenderer(context, geometries);
-    this.buildings = new BuildingRenderer(context, surface, geometries, materials);
+    this.buildings = new BuildingRenderer(context, surface, geometries, materials, this.palette);
     this.scrap = new ScrapRenderer(context, geometries, materials);
     this.projectiles = new ProjectileRenderer(context, geometries);
     this.orderPaths = new OrderPaths(context, surface);
@@ -160,6 +166,7 @@ export class SceneRenderer {
     this.scene.remove(this.terrainVisuals.group, this.fowOverlay.mesh);
     this.terrainVisuals.dispose();
     this.fowOverlay.dispose();
+    this.applyBiome();
     this.isoCamera.setMapSize(this.sim.getMapWidth(), this.sim.getMapHeight());
     this.terrainVisuals = this.createTerrain();
     const hadFog = this.fowOverlay.enabled;
@@ -170,7 +177,7 @@ export class SceneRenderer {
     this.vfx.clearAll();
     this.units.clear();
     this.ghosts.tracker.clear();
-    this.buildings.clear();
+    this.buildings.clear(this.palette);
     this.effects.reset();
     this.mutedFrames = 0;
     this.cropsClearedFor = -1;
@@ -305,6 +312,14 @@ export class SceneRenderer {
     this.renderer.dispose();
   }
 
+  private applyBiome(): void {
+    const palette = biomePalette(this.sim.getMapFeatures().biome);
+    if (palette === this.palette) return;
+    this.palette = palette;
+    this.lighting.setBiome(palette);
+    this.textures.setBiome(palette);
+  }
+
   private createTerrain(): TerrainVisuals {
     const { sim } = this;
     const { terrainHeights, terrainTypes, riverSdf } = sim.views;
@@ -316,7 +331,8 @@ export class SceneRenderer {
       riverSdf,
       sim.getMapFeatures(),
       this.textures,
-      this.geometries.tree
+      this.geometries.tree,
+      this.palette
     );
     this.timePass(terrain.terrainMesh, 'terrain');
     if (terrain.waterMesh) this.timePass(terrain.waterMesh, 'water');

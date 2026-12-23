@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { FowState, TerrainKind } from '../bridge/abi';
 import type { CropField, CropKind, ForestSpecies, MapFeatures } from '../bridge/mapFeatures';
-import { TEMPERATE_BIOME, type BiomePalette } from './proceduralTextures';
+import type { BiomePalette } from './biomes';
+import { coverUpperFaces, createConifer } from './geometries';
 
 interface PartSpec {
   geo: THREE.BufferGeometry;
@@ -244,7 +245,7 @@ export function buildFoliagePropsVisuals(
   riverSdf: Float32Array,
   features: MapFeatures,
   coniferGeo: THREE.BufferGeometry,
-  palette: BiomePalette = TEMPERATE_BIOME
+  palette: BiomePalette
 ): FoliagePropsVisuals {
   const group = new THREE.Group();
   const ownedGeos: THREE.BufferGeometry[] = [];
@@ -254,6 +255,15 @@ export function buildFoliagePropsVisuals(
   const shrubGeo = buildShrubGeometry();
   const rockGeo = buildRockOutcropGeometry();
   ownedGeos.push(broadleafGeo, shrubGeo, rockGeo);
+  const snow = palette.snowCover;
+  let pineGeo = coniferGeo;
+  if (snow !== null) {
+    pineGeo = createConifer(snow);
+    ownedGeos.push(pineGeo);
+    coverUpperFaces(broadleafGeo, snow, 1.9);
+    coverUpperFaces(shrubGeo, snow, 0.2);
+    coverUpperFaces(rockGeo, snow, 0.3);
+  }
 
   const sampleH = (x: number, z: number): number => {
     const ix = Math.max(0, Math.min(mapWidth - 1, Math.round(x)));
@@ -555,11 +565,11 @@ export function buildFoliagePropsVisuals(
   };
 
   const layers: InstancedPropLayer[] = [];
-  const coniferLayer = createLayer(conifers, coniferGeo, true, true);
+  const coniferLayer = createLayer(conifers, pineGeo, true, true);
   const broadleafLayer = createLayer(broadleafs, broadleafGeo, true, true);
   // Low ground-hugging shrubs receive shadows without adding geometry to the shadow pass
-  const shrubLayer = createLayer(shrubs, shrubGeo, false, false);
-  const rockLayer = createLayer(rocks, rockGeo, true, false);
+  const shrubLayer = createLayer(shrubs, shrubGeo, false, snow !== null);
+  const rockLayer = createLayer(rocks, rockGeo, true, snow !== null);
   if (coniferLayer) layers.push(coniferLayer);
   if (broadleafLayer) layers.push(broadleafLayer);
   if (shrubLayer) layers.push(shrubLayer);

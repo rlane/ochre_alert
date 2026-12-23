@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { TerrainKind } from '../bridge/abi';
 import { computeFallbackRiverSdf, emptyMapFeatures, type MapFeatures } from '../bridge/mapFeatures';
 import { buildFoliagePropsVisuals, type FoliagePropsVisuals } from './foliageProps';
-import { TEMPERATE_BIOME, type BiomePalette, type ProceduralTextureSuite } from './proceduralTextures';
+import type { BiomePalette, Rgb } from './biomes';
+import type { ProceduralTextureSuite } from './proceduralTextures';
 import { buildRoadBridgeVisuals } from './roadBridgeMesh';
 import { distanceToSegment } from './roads/geom2d';
 import { RoadGround } from './roads/ground';
@@ -85,6 +86,10 @@ function tFbmJs(px: number, pz: number): number {
   );
 }
 
+function glslVec3(c: Rgb): string {
+  return `vec3(${c.map((v) => v.toFixed(3)).join(', ')})`;
+}
+
 /**
  * Builds the smooth RA2+ multi-layer splatted terrain mesh, smooth SDF deep-navy river water,
  * vector 0°/±45°/90° roads & bridges, urban plazas, cut-stone seawalls, and mixed foliage/props!
@@ -124,7 +129,7 @@ export function buildTerrainVisuals(
   featuresInput: MapFeatures | null,
   textures: ProceduralTextureSuite,
   coniferGeo: THREE.BufferGeometry,
-  palette: BiomePalette = TEMPERATE_BIOME
+  palette: BiomePalette
 ): TerrainVisuals {
   const group = new THREE.Group();
   const ownedGeos: THREE.BufferGeometry[] = [];
@@ -359,19 +364,19 @@ vec3 tTriW = vec3(0.0);
   vec3 gFar = texture2D(uGrassTex, uvRot).rgb;
   vec3 grassCol = mix(gNear, gFar, 0.34);
 
-  // Painterly warm-sunlit vs cool-emerald countryside tinting (RA2 temperate meadow palette!)
-  vec3 warmTint = vec3(1.16, 1.09, 0.82);
-  vec3 lushTint = vec3(0.84, 0.99, 0.82);
+  // Painterly large-scale tinting (temperate: warm-sunlit vs cool-emerald RA2 meadow!)
+  vec3 warmTint = ${glslVec3(palette.groundTintHigh)};
+  vec3 lushTint = ${glslVec3(palette.groundTintLow)};
   grassCol *= mix(lushTint, warmTint, smoothstep(0.30, 0.74, macroPatch));
   grassCol *= 0.90 + medPatch * 0.22;
 
   // 2. Woodland Forest Floor (rich mossy shaded earth under tree canopies)
-  vec3 forestCol = grassCol * vec3(0.62, 0.74, 0.64);
+  vec3 forestCol = grassCol * ${glslVec3(palette.forestFloorTint)};
   vec3 groundCol = mix(grassCol, forestCol, smoothstep(0.15, 0.82, forestW) * 0.78);
 
   // 3. Organic Earth / Dirt Clearings & Subtle Meadow Wear (only sample dirt textures where visible!)
   float organicDirt = forestW < 0.995
-    ? smoothstep(0.76, 0.94, vTerrainNoise.z) * 0.32
+    ? smoothstep(0.76, 0.94, vTerrainNoise.z) * ${palette.wornPatches.toFixed(3)}
     : 0.0;
   float dirtW = clamp(max(tDirtMask * 0.88, organicDirt * (1.0 - forestW)), 0.0, 0.90);
   if (dirtW > 0.005) {
@@ -392,7 +397,7 @@ vec3 tTriW = vec3(0.0);
     float wetSandRim = smoothstep(0.46, 0.02, tRiverSdf + shoreFbm * 0.75) * tRuralBankMask;
     float riverbedDark = smoothstep(0.05, -0.35, tRiverSdf) * tRuralBankMask;
     groundCol = mix(groundCol, bankCol, sandOuter * 0.94);
-    groundCol *= mix(1.0, 0.62, wetSandRim * 0.85);
+    groundCol *= mix(1.0, 0.62, wetSandRim * ${palette.wetBank.toFixed(3)});
     groundCol *= mix(1.0, 0.58, riverbedDark);
   }
 
@@ -408,6 +413,9 @@ vec3 tTriW = vec3(0.0);
     vec3 cliffCol = cX * tTriW.x + cY * tTriW.y + cZ * tTriW.z;
     // Slight warm talus skirt at cliff bottom + deep crevice contrast on steepest faces
     cliffCol *= mix(1.08, 0.78, smoothstep(0.28, 0.75, slope));
+    // Snow or sand lying on the flatter ledges
+    float ledge = smoothstep(0.52, 0.86, vWorldNorm.y + (medPatch - 0.5) * 0.3);
+    cliffCol = mix(cliffCol, grassCol, ledge * ${palette.cliffCover.toFixed(3)});
     groundCol = mix(groundCol, cliffCol, tCliffW);
   }
 
@@ -454,7 +462,7 @@ vec3 tTriW = vec3(0.0);
 }`
       );
   };
-  terrainMat.customProgramCacheKey = () => 'ochre-ra2-splat-terrain-v5-lambert';
+  terrainMat.customProgramCacheKey = () => `ochre-ra2-splat-terrain-v6-${palette.name}`;
   ownedMats.push(terrainMat);
 
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);

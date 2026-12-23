@@ -14,9 +14,11 @@ import * as THREE from 'three';
  *   +Z = Right
  */
 
-interface ColoredPart {
+export interface ColoredPart {
   geo: THREE.BufferGeometry;
   color: number;
+  /** Multiplies the colour; above 1 for lit windows, which must stay bright in shade. */
+  glow?: number;
   /** 0.0 = pure neutral industrial material; 1.0 = full team-color painted trim */
   teamMask?: number;
   tx?: number;
@@ -27,18 +29,7 @@ interface ColoredPart {
   rz?: number;
 }
 
-/** Solid gable: a triangle `halfW * 2` wide and `height` tall, extruded `length` along x. */
-function gablePrism(length: number, halfW: number, height: number): THREE.BufferGeometry {
-  const l = length * 0.5;
-  const [a, b, c] = [[-l, 0, -halfW], [-l, 0, halfW], [-l, height, 0]];
-  const [d, e, f] = [[l, 0, -halfW], [l, 0, halfW], [l, height, 0]];
-  const tris = [a, b, c, d, f, e, b, e, f, b, f, c, d, a, c, d, c, f, a, d, e, a, e, b];
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(tris.flat()), 3));
-  return geo;
-}
-
-function mergeColoredParts(parts: ColoredPart[]): THREE.BufferGeometry {
+export function mergeColoredParts(parts: ColoredPart[]): THREE.BufferGeometry {
   let totalVerts = 0;
   const prepared: Array<{ g: THREE.BufferGeometry; color: THREE.Color; mask: number }> = [];
 
@@ -56,7 +47,7 @@ function mergeColoredParts(parts: ColoredPart[]): THREE.BufferGeometry {
     g.computeVertexNormals();
     const count = g.attributes.position.count;
     totalVerts += count;
-    prepared.push({ g, color: new THREE.Color(p.color), mask: p.teamMask ?? 0.0 });
+    prepared.push({ g, color: new THREE.Color(p.color).multiplyScalar(p.glow ?? 1), mask: p.teamMask ?? 0.0 });
     p.geo.dispose();
   }
 
@@ -108,12 +99,6 @@ export interface LowPolyGeometrySet {
   barracks: THREE.BufferGeometry;
   factory: THREE.BufferGeometry;
   helipad: THREE.BufferGeometry;
-  civilianSmall: THREE.BufferGeometry;
-  civilianLarge: THREE.BufferGeometry;
-  /** Stands in for `civilianLarge` on farm maps. */
-  barn: THREE.BufferGeometry;
-  civilianBlock: THREE.BufferGeometry;
-  civilianTower: THREE.BufferGeometry;
   oilDerrick: THREE.BufferGeometry;
   oilPumpjackBeam: THREE.BufferGeometry;
   rubblePile: THREE.BufferGeometry;
@@ -331,107 +316,6 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     { geo: new THREE.CylinderGeometry(0.1, 0.12, 0.48, 5), color: 0xffb703, tx: -1.65, ty: 0.66, tz: 1.15 },
   ]);
 
-  // 13. Civilian Small House: stone stoop, warm sunlit stucco walls, pitched terracotta roof,
-  //     stone chimney, recessed dark doorway & framed windows
-  const civilianSmall = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(2.68, 0.18, 2.48), color: 0x7e786c, ty: 0.09 }, // Weathered stone foundation
-    { geo: new THREE.BoxGeometry(2.42, 1.52, 2.22), color: 0xede3cf, ty: 0.9 }, // Warm sunlit stucco walls
-    { geo: new THREE.ConeGeometry(1.94, 1.2, 4), color: 0xc8583a, ty: 2.24, ry: Math.PI * 0.25 }, // Terracotta roof
-    { geo: new THREE.BoxGeometry(0.32, 0.8, 0.32), color: 0x8a6c5e, tx: -0.65, ty: 2.24, tz: -0.4 }, // Chimney
-    { geo: new THREE.BoxGeometry(0.18, 0.76, 0.48), color: 0x523e32, tx: 1.18, ty: 0.5 }, // Recessed front door
-    { geo: new THREE.BoxGeometry(2.5, 0.36, 0.48), color: 0x344354, ty: 1.08, tz: -0.56 },
-    { geo: new THREE.BoxGeometry(2.5, 0.36, 0.48), color: 0x344354, ty: 1.08, tz: 0.56 },
-    { geo: new THREE.BoxGeometry(0.48, 0.36, 2.3), color: 0x344354, tx: -0.45, ty: 1.08 },
-  ]);
-
-  // 14. Civilian Large Urban Block: stone plaza plinth, multi-story concrete facade,
-  //     cornice parapet, rooftop stair penthouse + dual HVAC units + recessed window bands
-  const civilianLarge = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(4.44, 0.2, 3.64), color: 0x7b756b, ty: 0.1 }, // Ground plinth
-    { geo: new THREE.BoxGeometry(4.2, 2.75, 3.4), color: 0xd9d2c5, ty: 1.48 }, // Concrete block
-    { geo: new THREE.BoxGeometry(4.42, 0.32, 3.62), color: 0x768392, ty: 2.98 }, // Cornice rim
-    { geo: new THREE.BoxGeometry(3.85, 0.12, 3.05), color: 0x566170, ty: 3.16 }, // Tar roof inner deck
-    { geo: new THREE.BoxGeometry(1.25, 0.68, 1.12), color: 0x919eb2, tx: -0.95, ty: 3.44, tz: 0.42 }, // Stair penthouse
-    { geo: new THREE.BoxGeometry(0.72, 0.38, 0.72), color: 0x67727f, tx: 0.95, ty: 3.36, tz: -0.58 }, // HVAC 1
-    { geo: new THREE.BoxGeometry(0.6, 0.32, 0.56), color: 0x7a8694, tx: 0.88, ty: 3.32, tz: 0.48 }, // HVAC 2
-    { geo: new THREE.BoxGeometry(3.85, 0.42, 3.48), color: 0x334152, ty: 2.12 },
-    { geo: new THREE.BoxGeometry(3.85, 0.42, 3.48), color: 0x334152, ty: 1.24 },
-    { geo: new THREE.BoxGeometry(4.28, 0.42, 2.9), color: 0x334152, ty: 2.12 },
-    { geo: new THREE.BoxGeometry(4.28, 0.42, 2.9), color: 0x334152, ty: 1.24 },
-    { geo: new THREE.BoxGeometry(0.24, 0.8, 0.9), color: 0x2a333f, tx: 2.08, ty: 0.48 },
-  ]);
-
-  // 14-barn. Red barn with white trim and a grain silo, the same footprint and height as 14
-  const barn = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(4.44, 0.16, 3.64), color: 0x7b6f5c, ty: 0.08 }, // Packed earth yard
-    { geo: new THREE.BoxGeometry(3.1, 1.6, 3.0), color: 0xe0553f, tx: -0.5, ty: 0.95 }, // Plank walls
-    { geo: gablePrism(3.1, 1.5, 1.35), color: 0xe0553f, tx: -0.5, ty: 1.75 }, // Gable ends
-    { geo: new THREE.BoxGeometry(3.4, 0.14, 2.2), color: 0x8a8580, tx: -0.5, ty: 2.42, tz: 0.82, rx: 0.735 }, // Roof
-    { geo: new THREE.BoxGeometry(3.4, 0.14, 2.2), color: 0x7d7873, tx: -0.5, ty: 2.42, tz: -0.82, rx: -0.735 },
-    { geo: new THREE.BoxGeometry(0.08, 1.24, 1.24), color: 0x7d2a1f, tx: 1.07, ty: 0.8 }, // Big doors
-    { geo: new THREE.BoxGeometry(0.1, 0.12, 1.42), color: 0xeee6d8, tx: 1.08, ty: 1.46 },
-    { geo: new THREE.BoxGeometry(0.1, 1.3, 0.1), color: 0xeee6d8, tx: 1.08, ty: 0.8, tz: 0.66 },
-    { geo: new THREE.BoxGeometry(0.1, 1.3, 0.1), color: 0xeee6d8, tx: 1.08, ty: 0.8, tz: -0.66 },
-    { geo: new THREE.BoxGeometry(0.1, 1.62, 0.09), color: 0xeee6d8, tx: 1.09, ty: 0.8, rx: 0.79 },
-    { geo: new THREE.BoxGeometry(0.1, 1.62, 0.09), color: 0xeee6d8, tx: 1.09, ty: 0.8, rx: -0.79 },
-    { geo: new THREE.BoxGeometry(0.1, 0.5, 0.5), color: 0x3a2b24, tx: 1.06, ty: 2.15 }, // Hayloft hatch
-    { geo: new THREE.BoxGeometry(0.44, 0.4, 3.06), color: 0x3a2b24, tx: -1.2, ty: 1.12 }, // Side windows
-    { geo: new THREE.BoxGeometry(0.44, 0.4, 3.06), color: 0x3a2b24, tx: 0.1, ty: 1.12 },
-    { geo: new THREE.CylinderGeometry(0.52, 0.52, 2.7, 10), color: 0xb9bdc0, tx: 1.62, ty: 1.45, tz: 1.2 }, // Silo
-    { geo: new THREE.CylinderGeometry(0.55, 0.55, 0.12, 10), color: 0x8b9196, tx: 1.62, ty: 1.7, tz: 1.2 },
-    { geo: new THREE.SphereGeometry(0.54, 10, 5, 0, Math.PI * 2, 0, Math.PI * 0.5), color: 0x8f969c, tx: 1.62, ty: 2.78, tz: 1.2 },
-  ]);
-
-  // 14-block. Apartment Block (6x6): shopfront base with awnings, two window storeys, balconies,
-  //           parapet roof with stair house, water tank and vents
-  const civilianBlock = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(5.8, 0.2, 5.8), color: 0x7b756b, ty: 0.1 },
-    { geo: new THREE.BoxGeometry(5.3, 1.2, 5.3), color: 0x9c8f7e, ty: 0.8 }, // Shopfront storey
-    { geo: new THREE.BoxGeometry(5.38, 0.62, 4.5), color: 0x2f3b49, ty: 0.72 }, // Shop windows
-    { geo: new THREE.BoxGeometry(4.5, 0.62, 5.38), color: 0x2f3b49, ty: 0.72 },
-    { geo: new THREE.BoxGeometry(5.72, 0.14, 4.7), color: 0xa8573f, ty: 1.24 }, // Awnings
-    { geo: new THREE.BoxGeometry(4.7, 0.14, 5.72), color: 0xa8573f, ty: 1.24 },
-    { geo: new THREE.BoxGeometry(5.1, 2.8, 5.1), color: 0xd8c7a6, ty: 2.7 }, // Upper storeys
-    { geo: new THREE.BoxGeometry(5.18, 0.52, 4.3), color: 0x334152, ty: 2.15 },
-    { geo: new THREE.BoxGeometry(4.3, 0.52, 5.18), color: 0x334152, ty: 2.15 },
-    { geo: new THREE.BoxGeometry(5.18, 0.52, 4.3), color: 0x334152, ty: 3.25 },
-    { geo: new THREE.BoxGeometry(4.3, 0.52, 5.18), color: 0x334152, ty: 3.25 },
-    { geo: new THREE.BoxGeometry(5.22, 0.6, 0.3), color: 0xc9b690, ty: 2.7, tz: 1.05 }, // Facade piers
-    { geo: new THREE.BoxGeometry(5.22, 2.6, 0.3), color: 0xcdbb96, ty: 2.7, tz: -0.72 },
-    { geo: new THREE.BoxGeometry(5.22, 2.6, 0.3), color: 0xcdbb96, ty: 2.7, tz: 0.72 },
-    { geo: new THREE.BoxGeometry(0.3, 2.6, 5.22), color: 0xcdbb96, ty: 2.7, tx: -0.72 },
-    { geo: new THREE.BoxGeometry(0.3, 2.6, 5.22), color: 0xcdbb96, ty: 2.7, tx: 0.72 },
-    { geo: new THREE.BoxGeometry(5.36, 0.34, 5.36), color: 0x8a7f70, ty: 4.2 }, // Parapet
-    { geo: new THREE.BoxGeometry(4.8, 0.1, 4.8), color: 0x5a636e, ty: 4.36 }, // Roof deck
-    { geo: new THREE.BoxGeometry(1.5, 0.6, 1.3), color: 0xb9ab93, tx: -1.3, ty: 4.66, tz: 1.1 }, // Stair house
-    { geo: new THREE.CylinderGeometry(0.52, 0.52, 0.5, 10), color: 0x8f6a4b, tx: 1.35, ty: 4.62, tz: -1.2 }, // Water tank
-    { geo: new THREE.BoxGeometry(0.8, 0.3, 0.8), color: 0x7a8694, tx: 1.25, ty: 4.52, tz: 1.1 }, // Vents
-    { geo: new THREE.BoxGeometry(0.6, 0.26, 0.6), color: 0x67727f, tx: -1.3, ty: 4.5, tz: -1.3 },
-  ]);
-
-  // 14-tower. Office Tower (8x8): wide podium, stepped glass shaft and roof plant. Kept under 8 units
-  //           tall so that it hides as little as possible behind it.
-  const civilianTower = mergeColoredParts([
-    { geo: new THREE.BoxGeometry(7.7, 0.2, 7.7), color: 0x7b756b, ty: 0.1 },
-    { geo: new THREE.BoxGeometry(7.1, 1.7, 7.1), color: 0xb7ae9e, ty: 1.05 }, // Podium
-    { geo: new THREE.BoxGeometry(7.18, 0.8, 6.1), color: 0x2f4255, ty: 0.95 },
-    { geo: new THREE.BoxGeometry(6.1, 0.8, 7.18), color: 0x2f4255, ty: 0.95 },
-    { geo: new THREE.BoxGeometry(7.3, 0.22, 7.3), color: 0x8c96a1, ty: 1.96 }, // Podium terrace
-    { geo: new THREE.BoxGeometry(5.6, 4.7, 5.6), color: 0xaab6bf, ty: 4.4 }, // Shaft
-    ...[2.75, 3.65, 4.55, 5.45, 6.3].flatMap((ty) => [
-      { geo: new THREE.BoxGeometry(5.68, 0.52, 4.9), color: 0x3a6079, ty },
-      { geo: new THREE.BoxGeometry(4.9, 0.52, 5.68), color: 0x3a6079, ty },
-    ]),
-    { geo: new THREE.BoxGeometry(5.76, 4.6, 0.34), color: 0xc3ccd2, ty: 4.4 }, // Centre fins
-    { geo: new THREE.BoxGeometry(0.34, 4.6, 5.76), color: 0xc3ccd2, ty: 4.4 },
-    { geo: new THREE.BoxGeometry(5.84, 0.36, 5.84), color: 0x8792a0, ty: 6.86 }, // Crown
-    { geo: new THREE.BoxGeometry(5.3, 0.1, 5.3), color: 0x515c68, ty: 7.05 },
-    { geo: new THREE.BoxGeometry(2.6, 0.7, 2.2), color: 0x9aa6b3, tx: -0.8, ty: 7.4, tz: 0.7 }, // Plant room
-    { geo: new THREE.BoxGeometry(1.1, 0.4, 1.1), color: 0x67727f, tx: 1.6, ty: 7.26, tz: -1.4 },
-    { geo: new THREE.BoxGeometry(1.1, 0.4, 1.1), color: 0x7a8694, tx: 1.6, ty: 7.26, tz: 0.9 },
-    { geo: new THREE.BoxGeometry(1.6, 0.05, 1.6), color: 0xd8b34a, tx: -1.4, ty: 7.12, tz: -1.5 }, // Pad marking
-  ]);
-
   // 14a. Red Alert 2-Inspired Oil Derrick (4x4 footprint, deep grounded plinth for hilltops,
   //      bright sunlit steel lattice derrick tower, pressurized crude storage tank with bold team trim,
   //      team-colored wellpad curbs & tower collar, and Samson A-frame pumpjack pivoting at (+0.68, +2.02, +0.22))
@@ -552,13 +436,6 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
 
   // 16. Layered Multi-Tier Forest Tree (richer RA2 temperate foliage silhouette;
   //     trunk teamMask=0 preserves warm wood brown while cones teamMask=1 take conifer tint!)
-  const tree = mergeColoredParts([
-    { geo: new THREE.CylinderGeometry(0.16, 0.26, 0.92, 6), color: 0x7a563a, teamMask: 0.0, ty: 0.46 },
-    { geo: new THREE.ConeGeometry(1.22, 1.55, 7), color: 0x245d36, teamMask: 1.0, ty: 1.4 },
-    { geo: new THREE.ConeGeometry(0.98, 1.45, 7), color: 0x2f7644, teamMask: 1.0, ty: 2.15, ry: 0.42 },
-    { geo: new THREE.ConeGeometry(0.66, 1.2, 6), color: 0x3e8d52, teamMask: 1.0, ty: 2.88, ry: 0.85 },
-  ]);
-
   // 17. Bridge Concrete Parapet + Steel Guardrail Segment
   const bridgeRail = mergeColoredParts([
     { geo: new THREE.BoxGeometry(1.04, 0.28, 0.22), color: 0xa8b1bc, ty: 0.14 },
@@ -624,18 +501,13 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     barracks,
     factory,
     helipad,
-    civilianSmall,
-    civilianLarge,
-    barn,
-    civilianBlock,
-    civilianTower,
     oilDerrick,
     oilPumpjackBeam,
     rubblePile,
     treadTrack,
     garrisonFlag,
     scrap,
-    tree,
+    tree: createConifer(null),
     bridgeRail,
     selectionRing,
     tankShell,
@@ -644,4 +516,45 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     rocketDart,
     bulletBolt,
   };
+}
+
+/** Pine with three tiers of branches; with `snow`, each tier carries snow down to a green fringe. */
+export function createConifer(snow: number | null): THREE.BufferGeometry {
+  const parts: ColoredPart[] = [
+    { geo: new THREE.CylinderGeometry(0.16, 0.26, 0.92, 6), color: 0x7a563a, teamMask: 0.0, ty: 0.46 },
+  ];
+  const tiers = [
+    { radius: 1.22, height: 1.55, sides: 7, color: 0x245d36, ty: 1.4, ry: 0 },
+    { radius: 0.98, height: 1.45, sides: 7, color: 0x2f7644, ty: 2.15, ry: 0.42 },
+    { radius: 0.66, height: 1.2, sides: 6, color: 0x3e8d52, ty: 2.88, ry: 0.85 },
+  ];
+  for (const { radius, height, sides, color, ty, ry } of tiers) {
+    parts.push({ geo: new THREE.ConeGeometry(radius, height, sides), color, teamMask: 1.0, ty, ry });
+    if (snow === null) continue;
+    const reach = 0.8;
+    parts.push({
+      geo: new THREE.ConeGeometry(radius * reach, height * reach, sides, 1, true),
+      color: snow,
+      teamMask: 0.0,
+      ty: ty + height * (1 - reach) * 0.5 + 0.05,
+      ry,
+    });
+  }
+  return mergeColoredParts(parts);
+}
+
+/** Recolours every face above `minY` that looks upwards, as if snow had settled on it. */
+export function coverUpperFaces(geo: THREE.BufferGeometry, color: number, minY: number, minNormalY = 0.55): void {
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const norm = geo.attributes.normal as THREE.BufferAttribute;
+  const col = geo.attributes.color as THREE.BufferAttribute;
+  const mask = (geo.attributes.aTintMask ?? geo.attributes.aTeamMask) as THREE.BufferAttribute | undefined;
+  const c = new THREE.Color(color);
+  for (let i = 0; i < pos.count; i += 3) {
+    if (norm.getY(i) < minNormalY || Math.min(pos.getY(i), pos.getY(i + 1), pos.getY(i + 2)) < minY) continue;
+    for (let k = i; k < i + 3; k++) {
+      col.setXYZ(k, c.r, c.g, c.b);
+      mask?.setX(k, 0);
+    }
+  }
 }

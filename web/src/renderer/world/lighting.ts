@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { BiomePalette } from '../biomes';
 import type { StrategicIsoCamera } from '../camera';
 
 const SHADOW_MAP_SIZE = 1024;
@@ -15,15 +16,20 @@ const SHADOW_INTERVAL_SEC = 1 / 62;
 /** Daylight, with a sun whose shadow map covers just what is in view. */
 export class Lighting {
   public readonly lights: readonly THREE.Object3D[];
-  private readonly sun = new THREE.DirectionalLight(0xfff3d8, 1.68);
+  private readonly sky = new THREE.HemisphereLight();
+  private readonly sun = new THREE.DirectionalLight();
+  /** Brightens the sides that face the camera, which are in the shade. */
+  private readonly fill = new THREE.DirectionalLight();
   private shadowX = NaN;
   private shadowZ = NaN;
   /** When the shadows were drawn last, or -1 if they must be drawn now. */
   private shadowTime = -1;
 
-  constructor(private readonly camera: StrategicIsoCamera) {
-    const sky = new THREE.HemisphereLight(0xdcedff, 0x374736, 0.92);
-    const { sun } = this;
+  constructor(
+    private readonly camera: StrategicIsoCamera,
+    palette: BiomePalette
+  ) {
+    const { sky, sun, fill } = this;
     sun.position.set(60, 96, 86);
     sun.castShadow = true;
     sun.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
@@ -31,10 +37,19 @@ export class Lighting {
     sun.shadow.camera.far = 480;
     sun.shadow.bias = -0.0005;
     sun.shadow.normalBias = 0.045;
-    // Brightens the sides that face the camera, which are in the shade.
-    const fill = new THREE.DirectionalLight(0xd6e6ff, 0.52);
     fill.position.set(110, 82, 105);
     this.lights = [sky, sun, sun.target, fill];
+    this.setBiome(palette);
+  }
+
+  public setBiome({ light }: BiomePalette): void {
+    this.sky.color.setHex(light.skyColor);
+    this.sky.groundColor.setHex(light.groundBounce);
+    this.sky.intensity = light.skyIntensity;
+    this.sun.color.setHex(light.sunColor);
+    this.sun.intensity = light.sunIntensity;
+    this.fill.color.setHex(light.fillColor);
+    this.fill.intensity = light.fillIntensity;
   }
 
   /** Makes the next `update` draw the shadows. */

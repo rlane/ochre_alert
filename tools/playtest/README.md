@@ -27,6 +27,7 @@ node tools/playtest/run-playtest.mjs --baseline-only
 ```bash
 node tools/playtest/map-shots.mjs target/shots alpine_village/2 --views=mid,close   # pictures of a map
 node tools/playtest/map-menu-verify.mjs target/shots                                # start each map from the menu
+node tools/playtest/biome-verify.mjs target/shots alpine_village/4                  # battle and fog readability, texture leaks
 ```
 
 ## Slices

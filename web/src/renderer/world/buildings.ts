@@ -6,6 +6,8 @@ import {
   isCivilian,
 } from '../../bridge/abi';
 import { BuildingRecord, NOBODY } from '../../bridge/records';
+import type { BiomePalette } from '../biomes';
+import { createCivilianModels, type CivilianModels } from '../civilianModels';
 import type { LowPolyGeometrySet } from '../geometries';
 import { IconIndex } from '../iconAtlas';
 import { InstancedPool } from '../instancing';
@@ -112,6 +114,7 @@ const COLLAPSE_RADIUS = 4.2;
 export class BuildingRenderer {
   public readonly group = new THREE.Group();
   public readonly watch = new BuildingWatch();
+  private civilianModels: CivilianModels;
   private readonly models: Record<BuildingKind, InstancedPool>;
   private readonly pumpjacks: InstancedPool;
   private readonly ruins: InstancedPool;
@@ -124,40 +127,22 @@ export class BuildingRenderer {
   constructor(
     private readonly context: WorldContext,
     private readonly surface: VisibleSurface,
-    private readonly geometries: LowPolyGeometrySet,
-    { team, neutral, civilian }: WorldMaterials
+    geometries: LowPolyGeometrySet,
+    { team, neutral, civilian }: WorldMaterials,
+    palette: BiomePalette
   ) {
     const castShadow = true;
     const receiveShadow = true;
     const options = { colored: true, castShadow, receiveShadow };
+    const { small, large, block, tower } = (this.civilianModels = this.createModels(palette));
     this.models = {
       [BuildingKind.Barracks]: new InstancedPool(geometries.barracks, team, 256, options),
       [BuildingKind.Factory]: new InstancedPool(geometries.factory, team, 256, options),
       [BuildingKind.Helipad]: new InstancedPool(geometries.helipad, team, 256, options),
-      [BuildingKind.CivilianSmall]: new InstancedPool(
-        geometries.civilianSmall,
-        civilian,
-        512,
-        options
-      ),
-      [BuildingKind.CivilianLarge]: new InstancedPool(
-        geometries.civilianLarge,
-        civilian,
-        512,
-        options
-      ),
-      [BuildingKind.CivilianBlock]: new InstancedPool(
-        geometries.civilianBlock,
-        civilian,
-        128,
-        options
-      ),
-      [BuildingKind.CivilianTower]: new InstancedPool(
-        geometries.civilianTower,
-        civilian,
-        128,
-        options
-      ),
+      [BuildingKind.CivilianSmall]: new InstancedPool(small, civilian, 512, options),
+      [BuildingKind.CivilianLarge]: new InstancedPool(large, civilian, 512, options),
+      [BuildingKind.CivilianBlock]: new InstancedPool(block, civilian, 128, options),
+      [BuildingKind.CivilianTower]: new InstancedPool(tower, civilian, 128, options),
       [BuildingKind.OilDerrick]: new InstancedPool(geometries.oilDerrick, team, 64, options),
     };
     this.pumpjacks = new InstancedPool(geometries.oilPumpjackBeam, team, 64, options);
@@ -169,23 +154,25 @@ export class BuildingRenderer {
       colored: true,
       castShadow,
     });
-    this.useMapModels();
     this.pools = [...Object.values(this.models), this.pumpjacks, this.ruins, this.flags];
     this.group.add(...this.pools.map((pool) => pool.mesh));
   }
 
-  /** Farm maps, the ones with crop fields, have barns where other maps have offices. */
-  private useMapModels(): void {
-    const { barn, civilianLarge } = this.geometries;
-    const isFarm = (this.context.sim.getMapFeatures().fields?.length ?? 0) > 0;
-    this.models[BuildingKind.CivilianLarge].mesh.geometry = isFarm ? barn : civilianLarge;
-  }
-
   /** Call when the map is another one. */
-  public clear(): void {
-    this.useMapModels();
+  public clear(palette: BiomePalette): void {
+    for (const model of Object.values(this.civilianModels)) model.dispose();
+    const { small, large, block, tower } = (this.civilianModels = this.createModels(palette));
+    this.models[BuildingKind.CivilianSmall].mesh.geometry = small;
+    this.models[BuildingKind.CivilianLarge].mesh.geometry = large;
+    this.models[BuildingKind.CivilianBlock].mesh.geometry = block;
+    this.models[BuildingKind.CivilianTower].mesh.geometry = tower;
     this.watch.forget();
     this.derrickOwners.clear();
+  }
+
+  private createModels(palette: BiomePalette): CivilianModels {
+    const { fields } = this.context.sim.getMapFeatures();
+    return createCivilianModels(palette, (fields?.length ?? 0) > 0);
   }
 
   public update(): void {

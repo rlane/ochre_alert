@@ -172,6 +172,7 @@ graph LR
 Maps are generated deterministically from `(seed, width, height, team_count, biome)` with vector/SDF map features (`MapFeatures`) shared verbatim between simulation and renderer. There are four size tiers; the lobby picks one from the player count, and larger maps have more Oil Derricks.
 
 - **Supported Map Styles:** `Temperate River Town` and `Moated Town Island` (procedural, any size and team count), and the hand-designed 256×256 maps `Alpine Village` (2 to 4 teams), `Urban Desert` (2 teams) and `Farmland` (2 teams) (plus biome metadata for `TemperateTown`, `DesertIndustrial`, `SnowyAlpine`, `UrbanRiver`).
+- **Biome Looks:** `web/src/renderer/biomes.ts` holds one palette per biome (light, ground textures, water, plants). `Alpine Village` is drawn in snow, with snow-laden pines, chalets and inns; all other maps are temperate. The look never affects gameplay.
 - **Vector Roads, Junctions & 3D Bridges:** Wide vector road ribbons (`Highway`, `UrbanStreet`, `DirtTrack`), mitered multi-road junctions, painted crosswalks, smooth Catmull-Rom river SDFs with natural banks and urban seawalls, and oriented 3D `StoneArch` / `ConcreteGirder` bridges with flat decks and smooth ramps aligned to exact screen angles (`0°`, `±45°`, `90°`).
 
 ### Terrain Types & Passability
@@ -333,5 +334,5 @@ ochre_alert/
 
 ### Future Exploration
 - **Transport Upgrade:** Optional WebTransport / WebRTC DataChannels for unreliable delta datagrams alongside reliable command streams.
-- **Map Ecosystem:** Additional handcrafted maps, full Desert/Snow biome visual passes, and an in-browser map editor.
+- **Map Ecosystem:** Additional handcrafted maps, a full Desert biome visual pass, and an in-browser map editor.
 - **Native / `wgpu` Renderer Option:** The zero-copy `SharedArrayBuffer` ABI v2 boundary remains intact if a pure Rust/`wgpu` renderer is ever desired.
