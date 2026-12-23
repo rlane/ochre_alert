@@ -848,7 +848,7 @@ export class LobbyModal {
         break;
       case 'benchmark':
         this.presetHintEl.textContent =
-          'Spectator performance showcase: 2,000 autonomous moving units colliding across a 256×256 battlefield at 60 FPS.';
+          'Spectator performance test: two armies of 1,000 units each fight a real battle on a 256×256 map.';
         break;
     }
   }
