@@ -23,6 +23,8 @@ impl World {
     pub fn refresh_spatial_and_fow(&mut self) {
         self.spatial
             .rebuild(&self.units, &self.buildings, &self.scrap);
+        // Scenarios edit the terrain before they call this.
+        self.fow.forget_still_vision();
         self.fow.update_with_smoke(
             &self.terrain,
             &self.units,

@@ -33,6 +33,22 @@ pub struct FowSystem {
     pub fow_h: usize,
     /// Per-team combined `FowState as u8` grid (`0=Unexplored`, `1=Shroud`, `2=Visible`).
     teams: Vec<Vec<u8>>,
+    /// Per-team vision of emitters that stand still. Only saves time; never affects results.
+    #[serde(skip)]
+    still: Vec<Vec<StillVision>>,
+    /// `TerrainGrid::obstacle_version` that `still` was computed for.
+    #[serde(skip)]
+    still_version: u32,
+}
+
+/// What the emitter at one position in its team's list sees, kept while the emitter stays put.
+#[derive(Debug, Clone, Default)]
+struct StillVision {
+    /// Position and vision radius, bit for bit.
+    key: [u32; 4],
+    is_air: bool,
+    /// Words of [`LiveVision::bits`] to set. Empty until the emitter has stayed put for an update.
+    words: Vec<(u32, u64)>,
 }
 
 impl FowSystem {
@@ -46,6 +62,8 @@ impl FowSystem {
             fow_w,
             fow_h,
             teams: vec![vec![FowState::Unexplored as u8; len]; tc],
+            still: Vec::new(),
+            still_version: 0,
         }
     }
 
@@ -131,22 +149,37 @@ impl FowSystem {
         let fow_w = self.fow_w;
         let fow_h = self.fow_h;
 
+        if self.still_version != terrain.obstacle_version {
+            self.still_version = terrain.obstacle_version;
+            self.forget_still_vision();
+        }
+        self.still.resize_with(self.teams.len(), Vec::new);
+
         #[cfg(feature = "parallel")]
         {
             self.teams
                 .par_iter_mut()
+                .zip(self.still.par_iter_mut())
                 .zip(emitters.par_iter())
-                .for_each(|(grid, team_emitters)| {
-                    stamp_team_vision(grid, fow_w, fow_h, terrain, team_emitters, smoke_slice);
+                .for_each(|((grid, still), team_emitters)| {
+                    let live = LiveVision::new(fow_w, fow_h);
+                    stamp_team_vision(grid, live, still, terrain, team_emitters, smoke_slice);
                 });
         }
 
         #[cfg(not(feature = "parallel"))]
         {
-            for (grid, team_emitters) in self.teams.iter_mut().zip(emitters.iter()) {
-                stamp_team_vision(grid, fow_w, fow_h, terrain, team_emitters, smoke_slice);
+            let teams = self.teams.iter_mut().zip(&mut self.still).zip(&emitters);
+            for ((grid, still), team_emitters) in teams {
+                let live = LiveVision::new(fow_w, fow_h);
+                stamp_team_vision(grid, live, still, terrain, team_emitters, smoke_slice);
             }
         }
+    }
+
+    /// Forgets vision kept from earlier updates. Needed after editing terrain cells or heights.
+    pub fn forget_still_vision(&mut self) {
+        self.still.clear();
     }
 
     /// Writes `team`'s FoW grid upsampled into the `width * height` tile array (`TerrainGrid.fow`).
@@ -176,7 +209,7 @@ impl FowSystem {
             let src_row = &src[fz * self.fow_w..(fz + 1) * self.fow_w];
             let dst = &mut out_fow[dst_row..dst_row + mw];
             for (tiles, &state) in dst.as_chunks_mut::<SCALE>().0.iter_mut().zip(src_row) {
-                tiles.fill(state);
+                *tiles = [state; SCALE];
             }
             // Tiles past the last whole FoW cell belong to that cell.
             let covered = (self.fow_w * SCALE).min(mw / SCALE * SCALE);
@@ -283,38 +316,105 @@ impl FowSystem {
     }
 }
 
-fn stamp_team_vision(
-    grid: &mut [u8],
+/// Cells that one team sees right now, one bit per FoW cell.
+struct LiveVision {
     fow_w: usize,
     fow_h: usize,
+    words_per_row: usize,
+    bits: Vec<u64>,
+}
+
+impl LiveVision {
+    fn new(fow_w: usize, fow_h: usize) -> Self {
+        let words_per_row = fow_w.div_ceil(64);
+        Self {
+            fow_w,
+            fow_h,
+            words_per_row,
+            bits: vec![0; words_per_row * fow_h],
+        }
+    }
+
+    /// Marks the cells `first..=last` of row `fz` for which `is_visible(fx)` is true.
+    /// Adds all of those cells to `record`, if given. Otherwise it does not ask about cells that
+    /// are marked already.
+    #[inline]
+    fn mark_where(
+        &mut self,
+        fz: usize,
+        first: usize,
+        last: usize,
+        is_visible: Option<impl Fn(usize) -> bool>,
+        mut record: Option<&mut Vec<(u32, u64)>>,
+    ) {
+        let row_start = fz * self.words_per_row;
+        let row = &mut self.bits[row_start..][..self.words_per_row];
+        for (w, word) in row
+            .iter_mut()
+            .enumerate()
+            .take(last / 64 + 1)
+            .skip(first / 64)
+        {
+            let mut mask = u64::MAX;
+            if w == first / 64 {
+                mask &= u64::MAX << (first % 64);
+            }
+            if w == last / 64 {
+                mask &= u64::MAX >> (63 - last % 64);
+            }
+            if let Some(is_visible) = &is_visible {
+                let mut unknown = if record.is_some() {
+                    mask
+                } else {
+                    mask & !*word
+                };
+                while unknown != 0 {
+                    let bit = unknown.trailing_zeros() as usize;
+                    unknown &= unknown - 1;
+                    if !is_visible(w * 64 + bit) {
+                        mask &= !(1 << bit);
+                    }
+                }
+            }
+            *word |= mask;
+            if let Some(record) = record.as_deref_mut() {
+                record.push(((row_start + w) as u32, mask));
+            }
+        }
+    }
+
+    /// Updates a grid of `FowState`: cells seen now are visible, those seen before are shroud.
+    fn write_states(&self, grid: &mut [u8]) {
+        let rows = self.bits.chunks_exact(self.words_per_row);
+        for (cells, words) in grid.chunks_exact_mut(self.fow_w).zip(rows) {
+            for (cells, &word) in cells.chunks_mut(64).zip(words) {
+                for (cells, byte) in cells.chunks_mut(8).zip(word.to_le_bytes()) {
+                    for (bit, cell) in cells.iter_mut().enumerate() {
+                        let live = (byte >> bit) & 1;
+                        *cell = (*cell)
+                            .min(FowState::Shroud as u8)
+                            .max(live * FowState::Visible as u8);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn stamp_team_vision(
+    grid: &mut [u8],
+    mut live: LiveVision,
+    still: &mut Vec<StillVision>,
     terrain: &TerrainGrid,
     emitters: &[VisionEmitter],
     active_smoke: &[(f32, f32, f32, f32)],
 ) {
-    // Downgrade previous live vision (`2`) to explored shroud (`1`); keep `0` unexplored.
-    for cell in grid.iter_mut() {
-        if *cell == FowState::Visible as u8 {
-            *cell = FowState::Shroud as u8;
-        }
-    }
-
-    let cell_scale = (1u32 << FOW_SHIFT) as f32;
-
-    // Zero-overhead fast path when no smoke clouds exist on the battlefield.
-    if active_smoke.is_empty() {
-        for e in emitters {
-            stamp_emitter_unblocked(grid, fow_w, fow_h, terrain, e, e.radius, cell_scale);
-        }
-        return;
-    }
-
-    let close_r = SMOKE_CLOSE_VISION_RADIUS;
-    let close_r_sq = close_r * close_r;
+    still.resize_with(emitters.len(), StillVision::default);
     let mut near_smoke = [(0.0_f32, 0.0_f32, 0.0_f32); MAX_SMOKE_CLOUDS];
 
-    for e in emitters {
+    for (e, still) in emitters.iter().zip(still) {
         let mut near_count = 0usize;
-        let mut obs_in_smoke = false;
+        let mut radius = e.radius;
 
         // Fast circle-circle overlap reject against active smoke clouds.
         for &(cx, cz, cr, cr_sq) in active_smoke {
@@ -327,101 +427,66 @@ fn stamp_team_vision(
             let d_sq = sdx * sdx + sdz * sdz;
             if d_sq <= sum_r * sum_r {
                 if d_sq <= cr_sq {
-                    obs_in_smoke = true;
+                    // Observer INSIDE smoke: effective vision strictly clamped to
+                    // SMOKE_CLOSE_VISION_RADIUS (3.5 tiles), which no smoke blocks.
+                    radius = e.radius.min(SMOKE_CLOSE_VISION_RADIUS);
+                    near_count = 0;
                     break;
                 }
                 near_smoke[near_count] = (cx, cz, cr_sq);
                 near_count += 1;
             }
         }
-
-        if obs_in_smoke {
-            // Observer INSIDE smoke: effective vision strictly clamped to SMOKE_CLOSE_VISION_RADIUS (3.5 tiles).
-            let eff_r = e.radius.min(close_r);
-            stamp_emitter_unblocked(grid, fow_w, fow_h, terrain, e, eff_r, cell_scale);
+        if near_count > 0 {
+            let near_smoke = &near_smoke[..near_count];
+            stamp_emitter(&mut live, terrain, e, radius, near_smoke, None);
             continue;
         }
 
-        if near_count == 0 {
-            // Observer's vision circle does not overlap any smoke cloud -> untouched fast path.
-            stamp_emitter_unblocked(grid, fow_w, fow_h, terrain, e, e.radius, cell_scale);
-            continue;
-        }
-
-        // Observer OUTSIDE all smoke clouds with >= 1 smoke cloud overlapping its vision circle:
-        // block any tile inside smoke (> 3.5 tiles away) or whose 2D sight-line segment intersects a smoke cloud.
-        let r_cells = (e.radius / cell_scale).ceil() as i32;
-        let r_sq = e.radius * e.radius;
-        let ecx = (e.x / cell_scale).floor() as i32;
-        let ecz = (e.z / cell_scale).floor() as i32;
-
-        let min_z = (ecz - r_cells).max(0);
-        let max_z = (ecz + r_cells).min(fow_h as i32 - 1);
-        let min_x = (ecx - r_cells).max(0);
-        let max_x = (ecx + r_cells).min(fow_w as i32 - 1);
-        let local_smoke = &near_smoke[..near_count];
-
-        for fz in min_z..=max_z {
-            let wz = (fz as f32 + 0.5) * cell_scale;
-            let dz = wz - e.z;
-            let dz_sq = dz * dz;
-            if dz_sq > r_sq {
-                continue;
-            }
-            let row = (fz as usize) * fow_w;
-
-            for fx in min_x..=max_x {
-                let idx = row + (fx as usize);
-                if grid[idx] == FowState::Visible as u8 {
-                    continue;
-                }
-                let wx = (fx as f32 + 0.5) * cell_scale;
-                let dx = wx - e.x;
-                let dist_sq = dx * dx + dz_sq;
-                if dist_sq > r_sq {
-                    continue;
-                }
-                if dist_sq > close_r_sq
-                    && is_sightline_blocked_by_smoke(e.x, e.z, dx, dz, dist_sq, local_smoke)
-                {
-                    continue;
-                }
-                // Elevation LOS check for ground units across cliffs
-                if !e.is_air
-                    && dist_sq > 16.0
-                    && is_blocked_by_cliff(terrain, e.x, e.z, e.y, wx, wz)
-                {
-                    continue;
-                }
-                grid[idx] = FowState::Visible as u8;
+        let key = [e.x, e.y, e.z, radius].map(f32::to_bits);
+        if (still.key, still.is_air) != (key, e.is_air) {
+            (still.key, still.is_air) = (key, e.is_air);
+            still.words.clear();
+            stamp_emitter(&mut live, terrain, e, radius, &[], None);
+        } else if still.words.is_empty() {
+            stamp_emitter(&mut live, terrain, e, radius, &[], Some(&mut still.words));
+        } else {
+            for &(i, word) in &still.words {
+                live.bits[i as usize] |= word;
             }
         }
     }
+    live.write_states(grid);
 }
 
-#[inline]
-fn stamp_emitter_unblocked(
-    grid: &mut [u8],
-    fow_w: usize,
-    fow_h: usize,
+/// Marks what `e` sees within `radius`. Smoke in `near_smoke` blocks any tile inside it
+/// (> 3.5 tiles away) or whose 2D sight-line segment intersects it. Adds all of the emitter's
+/// vision to `record`, if given.
+fn stamp_emitter(
+    live: &mut LiveVision,
     terrain: &TerrainGrid,
     e: &VisionEmitter,
     radius: f32,
-    cell_scale: f32,
+    near_smoke: &[(f32, f32, f32)],
+    mut record: Option<&mut Vec<(u32, u64)>>,
 ) {
+    let cell_scale = (1u32 << FOW_SHIFT) as f32;
+    let close_r_sq = SMOKE_CLOSE_VISION_RADIUS * SMOKE_CLOSE_VISION_RADIUS;
     let r_cells = (radius / cell_scale).ceil() as i32;
     let r_sq = radius * radius;
     let ecx = (e.x / cell_scale).floor() as i32;
     let ecz = (e.z / cell_scale).floor() as i32;
 
     let min_z = (ecz - r_cells).max(0);
-    let max_z = (ecz + r_cells).min(fow_h as i32 - 1);
+    let max_z = (ecz + r_cells).min(live.fow_h as i32 - 1);
     let min_x = (ecx - r_cells).max(0);
-    let max_x = (ecx + r_cells).min(fow_w as i32 - 1);
+    let max_x = (ecx + r_cells).min(live.fow_w as i32 - 1);
     if min_x > max_x {
         return;
     }
     let check_cliffs = !e.is_air && may_be_blocked_by_cliff(terrain, e.x, e.z, radius);
+    let check_cells = check_cliffs || !near_smoke.is_empty();
+    let offset_x = |fx: i32| (fx as f32 + 0.5) * cell_scale - e.x;
 
     for fz in min_z..=max_z {
         let wz = (fz as f32 + 0.5) * cell_scale;
@@ -430,40 +495,45 @@ fn stamp_emitter_unblocked(
         if dz_sq > r_sq {
             continue;
         }
-        let row = (fz as usize) * fow_w;
 
-        if !check_cliffs {
-            // Branch-free, so that the compiler can vectorize it.
-            let cells = &mut grid[row + min_x as usize..=row + max_x as usize];
-            for (fx, cell) in (min_x..).zip(cells) {
-                let dx = (fx as f32 + 0.5) * cell_scale - e.x;
-                let visible = dx * dx + dz_sq <= r_sq;
-                *cell = if visible {
-                    FowState::Visible as u8
-                } else {
-                    *cell
-                };
-            }
+        // The cells of a row within the circle are contiguous. Estimate the ends, one cell too
+        // far out to allow for rounding, then move them in to the first cells that are inside.
+        let inside = |fx: i32| {
+            let dx = offset_x(fx);
+            dx * dx + dz_sq <= r_sq
+        };
+        let half = (r_sq - dz_sq).sqrt();
+        let mut first = (((e.x - half) / cell_scale) as i32 - 1).max(min_x);
+        let mut last = (((e.x + half) / cell_scale) as i32 + 1).min(max_x);
+        while first <= last && !inside(first) {
+            first += 1;
+        }
+        while first <= last && !inside(last) {
+            last -= 1;
+        }
+        if first > last {
             continue;
         }
 
-        for fx in min_x..=max_x {
-            let idx = row + (fx as usize);
-            if grid[idx] == FowState::Visible as u8 {
-                continue;
-            }
+        let is_visible = check_cells.then_some(|fx: usize| {
             let wx = (fx as f32 + 0.5) * cell_scale;
             let dx = wx - e.x;
             let dist_sq = dx * dx + dz_sq;
-            if dist_sq > r_sq {
-                continue;
+            if dist_sq > close_r_sq
+                && is_sightline_blocked_by_smoke(e.x, e.z, dx, dz, dist_sq, near_smoke)
+            {
+                return false;
             }
             // Elevation LOS check for ground units across cliffs
-            if dist_sq > 16.0 && is_blocked_by_cliff(terrain, e.x, e.z, e.y, wx, wz) {
-                continue;
-            }
-            grid[idx] = FowState::Visible as u8;
-        }
+            !(check_cliffs && dist_sq > 16.0 && is_blocked_by_cliff(terrain, e.x, e.z, e.y, wx, wz))
+        });
+        live.mark_where(
+            fz as usize,
+            first as usize,
+            last as usize,
+            is_visible,
+            record.as_deref_mut(),
+        );
     }
 }
 

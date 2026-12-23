@@ -734,43 +734,52 @@ fn compute_flow_field(
     // along the bank onto the bridge instead of falling back to straight-line steering into water!
     let mut dir_x = vec![0i8; total];
     let mut dir_z = vec![0i8; total];
-    let dir_vectors = DIRS.map(|(ox, oz)| quantized_direction(ox, oz));
+    const DIRECTION_BITS: u32 = 4;
+    // Above any real distance, and still positive as an `i32` once shifted.
+    const UNREACHABLE: u32 = (i32::MAX >> DIRECTION_BITS) as u32;
+    // Vector 0 is for a cell that no neighbor improves on.
+    let mut vectors = [(0i8, 0i8); 16];
+    for (vector, (ox, oz)) in vectors[1..].iter_mut().zip(DIRS) {
+        *vector = quantized_direction(ox, oz);
+    }
+    let mut best_keys = vec![0i32; nav_w];
 
     for nz in 0..nav_h {
         let row = (nz + PAD) * stride + PAD;
-        // The rows from 2 above to 2 below, which hold every neighbor.
-        let near = &dist[row - 2 * stride - PAD..row + 3 * stride - PAD];
-        for nx in 0..nav_w {
-            let center = 2 * stride + PAD + nx;
-            let cur_d = near[center];
-            if cur_d == 0 {
-                continue;
+        // Find the lowest `(dist, direction)` pair, packed into one integer. Going over the whole
+        // row for one direction at a time lets the compiler vectorize it.
+        let key = |d: u32, direction: usize| {
+            (d.min(UNREACHABLE) << DIRECTION_BITS | direction as u32) as i32
+        };
+        for (best, &d) in best_keys.iter_mut().zip(&dist[row..row + nav_w]) {
+            *best = key(d, 0);
+        }
+        for (i, &offset) in offsets.iter().enumerate() {
+            let start = row.wrapping_add_signed(offset);
+            for (best, &d) in best_keys.iter_mut().zip(&dist[start..start + nav_w]) {
+                *best = (*best).min(key(d, i + 1));
             }
-            let mut best_d = cur_d;
-            let mut best = (0, 0);
-            for (&offset, &vector) in offsets.iter().zip(&dir_vectors) {
-                let d = near[center.wrapping_add_signed(offset)];
-                if d < best_d {
-                    best_d = d;
-                    best = vector;
-                }
-            }
+        }
+
+        let out = nz * nav_w..(nz + 1) * nav_w;
+        let out = dir_x[out.clone()].iter_mut().zip(&mut dir_z[out]);
+        for (nx, (&best, (dir_x, dir_z))) in best_keys.iter().zip(out).enumerate() {
+            let mut vector = vectors[best as usize % vectors.len()];
 
             // If still unreachable (e.g. 2 cells deep on a diagonal shore), search radius 2
-            if best_d == u32::MAX {
+            if best as u32 >> DIRECTION_BITS == UNREACHABLE {
+                let mut best_d = u32::MAX;
                 for oz in -2..=2_isize {
                     for ox in -2..=2_isize {
-                        let d = near[center.wrapping_add_signed(oz * stride as isize + ox)];
+                        let d = dist[(row + nx).wrapping_add_signed(oz * stride as isize + ox)];
                         if d < best_d {
                             best_d = d;
-                            best = quantized_direction(ox, oz);
+                            vector = quantized_direction(ox, oz);
                         }
                     }
                 }
             }
-
-            let idx = nz * nav_w + nx;
-            (dir_x[idx], dir_z[idx]) = best;
+            (*dir_x, *dir_z) = vector;
         }
     }
 
