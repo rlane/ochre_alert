@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import type { ColoredPart } from '../geometries';
 
 export type Vec3 = readonly [number, number, number];
+/** `[across, up]` points. */
+type Line = readonly (readonly [number, number])[];
 /** One wall of a body, or several: `x` is both ends along x, `z` both along z. */
 export type Sides = '+x' | '-x' | '+z' | '-z' | 'x' | 'z' | 'all';
 
@@ -21,6 +23,8 @@ const SIDES: Record<Sides, readonly Side[]> = {
 export const GLASS = 0x334152;
 export const LAMPLIGHT = 0xffcf7a;
 const LAMPLIGHT_GLOW = 2.2;
+/** Distance between surfaces one in front of the other; less than 0.01 flickers. */
+const LAYER = 0.014;
 
 /** An upright box that other things are attached to. `y` is its underside. */
 export interface Body {
@@ -48,6 +52,8 @@ export interface GridOptions extends PaneOptions {
   /** Distance between columns; by default they fill the wall evenly. */
   dx?: number;
   x?: number;
+  /** Leaves out windows, by column and row. */
+  skip?: (column: number, row: number) => boolean;
   /** Lights this many windows out of four, and leaves the others dark. */
   litOfFour?: number;
   sill?: number;
@@ -100,6 +106,39 @@ export class Kit {
     this.parts.push({ geo, color, glow });
   }
 
+  /**
+   * Moves windows, doors, and signs out from the wall until nothing else lies in the same plane.
+   * Call it when everything is drawn.
+   */
+  public separate(): void {
+    const boxes = this.parts.map(({ geo }) => new THREE.Box3().setFromBufferAttribute(geo.attributes.position as THREE.BufferAttribute));
+    this.parts.forEach(({ geo }, i) => {
+      if (!isFlat(geo)) return;
+      const box = boxes[i];
+      const size = box.getSize(new THREE.Vector3());
+      const axis = size.x < 1e-4 ? 'x' : size.z < 1e-4 ? 'z' : null;
+      if (!axis) return;
+      const other = axis === 'x' ? 'z' : 'x';
+      const sign = Math.sign(new THREE.Vector3().fromBufferAttribute(geo.attributes.normal, 0)[axis]);
+      const near = boxes
+        .filter((b, k) => {
+          if (k === i || (k > i && isFlat(this.parts[k].geo))) return false;
+          const overlaps = (a: 'x' | 'y' | 'z') => Math.min(b.max[a], box.max[a]) - Math.max(b.min[a], box.min[a]) > 0.004;
+          return overlaps(other) && overlaps('y');
+        })
+        .map((b) => (sign > 0 ? b.max[axis] : -b.min[axis]))
+        .sort((a, b) => a - b);
+      const from = box.min[axis] * sign;
+      let plane = from;
+      for (const face of near) if (Math.abs(face - plane) < LAYER - 1e-4) plane = face + LAYER;
+      if (plane === from) return;
+      const move = new THREE.Vector3();
+      move[axis] = (plane - from) * sign;
+      geo.translate(move.x, 0, move.z);
+      box.translate(move);
+    });
+  }
+
   // --- Solids. `at` is the middle of the underside. ---
 
   public box(color: number, w: number, h: number, d: number, at: Vec3 = [0, 0, 0], rot?: Vec3): Body {
@@ -127,16 +166,31 @@ export class Kit {
     this.add(geo, color, middle);
   }
 
-  /** Half a sphere, stretched to height `h`. */
-  public dome(color: number, r: number, h: number, at: Vec3, sides = 12): void {
-    const geo = new THREE.SphereGeometry(r, sides, 5, 0, Math.PI * 2, 0, Math.PI * 0.5);
-    geo.scale(1, h / r, 1);
-    this.add(geo, color, at);
+  /** Heap of snow, or a patch of it on a roof that slopes by `tilt` towards +z. */
+  public snow(r: number, h: number, at: Vec3, tilt = 0): void {
+    const [x, y, z] = at;
+    this.add(new THREE.CylinderGeometry(r * 0.7, r, h, 7), 0xf7fbff, [x, y, z], [tilt, 0, 0]);
   }
 
-  /** Body of revolution through `[radius, height]` points, such as an onion dome. */
+  /** Half a sphere, stretched to height `h`. */
+  public dome(color: number, r: number, h: number, at: Vec3, sides = 12): void {
+    const arc = Array.from({ length: 6 }, (_, i) => {
+      const a = (i / 5) * Math.PI * 0.5;
+      return [Math.cos(a) * r, Math.sin(a) * h] as const;
+    });
+    arc[5] = [0, h];
+    this.lathe(color, arc, at, sides);
+  }
+
+  /**
+   * Body of revolution through `[radius, height]` points, such as an onion dome.
+   * Closed at both ends, because shadows are drawn from the far sides of solids.
+   */
   public lathe(color: number, points: readonly (readonly [number, number])[], at: Vec3, sides = 10): void {
     const outline = points.map(([r, y]) => new THREE.Vector2(r, y));
+    const [first, last] = [outline[0], outline[outline.length - 1]];
+    if (first.x > 0) outline.unshift(new THREE.Vector2(0, first.y));
+    if (last.x > 0) outline.push(new THREE.Vector2(0, last.y));
     this.add(new THREE.LatheGeometry(outline, sides), color, at);
   }
 
@@ -182,16 +236,36 @@ export class Kit {
   }
 
   /** Roof covering of even thickness along a line of `[across, up]` points. */
-  public shell(color: number, line: readonly (readonly [number, number])[], thick: number, length: number, at: Vec3, axis: 'x' | 'z' = 'x'): void {
-    for (let i = 0; i + 1 < line.length; i++) {
-      const [[a, y], [b, v]] = [line[i], line[i + 1]];
-      this.extrude(color, [[a, y], [b, v], [b, v + thick], [a, y + thick]], length, at, axis);
+  public shell(color: number, line: Line, thick: number, length: number, at: Vec3, axis: 'x' | 'z' = 'x'): void {
+    this.layer(color, line, line.map(([a, y]) => [a, y + thick] as const), length, at, axis);
+  }
+
+  /** One solid between two lines with the same number of points. Separate slabs would show their ends along the ridge. */
+  private layer(color: number, inner: Line, outer: Line, length: number, at: Vec3, axis: 'x' | 'z'): void {
+    const isLeftToRight = inner[inner.length - 1][0] > inner[0][0];
+    const [low, high] = isLeftToRight ? [inner, outer] : [[...inner].reverse(), [...outer].reverse()];
+    const point = ([a, y]: readonly [number, number], end: 1 | -1) => [a, y, end * length * 0.5];
+    const tris: number[][] = [];
+    const quad = (a: number[], b: number[], c: number[], d: number[]) => tris.push(a, b, c, a, c, d);
+    const last = low.length - 1;
+    for (let i = 0; i < last; i++) {
+      const j = i + 1;
+      quad(point(low[i], 1), point(low[j], 1), point(high[j], 1), point(high[i], 1));
+      quad(point(low[j], -1), point(low[i], -1), point(high[i], -1), point(high[j], -1));
+      quad(point(high[i], 1), point(high[j], 1), point(high[j], -1), point(high[i], -1));
+      quad(point(low[i], -1), point(low[j], -1), point(low[j], 1), point(low[i], 1));
     }
+    quad(point(low[0], -1), point(low[0], 1), point(high[0], 1), point(high[0], -1));
+    quad(point(low[last], 1), point(low[last], -1), point(high[last], -1), point(high[last], 1));
+    this.add(triangles(tris), color, at, axis === 'x' ? [0, Math.PI * 0.5, 0] : undefined);
   }
 
   // --- Roofs. `at` is the middle of the wall top. ---
 
-  /** Pitched roof with solid gable ends over a room `length` along the ridge and `span` across. */
+  /**
+   * Pitched roof with solid gable ends over a room `length` along the ridge and `span` across. The
+   * camera sees the far slope edge-on, as a dotted line, if `rise` is 1 to 1.16 times half of `span`.
+   */
   public gable(length: number, span: number, rise: number, at: Vec3, options: GableOptions): void {
     const { wall, roof, axis = 'x', eave = 0.18, over = 0.16, thick = 0.13 } = options;
     const half = span * 0.5;
@@ -224,14 +298,15 @@ export class Kit {
     this.taper(color, [bw, bd], [Math.max(0.02, bw - bd), Math.max(0.02, bd - bw)], rise, [x, y + 0.08, z]);
   }
 
+  /** Half-round covering of even thickness outside an arc. */
+  public arc(color: number, span: number, rise: number, thick: number, length: number, at: Vec3, axis: 'x' | 'z' = 'x', steps = 8): void {
+    this.layer(color, arcPoints(span, rise, steps), arcPoints(span + thick * 2, rise + thick, steps), length, at, axis);
+  }
+
   /** Half-round vault with a solid front and back. */
   public vault(length: number, span: number, rise: number, at: Vec3, wall: number, roof: number, axis: 'x' | 'z' = 'x', steps = 8): void {
-    const arc = Array.from({ length: steps + 1 }, (_, i) => {
-      const a = Math.PI * (1 - i / steps);
-      return [Math.cos(a) * span * 0.5, Math.sin(a) * rise] as const;
-    });
-    this.extrude(wall, arc, length, at, axis);
-    this.shell(roof, arc, 0.08, length + 0.12, at, axis);
+    this.extrude(wall, arcPoints(span, rise, steps), length, at, axis);
+    this.arc(roof, span, rise, 0.06, length + 0.12, at, axis, steps);
   }
 
   /** Flat roof behind a low wall on top of a body. */
@@ -256,8 +331,7 @@ export class Kit {
   public pane(w: number, h: number, x: number, y: number, options: PaneOptions = {}): void {
     const { color = GLASS, frame, lit = false, arched = false } = options;
     const draw = (pw: number, ph: number, z: number, c: number, glow: number) => {
-      this.add(new THREE.PlaneGeometry(pw, ph), c, [x, y, z], undefined, glow);
-      if (arched) this.add(new THREE.CircleGeometry(pw * 0.5, 6, 0, Math.PI), c, [x, y + ph * 0.5, z], undefined, glow);
+      this.add(arched ? archPane(pw, ph) : new THREE.PlaneGeometry(pw, ph), c, [x, y, z], undefined, glow);
     };
     if (frame !== undefined) draw(w + 0.1, h + 0.1, 0.018, frame, 1);
     draw(w, h, 0.034, lit ? LAMPLIGHT : color, lit ? LAMPLIGHT_GLOW : 1);
@@ -268,6 +342,7 @@ export class Kit {
     const { y, dy = 0.8, dx = width / cols, x = 0, litOfFour, sill } = options;
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
+        if (options.skip?.(c, r)) continue;
         const lit = litOfFour === undefined ? options.lit : (c * 7 + r * 5 + c * r) % 4 < litOfFour;
         const px = x + (c - (cols - 1) * 0.5) * dx;
         this.pane(w, h, px, y + r * dy, { ...options, lit });
@@ -285,11 +360,15 @@ export class Kit {
     this.extrude(color, [[0, y], [depth, y - drop], [depth, y - drop + 0.06], [0, y + 0.06]].map(([a, b]) => [-a, b] as const), w, [x, 0, 0], 'x');
   }
 
-  /** Slab with a railing on its three open sides; `y` is the slab. */
-  public balcony(slab: number, rail: number, w: number, depth: number, x: number, y: number, h = 0.3): void {
+  /**
+   * Slab with a railing on its three open sides; `y` is the slab. At a `joined` end (-1 is left) it
+   * runs on around an inner corner into another balcony.
+   */
+  public balcony(slab: number, rail: number, w: number, depth: number, x: number, y: number, h = 0.3, joined: readonly number[] = []): void {
     this.box(slab, w, 0.07, depth, [x, y, depth * 0.5]);
-    this.box(rail, w, h, 0.05, [x, y + 0.07, depth - 0.025]);
-    for (const s of [-1, 1]) this.box(rail, 0.05, h, depth - 0.05, [x + s * (w * 0.5 - 0.025), y + 0.07, depth * 0.5 - 0.025]);
+    const [left, right] = [-1, 1].map((s) => (joined.includes(s) ? depth - 0.05 : 0));
+    this.box(rail, w - left - right, h, 0.05, [x + (left - right) * 0.5, y + 0.07, depth - 0.025]);
+    for (const s of [-1, 1]) if (!joined.includes(s)) this.box(rail, 0.05, h, depth - 0.05, [x + s * (w * 0.5 - 0.025), y + 0.07, depth * 0.5 - 0.025]);
   }
 
   /** Row of round arches in front of a wall, with `n` openings of dark shade between piers. */
@@ -313,12 +392,13 @@ export class Kit {
   }
 
   public aircon(at: Vec3, w = 0.55): void {
-    this.box(0x8d979f, w, 0.3, w * 0.85, at);
+    // Reaches below `at`, so that it stands on whatever roof covering is there
+    this.box(0x8d979f, w, 0.4, w * 0.85, [at[0], at[1] - 0.1, at[2]]);
     this.drum(0x4b545c, w * 0.3, 0.04, [at[0], at[1] + 0.3, at[2]], 8);
   }
 
   public waterTank(color: number, at: Vec3, r = 0.24): void {
-    this.drum(color, r, r * 1.7, [at[0], at[1] + 0.08, at[2]], 8);
+    this.drum(color, r, r * 1.7 + 0.14, [at[0], at[1] - 0.06, at[2]], 8);
     this.drum(color, r, r * 0.35, [at[0], at[1] + 0.08 + r * 1.7, at[2]], 8, r * 0.3);
   }
 
@@ -330,7 +410,7 @@ export class Kit {
   /** `at` is on the ground; the car points along x, or z when turned. */
   public car(color: number, at: Vec3, turns = 0): void {
     this.within(at, turns, () => {
-      this.box(0x20242a, 1.16, 0.14, 0.58, [0, 0.03, 0]);
+      this.box(0x20242a, 1.16, 0.17, 0.52);
       this.box(color, 1.24, 0.2, 0.56, [0, 0.14, 0]);
       this.taper(0x2c3947, [0.78, 0.52], [0.52, 0.44], 0.18, [-0.06, 0.34, 0]);
       this.box(color, 0.5, 0.03, 0.44, [-0.06, 0.52, 0]);
@@ -360,6 +440,29 @@ export class Kit {
     this.box(color, 0.07, h, 0.07, at);
     this.box(color, 0.07, 0.07, h * 0.55, [at[0], at[1] + h * 0.6, at[2]]);
   }
+}
+
+function arcPoints(span: number, rise: number, steps: number): [number, number][] {
+  return Array.from({ length: steps + 1 }, (_, i) => {
+    const a = Math.PI * (1 - i / steps);
+    return [Math.cos(a) * span * 0.5, Math.sin(a) * rise];
+  });
+}
+
+function isFlat(geo: THREE.BufferGeometry): boolean {
+  return geo.type === 'PlaneGeometry';
+}
+
+/** Upright rectangle with half a disc on top. */
+function archPane(w: number, h: number): THREE.BufferGeometry {
+  const ring = [[-w / 2, -h / 2], [w / 2, -h / 2]];
+  for (let i = 0; i <= 6; i++) {
+    const a = (i / 6) * Math.PI;
+    ring.push([Math.cos(a) * w * 0.5, h / 2 + Math.sin(a) * w * 0.5]);
+  }
+  const geo = triangles(ring.slice(1, -1).flatMap(([x, y], i) => [[...ring[0], 0], [x, y, 0], [...ring[i + 2], 0]]));
+  geo.computeVertexNormals();
+  return Object.assign(geo, { type: 'PlaneGeometry' });
 }
 
 function triangles(points: number[][]): THREE.BufferGeometry {

@@ -35,7 +35,8 @@ export class Lighting {
     sun.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
     sun.shadow.camera.near = 10;
     sun.shadow.camera.far = 480;
-    sun.shadow.bias = -0.0005;
+    // Times the 470 tiles between near and far, this is how far shadows start behind what casts them
+    sun.shadow.bias = -0.00004;
     sun.shadow.normalBias = 0.045;
     fill.position.set(110, 82, 105);
     this.lights = [sky, sun, sun.target, fill];

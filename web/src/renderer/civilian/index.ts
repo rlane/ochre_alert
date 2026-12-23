@@ -19,10 +19,16 @@ export const DESIGNS: Record<CivilianBiome, readonly BuildingDesign[]> = {
 /** Snow settles on roofs and balconies above this height, but not on the ground around the walls. */
 const SNOW_LINE: Record<SizeClass, number> = { small: 1, large: 1, block: 1, tower: 1.5 };
 
-export function buildDesign(design: BuildingDesign, palette: BiomePalette): THREE.BufferGeometry {
+/** The parts of a design, before they are merged into one geometry. */
+export function drawDesign(design: BuildingDesign): Kit {
   const kit = new Kit();
   design.draw(kit);
-  const geometry = mergeColoredParts(kit.parts);
+  kit.separate();
+  return kit;
+}
+
+export function buildDesign(design: BuildingDesign, palette: BiomePalette): THREE.BufferGeometry {
+  const geometry = mergeColoredParts(drawDesign(design).parts);
   if (palette.snowCover !== null) coverUpperFaces(geometry, palette.snowCover, SNOW_LINE[design.size]);
   return geometry;
 }

@@ -33,7 +33,7 @@ function shuttered(k: Kit, x: number, y: number, color: number, w = 0.26, h = 0.
 
 function flowerBalcony(k: Kit, w: number, y: number, x = 0, depth = 0.32): void {
   k.balcony(BEAM, DARK_TIMBER, w, depth, x, y, 0.26);
-  k.box(RED, w * 0.86, 0.1, 0.1, [x, y + 0.31, depth]);
+  k.box(RED, w * 0.86, 0.1, 0.14, [x, y + 0.31, depth]);
 }
 
 /** Bulbous copper roof of a Baroque church tower. */
@@ -149,6 +149,11 @@ const SMALL: BuildingDesign[] = [
         }));
       }
       k.drum(0x3a3f46, 0.09, 1.1, [-0.7, 1.9, 0.45], 6);
+      for (const s of [-1, 1]) {
+        for (const [x, f, r] of [[-1.05, 0.3, 0.2], [-0.35, 0.52, 0.26], [0.4, 0.26, 0.17], [0.3, 0.74, 0.2], [-0.95, 0.8, 0.16], [-0.5, 0.12, 0.15]]) {
+          k.snow(r, 0.1, [x * s - 0.3 * (1 - s), 0.33 + 2.65 * f, s * 1.28 * (1 - f)], s * 1.12);
+        }
+      }
     },
   },
   {
@@ -174,8 +179,7 @@ const SMALL: BuildingDesign[] = [
         k.pane(0.62, 0.72, 0, 0.5, { color: 0x2e1d14, frame: TIMBER });
         k.pane(0.6, 0.38, 0, 1.36, { color: 0xe0b85a, frame: TIMBER });
       });
-      k.box(TIMBER, 0.09, 0.06, 0.4, [1.12, 0.62, 0]);
-      for (let i = 0; i < 3; i++) k.box(TIMBER, 0.18, 0.06, 0.5, [1.1 + i * 0.07, 0.52 - i * 0.14, 0]);
+      for (let i = 0; i < 3; i++) k.box(TIMBER, 0.14, 0.44 - i * 0.14, 0.5, [1.02 + i * 0.13, 0.14, 0]);
       k.box(0xe0b85a, 0.34, 0.28, 0.34, [1, 0.14, 0.95], [0, 0.4, 0]);
     },
   },
@@ -188,7 +192,7 @@ const SMALL: BuildingDesign[] = [
     draw(k) {
       apron(k, 4, 3);
       const body = k.box(WHITE, 2, 1.2, 1.7, [-0.75, 0.14, -0.4]);
-      k.gable(2, 1.7, 0.95, [-0.75, 1.34, -0.4], { wall: TIMBER, roof: BEAM, eave: 0.2, over: 0.2 });
+      k.gable(2, 1.7, 0.84, [-0.75, 1.34, -0.4], { wall: TIMBER, roof: BEAM, eave: 0.2, over: 0.2 });
       const wing = k.box(TIMBER, 1.3, 1.1, 2.2, [0.8, 0.14, 0]);
       k.gable(2.2, 1.3, 0.82, [0.8, 1.24, 0], { wall: DARK_TIMBER, roof: BEAM, axis: 'z', eave: 0.2, over: 0.2 });
       k.on(body, '-x', () => { shuttered(k, -0.4, 0.62, RED); shuttered(k, 0.4, 0.62, RED); });
@@ -248,8 +252,10 @@ const SMALL: BuildingDesign[] = [
       k.on(body, '-x', (w) => k.windows(w, 2, 1, 0.4, 0.4, { y: 0.55, ...LIT }));
       k.on(body, '-z', (w) => k.windows(w, 3, 1, 0.4, 0.3, { y: 0.6, ...LIT }));
       for (const s of [-1, 1]) {
-        k.box(0xf2c230, 0.16, 2, 0.07, [-0.35 , 1.7, 0.2 + s * 0.05], [0, 0, s * 0.62]);
-        k.box(0xe04a35, 0.17, 0.3, 0.08, [-0.35 - s * 0.32, 2.98, 0.2 + s * 0.05], [0, 0, s * 0.62]);
+        k.box(0xf2c230, 0.16, 2, 0.07, [-0.35, 1.45, 0.2 + s * 0.05], [0, 0, s * 0.62]);
+        k.box(0xe04a35, 0.18, 0.3, 0.1, [-0.35 - s * 0.46, 2.94, 0.2 + s * 0.05], [0, 0, s * 0.62]);
+        k.snow(0.3, 0.2, [-0.35 + s * 0.58, 1.7, 0.2 + s * 0.05]);
+        k.snow(0.18, 0.2, [-0.35 + s * 0.8, 1.68, 0.28], 0.1);
       }
       k.box(BEAM, 1.6, 0.06, 0.06, [0.7, 0.62, 1.2]);
       for (const x of [0, 0.7, 1.4]) k.box(BEAM, 0.06, 0.5, 0.06, [x, 0.14, 1.2]);
@@ -306,7 +312,7 @@ const LARGE: BuildingDesign[] = [
       });
       k.on(barn, '-z', (w) => k.windows(w, 5, 1, 0.4, 0.34, { y: 0.95, color: 0x3a2417, frame: TIMBER }));
       k.on(barn, '-x', () => k.pane(0.9, 0.9, 0, 0.55, { color: 0x3a2417, frame: TIMBER }));
-      k.gable(6.3, 2.1, 1.15, [-0.05, 1.54, -0.1], { wall: TIMBER, roof: BEAM, eave: 0.22, over: 0.14, thick: 0.16 });
+      k.gable(6.3, 2.1, 1.04, [-0.05, 1.54, -0.1], { wall: TIMBER, roof: BEAM, eave: 0.22, over: 0.14, thick: 0.16 });
       k.within([3.1, 1.54, -0.1], 1, () => k.pane(0.4, 0.34, 0, 0.4, LIT));
       k.extrude(RUBBLE, [[0, 0], [0.45, 0], [0.45, 0.42]], 1.1, [-1.1, 0.14, 1.4]);
       k.chimney(WHITE, 0.7, [1.6, 2.2, 0.25], 0.34);
@@ -357,7 +363,7 @@ const LARGE: BuildingDesign[] = [
       for (const y of [0, 0.62, 1.22]) k.band(body, BEAM, y, 0.09, 0.03);
       k.on(body, 'all', (w) => {
         const n = w > 3.2 ? 5 : 4;
-        for (let i = 0; i <= n; i++) k.box(BEAM, 0.08, 1.3, 0.05, [(i / n - 0.5) * (w - 0.08), 0, 0.01]);
+        for (let i = 0; i <= n; i++) k.box(BEAM, 0.08, 1.3, 0.05, [(i / n - 0.5) * (w - 0.04), 0, 0.01]);
         for (const s of [-1, 1]) k.box(BEAM, 0.07, 0.7, 0.05, [s * (w * 0.5 - w / n / 2), 0.62, 0.01], [0, 0, s * 0.7]);
         k.windows(w, n, 2, 0.32, 0.32, { y: 0.35, dy: 0.62, lit: true, dx: w / n });
       });
@@ -390,7 +396,9 @@ const LARGE: BuildingDesign[] = [
       k.band(body, WHITE, 0.92, 0.08);
       k.band(body, WHITE, 1.8, 0.12, 0.08);
       for (const x of [-1, 1]) for (const z of [-1, 1]) for (let i = 0; i < 4; i++) k.box(WHITE, i % 2 ? 0.3 : 0.4, 0.2, i % 2 ? 0.4 : 0.3, [-0.1 + x * 1.83, 0.24 + i * 0.44, -0.1 + z * 1.28]);
-      k.on(body, 'all', (w) => k.windows(w - 0.5, w > 3 ? 5 : 3, 2, 0.32, 0.48, { y: 0.5, dy: 0.86, lit: true, frame: WHITE, litOfFour: 3 }));
+      for (const side of ['+z', '-z', 'x'] as const) {
+        k.on(body, side, (w) => k.windows(w - 0.5, w > 3 ? 5 : 3, 2, 0.32, 0.48, { y: 0.5, dy: 0.86, frame: WHITE, litOfFour: 3, skip: (c, r) => side === '+z' && c === 2 && r === 0 }));
+      }
       k.hip(0x73839a, 3.9, 2.8, 1.35, [-0.1, 2.04, -0.1], 0.16);
       for (const z of [-1, 1]) {
         for (const x of [-0.9, 0.7]) {
@@ -493,7 +501,7 @@ const LARGE: BuildingDesign[] = [
       const hall = k.box(TIMBER, 2.4, 1.3, 2.9, [-1.55, 1.24, 0]);
       k.on(hall, 'z', (w) => k.windows(w, 3, 1, 0.56, 0.6, { y: 0.7, ...LIT }));
       k.on(hall, '+x', () => k.pane(2.4, 1.1, 0, 0.6, { color: 0x2b2f36, frame: GOLD }));
-      for (const z of [-1.35, 1.35]) k.box(0x7e868c, 1.3, 1.5, 0.2, [0.25, 1.24, z]);
+      for (const z of [-1.37, 1.37]) k.box(0x7e868c, 1.3, 1.5, 0.2, [0.25, 1.24, z]);
       k.shell(0xd6392a, [[-1.75, 0.1], [1.75, 0.6]], 0.2, 4, [-0.85, 2.5, 0]);
       k.drum(0x3a424d, 0.75, 0.14, [-0.1, 2.12, 0], 12);
       k.drum(GOLD, 0.24, 0.22, [-0.1, 2.08, 0], 8);
@@ -545,15 +553,15 @@ const BLOCK: BuildingDesign[] = [
       k.gable(5.3, 1.55, 1, [0, 2.04, -1.9], { wall: TIMBER, roof: 0xb5523c, eave: 0.14, over: 0.12 });
       k.on(house, 'all', (w) => { const n = w > 3 ? 6 : 2; for (let i = 0; i < n; i++) for (const y of [0.5, 1.35]) shuttered(k, (i - (n - 1) / 2) * (w / n), y, GREEN); });
       for (const s of [-1, 1]) {
-        const wing = k.box(s > 0 ? DARK_TIMBER : TIMBER, 1.4, 1.3, 2.5, [s * 1.95, 0.14, 0.12]);
+        const wing = k.box(s > 0 ? DARK_TIMBER : TIMBER, 1.4, 1.3, 2.5, [s * 1.93, 0.14, 0.12]);
         k.band(wing, RUBBLE, 0, 0.4, 0.03);
-        k.gable(2.5, 1.4, 0.85, [s * 1.95, 1.44, 0.12], { wall: TIMBER, roof: BEAM, axis: 'z', eave: 0.14, over: 0 });
+        k.gable(2.5, 1.4, 0.85, [s * 1.93, 1.44, 0.12], { wall: TIMBER, roof: BEAM, axis: 'z', eave: 0.14, over: 0 });
         k.on(wing, 'x', (w) => k.windows(w, 3, 1, 0.42, 0.44, { y: 0.8, ...LIT, litOfFour: 2, color: 0x3a2417 }));
       }
       const front = k.box(WHITE, 5.3, 1.3, 1.35, [0, 0.14, 1.95]);
       k.gable(5.3, 1.35, 0.85, [0, 1.44, 1.95], { wall: TIMBER, roof: BEAM, eave: 0.14, over: 0.12 });
       const gate = k.box(WHITE, 1.5, 1.9, 1.5, [0, 0.14, 1.95]);
-      k.gable(1.5, 1.5, 0.8, [0, 2.04, 1.95], { wall: WHITE, roof: 0xb5523c, axis: 'z', eave: 0.12, over: 0.12 });
+      k.gable(1.5, 1.5, 0.74, [0, 2.04, 1.95], { wall: WHITE, roof: 0xb5523c, axis: 'z', eave: 0.12, over: 0.12 });
       k.on(gate, 'z', () => {
         k.door(0.8, 0.8, 0, 0x3a2417, 0xf7c363, true);
         k.pane(0.4, 0.3, 0, 1.62, LIT);
@@ -562,6 +570,7 @@ const BLOCK: BuildingDesign[] = [
       k.on(front, 'x', () => k.pane(0.4, 0.4, 0, 0.7, LIT));
       k.drum(RUBBLE, 0.36, 0.3, [0.4, 0.14, 0], 8);
       k.box(0xe0b85a, 0.9, 0.5, 0.6, [-0.5, 0.3, 0.4]);
+      for (const x of [-0.75, -0.25]) for (const z of [0.09, 0.71]) k.pipe(BEAM, 0.17, 0.08, [x, 0.3, z], 'z', 8);
       for (const x of [-1.4, 1.2]) k.chimney(WHITE, 0.8, [x, 2.6, -1.7], 0.36);
     },
   },
@@ -589,7 +598,7 @@ const BLOCK: BuildingDesign[] = [
         for (let i = 1; i < 4; i++) k.balcony(WHITE, 0x3a424d, 1.5, 0.34, 0, i * 0.76 - 0.08, 0.26);
       });
       k.on(cross, 'z', () => {
-        k.windows(2, 3, 3, 0.36, 0.44, { ...look, y: 1.16 });
+        k.windows(2, 3, 3, 0.36, 0.44, { ...look, y: 1.16, skip: (c, r) => c === 1 && r === 0 });
         k.door(0.6, 0.62, 0, DOOR, WHITE, true);
         k.pane(0.4, 0.4, 0, 3.4, { lit: true, frame: WHITE, arched: true });
       });
@@ -647,11 +656,11 @@ const BLOCK: BuildingDesign[] = [
         const body = k.box(0xe2dbcb, 3, h, 3, [x, 0.14, -0.35]);
         const line = [[-1.5, 0], [1.5, 0], [dir > 0 ? -1.5 : 1.5, 0.95]] as const;
         k.extrude(TIMBER, line, 3, [x, 0.14 + h, -0.35], 'z');
-        k.shell(BEAM, dir > 0 ? [[-1.6, 1], [1.5, 0.02]] : [[-1.5, 0.02], [1.6, 1]], 0.18, 3.5, [x, 0.14 + h, -0.35], 'z');
+        k.shell(BEAM, dir > 0 ? [[-1.6, 0.97], [1.52, -0.016]] : [[-1.52, -0.016], [1.6, 0.97]], 0.18, 3.5, [x, 0.14 + h, -0.35], 'z');
         const rows = Math.round(h / 0.78);
         k.on(body, 'z', (w) => {
           for (let i = 0; i < rows; i++) {
-            if (i) k.balcony(0xe2dbcb, i % 2 ? TIMBER : 0xd8702f, w - 0.1, 0.44, 0, i * 0.76, 0.3);
+            if (i) k.balcony(0xe2dbcb, i % 2 ? TIMBER : 0xd8702f, w - 0.2, 0.44, 0, i * 0.76, 0.3);
             k.windows(w, 3, 1, 0.6, 0.46, { y: 0.44 + i * 0.76, ...LIT, litOfFour: 3 });
           }
         });
@@ -686,7 +695,7 @@ const BLOCK: BuildingDesign[] = [
       });
       k.on(cross, 'z', () => {
         k.pane(0.72, 1.1, 0, 1.15, { lit: true, frame: WHITE, arched: true });
-        for (const x of [-0.75, 0.75]) k.taper(0xb8b6ae, [0.2, 0.3], [0.2, 0.1], 1.9, [x, 0, 0.1]);
+        for (const x of [-0.77, 0.77]) k.taper(0xb8b6ae, [0.2, 0.3], [0.2, 0.1], 1.9, [x, 0, 0.1]);
       });
       k.on(nave, '-x', () => { for (const x of [-0.55, 0, 0.55]) k.pane(0.26, 0.9, x, 1.1, { lit: true, frame: WHITE, arched: true }); });
       const tower = k.box(stone, 1.6, 3.9, 1.6, [2.25, 0.14, 0]);
@@ -749,12 +758,10 @@ const BLOCK: BuildingDesign[] = [
         for (const x of [-0.85, -0.3, 0.3, 0.85]) k.drum(WHITE, 0.07, 0.88, [x, 0, 0.8], 6);
         k.door(0.8, 0.72, 0, 0x8a2a20, GOLD);
         for (const x of [-1.55, 1.55]) k.awning(0xd6392a, 0.9, 0.4, x, 0.84);
-        k.box(GOLD, 1.7, 0.3, 0.08, [0, porch.y + 0.14, 0.86]);
+        k.box(GOLD, 1.7, 0.34, 0.08, [0, porch.y + 0.1, 0.88]);
       });
       k.box(0xd6392a, 0.7, 0.02, 0.9, [0, 0.14, 2.4]);
       for (const x of [-1.5, 1.5]) k.bush(0x3f6b4a, 0.26, [x, 0.14, 2.4]);
-      for (const x of [-0.9, 0.9]) k.box(0xd6392a, 0.5, 0.34, 0.03, [x + 0.28, 5, -0.5]);
-      for (const x of [-0.9, 0.9]) k.box(WHITE, 0.05, 1.1, 0.05, [x, 4.3, -0.5]);
     },
   },
   {
@@ -772,13 +779,13 @@ const BLOCK: BuildingDesign[] = [
       k.band(body, WHITE, 2.32, 0.1);
       k.gable(4, 3.6, 1.7, [-0.6, 2.54, -0.3], { wall: red, roof: GREEN, axis: 'z', eave: 0.1, over: 0, thick: 0.14 });
       for (const z of [-2.35, 1.75]) {
-        for (let i = 0; i < 5; i++) k.box(red, 3.7 - i * 0.74, 0.42, 0.22, [-0.6, 2.54 + i * 0.38, z]);
+        for (let i = 0; i < 5; i++) k.box(red, 3.66 - i * 0.74, 0.42, 0.22, [-0.6, 2.54 + i * 0.38, z]);
         for (let i = 0; i < 5; i++) for (const s of [-1, 1]) k.box(WHITE, 0.4, 0.06, 0.28, [-0.6 + s * (1.65 - i * 0.37), 2.96 + i * 0.38, z]);
       }
       const look = { lit: true, frame: WHITE } as const;
       k.on(body, 'z', (w) => {
         k.windows(w, 4, 1, 0.4, 0.62, { y: 1.62, ...look, arched: true });
-        k.within([0, 0, 0.16], 0, () => { for (const x of [-0.5, 0.5]) k.pane(0.34, 0.5, x, 2.9, look); });
+        k.within([0, 0, 0.06], 0, () => { for (const x of [-0.5, 0.5]) k.pane(0.34, 0.5, x, 2.9, look); });
       });
       k.on(body, '+z', () => k.arcade(0xc27a62, 0x2e2a2c, 3.6, 4, 1, 0.6));
       k.on(body, '-x', (w) => { k.windows(w, 5, 2, 0.4, 0.5, { y: 0.5, dy: 1.1, ...look }); });

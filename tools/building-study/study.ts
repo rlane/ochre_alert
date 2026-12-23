@@ -118,7 +118,7 @@ export class Study {
     const sun = new THREE.DirectionalLight(light.sunColor, light.sunIntensity);
     sun.name = 'sun';
     sun.castShadow = true;
-    sun.shadow.bias = -0.0005;
+    sun.shadow.bias = -0.00005;
     sun.shadow.normalBias = 0.03;
     const fill = new THREE.DirectionalLight(light.fillColor, light.fillIntensity);
     fill.position.set(110, 82, 105);

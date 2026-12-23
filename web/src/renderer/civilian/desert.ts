@@ -129,10 +129,10 @@ const SMALL: BuildingDesign[] = [
     draw(k) {
       apron(k, 3, 3);
       const back = k.box(MUD, 2.6, 1.5, 0.95, [0, 0.12, -0.82]);
-      const left = k.box(MUD, 0.95, 1.2, 1.65, [-0.82, 0.12, 0.48]);
+      const left = k.box(MUD, 0.97, 1.2, 1.65, [-0.82, 0.12, 0.48]);
       for (const b of [back, left]) flatRoof(k, b, MUD, true);
-      const wall = k.box(SAND, 1.65, 0.85, 0.14, [0.48, 0.12, 1.23]);
-      k.box(SAND, 0.14, 0.85, 1.6, [1.23, 0.12, 0.45]);
+      const wall = k.box(SAND, 1.65, 0.85, 0.14, [0.48, 0.12, 1.25]);
+      k.box(SAND, 0.14, 0.85, 1.6, [1.21, 0.12, 0.45]);
       k.on(wall, '+z', () => { k.door(0.46, 0.5, 0.1, BLUE, LIME, true); });
       k.on(back, '+x', () => k.pane(0.26, 0.34, 0, 0.95, { color: DARK, frame: LIME }));
       k.on(back, '+z', () => { k.door(0.36, 0.6, 0.35, BLUE, LIME); k.pane(0.26, 0.3, 0.95, 1.05, { color: DARK, frame: LIME }); });
@@ -141,7 +141,7 @@ const SMALL: BuildingDesign[] = [
       k.on(left, '+z', () => k.pane(0.28, 0.34, 0, 0.7, { color: DARK, frame: LIME }));
       k.palm([0.6, 0.12, 0.35], 1.55);
       k.drum(CLAY, 0.13, 0.28, [0.05, 0.12, 0.9], 7, 0.09);
-      k.box(RED, 0.7, 0.03, 0.5, [-0.7, 1.4, 0.5]);
+      k.box(RED, 0.5, 0.04, 0.7, [-0.82, 1.36, 0.5]);
     },
   },
   {
@@ -298,7 +298,7 @@ const SMALL: BuildingDesign[] = [
       flatRoof(k, body, MUD, true);
       const tower = k.box(MUD, 0.95, 2.1, 0.95, [-0.55, 1.27, -0.5]);
       k.band(tower, SAND, 0.75, 0.09);
-      k.band(tower, SAND, 1.95, 0.15, 0.09);
+      k.band(tower, SAND, 1.95, 0.19, 0.09);
       k.on(tower, 'all', () => { for (const x of [-0.27, 0, 0.27]) k.pane(0.15, 0.85, x, 1.38, { color: DARK, arched: true }); });
       for (const x of [-0.95, -0.55, -0.15]) k.box(WOOD, 0.06, 0.06, 1.3, [x, 2.4, -0.5]);
       k.dome(0xe0ae72, 0.52, 0.42, [0.55, 1.3, 0.35], 10);
@@ -323,7 +323,7 @@ const LARGE: BuildingDesign[] = [
         k.box(wall, 4.5, 2.2, 1.15, [0, 0.12, -1.67]),
         k.box(wall, 1.15, 2.2, 2.2, [-1.67, 0.12, 0]),
         k.box(wall, 4.5, 1.35, 1.1, [0, 0.12, 1.7]),
-        k.box(wall, 1.1, 1.35, 2.3, [1.7, 0.12, 0]),
+        k.box(wall, 1.1, 1.35, 2.3, [1.68, 0.12, 0]),
       ];
       for (const w of wings) flatRoof(k, w, 0xf0b088);
       k.on(wings[0], '+z', () => k.within([0.25, 0, 0], 0, () => k.arcade(LIME, DARK, 2.8, 4, 1.05, 0.2)));
@@ -359,7 +359,7 @@ const LARGE: BuildingDesign[] = [
       for (const side of ['+z', '+x'] as const) {
         k.on(body, side, () => {
           for (let i = 1; i < 4; i++) for (const s of [-1, 1]) {
-            if ((i + s) % 3 !== 0) k.balcony(CONCRETE, rails[(i + (s > 0 ? 1 : 0)) % 3], 1.15, 0.4, s * 0.76, i * 0.82, 0.3);
+            if ((i + s) % 3 !== 0) k.balcony(CONCRETE, rails[(i + (s > 0 ? 1 : 0)) % 3], 1.1, 0.4, s * 0.76, i * 0.82, 0.3);
             k.pane(0.6, 0.52, s * 0.76, i * 0.82 + 0.44, { color: DARK, frame: LIME });
           }
           k.windows(3, 3, 1, 0.5, 0.42, { y: 0.46, color: DARK, frame: LIME });
@@ -406,7 +406,12 @@ const LARGE: BuildingDesign[] = [
       k.aircon([0.1, 1.92, -0.6]);
       k.waterTank(LIME, [2.1, 2.67, -0.7], 0.26);
       k.dish([1.5, 2.67, 0]);
-      for (let i = 0; i < 9; i++) k.box([RED, GOLD, TEAL, LIME][i % 4], 0.16, 0.16, 0.02, [-2 + i * 0.5, 1.98 - Math.sin((i / 8) * Math.PI) * 0.18, 1.2]);
+      const sag = (i: number) => 1.98 - Math.sin((i / 8) * Math.PI) * 0.18;
+      for (const x of [-2, 2]) k.box(WOOD, 0.06, 2.04, 0.06, [x, 0.12, 1.2]);
+      for (let i = 0; i < 9; i++) {
+        k.box([RED, GOLD, TEAL, LIME][i % 4], 0.16, 0.16, 0.02, [-2 + i * 0.5, sag(i), 1.2]);
+        if (i) k.box(DARK, 0.52, 0.02, 0.05, [-2.25 + i * 0.5, (sag(i - 1) + sag(i)) / 2 + 0.14, 1.2], [0, 0, Math.atan2(sag(i) - sag(i - 1), 0.5)]);
+      }
     },
   },
   {
@@ -462,7 +467,7 @@ const LARGE: BuildingDesign[] = [
       k.box(SAND, 1.6, 0.5, 0.12, [-2, 0.12, 1.8]);
       for (const [x, z] of [[2.3, -1.3], [2.3, 0.2], [-2.4, 1.3]]) k.palm([x, 0.12, z], 1.6);
       k.aircon([-1.9, 2.24, -0.9], 0.6);
-      k.box(DEEP_GLASS, 1, 0.05, 0.7, [0, 2.36, -0.7], [0.3, 0, 0]);
+      k.box(DEEP_GLASS, 1, 0.05, 0.7, [0, 2.3, -0.7], [0.3, 0, 0]);
     },
   },
   {
@@ -498,7 +503,7 @@ const LARGE: BuildingDesign[] = [
     draw(k) {
       apron(k, 7, 3);
       const hall = k.box(MUD, 6.2, 1.35, 1.9, [0, 0.12, -0.1]);
-      k.box(DECK, 6.2, 0.06, 1.9, [0, 1.47, -0.1]);
+      k.box(DECK, 6.16, 0.06, 1.86, [0, 1.47, -0.1]);
       merlons(k, hall, SAND, 0.18);
       for (let i = 0; i < 5; i++) {
         const x = (i - 2) * 1.22;
@@ -537,12 +542,13 @@ const LARGE: BuildingDesign[] = [
       k.band(body, GREEN, 1.2, 0.34, 0.04);
       flatRoof(k, body, LIME, false, 0.2);
       k.on(body, '+z', () => {
-        k.windows(4.6, 6, 1, 0.68, 0.72, { y: 0.52, color: SKY_GLASS, frame: STEEL });
+        k.windows(4.6, 6, 1, 0.64, 0.72, { y: 0.52, color: SKY_GLASS, frame: STEEL });
         k.box(GREEN, 1.7, 2.1, 0.3, [0, 0, 0.1]);
         k.within([0, 0, 0.26], 0, () => { k.pane(1, 0.8, 0, 0.44, { color: SKY_GLASS, frame: LIME }); k.pane(1.2, 0.36, 0, 1.6, { color: LIME }); k.pane(0.9, 0.12, 0, 1.6, { color: RED }); });
       });
       k.on(body, 'x', (w) => k.windows(w, 3, 1, 0.5, 0.5, { y: 0.6, color: SKY_GLASS, frame: STEEL }));
       k.on(body, '-z', () => { for (const x of [-1.2, 1.2]) k.pane(0.9, 0.9, x, 0.5, { color: STEEL, frame: LIME }); });
+      k.drum(GREEN, 0.62, 0.24, [-1.4, 1.75, -0.7], 12);
       k.lathe(0xf58a28, [[0, 0], [0.5, 0.1], [0.78, 0.45], [0.8, 0.85], [0.5, 1.28], [0, 1.4]], [-1.4, 1.75, -0.7], 12);
       k.box(GREEN, 0.5, 0.06, 0.24, [-1.2, 3.12, -0.7], [0, 0.5, 0.3]);
       for (const x of [0.6, 1.6]) k.aircon([x, 1.77, -1], 0.7);
@@ -574,7 +580,7 @@ const BLOCK: BuildingDesign[] = [
             if (r && (c + r) % 2) k.balcony(SAND, tints[(c + r * 2) % 3], 0.92, 0.36, x, y, 0.28);
           }
         }
-        for (let c = 0; c <= 6; c += 2) k.box(SAND, 0.12, 4.7, 0.42, [(c - 3) * ((w - 0.12) / 6), 0, 0.2]);
+        for (let c = 0; c <= 6; c += 2) k.box(SAND, 0.12, 4.7, 0.42, [(c - 3) * ((w - 0.04) / 6), 0, 0.2]);
       });
       k.on(body, 'x', () => {
         k.box(0xf2a07a, 0.8, 5, 0.1, [0, 0, 0.05]);
@@ -603,15 +609,15 @@ const BLOCK: BuildingDesign[] = [
       const right = k.box(wall, 1.7, 2, 3.6, [1.9, 0.12, 0.8]);
       for (const b of [back, left, right]) { flatRoof(k, b, LIME, false, 0.24); k.band(b, CLAY, 0, 0.2, 0.03); }
       const look = { color: DARK, frame: LIME } as const;
-      const gallery = (w: number, floors: number) => {
+      const gallery = (w: number, floors: number, joined: (floor: number) => number[]) => {
         for (let i = 0; i < floors; i++) {
-          if (i) k.balcony(LIME, TEAL, w, 0.34, 0, i * 0.85, 0.28);
+          if (i) k.balcony(LIME, TEAL, w, 0.34, 0, i * 0.85, 0.28, joined(i));
           k.windows(w, Math.round(w / 0.75), 1, 0.36, 0.5, { y: 0.44 + i * 0.85, ...look });
         }
       };
-      k.on(back, '+z', () => gallery(2.1, 4));
-      k.on(left, '+x', (w) => gallery(w, 4));
-      k.on(right, '-x', (w) => gallery(w, 2));
+      k.on(back, '+z', () => gallery(2.1, 4, (i) => (i === 1 ? [-1, 1] : [-1])));
+      k.on(left, '+x', (w) => gallery(w, 4, () => [1]));
+      k.on(right, '-x', (w) => gallery(w, 2, () => [-1]));
       k.on(right, '+x', (w) => k.windows(w, 4, 2, 0.4, 0.46, { y: 0.56, dy: 0.85, ...look }));
       k.on(back, '+x', (w) => k.windows(w, 2, 4, 0.4, 0.46, { y: 0.56, dy: 0.85, ...look }));
       k.on(back, '-z', (w) => k.windows(w, 7, 4, 0.4, 0.46, { y: 0.56, dy: 0.85, ...look }));
@@ -623,9 +629,10 @@ const BLOCK: BuildingDesign[] = [
       k.palm([-0.3, 0.12, 0.6], 1.7);
       k.palm([0.4, 0.12, 1.7], 1.4);
       k.box(RED, 0.7, 0.06, 0.2, [0.2, 0.4, 2.3], [0, 0, 0.5]);
+      k.drum(BLUE, 0.12, 0.27, [0.2, 0.15, 2.3], 6, 0.04);
       for (const x of [-1.8, -0.9, 0.9]) k.waterTank(LIME, [x, 3.77, -2], 0.26);
       k.box(wall, 1, 0.7, 0.9, [1.9, 3.77, -1.8]);
-      for (const z of [0.2, 1.2]) k.box(DEEP_GLASS, 0.9, 0.05, 0.6, [1.9, 2.3, z], [0.35, 0, 0]);
+      for (const z of [0.2, 1.2]) k.box(DEEP_GLASS, 0.9, 0.05, 0.6, [1.9, 2.26, z], [0.35, 0, 0]);
       laundry(k, [-1.9, 3.77, 1.2], 1.2);
     },
   },
@@ -673,7 +680,7 @@ const BLOCK: BuildingDesign[] = [
           for (let i = 0; i < 6; i++) for (const y of [1.72, 2.62]) {
             const x = (i - 2.5) * (w / 6);
             k.pane(0.28, 0.5, x, y, { color: DARK, frame: LIME });
-            for (const s of [-1, 1]) k.pane(0.12, 0.54, x + s * 0.22, y, { color: TEAL });
+            for (const s of [-1, 1]) k.pane(0.12, 0.54, x + s * 0.26, y, { color: TEAL });
           }
         });
       }
@@ -707,10 +714,10 @@ const BLOCK: BuildingDesign[] = [
         const y = 0.12 + i * 0.92;
         if (i) {
           k.drum(0xffc09a, 2.36, 0.36, [0.4, y, 0.4], 18);
-          k.box(0xffc09a, 2.2, 0.36, 0.3, [-1.5, y, 2.5]);
-          k.box(0xffc09a, 0.3, 0.36, 2.2, [2.5, y, -1.5]);
+          k.box(0xffc09a, 2.22, 0.36, 0.3, [-1.51, y, 2.5]);
+          k.box(0xffc09a, 0.3, 0.36, 2.22, [2.5, y, -1.51]);
         }
-        k.drum(DEEP_GLASS, 2.03, 0.42, [0.4, y + 0.42, 0.4], 18);
+        k.drum(DEEP_GLASS, 2.05, 0.42, [0.4, y + 0.42, 0.4], 18);
         k.within([-1.6, y, 2.4], 0, () => k.windows(1.7, 2, 1, 0.56, 0.42, { y: 0.63, frame: CONCRETE }));
         k.within([2.4, y, -1.6], 1, () => k.windows(1.7, 2, 1, 0.56, 0.42, { y: 0.63, frame: CONCRETE }));
         k.within([-0.1, y, -2.6], 2, () => k.windows(4.8, 6, 1, 0.42, 0.42, { y: 0.63, frame: CONCRETE }));
@@ -776,16 +783,16 @@ const BLOCK: BuildingDesign[] = [
       k.on(back, '+z', () => k.within([0.95, 0, 0], 0, () => {
         k.windows(3.6, 5, 2, 0.34, 0.4, { y: 1.45, dy: 0.86, ...look });
         k.arcade(LIME, DARK, 3.6, 5, 1, 0.4);
-        k.balcony(LIME, TEAL, 3.6, 0.36, 0, 1.94, 0.24);
+        k.balcony(LIME, TEAL, 3.7, 0.36, -0.05, 1.94, 0.24, [-1]);
       }));
-      k.on(wing, '+x', (w) => { k.windows(w, 4, 2, 0.34, 0.4, { y: 1.45, dy: 0.86, ...look }); k.arcade(LIME, DARK, w, 4, 1, 0.4); k.balcony(LIME, TEAL, w, 0.36, 0, 1.94, 0.24); });
+      k.on(wing, '+x', (w) => { k.windows(w, 4, 2, 0.34, 0.4, { y: 1.45, dy: 0.86, ...look }); k.arcade(LIME, DARK, w, 4, 1, 0.4); k.balcony(LIME, TEAL, w - 0.1, 0.36, -0.05, 1.94, 0.24, [1]); });
       k.on(back, '-z', (w) => k.windows(w, 8, 3, 0.32, 0.36, { y: 0.6, dy: 0.86, ...look }));
       k.on(wing, '-x', (w) => k.windows(w, 4, 3, 0.32, 0.36, { y: 0.6, dy: 0.86, ...look }));
       k.on(wing, '+z', (w) => k.windows(w, 3, 3, 0.32, 0.36, { y: 0.6, dy: 0.86, ...look }));
       for (const [x, z] of [[-2.55, -2.1], [2.55, -1.75], [-2.4, 2.1]]) {
         k.taper(0xffbd8c, [1.45, 1.45], [1.05, 1.05], 4, [x, 0.12, z]);
         merlons(k, { w: 1.12, h: 0, d: 1.12, x, y: 4.1, z }, 0xffbd8c, 0.2);
-        k.on({ w: 1.16, h: 4, d: 1.16, x, y: 0.12, z }, 'all', () => { for (const s of [-0.24, 0.24]) k.box(DARK, 0.14, 0.46, 0.05, [s, 3.1, 0.03]); k.box(LIME, 0.8, 0.08, 0.05, [0, 2.86, 0.06]); });
+        k.on({ w: 1.16, h: 4, d: 1.16, x, y: 0.12, z }, 'all', () => { for (const s of [-0.24, 0.24]) k.box(DARK, 0.14, 0.46, 0.12, [s, 3.1, -0.01]); k.box(LIME, 0.8, 0.08, 0.17, [0, 2.86, 0]); });
       }
       k.box(LIME, 2.7, 0.08, 1.7, [1.3, 0.12, 1.1]);
       k.box(POOL, 2.4, 0.02, 1.4, [1.3, 0.2, 1.1]);
@@ -800,14 +807,14 @@ const BLOCK: BuildingDesign[] = [
     size: 'block',
     landmark: true,
     footprint: [7, 6],
-    note: 'Sand-stone box with a glass barrel atrium, big shop signs and rooftop parking',
+    note: 'Sandstone box with a glass barrel atrium, big shop signs and rows of coolers',
     draw(k) {
       apron(k, 7, 6, ASPHALT);
       const body = k.box(SAND, 6.2, 2.4, 4, [0, 0.12, -0.7]);
       k.band(body, CLAY, 0, 0.16, 0.04);
       flatRoof(k, body, CLAY, false, 0.26);
       k.vault(4.5, 1.8, 1, [0, 2.5, -0.6], DEEP_GLASS, SKY_GLASS, 'z', 8);
-      for (let i = 0; i < 6; i++) k.shell(LIME, ribs(1.9, 1.06), 0.06, 0.08, [0, 2.5, -2.7 + i * 0.86], 'z');
+      for (let i = 0; i < 6; i++) k.arc(LIME, 1.8, 1, 0.1, 0.08, [0, 2.5, -2.7 + i * 0.86], 'z');
       const gate = k.box(LIME, 2.4, 2.9, 0.6, [0, 0.12, 1.4]);
       k.on(gate, '+z', () => { k.pane(1.5, 1.3, 0, 0.68, { color: SKY_GLASS, frame: STEEL, arched: true }); k.box(TEAL, 2.8, 0.1, 0.6, [0, 1.02, 0.3]); });
       k.on(body, '+z', () => {
@@ -821,20 +828,14 @@ const BLOCK: BuildingDesign[] = [
         for (const [i, c] of [GOLD, GREEN, 0xe07a9a].entries()) { const x = (i - 1) * (w / 3); k.box(c, 0.9, 0.6, 0.1, [x, 1.4, 0.05]); k.pane(0.9, 0.6, x, 0.5, { color: DEEP_GLASS, frame: STEEL }); }
       });
       k.on(body, '-z', () => { for (const x of [-2, 0, 2]) k.pane(1, 1, x, 0.54, { color: STEEL, frame: CLAY }); });
-      for (const [x, z, c] of [[-2.3, -2, RED], [-2.3, -1, LIME], [-2.3, 0.3, BLUE], [2.3, -1.6, GOLD], [2.3, 0, LIME]] as const) k.car(c, [x, 2.57, z]);
+      for (const x of [-2.4, -1.5, 1.5, 2.4]) for (const z of [-2, -1, 0.1]) if (x !== -1.5 || z !== -1) k.aircon([x, 2.57, z], 0.62);
+      k.pipe(STEEL, 0.12, 2.6, [-1.95, 2.67, -0.95], 'z', 8);
       for (const x of [-2.6, 2.6]) k.palm([x, 0.12, 2.3], 1.5);
       k.car(GREEN, [-1.2, 0.12, 2.3]);
       k.car(LIME, [1.1, 0.12, 2.3]);
     },
   },
 ];
-
-function ribs(span: number, rise: number): [number, number][] {
-  return Array.from({ length: 9 }, (_, i) => {
-    const a = Math.PI * (1 - i / 8);
-    return [Math.cos(a) * span * 0.5, Math.sin(a) * rise];
-  });
-}
 
 const TOWER: BuildingDesign[] = [
   {
@@ -848,23 +849,24 @@ const TOWER: BuildingDesign[] = [
       const podium = k.box(SAND, 7.2, 1.3, 7.2, [0, 0.12, 0]);
       k.on(podium, 'all', (w) => k.windows(w, 8, 1, 0.66, 0.7, { y: 0.56, color: DEEP_GLASS, frame: LIME }));
       flatRoof(k, podium, LIME, false, 0.2);
-      for (const { x, z, h, c } of [{ x: -1.6, z: -1.6, h: 6, c: 0xf2a07a }, { x: 1.7, z: 1.1, h: 4.9, c: TEAL }]) {
-        const body = k.box(LIME, 3, h, 3, [x, 1.42, z]);
+      for (const { x, z, h, c } of [{ x: 2.05, z: -2.05, h: 6, c: 0xf2a07a }, { x: -2.05, z: 1.95, h: 4.9, c: TEAL }]) {
+        const body = k.box(LIME, 2.6, h, 2.6, [x, 1.42, z]);
         const rows = Math.round(h / 0.7);
         k.on(body, 'all', () => {
-          k.box(c, 0.6, h + 0.3, 0.12, [0, 0, 0.05]);
+          k.box(c, 0.5, h + 0.3, 0.12, [0, 0, 0.05]);
           for (let r = 0; r < rows; r++) for (const s of [-1, 1]) {
-            k.pane(0.8, 0.42, s * 0.9, 0.38 + r * 0.7, { color: DEEP_GLASS });
-            if (r) k.box(CONCRETE, 1.1, 0.26, 0.3, [s * 0.9, r * 0.7 - 0.02, 0.15]);
+            k.pane(0.7, 0.42, s * 0.78, 0.38 + r * 0.7, { color: DEEP_GLASS });
+            if (r) k.box(CONCRETE, 0.96, 0.26, 0.3, [s * 0.78, r * 0.7 - 0.02, 0.15]);
           }
         });
         flatRoof(k, body, LIME, false, 0.24);
         k.box(c, 1.2, 0.5, 1.2, [x, 1.42 + h, z]);
-        k.waterTank(LIME, [x + 1, 1.42 + h, z - 0.8], 0.24);
+        k.waterTank(LIME, [x + 0.85, 1.42 + h, z - 0.75], 0.24);
       }
-      k.box(POOL, 2, 0.05, 1.1, [-1.9, 1.48, 2.1]);
-      for (const p of [[-3.1, 1.47, 1.2], [-0.5, 1.47, 2.9], [2.6, 1.47, -2.6]] as Vec3[]) k.palm(p, 1.1);
-      for (const x of [0.9, 1.5]) k.box(x > 1 ? GOLD : RED, 0.24, 0.08, 0.6, [x, 1.47, -2]);
+      k.box(LIME, 2.4, 0.06, 1.7, [1.9, 1.45, 1.9]);
+      k.box(POOL, 2, 0.03, 1.3, [1.9, 1.5, 1.9]);
+      for (const p of [[-2.9, 1.47, -2.8], [-0.9, 1.47, -1], [0.3, 1.47, 2.9]] as Vec3[]) k.palm(p, 1.1);
+      for (const x of [1.4, 2]) k.box(x < 1.5 ? GOLD : RED, 0.24, 0.08, 0.6, [x, 1.47, 0.6]);
     },
   },
   {
@@ -1030,13 +1032,13 @@ const TOWER: BuildingDesign[] = [
       k.box(DECK, 6.8, 0.05, 6.8, [0, 2.32, 0]);
       merlons(k, base, LIME, 0.4);
       const look = { color: DARK, frame: LIME, arched: true } as const;
-      k.on(base, 'all', (w) => k.windows(w, 7, 2, 0.4, 0.42, { y: 0.55, dy: 0.95, ...look }));
+      k.on(base, 'all', () => { for (const x of [-1.8, 1.8]) k.windows(1.2, 2, 2, 0.34, 0.42, { y: 0.55, dy: 0.95, x, ...look }); });
       const mid = k.box(rose, 4.8, 2.7, 4.8, [0, 2.32, 0]);
       k.band(mid, LIME, 2.56, 0.16, 0.1);
       k.on(mid, 'all', (w) => k.windows(w, 5, 3, 0.38, 0.4, { y: 0.5, dy: 0.84, ...look }));
       k.on(base, 'all', () => {
         k.box(LIME, 2.1, 3.1, 0.3, [0, 0, 0.05]);
-        k.within([0, 0, 0.21], 0, () => { k.pane(1.4, 1.5, 0, 0.78, { color: TEAL, arched: true }); k.within([0, 0, 0.03], 0, () => k.pane(0.86, 0.9, 0, 0.48, { color: DARK, frame: GOLD, arched: true })); k.pane(1.6, 0.18, 0, 2.7, { color: GOLD }); });
+        k.within([0, 0, 0.21], 0, () => { k.pane(1.4, 1.5, 0, 0.78, { color: TEAL, arched: true }); k.within([0, 0, 0.03], 0, () => k.pane(0.86, 0.9, 0, 0.58, { color: DARK, frame: GOLD, arched: true })); k.pane(1.6, 0.18, 0, 2.7, { color: GOLD }); });
       });
       for (const x of [-3, 3]) for (const z of [-3, 3]) {
         k.drum(LIME, 0.62, 3.5, [x, 0.12, z], 8);
@@ -1064,7 +1066,7 @@ const TOWER: BuildingDesign[] = [
       const block = k.box(LIME, 2.6, 4.9, 3.4, [1.6, 0.12, -0.8]);
       glassBands(k, block, SKY_GLASS, 7, 0.5);
       flatRoof(k, block, LIME, false, 0.22);
-      k.on(block, '+z', () => { k.box(DARK, 2.1, 1.5, 0.16, [0, 2.9, 0.08]); k.within([0, 0, 0.17], 0, () => { k.pane(1.9, 1.3, 0, 3.65, { color: 0x3fb8e8 }); k.pane(0.6, 0.6, -0.4, 3.5, { color: GOLD }); k.pane(1.9, 0.26, 0, 3.13, { color: RED }); }); });
+      k.on(block, '+z', () => { k.box(DARK, 2.1, 1.5, 0.16, [0, 2.9, 0.08]); k.within([0, 0, 0.17], 0, () => { k.pane(1.9, 1.3, 0, 3.65, { color: 0x3fb8e8 }); k.pane(0.6, 0.6, -0.4, 3.62, { color: GOLD }); k.pane(1.9, 0.26, 0, 3.13, { color: RED }); }); });
       k.on(block, '+x', () => { k.box(RED, 0.8, 4.3, 0.14, [0, 0.4, 0.06]); });
       for (let i = 0; i < 6; i++) k.taper(i % 2 ? LIME : RED, [1.1 - i * 0.16, 1.1 - i * 0.16], [0.94 - i * 0.16, 0.94 - i * 0.16], 0.86, [-1.9, 2.02 + i * 0.86, -1.3]);
       k.drum(LIME, 0.75, 0.24, [-1.9, 5.3, -1.3], 12);
@@ -1073,7 +1075,7 @@ const TOWER: BuildingDesign[] = [
       k.box(RED, 0.07, 0.9, 0.07, [-1.9, 7.1, -1.3]);
       for (const [x, z, r] of [[-2.7, 0.9, 0.62], [-1, 0.9, 0.62], [-0.4, -1.7, 0.45]]) {
         k.drum(STEEL, 0.16, 0.5, [x, 2.05, z], 6);
-        k.within([x, 2.5, z], 0, () => { k.lathe(LIME, [[0.05, 0], [r * 0.6, 0.12], [r, 0.4]], [0, 0, 0], 12); k.lathe(LIME, [[r, 0.4], [r * 0.6, 0.16], [0.05, 0.04]], [0, 0, 0], 12); k.box(RED, 0.05, 0.55, 0.05, [0, 0.03, 0]); });
+        k.within([x, 2.5, z], 0, () => { k.lathe(LIME, [[0, 0], [r * 0.6, 0.12], [r, 0.4], [r * 0.6, 0.16], [0, 0.04]], [0, 0, 0], 12); k.box(RED, 0.05, 0.55, 0.05, [0, 0.03, 0]); });
       }
       k.aircon([2, 5.07, -1.4], 0.8);
       k.box(LIME, 1.3, 0.62, 0.62, [-2.3, 0.26, 2.75]);

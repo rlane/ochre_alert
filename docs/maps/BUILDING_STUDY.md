@@ -1,6 +1,6 @@
 # Civilian building study
 
-Eighty candidate buildings for Alpine Village, Farmland, and Urban Desert: eight for each size class of each biome, so that the map generator has more to pick from. **None of them is in the game yet.** They wait for a review.
+Eighty candidate buildings for Alpine Village, Farmland, and Urban Desert: eight for each size class of each biome, so that the map generator has more to pick from. The review kept all eighty, with changes that are already made here. **None of them is in the game yet.**
 
 The style takes its cue from *Red Alert 2* and *3*: chunky silhouettes, strong accent colours, busy roofs, paved plots, and oversized signs on landmarks. See [`../RA2_VISUAL_BAR.md`](../RA2_VISUAL_BAR.md).
 
@@ -78,7 +78,7 @@ The style takes its cue from *Red Alert 2* and *3*: chunky silhouettes, strong a
 | Foursquare house | 3×3 | Square sage-green house under a hipped roof with a big front dormer |
 | Saltbox cottage | 3×3 | Sky-blue boards, a long lean-to roof at the back and a stone chimney in the middle |
 | Mobile home | 4×2 | Turquoise-striped trailer on blocks with a sun awning, steps and a gas bottle |
-| One-room schoolhouse (landmark) | 3×3 | Bright red boards, white trim, a bell tower and a flagpole |
+| One-room schoolhouse (landmark) | 3×3 | Bright red boards, white trim and a bell tower |
 | Farm stand (landmark) | 3×3 | Roadside produce stall under a pumpkin the size of a car |
 | Wind pump (landmark) | 3×3 | Steel windmill over a tin pump house, with a round stock tank |
 
@@ -159,7 +159,7 @@ The style takes its cue from *Red Alert 2* and *3*: chunky silhouettes, strong a
 | Rounded corner flats | 6×6 | Streamlined thirties apartments: a round corner, ribbon balconies, a roof fin |
 | Grand mosque (landmark) | 7×6 | Great gold dome, four half-domes and twin tall minarets over an arcaded court |
 | Oasis hotel (landmark) | 7×6 | Kasbah-style resort: battered corner towers, big arches, palms and a pool |
-| Shopping mall (landmark) | 7×6 | Sand-stone box with a glass barrel atrium, big shop signs and rooftop parking |
+| Shopping mall (landmark) | 7×6 | Sandstone box with a glass barrel atrium, big shop signs and rows of coolers |
 
 ### Urban Desert: Tower
 
@@ -183,6 +183,7 @@ The style takes its cue from *Red Alert 2* and *3*: chunky silhouettes, strong a
 | The designs | `web/src/renderer/civilian/alpine.ts`, `farmland.ts`, `desert.ts` |
 | Shapes, windows, roofs, and props they are made of | `web/src/renderer/civilian/kit.ts` |
 | Limits on footprint, height, and triangles | `web/src/renderer/civilian/civilian.test.ts` |
+| Check for flicker, open solids, holes in shadows, and floating parts | `web/src/renderer/civilian/checks.ts`; `node tools/building-study/check.mjs [--all] [id part ...]` |
 | Image sheets and the review page | `node tools/building-study/build.mjs <outDir> [name part ...]` |
 
 The pictures use the game's materials, lights, tone mapping, and camera angle, on flat ground. Snow is added by `coverUpperFaces`, as for the existing models.

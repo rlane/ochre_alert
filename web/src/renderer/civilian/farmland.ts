@@ -68,7 +68,7 @@ function cupola(k: Kit, at: Vec3, roof: number): void {
 /** Pickup truck pointing along x. */
 function pickup(k: Kit, color: number, at: Vec3, turns = 0): void {
   k.within(at, turns, () => {
-    k.box(0x2a2e34, 1.3, 0.15, 0.6, [0, 0.03, 0]);
+    k.box(0x2a2e34, 1.3, 0.18, 0.54);
     k.box(color, 1.4, 0.2, 0.6, [0, 0.16, 0]);
     k.box(SHADE, 0.56, 0.02, 0.46, [-0.38, 0.36, 0]);
     k.taper(GLASS, [0.5, 0.56], [0.36, 0.48], 0.2, [0.18, 0.36, 0]);
@@ -79,12 +79,14 @@ function pickup(k: Kit, color: number, at: Vec3, turns = 0): void {
 function tractor(k: Kit, color: number, at: Vec3, turns = 0): void {
   k.within(at, turns, () => {
     k.box(color, 0.9, 0.28, 0.36, [0.1, 0.24, 0]);
+    k.pipe(0x2a2e34, 0.08, 0.6, [-0.3, 0.3, 0], 'z', 6);
+    k.pipe(0x2a2e34, 0.1, 0.5, [0.42, 0.18, 0], 'z', 6);
     k.box(GLASS, 0.36, 0.34, 0.4, [-0.24, 0.48, 0]);
     k.box(color, 0.44, 0.05, 0.48, [-0.24, 0.82, 0]);
     for (const s of [-1, 1]) {
       k.pipe(0x2a2e34, 0.3, 0.16, [-0.3, 0.3, s * 0.32], 'z', 10);
       k.pipe(0x2a2e34, 0.16, 0.12, [0.42, 0.16, s * 0.26], 'z', 8);
-      k.pipe(YELLOW, 0.14, 0.18, [-0.3, 0.3, s * 0.32], 'z', 8);
+      k.pipe(YELLOW, 0.14, 0.2, [-0.3, 0.3, s * 0.32], 'z', 8);
     }
     k.box(0x2a2e34, 0.05, 0.3, 0.05, [0.3, 0.5, 0]);
   });
@@ -225,7 +227,7 @@ const SMALL: BuildingDesign[] = [
     size: 'small',
     landmark: true,
     footprint: [3, 3],
-    note: 'Bright red boards, white trim, a bell tower and a flagpole',
+    note: 'Bright red boards, white trim and a bell tower',
     draw(k) {
       apron(k, 3, 3, LEAF);
       const body = k.box(RED, 2.1, 1.2, 1.7, [-0.25, 0.12, 0]);
@@ -241,8 +243,6 @@ const SMALL: BuildingDesign[] = [
       const tower = k.box(RED, 0.62, 0.8, 0.62, [0.4, 1.8, 0]);
       k.on(tower, 'all', () => k.pane(0.32, 0.34, 0, 0.5, { color: YELLOW, frame: WHITE, arched: true }));
       k.taper(SHINGLE, [0.84, 0.84], [0.02, 0.02], 0.62, [0.4, 2.6, 0]);
-      k.box(TIN, 0.05, 2, 0.05, [1.15, 0.12, 1.05]);
-      k.box(0x4f7fd0, 0.5, 0.3, 0.03, [0.9, 1.78, 1.05]);
     },
   },
   {
@@ -259,7 +259,7 @@ const SMALL: BuildingDesign[] = [
       k.box(WHITE, 2.3, 0.12, 1.5, [-0.1, 1.22, -0.5]);
       k.on(body, '+z', () => {
         k.pane(1.6, 0.5, 0, 0.72, { color: SHADE, frame: WHITE });
-        for (let i = 0; i < 7; i++) k.within([(i - 3) * 0.33, 0, 0], 0, () => k.awning(i % 2 ? WHITE : RED, 0.33, 0.75, 0, 1.12, 0.26));
+        for (let i = 0; i < 7; i++) k.within([(i - 3) * 0.32, 0, 0], 0, () => k.awning(i % 2 ? WHITE : RED, 0.32, 0.75, 0, 1.12, 0.26));
       });
       k.on(body, 'x', () => k.pane(0.46, 0.4, 0, 0.66, FRAMED));
       k.on(body, '-z', () => k.door(0.4, 0.76, 0, WHITE));
@@ -267,9 +267,10 @@ const SMALL: BuildingDesign[] = [
         k.box(WOOD, 0.46, 0.26, 0.5, [-0.85 + i * 0.5, 0.12, 0.72], [0.18, 0, 0]);
         k.box(c, 0.38, 0.1, 0.42, [-0.85 + i * 0.5, 0.34, 0.74], [0.18, 0, 0]);
       }
-      k.lathe(0xf58a28, [[0, 0], [0.45, 0.04], [0.72, 0.3], [0.72, 0.62], [0.45, 0.88], [0, 0.82]], [-0.1, 1.32, -0.5], 10);
-      for (let i = 0; i < 5; i++) k.within([-0.1, 1.32, -0.5], 0, () => k.box(0xd9701c, 0.07, 0.4, 0.07, [Math.sin(i * 1.257) * 0.72, 0.26, Math.cos(i * 1.257) * 0.72]));
-      k.box(LEAF, 0.13, 0.26, 0.13, [-0.1, 2.16, -0.5], [0, 0, 0.3]);
+      k.lathe(0xf58a28, [[0, 0], [0.45, 0.04], [0.72, 0.3], [0.72, 0.62], [0.45, 0.88], [0, 0.82]], [-0.1, 1.24, -0.5], 10);
+      k.drum(WOOD, 0.62, 0.16, [-0.1, 1.3, -0.5], 10);
+      for (let i = 0; i < 5; i++) k.within([-0.1, 1.24, -0.5], 0, () => k.box(0xd9701c, 0.07, 0.4, 0.07, [Math.sin(i * 1.257) * 0.72, 0.26, Math.cos(i * 1.257) * 0.72]));
+      k.box(LEAF, 0.13, 0.26, 0.13, [-0.1, 2.04, -0.5], [0, 0, 0.3]);
       bales(k, [1.05, 0.12, 0.2], 2, 'z');
     },
   },
@@ -290,18 +291,19 @@ const SMALL: BuildingDesign[] = [
       const [x, z] = [0.72, -0.5];
       for (const sx of [-1, 1]) for (const sz of [-1, 1]) k.box(DARK_TIN, 0.07, 2.55, 0.07, [x + sx * 0.2, 0.12, z + sz * 0.2], [-sz * 0.1, 0, sx * 0.1]);
       for (const [y, r] of [[0.8, 0.52], [1.5, 0.4], [2.1, 0.28]]) k.box(TIN, r, 0.05, r, [x, y, z]);
+      k.box(TIN, 0.26, 0.06, 0.26, [x, 2.61, z]);
       k.within([x + 0.2, 2.66, z], 1, () => {
-        for (let i = 0; i < 10; i++) {
-          const a = (i / 10) * Math.PI * 2;
-          k.box(i % 2 ? WHITE : RED, 0.22, 0.56, 0.03, [Math.sin(a) * 0.42, -0.28 + Math.cos(a) * 0.42, 0], [0, 0, -a]);
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2;
+          k.box(i % 2 ? WHITE : RED, 0.17, 0.46, 0.03, [Math.sin(a) * 0.46, -0.23 + Math.cos(a) * 0.46, 0], [0, 0, -a]);
         }
-        k.pipe(YELLOW, 0.1, 0.14, [0, 0, 0], 'z');
+        k.pipe(YELLOW, 0.25, 0.08, [0, 0, 0], 'z');
       });
-      k.box(DARK_TIN, 0.6, 0.05, 0.05, [x - 0.15, 2.64, z]);
+      k.box(DARK_TIN, 0.66, 0.05, 0.05, [x - 0.12, 2.64, z]);
       k.box(RED, 0.34, 0.34, 0.03, [x - 0.5, 2.5, z]);
       k.drum(TIN, 0.6, 0.4, [0.5, 0.12, 0.75], 12);
       k.drum(0x62bfe0, 0.52, 0.03, [0.5, 0.52, 0.75], 12);
-      k.pipe(DARK_TIN, 0.05, 1.1, [0.7, 0.62, 0.1], 'z', 6);
+      k.pipe(DARK_TIN, 0.05, 1.1, [0.7, 0.56, 0.1], 'z', 6);
     },
   },
 ];
@@ -344,12 +346,12 @@ const LARGE: BuildingDesign[] = [
       const body = k.box(yellow, 3, 2.1, 2.3, [-0.4, 0.12, -0.45]);
       boards(k, body, 0xe5c26a, 0.3, 2.1, 0.3);
       k.band(body, WHITE, 1.04, 0.09);
-      k.gable(3, 2.3, 1.2, [-0.4, 2.22, -0.45], { wall: yellow, roof: 0x9a5a52, eave: 0.16, over: 0.14 });
+      k.gable(3, 2.3, 1.13, [-0.4, 2.22, -0.45], { wall: yellow, roof: 0x9a5a52, eave: 0.16, over: 0.14 });
       const cross = k.box(yellow, 1.3, 2.1, 2.7, [-0.9, 0.12, -0.35]);
       k.gable(2.7, 1.3, 1.05, [-0.9, 2.22, -0.35], { wall: 0xf0a08a, roof: 0x9a5a52, axis: 'z', eave: 0.12, over: 0.12 });
       k.on(cross, 'z', () => { k.windows(1.3, 2, 2, 0.32, 0.5, { y: 0.56, dy: 0.98, ...FRAMED }); k.pane(0.3, 0.34, 0, 2.45, { ...FRAMED, arched: true }); });
       k.on(body, 'x', (w) => k.windows(w, 3, 2, 0.32, 0.5, { y: 0.56, dy: 0.98, ...FRAMED }));
-      k.on(body, '-z', (w) => k.windows(w, 4, 2, 0.32, 0.5, { y: 0.56, dy: 0.98, ...FRAMED }));
+      k.on(body, '-z', (w) => k.windows(w, 4, 2, 0.32, 0.5, { y: 0.56, dy: 0.98, ...FRAMED, skip: (c) => c > 1 }));
       k.drum(yellow, 0.68, 2.75, [1.15, 0.12, 0.75], 8);
       for (const y of [1.14, 2.75]) k.drum(WHITE, 0.74, 0.1, [1.15, y, 0.75], 8);
       for (let i = 0; i < 8; i++) {
@@ -377,7 +379,7 @@ const LARGE: BuildingDesign[] = [
     draw(k) {
       apron(k, 5, 4);
       k.vault(3.3, 3.3, 2.1, [-0.65, 0.12, 0], 0xd5dade, TIN, 'x', 10);
-      for (let i = 0; i < 6; i++) k.shell(0xa3acb2, arch(3.42, 2.17), 0.05, 0.08, [-2.1 + i * 0.58, 0.12, 0]);
+      for (let i = 0; i < 6; i++) k.arc(0xa3acb2, 3.3, 2.1, 0.09, 0.08, [-2.1 + i * 0.58, 0.12, 0], 'x', 10);
       k.within([-0.65, 0.12, 0], 1, () => k.within([0, 0, 1.65], 0, () => {
         k.pane(2.1, 1.45, 0, 0.74, { color: SHADE, frame: YELLOW });
         for (const s of [-1, 1]) k.box(0x5a93c8, 0.6, 1.45, 0.07, [s * 1.4, 0, 0.1]);
@@ -404,18 +406,18 @@ const LARGE: BuildingDesign[] = [
       const green = 0x4a9468;
       const body = k.box(WHITE, 6.1, 1.15, 1.7, [0, 0.12, -0.35]);
       k.band(body, CONCRETE, 0, 0.18, 0.03);
-      k.gable(6.1, 1.7, 0.95, [0, 1.27, -0.35], { wall: WHITE, roof: green, eave: 0.3, over: 0.16 });
+      k.gable(6.1, 1.7, 0.84, [0, 1.27, -0.35], { wall: WHITE, roof: green, eave: 0.3, over: 0.16 });
       const mid = k.box(WHITE, 1.5, 1.5, 2.2, [0, 0.12, -0.25]);
-      k.gable(2.2, 1.5, 0.85, [0, 1.62, -0.25], { wall: WHITE, roof: green, axis: 'z', eave: 0.16, over: 0.14 });
+      k.gable(2.2, 1.5, 0.74, [0, 1.62, -0.25], { wall: WHITE, roof: green, axis: 'z', eave: 0.16, over: 0.14 });
       k.on(mid, 'z', () => { k.door(0.86, 1.1, 0, green, WHITE); k.pane(0.4, 0.34, 0, 1.75, { color: SHADE, frame: green }); });
       k.on(body, 'z', () => {
         for (const x of [-2.6, -1.9, -1.2, 1.2, 1.9, 2.6]) {
           k.pane(0.42, 0.42, x, 0.32, { color: green, frame: SHADE });
-          k.pane(0.42, 0.34, x, 0.74, { color: SHADE, frame: green });
+          k.pane(0.42, 0.28, x, 0.78, { color: SHADE, frame: green });
         }
       });
       k.on(body, 'x', () => { k.door(0.7, 0.9, 0, green, WHITE); k.pane(0.34, 0.3, 0, 1.4, { color: SHADE, frame: green }); });
-      for (const x of [-1.8, 1.8]) cupola(k, [x, 2.16, -0.35], green);
+      for (const x of [-1.8, 1.8]) cupola(k, [x, 2.05, -0.35], green);
       for (const y of [0.36, 0.58]) k.box(WHITE, 5, 0.06, 0.05, [-0.6, y, 1.3]);
       for (let i = 0; i < 6; i++) k.box(WHITE, 0.08, 0.6, 0.08, [-3.05 + i * 0.98, 0.12, 1.3]);
       k.box(WOOD, 0.8, 0.26, 0.3, [-1.9, 0.12, 0.98]);
@@ -434,7 +436,7 @@ const LARGE: BuildingDesign[] = [
       k.parapet(brick, 0xb5604a, 0x8a8f94, 0.24, 0.16);
       k.band(brick, WHITE, 1.02, 0.12, 0.06);
       const store = k.box(0x6fc0b4, 2.1, 1.5, 3, [1.1, 0.12, -0.25]);
-      k.gable(3, 2.1, 0.55, [1.1, 1.62, -0.25], { wall: 0x6fc0b4, roof: SHINGLE, axis: 'z', eave: 0.08, over: 0 });
+      k.gable(2.96, 2.1, 0.55, [1.1, 1.62, -0.25], { wall: 0x6fc0b4, roof: SHINGLE, axis: 'z', eave: 0.08, over: 0 });
       k.box(0x6fc0b4, 2.24, 2.3, 0.14, [1.1, 0.12, 1.3]);
       k.box(0x6fc0b4, 1.2, 0.36, 0.14, [1.1, 2.42, 1.3]);
       k.box(WHITE, 2.4, 0.1, 0.26, [1.1, 2.38, 1.3]);
@@ -491,8 +493,8 @@ const LARGE: BuildingDesign[] = [
       }
       k.box(DARK_TIN, 0.14, 3.1, 0.14, [2.45, 0.12, 0.9]);
       k.within([2.45, 3.25, 0.9], 0, () => { k.pipe(RED, 0.8, 0.22, [0, 0, 0], 'z', 16); k.pipe(WHITE, 0.62, 0.28, [0, 0, 0], 'z', 16); k.box(RED, 0.8, 0.24, 0.32, [0, -0.12, 0]); });
-      k.box(YELLOW, 0.8, 0.36, 0.14, [2.45, 1.85, 0.9]);
-      pickup(k, 0x62bfb4, [-0.3, 0.14, 1.5]);
+      k.box(YELLOW, 0.8, 0.36, 0.2, [2.45, 1.85, 0.9]);
+      pickup(k, 0x62bfb4, [-0.3, 0.12, 1.5]);
       for (const x of [1.75, 2.05]) k.drum(0x33383e, 0.16, 0.34, [x, 0.12, -1.3], 8);
     },
   },
@@ -518,7 +520,7 @@ const LARGE: BuildingDesign[] = [
       const door = k.box(RED, 0.8, 1.2, 0.4, [-0.3, 0.12, 0.6]);
       k.on(door, '+z', () => k.pane(0.44, 0.84, 0, 0.46, { frame: WHITE }));
       k.box(0x53c7c0, 1, 0.12, 0.6, [-0.3, 1.32, 0.65]);
-      k.lathe(WHITE, [[0, 0], [0.42, 0.02], [0.68, 0.5], [0.76, 1.05], [0.66, 1.05]], [-0.9, 1.72, -0.3], 14);
+      k.lathe(WHITE, [[0, 0], [0.42, 0.02], [0.68, 0.5], [0.76, 1.05], [0.66, 1.05], [0.62, 0.9]], [-0.9, 1.72, -0.3], 14);
       k.drum(0x7a4a2c, 0.68, 0.03, [-0.9, 2.66, -0.3], 14);
       k.drum(RED, 0.74, 0.14, [-0.9, 2.24, -0.3], 14, 0.77);
       for (const [y, h] of [[2, 0.12], [2.5, 0.12]]) k.box(WHITE, 0.5, h, 0.16, [-0.02, y, -0.3]);
@@ -563,14 +565,6 @@ const LARGE: BuildingDesign[] = [
   },
 ];
 
-/** Half-round line for the ribs of a vault. */
-function arch(span: number, rise: number): [number, number][] {
-  return Array.from({ length: 11 }, (_, i) => {
-    const a = Math.PI * (1 - i / 10);
-    return [Math.cos(a) * span * 0.5, Math.sin(a) * rise];
-  });
-}
-
 const BLOCK: BuildingDesign[] = [
   {
     id: 'farmland-dairy',
@@ -597,7 +591,7 @@ const BLOCK: BuildingDesign[] = [
       silo(k, -2.75, 1.4, 0.55, 3, 0x5a93c8, WHITE);
       silo(k, -1.75, 0.75, 0.4, 2.2, TIN);
       k.pipe(TIN, 0.32, 1.3, [-1.1, 0.5, 2.2], 'x', 10);
-      k.box(0x2a2e34, 1.6, 0.16, 0.5, [-0.95, 0.14, 2.2]);
+      k.box(0x2a2e34, 1.6, 0.18, 0.5, [-0.92, 0.12, 2.2]);
       k.box(RED, 0.44, 0.52, 0.6, [0.05, 0.26, 2.2]);
       bales(k, [-2.8, 0.12, 2.5], 2);
     },
@@ -627,7 +621,7 @@ const BLOCK: BuildingDesign[] = [
       k.box(DARK_TIN, 2.6, 0.04, 0.9, [1.3, 0.12, 2.35]);
       k.box(HAY, 1.1, 0.34, 0.56, [0.9, 0.42, 2.35]);
       k.box(RED, 1.2, 0.4, 0.62, [0.9, 0.28, 2.35]);
-      k.box(0x2a2e34, 1.8, 0.16, 0.5, [1.2, 0.14, 2.35]);
+      k.box(0x2a2e34, 1.8, 0.16, 0.5, [1.22, 0.14, 2.35]);
       k.box(RED, 0.42, 0.56, 0.6, [1.95, 0.26, 2.35]);
     },
   },
@@ -683,8 +677,8 @@ const BLOCK: BuildingDesign[] = [
       k.band(body, BRICK, 0, 0.86, 0.03);
       k.gable(6, 2.6, 0.95, [0, 2.62, -0.7], { wall: 0xf5e3bd, roof: BROWN_SHINGLE, eave: 0.2, over: 0.16 });
       for (const x of [-1.9, 1.9]) {
-        const bay = k.box(BRICK, 1.5, 2.5, 3, [x, 0.12, -0.7]);
-        k.gable(3, 1.5, 0.75, [x, 2.62, -0.7], { wall: WHITE, roof: BROWN_SHINGLE, axis: 'z', eave: 0.12, over: 0.14 });
+        const bay = k.box(BRICK, 1.5, 2.5, 3.06, [x, 0.12, -0.7]);
+        k.gable(3.06, 1.5, 0.75, [x, 2.62, -0.7], { wall: WHITE, roof: BROWN_SHINGLE, axis: 'z', eave: 0.12, over: 0.14 });
         k.on(bay, 'z', () => k.windows(1.5, 2, 3, 0.36, 0.46, { y: 0.5, dy: 0.82, ...FRAMED }));
       }
       k.on(body, 'z', () => {
@@ -781,12 +775,14 @@ const BLOCK: BuildingDesign[] = [
       k.band(body, WHITE, 2.22, 0.2, 0.12);
       k.parapet(body, lime, 0x9a9a90, 0.24, 0.18);
       k.on(body, 'all', (w) => {
-        k.windows(w, w > 4 ? 6 : 5, 1, 0.34, 0.36, { y: 0.34, ...FRAMED });
-        k.windows(w, w > 4 ? 6 : 5, 1, 0.36, 0.9, { y: 1.36, ...FRAMED });
+        const n = w > 4 ? 6 : 5;
+        const skip = (c: number) => Math.abs(c - (n - 1) / 2) < 1;
+        k.windows(w, n, 1, 0.34, 0.36, { y: 0.34, ...FRAMED, skip });
+        k.windows(w, n, 1, 0.36, 0.9, { y: 1.36, ...FRAMED, skip });
       });
       for (const side of ['x', 'z'] as const) {
         k.on(body, side, () => {
-          k.box(lime, 2.3, 0.6, 0.72, [0, 0, 0.36]);
+          k.box(lime, 2.3, 0.62, 0.72, [0, 0, 0.36]);
           for (const x of [-0.95, -0.32, 0.32, 0.95]) k.drum(WHITE, 0.12, 1.55, [x, 0.6, 0.58], 8);
           k.box(WHITE, 2.4, 0.16, 0.78, [0, 2.15, 0.39]);
           k.extrude(lime, [[-1.2, 0], [1.2, 0], [0, 0.6]], 0.76, [0, 2.31, 0.38], 'z');
@@ -794,8 +790,8 @@ const BLOCK: BuildingDesign[] = [
         });
       }
       k.on(body, 'x', () => { for (let i = 0; i < 2; i++) k.box(0xcdbd98, 1.7, 0.4 - i * 0.2, 0.18, [0, 0, 0.72 + i * 0.05]); });
-      const base = k.box(lime, 1.7, 0.7, 1.7, [0, 2.6, 0]);
-      k.band(base, WHITE, 0.62, 0.1, 0.08);
+      const base = k.box(lime, 1.7, 0.75, 1.7, [0, 2.55, 0]);
+      k.band(base, WHITE, 0.67, 0.1, 0.08);
       k.drum(WHITE, 0.7, 1.15, [0, 3.3, 0], 8);
       k.on({ w: 1.3, h: 1, d: 1.3, x: 0, y: 3.3, z: 0 }, 'all', () => { k.pane(0.44, 0.44, 0, 0.66, { color: 0xf6f1e0, frame: SHADE }); k.box(SHADE, 0.05, 0.2, 0.02, [0, 0.64, 0.05]); });
       k.drum(WHITE, 0.82, 0.12, [0, 4.42, 0], 8);
@@ -837,8 +833,8 @@ const BLOCK: BuildingDesign[] = [
       k.on(side, '-x', (w) => k.windows(w, 4, 2, 0.36, 0.26, { y: 0.6, dy: 0.96, ...FRAMED }));
       k.box(WHITE, 2.2, 0.08, 1.5, [0.7, 0.12, 0.6]);
       k.box(0x55cdee, 1.8, 0.03, 1.1, [0.7, 0.19, 0.6]);
-      k.box(RED, 0.2, 0.05, 0.5, [1.6, 0.28, 1.6]);
-      k.box(YELLOW, 0.2, 0.05, 0.5, [1.2, 0.28, 1.6]);
+      k.box(RED, 0.2, 0.12, 0.5, [1.6, 0.12, 1.6]);
+      k.box(YELLOW, 0.2, 0.12, 0.5, [1.2, 0.12, 1.6]);
       k.car(RED, [-1, 0.12, -0.62], 1);
       k.car(0x62bfb4, [2.6, 0.12, -0.6], 1);
       k.box(DARK_TIN, 0.14, 3.4, 0.14, [2.7, 0.12, 2.3]);
