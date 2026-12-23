@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Screenshots authored maps in the real client, for comparison with docs/maps/images.
-// usage: node tools/playtest/map-shots.mjs <outDir> [mapId/teams[/size] ...]   (size 192, 256, 320 or 384; default 256)
+// usage: node tools/playtest/map-shots.mjs <outDir> [mapId/teams[/size[/seed]] ...]   (size 192, 256, 320 or 384; default 256)
+//        seed 0, the default, is the standard layout
 //        [--units] adds squads, garrisons and helicopters around some buildings
 //        [--at=x,z,zoom] adds one extra close-up per map
 //        [--views=full,mid,close] picks the standard views (--views= for none)
@@ -15,7 +16,7 @@ const at = args.filter((a) => a.startsWith('--at=')).map((a) => a.slice(5).split
 const sceneFlags = args.filter((a) => a === '--units');
 const viewArg = args.find((a) => a.startsWith('--views='))?.slice(8).split(',');
 const [outDir, ...wanted] = args.filter((a) => !a.startsWith('--'));
-if (!outDir) throw new Error('usage: map-shots.mjs <outDir> [mapId/teams[/size] ...] [--at=x,z,zoom]');
+if (!outDir) throw new Error('usage: map-shots.mjs <outDir> [mapId/teams[/size[/seed]] ...] [--at=x,z,zoom]');
 fs.mkdirSync(outDir, { recursive: true });
 const maps = wanted.length
   ? wanted
@@ -30,13 +31,13 @@ try {
   page.on('console', (m) => m.text().startsWith('loaded and built') && console.log(' ', m.text()));
   await page.addStyleTag({ content: '#app > :not(canvas) { visibility: hidden !important; }' });
   for (const map of maps) {
-    const [mapId, teams, size = '256'] = map.split('/');
-    const name = size === '256' ? `${mapId}-${teams}` : `${mapId}-${teams}-${size}`;
+    const [mapId, teams, size = '256', seed = '0'] = map.split('/');
+    const name = [mapId, teams, ...(size === '256' ? [] : [size]), ...(seed === '0' ? [] : [`seed${seed}`])].join('-');
     const started = Date.now();
     const scene = path.join(outDir, `${name}.oastate`);
     execFileSync(
       'cargo',
-      ['run', '--release', '-q', '-p', 'rts-sim', '--example', 'map_scene', '--', mapId, teams, scene, `--size=${size}`, ...sceneFlags],
+      ['run', '--release', '-q', '-p', 'rts-sim', '--example', 'map_scene', '--', mapId, teams, scene, `--size=${size}`, `--seed=${seed}`, ...sceneFlags],
       { stdio: 'inherit' }
     );
     await page.evaluate(

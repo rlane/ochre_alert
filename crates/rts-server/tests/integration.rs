@@ -11,6 +11,7 @@ use rts_proto::{
 use rts_server::{
     GameServer, ReplayReader, ServerConfig, TlsConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS,
 };
+use rts_sim::map_layout::MapLayout;
 use tokio::time::timeout;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
@@ -2050,10 +2051,10 @@ async fn lobby_map_size_defaults_by_player_count_host_override_and_launch_small_
     let _ = server.shutdown().await;
 }
 
-/// Every authored map in the lobby list starts on its own layout at the chosen size, and the lobby is
-/// corrected to the team counts that layout supports.
+/// Every map with layouts starts on the one that its seed stands for, sends it to the players, and corrects
+/// the lobby to the team counts it supports. Starting right after the lobby opens waits for the layout.
 #[tokio::test]
-async fn authored_maps_launch_on_their_own_layout_with_corrected_settings() {
+async fn maps_launch_on_the_layout_of_their_seed_with_corrected_settings() {
     let server = GameServer::spawn(ServerConfig {
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         tick_interval: Duration::from_millis(10),
@@ -2102,13 +2103,42 @@ async fn authored_maps_launch_on_their_own_layout_with_corrected_settings() {
         assert_eq!(slots.iter().map(|s| s.team_id).max(), Some(most_teams - 1));
 
         send_lobby_json(&mut ws, &ClientLobbyMsg::StartMatch).await;
-        let (session, _, view) = recv_match_session_start_and_baseline(&mut ws).await;
-        assert_eq!(session.map_type, label);
-        assert_eq!(view.map_width, 384);
-        let played = server
-            .with_match_world(match_id, |w| w.map_metadata.as_ref().map(|m| m.map))
+        let (layout, tile_hash) = timeout(Duration::from_secs(30), async {
+            loop {
+                if let ServerMessage::MatchStart {
+                    layout,
+                    tile_hash,
+                    map: started,
+                    ..
+                } = recv_raw_msg(&mut ws).await
+                {
+                    assert_eq!(started, map);
+                    break (
+                        MapLayout::decode(&layout).expect("layout decodes"),
+                        tile_hash,
+                    );
+                }
+            }
+        })
+        .await
+        .expect("match starts");
+        assert_eq!(
+            (layout.map, layout.seed, layout.teams, layout.size),
+            (map, 5, most_teams, 384)
+        );
+        assert!(!layout.is_standard(), "{label}");
+        let (grid, _, _) = rts_sim::map_layout::build(&layout);
+        assert_eq!(MapLayout::tile_hash(&grid.cells), tile_hash, "{label}");
+        let same = server
+            .with_match_world(match_id, |w| {
+                assert_eq!(w.map_metadata.as_ref().map(|m| m.map), Some(map), "{label}");
+                w.terrain.cells == grid.cells
+            })
             .expect("match world exists");
-        assert_eq!(played, Some(map), "{label}");
+        assert!(
+            same,
+            "{label}: the server plays on other terrain than it sent"
+        );
     }
     let _ = server.shutdown().await;
 }

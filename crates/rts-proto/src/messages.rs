@@ -9,7 +9,7 @@ use crate::command::NetCommand;
 use crate::fow::FowPatchRun;
 
 /// Wire protocol version negotiated on handshake.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// Authoritative server simulation tick rate shared with `rts-sim`.
 pub const DEFAULT_TICK_HZ: u16 = rts_sim::SIM_TICK_HZ as u16;
@@ -129,10 +129,6 @@ impl ErrorCode {
             _ => Err(ProtoError::InvalidEnumValue("ErrorCode", v)),
         }
     }
-}
-
-fn default_match_team_count() -> u8 {
-    2
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1740,14 +1736,14 @@ pub enum ServerMessage {
         reconnect_token: u64,
         unit_cap: u16,
         roster: Vec<PlayerRosterEntry>,
-        /// Number of teams in the match (`2..=MAX_TEAMS`). Encoded as a backwards-compatible
-        /// trailing byte after `roster`; legacy frames infer from `roster` max `team_id + 1`.
-        #[serde(default = "default_match_team_count")]
+        /// Number of teams in the match (`2..=MAX_TEAMS`).
         team_count: u8,
-        /// Map layout the client must rebuild. Encoded as a trailing `MapId::id` string;
-        /// frames without it mean `Classic`.
-        #[serde(default)]
         map: MapId,
+        /// `MapLayout::encode`d layout that the client builds its terrain from. Empty for `Classic`,
+        /// which the client generates from `map_seed`.
+        layout: Vec<u8>,
+        /// `MapLayout::tile_hash` of the server's terrain, to notice a client that built another map.
+        tile_hash: u64,
     },
     FullBaselineSnapshot(Box<FullBaselineSnapshot>),
     DeltaSnapshot(Box<DeltaSnapshot>),
@@ -1811,6 +1807,8 @@ impl ServerMessage {
                 roster,
                 team_count,
                 map,
+                layout,
+                tile_hash,
             } => {
                 w.write_u8(OP_S_MATCH_START);
                 w.write_u64(*map_seed);
@@ -1829,6 +1827,8 @@ impl ServerMessage {
                 }
                 w.write_u8((*team_count).clamp(2, rts_sim::MAX_TEAMS as u8));
                 w.write_short_str(map.id());
+                w.write_blob(layout);
+                w.write_u64(*tile_hash);
             }
             Self::FullBaselineSnapshot(snap) => {
                 w.write_u8(OP_S_FULL_BASELINE);
@@ -1933,22 +1933,10 @@ impl ServerMessage {
                 for _ in 0..len {
                     roster.push(PlayerRosterEntry::decode(&mut r)?);
                 }
-                let team_count = if r.remaining() > 0 {
-                    r.read_u8()?.clamp(2, rts_sim::MAX_TEAMS as u8)
-                } else {
-                    roster
-                        .iter()
-                        .map(|e| e.team_id)
-                        .max()
-                        .unwrap_or(1)
-                        .saturating_add(1)
-                        .clamp(2, rts_sim::MAX_TEAMS as u8)
-                };
-                let map = if r.remaining() > 0 {
-                    MapId::from_id(&r.read_short_str()?)
-                } else {
-                    MapId::Classic
-                };
+                let team_count = r.read_u8()?.clamp(2, rts_sim::MAX_TEAMS as u8);
+                let map = MapId::from_id(&r.read_short_str()?);
+                let layout = r.read_blob(rts_sim::map_layout::MAX_LAYOUT_BYTES)?;
+                let tile_hash = r.read_u64()?;
                 Self::MatchStart {
                     map_seed,
                     map_width,
@@ -1962,6 +1950,8 @@ impl ServerMessage {
                     roster,
                     team_count,
                     map,
+                    layout,
+                    tile_hash,
                 }
             }
             OP_S_FULL_BASELINE => {

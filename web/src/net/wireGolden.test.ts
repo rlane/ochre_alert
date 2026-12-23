@@ -13,11 +13,12 @@ const toHex = (bytes: Uint8Array) =>
 const fromHex = (hex: string) =>
   Uint8Array.from(hex.match(/../g) ?? [], (byte) => parseInt(byte, 16)).buffer;
 
-/** Rounds away the difference between Rust's `f32` and JavaScript's `f64`; bigints as strings. */
+/** Rounds away the difference between Rust's `f32` and JavaScript's `f64`; bigints as strings, bytes as lists. */
 const normalize = (value: unknown): unknown =>
   JSON.parse(
     JSON.stringify(value, (_key, v: unknown) => {
       if (typeof v === 'bigint') return v.toString();
+      if (v instanceof Uint8Array) return [...v];
       return typeof v === 'number' ? Math.round(v * 1e4) / 1e4 : v;
     })
   );

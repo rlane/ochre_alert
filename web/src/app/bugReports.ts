@@ -1,4 +1,5 @@
 import { getRecentClientErrors } from '../bridge/clientDiagnostics';
+import { NET_PROTOCOL_VERSION } from '../net/netProtocol';
 import { BugReportModal } from '../ui/bugReportModal';
 import { downloadJson } from './downloadFile';
 import type { Game } from './game';
@@ -112,7 +113,7 @@ export class BugReports {
       {
         format: 'ochre-alert-bug-report',
         version: 1,
-        protocol_version: 1,
+        protocol_version: NET_PROTOCOL_VERSION,
         description,
         ...(screenshot ? { screenshot_png_b64: screenshot } : {}),
         ...(gitCommit ? { git_commit: gitCommit } : {}),

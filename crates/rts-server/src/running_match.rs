@@ -10,10 +10,12 @@ use rts_proto::{
     PlayerRosterEntry, ServerLobbyMsg, ServerMessage, DEFAULT_TICK_HZ, OMNISCIENT_TEAM,
     PROTOCOL_VERSION,
 };
+use rts_sim::map_layout::MapLayout;
 use rts_sim::types::{MapBiome, MapPingKind};
 use rts_sim::World;
 
 use crate::config::ServerConfig;
+use crate::layouts::make_layout;
 use crate::lobby::{Lobby, LobbyError, MatchInfo, Occupant};
 use crate::replay::{ReplayHeader, ReplayRecorder};
 use crate::session::{ClientSession, TeamFow, Viewer};
@@ -47,6 +49,10 @@ pub(crate) struct TickOutput {
 
 pub(crate) struct RunningMatch {
     pub info: MatchInfo,
+    /// `MapLayout::encode`d layout, or empty for `Classic`.
+    layout: Vec<u8>,
+    /// `MapLayout::tile_hash` of the terrain, with which clients check theirs.
+    tile_hash: u64,
     /// All players, including bots. A player's ID is its index.
     pub roster: Vec<PlayerRosterEntry>,
     /// Human players in player ID order, then spectators.
@@ -113,12 +119,19 @@ impl RunningMatch {
             })
             .collect();
         let biome = map_type_to_biome(&info.map_type);
-        let new_world =
-            create_match_world_on_map(&info.settings, &slots, info.resolved_map(), biome);
+        let layout = info.layout_key().map(|key| {
+            let finished = lobby.layout.get(key);
+            finished.unwrap_or_else(|| Arc::new(make_layout(key)))
+        });
+        let encoded_layout = layout.as_ref().map_or_else(Vec::new, |l| l.encode());
+        let map = info.resolved_map();
+        let new_world = create_match_world_on_map(&info.settings, &slots, map, layout, biome);
 
         let keyframe_interval = config.replay_keyframe_interval.max(1);
         let mut running = Self {
             info,
+            layout: encoded_layout,
+            tile_hash: MapLayout::tile_hash(&new_world.terrain.cells),
             roster,
             sessions,
             empty_since: None,
@@ -141,7 +154,8 @@ impl RunningMatch {
                 tick_hz: DEFAULT_TICK_HZ,
                 keyframe_interval,
                 roster: running.roster.clone(),
-                map: running.info.resolved_map(),
+                map,
+                layout: running.layout.clone(),
             });
             replay.record_tick(&extract_tick_data(&new_world, &[]).omniscient);
             running.replay = Some(replay);
@@ -293,6 +307,8 @@ impl RunningMatch {
                 roster: self.roster.clone(),
                 team_count: settings.team_count,
                 map: self.info.resolved_map(),
+                layout: self.layout.clone(),
+                tile_hash: self.tile_hash,
             },
         ]
     }

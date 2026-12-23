@@ -475,6 +475,8 @@ fn server_frames() -> Vec<Value> {
         ],
         team_count: 3,
         map: MapId::AlpineVillage,
+        layout: vec![0x78, 0x9c, 0, 255],
+        tile_hash: u64::MAX - 7,
     };
     let start_events = json!([["onMatchStart", {
         "mapSeed": "99", "mapWidth": MAP_W, "mapHeight": MAP_H, "teamCount": 3, "tickHz": 20,
@@ -487,6 +489,8 @@ fn server_frames() -> Vec<Value> {
               "isSpectator": false, "name": names[1] },
         ],
         "mapId": "alpine_village",
+        "layout": [0x78, 0x9c, 0, 255],
+        "tileHash": (u64::MAX - 7).to_string(),
     }]]);
 
     let mut view = ClientViewState::default();

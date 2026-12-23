@@ -420,11 +420,6 @@ fn trace(dist: &[u32], side: u32, to: usize) -> Vec<usize> {
 /// away from the bases, where all tracks meet.
 fn roads_side_by_side(layout: &MapLayout) -> f32 {
     const NEAR_BASE: f32 = 40.0;
-    let mut bases = layout.bases.clone();
-    if bases.is_empty() {
-        let regions = crate::terrain::team_spawn_regions(layout.size, layout.size, layout.teams);
-        bases = regions.iter().map(|r| [r.center_x, r.center_z]).collect();
-    }
     let gap = |p: [f32; 2], q: [f32; 2]| ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
     let tracks: Vec<_> = layout
         .roads
@@ -441,7 +436,7 @@ fn roads_side_by_side(layout: &MapLayout) -> f32 {
             let mut run = 0.0;
             for w in a.points.windows(2) {
                 let middle = [(w[0][0] + w[1][0]) * 0.5, (w[0][1] + w[1][1]) * 0.5];
-                let beside = bases.iter().all(|&q| gap(middle, q) > NEAR_BASE)
+                let beside = layout.bases.iter().all(|&q| gap(middle, q) > NEAR_BASE)
                     && b.points
                         .windows(2)
                         .any(|s| segment_distance(middle, s[0], s[1]) < limit);

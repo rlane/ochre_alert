@@ -15,13 +15,14 @@ use tokio::time::MissedTickBehavior;
 use crate::config::{MatchSettings, ServerConfig};
 use crate::connection::{Connection, InboundEvent};
 use crate::handle::{ControlEvent, ServerShutdownReport, Shared};
+use crate::layouts::FinishedLayout;
 use crate::lobby::Lobby;
 use crate::replay::ReplayRecorder;
 use crate::running_match::RunningMatch;
 use crate::session::Viewer;
 
 pub(crate) enum Match {
-    Lobby(Lobby),
+    Lobby(Box<Lobby>),
     Running(Box<RunningMatch>),
 }
 
@@ -51,17 +52,22 @@ pub(crate) struct ServerCore {
     pub(crate) shared: Arc<Shared>,
     pub(crate) connections: HashMap<u64, Connection>,
     pub(crate) matches: BTreeMap<u32, Match>,
+    pub(crate) layout_tx: mpsc::UnboundedSender<FinishedLayout>,
+    layout_rx: mpsc::UnboundedReceiver<FinishedLayout>,
     next_match_id: u32,
     last_finished_replay: Option<ReplayRecorder>,
 }
 
 impl ServerCore {
     pub fn new(config: ServerConfig, shared: Arc<Shared>) -> Self {
+        let (layout_tx, layout_rx) = mpsc::unbounded_channel();
         Self {
             config,
             shared,
             connections: HashMap::new(),
             matches: BTreeMap::new(),
+            layout_tx,
+            layout_rx,
             next_match_id: 1,
             last_finished_replay: None,
         }
@@ -98,6 +104,8 @@ impl ServerCore {
                         self.handle_inbound(more);
                     }
                 }
+
+                Some(done) = self.layout_rx.recv() => self.finish_layout(done),
 
                 _ = ticker.tick() => {
                     while let Ok(more) = inbound_rx.try_recv() {
@@ -297,7 +305,8 @@ impl ServerCore {
         }
         let match_id = self.next_match_id;
         self.next_match_id = self.next_match_id.wrapping_add(1).max(1);
-        self.matches.insert(match_id, Match::Lobby(make(match_id)));
+        self.matches
+            .insert(match_id, Match::Lobby(Box::new(make(match_id))));
         let mut worlds = self.shared.worlds.write().expect("worlds rwlock");
         worlds.insert(match_id, Default::default());
         self.shared.metrics().active_matches = self.matches.len();
@@ -309,6 +318,7 @@ impl ServerCore {
         let spectators = self.config.max_spectators;
         let match_id =
             self.add_lobby(|id| Lobby::unhosted(id, settings, slot_teams, spectators))?;
+        self.prepare_layout(match_id);
         self.broadcast_lobby_list();
         Some(match_id)
     }

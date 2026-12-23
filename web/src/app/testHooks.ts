@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { UNIT_STRIDE_WORDS, UnitFlags, UnitWord, type BuildingKind } from '../bridge/abi';
 import { DEFAULT_AI_DIFFICULTY } from '../bridge/aiCatalog';
+import { tileHash } from '../bridge/mapLayouts';
 import { pingKindToCode } from '../net/netProtocol';
 import type { PingKind } from '../renderer/vfx/teamMarks';
 import type { LobbyTabId } from '../ui/lobbyModal';
@@ -85,13 +86,7 @@ export function createTestHooks(game: Game) {
       }),
     startBenchmark: (seed = 1337, unitCount = 2000) => session.startBenchmark(seed, unitCount),
     // FNV-1a over the tile grid, comparable with `crates/rts-sim/maps/cell-hashes.json`
-    getTerrainHash: () => {
-      let hash = 0xcbf29ce484222325n;
-      for (const tile of sim.views.terrainTypes) {
-        hash = BigInt.asUintN(64, (hash ^ BigInt(tile)) * 0x100000001b3n);
-      }
-      return hash.toString(16).padStart(16, '0');
-    },
+    getTerrainHash: () => tileHash(sim.views.terrainTypes).toString(16).padStart(16, '0'),
     getAiCatalog: () => sim.getAiCatalog(),
     getActiveBotProfiles: () => sim.getActiveBotProfiles(),
     getPlayerIncome: (playerId: number) => sim.getPlayerIncome(playerId),

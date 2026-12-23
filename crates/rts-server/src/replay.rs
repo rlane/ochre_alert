@@ -2,8 +2,8 @@
 //!
 //! File format (`.oareplay`, matching `docs/NET_PROTOCOL.md` Section 8):
 //! Compressed with Zstd:
-//! - Magic: `b"OAR2"` (4 bytes)
-//! - `ReplayHeader` (`b"OAR1"` files lack its trailing map ID and always mean the classic map)
+//! - Magic: `b"OAR3"` (4 bytes)
+//! - `ReplayHeader`, which ends with the encoded map layout
 //! - Repeated records: `record_type: u8`, `payload_len: u32`, `payload: [u8; payload_len]`
 //!   - `0x01`: `FullBaselineSnapshot` (omniscient keyframe)
 //!   - `0x02`: `DeltaSnapshot` (omniscient per-tick delta)
@@ -27,9 +27,7 @@ use rts_sim::World;
 
 use crate::sim_adapter::apply_net_command;
 
-pub const REPLAY_MAGIC: [u8; 4] = *b"OAR2";
-/// Magic of replays recorded before the header carried a map ID.
-pub const REPLAY_MAGIC_V1: [u8; 4] = *b"OAR1";
+pub const REPLAY_MAGIC: [u8; 4] = *b"OAR3";
 
 const REC_KEYFRAME: u8 = 0x01;
 const REC_DELTA: u8 = 0x02;
@@ -54,7 +52,7 @@ impl fmt::Display for ReplayError {
         match self {
             Self::Io(e) => write!(f, "replay I/O error: {e}"),
             Self::Proto(e) => write!(f, "replay protocol error: {e}"),
-            Self::InvalidMagic => write!(f, "invalid replay magic (expected OAR1 or OAR2)"),
+            Self::InvalidMagic => write!(f, "invalid replay magic (expected OAR3)"),
             Self::UnsupportedVersion(v) => write!(f, "unsupported replay protocol version {v}"),
             Self::UnknownRecordType(t) => write!(f, "unknown replay record type 0x{t:02x}"),
             Self::NoKeyframeBeforeTick(t) => {
@@ -90,6 +88,8 @@ pub struct ReplayHeader {
     pub keyframe_interval: u32,
     pub roster: Vec<PlayerRosterEntry>,
     pub map: MapId,
+    /// `MapLayout::encode`d layout of the match, or empty for `Classic`.
+    pub layout: Vec<u8>,
 }
 
 impl ReplayHeader {
@@ -107,12 +107,11 @@ impl ReplayHeader {
             entry.encode(w);
         }
         w.write_short_str(self.map.id());
+        w.write_blob(&self.layout);
     }
 
     fn decode(r: &mut WireReader<'_>) -> Result<Self, ReplayError> {
-        let magic = r.read_bytes(4)?;
-        let has_map = magic == REPLAY_MAGIC;
-        if !has_map && magic != REPLAY_MAGIC_V1 {
+        if r.read_bytes(4)? != REPLAY_MAGIC {
             return Err(ReplayError::InvalidMagic);
         }
         let protocol_version = r.read_u16()?;
@@ -129,11 +128,8 @@ impl ReplayHeader {
         for _ in 0..len {
             roster.push(PlayerRosterEntry::decode(r)?);
         }
-        let map = if has_map {
-            MapId::from_id(&r.read_short_str()?)
-        } else {
-            MapId::Classic
-        };
+        let map = MapId::from_id(&r.read_short_str()?);
+        let layout = r.read_blob(rts_sim::map_layout::MAX_LAYOUT_BYTES)?;
         Ok(Self {
             protocol_version,
             map_seed,
@@ -143,6 +139,7 @@ impl ReplayHeader {
             keyframe_interval,
             roster,
             map,
+            layout,
         })
     }
 }
@@ -880,6 +877,7 @@ mod tests {
                 name: "Tester".to_string(),
             }],
             map: MapId::AlpineVillage,
+            layout: vec![1, 2, 3],
         };
         let mut rec = ReplayRecorder::new(header);
 
@@ -941,20 +939,10 @@ mod tests {
         assert_eq!(summary.checkpoint_count, 0);
         assert!(reader.extract_checkpoint_at(7).is_err());
 
-        // `OAR1` files have no map ID in the header and mean the classic map
-        assert_eq!(reader.header.map, MapId::AlpineVillage);
-        let raw = zstd::stream::decode_all(&zstd_bytes[..]).unwrap();
-        let mut header_v2 = WireWriter::with_capacity(64);
-        reader.header.encode(&mut header_v2);
-        let v2_len = header_v2.as_slice().len();
-        let map_len = 1 + MapId::AlpineVillage.id().len();
-        let mut v1 = REPLAY_MAGIC_V1.to_vec();
-        v1.extend_from_slice(&raw[4..v2_len - map_len]);
-        v1.extend_from_slice(&raw[v2_len..]);
-        let old = ReplayReader::from_zstd_bytes(&zstd::stream::encode_all(&v1[..], 1).unwrap())
-            .expect("decode OAR1");
-        assert_eq!(old.header.map, MapId::Classic);
-        assert_eq!(old.verify_integrity().expect("verify OAR1"), summary);
+        assert_eq!(
+            (reader.header.map, reader.header.layout),
+            (MapId::AlpineVillage, vec![1, 2, 3])
+        );
 
         // Corrupt magic rejected cleanly
         let bad = zstd::stream::encode_all(&b"NOPE0000"[..], 1).unwrap();
@@ -995,6 +983,7 @@ mod tests {
                 },
             ],
             map: MapId::Classic,
+            layout: Vec::new(),
         };
         let mut rec = ReplayRecorder::new(header);
 

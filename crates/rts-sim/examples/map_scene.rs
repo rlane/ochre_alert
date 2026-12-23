@@ -1,7 +1,8 @@
 //! Writes a paused, fully visible checkpoint of an authored map for `tools/playtest/map-shots.mjs`.
 //! Matches only show a client what its team has explored, so a skirmish cannot be used for this.
 //!
-//! usage: map_scene <mapId> <teams> <out.oastate> [--size=256] [--units] [--battle]
+//! usage: map_scene <mapId> <teams> <out.oastate> [--size=256] [--seed=0] [--units] [--battle]
+//!   --seed    picks a generated layout; 0 is the standard one
 //!   --units   adds squads, garrisons, and helicopters above the first few buildings of each size
 //!   --battle  sets every team's squad on a collision course at the most open spot of the map,
 //!             leaves the match running, and prints that spot
@@ -21,7 +22,11 @@ fn main() {
         .iter()
         .find_map(|a| a.strip_prefix("--size="))
         .map_or(256, |s| s.parse().expect("map size"));
-    let mut config = MatchConfig::symmetric_sized(1, teams, teams, size, size);
+    let seed = rest
+        .iter()
+        .find_map(|a| a.strip_prefix("--seed="))
+        .map_or(0, |s| s.parse().expect("seed"));
+    let mut config = MatchConfig::symmetric_sized(seed, teams, teams, size, size);
     config.map = MapId::from_id(map);
     assert_eq!(config.map.id(), map, "unknown map id");
     let mut world = World::new_match(config);

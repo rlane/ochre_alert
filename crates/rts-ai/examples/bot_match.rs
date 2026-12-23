@@ -1,6 +1,6 @@
 //! Plays a bot match on one map and reports how long each simulation step takes.
 //!
-//! usage: cargo run --release -p rts-ai --example bot_match -- <mapId> <teams> <players> <minutes> [size]
+//! usage: cargo run --release -p rts-ai --example bot_match -- <mapId> <teams> <players> <minutes> [size] [seed]
 
 use std::time::Instant;
 
@@ -10,12 +10,13 @@ use rts_sim::types::{BuildingKind, MapId, MatchConfig, MatchStatus};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [map, teams, players, minutes, size @ ..] = args.as_slice() else {
-        panic!("usage: bot_match <mapId> <teams> <players> <minutes> [size]");
+    let [map, teams, players, minutes, rest @ ..] = args.as_slice() else {
+        panic!("usage: bot_match <mapId> <teams> <players> <minutes> [size] [seed]");
     };
     let teams: u8 = teams.parse().expect("teams");
-    let size = size.first().map_or(256, |s| s.parse().expect("map size"));
-    let mut config = MatchConfig::symmetric_sized(7, players.parse().expect("players"), teams, size, size);
+    let size = rest.first().map_or(256, |s| s.parse().expect("map size"));
+    let seed = rest.get(1).map_or(7, |s| s.parse().expect("seed"));
+    let mut config = MatchConfig::symmetric_sized(seed, players.parse().expect("players"), teams, size, size);
     config.map = MapId::from_id(map);
     assert_eq!(config.map.id(), map, "unknown map id");
     let mut world = World::new_match(config);

@@ -13,6 +13,7 @@ use rts_proto::{
 use rts_sim::types::MapId;
 
 use crate::config::MatchSettings;
+use crate::layouts::LobbyLayout;
 
 /// Bot that fills the slots of a new lobby, and that replaces unknown profiles.
 const DEFAULT_BOT: BotProfile = BotProfile::NeonHigh;
@@ -41,6 +42,9 @@ impl LobbyError {
     }
 }
 
+/// The map, seed, team count and size that a layout is made for.
+pub(crate) type LayoutKey = (MapId, u64, u8, u32);
+
 type LobbyResult<T = ()> = Result<T, LobbyError>;
 
 /// What a match is called and how it is set up, before and after it starts.
@@ -66,7 +70,19 @@ impl MatchInfo {
         )
     }
 
-    /// Corrects team count and size to what the selected map supports.
+    /// What the layout of this match depends on. `None` if its map has no layouts.
+    pub fn layout_key(&self) -> Option<LayoutKey> {
+        let map = self.resolved_map();
+        let MatchSettings {
+            map_seed,
+            team_count,
+            map_width,
+            ..
+        } = self.settings;
+        (map != MapId::Classic).then(|| (map, map_seed, team_count, u32::from(map_width)))
+    }
+
+    /// Corrects the team count to what the selected map supports.
     fn enforce_map_limits(&mut self) {
         let map = map_type_to_map_id(&self.map_type);
         self.settings.team_count = map.clamp_teams(self.settings.team_count);
@@ -128,6 +144,7 @@ pub(crate) struct Slot {
 
 pub(crate) struct Lobby {
     pub info: MatchInfo,
+    pub layout: LobbyLayout,
     slots: Vec<Slot>,
     /// Everyone in the lobby, whether in a slot or spectating, and their names.
     humans: BTreeMap<u64, String>,
@@ -206,6 +223,7 @@ impl Lobby {
         let mut lobby = Self {
             slots: vec![slot; info.settings.max_players as usize],
             info,
+            layout: LobbyLayout::default(),
             humans: BTreeMap::new(),
             spectators: Vec::new(),
             host: None,

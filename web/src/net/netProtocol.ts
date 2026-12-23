@@ -1,5 +1,5 @@
 /**
- * Binary WebSocket wire protocol codec matching `docs/NET_PROTOCOL.md` (v1)
+ * Binary WebSocket wire protocol codec matching `docs/NET_PROTOCOL.md` (v2)
  * byte-for-byte. All multi-byte numbers are little-endian (`DataView(..., true)`).
  */
 
@@ -11,6 +11,7 @@ import {
 } from '../bridge/abi';
 import type { PingKind } from '../renderer/vfx/teamMarks';
 
+export const NET_PROTOCOL_VERSION = 2;
 export const DEFAULT_TICK_HZ = 20;
 export const MAX_PLAYERS = 32;
 export const OMNISCIENT_TEAM = 255;
@@ -588,6 +589,10 @@ export interface MatchStartPayload {
   unitCap: number;
   players: LobbyPlayerSlot[];
   mapId: string;
+  /** Encoded map layout to build the terrain from; empty for Classic. */
+  layout: Uint8Array;
+  /** FNV-1a hash of the server's terrain tiles. */
+  tileHash: bigint;
 }
 
 export interface NetUnitState {

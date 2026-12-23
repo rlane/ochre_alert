@@ -70,6 +70,7 @@ export function lobbyHandlers(game: Game): LobbyModalCallbacks {
           mapHeight: config.mapHeight,
           aiDifficulty: config.aiDifficulty,
           mapId: config.mapId,
+          layout: config.layout,
         });
       }
     },

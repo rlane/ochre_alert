@@ -8,6 +8,7 @@ pub mod config;
 mod connection;
 mod core;
 mod handle;
+mod layouts;
 mod lobby;
 mod lobby_requests;
 mod metrics;

@@ -4,6 +4,7 @@
 //! `rts-server`'s async networking, lobbies, and replay engine from `rts-sim` internals.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use rts_proto::{
     pack_unit_wire_flags, quantize_angle, quantize_ballistic_vel, quantize_coord, quantize_height,
@@ -14,6 +15,7 @@ use rts_proto::{
     QuantizedSmokeCloud, QuantizedUnit, ShotFxEvent, TacticalAlertFxEvent,
     IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH,
 };
+use rts_sim::map_layout::MapLayout;
 use rts_sim::sim::LastSeenCivState;
 use rts_sim::types::{
     BuildingKind, MatchConfig, MatchStatus, PlayerSlotConfig, PlayerState, ProjectileKind,
@@ -39,11 +41,12 @@ pub struct ExtractedTickData {
     pub team_fow: BTreeMap<u8, Vec<u8>>,
 }
 
-/// Builds a fresh authoritative `rts_sim::World` on an explicit map layout.
+/// Builds a fresh authoritative `rts_sim::World` on `map`. `layout` saves generating it again.
 pub fn create_match_world_on_map(
     settings: &MatchSettings,
     slots: &[MatchSlotSpec],
     map: rts_sim::types::MapId,
+    layout: Option<Arc<MapLayout>>,
     biome: rts_sim::types::MapBiome,
 ) -> World {
     let players: Vec<PlayerSlotConfig> = slots
@@ -63,7 +66,7 @@ pub fn create_match_world_on_map(
         map_width: (settings.map_width as u32).clamp(64, 512),
         map_height: (settings.map_height as u32).clamp(64, 512),
         map,
-        layout: None,
+        layout,
         biome,
         team_count,
         unit_cap_per_player: settings.unit_cap(players.len()),
@@ -1414,6 +1417,7 @@ mod tests {
             &settings,
             &slots,
             rts_sim::types::MapId::Classic,
+            None,
             rts_sim::types::MapBiome::TemperateTown,
         );
         // Spawn ~480 combat units across all 32 players near center for realistic 32p load (~512 total)

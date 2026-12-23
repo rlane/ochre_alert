@@ -13,6 +13,7 @@ import type { SavedMultiplayerSession } from '../net/mpSessionStorage';
 import { DEFAULT_GAME_SERVER_HOST, normalizeServerHost } from '../net/serverUrl';
 import type { LobbyServerStatus } from '../net/netClient';
 import {
+  CLASSIC_MAP_ID,
   SUPPORTED_MAP_SIZES,
   SKIRMISH_MAPS,
   SUPPORTED_MAPS,
@@ -28,6 +29,8 @@ import {
   type LobbyListMessage,
   type MapSizeId,
 } from '../net/netProtocol';
+import { MapLayouts, STANDARD_LAYOUT_SEED, type LayoutSettings } from '../bridge/mapLayouts';
+import { MapPanel, TEAM_COLORS, randomSeed } from './mapPanel';
 import { loadCommanderName, saveCommanderName } from './petname';
 
 export type SkirmishPresetId = '1v1' | '1v1v1v1' | '2v2' | '4v4' | 'benchmark';
@@ -48,6 +51,8 @@ export interface SkirmishLaunchConfig {
   botProfiles: string[];
   /** Canonical AI difficulty tier (`0 = Easy 70%`, `1 = Normal 100%`, `2 = Hard 130%`, `3 = Brutal 160%`). */
   aiDifficulty: number;
+  /** Encoded map layout, if the menu has made it already. */
+  layout?: Uint8Array;
 }
 
 export interface LobbyModalCallbacks {
@@ -87,7 +92,6 @@ export interface LobbyModalCallbacks {
 /** Hint for the 1v1 preset. */
 const HINT_1V1 = `You command Team 1 (Allied Blue) with zero AI teammates. Start with 1 Engineer and $${STARTING_CREDITS.toLocaleString()} credits — press B to place a Barracks!`;
 
-const TEAM_COLORS = ['#3b9cff', '#ff4d57', '#f0b429', '#2ecc71'] as const;
 const TEAM_NAMES = ['Allied Blue', 'Crimson', 'Ochre Gold', 'Emerald'] as const;
 
 interface AiSlotDescriptor {
@@ -107,9 +111,8 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function randomSeed(): number {
-  return Math.floor(Math.random() * 999999) + 1;
-}
+/** Longest wait for a map that is still being made when a skirmish is launched. */
+const LAYOUT_WAIT_MS = 15_000;
 
 /**
  * Mode Switcher & Multi-Match Lobby Modal for Ochre Alert:
@@ -123,6 +126,7 @@ export class LobbyModal {
   private readonly root: HTMLDivElement;
   private readonly callbacks: LobbyModalCallbacks;
 
+  private readonly layouts = new MapLayouts();
   private activeTab: LobbyTabId = 'skirmish';
   private aiCatalog: AiProfileInfo[] = [...DEFAULT_AI_CATALOG];
   private singleOpponentProfile = DEFAULT_AI_PROFILE_ID;
@@ -152,6 +156,8 @@ export class LobbyModal {
   private skAiDifficultySelect!: HTMLSelectElement;
   private skMapSelect!: HTMLSelectElement;
   private skMapSizeSelect!: HTMLSelectElement;
+  private skMapPanel!: MapPanel;
+  private skLaunchBtn!: HTMLButtonElement;
   private skMapSizeOverridden = false;
   private skMapSizeManualValue: MapSizeId = 'small';
   private singleAiWrap!: HTMLElement;
@@ -177,8 +183,7 @@ export class LobbyModal {
   private hostErrorEl!: HTMLElement;
   private hostLobbyTitleEl!: HTMLElement;
   private hostLobbyCountEl!: HTMLElement;
-  private hostLobbySeedInput!: HTMLInputElement;
-  private hostLobbySeedRandBtn!: HTMLButtonElement;
+  private hostMapPanel!: MapPanel;
   private hostLobbyTeamsSelect!: HTMLSelectElement;
   private hostLobbyAiDifficultySelect!: HTMLSelectElement;
   private hostLobbyMapTypeSelect!: HTMLSelectElement;
@@ -198,6 +203,7 @@ export class LobbyModal {
   private joinLobbyListEl!: HTMLElement;
   private joinLobbyTitleEl!: HTMLElement;
   private joinLobbyMetaEl!: HTMLElement;
+  private joinMapPanel!: MapPanel;
   private joinSlotListEl!: HTMLElement;
   private joinSpectatorsEl!: HTMLElement;
   private joinLobbyErrorEl!: HTMLElement;
@@ -213,7 +219,6 @@ export class LobbyModal {
   constructor(parent: HTMLElement, callbacks: LobbyModalCallbacks) {
     this.callbacks = callbacks;
     this.commanderName = loadCommanderName();
-    const initialSeed = randomSeed();
     const mapTypeOptions = SUPPORTED_MAPS.map(
       (m) => `<option value="${escapeHtml(m.label)}">${escapeHtml(m.label)}</option>`
     ).join('');
@@ -302,11 +307,8 @@ export class LobbyModal {
                 ${mapSizeOptions('small')}
               </select>
             </label>
-            <label class="form-field">
-              <span>Map Seed</span>
-              <input type="number" id="sk-seed" value="${initialSeed}" min="1" max="999999" />
-            </label>
           </div>
+          <div id="sk-map-panel"></div>
 
           <div class="sk-single-ai" id="sk-single-ai-wrap">
             <label class="form-field">
@@ -403,14 +405,7 @@ export class LobbyModal {
                 <span class="mp-lobby-badge" id="host-lobby-count">1 / 4</span>
               </div>
               <div class="mp-lobby-settings-grid">
-                <label class="form-field mp-setting-col-2">
-                  <span>Map Seed</span>
-                  <div class="mp-seed-wrap">
-                    <input type="number" id="host-lobby-seed" value="${initialSeed}" min="1" max="999999999" />
-                    <button type="button" class="cmd-btn mp-seed-rand" id="host-lobby-seed-rand" title="Randomize Map Seed">↻</button>
-                  </div>
-                </label>
-                <label class="form-field mp-setting-col-2">
+                <label class="form-field">
                   <span>Number of Teams</span>
                   <select id="host-lobby-teams">
                     <option value="2">2 Teams</option>
@@ -418,25 +413,26 @@ export class LobbyModal {
                     <option value="4">4 Teams</option>
                   </select>
                 </label>
-                <label class="form-field mp-setting-col-2">
+                <label class="form-field">
                   <span>AI Difficulty</span>
                   <select id="mp-lobby-ai-difficulty">
                     ${aiDifficultyOptions(DEFAULT_AI_DIFFICULTY)}
                   </select>
                 </label>
-                <label class="form-field mp-setting-col-3">
+                <label class="form-field">
                   <span>Map Type</span>
                   <select id="host-lobby-map-type">
                     ${mapTypeOptions}
                   </select>
                 </label>
-                <label class="form-field mp-setting-col-3">
+                <label class="form-field">
                   <span>Map Size</span>
                   <select id="host-lobby-map-size">
                     ${mapSizeOptions('medium')}
                   </select>
                 </label>
               </div>
+              <div id="host-map-panel"></div>
             </div>
 
             <div class="mp-slots-card">
@@ -497,6 +493,7 @@ export class LobbyModal {
                 <span class="mp-lobby-name" id="join-lobby-title">Match Lobby</span>
                 <div class="mp-readonly-meta" id="join-lobby-meta"></div>
               </div>
+              <div id="join-map-panel"></div>
             </div>
 
             <div class="mp-slots-card">
@@ -571,6 +568,13 @@ export class LobbyModal {
     this.skAiDifficultySelect = this.root.querySelector('#skirmish-ai-difficulty') as HTMLSelectElement;
     this.skMapSelect = this.root.querySelector('#sk-map') as HTMLSelectElement;
     this.skMapSizeSelect = this.root.querySelector('#sk-map-size') as HTMLSelectElement;
+    this.skLaunchBtn = this.root.querySelector('#sk-launch') as HTMLButtonElement;
+    this.skMapPanel = new MapPanel(this.root.querySelector('#sk-map-panel') as HTMLElement, {
+      id: 'sk',
+      layouts: this.layouts,
+      onChange: () => {},
+      onCode: (settings) => this.applySkirmishMapCode(settings),
+    });
     this.singleAiWrap = this.root.querySelector('#sk-single-ai-wrap')!;
     this.singleAiSelect = this.root.querySelector('#sk-opponent-ai') as HTMLSelectElement;
     this.rosterWrap = this.root.querySelector('#sk-roster-wrap')!;
@@ -593,8 +597,16 @@ export class LobbyModal {
     this.hostErrorEl = this.root.querySelector('#host-error')!;
     this.hostLobbyTitleEl = this.root.querySelector('#host-lobby-title')!;
     this.hostLobbyCountEl = this.root.querySelector('#host-lobby-count')!;
-    this.hostLobbySeedInput = this.root.querySelector('#host-lobby-seed') as HTMLInputElement;
-    this.hostLobbySeedRandBtn = this.root.querySelector('#host-lobby-seed-rand') as HTMLButtonElement;
+    this.hostMapPanel = new MapPanel(this.root.querySelector('#host-map-panel') as HTMLElement, {
+      id: 'host-lobby',
+      layouts: this.layouts,
+      onChange: () => this.pushHostSettings(),
+      onCode: (settings) => this.applyHostMapCode(settings),
+    });
+    this.joinMapPanel = new MapPanel(this.root.querySelector('#join-map-panel') as HTMLElement, {
+      id: 'join-lobby',
+      layouts: this.layouts,
+    });
     this.hostLobbyTeamsSelect = this.root.querySelector('#host-lobby-teams') as HTMLSelectElement;
     this.hostLobbyAiDifficultySelect = this.root.querySelector(
       '#mp-lobby-ai-difficulty'
@@ -954,6 +966,85 @@ export class LobbyModal {
     } else {
       this.skMapSizeSelect.value = preset === '1v1' ? 'small' : 'medium';
     }
+    this.skMapPanel.show({
+      mapId: preset === 'benchmark' ? CLASSIC_MAP_ID : map.id,
+      teams: preset === '1v1v1v1' ? 4 : 2,
+      size: getMapSizeSpec(this.skMapSizeSelect.value).width,
+    });
+  }
+
+  private applySkirmishMapCode(code: LayoutSettings): string | null {
+    const problem = this.mapCodeProblem(code);
+    if (problem) return problem;
+    if (code.teams === 3) {
+      return 'Offline matches have two or four teams. Host a multiplayer match to play this map.';
+    }
+    if (code.teams === 4) {
+      this.presetSelect.value = '1v1v1v1';
+    } else if (this.presetSelect.value === '1v1v1v1' || this.presetSelect.value === 'benchmark') {
+      this.presetSelect.value = '1v1';
+    }
+    this.skMapSelect.value = code.mapId;
+    this.skMapSizeOverridden = true;
+    this.skMapSizeManualValue = SUPPORTED_MAP_SIZES.find((s) => s.width === code.size)!.id;
+    this.presetSelect.dispatchEvent(new Event('change'));
+    return null;
+  }
+
+  private applyHostMapCode(code: LayoutSettings): string | null {
+    const problem = this.mapCodeProblem(code);
+    if (problem) return problem;
+    this.hostLobbyMapTypeSelect.value = SUPPORTED_MAPS.find((m) => m.id === code.mapId)!.label;
+    this.hostLobbyTeamsSelect.value = String(code.teams);
+    this.hostLobbyMapSizeSelect.value = SUPPORTED_MAP_SIZES.find((s) => s.width === code.size)!.id;
+    this.pushHostSettings(code.seed);
+    return null;
+  }
+
+  private mapCodeProblem({ mapId, teams, size }: LayoutSettings): string | null {
+    const map = SUPPORTED_MAPS.find((m) => m.id === mapId && m.id !== CLASSIC_MAP_ID);
+    const known = map && mapSupportsTeams(map, teams) && SUPPORTED_MAP_SIZES.some((s) => s.width === size);
+    return known ? null : 'This version of the game does not have the map of this code.';
+  }
+
+  private pushHostSettings(seed?: number): void {
+    if (!this.currentLobby) return;
+    const map = getMapSpecByLabel(this.hostLobbyMapTypeSelect.value);
+    const size = getMapSizeSpec(this.hostLobbyMapSizeSelect.value);
+    const teams = Math.max(2, Math.min(4, Number(this.hostLobbyTeamsSelect.value) || 2));
+    this.hostMapPanel.show({ mapId: map.id, teams, size: size.width, seed });
+    this.callbacks.onUpdateLobbySettings({
+      map_seed: this.hostMapPanel.seed,
+      team_count: teams,
+      map_type: map.label,
+      map_size: size.id,
+      ai_difficulty: clampAiDifficulty(Number(this.hostLobbyAiDifficultySelect.value)),
+    });
+  }
+
+  /** Launches with the map that the panel shows, waiting for it if it is still being made. */
+  private async launchSkirmish(): Promise<void> {
+    this.clearAllErrors();
+    const preset = this.presetSelect.value as SkirmishPresetId;
+    const config = this.resolvePreset(preset, this.skMapPanel.seed);
+    const settings = this.skMapPanel.settings;
+    if (settings) {
+      let layout = this.layouts.ready(settings);
+      if (!layout) {
+        this.skLaunchBtn.disabled = true;
+        this.skLaunchBtn.textContent = 'Making the map…';
+        const timeout = new Promise<null>((resolve) => window.setTimeout(resolve, LAYOUT_WAIT_MS, null));
+        // Without a layout the match makes its own
+        layout = await Promise.race([this.layouts.get(settings), timeout]);
+        this.skLaunchBtn.disabled = false;
+        this.skLaunchBtn.textContent = 'Launch Match';
+        if (!this.isOpen || this.activeTab !== 'skirmish') return;
+      }
+      config.layout = layout?.bytes;
+    }
+    this.callbacks.onStartSkirmish(config);
+    this.skMapPanel.matchStarted();
+    this.close();
   }
 
   /** Disables lobby options the selected map does not support; the server enforces the same rule. */
@@ -1063,6 +1154,7 @@ export class LobbyModal {
     this.skMapSizeSelect.addEventListener('change', () => {
       this.skMapSizeOverridden = true;
       this.skMapSizeManualValue = getMapSizeSpec(this.skMapSizeSelect.value).id;
+      this.syncSkirmishMapOptions();
     });
 
     this.singleAiSelect.addEventListener('change', () => {
@@ -1084,13 +1176,7 @@ export class LobbyModal {
       });
     });
 
-    this.root.querySelector('#sk-launch')!.addEventListener('click', () => {
-      this.clearAllErrors();
-      const seed = Number((this.root.querySelector('#sk-seed') as HTMLInputElement).value) || 1337;
-      const preset = this.presetSelect.value as SkirmishPresetId;
-      this.callbacks.onStartSkirmish(this.resolvePreset(preset, seed));
-      this.close();
-    });
+    this.skLaunchBtn.addEventListener('click', () => void this.launchSkirmish());
 
     this.bugReportInput.addEventListener('change', () => {
       const f = this.bugReportInput.files?.[0];
@@ -1164,27 +1250,7 @@ export class LobbyModal {
     });
 
     // Host Multiplayer: Lobby Settings
-    const pushHostSettings = () => {
-      if (!this.currentLobby) return;
-      const rawSeed = Number(this.hostLobbySeedInput.value);
-      const seed = Math.max(1, Math.min(999999999, Math.round(Number.isFinite(rawSeed) ? rawSeed : randomSeed())));
-      const teamCount = Math.max(2, Math.min(4, Number(this.hostLobbyTeamsSelect.value) || 2));
-      const mapType = this.hostLobbyMapTypeSelect.value || SUPPORTED_MAPS[0].label;
-      const mapSize = getMapSizeSpec(this.hostLobbyMapSizeSelect.value).id;
-      const aiDifficulty = clampAiDifficulty(Number(this.hostLobbyAiDifficultySelect.value));
-      this.callbacks.onUpdateLobbySettings({
-        map_seed: seed,
-        team_count: teamCount,
-        map_type: mapType,
-        map_size: mapSize,
-        ai_difficulty: aiDifficulty,
-      });
-    };
-    this.hostLobbySeedInput.addEventListener('change', pushHostSettings);
-    this.hostLobbySeedRandBtn.addEventListener('click', () => {
-      this.hostLobbySeedInput.value = String(randomSeed());
-      pushHostSettings();
-    });
+    const pushHostSettings = () => this.pushHostSettings();
     this.hostLobbyTeamsSelect.addEventListener('change', pushHostSettings);
     this.hostLobbyAiDifficultySelect.addEventListener('change', pushHostSettings);
     this.hostLobbyMapTypeSelect.addEventListener('change', pushHostSettings);
@@ -1307,6 +1373,7 @@ export class LobbyModal {
     this.root.classList.remove('lobby-startup-backdrop');
     this.closeBtn.classList.remove('hidden');
     this.isOpen = true;
+    this.skMapPanel.refresh();
     this.root.classList.remove('hidden');
     if (tab) {
       this.switchTab(tab);
@@ -1563,9 +1630,6 @@ export class LobbyModal {
       const occupiedCount = lobby.slots.filter((s) => s.occupant.kind !== 'unoccupied').length;
       this.hostLobbyCountEl.textContent = `${occupiedCount} / ${lobby.max_players} slots · ${lobby.connected_humans.length} human${lobby.connected_humans.length === 1 ? '' : 's'}`;
 
-      if (document.activeElement !== this.hostLobbySeedInput) {
-        this.hostLobbySeedInput.value = String(lobby.map_seed);
-      }
       this.hostLobbyTeamsSelect.value = String(lobby.team_count);
       this.hostLobbyAiDifficultySelect.value = String(lobbyAiDifficulty);
       if (
@@ -1576,6 +1640,12 @@ export class LobbyModal {
       this.hostLobbyMapSizeSelect.value =
         lobby.map_size || defaultMapSizeForPlayers(lobby.max_players);
       this.syncHostMapLimits();
+      this.hostMapPanel.show({
+        mapId: getMapSpecByLabel(lobby.map_type).id,
+        teams: lobby.team_count,
+        size: lobby.map_width ?? getMapSizeSpec(lobby.map_size).width,
+        seed: lobby.map_seed,
+      });
 
       // Build map of human client_id -> current slot_index for clear swap hints
       const humanSlotMap = new Map<number, number>();
@@ -1678,12 +1748,18 @@ export class LobbyModal {
     if (showJoinLobby) {
       this.joinLobbyTitleEl.textContent = lobby.match_name;
       this.joinLobbyMetaEl.innerHTML = `
-        <span class="mp-meta-chip">Seed #${lobby.map_seed}</span>
+        <span class="mp-meta-chip">${lobby.map_seed === STANDARD_LAYOUT_SEED ? 'Standard layout' : `Seed #${lobby.map_seed}`}</span>
         <span class="mp-meta-chip">${lobby.team_count} Teams</span>
         <span class="mp-meta-chip">${escapeHtml(formatMapSizeBadge(lobby.map_size, lobby.map_width, lobby.map_height))}</span>
         <span class="mp-meta-chip">${escapeHtml(lobby.map_type)}</span>
         <span class="mp-meta-chip" id="mp-lobby-ai-difficulty" data-ai-difficulty="${lobbyAiDifficulty}">AI: ${escapeHtml(formatAiDifficultyLabel(lobbyAiDifficulty))}</span>
       `;
+      this.joinMapPanel.show({
+        mapId: getMapSpecByLabel(lobby.map_type).id,
+        teams: lobby.team_count,
+        size: lobby.map_width ?? getMapSizeSpec(lobby.map_size).width,
+        seed: lobby.map_seed,
+      });
 
       const isLocalSpectating = lobby.spectators.some((s) => s.client_id === lobby.your_client_id);
       this.joinSpectateBtn.disabled = isLocalSpectating;

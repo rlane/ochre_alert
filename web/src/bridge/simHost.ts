@@ -18,7 +18,8 @@ import type { WorkerInboundMessage, WorkerOutboundMessage } from './wasmWorker';
 declare const __HAS_WASM_PKG__: boolean;
 declare const __HAS_WASM_SINGLE_PKG__: boolean;
 
-const WORKER_START_TIMEOUT_MS = 6000;
+/** Generating a large map takes a few seconds on a slow machine. */
+const WORKER_START_TIMEOUT_MS = 15000;
 
 type WasmBuild = 'threaded' | 'single';
 type UpdateListener = (update: SimUpdate) => void;
@@ -217,7 +218,7 @@ class WorkerHost extends SimHost {
   }
 }
 
-function wasmModuleUrl(build: WasmBuild): string {
+export function wasmModuleUrl(build: WasmBuild): string {
   const rawBase = import.meta.env.BASE_URL || '/';
   const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
   const dir = build === 'single' ? 'wasm-single' : 'wasm';

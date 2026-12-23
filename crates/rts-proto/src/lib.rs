@@ -482,6 +482,8 @@ mod tests {
                 }],
                 team_count: 4,
                 map: MapId::AlpineVillage,
+                layout: vec![1, 2, 3],
+                tile_hash: 99,
             },
             ServerMessage::FullBaselineSnapshot(Box::new(baseline)),
             ServerMessage::DeltaSnapshot(Box::new(delta)),
@@ -1686,7 +1688,7 @@ mod tests {
     }
 
     #[test]
-    fn match_start_team_count_roundtrip_and_legacy_decode() {
+    fn match_start_carries_the_map_layout() {
         let msg = ServerMessage::MatchStart {
             map_seed: 346977,
             map_width: 256,
@@ -1724,24 +1726,17 @@ mod tests {
                 },
             ],
             team_count: 4,
-            map: MapId::Classic,
+            map: MapId::Farmland,
+            layout: vec![7; 20_000],
+            tile_hash: u64::MAX - 1,
         };
         let encoded = msg.encode();
-        let decoded = ServerMessage::decode(&encoded).expect("decode MatchStart with team_count");
+        let decoded = ServerMessage::decode(&encoded).expect("decode MatchStart");
         assert_eq!(decoded, msg);
-
-        // Frames from before `map` existed end at `team_count` and mean the classic map.
-        let without_map = &encoded[..encoded.len() - 1 - MapId::Classic.id().len()];
-        assert_eq!(
-            ServerMessage::decode(without_map).expect("decode MatchStart without map"),
-            msg
+        assert!(
+            ServerMessage::decode(&encoded[..encoded.len() - 8]).is_err(),
+            "cut off frame"
         );
-
-        // Legacy wire frame lacking trailing `team_count` byte must infer team_count = 4 from roster!
-        let legacy_bytes = &without_map[..without_map.len() - 1];
-        let legacy_decoded = ServerMessage::decode(legacy_bytes)
-            .expect("decode legacy MatchStart without team_count");
-        assert_eq!(legacy_decoded, msg);
     }
 
     #[test]

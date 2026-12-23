@@ -159,6 +159,12 @@
           "onMatchStart",
           {
             "isSpectator": false,
+            "layout": [
+              120,
+              156,
+              0,
+              255
+            ],
             "localPlayerId": 1,
             "localTeamId": 1,
             "mapHeight": 8,
@@ -186,11 +192,12 @@
             "reconnectToken": "18446744073709551610",
             "teamCount": 3,
             "tickHz": 20,
+            "tileHash": "18446744073709551608",
             "unitCap": 90
           }
         ]
       ],
-      "hex": "826300000000000000100008001400010100faffffffffffffff5a00020000000341646101010109426f7420c39c6e6974030e616c70696e655f76696c6c616765",
+      "hex": "826300000000000000100008001400010100faffffffffffffff5a00020000000341646101010109426f7420c39c6e6974030e616c70696e655f76696c6c61676504000000789c00fff8ffffffffffffff",
       "name": "MatchStart",
       "view": null
     },

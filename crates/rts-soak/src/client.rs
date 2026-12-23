@@ -15,6 +15,7 @@ use rts_proto::{
     dequantize_coord, quantize_coord, ClientLobbyMsg, ClientMessage, ClientViewState,
     ServerLobbyMsg, ServerMessage, SlotOccupant, OMNISCIENT_TEAM,
 };
+use rts_sim::map_layout::{self, MapLayout};
 use rts_sim::terrain::generate_map;
 use rts_sim::types::{
     BuildingKind, MapBiome, MapPingKind, SmokeCloud, UnitKind, MAP_PING_DURATION_TICKS,
@@ -390,6 +391,8 @@ pub async fn run_simulated_player_client(
                         reconnect_token: tok,
                         team_count: server_team_count,
                         map,
+                        layout,
+                        tile_hash,
                         ..
                     } => {
                         outcome.player_id = your_player_id;
@@ -400,15 +403,29 @@ pub async fn run_simulated_player_client(
                             bot = Some(SkirmishBot::new(your_player_id, your_team_id, difficulty));
                         }
                         if terrain.is_none() {
-                            let (grid, _, _) = generate_map(
-                                map,
-                                map_seed,
-                                map_width as u32,
-                                map_height as u32,
-                                server_team_count,
-                                MapBiome::TemperateTown,
-                            );
-                            terrain = Some(grid);
+                            let built = if layout.is_empty() {
+                                Ok(generate_map(
+                                    map,
+                                    map_seed,
+                                    map_width as u32,
+                                    map_height as u32,
+                                    server_team_count,
+                                    MapBiome::TemperateTown,
+                                ))
+                            } else {
+                                MapLayout::decode(&layout).map(|l| map_layout::build(&l))
+                            };
+                            match built {
+                                Ok((grid, _, _)) => {
+                                    if MapLayout::tile_hash(&grid.cells) != tile_hash {
+                                        outcome
+                                            .errors
+                                            .push(format!("client {client_idx} built another map"));
+                                    }
+                                    terrain = Some(grid);
+                                }
+                                Err(e) => outcome.errors.push(format!("client {client_idx}: {e}")),
+                            }
                         }
                     }
                     ServerMessage::FullBaselineSnapshot(snap) => {

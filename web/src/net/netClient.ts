@@ -82,7 +82,6 @@ import {
   type NetTeamDrawEvent,
   type NetTeamPingEvent,
   type NetUnitState,
-  CLASSIC_MAP_ID,
 } from './netProtocol';
 
 export type ConnectionPhase =
@@ -1062,17 +1061,10 @@ export class NetClient implements CommandSink {
       });
     }
 
-    const maxRosterTeamId = players.reduce(
-      (maxId, p) => (p.teamId < 255 && p.teamId > maxId ? p.teamId : maxId),
-      1
-    );
-    const inferredTeamCount = Math.max(2, maxRosterTeamId + 1);
-    const trailingTeamCount = r.remaining >= 1 ? r.readU8() : 0;
-    const teamCount =
-      trailingTeamCount >= 2
-        ? trailingTeamCount
-        : inferredTeamCount;
-    const mapId = r.remaining >= 1 ? r.readShortString() : CLASSIC_MAP_ID;
+    const teamCount = r.readU8();
+    const mapId = r.readShortString();
+    const layout = r.readByteBlob().slice(); // outlives the network buffer
+    const tileHash = r.readU64();
 
     this.localPlayerId = localPlayerId;
     this.localTeamId = localTeamId;
@@ -1105,6 +1097,8 @@ export class NetClient implements CommandSink {
       unitCap,
       players,
       mapId,
+      layout,
+      tileHash,
     });
   }
 

@@ -17,9 +17,13 @@ impl ServerCore {
             })
             .and_then(|request| self.handle_lobby_request(conn_id, request));
         if let Err(LobbyError { code, message }) = result {
-            let code = code.to_string();
-            self.send_lobby(conn_id, &ServerLobbyMsg::LobbyError { code, message });
+            self.send_lobby_error(conn_id, code, message);
         }
+    }
+
+    pub(crate) fn send_lobby_error(&self, conn_id: u64, code: &str, message: String) {
+        let code = code.to_string();
+        self.send_lobby(conn_id, &ServerLobbyMsg::LobbyError { code, message });
     }
 
     fn handle_lobby_request(&mut self, conn_id: u64, request: ClientLobbyMsg) -> LobbyResult {
@@ -85,6 +89,8 @@ impl ServerCore {
                     match_name,
                     ai_difficulty,
                 });
+                let match_id = lobby.info.match_id;
+                self.prepare_layout(match_id);
                 self.broadcast_lobby_detail(conn_id);
                 self.broadcast_lobby_list();
             }
@@ -128,6 +134,7 @@ impl ServerCore {
                 format!("Server has reached maximum concurrent matches ({limit})"),
             ));
         };
+        self.prepare_layout(match_id);
         self.enter_match(conn_id, match_id);
         self.broadcast_lobby_detail(conn_id);
         self.broadcast_lobby_list();
@@ -154,9 +161,15 @@ impl ServerCore {
         Ok(())
     }
 
-    fn start_match(&mut self, conn_id: u64) -> LobbyResult {
-        self.lobby_of(conn_id)?.require_host(conn_id)?;
-        let match_id = self.match_of(conn_id).expect("the host is in the lobby");
+    /// Starts the match of its host, now or as soon as the map layout is finished.
+    pub(crate) fn start_match(&mut self, conn_id: u64) -> LobbyResult {
+        let lobby = self.lobby_of(conn_id)?;
+        lobby.require_host(conn_id)?;
+        lobby.starting_slots()?;
+        let match_id = lobby.info.match_id;
+        if !self.is_layout_ready(match_id, conn_id) {
+            return Ok(());
+        }
         let Some(Match::Lobby(lobby)) = self.matches.remove(&match_id) else {
             unreachable!("lobby_of found the lobby");
         };

@@ -59,7 +59,8 @@ export interface WasmSim {
     mapWidth: number,
     mapHeight: number,
     teamCount: number,
-    mapId?: string
+    mapId?: string,
+    layout?: Uint8Array
   ): void;
 
   map_features_json(): string;
@@ -91,13 +92,16 @@ interface WasmSimConstructor {
     mapHeight: number,
     botProfilesJson: string,
     aiDifficulty: number,
-    mapId?: string
+    mapId?: string,
+    layout?: Uint8Array
   ): WasmSim;
 }
 
 interface WasmModuleFunctions {
   ai_catalog_json(): string;
   build_git_commit(): string;
+  /** Encoded layout, or empty if the map has none for these settings. */
+  generate_map_layout(mapId: string, seed: number, teamCount: number, size: number): Uint8Array;
 }
 // wasm-interface-end
 
@@ -119,6 +123,8 @@ export interface SimSetup {
   mapHeight?: number;
   aiDifficulty: number;
   mapId?: string;
+  /** Encoded map layout. Without one, the simulation generates it from the seed. */
+  layout?: Uint8Array;
 }
 
 export async function loadWasmModule(
@@ -141,7 +147,8 @@ export function createWasmSim(mod: WasmModule, setup: SimSetup): WasmSim {
           setup.mapHeight ?? 256,
           setup.botProfilesJson ?? '[]',
           setup.aiDifficulty,
-          setup.mapId
+          setup.mapId,
+          setup.layout
         )
       : new mod.SimBridge(setup.seed, setup.unitCount);
   checkAbiVersion(sim.abi_version());

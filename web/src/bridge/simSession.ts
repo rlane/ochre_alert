@@ -35,6 +35,8 @@ export interface SimRequests {
       mapHeight: number;
       teamCount: number;
       mapId: string;
+      /** Encoded map layout; empty for Classic, which uses the seed instead. */
+      layout: Uint8Array;
     };
     result: TerrainCopy;
   };
@@ -104,9 +106,12 @@ const HANDLERS: Handlers = {
     sim.select_building_ids(new Uint32Array(0));
     sim.select_entity_ids(ids);
   },
-  init_multiplayer_terrain: (session, { seed, mapWidth, mapHeight, teamCount, mapId }) => {
+  init_multiplayer_terrain: (
+    session,
+    { seed, mapWidth, mapHeight, teamCount, mapId, layout }
+  ) => {
     session.paused = true;
-    session.sim.init_multiplayer_map(seed, mapWidth, mapHeight, teamCount, mapId);
+    session.sim.init_multiplayer_map(seed, mapWidth, mapHeight, teamCount, mapId, layout);
     return session.copyTerrain();
   },
   get_pathing_telemetry: ({ sim }) => sim.pathing_telemetry_json(),

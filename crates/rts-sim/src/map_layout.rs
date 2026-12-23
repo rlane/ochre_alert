@@ -58,7 +58,7 @@ pub struct MapLayout {
     pub attempt: u8,
     pub teams: u8,
     pub size: u32,
-    /// Base of each team. Standard layouts leave this out and use the usual places.
+    /// Base of each team. The files of the standard layouts leave this out: it is the usual places.
     #[serde(default)]
     pub bases: Vec<[f32; 2]>,
     /// Shifts the low hills. City ground is level.
@@ -229,6 +229,10 @@ pub fn standard_layout(map: MapId, teams: u8, size: u32) -> Option<MapLayout> {
         )
     });
     layout.map = map;
+    if layout.bases.is_empty() {
+        let regions = team_spawn_regions(size, size, teams);
+        layout.bases = regions.iter().map(|r| [r.center_x, r.center_z]).collect();
+    }
     Some(layout)
 }
 

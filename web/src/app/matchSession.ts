@@ -1,4 +1,5 @@
 import { DEFAULT_AI_DIFFICULTY } from '../bridge/aiCatalog';
+import { tileHash } from '../bridge/mapLayouts';
 import type { SimBridge } from '../bridge/simBridge';
 import { clearMpSession } from '../net/mpSessionStorage';
 import type { NetClientCallbacks } from '../net/netClient';
@@ -17,6 +18,8 @@ export interface SkirmishSetup {
   mapHeight?: number;
   aiDifficulty?: number;
   mapId?: string;
+  /** Encoded map layout of this seed, if it has been made already. */
+  layout?: Uint8Array;
 }
 
 /** What a bug report file says about how the match looked. */
@@ -37,11 +40,13 @@ export class MatchSession {
   /** The current match is the benchmark's battle. */
   public isBenchmark = false;
   /** What a rematch repeats, on another map. */
-  private lastSkirmish: Omit<SkirmishSetup, 'seed'> = { playerCount: 2, teamCount: 2 };
+  private lastSkirmish: Omit<SkirmishSetup, 'seed' | 'layout'> = { playerCount: 2, teamCount: 2 };
   /** Map seed of the current match on a server, or -1. */
   private serverMapSeed = -1;
   /** Map layout of the current match on a server, or empty. */
   private serverMapId = '';
+  /** Hash of the terrain of the current match on a server. */
+  private serverTileHash = 0n;
   /** Changes at every start of a match on a server, so that a slow one can tell it is outdated. */
   private serverMatchVersion = 0;
   private pausedForGameOver = false;
@@ -52,7 +57,7 @@ export class MatchSession {
 
   public async startSkirmish(setup: SkirmishSetup): Promise<void> {
     const { sim, lobby, sceneRenderer } = this.game;
-    const { seed, ...rest } = setup;
+    const { seed, layout, ...rest } = setup;
     this.lastSkirmish = rest;
     this.leaveMatch();
     sim.localPlayerId = 0;
@@ -67,7 +72,8 @@ export class MatchSession {
       setup.mapWidth,
       setup.mapHeight,
       setup.aiDifficulty ?? DEFAULT_AI_DIFFICULTY,
-      setup.mapId
+      setup.mapId,
+      layout
     );
     await this.game.pause.set(false);
     lobby.setAiCatalog(sim.getAiCatalog());
@@ -193,6 +199,7 @@ export class MatchSession {
       sim.views === netClient.views &&
       this.serverMapSeed === Number(start.mapSeed) &&
       this.serverMapId === start.mapId &&
+      this.serverTileHash === start.tileHash &&
       sim.getMapWidth() === start.mapWidth &&
       sim.getMapHeight() === start.mapHeight &&
       !lobby.visible;
@@ -205,6 +212,7 @@ export class MatchSession {
     void this.game.pause.setSafely(false);
     this.serverMapSeed = Number(start.mapSeed);
     this.serverMapId = start.mapId;
+    this.serverTileHash = start.tileHash;
     lobby.handleLobbyLeft();
     if (lobby.visible) lobby.close();
 
@@ -220,18 +228,23 @@ export class MatchSession {
   }
 
   private async showServerMatch(start: MatchStart, isCurrent: () => boolean): Promise<void> {
-    const { sim, netClient, sceneRenderer } = this.game;
-    await this.orShowLoadFailure(
+    const { sim, netClient, sceneRenderer, hud } = this.game;
+    const terrainReady = await this.orShowLoadFailure(
       sim.prepareMultiplayerTerrain(
         netClient.views,
         Number(start.mapSeed),
         start.mapWidth,
         start.mapHeight,
         start.teamCount,
-        start.mapId
+        start.mapId,
+        start.layout
       )
     );
     if (!isCurrent()) return;
+    if (!terrainReady || tileHash(netClient.views.terrainTypes) !== start.tileHash) {
+      console.error('Terrain differs from the server', start.mapId, start.mapSeed);
+      hud.showToast('This map differs from the server’s map. Reload the page to update.', 'error');
+    }
 
     sim.multiplayerTeams = start.players.filter((p) => !p.isSpectator).map((p) => p.teamId);
     sim.attachExternalMode(

@@ -178,7 +178,8 @@ export class SimBridge extends SnapshotReader {
     mapWidth?: number,
     mapHeight?: number,
     aiDifficulty = DEFAULT_AI_DIFFICULTY,
-    mapId?: string
+    mapId?: string,
+    layout?: Uint8Array
   ): Promise<void> {
     this.multiplayerTeams = null;
     this.detachSource();
@@ -194,6 +195,7 @@ export class SimBridge extends SnapshotReader {
       mapHeight,
       aiDifficulty: clampAiDifficulty(aiDifficulty),
       mapId,
+      layout,
     };
 
     // If coi-serviceworker.js is about to reload the page once to enable crossOriginIsolated,
@@ -451,8 +453,9 @@ export class SimBridge extends SnapshotReader {
   }
 
   /**
-   * Generates the map of a multiplayer match, the same way as the server does, and copies its
-   * terrain to `targetViews`. Call before `attachExternalMode`.
+   * Builds the map of a multiplayer match from the `layout` that the server sent (Classic has
+   * none and uses the seed), and copies its terrain to `targetViews`. Call before
+   * `attachExternalMode`.
    */
   public async prepareMultiplayerTerrain(
     targetViews: SnapshotViews,
@@ -460,7 +463,8 @@ export class SimBridge extends SnapshotReader {
     mapWidth: number,
     mapHeight: number,
     teamCount: number,
-    mapId: string
+    mapId: string,
+    layout: Uint8Array
   ): Promise<boolean> {
     if (!this.host) await this.init(1337, 0, 2, 2);
     const { heights, types, riverSdf } = await this.request('init_multiplayer_terrain', {
@@ -469,6 +473,7 @@ export class SimBridge extends SnapshotReader {
       mapHeight,
       teamCount: Math.max(2, Math.min(8, teamCount | 0)),
       mapId,
+      layout,
     });
     if (
       heights.length !== targetViews.terrainHeights.length ||
