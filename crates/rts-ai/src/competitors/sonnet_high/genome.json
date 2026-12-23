@@ -1,1 +1,37 @@
-{ "round": 0, "genes": {} }
+{
+  "round": 10,
+  "genes": {
+    "dock_hp": {
+      "default": 0.45,
+      "value": 0.45
+    },
+    "infantry_cap": {
+      "default": 18.0,
+      "value": 26.0
+    },
+    "regroup_ticks": {
+      "default": 140.0,
+      "value": 140.0
+    },
+    "retreat_ratio": {
+      "default": 1.1,
+      "value": 0.9753
+    },
+    "screen_infantry": {
+      "default": 6.0,
+      "value": 4.0
+    },
+    "strike_min_tanks": {
+      "default": 6.0,
+      "value": 7.0
+    },
+    "strike_power_ratio": {
+      "default": 1.2,
+      "value": 1.3452
+    },
+    "team_screen_scale": {
+      "default": 1.5,
+      "value": 1.2225
+    }
+  }
+}

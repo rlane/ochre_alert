@@ -1,0 +1,6 @@
+sonnet_high R10: ACCEPTED  72.3% -> 77.4% (+5.1 +/- 3.3, 160 gate games each)
+  strike_min_tanks 6 -> 7 | strike_power_ratio 1.2 -> 1.345
+  retreat_ratio 1.1 -> 0.975 | regroup_ticks 140 (unchanged)
+  dock_hp 0.45 (unchanged) | screen_infantry 6 -> 4
+  infantry_cap 18 -> 26 | team_screen_scale 1.5 -> 1.223
+  At range limit: infantry_cap
