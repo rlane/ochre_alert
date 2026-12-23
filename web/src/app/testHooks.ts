@@ -84,6 +84,14 @@ export function createTestHooks(game: Game) {
         mapId,
       }),
     startBenchmark: (seed = 1337, unitCount = 2000) => session.startBenchmark(seed, unitCount),
+    // FNV-1a over the tile grid, comparable with `crates/rts-sim/maps/cell-hashes.json`
+    getTerrainHash: () => {
+      let hash = 0xcbf29ce484222325n;
+      for (const tile of sim.views.terrainTypes) {
+        hash = BigInt.asUintN(64, (hash ^ BigInt(tile)) * 0x100000001b3n);
+      }
+      return hash.toString(16).padStart(16, '0');
+    },
     getAiCatalog: () => sim.getAiCatalog(),
     getActiveBotProfiles: () => sim.getActiveBotProfiles(),
     getPlayerIncome: (playerId: number) => sim.getPlayerIncome(playerId),

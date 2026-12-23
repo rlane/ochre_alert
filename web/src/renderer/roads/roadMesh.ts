@@ -16,7 +16,7 @@ import {
   type Vec2,
 } from './geom2d';
 import type { RoadGround } from './ground';
-import type { RoadLayout } from './layout';
+import type { RoadLayout, TrackEnd } from './layout';
 import { vertex, type MeshBuilder, type Rgb } from './meshBuilder';
 import type { RoadBuilders } from './roadBuilders';
 import { isDirt, type Road } from './roadNetwork';
@@ -340,6 +340,28 @@ function addDirt(
   const start = strip(from);
   const end = strip(to);
   for (const i of [0, 1, 2]) dirt.quad(start[i], start[i + 1], end[i + 1], end[i]);
+}
+
+/** Rounds off a track that ends in the open, and fills the gaps where several meet. */
+export function addTrackEnd(
+  ground: RoadGround,
+  { center, halfWidth }: TrackEnd,
+  dirt: MeshBuilder
+): void {
+  const segments = 20;
+  const corner = (i: number, radius: number, lift: number, alpha: number) => {
+    const p = move(center, directionOfAngle((i / segments) * Math.PI * 2), radius);
+    const u = 0.5 + ((p.x - center.x) / halfWidth) * 0.3;
+    const v = (p.z - center.z) * ASPHALT_TEXTURE_SCALE;
+    return vertex(p, ground.roadBase(p) + lift, u, v, alpha);
+  };
+  const middle = corner(0, 0, DIRT_LIFT, DIRT_ALPHA);
+  const side = (i: number) => corner(i, halfWidth, DIRT_LIFT, DIRT_ALPHA);
+  const edge = (i: number) => corner(i, halfWidth + 0.55, DIRT_EDGE_LIFT, 0);
+  for (let i = 0; i < segments; i++) {
+    dirt.triangle(middle, side(i), side(i + 1));
+    dirt.quad(side(i), side(i + 1), edge(i + 1), edge(i));
+  }
 }
 
 /** Spreads the end of a track over the edge of the paved road that it meets. */

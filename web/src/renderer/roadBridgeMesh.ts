@@ -6,7 +6,7 @@ import type { RoadLayout } from './roads/layout';
 import type { MeshBuilder } from './roads/meshBuilder';
 import { addPlaza } from './roads/plazaMesh';
 import { createRoadBuilders } from './roads/roadBuilders';
-import { addRoad } from './roads/roadMesh';
+import { addRoad, addTrackEnd } from './roads/roadMesh';
 import { addFountain, addRoundSquare } from './roads/roundSquareMesh';
 import { addSeawalls } from './roads/seawallMesh';
 
@@ -26,6 +26,7 @@ export function buildRoadBridgeVisuals(
   for (const square of layout.roundSquares) addRoundSquare(layout, square, builders);
   for (const fountain of layout.fountains) addFountain(layout.ground, fountain, builders.curbs);
   for (const road of layout.network.roads) addRoad(layout, road, builders);
+  for (const end of layout.trackEnds) addTrackEnd(layout.ground, end, builders.dirt);
   for (const river of layout.rivers) addSeawalls(layout, river, builders);
   for (const bridge of layout.bridges) addBridge(bridge, builders, layout.isVillage);
 

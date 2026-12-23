@@ -171,7 +171,7 @@ graph LR
 ### Map Sizes & Symmetric Procedural Generation
 Maps are generated deterministically from `(seed, width, height, team_count, biome)` with vector/SDF map features (`MapFeatures`) shared verbatim between simulation and renderer. There are four size tiers; the lobby picks one from the player count, and larger maps have more Oil Derricks.
 
-- **Supported Map Styles:** `Temperate River Town` and `Moated Town Island` (plus biome metadata for `TemperateTown`, `DesertIndustrial`, `SnowyAlpine`, `UrbanRiver`).
+- **Supported Map Styles:** `Temperate River Town` and `Moated Town Island` (procedural, any size and team count), and `Alpine Village` (hand-designed, 256×256, 2 to 4 teams) (plus biome metadata for `TemperateTown`, `DesertIndustrial`, `SnowyAlpine`, `UrbanRiver`).
 - **Vector Roads, Junctions & 3D Bridges:** Wide vector road ribbons (`Highway`, `UrbanStreet`, `DirtTrack`), mitered multi-road junctions, painted crosswalks, smooth Catmull-Rom river SDFs with natural banks and urban seawalls, and oriented 3D `StoneArch` / `ConcreteGirder` bridges with flat decks and smooth ramps aligned to exact screen angles (`0°`, `±45°`, `90°`).
 
 ### Terrain Types & Passability

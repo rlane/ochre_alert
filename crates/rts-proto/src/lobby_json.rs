@@ -11,8 +11,12 @@ pub const MAX_LOBBY_JSON_BYTES: usize = 65_536;
 /// Default procedural map type label for newly created lobbies.
 pub const DEFAULT_MAP_TYPE: &str = "Temperate River Town";
 
-/// Supported map type labels exposed in Host/Join lobbies.
-pub const SUPPORTED_MAP_TYPES: &[&str] = &["Temperate River Town", "Moated Town Island"];
+/// Map type labels exposed in Host/Join lobbies, with the layout each one selects.
+pub const SUPPORTED_MAP_TYPES: &[(&str, MapId)] = &[
+    ("Temperate River Town", MapId::Classic),
+    ("Moated Town Island", MapId::Classic),
+    ("Alpine Village", MapId::AlpineVillage),
+];
 
 /// Default canonical map size tier (`256×256`).
 pub const DEFAULT_MAP_SIZE: &str = "medium";
@@ -118,7 +122,7 @@ pub fn compute_slot_team_id(slot_index: u8, max_players: u8, team_count: u8) -> 
 /// Normalizes an incoming map type label to a supported map type string.
 pub fn normalize_map_type(raw: Option<&str>) -> String {
     let trimmed = raw.unwrap_or("").trim();
-    for &supported in SUPPORTED_MAP_TYPES {
+    for &(supported, _) in SUPPORTED_MAP_TYPES {
         if trimmed.eq_ignore_ascii_case(supported) {
             return supported.to_string();
         }
@@ -127,8 +131,11 @@ pub fn normalize_map_type(raw: Option<&str>) -> String {
 }
 
 /// Maps a lobby map type label to the simulation's map layout.
-pub fn map_type_to_map_id(_map_type: &str) -> MapId {
-    MapId::Classic
+pub fn map_type_to_map_id(map_type: &str) -> MapId {
+    SUPPORTED_MAP_TYPES
+        .iter()
+        .find(|(label, _)| map_type.eq_ignore_ascii_case(label))
+        .map_or(MapId::Classic, |&(_, map)| map)
 }
 
 /// Target occupant specified in host's `assign_slot` request.

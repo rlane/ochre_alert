@@ -22,6 +22,13 @@ node tools/playtest/run-playtest.mjs --slices=lobby_ai_picker,lobby_bug_report,b
 node tools/playtest/run-playtest.mjs --baseline-only
 ```
 
+## Maps
+
+```bash
+node tools/playtest/map-shots.mjs target/shots alpine_village/2 --views=mid,close   # pictures of a map
+node tools/playtest/map-menu-verify.mjs target/shots                                # start each map from the menu
+```
+
 ## Slices
 1. `bridge_pathing` — 20 Tanks + 20 Infantry river-bridge congestion, separation, stuck/jitter & crossing throughput.
 2. `opening_build` — Real click-picking Engineer, `[B]` Barracks placement ghost, arrival credit deduction & building click-pick.

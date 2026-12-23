@@ -3,8 +3,14 @@ import { BridgeShape } from './bridgeShape';
 import { distance, type Vec2 } from './geom2d';
 import type { RoadGround } from './ground';
 import { createJunctions, isOnJunction, trimRoads, type Junction } from './junctions';
-import { createRoad, RoadNetwork } from './roadNetwork';
+import { createRoad, isDirt, RoadNetwork, type Road } from './roadNetwork';
 import { leadStreetsToBridges } from './villageStreets';
+
+/** The end of a dirt track in the open, such as at a base. */
+export interface TrackEnd {
+  readonly center: Vec2;
+  readonly halfWidth: number;
+}
 
 /** Where the roads, junctions, bridges and plazas of the map are. */
 export class RoadLayout {
@@ -16,6 +22,8 @@ export class RoadLayout {
   public readonly roundSquares: readonly RoundSquare[];
   public readonly fountains: readonly Vec2[];
   public readonly rivers: readonly RiverSpline[];
+  /** On the classic maps, tracks end square. */
+  public readonly trackEnds: readonly TrackEnd[];
   /** Whether there are brick streets, which come with cobbled bridges. */
   public readonly isVillage: boolean;
 
@@ -54,6 +62,22 @@ export class RoadLayout {
     this.roundSquares = features.round_squares ?? [];
     this.fountains = (features.fountains ?? []).map(([x, z]) => ({ x, z }));
     this.rivers = features.rivers;
+    const isClassic = features.forest_species === undefined;
+    this.trackEnds = isClassic ? [] : this.findTrackEnds(roads);
+  }
+
+  /** Tracks that meet have one end in common. */
+  private findTrackEnds(roads: readonly Road[]): TrackEnd[] {
+    const ends = new Map<string, TrackEnd>();
+    const underBridge = { margin: 1, widthShare: 0.6, withRamps: true };
+    for (const { points, halfWidth } of roads.filter(isDirt)) {
+      for (const center of [points[0], points.at(-1)!]) {
+        if (this.bridges.some((bridge) => bridge.isInRectangle(center, underBridge))) continue;
+        if (this.wholeRoads.isOnPavedRoad(center, 0.6)) continue;
+        ends.set(`${center.x.toFixed(1)},${center.z.toFixed(1)}`, { center, halfWidth });
+      }
+    }
+    return [...ends.values()];
   }
 
   /** Whether `p` is on a round square, or up to `pad` outside of it. */

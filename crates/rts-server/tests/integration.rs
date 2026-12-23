@@ -6,6 +6,7 @@ use futures_util::{SinkExt, StreamExt};
 use rts_proto::{
     quantize_coord, ClientLobbyMsg, ClientMessage, ClientViewState, NetCommand, PingKind,
     ServerLobbyMsg, ServerMessage, SlotAssignTarget, SlotOccupant, NO_PLAYER, OMNISCIENT_TEAM,
+    SUPPORTED_MAP_TYPES,
 };
 use rts_server::{
     GameServer, ReplayReader, ServerConfig, TlsConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS,
@@ -2046,6 +2047,69 @@ async fn lobby_map_size_defaults_by_player_count_host_override_and_launch_small_
     assert!(view_small.tick >= 4);
     assert!(view_large.tick >= 4);
 
+    let _ = server.shutdown().await;
+}
+
+/// Every authored map in the lobby list starts on its own layout, and the lobby is corrected to the
+/// map size and team counts that layout supports.
+#[tokio::test]
+async fn authored_maps_launch_on_their_own_layout_with_corrected_settings() {
+    let server = GameServer::spawn(ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        tick_interval: Duration::from_millis(10),
+        record_replay: false,
+        ..ServerConfig::default()
+    })
+    .await
+    .expect("spawn server");
+
+    for &(label, map) in SUPPORTED_MAP_TYPES
+        .iter()
+        .filter(|(_, map)| !map.is_classic())
+    {
+        let (mut ws, _) = connect_async(&server.ws_url()).await.expect("connect");
+        let _ = recv_lobby_json(&mut ws).await;
+        send_lobby_json(
+            &mut ws,
+            &ClientLobbyMsg::CreateMatch {
+                match_name: label.to_string(),
+                max_players: 8,
+                commander_name: "Host".to_string(),
+                map_seed: Some(5),
+                team_count: Some(8),
+                map_type: Some(label.to_string()),
+                map_size: Some("huge".to_string()),
+                ai_difficulty: None,
+            },
+        )
+        .await;
+        let ServerLobbyMsg::LobbyDetail {
+            match_id,
+            map_type,
+            map_width,
+            team_count,
+            slots,
+            ..
+        } = recv_lobby_detail(&mut ws).await
+        else {
+            panic!("{label}: expected LobbyDetail");
+        };
+        let most_teams = *map.supported_teams().unwrap().last().unwrap();
+        assert_eq!(
+            (map_type.as_str(), map_width, team_count),
+            (label, 256, most_teams)
+        );
+        assert_eq!(slots.iter().map(|s| s.team_id).max(), Some(most_teams - 1));
+
+        send_lobby_json(&mut ws, &ClientLobbyMsg::StartMatch).await;
+        let (session, _, view) = recv_match_session_start_and_baseline(&mut ws).await;
+        assert_eq!(session.map_type, label);
+        assert_eq!(view.map_width, 256);
+        let played = server
+            .with_match_world(match_id, |w| w.map_metadata.as_ref().map(|m| m.map))
+            .expect("match world exists");
+        assert_eq!(played, Some(map), "{label}");
+    }
     let _ = server.shutdown().await;
 }
 

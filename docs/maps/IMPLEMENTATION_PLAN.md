@@ -14,7 +14,8 @@ This document is meant to be enough for someone new to the project to do the wor
 | 3 Crops | Done. Screenshots: `node tools/playtest/map-shots.mjs target/shots farmland/2` |
 | 4 Larger civilian buildings | Done. `cargo test -p rts-sim big_civ`, and `map-shots.mjs target/shots urban_desert/2 --units` |
 | 5 Brick streets | Done. `map-shots.mjs target/shots alpine_village/2 --views=mid,close`. Also draws the round village square, its fountain and cobbled bridge decks |
-| 6 to 10 | Not started. Urban Desert already loads in tests and tools, but is not listed |
+| 6 Alpine Village | Done, in the temperate look. `node tools/playtest/map-menu-verify.mjs` starts it from the menu. The column test found and fixed a movement bug: a lone tree clipping a Tank's flank stopped it for good |
+| 7 to 10 | Not started. Urban Desert already loads in tests and tools, but is not listed |
 
 - [Pictures](#target-pictures)
 - [Decisions already made](#decisions-already-made)

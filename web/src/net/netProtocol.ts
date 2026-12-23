@@ -89,6 +89,7 @@ export const CLASSIC_MAP_ID = 'classic';
 export const SUPPORTED_MAPS: readonly MapSpec[] = [
   { id: CLASSIC_MAP_ID, label: 'Temperate River Town', teams: null, fixedSize: false },
   { id: CLASSIC_MAP_ID, label: 'Moated Town Island', teams: null, fixedSize: false },
+  { id: 'alpine_village', label: 'Alpine Village', teams: [2, 3, 4], fixedSize: true },
 ];
 
 export function getMapSpecByLabel(label: string): MapSpec {
