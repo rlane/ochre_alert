@@ -15,6 +15,9 @@ use crate::types::{
 /// FoW grid cell shift (`1 << 1` = 2 world tiles per FoW cell -> `128x128` per team).
 const FOW_SHIFT: u32 = 1;
 
+/// Where along a sightline to look for cliffs that block it.
+const SIGHTLINE_STEPS: [f32; 3] = [0.25, 0.5, 0.75];
+
 /// Vision emitter collected per team for parallel FoW stamping.
 #[derive(Debug, Clone, Copy)]
 struct VisionEmitter {
@@ -33,12 +36,26 @@ pub struct FowSystem {
     pub fow_h: usize,
     /// Per-team combined `FowState as u8` grid (`0=Unexplored`, `1=Shroud`, `2=Visible`).
     teams: Vec<Vec<u8>>,
-    /// Per-team vision of emitters that stand still. Only saves time; never affects results.
+    /// Kept from earlier updates to save time; never affects results.
     #[serde(skip)]
-    still: Vec<Vec<StillVision>>,
-    /// `TerrainGrid::obstacle_version` that `still` was computed for.
-    #[serde(skip)]
-    still_version: u32,
+    cache: VisionCache,
+}
+
+#[derive(Debug, Clone, Default)]
+struct VisionCache {
+    /// `TerrainGrid::obstacle_version` that the rest was computed for.
+    obstacle_version: u32,
+    cliffs: CliffMap,
+    teams: Vec<TeamVisionCache>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct TeamVisionCache {
+    /// What the team saw in the last update, as [`LiveVision::bits`].
+    /// Empty if unknown.
+    last_live: Vec<u64>,
+    /// One for each of the team's emitters.
+    still: Vec<StillVision>,
 }
 
 /// What the emitter at one position in its team's list sees, kept while the emitter stays put.
@@ -62,8 +79,7 @@ impl FowSystem {
             fow_w,
             fow_h,
             teams: vec![vec![FowState::Unexplored as u8; len]; tc],
-            still: Vec::new(),
-            still_version: 0,
+            cache: VisionCache::default(),
         }
     }
 
@@ -149,37 +165,45 @@ impl FowSystem {
         let fow_w = self.fow_w;
         let fow_h = self.fow_h;
 
-        if self.still_version != terrain.obstacle_version {
-            self.still_version = terrain.obstacle_version;
-            self.forget_still_vision();
+        let cache = &mut self.cache;
+        if cache.obstacle_version != terrain.obstacle_version || cache.cliffs.bits.is_empty() {
+            cache.obstacle_version = terrain.obstacle_version;
+            cache.cliffs = CliffMap::new(terrain);
+            cache.teams.iter_mut().for_each(|t| t.still.clear());
         }
-        self.still.resize_with(self.teams.len(), Vec::new);
+        let ground = Ground {
+            terrain,
+            cliffs: &cache.cliffs,
+        };
+        cache
+            .teams
+            .resize_with(self.teams.len(), TeamVisionCache::default);
 
         #[cfg(feature = "parallel")]
         {
             self.teams
                 .par_iter_mut()
-                .zip(self.still.par_iter_mut())
+                .zip(cache.teams.par_iter_mut())
                 .zip(emitters.par_iter())
-                .for_each(|((grid, still), team_emitters)| {
+                .for_each(|((grid, cache), team_emitters)| {
                     let live = LiveVision::new(fow_w, fow_h);
-                    stamp_team_vision(grid, live, still, terrain, team_emitters, smoke_slice);
+                    stamp_team_vision(grid, live, cache, ground, team_emitters, smoke_slice);
                 });
         }
 
         #[cfg(not(feature = "parallel"))]
         {
-            let teams = self.teams.iter_mut().zip(&mut self.still).zip(&emitters);
-            for ((grid, still), team_emitters) in teams {
+            let teams = self.teams.iter_mut().zip(&mut cache.teams).zip(&emitters);
+            for ((grid, cache), team_emitters) in teams {
                 let live = LiveVision::new(fow_w, fow_h);
-                stamp_team_vision(grid, live, still, terrain, team_emitters, smoke_slice);
+                stamp_team_vision(grid, live, cache, ground, team_emitters, smoke_slice);
             }
         }
     }
 
-    /// Forgets vision kept from earlier updates. Needed after editing terrain cells or heights.
-    pub fn forget_still_vision(&mut self) {
-        self.still.clear();
+    /// Forgets what is kept from earlier updates. Needed after editing terrain cells or heights.
+    pub fn forget_cache(&mut self) {
+        self.cache = VisionCache::default();
     }
 
     /// Writes `team`'s FoW grid upsampled into the `width * height` tile array (`TerrainGrid.fow`).
@@ -316,6 +340,71 @@ impl FowSystem {
     }
 }
 
+/// Bits `first..=last` as `(word index, mask)` pairs.
+#[inline]
+fn word_masks(first: usize, last: usize) -> impl Iterator<Item = (usize, u64)> {
+    (first / 64..=last / 64).map(move |w| {
+        let mut mask = u64::MAX;
+        if w == first / 64 {
+            mask &= u64::MAX << (first % 64);
+        }
+        if w == last / 64 {
+            mask &= u64::MAX >> (63 - last % 64);
+        }
+        (w, mask)
+    })
+}
+
+/// Which tiles are cliffs, one bit per tile.
+#[derive(Debug, Clone, Default)]
+struct CliffMap {
+    words_per_row: usize,
+    bits: Vec<u64>,
+}
+
+impl CliffMap {
+    fn new(terrain: &TerrainGrid) -> Self {
+        let width = terrain.width as usize;
+        let words_per_row = width.div_ceil(64);
+        let mut bits = Vec::with_capacity(words_per_row * terrain.height as usize);
+        for row in terrain.cells.chunks_exact(width) {
+            bits.extend(row.chunks(64).map(|tiles| {
+                tiles.iter().rev().fold(0u64, |word, &cell| {
+                    word << 1 | (cell == TerrainCell::Cliff as u8) as u64
+                })
+            }));
+        }
+        Self {
+            words_per_row,
+            bits,
+        }
+    }
+
+    #[inline]
+    fn row(&self, iz: u32) -> &[u64] {
+        &self.bits[iz as usize * self.words_per_row..][..self.words_per_row]
+    }
+
+    /// Whether any of the tiles `min_x..=max_x` in row `iz` is a cliff.
+    #[inline]
+    fn any_in_row(&self, iz: u32, min_x: u32, max_x: u32) -> bool {
+        let row = self.row(iz);
+        word_masks(min_x as usize, max_x as usize).any(|(w, mask)| row[w] & mask != 0)
+    }
+
+    #[inline]
+    fn contains(&self, ix: u32, iz: u32) -> bool {
+        self.row(iz)[ix as usize / 64] >> (ix % 64) & 1 != 0
+    }
+}
+
+/// The terrain, with what the fog of war precomputes about it.
+#[derive(Clone, Copy)]
+struct Ground<'a> {
+    terrain: &'a TerrainGrid,
+    cliffs: &'a CliffMap,
+}
+
 /// Cells that one team sees right now, one bit per FoW cell.
 struct LiveVision {
     fow_w: usize,
@@ -349,19 +438,8 @@ impl LiveVision {
     ) {
         let row_start = fz * self.words_per_row;
         let row = &mut self.bits[row_start..][..self.words_per_row];
-        for (w, word) in row
-            .iter_mut()
-            .enumerate()
-            .take(last / 64 + 1)
-            .skip(first / 64)
-        {
-            let mut mask = u64::MAX;
-            if w == first / 64 {
-                mask &= u64::MAX << (first % 64);
-            }
-            if w == last / 64 {
-                mask &= u64::MAX >> (63 - last % 64);
-            }
+        for (w, mut mask) in word_masks(first, last) {
+            let word = &mut row[w];
             if let Some(is_visible) = &is_visible {
                 let mut unknown = if record.is_some() {
                     mask
@@ -384,7 +462,26 @@ impl LiveVision {
     }
 
     /// Updates a grid of `FowState`: cells seen now are visible, those seen before are shroud.
-    fn write_states(&self, grid: &mut [u8]) {
+    /// `last` holds the `bits` that were written to the grid before this, or nothing if unknown.
+    fn write_states(&self, grid: &mut [u8], last: &[u64]) {
+        if last.len() == self.bits.len() {
+            for (i, (&now, &last)) in self.bits.iter().zip(last).enumerate() {
+                let start = i / self.words_per_row * self.fow_w + i % self.words_per_row * 64;
+                let mut changed = now ^ last;
+                while changed != 0 {
+                    let bit = changed.trailing_zeros() as usize;
+                    changed &= changed - 1;
+                    let is_live = now >> bit & 1 != 0;
+                    grid[start + bit] = if is_live {
+                        FowState::Visible as u8
+                    } else {
+                        FowState::Shroud as u8
+                    };
+                }
+            }
+            return;
+        }
+
         let rows = self.bits.chunks_exact(self.words_per_row);
         for (cells, words) in grid.chunks_exact_mut(self.fow_w).zip(rows) {
             for (cells, &word) in cells.chunks_mut(64).zip(words) {
@@ -404,15 +501,17 @@ impl LiveVision {
 fn stamp_team_vision(
     grid: &mut [u8],
     mut live: LiveVision,
-    still: &mut Vec<StillVision>,
-    terrain: &TerrainGrid,
+    cache: &mut TeamVisionCache,
+    ground: Ground,
     emitters: &[VisionEmitter],
     active_smoke: &[(f32, f32, f32, f32)],
 ) {
-    still.resize_with(emitters.len(), StillVision::default);
+    cache
+        .still
+        .resize_with(emitters.len(), StillVision::default);
     let mut near_smoke = [(0.0_f32, 0.0_f32, 0.0_f32); MAX_SMOKE_CLOUDS];
 
-    for (e, still) in emitters.iter().zip(still) {
+    for (e, still) in emitters.iter().zip(&mut cache.still) {
         let mut near_count = 0usize;
         let mut radius = e.radius;
 
@@ -439,7 +538,7 @@ fn stamp_team_vision(
         }
         if near_count > 0 {
             let near_smoke = &near_smoke[..near_count];
-            stamp_emitter(&mut live, terrain, e, radius, near_smoke, None);
+            stamp_emitter(&mut live, ground, e, radius, near_smoke, None);
             continue;
         }
 
@@ -447,16 +546,17 @@ fn stamp_team_vision(
         if (still.key, still.is_air) != (key, e.is_air) {
             (still.key, still.is_air) = (key, e.is_air);
             still.words.clear();
-            stamp_emitter(&mut live, terrain, e, radius, &[], None);
+            stamp_emitter(&mut live, ground, e, radius, &[], None);
         } else if still.words.is_empty() {
-            stamp_emitter(&mut live, terrain, e, radius, &[], Some(&mut still.words));
+            stamp_emitter(&mut live, ground, e, radius, &[], Some(&mut still.words));
         } else {
             for &(i, word) in &still.words {
                 live.bits[i as usize] |= word;
             }
         }
     }
-    live.write_states(grid);
+    live.write_states(grid, &cache.last_live);
+    cache.last_live = live.bits;
 }
 
 /// Marks what `e` sees within `radius`. Smoke in `near_smoke` blocks any tile inside it
@@ -464,7 +564,7 @@ fn stamp_team_vision(
 /// vision to `record`, if given.
 fn stamp_emitter(
     live: &mut LiveVision,
-    terrain: &TerrainGrid,
+    ground: Ground,
     e: &VisionEmitter,
     radius: f32,
     near_smoke: &[(f32, f32, f32)],
@@ -484,8 +584,7 @@ fn stamp_emitter(
     if min_x > max_x {
         return;
     }
-    let check_cliffs = !e.is_air && may_be_blocked_by_cliff(terrain, e.x, e.z, radius);
-    let check_cells = check_cliffs || !near_smoke.is_empty();
+    let check_cliffs = !e.is_air && may_be_blocked_by_cliff(ground, e.x, e.z, radius);
     let offset_x = |fx: i32| (fx as f32 + 0.5) * cell_scale - e.x;
 
     for fz in min_z..=max_z {
@@ -515,9 +614,25 @@ fn stamp_emitter(
             continue;
         }
 
+        // All sightlines to this row pass through the same three rows of tiles.
+        let mut cliff_steps = [(0.0_f32, 0u32); SIGHTLINE_STEPS.len()];
+        let mut cliff_step_count = 0;
+        if check_cliffs {
+            for t in SIGHTLINE_STEPS {
+                let sz = e.z + dz * t;
+                let (min_ix, iz) = ground.terrain.tile_at_world(e.x + offset_x(first) * t, sz);
+                let (max_ix, _) = ground.terrain.tile_at_world(e.x + offset_x(last) * t, sz);
+                if ground.cliffs.any_in_row(iz, min_ix, max_ix) {
+                    cliff_steps[cliff_step_count] = (t, iz);
+                    cliff_step_count += 1;
+                }
+            }
+        }
+        let cliff_steps = &cliff_steps[..cliff_step_count];
+
+        let check_cells = !cliff_steps.is_empty() || !near_smoke.is_empty();
         let is_visible = check_cells.then_some(|fx: usize| {
-            let wx = (fx as f32 + 0.5) * cell_scale;
-            let dx = wx - e.x;
+            let dx = offset_x(fx as i32);
             let dist_sq = dx * dx + dz_sq;
             if dist_sq > close_r_sq
                 && is_sightline_blocked_by_smoke(e.x, e.z, dx, dz, dist_sq, near_smoke)
@@ -525,7 +640,13 @@ fn stamp_emitter(
                 return false;
             }
             // Elevation LOS check for ground units across cliffs
-            !(check_cliffs && dist_sq > 16.0 && is_blocked_by_cliff(terrain, e.x, e.z, e.y, wx, wz))
+            dist_sq <= 16.0
+                || !cliff_steps.iter().any(|&(t, iz)| {
+                    let sx = e.x + dx * t;
+                    let (ix, _) = ground.terrain.tile_at_world(sx, 0.0);
+                    ground.cliffs.contains(ix, iz)
+                        && ground.terrain.sample_height(sx, e.z + dz * t) > e.y + 1.2
+                })
         });
         live.mark_where(
             fz as usize,
@@ -568,37 +689,14 @@ fn is_sightline_blocked_by_smoke(
     false
 }
 
-/// Whether [`is_blocked_by_cliff`] can be true for any target within `radius` of `(ox, oz)`:
-/// true if there is a cliff in the square that holds all of its samples.
-fn may_be_blocked_by_cliff(terrain: &TerrainGrid, ox: f32, oz: f32, radius: f32) -> bool {
+/// Whether there is a cliff in the square that holds all [`SIGHTLINE_STEPS`] of all sightlines
+/// up to `radius` long from `(ox, oz)`.
+fn may_be_blocked_by_cliff(ground: Ground, ox: f32, oz: f32, radius: f32) -> bool {
     // The last sample is at 3/4 of the sightline. One more tile covers rounding.
     let reach = radius * 0.75 + 1.0;
-    let (min_x, min_z) = terrain.tile_at_world(ox - reach, oz - reach);
-    let (max_x, max_z) = terrain.tile_at_world(ox + reach, oz + reach);
-    (min_z..=max_z).any(|iz| {
-        let row = &terrain.cells[terrain.index(min_x, iz)..=terrain.index(max_x, iz)];
-        // No early exit within a row, so that the compiler can vectorize it.
-        row.iter()
-            .fold(false, |found, &c| found | (c == TerrainCell::Cliff as u8))
-    })
-}
-
-#[inline]
-fn is_blocked_by_cliff(terrain: &TerrainGrid, ox: f32, oz: f32, oy: f32, tx: f32, tz: f32) -> bool {
-    let dx = tx - ox;
-    let dz = tz - oz;
-    // Sample 3 intermediate points along the sightline for fast cliff LOS blocking
-    for step in 1..=3 {
-        let t = (step as f32) * 0.25;
-        let sx = ox + dx * t;
-        let sz = oz + dz * t;
-        if terrain.cell_at_world(sx, sz) == TerrainCell::Cliff
-            && terrain.sample_height(sx, sz) > oy + 1.2
-        {
-            return true;
-        }
-    }
-    false
+    let (min_x, min_z) = ground.terrain.tile_at_world(ox - reach, oz - reach);
+    let (max_x, max_z) = ground.terrain.tile_at_world(ox + reach, oz + reach);
+    (min_z..=max_z).any(|iz| ground.cliffs.any_in_row(iz, min_x, max_x))
 }
 
 #[cfg(test)]
