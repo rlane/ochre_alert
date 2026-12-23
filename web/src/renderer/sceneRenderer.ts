@@ -1881,7 +1881,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       const owner = (meta >>> 16) & 0xff;
       const garrison = (meta >>> 24) & 0xff;
       const isSelected =
-        this.sim.isBuildingSelected(entityId) || (bFlags & BuildingFlags.Selected) !== 0;
+        this.sim.selection.hasBuilding(entityId) || (bFlags & BuildingFlags.Selected) !== 0;
       const isRuined = (bFlags & BuildingFlags.Ruined) !== 0;
 
       // Track live buildings across frames so multi-tick steps that overwrite one-shot
@@ -2438,7 +2438,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     // Update multi-hop Shift+RMB queued order chains + waypoint diamond nodes
     // Subdivide every segment every ~1.5 tiles along terrain/road/bridge surface so hills & ridges
     // NEVER occlude the middle of a waypoint path!
-    const orderChains = this.sim.getSelectedOrderChains();
+    const orderChains = this.sim.orders.getSelected();
     const nodeScale = Math.max(0.75, Math.min(2.1, frustumH * 0.028));
     let activeOrderSegmentCount = 0;
     for (let c = 0; c < orderChains.length; c++) {
@@ -2902,7 +2902,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       this.formationLine.visible = false;
       this.formationArrowMesh.visible = false;
       this.formationDotsMesh.count = 0;
-      this.sim.clearFormationPreviewCache();
+      this.sim.formationPreview.reset();
       return;
     }
 
@@ -2941,7 +2941,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     this.formationArrowMesh.visible = true;
 
     // Use exact multi-row, radius-aware, terrain-snapped slots from `rts-wasm::preview_formation_slots`
-    const exactSlots = this.sim.getFormationPreviewSlots(preview.x0, preview.z0, preview.x1, preview.z1);
+    const exactSlots = this.sim.formationPreview.get(preview.x0, preview.z0, preview.x1, preview.z1);
     if (exactSlots && exactSlots.length >= 2) {
       const n = Math.min(exactSlots.length >> 1, this.maxFormationDots);
       for (let i = 0; i < n; i++) {

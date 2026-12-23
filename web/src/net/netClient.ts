@@ -39,11 +39,9 @@ import {
   DEFAULT_AI_PROFILE_ID,
   clampAiDifficulty,
 } from '../bridge/aiCatalog';
-import type {
-  ExternalCommandSink,
-  PlayerHudTelemetry,
-  ProductionQueueItem,
-} from '../bridge/simBridge';
+import type { ExternalCommandSink } from '../bridge/commands';
+import type { ProductionQueueItem } from '../bridge/production';
+import type { PlayerHudTelemetry } from '../bridge/simBridge';
 import type { PingKind } from '../renderer/vfxLayer';
 import {
   BinaryReader,

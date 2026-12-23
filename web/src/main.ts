@@ -28,11 +28,8 @@ import {
   UnitWord,
 } from './bridge/abi';
 import type { MapFeatures } from './bridge/mapFeatures';
-import {
-  SimBridge,
-  type PathingTelemetryReport,
-  type UnitOrderChain,
-} from './bridge/simBridge';
+import type { UnitOrderChain } from './bridge/orderChains';
+import { SimBridge, type PathingTelemetryReport } from './bridge/simBridge';
 import { InputController } from './input/inputController';
 import {
   clearMpSession,
@@ -460,14 +457,12 @@ async function bootstrap(): Promise<void> {
       }
 
       void (async () => {
-        const playerCount = Math.max(start.players.length, start.teamCount);
         try {
           await sim.prepareMultiplayerTerrain(
             netClient.views,
             Number(start.mapSeed),
             start.mapWidth,
             start.mapHeight,
-            playerCount,
             start.teamCount
           );
         } catch (err) {
@@ -586,7 +581,7 @@ async function bootstrap(): Promise<void> {
       if (netClient.phase === 'IN_MATCH') {
         netClient.sendTeamPing(x, z, kind);
       } else {
-        sim.issueMapPing(pingKindToCode(kind), x, z);
+        sim.commands.mapPing(pingKindToCode(kind), x, z);
       }
       sfx.playUi('ping');
     },
@@ -1043,7 +1038,7 @@ async function bootstrap(): Promise<void> {
   });
   lobbyModal.setAiCatalog(sim.getAiCatalog());
 
-  hud = new HudOverlay(hudRoot, sim, sceneRenderer.isoCamera, input, replay, {
+  hud = new HudOverlay(hudRoot, sim, input, replay, {
     onOpenLobby: () => {
       lobbyModal.updateReplayCount(replay.totalKeyframes);
       lobbyModal.open();
@@ -1254,8 +1249,8 @@ async function bootstrap(): Promise<void> {
     const byKind = { engineer: 0, infantry: 0, tank: 0, helicopter: 0 };
     const entityIds: number[] = [];
     const u32 = sim.views.unitsU32;
-    for (let i = 0; i < sim.selectedCount; i++) {
-      const idx = sim.selectedIndices[i];
+    for (let i = 0; i < sim.selection.count; i++) {
+      const idx = sim.selection.indices[i];
       const base = idx * UNIT_STRIDE_WORDS;
       entityIds.push(u32[base + UnitWord.EntityId]);
       const kind = (u32[base + UnitWord.MetaPacked] & 0xff) as UnitKind;
@@ -1265,8 +1260,8 @@ async function bootstrap(): Promise<void> {
       else if (kind === UnitKind.Helicopter) byKind.helicopter++;
     }
     return {
-      unitCount: sim.selectedCount,
-      buildingId: sim.selectedBuildingId,
+      unitCount: sim.selection.count,
+      buildingId: sim.selection.buildingId,
       byKind,
       entityIds,
     };
@@ -1467,7 +1462,7 @@ async function bootstrap(): Promise<void> {
 
   const buildBugReportClientMeta = (): Record<string, unknown> => {
     const selectedSummary = getSelectedSummary();
-    const selectedBuildingIds = [...sim.selectedBuildingIds];
+    const selectedBuildingIds = [...sim.selection.buildingIds];
     const fps = hud.getDisplayedFps();
     const tickMs = Number(Math.max(0, sim.getLastTickMs()).toFixed(3));
     return {
@@ -1689,7 +1684,7 @@ async function bootstrap(): Promise<void> {
       }
     },
     canPlaceBuilding: (gx: number, gz: number, kind: BuildingKind, teamId?: number) =>
-      sim.canPlaceBuilding(gx, gz, kind, teamId ?? sim.localTeamId),
+      sim.placement.check(gx, gz, kind, teamId ?? sim.localTeamId).valid,
     startSkirmish: (
       seed = 1337,
       playerCount = 2,
@@ -1728,7 +1723,7 @@ async function bootstrap(): Promise<void> {
     },
     isPaused: () => sim.isPaused,
     isSkirmishPaused: () => sim.isPaused,
-    getSelectedBuildingIds: () => [...sim.selectedBuildingIds],
+    getSelectedBuildingIds: () => [...sim.selection.buildingIds],
     isHelpOpen: () => hud.isHelpOpen(),
     isBugReportModalOpen: () => bugReportModal.isOpen,
     openBugReportModal: () => {
@@ -1740,9 +1735,9 @@ async function bootstrap(): Promise<void> {
     getPathingTelemetry: () => sim.getPathingTelemetry(),
     getMapFeatures: () => sim.getMapFeatures(),
     previewFormationSlots: async (x0: number, z0: number, x1: number, z1: number) =>
-      Array.from(await sim.previewFormationSlots(x0, z0, x1, z1)),
+      Array.from(await sim.formationPreview.ask(x0, z0, x1, z1)),
     issueFormationLine: (x0: number, z0: number, x1: number, z1: number, shiftQueue = false) =>
-      sim.issueFormationLine(x0, z0, x1, z1, shiftQueue),
+      sim.commands.formationLine(x0, z0, x1, z1, shiftQueue),
     resetMotionMetrics: () => sim.resetMotionMetrics(),
     projectWorldToScreen,
     screenToWorld,
@@ -1750,7 +1745,7 @@ async function bootstrap(): Promise<void> {
     getSelectedSummary,
     getVisibleEntitiesSample,
     getActiveOrderLineCount: () => sceneRenderer.activeOrderLineCount,
-    getSelectedOrderChains: () => sim.getSelectedOrderChains(),
+    getSelectedOrderChains: () => sim.orders.getSelected(),
     getActiveFlyingTracerCount: () => sceneRenderer.vfx.getActiveFlyingTracerCount(),
     getActiveRangeCircleCount: () => sceneRenderer.activeRangeCircleCount,
     getActiveTankShellCount: () => sceneRenderer.activeTankShellCount,
@@ -1771,7 +1766,7 @@ async function bootstrap(): Promise<void> {
         lastSeenSimTimeSec: g.lastSeenSimTimeSec,
       })),
     getBandwidthKBps: () => netClient.getBandwidthKBps(),
-    issueArtilleryCall: (x: number, z: number) => sim.issueArtilleryCall(x, z),
+    issueArtilleryCall: (x: number, z: number) => sim.commands.callArtillery(x, z),
     setArtilleryMode: (enabled: boolean) => input.setArtilleryMode(enabled),
     isArtilleryModeActive: () =>
       input.artilleryTarget.active && input.artilleryTarget.mode === 'artillery',
@@ -1780,7 +1775,7 @@ async function bootstrap(): Promise<void> {
       cost: sim.getArtilleryCost(),
       active: input.artilleryTarget.active && input.artilleryTarget.mode === 'artillery',
     }),
-    issueSmokeCall: (x: number, z: number) => sim.issueSmokeCall(x, z),
+    issueSmokeCall: (x: number, z: number) => sim.commands.callSmoke(x, z),
     setSmokeMode: (enabled: boolean) => input.setSmokeMode(enabled),
     isSmokeModeActive: () =>
       input.artilleryTarget.active && input.artilleryTarget.mode === 'smoke',
@@ -1837,7 +1832,7 @@ async function bootstrap(): Promise<void> {
       sceneRenderer.vfx.addPing(x, z, kind);
       input.recordTacticalAlert(x, z);
       if (netClient.phase !== 'IN_MATCH') {
-        sim.issueMapPing(pingKindToCode(kind), x, z);
+        sim.commands.mapPing(pingKindToCode(kind), x, z);
       }
     },
     getActivePingCount: () => sceneRenderer.vfx.pings.length,
@@ -1849,7 +1844,7 @@ async function bootstrap(): Promise<void> {
       sceneRenderer.omniscientView = enabled;
     },
     selectOwnedUnits: () => {
-      sim.clearSelection();
+      sim.selection.clear();
       const count = sim.getUnitCount();
       const u32 = sim.views.unitsU32;
       let selected = 0;
@@ -1861,19 +1856,19 @@ async function bootstrap(): Promise<void> {
         }
         const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
         if (owner === sim.localPlayerId) {
-          sim.setUnitSelectedLocal(i, true);
+          sim.selection.setUnit(i, true);
           selected++;
         }
       }
-      sim.refreshSelectedCache();
+      sim.selection.refresh();
       return selected;
     },
     issueMoveSelected: (x: number, z: number) => {
-      sim.issueMove(x, z, false);
+      sim.commands.move(x, z, false);
       sceneRenderer.vfx.spawnOrderRipple(x, z, false);
     },
     issueBuildOrder: (kind: BuildingKind, x: number, z: number) =>
-      sim.issueBuildOrder(kind, x, z, false),
+      sim.commands.build(kind, x, z, false),
     getOwnedUnits,
     getOwnedBuildings,
     getStatus: () => ({

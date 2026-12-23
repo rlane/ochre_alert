@@ -17,8 +17,8 @@ import {
 import {
   getBuildingProductionOptions,
   getMultiBuildingProductionOptions,
-  type SimBridge,
-} from '../bridge/simBridge';
+} from '../bridge/production';
+import type { SimBridge } from '../bridge/simBridge';
 import type { StrategicIsoCamera } from '../renderer/camera';
 import type { FormationPreviewState } from '../renderer/sceneRenderer';
 import type {
@@ -209,7 +209,7 @@ export class InputController {
   }
 
   public startBuildPlacement(kind: BuildingKind): void {
-    if (this.sim.getSelectedEntityIdsOfKind(UnitKind.Engineer).length === 0) return;
+    if (this.sim.selection.unitIdsOfKind(UnitKind.Engineer).length === 0) return;
     this.cancelToolModes();
     this.buildGhost.active = true;
     this.buildGhost.kind = kind;
@@ -459,7 +459,7 @@ export class InputController {
       ) {
         this.cancelToolModes();
       } else {
-        this.sim.clearSelection();
+        this.sim.selection.clear();
       }
       return;
     }
@@ -486,16 +486,16 @@ export class InputController {
     }
 
     // Index-based positional production shortcuts ([Z], [X], [C], [V]) across 1 or more selected friendly production buildings
-    if (this.sim.selectedBuildingIds.length > 0) {
+    if (this.sim.selection.buildingIds.length > 0) {
       const slotIdx = (PRODUCTION_SLOT_CODES as readonly string[]).indexOf(code);
       if (slotIdx !== -1) {
-        const prods = this.sim.getSelectedProductionBuildings();
+        const prods = this.sim.selection.productionBuildings();
         if (prods.length > 0) {
           const options = getMultiBuildingProductionOptions(prods.map((p) => p.kind));
           if (slotIdx < options.length) {
             const unitKind = options[slotIdx];
             if (this.sim.getCredits() >= UNIT_COSTS[unitKind]) {
-              this.sim.issueQueueUnitDistributed(unitKind);
+              this.sim.commands.queueUnitInSelected(unitKind);
             }
             return;
           }
@@ -504,35 +504,35 @@ export class InputController {
     }
 
     if (code === 'KeyF') {
-      this.sim.issueFortify('fortify');
+      this.sim.commands.fortify(true);
     } else if (code === 'KeyC') {
-      this.sim.issueHoldFire('toggle');
+      this.sim.commands.holdFire('toggle');
     } else if (code === 'KeyU') {
-      if (this.sim.getSelectedEntityIdsOfKind(UnitKind.Infantry).length > 0) {
-        this.sim.issueFortify('unfortify');
-      } else if (this.sim.selectedBuildingId > 0) {
-        const b = this.sim.findBuildingById(this.sim.selectedBuildingId);
+      if (this.sim.selection.unitIdsOfKind(UnitKind.Infantry).length > 0) {
+        this.sim.commands.fortify(false);
+      } else if (this.sim.selection.buildingId > 0) {
+        const b = this.sim.findBuildingById(this.sim.selection.buildingId);
         if (b && (b.kind === BuildingKind.Factory || b.kind === BuildingKind.Helipad)) {
-          this.sim.issueEjectDocked(this.sim.selectedBuildingId);
+          this.sim.commands.ejectDocked(this.sim.selection.buildingId);
         } else {
-          this.sim.issueUngarrison(this.sim.selectedBuildingId);
+          this.sim.commands.ungarrison(this.sim.selection.buildingId);
         }
       }
     } else if (code === 'KeyQ') {
-      if (this.sim.getSelectedEntityIdsOfKind(UnitKind.Engineer).length > 0) {
-        this.sim.issueToggleEngineerAuto('repair', this.isoCamera.targetX, this.isoCamera.targetZ);
+      if (this.sim.selection.unitIdsOfKind(UnitKind.Engineer).length > 0) {
+        this.sim.commands.toggleEngineerAuto('repair');
       }
     } else if (code === 'KeyG') {
-      if (this.sim.getSelectedEntityIdsOfKind(UnitKind.Engineer).length > 0) {
-        this.sim.issueToggleEngineerAuto('reclaim', this.isoCamera.targetX, this.isoCamera.targetZ);
+      if (this.sim.selection.unitIdsOfKind(UnitKind.Engineer).length > 0) {
+        this.sim.commands.toggleEngineerAuto('reclaim');
       }
     } else if (code === 'KeyX') {
-      this.sim.issueStop();
+      this.sim.commands.stop();
     } else if (code === 'KeyR') {
-      const helis = this.sim.getSelectedEntityIdsOfKind(UnitKind.Helicopter);
-      const tanks = this.sim.getSelectedEntityIdsOfKind(UnitKind.Tank);
+      const helis = this.sim.selection.unitIdsOfKind(UnitKind.Helicopter);
+      const tanks = this.sim.selection.unitIdsOfKind(UnitKind.Tank);
       if (helis.length > 0 || tanks.length > 0) {
-        this.sim.issueRepairAtBuilding(0, 0, 0, e.shiftKey);
+        this.sim.commands.repairAtBuilding(0, 0, 0, e.shiftKey);
       }
     } else if (code === 'Space') {
       if (!this.callbacks.isHelpOpen?.()) {
@@ -567,8 +567,8 @@ export class InputController {
       if (digit >= 1 && digit <= 9) {
         if (e.ctrlKey || e.metaKey) {
           e.preventDefault();
-          const unitIds = this.sim.getSelectedEntityIds();
-          const buildingIds = [...this.sim.selectedBuildingIds];
+          const unitIds = this.sim.selection.unitIds();
+          const buildingIds = [...this.sim.selection.buildingIds];
           if (unitIds.length > 0 || buildingIds.length > 0) {
             this.controlGroups.set(digit, { unitIds, buildingIds });
           } else {
@@ -584,7 +584,7 @@ export class InputController {
             let count = 0;
 
             if (entry.unitIds.length > 0) {
-              const res = this.sim.selectUnitsByEntityIds(entry.unitIds);
+              const res = this.sim.selection.selectUnits(entry.unitIds);
               if (res.survivingIds.length > 0) {
                 cx = res.centroidX;
                 cz = res.centroidZ;
@@ -592,7 +592,7 @@ export class InputController {
               }
             }
             if (count === 0 && entry.buildingIds.length > 0) {
-              const res = this.sim.selectBuildingsByEntityIds(entry.buildingIds);
+              const res = this.sim.selection.selectBuildings(entry.buildingIds);
               if (res.survivingIds.length > 0) {
                 cx = res.centroidX;
                 cz = res.centroidZ;
@@ -664,7 +664,7 @@ export class InputController {
             this.cancelToolModes();
             return;
           }
-          const ok = this.sim.issueSmokeCall(tx, tz);
+          const ok = this.sim.commands.callSmoke(tx, tz);
           if (ok) {
             this.callbacks.onSmokeCalled?.(tx, tz, isVisible);
           }
@@ -681,7 +681,7 @@ export class InputController {
             this.cancelToolModes();
             return;
           }
-          const ok = this.sim.issueArtilleryCall(tx, tz);
+          const ok = this.sim.commands.callArtillery(tx, tz);
           if (ok) {
             this.callbacks.onArtilleryCalled?.(tx, tz, isVisible);
           }
@@ -713,7 +713,7 @@ export class InputController {
         if (this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) {
           this.updateBuildGhostAt(this.groundHit.x, this.groundHit.z);
           if (this.buildGhost.valid) {
-            this.sim.issueBuildOrder(
+            this.sim.commands.build(
               this.buildGhost.kind,
               this.buildGhost.x,
               this.buildGhost.z,
@@ -756,15 +756,15 @@ export class InputController {
       if (!this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) return;
 
       // Selected production building(s) -> set rally point on ALL selected friendly production buildings
-      if (this.sim.selectedBuildingIds.length > 0) {
-        const updated = this.sim.issueSetRallyForSelected(this.groundHit.x, this.groundHit.z);
+      if (this.sim.selection.buildingIds.length > 0) {
+        const updated = this.sim.commands.setRallyForSelected(this.groundHit.x, this.groundHit.z);
         if (updated > 0) {
           this.callbacks.onOrderRipple?.(this.groundHit.x, this.groundHit.z, false);
         }
         return;
       }
 
-      if (this.sim.selectedCount === 0) return;
+      if (this.sim.selection.count === 0) return;
 
       // Context-sensitive entity right-click check before starting formation drag
       if (this.tryContextRightClick(e.clientX, e.clientY, rect, e.shiftKey)) {
@@ -778,7 +778,7 @@ export class InputController {
       this.formationPreview.z0 = this.groundHit.z;
       this.formationPreview.x1 = this.groundHit.x;
       this.formationPreview.z1 = this.groundHit.z;
-      this.formationPreview.unitCount = this.sim.selectedCount;
+      this.formationPreview.unitCount = this.sim.selection.count;
     }
   };
 
@@ -839,7 +839,7 @@ export class InputController {
       if (this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) {
         this.formationPreview.x1 = this.groundHit.x;
         this.formationPreview.z1 = this.groundHit.z;
-        this.formationPreview.unitCount = this.sim.selectedCount;
+        this.formationPreview.unitCount = this.sim.selection.count;
       }
     }
   };
@@ -884,7 +884,7 @@ export class InputController {
       this.isRightDragging = false;
       const p = this.formationPreview;
       if (p.active) {
-        this.sim.issueFormationLine(p.x0, p.z0, p.x1, p.z1, this.rightShiftQueued);
+        this.sim.commands.formationLine(p.x0, p.z0, p.x1, p.z1, this.rightShiftQueued);
         this.callbacks.onOrderRipple?.(p.x0, p.z0, false);
         p.active = false;
       }
@@ -899,7 +899,7 @@ export class InputController {
     this.buildGhost.x = gx;
     this.buildGhost.z = gz;
 
-    const placement = this.sim.checkBuildingPlacement(
+    const placement = this.sim.placement.check(
       gx,
       gz,
       this.buildGhost.kind,
@@ -921,8 +921,8 @@ export class InputController {
   private hasDamagedSelectedTank(): boolean {
     const u32 = this.sim.views.unitsU32;
     const f32 = this.sim.views.unitsF32;
-    for (let i = 0; i < this.sim.selectedCount; i++) {
-      const base = this.sim.selectedIndices[i] * UNIT_STRIDE_WORDS;
+    for (let i = 0; i < this.sim.selection.count; i++) {
+      const base = this.sim.selection.indices[i] * UNIT_STRIDE_WORDS;
       if (((u32[base + UnitWord.MetaPacked] & 0xff) as UnitKind) !== UnitKind.Tank) continue;
       if (f32[base + UnitWord.HpRatio] < 0.995) return true;
     }
@@ -935,9 +935,9 @@ export class InputController {
     rect: DOMRect,
     shiftQueue: boolean
   ): boolean {
-    const hasEngineer = this.sim.getSelectedEntityIdsOfKind(UnitKind.Engineer).length > 0;
-    const hasInfantry = this.sim.getSelectedEntityIdsOfKind(UnitKind.Infantry).length > 0;
-    const hasHeli = this.sim.getSelectedEntityIdsOfKind(UnitKind.Helicopter).length > 0;
+    const hasEngineer = this.sim.selection.unitIdsOfKind(UnitKind.Engineer).length > 0;
+    const hasInfantry = this.sim.selection.unitIdsOfKind(UnitKind.Infantry).length > 0;
+    const hasHeli = this.sim.selection.unitIdsOfKind(UnitKind.Helicopter).length > 0;
     const hasDamagedTank = this.hasDamagedSelectedTank();
     const localTeam = this.sim.localTeamId;
 
@@ -948,7 +948,7 @@ export class InputController {
         // Oil Derricks are indestructible strategic structures: Engineers capture non-allied derricks;
         // never dispatch AttackEntity onto an Oil Derrick.
         if (hasEngineer && bHit.team !== localTeam) {
-          this.sim.issueRepairOrAssist(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+          this.sim.commands.repairOrAssist(bHit.entityId, bHit.x, bHit.z, shiftQueue);
           this.callbacks.onOrderRipple?.(bHit.x, bHit.z, false);
           return true;
         }
@@ -962,7 +962,7 @@ export class InputController {
           bHit.kind === BuildingKind.Factory &&
           (bHit.flags & BuildingFlags.UnderConstruction) === 0
         ) {
-          this.sim.issueRepairAtBuilding(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+          this.sim.commands.repairAtBuilding(bHit.entityId, bHit.x, bHit.z, shiftQueue);
           this.callbacks.onOrderRipple?.(bHit.x, bHit.z, false);
           return true;
         }
@@ -971,7 +971,7 @@ export class InputController {
           bHit.kind === BuildingKind.Helipad &&
           (bHit.flags & BuildingFlags.UnderConstruction) === 0
         ) {
-          this.sim.issueRepairAtBuilding(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+          this.sim.commands.repairAtBuilding(bHit.entityId, bHit.x, bHit.z, shiftQueue);
           this.callbacks.onOrderRipple?.(bHit.x, bHit.z, false);
           return true;
         }
@@ -984,18 +984,18 @@ export class InputController {
             !isCivilian &&
             (bHit.hpRatio < 0.99 || (bHit.flags & BuildingFlags.UnderConstruction) !== 0);
           if (canRepairCivilian || canRepairStructure) {
-            this.sim.issueRepairOrAssist(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+            this.sim.commands.repairOrAssist(bHit.entityId, bHit.x, bHit.z, shiftQueue);
             this.callbacks.onOrderRipple?.(bHit.x, bHit.z, false);
             return true;
           }
         }
       }
       if (hasInfantry && isCivilian && (bHit.flags & BuildingFlags.Ruined) === 0) {
-        this.sim.issueGarrison(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+        this.sim.commands.garrison(bHit.entityId, bHit.x, bHit.z, shiftQueue);
         return true;
       }
       if (bHit.team !== localTeam && bHit.team !== 255) {
-        this.sim.issueAttackEntity(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+        this.sim.commands.attackEntity(bHit.entityId, bHit.x, bHit.z, shiftQueue);
         this.callbacks.onOrderRipple?.(bHit.x, bHit.z, true);
         return true;
       }
@@ -1015,7 +1015,7 @@ export class InputController {
         const dx = this.screenPt.x - clientX;
         const dy = this.screenPt.y - clientY;
         if (dx * dx + dy * dy < 20 * 20) {
-          this.sim.issueCollectScrap(su32[b + ScrapWord.EntityId], sx, sz, shiftQueue);
+          this.sim.commands.collectScrap(su32[b + ScrapWord.EntityId], sx, sz, shiftQueue);
           return true;
         }
       }
@@ -1038,7 +1038,7 @@ export class InputController {
         const base = idx * UNIT_STRIDE_WORDS;
         const ux = uf32[base + UnitWord.PosX];
         const uz = uf32[base + UnitWord.PosZ];
-        this.sim.issueRepairUnit(uu32[base + UnitWord.EntityId], ux, uz, shiftQueue);
+        this.sim.commands.repairUnit(uu32[base + UnitWord.EntityId], ux, uz, shiftQueue);
         this.callbacks.onOrderRipple?.(ux, uz, false);
         return true;
       }
@@ -1050,7 +1050,7 @@ export class InputController {
       const base = enemyIdx * UNIT_STRIDE_WORDS;
       const ux = uf32[base + UnitWord.PosX];
       const uz = uf32[base + UnitWord.PosZ];
-      this.sim.issueAttackEntity(uu32[base + UnitWord.EntityId], ux, uz, shiftQueue);
+      this.sim.commands.attackEntity(uu32[base + UnitWord.EntityId], ux, uz, shiftQueue);
       this.callbacks.onOrderRipple?.(ux, uz, true);
       return true;
     }
@@ -1253,9 +1253,9 @@ export class InputController {
     if (engs.length === 0) return;
     const pick = engs[this.engineerCycleIdx % engs.length];
     this.engineerCycleIdx++;
-    this.sim.clearSelection();
-    this.sim.setUnitSelectedLocal(pick, true);
-    this.sim.refreshSelectedCache();
+    this.sim.selection.clear();
+    this.sim.selection.setUnit(pick, true);
+    this.sim.selection.refresh();
     const base = pick * UNIT_STRIDE_WORDS;
     this.isoCamera.desiredTargetX = uf32[base + UnitWord.PosX];
     this.isoCamera.desiredTargetZ = uf32[base + UnitWord.PosZ];
@@ -1332,7 +1332,7 @@ export class InputController {
       if (kind === UnitKind.Engineer && owner === this.sim.localPlayerId) {
         const entityId = uu32[base + UnitWord.EntityId];
         if (entityId > 0) {
-          this.sim.selectUnitsByEntityIds([entityId]);
+          this.sim.selection.selectUnits([entityId]);
           return true;
         }
       }
@@ -1367,10 +1367,10 @@ export class InputController {
     const localPlayer = this.sim.localPlayerId;
 
     if (!additive) {
-      this.sim.clearSelection();
+      this.sim.selection.clear();
     }
     if (localPlayer === 255) {
-      this.sim.refreshSelectedCache();
+      this.sim.selection.refresh();
       return;
     }
 
@@ -1402,11 +1402,11 @@ export class InputController {
         this.screenPt.y >= minY &&
         this.screenPt.y <= maxY
       ) {
-        this.sim.setUnitSelectedLocal(i, true);
+        this.sim.selection.setUnit(i, true);
       }
     }
 
-    this.sim.refreshSelectedCache();
+    this.sim.selection.refresh();
   }
 
   private performPointSelect(
@@ -1479,16 +1479,16 @@ export class InputController {
             }
           }
           if (sameTypeIds.length > 0) {
-            this.sim.selectBuildingsByEntityIds(sameTypeIds);
+            this.sim.selection.selectBuildings(sameTypeIds);
           }
           return;
         }
 
-        this.sim.selectBuilding(bHit.entityId, additive && isOwnedProd);
+        this.sim.selection.selectBuilding(bHit.entityId, additive && isOwnedProd);
         return;
       }
-      if (!additive) this.sim.clearSelection();
-      this.sim.refreshSelectedCache();
+      if (!additive) this.sim.selection.clear();
+      this.sim.selection.refresh();
       return;
     }
 
@@ -1499,7 +1499,7 @@ export class InputController {
     this.lastClickUnitId = clickedId;
 
     if (!additive) {
-      this.sim.clearSelection();
+      this.sim.selection.clear();
     }
 
     if (isDoubleClick) {
@@ -1526,16 +1526,16 @@ export class InputController {
           this.screenPt.y >= rect.top &&
           this.screenPt.y <= rect.bottom
         ) {
-          this.sim.setUnitSelectedLocal(i, true);
+          this.sim.selection.setUnit(i, true);
         }
       }
     } else {
       const alreadySelected =
         (u32[bestIdx * UNIT_STRIDE_WORDS + UnitWord.Flags] & UnitFlags.Selected) !== 0;
-      this.sim.setUnitSelectedLocal(bestIdx, additive ? !alreadySelected : true);
+      this.sim.selection.setUnit(bestIdx, additive ? !alreadySelected : true);
     }
 
-    this.sim.refreshSelectedCache();
+    this.sim.selection.refresh();
   }
 
   public isCameraInteracting(): boolean {
@@ -1591,7 +1591,7 @@ export class InputController {
     }
 
     // Update rally point visual when a production building with a rally is selected
-    const bId = this.sim.selectedBuildingId;
+    const bId = this.sim.selection.buildingId;
     if (bId > 0) {
       const b = this.sim.findBuildingById(bId);
       const rally = this.sim.buildingRallyPoints.get(bId);

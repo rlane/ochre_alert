@@ -13,10 +13,8 @@ import {
   UnitKind,
   UnitWord,
 } from '../bridge/abi';
-import {
-  getMultiBuildingProductionOptions,
-  type SimBridge,
-} from '../bridge/simBridge';
+import { getMultiBuildingProductionOptions } from '../bridge/production';
+import type { SimBridge } from '../bridge/simBridge';
 import {
   PRODUCTION_SLOT_KEYS,
   type InputController,
@@ -24,7 +22,6 @@ import {
 } from '../input/inputController';
 import type { ConnectionPhase } from '../net/netClient';
 import type { ReplayPlayer } from '../net/replayPlayer';
-import type { StrategicIsoCamera } from '../renderer/camera';
 import type { PingKind } from '../renderer/vfxLayer';
 import { spectatorViewOptions } from './matchInfo';
 
@@ -64,7 +61,6 @@ const BUILDING_NAMES: Record<BuildingKind, string> = {
  */
 export class HudOverlay {
   private readonly sim: SimBridge;
-  private readonly isoCamera: StrategicIsoCamera;
   private readonly input: InputController;
   private readonly replay: ReplayPlayer;
   private readonly callbacks: HudCallbacks;
@@ -118,13 +114,11 @@ export class HudOverlay {
   constructor(
     root: HTMLElement,
     sim: SimBridge,
-    isoCamera: StrategicIsoCamera,
     input: InputController,
     replay: ReplayPlayer,
     callbacks: HudCallbacks
   ) {
     this.sim = sim;
-    this.isoCamera = isoCamera;
     this.input = input;
     this.replay = replay;
     this.callbacks = callbacks;
@@ -619,8 +613,8 @@ export class HudOverlay {
 
   private updateSelectionAndCommandCard(): void {
     // Case 1: One or More Buildings Selected
-    if (this.sim.selectedBuildingIds.length > 0) {
-      const selectedBldgs = this.sim.selectedBuildingIds
+    if (this.sim.selection.buildingIds.length > 0) {
+      const selectedBldgs = this.sim.selection.buildingIds
         .map((id) => {
           const info = this.sim.findBuildingById(id);
           return info ? { id, ...info } : null;
@@ -628,7 +622,7 @@ export class HudOverlay {
         .filter((x): x is NonNullable<typeof x> => x !== null);
 
       if (selectedBldgs.length === 0) {
-        this.sim.clearSelection();
+        this.sim.selection.clear();
         return;
       }
 
@@ -785,7 +779,7 @@ export class HudOverlay {
 
     // Case 2: Units Selected (or Empty) — no redundant header banner
     this.selHeader.classList.add('hidden');
-    const selCount = this.sim.selectedCount;
+    const selCount = this.sim.selection.count;
 
     if (selCount === 0) {
       this.selBody.className = 'selection-empty hidden';
@@ -818,7 +812,7 @@ export class HudOverlay {
     let nHeliEmpty = 0;
 
     for (let i = 0; i < selCount; i++) {
-      const idx = this.sim.selectedIndices[i];
+      const idx = this.sim.selection.indices[i];
       const base = idx * UNIT_STRIDE_WORDS;
       const meta = u32[base + UnitWord.MetaPacked];
       const flags = u32[base + UnitWord.Flags];
@@ -870,9 +864,11 @@ export class HudOverlay {
       this.selBody.innerHTML = uHtml;
     }
 
-    const engAuto = this.sim.getSelectedEngineerAutoState();
-    const infHoldFire = this.sim.getSelectedInfantryHoldFireState();
-    const cardKey = `u:${nEng > 0}:${nInf > 0}:${nTank > 0}:${nHeli > 0}:${this.input.buildGhost.active ? this.input.buildGhost.kind : -1}:${engAuto.allAutoRepair}:${engAuto.allAutoScrap}:${infHoldFire.allHoldFire}`;
+    const { selection } = this.sim;
+    const autoRepair = selection.countMode(UnitKind.Engineer, UnitFlags.AutoRepair).all;
+    const autoScrap = selection.countMode(UnitKind.Engineer, UnitFlags.AutoScrap).all;
+    const holdFire = selection.countMode(UnitKind.Infantry, UnitFlags.HoldFire).all;
+    const cardKey = `u:${nEng > 0}:${nInf > 0}:${nTank > 0}:${nHeli > 0}:${this.input.buildGhost.active ? this.input.buildGhost.kind : -1}:${autoRepair}:${autoScrap}:${holdFire}`;
     if (cardKey !== this.lastCmdCardKey) {
       this.lastCmdCardKey = cardKey;
       this.renderUnitCommandBar(
@@ -880,9 +876,9 @@ export class HudOverlay {
         nInf > 0,
         nTank > 0,
         nHeli > 0,
-        engAuto.allAutoRepair,
-        engAuto.allAutoScrap,
-        infHoldFire.allHoldFire
+        autoRepair,
+        autoScrap,
+        holdFire
       );
     }
   }
@@ -936,23 +932,23 @@ export class HudOverlay {
       b.addEventListener('click', () => {
         const uk = Number(b.dataset.q) as UnitKind;
         if (this.sim.getCredits() < UNIT_COSTS[uk]) return;
-        this.sim.issueQueueUnitDistributed(uk);
+        this.sim.commands.queueUnitInSelected(uk);
         this.syncProductionButtonAffordability();
       });
     });
     this.cmdBar.querySelector('#cb-cancel-q')?.addEventListener('click', () => {
       if (hasQueuedItems) {
-        this.sim.issueCancelQueueDistributed();
+        this.sim.commands.cancelQueueInSelected();
       }
     });
     this.cmdBar.querySelector('#cb-eject')?.addEventListener('click', () => {
       if (ejectBuildingId > 0 && hasDockedUnit) {
-        this.sim.issueEjectDocked(ejectBuildingId);
+        this.sim.commands.ejectDocked(ejectBuildingId);
       }
     });
     this.cmdBar.querySelector('#cb-ungarrison')?.addEventListener('click', () => {
       if (civilianBuildingId > 0) {
-        this.sim.issueUngarrison(civilianBuildingId);
+        this.sim.commands.ungarrison(civilianBuildingId);
       }
     });
   }
@@ -996,16 +992,16 @@ export class HudOverlay {
     this.cmdBar.querySelector('#cb-b-fac')?.addEventListener('click', () => this.input.startBuildPlacement(BuildingKind.Factory));
     this.cmdBar.querySelector('#cb-b-pad')?.addEventListener('click', () => this.input.startBuildPlacement(BuildingKind.Helipad));
     this.cmdBar.querySelector('#cb-auto-rep')?.addEventListener('click', () => {
-      this.sim.issueToggleEngineerAuto('repair', this.isoCamera.targetX, this.isoCamera.targetZ);
+      this.sim.commands.toggleEngineerAuto('repair');
     });
     this.cmdBar.querySelector('#cb-auto-rec')?.addEventListener('click', () => {
-      this.sim.issueToggleEngineerAuto('reclaim', this.isoCamera.targetX, this.isoCamera.targetZ);
+      this.sim.commands.toggleEngineerAuto('reclaim');
     });
-    this.cmdBar.querySelector('#cb-fort')?.addEventListener('click', () => this.sim.issueFortify('fortify'));
-    this.cmdBar.querySelector('#cb-unfort')?.addEventListener('click', () => this.sim.issueFortify('unfortify'));
-    this.cmdBar.querySelector('#cb-hold-fire')?.addEventListener('click', () => this.sim.issueHoldFire('toggle'));
-    this.cmdBar.querySelector('#cb-tank-repair')?.addEventListener('click', () => this.sim.issueRepairAtBuilding(0, 0, 0, false));
-    this.cmdBar.querySelector('#cb-reload')?.addEventListener('click', () => this.sim.issueRepairAtBuilding(0, 0, 0, false));
-    this.cmdBar.querySelector('#cb-stop')?.addEventListener('click', () => this.sim.issueStop());
+    this.cmdBar.querySelector('#cb-fort')?.addEventListener('click', () => this.sim.commands.fortify(true));
+    this.cmdBar.querySelector('#cb-unfort')?.addEventListener('click', () => this.sim.commands.fortify(false));
+    this.cmdBar.querySelector('#cb-hold-fire')?.addEventListener('click', () => this.sim.commands.holdFire('toggle'));
+    this.cmdBar.querySelector('#cb-tank-repair')?.addEventListener('click', () => this.sim.commands.repairAtBuilding(0, 0, 0, false));
+    this.cmdBar.querySelector('#cb-reload')?.addEventListener('click', () => this.sim.commands.repairAtBuilding(0, 0, 0, false));
+    this.cmdBar.querySelector('#cb-stop')?.addEventListener('click', () => this.sim.commands.stop());
   }
 }

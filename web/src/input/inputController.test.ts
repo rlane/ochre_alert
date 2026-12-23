@@ -28,10 +28,10 @@ function setup() {
     localPlayerId: 0,
     localTeamId: 0,
     interpolationDeltaSec: 0,
-    selectedBuildingIds: [],
+    selection: { buildingIds: [] },
+    commands: { holdFire: vi.fn() },
     views: { unitsF32, unitsU32 },
     getUnitCount: () => 2,
-    issueHoldFire: vi.fn(),
   };
   const camera = {
     worldToScreen: (x: number, _y: number, z: number, _r: unknown, out: { x: number; y: number }) =>
@@ -56,7 +56,7 @@ test('holding a key triggers its action once', () => {
   key('keydown', 'KeyC');
   key('keydown', 'KeyC', true);
   key('keydown', 'KeyC', true);
-  expect(sim.issueHoldFire).toHaveBeenCalledTimes(1);
+  expect(sim.commands.holdFire).toHaveBeenCalledTimes(1);
 });
 
 test('losing window focus releases held keys', () => {
