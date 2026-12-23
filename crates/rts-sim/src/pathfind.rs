@@ -202,6 +202,8 @@ impl FlowField {
 
     fn expand_level(&mut self) {
         let costs = &*self.costs;
+        // Lets the compiler drop bounds checks below.
+        let dist = &mut self.dist[..costs.moves.len()];
         let offsets = DIRS.map(|(ox, oz)| oz * costs.stride as isize + ox);
         let level = self.level;
         self.level += 1;
@@ -210,7 +212,7 @@ impl FlowField {
         self.queued -= bucket.len();
         for &cell in &bucket {
             let cell = cell as usize;
-            if self.dist[cell] != level {
+            if dist[cell] != level {
                 continue;
             }
             let mut moves = costs.moves[cell];
@@ -219,8 +221,8 @@ impl FlowField {
                 moves &= moves - 1;
                 let next = cell.wrapping_add_signed(offsets[direction]);
                 let d = level + costs.step_costs[direction / 4][next] as u32;
-                if d < self.dist[next] {
-                    self.dist[next] = d;
+                if d < dist[next] {
+                    dist[next] = d;
                     self.buckets[d as usize % BUCKETS].push(next as u32);
                     self.queued += 1;
                 }

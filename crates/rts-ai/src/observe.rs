@@ -327,11 +327,13 @@ impl<'a> BotObservation<'a> {
             })
             .unwrap_or_default();
 
-        let mut my_units = Vec::new();
-        let mut ally_units = Vec::new();
-        let mut enemy_units = Vec::new();
-
         let u = &world.units;
+        // Room for most armies without growing step by step.
+        let capacity = u.len().min(64);
+        let mut my_units = Vec::with_capacity(capacity);
+        let mut ally_units = Vec::with_capacity(capacity);
+        let mut enemy_units = Vec::with_capacity(capacity);
+
         for i in 0..u.len() {
             if (u.flags[i] & UNIT_FLAG_ALIVE) == 0 {
                 continue;

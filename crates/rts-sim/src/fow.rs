@@ -61,6 +61,9 @@ struct TeamVisionCache {
     unsynced_rows: Vec<bool>,
     /// One for each of the team's emitters.
     still: Vec<StillVision>,
+    /// Empty between updates; kept for the allocation, like `spare_bits`.
+    emitters: Vec<VisionEmitter>,
+    spare_bits: Vec<u64>,
 }
 
 /// What the emitter at one position in its team's list sees, kept while the emitter stays put.
@@ -121,7 +124,10 @@ impl FowSystem {
         smoke_clouds: &[SmokeCloud],
     ) {
         // Gather emitters per team
-        let mut emitters: Vec<Vec<VisionEmitter>> = vec![Vec::new(); self.team_count];
+        self.cache
+            .teams
+            .resize_with(self.teams.len(), TeamVisionCache::default);
+        let teams = &mut self.cache.teams;
 
         for i in 0..units.len() {
             let flags = units.flags[i];
@@ -139,7 +145,7 @@ impl FowSystem {
             } else {
                 (units.pos_y[i] - 1.0).max(0.0) * 1.2
             };
-            emitters[team].push(VisionEmitter {
+            teams[team].emitters.push(VisionEmitter {
                 x: units.pos_x[i],
                 z: units.pos_z[i],
                 y: units.pos_y[i],
@@ -157,7 +163,7 @@ impl FowSystem {
                 continue;
             }
             let kind = BuildingKind::from_u8(buildings.kind[i]).unwrap_or(BuildingKind::Barracks);
-            emitters[team].push(VisionEmitter {
+            teams[team].emitters.push(VisionEmitter {
                 x: buildings.pos_x[i],
                 z: buildings.pos_z[i],
                 y: buildings.pos_y[i] + 1.5,
@@ -190,28 +196,24 @@ impl FowSystem {
             terrain,
             cliffs: &cache.cliffs,
         };
-        cache
-            .teams
-            .resize_with(self.teams.len(), TeamVisionCache::default);
 
         #[cfg(feature = "parallel")]
         {
             self.teams
                 .par_iter_mut()
                 .zip(cache.teams.par_iter_mut())
-                .zip(emitters.par_iter())
-                .for_each(|((grid, cache), team_emitters)| {
-                    let live = LiveVision::new(fow_w, fow_h);
-                    stamp_team_vision(grid, live, cache, ground, team_emitters, smoke_slice);
+                .for_each(|(grid, cache)| {
+                    let live = LiveVision::new(fow_w, fow_h, std::mem::take(&mut cache.spare_bits));
+                    stamp_team_vision(grid, live, cache, ground, smoke_slice);
                 });
         }
 
         #[cfg(not(feature = "parallel"))]
         {
-            let teams = self.teams.iter_mut().zip(&mut cache.teams).zip(&emitters);
-            for ((grid, cache), team_emitters) in teams {
-                let live = LiveVision::new(fow_w, fow_h);
-                stamp_team_vision(grid, live, cache, ground, team_emitters, smoke_slice);
+            let teams = self.teams.iter_mut().zip(&mut cache.teams);
+            for (grid, cache) in teams {
+                let live = LiveVision::new(fow_w, fow_h, std::mem::take(&mut cache.spare_bits));
+                stamp_team_vision(grid, live, cache, ground, smoke_slice);
             }
         }
     }
@@ -450,13 +452,16 @@ struct LiveVision {
 }
 
 impl LiveVision {
-    fn new(fow_w: usize, fow_h: usize) -> Self {
+    /// Nothing seen yet. Reuses the allocation of `bits`.
+    fn new(fow_w: usize, fow_h: usize, mut bits: Vec<u64>) -> Self {
         let words_per_row = fow_w.div_ceil(64);
+        bits.clear();
+        bits.resize(words_per_row * fow_h, 0);
         Self {
             fow_w,
             fow_h,
             words_per_row,
-            bits: vec![0; words_per_row * fow_h],
+            bits,
         }
     }
 
@@ -550,9 +555,9 @@ fn stamp_team_vision(
     mut live: LiveVision,
     cache: &mut TeamVisionCache,
     ground: Ground,
-    emitters: &[VisionEmitter],
     active_smoke: &[(f32, f32, f32, f32)],
 ) {
+    let emitters = &cache.emitters;
     cache
         .still
         .resize_with(emitters.len(), StillVision::default);
@@ -588,7 +593,8 @@ fn stamp_team_vision(
         stamp_emitter(&mut live, ground, e, radius, near_smoke, record);
     }
     live.write_states(grid, &cache.last_live, &mut cache.unsynced_rows);
-    cache.last_live = live.bits;
+    cache.spare_bits = std::mem::replace(&mut cache.last_live, live.bits);
+    cache.emitters.clear();
 }
 
 /// How far `e` sees, and how many of `active_smoke`'s clouds might block its view. Writes those to
@@ -655,21 +661,29 @@ fn stamp_emitter(
     const ROWS: usize = 64;
     // More than the estimates can be off by, in cells.
     const MARGIN: f32 = 0.02;
-    // Added so that rounding towards zero always rounds down.
-    const BIAS: f32 = 1024.0;
+    // Rounds to an integer in the lowest bits of the float. Unlike a cast, compilers can
+    // vectorize this without special instructions. Good for numbers below 2^22 in size.
+    const MAGIC: f32 = 12_582_912.0;
+    let round = |v: f32| (v + MAGIC).to_bits() as i32 - MAGIC.to_bits() as i32;
     let offset_z = |fz: i32| (fz as f32 + 0.5) * cell_scale - e.z;
-    let mut spans = [[0i32; 4]; ROWS];
+    let mut firsts = [[0i32; ROWS]; 2];
+    let mut lasts = [[0i32; ROWS]; 2];
 
     for fz in min_z..=max_z {
         let slot = (fz - min_z) as usize % ROWS;
         if slot == 0 {
-            for (fz, span) in (fz..=max_z).zip(&mut spans) {
-                let dz = offset_z(fz);
+            let [first_low, first_high] = &mut firsts;
+            let [last_low, last_high] = &mut lasts;
+            for row in 0..ROWS.min((max_z - fz) as usize + 1) {
+                let dz = offset_z(fz + row as i32);
                 let half = (r_sq - dz * dz).max(0.0).sqrt();
-                let left = (e.x - half) / cell_scale - 0.5 + BIAS;
-                let right = (e.x + half) / cell_scale - 0.5 + BIAS;
-                *span = [left - MARGIN, left + MARGIN, right - MARGIN, right + MARGIN]
-                    .map(|cell| cell as i32 - BIAS as i32);
+                // Cell centers are half a cell in. Round up on the left and down on the right.
+                let left = (e.x - half) / cell_scale;
+                let right = (e.x + half) / cell_scale - 1.0;
+                first_low[row] = round(left - MARGIN);
+                first_high[row] = round(left + MARGIN);
+                last_low[row] = round(right - MARGIN);
+                last_high[row] = round(right + MARGIN);
             }
         }
         let dz = offset_z(fz);
@@ -682,13 +696,13 @@ fn stamp_emitter(
             let dx = offset_x(fx);
             dx * dx + dz_sq <= r_sq
         };
-        let [left_low, left_high, right_low, right_high] = spans[slot];
-        let mut first = left_low + 1;
-        if left_low != left_high && !inside(first) {
+        // If rounding matters, there are two candidates for an end. Take the outer one if it is in.
+        let mut first = firsts[0][slot];
+        if first != firsts[1][slot] && !inside(first) {
             first += 1;
         }
-        let mut last = right_high;
-        if right_low != right_high && !inside(last) {
+        let mut last = lasts[1][slot];
+        if last != lasts[0][slot] && !inside(last) {
             last -= 1;
         }
         let (first, last) = (first.max(min_x), last.min(max_x));
@@ -864,7 +878,7 @@ mod tests {
                 radius,
                 is_air: false,
             };
-            let mut live = LiveVision::new(75, 45);
+            let mut live = LiveVision::new(75, 45, Vec::new());
             stamp_emitter(&mut live, ground, &e, radius, &[], None);
             for fz in 0..45 {
                 for fx in 0..75 {

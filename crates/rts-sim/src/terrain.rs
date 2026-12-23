@@ -739,17 +739,30 @@ pub fn generate_procedural_map_with_features(
 
     // Pass 1: Gentle rolling meadows, flattened spawn plateaus & urban plazas,
     //         sculpted cliff plateaus with access ramps, and smooth continuous river SDF!
+    // The waves of the meadows along x, along both diagonals, and along z. Tables of them save
+    // several calls to the math library per tile.
+    let wave_x: Vec<f32> = (0..width)
+        .map(|ix| ((ix as f32 + 0.5) * 0.036 + phase).sin())
+        .collect();
+    // By `ix + iz`, and by `ix - iz + height`. The tile centers' halves add up, or cancel out.
+    let wave_sum: Vec<f32> = (0..width + height)
+        .map(|sum| ((sum + 1) as f32 * 0.022).cos())
+        .collect();
+    let wave_difference: Vec<f32> = (0..width + height)
+        .map(|sum| ((sum as f32 - hf) * 0.048).sin())
+        .collect();
     for iz in 0..height {
         let z = iz as f32 + 0.5;
+        let wave_z = (z * 0.034 - phase).cos();
         for ix in 0..width {
             let x = ix as f32 + 0.5;
             let idx = grid.index(ix, iz);
 
             // Soft undulating pastoral meadows
             let hill = 0.88
-                + 0.42 * (x * 0.036 + phase).sin() * (z * 0.034 - phase).cos()
-                + 0.22 * ((x + z) * 0.022).cos()
-                + 0.14 * ((x - z) * 0.048).sin();
+                + 0.42 * wave_x[ix as usize] * wave_z
+                + 0.22 * wave_sum[(ix + iz) as usize]
+                + 0.14 * wave_difference[(ix + height - iz) as usize];
             let mut elev = hill.max(0.55);
 
             // Flatten each team's starting plateau cleanly
