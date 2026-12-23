@@ -28,11 +28,12 @@ build_arena() {
   ) 9>"$COMPUTE_LOCK"
 }
 
-# Prints the opponents that bot $1 evolves against.
-opponents_of() {
-  local other opponents="hof:prev1,hof:prev2"
-  for other in ${ACTIVE_BOTS//,/ }; do
-    [ "$other" = "$1" ] || opponents="bot:$other,$opponents"
+# Prints everyone in the official tournament. The arena leaves a bot out of its own opponents.
+# The order decides which maps an opponent gets, so changing it changes the results.
+opponents() {
+  local b list="hof:prev1,hof:prev2"
+  for b in ${ACTIVE_BOTS//,/ }; do
+    list="bot:$b,$list"
   done
-  echo "$opponents"
+  echo "$list"
 }

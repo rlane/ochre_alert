@@ -29,7 +29,7 @@ Each of those experiments costs tokens and is usually judged on 4–16 games. A 
 | :--- | :--- | :--- |
 | 1. Edit bot code, and add, remove or re-range genes | LLM workers | as today |
 | 2. Integrate all bots into one commit | coordinator | as today |
-| 3. `scripts/evolve-round.sh <N>`: evolve each bot in turn | script | none |
+| 3. `scripts/evolve-round.sh <N>`: evolve all bots, sharing the cores | script | none |
 | 4. FoW and APM tests with the evolved genomes, then commit | script | none |
 | 5. Official tournament | coordinator | as today |
 
@@ -199,11 +199,12 @@ It plays real games on every core, then rehearses the whole run with short sleep
 scripts/evolve-round.sh 11                      # all active bots, standard preset
 scripts/evolve-round.sh 11 --preset overnight
 scripts/evolve-round.sh 11 --bots sonnet_high
+scripts/evolve-round.sh 11 --cores 3             # leave a core free
 scripts/evolve-round.sh 11 --resume              # continue an interrupted run
 
-# What the script runs for each bot:
-rts-arena evolve --bot sonnet_high --round 11 --preset standard \
-  --opponents bot:carbon_med,bot:neon_high,bot:opus_med,hof:prev1,hof:prev2
+# What the script runs; a bot does not play against itself:
+rts-arena evolve --bots neon_high,carbon_med,opus_med,sonnet_high --round 11 --preset standard \
+  --opponents bot:sonnet_high,bot:opus_med,bot:carbon_med,bot:neon_high,hof:prev1,hof:prev2
 
 # Compare genomes by hand:
 rts-arena eval --a bot:sonnet_high --b bot:sonnet_high@defaults
@@ -211,9 +212,22 @@ rts-arena eval --a bot:sonnet_high@path/to/genome.json --b hof:prev1
 ```
 
 - **Compute:** the script takes the existing `/tmp/rts_arena_compute.lock`, so it should run after the workers finish.
-- **Reproducible:** the budget is counted in games, not minutes, and the random seed comes from the round and bot. The same commit gives the same genome.
+- **Cores:** it plays one game per core; `--cores N` uses fewer. All bots evolve at once: cores go to the first bot, and later bots take whatever it leaves idle while waiting for the end of a batch. See the table below.
+- **Reproducible:** the budget is counted in games, not minutes, and the random seed comes from the round and bot. The same commit gives the same genome, on any number of cores.
 - **Resumable:** state is saved to `ai_arena/evolution/round_<N>/<bot>.json` after each generation. `--resume` continues from it, using the binary the run was started with.
 - **Crashes:** the `arena` build profile inherits `panic = "abort"`, so one bad genome would end the run. Set `panic = "unwind"` for that profile, catch the panic, and score the game 0.
+
+Simulated time for a `standard` run, using game lengths measured on the 4-core machine:
+
+| Cores | One bot | Four bots, one after another | Four bots at once |
+| :---: | :---: | :---: | :---: |
+| 4 | 39 min | 155 min | 154 min |
+| 16 | 11 min | 42 min | 39 min |
+| 32 | 6 min | 24 min | 20 min |
+| 64 | 4.0 min | 16 min | 11 min |
+| 128 | 3.4 min | 14 min | 6 min |
+
+A single bot gains little beyond about 64 cores. There, spend the spare cores on more games with `--preset long` or `overnight`.
 
 The report is short enough to paste into the next brief:
 
@@ -236,6 +250,7 @@ sonnet_high R11: ACCEPTED  58.1% -> 63.4% (+5.3 +/- 5.0, 160 gate games each)
 | `rts-arena/src/policy.rs` | `bot:<id>@<path>` and `bot:<id>@defaults`, plus an in-memory genome spec |
 | `rts-arena/src/runner.rs` | Seed ranges; run a flat list of games in one parallel batch |
 | `rts-arena/src/evolve.rs` | New: search, gate, checkpoints, report |
+| `rts-arena/src/evolve/cores.rs` | New: shares the cores between bots |
 | `rts-arena/src/optimizer.rs`, `tune` command | Remove |
 | `scripts/evolve-round.sh` | New |
 | `scripts/bench-evolve.sh`, `rts-arena bench-evolve` | New: predicts games per minute on this machine |

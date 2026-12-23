@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # Predicts how many games per minute scripts/evolve-round.sh plays on this machine, and how long
-# it takes per bot. Uses every core, as evolution does, and changes no files outside target/.
+# a round takes. Uses every core, as evolution does, and changes no files outside target/.
 #
 # Usage:
-#   scripts/bench-evolve.sh [--seconds N] [--preset standard|long|overnight] [--bot NAME]
+#   scripts/bench-evolve.sh [--seconds N] [--preset standard|long|overnight] [--bots a,b] [--cores N]
 #
 #   --seconds  how long to start new games for (default 60; the last ones then finish).
 #              Use more for a closer estimate, mainly on machines with few cores.
-#   --bot      bot to evolve (default sonnet_high); it must have genes
-#
-# Set RAYON_NUM_THREADS to try fewer threads; evolve-round.sh obeys it too.
+#   --bots     bots to evolve (default: all active bots; ones without genes are skipped)
+#   --cores    use N cores (default: all)
 
 set -euo pipefail
 
@@ -21,20 +20,21 @@ usage() {
 }
 
 source "$(dirname "$0")/evolve-common.sh"
-BOT="sonnet_high"
+BOTS="$ACTIVE_BOTS"
 ARGS=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --seconds | --preset) ARGS+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
-    --bot) BOT="${2:?--bot needs a value}"; shift 2 ;;
+    --bots) BOTS="${2:?--bots needs a value}"; shift 2 ;;
+    --cores) ARGS+=(--threads "${2:?--cores needs a value}"); shift 2 ;;
     *) usage ;;
   esac
 done
-BOT="${BOT//-/_}"
+BOTS="${BOTS//-/_}"
 
-set_features "$BOT"
+set_features "$BOTS"
 build_arena
 (
   flock -n 9 || { echo "Waiting for another build or arena run to finish..."; flock -x 9; }
-  "$CARGO_TARGET_DIR/arena/rts-arena" bench-evolve --bot "$BOT" --opponents "$(opponents_of "$BOT")" "${ARGS[@]}"
+  "$CARGO_TARGET_DIR/arena/rts-arena" bench-evolve --bots "$BOTS" --opponents "$(opponents)" "${ARGS[@]}"
 ) 9>"$COMPUTE_LOCK"

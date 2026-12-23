@@ -6,6 +6,7 @@
 //! See `docs/AI_GENOME_EVOLUTION.md`.
 
 pub mod bench;
+mod cores;
 
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::Write as _;
@@ -16,11 +17,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use rayon::prelude::*;
 use rts_ai::gene::{decode_all, Gene, GenomeFile};
 use rts_ai::CompetitorId;
 use serde::{Deserialize, Serialize};
 
+use self::cores::share_cores;
 use crate::policy::BotSpec;
 use crate::runner::{
     evolution_map, run_single_match, MatchMode, RunOptions, GATE_SEEDS, SEARCH_SEEDS,
@@ -68,14 +69,29 @@ impl Preset {
     }
 }
 
-pub struct EvolveConfig {
+/// A bot to evolve and the bots it plays against.
+#[derive(Debug, Clone)]
+pub struct Entrant {
     pub bot: CompetitorId,
+    pub opponents: Vec<BotSpec>,
+}
+
+impl Entrant {
+    fn play(&self, genome: &[f32], case: Case) -> f32 {
+        play_game(self.bot, &self.opponents, genome, case)
+    }
+}
+
+pub struct EvolveConfig {
+    pub entrants: Vec<Entrant>,
     pub round: u32,
     pub preset: Preset,
-    pub opponents: Vec<BotSpec>,
     pub state_dir: PathBuf,
-    pub genome_path: PathBuf,
+    /// Where to write an accepted genome instead of the bot's own `genome.json`.
+    pub genome_path: Option<PathBuf>,
     pub resume: bool,
+    /// Number of games to play at once.
+    pub threads: usize,
 }
 
 /// One game for the bot under test. Playing it again gives the same score.
@@ -375,33 +391,38 @@ fn read_state(path: &Path) -> Result<Option<State>, String> {
     Ok(Some(state))
 }
 
-/// Runs the search and the gate, writes `genome.json` if a better genome was found, and returns
-/// the report, which is also saved beside the checkpoint.
-pub fn run(cfg: &EvolveConfig) -> Result<String, String> {
-    let report = evolve(cfg)?;
-    let path = cfg
-        .state_dir
-        .join(format!("round_{}/{}.txt", cfg.round, cfg.bot.as_str()));
-    fs::create_dir_all(path.parent().expect("inside the round's directory"))
-        .and_then(|()| fs::write(&path, &report))
-        .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
-    Ok(report)
+/// Evolves all entrants at once and returns their reports in order. Each report is also saved
+/// beside the checkpoint.
+pub fn run(cfg: &EvolveConfig) -> Vec<Result<String, String>> {
+    let play = |i: usize, genome: &[f32], case| cfg.entrants[i].play(genome, case);
+    share_cores(cfg.threads, cfg.entrants.len(), &play, |i, play| {
+        let entrant = &cfg.entrants[i];
+        let bot = entrant.bot.as_str();
+        let report = evolve(cfg, entrant, play).map_err(|e| format!("{bot}: {e}"))?;
+        let path = cfg.state_dir.join(format!("round_{}/{bot}.txt", cfg.round));
+        fs::create_dir_all(path.parent().expect("inside the round's directory"))
+            .and_then(|()| fs::write(&path, &report))
+            .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+        Ok(report)
+    })
 }
 
-fn evolve(cfg: &EvolveConfig) -> Result<String, String> {
-    let bot = cfg.bot.as_str();
-    let genes = cfg.bot.genes();
+/// Runs the search and the gate for one bot, and writes its `genome.json` if a better genome was
+/// found.
+fn evolve(cfg: &EvolveConfig, entrant: &Entrant, play: &Play) -> Result<String, String> {
+    let Entrant { bot: id, opponents } = entrant;
+    let bot = id.as_str();
+    let genes = id.genes();
     if genes.is_empty() {
         return Ok(format!("{bot} R{}: SKIPPED (no genes)\n", cfg.round));
     }
-    if cfg.opponents.is_empty() || cfg.opponents.len() > 16 {
+    if opponents.is_empty() || opponents.len() > 16 {
         return Err("Expected 1 to 16 opponents".to_string());
     }
     let (generations, gate_seeds) = cfg.preset.budget();
     let state_path = |round: u32| cfg.state_dir.join(format!("round_{round}/{bot}.json"));
     let path = state_path(cfg.round);
-    let fingerprint = fingerprint(cfg)?;
-    let play = |jobs: &[(&[f32], Case)]| play_matches(cfg, jobs);
+    let fingerprint = fingerprint(cfg.preset, opponents)?;
 
     let saved = if cfg.resume { read_state(&path)? } else { None };
     let mut state = match saved {
@@ -413,7 +434,7 @@ fn evolve(cfg: &EvolveConfig) -> Result<String, String> {
         }
         Some(state) => state,
         None => {
-            let mut seeds = vec![cfg.bot.shipped_genome(), cfg.bot.default_genome()];
+            let mut seeds = vec![id.shipped_genome(), id.default_genome()];
             let previous = (0..cfg.round).rev().find(|&r| state_path(r).exists());
             if let Some(previous) = previous {
                 let state = read_state(&state_path(previous))?;
@@ -438,17 +459,17 @@ fn evolve(cfg: &EvolveConfig) -> Result<String, String> {
     };
 
     println!(
-        "Evolving {bot} for round {}: {} genes, {generations} generations",
+        "{bot}: evolving for round {}, {} genes, {generations} generations",
         cfg.round,
         genes.len()
     );
+    let started = Instant::now();
     while state.search.generation < generations {
-        let started = Instant::now();
         let generation = state.search.generation;
-        let block = search_block(cfg.round, generation, cfg.opponents.len());
+        let block = search_block(cfg.round, generation, opponents.len());
         state
             .search
-            .run_generation(genes, generations, &block, &play);
+            .run_generation(genes, generations, &block, play);
         state.finalists = state
             .search
             .population
@@ -463,7 +484,7 @@ fn evolve(cfg: &EvolveConfig) -> Result<String, String> {
             .map(|c| format!("{:.1}% ({} games)", c.mean() * 100.0, c.games))
             .collect();
         println!(
-            "  generation {}/{generations}: {} [{:.0}s]",
+            "{bot}: generation {}/{generations}: {} [{:.0}s since start]",
             generation + 1,
             best.join(", "),
             started.elapsed().as_secs_f32()
@@ -471,7 +492,7 @@ fn evolve(cfg: &EvolveConfig) -> Result<String, String> {
     }
 
     // Gate the genome exactly as it will be read back from genome.json.
-    let shipped = cfg.bot.shipped_genome();
+    let shipped = id.shipped_genome();
     let winner = &state.finalists[0];
     let candidate = winner.genome(genes);
     if decode_all(genes, &candidate) == decode_all(genes, &shipped) {
@@ -483,32 +504,32 @@ fn evolve(cfg: &EvolveConfig) -> Result<String, String> {
     let gate = match state.gate {
         Some(gate) => gate,
         None => {
-            let cases = gate_cases(cfg.round, gate_seeds, cfg.opponents.len());
-            println!("  gate: 2 x {} games on held-out maps", cases.len());
+            let cases = gate_cases(cfg.round, gate_seeds, opponents.len());
+            println!("{bot}: gate, 2 x {} games on held-out maps", cases.len());
             let scores = play(&gate_jobs(&shipped, &candidate, &cases));
             let (a, b) = scores.split_at(cases.len());
             GateResult::new(a, b)
         }
     };
     if gate.accepted() {
-        write_json(&cfg.genome_path, winner)?;
+        let own = || format!("crates/rts-ai/src/competitors/{bot}/genome.json").into();
+        write_json(&cfg.genome_path.clone().unwrap_or_else(own), winner)?;
     }
     state.gate = Some(gate);
     write_json(&path, &state)?;
-    Ok(report(cfg, genes, &shipped, &candidate, &gate))
+    Ok(report(bot, cfg.round, genes, &shipped, &candidate, &gate))
 }
 
 fn report(
-    cfg: &EvolveConfig,
+    bot: &str,
+    round: u32,
     genes: &[Gene],
     shipped: &[f32],
     candidate: &[f32],
     gate: &GateResult,
 ) -> String {
     let mut out = format!(
-        "{} R{}: {}  {:.1}% -> {:.1}% ({:+.1} +/- {:.1}, {} gate games each)\n",
-        cfg.bot.as_str(),
-        cfg.round,
+        "{bot} R{round}: {}  {:.1}% -> {:.1}% ({:+.1} +/- {:.1}, {} gate games each)\n",
         if gate.accepted() {
             "ACCEPTED"
         } else {
@@ -556,40 +577,17 @@ fn report(
 }
 
 /// Hash of this executable and the settings that decide which games are played.
-fn fingerprint(cfg: &EvolveConfig) -> Result<u64, String> {
+fn fingerprint(preset: Preset, opponents: &[BotSpec]) -> Result<u64, String> {
     let exe = std::env::current_exe()
         .and_then(fs::read)
         .map_err(|e| format!("Failed to read this executable: {e}"))?;
     let mut hasher = DefaultHasher::new();
     exe.hash(&mut hasher);
-    cfg.preset.budget().hash(&mut hasher);
-    for opponent in &cfg.opponents {
+    preset.budget().hash(&mut hasher);
+    for opponent in opponents {
         opponent.label().hash(&mut hasher);
     }
     Ok(hasher.finish())
-}
-
-fn play_matches(cfg: &EvolveConfig, jobs: &[(&[f32], Case)]) -> Vec<f32> {
-    run_batch(jobs, |genome, case| {
-        play_game(cfg.bot, &cfg.opponents, genome, case)
-    })
-}
-
-/// Runs `play` for every job on all cores and returns the scores in job order.
-fn run_batch(jobs: &[(&[f32], Case)], play: impl Fn(&[f32], Case) -> f32 + Sync) -> Vec<f32> {
-    // Longest games first, so no core is left waiting on one at the end.
-    let mut order: Vec<usize> = (0..jobs.len()).collect();
-    order.sort_by_key(|&i| {
-        let case = jobs[i].1;
-        std::cmp::Reverse((case.mode.player_count(), evolution_map(case.seed).1))
-    });
-    let mut scores: Vec<(usize, f32)> = order
-        .into_par_iter()
-        .with_max_len(1)
-        .map(|i| (i, play(jobs[i].0, jobs[i].1)))
-        .collect();
-    scores.sort_unstable_by_key(|s| s.0);
-    scores.into_iter().map(|s| s.1).collect()
 }
 
 fn play_game(id: CompetitorId, opponents: &[BotSpec], genome: &[f32], case: Case) -> f32 {
@@ -759,5 +757,69 @@ mod tests {
             (g.shipped, g.candidate, g.standard_error),
             (0.5, 0.75, 0.25)
         );
+    }
+
+    #[test]
+    fn sharing_cores_does_not_change_any_result() {
+        let evolve = |i: usize, play: &Play| {
+            let mut search = Search::new(&GENES, vec![vec![0.2; 4]], i as u64);
+            for g in 0..3 {
+                search.run_generation(&GENES, 3, &search_block(1, g, 5), play);
+            }
+            serde_json::to_string(&search).unwrap()
+        };
+        let alone: Vec<String> = (0..4).map(|i| evolve(i, &noisy)).collect();
+        for threads in [1, 3, 64] {
+            let play = |_: usize, genome: &[f32], case| noisy(&[(genome, case)])[0];
+            assert_eq!(share_cores(threads, 4, &play, evolve), alone);
+        }
+    }
+
+    #[test]
+    fn earlier_bots_and_longer_games_go_first() {
+        use std::sync::{Barrier, Mutex};
+        let played = Mutex::new(Vec::new());
+        let queued = Barrier::new(2);
+        let play = |bot: usize, _: &[f32], case: Case| {
+            // The one worker is held in this game until both bots have queued the rest.
+            if case.seed == 0 {
+                queued.wait();
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            } else {
+                let size = evolution_map(case.seed).1;
+                played.lock().unwrap().push((bot, case.mode.label(), size));
+            }
+            0.0
+        };
+        let case = |mode, seed| Case {
+            opponent: 0,
+            mode,
+            seed,
+            swapped: false,
+        };
+        let (small, large) = (1, 3);
+        let games = [
+            case(MatchMode::OneVsOne, small),
+            case(MatchMode::TwoVsTwo, small),
+            case(MatchMode::OneVsOne, large),
+        ];
+        share_cores(1, 3, &play, |bot, play: &Play| {
+            if bot == 0 {
+                play(&[(&[], case(MatchMode::OneVsOne, 0))]);
+            } else {
+                if bot == 1 {
+                    queued.wait();
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                play(&games.map(|c| (&[][..], c)));
+            }
+        });
+        let order = [("2v2", 192), ("1v1", 320), ("1v1", 192)];
+        let expected: Vec<_> = [1, 2]
+            .into_iter()
+            .flat_map(|bot| order.map(|(mode, size)| (bot, mode, size)))
+            .collect();
+        assert_eq!(*played.lock().unwrap(), expected);
     }
 }

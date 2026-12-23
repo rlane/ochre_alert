@@ -4,9 +4,10 @@
 # See docs/AI_GENOME_EVOLUTION.md.
 #
 # Usage:
-#   scripts/evolve-round.sh <round> [--preset standard|long|overnight] [--bots a,b] [--resume] [--no-commit]
+#   scripts/evolve-round.sh <round> [--preset standard|long|overnight] [--bots a,b] [--cores N] [--resume] [--no-commit]
 #
 #   --bots       bots to evolve (default: all active bots; ones without genes are skipped)
+#   --cores      use N cores (default: all); the result does not depend on it
 #   --resume     continue an interrupted run, using the binary it was started with
 #   --no-commit  leave the new genome.json files and records uncommitted
 #
@@ -27,12 +28,14 @@ ROUND="$1"
 shift
 PRESET="standard"
 BOTS="$ACTIVE_BOTS"
+CORES=""
 RESUME=0
 COMMIT=1
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --preset) PRESET="${2:?--preset needs a value}"; shift 2 ;;
     --bots) BOTS="${2:?--bots needs a value}"; shift 2 ;;
+    --cores) CORES="${2:?--cores needs a value}"; shift 2 ;;
     --resume) RESUME=1; shift ;;
     --no-commit) COMMIT=0; shift ;;
     *) usage ;;
@@ -56,12 +59,12 @@ fi
 
 EXTRA=()
 [ "$RESUME" -eq 1 ] && EXTRA+=(--resume)
-for bot in ${BOTS//,/ }; do
-  (
-    flock -x 9
-    "$BIN" evolve --bot "$bot" --round "$ROUND" --preset "$PRESET" --opponents "$(opponents_of "$bot")" "${EXTRA[@]}"
-  ) 9>"$COMPUTE_LOCK"
-done
+[ -n "$CORES" ] && EXTRA+=(--threads "$CORES")
+# All bots share the cores, so large machines stay busy at the end of each bot's batches.
+(
+  flock -x 9
+  "$BIN" evolve --bots "$BOTS" --round "$ROUND" --preset "$PRESET" --opponents "$(opponents)" "${EXTRA[@]}"
+) 9>"$COMPUTE_LOCK"
 
 echo "=== Fair-play tests with the new genomes ==="
 (
