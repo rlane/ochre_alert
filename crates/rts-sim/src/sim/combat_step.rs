@@ -52,12 +52,8 @@ impl World {
                 &self.buildings,
                 &self.smoke_clouds,
             );
-            self.fow.write_to_tile_grid(
-                self.local_team_id,
-                &mut self.terrain.fow,
-                self.terrain.width,
-                self.terrain.height,
-            );
+            self.fow
+                .sync_tile_grid(self.local_team_id, &mut self.terrain);
         }
         self.throttle_under_attack_alerts(alerts_before_combat);
 

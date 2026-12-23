@@ -9,15 +9,47 @@ use crate::types::{
 /// Cell size in world tiles (8x8 -> 32x32 grid for a 256x256 map).
 pub const SPATIAL_CELL_SHIFT: u32 = 3;
 
+/// Entity indices by grid cell.
+#[derive(Debug, Clone)]
+struct Buckets {
+    cells: Vec<Vec<u32>>,
+    /// Cells that hold anything, so that clearing doesn't have to visit the whole map.
+    used: Vec<u32>,
+}
+
+impl Buckets {
+    fn new(cells: usize) -> Self {
+        Self {
+            cells: vec![Vec::new(); cells],
+            used: Vec::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        for cell in self.used.drain(..) {
+            self.cells[cell as usize].clear();
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, cell: usize, entity: u32) {
+        let bucket = &mut self.cells[cell];
+        if bucket.is_empty() {
+            self.used.push(cell as u32);
+        }
+        bucket.push(entity);
+    }
+}
+
 /// Contiguous bucketed spatial hash for ground units, air units, buildings, and scrap.
 #[derive(Debug, Clone)]
 pub struct SpatialHash {
     pub grid_w: usize,
     pub grid_h: usize,
-    ground_units: Vec<Vec<u32>>,
-    air_units: Vec<Vec<u32>>,
-    buildings: Vec<Vec<u32>>,
-    scrap: Vec<Vec<u32>>,
+    ground_units: Buckets,
+    air_units: Buckets,
+    buildings: Buckets,
+    scrap: Buckets,
 }
 
 impl SpatialHash {
@@ -28,10 +60,10 @@ impl SpatialHash {
         Self {
             grid_w,
             grid_h,
-            ground_units: vec![Vec::new(); total],
-            air_units: vec![Vec::new(); total],
-            buildings: vec![Vec::new(); total],
-            scrap: vec![Vec::new(); total],
+            ground_units: Buckets::new(total),
+            air_units: Buckets::new(total),
+            buildings: Buckets::new(total),
+            scrap: Buckets::new(total),
         }
     }
 
@@ -49,34 +81,9 @@ impl SpatialHash {
 
     /// Rebuilds all buckets from current SoA entity positions with zero bucket reallocation.
     pub fn rebuild(&mut self, units: &UnitStore, buildings: &BuildingStore, scrap: &ScrapStore) {
-        for b in &mut self.ground_units {
-            b.clear();
-        }
-        for b in &mut self.air_units {
-            b.clear();
-        }
-        for b in &mut self.buildings {
-            b.clear();
-        }
-        for b in &mut self.scrap {
-            b.clear();
-        }
-
-        for i in 0..units.len() {
-            let flags = units.flags[i];
-            if (flags & UNIT_FLAG_ALIVE) == 0
-                || (flags & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0
-            {
-                continue;
-            }
-            let (cx, cz) = self.cell_coords(units.pos_x[i], units.pos_z[i]);
-            let idx = self.cell_idx(cx, cz);
-            if units.kind[i] == UnitKind::Helicopter as u8 {
-                self.air_units[idx].push(i as u32);
-            } else {
-                self.ground_units[idx].push(i as u32);
-            }
-        }
+        self.rebuild_units_only(units);
+        self.buildings.clear();
+        self.scrap.clear();
 
         for i in 0..buildings.len() {
             if (buildings.flags[i] & BLDG_FLAG_ALIVE) == 0 {
@@ -84,7 +91,7 @@ impl SpatialHash {
             }
             let (cx, cz) = self.cell_coords(buildings.pos_x[i], buildings.pos_z[i]);
             let idx = self.cell_idx(cx, cz);
-            self.buildings[idx].push(i as u32);
+            self.buildings.push(idx, i as u32);
         }
 
         for i in 0..scrap.len() {
@@ -93,19 +100,15 @@ impl SpatialHash {
             }
             let (cx, cz) = self.cell_coords(scrap.pos_x[i], scrap.pos_z[i]);
             let idx = self.cell_idx(cx, cz);
-            self.scrap[idx].push(i as u32);
+            self.scrap.push(idx, i as u32);
         }
     }
 
     /// Rebuilds ONLY ground & air unit buckets (leaving buildings & scrap intact — ideal for
     /// iterative physical separation passes).
     pub fn rebuild_units_only(&mut self, units: &UnitStore) {
-        for b in &mut self.ground_units {
-            b.clear();
-        }
-        for b in &mut self.air_units {
-            b.clear();
-        }
+        self.ground_units.clear();
+        self.air_units.clear();
         for i in 0..units.len() {
             let flags = units.flags[i];
             if (flags & UNIT_FLAG_ALIVE) == 0
@@ -116,9 +119,9 @@ impl SpatialHash {
             let (cx, cz) = self.cell_coords(units.pos_x[i], units.pos_z[i]);
             let idx = self.cell_idx(cx, cz);
             if units.kind[i] == UnitKind::Helicopter as u8 {
-                self.air_units[idx].push(i as u32);
+                self.air_units.push(idx, i as u32);
             } else {
-                self.ground_units[idx].push(i as u32);
+                self.ground_units.push(idx, i as u32);
             }
         }
     }
@@ -153,7 +156,7 @@ impl SpatialHash {
         for cz in z0..=z1 {
             let row = cz * self.grid_w;
             for cx in x0..=x1 {
-                for &idx in &self.ground_units[row + cx] {
+                for &idx in &self.ground_units.cells[row + cx] {
                     f(idx as usize);
                 }
             }
@@ -173,7 +176,7 @@ impl SpatialHash {
         for cz in z0..=z1 {
             let row = cz * self.grid_w;
             for cx in x0..=x1 {
-                for &idx in &self.ground_units[row + cx] {
+                for &idx in &self.ground_units.cells[row + cx] {
                     f(idx as usize);
                 }
             }
@@ -186,7 +189,7 @@ impl SpatialHash {
         for cz in z0..=z1 {
             let row = cz * self.grid_w;
             for cx in x0..=x1 {
-                for &idx in &self.air_units[row + cx] {
+                for &idx in &self.air_units.cells[row + cx] {
                     f(idx as usize);
                 }
             }
@@ -206,7 +209,7 @@ impl SpatialHash {
         for cz in z0..=z1 {
             let row = cz * self.grid_w;
             for cx in x0..=x1 {
-                for &idx in &self.air_units[row + cx] {
+                for &idx in &self.air_units.cells[row + cx] {
                     f(idx as usize);
                 }
             }
@@ -219,7 +222,7 @@ impl SpatialHash {
         for cz in z0..=z1 {
             let row = cz * self.grid_w;
             for cx in x0..=x1 {
-                for &idx in &self.buildings[row + cx] {
+                for &idx in &self.buildings.cells[row + cx] {
                     f(idx as usize);
                 }
             }
@@ -239,7 +242,7 @@ impl SpatialHash {
         for cz in z0..=z1 {
             let row = cz * self.grid_w;
             for cx in x0..=x1 {
-                for &idx in &self.buildings[row + cx] {
+                for &idx in &self.buildings.cells[row + cx] {
                     f(idx as usize);
                 }
             }
@@ -252,7 +255,7 @@ impl SpatialHash {
         for cz in z0..=z1 {
             let row = cz * self.grid_w;
             for cx in x0..=x1 {
-                for &idx in &self.scrap[row + cx] {
+                for &idx in &self.scrap.cells[row + cx] {
                     f(idx as usize);
                 }
             }

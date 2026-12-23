@@ -47,6 +47,8 @@ struct VisionCache {
     obstacle_version: u32,
     cliffs: CliffMap,
     teams: Vec<TeamVisionCache>,
+    /// The team whose vision `sync_tile_grid` wrote last.
+    synced_team: Option<u8>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -54,6 +56,8 @@ struct TeamVisionCache {
     /// What the team saw in the last update, as [`LiveVision::bits`].
     /// Empty if unknown.
     last_live: Vec<u64>,
+    /// Which rows of the FoW grid have changed since `sync_tile_grid` last wrote them.
+    unsynced_rows: Vec<bool>,
     /// One for each of the team's emitters.
     still: Vec<StillVision>,
 }
@@ -66,6 +70,16 @@ struct StillVision {
     is_air: bool,
     /// Words of [`LiveVision::bits`] to set. Empty until the emitter has stayed put for an update.
     words: Vec<(u32, u64)>,
+}
+
+impl StillVision {
+    fn key(e: &VisionEmitter, radius: f32) -> [u32; 4] {
+        [e.x, e.y, e.z, radius].map(f32::to_bits)
+    }
+
+    fn is_for(&self, e: &VisionEmitter, radius: f32) -> bool {
+        self.key == Self::key(e, radius) && self.is_air == e.is_air
+    }
 }
 
 impl FowSystem {
@@ -221,23 +235,59 @@ impl FowSystem {
         let src = &self.teams[team as usize];
         let mw = map_width as usize;
         let mh = map_height as usize;
+        for fz in 0..self.fow_h {
+            self.write_tile_rows(src, fz, out_fow, mw, mh);
+        }
+    }
+
+    /// Like [`Self::write_to_tile_grid`] for the grid that belongs to this `FowSystem`: writes only
+    /// what has changed since the last call.
+    pub fn sync_tile_grid(&mut self, team: u8, terrain: &mut TerrainGrid) {
+        let (mw, mh) = (terrain.width, terrain.height);
+        let cache = &mut self.cache;
+        let is_synced = cache.synced_team == Some(team);
+        cache.synced_team = Some(team);
+        let unsynced = match cache.teams.get_mut(team as usize) {
+            Some(team) => std::mem::take(&mut team.unsynced_rows),
+            None => Vec::new(),
+        };
+        if !is_synced || unsynced.len() != self.fow_h {
+            self.write_to_tile_grid(team, &mut terrain.fow, mw, mh);
+        } else {
+            let src = &self.teams[team as usize];
+            for (fz, _) in unsynced.iter().enumerate().filter(|(_, &changed)| changed) {
+                self.write_tile_rows(src, fz, &mut terrain.fow, mw as usize, mh as usize);
+            }
+        }
+        if let Some(team) = self.cache.teams.get_mut(team as usize) {
+            team.unsynced_rows = unsynced;
+            team.unsynced_rows.clear();
+            team.unsynced_rows.resize(self.fow_h, false);
+        }
+    }
+
+    /// Writes the tile rows that row `fz` of the FoW grid `src` covers.
+    fn write_tile_rows(&self, src: &[u8], fz: usize, out_fow: &mut [u8], mw: usize, mh: usize) {
         const SCALE: usize = 1 << FOW_SHIFT;
-        for tz in 0..mh {
-            let dst_row = tz * mw;
-            if tz % SCALE != 0 {
-                // Same FoW row as the tile row above.
-                out_fow.copy_within(dst_row - mw..dst_row, dst_row);
-                continue;
-            }
-            let fz = (tz >> FOW_SHIFT).min(self.fow_h - 1);
-            let src_row = &src[fz * self.fow_w..(fz + 1) * self.fow_w];
-            let dst = &mut out_fow[dst_row..dst_row + mw];
-            for (tiles, &state) in dst.as_chunks_mut::<SCALE>().0.iter_mut().zip(src_row) {
-                *tiles = [state; SCALE];
-            }
-            // Tiles past the last whole FoW cell belong to that cell.
-            let covered = (self.fow_w * SCALE).min(mw / SCALE * SCALE);
-            dst[covered..].fill(src_row[self.fow_w - 1]);
+        let first = fz * SCALE;
+        // Tiles past the last whole FoW cell belong to that cell.
+        let last = if fz + 1 == self.fow_h {
+            mh
+        } else {
+            (first + SCALE).min(mh)
+        };
+        if first >= last {
+            return;
+        }
+        let src_row = &src[fz * self.fow_w..(fz + 1) * self.fow_w];
+        let dst = &mut out_fow[first * mw..(first + 1) * mw];
+        for (tiles, &state) in dst.as_chunks_mut::<SCALE>().0.iter_mut().zip(src_row) {
+            *tiles = [state; SCALE];
+        }
+        let covered = (self.fow_w * SCALE).min(mw / SCALE * SCALE);
+        dst[covered..].fill(src_row[self.fow_w - 1]);
+        for tz in first + 1..last {
+            out_fow.copy_within(first * mw..(first + 1) * mw, tz * mw);
         }
     }
 
@@ -424,6 +474,13 @@ impl LiveVision {
         }
     }
 
+    /// Whether the cells `first..=last` of row `fz` are all marked.
+    #[inline]
+    fn is_all_marked(&self, fz: usize, first: usize, last: usize) -> bool {
+        let row = &self.bits[fz * self.words_per_row..][..self.words_per_row];
+        word_masks(first, last).all(|(w, mask)| mask & !row[w] == 0)
+    }
+
     /// Marks the cells `first..=last` of row `fz` for which `is_visible(fx)` is true.
     /// Adds all of those cells to `record`, if given. Otherwise it does not ask about cells that
     /// are marked already.
@@ -463,11 +520,18 @@ impl LiveVision {
 
     /// Updates a grid of `FowState`: cells seen now are visible, those seen before are shroud.
     /// `last` holds the `bits` that were written to the grid before this, or nothing if unknown.
-    fn write_states(&self, grid: &mut [u8], last: &[u64]) {
+    /// Notes the rows that it changes in `changed_rows`.
+    fn write_states(&self, grid: &mut [u8], last: &[u64], changed_rows: &mut Vec<bool>) {
         if last.len() == self.bits.len() {
             for (i, (&now, &last)) in self.bits.iter().zip(last).enumerate() {
                 let start = i / self.words_per_row * self.fow_w + i % self.words_per_row * 64;
                 let mut changed = now ^ last;
+                if changed == 0 {
+                    continue;
+                }
+                if let Some(row) = changed_rows.get_mut(i / self.words_per_row) {
+                    *row = true;
+                }
                 while changed != 0 {
                     let bit = changed.trailing_zeros() as usize;
                     changed &= changed - 1;
@@ -481,7 +545,8 @@ impl LiveVision {
             }
             return;
         }
-
+        // Empty stands for unknown, so that all rows are synced.
+        changed_rows.clear();
         let rows = self.bits.chunks_exact(self.words_per_row);
         for (cells, words) in grid.chunks_exact_mut(self.fow_w).zip(rows) {
             for (cells, &word) in cells.chunks_mut(64).zip(words) {
@@ -511,52 +576,68 @@ fn stamp_team_vision(
         .resize_with(emitters.len(), StillVision::default);
     let mut near_smoke = [(0.0_f32, 0.0_f32, 0.0_f32); MAX_SMOKE_CLOUDS];
 
-    for (e, still) in emitters.iter().zip(&mut cache.still) {
-        let mut near_count = 0usize;
-        let mut radius = e.radius;
-
-        // Fast circle-circle overlap reject against active smoke clouds.
-        for &(cx, cz, cr, cr_sq) in active_smoke {
-            let sdx = cx - e.x;
-            let sdz = cz - e.z;
-            let sum_r = e.radius + cr;
-            if sdx.abs() > sum_r || sdz.abs() > sum_r {
-                continue;
-            }
-            let d_sq = sdx * sdx + sdz * sdz;
-            if d_sq <= sum_r * sum_r {
-                if d_sq <= cr_sq {
-                    // Observer INSIDE smoke: effective vision strictly clamped to
-                    // SMOKE_CLOSE_VISION_RADIUS (3.5 tiles), which no smoke blocks.
-                    radius = e.radius.min(SMOKE_CLOSE_VISION_RADIUS);
-                    near_count = 0;
-                    break;
-                }
-                near_smoke[near_count] = (cx, cz, cr_sq);
-                near_count += 1;
-            }
-        }
-        if near_count > 0 {
-            let near_smoke = &near_smoke[..near_count];
-            stamp_emitter(&mut live, ground, e, radius, near_smoke, None);
-            continue;
-        }
-
-        let key = [e.x, e.y, e.z, radius].map(f32::to_bits);
-        if (still.key, still.is_air) != (key, e.is_air) {
-            (still.key, still.is_air) = (key, e.is_air);
-            still.words.clear();
-            stamp_emitter(&mut live, ground, e, radius, &[], None);
-        } else if still.words.is_empty() {
-            stamp_emitter(&mut live, ground, e, radius, &[], Some(&mut still.words));
-        } else {
+    // Start with the vision that is known. The rest is faster where the team sees already.
+    let mut unknown: Vec<usize> = Vec::new();
+    for (i, (e, still)) in emitters.iter().zip(&cache.still).enumerate() {
+        let (radius, near_count) = vision_in_smoke(e, active_smoke, &mut near_smoke);
+        if near_count == 0 && !still.words.is_empty() && still.is_for(e, radius) {
             for &(i, word) in &still.words {
                 live.bits[i as usize] |= word;
             }
+        } else {
+            unknown.push(i);
         }
     }
-    live.write_states(grid, &cache.last_live);
+
+    for i in unknown {
+        let (e, still) = (&emitters[i], &mut cache.still[i]);
+        let (radius, near_count) = vision_in_smoke(e, active_smoke, &mut near_smoke);
+        let near_smoke = &near_smoke[..near_count];
+        let record = if near_count > 0 {
+            None
+        } else if still.is_for(e, radius) {
+            Some(&mut still.words)
+        } else {
+            still.key = StillVision::key(e, radius);
+            still.is_air = e.is_air;
+            still.words.clear();
+            None
+        };
+        stamp_emitter(&mut live, ground, e, radius, near_smoke, record);
+    }
+    live.write_states(grid, &cache.last_live, &mut cache.unsynced_rows);
     cache.last_live = live.bits;
+}
+
+/// How far `e` sees, and how many of `active_smoke`'s clouds might block its view. Writes those to
+/// `near_smoke`.
+#[inline]
+fn vision_in_smoke(
+    e: &VisionEmitter,
+    active_smoke: &[(f32, f32, f32, f32)],
+    near_smoke: &mut [(f32, f32, f32); MAX_SMOKE_CLOUDS],
+) -> (f32, usize) {
+    let mut near_count = 0usize;
+    // Fast circle-circle overlap reject against active smoke clouds.
+    for &(cx, cz, cr, cr_sq) in active_smoke {
+        let sdx = cx - e.x;
+        let sdz = cz - e.z;
+        let sum_r = e.radius + cr;
+        if sdx.abs() > sum_r || sdz.abs() > sum_r {
+            continue;
+        }
+        let d_sq = sdx * sdx + sdz * sdz;
+        if d_sq <= sum_r * sum_r {
+            if d_sq <= cr_sq {
+                // Observer INSIDE smoke: effective vision strictly clamped to
+                // SMOKE_CLOSE_VISION_RADIUS (3.5 tiles), which no smoke blocks.
+                return (e.radius.min(SMOKE_CLOSE_VISION_RADIUS), 0);
+            }
+            near_smoke[near_count] = (cx, cz, cr_sq);
+            near_count += 1;
+        }
+    }
+    (e.radius, near_count)
 }
 
 /// Marks what `e` sees within `radius`. Smoke in `near_smoke` blocks any tile inside it
@@ -611,6 +692,10 @@ fn stamp_emitter(
             last -= 1;
         }
         if first > last {
+            continue;
+        }
+
+        if record.is_none() && live.is_all_marked(fz as usize, first as usize, last as usize) {
             continue;
         }
 
@@ -723,5 +808,33 @@ mod tests {
                 assert_eq!(tile as usize, fz * fow.fow_w + fx, "{w}x{h} tile {x},{z}");
             }
         }
+    }
+
+    #[test]
+    fn keeping_earlier_results_changes_nothing() {
+        let mut world = crate::sim::World::new_scenario("bridge_pathing").unwrap();
+        let mut expected = world.terrain.fow.clone();
+        let mut changes = 0;
+        for tick in 0..300 {
+            if tick % 70 == 69 {
+                world.local_team_id = (world.local_team_id + 1) % world.team_count;
+            }
+            let before = world.terrain.fow.clone();
+            world.step();
+            let (team, terrain) = (world.local_team_id, &world.terrain);
+            world
+                .fow
+                .write_to_tile_grid(team, &mut expected, terrain.width, terrain.height);
+            assert!(terrain.fow == expected, "tick {tick}");
+            changes += (before != expected) as usize;
+
+            let mut afresh = world.fow.clone();
+            afresh.forget_cache();
+            for fow in [&mut world.fow, &mut afresh] {
+                fow.update(&world.terrain, &world.units, &world.buildings);
+            }
+            assert!(world.fow.teams == afresh.teams, "tick {tick}");
+        }
+        assert!(changes > 10);
     }
 }

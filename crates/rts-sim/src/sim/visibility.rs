@@ -32,12 +32,8 @@ impl World {
             &self.smoke_clouds,
         );
         self.update_last_seen_civilian_buildings();
-        self.fow.write_to_tile_grid(
-            self.local_team_id,
-            &mut self.terrain.fow,
-            self.terrain.width,
-            self.terrain.height,
-        );
+        self.fow
+            .sync_tile_grid(self.local_team_id, &mut self.terrain);
     }
 
     /// Returns a slice of all currently active battlefield smoke clouds (for `rts-server` & ABI snapshots).
@@ -284,11 +280,7 @@ impl World {
             &self.smoke_clouds,
         );
         self.update_last_seen_civilian_buildings();
-        self.fow.write_to_tile_grid(
-            self.local_team_id,
-            &mut self.terrain.fow,
-            self.terrain.width,
-            self.terrain.height,
-        );
+        self.fow
+            .sync_tile_grid(self.local_team_id, &mut self.terrain);
     }
 }

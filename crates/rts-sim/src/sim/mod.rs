@@ -312,12 +312,9 @@ impl World {
             .fow
             .update(&world.terrain, &world.units, &world.buildings);
         world.update_last_seen_civilian_buildings();
-        world.fow.write_to_tile_grid(
-            world.local_team_id,
-            &mut world.terrain.fow,
-            world.terrain.width,
-            world.terrain.height,
-        );
+        world
+            .fow
+            .sync_tile_grid(world.local_team_id, &mut world.terrain);
         world
     }
 
@@ -430,12 +427,9 @@ impl World {
             .spatial
             .rebuild(&world.units, &world.buildings, &world.scrap);
         world.update_last_seen_civilian_buildings();
-        world.fow.write_to_tile_grid(
-            world.local_team_id,
-            &mut world.terrain.fow,
-            world.terrain.width,
-            world.terrain.height,
-        );
+        world
+            .fow
+            .sync_tile_grid(world.local_team_id, &mut world.terrain);
         world.reset_motion_metrics();
         world
     }

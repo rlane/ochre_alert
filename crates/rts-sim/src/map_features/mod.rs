@@ -244,6 +244,17 @@ impl BridgeSpan {
         }
     }
 
+    /// Whether `(x, z)` is so far away that it is neither on the deck, up to half a tile past its
+    /// ends, nor on the ramps. Much cheaper than finding out where on the bridge it is.
+    #[inline]
+    pub fn is_far_from(&self, x: f32, z: f32) -> bool {
+        // At least the distance from the middle to the farthest corner, with a tile to spare.
+        let half_span = ((self.x1 - self.x0).abs() + (self.z1 - self.z0).abs()) * 0.5;
+        let reach = half_span + self.ramp_len + self.width * 0.5 + 2.0;
+        (x - (self.x0 + self.x1) * 0.5).abs() > reach
+            || (z - (self.z0 + self.z1) * 0.5).abs() > reach
+    }
+
     /// Projects `(x, z)` into local bridge frame `(along, lateral_abs, span_len)`.
     #[inline]
     pub fn local_coords(&self, x: f32, z: f32) -> (f32, f32, f32) {

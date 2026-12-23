@@ -232,7 +232,9 @@ impl TerrainGrid {
     /// True when `(x, z)` lies inside any oriented 3D bridge deck footprint.
     #[inline]
     pub fn is_on_bridge_deck(&self, x: f32, z: f32) -> bool {
-        self.bridges.iter().any(|b| b.contains_deck(x, z, 0.5, 0.0))
+        self.bridges
+            .iter()
+            .any(|b| !b.is_far_from(x, z) && b.contains_deck(x, z, 0.5, 0.0))
     }
 
     /// Rebuilds the continuous `river_sdf` grid deterministically from [`MapFeatures::rivers`].
@@ -304,6 +306,9 @@ impl TerrainGrid {
             let mut best_blend = 0.0_f32;
             let mut best_deck = BRIDGE_DECK_HEIGHT;
             for b in &self.bridges {
+                if b.is_far_from(x, z) {
+                    continue;
+                }
                 if let Some(blend) = b.elevation_blend(x, z) {
                     if blend > best_blend {
                         best_blend = blend;
@@ -330,20 +335,21 @@ impl TerrainGrid {
         if unit_kind.is_air() {
             return true;
         }
-        if self.is_on_bridge_deck(x, z) {
-            return true;
-        }
-        if self.river_sdf.len() == self.cells.len() {
-            if self.sample_river_sdf(x, z) < 0.35 {
-                return false;
-            }
-            return match self.cell_at_world(x, z) {
+        let cell = self.cell_at_world(x, z);
+        let on_land = if self.river_sdf.len() == self.cells.len() {
+            let clear = match cell {
                 TerrainCell::Cliff => false,
                 TerrainCell::Forest => unit_kind != UnitKind::Tank,
                 _ => true,
             };
-        }
-        self.cell_at_world(x, z).is_passable(unit_kind)
+            // Not `>=`, which differs for NaN.
+            #[allow(clippy::neg_cmp_op_on_partial_ord)]
+            let dry = !(self.sample_river_sdf(x, z) < 0.35);
+            clear && dry
+        } else {
+            cell.is_passable(unit_kind)
+        };
+        on_land || self.is_on_bridge_deck(x, z)
     }
 
     /// Checks full passability including terrain and solid building footprints.
