@@ -12,7 +12,7 @@ import {
 import type { Junction, JunctionCorner } from './junctions';
 import type { RoadLayout } from './layout';
 import { vertex } from './meshBuilder';
-import type { RoadBuilders } from './roadBuilders';
+import { surfaceTint, type RoadBuilders } from './roadBuilders';
 import {
   ASPHALT_LIFT,
   BRICK_TEXTURE_SCALE,
@@ -39,9 +39,10 @@ export function addJunction(layout: RoadLayout, junction: Junction, builders: Ro
       0.5 + (p.x - center.x) * textureScale,
       0.5 + (p.z - center.z) * textureScale
     );
+  const tint = surfaceTint(kind, builders.paving);
   outline.forEach((p, i) => {
     const next = outline[(i + 1) % outline.length];
-    surface.triangle(corner(center), corner(p), corner(next));
+    surface.triangle(corner(center), corner(p), corner(next), tint);
   });
   for (const each of junction.corners) {
     addCorner(layout, each, junction, asphaltY, builders);

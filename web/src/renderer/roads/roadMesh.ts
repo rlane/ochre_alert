@@ -18,14 +18,13 @@ import {
 import type { RoadGround } from './ground';
 import type { RoadLayout, TrackEnd } from './layout';
 import { vertex, type MeshBuilder, type Rgb } from './meshBuilder';
-import type { RoadBuilders } from './roadBuilders';
+import { surfaceTint, type RoadBuilders } from './roadBuilders';
 import { isDirt, type Road } from './roadNetwork';
 import {
   ASPHALT_LIFT,
   ASPHALT_TEXTURE_SCALE,
   BRICK_TEXTURE_SCALE,
   CENTER_LINE_HALF_WIDTH,
-  CENTER_LINE_PAINT,
   CENTER_LINES,
   DIRT_LIFT,
   EDGE_LINE_HALF_WIDTH,
@@ -192,7 +191,7 @@ function addPavement(
   from: RoadCut,
   to: RoadCut,
   along: number,
-  { asphalt, bricks, curbs, markings }: RoadBuilders
+  { asphalt, bricks, curbs, markings, paving }: RoadBuilders
 ): void {
   const { network } = layout;
   const { halfWidth } = road;
@@ -204,8 +203,9 @@ function addPavement(
   const corner = (cut: RoadCut, side: 1 | -1) =>
     vertex(cut.at(side * halfWidth), side > 0 ? cut.leftY : cut.rightY, u(side), cut.v);
   const center = (cut: RoadCut) => vertex(cut.center, cut.centerY, u(0), cut.v);
-  surface.quad(corner(from, 1), center(from), center(to), corner(to, 1));
-  surface.quad(center(from), corner(from, -1), corner(to, -1), center(to));
+  const tint = surfaceTint(road.kind, paving);
+  surface.quad(corner(from, 1), center(from), center(to), corner(to, 1), tint);
+  surface.quad(center(from), corner(from, -1), corner(to, -1), center(to), tint);
 
   // Curbs and lines stop where other roads join.
   const middle = between(from.center, to.center);
@@ -253,7 +253,7 @@ function addPavement(
   if (isAtCrosswalk(middle, road.crosswalks)) return;
   if (road.kind === 'Highway') {
     for (const line of CENTER_LINES) {
-      addLine(markings, from, to, line, CENTER_LINE_HALF_WIDTH, CENTER_LINE_PAINT);
+      addLine(markings, from, to, line, CENTER_LINE_HALF_WIDTH, paving.centreLine);
     }
   } else if (along % DASH_PERIOD < DASH_LENGTH) {
     addLine(markings, from, to, 0, DASH_HALF_WIDTH, DASH_PAINT);

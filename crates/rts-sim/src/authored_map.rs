@@ -120,7 +120,7 @@ fn map_spec(map: MapId, teams: u8) -> Option<MapSpec> {
         MapId::AlpineVillage => ("Alpine Village", MapBiome::SnowyAlpine, ForestSpecies::Pine),
         MapId::UrbanDesert => (
             "Urban Desert",
-            MapBiome::TemperateTown,
+            MapBiome::DesertIndustrial,
             ForestSpecies::Mixed,
         ),
         MapId::Classic | MapId::Farmland => (

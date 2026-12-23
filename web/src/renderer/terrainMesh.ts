@@ -606,7 +606,7 @@ vec3 tTriW = vec3(0.0);
     types.slice()
   );
   const roadLayout = new RoadLayout(features, ground);
-  const roadBridge = buildRoadBridgeVisuals(roadLayout, textures);
+  const roadBridge = buildRoadBridgeVisuals(roadLayout, textures, palette.paving);
   group.add(roadBridge.group);
 
   // --- 6. Mixed Pine + Broadleaf Trees, Undergrowth Shrubs & Sculpted Granite Rock Outcrops ---

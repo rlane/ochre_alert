@@ -1,4 +1,6 @@
-import { MeshBuilder } from './meshBuilder';
+import type { RoadKind } from '../../bridge/mapFeatures';
+import type { Paving } from '../biomes';
+import { MeshBuilder, type Rgb } from './meshBuilder';
 
 /** One mesh for each material. Curbs, markings and rails have no texture. */
 export interface RoadBuilders {
@@ -13,9 +15,18 @@ export interface RoadBuilders {
   readonly masonry: MeshBuilder;
   readonly markings: MeshBuilder;
   readonly rails: MeshBuilder;
+  /** The colors of this biome. */
+  readonly paving: Paving;
 }
 
-export const createRoadBuilders = (): RoadBuilders => ({
+const NO_TINT: Rgb = [1, 1, 1];
+
+export function surfaceTint(kind: RoadKind, paving: Paving): Rgb {
+  if (kind === 'BrickStreet') return NO_TINT;
+  return kind === 'Highway' ? paving.avenue : paving.street;
+}
+
+export const createRoadBuilders = (paving: Paving): RoadBuilders => ({
   asphalt: new MeshBuilder(),
   bricks: new MeshBuilder(),
   cobbles: new MeshBuilder(),
@@ -25,4 +36,5 @@ export const createRoadBuilders = (): RoadBuilders => ({
   masonry: new MeshBuilder(),
   markings: new MeshBuilder(),
   rails: new MeshBuilder(),
+  paving,
 });

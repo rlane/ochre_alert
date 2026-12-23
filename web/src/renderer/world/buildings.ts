@@ -103,6 +103,9 @@ const FIRE_OFFSETS = [
   [0, -0.42],
 ] as const;
 
+/** For biomes whose houses have no domes. */
+const NO_MODEL = new THREE.BufferGeometry();
+
 const PRODUCTION_BAR_COLOR = 0x38bdf8;
 const SERVICE_BAR_COLOR = 0x34d399;
 const UNKNOWN_CAPTURE_COLOR = 0x52c4ff;
@@ -116,6 +119,7 @@ export class BuildingRenderer {
   public readonly watch = new BuildingWatch();
   private civilianModels: CivilianModels;
   private readonly models: Record<BuildingKind, InstancedPool>;
+  private readonly domes: InstancedPool;
   private readonly pumpjacks: InstancedPool;
   private readonly ruins: InstancedPool;
   private readonly flags: InstancedPool;
@@ -145,6 +149,7 @@ export class BuildingRenderer {
       [BuildingKind.CivilianTower]: new InstancedPool(tower, civilian, 128, options),
       [BuildingKind.OilDerrick]: new InstancedPool(geometries.oilDerrick, team, 64, options),
     };
+    this.domes = new InstancedPool(this.civilianModels.dome ?? NO_MODEL, civilian, 512, options);
     this.pumpjacks = new InstancedPool(geometries.oilPumpjackBeam, team, 64, options);
     this.ruins = new InstancedPool(geometries.rubblePile, neutral, 256, {
       castShadow,
@@ -154,18 +159,21 @@ export class BuildingRenderer {
       colored: true,
       castShadow,
     });
-    this.pools = [...Object.values(this.models), this.pumpjacks, this.ruins, this.flags];
+    this.pools = [...Object.values(this.models), this.domes, this.pumpjacks, this.ruins, this.flags];
     this.group.add(...this.pools.map((pool) => pool.mesh));
   }
 
   /** Call when the map is another one. */
   public clear(palette: BiomePalette): void {
-    for (const model of Object.values(this.civilianModels)) model.dispose();
-    const { small, large, block, tower } = (this.civilianModels = this.createModels(palette));
+    for (const model of Object.values(this.civilianModels)) model?.dispose();
+    this.civilianModels = this.createModels(palette);
+    const { small, large, block, tower, dome } = this.civilianModels;
     this.models[BuildingKind.CivilianSmall].mesh.geometry = small;
     this.models[BuildingKind.CivilianLarge].mesh.geometry = large;
     this.models[BuildingKind.CivilianBlock].mesh.geometry = block;
     this.models[BuildingKind.CivilianTower].mesh.geometry = tower;
+    // Never a disposed model: even drawing it zero times would upload it again.
+    this.domes.mesh.geometry = dome ?? NO_MODEL;
     this.watch.forget();
     this.derrickOwners.clear();
   }
@@ -240,6 +248,9 @@ export class BuildingRenderer {
     this.setModelColor(building, isUnfinished, isVisible);
     this.models[kind].add(placed(x, y, z, rotY, 1, height, 1), this.color);
 
+    if (kind === BuildingKind.CivilianSmall && this.civilianModels.dome && hasDome(building)) {
+      this.domes.add(placed(x, y, z, rotY, 1, height, 1), this.color);
+    }
     if (kind === BuildingKind.Factory && !isUnfinished && isVisible) {
       this.smokeFromFactory(building, isFlipped, index);
     }
@@ -398,6 +409,12 @@ export class BuildingRenderer {
     vfx.spawnExplosion(x, y + 0.4, z, COLLAPSE_RADIUS, 0xff4d4d, crater);
     sfx.playWorld('collapse', x, z, 1.15);
   }
+}
+
+/** Decided by the position, so that opposite houses of a mirrored map look the same. */
+function hasDome({ x, z }: BuildingRecord): boolean {
+  const pick = (Math.round(x) * 7 + Math.round(z) * 13) % 5;
+  return pick === 1 || pick === 4;
 }
 
 /** Civilian buildings face different ways, but always the same one. */

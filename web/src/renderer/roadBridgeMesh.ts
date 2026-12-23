@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Paving } from './biomes';
 import type { ProceduralTextureSuite } from './proceduralTextures';
 import { addBridge } from './roads/bridgeMesh';
 import { addJunction } from './roads/junctionMesh';
@@ -18,9 +19,10 @@ export interface RoadBridgeVisuals {
 /** Builds the roads, plazas, river walls and bridges, with one mesh for each material. */
 export function buildRoadBridgeVisuals(
   layout: RoadLayout,
-  textures: ProceduralTextureSuite
+  textures: ProceduralTextureSuite,
+  paving: Paving
 ): RoadBridgeVisuals {
-  const builders = createRoadBuilders();
+  const builders = createRoadBuilders(paving);
   for (const plaza of layout.plazas) addPlaza(layout, plaza, builders);
   for (const junction of layout.junctions) addJunction(layout, junction, builders);
   for (const square of layout.roundSquares) addRoundSquare(layout, square, builders);
@@ -50,6 +52,7 @@ export function buildRoadBridgeVisuals(
   addMesh(
     builders.plazas,
     new THREE.MeshLambertMaterial({
+      color: new THREE.Color(...paving.square),
       map: textures.plazaAlbedo,
       normalMap: textures.plazaNormal,
       normalScale: new THREE.Vector2(0.55, 0.55),

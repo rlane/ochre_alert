@@ -207,6 +207,11 @@ function createGroundTextures(palette: BiomePalette, maxAnisotropy: number): Gro
       let b =
         ground.base[2] + warmPatch * ground.macro[2] + (tuft - 0.5) * ground.mid[2] + (micro - 0.5) * ground.grain[2];
 
+      const ripple = ground.ripples * Math.sin((v * 9 + u * 4) * Math.PI * 2 + (macro + med) * 5);
+      r += ripple * ground.macro[0];
+      g += ripple * ground.macro[1];
+      b += ripple * ground.macro[2];
+
       // Subtle warm earth peeking through deeper tufts
       r = r * (1 - soilPeek) + ground.bare[0] * soilPeek;
       g = g * (1 - soilPeek) + ground.bare[1] * soilPeek;
@@ -224,7 +229,7 @@ function createGroundTextures(palette: BiomePalette, maxAnisotropy: number): Gro
       grassCol[o + 1] = clampByte(g);
       grassCol[o + 2] = clampByte(b);
       grassCol[o + 3] = 255;
-      grassH[idx] = macro * 0.22 + med * 0.28 + tuft * 0.42 + micro * 0.08;
+      grassH[idx] = macro * 0.22 + med * 0.28 + tuft * 0.42 + micro * 0.08 + ripple * 0.6;
     }
   }
   const grassNorm = buildNormalFromHeight(grassH, N, ground.bumpStrength);

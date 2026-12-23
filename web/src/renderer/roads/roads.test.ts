@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { emptyMapFeatures, type MapFeatures } from '../../bridge/mapFeatures';
 import { MeshBuilder } from './meshBuilder';
+import { PLAIN_PAVING } from '../biomes';
 import { addBridge } from './bridgeMesh';
 import { RoadGround } from './ground';
 import { addJunction } from './junctionMesh';
@@ -90,7 +91,7 @@ function build(features: MapFeatures): { builders: RoadBuilders; surface: RoadSu
   const ground = new RoadGround(SIZE, SIZE, heights, riverSdf, new Uint8Array(SIZE * SIZE));
   const layout = new RoadLayout(features, ground);
   const surface = new RoadSurface(layout, heights);
-  const builders = createRoadBuilders();
+  const builders = createRoadBuilders(PLAIN_PAVING);
   for (const plaza of layout.plazas) addPlaza(layout, plaza, builders);
   for (const junction of layout.junctions) addJunction(layout, junction, builders);
   for (const road of layout.network.roads) addRoad(layout, road, builders);
@@ -171,9 +172,9 @@ describe('road meshes', () => {
   it('stay the same', () => {
     expect(
       Object.fromEntries(
-        Object.entries(builders)
-          .filter(([, builder]) => builder.build())
-          .map(([name, builder]) => [name, describeMesh(builder)])
+        Object.entries(builders).flatMap(([name, builder]) =>
+          builder instanceof MeshBuilder && builder.build() ? [[name, describeMesh(builder)]] : []
+        )
       )
     ).toMatchInlineSnapshot(`
       {

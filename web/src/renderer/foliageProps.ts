@@ -90,6 +90,39 @@ function buildBroadleafTreeGeometry(): THREE.BufferGeometry {
   return mergeSimpleParts(parts);
 }
 
+/** Date palm: a slightly leaning ringed trunk under a crown of long drooping fronds. */
+function buildPalmGeometry(): THREE.BufferGeometry {
+  const parts: PartSpec[] = [];
+  const lean = 0.1;
+  for (let k = 0; k < 4; k++) {
+    const seg = new THREE.CylinderGeometry(0.13 - k * 0.01, 0.18 - k * 0.012, 0.78, 6);
+    seg.translate(k * lean, 0.39 + k * 0.76, 0);
+    parts.push({ geo: seg, color: k % 2 ? 0x8a6a45 : 0x7a5c3b, tintMask: 0 });
+  }
+  const [topX, topY] = [4 * lean, 3.08];
+  const fronds = 9;
+  for (let k = 0; k < fronds; k++) {
+    // Each frond rises a little from the crown, then droops: two flat tapering blades
+    for (const [from, len, width, pitch, y, color] of [
+      [0, 1.0, 0.24, 0.22, 0, 0xd8e8b8],
+      [0.92, 1.05, 0.22, -0.72, 0.2, 0xb4cc94],
+    ] as const) {
+      const blade = new THREE.ConeGeometry(width, len, 4);
+      blade.scale(1, 1, 0.28);
+      blade.rotateY(Math.PI * 0.5);
+      blade.rotateZ(-Math.PI * 0.5);
+      blade.translate(len * 0.5, 0, 0);
+      blade.rotateX(Math.PI * 0.5);
+      blade.rotateZ(pitch);
+      blade.translate(from, y, 0);
+      blade.rotateY((k / fronds) * Math.PI * 2 + (from ? 0 : 0.04));
+      blade.translate(topX, topY, 0);
+      parts.push({ geo: blade, color });
+    }
+  }
+  return mergeSimpleParts(parts);
+}
+
 /**
  * Low organic multi-tuft undergrowth bush / shrub clustering forest skirts & riverbanks.
  */
@@ -343,6 +376,7 @@ export function buildFoliagePropsVisuals(
   // Lists of [x, y, z, rotY, sx, sy, sz, cellIdx, colorHex]
   const conifers: number[] = [];
   const broadleafs: number[] = [];
+  const palms: number[] = [];
   const shrubs: number[] = [];
   const rocks: number[] = [];
 
@@ -370,7 +404,12 @@ export function buildFoliagePropsVisuals(
         const isBroadleaf =
           species === 'Broadleaf' || (species === 'Mixed' && pick > 0.44);
 
-        if (isBroadleaf) {
+        if (palette.palms) {
+          const sc = 0.85 + hash2D(x, z, 71) * 0.4;
+          const tints = palette.broadleafTints;
+          const colHex = tints[Math.floor(hash2D(x, z, 97) * tints.length)];
+          palms.push(jx, h, jz, rotY, sc, sc, sc, ciz * mapWidth + cix, colHex);
+        } else if (isBroadleaf) {
           const sc = 0.78 + hash2D(x, z, 71) * 0.48;
           const sy = sc * (0.88 + hash2D(x, z, 83) * 0.28);
           const tints = palette.broadleafTints;
@@ -425,6 +464,35 @@ export function buildFoliagePropsVisuals(
           const rCol = palette.rockTints[Math.floor(hash2D(x, z, 347) * palette.rockTints.length)];
           rocks.push(rx, sampleH(rx, rz) - 0.08, rz, hash2D(x, z, 353) * 6.28, rSc, rSc * 0.85, rSc, idx, rCol);
         }
+      }
+    }
+  }
+
+  // Decoration that does not affect play: palms at the corners of squares, scrub on open sand
+  if (palette.palms) {
+    for (const p of features.plazas) {
+      const cos = Math.cos(p.angle_rad);
+      const sin = Math.sin(p.angle_rad);
+      for (const [cx, cz] of [[-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+        const lx = cx * (p.half_x - 1.5);
+        const lz = cz * (p.half_z - 1.5);
+        const x = p.x + lx * cos - lz * sin;
+        const z = p.z + lx * sin + lz * cos;
+        const cell = Math.round(z) * mapWidth + Math.round(x);
+        const sc = 0.95 + hash2D(Math.round(x), Math.round(z), 71) * 0.3;
+        palms.push(x, sampleH(x, z), z, hash2D(Math.round(x), Math.round(z), 37) * 6.28, sc, sc, sc, cell, palette.broadleafTints[0]);
+      }
+    }
+    for (let z = 4; z < mapHeight - 4; z += 5) {
+      for (let x = 4; x < mapWidth - 4; x += 5) {
+        if (hash2D(x, z, 431) > 0.24) continue;
+        const sx = x + (hash2D(x, z, 433) - 0.5) * 4;
+        const sz = z + (hash2D(x, z, 439) - 0.5) * 4;
+        const cell = Math.round(sz) * mapWidth + Math.round(sx);
+        if (types[cell] !== TerrainKind.Open || isOnRoadOrPlaza(sx, sz, 1.2) || isSteepOrCliff(sx, sz)) continue;
+        const sc = 0.4 + hash2D(x, z, 443) * 0.4;
+        const tint = palette.shrubTints[Math.floor(hash2D(x, z, 449) * palette.shrubTints.length)];
+        shrubs.push(sx, sampleH(sx, sz), sz, hash2D(x, z, 457) * 6.28, sc, sc * 0.8, sc, cell, tint);
       }
     }
   }
@@ -567,11 +635,18 @@ export function buildFoliagePropsVisuals(
   const layers: InstancedPropLayer[] = [];
   const coniferLayer = createLayer(conifers, pineGeo, true, true);
   const broadleafLayer = createLayer(broadleafs, broadleafGeo, true, true);
+  let palmLayer: InstancedPropLayer | null = null;
+  if (palms.length > 0) {
+    const palmGeo = buildPalmGeometry();
+    ownedGeos.push(palmGeo);
+    palmLayer = createLayer(palms, palmGeo, true, true);
+  }
   // Low ground-hugging shrubs receive shadows without adding geometry to the shadow pass
   const shrubLayer = createLayer(shrubs, shrubGeo, false, snow !== null);
   const rockLayer = createLayer(rocks, rockGeo, true, snow !== null);
   if (coniferLayer) layers.push(coniferLayer);
   if (broadleafLayer) layers.push(broadleafLayer);
+  if (palmLayer) layers.push(palmLayer);
   if (shrubLayer) layers.push(shrubLayer);
   if (rockLayer) layers.push(rockLayer);
 
