@@ -632,6 +632,7 @@ dependencies = [
  "rts-ai",
  "rts-proto",
  "rts-sim",
+ "rts-testkit",
  "rustls",
  "rustls-pemfile",
  "serde",
@@ -674,6 +675,9 @@ dependencies = [
 [[package]]
 name = "rts-testkit"
 version = "0.1.0"
+dependencies = [
+ "rts-sim",
+]
 
 [[package]]
 name = "rts-wasm"

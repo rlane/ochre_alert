@@ -4,3 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
+
+[dependencies]
+# Without default features, so that testing the serial build of rts-sim does not enable `parallel`.
+rts-sim = { path = "../rts-sim", default-features = false }

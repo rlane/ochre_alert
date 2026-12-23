@@ -22,3 +22,4 @@ zstd = "0.14"
 
 [dev-dependencies]
 rcgen = "0.13"
+rts-testkit = { path = "../rts-testkit" }

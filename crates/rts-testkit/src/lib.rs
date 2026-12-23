@@ -1,4 +1,6 @@
-//! Golden files: expected output that is committed to the repository and compared by tests.
+//! Tools for tests: [`random_match`] and golden files.
+//!
+//! Golden files hold expected output that is committed to the repository and compared by tests.
 //!
 //! After an intended change, rewrite them with `UPDATE_GOLDEN=1 cargo test --workspace golden`
 //! and review the diff like any other code change.
@@ -7,6 +9,8 @@
 //! 2.41 changed. The committed files come from glibc 2.41 (Debian 13), the image CI uses. On a
 //! system that rounds differently, failures say so: regenerate the files on the commit you
 //! started from, then compare your change against those.
+
+pub mod random_match;
 
 use std::path::Path;
 
