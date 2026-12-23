@@ -14,7 +14,7 @@ use rts_sim::abi::{
     DEFAULT_COMMAND_RING_CAPACITY,
 };
 use rts_sim::{
-    BuildingKind, MatchConfig, World, DEFAULT_BATTLE_UNITS, NEUTRAL_ID, PARALLEL_ENABLED,
+    BuildingKind, MapId, MatchConfig, World, DEFAULT_BATTLE_UNITS, NEUTRAL_ID, PARALLEL_ENABLED,
     SIM_TICK_DT,
 };
 
@@ -139,6 +139,19 @@ fn skirmish_config(
     config
 }
 
+/// Parses the optional map ID JavaScript passes; missing or unknown IDs mean the classic map.
+fn parse_map_id(map_id: Option<String>) -> MapId {
+    map_id.map_or(MapId::Classic, |id| MapId::from_id(&id))
+}
+
+/// Map layout `world` was generated from.
+fn world_map(world: &World) -> MapId {
+    world
+        .map_metadata
+        .as_ref()
+        .map_or(MapId::Classic, |m| m.map)
+}
+
 fn build_skirmish_bots(config: &MatchConfig) -> BotManager {
     let slots: Vec<(u8, u8, bool)> = config
         .players
@@ -208,6 +221,7 @@ impl SimBridge {
         let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(count);
         snapshots.publish(&world, 0.0);
 
+        let map = world_map(&world);
         Self {
             world,
             bots: BotManager::default(),
@@ -223,6 +237,7 @@ impl SimBridge {
                     player_count,
                     team_count: 2,
                     bot_profiles: Vec::new(),
+                    map,
                     ..BugReportInitialSetup::default()
                 },
                 initial_state_bytes,
@@ -245,15 +260,21 @@ impl SimBridge {
     /// Creates a paused multiplayer/spectator map bridge whose terrain (`heights`, `cells`,
     /// `river_sdf`) and [`rts_sim::MapFeatures`] match `rts-server`'s authoritative map for
     /// `(seed, map_width, map_height, team_count)` bit-for-bit, with embedded AI disabled.
-    pub fn new_multiplayer_map(seed: f64, map_width: u16, map_height: u16, team_count: u8) -> Self {
+    pub fn new_multiplayer_map(
+        seed: f64,
+        map_width: u16,
+        map_height: u16,
+        team_count: u8,
+        map_id: Option<String>,
+    ) -> Self {
         let mut bridge = Self::new(42, 16);
-        bridge.init_multiplayer_map(seed, map_width, map_height, team_count);
+        bridge.init_multiplayer_map(seed, map_width, map_height, team_count, map_id);
         bridge
     }
 
     /// Regenerates terrain heights, cell types, `river_sdf`, and `MapFeatures` in-place to match
     /// `rts-server`'s authoritative multiplayer map for the exact `MatchStart` parameters
-    /// (`seed`, `map_width`, `map_height`, `team_count`), disables embedded offline AI bots,
+    /// (`seed`, `map_width`, `map_height`, `team_count`, `map_id`), disables embedded offline AI bots,
     /// drains stale ring commands, pauses local stepping, and publishes an updated snapshot header.
     pub fn init_multiplayer_map(
         &mut self,
@@ -261,6 +282,7 @@ impl SimBridge {
         map_width: u16,
         map_height: u16,
         team_count: u8,
+        map_id: Option<String>,
     ) {
         let seed_u64 = if seed.is_finite() && seed >= 0.0 {
             seed as u64
@@ -274,6 +296,7 @@ impl SimBridge {
             seed: seed_u64,
             map_width: width,
             map_height: height,
+            map: parse_map_id(map_id),
             biome: rts_sim::types::MapBiome::TemperateTown,
             team_count: teams,
             unit_cap_per_player: 120,
@@ -296,6 +319,7 @@ impl SimBridge {
                 player_count: 0,
                 team_count: teams,
                 bot_profiles: Vec::new(),
+                map: world_map(&self.world),
                 ..BugReportInitialSetup::default()
             },
             initial_state_bytes: None,
@@ -316,6 +340,7 @@ impl SimBridge {
         let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(DEFAULT_BATTLE_UNITS);
         snapshots.publish(&world, 0.0);
 
+        let map = world_map(&world);
         Self {
             world,
             bots,
@@ -331,6 +356,7 @@ impl SimBridge {
                     player_count,
                     team_count,
                     bot_profiles: profiles,
+                    map,
                     ..BugReportInitialSetup::default()
                 },
                 initial_state_bytes: None,
@@ -356,6 +382,7 @@ impl SimBridge {
             rts_sim::DEFAULT_MAP_WIDTH as u16,
             rts_sim::DEFAULT_MAP_HEIGHT as u16,
             bot_profiles_json,
+            None,
         )
     }
 
@@ -369,6 +396,7 @@ impl SimBridge {
         map_width: u16,
         map_height: u16,
         bot_profiles_json: &str,
+        map_id: Option<String>,
     ) -> Self {
         Self::new_skirmish_with_bots_configured(
             seed,
@@ -378,6 +406,7 @@ impl SimBridge {
             map_height,
             bot_profiles_json,
             1,
+            map_id,
         )
     }
 
@@ -392,8 +421,9 @@ impl SimBridge {
         map_height: u16,
         bot_profiles_json: &str,
         ai_difficulty: u8,
+        map_id: Option<String>,
     ) -> Self {
-        let config = skirmish_config(
+        let mut config = skirmish_config(
             seed as u64,
             player_count,
             team_count,
@@ -401,6 +431,7 @@ impl SimBridge {
             map_height,
             ai_difficulty,
         );
+        config.map = parse_map_id(map_id);
         let difficulty = BotDifficulty::from_u8(ai_difficulty);
         let bots = build_skirmish_bots_with_profiles_and_difficulty(
             &config,
@@ -413,6 +444,7 @@ impl SimBridge {
         let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(DEFAULT_BATTLE_UNITS);
         snapshots.publish(&world, 0.0);
 
+        let map = world_map(&world);
         Self {
             world,
             bots,
@@ -429,6 +461,7 @@ impl SimBridge {
                     team_count,
                     bot_profiles: profiles,
                     ai_difficulty,
+                    map,
                 },
                 initial_state_bytes: None,
                 sim_commands: Vec::new(),
@@ -459,6 +492,7 @@ impl SimBridge {
             rts_sim::DEFAULT_MAP_WIDTH as u16,
             rts_sim::DEFAULT_MAP_HEIGHT as u16,
             bot_profiles_json,
+            None,
         );
     }
 
@@ -473,6 +507,7 @@ impl SimBridge {
         map_width: u16,
         map_height: u16,
         bot_profiles_json: &str,
+        map_id: Option<String>,
     ) {
         self.start_skirmish_with_bots_configured(
             seed,
@@ -482,6 +517,7 @@ impl SimBridge {
             map_height,
             bot_profiles_json,
             1,
+            map_id,
         );
     }
 
@@ -498,9 +534,10 @@ impl SimBridge {
         map_height: u16,
         bot_profiles_json: &str,
         ai_difficulty: u8,
+        map_id: Option<String>,
     ) {
         self.discard_pending_commands();
-        let config = skirmish_config(
+        let mut config = skirmish_config(
             seed as u64,
             player_count,
             team_count,
@@ -508,6 +545,7 @@ impl SimBridge {
             map_height,
             ai_difficulty,
         );
+        config.map = parse_map_id(map_id);
         let bots = build_skirmish_bots_with_profiles_and_difficulty(
             &config,
             bot_profiles_json,
@@ -564,6 +602,7 @@ impl SimBridge {
                 player_count,
                 team_count,
                 bot_profiles: profiles,
+                map: world_map(&self.world),
                 ..BugReportInitialSetup::default()
             },
             initial_state_bytes: None,
@@ -613,6 +652,7 @@ impl SimBridge {
                 player_count,
                 team_count,
                 bot_profiles: profiles,
+                map: world_map(&self.world),
                 ..BugReportInitialSetup::default()
             },
             initial_state_bytes: Some(bytes.to_vec()),
@@ -748,7 +788,7 @@ impl SimBridge {
                         rts_sim::DEFAULT_MAP_HEIGHT as u16
                     };
                     let setup = &bundle.initial_setup;
-                    let config = skirmish_config(
+                    let mut config = skirmish_config(
                         bundle.map_seed,
                         setup.player_count,
                         setup.team_count,
@@ -756,6 +796,7 @@ impl SimBridge {
                         mh,
                         setup.ai_difficulty,
                     );
+                    config.map = setup.map;
                     let bots = build_skirmish_bots_with_profiles_and_difficulty(
                         &config,
                         &serde_json::to_string(&setup.bot_profiles).unwrap_or_default(),
@@ -1209,6 +1250,7 @@ impl SimBridge {
                 team_count,
                 bot_profiles: bot_profile_ids(&bots),
                 ai_difficulty,
+                map: config.map,
             },
             initial_state_bytes: None,
             sim_commands: Vec::new(),
@@ -2144,7 +2186,7 @@ mod tests {
         // Start from default 2-team skirmish boot (seed 1337, 2 teams), then switch to
         // an 8v8v8v8 4-team multiplayer match (seed 346977, 256x256, team_count=4) from #406.
         let mut bridge = SimBridge::new_skirmish(1337, 2, 2);
-        bridge.init_multiplayer_map(346_977.0, 256, 256, 4);
+        bridge.init_multiplayer_map(346_977.0, 256, 256, 4, None);
 
         let server_world = World::new_match(MatchConfig::symmetric(346_977, 32, 4));
         let wrong_2team = World::new_match(MatchConfig::symmetric(346_977, 32, 2));
@@ -2179,7 +2221,7 @@ mod tests {
         assert_ne!(bridge.world.terrain.heights, wrong_2team.terrain.heights);
 
         // Also verify static constructor `new_multiplayer_map` produces identical terrain
-        let direct = SimBridge::new_multiplayer_map(346_977.0, 256, 256, 4);
+        let direct = SimBridge::new_multiplayer_map(346_977.0, 256, 256, 4, None);
         assert_eq!(direct.world.terrain.heights, server_world.terrain.heights);
         assert_eq!(
             direct.world.terrain.river_sdf,
@@ -2243,10 +2285,10 @@ mod tests {
 
         let tiers = [(192u16, 2usize), (256, 4), (320, 6), (384, 8)];
         let mut bridge =
-            SimBridge::new_skirmish_with_bots_sized(42, 2, 2, 192, 192, r#"["standard"]"#);
+            SimBridge::new_skirmish_with_bots_sized(42, 2, 2, 192, 192, r#"["standard"]"#, None);
 
         for (dim, expected_derricks) in tiers {
-            bridge.start_skirmish_with_bots_sized(42, 4, 2, dim, dim, r#"["opus_med"]"#);
+            bridge.start_skirmish_with_bots_sized(42, 4, 2, dim, dim, r#"["opus_med"]"#, None);
             let front = bridge.snapshots.front();
             assert_eq!(front.header[HDR_MAP_WIDTH], dim as u32);
             assert_eq!(front.header[HDR_MAP_HEIGHT], dim as u32);
@@ -2526,7 +2568,7 @@ mod tests {
 
         for (diff, expected_ai_income) in [(0u8, 7.0_f32), (1, 10.0), (2, 13.0), (3, 16.0)] {
             let mut bridge =
-                SimBridge::new_skirmish_with_bots_configured(77, 2, 2, 256, 256, "[]", diff);
+                SimBridge::new_skirmish_with_bots_configured(77, 2, 2, 256, 256, "[]", diff, None);
             assert!(
                 (bridge.player_income_per_sec(0) - 10.0).abs() < 1e-4,
                 "Human player 0 must stay at 10.0 cr/s across all difficulties"
@@ -2542,7 +2584,16 @@ mod tests {
             assert_eq!(active[0]["profile_id"], "neon_high");
 
             // Also verify start_skirmish_with_bots_configured mutates in-place cleanly
-            bridge.start_skirmish_with_bots_configured(78, 2, 2, 256, 256, r#"["opus_med"]"#, 3);
+            bridge.start_skirmish_with_bots_configured(
+                78,
+                2,
+                2,
+                256,
+                256,
+                r#"["opus_med"]"#,
+                3,
+                None,
+            );
             assert!((bridge.player_income_per_sec(0) - 10.0).abs() < 1e-4);
             assert!((bridge.player_income_per_sec(1) - 16.0).abs() < 1e-4);
         }
@@ -2556,6 +2607,7 @@ mod tests {
             256,
             r#"["baseline_v0"]"#,
             1,
+            None,
         );
         assert!(bridge.command_ring.push(&SimCommand {
             cmd_type: CommandType::MapPing,
@@ -2613,7 +2665,8 @@ mod tests {
 
     #[test]
     fn bug_report_replay_uses_the_recorded_difficulty() {
-        let mut bridge = SimBridge::new_skirmish_with_bots_configured(9, 2, 2, 192, 192, "[]", 3);
+        let mut bridge =
+            SimBridge::new_skirmish_with_bots_configured(9, 2, 2, 192, 192, "[]", 3, None);
         bridge.step_ticks(400);
         let json = bridge.export_bug_report_json("{}").unwrap();
         let mut replayed = SimBridge::new(1, 16);

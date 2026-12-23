@@ -6,7 +6,7 @@
 //! `UPDATE_GOLDEN=1 cargo test -p rts-proto --test wire_golden`, then `npm test` in `web/`.
 
 use rts_proto::*;
-use rts_sim::{BuildingKind, UnitKind};
+use rts_sim::{BuildingKind, MapId, UnitKind};
 use rts_testkit::{assert_all_golden, check_golden};
 use serde_json::{json, Value};
 
@@ -474,6 +474,7 @@ fn server_frames() -> Vec<Value> {
             },
         ],
         team_count: 3,
+        map: MapId::AlpineVillage,
     };
     let start_events = json!([["onMatchStart", {
         "mapSeed": "99", "mapWidth": MAP_W, "mapHeight": MAP_H, "teamCount": 3, "tickHz": 20,
@@ -485,6 +486,7 @@ fn server_frames() -> Vec<Value> {
             { "playerId": 1, "teamId": 1, "isAi": true, "isConnected": true,
               "isSpectator": false, "name": names[1] },
         ],
+        "mapId": "alpine_village",
     }]]);
 
     let mut view = ClientViewState::default();

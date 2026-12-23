@@ -54,7 +54,13 @@ export interface WasmSim {
     screenshotPngB64: string,
     clientMetaJson: string
   ): string;
-  init_multiplayer_map(seed: number, mapWidth: number, mapHeight: number, teamCount: number): void;
+  init_multiplayer_map(
+    seed: number,
+    mapWidth: number,
+    mapHeight: number,
+    teamCount: number,
+    mapId?: string
+  ): void;
 
   map_features_json(): string;
   active_bot_profiles_json(): string;
@@ -84,7 +90,8 @@ interface WasmSimConstructor {
     mapWidth: number,
     mapHeight: number,
     botProfilesJson: string,
-    aiDifficulty: number
+    aiDifficulty: number,
+    mapId?: string
   ): WasmSim;
 }
 
@@ -111,6 +118,7 @@ export interface SimSetup {
   mapWidth?: number;
   mapHeight?: number;
   aiDifficulty: number;
+  mapId?: string;
 }
 
 export async function loadWasmModule(
@@ -132,7 +140,8 @@ export function createWasmSim(mod: WasmModule, setup: SimSetup): WasmSim {
           setup.mapWidth ?? 256,
           setup.mapHeight ?? 256,
           setup.botProfilesJson ?? '[]',
-          setup.aiDifficulty
+          setup.aiDifficulty,
+          setup.mapId
         )
       : new mod.SimBridge(setup.seed, setup.unitCount);
   checkAbiVersion(sim.abi_version());

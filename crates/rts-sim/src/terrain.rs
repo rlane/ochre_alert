@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::map_features::{build_map_features, BankStyle, BridgeSpan, MapFeatures, MapTier};
 use crate::placement_rule::footprint_problem;
-use crate::types::{BuildingKind, FowState, MapBiome, NavLayer, TerrainCell, UnitKind};
+use crate::types::{BuildingKind, FowState, MapBiome, MapId, NavLayer, TerrainCell, UnitKind};
 
 pub use crate::map_features::BRIDGE_DECK_HEIGHT;
 
@@ -59,6 +59,8 @@ pub struct MapMetadata {
     pub team_count: u8,
     pub spawn_regions: Vec<SpawnRegion>,
     pub civilian_buildings: Vec<CivilianPlacement>,
+    #[serde(default, skip_serializing_if = "MapId::is_classic")]
+    pub map: MapId,
 }
 
 impl MapMetadata {
@@ -648,6 +650,23 @@ pub fn generate_procedural_map(
     (grid, meta)
 }
 
+/// Generates the terrain for `map`, falling back to the classic maps when it does not support
+/// the requested team count or size. Server, clients, and tools must all build maps through here.
+pub fn generate_map(
+    map: MapId,
+    seed: u64,
+    width: u32,
+    height: u32,
+    team_count: u8,
+    biome: MapBiome,
+) -> (TerrainGrid, MapMetadata, MapFeatures) {
+    match map.resolve(team_count, width, height) {
+        MapId::Classic | MapId::AlpineVillage | MapId::UrbanDesert | MapId::Farmland => {
+            generate_procedural_map_with_features(seed, width, height, team_count, biome)
+        }
+    }
+}
+
 /// Generates a symmetric deterministic procedural map along with its vector/SDF [`MapFeatures`].
 pub fn generate_procedural_map_with_features(
     seed: u64,
@@ -925,6 +944,7 @@ pub fn generate_procedural_map_with_features(
         team_count: teams,
         spawn_regions,
         civilian_buildings,
+        map: MapId::Classic,
     };
 
     (grid, meta, features)

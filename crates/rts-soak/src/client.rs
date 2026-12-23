@@ -15,7 +15,7 @@ use rts_proto::{
     dequantize_coord, quantize_coord, ClientLobbyMsg, ClientMessage, ClientViewState,
     ServerLobbyMsg, ServerMessage, SlotOccupant, OMNISCIENT_TEAM,
 };
-use rts_sim::terrain::generate_procedural_map;
+use rts_sim::terrain::generate_map;
 use rts_sim::types::{
     BuildingKind, MapBiome, MapPingKind, SmokeCloud, UnitKind, MAP_PING_DURATION_TICKS,
     MAP_PING_MAX_PER_TEAM, NEUTRAL_ID, SMOKE_CLOUD_DURATION_SEC, UNIT_FLAG_WORKING,
@@ -389,6 +389,7 @@ pub async fn run_simulated_player_client(
                         your_team_id,
                         reconnect_token: tok,
                         team_count: server_team_count,
+                        map,
                         ..
                     } => {
                         outcome.player_id = your_player_id;
@@ -399,7 +400,8 @@ pub async fn run_simulated_player_client(
                             bot = Some(SkirmishBot::new(your_player_id, your_team_id, difficulty));
                         }
                         if terrain.is_none() {
-                            let (grid, _) = generate_procedural_map(
+                            let (grid, _, _) = generate_map(
+                                map,
                                 map_seed,
                                 map_width as u32,
                                 map_height as u32,

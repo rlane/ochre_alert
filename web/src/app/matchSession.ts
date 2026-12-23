@@ -16,6 +16,7 @@ export interface SkirmishSetup {
   mapWidth?: number;
   mapHeight?: number;
   aiDifficulty?: number;
+  mapId?: string;
 }
 
 /** What a bug report file says about how the match looked. */
@@ -39,6 +40,8 @@ export class MatchSession {
   private lastSkirmish: Omit<SkirmishSetup, 'seed'> = { playerCount: 2, teamCount: 2 };
   /** Map seed of the current match on a server, or -1. */
   private serverMapSeed = -1;
+  /** Map layout of the current match on a server, or empty. */
+  private serverMapId = '';
   /** Changes at every start of a match on a server, so that a slow one can tell it is outdated. */
   private serverMatchVersion = 0;
   private pausedForGameOver = false;
@@ -63,7 +66,8 @@ export class MatchSession {
       setup.botProfiles,
       setup.mapWidth,
       setup.mapHeight,
-      setup.aiDifficulty ?? DEFAULT_AI_DIFFICULTY
+      setup.aiDifficulty ?? DEFAULT_AI_DIFFICULTY,
+      setup.mapId
     );
     await this.game.pause.set(false);
     lobby.setAiCatalog(sim.getAiCatalog());
@@ -188,6 +192,7 @@ export class MatchSession {
       sim.dataSource === (start.isSpectator ? 'SPECTATOR' : 'MULTIPLAYER') &&
       sim.views === netClient.views &&
       this.serverMapSeed === Number(start.mapSeed) &&
+      this.serverMapId === start.mapId &&
       sim.getMapWidth() === start.mapWidth &&
       sim.getMapHeight() === start.mapHeight &&
       !lobby.visible;
@@ -199,6 +204,7 @@ export class MatchSession {
     sceneRenderer.omniscientView = start.isSpectator;
     void this.game.pause.setSafely(false);
     this.serverMapSeed = Number(start.mapSeed);
+    this.serverMapId = start.mapId;
     lobby.handleLobbyLeft();
     if (lobby.visible) lobby.close();
 
@@ -221,7 +227,8 @@ export class MatchSession {
         Number(start.mapSeed),
         start.mapWidth,
         start.mapHeight,
-        start.teamCount
+        start.teamCount,
+        start.mapId
       )
     );
     if (!isCurrent()) return;
@@ -256,6 +263,7 @@ export class MatchSession {
   public forgetServerMatch(): void {
     this.forgetSavedSession();
     this.serverMapSeed = -1;
+    this.serverMapId = '';
   }
 
   /** Stops offering to rejoin the last match. */

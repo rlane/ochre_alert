@@ -1,6 +1,7 @@
 //! Multi-match Host/Join multiplayer lobby JSON message schemas carried inside
 //! binary frames `0x0B ClientLobbyJson` and `0x8A ServerLobbyJson` (`docs/NET_PROTOCOL.md`).
 
+use rts_sim::types::MapId;
 use rts_sim::MapTier;
 use serde::{Deserialize, Serialize};
 
@@ -123,6 +124,11 @@ pub fn normalize_map_type(raw: Option<&str>) -> String {
         }
     }
     DEFAULT_MAP_TYPE.to_string()
+}
+
+/// Maps a lobby map type label to the simulation's map layout.
+pub fn map_type_to_map_id(_map_type: &str) -> MapId {
+    MapId::Classic
 }
 
 /// Target occupant specified in host's `assign_slot` request.

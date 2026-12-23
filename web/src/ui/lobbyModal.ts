@@ -14,10 +14,13 @@ import { DEFAULT_GAME_SERVER_HOST, normalizeServerHost } from '../net/serverUrl'
 import type { LobbyServerStatus } from '../net/netClient';
 import {
   SUPPORTED_MAP_SIZES,
-  SUPPORTED_MAP_TYPES,
+  SKIRMISH_MAPS,
+  SUPPORTED_MAPS,
   defaultMapSizeForPlayers,
   formatMapSizeBadge,
+  getMapSpecByLabel,
   getMapSizeSpec,
+  mapSupportsTeams,
   type AssignSlotTarget,
   type LobbyDetailMessage,
   type LobbyLeftMessage,
@@ -38,6 +41,7 @@ export interface SkirmishLaunchConfig {
   mapSize: MapSizeId;
   mapWidth: number;
   mapHeight: number;
+  mapId?: string;
   isBenchmark: boolean;
   benchmarkUnits: number;
   /** Ordered 1:1 for AI slots `player_id = 1..playerCount-1` matching `MatchConfig::symmetric`. */
@@ -146,6 +150,7 @@ export class LobbyModal {
   // Offline Skirmish
   private presetSelect!: HTMLSelectElement;
   private skAiDifficultySelect!: HTMLSelectElement;
+  private skMapSelect!: HTMLSelectElement;
   private skMapSizeSelect!: HTMLSelectElement;
   private skMapSizeOverridden = false;
   private skMapSizeManualValue: MapSizeId = 'small';
@@ -209,8 +214,11 @@ export class LobbyModal {
     this.callbacks = callbacks;
     this.commanderName = loadCommanderName();
     const initialSeed = randomSeed();
-    const mapTypeOptions = SUPPORTED_MAP_TYPES.map(
-      (m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`
+    const mapTypeOptions = SUPPORTED_MAPS.map(
+      (m) => `<option value="${escapeHtml(m.label)}">${escapeHtml(m.label)}</option>`
+    ).join('');
+    const skirmishMapOptions = SKIRMISH_MAPS.map(
+      (m) => `<option value="${m.id}">${escapeHtml(m.label)}</option>`
     ).join('');
     const mapSizeOptions = (selectedId: MapSizeId) =>
       SUPPORTED_MAP_SIZES.map(
@@ -280,6 +288,12 @@ export class LobbyModal {
               <span>AI Difficulty</span>
               <select id="skirmish-ai-difficulty">
                 ${aiDifficultyOptions(DEFAULT_AI_DIFFICULTY)}
+              </select>
+            </label>
+            <label class="form-field">
+              <span>Map</span>
+              <select id="sk-map">
+                ${skirmishMapOptions}
               </select>
             </label>
             <label class="form-field">
@@ -555,6 +569,7 @@ export class LobbyModal {
     // Skirmish
     this.presetSelect = this.root.querySelector('#sk-preset') as HTMLSelectElement;
     this.skAiDifficultySelect = this.root.querySelector('#skirmish-ai-difficulty') as HTMLSelectElement;
+    this.skMapSelect = this.root.querySelector('#sk-map') as HTMLSelectElement;
     this.skMapSizeSelect = this.root.querySelector('#sk-map-size') as HTMLSelectElement;
     this.singleAiWrap = this.root.querySelector('#sk-single-ai-wrap')!;
     this.singleAiSelect = this.root.querySelector('#sk-opponent-ai') as HTMLSelectElement;
@@ -881,6 +896,7 @@ export class LobbyModal {
         mapSize: spec.id,
         mapWidth: spec.width,
         mapHeight: spec.height,
+        mapId: this.skMapSelect.value,
         isBenchmark: false,
         benchmarkUnits: 0,
         botProfiles: [
@@ -908,11 +924,45 @@ export class LobbyModal {
       mapSize: spec.id,
       mapWidth: spec.width,
       mapHeight: spec.height,
+      mapId: this.skMapSelect.value,
       isBenchmark: false,
       benchmarkUnits: 0,
       botProfiles: profiles,
       aiDifficulty,
     };
+  }
+
+  /** Keeps the skirmish map, size, and preset selects to combinations the simulation supports. */
+  private syncSkirmishMapOptions(): void {
+    const preset = this.presetSelect.value as SkirmishPresetId;
+    const map = SKIRMISH_MAPS.find((m) => m.id === this.skMapSelect.value) ?? SKIRMISH_MAPS[0];
+    this.skMapSelect.disabled = preset === 'benchmark';
+    this.skAiDifficultySelect.disabled = preset === 'benchmark';
+    for (const option of this.skMapSelect.options) {
+      const spec = SKIRMISH_MAPS.find((m) => m.id === option.value);
+      option.disabled = preset === '1v1v1v1' && spec !== undefined && !mapSupportsTeams(spec, 4);
+    }
+    const ffa = this.presetSelect.querySelector<HTMLOptionElement>('option[value="1v1v1v1"]');
+    if (ffa) ffa.disabled = !mapSupportsTeams(map, 4);
+
+    const sizeLocked = preset === 'benchmark' || map.fixedSize;
+    this.skMapSizeSelect.disabled = sizeLocked;
+    if (sizeLocked) {
+      this.skMapSizeSelect.value = 'medium';
+    } else if (this.skMapSizeOverridden) {
+      this.skMapSizeSelect.value = this.skMapSizeManualValue;
+    } else {
+      this.skMapSizeSelect.value = preset === '1v1' ? 'small' : 'medium';
+    }
+  }
+
+  /** Disables lobby options the selected map does not support; the server enforces the same rule. */
+  private syncHostMapLimits(): void {
+    const map = getMapSpecByLabel(this.hostLobbyMapTypeSelect.value);
+    this.hostLobbyMapSizeSelect.disabled = map.fixedSize;
+    for (const option of this.hostLobbyTeamsSelect.options) {
+      option.disabled = !mapSupportsTeams(map, Number(option.value));
+    }
   }
 
   private syncServerHostInputs(nextHost: string, triggerReconnect: boolean, immediate = false): void {
@@ -1004,18 +1054,12 @@ export class LobbyModal {
     // Offline Skirmish
     this.presetSelect.addEventListener('change', () => {
       const preset = this.presetSelect.value as SkirmishPresetId;
-      this.skMapSizeSelect.disabled = preset === 'benchmark';
-      this.skAiDifficultySelect.disabled = preset === 'benchmark';
-      if (preset === 'benchmark') {
-        this.skMapSizeSelect.value = 'medium';
-      } else if (this.skMapSizeOverridden) {
-        this.skMapSizeSelect.value = this.skMapSizeManualValue;
-      } else {
-        this.skMapSizeSelect.value = preset === '1v1' ? 'small' : 'medium';
-      }
+      this.syncSkirmishMapOptions();
       this.updatePresetHint(preset);
       this.renderSkirmishAiControls(preset);
     });
+
+    this.skMapSelect.addEventListener('change', () => this.syncSkirmishMapOptions());
 
     this.skMapSizeSelect.addEventListener('change', () => {
       this.skMapSizeOverridden = true;
@@ -1126,7 +1170,7 @@ export class LobbyModal {
       const rawSeed = Number(this.hostLobbySeedInput.value);
       const seed = Math.max(1, Math.min(999999999, Math.round(Number.isFinite(rawSeed) ? rawSeed : randomSeed())));
       const teamCount = Math.max(2, Math.min(4, Number(this.hostLobbyTeamsSelect.value) || 2));
-      const mapType = this.hostLobbyMapTypeSelect.value || SUPPORTED_MAP_TYPES[0];
+      const mapType = this.hostLobbyMapTypeSelect.value || SUPPORTED_MAPS[0].label;
       const mapSize = getMapSizeSpec(this.hostLobbyMapSizeSelect.value).id;
       const aiDifficulty = clampAiDifficulty(Number(this.hostLobbyAiDifficultySelect.value));
       this.callbacks.onUpdateLobbySettings({
@@ -1532,6 +1576,7 @@ export class LobbyModal {
       }
       this.hostLobbyMapSizeSelect.value =
         lobby.map_size || defaultMapSizeForPlayers(lobby.max_players);
+      this.syncHostMapLimits();
 
       // Build map of human client_id -> current slot_index for clear swap hints
       const humanSlotMap = new Map<number, number>();

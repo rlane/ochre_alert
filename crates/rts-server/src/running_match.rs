@@ -18,7 +18,7 @@ use crate::lobby::{Lobby, LobbyError, MatchInfo, Occupant};
 use crate::replay::{ReplayHeader, ReplayRecorder};
 use crate::session::{ClientSession, TeamFow, Viewer};
 use crate::sim_adapter::{
-    apply_net_command, check_match_end, create_match_world_with_biome, extract_tick_data,
+    apply_net_command, check_match_end, create_match_world_on_map, extract_tick_data,
     extract_tick_data_into, MatchSlotSpec,
 };
 
@@ -113,7 +113,8 @@ impl RunningMatch {
             })
             .collect();
         let biome = map_type_to_biome(&info.map_type);
-        let new_world = create_match_world_with_biome(&info.settings, &slots, biome);
+        let new_world =
+            create_match_world_on_map(&info.settings, &slots, info.resolved_map(), biome);
 
         let keyframe_interval = config.replay_keyframe_interval.max(1);
         let mut running = Self {
@@ -140,6 +141,7 @@ impl RunningMatch {
                 tick_hz: DEFAULT_TICK_HZ,
                 keyframe_interval,
                 roster: running.roster.clone(),
+                map: running.info.resolved_map(),
             });
             replay.record_tick(&extract_tick_data(&new_world, &[]).omniscient);
             running.replay = Some(replay);
@@ -290,6 +292,7 @@ impl RunningMatch {
                 unit_cap: settings.unit_cap(self.roster.len()),
                 roster: self.roster.clone(),
                 team_count: settings.team_count,
+                map: self.info.resolved_map(),
             },
         ]
     }
@@ -435,6 +438,7 @@ fn bot_name(profile: BotProfile, player_id: u8) -> String {
     format!("{} ({})", profile.display_name(), player_id + 1)
 }
 
+/// Biome label for classic maps; authored maps bring their own biome.
 fn map_type_to_biome(map_type: &str) -> MapBiome {
     if map_type.eq_ignore_ascii_case("Moated Town Island") {
         MapBiome::UrbanRiver

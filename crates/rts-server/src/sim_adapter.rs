@@ -39,10 +39,11 @@ pub struct ExtractedTickData {
     pub team_fow: BTreeMap<u8, Vec<u8>>,
 }
 
-/// Builds a fresh authoritative `rts_sim::World` with an explicit [`rts_sim::types::MapBiome`].
-pub fn create_match_world_with_biome(
+/// Builds a fresh authoritative `rts_sim::World` on an explicit map layout.
+pub fn create_match_world_on_map(
     settings: &MatchSettings,
     slots: &[MatchSlotSpec],
+    map: rts_sim::types::MapId,
     biome: rts_sim::types::MapBiome,
 ) -> World {
     let players: Vec<PlayerSlotConfig> = slots
@@ -61,6 +62,7 @@ pub fn create_match_world_with_biome(
         seed: settings.map_seed,
         map_width: (settings.map_width as u32).clamp(64, 512),
         map_height: (settings.map_height as u32).clamp(64, 512),
+        map,
         biome,
         team_count,
         unit_cap_per_player: settings.unit_cap(players.len()),
@@ -1407,9 +1409,10 @@ mod tests {
             unit_cap_per_player: 0,
             ai_difficulty: 1,
         };
-        let mut world = create_match_world_with_biome(
+        let mut world = create_match_world_on_map(
             &settings,
             &slots,
+            rts_sim::types::MapId::Classic,
             rts_sim::types::MapBiome::TemperateTown,
         );
         // Spawn ~480 combat units across all 32 players near center for realistic 32p load (~512 total)

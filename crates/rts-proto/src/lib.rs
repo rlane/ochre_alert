@@ -30,10 +30,10 @@ pub use fow::{
 };
 pub use lobby_json::{
     compute_slot_team_id, default_map_size_for_players, map_size_dimensions, map_size_from_dims,
-    normalize_map_size, normalize_map_type, ClientLobbyMsg, LobbyHumanInfo, LobbySlotView,
-    LobbySummary, ServerLobbyMsg, SlotAssignTarget, SlotOccupant, DEFAULT_AI_DIFFICULTY,
-    DEFAULT_MAP_DIM, DEFAULT_MAP_SIZE, DEFAULT_MAP_TYPE, MAX_LOBBY_JSON_BYTES, SUPPORTED_MAP_SIZES,
-    SUPPORTED_MAP_TYPES,
+    map_type_to_map_id, normalize_map_size, normalize_map_type, ClientLobbyMsg, LobbyHumanInfo,
+    LobbySlotView, LobbySummary, ServerLobbyMsg, SlotAssignTarget, SlotOccupant,
+    DEFAULT_AI_DIFFICULTY, DEFAULT_MAP_DIM, DEFAULT_MAP_SIZE, DEFAULT_MAP_TYPE,
+    MAX_LOBBY_JSON_BYTES, SUPPORTED_MAP_SIZES, SUPPORTED_MAP_TYPES,
 };
 pub use messages::{
     ArtilleryFlareFxEvent, BuildingDelta, BuildingQueueState, ClientMessage, CreditPopupFxEvent,
@@ -59,6 +59,7 @@ pub use sight::TeamSight;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rts_sim::types::MapId;
     use rts_sim::types::{
         BuildingKind, FowState, ProjectileKind, UnitKind, BLDG_FLAG_ALIVE, SCRAP_FLAG_ACTIVE,
         UNIT_FLAG_ALIVE, UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED,
@@ -480,6 +481,7 @@ mod tests {
                     name: "Host".to_string(),
                 }],
                 team_count: 4,
+                map: MapId::AlpineVillage,
             },
             ServerMessage::FullBaselineSnapshot(Box::new(baseline)),
             ServerMessage::DeltaSnapshot(Box::new(delta)),
@@ -1213,6 +1215,7 @@ mod tests {
                 team_count: 2,
                 bot_profiles: vec!["opus_med".to_string()],
                 ai_difficulty: 3,
+                map: MapId::Classic,
             },
             vec![BugReportCommand {
                 tick: 12,
@@ -1707,13 +1710,21 @@ mod tests {
                 },
             ],
             team_count: 4,
+            map: MapId::Classic,
         };
         let encoded = msg.encode();
         let decoded = ServerMessage::decode(&encoded).expect("decode MatchStart with team_count");
         assert_eq!(decoded, msg);
 
+        // Frames from before `map` existed end at `team_count` and mean the classic map.
+        let without_map = &encoded[..encoded.len() - 1 - MapId::Classic.id().len()];
+        assert_eq!(
+            ServerMessage::decode(without_map).expect("decode MatchStart without map"),
+            msg
+        );
+
         // Legacy wire frame lacking trailing `team_count` byte must infer team_count = 4 from roster!
-        let legacy_bytes = &encoded[..encoded.len() - 1];
+        let legacy_bytes = &without_map[..without_map.len() - 1];
         let legacy_decoded = ServerMessage::decode(legacy_bytes)
             .expect("decode legacy MatchStart without team_count");
         assert_eq!(legacy_decoded, msg);

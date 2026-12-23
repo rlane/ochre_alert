@@ -811,6 +811,84 @@ pub enum MapBiome {
     UrbanRiver,
 }
 
+/// Which map layout a match uses. Independent of the seed, which only varies `Classic`.
+///
+/// Terrain is never sent over the network, so this ID must reach every client that rebuilds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MapId {
+    /// Procedural maps whose layout follows from the team count alone.
+    #[default]
+    Classic,
+    AlpineVillage,
+    UrbanDesert,
+    Farmland,
+}
+
+impl MapId {
+    pub const ALL: [Self; 4] = [
+        Self::Classic,
+        Self::AlpineVillage,
+        Self::UrbanDesert,
+        Self::Farmland,
+    ];
+
+    /// Stable identifier used on the wire, in replays, and in bug reports.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::AlpineVillage => "alpine_village",
+            Self::UrbanDesert => "urban_desert",
+            Self::Farmland => "farmland",
+        }
+    }
+
+    /// Parses an [`id`](Self::id), treating unknown values as `Classic`.
+    pub fn from_id(id: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|m| m.id() == id)
+            .unwrap_or_default()
+    }
+
+    /// Team counts this layout was designed for, or `None` if it takes any.
+    pub const fn supported_teams(self) -> Option<&'static [u8]> {
+        match self {
+            Self::Classic => None,
+            Self::AlpineVillage => Some(&[2, 3, 4]),
+            Self::UrbanDesert | Self::Farmland => Some(&[2]),
+        }
+    }
+
+    /// Nearest supported team count to `teams`.
+    pub fn clamp_teams(self, teams: u8) -> u8 {
+        match self.supported_teams() {
+            None => teams,
+            Some(list) => teams.clamp(list[0], list[list.len() - 1]),
+        }
+    }
+
+    /// Whether the map side length is fixed at `DEFAULT_MAP_WIDTH`.
+    pub const fn has_fixed_size(self) -> bool {
+        !matches!(self, Self::Classic)
+    }
+
+    /// Returns `self` if it supports these settings, otherwise `Classic`.
+    pub fn resolve(self, teams: u8, width: u32, height: u32) -> Self {
+        let size_ok =
+            !self.has_fixed_size() || (width == DEFAULT_MAP_WIDTH && height == DEFAULT_MAP_HEIGHT);
+        if size_ok && self.clamp_teams(teams) == teams {
+            self
+        } else {
+            Self::Classic
+        }
+    }
+
+    pub const fn is_classic(&self) -> bool {
+        matches!(self, Self::Classic)
+    }
+}
+
 /// Configuration for a single player slot in a match.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayerSlotConfig {
@@ -826,6 +904,9 @@ pub struct MatchConfig {
     pub seed: u64,
     pub map_width: u32,
     pub map_height: u32,
+    #[serde(default)]
+    pub map: MapId,
+    /// Biome of `MapId::Classic` maps; authored maps bring their own.
     pub biome: MapBiome,
     pub team_count: u8,
     pub unit_cap_per_player: u16,
@@ -885,6 +966,7 @@ impl MatchConfig {
             seed,
             map_width: map_width.clamp(64, 512),
             map_height: map_height.clamp(64, 512),
+            map: MapId::Classic,
             biome: MapBiome::TemperateTown,
             team_count: teams,
             unit_cap_per_player: unit_cap,

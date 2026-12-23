@@ -70,7 +70,8 @@ export function createTestHooks(game: Game) {
       botProfiles?: string[],
       mapWidth?: number,
       mapHeight?: number,
-      aiDifficulty = DEFAULT_AI_DIFFICULTY
+      aiDifficulty = DEFAULT_AI_DIFFICULTY,
+      mapId?: string
     ) =>
       session.startSkirmish({
         seed,
@@ -80,6 +81,7 @@ export function createTestHooks(game: Game) {
         mapWidth,
         mapHeight,
         aiDifficulty,
+        mapId,
       }),
     startBenchmark: (seed = 1337, unitCount = 2000) => session.startBenchmark(seed, unitCount),
     getAiCatalog: () => sim.getAiCatalog(),

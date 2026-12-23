@@ -29,7 +29,7 @@ use crate::map_features::MapFeatures;
 use crate::pathfind::FlowFieldCache;
 use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitSpawn, UnitStore};
 use crate::spatial::SpatialHash;
-use crate::terrain::{generate_procedural_map_with_features, MapMetadata, TerrainGrid};
+use crate::terrain::{generate_map, MapMetadata, TerrainGrid};
 use crate::types::{
     ActiveMapPing, MapPingFxEvent, MatchConfig, MatchStatus, MechanicsCounters,
     PendingArtilleryStrike, PlayerState, SmokeCloud, UnitKind, WorldFxQueue, BLDG_FLAG_ALIVE,
@@ -170,7 +170,8 @@ impl World {
     ///
     /// Each player starts in their team's spawn zone with **1 Engineer** and `starting_credits`.
     pub fn new_match(config: MatchConfig) -> Self {
-        let (terrain, meta, features) = generate_procedural_map_with_features(
+        let (terrain, meta, features) = generate_map(
+            config.map,
             config.seed,
             config.map_width,
             config.map_height,

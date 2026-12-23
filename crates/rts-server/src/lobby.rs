@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use rts_ai::BotProfile;
 use rts_proto::{
     compute_slot_team_id, default_map_size_for_players, map_size_dimensions, map_size_from_dims,
-    normalize_map_size, normalize_map_type, LobbyHumanInfo, LobbySlotView, LobbySummary,
-    ServerLobbyMsg, SlotAssignTarget, SlotOccupant, DEFAULT_AI_DIFFICULTY, DEFAULT_MAP_TYPE,
-    MAX_PLAYERS,
+    map_type_to_map_id, normalize_map_size, normalize_map_type, LobbyHumanInfo, LobbySlotView,
+    LobbySummary, ServerLobbyMsg, SlotAssignTarget, SlotOccupant, DEFAULT_AI_DIFFICULTY,
+    DEFAULT_MAP_DIM, DEFAULT_MAP_TYPE, MAX_PLAYERS,
 };
+use rts_sim::types::MapId;
 
 use crate::config::MatchSettings;
 
@@ -54,6 +55,25 @@ pub(crate) struct MatchInfo {
 impl MatchInfo {
     pub fn map_size(&self) -> String {
         map_size_from_dims(self.settings.map_width, self.settings.map_height).to_string()
+    }
+
+    /// Map layout this match actually plays on, after falling back for unsupported settings.
+    pub fn resolved_map(&self) -> MapId {
+        map_type_to_map_id(&self.map_type).resolve(
+            self.settings.team_count,
+            u32::from(self.settings.map_width),
+            u32::from(self.settings.map_height),
+        )
+    }
+
+    /// Corrects team count and size to what the selected map supports.
+    fn enforce_map_limits(&mut self) {
+        let map = map_type_to_map_id(&self.map_type);
+        self.settings.team_count = map.clamp_teams(self.settings.team_count);
+        if map.has_fixed_size() {
+            self.settings.map_width = DEFAULT_MAP_DIM;
+            self.settings.map_height = DEFAULT_MAP_DIM;
+        }
     }
 
     pub fn summary(&self) -> LobbySummary {
@@ -129,7 +149,7 @@ impl Lobby {
             default_map_size_for_players(max_players),
         );
         let (map_width, map_height) = map_size_dimensions(&map_size);
-        let info = MatchInfo {
+        let mut info = MatchInfo {
             match_id,
             match_name: sanitize_name(&new.match_name, "Ochre Skirmish", 48),
             map_type: normalize_map_type(new.map_type.as_deref()),
@@ -143,6 +163,7 @@ impl Lobby {
                 ai_difficulty: new.ai_difficulty.unwrap_or(DEFAULT_AI_DIFFICULTY).min(3),
             },
         };
+        info.enforce_map_limits();
         let mut lobby = Self::with_slots(
             info,
             Occupant::Bot {
@@ -260,6 +281,8 @@ impl Lobby {
 
     pub fn update(&mut self, update: LobbyUpdate) {
         let info = &mut self.info;
+        let old_teams = info.settings.team_count;
+        let rebalance = update.team_count.is_some();
         if let Some(seed) = update.map_seed {
             info.settings.map_seed = seed;
         }
@@ -278,6 +301,9 @@ impl Lobby {
         }
         if let Some(teams) = update.team_count {
             info.settings.team_count = clamp_team_count(teams, info.settings.max_players);
+        }
+        info.enforce_map_limits();
+        if rebalance || info.settings.team_count != old_teams {
             self.balance_teams();
         }
     }

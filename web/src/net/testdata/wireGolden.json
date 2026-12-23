@@ -162,6 +162,7 @@
             "localPlayerId": 1,
             "localTeamId": 1,
             "mapHeight": 8,
+            "mapId": "alpine_village",
             "mapSeed": "99",
             "mapWidth": 16,
             "players": [
@@ -189,7 +190,7 @@
           }
         ]
       ],
-      "hex": "826300000000000000100008001400010100faffffffffffffff5a00020000000341646101010109426f7420c39c6e697403",
+      "hex": "826300000000000000100008001400010100faffffffffffffff5a00020000000341646101010109426f7420c39c6e6974030e616c70696e655f76696c6c616765",
       "name": "MatchStart",
       "view": null
     },

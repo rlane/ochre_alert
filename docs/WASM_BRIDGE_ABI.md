@@ -215,14 +215,14 @@ JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`point
 const benchmark = new SimBridge(seed: number, unitCount: number);
 const skirmish = SimBridge.new_skirmish(seed: number, playerCount: number, teamCount: number);
 const customSkirmish = SimBridge.new_skirmish_with_bots(seed: number, playerCount: number, teamCount: number, botProfilesJson: string);
-const sizedSkirmish = SimBridge.new_skirmish_with_bots_sized(seed: number, playerCount: number, teamCount: number, mapWidth: number, mapHeight: number, botProfilesJson: string); // Supports 192×192 (Small), 256×256 (Medium), 320×320 (Large), 384×384 (Huge)
-const configuredSkirmish = SimBridge.new_skirmish_with_bots_configured(seed: number, playerCount: number, teamCount: number, mapWidth: number, mapHeight: number, botProfilesJson: string, aiDifficulty: number); // aiDifficulty: 0=Easy (0.70x), 1=Normal (1.00x), 2=Hard (1.30x), 3=Brutal (1.60x AI base income)
+const sizedSkirmish = SimBridge.new_skirmish_with_bots_sized(seed: number, playerCount: number, teamCount: number, mapWidth: number, mapHeight: number, botProfilesJson: string, mapId?: string); // Supports 192×192 (Small), 256×256 (Medium), 320×320 (Large), 384×384 (Huge)
+const configuredSkirmish = SimBridge.new_skirmish_with_bots_configured(seed: number, playerCount: number, teamCount: number, mapWidth: number, mapHeight: number, botProfilesJson: string, aiDifficulty: number, mapId?: string); // aiDifficulty: 0=Easy (0.70x), 1=Normal (1.00x), 2=Hard (1.30x), 3=Brutal (1.60x AI base income)
 const mpMap = SimBridge.new_multiplayer_map(seed: number, mapWidth: number, mapHeight: number, teamCount: number);
 sim.start_skirmish(seed: number, playerCount: number, teamCount: number): void;
 sim.start_skirmish_with_bots(seed: number, playerCount: number, teamCount: number, botProfilesJson: string): void;
-sim.start_skirmish_with_bots_sized(seed: number, playerCount: number, teamCount: number, mapWidth: number, mapHeight: number, botProfilesJson: string): void;
-sim.start_skirmish_with_bots_configured(seed: number, playerCount: number, teamCount: number, mapWidth: number, mapHeight: number, botProfilesJson: string, aiDifficulty: number): void;
-sim.init_multiplayer_map(seed: number, mapWidth: number, mapHeight: number, teamCount: number): void; // Regenerates terrain (`heights`, `cells`, `river_sdf`) & `MapFeatures` matching `rts-server` for exact `MatchStart` (`seed`, `map_width`, `map_height`, `team_count`), disables offline AI, and pauses local stepping
+sim.start_skirmish_with_bots_sized(seed: number, playerCount: number, teamCount: number, mapWidth: number, mapHeight: number, botProfilesJson: string, mapId?: string): void;
+sim.start_skirmish_with_bots_configured(seed: number, playerCount: number, teamCount: number, mapWidth: number, mapHeight: number, botProfilesJson: string, aiDifficulty: number, mapId?: string): void;
+sim.init_multiplayer_map(seed: number, mapWidth: number, mapHeight: number, teamCount: number, mapId?: string): void; // Regenerates terrain (`heights`, `cells`, `river_sdf`) & `MapFeatures` matching `rts-server` for exact `MatchStart` (`seed`, `map_width`, `map_height`, `team_count`, `map`), disables offline AI, and pauses local stepping
 ai_catalog_json(): string;                 // Also static SimBridge.ai_catalog_json(): 8-bot JSON catalog [{id, display_name, tagline, elo, round5_elo, tournament_round}] ordered by Round 6 standings (default "neon_high")
 build_git_commit(): string;                // Also static SimBridge.build_git_commit(): embedded `OA_GIT_COMMIT` build hash (empty string if unset)
 sim.active_bot_profiles_json(): string;    // Active AI roster JSON [{player_id, team_id, profile_id, display_name}]

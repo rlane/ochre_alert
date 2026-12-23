@@ -196,6 +196,7 @@ Sent on match start, spectator join, and mid-match reconnect before `FullBaselin
 | `unit_cap` | `u16` | Effective per-player unit cap |
 | `roster` | `Vec<PlayerRosterEntry>` | `u8` count of `(player_id: u8, team_id: u8, is_ai: bool, name: ShortString)` |
 | `team_count` | `u8` *(optional trailing)* | Authoritative number of teams (`2..=32`, e.g. `2` for 1v1..16v16, `4` for 4v4v4v4 / 8v8v8v8) used for deterministic map/terrain generation. Omitted in legacy frames → inferred from `max(roster.team_id) + 1` (clamped `>= 2`). |
+| `map` | `short_str` *(optional trailing)* | Map layout ID (`MapId::id`: `classic`, `alpine_village`, `urban_desert`, `farmland`). Clients rebuild terrain locally, so they must use this layout. Omitted in legacy frames → `classic`. |
 
 ### `0x83 FullBaselineSnapshot`
 Sent once on match start, on mid-match reconnect, on spectator view switch, or if a client falls past the server's delta history window. Strictly filtered to `viewer_team`'s Fog of War.
@@ -404,7 +405,7 @@ Supported `"type"` values:
 ## 8. Zstd Replay File Format (`.oareplay`)
 
 Recorded by `rts-server` as a Zstd-compressed binary stream:
-1. **Magic + Header:** `b"OAR1"` (4 bytes) + `protocol_version: u16` + `ReplayHeader` (`map_seed`, `map_width`, `map_height`, `tick_hz`, `keyframe_interval`, `roster`).
+1. **Magic + Header:** `b"OAR2"` (4 bytes) + `protocol_version: u16` + `ReplayHeader` (`map_seed`, `map_width`, `map_height`, `tick_hz`, `keyframe_interval`, `roster`, `map: short_str`). Older `b"OAR1"` files lack `map` and mean `classic`.
 2. **Records (repeated until EOF):**
    - `record_type: u8` + `payload_len: u32` + `payload`:
      - `0x01 Keyframe`: `FullBaselineSnapshot` (omniscient `viewer_team = 255`) for instant random-access scrubbing.

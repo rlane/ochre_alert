@@ -81,5 +81,8 @@ fn classic_maps_are_byte_identical() {
             }
         }
     }
-    assert!(changed.is_empty(), "classic maps changed (seed, size, teams): {changed:?}");
+    assert!(
+        changed.is_empty(),
+        "classic maps changed (seed, size, teams): {changed:?}"
+    );
 }

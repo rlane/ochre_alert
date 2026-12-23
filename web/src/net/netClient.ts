@@ -82,6 +82,7 @@ import {
   type NetTeamDrawEvent,
   type NetTeamPingEvent,
   type NetUnitState,
+  CLASSIC_MAP_ID,
 } from './netProtocol';
 
 export type ConnectionPhase =
@@ -1067,6 +1068,7 @@ export class NetClient implements CommandSink {
       trailingTeamCount >= 2
         ? trailingTeamCount
         : inferredTeamCount;
+    const mapId = r.remaining >= 1 ? r.readShortString() : CLASSIC_MAP_ID;
 
     this.localPlayerId = localPlayerId;
     this.localTeamId = localTeamId;
@@ -1098,6 +1100,7 @@ export class NetClient implements CommandSink {
       reconnectToken,
       unitCap,
       players,
+      mapId,
     });
   }
 

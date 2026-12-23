@@ -29,7 +29,13 @@ export interface SimRequests {
   select_entity_ids: { args: { ids: Uint32Array }; result: void };
   /** Generates the map of a multiplayer match, and stops the local simulation. */
   init_multiplayer_terrain: {
-    args: { seed: number; mapWidth: number; mapHeight: number; teamCount: number };
+    args: {
+      seed: number;
+      mapWidth: number;
+      mapHeight: number;
+      teamCount: number;
+      mapId: string;
+    };
     result: TerrainCopy;
   };
   get_pathing_telemetry: { args: Record<string, never>; result: string };
@@ -98,9 +104,9 @@ const HANDLERS: Handlers = {
     sim.select_building_ids(new Uint32Array(0));
     sim.select_entity_ids(ids);
   },
-  init_multiplayer_terrain: (session, { seed, mapWidth, mapHeight, teamCount }) => {
+  init_multiplayer_terrain: (session, { seed, mapWidth, mapHeight, teamCount, mapId }) => {
     session.paused = true;
-    session.sim.init_multiplayer_map(seed, mapWidth, mapHeight, teamCount);
+    session.sim.init_multiplayer_map(seed, mapWidth, mapHeight, teamCount, mapId);
     return session.copyTerrain();
   },
   get_pathing_telemetry: ({ sim }) => sim.pathing_telemetry_json(),

@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use rts_sim::types::MapId;
+
 use crate::codec::{ProtoError, WireReader, WireWriter};
 use crate::command::NetCommand;
 use crate::fow::FowPatchRun;
@@ -1742,6 +1744,10 @@ pub enum ServerMessage {
         /// trailing byte after `roster`; legacy frames infer from `roster` max `team_id + 1`.
         #[serde(default = "default_match_team_count")]
         team_count: u8,
+        /// Map layout the client must rebuild. Encoded as a trailing `MapId::id` string;
+        /// frames without it mean `Classic`.
+        #[serde(default)]
+        map: MapId,
     },
     FullBaselineSnapshot(Box<FullBaselineSnapshot>),
     DeltaSnapshot(Box<DeltaSnapshot>),
@@ -1804,6 +1810,7 @@ impl ServerMessage {
                 unit_cap,
                 roster,
                 team_count,
+                map,
             } => {
                 w.write_u8(OP_S_MATCH_START);
                 w.write_u64(*map_seed);
@@ -1821,6 +1828,7 @@ impl ServerMessage {
                     entry.encode(&mut w);
                 }
                 w.write_u8((*team_count).clamp(2, rts_sim::MAX_TEAMS as u8));
+                w.write_short_str(map.id());
             }
             Self::FullBaselineSnapshot(snap) => {
                 w.write_u8(OP_S_FULL_BASELINE);
@@ -1936,6 +1944,11 @@ impl ServerMessage {
                         .saturating_add(1)
                         .clamp(2, rts_sim::MAX_TEAMS as u8)
                 };
+                let map = if r.remaining() > 0 {
+                    MapId::from_id(&r.read_short_str()?)
+                } else {
+                    MapId::Classic
+                };
                 Self::MatchStart {
                     map_seed,
                     map_width,
@@ -1948,6 +1961,7 @@ impl ServerMessage {
                     unit_cap,
                     roster,
                     team_count,
+                    map,
                 }
             }
             OP_S_FULL_BASELINE => {

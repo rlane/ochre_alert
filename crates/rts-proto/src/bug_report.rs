@@ -8,6 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use rts_sim::types::MapId;
+
 use crate::command::NetCommand;
 use crate::messages::PROTOCOL_VERSION;
 
@@ -33,6 +35,8 @@ pub struct BugReportInitialSetup {
     /// AI difficulty (`0=Easy` .. `3=Brutal`). Reports saved before this field existed read as Normal.
     #[serde(default = "normal_ai_difficulty")]
     pub ai_difficulty: u8,
+    #[serde(default)]
+    pub map: MapId,
 }
 
 fn normal_ai_difficulty() -> u8 {
@@ -48,6 +52,7 @@ impl Default for BugReportInitialSetup {
             team_count: 2,
             bot_profiles: Vec::new(),
             ai_difficulty: normal_ai_difficulty(),
+            map: MapId::Classic,
         }
     }
 }

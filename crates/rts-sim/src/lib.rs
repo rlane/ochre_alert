@@ -47,13 +47,14 @@ pub use sim::{PathingTelemetry, World};
 pub use soa::{BuildingStore, ProjectileSpawn, ProjectileStore, ScrapStore, UnitSpawn, UnitStore};
 pub use spatial::SpatialHash;
 pub use terrain::{
-    generate_procedural_map, generate_procedural_map_with_features, CivilianPlacement, MapMetadata,
-    SpawnRegion, TerrainGrid, BUILDING_FOREST_CLEARANCE_TILES, SAME_TEAM_BUILDING_KEEPOUT_TILES,
+    generate_map, generate_procedural_map, generate_procedural_map_with_features,
+    CivilianPlacement, MapMetadata, SpawnRegion, TerrainGrid, BUILDING_FOREST_CLEARANCE_TILES,
+    SAME_TEAM_BUILDING_KEEPOUT_TILES,
 };
 pub use types::{
     ai_income_multiplier_for_difficulty, engineer_building_repair_mult, is_pos_in_smoke,
     oil_derrick_income_per_player, ActiveMapPing, ArtilleryFlareEvent, BuildingKind,
-    CreditPopupEvent, FireBallisticEvent, FowState, ImpactEvent, MapBiome, MapPingFxEvent,
+    CreditPopupEvent, FireBallisticEvent, FowState, ImpactEvent, MapBiome, MapId, MapPingFxEvent,
     MapPingKind, MatchConfig, MatchStatus, MechanicsCounters, PendingArtilleryStrike,
     PlayerCommand, PlayerSlotConfig, PlayerState, ProductionQueue, ProjectileKind, ShotFxEvent,
     SmokeCloud, TacticalAlertEvent, TerrainCell, UnitDeathEvent, UnitKind, UnitOrder, WorldFxQueue,

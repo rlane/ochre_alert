@@ -73,10 +73,36 @@ export const enum ServerOpcode {
   Error = 0x8f,
 }
 
-export const SUPPORTED_MAP_TYPES = [
-  'Temperate River Town',
-  'Moated Town Island',
-] as const;
+export interface MapSpec {
+  /** Mirrors `MapId::id` in `rts-sim`. */
+  id: string;
+  /** Lobby `map_type` label; mirrors `SUPPORTED_MAP_TYPES` in `rts-proto`. */
+  label: string;
+  /** Team counts the layout supports, or `null` for any. */
+  teams: readonly number[] | null;
+  /** The layout only exists at Medium size. */
+  fixedSize: boolean;
+}
+
+export const CLASSIC_MAP_ID = 'classic';
+
+export const SUPPORTED_MAPS: readonly MapSpec[] = [
+  { id: CLASSIC_MAP_ID, label: 'Temperate River Town', teams: null, fixedSize: false },
+  { id: CLASSIC_MAP_ID, label: 'Moated Town Island', teams: null, fixedSize: false },
+];
+
+export function getMapSpecByLabel(label: string): MapSpec {
+  return SUPPORTED_MAPS.find((m) => m.label === label) ?? SUPPORTED_MAPS[0];
+}
+
+/** One entry per layout: the classic labels only differ in the lobby. */
+export const SKIRMISH_MAPS: readonly MapSpec[] = SUPPORTED_MAPS.filter(
+  (m, i) => SUPPORTED_MAPS.findIndex((o) => o.id === m.id) === i
+);
+
+export function mapSupportsTeams(map: MapSpec, teams: number): boolean {
+  return map.teams === null || map.teams.includes(teams);
+}
 
 export type MapSizeId = 'small' | 'medium' | 'large' | 'huge';
 
@@ -560,6 +586,7 @@ export interface MatchStartPayload {
   reconnectToken: bigint;
   unitCap: number;
   players: LobbyPlayerSlot[];
+  mapId: string;
 }
 
 export interface NetUnitState {

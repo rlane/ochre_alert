@@ -175,7 +175,8 @@ export class SimBridge extends SnapshotReader {
     botProfiles?: readonly string[],
     mapWidth?: number,
     mapHeight?: number,
-    aiDifficulty = DEFAULT_AI_DIFFICULTY
+    aiDifficulty = DEFAULT_AI_DIFFICULTY,
+    mapId?: string
   ): Promise<void> {
     this.multiplayerTeams = null;
     this.detachSource();
@@ -190,6 +191,7 @@ export class SimBridge extends SnapshotReader {
       mapWidth,
       mapHeight,
       aiDifficulty: clampAiDifficulty(aiDifficulty),
+      mapId,
     };
 
     // If coi-serviceworker.js is about to reload the page once to enable crossOriginIsolated,
@@ -455,7 +457,8 @@ export class SimBridge extends SnapshotReader {
     seed: number,
     mapWidth: number,
     mapHeight: number,
-    teamCount: number
+    teamCount: number,
+    mapId: string
   ): Promise<boolean> {
     if (!this.host) await this.init(1337, 0, 2, 2);
     const { heights, types, riverSdf } = await this.request('init_multiplayer_terrain', {
@@ -463,6 +466,7 @@ export class SimBridge extends SnapshotReader {
       mapWidth,
       mapHeight,
       teamCount: Math.max(2, Math.min(8, teamCount | 0)),
+      mapId,
     });
     if (
       heights.length !== targetViews.terrainHeights.length ||

@@ -61,16 +61,15 @@ export function lobbyHandlers(game: Game): LobbyModalCallbacks {
       if (config.isBenchmark) {
         void game.session.startBenchmark(config.seed, config.benchmarkUnits);
       } else {
-        const { seed, playerCount, teamCount, botProfiles, mapWidth, mapHeight, aiDifficulty } =
-          config;
         void game.session.startSkirmish({
-          seed,
-          playerCount,
-          teamCount,
-          botProfiles,
-          mapWidth,
-          mapHeight,
-          aiDifficulty,
+          seed: config.seed,
+          playerCount: config.playerCount,
+          teamCount: config.teamCount,
+          botProfiles: config.botProfiles,
+          mapWidth: config.mapWidth,
+          mapHeight: config.mapHeight,
+          aiDifficulty: config.aiDifficulty,
+          mapId: config.mapId,
         });
       }
     },
