@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { UNIT_STRIDE_WORDS, UnitFlags, UnitWord, type BuildingKind } from '../bridge/abi';
 import { DEFAULT_AI_DIFFICULTY } from '../bridge/aiCatalog';
 import { pingKindToCode } from '../net/netProtocol';
-import type { PingKind } from '../renderer/vfxLayer';
+import type { PingKind } from '../renderer/vfx/teamMarks';
 import type { LobbyTabId } from '../ui/lobbyModal';
 import { getOwnedBuildings, getOwnedUnits, getVisibleEntitiesSample } from './entitySamples';
 import type { Game } from './game';
@@ -120,7 +120,7 @@ export function createTestHooks(game: Game) {
     getVisibleEntitiesSample: (limit?: number) => getVisibleEntitiesSample(game, limit),
     getActiveOrderLineCount: () => sceneRenderer.activeOrderLineCount,
     getSelectedOrderChains: () => sim.orders.getSelected(),
-    getActiveFlyingTracerCount: () => sceneRenderer.vfx.getActiveFlyingTracerCount(),
+    getActiveFlyingTracerCount: () => sceneRenderer.vfx.tracers.count,
     getActiveRangeCircleCount: () => sceneRenderer.activeRangeCircleCount,
     getActiveTankShellCount: () => sceneRenderer.activeTankShellCount,
     getActiveArtilleryShellCount: () => sceneRenderer.activeArtilleryShellCount,
@@ -193,13 +193,13 @@ export function createTestHooks(game: Game) {
     simulateDisconnect: () => netClient.simulateNetworkDrop(),
     disconnectMultiplayer: () => session.leaveServerMatch(),
     addPing: (x: number, z: number, kind: PingKind = 'attack') => {
-      sceneRenderer.vfx.addPing(x, z, kind);
+      sceneRenderer.vfx.marks.addPing(x, z, kind);
       input.recordTacticalAlert(x, z);
       if (netClient.phase !== 'IN_MATCH') {
         sim.commands.mapPing(pingKindToCode(kind), x, z);
       }
     },
-    getActivePingCount: () => sceneRenderer.vfx.pings.length,
+    getActivePingCount: () => sceneRenderer.vfx.marks.pings.length,
     getLastAlertPosition: () => input.getLastAlertPos(),
     toggleFow: () => {
       sceneRenderer.fowOverlay.enabled = !sceneRenderer.fowOverlay.enabled;
@@ -229,7 +229,7 @@ export function createTestHooks(game: Game) {
     },
     issueMoveSelected: (x: number, z: number) => {
       sim.commands.move(x, z, false);
-      sceneRenderer.vfx.spawnOrderRipple(x, z, false);
+      sceneRenderer.vfx.ripples.spawn(x, z, false);
     },
     issueBuildOrder: (kind: BuildingKind, x: number, z: number) =>
       sim.commands.build(kind, x, z, false),

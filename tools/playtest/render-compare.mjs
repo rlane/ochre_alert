@@ -51,14 +51,10 @@ function takeControl() {
   };
   const gl = WebGL2RenderingContext.prototype;
 
-  let hash = 0;
-  const addToHash = (view) => {
-    const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-    for (let i = 0; i < bytes.length; i++) hash = (Math.imul(hash, 31) + bytes[i]) | 0;
-  };
-  const hashOf = (view) => {
-    hash = 7;
-    addToHash(view);
+  /** The same for 0 and -0, and for numbers that only differ by a rounding error. */
+  const hashOf = (floats) => {
+    let hash = 7;
+    for (const v of floats) hash = (Math.imul(hash, 31) + Math.round(v * 1024)) | 0;
     return hash;
   };
 
@@ -78,7 +74,7 @@ function takeControl() {
         uniforms: list(ctx.ACTIVE_UNIFORMS, (i) => {
           const { name } = ctx.getActiveUniform(program, i);
           return { name, location: ctx.getUniformLocation(program, name) };
-        }).filter(({ location }) => location),
+        }).filter(({ name, location }) => location && name !== 'modelMatrix'), // See modelViewMatrix
       };
       inputs.set(program, known);
     }
@@ -93,9 +89,9 @@ function takeControl() {
         if (!ctx.getVertexAttrib(slot, ctx.VERTEX_ATTRIB_ARRAY_ENABLED)) continue;
         const isPerInstance = ctx.getVertexAttrib(slot, ctx.VERTEX_ATTRIB_ARRAY_DIVISOR) > 0;
         if (!isPerInstance && count > 4096) continue; // The map
+        const isFloat = ctx.getVertexAttrib(slot, ctx.VERTEX_ATTRIB_ARRAY_TYPE) === ctx.FLOAT;
         const size =
-          ctx.getVertexAttrib(slot, ctx.VERTEX_ATTRIB_ARRAY_SIZE) *
-          (ctx.getVertexAttrib(slot, ctx.VERTEX_ATTRIB_ARRAY_TYPE) === ctx.FLOAT ? 4 : 1);
+          ctx.getVertexAttrib(slot, ctx.VERTEX_ATTRIB_ARRAY_SIZE) * (isFloat ? 4 : 1);
         const stride = ctx.getVertexAttrib(slot, ctx.VERTEX_ATTRIB_ARRAY_STRIDE) || size;
         const buffer = ctx.getVertexAttrib(slot, ctx.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING);
         const before = ctx.getParameter(ctx.COPY_READ_BUFFER_BINDING);
@@ -103,7 +99,7 @@ function takeControl() {
         const available = ctx.getBufferParameter(ctx.COPY_READ_BUFFER, ctx.BUFFER_SIZE);
         const from = isPerInstance ? 0 : first * stride;
         const length = Math.min((isPerInstance ? instanceCount : count) * stride, available - from);
-        const data = new Uint8Array(length);
+        const data = isFloat ? new Float32Array(length / 4) : new Uint8Array(length);
         ctx.getBufferSubData(ctx.COPY_READ_BUFFER, from, data);
         ctx.bindBuffer(ctx.COPY_READ_BUFFER, before);
         const key = slots > 1 ? `${name}${slot - start}` : name;

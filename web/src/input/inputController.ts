@@ -16,12 +16,9 @@ import {
 import type { SimBridge } from '../bridge/simBridge';
 import type { StrategicIsoCamera } from '../renderer/camera';
 import type { FormationPreviewState } from '../renderer/sceneRenderer';
-import type {
-  ArtilleryTargetState,
-  BuildGhostState,
-  PingKind,
-  RallyLineState,
-} from '../renderer/vfxLayer';
+import type { ArtilleryTargetState } from '../renderer/vfx/artilleryReticle';
+import type { BuildGhostState, RallyLineState } from '../renderer/vfx/placementOverlays';
+import type { PingKind } from '../renderer/vfx/teamMarks';
 import { findActionForKey, type Action, type ActionContext } from './hotkeys';
 
 export type ToastLevel = 'info' | 'warn' | 'error';
@@ -30,8 +27,8 @@ export interface InputCallbacks {
   onTeamPing?: (x: number, z: number, kind: PingKind) => void;
   onTeamDrawStroke?: (coords: number[]) => void;
   onOrderRipple?: (x: number, z: number, attack: boolean) => void;
-  onArtilleryCalled?: (x: number, z: number, isVisible: boolean) => void;
-  onSmokeCalled?: (x: number, z: number, isVisible: boolean) => void;
+  onArtilleryCalled?: (x: number, z: number) => void;
+  onSmokeCalled?: (x: number, z: number) => void;
   onToast?: (message: string, level?: ToastLevel) => void;
   onTogglePause?: () => void;
   onToggleHelp?: () => void;
@@ -548,7 +545,6 @@ export class InputController {
         }
         const tx = this.artilleryTarget.x;
         const tz = this.artilleryTarget.z;
-        const isVisible = this.artilleryTarget.fowState === FowState.Visible;
         if (this.artilleryTarget.mode === 'smoke') {
           const cd = this.sim.getSmokeCooldownSec();
           if (cd > 0) {
@@ -564,7 +560,7 @@ export class InputController {
           }
           const ok = this.sim.commands.callSmoke(tx, tz);
           if (ok) {
-            this.callbacks.onSmokeCalled?.(tx, tz, isVisible);
+            this.callbacks.onSmokeCalled?.(tx, tz);
           }
         } else {
           const cd = this.sim.getArtilleryCooldownSec();
@@ -581,7 +577,7 @@ export class InputController {
           }
           const ok = this.sim.commands.callArtillery(tx, tz);
           if (ok) {
-            this.callbacks.onArtilleryCalled?.(tx, tz, isVisible);
+            this.callbacks.onArtilleryCalled?.(tx, tz);
           }
         }
         this.cancelToolModes();

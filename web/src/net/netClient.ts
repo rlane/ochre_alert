@@ -35,7 +35,7 @@ import {
 import type { CommandSink, GameCommand } from '../bridge/gameCommand';
 import type { ProductionQueueItem } from '../bridge/production';
 import type { PlayerHudTelemetry } from '../bridge/simBridge';
-import type { PingKind } from '../renderer/vfxLayer';
+import type { PingKind } from '../renderer/vfx/teamMarks';
 import { toWireCommands } from './commandWire';
 import {
   BinaryReader,

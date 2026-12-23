@@ -3,7 +3,6 @@ import type { SfxEngine } from '../audio/sfxEngine';
 import {
   AREA_SCRAP_RADIUS,
   ARTILLERY_IMPACT_DELAY_SEC,
-  ARTILLERY_VISIBLE_RADIUS,
   BUILDING_FOOTPRINTS,
   BUILDING_GARRISON_CAPACITY,
   BUILDING_STRIDE_WORDS,
@@ -56,16 +55,12 @@ import {
 import { createProceduralTextureSuite, type ProceduralTextureSuite } from './proceduralTextures';
 import { sampleVisualSurfaceInfo } from './roadBridgeMesh';
 import { buildTerrainVisuals, type TerrainVisuals } from './terrainMesh';
-import {
-  BADGE_HOLD_FIRE,
-  BADGE_LOF_BLOCKED,
-  BADGE_SUPPRESSED,
-  VfxLayer,
-  type ArtilleryTargetState,
-  type BuildGhostState,
-  type CraterPlacement,
-  type RallyLineState,
-} from './vfxLayer';
+import type { ArtilleryTargetState } from './vfx/artilleryReticle';
+import { BADGE_HOLD_FIRE, BADGE_LOF_BLOCKED, BADGE_SUPPRESSED } from './vfx/badgeAtlas';
+import type { CraterPlacement } from './vfx/decals';
+import type { BuildGhostState, RallyLineState } from './vfx/placementOverlays';
+import { BarStyle } from './vfx/statusBars';
+import { VfxLayer } from './vfxLayer';
 
 export interface FormationPreviewState {
   active: boolean;
@@ -965,8 +960,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     this.fowOverlay.enabled = fowEnabled;
     this.scene.add(this.fowOverlay.mesh);
     this.attachGpuPassHooks();
-    this.vfx.clearPersistentDecals();
-    this.vfx.clearTransientVfx();
+    this.vfx.clearAll();
     this.fowGhosts.clear();
     this.trackedBuildings.clear();
     this.oilDerrickOwners.clear();
@@ -1286,7 +1280,6 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     this.ownRingMat.opacity = 0.48 * world3dOpacity;
     this.autoRingMat.opacity = 0.56 * world3dOpacity;
     this.rangeRingMat.opacity = 0.3 * world3dOpacity;
-    this.vfx.setBarsOpacity(world3dOpacity);
 
     this.units3DGroup.visible = render3D;
     this.ghostUnits3DGroup.visible = render3D;
@@ -1359,7 +1352,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     const cullHalfR = frustumH * this.isoCamera.getGroundAspect() + 18;
     const cullHalfF = frustumH / this.isoCamera.getIsoPitchSin() + 20;
 
-    this.vfx.beginBars();
+    this.vfx.bars.begin();
 
     // --- 1. Units ---
     for (let i = 0; i < unitCount; i++) {
@@ -1425,7 +1418,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
           if (!isPaused && (flags & UnitFlags.Working) !== 0 && frustumH < 56 && ((this.frameCounter + i) & 3) === 0) {
             const wx = x + Math.cos(hullHeading) * 0.65;
             const wz = z + Math.sin(hullHeading) * 0.65;
-            this.vfx.spawnWeldSpark(wx, y + 0.56, wz);
+            this.vfx.sparks.spawn(wx, y + 0.56, wz);
             this.sfx?.playWorld('weld', wx, wz, 0.75);
           }
           nEng++;
@@ -1434,7 +1427,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
             this.colorScratch.multiplyScalar(0.76);
             // Subtle crisp overhead friendly-team pip above dense pine canopies so stealth ambushers stay legible
             if (team === localTeam && frustumH < 44) {
-              this.vfx.pushBar(x, y + 3.1, z, 1.0, 0.62, 0.36, 2, getTeamPrimaryHex(team));
+              this.vfx.bars.addBar(x, y + 3.1, z, 1.0, 0.62, 0.36, 2, getTeamPrimaryHex(team));
             }
           }
           // Smooth Infantry Fortify / Unfortify animation using ABI meta byte [24..31] (fortify_progress 0..255)
@@ -1449,7 +1442,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
             const digBob = Math.sin(this.elapsedSec * 14.0 + i) * 0.06;
             infY = y - 0.12 * effectiveProg + digBob;
             if (!isPaused && frustumH < 52 && ((this.frameCounter + i) & 7) === 0) {
-              this.vfx.spawnSmokePuff(x, y + 0.18, z, 0.14, 0.42, 0.44, 0.56);
+              this.vfx.smoke.spawn(x, y + 0.18, z, { from: 0.14, to: 0.42, seconds: 0.44, shade: 0.56 });
             }
           } else if (isFortified) {
             infY = y - 0.1;
@@ -1498,7 +1491,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
             const cix = Math.max(0, Math.min(cw - 1, x | 0));
             const ciz = Math.max(0, Math.min(ch - 1, z | 0));
             if ((this.sim.views.terrainTypes[ciz * cw + cix] as TerrainKind) === TerrainKind.Open) {
-              this.vfx.spawnTreadTrack(x, y, z, rotY);
+              this.vfx.decals.addTreadTrack(x, y, z, rotY);
             }
           }
           nTank++;
@@ -1543,9 +1536,9 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
           // Rocket ammo bar placed cleanly BELOW the helicopter (unambiguous vs HP bar above; no yellow pod attachments)
           if (frustumH < 80) {
             if (rockets > 0) {
-              this.vfx.pushBar(x, y - 0.95, z, rockets / HELI_MAX_ROCKETS, 2.2, 0.32, HELI_MAX_ROCKETS, 0xffd43b);
+              this.vfx.bars.addBar(x, y - 0.95, z, rockets / HELI_MAX_ROCKETS, 2.2, 0.32, HELI_MAX_ROCKETS, 0xffd43b);
             } else {
-              this.vfx.pushBar(x, y - 0.95, z, 1.0, 2.2, 0.36, -1, 0xffd43b);
+              this.vfx.bars.addBar(x, y - 0.95, z, 1.0, 2.2, 0.36, BarStyle.EmptyAmmo, 0xffd43b);
             }
           }
           nHeli++;
@@ -1618,14 +1611,14 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
         // Show crisp world-space HP bar when selected (always!) or damaged without cluttering mid-zoom
         // In multi-player teams, your own units' HP bars get a subtle gold rim (`mode = 0.25`)
         if (showHpBar) {
-          this.vfx.pushBar(x, barY, z, hpRatio, barW, barH, isOwnUnitInMultiTeam ? 0.25 : 0);
+          this.vfx.bars.addBar(x, barY, z, hpRatio, barW, barH, isOwnUnitInMultiTeam ? BarStyle.OwnHealth : BarStyle.Health);
           if (isSelected && this.getControlGroupForEntity) {
             const entityId = u32[base + UnitWord.EntityId];
             const groupNum = this.getControlGroupForEntity(entityId);
             if (groupNum >= 1 && groupNum <= 9) {
               const badgeSize =
                 kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 0.72 : 0.62;
-              this.vfx.pushGroupBadge(
+              this.vfx.bars.addBadge(
                 x,
                 barY,
                 z,
@@ -1646,7 +1639,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
           frustumH < 80;
         if (showHoldFire) {
           const hfSize = 0.56;
-          this.vfx.pushStatusBadge(
+          this.vfx.bars.addBadge(
             x,
             barY,
             z,
@@ -1667,7 +1660,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
             : showHpBar
               ? barW * 0.5 + supSize * 0.6
               : 0;
-          this.vfx.pushStatusBadge(
+          this.vfx.bars.addBadge(
             x,
             barY,
             z,
@@ -1681,7 +1674,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
         // Crisp amber LOF-Blocked friendly-fire safety indicator above friendly units
         if (team === localTeam && (flags & UnitFlags.LofBlocked) !== 0 && frustumH < 80) {
           const lofSize = kind === UnitKind.Tank || kind === UnitKind.Helicopter ? 0.72 : 0.62;
-          this.vfx.pushStatusBadge(
+          this.vfx.bars.addBadge(
             x,
             barY,
             z,
@@ -1981,15 +1974,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
                   ((this.frameCounter + i * 3) % 18) === 0
                 ) {
                   const flip = team === 1 ? -1 : 1;
-                  this.vfx.spawnSmokePuff(
-                    x - 1.55 * flip,
-                    y + 4.8,
-                    z - 1.35 * flip,
-                    0.22,
-                    0.86,
-                    1.25,
-                    0.24
-                  );
+                  this.vfx.smoke.spawn(x - 1.55 * flip, y + 4.8, z - 1.35 * flip, { from: 0.22, to: 0.86, seconds: 1.25, shade: 0.24 });
                 }
                 nFactory++;
               }
@@ -2086,7 +2071,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
             // Indestructible strategic structure: never render HP bar or damage fire; show capture bar only
             if ((bFlags & BuildingFlags.Capturing) !== 0 && inLiveVision) {
               const capHex = garrison !== 255 ? getTeamPrimaryHex(garrison) : 0x52c4ff;
-              this.vfx.pushBar(x, y + 5.25, z, buildProg, 3.8, 0.44, 1.5, capHex);
+              this.vfx.bars.addBar(x, y + 5.25, z, buildProg, 3.8, 0.44, BarStyle.Colored, capHex);
             }
           } else {
             if (hpRatio >= 0.52 && trackedInfo && trackedInfo.burningSeeded) {
@@ -2106,8 +2091,8 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
               if (needsInitialSeed && trackedInfo) {
                 trackedInfo.burningSeeded = true;
                 // Seed an immediate rising dark smoke column + roof flame on the first damaged frame
-                this.vfx.spawnSmokePuff(x - 0.35, topY + 0.55, z + 0.2, 0.45, 1.35, 1.45, 0.08);
-                this.vfx.spawnSmokePuff(x + 0.25, topY + 1.25, z - 0.25, 0.62, 1.48, 1.35, 0.11);
+                this.vfx.smoke.spawn(x - 0.35, topY + 0.55, z + 0.2, { from: 0.45, to: 1.35, seconds: 1.45, shade: 0.08 });
+                this.vfx.smoke.spawn(x + 0.25, topY + 1.25, z - 0.25, { from: 0.62, to: 1.48, seconds: 1.35, shade: 0.11 });
                 this.vfx.spawnDamageFire(x, topY, z, intense);
               } else if ((this.frameCounter + i * 3) % burnCadence === 0) {
                 const slot = (this.frameCounter + i) % 3;
@@ -2121,12 +2106,12 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
             const showHpBar = isSelected || hpRatio < 0.98;
             if (showHpBar) {
               const barY = y + 3.8;
-              this.vfx.pushBar(x, barY, z, hpRatio, barW, barH, 0);
+              this.vfx.bars.addBar(x, barY, z, hpRatio, barW, barH, BarStyle.Health);
               if (isSelected && this.getControlGroupForEntity) {
                 const groupNum = this.getControlGroupForEntity(entityId);
                 if (groupNum >= 1 && groupNum <= 9) {
                   const badgeSize = 0.92;
-                  this.vfx.pushGroupBadge(
+                  this.vfx.bars.addBadge(
                     x,
                     barY,
                     z,
@@ -2139,7 +2124,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
               }
             }
             if (bFlags & BuildingFlags.UnderConstruction) {
-              this.vfx.pushBar(x, y + 4.35, z, buildProg, barW, 0.32, 1);
+              this.vfx.bars.addBar(x, y + 4.35, z, buildProg, barW, 0.32, BarStyle.Construction);
             } else if (
               inLiveVision &&
               (kind === BuildingKind.Barracks ||
@@ -2150,7 +2135,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
               if ((bFlags & BuildingFlags.Producing) !== 0) {
                 // Active unit production progress bar (meta bits 24..31 = 0..255 progress ratio)
                 const prodProg = Math.max(0.02, Math.min(1.0, garrison / 255));
-                this.vfx.pushBar(x, nextBarY, z, prodProg, barW, 0.32, 1.5, 0x38bdf8);
+                this.vfx.bars.addBar(x, nextBarY, z, prodProg, barW, 0.32, BarStyle.Colored, 0x38bdf8);
                 nextBarY += 0.46;
               }
               if (
@@ -2159,7 +2144,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
               ) {
                 // Active docked Tank/Heli repair/service progress bar (emerald green, neatly stacked)
                 const repProg = Math.max(0.02, Math.min(1.0, buildProg));
-                this.vfx.pushBar(x, nextBarY, z, repProg, barW, 0.32, 1.5, 0x34d399);
+                this.vfx.bars.addBar(x, nextBarY, z, repProg, barW, 0.32, BarStyle.Colored, 0x34d399);
               }
             }
             if (garrison > 0 && (kind === BuildingKind.CivilianSmall || kind === BuildingKind.CivilianLarge)) {
@@ -2170,7 +2155,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
               if (!inLiveVision) {
                 this.colorScratch.multiplyScalar(0.62);
               }
-              this.vfx.pushBar(
+              this.vfx.bars.addBar(
                 x,
                 flagY + 3.2,
                 z,
@@ -2261,10 +2246,10 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
         this.trackedBuildings.delete(bId);
         if (
           this.isCellExplored(info.x, info.z) &&
-          !this.vfx.hasRubbleNear(info.x, info.z, 1.8)
+          !this.vfx.decals.hasRubbleNear(info.x, info.z, 1.8)
         ) {
           const rScale = Math.max(0.92, Math.min(1.5, info.fpX / 3.4));
-          this.vfx.spawnRubblePile(info.x, info.y, info.z, rScale);
+          this.vfx.decals.addRubble(info.x, info.y, info.z, rScale);
           // A building that vanished out of sight fell some time ago: leave rubble, no blast.
           if (this.suppressVfxFrames === 0 && info.inLiveVision) {
             this.vfx.spawnExplosion(
@@ -2273,7 +2258,6 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
               info.z,
               4.2,
               0xff4d4d,
-              true,
               this.sampleCraterPlacement(info.x, info.z, 4.2)
             );
             this.sfx?.playWorld('collapse', info.x, info.z, 1.15);
@@ -2324,7 +2308,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
 
     // --- 4. Strategic Map Crosshairs Icons for Active Artillery & Smoke Barrages ---
     if (showIcons) {
-      const flares = this.vfx.artilleryFlares;
+      const flares = this.vfx.flares.all;
       for (let i = 0; i < flares.length; i++) {
         const fl = flares[i];
         if (!fl.active) continue;
@@ -2414,7 +2398,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       flush(this.scrapMesh, nScrap3D, false);
     }
 
-    this.vfx.flushBars(this.isoCamera.camera);
+    this.vfx.bars.flush(this.isoCamera.camera, world3dOpacity);
 
     // Update GPU tactical icon billboards
     this.iconMesh.visible = showIcons && nIcons > 0;
@@ -2572,7 +2556,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     const smokeShellScale = Math.max(1.15, Math.min(2.2, frustumH * 0.044));
     const rocketScale = Math.max(0.88, Math.min(1.55, frustumH * 0.032));
 
-    this.vfx.beginDirectBolts();
+    this.vfx.tracers.begin();
 
     let nShells = 0;
     let nArtyShells = 0;
@@ -2614,12 +2598,12 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
         (kind === ProjectileKind.Bazooka || kind === ProjectileKind.HeliRocket) &&
         ((this.frameCounter + i) & 1) === 0
       ) {
-        this.vfx.spawnSmokePuff(rx, ry, rz, 0.16, 0.56, 0.42, 0.66);
+        this.vfx.smoke.spawn(rx, ry, rz, { from: 0.16, to: 0.56, seconds: 0.42, shade: 0.66 });
       } else if (allowVfx && kind === ProjectileKind.ArtilleryShell) {
-        this.vfx.spawnSmokePuff(rx, ry, rz, 0.34, 1.25, 0.72, 0.32);
-        this.vfx.spawnMuzzleFlash(rx, ry, rz, 0.85, 0xff7b1a, 0.14);
+        this.vfx.smoke.spawn(rx, ry, rz, { from: 0.34, to: 1.25, seconds: 0.72, shade: 0.32 });
+        this.vfx.flashes.spawn(rx, ry, rz, 0.85, 0xff7b1a, 0.14);
       } else if (allowVfx && kind === ProjectileKind.SmokeShell) {
-        this.vfx.spawnSmokePuff(rx, ry, rz, 0.24, 0.96, 0.8, 0.86, 0xd8e4ef, 0.45, 0.94, 0.28);
+        this.vfx.smoke.spawn(rx, ry, rz, { from: 0.24, to: 0.96, seconds: 0.8, shade: 0.86, color: 0xd8e4ef, rise: 0.45, drag: 0.94, spread: 0.28 });
       }
 
       // 3D Heavy Tank Shells, Incoming Artillery Shells, Rocket Darts, and Small Fast 3D Bullet Bolts
@@ -2676,7 +2660,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
         kind === ProjectileKind.HeliGunTracer
       ) {
         // Render sim-buffer bullet tracers (demo) as compact fast 3D bolts, never line segments!
-        this.vfx.pushDirectBulletBolt(
+        this.vfx.tracers.addSimulated(
           rx,
           ry,
           rz,
@@ -2743,7 +2727,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
             const ex = fxF32[fb + FxEventWord.EndX];
             const ey = fxF32[fb + FxEventWord.EndY];
             const ez = fxF32[fb + FxEventWord.EndZ];
-            this.vfx.spawnFlyingTracer(
+            this.vfx.tracers.spawn(
               ox,
               oy,
               oz,
@@ -2753,16 +2737,16 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
               projKind === ProjectileKind.HeliGunTracer,
               team
             );
-            this.vfx.spawnMuzzleFlash(ox, oy, oz, 0.38, 0xfff3bf);
+            this.vfx.flashes.spawn(ox, oy, oz, 0.38, 0xfff3bf);
             this.sfx?.playWorld('rifle', ox, oz, 0.85);
           } else if (fxKind === FxEventKind.OrdnanceLaunch) {
             if (projKind === ProjectileKind.TankShell) {
-              this.vfx.spawnMuzzleFlash(ox, oy, oz, 0.96, 0xffd43b);
-              this.vfx.spawnSmokePuff(ox, oy, oz, 0.26, 0.78, 0.48, 0.58);
+              this.vfx.flashes.spawn(ox, oy, oz, 0.96, 0xffd43b);
+              this.vfx.smoke.spawn(ox, oy, oz, { from: 0.26, to: 0.78, seconds: 0.48, shade: 0.58 });
               this.sfx?.playWorld('tankCannon', ox, oz, 1.0);
             } else {
-              this.vfx.spawnMuzzleFlash(ox, oy, oz, 0.62, 0xff922b);
-              this.vfx.spawnSmokePuff(ox, oy, oz, 0.22, 0.68, 0.5, 0.65);
+              this.vfx.flashes.spawn(ox, oy, oz, 0.62, 0xff922b);
+              this.vfx.smoke.spawn(ox, oy, oz, { from: 0.22, to: 0.68, seconds: 0.5, shade: 0.65 });
               this.sfx?.playWorld('rocket', ox, oz, 0.95);
             }
           } else if (fxKind === FxEventKind.ImpactExplosion) {
@@ -2770,12 +2754,10 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
           } else if (fxKind === FxEventKind.ArtilleryFlare) {
             const strikeKind = (meta >>> 8) & 0xff;
             const isSmoke = strikeKind === 1;
-            const scatterRadius = fxF32[fb + FxEventWord.EndX] || ARTILLERY_VISIBLE_RADIUS;
             const defaultDur = isSmoke ? SMOKE_IMPACT_DELAY_SEC : ARTILLERY_IMPACT_DELAY_SEC;
             const durationSec =
               fxF32[fb + FxEventWord.EndY] || fxF32[fb + FxEventWord.ScaleOrAge] || defaultDur;
-            const isVisible = fxF32[fb + FxEventWord.EndZ] >= 0.5;
-            this.playArtilleryFlareFx(ox, oy, oz, scatterRadius, durationSec, isVisible, isSmoke);
+            this.playArtilleryFlareFx(ox, oy, oz, durationSec, isSmoke);
             this.onTacticalAlert?.(ox, oz, FxEventKind.ArtilleryFlare);
           } else if (fxKind === FxEventKind.BuildingCollapse) {
             this.playBuildingCollapseFx(
@@ -2797,7 +2779,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
                 fxF32[fb + FxEventWord.EndX] || fxF32[fb + FxEventWord.ScaleOrAge]
               );
               if (amount > 0) {
-                this.vfx.spawnCreditPopup(ox, oy, oz, amount);
+                this.vfx.credits.spawn(ox, oy, oz, amount);
               }
             }
           } else if (fxKind === FxEventKind.TacticalAlert) {
@@ -2813,7 +2795,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
             const pingCode = (meta >>> 8) & 0xff;
             const playerId = (meta >>> 24) & 0xff;
             if (playerId !== this.sim.localPlayerId) {
-              this.vfx.addPing(ox, oz, pingCodeToKind(pingCode));
+              this.vfx.marks.addPing(ox, oz, pingCodeToKind(pingCode));
               this.sfx?.playUi('ping');
               this.onTacticalAlert?.(ox, oz, FxEventKind.MapPing);
             }
@@ -2850,7 +2832,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       this.sfx?.playWorld('smokePop', x, z, 1.0);
     } else {
       const crater = this.sampleCraterPlacement(x, z, radius);
-      this.vfx.spawnExplosion(x, y, z, radius, 0xff922b, true, crater);
+      this.vfx.spawnExplosion(x, y, z, radius, 0xff922b, crater);
       this.sfx?.playWorld('explosion', x, z, radius / 3.2);
     }
   }
@@ -2865,22 +2847,22 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     const radius = Math.max(3.6, eventRadius || 4.8);
     const rubbleScale = Math.max(0.85, Math.min(1.55, (footprintX || 3.6) / 3.4));
     const crater = this.sampleCraterPlacement(x, z, radius);
-    this.vfx.spawnExplosion(x, y, z, radius, 0xff4d4d, true, crater);
-    this.vfx.spawnRubblePile(x, this.sim.sampleHeight(x, z), z, rubbleScale);
+    this.vfx.spawnExplosion(x, y, z, radius, 0xff4d4d, crater);
+    this.vfx.decals.addRubble(x, this.sim.sampleHeight(x, z), z, rubbleScale);
     this.sfx?.playWorld('collapse', x, z, 1.25);
   }
 
   public playUnitDeathFx(x: number, y: number, z: number, kind: UnitKind): void {
     this.fowGhosts.notifyUnitDeath(x, z, 1.5);
     if (kind === UnitKind.Helicopter) {
-      this.vfx.spawnExplosion(x, y, z, 3.6, 0xff6b35, false);
+      this.vfx.spawnExplosion(x, y, z, 3.6, 0xff6b35, null);
       this.sfx?.playWorld('explosion', x, z, 1.15);
     } else if (kind === UnitKind.Tank) {
       const crater = this.sampleCraterPlacement(x, z, 3.2);
-      this.vfx.spawnExplosion(x, y, z, 3.2, 0xff922b, true, crater);
+      this.vfx.spawnExplosion(x, y, z, 3.2, 0xff922b, crater);
       this.sfx?.playWorld('explosion', x, z, 1.05);
     } else {
-      this.vfx.spawnSmokePuff(x, y + 0.3, z, 0.22, 0.62, 0.55, 0.35);
+      this.vfx.smoke.spawn(x, y + 0.3, z, { from: 0.22, to: 0.62, seconds: 0.55, shade: 0.35 });
     }
   }
 
@@ -2888,12 +2870,10 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     x: number,
     y: number,
     z: number,
-    scatterRadius: number,
     durationSec: number,
-    isVisible: boolean,
     isSmoke: boolean
   ): void {
-    this.vfx.spawnArtilleryFlare(x, y, z, scatterRadius, durationSec, isVisible, isSmoke);
+    this.vfx.flares.spawn(x, y, z, durationSec, isSmoke);
     this.sfx?.playWorld(isSmoke ? 'smokeFlare' : 'artilleryFlare', x, z, 1.15);
   }
 
@@ -3161,7 +3141,7 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
     this.updateFormationPreview(formationPreview);
     this.updateBuildKeepoutOutlines(buildGhost);
 
-    this.vfx.syncSmokeClouds(
+    this.vfx.smokeClouds.update(
       this.sim.smokeClouds,
       this.sim.getSmokeCloudCount(),
       animDt,
@@ -3170,23 +3150,19 @@ diffuseColor.a *= clamp( vGhostAlpha * uGhostWorldOpacity, 0.0, 1.0 );`
       (x, z) => this.isCellExplored(x, z)
     );
 
-    this.vfx.update(
-      animDt,
-      this.isoCamera.frustumHalfH,
-      (x, z) => this.sim.sampleHeight(x, z),
+    this.vfx.update({
+      dt: animDt,
+      frustumHalfH: this.isoCamera.frustumHalfH,
+      iconBlend,
+      sampleHeight: (x, z) => this.sim.sampleHeight(x, z),
       buildGhost,
       rallyLine,
       artilleryTarget,
-      iconBlend,
-      (tx, tz, isSmoke) => {
-        this.sfx?.playWorld(
-          isSmoke ? 'smokeThump' : 'artilleryThump',
-          tx,
-          tz,
-          isSmoke ? 1.25 : 1.45
-        );
-      }
-    );
+      onDistantThump: (x, z, isSmoke) => {
+        const sound = isSmoke ? 'smokeThump' : 'artilleryThump';
+        this.sfx?.playWorld(sound, x, z, isSmoke ? 1.25 : 1.45);
+      },
+    });
 
     if (this.suppressVfxFrames > 0) {
       this.suppressVfxFrames--;

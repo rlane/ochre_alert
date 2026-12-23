@@ -9,7 +9,7 @@ import {
   UNIT_MAX_HP,
   UnitKind,
 } from '../bridge/abi';
-import type { PingKind } from '../renderer/vfxLayer';
+import type { PingKind } from '../renderer/vfx/teamMarks';
 
 export const DEFAULT_TICK_HZ = 20;
 export const MAX_PLAYERS = 32;

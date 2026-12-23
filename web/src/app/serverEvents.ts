@@ -73,7 +73,7 @@ function effectEvents(game: Game): NetClientCallbacks {
   return {
     onShotFx: (fx) => {
       if (document.hidden) return;
-      vfx.spawnFlyingTracer(
+      vfx.tracers.spawn(
         fx.x0,
         fx.y0,
         fx.z0,
@@ -83,7 +83,7 @@ function effectEvents(game: Game): NetClientCallbacks {
         fx.kind === ProjectileKind.HeliGunTracer,
         fx.teamId
       );
-      vfx.spawnMuzzleFlash(fx.x0, fx.y0, fx.z0, 0.38, 0xfff3bf);
+      vfx.flashes.spawn(fx.x0, fx.y0, fx.z0, 0.38, 0xfff3bf);
       sfx.playWorld('rifle', fx.x0, fx.z0, 0.85);
     },
     onImpact: (imp) => {
@@ -106,9 +106,7 @@ function effectEvents(game: Game): NetClientCallbacks {
         flare.x,
         flare.y,
         flare.z,
-        flare.scatterRadius,
         isSmoke ? SMOKE_IMPACT_DELAY_SEC : ARTILLERY_IMPACT_DELAY_SEC,
-        flare.isVisible,
         isSmoke
       );
       game.input.recordTacticalAlert(flare.x, flare.z);
@@ -117,7 +115,7 @@ function effectEvents(game: Game): NetClientCallbacks {
       if (document.hidden || popup.amount <= 0) return;
       const isForTeam = popup.playerId === 255 && popup.teamId === sim.localTeamId;
       if (popup.playerId === sim.localPlayerId || isForTeam) {
-        vfx.spawnCreditPopup(popup.x, popup.y, popup.z, popup.amount);
+        vfx.credits.spawn(popup.x, popup.y, popup.z, popup.amount);
       }
     },
     onTacticalAlert: (alert) => {
@@ -129,10 +127,10 @@ function effectEvents(game: Game): NetClientCallbacks {
       }
     },
     onTeamPing: (ping) => {
-      vfx.addPing(ping.x, ping.z, ping.kind);
+      vfx.marks.addPing(ping.x, ping.z, ping.kind);
       game.input.recordTacticalAlert(ping.x, ping.z);
       if (ping.playerId !== sim.localPlayerId) sfx.playUi('ping');
     },
-    onTeamDraw: (draw) => vfx.addDrawStroke(draw.coords, getTeamPrimaryHex(draw.teamId)),
+    onTeamDraw: (draw) => vfx.marks.addDrawing(draw.coords, getTeamPrimaryHex(draw.teamId)),
   };
 }

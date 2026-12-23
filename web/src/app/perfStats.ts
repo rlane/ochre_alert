@@ -106,8 +106,8 @@ export class PerfStats {
           : null,
       unitCount: sim.getUnitCount(),
       buildingCount: sim.getBuildingCount(),
-      craterCount: vfx.getCraterCount(),
-      rubbleCount: vfx.getRubbleCount(),
+      craterCount: vfx.decals.craterCount,
+      rubbleCount: vfx.decals.rubbleCount,
       zoomMode: isoCamera.getZoomMode(),
       frustumHalfH: Number(isoCamera.frustumHalfH.toFixed(2)),
     };

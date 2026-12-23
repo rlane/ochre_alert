@@ -23,7 +23,7 @@ import {
 import type { InputController, ToastLevel } from '../input/inputController';
 import type { ConnectionPhase } from '../net/netClient';
 import type { ReplayPlayer } from '../net/replayPlayer';
-import type { PingKind } from '../renderer/vfxLayer';
+import type { PingKind } from '../renderer/vfx/teamMarks';
 import { spectatorViewOptions } from './matchInfo';
 
 export interface HudCallbacks {

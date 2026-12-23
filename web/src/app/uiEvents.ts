@@ -1,10 +1,6 @@
 import {
   ARTILLERY_IMPACT_DELAY_SEC,
-  ARTILLERY_SHROUD_RADIUS,
-  ARTILLERY_VISIBLE_RADIUS,
   SMOKE_IMPACT_DELAY_SEC,
-  SMOKE_SHROUD_RADIUS,
-  SMOKE_VISIBLE_RADIUS,
 } from '../bridge/abi';
 import type { InputCallbacks } from '../input/inputController';
 import { pingKindToCode } from '../net/netProtocol';
@@ -20,7 +16,7 @@ export function inputHandlers(game: Game): InputCallbacks {
   const { vfx } = game.sceneRenderer;
   return {
     onTeamPing: (x, z, kind) => {
-      vfx.addPing(x, z, kind);
+      vfx.marks.addPing(x, z, kind);
       game.input.recordTacticalAlert(x, z);
       if (netClient.phase === 'IN_MATCH') {
         netClient.sendTeamPing(x, z, kind);
@@ -30,24 +26,20 @@ export function inputHandlers(game: Game): InputCallbacks {
       sfx.playUi('ping');
     },
     onTeamDrawStroke: (coords) => {
-      vfx.addDrawStroke(coords, getTeamPrimaryHex(sim.localTeamId));
+      vfx.marks.addDrawing(coords, getTeamPrimaryHex(sim.localTeamId));
       netClient.sendTeamDrawStroke(coords);
     },
     onOrderRipple: (x, z, attack) => {
-      vfx.spawnOrderRipple(x, z, attack);
+      vfx.ripples.spawn(x, z, attack);
       sfx.playUi('orderConfirm');
     },
-    onArtilleryCalled: (x, z, isVisible) => {
-      const radius = isVisible ? ARTILLERY_VISIBLE_RADIUS : ARTILLERY_SHROUD_RADIUS;
-      const y = sim.sampleHeight(x, z);
-      vfx.spawnArtilleryFlare(x, y, z, radius, ARTILLERY_IMPACT_DELAY_SEC, isVisible, false);
+    onArtilleryCalled: (x, z) => {
+      vfx.flares.spawn(x, sim.sampleHeight(x, z), z, ARTILLERY_IMPACT_DELAY_SEC, false);
       sfx.playWorld('artilleryFlare', x, z, 1.15);
       game.input.recordTacticalAlert(x, z);
     },
-    onSmokeCalled: (x, z, isVisible) => {
-      const radius = isVisible ? SMOKE_VISIBLE_RADIUS : SMOKE_SHROUD_RADIUS;
-      const y = sim.sampleHeight(x, z);
-      vfx.spawnArtilleryFlare(x, y, z, radius, SMOKE_IMPACT_DELAY_SEC, isVisible, true);
+    onSmokeCalled: (x, z) => {
+      vfx.flares.spawn(x, sim.sampleHeight(x, z), z, SMOKE_IMPACT_DELAY_SEC, true);
       sfx.playWorld('smokeFlare', x, z, 1.1);
       game.input.recordTacticalAlert(x, z);
     },
