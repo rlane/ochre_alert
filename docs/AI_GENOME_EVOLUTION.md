@@ -1,6 +1,6 @@
 # Genome Evolution for Competitor Bots
 
-Status: proposed design, not implemented. Written against `5ef671e` (end of Round 10).
+Status: implemented, with `sonnet_high` as the pilot. The other bots have no genes yet. Designed against `5ef671e` (end of Round 10).
 
 ## Summary
 
@@ -42,10 +42,11 @@ Two token costs remain. Each bot needs a one-time port of its constants to genes
 New file `crates/rts-ai/src/gene.rs`. It is separate from the existing `BotGenome`, which is a fixed struct for the retired `current` bot.
 
 ```rust
-pub struct Gene { pub name: &'static str, pub min: f32, pub max: f32, pub default: f32 }
+pub struct Gene { pub name: &'static str, pub min: f32, pub max: f32, pub default: f32, pub integer: bool }
 
 pub trait EvolvableBot: CompetitorBot + Sized + 'static {
-    fn genes() -> &'static [Gene];
+    fn genes() -> &'static [Gene];          // default: none
+    fn genome_json() -> &'static str;       // include_str!("genome.json")
     /// `genome[i]` is in `[0, 1]` and belongs to `genes()[i]`.
     fn from_genome(player_id: u8, team_id: u8, difficulty: BotDifficulty, genome: &[f32]) -> Self;
 }
@@ -62,7 +63,7 @@ A bot declares its genes once. The `genes!` macro generates the `Params` struct,
 
 ```rust
 // competitors/sonnet_high/genes.rs
-crate::genes! {
+crate::gene::genes! {
     pub struct Params {
         /// Tanks required before a strike.
         strike_min_tanks: usize = 6, 3..=9;
@@ -82,8 +83,6 @@ Decoding rules:
 - Out-of-range values are clamped. `NaN` gives the default.
 - The encoded default decodes to exactly the default. Matches are deterministic, so porting literals to genes can be checked: `eval` must give the same score and tick count in every game before and after.
 - A genome of the wrong length is a bug and panics.
-
-I compiled a prototype of this macro and these rules and checked them, apart from the wrong-length panic.
 
 ### Choosing genes
 
@@ -139,7 +138,7 @@ Ranking uses `(sum + 10 * generation_mean) / (games + 10)`. This pulls barely te
 
 ### Acceptance gate
 
-The best genome and the current one each play 160 games on held-out seeds: 5 opponents × 2 modes × 8 seeds × 2 sides. The new genome is accepted if it leads by at least 0.5 standard errors, about 2.5 points. Otherwise the current genome stays.
+The best genome and the current one each play 160 games on held-out seeds: 5 opponents × 2 modes × 8 seeds × 2 sides. The new genome is accepted if it leads by at least 0.5 standard errors, about 2.5 points. The standard error comes from the game-by-game differences. Otherwise the current genome stays.
 
 This is deliberately lenient. Accepting an equal genome costs nothing, and a stricter gate rejects many real gains. A genome that is really 5 points worse passes about 7% of the time.
 
@@ -179,6 +178,7 @@ If perfect tuning is worth only 10 points, `standard` gains 1.4 points in the fi
 scripts/evolve-round.sh 11                      # all active bots, standard preset
 scripts/evolve-round.sh 11 --preset overnight
 scripts/evolve-round.sh 11 --bots sonnet_high
+scripts/evolve-round.sh 11 --resume              # continue an interrupted run
 
 # What the script runs for each bot:
 rts-arena evolve --bot sonnet_high --round 11 --preset standard \
@@ -191,14 +191,15 @@ rts-arena eval --a bot:sonnet_high@path/to/genome.json --b hof:prev1
 
 - **Compute:** the script takes the existing `/tmp/rts_arena_compute.lock`, so it should run after the workers finish.
 - **Reproducible:** the budget is counted in games, not minutes, and the random seed comes from the round and bot. The same commit gives the same genome.
-- **Resumable:** state is saved to `ai_arena/evolution/round_<N>/<bot>.json` after each generation. `--resume` continues from it.
+- **Resumable:** state is saved to `ai_arena/evolution/round_<N>/<bot>.json` after each generation. `--resume` continues from it, using the binary the run was started with.
 - **Crashes:** the `arena` build profile inherits `panic = "abort"`, so one bad genome would end the run. Set `panic = "unwind"` for that profile, catch the panic, and score the game 0.
 
 The report is short enough to paste into the next brief:
 
 ```text
 sonnet_high R11: ACCEPTED  58.1% -> 63.4% (+5.3 +/- 5.0, 160 gate games each)
-  strike_min_tanks 6 -> 5 | dock_hp 0.45 -> 0.52 | regroup_ticks 140 (unchanged)
+  strike_min_tanks 6 -> 5 | dock_hp 0.45 -> 0.52
+  regroup_ticks 140 (unchanged)
   At range limit: none
 ```
 
@@ -210,7 +211,7 @@ sonnet_high R11: ACCEPTED  58.1% -> 63.4% (+5.3 +/- 5.0, 160 gate games each)
 | :--- | :--- |
 | `rts-ai/src/gene.rs` | New: `Gene`, `genes!`, encode/decode, `genome.json` loading |
 | `rts-ai/src/competitors/mod.rs` | `EvolvableBot`, `genes()`, `create_with_genome()` |
-| `rts-ai/src/competitors/<bot>/` | `genes.rs`, `genome.json`, `Params` in the constructor |
+| `rts-ai/src/competitors/<bot>/` | `genes.rs`, `genome.json`, `Params` in the constructor (`sonnet_high` only so far; the others have a stub) |
 | `rts-arena/src/policy.rs` | `bot:<id>@<path>` and `bot:<id>@defaults`, plus an in-memory genome spec |
 | `rts-arena/src/runner.rs` | Seed ranges; run a flat list of games in one parallel batch |
 | `rts-arena/src/evolve.rs` | New: search, gate, checkpoints, report |
@@ -236,6 +237,6 @@ sonnet_high R11: ACCEPTED  58.1% -> 63.4% (+5.3 +/- 5.0, 160 gate games each)
 
 ## Open questions
 
-- **Which preset should be the default?** I suggest `overnight` if a round can wait until morning, otherwise `standard`. More games helped more than any other setting I simulated.
+- **Which preset should be the default?** It starts as `standard`. More games helped more than any other setting I simulated, so use `overnight` when a round can wait until morning.
 - **Can games run faster?** The runner builds a `BotObservation` for every bot on every tick, although at least `sonnet_high`, `neon_high` and `carbon_med` act only every 6 ticks. Skipping the unused ones may be a cheap gain. I could not profile it, because `perf` is disabled on this machine, so measure before building on it.
 - **Separate 1v1 and 2v2 genomes?** Several bots already use different rules for each mode. Start with one shared genome. Splitting it halves the games behind each decision, so wait until a report shows the modes pulling in opposite directions.

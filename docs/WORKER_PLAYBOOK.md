@@ -44,6 +44,16 @@ WRAPPER="/home/rlane/.gemini/antigravity-cli/worktrees/rts/rts_ai_self_play/scri
 - **Hall of Fame = the previous two winners.** `hof:prev1` is the most recent winner (`hof_r9_neon`, Round 9 #1) and anchors Elo at **`1900.0`**; `hof:prev2` is the winner before it (`hof_r8_neon`, Round 8 #1) and its Elo floats. Both are frozen, enter every official tournament and play under the 80 APM cap. `champion_v3` (`current`) and `hof:r5_opus` are retired as benchmarks, so Elo is not comparable with Round 9 and earlier.
 - **Do NOT** run raw `cargo build` or `rts-arena` outside the wrapper.
 
+## 2b. Tunable Constants (`genes.rs`)
+After all bots are integrated, the coordinator runs `scripts/evolve-round.sh <N>`. It tunes each bot's declared constants over hundreds of games, at no token or eval cost to you. Details: [AI_GENOME_EVOLUTION.md](AI_GENOME_EVOLUTION.md).
+
+- **Do not spend evals on a number that could be a gene.** Declare it with a sensible range and work on behavior instead.
+- Declare 6-8 genes (12 at most) in `<bot_id>/genes.rs` with `crate::gene::genes!`. Copy the pattern from `sonnet_high`: `genes.rs`, `genome.json` containing `{ "round": 0, "genes": {} }`, and the `EvolvableBot` impl in `mod.rs`.
+- Pick thresholds with a real trade-off (attack timing, retreat ratio, army mix). Every value in the range must be playable. Do not use engine facts such as weapon range, or anything tied to the APM limit.
+- Moving a literal into a gene must not change play: the same `eval` before and after must give the same result.
+- Never edit `genome.json`. To override an evolved value, change the default in `genes.rs`; the new default wins.
+- Read `ai_arena/evolution/round_<N-1>/<bot_id>.txt` (at most 8 lines). If a gene is "at range limit", consider widening its range.
+
 ## 3. Fresh Sessions, `NOTES.md`, & Eval Budget Discipline
 - **Fresh session per round:** Each round starts in a fresh agent session to keep context lean and costs low. At the start of every round, read:
   1. Your own `crates/rts-ai/src/competitors/<bot_id>/NOTES.md` (your distilled history & architecture notes).
