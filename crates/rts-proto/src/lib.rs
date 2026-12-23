@@ -2,6 +2,7 @@
 //! for **Ochre Alert** (`docs/NET_PROTOCOL.md`).
 
 pub mod bug_report;
+pub mod client_view;
 pub mod codec;
 pub mod command;
 pub mod delta;
@@ -9,18 +10,18 @@ pub mod fow;
 pub mod lobby_json;
 pub mod messages;
 pub mod quant;
+pub mod sight;
 
 pub use bug_report::{
     decode_base64, encode_base64, BugReportBundle, BugReportCommand, BugReportInitialSetup,
     BugReportSelectionEvent, BugReportSimCommand, BUG_REPORT_FORMAT_ID, BUG_REPORT_FORMAT_VERSION,
 };
 
+pub use client_view::ClientViewState;
 pub use codec::{ProtoError, WireReader, WireWriter};
 pub use command::{FortifyMode, HoldFireMode, NetCommand, NET_CMD_FLAG_SHIFT_QUEUE};
 pub use delta::{
-    building_fow_state, fow_at_quantized, is_scrap_visible, is_smoke_cloud_visible,
-    is_unit_visible, pack_unit_wire_flags, sanitize_building_for_viewer, sanitize_unit_for_viewer,
-    CameraViewport, ClientDeltaEncoder, ClientViewState, OmniscientTickView,
+    pack_unit_wire_flags, CameraViewport, ClientDeltaEncoder, OmniscientTickView,
     SIM_UNIT_FLAG_SUPPRESSED, WIRE_UNIT_FLAG_SUPPRESSED,
 };
 pub use fow::{
@@ -53,6 +54,7 @@ pub use quant::{
     quantize_hp, quantize_radius, quantize_ratio, quantize_scatter_radius,
     quantize_smoke_remaining, quantize_vel, BALLISTIC_VEL_SCALE, COORD_SCALE, UNIT_VEL_SCALE,
 };
+pub use sight::TeamSight;
 
 #[cfg(test)]
 mod tests {
@@ -827,7 +829,10 @@ mod tests {
         assert_eq!(snap.buildings[0].team, 1);
         assert_eq!(snap.buildings[0].owner, 1);
         // Unrevealed / unexplored sanitization masks civilian garrison to neutral / 0
-        let masked_unexplored = sanitize_building_for_viewer(world.buildings[2], 0, false);
+        let masked_unexplored = sight::mask_enemy_building(
+            world.buildings[2],
+            rts_sim::view::BuildingSight::Remembered(None),
+        );
         assert_eq!(masked_unexplored.team, rts_sim::types::NEUTRAL_ID);
         assert_eq!(masked_unexplored.owner, rts_sim::types::NEUTRAL_ID);
         assert_eq!(masked_unexplored.garrison_count, 0);
@@ -2152,8 +2157,9 @@ mod tests {
     fn fortify_progress_reaches_clients() {
         let mut u = make_unit(1, UnitKind::Infantry, 0, 10.0, 10.0, UNIT_FLAG_ALIVE);
         u.rocket_count = 128;
-        assert_eq!(sanitize_unit_for_viewer(u, 1).rocket_count, 128);
+        let sight = TeamSight::new(1, &[], 0, 0);
+        assert_eq!(sight.mask_unit(u).rocket_count, 128);
         u.kind = UnitKind::Tank as u8;
-        assert_eq!(sanitize_unit_for_viewer(u, 1).rocket_count, 0);
+        assert_eq!(sight.mask_unit(u).rocket_count, 0);
     }
 }

@@ -112,7 +112,7 @@ pub struct ObservedBuilding {
     pub queue_len: usize,
 }
 
-/// Activity humans cannot see on enemy buildings (mirrors `sanitize_building_for_viewer`).
+/// Activity humans cannot see on enemy buildings (mirrors `BuildingView::as_seen_by_enemy`).
 const ENEMY_HIDDEN_BLDG_FLAGS: u16 =
     BLDG_FLAG_PRODUCING | BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT;
 

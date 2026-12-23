@@ -14,11 +14,10 @@ use rts_proto::{
     QuantizedSmokeCloud, QuantizedUnit, ShotFxEvent, TacticalAlertFxEvent,
     IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH,
 };
+use rts_sim::sim::LastSeenCivState;
 use rts_sim::types::{
-    BuildingKind, MatchConfig, MatchStatus, PlayerSlotConfig, ProjectileKind, UnitKind,
-    BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
-    BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_UNDER_CONSTRUCTION, HELIPAD_RELOAD_SEC, HELI_MAX_ROCKETS,
-    MAX_SMOKE_CLOUDS, NEUTRAL_ID, PASSIVE_INCOME_PER_SEC, SCRAP_FLAG_ACTIVE, SIM_TICK_DT,
+    BuildingKind, MatchConfig, MatchStatus, PlayerSlotConfig, PlayerState, ProjectileKind,
+    BLDG_FLAG_ALIVE, MAX_SMOKE_CLOUDS, PASSIVE_INCOME_PER_SEC, SCRAP_FLAG_ACTIVE, SIM_TICK_DT,
     STARTING_CREDITS, UNIT_FLAG_ALIVE,
 };
 use rts_sim::World;
@@ -91,190 +90,185 @@ pub fn extract_tick_data(world: &World, team_ids: &[u8]) -> ExtractedTickData {
     }
 }
 
-/// Zero-reallocation variant of [`extract_tick_data`] that reuses per-team `Vec<u8>` FoW buffers
-/// across ticks (eliminating `147 KB × active_teams` heap churn per tick on `384×384` maps).
+/// Like [`extract_tick_data`], but writes the Fog of War into existing buffers.
 pub fn extract_tick_data_into(
     world: &World,
     team_ids: &[u8],
     team_fow: &mut BTreeMap<u8, Vec<u8>>,
 ) -> OmniscientTickView {
-    let w = world.terrain.width as u16;
-    let h = world.terrain.height as u16;
-    let cell_count = (w as usize) * (h as usize);
-
-    // 1. Units + authoritative per-team visibility bitmask + single-pass live supply accumulation
-    let u = &world.units;
-    let mut units = Vec::with_capacity(u.len());
-    let mut unit_team_vis_mask = Vec::with_capacity(u.len());
-    let mut supply_by_player = [0u32; rts_sim::MAX_PLAYERS];
-    let mut bldg_counts = [0u8; rts_sim::MAX_PLAYERS];
-    for i in 0..u.len() {
-        if (u.flags[i] & UNIT_FLAG_ALIVE) == 0 {
-            continue;
-        }
-        let owner_idx = u.owner[i] as usize;
-        if owner_idx < supply_by_player.len() {
-            let uk = UnitKind::from_u8(u.kind[i]).unwrap_or(UnitKind::Infantry);
-            supply_by_player[owner_idx] =
-                supply_by_player[owner_idx].saturating_add(uk.supply_cost());
-        }
-        let mut vis_mask = 0u32;
-        for &team in team_ids {
-            if team < 32 && world.is_unit_visible_to_team(i, team) {
-                vis_mask |= 1u32 << team;
-            }
-        }
-        unit_team_vis_mask.push(vis_mask);
-        units.push(QuantizedUnit {
-            entity_id: u.ids[i],
-            kind: u.kind[i],
-            team: u.team[i],
-            owner: u.owner[i],
-            pos_x: quantize_coord(u.pos_x[i]),
-            pos_z: quantize_coord(u.pos_z[i]),
-            pos_y: quantize_height(u.pos_y[i]),
-            vel_x: quantize_vel(u.vel_x[i]),
-            vel_z: quantize_vel(u.vel_z[i]),
-            hull_heading: quantize_angle(u.hull_heading[i]),
-            turret_heading: quantize_angle(u.turret_heading[i]),
-            hp: quantize_hp(u.hp[i]),
-            flags: pack_unit_wire_flags(u.flags[i]),
-            rocket_count: u.aux_byte(i),
-        });
+    let (units, unit_team_vis_mask) = extract_units(world, team_ids);
+    let (scrap, scrap_team_vis_mask) = extract_scrap(world, team_ids);
+    let (buildings, production_queues) = extract_buildings(world);
+    let team_last_seen_civ = extract_team_memory(world, team_ids, team_fow);
+    let fx = &world.fx;
+    OmniscientTickView {
+        tick: world.tick,
+        map_width: world.terrain.width as u16,
+        map_height: world.terrain.height as u16,
+        units,
+        unit_team_vis_mask,
+        buildings,
+        team_last_seen_civ,
+        scrap,
+        scrap_team_vis_mask,
+        players: extract_players(world),
+        production_queues,
+        shot_fx: fx
+            .shots
+            .iter()
+            .map(|e| ShotFxEvent {
+                kind: e.kind as u8,
+                team: e.team,
+                origin_x: quantize_coord(e.origin[0]),
+                origin_y: quantize_height(e.origin[1]),
+                origin_z: quantize_coord(e.origin[2]),
+                end_x: quantize_coord(e.end[0]),
+                end_y: quantize_height(e.end[1]),
+                end_z: quantize_coord(e.end[2]),
+            })
+            .collect(),
+        ballistics: extract_ballistics(world),
+        impacts: extract_impacts(world),
+        credit_popups: fx
+            .credit_popups
+            .iter()
+            .map(|e| CreditPopupFxEvent {
+                source: e.source,
+                team: e.team,
+                player_id: e.player_id,
+                pos_x: quantize_coord(e.pos[0]),
+                pos_y: quantize_height(e.pos[1]),
+                pos_z: quantize_coord(e.pos[2]),
+                amount: e.amount.clamp(0.0, u16::MAX as f32).round() as u16,
+            })
+            .collect(),
+        tactical_alerts: fx
+            .alerts
+            .iter()
+            .map(|e| TacticalAlertFxEvent {
+                alert_kind: e.alert_kind,
+                team: e.team,
+                player_id: e.player_id,
+                pos_x: quantize_coord(e.pos[0]),
+                pos_y: quantize_height(e.pos[1]),
+                pos_z: quantize_coord(e.pos[2]),
+            })
+            .collect(),
+        artillery_flares: fx
+            .artillery_flares
+            .iter()
+            .map(|e| ArtilleryFlareFxEvent {
+                team: e.team,
+                player_id: e.player_id,
+                pos_x: quantize_coord(e.pos[0]),
+                pos_y: quantize_height(e.pos[1]),
+                pos_z: quantize_coord(e.pos[2]),
+                scatter_radius_q4: quantize_scatter_radius(e.scatter_radius),
+                is_visible: ArtilleryFlareFxEvent::pack_flags(e.was_visible, e.is_smoke),
+            })
+            .collect(),
+        player_artillery_cooldowns: cooldowns(world, |p| p.artillery_cooldown_sec),
+        player_smoke_cooldowns: cooldowns(world, |p| p.smoke_cooldown_sec),
+        smoke_clouds: world
+            .active_smoke_clouds()
+            .iter()
+            .filter(|c| c.remaining_sec > 0.0)
+            .take(MAX_SMOKE_CLOUDS)
+            .map(|c| QuantizedSmokeCloud {
+                pos_x: quantize_coord(c.x),
+                pos_z: quantize_coord(c.z),
+                radius_q4: quantize_scatter_radius(c.radius),
+                remaining_ds: quantize_smoke_remaining(c.remaining_sec),
+                flags: 0,
+            })
+            .collect(),
     }
+}
 
-    // 2. Buildings + production queues + per-player building count & queued supply
+/// Bit `t` is set for each team `t` of `team_ids` that `is_visible_to`.
+fn team_mask(team_ids: &[u8], is_visible_to: impl Fn(u8) -> bool) -> u32 {
+    let teams = team_ids.iter().filter(|&&t| t < 32 && is_visible_to(t));
+    teams.fold(0, |mask, &t| mask | 1 << t)
+}
+
+/// All units, and which teams see each.
+fn extract_units(world: &World, team_ids: &[u8]) -> (Vec<QuantizedUnit>, Vec<u32>) {
+    let u = &world.units;
+    let alive = (0..u.len()).filter(|&i| (u.flags[i] & UNIT_FLAG_ALIVE) != 0);
+    alive
+        .map(|i| {
+            let unit = QuantizedUnit {
+                entity_id: u.ids[i],
+                kind: u.kind[i],
+                team: u.team[i],
+                owner: u.owner[i],
+                pos_x: quantize_coord(u.pos_x[i]),
+                pos_z: quantize_coord(u.pos_z[i]),
+                pos_y: quantize_height(u.pos_y[i]),
+                vel_x: quantize_vel(u.vel_x[i]),
+                vel_z: quantize_vel(u.vel_z[i]),
+                hull_heading: quantize_angle(u.hull_heading[i]),
+                turret_heading: quantize_angle(u.turret_heading[i]),
+                hp: quantize_hp(u.hp[i]),
+                flags: pack_unit_wire_flags(u.flags[i]),
+                rocket_count: u.aux_byte(i),
+            };
+            let mask = team_mask(team_ids, |t| world.is_unit_visible_to_team(i, t));
+            (unit, mask)
+        })
+        .unzip()
+}
+
+/// All scrap piles, and which teams see each.
+fn extract_scrap(world: &World, team_ids: &[u8]) -> (Vec<QuantizedScrap>, Vec<u32>) {
+    let s = &world.scrap;
+    let active = (0..s.len()).filter(|&i| (s.flags[i] & SCRAP_FLAG_ACTIVE) != 0);
+    active
+        .map(|i| {
+            let pile = QuantizedScrap {
+                entity_id: s.ids[i],
+                pos_x: quantize_coord(s.pos_x[i]),
+                pos_y: quantize_height(s.pos_y[i]),
+                pos_z: quantize_coord(s.pos_z[i]),
+                rotation: quantize_angle(s.rotation[i]),
+                credit_value: s.credit_value[i],
+                source_kind: s.source_kind[i],
+                flags: s.flags[i],
+            };
+            let mask = team_mask(team_ids, |t| world.is_scrap_visible_to_team(i, t));
+            (pile, mask)
+        })
+        .unzip()
+}
+
+/// All buildings as their owners see them, and their production queues.
+fn extract_buildings(world: &World) -> (Vec<QuantizedBuilding>, Vec<BuildingQueueState>) {
     let b = &world.buildings;
     let mut buildings = Vec::with_capacity(b.len());
     let mut production_queues = Vec::new();
-
     for i in 0..b.len() {
         if (b.flags[i] & BLDG_FLAG_ALIVE) == 0 {
             continue;
         }
-        let kind = BuildingKind::from_u8(b.kind[i]).unwrap_or(BuildingKind::Barracks);
-        let owner_idx = b.owner[i] as usize;
-        if kind.is_production() && owner_idx < bldg_counts.len() {
-            bldg_counts[owner_idx] = bldg_counts[owner_idx].saturating_add(1);
-        }
-        if owner_idx < supply_by_player.len() {
-            for &qk in &b.queue[i].items {
-                supply_by_player[owner_idx] =
-                    supply_by_player[owner_idx].saturating_add(qk.supply_cost());
-            }
-        }
-        let (hp_q, build_progress_q, aux_byte, flags_out, bldg_team, bldg_owner) =
-            if kind.is_oil_derrick() {
-                let cap_team = b.capture_team.get(i).copied().unwrap_or(NEUTRAL_ID);
-                let cap_prog = b.capture_progress.get(i).copied().unwrap_or(0.0);
-                let active_cap = cap_team != NEUTRAL_ID && cap_prog > 0.0;
-                let mut fl = b.flags[i] & !BLDG_FLAG_CAPTURING;
-                if active_cap {
-                    fl |= BLDG_FLAG_CAPTURING;
-                    (
-                        quantize_hp(b.max_hp[i]),
-                        quantize_ratio(cap_prog.clamp(0.0, 1.0)),
-                        cap_team,
-                        fl,
-                        b.team[i],
-                        b.owner[i],
-                    )
-                } else {
-                    (
-                        quantize_hp(b.max_hp[i]),
-                        255u8,
-                        NEUTRAL_ID,
-                        fl,
-                        b.team[i],
-                        b.owner[i],
-                    )
-                }
-            } else if kind.is_production() {
-                let q = &b.queue[i];
-                let under_construction = (b.flags[i] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0;
-                let producing = !under_construction
-                    && (b.flags[i] & BLDG_FLAG_PRODUCING) != 0
-                    && !q.items.is_empty();
-                let mut fl = b.flags[i]
-                    & !(BLDG_FLAG_PRODUCING | BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT);
-                let mut prod_aux = 0u8;
-                let mut pub_prog = b.build_progress[i];
-
-                if !under_construction {
-                    if producing {
-                        fl |= BLDG_FLAG_PRODUCING;
-                        let first_time = q.items[0].build_time_sec().max(0.1);
-                        prod_aux = quantize_ratio((q.progress_sec / first_time).clamp(0.0, 1.0));
-                    }
-                    let svc_uid = b.reloading_heli_id[i];
-                    if svc_uid != 0 {
-                        if let Some(di) = world.units.index_of(svc_uid) {
-                            let d_hp_r = (world.units.hp[di] / world.units.max_hp[di].max(1.0))
-                                .clamp(0.0, 1.0);
-                            let needs_hp = world.units.hp[di] < world.units.max_hp[di] - 0.5;
-                            if kind == BuildingKind::Factory {
-                                fl |= BLDG_FLAG_REPAIRING_UNIT;
-                                pub_prog = d_hp_r;
-                            } else if kind == BuildingKind::Helipad {
-                                fl |= BLDG_FLAG_RELOADING_HELI;
-                                if needs_hp {
-                                    fl |= BLDG_FLAG_REPAIRING_UNIT;
-                                }
-                                let needs_rockets = world.units.rocket_count[di] < HELI_MAX_ROCKETS;
-                                let rel_p = (world.units.reload_progress[di] / HELIPAD_RELOAD_SEC)
-                                    .clamp(0.0, 1.0);
-                                pub_prog = match (needs_hp, needs_rockets) {
-                                    (true, true) => d_hp_r.min(rel_p),
-                                    (true, false) => d_hp_r,
-                                    (false, true) => rel_p,
-                                    (false, false) => 1.0,
-                                };
-                            }
-                        }
-                    } else if (b.flags[i] & BLDG_FLAG_RELOADING_HELI) != 0 {
-                        fl |= BLDG_FLAG_RELOADING_HELI;
-                    }
-                }
-                (
-                    quantize_hp(b.hp[i]),
-                    quantize_ratio(pub_prog),
-                    prod_aux,
-                    fl,
-                    b.team[i],
-                    b.owner[i],
-                )
-            } else {
-                // #27: Resolve live civilian building occupant team/owner cleanly so
-                // OmniscientTickView matches World::update_last_seen_civilian_buildings & abi.rs.
-                let (live_garr, live_team, live_owner) = if b.garrison_count[i] == 0 {
-                    (0u8, NEUTRAL_ID, NEUTRAL_ID)
-                } else {
-                    let (occ_team, occ_owner) = world
-                        .building_garrison_occupant(i)
-                        .unwrap_or((b.team[i], b.owner[i]));
-                    (b.garrison_count[i], occ_team, occ_owner)
-                };
-                (
-                    quantize_hp(b.hp[i]),
-                    quantize_ratio(b.build_progress[i]),
-                    live_garr,
-                    b.flags[i],
-                    live_team,
-                    live_owner,
-                )
-            };
+        let view = world.building_view(i);
+        // Derricks cannot be damaged.
+        let hp = if view.kind.is_oil_derrick() {
+            b.max_hp[i]
+        } else {
+            b.hp[i]
+        };
         buildings.push(QuantizedBuilding {
             entity_id: b.ids[i],
             kind: b.kind[i],
-            team: bldg_team,
-            owner: bldg_owner,
+            team: view.team,
+            owner: view.owner,
             pos_x: quantize_coord(b.pos_x[i]),
             pos_z: quantize_coord(b.pos_z[i]),
             pos_y: quantize_height(b.pos_y[i]),
-            hp: hp_q,
-            build_progress: build_progress_q,
-            garrison_count: aux_byte,
-            flags: flags_out,
+            hp: quantize_hp(hp),
+            build_progress: quantize_ratio(view.progress),
+            garrison_count: view.detail,
+            flags: view.flags,
             footprint_x: b.footprint_x[i],
             footprint_z: b.footprint_z[i],
         });
@@ -290,94 +284,48 @@ pub fn extract_tick_data_into(
             });
         }
     }
+    (buildings, production_queues)
+}
 
-    // 3. Scrap + authoritative per-team visibility bitmask
-    let s = &world.scrap;
-    let mut scrap = Vec::with_capacity(s.len());
-    let mut scrap_team_vis_mask = Vec::with_capacity(s.len());
-    for i in 0..s.len() {
-        if (s.flags[i] & SCRAP_FLAG_ACTIVE) == 0 {
-            continue;
-        }
-        let mut vis_mask = 0u32;
-        for &team in team_ids {
-            if team < 32 && world.is_scrap_visible_to_team(i, team) {
-                vis_mask |= 1u32 << team;
+fn extract_players(world: &World) -> Vec<PlayerEconomyState> {
+    let b = &world.buildings;
+    let production_buildings = |player_id: u8| {
+        let own = (0..b.len()).filter(|&i| {
+            (b.flags[i] & BLDG_FLAG_ALIVE) != 0
+                && b.owner[i] == player_id
+                && BuildingKind::from_u8(b.kind[i]).is_some_and(BuildingKind::is_production)
+        });
+        own.count() as u8
+    };
+    let players = world.players.iter();
+    players
+        .map(|p| {
+            let supply = world.player_supply_used(p.player_id);
+            let building_count = production_buildings(p.player_id);
+            let respawn_sec = p.engineer_respawn_timer.max(0.0);
+            PlayerEconomyState {
+                player_id: p.player_id,
+                team_id: p.team_id,
+                credits: p.credits.max(0.0).round() as u32,
+                income_tenths_per_sec: (p.passive_income_per_sec.max(0.0) * 10.0).round() as u16,
+                unit_count: supply.min(u32::from(u16::MAX)) as u16,
+                unit_cap: p.unit_cap,
+                engineer_respawn_ticks: (respawn_sec * rts_sim::SIM_TICK_HZ as f32).round() as u16,
+                building_count,
+                alive: building_count > 0 || supply > 0 || !p.has_built_production,
             }
-        }
-        scrap_team_vis_mask.push(vis_mask);
-        scrap.push(QuantizedScrap {
-            entity_id: s.ids[i],
-            pos_x: quantize_coord(s.pos_x[i]),
-            pos_y: quantize_height(s.pos_y[i]),
-            pos_z: quantize_coord(s.pos_z[i]),
-            rotation: quantize_angle(s.rotation[i]),
-            credit_value: s.credit_value[i],
-            source_kind: s.source_kind[i],
-            flags: s.flags[i],
-        });
-    }
-
-    // 4. Per-player economy states & live artillery / smoke cooldowns
-    let mut players = Vec::with_capacity(world.players.len());
-    let mut player_artillery_cooldowns = Vec::new();
-    let mut player_smoke_cooldowns = Vec::new();
-    for p in &world.players {
-        let pid_idx = p.player_id as usize;
-        let bcount = if pid_idx < bldg_counts.len() {
-            bldg_counts[pid_idx]
-        } else {
-            0
-        };
-        let respawn_ticks =
-            (p.engineer_respawn_timer.max(0.0) * (rts_sim::SIM_TICK_HZ as f32)).round() as u16;
-        let supply_raw = if pid_idx < supply_by_player.len() {
-            supply_by_player[pid_idx]
-        } else {
-            world.player_supply_used(p.player_id)
-        };
-        debug_assert_eq!(
-            supply_raw,
-            world.player_supply_used(p.player_id),
-            "single-pass supply tally must exactly match World::player_supply_used"
-        );
-        let supply_used = supply_raw.min(u16::MAX as u32) as u16;
-        if p.artillery_cooldown_sec > 0.0 {
-            player_artillery_cooldowns.push((p.player_id, p.artillery_cooldown_sec));
-        }
-        if p.smoke_cooldown_sec > 0.0 {
-            player_smoke_cooldowns.push((p.player_id, p.smoke_cooldown_sec));
-        }
-        players.push(PlayerEconomyState {
-            player_id: p.player_id,
-            team_id: p.team_id,
-            credits: p.credits.max(0.0).round() as u32,
-            income_tenths_per_sec: (p.passive_income_per_sec.max(0.0) * 10.0).round() as u16,
-            unit_count: supply_used,
-            unit_cap: p.unit_cap,
-            engineer_respawn_ticks: respawn_ticks,
-            building_count: bcount,
-            alive: bcount > 0 || supply_used > 0 || !p.has_built_production,
-        });
-    }
-
-    // 5. Fire-and-forget ballistic, artillery, & explosion FX from current tick
-    let shot_fx: Vec<ShotFxEvent> = world
-        .fx
-        .shots
-        .iter()
-        .map(|e| ShotFxEvent {
-            kind: e.kind as u8,
-            team: e.team,
-            origin_x: quantize_coord(e.origin[0]),
-            origin_y: quantize_height(e.origin[1]),
-            origin_z: quantize_coord(e.origin[2]),
-            end_x: quantize_coord(e.end[0]),
-            end_y: quantize_height(e.end[1]),
-            end_z: quantize_coord(e.end[2]),
         })
-        .collect();
+        .collect()
+}
 
+/// `(player_id, seconds)` of each player whose cooldown is running.
+fn cooldowns(world: &World, cooldown: impl Fn(&PlayerState) -> f32) -> Vec<(u8, f32)> {
+    let players = world.players.iter();
+    let cooldowns = players.map(|p| (p.player_id, cooldown(p)));
+    cooldowns.filter(|&(_, seconds)| seconds > 0.0).collect()
+}
+
+fn extract_ballistics(world: &World) -> Vec<FireBallisticEvent> {
     let mut ballistics: Vec<FireBallisticEvent> = world
         .fx
         .ballistics
@@ -416,8 +364,11 @@ pub fn extract_tick_data_into(
             });
         }
     }
+    ballistics
+}
 
-    let impacts: Vec<ImpactEvent> = world
+fn extract_impacts(world: &World) -> Vec<ImpactEvent> {
+    world
         .fx
         .impacts
         .iter()
@@ -445,117 +396,30 @@ pub fn extract_tick_data_into(
             radius_q8: 0,
             flags: e.kind as u8,
         }))
-        .collect();
+        .collect()
+}
 
-    let credit_popups: Vec<CreditPopupFxEvent> = world
-        .fx
-        .credit_popups
-        .iter()
-        .map(|e| CreditPopupFxEvent {
-            source: e.source,
-            team: e.team,
-            player_id: e.player_id,
-            pos_x: quantize_coord(e.pos[0]),
-            pos_y: quantize_height(e.pos[1]),
-            pos_z: quantize_coord(e.pos[2]),
-            amount: e.amount.clamp(0.0, u16::MAX as f32).round() as u16,
-        })
-        .collect();
-
-    let tactical_alerts: Vec<TacticalAlertFxEvent> = world
-        .fx
-        .alerts
-        .iter()
-        .map(|e| TacticalAlertFxEvent {
-            alert_kind: e.alert_kind,
-            team: e.team,
-            player_id: e.player_id,
-            pos_x: quantize_coord(e.pos[0]),
-            pos_y: quantize_height(e.pos[1]),
-            pos_z: quantize_coord(e.pos[2]),
-        })
-        .collect();
-
-    let artillery_flares: Vec<ArtilleryFlareFxEvent> = world
-        .fx
-        .artillery_flares
-        .iter()
-        .map(|e| ArtilleryFlareFxEvent {
-            team: e.team,
-            player_id: e.player_id,
-            pos_x: quantize_coord(e.pos[0]),
-            pos_y: quantize_height(e.pos[1]),
-            pos_z: quantize_coord(e.pos[2]),
-            scatter_radius_q4: quantize_scatter_radius(e.scatter_radius),
-            is_visible: ArtilleryFlareFxEvent::pack_flags(e.was_visible, e.is_smoke),
-        })
-        .collect();
-
-    let smoke_clouds: Vec<QuantizedSmokeCloud> = world
-        .active_smoke_clouds()
-        .iter()
-        .filter(|c| c.remaining_sec > 0.0)
-        .take(MAX_SMOKE_CLOUDS)
-        .map(|c| QuantizedSmokeCloud {
-            pos_x: quantize_coord(c.x),
-            pos_z: quantize_coord(c.z),
-            radius_q4: quantize_scatter_radius(c.radius),
-            remaining_ds: quantize_smoke_remaining(c.remaining_sec),
-            flags: 0,
-        })
-        .collect();
-
-    // 6. Per-team full-resolution FoW grids (reusing existing Vec<u8> buffers) & sticky last-seen Civilian Buildings (#27)
-    let mut team_last_seen_civ: BTreeMap<u8, BTreeMap<u32, rts_sim::sim::LastSeenCivState>> =
-        BTreeMap::new();
-    let mut seen_team_mask = 0u32;
+/// Writes the Fog of War of each team into `team_fow`, and returns what each remembers of
+/// civilian buildings.
+fn extract_team_memory(
+    world: &World,
+    team_ids: &[u8],
+    team_fow: &mut BTreeMap<u8, Vec<u8>>,
+) -> BTreeMap<u8, BTreeMap<u32, LastSeenCivState>> {
+    let (width, height) = (world.terrain.width, world.terrain.height);
+    let mut memory = BTreeMap::new();
     for &team in team_ids {
-        if team < 32 {
-            let bit = 1u32 << team;
-            if (seen_team_mask & bit) != 0 {
-                continue;
-            }
-            seen_team_mask |= bit;
-        }
-        let grid = team_fow
-            .entry(team)
-            .or_insert_with(|| vec![0u8; cell_count]);
-        if grid.len() != cell_count {
-            grid.resize(cell_count, 0);
-        }
-        world
-            .fow
-            .write_to_tile_grid(team, grid, world.terrain.width, world.terrain.height);
-        if let Some(civ_map) = world.last_seen_civ.get(team as usize) {
-            if !civ_map.is_empty() {
-                let sorted = civ_map.iter().map(|(&bid, &st)| (bid, st)).collect();
-                team_last_seen_civ.insert(team, sorted);
-            }
+        let grid = team_fow.entry(team).or_default();
+        grid.resize((width * height) as usize, 0);
+        world.fow.write_to_tile_grid(team, grid, width, height);
+        if let Some(last_seen) = world.last_seen_civ.get(usize::from(team)) {
+            memory.insert(
+                team,
+                last_seen.iter().map(|(&id, &state)| (id, state)).collect(),
+            );
         }
     }
-
-    OmniscientTickView {
-        tick: world.tick,
-        map_width: w,
-        map_height: h,
-        units,
-        unit_team_vis_mask,
-        buildings,
-        team_last_seen_civ,
-        scrap,
-        scrap_team_vis_mask,
-        players,
-        production_queues,
-        shot_fx,
-        ballistics,
-        impacts,
-        credit_popups,
-        tactical_alerts,
-        artillery_flares,
-        player_artillery_cooldowns,
-        player_smoke_cooldowns,
-        smoke_clouds,
-    }
+    memory
 }
 
 /// Checks if the authoritative match has reached victory or tick limit.
@@ -600,6 +464,7 @@ mod tests {
     use super::*;
     use rts_proto::{ClientDeltaEncoder, ClientViewState, HoldFireMode};
     use rts_sim::types::PlayerCommand;
+    use rts_sim::types::{UnitKind, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, NEUTRAL_ID};
 
     #[test]
     fn oil_derrick_scenario_replicates_capture_progress_and_team_income_bonus() {

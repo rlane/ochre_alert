@@ -19,6 +19,7 @@ pub mod soa;
 pub mod spatial;
 pub mod terrain;
 pub mod types;
+pub mod view;
 pub mod wall_pathing;
 
 pub use abi::{

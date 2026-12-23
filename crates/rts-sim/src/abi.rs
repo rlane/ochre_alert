@@ -481,150 +481,18 @@ impl RenderSnapshotBuffer {
                 continue;
             }
             let base = bldg_out * BUILDING_STRIDE_WORDS;
-            let bkind = crate::types::BuildingKind::from_u8(b.kind[i])
-                .unwrap_or(crate::types::BuildingKind::Barracks);
-            let (hp_ratio, pub_progress, aux_byte, visible_team, visible_owner, pub_flags) =
-                if bkind.is_oil_derrick() {
-                    let cap_visible = world.demo_mode
-                        || viewer_team == NEUTRAL_ID
-                        || b.team[i] == viewer_team
-                        || world
-                            .fow
-                            .is_live_visible(viewer_team, b.pos_x[i], b.pos_z[i]);
-                    let cap_team = b.capture_team.get(i).copied().unwrap_or(NEUTRAL_ID);
-                    let cap_prog = b.capture_progress.get(i).copied().unwrap_or(0.0);
-                    let active_cap = cap_visible && cap_team != NEUTRAL_ID && cap_prog > 0.0;
-                    let mut fl = b.flags[i] & !crate::types::BLDG_FLAG_CAPTURING;
-                    if active_cap {
-                        fl |= crate::types::BLDG_FLAG_CAPTURING;
-                        (
-                            1.0_f32,
-                            cap_prog.clamp(0.0, 1.0),
-                            cap_team,
-                            b.team[i],
-                            b.owner[i],
-                            fl,
-                        )
-                    } else {
-                        (1.0_f32, 1.0_f32, NEUTRAL_ID, b.team[i], b.owner[i], fl)
-                    }
-                } else if bkind.is_production() {
-                    let max_hp = b.max_hp[i].max(1.0);
-                    let hp_r = (b.hp[i] / max_hp).clamp(0.0, 1.0);
-                    let prod_visible =
-                        world.demo_mode || viewer_team == NEUTRAL_ID || b.team[i] == viewer_team;
-                    let under_construction =
-                        (b.flags[i] & crate::types::BLDG_FLAG_UNDER_CONSTRUCTION) != 0;
-                    let producing = (b.flags[i] & crate::types::BLDG_FLAG_PRODUCING) != 0;
-                    let mut fl = b.flags[i]
-                        & !(crate::types::BLDG_FLAG_PRODUCING
-                            | crate::types::BLDG_FLAG_RELOADING_HELI
-                            | crate::types::BLDG_FLAG_REPAIRING_UNIT);
-                    let mut prod_byte = 0u8;
-                    let mut pub_prog = b.build_progress[i];
-
-                    if prod_visible && !under_construction {
-                        if producing && !b.queue[i].items.is_empty() {
-                            let build_time = b.queue[i].items[0].build_time_sec().max(0.1);
-                            let ratio = (b.queue[i].progress_sec / build_time).clamp(0.0, 1.0);
-                            prod_byte = (ratio * 255.0).round() as u8;
-                            fl |= crate::types::BLDG_FLAG_PRODUCING;
-                        }
-                        let svc_uid = b.reloading_heli_id[i];
-                        if svc_uid != 0 {
-                            if let Some(di) = world.units.index_of(svc_uid) {
-                                let d_hp_r = (world.units.hp[di] / world.units.max_hp[di].max(1.0))
-                                    .clamp(0.0, 1.0);
-                                let needs_hp = world.units.hp[di] < world.units.max_hp[di] - 0.5;
-                                if bkind == crate::types::BuildingKind::Factory {
-                                    fl |= crate::types::BLDG_FLAG_REPAIRING_UNIT;
-                                    pub_prog = d_hp_r;
-                                } else if bkind == crate::types::BuildingKind::Helipad {
-                                    fl |= crate::types::BLDG_FLAG_RELOADING_HELI;
-                                    if needs_hp {
-                                        fl |= crate::types::BLDG_FLAG_REPAIRING_UNIT;
-                                    }
-                                    let needs_rockets = world.units.rocket_count[di]
-                                        < crate::types::HELI_MAX_ROCKETS;
-                                    let rel_p = (world.units.reload_progress[di]
-                                        / crate::types::HELIPAD_RELOAD_SEC)
-                                        .clamp(0.0, 1.0);
-                                    pub_prog = match (needs_hp, needs_rockets) {
-                                        (true, true) => d_hp_r.min(rel_p),
-                                        (true, false) => d_hp_r,
-                                        (false, true) => rel_p,
-                                        (false, false) => 1.0,
-                                    };
-                                }
-                            }
-                        } else if (b.flags[i] & crate::types::BLDG_FLAG_RELOADING_HELI) != 0 {
-                            // Preserve demo-mode visual helipad indicator flag
-                            fl |= crate::types::BLDG_FLAG_RELOADING_HELI;
-                        }
-                    }
-
-                    (hp_r, pub_prog, prod_byte, b.team[i], b.owner[i], fl)
-                } else {
-                    let max_hp = b.max_hp[i].max(1.0);
-                    let hp_r = (b.hp[i] / max_hp).clamp(0.0, 1.0);
-                    // #27: Civilian Building garrison visibility in live Visible (non-FoW) tiles
-                    // and sticky last-seen retention in Explored (Shroud) FoW (zero live leaks!).
-                    let (live_garr, live_team, live_owner) = if b.garrison_count[i] == 0 {
-                        (0u8, NEUTRAL_ID, NEUTRAL_ID)
-                    } else {
-                        let (occ_team, occ_owner) = world
-                            .building_garrison_occupant(i)
-                            .unwrap_or((b.team[i], b.owner[i]));
-                        (b.garrison_count[i], occ_team, occ_owner)
-                    };
-                    let (garrison_visible, vis_team, vis_owner, vis_flags) = if world.demo_mode
-                        || viewer_team == NEUTRAL_ID
-                        || live_team == viewer_team
-                    {
-                        (live_garr, live_team, live_owner, b.flags[i])
-                    } else {
-                        match world.fow.state_at(viewer_team, b.pos_x[i], b.pos_z[i]) {
-                            crate::types::FowState::Visible => {
-                                (live_garr, live_team, live_owner, b.flags[i])
-                            }
-                            crate::types::FowState::Shroud => {
-                                if let Some(ls) = world.last_seen_civ_state(viewer_team, b.ids[i]) {
-                                    let mut fl = b.flags[i] & !crate::types::BLDG_FLAG_RUINED;
-                                    if ls.ruined {
-                                        fl |= crate::types::BLDG_FLAG_RUINED;
-                                    }
-                                    (ls.garrison_count, ls.team, ls.owner, fl)
-                                } else {
-                                    (
-                                        0u8,
-                                        NEUTRAL_ID,
-                                        NEUTRAL_ID,
-                                        b.flags[i] & !crate::types::BLDG_FLAG_RUINED,
-                                    )
-                                }
-                            }
-                            crate::types::FowState::Unexplored => (
-                                0u8,
-                                NEUTRAL_ID,
-                                NEUTRAL_ID,
-                                b.flags[i] & !crate::types::BLDG_FLAG_RUINED,
-                            ),
-                        }
-                    };
-                    (
-                        hp_r,
-                        b.build_progress[i],
-                        garrison_visible,
-                        vis_team,
-                        vis_owner,
-                        vis_flags,
-                    )
-                };
+            let view = world.building_view_for(i, viewer_team);
+            // Derricks cannot be damaged.
+            let hp_ratio = if view.kind.is_oil_derrick() {
+                1.0_f32
+            } else {
+                (b.hp[i] / b.max_hp[i].max(1.0)).clamp(0.0, 1.0)
+            };
             let meta_packed = (b.kind[i] as u32)
-                | ((visible_team as u32) << 8)
-                | ((visible_owner as u32) << 16)
-                | ((aux_byte as u32) << 24);
-            let flags_size = (pub_flags as u32)
+                | ((view.team as u32) << 8)
+                | ((view.owner as u32) << 16)
+                | ((view.detail as u32) << 24);
+            let flags_size = (view.flags as u32)
                 | ((b.footprint_x[i] as u32) << 16)
                 | ((b.footprint_z[i] as u32) << 24);
 
@@ -632,7 +500,7 @@ impl RenderSnapshotBuffer {
             self.buildings[base + BLDG_POS_Y] = b.pos_y[i].to_bits();
             self.buildings[base + BLDG_POS_Z] = b.pos_z[i].to_bits();
             self.buildings[base + BLDG_HP_RATIO] = hp_ratio.to_bits();
-            self.buildings[base + BLDG_BUILD_PROGRESS] = pub_progress.to_bits();
+            self.buildings[base + BLDG_BUILD_PROGRESS] = view.progress.to_bits();
             self.buildings[base + BLDG_ENTITY_ID] = b.ids[i];
             self.buildings[base + BLDG_META_PACKED] = meta_packed;
             self.buildings[base + BLDG_FLAGS_SIZE] = flags_size;

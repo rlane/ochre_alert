@@ -3,10 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use rts_proto::{
-    building_fow_state, dequantize_coord, fow_at_quantized, is_scrap_visible, is_unit_visible,
-    sanitize_unit_for_viewer, ClientViewState, OMNISCIENT_TEAM,
-};
+use rts_proto::{dequantize_coord, ClientViewState, TeamSight, OMNISCIENT_TEAM};
 use rts_server::{ReplayReader, ReplaySummary};
 use rts_sim::types::{
     BuildingKind, FowState, BLDG_FLAG_ALIVE, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
@@ -40,6 +37,8 @@ pub fn audit_client_view(
     let mut errors = Vec::new();
     let max_x = view.map_width as f32;
     let max_z = view.map_height as f32;
+
+    let sight = TeamSight::new(viewer_team, &view.fow_grid, view.map_width, view.map_height);
 
     // 1. Check all replicated units for FoW leakage & coordinate sanity
     for (&id, u) in &view.units {
@@ -88,13 +87,7 @@ pub fn audit_client_view(
                     view.tick
                 ));
             }
-            let fow = fow_at_quantized(
-                &view.fow_grid,
-                view.map_width,
-                view.map_height,
-                u.pos_x,
-                u.pos_z,
-            );
+            let fow = sight.state_at(u.pos_x, u.pos_z);
             if fow != FowState::Visible as u8 {
                 leaks += 1;
                 errors.push(format!(
@@ -108,13 +101,7 @@ pub fn audit_client_view(
     // 2. Check all replicated scrap piles require live team vision
     if viewer_team != OMNISCIENT_TEAM {
         for (&id, s) in &view.scrap {
-            let fow = fow_at_quantized(
-                &view.fow_grid,
-                view.map_width,
-                view.map_height,
-                s.pos_x,
-                s.pos_z,
-            );
+            let fow = sight.state_at(s.pos_x, s.pos_z);
             if fow != FowState::Visible as u8 {
                 leaks += 1;
                 errors.push(format!(
@@ -134,7 +121,7 @@ pub fn audit_client_view(
             let is_civ = b.kind == BuildingKind::CivilianSmall as u8
                 || b.kind == BuildingKind::CivilianLarge as u8;
             if b.team != viewer_team {
-                let fp_fow = building_fow_state(&view.fow_grid, view.map_width, view.map_height, b);
+                let fp_fow = sight.state_of_building(b);
                 if fp_fow == FowState::Unexplored as u8 {
                     leaks += 1;
                     errors.push(format!(
@@ -144,13 +131,7 @@ pub fn audit_client_view(
                 }
             }
             if is_civ && b.team != viewer_team && (b.garrison_count > 0 || b.team != NEUTRAL_ID) {
-                let center_fow = fow_at_quantized(
-                    &view.fow_grid,
-                    view.map_width,
-                    view.map_height,
-                    b.pos_x,
-                    b.pos_z,
-                );
+                let center_fow = sight.state_at(b.pos_x, b.pos_z);
                 if center_fow == FowState::Unexplored as u8 {
                     leaks += 1;
                     errors.push(format!(
@@ -195,13 +176,7 @@ pub fn audit_client_view(
         }
         for af in &view.last_artillery_flares {
             if af.team != viewer_team {
-                let state = fow_at_quantized(
-                    &view.fow_grid,
-                    view.map_width,
-                    view.map_height,
-                    af.pos_x,
-                    af.pos_z,
-                );
+                let state = sight.state_at(af.pos_x, af.pos_z);
                 if state != FowState::Visible as u8 {
                     leaks += 1;
                     errors.push(format!(
@@ -372,16 +347,15 @@ pub fn verify_reconnect_parity_against_replay(
         .scrub_to_tick(rec.baseline_tick)
         .map_err(|e| format!("replay scrub to tick {} failed: {e}", rec.baseline_tick))?;
 
-    let w = rec.restored_view.map_width;
-    let h = rec.restored_view.map_height;
-    let fow = &rec.restored_view.fow_grid;
+    let view = &rec.restored_view;
+    let sight = TeamSight::new(rec.team_id, &view.fow_grid, view.map_width, view.map_height);
 
     // 3. Exact visible unit parity (every unit visible to team_id in authoritative state MUST match!)
     let mut expected_unit_ids = BTreeSet::new();
     for (&id, &u) in &auth.units {
-        if is_unit_visible(&u, rec.team_id, fow, w, h) {
+        if sight.sees_unit(&u) {
             expected_unit_ids.insert(id);
-            let sanitized = sanitize_unit_for_viewer(u, rec.team_id);
+            let sanitized = sight.mask_unit(u);
             let got = rec.restored_view.units.get(&id).ok_or_else(|| {
                 format!(
                     "p={} reconnect parity mismatch at tick {}: missing visible unit {id}",
@@ -411,7 +385,7 @@ pub fn verify_reconnect_parity_against_replay(
     let expected_scrap_ids: BTreeSet<u32> = auth
         .scrap
         .iter()
-        .filter(|(_, s)| is_scrap_visible(s, rec.team_id, fow, w, h))
+        .filter(|(_, s)| sight.sees_scrap(s))
         .map(|(&id, _)| id)
         .collect();
     let got_scrap_ids: BTreeSet<u32> = rec.restored_view.scrap.keys().copied().collect();
