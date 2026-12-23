@@ -4,6 +4,10 @@ import { computeFallbackRiverSdf, emptyMapFeatures, type MapFeatures } from '../
 import { buildFoliagePropsVisuals } from './foliageProps';
 import { TEMPERATE_BIOME, type BiomePalette, type ProceduralTextureSuite } from './proceduralTextures';
 import { buildRoadBridgeVisuals } from './roadBridgeMesh';
+import { distanceToSegment } from './roads/geom2d';
+import { RoadGround } from './roads/ground';
+import { RoadLayout } from './roads/layout';
+import { RoadSurface } from './roads/roadSurface';
 
 const WATER_LEVEL_Y = 0.28;
 const RIVERBED_MIN_Y = -0.62;
@@ -12,8 +16,8 @@ const SDF_ENCODE_RANGE = 10.0; // maps [-10..+10] -> [0..1] in splatMap.R
 export interface TerrainVisuals {
   group: THREE.Group;
   terrainMesh: THREE.Mesh;
-  /** Rendered ground height per tile, after riverbed, bank and seawall sculpting. */
-  surfaceHeights: Float32Array;
+  /** How high everything is drawn that lies on the ground, including roads and bridges. */
+  surface: RoadSurface;
   waterMesh: THREE.Mesh | null;
   setFoliageVisible: (visible: boolean) => void;
   syncTreeFow: (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean) => void;
@@ -78,20 +82,6 @@ function tFbmJs(px: number, pz: number): number {
     0.30 * tNoiseJs(px * 2.07 + 13.4, pz * 2.07 + 7.9) +
     0.15 * tNoiseJs(px * 4.19 + 29.1, pz * 4.19 + 19.3)
   );
-}
-
-/**
- * Computes distance from point (px, pz) to segment (ax, az)-(bx, bz).
- */
-function distToSegment(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
-  const dx = bx - ax;
-  const dz = bz - az;
-  const len2 = dx * dx + dz * dz;
-  if (len2 < 1e-6) return Math.hypot(px - ax, pz - az);
-  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / len2));
-  const cx = ax + dx * t;
-  const cz = az + dz * t;
-  return Math.hypot(px - cx, pz - cz);
 }
 
 /**
@@ -172,7 +162,7 @@ export function buildTerrainVisuals(
       const maxZ = Math.min(mapHeight - 1, Math.ceil(Math.max(az, bz) + pad));
       for (let z = minZ; z <= maxZ; z++) {
         for (let x = minX; x <= maxX; x++) {
-          const d = distToSegment(x, z, ax, az, bx, bz);
+          const d = distanceToSegment({ x, z }, { x: ax, z: az }, { x: bx, z: bz });
           if (d < pad) {
             const w = Math.max(0, 1 - d / pad) * 0.75;
             const idx = z * mapWidth + x;
@@ -197,7 +187,7 @@ export function buildTerrainVisuals(
       const maxZ = Math.min(mapHeight - 1, Math.ceil(Math.max(a.z, b.z) + hw));
       for (let z = minZ; z <= maxZ; z++) {
         for (let x = minX; x <= maxX; x++) {
-          const d = distToSegment(x, z, a.x, a.z, b.x, b.z);
+          const d = distanceToSegment({ x, z }, a, b);
           if (d <= hw) {
             const idx = z * mapWidth + x;
             seawallRaw[idx] = 1.0;
@@ -597,14 +587,16 @@ vec3 tTriW = vec3(0.0);
   }
 
   // --- 5. Vector 0°/±45°/90° Roads, Urban Plazas, Stone Seawalls & True 3D Masonry Bridges ---
-  const roadBridge = buildRoadBridgeVisuals(
+  // The surface is needed for the whole match, when the simulation's memory may have moved.
+  const ground = new RoadGround(
     mapWidth,
     mapHeight,
-    heights,
-    riverSdf,
-    features,
-    textures
+    heights.slice(),
+    riverSdf.slice(),
+    types.slice()
   );
+  const roadLayout = new RoadLayout(features, ground);
+  const roadBridge = buildRoadBridgeVisuals(roadLayout, textures);
   group.add(roadBridge.group);
 
   // --- 6. Mixed Pine + Broadleaf Trees, Undergrowth Shrubs & Sculpted Granite Rock Outcrops ---
@@ -623,7 +615,7 @@ vec3 tTriW = vec3(0.0);
   return {
     group,
     terrainMesh,
-    surfaceHeights,
+    surface: new RoadSurface(roadLayout, surfaceHeights),
     waterMesh,
     setFoliageVisible: foliage.setCanopyVisible,
     syncTreeFow: foliage.syncFow,

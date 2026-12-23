@@ -100,7 +100,7 @@ export class SceneRenderer {
     this.textures = createProceduralTextureSuite(this.renderer.capabilities.getMaxAnisotropy());
     this.terrainVisuals = this.createTerrain();
     this.fowOverlay = this.createFog();
-    this.surface = new VisibleSurface(sim, () => this.terrainVisuals.surfaceHeights);
+    this.surface = new VisibleSurface(sim, () => this.terrainVisuals.surface);
     this.vfx = new VfxLayer(this.geometries, this.textures.craterDecal);
     this.materials = new WorldMaterials();
     this.rings = new GroundRings(this.geometries);

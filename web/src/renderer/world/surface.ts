@@ -1,6 +1,6 @@
 import { TerrainKind } from '../../bridge/abi';
 import type { SimBridge } from '../../bridge/simBridge';
-import { sampleVisualSurfaceInfo, type VisualSurfaceSample } from '../roadBridgeMesh';
+import type { RoadSurface } from '../roads/roadSurface';
 import type { CraterPlacement } from '../vfx/decals';
 import { tileIndex } from './frame';
 
@@ -21,7 +21,7 @@ export class VisibleSurface {
 
   constructor(
     private readonly sim: SimBridge,
-    private readonly getSurfaceHeights: () => Float32Array
+    private readonly getSurface: () => RoadSurface
   ) {}
 
   public startFrame(): void {
@@ -48,7 +48,7 @@ export class VisibleSurface {
   public placeCrater(x: number, z: number, radius: number): CraterPlacement | null {
     if (this.cratersLeft <= 0) return null;
     this.cratersLeft--;
-    const center = this.sample(x, z);
+    const center = this.getSurface().sample({ x, z });
     if (!center) return null;
 
     // On a bridge, it must not reach over the edge.
@@ -101,23 +101,8 @@ export class VisibleSurface {
   }
 
   /** Null on water. */
-  private sample(x: number, z: number): VisualSurfaceSample | null {
-    const { sim } = this;
-    return sampleVisualSurfaceInfo(
-      x,
-      z,
-      sim.getMapWidth(),
-      sim.getMapHeight(),
-      sim.views.terrainHeights,
-      this.getSurfaceHeights(),
-      sim.views.riverSdf,
-      sim.views.terrainTypes,
-      sim.getMapFeatures()
-    );
-  }
-
   private heightAt(x: number, z: number): number | null {
-    return this.sample(x, z)?.y ?? null;
+    return this.getSurface().sample({ x, z })?.y ?? null;
   }
 }
 

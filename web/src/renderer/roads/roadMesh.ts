@@ -1,0 +1,341 @@
+import type { CrosswalkMarker } from '../../bridge/mapFeatures';
+import type { BridgeShape } from './bridgeShape';
+import {
+  between,
+  direction,
+  directionOfAngle,
+  distance,
+  distanceToSegment,
+  dot,
+  leftOf,
+  lerp,
+  locate,
+  move,
+  normalize,
+  reverse,
+  type Vec2,
+} from './geom2d';
+import type { RoadGround } from './ground';
+import type { RoadLayout } from './layout';
+import { vertex, type MeshBuilder, type Rgb } from './meshBuilder';
+import type { RoadBuilders } from './roadBuilders';
+import { isDirt, type Road } from './roadNetwork';
+import {
+  ASPHALT_LIFT,
+  ASPHALT_TEXTURE_SCALE,
+  CENTER_LINE_HALF_WIDTH,
+  CENTER_LINE_PAINT,
+  CENTER_LINES,
+  DIRT_LIFT,
+  EDGE_LINE_HALF_WIDTH,
+  EDGE_LINE_INSET,
+  EDGE_LINE_PAINT,
+  MARKING_LIFT,
+} from './roadProfile';
+import { addRoadCurb, addStrip } from './strips';
+
+/** Roads follow the ground in steps of this length. */
+const STEP = 0.65;
+
+const DASH_PAINT: Rgb = [0.88, 0.89, 0.9];
+const DASH_HALF_WIDTH = 0.065;
+const DASH_LENGTH = 1.45;
+const DASH_PERIOD = 2.8;
+
+const CROSSWALK_PAINT: Rgb = [0.9, 0.9, 0.88];
+/** Half the length along the road without a center line, around a crosswalk. */
+const CROSSWALK_CLEARANCE = 1.85;
+
+const DIRT_ALPHA = 0.94;
+const DIRT_EDGE_LIFT = 0.025;
+
+/** A cut across a road. */
+class RoadCut {
+  public readonly leftY: number;
+  public readonly rightY: number;
+  /** Of the center line: the road is flat from side to side. */
+  public readonly centerY: number;
+
+  constructor(
+    public readonly center: Vec2,
+    public readonly left: Vec2,
+    /** How much wider the road is here than at a right angle to it, in a bend. */
+    private readonly stretch: number,
+    /** Of the texture along the road. */
+    public readonly v: number,
+    halfWidth: number,
+    ground: RoadGround,
+    lift: number
+  ) {
+    this.leftY = ground.roadBase(this.at(halfWidth)) + lift;
+    this.rightY = ground.roadBase(this.at(-halfWidth)) + lift;
+    this.centerY = lerp(this.leftY, this.rightY, 0.5);
+  }
+
+  /** `offset` is not stretched in a bend. */
+  public at(left: number, offset = 0): Vec2 {
+    return move(this.center, this.left, left * this.stretch + offset);
+  }
+}
+
+export function addRoad(layout: RoadLayout, road: Road, builders: RoadBuilders): void {
+  const points = subdivide(road, layout.bridges);
+  if (points.length < 2) return;
+  const cuts = cutAt(points, road, layout.ground);
+  const bridgeShare = isDirt(road)
+    ? { margin: 0, widthShare: 0.58, withRamps: true }
+    : { margin: -0.02, widthShare: 0.62, withRamps: true };
+
+  let along = 0;
+  for (let i = 0; i + 1 < cuts.length; i++) {
+    const [from, to] = [cuts[i], cuts[i + 1]];
+    const length = distance(from.center, to.center);
+    const middle = between(from.center, to.center);
+    if (!layout.bridges.some((bridge) => bridge.isInRectangle(middle, bridgeShare))) {
+      if (isDirt(road)) addDirt(layout, road, from, to, builders.dirt);
+      else addPavement(layout, road, points, i, from, to, along + length / 2, builders);
+    }
+    along += length;
+  }
+
+  if (isDirt(road)) {
+    addApron(layout, road, points[1], points[0], builders.dirt);
+    addApron(layout, road, points.at(-2)!, points.at(-1)!, builders.dirt);
+  }
+  for (const crosswalk of road.crosswalks) {
+    addCrosswalk(crosswalk, layout.ground, builders.markings);
+  }
+}
+
+/** Adds points so that the road follows the ground, and so that it ends where a ramp starts. */
+function subdivide(road: Road, bridges: readonly BridgeShape[]): Vec2[] {
+  const { points } = road;
+  const result = [points[0]];
+  const add = (p: Vec2) => {
+    if (distance(result.at(-1)!, p) >= 0.025) result.push(p);
+  };
+  for (let i = 0; i + 1 < points.length; i++) {
+    const [a, b] = [points[i], points[i + 1]];
+    const length = distance(a, b);
+    // No points close to a bend, where the curbs on the inside would overlap.
+    const clearance = isDirt(road)
+      ? 0
+      : Math.min(length * 0.45, road.halfWidth + road.curbWidth + 0.85);
+    const min = i > 0 ? clearance : 0;
+    const max = length - (i + 2 < points.length ? clearance : 0);
+
+    const steps = Math.max(1, Math.ceil(length / STEP));
+    const stops: number[] = [];
+    for (let s = 1; s < steps; s++) {
+      const stop = (s / steps) * length;
+      if (stop >= min && stop <= max) stops.push(stop);
+    }
+    if (!isDirt(road)) stops.push(...bridges.flatMap((bridge) => findRampEnds(a, b, bridge)));
+    stops.sort((p, q) => p - q);
+    for (const stop of stops) add(between(a, b, stop / length));
+    add(b);
+  }
+  return result;
+}
+
+/** How far from `a`, on the way to `b`, the ramps of `bridge` end. */
+function findRampEnds(a: Vec2, b: Vec2, bridge: BridgeShape): number[] {
+  const length = distance(a, b);
+  const start = bridge.locate(a).along;
+  const advance = bridge.locate(b).along - start;
+  if (Math.abs(advance) < 1e-4) return [];
+  return [-bridge.rampLength, bridge.length + bridge.rampLength]
+    .map((end) => (end - start) / advance)
+    .filter((t) => t > 0.001 && t < 0.999)
+    .filter((t) => Math.abs(bridge.locate(between(a, b, t)).left) <= bridge.halfWidth * 1.7)
+    .map((t) => t * length);
+}
+
+function cutAt(points: readonly Vec2[], road: Road, ground: RoadGround): RoadCut[] {
+  const lift = isDirt(road) ? DIRT_LIFT : ASPHALT_LIFT;
+  let along = 0;
+  return points.map((p, i) => {
+    if (i > 0) along += distance(points[i - 1], p);
+    const before = direction(points[Math.max(1, i) - 1], points[Math.max(1, i)]);
+    const last = points.length - 1;
+    const after = direction(points[Math.min(last - 1, i)], points[Math.min(last - 1, i) + 1]);
+
+    // In a bend, halfway between both directions, and longer to reach both edges.
+    const sum = { x: before.x + after.x, z: before.z + after.z };
+    const isUTurn = Math.hypot(sum.x, sum.z) < 0.05;
+    const forward = isUTurn ? before : normalize(sum);
+    const stretch = isUTurn ? 1 : Math.min(1.85, 1 / Math.max(0.45, dot(forward, before)));
+    const v = along * ASPHALT_TEXTURE_SCALE;
+    return new RoadCut(p, leftOf(forward), stretch, v, road.halfWidth, ground, lift);
+  });
+}
+
+function addPavement(
+  layout: RoadLayout,
+  road: Road,
+  points: readonly Vec2[],
+  segment: number,
+  from: RoadCut,
+  to: RoadCut,
+  along: number,
+  { asphalt, curbs, markings }: RoadBuilders
+): void {
+  const { network } = layout;
+  const { halfWidth } = road;
+  const corner = (cut: RoadCut, side: 1 | -1) =>
+    vertex(cut.at(side * halfWidth), side > 0 ? cut.leftY : cut.rightY, side > 0 ? 0 : 1, cut.v);
+  const center = (cut: RoadCut) => vertex(cut.center, cut.centerY, 0.5, cut.v);
+  asphalt.quad(corner(from, 1), center(from), center(to), corner(to, 1));
+  asphalt.quad(center(from), corner(from, -1), corner(to, -1), center(to));
+
+  // Curbs and lines stop where other roads join.
+  const middle = between(from.center, to.center);
+  if (network.isOnPavedRoad(middle, 0.14, road)) return;
+
+  const isOnSameRoad = (p: Vec2, limit: number) =>
+    points.some(
+      (a, i) =>
+        i + 1 < points.length &&
+        Math.abs(i - segment) > 1 &&
+        distanceToSegment(p, a, points[i + 1]) <= limit
+    );
+  const isFree = (p: Vec2, pad: number, share: number) =>
+    !network.isOnPavedRoad(p, pad, road) &&
+    !isOnSameRoad(p, halfWidth * share) &&
+    !network.isOnDirtTrack(p);
+
+  const forward = { x: to.center.x - from.center.x, z: to.center.z - from.center.z };
+  for (const side of [1, -1] as const) {
+    const y = (cut: RoadCut) => (side > 0 ? cut.leftY : cut.rightY);
+    const curb = (cut: RoadCut) => ({
+      inner: cut.at(side * halfWidth),
+      outer: cut.at(side * (halfWidth + road.curbWidth)),
+      y: y(cut),
+    });
+    const [start, end] = [curb(from), curb(to)];
+    // On the inside of a tight bend, the curb would run backwards.
+    const isForward =
+      dot({ x: end.outer.x - start.outer.x, z: end.outer.z - start.outer.z }, forward) > 0.001;
+    if (!isForward || !isFree(between(start.outer, end.outer), 0.24, 0.96)) continue;
+    addRoadCurb(curbs, start, end, side > 0 ? from.left : reverse(from.left));
+
+    if (road.kind !== 'Highway') continue;
+    const line = side * (halfWidth - EDGE_LINE_INSET);
+    const ends = [from.at(line), to.at(line)];
+    if (ends.some((p) => network.isOnPavedRoad(p, 0.18, road))) continue;
+    if (!isFree(between(ends[0], ends[1]), 0.25, 0.92)) continue;
+    addLine(markings, from, to, line, EDGE_LINE_HALF_WIDTH, EDGE_LINE_PAINT, y);
+  }
+
+  if (isAtCrosswalk(middle, road.crosswalks)) return;
+  if (road.kind === 'Highway') {
+    for (const line of CENTER_LINES) {
+      addLine(markings, from, to, line, CENTER_LINE_HALF_WIDTH, CENTER_LINE_PAINT);
+    }
+  } else if (along % DASH_PERIOD < DASH_LENGTH) {
+    addLine(markings, from, to, 0, DASH_HALF_WIDTH, DASH_PAINT);
+  }
+}
+
+/** `left`: from the middle of the road. */
+function addLine(
+  markings: MeshBuilder,
+  from: RoadCut,
+  to: RoadCut,
+  left: number,
+  halfWidth: number,
+  paint: Rgb,
+  y = (cut: RoadCut) => cut.centerY
+): void {
+  const edge = (cut: RoadCut) => ({
+    outer: cut.at(left, halfWidth),
+    inner: cut.at(left, -halfWidth),
+    y: y(cut) + MARKING_LIFT,
+  });
+  addStrip(markings, edge(from), edge(to), paint);
+}
+
+function isAtCrosswalk(p: Vec2, crosswalks: readonly CrosswalkMarker[]): boolean {
+  return crosswalks.some((crosswalk) => {
+    const { along, left } = locate(p, crosswalk, directionOfAngle(crosswalk.angle_rad));
+    return Math.abs(along) <= CROSSWALK_CLEARANCE && Math.abs(left) <= crosswalk.width * 0.68;
+  });
+}
+
+/** Stripes from side to side of the road. */
+function addCrosswalk(
+  crosswalk: CrosswalkMarker,
+  ground: RoadGround,
+  markings: MeshBuilder
+): void {
+  const halfLength = 0.39;
+  const halfWidth = Math.max(1.2, crosswalk.width * 0.44);
+  const count = Math.max(4, Math.floor((halfWidth * 2) / 0.56));
+  const spacing = (halfWidth * 2) / count;
+  const forward = directionOfAngle(crosswalk.angle_rad);
+  const y = ground.roadBase(crosswalk) + 0.165;
+  for (let i = 0; i < count; i++) {
+    const middle = move(crosswalk, leftOf(forward), -halfWidth + (i + 0.5) * spacing);
+    const edge = (along: number) => ({
+      outer: move(move(middle, forward, along), leftOf(forward), spacing * 0.27),
+      inner: move(move(middle, forward, along), leftOf(forward), -spacing * 0.27),
+      y,
+    });
+    addStrip(markings, edge(-halfLength), edge(halfLength), CROSSWALK_PAINT);
+  }
+}
+
+/** The track fades out at its sides, and where it runs into a paved road. */
+function addDirt(
+  { network, ground }: RoadLayout,
+  { halfWidth }: Road,
+  from: RoadCut,
+  to: RoadCut,
+  dirt: MeshBuilder
+): void {
+  const isOnRoad = (cut: RoadCut) => network.isOnPavedRoad(cut.center, -0.45);
+  if (isOnRoad(from) && isOnRoad(to)) return;
+
+  // From left to right: the edge, both sides of the track, and the other edge.
+  const strip = (cut: RoadCut) => {
+    const isAtRoad = network.isOnPavedRoad(cut.center, 0.45);
+    const alpha = isOnRoad(cut) ? 0 : isAtRoad ? 0.62 : DIRT_ALPHA;
+    const lift = isAtRoad ? 0.08 : 0;
+    const edge = halfWidth + (isAtRoad ? 0.95 : 0.55);
+    const edgeVertex = (left: number, u: number) => {
+      const p = cut.at(left);
+      return vertex(p, ground.roadBase(p) + DIRT_EDGE_LIFT + lift, u, cut.v, 0);
+    };
+    return [
+      edgeVertex(edge, 0),
+      vertex(cut.at(halfWidth), cut.leftY + lift, 0.2, cut.v, alpha),
+      vertex(cut.at(-halfWidth), cut.rightY + lift, 0.8, cut.v, alpha),
+      edgeVertex(-edge, 1),
+    ];
+  };
+  const start = strip(from);
+  const end = strip(to);
+  for (const i of [0, 1, 2]) dirt.quad(start[i], start[i + 1], end[i + 1], end[i]);
+}
+
+/** Spreads the end of a track over the edge of the paved road that it meets. */
+function addApron(
+  { network, ground }: RoadLayout,
+  { halfWidth }: Road,
+  before: Vec2,
+  end: Vec2,
+  dirt: MeshBuilder
+): void {
+  if (!network.isOnPavedRoad(end, 1.8) || network.isOnPavedRoad(end, -0.6)) return;
+  const forward = direction(before, end);
+  const left = leftOf(forward);
+  const tip = move(end, forward, 1.65);
+  const y = ground.roadBase(end) + 0.145;
+  const tipY = ground.roadBase(tip) + 0.145;
+  dirt.quad(
+    vertex(move(end, left, halfWidth + 0.35), y, 0.1, 0, 0.82),
+    vertex(move(end, left, -halfWidth - 0.35), y, 0.9, 0, 0.82),
+    vertex(move(tip, left, -halfWidth - 1.15), tipY, 1, 0.4, 0),
+    vertex(move(tip, left, halfWidth + 1.15), tipY, 0, 0.4, 0)
+  );
+}
