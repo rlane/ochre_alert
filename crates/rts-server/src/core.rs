@@ -41,13 +41,17 @@ impl Match {
     }
 }
 
+/// An unpredictable number, for reconnect tokens and map seeds.
+pub(crate) fn random_u64() -> u64 {
+    rand::random()
+}
+
 pub(crate) struct ServerCore {
     pub(crate) config: ServerConfig,
     pub(crate) shared: Arc<Shared>,
     pub(crate) connections: HashMap<u64, Connection>,
     pub(crate) matches: BTreeMap<u32, Match>,
     next_match_id: u32,
-    token_rng: rts_sim::types::Rng,
     last_finished_replay: Option<ReplayRecorder>,
 }
 
@@ -59,7 +63,6 @@ impl ServerCore {
             connections: HashMap::new(),
             matches: BTreeMap::new(),
             next_match_id: 1,
-            token_rng: rts_sim::types::Rng::new(42 ^ 0xA5A5_5A5A_1234_5678),
             last_finished_replay: None,
         }
     }
@@ -119,11 +122,6 @@ impl ServerCore {
         });
         let replay = running.or(self.last_finished_replay.as_ref())?;
         replay.encode_zstd().ok()
-    }
-
-    /// Makes a secret with which a client can come back to its match.
-    pub(crate) fn random_u64(&mut self) -> u64 {
-        self.token_rng.next_u64()
     }
 
     // --- Messages from clients ---

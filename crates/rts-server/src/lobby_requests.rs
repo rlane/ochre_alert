@@ -3,7 +3,7 @@
 
 use rts_proto::{ClientLobbyMsg, ServerLobbyMsg};
 
-use crate::core::{Match, ServerCore};
+use crate::core::{random_u64, Match, ServerCore};
 use crate::lobby::{Lobby, LobbyError, LobbyUpdate, NewLobby};
 use crate::running_match::RunningMatch;
 
@@ -39,7 +39,7 @@ impl ServerCore {
                     match_name,
                     max_players,
                     commander_name,
-                    map_seed: map_seed.unwrap_or_else(|| self.random_u64() % 999_999_999 + 1),
+                    map_seed: map_seed.unwrap_or_else(|| random_u64() % 999_999_999 + 1),
                     team_count,
                     map_type,
                     map_size,
@@ -165,7 +165,7 @@ impl ServerCore {
             worlds.get(&match_id).cloned().unwrap_or_default()
         };
         let config = self.config.clone();
-        let started = RunningMatch::start(&lobby, world, &config, || self.random_u64());
+        let started = RunningMatch::start(&lobby, world, &config, random_u64);
         let mut running = match started {
             Ok(running) => running,
             Err(err) => {
