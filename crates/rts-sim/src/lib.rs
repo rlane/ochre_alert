@@ -5,6 +5,7 @@
 
 pub mod abi;
 pub mod battle;
+mod bits;
 pub mod checkpoint;
 pub mod combat;
 pub mod digest;

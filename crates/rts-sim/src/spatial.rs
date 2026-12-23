@@ -1,5 +1,6 @@
 //! Uniform 2D Spatial Hash Grid rebuilt each tick for fast local neighborhood queries.
 
+use crate::bits::{set_bits, word_masks};
 use crate::soa::{BuildingStore, ScrapStore, UnitStore};
 use crate::types::{
     UnitKind, BLDG_FLAG_ALIVE, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
@@ -13,31 +14,52 @@ pub const SPATIAL_CELL_SHIFT: u32 = 3;
 #[derive(Debug, Clone)]
 struct Buckets {
     cells: Vec<Vec<u32>>,
-    /// Cells that hold anything, so that clearing doesn't have to visit the whole map.
-    used: Vec<u32>,
+    grid_w: usize,
+    /// Which cells hold anything, one bit per cell and `words_per_row` words per row. Most don't.
+    occupied: Vec<u64>,
+    words_per_row: usize,
 }
 
 impl Buckets {
-    fn new(cells: usize) -> Self {
+    fn new(grid_w: usize, grid_h: usize) -> Self {
+        let words_per_row = grid_w.div_ceil(64);
         Self {
-            cells: vec![Vec::new(); cells],
-            used: Vec::new(),
+            cells: vec![Vec::new(); grid_w * grid_h],
+            grid_w,
+            occupied: vec![0; words_per_row * grid_h],
+            words_per_row,
         }
     }
 
     fn clear(&mut self) {
-        for cell in self.used.drain(..) {
-            self.cells[cell as usize].clear();
+        for (i, word) in self.occupied.iter_mut().enumerate() {
+            let start = i / self.words_per_row * self.grid_w + i % self.words_per_row * 64;
+            for bit in set_bits(std::mem::take(word)) {
+                self.cells[start + bit].clear();
+            }
         }
     }
 
     #[inline]
-    fn push(&mut self, cell: usize, entity: u32) {
-        let bucket = &mut self.cells[cell];
-        if bucket.is_empty() {
-            self.used.push(cell as u32);
+    fn push(&mut self, (cx, cz): (usize, usize), entity: u32) {
+        self.occupied[cz * self.words_per_row + cx / 64] |= 1 << (cx % 64);
+        self.cells[cz * self.grid_w + cx].push(entity);
+    }
+
+    /// Calls `f` with the entities in cells `x0..=x1` by `z0..=z1`, row by row.
+    #[inline]
+    fn for_each(&self, (x0, x1, z0, z1): (usize, usize, usize, usize), mut f: impl FnMut(usize)) {
+        for cz in z0..=z1 {
+            let row = &self.cells[cz * self.grid_w..][..self.grid_w];
+            let occupied = &self.occupied[cz * self.words_per_row..][..self.words_per_row];
+            for (w, mask) in word_masks(x0, x1) {
+                for bit in set_bits(occupied[w] & mask) {
+                    for &idx in &row[w * 64 + bit] {
+                        f(idx as usize);
+                    }
+                }
+            }
         }
-        bucket.push(entity);
     }
 }
 
@@ -56,14 +78,13 @@ impl SpatialHash {
     pub fn new(map_width: u32, map_height: u32) -> Self {
         let grid_w = ((map_width as usize) >> SPATIAL_CELL_SHIFT).max(1) + 1;
         let grid_h = ((map_height as usize) >> SPATIAL_CELL_SHIFT).max(1) + 1;
-        let total = grid_w * grid_h;
         Self {
             grid_w,
             grid_h,
-            ground_units: Buckets::new(total),
-            air_units: Buckets::new(total),
-            buildings: Buckets::new(total),
-            scrap: Buckets::new(total),
+            ground_units: Buckets::new(grid_w, grid_h),
+            air_units: Buckets::new(grid_w, grid_h),
+            buildings: Buckets::new(grid_w, grid_h),
+            scrap: Buckets::new(grid_w, grid_h),
         }
     }
 
@@ -72,11 +93,6 @@ impl SpatialHash {
         let cx = ((x.max(0.0) as usize) >> SPATIAL_CELL_SHIFT).min(self.grid_w - 1);
         let cz = ((z.max(0.0) as usize) >> SPATIAL_CELL_SHIFT).min(self.grid_h - 1);
         (cx, cz)
-    }
-
-    #[inline]
-    fn cell_idx(&self, cx: usize, cz: usize) -> usize {
-        cz * self.grid_w + cx
     }
 
     /// Rebuilds all buckets from current SoA entity positions with zero bucket reallocation.
@@ -89,18 +105,16 @@ impl SpatialHash {
             if (buildings.flags[i] & BLDG_FLAG_ALIVE) == 0 {
                 continue;
             }
-            let (cx, cz) = self.cell_coords(buildings.pos_x[i], buildings.pos_z[i]);
-            let idx = self.cell_idx(cx, cz);
-            self.buildings.push(idx, i as u32);
+            let cell = self.cell_coords(buildings.pos_x[i], buildings.pos_z[i]);
+            self.buildings.push(cell, i as u32);
         }
 
         for i in 0..scrap.len() {
             if (scrap.flags[i] & SCRAP_FLAG_ACTIVE) == 0 {
                 continue;
             }
-            let (cx, cz) = self.cell_coords(scrap.pos_x[i], scrap.pos_z[i]);
-            let idx = self.cell_idx(cx, cz);
-            self.scrap.push(idx, i as u32);
+            let cell = self.cell_coords(scrap.pos_x[i], scrap.pos_z[i]);
+            self.scrap.push(cell, i as u32);
         }
     }
 
@@ -116,12 +130,11 @@ impl SpatialHash {
             {
                 continue;
             }
-            let (cx, cz) = self.cell_coords(units.pos_x[i], units.pos_z[i]);
-            let idx = self.cell_idx(cx, cz);
+            let cell = self.cell_coords(units.pos_x[i], units.pos_z[i]);
             if units.kind[i] == UnitKind::Helicopter as u8 {
-                self.air_units.push(idx, i as u32);
+                self.air_units.push(cell, i as u32);
             } else {
-                self.ground_units.push(idx, i as u32);
+                self.ground_units.push(cell, i as u32);
             }
         }
     }
@@ -151,16 +164,9 @@ impl SpatialHash {
     }
 
     #[inline]
-    pub fn for_each_ground_unit<F: FnMut(usize)>(&self, x: f32, z: f32, radius: f32, mut f: F) {
-        let (x0, x1, z0, z1) = self.query_bounds(x, z, radius);
-        for cz in z0..=z1 {
-            let row = cz * self.grid_w;
-            for cx in x0..=x1 {
-                for &idx in &self.ground_units.cells[row + cx] {
-                    f(idx as usize);
-                }
-            }
-        }
+    pub fn for_each_ground_unit<F: FnMut(usize)>(&self, x: f32, z: f32, radius: f32, f: F) {
+        self.ground_units
+            .for_each(self.query_bounds(x, z, radius), f);
     }
 
     #[inline]
@@ -170,30 +176,15 @@ impl SpatialHash {
         max_x: f32,
         min_z: f32,
         max_z: f32,
-        mut f: F,
+        f: F,
     ) {
-        let (x0, x1, z0, z1) = self.query_aabb_bounds(min_x, max_x, min_z, max_z);
-        for cz in z0..=z1 {
-            let row = cz * self.grid_w;
-            for cx in x0..=x1 {
-                for &idx in &self.ground_units.cells[row + cx] {
-                    f(idx as usize);
-                }
-            }
-        }
+        self.ground_units
+            .for_each(self.query_aabb_bounds(min_x, max_x, min_z, max_z), f);
     }
 
     #[inline]
-    pub fn for_each_air_unit<F: FnMut(usize)>(&self, x: f32, z: f32, radius: f32, mut f: F) {
-        let (x0, x1, z0, z1) = self.query_bounds(x, z, radius);
-        for cz in z0..=z1 {
-            let row = cz * self.grid_w;
-            for cx in x0..=x1 {
-                for &idx in &self.air_units.cells[row + cx] {
-                    f(idx as usize);
-                }
-            }
-        }
+    pub fn for_each_air_unit<F: FnMut(usize)>(&self, x: f32, z: f32, radius: f32, f: F) {
+        self.air_units.for_each(self.query_bounds(x, z, radius), f);
     }
 
     #[inline]
@@ -203,30 +194,15 @@ impl SpatialHash {
         max_x: f32,
         min_z: f32,
         max_z: f32,
-        mut f: F,
+        f: F,
     ) {
-        let (x0, x1, z0, z1) = self.query_aabb_bounds(min_x, max_x, min_z, max_z);
-        for cz in z0..=z1 {
-            let row = cz * self.grid_w;
-            for cx in x0..=x1 {
-                for &idx in &self.air_units.cells[row + cx] {
-                    f(idx as usize);
-                }
-            }
-        }
+        self.air_units
+            .for_each(self.query_aabb_bounds(min_x, max_x, min_z, max_z), f);
     }
 
     #[inline]
-    pub fn for_each_building<F: FnMut(usize)>(&self, x: f32, z: f32, radius: f32, mut f: F) {
-        let (x0, x1, z0, z1) = self.query_bounds(x, z, radius);
-        for cz in z0..=z1 {
-            let row = cz * self.grid_w;
-            for cx in x0..=x1 {
-                for &idx in &self.buildings.cells[row + cx] {
-                    f(idx as usize);
-                }
-            }
-        }
+    pub fn for_each_building<F: FnMut(usize)>(&self, x: f32, z: f32, radius: f32, f: F) {
+        self.buildings.for_each(self.query_bounds(x, z, radius), f);
     }
 
     #[inline]
@@ -236,29 +212,14 @@ impl SpatialHash {
         max_x: f32,
         min_z: f32,
         max_z: f32,
-        mut f: F,
+        f: F,
     ) {
-        let (x0, x1, z0, z1) = self.query_aabb_bounds(min_x, max_x, min_z, max_z);
-        for cz in z0..=z1 {
-            let row = cz * self.grid_w;
-            for cx in x0..=x1 {
-                for &idx in &self.buildings.cells[row + cx] {
-                    f(idx as usize);
-                }
-            }
-        }
+        self.buildings
+            .for_each(self.query_aabb_bounds(min_x, max_x, min_z, max_z), f);
     }
 
     #[inline]
-    pub fn for_each_scrap<F: FnMut(usize)>(&self, x: f32, z: f32, radius: f32, mut f: F) {
-        let (x0, x1, z0, z1) = self.query_bounds(x, z, radius);
-        for cz in z0..=z1 {
-            let row = cz * self.grid_w;
-            for cx in x0..=x1 {
-                for &idx in &self.scrap.cells[row + cx] {
-                    f(idx as usize);
-                }
-            }
-        }
+    pub fn for_each_scrap<F: FnMut(usize)>(&self, x: f32, z: f32, radius: f32, f: F) {
+        self.scrap.for_each(self.query_bounds(x, z, radius), f);
     }
 }

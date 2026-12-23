@@ -4,6 +4,7 @@
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::bits::{set_bits, word_masks};
 use crate::soa::{BuildingStore, ScrapStore, UnitStore};
 use crate::terrain::TerrainGrid;
 use crate::types::{
@@ -390,21 +391,6 @@ impl FowSystem {
     }
 }
 
-/// Bits `first..=last` as `(word index, mask)` pairs.
-#[inline]
-fn word_masks(first: usize, last: usize) -> impl Iterator<Item = (usize, u64)> {
-    (first / 64..=last / 64).map(move |w| {
-        let mut mask = u64::MAX;
-        if w == first / 64 {
-            mask &= u64::MAX << (first % 64);
-        }
-        if w == last / 64 {
-            mask &= u64::MAX >> (63 - last % 64);
-        }
-        (w, mask)
-    })
-}
-
 /// Which tiles are cliffs, one bit per tile.
 #[derive(Debug, Clone, Default)]
 struct CliffMap {
@@ -498,14 +484,12 @@ impl LiveVision {
         for (w, mut mask) in word_masks(first, last) {
             let word = &mut row[w];
             if let Some(is_visible) = &is_visible {
-                let mut unknown = if record.is_some() {
+                let unknown = if record.is_some() {
                     mask
                 } else {
                     mask & !*word
                 };
-                while unknown != 0 {
-                    let bit = unknown.trailing_zeros() as usize;
-                    unknown &= unknown - 1;
+                for bit in set_bits(unknown) {
                     if !is_visible(w * 64 + bit) {
                         mask &= !(1 << bit);
                     }
@@ -525,16 +509,14 @@ impl LiveVision {
         if last.len() == self.bits.len() {
             for (i, (&now, &last)) in self.bits.iter().zip(last).enumerate() {
                 let start = i / self.words_per_row * self.fow_w + i % self.words_per_row * 64;
-                let mut changed = now ^ last;
+                let changed = now ^ last;
                 if changed == 0 {
                     continue;
                 }
                 if let Some(row) = changed_rows.get_mut(i / self.words_per_row) {
                     *row = true;
                 }
-                while changed != 0 {
-                    let bit = changed.trailing_zeros() as usize;
-                    changed &= changed - 1;
+                for bit in set_bits(changed) {
                     let is_live = now >> bit & 1 != 0;
                     grid[start + bit] = if is_live {
                         FowState::Visible as u8
@@ -668,29 +650,48 @@ fn stamp_emitter(
     let check_cliffs = !e.is_air && may_be_blocked_by_cliff(ground, e.x, e.z, radius);
     let offset_x = |fx: i32| (fx as f32 + 0.5) * cell_scale - e.x;
 
+    // The cells of a row within the circle are contiguous. Estimate the ends for many rows at a
+    // time, which the compiler can vectorize.
+    const ROWS: usize = 64;
+    // More than the estimates can be off by, in cells.
+    const MARGIN: f32 = 0.02;
+    // Added so that rounding towards zero always rounds down.
+    const BIAS: f32 = 1024.0;
+    let offset_z = |fz: i32| (fz as f32 + 0.5) * cell_scale - e.z;
+    let mut spans = [[0i32; 4]; ROWS];
+
     for fz in min_z..=max_z {
-        let wz = (fz as f32 + 0.5) * cell_scale;
-        let dz = wz - e.z;
+        let slot = (fz - min_z) as usize % ROWS;
+        if slot == 0 {
+            for (fz, span) in (fz..=max_z).zip(&mut spans) {
+                let dz = offset_z(fz);
+                let half = (r_sq - dz * dz).max(0.0).sqrt();
+                let left = (e.x - half) / cell_scale - 0.5 + BIAS;
+                let right = (e.x + half) / cell_scale - 0.5 + BIAS;
+                *span = [left - MARGIN, left + MARGIN, right - MARGIN, right + MARGIN]
+                    .map(|cell| cell as i32 - BIAS as i32);
+            }
+        }
+        let dz = offset_z(fz);
         let dz_sq = dz * dz;
         if dz_sq > r_sq {
             continue;
         }
 
-        // The cells of a row within the circle are contiguous. Estimate the ends, one cell too
-        // far out to allow for rounding, then move them in to the first cells that are inside.
         let inside = |fx: i32| {
             let dx = offset_x(fx);
             dx * dx + dz_sq <= r_sq
         };
-        let half = (r_sq - dz_sq).sqrt();
-        let mut first = (((e.x - half) / cell_scale) as i32 - 1).max(min_x);
-        let mut last = (((e.x + half) / cell_scale) as i32 + 1).min(max_x);
-        while first <= last && !inside(first) {
+        let [left_low, left_high, right_low, right_high] = spans[slot];
+        let mut first = left_low + 1;
+        if left_low != left_high && !inside(first) {
             first += 1;
         }
-        while first <= last && !inside(last) {
+        let mut last = right_high;
+        if right_low != right_high && !inside(last) {
             last -= 1;
         }
+        let (first, last) = (first.max(min_x), last.min(max_x));
         if first > last {
             continue;
         }
@@ -836,5 +837,44 @@ mod tests {
             assert!(world.fow.teams == afresh.teams, "tick {tick}");
         }
         assert!(changes > 10);
+    }
+
+    #[test]
+    fn vision_covers_exactly_the_cells_within_the_radius() {
+        let terrain = TerrainGrid::new(150, 90);
+        let cliffs = CliffMap::new(&terrain);
+        let ground = Ground {
+            terrain: &terrain,
+            cliffs: &cliffs,
+        };
+        let mut seed = 1u32;
+        let mut random = |below: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) % below
+        };
+        for i in 0..3000 {
+            // Coarse steps put many cells right at the edge of the circle.
+            let steps = [1.0, 4.0, 1000.0][i % 3];
+            let mut coordinate = |max: u32| random(max * steps as u32) as f32 / steps;
+            let (x, z, radius) = (coordinate(150), coordinate(90), coordinate(45));
+            let e = VisionEmitter {
+                x,
+                z,
+                y: 0.0,
+                radius,
+                is_air: false,
+            };
+            let mut live = LiveVision::new(75, 45);
+            stamp_emitter(&mut live, ground, &e, radius, &[], None);
+            for fz in 0..45 {
+                for fx in 0..75 {
+                    let dx = (fx as f32 + 0.5) * 2.0 - x;
+                    let dz = (fz as f32 + 0.5) * 2.0 - z;
+                    let expected = dx * dx + dz * dz <= radius * radius;
+                    let seen = live.is_all_marked(fz, fx, fx);
+                    assert_eq!(seen, expected, "{fx},{fz} from {x},{z} within {radius}");
+                }
+            }
+        }
     }
 }
