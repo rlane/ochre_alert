@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building concept study</title>
+<meta name="claude:search" content="A gallery of 80 low-poly 3D buildings for the maps of a strategy game: alpine village, Midwest farmland, and desert city. Each model turns when dragged and shows its footprint in tiles. The reader marks each one keep, change, or drop, adds notes, and copies the list of picks. Dark game-style page, like an asset review board.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;600&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#1b2026;--panel:#262d35;--ink:#f4f1ea;--soft:#b3bcc5;--ochre:#f0a92e;--line:#3d4752}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,"Segoe UI",sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Barlow Condensed","Arial Narrow",sans-serif;font-weight:700;line-height:1.05;margin:0}
+h1{font-size:clamp(32px,5vw,46px)}h2{font-size:32px}h3{font-size:22px}
+p{margin:0;max-width:68ch}
+header,main,footer{padding-inline:max(16px,calc((100vw - 1360px)/2))}
+header{padding-block:22px 14px;display:grid;gap:8px}
+header p,.note,h2 span{color:var(--soft)}
+nav{position:sticky;top:0;z-index:2;background:var(--bg);border-bottom:1px solid var(--line);padding:8px max(16px,calc((100vw - 1360px)/2));display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+nav a,button{font:600 16px/1 Barlow,"Segoe UI",sans-serif;min-height:44px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--ink);padding:0 14px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
+nav a[aria-current]{background:var(--ochre);border-color:var(--ochre);color:#1b1405}
+#copy{margin-left:auto}
+:focus-visible{outline:3px solid var(--ochre);outline-offset:2px}
+canvas{display:block;width:100%;touch-action:pan-y;cursor:grab;background:#39424c}
+canvas:active{cursor:grabbing}
+#together{aspect-ratio:16/9;max-height:74vh}
+section{padding-block:36px 0}
+h2 span{font:400 16px Barlow,"Segoe UI",sans-serif;margin-left:10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px;margin-top:14px}
+article{background:var(--panel);border-radius:4px;overflow:hidden;display:flex;flex-direction:column}
+article canvas{aspect-ratio:8/7}
+.text{padding:12px 14px;display:grid;gap:6px;flex:1;align-content:start}
+.meta{font-size:14px;color:var(--soft)}.meta b{color:var(--ochre);font-weight:600}
+.note{font-size:15px}
+.marks{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--line)}
+.marks button{border:0;border-radius:0;background:none;color:var(--soft)}
+.marks button+button{border-left:1px solid var(--line)}
+.marks button[aria-pressed=true]{color:#101418}
+.marks [data-v=keep][aria-pressed=true]{background:#7fcf8a}
+.marks [data-v=change][aria-pressed=true]{background:var(--ochre)}
+.marks [data-v=drop][aria-pressed=true]{background:#ef7f6d}
+input{font:16px Barlow,"Segoe UI",sans-serif;width:100%;min-height:44px;border:0;border-top:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 14px}
+textarea{width:100%;height:180px;font:15px/1.4 monospace;background:var(--bg);color:var(--ink);border:1px solid var(--line);padding:10px;margin-top:10px}
+footer{padding-block:36px 48px}
+[hidden]{display:none!important}
+@media(max-width:620px){#copy{margin-left:0;flex:1}nav a{flex:1;padding:0 8px}}
+</style>
+<script type="importmap">{"imports":{"three":"./three.js"}}</script>
+</head>
+<body>
+<header>
+<h1>Building concept study</h1>
+<p>80 candidates, shown with the game’s own lights and camera angle. Drag a picture to turn it. Mark each building, then copy your picks and paste them to Claude. Unmarked buildings count as keep.</p>
+</header>
+<nav><a href="#alpine">Alpine Village</a><a href="#farmland">Farmland</a><a href="#desert">Urban Desert</a><button id="copy" type="button">Copy picks</button></nav>
+<main>
+<p id="status" role="status" style="padding-block:14px">Loading the models…</p>
+<canvas id="together" tabindex="0" role="img" aria-label="All buildings of this biome together"></canvas>
+<div id="classes"></div>
+</main>
+<footer><p>The grid under each building is its hitbox in map tiles, and the tank and soldier are at game scale. “Landmark” marks buildings meant to be rare, at most a few on a map.</p>
+<textarea id="picks" aria-label="Your picks as text" readonly hidden></textarea></footer>
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const status = $('status');
+const KEY = 'building-study-picks';
+let picks = {};
+try { picks = JSON.parse(localStorage.getItem(KEY)) ?? {}; } catch {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(picks)); } catch {} count(); };
+const count = () => { const n = Object.values(picks).filter((p) => p.mark).length; $('copy').textContent = n ? `Copy picks (${n} marked)` : 'Copy picks'; };
+
+const SIZES = { small: ['Small', 'today one 3×3 house', 8.8], large: ['Large', 'today one 5×4 building', 11.4], block: ['Block', 'today one 6×6 building, in the city only', 13.8], tower: ['Tower', 'today one 8×8 building, in the city only', 17.5] };
+const NAMES = { alpine: 'Alpine Village', farmland: 'Farmland', desert: 'Urban Desert' };
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+
+function fit(canvas) {
+  const scale = Math.min(devicePixelRatio || 1, 2);
+  const box = canvas.getBoundingClientRect();
+  canvas.width = Math.max(1, Math.round(box.width * scale));
+  canvas.height = Math.max(1, Math.round(box.height * scale));
+}
+/** Turns a picture by dragging or with the arrow keys. */
+function turnable(canvas, draw) {
+  let [turn, from, queued] = [0, null, false];
+  const update = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; draw(turn); }); } };
+  canvas.onpointerdown = (e) => { from = { x: e.clientX, turn }; canvas.setPointerCapture(e.pointerId); };
+  canvas.onpointermove = (e) => { if (from) { turn = from.turn + (e.clientX - from.x) * 0.012; update(); } };
+  canvas.onpointerup = canvas.onpointercancel = () => { from = null; };
+  canvas.ondblclick = () => { turn = 0; update(); };
+  canvas.onkeydown = (e) => {
+    const step = { ArrowLeft: -Math.PI / 8, ArrowRight: Math.PI / 8 }[e.key];
+    if (step) { e.preventDefault(); turn += step; update(); }
+  };
+  return update;
+}
+
+function card(study, biome, d) {
+  const canvas = el('canvas', { tabIndex: 0, ariaLabel: `${d.name}. Drag or use the arrow keys to turn it.` });
+  canvas.setAttribute('role', 'img');
+  const meta = el('div', { className: 'meta', textContent: `${d.footprint.join(' × ')} tiles` });
+  if (d.landmark) meta.append(' · ', el('b', { textContent: 'Landmark' }));
+  const note = el('input', { id: `note-${d.id}`, placeholder: 'What should change?', value: picks[d.id]?.note ?? '' });
+  note.setAttribute('aria-label', `Note on ${d.name}`);
+  const marks = el('div', { className: 'marks' });
+  const show = () => {
+    for (const b of marks.children) b.setAttribute('aria-pressed', picks[d.id]?.mark === b.dataset.v);
+    note.hidden = picks[d.id]?.mark !== 'change';
+  };
+  for (const [v, label] of [['keep', 'Keep'], ['change', 'Change'], ['drop', 'Drop']]) {
+    const b = el('button', { type: 'button', textContent: label, onclick: () => {
+      const p = (picks[d.id] ??= {});
+      p.mark = p.mark === v ? undefined : v;
+      save(); show();
+      if (p.mark === 'change') note.focus();
+    } });
+    b.dataset.v = v;
+    marks.append(b);
+  }
+  note.oninput = () => { (picks[d.id] ??= {}).note = note.value; save(); };
+  show();
+  const update = turnable(canvas, (turn) => study.card(canvas, biome, d, SIZES[d.size][2], turn));
+  return { canvas, update, node: el('article', {}, canvas, el('div', { className: 'text' }, el('h3', { textContent: d.name }), meta, el('p', { className: 'note', textContent: d.note })), marks, note) };
+}
+
+try {
+  const { DESIGNS, Study } = await import('./study.js');
+  const study = new Study();
+  let run = 0;
+  const frame = () => new Promise((r) => setTimeout(r, 0));
+  async function open() {
+    const mine = ++run;
+    const biome = DESIGNS[location.hash.slice(1)] ? location.hash.slice(1) : 'alpine';
+    for (const a of document.querySelectorAll('nav a')) a.hash === `#${biome}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+    const cards = [];
+    $('classes').replaceChildren(...Object.keys(SIZES).flatMap((size) => {
+      const designs = DESIGNS[biome].filter((d) => d.size === size);
+      if (!designs.length) return [];
+      const made = designs.map((d) => card(study, biome, d));
+      cards.push(...made);
+      return el('section', {}, el('h2', { textContent: SIZES[size][0] }, el('span', { textContent: SIZES[size][1] })), el('div', { className: 'grid' }, ...made.map((c) => c.node)));
+    }));
+    const big = $('together');
+    big.setAttribute('aria-label', `All ${DESIGNS[biome].length} ${NAMES[biome]} buildings together`);
+    status.hidden = false;
+    status.textContent = `Drawing ${NAMES[biome]}…`;
+    await frame();
+    fit(big);
+    turnable(big, (turn) => study.lineup(big, biome, turn))();
+    for (const c of cards) {
+      await frame();
+      if (mine !== run) return;
+      fit(c.canvas);
+      c.update();
+    }
+    status.hidden = true;
+  }
+  addEventListener('hashchange', () => { scrollTo(0, 0); open(); });
+  await open();
+  $('copy').onclick = async () => {
+    const lines = Object.entries(NAMES).flatMap(([biome, name]) => {
+      const marked = DESIGNS[biome].filter((d) => picks[d.id]?.mark);
+      return marked.length ? [`${name}:`, ...marked.map((d) => `- ${picks[d.id].mark}: ${d.name} (${d.id})${picks[d.id].mark === 'change' && picks[d.id].note ? ` - ${picks[d.id].note}` : ''}`)] : [];
+    });
+    const text = lines.length ? `Building picks (unmarked = keep)\n${lines.join('\n')}` : 'Building picks: keep all 80';
+    try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; setTimeout(count, 1500); }
+    catch { $('picks').hidden = false; $('picks').value = text; $('picks').focus(); $('picks').select(); }
+  };
+  count();
+} catch (e) {
+  console.error(e);
+  status.hidden = false;
+  status.textContent = 'The models could not be drawn. This page needs WebGL, which is off or missing in this browser.';
+}
+</script>
+</body>
+</html>

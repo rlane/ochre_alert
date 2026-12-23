@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Building sheets</title>
+<script type="importmap">{"imports":{"three":"./three.js"}}</script>
+<script type="module">
+// Draws one labelled image per biome and size class, and one of each biome's buildings together.
+import { BIOMES, DESIGNS, Study } from './study.js';
+const study = new Study();
+const SPAN = { small: 8.8, large: 11.4, block: 13.8, tower: 17.5 };
+const TITLES = { small: 'Small', large: 'Large', block: 'Block', tower: 'Tower' };
+const BIOME_TITLES = { alpine: 'Alpine Village', farmland: 'Farmland', desert: 'Urban Desert' };
+const sheets = BIOMES.flatMap((biome) => {
+  const sizes = [...new Set(DESIGNS[biome].map((d) => d.size))];
+  return sizes.length ? [...sizes.map((size) => `${biome}-${size}`), `${biome}-together`] : [];
+});
+window.drawSheet = (name) => {
+  const [biome, size] = name.split('-');
+  const out = document.createElement('canvas');
+  const g = out.getContext('2d');
+  if (size === 'together') {
+    [out.width, out.height] = [1920, 1200];
+    study.lineup(out, biome);
+    return out.toDataURL('image/webp', 0.88);
+  }
+  const [W, H, CAP, TOP] = [480, 420, 52, 64];
+  [out.width, out.height] = [W * 4, TOP + (H + CAP) * 2];
+  g.fillStyle = '#1b2026';
+  g.fillRect(0, 0, out.width, out.height);
+  g.fillStyle = '#fff';
+  g.font = '700 30px "DejaVu Sans", sans-serif';
+  g.fillText(`${BIOME_TITLES[biome]}: ${TITLES[size]}`, 20, 43);
+  DESIGNS[biome].filter((d) => d.size === size).forEach((design, i) => {
+    const card = document.createElement('canvas');
+    [card.width, card.height] = [W - 4, H];
+    study.card(card, biome, design, SPAN[size]);
+    const [x, y] = [(i % 4) * W, TOP + Math.floor(i / 4) * (H + CAP)];
+    g.drawImage(card, x + 2, y);
+    g.fillStyle = '#fff';
+    g.font = '700 20px "DejaVu Sans", sans-serif';
+    g.fillText(design.name, x + 14, y + H + 32);
+    g.fillStyle = design.landmark ? '#ffcf5a' : '#a9b4bf';
+    g.font = '18px "DejaVu Sans", sans-serif';
+    g.textAlign = 'right';
+    g.fillText(`${design.landmark ? 'landmark  ' : ''}${design.footprint.join('×')}`, x + W - 14, y + H + 32);
+    g.textAlign = 'left';
+  });
+  return out.toDataURL('image/webp', 0.88);
+};
+window.sheets = sheets;
+</script>
