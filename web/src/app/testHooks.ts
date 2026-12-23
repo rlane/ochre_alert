@@ -1,0 +1,278 @@
+import * as THREE from 'three';
+import { UNIT_STRIDE_WORDS, UnitFlags, UnitWord, type BuildingKind } from '../bridge/abi';
+import { DEFAULT_AI_DIFFICULTY, DEFAULT_AI_PROFILE_ID } from '../bridge/aiCatalog';
+import { pingKindToCode } from '../net/netProtocol';
+import type { PingKind } from '../renderer/vfxLayer';
+import type { LobbyTabId } from '../ui/lobbyModal';
+import { getOwnedBuildings, getOwnedUnits, getVisibleEntitiesSample } from './entitySamples';
+import type { Game } from './game';
+import { getHudLayoutAudit } from './hudAudit';
+import { getSelectedSummary } from './selectedSummary';
+
+declare global {
+  interface Window {
+    /** What the browser tests in `tools/` use to control and inspect the game. */
+    __RTS__?: ReturnType<typeof createTestHooks>;
+  }
+}
+
+export function createTestHooks(game: Game) {
+  const {
+    sim,
+    netClient,
+    sfx,
+    sceneRenderer,
+    input,
+    lobby,
+    hud,
+    session,
+    bugReports,
+    perf,
+    frames,
+  } = game;
+  const groundScratch = new THREE.Vector3();
+  const screenScratch = { x: 0, y: 0 };
+
+  const projectWorldToScreen = (x: number, y: number, z: number) => {
+    const rect = game.dom.canvas.getBoundingClientRect();
+    sceneRenderer.isoCamera.worldToScreen(x, y, z, rect, screenScratch);
+    const visible =
+      screenScratch.x >= rect.left &&
+      screenScratch.x <= rect.right &&
+      screenScratch.y >= rect.top &&
+      screenScratch.y <= rect.bottom;
+    return { x: screenScratch.x, y: screenScratch.y, visible };
+  };
+
+  const screenToWorld = (px: number, py: number) => {
+    const rect = game.dom.canvas.getBoundingClientRect();
+    const hit = sceneRenderer.isoCamera.screenToGround(px, py, rect, groundScratch);
+    return hit ? { x: groundScratch.x, z: groundScratch.z } : null;
+  };
+
+  return {
+    setZoom: (frustumHalfH: number, targetX?: number, targetZ?: number) => {
+      sceneRenderer.isoCamera.setZoomImmediate(frustumHalfH, targetX, targetZ);
+    },
+    jumpHome: () => input.jumpToHomeBase(true),
+    openLobby: (tab?: LobbyTabId | 'multiplayer') => lobby.open(tab),
+    closeLobby: () => {
+      const wasStartup = lobby.isStartup;
+      lobby.close();
+      if (wasStartup && sim.isPaused) void game.pause.setSafely(false);
+    },
+    canPlaceBuilding: (gx: number, gz: number, kind: BuildingKind, teamId?: number) =>
+      sim.placement.check(gx, gz, kind, teamId ?? sim.localTeamId).valid,
+    startSkirmish: (
+      seed = 1337,
+      playerCount = 2,
+      teamCount = 2,
+      botProfiles?: string[],
+      mapWidth?: number,
+      mapHeight?: number,
+      aiDifficulty = DEFAULT_AI_DIFFICULTY
+    ) =>
+      session.startSkirmish({
+        seed,
+        playerCount,
+        teamCount,
+        botProfiles,
+        mapWidth,
+        mapHeight,
+        aiDifficulty,
+      }),
+    startBenchmarkDemo: (seed = 1337, unitCount = 2000) => session.startBenchmark(seed, unitCount),
+    getAiCatalog: () => sim.getAiCatalog(),
+    getActiveBotProfiles: () => sim.getActiveBotProfiles(),
+    getPlayerIncome: (playerId: number) => sim.getPlayerIncome(playerId),
+    getAudioTelemetry: () => sfx.getAudioTelemetry(),
+    loadScenario: (name: string) => session.loadScenario(name),
+    loadCheckpoint: (bytes: Uint8Array | number[]) =>
+      session.loadCheckpoint(bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes)),
+    saveCheckpoint: async () => {
+      const b = await sim.saveCheckpoint();
+      return b ? Array.from(b) : null;
+    },
+    loadBugReportJson: (json: string) => session.loadBugReport(json),
+    setPaused: (paused: boolean) => game.pause.set(paused),
+    isPaused: () => sim.isPaused,
+    isSkirmishPaused: () => sim.isPaused,
+    getSelectedBuildingIds: () => [...sim.selection.buildingIds],
+    isHelpOpen: () => hud.isHelpOpen(),
+    isBugReportModalOpen: () => bugReports.isOpen,
+    openBugReportModal: () => {
+      void bugReports.openDialog();
+    },
+    getControlGroupForEntity: (entityId: number) => input.getControlGroupForEntity(entityId),
+    getRenderedFrameCount: () => frames.renderedCount,
+    stepTicks: (count: number) => sim.stepTicks(count),
+    getPathingTelemetry: () => sim.getPathingTelemetry(),
+    getMapFeatures: () => sim.getMapFeatures(),
+    previewFormationSlots: async (x0: number, z0: number, x1: number, z1: number) =>
+      Array.from(await sim.formationPreview.ask(x0, z0, x1, z1)),
+    issueFormationLine: (x0: number, z0: number, x1: number, z1: number, shiftQueue = false) =>
+      sim.commands.formationLine(x0, z0, x1, z1, shiftQueue),
+    resetMotionMetrics: () => sim.resetMotionMetrics(),
+    projectWorldToScreen,
+    screenToWorld,
+    getHudLayoutAudit: () => getHudLayoutAudit(game.dom.hudRoot),
+    getSelectedSummary: () => getSelectedSummary(sim),
+    getVisibleEntitiesSample: (limit?: number) => getVisibleEntitiesSample(game, limit),
+    getActiveOrderLineCount: () => sceneRenderer.activeOrderLineCount,
+    getSelectedOrderChains: () => sim.orders.getSelected(),
+    getActiveFlyingTracerCount: () => sceneRenderer.vfx.getActiveFlyingTracerCount(),
+    getActiveRangeCircleCount: () => sceneRenderer.activeRangeCircleCount,
+    getActiveTankShellCount: () => sceneRenderer.activeTankShellCount,
+    getActiveArtilleryShellCount: () => sceneRenderer.activeArtilleryShellCount,
+    getActiveSmokeShellCount: () => sceneRenderer.activeSmokeShellCount,
+    getSmokeCloudCount: () => sim.getSmokeCloudCount(),
+    getActiveRocketCount: () => sceneRenderer.activeRocketCount,
+    getFowGhostCount: () => sceneRenderer.fowGhosts.count,
+    getFowGhosts: () =>
+      Array.from(sceneRenderer.fowGhosts.getGhosts().values()).map((g) => ({
+        unitId: g.unitId,
+        kind: g.kind,
+        team: g.team,
+        owner: g.owner,
+        x: g.x,
+        y: g.y,
+        z: g.z,
+        lastSeenSimTimeSec: g.lastSeenSimTimeSec,
+      })),
+    getBandwidthKBps: () => netClient.getBandwidthKBps(),
+    issueArtilleryCall: (x: number, z: number) => sim.commands.callArtillery(x, z),
+    setArtilleryMode: (enabled: boolean) => input.setArtilleryMode(enabled),
+    isArtilleryModeActive: () =>
+      input.artilleryTarget.active && input.artilleryTarget.mode === 'artillery',
+    getArtilleryStatus: () => ({
+      cooldownSec: sim.getArtilleryCooldownSec(),
+      cost: sim.getArtilleryCost(),
+      active: input.artilleryTarget.active && input.artilleryTarget.mode === 'artillery',
+    }),
+    issueSmokeCall: (x: number, z: number) => sim.commands.callSmoke(x, z),
+    setSmokeMode: (enabled: boolean) => input.setSmokeMode(enabled),
+    isSmokeModeActive: () =>
+      input.artilleryTarget.active && input.artilleryTarget.mode === 'smoke',
+    getSmokeStatus: () => ({
+      cooldownSec: sim.getSmokeCooldownSec(),
+      cost: sim.getSmokeCost(),
+      active: input.artilleryTarget.active && input.artilleryTarget.mode === 'smoke',
+      cloudCount: sim.getSmokeCloudCount(),
+    }),
+    getRenderedProjectiles: () => sceneRenderer.getRenderedProjectiles(),
+    isStartupLobbyOpen: () => lobby.visible && lobby.isStartup,
+    getFps: () => hud.getDisplayedFps(),
+    getRendererPerfStats: () => perf.get(),
+    downloadPerfStats: () => perf.download(),
+    exportBugReportJson: (description?: string, screenshotPngB64?: string) =>
+      bugReports.export(description, screenshotPngB64),
+    saveBugReport: (description?: string, screenshotPngB64?: string) =>
+      bugReports.save(description, screenshotPngB64),
+    getAnimationTimeSec: () => sceneRenderer.getAnimationTimeSec(),
+    isPausedInteractionBoostActive: () => sim.isPaused && frames.isUserActive(),
+    isAudioPaused: () => sfx.isPaused(),
+    isMuted: () => sfx.isMuted(),
+    setMuted: (muted: boolean) => {
+      sfx.setMuted(muted);
+      hud.setMuteVisual(muted);
+    },
+    connectMultiplayer: (url: string, name = 'Commander', team = 0, spectator = false) => {
+      netClient.connect(url, name, team, spectator);
+    },
+    startMultiplayerMatch: (
+      seed = 1337,
+      teamCount = 2,
+      aiBackfill = true,
+      aiProfile = DEFAULT_AI_PROFILE_ID,
+      aiDifficulty = DEFAULT_AI_DIFFICULTY
+    ) => {
+      netClient.sendLobbyConfig(
+        seed,
+        teamCount,
+        aiBackfill,
+        true,
+        32,
+        aiProfile,
+        undefined,
+        undefined,
+        aiDifficulty
+      );
+    },
+    simulateDisconnect: () => netClient.simulateNetworkDrop(),
+    disconnectMultiplayer: () => session.leaveServerMatch(),
+    addPing: (x: number, z: number, kind: PingKind = 'attack') => {
+      sceneRenderer.vfx.addPing(x, z, kind);
+      input.recordTacticalAlert(x, z);
+      if (netClient.phase !== 'IN_MATCH') {
+        sim.commands.mapPing(pingKindToCode(kind), x, z);
+      }
+    },
+    getActivePingCount: () => sceneRenderer.vfx.pings.length,
+    getLastAlertPosition: () => input.getLastAlertPos(),
+    toggleFow: () => {
+      sceneRenderer.fowOverlay.enabled = !sceneRenderer.fowOverlay.enabled;
+    },
+    setOmniscient: (enabled: boolean) => {
+      sceneRenderer.omniscientView = enabled;
+    },
+    selectOwnedUnits: () => {
+      sim.selection.clear();
+      const count = sim.getUnitCount();
+      const u32 = sim.views.unitsU32;
+      let selected = 0;
+      for (let i = 0; i < count; i++) {
+        const base = i * UNIT_STRIDE_WORDS;
+        const f = u32[base + UnitWord.Flags];
+        if ((f & UnitFlags.Alive) === 0 || (f & (UnitFlags.Garrisoned | UnitFlags.Docked)) !== 0) {
+          continue;
+        }
+        const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
+        if (owner === sim.localPlayerId) {
+          sim.selection.setUnit(i, true);
+          selected++;
+        }
+      }
+      sim.selection.refresh();
+      return selected;
+    },
+    issueMoveSelected: (x: number, z: number) => {
+      sim.commands.move(x, z, false);
+      sceneRenderer.vfx.spawnOrderRipple(x, z, false);
+    },
+    issueBuildOrder: (kind: BuildingKind, x: number, z: number) =>
+      sim.commands.build(kind, x, z, false),
+    getOwnedUnits: () => getOwnedUnits(sim),
+    getOwnedBuildings: () => getOwnedBuildings(sim),
+    getStatus: () => ({
+      crossOriginIsolated: globalThis.crossOriginIsolated === true,
+      sharedArrayBuffer: sim.isSharedArrayBufferActive,
+      linearMemoryShared: sim.isLinearMemoryShared,
+      dataSource: sim.dataSource,
+      isDemoMode: sim.isDemoMode,
+      isPaused: sim.isPaused,
+      parallelEnabled: sim.isParallelEnabled,
+      localPlayerId: sim.localPlayerId,
+      localTeamId: sim.localTeamId,
+      mapWidth: sim.getMapWidth(),
+      mapHeight: sim.getMapHeight(),
+      unitCount: sim.getUnitCount(),
+      buildingCount: sim.getBuildingCount(),
+      scrapCount: sim.getScrapCount(),
+      ownedUnitCount: getOwnedUnits(sim).length,
+      ownedBuildingCount: getOwnedBuildings(sim).length,
+      zoomMode: sceneRenderer.isoCamera.getZoomMode(),
+      frustumHalfH: sceneRenderer.isoCamera.frustumHalfH,
+      cameraTargetX: sceneRenderer.isoCamera.targetX,
+      cameraTargetZ: sceneRenderer.isoCamera.targetZ,
+      tick: sim.getTick(),
+      credits: sim.getCredits(),
+      incomePerSec: sim.telemetry.incomePerSec,
+      netPhase: netClient.phase,
+      rttMs: netClient.rttMs,
+      baselineCount: netClient.baselineCount,
+      deltaCount: netClient.deltaCount,
+      reconnectToken: netClient.reconnectToken.toString(),
+      fowEnabled: sceneRenderer.fowOverlay.enabled,
+    }),
+  };
+}

@@ -1,0 +1,320 @@
+import { DEFAULT_AI_DIFFICULTY } from '../bridge/aiCatalog';
+import type { SimBridge } from '../bridge/simBridge';
+import { clearMpSession } from '../net/mpSessionStorage';
+import type { NetClientCallbacks } from '../net/netClient';
+import { showLoadFailure } from '../ui/loadFailure';
+import type { Game } from './game';
+
+type MatchStart = Parameters<NonNullable<NetClientCallbacks['onMatchStart']>>[0];
+
+export interface SkirmishSetup {
+  seed: number;
+  playerCount: number;
+  teamCount: number;
+  /** One for each AI player, or the default AI for all. */
+  botProfiles?: readonly string[];
+  mapWidth?: number;
+  mapHeight?: number;
+  aiDifficulty?: number;
+}
+
+/** What a bug report file says about how the match looked. */
+interface BugReportView {
+  local_player_id?: number;
+  local_team_id?: number;
+  client_meta?: {
+    camera?: { targetX?: number; targetZ?: number; frustumHalfH?: number };
+    ui?: { fowEnabled?: boolean; omniscientView?: boolean };
+  };
+}
+
+/**
+ * Switches between matches: skirmishes, the benchmark, scenarios, saved states, replays and
+ * matches on a server. Whatever has to be reset between two matches is reset here.
+ */
+export class MatchSession {
+  /** What a rematch repeats, on another map. */
+  private lastSkirmish: Omit<SkirmishSetup, 'seed'> = { playerCount: 2, teamCount: 2 };
+  /** Map seed of the current match on a server, or -1. */
+  private serverMapSeed = -1;
+  /** Changes at every start of a match on a server, so that a slow one can tell it is outdated. */
+  private serverMatchVersion = 0;
+  private pausedForGameOver = false;
+
+  constructor(private readonly game: Game) {}
+
+  // --- Local matches ---
+
+  public async startSkirmish(setup: SkirmishSetup): Promise<void> {
+    const { sim, lobby, sceneRenderer } = this.game;
+    const { seed, ...rest } = setup;
+    this.lastSkirmish = rest;
+    this.leaveMatch();
+    sim.localPlayerId = 0;
+    sim.localTeamId = 0;
+    this.setOmniscient(false);
+    await this.startSim(
+      seed,
+      0,
+      setup.playerCount,
+      setup.teamCount,
+      setup.botProfiles,
+      setup.mapWidth,
+      setup.mapHeight,
+      setup.aiDifficulty ?? DEFAULT_AI_DIFFICULTY
+    );
+    await this.game.pause.set(false);
+    lobby.setAiCatalog(sim.getAiCatalog());
+    sceneRenderer.rebuildTerrain();
+    this.lookAtHomeBase();
+  }
+
+  /** Starts another match with the last skirmish's settings on a new map. */
+  public rematch(): Promise<void> {
+    return this.startSkirmish({
+      ...this.lastSkirmish,
+      seed: Math.floor(Math.random() * 99999) + 1,
+    });
+  }
+
+  public async startBenchmark(seed: number, unitCount: number): Promise<void> {
+    const { sim, sceneRenderer } = this.game;
+    this.leaveMatch();
+    sim.localPlayerId = 0;
+    sim.localTeamId = 0;
+    this.setOmniscient(true);
+    await this.startSim(seed, unitCount);
+    await this.game.pause.set(false);
+    sceneRenderer.rebuildTerrain();
+    sceneRenderer.isoCamera.setZoomImmediate(
+      22,
+      sim.getMapWidth() * 0.5,
+      sim.getMapHeight() * 0.45
+    );
+  }
+
+  public async loadScenario(name: string): Promise<boolean> {
+    const { sim, input, sceneRenderer, hud } = this.game;
+    this.leaveMatch();
+    if (!(await this.tryLoad(() => sim.loadScenario(name)))) return false;
+    await this.game.pause.set(false);
+    this.setOmniscient(name === 'strategic_zoom_32p');
+    sceneRenderer.rebuildTerrain();
+    if (name === 'strategic_zoom_32p') {
+      sceneRenderer.isoCamera.setZoomImmediate(142, 128, 128);
+    } else if (name === 'bridge_pathing' || name === 'infantry_bridge') {
+      sceneRenderer.isoCamera.setZoomImmediate(24, 128, 128);
+    } else {
+      input.jumpToHomeBase(true);
+    }
+    hud.showToast(`Loaded scenario: ${name}`, 'info');
+    return true;
+  }
+
+  public async loadCheckpoint(bytes: Uint8Array): Promise<boolean> {
+    const { sim, input, sceneRenderer, hud } = this.game;
+    this.leaveMatch();
+    if (!(await this.tryLoad(() => sim.loadCheckpoint(bytes)))) return false;
+    await this.game.pause.set(false);
+    this.setOmniscient(false);
+    sceneRenderer.rebuildTerrain();
+    input.jumpToHomeBase(true);
+    hud.showToast('Loaded .oastate replay checkpoint', 'info');
+    return true;
+  }
+
+  /** Restores the match, the player and the camera. Doesn't pause or resume. */
+  public async loadBugReport(json: string): Promise<boolean> {
+    const { sim, input, sceneRenderer } = this.game;
+    this.leaveMatch();
+    if (!(await sim.loadBugReportState(json))) return false;
+
+    let view: BugReportView | null;
+    try {
+      view = JSON.parse(json) as BugReportView | null;
+    } catch {
+      view = null;
+    }
+    if (typeof view?.local_player_id === 'number') sim.localPlayerId = view.local_player_id;
+    if (typeof view?.local_team_id === 'number') sim.localTeamId = view.local_team_id;
+    sceneRenderer.omniscientView = Boolean(view?.client_meta?.ui?.omniscientView ?? false);
+    sceneRenderer.fowOverlay.enabled = view?.client_meta?.ui?.fowEnabled ?? true;
+    sceneRenderer.rebuildTerrain();
+    const cam = view?.client_meta?.camera;
+    if (
+      typeof cam?.frustumHalfH === 'number' &&
+      typeof cam.targetX === 'number' &&
+      typeof cam.targetZ === 'number'
+    ) {
+      sceneRenderer.isoCamera.setZoomImmediate(cam.frustumHalfH, cam.targetX, cam.targetZ);
+    } else {
+      input.jumpToHomeBase(true);
+    }
+    this.game.frames.drawSoon();
+    return true;
+  }
+
+  public playReplay(): void {
+    const { sim, replay, sceneRenderer } = this.game;
+    this.leaveMatch();
+    replay.playing = true;
+    sceneRenderer.omniscientView = true;
+    sim.attachExternalMode('REPLAY', replay.views, null, (dt) => replay.step(dt));
+    void this.game.pause.setSafely(false);
+    sceneRenderer.rebuildTerrain();
+  }
+
+  /** Starts a local simulation. Nothing is playable without it, so a failure covers the page. */
+  private async startSim(...args: Parameters<SimBridge['init']>): Promise<void> {
+    await this.orShowLoadFailure(this.game.sim.init(...args));
+  }
+
+  public lookAtHomeBase(): void {
+    this.game.input.jumpToHomeBase(true);
+    this.game.input.selectStartingEngineer();
+  }
+
+  // --- Matches on a server ---
+
+  /** The server started a match, or the connection to the current one is back. */
+  public joinServerMatch(start: MatchStart): void {
+    const { sim, netClient, lobby, sceneRenderer, hud } = this.game;
+    const version = ++this.serverMatchVersion;
+    const isReconnect =
+      sim.dataSource === (start.isSpectator ? 'SPECTATOR' : 'MULTIPLAYER') &&
+      sim.views === netClient.views &&
+      this.serverMapSeed === Number(start.mapSeed) &&
+      sim.getMapWidth() === start.mapWidth &&
+      sim.getMapHeight() === start.mapHeight &&
+      !lobby.visible;
+
+    sim.localPlayerId = start.localPlayerId;
+    sim.localTeamId = start.localTeamId;
+    sim.telemetry.winnerTeam = null;
+    this.pausedForGameOver = false;
+    sceneRenderer.omniscientView = start.isSpectator;
+    void this.game.pause.setSafely(false);
+    this.serverMapSeed = Number(start.mapSeed);
+    lobby.handleLobbyLeft();
+    if (lobby.visible) lobby.close();
+
+    if (isReconnect) {
+      // The terrain and the camera are still right.
+      sceneRenderer.discardAccumulatedVfx();
+      hud.showToast('Reconnected to match', 'info');
+      return;
+    }
+    void this.showServerMatch(start, () => {
+      return version === this.serverMatchVersion && netClient.phase === 'IN_MATCH';
+    });
+  }
+
+  private async showServerMatch(start: MatchStart, isCurrent: () => boolean): Promise<void> {
+    const { sim, netClient, sceneRenderer } = this.game;
+    await this.orShowLoadFailure(
+      sim.prepareMultiplayerTerrain(
+        netClient.views,
+        Number(start.mapSeed),
+        start.mapWidth,
+        start.mapHeight,
+        start.teamCount
+      )
+    );
+    if (!isCurrent()) return;
+
+    sim.multiplayerTeams = start.players.filter((p) => !p.isSpectator).map((p) => p.teamId);
+    sim.attachExternalMode(
+      start.isSpectator ? 'SPECTATOR' : 'MULTIPLAYER',
+      netClient.views,
+      start.isSpectator ? null : netClient,
+      (dt) => netClient.stepInterpolation(dt)
+    );
+    // The local simulation set these to its own player while it generated the terrain.
+    sim.localPlayerId = start.localPlayerId;
+    sim.localTeamId = start.localTeamId;
+    netClient.stepInterpolation(0);
+    sceneRenderer.rebuildTerrain();
+    if (start.isSpectator) return;
+    this.lookAtHomeBase();
+    // Again, in case the first snapshot had not arrived yet.
+    window.setTimeout(() => {
+      if (isCurrent()) this.lookAtHomeBase();
+    }, 220);
+  }
+
+  /** The user gave up on the match, or starts another one. */
+  public leaveServerMatch(): void {
+    this.game.netClient.disconnect(true);
+    this.forgetServerMatch();
+  }
+
+  /** The server says that the match is over, or that the user can't return to it. */
+  public forgetServerMatch(): void {
+    this.forgetSavedSession();
+    this.serverMapSeed = -1;
+  }
+
+  /** Stops offering to rejoin the last match. */
+  public forgetSavedSession(): void {
+    clearMpSession();
+    this.game.lobby.setSavedSession(null);
+  }
+
+  public endServerMatch(winnerTeam: number): void {
+    this.game.sim.telemetry.winnerTeam = winnerTeam;
+    this.forgetServerMatch();
+    this.pausedForGameOver = true;
+    void this.game.pause.setSafely(true);
+  }
+
+  // --- Shared ---
+
+  /** Pauses once when the match is won or lost; the user can resume. Call every frame. */
+  public pauseIfGameOver(): void {
+    const { sim, pause } = this.game;
+    if (sim.telemetry.winnerTeam === null) {
+      this.pausedForGameOver = false;
+    } else if (!this.pausedForGameOver) {
+      this.pausedForGameOver = true;
+      if (!sim.isPaused) void pause.setSafely(true);
+    }
+  }
+
+  private leaveMatch(): void {
+    this.game.lobby.close();
+    this.leaveServerMatch();
+    this.game.sim.telemetry.winnerTeam = null;
+    this.pausedForGameOver = false;
+    this.game.input.clearControlGroups();
+  }
+
+  private setOmniscient(omniscient: boolean): void {
+    this.game.sceneRenderer.omniscientView = omniscient;
+    this.game.sceneRenderer.fowOverlay.enabled = !omniscient;
+  }
+
+  private async orShowLoadFailure<T>(loading: Promise<T>): Promise<T> {
+    try {
+      return await loading;
+    } catch (err) {
+      showLoadFailure(this.game.dom.appRoot, err);
+      throw err;
+    }
+  }
+
+  /** Loads a scenario or checkpoint; on failure tells the player and reopens the lobby. */
+  private async tryLoad(load: () => Promise<boolean>): Promise<boolean> {
+    const { sim, hud, lobby } = this.game;
+    let reason = 'the WebAssembly simulation is not available';
+    try {
+      // Multiplayer and replays shut the local simulation down.
+      if (!sim.hasLocalSim) await sim.init(1337, 0, 2, 2);
+      if (await load()) return true;
+    } catch (err) {
+      reason = err instanceof Error ? err.message : String(err);
+    }
+    hud.showToast(`Could not load: ${reason}`, 'warn');
+    lobby.open('replay');
+    return false;
+  }
+}
