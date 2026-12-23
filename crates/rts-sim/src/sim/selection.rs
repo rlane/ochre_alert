@@ -7,7 +7,125 @@ use crate::types::{
 };
 use serde::Serialize;
 
+/// How a click or box changes the selection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SelectMode {
+    Replace,
+    Add,
+    Remove,
+}
+
 impl World {
+    pub(super) fn clear_unit_selection(&mut self) {
+        for f in &mut self.units.flags {
+            *f &= !UNIT_FLAG_SELECTED;
+        }
+    }
+
+    pub(super) fn clear_building_selection(&mut self) {
+        for f in &mut self.buildings.flags {
+            *f &= !BLDG_FLAG_SELECTED;
+        }
+        self.selected_building_id = 0;
+    }
+
+    /// Whether the player may select building `bi`: their own, or a neutral one that has actions.
+    fn is_building_selectable(&self, player_id: u8, bi: usize) -> bool {
+        self.demo_mode
+            || self.buildings.owner[bi] == player_id
+            || BuildingKind::from_u8(self.buildings.kind[bi])
+                .is_some_and(|k| k.is_civilian() || k.is_oil_derrick())
+    }
+
+    fn select_building_index(&mut self, bi: usize) {
+        self.buildings.flags[bi] |= BLDG_FLAG_SELECTED;
+        self.selected_building_id = self.buildings.ids[bi];
+    }
+
+    /// Selects or deselects one unit or building.
+    pub(super) fn select_entity(&mut self, player_id: u8, entity_id: u32, mode: SelectMode) {
+        if mode == SelectMode::Replace {
+            self.clear_unit_selection();
+            self.clear_building_selection();
+        }
+        if let Some(ui) = self.units.index_of(entity_id) {
+            let flags = self.units.flags[ui];
+            if (flags & UNIT_FLAG_ALIVE) == 0
+                || (flags & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0
+                || !(self.demo_mode || self.units.owner[ui] == player_id)
+            {
+                return;
+            }
+            if mode == SelectMode::Remove {
+                self.units.flags[ui] &= !UNIT_FLAG_SELECTED;
+            } else {
+                self.units.flags[ui] |= UNIT_FLAG_SELECTED;
+            }
+        } else if let Some(bi) = self.buildings.index_of(entity_id) {
+            if !self.is_building_selectable(player_id, bi) {
+                return;
+            }
+            if mode == SelectMode::Remove {
+                self.buildings.flags[bi] &= !BLDG_FLAG_SELECTED;
+                if self.selected_building_id == entity_id {
+                    self.selected_building_id = 0;
+                }
+            } else {
+                self.select_building_index(bi);
+            }
+        }
+    }
+
+    /// Selects one building, or with `toggle` adds it to or removes it from the selected ones.
+    pub(super) fn select_building(&mut self, player_id: u8, building_id: u32, toggle: bool) {
+        if !toggle {
+            self.clear_building_selection();
+        }
+        let Some(bi) = self.buildings.index_of(building_id) else {
+            return;
+        };
+        if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+            || !self.is_building_selectable(player_id, bi)
+        {
+            return;
+        }
+        if toggle && (self.buildings.flags[bi] & BLDG_FLAG_SELECTED) != 0 {
+            self.buildings.flags[bi] &= !BLDG_FLAG_SELECTED;
+            if self.selected_building_id == building_id {
+                self.selected_building_id = (0..self.buildings.len())
+                    .find(|&k| (self.buildings.flags[k] & BLDG_FLAG_SELECTED) != 0)
+                    .map_or(0, |k| self.buildings.ids[k]);
+            }
+        } else {
+            self.select_building_index(bi);
+        }
+    }
+
+    /// Selects the units in the rectangle between two opposite corners.
+    pub(super) fn select_box(
+        &mut self,
+        player_id: u8,
+        (x0, z0): (f32, f32),
+        (x1, z1): (f32, f32),
+        mode: SelectMode,
+    ) {
+        let xs = x0.min(x1)..=x0.max(x1);
+        let zs = z0.min(z1)..=z0.max(z1);
+        for i in 0..self.units.len() {
+            if (self.units.flags[i] & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
+                continue;
+            }
+            let inside = (self.demo_mode || self.units.owner[i] == player_id)
+                && xs.contains(&self.units.pos_x[i])
+                && zs.contains(&self.units.pos_z[i]);
+            if inside && mode != SelectMode::Remove {
+                self.units.flags[i] |= UNIT_FLAG_SELECTED;
+            } else if inside || mode == SelectMode::Replace {
+                self.units.flags[i] &= !UNIT_FLAG_SELECTED;
+            }
+        }
+    }
+
     /// Exports every selected local-player unit's full queued order chain as JSON (#9):
     /// `Array<{ unit_id: number, x: number, z: number, waypoints: Array<{ kind: string, x: number, z: number }> }>`.
     pub fn selected_order_chains_json(&self, player_id: u8) -> String {
@@ -145,9 +263,7 @@ impl World {
     /// owned unit `entity_ids` (used for rock-solid control-group recall `1..9`).
     /// Leaves building selection intact so mixed unit+building control groups can recall cleanly.
     pub fn select_entity_ids(&mut self, player_id: u8, entity_ids: &[u32]) -> u32 {
-        for f in &mut self.units.flags {
-            *f &= !UNIT_FLAG_SELECTED;
-        }
+        self.clear_unit_selection();
 
         let mut selected = 0u32;
         for &eid in entity_ids {
@@ -170,10 +286,7 @@ impl World {
     /// Atomically replaces `player_id`'s building selection with the exact surviving alive
     /// owned (or civilian) building `building_ids` (supports multi-building selection & control groups).
     pub fn select_building_ids(&mut self, player_id: u8, building_ids: &[u32]) -> u32 {
-        for f in &mut self.buildings.flags {
-            *f &= !BLDG_FLAG_SELECTED;
-        }
-        self.selected_building_id = 0;
+        self.clear_building_selection();
 
         let mut selected = 0u32;
         for &bid in building_ids {
@@ -181,10 +294,7 @@ impl World {
                 if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
                     continue;
                 }
-                let is_selectable_neutral = BuildingKind::from_u8(self.buildings.kind[bi])
-                    .is_some_and(|k| k.is_civilian() || k.is_oil_derrick());
-                if self.demo_mode || self.buildings.owner[bi] == player_id || is_selectable_neutral
-                {
+                if self.is_building_selectable(player_id, bi) {
                     if (self.buildings.flags[bi] & BLDG_FLAG_SELECTED) == 0 {
                         selected += 1;
                     }

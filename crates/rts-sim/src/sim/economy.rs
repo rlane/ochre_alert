@@ -123,7 +123,14 @@ impl World {
     }
 
     pub(super) fn step_economy_production_victory(&mut self, dt: f32) {
-        // 1. Fixed passive income (+10 credits/s base + sub-linear Oil Derrick bonus) & Artillery/Smoke cooldowns
+        self.collect_income(dt);
+        self.advance_production(dt);
+        self.respawn_engineers(dt);
+        self.sync_player_supply_counts();
+        self.check_victory();
+    }
+
+    fn collect_income(&mut self, dt: f32) {
         self.refresh_team_derrick_incomes();
         for p in &mut self.players {
             p.credits += p.passive_income_per_sec * dt;
@@ -134,19 +141,10 @@ impl World {
                 p.smoke_cooldown_sec = (p.smoke_cooldown_sec - dt).max(0.0);
             }
         }
+    }
 
-        // 2. Production building queues & unit spawning (weighted supply cap)
-        struct TrainedSpawn {
-            bkind: BuildingKind,
-            kind: UnitKind,
-            team: u8,
-            owner: u8,
-            bx: f32,
-            bz: f32,
-            rx: f32,
-            rz: f32,
-        }
-        let mut spawns: Vec<TrainedSpawn> = Vec::new();
+    fn advance_production(&mut self, dt: f32) {
+        let mut trained: Vec<(usize, UnitKind)> = Vec::new();
         let mut live_supply_by_player = vec![0u32; self.players.len()];
         for ui in 0..self.units.len() {
             if (self.units.flags[ui] & UNIT_FLAG_ALIVE) != 0 {
@@ -170,10 +168,7 @@ impl World {
             }
             self.buildings.flags[bi] |= BLDG_FLAG_PRODUCING;
             let unit_kind = self.buildings.queue[bi].items[0];
-            let bkind =
-                BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
             let owner = self.buildings.owner[bi];
-            let team = self.buildings.team[bi];
 
             self.buildings.queue[bi].progress_sec += dt;
             if self.buildings.queue[bi].progress_sec >= unit_kind.build_time_sec() {
@@ -188,69 +183,62 @@ impl World {
                     if self.buildings.queue[bi].items.is_empty() {
                         self.buildings.flags[bi] &= !BLDG_FLAG_PRODUCING;
                     }
-                    // Release queued supply now; `spawn_match_unit` adds live supply immediately below
+                    // `spawn_match_unit` counts the supply again, as live.
                     if let Some(ps) = self.players.get_mut(owner as usize) {
                         ps.unit_count = ps.unit_count.saturating_sub(unit_supply as u16);
                     }
-                    spawns.push(TrainedSpawn {
-                        bkind,
-                        kind: unit_kind,
-                        team,
-                        owner,
-                        bx: self.buildings.pos_x[bi],
-                        bz: self.buildings.pos_z[bi],
-                        rx: self.buildings.queue[bi].rally_x,
-                        rz: self.buildings.queue[bi].rally_z,
-                    });
+                    trained.push((bi, unit_kind));
                 } else {
                     self.buildings.queue[bi].progress_sec = unit_kind.build_time_sec();
                 }
             }
         }
 
-        for TrainedSpawn {
-            bkind,
-            kind,
-            team,
-            owner,
-            bx,
-            bz,
-            rx,
-            rz,
-        } in spawns
-        {
-            let (sx, sz, door_heading) =
-                self.find_building_door_spawn(bkind, team, bx, bz, kind, team);
-            let rally_dist_sq = (rx - sx).powi(2) + (rz - sz).powi(2);
-            let heading = if rally_dist_sq > 4.0 {
-                (rz - sz).atan2(rx - sx)
-            } else {
-                door_heading
-            };
-            let uid = self.spawn_match_unit(kind, team, owner, sx, sz, heading);
-            if let Some(ui) = self.units.index_of(uid) {
-                if rally_dist_sq > 4.0 {
-                    // Spread rallied units into a neat 3x3 cluster around the rally point
-                    let slot = (uid as usize) % 9;
-                    let step = (kind.radius() * 2.6).max(1.8);
-                    let ox = ((slot % 3) as f32 - 1.0) * step;
-                    let oz = ((slot / 3) as f32 - 1.0) * step;
-                    let raw_x = (rx + ox).clamp(2.5, self.terrain.width as f32 - 2.5);
-                    let raw_z = (rz + oz).clamp(2.5, self.terrain.height as f32 - 2.5);
-                    let (gx, gz) = if kind.is_air() {
-                        (raw_x, raw_z)
-                    } else {
-                        self.terrain.find_nearest_passable(kind, raw_x, raw_z, 6)
-                    };
-                    self.units.order_queue[ui].push_back(UnitOrder::Move { x: gx, z: gz });
-                }
+        for (bi, kind) in trained {
+            self.spawn_trained_unit(bi, kind);
+        }
+    }
+
+    /// Places a unit at the door of building `bi` and sends it to the rally point.
+    fn spawn_trained_unit(&mut self, bi: usize, kind: UnitKind) {
+        let bkind =
+            BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
+        let owner = self.buildings.owner[bi];
+        let team = self.buildings.team[bi];
+        let (bx, bz) = (self.buildings.pos_x[bi], self.buildings.pos_z[bi]);
+        let rx = self.buildings.queue[bi].rally_x;
+        let rz = self.buildings.queue[bi].rally_z;
+        let (sx, sz, door_heading) = self.find_building_door_spawn(bkind, team, bx, bz, kind, team);
+        let rally_dist_sq = (rx - sx).powi(2) + (rz - sz).powi(2);
+        let heading = if rally_dist_sq > 4.0 {
+            (rz - sz).atan2(rx - sx)
+        } else {
+            door_heading
+        };
+        let uid = self.spawn_match_unit(kind, team, owner, sx, sz, heading);
+        if let Some(ui) = self.units.index_of(uid) {
+            if rally_dist_sq > 4.0 {
+                // Spread rallied units into a neat 3x3 cluster around the rally point
+                let slot = (uid as usize) % 9;
+                let step = (kind.radius() * 2.6).max(1.8);
+                let ox = ((slot % 3) as f32 - 1.0) * step;
+                let oz = ((slot / 3) as f32 - 1.0) * step;
+                let raw_x = (rx + ox).clamp(2.5, self.terrain.width as f32 - 2.5);
+                let raw_z = (rz + oz).clamp(2.5, self.terrain.height as f32 - 2.5);
+                let (gx, gz) = if kind.is_air() {
+                    (raw_x, raw_z)
+                } else {
+                    self.terrain.find_nearest_passable(kind, raw_x, raw_z, 6)
+                };
+                self.units.order_queue[ui].push_back(UnitOrder::Move { x: gx, z: gz });
             }
         }
+    }
 
-        // 3. Automatic Engineer Respawn (DESIGN.md Section 2 + Fallback Soft-Lock Protection):
-        // If a player has 0 Engineers and 0 Barracks:
-        //   - First check surviving teammate Barracks (12.0s cooldown)
-        //   - Fallback to any surviving friendly (own or teammate) Factory or Helipad (18.0s cooldown)
+    /// Gives a new engineer to players who have neither an engineer nor a barracks, so that they
+    /// can't get stuck. It comes from a teammate's barracks, or after a longer wait from any factory
+    /// or helipad of the team.
+    fn respawn_engineers(&mut self, dt: f32) {
         let p_len = self.players.len();
         let mut eng_counts = vec![0u32; p_len];
         let mut own_barracks = vec![0u32; p_len];
@@ -355,59 +343,59 @@ impl World {
                 player_id: owner,
             });
         }
+    }
 
-        self.sync_player_supply_counts();
+    /// A team is out once it has no production building left. A team that hasn't built one yet stays
+    /// in as long as it has an engineer.
+    fn check_victory(&mut self) {
+        if self.match_status != MatchStatus::InProgress || self.players.is_empty() {
+            return;
+        }
+        let mut team_has_prod = vec![false; self.team_count as usize];
+        let mut team_ever_built = vec![false; self.team_count as usize];
+        let mut team_has_eng = vec![false; self.team_count as usize];
 
-        // 4. Victory condition (DESIGN.md Section 2):
-        // A team wins when ALL enemy production buildings (Barracks, Factory, Helipad) are destroyed.
-        if self.match_status == MatchStatus::InProgress && !self.players.is_empty() {
-            let mut team_has_prod = vec![false; self.team_count as usize];
-            let mut team_ever_built = vec![false; self.team_count as usize];
-            let mut team_has_eng = vec![false; self.team_count as usize];
-
-            for p in &self.players {
-                let t = p.team_id as usize;
-                if t < team_ever_built.len() && p.has_built_production {
-                    team_ever_built[t] = true;
+        for p in &self.players {
+            let t = p.team_id as usize;
+            if t < team_ever_built.len() && p.has_built_production {
+                team_ever_built[t] = true;
+            }
+        }
+        for bi in 0..self.buildings.len() {
+            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+                continue;
+            }
+            let bk = BuildingKind::from_u8(self.buildings.kind[bi])
+                .unwrap_or(BuildingKind::CivilianSmall);
+            let t = self.buildings.team[bi] as usize;
+            if bk.is_production() && t < team_has_prod.len() {
+                team_has_prod[t] = true;
+            }
+        }
+        for ui in 0..self.units.len() {
+            if (self.units.flags[ui] & UNIT_FLAG_ALIVE) != 0
+                && self.units.kind[ui] == UnitKind::Engineer as u8
+            {
+                let t = self.units.team[ui] as usize;
+                if t < team_has_eng.len() {
+                    team_has_eng[t] = true;
                 }
             }
-            for bi in 0..self.buildings.len() {
-                if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
-                    continue;
-                }
-                let bk = BuildingKind::from_u8(self.buildings.kind[bi])
-                    .unwrap_or(BuildingKind::CivilianSmall);
-                let t = self.buildings.team[bi] as usize;
-                if bk.is_production() && t < team_has_prod.len() {
-                    team_has_prod[t] = true;
-                }
-            }
-            for ui in 0..self.units.len() {
-                if (self.units.flags[ui] & UNIT_FLAG_ALIVE) != 0
-                    && self.units.kind[ui] == UnitKind::Engineer as u8
-                {
-                    let t = self.units.team[ui] as usize;
-                    if t < team_has_eng.len() {
-                        team_has_eng[t] = true;
-                    }
-                }
-            }
+        }
 
-            let any_team_built = team_ever_built.iter().any(|&b| b);
-            // A team is still alive if it has a production building OR (hasn't built yet AND still has an Engineer)
-            let alive_teams: Vec<u8> = (0..self.team_count as usize)
-                .filter(|&t| team_has_prod[t] || (!team_ever_built[t] && team_has_eng[t]))
-                .map(|t| t as u8)
-                .collect();
+        let any_team_built = team_ever_built.iter().any(|&b| b);
+        let alive_teams: Vec<u8> = (0..self.team_count as usize)
+            .filter(|&t| team_has_prod[t] || (!team_ever_built[t] && team_has_eng[t]))
+            .map(|t| t as u8)
+            .collect();
 
-            if any_team_built || self.tick > 100 {
-                if alive_teams.len() == 1 {
-                    self.match_status = MatchStatus::Victory {
-                        winning_team: alive_teams[0],
-                    };
-                } else if alive_teams.is_empty() {
-                    self.match_status = MatchStatus::Draw;
-                }
+        if any_team_built || self.tick > 100 {
+            if alive_teams.len() == 1 {
+                self.match_status = MatchStatus::Victory {
+                    winning_team: alive_teams[0],
+                };
+            } else if alive_teams.is_empty() {
+                self.match_status = MatchStatus::Draw;
             }
         }
     }

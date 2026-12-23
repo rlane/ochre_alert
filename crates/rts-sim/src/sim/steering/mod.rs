@@ -15,6 +15,7 @@ mod arrival;
 mod avoidance;
 mod escape;
 mod motion;
+mod progress;
 mod separation;
 
 use crate::fow::FowSystem;
