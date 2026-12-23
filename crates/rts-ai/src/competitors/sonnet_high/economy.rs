@@ -161,6 +161,28 @@ impl Economy {
         None
     }
 
+    /// Any legal site within reach, for when [`Self::find_site`] has none: with many allies on a wooded
+    /// map, the good ground near the base is soon taken. Looks close to the builder, who can then go on to
+    /// the next site quickly if a teammate gets there first. Teammates start in different directions.
+    fn find_any_site(
+        obs: &BotObservation<'_>,
+        (near_x, near_z): (f32, f32),
+        kind: BuildingKind,
+    ) -> Option<(f32, f32)> {
+        const SPACING: f32 = 2.5;
+        let first_angle = f32::from(obs.player_id) * 2.4;
+        (2..48).find_map(|ring| {
+            let r = ring as f32 * SPACING;
+            let steps = (r * std::f32::consts::TAU / SPACING).ceil();
+            (0..steps as u32).find_map(|step| {
+                let a = first_angle + step as f32 / steps * std::f32::consts::TAU;
+                let x = (near_x + a.cos() * r).floor() + 0.5;
+                let z = (near_z + a.sin() * r).floor() + 0.5;
+                crate::planner::is_valid_build_site(obs, kind, x, z).then_some((x, z))
+            })
+        })
+    }
+
     fn wanted_building(&self, obs: &BotObservation<'_>) -> Option<BuildingKind> {
         if count(obs, BuildingKind::Barracks) == 0 {
             return Some(BuildingKind::Barracks);
@@ -393,7 +415,8 @@ impl Economy {
                     obs.tick.saturating_sub(sent) > 30 && !b.is_busy && !b.is_working()
                 })
             });
-            let blocked = !started && !site_is_clear(obs, job.kind, job.x, job.z);
+            let blocked =
+                !started && !crate::planner::is_valid_build_site(obs, job.kind, job.x, job.z);
             if started || builder.is_none() || rejected || blocked || wanted != Some(job.kind) {
                 if rejected || blocked {
                     self.failed_sites.push((job.x, job.z));
@@ -411,7 +434,11 @@ impl Economy {
         }
         if self.job.is_none() {
             if let Some(kind) = wanted {
-                if let Some((x, z)) = self.find_site(obs, intel, kind) {
+                let builder_at = free.first().map_or(intel.home(), |e| (e.x, e.z));
+                let site = self
+                    .find_site(obs, intel, kind)
+                    .or_else(|| Self::find_any_site(obs, builder_at, kind));
+                if let Some((x, z)) = site {
                     if let Some(b) = free.iter().min_by(|a, b| {
                         let cost = |e: &&&ObservedUnit| {
                             dist(e.x, e.z, x, z) + if e.is_working() { 40.0 } else { 0.0 }
