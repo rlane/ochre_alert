@@ -23,6 +23,13 @@ const WALL_TEXTURE_SCALE = 0.24;
 const RAMP_OVERLAP = 0.22;
 const RAMP_OVERLAP_DROP = 0.002;
 
+/**
+ * Cobbles look different from the road, so an overlap would show. A lip that dips steeply under the
+ * road closes the seam instead.
+ */
+const LIP_LENGTH = 0.1;
+const LIP_DROP = 0.12;
+
 const COBBLE_TEXTURE_SCALE = 0.2;
 const COBBLE_COLOR: Rgb = [0.94, 0.88, 0.8];
 
@@ -67,11 +74,11 @@ function addRampOrDeck(
 ): void {
   const isDeck = from.y === bridge.deckY && to.y === bridge.deckY;
 
-  const asphaltEnd = ({ along, y, halfWidth }: BridgeSection) => {
+  const surfaceEnd = ({ along, y, halfWidth }: BridgeSection, overlap = 0, drop = 0) => {
     const isRampStart = along < 0;
     if (isRampStart || along > bridge.length) {
-      along += isRampStart ? -RAMP_OVERLAP : RAMP_OVERLAP;
-      y -= RAMP_OVERLAP_DROP;
+      along += isRampStart ? -overlap : overlap;
+      y -= drop;
     }
     const v = (along + bridge.rampLength) * ASPHALT_TEXTURE_SCALE;
     const u = isCobbled ? halfWidth * COBBLE_TEXTURE_SCALE : 0;
@@ -80,10 +87,18 @@ function addRampOrDeck(
       right: vertex(bridge.at(along, -halfWidth), y, isCobbled ? -u : 1, v),
     };
   };
-  const start = asphaltEnd(from);
-  const end = asphaltEnd(to);
-  if (isCobbled) cobbles.quad(start.left, start.right, end.right, end.left, COBBLE_COLOR);
-  else asphalt.quad(start.left, start.right, end.right, end.left);
+  if (isCobbled) {
+    const addCobbles = (a: ReturnType<typeof surfaceEnd>, b: ReturnType<typeof surfaceEnd>) =>
+      cobbles.quad(a.left, a.right, b.right, b.left, COBBLE_COLOR);
+    addCobbles(surfaceEnd(from), surfaceEnd(to));
+    if (!isDeck) {
+      const rampEnd = from.along < 0 ? from : to;
+      addCobbles(surfaceEnd(rampEnd), surfaceEnd(rampEnd, LIP_LENGTH, LIP_DROP));
+    }
+  } else {
+    const [start, end] = [from, to].map((at) => surfaceEnd(at, RAMP_OVERLAP, RAMP_OVERLAP_DROP));
+    asphalt.quad(start.left, start.right, end.right, end.left);
+  }
 
   /** `left`: from the middle of the bridge. */
   const addLine = (left: (at: BridgeSection) => number, halfWidth: number, paint: Rgb) => {

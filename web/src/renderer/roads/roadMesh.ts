@@ -1,5 +1,6 @@
 import type { CrosswalkMarker } from '../../bridge/mapFeatures';
 import type { BridgeShape } from './bridgeShape';
+import { addDirtUpToRamp, rampToesOf, TRACK_OVERRUN, type RampToe } from './dirtRamps';
 import {
   between,
   direction,
@@ -49,8 +50,6 @@ const CROSSWALK_CLEARANCE = 1.85;
 
 const DIRT_ALPHA = 0.94;
 const DIRT_EDGE_LIFT = 0.025;
-/** So that the square end of a track doesn't show where it meets a village bridge at an angle. */
-const TRACK_UNDER_RAMP = 1.1;
 
 /** Of the ground under the road. */
 type BaseHeight = (p: Vec2) => number;
@@ -90,8 +89,11 @@ export function addRoad(layout: RoadLayout, road: Road, builders: RoadBuilders):
   const base = baseOf(layout, road);
   const cuts = cutAt(points, road, base);
   const bridgeShare = isDirt(road)
-    ? { margin: layout.isVillage ? -TRACK_UNDER_RAMP : 0, widthShare: 0.58, withRamps: true }
+    ? { margin: layout.isVillage ? -TRACK_OVERRUN : 0, widthShare: 0.58, withRamps: true }
     : { margin: -0.02, widthShare: 0.62, withRamps: true };
+
+  // Elsewhere, tracks end square before the ramp.
+  const toes = layout.isVillage && isDirt(road) ? layout.bridges.flatMap(rampToesOf) : [];
 
   let along = 0;
   for (let i = 0; i + 1 < cuts.length; i++) {
@@ -99,7 +101,7 @@ export function addRoad(layout: RoadLayout, road: Road, builders: RoadBuilders):
     const length = distance(from.center, to.center);
     const middle = between(from.center, to.center);
     if (!layout.bridges.some((bridge) => bridge.isInRectangle(middle, bridgeShare))) {
-      if (isDirt(road)) addDirt(layout, road, from, to, base, builders.dirt);
+      if (isDirt(road)) addDirt(layout, road, from, to, base, toes, builders.dirt);
       else addPavement(layout, road, points, i, from, to, along + length / 2, builders);
     }
     along += length;
@@ -158,7 +160,7 @@ function findRampEnds(a: Vec2, b: Vec2, bridge: BridgeShape): number[] {
     .map((t) => t * length);
 }
 
-/** The ground under a ramp is as high as the ramp, and a track goes on under it. */
+/** The ground under a ramp is as high as the ramp, and a track is cut only after it got there. */
 function baseOf({ ground, bridges, isVillage }: RoadLayout, road: Road): BaseHeight {
   if (!isVillage || !isDirt(road)) return (p) => ground.roadBase(p);
   return (p) => ground.roadBase(bridges.reduce((q, bridge) => bridge.moveOffRamp(q), p));
@@ -315,6 +317,7 @@ function addDirt(
   from: RoadCut,
   to: RoadCut,
   base: BaseHeight,
+  toes: readonly RampToe[],
   dirt: MeshBuilder
 ): void {
   const isOnRoad = (cut: RoadCut) => network.isOnPavedRoad(cut.center, -0.45);
@@ -339,7 +342,9 @@ function addDirt(
   };
   const start = strip(from);
   const end = strip(to);
-  for (const i of [0, 1, 2]) dirt.quad(start[i], start[i + 1], end[i + 1], end[i]);
+  for (const i of [0, 1, 2]) {
+    addDirtUpToRamp(dirt, [start[i], start[i + 1], end[i + 1], end[i]], toes);
+  }
 }
 
 /** Rounds off a track that ends in the open, and fills the gaps where several meet. */

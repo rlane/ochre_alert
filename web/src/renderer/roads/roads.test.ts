@@ -224,4 +224,17 @@ describe('village', () => {
       expect(Math.max(bricks(x, z), cobbles(x, z)), `at ${x}, ${z}`).toBeGreaterThan(GROUND);
     }
   });
+
+  it('has tracks that end where the cobbles begin, at the same height', () => {
+    const { builders } = build({
+      ...village,
+      roads: [...village.roads, { kind: 'DirtTrack', width: 3, points: [[54, 40], [62, 42]], crosswalks: [] }],
+    });
+    const [dirt, cobbles] = [builders.dirt, builders.cobbles].map(drawnHeight);
+    let end = 50;
+    while (cobbles(end + 0.05, 40 + (end + 0.05 - 54) * 0.3) > GROUND) end += 0.05;
+    const heightAt = (mesh: typeof dirt, x: number) => mesh(x, 40 + (x - 54) * 0.3);
+    expect(heightAt(dirt, end - 0.2)).toBe(-Infinity);
+    expect(heightAt(dirt, end + 0.1)).toBeCloseTo(heightAt(cobbles, end - 0.15), 1);
+  });
 });
