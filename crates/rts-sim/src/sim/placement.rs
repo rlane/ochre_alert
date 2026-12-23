@@ -1,21 +1,36 @@
 //! Where buildings may stand and where units appear.
 
+use crate::placement_rule::{placement_problem, PlacementProblem, Site};
 use crate::sim::footprint::is_clear_of_building_aabbs_scan;
 use crate::sim::World;
 use crate::soa::UnitSpawn;
-use crate::terrain::SAME_TEAM_BUILDING_KEEPOUT_TILES;
 use crate::types::{
     BuildingKind, TerrainCell, UnitKind, BLDG_FLAG_ALIVE, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS,
-    NEUTRAL_ID, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED, UNIT_FLAG_STEALTH,
+    UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED, UNIT_FLAG_STEALTH,
 };
 use std::f32::consts::TAU;
 
 impl World {
-    /// Checks whether `team` can legally place `kind` centered at world `(cx, cz)`, enforcing:
-    /// 1. Open buildable terrain (`river_sdf >= 0.75`, `building_occ == 0`)
-    /// 2. `4`-tile forest clearance (no `TerrainCell::Forest` within 4 tiles Chebyshev of any footprint cell)
-    /// 3. Non-overlap against all alive buildings
-    /// 4. `6`-tile edge-to-edge keep-out gap against all alive same-team production buildings (`Barracks`/`Factory`/`Helipad`).
+    /// Returns what keeps `team` from placing a building centered at `(x, z)`, if anything does.
+    pub fn placement_problem(
+        &self,
+        kind: BuildingKind,
+        x: f32,
+        z: f32,
+        team: u8,
+    ) -> Option<PlacementProblem> {
+        let b = &self.buildings;
+        let standing = (0..b.len())
+            .filter(|&bi| (b.flags[bi] & BLDG_FLAG_ALIVE) != 0)
+            .map(|bi| Site {
+                kind: BuildingKind::from_u8(b.kind[bi]).unwrap_or(BuildingKind::Barracks),
+                team: b.team[bi],
+                x: b.pos_x[bi],
+                z: b.pos_z[bi],
+            });
+        placement_problem(&self.terrain, standing, kind, x, z, team)
+    }
+
     pub fn can_place_building_at_for_team(
         &self,
         kind: BuildingKind,
@@ -23,44 +38,9 @@ impl World {
         cz: f32,
         team: u8,
     ) -> bool {
-        if !self
-            .terrain
-            .can_place_building_with_forest_clearance_at(kind, cx, cz)
-        {
-            return false;
-        }
-        let (fp_x, fp_z) = kind.footprint();
-        let hx_a = (fp_x as f32) * 0.5;
-        let hz_a = (fp_z as f32) * 0.5;
-        let enforce_team_keepout = team != NEUTRAL_ID && kind.is_production();
-
-        for bi in 0..self.buildings.len() {
-            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
-                continue;
-            }
-            let hx_b = (self.buildings.footprint_x[bi] as f32) * 0.5;
-            let hz_b = (self.buildings.footprint_z[bi] as f32) * 0.5;
-            let gap_x = (cx - self.buildings.pos_x[bi]).abs() - (hx_a + hx_b);
-            let gap_z = (cz - self.buildings.pos_z[bi]).abs() - (hz_a + hz_b);
-            let edge_gap = gap_x.max(gap_z);
-
-            if edge_gap < -0.01 {
-                return false;
-            }
-            if enforce_team_keepout && self.buildings.team[bi] == team {
-                let bkind = BuildingKind::from_u8(self.buildings.kind[bi])
-                    .unwrap_or(BuildingKind::Barracks);
-                if bkind.is_production() && edge_gap < SAME_TEAM_BUILDING_KEEPOUT_TILES - 1e-4 {
-                    return false;
-                }
-            }
-        }
-        true
+        self.placement_problem(kind, cx, cz, team).is_none()
     }
 
-    /// Integer-grid building placement helper enforcing `4`-tile forest clearance and `6`-tile
-    /// same-team building keep-out (shared by sim, AI bots, and `SimBridge::can_place_building`).
-    #[inline]
     pub fn can_place_building_for_team(
         &self,
         gx: i32,

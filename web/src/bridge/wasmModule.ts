@@ -66,7 +66,13 @@ export interface WasmSim {
   select_building_ids(ids: Uint32Array): number;
   selected_order_chains_json(): string;
   preview_formation_slots(x0: number, z0: number, x1: number, z1: number): Float32Array;
-  can_place_building(gx: number, gz: number, kind: number, teamId: number): boolean;
+  placement_problem(
+    gx: number,
+    gz: number,
+    kind: number,
+    teamId: number,
+    knownBuildings?: Float32Array
+  ): string | undefined;
 }
 
 interface WasmSimConstructor {

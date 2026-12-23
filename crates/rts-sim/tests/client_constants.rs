@@ -12,7 +12,7 @@ use std::path::Path;
 
 use rts_sim::abi::{self, CommandType};
 use rts_sim::combat::{HELI_ROCKET_RANGE, INF_RIFLE_RANGE, TANK_CANNON_RANGE, TANK_SHELL_GRAVITY};
-use rts_sim::terrain::{BUILDING_FOREST_CLEARANCE_TILES, SAME_TEAM_BUILDING_KEEPOUT_TILES};
+use rts_sim::terrain::SAME_TEAM_BUILDING_KEEPOUT_TILES;
 use rts_sim::types::*;
 use rts_testkit::{assert_all_golden, check_golden};
 
@@ -259,7 +259,6 @@ fn balance_ts() -> String {
         ENGINEER_AUTO_REPAIR_RADIUS = ENGINEER_AUTO_REPAIR_RADIUS,
         HELI_MAX_ROCKETS = HELI_MAX_ROCKETS,
         TANK_SHELL_GRAVITY = TANK_SHELL_GRAVITY,
-        BUILDING_FOREST_CLEARANCE_TILES = BUILDING_FOREST_CLEARANCE_TILES,
         SAME_TEAM_BUILDING_KEEPOUT_TILES = SAME_TEAM_BUILDING_KEEPOUT_TILES,
     );
     out.push('\n');

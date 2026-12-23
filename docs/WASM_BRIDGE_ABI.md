@@ -243,7 +243,7 @@ sim.reset_motion_metrics(): void;          // Resets continuous motion telemetry
 sim.select_entity_ids(ids: Uint32Array): number; // Atomic entity-ID unit selection (control groups)
 sim.select_building_ids(ids: Uint32Array): number; // Atomic entity-ID multi-building selection (control groups)
 sim.preview_formation_slots(x0: number, z0: number, x1: number, z1: number): Float32Array; // Exact reversed-axis multi-row, radius-aware, terrain-snapped `[x, z, ...]` preview slots for currently selected units (short drag -> 8 abreast at 2.70x, long drag -> single-file column, facing `start -> end`)
-sim.can_place_building(gx: number, gz: number, kind: number, teamId: number): boolean; // Authoritative building placement legality check (Open terrain + 4-tile forest clearance + 6-tile edge-to-edge same-team production building keep-out)
+sim.placement_problem(gx: number, gz: number, kind: number, teamId: number, knownBuildings?: Float32Array): string | undefined; // Why a building cannot stand there, or undefined if it can. The rule is in crates/rts-sim/src/placement_rule.rs. knownBuildings ([kind, team, x, z] each) replaces the buildings of this simulation; multiplayer uses that
 sim.selected_order_chains_json(): string;  // JSON Array<{ unit_id, x, z, waypoints: Array<{ kind, x, z }> }> of full queued Shift+RMB order chains for all selected local-player units (resolving entity-target orders to current `(x, z)`)
 sim.pathing_telemetry_json(): string;      // JSON PathingTelemetry metrics (incl. footprint_* & motion metrics)
 

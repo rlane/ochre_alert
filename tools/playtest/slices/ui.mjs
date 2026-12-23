@@ -1,6 +1,7 @@
 // Slices for the lobby, the F9 bug report dialog and rejoining a multiplayer match.
 import fs from 'node:fs';
 import path from 'node:path';
+import { BuildingKind } from '../lib/generated/enums.mjs';
 import { createInstrumentedPage } from '../lib/browser.mjs';
 import { addFinding, checkRuntimeErrors, stepAndRender } from '../lib/checks.mjs';
 import { saveScreenshot } from '../lib/filmstrip.mjs';
@@ -346,6 +347,33 @@ export async function runMpRejoin({ session: joiner, browser, previewUrl, outDir
       .then(() => true)
       .catch(() => false);
     expectThat(result, moved, 'REJOIN_NO_CONTROL', 'The unit ignored a move order after rejoining');
+
+    // The client only has the map and the buildings that the server tells it about.
+    const site = await page.evaluate(
+      async ({ kind, build }) => {
+        const rts = window.__RTS__;
+        const base = rts.getOwnedUnits()[0];
+        const edgeIsFree = await rts.canPlaceBuilding(0, 0, kind);
+        for (let r = 5; r <= 30; r += 3) {
+          for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const [x, z] = [Math.round(base.x + dx * r), Math.round(base.z + dz * r)];
+            if (!(await rts.canPlaceBuilding(x, z, kind))) continue;
+            rts.selectOwnedUnits();
+            rts[build](kind, x, z);
+            return { x, z, kind, edgeIsFree };
+          }
+        }
+        return { edgeIsFree };
+      },
+      { kind: BuildingKind.Barracks, build: 'issueBuildOrder' }
+    );
+    const isBuilt = await page
+      .waitForFunction(() => window.__RTS__.getOwnedBuildings().length > 0, null, POLL)
+      .then(() => true)
+      .catch(() => false);
+    const freeAfterwards = isBuilt && (await page.evaluate((s) => window.__RTS__.canPlaceBuilding(s.x, s.z, s.kind), site));
+    const placementOk = !site.edgeIsFree && isBuilt && !freeAfterwards;
+    expectThat(result, placementOk, 'MP_PLACEMENT', 'Unexpected placement answers', { site, isBuilt, freeAfterwards });
 
     // With no other human left, a dropped connection must recover by itself.
     checkRuntimeErrors(host, result);

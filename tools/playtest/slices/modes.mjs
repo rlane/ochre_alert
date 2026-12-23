@@ -93,11 +93,7 @@ async function exerciseModes(page, result, source) {
   const placement = await page.evaluate(async (kind) => {
     const rts = window.__RTS__;
     const base = rts.getOwnedBuildings()[0] ?? rts.getOwnedUnits()[0];
-    const ask = async (x, z) => {
-      rts.canPlaceBuilding(x, z, kind);
-      await new Promise((resolve) => setTimeout(resolve, 60)); // The worker answers later.
-      return rts.canPlaceBuilding(x, z, kind);
-    };
+    const ask = (x, z) => rts.canPlaceBuilding(x, z, kind);
     const out = { edge: await ask(0, 0), free: 0, blocked: 0 };
     for (let r = 6; r <= 30; r += 6) {
       for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {

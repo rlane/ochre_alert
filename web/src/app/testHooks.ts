@@ -61,8 +61,8 @@ export function createTestHooks(game: Game) {
       lobby.close();
       if (wasStartup && sim.isPaused) void game.pause.setSafely(false);
     },
-    canPlaceBuilding: (gx: number, gz: number, kind: BuildingKind, teamId?: number) =>
-      sim.placement.check(gx, gz, kind, teamId ?? sim.localTeamId).valid,
+    canPlaceBuilding: async (gx: number, gz: number, kind: BuildingKind, teamId?: number) =>
+      (await sim.placement.ask(gx, gz, kind, teamId)).valid,
     startSkirmish: (
       seed = 1337,
       playerCount = 2,

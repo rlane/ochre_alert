@@ -6,6 +6,7 @@ use std::f32::consts::TAU;
 use serde::{Deserialize, Serialize};
 
 use crate::map_features::{build_map_features, BankStyle, BridgeSpan, MapFeatures, MapTier};
+use crate::placement_rule::footprint_problem;
 use crate::types::{BuildingKind, FowState, MapBiome, NavLayer, TerrainCell, UnitKind};
 
 pub use crate::map_features::BRIDGE_DECK_HEIGHT;
@@ -98,8 +99,7 @@ pub struct TerrainGrid {
 
 /// Inclusive tile range `(min_x, max_x, min_z, max_z)` covered by a `fp_x` x `fp_z` building
 /// centered at `(cx, cz)`. Placement checks and occupancy must both use this, otherwise a
-/// building can occupy tiles that were never checked. Mirrored by `footprintTileBounds` in
-/// `web/src/bridge/placementRules.ts`.
+/// building can occupy tiles that were never checked.
 #[inline]
 pub fn footprint_tile_bounds(cx: f32, cz: f32, fp_x: u8, fp_z: u8) -> (i32, i32, i32, i32) {
     let hx = (fp_x as f32) * 0.5;
@@ -456,67 +456,17 @@ impl TerrainGrid {
         }
     }
 
-    /// Checks whether a building footprint centered at `(cx, cz)` is clear and buildable.
+    /// Whether the footprint of a building centered at `(cx, cz)` is free and buildable. Players
+    /// have to keep further distances: see `placement_problem`.
     pub fn can_place_building(&self, kind: BuildingKind, cx: f32, cz: f32) -> bool {
+        if footprint_problem(self, kind, cx, cz).is_some() {
+            return false;
+        }
         let (fx, fz) = kind.footprint();
         let (min_x, max_x, min_z, max_z) = footprint_tile_bounds(cx, cz, fx, fz);
-        if min_x < 3
-            || max_x >= (self.width as i32 - 3)
-            || min_z < 3
-            || max_z >= (self.height as i32 - 3)
-        {
-            return false;
-        }
-
-        for iz in min_z..=max_z {
-            for ix in min_x..=max_x {
-                let ux = ix as u32;
-                let uz = iz as u32;
-                let cell = self.cell_at(ux, uz);
-                if cell != TerrainCell::Open {
-                    return false;
-                }
-                if self.river_sdf.len() == self.cells.len()
-                    && self.river_sdf[self.index(ux, uz)] < 0.75
-                {
-                    return false;
-                }
-                if self.building_occ[self.index(ux, uz)] != 0 {
-                    return false;
-                }
-            }
-        }
-        true
-    }
-
-    /// Checks whether a building footprint centered at `(cx, cz)` is buildable AND has no
-    /// `TerrainCell::Forest` tile within [`BUILDING_FOREST_CLEARANCE_TILES`] (`4`) tiles
-    /// (Chebyshev) of any footprint cell.
-    pub fn can_place_building_with_forest_clearance_at(
-        &self,
-        kind: BuildingKind,
-        cx: f32,
-        cz: f32,
-    ) -> bool {
-        if !self.can_place_building(kind, cx, cz) {
-            return false;
-        }
-        let (fp_x, fp_z) = kind.footprint();
-        let (min_x, max_x, min_z, max_z) = footprint_tile_bounds(cx, cz, fp_x, fp_z);
-
-        let scan_min_x = (min_x - BUILDING_FOREST_CLEARANCE_TILES).max(0);
-        let scan_max_x = (max_x + BUILDING_FOREST_CLEARANCE_TILES).min(self.width as i32 - 1);
-        let scan_min_z = (min_z - BUILDING_FOREST_CLEARANCE_TILES).max(0);
-        let scan_max_z = (max_z + BUILDING_FOREST_CLEARANCE_TILES).min(self.height as i32 - 1);
-
-        for iz in scan_min_z..=scan_max_z {
-            for ix in scan_min_x..=scan_max_x {
-                if self.cell_at(ix as u32, iz as u32) == TerrainCell::Forest {
-                    return false;
-                }
-            }
-        }
-        true
+        (min_z..=max_z).all(|iz| {
+            (min_x..=max_x).all(|ix| self.building_occ[self.index(ix as u32, iz as u32)] == 0)
+        })
     }
 
     /// Marks or clears a building's footprint in `building_occ` and bumps `obstacle_version`.

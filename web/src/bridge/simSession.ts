@@ -40,9 +40,10 @@ export interface SimRequests {
     result: Float32Array;
   };
   get_selected_order_chains: { args: Record<string, never>; result: string };
-  can_place_building: {
-    args: { gx: number; gz: number; kind: number; teamId: number };
-    result: boolean;
+  /** What keeps a building from standing somewhere, if anything. See `BuildingPlacement`. */
+  placement_problem: {
+    args: { gx: number; gz: number; kind: number; teamId: number; knownBuildings?: Float32Array };
+    result: string | undefined;
   };
 }
 
@@ -107,8 +108,8 @@ const HANDLERS: Handlers = {
   preview_formation_slots: ({ sim }, { x0, z0, x1, z1 }) =>
     sim.preview_formation_slots(x0, z0, x1, z1),
   get_selected_order_chains: ({ sim }) => sim.selected_order_chains_json(),
-  can_place_building: ({ sim }, { gx, gz, kind, teamId }) =>
-    sim.can_place_building(gx, gz, kind, teamId),
+  placement_problem: ({ sim }, { gx, gz, kind, teamId, knownBuildings }) =>
+    sim.placement_problem(gx, gz, kind, teamId, knownBuildings),
 };
 
 /** Requests that replace the match or the map. */

@@ -12,6 +12,7 @@ pub mod formation;
 pub mod fow;
 pub mod map_features;
 pub mod pathfind;
+mod placement_rule;
 pub mod scenarios;
 pub mod sim;
 pub mod soa;
@@ -37,6 +38,7 @@ pub use map_features::{
     SCREEN_90_DEG, SCREEN_NEG_45_DEG, SCREEN_POS_45_DEG,
 };
 pub use pathfind::{FlowFieldCache, NavLayer};
+pub use placement_rule::{placement_problem, PlacementProblem, Site};
 pub use scenarios::SCENARIO_NAMES;
 pub use sim::{PathingTelemetry, World};
 pub use soa::{BuildingStore, ProjectileSpawn, ProjectileStore, ScrapStore, UnitSpawn, UnitStore};

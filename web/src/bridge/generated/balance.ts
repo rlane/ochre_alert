@@ -13,7 +13,6 @@ export const DEFAULT_UNIT_CAP = 120;
 export const ENGINEER_AUTO_REPAIR_RADIUS = 26;
 export const HELI_MAX_ROCKETS = 8;
 export const TANK_SHELL_GRAVITY = 18;
-export const BUILDING_FOREST_CLEARANCE_TILES = 4;
 export const SAME_TEAM_BUILDING_KEEPOUT_TILES = 6;
 
 export const ARTILLERY_COST = 1000;

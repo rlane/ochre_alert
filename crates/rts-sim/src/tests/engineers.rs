@@ -551,25 +551,20 @@ fn building_keepout_zones_6tile_same_team_and_4tile_forest() {
 
     // 1. Forest clearance: forest tile at ix=125 is Chebyshev distance 4 from cell 121 (gap=3 < 4) -> BLOCKED!
     w.terrain.set_cell(125, 120, TerrainCell::Forest, 1.0);
-    assert!(
-        !w.terrain.can_place_building_with_forest_clearance_at(
-            BuildingKind::Barracks,
-            120.0,
-            120.0
-        ),
+    assert_eq!(
+        w.placement_problem(BuildingKind::Barracks, 120.0, 120.0, 0),
+        Some(PlacementProblem::Forest),
         "Forest at Chebyshev distance 4 (gap=3) from footprint must block placement"
     );
-    assert!(!w.can_place_building_for_team(120, 120, BuildingKind::Barracks, 0));
 
     // Move forest tile to ix=126 (Chebyshev distance 5 from cell 121 -> 4 open tiles gap) -> ALLOWED!
     w.terrain.set_cell(125, 120, TerrainCell::Open, 1.0);
     w.terrain.set_cell(126, 120, TerrainCell::Forest, 1.0);
-    assert!(
-        w.terrain
-            .can_place_building_with_forest_clearance_at(BuildingKind::Barracks, 120.0, 120.0),
+    assert_eq!(
+        w.placement_problem(BuildingKind::Barracks, 120.0, 120.0, 0),
+        None,
         "Forest at Chebyshev distance 5 (4 full clear tiles edge-to-edge) must be allowed"
     );
-    assert!(w.can_place_building_for_team(120, 120, BuildingKind::Barracks, 0));
 
     // 2. Same-team 6-tile edge-to-edge building keep-out:
     //    Place Team 0 Barracks (4x4, half=2.0) at (100, 120).
@@ -842,6 +837,59 @@ fn engineer_auto_repair_prioritizes_production_then_garrisoned_civilian_then_tan
         (civ_hp - 600.0).abs() < 0.2,
         "garrisoned CivilianSmall should stop cleanly at 600.0 (2/3 max_hp), got {civ_hp:.2}"
     );
+}
+
+/// The player is told what is wrong with a site.
+#[test]
+fn placement_problems_are_told_apart() {
+    let kind = BuildingKind::Barracks;
+    let mut w = new_open_arena(902);
+    let problem = |w: &World, x: f32| w.placement_problem(kind, x, 120.0, 0);
+    assert_eq!(problem(&w, 120.0), None);
+    assert_eq!(problem(&w, 4.0), Some(PlacementProblem::MapEdge));
+
+    for (cell, expected) in [
+        (TerrainCell::Road, PlacementProblem::RoadOrBridge),
+        (TerrainCell::Bridge, PlacementProblem::RoadOrBridge),
+        (TerrainCell::Forest, PlacementProblem::Forest),
+        (TerrainCell::Cliff, PlacementProblem::BlockedTerrain),
+    ] {
+        w.terrain.set_cell(121, 121, cell, 1.0);
+        assert_eq!(problem(&w, 120.0), Some(expected), "{cell:?}");
+    }
+    w.terrain.set_cell(121, 121, TerrainCell::Open, 1.0);
+
+    let shore = w.terrain.index(121, 121);
+    let sdf = std::mem::replace(&mut w.terrain.river_sdf[shore], 0.5);
+    assert_eq!(problem(&w, 120.0), Some(PlacementProblem::RiverBank));
+    w.terrain.river_sdf[shore] = sdf;
+
+    w.spawn_match_building(kind, 0, 0, 120.0, 120.0, 1.0);
+    assert_eq!(problem(&w, 125.0), Some(PlacementProblem::FriendlyBuilding));
+    let enemy = |x: f32| w.placement_problem(kind, x, 120.0, 1);
+    assert_eq!(enemy(123.0), Some(PlacementProblem::Structure));
+    assert_eq!(enemy(124.0), None);
+}
+
+/// Placement looks at the buildings and movement at the tiles they occupy, so these must agree.
+#[test]
+fn occupied_tiles_are_those_of_standing_buildings() {
+    let mut w = World::new_match(MatchConfig::symmetric(5, 4, 2));
+    w.spawn_match_building(BuildingKind::Factory, 0, 0, 100.0, 100.5, 1.0);
+    let doomed = w.spawn_match_building(BuildingKind::Helipad, 1, 1, 120.0, 100.0, 1.0);
+    let bi = w.buildings.index_of(doomed).unwrap();
+    w.buildings.hp[bi] = 0.0;
+    w.step();
+    assert_eq!(w.buildings.index_of(doomed), None);
+
+    let mut from_buildings = w.terrain.clone();
+    from_buildings.building_occ.fill(0);
+    let b = &w.buildings;
+    for bi in 0..b.len() {
+        let (fx, fz) = BuildingKind::from_u8(b.kind[bi]).unwrap().footprint();
+        from_buildings.set_building_footprint(b.ids[bi], b.pos_x[bi], b.pos_z[bi], fx, fz, true);
+    }
+    assert!(w.terrain.building_occ == from_buildings.building_occ);
 }
 
 /// Every tile a building occupies must have been checked, at whole-number and half-tile centers.

@@ -156,7 +156,6 @@ export class InputController {
   private lastMouseY = 0;
   private hasMousePos = false;
 
-  private buildGhostInvalidReason = '';
 
   private readonly groundHit = new THREE.Vector3();
   private readonly pickRay = new THREE.Ray();
@@ -610,24 +609,8 @@ export class InputController {
       // 3. Engineer Build Placement confirmation
       if (this.buildGhost.active) {
         if (this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) {
-          this.updateBuildGhostAt(this.groundHit.x, this.groundHit.z);
-          if (this.buildGhost.valid) {
-            this.sim.commands.build(
-              this.buildGhost.kind,
-              this.buildGhost.x,
-              this.buildGhost.z,
-              e.shiftKey
-            );
-            this.callbacks.onOrderRipple?.(this.buildGhost.x, this.buildGhost.z, false);
-            if (!e.shiftKey) {
-              this.cancelToolModes();
-            }
-          } else {
-            this.callbacks.onToast?.(
-              this.buildGhostInvalidReason || 'Cannot place building here',
-              'error'
-            );
-          }
+          this.moveBuildGhostTo(this.groundHit.x, this.groundHit.z);
+          void this.buildAtGhost(e.shiftKey);
         }
         return;
       }
@@ -706,7 +689,7 @@ export class InputController {
 
     if (this.buildGhost.active) {
       if (this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) {
-        this.updateBuildGhostAt(this.groundHit.x, this.groundHit.z);
+        this.moveBuildGhostTo(this.groundHit.x, this.groundHit.z);
       }
     }
 
@@ -785,31 +768,32 @@ export class InputController {
     }
   };
 
-  private updateBuildGhostAt(wx: number, wz: number): void {
+  private moveBuildGhostTo(wx: number, wz: number): void {
     const mapW = this.sim.getMapWidth();
     const mapH = this.sim.getMapHeight();
-    const gx = Math.max(4, Math.min(mapW - 5, Math.round(wx)));
-    const gz = Math.max(4, Math.min(mapH - 5, Math.round(wz)));
-    this.buildGhost.x = gx;
-    this.buildGhost.z = gz;
+    this.buildGhost.x = Math.max(4, Math.min(mapW - 5, Math.round(wx)));
+    this.buildGhost.z = Math.max(4, Math.min(mapH - 5, Math.round(wz)));
+  }
 
-    const placement = this.sim.placement.check(
-      gx,
-      gz,
-      this.buildGhost.kind,
-      this.sim.localTeamId
-    );
-    let valid = placement.valid;
-    this.buildGhostInvalidReason = placement.reason;
+  /** What the player lacks for the building, or an empty string. */
+  private missingCredits(kind: BuildingKind): string {
+    const cost = BUILDING_COSTS[kind];
+    if (this.sim.getCredits() >= cost) return '';
+    return `Insufficient credits ($${cost.toLocaleString()} required)`;
+  }
 
-    if (valid) {
-      const cost = BUILDING_COSTS[this.buildGhost.kind];
-      if (this.sim.getCredits() < cost) {
-        valid = false;
-        this.buildGhostInvalidReason = `Insufficient credits ($${cost.toLocaleString()} required)`;
-      }
+  /** Orders the building, or tells the player why it can't stand there. */
+  private async buildAtGhost(shiftQueue: boolean): Promise<void> {
+    const { kind, x, z } = this.buildGhost;
+    const placement = await this.sim.placement.ask(x, z, kind);
+    const problem = placement.reason || this.missingCredits(kind);
+    if (problem) {
+      this.callbacks.onToast?.(problem, 'error');
+      return;
     }
-    this.buildGhost.valid = valid;
+    this.sim.commands.build(kind, x, z, shiftQueue);
+    this.callbacks.onOrderRipple?.(x, z, false);
+    if (!shiftQueue) this.cancelToolModes();
   }
 
   private hasDamagedSelectedTank(): boolean {
@@ -1449,6 +1433,11 @@ export class InputController {
   }
 
   public update(dt: number): void {
+    if (this.buildGhost.active) {
+      const { kind, x, z } = this.buildGhost;
+      this.buildGhost.valid =
+        this.sim.placement.check(x, z, kind).valid && this.missingCredits(kind) === '';
+    }
     if (!this.callbacks.isModalOpen?.()) {
       let panRight = 0;
       let panUp = 0;

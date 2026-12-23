@@ -148,6 +148,8 @@ export class SimBridge extends SnapshotReader {
   /** At most one of these is set. */
   private host: SimHost | null = null;
   private external: ExternalMatch | null = null;
+  /** Generated the map of the multiplayer match, and still answers questions about it. */
+  private multiplayerMapHost: SimHost | null = null;
   /** Changes when the source does, so that a simulation that starts too late can tell. */
   private sourceVersion = 0;
   private pausedState = false;
@@ -201,12 +203,14 @@ export class SimBridge extends SnapshotReader {
     }
 
     const isCurrent = () => version === this.sourceVersion;
+    let started: SimHost | null = null;
     const host = await startSimHost(
       setup,
       (update) => {
         if (isCurrent()) this.show(update);
       },
       () => {
+        if (started && this.multiplayerMapHost === started) this.multiplayerMapHost = null;
         if (!isCurrent()) return;
         this.host = null;
         this.onWorkerCrash?.();
@@ -216,6 +220,7 @@ export class SimBridge extends SnapshotReader {
       host.dispose();
       return;
     }
+    started = host;
     this.host = host;
     this.cachedAiCatalog = parseAiCatalogJson(host.info.aiCatalogJson);
     this.cachedGitCommit = host.info.gitCommit || this.cachedGitCommit;
@@ -228,7 +233,10 @@ export class SimBridge extends SnapshotReader {
     commandSink: CommandSink | null,
     step: (dt: number) => void
   ): void {
+    const mapHost = mode === 'MULTIPLAYER' ? this.host : null;
+    if (mapHost) this.host = null; // Keeps `detachSource` from stopping it.
     this.detachSource();
+    this.multiplayerMapHost = mapHost;
     this.external = { mode, commandSink, step };
     this.views = views;
     this.selection.reset();
@@ -242,6 +250,8 @@ export class SimBridge extends SnapshotReader {
     this.sourceVersion++;
     this.host?.dispose();
     this.host = null;
+    this.multiplayerMapHost?.dispose();
+    this.multiplayerMapHost = null;
     this.external = null;
     this.pausedState = false;
     this.viewCache = [null, null];
@@ -338,6 +348,18 @@ export class SimBridge extends SnapshotReader {
     return this.host
       ? this.host.request(kind, args)
       : Promise.reject(new Error('There is no local simulation'));
+  }
+
+  /** Finds no problem if there is nobody to ask: the simulation checks every order itself. */
+  public async requestPlacementProblem(
+    args: SimRequestArgs<'placement_problem'>
+  ): Promise<string | undefined> {
+    const host = this.commandSink ? this.multiplayerMapHost : this.host;
+    try {
+      return await host?.request('placement_problem', args);
+    } catch {
+      return undefined; // It was stopped.
+    }
   }
 
   /** Returns `false` if the queue of the local simulation is full. */
