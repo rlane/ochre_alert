@@ -1,7 +1,7 @@
 //! Which unit beats which.
 
 use super::support::*;
-use crate::combat::{acquire_and_plan_fire_detailed, execute_fire_actions, spread_angle};
+use crate::combat::{acquire_and_plan_fire_detailed, execute_fire_actions, RIFLE, TANK_CANNON};
 use crate::types::{
     COLLAPSE_EJECT_HP_RATIO, UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO,
     UNIT_FLAG_MOVING, UNIT_FLAG_STEALTH,
@@ -337,14 +337,14 @@ fn rps_6_tank_siege_demolishes_garrisoned_civilian_building_and_ejects_low_hp() 
 #[test]
 fn rps_7_distance_based_accuracy_and_moving_spread_ordering() {
     // 1. Direct formula verification across Infantry Rifle & Tank Cannon
-    let inf_close_stat = spread_angle(4.0, 16.0, 0.02, 0.08, 1.4, false, 0.06);
-    let inf_far_stat = spread_angle(15.0, 16.0, 0.02, 0.08, 1.4, false, 0.06);
-    let inf_far_mov = spread_angle(15.0, 16.0, 0.02, 0.08, 1.4, true, 0.06);
+    let inf_close_stat = RIFLE.spread_angle(4.0, false);
+    let inf_far_stat = RIFLE.spread_angle(15.0, false);
+    let inf_far_mov = RIFLE.spread_angle(15.0, true);
     assert!(inf_close_stat < inf_far_stat && inf_far_stat < inf_far_mov);
 
-    let tank_close_stat = spread_angle(6.0, 24.0, 0.015, 0.10, 1.8, false, 0.09);
-    let tank_far_stat = spread_angle(22.0, 24.0, 0.015, 0.10, 1.8, false, 0.09);
-    let tank_far_mov = spread_angle(22.0, 24.0, 0.015, 0.10, 1.8, true, 0.09);
+    let tank_close_stat = TANK_CANNON.spread_angle(6.0, false);
+    let tank_far_stat = TANK_CANNON.spread_angle(22.0, false);
+    let tank_far_mov = TANK_CANNON.spread_angle(22.0, true);
     assert!(tank_close_stat < tank_far_stat && tank_far_stat < tank_far_mov);
 
     // 2. Statistical hit-rate verification over N = 200 live swept-ray shots

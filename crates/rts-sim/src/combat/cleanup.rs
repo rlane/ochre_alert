@@ -1,0 +1,275 @@
+//! Removes what was destroyed this tick, and deals with what that leaves behind.
+
+use crate::soa::{BuildingStore, ScrapStore, UnitStore};
+use crate::terrain::TerrainGrid;
+use crate::types::{
+    BuildingKind, ImpactEvent, MechanicsCounters, PlayerState, ProjectileKind, UnitDeathEvent,
+    UnitKind, UnitOrder, WorldFxQueue, BLDG_FLAG_ALIVE, COLLAPSE_EJECT_HP_RATIO,
+    HELI_HOVER_ALTITUDE, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
+    UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_STEALTH,
+};
+
+/// Removes dead buildings (which sets free whoever is inside), dead units (which may leave
+/// scrap), and scrap piles that are used up, and credits players for the buildings they destroyed.
+#[allow(clippy::too_many_arguments)]
+pub fn cleanup_destroyed_entities(
+    units: &mut UnitStore,
+    buildings: &mut BuildingStore,
+    scrap: &mut ScrapStore,
+    terrain: &mut TerrainGrid,
+    players: &mut [PlayerState],
+    next_entity_id: &mut u32,
+    fx: &mut WorldFxQueue,
+    counters: &mut MechanicsCounters,
+) {
+    for pid in fx.building_kills.drain(..) {
+        if let Some(p) = players.iter_mut().find(|p| p.player_id == pid) {
+            p.buildings_destroyed += 1;
+        }
+    }
+
+    let mut bi = 0;
+    while bi < buildings.len() {
+        let kind = BuildingKind::from_u8(buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
+        let is_standing = buildings.hp[bi] > 0.0 && (buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0;
+        if kind.is_indestructible() || is_standing {
+            bi += 1;
+            continue;
+        }
+        terrain.set_building_footprint(
+            buildings.ids[bi],
+            buildings.pos_x[bi],
+            buildings.pos_z[bi],
+            buildings.footprint_x[bi],
+            buildings.footprint_z[bi],
+            false,
+        );
+        counters.buildings_destroyed += 1;
+        release_queued_supply(buildings, bi, players);
+        eject_docked_units(units, buildings, bi, terrain);
+        if kind.is_civilian() {
+            counters.civilian_collapses += 1;
+            counters.ejected_infantry += eject_garrison(units, buildings, bi, terrain);
+        }
+        fx.impacts.push(collapse_event(buildings, bi, kind));
+        buildings.swap_remove(bi);
+    }
+
+    let mut ui = 0;
+    while ui < units.len() {
+        if units.hp[ui] > 0.0 && (units.flags[ui] & UNIT_FLAG_ALIVE) != 0 {
+            ui += 1;
+            continue;
+        }
+        let kind = UnitKind::from_u8(units.kind[ui]).unwrap_or(UnitKind::Infantry);
+        fx.unit_deaths.push(UnitDeathEvent {
+            pos: [units.pos_x[ui], units.pos_y[ui], units.pos_z[ui]],
+            heading: units.hull_heading[ui],
+            kind,
+            team: units.team[ui],
+        });
+        vacate_buildings(units, ui, buildings);
+        if let Some(ps) = players.get_mut(units.owner[ui] as usize) {
+            ps.unit_count = ps.unit_count.saturating_sub(kind.supply_cost() as u16);
+            ps.units_lost += 1;
+        }
+        // Only tanks and helicopters leave scrap.
+        if kind.scrap_value() > 0 {
+            leave_scrap(units, ui, kind, scrap, terrain, next_entity_id);
+            counters.scrap_spawned += 1;
+        }
+        units.swap_remove(ui);
+    }
+
+    let mut si = 0;
+    while si < scrap.len() {
+        if (scrap.flags[si] & SCRAP_FLAG_ACTIVE) == 0 {
+            scrap.swap_remove(si);
+        } else {
+            si += 1;
+        }
+    }
+}
+
+/// Gives back the supply reserved for units that the building was yet to produce.
+fn release_queued_supply(buildings: &mut BuildingStore, bi: usize, players: &mut [PlayerState]) {
+    let items = &mut buildings.queue[bi].items;
+    let queued_supply: u32 = items.iter().map(|k| k.supply_cost()).sum();
+    items.clear();
+    if let Some(ps) = players.get_mut(buildings.owner[bi] as usize) {
+        ps.unit_count = ps.unit_count.saturating_sub(queued_supply as u16);
+    }
+}
+
+/// Moves any Tank or Helicopter docked inside the Factory / Helipad to beside the rubble, at its
+/// CURRENT HP (never deleted or trapped!).
+fn eject_docked_units(
+    units: &mut UnitStore,
+    buildings: &BuildingStore,
+    bi: usize,
+    terrain: &TerrainGrid,
+) {
+    let bid = buildings.ids[bi];
+    let docked_slot_uid = buildings.reloading_heli_id[bi];
+    for ui in 0..units.len() {
+        let is_docked_here = (units.flags[ui] & UNIT_FLAG_ALIVE) != 0
+            && (units.docked_building_id[ui] == bid
+                || (docked_slot_uid != 0
+                    && units.ids[ui] == docked_slot_uid
+                    && (units.flags[ui] & UNIT_FLAG_DOCKED) != 0));
+        if !is_docked_here {
+            continue;
+        }
+        let uk = UnitKind::from_u8(units.kind[ui]).unwrap_or(UnitKind::Tank);
+        let door_dir = if buildings.team[bi] == 1 {
+            -1.0_f32
+        } else {
+            1.0_f32
+        };
+        let raw_x = (buildings.pos_x[bi]
+            + door_dir * ((buildings.footprint_x[bi] as f32) * 0.5 + 2.2))
+            .clamp(2.5, terrain.width as f32 - 2.5);
+        let raw_z = buildings.pos_z[bi].clamp(2.5, terrain.height as f32 - 2.5);
+        let (ex, ez) = if uk.is_air() {
+            (raw_x, raw_z)
+        } else {
+            terrain.find_nearest_footprint_passable(
+                uk,
+                raw_x,
+                raw_z,
+                uk.footprint_clearance_margin(),
+                10,
+            )
+        };
+        let ground_y = terrain.sample_height(ex, ez);
+        units.pos_x[ui] = ex;
+        units.pos_z[ui] = ez;
+        units.pos_y[ui] = if uk.is_air() {
+            ground_y.max(0.0) + HELI_HOVER_ALTITUDE
+        } else {
+            ground_y
+        };
+        units.target_x[ui] = ex;
+        units.target_z[ui] = ez;
+        units.vel_x[ui] = 0.0;
+        units.vel_z[ui] = 0.0;
+        units.docked_building_id[ui] = 0;
+        units.reload_progress[ui] = 0.0;
+        units.flags[ui] &= !UNIT_FLAG_DOCKED;
+        let was_served_here = match units.order_queue[ui].front() {
+            Some(UnitOrder::RepairAtBuilding { building_id }) => *building_id == bid,
+            Some(UnitOrder::HelipadReload { helipad_id }) => *helipad_id == bid,
+            _ => false,
+        };
+        if was_served_here {
+            units.order_queue[ui].pop_front();
+        }
+    }
+}
+
+/// Puts the infantry inside a collapsed civilian building around it, badly hurt. Returns how many.
+fn eject_garrison(
+    units: &mut UnitStore,
+    buildings: &mut BuildingStore,
+    bi: usize,
+    terrain: &TerrainGrid,
+) -> u64 {
+    let (bid, bx, bz) = (buildings.ids[bi], buildings.pos_x[bi], buildings.pos_z[bi]);
+    let mut occupants = std::mem::take(&mut buildings.garrison_units[bi]);
+    // Belt-and-suspenders: also catch any live unit whose garrison_building_id matches `bid`
+    for ui in 0..units.len() {
+        let uid = units.ids[ui];
+        if (units.flags[ui] & UNIT_FLAG_ALIVE) != 0
+            && units.garrison_building_id[ui] == bid
+            && !occupants.contains(&uid)
+        {
+            occupants.push(uid);
+        }
+    }
+
+    let mut ejected = 0;
+    for (slot, uid) in occupants.into_iter().enumerate() {
+        let Some(ui) = units.index_of(uid) else {
+            continue;
+        };
+        let ang = (slot as f32) * 1.15;
+        let dist = 2.6 + ((slot / 6) as f32) * 1.5;
+        let raw_x = (bx + ang.cos() * dist).clamp(2.5, terrain.width as f32 - 2.5);
+        let raw_z = (bz + ang.sin() * dist).clamp(2.5, terrain.height as f32 - 2.5);
+        let (ex, ez) = terrain.find_nearest_footprint_passable(
+            UnitKind::Infantry,
+            raw_x,
+            raw_z,
+            UnitKind::Infantry.footprint_clearance_margin(),
+            8,
+        );
+        units.pos_x[ui] = ex;
+        units.pos_z[ui] = ez;
+        units.pos_y[ui] = terrain.sample_height(ex, ez);
+        units.garrison_building_id[ui] = 0;
+        units.flags[ui] &= !(UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH | UNIT_FLAG_HOLD_FIRE);
+        let eject_hp = (units.max_hp[ui] * COLLAPSE_EJECT_HP_RATIO).max(10.0);
+        units.hp[ui] = units.hp[ui].min(eject_hp);
+        units.time_since_damaged[ui] = 0.0;
+        ejected += 1;
+    }
+    ejected
+}
+
+fn collapse_event(buildings: &BuildingStore, bi: usize, kind: BuildingKind) -> ImpactEvent {
+    let (fp_x, fp_z) = (buildings.footprint_x[bi], buildings.footprint_z[bi]);
+    ImpactEvent {
+        pos: [
+            buildings.pos_x[bi],
+            buildings.pos_y[bi] + 1.0,
+            buildings.pos_z[bi],
+        ],
+        radius: (fp_x.max(fp_z) as f32) * 0.9,
+        kind: ProjectileKind::TankShell,
+        team: buildings.team[bi],
+        is_building_collapse: true,
+        building_kind: kind as u8,
+        footprint: [fp_x, fp_z],
+    }
+}
+
+/// Frees the place of dead unit `ui` in the building that it was inside of.
+fn vacate_buildings(units: &UnitStore, ui: usize, buildings: &mut BuildingStore) {
+    let uid = units.ids[ui];
+    let garrison_bid = units.garrison_building_id[ui];
+    if garrison_bid != 0 {
+        if let Some(bi) = buildings.index_of(garrison_bid) {
+            buildings.garrison_units[bi].retain(|&id| id != uid);
+            buildings.garrison_count[bi] = buildings.garrison_units[bi].len() as u8;
+        }
+    }
+    let docked_bid = units.docked_building_id[ui];
+    if docked_bid != 0 {
+        if let Some(bi) = buildings.index_of(docked_bid) {
+            if buildings.reloading_heli_id[bi] == uid {
+                buildings.reloading_heli_id[bi] = 0;
+            }
+        }
+    }
+}
+
+/// Leaves a wreck worth 50% of the unit's cost, where infantry and engineers can reach it.
+fn leave_scrap(
+    units: &UnitStore,
+    ui: usize,
+    kind: UnitKind,
+    scrap: &mut ScrapStore,
+    terrain: &TerrainGrid,
+    next_entity_id: &mut u32,
+) {
+    let (px, pz) = (units.pos_x[ui], units.pos_z[ui]);
+    let (x, z) = if terrain.is_terrain_passable(UnitKind::Infantry, px, pz) {
+        (px, pz)
+    } else {
+        terrain.find_nearest_passable(UnitKind::Infantry, px, pz, 8)
+    };
+    let id = *next_entity_id;
+    *next_entity_id = next_entity_id.wrapping_add(1).max(1);
+    let y = terrain.sample_height(x, z);
+    scrap.spawn(id, x, y, z, units.hull_heading[ui], kind);
+}

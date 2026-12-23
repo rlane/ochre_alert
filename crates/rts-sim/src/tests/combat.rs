@@ -53,17 +53,11 @@ fn full_friendly_fire_applies_to_splash_and_small_arms() {
 
 #[test]
 fn unified_move_fires_while_moving_with_accuracy_penalty() {
-    use crate::combat::{spread_angle, INF_RIFLE_RANGE, TANK_CANNON_RANGE};
+    use crate::combat::{RIFLE, TANK_CANNON};
 
     // 1. Moving spread penalty is strictly larger than stationary spread
-    assert!(
-        spread_angle(10.0, INF_RIFLE_RANGE, 0.02, 0.08, 1.4, true, 0.06)
-            > spread_angle(10.0, INF_RIFLE_RANGE, 0.02, 0.08, 1.4, false, 0.06)
-    );
-    assert!(
-        spread_angle(14.0, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, true, 0.09)
-            > spread_angle(14.0, TANK_CANNON_RANGE, 0.015, 0.10, 1.8, false, 0.09)
-    );
+    assert!(RIFLE.spread_angle(10.0, true) > RIFLE.spread_angle(10.0, false));
+    assert!(TANK_CANNON.spread_angle(14.0, true) > TANK_CANNON.spread_angle(14.0, false));
 
     // 2. Tanks & Infantry under a normal Move order fire while continuing to advance
     let mut w = World::new_match(MatchConfig::skirmish_1v1(99));
@@ -297,13 +291,11 @@ fn infantry_rifle_and_bazooka_originate_at_exact_weapon_tip() {
 
 #[test]
 fn explosive_splash_radius_and_aoe_damage_reduced_while_direct_hits_stay_strong() {
-    use crate::combat::{
-        BAZOOKA_SPLASH_RADIUS, HELI_ROCKET_SPLASH_RADIUS, SPLASH_DAMAGE_MULT, TANK_SPLASH_RADIUS,
-    };
+    use crate::combat::{BAZOOKA, HELI_ROCKET, SPLASH_DAMAGE_MULT, TANK_CANNON};
     const {
-        assert!(BAZOOKA_SPLASH_RADIUS <= 1.40);
-        assert!(TANK_SPLASH_RADIUS <= 2.05);
-        assert!(HELI_ROCKET_SPLASH_RADIUS <= 2.10);
+        assert!(BAZOOKA.splash_radius <= 1.40);
+        assert!(TANK_CANNON.splash_radius <= 2.05);
+        assert!(HELI_ROCKET.splash_radius <= 2.10);
         assert!(SPLASH_DAMAGE_MULT <= 0.80);
     }
 
@@ -327,7 +319,7 @@ fn explosive_splash_radius_and_aoe_damage_reduced_while_direct_hits_stay_strong(
         vy: 0.0,
         vz: 0.0,
         damage: 135.0,
-        splash_radius: TANK_SPLASH_RADIUS,
+        splash_radius: TANK_CANNON.splash_radius,
         siege_mult: 1.0,
         hits_air: false,
         max_age_sec: 1.0,
@@ -456,7 +448,7 @@ fn tank_shells_detonate_and_terminate_on_every_building_kind() {
                 owner: 0,
                 source_id: 99999,
                 damage: 98.0,
-                splash_radius: crate::combat::TANK_SPLASH_RADIUS,
+                splash_radius: crate::combat::TANK_CANNON.splash_radius,
                 siege_mult: 1.45,
                 hits_air: false,
                 max_age_sec: 1.5,
@@ -726,9 +718,9 @@ fn formation_tank_turret_recenters_forward_on_arrival_while_regular_stopped_tank
 
 #[test]
 fn tank_shell_2x_speed_overhead_infantry_immunity_and_ff_garrisoned_civilian_tick11000() {
-    use crate::combat::TANK_SHELL_SPEED;
+    use crate::combat::TANK_CANNON;
 
-    assert!((TANK_SHELL_SPEED - 88.0).abs() < 1e-4);
+    assert!((TANK_CANNON.flight.speed - 88.0).abs() < 1e-4);
 
     // 1. Overhead Infantry immunity: friendly Infantry mid-flight does NOT block Tank LOF
     //    and does NOT take direct-hit damage; shell flies overhead and hits enemy Tank at 22 tiles!

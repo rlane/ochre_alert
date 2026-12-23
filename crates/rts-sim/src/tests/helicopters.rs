@@ -453,7 +453,7 @@ fn helicopter_smart_rocket_discipline_retreat_nose_unlock_ballistic_lead_and_pro
         owner: 0,
         source_id: 99999,
         damage: 90.0,
-        splash_radius: crate::combat::HELI_ROCKET_SPLASH_RADIUS,
+        splash_radius: crate::combat::HELI_ROCKET.splash_radius,
         siege_mult: 1.15,
         hits_air: true,
         max_age_sec: 1.0,

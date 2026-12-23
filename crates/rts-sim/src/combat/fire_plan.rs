@@ -1,0 +1,461 @@
+//! Decides where a unit aims this tick and what it fires, without changing anything, so that all
+//! units can be planned in parallel.
+
+use super::fire::FireAction;
+use super::geometry::longest_side;
+use super::targeting::{Candidate, Choice, Shooter, Target};
+use super::weapons::{
+    infantry_muzzle_world_pos, Flight, WeaponSpec, BAZOOKA_ANTI_AIR, HELI_GUN,
+    HELI_GUN_MAX_AIM_RAD, HELI_ROCKET, HELI_ROCKET_MAX_AIM_RAD, RIFLE, TANK_SHELL_GRAVITY,
+};
+use crate::fow::FowSystem;
+use crate::soa::{BuildingStore, ProjectileSpawn, UnitStore};
+use crate::spatial::SpatialHash;
+use crate::terrain::TerrainGrid;
+use crate::types::{wrap_angle, ProjectileKind, SmokeCloud, TerrainCell, UnitKind, SIM_TICK_DT};
+
+/// How far a tank's turret may be off its aim when it fires.
+const TANK_MAX_AIM_RAD: f32 = 0.35;
+const TANK_MUZZLE_FWD: f32 = 1.2;
+const TANK_MUZZLE_HEIGHT: f32 = 0.95;
+
+/// Detailed output of per-unit combat target acquisition & fire planning.
+#[derive(Debug, Clone, Copy)]
+pub struct PlannedCombat {
+    pub aim_angle: f32,
+    pub action: Option<FireAction>,
+    /// True when the unit has a valid in-range target with ready weapon cooldown,
+    /// but held fire strictly due to `is_shot_safe_from_friendly_fire`.
+    pub lof_blocked: bool,
+}
+
+impl PlannedCombat {
+    fn aim_only(aim_angle: f32) -> Self {
+        Self {
+            aim_angle,
+            action: None,
+            lof_blocked: false,
+        }
+    }
+
+    fn fire(aim_angle: f32, action: FireAction) -> Self {
+        Self {
+            aim_angle,
+            action: Some(action),
+            lof_blocked: false,
+        }
+    }
+}
+
+/// Off-axis strafe/reverse speed multiplier for Helicopters based on cosine of angle
+/// between movement direction and `hull_heading` (`1.0` forward, `0.55` sideways, `0.45` reverse).
+#[inline]
+pub fn helicopter_strafe_speed_mult(move_heading: f32, hull_heading: f32) -> f32 {
+    let c = crate::types::wrap_angle(move_heading - hull_heading).cos();
+    if c >= 0.0 {
+        0.55 + 0.45 * c
+    } else {
+        0.55 + 0.10 * c
+    }
+}
+
+/// Deterministic symmetric pseudo-random float in `[-1.0, 1.0]`.
+#[inline]
+fn det_signed(seed_a: u32, seed_b: u32) -> f32 {
+    let mut h = (seed_a as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (seed_b as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 30;
+    h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^= h >> 31;
+    let u = ((h & 0xFFFF) as f32) / 32767.5;
+    u - 1.0
+}
+
+/// Read-only target acquisition returning aim angle, optional fire action, and LOF-blocked status.
+/// `None` if the unit has nothing to aim at.
+#[allow(clippy::too_many_arguments)]
+pub fn acquire_and_plan_fire_detailed(
+    i: usize,
+    tick: u32,
+    units: &UnitStore,
+    buildings: &BuildingStore,
+    spatial: &SpatialHash,
+    fow: &FowSystem,
+    terrain: Option<&TerrainGrid>,
+    smoke_clouds: &[SmokeCloud],
+    forced_target_id: u32,
+) -> Option<PlannedCombat> {
+    let shooter = Shooter::new(
+        i,
+        tick,
+        units,
+        buildings,
+        spatial,
+        fow,
+        terrain,
+        smoke_clouds,
+    )?;
+    let candidate = match shooter.choose_target(forced_target_id)? {
+        Choice::Safe(candidate) => candidate,
+        Choice::Blocked(candidate) => return Some(shooter.plan_blocked(&candidate)),
+    };
+    match shooter.kind {
+        UnitKind::Infantry => Some(shooter.plan_infantry(&candidate)),
+        UnitKind::Tank => Some(shooter.plan_tank(&candidate)),
+        UnitKind::Helicopter => Some(shooter.plan_helicopter(&candidate)),
+        UnitKind::Engineer => None,
+    }
+}
+
+/// Where to aim to hit a moving target, taking its velocity over the time the shot flies.
+struct Lead {
+    aim: f32,
+    dist: f32,
+    flight_sec: f32,
+}
+
+fn lead_target(px: f32, pz: f32, target: &Target, dist: f32, flight: &Flight) -> Lead {
+    let est_t = flight.duration(dist);
+    let mut lx = target.vx * est_t;
+    let mut lz = target.vz * est_t;
+    let lead_sq = lx * lx + lz * lz;
+    if lead_sq > flight.max_lead * flight.max_lead {
+        let scale = flight.max_lead / lead_sq.sqrt();
+        lx *= scale;
+        lz *= scale;
+    }
+    let dx = target.x + lx - px;
+    let dz = target.z + lz - pz;
+    let dist = (dx * dx + dz * dz).sqrt().max(0.1);
+    Lead {
+        aim: dz.atan2(dx),
+        dist,
+        flight_sec: flight.duration(dist),
+    }
+}
+
+impl Shooter<'_> {
+    fn aim_at(&self, target: &Target) -> f32 {
+        (target.z - self.pz).atan2(target.x - self.px)
+    }
+
+    /// How far off its aim this shot goes, at most `spread` to either side.
+    fn stray(&self, spread: f32) -> f32 {
+        det_signed(self.id, self.tick) * spread
+    }
+
+    /// Launches a shell or rocket from `muzzle` with `velocity`.
+    fn launch(
+        &self,
+        weapon: &WeaponSpec,
+        muzzle: [f32; 3],
+        velocity: [f32; 3],
+        hits_air: bool,
+        max_age_sec: f32,
+    ) -> FireAction {
+        FireAction::SpawnOrdnance {
+            shooter_idx: self.i,
+            consume_rocket: weapon.projectile == ProjectileKind::HeliRocket,
+            spawn: ProjectileSpawn {
+                x: muzzle[0],
+                y: muzzle[1],
+                z: muzzle[2],
+                vx: velocity[0],
+                vy: velocity[1],
+                vz: velocity[2],
+                kind: weapon.projectile,
+                team: self.team,
+                owner: self.units.owner[self.i],
+                source_id: self.id,
+                damage: weapon.damage,
+                splash_radius: weapon.splash_radius,
+                siege_mult: weapon.siege_mult,
+                hits_air,
+                max_age_sec,
+            },
+        }
+    }
+
+    /// Fires small arms along a ray.
+    fn shoot_ray(&self, weapon: &WeaponSpec, origin: [f32; 3], end: [f32; 3]) -> FireAction {
+        FireAction::SweptRay {
+            shooter_idx: self.i,
+            origin,
+            end,
+            damage: weapon.damage,
+            kind: weapon.projectile,
+            team: self.team,
+            owner: self.units.owner[self.i],
+            hits_air: false,
+        }
+    }
+
+    /// Tracks a target that allies are in the way of, and holds fire.
+    fn plan_blocked(&self, candidate: &Candidate) -> PlannedCombat {
+        let Candidate {
+            target,
+            weapon,
+            dist,
+            ..
+        } = *candidate;
+        let gun_is_ready = self.kind == UnitKind::Helicopter
+            && !target.is_air
+            && dist <= HELI_GUN.range
+            && self.is_ready(&HELI_GUN);
+        PlannedCombat {
+            aim_angle: self.aim_at(&target),
+            action: None,
+            lof_blocked: self.is_ready(weapon) || gun_is_ready,
+        }
+    }
+
+    fn plan_infantry(&self, candidate: &Candidate) -> PlannedCombat {
+        let Candidate {
+            target,
+            weapon,
+            dist,
+            ..
+        } = *candidate;
+        let aim_angle = self.aim_at(&target);
+        if !self.is_ready(weapon) {
+            return PlannedCombat::aim_only(aim_angle);
+        }
+        let muzzle = self.infantry_muzzle(aim_angle);
+        let [mx, my, mz] = muzzle;
+        let muzzle_yaw = if dist > 1.25 {
+            (target.z - mz).atan2(target.x - mx)
+        } else {
+            aim_angle
+        };
+
+        if weapon.is_ray() {
+            let yaw = muzzle_yaw + self.stray(self.spread(weapon, dist, self.is_moving));
+            let ray_len = (dist + 3.0).clamp(1.5, RIFLE.range + 2.0);
+            let end = [
+                mx + yaw.cos() * ray_len,
+                target.y + 0.2,
+                mz + yaw.sin() * ray_len,
+            ];
+            return PlannedCombat::fire(aim_angle, self.shoot_ray(weapon, muzzle, end));
+        }
+
+        let muzzle_dist = ((target.x - mx).powi(2) + (target.z - mz).powi(2))
+            .sqrt()
+            .max(0.5);
+        let (weapon, yaw, spread_dist, flight_sec) = if target.is_air {
+            let weapon = &BAZOOKA_ANTI_AIR;
+            let lead = lead_target(mx, mz, &target, muzzle_dist, &weapon.flight);
+            (weapon, lead.aim, lead.dist, lead.flight_sec)
+        } else {
+            let flight_sec = weapon.flight.duration(muzzle_dist);
+            (weapon, muzzle_yaw, dist, flight_sec)
+        };
+        let yaw = yaw + self.stray(self.spread(weapon, spread_dist, false));
+        let speed = weapon.flight.speed;
+        let velocity = [
+            yaw.cos() * speed,
+            (target.y - my) / flight_sec,
+            yaw.sin() * speed,
+        ];
+        let max_age_sec = flight_sec + weapon.flight.extra_sec;
+        PlannedCombat::fire(
+            aim_angle,
+            self.launch(weapon, muzzle, velocity, target.is_air, max_age_sec),
+        )
+    }
+
+    /// Garrisoned infantry fire from just outside their building so that shots never hit it. The
+    /// rest fire from the exact rendered muzzle, turned towards `aim_angle`, which becomes their
+    /// `hull_heading` this tick.
+    fn infantry_muzzle(&self, aim_angle: f32) -> [f32; 3] {
+        let building_id = self.units.garrison_building_id[self.i];
+        if building_id == 0 {
+            return infantry_muzzle_world_pos(self.px, self.py, self.pz, aim_angle);
+        }
+        let forward = self
+            .buildings
+            .index_of(building_id)
+            .map_or(0.6, |bi| longest_side(self.buildings, bi) * 0.5 + 0.45);
+        [
+            self.px + aim_angle.cos() * forward,
+            self.py + 1.2,
+            self.pz + aim_angle.sin() * forward,
+        ]
+    }
+
+    fn plan_tank(&self, candidate: &Candidate) -> PlannedCombat {
+        let Candidate {
+            target,
+            weapon,
+            dist,
+            ..
+        } = *candidate;
+        let flight = &weapon.flight;
+        let lead = lead_target(self.px, self.pz, &target, dist, flight);
+        let turret_err = wrap_angle(lead.aim - self.units.turret_heading[self.i]).abs();
+        if !self.is_ready(weapon) || turret_err > TANK_MAX_AIM_RAD {
+            return PlannedCombat::aim_only(lead.aim);
+        }
+
+        let yaw = lead.aim + self.stray(self.spread(weapon, lead.dist, self.is_moving));
+        let arc = ShellArc {
+            muzzle: [
+                self.px + yaw.cos() * TANK_MUZZLE_FWD,
+                self.py + TANK_MUZZLE_HEIGHT,
+                self.pz + yaw.sin() * TANK_MUZZLE_FWD,
+            ],
+            yaw,
+            dist: (lead.dist - TANK_MUZZLE_FWD).max(0.5),
+        };
+        let aim_y = arc.aim_height(&target, self.terrain);
+        let mut flight_sec = (arc.dist / flight.speed).clamp(0.03, flight.max_sec);
+        if let Some(terrain) = self.terrain {
+            flight_sec = arc.lob_over_rises(flight_sec, aim_y, terrain);
+        }
+
+        let horiz_speed = (arc.dist / flight_sec).min(flight.speed);
+        // Exact discrete semi-implicit Euler vertical launch velocity matching
+        // `step_ordnance_and_splash` (`vel_y -= g * dt; pos_y += vel_y * dt`):
+        // after time T = N*dt, y(T) = y0 + vy*T - 0.5*g*T*(T + dt).
+        let vy = (aim_y - arc.muzzle[1]) / flight_sec
+            + 0.5 * TANK_SHELL_GRAVITY * (flight_sec + SIM_TICK_DT);
+        let velocity = [yaw.cos() * horiz_speed, vy, yaw.sin() * horiz_speed];
+        // Shells for foot soldiers go off on the ground, so need less time to spare.
+        let extra_sec = if target.is_armored {
+            flight.extra_sec
+        } else {
+            0.15
+        };
+        PlannedCombat::fire(
+            lead.aim,
+            self.launch(weapon, arc.muzzle, velocity, false, flight_sec + extra_sec),
+        )
+    }
+
+    fn plan_helicopter(&self, candidate: &Candidate) -> PlannedCombat {
+        let Candidate {
+            target,
+            weapon,
+            dist,
+            ..
+        } = *candidate;
+        let aim_angle = self.aim_at(&target);
+        let nose_err = |aim: f32| wrap_angle(aim - self.units.hull_heading[self.i]).abs();
+
+        let rocket_lead = if target.is_air {
+            lead_target(self.px, self.pz, &target, dist, &HELI_ROCKET.flight)
+        } else {
+            Lead {
+                aim: aim_angle,
+                dist,
+                flight_sec: HELI_ROCKET.flight.duration(dist),
+            }
+        };
+        if weapon.projectile == ProjectileKind::HeliRocket
+            && self.is_ready(weapon)
+            && nose_err(rocket_lead.aim) <= HELI_ROCKET_MAX_AIM_RAD
+        {
+            return self.launch_heli_rocket(&target, &rocket_lead);
+        }
+
+        // While the rockets reload, the gun helps against anything on the ground.
+        if !target.is_air
+            && dist <= HELI_GUN.range
+            && self.is_ready(&HELI_GUN)
+            && nose_err(aim_angle) <= HELI_GUN_MAX_AIM_RAD
+        {
+            let yaw = aim_angle + self.stray(self.spread(&HELI_GUN, dist, self.is_moving));
+            let (c, s) = (yaw.cos(), yaw.sin());
+            let ray_len = (dist + 2.5).min(HELI_GUN.range + 1.5);
+            let origin = [self.px + c * 0.8, self.py - 0.35, self.pz + s * 0.8];
+            let end = [self.px + c * ray_len, target.y, self.pz + s * ray_len];
+            return PlannedCombat::fire(aim_angle, self.shoot_ray(&HELI_GUN, origin, end));
+        }
+
+        PlannedCombat::aim_only(rocket_lead.aim)
+    }
+
+    fn launch_heli_rocket(&self, target: &Target, lead: &Lead) -> PlannedCombat {
+        let weapon = &HELI_ROCKET;
+        let yaw = lead.aim + self.stray(self.spread(weapon, lead.dist, self.is_moving));
+        let speed = weapon.flight.speed;
+        let muzzle = [
+            self.px + yaw.cos() * 1.0,
+            self.py - 0.3,
+            self.pz + yaw.sin() * 1.0,
+        ];
+        let velocity = [
+            yaw.cos() * speed,
+            (target.y - muzzle[1]) / lead.flight_sec,
+            yaw.sin() * speed,
+        ];
+        let max_age_sec = lead.flight_sec + weapon.flight.extra_sec;
+        PlannedCombat::fire(
+            lead.aim,
+            self.launch(weapon, muzzle, velocity, target.is_air, max_age_sec),
+        )
+    }
+}
+
+/// The path of a tank shell over the ground.
+struct ShellArc {
+    muzzle: [f32; 3],
+    yaw: f32,
+    /// From the muzzle to the expected impact.
+    dist: f32,
+}
+
+impl ShellArc {
+    /// The point at `fraction` of the way to the impact, kept on the map.
+    fn point_at(&self, fraction: f32, terrain: &TerrainGrid) -> (f32, f32) {
+        clamp_to_map(
+            self.muzzle[0] + self.yaw.cos() * self.dist * fraction,
+            self.muzzle[2] + self.yaw.sin() * self.dist * fraction,
+            terrain,
+        )
+    }
+
+    /// The height to hit `target` at.
+    ///
+    /// Shells pass over infantry and engineers and go off on the ground, so for them it is that
+    /// of the terrain or bridge deck where the shell should land.
+    fn aim_height(&self, target: &Target, terrain: Option<&TerrainGrid>) -> f32 {
+        if target.is_armored {
+            return target.y;
+        }
+        let Some(terrain) = terrain else {
+            return (target.y - 0.5).max(0.0);
+        };
+        let (tx, tz) = clamp_to_map(target.x, target.z, terrain);
+        let (ix, iz) = self.point_at(1.0, terrain);
+        // The shot may stray past a bridge railing or cliff lip, over lower ground. Aiming down
+        // there would hit the ground short of the target.
+        terrain
+            .sample_height(ix, iz)
+            .max(terrain.sample_height(tx, tz))
+    }
+
+    /// Lengthens the flight so that the shell clears gentle rises on the way, up to 1.6 tiles
+    /// above the straight line. Cliffs stay genuine cover.
+    fn lob_over_rises(&self, mut flight_sec: f32, aim_y: f32, terrain: &TerrainGrid) -> f32 {
+        for u in [0.20_f32, 0.40, 0.60, 0.80] {
+            let (x, z) = self.point_at(u, terrain);
+            if terrain.cell_at_world(x, z) == TerrainCell::Cliff {
+                continue;
+            }
+            let chord_y = self.muzzle[1] * (1.0 - u) + aim_y * u;
+            let excess = (terrain.sample_height(x, z) + 0.25) - chord_y;
+            if excess > 0.0 && excess <= 1.6 {
+                let needed_sec = (2.0 * excess / (TANK_SHELL_GRAVITY * u * (1.0 - u))).sqrt();
+                flight_sec = flight_sec.max(needed_sec.min(1.05));
+            }
+        }
+        flight_sec
+    }
+}
+
+fn clamp_to_map(x: f32, z: f32, terrain: &TerrainGrid) -> (f32, f32) {
+    let max_x = (terrain.width as f32 - 1.0).max(0.0);
+    let max_z = (terrain.height as f32 - 1.0).max(0.0);
+    (x.clamp(0.0, max_x), z.clamp(0.0, max_z))
+}

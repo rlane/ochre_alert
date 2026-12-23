@@ -39,7 +39,7 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). They come from `crate
 
 > Tank cannon range (`54.0`) exceeds Tank vision (`30.0`) by `24.0` tiles, so Tanks need Infantry or Helicopter spotters to use it.
 
-## 3. Weapons & Combat (`combat.rs`)
+## 3. Weapons & Combat (`combat/`; all weapon numbers are in `combat/weapons.rs`)
 | Unit / Weapon | Targets | Range | Damage | Cooldown | Splash | Siege Mult | Notes |
 |---|---|---:|---:|---:|---:|---:|---|
 | **Infantry Rifle** | Ground Inf/Eng only | 16.0 | 13.0 | 0.45s | 0 | — | |

@@ -168,7 +168,7 @@ function buildingCollisionHeight(kind: BuildingKind): number {
 
 /**
  * Exact 2D swept segment-vs-AABB intersection returning earliest hit parameter `t` in `[0, 1]`,
- * matching `rts-sim/src/combat.rs::seg_aabb_hit_2d`.
+ * matching `rts-sim/src/combat/geometry.rs::seg_aabb_hit_2d`.
  */
 function segAabbHit2D(
   x0: number,
@@ -2132,7 +2132,7 @@ export class NetClient implements ExternalCommandSink {
       b.prevX = b.x;
       b.prevY = b.y;
       b.prevZ = b.z;
-      // Match sim (`combat.rs`): ONLY TankShell has gravity; Bazooka & HeliRocket fly straight!
+      // Match sim (`combat/ordnance.rs`): ONLY TankShell has gravity; Bazooka & HeliRocket fly straight!
       if (b.kind === ProjectileKind.TankShell) {
         b.vy -= TANK_SHELL_GRAVITY * stepDt;
       }
