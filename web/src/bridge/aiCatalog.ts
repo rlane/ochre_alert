@@ -3,15 +3,14 @@
  * and `rts-ai::BotManager::active_profiles_json()`.
  */
 
+import { AI_CATALOG } from './generated/aiCatalog';
 import { AI_INCOME_MULTIPLIERS } from './generated/balance';
 
 export interface AiProfileInfo {
   id: string;
   display_name: string;
   tagline: string;
-  elo?: number | null;
-  round5_elo: number | null;
-  tournament_round?: string;
+  elo: number;
 }
 
 export interface ActiveBotProfileInfo {
@@ -28,7 +27,8 @@ export interface AiDifficultyTier {
   readonly incomeMultiplier: number;
 }
 
-export const DEFAULT_AI_PROFILE_ID = 'neon_high';
+/** The highest ranked bot. */
+export const DEFAULT_AI_PROFILE_ID = AI_CATALOG[0].id;
 export const DEFAULT_AI_DIFFICULTY = 1;
 
 export const AI_DIFFICULTY_TIERS: readonly AiDifficultyTier[] = [
@@ -57,72 +57,8 @@ export function formatAiDifficultyLabel(difficulty?: number): string {
   return tier ? tier.label : AI_DIFFICULTY_TIERS[DEFAULT_AI_DIFFICULTY].label;
 }
 
-export const DEFAULT_AI_CATALOG: readonly AiProfileInfo[] = [
-  {
-    id: 'neon_high',
-    display_name: 'Neon High',
-    tagline: 'R6 #1 · 84% Sweep · Fast Armor & Derricks',
-    elo: 2159,
-    round5_elo: 2159,
-    tournament_round: 'R6',
-  },
-  {
-    id: 'opus_med',
-    display_name: 'Opus Med',
-    tagline: 'R6 #2 · High-APM Scrap & Relentless Micro',
-    elo: 1961,
-    round5_elo: 1961,
-    tournament_round: 'R6',
-  },
-  {
-    id: 'sonnet_high',
-    display_name: 'Sonnet High',
-    tagline: 'R6 #3 · Tactical Combined-Arms & Derricks',
-    elo: 1953,
-    round5_elo: 1953,
-    tournament_round: 'R6',
-  },
-  {
-    id: 'carbon_med',
-    display_name: 'Carbon Med',
-    tagline: 'R6 #5 · Fast Factory & Heavy Scrap Eco',
-    elo: 1845,
-    round5_elo: 1845,
-    tournament_round: 'R6',
-  },
-  {
-    id: 'helium_high',
-    display_name: 'Helium High',
-    tagline: 'R5 #4 · High-Scrap Armor Pressure',
-    elo: 1827,
-    round5_elo: 1827,
-    tournament_round: 'R5',
-  },
-  {
-    id: 'hydrogen_high',
-    display_name: 'Hydrogen High',
-    tagline: 'R5 #6 · High-Tempo Skirmisher',
-    elo: 1457,
-    round5_elo: 1457,
-    tournament_round: 'R5',
-  },
-  {
-    id: 'standard',
-    display_name: 'Standard (Champ v3)',
-    tagline: 'R6 #6 · Balanced Combined-Arms',
-    elo: 1456,
-    round5_elo: 1456,
-    tournament_round: 'R6',
-  },
-  {
-    id: 'baseline_v0',
-    display_name: 'Baseline v0',
-    tagline: 'Beginner Anchor AI',
-    elo: 1000,
-    round5_elo: 1000,
-    tournament_round: 'Anchor',
-  },
-];
+/** Used until the simulation has loaded, which has its own copy. */
+export const DEFAULT_AI_CATALOG = AI_CATALOG;
 
 export function parseAiCatalogJson(json?: string): AiProfileInfo[] {
   if (!json) return [...DEFAULT_AI_CATALOG];
@@ -135,24 +71,15 @@ export function parseAiCatalogJson(json?: string): AiProfileInfo[] {
         item &&
         typeof item === 'object' &&
         typeof (item as AiProfileInfo).id === 'string' &&
-        typeof (item as AiProfileInfo).display_name === 'string'
+        typeof (item as AiProfileInfo).display_name === 'string' &&
+        typeof (item as AiProfileInfo).elo === 'number'
       ) {
         const p = item as AiProfileInfo;
-        const eloVal =
-          typeof p.elo === 'number'
-            ? p.elo
-            : typeof p.round5_elo === 'number'
-              ? p.round5_elo
-              : null;
         out.push({
           id: p.id,
           display_name: p.display_name,
           tagline: typeof p.tagline === 'string' ? p.tagline : '',
-          elo: eloVal,
-          round5_elo: typeof p.round5_elo === 'number' ? p.round5_elo : eloVal,
-          ...(typeof p.tournament_round === 'string'
-            ? { tournament_round: p.tournament_round }
-            : {}),
+          elo: p.elo,
         });
       }
     }
@@ -191,9 +118,5 @@ export function parseActiveBotProfilesJson(json?: string): ActiveBotProfileInfo[
 }
 
 export function formatAiOptionLabel(profile: AiProfileInfo): string {
-  const elo = profile.elo ?? profile.round5_elo;
-  const eloTag = typeof elo === 'number' ? ` (${elo} Elo)` : '';
-  return profile.tagline
-    ? `${profile.display_name}${eloTag} — ${profile.tagline}`
-    : `${profile.display_name}${eloTag}`;
+  return `${profile.display_name} (${profile.elo} Elo) — ${profile.tagline}`;
 }

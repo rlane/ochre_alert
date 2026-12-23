@@ -21,12 +21,11 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand};
-use rts_ai::{BotDifficulty, SkirmishBot};
+use rts_ai::{BotDifficulty, BotProfile};
 use rts_proto::{BugReportBundle, PROTOCOL_VERSION};
 use rts_server::{
-    GIT_COMMIT,
     verify_bug_report_bundle, GameServer, ReplayReader, ServerConfig, TlsConfig,
-    DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES,
+    DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES, GIT_COMMIT,
 };
 use rts_sim::{World, DEFAULT_BATTLE_UNITS, SIM_TICK_HZ};
 
@@ -564,7 +563,7 @@ fn run_bugreport(action: BugreportAction) {
 
 fn run_headless_benchmark(ticks: u32, unit_count: usize) {
     let mut world = World::new_battle(42, unit_count);
-    let mut bot = SkirmishBot::new(1, 1, BotDifficulty::Normal);
+    let mut bot = BotProfile::default().instantiate(1, 1, BotDifficulty::Normal);
 
     let start = Instant::now();
     for _ in 0..ticks {
@@ -673,7 +672,7 @@ mod tests {
             vec!["rts-server", "--teams", "2"],
             vec!["rts-server", "--seed", "42"],
             vec!["rts-server", "--auto-start"],
-            vec!["rts-server", "--ai-profile", "standard"],
+            vec!["rts-server", "--ai-profile", "opus_med"],
             vec!["rts-server", "--no-ai-backfill"],
             vec!["rts-server", "--tick-hz", "20"],
             vec!["rts-server", "--replay", "out.oareplay"],

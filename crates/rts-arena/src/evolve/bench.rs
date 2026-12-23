@@ -322,7 +322,7 @@ mod tests {
     fn schedule_includes_waiting_for_the_end_of_a_batch() {
         let entrant = Entrant {
             bot: CompetitorId::SonnetHigh,
-            opponents: vec![BotSpec::BaselineV0; 5],
+            opponents: vec![BotSpec::Competitor(CompetitorId::NeonHigh); 5],
         };
         let samples: Vec<Sample> = (0..MIN_GAMES)
             .map(|i| Sample {

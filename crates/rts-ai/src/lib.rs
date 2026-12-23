@@ -6,7 +6,6 @@
 //! skirmish), and `rts-soak` (32-player live WebSocket clients).
 
 pub mod apm;
-pub mod baseline_v0;
 pub mod competitors;
 pub mod gene;
 pub mod genome;
@@ -16,26 +15,16 @@ pub mod hof_prev1;
 pub mod hof_prev2;
 pub mod observe;
 pub mod planner;
-pub mod tactics;
 
 pub use apm::{ApmLimiter, CommandPriority, APM_WINDOW_TICKS, MAX_APM, MAX_BURST_PER_SEC};
-pub use baseline_v0::BaselineV0Bot;
 pub use competitors::{CompetitorBot, CompetitorId, EvolvableBot};
 pub use genome::BotGenome;
 pub use observe::{
     BotObservation, ObservedBuilding, ObservedEconomy, ObservedMapPing, ObservedScrap,
     ObservedUnit,
 };
-pub use planner::TechFocus;
-pub use tactics::{PendingBuild, TacticalMemory};
 
 use rts_sim::{PlayerCommand, World};
-
-use crate::planner::{pick_exploration_target, plan_production};
-use crate::tactics::{
-    micro_engineers, micro_helicopters, micro_infantry, micro_support_abilities, micro_tanks,
-    micro_team_pings,
-};
 
 /// Bot tactical difficulty tier (controls decision cadence and AI base-income multiplier).
 #[repr(u8)]
@@ -70,164 +59,27 @@ impl BotDifficulty {
     }
 }
 
-/// Tactical utility/state-machine bot controller bound to a single player slot.
-#[derive(Debug, Clone)]
-pub struct SkirmishBot {
-    pub player_id: u8,
-    pub team_id: u8,
-    pub difficulty: BotDifficulty,
-    pub focus: TechFocus,
-    pub genome: BotGenome,
-    decision_interval_ticks: u32,
-    last_decision_tick: u32,
-    initialized: bool,
-    memory: TacticalMemory,
-    pub apm: ApmLimiter,
-}
+/// The round of `ai_arena/tournaments` that the order of [`BotProfile::ALL`], the ratings and the
+/// taglines are based on. A test fails when there is a newer round: read its report, then update all
+/// of them (`docs/WORKER_PLAYBOOK.md`, section 4).
+pub const TOURNAMENT_ROUND: u32 = 10;
 
-impl SkirmishBot {
-    pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
-        Self::with_genome(player_id, team_id, difficulty, BotGenome::default())
-    }
-
-    pub fn with_genome(
-        player_id: u8,
-        team_id: u8,
-        difficulty: BotDifficulty,
-        mut genome: BotGenome,
-    ) -> Self {
-        genome.clamp();
-        let decision_interval_ticks = match difficulty {
-            BotDifficulty::Easy => 30,
-            BotDifficulty::Normal => 15,
-            BotDifficulty::Hard | BotDifficulty::Brutal => genome.decision_interval.clamp(4, 16),
-        };
-        let focus = genome.resolve_focus(player_id);
-        Self {
-            player_id,
-            team_id,
-            difficulty,
-            focus,
-            genome,
-            decision_interval_ticks,
-            last_decision_tick: 0,
-            initialized: false,
-            memory: TacticalMemory::default(),
-            apm: ApmLimiter::default(),
-        }
-    }
-
-    /// Evaluates the world strictly through this bot's team Fog of War and emits
-    /// validated [`PlayerCommand`]s.
-    pub fn think_player_commands(&mut self, world: &World) -> Vec<PlayerCommand> {
-        if world.winner_team().is_some() {
-            return Vec::new();
-        }
-        let obs = BotObservation::from_world(world, self.player_id, self.team_id);
-        self.think_observation(&obs)
-    }
-
-    /// Evaluates an externally-constructed FoW-filtered [`BotObservation`]
-    /// (for remote WebSocket clients in `rts-soak` that only have `ClientViewState`).
-    pub fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {
-        let tick = obs.tick;
-        // Stagger initial decision tick slightly by player_id so 32 bots don't spike on the same tick
-        if self.initialized
-            && tick.saturating_sub(self.last_decision_tick) < self.decision_interval_ticks
-        {
-            return Vec::new();
-        }
-        if !self.initialized && tick < (self.player_id as u32 % 5) {
-            return Vec::new();
-        }
-        self.initialized = true;
-        self.last_decision_tick = tick;
-
-        self.memory.refresh(obs, &self.genome);
-
-        let mut cmds = Vec::new();
-        let (home_x, home_z) = self.memory.home(obs);
-        let rally_target = pick_exploration_target(
-            obs,
-            home_x,
-            home_z,
-            &self.memory.remembered_enemy_buildings,
-            self.memory.scout_phase,
-            false,
-        );
-
-        // 1. Macro economy & unit production queues
-        plan_production(
-            obs,
-            self.focus,
-            self.difficulty != BotDifficulty::Easy,
-            &self.genome,
-            rally_target,
-            &mut self.memory.rallied_buildings,
-            &mut cmds,
-        );
-
-        // 2. Engineer construction, cooperative repair/assist, 50% scrap reclamation
-        micro_engineers(
-            obs,
-            &mut self.memory,
-            self.focus,
-            self.difficulty != BotDifficulty::Easy,
-            &self.genome,
-            &mut cmds,
-        );
-
-        // 3. Infantry garrisoning, fortify anti-crush/frontline, combined-arms combat
-        micro_infantry(obs, &mut self.memory, &self.genome, &mut cmds);
-
-        // 4. Tank crush, building siege, spread-concave push
-        micro_tanks(obs, &mut self.memory, &self.genome, &mut cmds);
-
-        // 5. Helicopter raids, air-to-air intercept, mandatory manual Helipad reload
-        micro_helicopters(obs, &mut self.memory, &self.genome, &mut cmds);
-
-        // 6. Off-map support abilities (Artillery, Smoke) & emergency EjectDocked
-        micro_support_abilities(obs, &mut cmds);
-
-        // 7. Throttled team map pings (Defend / Repair / Attack / Scrap)
-        micro_team_pings(obs, &mut self.memory, &mut cmds);
-
-        // Enforce strict human-fair 80 APM ceiling (rolling 60s <= 80, 1s burst <= 6)
-        self.apm.admit_commands(tick, cmds)
-    }
-}
-
-/// Selectable AI bot profile usable in offline skirmish (`rts-wasm`) and
-/// multiplayer AI backfill (`rts-server`).
+/// An AI that players can choose, offline (`rts-wasm`) and on a server (`rts-server`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum BotProfile {
-    /// Round 6 #1 tournament champion (`neon_high` — 84% sweep, Fast Armor & Derricks).
     #[default]
-    NeonHigh,
-    /// Round 6 #2 tournament bot (`opus_med` — High-APM Scrap & Relentless Micro).
-    OpusMed,
-    /// Round 6 #3 tournament bot (`sonnet_high` — Tactical Combined-Arms & Derricks).
     SonnetHigh,
-    /// Round 6 #5 tournament bot (`carbon_med` — Fast Factory & Heavy Scrap Eco).
     CarbonMed,
-    /// Round 5 #4 tournament bot (`helium_high` — High-Scrap Armor Pressure).
-    HeliumHigh,
-    /// Round 5 #6 tournament bot (`hydrogen_high` — High-Tempo Skirmisher).
-    HydrogenHigh,
-    /// Balanced `SkirmishBot` (`standard` / `champion_v3`, Round 6 #6).
-    Standard,
-    /// Original Iteration-0 anchor bot (`baseline_v0`, ideal beginner opponent).
-    BaselineV0,
+    NeonHigh,
+    OpusMed,
 }
 
 #[derive(serde::Serialize)]
 struct BotCatalogEntry {
     id: &'static str,
     display_name: &'static str,
-    tagline: &'static str,
-    elo: Option<u32>,
-    round5_elo: Option<u32>,
-    tournament_round: &'static str,
+    tagline: String,
+    elo: u32,
 }
 
 #[derive(serde::Serialize)]
@@ -239,142 +91,82 @@ struct ActiveBotProfileEntry {
 }
 
 impl BotProfile {
-    /// Ordered list of all defined AI profiles (ranked by Official Round 6 / Round 5 standings).
+    /// Best first, by mean score over the 1v1 and 2v2 games of [`TOURNAMENT_ROUND`].
     pub const ALL: &'static [BotProfile] = &[
-        Self::NeonHigh,
-        Self::OpusMed,
         Self::SonnetHigh,
         Self::CarbonMed,
-        Self::HeliumHigh,
-        Self::HydrogenHigh,
-        Self::Standard,
-        Self::BaselineV0,
+        Self::NeonHigh,
+        Self::OpusMed,
     ];
 
-    /// Returns all defined AI profiles in canonical display order.
-    pub fn all() -> &'static [BotProfile] {
-        Self::ALL
-    }
-
-    /// Returns only profiles enabled by Cargo features in this build.
+    /// The profiles that are compiled into this build.
     pub fn enabled_profiles() -> Vec<BotProfile> {
-        Self::ALL
-            .iter()
-            .copied()
-            .filter(|p| p.is_enabled())
-            .collect()
+        let is_enabled = |p: &BotProfile| p.competitor_id().is_enabled();
+        Self::ALL.iter().copied().filter(is_enabled).collect()
     }
 
-    /// Stable lowercase wire/JSON identifier.
-    pub fn id(&self) -> &'static str {
-        match self {
-            Self::Standard => "standard",
-            Self::OpusMed => "opus_med",
-            Self::SonnetHigh => "sonnet_high",
-            Self::CarbonMed => "carbon_med",
-            Self::HeliumHigh => "helium_high",
-            Self::NeonHigh => "neon_high",
-            Self::HydrogenHigh => "hydrogen_high",
-            Self::BaselineV0 => "baseline_v0",
-        }
+    /// Stable identifier on the wire and in JSON.
+    pub fn id(self) -> &'static str {
+        self.competitor_id().as_str()
     }
 
-    /// Parses a profile ID (case-insensitive, trimmed, supporting common short aliases).
+    /// Ignores case and surrounding space, and knows some short names.
     pub fn from_id(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "default" => Some(Self::default()),
-            "standard" | "champ_v3" | "champion_v3" | "current" => Some(Self::Standard),
-            "opus_med" | "opus" => Some(Self::OpusMed),
             "sonnet_high" | "sonnet" => Some(Self::SonnetHigh),
             "carbon_med" | "carbon" => Some(Self::CarbonMed),
-            "helium_high" | "helium" => Some(Self::HeliumHigh),
             "neon_high" | "neon" => Some(Self::NeonHigh),
-            "hydrogen_high" | "hydrogen" => Some(Self::HydrogenHigh),
-            "baseline_v0" | "baseline" | "v0" => Some(Self::BaselineV0),
+            "opus_med" | "opus" => Some(Self::OpusMed),
             _ => None,
         }
     }
 
-    /// Human-readable UI display name.
-    pub fn display_name(&self) -> &'static str {
+    pub fn display_name(self) -> &'static str {
         match self {
-            Self::Standard => "Standard (Champ v3)",
-            Self::OpusMed => "Opus Med",
             Self::SonnetHigh => "Sonnet High",
             Self::CarbonMed => "Carbon Med",
-            Self::HeliumHigh => "Helium High",
             Self::NeonHigh => "Neon High",
-            Self::HydrogenHigh => "Hydrogen High",
-            Self::BaselineV0 => "Baseline v0",
+            Self::OpusMed => "Opus Med",
         }
     }
 
-    /// Concise style/rank tag grounded in Official Round 6 / Round 5 tournament standings.
-    pub fn tagline(&self) -> &'static str {
+    /// Where it is strong and how it plays, from the report of [`TOURNAMENT_ROUND`].
+    fn style(self) -> &'static str {
         match self {
-            Self::NeonHigh => "R6 #1 · 84% Sweep · Fast Armor & Derricks",
-            Self::OpusMed => "R6 #2 · High-APM Scrap & Relentless Micro",
-            Self::SonnetHigh => "R6 #3 · Tactical Combined-Arms & Derricks",
-            Self::CarbonMed => "R6 #5 · Fast Factory & Heavy Scrap Eco",
-            Self::HeliumHigh => "R5 #4 · High-Scrap Armor Pressure",
-            Self::HydrogenHigh => "R5 #6 · High-Tempo Skirmisher",
-            Self::Standard => "R6 #6 · Balanced Combined-Arms",
-            Self::BaselineV0 => "Beginner Anchor AI",
+            Self::SonnetHigh => "Best in 2v2 · Strikes with Massed Tanks",
+            Self::CarbonMed => "Best in 1v1 · Fastest Factory",
+            Self::NeonHigh => "Early Derricks · Repairs Its Tanks",
+            Self::OpusMed => "Long-Range Tanks · Weak in 2v2",
         }
     }
 
-    /// Latest official tournament Elo (Round 6 where ranked, else Round 5 / Anchor).
-    pub fn elo(&self) -> Option<u32> {
+    /// Rank among the selectable bots, and [`Self::style`].
+    pub fn tagline(self) -> String {
+        let rank = 1 + Self::ALL.iter().position(|&p| p == self).unwrap();
+        format!("R{TOURNAMENT_ROUND} #{rank} · {}", self.style())
+    }
+
+    /// Mean of the 1v1 and 2v2 ratings of [`TOURNAMENT_ROUND`].
+    pub fn elo(self) -> u32 {
         match self {
-            Self::NeonHigh => Some(2159),
-            Self::OpusMed => Some(1961),
-            Self::SonnetHigh => Some(1953),
-            Self::CarbonMed => Some(1845),
-            Self::HeliumHigh => Some(1827),
-            Self::HydrogenHigh => Some(1457),
-            Self::Standard => Some(1456),
-            Self::BaselineV0 => Some(1000),
+            Self::SonnetHigh => 1938,
+            Self::CarbonMed => 1923,
+            Self::NeonHigh => 1878,
+            Self::OpusMed => 1736,
         }
     }
 
-    /// Tournament round tag for the displayed rating (`"R6"`, `"R5"`, or `"Anchor"`).
-    pub fn tournament_round(&self) -> &'static str {
+    pub fn competitor_id(self) -> CompetitorId {
         match self {
-            Self::NeonHigh | Self::OpusMed | Self::SonnetHigh | Self::CarbonMed | Self::Standard => {
-                "R6"
-            }
-            Self::HeliumHigh | Self::HydrogenHigh => "R5",
-            Self::BaselineV0 => "Anchor",
+            Self::SonnetHigh => CompetitorId::SonnetHigh,
+            Self::CarbonMed => CompetitorId::CarbonMed,
+            Self::NeonHigh => CompetitorId::NeonHigh,
+            Self::OpusMed => CompetitorId::OpusMed,
         }
     }
 
-    /// Backwards-compatible Elo accessor returning the latest official rating.
-    pub fn round5_elo(&self) -> Option<u32> {
-        self.elo()
-    }
-
-    /// Maps competitor profiles to their underlying [`CompetitorId`].
-    pub fn competitor_id(&self) -> Option<CompetitorId> {
-        match self {
-            Self::OpusMed => Some(CompetitorId::OpusMed),
-            Self::SonnetHigh => Some(CompetitorId::SonnetHigh),
-            Self::CarbonMed => Some(CompetitorId::CarbonMed),
-            Self::HeliumHigh => Some(CompetitorId::HeliumHigh),
-            Self::NeonHigh => Some(CompetitorId::NeonHigh),
-            Self::HydrogenHigh => Some(CompetitorId::HydrogenHigh),
-            Self::Standard | Self::BaselineV0 => None,
-        }
-    }
-
-    /// Returns `true` if this profile is compiled into the current build.
-    pub fn is_enabled(&self) -> bool {
-        match self.competitor_id() {
-            Some(cid) => cid.is_enabled(),
-            None => true,
-        }
-    }
-
-    /// Serializes all enabled AI profiles as a JSON array for UI/WASM consumption.
+    /// The profiles in this build as a JSON array, for the client.
     pub fn catalog_json() -> String {
         let entries: Vec<BotCatalogEntry> = Self::enabled_profiles()
             .into_iter()
@@ -383,58 +175,28 @@ impl BotProfile {
                 display_name: p.display_name(),
                 tagline: p.tagline(),
                 elo: p.elo(),
-                round5_elo: p.round5_elo(),
-                tournament_round: p.tournament_round(),
             })
             .collect();
         serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_string())
     }
 
-    /// Instantiates a live [`ManagedBot`] for `(player_id, team_id)` at `difficulty`.
-    /// Falls back cleanly to [`BotProfile::Standard`] if a competitor feature is disabled.
+    /// Panics if the bot is not compiled into this build.
     pub fn instantiate(self, player_id: u8, team_id: u8, difficulty: BotDifficulty) -> ManagedBot {
-        match self {
-            Self::Standard => ManagedBot::from_skirmish(SkirmishBot::new(player_id, team_id, difficulty)),
-            Self::BaselineV0 => ManagedBot {
-                player_id,
-                team_id,
-                profile: Self::BaselineV0,
-                inner: ManagedBotKind::BaselineV0(Box::new(BaselineV0Bot::new(
-                    player_id, team_id, difficulty,
-                ))),
-            },
-            other => {
-                if let Some(cid) = other.competitor_id().filter(|c| c.is_enabled()) {
-                    ManagedBot {
-                        player_id,
-                        team_id,
-                        profile: other,
-                        inner: ManagedBotKind::Competitor(cid.create(
-                            player_id, team_id, difficulty,
-                        )),
-                    }
-                } else {
-                    ManagedBot::from_skirmish(SkirmishBot::new(player_id, team_id, difficulty))
-                }
-            }
+        ManagedBot {
+            player_id,
+            team_id,
+            profile: self,
+            bot: self.competitor_id().create(player_id, team_id, difficulty),
         }
     }
 }
 
-enum ManagedBotKind {
-    Standard(Box<SkirmishBot>),
-    BaselineV0(Box<BaselineV0Bot>),
-    Competitor(Box<dyn CompetitorBot>),
-}
-
-/// Polymorphic live AI bot instance managed by [`BotManager`] or `rts-server`.
-/// Exposes `player_id`, `team_id`, and `profile` fields directly for ergonomic
-/// backwards compatibility with existing `BotManager::bots` callers.
+/// A bot in a match, run by [`BotManager`] or `rts-server`.
 pub struct ManagedBot {
     pub player_id: u8,
     pub team_id: u8,
     pub profile: BotProfile,
-    inner: ManagedBotKind,
+    bot: Box<dyn CompetitorBot>,
 }
 
 impl std::fmt::Debug for ManagedBot {
@@ -448,15 +210,6 @@ impl std::fmt::Debug for ManagedBot {
 }
 
 impl ManagedBot {
-    pub fn from_skirmish(bot: SkirmishBot) -> Self {
-        Self {
-            player_id: bot.player_id,
-            team_id: bot.team_id,
-            profile: BotProfile::Standard,
-            inner: ManagedBotKind::Standard(Box::new(bot)),
-        }
-    }
-
     pub fn player_id(&self) -> u8 {
         self.player_id
     }
@@ -469,29 +222,21 @@ impl ManagedBot {
         self.profile
     }
 
-    /// Evaluates the world strictly through this bot's team Fog of War and emits
-    /// validated [`PlayerCommand`]s.
+    /// Issues orders based only on what the bot's team can see.
     pub fn think_player_commands(&mut self, world: &World) -> Vec<PlayerCommand> {
         if world.winner_team().is_some() {
             return Vec::new();
         }
-        match &mut self.inner {
-            ManagedBotKind::Standard(b) => b.think_player_commands(world),
-            ManagedBotKind::BaselineV0(b) => b.think_player_commands(world),
-            ManagedBotKind::Competitor(bot) => {
-                let obs = BotObservation::from_world(world, self.player_id, self.team_id);
-                bot.think_observation(&obs)
-            }
-        }
+        self.think_observation(&BotObservation::from_world(
+            world,
+            self.player_id,
+            self.team_id,
+        ))
     }
 
-    /// Evaluates an externally-constructed FoW-filtered [`BotObservation`].
+    /// For clients that have no [`World`], only what the server sent them.
     pub fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {
-        match &mut self.inner {
-            ManagedBotKind::Standard(b) => b.think_observation(obs),
-            ManagedBotKind::BaselineV0(b) => b.think_observation(obs),
-            ManagedBotKind::Competitor(bot) => bot.think_observation(obs),
-        }
+        self.bot.think_observation(obs)
     }
 }
 
@@ -503,15 +248,8 @@ pub struct BotManager {
 }
 
 impl BotManager {
-    /// Backwards-compatible constructor wrapping standard [`SkirmishBot`] instances.
-    pub fn new(bots: Vec<SkirmishBot>) -> Self {
-        Self {
-            bots: bots.into_iter().map(ManagedBot::from_skirmish).collect(),
-        }
-    }
-
-    /// Creates standard bots for all AI-flagged slots in a [`World`]
-    /// (or all slots if `all_slots == true`). Backwards-compatible default (`BotProfile::Standard`).
+    /// Creates default bots for all AI-flagged slots in a [`World`]
+    /// (or all slots if `all_slots == true`).
     pub fn for_world_players(
         players: &[(u8, u8, bool)],
         difficulty: BotDifficulty,
@@ -519,7 +257,7 @@ impl BotManager {
     ) -> Self {
         let slots: Vec<(u8, u8, bool, BotProfile)> = players
             .iter()
-            .map(|&(pid, tid, is_ai)| (pid, tid, is_ai, BotProfile::Standard))
+            .map(|&(pid, tid, is_ai)| (pid, tid, is_ai, BotProfile::default()))
             .collect();
         Self::for_world_players_with_profiles(&slots, difficulty, all_slots)
     }
@@ -591,8 +329,12 @@ impl BotManager {
 mod tests {
     use super::*;
     use rts_sim::types::{
-        BuildingKind, MatchConfig, UnitKind, HELI_MAX_ROCKETS, UNIT_FLAG_LOW_AMMO,
+        BuildingKind, MatchConfig, UnitKind,
     };
+
+    fn default_bot(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> ManagedBot {
+        BotProfile::default().instantiate(player_id, team_id, difficulty)
+    }
 
     #[test]
     fn bot_observation_enforces_strict_fog_of_war_no_maphack() {
@@ -637,40 +379,12 @@ mod tests {
     }
 
     #[test]
-    fn bot_manually_reloads_empty_helicopter_at_helipad() {
-        let mut world = World::new_match(MatchConfig::skirmish_1v1(19));
-        let (hx, hz) = world.terrain.find_nearest_passable(UnitKind::Tank, 46.0, 210.0, 12);
-        let _pad = world.spawn_match_building(BuildingKind::Helipad, 0, 0, hx, hz, 1.0);
-        let heli = world.spawn_match_unit(UnitKind::Helicopter, 0, 0, hx + 14.0, hz, 0.0);
-        let hi = world.units.index_of(heli).unwrap();
-        world.units.rocket_count[hi] = 0;
-        world.units.flags[hi] |= UNIT_FLAG_LOW_AMMO;
-
-        let mut bot = SkirmishBot::new(0, 0, BotDifficulty::Hard);
-        for _ in 0..180 {
-            for cmd in bot.think_player_commands(&world) {
-                world.apply_player_command(cmd);
-            }
-            world.step();
-            if world.counters.heli_reloads_completed >= 1 {
-                break;
-            }
-        }
-        assert!(
-            world.counters.heli_reloads_completed >= 1,
-            "AI bot must manually return empty Helicopter to Helipad and complete reload"
-        );
-        let hi2 = world.units.index_of(heli).unwrap();
-        assert_eq!(world.units.rocket_count[hi2], HELI_MAX_ROCKETS);
-    }
-
-    #[test]
     fn bot_opens_barracks_expands_and_handles_engineer_respawn() {
         let mut world = World::new_match(MatchConfig::symmetric(77, 4, 2));
-        let mut bots: Vec<SkirmishBot> = world
+        let mut bots: Vec<ManagedBot> = world
             .players
             .iter()
-            .map(|p| SkirmishBot::new(p.player_id, p.team_id, BotDifficulty::Hard))
+            .map(|p| default_bot(p.player_id, p.team_id, BotDifficulty::Hard))
             .collect();
 
         // Run 600 ticks (30s): all 4 players should build Barracks & start training units
@@ -729,14 +443,16 @@ mod tests {
     }
 
     #[test]
-    fn bots_play_1v1_match_to_decisive_victory_fairly() {
-        let mut cfg = MatchConfig::skirmish_1v1(104);
-        // Slightly faster economy in unit test so full combined-arms + victory runs fast in debug
-        cfg.passive_income_per_sec = 45.0;
-        let mut world = World::new_match(cfg);
+    fn bot_with_three_times_the_income_wins_a_1v1() {
+        // Equal bots can hold each other off for much longer than a test should take.
+        let mut world = World::new_match(MatchConfig::skirmish_1v1(104));
+        for (player, income) in world.players.iter_mut().zip([45.0, 15.0]) {
+            player.passive_income_per_sec = income;
+            player.base_passive_income_per_sec = income;
+        }
         let mut bots = vec![
-            SkirmishBot::new(0, 0, BotDifficulty::Hard),
-            SkirmishBot::new(1, 1, BotDifficulty::Easy),
+            default_bot(0, 0, BotDifficulty::Hard),
+            default_bot(1, 1, BotDifficulty::Hard),
         ];
 
         for _ in 0..12000 {
@@ -766,7 +482,7 @@ mod tests {
         assert_eq!(
             world.winner_team(),
             Some(0),
-            "Hard bot should decisively defeat Easy bot through fair FoW-only play (tick={}, counters={:?})",
+            "tick={}, counters={:?}",
             world.tick,
             world.counters
         );
@@ -777,15 +493,14 @@ mod tests {
         let mut cfg = MatchConfig::symmetric(55, 16, 4);
         cfg.passive_income_per_sec = 35.0;
         let mut world = World::new_match(cfg);
-        let mut mgr = BotManager::new(
-            world
-                .players
-                .iter()
-                .map(|p| SkirmishBot::new(p.player_id, p.team_id, BotDifficulty::Normal))
-                .collect(),
-        );
+        let slots: Vec<_> = world
+            .players
+            .iter()
+            .map(|p| (p.player_id, p.team_id, true))
+            .collect();
+        let mut mgr = BotManager::for_world_players(&slots, BotDifficulty::Normal, true);
 
-        for _ in 0..3200 {
+        for _ in 0..6000 {
             mgr.step_world(&mut world);
             world.step();
         }
@@ -812,110 +527,6 @@ mod tests {
         assert_eq!(own.flags & activity, activity);
         let enemy = obs.enemy_buildings.iter().find(|b| b.id == theirs).unwrap();
         assert_eq!(enemy.flags & activity, 0);
-    }
-
-    #[test]
-    fn bot_zero_cheating_hidden_state_mutation_invariance() {
-        let mut world_a = World::new_match(MatchConfig::skirmish_1v1(42));
-        // Advance a bit so Team 0 has a Barracks and units
-        let mut boot0 = SkirmishBot::new(0, 0, BotDifficulty::Hard);
-        let mut boot1 = SkirmishBot::new(1, 1, BotDifficulty::Hard);
-        for _ in 0..800 {
-            for cmd in boot0.think_player_commands(&world_a) {
-                world_a.apply_player_command(cmd);
-            }
-            for cmd in boot1.think_player_commands(&world_a) {
-                world_a.apply_player_command(cmd);
-            }
-            world_a.step();
-        }
-
-        // Clone world and heavily mutate strictly-hidden enemy state outside Team 0's FoW,
-        // plus scramble terrain.fow and hidden entries of terrain.building_occ!
-        let mut world_b = world_a.clone();
-        let (fx, fz) = (220.0_f32, 36.0_f32);
-        assert_ne!(
-            BotObservation::from_world(&world_a, 0, 0).fow_at(fx, fz),
-            rts_sim::FowState::Visible,
-            "test point must be outside Team 0 live vision"
-        );
-        // Spawn extra hidden enemy units, building, and scrap in world_b
-        world_b.spawn_match_unit(UnitKind::Tank, 1, 1, fx, fz, 0.0);
-        world_b.spawn_match_unit(UnitKind::Helicopter, 1, 1, fx + 4.0, fz + 2.0, 0.0);
-        world_b.spawn_match_building(BuildingKind::Factory, 1, 1, fx - 6.0, fz + 6.0, 1.0);
-        world_b.refresh_spatial_and_fow();
-        // Also corrupt world_b.terrain.fow (belongs to local_team_id, must NEVER be read by AI)
-        world_b.terrain.fow.fill(2);
-        // Corrupt hidden building_occ tiles in world_b
-        let obs_check = BotObservation::from_world(&world_a, 0, 0);
-        for iz in 0..world_b.terrain.height {
-            for ix in 0..world_b.terrain.width {
-                if obs_check.fow_at(ix as f32 + 0.5, iz as f32 + 0.5) != rts_sim::FowState::Visible
-                {
-                    let idx = world_b.terrain.index(ix, iz);
-                    world_b.terrain.building_occ[idx] = 9999;
-                }
-            }
-        }
-
-        let mut bot_a = boot0.clone();
-        let mut bot_b = boot0.clone();
-        let cmds_a = bot_a.think_player_commands(&world_a);
-        let cmds_b = bot_b.think_player_commands(&world_b);
-        assert_eq!(
-            cmds_a, cmds_b,
-            "Bot MUST emit bit-for-bit identical commands regardless of hidden enemy state or terrain.building_occ/fow!"
-        );
-    }
-
-    #[test]
-    fn bot_strictly_obeys_120_apm_limit_across_full_match() {
-        use std::collections::VecDeque;
-
-        let mut cfg = MatchConfig::skirmish_1v1(2026);
-        cfg.passive_income_per_sec = 40.0;
-        let mut world = World::new_match(cfg);
-        let mut bots = [
-            SkirmishBot::new(0, 0, BotDifficulty::Hard),
-            SkirmishBot::new(1, 1, BotDifficulty::Hard),
-        ];
-        let mut windows: [VecDeque<u32>; 2] = [VecDeque::new(), VecDeque::new()];
-
-        for _ in 0..6000 {
-            let tick = world.tick;
-            for (idx, bot) in bots.iter_mut().enumerate() {
-                let cmds = bot.think_player_commands(&world);
-                while let Some(&front) = windows[idx].front() {
-                    if tick.saturating_sub(front) >= APM_WINDOW_TICKS {
-                        windows[idx].pop_front();
-                    } else {
-                        break;
-                    }
-                }
-                for cmd in cmds {
-                    windows[idx].push_back(tick);
-                    world.apply_player_command(cmd);
-                }
-        assert!(
-            windows[idx].len() <= MAX_APM as usize,
-            "Bot {idx} exceeded MAX_APM ({MAX_APM}): {} commands in 60s window at tick {tick}",
-            windows[idx].len()
-        );
-        let burst_1s = windows[idx]
-            .iter()
-            .rev()
-            .take_while(|&&t| tick.saturating_sub(t) < 20)
-            .count();
-        assert!(
-            burst_1s <= MAX_BURST_PER_SEC,
-            "Bot {idx} exceeded 1s burst cap ({MAX_BURST_PER_SEC}): {burst_1s} at tick {tick}"
-        );
-            }
-            world.step();
-            if world.winner_team().is_some() {
-                break;
-            }
-        }
     }
 
     type BotMaker = Box<dyn Fn() -> Box<dyn CompetitorBot>>;
@@ -974,8 +585,8 @@ mod tests {
         // bit-for-bit identical commands when hidden enemy state & terrain.building_occ/fow mutate,
         // AND stays strictly <= 80 APM (<= 6 burst/sec) during live play.
         let mut base_world = World::new_match(MatchConfig::skirmish_1v1(42));
-        let mut boot0 = SkirmishBot::new(0, 0, BotDifficulty::Hard);
-        let mut boot1 = SkirmishBot::new(1, 1, BotDifficulty::Hard);
+        let mut boot0 = default_bot(0, 0, BotDifficulty::Hard);
+        let mut boot1 = default_bot(1, 1, BotDifficulty::Hard);
         for _ in 0..700 {
             for cmd in boot0.think_player_commands(&base_world) {
                 base_world.apply_player_command(cmd);
@@ -1025,7 +636,7 @@ mod tests {
             cfg.passive_income_per_sec = 30.0;
             let mut w = World::new_match(cfg);
             let mut bot = make();
-            let mut opp = BaselineV0Bot::new(1, 1, BotDifficulty::Hard);
+            let mut opp = default_bot(1, 1, BotDifficulty::Hard);
             let mut win: VecDeque<u32> = VecDeque::new();
 
             for _ in 0..2400 {
@@ -1088,7 +699,7 @@ mod tests {
         world.spawn_match_unit(UnitKind::Engineer, 0, 0, dx - 5.0, dz + 2.0, 0.0);
         let base_income = world.player_state(0).unwrap().passive_income_per_sec;
 
-        let mut bot0 = SkirmishBot::new(0, 0, BotDifficulty::Hard);
+        let mut bot0 = default_bot(0, 0, BotDifficulty::Hard);
         for _ in 0..1000 {
             for cmd in bot0.think_player_commands(&world) {
                 world.apply_player_command(cmd);
@@ -1115,47 +726,24 @@ mod tests {
         assert_send::<ManagedBot>();
         assert_send::<BotManager>();
 
-        let all = BotProfile::all();
-        assert_eq!(all.len(), 8, "Expected 8 AI profiles in catalog");
-        for &p in all {
-            assert!(p.is_enabled(), "Profile {} should be enabled by default", p.id());
+        for &p in BotProfile::ALL {
             assert_eq!(BotProfile::from_id(p.id()), Some(p));
             assert_eq!(BotProfile::from_id(&p.id().to_uppercase()), Some(p));
-            assert!(!p.display_name().is_empty());
-            assert!(!p.tagline().is_empty());
-            assert!(p.round5_elo().is_some());
         }
-        assert_eq!(BotProfile::from_id("unknown_bot"), None);
+        // Bots that were removed.
+        for id in ["unknown_bot", "standard", "baseline_v0", "helium_high"] {
+            assert_eq!(BotProfile::from_id(id), None);
+        }
+        assert_eq!(BotProfile::from_id("default"), Some(BotProfile::ALL[0]));
 
-        assert_eq!(BotProfile::default(), BotProfile::NeonHigh);
-        assert_eq!(BotProfile::from_id("default"), Some(BotProfile::NeonHigh));
-        let raw = BotProfile::catalog_json();
-        let parsed: serde_json::Value =
-            serde_json::from_str(&raw).expect("catalog_json must be valid JSON");
-        let arr = parsed.as_array().expect("catalog_json must be a JSON array");
-        assert_eq!(arr.len(), 8);
-        assert_eq!(arr[0]["id"], "neon_high");
-        assert_eq!(arr[0]["elo"], 2159);
-        assert_eq!(arr[0]["round5_elo"], 2159);
-        assert_eq!(arr[0]["tournament_round"], "R6");
-        assert_eq!(arr[1]["id"], "opus_med");
-        assert_eq!(arr[1]["elo"], 1961);
-        assert_eq!(arr[2]["id"], "sonnet_high");
-        assert_eq!(arr[2]["elo"], 1953);
-        assert_eq!(arr[3]["id"], "carbon_med");
-        assert_eq!(arr[3]["elo"], 1845);
-        assert_eq!(arr[4]["id"], "helium_high");
-        assert_eq!(arr[4]["elo"], 1827);
-        assert_eq!(arr[4]["tournament_round"], "R5");
-        assert_eq!(arr[5]["id"], "hydrogen_high");
-        assert_eq!(arr[5]["elo"], 1457);
-        assert_eq!(arr[6]["id"], "standard");
-        assert_eq!(arr[6]["elo"], 1456);
-        assert_eq!(arr[6]["tournament_round"], "R6");
-        assert_eq!(arr[7]["id"], "baseline_v0");
-        assert_eq!(arr[7]["elo"], 1000);
-        assert_eq!(arr[7]["round5_elo"], 1000);
-        assert_eq!(arr[7]["tournament_round"], "Anchor");
+        let catalog: serde_json::Value =
+            serde_json::from_str(&BotProfile::catalog_json()).unwrap();
+        assert_eq!(catalog.as_array().unwrap().len(), BotProfile::ALL.len());
+        assert_eq!(catalog[0]["id"], "sonnet_high");
+        assert_eq!(
+            catalog[0]["tagline"],
+            "R10 #1 · Best in 2v2 · Strikes with Massed Tanks"
+        );
     }
 
     #[test]
@@ -1167,7 +755,7 @@ mod tests {
         let mut world = World::new_match(cfg.clone());
 
         let slots = vec![
-            (cfg.players[0].player_id, cfg.players[0].team_id, false, BotProfile::Standard),
+            (cfg.players[0].player_id, cfg.players[0].team_id, false, BotProfile::default()),
             (cfg.players[1].player_id, cfg.players[1].team_id, true, BotProfile::SonnetHigh),
             (cfg.players[2].player_id, cfg.players[2].team_id, true, BotProfile::OpusMed),
             (cfg.players[3].player_id, cfg.players[3].team_id, true, BotProfile::CarbonMed),
@@ -1211,34 +799,6 @@ mod tests {
             let d2 = (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2);
             assert!(d2 < 0.01, "Human Player 0 unit moved autonomously!");
         }
-
-        // Verify the remaining 5 profiles (Standard, HeliumHigh, NeonHigh, HydrogenHigh, BaselineV0)
-        // also instantiate and step cleanly together in a single BotManager.
-        let cfg2 = MatchConfig::symmetric(2027, 6, 2);
-        let mut world2 = World::new_match(cfg2.clone());
-        let profiles2 = [
-            BotProfile::Standard,
-            BotProfile::HeliumHigh,
-            BotProfile::NeonHigh,
-            BotProfile::HydrogenHigh,
-            BotProfile::BaselineV0,
-            BotProfile::OpusMed,
-        ];
-        let slots2: Vec<(u8, u8, bool, BotProfile)> = cfg2
-            .players
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (p.player_id, p.team_id, true, profiles2[i]))
-            .collect();
-        let mut mgr2 =
-            BotManager::for_world_players_with_profiles(&slots2, BotDifficulty::Hard, false);
-        assert_eq!(mgr2.len(), 6);
-        let mut cmds2 = 0usize;
-        for _ in 0..160 {
-            cmds2 += mgr2.step_world(&mut world2);
-            world2.step();
-        }
-        assert!(cmds2 > 0, "All 8 BotProfile variants must tick cleanly inside BotManager");
     }
 
     #[test]
@@ -1246,7 +806,7 @@ mod tests {
         // Bug Report #2 regression (`tick-1194`, `8v8v8v8`, `seed=346977`):
         // Every AI player on a 4-team 8v8v8v8 team (with human host at player 0) must find a clean
         // off-road open site and construct its opening Barracks (never stalling 50-70s with 0 buildings!).
-        for &profile in BotProfile::all() {
+        for &profile in BotProfile::ALL {
             let mut cfg = MatchConfig::symmetric(346977, 32, 4);
             cfg.players[0].is_ai = false; // Human host on Team 0
             let mut world = World::new_match(cfg.clone());
@@ -1307,7 +867,7 @@ mod tests {
         let slots_16: Vec<(u8, u8, bool, BotProfile)> = cfg_16v16
             .players
             .iter()
-            .map(|p| (p.player_id, p.team_id, p.is_ai, BotProfile::Standard))
+            .map(|p| (p.player_id, p.team_id, p.is_ai, BotProfile::default()))
             .collect();
         let mut mgr_16 = BotManager::for_world_players_with_profiles(
             &slots_16,
@@ -1333,52 +893,9 @@ mod tests {
             .count();
         assert_eq!(
             ai_16_with_barracks, 31,
-            "Standard bot must build opening Barracks for all 31 AI players in 16v16, got {}/31",
+            "The default bot must build its opening Barracks for all 31 AI players in 16v16, got {}/31",
             ai_16_with_barracks
         );
-    }
-
-    #[test]
-    fn ai_infantry_fortify_against_tanks_and_helicopters_for_bazookas() {
-        // Verify AI Infantry cleanly issue Fortify when engaging enemy Tanks OR Helicopters
-        // in Bazooka range (essential since only fortified/garrisoned Infantry fire Bazookas).
-        for enemy_kind in [UnitKind::Tank, UnitKind::Helicopter] {
-            let mut world = World::new_match(MatchConfig::skirmish_1v1(42));
-            let (ix, iz) = world
-                .terrain
-                .find_nearest_passable(UnitKind::Infantry, 128.0, 128.0, 16);
-            let inf_id = world.spawn_match_unit(UnitKind::Infantry, 0, 0, ix, iz, 0.0);
-            world.spawn_match_unit(enemy_kind, 1, 1, ix + 11.0, iz, 0.0);
-            world.refresh_spatial_and_fow();
-
-            let mut bot = SkirmishBot::new(0, 0, BotDifficulty::Hard);
-            let mut saw_fortify = false;
-            for _ in 0..120 {
-                let cmds = bot.think_player_commands(&world);
-                for cmd in cmds {
-                    if let PlayerCommand::Fortify {
-                        ref unit_ids,
-                        enable: Some(true),
-                        ..
-                    } = cmd
-                    {
-                        if unit_ids.contains(&inf_id) {
-                            saw_fortify = true;
-                        }
-                    }
-                    world.apply_player_command(cmd);
-                }
-                world.step();
-                if saw_fortify {
-                    break;
-                }
-            }
-            assert!(
-                saw_fortify,
-                "AI Infantry must fortify to fire Bazookas when engaging nearby {:?}",
-                enemy_kind
-            );
-        }
     }
 
     #[test]
@@ -1430,7 +947,7 @@ mod tests {
     }
 
     #[test]
-    fn bot_manager_all_eight_profiles_play_cleanly_on_small_192_and_huge_384_maps() {
+    fn bot_manager_all_profiles_play_cleanly_on_small_192_and_huge_384_maps() {
         for &(label, dim) in &[("small", 192u32), ("huge", 384u32)] {
             let mut cfg = MatchConfig::symmetric(1337, 8, 2);
             cfg.map_width = dim;
@@ -1438,8 +955,7 @@ mod tests {
             let mut world = World::new_match(cfg);
             assert_eq!((world.terrain.width, world.terrain.height), (dim, dim));
 
-            let profiles = BotProfile::all();
-            assert_eq!(profiles.len(), 8);
+            let profiles = BotProfile::ALL;
             let slots: Vec<(u8, u8, bool, BotProfile)> = world
                 .players
                 .iter()
@@ -1488,7 +1004,7 @@ mod tests {
                 .count();
             assert!(
                 players_with_production >= 6,
-                "{label} ({dim}x{dim}): expected >= 6/8 bot profiles to start production buildings within 320 ticks, got {players_with_production}/8"
+                "{label} ({dim}x{dim}): expected >= 6/8 players to start production buildings within 320 ticks, got {players_with_production}/8"
             );
         }
     }
@@ -1552,187 +1068,6 @@ mod tests {
         assert!(
             !obs0.enemy_units.iter().any(|u| u.id == enemy_tank),
             "Enemy docked Tank must NEVER be leaked to enemy BotObservation"
-        );
-    }
-
-    #[test]
-    fn skirmish_bot_exercises_artillery_smoke_docking_eject_hold_fire_and_team_pings() {
-        use rts_sim::types::{MapPingKind, TerrainCell, UNIT_FLAG_STEALTH};
-
-        // Helper for a clean open arena with known FoW
-        let make_arena = |seed: u64| -> World {
-            let mut w = World::new_match(MatchConfig::symmetric(seed, 4, 2));
-            for z in 70..190u32 {
-                for x in 70..190u32 {
-                    let idx = w.terrain.index(x, z);
-                    w.terrain.cells[idx] = TerrainCell::Open as u8;
-                    if !w.terrain.river_sdf.is_empty() {
-                        w.terrain.river_sdf[idx] = 10.0;
-                    }
-                    w.terrain.building_occ[idx] = 0;
-                }
-            }
-            w.buildings.flags.fill(0);
-            w.units.flags.fill(0);
-            w
-        };
-
-        // 1. ArtilleryCall on clustered visible enemy buildings (FF-safe)
-        let mut w_arty = make_arena(5001);
-        w_arty.players[0].credits = 2000.0;
-        // Friendly spotter at (108, 128): distances 18 & 23 tiles -> both > 15t FF buffer and < 27t Inf vision!
-        w_arty.spawn_match_unit(UnitKind::Infantry, 0, 0, 108.0, 128.0, 0.0);
-        w_arty.spawn_match_building(BuildingKind::Barracks, 1, 1, 126.0, 128.0, 1.0);
-        w_arty.spawn_match_building(BuildingKind::Factory, 1, 1, 131.0, 128.0, 1.0);
-        w_arty.refresh_spatial_and_fow();
-        let mut bot = SkirmishBot::new(0, 0, BotDifficulty::Hard);
-        let cmds = bot.think_player_commands(&w_arty);
-        assert!(
-            cmds.iter().any(|c| matches!(c, PlayerCommand::ArtilleryCall { .. })),
-            "SkirmishBot must call Artillery on FF-safe clustered visible enemy buildings: {cmds:?}"
-        );
-
-        // 2. SmokeCall to screen an endangered damaged Tank under enemy Tank fire
-        let mut w_smoke = make_arena(5002);
-        w_smoke.players[0].credits = 900.0;
-        let dmg_tank = w_smoke.spawn_match_unit(UnitKind::Tank, 0, 0, 110.0, 128.0, 0.0);
-        let dti = w_smoke.units.index_of(dmg_tank).unwrap();
-        w_smoke.units.hp[dti] = 200.0;
-        w_smoke.spawn_match_unit(UnitKind::Tank, 1, 1, 132.0, 128.0, std::f32::consts::PI);
-        w_smoke.refresh_spatial_and_fow();
-        let mut bot_s = SkirmishBot::new(0, 0, BotDifficulty::Hard);
-        let cmds_s = bot_s.think_player_commands(&w_smoke);
-        assert!(
-            cmds_s.iter().any(|c| matches!(c, PlayerCommand::SmokeCall { .. })),
-            "SkirmishBot must drop Smoke to screen an endangered damaged Tank: {cmds_s:?}"
-        );
-
-        // 3. HoldFire ON for healthy stealthed forest ambush Infantry at 18 tiles, OFF at 8 tiles
-        let mut w_hf = make_arena(5003);
-        let fidx = w_hf.terrain.index(110, 128);
-        w_hf.terrain.cells[fidx] = TerrainCell::Forest as u8;
-        let ambusher = w_hf.spawn_match_unit(UnitKind::Infantry, 0, 0, 110.5, 128.5, 0.0);
-        let ai = w_hf.units.index_of(ambusher).unwrap();
-        w_hf.units.flags[ai] |= UNIT_FLAG_STEALTH;
-        let etank = w_hf.spawn_match_unit(UnitKind::Tank, 1, 1, 128.5, 128.5, std::f32::consts::PI);
-        w_hf.refresh_spatial_and_fow();
-        let mut bot_hf = SkirmishBot::new(0, 0, BotDifficulty::Hard);
-        let cmds_hf = bot_hf.think_player_commands(&w_hf);
-        assert!(
-            cmds_hf.iter().any(|c| matches!(
-                c,
-                PlayerCommand::HoldFire { unit_ids, enable: Some(true), .. } if unit_ids.contains(&ambusher)
-            )),
-            "SkirmishBot must enable HoldFire for stealthed forest ambush Infantry: {cmds_hf:?}"
-        );
-        for c in cmds_hf {
-            w_hf.apply_player_command(c);
-        }
-        // Move enemy Tank into close ambush range (8 tiles) -> HoldFire turns OFF!
-        let eti = w_hf.units.index_of(etank).unwrap();
-        w_hf.units.pos_x[eti] = 118.5;
-        w_hf.tick += 20;
-        w_hf.refresh_spatial_and_fow();
-        let cmds_hf2 = bot_hf.think_player_commands(&w_hf);
-        assert!(
-            cmds_hf2.iter().any(|c| matches!(
-                c,
-                PlayerCommand::HoldFire { unit_ids, enable: Some(false), .. } if unit_ids.contains(&ambusher)
-            )),
-            "SkirmishBot must release HoldFire once enemy closes into ambush range: {cmds_hf2:?}"
-        );
-
-        // 4. RepairAtBuilding for injured Tank at free Factory + EjectDocked when Factory < 25% HP
-        let mut w_dock = make_arena(5004);
-        w_dock.players[0].credits = 200.0;
-        let fac_id = w_dock.spawn_match_building(BuildingKind::Factory, 0, 0, 100.0, 128.0, 1.0);
-        let inj_tank = w_dock.spawn_match_unit(UnitKind::Tank, 0, 0, 118.0, 128.0, 0.0);
-        let iti = w_dock.units.index_of(inj_tank).unwrap();
-        w_dock.units.hp[iti] = 240.0;
-        w_dock.refresh_spatial_and_fow();
-        let mut bot_d = SkirmishBot::new(0, 0, BotDifficulty::Hard);
-        let cmds_d = bot_d.think_player_commands(&w_dock);
-        assert!(
-            cmds_d.iter().any(|c| matches!(
-                c,
-                PlayerCommand::RepairAtBuilding { unit_ids, building_id, .. }
-                    if unit_ids.contains(&inj_tank) && *building_id == fac_id
-            )),
-            "SkirmishBot must dock injured Tank at free Factory via RepairAtBuilding: {cmds_d:?}"
-        );
-        // Simulate critically damaged servicing Factory (< 25% HP) -> emergency EjectDocked!
-        let fbi = w_dock.buildings.index_of(fac_id).unwrap();
-        w_dock.buildings.hp[fbi] = 500.0;
-        w_dock.buildings.flags[fbi] |= rts_sim::BLDG_FLAG_REPAIRING_UNIT;
-        w_dock.tick += 20;
-        let cmds_ej = bot_d.think_player_commands(&w_dock);
-        assert!(
-            cmds_ej.iter().any(|c| matches!(
-                c,
-                PlayerCommand::EjectDocked { building_id, .. } if *building_id == fac_id
-            )),
-            "SkirmishBot must emit EjectDocked when servicing Factory HP < 25%: {cmds_ej:?}"
-        );
-
-        // 4b. RepairUnit: idle Engineer field-repairs nearby damaged Tank (< 48% HP)
-        let mut w_rep = make_arena(5007);
-        w_rep.players[0].credits = 200.0;
-        w_rep.tick = 100;
-        w_rep.spawn_match_building(BuildingKind::Barracks, 0, 0, 100.0, 128.0, 1.0);
-        let eng_r = w_rep.spawn_match_unit(UnitKind::Engineer, 0, 0, 108.0, 128.0, 0.0);
-        let tank_r = w_rep.spawn_match_unit(UnitKind::Tank, 0, 0, 114.0, 128.0, 0.0);
-        let tri = w_rep.units.index_of(tank_r).unwrap();
-        w_rep.units.hp[tri] = 180.0; // < 48% of 550
-        w_rep.refresh_spatial_and_fow();
-        let mut bot_r = SkirmishBot::new(0, 0, BotDifficulty::Hard);
-        let cmds_r = bot_r.think_player_commands(&w_rep);
-        assert!(
-            cmds_r.iter().any(|c| matches!(
-                c,
-                PlayerCommand::RepairUnit { engineer_ids, unit_id, .. }
-                    if engineer_ids.contains(&eng_r) && *unit_id == tank_r
-            )),
-            "SkirmishBot must dispatch idle Engineer to field-repair damaged Tank via RepairUnit: {cmds_r:?}"
-        );
-
-        // 5. Bot creates Defend ping when base is attacked & observes teammate Attack ping!
-        let mut w_ping = make_arena(5005);
-        w_ping.players[0].credits = 100.0;
-        w_ping.spawn_match_building(BuildingKind::Barracks, 0, 0, 100.0, 128.0, 1.0);
-        // Distance 15.0 < 18.0 Barracks vision so the enemy Tank is live-visible!
-        w_ping.spawn_match_unit(UnitKind::Tank, 1, 1, 115.0, 128.0, std::f32::consts::PI);
-        w_ping.refresh_spatial_and_fow();
-        let mut bot_p = SkirmishBot::new(0, 0, BotDifficulty::Hard);
-        let cmds_p = bot_p.think_player_commands(&w_ping);
-        assert!(
-            cmds_p.iter().any(|c| matches!(
-                c,
-                PlayerCommand::MapPing { kind: MapPingKind::Defend, .. }
-            )),
-            "SkirmishBot must emit Defend MapPing when base is threatened: {cmds_p:?}"
-        );
-
-        // Observe teammate (Player 2, Team 0) Attack ping -> bot's idle attack squad moves toward ping!
-        let mut w_obs_ping = make_arena(5006);
-        w_obs_ping.players[0].credits = 100.0;
-        w_obs_ping.spawn_match_building(BuildingKind::Barracks, 0, 0, 100.0, 128.0, 1.0);
-        for k in 0..4 {
-            w_obs_ping.spawn_match_unit(UnitKind::Tank, 0, 0, 106.0 + k as f32 * 3.0, 128.0, 0.0);
-        }
-        w_obs_ping.tick = 100;
-        assert!(w_obs_ping.push_map_ping(2, MapPingKind::Attack, 165.0, 165.0));
-        w_obs_ping.refresh_spatial_and_fow();
-        let mut bot_op = SkirmishBot::new(0, 0, BotDifficulty::Hard);
-        let cmds_op = bot_op.think_player_commands(&w_obs_ping);
-        assert!(
-            cmds_op.iter().any(|c| match c {
-                PlayerCommand::Move { x, z, .. } => (*x - 165.0).abs() < 12.0 && (*z - 165.0).abs() < 12.0,
-                PlayerCommand::FormationMove { center_x, center_z, .. } => {
-                    (*center_x - 165.0).abs() < 12.0 && (*center_z - 165.0).abs() < 12.0
-                }
-                _ => false,
-            }),
-            "SkirmishBot must rally attackers toward teammate's Attack ping (165, 165): {cmds_op:?}"
         );
     }
 

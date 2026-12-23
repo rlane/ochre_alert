@@ -1,17 +1,8 @@
-//! Serializable strategic & tactical parameter genome (`BotGenome`) for `rts-ai`.
-//!
-//! Enables:
-//! - Clean A/B testing and automated hill-climbing / evolutionary tuning in `rts-arena`
-//! - Archiving frozen Hall-of-Fame champion genomes in JSON
-//! - Diverse Archetype Challengers (`infantry_rush`, `armor_push`, `air_raid`, `turtle_eco`)
+//! Constants that some of the competing bots share ([`BotGenome`]). Each bot sets its own values in
+//! its `new()`. The genes that `rts-arena evolve` tunes are in [`crate::gene`] instead.
 
-use serde::{Deserialize, Serialize};
-
-use crate::planner::TechFocus;
-
-/// Tunable strategic, macro, and micro parameters for [`crate::SkirmishBot`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+/// Strategic, macro and micro parameters.
+#[derive(Debug, Clone, PartialEq)]
 pub struct BotGenome {
     /// Human-readable label for logging / Elo ledger.
     pub name: String,
@@ -98,7 +89,7 @@ pub struct BotGenome {
 impl Default for BotGenome {
     fn default() -> Self {
         Self {
-            name: "champion_v3".to_string(),
+            name: "default".to_string(),
             strategy_version: 3,
             forced_focus: None,
             decision_interval: 8,
@@ -140,91 +131,6 @@ impl Default for BotGenome {
 }
 
 impl BotGenome {
-    /// Resolves effective [`TechFocus`] for a given `player_id`.
-    pub fn resolve_focus(&self, player_id: u8) -> TechFocus {
-        match self.forced_focus {
-            Some(0) => TechFocus::ArmorFirst,
-            Some(1) => TechFocus::AirFirst,
-            Some(_) => TechFocus::Balanced,
-            None => TechFocus::for_player(player_id),
-        }
-    }
-
-    /// Archetype Challenger 1: Early Infantry Rush (fast pressure, high early infantry cap, fast waves).
-    pub fn archetype_infantry_rush() -> Self {
-        Self {
-            name: "arch_inf_rush".to_string(),
-            forced_focus: Some(0),
-            pre_tech_inf_cap: 14,
-            pre_tech_eng_target: 1,
-            tech_save_min_inf: 12,
-            tech_save_min_eng: 1,
-            wave_power_threshold: 5,
-            wave_known_base_power: 3,
-            wave_max_wait_ticks: 140,
-            inf_fortify_tank_dist: 11.0,
-            inf_garrison_range: 54.0,
-            ..Self::default()
-        }
-    }
-
-    /// Archetype Challenger 2: Fast Armor Push (rush Factory + Tanks + aggressive crush).
-    pub fn archetype_armor_push() -> Self {
-        Self {
-            name: "arch_armor_push".to_string(),
-            forced_focus: Some(0),
-            pre_tech_inf_cap: 3,
-            pre_tech_eng_target: 2,
-            tech_save_min_inf: 2,
-            tech_save_min_eng: 2,
-            tech_dispatch_discount: 120.0,
-            tank_cap_ratio: 0.55,
-            heli_cap_ratio: 0.10,
-            inf_cap_ratio: 0.35,
-            wave_power_threshold: 8,
-            wave_tanks_threshold: 2,
-            tank_crush_radius: 40.0,
-            ..Self::default()
-        }
-    }
-
-    /// Archetype Challenger 3: Fast Air Raid (rush Helipad + Helicopters + fast reload cycle).
-    pub fn archetype_air_raid() -> Self {
-        Self {
-            name: "arch_air_raid".to_string(),
-            forced_focus: Some(1),
-            pre_tech_inf_cap: 4,
-            pre_tech_eng_target: 2,
-            tech_save_min_inf: 3,
-            tech_save_min_eng: 2,
-            tech_dispatch_discount: 120.0,
-            heli_cap_ratio: 0.40,
-            tank_cap_ratio: 0.25,
-            heli_reload_rockets: 1,
-            heli_retreat_hp_ratio: 0.65,
-            ..Self::default()
-        }
-    }
-
-    /// Archetype Challenger 4: Turtle & Scrap Economy (heavy defense, big waves, 4 engineers).
-    pub fn archetype_turtle_eco() -> Self {
-        Self {
-            name: "arch_turtle_eco".to_string(),
-            forced_focus: Some(2),
-            pre_tech_inf_cap: 8,
-            pre_tech_eng_target: 3,
-            post_tech_eng_target: 4,
-            wave_power_threshold: 16,
-            wave_tanks_threshold: 4,
-            wave_known_base_power: 10,
-            wave_max_wait_ticks: 420,
-            inf_fortify_max_ratio: 0.45,
-            repair_search_radius: 90.0,
-            scrap_search_radius: 185.0,
-            ..Self::default()
-        }
-    }
-
     /// Clamps all continuous and discrete parameters into legal, sane bounds.
     pub fn clamp(&mut self) {
         self.decision_interval = self.decision_interval.clamp(4, 16);
@@ -263,88 +169,5 @@ impl BotGenome {
         self.repair_search_radius = self.repair_search_radius.clamp(30.0, 110.0);
         self.formation_spacing_inf = self.formation_spacing_inf.clamp(2.0, 5.0);
         self.formation_spacing_tank = self.formation_spacing_tank.clamp(3.0, 6.5);
-    }
-
-    /// Produces a deterministic mutated child genome for evolutionary / hill-climbing search.
-    pub fn mutated(&self, seed: u64, scale: f32, child_name: String) -> Self {
-        struct SplitMix(u64);
-        impl SplitMix {
-            fn next_u64(&mut self) -> u64 {
-                self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-                let mut z = self.0;
-                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-                z ^ (z >> 31)
-            }
-            fn next_f(&mut self) -> f32 {
-                ((self.next_u64() & 0xFFFF) as f32) / 65535.0
-            }
-            fn jitter(&mut self, v: f32, span: f32, prob: f32, scale: f32) -> f32 {
-                if self.next_f() < prob {
-                    v + (self.next_f() * 2.0 - 1.0) * span * scale
-                } else {
-                    v
-                }
-            }
-            fn jitter_usize(&mut self, v: usize, span: f32, prob: f32, scale: f32) -> usize {
-                if self.next_f() < prob {
-                    let delta = ((self.next_f() * 2.0 - 1.0) * span * scale).round() as isize;
-                    (v as isize + delta).max(0) as usize
-                } else {
-                    v
-                }
-            }
-        }
-
-        let mut child = self.clone();
-        child.name = child_name;
-        let mut rng = SplitMix(seed ^ 0x9E37_79B9_7F4A_7C15);
-
-        let p = 0.25_f32;
-        if rng.next_f() < 0.12 * scale {
-            child.forced_focus = match rng.next_u64() % 4 {
-                0 => None,
-                1 => Some(0),
-                2 => Some(1),
-                _ => Some(2),
-            };
-        }
-        child.decision_interval = rng.jitter_usize(child.decision_interval as usize, 3.0, p, scale) as u32;
-        child.pre_tech_inf_cap = rng.jitter_usize(child.pre_tech_inf_cap, 4.0, p, scale);
-        child.pre_tech_inf_defense_cap = rng.jitter_usize(child.pre_tech_inf_defense_cap, 4.0, p, scale);
-        child.pre_tech_eng_target = rng.jitter_usize(child.pre_tech_eng_target, 1.5, p, scale);
-        child.post_tech_eng_target = rng.jitter_usize(child.post_tech_eng_target, 1.5, p, scale);
-        child.tech_save_min_inf = rng.jitter_usize(child.tech_save_min_inf, 3.0, p, scale);
-        child.tech_save_min_eng = rng.jitter_usize(child.tech_save_min_eng, 1.0, p, scale);
-        child.tech_dispatch_discount = rng.jitter(child.tech_dispatch_discount, 80.0, p, scale);
-        child.second_factory_credits = rng.jitter(child.second_factory_credits, 700.0, p, scale);
-        child.second_barracks_credits = rng.jitter(child.second_barracks_credits, 700.0, p, scale);
-        child.second_helipad_credits = rng.jitter(child.second_helipad_credits, 700.0, p, scale);
-        child.tank_cap_ratio = rng.jitter(child.tank_cap_ratio, 0.15, p, scale);
-        child.heli_cap_ratio = rng.jitter(child.heli_cap_ratio, 0.12, p, scale);
-        child.inf_cap_ratio = rng.jitter(child.inf_cap_ratio, 0.15, p, scale);
-        child.max_queue_depth = rng.jitter_usize(child.max_queue_depth, 1.2, p, scale);
-        child.under_attack_radius = rng.jitter(child.under_attack_radius, 12.0, p, scale);
-        child.wave_power_threshold = rng.jitter_usize(child.wave_power_threshold, 5.0, p, scale);
-        child.wave_tanks_threshold = rng.jitter_usize(child.wave_tanks_threshold, 2.0, p, scale);
-        child.wave_known_base_power = rng.jitter_usize(child.wave_known_base_power, 3.0, p, scale);
-        child.wave_max_wait_ticks = rng.jitter_usize(child.wave_max_wait_ticks as usize, 100.0, p, scale) as u32;
-        child.staging_dist = rng.jitter(child.staging_dist, 10.0, p, scale);
-        child.tank_crush_radius = rng.jitter(child.tank_crush_radius, 10.0, p, scale);
-        child.tank_siege_standoff = rng.jitter(child.tank_siege_standoff, 2.5, p, scale);
-        child.inf_flank_standoff = rng.jitter(child.inf_flank_standoff, 1.5, p, scale);
-        child.inf_fortify_tank_dist = rng.jitter(child.inf_fortify_tank_dist, 3.5, p, scale);
-        child.inf_fortify_max_ratio = rng.jitter(child.inf_fortify_max_ratio, 0.15, p, scale);
-        child.inf_garrison_range = rng.jitter(child.inf_garrison_range, 16.0, p, scale);
-        child.heli_reload_rockets = rng.jitter_usize(child.heli_reload_rockets as usize, 2.0, p, scale) as u8;
-        child.heli_retreat_hp_ratio = rng.jitter(child.heli_retreat_hp_ratio, 0.20, p, scale);
-        child.heli_standoff_dist = rng.jitter(child.heli_standoff_dist, 2.0, p, scale);
-        child.scrap_search_radius = rng.jitter(child.scrap_search_radius, 40.0, p, scale);
-        child.repair_search_radius = rng.jitter(child.repair_search_radius, 25.0, p, scale);
-        child.formation_spacing_inf = rng.jitter(child.formation_spacing_inf, 0.8, p, scale);
-        child.formation_spacing_tank = rng.jitter(child.formation_spacing_tank, 1.0, p, scale);
-
-        child.clamp();
-        child
     }
 }

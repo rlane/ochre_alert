@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use rts_ai::{
-    BotDifficulty, BotObservation, ObservedBuilding, ObservedEconomy, ObservedMapPing,
-    ObservedScrap, ObservedUnit, SkirmishBot,
+    BotDifficulty, BotObservation, BotProfile, ManagedBot, ObservedBuilding, ObservedEconomy,
+    ObservedMapPing, ObservedScrap, ObservedUnit,
 };
 use rts_proto::{
     dequantize_coord, quantize_coord, ClientLobbyMsg, ClientMessage, ClientViewState,
@@ -253,7 +253,7 @@ pub async fn run_simulated_player_client(
 
     let mut reconnect_token: u64 = 0;
     let mut client_seq: u32 = 1;
-    let mut bot: Option<SkirmishBot> = None;
+    let mut bot: Option<ManagedBot> = None;
     let mut terrain: Option<TerrainGrid> = None;
     let mut view = ClientViewState::default();
     let mut recent_team_pings: Vec<ObservedMapPing> = Vec::new();
@@ -400,7 +400,11 @@ pub async fn run_simulated_player_client(
                         reconnect_token = tok;
                         if bot.is_none() {
                             let difficulty = difficulties[usize::from(your_team_id != 0)];
-                            bot = Some(SkirmishBot::new(your_player_id, your_team_id, difficulty));
+                            bot = Some(BotProfile::default().instantiate(
+                                your_player_id,
+                                your_team_id,
+                                difficulty,
+                            ));
                         }
                         if terrain.is_none() {
                             let built = if layout.is_empty() {

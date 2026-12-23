@@ -21,7 +21,7 @@ fn main() {
     assert_eq!(config.map.id(), map, "unknown map id");
     let mut world = World::new_match(config);
 
-    let profiles = BotProfile::all();
+    let profiles = BotProfile::ALL;
     // Seats a team apart share a profile, so both sides field the same bots
     let per_team = world.players.len().div_ceil(usize::from(teams));
     let slots: Vec<_> = world

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use rts_ai::BotProfile;
 use rts_proto::{
     quantize_coord, ClientLobbyMsg, ClientMessage, ClientViewState, NetCommand, PingKind,
     ServerLobbyMsg, ServerMessage, SlotAssignTarget, SlotOccupant, NO_PLAYER, OMNISCIENT_TEAM,
@@ -635,8 +636,10 @@ async fn server_says_which_commit_it_was_built_from_before_anything_else() {
         let ServerMessage::LobbyJson { json } = recv_raw_msg(&mut ws).await else {
             panic!("the first message is not about the lobby");
         };
-        let ServerLobbyMsg::ServerInfo { git_commit, allow_any_version } =
-            ServerLobbyMsg::from_json(&json).expect("parse ServerLobbyMsg")
+        let ServerLobbyMsg::ServerInfo {
+            git_commit,
+            allow_any_version,
+        } = ServerLobbyMsg::from_json(&json).expect("parse ServerLobbyMsg")
         else {
             panic!("the first message is not server_info: {json}");
         };
@@ -1823,7 +1826,7 @@ async fn rejoin_match_error_cases_and_spectator_rejoin() {
         &ClientLobbyMsg::AssignSlot {
             slot_index: 1,
             occupant: SlotAssignTarget::Bot {
-                profile: "standard".to_string(),
+                profile: "opus_med".to_string(),
             },
         },
     )
@@ -2475,7 +2478,7 @@ async fn cli_requires_tls_by_default_and_serves_plain_ws_with_no_tls() {
 }
 
 #[tokio::test]
-async fn lobby_ai_difficulty_host_only_clamping_default_neon_high_and_income_scaling() {
+async fn lobby_ai_difficulty_host_only_clamping_default_bot_and_income_scaling() {
     let cfg = ServerConfig {
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         tick_interval: Duration::from_millis(10),
@@ -2487,7 +2490,7 @@ async fn lobby_ai_difficulty_host_only_clamping_default_neon_high_and_income_sca
     let server = GameServer::spawn(cfg).await.expect("spawn server");
     let url = server.ws_url();
 
-    // 1. Create a lobby omitting ai_difficulty -> defaults to 1 (Normal) and bot slots default to "neon_high"
+    // 1. Create a lobby omitting ai_difficulty -> defaults to 1 (Normal) and bot slots get the default bot
     let (mut host0, _) = connect_async(&url).await.expect("connect host0");
     let (mut guest, _) = connect_async(&url).await.expect("connect guest");
     let _ = recv_lobby_json(&mut host0).await;
@@ -2523,9 +2526,9 @@ async fn lobby_ai_difficulty_host_only_clamping_default_neon_high_and_income_sca
                 assert_eq!(
                     slot.occupant,
                     SlotOccupant::Bot {
-                        profile: "neon_high".to_string()
+                        profile: BotProfile::default().id().to_string()
                     },
-                    "default MP bot slots must use neon_high"
+                    "default MP bot slots must use the default bot"
                 );
             }
             match_id
@@ -2641,7 +2644,7 @@ async fn lobby_ai_difficulty_host_only_clamping_default_neon_high_and_income_sca
                 assert_eq!(
                     slots[1].occupant,
                     SlotOccupant::Bot {
-                        profile: "neon_high".to_string()
+                        profile: BotProfile::default().id().to_string()
                     }
                 );
                 match_id
@@ -2692,8 +2695,8 @@ async fn lobby_ai_difficulty_host_only_clamping_default_neon_high_and_income_sca
             .metrics
             .active_bot_profiles
             .iter()
-            .all(|(_, _, prof)| prof == "neon_high"),
-        "all default MP bots should instantiate neon_high, got {:?}",
+            .all(|(_, _, prof)| prof == BotProfile::default().id()),
+        "all default MP bots should be the default bot, got {:?}",
         report.metrics.active_bot_profiles
     );
 }

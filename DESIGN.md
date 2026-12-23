@@ -280,18 +280,16 @@ flowchart TB
 - **Multi-Match Hosting & Reconnect:** Supports multiple concurrent lobbies/matches on a single server (`--max-matches`), preserves active matches for `--empty-match-grace-secs 300` if all humans disconnect, and restores returning clients via `match_session` → `MatchStart` → `FullBaselineSnapshot` without AI takeover.
 
 ### FoW-Honest AI Roster (`rts-ai` & `rts-arena`)
-All bots observe strictly their own team's Fog of War (`BotObservation`), issue identical validated `PlayerCommand` payloads, and obey a human-fair **`120 APM`** rolling rate limiter (`<= 6` commands/sec burst). Eight selectable profiles are built into both offline skirmish and multiplayer AI fill. Standings are from self-play tournaments (`R6` is Round 6; bots that have no Round 6 rank show their Round 5 one):
+All bots observe strictly their own team's Fog of War (`BotObservation`), issue identical validated `PlayerCommand` payloads, and obey a human-fair **`80 APM`** rolling rate limiter (`<= 6` commands/sec burst). Players can choose among four bots, offline and in the slots of a multiplayer lobby. The order comes from the newest self-play tournament ([Round 10](ai_arena/tournaments/round_10.md)), over both `1v1` and `2v2` games:
 
-| Profile ID | Display Name | Standing | Playstyle |
+| Profile ID | Display Name | Elo | Playstyle |
 | :--- | :--- | :---: | :--- |
-| `neon_high` | **Neon High** | R6 #1 | Fast armor & Derricks |
-| `opus_med` | **Opus Med** | R6 #2 | High-APM scrap & relentless micro |
-| `sonnet_high` | **Sonnet High** | R6 #3 | Tactical combined-arms & Derricks |
-| `carbon_med` | **Carbon Med** | R6 #5 | Fast Factory & heavy scrap eco |
-| `standard` | **Standard** | R6 #6 | Balanced combined-arms default |
-| `helium_high` | **Helium High** | R5 #4 | High-scrap armor pressure |
-| `hydrogen_high` | **Hydrogen High** | R5 #6 | High-tempo skirmisher |
-| `baseline_v0` | **Baseline v0** | — | Beginner anchor opponent |
+| `sonnet_high` | **Sonnet High** (default) | 1938 | Best in 2v2; strikes with massed Tanks |
+| `carbon_med` | **Carbon Med** | 1923 | Best in 1v1; fastest Factory |
+| `neon_high` | **Neon High** | 1878 | Early Derricks; repairs its Tanks |
+| `opus_med` | **Opus Med** | 1736 | Long-range Tanks; weak in 2v2 |
+
+The descriptions are in `BotProfile` (`crates/rts-ai/src/lib.rs`), from which the client's copy is generated. A test fails when `ai_arena/tournaments` has a newer round than they are based on. Two more competitors, `helium_high` and `hydrogen_high`, are no longer developed and only play in `rts-arena`.
 
 ---
 
@@ -304,7 +302,7 @@ ochre_alert/
 ├── crates/
 │   ├── rts-sim/                # Shared multi-core simulation (SoA, combat, flow-fields, FoW, terrain, formations)
 │   ├── rts-proto/              # Binary network protocol, delta encoder/decoder, Lobby JSON, BugReportBundle
-│   ├── rts-ai/                 # 8 FoW-honest AI profiles (120 APM limiter)
+│   ├── rts-ai/                 # FoW-honest AI bots (80 APM limiter)
 │   ├── rts-arena/              # Headless multi-bot tournament runner & Elo evaluator
 │   ├── rts-server/             # Native authoritative multi-match server (tokio + rayon + replays + bug CLI)
 │   ├── rts-soak/               # 32-player live WebSocket stress & soak verification harness

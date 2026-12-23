@@ -1,7 +1,7 @@
 //! Parallel mirrored self-play match runner with independent 80 APM enforcement.
 
 use rayon::prelude::*;
-use rts_ai::{ApmLimiter, BotDifficulty, BotObservation};
+use rts_ai::{ApmLimiter, BotDifficulty, BotObservation, CompetitorBot};
 use rts_sim::types::{
     oil_derrick_income_per_player, BuildingKind, MapBiome, MatchConfig, UnitKind, BLDG_FLAG_ALIVE,
     BLDG_FLAG_UNDER_CONSTRUCTION, NEUTRAL_ID, OIL_DERRICK_CAPTURE_BOUNTY, PASSIVE_INCOME_PER_SEC,
@@ -9,7 +9,7 @@ use rts_sim::types::{
 };
 use rts_sim::World;
 
-use crate::policy::{BotInstance, BotSpec};
+use crate::policy::BotSpec;
 use crate::telemetry::{CommandBreakdown, EvalSummary, MatchReport, TeamMetrics, TimelinePoint};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,7 +304,7 @@ pub fn run_single_match(
     let team_b_id: u8 = if swapped { 0 } else { 1 };
 
     let mut world = World::new_match(cfg.clone());
-    let mut bots: Vec<BotInstance> = cfg
+    let mut bots: Vec<Box<dyn CompetitorBot>> = cfg
         .players
         .iter()
         .map(|p| {
@@ -725,7 +725,7 @@ pub fn run_trace_match(
     };
 
     let mut world = World::new_match(cfg.clone());
-    let mut bots: Vec<BotInstance> = cfg
+    let mut bots: Vec<Box<dyn CompetitorBot>> = cfg
         .players
         .iter()
         .map(|p| {

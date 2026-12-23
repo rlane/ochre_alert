@@ -41,7 +41,7 @@ WRAPPER="/home/rlane/.gemini/antigravity-cli/worktrees/rts/rts_ai_self_play/scri
 ```
 
 - **Why use the wrapper?** It auto-enables ONLY the Cargo features needed (`bot_<id>`, referenced opponents, and `hof_anchors` for `check`/`check2v2` or when a `hof:` spec is referenced), serializes builds/evals on a global compute lock so every `rts-arena` run gets all **4 CPU cores**, and writes a private `/tmp/rts-arena-<bot_id>` binary with zero cross-worktree collisions.
-- **Hall of Fame = the previous two winners.** `hof:prev1` is the most recent winner (`hof_r9_neon`, Round 9 #1) and anchors Elo at **`1900.0`**; `hof:prev2` is the winner before it (`hof_r8_neon`, Round 8 #1) and its Elo floats. Both are frozen, enter every official tournament and play under the 80 APM cap. `champion_v3` (`current`) and `hof:r5_opus` are retired as benchmarks, so Elo is not comparable with Round 9 and earlier.
+- **Hall of Fame = the previous two winners.** `hof:prev1` is the most recent winner (`hof_r9_neon`, Round 9 #1) and anchors Elo at **`1900.0`**; `hof:prev2` is the winner before it (`hof_r8_neon`, Round 8 #1) and its Elo floats. Both are frozen, enter every official tournament and play under the 80 APM cap. Older benchmarks (`baseline`, `current`, `hof:r5_opus`) are gone, so Elo is not comparable with Round 9 and earlier.
 - **Do NOT** run raw `cargo build` or `rts-arena` outside the wrapper.
 
 ## 2b. Tunable Constants (`genes.rs`)
@@ -64,3 +64,14 @@ After all bots are integrated, the coordinator runs `scripts/evolve-round.sh <N>
 - **Hard eval budget:** Respect the per-round cap of **<= 8 `check`/`eval` runs** (mechanically enforced when `ARENA_ROUND=<N>` is set; `trace`, `test`, and `build` are FREE). Aim for **<= 25 minutes** wall time.
 - **Targeted edits & no polling:** Prefer small `edit_file` patches. Never poll background commands in a loop or call `sleep`.
 - **Finish cleanly:** Update `<bot_id>/NOTES.md`, run `"$WRAPPER" <bot_id> test`, `git commit` inside your worktree, and immediately report your commit hash + concise summary.
+
+## 4. After a Tournament (Coordinator)
+Players choose bots by the descriptions in `BotProfile` (`crates/rts-ai/src/lib.rs`). The test `descriptions_are_from_the_newest_tournament` fails as soon as `ai_arena/tournaments/` has a report of a newer round, so update them in the commit that adds the report:
+
+1. Set `TOURNAMENT_ROUND` to the new round.
+2. Order `BotProfile::ALL` by the combined 1v1 + 2v2 standings, without the Hall-of-Fame anchors, and make the first one the `#[default]`. Labels show this rank.
+3. Copy the mean Elo of each bot into `elo()`.
+4. Rewrite `style()` from the report: what the bot is best at and how it plays, in two short phrases that a player can use. Replace whatever no longer holds.
+5. If a bot joined or left the league, add it to or remove it from `BotProfile`.
+6. Update the table in `DESIGN.md`, section 7.
+7. Run `UPDATE_GOLDEN=1 cargo test -p rts-ai --test client_catalog` and commit `web/src/bridge/generated/aiCatalog.ts`.

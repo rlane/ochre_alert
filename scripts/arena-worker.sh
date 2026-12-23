@@ -14,7 +14,7 @@
 #      eval budget), `check` (fast 1-command 1v1 regression gate vs `hof:prev1` + league #1/#2) and
 #      `check2v2` (same gate in `--mode 2v2`). The 80 APM hard cap applies to every bot.
 #      `hof:prev1` = most recent league winner (Elo anchor, 1900.0); `hof:prev2` = the winner
-#      before it. The old `current` (`champion_v3`) benchmark is retired.
+#      before it.
 #   5. Optional per-round eval budget counter when `ARENA_ROUND=<N>` is exported
 #      (defaults to `ARENA_MAX_EVALS=8` from `ai_arena/current_leaders.env`).
 #

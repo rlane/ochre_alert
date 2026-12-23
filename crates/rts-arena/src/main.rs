@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use clap::{ArgAction, Args, Parser, Subcommand};
-use rts_ai::{BotDifficulty, BotGenome, CompetitorId};
+use rts_ai::{BotDifficulty, CompetitorId};
 use rts_sim::types::{MapBiome, PASSIVE_INCOME_PER_SEC, SIM_TICK_HZ};
 
 use crate::elo::run_league;
@@ -23,7 +23,7 @@ use crate::runner::{
     evaluate_head_to_head, parse_biome, run_trace_match, EvalSuite, MatchMode, RunOptions,
 };
 
-const SPECS_HELP: &str = "Specs:\n  baseline | current | hof:prev1 | hof:prev2 | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high>[@defaults|@<genome.json>] | arch:* | file:<path.json>";
+const SPECS_HELP: &str = "Specs:\n  hof:prev1 | hof:prev2 | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high>[@defaults|@<genome.json>]";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -73,11 +73,11 @@ enum ArenaCommand {
     /// Evaluate two bot specifications head-to-head across mirrored maps
     Eval {
         /// Side A bot spec
-        #[arg(long, value_name = "SPEC", default_value = "current")]
+        #[arg(long, value_name = "SPEC")]
         a: String,
 
         /// Side B bot spec
-        #[arg(long, value_name = "SPEC", default_value = "baseline")]
+        #[arg(long, value_name = "SPEC")]
         b: String,
 
         /// Print detailed post-mortems for up to `<N>` losses
@@ -95,11 +95,11 @@ enum ArenaCommand {
     /// Trace a single match with chronological key events and periodic snapshots
     Trace {
         /// Side A bot spec
-        #[arg(long, value_name = "SPEC", default_value = "current")]
+        #[arg(long, value_name = "SPEC")]
         a: String,
 
         /// Side B bot spec
-        #[arg(long, value_name = "SPEC", default_value = "baseline")]
+        #[arg(long, value_name = "SPEC")]
         b: String,
 
         /// Deterministic map seed
@@ -144,11 +144,7 @@ enum ArenaCommand {
     /// Run a round-robin Elo league across comma-separated bot specs
     League {
         /// Comma-separated list of entrant specs
-        #[arg(
-            long,
-            value_name = "SPEC1,SPEC2,...",
-            default_value = "baseline,current,arch:inf_rush,arch:armor,arch:air,arch:turtle"
-        )]
+        #[arg(long, value_name = "SPEC1,SPEC2,...")]
         entrants: String,
 
         /// Optional Markdown report output file path
@@ -168,10 +164,6 @@ enum ArenaCommand {
         /// Tournament round number
         #[arg(long, value_name = "N", default_value_t = 0)]
         round: u32,
-
-        /// Include the frozen Iteration-0 bot (`baseline_v0`)
-        #[arg(long, default_value_t = false)]
-        include_anchors: bool,
 
         /// Include the previous two winners (`hof:prev1`, `hof:prev2`; requires the `hof_anchors`
         /// feature). Disable with `--include-hof=false`
@@ -277,21 +269,6 @@ enum ArenaCommand {
         /// Games to play at once (defaults to the number of cores)
         #[arg(long, value_name = "N", value_parser = parse_threads)]
         threads: Option<usize>,
-    },
-
-    /// Serialize a bot spec's `BotGenome` to a JSON file
-    DumpGenome {
-        /// Bot spec to export
-        #[arg(long, value_name = "SPEC", default_value = "current")]
-        spec: String,
-
-        /// Destination JSON file path
-        #[arg(
-            long,
-            value_name = "GENOME_JSON",
-            default_value = "ai_arena/genome.json"
-        )]
-        out: PathBuf,
     },
 }
 
@@ -411,7 +388,6 @@ fn main() {
         }
         ArenaCommand::Tournament {
             round,
-            include_anchors,
             include_hof,
             md_out,
             json_out,
@@ -422,9 +398,6 @@ fn main() {
                 .copied()
                 .map(BotSpec::Competitor)
                 .collect();
-            if include_anchors {
-                entrants.push(BotSpec::BaselineV0);
-            }
             if include_hof {
                 for spec in ["hof:prev1", "hof:prev2"] {
                     entrants.push(
@@ -505,26 +478,6 @@ fn main() {
             .unwrap_or_else(|e| panic!("{e}"));
             print!("{report}");
         }
-        ArenaCommand::DumpGenome { spec, out } => {
-            let spec = BotSpec::parse(&spec).unwrap_or_else(|e| panic!("{e}"));
-            let genome = match spec {
-                BotSpec::Genome(g) => g,
-                BotSpec::Current
-                | BotSpec::BaselineV0
-                | BotSpec::Competitor(_)
-                | BotSpec::Evolved { .. }
-                | BotSpec::HofPrev1
-                | BotSpec::HofPrev2 => BotGenome::default(),
-            };
-            if let Some(parent) = out.parent() {
-                if !parent.as_os_str().is_empty() {
-                    let _ = fs::create_dir_all(parent);
-                }
-            }
-            let json = serde_json::to_string_pretty(&genome).expect("serialize genome");
-            fs::write(&out, json).expect("write genome");
-            println!("Wrote genome '{}' to {}", genome.name, out.display());
-        }
     }
 }
 
@@ -545,9 +498,9 @@ mod tests {
                 "rts-arena",
                 "eval",
                 "--a",
-                "current",
+                "bot:opus_med",
                 "--b",
-                "baseline",
+                "hof:prev1",
                 "--mode",
                 "2v2",
                 "--suite",
@@ -630,7 +583,7 @@ mod tests {
                 "rts-arena",
                 "league",
                 "--entrants",
-                "baseline,current",
+                "bot:neon_high,hof:prev1",
                 "--suite",
                 "val",
                 "--md-out",
@@ -653,7 +606,6 @@ mod tests {
                 "tournament",
                 "--round",
                 "3",
-                "--include-anchors",
                 "--include-hof",
                 "--mode",
                 "1v1",
@@ -662,7 +614,6 @@ mod tests {
             .command,
             ArenaCommand::Tournament {
                 round: 3,
-                include_anchors: true,
                 include_hof: true,
                 ..
             }
@@ -674,7 +625,6 @@ mod tests {
                 .command,
             ArenaCommand::Tournament {
                 round: 10,
-                include_anchors: false,
                 include_hof: true,
                 ..
             }
@@ -731,31 +681,17 @@ mod tests {
         let names = |s: &str| s.split(',').map(String::from).collect::<Vec<_>>();
         let entrants = parse_entrants(
             &names("sonnet_high,opus_med"),
-            &names("bot:opus_med,bot:sonnet_high,baseline"),
+            &names("bot:opus_med,bot:sonnet_high,bot:neon_high"),
         );
         let labels = |e: &Entrant| e.opponents.iter().map(BotSpec::label).collect::<Vec<_>>();
         assert_eq!(entrants[0].bot, CompetitorId::SonnetHigh);
-        assert_eq!(labels(&entrants[0]), ["opus_med", "baseline_v0"]);
-        assert_eq!(labels(&entrants[1]), ["sonnet_high", "baseline_v0"]);
+        assert_eq!(labels(&entrants[0]), ["opus_med", "neon_high"]);
+        assert_eq!(labels(&entrants[1]), ["sonnet_high", "neon_high"]);
 
         // Evolution seeds must not be mistaken for round seeds.
         assert_eq!(
             EvalSuite::lookup_seed_defaults(1_110_003, None),
             Some((MapBiome::UrbanRiver, 320))
         );
-
-        assert!(matches!(
-            Cli::try_parse_from([
-                "rts-arena",
-                "dump-genome",
-                "--spec",
-                "current",
-                "--out",
-                "genome.json",
-            ])
-            .unwrap()
-            .command,
-            ArenaCommand::DumpGenome { .. }
-        ));
     }
 }

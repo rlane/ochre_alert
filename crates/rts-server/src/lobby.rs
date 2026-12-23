@@ -15,9 +15,6 @@ use rts_sim::types::MapId;
 use crate::config::MatchSettings;
 use crate::layouts::LobbyLayout;
 
-/// Bot that fills the slots of a new lobby, and that replaces unknown profiles.
-const DEFAULT_BOT: BotProfile = BotProfile::NeonHigh;
-
 /// Why a lobby request was refused. The client shows `message`; `code` is for programs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LobbyError {
@@ -180,7 +177,7 @@ impl Lobby {
         let mut lobby = Self::with_slots(
             info,
             Occupant::Bot {
-                profile: DEFAULT_BOT,
+                profile: BotProfile::default(),
             },
             max_spectators,
         );
@@ -346,7 +343,7 @@ impl Lobby {
                 Occupant::Human { client_id }
             }
             SlotAssignTarget::Bot { profile } => Occupant::Bot {
-                profile: BotProfile::from_id(profile.trim()).unwrap_or(DEFAULT_BOT),
+                profile: BotProfile::from_id(profile.trim()).unwrap_or_default(),
             },
             SlotAssignTarget::Unoccupied => Occupant::Unoccupied,
         };

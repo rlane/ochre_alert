@@ -101,9 +101,9 @@ fn build_bots_for_world_and_setup(world: &World, setup: &BugReportInitialSetup) 
             let profile = if is_ai && !setup.bot_profiles.is_empty() {
                 let id = &setup.bot_profiles[ai_idx % setup.bot_profiles.len()];
                 ai_idx += 1;
-                BotProfile::from_id(id.trim()).unwrap_or(BotProfile::Standard)
+                BotProfile::from_id(id.trim()).unwrap_or_default()
             } else {
-                BotProfile::Standard
+                BotProfile::default()
             };
             (p.player_id, p.team_id, is_ai, profile)
         })
@@ -221,7 +221,7 @@ fn build_skirmish_bots_with_profiles_and_difficulty(
     BotManager::for_world_players_with_profiles(&slots, difficulty, false)
 }
 
-/// Returns the JSON catalog of all available AI bot profiles (`id`, `display_name`, `tagline`, `round5_elo`).
+/// Returns the JSON catalog of all available AI bot profiles (`id`, `display_name`, `tagline`, `elo`).
 #[wasm_bindgen]
 pub fn ai_catalog_json() -> String {
     BotProfile::catalog_json()
@@ -279,7 +279,7 @@ impl SimBridge {
         }
     }
 
-    /// Returns the JSON catalog of all available AI bot profiles (`id`, `display_name`, `tagline`, `round5_elo`).
+    /// Returns the JSON catalog of all available AI bot profiles (`id`, `display_name`, `tagline`, `elo`).
     pub fn ai_catalog_json() -> String {
         BotProfile::catalog_json()
     }
@@ -402,7 +402,7 @@ impl SimBridge {
 
     /// Creates a playable offline skirmish match assigning specific `BotProfile` IDs from
     /// `bot_profiles_json` (a JSON array of profile IDs mapped sequentially to each AI slot,
-    /// cycling if fewer entries are provided and defaulting unknown/empty entries to `"standard"`).
+    /// cycling if fewer entries are provided and using the default bot for unknown IDs).
     pub fn new_skirmish_with_bots(
         seed: u32,
         player_count: u8,
@@ -446,7 +446,7 @@ impl SimBridge {
     }
 
     /// Creates a playable offline skirmish match with explicit `(map_width, map_height)` dimensions,
-    /// `bot_profiles_json` (defaulting empty/unknown entries to `BotProfile::default()` = `"neon_high"`),
+    /// `bot_profiles_json` (defaulting empty/unknown entries to `BotProfile::default()`),
     /// and `ai_difficulty` (`0=Easy: 0.70x`, `1=Normal: 1.00x`, `2=Hard: 1.30x`, `3=Brutal: 1.60x`).
     #[allow(clippy::too_many_arguments)]
     pub fn new_skirmish_with_bots_configured(
@@ -1683,17 +1683,9 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(&cat_free).expect("valid catalog JSON");
         let entries = parsed.as_array().expect("catalog is JSON array");
-        assert_eq!(entries.len(), 8, "catalog must list all 8 BotProfiles");
-        for expected_id in [
-            "standard",
-            "opus_med",
-            "sonnet_high",
-            "carbon_med",
-            "helium_high",
-            "neon_high",
-            "hydrogen_high",
-            "baseline_v0",
-        ] {
+        let expected_ids = ["sonnet_high", "carbon_med", "neon_high", "opus_med"];
+        assert_eq!(entries.len(), expected_ids.len());
+        for expected_id in expected_ids {
             assert!(
                 entries.iter().any(|e| e["id"] == expected_id),
                 "missing bot profile '{expected_id}' in catalog JSON"
@@ -1758,7 +1750,7 @@ mod tests {
         assert_eq!(arr2.len(), 3);
         assert_eq!(arr2[0]["profile_id"], "sonnet_high");
         assert_eq!(arr2[1]["profile_id"], "opus_med");
-        assert_eq!(arr2[2]["profile_id"], "neon_high");
+        assert_eq!(arr2[2]["profile_id"], BotProfile::default().id());
         for _ in 0..40 {
             bridge.tick();
         }
@@ -2340,7 +2332,7 @@ mod tests {
 
         let tiers = [(192u16, 2usize), (256, 4), (320, 6), (384, 8)];
         let mut bridge =
-            SimBridge::new_skirmish_with_bots_sized(42, 2, 2, 192, 192, r#"["standard"]"#, None);
+            SimBridge::new_skirmish_with_bots_sized(42, 2, 2, 192, 192, r#"["sonnet_high"]"#, None);
 
         for (dim, expected_derricks) in tiers {
             bridge.start_skirmish_with_bots_sized(42, 4, 2, dim, dim, r#"["opus_med"]"#, None);
@@ -2614,7 +2606,7 @@ mod tests {
     }
 
     #[test]
-    fn wasm_configured_skirmish_difficulty_incomes_default_neon_high_and_map_ping_fx() {
+    fn wasm_configured_skirmish_difficulty_incomes_default_bot_and_map_ping_fx() {
         use rts_sim::abi::{
             FX_EVENT_STRIDE_WORDS, FX_KIND_MAP_PING, FX_META_PACKED, FX_POS_X, FX_POS_Z,
             HUD_FX_EVENT_COUNT,
@@ -2634,10 +2626,10 @@ mod tests {
                 "AI player 1 at diff={diff} expected {expected_ai_income}, got {}",
                 bridge.player_income_per_sec(1)
             );
-            // Empty bot_profiles_json defaults to Round 6 #1 "neon_high"
+            // Empty bot_profiles_json means the default bot
             let active: serde_json::Value =
                 serde_json::from_str(&bridge.active_bot_profiles_json()).unwrap();
-            assert_eq!(active[0]["profile_id"], "neon_high");
+            assert_eq!(active[0]["profile_id"], BotProfile::default().id());
 
             // Also verify start_skirmish_with_bots_configured mutates in-place cleanly
             bridge.start_skirmish_with_bots_configured(
@@ -2662,7 +2654,7 @@ mod tests {
             2,
             256,
             256,
-            r#"["baseline_v0"]"#,
+            r#"["neon_high"]"#,
             1,
             None,
             None,
