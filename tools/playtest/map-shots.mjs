@@ -25,6 +25,7 @@ let failed = false;
 try {
   const session = await createInstrumentedPage(browser, server.url, { width: 1600, height: 1000 });
   const { page, waitFrames } = session;
+  page.on('console', (m) => m.text().startsWith('loaded and built') && console.log(' ', m.text()));
   await page.addStyleTag({ content: '#app > :not(canvas) { visibility: hidden !important; }' });
   for (const map of maps) {
     const [mapId, teams] = map.split('/');
@@ -38,7 +39,9 @@ try {
     await page.evaluate(
       async (bytes) => {
         const r = window.__RTS__;
+        const start = performance.now();
         await r.loadCheckpoint(bytes);
+        console.log(`loaded and built in ${Math.round(performance.now() - start)} ms`);
         await r.setPaused(true);
         r.setOmniscient(true);
       },

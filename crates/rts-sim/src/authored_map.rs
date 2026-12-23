@@ -9,9 +9,9 @@ use std::f32::consts::TAU;
 use serde::Deserialize;
 
 use crate::map_features::{
-    BankStyle, BiomeKind, BridgeSpan, BridgeStyle, CliffRidge, CropField, CropKind, ForestSpecies,
-    MapFeatures, RiverPoint, RiverSpline, RoadKind, RoadPolyline, RoundSquare, UrbanPlaza,
-    BRIDGE_DECK_HEIGHT, SCREEN_0_DEG, SCREEN_90_DEG,
+    BankStyle, BiomeKind, BridgeSpan, BridgeStyle, CliffRidge, CropField, CropKind,
+    CrosswalkMarker, ForestSpecies, MapFeatures, RiverPoint, RiverSpline, RoadKind, RoadPolyline,
+    RoundSquare, UrbanPlaza, BRIDGE_DECK_HEIGHT, SCREEN_0_DEG, SCREEN_90_DEG,
 };
 use crate::terrain::{
     level_flat_building_pad, paint_roads_and_bridges, rolling_hills, sculpt_ground,
@@ -21,6 +21,10 @@ use crate::types::{BuildingKind, MapBiome, MapId, TerrainCell};
 
 /// Half width (tiles) of an open square between city streets.
 const CITY_SQUARE_HALF: f32 = 11.0;
+
+/// Gap (tiles) between the edge of the crossing avenue and the middle of a crosswalk. Small enough to
+/// stay on the junction itself, where no lane lines are painted.
+const CROSSWALK_SETBACK: f32 = 1.25;
 
 /// Authored maps ignore the match seed, so their ground always uses this hill phase.
 const HILL_PHASE: f32 = 0.7;
@@ -297,7 +301,36 @@ fn map_features(file: &MapFile, spec: &MapSpec) -> MapFeatures {
         ..Default::default()
     };
     features.compute_road_junctions();
+    add_avenue_crosswalks(&mut features);
     features
+}
+
+/// Paints a crosswalk on every arm where two avenues cross. Side streets get none: a whole city of
+/// them would bury the roads in stripes.
+fn add_avenue_crosswalks(features: &mut MapFeatures) {
+    let crosswalks: Vec<CrosswalkMarker> = features
+        .junctions
+        .iter()
+        .filter(|j| j.arms.len() == 4 && j.arms.iter().all(|a| a.kind == RoadKind::Highway))
+        .flat_map(|j| {
+            j.arms.iter().map(|a| {
+                let distance = a.half_width + CROSSWALK_SETBACK;
+                CrosswalkMarker {
+                    x: j.x + a.angle_rad.cos() * distance,
+                    z: j.z + a.angle_rad.sin() * distance,
+                    angle_rad: a.angle_rad,
+                    width: a.half_width * 2.0,
+                }
+            })
+        })
+        .collect();
+    if let Some(avenue) = features
+        .roads
+        .iter_mut()
+        .find(|r| r.kind == RoadKind::Highway)
+    {
+        avenue.crosswalks = crosswalks;
+    }
 }
 
 /// Undirected on-screen angle of a world direction, in `-90..=90` degrees.
@@ -564,6 +597,29 @@ mod tests {
                 assert!(hi <= lo * 1.03, "{name}: uneven routes {routes:?}");
             }
         }
+    }
+
+    /// Each hill has one ramp, so a mistake there would leave the high ground out of reach.
+    #[test]
+    fn both_city_hills_are_an_equal_climb_from_either_base() {
+        let world = world_on(MapId::UrbanDesert, 2, 2);
+        let meta = world.map_metadata.as_ref().unwrap();
+        let routes: Vec<u32> = meta
+            .spawn_regions
+            .iter()
+            .flat_map(|s| {
+                let dist = tank_distances(&world, (s.center_x, s.center_z));
+                [96, 160].map(|c| {
+                    let tiles = dist[c * world.terrain.width as usize + c];
+                    assert_ne!(tiles, u32::MAX, "no tank route to the hill at {c}, {c}");
+                    tiles / 10
+                })
+            })
+            .collect();
+        assert!(
+            routes.iter().all(|r| (148..=158).contains(r)),
+            "route lengths: {routes:?}"
+        );
     }
 
     /// Roads and forest lanes must carry an army, not only a single Tank.
