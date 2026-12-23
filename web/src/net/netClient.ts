@@ -1,7 +1,6 @@
 import { DEFAULT_GAME_SERVER_HOST, resolveGameServerUrl } from './serverUrl';
 import {
   ABI_VERSION,
-  AREA_SCRAP_RADIUS,
   BUILDING_FOOTPRINTS,
   BUILDING_STRIDE_WORDS,
   BuildingFlags,
@@ -24,7 +23,6 @@ import {
   TANK_SHELL_GRAVITY,
   UNIT_STRIDE_WORDS,
   UnitFlags,
-  UnitKind,
   UnitWord,
   createLocalSnapshotViews,
   packBuildingFlagsSize,
@@ -39,10 +37,11 @@ import {
   DEFAULT_AI_PROFILE_ID,
   clampAiDifficulty,
 } from '../bridge/aiCatalog';
-import type { ExternalCommandSink } from '../bridge/commands';
+import type { CommandSink, GameCommand } from '../bridge/gameCommand';
 import type { ProductionQueueItem } from '../bridge/production';
 import type { PlayerHudTelemetry } from '../bridge/simBridge';
 import type { PingKind } from '../renderer/vfxLayer';
+import { toWireCommands } from './commandWire';
 import {
   BinaryReader,
   BinaryWriter,
@@ -265,7 +264,7 @@ interface ActiveBallistic {
  * - Automatic mid-match reconnection using `u64` `reconnect_token` + baseline restoration
  * - Camera frustum interest reporting, spectator team view switching, & team pings/drawings
  */
-export class NetClient implements ExternalCommandSink {
+export class NetClient implements CommandSink {
   public views: SnapshotViews;
   public phase: ConnectionPhase = 'DISCONNECTED';
   public serverUrl = resolveGameServerUrl(DEFAULT_GAME_SERVER_HOST);
@@ -1055,197 +1054,13 @@ export class NetClient implements ExternalCommandSink {
     };
   }
 
-  // --- ExternalCommandSink implementation (exact 0x03 sub-opcodes) ---
-
-  public sendMove(unitIds: number[], x: number, z: number, shiftQueue: boolean): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.Move, shiftQueue);
-    w.writeU32Vec(unitIds);
-    w.writeF32(x);
-    w.writeF32(z);
-    this.sendRaw(w.finish());
-  }
-
-  public sendFormationMove(
-    unitIds: number[],
-    x0: number,
-    z0: number,
-    x1: number,
-    z1: number,
-    shiftQueue: boolean
-  ): void {
-    const dx = x1 - x0;
-    const dz = z1 - z0;
-    const len = Math.hypot(dx, dz);
-    // Reversed-axis drag contract: anchor at (x0, z0), facing along start->end, negative spacing = -dragLen
-    const facing = Math.atan2(dz, dx);
-    const spacing = -Math.max(0.1, len);
-    const w = this.beginPlayerCommand(NetCommandOpcode.FormationMove, shiftQueue);
-    w.writeU32Vec(unitIds);
-    w.writeF32(x0);
-    w.writeF32(z0);
-    w.writeF32(facing);
-    w.writeF32(spacing);
-    this.sendRaw(w.finish());
-  }
-
-  public sendAttackEntity(unitIds: number[], targetEntityId: number, shiftQueue: boolean): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.AttackEntity, shiftQueue);
-    w.writeU32Vec(unitIds);
-    w.writeU32(targetEntityId);
-    this.sendRaw(w.finish());
-  }
-
-  public sendStop(unitIds: number[]): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.Stop, false);
-    w.writeU32Vec(unitIds);
-    this.sendRaw(w.finish());
-  }
-
-  public sendFortify(unitIds: number[], mode = 1): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.Fortify, false);
-    w.writeU32Vec(unitIds);
-    w.writeU8(mode & 0xff); // 1 = Fortify, 2 = Unfortify
-    this.sendRaw(w.finish());
-  }
-
-  public sendGarrison(unitIds: number[], buildingId: number, shiftQueue: boolean): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.Garrison, shiftQueue);
-    w.writeU32Vec(unitIds);
-    w.writeU32(buildingId);
-    this.sendRaw(w.finish());
-  }
-
-  public sendUngarrison(buildingId: number): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.Ungarrison, false);
-    w.writeU32(buildingId);
-    this.sendRaw(w.finish());
-  }
-
-  public sendBuildOrder(
-    engineerId: number,
-    kind: BuildingKind,
-    x: number,
-    z: number,
-    shiftQueue: boolean
-  ): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.BuildOrder, shiftQueue);
-    w.writeU32(engineerId);
-    w.writeU8(kind);
-    w.writeF32(x);
-    w.writeF32(z);
-    this.sendRaw(w.finish());
-  }
-
-  public sendRepairOrAssist(engineerIds: number[], buildingId: number, shiftQueue: boolean): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.RepairOrAssist, shiftQueue);
-    w.writeU32Vec(engineerIds);
-    w.writeU32(buildingId);
-    this.sendRaw(w.finish());
-  }
-
-  public sendCollectScrap(
-    engineerIds: number[],
-    scrapId: number,
-    x: number,
-    z: number,
-    shiftQueue: boolean
-  ): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.CollectScrap, shiftQueue);
-    w.writeU32Vec(engineerIds);
-    w.writeU32(scrapId);
-    w.writeF32(x);
-    w.writeF32(z);
-    this.sendRaw(w.finish());
-  }
-
-  public sendEngineerAutoMode(
-    engineerIds: number[],
-    autoRepair: boolean,
-    autoReclaim: boolean,
-    cx: number,
-    cz: number
-  ): void {
-    const w1 = this.beginPlayerCommand(NetCommandOpcode.ToggleAutoRepair, false);
-    w1.writeU32Vec(engineerIds);
-    w1.writeBool(autoRepair);
-    this.sendRaw(w1.finish());
-
-    const w2 = this.beginPlayerCommand(NetCommandOpcode.ToggleAreaCollect, false);
-    w2.writeU32Vec(engineerIds);
-    w2.writeBool(autoReclaim);
-    w2.writeF32(cx);
-    w2.writeF32(cz);
-    w2.writeF32(AREA_SCRAP_RADIUS);
-    this.sendRaw(w2.finish());
-  }
-
-  public sendQueueUnit(buildingId: number, unitKind: UnitKind): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.QueueUnit, false);
-    w.writeU32(buildingId);
-    w.writeU8(unitKind);
-    w.writeU8(1);
-    this.sendRaw(w.finish());
-  }
-
-  public sendCancelQueue(buildingId: number, slot: number): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.CancelQueue, false);
-    w.writeU32(buildingId);
-    w.writeU8(slot);
-    this.sendRaw(w.finish());
-  }
-
-  public sendSetRally(buildingId: number, x: number, z: number): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.SetRally, false);
-    w.writeU32(buildingId);
-    w.writeF32(x);
-    w.writeF32(z);
-    w.writeU32(0);
-    this.sendRaw(w.finish());
-  }
-
-  public sendHoldFire(unitIds: number[], mode = 0): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.HoldFire, false);
-    w.writeU32Vec(unitIds);
-    w.writeU8(mode & 0xff); // 0=toggle, 1=on, 2=off
-    this.sendRaw(w.finish());
-  }
-
-  public sendRepairUnit(engineerIds: number[], targetUnitId: number, shiftQueue: boolean): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.RepairUnit, shiftQueue);
-    w.writeU32Vec(engineerIds);
-    w.writeU32(targetUnitId);
-    this.sendRaw(w.finish());
-  }
-
-  public sendRepairAtBuilding(
-    unitIds: number[],
-    buildingId: number,
-    shiftQueue: boolean
-  ): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.RepairAtBuilding, shiftQueue);
-    w.writeU32Vec(unitIds);
-    w.writeU32(buildingId);
-    this.sendRaw(w.finish());
-  }
-
-  public sendEjectDocked(buildingId: number): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.EjectDocked, false);
-    w.writeU32(buildingId);
-    this.sendRaw(w.finish());
-  }
-
-  public sendArtilleryCall(x: number, z: number): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.ArtilleryCall, false);
-    w.writeF32(x);
-    w.writeF32(z);
-    this.sendRaw(w.finish());
-  }
-
-  public sendSmokeCall(x: number, z: number): void {
-    const w = this.beginPlayerCommand(NetCommandOpcode.SmokeCall, false);
-    w.writeF32(x);
-    w.writeF32(z);
-    this.sendRaw(w.finish());
+  public sendCommand(command: GameCommand): void {
+    const shiftQueue = 'shiftQueue' in command && command.shiftQueue === true;
+    for (const { opcode, write } of toWireCommands(command)) {
+      const w = this.beginPlayerCommand(opcode, shiftQueue);
+      write(w);
+      this.sendRaw(w.finish());
+    }
   }
 
   // --- Server -> Client Decoders (Section 5 & 6 of NET_PROTOCOL.md) ---

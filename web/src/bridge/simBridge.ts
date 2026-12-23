@@ -22,9 +22,10 @@ import {
   type ActiveBotProfileInfo,
   type AiProfileInfo,
 } from './aiCatalog';
-import { pushRingCommand, type RingCommand } from './commandRing';
-import { Commands, type ExternalCommandSink } from './commands';
+import { pushRingCommand, toRingCommand, type RingCommand } from './commandRing';
+import { Commands } from './commands';
 import { FormationPreview } from './formationPreview';
+import type { CommandSink, GameCommand } from './gameCommand';
 import { emptyMapFeatures, parseMapFeaturesJson, type MapFeatures } from './mapFeatures';
 import { OrderChains } from './orderChains';
 import { BuildingPlacement } from './placement';
@@ -74,7 +75,7 @@ type ExternalMode = 'MULTIPLAYER' | 'SPECTATOR' | 'REPLAY';
 /** A match that runs elsewhere, and only shows its snapshots here. */
 interface ExternalMatch {
   mode: ExternalMode;
-  commandSink: ExternalCommandSink | null;
+  commandSink: CommandSink | null;
   step: (dt: number) => void;
 }
 
@@ -224,7 +225,7 @@ export class SimBridge extends SnapshotReader {
   public attachExternalMode(
     mode: ExternalMode,
     views: SnapshotViews,
-    commandSink: ExternalCommandSink | null,
+    commandSink: CommandSink | null,
     step: (dt: number) => void
   ): void {
     this.detachSource();
@@ -297,7 +298,7 @@ export class SimBridge extends SnapshotReader {
   }
 
   /** Where commands go instead of to the local simulation. */
-  public get commandSink(): ExternalCommandSink | null {
+  public get commandSink(): CommandSink | null {
     return this.external?.commandSink ?? null;
   }
 
@@ -339,7 +340,17 @@ export class SimBridge extends SnapshotReader {
       : Promise.reject(new Error('There is no local simulation'));
   }
 
-  /** Queues a command for the next tick. Does nothing if commands go elsewhere. */
+  /** Returns `false` if the queue of the local simulation is full. */
+  public issue(command: GameCommand): boolean {
+    if (!this.commandSink) return this.pushLocalCommand(toRingCommand(command));
+    this.commandSink.sendCommand(command);
+    return true;
+  }
+
+  /**
+   * For what only concerns the local simulation, such as the selection. Does nothing if commands go
+   * elsewhere.
+   */
   public pushLocalCommand(command: RingCommand): boolean {
     if (this.commandSink) return false;
     return pushRingCommand(this.views, this.localPlayerId, this.localTeamId, command);

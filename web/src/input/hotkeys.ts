@@ -244,7 +244,7 @@ export const ACTIONS: readonly Action[] = [
       isShown: (ctx) => hasSelected(ctx, UnitKind.Infantry),
       isActive: ({ sim }) => sim.selection.countMode(UnitKind.Infantry, UnitFlags.HoldFire).all,
     },
-    run: ({ sim }) => sim.commands.holdFire('toggle'),
+    run: ({ sim }) => sim.commands.toggleHoldFire(),
   },
 
   // Tanks and helicopters

@@ -63,7 +63,7 @@ function press(
     };
   for (const name of [
     'fortify',
-    'holdFire',
+    'toggleHoldFire',
     'stop',
     'repairAtBuilding',
     'toggleEngineerAuto',
@@ -116,7 +116,7 @@ test.each([
   [{ buildings: [Factory, Helipad, Barracks] }, 'KeyV', [`queueUnitInSelected ${Helicopter}`]],
   [{ buildings: [Barracks], credits: 0 }, 'KeyX', []],
   [{ units: [Infantry] }, 'KeyX', ['stop']],
-  [{ units: [Infantry] }, 'KeyC', ['holdFire toggle']],
+  [{ units: [Infantry] }, 'KeyC', ['toggleHoldFire']],
   [{ units: [Engineer] }, 'KeyV', [`place ${Factory}`]],
   // U has three meanings.
   [{ units: [Infantry] }, 'KeyU', ['fortify false']],

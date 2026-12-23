@@ -111,6 +111,8 @@ Authoritative gameplay order. The server validates entity ownership, credits, un
 | `cmd_payload` | varies | Sub-opcode payload below |
 
 #### `NetCommand` Sub-Opcodes
+Defined in the table of `crates/rts-proto/src/command.rs`. The client writes them in `web/src/net/commandWire.ts`, and `wireGolden.test.ts` checks that the two agree. `web/src/bridge/gameCommand.ts` says how to add a command.
+
 | Opcode | Name | Payload Fields |
 | :---: | :--- | :--- |
 | `0x01` | `Move` | `unit_ids: Vec<u32>` (`u16` len), `x: f32`, `z: f32` (unified fire-while-moving with moving-accuracy spread) |

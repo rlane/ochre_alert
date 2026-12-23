@@ -3,6 +3,7 @@
 
 pub mod bug_report;
 pub mod codec;
+pub mod command;
 pub mod delta;
 pub mod fow;
 pub mod lobby_json;
@@ -15,6 +16,7 @@ pub use bug_report::{
 };
 
 pub use codec::{ProtoError, WireReader, WireWriter};
+pub use command::{FortifyMode, HoldFireMode, NetCommand, NET_CMD_FLAG_SHIFT_QUEUE};
 pub use delta::{
     building_fow_state, fow_at_quantized, is_scrap_visible, is_smoke_cloud_visible,
     is_unit_visible, pack_unit_wire_flags, sanitize_building_for_viewer, sanitize_unit_for_viewer,
@@ -34,14 +36,13 @@ pub use lobby_json::{
 };
 pub use messages::{
     ArtilleryFlareFxEvent, BuildingDelta, BuildingQueueState, ClientMessage, ClientRole,
-    CreditPopupFxEvent, DeltaSnapshot, ErrorCode, FireBallisticEvent, FortifyMode,
-    FullBaselineSnapshot, HoldFireMode, ImpactEvent, LobbyConfigData, LobbySlotInfo,
-    MatchEndReason, NetCommand, PingKind, PlayerEconomyState, PlayerMatchStats, PlayerRosterEntry,
-    QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ScrapDelta,
-    ServerMessage, ShotFxEvent, TacticalAlertFxEvent, UnitDelta, AUTO_TEAM, BLDG_DIRTY_FLAGS,
-    BLDG_DIRTY_GARRISON, BLDG_DIRTY_HP, BLDG_DIRTY_OWNER_TEAM, BLDG_DIRTY_PROGRESS,
-    DEFAULT_TICK_HZ, IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH, MAX_PLAYERS,
-    NET_CMD_FLAG_SHIFT_QUEUE, NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION, SCRAP_DIRTY_FLAGS,
+    CreditPopupFxEvent, DeltaSnapshot, ErrorCode, FireBallisticEvent, FullBaselineSnapshot,
+    ImpactEvent, LobbyConfigData, LobbySlotInfo, MatchEndReason, PingKind, PlayerEconomyState,
+    PlayerMatchStats, PlayerRosterEntry, QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud,
+    QuantizedUnit, ScrapDelta, ServerMessage, ShotFxEvent, TacticalAlertFxEvent, UnitDelta,
+    AUTO_TEAM, BLDG_DIRTY_FLAGS, BLDG_DIRTY_GARRISON, BLDG_DIRTY_HP, BLDG_DIRTY_OWNER_TEAM,
+    BLDG_DIRTY_PROGRESS, DEFAULT_TICK_HZ, IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH,
+    MAX_PLAYERS, NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION, SCRAP_DIRTY_FLAGS,
     SCRAP_DIRTY_VALUE, UNIT_DIRTY_FLAGS, UNIT_DIRTY_HP, UNIT_DIRTY_HULL, UNIT_DIRTY_POS_XZ,
     UNIT_DIRTY_POS_Y, UNIT_DIRTY_ROCKETS, UNIT_DIRTY_TURRET, UNIT_DIRTY_VEL_XZ,
 };
@@ -931,80 +932,7 @@ mod tests {
     }
 
     #[test]
-    fn player_command_to_net_command_wire_roundtrip() {
-        let pcmds = [
-            rts_sim::PlayerCommand::BuildOrder {
-                player_id: 0,
-                engineer_id: 1,
-                kind: BuildingKind::Barracks,
-                x: 40.0,
-                z: 44.0,
-                shift_queue: true,
-            },
-            rts_sim::PlayerCommand::EngineerAutoMode {
-                player_id: 0,
-                engineer_ids: vec![1, 2],
-                auto_repair: true,
-                auto_reclaim: true,
-                reclaim_center_x: 50.0,
-                reclaim_center_z: 60.0,
-                reclaim_radius: 20.0,
-            },
-            rts_sim::PlayerCommand::HelipadReload {
-                player_id: 0,
-                heli_ids: vec![10],
-                helipad_id: 0,
-                shift_queue: false,
-            },
-            rts_sim::PlayerCommand::HoldFire {
-                player_id: 0,
-                unit_ids: vec![11, 12],
-                enable: Some(true),
-            },
-            rts_sim::PlayerCommand::RepairUnit {
-                player_id: 0,
-                engineer_ids: vec![1],
-                unit_id: 22,
-                shift_queue: true,
-            },
-            rts_sim::PlayerCommand::RepairAtBuilding {
-                player_id: 0,
-                unit_ids: vec![22],
-                building_id: 0,
-                shift_queue: false,
-            },
-            rts_sim::PlayerCommand::EjectDocked {
-                player_id: 0,
-                building_id: 30,
-            },
-            rts_sim::PlayerCommand::ArtilleryCall {
-                player_id: 0,
-                x: 80.5,
-                z: 92.25,
-            },
-            rts_sim::PlayerCommand::SmokeCall {
-                player_id: 0,
-                x: 64.0,
-                z: 72.0,
-            },
-        ];
-        for (i, pcmd) in pcmds.iter().enumerate() {
-            let converted = NetCommand::from_player_command(pcmd);
-            assert!(!converted.is_empty());
-            for (flags, ncmd) in converted {
-                let msg = ClientMessage::PlayerCommand {
-                    client_seq: i as u32 + 1,
-                    flags,
-                    command: ncmd,
-                };
-                let bytes = msg.encode();
-                let decoded = ClientMessage::decode(&bytes).expect("decode converted cmd");
-                assert_eq!(decoded, msg);
-            }
-        }
-
-        // PlayerCommand::MapPing cleanly yields no NetCommand (zero panic) and maps to 0x04 TeamPing
-        // via ClientMessage::from_player_command!
+    fn map_pings_have_their_own_message() {
         let ping_cmd = rts_sim::PlayerCommand::MapPing {
             player_id: 0,
             kind: rts_sim::types::MapPingKind::Defend,

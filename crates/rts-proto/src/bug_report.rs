@@ -8,7 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::messages::{NetCommand, PROTOCOL_VERSION};
+use crate::command::NetCommand;
+use crate::messages::PROTOCOL_VERSION;
 
 /// Canonical format identifier written into every `.oabug.json` bundle.
 pub const BUG_REPORT_FORMAT_ID: &str = "ochre-alert-bug-report";

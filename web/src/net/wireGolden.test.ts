@@ -4,6 +4,7 @@
  */
 import { expect, test } from 'vitest';
 import { BuildingKind, HeaderWord, HudWord, SMOKE_CLOUD_STRIDE_WORDS, UnitKind } from '../bridge/abi';
+import type { GameCommand } from '../bridge/gameCommand';
 import { NetClient, type NetClientCallbacks } from './netClient';
 import golden from './testdata/wireGolden.json';
 
@@ -69,30 +70,45 @@ test('decodes every server frame as Rust does', () => {
   }
 });
 
-/** One call per kind of client frame, with the values `client_frames` uses in Rust. */
+/** One of each kind of client frame, with the values `client_frames` uses in Rust. */
 const ids = [7, 70_000];
 const [x, z] = [12.5, 200.25];
+const commands: Record<string, GameCommand> = {
+  Move: { type: 'move', unitIds: ids, x, z, shiftQueue: true },
+  FormationMove: { type: 'formationMove', unitIds: ids, x0: x, z0: z, x1: x, z1: z + 4 },
+  AttackEntity: { type: 'attackEntity', unitIds: ids, targetId: 80_000, shiftQueue: true },
+  Stop: { type: 'stop', unitIds: ids },
+  Fortify: { type: 'fortify', unitIds: ids, enable: false },
+  Garrison: { type: 'garrison', unitIds: ids, buildingId: 501, shiftQueue: true },
+  Ungarrison: { type: 'ungarrison', buildingId: 502 },
+  BuildOrder: { type: 'build', engineerId: 7, kind: BuildingKind.Helipad, x, z, shiftQueue: true },
+  RepairOrAssist: { type: 'repairOrAssist', engineerIds: ids, buildingId: 503, shiftQueue: true },
+  CollectScrap: { type: 'collectScrap', engineerIds: ids, scrapId: 504, x, z, shiftQueue: true },
+  EngineerAutoMode: {
+    type: 'engineerAuto',
+    engineerIds: ids,
+    repair: true,
+    scrap: false,
+    centerX: x,
+    centerZ: z,
+  },
+  QueueUnit: { type: 'queueUnit', buildingId: 506, kind: UnitKind.Tank },
+  CancelQueue: { type: 'cancelQueue', buildingId: 507, slot: 2 },
+  SetRally: { type: 'setRally', buildingId: 508, x, z },
+  HoldFire: { type: 'holdFire', unitIds: ids, enable: false },
+  RepairUnit: { type: 'repairUnit', engineerIds: ids, unitId: 509, shiftQueue: true },
+  RepairAtBuilding: { type: 'repairAtBuilding', unitIds: ids, buildingId: 510, shiftQueue: true },
+  EjectDocked: { type: 'ejectDocked', buildingId: 511 },
+  ArtilleryCall: { type: 'artilleryCall', x, z },
+  SmokeCall: { type: 'smokeCall', x, z },
+};
 const sends: Record<string, (c: NetClient) => void> = {
-  Move: (c) => c.sendMove(ids, x, z, true),
-  FormationMove: (c) => c.sendFormationMove(ids, x, z, x, z + 4, false),
-  AttackEntity: (c) => c.sendAttackEntity(ids, 80_000, true),
-  Stop: (c) => c.sendStop(ids),
-  Fortify: (c) => c.sendFortify(ids, 2),
-  Garrison: (c) => c.sendGarrison(ids, 501, true),
-  Ungarrison: (c) => c.sendUngarrison(502),
-  BuildOrder: (c) => c.sendBuildOrder(7, BuildingKind.Helipad, x, z, true),
-  RepairOrAssist: (c) => c.sendRepairOrAssist(ids, 503, true),
-  CollectScrap: (c) => c.sendCollectScrap(ids, 504, x, z, true),
-  EngineerAutoMode: (c) => c.sendEngineerAutoMode(ids, true, false, x, z),
-  QueueUnit: (c) => c.sendQueueUnit(506, UnitKind.Tank),
-  CancelQueue: (c) => c.sendCancelQueue(507, 2),
-  SetRally: (c) => c.sendSetRally(508, x, z),
-  HoldFire: (c) => c.sendHoldFire(ids, 2),
-  RepairUnit: (c) => c.sendRepairUnit(ids, 509, true),
-  RepairAtBuilding: (c) => c.sendRepairAtBuilding(ids, 510, true),
-  EjectDocked: (c) => c.sendEjectDocked(511),
-  ArtilleryCall: (c) => c.sendArtilleryCall(x, z),
-  SmokeCall: (c) => c.sendSmokeCall(x, z),
+  ...Object.fromEntries(
+    Object.entries(commands).map(([name, command]) => [
+      name,
+      (c: NetClient) => c.sendCommand(command),
+    ])
+  ),
   JoinLobby: (c) => {
     c.isSpectator = true;
     c.requestedTeam = 2;

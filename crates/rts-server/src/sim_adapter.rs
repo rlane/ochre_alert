@@ -9,15 +9,14 @@ use rts_proto::{
     pack_unit_wire_flags, quantize_angle, quantize_ballistic_vel, quantize_coord, quantize_height,
     quantize_hp, quantize_radius, quantize_ratio, quantize_scatter_radius,
     quantize_smoke_remaining, quantize_vel, ArtilleryFlareFxEvent, BuildingQueueState,
-    CreditPopupFxEvent, FireBallisticEvent, FortifyMode, HoldFireMode, ImpactEvent,
-    LobbyConfigData, MatchEndReason, NetCommand, OmniscientTickView, PlayerEconomyState,
-    PlayerMatchStats, QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit,
-    ShotFxEvent, TacticalAlertFxEvent, IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH,
-    NET_CMD_FLAG_SHIFT_QUEUE,
+    CreditPopupFxEvent, FireBallisticEvent, ImpactEvent, LobbyConfigData, MatchEndReason,
+    NetCommand, OmniscientTickView, PlayerEconomyState, PlayerMatchStats, QuantizedBuilding,
+    QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ShotFxEvent, TacticalAlertFxEvent,
+    IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH,
 };
 use rts_sim::types::{
-    BuildingKind, MatchConfig, MatchStatus, PlayerCommand, PlayerSlotConfig, ProjectileKind,
-    UnitKind, BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
+    BuildingKind, MatchConfig, MatchStatus, PlayerSlotConfig, ProjectileKind, UnitKind,
+    BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
     BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_UNDER_CONSTRUCTION, HELIPAD_RELOAD_SEC, HELI_MAX_ROCKETS,
     MAX_SMOKE_CLOUDS, NEUTRAL_ID, PASSIVE_INCOME_PER_SEC, SCRAP_FLAG_ACTIVE, SIM_TICK_DT,
     STARTING_CREDITS, UNIT_FLAG_ALIVE,
@@ -85,286 +84,10 @@ pub fn create_match_world_with_biome(
     World::new_match(cfg)
 }
 
-/// Translates a wire [`NetCommand`] into an authoritative [`PlayerCommand`] and applies it to `world`.
+/// Applies a command that player `player_id` sent.
 pub fn apply_net_command(world: &mut World, player_id: u8, flags: u8, cmd: &NetCommand) {
-    let shift_queue = (flags & NET_CMD_FLAG_SHIFT_QUEUE) != 0;
-    match cmd {
-        NetCommand::Move { unit_ids, x, z } => {
-            world.apply_player_command(PlayerCommand::Move {
-                player_id,
-                unit_ids: unit_ids.clone(),
-                x: *x,
-                z: *z,
-                shift_queue,
-            });
-        }
-        NetCommand::FormationMove {
-            unit_ids,
-            x,
-            z,
-            facing_rad,
-            spacing,
-        } => {
-            world.apply_player_command(PlayerCommand::FormationMove {
-                player_id,
-                unit_ids: unit_ids.clone(),
-                center_x: *x,
-                center_z: *z,
-                facing_rad: *facing_rad,
-                spacing: *spacing,
-                shift_queue,
-            });
-        }
-        NetCommand::AttackEntity {
-            unit_ids,
-            target_entity_id,
-        } => {
-            world.apply_player_command(PlayerCommand::AttackEntity {
-                player_id,
-                unit_ids: unit_ids.clone(),
-                target_id: *target_entity_id,
-                shift_queue,
-            });
-        }
-        NetCommand::Stop { unit_ids } => {
-            world.apply_player_command(PlayerCommand::Stop {
-                player_id,
-                unit_ids: unit_ids.clone(),
-            });
-        }
-        NetCommand::Fortify { unit_ids, mode } => {
-            let enable = match mode {
-                FortifyMode::Toggle => None,
-                FortifyMode::Fortify => Some(true),
-                FortifyMode::Unfortify => Some(false),
-            };
-            world.apply_player_command(PlayerCommand::Fortify {
-                player_id,
-                unit_ids: unit_ids.clone(),
-                enable,
-                shift_queue,
-            });
-        }
-        NetCommand::Garrison {
-            unit_ids,
-            building_id,
-        } => {
-            world.apply_player_command(PlayerCommand::Garrison {
-                player_id,
-                unit_ids: unit_ids.clone(),
-                building_id: *building_id,
-                shift_queue,
-            });
-        }
-        NetCommand::Ungarrison { building_id } => {
-            world.apply_player_command(PlayerCommand::Ungarrison {
-                player_id,
-                building_id: *building_id,
-            });
-        }
-        NetCommand::BuildOrder {
-            engineer_id,
-            building_kind,
-            x,
-            z,
-        } => {
-            if let Some(kind) = BuildingKind::from_u8(*building_kind) {
-                world.apply_player_command(PlayerCommand::BuildOrder {
-                    player_id,
-                    engineer_id: *engineer_id,
-                    kind,
-                    x: *x,
-                    z: *z,
-                    shift_queue,
-                });
-            }
-        }
-        NetCommand::RepairOrAssist {
-            engineer_ids,
-            building_id,
-        } => {
-            world.apply_player_command(PlayerCommand::RepairOrAssist {
-                player_id,
-                engineer_ids: engineer_ids.clone(),
-                building_id: *building_id,
-                shift_queue,
-            });
-        }
-        NetCommand::CollectScrap {
-            engineer_ids,
-            scrap_id,
-            x,
-            z,
-        } => {
-            world.apply_player_command(PlayerCommand::CollectScrap {
-                player_id,
-                engineer_ids: engineer_ids.clone(),
-                scrap_id: *scrap_id,
-                x: *x,
-                z: *z,
-                radius: 24.0,
-                shift_queue,
-            });
-        }
-        NetCommand::ToggleAutoRepair {
-            engineer_ids,
-            enabled,
-        } => {
-            for &eid in engineer_ids {
-                if let Some(ui) = world.units.index_of(eid) {
-                    if world.units.owner[ui] == player_id {
-                        let auto_reclaim = world.units.auto_reclaim[ui] != 0;
-                        let rcx = world.units.reclaim_center_x[ui];
-                        let rcz = world.units.reclaim_center_z[ui];
-                        let rad = world.units.reclaim_radius[ui];
-                        world.apply_player_command(PlayerCommand::EngineerAutoMode {
-                            player_id,
-                            engineer_ids: vec![eid],
-                            auto_repair: *enabled,
-                            auto_reclaim,
-                            reclaim_center_x: rcx,
-                            reclaim_center_z: rcz,
-                            reclaim_radius: rad,
-                        });
-                    }
-                }
-            }
-        }
-        NetCommand::ToggleAreaCollect {
-            engineer_ids,
-            enabled,
-            center_x,
-            center_z,
-            radius,
-        } => {
-            for &eid in engineer_ids {
-                if let Some(ui) = world.units.index_of(eid) {
-                    if world.units.owner[ui] == player_id {
-                        let auto_repair = world.units.auto_repair[ui] != 0;
-                        world.apply_player_command(PlayerCommand::EngineerAutoMode {
-                            player_id,
-                            engineer_ids: vec![eid],
-                            auto_repair,
-                            auto_reclaim: *enabled,
-                            reclaim_center_x: *center_x,
-                            reclaim_center_z: *center_z,
-                            reclaim_radius: *radius,
-                        });
-                    }
-                }
-            }
-        }
-        NetCommand::HelipadReload {
-            unit_ids,
-            helipad_id,
-        } => {
-            world.apply_player_command(PlayerCommand::HelipadReload {
-                player_id,
-                heli_ids: unit_ids.clone(),
-                helipad_id: *helipad_id,
-                shift_queue,
-            });
-        }
-        NetCommand::QueueUnit {
-            building_id,
-            unit_kind,
-            count,
-        } => {
-            if let Some(kind) = UnitKind::from_u8(*unit_kind) {
-                let n = (*count).clamp(1, 16);
-                for _ in 0..n {
-                    world.apply_player_command(PlayerCommand::QueueUnit {
-                        player_id,
-                        building_id: *building_id,
-                        kind,
-                    });
-                }
-            }
-        }
-        NetCommand::CancelQueue {
-            building_id,
-            slot_index,
-        } => {
-            world.apply_player_command(PlayerCommand::CancelQueue {
-                player_id,
-                building_id: *building_id,
-                slot: *slot_index as usize,
-            });
-        }
-        NetCommand::CancelBuilding { building_id } => {
-            world.apply_player_command(PlayerCommand::CancelQueue {
-                player_id,
-                building_id: *building_id,
-                slot: usize::MAX,
-            });
-        }
-        NetCommand::SetRally {
-            building_id,
-            x,
-            z,
-            target_entity_id: _,
-        } => {
-            world.apply_player_command(PlayerCommand::SetRally {
-                player_id,
-                building_id: *building_id,
-                x: *x,
-                z: *z,
-            });
-        }
-        NetCommand::HoldFire { unit_ids, mode } => {
-            let enable = match mode {
-                HoldFireMode::Toggle => None,
-                HoldFireMode::Enable => Some(true),
-                HoldFireMode::Disable => Some(false),
-            };
-            world.apply_player_command(PlayerCommand::HoldFire {
-                player_id,
-                unit_ids: unit_ids.clone(),
-                enable,
-            });
-        }
-        NetCommand::RepairUnit {
-            engineer_ids,
-            target_unit_id,
-        } => {
-            world.apply_player_command(PlayerCommand::RepairUnit {
-                player_id,
-                engineer_ids: engineer_ids.clone(),
-                unit_id: *target_unit_id,
-                shift_queue,
-            });
-        }
-        NetCommand::RepairAtBuilding {
-            unit_ids,
-            building_id,
-        } => {
-            world.apply_player_command(PlayerCommand::RepairAtBuilding {
-                player_id,
-                unit_ids: unit_ids.clone(),
-                building_id: *building_id,
-                shift_queue,
-            });
-        }
-        NetCommand::EjectDocked { building_id } => {
-            world.apply_player_command(PlayerCommand::EjectDocked {
-                player_id,
-                building_id: *building_id,
-            });
-        }
-        NetCommand::ArtilleryCall { x, z } => {
-            world.apply_player_command(PlayerCommand::ArtilleryCall {
-                player_id,
-                x: *x,
-                z: *z,
-            });
-        }
-        NetCommand::SmokeCall { x, z } => {
-            world.apply_player_command(PlayerCommand::SmokeCall {
-                player_id,
-                x: *x,
-                z: *z,
-            });
-        }
+    for command in cmd.to_player_commands(player_id, flags, world) {
+        world.apply_player_command(command);
     }
 }
 
@@ -885,7 +608,8 @@ pub fn check_match_end(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rts_proto::{ClientDeltaEncoder, ClientViewState};
+    use rts_proto::{ClientDeltaEncoder, ClientViewState, HoldFireMode};
+    use rts_sim::types::PlayerCommand;
 
     #[test]
     fn oil_derrick_scenario_replicates_capture_progress_and_team_income_bonus() {

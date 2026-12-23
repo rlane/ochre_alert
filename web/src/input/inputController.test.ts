@@ -29,7 +29,7 @@ function setup() {
     localTeamId: 0,
     interpolationDeltaSec: 0,
     selection: { buildingIds: [], productionBuildings: () => [] },
-    commands: { holdFire: vi.fn() },
+    commands: { toggleHoldFire: vi.fn() },
     views: { unitsF32, unitsU32 },
     getUnitCount: () => 2,
   };
@@ -56,7 +56,7 @@ test('holding a key triggers its action once', () => {
   key('keydown', 'KeyC');
   key('keydown', 'KeyC', true);
   key('keydown', 'KeyC', true);
-  expect(sim.commands.holdFire).toHaveBeenCalledTimes(1);
+  expect(sim.commands.toggleHoldFire).toHaveBeenCalledTimes(1);
 });
 
 test('losing window focus releases held keys', () => {
