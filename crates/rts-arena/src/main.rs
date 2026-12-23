@@ -16,6 +16,7 @@ use rts_ai::{BotDifficulty, BotGenome, CompetitorId};
 use rts_sim::types::{MapBiome, PASSIVE_INCOME_PER_SEC, SIM_TICK_HZ};
 
 use crate::elo::run_league;
+use crate::evolve::bench::BenchConfig;
 use crate::evolve::{EvolveConfig, Preset};
 use crate::policy::BotSpec;
 use crate::runner::{
@@ -232,6 +233,30 @@ enum ArenaCommand {
         resume: bool,
     },
 
+    /// Predict how many games per minute `evolve` plays on this machine
+    BenchEvolve {
+        /// Competitor to evolve
+        #[arg(long, value_name = "BOT", default_value = "sonnet_high")]
+        bot: String,
+
+        /// Preset to predict
+        #[arg(long, default_value = "standard", value_parser = Preset::parse)]
+        preset: Preset,
+
+        /// Comma-separated opponent specs, as for `evolve`
+        #[arg(
+            long,
+            value_name = "SPEC1,SPEC2,...",
+            value_delimiter = ',',
+            required = true
+        )]
+        opponents: Vec<String>,
+
+        /// Start games for this long; the run ends when they have finished
+        #[arg(long, default_value_t = 60)]
+        seconds: u64,
+    },
+
     /// Serialize a bot spec's `BotGenome` to a JSON file
     DumpGenome {
         /// Bot spec to export
@@ -246,6 +271,17 @@ enum ArenaCommand {
         )]
         out: PathBuf,
     },
+}
+
+fn parse_evolve_bots(bot: &str, opponents: &[String]) -> (CompetitorId, Vec<BotSpec>) {
+    let id = CompetitorId::parse(bot)
+        .filter(|id| id.is_enabled())
+        .unwrap_or_else(|| panic!("Competitor '{bot}' is unknown or not in this build"));
+    let opponents = opponents
+        .iter()
+        .map(|s| BotSpec::parse(s.trim()).unwrap_or_else(|e| panic!("{e}")))
+        .collect();
+    (id, opponents)
 }
 
 fn main() {
@@ -392,13 +428,7 @@ fn main() {
             out,
             resume,
         } => {
-            let bot = CompetitorId::parse(&bot)
-                .filter(|id| id.is_enabled())
-                .unwrap_or_else(|| panic!("Competitor '{bot}' is unknown or not in this build"));
-            let opponents: Vec<BotSpec> = opponents
-                .iter()
-                .map(|s| BotSpec::parse(s.trim()).unwrap_or_else(|e| panic!("{e}")))
-                .collect();
+            let (bot, opponents) = parse_evolve_bots(&bot, &opponents);
             let genome_path = out.unwrap_or_else(|| {
                 PathBuf::from(format!(
                     "crates/rts-ai/src/competitors/{}/genome.json",
@@ -419,6 +449,22 @@ fn main() {
                 "Elapsed wall time: {:.0}s\n\n{report}",
                 t0.elapsed().as_secs_f32()
             );
+        }
+        ArenaCommand::BenchEvolve {
+            bot,
+            preset,
+            opponents,
+            seconds,
+        } => {
+            let (bot, opponents) = parse_evolve_bots(&bot, &opponents);
+            let report = evolve::bench::run(&BenchConfig {
+                bot,
+                preset,
+                opponents,
+                seconds,
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+            print!("{report}");
         }
         ArenaCommand::DumpGenome { spec, out } => {
             let spec = BotSpec::parse(&spec).unwrap_or_else(|e| panic!("{e}"));
@@ -623,6 +669,18 @@ mod tests {
                 round: 11,
                 preset: Preset::Standard,
                 resume: true,
+                opponents,
+                ..
+            } if opponents.len() == 2
+        ));
+
+        assert!(matches!(
+            Cli::try_parse_from(["rts-arena", "bench-evolve", "--opponents", "a,b"])
+                .unwrap()
+                .command,
+            ArenaCommand::BenchEvolve {
+                preset: Preset::Standard,
+                seconds: 60,
                 opponents,
                 ..
             } if opponents.len() == 2

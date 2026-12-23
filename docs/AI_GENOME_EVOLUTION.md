@@ -186,6 +186,15 @@ The run took 64 minutes, not the estimated 38, on a machine that was also runnin
 
 ## Running it
 
+Check first how long it will take on the machine at hand:
+
+```bash
+scripts/bench-evolve.sh                         # about 2 minutes on 4 cores, plus the build
+scripts/bench-evolve.sh --seconds 180           # closer estimate
+```
+
+It plays real games on every core, then rehearses the whole run with short sleeps in place of games. The rehearsal matters on machines with many cores: they wait longer for the last games of each batch, so doubling the cores does not halve the time.
+
 ```bash
 scripts/evolve-round.sh 11                      # all active bots, standard preset
 scripts/evolve-round.sh 11 --preset overnight
@@ -229,6 +238,8 @@ sonnet_high R11: ACCEPTED  58.1% -> 63.4% (+5.3 +/- 5.0, 160 gate games each)
 | `rts-arena/src/evolve.rs` | New: search, gate, checkpoints, report |
 | `rts-arena/src/optimizer.rs`, `tune` command | Remove |
 | `scripts/evolve-round.sh` | New |
+| `scripts/bench-evolve.sh`, `rts-arena bench-evolve` | New: predicts games per minute on this machine |
+| `scripts/evolve-common.sh` | New: bot list and build shared by the two scripts |
 | `docs/WORKER_PLAYBOOK.md` | How to pick genes; "do not spend evals on a number that could be a gene" |
 
 `tune` should go because it is misleading as well as unused by the league: `tune --base bot:<id>` silently tunes the default `BotGenome` instead of the named bot.

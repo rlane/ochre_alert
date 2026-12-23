@@ -5,6 +5,8 @@
 //! shipped one on held-out maps before it is written to the bot's `genome.json`.
 //! See `docs/AI_GENOME_EVOLUTION.md`.
 
+pub mod bench;
+
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::Write as _;
 use std::fs;
@@ -292,6 +294,17 @@ fn gate_cases(round: u32, seeds: usize, opponents: usize) -> Vec<Case> {
     cases
 }
 
+fn gate_jobs<'a>(
+    shipped: &'a [f32],
+    candidate: &'a [f32],
+    cases: &[Case],
+) -> Vec<(&'a [f32], Case)> {
+    [shipped, candidate]
+        .into_iter()
+        .flat_map(|genome| cases.iter().map(move |&case| (genome, case)))
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 struct GateResult {
     shipped: f32,
@@ -472,11 +485,7 @@ fn evolve(cfg: &EvolveConfig) -> Result<String, String> {
         None => {
             let cases = gate_cases(cfg.round, gate_seeds, cfg.opponents.len());
             println!("  gate: 2 x {} games on held-out maps", cases.len());
-            let jobs: Vec<(&[f32], Case)> = [&shipped, &candidate]
-                .into_iter()
-                .flat_map(|g| cases.iter().map(move |&case| (g.as_slice(), case)))
-                .collect();
-            let scores = play(&jobs);
+            let scores = play(&gate_jobs(&shipped, &candidate, &cases));
             let (a, b) = scores.split_at(cases.len());
             GateResult::new(a, b)
         }
@@ -561,6 +570,13 @@ fn fingerprint(cfg: &EvolveConfig) -> Result<u64, String> {
 }
 
 fn play_matches(cfg: &EvolveConfig, jobs: &[(&[f32], Case)]) -> Vec<f32> {
+    run_batch(jobs, |genome, case| {
+        play_game(cfg.bot, &cfg.opponents, genome, case)
+    })
+}
+
+/// Runs `play` for every job on all cores and returns the scores in job order.
+fn run_batch(jobs: &[(&[f32], Case)], play: impl Fn(&[f32], Case) -> f32 + Sync) -> Vec<f32> {
     // Longest games first, so no core is left waiting on one at the end.
     let mut order: Vec<usize> = (0..jobs.len()).collect();
     order.sort_by_key(|&i| {
@@ -570,29 +586,29 @@ fn play_matches(cfg: &EvolveConfig, jobs: &[(&[f32], Case)]) -> Vec<f32> {
     let mut scores: Vec<(usize, f32)> = order
         .into_par_iter()
         .with_max_len(1)
-        .map(|i| {
-            let (genome, case) = jobs[i];
-            let bot = BotSpec::Evolved {
-                id: cfg.bot,
-                genome: Arc::from(genome),
-                label: cfg.bot.as_str().to_string(),
-            };
-            let (biome, size) = evolution_map(case.seed);
-            let opts = RunOptions {
-                mode: case.mode,
-                ..RunOptions::default()
-            };
-            let game = || {
-                let opponent = &cfg.opponents[case.opponent];
-                run_single_match(&bot, opponent, case.seed, biome, size, case.swapped, &opts)
-                    .score_a
-            };
-            // A genome that crashes the bot loses; the panic message is already on stderr.
-            (i, catch_unwind(AssertUnwindSafe(game)).unwrap_or(0.0))
-        })
+        .map(|i| (i, play(jobs[i].0, jobs[i].1)))
         .collect();
     scores.sort_unstable_by_key(|s| s.0);
     scores.into_iter().map(|s| s.1).collect()
+}
+
+fn play_game(id: CompetitorId, opponents: &[BotSpec], genome: &[f32], case: Case) -> f32 {
+    let bot = BotSpec::Evolved {
+        id,
+        genome: Arc::from(genome),
+        label: id.as_str().to_string(),
+    };
+    let (biome, size) = evolution_map(case.seed);
+    let opts = RunOptions {
+        mode: case.mode,
+        ..RunOptions::default()
+    };
+    let game = || {
+        let opponent = &opponents[case.opponent];
+        run_single_match(&bot, opponent, case.seed, biome, size, case.swapped, &opts).score_a
+    };
+    // A genome that crashes the bot loses; the panic message is already on stderr.
+    catch_unwind(AssertUnwindSafe(game)).unwrap_or(0.0)
 }
 
 #[cfg(test)]

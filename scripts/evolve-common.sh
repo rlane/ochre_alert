@@ -1,0 +1,38 @@
+# Shared by evolve-round.sh and bench-evolve.sh; source it from a script in this directory.
+# Moves to the repository root and sets up a build in its target/ (or $CARGO_TARGET_DIR).
+
+ACTIVE_BOTS="neon_high,carbon_med,opus_med,sonnet_high"
+COMPUTE_LOCK="/tmp/rts_arena_compute.lock"
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+export PATH="$HOME/.cargo/bin:$PATH"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+
+# Sets FEATURES for the active bots, the previous winners and the bots in $1 (comma-separated).
+set_features() {
+  local b
+  FEATURES="hof_anchors"
+  for b in ${ACTIVE_BOTS//,/ } ${1//,/ }; do
+    if [ ! -d "crates/rts-ai/src/competitors/$b" ]; then
+      echo "Error: unknown bot '$b'" >&2
+      exit 1
+    fi
+    FEATURES="$FEATURES,bot_$b"
+  done
+}
+
+build_arena() {
+  (
+    flock -x 9
+    cargo build -p rts-arena --profile arena --no-default-features --features "$FEATURES"
+  ) 9>"$COMPUTE_LOCK"
+}
+
+# Prints the opponents that bot $1 evolves against.
+opponents_of() {
+  local other opponents="hof:prev1,hof:prev2"
+  for other in ${ACTIVE_BOTS//,/ }; do
+    [ "$other" = "$1" ] || opponents="bot:$other,$opponents"
+  done
+  echo "$opponents"
+}
