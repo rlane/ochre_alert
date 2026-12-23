@@ -1,5 +1,5 @@
 import type { CrosswalkMarker, RoadKind, RoadPolyline } from '../../bridge/mapFeatures';
-import { distanceToSegment, type Vec2 } from './geom2d';
+import { direction, distance, distanceToSegment, locate, type Vec2 } from './geom2d';
 import { curbWidth } from './roadProfile';
 
 export interface Road {
@@ -52,12 +52,30 @@ export function distanceToRoad(road: Road, p: Vec2, limit: number): number {
 const isOnRoad = (road: Road, p: Vec2, pad: number): boolean =>
   distanceToRoad(road, p, road.halfWidth + pad) < Infinity;
 
+/** Like `isOnRoad`, but the road ends square, `endInset` short of its ends, and not in half circles. */
+function isBetweenRoadEnds(road: Road, p: Vec2, pad: number, endInset: number): boolean {
+  if (!isOnRoad(road, p, pad)) return false;
+  const { points } = road;
+  return points.slice(1).some((b, i) => {
+    const a = points[i];
+    const { along } = locate(p, a, direction(a, b));
+    if (i === 0 && along < endInset) return false;
+    if (i === points.length - 2 && along > distance(a, b) - endInset) return false;
+    return distanceToSegment(p, a, b) <= road.halfWidth + pad;
+  });
+}
+
 export class RoadNetwork {
   constructor(public readonly roads: readonly Road[]) {}
 
   /** Whether `p` is on the asphalt of any road but `except`, or up to `pad` outside of it. */
   public isOnPavedRoad(p: Vec2, pad: number, except?: Road): boolean {
     return this.roads.some((road) => road !== except && !isDirt(road) && isOnRoad(road, p, pad));
+  }
+
+  /** Like `isOnPavedRoad`, but only between the ends of a road and at least `endInset` from them. */
+  public isAlongPavedRoad(p: Vec2, pad: number, endInset: number): boolean {
+    return this.roads.some((road) => !isDirt(road) && isBetweenRoadEnds(road, p, pad, endInset));
   }
 
   /** Curbs and edge lines leave a gap where this is true. */

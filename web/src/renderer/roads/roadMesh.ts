@@ -50,6 +50,8 @@ const CROSSWALK_CLEARANCE = 1.85;
 
 const DIRT_ALPHA = 0.94;
 const DIRT_EDGE_LIFT = 0.025;
+/** How far a track runs on under the end of a paved road, so that no gap shows between them. */
+const DIRT_UNDER_PAVING = 0.35;
 
 /** How high the center line is above the ground at least. */
 const CENTER_CLEARANCE = 0.1;
@@ -324,12 +326,12 @@ function addDirt(
   toes: readonly RampToe[],
   dirt: MeshBuilder
 ): void {
-  const isOnRoad = (cut: RoadCut) => network.isOnPavedRoad(cut.center, -0.45);
+  const isOnRoad = (cut: RoadCut) => network.isAlongPavedRoad(cut.center, -0.45, DIRT_UNDER_PAVING);
   if (isOnRoad(from) && isOnRoad(to)) return;
 
   // From left to right: the edge, both sides of the track, and the other edge.
   const strip = (cut: RoadCut) => {
-    const isAtRoad = network.isOnPavedRoad(cut.center, 0.45);
+    const isAtRoad = network.isAlongPavedRoad(cut.center, 0.45, DIRT_UNDER_PAVING);
     const alpha = isOnRoad(cut) ? 0 : isAtRoad ? 0.62 : DIRT_ALPHA;
     const lift = isAtRoad ? 0.08 : 0;
     const edge = halfWidth + (isAtRoad ? 0.95 : 0.55);

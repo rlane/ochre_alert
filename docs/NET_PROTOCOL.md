@@ -16,7 +16,7 @@ All multi-byte integers and floats are **little-endian** (matching x86_64, ARM64
     - `0x81 ..= 0xFF`: Server → Client (`ServerMessage`)
   - Bytes `1 .. N`: Opcode-specific payload.
 - **Constants:**
-  - `PROTOCOL_VERSION: u16 = 1`
+  - `PROTOCOL_VERSION: u16 = 2`
   - `DEFAULT_TICK_HZ: u16 = 20` (`50 ms` per tick)
   - `MAX_PLAYERS: u8 = 32`
   - `OMNISCIENT_TEAM: u8 = 255`
@@ -195,8 +195,10 @@ Sent on match start, spectator join, and mid-match reconnect before `FullBaselin
 | `reconnect_token` | `u64` | Secret session token used in `rejoin_match` (`0x0B`) to reconnect mid-match |
 | `unit_cap` | `u16` | Effective per-player unit cap |
 | `roster` | `Vec<PlayerRosterEntry>` | `u8` count of `(player_id: u8, team_id: u8, is_ai: bool, name: ShortString)` |
-| `team_count` | `u8` *(optional trailing)* | Authoritative number of teams (`2..=32`, e.g. `2` for 1v1..16v16, `4` for 4v4v4v4 / 8v8v8v8) used for deterministic map/terrain generation. Omitted in legacy frames → inferred from `max(roster.team_id) + 1` (clamped `>= 2`). |
-| `map` | `short_str` *(optional trailing)* | Map layout ID (`MapId::id`: `classic`, `alpine_village`, `urban_desert`, `farmland`). Clients rebuild terrain locally, so they must use this layout. Omitted in legacy frames → `classic`. |
+| `team_count` | `u8` | Authoritative number of teams (`2..=32`, e.g. `2` for 1v1..16v16, `4` for 4v4v4v4 / 8v8v8v8) used for deterministic map/terrain generation |
+| `map` | `short_str` | Map ID (`MapId::id`: `classic`, `alpine_village`, `urban_desert`, `farmland`) |
+| `layout` | `ByteBlob` | The finished map (`MapLayout::encode`: zlib-compressed JSON, at most 64 KB). Clients build their terrain from it and never from the seed. Empty for `classic`, which clients build from the seed. |
+| `tile_hash` | `u64` | FNV-1a hash of the server's terrain tiles. A client whose tiles differ reports it. |
 
 ### `0x83 FullBaselineSnapshot`
 Sent once on match start, on mid-match reconnect, on spectator view switch, or if a client falls past the server's delta history window. Strictly filtered to `viewer_team`'s Fog of War.
@@ -405,7 +407,7 @@ Supported `"type"` values:
 ## 8. Zstd Replay File Format (`.oareplay`)
 
 Recorded by `rts-server` as a Zstd-compressed binary stream:
-1. **Magic + Header:** `b"OAR2"` (4 bytes) + `protocol_version: u16` + `ReplayHeader` (`map_seed`, `map_width`, `map_height`, `tick_hz`, `keyframe_interval`, `roster`, `map: short_str`). Older `b"OAR1"` files lack `map` and mean `classic`.
+1. **Magic + Header:** `b"OAR3"` (4 bytes) + `protocol_version: u16` + `ReplayHeader` (`map_seed`, `map_width`, `map_height`, `tick_hz`, `keyframe_interval`, `roster`, `map: short_str`, `layout: ByteBlob` as in `MatchStart`). Files with an older magic are refused.
 2. **Records (repeated until EOF):**
    - `record_type: u8` + `payload_len: u32` + `payload`:
      - `0x01 Keyframe`: `FullBaselineSnapshot` (omniscient `viewer_team = 255`) for instant random-access scrubbing.
@@ -422,7 +424,7 @@ Defined in `crates/rts-proto/src/bug_report.rs` (`BugReportBundle`, pure Rust & 
 
 - `format`: `"ochre-alert-bug-report"`
 - `version`: `1`
-- `protocol_version`: `1`
+- `protocol_version`: `2`
 - `description` *(optional, defaults to `""`)*: user-written problem description captured in the `F9` Bug Report dialog
 - `git_commit` *(optional)*: short git commit SHA of the build (`OA_GIT_COMMIT`)
 - `screenshot_png_b64` *(optional)*: RFC 4648 base64-encoded PNG screenshot captured synchronously from the live WebGL canvas before displaying the modal

@@ -107,7 +107,9 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         vec![0.0]
     };
     let ring_share = dice.knob("ring road", 0.42, 0.6);
-    for &e in &entrances {
+    // Where the inner bridge's roads leave: the base, or in front of the village gate on that side
+    let mut starts = [base; 2];
+    for (i, &e) in entrances.iter().enumerate() {
         let a = base_angle + e;
         let (gate, outside, inside) = (
             polar(village, a),
@@ -127,11 +129,15 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
                 halfway[0] + side[0] * e.signum(),
                 halfway[1] + side[1] * e.signum(),
             ]);
+            if two {
+                starts[i] = outside;
+            }
         }
         if way > 12.0 {
             points.push(outside);
         }
-        points.push(gate);
+        // Without a bridge between them, the track runs on under the paving, or a gap shows
+        points.push(if moat { gate } else { polar(village - 4.0, a) });
         d.add_road(&points, 3.0, RoadKind::DirtTrack);
         d.add_road(&[gate, inside], 3.2, RoadKind::BrickStreet);
         d.add_road(
@@ -145,22 +151,24 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
 
     // Outer roads from base to base, over the river arms
     let bow = dice.knob("outer road", 0.86, 1.2);
-    let next = d.rotate(1, base);
     for (i, &c) in crossings.iter().enumerate() {
         // The road to the outer bridge swings out, or it would run beside the other one
         let bow = bow + i as f64 * 0.25;
+        // The village roads of two teams head for the inner bridge too. A road that left the base beside
+        // one would follow it most of the way, so it branches off where the other turns to the gate
+        let [before_arm, after_arm] = if i == 0 {
+            [starts[1], starts[0]]
+        } else {
+            [base; 2]
+        };
+        let (from, to) = (before_arm, d.rotate(1, after_arm));
+        let bow = if from == base { bow } else { bow.max(1.0) };
         let bow_out = |a: Point, b: Point| [(a[0] + b[0]) * 0.5 * bow, (a[1] + b[1]) * 0.5 * bow];
         if water == Water::Moat {
             // No bridge to line up with
             let middle = on_arm(c, 0.0);
             d.add_road(
-                &[
-                    base,
-                    bow_out(base, middle),
-                    middle,
-                    bow_out(next, middle),
-                    next,
-                ],
+                &[from, bow_out(from, middle), middle, bow_out(to, middle), to],
                 3.0,
                 RoadKind::DirtTrack,
             );
@@ -168,12 +176,12 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         }
         let (before, middle, after) = (on_arm(c, -15.0), on_arm(c, 0.0), on_arm(c, 15.0));
         d.add_road(
-            &[base, bow_out(base, before), before, middle],
+            &[from, bow_out(from, before), before, middle],
             3.0,
             RoadKind::DirtTrack,
         );
         d.add_road(
-            &[middle, after, bow_out(next, after), next],
+            &[middle, after, bow_out(to, after), to],
             3.0,
             RoadKind::DirtTrack,
         );

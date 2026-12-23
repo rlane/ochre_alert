@@ -1,8 +1,10 @@
 # Themed maps: implementation plan
 
+> **Since this plan:** the layouts here are now the *standard* ones (seed 0). Other seeds generate their own, and layouts are sent over the network. See [SEEDED_MAPS.md](SEEDED_MAPS.md).
+
 Adds three maps to Ochre Alert: **Alpine Village**, **Urban Desert** and **Farmland**. The order is engine work first, then the three maps in the existing temperate look, then the snow biome, then the desert biome.
 
-This document is meant to be enough for someone new to the project to do the work. Line numbers are from commit `cc8014b`; search for the function name if they have moved.
+This document is meant to be enough for someone new to the project to do the work. Line numbers are from commit `cc8014b`; search for the function name if they have moved. `sim.rs`, `combat.rs` and `map_features.rs` have since become folders of the same names.
 
 ## Progress
 
@@ -10,7 +12,7 @@ This document is meant to be enough for someone new to the project to do the wor
 | :--- | :--- |
 | 0 Lock down current maps | Done |
 | 1 Map identity | Done |
-| 2 Load authored maps | Done. `cargo test -p rts-sim authored_map`, then `node tools/check-map-parity.mjs` for WASM |
+| 2 Load authored maps | Done. `cargo test -p rts-sim map_layout`, then `node tools/check-map-parity.mjs` for WASM |
 | 3 Crops | Done. Screenshots: `node tools/playtest/map-shots.mjs target/shots farmland/2` |
 | 4 Larger civilian buildings | Done. `cargo test -p rts-sim big_civ`, and `map-shots.mjs target/shots urban_desert/2 --units` |
 | 5 Brick streets | Done. `map-shots.mjs target/shots alpine_village/2 --views=mid,close`. Also draws the round village square, its fountain and cobbled bridge decks |
@@ -424,7 +426,7 @@ Buildings block shots but not sight. That is today's rule for every building, an
 
 ## Phase 11: All team counts and sizes
 
-Every map has a layout for 2, 3 and 4 teams in all four lobby sizes, 36 files in all, named `<map>_<teams>t_<size>.json`. The five layouts from Phases 6 to 8 did not change. `authored_map.rs` embeds the files; other team counts and sizes fall back to `Classic`.
+Every map has a layout for 2, 3 and 4 teams in all four lobby sizes, 36 files in all, named `<map>_<teams>t_<size>.json`. The five layouts from Phases 6 to 8 did not change. `map_layout.rs` (then `authored_map.rs`) embeds the files; other team counts and sizes fall back to `Classic`.
 
 Distances grow with the map, but roads, bridges, rivers, forest lanes and city blocks keep their width. What changes between versions:
 
@@ -480,7 +482,7 @@ Commit each phase separately. Phases 3, 4 and 5 are independent of one another o
 
 The layouts were tested in JavaScript copies of the engine's rules: legal building spots, tank access to every base, tile symmetry (except the 3-team map), travel times and room for Factories. The baked files were re-read and checked after export.
 
-The `authored_map` tests repeat this in the Rust engine for all 36 layouts, and also drive a column of 20 Tanks between bases and start a 32-player match. Travel times in this document ignore turning, traffic and combat. Nobody has played these maps, so balance is unknown.
+The `map_layout` tests repeat this in the Rust engine for all 36 layouts, and also drive a column of 20 Tanks between bases and start a 32-player match. Travel times in this document ignore turning, traffic and combat. Nobody has played these maps, so balance is unknown.
 
 To change a layout, edit `reference/layouts2.js` or `layouts3.js`, run the checks described in the [reference README](reference/README.md), export again, and copy the new file to `crates/rts-sim/maps/`.
 

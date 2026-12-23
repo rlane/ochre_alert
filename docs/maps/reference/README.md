@@ -13,6 +13,6 @@ Node scripts that designed the maps in [`../IMPLEMENTATION_PLAN.md`](../IMPLEMEN
 
 Run them from this folder. They need Node only, no packages.
 
-Script coordinates are `(u, v)`: `u` is screen right, `v` is screen up, and `(0, 0)` is the map centre. They match `uv_to_world` in `crates/rts-sim/src/map_features.rs`. That mapping is a reflection, so an angle in `(u, v)` is not the same angle in world `(x, z)`. The baked files already hold world angles.
+Script coordinates are `(u, v)`: `u` is screen right, `v` is screen up, and `(0, 0)` is the map centre. They match `uv_to_world` in `crates/rts-sim/src/map_features/mod.rs`. That mapping is a reflection, so an angle in `(u, v)` is not the same angle in world `(x, z)`. The baked files already hold world angles.
 
-After changing a shipped layout, run the `authored_map` tests in `rts-sim`. They print the new tile hashes for `crates/rts-sim/maps/cell-hashes.json`. Then rebuild the WASM and run `node tools/check-map-parity.mjs`.
+After changing a shipped layout, run the `map_layout` tests in `rts-sim`. They print the new tile hashes for `crates/rts-sim/maps/cell-hashes.json`. Then rebuild the WASM and run `node tools/check-map-parity.mjs`.

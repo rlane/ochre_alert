@@ -237,4 +237,19 @@ describe('village', () => {
     expect(heightAt(dirt, end - 0.2)).toBe(-Infinity);
     expect(heightAt(dirt, end + 0.1)).toBeCloseTo(heightAt(cobbles, end - 0.15), 1);
   });
+
+  it('has tracks that reach the end of a street, without a gap', () => {
+    const { builders } = build({
+      ...emptyMapFeatures(),
+      roads: [
+        { kind: 'BrickStreet', width: 4, points: [[14, 32], [22, 32]], crosswalks: [] },
+        { kind: 'DirtTrack', width: 3, points: [[18, 32], [40, 32]], crosswalks: [] },
+      ],
+    });
+    const [dirt, bricks] = [builders.dirt, builders.bricks].map(drawnHeight);
+    for (let x = 14.03; x < 39; x += 0.11) {
+      expect(Math.max(dirt(x, 32.1), bricks(x, 32.1)), `at ${x}`).toBeGreaterThan(GROUND);
+    }
+    expect(dirt(20, 32.1)).toBe(-Infinity);
+  });
 });
