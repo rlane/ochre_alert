@@ -61,7 +61,10 @@ async fn recv_lobby_json(ws: &mut WsStream) -> ServerLobbyMsg {
     timeout(Duration::from_secs(5), async {
         loop {
             if let ServerMessage::LobbyJson { json } = recv_raw_msg(ws).await {
-                return ServerLobbyMsg::from_json(&json).expect("parse ServerLobbyMsg");
+                match ServerLobbyMsg::from_json(&json).expect("parse ServerLobbyMsg") {
+                    ServerLobbyMsg::ServerInfo { .. } => continue,
+                    other => return other,
+                }
             }
         }
     })
@@ -616,6 +619,30 @@ async fn host_selects_a_specific_ai_profile_for_a_slot() {
         vec![(1, 1, "sonnet_high".to_string())]
     );
     assert!(report.metrics.ticks_executed >= 5);
+}
+
+#[tokio::test]
+async fn server_says_which_commit_it_was_built_from_before_anything_else() {
+    for allow_any in [false, true] {
+        let server = GameServer::spawn(ServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            allow_any_version: allow_any,
+            ..ServerConfig::default()
+        })
+        .await
+        .expect("spawn server");
+        let (mut ws, _) = connect_async(&server.ws_url()).await.expect("connect");
+        let ServerMessage::LobbyJson { json } = recv_raw_msg(&mut ws).await else {
+            panic!("the first message is not about the lobby");
+        };
+        let ServerLobbyMsg::ServerInfo { git_commit, allow_any_version } =
+            ServerLobbyMsg::from_json(&json).expect("parse ServerLobbyMsg")
+        else {
+            panic!("the first message is not server_info: {json}");
+        };
+        assert_eq!(git_commit, rts_server::GIT_COMMIT);
+        assert_eq!(allow_any_version, allow_any);
+    }
 }
 
 #[tokio::test]
@@ -1192,7 +1219,9 @@ async fn recv_match_session_start_and_baseline(
                             reconnect_token,
                         });
                     }
-                    ServerLobbyMsg::LobbyList { .. } | ServerLobbyMsg::LobbyDetail { .. } => {}
+                    ServerLobbyMsg::ServerInfo { .. }
+                    | ServerLobbyMsg::LobbyList { .. }
+                    | ServerLobbyMsg::LobbyDetail { .. } => {}
                     other => panic!("unexpected LobbyJson before baseline: {other:?}"),
                 }
             }
@@ -2243,7 +2272,10 @@ async fn tls_wss_end_to_end_lobby_list_create_match_and_rejects_plain_ws() {
         loop {
             if let Some(Ok(Message::Binary(data))) = wss.next().await {
                 if let Ok(ServerMessage::LobbyJson { json }) = ServerMessage::decode(&data) {
-                    return ServerLobbyMsg::from_json(&json).expect("parse LobbyList");
+                    match ServerLobbyMsg::from_json(&json).expect("parse LobbyList") {
+                        ServerLobbyMsg::ServerInfo { .. } => continue,
+                        other => return other,
+                    }
                 }
             }
         }

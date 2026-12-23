@@ -30,6 +30,8 @@ cd web && npm install && npm run build
 cargo build --release -p rts-server
 ```
 
+The web client only connects to a server that was built from the same git commit, so deploy both together. Build from a git checkout, or set `OA_GIT_COMMIT` for both builds. `rts-server --allow-any-version` turns the check off, for example while developing.
+
 ## Test
 
 ```bash

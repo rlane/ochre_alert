@@ -6,9 +6,9 @@ import { REPO_ROOT, findFreePort } from './browser.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** The most recently built rts-server, so a stale build of the other profile is never used. */
+/** The most recently built rts-server, so a stale build of another profile is never used. */
 function findServerBinary() {
-  const built = ['debug', 'release']
+  const built = ['debug', 'release', 'arena']
     .map((profile) => path.join(REPO_ROOT, 'target', profile, 'rts-server'))
     .filter((p) => fs.existsSync(p))
     .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
@@ -30,7 +30,8 @@ function canConnect(port) {
 export async function startRtsServer() {
   const port = await findFreePort();
   const logs = [];
-  const args = ['serve', '--bind', '127.0.0.1', '--port', String(port), '--no-tls'];
+  // The web build and this binary may come from different commits.
+  const args = ['serve', '--bind', '127.0.0.1', '--port', String(port), '--no-tls', '--allow-any-version'];
   const proc = spawn(findServerBinary(), args, {
     cwd: REPO_ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],

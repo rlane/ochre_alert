@@ -31,3 +31,7 @@ pub use replay::{
 };
 pub use server::GameServer;
 pub use tls::load_tls_acceptor;
+
+/// Commit this build was made from, ending in `-dirty` if there were uncommitted changes, or
+/// `unknown`. Clients refuse servers of another commit.
+pub const GIT_COMMIT: &str = env!("OA_GIT_COMMIT");

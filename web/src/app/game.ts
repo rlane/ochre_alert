@@ -51,7 +51,7 @@ export class Game {
     this.session = new MatchSession(this);
     this.frames = new FrameLoop(this);
     this.pause = new PauseControl(sim, this.sfx, () => this.frames.drawSoon());
-    this.netClient = new NetClient(serverEventHandlers(this));
+    this.netClient = new NetClient(serverEventHandlers(this), () => sim.getGitCommit());
     this.input = new InputController(
       dom.canvas,
       dom.selectionBox,

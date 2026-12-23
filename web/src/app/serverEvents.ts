@@ -13,6 +13,10 @@ function lobbyEvents(game: Game): NetClientCallbacks {
   return {
     onPhaseChange: (phase, detail) => game.hud.setConnectionBanner(phase, detail),
     onServerStatus: (status) => game.lobby.setServerStatus(status),
+    onIncompatibleServer: (message, wasInMatch) => {
+      if (wasInMatch && !game.lobby.visible) game.lobby.open('join');
+      game.lobby.showLobbyError(message);
+    },
     onLobbyList: (list) => game.lobby.updateLobbyList(list),
     onLobbyDetail: (detail) => game.lobby.updateLobbyDetail(detail),
     onLobbyLeft: (left) => game.lobby.handleLobbyLeft(left),

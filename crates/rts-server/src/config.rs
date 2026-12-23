@@ -34,6 +34,8 @@ pub struct ServerConfig {
     /// Grace window to keep an active in-progress match alive with 0 connected humans
     /// before destroying it and reclaiming its `--max-matches` slot (default: `300s`).
     pub empty_match_grace: Duration,
+    /// Let clients play that were built from another commit.
+    pub allow_any_version: bool,
     /// Unit cap of matches created by players (`0` = scale with team size).
     pub unit_cap_per_player: u16,
     /// Maximum concurrent spectator connections per match.
@@ -57,6 +59,7 @@ impl Default for ServerConfig {
             tick_interval: Duration::from_millis(50),
             max_matches: DEFAULT_MAX_MATCHES,
             empty_match_grace: Duration::from_secs(DEFAULT_EMPTY_MATCH_GRACE_SECS),
+            allow_any_version: false,
             unit_cap_per_player: rts_sim::DEFAULT_UNIT_CAP,
             max_spectators: 16,
             record_replay: true,

@@ -242,10 +242,20 @@ export interface MatchSessionMessage {
 
 export type ServerLobbyJsonMessage =
   | LobbyListMessage
+  | ServerInfoMessage
   | LobbyDetailMessage
   | LobbyLeftMessage
   | LobbyErrorMessage
   | MatchSessionMessage;
+
+/** The first message on every connection. */
+export interface ServerInfoMessage {
+  type: 'server_info';
+  /** Commit the server was built from, ending in `-dirty` if there were uncommitted changes. */
+  git_commit: string;
+  /** Clients of other commits may play. */
+  allow_any_version: boolean;
+}
 
 export type ClientLobbyJsonMessage =
   | { type: 'list_lobbies' }

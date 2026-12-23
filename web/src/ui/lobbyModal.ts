@@ -1447,7 +1447,9 @@ export class LobbyModal {
         ? 'Connected'
         : this.serverStatus === 'connecting'
           ? 'Connecting…'
-          : 'Offline · retrying';
+          : this.serverStatus === 'incompatible'
+            ? 'Different version'
+            : 'Offline · retrying';
     const cls =
       this.serverStatus === 'connected'
         ? 'mp-conn-pill mp-conn-online'
@@ -1486,7 +1488,9 @@ export class LobbyModal {
       const copy =
         this.serverStatus === 'connecting'
           ? 'Connecting to game server…'
-          : 'Game server offline — retrying every 1s…';
+          : this.serverStatus === 'incompatible'
+            ? 'This server runs a different version of the game.'
+            : 'Game server offline — retrying every 1s…';
       this.joinLobbyListEl.innerHTML = `<div class="mp-empty-state">${copy}</div>`;
       return;
     }

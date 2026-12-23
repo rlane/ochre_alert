@@ -20,7 +20,7 @@ function resolveGitCommit(): string {
   const fromEnv = process.env.OA_GIT_COMMIT?.trim();
   if (fromEnv) return fromEnv;
   try {
-    return execSync('git rev-parse --short HEAD', {
+    return execSync('git describe --always --dirty --abbrev=12 --exclude=*', {
       cwd: path.resolve(__dirname, '..'),
       stdio: ['ignore', 'pipe', 'ignore'],
     })

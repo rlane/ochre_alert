@@ -26,6 +26,7 @@ const normalize = (value: unknown): unknown =>
 /** A client that records outgoing frames instead of sending them. */
 function recordingClient(callbacks: NetClientCallbacks = {}) {
   const client = new NetClient(callbacks);
+  client['isServerChecked'] = true;
   const sent: string[] = [];
   client['sendRaw'] = (bytes) => void sent.push(toHex(bytes));
   return { client, sent };

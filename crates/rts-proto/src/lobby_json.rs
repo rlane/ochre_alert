@@ -254,6 +254,13 @@ pub enum ClientLobbyMsg {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerLobbyMsg {
+    /// The first message on every connection.
+    ServerInfo {
+        /// Commit the server was built from, ending in `-dirty` if there were uncommitted changes.
+        git_commit: String,
+        /// Lets clients of other commits play.
+        allow_any_version: bool,
+    },
     LobbyList {
         max_matches: u32,
         active_matches: u32,

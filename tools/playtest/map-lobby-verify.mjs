@@ -11,7 +11,7 @@ import { REPO_ROOT, createInstrumentedPage, findFreePort, launchPlaytestBrowser,
 const [outDir] = process.argv.slice(2);
 if (outDir) fs.mkdirSync(outDir, { recursive: true });
 const port = await findFreePort(9310);
-const gameServer = spawn(path.join(REPO_ROOT, 'target/debug/rts-server'), ['serve', '--no-tls', '--port', String(port)], { stdio: ['ignore', 'ignore', 'inherit'] });
+const gameServer = spawn(path.join(REPO_ROOT, 'target/debug/rts-server'), ['serve', '--no-tls', '--allow-any-version', '--port', String(port)], { stdio: ['ignore', 'ignore', 'inherit'] });
 const web = await startVitePreview();
 // One browser each: drawing in software, two players in one browser starve each other
 const browsers = await Promise.all([launchPlaytestBrowser(), launchPlaytestBrowser()]);

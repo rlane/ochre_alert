@@ -51,7 +51,7 @@ if [[ "${MODE}" == "--both" && -n "${CUSTOM_OUT_DIR}" ]]; then
   exit 1
 fi
 
-export OA_GIT_COMMIT="${OA_GIT_COMMIT:-$(git -C "${ROOT_DIR}" rev-parse --short HEAD 2>/dev/null || echo unknown)}"
+export OA_GIT_COMMIT="${OA_GIT_COMMIT:-$(git -C "${ROOT_DIR}" describe --always --dirty --abbrev=12 --exclude='*' 2>/dev/null || echo unknown)}"
 echo "[build-wasm] OA_GIT_COMMIT=${OA_GIT_COMMIT}"
 
 build_threads() {

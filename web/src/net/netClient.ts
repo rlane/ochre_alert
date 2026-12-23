@@ -1,4 +1,5 @@
 import { DEFAULT_GAME_SERVER_HOST, resolveGameServerUrl } from './serverUrl';
+import { hasUncommittedChanges, versionProblem } from './serverVersion';
 import {
   ABI_VERSION,
   BUILDING_FOOTPRINTS,
@@ -70,6 +71,7 @@ import {
   type LobbyListMessage,
   type LobbyPlayerSlot,
   type MatchSessionMessage,
+  type ServerInfoMessage,
   type MatchStartPayload,
   type NetArtilleryFlareEvent,
   type NetBuildingState,
@@ -91,11 +93,13 @@ export type ConnectionPhase =
   | 'IN_MATCH'
   | 'RECONNECTING';
 
-export type LobbyServerStatus = 'connecting' | 'connected' | 'offline';
+export type LobbyServerStatus = 'connecting' | 'connected' | 'offline' | 'incompatible';
 
 export interface NetClientCallbacks {
   onPhaseChange?: (phase: ConnectionPhase, detail?: string) => void;
   onServerStatus?: (status: LobbyServerStatus) => void;
+  /** The server runs another version of the game, so the client has disconnected. */
+  onIncompatibleServer?: (message: string, wasInMatch: boolean) => void;
   onLobbyList?: (list: LobbyListMessage) => void;
   onLobbyDetail?: (detail: LobbyDetailMessage) => void;
   onLobbyLeft?: (left: LobbyLeftMessage) => void;
@@ -277,6 +281,8 @@ export class NetClient implements CommandSink {
   public deltaCount = 0;
 
   private ws: WebSocket | null = null;
+  /** The server on the open connection runs the same version as this client. */
+  private isServerChecked = false;
   private readonly callbacks: NetClientCallbacks;
   private reconnectAttempts = 0;
   private reconnectTimer: number | null = null;
@@ -320,7 +326,11 @@ export class NetClient implements CommandSink {
   private readonly bwTxBuckets = new Uint32Array(NetClient.BW_BUCKET_COUNT);
   private bwLastSlot = 0;
 
-  constructor(callbacks: NetClientCallbacks = {}) {
+  /** `getClientBuild` returns the commit that this client was built from. */
+  constructor(
+    callbacks: NetClientCallbacks = {},
+    private readonly getClientBuild: () => string | null = () => null
+  ) {
     this.callbacks = callbacks;
     this.views = createLocalSnapshotViews(true);
     this.views.headerU32[HeaderWord.AbiVersion] = ABI_VERSION;
@@ -343,7 +353,7 @@ export class NetClient implements CommandSink {
       this.ws &&
       (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
     ) {
-      if (this.ws.readyState === WebSocket.OPEN) {
+      if (this.isServerChecked && this.ws.readyState === WebSocket.OPEN) {
         this.setServerStatus('connected');
         this.sendLobbyJson({ type: 'list_lobbies' });
       }
@@ -369,32 +379,7 @@ export class NetClient implements CommandSink {
       ws.onopen = () => {
         if (this.ws !== ws) return;
         this.reconnectAttempts = 0;
-        this.setServerStatus('connected');
-        this.startPingLoop();
-        if (this.pendingRejoin) {
-          const req = this.pendingRejoin;
-          this.pendingRejoin = null;
-          this.sendLobbyJson({
-            type: 'rejoin_match',
-            match_id: req.matchId,
-            reconnect_token: req.reconnectToken,
-            ...(req.commanderName ? { commander_name: req.commanderName } : {}),
-          });
-          return;
-        }
-        if (this.phase === 'RECONNECTING' && this.activeMatchId > 0 && this.reconnectToken !== 0n) {
-          this.sendLobbyJson({
-            type: 'rejoin_match',
-            match_id: this.activeMatchId,
-            reconnect_token: this.reconnectToken.toString(),
-            ...(this.playerName ? { commander_name: this.playerName } : {}),
-          });
-          return;
-        }
-        if (this.phase !== 'IN_MATCH') {
-          this.setPhase('LOBBY', 'Connected');
-        }
-        this.sendLobbyJson({ type: 'list_lobbies' });
+        this.isServerChecked = false;
       };
 
       ws.onmessage = (ev: MessageEvent) => {
@@ -478,7 +463,7 @@ export class NetClient implements CommandSink {
       this.reconnectToken = 0n;
     }
 
-    if (this.serverUrl === url && this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (this.serverUrl === url && this.isServerChecked && this.isSocketOpen()) {
       this.pendingRejoin = null;
       this.sendLobbyJson({
         type: 'rejoin_match',
@@ -495,6 +480,52 @@ export class NetClient implements CommandSink {
       return;
     }
     this.openLobbySocket(url, false);
+  }
+
+  /** Goes on with a new connection if the server runs the same version as this client. */
+  private greetServer(info: ServerInfoMessage | null): void {
+    const clientBuild = this.getClientBuild();
+    const problem = versionProblem(info, clientBuild);
+    if (problem) {
+      const wasInMatch = this.phase === 'IN_MATCH' || this.phase === 'RECONNECTING';
+      // Trying again is useless until one of the two is updated.
+      this.disconnect(true);
+      this.setServerStatus('incompatible');
+      this.callbacks.onIncompatibleServer?.(problem, wasInMatch);
+      return;
+    }
+    if (hasUncommittedChanges(info?.git_commit) || hasUncommittedChanges(clientBuild)) {
+      console.warn(
+        `The server or this client has uncommitted changes, so they may differ (server ${info?.git_commit}, client ${clientBuild}).`
+      );
+    }
+    this.isServerChecked = true;
+    this.setServerStatus('connected');
+    this.startPingLoop();
+    if (this.pendingRejoin) {
+      const req = this.pendingRejoin;
+      this.pendingRejoin = null;
+      this.sendLobbyJson({
+        type: 'rejoin_match',
+        match_id: req.matchId,
+        reconnect_token: req.reconnectToken,
+        ...(req.commanderName ? { commander_name: req.commanderName } : {}),
+      });
+      return;
+    }
+    if (this.phase === 'RECONNECTING' && this.activeMatchId > 0 && this.reconnectToken !== 0n) {
+      this.sendLobbyJson({
+        type: 'rejoin_match',
+        match_id: this.activeMatchId,
+        reconnect_token: this.reconnectToken.toString(),
+        ...(this.playerName ? { commander_name: this.playerName } : {}),
+      });
+      return;
+    }
+    if (this.phase !== 'IN_MATCH') {
+      this.setPhase('LOBBY', 'Connected');
+    }
+    this.sendLobbyJson({ type: 'list_lobbies' });
   }
 
   private scheduleLobbyRetry(): void {
@@ -581,7 +612,9 @@ export class NetClient implements CommandSink {
   private closeSocketOnly(): void {
     this.stopPingLoop();
     this.resetBandwidthWindow();
+    this.isServerChecked = false;
     if (this.ws) {
+      this.ws.onopen = null;
       this.ws.onclose = null;
       this.ws.onerror = null;
       this.ws.onmessage = null;
@@ -992,6 +1025,10 @@ export class NetClient implements CommandSink {
       case ServerOpcode.LobbyJson: {
         const msg = decodeServerLobbyJson(r);
         if (!msg) break;
+        if (!this.isServerChecked) {
+          this.greetServer(msg.type === 'server_info' ? msg : null);
+          break;
+        }
         if (msg.type === 'lobby_list') {
           this.callbacks.onLobbyList?.(msg);
         } else if (msg.type === 'lobby_detail') {

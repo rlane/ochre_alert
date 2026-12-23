@@ -24,6 +24,7 @@ use clap::{Args, Parser, Subcommand};
 use rts_ai::{BotDifficulty, SkirmishBot};
 use rts_proto::{BugReportBundle, PROTOCOL_VERSION};
 use rts_server::{
+    GIT_COMMIT,
     verify_bug_report_bundle, GameServer, ReplayReader, ServerConfig, TlsConfig,
     DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES,
 };
@@ -98,6 +99,10 @@ struct ServeArgs {
     /// Explicit opt-out from default TLS (`wss://`) to serve plain `ws://` for local dev or tests
     #[arg(long, conflicts_with_all = ["tls_cert", "tls_key"])]
     no_tls: bool,
+
+    /// Let clients play that were built from another commit. They may show a wrong match
+    #[arg(long)]
+    allow_any_version: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -244,6 +249,7 @@ async fn run_serve(args: ServeArgs) {
         tls,
         max_matches: args.max_matches,
         empty_match_grace: Duration::from_secs(args.empty_match_grace_secs),
+        allow_any_version: args.allow_any_version,
         record_replay: false,
         ..ServerConfig::default()
     };
@@ -257,8 +263,9 @@ async fn run_serve(args: ServeArgs) {
     };
 
     println!(
-        "Ochre Alert authoritative server listening on {} | proto=v{} | tls={} | tick={}Hz | max_matches={} | empty_grace={}s | parallel={}",
+        "Ochre Alert authoritative server listening on {} | commit={} | proto=v{} | tls={} | tick={}Hz | max_matches={} | empty_grace={}s | parallel={}",
         handle.ws_url(),
+        GIT_COMMIT,
         PROTOCOL_VERSION,
         handle.is_tls(),
         SIM_TICK_HZ,
@@ -266,6 +273,20 @@ async fn run_serve(args: ServeArgs) {
         args.empty_match_grace_secs,
         rts_sim::PARALLEL_ENABLED,
     );
+
+    if args.allow_any_version {
+        eprintln!("Warning: clients of any version can play (--allow-any-version).");
+    } else if GIT_COMMIT == "unknown" {
+        eprintln!(
+            "Warning: this build does not know its git commit, so clients will refuse to connect. \
+             Set OA_GIT_COMMIT while building, or start with --allow-any-version."
+        );
+    } else if GIT_COMMIT.ends_with("-dirty") {
+        eprintln!(
+            "Warning: this build has uncommitted changes. Clients only compare the commit, \
+             so they may differ from this server."
+        );
+    }
 
     let _ = tokio::signal::ctrl_c().await;
     println!("Shutting down Ochre Alert server...");

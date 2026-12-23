@@ -143,6 +143,11 @@ impl ServerCore {
             } => {
                 let conn = Connection::new(out_tx, close_tx);
                 self.connections.insert(conn_id, conn);
+                let info = ServerLobbyMsg::ServerInfo {
+                    git_commit: crate::GIT_COMMIT.to_string(),
+                    allow_any_version: self.config.allow_any_version,
+                };
+                self.send_lobby(conn_id, &info);
                 self.send_lobby(conn_id, &self.lobby_list());
             }
             InboundEvent::Disconnected { conn_id } => self.handle_disconnect(conn_id),
