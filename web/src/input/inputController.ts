@@ -12,6 +12,7 @@ import {
   UnitFlags,
   UnitKind,
   UnitWord,
+  isCivilian,
 } from '../bridge/abi';
 import type { SimBridge } from '../bridge/simBridge';
 import type { StrategicIsoCamera } from '../renderer/camera';
@@ -828,8 +829,7 @@ export class InputController {
         }
         return false;
       }
-      const isCivilian =
-        bHit.kind === BuildingKind.CivilianSmall || bHit.kind === BuildingKind.CivilianLarge;
+      const hitCivilian = isCivilian(bHit.kind);
       if (bHit.team === localTeam) {
         if (
           hasDamagedTank &&
@@ -851,11 +851,11 @@ export class InputController {
         }
         if (hasEngineer) {
           const canRepairCivilian =
-            isCivilian &&
+            hitCivilian &&
             (bHit.flags & BuildingFlags.Ruined) === 0 &&
             bHit.hpRatio < 2 / 3 - 1e-4;
           const canRepairStructure =
-            !isCivilian &&
+            !hitCivilian &&
             (bHit.hpRatio < 0.99 || (bHit.flags & BuildingFlags.UnderConstruction) !== 0);
           if (canRepairCivilian || canRepairStructure) {
             this.sim.commands.repairOrAssist(bHit.entityId, bHit.x, bHit.z, shiftQueue);
@@ -864,7 +864,7 @@ export class InputController {
           }
         }
       }
-      if (hasInfantry && isCivilian && (bHit.flags & BuildingFlags.Ruined) === 0) {
+      if (hasInfantry && hitCivilian && (bHit.flags & BuildingFlags.Ruined) === 0) {
         this.sim.commands.garrison(bHit.entityId, bHit.x, bHit.z, shiftQueue);
         return true;
       }
@@ -960,10 +960,13 @@ export class InputController {
       const meta = u32[base + UnitWord.MetaPacked];
       const kind = (meta & 0xff) as UnitKind;
       if (!accept(base, kind, (meta >>> 8) & 0xff, (meta >>> 16) & 0xff)) continue;
+      const x = f32[base + UnitWord.PosX] + f32[base + UnitWord.VelX] * extrapDt;
+      const z = f32[base + UnitWord.PosZ] + f32[base + UnitWord.VelZ] * extrapDt;
+      const y = this.sim.tallBuildings.drawnY(kind, x, f32[base + UnitWord.PosY], z);
       this.isoCamera.worldToScreen(
-        f32[base + UnitWord.PosX] + f32[base + UnitWord.VelX] * extrapDt,
-        f32[base + UnitWord.PosY] + unitVisualCenterOffsetY(kind),
-        f32[base + UnitWord.PosZ] + f32[base + UnitWord.VelZ] * extrapDt,
+        x,
+        y + unitVisualCenterOffsetY(kind),
+        z,
         rect,
         this.screenPt
       );
@@ -989,6 +992,10 @@ export class InputController {
         return { hx: 2.45, hz: 2.45, h: 2.3 };
       case BuildingKind.CivilianLarge:
         return { hx: 2.35, hz: 1.95, h: 3.65 };
+      case BuildingKind.CivilianBlock:
+        return { hx: 2.85, hz: 2.85, h: 4.9 };
+      case BuildingKind.CivilianTower:
+        return { hx: 3.6, hz: 3.6, h: 8.0 };
       case BuildingKind.OilDerrick:
         return { hx: 2.15, hz: 2.15, h: 4.85 };
       case BuildingKind.CivilianSmall:
@@ -1263,10 +1270,13 @@ export class InputController {
       if (owner !== localPlayer) continue;
 
       const kind = (u32[base + UnitWord.MetaPacked] & 0xff) as UnitKind;
+      const x = f32[base + UnitWord.PosX] + f32[base + UnitWord.VelX] * extrapDt;
+      const z = f32[base + UnitWord.PosZ] + f32[base + UnitWord.VelZ] * extrapDt;
+      const y = this.sim.tallBuildings.drawnY(kind, x, f32[base + UnitWord.PosY], z);
       this.isoCamera.worldToScreen(
-        f32[base + UnitWord.PosX] + f32[base + UnitWord.VelX] * extrapDt,
-        f32[base + UnitWord.PosY] + unitVisualCenterOffsetY(kind),
-        f32[base + UnitWord.PosZ] + f32[base + UnitWord.VelZ] * extrapDt,
+        x,
+        y + unitVisualCenterOffsetY(kind),
+        z,
         rect,
         this.screenPt
       );
@@ -1308,7 +1318,7 @@ export class InputController {
         bHit &&
         (bHit.owner === localPlayer ||
           bHit.kind === BuildingKind.OilDerrick ||
-          ((bHit.kind === BuildingKind.CivilianSmall || bHit.kind === BuildingKind.CivilianLarge) &&
+          (isCivilian(bHit.kind) &&
             (bHit.team === localTeam || bHit.team === 255)))
       ) {
         const isOwnedProd =
@@ -1387,10 +1397,12 @@ export class InputController {
         }
         const m = u32[base + UnitWord.MetaPacked];
         if ((m & 0xff) !== targetKind || ((m >>> 16) & 0xff) !== localPlayer) continue;
+        const x = f32[base + UnitWord.PosX];
+        const z = f32[base + UnitWord.PosZ];
         this.isoCamera.worldToScreen(
-          f32[base + UnitWord.PosX],
-          f32[base + UnitWord.PosY],
-          f32[base + UnitWord.PosZ],
+          x,
+          this.sim.tallBuildings.drawnY(targetKind, x, f32[base + UnitWord.PosY], z),
+          z,
           rect,
           this.screenPt
         );

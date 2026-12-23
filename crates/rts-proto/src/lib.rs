@@ -1493,6 +1493,20 @@ mod tests {
 
     #[test]
     fn civilian_garrison_sticky_last_seen_fow_rescout_and_red_building_team_ids() {
+        check_civilian_garrison_sticky_last_seen_fow_rescout_and_red_building_team_ids(
+            BuildingKind::CivilianSmall,
+            BuildingKind::CivilianLarge,
+        );
+        check_civilian_garrison_sticky_last_seen_fow_rescout_and_red_building_team_ids(
+            BuildingKind::CivilianBlock,
+            BuildingKind::CivilianTower,
+        );
+    }
+
+    fn check_civilian_garrison_sticky_last_seen_fow_rescout_and_red_building_team_ids(
+        visible_kind: BuildingKind,
+        unexplored_kind: BuildingKind,
+    ) {
         use rts_sim::sim::LastSeenCivState;
         use rts_sim::types::{BLDG_FLAG_RUINED, NEUTRAL_ID};
         use std::collections::BTreeMap;
@@ -1507,7 +1521,7 @@ mod tests {
 
         let civ_visible = QuantizedBuilding {
             entity_id: 900,
-            kind: BuildingKind::CivilianSmall as u8,
+            kind: visible_kind as u8,
             team: 1,
             owner: 1,
             pos_x: quantize_coord(16.0),
@@ -1522,7 +1536,7 @@ mod tests {
         };
         let civ_unexplored = QuantizedBuilding {
             entity_id: 901,
-            kind: BuildingKind::CivilianLarge as u8,
+            kind: unexplored_kind as u8,
             team: 1,
             owner: 1,
             pos_x: quantize_coord(52.0),

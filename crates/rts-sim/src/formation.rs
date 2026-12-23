@@ -323,7 +323,7 @@ fn snap_ground_slot_clear(
         let b_r = r + margin;
         let b_r_sq = b_r * b_r;
         let mut b_hit = false;
-        spatial.for_each_building(cx, cz, b_r + 3.8, |bi| {
+        spatial.for_each_building(cx, cz, b_r + crate::types::MAX_BUILDING_HALF_EXTENT, |bi| {
             if b_hit || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
                 return;
             }

@@ -58,6 +58,8 @@ export const enum BuildingKind {
   CivilianSmall = 3,
   CivilianLarge = 4,
   OilDerrick = 5,
+  CivilianBlock = 6,
+  CivilianTower = 7,
 }
 
 export const enum BuildingFlags {

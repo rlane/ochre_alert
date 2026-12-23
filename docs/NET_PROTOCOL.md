@@ -339,7 +339,7 @@ Supported `"type"` values:
 | Field | Type | Size | Notes |
 | :--- | :---: | :---: | :--- |
 | `entity_id` | `u32` | 4 B | Stable entity ID |
-| `kind` | `u8` | 1 B | `0=Barracks, 1=Factory, 2=Helipad, 3=CivilianSmall, 4=CivilianLarge, 5=OilDerrick` |
+| `kind` | `u8` | 1 B | `0=Barracks, 1=Factory, 2=Helipad, 3=CivilianSmall, 4=CivilianLarge, 5=OilDerrick, 6=CivilianBlock, 7=CivilianTower` |
 | `team` | `u8` | 1 B | Team ID (`255` for neutral/unoccupied civilian or uncaptured OilDerrick) |
 | `owner` | `u8` | 1 B | Owner player ID (`255` for neutral) |
 | `pos_x`, `pos_z` | `u16 × 2` | 4 B | Center world X/Z |

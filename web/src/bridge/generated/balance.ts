@@ -71,6 +71,8 @@ export const BUILDING_COSTS: Record<BuildingKind, number> = {
   [BuildingKind.CivilianSmall]: 0,
   [BuildingKind.CivilianLarge]: 0,
   [BuildingKind.OilDerrick]: 0,
+  [BuildingKind.CivilianBlock]: 0,
+  [BuildingKind.CivilianTower]: 0,
 };
 
 export const BUILDING_MAX_HP: Record<BuildingKind, number> = {
@@ -80,6 +82,8 @@ export const BUILDING_MAX_HP: Record<BuildingKind, number> = {
   [BuildingKind.CivilianSmall]: 900,
   [BuildingKind.CivilianLarge]: 1800,
   [BuildingKind.OilDerrick]: 10000,
+  [BuildingKind.CivilianBlock]: 2800,
+  [BuildingKind.CivilianTower]: 4500,
 };
 
 /** Size in tiles along X and Z. */
@@ -90,6 +94,8 @@ export const BUILDING_FOOTPRINTS: Record<BuildingKind, readonly [number, number]
   [BuildingKind.CivilianSmall]: [3, 3],
   [BuildingKind.CivilianLarge]: [5, 4],
   [BuildingKind.OilDerrick]: [4, 4],
+  [BuildingKind.CivilianBlock]: [6, 6],
+  [BuildingKind.CivilianTower]: [8, 8],
 };
 
 export const BUILDING_GARRISON_CAPACITY: Record<BuildingKind, number> = {
@@ -99,6 +105,8 @@ export const BUILDING_GARRISON_CAPACITY: Record<BuildingKind, number> = {
   [BuildingKind.CivilianSmall]: 6,
   [BuildingKind.CivilianLarge]: 12,
   [BuildingKind.OilDerrick]: 0,
+  [BuildingKind.CivilianBlock]: 16,
+  [BuildingKind.CivilianTower]: 20,
 };
 
 export const BUILDING_PRODUCES: Record<BuildingKind, readonly UnitKind[]> = {
@@ -108,4 +116,6 @@ export const BUILDING_PRODUCES: Record<BuildingKind, readonly UnitKind[]> = {
   [BuildingKind.CivilianSmall]: [],
   [BuildingKind.CivilianLarge]: [],
   [BuildingKind.OilDerrick]: [],
+  [BuildingKind.CivilianBlock]: [],
+  [BuildingKind.CivilianTower]: [],
 };

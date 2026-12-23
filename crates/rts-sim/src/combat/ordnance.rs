@@ -10,9 +10,9 @@ use crate::terrain::TerrainGrid;
 use crate::types::{
     BuildingKind, ImpactEvent, MechanicsCounters, ProjectileKind, SmokeCloud, UnitKind,
     WorldFxQueue, ARTILLERY_SUPPRESSION_AMOUNT, ARTILLERY_SUPPRESSION_RADIUS, BLDG_FLAG_ALIVE,
-    MAX_SMOKE_CLOUDS, SCRAP_FLAG_ACTIVE, SIM_TICK_DT, SMOKE_CLOUD_DURATION_SEC, SMOKE_CLOUD_RADIUS,
-    SUPPRESSION_BULLET_AMOUNT, SUPPRESSION_RADIUS, SUPPRESSION_ROCKET_AMOUNT,
-    SUPPRESSION_TANK_SHELL_AMOUNT, UNIT_FLAG_ALIVE,
+    MAX_BUILDING_HALF_EXTENT, MAX_SMOKE_CLOUDS, SCRAP_FLAG_ACTIVE, SIM_TICK_DT,
+    SMOKE_CLOUD_DURATION_SEC, SMOKE_CLOUD_RADIUS, SUPPRESSION_BULLET_AMOUNT, SUPPRESSION_RADIUS,
+    SUPPRESSION_ROCKET_AMOUNT, SUPPRESSION_TANK_SHELL_AMOUNT, UNIT_FLAG_ALIVE,
 };
 
 /// What a shot hit directly.
@@ -360,14 +360,17 @@ impl Battlefield<'_> {
                 });
         }
         if is_below(3.0) {
-            // The larger radius is for the 5x5 footprints.
-            self.spatial
-                .for_each_building(mid_x, mid_z, query_r + 4.0, |bi| {
+            self.spatial.for_each_building(
+                mid_x,
+                mid_z,
+                query_r + MAX_BUILDING_HALF_EXTENT,
+                |bi| {
                     if (buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
                         let t = seg_building_hit_2d(buildings, bi, 0.12, [ox, oz], [dx, dz]);
                         nearest.offer(t, Struck::Building(bi));
                     }
-                });
+                },
+            );
         }
         nearest.0
     }
@@ -442,7 +445,7 @@ impl Battlefield<'_> {
     fn splash_buildings(&mut self, round: &Round, at: [f32; 3], struck: Option<Struck>) {
         let spatial = self.spatial;
         let splash = round.splash_radius;
-        spatial.for_each_building(at[0], at[2], splash + 3.0, |bi| {
+        spatial.for_each_building(at[0], at[2], splash + MAX_BUILDING_HALF_EXTENT, |bi| {
             let buildings = &*self.buildings;
             let kind = BuildingKind::from_u8(buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
             if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 || kind.is_indestructible() {

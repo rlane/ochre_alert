@@ -10,6 +10,7 @@ import {
   UnitFlags,
   UnitKind,
   UnitWord,
+  isCivilian,
 } from '../bridge/abi';
 import { BUILDING_NAMES, UNIT_NAMES } from '../bridge/names';
 import type { SimBridge } from '../bridge/simBridge';
@@ -653,10 +654,7 @@ export class HudOverlay {
           `<span class="unit-pill" style="border-color:#e5a93c;">Constructing ${Math.round(first.buildProgress * 100)}%</span>`
         );
       }
-      if (
-        selectedBldgs.length === 1 &&
-        (first.kind === BuildingKind.CivilianSmall || first.kind === BuildingKind.CivilianLarge)
-      ) {
+      if (selectedBldgs.length === 1 && isCivilian(first.kind)) {
         const cap = BUILDING_GARRISON_CAPACITY[first.kind];
         pills.push(
           `<span class="unit-pill" style="border-color:#52c4ff;">Garrison: ${first.garrison} / ${cap}</span>`

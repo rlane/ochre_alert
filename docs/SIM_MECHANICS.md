@@ -66,6 +66,8 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). They come from `crate
 | **Helipad** | 2000 | 35.0s | 2500 | 4×4 | 20.0 | Helicopter (reloads rockets) |
 | **CivilianSmall** | — | — | 900 | 3×3 | 14.0 | 6 Infantry; ejects them at `<= 25%` HP |
 | **CivilianLarge** | — | — | 1800 | 5×4 | 14.0 | 12 Infantry; ejects them at `<= 25%` HP |
+| **CivilianBlock** | — | — | 2800 | 6×6 | 14.0 | 16 Infantry; ejects them at `<= 25%` HP |
+| **CivilianTower** | — | — | 4500 | 8×8 | 14.0 | 20 Infantry; ejects them at `<= 25%` HP |
 | **OilDerrick** | — | — | Indestructible | 4×4 | 10.0 | — |
 
 - **Placement rules (enforced by the sim):**

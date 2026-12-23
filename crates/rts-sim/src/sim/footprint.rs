@@ -3,7 +3,7 @@
 use crate::soa::BuildingStore;
 use crate::spatial::SpatialHash;
 use crate::terrain::{TerrainGrid, FOOTPRINT_OFFSETS_8};
-use crate::types::{UnitKind, BLDG_FLAG_ALIVE};
+use crate::types::{UnitKind, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT};
 
 // ---------------------------------------------------------------------------
 // Footprint Building AABB Clearance Helpers
@@ -45,7 +45,7 @@ fn is_clear_of_building_aabbs(
 ) -> bool {
     let r_sq = radius * radius;
     let mut clear = true;
-    spatial.for_each_building(x, z, radius + 3.8, |bi| {
+    spatial.for_each_building(x, z, radius + MAX_BUILDING_HALF_EXTENT, |bi| {
         if !clear || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
             return;
         }
@@ -70,7 +70,7 @@ pub(super) fn has_footprint_building_aabb_violation(
     radius: f32,
 ) -> bool {
     let mut violated = false;
-    spatial.for_each_building(x, z, radius + 3.8, |bi| {
+    spatial.for_each_building(x, z, radius + MAX_BUILDING_HALF_EXTENT, |bi| {
         if violated || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
             return;
         }
@@ -106,7 +106,7 @@ pub(super) fn building_aabb_clearance_vector(
     let mut push_x = 0.0_f32;
     let mut push_z = 0.0_f32;
     let mut viols = 0u32;
-    spatial.for_each_building(x, z, radius + 3.8, |bi| {
+    spatial.for_each_building(x, z, radius + MAX_BUILDING_HALF_EXTENT, |bi| {
         if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
             return;
         }

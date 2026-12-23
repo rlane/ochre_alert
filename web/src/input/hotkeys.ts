@@ -7,6 +7,7 @@ import {
   UNIT_COSTS,
   UnitFlags,
   UnitKind,
+  isCivilian,
 } from '../bridge/abi';
 import { UNIT_NAMES } from '../bridge/names';
 import { getMultiBuildingProductionOptions } from '../bridge/production';
@@ -132,8 +133,7 @@ function findDock({ sim }: ActionContext): BuildingInfo | undefined {
 function findGarrison({ sim }: ActionContext): BuildingInfo | null {
   if (sim.selection.buildingIds.length !== 1) return null;
   const b = sim.findBuildingById(sim.selection.buildingId);
-  const isCivilian = b?.kind === BuildingKind.CivilianSmall || b?.kind === BuildingKind.CivilianLarge;
-  return isCivilian ? b : null;
+  return b && isCivilian(b.kind) ? b : null;
 }
 
 // --- The table ---

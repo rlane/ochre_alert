@@ -6,6 +6,7 @@ import {
   UnitFlags,
   UnitKind,
   UnitWord,
+  isCivilian,
 } from './abi';
 import { buildingCanProduceUnit, type ProductionQueueItem } from './production';
 import type { SimBridge } from './simBridge';
@@ -101,9 +102,7 @@ export class Commands {
     const { selection } = this.sim;
     const unitIds = selection.unitIdsOfKind(UnitKind.Infantry);
     const building = this.sim.findBuildingById(selection.buildingId);
-    const isCivilian =
-      building?.kind === BuildingKind.CivilianSmall || building?.kind === BuildingKind.CivilianLarge;
-    if (unitIds.length === 0 && !isCivilian) return;
+    if (unitIds.length === 0 && !(building && isCivilian(building.kind))) return;
 
     const { all } = selection.countMode(UnitKind.Infantry, UnitFlags.HoldFire);
     this.showMode(UnitKind.Infantry, UnitFlags.HoldFire, !all);

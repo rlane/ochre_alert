@@ -149,6 +149,10 @@ function buildingCollisionHeight(kind: BuildingKind): number {
     case BuildingKind.Barracks:
     case BuildingKind.CivilianLarge:
       return 5.0;
+    case BuildingKind.CivilianBlock:
+      return 6.0;
+    case BuildingKind.CivilianTower:
+      return 9.0;
     case BuildingKind.Helipad:
     case BuildingKind.CivilianSmall:
     default:

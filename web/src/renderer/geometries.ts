@@ -99,6 +99,8 @@ export interface LowPolyGeometrySet {
   helipad: THREE.BufferGeometry;
   civilianSmall: THREE.BufferGeometry;
   civilianLarge: THREE.BufferGeometry;
+  civilianBlock: THREE.BufferGeometry;
+  civilianTower: THREE.BufferGeometry;
   oilDerrick: THREE.BufferGeometry;
   oilPumpjackBeam: THREE.BufferGeometry;
   rubblePile: THREE.BufferGeometry;
@@ -346,6 +348,56 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     { geo: new THREE.BoxGeometry(0.24, 0.8, 0.9), color: 0x2a333f, tx: 2.08, ty: 0.48 },
   ]);
 
+  // 14-block. Apartment Block (6x6): shopfront base with awnings, two window storeys, balconies,
+  //           parapet roof with stair house, water tank and vents
+  const civilianBlock = mergeColoredParts([
+    { geo: new THREE.BoxGeometry(5.8, 0.2, 5.8), color: 0x7b756b, ty: 0.1 },
+    { geo: new THREE.BoxGeometry(5.3, 1.2, 5.3), color: 0x9c8f7e, ty: 0.8 }, // Shopfront storey
+    { geo: new THREE.BoxGeometry(5.38, 0.62, 4.5), color: 0x2f3b49, ty: 0.72 }, // Shop windows
+    { geo: new THREE.BoxGeometry(4.5, 0.62, 5.38), color: 0x2f3b49, ty: 0.72 },
+    { geo: new THREE.BoxGeometry(5.72, 0.14, 4.7), color: 0xa8573f, ty: 1.24 }, // Awnings
+    { geo: new THREE.BoxGeometry(4.7, 0.14, 5.72), color: 0xa8573f, ty: 1.24 },
+    { geo: new THREE.BoxGeometry(5.1, 2.8, 5.1), color: 0xd8c7a6, ty: 2.7 }, // Upper storeys
+    { geo: new THREE.BoxGeometry(5.18, 0.52, 4.3), color: 0x334152, ty: 2.15 },
+    { geo: new THREE.BoxGeometry(4.3, 0.52, 5.18), color: 0x334152, ty: 2.15 },
+    { geo: new THREE.BoxGeometry(5.18, 0.52, 4.3), color: 0x334152, ty: 3.25 },
+    { geo: new THREE.BoxGeometry(4.3, 0.52, 5.18), color: 0x334152, ty: 3.25 },
+    { geo: new THREE.BoxGeometry(5.22, 0.6, 0.3), color: 0xc9b690, ty: 2.7, tz: 1.05 }, // Facade piers
+    { geo: new THREE.BoxGeometry(5.22, 2.6, 0.3), color: 0xcdbb96, ty: 2.7, tz: -0.72 },
+    { geo: new THREE.BoxGeometry(5.22, 2.6, 0.3), color: 0xcdbb96, ty: 2.7, tz: 0.72 },
+    { geo: new THREE.BoxGeometry(0.3, 2.6, 5.22), color: 0xcdbb96, ty: 2.7, tx: -0.72 },
+    { geo: new THREE.BoxGeometry(0.3, 2.6, 5.22), color: 0xcdbb96, ty: 2.7, tx: 0.72 },
+    { geo: new THREE.BoxGeometry(5.36, 0.34, 5.36), color: 0x8a7f70, ty: 4.2 }, // Parapet
+    { geo: new THREE.BoxGeometry(4.8, 0.1, 4.8), color: 0x5a636e, ty: 4.36 }, // Roof deck
+    { geo: new THREE.BoxGeometry(1.5, 0.6, 1.3), color: 0xb9ab93, tx: -1.3, ty: 4.66, tz: 1.1 }, // Stair house
+    { geo: new THREE.CylinderGeometry(0.52, 0.52, 0.5, 10), color: 0x8f6a4b, tx: 1.35, ty: 4.62, tz: -1.2 }, // Water tank
+    { geo: new THREE.BoxGeometry(0.8, 0.3, 0.8), color: 0x7a8694, tx: 1.25, ty: 4.52, tz: 1.1 }, // Vents
+    { geo: new THREE.BoxGeometry(0.6, 0.26, 0.6), color: 0x67727f, tx: -1.3, ty: 4.5, tz: -1.3 },
+  ]);
+
+  // 14-tower. Office Tower (8x8): wide podium, stepped glass shaft and roof plant. Kept under 8 units
+  //           tall so that it hides as little as possible behind it.
+  const civilianTower = mergeColoredParts([
+    { geo: new THREE.BoxGeometry(7.7, 0.2, 7.7), color: 0x7b756b, ty: 0.1 },
+    { geo: new THREE.BoxGeometry(7.1, 1.7, 7.1), color: 0xb7ae9e, ty: 1.05 }, // Podium
+    { geo: new THREE.BoxGeometry(7.18, 0.8, 6.1), color: 0x2f4255, ty: 0.95 },
+    { geo: new THREE.BoxGeometry(6.1, 0.8, 7.18), color: 0x2f4255, ty: 0.95 },
+    { geo: new THREE.BoxGeometry(7.3, 0.22, 7.3), color: 0x8c96a1, ty: 1.96 }, // Podium terrace
+    { geo: new THREE.BoxGeometry(5.6, 4.7, 5.6), color: 0xaab6bf, ty: 4.4 }, // Shaft
+    ...[2.75, 3.65, 4.55, 5.45, 6.3].flatMap((ty) => [
+      { geo: new THREE.BoxGeometry(5.68, 0.52, 4.9), color: 0x3a6079, ty },
+      { geo: new THREE.BoxGeometry(4.9, 0.52, 5.68), color: 0x3a6079, ty },
+    ]),
+    { geo: new THREE.BoxGeometry(5.76, 4.6, 0.34), color: 0xc3ccd2, ty: 4.4 }, // Centre fins
+    { geo: new THREE.BoxGeometry(0.34, 4.6, 5.76), color: 0xc3ccd2, ty: 4.4 },
+    { geo: new THREE.BoxGeometry(5.84, 0.36, 5.84), color: 0x8792a0, ty: 6.86 }, // Crown
+    { geo: new THREE.BoxGeometry(5.3, 0.1, 5.3), color: 0x515c68, ty: 7.05 },
+    { geo: new THREE.BoxGeometry(2.6, 0.7, 2.2), color: 0x9aa6b3, tx: -0.8, ty: 7.4, tz: 0.7 }, // Plant room
+    { geo: new THREE.BoxGeometry(1.1, 0.4, 1.1), color: 0x67727f, tx: 1.6, ty: 7.26, tz: -1.4 },
+    { geo: new THREE.BoxGeometry(1.1, 0.4, 1.1), color: 0x7a8694, tx: 1.6, ty: 7.26, tz: 0.9 },
+    { geo: new THREE.BoxGeometry(1.6, 0.05, 1.6), color: 0xd8b34a, tx: -1.4, ty: 7.12, tz: -1.5 }, // Pad marking
+  ]);
+
   // 14a. Red Alert 2-Inspired Oil Derrick (4x4 footprint, deep grounded plinth for hilltops,
   //      bright sunlit steel lattice derrick tower, pressurized crude storage tank with bold team trim,
   //      team-colored wellpad curbs & tower collar, and Samson A-frame pumpjack pivoting at (+0.68, +2.02, +0.22))
@@ -540,6 +592,8 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     helipad,
     civilianSmall,
     civilianLarge,
+    civilianBlock,
+    civilianTower,
     oilDerrick,
     oilPumpjackBeam,
     rubblePile,

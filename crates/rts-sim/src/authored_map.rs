@@ -9,9 +9,9 @@ use std::f32::consts::TAU;
 use serde::Deserialize;
 
 use crate::map_features::{
-    BankStyle, BiomeKind, BridgeSpan, BridgeStyle, CropField, CropKind, ForestSpecies, MapFeatures,
-    RiverPoint, RiverSpline, RoadKind, RoadPolyline, UrbanPlaza, BRIDGE_DECK_HEIGHT, SCREEN_0_DEG,
-    SCREEN_90_DEG,
+    BankStyle, BiomeKind, BridgeSpan, BridgeStyle, CliffRidge, CropField, CropKind, ForestSpecies,
+    MapFeatures, RiverPoint, RiverSpline, RoadKind, RoadPolyline, UrbanPlaza, BRIDGE_DECK_HEIGHT,
+    SCREEN_0_DEG, SCREEN_90_DEG,
 };
 use crate::terrain::{
     level_flat_building_pad, paint_roads_and_bridges, rolling_hills, sculpt_ground,
@@ -21,6 +21,9 @@ use crate::types::{BuildingKind, MapBiome, MapId, TerrainCell};
 
 /// The village square spans this share of the radius its ring road encloses.
 const VILLAGE_SQUARE_FILL: f32 = 0.7;
+
+/// Half width (tiles) of an open square between city streets.
+const CITY_SQUARE_HALF: f32 = 11.0;
 
 /// Authored maps ignore the match seed, so their ground always uses this hill phase.
 const HILL_PHASE: f32 = 0.7;
@@ -42,6 +45,11 @@ struct MapFile {
     fields: Vec<FieldEntry>,
     #[serde(default)]
     village: Option<VillageEntry>,
+    #[serde(default)]
+    cliffs: Vec<CliffEntry>,
+    /// Centres of open city squares.
+    #[serde(default)]
+    squares: Vec<[f32; 2]>,
 }
 
 /// Crop tiles in the same form as `forest_runs`.
@@ -79,11 +87,23 @@ struct VillageEntry {
     square_radius: f32,
 }
 
+#[derive(Deserialize)]
+struct CliffEntry {
+    c: [f32; 2],
+    rx: f32,
+    rz: f32,
+    angle_rad: f32,
+    top_height: f32,
+    ramp_angle_rad: f32,
+}
+
 struct MapSpec {
     name: &'static str,
     json: &'static str,
     biome: MapBiome,
     forest_species: ForestSpecies,
+    /// Ground height of a level map, or `None` for rolling hills.
+    level_ground: Option<f32>,
 }
 
 fn map_spec(map: MapId, teams: u8) -> Option<MapSpec> {
@@ -91,6 +111,7 @@ fn map_spec(map: MapId, teams: u8) -> Option<MapSpec> {
         (MapId::AlpineVillage, 2) => include_str!("../maps/alpine_2t.json"),
         (MapId::AlpineVillage, 3) => include_str!("../maps/alpine_3t.json"),
         (MapId::AlpineVillage, 4) => include_str!("../maps/alpine_4t.json"),
+        (MapId::UrbanDesert, 2) => include_str!("../maps/urban_desert.json"),
         (MapId::Farmland, 2) => include_str!("../maps/farmland.json"),
         _ => return None,
     };
@@ -104,6 +125,7 @@ fn map_spec(map: MapId, teams: u8) -> Option<MapSpec> {
         json,
         biome: MapBiome::TemperateTown,
         forest_species,
+        level_ground: (map == MapId::UrbanDesert).then_some(1.0),
     })
 }
 
@@ -125,7 +147,8 @@ pub(crate) fn build(
     grid.bridges = features.bridges.clone();
 
     sculpt_ground(&mut grid, &features, &spawn_regions, |x, z| {
-        symmetric_hills(size as f32 * 0.5, teams, x, z)
+        spec.level_ground
+            .unwrap_or_else(|| symmetric_hills(size as f32 * 0.5, teams, x, z))
     });
     paint_runs(&mut grid, &file.forest_runs, TerrainCell::Forest);
     paint_runs(&mut grid, &file.crop_runs.grain, TerrainCell::Crops);
@@ -207,6 +230,26 @@ fn map_features(file: &MapFile, spec: &MapSpec) -> MapFeatures {
             half_z: v.square_radius * VILLAGE_SQUARE_FILL,
             angle_rad: 0.0,
         })
+        .chain(file.squares.iter().map(|&[x, z]| UrbanPlaza {
+            x,
+            z,
+            half_x: CITY_SQUARE_HALF,
+            half_z: CITY_SQUARE_HALF,
+            angle_rad: 0.0,
+        }))
+        .collect();
+    let cliffs = file
+        .cliffs
+        .iter()
+        .map(|c| CliffRidge {
+            x: c.c[0],
+            z: c.c[1],
+            rx: c.rx,
+            rz: c.rz,
+            angle_rad: c.angle_rad,
+            top_height: c.top_height,
+            ramp_angle_rad: Some(c.ramp_angle_rad),
+        })
         .collect();
 
     let fields = file
@@ -229,6 +272,7 @@ fn map_features(file: &MapFile, spec: &MapSpec) -> MapFeatures {
         roads,
         bridges,
         plazas,
+        cliffs,
         forest_species: Some(spec.forest_species),
         fields,
         ..Default::default()
@@ -293,6 +337,7 @@ mod tests {
         (MapId::AlpineVillage, 2),
         (MapId::AlpineVillage, 3),
         (MapId::AlpineVillage, 4),
+        (MapId::UrbanDesert, 2),
         (MapId::Farmland, 2),
     ];
 
@@ -456,9 +501,13 @@ mod tests {
                 );
                 routes.push((*to.iter().min().unwrap(), to.iter().sum()));
 
-                let reach = |x: f32, z: f32| {
-                    (-5..=5).any(|dz: i32| {
-                        (-5..=5).any(|dx: i32| {
+                // A Tank can stand within 3 tiles of the building's walls
+                let reach = |b: &CivilianPlacement| {
+                    let (x, z) = (b.x, b.z);
+                    let (fx, fz) = b.kind.footprint();
+                    let r = (i32::from(fx.max(fz)) + 1) / 2 + 3;
+                    (-r..=r).any(|dz: i32| {
+                        (-r..=r).any(|dx: i32| {
                             let (ix, iz) = (x as i32 + dx, z as i32 + dz);
                             world.terrain.in_bounds(ix, iz)
                                 && dist[(iz as u32 * side + ix as u32) as usize] != u32::MAX
@@ -467,7 +516,7 @@ mod tests {
                 };
                 for b in &meta.civilian_buildings {
                     assert!(
-                        reach(b.x, b.z),
+                        reach(b),
                         "{name}: no tank route to {:?} {},{}",
                         b.kind,
                         b.x,

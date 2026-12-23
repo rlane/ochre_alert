@@ -199,3 +199,174 @@ fn garrison_ungarrison_and_collapse_preserve_exact_entity_id() {
     assert_eq!(w.units.flags[ia2] & UNIT_FLAG_GARRISONED, 0);
     assert_eq!(w.select_entity_ids(0, &[inf_a, inf_b]), 2);
 }
+
+/// Flat empty ground with one civilian building at (120, 120), and no other units or buildings.
+fn big_building_arena(kind: BuildingKind) -> (World, u32) {
+    let mut w = new_open_arena(610);
+    let id = w.spawn_match_building(kind, NEUTRAL_ID, NEUTRAL_ID, 120.0, 120.0, 1.0);
+    w.refresh_spatial_and_fow();
+    (w, id)
+}
+
+#[test]
+fn building_footprints_fit_the_spatial_query_margin() {
+    for kind in (0..=u8::MAX).filter_map(BuildingKind::from_u8) {
+        let (fx, fz) = kind.footprint();
+        assert!(
+            fx.max(fz) as f32 * 0.5 <= crate::types::MAX_BUILDING_HALF_EXTENT,
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn tanks_drive_around_big_civilian_buildings_without_overlap() {
+    for kind in [BuildingKind::CivilianBlock, BuildingKind::CivilianTower] {
+        let half = kind.footprint().0 as f32 * 0.5;
+        // From every side and corner, order a Tank straight through to the opposite point
+        for k in 0..8 {
+            let ang = k as f32 * std::f32::consts::FRAC_PI_4;
+            let (dx, dz) = (ang.cos() * 14.0, ang.sin() * 14.0);
+            let (mut w, _) = big_building_arena(kind);
+            let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 120.0 + dx, 120.0 + dz, 0.0);
+            w.apply_player_command(PlayerCommand::Move {
+                player_id: 0,
+                unit_ids: vec![tank],
+                x: 120.0 - dx,
+                z: 120.0 - dz,
+                shift_queue: false,
+            });
+            let r = UnitKind::Tank.radius();
+            for _ in 0..300 {
+                w.step();
+                let i = w.units.index_of(tank).unwrap();
+                let ox = ((w.units.pos_x[i] - 120.0).abs() - half).max(0.0);
+                let oz = ((w.units.pos_z[i] - 120.0).abs() - half).max(0.0);
+                let gap = (ox * ox + oz * oz).sqrt();
+                assert!(
+                    gap > r - 0.1,
+                    "{kind:?} side {k}: Tank centre only {gap:.2} from the wall"
+                );
+            }
+            let i = w.units.index_of(tank).unwrap();
+            let left = (w.units.pos_x[i] - (120.0 - dx)).hypot(w.units.pos_z[i] - (120.0 - dz));
+            assert!(
+                left < 2.0,
+                "{kind:?} side {k}: Tank stopped {left:.1} tiles short"
+            );
+        }
+    }
+}
+
+#[test]
+fn shells_hit_the_corners_of_big_civilian_buildings() {
+    for kind in [BuildingKind::CivilianBlock, BuildingKind::CivilianTower] {
+        let half = kind.footprint().0 as f32 * 0.5;
+        for (sx, sz) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+            let (mut w, id) = big_building_arena(kind);
+            let y = w.terrain.sample_height(120.0, 120.0) + 1.0;
+            // Fly along x, just inside the corner's z edge
+            w.projectiles.spawn_ordnance(ProjectileSpawn {
+                x: 120.0 + sx * (half + 6.0),
+                y,
+                z: 120.0 + sz * (half - 0.2),
+                vx: -sx * 40.0,
+                vy: 0.0,
+                vz: 0.0,
+                kind: ProjectileKind::TankShell,
+                team: 0,
+                owner: 0,
+                source_id: 9999,
+                damage: 98.0,
+                splash_radius: 2.7,
+                siege_mult: 1.0,
+                hits_air: false,
+                max_age_sec: 1.0,
+            });
+            let mut hit_x = None;
+            for _ in 0..20 {
+                w.step();
+                if let Some(ev) = w.fx.impacts.first() {
+                    hit_x = Some(ev.pos[0]);
+                    break;
+                }
+            }
+            let hit_x = hit_x.expect("the shell should explode");
+            assert!(
+                (hit_x - (120.0 + sx * half)).abs() < 0.6,
+                "{kind:?}: exploded at x={hit_x}"
+            );
+            let bi = w.buildings.index_of(id).unwrap();
+            assert!(
+                w.buildings.hp[bi] < kind.max_hp(),
+                "{kind:?} took no damage"
+            );
+        }
+    }
+}
+
+#[test]
+fn big_civilian_buildings_garrison_from_every_side_eject_and_collapse() {
+    for kind in [BuildingKind::CivilianBlock, BuildingKind::CivilianTower] {
+        let cap = kind.garrison_capacity() as usize;
+        let half = kind.footprint().0 as f32 * 0.5;
+        let (mut w, id) = big_building_arena(kind);
+        let ids: Vec<u32> = (0..cap + 2)
+            .map(|k| {
+                let ang = k as f32 * std::f32::consts::TAU / (cap + 2) as f32;
+                let (x, z) = (120.0 + ang.cos() * 13.0, 120.0 + ang.sin() * 13.0);
+                w.spawn_match_unit(UnitKind::Infantry, 0, 0, x, z, 0.0)
+            })
+            .collect();
+        let garrison = |w: &mut World| {
+            w.apply_player_command(PlayerCommand::Garrison {
+                player_id: 0,
+                unit_ids: ids.clone(),
+                building_id: id,
+                shift_queue: false,
+            });
+            for _ in 0..160 {
+                w.step();
+            }
+            let bi = w.buildings.index_of(id).unwrap();
+            assert_eq!(w.buildings.garrison_units[bi].len(), cap, "{kind:?}");
+        };
+        garrison(&mut w);
+
+        // Ordered out: everyone stands outside the walls
+        w.apply_player_command(PlayerCommand::Ungarrison {
+            player_id: 0,
+            building_id: id,
+        });
+        for &uid in &ids {
+            let i = w.units.index_of(uid).unwrap();
+            assert_eq!(w.units.flags[i] & UNIT_FLAG_GARRISONED, 0);
+            let out = (w.units.pos_x[i] - 120.0)
+                .abs()
+                .max((w.units.pos_z[i] - 120.0).abs());
+            assert!(out > half, "{kind:?}: left inside the walls");
+        }
+
+        // Back in; they fire at an enemy outside
+        garrison(&mut w);
+        let foe = w.spawn_match_unit(UnitKind::Engineer, 1, 1, 120.0 + half + 7.0, 120.0, 0.0);
+        for _ in 0..80 {
+            w.step();
+        }
+        assert!(
+            w.units.index_of(foe).is_none(),
+            "{kind:?}: garrison should shoot the Engineer"
+        );
+
+        // Collapse: survivors are thrown out at low health
+        let bi = w.buildings.index_of(id).unwrap();
+        w.buildings.hp[bi] = 0.0;
+        w.step();
+        assert_eq!(w.counters.civilian_collapses, 1);
+        assert_eq!(w.counters.ejected_infantry as usize, cap);
+        assert_eq!(
+            w.terrain.building_occ.iter().filter(|&&b| b == id).count(),
+            0
+        );
+    }
+}

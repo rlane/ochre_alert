@@ -72,7 +72,9 @@ export class GhostRenderer {
       if (!frame.isOnScreen(x, z)) continue;
       const opacity = computeGhostOpacity(Math.max(0, now - ghost.lastSeenSimTimeSec));
       const y =
-        kind === UnitKind.Helicopter ? ghost.y : Math.max(ghost.y, sim.sampleHeight(x, z));
+        kind === UnitKind.Helicopter
+          ? ghost.y + sim.tallBuildings.lift(x, ghost.y, z)
+          : Math.max(ghost.y, sim.sampleHeight(x, z));
       if (frame.showWorld) this.drawModel(ghost, y, opacity);
       if (frame.showIcons) {
         const look = unitIcon(kind, ghost.flags, ghost.aux);

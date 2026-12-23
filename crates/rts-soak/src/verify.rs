@@ -118,8 +118,7 @@ pub fn audit_client_view(
         //      their center tile is Unexplored.
         //    - Enemy production buildings must never leak producing/reloading/repairing flags.
         for (&id, b) in &view.buildings {
-            let is_civ = b.kind == BuildingKind::CivilianSmall as u8
-                || b.kind == BuildingKind::CivilianLarge as u8;
+            let is_civ = BuildingKind::from_u8(b.kind).is_some_and(BuildingKind::is_civilian);
             if b.team != viewer_team {
                 let fp_fow = sight.state_of_building(b);
                 if fp_fow == FowState::Unexplored as u8 {

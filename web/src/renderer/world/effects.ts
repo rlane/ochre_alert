@@ -111,6 +111,7 @@ export class BattleEffects {
     team: number
   ): void {
     const isHeliGun = kind === ProjectileKind.HeliGunTracer;
+    if (isHeliGun) y += this.sim.tallBuildings.lift(x, y, z);
     this.vfx.tracers.spawn(x, y, z, toX, toY, toZ, isHeliGun, team);
     this.vfx.flashes.spawn(x, y, z, 0.38, MUZZLE_COLOR);
     this.sfx.playWorld('rifle', x, z, 0.85);
@@ -163,7 +164,7 @@ export class BattleEffects {
     const { sim, vfx, sfx, surface } = this;
     const size = Math.max(3.6, radius || 4.8);
     vfx.spawnExplosion(x, y, z, size, 0xff4d4d, surface.placeCrater(x, z, size));
-    const rubbleSize = Math.max(0.85, Math.min(1.55, (sizeX || 3.6) / 3.4));
+    const rubbleSize = Math.max(0.85, Math.min(2.35, (sizeX || 3.6) / 3.4));
     vfx.decals.addRubble(x, sim.sampleHeight(x, z), z, rubbleSize);
     sfx.playWorld('collapse', x, z, 1.25);
   }

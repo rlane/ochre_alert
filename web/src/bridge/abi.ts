@@ -9,6 +9,7 @@
 import {
   ABI_VERSION,
   BUILDING_STRIDE_WORDS,
+  BuildingKind,
   COMMAND_RING_CAPACITY,
   COMMAND_RING_HEADER_WORDS,
   COMMAND_STRIDE_WORDS,
@@ -29,6 +30,7 @@ import {
 } from './generated/abi';
 import {
   ARTILLERY_COST,
+  BUILDING_GARRISON_CAPACITY,
   DEFAULT_MAP_HEIGHT,
   DEFAULT_MAP_WIDTH,
   DEFAULT_UNIT_CAP,
@@ -41,6 +43,11 @@ export * from './generated/balance';
 
 /** Radius (tiles) that Engineers with Area-Scrap on collect from. Clients choose this. */
 export const AREA_SCRAP_RADIUS = 28;
+
+/** Whether units can garrison it. */
+export function isCivilian(kind: BuildingKind): boolean {
+  return BUILDING_GARRISON_CAPACITY[kind] > 0;
+}
 
 const BYTES_PER_WORD = 4;
 

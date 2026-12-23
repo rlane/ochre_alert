@@ -157,7 +157,7 @@ graph LR
 | **Barracks** | Trains `[Z]` Infantry, `[X]` Engineer; primary Engineer auto-respawn anchor |
 | **Factory** | Trains `[Z]` Tank; repairs one docked Tank at a time (`[U]` Eject) |
 | **Helipad** | Trains `[Z]` Helicopter; reloads and repairs one docked Helicopter at a time (`[U]` Eject) |
-| **Civilian House** *(Small)* and **Civilian Block** *(Large)* | Neutral; garrisonable by Infantry for cover and stealth; ejects survivors when close to collapse |
+| **Civilian House** *(Small)*, **Civilian Block** *(Large)*, **Apartment Block** and **Office Tower** | Neutral; garrisonable by Infantry for cover and stealth; ejects survivors when close to collapse. All of them block shots but not sight; Helicopters are drawn rising over the tall ones, but fly at their normal height in the simulation |
 | **Oil Derrick** | Neutral, indestructible; captured by Engineers, faster together. Progress holds briefly before it decays |
 
 *Note: There are intentionally no static turrets, walls, or power plants.*

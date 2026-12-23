@@ -32,6 +32,7 @@ import { Selection } from './selection';
 import { startSimHost, type SimHost } from './simHost';
 import type { SimRequestArgs, SimRequestKind, SimRequestResult, SimUpdate } from './simSession';
 import { SnapshotReader } from './snapshotReader';
+import { TallBuildings } from './tallBuildings';
 import { isSharedBuffer, type SimSetup } from './wasmModule';
 
 declare const __GIT_COMMIT__: string;
@@ -117,6 +118,7 @@ export class SimBridge extends SnapshotReader {
   public readonly orders = new OrderChains(this);
   public readonly formationPreview = new FormationPreview(this);
   public readonly placement = new BuildingPlacement(this);
+  public readonly tallBuildings = new TallBuildings(this);
   public readonly commands = new Commands(this);
 
   public localPlayerId = 0;

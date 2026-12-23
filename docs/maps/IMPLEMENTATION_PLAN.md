@@ -12,7 +12,8 @@ This document is meant to be enough for someone new to the project to do the wor
 | 1 Map identity | Done |
 | 2 Load authored maps | Done. `cargo test -p rts-sim authored_map`, then `node tools/check-map-parity.mjs` for WASM |
 | 3 Crops | Done. Screenshots: `node tools/playtest/map-shots.mjs target/shots farmland/2` |
-| 4 to 10 | Not started |
+| 4 Larger civilian buildings | Done. `cargo test -p rts-sim big_civ`, and `map-shots.mjs target/shots urban_desert/2 --units` |
+| 5 to 10 | Not started. Urban Desert already loads in tests and tools, but is not listed |
 
 - [Pictures](#target-pictures)
 - [Decisions already made](#decisions-already-made)
@@ -48,7 +49,7 @@ The angled view matches the in-game camera direction, so an in-game screenshot a
 
 | Decision | Reason |
 | :--- | :--- |
-| **Ship the maps as data, not as a port of the generator.** Finished layouts are in [`reference/baked/`](reference/baked/). | The design scripts place things with seeded random numbers and trigonometry. A last-digit difference between native Rust and WASM could move a house, and the client would then disagree with the server. |
+| **Ship the maps as data, not as a port of the generator.** Finished layouts are in [`crates/rts-sim/maps/`](../../crates/rts-sim/maps/). | The design scripts place things with seeded random numbers and trigonometry. A last-digit difference between native Rust and WASM could move a house, and the client would then disagree with the server. |
 | **Forest and crops are stored as tile runs.** | Exact on every platform, and exactly symmetric. |
 | **Medium size only (256 × 256) at first.** | Every layout was checked at this size. Scaling is not simple: gaps and bridges must keep their width while distances grow. |
 | **The seed does not change these layouts.** | They are hand-tuned for equal travel times. |
@@ -141,7 +142,7 @@ Give it `id()` and `from_id()` for stable strings (`classic`, `alpine_village`, 
 
 ### Data format
 
-Move `docs/maps/reference/baked/*.json` to `crates/rts-sim/maps/` and embed the files with `include_str!`. They total about 140 KB. All positions are world `(x, z)` in tiles.
+The layouts are in `crates/rts-sim/maps/*.json`. Embed them with `include_str!`. They total about 140 KB. All positions are world `(x, z)` in tiles.
 
 | Key | Contents |
 | :--- | :--- |
@@ -321,7 +322,7 @@ Buildings block shots but not sight. That is today's rule for every building, an
 
 ## Phase 7: Urban Desert
 
-**Data:** [`urban_desert.json`](reference/baked/urban_desert.json), for 2 teams.
+**Data:** [`urban_desert.json`](../../crates/rts-sim/maps/urban_desert.json), for 2 teams.
 
 **Needs:** Phases 1, 2 and 4.
 
@@ -342,7 +343,7 @@ Buildings block shots but not sight. That is today's rule for every building, an
 
 ## Phase 8: Farmland
 
-**Data:** [`farmland.json`](reference/baked/farmland.json), for 2 teams.
+**Data:** [`farmland.json`](../../crates/rts-sim/maps/farmland.json), for 2 teams.
 
 **Needs:** Phases 1, 2 and 3.
 

@@ -3,7 +3,9 @@
 use super::damage::is_friendly_building;
 use super::geometry::seg_building_hit_2d;
 use super::targeting::{Candidate, Shooter};
-use crate::types::{UnitKind, BLDG_FLAG_ALIVE, UNIT_FLAG_ALIVE, UNIT_FLAG_GARRISONED};
+use crate::types::{
+    UnitKind, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT, UNIT_FLAG_ALIVE, UNIT_FLAG_GARRISONED,
+};
 
 /// Fast spatial-hash friendly-fire discipline check before firing a weapon:
 /// - Rejects explosive shots if any friendly unit or building sits within `splash_radius + radius + 0.35`.
@@ -154,7 +156,7 @@ impl<'a> Shot<'a> {
         }
         let buildings = self.shooter.buildings;
         let margin = self.splash_radius + 0.35;
-        let query_r = self.splash_radius + 3.5;
+        let query_r = margin + MAX_BUILDING_HALF_EXTENT;
         let mut found = false;
         self.shooter
             .spatial
@@ -225,7 +227,7 @@ impl<'a> Shot<'a> {
         let seg_len = (self.dist - 0.8).max(0.1);
         let start = [px + self.ux * 0.4, pz + self.uz * 0.4];
         let delta = [self.ux * seg_len, self.uz * seg_len];
-        let query_pad = self.lane_pad() + 3.0;
+        let query_pad = self.lane_pad() + MAX_BUILDING_HALF_EXTENT;
         let mut found = false;
         self.shooter.spatial.for_each_building_aabb(
             px.min(self.tx) - query_pad,

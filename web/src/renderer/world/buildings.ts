@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import { BUILDING_GARRISON_CAPACITY, BuildingFlags, BuildingKind } from '../../bridge/abi';
+import {
+  BUILDING_GARRISON_CAPACITY,
+  BuildingFlags,
+  BuildingKind,
+  isCivilian,
+} from '../../bridge/abi';
 import { BuildingRecord, NOBODY } from '../../bridge/records';
 import type { LowPolyGeometrySet } from '../geometries';
 import { IconIndex } from '../iconAtlas';
@@ -16,6 +21,8 @@ import type { IconLook } from './unitLooks';
 interface BuildingLook extends IconLook {
   selectionRing: number;
   barWidth: number;
+  /** Height of the health bar. */
+  barY: number;
   /** Height of the roof, where it burns. */
   roofY: number;
   /** Size of the rubble. */
@@ -28,6 +35,7 @@ interface BuildingLook extends IconLook {
 const SMALL = {
   selectionRing: 2.75,
   barWidth: 3.2,
+  barY: 3.8,
   roofY: 2.15,
   ruinSize: 0.92,
   flagY: 2.55,
@@ -58,6 +66,28 @@ const LOOKS: Record<BuildingKind, BuildingLook> = {
     icon: IconIndex.OilDerrick,
     size: 1.14,
     selectionRing: 2.95,
+  },
+  [BuildingKind.CivilianBlock]: {
+    ...LARGE,
+    icon: IconIndex.Civilian,
+    size: 0.96,
+    selectionRing: 4.2,
+    barY: 5.9,
+    roofY: 4.4,
+    ruinSize: 1.75,
+    flagY: 4.5,
+    garrisonBarWidth: 4.8,
+  },
+  [BuildingKind.CivilianTower]: {
+    ...LARGE,
+    icon: IconIndex.Civilian,
+    size: 1.05,
+    selectionRing: 5.6,
+    barY: 9.2,
+    roofY: 7.5,
+    ruinSize: 2.3,
+    flagY: 7.7,
+    garrisonBarWidth: 5.6,
   },
 };
 
@@ -114,6 +144,18 @@ export class BuildingRenderer {
         geometries.civilianLarge,
         civilian,
         512,
+        options
+      ),
+      [BuildingKind.CivilianBlock]: new InstancedPool(
+        geometries.civilianBlock,
+        civilian,
+        128,
+        options
+      ),
+      [BuildingKind.CivilianTower]: new InstancedPool(
+        geometries.civilianTower,
+        civilian,
+        128,
         options
       ),
       [BuildingKind.OilDerrick]: new InstancedPool(geometries.oilDerrick, team, 64, options),
@@ -195,11 +237,10 @@ export class BuildingRenderer {
     const { id, kind, team, x, y, z } = building;
     const isUnfinished = building.has(BuildingFlags.UnderConstruction);
     const height = isUnfinished ? Math.max(0.22, building.progress) : 1;
-    const isCivilian = kind === BuildingKind.CivilianSmall || kind === BuildingKind.CivilianLarge;
     // Those of the second team look the other way.
     const isFlipped =
       team === 1 && (kind === BuildingKind.Barracks || kind === BuildingKind.Factory);
-    const rotY = isCivilian ? turnOf(id) : isFlipped ? Math.PI : 0;
+    const rotY = isCivilian(kind) ? turnOf(id) : isFlipped ? Math.PI : 0;
     this.setModelColor(building, isUnfinished, isVisible);
     this.models[kind].add(placed(x, y, z, rotY, 1, height, 1), this.color);
 
@@ -211,7 +252,7 @@ export class BuildingRenderer {
       const tilt = team === NOBODY ? 0.1 : Math.sin(seconds * 2.6 + id * 1.17) * 0.28;
       this.pumpjacks.add(placedTilted(x + 0.68, y + 2.02, z + 0.22, 0, 0, tilt), this.color);
     }
-    if (isCivilian && building.garrison > 0) {
+    if (isCivilian(kind) && building.garrison > 0) {
       this.color.setHex(getTeamPrimaryHex(team));
       if (!isVisible) this.color.multiplyScalar(0.55);
       const { flagY } = LOOKS[kind];
@@ -225,6 +266,8 @@ export class BuildingRenderer {
     switch (kind) {
       case BuildingKind.CivilianSmall:
       case BuildingKind.CivilianLarge:
+      case BuildingKind.CivilianBlock:
+      case BuildingKind.CivilianTower:
         color.setHex(hpRatio < 0.3 ? 0x857c75 : hpRatio < 0.5 ? 0xa39a92 : 0xffffff);
         if (!isVisible) color.multiplyScalar(0.72);
         break;
@@ -291,19 +334,19 @@ export class BuildingRenderer {
     const hasHealthBar = isSelected || hpRatio < 0.98;
     if (hasHealthBar) {
       const height = 0.36;
-      bars.addBar(x, y + 3.8, z, hpRatio, width, height, BarStyle.Health);
+      bars.addBar(x, y + look.barY, z, hpRatio, width, height, BarStyle.Health);
       const group = isSelected ? controlGroupOf(building.id) : 0;
       if (group > 0) {
         const size = 0.92;
         const right = -width * 0.5 + size * 0.38;
-        bars.addBadge(x, y + 3.8, z, right, height * 0.5 + size * 0.44, size, group);
+        bars.addBadge(x, y + look.barY, z, right, height * 0.5 + size * 0.44, size, group);
       }
     }
 
     if (building.has(BuildingFlags.UnderConstruction)) {
-      bars.addBar(x, y + 4.35, z, progress, width, THIN_BAR_HEIGHT, BarStyle.Construction);
+      bars.addBar(x, y + look.barY + 0.55, z, progress, width, THIN_BAR_HEIGHT, BarStyle.Construction);
     } else if (isVisible) {
-      let barY = hasHealthBar ? y + 4.38 : y + 3.85;
+      let barY = y + look.barY + (hasHealthBar ? 0.58 : 0.05);
       const addWorkBar = (ratio: number, color: number) => {
         const shown = Math.max(0.02, Math.min(1, ratio));
         bars.addBar(x, barY, z, shown, width, THIN_BAR_HEIGHT, BarStyle.Colored, color);
@@ -352,7 +395,7 @@ export class BuildingRenderer {
   private collapse({ x, y, z, sizeX, wasVisible }: WatchedBuilding): void {
     const { frame, vfx, sfx } = this.context;
     if (!frame.isExplored(x, z) || vfx.decals.hasRubbleNear(x, z, 1.8)) return;
-    vfx.decals.addRubble(x, y, z, Math.max(0.92, Math.min(1.5, sizeX / 3.4)));
+    vfx.decals.addRubble(x, y, z, Math.max(0.92, Math.min(2.35, sizeX / 3.4)));
     // What vanished out of sight fell some time ago.
     if (frame.isMuted || !wasVisible) return;
     const crater = this.surface.placeCrater(x, z, COLLAPSE_RADIUS);

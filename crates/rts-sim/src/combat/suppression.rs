@@ -4,8 +4,9 @@ use super::geometry::{longest_side, point_to_segment_dist_sq_2d};
 use super::Battlefield;
 use crate::soa::UnitStore;
 use crate::types::{
-    UnitKind, BLDG_FLAG_ALIVE, SUPPRESSION_FLAG_THRESHOLD, SUPPRESSION_HOLD_SEC, UNIT_FLAG_ALIVE,
-    UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_SUPPRESSED,
+    UnitKind, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT, SUPPRESSION_FLAG_THRESHOLD,
+    SUPPRESSION_HOLD_SEC, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED,
+    UNIT_FLAG_GARRISONED, UNIT_FLAG_SUPPRESSED,
 };
 
 /// Applies a single proximity-weighted suppression pulse to enemy unit `ui`.
@@ -80,7 +81,9 @@ impl Battlefield<'_> {
         self.spatial
             .for_each_ground_unit_aabb(min_x, max_x, min_z, max_z, suppress_unit);
 
-        let (min_x, max_x, min_z, max_z) = (min_x - 2.5, max_x + 2.5, min_z - 2.5, max_z + 2.5);
+        let reach = MAX_BUILDING_HALF_EXTENT;
+        let (min_x, max_x, min_z, max_z) =
+            (min_x - reach, max_x + reach, min_z - reach, max_z + reach);
         self.spatial
             .for_each_building_aabb(min_x, max_x, min_z, max_z, |bi| {
                 if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0

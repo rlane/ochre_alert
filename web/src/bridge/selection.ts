@@ -10,6 +10,7 @@ import {
   UnitFlags,
   UnitKind,
   UnitWord,
+  isCivilian,
 } from './abi';
 import { isProductionBuilding } from './production';
 import type { SimBridge } from './simBridge';
@@ -212,9 +213,7 @@ export class Selection {
       const kind = (meta & 0xff) as BuildingKind;
       const isOwn = ((meta >>> 16) & 0xff) === this.sim.localPlayerId;
       const isInspectable =
-        kind === BuildingKind.CivilianSmall ||
-        kind === BuildingKind.CivilianLarge ||
-        kind === BuildingKind.OilDerrick;
+        isCivilian(kind) || kind === BuildingKind.OilDerrick;
       if (!isOwn && !isInspectable) continue;
 
       this.selectBuilding(entityId, survivingIds.length > 0);

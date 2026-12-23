@@ -571,7 +571,11 @@ impl NavLayer {
     }
 }
 
-/// The 3 player production buildings, 2 neutral destructible civilian archetypes,
+/// Largest distance (tiles) from a building's centre to one of its walls. Spatial queries find
+/// buildings by centre, so any query for building walls must reach at least this much further.
+pub const MAX_BUILDING_HALF_EXTENT: f32 = 4.0;
+
+/// The 3 player production buildings, 4 neutral destructible civilian archetypes,
 /// and the neutral indestructible capturable Oil Derrick.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -582,6 +586,8 @@ pub enum BuildingKind {
     CivilianSmall = 3,
     CivilianLarge = 4,
     OilDerrick = 5,
+    CivilianBlock = 6,
+    CivilianTower = 7,
 }
 
 impl BuildingKind {
@@ -594,6 +600,8 @@ impl BuildingKind {
             3 => Some(Self::CivilianSmall),
             4 => Some(Self::CivilianLarge),
             5 => Some(Self::OilDerrick),
+            6 => Some(Self::CivilianBlock),
+            7 => Some(Self::CivilianTower),
             _ => None,
         }
     }
@@ -606,6 +614,8 @@ impl BuildingKind {
             Self::Helipad => 2500.0,
             Self::CivilianSmall => 900.0,
             Self::CivilianLarge => 1800.0,
+            Self::CivilianBlock => 2800.0,
+            Self::CivilianTower => 4500.0,
             Self::OilDerrick => 10_000.0,
         }
     }
@@ -616,7 +626,11 @@ impl BuildingKind {
             Self::Barracks => 1200,
             Self::Factory => 2200,
             Self::Helipad => 2000,
-            Self::CivilianSmall | Self::CivilianLarge | Self::OilDerrick => 0,
+            Self::CivilianSmall
+            | Self::CivilianLarge
+            | Self::CivilianBlock
+            | Self::CivilianTower
+            | Self::OilDerrick => 0,
         }
     }
 
@@ -627,7 +641,11 @@ impl BuildingKind {
             Self::Barracks => 25.0,
             Self::Factory => 40.0,
             Self::Helipad => 35.0,
-            Self::CivilianSmall | Self::CivilianLarge | Self::OilDerrick => 1.0,
+            Self::CivilianSmall
+            | Self::CivilianLarge
+            | Self::CivilianBlock
+            | Self::CivilianTower
+            | Self::OilDerrick => 1.0,
         }
     }
 
@@ -639,6 +657,8 @@ impl BuildingKind {
             Self::Helipad => (4, 4),
             Self::CivilianSmall => (3, 3),
             Self::CivilianLarge => (5, 4),
+            Self::CivilianBlock => (6, 6),
+            Self::CivilianTower => (8, 8),
             Self::OilDerrick => (4, 4),
         }
     }
@@ -649,7 +669,10 @@ impl BuildingKind {
             Self::Barracks => 18.0,
             Self::Factory => 18.0,
             Self::Helipad => 20.0,
-            Self::CivilianSmall | Self::CivilianLarge => 14.0,
+            Self::CivilianSmall
+            | Self::CivilianLarge
+            | Self::CivilianBlock
+            | Self::CivilianTower => 14.0,
             Self::OilDerrick => 10.0,
         }
     }
@@ -659,13 +682,18 @@ impl BuildingKind {
         match self {
             Self::CivilianSmall => 6,
             Self::CivilianLarge => 12,
+            Self::CivilianBlock => 16,
+            Self::CivilianTower => 20,
             _ => 0,
         }
     }
 
     #[inline]
     pub const fn is_civilian(self) -> bool {
-        matches!(self, Self::CivilianSmall | Self::CivilianLarge)
+        matches!(
+            self,
+            Self::CivilianSmall | Self::CivilianLarge | Self::CivilianBlock | Self::CivilianTower
+        )
     }
 
     #[inline]

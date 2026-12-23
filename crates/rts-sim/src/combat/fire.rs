@@ -10,10 +10,10 @@ use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::{
     BuildingKind, FireBallisticEvent, MechanicsCounters, ProjectileKind, ShotFxEvent, TerrainCell,
-    UnitKind, WorldFxQueue, BLDG_FLAG_ALIVE, STEALTH_FIRE_REVEAL_SEC, SUPPRESSION_BULLET_AMOUNT,
-    SUPPRESSION_RADIUS, SUPPRESSION_TANK_RELOAD_INCREASE_MAX, TANK_EMPTY_RACK_RELOAD_SPEED,
-    UNIT_FLAG_ALIVE, UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_REVEALED,
-    UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
+    UnitKind, WorldFxQueue, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT, STEALTH_FIRE_REVEAL_SEC,
+    SUPPRESSION_BULLET_AMOUNT, SUPPRESSION_RADIUS, SUPPRESSION_TANK_RELOAD_INCREASE_MAX,
+    TANK_EMPTY_RACK_RELOAD_SPEED, UNIT_FLAG_ALIVE, UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO,
+    UNIT_FLAG_REVEALED, UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
 };
 
 /// Action emitted by parallel target acquisition for deterministic batched application.
@@ -270,7 +270,7 @@ impl Battlefield<'_> {
                 }
             }
 
-            let (min_x, max_x, min_z, max_z) = ray.bounds(3.5);
+            let (min_x, max_x, min_z, max_z) = ray.bounds(MAX_BUILDING_HALF_EXTENT);
             self.spatial
                 .for_each_building_aabb(min_x, max_x, min_z, max_z, |bi| {
                     if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {

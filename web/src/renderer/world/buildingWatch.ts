@@ -1,4 +1,5 @@
 import { BuildingFlags, BuildingKind } from '../../bridge/abi';
+import { BUILDING_FOOTPRINTS } from '../../bridge/generated/balance';
 import { BuildingRecord } from '../../bridge/records';
 import type { SimBridge } from '../../bridge/simBridge';
 
@@ -76,13 +77,12 @@ export class BuildingWatch {
   }
 
   private add({ id, kind, sizeX, x, y, z }: BuildingRecord): WatchedBuilding {
-    const isLarge = kind === BuildingKind.CivilianLarge || kind === BuildingKind.Factory;
     const watched: WatchedBuilding = {
       kind,
       x,
       y,
       z,
-      sizeX: sizeX || (isLarge ? 4 : 3),
+      sizeX: sizeX || BUILDING_FOOTPRINTS[kind][0],
       wasVisible: false,
       isBurning: false,
       lastFrame: 0,

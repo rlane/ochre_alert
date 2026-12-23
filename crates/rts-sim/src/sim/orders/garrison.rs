@@ -145,6 +145,9 @@ impl World {
     pub(in crate::sim) fn empty_garrison(&mut self, player_id: u8, bi: usize) {
         let bx = self.buildings.pos_x[bi];
         let bz = self.buildings.pos_z[bi];
+        // Just outside the walls; the larger buildings are wider than 3 tiles.
+        let footprint = self.buildings.footprint_x[bi].max(self.buildings.footprint_z[bi]);
+        let exit_r = (footprint as f32 * 0.5 + 0.5).max(3.0);
         let mut ejected_ids = Vec::new();
         for (slot, uid) in self.buildings.garrison_units[bi]
             .clone()
@@ -153,8 +156,8 @@ impl World {
         {
             if let Some(ui) = self.owned_unit_index(player_id, uid) {
                 let ang = (slot as f32) * 1.05;
-                let x = (bx + ang.cos() * 3.0).clamp(2.5, self.terrain.width as f32 - 2.5);
-                let z = (bz + ang.sin() * 3.0).clamp(2.5, self.terrain.height as f32 - 2.5);
+                let x = (bx + ang.cos() * exit_r).clamp(2.5, self.terrain.width as f32 - 2.5);
+                let z = (bz + ang.sin() * exit_r).clamp(2.5, self.terrain.height as f32 - 2.5);
                 self.leave_garrison(ui, x, z);
                 ejected_ids.push(uid);
             }

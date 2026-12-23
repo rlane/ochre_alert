@@ -101,6 +101,8 @@ export class UnitRenderer {
       if (unit.kind !== UnitKind.Helicopter) {
         // Not only the terrain's height: on a bridge, the unit is higher.
         unit.y = Math.max(unit.y, sim.sampleHeight(unit.x, unit.z));
+      } else {
+        unit.y += sim.tallBuildings.lift(unit.x, unit.y, unit.z);
       }
       if (this.isHidden(unit)) continue;
       // The range can reach into the view when the unit is outside.

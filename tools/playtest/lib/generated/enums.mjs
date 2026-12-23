@@ -37,6 +37,8 @@ export const BuildingKind = {
   CivilianSmall: 3,
   CivilianLarge: 4,
   OilDerrick: 5,
+  CivilianBlock: 6,
+  CivilianTower: 7,
 };
 
 export const BuildingFlags = {

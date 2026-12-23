@@ -4,7 +4,7 @@ Throwaway Node scripts that designed the maps in [`../IMPLEMENTATION_PLAN.md`](.
 
 | File | What it does |
 | :--- | :--- |
-| `baked/*.json` | Finished layouts not yet in the game. Each moves to `crates/rts-sim/maps/` when its map lands. |
+| `../../../crates/rts-sim/maps/*.json` | The finished layouts, as shipped in the game. |
 | `layouts2.js` | Generates Alpine Village (2, 3 and 4 teams), Urban Desert and Farmland. |
 | `layouts.js` | Geometry helpers (`raster`, `riverSdf`, `cliff`, `toW`), plus six earlier layouts that are not in this plan. |
 | `check.js` | `node check.js alpine2` (or `alpine3`, `alpine4`, `city`, `farm`): symmetry, legality, travel times. |

@@ -30,6 +30,7 @@ function setup() {
     interpolationDeltaSec: 0,
     selection: { buildingIds: [], productionBuildings: () => [] },
     commands: { toggleHoldFire: vi.fn() },
+    tallBuildings: { drawnY: (_kind: UnitKind, _x: number, y: number) => y },
     views: { unitsF32, unitsU32 },
     getUnitCount: () => 2,
   };
