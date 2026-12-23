@@ -58,9 +58,8 @@ pub struct LeagueResult {
 /// Prefers the most recent Hall-of-Fame winner (`hof_r<N>_*` with the highest round `N`) at
 /// `1900.0`, because anchoring on the far weaker `baseline_v0` (`1000.0`) adds tail noise.
 fn elo_anchor(names: &[String]) -> Option<(usize, f64)> {
-    let hof_round = |name: &str| -> Option<u32> {
-        name.strip_prefix("hof_r")?.split('_').next()?.parse().ok()
-    };
+    let hof_round =
+        |name: &str| -> Option<u32> { name.strip_prefix("hof_r")?.split('_').next()?.parse().ok() };
     let position = |wanted: &str| names.iter().position(|n| n == wanted);
     names
         .iter()
@@ -445,9 +444,15 @@ mod tests {
 
     #[test]
     fn elo_anchor_prefers_the_most_recent_hof_winner() {
-        assert_eq!(anchor(&["baseline_v0", "hof_r8_neon", "hof_r9_neon"]), Some((2, 1900.0)));
+        assert_eq!(
+            anchor(&["baseline_v0", "hof_r8_neon", "hof_r9_neon"]),
+            Some((2, 1900.0))
+        );
         // Rounds compare as numbers, not as text.
-        assert_eq!(anchor(&["hof_r10_carbon", "hof_r9_neon"]), Some((0, 1900.0)));
+        assert_eq!(
+            anchor(&["hof_r10_carbon", "hof_r9_neon"]),
+            Some((0, 1900.0))
+        );
         assert_eq!(anchor(&["baseline_v0", "hof_prev1"]), Some((1, 1900.0)));
         assert_eq!(anchor(&["neon_high", "baseline_v0"]), Some((1, 1000.0)));
         assert_eq!(anchor(&["neon_high", "carbon_med"]), None);

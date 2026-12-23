@@ -208,9 +208,14 @@ impl EvalSuite {
     /// Resolves `(biome, map_size)` for a known suite seed so `rts-arena trace --seed <S>`
     /// reproduces the exact map layout used by `eval` / `tournament` without silently
     /// falling back to `256x256 TemperateTown`.
-    pub fn lookup_seed_defaults(seed: u64, preferred_suite: Option<Self>) -> Option<(MapBiome, u32)> {
+    pub fn lookup_seed_defaults(
+        seed: u64,
+        preferred_suite: Option<Self>,
+    ) -> Option<(MapBiome, u32)> {
         if let Some(suite) = preferred_suite {
-            if let Some(&(_, biome, size, _)) = suite.matchups().iter().find(|&&(s, _, _, _)| s == seed) {
+            if let Some(&(_, biome, size, _)) =
+                suite.matchups().iter().find(|&&(s, _, _, _)| s == seed)
+            {
                 return Some((biome, size));
             }
         }
@@ -220,13 +225,17 @@ impl EvalSuite {
         if seed >= 10_000 {
             let round = ((seed - 10_000) / 100) as u32;
             for suite in [Self::Round(round), Self::RoundFast(round)] {
-                if let Some(&(_, biome, size, _)) = suite.matchups().iter().find(|&&(s, _, _, _)| s == seed) {
+                if let Some(&(_, biome, size, _)) =
+                    suite.matchups().iter().find(|&&(s, _, _, _)| s == seed)
+                {
                     return Some((biome, size));
                 }
             }
         }
         for suite in [Self::Mini, Self::Fast, Self::Full, Self::Val] {
-            if let Some(&(_, biome, size, _)) = suite.matchups().iter().find(|&&(s, _, _, _)| s == seed) {
+            if let Some(&(_, biome, size, _)) =
+                suite.matchups().iter().find(|&&(s, _, _, _)| s == seed)
+            {
                 return Some((biome, size));
             }
         }
@@ -286,13 +295,8 @@ pub fn run_single_match(
     swapped: bool,
     opts: &RunOptions,
 ) -> MatchReport {
-    let mut cfg = MatchConfig::symmetric_sized(
-        seed,
-        opts.mode.player_count(),
-        2,
-        map_size,
-        map_size,
-    );
+    let mut cfg =
+        MatchConfig::symmetric_sized(seed, opts.mode.player_count(), 2, map_size, map_size);
     cfg.biome = biome;
     cfg.passive_income_per_sec = opts.passive_income;
 
@@ -696,13 +700,8 @@ pub fn run_trace_match(
     interval_sec: u32,
     opts: &RunOptions,
 ) {
-    let mut cfg = MatchConfig::symmetric_sized(
-        seed,
-        opts.mode.player_count(),
-        2,
-        map_size,
-        map_size,
-    );
+    let mut cfg =
+        MatchConfig::symmetric_sized(seed, opts.mode.player_count(), 2, map_size, map_size);
     cfg.biome = biome;
     cfg.passive_income_per_sec = opts.passive_income;
 
@@ -786,7 +785,11 @@ pub fn run_trace_match(
                             rts_sim::PlayerCommand::SmokeCall { x, z, .. } => {
                                 events.push(format!(
                                     "  t={:4}s | [SMOKE  ] {} ({}) called Smoke at ({:.0},{:.0})",
-                                    sec_u, side_tag(t as u8), side_name(t as u8), x, z
+                                    sec_u,
+                                    side_tag(t as u8),
+                                    side_name(t as u8),
+                                    x,
+                                    z
                                 ));
                             }
                             _ => {}
