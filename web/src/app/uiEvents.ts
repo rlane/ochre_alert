@@ -3,7 +3,7 @@ import {
   SMOKE_IMPACT_DELAY_SEC,
 } from '../bridge/abi';
 import type { InputCallbacks } from '../input/inputController';
-import { pingKindToCode } from '../net/netProtocol';
+import { defaultMapSizeForPlayers, pingKindToCode } from '../net/netProtocol';
 import { resolveGameServerUrl } from '../net/serverUrl';
 import { getTeamPrimaryHex } from '../renderer/palette';
 import type { HudCallbacks } from '../ui/hud';
@@ -77,7 +77,7 @@ export function lobbyHandlers(game: Game): LobbyModalCallbacks {
 
     onEnsureServerConnected: (host) => netClient.connectLobbyServer(resolveGameServerUrl(host)),
     onStopServerAutoConnect: () => netClient.stopLobbyAutoConnect(),
-    onCreateMatch: (matchName, maxPlayers, commanderName, mapSeed, mapSize) => {
+    onCreateMatch: (matchName, maxPlayers, commanderName, mapSeed) => {
       game.session.forgetSavedSession();
       netClient.sendLobbyJson({
         type: 'create_match',
@@ -85,7 +85,8 @@ export function lobbyHandlers(game: Game): LobbyModalCallbacks {
         max_players: maxPlayers,
         commander_name: commanderName,
         map_seed: mapSeed,
-        map_size: mapSize,
+        // The host can change it in the lobby.
+        map_size: defaultMapSizeForPlayers(maxPlayers),
       });
     },
     onJoinLobby: (matchId, commanderName) => {
@@ -97,6 +98,7 @@ export function lobbyHandlers(game: Game): LobbyModalCallbacks {
       });
     },
     onLeaveLobby: () => netClient.sendLobbyJson({ type: 'leave_lobby' }),
+    onLeaveMatch: () => void game.session.leaveToLobby(),
     onUpdateLobbySettings: (settings) =>
       netClient.sendLobbyJson({ type: 'update_lobby_settings', ...settings }),
     onAssignSlot: (slotIndex, occupant) =>

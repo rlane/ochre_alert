@@ -151,6 +151,8 @@ export async function launchPlaytestBrowser() {
       '--enable-features=SharedArrayBuffer',
       // Pages served through route.fulfill() may otherwise not connect to a local server.
       '--disable-features=LocalNetworkAccessChecks',
+      // The menu connects to the public game server, which tests must leave alone.
+      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1',
     ],
   });
 

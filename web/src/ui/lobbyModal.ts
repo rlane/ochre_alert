@@ -15,9 +15,9 @@ import type { LobbyServerStatus } from '../net/netClient';
 import {
   CLASSIC_MAP_ID,
   SUPPORTED_MAP_SIZES,
+  defaultMapSizeForPlayers,
   SKIRMISH_MAPS,
   SUPPORTED_MAPS,
-  defaultMapSizeForPlayers,
   formatMapSizeBadge,
   getMapSpecByLabel,
   getMapSizeSpec,
@@ -63,11 +63,12 @@ export interface LobbyModalCallbacks {
     matchName: string,
     maxPlayers: number,
     commanderName: string,
-    mapSeed: number,
-    mapSize: MapSizeId
+    mapSeed: number
   ) => void;
   onJoinLobby: (matchId: number, commanderName: string) => void;
   onLeaveLobby: () => void;
+  /** Leaves the match behind the dialog. */
+  onLeaveMatch: () => void;
   onUpdateLobbySettings: (settings: {
     map_seed?: number;
     team_count?: number;
@@ -146,6 +147,9 @@ export class LobbyModal {
   // Header & Rejoin Banner
   private commanderNameInput!: HTMLInputElement;
   private closeBtn!: HTMLButtonElement;
+  private leaveMatchBtn!: HTMLButtonElement;
+  /** The next click on "Leave Match" leaves; the first one only asks. */
+  private isLeaveMatchArmed = false;
   private rejoinBannerEl!: HTMLElement;
   private rejoinTextEl!: HTMLElement;
   private rejoinBtn!: HTMLButtonElement;
@@ -177,8 +181,6 @@ export class LobbyModal {
   private hostConnStatusEl!: HTMLElement;
   private hostMatchNameInput!: HTMLInputElement;
   private hostMaxPlayersInput!: HTMLInputElement;
-  private hostMapSizeSelect!: HTMLSelectElement;
-  private hostMapSizeOverridden = false;
   private hostCreateBtn!: HTMLButtonElement;
   private hostErrorEl!: HTMLElement;
   private hostLobbyTitleEl!: HTMLElement;
@@ -254,6 +256,7 @@ export class LobbyModal {
                 spellcheck="false"
               />
             </label>
+            <button class="cmd-btn cmd-danger" id="lobby-leave-match">Leave Match</button>
             <button class="cmd-btn" id="lobby-close">Close</button>
           </div>
         </div>
@@ -382,12 +385,6 @@ export class LobbyModal {
                   min="2"
                   max="32"
                 />
-              </label>
-              <label class="form-field">
-                <span>Map Size</span>
-                <select id="host-map-size">
-                  ${mapSizeOptions('medium')}
-                </select>
               </label>
             </div>
 
@@ -558,6 +555,7 @@ export class LobbyModal {
     // Header & Rejoin Banner
     this.commanderNameInput = this.root.querySelector('#lobby-commander-name') as HTMLInputElement;
     this.closeBtn = this.root.querySelector('#lobby-close') as HTMLButtonElement;
+    this.leaveMatchBtn = this.root.querySelector('#lobby-leave-match') as HTMLButtonElement;
     this.rejoinBannerEl = this.root.querySelector('#lobby-rejoin-banner')!;
     this.rejoinTextEl = this.root.querySelector('#lobby-rejoin-text')!;
     this.rejoinBtn = this.root.querySelector('#lobby-rejoin-btn') as HTMLButtonElement;
@@ -592,7 +590,6 @@ export class LobbyModal {
     this.hostConnStatusEl = this.root.querySelector('#host-conn-status')!;
     this.hostMatchNameInput = this.root.querySelector('#host-match-name') as HTMLInputElement;
     this.hostMaxPlayersInput = this.root.querySelector('#host-max-players') as HTMLInputElement;
-    this.hostMapSizeSelect = this.root.querySelector('#host-map-size') as HTMLSelectElement;
     this.hostCreateBtn = this.root.querySelector('#host-create-btn') as HTMLButtonElement;
     this.hostErrorEl = this.root.querySelector('#host-error')!;
     this.hostLobbyTitleEl = this.root.querySelector('#host-lobby-title')!;
@@ -1091,6 +1088,16 @@ export class LobbyModal {
   }
 
   private bindEvents(): void {
+    this.leaveMatchBtn.addEventListener('click', () => {
+      if (!this.isLeaveMatchArmed) {
+        this.armLeaveMatch(true);
+        return;
+      }
+      this.armLeaveMatch(false);
+      this.callbacks.onLeaveMatch();
+    });
+    this.leaveMatchBtn.addEventListener('blur', () => this.armLeaveMatch(false));
+
     this.closeBtn.addEventListener('click', () => {
       if (!this.startupMode) this.close();
     });
@@ -1221,20 +1228,6 @@ export class LobbyModal {
     bindServerInput(this.hostServerInput);
     bindServerInput(this.joinServerInput);
 
-    // Host Multiplayer: Auto-default Map Size from Number of Players unless manually overridden
-    const syncHostDefaultMapSize = () => {
-      if (this.hostMapSizeOverridden) return;
-      const rawPlayers = Number(this.hostMaxPlayersInput.value);
-      if (!Number.isFinite(rawPlayers)) return;
-      const clamped = Math.max(2, Math.min(32, Math.round(rawPlayers)));
-      this.hostMapSizeSelect.value = defaultMapSizeForPlayers(clamped);
-    };
-    this.hostMaxPlayersInput.addEventListener('input', syncHostDefaultMapSize);
-    this.hostMaxPlayersInput.addEventListener('change', syncHostDefaultMapSize);
-    this.hostMapSizeSelect.addEventListener('change', () => {
-      this.hostMapSizeOverridden = true;
-    });
-
     // Host Multiplayer: Create Match
     this.hostCreateBtn.addEventListener('click', () => {
       if (this.serverStatus !== 'connected') return;
@@ -1245,8 +1238,7 @@ export class LobbyModal {
       const rawPlayers = Number(this.hostMaxPlayersInput.value);
       const maxPlayers = Math.max(2, Math.min(32, Math.round(Number.isFinite(rawPlayers) ? rawPlayers : 4)));
       this.hostMaxPlayersInput.value = String(maxPlayers);
-      const mapSize = getMapSizeSpec(this.hostMapSizeSelect.value).id;
-      this.callbacks.onCreateMatch(matchName, maxPlayers, this.commanderName, randomSeed(), mapSize);
+      this.callbacks.onCreateMatch(matchName, maxPlayers, this.commanderName, randomSeed());
     });
 
     // Host Multiplayer: Lobby Settings
@@ -1372,6 +1364,8 @@ export class LobbyModal {
     this.startupMode = false;
     this.root.classList.remove('lobby-startup-backdrop');
     this.closeBtn.classList.remove('hidden');
+    this.leaveMatchBtn.classList.remove('hidden');
+    this.armLeaveMatch(false);
     this.isOpen = true;
     this.skMapPanel.refresh();
     this.root.classList.remove('hidden');
@@ -1387,14 +1381,25 @@ export class LobbyModal {
     this.renderRejoinBanner();
   }
 
-  public openStartup(): void {
+  private armLeaveMatch(armed: boolean): void {
+    this.isLeaveMatchArmed = armed;
+    this.leaveMatchBtn.textContent = armed ? 'Really leave?' : 'Leave Match';
+  }
+
+  public get currentTab(): LobbyTabId {
+    return this.activeTab;
+  }
+
+  /** Opens without a match to go back to. */
+  public openStartup(tab: LobbyTabId = 'skirmish'): void {
     this.clearAllErrors();
     this.startupMode = true;
     this.root.classList.add('lobby-startup-backdrop');
     this.closeBtn.classList.add('hidden');
+    this.leaveMatchBtn.classList.add('hidden');
     this.isOpen = true;
     this.root.classList.remove('hidden');
-    this.switchTab('skirmish');
+    this.switchTab(tab);
   }
 
   public close(): void {
@@ -1402,6 +1407,8 @@ export class LobbyModal {
     this.startupMode = false;
     this.root.classList.remove('lobby-startup-backdrop');
     this.closeBtn.classList.remove('hidden');
+    this.leaveMatchBtn.classList.remove('hidden');
+    this.armLeaveMatch(false);
     this.isOpen = false;
     this.root.classList.add('hidden');
     if (this.serverEditTimer !== null) {

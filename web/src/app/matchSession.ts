@@ -1,9 +1,10 @@
-import { DEFAULT_AI_DIFFICULTY } from '../bridge/aiCatalog';
+import { DEFAULT_AI_DIFFICULTY, DEFAULT_AI_PROFILE_ID } from '../bridge/aiCatalog';
 import { tileHash } from '../bridge/mapLayouts';
 import type { SimBridge } from '../bridge/simBridge';
 import { clearMpSession } from '../net/mpSessionStorage';
 import type { NetClientCallbacks } from '../net/netClient';
 import { showLoadFailure } from '../ui/loadFailure';
+import { MatchLoadingCover } from '../ui/matchLoading';
 import type { Game } from './game';
 
 type MatchStart = Parameters<NonNullable<NetClientCallbacks['onMatchStart']>>[0];
@@ -20,6 +21,11 @@ export interface SkirmishSetup {
   mapId?: string;
   /** Encoded map layout of this seed, if it has been made already. */
   layout?: Uint8Array;
+}
+
+/** Starts the match that stands still behind the lobby: a 1v1 skirmish against an AI. */
+export function initMenuBackdrop(sim: SimBridge): Promise<void> {
+  return sim.init(1337, 0, 2, 2, [DEFAULT_AI_PROFILE_ID]);
 }
 
 /** What a bug report file says about how the match looked. */
@@ -50,12 +56,19 @@ export class MatchSession {
   /** Changes at every start of a match on a server, so that a slow one can tell it is outdated. */
   private serverMatchVersion = 0;
   private pausedForGameOver = false;
+  private readonly loadingCover: MatchLoadingCover;
 
-  constructor(private readonly game: Game) {}
+  constructor(private readonly game: Game) {
+    this.loadingCover = new MatchLoadingCover(game.dom.appRoot);
+  }
 
   // --- Local matches ---
 
-  public async startSkirmish(setup: SkirmishSetup): Promise<void> {
+  public startSkirmish(setup: SkirmishSetup): Promise<void> {
+    return this.loadingCover.during(() => this.loadSkirmish(setup));
+  }
+
+  private async loadSkirmish(setup: SkirmishSetup): Promise<void> {
     const { sim, lobby, sceneRenderer } = this.game;
     const { seed, layout, ...rest } = setup;
     this.lastSkirmish = rest;
@@ -90,7 +103,11 @@ export class MatchSession {
   }
 
   /** Two armies with `unitCount` units in all fight each other, without bots or fog. */
-  public async startBenchmark(seed: number, unitCount: number): Promise<void> {
+  public startBenchmark(seed: number, unitCount: number): Promise<void> {
+    return this.loadingCover.during(() => this.loadBenchmark(seed, unitCount));
+  }
+
+  private async loadBenchmark(seed: number, unitCount: number): Promise<void> {
     const { sim, sceneRenderer } = this.game;
     this.leaveMatch();
     sim.localPlayerId = 0;
@@ -107,7 +124,11 @@ export class MatchSession {
     );
   }
 
-  public async loadScenario(name: string): Promise<boolean> {
+  public loadScenario(name: string): Promise<boolean> {
+    return this.loadingCover.during(() => this.showScenario(name));
+  }
+
+  private async showScenario(name: string): Promise<boolean> {
     const { sim, input, sceneRenderer, hud } = this.game;
     this.leaveMatch();
     if (!(await this.tryLoad(() => sim.loadScenario(name)))) return false;
@@ -125,7 +146,11 @@ export class MatchSession {
     return true;
   }
 
-  public async loadCheckpoint(bytes: Uint8Array): Promise<boolean> {
+  public loadCheckpoint(bytes: Uint8Array): Promise<boolean> {
+    return this.loadingCover.during(() => this.showCheckpoint(bytes));
+  }
+
+  private async showCheckpoint(bytes: Uint8Array): Promise<boolean> {
     const { sim, input, sceneRenderer, hud } = this.game;
     this.leaveMatch();
     if (!(await this.tryLoad(() => sim.loadCheckpoint(bytes)))) return false;
@@ -138,7 +163,11 @@ export class MatchSession {
   }
 
   /** Restores the match, the player and the camera. Doesn't pause or resume. */
-  public async loadBugReport(json: string): Promise<boolean> {
+  public loadBugReport(json: string): Promise<boolean> {
+    return this.loadingCover.during(() => this.showBugReport(json));
+  }
+
+  private async showBugReport(json: string): Promise<boolean> {
     const { sim, input, sceneRenderer } = this.game;
     this.leaveMatch();
     if (!(await sim.loadBugReportState(json))) return false;
@@ -222,9 +251,12 @@ export class MatchSession {
       hud.showToast('Reconnected to match', 'info');
       return;
     }
-    void this.showServerMatch(start, () => {
-      return version === this.serverMatchVersion && netClient.phase === 'IN_MATCH';
-    });
+    void this.loadingCover.during(() =>
+      this.showServerMatch(
+        start,
+        () => version === this.serverMatchVersion && netClient.phase === 'IN_MATCH'
+      )
+    );
   }
 
   private async showServerMatch(start: MatchStart, isCurrent: () => boolean): Promise<void> {
@@ -294,6 +326,36 @@ export class MatchSession {
 
   // --- Shared ---
 
+  /**
+   * Gives up the current match and goes back to the lobby. A match on a server goes on without the
+   * user, who can rejoin it from there.
+   */
+  public async leaveToLobby(): Promise<void> {
+    const { sim, netClient, sceneRenderer, lobby, input, replay } = this.game;
+    const isOnServer =
+      sim.dataSource === 'MULTIPLAYER' ||
+      sim.dataSource === 'SPECTATOR' ||
+      netClient.phase === 'IN_MATCH';
+    if (isOnServer) {
+      netClient.disconnect(true);
+      this.serverMatchVersion++;
+      this.serverMapSeed = -1;
+      this.serverMapId = '';
+    }
+    replay.playing = false;
+    this.resetMatchState();
+    sim.localPlayerId = 0;
+    sim.localTeamId = 0;
+    this.setOmniscient(false);
+    await this.loadingCover.during(async () => {
+      await this.orShowLoadFailure(initMenuBackdrop(sim));
+      await this.game.pause.set(true);
+      sceneRenderer.rebuildTerrain();
+      input.jumpToHomeBase(true);
+    });
+    lobby.openStartup(isOnServer ? 'join' : lobby.currentTab);
+  }
+
   /** Pauses once when the match is won or lost; the user can resume. Call every frame. */
   public pauseIfGameOver(): void {
     const { sim, pause } = this.game;
@@ -306,9 +368,13 @@ export class MatchSession {
   }
 
   private leaveMatch(): void {
-    this.isBenchmark = false;
     this.game.lobby.close();
     this.leaveServerMatch();
+    this.resetMatchState();
+  }
+
+  private resetMatchState(): void {
+    this.isBenchmark = false;
     this.game.sim.telemetry.winnerTeam = null;
     this.pausedForGameOver = false;
     this.game.input.clearControlGroups();

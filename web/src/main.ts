@@ -1,7 +1,7 @@
 import './styles.css';
 import { Game, type GameDom } from './app/game';
+import { initMenuBackdrop } from './app/matchSession';
 import { createTestHooks } from './app/testHooks';
-import { DEFAULT_AI_PROFILE_ID } from './bridge/aiCatalog';
 import { installClientDiagnostics } from './bridge/clientDiagnostics';
 import { SimBridge } from './bridge/simBridge';
 import { showLoadFailure } from './ui/loadFailure';
@@ -21,10 +21,9 @@ function findDom(): GameDom {
 
 async function bootstrap(): Promise<void> {
   const dom = findDom();
-  // The match behind the lobby: a 1v1 skirmish against an AI.
   const sim = new SimBridge();
   try {
-    await sim.init(1337, 0, 2, 2, [DEFAULT_AI_PROFILE_ID]);
+    await initMenuBackdrop(sim);
   } catch (err) {
     showLoadFailure(dom.appRoot, err);
     throw err;
