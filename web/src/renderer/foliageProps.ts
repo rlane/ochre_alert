@@ -3,6 +3,8 @@ import { FowState, TerrainKind } from '../bridge/abi';
 import type { CropField, CropKind, MapFeatures } from '../bridge/mapFeatures';
 import type { BiomePalette } from './biomes';
 import { coverUpperFaces, createConifer } from './geometries';
+import { distanceToSegment } from './roads/geom2d';
+import { placeVillageDecor, type DecorKind } from './villageDecor';
 
 interface PartSpec {
   geo: THREE.BufferGeometry;
@@ -167,6 +169,53 @@ function buildRockOutcropGeometry(): THREE.BufferGeometry {
   return mergeSimpleParts(parts);
 }
 
+/** Of a tank, for what it drives over. */
+const CRUSH_REACH = 1.15;
+/** How flat things are after a tank drove over them. */
+const CRUSHED_HEIGHT = { rock: 0.4, drift: 0.2, snowman: 0.14 };
+
+/** A low heap of snow, longer along x. */
+function buildSnowdriftGeometry(): THREE.BufferGeometry {
+  const heap = (radius: number, x: number, z: number, height: number): PartSpec => {
+    const geo = new THREE.IcosahedronGeometry(radius, 1);
+    geo.scale(1.35, height / radius, 0.8);
+    geo.translate(x, 0, z);
+    return { geo, color: 0xffffff };
+  };
+  return mergeSimpleParts([heap(0.72, -0.12, 0, 0.36), heap(0.46, 0.62, 0.1, 0.24), heap(0.4, -0.78, -0.08, 0.2)]);
+}
+
+/** Looks along +x. */
+function buildSnowmanGeometry(): THREE.BufferGeometry {
+  const parts: PartSpec[] = [];
+  const ball = (radius: number, y: number) => {
+    const geo = new THREE.IcosahedronGeometry(radius, 1);
+    geo.translate(0, y, 0);
+    parts.push({ geo, color: 0xffffff });
+  };
+  ball(0.52, 0.42);
+  ball(0.37, 1.06);
+  ball(0.26, 1.56);
+  const add = (geo: THREE.BufferGeometry, x: number, y: number, z: number, color: number) => {
+    geo.translate(x, y, z);
+    parts.push({ geo, color });
+  };
+  add(new THREE.CylinderGeometry(0.3, 0.3, 0.05, 8), 0, 1.76, 0, 0x23262c);
+  add(new THREE.CylinderGeometry(0.18, 0.2, 0.32, 8), 0, 1.93, 0, 0x23262c);
+  add(new THREE.CylinderGeometry(0.29, 0.31, 0.12, 8), 0, 1.33, 0, 0xb8322c);
+  const nose = new THREE.ConeGeometry(0.06, 0.32, 5);
+  nose.rotateZ(-Math.PI / 2);
+  add(nose, 0.36, 1.56, 0, 0xe8862a);
+  for (const side of [1, -1]) {
+    add(new THREE.BoxGeometry(0.06, 0.07, 0.07), 0.23, 1.65, side * 0.1, 0x1c1e22);
+    const arm = new THREE.CylinderGeometry(0.025, 0.035, 0.62, 4);
+    arm.rotateX(side * 1.05);
+    add(arm, 0, 1.24, side * 0.56, 0x5c4330);
+  }
+  for (const y of [0.92, 1.12]) add(new THREE.BoxGeometry(0.05, 0.07, 0.07), 0.36, y, 0, 0x1c1e22);
+  return mergeSimpleParts(parts);
+}
+
 const CROP_TINTS: Record<CropKind, readonly number[]> = {
   grain: [0xdcb347, 0xd2a63c, 0xe4c05a],
   corn: [0x7fb03e, 0x8cbd48, 0x719f38],
@@ -246,11 +295,11 @@ interface InstancedPropLayer {
   cellIndices: Int32Array;
   baseMatrices: Float32Array;
   baseColors: Float32Array;
-  /** 1 = never draw this instance (crops under a building). */
+  /** 1 = never draw this instance (crops and decorations under a building). */
   hidden?: Uint8Array;
 }
 
-export interface CropClearing {
+export interface Footprint {
   x: number;
   z: number;
   halfX: number;
@@ -261,8 +310,10 @@ export interface FoliagePropsVisuals {
   group: THREE.Group;
   setCanopyVisible: (visible: boolean) => void;
   syncFow: (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean) => void;
-  /** Hides crops standing under the given building footprints; applied by the next `syncFow`. */
-  clearCropsUnder: (footprints: readonly CropClearing[]) => void;
+  /** Hides crops and decorations under the given building footprints; applied by the next `syncFow`. */
+  clearUnder: (footprints: readonly Footprint[]) => void;
+  /** Flattens the decorations that a tank at this place drives over. */
+  crushUnder: (x: number, z: number, heading: number) => void;
   dispose: () => void;
 }
 
@@ -355,6 +406,18 @@ export function buildFoliagePropsVisuals(
     }
     return false;
   };
+
+  /** Where a track may have widened to the whole width of a bridge. */
+  const isBeforeBridge = (x: number, z: number): boolean =>
+    features.bridges.some((bridge) => {
+      const length = Math.hypot(bridge.x1 - bridge.x0, bridge.z1 - bridge.z0) || 1;
+      const [ux, uz] = [(bridge.x1 - bridge.x0) / length, (bridge.z1 - bridge.z0) / length];
+      const [px, pz] = [x - bridge.x0, z - bridge.z0];
+      const along = px * ux + pz * uz;
+      const across = Math.abs(-px * uz + pz * ux);
+      const reach = bridge.ramp_len + 7;
+      return along > -reach && along < length + reach && across < bridge.width / 2 + 1.5;
+    });
 
   // Lists of [x, y, z, rotY, sx, sy, sz, cellIdx, colorHex]
   const conifers: number[] = [];
@@ -613,7 +676,8 @@ export function buildFoliagePropsVisuals(
   if (shrubLayer) layers.push(shrubLayer);
   if (rockLayer) layers.push(rockLayer);
 
-  const cropLayers: InstancedPropLayer[] = [];
+  /** What buildings take the place of, and up to how far from their footprints. */
+  const clearableLayers: { layer: InstancedPropLayer; margin: number }[] = [];
   for (const kind of ['grain', 'corn'] as const) {
     if (crops[kind].length === 0) continue;
     const geo = kind === 'grain' ? buildGrainGeometry() : buildCornGeometry();
@@ -622,7 +686,62 @@ export function buildFoliagePropsVisuals(
     if (!layer) continue;
     layer.hidden = new Uint8Array(layer.count);
     layers.push(layer);
-    cropLayers.push(layer);
+    clearableLayers.push({ layer, margin: CROP_CLUMP_SIZE * 0.6 });
+  }
+
+  /** Decorations that nothing has driven over yet, by the tile that they are on. */
+  const uncrushed = new Map<number, { layer: InstancedPropLayer; index: number; kind: DecorKind; radius: number }[]>();
+  if (snow !== null) {
+    const isOnRoad = (x: number, z: number, pad: number): boolean =>
+      features.roads.some(({ points, width }) =>
+        points.some(
+          ([bx, bz], i) =>
+            i > 0 &&
+            distanceToSegment({ x, z }, { x: points[i - 1][0], z: points[i - 1][1] }, { x: bx, z: bz }) <
+              width / 2 + pad
+        )
+      );
+    const isFree = (x: number, z: number, radius: number): boolean => {
+      if (sampleSdf(x, z) < radius + 0.8 || isOnRoadOrPlaza(x, z, radius + 0.3) || isSteepOrCliff(x, z)) return false;
+      if (isBeforeBridge(x, z) || isOnRoad(x, z, radius + 0.35)) return false;
+      for (const [dx, dz] of [[0, 0], [radius, 0], [-radius, 0], [0, radius], [0, -radius]]) {
+        const [ix, iz] = [Math.floor(x + dx), Math.floor(z + dz)];
+        if (ix < 1 || iz < 1 || ix >= mapWidth - 1 || iz >= mapHeight - 1) return false;
+        if ((types[iz * mapWidth + ix] as TerrainKind) !== TerrainKind.Open) return false;
+      }
+      return true;
+    };
+    const tints: Record<DecorKind, readonly number[]> = {
+      tree: palette.coniferTints,
+      rock: palette.rockTints,
+      drift: [0xdfe8f3, 0xe8eff8],
+      snowman: [0xf4f8ff],
+    };
+    const decor = placeVillageDecor(features, isFree);
+    for (const kind of ['tree', 'rock', 'drift', 'snowman'] as const) {
+      const items = decor.filter((item) => item.kind === kind);
+      const list = items.flatMap(({ x, z, angle, scale }, i) => {
+        const cell = Math.floor(z) * mapWidth + Math.floor(x);
+        const y = sampleH(x, z) - (kind === 'rock' ? 0.08 : 0);
+        return [x, y, z, angle, scale, scale, scale, cell, tints[kind][i % tints[kind].length]];
+      });
+      const geo =
+        kind === 'tree' ? pineGeo
+        : kind === 'rock' ? rockGeo
+        : kind === 'drift' ? buildSnowdriftGeometry()
+        : buildSnowmanGeometry();
+      if (kind === 'drift' || kind === 'snowman') ownedGeos.push(geo);
+      const layer = createLayer(list, geo, kind !== 'drift', kind === 'tree' || kind === 'rock');
+      if (!layer) continue;
+      layer.hidden = new Uint8Array(layer.count);
+      layers.push(layer);
+      clearableLayers.push({ layer, margin: 0.8 });
+      items.forEach(({ scale }, index) => {
+        const cell = layer.cellIndices[index];
+        const entry = { layer, index, kind, radius: kind === 'tree' ? 0.3 : scale * 0.6 };
+        uncrushed.set(cell, [...(uncrushed.get(cell) ?? []), entry]);
+      });
+    }
   }
 
   const lastLayerSigs = new Int32Array(layers.length);
@@ -682,10 +801,48 @@ export function buildFoliagePropsVisuals(
     }
   };
 
-  const clearCropsUnder = (footprints: readonly CropClearing[]): void => {
-    if (cropLayers.length === 0) return;
-    const margin = CROP_CLUMP_SIZE * 0.6;
-    for (const layer of cropLayers) {
+  const crushed = { matrix: new THREE.Matrix4(), step: new THREE.Matrix4(), axis: new THREE.Vector3() };
+  /** A tree falls over in the direction of the tank, and anything else is pressed into the ground. */
+  const crush = (layer: InstancedPropLayer, index: number, kind: DecorKind, heading: number): void => {
+    const { matrix, step, axis } = crushed;
+    matrix.fromArray(layer.baseMatrices, index * 16);
+    const [x, y, z] = [matrix.elements[12], matrix.elements[13], matrix.elements[14]];
+    matrix.setPosition(0, 0, 0);
+    if (kind === 'tree') {
+      axis.set(Math.sin(heading), 0, -Math.cos(heading));
+      matrix.premultiply(step.makeRotationAxis(axis, Math.PI / 2 - 0.06));
+      matrix.premultiply(step.makeScale(1, 0.32, 1));
+      matrix.premultiply(step.makeTranslation(x, y + 0.16, z));
+    } else {
+      matrix.premultiply(step.makeScale(1.2, CRUSHED_HEIGHT[kind], 1.2));
+      matrix.premultiply(step.makeTranslation(x, y, z));
+    }
+    matrix.toArray(layer.baseMatrices, index * 16);
+    lastLayerSigs[layers.indexOf(layer)] = -1;
+  };
+
+  const crushUnder = (x: number, z: number, heading: number): void => {
+    if (uncrushed.size === 0) return;
+    for (let iz = Math.floor(z) - 2; iz <= Math.floor(z) + 2; iz++) {
+      for (let ix = Math.floor(x) - 2; ix <= Math.floor(x) + 2; ix++) {
+        const cell = iz * mapWidth + ix;
+        const items = uncrushed.get(cell);
+        if (!items) continue;
+        const left = items.filter(({ layer, index, kind, radius }) => {
+          const dx = layer.baseMatrices[index * 16 + 12] - x;
+          const dz = layer.baseMatrices[index * 16 + 14] - z;
+          if (Math.hypot(dx, dz) > CRUSH_REACH + radius) return true;
+          crush(layer, index, kind, heading);
+          return false;
+        });
+        if (left.length > 0) uncrushed.set(cell, left);
+        else uncrushed.delete(cell);
+      }
+    }
+  };
+
+  const clearUnder = (footprints: readonly Footprint[]): void => {
+    for (const { layer, margin } of clearableLayers) {
       for (let i = 0; i < layer.count; i++) {
         const x = layer.baseMatrices[i * 16 + 12];
         const z = layer.baseMatrices[i * 16 + 14];
@@ -712,7 +869,8 @@ export function buildFoliagePropsVisuals(
     group,
     setCanopyVisible,
     syncFow,
-    clearCropsUnder,
+    clearUnder,
+    crushUnder,
     dispose: () => {
       for (const g of ownedGeos) g.dispose();
       for (const m of ownedMats) m.dispose();

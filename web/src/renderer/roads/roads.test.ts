@@ -234,6 +234,22 @@ describe('village', () => {
     expect(heightAt(dirt, end + 0.1)).toBeCloseTo(heightAt(cobbles, end - 0.15), 1);
   });
 
+  it('has tracks that widen to the whole width of a bridge', () => {
+    const { builders } = build({
+      ...emptyMapFeatures(),
+      roads: [
+        { kind: 'BrickStreet', width: 4, points: [[4, 34], [31, 34]], crosswalks: [] },
+        { kind: 'DirtTrack', width: 3, points: [[54, 34], [63, 38]], crosswalks: [] },
+      ],
+      bridges: [{ ...features.bridges[0], x0: 34, z0: 34, x1: 54, z1: 34, width: 8 }],
+    });
+    const [dirt, cobbles] = [builders.dirt, builders.cobbles].map(drawnHeight);
+    let end = 50;
+    while (cobbles(end + 0.05, 34) > GROUND) end += 0.05;
+    for (let z = 34 - 3.9; z < 38; z += 0.3) expect(dirt(end + 0.15, z), `at ${z}`).toBeGreaterThan(GROUND);
+    expect(dirt(61, 32)).toBe(-Infinity);
+  });
+
   it('has tracks that reach the end of a street, without a gap', () => {
     const { builders } = build({
       ...emptyMapFeatures(),

@@ -32,17 +32,18 @@ export function addJunction(layout: RoadLayout, junction: Junction, builders: Ro
   const surface = isBrick ? builders.bricks : builders.asphalt;
   const textureScale = isBrick ? BRICK_TEXTURE_SCALE : ASPHALT_SCALE;
   const asphaltY = (p: Vec2) => layout.ground.roadBase(p) + ASPHALT_LIFT;
-  const corner = (p: Vec2) =>
+  const corner = (p: Vec2, alpha = 0.5) =>
     vertex(
       p,
       asphaltY(p),
       0.5 + (p.x - center.x) * textureScale,
-      0.5 + (p.z - center.z) * textureScale
+      0.5 + (p.z - center.z) * textureScale,
+      isBrick ? alpha : 1
     );
   const tint = surfaceTint(kind, builders.paving);
   outline.forEach((p, i) => {
     const next = outline[(i + 1) % outline.length];
-    surface.triangle(corner(center), corner(p), corner(next), tint);
+    surface.triangle(corner(center, 1), corner(p), corner(next), tint);
   });
   for (const each of junction.corners) {
     addCorner(layout, each, junction, asphaltY, builders);

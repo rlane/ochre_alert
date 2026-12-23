@@ -475,9 +475,9 @@ export function createProceduralTextureSuite(
       const shade = 1 + (brickTint - 0.5) * 0.2 + (weather - 0.5) * 0.18 + (grain - 0.5) * 0.08;
       const mix = joint * 0.75;
       const o = idx * 4;
-      brickCol[o] = clampByte((turned ? 158 : 174) * shade * (1 - mix) + 118 * mix);
-      brickCol[o + 1] = clampByte((turned ? 78 : 89) * shade * (1 - mix) + 98 * mix);
-      brickCol[o + 2] = clampByte((turned ? 53 : 63) * shade * (1 - mix) + 82 * mix);
+      brickCol[o] = clampByte((turned ? 124 : 137) * shade * (1 - mix) + 108 * mix);
+      brickCol[o + 1] = clampByte((turned ? 97 : 107) * shade * (1 - mix) + 101 * mix);
+      brickCol[o + 2] = clampByte((turned ? 88 : 97) * shade * (1 - mix) + 95 * mix);
       brickCol[o + 3] = 255;
       brickH[idx] = 0.7 - joint * 0.4 + (brickTint - 0.5) * 0.12 + (grain - 0.5) * 0.08;
     }

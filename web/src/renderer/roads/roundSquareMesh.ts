@@ -27,7 +27,8 @@ export function addRoundSquare(
       p,
       heightAt(p),
       (p.x - square.x) * BRICK_TEXTURE_SCALE,
-      (p.z - square.z) * BRICK_TEXTURE_SCALE
+      (p.z - square.z) * BRICK_TEXTURE_SCALE,
+      Math.min(1, (square.radius - radius) / 2)
     );
   };
   for (let ring = 0; ring < rings; ring++) {

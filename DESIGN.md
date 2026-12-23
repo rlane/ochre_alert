@@ -172,7 +172,7 @@ graph LR
 A match's map comes from `(map, seed, size, team_count)` as a `MapLayout`, from which both simulation and renderer build their terrain and vector features (`MapFeatures`). There are four sizes; the lobby picks one from the player count, and larger maps have more Oil Derricks.
 
 - **Maps:** `Alpine Village` (the default), `Urban Desert` and `Farmland`. The layout comes from the match seed or, with seed 0, from a hand-checked file, for 2, 3 and 4 teams in every size (see `docs/maps/SEEDED_MAPS.md`).
-- **Biome Looks:** `web/src/renderer/biomes.ts` holds one palette per biome (light, ground textures, water, plants). `Alpine Village` is drawn in snow, with snow-laden pines, chalets and inns. `Urban Desert` has rippled sand, adobe houses with teal domes, and palms. `Farmland` is temperate. The look never affects gameplay.
+- **Biome Looks:** `web/src/renderer/biomes.ts` holds one palette per biome (light, ground textures, water, plants). `Alpine Village` is drawn in snow, with snow-laden pines, chalets and inns. Small trees, rocks, snowdrifts and snowmen stand along its brick streets and in its yards (`villageDecor.ts`). They are the client's alone: the simulation doesn't know them, buildings take their place, and tanks that the player sees flatten them until the map is loaded again. `Urban Desert` has rippled sand, adobe houses with teal domes, and palms. `Farmland` is temperate. The look never affects gameplay.
 - **Vector Roads, Junctions & 3D Bridges:** Wide vector road ribbons (`Highway`, `UrbanStreet`, `DirtTrack`), mitered multi-road junctions, painted crosswalks, smooth Catmull-Rom river SDFs with natural banks, and oriented 3D bridges with flat decks and smooth ramps.
 
 ### Terrain Types & Passability

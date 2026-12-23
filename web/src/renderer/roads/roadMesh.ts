@@ -1,6 +1,6 @@
 import type { CrosswalkMarker } from '../../bridge/mapFeatures';
 import type { BridgeShape } from './bridgeShape';
-import { addDirtUpToRamp, rampToesOf, TRACK_OVERRUN, type RampToe } from './dirtRamps';
+import { addDirtUpToRamp, rampToesOf, TRACK_OVERRUN, trackWidthsAt, type RampToe } from './dirtRamps';
 import {
   between,
   direction,
@@ -208,8 +208,9 @@ function addPavement(
   // Asphalt has one texture from side to side. Bricks keep their size.
   const u = (side: 1 | 0 | -1) =>
     isBrick ? side * halfWidth * BRICK_TEXTURE_SCALE : (1 - side) / 2;
+  // For snow, alpha tells how far from the sides a place on brick is
   const corner = (cut: RoadCut, side: 1 | -1) =>
-    vertex(cut.at(side * halfWidth), side > 0 ? cut.leftY : cut.rightY, u(side), cut.v);
+    vertex(cut.at(side * halfWidth), side > 0 ? cut.leftY : cut.rightY, u(side), cut.v, 0);
   const center = (cut: RoadCut) => vertex(cut.center, cut.centerY, u(0), cut.v);
   const tint = surfaceTint(road.kind, paving);
   surface.quad(corner(from, 1), center(from), center(to), corner(to, 1), tint);
@@ -334,16 +335,21 @@ function addDirt(
     const isAtRoad = network.isAlongPavedRoad(cut.center, 0.45, DIRT_UNDER_PAVING);
     const alpha = isOnRoad(cut) ? 0 : isAtRoad ? 0.62 : DIRT_ALPHA;
     const lift = isAtRoad ? 0.08 : 0;
-    const edge = halfWidth + (isAtRoad ? 0.95 : 0.55);
+    const fade = isAtRoad ? 0.95 : 0.55;
+    const widths = trackWidthsAt(cut.center, cut.left, halfWidth, toes);
+    const sideVertex = (left: number, u: number) => {
+      const p = cut.at(left);
+      return vertex(p, base(p) + DIRT_LIFT + lift, u, cut.v, alpha);
+    };
     const edgeVertex = (left: number, u: number) => {
       const p = cut.at(left);
       return vertex(p, base(p) + DIRT_EDGE_LIFT + lift, u, cut.v, 0);
     };
     return [
-      edgeVertex(edge, 0),
-      vertex(cut.at(halfWidth), cut.leftY + lift, 0.2, cut.v, alpha),
-      vertex(cut.at(-halfWidth), cut.rightY + lift, 0.8, cut.v, alpha),
-      edgeVertex(-edge, 1),
+      edgeVertex(widths.left + fade, 0),
+      sideVertex(widths.left, 0.2),
+      sideVertex(-widths.right, 0.8),
+      edgeVertex(-widths.right - fade, 1),
     ];
   };
   const start = strip(from);

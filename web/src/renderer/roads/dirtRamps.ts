@@ -1,5 +1,5 @@
-import type { BridgeShape } from './bridgeShape';
-import { dot, leftOf, lerp, reverse, type Vec2 } from './geom2d';
+import type { BridgeSection, BridgeShape } from './bridgeShape';
+import { dot, leftOf, lerp, move, reverse, type Vec2 } from './geom2d';
 import type { MeshBuilder, Vertex } from './meshBuilder';
 
 /** A track is drawn on past the end of a ramp for this long before it is cut there. */
@@ -9,12 +9,17 @@ const CLIMB = 1.2;
 /** Longer than a piece of a track. */
 const PIECE_LENGTH = 2.8;
 
+/** Over this length before a ramp, a track widens to the whole width of the ramp. */
+const FLARE = 6;
+
 /** The low end of a bridge ramp. */
 export interface RampToe {
   readonly center: Vec2;
   /** Away from the bridge. */
   readonly outward: Vec2;
   readonly y: number;
+  /** Of the ramp with its curbs. */
+  readonly halfWidth: number;
   /** Tracks belong to this ramp up to this far to its left and right. */
   readonly reach: number;
 }
@@ -22,10 +27,37 @@ export interface RampToe {
 export function rampToesOf(bridge: BridgeShape): RampToe[] {
   const reach = bridge.halfWidth + 4;
   const [start, , , end] = bridge.sections;
+  const width = (section: BridgeSection) => section.halfWidth + section.curbWidth;
   return [
-    { center: bridge.at(start.along), outward: reverse(bridge.forward), y: start.y, reach },
-    { center: bridge.at(end.along), outward: bridge.forward, y: end.y, reach },
+    { center: bridge.at(start.along), outward: reverse(bridge.forward), y: start.y, halfWidth: width(start), reach },
+    { center: bridge.at(end.along), outward: bridge.forward, y: end.y, halfWidth: width(end), reach },
   ];
+}
+
+/** How far a track reaches to its left and right at `center`, where `left` is to its left. */
+export function trackWidthsAt(
+  center: Vec2,
+  left: Vec2,
+  halfWidth: number,
+  toes: readonly RampToe[]
+): { left: number; right: number } {
+  const widths = { left: halfWidth, right: halfWidth };
+  for (const toe of toes) {
+    const outside = distanceOutside(toe, center);
+    const across = leftOf(toe.outward);
+    const aside = dot({ x: center.x - toe.center.x, z: center.z - toe.center.z }, across);
+    if (outside < -TRACK_OVERRUN - 1 || outside > FLARE) continue;
+    if (Math.abs(aside) > toe.halfWidth + 1.5) continue;
+    const t = Math.max(0, outside) / FLARE;
+    const share = 1 - t * t * (3 - 2 * t);
+    for (const side of [1, -1]) {
+      const corner = move(toe.center, across, side * toe.halfWidth);
+      const reach = dot({ x: corner.x - center.x, z: corner.z - center.z }, left);
+      if (reach > 0) widths.left = Math.max(widths.left, lerp(halfWidth, reach, share));
+      else widths.right = Math.max(widths.right, lerp(halfWidth, -reach, share));
+    }
+  }
+  return widths;
 }
 
 /**

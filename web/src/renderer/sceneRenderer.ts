@@ -79,7 +79,7 @@ export class SceneRenderer {
   private terrainVisuals: TerrainVisuals;
   private mutedFrames = 0;
   /** `BuildingWatch.version` for which crops were last cleared from under the buildings. */
-  private cropsClearedFor = -1;
+  private groundClearedFor = -1;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -124,7 +124,9 @@ export class SceneRenderer {
       controlGroupOf: (id) => this.getControlGroupForEntity(id),
     };
     const { context, geometries, materials, surface } = this;
-    this.units = new UnitRenderer(context, geometries, materials);
+    this.units = new UnitRenderer(context, geometries, materials, (x, z, heading) =>
+      this.terrainVisuals.crushUnder(x, z, heading)
+    );
     this.ghosts = new GhostRenderer(context, geometries);
     this.buildings = new BuildingRenderer(context, surface, geometries, materials, this.palette);
     this.scrap = new ScrapRenderer(context, geometries, materials);
@@ -180,7 +182,7 @@ export class SceneRenderer {
     this.buildings.clear(this.palette);
     this.effects.reset();
     this.mutedFrames = 0;
-    this.cropsClearedFor = -1;
+    this.groundClearedFor = -1;
     this.lighting.invalidate();
   }
 
@@ -280,7 +282,7 @@ export class SceneRenderer {
     this.units.update();
     this.ghosts.update(this.fowOverlay.enabled);
     this.buildings.update();
-    this.clearCropsUnderBuildings();
+    this.clearUnderBuildings();
     this.scrap.update();
     if (frame.showIcons) drawStrikeIcons(this.context);
     rings.flush(frame.worldOpacity);
@@ -290,12 +292,12 @@ export class SceneRenderer {
     if (!frame.isMuted) this.effects.playSimEvents();
   }
 
-  /** Hides the crops where buildings stand, and brings them back when the buildings are gone. */
-  private clearCropsUnderBuildings(): void {
+  /** Hides crops and decorations where buildings stand, and brings them back when the buildings are gone. */
+  private clearUnderBuildings(): void {
     const { watch } = this.buildings;
-    if (this.cropsClearedFor === watch.version) return;
-    this.cropsClearedFor = watch.version;
-    this.terrainVisuals.clearCropsUnder(
+    if (this.groundClearedFor === watch.version) return;
+    this.groundClearedFor = watch.version;
+    this.terrainVisuals.clearUnder(
       Array.from(watch.standing, ({ x, z, kind }) => {
         const [sizeX, sizeZ] = BUILDING_FOOTPRINTS[kind];
         return { x, z, halfX: sizeX / 2, halfZ: sizeZ / 2 };

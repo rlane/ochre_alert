@@ -51,7 +51,9 @@ export class UnitRenderer {
   constructor(
     private readonly context: WorldContext,
     geometries: LowPolyGeometrySet,
-    { team, neutral }: WorldMaterials
+    { team, neutral }: WorldMaterials,
+    /** Called in every frame for each tank that the player sees, also outside of the view. */
+    private readonly onTank: (x: number, z: number, heading: number) => void
   ) {
     const colored = true;
     const castShadow = true;
@@ -105,6 +107,7 @@ export class UnitRenderer {
         unit.y += sim.tallBuildings.lift(unit.x, unit.y, unit.z);
       }
       if (this.isHidden(unit)) continue;
+      if (unit.kind === UnitKind.Tank) this.onTank(unit.x, unit.z, unit.hullHeading);
       // The range can reach into the view when the unit is outside.
       this.drawWeaponRange(unit);
       if (!frame.isOnScreen(unit.x, unit.z)) continue;

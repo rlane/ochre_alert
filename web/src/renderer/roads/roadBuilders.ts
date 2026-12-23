@@ -5,7 +5,7 @@ import { MeshBuilder, type Rgb } from './meshBuilder';
 /** One mesh for each material. Curbs, markings and rails have no texture. */
 export interface RoadBuilders {
   readonly asphalt: MeshBuilder;
-  /** Village streets and squares. */
+  /** Village streets and squares. Their alpha is 0 at the sides and 1 in the middle, for `coverWithSnow`. */
   readonly bricks: MeshBuilder;
   /** Village bridges. */
   readonly cobbles: MeshBuilder;
@@ -28,7 +28,7 @@ export function surfaceTint(kind: RoadKind, paving: Paving): Rgb {
 
 export const createRoadBuilders = (paving: Paving): RoadBuilders => ({
   asphalt: new MeshBuilder(),
-  bricks: new MeshBuilder(),
+  bricks: new MeshBuilder(true),
   cobbles: new MeshBuilder(),
   dirt: new MeshBuilder(true),
   plazas: new MeshBuilder(),

@@ -22,7 +22,7 @@ const GROUND: Record<string, string> = {
 };
 const ROADS: Record<string, string> = {
   DirtTrack: '#a07c4c',
-  BrickStreet: '#a4583f',
+  BrickStreet: '#8a6b61',
   Highway: '#4a4a4a',
   UrbanStreet: '#77736c',
 };

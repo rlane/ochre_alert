@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Paving } from './biomes';
+import type { BiomePalette } from './biomes';
 import type { ProceduralTextureSuite } from './proceduralTextures';
 import { addBridge } from './roads/bridgeMesh';
 import { addJunction } from './roads/junctionMesh';
@@ -9,6 +9,7 @@ import { addPlaza } from './roads/plazaMesh';
 import { createRoadBuilders } from './roads/roadBuilders';
 import { addRoad, addTrackEnd } from './roads/roadMesh';
 import { addFountain, addRoundSquare } from './roads/roundSquareMesh';
+import { coverWithSnow } from './roads/snowCover';
 
 export interface RoadBridgeVisuals {
   group: THREE.Group;
@@ -19,7 +20,7 @@ export interface RoadBridgeVisuals {
 export function buildRoadBridgeVisuals(
   layout: RoadLayout,
   textures: ProceduralTextureSuite,
-  paving: Paving
+  { paving, snowCover }: BiomePalette
 ): RoadBridgeVisuals {
   const builders = createRoadBuilders(paving);
   for (const plaza of layout.plazas) addPlaza(layout, plaza, builders);
@@ -35,9 +36,12 @@ export function buildRoadBridgeVisuals(
   const addMesh = (
     builder: MeshBuilder,
     material: THREE.Material,
-    options: { renderOrder: number; castShadow: boolean }
+    options: { renderOrder: number; castShadow: boolean },
+    /** GLSL: 0 in the middle and 1 at the sides, where more snow lies. Without it, there is no snow. */
+    snowEdge?: string
   ) => {
     owned.push(material);
+    if (snowEdge !== undefined && snowCover !== null) coverWithSnow(material, snowCover, snowEdge);
     const geometry = builder.build();
     if (!geometry) return;
     owned.push(geometry);
@@ -70,7 +74,9 @@ export function buildRoadBridgeVisuals(
       depthWrite: false,
       ...offsetBy(-3),
     }),
-    { renderOrder: 4, castShadow: false }
+    { renderOrder: 4, castShadow: false },
+    // The wheels keep two lanes clear of snow
+    'abs(abs(vMapUv.x - 0.5) * 2.0 - 0.32) * 1.4'
   );
   addMesh(
     builders.asphalt,
@@ -84,10 +90,20 @@ export function buildRoadBridgeVisuals(
     { renderOrder: 3, castShadow: false }
   );
   const pavings = [
-    { builder: builders.bricks, map: textures.brickAlbedo, normalMap: textures.brickNormal },
-    { builder: builders.cobbles, map: textures.plazaAlbedo, normalMap: textures.plazaNormal },
+    {
+      builder: builders.bricks,
+      map: textures.brickAlbedo,
+      normalMap: textures.brickNormal,
+      snowEdge: '1.0 - vColor.a',
+    },
+    {
+      builder: builders.cobbles,
+      map: textures.plazaAlbedo,
+      normalMap: textures.plazaNormal,
+      snowEdge: '0.15',
+    },
   ];
-  for (const { builder, map, normalMap } of pavings) {
+  for (const { builder, map, normalMap, snowEdge } of pavings) {
     addMesh(
       builder,
       new THREE.MeshLambertMaterial({
@@ -97,7 +113,8 @@ export function buildRoadBridgeVisuals(
         vertexColors: true,
         ...offsetBy(-2),
       }),
-      { renderOrder: 3, castShadow: false }
+      { renderOrder: 3, castShadow: false },
+      snowEdge
     );
   }
   addMesh(builders.curbs, new THREE.MeshLambertMaterial({ vertexColors: true }), {

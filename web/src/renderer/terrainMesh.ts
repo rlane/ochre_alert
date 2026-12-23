@@ -22,7 +22,8 @@ export interface TerrainVisuals {
   waterMesh: THREE.Mesh | null;
   setFoliageVisible: (visible: boolean) => void;
   syncTreeFow: (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean) => void;
-  clearCropsUnder: FoliagePropsVisuals['clearCropsUnder'];
+  clearUnder: FoliagePropsVisuals['clearUnder'];
+  crushUnder: FoliagePropsVisuals['crushUnder'];
   updateWaterTime: (elapsedSec: number) => void;
   dispose: () => void;
 }
@@ -565,7 +566,7 @@ vec3 tTriW = vec3(0.0);
     types.slice()
   );
   const roadLayout = new RoadLayout(features, ground);
-  const roadBridge = buildRoadBridgeVisuals(roadLayout, textures, palette.paving);
+  const roadBridge = buildRoadBridgeVisuals(roadLayout, textures, palette);
   group.add(roadBridge.group);
 
   // --- 6. Mixed Pine + Broadleaf Trees, Undergrowth Shrubs & Sculpted Granite Rock Outcrops ---
@@ -588,7 +589,8 @@ vec3 tTriW = vec3(0.0);
     waterMesh,
     setFoliageVisible: foliage.setCanopyVisible,
     syncTreeFow: foliage.syncFow,
-    clearCropsUnder: foliage.clearCropsUnder,
+    clearUnder: foliage.clearUnder,
+    crushUnder: foliage.crushUnder,
     updateWaterTime: (elapsedSec: number) => {
       waterUniforms.uTime.value = elapsedSec;
     },
