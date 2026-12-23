@@ -31,8 +31,12 @@ impl World {
         self.sep_push_x.resize(n, 0.0);
         self.sep_push_z.resize(n, 0.0);
 
+        let mut any_changed_cell = true;
         for _iter in 0..iterations {
-            self.spatial.rebuild_units_only(&self.units);
+            if any_changed_cell {
+                self.spatial.rebuild_units_only(&self.units);
+            }
+            any_changed_cell = false;
             self.sep_push_x.fill(0.0);
             self.sep_push_z.fill(0.0);
             let push_x = &mut self.sep_push_x;
@@ -250,6 +254,8 @@ impl World {
                         any_moved = true;
                     }
                 }
+                let moved_to = (self.units.pos_x[i], self.units.pos_z[i]);
+                any_changed_cell |= !self.spatial.is_same_cell((ox, oz), moved_to);
             }
             if !any_moved {
                 break;

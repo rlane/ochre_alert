@@ -199,7 +199,8 @@ impl<'a> Shooter<'a> {
     pub fn choose_target(&self, ordered_target_id: u32) -> Option<Choice> {
         let mut search = Search {
             shooter: self,
-            group: Vec::with_capacity(16),
+            // Most units have no enemy in range, and then this never allocates.
+            group: Vec::new(),
             blocked: None,
         };
         if ordered_target_id != 0 {

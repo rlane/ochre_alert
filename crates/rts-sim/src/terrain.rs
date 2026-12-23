@@ -365,6 +365,41 @@ impl TerrainGrid {
         self.building_occ[self.index(ix, iz)] == 0
     }
 
+    /// Whether a square of `2 * radius` around `(x, z)` is on dry land, clear of terrain that
+    /// `layer` can't enter. A quick test for open ground: `false` means that it is unclear.
+    #[inline]
+    fn is_open_ground(&self, x: f32, z: f32, radius: f32, layer: NavLayer) -> bool {
+        let (min_x, max_x) = (x - radius, x + radius);
+        let (min_z, max_z) = (z - radius, z + radius);
+        let on_map = min_x >= 1.5
+            && min_z >= 1.5
+            && max_x <= self.width as f32 - 1.5
+            && max_z <= self.height as f32 - 1.5;
+        if !on_map || self.river_sdf.len() != self.cells.len() {
+            return false;
+        }
+
+        let blocks_tank = layer == NavLayer::Tank;
+        let is_clear = (min_z as usize..=max_z as usize).all(|iz| {
+            let row = iz * self.width as usize;
+            self.cells[row + min_x as usize..=row + max_x as usize]
+                .iter()
+                .all(|&c| {
+                    c != TerrainCell::Cliff as u8
+                        && !(blocks_tank && c == TerrainCell::Forest as u8)
+                })
+        });
+        // The samples that `sample_river_sdf` interpolates between. The limit is a little higher
+        // than in `is_terrain_passable` to allow for rounding.
+        is_clear
+            && ((min_z - 0.5) as usize..=(max_z - 0.5) as usize + 1).all(|iz| {
+                let row = iz * self.width as usize;
+                self.river_sdf[row + (min_x - 0.5) as usize..=row + (max_x - 0.5) as usize + 1]
+                    .iter()
+                    .all(|&d| d >= 0.36)
+            })
+    }
+
     /// Checks 8-point perimeter + center terrain passability for a ground footprint of `radius`.
     #[inline]
     pub fn is_footprint_terrain_passable(
@@ -374,6 +409,9 @@ impl TerrainGrid {
         radius: f32,
         layer: NavLayer,
     ) -> bool {
+        if self.is_open_ground(x, z, radius.max(0.0), layer) {
+            return true;
+        }
         let unit_kind = layer.sample_unit_kind();
         if !self.is_terrain_passable(unit_kind, x, z) {
             return false;
@@ -392,6 +430,18 @@ impl TerrainGrid {
     /// Checks 8-point perimeter + center clearance against solid `building_occ` footprints.
     #[inline]
     pub fn is_footprint_building_clear(&self, x: f32, z: f32, radius: f32) -> bool {
+        // Most of the time there is nothing around at all.
+        let reach = radius.max(0.0);
+        let (min_x, min_z) = self.tile_at_world(x - reach, z - reach);
+        let (max_x, max_z) = self.tile_at_world(x + reach, z + reach);
+        if (min_z..=max_z).all(|iz| {
+            self.building_occ[self.index(min_x, iz)..=self.index(max_x, iz)]
+                .iter()
+                .all(|&id| id == 0)
+        }) {
+            return true;
+        }
+
         let (cx, cz) = self.tile_at_world(x, z);
         if self.building_occ[self.index(cx, cz)] != 0 {
             return false;

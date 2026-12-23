@@ -88,6 +88,12 @@ impl SpatialHash {
         }
     }
 
+    /// Whether both positions are in the same grid cell.
+    #[inline]
+    pub(crate) fn is_same_cell(&self, a: (f32, f32), b: (f32, f32)) -> bool {
+        self.cell_coords(a.0, a.1) == self.cell_coords(b.0, b.1)
+    }
+
     #[inline]
     fn cell_coords(&self, x: f32, z: f32) -> (usize, usize) {
         let cx = ((x.max(0.0) as usize) >> SPATIAL_CELL_SHIFT).min(self.grid_w - 1);
