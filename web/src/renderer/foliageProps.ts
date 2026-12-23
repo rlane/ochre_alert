@@ -284,6 +284,7 @@ export function buildFoliagePropsVisuals(
   };
 
   const isOnRoadOrPlaza = (x: number, z: number, pad = 1.4): boolean => {
+    if (features.round_squares?.some((q) => Math.hypot(x - q.x, z - q.z) <= q.radius + pad)) return true;
     for (let i = 0; i < features.plazas.length; i++) {
       const p = features.plazas[i];
       const dx = x - p.x;

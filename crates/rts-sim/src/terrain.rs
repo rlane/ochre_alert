@@ -928,6 +928,14 @@ pub(crate) fn sculpt_ground(
                 }
             }
 
+            // Village squares are level, easing back into the hills over the last few tiles
+            for sq in &features.round_squares {
+                let d = ((x - sq.x).powi(2) + (z - sq.z).powi(2)).sqrt() - sq.radius;
+                let t = (d / 6.0).clamp(0.0, 1.0);
+                let s = t * t * (3.0 - 2.0 * t);
+                elev = 1.0 * (1.0 - s) + elev * s;
+            }
+
             let mut cell = TerrainCell::Open;
 
             // Sculpted rocky cliff plateaus & ridge escarpments

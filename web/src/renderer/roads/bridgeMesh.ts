@@ -23,6 +23,9 @@ const WALL_TEXTURE_SCALE = 0.24;
 const RAMP_OVERLAP = 0.22;
 const RAMP_OVERLAP_DROP = 0.002;
 
+const COBBLE_TEXTURE_SCALE = 0.2;
+const COBBLE_COLOR: Rgb = [0.94, 0.88, 0.8];
+
 const PARAPET_TOP: Rgb = [0.84, 0.83, 0.8];
 const WALL_COLOR: Rgb = [1, 1, 1];
 const PIER_TOP: Rgb = [0.82, 0.8, 0.76];
@@ -41,11 +44,16 @@ const RAIL_SIDE: Rgb = [0.34, 0.37, 0.42];
 
 type BoxColors = readonly [Rgb, Rgb, Rgb, Rgb];
 
-export function addBridge(bridge: BridgeShape, builders: RoadBuilders): void {
+/** `isCobbled`: for villages. */
+export function addBridge(
+  bridge: BridgeShape,
+  builders: RoadBuilders,
+  isCobbled = false
+): void {
   const [rampStart, deckStart, deckEnd, rampEnd] = bridge.sections;
-  addRampOrDeck(bridge, rampStart, deckStart, builders);
-  addRampOrDeck(bridge, deckStart, deckEnd, builders);
-  addRampOrDeck(bridge, deckEnd, rampEnd, builders);
+  addRampOrDeck(bridge, rampStart, deckStart, builders, isCobbled);
+  addRampOrDeck(bridge, deckStart, deckEnd, builders, isCobbled);
+  addRampOrDeck(bridge, deckEnd, rampEnd, builders, isCobbled);
   addPiers(bridge, builders);
   addRails(bridge, builders.rails);
 }
@@ -54,7 +62,8 @@ function addRampOrDeck(
   bridge: BridgeShape,
   from: BridgeSection,
   to: BridgeSection,
-  { asphalt, markings, curbs, masonry }: RoadBuilders
+  { asphalt, cobbles, markings, curbs, masonry }: RoadBuilders,
+  isCobbled: boolean
 ): void {
   const isDeck = from.y === bridge.deckY && to.y === bridge.deckY;
 
@@ -65,14 +74,16 @@ function addRampOrDeck(
       y -= RAMP_OVERLAP_DROP;
     }
     const v = (along + bridge.rampLength) * ASPHALT_TEXTURE_SCALE;
+    const u = isCobbled ? halfWidth * COBBLE_TEXTURE_SCALE : 0;
     return {
-      left: vertex(bridge.at(along, halfWidth), y, 0, v),
-      right: vertex(bridge.at(along, -halfWidth), y, 1, v),
+      left: vertex(bridge.at(along, halfWidth), y, u, v),
+      right: vertex(bridge.at(along, -halfWidth), y, isCobbled ? -u : 1, v),
     };
   };
   const start = asphaltEnd(from);
   const end = asphaltEnd(to);
-  asphalt.quad(start.left, start.right, end.right, end.left);
+  if (isCobbled) cobbles.quad(start.left, start.right, end.right, end.left, COBBLE_COLOR);
+  else asphalt.quad(start.left, start.right, end.right, end.left);
 
   /** `left`: from the middle of the bridge. */
   const addLine = (left: (at: BridgeSection) => number, halfWidth: number, paint: Rgb) => {
@@ -83,10 +94,12 @@ function addRampOrDeck(
     });
     addStrip(markings, edge(from), edge(to), paint);
   };
-  for (const line of CENTER_LINES) addLine(() => line, CENTER_LINE_HALF_WIDTH, CENTER_LINE_PAINT);
-  for (const side of [-1, 1]) {
-    const line = ({ halfWidth }: BridgeSection) => side * (halfWidth - EDGE_LINE_INSET);
-    addLine(line, EDGE_LINE_HALF_WIDTH, EDGE_LINE_PAINT);
+  if (!isCobbled) {
+    for (const line of CENTER_LINES) addLine(() => line, CENTER_LINE_HALF_WIDTH, CENTER_LINE_PAINT);
+    for (const side of [-1, 1]) {
+      const line = ({ halfWidth }: BridgeSection) => side * (halfWidth - EDGE_LINE_INSET);
+      addLine(line, EDGE_LINE_HALF_WIDTH, EDGE_LINE_PAINT);
+    }
   }
 
   // The curbs of the ramps rise to the parapets of the deck.

@@ -56,6 +56,8 @@ export interface ProceduralTextureSuite {
   asphaltNormal: THREE.DataTexture;
   plazaAlbedo: THREE.DataTexture;
   plazaNormal: THREE.DataTexture;
+  brickAlbedo: THREE.DataTexture;
+  brickNormal: THREE.DataTexture;
   sandBankAlbedo: THREE.DataTexture;
   sandBankNormal: THREE.DataTexture;
   seawallAlbedo: THREE.DataTexture;
@@ -413,6 +415,43 @@ export function createProceduralTextureSuite(maxAnisotropy = 8): ProceduralTextu
   }
   const plazaNorm = buildNormalFromHeight(plazaH, N, 2.4);
 
+  // --- 5b. Village Brick Paving: basket weave, pairs of bricks turning a quarter in alternate cells ---
+  const brickCol = new Uint8Array(pixels * 4);
+  const brickH = new Float32Array(pixels);
+  const WEAVE = 8;
+  for (let y = 0; y < N; y++) {
+    const v = y / N;
+    for (let x = 0; x < N; x++) {
+      const u = x / N;
+      const idx = y * N + x;
+      const cu = Math.floor(u * WEAVE);
+      const cv = Math.floor(v * WEAVE);
+      const turned = ((cu + cv) & 1) === 1;
+      const fu = u * WEAVE - cu;
+      const fv = v * WEAVE - cv;
+      // `across` runs over the two bricks of a cell, `along` follows their length
+      const across = (turned ? fu : fv) * 2;
+      const along = turned ? fv : fu;
+      const half = Math.min(1, Math.floor(across));
+      const fa = across - half;
+      const jointDist = Math.min(fa * 0.5, (1 - fa) * 0.5, along, 1 - along);
+      const joint = jointDist < 0.035 ? 1 - jointDist / 0.035 : 0;
+
+      const brickTint = tileHash(cu * 2 + half, cv, WEAVE * 2, 811);
+      const weather = tileFbm(u, v, 5, 3, 823);
+      const grain = tileHash(x, y, N, 827);
+      const shade = 1 + (brickTint - 0.5) * 0.2 + (weather - 0.5) * 0.18 + (grain - 0.5) * 0.08;
+      const mix = joint * 0.75;
+      const o = idx * 4;
+      brickCol[o] = clampByte((turned ? 158 : 174) * shade * (1 - mix) + 118 * mix);
+      brickCol[o + 1] = clampByte((turned ? 78 : 89) * shade * (1 - mix) + 98 * mix);
+      brickCol[o + 2] = clampByte((turned ? 53 : 63) * shade * (1 - mix) + 82 * mix);
+      brickCol[o + 3] = 255;
+      brickH[idx] = 0.7 - joint * 0.4 + (brickTint - 0.5) * 0.12 + (grain - 0.5) * 0.08;
+    }
+  }
+  const brickNorm = buildNormalFromHeight(brickH, N, 2.0);
+
   // --- 6. Rural Sandy / Pebble Riverbank ---
   const bankCol = new Uint8Array(pixels * 4);
   const bankH = new Float32Array(pixels);
@@ -570,6 +609,8 @@ export function createProceduralTextureSuite(maxAnisotropy = 8): ProceduralTextu
   const asphaltNormal = makeDataTexture(aspNorm, N, false, maxAnisotropy);
   const plazaAlbedo = makeDataTexture(plazaCol, N, true, maxAnisotropy);
   const plazaNormal = makeDataTexture(plazaNorm, N, false, maxAnisotropy);
+  const brickAlbedo = makeDataTexture(brickCol, N, true, maxAnisotropy);
+  const brickNormal = makeDataTexture(brickNorm, N, false, maxAnisotropy);
   const sandBankAlbedo = makeDataTexture(bankCol, N, true, maxAnisotropy);
   const sandBankNormal = makeDataTexture(bankNorm, N, false, maxAnisotropy);
   const seawallAlbedo = makeDataTexture(wallCol, N, true, maxAnisotropy);
@@ -587,6 +628,8 @@ export function createProceduralTextureSuite(maxAnisotropy = 8): ProceduralTextu
     asphaltNormal,
     plazaAlbedo,
     plazaNormal,
+    brickAlbedo,
+    brickNormal,
     sandBankAlbedo,
     sandBankNormal,
     seawallAlbedo,
@@ -603,6 +646,8 @@ export function createProceduralTextureSuite(maxAnisotropy = 8): ProceduralTextu
       asphaltNormal.dispose();
       plazaAlbedo.dispose();
       plazaNormal.dispose();
+      brickAlbedo.dispose();
+      brickNormal.dispose();
       sandBankAlbedo.dispose();
       sandBankNormal.dispose();
       seawallAlbedo.dispose();

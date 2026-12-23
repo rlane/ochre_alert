@@ -335,6 +335,14 @@ impl UrbanPlaza {
     }
 }
 
+/// Round brick-paved village square. Purely visual: its tiles are open ground.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RoundSquare {
+    pub x: f32,
+    pub z: f32,
+    pub radius: f32,
+}
+
 /// Sculpted high-ground cliff plateau / rocky escarpment with optional sloped access ramp.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct CliffRidge {
@@ -492,6 +500,11 @@ pub struct MapFeatures {
     pub forest_species: Option<ForestSpecies>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<CropField>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub round_squares: Vec<RoundSquare>,
+    /// Centres of low, purely visual fountains. Units cross them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fountains: Vec<[f32; 2]>,
 }
 
 impl MapFeatures {

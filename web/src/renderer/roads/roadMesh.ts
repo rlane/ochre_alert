@@ -23,6 +23,7 @@ import { isDirt, type Road } from './roadNetwork';
 import {
   ASPHALT_LIFT,
   ASPHALT_TEXTURE_SCALE,
+  BRICK_TEXTURE_SCALE,
   CENTER_LINE_HALF_WIDTH,
   CENTER_LINE_PAINT,
   CENTER_LINES,
@@ -31,6 +32,7 @@ import {
   EDGE_LINE_INSET,
   EDGE_LINE_PAINT,
   MARKING_LIFT,
+  curbColors,
 } from './roadProfile';
 import { addRoadCurb, addStrip } from './strips';
 
@@ -48,6 +50,11 @@ const CROSSWALK_CLEARANCE = 1.85;
 
 const DIRT_ALPHA = 0.94;
 const DIRT_EDGE_LIFT = 0.025;
+/** So that the square end of a track doesn't show where it meets a village bridge at an angle. */
+const TRACK_UNDER_RAMP = 1.1;
+
+/** Of the ground under the road. */
+type BaseHeight = (p: Vec2) => number;
 
 /** A cut across a road. */
 class RoadCut {
@@ -64,11 +71,11 @@ class RoadCut {
     /** Of the texture along the road. */
     public readonly v: number,
     halfWidth: number,
-    ground: RoadGround,
+    base: BaseHeight,
     lift: number
   ) {
-    this.leftY = ground.roadBase(this.at(halfWidth)) + lift;
-    this.rightY = ground.roadBase(this.at(-halfWidth)) + lift;
+    this.leftY = base(this.at(halfWidth)) + lift;
+    this.rightY = base(this.at(-halfWidth)) + lift;
     this.centerY = lerp(this.leftY, this.rightY, 0.5);
   }
 
@@ -81,9 +88,10 @@ class RoadCut {
 export function addRoad(layout: RoadLayout, road: Road, builders: RoadBuilders): void {
   const points = subdivide(road, layout.bridges);
   if (points.length < 2) return;
-  const cuts = cutAt(points, road, layout.ground);
+  const base = baseOf(layout, road);
+  const cuts = cutAt(points, road, base);
   const bridgeShare = isDirt(road)
-    ? { margin: 0, widthShare: 0.58, withRamps: true }
+    ? { margin: layout.isVillage ? -TRACK_UNDER_RAMP : 0, widthShare: 0.58, withRamps: true }
     : { margin: -0.02, widthShare: 0.62, withRamps: true };
 
   let along = 0;
@@ -92,7 +100,7 @@ export function addRoad(layout: RoadLayout, road: Road, builders: RoadBuilders):
     const length = distance(from.center, to.center);
     const middle = between(from.center, to.center);
     if (!layout.bridges.some((bridge) => bridge.isInRectangle(middle, bridgeShare))) {
-      if (isDirt(road)) addDirt(layout, road, from, to, builders.dirt);
+      if (isDirt(road)) addDirt(layout, road, from, to, base, builders.dirt);
       else addPavement(layout, road, points, i, from, to, along + length / 2, builders);
     }
     along += length;
@@ -151,7 +159,13 @@ function findRampEnds(a: Vec2, b: Vec2, bridge: BridgeShape): number[] {
     .map((t) => t * length);
 }
 
-function cutAt(points: readonly Vec2[], road: Road, ground: RoadGround): RoadCut[] {
+/** The ground under a ramp is as high as the ramp, and a track goes on under it. */
+function baseOf({ ground, bridges, isVillage }: RoadLayout, road: Road): BaseHeight {
+  if (!isVillage || !isDirt(road)) return (p) => ground.roadBase(p);
+  return (p) => ground.roadBase(bridges.reduce((q, bridge) => bridge.moveOffRamp(q), p));
+}
+
+function cutAt(points: readonly Vec2[], road: Road, base: BaseHeight): RoadCut[] {
   const lift = isDirt(road) ? DIRT_LIFT : ASPHALT_LIFT;
   let along = 0;
   return points.map((p, i) => {
@@ -165,8 +179,8 @@ function cutAt(points: readonly Vec2[], road: Road, ground: RoadGround): RoadCut
     const isUTurn = Math.hypot(sum.x, sum.z) < 0.05;
     const forward = isUTurn ? before : normalize(sum);
     const stretch = isUTurn ? 1 : Math.min(1.85, 1 / Math.max(0.45, dot(forward, before)));
-    const v = along * ASPHALT_TEXTURE_SCALE;
-    return new RoadCut(p, leftOf(forward), stretch, v, road.halfWidth, ground, lift);
+    const v = along * (road.kind === 'BrickStreet' ? BRICK_TEXTURE_SCALE : ASPHALT_TEXTURE_SCALE);
+    return new RoadCut(p, leftOf(forward), stretch, v, road.halfWidth, base, lift);
   });
 }
 
@@ -178,15 +192,20 @@ function addPavement(
   from: RoadCut,
   to: RoadCut,
   along: number,
-  { asphalt, curbs, markings }: RoadBuilders
+  { asphalt, bricks, curbs, markings }: RoadBuilders
 ): void {
   const { network } = layout;
   const { halfWidth } = road;
+  const isBrick = road.kind === 'BrickStreet';
+  const surface = isBrick ? bricks : asphalt;
+  // Asphalt has one texture from side to side. Bricks keep their size.
+  const u = (side: 1 | 0 | -1) =>
+    isBrick ? side * halfWidth * BRICK_TEXTURE_SCALE : (1 - side) / 2;
   const corner = (cut: RoadCut, side: 1 | -1) =>
-    vertex(cut.at(side * halfWidth), side > 0 ? cut.leftY : cut.rightY, side > 0 ? 0 : 1, cut.v);
-  const center = (cut: RoadCut) => vertex(cut.center, cut.centerY, 0.5, cut.v);
-  asphalt.quad(corner(from, 1), center(from), center(to), corner(to, 1));
-  asphalt.quad(center(from), corner(from, -1), corner(to, -1), center(to));
+    vertex(cut.at(side * halfWidth), side > 0 ? cut.leftY : cut.rightY, u(side), cut.v);
+  const center = (cut: RoadCut) => vertex(cut.center, cut.centerY, u(0), cut.v);
+  surface.quad(corner(from, 1), center(from), center(to), corner(to, 1));
+  surface.quad(center(from), corner(from, -1), corner(to, -1), center(to));
 
   // Curbs and lines stop where other roads join.
   const middle = between(from.center, to.center);
@@ -216,8 +235,11 @@ function addPavement(
     // On the inside of a tight bend, the curb would run backwards.
     const isForward =
       dot({ x: end.outer.x - start.outer.x, z: end.outer.z - start.outer.z }, forward) > 0.001;
-    if (!isForward || !isFree(between(start.outer, end.outer), 0.24, 0.96)) continue;
-    addRoadCurb(curbs, start, end, side > 0 ? from.left : reverse(from.left));
+    const curbMiddle = between(start.outer, end.outer);
+    if (!isForward || !isFree(curbMiddle, 0.24, 0.96)) continue;
+    if (layout.isOnRoundSquare(curbMiddle, 0.1)) continue;
+    const outward = side > 0 ? from.left : reverse(from.left);
+    addRoadCurb(curbs, start, end, outward, curbColors(road.kind));
 
     if (road.kind !== 'Highway') continue;
     const line = side * (halfWidth - EDGE_LINE_INSET);
@@ -227,6 +249,7 @@ function addPavement(
     addLine(markings, from, to, line, EDGE_LINE_HALF_WIDTH, EDGE_LINE_PAINT, y);
   }
 
+  if (isBrick) return;
   if (isAtCrosswalk(middle, road.crosswalks)) return;
   if (road.kind === 'Highway') {
     for (const line of CENTER_LINES) {
@@ -287,10 +310,11 @@ function addCrosswalk(
 
 /** The track fades out at its sides, and where it runs into a paved road. */
 function addDirt(
-  { network, ground }: RoadLayout,
+  { network }: RoadLayout,
   { halfWidth }: Road,
   from: RoadCut,
   to: RoadCut,
+  base: BaseHeight,
   dirt: MeshBuilder
 ): void {
   const isOnRoad = (cut: RoadCut) => network.isOnPavedRoad(cut.center, -0.45);
@@ -304,7 +328,7 @@ function addDirt(
     const edge = halfWidth + (isAtRoad ? 0.95 : 0.55);
     const edgeVertex = (left: number, u: number) => {
       const p = cut.at(left);
-      return vertex(p, ground.roadBase(p) + DIRT_EDGE_LIFT + lift, u, cut.v, 0);
+      return vertex(p, base(p) + DIRT_EDGE_LIFT + lift, u, cut.v, 0);
     };
     return [
       edgeVertex(edge, 0),

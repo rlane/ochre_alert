@@ -10,17 +10,14 @@ use serde::Deserialize;
 
 use crate::map_features::{
     BankStyle, BiomeKind, BridgeSpan, BridgeStyle, CliffRidge, CropField, CropKind, ForestSpecies,
-    MapFeatures, RiverPoint, RiverSpline, RoadKind, RoadPolyline, UrbanPlaza, BRIDGE_DECK_HEIGHT,
-    SCREEN_0_DEG, SCREEN_90_DEG,
+    MapFeatures, RiverPoint, RiverSpline, RoadKind, RoadPolyline, RoundSquare, UrbanPlaza,
+    BRIDGE_DECK_HEIGHT, SCREEN_0_DEG, SCREEN_90_DEG,
 };
 use crate::terrain::{
     level_flat_building_pad, paint_roads_and_bridges, rolling_hills, sculpt_ground,
     team_spawn_regions, CivilianPlacement, MapMetadata, TerrainGrid,
 };
 use crate::types::{BuildingKind, MapBiome, MapId, TerrainCell};
-
-/// The village square spans this share of the radius its ring road encloses.
-const VILLAGE_SQUARE_FILL: f32 = 0.7;
 
 /// Half width (tiles) of an open square between city streets.
 const CITY_SQUARE_HALF: f32 = 11.0;
@@ -221,22 +218,42 @@ fn map_features(file: &MapFile, spec: &MapSpec) -> MapFeatures {
         })
         .collect();
     let plazas = file
-        .village
+        .squares
         .iter()
-        .map(|v| UrbanPlaza {
-            x: centre,
-            z: centre,
-            half_x: v.square_radius * VILLAGE_SQUARE_FILL,
-            half_z: v.square_radius * VILLAGE_SQUARE_FILL,
-            angle_rad: 0.0,
-        })
-        .chain(file.squares.iter().map(|&[x, z]| UrbanPlaza {
+        .map(|&[x, z]| UrbanPlaza {
             x,
             z,
             half_x: CITY_SQUARE_HALF,
             half_z: CITY_SQUARE_HALF,
             angle_rad: 0.0,
-        }))
+        })
+        .collect();
+    let round_squares: Vec<RoundSquare> = file
+        .village
+        .iter()
+        .map(|v| RoundSquare {
+            x: centre,
+            z: centre,
+            radius: v.square_radius,
+        })
+        .collect();
+    // A fountain marks every square that has no Oil Derrick standing in it.
+    let has_derrick = |x: f32, z: f32| {
+        file.buildings.iter().any(|&(kind, bx, bz)| {
+            kind.is_oil_derrick()
+                && (bx - x).abs() < CITY_SQUARE_HALF
+                && (bz - z).abs() < CITY_SQUARE_HALF
+        })
+    };
+    let fountains = round_squares
+        .iter()
+        .map(|sq| [sq.x, sq.z])
+        .chain(
+            file.squares
+                .iter()
+                .copied()
+                .filter(|&[x, z]| !has_derrick(x, z)),
+        )
         .collect();
     let cliffs = file
         .cliffs
@@ -275,6 +292,8 @@ fn map_features(file: &MapFile, spec: &MapSpec) -> MapFeatures {
         cliffs,
         forest_species: Some(spec.forest_species),
         fields,
+        round_squares,
+        fountains,
         ..Default::default()
     };
     features.compute_road_junctions();

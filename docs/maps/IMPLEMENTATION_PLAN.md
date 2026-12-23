@@ -13,7 +13,8 @@ This document is meant to be enough for someone new to the project to do the wor
 | 2 Load authored maps | Done. `cargo test -p rts-sim authored_map`, then `node tools/check-map-parity.mjs` for WASM |
 | 3 Crops | Done. Screenshots: `node tools/playtest/map-shots.mjs target/shots farmland/2` |
 | 4 Larger civilian buildings | Done. `cargo test -p rts-sim big_civ`, and `map-shots.mjs target/shots urban_desert/2 --units` |
-| 5 to 10 | Not started. Urban Desert already loads in tests and tools, but is not listed |
+| 5 Brick streets | Done. `map-shots.mjs target/shots alpine_village/2 --views=mid,close`. Also draws the round village square, its fountain and cobbled bridge decks |
+| 6 to 10 | Not started. Urban Desert already loads in tests and tools, but is not listed |
 
 - [Pictures](#target-pictures)
 - [Decisions already made](#decisions-already-made)
@@ -304,7 +305,7 @@ Buildings block shots but not sight. That is today's rule for every building, an
 **Steps**
 1. List the map, with 2, 3 and 4 teams allowed.
 2. Set `forest_species` to `Pine`.
-3. Add one `UrbanPlaza` at the centre for the village square, with half sizes of about 0.7 × `square_radius`. Add a small well or fountain.
+3. ~~Village square with a small fountain.~~ Done in Phase 5 as `round_squares` and `fountains`; the concept shows a round brick square, so it is not an `UrbanPlaza`.
 4. Give houses pitched roofs if cheap. Otherwise the existing civilian models are fine until Phase 9.
 5. Check bridges at unusual angles. The village bridges on the 2-team map and most bridges on the 3-team map are not at 0°, 45° or 90°, and the bridge code has only been used at those angles.
 6. Measure tree cost. There are 27,764 forest tiles on the 2-team map, or about 3,000 trees.

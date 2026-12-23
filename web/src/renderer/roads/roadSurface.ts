@@ -10,6 +10,7 @@ import {
   DIRT_LIFT,
   PLAZA_CURB_LIFT,
   PLAZA_LIFT,
+  ROUND_SQUARE_LIFT,
   WATER_LEVEL,
 } from './roadProfile';
 
@@ -43,6 +44,7 @@ export class RoadSurface {
 
     const layers = [WATER_LEVEL + 0.02, ground.interpolate(this.drawnHeights, p)];
     for (const plaza of plazas) layers.push(this.plazaHeight(plaza, p));
+    if (this.layout.isOnRoundSquare(p, 0)) layers.push(ground.roadBase(p) + ROUND_SQUARE_LIFT);
     if (this.layout.junctions.some((junction) => isOnJunction(junction, p, 0))) {
       layers.push(ground.roadBase(p) + ASPHALT_LIFT);
     } else {
@@ -67,7 +69,8 @@ export class RoadSurface {
     if (fromCenter === Infinity) return -Infinity;
     if (isDirt(road)) return ground.roadBase(p) + DIRT_LIFT;
     if (fromCenter <= road.halfWidth) return ground.roadBase(p) + ASPHALT_LIFT;
-    // Curbs stop where another road joins.
+    // Curbs stop where another road or a round square joins.
+    if (this.layout.isOnRoundSquare(p, 0.1)) return -Infinity;
     if (network.isOnPavedRoad(p, 0.24, road) || network.isOnDirtTrack(p)) return -Infinity;
     return ground.roadBase(p) + ASPHALT_LIFT + CURB_HEIGHT;
   }

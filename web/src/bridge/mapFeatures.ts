@@ -107,6 +107,13 @@ export interface RockOutcrop {
   angle_rad: number;
 }
 
+/** Round brick-paved village square (visual only). */
+export interface RoundSquare {
+  x: number;
+  z: number;
+  radius: number;
+}
+
 export interface MapFeatures {
   schema_version: number;
   biome: BiomeKind;
@@ -120,6 +127,9 @@ export interface MapFeatures {
   /** Species for forest tiles outside every `forests` cluster; authored maps only set this. */
   forest_species?: ForestSpecies;
   fields?: CropField[];
+  round_squares?: RoundSquare[];
+  /** Centres of low, visual-only fountains. */
+  fountains?: [number, number][];
   rocks: RockOutcrop[];
 }
 
@@ -154,6 +164,8 @@ export function parseMapFeaturesJson(json: string | null | undefined): MapFeatur
       forests: Array.isArray(parsed.forests) ? parsed.forests : [],
       forest_species: parsed.forest_species,
       fields: Array.isArray(parsed.fields) ? parsed.fields : [],
+      round_squares: Array.isArray(parsed.round_squares) ? parsed.round_squares : [],
+      fountains: Array.isArray(parsed.fountains) ? parsed.fountains : [],
       rocks: Array.isArray(parsed.rocks) ? parsed.rocks : [],
     };
   } catch {

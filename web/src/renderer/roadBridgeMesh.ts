@@ -7,6 +7,7 @@ import type { MeshBuilder } from './roads/meshBuilder';
 import { addPlaza } from './roads/plazaMesh';
 import { createRoadBuilders } from './roads/roadBuilders';
 import { addRoad } from './roads/roadMesh';
+import { addFountain, addRoundSquare } from './roads/roundSquareMesh';
 import { addSeawalls } from './roads/seawallMesh';
 
 export interface RoadBridgeVisuals {
@@ -22,9 +23,11 @@ export function buildRoadBridgeVisuals(
   const builders = createRoadBuilders();
   for (const plaza of layout.plazas) addPlaza(layout, plaza, builders);
   for (const junction of layout.junctions) addJunction(layout, junction, builders);
+  for (const square of layout.roundSquares) addRoundSquare(layout, square, builders);
+  for (const fountain of layout.fountains) addFountain(layout.ground, fountain, builders.curbs);
   for (const road of layout.network.roads) addRoad(layout, road, builders);
   for (const river of layout.rivers) addSeawalls(layout, river, builders);
-  for (const bridge of layout.bridges) addBridge(bridge, builders);
+  for (const bridge of layout.bridges) addBridge(bridge, builders, layout.isVillage);
 
   const group = new THREE.Group();
   const owned: { dispose(): void }[] = [];
@@ -78,6 +81,23 @@ export function buildRoadBridgeVisuals(
     }),
     { renderOrder: 3, castShadow: false }
   );
+  const pavings = [
+    { builder: builders.bricks, map: textures.brickAlbedo, normalMap: textures.brickNormal },
+    { builder: builders.cobbles, map: textures.plazaAlbedo, normalMap: textures.plazaNormal },
+  ];
+  for (const { builder, map, normalMap } of pavings) {
+    addMesh(
+      builder,
+      new THREE.MeshLambertMaterial({
+        map,
+        normalMap,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        vertexColors: true,
+        ...offsetBy(-2),
+      }),
+      { renderOrder: 3, castShadow: false }
+    );
+  }
   addMesh(builders.curbs, new THREE.MeshLambertMaterial({ vertexColors: true }), {
     renderOrder: 4,
     castShadow: true,

@@ -45,17 +45,20 @@ export interface Junction {
   readonly outline: readonly Vec2[];
   readonly corners: readonly JunctionCorner[];
   readonly curbWidth: number;
+  /** Of its surface. */
+  readonly kind: RoadKind;
 }
 
 export function createJunctions(
   mapJunctions: readonly RoadJunction[],
-  bridges: readonly BridgeShape[]
+  bridges: readonly BridgeShape[],
+  roads: readonly Road[]
 ): Junction[] {
   const isOnBridge = (p: Vec2) =>
     bridges.some((b) => b.isInRectangle(p, { margin: 1, widthShare: 0.85, withRamps: true }));
   return mapJunctions
     .filter((junction) => !isOnBridge(junction))
-    .map((junction) => ({ junction, arms: createArms(junction) }))
+    .map((junction) => ({ junction, arms: createArms(junction, roads) }))
     .filter(({ arms }) => arms.length >= 3)
     .map(({ junction, arms }) => createJunction({ x: junction.x, z: junction.z }, arms));
 }
@@ -77,9 +80,10 @@ export function isOnJunction({ center, outline }: Junction, p: Vec2, pad: number
 export function trimRoads(roads: readonly Road[], junctions: readonly Junction[]): Road[] {
   return roads.flatMap((road) => {
     if (isDirt(road)) return [road];
+    const trim = (points: readonly Vec2[]) => trimStart(points, junctions, road.kind);
     return splitAtJunctions(road.points, junctions)
-      .map((points) => trimStart(points, junctions))
-      .map((points) => [...trimStart([...points].reverse(), junctions)].reverse())
+      .map((points) => trim(points))
+      .map((points) => [...trim([...points].reverse())].reverse())
       .filter((points) => points.length >= 2)
       .map((points, i) =>
         createRoad(
@@ -95,11 +99,16 @@ export function trimRoads(roads: readonly Road[], junctions: readonly Junction[]
   });
 }
 
-function createArms({ arms: mapArms, radius }: RoadJunction): JunctionArm[] {
+function createArms(junction: RoadJunction, roads: readonly Road[]): JunctionArm[] {
+  const { arms: mapArms, radius } = junction;
   const sorted = mapArms
     .filter((arm) => arm.kind !== 'DirtTrack')
     .map((arm) => ({
-      angle: normalizeAngle(arm.angle_rad),
+      angle: normalizeAngle(
+        arm.kind === 'BrickStreet'
+          ? directionOfStreet(roads, junction, arm.angle_rad)
+          : arm.angle_rad
+      ),
       halfWidth: Math.max(1.2, arm.half_width),
       kind: arm.kind,
       mouthDistance: Math.max(radius, arm.half_width + 1.35),
@@ -127,7 +136,11 @@ function createJunction(center: Vec2, arms: JunctionArm[]): Junction {
     points: cornerCurve(center, arm, next),
     hasEdgeLine: arm.kind === 'Highway' || next.kind === 'Highway',
   }));
-  const hasHighway = arms.some((arm) => arm.kind === 'Highway');
+  const kind = arms.some((arm) => arm.kind === 'Highway')
+    ? 'Highway'
+    : arms.every((arm) => arm.kind === 'BrickStreet')
+      ? 'BrickStreet'
+      : 'UrbanStreet';
   const maxWidth = 2 * Math.max(...arms.map((arm) => arm.halfWidth));
   return {
     center,
@@ -137,7 +150,8 @@ function createJunction(center: Vec2, arms: JunctionArm[]): Junction {
       ...points.slice(0, -1),
     ]),
     corners,
-    curbWidth: curbWidth(hasHighway ? 'Highway' : 'UrbanStreet', maxWidth),
+    curbWidth: curbWidth(kind, maxWidth),
+    kind,
   };
 }
 
@@ -270,18 +284,34 @@ function splitAtJunctions(points: readonly Vec2[], junctions: readonly Junction[
     else part.push(b);
   }
   parts.push(part);
+
+  // The two ends of a ring are one stretch of road, unless a junction is there.
+  const isRing = parts.length >= 2 && distance(points[0], points.at(-1)!) < 0.05;
+  if (isRing && !junctions.some(({ center }) => distance(center, points[0]) < 0.95)) {
+    const last = parts.pop()!;
+    parts[0] = [...last, ...parts[0].slice(1)];
+  }
   return parts;
 }
 
 /** If the road starts on a junction, lets it start at the mouth. Empty if nothing remains. */
-function trimStart(points: readonly Vec2[], junctions: readonly Junction[]): readonly Vec2[] {
+function trimStart(
+  points: readonly Vec2[],
+  junctions: readonly Junction[],
+  kind: RoadKind
+): readonly Vec2[] {
   if (points.length < 2) return [];
   const [start, second] = points;
   const junction = junctions.find(({ center }) => distance(center, start) < 0.95);
   const arm = junction && findArm(junction, start, second);
   if (!arm) return points;
 
-  let rest = arm.mouthDistance - distance(start, junction.center);
+  const rest = cutStart(points, arm.mouthDistance - distance(start, junction.center));
+  return kind === 'BrickStreet' ? alignWithMouth(rest, junction.center, arm) : rest;
+}
+
+/** Without the first `rest` of the length. Empty if nothing remains. */
+function cutStart(points: readonly Vec2[], rest: number): readonly Vec2[] {
   if (rest <= 0.01) return points;
   for (let i = 0; i + 1 < points.length; i++) {
     const length = distance(points[i], points[i + 1]);
@@ -291,6 +321,50 @@ function trimStart(points: readonly Vec2[], junctions: readonly Junction[]): rea
     rest -= length;
   }
   return [];
+}
+
+/** Village streets can bend right after the mouth, which would leave a gap at its side. */
+function alignWithMouth(
+  points: readonly Vec2[],
+  center: Vec2,
+  { angle, mouthDistance }: JunctionArm
+): readonly Vec2[] {
+  const outward = directionOfAngle(angle);
+  const beyond = points.filter((p) => locate(p, center, outward).along > mouthDistance + 1.1);
+  if (points.length < 2 || beyond.length === 0) return points;
+  return [
+    move(center, outward, mouthDistance),
+    move(center, outward, mouthDistance + 0.5),
+    ...beyond,
+  ];
+}
+
+/** Village streets bend, so what counts is where the street is at the edge of the junction. */
+const STREET_REACH = 5.5;
+
+/** Where the street that leaves `center` at `angle` is, some way from there. */
+function directionOfStreet(roads: readonly Road[], center: Vec2, angle: number): number {
+  const angleTo = (from: Vec2, to: Vec2) => Math.atan2(to.z - from.z, to.x - from.x);
+  for (const { kind, points } of roads) {
+    if (kind !== 'BrickStreet') continue;
+    for (const street of [points, [...points].reverse()]) {
+      const start = street.findIndex(
+        (p, i) =>
+          i + 1 < street.length &&
+          distance(p, center) <= 0.95 &&
+          angleBetween(angleTo(p, street[i + 1]), angle) <= 0.05
+      );
+      if (start < 0) continue;
+      const end = street.findIndex((p, i) => i > start && distance(p, center) >= STREET_REACH);
+      if (end < 0) return angleTo(center, street.at(-1)!);
+      const [near, far] = [distance(street[end - 1], center), distance(street[end], center)];
+      return angleTo(
+        center,
+        between(street[end - 1], street[end], Math.max(0, (STREET_REACH - near) / (far - near)))
+      );
+    }
+  }
+  return angle;
 }
 
 function findArm({ arms }: Junction, start: Vec2, second: Vec2): JunctionArm | undefined {

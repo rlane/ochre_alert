@@ -1,6 +1,6 @@
 import type { Vec2 } from './geom2d';
 import { vertex, type Facing, type MeshBuilder, type Rgb } from './meshBuilder';
-import { CURB_HEIGHT, CURB_SIDE, CURB_SKIRT, CURB_TOP } from './roadProfile';
+import { CURB_HEIGHT, CURB_SKIRT, type CurbColors } from './roadProfile';
 
 /** A cut across a road, junction edge or bridge, to put strips of paint and curb between two. */
 export interface Edge {
@@ -39,9 +39,15 @@ export function addWall(
 }
 
 /** The curb along the asphalt, whose height is the `y` of both cuts. */
-export function addRoadCurb(curbs: MeshBuilder, from: Edge, to: Edge, outward: Vec2): void {
+export function addRoadCurb(
+  curbs: MeshBuilder,
+  from: Edge,
+  to: Edge,
+  outward: Vec2,
+  colors: CurbColors
+): void {
   const raise = (edge: Edge) => ({ ...edge, y: edge.y + CURB_HEIGHT });
   const side = ({ outer, y }: Edge) => ({ at: outer, bottom: y - CURB_SKIRT, top: y + CURB_HEIGHT });
-  addStrip(curbs, raise(from), raise(to), CURB_TOP);
-  addWall(curbs, side(from), side(to), CURB_SIDE, outward);
+  addStrip(curbs, raise(from), raise(to), colors.top);
+  addWall(curbs, side(from), side(to), colors.side, outward);
 }

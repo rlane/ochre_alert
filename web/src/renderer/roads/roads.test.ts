@@ -9,7 +9,8 @@ import { RoadLayout } from './layout';
 import { addPlaza } from './plazaMesh';
 import { createRoadBuilders, type RoadBuilders } from './roadBuilders';
 import { addRoad } from './roadMesh';
-import { ASPHALT_LIFT, CURB_HEIGHT, DIRT_LIFT, PLAZA_CURB_LIFT, PLAZA_LIFT } from './roadProfile';
+import { ASPHALT_LIFT, CURB_HEIGHT, DIRT_LIFT, PLAZA_CURB_LIFT, PLAZA_LIFT, ROUND_SQUARE_LIFT } from './roadProfile';
+import { addRoundSquare } from './roundSquareMesh';
 import { RoadSurface } from './roadSurface';
 import { addSeawalls } from './seawallMesh';
 
@@ -77,6 +78,10 @@ let builders: RoadBuilders;
 let surface: RoadSurface;
 
 beforeAll(() => {
+  ({ builders, surface } = build(features));
+});
+
+function build(features: MapFeatures): { builders: RoadBuilders; surface: RoadSurface } {
   const heights = new Float32Array(SIZE * SIZE).fill(GROUND);
   const riverSdf = Float32Array.from(
     heights,
@@ -84,14 +89,16 @@ beforeAll(() => {
   );
   const ground = new RoadGround(SIZE, SIZE, heights, riverSdf, new Uint8Array(SIZE * SIZE));
   const layout = new RoadLayout(features, ground);
-  surface = new RoadSurface(layout, heights);
-  builders = createRoadBuilders();
+  const surface = new RoadSurface(layout, heights);
+  const builders = createRoadBuilders();
   for (const plaza of layout.plazas) addPlaza(layout, plaza, builders);
   for (const junction of layout.junctions) addJunction(layout, junction, builders);
   for (const road of layout.network.roads) addRoad(layout, road, builders);
   for (const river of layout.rivers) addSeawalls(layout, river, builders);
-  for (const bridge of layout.bridges) addBridge(bridge, builders);
-});
+  for (const square of layout.roundSquares) addRoundSquare(layout, square, builders);
+  for (const bridge of layout.bridges) addBridge(bridge, builders, layout.isVillage);
+  return { builders, surface };
+}
 
 /** The height of the highest triangle of `builder` at a point, or -Infinity. */
 function drawnHeight(builder: MeshBuilder): (x: number, z: number) => number {
@@ -163,7 +170,11 @@ describe('road meshes', () => {
 
   it('stay the same', () => {
     expect(
-      Object.fromEntries(Object.entries(builders).map(([name, b]) => [name, describeMesh(b)]))
+      Object.fromEntries(
+        Object.entries(builders)
+          .filter(([, builder]) => builder.build())
+          .map(([name, builder]) => [name, describeMesh(builder)])
+      )
     ).toMatchInlineSnapshot(`
       {
         "asphalt": "558 triangles, area 565.6, from 2.00 1.13 4.00 to 62.00 1.88 60.00",
@@ -188,6 +199,28 @@ describe('road meshes', () => {
     for (let x = 6.03; x < 30; x += 0.31) {
       ray.set(new THREE.Vector3(x, 10, 32.7), new THREE.Vector3(0, -1, 0));
       expect(ray.intersectObject(mesh)).toHaveLength(1);
+    }
+  });
+});
+
+describe('village', () => {
+  /** A brick street goes from a round square to a bridge that is at an angle to it. */
+  const village: MapFeatures = {
+    ...emptyMapFeatures(),
+    roads: [{ kind: 'BrickStreet', width: 4, points: [[14, 32], [22, 32], [31.4, 34]], crosswalks: [] }],
+    bridges: [{ ...features.bridges[0], x0: 34, z0: 34, x1: 54, z1: 40, width: 4 }],
+    round_squares: [{ x: 14, z: 32, radius: 6 }],
+  };
+
+  it('has bricks from the square to the cobbled bridge, without lines', () => {
+    const { builders, surface } = build(village);
+    expect(builders.asphalt.build()).toBeNull();
+    expect(builders.markings.build()).toBeNull();
+    const [bricks, cobbles] = [builders.bricks, builders.cobbles].map(drawnHeight);
+    expect(surface.sample({ x: 12, z: 30 })?.y).toBeCloseTo(GROUND + ROUND_SQUARE_LIFT);
+    for (let x = 8.53; x < 50; x += 0.31) {
+      const z = x < 22 ? 32.1 : x < 31.4 ? 32.1 + (x - 22) * 0.2128 : 33.98 + (x - 34) * 0.3;
+      expect(Math.max(bricks(x, z), cobbles(x, z)), `at ${x}, ${z}`).toBeGreaterThan(GROUND);
     }
   });
 });

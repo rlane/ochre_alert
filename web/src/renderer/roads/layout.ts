@@ -1,9 +1,10 @@
-import type { MapFeatures, RiverSpline, UrbanPlaza } from '../../bridge/mapFeatures';
+import type { MapFeatures, RiverSpline, RoundSquare, UrbanPlaza } from '../../bridge/mapFeatures';
 import { BridgeShape } from './bridgeShape';
-import type { Vec2 } from './geom2d';
+import { distance, type Vec2 } from './geom2d';
 import type { RoadGround } from './ground';
 import { createJunctions, isOnJunction, trimRoads, type Junction } from './junctions';
 import { createRoad, RoadNetwork } from './roadNetwork';
+import { leadStreetsToBridges } from './villageStreets';
 
 /** Where the roads, junctions, bridges and plazas of the map are. */
 export class RoadLayout {
@@ -12,7 +13,11 @@ export class RoadLayout {
   public readonly junctions: readonly Junction[];
   public readonly bridges: readonly BridgeShape[];
   public readonly plazas: readonly UrbanPlaza[];
+  public readonly roundSquares: readonly RoundSquare[];
+  public readonly fountains: readonly Vec2[];
   public readonly rivers: readonly RiverSpline[];
+  /** Whether there are brick streets, which come with cobbled bridges. */
+  public readonly isVillage: boolean;
 
   /** The roads as they are on the map, through junctions and over bridges. */
   private readonly wholeRoads: RoadNetwork;
@@ -31,13 +36,29 @@ export class RoadLayout {
           )
         )
     );
-    this.bridges = features.bridges
-      .filter((b) => Math.hypot(b.x1 - b.x0, b.z1 - b.z0) >= 0.5)
-      .map((bridge) => new BridgeShape(bridge, this.wholeRoads, ground));
-    this.junctions = createJunctions(features.junctions, this.bridges);
-    this.network = new RoadNetwork(trimRoads(this.wholeRoads.roads, this.junctions));
+    const { roads } = this.wholeRoads;
+    const createBridges = (network: RoadNetwork) =>
+      features.bridges
+        .filter((b) => Math.hypot(b.x1 - b.x0, b.z1 - b.z0) >= 0.5)
+        .map((bridge) => new BridgeShape(bridge, network, ground));
+    this.isVillage = roads.some(({ kind }) => kind === 'BrickStreet');
+    const bridges = createBridges(this.wholeRoads);
+    this.junctions = createJunctions(features.junctions, bridges, roads);
+    const trimmed = trimRoads(roads, this.junctions);
+    this.network = new RoadNetwork(
+      this.isVillage ? leadStreetsToBridges(trimmed, bridges) : trimmed
+    );
+    // The ramps are as wide as the streets, which only now lead to them.
+    this.bridges = this.isVillage ? createBridges(this.network) : bridges;
     this.plazas = features.plazas;
+    this.roundSquares = features.round_squares ?? [];
+    this.fountains = (features.fountains ?? []).map(([x, z]) => ({ x, z }));
     this.rivers = features.rivers;
+  }
+
+  /** Whether `p` is on a round square, or up to `pad` outside of it. */
+  public isOnRoundSquare(p: Vec2, pad: number): boolean {
+    return this.roundSquares.some((square) => distance(square, p) < square.radius + pad);
   }
 
   /** Whether `p` is on the asphalt of a road, junction or bridge, or up to `pad` outside of it. */

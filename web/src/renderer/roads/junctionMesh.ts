@@ -15,6 +15,8 @@ import { vertex } from './meshBuilder';
 import type { RoadBuilders } from './roadBuilders';
 import {
   ASPHALT_LIFT,
+  BRICK_TEXTURE_SCALE,
+  curbColors,
   EDGE_LINE_HALF_WIDTH,
   EDGE_LINE_INSET,
   EDGE_LINE_PAINT,
@@ -22,24 +24,27 @@ import {
 } from './roadProfile';
 import { addRoadCurb, addStrip } from './strips';
 
-const TEXTURE_SCALE = 0.2;
+const ASPHALT_SCALE = 0.2;
 
 export function addJunction(layout: RoadLayout, junction: Junction, builders: RoadBuilders): void {
-  const { center, outline } = junction;
+  const { center, outline, kind } = junction;
+  const isBrick = kind === 'BrickStreet';
+  const surface = isBrick ? builders.bricks : builders.asphalt;
+  const textureScale = isBrick ? BRICK_TEXTURE_SCALE : ASPHALT_SCALE;
   const asphaltY = (p: Vec2) => layout.ground.roadBase(p) + ASPHALT_LIFT;
   const corner = (p: Vec2) =>
     vertex(
       p,
       asphaltY(p),
-      0.5 + (p.x - center.x) * TEXTURE_SCALE,
-      0.5 + (p.z - center.z) * TEXTURE_SCALE
+      0.5 + (p.x - center.x) * textureScale,
+      0.5 + (p.z - center.z) * textureScale
     );
   outline.forEach((p, i) => {
     const next = outline[(i + 1) % outline.length];
-    builders.asphalt.triangle(corner(center), corner(p), corner(next));
+    surface.triangle(corner(center), corner(p), corner(next));
   });
   for (const each of junction.corners) {
-    addCorner(layout, each, junction.curbWidth, asphaltY, builders);
+    addCorner(layout, each, junction, asphaltY, builders);
   }
 }
 
@@ -47,7 +52,7 @@ export function addJunction(layout: RoadLayout, junction: Junction, builders: Ro
 function addCorner(
   { network }: RoadLayout,
   { points, hasEdgeLine }: JunctionCorner,
-  curbWidth: number,
+  { curbWidth, kind }: Junction,
   asphaltY: (p: Vec2) => number,
   { curbs, markings }: RoadBuilders
 ): void {
@@ -69,7 +74,7 @@ function addCorner(
     // On the inside of a tight bend, the curb would run backwards.
     const curbDirection = { x: end.outer.x - start.outer.x, z: end.outer.z - start.outer.z };
     if (dot(curbDirection, { x: b.x - a.x, z: b.z - a.z }) > 0.0005) {
-      addRoadCurb(curbs, start, end, between(outward[i], outward[i + 1]));
+      addRoadCurb(curbs, start, end, between(outward[i], outward[i + 1]), curbColors(kind));
     }
     if (hasEdgeLine) {
       const line = (at: number) =>

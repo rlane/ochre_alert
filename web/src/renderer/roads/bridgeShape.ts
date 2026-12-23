@@ -77,6 +77,16 @@ export class BridgeShape {
     return locate(p, this.start, this.forward);
   }
 
+  /** If `p` is on a ramp, moves it along the bridge to just before the ramp. */
+  public moveOffRamp(p: Vec2): Vec2 {
+    const { along, left } = this.locate(p);
+    const end = this.rampLength + 0.9;
+    const isOnBridge =
+      along >= -end && along <= this.length + end && Math.abs(left) <= this.halfWidth + 1.5;
+    if (!isOnBridge) return p;
+    return this.at(along < this.length / 2 ? -end : this.length + end, left);
+  }
+
   /**
    * Whether `p` is in the rectangle around the deck, or around the deck and its ramps. `margin`
    * makes it longer at each end; its width is `widthShare` times that of the deck, to each side.
