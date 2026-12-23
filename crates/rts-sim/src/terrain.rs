@@ -5,8 +5,8 @@ use std::f32::consts::TAU;
 
 use serde::{Deserialize, Serialize};
 
-use crate::authored_map;
 use crate::map_features::{build_map_features, BankStyle, BridgeSpan, MapFeatures, MapTier};
+use crate::map_layout::{self, layout_for_seed};
 use crate::placement_rule::footprint_problem;
 use crate::types::{BuildingKind, FowState, MapBiome, MapId, NavLayer, TerrainCell, UnitKind};
 
@@ -652,7 +652,8 @@ pub fn generate_procedural_map(
 }
 
 /// Generates the terrain for `map`, falling back to the classic maps when it does not support
-/// the requested team count or size. Server, clients, and tools must all build maps through here.
+/// the requested team count or size. This makes the layout from the seed, which takes a while. A client
+/// that was sent a layout must use [`map_layout::build`] instead.
 pub fn generate_map(
     map: MapId,
     seed: u64,
@@ -662,9 +663,11 @@ pub fn generate_map(
     biome: MapBiome,
 ) -> (TerrainGrid, MapMetadata, MapFeatures) {
     let map = map.resolve(team_count, width, height);
-    authored_map::build(map, seed, team_count, width).unwrap_or_else(|| {
-        generate_procedural_map_with_features(seed, width, height, team_count, biome)
-    })
+    layout_for_seed(map, seed, team_count, width)
+        .map(|layout| map_layout::build(&layout))
+        .unwrap_or_else(|| {
+            generate_procedural_map_with_features(seed, width, height, team_count, biome)
+        })
 }
 
 /// Generates a symmetric deterministic procedural map along with its vector/SDF [`MapFeatures`].
@@ -852,12 +855,13 @@ pub(crate) fn team_spawn_regions(width: u32, height: u32, teams: u8) -> Vec<Spaw
     }
 }
 
-/// Soft undulating meadow height used as the base of every natural map.
+/// Soft undulating meadow height used as the base of every natural map. Uses `libm` rather than the
+/// platform's functions, whose last bit differs between native and WASM builds.
 pub(crate) fn rolling_hills(phase: f32, x: f32, z: f32) -> f32 {
     let hill = 0.88
-        + 0.42 * (x * 0.036 + phase).sin() * (z * 0.034 - phase).cos()
-        + 0.22 * ((x + z) * 0.022).cos()
-        + 0.14 * ((x - z) * 0.048).sin();
+        + 0.42 * libm::sinf(x * 0.036 + phase) * libm::cosf(z * 0.034 - phase)
+        + 0.22 * libm::cosf((x + z) * 0.022)
+        + 0.14 * libm::sinf((x - z) * 0.048);
     hill.max(0.55)
 }
 
@@ -867,11 +871,13 @@ fn rolling_hills_by_tile(phase: f32, width: u32, height: u32) -> impl Fn(f32, f3
     let table = |len: u32, wave: &dyn Fn(f32) -> f32| -> Vec<f32> {
         (0..len).map(|i| wave(i as f32)).collect()
     };
-    let wave_x = table(width, &|ix| ((ix + 0.5) * 0.036 + phase).sin());
-    let wave_z = table(height, &|iz| ((iz + 0.5) * 0.034 - phase).cos());
+    let wave_x = table(width, &|ix| libm::sinf((ix + 0.5) * 0.036 + phase));
+    let wave_z = table(height, &|iz| libm::cosf((iz + 0.5) * 0.034 - phase));
     // By `ix + iz`, and by `ix - iz + height`. The tile centers' halves add up, or cancel out.
-    let wave_sum = table(width + height, &|sum| ((sum + 1.0) * 0.022).cos());
-    let wave_difference = table(width + height, &|sum| ((sum - height as f32) * 0.048).sin());
+    let wave_sum = table(width + height, &|sum| libm::cosf((sum + 1.0) * 0.022));
+    let wave_difference = table(width + height, &|sum| {
+        libm::sinf((sum - height as f32) * 0.048)
+    });
     move |x, z| {
         let (ix, iz) = (x as usize, z as usize);
         let hill = 0.88
@@ -898,6 +904,8 @@ pub(crate) fn sculpt_ground(
     } else {
         28.0
     };
+    let river_bounds = features.river_bounds();
+    let mut nearest_river = 0;
 
     for iz in 0..height {
         let z = iz as f32 + 0.5;
@@ -952,7 +960,8 @@ pub(crate) fn sculpt_ground(
             }
 
             // Smooth continuous river Signed Distance Field (zero staircase edges!)
-            let (raw_sdf, bank_style) = features.sample_river_sdf(x, z);
+            let (raw_sdf, bank_style) =
+                features.sample_river_sdf_near(&river_bounds, &mut nearest_river, x, z);
             // Keep spawn regions guaranteed dry
             let sdf = if min_spawn_dist <= spawn_dry_r {
                 raw_sdf.max(6.0)

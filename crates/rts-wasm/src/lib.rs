@@ -297,6 +297,7 @@ impl SimBridge {
             map_width: width,
             map_height: height,
             map: parse_map_id(map_id),
+            layout: None,
             biome: rts_sim::types::MapBiome::TemperateTown,
             team_count: teams,
             unit_cap_per_player: 120,

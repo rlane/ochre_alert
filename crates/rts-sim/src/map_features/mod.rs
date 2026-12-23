@@ -327,8 +327,8 @@ impl UrbanPlaza {
     pub fn contains(&self, x: f32, z: f32, margin: f32) -> bool {
         let dx = x - self.x;
         let dz = z - self.z;
-        let c = self.angle_rad.cos();
-        let s = self.angle_rad.sin();
+        let c = libm::cosf(self.angle_rad);
+        let s = libm::sinf(self.angle_rad);
         let lx = (dx * c + dz * s).abs();
         let lz = (-dx * s + dz * c).abs();
         lx <= self.half_x + margin && lz <= self.half_z + margin
@@ -362,8 +362,8 @@ impl CliffRidge {
     pub fn evaluate(&self, x: f32, z: f32) -> (f32, bool) {
         let dx = x - self.x;
         let dz = z - self.z;
-        let c = self.angle_rad.cos();
-        let s = self.angle_rad.sin();
+        let c = libm::cosf(self.angle_rad);
+        let s = libm::sinf(self.angle_rad);
         let lx = dx * c + dz * s;
         let lz = -dx * s + dz * c;
         let nx = lx / self.rx.max(1.0);
@@ -375,7 +375,7 @@ impl CliffRidge {
 
         // Check whether this angular sector opens into a smooth walkable access ramp
         let on_ramp = if let Some(ramp_ang) = self.ramp_angle_rad {
-            let ang = dz.atan2(dx);
+            let ang = libm::atan2f(dz, dx);
             let mut diff = ang - ramp_ang;
             while diff > PI {
                 diff -= 2.0 * PI;
@@ -526,6 +526,57 @@ impl MapFeatures {
         (best_sdf, best_style)
     }
 
+    /// `[min_x, max_x, min_z, max_z]` of each river's water, for [`Self::sample_river_sdf_near`].
+    pub fn river_bounds(&self) -> Vec<[f32; 4]> {
+        let bounds = |river: &RiverSpline| {
+            river
+                .points
+                .iter()
+                .fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |b, p| {
+                    let w = p.half_width;
+                    [
+                        b[0].min(p.x - w),
+                        b[1].max(p.x + w),
+                        b[2].min(p.z - w),
+                        b[3].max(p.z + w),
+                    ]
+                })
+        };
+        self.rivers.iter().map(bounds).collect()
+    }
+
+    /// Same result as [`Self::sample_river_sdf`], but quick on maps with many rivers and ponds. `nearest`
+    /// carries the nearest river from one point to the next.
+    pub fn sample_river_sdf_near(
+        &self,
+        bounds: &[[f32; 4]],
+        nearest: &mut usize,
+        x: f32,
+        z: f32,
+    ) -> (f32, BankStyle) {
+        let mut best = (1e4_f32, BankStyle::NaturalBank);
+        let first = *nearest;
+        for i in std::iter::once(first).chain((0..self.rivers.len()).filter(|&i| i != first)) {
+            let (Some(river), Some(b)) = (self.rivers.get(i), bounds.get(i)) else {
+                continue;
+            };
+            // No water of this river is closer than its bounds
+            let (dx, dz) = (
+                (b[0] - x).max(x - b[1]).max(0.0),
+                (b[2] - z).max(z - b[3]).max(0.0),
+            );
+            if dx * dx + dz * dz > (best.0.max(0.0) + 0.1).powi(2) {
+                continue;
+            }
+            let (d, style) = river.signed_distance(x, z);
+            if d < best.0 || (d == best.0 && i < *nearest) {
+                best = (d, style);
+                *nearest = i;
+            }
+        }
+        best
+    }
+
     /// Minimum distance from `(x, z)` to any segment of any road polyline (minus `road.width * 0.5`).
     pub fn min_road_clearance(&self, x: f32, z: f32) -> f32 {
         let mut best = f32::MAX;
@@ -576,10 +627,10 @@ impl MapFeatures {
             if dx * dx + dz * dz < 0.25 * 0.25 {
                 return;
             }
-            let angle_rad = dz.atan2(dx);
+            let angle_rad = libm::atan2f(dz, dx);
             if let Some(c) = clusters
                 .iter_mut()
-                .find(|cl| (cl.x - vx).hypot(cl.z - vz) < 1.15)
+                .find(|cl| libm::hypotf(cl.x - vx, cl.z - vz) < 1.15)
             {
                 c.arms.push(JunctionArm {
                     angle_rad,

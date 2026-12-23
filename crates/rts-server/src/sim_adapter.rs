@@ -63,6 +63,7 @@ pub fn create_match_world_on_map(
         map_width: (settings.map_width as u32).clamp(64, 512),
         map_height: (settings.map_height as u32).clamp(64, 512),
         map,
+        layout: None,
         biome,
         team_count,
         unit_cap_per_player: settings.unit_cap(players.len()),

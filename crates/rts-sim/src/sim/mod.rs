@@ -26,6 +26,7 @@ use crate::checkpoint::WorldCheckpoint;
 use crate::combat::{resolve_tank_crush, PlannedCombat};
 use crate::fow::FowSystem;
 use crate::map_features::MapFeatures;
+use crate::map_layout;
 use crate::pathfind::FlowFieldCache;
 use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitSpawn, UnitStore};
 use crate::spatial::SpatialHash;
@@ -170,14 +171,17 @@ impl World {
     ///
     /// Each player starts in their team's spawn zone with **1 Engineer** and `starting_credits`.
     pub fn new_match(config: MatchConfig) -> Self {
-        let (terrain, meta, features) = generate_map(
-            config.map,
-            config.seed,
-            config.map_width,
-            config.map_height,
-            config.team_count,
-            config.biome,
-        );
+        let (terrain, meta, features) = match &config.layout {
+            Some(layout) => map_layout::build(layout),
+            None => generate_map(
+                config.map,
+                config.seed,
+                config.map_width,
+                config.map_height,
+                config.team_count,
+                config.biome,
+            ),
+        };
         let est_units = (config.players.len() * (config.unit_cap_per_player as usize)).min(2400);
         let mut world = Self::new(terrain, est_units.max(128));
         world.map_features = features;

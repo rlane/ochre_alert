@@ -1,8 +1,11 @@
 //! Core domain enums, bitflags, tuning constants, commands, match config, and FX events.
 
 use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+
+use crate::map_layout::MapLayout;
 
 /// Fixed simulation tick rate (20 Hz -> 50 ms budget per tick).
 pub const SIM_TICK_HZ: u32 = 20;
@@ -697,6 +700,11 @@ impl BuildingKind {
     }
 
     #[inline]
+    pub const fn is_civilian_or_derrick(self) -> bool {
+        self.is_civilian() || self.is_oil_derrick()
+    }
+
+    #[inline]
     pub const fn is_production(self) -> bool {
         matches!(self, Self::Barracks | Self::Factory | Self::Helipad)
     }
@@ -899,7 +907,7 @@ pub enum MapBiome {
 
 /// Which map layout a match uses. Independent of the seed, which only varies `Classic`.
 ///
-/// Terrain is never sent over the network, so this ID must reach every client that rebuilds it.
+/// Each comes in many layouts, see [`MapLayout`](crate::map_layout::MapLayout).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MapId {
@@ -1004,6 +1012,9 @@ pub struct MatchConfig {
     #[serde(default = "default_ai_income_multiplier")]
     pub ai_income_multiplier: f32,
     pub players: Vec<PlayerSlotConfig>,
+    /// Finished map to play on. Without one, the match makes its own from `map` and `seed`.
+    #[serde(skip)]
+    pub layout: Option<Arc<MapLayout>>,
 }
 
 impl MatchConfig {
@@ -1062,6 +1073,7 @@ impl MatchConfig {
             passive_income_per_sec: PASSIVE_INCOME_PER_SEC,
             ai_income_multiplier: 1.0,
             players,
+            layout: None,
         }
     }
 

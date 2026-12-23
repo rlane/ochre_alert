@@ -4,7 +4,8 @@
 //! byte-identical. If a hash changes, treat it as a bug unless the change is deliberate;
 //! regenerate with `MAP_GOLDEN_PRINT=1 cargo test -p rts-sim --test map_golden -- --nocapture`.
 //!
-//! Heights go through the platform's `sin`/`cos`, so the hashes are pinned for x86-64 Linux only.
+//! Some river and road curves go through the platform's `sin`/`cos`, so the hashes are pinned for x86-64
+//! Linux only.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 use rts_sim::terrain::generate_procedural_map_with_features;
@@ -38,30 +39,30 @@ fn map_hash(seed: u64, size: u32, teams: u8) -> u64 {
 }
 
 const GOLDEN: &[(u64, u32, u8, u64)] = &[
-    (42, 192, 2, 0xb31087a62115ccb0),
-    (1337, 192, 2, 0x2ed1986022ef6900),
-    (42, 192, 3, 0xe90955882570aa4c),
-    (1337, 192, 3, 0x01bafaee0f3d1db1),
-    (42, 192, 4, 0x716adff0fd4b024e),
-    (1337, 192, 4, 0x4300595a170b7552),
-    (42, 256, 2, 0xb2d83ac5ed82ce83),
-    (1337, 256, 2, 0xbb41536003d6714d),
-    (42, 256, 3, 0xc8185d5824f4fc81),
-    (1337, 256, 3, 0xc7e8f223c7f1d9b5),
-    (42, 256, 4, 0x898cef26ef824e98),
-    (1337, 256, 4, 0x3a4e10dea5fc8d2e),
-    (42, 320, 2, 0x9c85b68cda3d971b),
-    (1337, 320, 2, 0x227650762def8c4b),
-    (42, 320, 3, 0x46ed5ba179298a11),
-    (1337, 320, 3, 0x082382fa08b2cb74),
-    (42, 320, 4, 0x3b3b7a30a5604314),
-    (1337, 320, 4, 0xb1a06d1a375c182f),
-    (42, 384, 2, 0x6d2c9b8236f2da57),
-    (1337, 384, 2, 0xd6ff19f2cc13eb68),
-    (42, 384, 3, 0x62513b5995da8a57),
-    (1337, 384, 3, 0xabcf33db0475c87b),
-    (42, 384, 4, 0x334cd7436f09a7ee),
-    (1337, 384, 4, 0x9f8fed98a6e6cb31),
+    (42, 192, 2, 0x1c6317f5bc9da6b7),
+    (1337, 192, 2, 0xf47aa3fde7a22f66),
+    (42, 192, 3, 0x4526139bd018af57),
+    (1337, 192, 3, 0x400c0cb858611d6c),
+    (42, 192, 4, 0xbcb521109baed29a),
+    (1337, 192, 4, 0xb559e42f95a23100),
+    (42, 256, 2, 0x2069118439668544),
+    (1337, 256, 2, 0xe03b0cf5a222c6a9),
+    (42, 256, 3, 0x02839fa40583e2fa),
+    (1337, 256, 3, 0xe3a53e867c75c886),
+    (42, 256, 4, 0x927a2a8a7190ec05),
+    (1337, 256, 4, 0xf72bc2fdc34c39fb),
+    (42, 320, 2, 0xb9e75543bc408280),
+    (1337, 320, 2, 0xc5f83afa604988a7),
+    (42, 320, 3, 0xb471f886668a5259),
+    (1337, 320, 3, 0x31e8a117f7e08975),
+    (42, 320, 4, 0x8c375e47bbdcc5bd),
+    (1337, 320, 4, 0x2e3aec539ecbe782),
+    (42, 384, 2, 0xabf1174ec6623e09),
+    (1337, 384, 2, 0x7eea9e5c68cf269e),
+    (42, 384, 3, 0x9d3a2819a0548410),
+    (1337, 384, 3, 0x2a12ec33d073fab1),
+    (42, 384, 4, 0xd888945ab05ee13e),
+    (1337, 384, 4, 0x4a158336e32514db),
 ];
 
 #[test]

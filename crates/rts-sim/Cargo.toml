@@ -9,6 +9,7 @@ default = ["parallel"]
 parallel = ["dep:rayon"]
 
 [dependencies]
+libm = "0.2"
 miniz_oxide = "0.8"
 rayon = { workspace = true, optional = true }
 serde = { workspace = true }

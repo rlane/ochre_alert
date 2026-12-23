@@ -4,7 +4,6 @@
 //! 32-player soak tests (`rts-soak`), and browser WebAssembly runtime (`rts-wasm`).
 
 pub mod abi;
-mod authored_map;
 pub mod battle;
 mod bits;
 pub mod checkpoint;
@@ -12,7 +11,10 @@ pub mod combat;
 pub mod digest;
 pub mod formation;
 pub mod fow;
+pub mod map_check;
 pub mod map_features;
+pub mod map_layout;
+pub mod mapgen;
 pub mod pathfind;
 mod placement_rule;
 pub mod scenarios;

@@ -1,20 +1,25 @@
-//! Hand-designed maps shipped as data in `crates/rts-sim/maps/`.
+//! Finished map layouts: everything that tells one map from another, as plain data.
 //!
-//! The files hold final world coordinates and exact tile runs, so native and WASM builds cannot
-//! disagree about where a building or tree stands. Nothing is ever nudged into place: a building
-//! the placement rules reject is a defect in the file, which the tests below catch.
+//! A layout comes from [`mapgen`](crate::mapgen), which turns a seed into one, or from the standard
+//! layouts in `crates/rts-sim/maps/`. Whoever starts a match makes the layout once. Everybody else is
+//! sent the result, so two machines never have to generate the same map.
 //!
-//! `docs/maps/reference/export.js` writes the files, one for each map, team count, and size.
+//! Layouts hold final world coordinates and exact tile runs. Nothing is ever nudged into place: a
+//! building that the placement rules reject is a defect in the layout, which
+//! [`map_check`](crate::map_check) catches.
+//!
+//! `docs/maps/reference/export.js` writes the standard layouts, one for each map, team count, and size.
 
 use std::f32::consts::TAU;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::map_features::{
     BankStyle, BiomeKind, BridgeSpan, BridgeStyle, CliffRidge, CropField, CropKind,
     CrosswalkMarker, ForestSpecies, MapFeatures, RiverPoint, RiverSpline, RoadKind, RoadPolyline,
     RoundSquare, UrbanPlaza, BRIDGE_DECK_HEIGHT, SCREEN_0_DEG, SCREEN_90_DEG,
 };
+use crate::mapgen;
 use crate::terrain::{
     level_flat_building_pad, paint_roads_and_bridges, rolling_hills, sculpt_ground,
     team_spawn_regions, CivilianPlacement, MapMetadata, TerrainGrid,
@@ -28,37 +33,61 @@ const CITY_SQUARE_HALF: f32 = 11.0;
 /// stay on the junction itself, where no lane lines are painted.
 const CROSSWALK_SETBACK: f32 = 1.25;
 
-/// Authored maps ignore the match seed, so their ground always uses this hill phase.
-const HILL_PHASE: f32 = 0.7;
+/// Hill phase of the standard layouts.
+fn standard_hill_phase() -> f32 {
+    0.7
+}
 
-#[derive(Deserialize)]
-struct MapFile {
-    teams: u8,
-    size: u32,
+/// Longest encoded layout that is accepted. The largest generated ones take about a third of this.
+pub const MAX_LAYOUT_BYTES: usize = 64 * 1024;
+/// Longest layout after decompression.
+const MAX_LAYOUT_JSON: usize = 1024 * 1024;
+
+/// A complete map. See the module documentation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MapLayout {
+    /// Version of the generator that made this layout, or 0 for a standard layout.
+    #[serde(default)]
+    pub generator_version: u8,
+    #[serde(default)]
+    pub map: MapId,
+    #[serde(default)]
+    pub seed: u64,
+    /// Which attempt passed the checks, or 0 for a standard layout.
+    #[serde(default)]
+    pub attempt: u8,
+    pub teams: u8,
+    pub size: u32,
+    /// Base of each team. Standard layouts leave this out and use the usual places.
+    #[serde(default)]
+    pub bases: Vec<[f32; 2]>,
+    /// Shifts the low hills. City ground is level.
+    #[serde(default = "standard_hill_phase")]
+    pub hill_phase: f32,
     /// Smoothed `[x, z, half_width]` centrelines.
-    rivers: Vec<Vec<[f32; 3]>>,
-    bridges: Vec<BridgeEntry>,
-    roads: Vec<RoadEntry>,
-    buildings: Vec<(BuildingKind, f32, f32)>,
+    pub rivers: Vec<Vec<[f32; 3]>>,
+    pub bridges: Vec<BridgeEntry>,
+    pub roads: Vec<RoadEntry>,
+    pub buildings: Vec<(BuildingKind, f32, f32)>,
     /// `[z, x_start, length]` rows of forest tiles.
-    forest_runs: Vec<[u32; 3]>,
+    pub forest_runs: Vec<[u32; 3]>,
     #[serde(default)]
-    crop_runs: CropRuns,
+    pub crop_runs: CropRuns,
     #[serde(default)]
-    fields: Vec<FieldEntry>,
+    pub fields: Vec<FieldEntry>,
     #[serde(default)]
-    village: Option<VillageEntry>,
+    pub village: Option<VillageEntry>,
     #[serde(default)]
-    cliffs: Vec<CliffEntry>,
+    pub cliffs: Vec<CliffEntry>,
     /// Open city squares.
     #[serde(default)]
-    squares: Vec<SquareEntry>,
+    pub squares: Vec<SquareEntry>,
 }
 
 /// `[x, z]`, or `[x, z, angle_rad]` where streets do not follow the map's edges.
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
-enum SquareEntry {
+pub enum SquareEntry {
     Turned([f32; 3]),
     Straight([f32; 2]),
 }
@@ -73,53 +102,53 @@ impl SquareEntry {
 }
 
 /// Crop tiles in the same form as `forest_runs`.
-#[derive(Default, Deserialize)]
-struct CropRuns {
-    grain: Vec<[u32; 3]>,
-    corn: Vec<[u32; 3]>,
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CropRuns {
+    pub grain: Vec<[u32; 3]>,
+    pub corn: Vec<[u32; 3]>,
 }
 
-#[derive(Deserialize)]
-struct FieldEntry {
-    c: [f32; 2],
-    half: [f32; 2],
-    row_angle_rad: f32,
-    kind: CropKind,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldEntry {
+    pub c: [f32; 2],
+    pub half: [f32; 2],
+    pub row_angle_rad: f32,
+    pub kind: CropKind,
 }
 
-#[derive(Deserialize)]
-struct BridgeEntry {
-    a: [f32; 2],
-    b: [f32; 2],
-    width: f32,
-    ramp_len: f32,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BridgeEntry {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    pub width: f32,
+    pub ramp_len: f32,
 }
 
-#[derive(Deserialize)]
-struct RoadEntry {
-    kind: RoadKind,
-    width: f32,
-    points: Vec<[f32; 2]>,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoadEntry {
+    pub kind: RoadKind,
+    pub width: f32,
+    pub points: Vec<[f32; 2]>,
 }
 
-#[derive(Deserialize)]
-struct VillageEntry {
-    square_radius: f32,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VillageEntry {
+    pub square_radius: f32,
 }
 
-#[derive(Deserialize)]
-struct CliffEntry {
-    c: [f32; 2],
-    rx: f32,
-    rz: f32,
-    angle_rad: f32,
-    top_height: f32,
-    ramp_angle_rad: f32,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CliffEntry {
+    pub c: [f32; 2],
+    pub rx: f32,
+    pub rz: f32,
+    pub angle_rad: f32,
+    pub top_height: f32,
+    pub ramp_angle_rad: f32,
 }
 
-struct MapSpec {
+/// What every layout of a map has in common.
+struct MapStyle {
     name: &'static str,
-    json: &'static str,
     biome: MapBiome,
     forest_species: ForestSpecies,
     /// Ground height of a level map, or `None` for rolling hills.
@@ -136,6 +165,9 @@ macro_rules! layouts {
         )),+]
     };
 }
+
+/// Match seed that stands for a map's standard layout.
+pub const STANDARD_LAYOUT_SEED: u64 = 0;
 
 /// Embeds every team count and size a map comes in: `MapId::resolve` must agree with this list.
 macro_rules! all_layouts {
@@ -163,10 +195,7 @@ fn map_layouts(map: MapId) -> &'static [Layout] {
     }
 }
 
-fn map_spec(map: MapId, teams: u8, size: u32) -> Option<MapSpec> {
-    let &(_, _, json) = map_layouts(map)
-        .iter()
-        .find(|&&(t, s, _)| (t, s) == (teams, size))?;
+fn map_style(map: MapId) -> MapStyle {
     let (name, biome, forest_species) = match map {
         MapId::AlpineVillage => ("Alpine Village", MapBiome::SnowyAlpine, ForestSpecies::Pine),
         MapId::UrbanDesert => (
@@ -180,47 +209,187 @@ fn map_spec(map: MapId, teams: u8, size: u32) -> Option<MapSpec> {
             ForestSpecies::Broadleaf,
         ),
     };
-    Some(MapSpec {
+    MapStyle {
         name,
-        json,
         biome,
         forest_species,
         level_ground: (map == MapId::UrbanDesert).then_some(1.0),
-    })
+    }
 }
 
-/// Builds an authored map, or returns `None` when `map` has no layout for this team count and size.
-pub(crate) fn build(
-    map: MapId,
-    seed: u64,
-    teams: u8,
-    size: u32,
-) -> Option<(TerrainGrid, MapMetadata, MapFeatures)> {
-    let spec = map_spec(map, teams, size)?;
-    let file: MapFile = serde_json::from_str(spec.json).unwrap_or_else(|e| {
+/// The hand-checked layout of a map, or `None` when `map` has none for these settings.
+pub fn standard_layout(map: MapId, teams: u8, size: u32) -> Option<MapLayout> {
+    let &(_, _, json) = map_layouts(map)
+        .iter()
+        .find(|&&(t, s, _)| (t, s) == (teams, size))?;
+    let mut layout: MapLayout = serde_json::from_str(json).unwrap_or_else(|e| {
         panic!(
             "embedded map {} ({teams} teams, {size}) is invalid: {e}",
             map.id()
         )
     });
-    debug_assert_eq!((file.teams, file.size), (teams, size));
+    layout.map = map;
+    Some(layout)
+}
 
-    let spawn_regions = team_spawn_regions(size, size, teams);
-    let features = map_features(&file, &spec);
+/// The layout for a match: the standard one for [`STANDARD_LAYOUT_SEED`], otherwise a generated one.
+/// Returns `None` for `Classic` and for settings that `map` does not support.
+pub fn layout_for_seed(map: MapId, seed: u64, teams: u8, size: u32) -> Option<MapLayout> {
+    if seed == STANDARD_LAYOUT_SEED {
+        standard_layout(map, teams, size)
+    } else {
+        mapgen::generate(map, seed, teams, size)
+    }
+}
+
+impl MapLayout {
+    pub fn is_standard(&self) -> bool {
+        self.generator_version == 0
+    }
+
+    /// Compressed form for the network and replays.
+    pub fn encode(&self) -> Vec<u8> {
+        let json = serde_json::to_vec(self).expect("a layout is plain data");
+        miniz_oxide::deflate::compress_to_vec_zlib(&json, 6)
+    }
+
+    /// Reads [`encode`](Self::encode)d bytes, which may come from anywhere.
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() > MAX_LAYOUT_BYTES {
+            return Err(format!("map layout is too long: {} bytes", bytes.len()));
+        }
+        let json = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(bytes, MAX_LAYOUT_JSON)
+            .map_err(|e| format!("map layout cannot be decompressed: {e}"))?;
+        let layout: Self =
+            serde_json::from_slice(&json).map_err(|e| format!("map layout cannot be read: {e}"))?;
+        layout.validate()?;
+        Ok(layout)
+    }
+
+    /// Rejects layouts that could make [`build`] panic or run for very long.
+    fn validate(&self) -> Result<(), String> {
+        let bad = |what: &str| Err(format!("map layout has bad {what}"));
+        if self.map.is_classic() || self.map.resolve(self.teams, self.size, self.size) != self.map {
+            return bad("settings");
+        }
+        if !self.bases.is_empty() && self.bases.len() != usize::from(self.teams) {
+            return bad("bases");
+        }
+        let side = self.size as f32;
+        // Rivers and roads may run past the edge of the map
+        let near = |c: f32| (-side..=side * 2.0).contains(&c);
+        let on_map = |c: f32| (0.0..=side).contains(&c);
+        let small = |v: f32| (0.0..=100.0).contains(&v);
+        let angle = |a: f32| a.abs() <= 7.0;
+        let river_points: usize = self.rivers.iter().map(Vec::len).sum();
+        let road_points: usize = self.roads.iter().map(|r| r.points.len()).sum();
+        if river_points > 4000
+            || !self
+                .rivers
+                .iter()
+                .flatten()
+                .all(|p| near(p[0]) && near(p[1]) && small(p[2]))
+        {
+            return bad("rivers");
+        }
+        let road_ok = |r: &RoadEntry| small(r.width) && r.points.iter().flatten().all(|&c| near(c));
+        if road_points > 8000 || !self.roads.iter().all(road_ok) {
+            return bad("roads");
+        }
+        let bridge_ok = |b: &BridgeEntry| {
+            b.a.iter().chain(&b.b).all(|&c| near(c))
+                && small(b.width)
+                && small(b.ramp_len)
+                && (b.a[0] - b.b[0]).abs() + (b.a[1] - b.b[1]).abs() > 0.5
+        };
+        if self.bridges.len() > 64 || !self.bridges.iter().all(bridge_ok) {
+            return bad("bridges");
+        }
+        if !self.bases.iter().flatten().all(|&c| on_map(c)) || !angle(self.hill_phase) {
+            return bad("bases");
+        }
+        if self.buildings.len() > 700
+            || !self
+                .buildings
+                .iter()
+                .all(|&(kind, x, z)| kind.is_civilian_or_derrick() && on_map(x) && on_map(z))
+        {
+            return bad("buildings");
+        }
+        let runs = [
+            &self.forest_runs,
+            &self.crop_runs.grain,
+            &self.crop_runs.corn,
+        ];
+        if !runs
+            .into_iter()
+            .flatten()
+            .all(|&[z, x, len]| z < self.size && x < self.size && len <= self.size - x)
+        {
+            return bad("tiles");
+        }
+        let field_ok = |f: &FieldEntry| {
+            f.c.iter().all(|&c| near(c))
+                && f.half.iter().all(|&h| small(h))
+                && angle(f.row_angle_rad)
+        };
+        if self.fields.len() > 1000 || !self.fields.iter().all(field_ok) {
+            return bad("fields");
+        }
+        let cliff_ok = |c: &CliffEntry| {
+            c.c.iter().all(|&v| near(v))
+                && [c.rx, c.rz, c.top_height].iter().all(|&v| small(v))
+                && angle(c.angle_rad)
+                && angle(c.ramp_angle_rad)
+        };
+        if self.cliffs.len() > 64 || !self.cliffs.iter().all(cliff_ok) {
+            return bad("hills");
+        }
+        let square_ok = |s: &SquareEntry| {
+            let (p, a) = s.position_and_angle();
+            p.iter().all(|&c| near(c)) && angle(a)
+        };
+        if self.squares.len() > 256 || !self.squares.iter().all(square_ok) {
+            return bad("squares");
+        }
+        if !self.village.iter().all(|v| small(v.square_radius)) {
+            return bad("village");
+        }
+        Ok(())
+    }
+
+    /// Hash of the finished tiles, to compare the map of two machines.
+    pub fn tile_hash(cells: &[u8]) -> u64 {
+        cells.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    }
+}
+
+/// Builds the terrain of a layout.
+pub fn build(layout: &MapLayout) -> (TerrainGrid, MapMetadata, MapFeatures) {
+    let (teams, size) = (layout.teams, layout.size);
+    let style = map_style(layout.map);
+    let mut spawn_regions = team_spawn_regions(size, size, teams);
+    for (region, &[x, z]) in spawn_regions.iter_mut().zip(&layout.bases) {
+        (region.center_x, region.center_z) = (x, z);
+    }
+    let features = map_features(layout, &style);
     let mut grid = TerrainGrid::new(size, size);
     grid.bridges = features.bridges.clone();
 
     sculpt_ground(&mut grid, &features, &spawn_regions, |x, z| {
-        spec.level_ground
-            .unwrap_or_else(|| symmetric_hills(size as f32 * 0.5, teams, x, z))
+        style
+            .level_ground
+            .unwrap_or_else(|| symmetric_hills(layout.hill_phase, size as f32 * 0.5, teams, x, z))
     });
-    paint_runs(&mut grid, &file.forest_runs, TerrainCell::Forest);
-    paint_runs(&mut grid, &file.crop_runs.grain, TerrainCell::Crops);
-    paint_runs(&mut grid, &file.crop_runs.corn, TerrainCell::Crops);
+    paint_runs(&mut grid, &layout.forest_runs, TerrainCell::Forest);
+    paint_runs(&mut grid, &layout.crop_runs.grain, TerrainCell::Crops);
+    paint_runs(&mut grid, &layout.crop_runs.corn, TerrainCell::Crops);
     paint_roads_and_bridges(&mut grid, &features);
 
-    let mut civilian_buildings = Vec::with_capacity(file.buildings.len());
-    for &(kind, x, z) in &file.buildings {
+    let mut civilian_buildings = Vec::with_capacity(layout.buildings.len());
+    for &(kind, x, z) in &layout.buildings {
         if kind.is_oil_derrick() {
             level_flat_building_pad(&mut grid, x, z, 3.1, 4.8);
         }
@@ -229,20 +398,20 @@ pub(crate) fn build(
 
     let meta = MapMetadata {
         schema_version: 2,
-        name: format!("{} ({teams}T)", spec.name),
-        seed,
+        name: format!("{} ({teams}T)", style.name),
+        seed: layout.seed,
         width: size,
         height: size,
-        biome: spec.biome,
+        biome: style.biome,
         team_count: teams,
         spawn_regions,
         civilian_buildings,
-        map,
+        map: layout.map,
     };
-    Some((grid, meta, features))
+    (grid, meta, features)
 }
 
-fn map_features(file: &MapFile, spec: &MapSpec) -> MapFeatures {
+fn map_features(file: &MapLayout, spec: &MapStyle) -> MapFeatures {
     let centre = file.size as f32 * 0.5;
     let rivers = file
         .rivers
@@ -381,14 +550,14 @@ fn add_avenue_crosswalks(features: &mut MapFeatures) {
         .filter(|j| {
             j.arms
                 .iter()
-                .all(|a| ((a.angle_rad - j.arms[0].angle_rad) * 2.0).sin().abs() < 0.1)
+                .all(|a| libm::sinf((a.angle_rad - j.arms[0].angle_rad) * 2.0).abs() < 0.1)
         })
         .flat_map(|j| {
             j.arms.iter().map(|a| {
                 let distance = a.half_width + CROSSWALK_SETBACK;
                 CrosswalkMarker {
-                    x: j.x + a.angle_rad.cos() * distance,
-                    z: j.z + a.angle_rad.sin() * distance,
+                    x: j.x + libm::cosf(a.angle_rad) * distance,
+                    z: j.z + libm::sinf(a.angle_rad) * distance,
                     angle_rad: a.angle_rad,
                     width: a.half_width * 2.0,
                 }
@@ -408,7 +577,7 @@ fn add_avenue_crosswalks(features: &mut MapFeatures) {
 fn screen_angle_deg(dx: f32, dz: f32) -> i16 {
     let u = dx * SCREEN_0_DEG[0] + dz * SCREEN_0_DEG[1];
     let v = dx * SCREEN_90_DEG[0] + dz * SCREEN_90_DEG[1];
-    let deg = v.atan2(u).to_degrees().round() as i16;
+    let deg = libm::atan2f(v, u).to_degrees().round() as i16;
     match deg {
         91.. => deg - 180,
         ..=-90 => deg + 180,
@@ -417,13 +586,13 @@ fn screen_angle_deg(dx: f32, dz: f32) -> i16 {
 }
 
 /// Rolling hills averaged over the map's rotations, so no team gets the better ground.
-fn symmetric_hills(centre: f32, teams: u8, x: f32, z: f32) -> f32 {
+fn symmetric_hills(phase: f32, centre: f32, teams: u8, x: f32, z: f32) -> f32 {
     let (dx, dz) = (x - centre, z - centre);
     let sum: f32 = (0..teams)
         .map(|k| {
-            let (sin, cos) = (f32::from(k) * TAU / f32::from(teams)).sin_cos();
+            let (sin, cos) = libm::sincosf(f32::from(k) * TAU / f32::from(teams));
             rolling_hills(
-                HILL_PHASE,
+                phase,
                 centre + dx * cos - dz * sin,
                 centre + dx * sin + dz * cos,
             )
@@ -447,11 +616,9 @@ fn paint_runs(grid: &mut TerrainGrid, runs: &[[u32; 3]], cell: TerrainCell) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::placement_rule::placement_problem;
-    use std::cmp::Reverse;
-    use std::collections::BinaryHeap;
+    use std::collections::BTreeMap;
 
-    use crate::pathfind::NavLayer;
+    use crate::map_check;
     use crate::sim::World;
     use crate::types::{MatchConfig, PlayerCommand, UnitKind};
 
@@ -482,13 +649,6 @@ mod tests {
         });
     }
 
-    fn layouts() -> impl Iterator<Item = (String, u8, TerrainGrid, MapMetadata, MapFeatures)> {
-        all_layouts().map(|(map, teams, size)| {
-            let (grid, meta, features) = build(map, 1, teams, size).expect("layout exists");
-            (layout_name(map, teams, size), teams, grid, meta, features)
-        })
-    }
-
     #[test]
     fn every_supported_team_count_and_size_has_a_layout() {
         for map in MapId::ALL.into_iter().filter(|m| !m.is_classic()) {
@@ -506,124 +666,95 @@ mod tests {
         }
     }
 
-    /// The snapshot holds 1,024 buildings, and the renderer 512 or 256 of each civilian kind.
     #[test]
-    fn civilian_buildings_leave_room_for_a_full_lobby() {
-        for (name, _, _, meta, _) in layouts() {
-            let civilians = &meta.civilian_buildings;
-            assert!(
-                civilians.len() <= 600,
-                "{name}: {} civilian buildings",
-                civilians.len()
-            );
-            let count = |kind| civilians.iter().filter(|b| b.kind == kind).count();
-            assert!(count(BuildingKind::CivilianSmall) <= 512, "{name}");
-            assert!(count(BuildingKind::CivilianBlock) <= 256, "{name}");
-            assert!(count(BuildingKind::CivilianTower) <= 256, "{name}");
-            assert!(count(BuildingKind::OilDerrick) <= 64, "{name}");
-        }
+    fn standard_layouts_pass_the_checks_for_generated_maps() {
+        for_each_layout(|map, teams, size| {
+            let name = layout_name(map, teams, size);
+            let layout = standard_layout(map, teams, size).unwrap();
+            assert!(layout.is_standard(), "{name}");
+            map_check::check(&layout).unwrap_or_else(|e| panic!("{name}: {e}"));
+        });
     }
 
     #[test]
-    fn every_building_stands_on_legal_ground_exactly_where_listed() {
-        for (name, _, mut grid, meta, _) in layouts() {
-            for (i, b) in meta.civilian_buildings.iter().enumerate() {
-                assert!(
-                    grid.can_place_building(b.kind, b.x, b.z),
-                    "{name}: {:?} at ({}, {}) is illegal",
-                    b.kind,
-                    b.x,
-                    b.z
-                );
-                let (fx, fz) = b.kind.footprint();
-                grid.set_building_footprint(i as u32 + 1, b.x, b.z, fx, fz, true);
-            }
-        }
-    }
-
-    #[test]
-    fn maps_with_an_even_team_count_are_symmetric_under_a_half_turn() {
-        for (name, teams, grid, meta, _) in layouts() {
+    fn ground_with_an_even_team_count_is_symmetric_under_a_half_turn() {
+        for_each_layout(|map, teams, size| {
             if teams % 2 != 0 {
-                continue; // Three-way symmetry does not fit a square grid.
+                return; // Three-way symmetry does not fit a square grid.
             }
+            let (grid, ..) = build(&standard_layout(map, teams, size).unwrap());
             let last = grid.cells.len() - 1;
-            let cells = (0..=last)
-                .filter(|&i| grid.cells[i] != grid.cells[last - i])
-                .count();
-            assert_eq!(cells, 0, "{name}: tiles that differ from their opposite");
             let height = (0..=last)
                 .map(|i| (grid.heights[i] - grid.heights[last - i]).abs())
                 .fold(0.0, f32::max);
             // Derrick pads sample their height at tile corners, which is off by a hair when mirrored.
-            assert!(height < 0.02, "{name}: ground differs by {height}");
-            let side = grid.width as f32;
-            for b in &meta.civilian_buildings {
-                assert!(
-                    meta.civilian_buildings.iter().any(|o| o.kind == b.kind
-                        && (o.x - (side - b.x)).abs() < 0.01
-                        && (o.z - (side - b.z)).abs() < 0.01),
-                    "{name}: {:?} at ({}, {}) has no opposite",
-                    b.kind,
-                    b.x,
-                    b.z
+            assert!(
+                height < 0.02,
+                "{}: ground differs by {height}",
+                layout_name(map, teams, size)
+            );
+        });
+    }
+
+    #[test]
+    fn the_quick_river_distance_is_exact() {
+        for (map, seed) in [(MapId::Farmland, 3), (MapId::AlpineVillage, 4)] {
+            let (_, _, features) = build(&mapgen::generate(map, seed, 3, 192).unwrap());
+            let (bounds, mut nearest) = (features.river_bounds(), 0);
+            for (x, z) in
+                (0..192).flat_map(|z| (0..192).map(move |x| (x as f32 + 0.5, z as f32 + 0.5)))
+            {
+                let quick = features.sample_river_sdf_near(&bounds, &mut nearest, x, z);
+                assert_eq!(
+                    quick,
+                    features.sample_river_sdf(x, z),
+                    "{map:?} at {x}, {z}"
                 );
             }
         }
     }
 
-    /// Shortest Tank route lengths (in tenths of a tile) from `start` over the finished world.
-    /// Steps go in 16 directions: with only 8, a route's length depends on its compass direction by up
-    /// to 8%, which would make a map for three teams look unfair.
-    fn tank_distances(world: &World, start: (f32, f32)) -> Vec<u32> {
-        let grid = &world.terrain;
-        let side = grid.width as i32;
-        let radius = UnitKind::Tank.radius() + UnitKind::Tank.footprint_clearance_margin();
-        let open: Vec<bool> = (0..side * side)
-            .map(|i| {
-                let (x, z) = ((i % side) as f32 + 0.5, (i / side) as f32 + 0.5);
-                grid.is_footprint_passable(x, z, radius, NavLayer::Tank)
-            })
-            .collect();
-        let mut dist = vec![u32::MAX; open.len()];
-        let origin = (start.1 as i32 * side + start.0 as i32) as usize;
-        dist[origin] = 0;
-        let mut queue = BinaryHeap::from([Reverse((0u32, origin))]);
-        while let Some(Reverse((d, i))) = queue.pop() {
-            if d > dist[i] {
-                continue;
-            }
-            let (x, z) = (i as i32 % side, i as i32 / side);
-            for (dx, dz) in (-2i32..=2).flat_map(|dz| (-2i32..=2).map(move |dx| (dx, dz))) {
-                let step_cost = match (dx.abs(), dz.abs()) {
-                    (0, 1) | (1, 0) => 10,
-                    (1, 1) => 14,
-                    (1, 2) | (2, 1) => 22,
-                    _ => continue,
-                };
-                let (nx, nz) = (x + dx, z + dz);
-                if !(0..side).contains(&nx) || !(0..side).contains(&nz) {
-                    continue;
-                }
-                let n = (nz * side + nx) as usize;
-                // A long step also crosses the two tiles beside its midpoint
-                let (hx, hz) = (dx / 2, dz / 2);
-                let clear = open[n]
-                    && (step_cost != 22
-                        || (open[((z + hz) * side + x + hx) as usize]
-                            && open[((nz - hz) * side + nx - hx) as usize]));
-                let step = d + step_cost;
-                if clear && step < dist[n] {
-                    dist[n] = step;
-                    queue.push(Reverse((step, n)));
-                }
-            }
+    #[test]
+    fn layouts_survive_encoding_and_bad_ones_are_refused() {
+        let good = mapgen::generate(MapId::Farmland, 5, 3, 192).unwrap();
+        let bytes = good.encode();
+        assert_eq!(MapLayout::decode(&bytes).unwrap(), good);
+        for (map, teams, size) in all_layouts() {
+            let layout = standard_layout(map, teams, size).unwrap();
+            assert_eq!(MapLayout::decode(&layout.encode()).unwrap(), layout);
         }
-        dist
+
+        assert!(MapLayout::decode(&[]).is_err());
+        assert!(MapLayout::decode(&bytes[..bytes.len() / 2]).is_err());
+        assert!(MapLayout::decode(&vec![0; MAX_LAYOUT_BYTES + 1]).is_err());
+        let bomb = miniz_oxide::deflate::compress_to_vec_zlib(&vec![b' '; MAX_LAYOUT_JSON * 2], 6);
+        assert!(
+            MapLayout::decode(&bomb).is_err(),
+            "too long after decompression"
+        );
+        let spoil: [fn(&mut MapLayout); 8] = [
+            |l| l.size = 100_000,
+            |l| l.teams = 9,
+            |l| l.map = MapId::Classic,
+            |l| l.forest_runs.push([0, 190, 50]),
+            |l| l.crop_runs.corn.push([4_000_000_000, 0, 1]),
+            |l| l.buildings.push((BuildingKind::OilDerrick, 1e9, 5.0)),
+            |l| l.buildings.push((BuildingKind::Factory, 50.0, 50.0)),
+            |l| l.roads[0].points[0] = [-1e6, 0.0],
+        ];
+        for (i, spoil) in spoil.iter().enumerate() {
+            let mut bad = good.clone();
+            spoil(&mut bad);
+            assert!(
+                MapLayout::decode(&bad.encode()).is_err(),
+                "spoiled layout {i} was accepted"
+            );
+        }
     }
 
     fn world_on(map: MapId, players: u8, teams: u8, size: u32) -> World {
-        let mut config = MatchConfig::symmetric_sized(1, players, teams, size, size);
+        let mut config =
+            MatchConfig::symmetric_sized(STANDARD_LAYOUT_SEED, players, teams, size, size);
         config.map = map;
         World::new_match(config)
     }
@@ -631,20 +762,14 @@ mod tests {
     /// `tools/check-map-parity.mjs` compares the WASM build against the same file.
     #[test]
     fn tiles_match_the_hashes_the_wasm_build_is_checked_against() {
-        let got: std::collections::BTreeMap<String, String> = all_layouts()
+        let got: BTreeMap<String, String> = all_layouts()
             .map(|(map, teams, size)| {
                 let world = world_on(map, teams, teams, size);
-                let hash = world
-                    .terrain
-                    .cells
-                    .iter()
-                    .fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
-                        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-                    });
+                let hash = MapLayout::tile_hash(&world.terrain.cells);
                 (layout_name(map, teams, size), format!("{hash:016x}"))
             })
             .collect();
-        let want: std::collections::BTreeMap<String, String> =
+        let want: BTreeMap<String, String> =
             serde_json::from_str(include_str!("../maps/cell-hashes.json")).unwrap();
         assert_eq!(
             got,
@@ -654,94 +779,25 @@ mod tests {
         );
     }
 
-    #[test]
-    fn bases_are_connected_fairly_and_have_room_to_build() {
-        for_each_layout(|map, teams, size| {
-            let name = layout_name(map, teams, size);
-            let world = world_on(map, teams, teams, size);
-            let meta = world.map_metadata.as_ref().unwrap();
-            assert_eq!(meta.map, map);
-            let bases: Vec<(f32, f32)> = meta
-                .spawn_regions
-                .iter()
-                .map(|s| (s.center_x, s.center_z))
-                .collect();
-            let side = world.terrain.width;
-
-            // How far each team is from its nearest enemy, and from all of them together.
-            let mut routes: Vec<(u32, u32)> = Vec::new();
-            for (t, &from) in bases.iter().enumerate() {
-                let dist = tank_distances(&world, from);
-                let to: Vec<u32> = bases
-                    .iter()
-                    .enumerate()
-                    .filter(|&(o, _)| o != t)
-                    .map(|(_, b)| dist[(b.1 as u32 * side + b.0 as u32) as usize])
-                    .collect();
-                assert!(
-                    !to.contains(&u32::MAX),
-                    "{name}: team {t} cannot reach every base"
-                );
-                routes.push((*to.iter().min().unwrap(), to.iter().sum()));
-
-                // A Tank can stand within 3 tiles of the building's walls
-                let reach = |b: &CivilianPlacement| {
-                    let (x, z) = (b.x, b.z);
-                    let (fx, fz) = b.kind.footprint();
-                    let r = (i32::from(fx.max(fz)) + 1) / 2 + 3;
-                    (-r..=r).any(|dz: i32| {
-                        (-r..=r).any(|dx: i32| {
-                            let (ix, iz) = (x as i32 + dx, z as i32 + dz);
-                            world.terrain.in_bounds(ix, iz)
-                                && dist[(iz as u32 * side + ix as u32) as usize] != u32::MAX
-                        })
-                    })
-                };
-                for b in &meta.civilian_buildings {
-                    assert!(
-                        reach(b),
-                        "{name}: no tank route to {:?} {},{}",
-                        b.kind,
-                        b.x,
-                        b.z
-                    );
-                }
-
-                let factory_sites = (0..side * side)
-                    .map(|i| ((i % side) as f32, (i / side) as f32))
-                    .filter(|&(x, z)| (x - from.0).hypot(z - from.1) <= 40.0)
-                    .filter(|&(x, z)| {
-                        let factory = BuildingKind::Factory;
-                        placement_problem(&world.terrain, std::iter::empty(), factory, x, z, 0)
-                            .is_none()
-                    })
-                    .count();
-                assert!(
-                    factory_sites >= 100,
-                    "{name}: team {t} has {factory_sites} factory sites"
-                );
-            }
-            println!("{name}: nearest and total enemy route per team (tiles x10): {routes:?}");
-            for pick in [|r: &(u32, u32)| r.0, |r: &(u32, u32)| r.1] {
-                let (lo, hi) = (routes.iter().map(pick).min(), routes.iter().map(pick).max());
-                let (lo, hi) = (lo.unwrap() as f32, hi.unwrap() as f32);
-                assert!(hi <= lo * 1.03, "{name}: uneven routes {routes:?}");
-            }
-        });
-    }
-
     /// Each hill has one ramp, so a mistake there would leave the high ground out of reach.
     #[test]
     fn both_city_hills_are_an_equal_climb_from_either_base() {
         let world = world_on(MapId::UrbanDesert, 2, 2, 256);
+        let grid = &world.terrain;
+        let tank = UnitKind::Tank.radius() + UnitKind::Tank.footprint_clearance_margin();
+        let open = map_check::open_tiles(grid, tank);
         let meta = world.map_metadata.as_ref().unwrap();
         let routes: Vec<u32> = meta
             .spawn_regions
             .iter()
             .flat_map(|s| {
-                let dist = tank_distances(&world, (s.center_x, s.center_z));
+                let dist = map_check::distances(
+                    &open,
+                    grid.width,
+                    grid.index(s.center_x as u32, s.center_z as u32),
+                );
                 [96, 160].map(|c| {
-                    let tiles = dist[c * world.terrain.width as usize + c];
+                    let tiles = dist[c * grid.width as usize + c];
                     assert_ne!(tiles, u32::MAX, "no tank route to the hill at {c}, {c}");
                     tiles / 10
                 })
