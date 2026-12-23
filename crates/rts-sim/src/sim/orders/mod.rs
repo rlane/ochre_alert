@@ -8,7 +8,7 @@ mod docking;
 mod engineers;
 mod garrison;
 
-use crate::pathfind::NavLayer;
+use crate::pathfind::{FlowRequest, NavLayer};
 use crate::sim::World;
 use crate::types::{
     wrap_angle, UnitKind, UnitOrder, BLDG_FLAG_ALIVE, FORTIFY_DIG_IN_SEC, FORTIFY_PACK_UP_SEC,
@@ -132,7 +132,7 @@ impl World {
     /// Sets every unit's destination from the order at the front of its queue, and requests the
     /// flow fields that lead there. Orders that can no longer be carried out are dropped.
     pub(super) fn prepare_order_targets_and_flow_fields(&mut self) {
-        let mut ff_requests: Vec<(NavLayer, f32, f32)> = Vec::new();
+        let mut ff_requests: Vec<FlowRequest> = Vec::new();
 
         for i in 0..self.units.len() {
             if (self.units.flags[i] & UNIT_FLAG_ALIVE) == 0
@@ -164,7 +164,11 @@ impl World {
             let dist_sq = (gx - self.units.pos_x[i]).powi(2) + (gz - self.units.pos_z[i]).powi(2);
             if dist_sq > 9.0 {
                 if let Some(layer) = NavLayer::for_unit(kind) {
-                    ff_requests.push((layer, gx, gz));
+                    ff_requests.push(FlowRequest {
+                        layer,
+                        from: (self.units.pos_x[i], self.units.pos_z[i]),
+                        goal: (gx, gz),
+                    });
                 }
             }
         }
