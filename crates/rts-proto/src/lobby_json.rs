@@ -1,6 +1,7 @@
 //! Multi-match Host/Join multiplayer lobby JSON message schemas carried inside
 //! binary frames `0x0B ClientLobbyJson` and `0x8A ServerLobbyJson` (`docs/NET_PROTOCOL.md`).
 
+use rts_sim::MapTier;
 use serde::{Deserialize, Serialize};
 
 /// Maximum UTF-8 byte length of a single `LobbyJson` payload.
@@ -65,15 +66,11 @@ pub fn map_size_dimensions(map_size: &str) -> (u16, u16) {
 
 /// Maps `(width, height)` back to the closest canonical `map_size` tier.
 pub const fn map_size_from_dims(width: u16, height: u16) -> &'static str {
-    let dim = if width < height { width } else { height };
-    if dim <= 208 {
-        "small"
-    } else if dim <= 288 {
-        "medium"
-    } else if dim <= 352 {
-        "large"
-    } else {
-        "huge"
+    match MapTier::from_dims(width as u32, height as u32) {
+        MapTier::Small => "small",
+        MapTier::Medium => "medium",
+        MapTier::Large => "large",
+        MapTier::Huge => "huge",
     }
 }
 

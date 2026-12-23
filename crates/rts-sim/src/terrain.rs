@@ -5,7 +5,7 @@ use std::f32::consts::TAU;
 
 use serde::{Deserialize, Serialize};
 
-use crate::map_features::{build_temperate_map_features, BankStyle, BridgeSpan, MapFeatures};
+use crate::map_features::{build_map_features, BankStyle, BridgeSpan, MapFeatures, MapTier};
 use crate::types::{BuildingKind, FowState, MapBiome, NavLayer, TerrainCell, UnitKind};
 
 pub use crate::map_features::BRIDGE_DECK_HEIGHT;
@@ -235,7 +235,7 @@ impl TerrainGrid {
             self.river_sdf.fill(32.0);
             return;
         }
-        let spawn_dry_r = if self.width.min(self.height) <= 208 {
+        let spawn_dry_r = if MapTier::from_dims(self.width, self.height) == MapTier::Small {
             21.0
         } else {
             28.0
@@ -657,7 +657,11 @@ pub fn generate_procedural_map_with_features(
     let spawn_r_2t = (26.0 * scale_down).max(20.0);
     let spawn_r_4t = (24.0 * scale_down).max(18.0);
     let spawn_cliff_keepout = 34.0 * scale_down;
-    let spawn_dry_r = if width.min(height) <= 208 { 21.0 } else { 28.0 };
+    let spawn_dry_r = if MapTier::from_dims(width, height) == MapTier::Small {
+        21.0
+    } else {
+        28.0
+    };
     let spawn_forest_keepout = 26.0 * scale_down;
     let spawn_civ_keepout = 24.0 * scale_down;
 
@@ -719,8 +723,7 @@ pub fn generate_procedural_map_with_features(
             .collect()
     };
 
-    // Build cohesive Temperate Countryside & River Town vector/SDF map features
-    let (features, raw_civs) = build_temperate_map_features(seed, width, height, teams, biome);
+    let (features, raw_civs) = build_map_features(seed, width, height, teams, biome);
     grid.bridges = features.bridges.clone();
 
     // Pass 1: Gentle rolling meadows, flattened spawn plateaus & urban plazas,
