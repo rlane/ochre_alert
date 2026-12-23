@@ -53,7 +53,7 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 `0x0001=ALIVE`, `0x0002=UNDER_CONSTRUCTION`, `0x0004=PRODUCING`, `0x0008=RELOADING_HELI`, `0x0010=RUINED`, `0x0020=SELECTED`, `0x0040=CAPTURING` (OilDerrick active capture progress), `0x0080=REPAIRING_UNIT` (Factory or Helipad actively repairing a docked vehicle inside).
 
 ### Terrain Cell Type (`u8`)
-`0=Open`, `1=Road`, `2=Forest`, `3=Cliff`, `4=Water`, `5=Bridge`.
+`0=Open`, `1=Road`, `2=Forest`, `3=Cliff`, `4=Water`, `5=Bridge`, `6=Crops`.
 
 ### Projectile / Tracer Kind (`u8`)
 `0=RifleTracer`, `1=HeliGunTracer`, `2=TankShell`, `3=Bazooka`, `4=HeliRocket`, `5=ArtilleryShell`, `6=SmokeShell`.
@@ -158,7 +158,7 @@ Row-major (`z * map_width + x`):
 - `fow_grid` (`Uint8Array`, `sim.fow_grid_ptr()`)
 
 ### 3.9 Vector/SDF Map Features (`sim.map_features_json()`)
-JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`points: [{x, z, half_width, bank_style: "NaturalBank" | "UrbanSeawall"}]`), oriented vector roads (`Highway | UrbanStreet | DirtTrack`, `width`, `points: [[x, z], ...]`, `crosswalks`), multi-road paved junction hubs (`junctions: [{x, z, radius, arms: [{angle_rad, half_width, kind}]}]`, `>= 3` CCW-sorted arms, excluding bridges), oriented 3D bridges (`x0, z0, x1, z1, width, deck_height, ramp_len, style: "StoneArch" | "ConcreteGirder", screen_angle_deg` covering exact screen `0°`, `±45°`, `90°`), urban plazas (`x, z, half_x, half_z, angle_rad`), sculpted cliffs (`x, z, rx, rz, angle_rad, top_height, ramp_angle_rad`), organic forests (`x, z, radius, density, species: "Pine" | "Broadleaf" | "Mixed"`), and rock outcrops (`x, z, radius, height, angle_rad`).
+JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`points: [{x, z, half_width, bank_style: "NaturalBank" | "UrbanSeawall"}]`), oriented vector roads (`Highway | UrbanStreet | DirtTrack | BrickStreet`, `width`, `points: [[x, z], ...]`, `crosswalks`), multi-road paved junction hubs (`junctions: [{x, z, radius, arms: [{angle_rad, half_width, kind}]}]`, `>= 3` CCW-sorted arms, excluding bridges), oriented 3D bridges (`x0, z0, x1, z1, width, deck_height, ramp_len, style: "StoneArch" | "ConcreteGirder", screen_angle_deg` covering exact screen `0°`, `±45°`, `90°`), urban plazas (`x, z, half_x, half_z, angle_rad`), sculpted cliffs (`x, z, rx, rz, angle_rad, top_height, ramp_angle_rad`), organic forests (`x, z, radius, density, species: "Pine" | "Broadleaf" | "Mixed"`), rock outcrops (`x, z, radius, height, angle_rad`), and two keys that are present only on authored maps: `forest_species` (default tree species) and `fields` (`kind: "grain" | "corn"`, `x, z, half_x, half_z, angle_rad`, for drawing crop rows).
 
 ---
 

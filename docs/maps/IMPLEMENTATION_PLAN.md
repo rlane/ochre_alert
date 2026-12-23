@@ -4,6 +4,16 @@ Adds three maps to Ochre Alert: **Alpine Village** (2, 3 or 4 teams), **Urban De
 
 This document is meant to be enough for someone new to the project to do the work. Line numbers are from commit `cc8014b`; search for the function name if they have moved.
 
+## Progress
+
+| Phase | Status |
+| :--- | :--- |
+| 0 Lock down current maps | Done |
+| 1 Map identity | Done |
+| 2 Load authored maps | Done. `cargo test -p rts-sim authored_map`, then `node tools/check-map-parity.mjs` for WASM |
+| 3 Crops | Done. Screenshots: `node tools/playtest/map-shots.mjs target/shots farmland/2` |
+| 4 to 10 | Not started |
+
 - [Pictures](#target-pictures)
 - [Decisions already made](#decisions-already-made)
 - [How maps work today](#how-maps-work-today)
@@ -279,7 +289,7 @@ Buildings block shots but not sight. That is today's rule for every building, an
 
 ## Phase 6: Alpine Village
 
-**Data:** [`alpine_2t.json`](reference/baked/alpine_2t.json), [`alpine_3t.json`](reference/baked/alpine_3t.json), [`alpine_4t.json`](reference/baked/alpine_4t.json). Pick the file by team count; other counts fall back to `Classic`.
+**Data:** [`alpine_2t.json`](../../crates/rts-sim/maps/alpine_2t.json), [`alpine_3t.json`](../../crates/rts-sim/maps/alpine_3t.json), [`alpine_4t.json`](../../crates/rts-sim/maps/alpine_4t.json). Pick the file by team count; other counts fall back to `Classic`.
 
 **Needs:** Phases 1, 2 and 5.
 

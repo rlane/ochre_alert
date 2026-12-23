@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { SfxEngine } from '../audio/sfxEngine';
+import { BUILDING_FOOTPRINTS } from '../bridge/generated/balance';
 import type { SimBridge } from '../bridge/simBridge';
 import { StrategicIsoCamera } from './camera';
 import type { FowGhostTracker } from './fowGhosts';
@@ -75,6 +76,8 @@ export class SceneRenderer {
   private readonly formationLine: FormationLine;
   private terrainVisuals: TerrainVisuals;
   private mutedFrames = 0;
+  /** `BuildingWatch.version` for which crops were last cleared from under the buildings. */
+  private cropsClearedFor = -1;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -170,6 +173,7 @@ export class SceneRenderer {
     this.buildings.clear();
     this.effects.reset();
     this.mutedFrames = 0;
+    this.cropsClearedFor = -1;
     this.lighting.invalidate();
   }
 
@@ -269,6 +273,7 @@ export class SceneRenderer {
     this.units.update();
     this.ghosts.update(this.fowOverlay.enabled);
     this.buildings.update();
+    this.clearCropsUnderBuildings();
     this.scrap.update();
     if (frame.showIcons) drawStrikeIcons(this.context);
     rings.flush(frame.worldOpacity);
@@ -276,6 +281,19 @@ export class SceneRenderer {
     vfx.bars.flush(camera, frame.worldOpacity);
     this.projectiles.update();
     if (!frame.isMuted) this.effects.playSimEvents();
+  }
+
+  /** Hides the crops where buildings stand, and brings them back when the buildings are gone. */
+  private clearCropsUnderBuildings(): void {
+    const { watch } = this.buildings;
+    if (this.cropsClearedFor === watch.version) return;
+    this.cropsClearedFor = watch.version;
+    this.terrainVisuals.clearCropsUnder(
+      Array.from(watch.standing, ({ x, z, kind }) => {
+        const [sizeX, sizeZ] = BUILDING_FOOTPRINTS[kind];
+        return { x, z, halfX: sizeX / 2, halfZ: sizeZ / 2 };
+      })
+    );
   }
 
   public dispose(): void {

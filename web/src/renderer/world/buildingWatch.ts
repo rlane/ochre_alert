@@ -3,6 +3,7 @@ import { BuildingRecord } from '../../bridge/records';
 import type { SimBridge } from '../../bridge/simBridge';
 
 export interface WatchedBuilding {
+  kind: BuildingKind;
   x: number;
   y: number;
   z: number;
@@ -20,8 +21,15 @@ export interface WatchedBuilding {
  * but only in the tick in which it happens, and a frame can skip ticks.
  */
 export class BuildingWatch {
+  /** Changes whenever a building appears or is gone. */
+  public version = 0;
   private readonly buildings = new Map<number, WatchedBuilding>();
   private readonly record = new BuildingRecord();
+
+  /** Those that stood when they were last looked at. */
+  public get standing(): Iterable<WatchedBuilding> {
+    return this.buildings.values();
+  }
 
   /** Call every frame for each building, and for ruins. Returns nothing for new ruins. */
   public see(
@@ -43,6 +51,7 @@ export class BuildingWatch {
     for (const [id, building] of this.buildings) {
       if (building.lastFrame === frame) continue;
       this.buildings.delete(id);
+      this.version++;
       onFallen(building);
     }
   }
@@ -50,6 +59,7 @@ export class BuildingWatch {
   /** Call when other buildings replace the present ones, so that these don't count as fallen. */
   public forget(): void {
     this.buildings.clear();
+    this.version++;
   }
 
   /** Starts anew with the buildings that stand now, as if they had been there for a while. */
@@ -68,6 +78,7 @@ export class BuildingWatch {
   private add({ id, kind, sizeX, x, y, z }: BuildingRecord): WatchedBuilding {
     const isLarge = kind === BuildingKind.CivilianLarge || kind === BuildingKind.Factory;
     const watched: WatchedBuilding = {
+      kind,
       x,
       y,
       z,
@@ -77,6 +88,7 @@ export class BuildingWatch {
       lastFrame: 0,
     };
     this.buildings.set(id, watched);
+    this.version++;
     return watched;
   }
 }

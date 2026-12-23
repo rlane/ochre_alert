@@ -5,8 +5,8 @@ use crate::terrain::TerrainGrid;
 use crate::types::{
     BuildingKind, ImpactEvent, MechanicsCounters, PlayerState, ProjectileKind, UnitDeathEvent,
     UnitKind, UnitOrder, WorldFxQueue, BLDG_FLAG_ALIVE, COLLAPSE_EJECT_HP_RATIO,
-    HELI_HOVER_ALTITUDE, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_STEALTH,
+    HELI_HOVER_ALTITUDE, SCRAP_FLAG_ACTIVE, UNIT_COVER_FLAGS, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
+    UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE,
 };
 
 /// Removes dead buildings (which sets free whoever is inside), dead units (which may leave
@@ -207,7 +207,7 @@ fn eject_garrison(
         units.pos_z[ui] = ez;
         units.pos_y[ui] = terrain.sample_height(ex, ez);
         units.garrison_building_id[ui] = 0;
-        units.flags[ui] &= !(UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH | UNIT_FLAG_HOLD_FIRE);
+        units.flags[ui] &= !(UNIT_FLAG_GARRISONED | UNIT_COVER_FLAGS | UNIT_FLAG_HOLD_FIRE);
         let eject_hp = (units.max_hp[ui] * COLLAPSE_EJECT_HP_RATIO).max(10.0);
         units.hp[ui] = units.hp[ui].min(eject_hp);
         units.time_since_damaged[ui] = 0.0;

@@ -46,6 +46,7 @@ export function curbWidth(kind: RoadKind, roadWidth: number): number {
     case 'Highway':
       return roadWidth >= 5.5 ? 0.38 : 0.34;
     case 'UrbanStreet':
+    case 'BrickStreet':
       return roadWidth >= 4.2 ? 0.32 : 0.28;
     case 'DirtTrack':
       return 0;

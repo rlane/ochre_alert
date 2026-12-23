@@ -32,9 +32,9 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). They come from `crate
 ## 2. Units (`UnitKind`)
 | Unit | Cost | Supply | Train | HP | Speed | Vision | Radius | Scrap | Passability |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| **Engineer** | 100 | 1 | 6.0s | 60 | 3.6 | 21.6 | 0.55 | 0 | Open, Road (`1.2×`), Bridge (`1.2×`), Forest (`0.85×`) |
-| **Infantry** | 80 | 1 | 4.0s | 80 | 4.0 | 27.0 | 0.55 | 0 | Open, Road (`1.2×`), Bridge (`1.2×`), Forest (`0.85×`) |
-| **Tank** | 400 | 3 | 12.0s | 550 | 5.4 | 30.0 | 1.25 | 200 | Open, Road (`1.28×`), Bridge (`1.28×`) only |
+| **Engineer** | 100 | 1 | 6.0s | 60 | 3.6 | 21.6 | 0.55 | 0 | Open, Crops, Road (`1.2×`), Bridge (`1.2×`), Forest (`0.85×`) |
+| **Infantry** | 80 | 1 | 4.0s | 80 | 4.0 | 27.0 | 0.55 | 0 | Open, Crops, Road (`1.2×`), Bridge (`1.2×`), Forest (`0.85×`) |
+| **Tank** | 400 | 3 | 12.0s | 550 | 5.4 | 30.0 | 1.25 | 200 | Open, Crops, Road (`1.28×`), Bridge (`1.28×`) only |
 | **Helicopter** | 650 | 4 | 16.0s | 260 | 10.5 | 39.0 | 1.20 | 325 | Air (ignores terrain; strafe/reverse speed `0.55×`/`0.45×`) |
 
 > Tank cannon range (`54.0`) exceeds Tank vision (`30.0`) by `24.0` tiles, so Tanks need Infantry or Helicopter spotters to use it.
@@ -54,6 +54,7 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). They come from `crate
 - **Suppression:** Nearby shots/impacts within `5.5` tiles build suppression (`0.10` bullet, `0.24` rocket, `0.32` tank shell; `UNIT_FLAG_SUPPRESSED` at `>= 0.45`; decays in `4.5s` after `0.5s` hold). Full suppression applies `-20%` Inf/Eng speed, `+30%` spread, and `+25%` Tank reload cooldown.
 - **Fortify:** `0.34×` dmg, crush-immune, instant Bazookas, tighter aim (`0.72×` rifle spread, `0.75×` bazooka), `3.5s` dig-in / `2.0s` pack-up (cannot shoot while doing either). `Move`, `FormationMove`, `AttackMove` and `Garrison` orders pack up automatically, including mid dig-in or queued behind `Fortify`, so a separate unfortify order is wasted.
 - **Forest and garrison cover:** `0.60×` dmg (combined with Fortify, floored at **`0.28×`**) and stealth (`3.2`t detect / `2.5s` fire reveal). Forest blocks Tanks.
+- **Crop cover:** `0.80×` dmg for Infantry and stealth that enemies break within **`12`** tiles (or for `2.5s` after firing). No speed change for any unit, buildable. Garrisoning beside a field still gives full garrison cover.
 - **Infantry Passive Healing:** After **`10.0s`** out of combat, Infantry regenerate **`1.0 HP/s`** up to **`65%` max HP**, on the ground and garrisoned.
 - **Full Friendly Fire & Splash:** Non-direct AoE splash deals `0.75×` damage. Units hold fire if an ally is in the firing corridor (`UNIT_FLAG_LOF_BLOCKED`).
 

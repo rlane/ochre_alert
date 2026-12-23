@@ -266,6 +266,9 @@ pub const FORTIFY_DAMAGE_MULT: f32 = 0.34;
 /// Damage multiplier while Infantry is in Forest or Civilian Building cover.
 pub const COVER_DAMAGE_MULT: f32 = 0.60;
 
+/// Damage multiplier while Infantry is among Crops.
+pub const CROP_DAMAGE_MULT: f32 = 0.80;
+
 /// Minimum combined damage multiplier floor when stacking Fortify + Forest/Garrison cover.
 pub const MIN_COVER_FORTIFY_DAMAGE_MULT: f32 = 0.28;
 
@@ -274,6 +277,10 @@ pub const STEALTH_FIRE_REVEAL_SEC: f32 = 2.5;
 
 /// Close proximity detection radius (tiles) revealing stealthed Infantry.
 pub const STEALTH_DETECT_RADIUS: f32 = 3.2;
+
+/// Detection radius (tiles) for Infantry among Crops: inside their own weapon range, so they get
+/// the first shot but cannot sit unseen beside a Tank.
+pub const CROP_DETECT_RADIUS: f32 = 12.0;
 
 /// Cooldown (seconds) before an eliminated player auto-respawns an Engineer at a teammate Barracks.
 pub const ENGINEER_RESPAWN_COOLDOWN_SEC: f32 = 12.0;
@@ -320,6 +327,35 @@ pub const UNIT_FLAG_LOF_BLOCKED: u32 = 0x4000;
 pub const UNIT_FLAG_DOCKED: u32 = 0x8000;
 /// Set when a unit is heavily suppressed (`suppression >= 0.45`, ABI v2 bit 16).
 pub const UNIT_FLAG_SUPPRESSED: u32 = 0x0001_0000;
+/// Set with `UNIT_FLAG_STEALTH` when the cover is Crops rather than Forest. Simulation only: the
+/// 16-bit wire flags are full, and clients need no more than the stealth bit.
+pub const UNIT_FLAG_LIGHT_COVER: u32 = 0x0002_0000;
+/// Every flag that terrain cover sets.
+pub const UNIT_COVER_FLAGS: u32 = UNIT_FLAG_STEALTH | UNIT_FLAG_LIGHT_COVER;
+
+/// Damage multiplier from the cover (terrain or garrison) described by unit `flags`.
+#[inline]
+pub const fn cover_damage_mult(flags: u32) -> f32 {
+    if flags & UNIT_FLAG_GARRISONED != 0 {
+        COVER_DAMAGE_MULT
+    } else if flags & UNIT_FLAG_LIGHT_COVER != 0 {
+        CROP_DAMAGE_MULT
+    } else if flags & UNIT_FLAG_STEALTH != 0 {
+        COVER_DAMAGE_MULT
+    } else {
+        1.0
+    }
+}
+
+/// How close an enemy must come to reveal a hidden unit with these `flags`.
+#[inline]
+pub const fn stealth_detect_radius(flags: u32) -> f32 {
+    if flags & UNIT_FLAG_LIGHT_COVER != 0 && flags & UNIT_FLAG_GARRISONED == 0 {
+        CROP_DETECT_RADIUS
+    } else {
+        STEALTH_DETECT_RADIUS
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Building Status Bitflags (ABI v1 / v2, low 16 bits)
@@ -668,6 +704,8 @@ pub enum TerrainCell {
     Cliff = 3,
     Water = 4,
     Bridge = 5,
+    /// Tall grain or corn: open ground for vehicles, light cover for Infantry.
+    Crops = 6,
 }
 
 impl TerrainCell {
@@ -680,6 +718,7 @@ impl TerrainCell {
             3 => Self::Cliff,
             4 => Self::Water,
             5 => Self::Bridge,
+            6 => Self::Crops,
             _ => Self::Open,
         }
     }
@@ -689,10 +728,29 @@ impl TerrainCell {
     pub const fn is_passable(self, unit_kind: UnitKind) -> bool {
         match unit_kind {
             UnitKind::Helicopter => true,
-            UnitKind::Tank => matches!(self, Self::Open | Self::Road | Self::Bridge),
+            UnitKind::Tank => matches!(self, Self::Open | Self::Road | Self::Bridge | Self::Crops),
             UnitKind::Engineer | UnitKind::Infantry => {
-                matches!(self, Self::Open | Self::Road | Self::Forest | Self::Bridge)
+                matches!(
+                    self,
+                    Self::Open | Self::Road | Self::Forest | Self::Bridge | Self::Crops
+                )
             }
+        }
+    }
+
+    /// Whether buildings may stand here.
+    #[inline]
+    pub const fn is_buildable(self) -> bool {
+        matches!(self, Self::Open | Self::Crops)
+    }
+
+    /// Cover flags this terrain gives a unit standing on it.
+    #[inline]
+    pub const fn cover_flags(self, unit_kind: UnitKind) -> u32 {
+        match (self, unit_kind) {
+            (Self::Forest, UnitKind::Infantry) => UNIT_FLAG_STEALTH,
+            (Self::Crops, UnitKind::Infantry) => UNIT_COVER_FLAGS,
+            _ => 0,
         }
     }
 

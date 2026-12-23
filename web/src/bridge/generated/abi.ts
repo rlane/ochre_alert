@@ -48,6 +48,7 @@ export const enum UnitFlags {
   LofBlocked = 0x4000,
   Docked = 0x8000,
   Suppressed = 0x00010000,
+  LightCover = 0x00020000,
 }
 
 export const enum BuildingKind {
@@ -78,6 +79,7 @@ export const enum TerrainKind {
   Cliff = 3,
   Water = 4,
   Bridge = 5,
+  Crops = 6,
 }
 
 export const enum ProjectileKind {

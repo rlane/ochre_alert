@@ -349,11 +349,10 @@ impl Steering<'_> {
         };
 
         if kind == UnitKind::Infantry {
-            if terrain.cell_at_world(self.pos_x, self.pos_z) == TerrainCell::Forest {
-                flags |= UNIT_FLAG_STEALTH;
-            } else {
-                flags &= !UNIT_FLAG_STEALTH;
-            }
+            let cover = terrain
+                .cell_at_world(self.pos_x, self.pos_z)
+                .cover_flags(kind);
+            flags = (flags & !UNIT_COVER_FLAGS) | cover;
         }
         if kind == UnitKind::Helicopter {
             if units.rocket_count[i] == 0 {

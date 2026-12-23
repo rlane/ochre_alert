@@ -2,8 +2,8 @@
 
 use crate::sim::World;
 use crate::types::{
-    is_pos_in_smoke, BuildingKind, SmokeCloud, BLDG_FLAG_ALIVE, BLDG_FLAG_RUINED, MAX_TEAMS,
-    NEUTRAL_ID, SMOKE_CLOSE_VISION_RADIUS, STEALTH_DETECT_RADIUS, UNIT_FLAG_ALIVE,
+    is_pos_in_smoke, stealth_detect_radius, BuildingKind, SmokeCloud, BLDG_FLAG_ALIVE,
+    BLDG_FLAG_RUINED, MAX_TEAMS, NEUTRAL_ID, SMOKE_CLOSE_VISION_RADIUS, UNIT_FLAG_ALIVE,
     UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED, UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
 };
 use serde::{Deserialize, Serialize};
@@ -212,7 +212,6 @@ impl World {
 
     pub(super) fn step_stealth_and_fow(&mut self, dt: f32) {
         // Decay firing reveal timers and check close proximity stealth detection
-        let det_sq = STEALTH_DETECT_RADIUS * STEALTH_DETECT_RADIUS;
         for i in 0..self.units.len() {
             let flags = self.units.flags[i];
             if (flags & UNIT_FLAG_ALIVE) == 0 {
@@ -227,10 +226,12 @@ impl World {
                 let px = self.units.pos_x[i];
                 let pz = self.units.pos_z[i];
                 let my_team = self.units.team[i];
+                let detect_r = stealth_detect_radius(flags);
+                let det_sq = detect_r * detect_r;
                 let mut enemy_close = false;
 
                 self.spatial
-                    .for_each_ground_unit(px, pz, STEALTH_DETECT_RADIUS + 0.5, |oi| {
+                    .for_each_ground_unit(px, pz, detect_r + 0.5, |oi| {
                         if enemy_close || oi == i || self.units.team[oi] == my_team {
                             return;
                         }
@@ -242,7 +243,7 @@ impl World {
                     });
                 if !enemy_close {
                     self.spatial
-                        .for_each_air_unit(px, pz, STEALTH_DETECT_RADIUS + 0.5, |oi| {
+                        .for_each_air_unit(px, pz, detect_r + 0.5, |oi| {
                             if enemy_close || self.units.team[oi] == my_team {
                                 return;
                             }

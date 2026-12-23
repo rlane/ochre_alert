@@ -405,6 +405,7 @@ export const HELP_SECTIONS: readonly { title: string; rows: readonly HelpRow[] }
       { keys: 'RMB Drag', text: 'Formation line move' },
       { keys: 'Shift + RMB', text: 'Queue order' },
       { actions: ['fortify'] },
+      { keys: 'Cover', text: 'Forests & houses hide Infantry well, crops lightly' },
       { actions: ['holdFire'] },
       { actions: ['unfortify', 'ungarrison', 'eject'] },
       { actions: ['returnToBase'] },

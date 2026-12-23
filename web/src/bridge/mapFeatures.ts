@@ -7,9 +7,21 @@ import { TerrainKind } from './abi';
 
 export type BiomeKind = 'Temperate' | 'Desert' | 'Snow';
 export type BankStyle = 'NaturalBank' | 'UrbanSeawall';
-export type RoadKind = 'Highway' | 'UrbanStreet' | 'DirtTrack';
+export type RoadKind = 'Highway' | 'UrbanStreet' | 'DirtTrack' | 'BrickStreet';
 export type BridgeStyle = 'StoneArch' | 'ConcreteGirder';
 export type ForestSpecies = 'Pine' | 'Broadleaf' | 'Mixed';
+
+export type CropKind = 'grain' | 'corn';
+
+/** Which crop stands on a field's `Crops` tiles, and which way its rows run (local x axis). */
+export interface CropField {
+  x: number;
+  z: number;
+  half_x: number;
+  half_z: number;
+  angle_rad: number;
+  kind: CropKind;
+}
 
 export interface RiverPoint {
   x: number;
@@ -105,6 +117,9 @@ export interface MapFeatures {
   plazas: UrbanPlaza[];
   cliffs: CliffRidge[];
   forests: ForestCluster[];
+  /** Species for forest tiles outside every `forests` cluster; authored maps only set this. */
+  forest_species?: ForestSpecies;
+  fields?: CropField[];
   rocks: RockOutcrop[];
 }
 
@@ -137,6 +152,8 @@ export function parseMapFeaturesJson(json: string | null | undefined): MapFeatur
       plazas: Array.isArray(parsed.plazas) ? parsed.plazas : [],
       cliffs: Array.isArray(parsed.cliffs) ? parsed.cliffs : [],
       forests: Array.isArray(parsed.forests) ? parsed.forests : [],
+      forest_species: parsed.forest_species,
+      fields: Array.isArray(parsed.fields) ? parsed.fields : [],
       rocks: Array.isArray(parsed.rocks) ? parsed.rocks : [],
     };
   } catch {

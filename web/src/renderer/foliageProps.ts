@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { FowState, TerrainKind } from '../bridge/abi';
-import type { ForestSpecies, MapFeatures } from '../bridge/mapFeatures';
+import type { CropField, CropKind, ForestSpecies, MapFeatures } from '../bridge/mapFeatures';
 import { TEMPERATE_BIOME, type BiomePalette } from './proceduralTextures';
 
 interface PartSpec {
@@ -133,6 +133,73 @@ function buildRockOutcropGeometry(): THREE.BufferGeometry {
   return mergeSimpleParts(parts);
 }
 
+const CROP_TINTS: Record<CropKind, readonly number[]> = {
+  grain: [0xdcb347, 0xd2a63c, 0xe4c05a],
+  corn: [0x7fb03e, 0x8cbd48, 0x719f38],
+};
+
+/** Tiles covered by one crop clump in each direction. */
+const CROP_CLUMP_SIZE = 2;
+
+/** Darkens the foot of each plant, so rows read as standing stems and not as flat blocks. */
+function shadeByHeight(geo: THREE.BufferGeometry, topY: number, footShade: number): THREE.BufferGeometry {
+  const pos = geo.attributes.position;
+  const col = geo.attributes.color;
+  for (let i = 0; i < pos.count; i++) {
+    const t = Math.min(1, Math.max(0, pos.getY(i) / topY));
+    const m = footShade + (1 - footShade) * t;
+    col.setXYZ(i, col.getX(i) * m, col.getY(i) * m, col.getZ(i) * m);
+  }
+  return geo;
+}
+
+/** Four close rows of ripe grain running along local x: ragged leaning tufts with no visible base. */
+function buildGrainGeometry(): THREE.BufferGeometry {
+  const parts: PartSpec[] = [];
+  for (let row = 0; row < 4; row++) {
+    for (let i = 0; i < 4; i++) {
+      const h = 0.52 + hash2D(i, row, 11) * 0.2;
+      const tuft = new THREE.ConeGeometry(0.36, h, 4, 1, true);
+      tuft.rotateY(hash2D(i, row, 12) * Math.PI);
+      tuft.rotateZ((hash2D(i, row, 13) - 0.5) * 0.3);
+      tuft.translate(
+        -0.75 + i * 0.5 + (hash2D(i, row, 14) - 0.5) * 0.2,
+        h * 0.5,
+        -0.75 + row * 0.5 + (hash2D(i, row, 15) - 0.5) * 0.08
+      );
+      parts.push({ geo: tuft, color: (i + row) % 3 ? 0xffffff : 0xf0e2c0 });
+    }
+  }
+  return shadeByHeight(mergeSimpleParts(parts), 0.6, 0.5);
+}
+
+/** Two rows of separate corn plants with dark leafy bases and tan tassels. */
+function buildCornGeometry(): THREE.BufferGeometry {
+  const parts: PartSpec[] = [];
+  for (const row of [-0.5, 0.5]) {
+    for (let i = 0; i < 3; i++) {
+      const x = -0.67 + i * 0.67 + (row > 0 ? 0.12 : -0.08);
+      const leaves = new THREE.ConeGeometry(0.4, 0.95, 5, 1, true);
+      leaves.rotateY(i * 1.3 + row);
+      leaves.translate(x, 0.47, row);
+      parts.push({ geo: leaves, color: i === 1 ? 0xffffff : 0xdce8c8 });
+      const tassel = new THREE.ConeGeometry(0.11, 0.34, 3, 1, true);
+      tassel.translate(x, 1.0, row);
+      parts.push({ geo: tassel, color: 0xd8b86a, tintMask: 0 });
+    }
+  }
+  return shadeByHeight(mergeSimpleParts(parts), 0.8, 0.6);
+}
+
+/** Position relative to the field's edge: below 1 inside its rectangle, larger further out. */
+function fieldDistance(f: CropField, x: number, z: number): number {
+  const c = Math.cos(f.angle_rad);
+  const s = Math.sin(f.angle_rad);
+  const dx = x - f.x;
+  const dz = z - f.z;
+  return Math.max(Math.abs(dx * c + dz * s) / f.half_x, Math.abs(-dx * s + dz * c) / f.half_z);
+}
+
 function hash2D(x: number, z: number, salt: number): number {
   let h = (Math.imul(x, 374761393) + Math.imul(z, 668265263) + Math.imul(salt, 1442695041)) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -145,12 +212,23 @@ interface InstancedPropLayer {
   cellIndices: Int32Array;
   baseMatrices: Float32Array;
   baseColors: Float32Array;
+  /** 1 = never draw this instance (crops under a building). */
+  hidden?: Uint8Array;
+}
+
+export interface CropClearing {
+  x: number;
+  z: number;
+  halfX: number;
+  halfZ: number;
 }
 
 export interface FoliagePropsVisuals {
   group: THREE.Group;
   setCanopyVisible: (visible: boolean) => void;
   syncFow: (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean) => void;
+  /** Hides crops standing under the given building footprints; applied by the next `syncFow`. */
+  clearCropsUnder: (footprints: readonly CropClearing[]) => void;
   dispose: () => void;
 }
 
@@ -234,9 +312,9 @@ export function buildFoliagePropsVisuals(
     return false;
   };
 
-  // Pick dominant forest species at world (x, z) from MapFeatures.forests (defaults to Mixed)
+  // Pick dominant forest species at world (x, z) from MapFeatures.forests, else the map-wide default
   const speciesAt = (x: number, z: number): ForestSpecies => {
-    let bestSpecies: ForestSpecies = 'Mixed';
+    let bestSpecies: ForestSpecies = features.forest_species ?? 'Mixed';
     let bestD2 = 1e9;
     for (let i = 0; i < features.forests.length; i++) {
       const f = features.forests[i];
@@ -362,6 +440,42 @@ export function buildFoliagePropsVisuals(
     );
   }
 
+  // 3. Crop rows: clumps on each field's own rotated grid, drawn only where the tile is Crops
+  const crops: Record<CropKind, number[]> = { grain: [], corn: [] };
+  const fields = features.fields ?? [];
+  for (const field of fields) {
+    const c = Math.cos(field.angle_rad);
+    const s = Math.sin(field.angle_rad);
+    // Field outlines are rounded and may bulge past the rectangle
+    const reachX = field.half_x * 1.4;
+    const reachZ = field.half_z * 1.4;
+    for (let lz = -reachZ; lz <= reachZ; lz += CROP_CLUMP_SIZE) {
+      for (let lx = -reachX; lx <= reachX; lx += CROP_CLUMP_SIZE) {
+        const x = field.x + lx * c - lz * s;
+        const z = field.z + lx * s + lz * c;
+        const ix = Math.floor(x);
+        const iz = Math.floor(z);
+        if (ix < 1 || iz < 1 || ix >= mapWidth - 1 || iz >= mapHeight - 1) continue;
+        const cell = iz * mapWidth + ix;
+        if ((types[cell] as TerrainKind) !== TerrainKind.Crops) continue;
+        const own = fieldDistance(field, x, z);
+        if (fields.some((o) => o !== field && fieldDistance(o, x, z) < own)) continue;
+        const tints = CROP_TINTS[field.kind];
+        crops[field.kind].push(
+          x,
+          sampleH(x, z),
+          z,
+          -field.angle_rad,
+          1,
+          0.88 + hash2D(ix, iz, 401) * 0.26,
+          1,
+          cell,
+          tints[Math.floor(hash2D(ix, iz, 409) * tints.length)]
+        );
+      }
+    }
+  }
+
   const createLayer = (
     list: number[],
     geo: THREE.BufferGeometry,
@@ -450,6 +564,18 @@ export function buildFoliagePropsVisuals(
   if (shrubLayer) layers.push(shrubLayer);
   if (rockLayer) layers.push(rockLayer);
 
+  const cropLayers: InstancedPropLayer[] = [];
+  for (const kind of ['grain', 'corn'] as const) {
+    if (crops[kind].length === 0) continue;
+    const geo = kind === 'grain' ? buildGrainGeometry() : buildCornGeometry();
+    ownedGeos.push(geo);
+    const layer = createLayer(crops[kind], geo, false, true);
+    if (!layer) continue;
+    layer.hidden = new Uint8Array(layer.count);
+    layers.push(layer);
+    cropLayers.push(layer);
+  }
+
   const lastLayerSigs = new Int32Array(layers.length);
   lastLayerSigs.fill(-1);
   let lastShowAll = false;
@@ -462,7 +588,7 @@ export function buildFoliagePropsVisuals(
 
     for (let l = 0; l < layers.length; l++) {
       const layer = layers[l];
-      const { mesh, count, cellIndices, baseMatrices, baseColors } = layer;
+      const { mesh, count, cellIndices, baseMatrices, baseColors, hidden } = layer;
       let sig = showAll ? -2 : 17;
       if (!showAll) {
         for (let i = 0; i < count; i++) {
@@ -477,7 +603,7 @@ export function buildFoliagePropsVisuals(
       let out = 0;
       for (let i = 0; i < count; i++) {
         const state = showAll ? FowState.Visible : fowGrid[cellIndices[i]];
-        if (state === FowState.Unexplored) continue;
+        if (state === FowState.Unexplored || hidden?.[i]) continue;
         const srcM = i * 16;
         const dstM = out * 16;
         for (let k = 0; k < 16; k++) {
@@ -507,6 +633,23 @@ export function buildFoliagePropsVisuals(
     }
   };
 
+  const clearCropsUnder = (footprints: readonly CropClearing[]): void => {
+    if (cropLayers.length === 0) return;
+    const margin = CROP_CLUMP_SIZE * 0.6;
+    for (const layer of cropLayers) {
+      for (let i = 0; i < layer.count; i++) {
+        const x = layer.baseMatrices[i * 16 + 12];
+        const z = layer.baseMatrices[i * 16 + 14];
+        layer.hidden![i] = footprints.some(
+          (f) => Math.abs(x - f.x) < f.halfX + margin && Math.abs(z - f.z) < f.halfZ + margin
+        )
+          ? 1
+          : 0;
+      }
+      lastLayerSigs[layers.indexOf(layer)] = -1;
+    }
+  };
+
   const setCanopyVisible = (visible: boolean): void => {
     // Keep 3D forest trees (conifers & broadleafs) AND cliff rocks 100% visible even at full strategic zoom!
     if (coniferLayer) coniferLayer.mesh.visible = true;
@@ -520,6 +663,7 @@ export function buildFoliagePropsVisuals(
     group,
     setCanopyVisible,
     syncFow,
+    clearCropsUnder,
     dispose: () => {
       for (const g of ownedGeos) g.dispose();
       for (const m of ownedMats) m.dispose();

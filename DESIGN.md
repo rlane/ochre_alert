@@ -135,7 +135,7 @@ graph LR
   - **Rifle:** Engages ground Infantry and Engineers only (never Helicopters).
   - **Bazooka:** Exclusive anti-armor, anti-building, and **anti-air** weapon, with a proximity fuze against Helicopters. Fires immediately when **fortified or garrisoned**, or after standing still for a while on open ground.
   - **Fortify (`F` / Unfortify `U`):** Takes time to dig in and pack up, and **cannot shoot while doing either.** While fortified: immobile, takes far less damage, immune to Tank crushing, and instant Bazooka readiness.
-  - **Cover:** Forests and Civilian Buildings reduce damage and grant stealth, broken by firing or by an enemy coming close. Fortify and cover stack down to a floor.
+  - **Cover:** Forests and Civilian Buildings reduce damage and grant stealth, broken by firing or by an enemy coming close. Crops are light cover: less protection, and enemies see through it from further away. Fortify and cover stack down to a floor.
   - **Hold-Fire / Ambush (`C`):** Suppresses automatic target acquisition (explicit `AttackEntity` orders still fire) to preserve stealth ambushes; **automatically clears immediately upon taking damage**.
   - **Passive Healing:** Slowly regenerates to part of its HP after a while out of combat.
 - **Tank:**
@@ -180,6 +180,7 @@ Maps are generated deterministically from `(seed, width, height, team_count, bio
 | :--- | :---: | :---: | :---: | :--- |
 | **Open Ground** | Normal | Normal | Normal | Buildable (subject to the keep-out rules) |
 | **Road / Bridge** | Faster | Fastest | Normal | **Non-buildable** |
+| **Crops** | Normal | Normal | Normal | Light cover for Infantry; buildable; does not block sight or shots |
 | **Forest** | Slower | **Impassable** | Normal | Cover + stealth for Infantry |
 | **Cliffs / Steep Slopes** | **Impassable** | **Impassable** | Normal | Walkable plateaus via sloped access ramps; blocks low-ground LOS |
 | **Water** | **Impassable** | **Impassable** | Normal | Crossed via bridges |
@@ -187,7 +188,7 @@ Maps are generated deterministically from `(seed, width, height, team_count, bio
 
 ### Fog of War & Stealth
 - **Two-Layer Visibility:** `Unexplored`, `Shroud` (terrain, elevation, forests, last-seen buildings & sticky garrison state), and `Visible` (live enemy units, scrap piles, live HP/construction/production updates).
-- **Stealth Reveal Rules:** Infantry in forests or civilian buildings remain hidden even inside enemy live vision until they fire or an enemy comes close.
+- **Stealth Reveal Rules:** Infantry in forests or civilian buildings remain hidden even inside enemy live vision until they fire or an enemy comes close. In crops, "close" is much further.
 
 ---
 

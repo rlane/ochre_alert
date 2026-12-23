@@ -169,6 +169,8 @@ pub enum RoadKind {
     Highway,
     UrbanStreet,
     DirtTrack,
+    /// Paved village lane: joins junctions like an urban street, but has no lane markings.
+    BrickStreet,
 }
 
 /// Painted urban crosswalk marker placed near town intersections and bridgeheads.
@@ -416,6 +418,27 @@ pub struct ForestCluster {
     pub species: ForestSpecies,
 }
 
+/// What a [`CropField`] grows. Both give the same cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CropKind {
+    Grain,
+    Corn,
+}
+
+/// Oriented field telling renderers which crop stands on its `TerrainCell::Crops` tiles and which
+/// way its rows run. The tiles alone decide gameplay.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct CropField {
+    pub x: f32,
+    pub z: f32,
+    /// Half length along the rows.
+    pub half_x: f32,
+    pub half_z: f32,
+    pub angle_rad: f32,
+    pub kind: CropKind,
+}
+
 /// Decorative rock outcrop cluster nestled near cliffs and forest rims.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct RockOutcrop {
@@ -463,6 +486,12 @@ pub struct MapFeatures {
     pub cliffs: Vec<CliffRidge>,
     pub forests: Vec<ForestCluster>,
     pub rocks: Vec<RockOutcrop>,
+    /// Tree species for forest tiles outside every `forests` cluster. Authored maps list forest
+    /// tiles directly and leave `forests` empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forest_species: Option<ForestSpecies>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<CropField>,
 }
 
 impl MapFeatures {

@@ -27,6 +27,7 @@ export const UnitFlags = {
   LofBlocked: 0x4000,
   Docked: 0x8000,
   Suppressed: 0x00010000,
+  LightCover: 0x00020000,
 };
 
 export const BuildingKind = {

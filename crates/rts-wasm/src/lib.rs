@@ -2229,6 +2229,19 @@ mod tests {
         );
         assert_eq!(direct.map_features_json(), bridge.map_features_json());
 
+        // An authored map must arrive by its ID alone
+        let mut config = MatchConfig::symmetric(9, 6, 3);
+        config.map = MapId::AlpineVillage;
+        let alpine = World::new_match(config);
+        bridge.init_multiplayer_map(9.0, 256, 256, 3, Some("alpine_village".to_string()));
+        assert_eq!(world_map(&bridge.world), MapId::AlpineVillage);
+        assert_eq!(bridge.world.terrain.heights, alpine.terrain.heights);
+        assert_eq!(bridge.world.terrain.cells, alpine.terrain.cells);
+        assert_eq!(
+            bridge.map_features_json(),
+            alpine.map_features.to_json().unwrap()
+        );
+
         // Local tick() stays paused at tick 0
         bridge.tick();
         assert_eq!(bridge.world.tick, 0);

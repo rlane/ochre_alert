@@ -171,7 +171,7 @@ pub fn is_valid_build_site_with_spacing(
         for ix in min_x..=max_x {
             let ux = ix as u32;
             let uz = iz as u32;
-            if obs.terrain.cell_at(ux, uz) != TerrainCell::Open {
+            if !obs.terrain.cell_at(ux, uz).is_buildable() {
                 return false;
             }
             if sdf_ok && obs.terrain.river_sdf[obs.terrain.index(ux, uz)] < 0.75 {

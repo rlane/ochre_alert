@@ -4,6 +4,7 @@
 //! 32-player soak tests (`rts-soak`), and browser WebAssembly runtime (`rts-wasm`).
 
 pub mod abi;
+mod authored_map;
 pub mod battle;
 mod bits;
 pub mod checkpoint;

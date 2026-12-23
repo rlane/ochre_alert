@@ -1251,3 +1251,94 @@ fn fortified_infantry_pack_up_to_garrison() {
         w.units.pos_x[ui]
     );
 }
+
+fn crop_arena(seed: u64) -> World {
+    let mut w = new_open_arena(seed);
+    for z in 100..=140 {
+        for x in 100..=140 {
+            w.terrain.set_cell(x, z, TerrainCell::Crops, 1.0);
+        }
+    }
+    w
+}
+
+#[test]
+fn crops_leave_vehicles_alone_and_give_infantry_light_cover() {
+    for kind in [UnitKind::Tank, UnitKind::Infantry, UnitKind::Engineer] {
+        assert!(TerrainCell::Crops.is_passable(kind));
+        assert_eq!(
+            TerrainCell::Crops.speed_multiplier(kind),
+            TerrainCell::Open.speed_multiplier(kind)
+        );
+    }
+
+    let mut w = crop_arena(601);
+    assert!(w
+        .terrain
+        .can_place_building(BuildingKind::Factory, 120.0, 120.0));
+    let ids: Vec<u32> = [UnitKind::Infantry, UnitKind::Tank, UnitKind::Engineer]
+        .into_iter()
+        .enumerate()
+        .map(|(i, kind)| w.spawn_match_unit(kind, 0, 0, 115.0 + 5.0 * i as f32, 120.0, 0.0))
+        .collect();
+    w.step();
+    let hidden: Vec<bool> = ids
+        .iter()
+        .map(|&id| w.units.flags[w.units.index_of(id).unwrap()] & UNIT_FLAG_STEALTH != 0)
+        .collect();
+    assert_eq!(hidden, [true, false, false], "only Infantry hide in crops");
+
+    let inf = w.units.index_of(ids[0]).unwrap();
+    let taken = |w: &mut World| {
+        let before = w.units.hp[inf];
+        crate::combat::apply_unit_damage(&mut w.units, inf, 10.0);
+        before - w.units.hp[inf]
+    };
+    assert!(
+        (taken(&mut w) - 8.0).abs() < 1e-4,
+        "crops take 0.80x damage"
+    );
+    // A house beside the field still gives full garrison cover
+    w.units.flags[inf] |= UNIT_FLAG_GARRISONED;
+    assert!(
+        (taken(&mut w) - 6.0).abs() < 1e-4,
+        "garrison takes 0.60x damage"
+    );
+    w.units.flags[inf] &= !UNIT_FLAG_GARRISONED;
+    w.units.flags[inf] |= UNIT_FLAG_FORTIFIED;
+    assert!(
+        (taken(&mut w) - 2.8).abs() < 1e-4,
+        "Fortify stacks down to the 0.28x floor"
+    );
+}
+
+#[test]
+fn crops_hide_infantry_until_an_enemy_is_near_or_they_fire() {
+    // Enemy Engineer: sees the field but never shoots back
+    for (gap, visible) in [(13.0, false), (11.0, true)] {
+        let mut w = crop_arena(602);
+        let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 120.0, 0.0);
+        w.set_hold_fire(0, &[inf], Some(true));
+        w.spawn_match_unit(UnitKind::Engineer, 1, 1, 120.0 + gap, 120.0, 0.0);
+        for _ in 0..10 {
+            w.step();
+        }
+        let i = w.units.index_of(inf).unwrap();
+        assert_eq!(
+            w.is_unit_visible_to_team(i, 1),
+            visible,
+            "enemy {gap} tiles away"
+        );
+    }
+
+    let mut w = crop_arena(603);
+    let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 135.0, 120.0, 0.0);
+    w.spawn_match_unit(UnitKind::Engineer, 1, 1, 135.0 + 16.0, 120.0, 0.0);
+    let mut seen = false;
+    for _ in 0..40 {
+        w.step();
+        let i = w.units.index_of(inf).unwrap();
+        seen |= w.is_unit_visible_to_team(i, 1);
+    }
+    assert!(seen, "Infantry that open fire from crops are revealed");
+}

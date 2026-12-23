@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { TerrainKind } from '../bridge/abi';
 import { computeFallbackRiverSdf, emptyMapFeatures, type MapFeatures } from '../bridge/mapFeatures';
-import { buildFoliagePropsVisuals } from './foliageProps';
+import { buildFoliagePropsVisuals, type FoliagePropsVisuals } from './foliageProps';
 import { TEMPERATE_BIOME, type BiomePalette, type ProceduralTextureSuite } from './proceduralTextures';
 import { buildRoadBridgeVisuals } from './roadBridgeMesh';
 import { distanceToSegment } from './roads/geom2d';
@@ -21,6 +21,7 @@ export interface TerrainVisuals {
   waterMesh: THREE.Mesh | null;
   setFoliageVisible: (visible: boolean) => void;
   syncTreeFow: (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean) => void;
+  clearCropsUnder: FoliagePropsVisuals['clearCropsUnder'];
   updateWaterTime: (elapsedSec: number) => void;
   dispose: () => void;
 }
@@ -146,6 +147,7 @@ export function buildTerrainVisuals(
     const k = types[i] as TerrainKind;
     if (k === TerrainKind.Forest) forestRaw[i] = 1.0;
     if (k === TerrainKind.Cliff) dirtRaw[i] = 0.65;
+    if (k === TerrainKind.Crops) dirtRaw[i] = 0.8; // Tilled soil between the rows
   }
 
   // Stamp subtle dirt clearings around DirtTrack roads & cliff skirts
@@ -619,6 +621,7 @@ vec3 tTriW = vec3(0.0);
     waterMesh,
     setFoliageVisible: foliage.setCanopyVisible,
     syncTreeFow: foliage.syncFow,
+    clearCropsUnder: foliage.clearCropsUnder,
     updateWaterTime: (elapsedSec: number) => {
       waterUniforms.uTime.value = elapsedSec;
     },

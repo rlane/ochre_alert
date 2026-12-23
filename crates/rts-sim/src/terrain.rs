@@ -5,6 +5,7 @@ use std::f32::consts::TAU;
 
 use serde::{Deserialize, Serialize};
 
+use crate::authored_map;
 use crate::map_features::{build_map_features, BankStyle, BridgeSpan, MapFeatures, MapTier};
 use crate::placement_rule::footprint_problem;
 use crate::types::{BuildingKind, FowState, MapBiome, MapId, NavLayer, TerrainCell, UnitKind};
@@ -660,11 +661,10 @@ pub fn generate_map(
     team_count: u8,
     biome: MapBiome,
 ) -> (TerrainGrid, MapMetadata, MapFeatures) {
-    match map.resolve(team_count, width, height) {
-        MapId::Classic | MapId::AlpineVillage | MapId::UrbanDesert | MapId::Farmland => {
-            generate_procedural_map_with_features(seed, width, height, team_count, biome)
-        }
-    }
+    let map = map.resolve(team_count, width, height);
+    authored_map::build(map, seed, team_count).unwrap_or_else(|| {
+        generate_procedural_map_with_features(seed, width, height, team_count, biome)
+    })
 }
 
 /// Generates a symmetric deterministic procedural map along with its vector/SDF [`MapFeatures`].
@@ -677,26 +677,124 @@ pub fn generate_procedural_map_with_features(
 ) -> (TerrainGrid, MapMetadata, MapFeatures) {
     let teams = team_count.clamp(2, 8);
     let mut grid = TerrainGrid::new(width, height);
+    let phase = ((seed % 1024) as f32) * 0.017;
+
+    let scale_down = ((width.min(height) as f32) / 256.0).min(1.0);
+    let spawn_forest_keepout = 26.0 * scale_down;
+    let spawn_civ_keepout = 24.0 * scale_down;
+
+    let spawn_regions = team_spawn_regions(width, height, teams);
+
+    let (features, raw_civs) = build_map_features(seed, width, height, teams, biome);
+    grid.bridges = features.bridges.clone();
+
+    // Pass 1: Soft undulating pastoral meadows sculpted by plateaus, plazas, cliffs, and rivers.
+    sculpt_ground(
+        &mut grid,
+        &features,
+        &spawn_regions,
+        rolling_hills_by_tile(phase, width, height),
+    );
+
+    // Pass 2: Organic stealth forest clusters (keeping spawn zones, plazas, Oil Derrick pads, water & cliffs clear)
+    for fc in &features.forests {
+        let min_x = ((fc.x - fc.radius * 1.25).floor() as i32).max(2) as u32;
+        let max_x = ((fc.x + fc.radius * 1.25).ceil() as i32).min(width as i32 - 3) as u32;
+        let min_z = ((fc.z - fc.radius * 1.25).floor() as i32).max(2) as u32;
+        let max_z = ((fc.z + fc.radius * 1.25).ceil() as i32).min(height as i32 - 3) as u32;
+
+        for iz in min_z..=max_z {
+            for ix in min_x..=max_x {
+                let px = ix as f32 + 0.5;
+                let pz = iz as f32 + 0.5;
+                let near_spawn = spawn_regions.iter().any(|sr| {
+                    ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt()
+                        < spawn_forest_keepout
+                });
+                let near_derrick = raw_civs.iter().any(|&(kind, dx, dz)| {
+                    kind.is_oil_derrick() && (px - dx).powi(2) + (pz - dz).powi(2) < 6.5 * 6.5
+                });
+                if near_spawn
+                    || near_derrick
+                    || features.plazas.iter().any(|p| p.contains(px, pz, 2.0))
+                {
+                    continue;
+                }
+                let idx = grid.index(ix, iz);
+                if grid.river_sdf[idx] < 2.2 {
+                    continue;
+                }
+                let dx = px - fc.x;
+                let dz = pz - fc.z;
+                let angle = dz.atan2(dx);
+                let organic = 1.0 + 0.16 * (angle * 3.0).sin() + 0.10 * (angle * 5.0).cos();
+                if (dx * dx + dz * dz).sqrt() <= fc.radius * organic
+                    && grid.cell_at(ix, iz) == TerrainCell::Open
+                {
+                    let h = grid.height_at(ix, iz);
+                    grid.set_cell(ix, iz, TerrainCell::Forest, h);
+                }
+            }
+        }
+    }
+
+    // Pass 3: Rasterize vector road ribbons & oriented 3D bridges (exact alignment with MapFeatures!)
+    paint_roads_and_bridges(&mut grid, &features);
+
+    // Pass 4: Neutral Oil Derricks & Civilian town placements strictly validated clear of rivers,
+    // roads, bridges & each other! Level a flat concrete-ready pad under every Oil Derrick so
+    // hilltop & countryside pads sit 100% flush with zero floating corners.
+    let mut civilian_buildings: Vec<CivilianPlacement> = Vec::new();
+    for &(kind, rx, rz) in &raw_civs {
+        let search_r = if kind.is_oil_derrick() { 22 } else { 14 };
+        if let Some((px, pz)) = find_clear_civilian_site(
+            &grid,
+            &features,
+            &civilian_buildings,
+            kind,
+            rx,
+            rz,
+            search_r,
+        ) {
+            let near_spawn = spawn_regions.iter().any(|sr| {
+                ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt() < spawn_civ_keepout
+            });
+            if !near_spawn {
+                if kind.is_oil_derrick() {
+                    level_flat_building_pad(&mut grid, px, pz, 3.1, 4.8);
+                }
+                civilian_buildings.push(CivilianPlacement { kind, x: px, z: pz });
+            }
+        }
+    }
+
+    let meta = MapMetadata {
+        schema_version: 2,
+        name: format!("Ochre River Valley ({}T-{})", teams, seed),
+        seed,
+        width,
+        height,
+        biome,
+        team_count: teams,
+        spawn_regions,
+        civilian_buildings,
+        map: MapId::Classic,
+    };
+
+    (grid, meta, features)
+}
+
+/// Symmetric spawn region of each team.
+pub(crate) fn team_spawn_regions(width: u32, height: u32, teams: u8) -> Vec<SpawnRegion> {
     let wf = width as f32;
     let hf = height as f32;
     let cx = wf * 0.5;
     let cz = hf * 0.5;
-    let phase = ((seed % 1024) as f32) * 0.017;
-
     let scale_down = ((width.min(height) as f32) / 256.0).min(1.0);
     let spawn_r_2t = (26.0 * scale_down).max(20.0);
     let spawn_r_4t = (24.0 * scale_down).max(18.0);
-    let spawn_cliff_keepout = 34.0 * scale_down;
-    let spawn_dry_r = if MapTier::from_dims(width, height) == MapTier::Small {
-        21.0
-    } else {
-        28.0
-    };
-    let spawn_forest_keepout = 26.0 * scale_down;
-    let spawn_civ_keepout = 24.0 * scale_down;
 
-    // Determine symmetric spawn regions per team
-    let spawn_regions: Vec<SpawnRegion> = if teams == 2 {
+    if teams == 2 {
         vec![
             SpawnRegion {
                 team_id: 0,
@@ -751,42 +849,67 @@ pub fn generate_procedural_map_with_features(
                 }
             })
             .collect()
+    }
+}
+
+/// Soft undulating meadow height used as the base of every natural map.
+pub(crate) fn rolling_hills(phase: f32, x: f32, z: f32) -> f32 {
+    let hill = 0.88
+        + 0.42 * (x * 0.036 + phase).sin() * (z * 0.034 - phase).cos()
+        + 0.22 * ((x + z) * 0.022).cos()
+        + 0.14 * ((x - z) * 0.048).sin();
+    hill.max(0.55)
+}
+
+/// [`rolling_hills`] for tile centers only. Tables of its waves along x, along z, and along both
+/// diagonals save several calls to the math library per tile.
+fn rolling_hills_by_tile(phase: f32, width: u32, height: u32) -> impl Fn(f32, f32) -> f32 {
+    let table = |len: u32, wave: &dyn Fn(f32) -> f32| -> Vec<f32> {
+        (0..len).map(|i| wave(i as f32)).collect()
+    };
+    let wave_x = table(width, &|ix| ((ix + 0.5) * 0.036 + phase).sin());
+    let wave_z = table(height, &|iz| ((iz + 0.5) * 0.034 - phase).cos());
+    // By `ix + iz`, and by `ix - iz + height`. The tile centers' halves add up, or cancel out.
+    let wave_sum = table(width + height, &|sum| ((sum + 1.0) * 0.022).cos());
+    let wave_difference = table(width + height, &|sum| ((sum - height as f32) * 0.048).sin());
+    move |x, z| {
+        let (ix, iz) = (x as usize, z as usize);
+        let hill = 0.88
+            + 0.42 * wave_x[ix] * wave_z[iz]
+            + 0.22 * wave_sum[ix + iz]
+            + 0.14 * wave_difference[ix + height as usize - iz];
+        hill.max(0.55)
+    }
+}
+
+/// Fills cells, heights, and river SDF from `ground_height` and the vector features: flattened
+/// spawn plateaus & urban plazas, sculpted cliff plateaus with access ramps, and smooth rivers.
+pub(crate) fn sculpt_ground(
+    grid: &mut TerrainGrid,
+    features: &MapFeatures,
+    spawn_regions: &[SpawnRegion],
+    ground_height: impl Fn(f32, f32) -> f32,
+) {
+    let (width, height) = (grid.width, grid.height);
+    let scale_down = ((width.min(height) as f32) / 256.0).min(1.0);
+    let spawn_cliff_keepout = 34.0 * scale_down;
+    let spawn_dry_r = if MapTier::from_dims(width, height) == MapTier::Small {
+        21.0
+    } else {
+        28.0
     };
 
-    let (features, raw_civs) = build_map_features(seed, width, height, teams, biome);
-    grid.bridges = features.bridges.clone();
-
-    // Pass 1: Gentle rolling meadows, flattened spawn plateaus & urban plazas,
-    //         sculpted cliff plateaus with access ramps, and smooth continuous river SDF!
-    // The waves of the meadows along x, along both diagonals, and along z. Tables of them save
-    // several calls to the math library per tile.
-    let wave_x: Vec<f32> = (0..width)
-        .map(|ix| ((ix as f32 + 0.5) * 0.036 + phase).sin())
-        .collect();
-    // By `ix + iz`, and by `ix - iz + height`. The tile centers' halves add up, or cancel out.
-    let wave_sum: Vec<f32> = (0..width + height)
-        .map(|sum| ((sum + 1) as f32 * 0.022).cos())
-        .collect();
-    let wave_difference: Vec<f32> = (0..width + height)
-        .map(|sum| ((sum as f32 - hf) * 0.048).sin())
-        .collect();
     for iz in 0..height {
         let z = iz as f32 + 0.5;
-        let wave_z = (z * 0.034 - phase).cos();
         for ix in 0..width {
             let x = ix as f32 + 0.5;
             let idx = grid.index(ix, iz);
 
-            // Soft undulating pastoral meadows
-            let hill = 0.88
-                + 0.42 * wave_x[ix as usize] * wave_z
-                + 0.22 * wave_sum[(ix + iz) as usize]
-                + 0.14 * wave_difference[(ix + height - iz) as usize];
-            let mut elev = hill.max(0.55);
+            let mut elev = ground_height(x, z);
 
             // Flatten each team's starting plateau cleanly
             let mut min_spawn_dist = f32::MAX;
-            for sr in &spawn_regions {
+            for sr in spawn_regions {
                 let d = ((x - sr.center_x).powi(2) + (z - sr.center_z).powi(2)).sqrt();
                 min_spawn_dist = min_spawn_dist.min(d);
                 let plateau_r = sr.radius + 14.0;
@@ -851,108 +974,30 @@ pub fn generate_procedural_map_with_features(
             grid.set_cell(ix, iz, cell, elev);
         }
     }
+}
 
-    // Pass 2: Organic stealth forest clusters (keeping spawn zones, plazas, Oil Derrick pads, water & cliffs clear)
-    for fc in &features.forests {
-        let min_x = ((fc.x - fc.radius * 1.25).floor() as i32).max(2) as u32;
-        let max_x = ((fc.x + fc.radius * 1.25).ceil() as i32).min(width as i32 - 3) as u32;
-        let min_z = ((fc.z - fc.radius * 1.25).floor() as i32).max(2) as u32;
-        let max_z = ((fc.z + fc.radius * 1.25).ceil() as i32).min(height as i32 - 3) as u32;
-
-        for iz in min_z..=max_z {
-            for ix in min_x..=max_x {
-                let px = ix as f32 + 0.5;
-                let pz = iz as f32 + 0.5;
-                let near_spawn = spawn_regions.iter().any(|sr| {
-                    ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt()
-                        < spawn_forest_keepout
-                });
-                let near_derrick = raw_civs.iter().any(|&(kind, dx, dz)| {
-                    kind.is_oil_derrick() && (px - dx).powi(2) + (pz - dz).powi(2) < 6.5 * 6.5
-                });
-                if near_spawn
-                    || near_derrick
-                    || features.plazas.iter().any(|p| p.contains(px, pz, 2.0))
-                {
-                    continue;
-                }
-                let idx = grid.index(ix, iz);
-                if grid.river_sdf[idx] < 2.2 {
-                    continue;
-                }
-                let dx = px - fc.x;
-                let dz = pz - fc.z;
-                let angle = dz.atan2(dx);
-                let organic = 1.0 + 0.16 * (angle * 3.0).sin() + 0.10 * (angle * 5.0).cos();
-                if (dx * dx + dz * dz).sqrt() <= fc.radius * organic
-                    && grid.cell_at(ix, iz) == TerrainCell::Open
-                {
-                    let h = grid.height_at(ix, iz);
-                    grid.set_cell(ix, iz, TerrainCell::Forest, h);
-                }
-            }
-        }
-    }
-
-    // Pass 3: Rasterize vector road ribbons & oriented 3D bridges (exact alignment with MapFeatures!)
+/// Rasterizes vector road ribbons and oriented bridges into cells and heights.
+pub(crate) fn paint_roads_and_bridges(grid: &mut TerrainGrid, features: &MapFeatures) {
     for road in &features.roads {
         let half_w = road.width * 0.5;
         for seg in road.points.windows(2) {
-            paint_vector_road_segment(
-                &mut grid, seg[0][0], seg[0][1], seg[1][0], seg[1][1], half_w,
-            );
+            paint_vector_road_segment(grid, seg[0][0], seg[0][1], seg[1][0], seg[1][1], half_w);
         }
     }
     for bridge in &features.bridges {
-        rasterize_oriented_bridge(&mut grid, bridge);
+        rasterize_oriented_bridge(grid, bridge);
     }
-
-    // Pass 4: Neutral Oil Derricks & Civilian town placements strictly validated clear of rivers,
-    // roads, bridges & each other! Level a flat concrete-ready pad under every Oil Derrick so
-    // hilltop & countryside pads sit 100% flush with zero floating corners.
-    let mut civilian_buildings: Vec<CivilianPlacement> = Vec::new();
-    for &(kind, rx, rz) in &raw_civs {
-        let search_r = if kind.is_oil_derrick() { 22 } else { 14 };
-        if let Some((px, pz)) = find_clear_civilian_site(
-            &grid,
-            &features,
-            &civilian_buildings,
-            kind,
-            rx,
-            rz,
-            search_r,
-        ) {
-            let near_spawn = spawn_regions.iter().any(|sr| {
-                ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt() < spawn_civ_keepout
-            });
-            if !near_spawn {
-                if kind.is_oil_derrick() {
-                    level_flat_building_pad(&mut grid, px, pz, 3.1, 4.8);
-                }
-                civilian_buildings.push(CivilianPlacement { kind, x: px, z: pz });
-            }
-        }
-    }
-
-    let meta = MapMetadata {
-        schema_version: 2,
-        name: format!("Ochre River Valley ({}T-{})", teams, seed),
-        seed,
-        width,
-        height,
-        biome,
-        team_count: teams,
-        spawn_regions,
-        civilian_buildings,
-        map: MapId::Classic,
-    };
-
-    (grid, meta, features)
 }
 
 /// Levels a flat, smoothly feathered ground pad centered at `(cx, cz)` so hilltop and
 /// countryside Oil Derricks sit 100% flush with zero floating foundation corners.
-fn level_flat_building_pad(grid: &mut TerrainGrid, cx: f32, cz: f32, flat_r: f32, outer_r: f32) {
+pub(crate) fn level_flat_building_pad(
+    grid: &mut TerrainGrid,
+    cx: f32,
+    cz: f32,
+    flat_r: f32,
+    outer_r: f32,
+) {
     let pad_h = grid.sample_height(cx, cz);
     let min_x = (cx - outer_r - 1.0).floor().max(1.0) as u32;
     let max_x = (cx + outer_r + 1.0).ceil().min((grid.width - 2) as f32) as u32;

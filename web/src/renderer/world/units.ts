@@ -201,12 +201,13 @@ export class UnitRenderer {
     const turretZ = z - Math.sin(turretHeading) * kick;
     this.tankHulls.add(placed(x, y, z, -unit.hullHeading), this.color);
     this.tankTurrets.add(placed(turretX, y, turretZ, -turretHeading), this.color);
+    const ground = sim.views.terrainTypes[tileIndex(sim, x, z)] as TerrainKind;
     if (
       unit.has(UnitFlags.Moving) &&
       !frame.isPaused &&
       frame.zoom < MAX_ZOOM.treadTracks &&
       frame.isTurnOf(index, 8) &&
-      sim.views.terrainTypes[tileIndex(sim, x, z)] === TerrainKind.Open
+      (ground === TerrainKind.Open || ground === TerrainKind.Crops)
     ) {
       vfx.decals.addTreadTrack(x, y, z, -unit.hullHeading);
     }

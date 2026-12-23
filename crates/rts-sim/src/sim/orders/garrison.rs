@@ -3,8 +3,9 @@
 use super::Goal;
 use crate::sim::World;
 use crate::types::{
-    BuildingKind, UnitKind, BLDG_FLAG_ALIVE, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
+    BuildingKind, UnitKind, BLDG_FLAG_ALIVE, UNIT_COVER_FLAGS, UNIT_FLAG_FORTIFIED,
+    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_LIGHT_COVER, UNIT_FLAG_MOVING,
+    UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
 };
 
 /// How much further out than the entrance a unit notices that it can't get in.
@@ -102,7 +103,8 @@ impl World {
         self.units.vel_x[i] = 0.0;
         self.units.vel_z[i] = 0.0;
         self.units.flags[i] |= UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH;
-        self.units.flags[i] &= !(UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING);
+        self.units.flags[i] &=
+            !(UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING | UNIT_FLAG_LIGHT_COVER);
         self.units.fortify_target[i] = 0;
         self.units.fortify_timer[i] = 0.0;
         self.counters.garrisons_entered += 1;
@@ -136,7 +138,7 @@ impl World {
         self.units.target_x[i] = ex;
         self.units.target_z[i] = ez;
         self.units.garrison_building_id[i] = 0;
-        self.units.flags[i] &= !(UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH);
+        self.units.flags[i] &= !(UNIT_FLAG_GARRISONED | UNIT_COVER_FLAGS);
     }
 
     /// Orders all of the player's infantry out of building `bi`.

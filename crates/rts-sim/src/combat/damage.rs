@@ -3,10 +3,10 @@
 use super::Battlefield;
 use crate::soa::{BuildingStore, UnitStore};
 use crate::types::{
-    ProjectileKind, TacticalAlertEvent, UnitKind, WorldFxQueue, ALERT_KIND_BUILDING_UNDER_ATTACK,
-    ALERT_KIND_UNIT_UNDER_ATTACK, ARTILLERY_VS_FORTIFIED_INF_MULT, COVER_DAMAGE_MULT,
-    FORTIFY_DAMAGE_MULT, MIN_COVER_FORTIFY_DAMAGE_MULT, NEUTRAL_ID, UNIT_FLAG_ALIVE,
-    UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_STEALTH,
+    cover_damage_mult, ProjectileKind, TacticalAlertEvent, UnitKind, WorldFxQueue,
+    ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_UNIT_UNDER_ATTACK,
+    ARTILLERY_VS_FORTIFIED_INF_MULT, FORTIFY_DAMAGE_MULT, MIN_COVER_FORTIFY_DAMAGE_MULT,
+    NEUTRAL_ID, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED, UNIT_FLAG_HOLD_FIRE,
 };
 
 /// Returns `true` if building `bi` belongs to `team` OR is a neutral Civilian Building
@@ -124,9 +124,7 @@ fn cover_mult(flags: u32, fortified_mult: f32) -> f32 {
     if (flags & UNIT_FLAG_FORTIFIED) != 0 {
         mult *= fortified_mult;
     }
-    if (flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0 {
-        mult *= COVER_DAMAGE_MULT;
-    }
+    mult *= cover_damage_mult(flags);
     mult.max(MIN_COVER_FORTIFY_DAMAGE_MULT)
 }
 

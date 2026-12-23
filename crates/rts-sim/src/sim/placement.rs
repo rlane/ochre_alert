@@ -5,8 +5,8 @@ use crate::sim::footprint::is_clear_of_building_aabbs_scan;
 use crate::sim::World;
 use crate::soa::UnitSpawn;
 use crate::types::{
-    BuildingKind, TerrainCell, UnitKind, BLDG_FLAG_ALIVE, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS,
-    UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED, UNIT_FLAG_STEALTH,
+    BuildingKind, UnitKind, BLDG_FLAG_ALIVE, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS,
+    UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED,
 };
 use std::f32::consts::TAU;
 
@@ -298,13 +298,7 @@ impl World {
         } else {
             0
         };
-        let extra_flags = if kind == UnitKind::Infantry
-            && self.terrain.cell_at_world(px, pz) == TerrainCell::Forest
-        {
-            UNIT_FLAG_STEALTH
-        } else {
-            0
-        };
+        let extra_flags = self.terrain.cell_at_world(px, pz).cover_flags(kind);
         self.units.spawn(UnitSpawn {
             id,
             kind,

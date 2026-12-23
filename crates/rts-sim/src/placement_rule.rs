@@ -89,7 +89,7 @@ pub(crate) fn footprint_problem(
     for iz in min_z as u32..=max_z as u32 {
         for ix in min_x as u32..=max_x as u32 {
             match terrain.cell_at(ix, iz) {
-                TerrainCell::Open => {}
+                TerrainCell::Open | TerrainCell::Crops => {}
                 TerrainCell::Road | TerrainCell::Bridge => {
                     return Some(PlacementProblem::RoadOrBridge)
                 }
