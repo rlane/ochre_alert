@@ -10,7 +10,7 @@ import * as THREE from 'three';
 type Attribute = THREE.BufferAttribute;
 
 /** Uploads the first `count` items. */
-function uploadFirst(attribute: Attribute, count: number): void {
+export function uploadFirst(attribute: Attribute, count: number): void {
   uploadRange(attribute, 0, count);
 }
 
@@ -28,6 +28,13 @@ export interface InstancedMeshOptions {
   renderOrder?: number;
 }
 
+/*
+ * About the bounding spheres below: with the same `renderOrder`, Three.js draws what is farther
+ * away first, and takes the center of the bounding sphere for that, which it computes only once,
+ * when the mesh is first drawn. The order would depend on where things were then. With a sphere
+ * that is always the same, the mesh that was created first is drawn first.
+ */
+
 function createInstancedMesh(
   geometry: THREE.BufferGeometry,
   material: THREE.Material,
@@ -38,6 +45,7 @@ function createInstancedMesh(
   mesh.count = 0;
   // Three.js would test the bounds of the geometry, not of the instances.
   mesh.frustumCulled = false;
+  mesh.boundingSphere = new THREE.Sphere();
   mesh.castShadow = castShadow ?? false;
   mesh.receiveShadow = receiveShadow ?? false;
   mesh.renderOrder = renderOrder ?? 0;
@@ -170,8 +178,9 @@ export class LineBuffer {
     };
     this.positions = createAttribute('position');
     this.colors = material.vertexColors ? createAttribute('color') : null;
-    geometry.setDrawRange(0, 0);
+    geometry.boundingSphere = new THREE.Sphere();
     this.mesh = new THREE.LineSegments(geometry, material);
+    this.mesh.visible = false;
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = renderOrder;
   }
@@ -210,6 +219,7 @@ export class LineBuffer {
   }
 
   public flush(): void {
+    this.mesh.visible = this.used > 0;
     this.mesh.geometry.setDrawRange(0, this.used * 2);
     if (this.used === 0) return;
     uploadFirst(this.positions, this.used * 2);
@@ -219,7 +229,7 @@ export class LineBuffer {
   /** Draws nothing until the next `flush`. */
   public clear(): void {
     this.used = 0;
-    this.mesh.geometry.setDrawRange(0, 0);
+    this.mesh.visible = false;
   }
 }
 

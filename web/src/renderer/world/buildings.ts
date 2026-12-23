@@ -1,0 +1,371 @@
+import * as THREE from 'three';
+import { BUILDING_GARRISON_CAPACITY, BuildingFlags, BuildingKind } from '../../bridge/abi';
+import { BuildingRecord, NOBODY } from '../../bridge/records';
+import type { LowPolyGeometrySet } from '../geometries';
+import { IconIndex } from '../iconAtlas';
+import { InstancedPool } from '../instancing';
+import { getIconTeamColor, getTeamColor, getTeamPrimaryHex } from '../palette';
+import { placed, placedTilted } from '../transforms';
+import { BarStyle } from '../vfx/statusBars';
+import { BuildingWatch, type WatchedBuilding } from './buildingWatch';
+import { MAX_ZOOM, type WorldContext } from './frame';
+import type { WorldMaterials } from './materials';
+import type { VisibleSurface } from './surface';
+import type { IconLook } from './unitLooks';
+
+interface BuildingLook extends IconLook {
+  selectionRing: number;
+  barWidth: number;
+  /** Height of the roof, where it burns. */
+  roofY: number;
+  /** Size of the rubble. */
+  ruinSize: number;
+  /** Height of the flag of a garrison, and width of the bar above. */
+  flagY: number;
+  garrisonBarWidth: number;
+}
+
+const SMALL = {
+  selectionRing: 2.75,
+  barWidth: 3.2,
+  roofY: 2.15,
+  ruinSize: 0.92,
+  flagY: 2.55,
+  garrisonBarWidth: 3.2,
+};
+const LARGE = { ...SMALL, roofY: 2.95, ruinSize: 1.25 };
+
+const LOOKS: Record<BuildingKind, BuildingLook> = {
+  [BuildingKind.Barracks]: { ...SMALL, icon: IconIndex.Barracks, size: 1.05 },
+  [BuildingKind.Factory]: {
+    ...LARGE,
+    icon: IconIndex.Factory,
+    size: 1.18,
+    selectionRing: 3.5,
+    barWidth: 4.4,
+  },
+  [BuildingKind.Helipad]: { ...SMALL, icon: IconIndex.Helipad, size: 1.05 },
+  [BuildingKind.CivilianSmall]: { ...SMALL, icon: IconIndex.Civilian, size: 0.72 },
+  [BuildingKind.CivilianLarge]: {
+    ...LARGE,
+    icon: IconIndex.Civilian,
+    size: 0.88,
+    flagY: 3.05,
+    garrisonBarWidth: 4.2,
+  },
+  [BuildingKind.OilDerrick]: {
+    ...SMALL,
+    icon: IconIndex.OilDerrick,
+    size: 1.14,
+    selectionRing: 2.95,
+  },
+};
+
+const FACTORY_SMOKE = { from: 0.22, to: 0.86, seconds: 1.25, shade: 0.24 };
+const FIRST_FIRE_SMOKE_LOW = { from: 0.45, to: 1.35, seconds: 1.45, shade: 0.08 };
+const FIRST_FIRE_SMOKE_HIGH = { from: 0.62, to: 1.48, seconds: 1.35, shade: 0.11 };
+/** Where the roof burns, in turn. */
+const FIRE_OFFSETS = [
+  [-0.45, 0.35],
+  [0.48, -0.32],
+  [0, -0.42],
+] as const;
+
+const PRODUCTION_BAR_COLOR = 0x38bdf8;
+const SERVICE_BAR_COLOR = 0x34d399;
+const UNKNOWN_CAPTURE_COLOR = 0x52c4ff;
+const THIN_BAR_HEIGHT = 0.32;
+/** Buildings are larger than what `WorldFrame.isOnScreen` allows for. */
+const SCREEN_MARGIN = 6;
+const COLLAPSE_RADIUS = 4.2;
+
+export class BuildingRenderer {
+  public readonly group = new THREE.Group();
+  public readonly watch = new BuildingWatch();
+  private readonly models: Record<BuildingKind, InstancedPool>;
+  private readonly pumpjacks: InstancedPool;
+  private readonly ruins: InstancedPool;
+  private readonly flags: InstancedPool;
+  private readonly pools: readonly InstancedPool[];
+  private readonly derrickOwners = new Map<number, number>();
+  private readonly building = new BuildingRecord();
+  private readonly color = new THREE.Color();
+
+  constructor(
+    private readonly context: WorldContext,
+    private readonly surface: VisibleSurface,
+    geometries: LowPolyGeometrySet,
+    { team, neutral, civilian }: WorldMaterials
+  ) {
+    const castShadow = true;
+    const receiveShadow = true;
+    const options = { colored: true, castShadow, receiveShadow };
+    this.models = {
+      [BuildingKind.Barracks]: new InstancedPool(geometries.barracks, team, 256, options),
+      [BuildingKind.Factory]: new InstancedPool(geometries.factory, team, 256, options),
+      [BuildingKind.Helipad]: new InstancedPool(geometries.helipad, team, 256, options),
+      [BuildingKind.CivilianSmall]: new InstancedPool(
+        geometries.civilianSmall,
+        civilian,
+        512,
+        options
+      ),
+      [BuildingKind.CivilianLarge]: new InstancedPool(
+        geometries.civilianLarge,
+        civilian,
+        512,
+        options
+      ),
+      [BuildingKind.OilDerrick]: new InstancedPool(geometries.oilDerrick, team, 64, options),
+    };
+    this.pumpjacks = new InstancedPool(geometries.oilPumpjackBeam, team, 64, options);
+    this.ruins = new InstancedPool(geometries.rubblePile, neutral, 256, {
+      castShadow,
+      receiveShadow,
+    });
+    this.flags = new InstancedPool(geometries.garrisonFlag, team, 512, {
+      colored: true,
+      castShadow,
+    });
+    this.pools = [...Object.values(this.models), this.pumpjacks, this.ruins, this.flags];
+    this.group.add(...this.pools.map((pool) => pool.mesh));
+  }
+
+  /** Call when the map is another one. */
+  public clear(): void {
+    this.watch.forget();
+    this.derrickOwners.clear();
+  }
+
+  public update(): void {
+    const { sim, frame } = this.context;
+    for (const pool of this.pools) pool.begin();
+    const count = sim.getBuildingCount();
+    for (let index = 0; index < count; index++) {
+      const building = this.building.read(sim.views, index);
+      const isRuined = building.has(BuildingFlags.Ruined);
+      if (!building.has(BuildingFlags.Alive) && !isRuined) continue;
+      const { x, z } = building;
+      const isVisible = building.team === sim.localTeamId || frame.isVisible(x, z);
+      const watched = this.watch.see(building, isVisible, frame.number);
+      // Buildings stay on the map once they were seen.
+      if (!isVisible && !frame.isExplored(x, z)) continue;
+      if (building.kind === BuildingKind.OilDerrick) this.noticeCapture(building);
+      if (!frame.isOnScreen(x, z, SCREEN_MARGIN)) continue;
+
+      const isSelected =
+        sim.selection.hasBuilding(building.id) || building.has(BuildingFlags.Selected);
+      if (frame.showWorld) {
+        if (isRuined) this.drawRuin(building);
+        else this.drawModel(building, isVisible, index);
+        if (isSelected) {
+          const { selectionRing } = LOOKS[building.kind];
+          this.context.rings.addSelection(x, building.y + 0.18, z, selectionRing);
+        }
+        if (!isRuined && frame.zoom < MAX_ZOOM.statusBars) {
+          if (building.kind === BuildingKind.OilDerrick) {
+            this.drawCaptureBar(building, isVisible);
+          } else {
+            this.burn(building, watched, isVisible, index);
+            this.drawBars(building, isVisible, isSelected);
+          }
+        }
+      }
+      if (frame.showIcons && !isRuined) this.drawIcon(building, isVisible, isSelected);
+    }
+    this.group.visible = frame.showWorld;
+    for (const pool of this.pools) pool.flush();
+    this.watch.takeFallen(frame.number, (fallen) => this.collapse(fallen));
+  }
+
+  private noticeCapture({ id, team, x, z }: BuildingRecord): void {
+    const previous = this.derrickOwners.get(id);
+    if (previous !== undefined && previous !== team && team !== NOBODY) {
+      this.context.sfx.playWorld('derrickCapture', x, z, 1.15);
+    }
+    this.derrickOwners.set(id, team);
+  }
+
+  private drawRuin({ id, kind, x, y, z }: BuildingRecord): void {
+    const { ruinSize } = LOOKS[kind];
+    this.ruins.add(placed(x, y, z, turnOf(id), ruinSize, ruinSize, ruinSize));
+  }
+
+  private drawModel(building: BuildingRecord, isVisible: boolean, index: number): void {
+    const { id, kind, team, x, y, z } = building;
+    const isUnfinished = building.has(BuildingFlags.UnderConstruction);
+    const height = isUnfinished ? Math.max(0.22, building.progress) : 1;
+    const isCivilian = kind === BuildingKind.CivilianSmall || kind === BuildingKind.CivilianLarge;
+    // Those of the second team look the other way.
+    const isFlipped =
+      team === 1 && (kind === BuildingKind.Barracks || kind === BuildingKind.Factory);
+    const rotY = isCivilian ? turnOf(id) : isFlipped ? Math.PI : 0;
+    this.setModelColor(building, isUnfinished, isVisible);
+    this.models[kind].add(placed(x, y, z, rotY, 1, height, 1), this.color);
+
+    if (kind === BuildingKind.Factory && !isUnfinished && isVisible) {
+      this.smokeFromFactory(building, isFlipped, index);
+    }
+    if (kind === BuildingKind.OilDerrick) {
+      const { seconds } = this.context.frame;
+      const tilt = team === NOBODY ? 0.1 : Math.sin(seconds * 2.6 + id * 1.17) * 0.28;
+      this.pumpjacks.add(placedTilted(x + 0.68, y + 2.02, z + 0.22, 0, 0, tilt), this.color);
+    }
+    if (isCivilian && building.garrison > 0) {
+      this.color.setHex(getTeamPrimaryHex(team));
+      if (!isVisible) this.color.multiplyScalar(0.55);
+      const { flagY } = LOOKS[kind];
+      this.flags.add(placed(x + 0.35, y + flagY, z - 0.25, 0.35), this.color);
+    }
+  }
+
+  private setModelColor(building: BuildingRecord, isUnfinished: boolean, isVisible: boolean): void {
+    const { kind, team, owner, hpRatio } = building;
+    const { color } = this;
+    switch (kind) {
+      case BuildingKind.CivilianSmall:
+      case BuildingKind.CivilianLarge:
+        color.setHex(hpRatio < 0.3 ? 0x857c75 : hpRatio < 0.5 ? 0xa39a92 : 0xffffff);
+        if (!isVisible) color.multiplyScalar(0.72);
+        break;
+      case BuildingKind.OilDerrick:
+        // Belongs to the whole team, so it has the colour of the team, not of a player.
+        color.setHex(team === NOBODY ? 0xdfd6c5 : getTeamPrimaryHex(team));
+        if (!isVisible) color.multiplyScalar(0.55);
+        break;
+      default:
+        getTeamColor(team, owner, color);
+        if (isUnfinished) color.multiplyScalar(0.75);
+        else if (hpRatio < 0.5) color.multiplyScalar(hpRatio < 0.3 ? 0.68 : 0.82);
+        if (!isVisible) color.multiplyScalar(0.5);
+    }
+  }
+
+  private smokeFromFactory({ x, y, z }: BuildingRecord, isFlipped: boolean, index: number): void {
+    const { frame, vfx } = this.context;
+    if (frame.isPaused || frame.isMuted || frame.zoom >= MAX_ZOOM.workEffects) return;
+    if (!frame.isTurnOf(index * 3, 18)) return;
+    const side = isFlipped ? -1 : 1;
+    vfx.smoke.spawn(x - 1.55 * side, y + 4.8, z - 1.35 * side, FACTORY_SMOKE);
+  }
+
+  /** Fire and smoke on a damaged building. */
+  private burn(
+    { kind, hpRatio, x, y, z, flags }: BuildingRecord,
+    watched: WatchedBuilding | undefined,
+    isVisible: boolean,
+    index: number
+  ): void {
+    const { frame, vfx } = this.context;
+    if (watched && hpRatio >= 0.52) watched.isBurning = false;
+    if (hpRatio >= 0.5 || flags & BuildingFlags.UnderConstruction) return;
+    if (!isVisible || frame.isPaused) return;
+    const roofY = y + LOOKS[kind].roofY;
+    const isFierce = hpRatio < 0.3;
+    if (watched && !watched.isBurning) {
+      watched.isBurning = true;
+      vfx.smoke.spawn(x - 0.35, roofY + 0.55, z + 0.2, FIRST_FIRE_SMOKE_LOW);
+      vfx.smoke.spawn(x + 0.25, roofY + 1.25, z - 0.25, FIRST_FIRE_SMOKE_HIGH);
+      vfx.spawnDamageFire(x, roofY, z, isFierce);
+    } else if (frame.isTurnOf(index * 3, isFierce ? 3 : 5)) {
+      const [offsetX, offsetZ] = FIRE_OFFSETS[(frame.number + index) % 3];
+      vfx.spawnDamageFire(x + offsetX, roofY, z + offsetZ, isFierce);
+    }
+  }
+
+  /** Derricks can't be damaged, so they have no health bar. */
+  private drawCaptureBar(building: BuildingRecord, isVisible: boolean): void {
+    if (!isVisible || !building.has(BuildingFlags.Capturing)) return;
+    const { x, y, z, progress } = building;
+    const { bars } = this.context.vfx;
+    bars.addBar(x, y + 5.25, z, progress, 3.8, 0.44, BarStyle.Colored, captureColor(building));
+  }
+
+  private drawBars(building: BuildingRecord, isVisible: boolean, isSelected: boolean): void {
+    const { vfx, controlGroupOf } = this.context;
+    const { bars } = vfx;
+    const { kind, team, x, y, z, hpRatio, progress, garrison } = building;
+    const look = LOOKS[kind];
+    const width = look.barWidth;
+
+    const hasHealthBar = isSelected || hpRatio < 0.98;
+    if (hasHealthBar) {
+      const height = 0.36;
+      bars.addBar(x, y + 3.8, z, hpRatio, width, height, BarStyle.Health);
+      const group = isSelected ? controlGroupOf(building.id) : 0;
+      if (group > 0) {
+        const size = 0.92;
+        const right = -width * 0.5 + size * 0.38;
+        bars.addBadge(x, y + 3.8, z, right, height * 0.5 + size * 0.44, size, group);
+      }
+    }
+
+    if (building.has(BuildingFlags.UnderConstruction)) {
+      bars.addBar(x, y + 4.35, z, progress, width, THIN_BAR_HEIGHT, BarStyle.Construction);
+    } else if (isVisible) {
+      let barY = hasHealthBar ? y + 4.38 : y + 3.85;
+      const addWorkBar = (ratio: number, color: number) => {
+        const shown = Math.max(0.02, Math.min(1, ratio));
+        bars.addBar(x, barY, z, shown, width, THIN_BAR_HEIGHT, BarStyle.Colored, color);
+        barY += 0.46;
+      };
+      if (building.has(BuildingFlags.Producing)) {
+        addWorkBar(building.productionProgress, PRODUCTION_BAR_COLOR);
+      }
+      if (building.has(BuildingFlags.RepairingUnit | BuildingFlags.ReloadingHeli)) {
+        addWorkBar(progress, SERVICE_BAR_COLOR);
+      }
+    }
+
+    const capacity = BUILDING_GARRISON_CAPACITY[kind];
+    if (capacity > 0 && garrison > 0) {
+      this.color.setHex(getTeamPrimaryHex(team));
+      if (!isVisible) this.color.multiplyScalar(0.62);
+      const ratio = Math.min(1, garrison / capacity);
+      const barY = y + look.flagY + 3.2;
+      const color = this.color.getHex();
+      bars.addBar(x, barY, z, ratio, look.garrisonBarWidth, 0.52, capacity, color);
+    }
+  }
+
+  private drawIcon(building: BuildingRecord, isVisible: boolean, isSelected: boolean): void {
+    const { frame, icons } = this.context;
+    const { id, kind, team, x, y, z } = building;
+    const { color } = this;
+    const look = LOOKS[kind];
+    const size = frame.iconScale * look.size;
+    if (kind === BuildingKind.OilDerrick && team === NOBODY) {
+      color.setHex(isVisible ? 0xc6d3e3 : 0x778290);
+    } else {
+      getIconTeamColor(team, color);
+      if (!isVisible) color.multiplyScalar(0.65);
+    }
+    icons.add(look.icon, x, y + 3.2, z, size, color);
+    if (kind === BuildingKind.OilDerrick && isVisible && building.has(BuildingFlags.Capturing)) {
+      const pulse = 1.32 + Math.sin(frame.seconds * 7.5 + id) * 0.14;
+      icons.addBracket(x, y + 3.4, z, size * pulse, color.setHex(captureColor(building)));
+    }
+    if (isSelected) icons.addBracket(x, y + 3.4, z, size * 1.35);
+  }
+
+  /** Leaves rubble where a building was, unless the event for its collapse already has. */
+  private collapse({ x, y, z, sizeX, wasVisible }: WatchedBuilding): void {
+    const { frame, vfx, sfx } = this.context;
+    if (!frame.isExplored(x, z) || vfx.decals.hasRubbleNear(x, z, 1.8)) return;
+    vfx.decals.addRubble(x, y, z, Math.max(0.92, Math.min(1.5, sizeX / 3.4)));
+    // What vanished out of sight fell some time ago.
+    if (frame.isMuted || !wasVisible) return;
+    const crater = this.surface.placeCrater(x, z, COLLAPSE_RADIUS);
+    vfx.spawnExplosion(x, y + 0.4, z, COLLAPSE_RADIUS, 0xff4d4d, crater);
+    sfx.playWorld('collapse', x, z, 1.15);
+  }
+}
+
+/** Civilian buildings face different ways, but always the same one. */
+function turnOf(id: number): number {
+  return (id % 4) * Math.PI * 0.5;
+}
+
+function captureColor({ capturingTeam }: BuildingRecord): number {
+  return capturingTeam === NOBODY ? UNKNOWN_CAPTURE_COLOR : getTeamPrimaryHex(capturingTeam);
+}

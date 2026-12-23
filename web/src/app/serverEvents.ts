@@ -1,8 +1,3 @@
-import {
-  ARTILLERY_IMPACT_DELAY_SEC,
-  ProjectileKind,
-  SMOKE_IMPACT_DELAY_SEC,
-} from '../bridge/abi';
 import { saveMpSession, type SavedMultiplayerSession } from '../net/mpSessionStorage';
 import type { NetClientCallbacks } from '../net/netClient';
 import { NET_IMPACT_BUILDING_COLLAPSE, NET_IMPACT_UNIT_DEATH } from '../net/netProtocol';
@@ -69,46 +64,28 @@ function matchEvents(game: Game): NetClientCallbacks {
 
 function effectEvents(game: Game): NetClientCallbacks {
   const { sim, sfx, sceneRenderer } = game;
-  const { vfx } = sceneRenderer;
+  const { effects, vfx } = sceneRenderer;
   return {
     onShotFx: (fx) => {
       if (document.hidden) return;
-      vfx.tracers.spawn(
-        fx.x0,
-        fx.y0,
-        fx.z0,
-        fx.x1,
-        fx.y1,
-        fx.z1,
-        fx.kind === ProjectileKind.HeliGunTracer,
-        fx.teamId
-      );
-      vfx.flashes.spawn(fx.x0, fx.y0, fx.z0, 0.38, 0xfff3bf);
-      sfx.playWorld('rifle', fx.x0, fx.z0, 0.85);
+      effects.playShot(fx.x0, fx.y0, fx.z0, fx.x1, fx.y1, fx.z1, fx.kind, fx.teamId);
     },
     onImpact: (imp) => {
       if (imp.kind === NET_IMPACT_UNIT_DEATH) {
         // Runs even while hidden: it also clears the dead unit's fog ghost.
-        sceneRenderer.playUnitDeathFx(imp.x, imp.y, imp.z, imp.flags);
+        effects.playUnitDeath(imp.x, imp.y, imp.z, imp.flags);
         return;
       }
       if (document.hidden) return;
       if (imp.kind === NET_IMPACT_BUILDING_COLLAPSE) {
-        sceneRenderer.playBuildingCollapseFx(imp.x, imp.y, imp.z, imp.radius, imp.flags >> 1);
+        effects.playBuildingCollapse(imp.x, imp.y, imp.z, imp.radius, imp.flags >> 1);
       } else {
-        sceneRenderer.playImpactFx(imp.x, imp.y, imp.z, imp.kind, imp.radius);
+        effects.playImpact(imp.x, imp.y, imp.z, imp.kind, imp.radius);
       }
     },
     onArtilleryFlare: (flare) => {
       if (document.hidden) return;
-      const isSmoke = flare.strikeKind === 1;
-      sceneRenderer.playArtilleryFlareFx(
-        flare.x,
-        flare.y,
-        flare.z,
-        isSmoke ? SMOKE_IMPACT_DELAY_SEC : ARTILLERY_IMPACT_DELAY_SEC,
-        isSmoke
-      );
+      effects.playArtilleryFlare(flare.x, flare.y, flare.z, flare.strikeKind === 1);
       game.input.recordTacticalAlert(flare.x, flare.z);
     },
     onCreditPopup: (popup) => {

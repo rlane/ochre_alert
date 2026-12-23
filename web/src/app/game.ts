@@ -46,10 +46,7 @@ export class Game {
     public readonly dom: GameDom,
     public readonly sim: SimBridge
   ) {
-    this.sceneRenderer = new SceneRenderer(dom.canvas, sim);
-    this.sceneRenderer.sfx = this.sfx;
-    this.sceneRenderer.omniscientView = false;
-    this.sceneRenderer.fowOverlay.enabled = true;
+    this.sceneRenderer = new SceneRenderer(dom.canvas, sim, this.sfx);
 
     this.session = new MatchSession(this);
     this.frames = new FrameLoop(this);
@@ -68,7 +65,7 @@ export class Game {
     this.bugReports = new BugReports(this);
 
     this.sceneRenderer.getControlGroupForEntity = (id) => this.input.getControlGroupForEntity(id);
-    this.sceneRenderer.onTacticalAlert = (x, z) => this.input.recordTacticalAlert(x, z);
+    this.sceneRenderer.effects.onAlert = (x, z) => this.input.recordTacticalAlert(x, z);
     this.replay.onSeek = () => this.sceneRenderer.forgetTrackedBuildings();
     sim.onWorkerCrash = () => {
       this.hud.showToast('The simulation crashed. Start a new match to continue.', 'warn');

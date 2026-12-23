@@ -15,7 +15,7 @@ import {
 } from '../bridge/abi';
 import type { SimBridge } from '../bridge/simBridge';
 import type { StrategicIsoCamera } from '../renderer/camera';
-import type { FormationPreviewState } from '../renderer/sceneRenderer';
+import type { FormationPreviewState } from '../renderer/world/formationLine';
 import type { ArtilleryTargetState } from '../renderer/vfx/artilleryReticle';
 import type { BuildGhostState, RallyLineState } from '../renderer/vfx/placementOverlays';
 import type { PingKind } from '../renderer/vfx/teamMarks';

@@ -143,15 +143,10 @@ function takeControl() {
     const original = gl[name];
     gl[name] = function (...args) {
       if (mode === 'skip') return;
-      draws.push(
-        describeDraw(
-          this,
-          args[0],
-          first === null ? 0 : args[first],
-          args[count],
-          instanceCount === undefined ? 1 : args[instanceCount]
-        )
-      );
+      const instances = instanceCount === undefined ? 1 : args[instanceCount];
+      if (args[count] === 0 || instances === 0) return;
+      const from = first === null ? 0 : args[first];
+      draws.push(describeDraw(this, args[0], from, args[count], instances));
       original.apply(this, args);
     };
   }

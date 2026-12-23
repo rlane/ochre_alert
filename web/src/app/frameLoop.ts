@@ -54,14 +54,7 @@ export class FrameLoop {
 
   public drawNow(dt: number, paused: boolean): void {
     const { sceneRenderer, input } = this.game;
-    sceneRenderer.render(
-      dt,
-      input.formationPreview,
-      input.buildGhost,
-      input.rallyLine,
-      paused,
-      input.artilleryTarget
-    );
+    sceneRenderer.render(dt, input, paused);
   }
 
   private readonly onFrame = (now: number): void => {
