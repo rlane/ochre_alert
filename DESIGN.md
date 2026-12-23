@@ -171,7 +171,7 @@ graph LR
 ### Map Sizes & Symmetric Procedural Generation
 Maps are generated deterministically from `(seed, width, height, team_count, biome)` with vector/SDF map features (`MapFeatures`) shared verbatim between simulation and renderer. There are four size tiers; the lobby picks one from the player count, and larger maps have more Oil Derricks.
 
-- **Supported Map Styles:** `Temperate River Town` and `Moated Town Island` (procedural, any size and team count), and the hand-designed 256×256 maps `Alpine Village` (2 to 4 teams), `Urban Desert` (2 teams) and `Farmland` (2 teams) (plus biome metadata for `TemperateTown`, `DesertIndustrial`, `SnowyAlpine`, `UrbanRiver`).
+- **Supported Map Styles:** `Temperate River Town` and `Moated Town Island` (procedural), and the hand-designed maps `Alpine Village`, `Urban Desert` and `Farmland`, which have a layout for each of 2, 3 and 4 teams in every size (plus biome metadata for `TemperateTown`, `DesertIndustrial`, `SnowyAlpine`, `UrbanRiver`).
 - **Biome Looks:** `web/src/renderer/biomes.ts` holds one palette per biome (light, ground textures, water, plants). `Alpine Village` is drawn in snow, with snow-laden pines, chalets and inns. `Urban Desert` has rippled sand, adobe houses with teal domes, and palms. All other maps are temperate. The look never affects gameplay.
 - **Vector Roads, Junctions & 3D Bridges:** Wide vector road ribbons (`Highway`, `UrbanStreet`, `DirtTrack`), mitered multi-road junctions, painted crosswalks, smooth Catmull-Rom river SDFs with natural banks and urban seawalls, and oriented 3D `StoneArch` / `ConcreteGirder` bridges with flat decks and smooth ramps aligned to exact screen angles (`0°`, `±45°`, `90°`).
 

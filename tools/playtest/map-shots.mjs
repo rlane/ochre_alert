@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Screenshots authored maps in the real client, for comparison with docs/maps/images.
-// usage: node tools/playtest/map-shots.mjs <outDir> [mapId/teams ...]
+// usage: node tools/playtest/map-shots.mjs <outDir> [mapId/teams[/size] ...]   (size 192, 256, 320 or 384; default 256)
 //        [--units] adds squads, garrisons and helicopters around some buildings
 //        [--at=x,z,zoom] adds one extra close-up per map
 //        [--views=full,mid,close] picks the standard views (--views= for none)
@@ -15,9 +15,11 @@ const at = args.filter((a) => a.startsWith('--at=')).map((a) => a.slice(5).split
 const sceneFlags = args.filter((a) => a === '--units');
 const viewArg = args.find((a) => a.startsWith('--views='))?.slice(8).split(',');
 const [outDir, ...wanted] = args.filter((a) => !a.startsWith('--'));
-if (!outDir) throw new Error('usage: map-shots.mjs <outDir> [mapId/teams ...] [--at=x,z,zoom]');
+if (!outDir) throw new Error('usage: map-shots.mjs <outDir> [mapId/teams[/size] ...] [--at=x,z,zoom]');
 fs.mkdirSync(outDir, { recursive: true });
-const maps = wanted.length ? wanted : ['alpine_village/2', 'alpine_village/3', 'alpine_village/4', 'urban_desert/2', 'farmland/2'];
+const maps = wanted.length
+  ? wanted
+  : ['alpine_village', 'urban_desert', 'farmland'].flatMap((id) => [2, 3, 4].map((teams) => `${id}/${teams}`));
 
 const server = await startVitePreview();
 const browser = await launchPlaytestBrowser();
@@ -28,12 +30,13 @@ try {
   page.on('console', (m) => m.text().startsWith('loaded and built') && console.log(' ', m.text()));
   await page.addStyleTag({ content: '#app > :not(canvas) { visibility: hidden !important; }' });
   for (const map of maps) {
-    const [mapId, teams] = map.split('/');
+    const [mapId, teams, size = '256'] = map.split('/');
+    const name = size === '256' ? `${mapId}-${teams}` : `${mapId}-${teams}-${size}`;
     const started = Date.now();
-    const scene = path.join(outDir, `${mapId}-${teams}.oastate`);
+    const scene = path.join(outDir, `${name}.oastate`);
     execFileSync(
       'cargo',
-      ['run', '--release', '-q', '-p', 'rts-sim', '--example', 'map_scene', '--', mapId, teams, scene, ...sceneFlags],
+      ['run', '--release', '-q', '-p', 'rts-sim', '--example', 'map_scene', '--', mapId, teams, scene, `--size=${size}`, ...sceneFlags],
       { stdio: 'inherit' }
     );
     await page.evaluate(
@@ -48,19 +51,19 @@ try {
       Array.from(fs.readFileSync(scene))
     );
     const views = [
-      ['full', 128, 128, 105],
-      ['mid', 128, 128, 42],
-      ['close', 128, 128, 18],
-    ].filter(([name]) => !viewArg || viewArg.includes(name));
+      ['full', size / 2, size / 2, size * 0.41],
+      ['mid', size / 2, size / 2, 42],
+      ['close', size / 2, size / 2, 18],
+    ].filter(([view]) => !viewArg || viewArg.includes(view));
     views.push(
       ...at.map(([x, z, zoom], i) => [`at${i}`, x, z, zoom])
     );
-    for (const [name, x, z, zoom] of views) {
+    for (const [view, x, z, zoom] of views) {
       await page.evaluate(([zm, px, pz]) => window.__RTS__.setZoom(zm, px, pz), [zoom, x, z]);
       await waitFrames(4);
-      await page.screenshot({ path: path.join(outDir, `${mapId}-${teams}-${name}.png`) });
+      await page.screenshot({ path: path.join(outDir, `${name}-${view}.png`) });
       const perf = await page.evaluate(() => window.__RTS__.getRendererPerfStats());
-      console.log(map, name, 'draw calls', perf.calls ?? perf.drawCalls, 'triangles', perf.triangles);
+      console.log(map, view, 'draw calls', perf.calls ?? perf.drawCalls, 'triangles', perf.triangles);
     }
     console.log(map, 'done in', Date.now() - started, 'ms');
   }

@@ -80,18 +80,16 @@ export interface MapSpec {
   label: string;
   /** Team counts the layout supports, or `null` for any. */
   teams: readonly number[] | null;
-  /** The layout only exists at Medium size. */
-  fixedSize: boolean;
 }
 
 export const CLASSIC_MAP_ID = 'classic';
 
 export const SUPPORTED_MAPS: readonly MapSpec[] = [
-  { id: CLASSIC_MAP_ID, label: 'Temperate River Town', teams: null, fixedSize: false },
-  { id: CLASSIC_MAP_ID, label: 'Moated Town Island', teams: null, fixedSize: false },
-  { id: 'alpine_village', label: 'Alpine Village', teams: [2, 3, 4], fixedSize: true },
-  { id: 'urban_desert', label: 'Urban Desert', teams: [2], fixedSize: true },
-  { id: 'farmland', label: 'Farmland', teams: [2], fixedSize: true },
+  { id: CLASSIC_MAP_ID, label: 'Temperate River Town', teams: null },
+  { id: CLASSIC_MAP_ID, label: 'Moated Town Island', teams: null },
+  { id: 'alpine_village', label: 'Alpine Village', teams: [2, 3, 4] },
+  { id: 'urban_desert', label: 'Urban Desert', teams: [2, 3, 4] },
+  { id: 'farmland', label: 'Farmland', teams: [2, 3, 4] },
 ];
 
 export function getMapSpecByLabel(label: string): MapSpec {

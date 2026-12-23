@@ -23,9 +23,9 @@ const fnv1a = (bytes) => {
 
 let failed = false;
 for (const [key, want] of Object.entries(expected)) {
-  const [mapId, teams] = key.split('/');
-  const bridge = wasm.SimBridge.new_multiplayer_map(1, 256, 256, Number(teams), mapId);
-  const got = fnv1a(new Uint8Array(memory.buffer, bridge.terrain_types_ptr(), 256 * 256));
+  const [mapId, teams, size] = key.split('/');
+  const bridge = wasm.SimBridge.new_multiplayer_map(1, Number(size), Number(size), Number(teams), mapId);
+  const got = fnv1a(new Uint8Array(memory.buffer, bridge.terrain_types_ptr(), size * size));
   bridge.free();
   console.log(`${got === want ? 'ok      ' : 'MISMATCH'} ${key} ${got}`);
   failed ||= got !== want;

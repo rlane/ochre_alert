@@ -1,14 +1,15 @@
 # Reference layout scripts
 
-Throwaway Node scripts that designed the maps in [`../IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md). They are dense and are **not** production code. Use the finished layouts; read the scripts only to change a layout.
+Node scripts that designed the maps in [`../IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md). They are **not** production code. Use the finished layouts; read the scripts only to change a layout.
 
 | File | What it does |
 | :--- | :--- |
 | `../../../crates/rts-sim/maps/*.json` | The finished layouts, as shipped in the game. |
-| `layouts2.js` | Generates Alpine Village (2, 3 and 4 teams), Urban Desert and Farmland. |
+| `layouts2.js` | Generates Alpine Village, and Farmland for 2 teams at Medium size. |
+| `layouts3.js` | Generates Urban Desert and the other Farmland layouts, and lists all 36 shipped layouts in `MAPS`. |
 | `layouts.js` | Geometry helpers (`raster`, `riverSdf`, `cliff`, `toW`), plus six earlier layouts that are not in this plan. |
-| `check.js` | `node check.js alpine2` (or `alpine3`, `alpine4`, `city`, `farm`): symmetry, legality, travel times. |
-| `export.js` | `node export.js <dir>`: writes every layout's JSON and checks it against a JavaScript copy of the engine's placement rules. |
+| `check.js` | `node check.js alpine2` (or `alpine3`, `alpine4`, `city`, `farm`): the first five Medium layouts only. Symmetry, legality, travel times. |
+| `export.js` | `node export.js <dir> [name part ...]`: writes the layouts' JSON, such as `node export.js out farmland_4t _192`, and checks it against a JavaScript copy of the engine's placement rules. |
 
 Run them from this folder. They need Node only, no packages.
 

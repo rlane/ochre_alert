@@ -9,7 +9,7 @@ import {
   reverse,
   type Vec2,
 } from './geom2d';
-import type { Junction, JunctionCorner } from './junctions';
+import { isOnJunction, type Junction, type JunctionCorner } from './junctions';
 import type { RoadLayout } from './layout';
 import { vertex } from './meshBuilder';
 import { surfaceTint, type RoadBuilders } from './roadBuilders';
@@ -51,12 +51,13 @@ export function addJunction(layout: RoadLayout, junction: Junction, builders: Ro
 
 /** The curb, and the line along it. */
 function addCorner(
-  { network }: RoadLayout,
+  { network, junctions }: RoadLayout,
   { points, hasEdgeLine }: JunctionCorner,
-  { curbWidth, kind }: Junction,
+  junction: Junction,
   asphaltY: (p: Vec2) => number,
   { curbs, markings }: RoadBuilders
 ): void {
+  const { curbWidth, kind } = junction;
   const outward = points.map((_, i) => outwardAt(points, i));
   /** `from` and `to`: how far outside of the asphalt, negative on it. */
   const edge = (i: number, from: number, to: number, lift = 0) => ({
@@ -71,6 +72,8 @@ function addCorner(
     const end = edge(i + 1, 0, curbWidth);
     const middle = between(between(start.inner, start.outer), between(end.inner, end.outer));
     if (network.isOnDirtTrack(middle, 0.2)) continue;
+    // Junctions that are close together overlap.
+    if (junctions.some((other) => other !== junction && isOnJunction(other, middle, 0))) continue;
 
     // On the inside of a tight bend, the curb would run backwards.
     const curbDirection = { x: end.outer.x - start.outer.x, z: end.outer.z - start.outer.z };

@@ -479,6 +479,8 @@ export function buildFoliagePropsVisuals(
         const x = p.x + lx * cos - lz * sin;
         const z = p.z + lx * sin + lz * cos;
         const cell = Math.round(z) * mapWidth + Math.round(x);
+        // Slanting avenues cut the corners off some squares
+        if ([-1, 1, -mapWidth, mapWidth].some((d) => types[cell + d] === TerrainKind.Road)) continue;
         const sc = 0.95 + hash2D(Math.round(x), Math.round(z), 71) * 0.3;
         palms.push(x, sampleH(x, z), z, hash2D(Math.round(x), Math.round(z), 37) * 6.28, sc, sc, sc, cell, palette.broadleafTints[0]);
       }

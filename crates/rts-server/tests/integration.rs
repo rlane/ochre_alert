@@ -2050,8 +2050,8 @@ async fn lobby_map_size_defaults_by_player_count_host_override_and_launch_small_
     let _ = server.shutdown().await;
 }
 
-/// Every authored map in the lobby list starts on its own layout, and the lobby is corrected to the
-/// map size and team counts that layout supports.
+/// Every authored map in the lobby list starts on its own layout at the chosen size, and the lobby is
+/// corrected to the team counts that layout supports.
 #[tokio::test]
 async fn authored_maps_launch_on_their_own_layout_with_corrected_settings() {
     let server = GameServer::spawn(ServerConfig {
@@ -2097,14 +2097,14 @@ async fn authored_maps_launch_on_their_own_layout_with_corrected_settings() {
         let most_teams = *map.supported_teams().unwrap().last().unwrap();
         assert_eq!(
             (map_type.as_str(), map_width, team_count),
-            (label, 256, most_teams)
+            (label, 384, most_teams)
         );
         assert_eq!(slots.iter().map(|s| s.team_id).max(), Some(most_teams - 1));
 
         send_lobby_json(&mut ws, &ClientLobbyMsg::StartMatch).await;
         let (session, _, view) = recv_match_session_start_and_baseline(&mut ws).await;
         assert_eq!(session.map_type, label);
-        assert_eq!(view.map_width, 256);
+        assert_eq!(view.map_width, 384);
         let played = server
             .with_match_world(match_id, |w| w.map_metadata.as_ref().map(|m| m.map))
             .expect("match world exists");

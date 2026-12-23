@@ -941,8 +941,7 @@ impl MapId {
     pub const fn supported_teams(self) -> Option<&'static [u8]> {
         match self {
             Self::Classic => None,
-            Self::AlpineVillage => Some(&[2, 3, 4]),
-            Self::UrbanDesert | Self::Farmland => Some(&[2]),
+            Self::AlpineVillage | Self::UrbanDesert | Self::Farmland => Some(&[2, 3, 4]),
         }
     }
 
@@ -954,16 +953,19 @@ impl MapId {
         }
     }
 
-    /// Whether the map side length is fixed at `DEFAULT_MAP_WIDTH`.
-    pub const fn has_fixed_size(self) -> bool {
-        !matches!(self, Self::Classic)
+    /// Whether the map comes in this size. Authored maps have one layout for each lobby size.
+    pub const fn supports_size(self, width: u32, height: u32) -> bool {
+        self.is_classic()
+            || (width == height
+                && matches!(
+                    width,
+                    MAP_SIZE_SMALL | MAP_SIZE_MEDIUM | MAP_SIZE_LARGE | MAP_SIZE_HUGE
+                ))
     }
 
     /// Returns `self` if it supports these settings, otherwise `Classic`.
     pub fn resolve(self, teams: u8, width: u32, height: u32) -> Self {
-        let size_ok =
-            !self.has_fixed_size() || (width == DEFAULT_MAP_WIDTH && height == DEFAULT_MAP_HEIGHT);
-        if size_ok && self.clamp_teams(teams) == teams {
+        if self.supports_size(width, height) && self.clamp_teams(teams) == teams {
             self
         } else {
             Self::Classic

@@ -945,7 +945,7 @@ export class LobbyModal {
     const ffa = this.presetSelect.querySelector<HTMLOptionElement>('option[value="1v1v1v1"]');
     if (ffa) ffa.disabled = !mapSupportsTeams(map, 4);
 
-    const sizeLocked = preset === 'benchmark' || map.fixedSize;
+    const sizeLocked = preset === 'benchmark';
     this.skMapSizeSelect.disabled = sizeLocked;
     if (sizeLocked) {
       this.skMapSizeSelect.value = 'medium';
@@ -959,7 +959,6 @@ export class LobbyModal {
   /** Disables lobby options the selected map does not support; the server enforces the same rule. */
   private syncHostMapLimits(): void {
     const map = getMapSpecByLabel(this.hostLobbyMapTypeSelect.value);
-    this.hostLobbyMapSizeSelect.disabled = map.fixedSize;
     for (const option of this.hostLobbyTeamsSelect.options) {
       option.disabled = !mapSupportsTeams(map, Number(option.value));
     }

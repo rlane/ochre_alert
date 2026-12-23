@@ -1,5 +1,7 @@
 // Layouts in engine (u,v) space at 256x256: u = screen right, v = screen up, origin = map centre.
 (function(g){
+// map side length: half of it, plus the two base keep-outs that sculpt_ground() scales with it
+let C=128,CLIFFR=34,DRY=28;g.setSize=N=>{C=N/2;CLIFFR=34*Math.min(1,N/256);DRY=N<=208?21:28};
 const R2=[p=>p,([u,v])=>[-u,-v]], R4=[p=>p,([u,v])=>[-u,-v],([u,v])=>[-v,-u],([u,v])=>[v,u]];
 const cl=(u,v,rx,rz,a=0,ramp=null,h=3.8)=>({u,v,rx,rz,a,ramp,h}), fo=(u,v,r)=>({u,v,r}), L=[];
 const B2=[[-117.7,0],[117.7,0]],B4=[[-115.9,0],[115.9,0],[0,115.9],[0,-115.9]];
@@ -31,20 +33,20 @@ g.expand=l=>{if(l.o)return l.o;const o={id:l.id,name:l.name,bases:l.bases,cliffs
  o.rivers=o.rivers.map(smooth);return o};
 function smooth(P){const o=[],n=6;for(let i=0;i<P.length-1;i++){const a=P[Math.max(0,i-1)],b=P[i],c=P[i+1],d=P[Math.min(P.length-1,i+2)];for(let j=0;j<n;j++){const t=j/n;o.push(b.map((_,k)=>.5*(2*b[k]+(c[k]-a[k])*t+(2*a[k]-5*b[k]+4*c[k]-d[k])*t*t+(3*b[k]-a[k]-3*c[k]+d[k])*t*t*t)))}}o.push(P[P.length-1]);return o}
 const seg=(p,a,b)=>{const x=b[0]-a[0],y=b[1]-a[1],t=Math.max(0,Math.min(1,((p[0]-a[0])*x+(p[1]-a[1])*y)/(x*x+y*y||1)));return[Math.hypot(p[0]-a[0]-x*t,p[1]-a[1]-y*t),t]};
-const S=t=>t*t*(3-2*t),C=(x,a=0,b=1)=>Math.max(a,Math.min(b,x));
+const S=t=>t*t*(3-2*t),clamp=(x,a=0,b=1)=>Math.max(a,Math.min(b,x));
 g.riverSdf=(o,p)=>{let m=99;for(const r of o.rivers)for(let i=0;i<r.length-1;i++){const[d,t]=seg(p,r[i],r[i+1]);m=Math.min(m,d-(r[i][2]+(r[i+1][2]-r[i][2])*t))}return m};
 g.roadD=(o,p)=>roadK(o,p)[0];g.roadK=(o,p)=>{let m=99,k=null;for(const r of o.roads){const w=r.w||3.4,q=r.bb||(r.bb=[Math.min(...r.map(a=>a[0])),Math.max(...r.map(a=>a[0])),Math.min(...r.map(a=>a[1])),Math.max(...r.map(a=>a[1]))]),e=m+w;if(p[0]<q[0]-e||p[0]>q[1]+e||p[1]<q[2]-e||p[1]>q[3]+e)continue;for(let i=0;i<r.length-1;i++){const d=seg(p,r[i],r[i+1])[0]-(w-3.4);if(d<m){m=d;k=r}}}return[m,k]};g.seg=seg;g.smooth=smooth;
 g.brL=(b,p)=>{const c=Math.cos(b[2]),s=Math.sin(b[2]),x=p[0]-b[0],y=p[1]-b[1];return[x*c+y*s,Math.abs(-x*s+y*c)]};
 g.baseD=(o,p)=>Math.min(...o.bases.map(b=>Math.hypot(p[0]-b[0],p[1]-b[1])));
 // port of CliffRidge::evaluate
-g.cliff=(o,p)=>{let h=0,c=false;if(baseD(o,p)<=34)return[0,false];for(const k of o.cliffs){const q=k.T(p),x=q[0]-k.u,y=q[1]-k.v,a=Math.cos(k.a),b=Math.sin(k.a),r=Math.hypot((x*a+y*b)/k.rx,(-x*b+y*a)/k.rz);if(r>=1.25)continue;
+g.cliff=(o,p)=>{let h=0,c=false;if(baseD(o,p)<=CLIFFR)return[0,false];for(const k of o.cliffs){const q=k.T(p),x=q[0]-k.u,y=q[1]-k.v,a=Math.cos(k.a),b=Math.sin(k.a),r=Math.hypot((x*a+y*b)/k.rx,(-x*b+y*a)/k.rz);if(r>=1.25)continue;
  let on=false;if(k.ramp!==null){let d=Math.atan2(y,x)-k.ramp;d=Math.atan2(Math.sin(d),Math.cos(d));on=Math.abs(d)<.52}
- if(on)h=Math.max(h,S(C(1-C((r-.52)/.73)))*k.h);else{h=Math.max(h,S(C(1-C((r-.68)/.4)))*k.h);if(k.ramp!==null?(r>=.68&&r<1.05):r<.96)c=true}}return[h,c]};
+ if(on)h=Math.max(h,S(clamp(1-clamp((r-.52)/.73)))*k.h);else{h=Math.max(h,S(clamp(1-clamp((r-.68)/.4)))*k.h);if(k.ramp!==null?(r>=.68&&r<1.05):r<.96)c=true}}return[h,c]};
 g.forest=(o,p)=>o.forestFn?o.forestFn(p):o.forests.some(f=>{const q=f.T(p),x=q[0]-f.u,y=q[1]-f.v,a=Math.atan2(y,x);return Math.hypot(x,y)<=f.r*(1+.14*Math.sin(a*3)+.08*Math.cos(a*5))});
 const FP={L:[5,4],S:[3,3],D:[4,4],M:[6,6],T:[8,8]};g.FP=FP;
-g.toW=([u,v])=>[128+.70710678*(u-v),128-.70710678*(u+v)];g.toUV=(x,z)=>[.70710678*((x-128)-(z-128)),-.70710678*((x-128)+(z-128))];
+g.toW=([u,v])=>[C+.70710678*(u-v),C-.70710678*(u+v)];g.toUV=(x,z)=>[.70710678*((x-C)-(z-C)),-.70710678*((x-C)+(z-C))];
 // cells: 0 open 1 road 2 forest 3 cliff 4 water 5 bridge ; occ = building footprints
-g.raster=(o,N=256)=>{const c=new Uint8Array(N*N),occ=new Uint8Array(N*N),D=o.civ.filter(b=>b.k==='D');for(let z=0;z<N;z++)for(let x=0;x<N;x++){const p=toUV(x+.5,z+.5),i=z*N+x,bd=baseD(o,p);let k=cliff(o,p)[1]?3:0;const s=bd<=28?6:riverSdf(o,p);if(s<.35)k=4;
+g.raster=(o,N=C*2)=>{const c=new Uint8Array(N*N),occ=new Uint8Array(N*N),D=o.civ.filter(b=>b.k==='D');for(let z=0;z<N;z++)for(let x=0;x<N;x++){const p=toUV(x+.5,z+.5),i=z*N+x,bd=baseD(o,p);let k=cliff(o,p)[1]?3:0;const s=bd<=DRY?6:riverSdf(o,p);if(s<.35)k=4;
  if(k===0&&s>2.2&&bd>=26&&!D.some(b=>Math.hypot(p[0]-b.p[0],p[1]-b.p[1])<6.5)&&forest(o,p))k=2;if(k!==4&&roadD(o,p)<3.4)k=1;for(const b of o.bridges){const[a,l]=brL(b,p);if(Math.abs(a)<=b[3]/2&&l<=b[4]/2)k=5}c[i]=k}
  for(const b of o.civ){const[X,Z]=toW(b.p),[w,d]=FP[b.k];for(let z=0;z<N;z++)for(let x=0;x<N;x++)if(Math.abs(x+.5-X)<w/2&&Math.abs(z+.5-Z)<d/2)occ[z*N+x]=1}return{c,occ,N}};
 g.LAYOUTS=L})(typeof window==='undefined'?globalThis:window);

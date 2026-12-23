@@ -1,6 +1,6 @@
 # Themed maps: implementation plan
 
-Adds three maps to Ochre Alert: **Alpine Village** (2, 3 or 4 teams), **Urban Desert** and **Farmland**. The order is engine work first, then the three maps in the existing temperate look, then the snow biome, then the desert biome.
+Adds three maps to Ochre Alert: **Alpine Village**, **Urban Desert** and **Farmland**. The order is engine work first, then the three maps in the existing temperate look, then the snow biome, then the desert biome.
 
 This document is meant to be enough for someone new to the project to do the work. Line numbers are from commit `cc8014b`; search for the function name if they have moved.
 
@@ -19,6 +19,7 @@ This document is meant to be enough for someone new to the project to do the wor
 | 8 Farmland | Done, with barns in place of office buildings. Crop balance still needs people to play it |
 | 9 Snow biome | Done. Palettes are in `web/src/renderer/biomes.ts`, civilian models in `civilianModels.ts`. `node tools/playtest/biome-verify.mjs target/shots` takes the battle and fog pictures and checks for texture leaks. Temperate maps are pixel-identical to before |
 | 10 Desert biome | Done. `biome-verify.mjs target/shots urban_desert/2` checks it. The map has no forest tiles, so palms (at the corners of squares) and scrub are decoration only and never block or hide units |
+| 11 All team counts and sizes | Done. 36 layouts: each map for 2, 3 and 4 teams in 192, 256, 320 and 384. See [Phase 11](#phase-11-all-team-counts-and-sizes) |
 
 - [Pictures](#target-pictures)
 - [Decisions already made](#decisions-already-made)
@@ -56,7 +57,7 @@ The angled view matches the in-game camera direction, so an in-game screenshot a
 | :--- | :--- |
 | **Ship the maps as data, not as a port of the generator.** Finished layouts are in [`crates/rts-sim/maps/`](../../crates/rts-sim/maps/). | The design scripts place things with seeded random numbers and trigonometry. A last-digit difference between native Rust and WASM could move a house, and the client would then disagree with the server. |
 | **Forest and crops are stored as tile runs.** | Exact on every platform, and exactly symmetric. |
-| **Medium size only (256 × 256) at first.** | Every layout was checked at this size. Scaling is not simple: gaps and bridges must keep their width while distances grow. |
+| **Medium size only (256 × 256) at first.** Phase 11 added the rest. | Scaling is not simple: gaps and bridges must keep their width while distances grow. |
 | **The seed does not change these layouts.** | They are hand-tuned for equal travel times. |
 | **All three maps use the temperate look until Phases 9 and 10.** | Keeps map bugs and art bugs apart. |
 | **Layout and biome are separate settings in code.** | A layout should be able to use any biome later. |
@@ -147,7 +148,7 @@ Give it `id()` and `from_id()` for stable strings (`classic`, `alpine_village`, 
 
 ### Data format
 
-The layouts are in `crates/rts-sim/maps/*.json`. Embed them with `include_str!`. They total about 140 KB. All positions are world `(x, z)` in tiles.
+The layouts are in `crates/rts-sim/maps/*.json`. Embed them with `include_str!`. They total about 1.1 MB, or 340 KB compressed. All positions are world `(x, z)` in tiles.
 
 | Key | Contents |
 | :--- | :--- |
@@ -160,8 +161,8 @@ The layouts are in `crates/rts-sim/maps/*.json`. Embed them with `include_str!`.
 | `forest_runs` | `[z, x_start, length]` |
 | `crop_runs` | The same runs, under `grain` and `corn` (Farmland only) |
 | `fields` | Field centre, half sizes and row angle, for drawing crop rows (Farmland only) |
-| `squares` | Centres of open squares (Urban Desert only) |
-| `village` | Village ellipse half-widths along `u` and `v`, plus the square's radius (Alpine only) |
+| `squares` | Centres of open squares, with an angle where streets are not along the map's edges (Urban Desert only) |
+| `village` | Radius of the village square (Alpine only) |
 
 ### Code
 
@@ -295,7 +296,7 @@ Buildings block shots but not sight. That is today's rule for every building, an
 
 ## Phase 6: Alpine Village
 
-**Data:** [`alpine_2t.json`](../../crates/rts-sim/maps/alpine_2t.json), [`alpine_3t.json`](../../crates/rts-sim/maps/alpine_3t.json), [`alpine_4t.json`](../../crates/rts-sim/maps/alpine_4t.json). Pick the file by team count; other counts fall back to `Classic`.
+**Data:** [`alpine_village_2t_256.json`](../../crates/rts-sim/maps/alpine_village_2t_256.json), [`alpine_village_3t_256.json`](../../crates/rts-sim/maps/alpine_village_3t_256.json), [`alpine_village_4t_256.json`](../../crates/rts-sim/maps/alpine_village_4t_256.json). Pick the file by team count; other counts fall back to `Classic`.
 
 **Needs:** Phases 1, 2 and 5.
 
@@ -327,7 +328,7 @@ Buildings block shots but not sight. That is today's rule for every building, an
 
 ## Phase 7: Urban Desert
 
-**Data:** [`urban_desert.json`](../../crates/rts-sim/maps/urban_desert.json), for 2 teams.
+**Data:** [`urban_desert_2t_256.json`](../../crates/rts-sim/maps/urban_desert_2t_256.json), for 2 teams.
 
 **Needs:** Phases 1, 2 and 4.
 
@@ -348,7 +349,7 @@ Buildings block shots but not sight. That is today's rule for every building, an
 
 ## Phase 8: Farmland
 
-**Data:** [`farmland.json`](../../crates/rts-sim/maps/farmland.json), for 2 teams.
+**Data:** [`farmland_2t_256.json`](../../crates/rts-sim/maps/farmland_2t_256.json), for 2 teams.
 
 **Needs:** Phases 1, 2 and 3.
 
@@ -421,6 +422,26 @@ Buildings block shots but not sight. That is today's rule for every building, an
 
 **Done when** the game matches the desert pictures in mood and the points above are checked with screenshots.
 
+## Phase 11: All team counts and sizes
+
+Every map has a layout for 2, 3 and 4 teams in all four lobby sizes, 36 files in all, named `<map>_<teams>t_<size>.json`. The five layouts from Phases 6 to 8 did not change. `authored_map.rs` embeds the files; other team counts and sizes fall back to `Classic`.
+
+Distances grow with the map, but roads, bridges, rivers, forest lanes and city blocks keep their width. What changes between versions:
+
+- **Alpine Village:** the village grows more slowly than the map. Large and Huge have a second, outer bridge over each river arm.
+- **Urban Desert, 2 and 4 teams:** more or fewer 32-tile blocks. Huge for 2 teams has four hills. With 4 teams, a hill stands between each pair of neighbours, with its ramp facing the centre.
+- **Urban Desert, 3 teams:** a ring city of hexagonal avenues around a central square. A square grid cannot look the same from three sides. On Small and Medium the hills hold an Oil Derrick, as there are few open blocks.
+- **Farmland:** placed by rule instead of by hand, except the first map (2 teams, Medium).
+
+Oil Derricks per team:
+
+| | Small | Medium | Large | Huge |
+| :--- | :---: | :---: | :---: | :---: |
+| Alpine Village and Farmland, 2 / 3 / 4 teams | 2 / 1 / 1 | 3 / 1 (Farmland 2) / 2 | 4 / 2 / 3 | 5 / 3 / 3 |
+| Urban Desert, 2 / 3 / 4 teams | 3 / 1 / 2 | 4 / 3 / 3 | 5 / 3 / 4 | 6 / 4 / 4 |
+
+Keep civilian buildings under about 600 per map. The game holds 1,024 buildings, and a full lobby needs its share. A test checks this.
+
 ## Checks for every phase
 
 ```bash
@@ -459,15 +480,15 @@ Commit each phase separately. Phases 3, 4 and 5 are independent of one another o
 
 The layouts were tested in JavaScript copies of the engine's rules: legal building spots, tank access to every base, tile symmetry (except the 3-team map), travel times and room for Factories. The baked files were re-read and checked after export.
 
-**They have not been run in the Rust engine.** Expect small differences, and trust the Phase 2 tests over the numbers here. Travel times ignore turning, traffic and combat. Nobody has played these maps, so balance is unknown.
+The `authored_map` tests repeat this in the Rust engine for all 36 layouts, and also drive a column of 20 Tanks between bases and start a 32-player match. Travel times in this document ignore turning, traffic and combat. Nobody has played these maps, so balance is unknown.
 
-To change a layout, edit `reference/layouts2.js`, run the checks described in the [reference README](reference/README.md), export again, and copy the new file to `crates/rts-sim/maps/`.
+To change a layout, edit `reference/layouts2.js` or `layouts3.js`, run the checks described in the [reference README](reference/README.md), export again, and copy the new file to `crates/rts-sim/maps/`.
 
 ## Open questions
 
 None of these blocks Phases 0 to 5.
 
-1. **Should the maps support other sizes?** The lobby suggests Huge for 17 or more players, and Medium may feel crowded with 32.
-2. **Should Urban Desert and Farmland support 3 or 4 teams?** Both are 2-team only.
+1. ~~Should the maps support other sizes?~~ Yes, in Phase 11.
+2. ~~Should Urban Desert and Farmland support 3 or 4 teams?~~ Yes, in Phase 11.
 3. **What should "Moated Town Island" do with 2 teams?** Today it silently gives the river town. This plan keeps that behaviour.
 4. **Should tall buildings block sight?** It would suit the city but changes the rules on every map.

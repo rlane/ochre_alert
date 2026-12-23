@@ -1,4 +1,4 @@
-require('./layouts.js');require('./layouts2.js');const fs=require('fs');const only=process.argv[2];const O8=[[1,0],[-1,0],[0,1],[0,-1],[.707,.707],[.707,-.707],[-.707,.707],[-.707,-.707]];
+require('./layouts.js');require('./layouts2.js');require('./layouts3.js');const fs=require('fs');const only=process.argv[2];const O8=[[1,0],[-1,0],[0,1],[0,-1],[.707,.707],[.707,-.707],[-.707,.707],[-.707,-.707]];
 const res={};
 for(const l of LAYOUTS){if(only&&only!==l.id)continue;const o=expand(l),{c,occ,N}=raster(o);const err=[];
  let as=0;for(let z=0;z<N;z++)for(let x=0;x<N;x++){const i=z*N+x,j=(N-1-z)*N+N-1-x;if(c[i]!==c[j]||(l.G.length===4&&!l.o&&c[i]!==c[z*N+N-1-x]))as++}

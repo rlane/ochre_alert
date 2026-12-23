@@ -51,6 +51,9 @@ const CROSSWALK_CLEARANCE = 1.85;
 const DIRT_ALPHA = 0.94;
 const DIRT_EDGE_LIFT = 0.025;
 
+/** How high the center line is above the ground at least. */
+const CENTER_CLEARANCE = 0.1;
+
 /** Of the ground under the road. */
 type BaseHeight = (p: Vec2) => number;
 
@@ -58,7 +61,7 @@ type BaseHeight = (p: Vec2) => number;
 class RoadCut {
   public readonly leftY: number;
   public readonly rightY: number;
-  /** Of the center line: the road is flat from side to side. */
+  /** Of the center line. The road is flat from side to side, unless the ground bulges, as on a hill's ramp. */
   public readonly centerY: number;
 
   constructor(
@@ -74,7 +77,8 @@ class RoadCut {
   ) {
     this.leftY = base(this.at(halfWidth)) + lift;
     this.rightY = base(this.at(-halfWidth)) + lift;
-    this.centerY = lerp(this.leftY, this.rightY, 0.5);
+    const flat = lerp(this.leftY, this.rightY, 0.5);
+    this.centerY = Math.max(flat, base(center) + CENTER_CLEARANCE);
   }
 
   /** `offset` is not stretched in a bend. */

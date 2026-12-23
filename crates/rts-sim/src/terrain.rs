@@ -662,7 +662,7 @@ pub fn generate_map(
     biome: MapBiome,
 ) -> (TerrainGrid, MapMetadata, MapFeatures) {
     let map = map.resolve(team_count, width, height);
-    authored_map::build(map, seed, team_count).unwrap_or_else(|| {
+    authored_map::build(map, seed, team_count, width).unwrap_or_else(|| {
         generate_procedural_map_with_features(seed, width, height, team_count, biome)
     })
 }

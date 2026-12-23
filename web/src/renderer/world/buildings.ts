@@ -145,8 +145,8 @@ export class BuildingRenderer {
       [BuildingKind.Helipad]: new InstancedPool(geometries.helipad, team, 256, options),
       [BuildingKind.CivilianSmall]: new InstancedPool(small, civilian, 512, options),
       [BuildingKind.CivilianLarge]: new InstancedPool(large, civilian, 512, options),
-      [BuildingKind.CivilianBlock]: new InstancedPool(block, civilian, 128, options),
-      [BuildingKind.CivilianTower]: new InstancedPool(tower, civilian, 128, options),
+      [BuildingKind.CivilianBlock]: new InstancedPool(block, civilian, 256, options),
+      [BuildingKind.CivilianTower]: new InstancedPool(tower, civilian, 256, options),
       [BuildingKind.OilDerrick]: new InstancedPool(geometries.oilDerrick, team, 64, options),
     };
     this.domes = new InstancedPool(this.civilianModels.dome ?? NO_MODEL, civilian, 512, options);

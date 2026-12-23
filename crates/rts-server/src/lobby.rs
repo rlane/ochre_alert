@@ -8,7 +8,7 @@ use rts_proto::{
     compute_slot_team_id, default_map_size_for_players, map_size_dimensions, map_size_from_dims,
     map_type_to_map_id, normalize_map_size, normalize_map_type, LobbyHumanInfo, LobbySlotView,
     LobbySummary, ServerLobbyMsg, SlotAssignTarget, SlotOccupant, DEFAULT_AI_DIFFICULTY,
-    DEFAULT_MAP_DIM, DEFAULT_MAP_TYPE, MAX_PLAYERS,
+    DEFAULT_MAP_TYPE, MAX_PLAYERS,
 };
 use rts_sim::types::MapId;
 
@@ -70,10 +70,6 @@ impl MatchInfo {
     fn enforce_map_limits(&mut self) {
         let map = map_type_to_map_id(&self.map_type);
         self.settings.team_count = map.clamp_teams(self.settings.team_count);
-        if map.has_fixed_size() {
-            self.settings.map_width = DEFAULT_MAP_DIM;
-            self.settings.map_height = DEFAULT_MAP_DIM;
-        }
     }
 
     pub fn summary(&self) -> LobbySummary {

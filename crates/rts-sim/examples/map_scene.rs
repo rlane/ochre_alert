@@ -1,7 +1,7 @@
 //! Writes a paused, fully visible checkpoint of an authored map for `tools/playtest/map-shots.mjs`.
 //! Matches only show a client what its team has explored, so a skirmish cannot be used for this.
 //!
-//! usage: map_scene <mapId> <teams> <out.oastate> [--units] [--battle]
+//! usage: map_scene <mapId> <teams> <out.oastate> [--size=256] [--units] [--battle]
 //!   --units   adds squads, garrisons, and helicopters above the first few buildings of each size
 //!   --battle  sets every team's squad on a collision course at the most open spot of the map,
 //!             leaves the match running, and prints that spot
@@ -14,13 +14,22 @@ use rts_sim::types::{
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [map, teams, out, rest @ ..] = args.as_slice() else {
-        panic!("usage: map_scene <mapId> <teams> <out.oastate> [--units] [--battle]");
+        panic!("usage: map_scene <mapId> <teams> <out.oastate> [--size=256] [--units] [--battle]");
     };
     let teams: u8 = teams.parse().expect("team count");
-    let mut config = MatchConfig::symmetric(1, teams, teams);
+    let size = rest
+        .iter()
+        .find_map(|a| a.strip_prefix("--size="))
+        .map_or(256, |s| s.parse().expect("map size"));
+    let mut config = MatchConfig::symmetric_sized(1, teams, teams, size, size);
     config.map = MapId::from_id(map);
     assert_eq!(config.map.id(), map, "unknown map id");
     let mut world = World::new_match(config);
+    assert_eq!(
+        world.map_metadata.as_ref().unwrap().map.id(),
+        map,
+        "no layout for these settings"
+    );
     if rest.iter().any(|a| a == "--units") {
         add_units(&mut world);
     }
@@ -98,9 +107,10 @@ fn add_battle(world: &mut World, teams: u8) {
             .filter(|&(x, z)| world.terrain.cell_at(x as u32, z as u32) == TerrainCell::Open)
             .count()
     };
-    let (x, z) = (20..=236)
+    let far = world.terrain.width as i32 - 20;
+    let (x, z) = (20..=far)
         .step_by(6)
-        .flat_map(|z| (20..=236).step_by(6).map(move |x| (x, z)))
+        .flat_map(|z| (20..=far).step_by(6).map(move |x| (x, z)))
         // Away from bases: a team that loses its first Engineer there has lost the match
         .filter(|&(x, z)| {
             (0..world.units.len()).all(|i| {
