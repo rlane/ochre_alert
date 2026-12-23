@@ -193,7 +193,7 @@ scripts/bench-evolve.sh                         # about 2 minutes on 4 cores, pl
 scripts/bench-evolve.sh --seconds 180           # closer estimate
 ```
 
-It plays real games on every core, then rehearses the whole run with short sleeps in place of games. The rehearsal matters on machines with many cores: they wait longer for the last games of each batch, so doubling the cores does not halve the time.
+It plays real games on every core, then works out the schedule of the whole run from their lengths. The schedule matters on machines with many cores: they wait longer for the last games of each batch, so doubling the cores does not halve the time.
 
 ```bash
 scripts/evolve-round.sh 11                      # all active bots, standard preset

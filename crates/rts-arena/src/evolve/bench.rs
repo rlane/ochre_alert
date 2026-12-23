@@ -1,23 +1,25 @@
 //! Predicts how fast `evolve` runs on this machine (`rts-arena bench-evolve`).
 //!
 //! First every core plays real games at once, which gives the length of a game while the cores
-//! compete for cache and memory. Then the searches and gates run through the real scheduler with
-//! short sleeps in place of games. That shows the time lost when cores wait for the last games of
+//! compete for cache and memory. Then it works out when each game of a run would start and
+//! end on a virtual clock. That shows the time lost when cores wait for the last games of
 //! a batch, which grows with the number of cores.
 
+use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::cores::{priority, Priority};
 use super::*;
 
 /// First seed of the benchmark's maps, away from those `evolve` uses.
 const BENCH_SEEDS: u64 = 3_000_000;
 /// Games per bot to measure at least: both modes on all four map types.
 const MIN_GAMES: usize = 8;
-/// Length of the rehearsal if every core stayed busy.
-const REHEARSAL_SECONDS: f64 = 8.0;
 /// Warn if the games got less than this share of the CPU time they could use.
 const SHARED_CPU_WARNING: f64 = 0.95;
 
@@ -126,42 +128,76 @@ fn mean_seconds(samples: &[Sample], bots: usize, modes: &[MatchMode]) -> (f64, f
     (mean, variance.sqrt())
 }
 
-/// Runs all searches and gates with sleeps, `1 / speedup` as long as the measured games. Returns
-/// each bot's number of games and the minutes after which it is done.
-fn rehearse(cfg: &BenchConfig, samples: &[Sample], speedup: f64) -> Vec<(usize, f64)> {
-    let play = |bot: usize, genome: &[f32], case: Case| {
-        // A measured game of the same bot, mode and map type; which one depends on the job alone.
+/// The batches of games one bot plays in a run, in order. Each game gets the length of a measured
+/// one of the same mode and map type; which one depends on the game alone.
+fn batches(entrant: &Entrant, preset: Preset, samples: &[Sample]) -> Vec<Vec<(Case, Duration)>> {
+    let length = |genome: &[f32], case: Case| {
         let similar: Vec<&Sample> = samples
             .iter()
-            .filter(|s| (s.bot, s.case.mode, s.case.seed % 4) == (bot, case.mode, case.seed % 4))
+            .filter(|s| (s.case.mode, s.case.seed % 4) == (case.mode, case.seed % 4))
             .collect();
         let mut hasher = DefaultHasher::new();
         genome.iter().for_each(|v| v.to_bits().hash(&mut hasher));
         (case.seed, case.swapped).hash(&mut hasher);
         let sample = similar[Rng(hasher.finish()).below(similar.len())];
-        thread::sleep(Duration::from_secs_f64(sample.seconds / speedup));
-        0.5
+        Duration::from_secs_f64(sample.seconds)
     };
-    let (generations, gate_seeds) = cfg.preset.budget();
-    let started = Instant::now();
-    share_cores(cfg.threads, cfg.entrants.len(), &play, |i, play| {
-        let Entrant { bot, opponents } = &cfg.entrants[i];
-        let games = AtomicUsize::new(0);
-        let play = |jobs: &[(&[f32], Case)]| {
-            games.fetch_add(jobs.len(), Ordering::Relaxed);
-            play(jobs)
-        };
-        let mut search = first_generation(*bot);
-        for generation in 0..generations {
-            let block = search_block(0, generation, opponents.len());
-            search.run_generation(bot.genes(), generations, &block, &play);
+    let batches = RefCell::new(Vec::new());
+    let play = |jobs: &[(&[f32], Case)]| {
+        let batch = jobs.iter().map(|&(g, case)| (case, length(g, case)));
+        batches.borrow_mut().push(batch.collect());
+        vec![0.5; jobs.len()]
+    };
+    let (generations, gate_seeds) = preset.budget();
+    let Entrant { bot, opponents } = entrant;
+    let mut search = first_generation(*bot);
+    for generation in 0..generations {
+        let block = search_block(0, generation, opponents.len());
+        search.run_generation(bot.genes(), generations, &block, &play);
+    }
+    let cases = gate_cases(0, gate_seeds, opponents.len());
+    let genome = |i: usize| search.population[i].genome.as_slice();
+    play(&gate_jobs(genome(0), genome(1), &cases));
+    batches.into_inner()
+}
+
+/// Works out when each bot is done if `threads` threads play its batches the way `share_cores`
+/// does. A bot queues its next batch when the last game of the one before ends.
+fn finish_times(threads: usize, bots: &[Vec<Vec<(Case, Duration)>>]) -> Vec<Duration> {
+    let mut queue: BinaryHeap<(Priority, Duration)> = BinaryHeap::new();
+    let mut added = 0;
+    let mut running: BinaryHeap<Reverse<(Duration, usize)>> = BinaryHeap::new();
+    let mut waiting: Vec<_> = bots.iter().map(|b| b.iter()).collect();
+    let mut unfinished = vec![0; bots.len()];
+    let mut finished = vec![Duration::ZERO; bots.len()];
+    let mut now = Duration::ZERO;
+    let mut ready: Vec<usize> = (0..bots.len()).collect();
+    loop {
+        for bot in ready.drain(..) {
+            if let Some(batch) = waiting[bot].next() {
+                unfinished[bot] = batch.len();
+                for &(case, length) in batch {
+                    queue.push((priority(bot, case, added), length));
+                    added += 1;
+                }
+            }
         }
-        let cases = gate_cases(0, gate_seeds, opponents.len());
-        let genome = |i: usize| search.population[i].genome.as_slice();
-        play(&gate_jobs(genome(0), genome(1), &cases));
-        let minutes = started.elapsed().as_secs_f64() * speedup / 60.0;
-        (games.into_inner(), minutes)
-    })
+        while running.len() < threads {
+            let Some(((Reverse(bot), ..), length)) = queue.pop() else {
+                break;
+            };
+            running.push(Reverse((now + length, bot)));
+        }
+        let Some(Reverse((end, bot))) = running.pop() else {
+            return finished;
+        };
+        now = end;
+        finished[bot] = end;
+        unfinished[bot] -= 1;
+        if unfinished[bot] == 0 {
+            ready.push(bot);
+        }
+    }
 }
 
 fn first_generation(bot: CompetitorId) -> Search {
@@ -198,16 +234,22 @@ pub fn run(mut cfg: BenchConfig) -> Result<String, String> {
         })
         .collect();
     let samples = measure(&cfg.entrants, genomes, cfg.seconds, cfg.threads);
-    let (mean, _) = mean_seconds(&samples, cfg.entrants.len(), &MODES);
-    let (generations, gate_seeds) = cfg.preset.budget();
-    let games_per_opponent =
-        MODES.len() * (generations * (POPULATION + SURVIVORS) + gate_seeds * 4);
-    let opponents: usize = cfg.entrants.iter().map(|e| e.opponents.len()).sum();
-    let ideal_seconds = (opponents * games_per_opponent) as f64 * mean / cfg.threads as f64;
-    // At least 1, so that sleeps are never longer than the games they stand for.
-    let speedup = (ideal_seconds / REHEARSAL_SECONDS).max(1.0);
-    let runs = rehearse(&cfg, &samples, speedup);
-    Ok(report(&cfg, &samples, &runs))
+    let runs: Vec<_> = (0..cfg.entrants.len())
+        .map(|bot| {
+            let own: Vec<Sample> = samples.iter().filter(|s| s.bot == bot).copied().collect();
+            batches(&cfg.entrants[bot], cfg.preset, &own)
+        })
+        .collect();
+    let finished = finish_times(cfg.threads, &runs);
+    let games = runs
+        .iter()
+        .map(|batches| batches.iter().map(Vec::len).sum());
+    let minutes = finished.iter().map(|t| t.as_secs_f64() / 60.0);
+    Ok(report(
+        &cfg,
+        &samples,
+        &games.zip(minutes).collect::<Vec<_>>(),
+    ))
 }
 
 fn report(cfg: &BenchConfig, samples: &[Sample], runs: &[(usize, f64)]) -> String {
@@ -277,30 +319,50 @@ mod tests {
     }
 
     #[test]
-    fn rehearsal_shows_cores_waiting_for_the_end_of_a_batch() {
+    fn schedule_includes_waiting_for_the_end_of_a_batch() {
         let entrant = Entrant {
             bot: CompetitorId::SonnetHigh,
             opponents: vec![BotSpec::BaselineV0; 5],
         };
-        let cfg = BenchConfig {
-            entrants: vec![entrant; 2],
-            preset: Preset::Standard,
-            seconds: 0,
-            threads: 64,
-        };
-        let samples: Vec<Sample> = (0..2 * MIN_GAMES)
+        let samples: Vec<Sample> = (0..MIN_GAMES)
             .map(|i| Sample {
-                bot: i / MIN_GAMES,
-                case: bench_case(i % MIN_GAMES, 5),
+                bot: 0,
+                case: bench_case(i, 5),
                 seconds: 6.0,
                 cpu_seconds: None,
             })
             .collect();
-        for (games, minutes) in rehearse(&cfg, &samples, 600.0) {
-            assert_eq!(games, 1120);
-            // On 64 threads, 160 games take the time of three and 40 more take that of one,
-            // although 200 / 64 is only 3.1. The gate's 320 games take five.
-            assert!(minutes >= (4.0 * 4.0 + 5.0) * 0.1, "{minutes}");
-        }
+        let run = batches(&entrant, Preset::Standard, &samples);
+        let sizes: Vec<usize> = run.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [160, 40, 160, 40, 160, 40, 160, 40, 320]);
+        let rounds = |threads, bots: &[_]| -> Vec<u64> {
+            let times = finish_times(threads, bots);
+            times.iter().map(|t| t.as_secs() / 6).collect()
+        };
+        let one = std::slice::from_ref(&run);
+        assert_eq!(rounds(1, one), [1120]);
+        // On 64 threads, 160 games take the time of three and 40 more take that of one, although
+        // 200 / 64 is only 3.1. The gate's 320 games take five.
+        assert_eq!(rounds(64, one), [4 * 4 + 5]);
+        assert_eq!(rounds(1000, one), [9]);
+        // A second bot uses the cores the first leaves idle, so both take less than 2 x 21. The
+        // first waits only for games of the second that are already running.
+        let two = rounds(64, &[run.clone(), run.clone()]);
+        assert!((21..30).contains(&two[0]), "{two:?}");
+        assert!((35..42).contains(&two[1]), "{two:?}");
+    }
+
+    #[test]
+    fn schedule_plays_longer_games_first() {
+        let case = |mode| Case {
+            opponent: 0,
+            mode,
+            seed: 0,
+            swapped: false,
+        };
+        let short = (case(MatchMode::OneVsOne), Duration::from_secs(5));
+        let long = (case(MatchMode::TwoVsTwo), Duration::from_secs(10));
+        let times = finish_times(2, &[vec![vec![short, short, long], vec![short]]]);
+        assert_eq!(times, [Duration::from_secs(15)]);
     }
 }

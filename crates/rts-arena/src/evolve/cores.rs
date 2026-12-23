@@ -11,10 +11,18 @@ use super::{evolution_map, Case, Play};
 /// Plays one game for the bot with this index.
 type PlayGame<'a> = dyn Fn(usize, &[f32], Case) -> f32 + Sync + 'a;
 
+/// Earlier bots first, so later ones only use cores the earlier ones leave idle. Then the longest
+/// games, so that few cores wait at the end of a batch. Then first come, first served.
+pub type Priority = (Reverse<usize>, u8, u32, Reverse<u64>);
+
+/// Order of a game in the queue; the highest goes first. `added` counts the games queued so far.
+pub fn priority(bot: usize, case: Case, added: u64) -> Priority {
+    let (players, map_size) = (case.mode.player_count(), evolution_map(case.seed).1);
+    (Reverse(bot), players, map_size, Reverse(added))
+}
+
 struct Game {
-    /// Earlier bots first, so later ones only use cores the earlier ones leave idle. Then the
-    /// longest games, so that few cores wait at the end of a batch. Then first come, first served.
-    priority: (Reverse<usize>, u8, u32, Reverse<u64>),
+    priority: Priority,
     bot: usize,
     genome: Vec<f32>,
     case: Case,
@@ -77,11 +85,10 @@ impl Cores {
         let (sender, results) = mpsc::channel();
         let mut queue = self.queue.lock().unwrap();
         for (index, &(genome, case)) in jobs.iter().enumerate() {
-            let (players, map_size) = (case.mode.player_count(), evolution_map(case.seed).1);
             let added = queue.added;
             queue.added += 1;
             queue.games.push(Game {
-                priority: (Reverse(bot), players, map_size, Reverse(added)),
+                priority: priority(bot, case, added),
                 bot,
                 genome: genome.to_vec(),
                 case,
