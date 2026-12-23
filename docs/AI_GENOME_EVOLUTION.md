@@ -172,6 +172,18 @@ The `long` and `overnight` rows used a slightly stricter gate (1 standard error)
 
 If perfect tuning is worth only 10 points, `standard` gains 1.4 points in the first round and 3.6 after three. Expect a rejected genome in roughly half of all runs; that is normal. Saving the best genomes lets later rounds continue the search, but only while the LLM leaves those genes in place.
 
+### Pilot result (Round 10 `sonnet_high`, `standard`)
+
+| Check | Default genes | Evolved | Lead |
+| :--- | :---: | :---: | :---: |
+| Gate (160 games each) | 72.3% | 77.4% | +5.1 ± 3.3 |
+| `val` suite, 1v1 (120 games each) | 66.4% | 74.7% | +8.3 ± 4.2 |
+| `val` suite, 2v2 (120 games each) | 68.1% | 81.5% | +13.5 ± 3.7 |
+
+The `val` maps were used by neither the search nor the gate. The opponents were the same five throughout, so this does not show how the bot does against new ones.
+
+The run took 64 minutes, not the estimated 38, on a machine that was also running browser tests. Allow about an hour per bot for `standard` when the machine is shared.
+
 ## Running it
 
 ```bash
