@@ -605,6 +605,14 @@ fn build_cost_grid(
     }
 }
 
+/// Unit vector along `(ox, oz)`, scaled by 127 as [`FlowField`] stores it.
+fn quantized_direction(ox: isize, oz: isize) -> (i8, i8) {
+    let (x, z) = (ox as f32, oz as f32);
+    let len = (x * x + z * z).sqrt();
+    let quantize = |v: f32| ((v / len) * 127.0).round().clamp(-127.0, 127.0) as i8;
+    (quantize(x), quantize(z))
+}
+
 fn compute_flow_field(
     cell_costs: &[u16],
     nav_w: usize,
@@ -639,28 +647,40 @@ fn compute_flow_field(
         }
     }
 
+    // Work on a copy of the grid with a blocked border, wide enough for the radius-2 search below,
+    // so that the inner loops need no bounds checks on coordinates.
+    const PAD: usize = 2;
+    let stride = nav_w + 2 * PAD;
+    let padded_len = stride * (nav_h + 2 * PAD);
+    let mut costs = vec![u16::MAX; padded_len];
+    for (nz, row) in cell_costs.chunks_exact(nav_w).enumerate() {
+        let start = (nz + PAD) * stride + PAD;
+        costs[start..start + nav_w].copy_from_slice(row);
+    }
+
+    const DIRS: [(isize, isize); 8] = [
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (-1, 1),
+        (1, -1),
+        (-1, -1),
+    ];
+    let offsets = DIRS.map(|(ox, oz)| oz * stride as isize + ox);
+
     // Exact Dial's Bucket Queue (O(V + E) linear time, zero heap sift overhead!).
     // Max single-edge weight is `(12 + 14) * 14 / 10 = 36 < 64`, so a 64-slot circular ring is exact.
     const BUCKETS: usize = 64;
     const BUCKET_MASK: usize = BUCKETS - 1;
-    let mut dist = vec![u32::MAX; total];
+    let mut dist = vec![u32::MAX; padded_len];
     let mut buckets: [Vec<u32>; BUCKETS] = std::array::from_fn(|_| Vec::new());
-    let goal_idx = gz * nav_w + gx;
+    let goal_idx = (gz + PAD) * stride + gx + PAD;
     dist[goal_idx] = 0;
     buckets[0].push(goal_idx as u32);
     let mut remaining = 1usize;
     let mut cur_d: u32 = 0;
-
-    const DIRS: [(i32, i32, u32); 8] = [
-        (1, 0, 10),
-        (-1, 0, 10),
-        (0, 1, 10),
-        (0, -1, 10),
-        (1, 1, 14),
-        (-1, 1, 14),
-        (1, -1, 14),
-        (-1, -1, 14),
-    ];
 
     while remaining > 0 {
         let mut slot = (cur_d as usize) & BUCKET_MASK;
@@ -671,37 +691,37 @@ fn compute_flow_field(
         while let Some(idx_u32) = buckets[slot].pop() {
             remaining -= 1;
             let idx = idx_u32 as usize;
-            let d = dist[idx];
-            if d != cur_d {
+            if dist[idx] != cur_d {
                 continue;
             }
-            let cx = (idx % nav_w) as i32;
-            let cz = (idx / nav_w) as i32;
-
-            for &(ox, oz, step_mul) in &DIRS {
-                let nx = cx + ox;
-                let nz = cz + oz;
-                if nx < 0 || nz < 0 || (nx as usize) >= nav_w || (nz as usize) >= nav_h {
-                    continue;
-                }
-                let nidx = (nz as usize) * nav_w + (nx as usize);
-                let cost = cell_costs[nidx];
-                if cost == u16::MAX {
-                    continue;
-                }
-                // Prevent diagonal corner cutting through impassable walls/cliffs
-                if ox != 0 && oz != 0 {
-                    let adj1 = (cz as usize) * nav_w + (nx as usize);
-                    let adj2 = (nz as usize) * nav_w + (cx as usize);
-                    if cell_costs[adj1] == u16::MAX || cell_costs[adj2] == u16::MAX {
-                        continue;
-                    }
-                }
-                let nd = d.saturating_add((cost as u32) * step_mul / 10);
+            let mut relax = |offset: isize, weight: u32| {
+                let nidx = idx.wrapping_add_signed(offset);
+                let nd = cur_d + weight;
                 if nd < dist[nidx] {
                     dist[nidx] = nd;
                     buckets[(nd as usize) & BUCKET_MASK].push(nidx as u32);
                     remaining += 1;
+                }
+            };
+            let cost_at = |offset: isize| costs[idx.wrapping_add_signed(offset)];
+
+            let mut open = [false; 4];
+            for (open, &offset) in open.iter_mut().zip(&offsets[..4]) {
+                let cost = cost_at(offset);
+                if cost != u16::MAX {
+                    *open = true;
+                    relax(offset, cost as u32);
+                }
+            }
+            // Diagonals must not cut corners of impassable walls/cliffs
+            let [east, west, south, north] = open;
+            let clear = [east && south, west && south, east && north, west && north];
+            for (clear, &offset) in clear.into_iter().zip(&offsets[4..]) {
+                if clear {
+                    let cost = cost_at(offset);
+                    if cost != u16::MAX {
+                        relax(offset, cost as u32 * 14 / 10);
+                    }
                 }
             }
         }
@@ -714,59 +734,43 @@ fn compute_flow_field(
     // along the bank onto the bridge instead of falling back to straight-line steering into water!
     let mut dir_x = vec![0i8; total];
     let mut dir_z = vec![0i8; total];
+    let dir_vectors = DIRS.map(|(ox, oz)| quantized_direction(ox, oz));
 
     for nz in 0..nav_h {
+        let row = (nz + PAD) * stride + PAD;
+        // The rows from 2 above to 2 below, which hold every neighbor.
+        let near = &dist[row - 2 * stride - PAD..row + 3 * stride - PAD];
         for nx in 0..nav_w {
-            let idx = nz * nav_w + nx;
-            let cur_d = dist[idx];
+            let center = 2 * stride + PAD + nx;
+            let cur_d = near[center];
             if cur_d == 0 {
                 continue;
             }
             let mut best_d = cur_d;
-            let mut best_dx = 0.0_f32;
-            let mut best_dz = 0.0_f32;
-
-            for &(ox, oz, _) in &DIRS {
-                let tx = nx as i32 + ox;
-                let tz = nz as i32 + oz;
-                if tx < 0 || tz < 0 || (tx as usize) >= nav_w || (tz as usize) >= nav_h {
-                    continue;
-                }
-                let nidx = (tz as usize) * nav_w + (tx as usize);
-                if dist[nidx] < best_d {
-                    best_d = dist[nidx];
-                    best_dx = ox as f32;
-                    best_dz = oz as f32;
+            let mut best = (0, 0);
+            for (&offset, &vector) in offsets.iter().zip(&dir_vectors) {
+                let d = near[center.wrapping_add_signed(offset)];
+                if d < best_d {
+                    best_d = d;
+                    best = vector;
                 }
             }
 
             // If still unreachable (e.g. 2 cells deep on a diagonal shore), search radius 2
             if best_d == u32::MAX {
-                for oz in -2..=2_i32 {
-                    for ox in -2..=2_i32 {
-                        if ox == 0 && oz == 0 {
-                            continue;
-                        }
-                        let tx = nx as i32 + ox;
-                        let tz = nz as i32 + oz;
-                        if tx < 0 || tz < 0 || (tx as usize) >= nav_w || (tz as usize) >= nav_h {
-                            continue;
-                        }
-                        let nidx = (tz as usize) * nav_w + (tx as usize);
-                        if dist[nidx] < best_d {
-                            best_d = dist[nidx];
-                            best_dx = ox as f32;
-                            best_dz = oz as f32;
+                for oz in -2..=2_isize {
+                    for ox in -2..=2_isize {
+                        let d = near[center.wrapping_add_signed(oz * stride as isize + ox)];
+                        if d < best_d {
+                            best_d = d;
+                            best = quantized_direction(ox, oz);
                         }
                     }
                 }
             }
 
-            let len = (best_dx * best_dx + best_dz * best_dz).sqrt();
-            if len > 1e-4 {
-                dir_x[idx] = ((best_dx / len) * 127.0).round().clamp(-127.0, 127.0) as i8;
-                dir_z[idx] = ((best_dz / len) * 127.0).round().clamp(-127.0, 127.0) as i8;
-            }
+            let idx = nz * nav_w + nx;
+            (dir_x[idx], dir_z[idx]) = best;
         }
     }
 

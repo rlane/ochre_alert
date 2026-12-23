@@ -164,14 +164,23 @@ impl FowSystem {
         let src = &self.teams[team as usize];
         let mw = map_width as usize;
         let mh = map_height as usize;
+        const SCALE: usize = 1 << FOW_SHIFT;
         for tz in 0..mh {
-            let fz = (tz >> FOW_SHIFT).min(self.fow_h - 1);
-            let src_row = fz * self.fow_w;
             let dst_row = tz * mw;
-            for tx in 0..mw {
-                let fx = (tx >> FOW_SHIFT).min(self.fow_w - 1);
-                out_fow[dst_row + tx] = src[src_row + fx];
+            if tz % SCALE != 0 {
+                // Same FoW row as the tile row above.
+                out_fow.copy_within(dst_row - mw..dst_row, dst_row);
+                continue;
             }
+            let fz = (tz >> FOW_SHIFT).min(self.fow_h - 1);
+            let src_row = &src[fz * self.fow_w..(fz + 1) * self.fow_w];
+            let dst = &mut out_fow[dst_row..dst_row + mw];
+            for (tiles, &state) in dst.as_chunks_mut::<SCALE>().0.iter_mut().zip(src_row) {
+                tiles.fill(state);
+            }
+            // Tiles past the last whole FoW cell belong to that cell.
+            let covered = (self.fow_w * SCALE).min(mw / SCALE * SCALE);
+            dst[covered..].fill(src_row[self.fow_w - 1]);
         }
     }
 
@@ -409,6 +418,10 @@ fn stamp_emitter_unblocked(
     let max_z = (ecz + r_cells).min(fow_h as i32 - 1);
     let min_x = (ecx - r_cells).max(0);
     let max_x = (ecx + r_cells).min(fow_w as i32 - 1);
+    if min_x > max_x {
+        return;
+    }
+    let check_cliffs = !e.is_air && may_be_blocked_by_cliff(terrain, e.x, e.z, radius);
 
     for fz in min_z..=max_z {
         let wz = (fz as f32 + 0.5) * cell_scale;
@@ -418,6 +431,21 @@ fn stamp_emitter_unblocked(
             continue;
         }
         let row = (fz as usize) * fow_w;
+
+        if !check_cliffs {
+            // Branch-free, so that the compiler can vectorize it.
+            let cells = &mut grid[row + min_x as usize..=row + max_x as usize];
+            for (fx, cell) in (min_x..).zip(cells) {
+                let dx = (fx as f32 + 0.5) * cell_scale - e.x;
+                let visible = dx * dx + dz_sq <= r_sq;
+                *cell = if visible {
+                    FowState::Visible as u8
+                } else {
+                    *cell
+                };
+            }
+            continue;
+        }
 
         for fx in min_x..=max_x {
             let idx = row + (fx as usize);
@@ -431,7 +459,7 @@ fn stamp_emitter_unblocked(
                 continue;
             }
             // Elevation LOS check for ground units across cliffs
-            if !e.is_air && dist_sq > 16.0 && is_blocked_by_cliff(terrain, e.x, e.z, e.y, wx, wz) {
+            if dist_sq > 16.0 && is_blocked_by_cliff(terrain, e.x, e.z, e.y, wx, wz) {
                 continue;
             }
             grid[idx] = FowState::Visible as u8;
@@ -470,6 +498,21 @@ fn is_sightline_blocked_by_smoke(
     false
 }
 
+/// Whether [`is_blocked_by_cliff`] can be true for any target within `radius` of `(ox, oz)`:
+/// true if there is a cliff in the square that holds all of its samples.
+fn may_be_blocked_by_cliff(terrain: &TerrainGrid, ox: f32, oz: f32, radius: f32) -> bool {
+    // The last sample is at 3/4 of the sightline. One more tile covers rounding.
+    let reach = radius * 0.75 + 1.0;
+    let (min_x, min_z) = terrain.tile_at_world(ox - reach, oz - reach);
+    let (max_x, max_z) = terrain.tile_at_world(ox + reach, oz + reach);
+    (min_z..=max_z).any(|iz| {
+        let row = &terrain.cells[terrain.index(min_x, iz)..=terrain.index(max_x, iz)];
+        // No early exit within a row, so that the compiler can vectorize it.
+        row.iter()
+            .fold(false, |found, &c| found | (c == TerrainCell::Cliff as u8))
+    })
+}
+
 #[inline]
 fn is_blocked_by_cliff(terrain: &TerrainGrid, ox: f32, oz: f32, oy: f32, tx: f32, tz: f32) -> bool {
     let dx = tx - ox;
@@ -486,4 +529,31 @@ fn is_blocked_by_cliff(terrain: &TerrainGrid, ox: f32, oz: f32, oy: f32, tx: f32
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tile_grid_repeats_each_fow_cell_even_when_sizes_do_not_match() {
+        for (fow_size, w, h) in [
+            ((8, 6), 8, 6),
+            ((9, 7), 9, 7),
+            ((8, 8), 13, 11),
+            ((1, 1), 1, 1),
+        ] {
+            let mut fow = FowSystem::new(fow_size.0, fow_size.1, 1);
+            for (i, cell) in fow.teams[0].iter_mut().enumerate() {
+                *cell = i as u8;
+            }
+            let mut tiles = vec![0xff; (w * h) as usize];
+            fow.write_to_tile_grid(0, &mut tiles, w, h);
+            for (i, &tile) in tiles.iter().enumerate() {
+                let (x, z) = (i % w as usize, i / w as usize);
+                let (fx, fz) = ((x / 2).min(fow.fow_w - 1), (z / 2).min(fow.fow_h - 1));
+                assert_eq!(tile as usize, fz * fow.fow_w + fx, "{w}x{h} tile {x},{z}");
+            }
+        }
+    }
 }

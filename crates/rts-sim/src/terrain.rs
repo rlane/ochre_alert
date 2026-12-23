@@ -164,11 +164,21 @@ impl TerrainGrid {
         TerrainCell::from_u8(self.cells[self.index(cx, cz)])
     }
 
+    /// The tile at world `(x, z)`, or the nearest one if that is off the map.
+    #[inline]
+    pub fn tile_at_world(&self, x: f32, z: f32) -> (u32, u32) {
+        // `as` rounds towards zero. That differs from `floor` only below zero, which clamps to
+        // zero either way, and it needs no call to the math library.
+        (
+            (x as i32).clamp(0, self.width as i32 - 1) as u32,
+            (z as i32).clamp(0, self.height as i32 - 1) as u32,
+        )
+    }
+
     #[inline]
     pub fn cell_at_world(&self, x: f32, z: f32) -> TerrainCell {
-        let ix = (x.floor() as i32).clamp(0, self.width as i32 - 1) as u32;
-        let iz = (z.floor() as i32).clamp(0, self.height as i32 - 1) as u32;
-        self.cell_at(ix, iz)
+        let (ix, iz) = self.tile_at_world(x, z);
+        TerrainCell::from_u8(self.cells[self.index(ix, iz)])
     }
 
     #[inline]
@@ -203,8 +213,8 @@ impl TerrainGrid {
         // Sample relative to cell centers `(ix + 0.5, iz + 0.5)` matching SDF rasterization
         let cx = (x - 0.5).clamp(0.0, max_x);
         let cz = (z - 0.5).clamp(0.0, max_z);
-        let x0 = cx.floor() as u32;
-        let z0 = cz.floor() as u32;
+        let x0 = cx as u32;
+        let z0 = cz as u32;
         let x1 = (x0 + 1).min(self.width - 1);
         let z1 = (z0 + 1).min(self.height - 1);
         let fx = cx - (x0 as f32);
@@ -270,8 +280,8 @@ impl TerrainGrid {
         let cx = x.clamp(0.0, max_x);
         let cz = z.clamp(0.0, max_z);
 
-        let x0 = cx.floor() as u32;
-        let z0 = cz.floor() as u32;
+        let x0 = cx as u32;
+        let z0 = cz as u32;
         if self.cell_at(x0, z0) == TerrainCell::Bridge {
             return BRIDGE_DECK_HEIGHT;
         }
@@ -345,8 +355,7 @@ impl TerrainGrid {
         if unit_kind.is_air() {
             return true;
         }
-        let ix = (x.floor() as i32).clamp(0, self.width as i32 - 1) as u32;
-        let iz = (z.floor() as i32).clamp(0, self.height as i32 - 1) as u32;
+        let (ix, iz) = self.tile_at_world(x, z);
         self.building_occ[self.index(ix, iz)] == 0
     }
 
@@ -377,10 +386,7 @@ impl TerrainGrid {
     /// Checks 8-point perimeter + center clearance against solid `building_occ` footprints.
     #[inline]
     pub fn is_footprint_building_clear(&self, x: f32, z: f32, radius: f32) -> bool {
-        let max_x = self.width as i32 - 1;
-        let max_z = self.height as i32 - 1;
-        let cx = (x.floor() as i32).clamp(0, max_x) as u32;
-        let cz = (z.floor() as i32).clamp(0, max_z) as u32;
+        let (cx, cz) = self.tile_at_world(x, z);
         if self.building_occ[self.index(cx, cz)] != 0 {
             return false;
         }
@@ -390,8 +396,7 @@ impl TerrainGrid {
         for &(ox, oz) in &FOOTPRINT_OFFSETS_8 {
             let px = x + ox * radius;
             let pz = z + oz * radius;
-            let ix = (px.floor() as i32).clamp(0, max_x) as u32;
-            let iz = (pz.floor() as i32).clamp(0, max_z) as u32;
+            let (ix, iz) = self.tile_at_world(px, pz);
             if self.building_occ[self.index(ix, iz)] != 0 {
                 return false;
             }
