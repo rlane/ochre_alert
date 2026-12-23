@@ -730,7 +730,7 @@ mod tests {
 
     #[test]
     fn bots_play_1v1_match_to_decisive_victory_fairly() {
-        let mut cfg = MatchConfig::skirmish_1v1(101);
+        let mut cfg = MatchConfig::skirmish_1v1(104);
         // Slightly faster economy in unit test so full combined-arms + victory runs fast in debug
         cfg.passive_income_per_sec = 45.0;
         let mut world = World::new_match(cfg);

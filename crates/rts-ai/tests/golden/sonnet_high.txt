@@ -8,13 +8,13 @@ tick 1500 orders=51,47 digest=f23c8e82cf5779dd,a1e05e55d6c43b9f
 tick 1750 orders=75,70 digest=37d544bedc73eb67,51c92cd3d04ca45b
 tick 2000 orders=89,89 digest=93b1906141591ecf,4d845b280245ddd3
 tick 2250 orders=96,95 digest=0372e1c881d2aaea,05aee8818870e493
-tick 2500 orders=110,109 digest=88c86fa7f973f08a,2f2cb43d4b0b6b6d
-tick 2750 orders=133,128 digest=8c798721f9424fca,da344d0fbb18d349
-tick 3000 orders=159,149 digest=d1515712cce5d5a5,f90d159071653325
-tick 3250 orders=170,170 digest=89097a25f302cd00,5cbba2547d4187a0
-tick 3500 orders=179,178 digest=600bdd5e7dc6ba3e,7578e83c64d568e5
-tick 3750 orders=194,191 digest=69be0f09f12b2615,f09fe3432896e051
-tick 4000 orders=216,212 digest=2665a1e8474b810c,26a0649d90ad2db9
+tick 2500 orders=110,109 digest=fa4878644e34db97,2f2cb43d4b0b6b6d
+tick 2750 orders=130,128 digest=fa918c52ce30187d,da344d0fbb18d349
+tick 3000 orders=151,149 digest=57d21859f9f2b6aa,f90d159071653325
+tick 3250 orders=170,170 digest=f4f366e767870cfe,28f7bbe427938b75
+tick 3500 orders=179,178 digest=280ba6866a5212ac,d4c169c6a6182ad4
+tick 3750 orders=193,191 digest=793e2af5fc47761d,b7830c282089dac7
+tick 4000 orders=212,212 digest=177e82d5c05464c7,ac652f0549118ebd
 ended at tick 4000: InProgress
 seed 8 Easy
 tick 250 orders=2,2 digest=00591eace97b31af,37b75f3537e7d851

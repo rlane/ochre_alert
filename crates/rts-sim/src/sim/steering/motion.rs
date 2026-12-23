@@ -326,12 +326,58 @@ impl Steering<'_> {
             self.vel_z = drive.vz;
             self.flags |= UNIT_FLAG_MOVING;
         } else {
-            let slid =
-                self.slide_along_obstacle(&drive, cand_x, cand_z) || self.slide_at_angle(&drive);
+            let slid = self.slide_along_obstacle(&drive, cand_x, cand_z)
+                || self.slide_at_angle(&drive)
+                || self.step_off_obstacle(&drive, cand_x, cand_z);
             if !slid {
                 self.slide_along_axis(&drive, cand_x, cand_z);
             }
         }
+    }
+
+    /// Direction straight away from the terrain and buildings hit at `(x, z)`.
+    fn direction_off_obstacle(&self, x: f32, z: f32) -> Option<(f32, f32)> {
+        let Ctx {
+            buildings,
+            terrain,
+            spatial,
+            kind,
+            my_r,
+            margin,
+            ..
+        } = self.ctx;
+        let radius = my_r + margin;
+        let (tx, tz, t_viol) = terrain.footprint_clearance_vector(kind, x, z, radius);
+        let (bx, bz, b_viol) = building_aabb_clearance_vector(buildings, spatial, x, z, radius);
+        let (nx, nz) = (tx + bx, tz + bz);
+        let nlen = (nx * nx + nz * nz).sqrt();
+        ((t_viol > 0 || b_viol > 0) && nlen > 1e-4).then(|| (nx / nlen, nz / nlen))
+    }
+
+    /// A lone tree or corner that clips one flank blocks every slide, since each still moves
+    /// forward a little. Steps straight off it before trying again.
+    fn step_off_obstacle(&mut self, drive: &Drive, cand_x: f32, cand_z: f32) -> bool {
+        let cx = self.ctx;
+        let min_speed = drive.speed * 0.2;
+        let can_slide_along_axis = (cx.can_move_to(cand_x, self.pos_z)
+            && drive.vx.abs() > min_speed)
+            || (cx.can_move_to(self.pos_x, cand_z) && drive.vz.abs() > min_speed);
+        if cx.kind.is_air() || can_slide_along_axis {
+            return false;
+        }
+        let Some((ux, uz)) = self.direction_off_obstacle(cand_x, cand_z) else {
+            return false;
+        };
+        let (vx, vz) = (ux * drive.speed * 0.5, uz * drive.speed * 0.5);
+        let x = (self.pos_x + vx * cx.dt).clamp(cx.min_b, cx.max_x);
+        let z = (self.pos_z + vz * cx.dt).clamp(cx.min_b, cx.max_z);
+        if !cx.can_move_to(x, z) || cx.is_static_ally_at(x, z) {
+            return false;
+        }
+        (self.pos_x, self.pos_z) = (x, z);
+        (self.vel_x, self.vel_z) = (vx, vz);
+        self.flags |= UNIT_FLAG_MOVING;
+        true
     }
 
     /// Slides along the obstacle hit at `(cand_x, cand_z)`: the wall of a building, or a river bank.
@@ -340,16 +386,11 @@ impl Steering<'_> {
         let Ctx {
             i,
             units,
-            buildings,
-            terrain,
-            spatial,
             dt,
             min_b,
             max_x,
             max_z,
             kind,
-            my_r,
-            margin,
             goal_dir_x,
             goal_dir_z,
             ..
@@ -359,75 +400,62 @@ impl Steering<'_> {
         }
         let speed = drive.speed;
 
-        let (tx, tz, t_viol) =
-            terrain.footprint_clearance_vector(kind, cand_x, cand_z, my_r + margin);
-        let (bx, bz, b_viol) =
-            building_aabb_clearance_vector(buildings, spatial, cand_x, cand_z, my_r + margin);
-        if t_viol > 0 || b_viol > 0 {
-            let nx = tx + bx;
-            let nz = tz + bz;
-            let nlen = (nx * nx + nz * nz).sqrt();
-            if nlen > 1e-4 {
-                let ux = nx / nlen;
-                let uz = nz / nlen;
-                // Remove inward component along obstacle normal (-u)
-                let vn = drive.vx * ux + drive.vz * uz;
-                let mut pvx = if vn < 0.0 {
-                    drive.vx - ux * vn
-                } else {
-                    drive.vx
-                };
-                let mut pvz = if vn < 0.0 {
-                    drive.vz - uz * vn
-                } else {
-                    drive.vz
-                };
-                let p_len = (pvx * pvx + pvz * pvz).sqrt();
-                if p_len < speed * 0.25 {
-                    // Head-on impact: pick tangent aligned with previous
-                    // velocity / bypass side / goal so we glide consistently.
-                    let tan_x = -uz;
-                    let tan_z = ux;
-                    let ref_x = if units.vel_x[i] * units.vel_x[i] + units.vel_z[i] * units.vel_z[i]
-                        > 0.25
-                    {
+        if let Some((ux, uz)) = self.direction_off_obstacle(cand_x, cand_z) {
+            // Remove inward component along obstacle normal (-u)
+            let vn = drive.vx * ux + drive.vz * uz;
+            let mut pvx = if vn < 0.0 {
+                drive.vx - ux * vn
+            } else {
+                drive.vx
+            };
+            let mut pvz = if vn < 0.0 {
+                drive.vz - uz * vn
+            } else {
+                drive.vz
+            };
+            let p_len = (pvx * pvx + pvz * pvz).sqrt();
+            if p_len < speed * 0.25 {
+                // Head-on impact: pick tangent aligned with previous
+                // velocity / bypass side / goal so we glide consistently.
+                let tan_x = -uz;
+                let tan_z = ux;
+                let ref_x =
+                    if units.vel_x[i] * units.vel_x[i] + units.vel_z[i] * units.vel_z[i] > 0.25 {
                         units.vel_x[i]
                     } else {
                         goal_dir_x
                     };
-                    let ref_z = if units.vel_x[i] * units.vel_x[i] + units.vel_z[i] * units.vel_z[i]
-                        > 0.25
-                    {
+                let ref_z =
+                    if units.vel_x[i] * units.vel_x[i] + units.vel_z[i] * units.vel_z[i] > 0.25 {
                         units.vel_z[i]
                     } else {
                         goal_dir_z
                     };
-                    let t_sign = if tan_x * ref_x + tan_z * ref_z >= 0.0 {
-                        1.0
-                    } else {
-                        -1.0
-                    };
-                    pvx = tan_x * t_sign * speed * 0.85;
-                    pvz = tan_z * t_sign * speed * 0.85;
+                let t_sign = if tan_x * ref_x + tan_z * ref_z >= 0.0 {
+                    1.0
                 } else {
-                    let scale = (speed * 0.85) / p_len;
-                    pvx *= scale;
-                    pvz *= scale;
+                    -1.0
+                };
+                pvx = tan_x * t_sign * speed * 0.85;
+                pvz = tan_z * t_sign * speed * 0.85;
+            } else {
+                let scale = (speed * 0.85) / p_len;
+                pvx *= scale;
+                pvz *= scale;
+            }
+            let sx = (self.pos_x + pvx * dt).clamp(min_b, max_x);
+            let sz = (self.pos_z + pvz * dt).clamp(min_b, max_z);
+            if cx.can_move_to(sx, sz) && !cx.is_static_ally_at(sx, sz) {
+                self.pos_x = sx;
+                self.pos_z = sz;
+                self.vel_x = pvx;
+                self.vel_z = pvz;
+                let ang = pvz.atan2(pvx);
+                if !drive.inf_combat_facing {
+                    self.hull = turn_toward(self.hull, ang, kind.hull_turn_rate() * dt);
                 }
-                let sx = (self.pos_x + pvx * dt).clamp(min_b, max_x);
-                let sz = (self.pos_z + pvz * dt).clamp(min_b, max_z);
-                if cx.can_move_to(sx, sz) && !cx.is_static_ally_at(sx, sz) {
-                    self.pos_x = sx;
-                    self.pos_z = sz;
-                    self.vel_x = pvx;
-                    self.vel_z = pvz;
-                    let ang = pvz.atan2(pvx);
-                    if !drive.inf_combat_facing {
-                        self.hull = turn_toward(self.hull, ang, kind.hull_turn_rate() * dt);
-                    }
-                    self.flags |= UNIT_FLAG_MOVING;
-                    return true;
-                }
+                self.flags |= UNIT_FLAG_MOVING;
+                return true;
             }
         }
 

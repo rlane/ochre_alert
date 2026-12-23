@@ -349,7 +349,7 @@ mod tests {
 
     use crate::pathfind::NavLayer;
     use crate::sim::World;
-    use crate::types::{MatchConfig, UnitKind};
+    use crate::types::{MatchConfig, PlayerCommand, UnitKind};
 
     /// Every shipped layout. A new map must be listed here.
     const LAYOUTS: &[(MapId, u8)] = &[
@@ -563,6 +563,88 @@ mod tests {
                 let (lo, hi) = (lo.unwrap() as f32, hi.unwrap() as f32);
                 assert!(hi <= lo * 1.03, "{name}: uneven routes {routes:?}");
             }
+        }
+    }
+
+    /// Roads and forest lanes must carry an army, not only a single Tank.
+    #[test]
+    fn twenty_tank_columns_reach_the_enemy_base() {
+        for &(map, teams) in LAYOUTS {
+            let mut world = world_on(map, teams, teams);
+            let spawns = &world.map_metadata.as_ref().unwrap().spawn_regions;
+            let (from, to) = (
+                (spawns[0].center_x, spawns[0].center_z),
+                (spawns[1].center_x, spawns[1].center_z),
+            );
+            let unit_ids: Vec<u32> = (0..20u8)
+                .map(|i| {
+                    let (dx, dz) = (f32::from(i % 5) * 3.0 - 6.0, f32::from(i / 5) * 3.0 - 4.5);
+                    world.spawn_match_unit(UnitKind::Tank, 0, 0, from.0 + dx, from.1 + dz, 0.0)
+                })
+                .collect();
+            world.apply_player_command(PlayerCommand::Move {
+                player_id: 0,
+                unit_ids: unit_ids.clone(),
+                x: to.0,
+                z: to.1,
+                shift_queue: false,
+            });
+            let mut first = None;
+            let mut last = None;
+            for tick in 1..=2400u32 {
+                world.step();
+                let there = (0..world.units.len())
+                    .filter(|&i| unit_ids.contains(&world.units.ids[i]))
+                    .filter(|&i| {
+                        (world.units.pos_x[i] - to.0).hypot(world.units.pos_z[i] - to.1) < 20.0
+                    })
+                    .count();
+                if there > 0 {
+                    first.get_or_insert(tick);
+                }
+                if there == unit_ids.len() {
+                    last = Some(tick);
+                    break;
+                }
+            }
+            let name = format!("{} {teams}T", map.id());
+            let (first, last) = (
+                first.unwrap_or_else(|| panic!("{name}: no Tank arrived")),
+                last.unwrap_or_else(|| panic!("{name}: part of the column never arrived")),
+            );
+            println!("{name}: first Tank after {first} ticks, last after {last}");
+            assert!(
+                last <= first + 400,
+                "{name}: column jammed, {first} to {last} ticks"
+            );
+        }
+    }
+
+    /// At (61, 188) one tree sticks out of a forest edge. It clipped only the Tank's flank, and every
+    /// way of sliding past it still moved forward into the tree, so the Tank stopped there for good.
+    #[test]
+    fn a_tree_that_clips_one_flank_does_not_stop_a_tank() {
+        for start_x in [59.7, 59.8, 59.9, 60.0] {
+            let mut world = world_on(MapId::AlpineVillage, 2, 2);
+            assert_eq!(world.terrain.cell_at(61, 188), TerrainCell::Forest);
+            assert_eq!(world.terrain.cell_at(61, 189), TerrainCell::Open);
+            let tank = world.spawn_match_unit(UnitKind::Tank, 0, 0, start_x, 189.5, -TAU / 4.0);
+            world.apply_player_command(PlayerCommand::Move {
+                player_id: 0,
+                unit_ids: vec![tank],
+                x: 206.9,
+                z: 37.9,
+                shift_queue: false,
+            });
+            for _ in 0..200 {
+                world.step();
+            }
+            let i = world.units.index_of(tank).unwrap();
+            let moved = (world.units.pos_x[i] - start_x).hypot(world.units.pos_z[i] - 189.5);
+            assert!(
+                moved > 20.0,
+                "from x {start_x}: moved only {moved:.1} tiles in 10 s"
+            );
         }
     }
 
