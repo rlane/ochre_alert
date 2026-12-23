@@ -8,6 +8,8 @@ import { saveScreenshot } from '../lib/filmstrip.mjs';
 import { startRtsServer } from '../lib/server.mjs';
 
 const POLL = { polling: 150, timeout: 25000 };
+/** For what has to wait for the first frame of a map, which can take most of a minute in software. */
+const FIRST_FRAME_POLL = { polling: 150, timeout: 120000 };
 const HD = { width: 1920, height: 1080 };
 
 function expectThat(result, ok, code, message, details) {
@@ -286,7 +288,7 @@ export async function runMpRejoin({ session: joiner, browser, previewUrl, outDir
           return s && !window.__RTS__.isStartupLobbyOpen() && s.netPhase === 'IN_MATCH' && s.tick > minTick && s.ownedUnitCount > 0;
         },
         afterTick,
-        { polling: 150, timeout: 60000 } // The first frame of a map is slow in software.
+        FIRST_FRAME_POLL
       );
     // Pages rendered in software starve each other, above all while one loads, so keep them small.
     const FULL = joiner.page.viewportSize();
@@ -322,7 +324,7 @@ export async function runMpRejoin({ session: joiner, browser, previewUrl, outDir
     await page.waitForFunction(
       (name) => document.querySelector('#lobby-rejoin-banner:not(.hidden) #lobby-rejoin-btn')?.textContent?.includes(name),
       matchName,
-      POLL
+      FIRST_FRAME_POLL
     );
     await page.setViewportSize(FULL);
     await capture(joiner, result, outDir, 'rejoin_banner.png');
@@ -340,19 +342,19 @@ export async function runMpRejoin({ session: joiner, browser, previewUrl, outDir
       const u = window.__RTS__.getOwnedUnits()[0];
       window.__RTS__.selectOwnedUnits();
       window.__RTS__.issueMoveSelected(u.x + (u.x > 128 ? -8 : 8), u.z + (u.z > 128 ? -6 : 6));
-      return u;
+      return { ...u, tick: window.__RTS__.getStatus().tick };
     });
-    const moved = await page
-      .waitForFunction(
-        (u) => {
-          const now = window.__RTS__.getOwnedUnits().find((x) => x.entityId === u.entityId);
-          return now && Math.hypot(now.x - u.x, now.z - u.z) >= 1.2;
-        },
-        unit,
-        { polling: 150, timeout: 8000 }
-      )
-      .then(() => true)
-      .catch(() => false);
+    // Counted in ticks, since a single frame may take longer than the whole walk.
+    const outcome = await page.waitForFunction(
+      (u) => {
+        const now = window.__RTS__.getOwnedUnits().find((x) => x.entityId === u.entityId);
+        if (now && Math.hypot(now.x - u.x, now.z - u.z) >= 1.2) return 'moved';
+        return window.__RTS__.getStatus().tick > u.tick + 400 ? 'ignored' : null;
+      },
+      unit,
+      FIRST_FRAME_POLL
+    );
+    const moved = (await outcome.jsonValue()) === 'moved';
     expectThat(result, moved, 'REJOIN_NO_CONTROL', 'The unit ignored a move order after rejoining');
 
     // The client only has the map and the buildings that the server tells it about.
