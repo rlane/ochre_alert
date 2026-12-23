@@ -26,16 +26,16 @@ use crate::checkpoint::WorldCheckpoint;
 use crate::combat::{resolve_tank_crush, PlannedCombat};
 use crate::fow::FowSystem;
 use crate::map_features::MapFeatures;
-use crate::map_layout;
+use crate::map_layout::{self, layout_for_seed};
 use crate::pathfind::FlowFieldCache;
 use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitSpawn, UnitStore};
 use crate::spatial::SpatialHash;
-use crate::terrain::{generate_map, MapMetadata, TerrainGrid};
+use crate::terrain::{MapMetadata, TerrainGrid};
 use crate::types::{
-    ActiveMapPing, MapPingFxEvent, MatchConfig, MatchStatus, MechanicsCounters,
-    PendingArtilleryStrike, PlayerState, SmokeCloud, UnitKind, WorldFxQueue, BLDG_FLAG_ALIVE,
-    MAP_PING_DURATION_TICKS, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID, SIM_TICK_DT, TANK_READY_RACK_MAX,
-    TANK_READY_RACK_REFILL_SEC, UNIT_FLAG_ALIVE,
+    clamp_team_count, nearest_map_size, ActiveMapPing, MapPingFxEvent, MatchConfig, MatchStatus,
+    MechanicsCounters, PendingArtilleryStrike, PlayerState, SmokeCloud, UnitKind, WorldFxQueue,
+    BLDG_FLAG_ALIVE, MAP_PING_DURATION_TICKS, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID, SIM_TICK_DT,
+    TANK_READY_RACK_MAX, TANK_READY_RACK_REFILL_SEC, UNIT_FLAG_ALIVE,
 };
 use std::collections::HashMap;
 
@@ -173,20 +173,18 @@ impl World {
     pub fn new_match(config: MatchConfig) -> Self {
         let (terrain, meta, features) = match &config.layout {
             Some(layout) => map_layout::build(layout),
-            None => generate_map(
-                config.map,
-                config.seed,
-                config.map_width,
-                config.map_height,
-                config.team_count,
-                config.biome,
-            ),
+            None => {
+                let size = nearest_map_size(config.map_width, config.map_height);
+                let teams = clamp_team_count(config.team_count);
+                let layout = layout_for_seed(config.map, config.seed, teams, size);
+                map_layout::build(&layout.expect("maps come in this size and team count"))
+            }
         };
         let est_units = (config.players.len() * (config.unit_cap_per_player as usize)).min(2400);
         let mut world = Self::new(terrain, est_units.max(128));
         world.map_features = features;
-        world.team_count = config.team_count.clamp(2, 8);
-        world.fow = FowSystem::new(config.map_width, config.map_height, world.team_count);
+        world.team_count = meta.team_count;
+        world.fow = FowSystem::new(world.terrain.width, world.terrain.height, world.team_count);
 
         // Spawn destructible civilian buildings from map metadata and register footprints
         for civ in &meta.civilian_buildings {

@@ -4,8 +4,8 @@ use crate::*;
 
 /// Creates a flat, open-ground 1v1 test arena (cleared of starting units/buildings)
 /// so every RPS micro-duel measures pure DESIGN.md combat balance deterministically.
-pub fn new_open_arena(seed: u64) -> World {
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(seed));
+pub fn new_open_arena() -> World {
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     w.units = UnitStore::with_capacity(64);
     w.buildings = BuildingStore::with_capacity(16);
     w.scrap = ScrapStore::with_capacity(32);
@@ -25,6 +25,7 @@ pub fn new_open_arena(seed: u64) -> World {
             w.terrain.building_occ[idx] = 0;
         }
     }
+    w.fow = FowSystem::new(w.terrain.width, w.terrain.height, w.team_count);
     w.refresh_spatial_and_fow();
     w
 }

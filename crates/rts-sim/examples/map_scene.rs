@@ -27,7 +27,7 @@ fn main() {
         .find_map(|a| a.strip_prefix("--seed="))
         .map_or(0, |s| s.parse().expect("seed"));
     let mut config = MatchConfig::symmetric_sized(seed, teams, teams, size, size);
-    config.map = MapId::from_id(map);
+    config.map = MapId::from_id(map).expect("map ID");
     assert_eq!(config.map.id(), map, "unknown map id");
     let mut world = World::new_match(config);
     assert_eq!(

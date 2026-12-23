@@ -13,6 +13,7 @@ use rts_server::{
     GameServer, ReplayReader, ServerConfig, TlsConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS,
 };
 use rts_sim::map_layout::MapLayout;
+use rts_sim::types::MAP_TEAM_COUNTS;
 use tokio::time::timeout;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
@@ -691,7 +692,7 @@ async fn multi_match_concurrent_lobbies_max_matches_and_slot_reclamation() {
             commander_name: "IronBadger".to_string(),
             map_seed: Some(101),
             team_count: Some(2),
-            map_type: Some("Temperate River Town".to_string()),
+            map_type: Some("Farmland".to_string()),
             map_size: None,
             ai_difficulty: None,
         },
@@ -727,7 +728,7 @@ async fn multi_match_concurrent_lobbies_max_matches_and_slot_reclamation() {
             commander_name: "AmberFalcon".to_string(),
             map_seed: Some(202),
             team_count: Some(2),
-            map_type: Some("Moated Town Island".to_string()),
+            map_type: Some("Urban Desert".to_string()),
             map_size: None,
             ai_difficulty: None,
         },
@@ -1296,7 +1297,7 @@ async fn rejoin_mid_match_units_hold_without_ai_takeover_and_live_commands_work(
             commander_name: "HostAlpha".to_string(),
             map_seed: Some(9090),
             team_count: Some(2),
-            map_type: Some("Temperate River Town".to_string()),
+            map_type: Some("Farmland".to_string()),
             map_size: None,
             ai_difficulty: None,
         },
@@ -1327,7 +1328,7 @@ async fn rejoin_mid_match_units_hold_without_ai_takeover_and_live_commands_work(
     assert_eq!(host_sess.match_id, match_id);
     assert_eq!(host_sess.match_name, "Rejoin Test");
     assert_eq!(host_sess.map_seed, 9090);
-    assert_eq!(host_sess.map_type, "Temperate River Town");
+    assert_eq!(host_sess.map_type, "Farmland");
     assert_eq!(p1_sess.match_id, match_id);
     assert_eq!(p1_sess.player_id, 1);
     assert_eq!(p1_sess.team_id, 0);
@@ -2096,10 +2097,7 @@ async fn maps_launch_on_the_layout_of_their_seed_with_corrected_settings() {
     .await
     .expect("spawn server");
 
-    for &(label, map) in SUPPORTED_MAP_TYPES
-        .iter()
-        .filter(|(_, map)| !map.is_classic())
-    {
+    for &(label, map) in SUPPORTED_MAP_TYPES {
         let (mut ws, _) = connect_async(&server.ws_url()).await.expect("connect");
         let _ = recv_lobby_json(&mut ws).await;
         send_lobby_json(
@@ -2127,7 +2125,7 @@ async fn maps_launch_on_the_layout_of_their_seed_with_corrected_settings() {
         else {
             panic!("{label}: expected LobbyDetail");
         };
-        let most_teams = *map.supported_teams().unwrap().last().unwrap();
+        let most_teams = *MAP_TEAM_COUNTS.end();
         assert_eq!(
             (map_type.as_str(), map_width, team_count),
             (label, 384, most_teams)
@@ -2305,7 +2303,7 @@ async fn tls_wss_end_to_end_lobby_list_create_match_and_rejects_plain_ws() {
         commander_name: "TlsCommander".to_string(),
         map_seed: Some(777),
         team_count: Some(2),
-        map_type: Some("Temperate River Town".to_string()),
+        map_type: Some("Farmland".to_string()),
         map_size: Some("small".to_string()),
         ai_difficulty: None,
     })

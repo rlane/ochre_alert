@@ -6,7 +6,7 @@ use crate::*;
 
 #[test]
 fn fortify_crush_immunity_tank_crush_scrap_and_salvage() {
-    let mut world = World::new_match(MatchConfig::skirmish_1v1(11));
+    let mut world = World::new_match(MatchConfig::on_proving_ground(2));
     let (x, z) = world
         .terrain
         .find_nearest_passable(UnitKind::Tank, 48.0, 208.0, 12);
@@ -101,7 +101,7 @@ fn fortify_crush_immunity_tank_crush_scrap_and_salvage() {
 fn explicit_fortify_and_unfortify_handle_mixed_infantry_groups() {
     use crate::types::{UNIT_FLAG_FORTIFIED, UNIT_FLAG_SELECTED};
 
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let inf_a = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 50.0, 205.0, 0.0);
     let inf_b = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 52.0, 205.0, 0.0);
     // Pre-fortify only inf_a (creating a mixed fortified + unfortified group)
@@ -163,7 +163,7 @@ fn explicit_fortify_and_unfortify_handle_mixed_infantry_groups() {
 
 #[test]
 fn infantry_faces_combat_target_while_walking_backwards_and_resets_after_cooldown() {
-    let mut w = new_open_arena(203);
+    let mut w = new_open_arena();
     // Team 0 Infantry at (120, 128); Team 1 Infantry east at (130, 128)
     let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 128.0, 0.0);
     let enemy = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 130.0, 128.0, std::f32::consts::PI);
@@ -225,7 +225,7 @@ fn infantry_faces_combat_target_while_walking_backwards_and_resets_after_cooldow
 fn infantry_fortify_and_unfortify_progress_ramps_smoothly_0_to_255_and_back() {
     use crate::abi::{HDR_UNIT_COUNT, UNIT_ENTITY_ID, UNIT_META_PACKED, UNIT_STRIDE_WORDS};
 
-    let mut w = new_open_arena(207);
+    let mut w = new_open_arena();
     let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 128.0, 128.0, 0.0);
     w.refresh_spatial_and_fow();
 
@@ -313,7 +313,7 @@ fn infantry_cover_fortify_floor_hold_fire_ambush_and_unchanged_forest_speed() {
     assert!((TerrainCell::Forest.speed_multiplier(UnitKind::Engineer) - 0.85).abs() < 1e-6);
 
     // 2. Fortify (0.34) + Forest Cover (0.60) floors at 0.28 instead of 0.204
-    let mut w = new_open_arena(507);
+    let mut w = new_open_arena();
     let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 120.0, 0.0);
     let ii = w.units.index_of(inf).unwrap();
     w.units.flags[ii] |= UNIT_FLAG_FORTIFIED | UNIT_FLAG_STEALTH;
@@ -326,7 +326,7 @@ fn infantry_cover_fortify_floor_hold_fire_ambush_and_unchanged_forest_speed() {
 
     // 3. Hold-Fire / Ambush toggle: suppresses auto-engage in forest while staying stealthed,
     //    until toggled off OR given explicit AttackEntity!
-    let mut wa = new_open_arena(508);
+    let mut wa = new_open_arena();
     for z in 115..=125 {
         for x in 115..=125 {
             wa.terrain.set_cell(x, z, TerrainCell::Forest, 1.0);
@@ -371,7 +371,7 @@ fn infantry_cover_fortify_floor_hold_fire_ambush_and_unchanged_forest_speed() {
 
 #[test]
 fn infantry_slow_passive_healing_ground_and_garrisoned() {
-    let mut w = new_open_arena(608);
+    let mut w = new_open_arena();
     let gnd_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
     let high_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 104.0, 128.0, 0.0);
     let gar_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 114.0, 128.0, 0.0);
@@ -476,7 +476,7 @@ fn infantry_slow_passive_healing_ground_and_garrisoned() {
 fn infantry_cannot_shoot_while_fortifying_or_unfortifying() {
     use crate::types::UNIT_FLAG_FORTIFYING;
 
-    let mut w = new_open_arena(610);
+    let mut w = new_open_arena();
     let inf_rifle = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
     let enemy_inf =
         w.spawn_match_unit(UnitKind::Infantry, 1, 1, 110.0, 128.0, std::f32::consts::PI);
@@ -559,7 +559,7 @@ fn fortified_only_bazooka_unfortified_ground_infantry_never_fire_bazookas() {
     // Unfortified ground Infantry must NEVER fire Bazookas at Tanks, Buildings, or Helicopters,
     // and must NEVER fire Rifles at Helicopters — while still firing Rifles at enemy Infantry!
     for target_kind in ["tank", "building", "helicopter"] {
-        let mut w = new_open_arena(625);
+        let mut w = new_open_arena();
         let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 128.0, 0.0);
         let target_id = match target_kind {
             "tank" => {
@@ -620,7 +620,7 @@ fn fortified_only_bazooka_unfortified_ground_infantry_never_fire_bazookas() {
     }
 
     // Unfortified Infantry STILL fire Rifles at enemy Infantry (even while moving)
-    let mut w_rif = new_open_arena(626);
+    let mut w_rif = new_open_arena();
     let inf = w_rif.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
     let enemy_inf =
         w_rif.spawn_match_unit(UnitKind::Infantry, 1, 1, 108.0, 132.0, std::f32::consts::PI);
@@ -654,7 +654,7 @@ fn fortified_and_garrisoned_infantry_fire_bazookas_immediately_without_sight_del
     // 1. Fortified ground Infantry fire Bazookas on tick 1 (zero 0.70s sighting delay!)
     //    at Tanks, Helicopters, AND Buildings.
     for target_kind in ["tank", "helicopter", "building"] {
-        let mut w = new_open_arena(627);
+        let mut w = new_open_arena();
         let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 128.0, 0.0);
         let ui = w.units.index_of(inf).unwrap();
         w.units.flags[ui] |= UNIT_FLAG_FORTIFIED;
@@ -708,7 +708,7 @@ fn fortified_and_garrisoned_infantry_fire_bazookas_immediately_without_sight_del
 
     // 2. Garrisoned Infantry inside a Civilian Building also immediately fire Bazookas on tick 1!
     for target_kind in ["tank", "helicopter", "building"] {
-        let mut w = new_open_arena(628);
+        let mut w = new_open_arena();
         let civ_id = w.spawn_match_building(
             BuildingKind::CivilianSmall,
             NEUTRAL_ID,
@@ -771,7 +771,7 @@ fn unfortified_infantry_attack_entity_walks_into_bazooka_range_of_building_tank_
     // Building, Tank, and Helicopter (~36 tiles away): EVERY Infantry must walk all the way
     // inside Bazooka engagement range (<= 13.0 tiles), never stalling 20-30 tiles away!
     for target_kind in ["building", "tank", "helicopter"] {
-        let mut w = new_open_arena(629);
+        let mut w = new_open_arena();
         let mut squad = Vec::new();
         for k in 0..8 {
             let row = (k / 4) as f32;
@@ -856,7 +856,7 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
 
     // 1. Unfortified ground Infantry at 25 tiles: 0 Bazookas during < 3.0s (first 58 ticks),
     //    then automatically fires Bazookas at >= 3.0s and hits the Tank at 25 tiles!
-    let mut w = new_open_arena(701);
+    let mut w = new_open_arena();
     let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
     let tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 125.0, 128.0, std::f32::consts::PI);
     let ti = w.units.index_of(tank).unwrap();
@@ -922,7 +922,7 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
 
     // 2. Fortified Infantry at 27.5 tiles (with friendly forward spotter) fires on tick 1
     //    and projectile max lifetime comfortably covers >= 34.0 tiles!
-    let mut w2 = new_open_arena(702);
+    let mut w2 = new_open_arena();
     let fort_inf = w2.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
     let fui = w2.units.index_of(fort_inf).unwrap();
     w2.units.flags[fui] |= UNIT_FLAG_FORTIFIED;
@@ -955,7 +955,7 @@ fn suppression_buildup_cover_decay_penalties_and_abi_flag() {
     use crate::combat::{apply_suppression_pulse, execute_fire_actions, FireAction};
 
     // 1. Nearby enemy bullet miss suppresses open, fortified (50% less), and garrisoned (50% less) Infantry
-    let mut w = new_open_arena(7101);
+    let mut w = new_open_arena();
     let open_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 110.0, 128.0, 0.0);
     let fort_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 110.0, 130.0, 0.0);
     let gar_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 128.0, 0.0);
@@ -1022,7 +1022,7 @@ fn suppression_buildup_cover_decay_penalties_and_abi_flag() {
     assert!(s_gar > 0.01, "Garrisoned Infantry must also receive reduced suppression from nearby enemy shots (gar={s_gar:.3})");
 
     // Exact 50% cover check at identical distance
-    let mut wc = new_open_arena(7102);
+    let mut wc = new_open_arena();
     let u_open = wc.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
     let u_fort = wc.spawn_match_unit(UnitKind::Infantry, 0, 0, 105.0, 128.0, 0.0);
     let u_gar = wc.spawn_match_unit(UnitKind::Infantry, 0, 0, 110.0, 128.0, 0.0);
@@ -1112,7 +1112,7 @@ fn suppression_buildup_cover_decay_penalties_and_abi_flag() {
     );
 
     // 3. Movement speed penalty: suppressed Infantry & Engineers move ~20% slower; Tanks & Helicopters unaffected
-    let mut wm = new_open_arena(7103);
+    let mut wm = new_open_arena();
     let inf_norm = wm.spawn_match_unit(UnitKind::Infantry, 0, 0, 80.0, 100.0, 0.0);
     let inf_supp = wm.spawn_match_unit(UnitKind::Infantry, 0, 0, 80.0, 116.0, 0.0);
     let eng_norm = wm.spawn_match_unit(UnitKind::Engineer, 0, 0, 80.0, 132.0, 0.0);
@@ -1171,7 +1171,7 @@ fn suppression_buildup_cover_decay_penalties_and_abi_flag() {
 
 #[test]
 fn move_order_cancels_an_unfinished_dig_in() {
-    let mut w = new_open_arena(902);
+    let mut w = new_open_arena();
     let uid = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 120.0, 0.0);
     dig_in(&mut w, uid, 20);
     move_unit(&mut w, uid, 135.0, 120.0, false);
@@ -1189,7 +1189,7 @@ fn move_order_cancels_an_unfinished_dig_in() {
 
 #[test]
 fn move_queued_behind_fortify_is_carried_out() {
-    let mut w = new_open_arena(903);
+    let mut w = new_open_arena();
     let uid = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 120.0, 0.0);
     dig_in(&mut w, uid, 0);
     move_unit(&mut w, uid, 135.0, 120.0, true);
@@ -1206,7 +1206,7 @@ fn move_queued_behind_fortify_is_carried_out() {
 
 #[test]
 fn repeated_move_orders_do_not_restart_pack_up() {
-    let mut w = new_open_arena(904);
+    let mut w = new_open_arena();
     let uid = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 120.0, 0.0);
     dig_in(&mut w, uid, 80);
     // Pack-up takes 2 s (40 ticks); re-issue the order every 5 ticks throughout.
@@ -1223,7 +1223,7 @@ fn repeated_move_orders_do_not_restart_pack_up() {
 
 #[test]
 fn fortified_infantry_pack_up_to_garrison() {
-    let mut w = new_open_arena(905);
+    let mut w = new_open_arena();
     let civ = w.spawn_match_building(
         BuildingKind::CivilianSmall,
         NEUTRAL_ID,
@@ -1252,8 +1252,8 @@ fn fortified_infantry_pack_up_to_garrison() {
     );
 }
 
-fn crop_arena(seed: u64) -> World {
-    let mut w = new_open_arena(seed);
+fn crop_arena() -> World {
+    let mut w = new_open_arena();
     for z in 100..=140 {
         for x in 100..=140 {
             w.terrain.set_cell(x, z, TerrainCell::Crops, 1.0);
@@ -1272,7 +1272,7 @@ fn crops_leave_vehicles_alone_and_give_infantry_light_cover() {
         );
     }
 
-    let mut w = crop_arena(601);
+    let mut w = crop_arena();
     assert!(w
         .terrain
         .can_place_building(BuildingKind::Factory, 120.0, 120.0));
@@ -1316,7 +1316,7 @@ fn crops_leave_vehicles_alone_and_give_infantry_light_cover() {
 fn crops_hide_infantry_until_an_enemy_is_near_or_they_fire() {
     // Enemy Engineer: sees the field but never shoots back
     for (gap, visible) in [(13.0, false), (11.0, true)] {
-        let mut w = crop_arena(602);
+        let mut w = crop_arena();
         let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 120.0, 0.0);
         w.set_hold_fire(0, &[inf], Some(true));
         w.spawn_match_unit(UnitKind::Engineer, 1, 1, 120.0 + gap, 120.0, 0.0);
@@ -1331,7 +1331,7 @@ fn crops_hide_infantry_until_an_enemy_is_near_or_they_fire() {
         );
     }
 
-    let mut w = crop_arena(603);
+    let mut w = crop_arena();
     let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 135.0, 120.0, 0.0);
     w.spawn_match_unit(UnitKind::Engineer, 1, 1, 135.0 + 16.0, 120.0, 0.0);
     let mut seen = false;

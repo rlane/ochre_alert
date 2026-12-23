@@ -3,7 +3,7 @@
 use rayon::prelude::*;
 use rts_ai::{ApmLimiter, BotDifficulty, BotObservation, CompetitorBot};
 use rts_sim::types::{
-    oil_derrick_income_per_player, BuildingKind, MapBiome, MatchConfig, UnitKind, BLDG_FLAG_ALIVE,
+    oil_derrick_income_per_player, BuildingKind, MapId, MatchConfig, UnitKind, BLDG_FLAG_ALIVE,
     BLDG_FLAG_UNDER_CONSTRUCTION, NEUTRAL_ID, OIL_DERRICK_CAPTURE_BOUNTY, PASSIVE_INCOME_PER_SEC,
     SIM_TICK_DT, SIM_TICK_HZ, UNIT_FLAG_ALIVE,
 };
@@ -51,31 +51,27 @@ impl MatchMode {
 pub const SEARCH_SEEDS: u64 = 1_000_000;
 pub const GATE_SEEDS: u64 = 2_000_000;
 
-/// Biome and size of an evolution seed's map: the same four pairings as `mini` and `round:<N>`.
-pub fn evolution_map(seed: u64) -> (MapBiome, u32) {
-    [
-        (MapBiome::TemperateTown, 256),
-        (MapBiome::DesertIndustrial, 192),
-        (MapBiome::SnowyAlpine, 256),
-        (MapBiome::UrbanRiver, 320),
-    ][(seed % 4) as usize]
+/// Map and size of an evolution seed. Twelve seeds in a row cover every pairing.
+pub fn evolution_map(seed: u64) -> (MapId, u32) {
+    let size = [256, 192, 256, 320][(seed % 4) as usize];
+    (MapId::ALL[(seed % 3) as usize], size)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalSuite {
     /// 4 games: 2 diverse seeds x 2 mirrored sides (ultra-fast regression smoke gate)
     Check,
-    /// 8 games: 4 dev seeds (1 per biome) x 2 mirrored sides (fast iteration screening)
+    /// 8 games: 4 dev seeds x 2 mirrored sides (fast iteration screening)
     Mini,
-    /// 16 games: 8 dev seeds (2 per biome) x 2 mirrored sides (thorough dev screening)
+    /// 16 games: 8 dev seeds x 2 mirrored sides (thorough dev screening)
     Fast,
-    /// 32 games: 16 dev seeds (4 per biome) x 2 mirrored sides (full promotion gate)
+    /// 32 games: 16 dev seeds x 2 mirrored sides (full promotion gate)
     Full,
-    /// 24 games: 12 strictly held-out unseen seeds (3 per biome) x 2 mirrored sides (overfit check!)
+    /// 24 games: 12 strictly held-out unseen seeds (4 per map) x 2 mirrored sides (overfit check!)
     Val,
-    /// 8 games: 4 round-specific rotating unseen seeds (1 per biome) x 2 mirrored sides
+    /// 8 games: 4 round-specific rotating unseen seeds x 2 mirrored sides
     Round(u32),
-    /// 16 games: 8 round-specific rotating unseen seeds (2 per biome) x 2 mirrored sides
+    /// 16 games: 8 round-specific rotating unseen seeds x 2 mirrored sides
     RoundFast(u32),
 }
 
@@ -117,15 +113,9 @@ impl EvalSuite {
         }
     }
 
-    /// Returns `(seed, biome, map_size, swapped)` schedule for mirrored side-swapped evaluation.
-    pub fn matchups(self) -> Vec<(u64, MapBiome, u32, bool)> {
-        let biomes = [
-            MapBiome::TemperateTown,
-            MapBiome::DesertIndustrial,
-            MapBiome::SnowyAlpine,
-            MapBiome::UrbanRiver,
-        ];
-        // Diverse seeds (covering distinct `seed % 17` river variations) & map scales (192, 256, 320)
+    /// Returns `(seed, map, map_size, swapped)` schedule for mirrored side-swapped evaluation.
+    pub fn matchups(self) -> Vec<(u64, MapId, u32, bool)> {
+        // Seeds and map scales (192, 256, 320); the maps take turns
         let cases: Vec<(u64, u32)> = match self {
             Self::Check => vec![(101, 256), (105, 192)],
             Self::Mini => vec![(101, 256), (105, 192), (109, 256), (114, 320)],
@@ -196,27 +186,29 @@ impl EvalSuite {
                 ]
             }
         };
+        // Four or eight games do not divide evenly among three maps, so rounds start on different ones.
+        let first_map = match self {
+            Self::Round(n) | Self::RoundFast(n) => n as usize,
+            _ => 0,
+        };
         let mut out = Vec::with_capacity(cases.len() * 2);
         for (idx, &(seed, map_size)) in cases.iter().enumerate() {
-            let biome = biomes[idx % biomes.len()];
-            out.push((seed, biome, map_size, false));
-            out.push((seed, biome, map_size, true));
+            let map = MapId::ALL[(idx + first_map) % MapId::ALL.len()];
+            out.push((seed, map, map_size, false));
+            out.push((seed, map, map_size, true));
         }
         out
     }
 
-    /// Resolves `(biome, map_size)` for a known suite seed so `rts-arena trace --seed <S>`
+    /// Resolves `(map, map_size)` for a known suite seed so `rts-arena trace --seed <S>`
     /// reproduces the exact map layout used by `eval` / `tournament` without silently
     /// falling back to `256x256 TemperateTown`.
-    pub fn lookup_seed_defaults(
-        seed: u64,
-        preferred_suite: Option<Self>,
-    ) -> Option<(MapBiome, u32)> {
+    pub fn lookup_seed_defaults(seed: u64, preferred_suite: Option<Self>) -> Option<(MapId, u32)> {
         if let Some(suite) = preferred_suite {
-            if let Some(&(_, biome, size, _)) =
+            if let Some(&(_, map, size, _)) =
                 suite.matchups().iter().find(|&&(s, _, _, _)| s == seed)
             {
-                return Some((biome, size));
+                return Some((map, size));
             }
         }
         if seed >= SEARCH_SEEDS {
@@ -225,18 +217,18 @@ impl EvalSuite {
         if seed >= 10_000 {
             let round = ((seed - 10_000) / 100) as u32;
             for suite in [Self::Round(round), Self::RoundFast(round)] {
-                if let Some(&(_, biome, size, _)) =
+                if let Some(&(_, map, size, _)) =
                     suite.matchups().iter().find(|&&(s, _, _, _)| s == seed)
                 {
-                    return Some((biome, size));
+                    return Some((map, size));
                 }
             }
         }
         for suite in [Self::Mini, Self::Fast, Self::Full, Self::Val] {
-            if let Some(&(_, biome, size, _)) =
+            if let Some(&(_, map, size, _)) =
                 suite.matchups().iter().find(|&&(s, _, _, _)| s == seed)
             {
-                return Some((biome, size));
+                return Some((map, size));
             }
         }
         None
@@ -264,25 +256,11 @@ impl Default for RunOptions {
     }
 }
 
-pub fn parse_biome(s: &str) -> Result<MapBiome, String> {
-    match s.to_lowercase().as_str() {
-        "temperate" | "temperatetown" | "temperate_town" => Ok(MapBiome::TemperateTown),
-        "desert" | "desertindustrial" | "desert_industrial" => Ok(MapBiome::DesertIndustrial),
-        "snow" | "snowy" | "snowyalpine" | "snowy_alpine" => Ok(MapBiome::SnowyAlpine),
-        "urban" | "river" | "urbanriver" | "urban_river" => Ok(MapBiome::UrbanRiver),
-        _ => Err(format!(
-            "Unknown biome '{s}'. Expected: TemperateTown, DesertIndustrial, SnowyAlpine, UrbanRiver"
-        )),
-    }
-}
-
-fn biome_name(b: MapBiome) -> &'static str {
-    match b {
-        MapBiome::TemperateTown => "TemperateTown",
-        MapBiome::DesertIndustrial => "DesertIndustrial",
-        MapBiome::SnowyAlpine => "SnowyAlpine",
-        MapBiome::UrbanRiver => "UrbanRiver",
-    }
+pub fn parse_map(s: &str) -> Result<MapId, String> {
+    MapId::from_id(s).ok_or_else(|| {
+        let ids = MapId::ALL.map(MapId::id).join(", ");
+        format!("Unknown map '{s}'. Expected: {ids}")
+    })
 }
 
 /// Runs a single self-play match between `spec_a` and `spec_b` with independent 80 APM enforcement.
@@ -290,14 +268,14 @@ pub fn run_single_match(
     spec_a: &BotSpec,
     spec_b: &BotSpec,
     seed: u64,
-    biome: MapBiome,
+    map: MapId,
     map_size: u32,
     swapped: bool,
     opts: &RunOptions,
 ) -> MatchReport {
     let mut cfg =
         MatchConfig::symmetric_sized(seed, opts.mode.player_count(), 2, map_size, map_size);
-    cfg.biome = biome;
+    cfg.map = map;
     cfg.passive_income_per_sec = opts.passive_income;
 
     let team_a_id: u8 = if swapped { 1 } else { 0 };
@@ -609,7 +587,7 @@ pub fn run_single_match(
 
     MatchReport {
         seed,
-        biome: biome_name(biome).to_string(),
+        map: map.id().to_string(),
         map_size,
         mode: opts.mode.label().to_string(),
         swapped,
@@ -674,8 +652,8 @@ pub fn evaluate_head_to_head(spec_a: &BotSpec, spec_b: &BotSpec, opts: &RunOptio
     let matchups = opts.suite.matchups();
     let reports: Vec<MatchReport> = matchups
         .par_iter()
-        .map(|&(seed, biome, map_size, swapped)| {
-            run_single_match(spec_a, spec_b, seed, biome, map_size, swapped, opts)
+        .map(|&(seed, map, map_size, swapped)| {
+            run_single_match(spec_a, spec_b, seed, map, map_size, swapped, opts)
         })
         .collect();
 
@@ -694,7 +672,7 @@ pub fn run_trace_match(
     spec_a: &BotSpec,
     spec_b: &BotSpec,
     seed: u64,
-    biome: MapBiome,
+    map: MapId,
     map_size: u32,
     swapped: bool,
     interval_sec: u32,
@@ -702,7 +680,7 @@ pub fn run_trace_match(
 ) {
     let mut cfg =
         MatchConfig::symmetric_sized(seed, opts.mode.player_count(), 2, map_size, map_size);
-    cfg.biome = biome;
+    cfg.map = map;
     cfg.passive_income_per_sec = opts.passive_income;
 
     let team_a_id: u8 = if swapped { 1 } else { 0 };
@@ -751,13 +729,13 @@ pub fn run_trace_match(
 
     println!("================================================================================");
     println!(
-        "MATCH TRACE: {} (A, team {}) vs {} (B, team {}) | seed={} biome={} {}x{} mode={}",
+        "MATCH TRACE: {} (A, team {}) vs {} (B, team {}) | seed={} map={} {}x{} mode={}",
         label_a,
         team_a_id,
         label_b,
         team_b_id,
         seed,
-        biome_name(biome),
+        map.id(),
         map_size,
         map_size,
         opts.mode.label()

@@ -19,7 +19,7 @@ use crate::map_layout::{
     standard_layout, BridgeEntry, CliffEntry, CropRuns, FieldEntry, MapLayout, RoadEntry,
     SquareEntry, VillageEntry,
 };
-use crate::types::MapId;
+use crate::types::{MapId, MAP_SIZES, MAP_TEAM_COUNTS};
 use kit::{Dice, Draft, Frame, Point, Rng, HILL_HEIGHT, HILL_RADIUS};
 
 /// Part of every share code. The same seed may give a different map under another version.
@@ -70,7 +70,7 @@ fn derricks_per_team(map: MapId, teams: u8, size: u32) -> usize {
 /// Generates the layout that `seed` stands for, or returns `None` if `map` has no layout for these
 /// settings. The result has passed every check, or is the standard layout.
 pub fn generate(map: MapId, seed: u64, teams: u8, size: u32) -> Option<MapLayout> {
-    if map.is_classic() || map.resolve(teams, size, size) != map {
+    if !MAP_TEAM_COUNTS.contains(&teams) || !MAP_SIZES.contains(&size) {
         return None;
     }
     for attempt in 1..=ATTEMPT_COUNT {
@@ -113,7 +113,6 @@ fn draft_attempt(
         cautious,
     };
     let recipe = match map {
-        MapId::Classic => return Err("Classic has no layouts".into()),
         MapId::AlpineVillage => alpine::recipe(&dice, teams, size)?,
         MapId::UrbanDesert => city::recipe(&dice, teams, size)?,
         MapId::Farmland => farm::recipe(&dice, teams, size)?,
@@ -160,7 +159,7 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
     let [grain, corn] = crops.try_into().unwrap_or_default();
     MapLayout {
         generator_version: 0,
-        map: MapId::Classic,
+        map: MapId::default(),
         seed: 0,
         attempt: 0,
         teams: d.teams as u8,
@@ -351,13 +350,10 @@ mod tests {
     use super::*;
 
     fn combinations() -> Vec<(MapId, u8, u32)> {
-        let maps = MapId::ALL.into_iter().filter(|m| !m.is_classic());
-        maps.flat_map(|m| {
-            [2, 3, 4]
-                .into_iter()
-                .flat_map(move |t| [192, 256, 320, 384].map(|s| (m, t, s)))
-        })
-        .collect()
+        MapId::ALL
+            .into_iter()
+            .flat_map(|m| MAP_TEAM_COUNTS.flat_map(move |t| MAP_SIZES.map(|s| (m, t, s))))
+            .collect()
     }
 
     /// Generates `seeds` maps for every combination, on several threads.
@@ -439,7 +435,6 @@ mod tests {
 
     #[test]
     fn unsupported_settings_have_no_layout() {
-        assert_eq!(generate(MapId::Classic, 1, 2, 256), None);
         assert_eq!(generate(MapId::Farmland, 1, 5, 256), None);
         assert_eq!(generate(MapId::Farmland, 1, 2, 512), None);
     }

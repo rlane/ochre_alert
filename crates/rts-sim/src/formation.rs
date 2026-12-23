@@ -584,7 +584,7 @@ pub mod benchmark {
 
     /// Creates a clean 128x128 open arena World for controlled formation physics scenarios.
     fn make_open_arena() -> World {
-        let mut world = World::new_match(MatchConfig::skirmish_1v1(42));
+        let mut world = World::new_match(MatchConfig::on_proving_ground(2));
         // Clear all pre-spawned units, buildings, scrap
         world.units = crate::soa::UnitStore::with_capacity(64);
         world.buildings = crate::soa::BuildingStore::with_capacity(16);
@@ -609,10 +609,9 @@ pub mod benchmark {
         world
     }
 
-    /// Creates the real 256x256 procedural map (with continuous river_sdf, bridges, forests)
-    /// for obstacle-adjacent formation testing.
+    /// The proving ground with its river, bridges and forests, for obstacle-adjacent formation testing.
     fn make_river_forest_world() -> World {
-        let mut world = World::new_match(MatchConfig::skirmish_1v1(42));
+        let mut world = World::new_match(MatchConfig::on_proving_ground(2));
         world.units = crate::soa::UnitStore::with_capacity(64);
         // Keep team anchors far away so enemy fire never interferes with movement metrics
         world.players[0].unit_cap = 200;
@@ -1081,8 +1080,7 @@ pub mod benchmark {
         // 7. tank_10_near_river_forest: 10 Tanks ordered onto a line partially overlapping a river/forest edge
         {
             let mut w = make_river_forest_world();
-            // Find an open staging zone near the central river bank (river cuts roughly along x+z=256)
-            // On seed 42 1v1 Temperate River Town, SW bank around (92, 134) borders the river & forest!
+            // Staged on the south-west bank, by the wood at (82, 137)
             let mut ids = Vec::new();
             for i in 0..10 {
                 let col = (i % 5) as f32;
@@ -1098,14 +1096,14 @@ pub mod benchmark {
                 );
                 ids.push(w.spawn_match_unit(UnitKind::Tank, 0, 0, px, pz, -0.78));
             }
-            // Order a 38-tile line right along/partially overlapping the river & forest edge near (106, 134)
+            // Order a 38-tile line right along the river bank, which it partly overlaps
             let spacing = 38.0 / 9.0;
             reports.push(run_case(
                 "tank_10_near_river_forest",
                 w,
                 ids,
-                106.0,
-                134.0,
+                114.0,
+                126.0,
                 -0.78,
                 spacing,
                 500,

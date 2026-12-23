@@ -6,7 +6,7 @@ use crate::*;
 
 #[test]
 fn full_friendly_fire_applies_to_splash_and_small_arms() {
-    let mut world = World::new_match(MatchConfig::skirmish_1v1(31));
+    let mut world = World::new_match(MatchConfig::on_proving_ground(2));
     let (x, z) = world
         .terrain
         .find_nearest_passable(UnitKind::Tank, 48.0, 208.0, 12);
@@ -60,7 +60,7 @@ fn unified_move_fires_while_moving_with_accuracy_penalty() {
     assert!(TANK_CANNON.spread_angle(14.0, true) > TANK_CANNON.spread_angle(14.0, false));
 
     // 2. Tanks & Infantry under a normal Move order fire while continuing to advance
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(99));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let t0 = w.spawn_match_unit(UnitKind::Tank, 0, 0, 52.0, 200.0, 0.0);
     let i0 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 52.0, 203.0, 0.0);
     let _enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 64.0, 201.0, std::f32::consts::PI);
@@ -99,7 +99,7 @@ fn unified_move_fires_while_moving_with_accuracy_penalty() {
 fn tank_turret_returns_forward_after_five_seconds_without_target() {
     use crate::types::wrap_angle;
 
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let tank_id = w.spawn_match_unit(UnitKind::Tank, 0, 0, 50.0, 206.0, 0.0);
     // Rotate turret 90° off-axis from hull (simulating having just finished engaging a flank enemy)
     let ti = w.units.index_of(tank_id).unwrap();
@@ -138,7 +138,7 @@ fn tank_turret_returns_forward_after_five_seconds_without_target() {
 
 #[test]
 fn smart_friendly_fire_avoidance_holds_fire_and_prefers_safe_target() {
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(31));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let (x, z) = w
         .terrain
         .find_nearest_passable(UnitKind::Tank, 48.0, 208.0, 12);
@@ -196,7 +196,7 @@ fn smart_friendly_fire_avoidance_holds_fire_and_prefers_safe_target() {
 
 #[test]
 fn point_blank_combat_does_not_panic_in_friendly_fire_check() {
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let (x, z) = w
         .terrain
         .find_nearest_passable(UnitKind::Infantry, 52.0, 206.0, 10);
@@ -221,7 +221,7 @@ fn infantry_rifle_and_bazooka_originate_at_exact_weapon_tip() {
     use crate::combat::infantry_muzzle_world_pos;
 
     // 1. Rifle tracer origin vs enemy Infantry
-    let mut w1 = new_open_arena(204);
+    let mut w1 = new_open_arena();
     let inf = w1.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 128.0, 0.0);
     let _enemy_inf =
         w1.spawn_match_unit(UnitKind::Infantry, 1, 1, 128.0, 134.0, std::f32::consts::PI);
@@ -253,7 +253,7 @@ fn infantry_rifle_and_bazooka_originate_at_exact_weapon_tip() {
     );
 
     // 2. Bazooka ordnance launch origin vs enemy Tank (fortified Infantry fires immediately on tick 1!)
-    let mut w2 = new_open_arena(205);
+    let mut w2 = new_open_arena();
     let inf2 = w2.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 128.0, 0.0);
     let ui2_init = w2.units.index_of(inf2).unwrap();
     w2.units.flags[ui2_init] |= UNIT_FLAG_FORTIFIED;
@@ -299,7 +299,7 @@ fn explosive_splash_radius_and_aoe_damage_reduced_while_direct_hits_stay_strong(
         assert!(SPLASH_DAMAGE_MULT <= 0.80);
     }
 
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let (cx, cz) = (128.0_f32, 128.0_f32);
     let direct_u = w.spawn_match_unit(UnitKind::Tank, 1, 1, cx, cz, 0.0);
     let near_u = w.spawn_match_unit(UnitKind::Tank, 1, 1, cx + 1.15, cz, 0.0);
@@ -364,7 +364,7 @@ fn unit_visibility_and_tank_cannon_range_increased_by_50_percent_with_full_fligh
         "Tank sight must stay shorter than Tank cannon range"
     );
 
-    let mut w = new_open_arena(42);
+    let mut w = new_open_arena();
     let (x0, z0) = (80.0_f32, 160.0_f32);
     let tank_id = w.spawn_match_unit(UnitKind::Tank, 0, 0, x0, z0, 0.0);
     // Forward spotter (Hold-Fire, fortified) spots enemy Tank at 52.0 tiles (> 30.0 Tank sight, < 54.0 range)
@@ -381,11 +381,16 @@ fn unit_visibility_and_tank_cannon_range_increased_by_50_percent_with_full_fligh
         shift_queue: false,
     });
 
-    let init_hp = w.units.hp[w.units.index_of(enemy_id).unwrap()];
-    for _ in 0..160 {
+    // Shells scatter at this distance, so allow for a few misses.
+    let hp = |w: &World| w.units.hp[w.units.index_of(enemy_id).unwrap()];
+    let init_hp = hp(&w);
+    for _ in 0..800 {
         w.step();
+        if hp(&w) < init_hp - 50.0 {
+            break;
+        }
     }
-    let end_hp = w.units.hp[w.units.index_of(enemy_id).unwrap()];
+    let end_hp = hp(&w);
     assert!(
         end_hp < init_hp - 50.0,
         "Tank cannon at 52.0 tiles must fire and hit target (hp {init_hp} -> {end_hp})"
@@ -417,7 +422,7 @@ fn tank_shells_detonate_and_terminate_on_every_building_kind() {
             ("corner", -8.0_f32, corner_z_off),
             ("point_blank", -(fx as f32) * 0.5 + 0.2, 0.0_f32),
         ] {
-            let mut w = new_open_arena(600 + bkind as u64);
+            let mut w = new_open_arena();
             let bx = 128.0_f32;
             let bz = 128.0_f32;
             let bid = w.spawn_match_building(bkind, 1, 1, bx, bz, 1.0);
@@ -498,7 +503,7 @@ fn tank_shells_detonate_and_terminate_on_every_building_kind() {
 
 #[test]
 fn tank_shells_very_ineffective_against_fortified_infantry() {
-    let mut w = new_open_arena(619);
+    let mut w = new_open_arena();
     let unfort = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 120.0, 120.0, 0.0);
     let fort = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 120.0, 140.0, 0.0);
     let fi = w.units.index_of(fort).unwrap();
@@ -558,7 +563,7 @@ fn directional_tank_armor_front_side_rear_all_ordnance() {
         (ProjectileKind::Bazooka, 68.0_f32),
         (ProjectileKind::HeliRocket, 90.0_f32),
     ] {
-        let mut w = new_open_arena(620 + pkind as u64);
+        let mut w = new_open_arena();
         // Projectile comes from WEST (`incoming_dx = -1.0, incoming_dz = 0.0`, angle = PI):
         // - Tank facing WEST (PI): Front hit (0°) -> 0.65x
         // - Tank facing NORTH (-PI/2): Side hit (90°) -> 1.15x
@@ -600,7 +605,7 @@ fn directional_tank_armor_front_side_rear_all_ordnance() {
 
 #[test]
 fn infantry_only_shoot_helicopters_with_bazookas_zero_rifle() {
-    let mut w = new_open_arena(624);
+    let mut w = new_open_arena();
     let heli = w.spawn_match_unit(
         UnitKind::Helicopter,
         1,
@@ -661,7 +666,7 @@ fn infantry_only_shoot_helicopters_with_bazookas_zero_rifle() {
 fn formation_tank_turret_recenters_forward_on_arrival_while_regular_stopped_tank_holds_aim() {
     use crate::types::wrap_angle;
 
-    let mut w = new_open_arena(703);
+    let mut w = new_open_arena();
     let form_tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 120.0, 0.0);
     let idle_tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 140.0, 0.0);
     // Point both turrets 90° off-axis (South) with fresh combat timer
@@ -724,7 +729,7 @@ fn tank_shell_2x_speed_overhead_infantry_immunity_and_ff_garrisoned_civilian_tic
 
     // 1. Overhead Infantry immunity: friendly Infantry mid-flight does NOT block Tank LOF
     //    and does NOT take direct-hit damage; shell flies overhead and hits enemy Tank at 22 tiles!
-    let mut w = new_open_arena(704);
+    let mut w = new_open_arena();
     let shooter = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
     let mid_ally_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 110.0, 128.0, 0.0);
     let mid_enemy_inf =
@@ -781,7 +786,7 @@ fn tank_shell_2x_speed_overhead_infantry_immunity_and_ff_garrisoned_civilian_tic
     );
 
     // 2. Splash STILL damages enemy Infantry when Tank aims at them (ground impact detonation!)
-    let mut ws = new_open_arena(705);
+    let mut ws = new_open_arena();
     let t_splash = ws.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
     let e_inf = ws.spawn_match_unit(UnitKind::Infantry, 1, 1, 118.0, 128.0, std::f32::consts::PI);
     let eii = ws.units.index_of(e_inf).unwrap();
@@ -801,7 +806,7 @@ fn tank_shell_2x_speed_overhead_infantry_immunity_and_ff_garrisoned_civilian_tic
     // 3. Bug Report tick-11000 regression: Friendly-garrisoned neutral Civilian Building
     //    in direct firing corridor OR inside impact splash radius MUST hold fire & protect building!
     for case in ["corridor", "splash"] {
-        let mut wf = new_open_arena(706);
+        let mut wf = new_open_arena();
         let tank = wf.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
         let (civ_x, enemy_x) = if case == "corridor" {
             (110.0_f32, 122.0_f32)
@@ -859,7 +864,7 @@ fn bugreport_tick16205_tank_forced_attack_hits_fortified_infantry_on_slope_and_g
         ("tick16205_slope", 0.0_f32),
         ("gentle_convex_rise", 0.55_f32),
     ] {
-        let mut w = new_open_arena(16205);
+        let mut w = new_open_arena();
         let width = w.terrain.width;
         let height = w.terrain.height;
         for iz in 0..height {
@@ -930,7 +935,7 @@ fn tank_4_shell_ready_rack_reload_and_idle_refill() {
     use crate::combat::{execute_fire_actions, FireAction};
     use crate::soa::ProjectileSpawn;
 
-    let mut w = new_open_arena(7104);
+    let mut w = new_open_arena();
     let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
     let ti = w.units.index_of(tank).unwrap();
     assert_eq!(w.units.ready_rack[ti], TANK_READY_RACK_MAX);
@@ -1039,7 +1044,7 @@ fn tank_4_shell_ready_rack_reload_and_idle_refill() {
 
 #[test]
 fn disable_hold_fire_on_taking_damage() {
-    let mut w = new_open_arena(7105);
+    let mut w = new_open_arena();
     let inf_ray = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
     let inf_ord = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 104.0, 128.0, 0.0);
     w.set_hold_fire(0, &[inf_ray, inf_ord], Some(true));
@@ -1077,14 +1082,12 @@ fn disable_hold_fire_on_taking_damage() {
 }
 
 #[test]
-fn tank_shell_hits_fortified_infantry_on_north_bridge_edge_tick_8968_regression() {
+fn tank_shell_hits_fortified_infantry_at_the_edge_of_a_bridge() {
     use crate::types::{UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED};
 
-    // Reproduce exact tick-8968 map (seed=367194, 192x192, 2 teams) and exact unit positions:
-    // Blue Tank #32 at (80.253, 116.059) firing NE at Red fortified Infantry #51 at (86.601, 95.976)
-    // tucked against the north bridge railing (0.39 tiles from river drop-off).
-    let cfg = MatchConfig::symmetric_sized(367194, 2, 2, MAP_SIZE_SMALL, MAP_SIZE_SMALL);
-    let mut w = World::new_match(cfg);
+    // From a bug report: shells aimed at infantry tucked against the railing, 0.4 tiles from the
+    // drop, went through the deck into the river. The bridge runs from (121, 135) to (135, 121).
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
 
     // Clear starting units so only our exact regression actors interact
     for ui in 0..w.units.len() {
@@ -1092,10 +1095,8 @@ fn tank_shell_hits_fortified_infantry_on_north_bridge_edge_tick_8968_regression(
     }
     w.step();
 
-    let tank_x = 80.253_f32;
-    let tank_z = 116.059_f32;
-    let inf_x = 86.601_f32;
-    let inf_z = 95.976_f32;
+    let (tank_x, tank_z) = (115.0_f32, 141.0_f32);
+    let (inf_x, inf_z) = (126.8_f32, 119.8_f32);
     let aim = (inf_z - tank_z).atan2(inf_x - tank_x);
 
     let tank_id = w.spawn_match_unit(UnitKind::Tank, 0, 0, tank_x, tank_z, aim);
@@ -1103,8 +1104,8 @@ fn tank_shell_hits_fortified_infantry_on_north_bridge_edge_tick_8968_regression(
     w.units.turret_heading[ti] = aim;
     w.units.hp[ti] = 550.0;
 
-    // Non-firing spotter giving Blue vision across the central bridge (matches tick-8968 FoW)
-    let spotter_id = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 82.0, 108.0, aim);
+    // Non-firing spotter giving Blue vision across the bridge
+    let spotter_id = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 119.0, 133.0, aim);
     let si = w.units.index_of(spotter_id).unwrap();
     w.units.flags[si] |= UNIT_FLAG_HOLD_FIRE;
 

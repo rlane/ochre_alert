@@ -10,7 +10,7 @@ use rts_proto::{
     LobbySummary, ServerLobbyMsg, SlotAssignTarget, SlotOccupant, DEFAULT_AI_DIFFICULTY,
     DEFAULT_MAP_TYPE, MAX_PLAYERS,
 };
-use rts_sim::types::MapId;
+use rts_sim::types::{clamp_team_count, nearest_map_size, MapId};
 
 use crate::config::MatchSettings;
 use crate::layouts::LobbyLayout;
@@ -58,31 +58,15 @@ impl MatchInfo {
         map_size_from_dims(self.settings.map_width, self.settings.map_height).to_string()
     }
 
-    /// Map layout this match actually plays on, after falling back for unsupported settings.
-    pub fn resolved_map(&self) -> MapId {
-        map_type_to_map_id(&self.map_type).resolve(
-            self.settings.team_count,
-            u32::from(self.settings.map_width),
-            u32::from(self.settings.map_height),
+    /// What the layout of this match depends on.
+    pub fn layout_key(&self) -> LayoutKey {
+        let settings = &self.settings;
+        (
+            map_type_to_map_id(&self.map_type),
+            settings.map_seed,
+            settings.team_count,
+            settings.map_width.into(),
         )
-    }
-
-    /// What the layout of this match depends on. `None` if its map has no layouts.
-    pub fn layout_key(&self) -> Option<LayoutKey> {
-        let map = self.resolved_map();
-        let MatchSettings {
-            map_seed,
-            team_count,
-            map_width,
-            ..
-        } = self.settings;
-        (map != MapId::Classic).then(|| (map, map_seed, team_count, u32::from(map_width)))
-    }
-
-    /// Corrects the team count to what the selected map supports.
-    fn enforce_map_limits(&mut self) {
-        let map = map_type_to_map_id(&self.map_type);
-        self.settings.team_count = map.clamp_teams(self.settings.team_count);
     }
 
     pub fn summary(&self) -> LobbySummary {
@@ -159,7 +143,7 @@ impl Lobby {
             default_map_size_for_players(max_players),
         );
         let (map_width, map_height) = map_size_dimensions(&map_size);
-        let mut info = MatchInfo {
+        let info = MatchInfo {
             match_id,
             match_name: sanitize_name(&new.match_name, "Ochre Skirmish", 48),
             map_type: normalize_map_type(new.map_type.as_deref()),
@@ -167,13 +151,12 @@ impl Lobby {
                 map_seed: new.map_seed,
                 map_width,
                 map_height,
-                team_count: clamp_team_count(new.team_count.unwrap_or(2), max_players),
+                team_count: clamp_team_count(new.team_count.unwrap_or(2)).min(max_players),
                 max_players,
                 unit_cap_per_player: new.unit_cap_per_player,
                 ai_difficulty: new.ai_difficulty.unwrap_or(DEFAULT_AI_DIFFICULTY).min(3),
             },
         };
-        info.enforce_map_limits();
         let mut lobby = Self::with_slots(
             info,
             Occupant::Bot {
@@ -197,7 +180,9 @@ impl Lobby {
         max_spectators: u8,
     ) -> Self {
         settings.max_players = settings.max_players.clamp(2, MAX_PLAYERS);
-        settings.team_count = clamp_team_count(settings.team_count, settings.max_players);
+        settings.team_count = clamp_team_count(settings.team_count).min(settings.max_players);
+        let map_size = nearest_map_size(settings.map_width.into(), settings.map_height.into());
+        (settings.map_width, settings.map_height) = (map_size as u16, map_size as u16);
         let last_team = settings.team_count - 1;
         let info = MatchInfo {
             match_id,
@@ -311,9 +296,8 @@ impl Lobby {
             info.settings.ai_difficulty = difficulty.min(3);
         }
         if let Some(teams) = update.team_count {
-            info.settings.team_count = clamp_team_count(teams, info.settings.max_players);
+            info.settings.team_count = clamp_team_count(teams).min(info.settings.max_players);
         }
-        info.enforce_map_limits();
         if rebalance || info.settings.team_count != old_teams {
             self.balance_teams();
         }
@@ -506,10 +490,6 @@ impl Lobby {
     }
 }
 
-fn clamp_team_count(teams: u8, max_players: u8) -> u8 {
-    teams.clamp(2, max_players.min(rts_sim::MAX_TEAMS as u8))
-}
-
 fn sanitize_name(raw: &str, fallback: &str, max_chars: usize) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -526,8 +506,8 @@ mod tests {
     fn settings(max_players: u8) -> MatchSettings {
         MatchSettings {
             map_seed: 1,
-            map_width: 224,
-            map_height: 224,
+            map_width: 192,
+            map_height: 192,
             team_count: 2,
             max_players,
             unit_cap_per_player: 60,

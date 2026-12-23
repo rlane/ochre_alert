@@ -13,7 +13,6 @@ import { addRoad } from './roadMesh';
 import { ASPHALT_LIFT, CURB_HEIGHT, DIRT_LIFT, PLAZA_CURB_LIFT, PLAZA_LIFT, ROUND_SQUARE_LIFT } from './roadProfile';
 import { addRoundSquare } from './roundSquareMesh';
 import { RoadSurface } from './roadSurface';
-import { addSeawalls } from './seawallMesh';
 
 const SIZE = 64;
 const RIVER_X = 44;
@@ -58,7 +57,6 @@ const features: MapFeatures = {
       width: 6.4,
       deck_height: 1.8,
       ramp_len: 2.5,
-      style: 'StoneArch',
       screen_angle_deg: 0,
     },
   ],
@@ -69,7 +67,6 @@ const features: MapFeatures = {
         x: RIVER_X,
         z,
         half_width: RIVER_HALF_WIDTH,
-        bank_style: 'UrbanSeawall' as const,
       })),
     },
   ],
@@ -95,7 +92,6 @@ function build(features: MapFeatures): { builders: RoadBuilders; surface: RoadSu
   for (const plaza of layout.plazas) addPlaza(layout, plaza, builders);
   for (const junction of layout.junctions) addJunction(layout, junction, builders);
   for (const road of layout.network.roads) addRoad(layout, road, builders);
-  for (const river of layout.rivers) addSeawalls(layout, river, builders);
   for (const square of layout.roundSquares) addRoundSquare(layout, square, builders);
   for (const bridge of layout.bridges) addBridge(bridge, builders, layout.isVillage);
   return { builders, surface };
@@ -179,10 +175,10 @@ describe('road meshes', () => {
     ).toMatchInlineSnapshot(`
       {
         "asphalt": "558 triangles, area 565.6, from 2.00 1.13 4.00 to 62.00 1.88 60.00",
-        "curbs": "2177 triangles, area 315.3, from 2.00 0.69 0.00 to 62.00 2.34 63.00",
+        "curbs": "2065 triangles, area 172.6, from 2.00 0.69 4.00 to 62.00 2.34 60.00",
         "dirt": "230 triangles, area 92.3, from 25.65 1.02 33.85 to 30.35 1.14 60.00",
         "markings": "608 triangles, area 25.4, from 2.00 1.16 4.00 to 62.00 1.90 60.00",
-        "masonry": "140 triangles, area 393.2, from 37.35 -0.85 0.00 to 50.65 2.34 63.00",
+        "masonry": "68 triangles, area 148.4, from 37.35 -0.85 27.92 to 50.65 2.34 36.08",
         "plazas": "200 triangles, area 144.0, from 18.00 1.08 16.00 to 30.00 1.08 28.00",
         "rails": "124 triangles, area 10.7, from 37.94 2.20 28.51 to 50.06 2.60 35.49",
       }

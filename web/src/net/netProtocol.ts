@@ -79,31 +79,16 @@ export interface MapSpec {
   id: string;
   /** Lobby `map_type` label; mirrors `SUPPORTED_MAP_TYPES` in `rts-proto`. */
   label: string;
-  /** Team counts the layout supports, or `null` for any. */
-  teams: readonly number[] | null;
 }
 
-export const CLASSIC_MAP_ID = 'classic';
-
 export const SUPPORTED_MAPS: readonly MapSpec[] = [
-  { id: CLASSIC_MAP_ID, label: 'Temperate River Town', teams: null },
-  { id: CLASSIC_MAP_ID, label: 'Moated Town Island', teams: null },
-  { id: 'alpine_village', label: 'Alpine Village', teams: [2, 3, 4] },
-  { id: 'urban_desert', label: 'Urban Desert', teams: [2, 3, 4] },
-  { id: 'farmland', label: 'Farmland', teams: [2, 3, 4] },
+  { id: 'alpine_village', label: 'Alpine Village' },
+  { id: 'urban_desert', label: 'Urban Desert' },
+  { id: 'farmland', label: 'Farmland' },
 ];
 
 export function getMapSpecByLabel(label: string): MapSpec {
   return SUPPORTED_MAPS.find((m) => m.label === label) ?? SUPPORTED_MAPS[0];
-}
-
-/** One entry per layout: the classic labels only differ in the lobby. */
-export const SKIRMISH_MAPS: readonly MapSpec[] = SUPPORTED_MAPS.filter(
-  (m, i) => SUPPORTED_MAPS.findIndex((o) => o.id === m.id) === i
-);
-
-export function mapSupportsTeams(map: MapSpec, teams: number): boolean {
-  return map.teams === null || map.teams.includes(teams);
 }
 
 export type MapSizeId = 'small' | 'medium' | 'large' | 'huge';
@@ -599,7 +584,7 @@ export interface MatchStartPayload {
   unitCap: number;
   players: LobbyPlayerSlot[];
   mapId: string;
-  /** Encoded map layout to build the terrain from; empty for Classic. */
+  /** Encoded map layout to build the terrain from. */
   layout: Uint8Array;
   /** FNV-1a hash of the server's terrain tiles. */
   tileHash: bigint;

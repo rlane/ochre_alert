@@ -28,7 +28,7 @@ export interface TerrainVisuals {
 }
 
 /**
- * Separable 2-pass blur for smooth organic biome masks (forest humus, dirt wear, seawall).
+ * Separable 2-pass blur for smooth organic biome masks (forest humus, dirt wear).
  */
 function blurField(src: Float32Array, w: number, h: number, passes = 2): Float32Array {
   const n = w * h;
@@ -92,22 +92,16 @@ function glslVec3(c: Rgb): string {
 
 /**
  * Builds the smooth RA2+ multi-layer splatted terrain mesh, smooth SDF deep-navy river water,
- * vector 0°/±45°/90° roads & bridges, urban plazas, cut-stone seawalls, and mixed foliage/props!
+ * vector 0°/±45°/90° roads & bridges, urban plazas, and mixed foliage/props!
  *
  * ZERO checkerboard tiling, ZERO 5% tile-edge blurring, ZERO jagged staircase shorelines!
  */
-/** Rendered ground height for a tile: sim height bent into riverbeds, banks and seawalls. */
-export function sculptedTerrainY(height: number, riverSdf: number, seawall: number): number {
+/** Rendered ground height for a tile: sim height bent into riverbeds and banks. */
+export function sculptedTerrainY(height: number, riverSdf: number): number {
   if (riverSdf < 0.0) {
     // Smooth riverbed bowl, always below the water surface.
     const depthT = Math.min(1.0, -riverSdf / 2.2);
     return Math.min(height, WATER_LEVEL_Y - 0.14 - depthT * (WATER_LEVEL_Y - RIVERBED_MIN_Y));
-  }
-  if (seawall >= 0.4 && riverSdf < 1.35) {
-    // Tuck terrain below the seawall's coping so it never pokes through the stone.
-    const wallT = Math.max(0, Math.min(1, (riverSdf - 0.35) / 1.0));
-    const tuckY = WATER_LEVEL_Y - 0.12;
-    return tuckY + (height - tuckY) * (wallT * wallT);
   }
   if (riverSdf < 1.8) {
     // Gentle bank that stays above water on all dry land, so the visible waterline matches
@@ -146,7 +140,6 @@ export function buildTerrainVisuals(
   // --- 1. Build smooth RGBA splat-weight DataTexture (LinearFilter -> sub-pixel smooth curves!) ---
   const forestRaw = new Float32Array(nCells);
   const dirtRaw = new Float32Array(nCells);
-  const seawallRaw = new Float32Array(nCells);
 
   for (let i = 0; i < nCells; i++) {
     const k = types[i] as TerrainKind;
@@ -180,33 +173,8 @@ export function buildTerrainVisuals(
     }
   }
 
-  // Mark urban river seawall zones smoothly from MapFeatures.rivers
-  for (let ri = 0; ri < features.rivers.length; ri++) {
-    const pts = features.rivers[ri].points;
-    for (let s = 0; s < pts.length - 1; s++) {
-      const a = pts[s];
-      const b = pts[s + 1];
-      if (a.bank_style !== 'UrbanSeawall' && b.bank_style !== 'UrbanSeawall') continue;
-      const hw = Math.max(a.half_width, b.half_width) + 3.8;
-      const minX = Math.max(0, Math.floor(Math.min(a.x, b.x) - hw));
-      const maxX = Math.min(mapWidth - 1, Math.ceil(Math.max(a.x, b.x) + hw));
-      const minZ = Math.max(0, Math.floor(Math.min(a.z, b.z) - hw));
-      const maxZ = Math.min(mapHeight - 1, Math.ceil(Math.max(a.z, b.z) + hw));
-      for (let z = minZ; z <= maxZ; z++) {
-        for (let x = minX; x <= maxX; x++) {
-          const d = distanceToSegment({ x, z }, a, b);
-          if (d <= hw) {
-            const idx = z * mapWidth + x;
-            seawallRaw[idx] = 1.0;
-          }
-        }
-      }
-    }
-  }
-
   const forestSmooth = blurField(forestRaw, mapWidth, mapHeight, 3);
   const dirtSmooth = blurField(dirtRaw, mapWidth, mapHeight, 3);
-  const seawallSmooth = blurField(seawallRaw, mapWidth, mapHeight, 2);
 
   const splatBytes = new Uint8Array(nCells * 4);
   for (let i = 0; i < nCells; i++) {
@@ -215,7 +183,7 @@ export function buildTerrainVisuals(
     splatBytes[o] = Math.round(sdfNorm * 255);
     splatBytes[o + 1] = Math.round(Math.max(0, Math.min(1, forestSmooth[i])) * 255);
     splatBytes[o + 2] = Math.round(Math.max(0, Math.min(1, dirtSmooth[i])) * 255);
-    splatBytes[o + 3] = Math.round(Math.max(0, Math.min(1, seawallSmooth[i])) * 255);
+    splatBytes[o + 3] = 255;
   }
   const splatTex = new THREE.DataTexture(splatBytes, mapWidth, mapHeight, THREE.RGBAFormat);
   splatTex.magFilter = THREE.LinearFilter;
@@ -241,7 +209,7 @@ export function buildTerrainVisuals(
     for (let x = 0; x < mapWidth; x++) {
       const idx = z * mapWidth + x;
       const sdf = riverSdf[idx];
-      const vy = sculptedTerrainY(heights[idx], sdf, seawallSmooth[idx]);
+      const vy = sculptedTerrainY(heights[idx], sdf);
       surfaceHeights[idx] = vy;
       posAttr.setY(idx, vy);
       const n3 = idx * 3;
@@ -339,7 +307,6 @@ float tFbm(vec2 p) {
         `#include <color_fragment>
 float tRiverSdf = 0.0;
 float tDirtMask = 0.0;
-float tRuralBankMask = 0.0;
 float tCliffW = 0.0;
 vec3 tTriW = vec3(0.0);
 {
@@ -348,7 +315,6 @@ vec3 tTriW = vec3(0.0);
   tRiverSdf = (splat.r - 0.5) * ${(SDF_ENCODE_RANGE * 2).toFixed(1)};
   float forestW = splat.g;
   tDirtMask = splat.b;
-  float seawallW = splat.a;
 
   // Dual-octave anti-tiling world-space UVs (rotated second octave kills any tile repetition!)
   vec2 uvNear = vTerrainXZ * 0.088;
@@ -387,15 +353,14 @@ vec3 tTriW = vec3(0.0);
   }
 
   // 4. Smooth SDF Rural Sandy/Pebble Riverbank + Crisp Wet-Sand Waterline Rim (Ticket 5!)
-  tRuralBankMask = 1.0 - smoothstep(0.25, 0.65, seawallW);
-  if (tRuralBankMask > 0.005 && tRiverSdf < 2.95) {
+  if (tRiverSdf < 2.95) {
     vec3 bankCol = texture2D(uBankTex, vTerrainXZ * 0.145).rgb;
     float shoreFbm = (tFbm(vTerrainXZ * 0.78 + vec2(3.1, 7.4)) - 0.5) * 0.24;
     float bankNoise = (medPatch - 0.5) * 0.45 + shoreFbm;
-    float sandOuter = smoothstep(2.55, 0.48, tRiverSdf + bankNoise) * tRuralBankMask;
+    float sandOuter = smoothstep(2.55, 0.48, tRiverSdf + bankNoise);
     // Crisp narrow wet-sand waterline rim (sdf in [0.0..0.44]) grounding water into dry beach!
-    float wetSandRim = smoothstep(0.46, 0.02, tRiverSdf + shoreFbm * 0.75) * tRuralBankMask;
-    float riverbedDark = smoothstep(0.05, -0.35, tRiverSdf) * tRuralBankMask;
+    float wetSandRim = smoothstep(0.46, 0.02, tRiverSdf + shoreFbm * 0.75);
+    float riverbedDark = smoothstep(0.05, -0.35, tRiverSdf);
     groundCol = mix(groundCol, bankCol, sandOuter * 0.94);
     groundCol *= mix(1.0, 0.62, wetSandRim * ${palette.wetBank.toFixed(3)});
     groundCol *= mix(1.0, 0.58, riverbedDark);
@@ -437,7 +402,7 @@ vec3 tTriW = vec3(0.0);
     tNorm = mix(tNorm, nDirt * 0.58, clamp(tDirtMask, 0.0, 0.9));
   }
 
-  float ruralBankN = smoothstep(2.4, 0.4, tRiverSdf) * tRuralBankMask;
+  float ruralBankN = smoothstep(2.4, 0.4, tRiverSdf);
   if (ruralBankN > 0.005) {
     vec3 nBank = texture2D(uBankNorm, vTerrainXZ * 0.145).xyz * 2.0 - 1.0;
     tNorm = mix(tNorm, nBank * 0.58, ruralBankN);
@@ -536,11 +501,9 @@ vec3 tTriW = vec3(0.0);
           vec2 uv = (vWxz + 0.5) / uMapSize;
           vec4 splat = texture2D(uSplatMap, uv);
           float sdf = (splat.r - 0.5) * ${(SDF_ENCODE_RANGE * 2).toFixed(1)};
-          float seawallW = splat.a;
-          float ruralMask = 1.0 - smoothstep(0.25, 0.65, seawallW);
-
+        
           // High-frequency organic shoreline ripple perturbation eliminates curve faceting (Ticket 5!)
-          float shoreWobble = (wFbm(vWxz * 0.78 + vec2(3.1, 7.4)) - 0.5) * 0.24 * ruralMask;
+          float shoreWobble = (wFbm(vWxz * 0.78 + vec2(3.1, 7.4)) - 0.5) * 0.24;
           float sdfP = sdf + shoreWobble;
 
           // Crisp natural waterline alpha transition (zero airbrushed gradient blur at h=6.0!)
@@ -568,16 +531,12 @@ vec3 tTriW = vec3(0.0);
           col = mix(col, uMidCol * 1.18, clamp(0.32 + wave * 0.24, 0.0, 1.0) * 0.45);
 
           // Rural shallow shoal & delicate crisp shoreline foam/ripple lace (sdf in [-0.26..0.02])
-          float shoalT = smoothstep(2.0, 0.0, depth) * ruralMask;
+          float shoalT = smoothstep(2.0, 0.0, depth);
           col = mix(col, uShoalCol, shoalT * 0.58);
 
           float laceNoise = wFbm(vWxz * 1.9 + vec2(uTime * 0.25, -uTime * 0.18));
-          float foamLine = smoothstep(0.26, 0.02, depth + (laceNoise - 0.5) * 0.12) * ruralMask;
+          float foamLine = smoothstep(0.26, 0.02, depth + (laceNoise - 0.5) * 0.12);
           col = mix(col, uFoamCol, foamLine * (0.30 + 0.16 * wave));
-
-          // Urban cut-stone seawall reflection darkening right against masonry edge (RA2 Ref #07!)
-          float wallShadow = smoothstep(1.65, 0.0, depth) * smoothstep(0.3, 0.7, seawallW);
-          col *= mix(1.0, 0.56, wallShadow);
 
           col += vec3(0.22, 0.42, 0.58) * sheen;
 
@@ -596,7 +555,7 @@ vec3 tTriW = vec3(0.0);
     group.add(waterMesh);
   }
 
-  // --- 5. Vector 0°/±45°/90° Roads, Urban Plazas, Stone Seawalls & True 3D Masonry Bridges ---
+  // --- 5. Vector 0°/±45°/90° Roads, Urban Plazas & True 3D Masonry Bridges ---
   // The surface is needed for the whole match, when the simulation's memory may have moved.
   const ground = new RoadGround(
     mapWidth,

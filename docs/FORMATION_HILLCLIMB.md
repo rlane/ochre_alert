@@ -19,7 +19,7 @@ cargo test -p rts-sim formation_hillclimb_benchmark -- --nocapture
 4. **`tank_10_reverse_180deg`** — 10 Tanks facing East reversing 180° into a 38-tile line directly behind them.
 5. **`mixed_12inf_6tank_line`** — 12 Infantry starting ahead of 6 Tanks ordered into a 26-tile combined-arms line (different radii, speeds, and armored front rank).
 6. **`inf_16_bunched_fanout`** — 16 tightly clustered Infantry fanning out into a 32-tile spaced line.
-7. **`tank_10_near_river_forest`** — 10 Tanks on the procedural 256×256 Temperate River Town map (`seed=42`) ordered onto a 38-tile line partially overlapping the continuous `river_sdf` bank and forest edge.
+7. **`tank_10_near_river_forest`** — 10 Tanks on the 256×256 proving ground (`proving_ground.rs`; until December 2026, the removed Temperate River Town map) ordered onto a 38-tile line partially overlapping the continuous `river_sdf` bank and forest edge.
 8. **`heli_6_air_line`** — 6 Helicopters in reversed order forming a 24-tile air strike line.
 
 ### Per-Scenario Metrics & Scoring Formula

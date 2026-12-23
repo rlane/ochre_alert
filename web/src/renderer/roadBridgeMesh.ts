@@ -9,14 +9,13 @@ import { addPlaza } from './roads/plazaMesh';
 import { createRoadBuilders } from './roads/roadBuilders';
 import { addRoad, addTrackEnd } from './roads/roadMesh';
 import { addFountain, addRoundSquare } from './roads/roundSquareMesh';
-import { addSeawalls } from './roads/seawallMesh';
 
 export interface RoadBridgeVisuals {
   group: THREE.Group;
   dispose: () => void;
 }
 
-/** Builds the roads, plazas, river walls and bridges, with one mesh for each material. */
+/** Builds the roads, plazas and bridges, with one mesh for each material. */
 export function buildRoadBridgeVisuals(
   layout: RoadLayout,
   textures: ProceduralTextureSuite,
@@ -29,7 +28,6 @@ export function buildRoadBridgeVisuals(
   for (const fountain of layout.fountains) addFountain(layout.ground, fountain, builders.curbs);
   for (const road of layout.network.roads) addRoad(layout, road, builders);
   for (const end of layout.trackEnds) addTrackEnd(layout.ground, end, builders.dirt);
-  for (const river of layout.rivers) addSeawalls(layout, river, builders);
   for (const bridge of layout.bridges) addBridge(bridge, builders, layout.isVillage);
 
   const group = new THREE.Group();
@@ -109,8 +107,8 @@ export function buildRoadBridgeVisuals(
   addMesh(
     builders.masonry,
     new THREE.MeshLambertMaterial({
-      map: textures.seawallAlbedo,
-      normalMap: textures.seawallNormal,
+      map: textures.masonryAlbedo,
+      normalMap: textures.masonryNormal,
       normalScale: new THREE.Vector2(0.85, 0.85),
       vertexColors: true,
     }),

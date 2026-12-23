@@ -6,9 +6,7 @@ import { TerrainKind } from './abi';
  */
 
 export type BiomeKind = 'Temperate' | 'Desert' | 'Snow';
-export type BankStyle = 'NaturalBank' | 'UrbanSeawall';
 export type RoadKind = 'Highway' | 'UrbanStreet' | 'DirtTrack' | 'BrickStreet';
-export type BridgeStyle = 'StoneArch' | 'ConcreteGirder';
 export type ForestSpecies = 'Pine' | 'Broadleaf' | 'Mixed';
 
 export type CropKind = 'grain' | 'corn';
@@ -27,7 +25,6 @@ export interface RiverPoint {
   x: number;
   z: number;
   half_width: number;
-  bank_style: BankStyle;
 }
 
 export interface RiverSpline {
@@ -69,7 +66,6 @@ export interface BridgeSpan {
   width: number;
   deck_height: number;
   ramp_len: number;
-  style: BridgeStyle;
   screen_angle_deg: number;
 }
 
@@ -91,22 +87,6 @@ export interface CliffRidge {
   ramp_angle_rad: number | null;
 }
 
-export interface ForestCluster {
-  x: number;
-  z: number;
-  radius: number;
-  density: number;
-  species: ForestSpecies;
-}
-
-export interface RockOutcrop {
-  x: number;
-  z: number;
-  radius: number;
-  height: number;
-  angle_rad: number;
-}
-
 /** Round brick-paved village square (visual only). */
 export interface RoundSquare {
   x: number;
@@ -123,14 +103,11 @@ export interface MapFeatures {
   bridges: BridgeSpan[];
   plazas: UrbanPlaza[];
   cliffs: CliffRidge[];
-  forests: ForestCluster[];
-  /** Species for forest tiles outside every `forests` cluster; authored maps only set this. */
-  forest_species?: ForestSpecies;
+  forest_species: ForestSpecies;
   fields?: CropField[];
   round_squares?: RoundSquare[];
   /** Centres of low, visual-only fountains. */
   fountains?: [number, number][];
-  rocks: RockOutcrop[];
 }
 
 export function emptyMapFeatures(): MapFeatures {
@@ -143,8 +120,7 @@ export function emptyMapFeatures(): MapFeatures {
     bridges: [],
     plazas: [],
     cliffs: [],
-    forests: [],
-    rocks: [],
+    forest_species: 'Mixed',
   };
 }
 
@@ -161,12 +137,10 @@ export function parseMapFeaturesJson(json: string | null | undefined): MapFeatur
       bridges: Array.isArray(parsed.bridges) ? parsed.bridges : [],
       plazas: Array.isArray(parsed.plazas) ? parsed.plazas : [],
       cliffs: Array.isArray(parsed.cliffs) ? parsed.cliffs : [],
-      forests: Array.isArray(parsed.forests) ? parsed.forests : [],
-      forest_species: parsed.forest_species,
+      forest_species: parsed.forest_species ?? 'Mixed',
       fields: Array.isArray(parsed.fields) ? parsed.fields : [],
       round_squares: Array.isArray(parsed.round_squares) ? parsed.round_squares : [],
       fountains: Array.isArray(parsed.fountains) ? parsed.fountains : [],
-      rocks: Array.isArray(parsed.rocks) ? parsed.rocks : [],
     };
   } catch {
     return null;

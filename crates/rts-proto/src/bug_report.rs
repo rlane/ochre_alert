@@ -35,7 +35,6 @@ pub struct BugReportInitialSetup {
     /// AI difficulty (`0=Easy` .. `3=Brutal`). Reports saved before this field existed read as Normal.
     #[serde(default = "normal_ai_difficulty")]
     pub ai_difficulty: u8,
-    #[serde(default)]
     pub map: MapId,
 }
 
@@ -52,7 +51,7 @@ impl Default for BugReportInitialSetup {
             team_count: 2,
             bot_profiles: Vec::new(),
             ai_difficulty: normal_ai_difficulty(),
-            map: MapId::Classic,
+            map: MapId::default(),
         }
     }
 }

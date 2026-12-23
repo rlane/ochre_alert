@@ -47,7 +47,7 @@ impl World {
 
 /// 1. `opening_build`: Starting Engineer + 1,500 credits near open ground, forest, and road/cliff edge.
 fn build_opening_build() -> World {
-    let mut world = World::new_match(MatchConfig::skirmish_1v1(1337));
+    let mut world = World::new_match(MatchConfig::on_proving_ground(2));
     // Place Player 0's starting Engineer near SW plateau with clear open space + nearby forest
     if let Some(ui) = (0..world.units.len()).find(|&i| world.units.owner[i] == 0) {
         let (ex, ez) = world.terrain.find_nearest_footprint_passable(
@@ -69,7 +69,7 @@ fn build_opening_build() -> World {
 
 /// 2. `bridge_pathing`: 20 Tanks + 20 Infantry per side crossing the narrow central bridge.
 fn build_bridge_pathing() -> World {
-    let mut world = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut world = World::new_match(MatchConfig::on_proving_ground(2));
     // Give both teams a rear Barracks so victory check stays in progress
     let (b0x, b0z) = world
         .terrain
@@ -144,7 +144,7 @@ fn build_bridge_pathing() -> World {
 /// 2b. `infantry_bridge`: Dedicated close-up Infantry platoon crossing the central river bridge
 /// to inspect deck elevation parity, smooth ramp traversal, spacing, and guardrail clearance.
 fn build_infantry_bridge() -> World {
-    let mut world = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut world = World::new_match(MatchConfig::on_proving_ground(2));
     let (b0x, b0z) = world
         .terrain
         .find_nearest_passable(UnitKind::Tank, 44.0, 212.0, 8);
@@ -178,7 +178,7 @@ fn build_infantry_bridge() -> World {
 
 /// 3. `forest_garrison_ambush`: Infantry in forests & civilian buildings ambushing approaching Tanks.
 fn build_forest_garrison_ambush() -> World {
-    let mut world = World::new_match(MatchConfig::skirmish_1v1(77));
+    let mut world = World::new_match(MatchConfig::on_proving_ground(2));
     let (b0x, b0z) = world
         .terrain
         .find_nearest_passable(UnitKind::Tank, 44.0, 212.0, 8);
@@ -265,7 +265,7 @@ fn build_forest_garrison_ambush() -> World {
 
 /// 4. `heli_reload_micro`: Helicopters with full & depleted rockets near friendly Helipads vs enemy armor/air.
 fn build_heli_reload_micro() -> World {
-    let mut world = World::new_match(MatchConfig::skirmish_1v1(109));
+    let mut world = World::new_match(MatchConfig::on_proving_ground(2));
     let (p1x, p1z) = world
         .terrain
         .find_nearest_passable(UnitKind::Tank, 62.0, 192.0, 8);
@@ -330,7 +330,7 @@ fn build_heli_reload_micro() -> World {
 
 /// 5. `strategic_zoom_32p`: Active 32-player 16v16 mid-battle across the full 256×256 map.
 fn build_strategic_zoom_32p() -> World {
-    let mut world = World::new_match(MatchConfig::match_16v16(3200));
+    let mut world = World::new_match(MatchConfig::on_proving_ground(32));
 
     // Give each team a full base cluster across its 16 players (Barracks, Factories, Helipads)
     for slot in 0..16u8 {
@@ -415,7 +415,7 @@ fn build_strategic_zoom_32p() -> World {
 
 /// 6. `combat_ui_stress`: Mixed selection, damaged buildings under repair, active queues, scrap, combat.
 fn build_combat_ui_stress() -> World {
-    let mut world = World::new_match(MatchConfig::skirmish_1v1(555));
+    let mut world = World::new_match(MatchConfig::on_proving_ground(2));
     world.players[0].credits = 2850.0;
 
     let (bx, bz) = world
@@ -568,7 +568,7 @@ fn build_combat_ui_stress() -> World {
 /// with 3 Engineers ready for solo/cooperative capture, Tanks to verify indestructibility,
 /// and multi-player teams so `+1 credit/s` per teammate is testable live.
 fn build_oil_derrick_capture() -> World {
-    let mut world = World::new_match(MatchConfig::symmetric(42, 4, 2));
+    let mut world = World::new_match(MatchConfig::on_proving_ground(4));
     // Rear Barracks for Team 0 & Team 1 so match stays in progress
     let (b0x, b0z) = world
         .terrain

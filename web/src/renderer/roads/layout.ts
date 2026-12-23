@@ -22,7 +22,6 @@ export class RoadLayout {
   public readonly roundSquares: readonly RoundSquare[];
   public readonly fountains: readonly Vec2[];
   public readonly rivers: readonly RiverSpline[];
-  /** On the classic maps, tracks end square. */
   public readonly trackEnds: readonly TrackEnd[];
   /** Whether there are brick streets, which come with cobbled bridges. */
   public readonly isVillage: boolean;
@@ -62,8 +61,7 @@ export class RoadLayout {
     this.roundSquares = features.round_squares ?? [];
     this.fountains = (features.fountains ?? []).map(([x, z]) => ({ x, z }));
     this.rivers = features.rivers;
-    const isClassic = features.forest_species === undefined;
-    this.trackEnds = isClassic ? [] : this.findTrackEnds(roads);
+    this.trackEnds = this.findTrackEnds(roads);
   }
 
   /** Tracks that meet have one end in common. */

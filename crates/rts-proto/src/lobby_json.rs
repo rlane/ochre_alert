@@ -8,13 +8,11 @@ use serde::{Deserialize, Serialize};
 /// Maximum UTF-8 byte length of a single `LobbyJson` payload.
 pub const MAX_LOBBY_JSON_BYTES: usize = 65_536;
 
-/// Default procedural map type label for newly created lobbies.
-pub const DEFAULT_MAP_TYPE: &str = "Temperate River Town";
+/// Default map type label for newly created lobbies.
+pub const DEFAULT_MAP_TYPE: &str = "Alpine Village";
 
 /// Map type labels exposed in Host/Join lobbies, with the layout each one selects.
 pub const SUPPORTED_MAP_TYPES: &[(&str, MapId)] = &[
-    ("Temperate River Town", MapId::Classic),
-    ("Moated Town Island", MapId::Classic),
     ("Alpine Village", MapId::AlpineVillage),
     ("Urban Desert", MapId::UrbanDesert),
     ("Farmland", MapId::Farmland),
@@ -137,7 +135,7 @@ pub fn map_type_to_map_id(map_type: &str) -> MapId {
     SUPPORTED_MAP_TYPES
         .iter()
         .find(|(label, _)| map_type.eq_ignore_ascii_case(label))
-        .map_or(MapId::Classic, |&(_, map)| map)
+        .map_or(MapId::default(), |&(_, map)| map)
 }
 
 /// Target occupant specified in host's `assign_slot` request.

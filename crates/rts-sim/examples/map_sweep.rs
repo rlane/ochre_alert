@@ -44,7 +44,7 @@ fn main() {
     let dump = value("--dump=");
 
     let mut jobs = Vec::new();
-    for map in MapId::ALL.into_iter().filter(|m| !m.is_classic()) {
+    for map in MapId::ALL {
         for teams in [2u8, 3, 4] {
             for size in [192u32, 256, 320, 384] {
                 if format!("{}/{teams}/{size}", map.id()).contains(only) {

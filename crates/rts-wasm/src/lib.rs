@@ -142,9 +142,11 @@ fn skirmish_config(
     config
 }
 
-/// Parses the optional map ID JavaScript passes; missing or unknown IDs mean the classic map.
+/// Parses the optional map ID JavaScript passes; missing or unknown IDs mean the default map.
 fn parse_map_id(map_id: Option<String>) -> MapId {
-    map_id.map_or(MapId::Classic, |id| MapId::from_id(&id))
+    map_id
+        .and_then(|id| MapId::from_id(&id))
+        .unwrap_or_default()
 }
 
 /// Reads an encoded layout, unless it belongs to another match. Without one, the world makes its own.
@@ -158,16 +160,13 @@ fn decode_layout(bytes: Option<Vec<u8>>, config: &MatchConfig) -> Option<Arc<Map
 }
 
 /// Generates the layout that a seed stands for: zlib-compressed JSON for the menu's picture and for
-/// starting the match. Empty for maps without layouts and for unsupported settings.
+/// starting the match. Empty for unsupported settings.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn generate_map_layout(map_id: String, seed: f64, team_count: u8, size: u16) -> Vec<u8> {
-    let layout = map_layout::layout_for_seed(
-        MapId::from_id(&map_id),
-        seed as u64,
-        team_count,
-        u32::from(size),
-    );
-    layout.map(|l| l.encode()).unwrap_or_default()
+    MapId::from_id(&map_id)
+        .and_then(|map| map_layout::layout_for_seed(map, seed as u64, team_count, u32::from(size)))
+        .map(|layout| layout.encode())
+        .unwrap_or_default()
 }
 
 /// Version of the map generator, which share codes carry.
@@ -181,7 +180,7 @@ fn world_map(world: &World) -> MapId {
     world
         .map_metadata
         .as_ref()
-        .map_or(MapId::Classic, |m| m.map)
+        .map_or_else(MapId::default, |m| m.map)
 }
 
 fn build_skirmish_bots(config: &MatchConfig) -> BotManager {
@@ -321,16 +320,14 @@ impl SimBridge {
         } else {
             42
         };
-        let width = (map_width as u32).clamp(64, 512);
-        let height = (map_height as u32).clamp(64, 512);
-        let teams = team_count.clamp(2, rts_sim::MAX_TEAMS as u8);
+        let map_size = rts_sim::nearest_map_size(map_width.into(), map_height.into());
+        let teams = rts_sim::clamp_team_count(team_count);
         let mut cfg = MatchConfig {
             seed: seed_u64,
-            map_width: width,
-            map_height: height,
+            map_width: map_size,
+            map_height: map_size,
             map: parse_map_id(map_id),
             layout: None,
-            biome: rts_sim::types::MapBiome::TemperateTown,
             team_count: teams,
             unit_cap_per_player: 120,
             starting_credits: rts_sim::STARTING_CREDITS,
@@ -1396,8 +1393,7 @@ mod tests {
         assert!(mf_json.contains("\"roads\""));
         assert!(mf_json.contains("\"plazas\""));
         assert!(mf_json.contains("\"cliffs\""));
-        assert!(mf_json.contains("\"forests\""));
-        assert!(mf_json.contains("\"rocks\""));
+        assert!(mf_json.contains("\"forest_species\""));
 
         let pushed = bridge.command_ring.push(&SimCommand {
             cmd_type: CommandType::SelectBox,
@@ -1982,6 +1978,7 @@ mod tests {
         };
 
         let mut bridge = SimBridge::new_skirmish(77, 2, 2);
+        bridge.world = World::new_match(MatchConfig::on_proving_ground(2));
         assert_eq!(bridge.player_unit_cap(0), 120);
         assert_eq!(bridge.player_supply_used(0), 1); // 1 starting Engineer
 
@@ -2330,7 +2327,7 @@ mod tests {
         };
         use rts_sim::{BuildingKind, UNIT_FLAG_SUPPRESSED};
 
-        let tiers = [(192u16, 2usize), (256, 4), (320, 6), (384, 8)];
+        let tiers = [(192u16, 4usize), (256, 6), (320, 8), (384, 10)];
         let mut bridge =
             SimBridge::new_skirmish_with_bots_sized(42, 2, 2, 192, 192, r#"["sonnet_high"]"#, None);
 

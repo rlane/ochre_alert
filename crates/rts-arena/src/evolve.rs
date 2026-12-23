@@ -596,14 +596,14 @@ fn play_game(id: CompetitorId, opponents: &[BotSpec], genome: &[f32], case: Case
         genome: Arc::from(genome),
         label: id.as_str().to_string(),
     };
-    let (biome, size) = evolution_map(case.seed);
+    let (map, size) = evolution_map(case.seed);
     let opts = RunOptions {
         mode: case.mode,
         ..RunOptions::default()
     };
     let game = || {
         let opponent = &opponents[case.opponent];
-        run_single_match(&bot, opponent, case.seed, biome, size, case.swapped, &opts).score_a
+        run_single_match(&bot, opponent, case.seed, map, size, case.swapped, &opts).score_a
     };
     // A genome that crashes the bot loses; the panic message is already on stderr.
     catch_unwind(AssertUnwindSafe(game)).unwrap_or(0.0)
@@ -612,7 +612,7 @@ fn play_game(id: CompetitorId, opponents: &[BotSpec], genome: &[f32], case: Case
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rts_sim::types::MapBiome;
+    use rts_sim::types::MapId;
     use std::collections::BTreeSet;
 
     const GENES: [Gene; 4] = {
@@ -732,11 +732,11 @@ mod tests {
                         .map(|c| evolution_map(c.seed).0 as u8)
                         .collect()
                 };
-                assert_eq!(maps(&blocks[..40]).len(), 4, "opponent {opponent} {mode:?}");
-                assert_eq!(maps(&gate).len(), 4);
+                assert_eq!(maps(&blocks[..40]).len(), 3, "opponent {opponent} {mode:?}");
+                assert_eq!(maps(&gate).len(), 3);
             }
         }
-        assert_eq!(evolution_map(SEARCH_SEEDS), (MapBiome::TemperateTown, 256));
+        assert_eq!(evolution_map(SEARCH_SEEDS), (MapId::UrbanDesert, 256));
     }
 
     #[test]

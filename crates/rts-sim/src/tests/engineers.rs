@@ -5,7 +5,7 @@ use crate::*;
 
 #[test]
 fn engineer_build_on_arrival_cooperative_assist_and_queue_cancel() {
-    let mut world = World::new_match(MatchConfig::symmetric(7, 4, 2));
+    let mut world = World::new_match(MatchConfig::on_proving_ground(4));
     let eng0 = world.units.ids[0]; // player 0 (team 0)
     let eng2 = world.units.ids[2]; // player 2 (team 0 teammate!)
     let sx = world.units.pos_x[0];
@@ -84,7 +84,7 @@ fn engineer_build_on_arrival_cooperative_assist_and_queue_cancel() {
 #[test]
 fn engineer_auto_respawn_and_victory_condition() {
     // 2v2: Player 0 & Player 2 on Team 0; Player 1 & Player 3 on Team 1
-    let mut world = World::new_match(MatchConfig::symmetric(23, 4, 2));
+    let mut world = World::new_match(MatchConfig::on_proving_ground(4));
     let (bx0, bz0) = world
         .terrain
         .find_nearest_passable(UnitKind::Tank, 44.0, 212.0, 10);
@@ -124,7 +124,7 @@ fn fresh_engineer_starts_with_auto_flags_clear_and_activates_on_first_command() 
     use crate::abi::{HDR_UNIT_COUNT, UNIT_ENTITY_ID, UNIT_FLAGS, UNIT_STRIDE_WORDS};
     use crate::types::{UNIT_FLAG_AUTO_REPAIR, UNIT_FLAG_AUTO_SCRAP};
 
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let eng = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 48.0, 206.0, 0.0);
     w.refresh_spatial_and_fow();
 
@@ -165,7 +165,7 @@ fn fresh_engineer_starts_with_auto_flags_clear_and_activates_on_first_command() 
 #[test]
 fn building_repair_rate_35hps_coop_scaling_credit_cost_and_broke_half_speed() {
     // 1. Solo repair at 35 HP/s + 18% building cost per full HP bar
-    let mut w = new_open_arena(501);
+    let mut w = new_open_arena();
     w.players[0].passive_income_per_sec = 0.0;
     w.players[0].credits = 500.0;
     let bid = w.spawn_match_building(BuildingKind::Barracks, 0, 0, 120.0, 120.0, 1.0);
@@ -237,7 +237,7 @@ fn building_repair_rate_35hps_coop_scaling_credit_cost_and_broke_half_speed() {
 #[test]
 fn disallow_building_on_roads_and_fallback_engineer_respawn_at_factory_or_helipad() {
     // 1. Disallow building on Road tiles
-    let mut w = new_open_arena(510);
+    let mut w = new_open_arena();
     assert!(w
         .terrain
         .can_place_building(BuildingKind::Barracks, 120.0, 120.0));
@@ -249,7 +249,7 @@ fn disallow_building_on_roads_and_fallback_engineer_respawn_at_factory_or_helipa
     );
 
     // 2. Fallback Engineer auto-respawn in 1v1 at own surviving Factory after 18s (360 ticks)
-    let mut w1 = new_open_arena(511);
+    let mut w1 = new_open_arena();
     w1.players[0].has_built_production = true;
     w1.players[1].has_built_production = true;
     w1.spawn_match_building(BuildingKind::Factory, 0, 0, 100.0, 120.0, 1.0);
@@ -285,7 +285,7 @@ fn disallow_building_on_roads_and_fallback_engineer_respawn_at_factory_or_helipa
 
 #[test]
 fn engineer_field_tank_repair_28hps_50pct_cap_auto_repair_and_zero_vibration() {
-    let mut w = new_open_arena(513);
+    let mut w = new_open_arena();
     w.players[0].passive_income_per_sec = 0.0;
     w.players[0].credits = 500.0;
 
@@ -358,7 +358,7 @@ fn engineer_field_tank_repair_28hps_50pct_cap_auto_repair_and_zero_vibration() {
 fn factory_tank_dock_repair_to_100pct_single_slot_abort_eject_destroy_and_abi_progress() {
     use crate::abi::{BLDG_BUILD_PROGRESS, BLDG_ENTITY_ID, BLDG_FLAGS_SIZE, BUILDING_STRIDE_WORDS};
 
-    let mut w = new_open_arena(514);
+    let mut w = new_open_arena();
     w.players[0].passive_income_per_sec = 0.0;
     w.players[0].credits = 1000.0;
 
@@ -492,7 +492,7 @@ fn factory_tank_dock_repair_to_100pct_single_slot_abort_eject_destroy_and_abi_pr
 
 #[test]
 fn tank_repair_hotkey_finds_nearest_free_factory_and_skips_full_hp() {
-    let mut w = new_open_arena(614);
+    let mut w = new_open_arena();
     w.players[0].credits = 2000.0;
     // 1 under-construction Factory (closest — MUST be skipped!), 2 completed friendly Factories, 1 enemy Factory
     let _fac_inc = w.spawn_match_building(BuildingKind::Factory, 0, 0, 108.0, 110.0, 0.4);
@@ -545,7 +545,7 @@ fn tank_repair_hotkey_finds_nearest_free_factory_and_skips_full_hp() {
 
 #[test]
 fn building_keepout_zones_6tile_same_team_and_4tile_forest() {
-    let mut w = new_open_arena(707);
+    let mut w = new_open_arena();
     // Barracks at (120, 120) occupies [118..122) x [118..122), footprint cells 118..=121
     assert!(w.can_place_building_for_team(120, 120, BuildingKind::Barracks, 0));
 
@@ -593,7 +593,7 @@ fn building_keepout_zones_6tile_same_team_and_4tile_forest() {
 fn engineer_repairs_garrisoned_civilian_building_up_to_two_thirds_and_stops_when_ungarrisoned() {
     use crate::types::{BLDG_FLAG_RUINED, UNIT_FLAG_GARRISONED, UNIT_FLAG_STEALTH};
 
-    let mut w = new_open_arena(551);
+    let mut w = new_open_arena();
     w.players[0].passive_income_per_sec = 0.0;
     w.players[0].credits = 500.0;
 
@@ -748,7 +748,7 @@ fn engineer_repairs_garrisoned_civilian_building_up_to_two_thirds_and_stops_when
 fn engineer_auto_repair_prioritizes_production_then_garrisoned_civilian_then_tank() {
     use crate::types::{UNIT_FLAG_GARRISONED, UNIT_FLAG_STEALTH};
 
-    let mut w = new_open_arena(552);
+    let mut w = new_open_arena();
     w.players[0].passive_income_per_sec = 0.0;
     w.players[0].credits = 1000.0;
 
@@ -843,7 +843,7 @@ fn engineer_auto_repair_prioritizes_production_then_garrisoned_civilian_then_tan
 #[test]
 fn placement_problems_are_told_apart() {
     let kind = BuildingKind::Barracks;
-    let mut w = new_open_arena(902);
+    let mut w = new_open_arena();
     let problem = |w: &World, x: f32| w.placement_problem(kind, x, 120.0, 0);
     assert_eq!(problem(&w, 120.0), None);
     assert_eq!(problem(&w, 4.0), Some(PlacementProblem::MapEdge));
@@ -874,7 +874,7 @@ fn placement_problems_are_told_apart() {
 /// Placement looks at the buildings and movement at the tiles they occupy, so these must agree.
 #[test]
 fn occupied_tiles_are_those_of_standing_buildings() {
-    let mut w = World::new_match(MatchConfig::symmetric(5, 4, 2));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(4));
     w.spawn_match_building(BuildingKind::Factory, 0, 0, 100.0, 100.5, 1.0);
     let doomed = w.spawn_match_building(BuildingKind::Helipad, 1, 1, 120.0, 100.0, 1.0);
     let bi = w.buildings.index_of(doomed).unwrap();
@@ -901,7 +901,7 @@ fn placement_checks_every_tile_the_building_will_occupy() {
         BuildingKind::Helipad,
     ] {
         for center in [120.0_f32, 120.5] {
-            let w = new_open_arena(901);
+            let w = new_open_arena();
             assert!(w.can_place_building_at_for_team(kind, center, center, 0));
             let (fx, fz) = kind.footprint();
             let mut stamped = w.terrain.clone();
@@ -930,7 +930,7 @@ fn docked_repair_always_finishes_and_uses_rally_point() {
         (BuildingKind::Helipad, UnitKind::Helicopter),
     ] {
         for step in 0..20 {
-            let mut w = new_open_arena(906);
+            let mut w = new_open_arena();
             w.players[0].credits = 5000.0;
             let bid = w.spawn_match_building(bkind, 0, 0, 120.0, 120.0, 1.0);
             let bi = w.buildings.index_of(bid).unwrap();

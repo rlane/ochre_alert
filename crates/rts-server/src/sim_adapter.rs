@@ -41,13 +41,11 @@ pub struct ExtractedTickData {
     pub team_fow: BTreeMap<u8, Vec<u8>>,
 }
 
-/// Builds a fresh authoritative `rts_sim::World` on `map`. `layout` saves generating it again.
-pub fn create_match_world_on_map(
+/// Builds a fresh authoritative `rts_sim::World` on the map of `layout`.
+pub fn create_match_world(
     settings: &MatchSettings,
     slots: &[MatchSlotSpec],
-    map: rts_sim::types::MapId,
-    layout: Option<Arc<MapLayout>>,
-    biome: rts_sim::types::MapBiome,
+    layout: Arc<MapLayout>,
 ) -> World {
     let players: Vec<PlayerSlotConfig> = slots
         .iter()
@@ -59,21 +57,18 @@ pub fn create_match_world_on_map(
         })
         .collect();
 
-    let team_count = settings.team_count.clamp(2, rts_sim::MAX_TEAMS as u8);
-
     let cfg = MatchConfig {
         seed: settings.map_seed,
-        map_width: (settings.map_width as u32).clamp(64, 512),
-        map_height: (settings.map_height as u32).clamp(64, 512),
-        map,
-        layout,
-        biome,
-        team_count,
+        map_width: layout.size,
+        map_height: layout.size,
+        map: layout.map,
+        team_count: layout.teams,
         unit_cap_per_player: settings.unit_cap(players.len()),
         starting_credits: STARTING_CREDITS,
         passive_income_per_sec: PASSIVE_INCOME_PER_SEC,
         ai_income_multiplier: rts_sim::ai_income_multiplier_for_difficulty(settings.ai_difficulty),
         players,
+        layout: Some(layout),
     };
 
     World::new_match(cfg)
@@ -1413,13 +1408,9 @@ mod tests {
             unit_cap_per_player: 0,
             ai_difficulty: 1,
         };
-        let mut world = create_match_world_on_map(
-            &settings,
-            &slots,
-            rts_sim::types::MapId::Classic,
-            None,
-            rts_sim::types::MapBiome::TemperateTown,
-        );
+        let layout =
+            rts_sim::map_layout::standard_layout(rts_sim::MapId::Farmland, 4, 384).unwrap();
+        let mut world = create_match_world(&settings, &slots, Arc::new(layout));
         // Spawn ~480 combat units across all 32 players near center for realistic 32p load (~512 total)
         for pid in 0..32u8 {
             let tid = pid / 8;

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { FowState, TerrainKind } from '../bridge/abi';
-import type { CropField, CropKind, ForestSpecies, MapFeatures } from '../bridge/mapFeatures';
+import type { CropField, CropKind, MapFeatures } from '../bridge/mapFeatures';
 import type { BiomePalette } from './biomes';
 import { coverUpperFaces, createConifer } from './geometries';
 
@@ -356,23 +356,6 @@ export function buildFoliagePropsVisuals(
     return false;
   };
 
-  // Pick dominant forest species at world (x, z) from MapFeatures.forests, else the map-wide default
-  const speciesAt = (x: number, z: number): ForestSpecies => {
-    let bestSpecies: ForestSpecies = features.forest_species ?? 'Mixed';
-    let bestD2 = 1e9;
-    for (let i = 0; i < features.forests.length; i++) {
-      const f = features.forests[i];
-      const dx = x - f.x;
-      const dz = z - f.z;
-      const d2 = dx * dx + dz * dz;
-      if (d2 <= (f.radius + 4) * (f.radius + 4) && d2 < bestD2) {
-        bestD2 = d2;
-        bestSpecies = f.species;
-      }
-    }
-    return bestSpecies;
-  };
-
   // Lists of [x, y, z, rotY, sx, sy, sz, cellIdx, colorHex]
   const conifers: number[] = [];
   const broadleafs: number[] = [];
@@ -399,7 +382,7 @@ export function buildFoliagePropsVisuals(
 
         const h = sampleH(jx, jz);
         const rotY = hash2D(x, z, 37) * Math.PI * 2;
-        const species = speciesAt(jx, jz);
+        const species = features.forest_species;
         const pick = hash2D(x, z, 53);
         const isBroadleaf =
           species === 'Broadleaf' || (species === 'Mixed' && pick > 0.44);
@@ -499,29 +482,7 @@ export function buildFoliagePropsVisuals(
     }
   }
 
-  // 2. Explicit Vector Rock Outcrops from MapFeatures.rocks
-  for (let i = 0; i < features.rocks.length; i++) {
-    const r = features.rocks[i];
-    const ix = Math.max(0, Math.min(mapWidth - 1, Math.round(r.x)));
-    const iz = Math.max(0, Math.min(mapHeight - 1, Math.round(r.z)));
-    if (types[iz * mapWidth + ix] === TerrainKind.Road || types[iz * mapWidth + ix] === TerrainKind.Bridge) {
-      continue;
-    }
-    const rCol = palette.rockTints[i % palette.rockTints.length];
-    rocks.push(
-      r.x,
-      sampleH(r.x, r.z) - 0.06,
-      r.z,
-      r.angle_rad,
-      Math.max(0.5, r.radius * 0.72),
-      Math.max(0.45, r.height * 0.75),
-      Math.max(0.5, r.radius * 0.72),
-      iz * mapWidth + ix,
-      rCol
-    );
-  }
-
-  // 3. Crop rows: clumps on each field's own rotated grid, drawn only where the tile is Crops
+  // 2. Crop rows: clumps on each field's own rotated grid, drawn only where the tile is Crops
   const crops: Record<CropKind, number[]> = { grain: [], corn: [] };
   const fields = features.fields ?? [];
   for (const field of fields) {

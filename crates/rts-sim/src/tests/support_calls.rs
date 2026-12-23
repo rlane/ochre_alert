@@ -11,7 +11,7 @@ fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint
         FX_SCALE_OR_AGE, HUD_FX_EVENT_COUNT, HUD_SMOKE_CLOUD_COUNT, HUD_SMOKE_COOLDOWN_SEC,
     };
 
-    let mut w = new_open_arena(9001);
+    let mut w = new_open_arena();
     w.players[0].credits = 950.0;
     w.players[1].credits = 5000.0;
     // Put a Team 0 scout at (100, 128) -> (100, 128) is Visible, (200, 200) is Unexplored
@@ -175,7 +175,7 @@ fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint
     );
 
     // 5. Shroud target: move scout away so tile becomes Shroud (1), verify +50% wide scatter & enemy hidden flare!
-    let mut ws = new_open_arena(9002);
+    let mut ws = new_open_arena();
     ws.players[0].credits = 5000.0;
     let scout = ws.spawn_match_unit(UnitKind::Infantry, 0, 0, 150.0, 150.0, 0.0);
     ws.refresh_spatial_and_fow();
@@ -218,7 +218,7 @@ fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint
     assert!((f32::from_bits(snap.fx_events[FX_END_Z]) - 0.0).abs() < 1e-3);
 
     // 6. Direct full friendly-fire & 0.75x vs fortified Infantry check on single ArtilleryShell impact
-    let mut wf = new_open_arena(9003);
+    let mut wf = new_open_arena();
     let ally_fort = wf.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 120.0, 0.0);
     let afi = wf.units.index_of(ally_fort).unwrap();
     wf.units.flags[afi] |= UNIT_FLAG_FORTIFIED;
@@ -269,7 +269,7 @@ fn smoke_barrage_cost_cooldown_fow_scatter_timing_zero_damage_duration_and_cap()
         SMOKE_POS_Z, SMOKE_RADIUS, SMOKE_REMAINING_SEC,
     };
 
-    let mut w = new_open_arena(9101);
+    let mut w = new_open_arena();
     w.players[0].credits = 450.0;
     let scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
     let victim_inf =
@@ -401,7 +401,7 @@ fn smoke_barrage_cost_cooldown_fow_scatter_timing_zero_damage_duration_and_cap()
     );
 
     // 5. Shroud smoke call: identical Shroud bias (9.0..18.0) & scatter (27.0)
-    let mut ws = new_open_arena(9102);
+    let mut ws = new_open_arena();
     ws.players[0].credits = 2000.0;
     let sc = ws.spawn_match_unit(UnitKind::Infantry, 0, 0, 150.0, 150.0, 0.0);
     ws.refresh_spatial_and_fow();
@@ -420,7 +420,7 @@ fn smoke_barrage_cost_cooldown_fow_scatter_timing_zero_damage_duration_and_cap()
     );
 
     // 6. Cap at MAX_SMOKE_CLOUDS (64) evicting oldest cleanly
-    let mut wc = new_open_arena(9103);
+    let mut wc = new_open_arena();
     for k in 0..MAX_SMOKE_CLOUDS {
         wc.smoke_clouds.push(SmokeCloud {
             x: 80.0 + (k as f32),

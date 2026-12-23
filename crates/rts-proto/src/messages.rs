@@ -1739,8 +1739,7 @@ pub enum ServerMessage {
         /// Number of teams in the match (`2..=MAX_TEAMS`).
         team_count: u8,
         map: MapId,
-        /// `MapLayout::encode`d layout that the client builds its terrain from. Empty for `Classic`,
-        /// which the client generates from `map_seed`.
+        /// `MapLayout::encode`d layout that the client builds its terrain from.
         layout: Vec<u8>,
         /// `MapLayout::tile_hash` of the server's terrain, to notice a client that built another map.
         tile_hash: u64,
@@ -1934,7 +1933,7 @@ impl ServerMessage {
                     roster.push(PlayerRosterEntry::decode(&mut r)?);
                 }
                 let team_count = r.read_u8()?.clamp(2, rts_sim::MAX_TEAMS as u8);
-                let map = MapId::from_id(&r.read_short_str()?);
+                let map = r.read_map_id()?;
                 let layout = r.read_blob(rts_sim::map_layout::MAX_LAYOUT_BYTES)?;
                 let tile_hash = r.read_u64()?;
                 Self::MatchStart {

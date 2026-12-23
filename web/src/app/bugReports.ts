@@ -262,5 +262,9 @@ function parseReport(text: string): Record<string, unknown> | string {
   if (typeof state !== 'string' || state.trim().length === 0) {
     return 'Invalid bug report: missing current_state_b64 snapshot.';
   }
+  const setup = report.initial_setup as { map?: unknown } | undefined;
+  if (setup?.map === undefined || setup.map === 'classic') {
+    return 'This bug report is from a map that is no longer in the game.';
+  }
   return report;
 }

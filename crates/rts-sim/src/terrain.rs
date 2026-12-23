@@ -1,12 +1,10 @@
-//! Map terrain grid, building footprint occupancy, data-driven JSON map metadata,
-//! and symmetric procedural map generation for 2-team up to 8-team (32-player) matches.
+//! Map terrain grid, building footprint occupancy, and data-driven JSON map metadata.
 
 use std::f32::consts::TAU;
 
 use serde::{Deserialize, Serialize};
 
-use crate::map_features::{build_map_features, BankStyle, BridgeSpan, MapFeatures, MapTier};
-use crate::map_layout::{self, layout_for_seed};
+use crate::map_features::{BridgeSpan, MapFeatures, MapTier};
 use crate::placement_rule::footprint_problem;
 use crate::types::{BuildingKind, FowState, MapBiome, MapId, NavLayer, TerrainCell, UnitKind};
 
@@ -60,7 +58,6 @@ pub struct MapMetadata {
     pub team_count: u8,
     pub spawn_regions: Vec<SpawnRegion>,
     pub civilian_buildings: Vec<CivilianPlacement>,
-    #[serde(default, skip_serializing_if = "MapId::is_classic")]
     pub map: MapId,
 }
 
@@ -259,7 +256,7 @@ impl TerrainGrid {
             let z = iz as f32 + 0.5;
             for ix in 0..self.width {
                 let x = ix as f32 + 0.5;
-                let (raw_sdf, _) = features.sample_river_sdf(x, z);
+                let raw_sdf = features.sample_river_sdf(x, z);
                 let min_spawn_dist = spawn_regions
                     .iter()
                     .map(|sr| ((x - sr.center_x).powi(2) + (z - sr.center_z).powi(2)).sqrt())
@@ -638,155 +635,6 @@ impl TerrainGrid {
     }
 }
 
-/// Generates a symmetric deterministic procedural map supporting 2..=8 teams (up to 32 players).
-pub fn generate_procedural_map(
-    seed: u64,
-    width: u32,
-    height: u32,
-    team_count: u8,
-    biome: MapBiome,
-) -> (TerrainGrid, MapMetadata) {
-    let (grid, meta, _features) =
-        generate_procedural_map_with_features(seed, width, height, team_count, biome);
-    (grid, meta)
-}
-
-/// Generates the terrain for `map`, falling back to the classic maps when it does not support
-/// the requested team count or size. This makes the layout from the seed, which takes a while. A client
-/// that was sent a layout must use [`map_layout::build`] instead.
-pub fn generate_map(
-    map: MapId,
-    seed: u64,
-    width: u32,
-    height: u32,
-    team_count: u8,
-    biome: MapBiome,
-) -> (TerrainGrid, MapMetadata, MapFeatures) {
-    let map = map.resolve(team_count, width, height);
-    layout_for_seed(map, seed, team_count, width)
-        .map(|layout| map_layout::build(&layout))
-        .unwrap_or_else(|| {
-            generate_procedural_map_with_features(seed, width, height, team_count, biome)
-        })
-}
-
-/// Generates a symmetric deterministic procedural map along with its vector/SDF [`MapFeatures`].
-pub fn generate_procedural_map_with_features(
-    seed: u64,
-    width: u32,
-    height: u32,
-    team_count: u8,
-    biome: MapBiome,
-) -> (TerrainGrid, MapMetadata, MapFeatures) {
-    let teams = team_count.clamp(2, 8);
-    let mut grid = TerrainGrid::new(width, height);
-    let phase = ((seed % 1024) as f32) * 0.017;
-
-    let scale_down = ((width.min(height) as f32) / 256.0).min(1.0);
-    let spawn_forest_keepout = 26.0 * scale_down;
-    let spawn_civ_keepout = 24.0 * scale_down;
-
-    let spawn_regions = team_spawn_regions(width, height, teams);
-
-    let (features, raw_civs) = build_map_features(seed, width, height, teams, biome);
-    grid.bridges = features.bridges.clone();
-
-    // Pass 1: Soft undulating pastoral meadows sculpted by plateaus, plazas, cliffs, and rivers.
-    sculpt_ground(
-        &mut grid,
-        &features,
-        &spawn_regions,
-        rolling_hills_by_tile(phase, width, height),
-    );
-
-    // Pass 2: Organic stealth forest clusters (keeping spawn zones, plazas, Oil Derrick pads, water & cliffs clear)
-    for fc in &features.forests {
-        let min_x = ((fc.x - fc.radius * 1.25).floor() as i32).max(2) as u32;
-        let max_x = ((fc.x + fc.radius * 1.25).ceil() as i32).min(width as i32 - 3) as u32;
-        let min_z = ((fc.z - fc.radius * 1.25).floor() as i32).max(2) as u32;
-        let max_z = ((fc.z + fc.radius * 1.25).ceil() as i32).min(height as i32 - 3) as u32;
-
-        for iz in min_z..=max_z {
-            for ix in min_x..=max_x {
-                let px = ix as f32 + 0.5;
-                let pz = iz as f32 + 0.5;
-                let near_spawn = spawn_regions.iter().any(|sr| {
-                    ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt()
-                        < spawn_forest_keepout
-                });
-                let near_derrick = raw_civs.iter().any(|&(kind, dx, dz)| {
-                    kind.is_oil_derrick() && (px - dx).powi(2) + (pz - dz).powi(2) < 6.5 * 6.5
-                });
-                if near_spawn
-                    || near_derrick
-                    || features.plazas.iter().any(|p| p.contains(px, pz, 2.0))
-                {
-                    continue;
-                }
-                let idx = grid.index(ix, iz);
-                if grid.river_sdf[idx] < 2.2 {
-                    continue;
-                }
-                let dx = px - fc.x;
-                let dz = pz - fc.z;
-                let angle = dz.atan2(dx);
-                let organic = 1.0 + 0.16 * (angle * 3.0).sin() + 0.10 * (angle * 5.0).cos();
-                if (dx * dx + dz * dz).sqrt() <= fc.radius * organic
-                    && grid.cell_at(ix, iz) == TerrainCell::Open
-                {
-                    let h = grid.height_at(ix, iz);
-                    grid.set_cell(ix, iz, TerrainCell::Forest, h);
-                }
-            }
-        }
-    }
-
-    // Pass 3: Rasterize vector road ribbons & oriented 3D bridges (exact alignment with MapFeatures!)
-    paint_roads_and_bridges(&mut grid, &features);
-
-    // Pass 4: Neutral Oil Derricks & Civilian town placements strictly validated clear of rivers,
-    // roads, bridges & each other! Level a flat concrete-ready pad under every Oil Derrick so
-    // hilltop & countryside pads sit 100% flush with zero floating corners.
-    let mut civilian_buildings: Vec<CivilianPlacement> = Vec::new();
-    for &(kind, rx, rz) in &raw_civs {
-        let search_r = if kind.is_oil_derrick() { 22 } else { 14 };
-        if let Some((px, pz)) = find_clear_civilian_site(
-            &grid,
-            &features,
-            &civilian_buildings,
-            kind,
-            rx,
-            rz,
-            search_r,
-        ) {
-            let near_spawn = spawn_regions.iter().any(|sr| {
-                ((px - sr.center_x).powi(2) + (pz - sr.center_z).powi(2)).sqrt() < spawn_civ_keepout
-            });
-            if !near_spawn {
-                if kind.is_oil_derrick() {
-                    level_flat_building_pad(&mut grid, px, pz, 3.1, 4.8);
-                }
-                civilian_buildings.push(CivilianPlacement { kind, x: px, z: pz });
-            }
-        }
-    }
-
-    let meta = MapMetadata {
-        schema_version: 2,
-        name: format!("Ochre River Valley ({}T-{})", teams, seed),
-        seed,
-        width,
-        height,
-        biome,
-        team_count: teams,
-        spawn_regions,
-        civilian_buildings,
-        map: MapId::Classic,
-    };
-
-    (grid, meta, features)
-}
-
 /// Symmetric spawn region of each team.
 pub(crate) fn team_spawn_regions(width: u32, height: u32, teams: u8) -> Vec<SpawnRegion> {
     let wf = width as f32;
@@ -865,29 +713,6 @@ pub(crate) fn rolling_hills(phase: f32, x: f32, z: f32) -> f32 {
     hill.max(0.55)
 }
 
-/// [`rolling_hills`] for tile centers only. Tables of its waves along x, along z, and along both
-/// diagonals save several calls to the math library per tile.
-fn rolling_hills_by_tile(phase: f32, width: u32, height: u32) -> impl Fn(f32, f32) -> f32 {
-    let table = |len: u32, wave: &dyn Fn(f32) -> f32| -> Vec<f32> {
-        (0..len).map(|i| wave(i as f32)).collect()
-    };
-    let wave_x = table(width, &|ix| libm::sinf((ix + 0.5) * 0.036 + phase));
-    let wave_z = table(height, &|iz| libm::cosf((iz + 0.5) * 0.034 - phase));
-    // By `ix + iz`, and by `ix - iz + height`. The tile centers' halves add up, or cancel out.
-    let wave_sum = table(width + height, &|sum| libm::cosf((sum + 1.0) * 0.022));
-    let wave_difference = table(width + height, &|sum| {
-        libm::sinf((sum - height as f32) * 0.048)
-    });
-    move |x, z| {
-        let (ix, iz) = (x as usize, z as usize);
-        let hill = 0.88
-            + 0.42 * wave_x[ix] * wave_z[iz]
-            + 0.22 * wave_sum[ix + iz]
-            + 0.14 * wave_difference[ix + height as usize - iz];
-        hill.max(0.55)
-    }
-}
-
 /// Fills cells, heights, and river SDF from `ground_height` and the vector features: flattened
 /// spawn plateaus & urban plazas, sculpted cliff plateaus with access ramps, and smooth rivers.
 pub(crate) fn sculpt_ground(
@@ -960,8 +785,7 @@ pub(crate) fn sculpt_ground(
             }
 
             // Smooth continuous river Signed Distance Field (zero staircase edges!)
-            let (raw_sdf, bank_style) =
-                features.sample_river_sdf_near(&river_bounds, &mut nearest_river, x, z);
+            let raw_sdf = features.sample_river_sdf_near(&river_bounds, &mut nearest_river, x, z);
             // Keep spawn regions guaranteed dry
             let sdf = if min_spawn_dist <= spawn_dry_r {
                 raw_sdf.max(6.0)
@@ -974,12 +798,6 @@ pub(crate) fn sculpt_ground(
                 let depth = ((-sdf) / 4.8).clamp(0.0, 1.0);
                 elev = 0.18 - 1.55 * (depth * (2.0 - depth));
                 cell = TerrainCell::Water;
-            } else if bank_style == BankStyle::UrbanSeawall {
-                if sdf < 1.6 {
-                    // Crisp elevated stone quay right up to urban seawall edge
-                    let t = (sdf / 1.6).clamp(0.0, 1.0);
-                    elev = 0.92 * (1.0 - t) + elev.max(0.95) * t;
-                }
             } else if sdf < 4.5 {
                 // Smooth natural rural riverbank grading cleanly from dry shoreline (y >= 0.30,
                 // strictly above rendered water surface y = 0.28) up into pastoral meadow.
@@ -1045,99 +863,6 @@ pub(crate) fn level_flat_building_pad(
             }
         }
     }
-}
-
-/// Finds a dry, flat site strictly clear of rivers (`river_sdf > fp_r + 2.5`), every vector
-/// `RoadPolyline` (`dist > road.width*0.5 + fp_r + 1.2`), every `BridgeSpan`, and existing
-/// civilian buildings. Returns `None` rather than ever placing a building on water or asphalt!
-fn find_clear_civilian_site(
-    grid: &TerrainGrid,
-    features: &MapFeatures,
-    existing: &[CivilianPlacement],
-    kind: BuildingKind,
-    rx: f32,
-    rz: f32,
-    max_r: i32,
-) -> Option<(f32, f32)> {
-    let (fx, fz) = kind.footprint();
-    let hx = (fx as f32) * 0.5;
-    let hz = (fz as f32) * 0.5;
-    let fp_r = (hx * hx + hz * hz).sqrt();
-
-    let ok = |x: f32, z: f32| -> bool {
-        if !grid.can_place_building(kind, x, z) {
-            return false;
-        }
-        // Strict river SDF clearance at center AND all 4 footprint corners
-        if grid.sample_river_sdf(x, z) <= fp_r + 2.5 {
-            return false;
-        }
-        for &(cx_off, cz_off) in &[(-hx, -hz), (hx, -hz), (-hx, hz), (hx, hz)] {
-            if grid.sample_river_sdf(x + cx_off, z + cz_off) <= 2.0 {
-                return false;
-            }
-        }
-        // Strict vector road & bridge clearance
-        if features.min_road_clearance(x, z) <= fp_r + 1.2 {
-            return false;
-        }
-        if features.is_near_bridge(x, z, fp_r + 1.5) {
-            return false;
-        }
-        // Reject any footprint tile touching Road, Bridge, Water, Cliff, or Forest
-        let min_x = (x - hx - 0.5).floor() as i32;
-        let max_x = (x + hx + 0.5).floor() as i32;
-        let min_z = (z - hz - 0.5).floor() as i32;
-        let max_z = (z + hz + 0.5).floor() as i32;
-        for iz in min_z..=max_z {
-            for ix in min_x..=max_x {
-                if !grid.in_bounds(ix, iz) {
-                    return false;
-                }
-                if grid.cell_at(ix as u32, iz as u32) != TerrainCell::Open {
-                    return false;
-                }
-            }
-        }
-        // Clear of already-placed civilian buildings
-        for other in existing {
-            let (ofx, ofz) = other.kind.footprint();
-            let or = (((ofx as f32) * 0.5).powi(2) + ((ofz as f32) * 0.5).powi(2)).sqrt();
-            let min_d = fp_r + or + 1.6;
-            if (x - other.x).powi(2) + (z - other.z).powi(2) < min_d * min_d {
-                return false;
-            }
-        }
-        true
-    };
-
-    if ok(rx, rz) {
-        return Some((rx, rz));
-    }
-    let bx = rx.floor() as i32;
-    let bz = rz.floor() as i32;
-    for r in 1..=max_r {
-        let mut best: Option<(f32, f32, f32)> = None;
-        for dz in -r..=r {
-            for dx in -r..=r {
-                if dx.abs() != r && dz.abs() != r {
-                    continue;
-                }
-                let tx = (bx + dx) as f32 + 0.5;
-                let tz = (bz + dz) as f32 + 0.5;
-                if ok(tx, tz) {
-                    let d_sq = (tx - rx).powi(2) + (tz - rz).powi(2);
-                    if best.is_none_or(|b| d_sq < b.0) {
-                        best = Some((d_sq, tx, tz));
-                    }
-                }
-            }
-        }
-        if let Some((_, tx, tz)) = best {
-            return Some((tx, tz));
-        }
-    }
-    None
 }
 
 /// Paints a vector road segment onto land cells (`TerrainCell::Road`) without overwriting water/cliffs.

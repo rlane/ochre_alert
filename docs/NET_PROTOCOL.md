@@ -195,9 +195,9 @@ Sent on match start, spectator join, and mid-match reconnect before `FullBaselin
 | `reconnect_token` | `u64` | Secret session token used in `rejoin_match` (`0x0B`) to reconnect mid-match |
 | `unit_cap` | `u16` | Effective per-player unit cap |
 | `roster` | `Vec<PlayerRosterEntry>` | `u8` count of `(player_id: u8, team_id: u8, is_ai: bool, name: ShortString)` |
-| `team_count` | `u8` | Authoritative number of teams (`2..=32`, e.g. `2` for 1v1..16v16, `4` for 4v4v4v4 / 8v8v8v8) used for deterministic map/terrain generation |
-| `map` | `short_str` | Map ID (`MapId::id`: `classic`, `alpine_village`, `urban_desert`, `farmland`) |
-| `layout` | `ByteBlob` | The finished map (`MapLayout::encode`: zlib-compressed JSON, at most 64 KB). Clients build their terrain from it and never from the seed. Empty for `classic`, which clients build from the seed. |
+| `team_count` | `u8` | Authoritative number of teams (`2..=4`, e.g. `2` for 1v1..16v16, `4` for 4v4v4v4 / 8v8v8v8) |
+| `map` | `short_str` | Map ID (`MapId::id`: `alpine_village`, `urban_desert`, `farmland`) |
+| `layout` | `ByteBlob` | The finished map (`MapLayout::encode`: zlib-compressed JSON, at most 64 KB). Clients build their terrain from it and never from the seed. |
 | `tile_hash` | `u64` | FNV-1a hash of the server's terrain tiles. A client whose tiles differ reports it. |
 
 ### `0x83 FullBaselineSnapshot`

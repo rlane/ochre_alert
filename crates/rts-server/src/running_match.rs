@@ -6,12 +6,12 @@ use std::time::Instant;
 
 use rts_ai::{BotDifficulty, BotProfile, ManagedBot};
 use rts_proto::{
-    CameraViewport, LobbySummary, MatchEndReason, NetCommand, PingKind, PlayerMatchStats,
-    PlayerRosterEntry, ServerLobbyMsg, ServerMessage, DEFAULT_TICK_HZ, OMNISCIENT_TEAM,
-    PROTOCOL_VERSION,
+    map_type_to_map_id, CameraViewport, LobbySummary, MatchEndReason, NetCommand, PingKind,
+    PlayerMatchStats, PlayerRosterEntry, ServerLobbyMsg, ServerMessage, DEFAULT_TICK_HZ,
+    OMNISCIENT_TEAM, PROTOCOL_VERSION,
 };
 use rts_sim::map_layout::MapLayout;
-use rts_sim::types::{MapBiome, MapPingKind};
+use rts_sim::types::MapPingKind;
 use rts_sim::World;
 
 use crate::config::ServerConfig;
@@ -20,7 +20,7 @@ use crate::lobby::{Lobby, LobbyError, MatchInfo, Occupant};
 use crate::replay::{ReplayHeader, ReplayRecorder};
 use crate::session::{ClientSession, TeamFow, Viewer};
 use crate::sim_adapter::{
-    apply_net_command, check_match_end, create_match_world_on_map, extract_tick_data,
+    apply_net_command, check_match_end, create_match_world, extract_tick_data,
     extract_tick_data_into, MatchSlotSpec,
 };
 
@@ -49,7 +49,7 @@ pub(crate) struct TickOutput {
 
 pub(crate) struct RunningMatch {
     pub info: MatchInfo,
-    /// `MapLayout::encode`d layout, or empty for `Classic`.
+    /// `MapLayout::encode`d layout.
     layout: Vec<u8>,
     /// `MapLayout::tile_hash` of the terrain, with which clients check theirs.
     tile_hash: u64,
@@ -118,14 +118,11 @@ impl RunningMatch {
                 name: p.name.clone(),
             })
             .collect();
-        let biome = map_type_to_biome(&info.map_type);
-        let layout = info.layout_key().map(|key| {
-            let finished = lobby.layout.get(key);
-            finished.unwrap_or_else(|| Arc::new(make_layout(key)))
-        });
-        let encoded_layout = layout.as_ref().map_or_else(Vec::new, |l| l.encode());
-        let map = info.resolved_map();
-        let new_world = create_match_world_on_map(&info.settings, &slots, map, layout, biome);
+        let key = info.layout_key();
+        let finished = lobby.layout.get(key);
+        let layout = finished.unwrap_or_else(|| Arc::new(make_layout(key)));
+        let encoded_layout = layout.encode();
+        let new_world = create_match_world(&info.settings, &slots, layout);
 
         let keyframe_interval = config.replay_keyframe_interval.max(1);
         let mut running = Self {
@@ -154,7 +151,7 @@ impl RunningMatch {
                 tick_hz: DEFAULT_TICK_HZ,
                 keyframe_interval,
                 roster: running.roster.clone(),
-                map,
+                map: map_type_to_map_id(&running.info.map_type),
                 layout: running.layout.clone(),
             });
             replay.record_tick(&extract_tick_data(&new_world, &[]).omniscient);
@@ -306,7 +303,7 @@ impl RunningMatch {
                 unit_cap: settings.unit_cap(self.roster.len()),
                 roster: self.roster.clone(),
                 team_count: settings.team_count,
-                map: self.info.resolved_map(),
+                map: map_type_to_map_id(&self.info.map_type),
                 layout: self.layout.clone(),
                 tile_hash: self.tile_hash,
             },
@@ -452,13 +449,4 @@ fn distinct_teams(viewers: impl Iterator<Item = Viewer>) -> Vec<u8> {
 
 fn bot_name(profile: BotProfile, player_id: u8) -> String {
     format!("{} ({})", profile.display_name(), player_id + 1)
-}
-
-/// Biome label for classic maps; authored maps bring their own biome.
-fn map_type_to_biome(map_type: &str) -> MapBiome {
-    if map_type.eq_ignore_ascii_case("Moated Town Island") {
-        MapBiome::UrbanRiver
-    } else {
-        MapBiome::TemperateTown
-    }
 }

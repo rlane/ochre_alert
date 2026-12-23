@@ -15,16 +15,16 @@ use std::f32::consts::TAU;
 use serde::{Deserialize, Serialize};
 
 use crate::map_features::{
-    BankStyle, BiomeKind, BridgeSpan, BridgeStyle, CliffRidge, CropField, CropKind,
-    CrosswalkMarker, ForestSpecies, MapFeatures, RiverPoint, RiverSpline, RoadKind, RoadPolyline,
-    RoundSquare, UrbanPlaza, BRIDGE_DECK_HEIGHT, SCREEN_0_DEG, SCREEN_90_DEG,
+    BiomeKind, BridgeSpan, CliffRidge, CropField, CropKind, CrosswalkMarker, ForestSpecies,
+    MapFeatures, RiverPoint, RiverSpline, RoadKind, RoadPolyline, RoundSquare, UrbanPlaza,
+    BRIDGE_DECK_HEIGHT, SCREEN_0_DEG, SCREEN_90_DEG,
 };
 use crate::mapgen;
 use crate::terrain::{
     level_flat_building_pad, paint_roads_and_bridges, rolling_hills, sculpt_ground,
     team_spawn_regions, CivilianPlacement, MapMetadata, TerrainGrid,
 };
-use crate::types::{BuildingKind, MapBiome, MapId, TerrainCell};
+use crate::types::{BuildingKind, MapBiome, MapId, TerrainCell, MAP_SIZES, MAP_TEAM_COUNTS};
 
 /// Half width (tiles) of an open square between city streets.
 const CITY_SQUARE_HALF: f32 = 11.0;
@@ -49,6 +49,7 @@ pub struct MapLayout {
     /// Version of the generator that made this layout, or 0 for a standard layout.
     #[serde(default)]
     pub generator_version: u8,
+    /// The files of the standard layouts leave this out.
     #[serde(default)]
     pub map: MapId,
     #[serde(default)]
@@ -169,7 +170,7 @@ macro_rules! layouts {
 /// Match seed that stands for a map's standard layout.
 pub const STANDARD_LAYOUT_SEED: u64 = 0;
 
-/// Embeds every team count and size a map comes in: `MapId::resolve` must agree with this list.
+/// Embeds every team count and size a map comes in: `MAP_TEAM_COUNTS` and `MAP_SIZES`.
 macro_rules! all_layouts {
     ($map:literal) => {
         layouts!($map:
@@ -188,7 +189,6 @@ const FARMLAND: &[Layout] = all_layouts!("farmland");
 
 fn map_layouts(map: MapId) -> &'static [Layout] {
     match map {
-        MapId::Classic => &[],
         MapId::AlpineVillage => ALPINE_VILLAGE,
         MapId::UrbanDesert => URBAN_DESERT,
         MapId::Farmland => FARMLAND,
@@ -203,7 +203,7 @@ fn map_style(map: MapId) -> MapStyle {
             MapBiome::DesertIndustrial,
             ForestSpecies::Mixed,
         ),
-        MapId::Classic | MapId::Farmland => (
+        MapId::Farmland => (
             "Farmland",
             MapBiome::TemperateTown,
             ForestSpecies::Broadleaf,
@@ -237,7 +237,7 @@ pub fn standard_layout(map: MapId, teams: u8, size: u32) -> Option<MapLayout> {
 }
 
 /// The layout for a match: the standard one for [`STANDARD_LAYOUT_SEED`], otherwise a generated one.
-/// Returns `None` for `Classic` and for settings that `map` does not support.
+/// Returns `None` for a team count or size that maps do not come in.
 pub fn layout_for_seed(map: MapId, seed: u64, teams: u8, size: u32) -> Option<MapLayout> {
     if seed == STANDARD_LAYOUT_SEED {
         standard_layout(map, teams, size)
@@ -273,7 +273,7 @@ impl MapLayout {
     /// Rejects layouts that could make [`build`] panic or run for very long.
     fn validate(&self) -> Result<(), String> {
         let bad = |what: &str| Err(format!("map layout has bad {what}"));
-        if self.map.is_classic() || self.map.resolve(self.teams, self.size, self.size) != self.map {
+        if !MAP_TEAM_COUNTS.contains(&self.teams) || !MAP_SIZES.contains(&self.size) {
             return bad("settings");
         }
         if !self.bases.is_empty() && self.bases.len() != usize::from(self.teams) {
@@ -423,12 +423,7 @@ fn map_features(file: &MapLayout, spec: &MapStyle) -> MapFeatures {
         .map(|points| RiverSpline {
             points: points
                 .iter()
-                .map(|&[x, z, half_width]| RiverPoint {
-                    x,
-                    z,
-                    half_width,
-                    bank_style: BankStyle::NaturalBank,
-                })
+                .map(|&[x, z, half_width]| RiverPoint { x, z, half_width })
                 .collect(),
         })
         .collect();
@@ -443,7 +438,6 @@ fn map_features(file: &MapLayout, spec: &MapStyle) -> MapFeatures {
             width: b.width,
             deck_height: BRIDGE_DECK_HEIGHT,
             ramp_len: b.ramp_len,
-            style: BridgeStyle::StoneArch,
             screen_angle_deg: screen_angle_deg(b.b[0] - b.a[0], b.b[1] - b.a[1]),
         })
         .collect();
@@ -533,7 +527,7 @@ fn map_features(file: &MapLayout, spec: &MapStyle) -> MapFeatures {
         bridges,
         plazas,
         cliffs,
-        forest_species: Some(spec.forest_species),
+        forest_species: spec.forest_species,
         fields,
         round_squares,
         fountains,
@@ -655,12 +649,12 @@ mod tests {
 
     #[test]
     fn every_supported_team_count_and_size_has_a_layout() {
-        for map in MapId::ALL.into_iter().filter(|m| !m.is_classic()) {
+        for map in MapId::ALL {
             for teams in 2..=8 {
                 for size in [64, 192, 256, 320, 384, 512] {
                     let shipped = all_layouts().any(|l| l == (map, teams, size));
                     assert_eq!(
-                        map.resolve(teams, size, size) == map,
+                        MAP_TEAM_COUNTS.contains(&teams) && MAP_SIZES.contains(&size),
                         shipped,
                         "{}",
                         layout_name(map, teams, size)
@@ -736,10 +730,9 @@ mod tests {
             MapLayout::decode(&bomb).is_err(),
             "too long after decompression"
         );
-        let spoil: [fn(&mut MapLayout); 8] = [
+        let spoil: [fn(&mut MapLayout); 7] = [
             |l| l.size = 100_000,
             |l| l.teams = 9,
-            |l| l.map = MapId::Classic,
             |l| l.forest_runs.push([0, 190, 50]),
             |l| l.crop_runs.corn.push([4_000_000_000, 0, 1]),
             |l| l.buildings.push((BuildingKind::OilDerrick, 1e9, 5.0)),

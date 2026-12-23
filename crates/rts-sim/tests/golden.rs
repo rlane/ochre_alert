@@ -11,9 +11,10 @@ use std::fmt::Write;
 
 use rts_sim::abi::{COMMAND_STRIDE_WORDS, DEFAULT_MAX_UNITS, HDR_SIM_FLAGS};
 use rts_sim::digest::digest_of;
-use rts_sim::types::{Rng, SIM_FLAG_PARALLEL};
+use rts_sim::map_layout::STANDARD_LAYOUT_SEED;
+use rts_sim::types::{Rng, MAP_SIZES, MAP_TEAM_COUNTS, SIM_FLAG_PARALLEL};
 use rts_sim::{
-    BuildingKind, CommandType, DoubleBufferedSnapshots, MapBiome, MatchConfig, PlayerCommand,
+    BuildingKind, CommandType, DoubleBufferedSnapshots, MapId, MatchConfig, PlayerCommand,
     SimCommand, UnitKind, World, SCENARIO_NAMES,
 };
 use rts_testkit::random_match::{
@@ -364,31 +365,28 @@ fn golden_browser_commands() {
     check_cases(vec![("browser_commands".into(), Box::new(run))]);
 }
 
-/// One line per generated map, over sizes, team counts, biomes and seeds.
+/// One line per map, over sizes, team counts and seeds.
 #[test]
 fn golden_map_generation() {
-    let biomes = [
-        MapBiome::TemperateTown,
-        MapBiome::DesertIndustrial,
-        MapBiome::SnowyAlpine,
-        MapBiome::UrbanRiver,
-    ];
     let mut configs = Vec::new();
-    for size in [192, 256, 320, 384] {
-        for (players, teams) in [(2, 2), (3, 3), (4, 4), (32, 2), (32, 4), (8, 8)] {
-            configs.push((size, players, teams, biomes[0], 1));
-            configs.push((size, players, teams, biomes[3], 2));
+    for map in MapId::ALL {
+        for size in MAP_SIZES {
+            for teams in MAP_TEAM_COUNTS {
+                configs.push((map, size, teams * 2, teams, STANDARD_LAYOUT_SEED));
+            }
         }
+        configs.push((map, 256, 32, 2, 1));
+        configs.push((map, 256, 32, 4, 2));
     }
-    configs.extend(biomes.map(|b| (256, 2, 2, b, 3)));
 
-    let describe = |&(size, players, teams, biome, seed): &(u32, u8, u8, MapBiome, u64)| {
+    let describe = |&(map, size, players, teams, seed): &(MapId, u32, u8, u8, u64)| {
         let mut cfg = MatchConfig::symmetric_sized(seed, players, teams, size, size);
-        cfg.biome = biome;
+        cfg.map = map;
         let w = World::new_match(cfg);
         format!(
-            "{size} {players}p {teams}t {biome:?} seed={seed} terrain={:016x} features={:016x} \
+            "{} {size} {players}p {teams}t seed={seed} terrain={:016x} features={:016x} \
              metadata={:016x} buildings={:016x} units={:016x}\n",
+            map.id(),
             digest_of(&w.terrain),
             digest_of(&w.map_features),
             digest_of(&w.map_metadata),

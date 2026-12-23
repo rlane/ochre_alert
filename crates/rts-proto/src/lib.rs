@@ -1217,7 +1217,7 @@ mod tests {
                 team_count: 2,
                 bot_profiles: vec!["opus_med".to_string()],
                 ai_difficulty: 3,
-                map: MapId::Classic,
+                map: MapId::Farmland,
             },
             vec![BugReportCommand {
                 tick: 12,
@@ -1289,13 +1289,23 @@ mod tests {
             "initial_setup": {
                 "kind": "skirmish",
                 "player_count": 2,
-                "team_count": 2
+                "team_count": 2,
+                "map": "farmland"
             },
             "replay_commands": [],
             "current_state_b64": encode_base64(cur_state),
             "client_meta": { "fps": 60 }
         })
         .to_string();
+        // Reports from the time of the classic maps cannot be replayed: the maps are gone.
+        for (old_map, problem) in [
+            (r#""map":"classic""#, "unknown variant `classic`"),
+            (r#""no_map":0"#, "missing field `map`"),
+        ] {
+            let old = legacy_json.replace(r#""map":"farmland""#, old_map);
+            let error = BugReportBundle::from_json(&old).unwrap_err();
+            assert!(error.contains(problem), "{error}");
+        }
         let legacy = BugReportBundle::from_json(&legacy_json).expect("parse legacy .oabug.json");
         assert!(legacy.description.is_empty());
         assert_eq!(legacy.git_commit, None);
@@ -1800,7 +1810,7 @@ mod tests {
             }
         ));
 
-        let legacy_detail = r#"{"type":"lobby_detail","match_id":1,"match_name":"Old","host_client_id":1,"your_client_id":1,"map_seed":42,"team_count":2,"map_type":"Temperate River Town","max_players":4,"slots":[],"spectators":[],"connected_humans":[]}"#;
+        let legacy_detail = r#"{"type":"lobby_detail","match_id":1,"match_name":"Old","host_client_id":1,"your_client_id":1,"map_seed":42,"team_count":2,"map_type":"Farmland","max_players":4,"slots":[],"spectators":[],"connected_humans":[]}"#;
         let parsed_detail = ServerLobbyMsg::from_json(legacy_detail).expect("legacy lobby_detail");
         assert!(matches!(
             parsed_detail,

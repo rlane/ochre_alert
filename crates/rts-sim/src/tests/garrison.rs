@@ -6,7 +6,7 @@ use crate::*;
 
 #[test]
 fn civilian_garrison_stealth_and_collapse_ejection() {
-    let mut world = World::new_match(MatchConfig::skirmish_1v1(13));
+    let mut world = World::new_match(MatchConfig::on_proving_ground(2));
     // Find a civilian building
     let civ_bi = (0..world.buildings.len())
         .find(|&i| {
@@ -62,7 +62,7 @@ fn civilian_garrison_stealth_and_collapse_ejection() {
 
 #[test]
 fn garrison_order_clears_when_civilian_building_is_full() {
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let civ_bi = (0..w.buildings.len())
         .find(|&bi| {
             BuildingKind::from_u8(w.buildings.kind[bi]) == Some(BuildingKind::CivilianSmall)
@@ -121,7 +121,7 @@ fn garrison_order_clears_when_civilian_building_is_full() {
 
 #[test]
 fn garrison_ungarrison_and_collapse_preserve_exact_entity_id() {
-    let mut w = new_open_arena(202);
+    let mut w = new_open_arena();
     let civ = w.spawn_match_building(
         BuildingKind::CivilianSmall,
         NEUTRAL_ID,
@@ -202,7 +202,7 @@ fn garrison_ungarrison_and_collapse_preserve_exact_entity_id() {
 
 /// Flat empty ground with one civilian building at (120, 120), and no other units or buildings.
 fn big_building_arena(kind: BuildingKind) -> (World, u32) {
-    let mut w = new_open_arena(610);
+    let mut w = new_open_arena();
     let id = w.spawn_match_building(kind, NEUTRAL_ID, NEUTRAL_ID, 120.0, 120.0, 1.0);
     w.refresh_spatial_and_fow();
     (w, id)

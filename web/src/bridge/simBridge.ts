@@ -453,9 +453,8 @@ export class SimBridge extends SnapshotReader {
   }
 
   /**
-   * Builds the map of a multiplayer match from the `layout` that the server sent (Classic has
-   * none and uses the seed), and copies its terrain to `targetViews`. Call before
-   * `attachExternalMode`.
+   * Builds the map of a multiplayer match from the `layout` that the server sent, and copies its
+   * terrain to `targetViews`. Call before `attachExternalMode`.
    */
   public async prepareMultiplayerTerrain(
     targetViews: SnapshotViews,
@@ -471,7 +470,7 @@ export class SimBridge extends SnapshotReader {
       seed,
       mapWidth,
       mapHeight,
-      teamCount: Math.max(2, Math.min(8, teamCount | 0)),
+      teamCount: Math.max(2, Math.min(4, teamCount | 0)),
       mapId,
       layout,
     });

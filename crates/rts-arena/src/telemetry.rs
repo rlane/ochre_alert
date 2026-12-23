@@ -1,5 +1,6 @@
 //! Rich per-match and aggregate RTS telemetry for self-play diagnostics.
 
+use rts_sim::types::MapId;
 use rts_sim::PlayerCommand;
 use serde::{Deserialize, Serialize};
 
@@ -173,7 +174,7 @@ fn default_map_size() -> u32 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MatchReport {
     pub seed: u64,
-    pub biome: String,
+    pub map: String,
     #[serde(default = "default_map_size")]
     pub map_size: u32,
     pub mode: String,
@@ -454,17 +455,12 @@ impl EvalSummary {
             cmd_b.artillery_call, cmd_b.smoke_call, cmd_b.repair_at_building, cmd_b.repair_unit, cmd_b.hold_fire, cmd_b.map_ping
         );
 
-        // Per-biome breakdown
+        // Per-map breakdown
         println!(
             "--------------------------------------------------------------------------------"
         );
-        for biome in [
-            "TemperateTown",
-            "DesertIndustrial",
-            "SnowyAlpine",
-            "UrbanRiver",
-        ] {
-            let sub: Vec<&MatchReport> = self.reports.iter().filter(|r| r.biome == biome).collect();
+        for map in MapId::ALL.map(MapId::id) {
+            let sub: Vec<&MatchReport> = self.reports.iter().filter(|r| r.map == map).collect();
             if sub.is_empty() {
                 continue;
             }
@@ -473,8 +469,8 @@ impl EvalSummary {
             let to = sub.iter().filter(|r| r.side_a_won.is_none()).count();
             let sc = sub.iter().map(|r| r.score_a).sum::<f32>() / sub.len() as f32;
             println!(
-                "  Biome {:16} | A_W={} B_W={} TO={} | Score A = {:5.1}%",
-                biome,
+                "  Map {:16} | A_W={} B_W={} TO={} | Score A = {:5.1}%",
+                map,
                 wa,
                 wb,
                 to,
@@ -500,8 +496,8 @@ impl EvalSummary {
                 );
                 for r in losses.into_iter().take(dump_losses) {
                     println!(
-                        "  Match seed={} biome={} size={}x{} swapped={} dur={:.0}s score_a={:.2} (A bldg_hp={:.0} arm={:.0} vs B bldg_hp={:.0} arm={:.0})",
-                        r.seed, r.biome, r.map_size, r.map_size, r.swapped, r.duration_sec, r.score_a,
+                        "  Match seed={} map={} size={}x{} swapped={} dur={:.0}s score_a={:.2} (A bldg_hp={:.0} arm={:.0} vs B bldg_hp={:.0} arm={:.0})",
+                        r.seed, r.map, r.map_size, r.map_size, r.swapped, r.duration_sec, r.score_a,
                         r.team_a.final_bldg_hp, r.team_a.final_army_value,
                         r.team_b.final_bldg_hp, r.team_b.final_army_value
                     );

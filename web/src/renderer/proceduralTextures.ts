@@ -20,8 +20,8 @@ export interface ProceduralTextureSuite extends GroundTextures {
   plazaNormal: THREE.DataTexture;
   brickAlbedo: THREE.DataTexture;
   brickNormal: THREE.DataTexture;
-  seawallAlbedo: THREE.DataTexture;
-  seawallNormal: THREE.DataTexture;
+  masonryAlbedo: THREE.DataTexture;
+  masonryNormal: THREE.DataTexture;
   craterDecal: THREE.DataTexture;
   /** Replaces the ground textures. Anything drawn with the old ones must be rebuilt. */
   setBiome: (palette: BiomePalette) => void;
@@ -484,7 +484,7 @@ export function createProceduralTextureSuite(
   }
   const brickNorm = buildNormalFromHeight(brickH, N, 2.0);
 
-  // --- 7. Cut-Stone Ashlar Masonry Seawall & Bridge Abutment Courses ---
+  // --- 7. Cut-Stone Ashlar Masonry, for Bridge Abutment Courses ---
   const wallCol = new Uint8Array(pixels * 4);
   const wallH = new Float32Array(pixels);
   const COURSES = 8;
@@ -602,8 +602,8 @@ export function createProceduralTextureSuite(
   const plazaNormal = makeDataTexture(plazaNorm, N, false, maxAnisotropy);
   const brickAlbedo = makeDataTexture(brickCol, N, true, maxAnisotropy);
   const brickNormal = makeDataTexture(brickNorm, N, false, maxAnisotropy);
-  const seawallAlbedo = makeDataTexture(wallCol, N, true, maxAnisotropy);
-  const seawallNormal = makeDataTexture(wallNorm, N, false, maxAnisotropy);
+  const masonryAlbedo = makeDataTexture(wallCol, N, true, maxAnisotropy);
+  const masonryNormal = makeDataTexture(wallNorm, N, false, maxAnisotropy);
   const craterDecal = makeDataTexture(craterData, CN, true, maxAnisotropy, false);
 
   const suite: ProceduralTextureSuite = {
@@ -614,8 +614,8 @@ export function createProceduralTextureSuite(
     plazaNormal,
     brickAlbedo,
     brickNormal,
-    seawallAlbedo,
-    seawallNormal,
+    masonryAlbedo,
+    masonryNormal,
     craterDecal,
     setBiome: (next) => {
       for (const texture of Object.values(ground)) texture.dispose();
@@ -630,8 +630,8 @@ export function createProceduralTextureSuite(
       plazaNormal.dispose();
       brickAlbedo.dispose();
       brickNormal.dispose();
-      seawallAlbedo.dispose();
-      seawallNormal.dispose();
+      masonryAlbedo.dispose();
+      masonryNormal.dispose();
       craterDecal.dispose();
     },
   };

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 #[test]
 fn map_has_every_kind_of_terrain() {
-    let world = World::new_match(MatchConfig::symmetric(42, 8, 2));
+    let world = World::new_match(MatchConfig::on_proving_ground(8));
     for kind in [
         TerrainCell::Open,
         TerrainCell::Road,
@@ -205,7 +205,7 @@ fn all_six_curated_scenarios_load_and_step_cleanly() {
 
 #[test]
 fn world_checkpoint_preserves_map_features_and_river_sdf() {
-    let w = World::new_match(MatchConfig::skirmish_1v1(99));
+    let w = World::new_match(MatchConfig::on_proving_ground(2));
     let bytes = w.to_checkpoint_bytes().expect("checkpoint encode");
     let restored = World::from_checkpoint_bytes(&bytes).expect("checkpoint decode");
     assert_eq!(

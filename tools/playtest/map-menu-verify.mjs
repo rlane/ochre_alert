@@ -67,9 +67,9 @@ try {
   };
 
   await openMenu();
-  check('Classic', { ...(await panel()), code: '' }, { layout: null, seedShown: true, code: '', picture: false, error: '' });
+  check('first map', { ...(await panel()), code: '' }, { layout: 'random', seedShown: true, code: '', picture: true, error: '' });
   const listed = await page.$$eval('#sk-map option', (os) => os.map((o) => ({ id: o.value, label: o.textContent })));
-  const maps = listed.filter((m) => m.id !== 'classic' && (!onlyMap || m.id === onlyMap));
+  const maps = listed.filter((m) => !onlyMap || m.id === onlyMap);
   if (!maps.length) problems.push('no maps in the menu');
   for (const { id, label } of maps) {
     for (const [size, tiles] of onlyPart === 'random' ? [] : [['small', 192], ['medium', 256], ['large', 320], ['huge', 384]]) {

@@ -34,7 +34,7 @@ impl LobbyLayout {
 
 pub(crate) fn make_layout((map, seed, teams, size): LayoutKey) -> MapLayout {
     map_layout::layout_for_seed(map, seed, teams, size)
-        .expect("a resolved map supports the settings")
+        .expect("lobbies only have settings that maps support")
 }
 
 impl ServerCore {
@@ -44,9 +44,7 @@ impl ServerCore {
         let Some(Match::Lobby(lobby)) = self.matches.get_mut(&match_id) else {
             return;
         };
-        let Some(key) = lobby.info.layout_key() else {
-            return;
-        };
+        let key = lobby.info.layout_key();
         if lobby.layout.is_running || lobby.layout.get(key).is_some() {
             return;
         }
@@ -69,7 +67,7 @@ impl ServerCore {
             return false;
         };
         let key = lobby.info.layout_key();
-        if key.is_none_or(|key| lobby.layout.get(key).is_some()) {
+        if lobby.layout.get(key).is_some() {
             return true;
         }
         lobby.layout.start_requested_by = Some(host);
@@ -89,7 +87,7 @@ impl ServerCore {
         lobby.layout.is_running = false;
         lobby.layout.finished = Some((key, Arc::new(layout)));
         // The settings may have changed in the meantime.
-        if lobby.info.layout_key().is_some_and(|now| now != key) {
+        if lobby.info.layout_key() != key {
             self.prepare_layout(match_id);
             return;
         }

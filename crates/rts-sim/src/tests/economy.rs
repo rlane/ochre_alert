@@ -6,7 +6,7 @@ use crate::*;
 
 #[test]
 fn barracks_spawns_trained_units_at_front_door_both_teams() {
-    let mut w = new_open_arena(201);
+    let mut w = new_open_arena();
     w.players[0].credits = 5000.0;
     w.players[1].credits = 5000.0;
 
@@ -73,7 +73,7 @@ fn only_tanks_and_helicopters_drop_scrap_zero_for_infantry_and_engineers() {
     assert_eq!(UnitKind::Tank.scrap_value(), 200);
     assert_eq!(UnitKind::Helicopter.scrap_value(), 325);
 
-    let mut w = new_open_arena(206);
+    let mut w = new_open_arena();
     let eng = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 120.0, 128.0, 0.0);
     let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 124.0, 128.0, 0.0);
     let ei = w.units.index_of(eng).unwrap();
@@ -108,7 +108,7 @@ fn only_tanks_and_helicopters_drop_scrap_zero_for_infantry_and_engineers() {
 
 #[test]
 fn oil_derrick_is_strictly_indestructible_and_never_auto_targeted() {
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let (dx, dz) = w
         .terrain
         .find_nearest_passable(UnitKind::Tank, 100.0, 156.0, 8);
@@ -211,7 +211,7 @@ fn oil_derrick_60s_solo_and_20s_coop_capture_hold_decay_and_abi_packing() {
     use crate::types::{BLDG_FLAG_CAPTURING, UNIT_FLAG_WORKING};
 
     // 1. Solo Engineer exact 60.0s (1200 ticks) capture + ABI packing check
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let did = (0..w.buildings.len())
         .find(|&bi| w.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
         .map(|bi| w.buildings.ids[bi])
@@ -321,7 +321,7 @@ fn oil_derrick_60s_solo_and_20s_coop_capture_hold_decay_and_abi_packing() {
     assert_eq!(w.buildings.flags[bi] & BLDG_FLAG_CAPTURING, 0);
 
     // 2. 2-Engineer cooperative capture -> exact 20.0s (400 ticks)!
-    let mut w2 = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w2 = World::new_match(MatchConfig::on_proving_ground(2));
     let did2 = (0..w2.buildings.len())
         .find(|&bi| w2.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
         .map(|bi| w2.buildings.ids[bi])
@@ -464,91 +464,8 @@ fn oil_derrick_team_income_bonus_transfers_to_all_teammates_and_grants_vision() 
 }
 
 #[test]
-fn oil_derrick_map_placement_is_symmetric_flat_on_hilltops_and_off_main_roads() {
-    for teams in [2u8, 4u8] {
-        for seed in [42u64, 101, 314] {
-            let (grid, meta, features) = generate_procedural_map_with_features(
-                seed,
-                256,
-                256,
-                teams,
-                MapBiome::TemperateTown,
-            );
-            let derricks: Vec<&CivilianPlacement> = meta
-                .civilian_buildings
-                .iter()
-                .filter(|c| c.kind == BuildingKind::OilDerrick)
-                .collect();
-            assert_eq!(
-                derricks.len(),
-                4,
-                "teams={teams} seed={seed} should place 4 symmetric Oil Derricks, got {}",
-                derricks.len()
-            );
-
-            let hilltop_cnt = derricks
-                .iter()
-                .filter(|d| grid.sample_height(d.x, d.z) > 2.5)
-                .count();
-            if teams == 2 {
-                assert_eq!(
-                    hilltop_cnt, 2,
-                    "2-team map should place 2 hilltop + 2 off-road flank Oil Derricks"
-                );
-            } else {
-                assert_eq!(
-                    hilltop_cnt, 4,
-                    "4-team map should place 4 symmetric hilltop Oil Derricks"
-                );
-            }
-
-            for d in &derricks {
-                // Strictly off main roads, bridges, rivers, and seated on a flat pad (0 floating corners!)
-                assert!(
-                    features.min_road_clearance(d.x, d.z) > 4.0,
-                    "OilDerrick at ({:.1},{:.1}) too close to road",
-                    d.x,
-                    d.z
-                );
-                assert!(
-                    !features.is_near_bridge(d.x, d.z, 4.5),
-                    "OilDerrick at ({:.1},{:.1}) too close to bridge",
-                    d.x,
-                    d.z
-                );
-                assert!(
-                    grid.sample_river_sdf(d.x, d.z) > 5.0,
-                    "OilDerrick at ({:.1},{:.1}) too close to river",
-                    d.x,
-                    d.z
-                );
-                let mut min_y = f32::INFINITY;
-                let mut max_y = f32::NEG_INFINITY;
-                for &(ox, oz) in &[
-                    (-2.0, -2.0),
-                    (2.0, -2.0),
-                    (-2.0, 2.0),
-                    (2.0, 2.0),
-                    (0.0, 0.0),
-                ] {
-                    let y = grid.sample_height(d.x + ox, d.z + oz);
-                    min_y = min_y.min(y);
-                    max_y = max_y.max(y);
-                }
-                assert!(
-                    (max_y - min_y) < 0.08,
-                    "OilDerrick pad at ({:.1},{:.1}) not flat: min_y={min_y:.3}, max_y={max_y:.3}",
-                    d.x,
-                    d.z
-                );
-            }
-        }
-    }
-}
-
-#[test]
 fn oil_derrick_checkpoint_roundtrip_preserves_capture_progress_and_income() {
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let did = (0..w.buildings.len())
         .find(|&bi| w.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
         .map(|bi| w.buildings.ids[bi])
@@ -612,7 +529,7 @@ fn weighted_supply_cap_costs_lobby_scaling_and_queued_supply_enforcement() {
     assert_eq!(MatchConfig::match_8v8v8v8(1).unit_cap_per_player, 100); // 8 per team
     assert_eq!(MatchConfig::match_16v16(1).unit_cap_per_player, 90); // 16 per team
 
-    let mut w = new_open_arena(502);
+    let mut w = new_open_arena();
     w.players[0].credits = 5000.0;
     w.players[0].unit_cap = 10;
     let fac = w.spawn_match_building(BuildingKind::Factory, 0, 0, 110.0, 120.0, 1.0);
@@ -680,7 +597,7 @@ fn oil_derrick_sublinear_scaling_bounty_split_and_scrap_credit_popup_events() {
     assert_eq!(oil_derrick_income_per_player(16), 1.0);
 
     // 2. 1v1 Derrick income is +3 cr/s & 2v2 split bounty (+$125 each to Player 0 & Player 2)
-    let mut w = World::new_match(MatchConfig::symmetric(42, 4, 2)); // 2v2: p0 & p2 on team 0
+    let mut w = World::new_match(MatchConfig::on_proving_ground(4)); // 2v2: p0 & p2 on team 0
     for p in &mut w.players {
         p.credits = 1000.0;
     }
@@ -754,7 +671,7 @@ fn oil_derrick_sublinear_scaling_bounty_split_and_scrap_credit_popup_events() {
     assert!((w.players[0].passive_income_per_sec - 12.0).abs() < 1e-4);
 
     // 3. Scrap salvage emits FX_KIND_CREDIT_POPUP in RenderSnapshotBuffer!
-    let mut ws = new_open_arena(509);
+    let mut ws = new_open_arena();
     let sid = ws.alloc_entity_id();
     ws.scrap.spawn(sid, 122.0, 1.0, 120.0, 0.0, UnitKind::Tank); // $200 scrap
     let eng = ws.spawn_match_unit(UnitKind::Engineer, 0, 0, 120.0, 120.0, 0.0);
@@ -799,7 +716,7 @@ fn bugreport_tick131697_unit_cap_supply_never_leaks_and_returns_to_zero() {
     // production building destruction with active queues, incomplete building cancel, garrison +
     // collapse, docked Factory/Helipad + destruction, desynced ghost DOCKED/GARRISONED recovery,
     // and total unit/building death returning supply to exact 0.
-    let mut w = new_open_arena(131697);
+    let mut w = new_open_arena();
     w.players[0].credits = 20_000.0;
     // Remove initial buildings spawned by new_open_arena so we control exact counts
     w.buildings = BuildingStore::with_capacity(16);
@@ -1008,7 +925,7 @@ fn ai_difficulty_base_income_scales_ai_only_and_survives_oil_derrick_capture_and
 
 #[test]
 fn destroying_an_enemy_building_credits_the_player_who_did_it() {
-    let mut w = new_open_arena(907);
+    let mut w = new_open_arena();
     let own = w.spawn_match_building(BuildingKind::Barracks, 0, 0, 100.0, 100.0, 1.0);
     let enemy = w.spawn_match_building(BuildingKind::Barracks, 1, 1, 150.0, 150.0, 1.0);
     for id in [own, enemy] {

@@ -10,7 +10,7 @@ use crate::*;
 
 #[test]
 fn rps_1_close_range_infantry_defeat_tank_with_bazookas() {
-    let mut w = new_open_arena(101);
+    let mut w = new_open_arena();
     let cx = 128.0_f32;
     let cz = 128.0_f32;
 
@@ -61,7 +61,7 @@ fn rps_1_close_range_infantry_defeat_tank_with_bazookas() {
 
 #[test]
 fn rps_2_long_range_tank_outranges_and_defeats_fortified_infantry() {
-    let mut w = new_open_arena(102);
+    let mut w = new_open_arena();
     // 2 Fortified Infantry at 28.6 tiles (strictly outside 28-tile bazooka range, inside 30-tile Tank sight & 36-tile Tank range)
     let tank_id = w.spawn_match_unit(UnitKind::Tank, 0, 0, 99.5, 128.0, 0.0);
 
@@ -105,7 +105,7 @@ fn rps_2_long_range_tank_outranges_and_defeats_fortified_infantry() {
 
 #[test]
 fn rps_3_infantry_shred_helicopter_with_rifles() {
-    let mut w = new_open_arena(103);
+    let mut w = new_open_arena();
     let cx = 128.0_f32;
     let cz = 128.0_f32;
 
@@ -164,7 +164,7 @@ fn rps_3_infantry_shred_helicopter_with_rifles() {
 
 #[test]
 fn rps_4_two_loaded_helicopters_destroy_tank_decisively() {
-    let mut w = new_open_arena(104);
+    let mut w = new_open_arena();
     let _tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 128.0, 128.0, std::f32::consts::PI);
     let h1 = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 118.0, 125.0, 0.0);
     let h2 = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 118.0, 131.0, 0.0);
@@ -206,7 +206,7 @@ fn rps_4_two_loaded_helicopters_destroy_tank_decisively() {
 
 #[test]
 fn rps_5_air_to_air_loaded_heli_beats_empty_heli_and_empty_fires_zero() {
-    let mut w = new_open_arena(105);
+    let mut w = new_open_arena();
     let loaded_id = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 120.0, 128.0, 0.0);
     let empty_id = w.spawn_match_unit(
         UnitKind::Helicopter,
@@ -257,7 +257,7 @@ fn rps_5_air_to_air_loaded_heli_beats_empty_heli_and_empty_fires_zero() {
 
 #[test]
 fn rps_6_tank_siege_demolishes_garrisoned_civilian_building_and_ejects_low_hp() {
-    let mut w = new_open_arena(106);
+    let mut w = new_open_arena();
     let civ_id = w.spawn_match_building(
         BuildingKind::CivilianSmall,
         NEUTRAL_ID,
@@ -349,7 +349,7 @@ fn rps_7_distance_based_accuracy_and_moving_spread_ordering() {
 
     // 2. Statistical hit-rate verification over N = 200 live swept-ray shots
     let measure_hit_rate = |dist: f32, moving: bool| -> usize {
-        let mut w = new_open_arena(107);
+        let mut w = new_open_arena();
         let shooter = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
         let target = w.spawn_match_unit(
             UnitKind::Infantry,
@@ -432,7 +432,7 @@ fn balance_production_hp_halved_tank_turret_1_2_and_geometric_building_repair() 
 
     // 2. Tank turret traversal speed = 1.2 rad/s (~2.62s = ~53 ticks for 180°)
     assert!((UnitKind::Tank.turret_turn_rate() - 1.2).abs() < 1e-4);
-    let mut wt = new_open_arena(501);
+    let mut wt = new_open_arena();
     let tank = wt.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
     let _enemy = wt.spawn_match_unit(UnitKind::Tank, 1, 1, 80.0, 128.0, 0.0);
     let ti = wt.units.index_of(tank).unwrap();
@@ -472,7 +472,7 @@ fn balance_production_hp_halved_tank_turret_1_2_and_geometric_building_repair() 
         (true, BuildingKind::CivilianLarge, 400.0_f32),
     ] {
         for n_eng in 1..=4usize {
-            let mut w = new_open_arena(502 + n_eng as u64);
+            let mut w = new_open_arena();
             w.players[0].credits = 5000.0;
             let (bteam, bowner) = if is_civ {
                 (NEUTRAL_ID, NEUTRAL_ID)

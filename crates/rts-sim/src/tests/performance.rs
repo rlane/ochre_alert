@@ -170,7 +170,7 @@ fn bugreport_tick101985_dense_32p_384x384_cluster_tick_budget() {
 #[test]
 #[ignore = "measures wall-clock time; run with `cargo test --workspace -- --ignored --test-threads=1`"]
 fn fow_update_with_16_smoke_clouds_is_fast() {
-    let mut wp = new_open_arena(9206);
+    let mut wp = new_open_arena();
     for k in 0..40 {
         let fx = 60.0 + ((k % 10) as f32) * 14.0;
         let fz = 80.0 + ((k / 10) as f32) * 18.0;

@@ -7,7 +7,7 @@ use crate::*;
 
 #[test]
 fn helicopter_air_to_air_rockets_and_manual_helipad_reload() {
-    let mut world = World::new_match(MatchConfig::skirmish_1v1(19));
+    let mut world = World::new_match(MatchConfig::on_proving_ground(2));
     let (hx, hz) = world
         .terrain
         .find_nearest_passable(UnitKind::Tank, 46.0, 210.0, 12);
@@ -102,7 +102,7 @@ fn helicopter_rotates_to_target_enforces_rocket_5pct_and_gun_25pct_cones_and_str
 
     // 1. Helicopter facing away (PI) from an enemy Tank to the East (0 rad):
     //    must NOT fire rockets on tick 1, must rotate hull_heading toward 0, and fire once within ±9°!
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let heli_id = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 120.0, 120.0, PI);
     let _enemy_tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 134.0, 120.0, PI);
 
@@ -136,7 +136,7 @@ fn helicopter_rotates_to_target_enforces_rocket_5pct_and_gun_25pct_cones_and_str
     );
 
     // 2. Compare forward flight distance vs sideways strafe distance while locked onto target
-    let mut w_fwd = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w_fwd = World::new_match(MatchConfig::on_proving_ground(2));
     let h_fwd = w_fwd.spawn_match_unit(UnitKind::Helicopter, 0, 0, 120.0, 120.0, 0.0);
     w_fwd.apply_player_command(PlayerCommand::Move {
         player_id: 0,
@@ -150,7 +150,7 @@ fn helicopter_rotates_to_target_enforces_rocket_5pct_and_gun_25pct_cones_and_str
     }
     let fwd_dist = w_fwd.units.pos_x[w_fwd.units.index_of(h_fwd).unwrap()] - 120.0;
 
-    let mut w_strafe = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w_strafe = World::new_match(MatchConfig::on_proving_ground(2));
     let h_str = w_strafe.spawn_match_unit(UnitKind::Helicopter, 0, 0, 120.0, 120.0, 0.0);
     // Enemy directly East keeps nose locked East (0 rad) while helicopter strafes South (+Z)
     let _lock_target = w_strafe.spawn_match_unit(UnitKind::Tank, 1, 1, 136.0, 120.0, PI);
@@ -174,7 +174,7 @@ fn helicopter_rotates_to_target_enforces_rocket_5pct_and_gun_25pct_cones_and_str
 
 #[test]
 fn helipad_reclaims_leaked_slot_when_occupant_moves_away_cancels_or_dies() {
-    let mut w = new_open_arena(1337);
+    let mut w = new_open_arena();
     let pad1 = w.spawn_match_building(BuildingKind::Helipad, 0, 0, 100.0, 100.0, 1.0);
     let pad2 = w.spawn_match_building(BuildingKind::Helipad, 0, 0, 114.0, 100.0, 1.0);
 
@@ -335,7 +335,7 @@ fn helicopter_smart_rocket_discipline_retreat_nose_unlock_ballistic_lead_and_pro
     use std::f32::consts::PI;
 
     // 1. Smart Rocket Discipline: Heli auto-engaging Infantry uses chin gun ONLY (0 rockets fired!)
-    let mut w = new_open_arena(503);
+    let mut w = new_open_arena();
     let heli = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 100.0, 120.0, 0.0);
     let inf = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 112.0, 120.0, PI);
     let inf_i = w.units.index_of(inf).unwrap();
@@ -370,7 +370,7 @@ fn helicopter_smart_rocket_discipline_retreat_nose_unlock_ballistic_lead_and_pro
     );
 
     // 2. Release Nose-Lock on Retreat: fleeing 180° away from enemy Tank turns forward & runs at full speed!
-    let mut wr = new_open_arena(504);
+    let mut wr = new_open_arena();
     let h_ret = wr.spawn_match_unit(UnitKind::Helicopter, 0, 0, 120.0, 120.0, 0.0);
     let _enemy_tank = wr.spawn_match_unit(UnitKind::Tank, 1, 1, 134.0, 120.0, PI);
     // Step 5 ticks so Heli locks onto enemy Tank to the East
@@ -402,7 +402,7 @@ fn helicopter_smart_rocket_discipline_retreat_nose_unlock_ballistic_lead_and_pro
     );
 
     // 3. 1st-Order Ballistic Velocity Lead for Tank shell vs moving target
-    let mut wl = new_open_arena(505);
+    let mut wl = new_open_arena();
     let tank = wl.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 120.0, 0.0);
     let mover = wl.spawn_match_unit(
         UnitKind::Tank,
@@ -436,7 +436,7 @@ fn helicopter_smart_rocket_discipline_retreat_nose_unlock_ballistic_lead_and_pro
     );
 
     // 4. 1.8-tile Proximity Fuze on Helicopter air-to-air rocket passing 1.65 tiles off-center of enemy Heli
-    let mut wp = new_open_arena(506);
+    let mut wp = new_open_arena();
     let enemy_heli = wp.spawn_match_unit(UnitKind::Helicopter, 1, 1, 120.0, 121.65, PI);
     let ehi = wp.units.index_of(enemy_heli).unwrap();
     let ey = wp.units.pos_y[ehi];
@@ -469,7 +469,7 @@ fn helicopter_smart_rocket_discipline_retreat_nose_unlock_ballistic_lead_and_pro
 
 #[test]
 fn helipad_damaged_heli_dock_repair_even_with_full_rockets_reload_and_destroy_eject() {
-    let mut w = new_open_arena(515);
+    let mut w = new_open_arena();
     w.players[0].passive_income_per_sec = 0.0;
     w.players[0].credits = 1000.0;
 

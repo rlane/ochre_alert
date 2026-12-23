@@ -13,15 +13,12 @@ import type { SavedMultiplayerSession } from '../net/mpSessionStorage';
 import { DEFAULT_GAME_SERVER_HOST, normalizeServerHost } from '../net/serverUrl';
 import type { LobbyServerStatus } from '../net/netClient';
 import {
-  CLASSIC_MAP_ID,
   SUPPORTED_MAP_SIZES,
   defaultMapSizeForPlayers,
-  SKIRMISH_MAPS,
   SUPPORTED_MAPS,
   formatMapSizeBadge,
   getMapSpecByLabel,
   getMapSizeSpec,
-  mapSupportsTeams,
   type AssignSlotTarget,
   type LobbyDetailMessage,
   type LobbyLeftMessage,
@@ -224,7 +221,7 @@ export class LobbyModal {
     const mapTypeOptions = SUPPORTED_MAPS.map(
       (m) => `<option value="${escapeHtml(m.label)}">${escapeHtml(m.label)}</option>`
     ).join('');
-    const skirmishMapOptions = SKIRMISH_MAPS.map(
+    const skirmishMapOptions = SUPPORTED_MAPS.map(
       (m) => `<option value="${m.id}">${escapeHtml(m.label)}</option>`
     ).join('');
     const mapSizeOptions = (selectedId: MapSizeId) =>
@@ -860,7 +857,7 @@ export class LobbyModal {
         break;
       case '1v1v1v1':
         this.presetHintEl.textContent =
-          '4-team Free-for-All: you control Team 1 solo against 3 independent AI teams across a 4-corner map.';
+          '4-team Free-for-All: you control Team 1 solo against 3 independent AI teams.';
         break;
       case '2v2':
         this.presetHintEl.textContent =
@@ -944,16 +941,8 @@ export class LobbyModal {
   /** Keeps the skirmish map, size, and preset selects to combinations the simulation supports. */
   private syncSkirmishMapOptions(): void {
     const preset = this.presetSelect.value as SkirmishPresetId;
-    const map = SKIRMISH_MAPS.find((m) => m.id === this.skMapSelect.value) ?? SKIRMISH_MAPS[0];
     this.skMapSelect.disabled = preset === 'benchmark';
     this.skAiDifficultySelect.disabled = preset === 'benchmark';
-    for (const option of this.skMapSelect.options) {
-      const spec = SKIRMISH_MAPS.find((m) => m.id === option.value);
-      option.disabled = preset === '1v1v1v1' && spec !== undefined && !mapSupportsTeams(spec, 4);
-    }
-    const ffa = this.presetSelect.querySelector<HTMLOptionElement>('option[value="1v1v1v1"]');
-    if (ffa) ffa.disabled = !mapSupportsTeams(map, 4);
-
     const sizeLocked = preset === 'benchmark';
     this.skMapSizeSelect.disabled = sizeLocked;
     if (sizeLocked) {
@@ -963,8 +952,10 @@ export class LobbyModal {
     } else {
       this.skMapSizeSelect.value = preset === '1v1' ? 'small' : 'medium';
     }
+    // The benchmark has its own map
+    this.root.querySelector('#sk-map-panel')!.classList.toggle('hidden', preset === 'benchmark');
     this.skMapPanel.show({
-      mapId: preset === 'benchmark' ? CLASSIC_MAP_ID : map.id,
+      mapId: this.skMapSelect.value,
       teams: preset === '1v1v1v1' ? 4 : 2,
       size: getMapSizeSpec(this.skMapSizeSelect.value).width,
     });
@@ -999,8 +990,11 @@ export class LobbyModal {
   }
 
   private mapCodeProblem({ mapId, teams, size }: LayoutSettings): string | null {
-    const map = SUPPORTED_MAPS.find((m) => m.id === mapId && m.id !== CLASSIC_MAP_ID);
-    const known = map && mapSupportsTeams(map, teams) && SUPPORTED_MAP_SIZES.some((s) => s.width === size);
+    const known =
+      SUPPORTED_MAPS.some((m) => m.id === mapId) &&
+      teams >= 2 &&
+      teams <= 4 &&
+      SUPPORTED_MAP_SIZES.some((s) => s.width === size);
     return known ? null : 'This version of the game does not have the map of this code.';
   }
 
@@ -1024,8 +1018,8 @@ export class LobbyModal {
     this.clearAllErrors();
     const preset = this.presetSelect.value as SkirmishPresetId;
     const config = this.resolvePreset(preset, this.skMapPanel.seed);
-    const settings = this.skMapPanel.settings;
-    if (settings) {
+    if (!config.isBenchmark) {
+      const { settings } = this.skMapPanel;
       let layout = this.layouts.ready(settings);
       if (!layout) {
         this.skLaunchBtn.disabled = true;
@@ -1040,16 +1034,8 @@ export class LobbyModal {
       config.layout = layout?.bytes;
     }
     this.callbacks.onStartSkirmish(config);
-    this.skMapPanel.matchStarted();
+    if (!config.isBenchmark) this.skMapPanel.matchStarted();
     this.close();
-  }
-
-  /** Disables lobby options the selected map does not support; the server enforces the same rule. */
-  private syncHostMapLimits(): void {
-    const map = getMapSpecByLabel(this.hostLobbyMapTypeSelect.value);
-    for (const option of this.hostLobbyTeamsSelect.options) {
-      option.disabled = !mapSupportsTeams(map, Number(option.value));
-    }
   }
 
   private syncServerHostInputs(nextHost: string, triggerReconnect: boolean, immediate = false): void {
@@ -1650,7 +1636,6 @@ export class LobbyModal {
       }
       this.hostLobbyMapSizeSelect.value =
         lobby.map_size || defaultMapSizeForPlayers(lobby.max_players);
-      this.syncHostMapLimits();
       this.hostMapPanel.show({
         mapId: getMapSpecByLabel(lobby.map_type).id,
         teams: lobby.team_count,

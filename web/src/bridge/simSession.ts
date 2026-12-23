@@ -35,7 +35,7 @@ export interface SimRequests {
       mapHeight: number;
       teamCount: number;
       mapId: string;
-      /** Encoded map layout; empty for Classic, which uses the seed instead. */
+      /** Encoded map layout. */
       layout: Uint8Array;
     };
     result: TerrainCopy;

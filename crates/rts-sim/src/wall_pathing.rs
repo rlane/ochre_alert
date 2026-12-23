@@ -338,7 +338,7 @@ pub mod benchmark {
     }
 
     fn make_open_arena() -> World {
-        let mut world = World::new_match(MatchConfig::skirmish_1v1(42));
+        let mut world = World::new_match(MatchConfig::on_proving_ground(2));
         world.units = crate::soa::UnitStore::with_capacity(64);
         world.buildings = crate::soa::BuildingStore::with_capacity(16);
         world.scrap = crate::soa::ScrapStore::with_capacity(16);

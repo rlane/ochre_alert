@@ -384,10 +384,10 @@ pub fn run_league(
                 };
                 let _ = writeln!(
                     md,
-                    "- **vs `{}`** (seed={}, biome={}, size={}x{}, swapped={}, dur={:.0}s, my_score={:.1}%, my_bldg_hp={:.0} vs opp={:.0}, my_fac={:?}, opp_fac={:?}, my_scrap={} vs opp={}, my_derr={}/{:.0}cr vs opp={}/{:.0}cr)",
+                    "- **vs `{}`** (seed={}, map={}, size={}x{}, swapped={}, dur={:.0}s, my_score={:.1}%, my_bldg_hp={:.0} vs opp={:.0}, my_fac={:?}, opp_fac={:?}, my_scrap={} vs opp={}, my_derr={}/{:.0}cr vs opp={}/{:.0}cr)",
                     opp,
                     rep.seed,
-                    rep.biome,
+                    rep.map,
                     rep.map_size,
                     rep.map_size,
                     rep.swapped,

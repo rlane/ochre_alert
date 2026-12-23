@@ -8,7 +8,7 @@ use crate::*;
 fn entity_id_selection_survives_swap_remove_compaction_cleanly() {
     use crate::types::UNIT_FLAG_SELECTED;
 
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let u1 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 48.0, 206.0, 0.0);
     let u2 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 50.0, 206.0, 0.0);
     let u3 = w.spawn_match_unit(UnitKind::Tank, 0, 0, 53.0, 206.0, 0.0);
@@ -38,7 +38,7 @@ fn multi_building_selection_and_shift_toggle() {
     use crate::abi::CMD_FLAG_SHIFT_QUEUE;
     use crate::types::BLDG_FLAG_SELECTED;
 
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let b1 = w.spawn_match_building(BuildingKind::Barracks, 0, 0, 44.5, 212.5, 1.0);
     let b2 = w.spawn_match_building(BuildingKind::Barracks, 0, 0, 52.5, 212.5, 1.0);
     let b3 = w.spawn_match_building(BuildingKind::Factory, 0, 0, 60.5, 212.5, 1.0);
@@ -110,7 +110,7 @@ fn all_seven_new_player_commands_apply_cleanly_with_full_parity() {
     };
 
     // 1. HoldFire (direct Infantry, garrisoned Infantry, and Civilian Building ID)
-    let mut w = new_open_arena(9301);
+    let mut w = new_open_arena();
     let inf1 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 100.0, 0.0);
     let civ_id = w.spawn_match_building(
         BuildingKind::CivilianSmall,
@@ -241,7 +241,7 @@ fn all_seven_new_player_commands_apply_cleanly_with_full_parity() {
     assert!(w.pending_artillery[1].is_smoke);
 
     // 5. MapPing: rate limit, clamping, cross-team FX isolation, 32/team cap, 300-tick expiry, checkpoint roundtrip
-    let mut wp = World::new_match(MatchConfig::symmetric(9302, 4, 2));
+    let mut wp = World::new_match(MatchConfig::on_proving_ground(4));
     // Player 0 (Team 0) pings out-of-bounds -> clamped cleanly
     wp.apply_player_command(PlayerCommand::MapPing {
         player_id: 0,
@@ -331,7 +331,7 @@ fn all_seven_new_player_commands_apply_cleanly_with_full_parity() {
     assert_eq!(restored.map_pings[0].kind, MapPingKind::Defend);
 
     // Max 32 pings per team cap check
-    let mut wcap = World::new_match(MatchConfig::symmetric(9303, 32, 2));
+    let mut wcap = World::new_match(MatchConfig::on_proving_ground(32));
     for round in 0..4 {
         for p in (0..32u8).step_by(2) {
             wcap.push_map_ping(p, MapPingKind::Attack, 20.0 + p as f32, 20.0 + round as f32);

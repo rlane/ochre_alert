@@ -47,7 +47,7 @@ try {
   await host.waitForSelector('#host-lobby-seed', { state: 'visible' });
   await join.locator('.mp-join-row-btn').first().click({ timeout: 10000 });
   await join.waitForSelector('#join-lobby-view', { state: 'visible' });
-  check('Classic shows no picture', !(await host.isVisible('#host-map-panel canvas')) && !(await join.isVisible('#join-map-panel')));
+  check('both show the picture', (await host.isVisible('#host-map-panel canvas')) && (await join.isVisible('#join-map-panel canvas')));
 
   await host.selectOption('#host-lobby-map-type', 'Farmland');
   check('random is the default', (await host.inputValue('#host-lobby-layout')) === 'random');

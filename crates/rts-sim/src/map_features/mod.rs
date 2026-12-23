@@ -1,19 +1,14 @@
 //! Vector & Signed-Distance-Field (SDF) map feature representation for Ochre Alert.
 //!
-//! Provides exact screen-angle (`0°`, `±45°`, `90°`) geometry for our fixed orthographic
-//! isometric camera (`isoOffsetDir = normalize(1, sqrt(2) * 0.82, 1)`), smooth river SDF
-//! evaluation and oriented-box bridge deck/ramp math. The maps themselves are in [`river_town`]
-//! (2 teams) and [`moated_island`] (more teams).
-
-mod builder;
-mod moated_island;
-mod river_town;
+//! Provides screen-angle geometry for our fixed orthographic isometric camera
+//! (`isoOffsetDir = normalize(1, sqrt(2) * 0.82, 1)`), smooth river SDF evaluation and oriented-box bridge deck/ramp math. The maps themselves are
+//! [`MapLayout`](crate::map_layout::MapLayout)s.
 
 use std::f32::consts::PI;
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{BuildingKind, MapBiome};
+use crate::types::MapBiome;
 
 /// Authoritative bridge deck elevation (tiles) shared verbatim between simulation & renderer.
 pub const BRIDGE_DECK_HEIGHT: f32 = 1.0;
@@ -26,33 +21,6 @@ pub const SCREEN_0_DEG: [f32; 2] = [0.707_106_77, -0.707_106_77];
 
 /// Exact world-space XZ unit vector for Screen `90°` (Vertical Bottom → Top).
 pub const SCREEN_90_DEG: [f32; 2] = [-0.707_106_77, -0.707_106_77];
-
-/// Exact world-space XZ unit vector for Screen `+45°` (Bottom-Left → Top-Right on screen).
-pub const SCREEN_POS_45_DEG: [f32; 2] = [-0.218_518_8, -0.975_832_7];
-
-/// Exact world-space XZ unit vector for Screen `-45°` (Top-Left → Bottom-Right on screen).
-pub const SCREEN_NEG_45_DEG: [f32; 2] = [0.975_832_7, 0.218_518_8];
-
-/// Converts screen-aligned ground coordinates `(u, v)` centered at `(cx, cz)` to world `(x, z)`.
-/// `u` runs along `SCREEN_0_DEG` (screen right), `v` runs along `SCREEN_90_DEG` (screen up).
-#[inline]
-pub fn uv_to_world(cx: f32, cz: f32, u: f32, v: f32) -> [f32; 2] {
-    [
-        cx + u * SCREEN_0_DEG[0] + v * SCREEN_90_DEG[0],
-        cz + u * SCREEN_0_DEG[1] + v * SCREEN_90_DEG[1],
-    ]
-}
-
-/// Converts world `(x, z)` relative to `(cx, cz)` into screen-aligned `(u, v)`.
-#[inline]
-pub fn world_to_uv(cx: f32, cz: f32, x: f32, z: f32) -> [f32; 2] {
-    let dx = x - cx;
-    let dz = z - cz;
-    [
-        dx * SCREEN_0_DEG[0] + dz * SCREEN_0_DEG[1],
-        dx * SCREEN_90_DEG[0] + dz * SCREEN_90_DEG[1],
-    ]
-}
 
 /// The map sizes that layouts are designed for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,11 +48,6 @@ impl MapTier {
             Self::Huge
         }
     }
-
-    /// Picks the value for this tier from `[small, medium, large, huge]`.
-    fn pick<T: Copy>(self, by_tier: [T; 4]) -> T {
-        by_tier[self as usize]
-    }
 }
 
 /// Visual biome preset for procedural terrain splatting and foliage palettes.
@@ -99,18 +62,11 @@ pub enum BiomeKind {
 impl From<MapBiome> for BiomeKind {
     fn from(b: MapBiome) -> Self {
         match b {
-            MapBiome::TemperateTown | MapBiome::UrbanRiver => Self::Temperate,
+            MapBiome::TemperateTown => Self::Temperate,
             MapBiome::DesertIndustrial => Self::Desert,
             MapBiome::SnowyAlpine => Self::Snow,
         }
     }
-}
-
-/// Riverbank architectural treatment along a river segment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum BankStyle {
-    NaturalBank,
-    UrbanSeawall,
 }
 
 /// Control point along a smooth curved river spline.
@@ -119,24 +75,22 @@ pub struct RiverPoint {
     pub x: f32,
     pub z: f32,
     pub half_width: f32,
-    pub bank_style: BankStyle,
 }
 
-/// Multi-point smooth river spline with variable width and bank treatment.
+/// Multi-point smooth river spline with variable width.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RiverSpline {
     pub points: Vec<RiverPoint>,
 }
 
 impl RiverSpline {
-    /// Returns `(signed_distance, bank_style)` at world `(x, z)`:
+    /// Signed distance to the shore at world `(x, z)`:
     /// `< 0.0` inside river water, `0.0` on shoreline, `> 0.0` on land.
-    pub fn signed_distance(&self, x: f32, z: f32) -> (f32, BankStyle) {
+    pub fn signed_distance(&self, x: f32, z: f32) -> f32 {
         if self.points.len() < 2 {
-            return (1e4, BankStyle::NaturalBank);
+            return 1e4;
         }
         let mut best_sdf = f32::MAX;
-        let mut best_style = BankStyle::NaturalBank;
 
         for seg in self.points.windows(2) {
             let a = seg[0];
@@ -153,13 +107,9 @@ impl RiverSpline {
             let pz = a.z + vz * t;
             let hw = a.half_width + (b.half_width - a.half_width) * t;
             let dist = ((x - px).powi(2) + (z - pz).powi(2)).sqrt();
-            let sdf = dist - hw;
-            if sdf < best_sdf {
-                best_sdf = sdf;
-                best_style = if t < 0.5 { a.bank_style } else { b.bank_style };
-            }
+            best_sdf = best_sdf.min(dist - hw);
         }
-        (best_sdf, best_style)
+        best_sdf
     }
 }
 
@@ -191,13 +141,6 @@ pub struct RoadPolyline {
     pub crosswalks: Vec<CrosswalkMarker>,
 }
 
-/// 3D bridge architectural style.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum BridgeStyle {
-    StoneArch,
-    ConcreteGirder,
-}
-
 /// Oriented 3D bridge rectangle `(x0, z0) -> (x1, z1)` with flat deck & smooth end ramps.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct BridgeSpan {
@@ -211,7 +154,6 @@ pub struct BridgeSpan {
     pub deck_height: f32,
     /// Smooth ramp transition length beyond each abutment (tiles).
     pub ramp_len: f32,
-    pub style: BridgeStyle,
     /// Canonical screen angle tag (`0`, `45`, `-45`, `90`, or custom).
     pub screen_angle_deg: i16,
 }
@@ -226,7 +168,6 @@ impl BridgeSpan {
         length: f32,
         width: f32,
         ramp_len: f32,
-        style: BridgeStyle,
         screen_angle_deg: i16,
     ) -> Self {
         let len = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt().max(1e-5);
@@ -241,7 +182,6 @@ impl BridgeSpan {
             width,
             deck_height: BRIDGE_DECK_HEIGHT,
             ramp_len,
-            style,
             screen_angle_deg,
         }
     }
@@ -409,21 +349,12 @@ impl CliffRidge {
 }
 
 /// Forest species mix for organic woodland rendering.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ForestSpecies {
     Pine,
     Broadleaf,
+    #[default]
     Mixed,
-}
-
-/// Organic stealth forest cluster descriptor.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct ForestCluster {
-    pub x: f32,
-    pub z: f32,
-    pub radius: f32,
-    pub density: f32,
-    pub species: ForestSpecies,
 }
 
 /// What a [`CropField`] grows. Both give the same cover.
@@ -445,16 +376,6 @@ pub struct CropField {
     pub half_z: f32,
     pub angle_rad: f32,
     pub kind: CropKind,
-}
-
-/// Decorative rock outcrop cluster nestled near cliffs and forest rims.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct RockOutcrop {
-    pub x: f32,
-    pub z: f32,
-    pub radius: f32,
-    pub height: f32,
-    pub angle_rad: f32,
 }
 
 /// Single paved road arm radiating outward from a multi-road [`RoadJunction`].
@@ -492,12 +413,7 @@ pub struct MapFeatures {
     pub bridges: Vec<BridgeSpan>,
     pub plazas: Vec<UrbanPlaza>,
     pub cliffs: Vec<CliffRidge>,
-    pub forests: Vec<ForestCluster>,
-    pub rocks: Vec<RockOutcrop>,
-    /// Tree species for forest tiles outside every `forests` cluster. Authored maps list forest
-    /// tiles directly and leave `forests` empty.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub forest_species: Option<ForestSpecies>,
+    pub forest_species: ForestSpecies,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<CropField>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -512,18 +428,12 @@ impl MapFeatures {
         serde_json::to_string(self)
     }
 
-    /// Evaluates minimum signed distance to all rivers at `(x, z)` and returns `(sdf, bank_style)`.
-    pub fn sample_river_sdf(&self, x: f32, z: f32) -> (f32, BankStyle) {
-        let mut best_sdf = 1e4_f32;
-        let mut best_style = BankStyle::NaturalBank;
-        for river in &self.rivers {
-            let (d, style) = river.signed_distance(x, z);
-            if d < best_sdf {
-                best_sdf = d;
-                best_style = style;
-            }
-        }
-        (best_sdf, best_style)
+    /// Signed distance to the nearest shore at `(x, z)`, negative in the water.
+    pub fn sample_river_sdf(&self, x: f32, z: f32) -> f32 {
+        self.rivers
+            .iter()
+            .map(|river| river.signed_distance(x, z))
+            .fold(1e4, f32::min)
     }
 
     /// `[min_x, max_x, min_z, max_z]` of each river's water, for [`Self::sample_river_sdf_near`].
@@ -553,8 +463,8 @@ impl MapFeatures {
         nearest: &mut usize,
         x: f32,
         z: f32,
-    ) -> (f32, BankStyle) {
-        let mut best = (1e4_f32, BankStyle::NaturalBank);
+    ) -> f32 {
+        let mut best = 1e4_f32;
         let first = *nearest;
         for i in std::iter::once(first).chain((0..self.rivers.len()).filter(|&i| i != first)) {
             let (Some(river), Some(b)) = (self.rivers.get(i), bounds.get(i)) else {
@@ -565,12 +475,12 @@ impl MapFeatures {
                 (b[0] - x).max(x - b[1]).max(0.0),
                 (b[2] - z).max(z - b[3]).max(0.0),
             );
-            if dx * dx + dz * dz > (best.0.max(0.0) + 0.1).powi(2) {
+            if dx * dx + dz * dz > (best.max(0.0) + 0.1).powi(2) {
                 continue;
             }
-            let (d, style) = river.signed_distance(x, z);
-            if d < best.0 || (d == best.0 && i < *nearest) {
-                best = (d, style);
+            let d = river.signed_distance(x, z);
+            if d < best || (d == best && i < *nearest) {
+                best = d;
                 *nearest = i;
             }
         }
@@ -724,22 +634,5 @@ impl MapFeatures {
             });
         }
         self.junctions = junctions;
-    }
-}
-
-/// Lays out the map for a number of teams. Also returns its civilian buildings and oil derricks,
-/// in the order they are placed: a building that doesn't fit gives way to the earlier ones.
-pub fn build_map_features(
-    seed: u64,
-    width: u32,
-    height: u32,
-    teams: u8,
-    biome: MapBiome,
-) -> (MapFeatures, Vec<(BuildingKind, f32, f32)>) {
-    let map = builder::MapBuilder::new(width, height, biome);
-    if teams == 2 {
-        river_town::build(map, seed)
-    } else {
-        moated_island::build(map)
     }
 }

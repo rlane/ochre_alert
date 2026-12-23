@@ -44,7 +44,7 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     use crate::combat::acquire_and_plan_fire_detailed;
 
     // (a) Unit behind smoke cloud is hidden in FoW
-    let mut w = new_open_arena(9201);
+    let mut w = new_open_arena();
     let obs = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 90.0, 128.0, 0.0);
     let behind = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 110.0, 128.0, std::f32::consts::PI);
     w.refresh_spatial_and_fow();
@@ -97,7 +97,7 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     );
 
     // (b) Unit inside smoke only reveals <= 3.5 tiles
-    let mut wb = new_open_arena(9202);
+    let mut wb = new_open_arena();
     let _in_smoke = wb.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 120.0, 0.0);
     wb.smoke_clouds.push(SmokeCloud {
         x: 120.0,
@@ -122,7 +122,7 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
 
     // (c) Enemy outside smoke cannot see/shoot unit inside smoke from > 3.5 tiles
     //     (even if a friendly scout IS within <= 3.5 tiles AND even with forced AttackEntity!)
-    let mut wc = new_open_arena(9203);
+    let mut wc = new_open_arena();
     let tank_far = wc.spawn_match_unit(UnitKind::Tank, 0, 0, 108.0, 120.0, 0.0); // 12 tiles away
     let enemy_in_smoke =
         wc.spawn_match_unit(UnitKind::Infantry, 1, 1, 120.0, 120.0, std::f32::consts::PI);
@@ -198,7 +198,7 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     );
 
     // (d) Unit inside smoke cannot shoot enemy > 3.5 tiles away even if teammate outside smoke spots them!
-    let mut wd = new_open_arena(9204);
+    let mut wd = new_open_arena();
     let smoker_tank = wd.spawn_match_unit(UnitKind::Tank, 0, 0, 120.0, 120.0, 0.0);
     let _spotter = wd.spawn_match_unit(UnitKind::Infantry, 0, 0, 132.0, 130.0, 0.0);
     let distant_enemy =
@@ -289,7 +289,7 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     );
 
     // (f) Vision & engagement restore cleanly when smoke expires after 25.0s (500 ticks)
-    let mut wf = new_open_arena(9205);
+    let mut wf = new_open_arena();
     let obs_f = wf.spawn_match_unit(UnitKind::Infantry, 0, 0, 90.0, 128.0, 0.0);
     let tgt_f = wf.spawn_match_unit(UnitKind::Infantry, 1, 1, 108.0, 128.0, std::f32::consts::PI);
     let ofi = wf.units.index_of(obs_f).unwrap();

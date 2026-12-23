@@ -13,14 +13,14 @@ use std::time::Instant;
 
 use clap::{ArgAction, Args, Parser, Subcommand};
 use rts_ai::{BotDifficulty, CompetitorId};
-use rts_sim::types::{MapBiome, PASSIVE_INCOME_PER_SEC, SIM_TICK_HZ};
+use rts_sim::types::{MapId, PASSIVE_INCOME_PER_SEC, SIM_TICK_HZ};
 
 use crate::elo::run_league;
 use crate::evolve::bench::BenchConfig;
 use crate::evolve::{Entrant, EvolveConfig, Preset};
 use crate::policy::BotSpec;
 use crate::runner::{
-    evaluate_head_to_head, parse_biome, run_trace_match, EvalSuite, MatchMode, RunOptions,
+    evaluate_head_to_head, parse_map, run_trace_match, EvalSuite, MatchMode, RunOptions,
 };
 
 const SPECS_HELP: &str = "Specs:\n  hof:prev1 | hof:prev2 | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high>[@defaults|@<genome.json>]";
@@ -106,17 +106,17 @@ enum ArenaCommand {
         #[arg(long, value_name = "SEED", default_value_t = 101)]
         seed: u64,
 
-        /// Map biome (`TemperateTown`, `DesertIndustrial`, `SnowyAlpine`, `UrbanRiver`);
-        /// when omitted, auto-resolved from the seed's suite entry if known (else `TemperateTown`)
-        #[arg(long, value_name = "BIOME", value_parser = parse_biome)]
-        biome: Option<MapBiome>,
+        /// Map (`alpine_village`, `urban_desert`, `farmland`); when omitted, auto-resolved from
+        /// the seed's suite entry if known (else `alpine_village`)
+        #[arg(long, value_name = "MAP", value_parser = parse_map)]
+        map: Option<MapId>,
 
         /// Map side length in tiles; when omitted, auto-resolved from the seed's suite entry
         /// if known (e.g. `192` for seed `105` / `10719`, `320` for `114` / `10783`, else `256`)
         #[arg(long, value_name = "SIZE")]
         map_size: Option<u32>,
 
-        /// Optional suite hint used to resolve `--biome` and `--map-size` for `--seed`
+        /// Optional suite hint used to resolve `--map` and `--map-size` for `--seed`
         #[arg(long, value_name = "SUITE", value_parser = EvalSuite::parse)]
         suite: Option<EvalSuite>,
 
@@ -333,7 +333,7 @@ fn main() {
             a,
             b,
             seed,
-            biome,
+            map,
             map_size,
             suite,
             mode,
@@ -344,9 +344,9 @@ fn main() {
         } => {
             let spec_a = BotSpec::parse(&a).unwrap_or_else(|e| panic!("{e}"));
             let spec_b = BotSpec::parse(&b).unwrap_or_else(|e| panic!("{e}"));
-            let (def_biome, def_size) = EvalSuite::lookup_seed_defaults(seed, suite)
-                .unwrap_or((MapBiome::TemperateTown, 256));
-            let eff_biome = biome.unwrap_or(def_biome);
+            let (def_map, def_size) =
+                EvalSuite::lookup_seed_defaults(seed, suite).unwrap_or((MapId::default(), 256));
+            let eff_map = map.unwrap_or(def_map);
             let eff_size = map_size.unwrap_or(def_size);
             let opts = RunOptions {
                 mode,
@@ -356,7 +356,7 @@ fn main() {
                 difficulty: BotDifficulty::Hard,
             };
             run_trace_match(
-                &spec_a, &spec_b, seed, eff_biome, eff_size, swapped, interval, &opts,
+                &spec_a, &spec_b, seed, eff_map, eff_size, swapped, interval, &opts,
             );
             println!("Elapsed wall time: {:.2}s", t0.elapsed().as_secs_f32());
         }
@@ -545,7 +545,7 @@ mod tests {
             .command,
             ArenaCommand::Trace {
                 seed: 105,
-                biome: None,
+                map: None,
                 map_size: None,
                 interval: 60,
                 ..
@@ -554,27 +554,27 @@ mod tests {
 
         assert_eq!(
             EvalSuite::lookup_seed_defaults(101, None),
-            Some((MapBiome::TemperateTown, 256))
+            Some((MapId::default(), 256))
         );
         assert_eq!(
             EvalSuite::lookup_seed_defaults(105, None),
-            Some((MapBiome::DesertIndustrial, 192))
+            Some((MapId::UrbanDesert, 192))
         );
         assert_eq!(
             EvalSuite::lookup_seed_defaults(114, None),
-            Some((MapBiome::UrbanRiver, 320))
+            Some((MapId::AlpineVillage, 320))
         );
         assert_eq!(
             EvalSuite::lookup_seed_defaults(10719, None),
-            Some((MapBiome::DesertIndustrial, 192))
+            Some((MapId::Farmland, 192))
         );
         assert_eq!(
             EvalSuite::lookup_seed_defaults(10783, None),
-            Some((MapBiome::UrbanRiver, 320))
+            Some((MapId::UrbanDesert, 320))
         );
         assert_eq!(
             EvalSuite::lookup_seed_defaults(105, Some(EvalSuite::Fast)),
-            Some((MapBiome::SnowyAlpine, 256))
+            Some((MapId::Farmland, 256))
         );
         assert_eq!(EvalSuite::lookup_seed_defaults(42, None), None);
 
@@ -691,7 +691,7 @@ mod tests {
         // Evolution seeds must not be mistaken for round seeds.
         assert_eq!(
             EvalSuite::lookup_seed_defaults(1_110_003, None),
-            Some((MapBiome::UrbanRiver, 320))
+            Some((MapId::AlpineVillage, 320))
         );
     }
 }

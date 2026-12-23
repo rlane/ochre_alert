@@ -2,12 +2,15 @@
 
 use std::fmt;
 
+use rts_sim::types::MapId;
+
 /// Protocol encode/decode error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtoError {
     UnexpectedEof,
     InvalidOpcode(u8),
     InvalidEnumValue(&'static str, u8),
+    UnknownMap(String),
     InvalidUtf8,
     LengthLimitExceeded(&'static str, usize, usize),
     InvalidFowRle(&'static str),
@@ -22,6 +25,7 @@ impl fmt::Display for ProtoError {
             Self::UnexpectedEof => write!(f, "unexpected end of packet"),
             Self::InvalidOpcode(op) => write!(f, "invalid opcode 0x{op:02x}"),
             Self::InvalidEnumValue(name, v) => write!(f, "invalid {name} enum value {v}"),
+            Self::UnknownMap(id) => write!(f, "unknown map {id:?}"),
             Self::InvalidUtf8 => write!(f, "invalid UTF-8 string"),
             Self::LengthLimitExceeded(field, got, max) => {
                 write!(f, "{field} length {got} exceeds max {max}")
@@ -236,6 +240,12 @@ impl<'a> WireReader<'a> {
         } else {
             Err(ProtoError::NonFiniteFloat)
         }
+    }
+
+    /// Reads a [`MapId::id`].
+    pub fn read_map_id(&mut self) -> Result<MapId, ProtoError> {
+        let id = self.read_short_str()?;
+        MapId::from_id(&id).ok_or(ProtoError::UnknownMap(id))
     }
 
     pub fn read_short_str(&mut self) -> Result<String, ProtoError> {

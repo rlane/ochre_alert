@@ -1,6 +1,6 @@
 # Themed maps: implementation plan
 
-> **Since this plan:** the layouts here are now the *standard* ones (seed 0). Other seeds generate their own, and layouts are sent over the network. See [SEEDED_MAPS.md](SEEDED_MAPS.md).
+> **Since this plan:** the layouts here are now the *standard* ones (seed 0). Other seeds generate their own, and layouts are sent over the network. See [SEEDED_MAPS.md](SEEDED_MAPS.md). The `Classic` maps that this plan keeps (Temperate River Town and Moated Town Island) and their generator have been removed, and Alpine Village is the default map.
 
 Adds three maps to Ochre Alert: **Alpine Village**, **Urban Desert** and **Farmland**. The order is engine work first, then the three maps in the existing temperate look, then the snow biome, then the desert biome.
 
@@ -492,5 +492,5 @@ None of these blocks Phases 0 to 5.
 
 1. ~~Should the maps support other sizes?~~ Yes, in Phase 11.
 2. ~~Should Urban Desert and Farmland support 3 or 4 teams?~~ Yes, in Phase 11.
-3. **What should "Moated Town Island" do with 2 teams?** Today it silently gives the river town. This plan keeps that behaviour.
+3. ~~What should "Moated Town Island" do with 2 teams?~~ The map is gone.
 4. **Should tall buildings block sight?** It would suit the city but changes the rules on every map.

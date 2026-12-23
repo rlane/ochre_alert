@@ -16,9 +16,8 @@ use rts_proto::{
     ServerLobbyMsg, ServerMessage, SlotOccupant, OMNISCIENT_TEAM,
 };
 use rts_sim::map_layout::{self, MapLayout};
-use rts_sim::terrain::generate_map;
 use rts_sim::types::{
-    BuildingKind, MapBiome, MapPingKind, SmokeCloud, UnitKind, MAP_PING_DURATION_TICKS,
+    BuildingKind, MapPingKind, SmokeCloud, UnitKind, MAP_PING_DURATION_TICKS,
     MAP_PING_MAX_PER_TEAM, NEUTRAL_ID, SMOKE_CLOUD_DURATION_SEC, UNIT_FLAG_WORKING,
 };
 use rts_sim::TerrainGrid;
@@ -383,14 +382,9 @@ pub async fn run_simulated_player_client(
                         }
                     }
                     ServerMessage::MatchStart {
-                        map_seed,
-                        map_width,
-                        map_height,
                         your_player_id,
                         your_team_id,
                         reconnect_token: tok,
-                        team_count: server_team_count,
-                        map,
                         layout,
                         tile_hash,
                         ..
@@ -407,19 +401,7 @@ pub async fn run_simulated_player_client(
                             ));
                         }
                         if terrain.is_none() {
-                            let built = if layout.is_empty() {
-                                Ok(generate_map(
-                                    map,
-                                    map_seed,
-                                    map_width as u32,
-                                    map_height as u32,
-                                    server_team_count,
-                                    MapBiome::TemperateTown,
-                                ))
-                            } else {
-                                MapLayout::decode(&layout).map(|l| map_layout::build(&l))
-                            };
-                            match built {
+                            match MapLayout::decode(&layout).map(|l| map_layout::build(&l)) {
                                 Ok((grid, _, _)) => {
                                     if MapLayout::tile_hash(&grid.cells) != tile_hash {
                                         outcome

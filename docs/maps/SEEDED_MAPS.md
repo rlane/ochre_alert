@@ -1,6 +1,6 @@
 # Seeded map layouts
 
-A seed gives a whole map: base positions, rivers, bridges, roads, hills, derricks, buildings, fields, and forests. This applies to Alpine Village, Urban Desert, and Farmland, with two to four teams, in all four sizes. Classic is unchanged.
+A seed gives a whole map: base positions, rivers, bridges, roads, hills, derricks, buildings, fields, and forests. This applies to every map (Alpine Village, Urban Desert, and Farmland), with two to four teams, in all four sizes.
 
 ![Four seeds each of three maps](images/seeded-layouts.webp)
 

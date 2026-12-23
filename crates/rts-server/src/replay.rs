@@ -88,7 +88,7 @@ pub struct ReplayHeader {
     pub keyframe_interval: u32,
     pub roster: Vec<PlayerRosterEntry>,
     pub map: MapId,
-    /// `MapLayout::encode`d layout of the match, or empty for `Classic`.
+    /// `MapLayout::encode`d layout of the match.
     pub layout: Vec<u8>,
 }
 
@@ -128,7 +128,7 @@ impl ReplayHeader {
         for _ in 0..len {
             roster.push(PlayerRosterEntry::decode(r)?);
         }
-        let map = MapId::from_id(&r.read_short_str()?);
+        let map = r.read_map_id()?;
         let layout = r.read_blob(rts_sim::map_layout::MAX_LAYOUT_BYTES)?;
         Ok(Self {
             protocol_version,
@@ -982,7 +982,7 @@ mod tests {
                     name: "Bot".to_string(),
                 },
             ],
-            map: MapId::Classic,
+            map: MapId::default(),
             layout: Vec::new(),
         };
         let mut rec = ReplayRecorder::new(header);

@@ -249,7 +249,7 @@ fn garrisoned_civilian_building_publishes_occupant_team_without_fow_leak() {
 
 #[test]
 fn phase4_fx_events_complete_and_fow_culled() {
-    let mut w = new_open_arena(108);
+    let mut w = new_open_arena();
     // Team 0 observer + Tank + fortified Infantry at center; Team 1 Helicopter + Civilian building nearby
     let inf0 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 128.0, 0.0);
     let inf0_i = w.units.index_of(inf0).unwrap();
@@ -360,7 +360,7 @@ fn production_progress_abi_packs_ratio_for_allies_and_masks_enemies() {
     };
     use crate::types::BLDG_FLAG_PRODUCING;
 
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let b0 = w.spawn_match_building(BuildingKind::Barracks, 0, 0, 90.0, 130.0, 1.0);
     let b1 = w.spawn_match_building(BuildingKind::Barracks, 1, 1, 110.0, 130.0, 1.0);
     // Reveal Team 1 Barracks under Team 0's live FoW
@@ -428,7 +428,7 @@ fn production_progress_abi_packs_ratio_for_allies_and_masks_enemies() {
 fn lof_blocked_flag_and_tactical_alert_events_abi_exposure() {
     use crate::abi::{UNIT_ENTITY_ID, UNIT_FLAGS, UNIT_STRIDE_WORDS};
 
-    let mut w = new_open_arena(512);
+    let mut w = new_open_arena();
     let shooter = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 120.0, 0.0);
     // Friendly Tank directly in the firing corridor between Tank and enemy Tank
     let _ally = w.spawn_match_unit(UnitKind::Tank, 0, 0, 108.0, 120.0, 0.0);
@@ -466,7 +466,7 @@ fn red_team_buildings_always_pack_team_1_in_render_snapshot() {
         HDR_BUILDING_COUNT,
     };
 
-    let mut w = new_open_arena(606);
+    let mut w = new_open_arena();
     let b_bar = w.spawn_match_building(BuildingKind::Barracks, 1, 1, 130.0, 120.0, 1.0);
     let b_fac = w.spawn_match_building(BuildingKind::Factory, 1, 1, 140.0, 120.0, 0.35);
     let b_pad = w.spawn_match_building(BuildingKind::Helipad, 1, 1, 150.0, 120.0, 1.0);

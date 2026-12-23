@@ -4,7 +4,7 @@ import { FowState } from '../bridge/abi';
 /**
  * Renders the per-team Fog of War (`fow_grid`: 0=Unexplored, 1=Shroud, 2=Visible)
  * as a silky-smooth 13-tap disc-filtered GPU overlay draped cleanly above all
- * terrain, rivers, cut-stone seawalls, and bridge parapets/guardrails.
+ * terrain, rivers, and bridge parapets/guardrails.
  *
  * - Strictly opaque (`alpha = 1.0`) in Unexplored regions -> ZERO ghost bleed!
  * - Isotropic 13-tap Gaussian/disc filter in fragment shader -> ZERO square-pixel
@@ -56,7 +56,7 @@ export class FowOverlay {
 
     // Oversized 128x128 draped mesh extending 4 tiles beyond map edges so isometric
     // viewing angle never exposes bright terrain/water strips at the border, lifted
-    // cleanly above all static masonry (seawall coping <= 1.35m & bridge guardrails <= 1.85m).
+    // cleanly above all static masonry (bridge guardrails <= 1.85m).
     const pad = 4;
     const segX = 128;
     const segZ = 128;
@@ -135,7 +135,7 @@ export class FowOverlay {
           // Only evaluate procedural mist noise on actual fog/shroud transition edges
           float mist = edgeMask > 0.001 ? (fNoise(vWorldXZ * 0.55) - 0.5) * 0.055 : 0.0;
           float alpha = clamp(a + mist * edgeMask, 0.0, 1.0);
-          // Snap deep Unexplored to exact 1.0 opacity so zero bridges/seawalls ever bleed through
+          // Snap deep Unexplored to exact 1.0 opacity so zero bridges ever bleed through
           if (alpha > 0.94) alpha = 1.0;
           if (alpha < 0.008) discard;
 

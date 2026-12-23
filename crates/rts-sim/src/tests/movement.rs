@@ -251,7 +251,7 @@ fn infantry_bridge_crossing_stays_flush_on_deck_and_clear_of_water() {
 
 #[test]
 fn infantry_squad_moves_smoothly_with_wider_spacing_and_zero_vibration() {
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let mut squad = Vec::new();
     for k in 0..10 {
         let id = w.spawn_match_unit(
@@ -290,7 +290,7 @@ fn infantry_squad_moves_smoothly_with_wider_spacing_and_zero_vibration() {
 
 #[test]
 fn engineer_barracks_construction_halts_cleanly_with_zero_vibration() {
-    let mut w = World::new_match(MatchConfig::skirmish_1v1(42));
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let eng_idx = (0..w.units.len())
         .find(|&i| w.units.owner[i] == 0 && w.units.kind[i] == UnitKind::Engineer as u8)
         .expect("starting Engineer");
@@ -376,7 +376,7 @@ fn tanks_faster_on_roads_and_bridges_at_1_28x() {
     assert!((TerrainCell::Open.speed_multiplier(UnitKind::Tank) - 1.0).abs() < 1e-4);
 
     // Measure Tank on Road vs Tank on pure Open ground in identical arenas (zero cross-lane flow pull)
-    let mut w_road = new_open_arena(611);
+    let mut w_road = new_open_arena();
     w_road.terrain.cells.fill(TerrainCell::Open as u8);
     for iz in 106..=114 {
         for ix in 50..=210 {
@@ -394,7 +394,7 @@ fn tanks_faster_on_roads_and_bridges_at_1_28x() {
         shift_queue: false,
     });
 
-    let mut w_open = new_open_arena(611);
+    let mut w_open = new_open_arena();
     w_open.terrain.cells.fill(TerrainCell::Open as u8);
     w_open.flow_fields =
         crate::pathfind::FlowFieldCache::new(w_open.terrain.width, w_open.terrain.height);
@@ -428,7 +428,7 @@ fn tanks_turn_in_place_when_stopped_for_target_formation_and_move() {
     use std::f32::consts::FRAC_PI_2;
 
     // 1. Stopped Tank with flank enemy target keeps HULL fixed and rotates ONLY its turret!
-    let mut w = new_open_arena(617);
+    let mut w = new_open_arena();
     let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
     let enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 100.0, 148.0, -FRAC_PI_2);
     // Disable both cannons so we measure pure hull/turret orientation cleanly
@@ -460,7 +460,7 @@ fn tanks_turn_in_place_when_stopped_for_target_formation_and_move() {
     );
 
     // 2. Stopped Tank given 180° reversed Move order STILL pivots smoothly in place before driving!
-    let mut w2 = new_open_arena(618);
+    let mut w2 = new_open_arena();
     let tank2 = w2.spawn_match_unit(UnitKind::Tank, 0, 0, 120.0, 128.0, 0.0);
     w2.apply_player_command(PlayerCommand::Move {
         player_id: 0,
@@ -511,7 +511,7 @@ fn bugreport_tick3419_engineer_zero_vibration_against_buildings() {
     // Exact tick-3419 geometry: Barracks at (35.5, 208.5) (occupying z=206..=210, x=33..=37),
     // Engineer at (35.91, 205.38) ordered Move to (32.5, 205.5) inside the same 8x8 flow bucket
     // (bucket (4,25), whose coarse center at x=36..38 previously caused 2-tick ping-pong vibration!).
-    let mut w = new_open_arena(708);
+    let mut w = new_open_arena();
     w.spawn_match_building(BuildingKind::Barracks, 0, 0, 35.5, 208.5, 1.0);
     let eng = w.spawn_match_unit(
         UnitKind::Engineer,
@@ -566,7 +566,7 @@ fn bugreport_tick14595_tanks_formation_bypass_8_fortified_infantry_road_line() {
     // Exact tick-14595 geometry: diagonal 8-unit line of fortified friendly Infantry along a
     // SW-to-NE diagonal road, anchored against Forest at the SW end with an open NE end,
     // and 4 friendly Tanks ordered via FormationMove across to the NW side!
-    let mut w = new_open_arena(709);
+    let mut w = new_open_arena();
     // Diagonal road cells + Forest anchoring SW end
     for k in 0..24_i32 {
         let rx = 56 + k;
@@ -650,7 +650,7 @@ fn bugreport_tick4683_pinched_engineers_escape_barracks_and_fortified_cluster() 
     // Exact tick-4683 geometry: Barracks at (38.5, 205.5) with Road running along its East
     // face, 11 fortified friendly Infantry sealing the East road, and two Engineers pinched
     // between the Barracks and the fortified cluster ordered SW past the Barracks.
-    let mut w = new_open_arena(4683);
+    let mut w = new_open_arena();
     for iz in 190..=220_u32 {
         for ix in 40..=49_u32 {
             w.terrain.set_cell(ix, iz, TerrainCell::Road, 1.0);
@@ -750,7 +750,7 @@ fn bugreport_tick4683_pinched_engineers_escape_barracks_and_fortified_cluster() 
 fn anti_vibration_completely_boxed_in_unit_settles_with_zero_jitter_and_resumes_when_unblocked() {
     // General multi-contact pinch: Engineer completely enclosed 360° by a Barracks to the South
     // and a closed ring of fortified friendly Infantry around W/N/E, ordered South across the box.
-    let mut w = new_open_arena(4684);
+    let mut w = new_open_arena();
     w.spawn_match_building(BuildingKind::Barracks, 0, 0, 100.0, 103.5, 1.0);
     w.flow_fields = FlowFieldCache::new(w.terrain.width, w.terrain.height);
 
@@ -854,7 +854,7 @@ fn bugreport_tick33462_tank_paths_through_sparse_friendly_fortified_line() {
     // Exact tick-33462 geometry: sparse diagonal line of fortified friendly Infantry (~5.8-tile
     // spacing, plenty of room for a Tank to drive straight through!) + flanking friendly Tanks,
     // and Blue Tank #807 starting wedged with stale wall_bypass state ordered Move to (242.53, 32.38).
-    let mut w = new_open_arena(33462);
+    let mut w = new_open_arena();
     let fort_line = [
         (215.53_f32, 68.44_f32),
         (221.13, 66.91),

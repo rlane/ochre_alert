@@ -6,7 +6,7 @@ import {
   type MapLayoutData,
   type MapLayouts,
 } from '../bridge/mapLayouts';
-import { CLASSIC_MAP_ID } from '../net/netProtocol';
+import { SUPPORTED_MAPS } from '../net/netProtocol';
 
 export const TEAM_COLORS = ['#3b9cff', '#ff4d57', '#f0b429', '#2ecc71'] as const;
 
@@ -48,7 +48,7 @@ export interface MapPanelOptions {
   onCode?: (settings: LayoutSettings) => string | null;
 }
 
-/** Layout choice, seed, map code and picture of the selected map. Classic only has a seed. */
+/** Layout choice, seed, map code and picture of the selected map. */
 export class MapPanel {
   private readonly layoutSelect: HTMLSelectElement;
   private readonly seedInput: HTMLInputElement;
@@ -57,7 +57,7 @@ export class MapPanel {
   private readonly statusEl: HTMLElement;
   private readonly errorEl: HTMLElement;
   private readonly lastBtn: HTMLButtonElement;
-  private mapId = CLASSIC_MAP_ID;
+  private mapId = SUPPORTED_MAPS[0].id;
   private teams = 2;
   private size = 256;
   private lastCode = '';
@@ -161,13 +161,12 @@ export class MapPanel {
 
   /** Seed to play: 0 for the standard layout. */
   public get seed(): number {
-    const standard = this.hasLayouts() && this.layoutSelect.value === 'standard';
+    const standard = this.layoutSelect.value === 'standard';
     return standard ? STANDARD_LAYOUT_SEED : (this.typedSeed() ?? 1);
   }
 
-  /** The map on display, or null for Classic. */
-  public get settings(): LayoutSettings | null {
-    if (!this.hasLayouts()) return null;
+  /** The map on display. */
+  public get settings(): LayoutSettings {
     return { mapId: this.mapId, teams: this.teams, size: this.size, seed: this.seed };
   }
 
@@ -182,14 +181,9 @@ export class MapPanel {
    */
   public matchStarted(): void {
     const { settings } = this;
-    if (!settings) return;
     this.lastCode = formatMapCode(settings);
     this.lastBtn.textContent = `Last played: ${this.lastCode}`;
     if (settings.seed !== STANDARD_LAYOUT_SEED) this.seedInput.value = String(randomSeed());
-  }
-
-  private hasLayouts(): boolean {
-    return this.mapId !== CLASSIC_MAP_ID;
   }
 
   private typedSeed(): number | null {
@@ -205,7 +199,7 @@ export class MapPanel {
 
   private applyCode(code: string): void {
     const { settings, options } = this;
-    if (!options.onCode || (settings && code === formatMapCode(settings))) return;
+    if (!options.onCode || code === formatMapCode(settings)) return;
     const parsed = parseMapCode(code);
     const error = typeof parsed === 'string' ? parsed : options.onCode(parsed);
     if (error === null && typeof parsed !== 'string') this.show(parsed);
@@ -219,25 +213,21 @@ export class MapPanel {
 
   private render(): void {
     const { settings, options } = this;
-    const standard = settings?.seed === STANDARD_LAYOUT_SEED;
+    const standard = settings.seed === STANDARD_LAYOUT_SEED;
     const field = (name: string, visible: boolean) =>
       this.root.querySelector(`[data-field="${name}"]`)!.classList.toggle('hidden', !visible);
-    field('layout', settings !== null && options.onChange !== undefined);
+    field('layout', options.onChange !== undefined);
     field('seed', !standard && options.onChange !== undefined);
-    field('code', settings !== null || options.onCode !== undefined);
-    this.root.classList.toggle('hidden', settings === null && !options.onChange);
-    this.picture.classList.toggle('hidden', settings === null);
     this.lastBtn.classList.toggle('hidden', this.lastCode === '');
     this.showError(null);
-    this.codeInput.value = settings ? formatMapCode(settings) : '';
+    this.codeInput.value = formatMapCode(settings);
     this.codeInput.placeholder = 'Paste a code to play that map';
-    if (settings) void this.renderPicture(settings);
-    else this.statusEl.textContent = '';
+    void this.renderPicture(settings);
   }
 
   private async renderPicture(settings: LayoutSettings): Promise<void> {
     const code = formatMapCode(settings);
-    const isCurrent = () => this.settings !== null && formatMapCode(this.settings) === code;
+    const isCurrent = () => formatMapCode(this.settings) === code;
     let layout = this.options.layouts.ready(settings);
     if (!layout) {
       this.picture.classList.add('map-panel-stale');
