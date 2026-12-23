@@ -27,7 +27,7 @@ use rts_server::{
     verify_bug_report_bundle, GameServer, ReplayReader, ServerConfig, TlsConfig,
     DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES,
 };
-use rts_sim::{World, DEFAULT_DEMO_UNITS, SIM_TICK_HZ};
+use rts_sim::{World, DEFAULT_BATTLE_UNITS, SIM_TICK_HZ};
 
 const DEFAULT_BIND_ADDR: &str = "0.0.0.0";
 const DEFAULT_PORT: u16 = 8080;
@@ -157,8 +157,8 @@ struct BenchmarkArgs {
     #[arg(long, value_name = "N", default_value_t = 40)]
     ticks: u32,
 
-    /// Number of units to spawn in the demo world
-    #[arg(long, value_name = "N", default_value_t = DEFAULT_DEMO_UNITS)]
+    /// Number of units that fight each other
+    #[arg(long, value_name = "N", default_value_t = DEFAULT_BATTLE_UNITS)]
     units: usize,
 }
 
@@ -542,7 +542,7 @@ fn run_bugreport(action: BugreportAction) {
 }
 
 fn run_headless_benchmark(ticks: u32, unit_count: usize) {
-    let mut world = World::new_phase0_demo(42, unit_count);
+    let mut world = World::new_battle(42, unit_count);
     let mut bot = SkirmishBot::new(1, 1, BotDifficulty::Normal);
 
     let start = Instant::now();

@@ -341,7 +341,6 @@ impl World {
             self.units.vel_x[ui] = 0.0;
             self.units.vel_z[ui] = 0.0;
             self.units.flags[ui] &= !(UNIT_FLAG_MOVING | UNIT_FLAG_WORKING);
-            self.units.has_manual_order[ui] = 1;
             self.units.formation_arrived[ui] = 0;
             if self.units.kind[ui] == UnitKind::Helicopter as u8 {
                 self.units.reload_progress[ui] = 0.0;

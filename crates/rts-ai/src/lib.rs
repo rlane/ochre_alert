@@ -117,7 +117,7 @@ impl SkirmishBot {
     /// Evaluates the world strictly through this bot's team Fog of War and emits
     /// validated [`PlayerCommand`]s.
     pub fn think_player_commands(&mut self, world: &World) -> Vec<PlayerCommand> {
-        if world.demo_mode || world.winner_team().is_some() {
+        if world.winner_team().is_some() {
             return Vec::new();
         }
         let obs = BotObservation::from_world(world, self.player_id, self.team_id);
@@ -469,7 +469,7 @@ impl ManagedBot {
     /// Evaluates the world strictly through this bot's team Fog of War and emits
     /// validated [`PlayerCommand`]s.
     pub fn think_player_commands(&mut self, world: &World) -> Vec<PlayerCommand> {
-        if world.demo_mode || world.winner_team().is_some() {
+        if world.winner_team().is_some() {
             return Vec::new();
         }
         match &mut self.inner {

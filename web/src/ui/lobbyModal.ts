@@ -273,7 +273,7 @@ export class LobbyModal {
                 <option value="1v1v1v1">1v1v1v1 FFA — You vs. 3 AI Teams</option>
                 <option value="2v2">2v2 Team Skirmish — You + 1 AI Ally vs. 2 AI</option>
                 <option value="4v4">4v4 Team Skirmish — You + 3 AI Allies vs. 4 AI</option>
-                <option value="benchmark">2,000-Unit Engine Benchmark (Auto Demo)</option>
+                <option value="benchmark">2,000-Unit Battle (Engine Benchmark)</option>
               </select>
             </label>
             <label class="form-field">

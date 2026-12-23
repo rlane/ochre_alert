@@ -151,8 +151,12 @@ export async function runLobbyBugReport({ session, outDir, result }) {
     await page.evaluate(() => window.__RTS__.stepTicks(20));
     await page.evaluate(() => window.__RTS__.openLobby('skirmish'));
     await input.setInputFiles(good);
-    await page.waitForFunction(() => !document.querySelector('.modal-backdrop:not(.hidden) #lobby-close'), null, POLL)
-      .catch(() => {});
+    // The lobby closes before the report's state is there.
+    const isLoaded = (tick) => {
+      const s = window.__RTS__.getStatus();
+      return s.tick === tick && s.isPaused && !document.querySelector('.modal-backdrop:not(.hidden) #lobby-close');
+    };
+    await page.waitForFunction(isLoaded, report.tick, POLL).catch(() => {});
     const st = await readStatus(page);
     const ok = st.tick === report.tick && st.isPaused;
     expectThat(result, ok, 'REPORT_NOT_LOADED', `The ${attempt} load should pause at tick ${report.tick}`, {

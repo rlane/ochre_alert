@@ -146,8 +146,7 @@ export function parseMapFeaturesJson(json: string | null | undefined): MapFeatur
 
 /**
  * Computes a smooth fallback signed distance field (`< 0` inside water/bridge, `> 0` on land)
- * from `TerrainKind` when running in Local Typed-Array Demo or Replay fallback mode without
- * a WASM-provided `river_sdf`.
+ * from `TerrainKind`, for when there is no `river_sdf` from the WASM module.
  */
 export function computeFallbackRiverSdf(
   mapWidth: number,

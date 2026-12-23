@@ -37,7 +37,6 @@ pub const CODEC_DEFLATE: u16 = 2;
 pub struct WorldCheckpoint {
     pub tick: u32,
     pub paused: bool,
-    pub demo_mode: bool,
     pub match_status: MatchStatus,
     pub team_count: u8,
     pub local_player_id: u8,
@@ -72,7 +71,6 @@ impl World {
         let cp = WorldCheckpoint {
             tick: self.tick,
             paused: self.paused,
-            demo_mode: self.demo_mode,
             match_status: self.match_status,
             team_count: self.team_count,
             local_player_id: self.local_player_id,

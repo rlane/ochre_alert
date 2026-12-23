@@ -4,13 +4,9 @@ use crate::abi::{
     CommandType, SimCommand, CMD_FLAG_ADDITIVE, CMD_FLAG_FORMATION, CMD_FLAG_SHIFT_QUEUE,
     CMD_FLAG_SUBTRACTIVE,
 };
-use crate::demo::generate_phase0_demo;
 use crate::sim::selection::SelectMode;
 use crate::sim::World;
-use crate::types::{
-    BuildingKind, MapPingKind, MatchConfig, PlayerCommand, UnitKind, DEFAULT_DEMO_UNITS,
-    UNIT_FLAG_FORTIFIED, UNIT_FLAG_MOVING, UNIT_FLAG_SELECTED,
-};
+use crate::types::{BuildingKind, MapPingKind, MatchConfig, PlayerCommand, UnitKind};
 
 const DEFAULT_RECLAIM_RADIUS: f32 = 24.0;
 
@@ -41,24 +37,7 @@ impl World {
                 (cmd.arg2, cmd.arg3),
                 select_mode(&cmd),
             ),
-            CommandType::ResetDemo => {
-                let count = match cmd.target_entity_id {
-                    0 => DEFAULT_DEMO_UNITS,
-                    n => n as usize,
-                };
-                *self = generate_phase0_demo(seed(&cmd), count);
-            }
             CommandType::StartSkirmish => *self = World::new_match(skirmish_config(&cmd)),
-            CommandType::Move if self.demo_mode => self.issue_demo_move_to_selected(
-                cmd.arg0,
-                cmd.arg1,
-                cmd.arg2,
-                cmd.arg3,
-                (cmd.flags & CMD_FLAG_FORMATION) != 0,
-            ),
-            CommandType::ToggleFortify if self.demo_mode => {
-                self.fortify_selected_demo_units(explicit_enable(&cmd));
-            }
             _ => {
                 if let Some(player_cmd) = self.to_player_command(&cmd) {
                     self.apply_player_command(player_cmd);
@@ -237,7 +216,6 @@ impl World {
             | CommandType::SelectEntity
             | CommandType::SelectBuilding
             | CommandType::SelectBox
-            | CommandType::ResetDemo
             | CommandType::StartSkirmish => return None,
         })
     }
@@ -248,26 +226,6 @@ impl World {
                 .index_of(id)
                 .is_some_and(|i| self.units.kind[i] == UnitKind::Engineer as u8)
         })
-    }
-
-    /// In the demo, infantry dig in at once.
-    fn fortify_selected_demo_units(&mut self, enable: Option<bool>) {
-        for i in 0..self.units.len() {
-            if (self.units.flags[i] & UNIT_FLAG_SELECTED) == 0
-                || self.units.kind[i] != UnitKind::Infantry as u8
-            {
-                continue;
-            }
-            let is_fortified = (self.units.flags[i] & UNIT_FLAG_FORTIFIED) != 0;
-            if enable.unwrap_or(!is_fortified) {
-                self.units.flags[i] |= UNIT_FLAG_FORTIFIED;
-                self.units.flags[i] &= !UNIT_FLAG_MOVING;
-                self.units.vel_x[i] = 0.0;
-                self.units.vel_z[i] = 0.0;
-            } else {
-                self.units.flags[i] &= !UNIT_FLAG_FORTIFIED;
-            }
-        }
     }
 }
 

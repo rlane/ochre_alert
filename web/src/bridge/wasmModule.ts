@@ -104,7 +104,7 @@ export interface WasmModule extends WasmModuleFunctions {
 export interface SimSetup {
   seed: number;
   unitCount: number;
-  /** With both counts set, starts a skirmish against bots; otherwise the demo world. */
+  /** With both counts set, starts a skirmish against bots; otherwise the benchmark. */
   skirmishPlayers?: number;
   skirmishTeams?: number;
   botProfilesJson?: string;

@@ -33,10 +33,7 @@ impl World {
             self.buildings.flags[bi] &= !(BLDG_FLAG_RELOADING_HELI | BLDG_FLAG_REPAIRING_UNIT);
             return false;
         };
-        if !self.demo_mode
-            && self.buildings.owner[bi] != player_id
-            && self.units.owner[ui] != player_id
-        {
+        if self.buildings.owner[bi] != player_id && self.units.owner[ui] != player_id {
             return false;
         }
         self.eject_docked_unit_internal(ui, bi, false);

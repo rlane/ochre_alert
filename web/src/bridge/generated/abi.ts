@@ -106,7 +106,6 @@ export const enum SimFlags {
   None = 0,
   Parallel = 0x0001,
   Paused = 0x0002,
-  DemoWorld = 0x0004,
   MatchOver = 0x0008,
 }
 
@@ -150,7 +149,6 @@ export const enum CommandType {
   ReturnToHelipad = 10,
   SetCameraBounds = 11,
   SetSimPaused = 12,
-  ResetDemo = 13,
   AttackEntity = 14,
   Garrison = 15,
   Ungarrison = 16,

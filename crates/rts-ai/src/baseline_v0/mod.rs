@@ -50,7 +50,7 @@ impl BaselineV0Bot {
     }
 
     pub fn think_player_commands(&mut self, world: &World) -> Vec<PlayerCommand> {
-        if world.demo_mode || world.winner_team().is_some() {
+        if world.winner_team().is_some() {
             return Vec::new();
         }
         let obs = BotObservation::from_world(world, self.player_id, self.team_id);

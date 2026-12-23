@@ -123,8 +123,6 @@ impl World {
 
         let docked_id = self.buildings.reloading_heli_id[i];
         if docked_id == 0 {
-            // Demo helipads only have the flag.
-            view.flags |= was & BLDG_FLAG_RELOADING_HELI;
             return view;
         }
         let Some(docked) = self.units.index_of(docked_id) else {

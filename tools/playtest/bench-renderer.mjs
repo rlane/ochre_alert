@@ -137,20 +137,20 @@ async function main() {
         console.log(`[BENCH] ${name}:`, JSON.stringify(workloads[name].drawCalls), 'tris:', workloads[name].triangles.p50, 'renderMs:', JSON.stringify(workloads[name].renderMs), 'geoDelta:', workloads[name].geometriesDelta);
       }
 
-      // 2. 2,000-unit engine stress demo under active combat/tracers/craters (300 frames for heap/leak check!)
+      // 2. 2,000-unit battle with active combat/tracers/craters (300 frames for heap/leak check!)
       await session.page.evaluate(async () => {
-        await window.__RTS__.startBenchmarkDemo(1337, 2000);
+        await window.__RTS__.startBenchmark(1337, 2000);
         await window.__RTS__.setPaused(false);
       });
       await session.waitFrames(15);
 
       await session.page.evaluate(() => window.__RTS__.setZoom(26, 128, 128));
-      workloads.demo_2000_tactical = await samplePerfOverFrames(session, frames);
-      console.log(`[BENCH] demo_2000_tactical:`, JSON.stringify(workloads.demo_2000_tactical.drawCalls), 'tris:', workloads.demo_2000_tactical.triangles.p50, 'renderMs:', JSON.stringify(workloads.demo_2000_tactical.renderMs), 'geoDelta:', workloads.demo_2000_tactical.geometriesDelta, 'heapDeltaMB:', workloads.demo_2000_tactical.jsHeapMB.delta);
+      workloads.battle_2000_tactical = await samplePerfOverFrames(session, frames);
+      console.log(`[BENCH] battle_2000_tactical:`, JSON.stringify(workloads.battle_2000_tactical.drawCalls), 'tris:', workloads.battle_2000_tactical.triangles.p50, 'renderMs:', JSON.stringify(workloads.battle_2000_tactical.renderMs), 'geoDelta:', workloads.battle_2000_tactical.geometriesDelta, 'heapDeltaMB:', workloads.battle_2000_tactical.jsHeapMB.delta);
 
       await session.page.evaluate(() => window.__RTS__.setZoom(142, 128, 128));
-      workloads.demo_2000_strategic = await samplePerfOverFrames(session, Math.min(frames, 120));
-      console.log(`[BENCH] demo_2000_strategic:`, JSON.stringify(workloads.demo_2000_strategic.drawCalls), 'tris:', workloads.demo_2000_strategic.triangles.p50, 'renderMs:', JSON.stringify(workloads.demo_2000_strategic.renderMs));
+      workloads.battle_2000_strategic = await samplePerfOverFrames(session, Math.min(frames, 120));
+      console.log(`[BENCH] battle_2000_strategic:`, JSON.stringify(workloads.battle_2000_strategic.drawCalls), 'tris:', workloads.battle_2000_strategic.triangles.p50, 'renderMs:', JSON.stringify(workloads.battle_2000_strategic.renderMs));
 
       // 3. Mined 32-player late-game mid-battle checkpoint
       if (checkpoint) {

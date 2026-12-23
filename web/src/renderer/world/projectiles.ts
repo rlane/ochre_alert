@@ -76,7 +76,6 @@ export class ProjectileRenderer {
   public update(): void {
     const { sim, frame, vfx } = this.context;
     for (const pool of this.pools) pool.begin();
-    vfx.tracers.begin();
     const showTrails = !frame.isPaused && !frame.isMuted;
     // From 0 to 1: how far the time is between the previous tick and the last one.
     const t = sim.projectileInterpAlpha;
@@ -90,7 +89,7 @@ export class ProjectileRenderer {
     const count = sim.getProjectileCount();
     for (let index = 0; index < count; index++) {
       const projectile = this.projectile.read(sim.views, index);
-      const { kind, team, prevX, prevY, prevZ } = projectile;
+      const { kind, prevX, prevY, prevZ } = projectile;
       const dx = projectile.x - prevX;
       let dy = projectile.y - prevY;
       const dz = projectile.z - prevZ;
@@ -120,12 +119,6 @@ export class ProjectileRenderer {
           if (showTrails && frame.isTurnOf(index, 2)) vfx.smoke.spawn(x, y, z, ROCKET_TRAIL);
           add(this.rockets, x, y, z, dx, dy, dz, rocketSize);
           break;
-        case ProjectileKind.RifleTracer:
-        case ProjectileKind.HeliGunTracer: {
-          const isHeliGun = kind === ProjectileKind.HeliGunTracer;
-          vfx.tracers.addSimulated(x, y, z, dx, dy, dz, isHeliGun, team);
-          break;
-        }
       }
     }
     for (const pool of this.pools) pool.flush();

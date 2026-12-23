@@ -2,7 +2,7 @@
 
 use crate::sim::World;
 use crate::types::{
-    BuildingKind, UnitOrder, BLDG_FLAG_ALIVE, BLDG_FLAG_SELECTED, NEUTRAL_ID, SCRAP_FLAG_ACTIVE,
+    BuildingKind, UnitOrder, BLDG_FLAG_ALIVE, BLDG_FLAG_SELECTED, SCRAP_FLAG_ACTIVE,
     UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED, UNIT_FLAG_SELECTED,
 };
 use serde::Serialize;
@@ -31,8 +31,7 @@ impl World {
 
     /// Whether the player may select building `bi`: their own, or a neutral one that has actions.
     fn is_building_selectable(&self, player_id: u8, bi: usize) -> bool {
-        self.demo_mode
-            || self.buildings.owner[bi] == player_id
+        self.buildings.owner[bi] == player_id
             || BuildingKind::from_u8(self.buildings.kind[bi])
                 .is_some_and(|k| k.is_civilian() || k.is_oil_derrick())
     }
@@ -52,7 +51,7 @@ impl World {
             let flags = self.units.flags[ui];
             if (flags & UNIT_FLAG_ALIVE) == 0
                 || (flags & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0
-                || !(self.demo_mode || self.units.owner[ui] == player_id)
+                || self.units.owner[ui] != player_id
             {
                 return;
             }
@@ -115,7 +114,7 @@ impl World {
             if (self.units.flags[i] & (UNIT_FLAG_GARRISONED | UNIT_FLAG_DOCKED)) != 0 {
                 continue;
             }
-            let inside = (self.demo_mode || self.units.owner[i] == player_id)
+            let inside = self.units.owner[i] == player_id
                 && xs.contains(&self.units.pos_x[i])
                 && zs.contains(&self.units.pos_z[i]);
             if inside && mode != SelectMode::Remove {
@@ -143,11 +142,7 @@ impl World {
             waypoints: Vec<Waypoint>,
         }
 
-        let viewer_team = if self.demo_mode {
-            NEUTRAL_ID
-        } else {
-            self.player_team(player_id)
-        };
+        let viewer_team = self.player_team(player_id);
         let mut chains: Vec<Chain> = Vec::new();
         for i in 0..self.units.len() {
             let flags = self.units.flags[i];
@@ -157,7 +152,7 @@ impl World {
             {
                 continue;
             }
-            if !self.demo_mode && self.units.owner[i] != player_id {
+            if self.units.owner[i] != player_id {
                 continue;
             }
             if self.units.order_queue[i].is_empty() {
@@ -175,7 +170,7 @@ impl World {
                     UnitOrder::AttackEntity { target_id } => {
                         if let Some(ti) = self.units.index_of(target_id) {
                             if (self.units.flags[ti] & UNIT_FLAG_ALIVE) != 0
-                                && (self.demo_mode || self.is_unit_visible_to_team(ti, viewer_team))
+                                && self.is_unit_visible_to_team(ti, viewer_team)
                             {
                                 Some(("attack", self.units.pos_x[ti], self.units.pos_z[ti]))
                             } else {
@@ -271,7 +266,7 @@ impl World {
                 let flags = self.units.flags[ui];
                 if (flags & UNIT_FLAG_ALIVE) != 0
                     && (flags & UNIT_FLAG_GARRISONED) == 0
-                    && (self.demo_mode || self.units.owner[ui] == player_id)
+                    && self.units.owner[ui] == player_id
                 {
                     if (self.units.flags[ui] & UNIT_FLAG_SELECTED) == 0 {
                         selected += 1;
@@ -311,9 +306,7 @@ impl World {
     pub(super) fn selected_unit_ids(&self, player_id: u8) -> Vec<u32> {
         let mut ids = Vec::new();
         for (i, &flag) in self.units.flags.iter().enumerate() {
-            if (flag & UNIT_FLAG_SELECTED) != 0
-                && (self.demo_mode || self.units.owner[i] == player_id)
-            {
+            if (flag & UNIT_FLAG_SELECTED) != 0 && self.units.owner[i] == player_id {
                 ids.push(self.units.ids[i]);
             }
         }

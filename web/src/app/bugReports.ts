@@ -238,7 +238,7 @@ export class BugReports {
     if (sim.dataSource === 'MULTIPLAYER') return 'Multiplayer';
     if (sim.dataSource === 'SPECTATOR') return 'Spectator';
     if (sim.dataSource === 'REPLAY') return 'Replay';
-    return sim.isDemoMode ? 'Benchmark' : 'Skirmish';
+    return this.game.session.isBenchmark ? 'Benchmark' : 'Skirmish';
   }
 }
 

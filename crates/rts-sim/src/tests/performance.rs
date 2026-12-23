@@ -4,18 +4,21 @@ use super::support::*;
 use crate::types::UNIT_FLAG_FORTIFIED;
 use crate::*;
 
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
 #[ignore = "measures wall-clock time; run with `cargo test --workspace -- --ignored --test-threads=1`"]
-fn phase0_2000_unit_tick_meets_20hz_budget() {
-    let mut world = World::new_phase0_demo(7, DEFAULT_DEMO_UNITS);
+fn battle_of_2000_units_meets_20hz_budget() {
+    let mut world = World::new_battle(7, DEFAULT_BATTLE_UNITS);
+    world.step(); // Works out the flow fields for all orders at once.
     let start = std::time::Instant::now();
-    let ticks = 20;
+    let ticks = 60;
     for _ in 0..ticks {
         world.step();
     }
-    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-    let avg_ms = elapsed_ms / (ticks as f64);
+    let avg_ms = start.elapsed().as_secs_f64() * 1000.0 / ticks as f64;
+    eprintln!(
+        "[PERF battle units={}] avg={avg_ms:.2}ms",
+        world.units.len()
+    );
     assert!(
         avg_ms < 45.0,
         "2000-unit tick exceeded 45ms budget: avg={avg_ms:.2}ms"

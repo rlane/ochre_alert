@@ -63,7 +63,6 @@ impl World {
             self.units.formation_arrived[ui] = 0;
         }
         self.units.order_queue[ui].push_back(order);
-        self.units.has_manual_order[ui] = 1;
         self.units.stuck_ticks[ui] = 0;
         self.units.osc_ticks[ui] = 0;
         self.units.escape_ticks[ui] = 0;
@@ -75,11 +74,7 @@ impl World {
             self.units.heading_hist_head[ui] = 0;
         }
         if order_requires_unfortified(&order) {
-            if self.demo_mode {
-                self.units.flags[ui] &= !UNIT_FLAG_FORTIFIED;
-            } else {
-                self.set_fortify_target(ui, false);
-            }
+            self.set_fortify_target(ui, false);
         }
     }
 

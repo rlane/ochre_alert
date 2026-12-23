@@ -10,8 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::sim::World;
 use crate::types::{
     MatchStatus, ARTILLERY_COST, MAX_SMOKE_CLOUDS as TYPES_MAX_SMOKE_CLOUDS, NEUTRAL_ID,
-    PARALLEL_ENABLED, SIM_FLAG_DEMO_WORLD, SIM_FLAG_MATCH_OVER, SIM_FLAG_PARALLEL, SIM_FLAG_PAUSED,
-    SIM_TICK_DT,
+    PARALLEL_ENABLED, SIM_FLAG_MATCH_OVER, SIM_FLAG_PARALLEL, SIM_FLAG_PAUSED, SIM_TICK_DT,
 };
 
 // ---------------------------------------------------------------------------
@@ -183,7 +182,6 @@ pub enum CommandType {
     ReturnToHelipad = 10,
     SetCameraBounds = 11,
     SetSimPaused = 12,
-    ResetDemo = 13,
     // ABI v2 gameplay commands
     AttackEntity = 14,
     Garrison = 15,
@@ -220,7 +218,6 @@ impl CommandType {
             10 => Self::ReturnToHelipad,
             11 => Self::SetCameraBounds,
             12 => Self::SetSimPaused,
-            13 => Self::ResetDemo,
             14 => Self::AttackEntity,
             15 => Self::Garrison,
             16 => Self::Ungarrison,
@@ -414,22 +411,22 @@ impl RenderSnapshotBuffer {
     }
 
     /// Serializes the current [`World`] into flat typed-array words with zero heap allocation.
-    /// In match mode, units and scrap are automatically filtered by `world.local_team_id`'s FoW.
+    /// Leaves out what `world.local_team_id` can't see.
     pub fn write_from_world(&mut self, world: &World, last_tick_ms: f32) {
-        let viewer_team = if world.demo_mode {
-            NEUTRAL_ID
-        } else {
-            world.local_team_id
+        // Without a team, the viewer sees everything.
+        let viewer_team = world.local_team_id;
+        let is_live_visible = |pos: [f32; 3]| {
+            viewer_team == NEUTRAL_ID || world.fow.is_live_visible(viewer_team, pos[0], pos[2])
         };
 
-        // 1. Units (12 words = 48 B) — FoW-filtered for local team in match mode
+        // 1. Units (12 words = 48 B) — FoW-filtered for local team
         let u = &world.units;
         let mut unit_out = 0usize;
         for i in 0..u.len() {
             if unit_out >= self.max_units {
                 break;
             }
-            if !world.demo_mode && !world.is_unit_visible_to_team(i, viewer_team) {
+            if !world.is_unit_visible_to_team(i, viewer_team) {
                 continue;
             }
             let base = unit_out * UNIT_STRIDE_WORDS;
@@ -477,7 +474,7 @@ impl RenderSnapshotBuffer {
             if bldg_out >= self.max_buildings {
                 break;
             }
-            if !world.demo_mode && !world.is_building_visible_to_team(i, viewer_team) {
+            if !world.is_building_visible_to_team(i, viewer_team) {
                 continue;
             }
             let base = bldg_out * BUILDING_STRIDE_WORDS;
@@ -514,7 +511,7 @@ impl RenderSnapshotBuffer {
             if scrap_out >= self.max_scrap {
                 break;
             }
-            if !world.demo_mode && !world.is_scrap_visible_to_team(i, viewer_team) {
+            if !world.is_scrap_visible_to_team(i, viewer_team) {
                 continue;
             }
             let base = scrap_out * SCRAP_STRIDE_WORDS;
@@ -558,12 +555,7 @@ impl RenderSnapshotBuffer {
                 break;
             }
             // Emitted to calling team unconditionally AND to any other team with live vision (FOW_VISIBLE)
-            if !world.demo_mode
-                && viewer_team != NEUTRAL_ID
-                && flare.team != viewer_team
-                && !world
-                    .fow
-                    .is_live_visible(viewer_team, flare.pos[0], flare.pos[2])
+            if viewer_team != NEUTRAL_ID && flare.team != viewer_team && !is_live_visible(flare.pos)
             {
                 continue;
             }
@@ -588,11 +580,7 @@ impl RenderSnapshotBuffer {
             if fx_out >= self.max_fx_events {
                 break;
             }
-            if !world.demo_mode
-                && !world
-                    .fow
-                    .is_live_visible(viewer_team, imp.pos[0], imp.pos[2])
-            {
+            if !is_live_visible(imp.pos) {
                 continue;
             }
             let base = fx_out * FX_EVENT_STRIDE_WORDS;
@@ -624,11 +612,7 @@ impl RenderSnapshotBuffer {
             if fx_out >= self.max_fx_events {
                 break;
             }
-            if !world.demo_mode
-                && !world
-                    .fow
-                    .is_live_visible(viewer_team, death.pos[0], death.pos[2])
-            {
+            if !is_live_visible(death.pos) {
                 continue;
             }
             let base = fx_out * FX_EVENT_STRIDE_WORDS;
@@ -649,7 +633,7 @@ impl RenderSnapshotBuffer {
             if fx_out >= self.max_fx_events {
                 break;
             }
-            if !world.demo_mode && viewer_team != NEUTRAL_ID && pop.team != viewer_team {
+            if viewer_team != NEUTRAL_ID && pop.team != viewer_team {
                 continue;
             }
             let base = fx_out * FX_EVENT_STRIDE_WORDS;
@@ -671,8 +655,8 @@ impl RenderSnapshotBuffer {
             if fx_out >= self.max_fx_events {
                 break;
             }
-            // Strictly team-isolated (never leak enemy pings; demo/omniscient viewers see all)
-            if !world.demo_mode && viewer_team != NEUTRAL_ID && ping.team != viewer_team {
+            // Strictly team-isolated (never leak enemy pings; viewers without a team see all)
+            if viewer_team != NEUTRAL_ID && ping.team != viewer_team {
                 continue;
             }
             let base = fx_out * FX_EVENT_STRIDE_WORDS;
@@ -694,7 +678,7 @@ impl RenderSnapshotBuffer {
             if fx_out >= self.max_fx_events {
                 break;
             }
-            if !world.demo_mode && viewer_team != NEUTRAL_ID && alert.team != viewer_team {
+            if viewer_team != NEUTRAL_ID && alert.team != viewer_team {
                 continue;
             }
             let base = fx_out * FX_EVENT_STRIDE_WORDS;
@@ -716,11 +700,7 @@ impl RenderSnapshotBuffer {
             if fx_out >= self.max_fx_events {
                 break;
             }
-            if !world.demo_mode
-                && !world
-                    .fow
-                    .is_live_visible(viewer_team, ball.origin[0], ball.origin[2])
-            {
+            if !is_live_visible(ball.origin) {
                 continue;
             }
             let base = fx_out * FX_EVENT_STRIDE_WORDS;
@@ -741,14 +721,7 @@ impl RenderSnapshotBuffer {
             if fx_out >= self.max_fx_events {
                 break;
             }
-            if !world.demo_mode
-                && !world
-                    .fow
-                    .is_live_visible(viewer_team, shot.origin[0], shot.origin[2])
-                && !world
-                    .fow
-                    .is_live_visible(viewer_team, shot.end[0], shot.end[2])
-            {
+            if !is_live_visible(shot.origin) && !is_live_visible(shot.end) {
                 continue;
             }
             let base = fx_out * FX_EVENT_STRIDE_WORDS;
@@ -859,9 +832,6 @@ impl RenderSnapshotBuffer {
         }
         if world.paused {
             sim_flags |= SIM_FLAG_PAUSED;
-        }
-        if world.demo_mode {
-            sim_flags |= SIM_FLAG_DEMO_WORLD;
         }
         if world.match_status != MatchStatus::InProgress {
             sim_flags |= SIM_FLAG_MATCH_OVER;

@@ -15,7 +15,11 @@ use crate::*;
 
 #[test]
 fn snapshot_abi_packing_and_double_buffer_swap() {
-    let mut world = World::new_phase0_demo(42, 200);
+    let mut world = World::new_battle(42, 200);
+    world.local_team_id = NEUTRAL_ID; // Sees everything.
+    world
+        .scrap
+        .spawn(9_999, 128.0, 1.0, 128.0, 0.5, UnitKind::Tank);
     world.step();
 
     let mut snaps = DoubleBufferedSnapshots::with_default_capacities(200);
@@ -105,13 +109,11 @@ fn command_ring_spsc_roundtrip_and_selection_move() {
     assert_eq!(popped, cmd);
     assert!(ring.pop().is_none());
 
-    let mut world = World::new_phase0_demo(42, 64);
+    let mut world = World::new_battle(42, 64);
     world.apply_command(popped);
-    assert!(world
-        .units
-        .flags
-        .iter()
-        .all(|f| (*f & UNIT_FLAG_SELECTED) != 0));
+    for (flags, owner) in world.units.flags.iter().zip(&world.units.owner) {
+        assert_eq!((flags & UNIT_FLAG_SELECTED) != 0, *owner == 0);
+    }
 
     world.apply_command(SimCommand {
         cmd_type: CommandType::SetSimPaused,
@@ -176,7 +178,6 @@ fn garrisoned_civilian_building_publishes_occupant_team_without_fow_leak() {
     //    civilian building is inside Team 1's live Visible (non-FoW) vision, and retains
     //    sticky last-seen state once it drops into Explored Shroud (zero live leaks!).
     w.local_team_id = 1;
-    w.fow.omniscient_override = false;
     let cx = w.buildings.pos_x[civ_bi];
     let cz = w.buildings.pos_z[civ_bi];
     // Clear any pre-existing Team 1 units near the building so we control visibility cleanly

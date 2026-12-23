@@ -14,7 +14,8 @@ use rts_sim::abi::{
     DEFAULT_COMMAND_RING_CAPACITY,
 };
 use rts_sim::{
-    BuildingKind, MatchConfig, World, DEFAULT_DEMO_UNITS, PARALLEL_ENABLED, SIM_TICK_DT,
+    BuildingKind, MatchConfig, World, DEFAULT_BATTLE_UNITS, NEUTRAL_ID, PARALLEL_ENABLED,
+    SIM_TICK_DT,
 };
 
 #[cfg(all(target_arch = "wasm32", feature = "parallel"))]
@@ -65,8 +66,14 @@ fn auto_select_starting_engineer(world: &mut World) {
     }
 }
 
+fn new_benchmark(seed: u64, unit_count: usize) -> World {
+    let mut world = World::new_battle(seed, unit_count);
+    world.local_team_id = NEUTRAL_ID;
+    world
+}
+
 fn build_bots_for_world_and_setup(world: &World, setup: &BugReportInitialSetup) -> BotManager {
-    if world.demo_mode || setup.kind == "demo" {
+    if setup.kind == "benchmark" {
         return BotManager::default();
     }
     if setup.kind == "scenario" {
@@ -186,16 +193,17 @@ pub fn build_git_commit() -> String {
 
 #[wasm_bindgen]
 impl SimBridge {
-    /// Creates a Phase 0 demo simulation (`256x256` terrain + `unit_count` moving units)
-    /// and publishes the initial render snapshot immediately.
+    /// Starts the benchmark: a battle of `unit_count` units (0 for the default), watched by a
+    /// viewer who sees everything.
     #[wasm_bindgen(constructor)]
     pub fn new(seed: u32, unit_count: u32) -> Self {
         let count = if unit_count == 0 {
-            DEFAULT_DEMO_UNITS
+            DEFAULT_BATTLE_UNITS
         } else {
             unit_count as usize
         };
-        let world = World::new_phase0_demo(seed as u64, count);
+        let world = new_benchmark(seed as u64, count);
+        let player_count = world.players.len() as u8;
         let initial_state_bytes = world.to_checkpoint_bytes().ok();
         let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(count);
         snapshots.publish(&world, 0.0);
@@ -207,12 +215,12 @@ impl SimBridge {
             command_ring: CommandRingBuffer::new(DEFAULT_COMMAND_RING_CAPACITY),
             accum_ms: 0.0,
             recording: RecordingState {
-                mode: "demo".to_string(),
+                mode: "benchmark".to_string(),
                 map_seed: seed as u64,
                 initial_setup: BugReportInitialSetup {
-                    kind: "demo".to_string(),
+                    kind: "benchmark".to_string(),
                     scenario_name: None,
-                    player_count: 2,
+                    player_count,
                     team_count: 2,
                     bot_profiles: Vec::new(),
                     ..BugReportInitialSetup::default()
@@ -305,7 +313,7 @@ impl SimBridge {
         let profiles = bot_profile_ids(&bots);
         let mut world = World::new_match(config);
         auto_select_starting_engineer(&mut world);
-        let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(DEFAULT_DEMO_UNITS);
+        let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(DEFAULT_BATTLE_UNITS);
         snapshots.publish(&world, 0.0);
 
         Self {
@@ -402,7 +410,7 @@ impl SimBridge {
         let profiles = bot_profile_ids(&bots);
         let mut world = World::new_match(config);
         auto_select_starting_engineer(&mut world);
-        let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(DEFAULT_DEMO_UNITS);
+        let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(DEFAULT_BATTLE_UNITS);
         snapshots.publish(&world, 0.0);
 
         Self {
@@ -575,7 +583,7 @@ impl SimBridge {
             .iter()
             .map(|p| (p.player_id, p.team_id, p.player_id != world.local_player_id))
             .collect();
-        self.bots = if world.demo_mode {
+        self.bots = if world.local_team_id == NEUTRAL_ID {
             BotManager::default()
         } else {
             BotManager::for_world_players(&slots, BotDifficulty::Normal, false)
@@ -761,8 +769,8 @@ impl SimBridge {
                         setup.ai_difficulty,
                     );
                 }
-                "demo" => {
-                    self.world = World::new_phase0_demo(bundle.map_seed, DEFAULT_DEMO_UNITS);
+                "benchmark" => {
+                    self.world = new_benchmark(bundle.map_seed, DEFAULT_BATTLE_UNITS);
                     self.bots = BotManager::default();
                 }
                 other => {
@@ -814,7 +822,7 @@ impl SimBridge {
                 cmd_idx += 1;
             }
 
-            if !self.world.demo_mode && !self.world.paused {
+            if !self.world.paused {
                 self.bots.step_world(&mut self.world);
             }
             self.world.step();
@@ -993,30 +1001,6 @@ impl SimBridge {
                         self.begin_default_skirmish(seed, players, teams);
                     }
                 }
-                CommandType::ResetDemo => {
-                    self.bots = BotManager::default();
-                    self.world.apply_command(cmd);
-                    self.recording = RecordingState {
-                        mode: "demo".to_string(),
-                        map_seed: self
-                            .world
-                            .map_metadata
-                            .as_ref()
-                            .map(|m| m.seed)
-                            .unwrap_or(0),
-                        initial_setup: BugReportInitialSetup {
-                            kind: "demo".to_string(),
-                            scenario_name: None,
-                            player_count: 2,
-                            team_count: 2,
-                            bot_profiles: Vec::new(),
-                            ..BugReportInitialSetup::default()
-                        },
-                        initial_state_bytes: self.world.to_checkpoint_bytes().ok(),
-                        sim_commands: Vec::new(),
-                        selections: Vec::new(),
-                    };
-                }
                 _ => {
                     if cmd.cmd_type != CommandType::Noop
                         && cmd.cmd_type != CommandType::SetCameraBounds
@@ -1040,7 +1024,7 @@ impl SimBridge {
         #[cfg(not(target_arch = "wasm32"))]
         let start = std::time::Instant::now();
 
-        if !self.world.demo_mode && !self.world.paused {
+        if !self.world.paused {
             self.bots.step_world(&mut self.world);
         }
         self.world.step();

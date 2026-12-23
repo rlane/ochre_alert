@@ -20,7 +20,7 @@ pub const BUG_REPORT_FORMAT_VERSION: u32 = 1;
 /// Initial match/scenario configuration recorded at tick 0 so a replay can be reconstructed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BugReportInitialSetup {
-    /// Setup kind: `"skirmish"`, `"scenario"`, `"checkpoint"`, `"multiplayer"`, or `"demo"`.
+    /// Setup kind: `"skirmish"`, `"scenario"`, `"checkpoint"`, `"multiplayer"`, or `"benchmark"`.
     pub kind: String,
     /// Scenario name when `kind == "scenario"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,7 +99,7 @@ pub struct BugReportBundle {
     /// right before opening the Bug Report modal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screenshot_png_b64: Option<String>,
-    /// Active session mode (`"skirmish"`, `"scenario"`, `"checkpoint"`, `"multiplayer"`, `"demo"`).
+    /// Active session mode (`"skirmish"`, `"scenario"`, `"checkpoint"`, `"multiplayer"`, `"benchmark"`).
     pub mode: String,
     /// Simulation tick at export time.
     pub tick: u32,

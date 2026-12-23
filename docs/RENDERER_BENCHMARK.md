@@ -8,6 +8,7 @@
 ## 1. Benchmark Methodology
 
 - **Harness:** [`tools/playtest/bench-renderer.mjs`](../tools/playtest/bench-renderer.mjs) driving headless Chromium (`1280×720`, `WebGL 2.0`, `SharedArrayBuffer` + `wasm-bindgen-rayon`, `gl.getError() === 0`, 0 console/page/network errors).
+- **2,000-unit workload:** the `demo_2000_units` rows were measured with a separate demo engine that no longer exists. The same harness now measures `battle_2000_*`: a real 4v4 battle with 2,000 units, whose simulation costs more per tick, so new figures do not compare with these rows.
 - **Telemetry Source:** `window.__RTS__.getRendererPerfStats()` reading `THREE.WebGLRenderer.info.render` (`calls`, `triangles`), `info.memory` (`geometries`, `textures`), rolling CPU `renderMs` (`p50`/`p95`/`p99` around `sceneRenderer.render()`), WASM Rayon `simStepMs`, and `performance.memory.usedJSHeapSize` across consecutive rendered frames per workload (after 15 warmup frames).
 - **Hardware Separation:** Headless CI Chromium renders via **SwiftShader CPU software rasterization** (`~2 FPS` wall-clock display rate due to software rasterization of `1280×720` + `2048×2048` shadow map + 6-layer normal-mapped splatting + 741k tris). The architectural decision between TypeScript/WebGL2 vs. Rust/`wgpu` is governed by **CPU JS/WebGL command-submission overhead (`renderMs`), draw-call count, memory/GC stability, and WASM simulation cost (`simStepMs`)**—all directly measured independently of SwiftShader's software rasterizer.
 

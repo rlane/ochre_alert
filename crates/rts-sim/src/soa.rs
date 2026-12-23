@@ -156,13 +156,10 @@ soa_store! {
         pub flags: u32 = UNIT_FLAG_ALIVE | spec.extra_flags;
         pub rocket_count: u8 = spec.rocket_count;
 
-        // Navigation & Phase 0/1 orders
+        // Navigation and orders
         pub target_x: f32 = spec.target_x;
         pub target_z: f32 = spec.target_z;
-        pub home_x: f32 = spec.pos_x;
-        pub home_z: f32 = spec.pos_z;
         pub phase: f32 = spec.phase;
-        pub has_manual_order: u8 = 0;
         pub order_queue: VecDeque<UnitOrder> = VecDeque::new();
 
         // Combat, stance, stealth, garrison, engineer & helipad timers
@@ -465,39 +462,6 @@ impl ProjectileStore {
         self.pos_x.is_empty()
     }
 
-    /// Spawns a purely visual tracer (used by Phase 0 demo mode).
-    #[allow(clippy::too_many_arguments)]
-    pub fn spawn(
-        &mut self,
-        x: f32,
-        y: f32,
-        z: f32,
-        vx: f32,
-        vy: f32,
-        vz: f32,
-        kind: ProjectileKind,
-        team: u8,
-        max_age_sec: f32,
-    ) {
-        self.spawn_ordnance(ProjectileSpawn {
-            x,
-            y,
-            z,
-            vx,
-            vy,
-            vz,
-            kind,
-            team,
-            owner: 255,
-            source_id: 0,
-            damage: 0.0,
-            splash_radius: 0.0,
-            siege_mult: 1.0,
-            hits_air: false,
-            max_age_sec,
-        });
-    }
-
     /// Removes row `idx` by moving the last row into its place.
     pub fn swap_remove(&mut self, idx: usize) {
         self.swap_remove_row(idx);
@@ -550,17 +514,23 @@ mod tests {
         let mut store = ProjectileStore::default();
         for i in 0..3 {
             let x = i as f32;
-            store.spawn(
+            store.spawn_ordnance(ProjectileSpawn {
                 x,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                ProjectileKind::RifleTracer,
-                0,
-                1.0,
-            );
+                y: 0.0,
+                z: 0.0,
+                vx: 0.0,
+                vy: 0.0,
+                vz: 0.0,
+                kind: ProjectileKind::TankShell,
+                team: 0,
+                owner: 0,
+                source_id: 0,
+                damage: 0.0,
+                splash_radius: 0.0,
+                siege_mult: 1.0,
+                hits_air: false,
+                max_age_sec: 1.0,
+            });
         }
         store
     }

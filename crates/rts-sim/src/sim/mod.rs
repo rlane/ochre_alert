@@ -5,12 +5,10 @@
 //!   spatial hashing, multi-layer LRU flow fields, parallel per-team FoW, two-tier
 //!   ballistics with full friendly fire, fortify, stealth, tank crush, civilian
 //!   garrison collapse, manual Helipad reloads, cooperative Engineers, and auto-respawn.
-//! - Phase 0 stress-test demo mode (`World::new_phase0_demo`) with 2,000 autonomous units.
 
 mod barrages;
 mod combat_step;
 mod commands;
-mod demo_step;
 mod economy;
 mod footprint;
 mod groups;
@@ -26,7 +24,6 @@ pub use visibility::LastSeenCivState;
 
 use crate::checkpoint::WorldCheckpoint;
 use crate::combat::{resolve_tank_crush, PlannedCombat};
-use crate::demo::generate_phase0_demo;
 use crate::fow::FowSystem;
 use crate::map_features::MapFeatures;
 use crate::pathfind::FlowFieldCache;
@@ -51,11 +48,7 @@ struct UnitStepOut {
     vel_z: f32,
     hull_heading: f32,
     turret_heading: f32,
-    target_x: f32,
-    target_z: f32,
     flags: u32,
-    has_manual_order: u8,
-    spawn_tracer: bool,
     reached_goal: bool,
     yielding_to_ally: bool,
     wall_bypass_side: i8,
@@ -70,7 +63,6 @@ struct UnitStepOut {
 pub struct World {
     pub tick: u32,
     pub paused: bool,
-    pub demo_mode: bool,
     pub match_status: MatchStatus,
     pub team_count: u8,
     pub local_player_id: u8,
@@ -134,7 +126,6 @@ impl World {
         Self {
             tick: 0,
             paused: false,
-            demo_mode: false,
             match_status: MatchStatus::InProgress,
             team_count: 2,
             local_player_id: 0,
@@ -191,7 +182,6 @@ impl World {
         world.map_features = features;
         world.team_count = config.team_count.clamp(2, 8);
         world.fow = FowSystem::new(config.map_width, config.map_height, world.team_count);
-        world.demo_mode = false;
 
         // Spawn destructible civilian buildings from map metadata and register footprints
         for civ in &meta.civilian_buildings {
@@ -331,11 +321,6 @@ impl World {
         world
     }
 
-    /// Creates the Phase 0 256x256 demo world with `unit_count` active moving units.
-    pub fn new_phase0_demo(seed: u64, unit_count: usize) -> Self {
-        generate_phase0_demo(seed, unit_count)
-    }
-
     #[inline]
     pub fn alloc_entity_id(&mut self) -> u32 {
         let id = self.next_entity_id;
@@ -397,7 +382,6 @@ impl World {
         let mut world = Self {
             tick: cp.tick,
             paused: cp.paused,
-            demo_mode: cp.demo_mode,
             match_status: cp.match_status,
             team_count: cp.team_count,
             local_player_id: cp.local_player_id,
@@ -482,7 +466,7 @@ impl World {
         if (self.units.flags[ui] & UNIT_FLAG_ALIVE) == 0 {
             return None;
         }
-        if !self.demo_mode && self.units.owner[ui] != player_id {
+        if self.units.owner[ui] != player_id {
             return None;
         }
         Some(ui)
@@ -507,14 +491,6 @@ impl World {
         self.map_pings
             .retain(|p| now.saturating_sub(p.tick) <= MAP_PING_DURATION_TICKS);
 
-        if self.demo_mode {
-            self.step_demo_mode();
-        } else {
-            self.step_match_mode();
-        }
-    }
-
-    fn step_match_mode(&mut self) {
         let dt = SIM_TICK_DT;
         self.rebuild_spatial_hash();
         self.prepare_order_targets_and_flow_fields();

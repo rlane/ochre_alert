@@ -114,28 +114,8 @@ export class Tracers {
     tracer.color = colorOf(isHeliGun, team);
   }
 
-  /** Call before `addSimulated`, every frame. */
-  public begin(): void {
-    this.pool.begin();
-  }
-
-  /** Draws a bullet that the simulation moves, in this frame only. */
-  public addSimulated(
-    x: number,
-    y: number,
-    z: number,
-    dx: number,
-    dy: number,
-    dz: number,
-    isHeliGun: boolean,
-    team: number
-  ): void {
-    const { width, length } = isHeliGun ? HELI_GUN : RIFLE;
-    this.color.setHex(colorOf(isHeliGun, team));
-    this.pool.add(placedAlong(x, y, z, dx, dy, dz, width, width, length), this.color);
-  }
-
   public update(dt: number): void {
+    this.pool.begin();
     for (const tracer of this.slots) {
       if (!tracer.active) continue;
       const { dirX, dirY, dirZ, distance, style } = tracer;

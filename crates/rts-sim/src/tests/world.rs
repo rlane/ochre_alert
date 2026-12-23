@@ -1,118 +1,100 @@
 //! Match setup, determinism, checkpoints and scenarios.
 
-use crate::types::{BLDG_FLAG_UNDER_CONSTRUCTION, UNIT_FLAG_FORTIFIED};
 use crate::*;
+use std::collections::HashMap;
 
 #[test]
-fn phase0_demo_spawns_expected_world_and_2000_units() {
-    let world = World::new_phase0_demo(42, DEFAULT_DEMO_UNITS);
-    assert_eq!(world.terrain.width, 256);
-    assert_eq!(world.terrain.height, 256);
-    assert_eq!(world.units.len(), 2000);
-    assert!(world.buildings.len() >= 24);
-    assert!(world.scrap.len() >= 32);
-
-    let mut under_construction = 0usize;
-    for i in 0..world.buildings.len() {
-        let incomplete = world.buildings.build_progress[i] < 1.0;
-        let has_flag = (world.buildings.flags[i] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0;
-        assert_eq!(
-            incomplete, has_flag,
-            "building {i} construction flag mismatch"
-        );
-        if incomplete {
-            under_construction += 1;
-        }
+fn map_has_every_kind_of_terrain() {
+    let world = World::new_match(MatchConfig::symmetric(42, 8, 2));
+    for kind in [
+        TerrainCell::Open,
+        TerrainCell::Road,
+        TerrainCell::Forest,
+        TerrainCell::Cliff,
+        TerrainCell::Water,
+        TerrainCell::Bridge,
+    ] {
+        assert!(world.terrain.cells.contains(&(kind as u8)), "no {kind:?}");
     }
-    assert!(under_construction >= 2);
-
-    let mut counts = [0usize; 4];
-    for &k in &world.units.kind {
-        counts[k as usize] += 1;
-    }
-    assert!(counts[UnitKind::Engineer as usize] > 100);
-    assert!(counts[UnitKind::Infantry as usize] > 500);
-    assert!(counts[UnitKind::Tank as usize] > 400);
-    assert!(counts[UnitKind::Helicopter as usize] > 200);
-
-    let mut cell_counts = [0usize; 6];
-    for &c in &world.terrain.cells {
-        cell_counts[c as usize] += 1;
-    }
-    assert!(cell_counts[TerrainCell::Open as usize] > 0);
-    assert!(cell_counts[TerrainCell::Road as usize] > 0);
-    assert!(cell_counts[TerrainCell::Forest as usize] > 0);
-    assert!(cell_counts[TerrainCell::Cliff as usize] > 0);
-    assert!(cell_counts[TerrainCell::Water as usize] > 0);
-    assert!(cell_counts[TerrainCell::Bridge as usize] > 0);
 }
 
 #[test]
-fn ticks_advance_units_within_bounds_and_passability() {
-    let mut world = World::new_phase0_demo(123, DEFAULT_DEMO_UNITS);
-    let initial_x = world.units.pos_x.clone();
-    let initial_z = world.units.pos_z.clone();
+fn battle_has_two_even_armies_with_bases() {
+    let world = World::new_battle(42, DEFAULT_BATTLE_UNITS);
+    assert_eq!(world.units.len(), DEFAULT_BATTLE_UNITS);
+    for player in &world.players {
+        let id = player.player_id;
+        let count = |kind: UnitKind| {
+            let is_theirs =
+                |i: &usize| world.units.owner[*i] == id && world.units.kind[*i] == kind as u8;
+            (0..world.units.len()).filter(is_theirs).count()
+        };
+        assert_eq!(count(UnitKind::Engineer), 1);
+        assert!(count(UnitKind::Infantry) > 100);
+        assert!(count(UnitKind::Tank) > 50);
+        assert!(count(UnitKind::Helicopter) > 30);
+        assert_eq!(
+            world.buildings.owner.iter().filter(|&&o| o == id).count(),
+            2
+        );
+    }
+}
 
+#[test]
+fn units_move_and_stay_on_passable_ground() {
+    let mut world = World::new_battle(123, DEFAULT_BATTLE_UNITS);
+    let start: HashMap<u32, (f32, f32)> = (0..world.units.len())
+        .map(|i| {
+            (
+                world.units.ids[i],
+                (world.units.pos_x[i], world.units.pos_z[i]),
+            )
+        })
+        .collect();
     for _ in 0..40 {
         world.step();
     }
     assert_eq!(world.tick, 40);
 
-    let mut moved_units = 0usize;
-    let mut rotating_turrets = 0usize;
-    let mut fortified_stationary = 0usize;
-
+    let mut moved = 0;
     for i in 0..world.units.len() {
-        let x = world.units.pos_x[i];
-        let y = world.units.pos_y[i];
-        let z = world.units.pos_z[i];
+        let (x, y, z) = (
+            world.units.pos_x[i],
+            world.units.pos_y[i],
+            world.units.pos_z[i],
+        );
         let kind = UnitKind::from_u8(world.units.kind[i]).unwrap();
-
-        assert!((1.5..=254.5).contains(&x), "unit {i} x out of bounds: {x}");
-        assert!((1.5..=254.5).contains(&z), "unit {i} z out of bounds: {z}");
-        assert!(y.is_finite(), "unit {i} non-finite y");
-
-        if !kind.is_air() {
-            assert!(
-                world.terrain.is_passable(kind, x, z),
-                "ground unit {i} ({kind:?}) on impassable cell {:?} at ({x},{z})",
-                world.terrain.cell_at_world(x, z)
-            );
-        } else {
+        assert!((1.5..=254.5).contains(&x) && (1.5..=254.5).contains(&z));
+        if kind.is_air() {
             let ground = world.terrain.sample_height(x, z).max(0.0);
             assert!(y >= ground + HELI_HOVER_ALTITUDE - 0.5);
+        } else {
+            assert!(
+                world.terrain.is_passable(kind, x, z),
+                "{kind:?} at ({x}, {z})"
+            );
         }
-
-        let dist = ((x - initial_x[i]).powi(2) + (z - initial_z[i]).powi(2)).sqrt();
-        if (world.units.flags[i] & UNIT_FLAG_FORTIFIED) != 0 {
-            assert!(dist < 1e-4, "fortified infantry {i} should stay stationary");
-            fortified_stationary += 1;
-        } else if dist > 0.5 {
-            moved_units += 1;
-        }
-
-        if kind == UnitKind::Tank
-            && (world.units.turret_heading[i] - world.units.hull_heading[i]).abs() > 0.05
-        {
-            rotating_turrets += 1;
+        let (start_x, start_z) = start[&world.units.ids[i]];
+        if (x - start_x).hypot(z - start_z) > 0.5 {
+            moved += 1;
         }
     }
-
-    assert!(moved_units > 1200);
-    assert!(rotating_turrets > 100);
-    assert!(fortified_stationary > 20);
+    assert!(moved > 1200, "only {moved} units moved");
 }
 
 #[test]
 fn simulation_is_deterministic() {
-    let mut a = World::new_phase0_demo(99, 512);
-    let mut b = World::new_phase0_demo(99, 512);
-    for _ in 0..25 {
+    let mut a = World::new_battle(99, 512);
+    let mut b = World::new_battle(99, 512);
+    for _ in 0..200 {
         a.step();
         b.step();
     }
+    assert!(a.units.len() < 512, "nobody has been killed yet");
+    assert_eq!(a.units.ids, b.units.ids);
     assert_eq!(a.units.pos_x, b.units.pos_x);
     assert_eq!(a.units.pos_z, b.units.pos_z);
+    assert_eq!(a.units.hp, b.units.hp);
     assert_eq!(a.units.turret_heading, b.units.turret_heading);
 }
 

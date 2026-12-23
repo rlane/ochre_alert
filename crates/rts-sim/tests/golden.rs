@@ -331,7 +331,7 @@ fn golden_browser_commands() {
             // These stop or replace the match under test.
             if matches!(
                 cmd_type,
-                CommandType::SetSimPaused | CommandType::ResetDemo | CommandType::StartSkirmish
+                CommandType::SetSimPaused | CommandType::StartSkirmish
             ) {
                 return;
             }

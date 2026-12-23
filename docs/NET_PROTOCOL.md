@@ -425,7 +425,7 @@ Defined in `crates/rts-proto/src/bug_report.rs` (`BugReportBundle`, pure Rust & 
 - `description` *(optional, defaults to `""`)*: user-written problem description captured in the `F9` Bug Report dialog
 - `git_commit` *(optional)*: short git commit SHA of the build (`OA_GIT_COMMIT`)
 - `screenshot_png_b64` *(optional)*: RFC 4648 base64-encoded PNG screenshot captured synchronously from the live WebGL canvas before displaying the modal
-- `mode`: `"skirmish" | "scenario" | "checkpoint" | "multiplayer" | "demo"`
+- `mode`: `"skirmish" | "scenario" | "checkpoint" | "multiplayer" | "benchmark"`
 - `tick`, `map_seed`, `map_width`, `map_height`, `local_player_id`, `local_team_id`
 - `initial_setup`: `{ kind, scenario_name?, player_count, team_count, bot_profiles }`
 - `replay_commands`: `Array<{ tick, player_id, flags, command: NetCommand }>` (multiplayer / wire command log)

@@ -80,15 +80,15 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 | `9` | `u32` | `projectile_count` | Active physical projectiles |
 | `10..13` | `u32` | `max_units`, `max_buildings`, `max_scrap`, `max_projectiles` | Capacities |
 | `14` | `f32` | `last_tick_ms` | Last tick wall time (ms) |
-| `15` | `u32` | `sim_flags` | `bit 0`: parallel, `bit 1`: paused, `bit 2`: demo_world, `bit 3`: match_over |
+| `15` | `u32` | `sim_flags` | `bit 0`: parallel, `bit 1`: paused, `bit 3`: match_over |
 
 ### 3.2 `UnitRenderRecord` — 12 words (48 B)
 `[0..2]=pos_x/y/z(f32)`, `[3..4]=vel_x/z(f32)`, `[5]=hull_heading(f32)`, `[6]=turret_heading(f32)`, `[7]=hp_ratio(f32)`, `[8]=entity_id(u32)`, `[9]=meta_packed(kind|team<<8|owner<<16|aux<<24)` (for `Helicopter`, `aux` = `rocket_count` `0..8`; for `Infantry`, `aux` = `fortify_progress_u8` `0..255`, ramping `0→255` during Fortify and `255→0` during Unfortify), `[10]=flags(u32)`, `[11]=hp_packed(hp_u16|max_hp_u16<<16)`.
 
 ### 3.3 `BuildingRenderRecord` — 8 words (32 B)
 `[0..2]=pos_x/y/z(f32)`, `[3]=hp_ratio(f32)`, `[4]=build_progress(f32)`, `[5]=entity_id(u32)`, `[6]=meta_packed(kind|team<<8|owner<<16|aux<<24)`, `[7]=flags_size(flags_u16|fp_x<<16|fp_z<<24)`.
-- For production buildings (`Barracks=0`, `Factory=1`, `Helipad=2`): when completed (`BLDG_FLAG_UNDER_CONSTRUCTION == 0`), actively training (`BLDG_FLAG_PRODUCING = 0x0004` set), and visible to owner/ally/omniscient viewer (`demo_mode || viewer_team == NEUTRAL_ID || b.team == viewer_team`), `aux` (`meta_packed >>> 24`) encodes active front-of-queue production progress quantized to `0..=255` (`round(clamp(progress_sec / build_time_sec, 0, 1) * 255)`). When a completed friendly `Factory` or `Helipad` is servicing a docked vehicle inside (`BLDG_FLAG_REPAIRING_UNIT = 0x0080` and/or `BLDG_FLAG_RELOADING_HELI = 0x0008` set), word `[4]` (`build_progress`) encodes live service/repair progress (`0.0..=1.0`: Tank `hp/max_hp` on Factory; `min(hp/max_hp, reload_progress/4.0)` on Helipad), independent of simultaneous production progress in `aux`! For idle or enemy production buildings, `BLDG_FLAG_PRODUCING`, `BLDG_FLAG_RELOADING_HELI`, and `BLDG_FLAG_REPAIRING_UNIT` are cleared (`0`) and `aux = 0` so enemy production/repair state never leaks under FoW.
-- For `CivilianSmall` / `CivilianLarge`, `aux` = visible `garrison_count` (`0..12`). In live `Visible` (non-FoW) tiles (or friendly/demo), live occupant `team`, `owner`, and `garrison_count` are packed; in explored `Shroud` (FoW) tiles, the team's sticky last-seen `team`, `owner`, `garrison_count`, and `BLDG_FLAG_RUINED` state is packed without leaking live changes until re-scouted; in `Unexplored` tiles, `0` / `NEUTRAL_ID (255)`.
+- For production buildings (`Barracks=0`, `Factory=1`, `Helipad=2`): when completed (`BLDG_FLAG_UNDER_CONSTRUCTION == 0`), actively training (`BLDG_FLAG_PRODUCING = 0x0004` set), and visible to owner/ally/omniscient viewer (`viewer_team == NEUTRAL_ID || b.team == viewer_team`), `aux` (`meta_packed >>> 24`) encodes active front-of-queue production progress quantized to `0..=255` (`round(clamp(progress_sec / build_time_sec, 0, 1) * 255)`). When a completed friendly `Factory` or `Helipad` is servicing a docked vehicle inside (`BLDG_FLAG_REPAIRING_UNIT = 0x0080` and/or `BLDG_FLAG_RELOADING_HELI = 0x0008` set), word `[4]` (`build_progress`) encodes live service/repair progress (`0.0..=1.0`: Tank `hp/max_hp` on Factory; `min(hp/max_hp, reload_progress/4.0)` on Helipad), independent of simultaneous production progress in `aux`! For idle or enemy production buildings, `BLDG_FLAG_PRODUCING`, `BLDG_FLAG_RELOADING_HELI`, and `BLDG_FLAG_REPAIRING_UNIT` are cleared (`0`) and `aux = 0` so enemy production/repair state never leaks under FoW.
+- For `CivilianSmall` / `CivilianLarge`, `aux` = visible `garrison_count` (`0..12`). In live `Visible` (non-FoW) tiles (or friendly), live occupant `team`, `owner`, and `garrison_count` are packed; in explored `Shroud` (FoW) tiles, the team's sticky last-seen `team`, `owner`, `garrison_count`, and `BLDG_FLAG_RUINED` state is packed without leaking live changes until re-scouted; in `Unexplored` tiles, `0` / `NEUTRAL_ID (255)`.
 - For `OilDerrick` (`kind=5`), `hp_ratio = 1.0` (indestructible). When actively capturing and visible/owned (`BLDG_FLAG_CAPTURING = 0x0040` set), `build_progress = capture_progress (0.0..=1.0)` and `aux = capture_team (u8)`; when idle (or masked in Shroud), `BLDG_FLAG_CAPTURING = 0`, `build_progress = 1.0`, `aux = 255`.
 
 ### 3.4 `ScrapRenderRecord` — 6 words (24 B)
@@ -144,7 +144,7 @@ Pointer: `sim.fx_events_ptr()`. Dense array of `hud[14]` one-shot FX events emit
 | `5` | `CreditPopup` | `source` (`0=ScrapSalvage`, `1=DerrickBounty`) | `player_id` (`0..31`) | Floating `+$200`/`+$325`/`+$250` credit popup (`end_x` and `scale_or_age` = `amount`; filtered to `viewer_team`) |
 | `6` | `TacticalAlert` | `alert_kind` (`0=DerrickCaptured`, `1=EngineerRespawned`, `2=BuildingUnderAttack`, `3=UnitUnderAttack`) | `player_id` (`0..31`, or `255` team-wide) | Space jump-to-last-alert world coordinates (`pos_x/y/z`; filtered to `viewer_team`; under-attack throttled to 5s per player) |
 | `7` | `ArtilleryFlare` | `0=Artillery`, `1=Smoke` | `player_id` (`0..31`) | Artillery Call / Smoke Barrage warning flare (`pos_x/y/z = target_pos (ground_y)`, `end_x = nominal_scatter_radius (11.25 or 27.0)`, `end_y = 15.0` for Artillery / `6.0` for Smoke, `end_z = 1.0` if Visible else `0.0`, `scale_or_age = end_y`; emitted to calling team unconditionally AND to any other team with live `FOW_VISIBLE (2)` at target) |
-| `8` | `MapPing` | `MapPingKind` (`0=Attack`, `1=Defend`, `2=Scrap`, `3=Repair`) | `player_id` (`0..31`) | Team-only tactical map ping (`pos_x/y/z = clamped ground pos`, `scale_or_age = 1.0`; emitted strictly for `ev.team == viewer_team` or omniscient/demo — NEVER leaks enemy pings!) |
+| `8` | `MapPing` | `MapPingKind` (`0=Attack`, `1=Defend`, `2=Scrap`, `3=Repair`) | `player_id` (`0..31`) | Team-only tactical map ping (`pos_x/y/z = clamped ground pos`, `scale_or_age = 1.0`; emitted strictly for `ev.team == viewer_team` or a viewer without a team — NEVER leaks enemy pings!) |
 
 ### 3.7b Live Smoke Cloud Buffer — `MAX_SMOKE_CLOUDS = 64` × 4 `f32` words (16 B each)
 Pointer: `sim.smoke_clouds_ptr()`. Dense array of `hud[19]` (`smoke_cloud_count`) active smoke clouds (`remaining_sec > 0`):
@@ -186,7 +186,6 @@ JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`point
 | `10` | `ReturnToHelipad` | `target_entity_id=helipad_id(0=nearest friendly)` |
 | `11` | `SetCameraBounds` | `arg0=min_x, arg1=min_z, arg2=max_x, arg3=max_z` |
 | `12` | `SetSimPaused` | `param0=1` pause, `0` resume |
-| `13` | `ResetDemo` | `param0=seed, target_entity_id=unit_count(0=2000)` |
 | `14` | `AttackEntity` | `target_entity_id` (selected units focus target) |
 | `15` | `Garrison` | `target_entity_id=civilian_building_id` |
 | `16` | `Ungarrison` | `target_entity_id=civilian_building_id` |
@@ -213,7 +212,7 @@ JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`point
 ## 5. `rts-wasm` Exported API (`SimBridge`)
 
 ```ts
-const demo = new SimBridge(seed: number, unitCount: number);
+const benchmark = new SimBridge(seed: number, unitCount: number);
 const skirmish = SimBridge.new_skirmish(seed: number, playerCount: number, teamCount: number);
 const customSkirmish = SimBridge.new_skirmish_with_bots(seed: number, playerCount: number, teamCount: number, botProfilesJson: string);
 const sizedSkirmish = SimBridge.new_skirmish_with_bots_sized(seed: number, playerCount: number, teamCount: number, mapWidth: number, mapHeight: number, botProfilesJson: string); // Supports 192×192 (Small), 256×256 (Medium), 320×320 (Large), 384×384 (Huge)

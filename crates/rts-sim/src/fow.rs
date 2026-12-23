@@ -33,8 +33,6 @@ pub struct FowSystem {
     pub fow_h: usize,
     /// Per-team combined `FowState as u8` grid (`0=Unexplored`, `1=Shroud`, `2=Visible`).
     teams: Vec<Vec<u8>>,
-    /// If true (Phase 0 demo mode), all tiles report `FowState::Visible`.
-    pub omniscient_override: bool,
 }
 
 impl FowSystem {
@@ -48,7 +46,6 @@ impl FowSystem {
             fow_w,
             fow_h,
             teams: vec![vec![FowState::Unexplored as u8; len]; tc],
-            omniscient_override: false,
         }
     }
 
@@ -74,13 +71,6 @@ impl FowSystem {
         buildings: &BuildingStore,
         smoke_clouds: &[SmokeCloud],
     ) {
-        if self.omniscient_override {
-            for grid in &mut self.teams {
-                grid.fill(FowState::Visible as u8);
-            }
-            return;
-        }
-
         // Gather emitters per team
         let mut emitters: Vec<Vec<VisionEmitter>> = vec![Vec::new(); self.team_count];
 
@@ -167,7 +157,7 @@ impl FowSystem {
         map_width: u32,
         map_height: u32,
     ) {
-        if self.omniscient_override || (team as usize) >= self.team_count {
+        if (team as usize) >= self.team_count {
             out_fow.fill(FowState::Visible as u8);
             return;
         }
@@ -193,9 +183,6 @@ impl FowSystem {
     /// Returns `FowState` at world coordinates `(x, z)` for `team`.
     #[inline]
     pub fn state_at(&self, team: u8, x: f32, z: f32) -> FowState {
-        if self.omniscient_override {
-            return FowState::Visible;
-        }
         let Some(grid) = self.teams.get(team as usize) else {
             return FowState::Unexplored;
         };
@@ -235,10 +222,7 @@ impl FowSystem {
         if (flags & UNIT_FLAG_ALIVE) == 0 {
             return false;
         }
-        if units.team[unit_idx] == viewer_team
-            || viewer_team == NEUTRAL_ID
-            || self.omniscient_override
-        {
+        if units.team[unit_idx] == viewer_team || viewer_team == NEUTRAL_ID {
             return true;
         }
         if (flags & UNIT_FLAG_DOCKED) != 0 {
@@ -262,7 +246,7 @@ impl FowSystem {
         if (scrap.flags[scrap_idx] & SCRAP_FLAG_ACTIVE) == 0 {
             return false;
         }
-        if viewer_team == NEUTRAL_ID || self.omniscient_override {
+        if viewer_team == NEUTRAL_ID {
             return true;
         }
         self.is_live_visible(viewer_team, scrap.pos_x[scrap_idx], scrap.pos_z[scrap_idx])
@@ -279,10 +263,7 @@ impl FowSystem {
         if (buildings.flags[bldg_idx] & BLDG_FLAG_ALIVE) == 0 {
             return false;
         }
-        if buildings.team[bldg_idx] == viewer_team
-            || viewer_team == NEUTRAL_ID
-            || self.omniscient_override
-        {
+        if buildings.team[bldg_idx] == viewer_team || viewer_team == NEUTRAL_ID {
             return true;
         }
         self.is_explored(

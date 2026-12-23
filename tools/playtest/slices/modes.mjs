@@ -14,7 +14,7 @@ const readMode = (page) =>
     const meta = JSON.parse(await window.__RTS__.exportBugReportJson('', '')).client_meta;
     return {
       source: s.dataSource,
-      demo: s.isDemoMode,
+      benchmark: s.isBenchmark,
       paused: s.isPaused,
       player: s.localPlayerId,
       map: [s.mapWidth, s.mapHeight],
@@ -31,7 +31,7 @@ async function exerciseModes(page, result, source) {
   const check = (ok, code, message, details) => {
     if (!ok) addFinding(result, 'P0', '@web-frontend', code, `${source}: ${message}: ${JSON.stringify(details)}`);
   };
-  const local = { source, demo: false, paused: false, player: 0, net: 'DISCONNECTED', lobby: false, savedSession: false };
+  const local = { source, benchmark: false, paused: false, player: 0, net: 'DISCONNECTED', lobby: false, savedSession: false };
   const expectMode = async (label, expected) => {
     const mode = await readMode(page);
     const wrong = Object.keys(expected).filter((k) => JSON.stringify(mode[k]) !== JSON.stringify(expected[k]));
@@ -111,8 +111,8 @@ async function exerciseModes(page, result, source) {
     const tick = rts.getStatus().tick;
     return { tick, bytes: await rts.saveCheckpoint(), report: await rts.exportBugReportJson('modes', '') };
   });
-  await page.evaluate(() => window.__RTS__.startBenchmarkDemo(7, 300));
-  await expectMode('the benchmark', { ...local, demo: true, fow: false, omniscient: true, bots: 0 });
+  await page.evaluate(() => window.__RTS__.startBenchmark(7, 300));
+  await expectMode('the benchmark', { ...local, benchmark: true, fow: false, omniscient: true, bots: 0 });
 
   const loadedTick = await page.evaluate(async (bytes) => {
     if (!(await window.__RTS__.loadCheckpoint(bytes))) return -1;

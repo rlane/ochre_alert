@@ -33,6 +33,8 @@ interface BugReportView {
  * matches on a server. Whatever has to be reset between two matches is reset here.
  */
 export class MatchSession {
+  /** The current match is the benchmark's battle. */
+  public isBenchmark = false;
   /** What a rematch repeats, on another map. */
   private lastSkirmish: Omit<SkirmishSetup, 'seed'> = { playerCount: 2, teamCount: 2 };
   /** Map seed of the current match on a server, or -1. */
@@ -77,11 +79,13 @@ export class MatchSession {
     });
   }
 
+  /** Two armies with `unitCount` units in all fight each other, without bots or fog. */
   public async startBenchmark(seed: number, unitCount: number): Promise<void> {
     const { sim, sceneRenderer } = this.game;
     this.leaveMatch();
     sim.localPlayerId = 0;
     sim.localTeamId = 0;
+    this.isBenchmark = true;
     this.setOmniscient(true);
     await this.startSim(seed, unitCount);
     await this.game.pause.set(false);
@@ -281,6 +285,7 @@ export class MatchSession {
   }
 
   private leaveMatch(): void {
+    this.isBenchmark = false;
     this.game.lobby.close();
     this.leaveServerMatch();
     this.game.sim.telemetry.winnerTeam = null;

@@ -1348,9 +1348,7 @@ async fn rejoin_mid_match_units_hold_without_ai_takeover_and_live_commands_work(
                 .collect();
             let order_count: usize = (0..w.units.len())
                 .filter(|&i| w.units.owner[i] == p1_sess.player_id)
-                .map(|i| {
-                    w.units.order_queue[i].len() + usize::from(w.units.has_manual_order[i] != 0)
-                })
+                .map(|i| w.units.order_queue[i].len())
                 .sum();
             (positions, order_count)
         })

@@ -64,10 +64,7 @@ impl World {
         if (flags & UNIT_FLAG_ALIVE) == 0 {
             return false;
         }
-        if self.units.team[unit_idx] == viewer_team
-            || viewer_team == NEUTRAL_ID
-            || self.fow.omniscient_override
-        {
+        if self.units.team[unit_idx] == viewer_team || viewer_team == NEUTRAL_ID {
             return true;
         }
         if (flags & UNIT_FLAG_DOCKED) != 0 {

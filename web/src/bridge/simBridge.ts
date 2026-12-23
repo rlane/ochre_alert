@@ -1,14 +1,12 @@
 import {
   ARTILLERY_COST,
   DEFAULT_UNIT_CAP,
-  HeaderWord,
   HudWord,
   MAX_SMOKE_CLOUDS,
   PASSIVE_INCOME_PER_SEC,
   SIM_TICK_DT,
   SMOKE_COST,
   STARTING_CREDITS,
-  SimFlags,
   attachSnapshotViews,
   type SnapshotViews,
   type UnitKind,
@@ -168,7 +166,7 @@ export class SimBridge extends SnapshotReader {
 
   // --- Source of the match ---
 
-  /** Starts a local simulation: a skirmish if the player and team counts are set, else a demo. */
+  /** Starts a local simulation: a skirmish if the player and team counts are set, else the benchmark. */
   public async init(
     seed = 1337,
     unitCount = 2000,
@@ -316,10 +314,6 @@ export class SimBridge extends SnapshotReader {
     if (this.external) return this.external.mode;
     if (!this.host) return 'NOT_LOADED';
     return this.host.info.parallelEnabled ? 'WASM_RAYON' : 'WASM_LIVE';
-  }
-
-  public get isDemoMode(): boolean {
-    return (this.views.headerU32[HeaderWord.SimFlags] & SimFlags.DemoWorld) !== 0;
   }
 
   public get isParallelEnabled(): boolean {

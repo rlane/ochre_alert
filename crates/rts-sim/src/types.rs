@@ -22,9 +22,6 @@ pub const MAP_SIZE_MEDIUM: u32 = 256;
 pub const MAP_SIZE_LARGE: u32 = 320;
 pub const MAP_SIZE_HUGE: u32 = 384;
 
-/// Default Phase 0 demo unit count.
-pub const DEFAULT_DEMO_UNITS: usize = 2000;
-
 /// Maximum supported players in a match (16v16 / 8v8v8v8).
 pub const MAX_PLAYERS: usize = 32;
 
@@ -355,7 +352,6 @@ pub const PROJ_FLAG_IMPACTED: u16 = 0x0002;
 
 pub const SIM_FLAG_PARALLEL: u32 = 0x0001;
 pub const SIM_FLAG_PAUSED: u32 = 0x0002;
-pub const SIM_FLAG_DEMO_WORLD: u32 = 0x0004;
 pub const SIM_FLAG_MATCH_OVER: u32 = 0x0008;
 
 // ---------------------------------------------------------------------------
