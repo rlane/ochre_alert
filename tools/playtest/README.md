@@ -40,6 +40,7 @@ node tools/playtest/run-playtest.mjs --baseline-only
 - `messy-play.mjs` — Erratic play: overlapping orders, deselecting, zooming.
 - `formation-drag-verify.mjs` — Right-drag formation orders.
 - `bench-renderer.mjs` — Renderer benchmark; see `docs/RENDERER_BENCHMARK.md`.
+- `render-compare.mjs` — Checks that a change to the renderer draws exactly what it drew before. Copy `web/dist` before the change; the usage is at the top of the script.
 - `bugreport-render.mjs --dir=DIR` — Renders screenshots from saved bug reports.
 
 Add a new check as a slice in `slices/`, not as another script.
