@@ -16,7 +16,8 @@ This document is meant to be enough for someone new to the project to do the wor
 | 5 Brick streets | Done. `map-shots.mjs target/shots alpine_village/2 --views=mid,close`. Also draws the round village square, its fountain and cobbled bridge decks |
 | 6 Alpine Village | Done, in the temperate look. `node tools/playtest/map-menu-verify.mjs` starts it from the menu. The column test found and fixed a movement bug: a lone tree clipping a Tank's flank stopped it for good |
 | 7 Urban Desert | Done, in the temperate look. 16v16 bots: median step 2.4 ms and p99 17 ms, the same as a classic map (`cargo run --release -p rts-ai --example bot_match -- urban_desert 2 32 6`). Loads in about 0.4 s, also the same |
-| 8 to 10 | Not started |
+| 8 Farmland | Done, with barns in place of office buildings. Crop balance still needs people to play it |
+| 9 and 10 | Not started |
 
 - [Pictures](#target-pictures)
 - [Decisions already made](#decisions-already-made)

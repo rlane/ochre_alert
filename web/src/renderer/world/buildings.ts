@@ -124,7 +124,7 @@ export class BuildingRenderer {
   constructor(
     private readonly context: WorldContext,
     private readonly surface: VisibleSurface,
-    geometries: LowPolyGeometrySet,
+    private readonly geometries: LowPolyGeometrySet,
     { team, neutral, civilian }: WorldMaterials
   ) {
     const castShadow = true;
@@ -169,12 +169,21 @@ export class BuildingRenderer {
       colored: true,
       castShadow,
     });
+    this.useMapModels();
     this.pools = [...Object.values(this.models), this.pumpjacks, this.ruins, this.flags];
     this.group.add(...this.pools.map((pool) => pool.mesh));
   }
 
+  /** Farm maps, the ones with crop fields, have barns where other maps have offices. */
+  private useMapModels(): void {
+    const { barn, civilianLarge } = this.geometries;
+    const isFarm = (this.context.sim.getMapFeatures().fields?.length ?? 0) > 0;
+    this.models[BuildingKind.CivilianLarge].mesh.geometry = isFarm ? barn : civilianLarge;
+  }
+
   /** Call when the map is another one. */
   public clear(): void {
+    this.useMapModels();
     this.watch.forget();
     this.derrickOwners.clear();
   }

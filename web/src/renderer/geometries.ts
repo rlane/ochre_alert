@@ -27,6 +27,17 @@ interface ColoredPart {
   rz?: number;
 }
 
+/** Solid gable: a triangle `halfW * 2` wide and `height` tall, extruded `length` along x. */
+function gablePrism(length: number, halfW: number, height: number): THREE.BufferGeometry {
+  const l = length * 0.5;
+  const [a, b, c] = [[-l, 0, -halfW], [-l, 0, halfW], [-l, height, 0]];
+  const [d, e, f] = [[l, 0, -halfW], [l, 0, halfW], [l, height, 0]];
+  const tris = [a, b, c, d, f, e, b, e, f, b, f, c, d, a, c, d, c, f, a, d, e, a, e, b];
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(tris.flat()), 3));
+  return geo;
+}
+
 function mergeColoredParts(parts: ColoredPart[]): THREE.BufferGeometry {
   let totalVerts = 0;
   const prepared: Array<{ g: THREE.BufferGeometry; color: THREE.Color; mask: number }> = [];
@@ -99,6 +110,8 @@ export interface LowPolyGeometrySet {
   helipad: THREE.BufferGeometry;
   civilianSmall: THREE.BufferGeometry;
   civilianLarge: THREE.BufferGeometry;
+  /** Stands in for `civilianLarge` on farm maps. */
+  barn: THREE.BufferGeometry;
   civilianBlock: THREE.BufferGeometry;
   civilianTower: THREE.BufferGeometry;
   oilDerrick: THREE.BufferGeometry;
@@ -348,6 +361,27 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     { geo: new THREE.BoxGeometry(0.24, 0.8, 0.9), color: 0x2a333f, tx: 2.08, ty: 0.48 },
   ]);
 
+  // 14-barn. Red barn with white trim and a grain silo, the same footprint and height as 14
+  const barn = mergeColoredParts([
+    { geo: new THREE.BoxGeometry(4.44, 0.16, 3.64), color: 0x7b6f5c, ty: 0.08 }, // Packed earth yard
+    { geo: new THREE.BoxGeometry(3.1, 1.6, 3.0), color: 0xe0553f, tx: -0.5, ty: 0.95 }, // Plank walls
+    { geo: gablePrism(3.1, 1.5, 1.35), color: 0xe0553f, tx: -0.5, ty: 1.75 }, // Gable ends
+    { geo: new THREE.BoxGeometry(3.4, 0.14, 2.2), color: 0x8a8580, tx: -0.5, ty: 2.42, tz: 0.82, rx: 0.735 }, // Roof
+    { geo: new THREE.BoxGeometry(3.4, 0.14, 2.2), color: 0x7d7873, tx: -0.5, ty: 2.42, tz: -0.82, rx: -0.735 },
+    { geo: new THREE.BoxGeometry(0.08, 1.24, 1.24), color: 0x7d2a1f, tx: 1.07, ty: 0.8 }, // Big doors
+    { geo: new THREE.BoxGeometry(0.1, 0.12, 1.42), color: 0xeee6d8, tx: 1.08, ty: 1.46 },
+    { geo: new THREE.BoxGeometry(0.1, 1.3, 0.1), color: 0xeee6d8, tx: 1.08, ty: 0.8, tz: 0.66 },
+    { geo: new THREE.BoxGeometry(0.1, 1.3, 0.1), color: 0xeee6d8, tx: 1.08, ty: 0.8, tz: -0.66 },
+    { geo: new THREE.BoxGeometry(0.1, 1.62, 0.09), color: 0xeee6d8, tx: 1.09, ty: 0.8, rx: 0.79 },
+    { geo: new THREE.BoxGeometry(0.1, 1.62, 0.09), color: 0xeee6d8, tx: 1.09, ty: 0.8, rx: -0.79 },
+    { geo: new THREE.BoxGeometry(0.1, 0.5, 0.5), color: 0x3a2b24, tx: 1.06, ty: 2.15 }, // Hayloft hatch
+    { geo: new THREE.BoxGeometry(0.44, 0.4, 3.06), color: 0x3a2b24, tx: -1.2, ty: 1.12 }, // Side windows
+    { geo: new THREE.BoxGeometry(0.44, 0.4, 3.06), color: 0x3a2b24, tx: 0.1, ty: 1.12 },
+    { geo: new THREE.CylinderGeometry(0.52, 0.52, 2.7, 10), color: 0xb9bdc0, tx: 1.62, ty: 1.45, tz: 1.2 }, // Silo
+    { geo: new THREE.CylinderGeometry(0.55, 0.55, 0.12, 10), color: 0x8b9196, tx: 1.62, ty: 1.7, tz: 1.2 },
+    { geo: new THREE.SphereGeometry(0.54, 10, 5, 0, Math.PI * 2, 0, Math.PI * 0.5), color: 0x8f969c, tx: 1.62, ty: 2.78, tz: 1.2 },
+  ]);
+
   // 14-block. Apartment Block (6x6): shopfront base with awnings, two window storeys, balconies,
   //           parapet roof with stair house, water tank and vents
   const civilianBlock = mergeColoredParts([
@@ -592,6 +626,7 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     helipad,
     civilianSmall,
     civilianLarge,
+    barn,
     civilianBlock,
     civilianTower,
     oilDerrick,
