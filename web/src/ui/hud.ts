@@ -1,25 +1,26 @@
 import {
   ARTILLERY_COST,
-  BUILDING_COSTS,
   BUILDING_GARRISON_CAPACITY,
   BuildingFlags,
   BuildingKind,
   DERRICK_INCOME_PER_PLAYER,
   SMOKE_COOLDOWN_SEC,
   SMOKE_COST,
-  UNIT_COSTS,
   UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitKind,
   UnitWord,
 } from '../bridge/abi';
-import { getMultiBuildingProductionOptions } from '../bridge/production';
+import { BUILDING_NAMES, UNIT_NAMES } from '../bridge/names';
 import type { SimBridge } from '../bridge/simBridge';
 import {
-  PRODUCTION_SLOT_KEYS,
-  type InputController,
-  type ToastLevel,
-} from '../input/inputController';
+  ACTIONS,
+  HELP_SECTIONS,
+  describeHelpRow,
+  getAction,
+  type Action,
+} from '../input/hotkeys';
+import type { InputController, ToastLevel } from '../input/inputController';
 import type { ConnectionPhase } from '../net/netClient';
 import type { ReplayPlayer } from '../net/replayPlayer';
 import type { PingKind } from '../renderer/vfxLayer';
@@ -34,21 +35,25 @@ export interface HudCallbacks {
   onLeaveReconnectingMatch?: () => void;
 }
 
-const UNIT_NAMES: Record<UnitKind, string> = {
-  [UnitKind.Engineer]: 'Engineer',
-  [UnitKind.Infantry]: 'Infantry',
-  [UnitKind.Tank]: 'Tank',
-  [UnitKind.Helicopter]: 'Helicopter',
-};
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+}
 
-const BUILDING_NAMES: Record<BuildingKind, string> = {
-  [BuildingKind.Barracks]: 'Barracks',
-  [BuildingKind.Factory]: 'Factory',
-  [BuildingKind.Helipad]: 'Helipad',
-  [BuildingKind.CivilianSmall]: 'Civilian House',
-  [BuildingKind.CivilianLarge]: 'Civilian Block',
-  [BuildingKind.OilDerrick]: 'Oil Derrick',
-};
+function renderHelp(): string {
+  return HELP_SECTIONS.map(({ title, rows }) => {
+    const rowsHtml = rows.map(describeHelpRow).map(
+      ({ keys, text }) =>
+        `<div class="help-row"><kbd>${escapeHtml(keys)}</kbd><span>${escapeHtml(text)}</span></div>`
+    );
+    return `<div>
+      <div class="help-section-title">${escapeHtml(title)}</div>
+      ${rowsHtml.join('')}
+    </div>`;
+  }).join('');
+}
+
+const ARTILLERY_KEY = getAction('artillery').hotkey!.label;
+const SMOKE_KEY = getAction('smoke').hotkey!.label;
 
 /**
  * Minimalist Command & Conquer-inspired gameplay HUD:
@@ -103,7 +108,7 @@ export class HudOverlay {
   private fpsWindowStartMs = 0;
   private fpsFrameCount = 0;
   private displayedFps = 60;
-  private lastCmdCardKey = '';
+  private shownActionIds = '';
   private lastSelBodyHtml = '';
   private toastTimer: number | null = null;
   private helpOpen = false;
@@ -162,18 +167,18 @@ export class HudOverlay {
         </div>
 
         <div class="hud-abilities" id="hud-abilities">
-          <button class="ability-btn ability-artillery" id="btn-artillery" title="Artillery Barrage ($1,000 · 60s cooldown) [K]">
+          <button class="ability-btn ability-artillery" id="btn-artillery" title="Artillery Barrage ($1,000 · 60s cooldown) [${ARTILLERY_KEY}]">
             <div class="ability-content">
               <svg class="ability-ico" viewBox="0 0 32 32" aria-hidden="true">
                 <circle cx="16" cy="16" r="10.5" stroke-width="1.8" opacity="0.72"/>
                 <path d="M16 2.5v5.5M16 24v5.5M2.5 16H8M24 16h5.5" stroke-width="2"/>
                 <path d="M12.5 19.5l7.2-7.2c1.2-1.2 2.9-1.7 3.8-1.4.3.9-.2 2.6-1.4 3.8l-7.2 7.2-3.4 1 1-3.4z" fill="currentColor" stroke="currentColor" stroke-width="1"/>
               </svg>
-              <span class="ability-label" id="btn-artillery-label">(K) ARTILLERY - $${ARTILLERY_COST}</span>
+              <span class="ability-label" id="btn-artillery-label">(${ARTILLERY_KEY}) ARTILLERY - $${ARTILLERY_COST}</span>
             </div>
             <div class="ability-cd-overlay hidden" id="btn-artillery-cd"></div>
           </button>
-          <button class="ability-btn ability-smoke" id="btn-smoke" title="Smoke Barrage ($${SMOKE_COST} · ${SMOKE_COOLDOWN_SEC}s cooldown) [M]">
+          <button class="ability-btn ability-smoke" id="btn-smoke" title="Smoke Barrage ($${SMOKE_COST} · ${SMOKE_COOLDOWN_SEC}s cooldown) [${SMOKE_KEY}]">
             <div class="ability-content">
               <svg class="ability-ico" viewBox="0 0 32 32" aria-hidden="true">
                 <path d="M9.5 21.5h13a4.5 4.5 0 0 0 .6-8.95A6.2 6.2 0 0 0 11.2 10a4.8 4.8 0 0 0-1.7 9.3" fill="currentColor" fill-opacity="0.24" stroke-width="1.9"/>
@@ -182,7 +187,7 @@ export class HudOverlay {
                 <rect x="13" y="23" width="6" height="5.5" rx="1.2" fill="currentColor" fill-opacity="0.72" stroke-width="1.4"/>
                 <path d="M16 21.5v1.5" stroke-width="1.6"/>
               </svg>
-              <span class="ability-label" id="btn-smoke-label">(M) SMOKE - $${SMOKE_COST}</span>
+              <span class="ability-label" id="btn-smoke-label">(${SMOKE_KEY}) SMOKE - $${SMOKE_COST}</span>
             </div>
             <div class="ability-cd-overlay hidden" id="btn-smoke-cd"></div>
           </button>
@@ -228,59 +233,7 @@ export class HudOverlay {
             <button class="cmd-btn" id="help-close">Close</button>
           </div>
           <div class="help-grid">
-            <div>
-              <div class="help-section-title">Camera</div>
-              <div class="help-row"><kbd>WASD / Arrows / MMB</kbd><span>Pan camera</span></div>
-              <div class="help-row"><kbd>Mouse Wheel</kbd><span>Zoom toward cursor</span></div>
-              <div class="help-row"><kbd>Tab</kbd><span>Toggle tactical / full map</span></div>
-              <div class="help-row"><kbd>H</kbd><span>Jump to base</span></div>
-              <div class="help-row"><kbd>Space</kbd><span>Jump to last alert / ping</span></div>
-            </div>
-            <div>
-              <div class="help-section-title">Selection &amp; Control Groups</div>
-              <div class="help-row"><kbd>LMB / Drag</kbd><span>Select unit(s) or building</span></div>
-              <div class="help-row"><kbd>Double-Click</kbd><span>All visible of same type</span></div>
-              <div class="help-row"><kbd>Shift + Click</kbd><span>Add / remove unit or building</span></div>
-              <div class="help-row"><kbd>Ctrl + 1..9</kbd><span>Bind units or buildings</span></div>
-              <div class="help-row"><kbd>1..9</kbd><span>Recall control group</span></div>
-              <div class="help-row"><kbd>Double-Tap 1..9</kbd><span>Recall &amp; center camera</span></div>
-            </div>
-            <div>
-              <div class="help-section-title">Unit Orders</div>
-              <div class="help-row"><kbd>RMB</kbd><span>Move (fires while moving) / Context</span></div>
-              <div class="help-row"><kbd>RMB Drag</kbd><span>Formation line move</span></div>
-              <div class="help-row"><kbd>Shift + RMB</kbd><span>Queue order</span></div>
-              <div class="help-row"><kbd>F</kbd><span>Fortify Infantry (armor cover &amp; instant Bazooka)</span></div>
-              <div class="help-row"><kbd>C</kbd><span>Toggle Infantry Hold-Fire</span></div>
-              <div class="help-row"><kbd>U</kbd><span>Unfortify / Ungarrison / Eject</span></div>
-              <div class="help-row"><kbd>R</kbd><span>Return Heli to Helipad / Tank to Factory</span></div>
-              <div class="help-row"><kbd>X</kbd><span>Stop selected units</span></div>
-              <div class="help-row"><kbd>E</kbd><span>Cycle friendly Engineer</span></div>
-              <div class="help-row"><kbd>K</kbd><span>Artillery Barrage ($${ARTILLERY_COST})</span></div>
-              <div class="help-row"><kbd>M</kbd><span>Smoke Barrage ($${SMOKE_COST})</span></div>
-            </div>
-            <div>
-              <div class="help-section-title">Engineer</div>
-              <div class="help-row"><kbd>B</kbd><span>Build Barracks</span></div>
-              <div class="help-row"><kbd>V</kbd><span>Build Factory</span></div>
-              <div class="help-row"><kbd>N</kbd><span>Build Helipad</span></div>
-              <div class="help-row"><kbd>Q</kbd><span>Toggle Auto-Repair</span></div>
-              <div class="help-row"><kbd>G</kbd><span>Toggle Area-Scrap</span></div>
-            </div>
-            <div>
-              <div class="help-section-title">Production Buildings</div>
-              <div class="help-row"><kbd>Z / X / C / V</kbd><span>Queue unit (Barracks: Z=Inf, X=Eng)</span></div>
-              <div class="help-row"><kbd>RMB Ground</kbd><span>Set rally point on selected</span></div>
-            </div>
-            <div>
-              <div class="help-section-title">Team &amp; System</div>
-              <div class="help-row"><kbd>Alt + Drag</kbd><span>Freehand map drawing</span></div>
-              <div class="help-row"><kbd>P</kbd><span>Pause offline skirmish</span></div>
-              <div class="help-row"><kbd>F9</kbd><span>Pause &amp; open Bug Report dialog</span></div>
-              <div class="help-row"><kbd>Shift + F9</kbd><span>Download GPU/perf stats JSON</span></div>
-              <div class="help-row"><kbd>?</kbd><span>Toggle this help screen</span></div>
-              <div class="help-row"><kbd>Esc</kbd><span>Cancel mode / Close</span></div>
-            </div>
+            ${renderHelp()}
           </div>
         </div>
       </div>
@@ -558,7 +511,7 @@ export class HudOverlay {
       this.input.artilleryTarget.active &&
       this.input.artilleryTarget.mode === 'artillery' &&
       artyReady;
-    const artyLabelText = `(K) ARTILLERY - $${artyCost}`;
+    const artyLabelText = `(${ARTILLERY_KEY}) ARTILLERY - $${artyCost}`;
     if (this.artilleryLabel.textContent !== artyLabelText) {
       this.artilleryLabel.textContent = artyLabelText;
     }
@@ -582,7 +535,7 @@ export class HudOverlay {
       this.input.artilleryTarget.active &&
       this.input.artilleryTarget.mode === 'smoke' &&
       smokeReady;
-    const smokeLabelText = `(M) SMOKE - $${smokeCost}`;
+    const smokeLabelText = `(${SMOKE_KEY}) SMOKE - $${smokeCost}`;
     if (this.smokeLabel.textContent !== smokeLabelText) {
       this.smokeLabel.textContent = smokeLabelText;
     }
@@ -608,10 +561,11 @@ export class HudOverlay {
     this.tickVal.textContent = `${tickMs.toFixed(1).padStart(5, ' ')}ms`;
     this.fpsVal.textContent = String(this.displayedFps).padStart(3, ' ');
 
-    this.updateSelectionAndCommandCard();
+    this.updateSelectionCard();
+    this.updateCommandBar();
   }
 
-  private updateSelectionAndCommandCard(): void {
+  private updateSelectionCard(): void {
     // Case 1: One or More Buildings Selected
     if (this.sim.selection.buildingIds.length > 0) {
       const selectedBldgs = this.sim.selection.buildingIds
@@ -709,9 +663,6 @@ export class HudOverlay {
         );
       }
 
-      const dockCapableBldg = readyProds.find(
-        (b) => b.kind === BuildingKind.Factory || b.kind === BuildingKind.Helipad
-      );
       const servicingBldg = readyProds.find(
         (b) =>
           (b.kind === BuildingKind.Factory || b.kind === BuildingKind.Helipad) &&
@@ -754,26 +705,6 @@ export class HudOverlay {
         this.selBody.innerHTML = bHtml;
       }
 
-      const options = getMultiBuildingProductionOptions(readyProds.map((b) => b.kind));
-      const optSig = options.join(',');
-      const isCivilianSingle =
-        selectedBldgs.length === 1 &&
-        (first.kind === BuildingKind.CivilianSmall || first.kind === BuildingKind.CivilianLarge);
-      const ejectTargetId = servicingBldg?.id ?? dockCapableBldg?.id ?? 0;
-      const hasDockedUnit = servicingBldg !== undefined;
-      const showEjectBtn = dockCapableBldg !== undefined;
-      const cardKey = `b:${selectedBldgs.map((b) => b.id).join(',')}:${optSig}:${isCivilianSingle}:${totalQueueLen > 0}:${showEjectBtn}:${hasDockedUnit}:${ejectTargetId}`;
-      if (cardKey !== this.lastCmdCardKey) {
-        this.lastCmdCardKey = cardKey;
-        this.renderBuildingCommandBar(
-          options,
-          totalQueueLen > 0,
-          isCivilianSingle ? first.id : 0,
-          showEjectBtn ? ejectTargetId : 0,
-          hasDockedUnit
-        );
-      }
-      this.syncProductionButtonAffordability();
       return;
     }
 
@@ -786,18 +717,6 @@ export class HudOverlay {
       if (this.lastSelBodyHtml !== '') {
         this.lastSelBodyHtml = '';
         this.selBody.textContent = '';
-      }
-      const cardKey = 'empty';
-      if (cardKey !== this.lastCmdCardKey) {
-        this.lastCmdCardKey = cardKey;
-        this.cmdBar.innerHTML = `
-          <button class="cmd-btn" id="cb-home">[H] Jump Base</button>
-          <button class="cmd-btn" id="cb-eng">[E] Cycle Engineer</button>
-        `;
-        this.cmdBar.querySelector('#cb-home')!.addEventListener('click', () => this.input.jumpToHomeBase());
-        this.cmdBar.querySelector('#cb-eng')!.addEventListener('click', () => {
-          window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE' }));
-        });
       }
       return;
     }
@@ -863,145 +782,37 @@ export class HudOverlay {
       this.lastSelBodyHtml = uHtml;
       this.selBody.innerHTML = uHtml;
     }
-
-    const { selection } = this.sim;
-    const autoRepair = selection.countMode(UnitKind.Engineer, UnitFlags.AutoRepair).all;
-    const autoScrap = selection.countMode(UnitKind.Engineer, UnitFlags.AutoScrap).all;
-    const holdFire = selection.countMode(UnitKind.Infantry, UnitFlags.HoldFire).all;
-    const cardKey = `u:${nEng > 0}:${nInf > 0}:${nTank > 0}:${nHeli > 0}:${this.input.buildGhost.active ? this.input.buildGhost.kind : -1}:${autoRepair}:${autoScrap}:${holdFire}`;
-    if (cardKey !== this.lastCmdCardKey) {
-      this.lastCmdCardKey = cardKey;
-      this.renderUnitCommandBar(
-        nEng > 0,
-        nInf > 0,
-        nTank > 0,
-        nHeli > 0,
-        autoRepair,
-        autoScrap,
-        holdFire
-      );
-    }
   }
 
-  private syncProductionButtonAffordability(): void {
-    const credits = this.sim.getCredits();
-    this.cmdBar.querySelectorAll<HTMLButtonElement>('[data-q]').forEach((btn) => {
-      const uk = Number(btn.dataset.q) as UnitKind;
-      const cost = UNIT_COSTS[uk] ?? 0;
-      const unaffordable = credits < cost;
-      btn.disabled = unaffordable;
-      btn.classList.toggle('cmd-unaffordable', unaffordable);
+  /** Shows the buttons in `hotkeys.ts` that fit the selection. */
+  private updateCommandBar(): void {
+    const ctx = this.input.actionContext;
+    const actions = ACTIONS.filter((a) => a.button?.isShown(ctx));
+    const shownIds = actions.map((a) => a.id).join();
+    if (shownIds !== this.shownActionIds) {
+      this.shownActionIds = shownIds;
+      this.cmdBar.replaceChildren(...actions.map((a) => this.createActionButton(a)));
+    }
+    // Changed in place, so that a click that has begun still counts.
+    actions.forEach(({ hotkey, button }, i) => {
+      const el = this.cmdBar.children[i] as HTMLButtonElement;
+      const label = typeof button!.label === 'string' ? button!.label : button!.label(ctx);
+      const text = hotkey ? `[${hotkey.label}] ${label}` : label;
+      if (el.textContent !== text) el.textContent = text;
+      el.disabled = !(button!.isEnabled?.(ctx) ?? true);
+      el.classList.toggle('active', button!.isActive?.(ctx) ?? false);
     });
   }
 
-  private renderBuildingCommandBar(
-    options: readonly UnitKind[],
-    hasQueuedItems: boolean,
-    civilianBuildingId: number,
-    ejectBuildingId = 0,
-    hasDockedUnit = false
-  ): void {
-    const credits = this.sim.getCredits();
-    const btns: string[] = [];
-    for (let slot = 0; slot < options.length; slot++) {
-      const unitKind = options[slot];
-      const key = PRODUCTION_SLOT_KEYS[slot] ?? '';
-      const badge = key ? `[${key}] ` : '';
-      const cost = UNIT_COSTS[unitKind];
-      const unaffordable = credits < cost;
-      btns.push(
-        `<button class="cmd-btn${unaffordable ? ' cmd-unaffordable' : ''}" data-q="${unitKind}"${unaffordable ? ' disabled' : ''}>${badge}${UNIT_NAMES[unitKind]} ($${cost})</button>`
-      );
-    }
-
-    if (options.length > 0) {
-      btns.push(
-        `<button class="cmd-btn" id="cb-cancel-q"${hasQueuedItems ? '' : ' disabled'}>Cancel Last</button>`
-      );
-      if (ejectBuildingId > 0) {
-        btns.push(
-          `<button class="cmd-btn${hasDockedUnit ? ' active' : ''}" id="cb-eject"${hasDockedUnit ? '' : ' disabled'}>[U] Eject</button>`
-        );
-      }
-    } else if (civilianBuildingId > 0) {
-      btns.push(`<button class="cmd-btn" id="cb-ungarrison">[U] Ungarrison</button>`);
-    }
-
-    this.cmdBar.innerHTML = btns.join('');
-    this.cmdBar.querySelectorAll<HTMLButtonElement>('[data-q]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const uk = Number(b.dataset.q) as UnitKind;
-        if (this.sim.getCredits() < UNIT_COSTS[uk]) return;
-        this.sim.commands.queueUnitInSelected(uk);
-        this.syncProductionButtonAffordability();
-      });
+  private createActionButton(action: Action): HTMLButtonElement {
+    const el = document.createElement('button');
+    el.className = 'cmd-btn';
+    el.dataset.action = action.id;
+    el.title = action.button?.title ?? '';
+    el.addEventListener('click', () => {
+      this.input.runAction(action);
+      this.updateCommandBar();
     });
-    this.cmdBar.querySelector('#cb-cancel-q')?.addEventListener('click', () => {
-      if (hasQueuedItems) {
-        this.sim.commands.cancelQueueInSelected();
-      }
-    });
-    this.cmdBar.querySelector('#cb-eject')?.addEventListener('click', () => {
-      if (ejectBuildingId > 0 && hasDockedUnit) {
-        this.sim.commands.ejectDocked(ejectBuildingId);
-      }
-    });
-    this.cmdBar.querySelector('#cb-ungarrison')?.addEventListener('click', () => {
-      if (civilianBuildingId > 0) {
-        this.sim.commands.ungarrison(civilianBuildingId);
-      }
-    });
-  }
-
-  private renderUnitCommandBar(
-    hasEng: boolean,
-    hasInf: boolean,
-    hasTank: boolean,
-    hasHeli: boolean,
-    autoRepairActive: boolean,
-    autoScrapActive: boolean,
-    holdFireActive: boolean
-  ): void {
-    const btns: string[] = [];
-    if (hasEng) {
-      const bAct = this.input.buildGhost.active && this.input.buildGhost.kind === BuildingKind.Barracks ? ' active' : '';
-      const fAct = this.input.buildGhost.active && this.input.buildGhost.kind === BuildingKind.Factory ? ' active' : '';
-      const hAct = this.input.buildGhost.active && this.input.buildGhost.kind === BuildingKind.Helipad ? ' active' : '';
-      btns.push(`<button class="cmd-btn${bAct}" id="cb-b-bar">[B] Barracks $${BUILDING_COSTS[BuildingKind.Barracks]}</button>`);
-      btns.push(`<button class="cmd-btn${fAct}" id="cb-b-fac">[V] Factory $${BUILDING_COSTS[BuildingKind.Factory]}</button>`);
-      btns.push(`<button class="cmd-btn${hAct}" id="cb-b-pad">[N] Helipad $${BUILDING_COSTS[BuildingKind.Helipad]}</button>`);
-      btns.push(`<button class="cmd-btn${autoRepairActive ? ' active' : ''}" id="cb-auto-rep">[Q] Auto-Repair</button>`);
-      btns.push(`<button class="cmd-btn${autoScrapActive ? ' active' : ''}" id="cb-auto-rec">[G] Area-Scrap</button>`);
-    }
-    if (hasInf) {
-      btns.push(`<button class="cmd-btn" id="cb-fort" title="Dig in sandbags — armor cover &amp; instant Bazookas vs tanks, buildings &amp; helicopters">[F] Fortify</button>`);
-      btns.push(`<button class="cmd-btn" id="cb-unfort" title="Pack up sandbags to move (unfortified Infantry fire Bazookas after 3s stationary)">[U] Unfortify</button>`);
-      btns.push(`<button class="cmd-btn${holdFireActive ? ' active' : ''}" id="cb-hold-fire">[C] Hold Fire</button>`);
-    }
-    if (hasTank) {
-      btns.push(`<button class="cmd-btn" id="cb-tank-repair">[R] Factory Repair</button>`);
-    }
-    if (hasHeli) {
-      btns.push(`<button class="cmd-btn" id="cb-reload">[R] Helipad Reload</button>`);
-    }
-    btns.push(`<button class="cmd-btn" id="cb-stop">[X] Stop</button>`);
-
-    this.cmdBar.innerHTML = btns.join('');
-
-    this.cmdBar.querySelector('#cb-b-bar')?.addEventListener('click', () => this.input.startBuildPlacement(BuildingKind.Barracks));
-    this.cmdBar.querySelector('#cb-b-fac')?.addEventListener('click', () => this.input.startBuildPlacement(BuildingKind.Factory));
-    this.cmdBar.querySelector('#cb-b-pad')?.addEventListener('click', () => this.input.startBuildPlacement(BuildingKind.Helipad));
-    this.cmdBar.querySelector('#cb-auto-rep')?.addEventListener('click', () => {
-      this.sim.commands.toggleEngineerAuto('repair');
-    });
-    this.cmdBar.querySelector('#cb-auto-rec')?.addEventListener('click', () => {
-      this.sim.commands.toggleEngineerAuto('reclaim');
-    });
-    this.cmdBar.querySelector('#cb-fort')?.addEventListener('click', () => this.sim.commands.fortify(true));
-    this.cmdBar.querySelector('#cb-unfort')?.addEventListener('click', () => this.sim.commands.fortify(false));
-    this.cmdBar.querySelector('#cb-hold-fire')?.addEventListener('click', () => this.sim.commands.holdFire('toggle'));
-    this.cmdBar.querySelector('#cb-tank-repair')?.addEventListener('click', () => this.sim.commands.repairAtBuilding(0, 0, 0, false));
-    this.cmdBar.querySelector('#cb-reload')?.addEventListener('click', () => this.sim.commands.repairAtBuilding(0, 0, 0, false));
-    this.cmdBar.querySelector('#cb-stop')?.addEventListener('click', () => this.sim.commands.stop());
+    return el;
   }
 }

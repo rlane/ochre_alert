@@ -8,16 +8,11 @@ import {
   FowState,
   SCRAP_STRIDE_WORDS,
   ScrapWord,
-  UNIT_COSTS,
   UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitKind,
   UnitWord,
 } from '../bridge/abi';
-import {
-  getBuildingProductionOptions,
-  getMultiBuildingProductionOptions,
-} from '../bridge/production';
 import type { SimBridge } from '../bridge/simBridge';
 import type { StrategicIsoCamera } from '../renderer/camera';
 import type { FormationPreviewState } from '../renderer/sceneRenderer';
@@ -27,6 +22,7 @@ import type {
   PingKind,
   RallyLineState,
 } from '../renderer/vfxLayer';
+import { findActionForKey, type Action, type ActionContext } from './hotkeys';
 
 export type ToastLevel = 'info' | 'warn' | 'error';
 
@@ -45,10 +41,6 @@ export interface InputCallbacks {
   onDownloadPerfStats?: () => void;
   onSaveBugReport?: () => void;
 }
-
-export const PRODUCTION_SLOT_KEYS = ['Z', 'X', 'C', 'V'] as const;
-export const PRODUCTION_SLOT_CODES = ['KeyZ', 'KeyX', 'KeyC', 'KeyV'] as const;
-export { getBuildingProductionOptions, getMultiBuildingProductionOptions };
 
 interface ControlGroupEntry {
   unitIds: number[];
@@ -73,15 +65,15 @@ function unitHitRadiusPx(kind: UnitKind): number {
 }
 
 /**
- * Full Phase 1-3 RTS input controller with command parity across TACTICAL, MID,
- * and STRATEGIC zoom levels:
+ * Turns mouse and keyboard input into camera movement, selections and orders. The keys are in
+ * `hotkeys.ts`, except for moving the camera and for control groups. The mouse does this at every
+ * zoom level:
  * - WASD / Arrow / MMB camera pan, Wheel zoom-to-cursor
  * - LMB click / double-click / drag box select (units AND buildings)
  * - Context-sensitive RMB (Move, Formation drag, Attack, Repair/Assist, Scrap Collect,
  *   Garrison civilian building, Helipad Reload, Set Building Rally) + Shift-queuing
- * - Engineer Build Placement Ghost (B=Barracks, V=Factory, N=Helipad)
+ * - Engineer Build Placement Ghost
  * - Tactical Pings & Freehand Strategic Drawing
- * - Hotkeys: F=Fortify, U=Ungarrison, R=Heli Reload, E=Cycle Engineer, X=Stop, H=Base, Tab=Zoom
  */
 export class InputController {
   public readonly formationPreview: FormationPreviewState = {
@@ -127,6 +119,8 @@ export class InputController {
   private readonly isoCamera: StrategicIsoCamera;
   private readonly sim: SimBridge;
   private readonly callbacks: InputCallbacks;
+  /** What the actions in `hotkeys.ts` work with. */
+  public readonly actionContext: ActionContext;
 
   private readonly keysDown = new Set<string>();
   // Stores stable entity_ids for units & buildings (never volatile SoA indices)
@@ -182,6 +176,7 @@ export class InputController {
     this.isoCamera = isoCamera;
     this.sim = sim;
     this.callbacks = callbacks;
+    this.actionContext = { sim, input: this, callbacks };
 
     this.bindEvents();
   }
@@ -434,187 +429,91 @@ export class InputController {
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
     if (this.callbacks.isModalOpen?.() || this.isTypingInInput(e)) return;
-    const code = e.code;
-    this.keysDown.add(code);
-    if (e.repeat) {
-      // Holding a key must not re-trigger toggles, purchases or orders.
-      if (code === 'Tab' || code === 'Space') e.preventDefault();
-      return;
-    }
-
-    if (e.key === '?' || (code === 'Slash' && e.shiftKey)) {
-      e.preventDefault();
-      this.callbacks.onToggleHelp?.();
-      return;
-    }
-
-    if (code === 'Escape') {
-      if (this.callbacks.isHelpOpen?.()) {
-        this.callbacks.onCloseHelp?.();
-      } else if (
-        this.buildGhost.active ||
-        this.artilleryTarget.active ||
-        this.activePingMode ||
-        this.drawModeActive
-      ) {
-        this.cancelToolModes();
-      } else {
-        this.sim.selection.clear();
-      }
-      return;
-    }
-
-    if (code === 'KeyP') {
-      if (
-        this.sim.dataSource !== 'MULTIPLAYER' &&
-        this.sim.dataSource !== 'SPECTATOR' &&
-        this.sim.dataSource !== 'REPLAY'
-      ) {
-        this.callbacks.onTogglePause?.();
-      }
-      return;
-    }
-
-    if (code === 'F9') {
-      e.preventDefault();
-      if (e.shiftKey) {
-        this.callbacks.onDownloadPerfStats?.();
-      } else {
-        this.callbacks.onSaveBugReport?.();
-      }
-      return;
-    }
-
-    // Index-based positional production shortcuts ([Z], [X], [C], [V]) across 1 or more selected friendly production buildings
-    if (this.sim.selection.buildingIds.length > 0) {
-      const slotIdx = (PRODUCTION_SLOT_CODES as readonly string[]).indexOf(code);
-      if (slotIdx !== -1) {
-        const prods = this.sim.selection.productionBuildings();
-        if (prods.length > 0) {
-          const options = getMultiBuildingProductionOptions(prods.map((p) => p.kind));
-          if (slotIdx < options.length) {
-            const unitKind = options[slotIdx];
-            if (this.sim.getCredits() >= UNIT_COSTS[unitKind]) {
-              this.sim.commands.queueUnitInSelected(unitKind);
-            }
-            return;
-          }
-        }
-      }
-    }
-
-    if (code === 'KeyF') {
-      this.sim.commands.fortify(true);
-    } else if (code === 'KeyC') {
-      this.sim.commands.holdFire('toggle');
-    } else if (code === 'KeyU') {
-      if (this.sim.selection.unitIdsOfKind(UnitKind.Infantry).length > 0) {
-        this.sim.commands.fortify(false);
-      } else if (this.sim.selection.buildingId > 0) {
-        const b = this.sim.findBuildingById(this.sim.selection.buildingId);
-        if (b && (b.kind === BuildingKind.Factory || b.kind === BuildingKind.Helipad)) {
-          this.sim.commands.ejectDocked(this.sim.selection.buildingId);
-        } else {
-          this.sim.commands.ungarrison(this.sim.selection.buildingId);
-        }
-      }
-    } else if (code === 'KeyQ') {
-      if (this.sim.selection.unitIdsOfKind(UnitKind.Engineer).length > 0) {
-        this.sim.commands.toggleEngineerAuto('repair');
-      }
-    } else if (code === 'KeyG') {
-      if (this.sim.selection.unitIdsOfKind(UnitKind.Engineer).length > 0) {
-        this.sim.commands.toggleEngineerAuto('reclaim');
-      }
-    } else if (code === 'KeyX') {
-      this.sim.commands.stop();
-    } else if (code === 'KeyR') {
-      const helis = this.sim.selection.unitIdsOfKind(UnitKind.Helicopter);
-      const tanks = this.sim.selection.unitIdsOfKind(UnitKind.Tank);
-      if (helis.length > 0 || tanks.length > 0) {
-        this.sim.commands.repairAtBuilding(0, 0, 0, e.shiftKey);
-      }
-    } else if (code === 'Space') {
-      if (!this.callbacks.isHelpOpen?.()) {
+    this.keysDown.add(e.code);
+    const digit = /^Digit([1-9])$/.exec(e.code)?.[1];
+    if (digit !== undefined) {
+      if (e.repeat) return;
+      if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        this.jumpToLastAlert();
-      }
-    } else if (code === 'KeyB') {
-      this.startBuildPlacement(BuildingKind.Barracks);
-    } else if (code === 'KeyV') {
-      this.startBuildPlacement(BuildingKind.Factory);
-    } else if (code === 'KeyN') {
-      this.startBuildPlacement(BuildingKind.Helipad);
-    } else if (code === 'KeyK') {
-      this.toggleArtilleryMode();
-    } else if (code === 'KeyM') {
-      this.toggleSmokeMode();
-    } else if (code === 'KeyE') {
-      this.cycleFriendlyEngineer();
-    } else if (code === 'KeyH') {
-      this.jumpToHomeBase();
-    } else if (code === 'Tab') {
-      e.preventDefault();
-      if (this.isoCamera.frustumHalfH < 70) {
-        this.isoCamera.desiredFrustumHalfH = 142;
-        this.isoCamera.desiredTargetX = this.isoCamera.mapWidth * 0.5;
-        this.isoCamera.desiredTargetZ = this.isoCamera.mapHeight * 0.5;
+        this.bindControlGroup(Number(digit));
       } else {
-        this.isoCamera.desiredFrustumHalfH = 22;
+        this.recallControlGroup(Number(digit));
       }
-    } else if (code.startsWith('Digit')) {
-      const digit = Number(code.slice(5));
-      if (digit >= 1 && digit <= 9) {
-        if (e.ctrlKey || e.metaKey) {
-          e.preventDefault();
-          const unitIds = this.sim.selection.unitIds();
-          const buildingIds = [...this.sim.selection.buildingIds];
-          if (unitIds.length > 0 || buildingIds.length > 0) {
-            this.controlGroups.set(digit, { unitIds, buildingIds });
-          } else {
-            this.controlGroups.delete(digit);
-          }
-          this.rebuildEntityToGroupIndex();
-          this.lastGroupKeyDigit = -1;
-        } else {
-          const entry = this.controlGroups.get(digit);
-          if (entry && (entry.unitIds.length > 0 || entry.buildingIds.length > 0)) {
-            let cx = 0;
-            let cz = 0;
-            let count = 0;
-
-            if (entry.unitIds.length > 0) {
-              const res = this.sim.selection.selectUnits(entry.unitIds);
-              if (res.survivingIds.length > 0) {
-                cx = res.centroidX;
-                cz = res.centroidZ;
-                count = res.survivingIds.length;
-              }
-            }
-            if (count === 0 && entry.buildingIds.length > 0) {
-              const res = this.sim.selection.selectBuildings(entry.buildingIds);
-              if (res.survivingIds.length > 0) {
-                cx = res.centroidX;
-                cz = res.centroidZ;
-                count = res.survivingIds.length;
-              }
-            }
-
-            // Preserve bound entity_ids intact (never drop units temporarily garrisoned or hidden!)
-            const now = performance.now();
-            const isDoubleTap =
-              digit === this.lastGroupKeyDigit && now - this.lastGroupKeyTime < 350;
-            this.lastGroupKeyDigit = digit;
-            this.lastGroupKeyTime = now;
-            if (isDoubleTap && count > 0) {
-              this.isoCamera.desiredTargetX = cx;
-              this.isoCamera.desiredTargetZ = cz;
-            }
-          }
-        }
-      }
+      return;
     }
+
+    const action = findActionForKey(e, this.actionContext);
+    if (!action) return;
+    if (action.hotkey?.preventDefault) e.preventDefault();
+    // Holding a key must not re-trigger toggles, purchases or orders.
+    if (!e.repeat) this.runAction(action, e.shiftKey);
   };
+
+  public runAction(action: Action, shift = false): void {
+    action.run(this.actionContext, shift);
+  }
+
+  /** Leaves the help screen or the current tool; without either, clears the selection. */
+  public cancel(): void {
+    if (this.callbacks.isHelpOpen?.()) {
+      this.callbacks.onCloseHelp?.();
+    } else if (this.isToolActive()) {
+      this.cancelToolModes();
+    } else {
+      this.sim.selection.clear();
+    }
+  }
+
+  private isToolActive(): boolean {
+    return (
+      this.buildGhost.active ||
+      this.artilleryTarget.active ||
+      this.activePingMode !== null ||
+      this.drawModeActive
+    );
+  }
+
+  public toggleMapZoom(): void {
+    if (this.isoCamera.frustumHalfH < 70) {
+      this.isoCamera.desiredFrustumHalfH = 142;
+      this.isoCamera.desiredTargetX = this.isoCamera.mapWidth * 0.5;
+      this.isoCamera.desiredTargetZ = this.isoCamera.mapHeight * 0.5;
+    } else {
+      this.isoCamera.desiredFrustumHalfH = 22;
+    }
+  }
+
+  private bindControlGroup(digit: number): void {
+    const unitIds = this.sim.selection.unitIds();
+    const buildingIds = [...this.sim.selection.buildingIds];
+    if (unitIds.length > 0 || buildingIds.length > 0) {
+      this.controlGroups.set(digit, { unitIds, buildingIds });
+    } else {
+      this.controlGroups.delete(digit);
+    }
+    this.rebuildEntityToGroupIndex();
+    this.lastGroupKeyDigit = -1;
+  }
+
+  /** Selects the group; the second time in quick succession, also looks at it. */
+  private recallControlGroup(digit: number): void {
+    const entry = this.controlGroups.get(digit);
+    if (!entry) return;
+    // The group keeps the IDs that were not found: those units may only be garrisoned.
+    let group = entry.unitIds.length > 0 ? this.sim.selection.selectUnits(entry.unitIds) : null;
+    if (!group?.survivingIds.length && entry.buildingIds.length > 0) {
+      group = this.sim.selection.selectBuildings(entry.buildingIds);
+    }
+
+    const now = performance.now();
+    const isDoubleTap = digit === this.lastGroupKeyDigit && now - this.lastGroupKeyTime < 350;
+    this.lastGroupKeyDigit = digit;
+    this.lastGroupKeyTime = now;
+    if (isDoubleTap && group && group.survivingIds.length > 0) {
+      this.isoCamera.desiredTargetX = group.centroidX;
+      this.isoCamera.desiredTargetZ = group.centroidZ;
+    }
+  }
 
   private readonly onKeyUp = (e: KeyboardEvent): void => {
     this.keysDown.delete(e.code);
@@ -743,12 +642,7 @@ export class InputController {
 
     if (e.button === 2) {
       // Cancel active placement/tool modes on RMB
-      if (
-        this.buildGhost.active ||
-        this.artilleryTarget.active ||
-        this.activePingMode ||
-        this.drawModeActive
-      ) {
+      if (this.isToolActive()) {
         this.cancelToolModes();
         return;
       }
@@ -1228,7 +1122,7 @@ export class InputController {
     return best;
   }
 
-  private cycleFriendlyEngineer(): void {
+  public cycleFriendlyEngineer(): void {
     if (this.sim.localPlayerId === 255) return;
     const count = this.sim.getUnitCount();
     const uf32 = this.sim.views.unitsF32;

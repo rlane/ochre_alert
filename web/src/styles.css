@@ -485,8 +485,8 @@ body,
   cursor: not-allowed;
 }
 
-.cmd-btn.cmd-unaffordable,
-.cmd-btn.cmd-unaffordable:hover {
+.cmd-bar .cmd-btn:disabled,
+.cmd-bar .cmd-btn:disabled:hover {
   opacity: 0.42;
   color: var(--text-muted);
   background: rgba(24, 31, 42, 0.72);

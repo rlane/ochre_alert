@@ -28,7 +28,7 @@ function setup() {
     localPlayerId: 0,
     localTeamId: 0,
     interpolationDeltaSec: 0,
-    selection: { buildingIds: [] },
+    selection: { buildingIds: [], productionBuildings: () => [] },
     commands: { holdFire: vi.fn() },
     views: { unitsF32, unitsU32 },
     getUnitCount: () => 2,
