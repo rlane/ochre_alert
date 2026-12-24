@@ -1,11 +1,28 @@
 # opus_med — Persistent Engineering Notes (Claude Opus Medium)
 
+## Module Map (2,975 LOC)
+- `mod.rs` (227): entrypoint: `Competitor`, `think_observation` (call order of everything), APM-drop `roll_back`, `OPUS_DEBUG` line
+- `genes.rs` (32): the 8 evolvable constants (`Params`); `genome.json` is tool-written
+- `memory.rs` (304): `TacticalMemory`: `refresh`, enemy sightings/kills, `enemy_army_prior`, `since`, `issue` (emit + stamp)
+- `waves.rs` (159): `update_wave`: launch / reinforce / retreat; `ping_wave`
+- `targets.rs` (161): `pick_ground_combat_target` (group objective), `pick_exploration_target`, `drop_settled`
+- `planner.rs` (311): `desired_next_building`, `find_build_site`, `plan_production` (queues, savings, unit caps)
+- `engineers.rs` (248): `micro_engineers`, `construct`, `flee`, `scrap_is_safe`
+- `derricks.rs` (75): `pick_derrick`, `open_derricks`, `enemy_derrick_target`
+- `infantry.rs` (266): `assign` (per-unit rules by urgency), `screen_armor`, group orders
+- `tanks.rs` (335): `micro_tanks` rules, `rotate_out`, `crush_victim`, `kite`, `pick_focus`, `advance` (group move)
+- `helicopters.rs` (99): `micro_helicopters`: reload, strike, recon
+- `pickets.rs` (79): `micro_pickets`: two dug-in spotters ahead of the home Tank line
+- `scout.rs` (87): `scout_home_half`: early Derrick scouting
+- `support.rs` (270): `SupportState`: Artillery, Smoke, Factory docking
+- `orders.rs` (154): command constructors, `OrderDedupe`, `command_priority`
+- `geom.rs` (168): `Pos`, `d2`, `within`, `nearest`, `best`, `siege_arc_point`, unit/building filters
+
 ## Current State (Round 11, tag `opus-med-r11`)
-- **Files:** `mod.rs`, `genes.rs`, `planner.rs`, `rush.rs`, `tactics.rs`, `pickets.rs`, `support.rs`.
 - **Identity:** Factory ~205s, small Infantry screen, Tanks that defend with forward spotters, win the
   first fight at home, then counter-attack the base together with the ally.
-- The Infantry rush is OFF (`RUSH_ENABLED=false`); only Derrick scouting still runs in rush.rs.
-- `test` alone fails ("sonnet_high is not compiled"): run `arena-worker.sh opus_med test sonnet_high`.
+- The Infantry rush (OFF since it lost its value) and the shared `BotGenome` were removed after R11;
+  fixed numbers are constants next to their use. The rush code is in git at `436f0ea` (`rush.rs`).
 
 ## Round 11 (new seeded maps, genes; hof:prev1 = sonnet_high R10, so both `check` halves are identical)
 - **genes.rs (8):** launch_tanks, launch_power, prior_margin, team_power_scale, retreat_ratio, press_ratio,

@@ -1,0 +1,248 @@
+//! Engineer micro: construction, escapes, repair, Derrick capture and salvage.
+
+use std::collections::BTreeSet;
+
+use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind};
+use rts_sim::vars::DefaultStats;
+
+use super::derricks::pick_derrick;
+use super::geom::*;
+use super::memory::{PendingBuild, TacticalMemory};
+use super::orders::{assist, move_to};
+use super::planner::{desired_next_building, find_build_site};
+use crate::observe::{BotObservation, ObservedBuilding, ObservedScrap, ObservedUnit};
+
+const REPAIR_SEARCH_R: f32 = 76.0;
+const SCRAP_SEARCH_R: f32 = 155.0;
+
+/// `credits` is what production may spend (support strikes keep a reserve).
+pub fn micro_engineers(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    credits: f32,
+    full_tech: bool,
+    out: &mut Vec<PlayerCommand>,
+) {
+    let engineers: Vec<ObservedUnit> = of_kind(&obs.my_units, UnitKind::Engineer).copied().collect();
+    if engineers.is_empty() {
+        return;
+    }
+    let home = mem.home(obs);
+    // Builders (even one whose order just failed) and fleeing Engineers get no other job.
+    let mut assigned: BTreeSet<u32> = mem.pending_build.iter().map(|pb| pb.engineer_id).collect();
+    construct(obs, mem, credits, full_tech, &engineers, &mut assigned, out);
+    for eng in &engineers {
+        if flee(obs, mem, eng, out) {
+            assigned.insert(eng.id);
+        }
+    }
+
+    // Own building sites first, then damaged own buildings, then the teammate's.
+    let mut repair_targets: Vec<&ObservedBuilding> = obs
+        .my_buildings
+        .iter()
+        .chain(obs.ally_buildings.iter())
+        .filter(|b| !b.is_complete() || b.is_damaged())
+        .collect();
+    let urgency = |b: &ObservedBuilding| {
+        let own = if b.owner == obs.player_id { 0.0 } else { 18.0 };
+        own + if !b.is_complete() { 0.0 } else { 10.0 } + hp_frac(b) * 20.0
+    };
+    repair_targets.sort_by(|a, b| urgency(a).total_cmp(&urgency(b)));
+
+    let mut claimed_scrap: BTreeSet<u32> = BTreeSet::new();
+    for eng in &engineers {
+        if assigned.contains(&eng.id) || eng.is_working() {
+            continue;
+        }
+        let since = mem.since(obs, eng.id);
+        let home_spot = || passable(obs, UnitKind::Engineer, home, 8);
+
+        if d2(eng, home) > 20.0 * 20.0 && enemy_fighters(obs).any(|e| within(e, eng, 17.5)) {
+            if since >= 15 {
+                mem.issue(obs, out, move_to(obs, vec![eng.id], home_spot()));
+            }
+            continue;
+        }
+
+        let in_reach = |b: &&&ObservedBuilding| d2(eng, **b) <= REPAIR_SEARCH_R * REPAIR_SEARCH_R;
+        if let Some(target) = repair_targets.iter().find(in_reach) {
+            if (!eng.is_busy && since >= 35) || since >= 70 {
+                mem.issue(obs, out, assist(obs, eng.id, target.id));
+            }
+            continue;
+        }
+
+        // Wait beside an in-flight BuildOrder: two Engineers build 1.7x as fast.
+        if let Some(pb) = mem.pending_build {
+            if d2(eng, (pb.x, pb.z)) > 7.5 * 7.5 && (!eng.is_busy || since >= 40) {
+                let p = passable(obs, UnitKind::Engineer, (pb.x, pb.z), 6);
+                mem.issue(obs, out, move_to(obs, vec![eng.id], p));
+                continue;
+            }
+        }
+
+        // Oil Derricks: +1 cr/s each, permanently. Jobs persist until captured.
+        if let Some(&did) = mem.derrick_jobs.get(&eng.id) {
+            let open = obs.oil_derricks.iter().any(|d| d.id == did && d.team != obs.team_id);
+            if open && (eng.is_busy || since < 30) {
+                continue;
+            }
+            mem.derrick_jobs.remove(&eng.id);
+        }
+        let big_scrap_near =
+            obs.visible_scrap.iter().any(|s| s.credit_value >= 150 && within(s, eng, 40.0));
+        // The last free Engineer stays home once the Factory is nearly affordable.
+        let needed_for_factory = credits >= 1700.0
+            && has_complete(obs, BuildingKind::Barracks)
+            && !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory)
+            && engineers.iter().all(|o| o.id == eng.id || mem.derrick_jobs.contains_key(&o.id));
+        if !big_scrap_near && mem.pending_build.is_none() && !needed_for_factory {
+            if let Some(d) = pick_derrick(obs, mem, eng) {
+                mem.derrick_jobs.insert(eng.id, d);
+                mem.issue(obs, out, assist(obs, eng.id, d));
+                continue;
+            }
+        }
+
+        let piles = obs
+            .visible_scrap
+            .iter()
+            .filter(|s| !claimed_scrap.contains(&s.id))
+            .filter(|s| d2(eng, s) <= SCRAP_SEARCH_R * SCRAP_SEARCH_R && scrap_is_safe(obs, mem, s));
+        if let Some(scrap) = best(piles, |s| d2(eng, s) / (s.credit_value.max(20) as f32)) {
+            claimed_scrap.insert(scrap.id);
+            if (!eng.is_busy && since >= 35) || since >= 65 {
+                let order = PlayerCommand::CollectScrap {
+                    player_id: obs.player_id,
+                    engineer_ids: vec![eng.id],
+                    scrap_id: scrap.id,
+                    x: scrap.x,
+                    z: scrap.z,
+                    radius: 44.0,
+                    shift_queue: false,
+                };
+                mem.issue(obs, out, order);
+            }
+            continue;
+        }
+
+        // Nothing to do: automatic repair and salvage near our own base, and wait at home.
+        if !eng.auto_mode_enabled {
+            let center = (
+                home.0 * 0.80 + (obs.map_width as f32 * 0.5) * 0.20,
+                home.1 * 0.80 + (obs.map_height as f32 * 0.5) * 0.20,
+            );
+            let (reclaim_center_x, reclaim_center_z) = clamp_map(obs, center, 8.0);
+            let order = PlayerCommand::EngineerAutoMode {
+                player_id: obs.player_id,
+                engineer_ids: vec![eng.id],
+                auto_repair: true,
+                auto_reclaim: true,
+                reclaim_center_x,
+                reclaim_center_z,
+                reclaim_radius: 42.0,
+            };
+            mem.issue(obs, out, order);
+        } else if !eng.is_busy && since >= 90 && d2(eng, home) > 24.0 * 24.0 {
+            mem.issue(obs, out, move_to(obs, vec![eng.id], home_spot()));
+        }
+    }
+}
+
+/// Sends an Engineer to build the next production building, timed to arrive with the money.
+fn construct(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    credits: f32,
+    full_tech: bool,
+    engineers: &[ObservedUnit],
+    assigned: &mut BTreeSet<u32>,
+    out: &mut Vec<PlayerCommand>,
+) {
+    // The sim silently drops a BuildOrder whose Engineer arrives before we can afford it (or on a
+    // blocked site). An idle builder means the order is gone.
+    if let Some(pb) = mem.pending_build {
+        let idle = engineers.iter().any(|e| e.id == pb.engineer_id && !e.is_busy && !e.is_moving());
+        if idle && obs.tick.saturating_sub(pb.issued_tick) > 24 {
+            mem.pending_build = None;
+            if credits >= pb.kind.credit_cost() as f32 {
+                mem.build_retry_count = mem.build_retry_count.wrapping_add(1);
+            }
+        }
+    }
+    if mem.pending_build.is_some() {
+        return;
+    }
+    let enemy_helis = mem.enemy_count_est(obs.tick, UnitKind::Helicopter);
+    let Some(kind) = desired_next_building(obs, credits, full_tech, enemy_helis) else { return };
+    let cost = kind.credit_cost() as f32;
+    if credits < cost - 320.0 {
+        return;
+    }
+    let home = mem.home(obs);
+    let free = engineers.iter().filter(|e| !assigned.contains(&e.id));
+    let Some(builder) = free.min_by(|a, b| {
+        a.is_working().cmp(&b.is_working()).then_with(|| d2(a, home).total_cmp(&d2(b, home)))
+    }) else {
+        return;
+    };
+    let Some((x, z)) = find_build_site(obs, kind, home, mem.build_retry_count) else { return };
+    let travel_s = dist(builder, (x, z)) / 3.6;
+    let travel_credits = (travel_s - 1.5).max(0.0) * 10.0 * 0.85;
+    if credits + travel_credits < cost {
+        return;
+    }
+    let engineer_id = builder.id;
+    mem.pending_build = Some(PendingBuild { engineer_id, kind, x, z, issued_tick: obs.tick });
+    assigned.insert(engineer_id);
+    let player_id = obs.player_id;
+    let order = PlayerCommand::BuildOrder { player_id, engineer_id, kind, x, z, shift_queue: false };
+    mem.issue(obs, out, order);
+}
+
+/// Runs from hostile units bearing down, unless our local force clearly dominates. Returns whether
+/// the Engineer is in danger.
+fn flee(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    eng: &ObservedUnit,
+    out: &mut Vec<PlayerCommand>,
+) -> bool {
+    let home = mem.home(obs);
+    let hostile: Vec<&ObservedUnit> = enemy_fighters(obs)
+        .filter(|e| within(e, eng, if e.kind == UnitKind::Tank { 22.0 } else { 15.0 }))
+        .collect();
+    let Some(from) = centroid(hostile.iter().copied()) else { return false };
+    let mine = power_sum(friends(obs).filter(|u| within(u, eng, 16.0)));
+    if mine >= power_sum(hostile.into_iter()) * 2.0 + 1.0 {
+        return false;
+    }
+    if mem.since(obs, eng.id) >= 16 {
+        let ad = dist(eng, from).max(0.5);
+        let (mut dx, mut dz) = ((eng.x - from.0) / ad, (eng.z - from.1) / ad);
+        // Blend "away from the threat" with "toward home" (if the threat is not there).
+        let (hx, hz) = (home.0 - eng.x, home.1 - eng.z);
+        let hd = dist(home, eng);
+        if hd > 12.0 && (hx * dx + hz * dz) / hd > -0.2 {
+            dx = dx * 0.6 + (hx / hd) * 0.4;
+            dz = dz * 0.6 + (hz / hd) * 0.4;
+        }
+        let p = clamp_map(obs, (eng.x + dx * 16.0, eng.z + dz * 16.0), 6.0);
+        let p = passable(obs, UnitKind::Engineer, p, 8);
+        mem.issue(obs, out, move_to(obs, vec![eng.id], p));
+    }
+    true
+}
+
+/// Contested piles are fair game only while our own troops clearly hold the ground there. Tank
+/// shells reach 54 tiles, so a wreck field stays deadly long after the fight.
+fn scrap_is_safe(obs: &BotObservation<'_>, mem: &TacticalMemory, s: &ObservedScrap) -> bool {
+    if production(&obs.enemy_buildings).any(|b| within(b, s, 18.0)) {
+        return false;
+    }
+    let held = power_sum(obs.my_units.iter().filter(|u| within(u, s, 15.0)));
+    let contested = mem.enemy_power_near(obs.tick, s, 40.0);
+    (held >= 4.0 && held > contested * 1.5)
+        || (contested < 4.0 && !enemy_fighters(obs).any(|e| within(e, s, 22.0)))
+}

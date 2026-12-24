@@ -5,39 +5,43 @@
 //! - Strictly FoW-only (`BotObservation` only; NEVER inspect `terrain.building_occ` or `terrain.fow`).
 //! - Hard 80 APM ceiling (`<= 80` commands per 60s rolling window, `<= 6` per 1s burst).
 
+pub mod derricks;
+pub mod engineers;
 pub mod genes;
+pub mod geom;
+pub mod helicopters;
+pub mod infantry;
+pub mod memory;
+pub mod orders;
 pub mod pickets;
 pub mod planner;
-pub mod rush;
+pub mod scout;
 pub mod support;
-pub mod tactics;
-
-use rts_sim::PlayerCommand;
+pub mod tanks;
+pub mod targets;
+pub mod waves;
 
 use std::collections::BTreeSet;
 
 use rts_sim::types::UnitKind;
+use rts_sim::PlayerCommand;
 
 use crate::apm::{ApmLimiter, CommandPriority};
-
-/// Build tag (printed only in `OPUS_DEBUG` traces; also lets self-tests verify the binary).
-pub const OPUS_BUILD_TAG: &str = "opus-med-r11";
 use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
 use crate::gene::Gene;
-use crate::genome::BotGenome;
 use crate::observe::BotObservation;
 use crate::BotDifficulty;
-use planner::{pick_exploration_target, plan_production, TechFocus, ThreatInfo};
-use rush::{micro_rush, scout_home_half};
-use tactics::{ping_wave, micro_engineers, micro_helicopters, micro_infantry, micro_tanks, TacticalMemory};
+use memory::TacticalMemory;
+use orders::{command_priority, command_unit_ids, OrderDedupe};
+
+/// Build tag (printed only in `OPUS_DEBUG` traces).
+pub const OPUS_BUILD_TAG: &str = "opus-med-r11";
 
 #[derive(Debug, Clone)]
 pub struct Competitor {
     pub player_id: u8,
     pub team_id: u8,
     pub difficulty: BotDifficulty,
-    pub focus: TechFocus,
-    pub genome: BotGenome,
     decision_interval_ticks: u32,
     last_decision_tick: u32,
     initialized: bool,
@@ -53,26 +57,15 @@ impl Competitor {
     }
 
     fn with_params(player_id: u8, team_id: u8, difficulty: BotDifficulty, params: genes::Params) -> Self {
-        let mut genome = BotGenome::default();
-        genome.name = "opus_med".to_string();
-        // Leaner tech-save floor: threat-scaled production adds defenders on demand.
-        genome.tech_save_min_inf = 3;
-        genome.inf_fortify_max_ratio = 1.0;
-        // Cannon range is 54, Bazooka range 28.
-        genome.tank_siege_standoff = tactics::TANK_STANDOFF;
-        genome.inf_garrison_range = 18.0;
-        genome.clamp();
         let decision_interval_ticks = match difficulty {
             BotDifficulty::Easy => 30,
             BotDifficulty::Normal => 15,
-            BotDifficulty::Hard | BotDifficulty::Brutal => genome.decision_interval.clamp(4, 16),
+            BotDifficulty::Hard | BotDifficulty::Brutal => 8,
         };
         Self {
             player_id,
             team_id,
             difficulty,
-            focus: TechFocus::for_player(player_id),
-            genome,
             decision_interval_ticks,
             last_decision_tick: 0,
             initialized: false,
@@ -81,6 +74,58 @@ impl Competitor {
             dedupe: OrderDedupe::default(),
             apm: ApmLimiter::default(),
         }
+    }
+}
+
+impl Competitor {
+    /// Restores the bookkeeping of a command the APM cap dropped, except for units in `kept`.
+    fn roll_back(&mut self, c: &PlayerCommand, kept: &BTreeSet<u32>, snap: &TacticalMemory) {
+        let mem = &mut self.memory;
+        for id in command_unit_ids(c).into_iter().filter(|id| !kept.contains(id)) {
+            match snap.last_order_tick.get(&id) {
+                Some(&t) => mem.last_order_tick.insert(id, t),
+                None => mem.last_order_tick.remove(&id),
+            };
+        }
+        match c {
+            PlayerCommand::BuildOrder { .. } => mem.pending_build = snap.pending_build,
+            PlayerCommand::HelipadReload { heli_ids, .. } => {
+                mem.reloading_helis.retain(|h| !heli_ids.contains(h) || snap.reloading_helis.contains(h));
+            }
+            PlayerCommand::SetRally { building_id, .. } => {
+                if !snap.rallied_buildings.contains(building_id) {
+                    mem.rallied_buildings.retain(|b| b != building_id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn debug_state(&mut self, obs: &BotObservation<'_>, cmds: usize) {
+        let budget = self.apm.available_budget(obs.tick);
+        let mem = &self.memory;
+        let count = |k| geom::of_kind(&obs.my_units, k).count();
+        eprintln!(
+            "[{} p{} t={}] cr={:.0} E/I/T/H={}/{}/{}/{} bld={:?} enemy={:.1} pend={:?} wave={} retreat_until={} cmds={} budget={} prior={:.1} lost={:.0} killed={:.0}",
+            OPUS_BUILD_TAG,
+            obs.player_id,
+            obs.tick,
+            obs.economy.credits,
+            count(UnitKind::Engineer),
+            count(UnitKind::Infantry),
+            count(UnitKind::Tank),
+            count(UnitKind::Helicopter),
+            obs.my_buildings.iter().map(|b| (b.kind, b.is_complete(), b.queue_len)).collect::<Vec<_>>(),
+            mem.enemy_power_est(obs.tick),
+            mem.pending_build.map(|p| (p.kind, p.x as i32, p.z as i32, p.issued_tick)),
+            mem.committed_attackers.len(),
+            mem.retreat_until,
+            cmds,
+            budget,
+            mem.enemy_army_prior(obs),
+            mem.my_lost_value,
+            mem.enemy_killed_value,
+        );
     }
 }
 
@@ -125,159 +170,49 @@ impl CompetitorBot for Competitor {
         if !self.initialized && tick < (self.player_id as u32 % 5) {
             return Vec::new();
         }
-        self.initialized = true;
-        self.last_decision_tick = tick;
-
-        // Two-team games open on armor for both teammates.
-        if obs.team_count == 2 {
-            self.focus = TechFocus::ArmorFirst;
+        if !self.initialized {
+            self.initialized = true;
+            self.memory.wave_state_tick = tick;
         }
-        self.memory.refresh(obs, &self.genome);
+        self.last_decision_tick = tick;
+        let mem = &mut self.memory;
+        mem.refresh(obs);
 
-        // Snapshot mutable order bookkeeping so APM-dropped commands can be rolled back
-        // (a dropped order must not make a unit "wait out" a cooldown it never received!).
-        let snap_orders = self.memory.last_order_tick.clone();
-        let snap_pending = self.memory.pending_build;
-        let snap_reloading = self.memory.reloading_helis.clone();
-        let snap_rallied = self.memory.rallied_buildings.clone();
+        // Orders dropped by the APM cap are rolled back to this state below: a unit must not wait
+        // out a cooldown for an order it never received.
+        let snap = mem.clone();
 
         let mut cmds = Vec::new();
-        let (home_x, home_z) = self.memory.home(obs);
-        let rally_target = pick_exploration_target(
-            obs,
-            home_x,
-            home_z,
-            &self.memory.remembered_enemy_buildings,
-            self.memory.scout_phase,
-            false,
-        );
-
-        let threat = ThreatInfo {
-            enemy_inf: self.memory.enemy_count_est(tick, UnitKind::Infantry),
-            enemy_tanks: self.memory.enemy_count_est(tick, UnitKind::Tank),
-            enemy_helis: self.memory.enemy_count_est(tick, UnitKind::Helicopter),
-            enemy_power: self.memory.enemy_power_est(tick),
-        };
-
-        let open_derricks = tactics::open_derricks(obs, &self.memory);
-        let reserve = self.support.plan(obs);
-        let banked;
-        let prod_obs = if reserve > 0.0 {
-            banked = support::with_reserve(obs, reserve);
-            &banked
-        } else {
-            obs
-        };
-        plan_production(
-            prod_obs,
-            self.focus,
-            self.difficulty != BotDifficulty::Easy,
-            &self.genome,
-            rally_target,
-            &mut self.memory.rallied_buildings,
-            threat,
-            self.memory.rush,
-            open_derricks,
-            &self.memory.params,
-            &mut self.memory.last_eng_queue_tick,
-            &mut cmds,
-        );
-
-        micro_engineers(
-            prod_obs,
-            &mut self.memory,
-            self.focus,
-            self.difficulty != BotDifficulty::Easy,
-            &self.genome,
-            &mut cmds,
-        );
-
-        scout_home_half(obs, &mut self.memory, &mut cmds);
-        pickets::micro_pickets(obs, &mut self.memory, &mut cmds);
-        micro_rush(obs, &mut self.memory, &mut cmds);
-        micro_infantry(obs, &mut self.memory, &self.genome, &mut cmds);
-        micro_tanks(obs, &mut self.memory, &self.genome, &mut cmds);
-        micro_helicopters(obs, &mut self.memory, &self.genome, &mut cmds);
-        ping_wave(obs, &self.memory, &self.genome, &mut cmds);
+        let full_tech = self.difficulty != BotDifficulty::Easy;
+        let credits = (obs.economy.credits - self.support.plan(obs)).max(0.0);
+        planner::plan_production(obs, mem, credits, full_tech, &mut cmds);
+        engineers::micro_engineers(obs, mem, credits, full_tech, &mut cmds);
+        scout::scout_home_half(obs, mem, &mut cmds);
+        pickets::micro_pickets(obs, mem, &mut cmds);
+        infantry::micro_infantry(obs, mem, &mut cmds);
+        tanks::micro_tanks(obs, mem, &mut cmds);
+        helicopters::micro_helicopters(obs, mem, &mut cmds);
+        waves::ping_wave(obs, mem, &mut cmds);
         self.support.shield_docking(&mut cmds);
         self.support.act(obs, &mut cmds);
 
         if std::env::var("OPUS_DEBUG").is_ok() && tick % 200 < self.decision_interval_ticks {
-            let cnt = |k: UnitKind| obs.my_units.iter().filter(|u| u.kind == k).count();
-            eprintln!(
-                "[{} p{} t={}] cr={:.0} E/I/T/H={}/{}/{}/{} bld={:?} threat={:?} pend={:?} retry={} commit={} retreat_until={} cmds={} budget={} rush={:?} derr={} prior={:.1} lost={:.0} killed={:.0}",
-                OPUS_BUILD_TAG,
-                obs.player_id,
-                tick,
-                obs.economy.credits,
-                cnt(UnitKind::Engineer),
-                cnt(UnitKind::Infantry),
-                cnt(UnitKind::Tank),
-                cnt(UnitKind::Helicopter),
-                obs.my_buildings.iter().map(|b| (b.kind, b.is_complete(), b.queue_len)).collect::<Vec<_>>(),
-                threat,
-                self.memory.pending_build.map(|p| (p.kind, p.x as i32, p.z as i32, p.issued_tick)),
-                self.memory.build_retry_count,
-                self.memory.committed_attackers.len(),
-                self.memory.retreat_until,
-                cmds.len(),
-                self.apm.available_budget(tick),
-                self.memory.rush,
-                obs.oil_derricks.iter().filter(|d| d.team == obs.team_id).count(),
-                self.memory.enemy_army_prior(obs),
-                self.memory.my_lost_value,
-                self.memory.enemy_killed_value,
-            );
+            self.debug_state(obs, cmds.len());
         }
 
         // 80 APM: drop orders that merely repeat one still in effect for every unit addressed.
         let cmds = self.dedupe.filter(obs, cmds);
 
-        // Priority-aware APM budgeting with rollback of dropped orders.
         let mut prioritized: Vec<(CommandPriority, PlayerCommand)> =
             cmds.into_iter().map(|c| (command_priority(obs, &c), c)).collect();
         prioritized.sort_by_key(|(p, _)| *p);
-        let budget = self.apm.available_budget(tick);
-        let dropped: Vec<PlayerCommand> = if prioritized.len() > budget {
-            prioritized.split_off(budget).into_iter().map(|(_, c)| c).collect()
-        } else {
-            Vec::new()
-        };
+        let budget = self.apm.available_budget(tick).min(prioritized.len());
+        let dropped = prioritized.split_off(budget);
         if !dropped.is_empty() {
-            let mut kept_units: BTreeSet<u32> = BTreeSet::new();
-            for (_, c) in &prioritized {
-                kept_units.extend(command_unit_ids(c));
-            }
-            for c in &dropped {
-                for id in command_unit_ids(c) {
-                    if kept_units.contains(&id) {
-                        continue;
-                    }
-                    match snap_orders.get(&id) {
-                        Some(&t) => {
-                            self.memory.last_order_tick.insert(id, t);
-                        }
-                        None => {
-                            self.memory.last_order_tick.remove(&id);
-                        }
-                    }
-                }
-                match c {
-                    PlayerCommand::BuildOrder { .. } => self.memory.pending_build = snap_pending,
-                    PlayerCommand::HelipadReload { heli_ids, .. } => {
-                        for h in heli_ids {
-                            if !snap_reloading.contains(h) {
-                                self.memory.reloading_helis.remove(h);
-                            }
-                        }
-                    }
-                    PlayerCommand::SetRally { building_id, .. } => {
-                        if !snap_rallied.contains(building_id) {
-                            self.memory.rallied_buildings.retain(|b| b != building_id);
-                        }
-                    }
-                    _ => {}
-                }
+            let kept: BTreeSet<u32> =
+                prioritized.iter().flat_map(|(_, c)| command_unit_ids(c)).collect();
+            for (_, c) in &dropped {
+                self.roll_back(c, &kept, &snap);
             }
         }
         let admitted = self.apm.admit_prioritized(tick, prioritized);
@@ -288,159 +223,5 @@ impl CompetitorBot for Competitor {
             }
         }
         admitted
-    }
-}
-
-/// Last admitted unit order: (kind tag, target x/z or entity id, tick).
-#[derive(Debug, Clone, Copy)]
-struct LastOrder {
-    tag: u8,
-    x: f32,
-    z: f32,
-    tick: u32,
-}
-
-/// Command-churn filter: re-issuing an identical move/attack/fortify to units that are already
-/// executing it costs APM and does nothing.
-#[derive(Debug, Clone, Default)]
-pub struct OrderDedupe {
-    last: std::collections::BTreeMap<u32, LastOrder>,
-}
-
-fn order_key(c: &PlayerCommand) -> Option<(u8, f32, f32, &[u32])> {
-    match c {
-        PlayerCommand::Move { unit_ids, x, z, shift_queue: false, .. } => Some((1, *x, *z, unit_ids)),
-        PlayerCommand::AttackMove { unit_ids, x, z, shift_queue: false, .. } => {
-            Some((2, *x, *z, unit_ids))
-        }
-        PlayerCommand::FormationMove { unit_ids, center_x, center_z, shift_queue: false, .. } => {
-            Some((3, *center_x, *center_z, unit_ids))
-        }
-        PlayerCommand::AttackEntity { unit_ids, target_id, shift_queue: false, .. } => {
-            Some((4, *target_id as f32, 0.0, unit_ids))
-        }
-        PlayerCommand::Fortify { unit_ids, enable: Some(true), .. } => Some((5, 0.0, 0.0, unit_ids)),
-        _ => None,
-    }
-}
-
-impl OrderDedupe {
-    fn filter(&mut self, obs: &BotObservation<'_>, cmds: Vec<PlayerCommand>) -> Vec<PlayerCommand> {
-        if obs.tick % 600 == 0 {
-            let alive: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
-            self.last.retain(|id, _| alive.contains(id));
-        }
-        cmds.into_iter()
-            .filter(|c| {
-                let Some((tag, x, z, ids)) = order_key(c) else { return true };
-                if ids.is_empty() {
-                    return true;
-                }
-                !ids.iter().all(|id| {
-                    let Some(u) = obs.my_units.iter().find(|u| u.id == *id) else { return true };
-                    let Some(lo) = self.last.get(id) else { return false };
-                    if lo.tag != tag || obs.tick.saturating_sub(lo.tick) > 240 {
-                        return false;
-                    }
-                    match tag {
-                        4 => lo.x == x,
-                        5 => u.is_fortified() || u.is_fortifying(),
-                        _ => {
-                            // Same destination (within 3t) and the unit is still on its way.
-                            let same = (lo.x - x).powi(2) + (lo.z - z).powi(2) < 9.0;
-                            same && u.is_moving()
-                        }
-                    }
-                })
-            })
-            .collect()
-    }
-
-    fn record(&mut self, tick: u32, admitted: &[PlayerCommand]) {
-        for c in admitted {
-            match order_key(c) {
-                Some((tag, x, z, ids)) => {
-                    for id in ids {
-                        self.last.insert(*id, LastOrder { tag, x, z, tick });
-                    }
-                }
-                None => {
-                    // Any other unit order supersedes the remembered one.
-                    for id in command_unit_ids(c) {
-                        self.last.remove(&id);
-                    }
-                }
-            }
-        }
-    }
-}
-
-
-/// Unit IDs directly addressed by a command (for APM-drop rollback bookkeeping).
-fn command_unit_ids(c: &PlayerCommand) -> Vec<u32> {
-    match c {
-        PlayerCommand::Move { unit_ids, .. }
-        | PlayerCommand::FormationMove { unit_ids, .. }
-        | PlayerCommand::AttackMove { unit_ids, .. }
-        | PlayerCommand::AttackEntity { unit_ids, .. }
-        | PlayerCommand::Stop { unit_ids, .. }
-        | PlayerCommand::Fortify { unit_ids, .. }
-        | PlayerCommand::Garrison { unit_ids, .. } => unit_ids.clone(),
-        PlayerCommand::RepairOrAssist { engineer_ids, .. }
-        | PlayerCommand::CollectScrap { engineer_ids, .. }
-        | PlayerCommand::EngineerAutoMode { engineer_ids, .. } => engineer_ids.clone(),
-        PlayerCommand::HelipadReload { heli_ids, .. } => heli_ids.clone(),
-        PlayerCommand::RepairAtBuilding { unit_ids, .. } => unit_ids.clone(),
-        PlayerCommand::BuildOrder { engineer_id, .. } => vec![*engineer_id],
-        _ => Vec::new(),
-    }
-}
-
-/// Situational command priority: survival micro (reloads, anti-crush fortify, Engineer escapes,
-/// single-unit Tank/Heli kiting) beats macro, which beats group movement and housekeeping.
-fn command_priority(obs: &BotObservation<'_>, c: &PlayerCommand) -> CommandPriority {
-    let kind_of = |id: u32| obs.my_units.iter().find(|u| u.id == id).map(|u| u.kind);
-    match c {
-        PlayerCommand::HelipadReload { .. }
-        | PlayerCommand::ArtilleryCall { .. }
-        | PlayerCommand::SmokeCall { .. }
-        | PlayerCommand::RepairAtBuilding { .. } => CommandPriority::CriticalSurvival,
-        PlayerCommand::Fortify { enable, .. } => {
-            if *enable == Some(false) {
-                CommandPriority::ArmyMovement
-            } else {
-                CommandPriority::CriticalSurvival
-            }
-        }
-        PlayerCommand::BuildOrder { .. } | PlayerCommand::QueueUnit { .. } => {
-            CommandPriority::MacroProduction
-        }
-        PlayerCommand::Move { unit_ids, .. } => {
-            if unit_ids.len() == 1 {
-                match kind_of(unit_ids[0]) {
-                    Some(UnitKind::Engineer) => CommandPriority::CriticalSurvival,
-                    Some(UnitKind::Tank) | Some(UnitKind::Helicopter) => {
-                        CommandPriority::TacticalMicro
-                    }
-                    _ => CommandPriority::ArmyMovement,
-                }
-            } else {
-                CommandPriority::ArmyMovement
-            }
-        }
-        PlayerCommand::AttackEntity { .. }
-        | PlayerCommand::Stop { .. }
-        | PlayerCommand::RepairOrAssist { .. }
-        | PlayerCommand::CollectScrap { .. }
-        | PlayerCommand::Garrison { .. }
-        | PlayerCommand::Ungarrison { .. }
-        | PlayerCommand::CancelQueue { .. } => CommandPriority::TacticalMicro,
-        PlayerCommand::FormationMove { .. }
-        | PlayerCommand::AttackMove { .. }
-        => CommandPriority::ArmyMovement,
-        PlayerCommand::SetRally { .. }
-        | PlayerCommand::EngineerAutoMode { .. }
-        | PlayerCommand::MapPing { .. } => CommandPriority::Housekeeping,
-        _ => CommandPriority::TacticalMicro,
     }
 }
