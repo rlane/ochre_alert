@@ -101,7 +101,13 @@ rm -f /tmp/rts_arena_budget_r<N>_*.count
 
 Always launch **fresh sessions** each round (relying on `<bot>/NOTES.md` for continuity) to prevent multi-round context/cache cost bloat.
 
-1. **Gemini competitors via `swarm`:**
+1. **Gemini competitors via headless `agy -p` (preferred, no swarm needed; verified working incl. `resume`, JSON `usage` tokens, `conversation_id`):**
+   ```bash
+   setsid nohup scripts/run-gemini-worker.sh fresh carbon_med "$SCRATCH/r<N>_gemini_carbon_prompt.md" > /tmp/r<N>_carbon.log 2>&1 < /dev/null &
+   setsid nohup scripts/run-gemini-worker.sh fresh neon_high  "$SCRATCH/r<N>_gemini_neon_prompt.md"  > /tmp/r<N>_neon.log  2>&1 < /dev/null &
+   ```
+   It creates `<repo>-wt-carbon-med` / `<repo>-wt-neon-high` worktrees (override `CARBON_WORKTREE`/`NEON_WORKTREE`; `GEMINI_MODEL`/`GEMINI_EFFORT`/`GEMINI_TIMEOUT=45m`), logs JSON to `ai_arena/gemini_sessions/`, and prints the final message + worktree HEAD. Always detach with `setsid nohup` or the worker dies with your shell. Reset worktrees to the prep commit first (`git -C <wt> reset --hard <HEAD>`). Use `resume` to nudge. Treat the worktree HEAD as the submission commit.
+   *Fallback — Gemini competitors via `swarm`:*
    - Check `swarm status`; kill any stale previous-round Gemini workers (`carbon-med-r<N-1>`, `neon-high-r<N-1>`). Never kill parked worktrees still referenced by `run-claude-worker.sh`.
    - Set swarm title: `swarm title "Ochre Alert RTS AI — 4-Model League (Round <N>)"`.
    - Spawn fresh shared-workspace workers using the short brief template in [references/brief-and-prompts.md](./references/brief-and-prompts.md#2-gemini-swarm-worker-brief):
