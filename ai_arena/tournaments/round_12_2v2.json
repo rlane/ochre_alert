@@ -1,0 +1,253 @@
+{
+  "mode": "2v2",
+  "suite": "round:13",
+  "ratings": {
+    "carbon_med": 1974.5602,
+    "hof_r10_sonnet": 1738.4182,
+    "hof_r11_opus": 1900.0,
+    "neon_high": 1668.8386,
+    "opus_med": 1997.584,
+    "sonnet_high": 1845.7817
+  },
+  "standings": [
+    {
+      "name": "opus_med",
+      "elo": 1997.584,
+      "games": 40,
+      "wins": 17,
+      "losses": 2,
+      "timeouts": 21,
+      "avg_score": 0.71344364,
+      "mean_apm": 41.019836,
+      "peak_apm": 80.0,
+      "arena_drops": 0,
+      "avg_factory_sec": 206.75,
+      "avg_scrap_collected": 3535.625,
+      "avg_derricks_captured": 3.525,
+      "avg_derrick_bonus_cr": 11660.45,
+      "avg_units_lost": 93.8
+    },
+    {
+      "name": "carbon_med",
+      "elo": 1974.5602,
+      "games": 40,
+      "wins": 23,
+      "losses": 8,
+      "timeouts": 9,
+      "avg_score": 0.6806137,
+      "mean_apm": 54.598896,
+      "peak_apm": 80.0,
+      "arena_drops": 0,
+      "avg_factory_sec": 211.85,
+      "avg_scrap_collected": 2505.0,
+      "avg_derricks_captured": 3.7,
+      "avg_derrick_bonus_cr": 11141.6,
+      "avg_units_lost": 87.575
+    },
+    {
+      "name": "hof_r11_opus",
+      "elo": 1900.0,
+      "games": 40,
+      "wins": 12,
+      "losses": 7,
+      "timeouts": 21,
+      "avg_score": 0.56846535,
+      "mean_apm": 41.290184,
+      "peak_apm": 80.0,
+      "arena_drops": 0,
+      "avg_factory_sec": 206.75,
+      "avg_scrap_collected": 3050.0,
+      "avg_derricks_captured": 3.6,
+      "avg_derrick_bonus_cr": 12517.2,
+      "avg_units_lost": 109.6
+    },
+    {
+      "name": "sonnet_high",
+      "elo": 1845.7817,
+      "games": 40,
+      "wins": 15,
+      "losses": 15,
+      "timeouts": 10,
+      "avg_score": 0.48392576,
+      "mean_apm": 55.485188,
+      "peak_apm": 80.0,
+      "arena_drops": 0,
+      "avg_factory_sec": 222.875,
+      "avg_scrap_collected": 2935.0,
+      "avg_derricks_captured": 3.2,
+      "avg_derrick_bonus_cr": 9844.3,
+      "avg_units_lost": 117.175
+    },
+    {
+      "name": "hof_r10_sonnet",
+      "elo": 1738.4182,
+      "games": 40,
+      "wins": 6,
+      "losses": 19,
+      "timeouts": 15,
+      "avg_score": 0.32395074,
+      "mean_apm": 50.254402,
+      "peak_apm": 80.0,
+      "arena_drops": 0,
+      "avg_factory_sec": 213.2,
+      "avg_scrap_collected": 2370.0,
+      "avg_derricks_captured": 3.325,
+      "avg_derrick_bonus_cr": 10186.85,
+      "avg_units_lost": 119.225
+    },
+    {
+      "name": "neon_high",
+      "elo": 1668.8386,
+      "games": 40,
+      "wins": 4,
+      "losses": 26,
+      "timeouts": 10,
+      "avg_score": 0.22960083,
+      "mean_apm": 53.251198,
+      "peak_apm": 80.0,
+      "arena_drops": 0,
+      "avg_factory_sec": 195.9,
+      "avg_scrap_collected": 1945.0,
+      "avg_derricks_captured": 3.475,
+      "avg_derrick_bonus_cr": 10007.05,
+      "avg_units_lost": 126.0
+    }
+  ],
+  "pairwise": [
+    {
+      "a": "neon_high",
+      "b": "carbon_med",
+      "games": 8,
+      "wins_a": 0,
+      "wins_b": 7,
+      "timeouts": 1,
+      "mean_score_a": 0.066483684
+    },
+    {
+      "a": "neon_high",
+      "b": "opus_med",
+      "games": 8,
+      "wins_a": 0,
+      "wins_b": 7,
+      "timeouts": 1,
+      "mean_score_a": 0.04545132
+    },
+    {
+      "a": "neon_high",
+      "b": "sonnet_high",
+      "games": 8,
+      "wins_a": 2,
+      "wins_b": 5,
+      "timeouts": 1,
+      "mean_score_a": 0.31054068
+    },
+    {
+      "a": "neon_high",
+      "b": "hof_r11_opus",
+      "games": 8,
+      "wins_a": 0,
+      "wins_b": 4,
+      "timeouts": 4,
+      "mean_score_a": 0.25790346
+    },
+    {
+      "a": "neon_high",
+      "b": "hof_r10_sonnet",
+      "games": 8,
+      "wins_a": 2,
+      "wins_b": 3,
+      "timeouts": 3,
+      "mean_score_a": 0.46762484
+    },
+    {
+      "a": "carbon_med",
+      "b": "opus_med",
+      "games": 8,
+      "wins_a": 1,
+      "wins_b": 1,
+      "timeouts": 6,
+      "mean_score_a": 0.46534353
+    },
+    {
+      "a": "carbon_med",
+      "b": "sonnet_high",
+      "games": 8,
+      "wins_a": 5,
+      "wins_b": 3,
+      "timeouts": 0,
+      "mean_score_a": 0.625
+    },
+    {
+      "a": "carbon_med",
+      "b": "hof_r11_opus",
+      "games": 8,
+      "wins_a": 4,
+      "wins_b": 2,
+      "timeouts": 2,
+      "mean_score_a": 0.6292086
+    },
+    {
+      "a": "carbon_med",
+      "b": "hof_r10_sonnet",
+      "games": 8,
+      "wins_a": 6,
+      "wins_b": 2,
+      "timeouts": 0,
+      "mean_score_a": 0.75
+    },
+    {
+      "a": "opus_med",
+      "b": "sonnet_high",
+      "games": 8,
+      "wins_a": 5,
+      "wins_b": 1,
+      "timeouts": 2,
+      "mean_score_a": 0.76090884
+    },
+    {
+      "a": "opus_med",
+      "b": "hof_r11_opus",
+      "games": 8,
+      "wins_a": 1,
+      "wins_b": 0,
+      "timeouts": 7,
+      "mean_score_a": 0.5850052
+    },
+    {
+      "a": "opus_med",
+      "b": "hof_r10_sonnet",
+      "games": 8,
+      "wins_a": 3,
+      "wins_b": 0,
+      "timeouts": 5,
+      "mean_score_a": 0.73209906
+    },
+    {
+      "a": "sonnet_high",
+      "b": "hof_r11_opus",
+      "games": 8,
+      "wins_a": 1,
+      "wins_b": 3,
+      "timeouts": 4,
+      "mean_score_a": 0.32652557
+    },
+    {
+      "a": "sonnet_high",
+      "b": "hof_r10_sonnet",
+      "games": 8,
+      "wins_a": 5,
+      "wins_b": 0,
+      "timeouts": 3,
+      "mean_score_a": 0.7895528
+    },
+    {
+      "a": "hof_r11_opus",
+      "b": "hof_r10_sonnet",
+      "games": 8,
+      "wins_a": 3,
+      "wins_b": 1,
+      "timeouts": 4,
+      "mean_score_a": 0.6409695
+    }
+  ]
+}
