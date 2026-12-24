@@ -95,3 +95,6 @@ Players choose bots by the descriptions in `BotProfile` (`crates/rts-ai/src/lib.
 5. If a bot joined or left the league, add it to or remove it from `BotProfile`.
 6. Update the table in `DESIGN.md`, section 7.
 7. Run `UPDATE_GOLDEN=1 cargo test -p rts-ai --test client_catalog` and commit `web/src/bridge/generated/aiCatalog.ts`.
+
+## Code Structure Rules
+**Code Structure (mandatory):** keep your folder `< 3,000` lines total and `< 600` lines/file; NO function longer than ~120 lines (split big `micro_*`/`plan_*` functions into named helpers, each with a one-line `///` doc comment); prune dead branches. Start `NOTES.md` with a `## Module Map` in this exact format, one line per file and no line counts (they go stale): `- \`file.rs\` — purpose; key fns`.
