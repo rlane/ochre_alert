@@ -478,7 +478,8 @@ mod tests {
 
     fn standard_layouts() -> impl Iterator<Item = MapLayout> {
         let maps = MapId::ALL;
-        maps.into_iter().flat_map(|map| [2, 3, 4].map(|teams| (map, teams)))
+        maps.into_iter()
+            .flat_map(|map| [2, 3, 4].map(|teams| (map, teams)))
             .flat_map(|(map, teams)| {
                 [192, 256, 320, 384].map(|size| standard_layout(map, teams, size).unwrap())
             })
