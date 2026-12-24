@@ -3,10 +3,10 @@
 //! Layout:
 //! - `orders`  : priority command queue; unit/production state is committed only when APM admits.
 //! - `intel`   : FoW-only memory of enemy units and production sites.
-//! - `economy` : construction, production budget, and Engineer jobs (repair, Derricks, scrap).
+//! - `economy` : building plan and savings; with `siting`, `production` and `engineers`.
 //! - `scout`   : frontier sweep over unexplored map cells.
 //! - `genes`   : tunable constants; `genome.json` holds their evolved values.
-//! - `army`    : gather / strike / retreat controller plus Tank and Infantry micro.
+//! - `army`    : gather / strike / retreat controller; with `micro` and `support`.
 //!
 //! Fair-play rules:
 //! - Only edit files inside `crates/rts-ai/src/competitors/sonnet_high/`.
@@ -15,10 +15,15 @@
 
 mod army;
 mod economy;
+mod engineers;
 mod genes;
 mod intel;
+mod micro;
 mod orders;
+mod production;
 mod scout;
+mod siting;
+mod support;
 
 use rts_sim::PlayerCommand;
 

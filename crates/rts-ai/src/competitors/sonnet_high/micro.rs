@@ -1,0 +1,229 @@
+//! Per-unit Tank and Infantry micro for one group heading to a goal.
+
+use std::collections::BTreeMap;
+
+use rts_sim::types::{TerrainCell, UnitKind};
+
+use crate::apm::CommandPriority;
+use crate::observe::{BotObservation, ObservedUnit};
+
+use super::army::Army;
+use super::intel::Intel;
+use super::orders::{dist, Orders};
+
+pub(super) fn nearest<'a>(
+    obs: &'a BotObservation<'_>,
+    x: f32,
+    z: f32,
+    r: f32,
+    keep: impl Fn(&ObservedUnit) -> bool,
+) -> Option<(&'a ObservedUnit, f32)> {
+    obs.enemy_units
+        .iter()
+        .filter(|e| keep(e))
+        .map(|e| (e, dist(e.x, e.z, x, z)))
+        .filter(|&(_, d)| d <= r)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// Point `d` tiles from `(fx, fz)` in the direction of `(tx, tz)`.
+pub(super) fn step(fx: f32, fz: f32, tx: f32, tz: f32, d: f32) -> (f32, f32) {
+    let len = dist(fx, fz, tx, tz).max(0.1);
+    (fx + (tx - fx) / len * d, fz + (tz - fz) / len * d)
+}
+
+fn forest_near(obs: &BotObservation<'_>, x: f32, z: f32) -> Option<(f32, f32)> {
+    for r in 0..9_i32 {
+        for dz in -r..=r {
+            for dx in -r..=r {
+                let (tx, tz) = (x + dx as f32, z + dz as f32);
+                if (dx.abs() == r || dz.abs() == r)
+                    && tx > 3.0
+                    && tz > 3.0
+                    && obs.terrain.cell_at_world(tx, tz) == TerrainCell::Forest
+                {
+                    return Some((tx, tz));
+                }
+            }
+        }
+    }
+    None
+}
+
+impl Army {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn control(
+        &self,
+        obs: &BotObservation<'_>,
+        intel: &Intel,
+        orders: &mut Orders,
+        group: &[&ObservedUnit],
+        goal: (f32, f32),
+        striking: bool,
+        defending: bool,
+    ) {
+        let mut attacks: BTreeMap<u32, Vec<&ObservedUnit>> = BTreeMap::new();
+        let mut tank_march = Vec::new();
+        let mut inf_march = Vec::new();
+        let mut dig_in = Vec::new();
+        let mut pack_up = Vec::new();
+
+        for &u in group {
+            if u.kind == UnitKind::Tank {
+                self.tank(obs, intel, orders, u, group, &mut attacks, &mut tank_march);
+                continue;
+            }
+            if u.is_garrisoned() {
+                continue;
+            }
+            let foe = nearest(obs, u.x, u.z, 26.0, |e| e.kind != UnitKind::Engineer);
+            let tank_close = nearest(obs, u.x, u.z, 27.0, |e| e.kind == UnitKind::Tank).is_some();
+            let heli_in_range =
+                nearest(obs, u.x, u.z, 27.0, |e| e.kind == UnitKind::Helicopter).is_some();
+            let (hx, hz) = intel.home();
+            let holding = intel.rush && !striking && dist(u.x, u.z, hx, hz) < 24.0;
+            if u.is_fortified() || u.is_fortifying() {
+                if !holding
+                    && !tank_close
+                    && !heli_in_range
+                    && (foe.is_none() || (striking && foe.is_some_and(|f| f.1 > 18.0)))
+                {
+                    pack_up.push(u);
+                }
+                continue;
+            }
+            if tank_close
+                || heli_in_range
+                || (!striking && defending && foe.is_some_and(|f| f.1 < 16.0))
+                || (holding
+                    && (foe.is_some_and(|f| f.1 < 24.0)
+                        || (obs.tick > 2000 && dist(u.x, u.z, goal.0, goal.1) < 9.0)))
+            {
+                dig_in.push(u);
+            } else if let Some((heli, _)) =
+                nearest(obs, u.x, u.z, 26.0, |e| e.kind == UnitKind::Helicopter)
+            {
+                attacks.entry(heli.id).or_default().push(u);
+            } else if let Some((eng, _)) =
+                nearest(obs, u.x, u.z, 19.0, |e| e.kind == UnitKind::Engineer)
+            {
+                attacks.entry(eng.id).or_default().push(u);
+            } else if let Some((f, _)) = foe.filter(|f| f.1 < 21.0) {
+                attacks.entry(f.id).or_default().push(u);
+            } else if let Some(b) = obs
+                .enemy_buildings
+                .iter()
+                .find(|b| b.kind.is_production() && dist(b.x, b.z, u.x, u.z) < 22.0)
+            {
+                attacks.entry(b.id).or_default().push(u);
+            } else {
+                inf_march.push(u);
+            }
+        }
+
+        if !dig_in.is_empty() {
+            orders.fortify(obs, &dig_in, true);
+        }
+        if !pack_up.is_empty() {
+            orders.fortify(obs, &pack_up, false);
+        }
+        for (target, units) in attacks {
+            orders.attack(obs, &units, target);
+        }
+
+        // Screen ahead of the armor; a waiting screen prefers forest cover.
+        let (hx, hz) = intel.home();
+        let (ex, ez) = intel.enemy_anchor(obs);
+        let len = dist(hx, hz, ex, ez).max(1.0);
+        let (dx, dz) = ((ex - hx) / len, (ez - hz) / len);
+        let settle = |orders: &mut Orders, units: Vec<&ObservedUnit>, x: f32, z: f32, gap: f32| {
+            // Idle units already around the goal stay put.
+            let away: Vec<&ObservedUnit> = units
+                .into_iter()
+                .filter(|u| dist(u.x, u.z, x, z) > gap)
+                .collect();
+            if !away.is_empty() {
+                orders.march(obs, &away, x, z);
+            }
+        };
+        let mut screen = (goal.0 + dx * 4.0, goal.1 + dz * 4.0);
+        if !striking && !defending {
+            screen = forest_near(obs, screen.0, screen.1).unwrap_or(screen);
+        }
+        let screen =
+            obs.find_nearest_fair_passable(UnitKind::Infantry, screen.0, screen.1, 8);
+        settle(orders, inf_march, screen.0, screen.1, 7.0);
+        settle(orders, tank_march, goal.0, goal.1, 8.0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tank<'a>(
+        &self,
+        obs: &BotObservation<'_>,
+        intel: &Intel,
+        orders: &mut Orders,
+        u: &'a ObservedUnit,
+        group: &[&ObservedUnit],
+        attacks: &mut BTreeMap<u32, Vec<&'a ObservedUnit>>,
+        march: &mut Vec<&'a ObservedUnit>,
+    ) {
+        let hp = u.hp / u.max_hp.max(1.0);
+        let armor = nearest(obs, u.x, u.z, 27.0, |e| e.kind == UnitKind::Tank);
+
+        // Badly hurt: fall back behind a healthier Tank so it soaks the fire.
+        let covered = group.iter().any(|o| {
+            o.id != u.id
+                && o.kind == UnitKind::Tank
+                && o.hp > o.max_hp * 0.55
+                && dist(o.x, o.z, u.x, u.z) < 16.0
+        });
+        if hp < 0.35 && covered {
+            if let Some((a, _)) = armor {
+                let (x, z) = step(u.x, u.z, a.x, a.z, -9.0);
+                let (x, z) = obs.find_nearest_fair_passable(UnitKind::Tank, x, z, 6);
+                orders.move_to(obs, CommandPriority::CriticalSurvival, &[u], x, z);
+                return;
+            }
+        }
+
+        let siege_in_reach = obs
+            .enemy_buildings
+            .iter()
+            .any(|b| b.kind.is_production() && dist(b.x, b.z, u.x, u.z) < 46.0);
+        // Shared focus: repairing Engineers, then the weakest Tank, then Infantry.
+        let target = obs
+            .enemy_units
+            .iter()
+            .filter(|e| e.kind != UnitKind::Helicopter && dist(e.x, e.z, u.x, u.z) < self.params.engage_range)
+            // Shells barely scratch dug-in Infantry: with a base in reach, shoot that instead.
+            .filter(|e| {
+                !(e.kind == UnitKind::Infantry && e.is_fortified() && siege_in_reach)
+            })
+            .min_by(|a, b| {
+                let rank = |e: &ObservedUnit| match e.kind {
+                    UnitKind::Engineer if e.is_working() => 0.0,
+                    UnitKind::Tank => 100.0 + e.hp,
+                    UnitKind::Engineer => 900.0,
+                    UnitKind::Infantry if e.is_fortified() => 3000.0 + e.hp,
+                    _ => 1000.0 + e.hp,
+                };
+                rank(a).total_cmp(&rank(b))
+            });
+        if let Some(t) = target {
+            attacks.entry(t.id).or_default().push(u);
+            return;
+        }
+        // Siege: production first, from whatever distance the cannon reaches.
+        let building = obs
+            .enemy_buildings
+            .iter()
+            .filter(|b| b.kind.is_production() && dist(b.x, b.z, u.x, u.z) < 46.0)
+            .min_by(|a, b| a.hp.total_cmp(&b.hp));
+        match building {
+            Some(b) if !intel.danger(obs, u.x, u.z, 14.0) => {
+                attacks.entry(b.id).or_default().push(u)
+            }
+            _ => march.push(u),
+        }
+    }
+}
