@@ -1,7 +1,20 @@
 # sonnet_high — Persistent Engineering Notes
 
+## Module Map (file: purpose; key fns; LOC)
+- `mod.rs`: entrypoint and think order; `Competitor`, `from_genome`, `think_observation`; 117
+- `genes.rs`: 12 tunable constants (`genome.json` holds values); `Params`; 34
+- `intel.rs`: FoW memory, rush alarm; `update`, `detect_rush`, `enemy_anchor`, `strength`; 219
+- `orders.rs`: APM-aware command queue and order memory; `stale`, `flush`, `dist`; 337
+- `scout.rs`: frontier sweep and base observers; `run`, `observe`, `pick`; 296
+- `economy.rs`: building plan and savings; `wanted_building`, `reserve`, `base_pressure`; 128
+- `siting.rs`: build placement; `find_site`, `find_any_site`, `site_is_clear`; 96
+- `production.rs`: Factory/Barracks training budget; `production`; 147
+- `engineers.rs`: Engineer jobs in priority order; `engineers`, `derrick_targets`; 208
+- `army.rs`: reserve, strike, retreat; `run`, `decide`, `objective`; 277
+- `micro.rs`: per-unit combat; `control`, `tank`, `nearest`, `step`; 229
+- `support.rs`: Tank dock repair and artillery; `docking`, `artillery`; 115
+
 ## State (End of Round 11 work, 80 APM; 8/8 evals used)
-- Files: `mod.rs`, `genes.rs` (11 genes), `economy.rs`, `army.rs`, `intel.rs`, `scout.rs`, `orders.rs`.
 - Three seeded maps. Farmland is only in `val`/`mini`/`trace`. `eval --suite val` = 24 games in ~2s.
 - A 1v1 mirror vs `hof:prev1` is exactly 50% with identical telemetry: a free-signal baseline.
 

@@ -277,7 +277,7 @@ impl Orders {
             z,
             shift_queue: false,
         };
-        // Work(0) marks "construction requested" for `is_building`.
+        // Work(0) marks "construction requested" for `build_sent_at`.
         self.push_units(
             CommandPriority::MacroProduction,
             cmd,
