@@ -78,7 +78,7 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). Most are defaults of 
 Civilian footprints are those of the plain models. On standard and seeded maps each building has one of 80 models with its own footprint near that size: see [`maps/BUILDING_STUDY.md`](maps/BUILDING_STUDY.md).
 
 - **Placement rules (enforced by the sim):**
-  - Every footprint tile must be **`TerrainCell::Open`** (so no roads or bridges) with `river_sdf >= 0.75`.
+  - Every footprint tile must be **`TerrainCell::Open`** or **`TerrainCell::Crops`** (`cell.is_buildable()`; so no roads or bridges) with `river_sdf >= 0.75`.
   - A `5×5` Factory covers exactly `5×5` tiles only when centered on a half tile (`x.5`); at a whole number it covers `6×6`. The `4×4` Barracks and Helipad are the reverse.
   - **`4`-tile Chebyshev clearance from `TerrainCell::Forest`** around the entire footprint.
   - **`6`-tile edge-to-edge Chebyshev keep-out** between same-team production buildings (`Barracks`, `Factory`, `Helipad`).

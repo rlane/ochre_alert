@@ -48,8 +48,8 @@ shift 2
 
 export PATH="$HOME/.cargo/bin:$PATH"
 NPROC="$(nproc 2>/dev/null || echo 4)"
-SHARED_TARGET="/home/rlane/.gemini/antigravity-cli/worktrees/rts/rts_ai_self_play/target"
-MAIN_REPO="/home/rlane/.gemini/antigravity-cli/worktrees/rts/rts_ai_self_play"
+MAIN_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SHARED_TARGET="${MAIN_REPO}/target"
 export CARGO_TARGET_DIR="$SHARED_TARGET"
 export CARGO_BUILD_JOBS="$NPROC"
 export CARGO_INCREMENTAL=0
@@ -196,7 +196,7 @@ case "$ACTION" in
       flock -x 9
       touch_active_sources
       cargo test -p rts-ai --profile arena --no-default-features --features "$FEATURES_LIST" \
-        all_competitors_obey_strict_fow_and_120_apm
+        competitor
     ) 9>"$COMPUTE_LOCK"
     ;;
   build)

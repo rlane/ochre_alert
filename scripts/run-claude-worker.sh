@@ -35,7 +35,7 @@ if [ ! -x "$CLAUDE_BIN" ]; then
   exit 1
 fi
 
-MAIN_REPO="/home/rlane/.gemini/antigravity-cli/worktrees/rts/rts_ai_self_play"
+MAIN_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SESSION_DIR="${MAIN_REPO}/ai_arena/claude_sessions"
 mkdir -p "$SESSION_DIR"
 SESSION_FILE="${SESSION_DIR}/${BOT_ID}.session_id"
@@ -45,12 +45,12 @@ case "$BOT_ID" in
   opus_med)
     DEFAULT_MODEL="opus"
     DEFAULT_EFFORT="medium"
-    WORKTREE="/home/rlane/.gemini/antigravity-cli/worktrees/e329257e-0757-4d6b-b45d-b78f88ed516c/swarm-opus-med-d558ed87"
+    WORKTREE="/home/rlane/src/ochre-alert-wt-opus-med"
     ;;
   sonnet_high)
     DEFAULT_MODEL="sonnet"
     DEFAULT_EFFORT="high"
-    WORKTREE="/home/rlane/.gemini/antigravity-cli/worktrees/e329257e-0757-4d6b-b45d-b78f88ed516c/swarm-sonnet-high-4e0b2901"
+    WORKTREE="/home/rlane/src/ochre-alert-wt-sonnet-high"
     ;;
   *)
     echo "Error: unsupported Claude competitor '$BOT_ID' (expected opus_med or sonnet_high)" >&2

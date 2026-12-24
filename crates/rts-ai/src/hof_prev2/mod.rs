@@ -1,7 +1,7 @@
-//! Frozen Hall-of-Fame anchor `hof:prev2` (`hof_r8_neon`): Round 8 #1 `neon_high` @ `41823e1`.
+//! Frozen Hall-of-Fame anchor `hof:prev2` (`hof_r9_neon`): Round 9 #1 `neon_high` @ `79f792d`.
 //!
-//! Second Hall-of-Fame opponent; its Elo floats.
-//! Strategy code is an unmodified snapshot written for the 120 APM cap, but it runs under the
+//! Winner before `hof:prev1`: its arena Elo floats.
+//! Strategy code is an unmodified snapshot written for the 100 APM cap, but it runs under the
 //! current `crate::apm::MAX_APM` like every other bot. Do not edit.
 //! Gated behind the `hof_anchors` Cargo feature so routine worker builds stay fast.
 
@@ -57,11 +57,11 @@ impl Competitor {
 
 impl CompetitorBot for Competitor {
     fn id(&self) -> &'static str {
-        "hof_r8_neon"
+        "hof_r9_neon"
     }
 
     fn display_name(&self) -> &'static str {
-        "HoF Prev2 (R8 #1 neon_high)"
+        "HoF Prev2 (R9 #1 neon_high)"
     }
 
     fn player_id(&self) -> u8 {

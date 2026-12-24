@@ -17,10 +17,10 @@ pub enum BotSpec {
         genome: Arc<[f32]>,
         label: String,
     },
-    /// Most recent league winner (Round 9 `neon_high` @ `79f792d`); Elo anchor at `1900.0`.
+    /// Most recent league winner (Round 10 `sonnet_high` @ `b9ed198`); Elo anchor at `1900.0`.
     #[cfg_attr(not(feature = "hof_anchors"), allow(dead_code))]
     HofPrev1,
-    /// Winner of the round before that (Round 8 `neon_high` @ `41823e1`).
+    /// Winner of the round before that (Round 9 `neon_high` @ `79f792d`).
     #[cfg_attr(not(feature = "hof_anchors"), allow(dead_code))]
     HofPrev2,
 }
@@ -28,10 +28,10 @@ pub enum BotSpec {
 impl BotSpec {
     pub fn parse(spec: &str) -> Result<Self, String> {
         match spec {
-            "hof:prev1" | "hof:r9_neon" | "hof_prev1" | "hof_r9_neon" => {
+            "hof:prev1" | "hof:r10_sonnet" | "hof_prev1" | "hof_r10_sonnet" => {
                 Self::require_hof(spec, Self::HofPrev1)
             }
-            "hof:prev2" | "hof:r8_neon" | "hof_prev2" | "hof_r8_neon" => {
+            "hof:prev2" | "hof:r9_neon" | "hof_prev2" | "hof_r9_neon" => {
                 Self::require_hof(spec, Self::HofPrev2)
             }
             s if s.starts_with("bot:") => {
@@ -96,8 +96,8 @@ impl BotSpec {
         match self {
             Self::Competitor(cid) => cid.as_str().to_string(),
             Self::Evolved { label, .. } => label.clone(),
-            Self::HofPrev1 => "hof_r9_neon".to_string(),
-            Self::HofPrev2 => "hof_r8_neon".to_string(),
+            Self::HofPrev1 => "hof_r10_sonnet".to_string(),
+            Self::HofPrev2 => "hof_r9_neon".to_string(),
         }
     }
 
@@ -136,8 +136,14 @@ mod tests {
     #[test]
     fn hof_specs_parse_and_labels_match_bot_ids() {
         for (specs, label) in [
-            (["hof:prev1", "hof:r9_neon"], "hof_r9_neon"),
-            (["hof:prev2", "hof:r8_neon"], "hof_r8_neon"),
+            (
+                ["hof:prev1", "hof:r10_sonnet", "hof_prev1", "hof_r10_sonnet"],
+                "hof_r10_sonnet",
+            ),
+            (
+                ["hof:prev2", "hof:r9_neon", "hof_prev2", "hof_r9_neon"],
+                "hof_r9_neon",
+            ),
         ] {
             for spec in specs {
                 let parsed = BotSpec::parse(spec).unwrap();
@@ -159,7 +165,7 @@ mod tests {
 
     #[test]
     fn retired_specs_are_rejected() {
-        for spec in ["hof:r5_opus", "baseline", "current"] {
+        for spec in ["hof:r5_opus", "hof:r8_neon", "baseline", "current"] {
             assert!(BotSpec::parse(spec).is_err());
         }
     }

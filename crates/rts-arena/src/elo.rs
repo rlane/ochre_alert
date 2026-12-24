@@ -449,7 +449,7 @@ mod tests {
         );
         // Rounds compare as numbers, not as text.
         assert_eq!(
-            anchor(&["hof_r10_carbon", "hof_r9_neon"]),
+            anchor(&["hof_r10_sonnet", "hof_r9_neon"]),
             Some((0, 1900.0))
         );
         assert_eq!(anchor(&["neon_high", "hof_prev1"]), Some((1, 1900.0)));

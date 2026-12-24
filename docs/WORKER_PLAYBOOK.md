@@ -14,7 +14,7 @@ Follow these operational rules to maximize AI strength per wall-minute and per t
 Always run builds, tests, traces, checks, and evals from your worktree root via `scripts/arena-worker.sh`:
 
 ```bash
-WRAPPER="/home/rlane/.gemini/antigravity-cli/worktrees/rts/rts_ai_self_play/scripts/arena-worker.sh"
+WRAPPER="/home/rlane/src/ochre-alert/scripts/arena-worker.sh"
 
 # 1. FREE single-game chronological debugger (does NOT consume eval budget!):
 #    Prints Oil Derrick captures, building completions/deaths, unit bursts & periodic snapshots.
@@ -36,12 +36,13 @@ WRAPPER="/home/rlane/.gemini/antigravity-cli/worktrees/rts/rts_ai_self_play/scri
 # 4. Generalization check on unseen seeds (16 games, ~20-35s, 1 budget unit):
 "$WRAPPER" <bot_id> eval --a bot:<bot_id> --b hof:prev1 --mode 1v1 --suite fast
 
-# 5. Mandatory FoW + 80 APM audit before committing (~4-6s, FREE):
+# 5. Mandatory audit before committing (FREE). Runs the full `competitor` test suite: strict FoW +
+#    80 APM, gene table validation, and FoW + APM again with every gene at 0.0 and at 1.0.
 "$WRAPPER" <bot_id> test
 ```
 
 - **Why use the wrapper?** It auto-enables ONLY the Cargo features needed (`bot_<id>`, referenced opponents, and `hof_anchors` for `check`/`check2v2` or when a `hof:` spec is referenced), serializes builds/evals on a global compute lock so every `rts-arena` run gets all **4 CPU cores**, and writes a private `/tmp/rts-arena-<bot_id>` binary with zero cross-worktree collisions.
-- **Hall of Fame = the previous two winners.** `hof:prev1` is the most recent winner (`hof_r9_neon`, Round 9 #1) and anchors Elo at **`1900.0`**; `hof:prev2` is the winner before it (`hof_r8_neon`, Round 8 #1) and its Elo floats. Both are frozen, enter every official tournament and play under the 80 APM cap. Older benchmarks (`baseline`, `current`, `hof:r5_opus`) are gone, so Elo is not comparable with Round 9 and earlier.
+- **Hall of Fame = the previous two winners.** `hof:prev1` is the most recent winner (`hof_r10_sonnet`, Round 10 #1, with its evolved genome) and anchors Elo at **`1900.0`**; `hof:prev2` is the winner before it (`hof_r9_neon`, Round 9 #1) and its Elo floats. Both are frozen, enter every official tournament and play under the 80 APM cap. Older benchmarks (`baseline`, `current`, `hof:r5_opus`) are gone, and the anchor changes every round, so Elo is not comparable between rounds.
 - **Do NOT** run raw `cargo build` or `rts-arena` outside the wrapper.
 
 ## 2b. Tunable Constants (`genes.rs`)

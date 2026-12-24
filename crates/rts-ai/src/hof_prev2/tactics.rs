@@ -2,7 +2,7 @@
 //! for Gemini Neon High (`neon-high`).
 //!
 //! Strictly FoW-compliant, deterministic (`BTreeMap`/`BTreeSet` only), and priority-tagged for
-//! optimal 120 APM budgeting.
+//! optimal 100 APM budgeting.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -342,8 +342,14 @@ pub fn micro_engineers(
 
     if mem.pending_build.is_none() {
         if let Some((bkind, cost)) = desired_bldg {
+            let is_first_factory = bkind == BuildingKind::Factory
+                && !obs
+                    .my_buildings
+                    .iter()
+                    .any(|b| b.kind == BuildingKind::Factory);
+            let prestage_margin = if is_first_factory { 650.0 } else { 240.0 };
             let need_site = bkind == BuildingKind::Barracks
-                || obs.economy.credits >= (cost - 240.0).max(0.0);
+                || obs.economy.credits >= (cost - prestage_margin).max(0.0);
             if need_site {
                 // Reuse cached prestaged site if still valid for this building kind
                 let site = match mem.prestaged_site {
@@ -353,6 +359,7 @@ pub fn micro_engineers(
                     _ => {
                         let s = find_build_site(
                             obs,
+                            mem,
                             bkind,
                             home_x,
                             home_z,
@@ -476,6 +483,12 @@ pub fn micro_engineers(
         .my_buildings
         .iter()
         .any(|b| b.kind == BuildingKind::Factory && b.is_complete());
+    // Round 9: Pre-recall 1 dedicated builder Engineer home once credits reach $1,550 toward our
+    // first Factory so we NEVER suffer a 30-35s walk-back delay from distant Derricks on 320x320!
+    let early_factory_builder_recall = !has_factory
+        && desired_bldg.is_some_and(|(bk, cost)| {
+            bk == BuildingKind::Factory && obs.economy.credits >= (cost - 650.0).max(0.0)
+        });
     let (opp_x, opp_z) = mem.mirrored_enemy_corner(obs);
 
     // Pre-filter safe unowned Oil Derricks for capture (+1.0 cr/s permanent team income each!)
@@ -532,23 +545,37 @@ pub fn micro_engineers(
         })
         .collect();
     safe_derricks.sort_by(|a, b| {
-        let sa = dist_sq(home_x, home_z, a.x, a.z).sqrt()
-            - if a.is_capturing() && a.garrison_count == obs.team_id {
-                35.0
+        let ally_eng_on = |d: &ObservedBuilding| -> bool {
+            mem.is_2v2()
+                && !mem.is_lead_2v2_slot(obs)
+                && obs.ally_units.iter().any(|u| {
+                    u.kind == UnitKind::Engineer && dist_sq(u.x, u.z, d.x, d.z) < 28.0 * 28.0
+                })
+        };
+        let score = |d: &ObservedBuilding| -> f32 {
+            let cap_bonus = if d.is_capturing() && d.garrison_count == obs.team_id {
+                if ally_eng_on(d) { 5.0 } else { -35.0 }
+            } else if ally_eng_on(d) {
+                // Round 9 2v2: If teammate's Engineer is already claiming Derrick #1 and another
+                // safe Derrick is available, wing slot takes Derrick #2 in parallel!
+                42.0
             } else {
                 0.0
             };
-        let sb = dist_sq(home_x, home_z, b.x, b.z).sqrt()
-            - if b.is_capturing() && b.garrison_count == obs.team_id {
-                35.0
-            } else {
-                0.0
-            };
-        sa.total_cmp(&sb)
+            dist_sq(home_x, home_z, d.x, d.z).sqrt() + cap_bonus
+        };
+        score(a).total_cmp(&score(b))
     });
     for d in &safe_derricks {
-        // Up to 2 Engineers cooperatively capture a Derrick in 30s (60s / n)!
-        derrick_slots.insert(d.id, 2);
+        // Up to 2 Engineers cooperatively capture a Derrick in 20s (40s / n), EXCEPT cap at 1
+        // once we are past $1,250 toward our first Factory so Engineer #1 stays near home to drop
+        // Factory at the EXACT tick credits hit $2,200!
+        let max_engs_for_derrick = if !has_factory && obs.economy.credits >= 1250.0 && engineers.len() <= 2 {
+            1
+        } else {
+            2
+        };
+        derrick_slots.insert(d.id, max_engs_for_derrick);
     }
 
     for (eng_idx, eng) in engineers.iter().enumerate() {
@@ -570,6 +597,30 @@ pub fn micro_engineers(
                 }
                 assigned.insert(eng.id);
                 continue;
+            }
+        }
+
+        // Round 9: Recall Engineer #0 home to `prestage_pos` early (`>= $1,550`) for our first
+        // Factory while Engineer #1 finishes any distant Derrick solo -> eliminates 35s 320x320 delay!
+        if early_factory_builder_recall && eng_idx == 0 {
+            if let Some((px, pz)) = prestage_pos {
+                let near_almost_done_close_derrick = obs.oil_derricks.iter().any(|d| {
+                    d.team != obs.team_id
+                        && d.is_capturing()
+                        && d.garrison_count == obs.team_id
+                        && d.build_progress >= 0.72
+                        && dist_sq(home_x, home_z, d.x, d.z) < 55.0 * 55.0
+                        && dist_sq(eng.x, eng.z, d.x, d.z) < 8.5 * 8.5
+                });
+                if !near_almost_done_close_derrick && dist_sq(eng.x, eng.z, px, pz) > 6.5 * 6.5 {
+                    if !eng.is_busy
+                        || (eng_since >= 30 && !mem.moved_near_recently(eng.id, px, pz, 5.5))
+                    {
+                        prestage_move_ids.push(eng.id);
+                    }
+                    assigned.insert(eng.id);
+                    continue;
+                }
             }
         }
 
@@ -608,7 +659,7 @@ pub fn micro_engineers(
             let max_r = if b.owner == obs.player_id { 76.0 } else { 54.0 };
             dist_sq(eng.x, eng.z, b.x, b.z) <= max_r * max_r
         }) {
-            if (!eng.is_busy && eng_since >= 22) || eng_since >= 60 {
+            if (!eng.is_busy && eng_since >= 22) || eng_since >= 140 {
                 let prio = if target.owner == obs.player_id {
                     CommandPriority::MacroProduction
                 } else {
@@ -738,7 +789,7 @@ pub fn micro_engineers(
                 if let Some(rem) = derrick_slots.get_mut(&derrick.id) {
                     *rem = rem.saturating_sub(1);
                 }
-                if (!eng.is_busy && eng_since >= 24) || eng_since >= 85 {
+                if (!eng.is_busy && eng_since >= 24) || eng_since >= 165 {
                     repair_batches
                         .entry(derrick.id)
                         .or_insert_with(|| (CommandPriority::TacticalMicro, Vec::new()))
@@ -763,9 +814,9 @@ pub fn micro_engineers(
         let allow_field_tank_repair = !approaching_t2 && (engineers.len() >= 2 || has_factory);
         if allow_field_tank_repair {
             let max_rep_r = if eng_idx + 1 == engineers.len() && engineers.len() >= 3 {
-                34.0
+                46.0
             } else {
-                20.0
+                24.0
             };
             let best_wounded_tank = obs
                 .my_units
@@ -774,7 +825,7 @@ pub fn micro_engineers(
                 .filter(|t| {
                     t.kind == UnitKind::Tank
                         && !t.is_docked()
-                        && t.hp < t.max_hp * 0.48
+                        && t.hp < t.max_hp * 0.49
                         && !mem.docking_units.contains(&t.id)
                         && dist_sq(eng.x, eng.z, t.x, t.z) <= max_rep_r * max_rep_r
                         && !obs.enemy_units.iter().any(|e| {
@@ -811,16 +862,14 @@ pub fn micro_engineers(
             && engineers.len() >= 3
             && eng_idx + 1 == engineers.len()
         {
-            let mut tx_sum = 0.0_f32;
-            let mut tz_sum = 0.0_f32;
-            let mut tn = 0usize;
-            for u in &obs.my_units {
-                if u.kind == UnitKind::Tank && mem.is_attacker(u.id) {
-                    tx_sum += u.x;
-                    tz_sum += u.z;
-                    tn += 1;
-                }
-            }
+            let attacking_tanks_eng: Vec<ObservedUnit> = obs
+                .my_units
+                .iter()
+                .copied()
+                .filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && mem.is_attacker(u.id))
+                .collect();
+            let tn = attacking_tanks_eng.len();
+            let vanguard = vanguard_tank_centroid(&attacking_tanks_eng, opp_x, opp_z);
             let wounded_staging_tank = obs.my_units.iter().find(|u| {
                 u.kind == UnitKind::Tank
                     && !mem.is_attacker(u.id)
@@ -828,9 +877,7 @@ pub fn micro_engineers(
             });
             let (raw_fx, raw_fz) = if let Some(wt) = wounded_staging_tank {
                 (wt.x, wt.z)
-            } else if tn >= 2 {
-                let tcx = tx_sum / tn as f32;
-                let tcz = tz_sum / tn as f32;
+            } else if let Some((tcx, tcz)) = vanguard.filter(|_| tn >= 2) {
                 let dx = home_x - tcx;
                 let dz = home_z - tcz;
                 let d = (dx * dx + dz * dz).sqrt().max(1.0);
@@ -1110,7 +1157,11 @@ pub fn micro_infantry(
             }
         }
     }
-    let can_dispatch_obs = mem.perimeter_obs_1.is_none()
+    // Round 9 2v2: Lead slot dispatches the early perimeter observer; wing slot only sends a
+    // backup if we're still blind after t=55s (saves 1 Infantry & APM on duplicate recon!).
+    let allow_obs_slot = !mem.is_2v2() || mem.is_lead_2v2_slot(obs) || obs.tick >= 1100;
+    let can_dispatch_obs = allow_obs_slot
+        && mem.perimeter_obs_1.is_none()
         && !has_factory_early
         && obs.tick < 2600
         && !mem.intel.own_under_attack
@@ -1132,22 +1183,17 @@ pub fn micro_infantry(
         }
     }
 
-    // 1b. Identify up to 2 lateral Forward Spotters for our attacking Tanks
-    //     Round 6: Tank cannon range (54.0) exceeds Tank vision (30.0) by 24.0 tiles!
-    //     Forward Infantry (27.0 vision) positioned 20-23t ahead of Tanks unlock full 54t shelling!
+    // 1b. Identify a lateral Forward Spotter anchored to our fighting Tank VANGUARD
+    //     Round 9: Using vanguard centroid (ignoring fresh reinforcements at home!) ensures the
+    //     spotter stays 16-23t ahead of the actual fighting Tanks on 256/320 maps!
     let attacking_tanks: Vec<ObservedUnit> = obs
         .my_units
         .iter()
         .copied()
-        .filter(|u| u.kind == UnitKind::Tank && mem.is_attacker(u.id))
+        .filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && mem.is_attacker(u.id))
         .collect();
-    let tank_centroid = if !attacking_tanks.is_empty() {
-        let sx: f32 = attacking_tanks.iter().map(|t| t.x).sum();
-        let sz: f32 = attacking_tanks.iter().map(|t| t.z).sum();
-        Some((sx / attacking_tanks.len() as f32, sz / attacking_tanks.len() as f32))
-    } else {
-        None
-    };
+    let (opp_x_inf, opp_z_inf) = mem.mirrored_enemy_corner(obs);
+    let tank_centroid = vanguard_tank_centroid(&attacking_tanks, opp_x_inf, opp_z_inf);
     let forward_spotter_id = if let Some((tcx, tcz)) = tank_centroid {
         let heli_spotting = obs
             .my_units
@@ -1237,6 +1283,11 @@ pub fn micro_infantry(
     let mut inf_attack_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     let mut blast_retreat_ids: Vec<u32> = Vec::new();
     let mut blast_retreat_target: Option<(f32, f32)> = None;
+    let inf_staging_target = pick_ground_combat_target(obs, mem, false, false);
+    let inf_attack_target = pick_ground_combat_target(obs, mem, false, true);
+    let inf_peaceful_staging = !mem.intel.own_under_attack
+        && mem.ally_defend_ping.is_none()
+        && mem.intel.enemy_capturing_derrick.is_none();
 
     for inf in &infantry {
         let is_attacker = mem.is_attacker(inf.id);
@@ -1357,7 +1408,8 @@ pub fn micro_infantry(
                     None
                 };
                 if let Some((sx, sz)) = next_wp {
-                    if (!inf.is_busy && inf_since >= 18) || inf_since >= 85 {
+                    let already_en_route = inf.is_busy && mem.moved_near_recently(inf.id, sx, sz, 5.0);
+                    if (!inf.is_busy && inf_since >= 18) || (!already_en_route && inf_since >= 85) || inf_since >= 165 {
                         out_cmds.push((
                             CommandPriority::ArmyMovement,
                             PlayerCommand::Move {
@@ -1458,7 +1510,7 @@ pub fn micro_infantry(
                     }
                     // Near enemy base or >=2 hostiles: kite 12.5t away + 24-tick hold!
                     mem.obs_kite_until.insert(inf.id, obs.tick + 24);
-                    if inf_since >= 4 {
+                    if inf_since >= 12 {
                         let dx = inf.x - near_e.x;
                         let dz = inf.z - near_e.z;
                         let d = (dx * dx + dz * dz).sqrt().max(0.5);
@@ -1495,13 +1547,22 @@ pub fn micro_infantry(
                 // Round 8: Fixed flank side per dispatch (no 12s mid-map zig-zagging!).
                 // Dispatch #1 skirts +flank cleanly; if #1 dies, Dispatch #2 skirts -flank!
                 } else {
-                    let flank_sign = if mem.perimeter_obs_dispatches % 2 == 1 { 1.0 } else { -1.0 };
+                    let flank_sign = if mem.is_2v2() && !mem.is_lead_2v2_slot(obs) {
+                        -1.0
+                    } else if mem.perimeter_obs_dispatches % 2 == 1 {
+                        1.0
+                    } else {
+                        -1.0
+                    };
                     let d_opp = dist_sq(inf.x, inf.z, ox, oz).sqrt();
                     let lat_mag = if d_opp > 68.0 { 34.0 } else { 18.0 };
                     let lat = if is_obs_1 { lat_mag * flank_sign } else { -lat_mag * flank_sign };
                     let (wx, wz) = mem.perimeter_watch_point(obs, lat);
+                    let already_walking = inf.is_busy && mem.moved_near_recently(inf.id, wx, wz, 5.5);
                     if dist_sq(inf.x, inf.z, wx, wz) > 6.5 * 6.5
-                        && ((!inf.is_busy && inf_since >= 20) || inf_since >= 85)
+                        && ((!inf.is_busy && inf_since >= 22)
+                            || (!already_walking && inf_since >= 85)
+                            || inf_since >= 165)
                     {
                         out_cmds.push((
                             CommandPriority::ArmyMovement,
@@ -1795,10 +1856,18 @@ pub fn micro_infantry(
         }
 
         // 8. Collect mobile Infantry for coordinated attack wave or defensive staging concave
-        if (!inf.is_busy && inf_since >= 35) || inf_since >= 110 {
-            if is_attacker {
+        //    Round 9 (100 APM): Skip redundant staging FormationMove when already parked at staging!
+        if is_attacker {
+            let already_marching = inf.is_moving()
+                && mem.moved_near_recently(inf.id, inf_attack_target.0, inf_attack_target.1, 6.5);
+            if (!inf.is_busy && inf_since >= 36) || (!already_marching && inf_since >= 110) || inf_since >= 160 {
                 attack_group.push(inf.id);
-            } else {
+            }
+        } else {
+            let parked_at_staging = inf_peaceful_staging
+                && !inf.is_moving()
+                && dist_sq(inf.x, inf.z, inf_staging_target.0, inf_staging_target.1) <= 10.5 * 10.5;
+            if !parked_at_staging && ((!inf.is_busy && inf_since >= 40) || inf_since >= 120) {
                 staging_group.push(inf.id);
             }
         }
@@ -2031,19 +2100,33 @@ pub fn micro_tanks(
         }
     }
 
-    // Compute SHARED primary enemy Tank & Production Building targets across full 54.0-tile
-    // Tank cannon range so ALL our Tanks focus-fire in unison (Lanchester snowball + rapid base snipe!).
+    // Compute SHARED primary enemy Tank target across full 54.0-tile cannon range.
+    // Round 9 2v2: Use combined friendly (own + ally) Tank centroid so BOTH teammates focus-fire
+    // the EXACT SAME lowest-HP enemy Tank simultaneously!
     let field_tanks: Vec<&ObservedUnit> = tanks.iter().filter(|t| !t.is_docked()).collect();
-    let all_tank_cx: f32 = if field_tanks.is_empty() {
-        home_x
+    let team_tank_iter = field_tanks.iter().copied().chain(
+        obs.ally_units
+            .iter()
+            .filter(|u| u.kind == UnitKind::Tank && !u.is_docked()),
+    );
+    let mut t_cx_sum = 0.0_f32;
+    let mut t_cz_sum = 0.0_f32;
+    let mut t_cnt = 0usize;
+    for t in team_tank_iter {
+        t_cx_sum += t.x;
+        t_cz_sum += t.z;
+        t_cnt += 1;
+    }
+    let (all_tank_cx, all_tank_cz) = if t_cnt == 0 {
+        (home_x, home_z)
     } else {
-        field_tanks.iter().map(|t| t.x).sum::<f32>() / field_tanks.len() as f32
+        (t_cx_sum / t_cnt as f32, t_cz_sum / t_cnt as f32)
     };
-    let all_tank_cz: f32 = if field_tanks.is_empty() {
-        home_z
-    } else {
-        field_tanks.iter().map(|t| t.z).sum::<f32>() / field_tanks.len() as f32
-    };
+    let tank_staging_target = pick_ground_combat_target(obs, mem, true, false);
+    let tank_attack_target = pick_ground_combat_target(obs, mem, true, true);
+    let tank_peaceful_staging = !mem.intel.own_under_attack
+        && mem.ally_defend_ping.is_none()
+        && mem.intel.enemy_capturing_derrick.is_none();
     let shared_focus_tank_id: Option<u32> = obs
         .enemy_units
         .iter()
@@ -2176,7 +2259,7 @@ pub fn micro_tanks(
             let max_fac_r = if want_dock_staging {
                 (map_diag * 0.85).max(140.0)
             } else {
-                (map_diag * 0.45).clamp(110.0, 165.0)
+                (map_diag * 0.78).max(160.0)
             };
             if let Some(fac) = friendly_factories
                 .iter()
@@ -2484,7 +2567,13 @@ pub fn micro_tanks(
             if target.kind == UnitKind::Engineer {
                 eng_snipe_claimed.insert(target.id);
             }
-            if (!tank.is_busy && tank_since >= 18) || tank_since >= 44 {
+            let same_target = mem.last_attack_target.get(&tank.id) == Some(&target.id);
+            let need_reissue = if same_target && (tank.is_busy || tank.is_shooting()) {
+                tank_since >= 65
+            } else {
+                (!tank.is_busy && tank_since >= 16) || tank_since >= 24
+            };
+            if need_reissue {
                 tank_attack_batches
                     .entry(target.id)
                     .or_default()
@@ -2525,7 +2614,13 @@ pub fn micro_tanks(
             });
 
         if let Some(bldg) = siege_bldg {
-            if (!tank.is_busy && tank_since >= 22) || tank_since >= 56 {
+            let same_bldg = mem.last_attack_target.get(&tank.id) == Some(&bldg.id);
+            let need_reissue = if same_bldg && (tank.is_busy || tank.is_shooting()) {
+                tank_since >= 75
+            } else {
+                (!tank.is_busy && tank_since >= 20) || tank_since >= 36
+            };
+            if need_reissue {
                 tank_attack_batches
                     .entry(bldg.id)
                     .or_default()
@@ -2699,19 +2794,27 @@ pub fn micro_tanks(
         }
 
         // 9. Collect mobile Tanks for coordinated wave push or defensive staging.
-        //    Deploy into wide front-armor-facing FormationMove concave at <= 62t from ground enemies!
+        //    Round 9 (100 APM): Skip redundant staging FormationMove when already parked at staging!
         let enemy_contact_soon = is_attacker
             && obs
                 .enemy_units
                 .iter()
                 .any(|e| !e.kind.is_air() && dist_sq(tank.x, tank.z, e.x, e.z) < 62.0 * 62.0);
-        if (!tank.is_busy && tank_since >= 30)
-            || (enemy_contact_soon && tank_since >= 24)
-            || tank_since >= 105
-        {
-            if is_attacker {
+        if is_attacker {
+            let already_marching = tank.is_moving()
+                && mem.moved_near_recently(tank.id, tank_attack_target.0, tank_attack_target.1, 7.0);
+            if (!tank.is_busy && tank_since >= 32)
+                || (enemy_contact_soon && tank_since >= 26)
+                || (!already_marching && tank_since >= 105)
+                || tank_since >= 155
+            {
                 attack_tanks.push(tank.id);
-            } else {
+            }
+        } else {
+            let parked_at_staging = tank_peaceful_staging
+                && !tank.is_moving()
+                && dist_sq(tank.x, tank.z, tank_staging_target.0, tank_staging_target.1) <= 12.5 * 12.5;
+            if !parked_at_staging && ((!tank.is_busy && tank_since >= 36) || tank_since >= 115) {
                 staging_tanks.push(tank.id);
             }
         }
@@ -3290,8 +3393,25 @@ fn pick_ground_combat_target(
         return mem.staging_point(obs, 18.0);
     }
 
-    // 2. Attack visible enemy production buildings (Round 6: Tanks bombard from 42t if spotted / 29.5t else!)
+    // 2. Round 9 2v2 Double-Team Focus: if teammate pinged Attack, prioritize visible enemy
+    //    production buildings near that ping so BOTH teammates crush the same enemy base first!
     if prefer_buildings {
+        if let Some((px, pz)) = mem.ally_attack_ping {
+            if let Some(eb) = obs
+                .enemy_buildings
+                .iter()
+                .filter(|b| b.kind.is_production() && dist_sq(b.x, b.z, px, pz) < 48.0 * 48.0)
+                .min_by(|a, b| {
+                    dist_sq(a.x, a.z, px, pz).total_cmp(&dist_sq(b.x, b.z, px, pz))
+                })
+            {
+                let spotted = obs.my_units.iter().chain(obs.ally_units.iter()).any(|u| {
+                    (u.kind == UnitKind::Infantry && dist_sq(u.x, u.z, eb.x, eb.z) < 26.0 * 26.0)
+                        || (u.kind == UnitKind::Helicopter && dist_sq(u.x, u.z, eb.x, eb.z) < 38.0 * 38.0)
+                });
+                return siege_arc_point(obs, eb.x, eb.z, home_x, home_z, if spotted { 42.0 } else { 29.5 }, false);
+            }
+        }
         if let Some(eb) = obs
             .enemy_buildings
             .iter()
@@ -3423,5 +3543,32 @@ fn unit_group_centroid(
         (sx / cnt as f32, sz / cnt as f32)
     } else {
         (fallback_x, fallback_z)
+    }
+}
+
+/// Centroid of the forward fighting Tank vanguard (within 55t of the Tank closest to `(opp_x, opp_z)`),
+/// preventing fresh reinforcements leaving home Factory from dragging forward spotters & medics back!
+fn vanguard_tank_centroid(
+    tanks: &[ObservedUnit],
+    opp_x: f32,
+    opp_z: f32,
+) -> Option<(f32, f32)> {
+    let lead = tanks.iter().min_by(|a, b| {
+        dist_sq(a.x, a.z, opp_x, opp_z).total_cmp(&dist_sq(b.x, b.z, opp_x, opp_z))
+    })?;
+    let mut sx = 0.0_f32;
+    let mut sz = 0.0_f32;
+    let mut cnt = 0usize;
+    for t in tanks {
+        if dist_sq(t.x, t.z, lead.x, lead.z) <= 55.0 * 55.0 {
+            sx += t.x;
+            sz += t.z;
+            cnt += 1;
+        }
+    }
+    if cnt > 0 {
+        Some((sx / cnt as f32, sz / cnt as f32))
+    } else {
+        Some((lead.x, lead.z))
     }
 }

@@ -45,7 +45,7 @@ pub struct EnemyIntel {
     pub enemy_capturing_derrick: Option<(f32, f32)>,
 }
 
-/// Persistent deterministic tactical memory for a single `hof_r8_neon` bot.
+/// Persistent deterministic tactical memory for a single `hof_r9_neon` bot.
 #[derive(Debug, Clone, Default)]
 pub struct TacticalMemory {
     pub home_pos: Option<(f32, f32)>,
@@ -72,6 +72,12 @@ pub struct TacticalMemory {
     pub perimeter_obs_dispatches: u8,
     /// Active teammate Defend ping target `(x, z)` if any teammate called for help.
     pub ally_defend_ping: Option<(f32, f32)>,
+    /// Active teammate Attack ping target `(x, z)` for 2v2 synchronized double-team pushes.
+    pub ally_attack_ping: Option<(f32, f32)>,
+    /// Distinct teammate `player_id`s observed via `obs.ally_units` / `obs.ally_buildings` (exact team size).
+    pub seen_ally_players: BTreeSet<u8>,
+    /// Last explicit `AttackEntity` target per unit ID (cuts redundant focus-fire APM churn).
+    pub last_attack_target: BTreeMap<u32, u32>,
     /// Last-seen positions of enemy production buildings (remembered in shroud).
     pub remembered_enemy_buildings: Vec<(f32, f32)>,
     /// FoW-observed scrap piles remembered across shroud (`scrap_id -> (x, z, credit_value, seen_tick)`).
@@ -211,7 +217,19 @@ impl TacticalMemory {
                 }
             })
         });
-        // Check recent teammate Defend pings (strictly team-isolated in `obs.team_pings`)
+        // Track distinct teammate player IDs (exact 1v1 vs 2v2 vs 3v3+ detection all game!)
+        for u in &obs.ally_units {
+            if u.owner != obs.player_id {
+                self.seen_ally_players.insert(u.owner);
+            }
+        }
+        for b in &obs.ally_buildings {
+            if b.owner != obs.player_id {
+                self.seen_ally_players.insert(b.owner);
+            }
+        }
+
+        // Check recent teammate Defend & Attack pings (strictly team-isolated in `obs.team_pings`)
         self.ally_defend_ping = obs
             .team_pings
             .iter()
@@ -219,6 +237,16 @@ impl TacticalMemory {
                 p.player_id != obs.player_id
                     && p.kind == MapPingKind::Defend
                     && p.age_ticks <= 240
+            })
+            .min_by_key(|p| p.age_ticks)
+            .map(|p| (p.x, p.z));
+        self.ally_attack_ping = obs
+            .team_pings
+            .iter()
+            .filter(|p| {
+                p.player_id != obs.player_id
+                    && p.kind == MapPingKind::Attack
+                    && p.age_ticks <= 220
             })
             .min_by_key(|p| p.age_ticks)
             .map(|p| (p.x, p.z));
@@ -247,6 +275,7 @@ impl TacticalMemory {
         if obs.tick % 80 == 0 {
             self.last_order_tick.retain(|id, _| alive_ids.contains(id));
             self.last_move_target.retain(|id, _| alive_ids.contains(id));
+            self.last_attack_target.retain(|id, _| alive_ids.contains(id));
             self.wounded_retreat_until
                 .retain(|id, until| alive_ids.contains(id) && *until > obs.tick);
             self.obs_kite_until
@@ -575,15 +604,24 @@ impl TacticalMemory {
             .iter()
             .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
             .count();
+        let team_alive_tanks = alive_tanks
+            + obs
+                .ally_units
+                .iter()
+                .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
+                .count();
         let large_map = obs.map_width.max(obs.map_height) >= 300;
         let stalemate_tick = if large_map { 9000 } else { 10200 };
+        let enough_tanks_near = alive_tanks >= 4 || (self.is_2v2() && alive_tanks >= 2 && team_alive_tanks >= 5);
+        let enough_tanks_late = alive_tanks >= 5 || (self.is_2v2() && alive_tanks >= 3 && team_alive_tanks >= 6);
+        let enough_tanks_very_late = alive_tanks >= 4 || (self.is_2v2() && alive_tanks >= 2 && team_alive_tanks >= 4);
         if let Some((_, _, sc)) = best {
             // NEVER stall midgame Factory production (< 7.5-8.5 min): only top off if already >= $800.
-            // Past 7.5 min on 320x320 (8.5 min on 256/192) with >= 5 alive Tanks (or >= 4 past 9.5m)
-            // and a visible fortified/base cluster, reserve $1,000 cleanly to shatter stalemates!
-            let near_ready = obs.economy.credits >= 800.0 && alive_tanks >= 4 && sc >= 560.0;
-            let late_stalemate = ((obs.tick >= stalemate_tick && alive_tanks >= 5)
-                || (obs.tick >= 11400 && alive_tanks >= 4))
+            // Past 7.5 min on 320x320 (8.5 min on 256/192) with a healthy Tank core and a visible
+            // fortified/base cluster, reserve $1,000 cleanly to shatter stalemates!
+            let near_ready = obs.economy.credits >= 800.0 && enough_tanks_near && sc >= 560.0;
+            let late_stalemate = ((obs.tick >= stalemate_tick && enough_tanks_late)
+                || (obs.tick >= 11400 && enough_tanks_very_late))
                 && sc >= 580.0;
             if (near_ready || late_stalemate)
                 && !self.intel.own_under_attack
@@ -598,9 +636,9 @@ impl TacticalMemory {
             }
         } else if let Some(start) = self.artillery_reserve_start_tick {
             // Keep an active late-game Artillery reserve latched if spotter flickers briefly (< 55s),
-            // abort immediately if under attack or Tank count drops below 4!
+            // abort immediately if under attack or Tank count collapses!
             if self.intel.own_under_attack
-                || alive_tanks < 4
+                || !enough_tanks_very_late
                 || obs.economy.artillery_cooldown_sec > 0.0
                 || obs.tick.saturating_sub(start) > 1200
             {
@@ -688,17 +726,20 @@ impl TacticalMemory {
             .my_buildings
             .iter()
             .any(|b| b.kind == BuildingKind::Factory && b.is_complete());
+        // Round 9: Scale early rush thresholds by team size so 2v2 normal macro (2x3-4 Inf = 6-8 Inf)
+        // NEVER false-triggers an Infantry-rush panic and delays both teammates' Factories by 45s!
+        let ts = self.team_size().max(1);
         self.intel.enemy_rush_advancing = !has_factory_intel
             && !self.intel.enemy_has_armor
             && obs.tick < 4800
-            && (inf_on_our_half >= 4 || inf_near >= 3);
+            && (inf_on_our_half >= 4 * ts || inf_near >= 3 * ts);
         if !self.intel.enemy_has_armor
             && obs.tick < 4800
-            && ((obs.tick < 2400 && recent_inf >= 5 && recent_eng <= 1)
-                || (obs.tick < 2400 && recent_inf >= 7)
-                || recent_inf >= 9
-                || inf_near >= 4
-                || inf_on_our_half >= 4)
+            && ((obs.tick < 2400 && recent_inf >= 5 * ts && recent_eng <= ts)
+                || (obs.tick < 2400 && recent_inf >= 7 * ts)
+                || recent_inf >= 9 * ts
+                || inf_near >= 4 * ts
+                || inf_on_our_half >= 4 * ts)
         {
             self.intel.enemy_inf_rush = true;
         }
@@ -711,8 +752,12 @@ impl TacticalMemory {
                 .filter(|u| u.kind == UnitKind::Infantry)
                 .count();
             let small_map = obs.map_width.min(obs.map_height) <= 210;
-            let stage1_wall = if self.intel.enemy_inf_peak >= 10 {
-                ((self.intel.enemy_inf_peak * 2 / 3) + 2).clamp(10, 13)
+            let peak_per_player = self.intel.enemy_inf_peak.div_ceil(ts);
+            let inf_near_per_player = inf_near.div_ceil(ts);
+            let stage1_wall = if peak_per_player >= 10 {
+                ((peak_per_player * 2 / 3) + 2).clamp(10, 13)
+            } else if self.is_2v2() {
+                7
             } else if small_map {
                 9
             } else {
@@ -725,16 +770,19 @@ impl TacticalMemory {
             if self.intel.enemy_has_armor {
                 self.intel.rush_repelled = true;
             } else if self.intel.enemy_rush_advancing
-                && (my_inf_alive < 12 || inf_near >= 10)
+                && (my_inf_alive < if self.is_2v2() { 9 } else { 12 } || inf_near_per_player >= 10)
                 && obs.tick < 4400
             {
                 self.intel.rush_repelled = false;
             } else if (!self.intel.enemy_rush_advancing
                 && inf_near == 0
                 && my_inf_alive >= stage1_wall)
-                || (my_inf_alive >= 13 && inf_near < 9 && barracks_healthy && obs.economy.credits >= 1400.0)
-                || (obs.tick >= 3800 && inf_near < 6 && my_inf_alive >= 9 && barracks_healthy)
-                || (obs.tick >= 3400 && inf_near == 0 && my_inf_alive >= 9)
+                || (my_inf_alive >= if self.is_2v2() { 10 } else { 13 }
+                    && inf_near_per_player < 9
+                    && barracks_healthy
+                    && obs.economy.credits >= 1400.0)
+                || (obs.tick >= 3800 && inf_near_per_player < 6 && my_inf_alive >= 8 && barracks_healthy)
+                || (obs.tick >= 3400 && inf_near == 0 && my_inf_alive >= 8)
             {
                 self.intel.rush_repelled = true;
             }
@@ -861,12 +909,12 @@ impl TacticalMemory {
                         // siege wave just because enemy Infantry are guarding a base with 0 Tanks!
                         let enemy_has_heavy_counter = en_heavy > 0;
                         let in_enemy_base = obs.enemy_buildings.iter().any(|b| {
-                            b.kind.is_production() && dist_sq(b.x, b.z, cx, cz) < 42.0 * 42.0
+                            b.kind.is_production() && dist_sq(b.x, b.z, cx, cz) < 58.0 * 58.0
                         });
                         if in_enemy_base && enemy_has_heavy_counter {
                             en_pwr += 1.8;
                         }
-                        let thresh = if in_enemy_base { 1.18 } else { 1.30 };
+                        let thresh = if in_enemy_base { 1.15 } else { 1.30 };
                         let lone_tank_exposed = atk_tanks == 1
                             && atk_helis == 0
                             && atk_n <= 2
@@ -874,7 +922,7 @@ impl TacticalMemory {
                             && forward_dist_sq > 58.0 * 58.0;
                         if (enemy_has_heavy_counter && en_pwr > my_pwr * thresh) || lone_tank_exposed {
                             self.committed_attackers.clear();
-                            self.regroup_until_tick = obs.tick + 90;
+                            self.regroup_until_tick = obs.tick + 180;
                             self.wave_state_tick = obs.tick;
                             return;
                         }
@@ -940,9 +988,24 @@ impl TacticalMemory {
         let waited_long = obs.tick.saturating_sub(self.wave_state_tick) >= 540;
         let in_regroup_cd = obs.tick < self.regroup_until_tick;
 
-        let release_for_ally_defense = self.intel.ally_under_attack
+        let release_for_ally_defense = (self.intel.ally_under_attack || self.ally_defend_ping.is_some())
             && !self.intel.own_under_attack
             && (reserve_tanks >= 2 || reserve_power >= 5);
+
+        // Round 9 2v2 Sync: if our teammate launched a push (Attack ping or >=3 forward Tanks),
+        // release our hammer immediately with 2+ Tanks (or 1 Tank + 4 Inf) to double-team 2v1!
+        let ally_pushing_forward = self.is_2v2()
+            && (self.ally_attack_ping.is_some()
+                || obs
+                    .ally_units
+                    .iter()
+                    .filter(|u| {
+                        u.kind == UnitKind::Tank
+                            && !u.is_docked()
+                            && dist_sq(u.x, u.z, hx, hz) > 55.0 * 55.0
+                    })
+                    .count()
+                    >= 3);
 
         let release_wave = if !has_t2 {
             // Reset wave timer pre-T2 so `waited_long` NEVER fires the exact tick Factory completes
@@ -957,16 +1020,18 @@ impl TacticalMemory {
             let enemy_air_only = self.intel.enemy_has_air && !self.intel.enemy_has_armor;
             let large_map = obs.map_width.max(obs.map_height) >= 300;
             let min_wave_tanks = if large_map { 4 } else { 3 };
+            let sync_2v2_push = ally_pushing_forward
+                && (reserve_tanks >= 2 || reserve_helis >= 1);
             let first_wave_ready = if enemy_air_only {
                 (reserve_inf >= 7 && reserve_tanks >= 1)
                     || (reserve_inf >= 6 && reserve_tanks >= 2)
                     || reserve_inf >= 10
                     || (reserve_helis >= 2 && reserve_inf >= 4)
             } else {
-                // Round 6: Push decisively with a unified combined-arms hammer (3+ Tanks + 3+ Inf
-                // on 192/256, 4+ Tanks on 320x320), OR punish Infantry rushers the instant we have
-                // 2 Tanks + >=8 Infantry BEFORE their late Factory can mass Tanks!
-                (reserve_tanks >= min_wave_tanks && (reserve_inf >= 3 || reserve_helis >= 1))
+                // Round 6/9: Push decisively with a unified combined-arms hammer (3+ Tanks + 3+ Inf
+                // on 192/256, 4+ Tanks on 320x320), OR sync immediately with 2v2 ally push!
+                sync_2v2_push
+                    || (reserve_tanks >= min_wave_tanks && (reserve_inf >= 3 || reserve_helis >= 1))
                     || reserve_tanks >= (min_wave_tanks + 1)
                     || (self.intel.enemy_inf_rush
                         && !self.intel.enemy_has_armor
@@ -977,7 +1042,10 @@ impl TacticalMemory {
             release_for_ally_defense
                 || (base_safe_to_push && first_wave_ready)
                 || (base_safe_to_push && reserve_power >= 14 && (reserve_tanks >= min_wave_tanks || reserve_helis >= 2))
-                || (base_safe_to_push && committed_tanks_alive >= 2 && (reserve_tanks >= 1 || reserve_inf >= 2 || reserve_helis >= 1))
+                || (base_safe_to_push
+                    && ((committed_tanks_alive >= 3
+                        && (reserve_tanks >= 1 || reserve_inf >= 2 || reserve_helis >= 1))
+                        || (committed_tanks_alive >= 2 && reserve_tanks >= 2)))
                 || (near_cap && reserve_power >= 4)
                 || (base_safe_to_push && waited_long && (reserve_tanks >= 3 || reserve_helis >= 2))
         };
@@ -1048,6 +1116,7 @@ impl TacticalMemory {
                         self.docking_units.insert(id);
                         self.committed_attackers.remove(&id);
                         self.last_order_tick.insert(id, tick);
+                        self.last_attack_target.remove(&id);
                     }
                 }
                 PlayerCommand::EjectDocked { .. } => {
@@ -1078,6 +1147,7 @@ impl TacticalMemory {
                     for &id in unit_ids {
                         self.last_order_tick.insert(id, tick);
                         self.last_move_target.insert(id, (*x, *z));
+                        self.last_attack_target.remove(&id);
                     }
                 }
                 PlayerCommand::FormationMove {
@@ -1089,14 +1159,25 @@ impl TacticalMemory {
                     for &id in unit_ids {
                         self.last_order_tick.insert(id, tick);
                         self.last_move_target.insert(id, (*center_x, *center_z));
+                        self.last_attack_target.remove(&id);
                     }
                 }
-                PlayerCommand::AttackEntity { unit_ids, .. }
-                | PlayerCommand::Fortify { unit_ids, .. }
+                PlayerCommand::AttackEntity {
+                    unit_ids,
+                    target_id,
+                    ..
+                } => {
+                    for &id in unit_ids {
+                        self.last_order_tick.insert(id, tick);
+                        self.last_attack_target.insert(id, *target_id);
+                    }
+                }
+                PlayerCommand::Fortify { unit_ids, .. }
                 | PlayerCommand::Garrison { unit_ids, .. }
                 | PlayerCommand::Stop { unit_ids, .. } => {
                     for &id in unit_ids {
                         self.last_order_tick.insert(id, tick);
+                        self.last_attack_target.remove(&id);
                     }
                 }
                 _ => {}
@@ -1130,12 +1211,38 @@ impl TacticalMemory {
             .is_some_and(|&(lx, lz)| dist_sq(lx, lz, x, z) <= tol * tol)
     }
 
+    #[inline]
+    pub fn team_size(&self) -> usize {
+        1 + self.seen_ally_players.len()
+    }
+
+    #[inline]
+    pub fn is_2v2(&self) -> bool {
+        self.seen_ally_players.len() == 1
+    }
+
+    #[inline]
+    pub fn is_large_team(&self) -> bool {
+        self.seen_ally_players.len() >= 2
+    }
+
+    /// True if we are the lower `player_id` in a 2v2 duo (deterministic lead/wing role split).
+    #[inline]
+    pub fn is_lead_2v2_slot(&self, obs: &BotObservation<'_>) -> bool {
+        self.seen_ally_players
+            .iter()
+            .next()
+            .is_none_or(|&aid| obs.player_id < aid)
+    }
+
     pub fn home(&self, obs: &BotObservation<'_>) -> (f32, f32) {
         self.home_pos
             .unwrap_or((obs.map_width as f32 * 0.5, obs.map_height as f32 * 0.5))
     }
 
     /// Forward staging point between home base and map center (or enemy direction).
+    /// In 2v2, offsets lead vs wing laterally (`±9.5t`) so both friendly armies form a wide front
+    /// with minimal friendly-fire / bridge jamming!
     pub fn staging_point(&self, obs: &BotObservation<'_>, staging_dist: f32) -> (f32, f32) {
         let (hx, hz) = self.home(obs);
         let (tx, tz) = self
@@ -1146,8 +1253,15 @@ impl TacticalMemory {
         let dx = tx - hx;
         let dz = tz - hz;
         let d = (dx * dx + dz * dz).sqrt().max(1.0);
-        let sx = (hx + (dx / d) * staging_dist).clamp(8.0, obs.map_width as f32 - 8.0);
-        let sz = (hz + (dz / d) * staging_dist).clamp(8.0, obs.map_height as f32 - 8.0);
+        let fx = dx / d;
+        let fz = dz / d;
+        let lat = if self.is_2v2() {
+            if self.is_lead_2v2_slot(obs) { 9.5 } else { -9.5 }
+        } else {
+            0.0
+        };
+        let sx = (hx + fx * staging_dist - fz * lat).clamp(8.0, obs.map_width as f32 - 8.0);
+        let sz = (hz + fz * staging_dist + fx * lat).clamp(8.0, obs.map_height as f32 - 8.0);
         obs.find_nearest_fair_passable(UnitKind::Tank, sx, sz, 10)
     }
 
@@ -1206,7 +1320,14 @@ impl TacticalMemory {
         let perp_x = -fwd_z;
         let perp_z = fwd_x;
         let wp1_dot = (wp1.0 - cx) * perp_x + (wp1.1 - cz) * perp_z;
-        let s1 = if wp1_dot >= 0.0 { -1.0 } else { 1.0 };
+        let base_s1 = if wp1_dot >= 0.0 { -1.0 } else { 1.0 };
+        // Round 9 2v2 Cooperative Split: wing slot sweeps the opposite flank first so both
+        // teammates discover all 2-3 natural Oil Derricks simultaneously in half the time!
+        let s1 = if self.is_2v2() && !self.is_lead_2v2_slot(obs) {
+            -base_s1
+        } else {
+            base_s1
+        };
 
         // 2..5. Map-size-calibrated Derrick sweep order:
         //   - On 192/256 maps (< 300): check outer flanks FIRST (matches R7's #1 2.4 Derricks/game
@@ -1240,7 +1361,13 @@ impl TacticalMemory {
         );
 
         if obs.map_width.max(obs.map_height) >= 300 {
-            [wp1, near_a, near_b, outer_a, outer_b]
+            if self.is_2v2() && !self.is_lead_2v2_slot(obs) {
+                [near_a, outer_a, wp1, near_b, outer_b]
+            } else {
+                [wp1, near_a, near_b, outer_a, outer_b]
+            }
+        } else if self.is_2v2() && !self.is_lead_2v2_slot(obs) {
+            [outer_a, near_a, wp1, outer_b, near_b]
         } else {
             [wp1, outer_a, outer_b, near_a, near_b]
         }
@@ -1260,11 +1387,11 @@ impl TacticalMemory {
         let fz = dz / len;
         let px = -fz;
         let pz = fx;
-        let dist = (len - 26.0).max(20.0);
+        let dist = (len - 29.0).max(20.0);
         let rx = (hx + fx * dist + px * lateral_offset).clamp(12.0, obs.map_width as f32 - 12.0);
         let rz = (hz + fz * dist + pz * lateral_offset).clamp(12.0, obs.map_height as f32 - 12.0);
 
-        // Scan nearby static Forest tiles (within 10t of watch point, 20-38t from enemy corner)
+        // Scan nearby static Forest tiles (within 10t of watch point, 22-38t from enemy corner)
         let bx = rx.floor() as i32;
         let bz = rz.floor() as i32;
         let w = obs.map_width as i32;
@@ -1278,11 +1405,11 @@ impl TacticalMemory {
                 let cx = ix as f32 + 0.5;
                 let cz = iz as f32 + 0.5;
                 let d_opp = dist_sq(cx, cz, ox, oz).sqrt();
-                if !(20.0..=38.0).contains(&d_opp) {
+                if !(22.0..=38.0).contains(&d_opp) {
                     continue;
                 }
                 let d_ref = dist_sq(cx, cz, rx, rz).sqrt();
-                let score = d_ref + (d_opp - 27.0).abs() * 0.45;
+                let score = d_ref + (d_opp - 29.0).abs() * 0.45;
                 if best_forest.is_none_or(|b| score < b.0) {
                     best_forest = Some((score, cx, cz));
                 }
