@@ -285,14 +285,14 @@ flowchart TB
 - **Multi-Match Hosting & Reconnect:** Supports multiple concurrent lobbies/matches on a single server (`--max-matches`), preserves active matches for `--empty-match-grace-secs 300` if all humans disconnect, and restores returning clients via `match_session` → `MatchStart` → `FullBaselineSnapshot` without AI takeover.
 
 ### FoW-Honest AI Roster (`rts-ai` & `rts-arena`)
-All bots observe strictly their own team's Fog of War (`BotObservation`), issue identical validated `PlayerCommand` payloads, and obey a human-fair **`80 APM`** rolling rate limiter (`<= 6` commands/sec burst). Players can choose among four bots, offline and in the slots of a multiplayer lobby. The order comes from the newest self-play tournament ([Round 10](ai_arena/tournaments/round_10.md)), over both `1v1` and `2v2` games:
+All bots observe strictly their own team's Fog of War (`BotObservation`), issue identical validated `PlayerCommand` payloads, and obey a human-fair **`80 APM`** rolling rate limiter (`<= 6` commands/sec burst). Players can choose among four bots, offline and in the slots of a multiplayer lobby. The order comes from the newest self-play tournament ([Round 11](ai_arena/tournaments/round_11.md)), over both `1v1` and `2v2` games:
 
 | Profile ID | Display Name | Elo | Playstyle |
 | :--- | :--- | :---: | :--- |
-| `sonnet_high` | **Sonnet High** (default) | 1938 | Best in 2v2; strikes with massed Tanks |
-| `carbon_med` | **Carbon Med** | 1923 | Best in 1v1; fastest Factory |
-| `neon_high` | **Neon High** | 1878 | Early Derricks; repairs its Tanks |
-| `opus_med` | **Opus Med** | 1736 | Long-range Tanks; weak in 2v2 |
+| `opus_med` | **Opus Med** (default) | 2112 | Best in 1v1 and 2v2; patient Tank waves |
+| `carbon_med` | **Carbon Med** | 1975 | Strong economy; steady armor pressure |
+| `sonnet_high` | **Sonnet High** | 1975 | Fast Factory; coordinated Tank strikes |
+| `neon_high` | **Neon High** | 1873 | Fastest Factory; early Oil Derricks |
 
 The descriptions are in `BotProfile` (`crates/rts-ai/src/lib.rs`), from which the client's copy is generated. A test fails when `ai_arena/tournaments` has a newer round than they are based on. Two more competitors, `helium_high` and `hydrogen_high`, are no longer developed and only play in `rts-arena`.
 
