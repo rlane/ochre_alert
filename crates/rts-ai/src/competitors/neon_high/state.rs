@@ -61,6 +61,7 @@ pub struct TacticalMemory {
     pub last_attack_target: BTreeMap<u32, u32>,
     pub remembered_enemy_buildings: Vec<(f32, f32)>,
     pub remembered_scrap: BTreeMap<u32, (f32, f32, u32, u32)>,
+    pub recent_enemy_combat: BTreeMap<(i16, i16), (f32, f32, u32)>,
     pub contested_civ_buildings: BTreeMap<u32, u32>,
     pub prev_my_unit_hp: BTreeMap<u32, f32>,
     pub prev_my_bldg_hp: BTreeMap<u32, f32>,
@@ -134,6 +135,16 @@ impl TacticalMemory {
         }
 
         let alive_ids: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
+        self.sync_unit_and_intel_caches(obs, &alive_ids);
+        self.update_contested_civ_buildings(obs, &my_bldg_ids);
+        self.update_enemy_intel(obs);
+        self.update_sector_and_helipad_latch(obs, hx, hz);
+        self.update_wave_commitment(obs, &alive_ids, params);
+        self.refresh_artillery_target(obs);
+    }
+
+    /// Synchronize reloading/docking trackers, ally pings, scouts, and remembered enemy/scrap locations.
+    fn sync_unit_and_intel_caches(&mut self, obs: &BotObservation<'_>, alive_ids: &BTreeSet<u32>) {
         let max_rockets = defaults().helicopter.max_rockets;
         self.reloading_helis.retain(|&id| obs.my_units.iter().find(|u| u.id == id).is_some_and(|u| u.rocket_count < max_rockets));
         self.docking_units.retain(|&id| {
@@ -181,12 +192,20 @@ impl TacticalMemory {
             self.remembered_scrap.insert(s.id, (s.x, s.z, s.credit_value as u32, obs.tick));
         }
         self.remembered_scrap.retain(|&sid, &mut (sx, sz, _, seen)| {
-            obs.tick.saturating_sub(seen) <= 1600 && (obs.fow_at(sx, sz) != FowState::Visible || obs.visible_scrap.iter().any(|s| s.id == sid))
+            obs.tick.saturating_sub(seen) <= 1000 && (obs.fow_at(sx, sz) != FowState::Visible || obs.visible_scrap.iter().any(|s| s.id == sid))
         });
+        for e in obs.enemy_units.iter().filter(|e| e.kind != UnitKind::Engineer) {
+            let key = ((e.x / 12.0) as i16, (e.z / 12.0) as i16);
+            self.recent_enemy_combat.insert(key, (e.x, e.z, obs.tick));
+        }
+        self.recent_enemy_combat.retain(|_, &mut (rx, rz, seen)| {
+            obs.tick.saturating_sub(seen) <= 360
+                && (obs.fow_at(rx, rz) != FowState::Visible || obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && in_r(e.x, e.z, rx, rz, 16.0)))
+        });
+    }
 
-        self.update_contested_civ_buildings(obs, &my_bldg_ids);
-        self.update_enemy_intel(obs);
-
+    /// Update committed FoW exploration sector and the Helipad credit-saving latch.
+    fn update_sector_and_helipad_latch(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) {
         if let Some((sx, sz, set_tick)) = self.committed_sector {
             let cleared = obs.fow_at(sx, sz) == FowState::Visible
                 && !obs.enemy_buildings.iter().any(|eb| eb.kind.is_production() && in_r(eb.x, eb.z, sx, sz, 26.0))
@@ -220,9 +239,6 @@ impl TacticalMemory {
                 self.saving_helipad_latch = true;
             }
         }
-
-        self.update_wave_commitment(obs, &alive_ids, params);
-        self.refresh_artillery_target(obs);
     }
 
     fn update_contested_civ_buildings(&mut self, obs: &BotObservation<'_>, my_bldg_ids: &BTreeSet<u32>) {
@@ -245,7 +261,14 @@ impl TacticalMemory {
             }
         };
         for u in &obs.my_units {
-            if self.prev_my_unit_hp.get(&u.id).is_some_and(|&p| p - u.hp >= 11.0) { flag_hidden(u.x, u.z, 54.5, 22.0, 28.5); }
+            // Only infer hidden garrison from rifle-sized hits on soft units; firing Bazookas reveal e.is_garrisoned() directly,
+            // and Tank shells from FoW must never false-flag empty civilian buildings.
+            if u.kind != UnitKind::Tank {
+                if let Some(&p) = self.prev_my_unit_hp.get(&u.id) {
+                    let dmg = p - u.hp;
+                    if (10.0..=22.0).contains(&dmg) { flag_hidden(u.x, u.z, 54.5, 22.0, 20.0); }
+                }
+            }
         }
         self.prev_my_unit_hp.clear();
         for u in &obs.my_units { self.prev_my_unit_hp.insert(u.id, u.hp); }

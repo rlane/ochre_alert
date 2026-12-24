@@ -7,7 +7,7 @@ use super::derricks::open_derricks;
 use super::geom::*;
 use super::memory::TacticalMemory;
 use super::targets::pick_exploration_target;
-use crate::observe::{BotObservation, ObservedUnit};
+use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
 use crate::planner::is_valid_build_site;
 
 /// Share of the unit cap (in supply) that each kind may fill.
@@ -114,8 +114,65 @@ pub fn find_build_site(
     None
 }
 
+/// Our army, free supply and threat level; the counts include units queued this decision.
+struct Census {
+    engs: usize,
+    infs: usize,
+    tanks: usize,
+    helis: usize,
+    supply_left: usize,
+    enemy_helis: usize,
+    has_factory: bool,
+    has_helipad: bool,
+    small_map: bool,
+    under_attack: bool,
+    /// Only a serious attack breaks into the tech savings.
+    serious_attack: bool,
+    /// The remembered enemy army clearly outguns ours.
+    behind: bool,
+}
+
+/// Credits left in total, and what remains of them after savings.
+struct Purse {
+    budget: f32,
+    avail: f32,
+}
+
+impl Census {
+    /// Counts our units and weighs raiders and remembered enemies against them.
+    fn take(obs: &BotObservation<'_>, mem: &TacticalMemory, supply_left: usize) -> Self {
+        let count = |kind| of_kind(&obs.my_units, kind).count();
+        let (infs, tanks) = (count(UnitKind::Infantry), count(UnitKind::Tank));
+        let helis = count(UnitKind::Helicopter);
+        let army = infs as f32 + tanks as f32 * 4.2 + helis as f32 * 4.0;
+        let raiders: Vec<&ObservedUnit> = obs
+            .enemy_units
+            .iter()
+            .filter(|e| obs.my_buildings.iter().any(|b| within(e, b, UNDER_ATTACK_R)))
+            .collect();
+        // A couple of observers near the base is not an attack: weigh raiders against our army.
+        let raid_power = power_sum(raiders.iter().copied());
+        let under_attack = raid_power > 0.0 && raid_power > army * 0.3;
+        Self {
+            engs: count(UnitKind::Engineer),
+            infs,
+            tanks,
+            helis,
+            supply_left,
+            enemy_helis: mem.enemy_count_est(obs.tick, UnitKind::Helicopter),
+            has_factory: has_complete(obs, BuildingKind::Factory),
+            has_helipad: has_complete(obs, BuildingKind::Helipad),
+            small_map: obs.map_width.min(obs.map_height) <= 210,
+            under_attack,
+            serious_attack: (raiders.len() >= 3 && under_attack)
+                || (!raiders.is_empty() && infs < 3)
+                || of_kind(&obs.enemy_units, UnitKind::Helicopter).next().is_some(),
+            behind: mem.enemy_power_est(obs.tick) > army * 1.4 + 3.0,
+        }
+    }
+}
+
 /// Queues units at every completed production building and sets each one's rally point once.
-/// `credits` is what production may spend (support strikes keep a reserve).
 pub fn plan_production(
     obs: &BotObservation<'_>,
     mem: &mut TacticalMemory,
@@ -123,7 +180,35 @@ pub fn plan_production(
     full_tech: bool,
     out: &mut Vec<PlayerCommand>,
 ) {
-    let player_id = obs.player_id;
+    set_rally_points(obs, mem, out);
+    let used = obs.effective_supply_used();
+    let unit_cap = obs.economy.unit_cap as usize;
+    if used >= unit_cap {
+        return;
+    }
+    let mut c = Census::take(obs, mem, unit_cap - used);
+    let saving = tech_savings(obs, &c, credits, full_tech);
+    let avail = if c.serious_attack { credits } else { (credits - saving).max(0.0) };
+    let mut purse = Purse { budget: credits, avail };
+    let reserve = queue_heavy(obs, &mut c, &mut purse, saving, full_tech, out);
+
+    // Behind a basic screen, Infantry leave the money for an idle heavy line.
+    let screen = match c.tanks {
+        _ if c.enemy_helis > 0 => (6 + c.enemy_helis).min(11),
+        0 => 3,
+        1..=2 => 4,
+        _ => 5,
+    };
+    if full_tech && c.infs >= screen {
+        purse.avail = (purse.avail - reserve).max(0.0);
+    }
+    let desired_engs = desired_engineers(obs, mem, &c, full_tech);
+    let max_inf = max_infantry(obs, mem, &c, credits, full_tech);
+    queue_barracks(obs, mem, &mut c, &mut purse, (desired_engs, max_inf, full_tech), out);
+}
+
+/// Points each new production building's rally toward the enemy, once.
+fn set_rally_points(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut Vec<PlayerCommand>) {
     let rally = pick_exploration_target(obs, mem, mem.scout_phase, false);
     for b in production(&obs.my_buildings).filter(|b| b.is_complete()) {
         if !mem.rallied_buildings.contains(&b.id) {
@@ -131,57 +216,35 @@ pub fn plan_production(
             let dir = (rally.0 - b.x, rally.1 - b.z);
             let p = along(b.pos(), dir, dist(rally, b).max(1.0), 9.0);
             let (x, z) = clamp_map(obs, p, 5.0);
-            out.push(PlayerCommand::SetRally { player_id, building_id: b.id, x, z });
+            out.push(PlayerCommand::SetRally { player_id: obs.player_id, building_id: b.id, x, z });
         }
     }
+}
 
-    let used = obs.effective_supply_used();
-    let unit_cap = obs.economy.unit_cap as usize;
-    if used >= unit_cap {
-        return;
-    }
-    let mut remaining_cap = unit_cap - used;
-    let count = |kind| of_kind(&obs.my_units, kind).count();
-    let (mut engs, mut infs) = (count(UnitKind::Engineer), count(UnitKind::Infantry));
-    let (mut tanks, mut helis) = (count(UnitKind::Tank), count(UnitKind::Helicopter));
-    let has_factory = has_complete(obs, BuildingKind::Factory);
-    let has_helipad = has_complete(obs, BuildingKind::Helipad);
-    let small_map = obs.map_width.min(obs.map_height) <= 210;
-
-    let enemy_helis = mem.enemy_count_est(obs.tick, UnitKind::Helicopter);
-    let army = infs as f32 + tanks as f32 * 4.2 + helis as f32 * 4.0;
-    let raiders: Vec<&ObservedUnit> = obs
-        .enemy_units
-        .iter()
-        .filter(|e| obs.my_buildings.iter().any(|b| within(e, b, UNDER_ATTACK_R)))
-        .collect();
-    // A couple of observers near the base is not an attack: weigh raiders against our army.
-    let raid_power = power_sum(raiders.iter().copied());
-    let under_attack = raid_power > 0.0 && raid_power > army * 0.3;
-    // Only a serious attack breaks into the tech savings.
-    let serious_attack = (raiders.len() >= 3 && under_attack)
-        || (!raiders.is_empty() && infs < 3)
-        || of_kind(&obs.enemy_units, UnitKind::Helicopter).next().is_some();
-    // Never bank for tech while the remembered enemy army clearly outguns ours.
-    let behind = mem.enemy_power_est(obs.tick) > army * 1.4 + 3.0;
-
-    // Save for the next building behind a minimal screen. Once 650 credits are banked, losing a
-    // scout no longer makes the Barracks spend them.
-    let saving = match desired_next_building(obs, credits, full_tech, enemy_helis) {
-        Some(next) if next != BuildingKind::Barracks && !under_attack && !behind => {
-            let screened = infs >= 3 + small_map as usize && engs >= 2;
-            let locked_in = credits >= 650.0 && engs >= 1 && infs >= 2;
+/// Credits to bank for the next building behind a minimal screen. Once 650 are banked, losing a
+/// scout no longer makes the Barracks spend them.
+fn tech_savings(obs: &BotObservation<'_>, c: &Census, credits: f32, full_tech: bool) -> f32 {
+    match desired_next_building(obs, credits, full_tech, c.enemy_helis) {
+        Some(next) if next != BuildingKind::Barracks && !c.under_attack && !c.behind => {
+            let screened = c.infs >= 3 + c.small_map as usize && c.engs >= 2;
+            let locked_in = credits >= 650.0 && c.engs >= 1 && c.infs >= 2;
             if screened || locked_in { next.credit_cost() as f32 } else { 0.0 }
         }
         _ => 0.0,
-    };
-    let mut budget = credits;
-    let mut avail = if serious_attack { budget } else { (budget - saving).max(0.0) };
+    }
+}
 
-    // 1. Tanks and Helicopters.
-    let max_queue = if full_tech { 2 } else { 1 };
+/// Queues Tanks and Helicopters. Returns the credits an idle heavy line is still waiting for.
+fn queue_heavy(
+    obs: &BotObservation<'_>,
+    c: &mut Census,
+    purse: &mut Purse,
+    saving: f32,
+    full_tech: bool,
+    out: &mut Vec<PlayerCommand>,
+) -> f32 {
     let cap_share = |kind: UnitKind, ratio: f32| {
-        (unit_cap as f32 * ratio / kind.supply_cost() as f32).round() as usize
+        (obs.economy.unit_cap as f32 * ratio / kind.supply_cost() as f32).round() as usize
     };
     let (target_tanks, target_helis) = if full_tech {
         (
@@ -193,119 +256,137 @@ pub fn plan_production(
     };
     let enemy_heavy =
         obs.enemy_units.iter().any(|e| matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter));
-    let mut need_reserve_tank = false;
-    let mut need_reserve_heli = false;
+    let max_queue = 1 + full_tech as usize;
+    let (mut wait_tank, mut wait_heli) = (false, false);
     for b in obs.my_buildings.iter().filter(|b| b.is_complete() && b.queue_len < max_queue) {
         let (kind, have, target) = match b.kind {
-            BuildingKind::Helipad => (UnitKind::Helicopter, &mut helis, target_helis),
-            BuildingKind::Factory => (UnitKind::Tank, &mut tanks, target_tanks),
+            BuildingKind::Helipad => (UnitKind::Helicopter, &mut c.helis, target_helis),
+            BuildingKind::Factory => (UnitKind::Tank, &mut c.tanks, target_tanks),
             _ => continue,
         };
         let (cost, supply) = (kind.credit_cost() as f32, kind.supply_cost() as usize);
-        if *have >= target || remaining_cap < supply {
+        if *have >= target || c.supply_left < supply {
             continue;
         }
         let armor = kind == UnitKind::Tank;
         // Saving for another building never idles a running Factory.
-        if avail >= cost || (armor && b.queue_len == 0 && budget >= cost) {
-            out.push(PlayerCommand::QueueUnit { player_id, building_id: b.id, kind });
-            avail = (avail - cost).max(0.0);
-            budget -= cost;
+        if purse.avail >= cost || (armor && b.queue_len == 0 && purse.budget >= cost) {
+            out.push(PlayerCommand::QueueUnit { player_id: obs.player_id, building_id: b.id, kind });
+            purse.avail = (purse.avail - cost).max(0.0);
+            purse.budget -= cost;
             *have += 1;
-            remaining_cap -= supply;
+            c.supply_left -= supply;
         } else if b.queue_len == 0 && saving <= 0.0 {
             if armor {
-                need_reserve_tank |= tanks < (infs / 2).max(6).min(target_tanks);
+                wait_tank |= c.tanks < (c.infs / 2).max(6).min(target_tanks);
             } else {
-                let desired = ((tanks + 1) / 2).max(1).min(target_helis);
-                need_reserve_heli |= helis < desired || enemy_heavy || !has_factory;
+                let desired = c.tanks.div_ceil(2).max(1).min(target_helis);
+                wait_heli |= c.helis < desired || enemy_heavy || !c.has_factory;
             }
         }
     }
-
-    // 2. Barracks. Behind a basic screen, Infantry leave the money for an idle heavy line.
-    let screen = match tanks {
-        _ if enemy_helis > 0 => (6 + enemy_helis).min(11),
-        0 => 3,
-        1..=2 => 4,
-        _ => 5,
-    };
-    let heavy_reserve = if !full_tech || infs < screen {
-        0.0
-    } else if need_reserve_tank {
+    if wait_tank {
         UnitKind::Tank.credit_cost() as f32
-    } else if need_reserve_heli {
+    } else if wait_heli {
         UnitKind::Helicopter.credit_cost() as f32
     } else {
         0.0
-    };
-    let mut inf_avail = (avail - heavy_reserve).max(0.0);
+    }
+}
 
+/// How many Engineers we want: salvage and Derrick crews pay for themselves once armor can cover
+/// them.
+fn desired_engineers(
+    obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
+    c: &Census,
+    full_tech: bool,
+) -> usize {
     let open = open_derricks(obs, mem);
-    let desired_engs = if !full_tech || under_attack || behind {
+    if !full_tech || c.under_attack || c.behind {
         1
-    } else if tanks >= 1 && has_factory {
-        // Salvage and Derrick crews pay for themselves once armor can cover them.
+    } else if c.tanks >= 1 && c.has_factory {
         let piles = obs.visible_scrap.iter().filter(|s| s.credit_value >= 100).count();
-        2 + has_team(obs) as usize + ((tanks >= 2 && piles >= 2) || open >= 1) as usize
+        2 + has_team(obs) as usize + ((c.tanks >= 2 && piles >= 2) || open >= 1) as usize
     } else {
         2 + (open >= 2 && obs.tick > 1200) as usize
-    };
-    let inf_share = |ratio: f32| (unit_cap as f32 * ratio).round() as usize;
+    }
+}
+
+/// How many Infantry we want at most.
+fn max_infantry(
+    obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
+    c: &Census,
+    credits: f32,
+    full_tech: bool,
+) -> usize {
+    let share = |ratio: f32| (obs.economy.unit_cap as f32 * ratio).round() as usize;
     let max_inf = if !full_tech {
         4
-    } else if has_factory && has_helipad {
-        inf_share(INF_CAP_RATIO).max(8)
-    } else if has_factory || has_helipad {
-        inf_share(INF_CAP_RATIO + 0.10).max(10)
-    } else if behind {
+    } else if c.has_factory && c.has_helipad {
+        share(INF_CAP_RATIO).max(8)
+    } else if c.has_factory || c.has_helipad {
+        share(INF_CAP_RATIO + 0.10).max(10)
+    } else if c.behind {
         let enemy_infs = mem.enemy_count_est(obs.tick, UnitKind::Infantry);
-        (enemy_infs + 2 + enemy_helis * 3).min(16).max(4)
-    } else if under_attack {
+        (enemy_infs + 2 + c.enemy_helis * 3).clamp(4, 16)
+    } else if c.under_attack {
         12
-    } else if small_map {
+    } else if c.small_map {
         6
     } else {
         4
     };
     // With a Factory up, Infantry past the screen only soak up Tank money (Bazooka crews against
     // air excepted); a real float may still be spent on them.
-    let max_inf = if has_factory && !serious_attack && credits < 900.0 {
-        max_inf.min(mem.params.infantry_cap + enemy_helis * 2)
+    if c.has_factory && !c.serious_attack && credits < 900.0 {
+        max_inf.min(mem.params.infantry_cap + c.enemy_helis * 2)
     } else {
         max_inf
-    };
+    }
+}
 
-    let (eng_cost, inf_cost) =
-        (UnitKind::Engineer.credit_cost() as f32, UnitKind::Infantry.credit_cost() as f32);
-    let (eng_supply, inf_supply) =
-        (UnitKind::Engineer.supply_cost() as usize, UnitKind::Infantry.supply_cost() as usize);
-    for b in obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks && b.is_complete()) {
-        if b.queue_len >= max_queue {
-            continue;
-        }
+/// Queues Engineers and Infantry up to the wanted numbers `(engineers, infantry, full_tech)`.
+fn queue_barracks(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    c: &mut Census,
+    purse: &mut Purse,
+    (desired_engs, max_inf, full_tech): (usize, usize, bool),
+    out: &mut Vec<PlayerCommand>,
+) {
+    let max_queue = 1 + full_tech as usize;
+    let ready = |b: &&ObservedBuilding| {
+        b.kind == BuildingKind::Barracks && b.is_complete() && b.queue_len < max_queue
+    };
+    for b in obs.my_buildings.iter().filter(ready) {
         // Queued Engineers are invisible in `my_units`: don't double-queue. Replacements are
         // rationed, since a stream of them into a lost field buys nothing.
-        let eng_gap = if engs == 0 { 200 } else { 700 };
+        let eng_gap = if c.engs == 0 { 200 } else { 700 };
         let last = mem.last_eng_queue_tick;
         let eng_in_flight = last > 0 && obs.tick.saturating_sub(last) < eng_gap;
-        if engs < desired_engs && !eng_in_flight && remaining_cap >= eng_supply && budget >= eng_cost {
-            mem.last_eng_queue_tick = obs.tick;
-            out.push(PlayerCommand::QueueUnit { player_id, building_id: b.id, kind: UnitKind::Engineer });
-            budget -= eng_cost;
-            inf_avail = (inf_avail - eng_cost).max(0.0);
-            engs += 1;
-            remaining_cap -= eng_supply;
-        } else if (engs > 0 || eng_in_flight || infs == 0)
-            && infs + b.queue_len < max_inf
-            && remaining_cap >= inf_supply
-            && inf_avail >= inf_cost
+        let affords = |kind: UnitKind, credits: f32| {
+            c.supply_left >= kind.supply_cost() as usize && credits >= kind.credit_cost() as f32
+        };
+        let kind = if c.engs < desired_engs && !eng_in_flight && affords(UnitKind::Engineer, purse.budget)
         {
-            out.push(PlayerCommand::QueueUnit { player_id, building_id: b.id, kind: UnitKind::Infantry });
-            inf_avail -= inf_cost;
-            budget -= inf_cost;
-            infs += 1;
-            remaining_cap -= inf_supply;
-        }
+            mem.last_eng_queue_tick = obs.tick;
+            c.engs += 1;
+            UnitKind::Engineer
+        } else if (c.engs > 0 || eng_in_flight || c.infs == 0)
+            && c.infs + b.queue_len < max_inf
+            && affords(UnitKind::Infantry, purse.avail)
+        {
+            c.infs += 1;
+            UnitKind::Infantry
+        } else {
+            continue;
+        };
+        out.push(PlayerCommand::QueueUnit { player_id: obs.player_id, building_id: b.id, kind });
+        let cost = kind.credit_cost() as f32;
+        purse.budget -= cost;
+        purse.avail = (purse.avail - cost).max(0.0);
+        c.supply_left -= kind.supply_cost() as usize;
     }
 }

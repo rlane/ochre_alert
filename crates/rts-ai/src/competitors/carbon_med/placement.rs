@@ -8,22 +8,17 @@ use super::memory::TacticalMemory;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TechFocus { ArmorFirst, AirFirst, Balanced }
-
 impl TechFocus {
-    pub fn for_player(player_id: u8) -> Self {
-        match player_id % 3 { 0 => Self::ArmorFirst, 1 => Self::AirFirst, _ => Self::Balanced }
-    }
+    pub fn for_player(player_id: u8) -> Self { match player_id % 3 { 0 => Self::ArmorFirst, 1 => Self::AirFirst, _ => Self::Balanced } }
 }
-
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BuildingCounts {
-    pub barracks: usize, pub complete_barracks: usize,
-    pub factories: usize, pub complete_factories: usize,
-    pub helipads: usize, pub complete_helipads: usize,
-    pub ally_factories: usize, pub ally_helipads: usize,
+    pub barracks: usize, pub complete_barracks: usize, pub factories: usize, pub complete_factories: usize,
+    pub helipads: usize, pub complete_helipads: usize, pub ally_factories: usize, pub ally_helipads: usize,
 }
 
 impl BuildingCounts {
+    /// Tallies owned, completed, pending, and allied production buildings from observation and memory.
     pub fn from_obs(obs: &BotObservation<'_>, mem: &TacticalMemory) -> Self {
         let mut c = Self::default();
         for b in &obs.my_buildings {
@@ -34,15 +29,8 @@ impl BuildingCounts {
                 _ => {}
             }
         }
-        if let Some(pb) = mem.pending_build {
-            if !obs.my_buildings.iter().any(|b| b.kind == pb.kind && (b.x - pb.x).powi(2) + (b.z - pb.z).powi(2) < 9.0 * 9.0) {
-                match pb.kind {
-                    BuildingKind::Barracks => c.barracks += 1,
-                    BuildingKind::Factory => c.factories += 1,
-                    BuildingKind::Helipad => c.helipads += 1,
-                    _ => {}
-                }
-            }
+        if let Some(pb) = mem.pending_build.filter(|pb| !obs.my_buildings.iter().any(|b| b.kind == pb.kind && (b.x - pb.x).powi(2) + (b.z - pb.z).powi(2) < 9.0 * 9.0)) {
+            match pb.kind { BuildingKind::Barracks => c.barracks += 1, BuildingKind::Factory => c.factories += 1, BuildingKind::Helipad => c.helipads += 1, _ => {} }
         }
         for b in &obs.ally_buildings {
             match b.kind { BuildingKind::Factory => c.ally_factories += 1, BuildingKind::Helipad => c.ally_helipads += 1, _ => {} }
@@ -51,6 +39,7 @@ impl BuildingCounts {
     }
 }
 
+/// Returns `(distinct_ally_count, own_team_slot_index)` computed from visible allied owners.
 pub fn team_role_info(obs: &BotObservation<'_>) -> (usize, usize) {
     let mut mask = 0u64;
     for u in &obs.ally_units { if u.owner < 64 && u.owner != obs.player_id { mask |= 1u64 << u.owner; } }
@@ -59,17 +48,16 @@ pub fn team_role_info(obs: &BotObservation<'_>) -> (usize, usize) {
     (mask.count_ones() as usize, lower_mask.count_ones() as usize)
 }
 
+/// Chooses the next production building and credit threshold to construct or save toward.
 pub fn desired_next_building(obs: &BotObservation<'_>, mem: &TacticalMemory, focus: TechFocus, allow_full_tech: bool, for_savings: bool) -> Option<(BuildingKind, f32)> {
     let mut bc = BuildingCounts::from_obs(obs, mem);
     if for_savings {
-        if let Some(pb) = mem.pending_build {
-            if !obs.my_buildings.iter().any(|b| b.kind == pb.kind && (b.x - pb.x).powi(2) + (b.z - pb.z).powi(2) < 9.0 * 9.0) {
-                match pb.kind {
-                    BuildingKind::Barracks => bc.barracks = bc.barracks.saturating_sub(1),
-                    BuildingKind::Factory => bc.factories = bc.factories.saturating_sub(1),
-                    BuildingKind::Helipad => bc.helipads = bc.helipads.saturating_sub(1),
-                    _ => {}
-                }
+        if let Some(pb) = mem.pending_build.filter(|pb| !obs.my_buildings.iter().any(|b| b.kind == pb.kind && (b.x - pb.x).powi(2) + (b.z - pb.z).powi(2) < 9.0 * 9.0)) {
+            match pb.kind {
+                BuildingKind::Barracks => bc.barracks = bc.barracks.saturating_sub(1),
+                BuildingKind::Factory => bc.factories = bc.factories.saturating_sub(1),
+                BuildingKind::Helipad => bc.helipads = bc.helipads.saturating_sub(1),
+                _ => {}
             }
         }
     }
@@ -103,7 +91,7 @@ pub fn desired_next_building(obs: &BotObservation<'_>, mem: &TacticalMemory, foc
         }
     }
 
-    if bc.factories < 2 && bc.complete_factories >= 1 && (mem.saving_second_factory || (my_tanks >= 4 && obs.economy.credits >= 1150.0) || obs.economy.credits >= 1550.0) {
+    if bc.factories < 2 && bc.complete_factories >= 1 && (mem.saving_second_factory || obs.economy.credits >= 2250.0) {
         return cost_of(BuildingKind::Factory);
     }
     if (bc.helipads == 0 && want_helipad_now) || (obs.economy.credits >= 2500.0 && bc.helipads < 2 && enemy_air) { return cost_of(BuildingKind::Helipad); }
@@ -111,11 +99,7 @@ pub fn desired_next_building(obs: &BotObservation<'_>, mem: &TacticalMemory, foc
     None
 }
 
-#[inline]
-pub fn snap_build_center(coord: f32, footprint: u8) -> f32 {
-    if footprint.is_multiple_of(2) { coord.round() } else { coord.floor() + 0.5 }
-}
-
+#[inline] pub fn snap_build_center(coord: f32, footprint: u8) -> f32 { if footprint.is_multiple_of(2) { coord.round() } else { coord.floor() + 0.5 } }
 fn clear_of_ally_builder(obs: &BotObservation<'_>, cx: f32, cz: f32, keepout: f32) -> bool {
     !obs.ally_units.iter().any(|a| a.kind == UnitKind::Engineer && (a.x - cx).powi(2) + (a.z - cz).powi(2) < keepout * keepout
         && !obs.ally_buildings.iter().any(|ab| ab.is_complete() && (a.x - ab.x).powi(2) + (a.z - ab.z).powi(2) < 7.0 * 7.0))

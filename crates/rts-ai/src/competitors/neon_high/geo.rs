@@ -194,7 +194,7 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
         if let Some((dx, dz)) = mem.intel.enemy_capturing_derrick {
             if in_r(hx, hz, dx, dz, 115.0) { return (dx, dz); }
         }
-        return mem.staging_point(obs, 18.0);
+        return mem.staging_point(obs, 22.0);
     }
 
     let tank_siege = |bx: f32, bz: f32| {
@@ -206,8 +206,11 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
 
     if prefer_buildings {
         if let Some((px, pz)) = mem.ally_attack_ping {
-            if let Some(eb) = min_score(obs.enemy_buildings.iter().filter(|b| b.kind.is_production() && in_r(b.x, b.z, px, pz, 48.0)), |b| dist_sq(b.x, b.z, px, pz)) {
+            if let Some(eb) = min_score(obs.enemy_buildings.iter().filter(|b| b.kind.is_production() && in_r(b.x, b.z, px, pz, 52.0)), |b| dist_sq(b.x, b.z, px, pz)) {
                 return tank_siege(eb.x, eb.z);
+            }
+            if let Some(eu) = min_score(obs.enemy_units.iter().filter(|e| !e.kind.is_air() && in_r(e.x, e.z, px, pz, 52.0)), |e| dist_sq(e.x, e.z, px, pz)) {
+                return (eu.x, eu.z);
             }
         }
         if let Some(eb) = min_score(obs.enemy_buildings.iter().filter(|b| b.kind.is_production()), |b| dist_sq(b.x, b.z, hx, hz)) {
@@ -215,7 +218,12 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
         }
     }
 
-    if let Some(e) = min_score(obs.enemy_units.iter().filter(|e| !prefer_buildings || !e.kind.is_air()), |e| dist_sq(e.x, e.z, hx, hz)) {
+    if let Some(e) = min_score(obs.enemy_units.iter().filter(|e| !prefer_buildings || !e.kind.is_air()), |e| {
+        let d = dist(e.x, e.z, hx, hz);
+        if prefer_buildings {
+            d + match e.kind { UnitKind::Tank => -28.0, UnitKind::Infantry => 0.0, UnitKind::Engineer => 45.0, UnitKind::Helicopter => 999.0 }
+        } else { d }
+    }) {
         if let Some(eb) = obs.enemy_buildings.iter().find(|b| b.kind.is_production() && in_r(e.x, e.z, b.x, b.z, 12.0)) {
             return siege_arc_point(obs, eb.x, eb.z, hx, hz, if prefer_buildings { 34.0 } else { 22.0 }, !prefer_buildings);
         }

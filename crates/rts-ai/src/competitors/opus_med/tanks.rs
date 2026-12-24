@@ -20,112 +20,35 @@ const KITE_R: f32 = 30.0;
 const CRUSH_R: f32 = 14.5;
 const SPACING: f32 = 4.2;
 
+/// Orders collected per group, so that each group costs one command.
+#[derive(Default)]
+struct Groups {
+    attackers: Vec<u32>,
+    staging: Vec<u32>,
+    fire: BTreeMap<u32, Vec<u32>>,
+    /// Damage already pledged to each target by the platoon.
+    pledged: BTreeMap<u32, f32>,
+    /// Tanks backing off from Bazookas leave together on one order.
+    kiters: Vec<u32>,
+    kite_dir: (f32, f32),
+}
+
+/// Gives every Tank its job and sends one order per group.
 pub fn micro_tanks(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut Vec<PlayerCommand>) {
     let tanks: Vec<ObservedUnit> = of_kind(&obs.my_units, UnitKind::Tank).copied().collect();
     if tanks.is_empty() {
         return;
     }
-    let home = mem.home(obs);
-    let mut attackers: Vec<u32> = Vec::new();
-    let mut staging: Vec<u32> = Vec::new();
-    let mut fire: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    // Damage already pledged to each target by the platoon.
-    let mut pledged: BTreeMap<u32, f32> = BTreeMap::new();
-    // Tanks backing off from Bazookas leave together on one order.
-    let mut kiters: Vec<u32> = Vec::new();
-    let mut kite_dir = (0.0_f32, 0.0_f32);
-
+    let mut groups = Groups::default();
     // Rules are ordered by urgency; the first match wins.
     for tank in &tanks {
-        let is_attacker = mem.is_attacker(tank.id);
-        let since = mem.since(obs, tank.id);
-
-        if tank.hp < 220.0 && since >= 14 {
-            if let Some(p) = rotate_out(obs, &tanks, tank) {
-                mem.issue(obs, out, move_to(obs, vec![tank.id], p));
-                continue;
-            }
-        }
-        if let Some(victim) = crush_victim(obs, tank) {
-            if since >= 16 {
-                mem.issue(obs, out, move_to(obs, vec![tank.id], crush_point(obs, tank, victim)));
-            }
-            continue;
-        }
-        if let Some(away) = kite(obs, tank, home) {
-            if since >= 40 {
-                kiters.push(tank.id);
-                kite_dir.0 += away.0;
-                kite_dir.1 += away.1;
-            }
-            continue;
-        }
-        // Step out of the blast zone of a building that allies are shelling.
-        let blast_zone = production(&obs.enemy_buildings).find(|b| {
-            within(tank, b, 6.0)
-                && friends(obs).any(|a| {
-                    a.id != tank.id
-                        && matches!(a.kind, UnitKind::Tank | UnitKind::Helicopter)
-                        && within(a, b, 28.0)
-                })
-        });
-        if let Some(eb) = blast_zone {
-            if since >= 20 {
-                let p = siege_arc_point(obs, eb, home, TANK_STANDOFF, false);
-                mem.issue(obs, out, move_to(obs, vec![tank.id], p));
-            }
-            continue;
-        }
-
         let armor_near = of_kind(&obs.enemy_units, UnitKind::Tank).any(|e| within(tank, e, 50.0));
-        if let Some(target) = pick_focus(obs, &tanks, tank, &pledged, armor_near) {
-            *pledged.entry(target.id).or_insert(0.0) += SHELL_HP;
-            let d = dist(tank, target);
-            // Already parked with the right target as the nearest one: stationary auto-fire is
-            // more accurate than the walk-in an attack order would trigger.
-            let nearest_is_target = !obs
-                .enemy_units
-                .iter()
-                .any(|o| o.id != target.id && !o.kind.is_air() && within(o, tank, d));
-            if !tank.is_moving() && !tank.is_busy && d < 50.0 && nearest_is_target {
-                continue;
-            }
-            let retarget = mem.tank_targets.get(&tank.id) != Some(&target.id);
-            if (retarget && since >= 12) || since >= 70 {
-                fire.entry(target.id).or_default().push(tank.id);
-                mem.tank_targets.insert(tank.id, target.id);
-            }
+        if evade(obs, mem, &tanks, tank, &mut groups, out)
+            || duel(obs, mem, &tanks, tank, armor_near, &mut groups)
+            || shell_buildings(obs, mem, tank, armor_near, &mut groups)
+        {
             continue;
         }
-
-        // Siege production from standoff while nothing threatens us, or to finish it off.
-        let safe = !armor_near
-            && !of_kind(&obs.enemy_units, UnitKind::Infantry)
-                .any(|e| !e.is_garrisoned() && within(tank, e, 24.0));
-        let siege = production(&obs.enemy_buildings).filter(|b| {
-            let guarded = || of_kind(&obs.enemy_units, UnitKind::Tank).any(|e| within(e, b, 18.0));
-            (is_attacker || within(tank, b, 48.0)) && (b.hp < b.max_hp * 0.45 || (safe && !guarded()))
-        });
-        if let Some(b) = best(siege, |b| dist(tank, b) + hp_frac(b) * 30.0) {
-            if (!tank.is_busy && since >= 40) || since >= 85 {
-                fire.entry(b.id).or_default().push(tank.id);
-            }
-            continue;
-        }
-        // Demolish houses the enemy shoots from.
-        let houses = obs.civilian_buildings.iter().filter(|c| {
-            safe
-                && c.team != obs.team_id
-                && mem.contested_civ_buildings.contains_key(&c.id)
-                && within(tank, c, 50.0)
-        });
-        if let Some(c) = best(houses, |c| dist(tank, c) * 0.65 + hp_frac(c) * 45.0) {
-            if (!tank.is_busy && since >= 35) || since >= 65 {
-                fire.entry(c.id).or_default().push(tank.id);
-            }
-            continue;
-        }
-
         // A Tank parked at good range keeps firing: standing still triples its accuracy.
         let in_sweet_spot = obs.enemy_units.iter().any(|e| {
             !(e.kind.is_air() || e.is_fortified() || e.is_garrisoned())
@@ -134,32 +57,149 @@ pub fn micro_tanks(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut
         if in_sweet_spot && !tank.is_moving() {
             continue;
         }
+        let since = mem.since(obs, tank.id);
         if (!tank.is_busy && since >= 45) || since >= 130 {
-            if is_attacker { &mut attackers } else { &mut staging }.push(tank.id);
+            let attacks = mem.is_attacker(tank.id);
+            if attacks { &mut groups.attackers } else { &mut groups.staging }.push(tank.id);
         }
     }
+    send_groups(obs, mem, &tanks, groups, out);
+}
 
-    if !kiters.is_empty() {
-        let c = group_centroid(&tanks, &kiters, home);
-        let n = dist(kite_dir, (0.0, 0.0)).max(0.5);
-        let p = passable(obs, UnitKind::Tank, clamp_map(obs, along(c, kite_dir, n, 12.0), 5.0), 6);
-        mem.issue(obs, out, move_to(obs, kiters, p));
+/// Moves that save or reposition a Tank: rotate, crush, kite, leave a blast zone. Returns whether
+/// one applies.
+fn evade(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    tanks: &[ObservedUnit],
+    tank: &ObservedUnit,
+    groups: &mut Groups,
+    out: &mut Vec<PlayerCommand>,
+) -> bool {
+    let home = mem.home(obs);
+    let since = mem.since(obs, tank.id);
+    if tank.hp < 220.0 && since >= 14 {
+        if let Some(p) = rotate_out(obs, tanks, tank) {
+            mem.issue(obs, out, move_to(obs, vec![tank.id], p));
+            return true;
+        }
     }
-    for (target, ids) in fire {
+    if let Some(victim) = crush_victim(obs, tank) {
+        if since >= 16 {
+            mem.issue(obs, out, move_to(obs, vec![tank.id], crush_point(obs, tank, victim)));
+        }
+        return true;
+    }
+    if let Some(away) = kite(obs, tank, home) {
+        if since >= 40 {
+            groups.kiters.push(tank.id);
+            groups.kite_dir.0 += away.0;
+            groups.kite_dir.1 += away.1;
+        }
+        return true;
+    }
+    let Some(eb) = blast_zone(obs, tank, 6.0) else { return false };
+    if since >= 20 {
+        let p = siege_arc_point(obs, eb, home, TANK_STANDOFF, false);
+        mem.issue(obs, out, move_to(obs, vec![tank.id], p));
+    }
+    true
+}
+
+/// Assigns the platoon's focus target. Returns whether there is one.
+fn duel(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    tanks: &[ObservedUnit],
+    tank: &ObservedUnit,
+    armor_near: bool,
+    groups: &mut Groups,
+) -> bool {
+    let Some(target) = pick_focus(obs, tanks, tank, &groups.pledged, armor_near) else { return false };
+    *groups.pledged.entry(target.id).or_insert(0.0) += SHELL_HP;
+    let d = dist(tank, target);
+    // Already parked with the right target as the nearest one: stationary auto-fire is more
+    // accurate than the walk-in an attack order would trigger.
+    let nearest_is_target =
+        !obs.enemy_units.iter().any(|o| o.id != target.id && !o.kind.is_air() && within(o, tank, d));
+    if !tank.is_moving() && !tank.is_busy && d < 50.0 && nearest_is_target {
+        return true;
+    }
+    let since = mem.since(obs, tank.id);
+    let retarget = mem.tank_targets.get(&tank.id) != Some(&target.id);
+    if (retarget && since >= 12) || since >= 70 {
+        groups.fire.entry(target.id).or_default().push(tank.id);
+        mem.tank_targets.insert(tank.id, target.id);
+    }
+    true
+}
+
+/// Sieges production from standoff while nothing threatens us (or to finish it off), then houses
+/// the enemy shoots from. Returns whether there is a building to shell.
+fn shell_buildings(
+    obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
+    tank: &ObservedUnit,
+    armor_near: bool,
+    groups: &mut Groups,
+) -> bool {
+    let since = mem.since(obs, tank.id);
+    let safe = !armor_near
+        && !of_kind(&obs.enemy_units, UnitKind::Infantry)
+            .any(|e| !e.is_garrisoned() && within(tank, e, 24.0));
+    let siege = production(&obs.enemy_buildings).filter(|b| {
+        let guarded = || of_kind(&obs.enemy_units, UnitKind::Tank).any(|e| within(e, b, 18.0));
+        (mem.is_attacker(tank.id) || within(tank, b, 48.0))
+            && (b.hp < b.max_hp * 0.45 || (safe && !guarded()))
+    });
+    if let Some(b) = best(siege, |b| dist(tank, b) + hp_frac(b) * 30.0) {
+        if (!tank.is_busy && since >= 40) || since >= 85 {
+            groups.fire.entry(b.id).or_default().push(tank.id);
+        }
+        return true;
+    }
+    let houses = obs.civilian_buildings.iter().filter(|c| {
+        safe && c.team != obs.team_id
+            && mem.contested_civ_buildings.contains_key(&c.id)
+            && within(tank, c, 50.0)
+    });
+    let Some(c) = best(houses, |c| dist(tank, c) * 0.65 + hp_frac(c) * 45.0) else { return false };
+    if (!tank.is_busy && since >= 35) || since >= 65 {
+        groups.fire.entry(c.id).or_default().push(tank.id);
+    }
+    true
+}
+
+/// Emits the collected group orders: kite, fire, advance, stage.
+fn send_groups(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    tanks: &[ObservedUnit],
+    mut groups: Groups,
+    out: &mut Vec<PlayerCommand>,
+) {
+    let home = mem.home(obs);
+    if !groups.kiters.is_empty() {
+        let c = group_centroid(tanks, &groups.kiters, home);
+        let n = dist(groups.kite_dir, (0.0, 0.0)).max(0.5);
+        let p = clamp_map(obs, along(c, groups.kite_dir, n, 12.0), 5.0);
+        mem.issue(obs, out, move_to(obs, groups.kiters, passable(obs, UnitKind::Tank, p, 6)));
+    }
+    for (target, ids) in groups.fire {
         mem.issue(obs, out, attack(obs, ids, target));
     }
-    if !attackers.is_empty() {
-        advance(obs, mem, &tanks, attackers, out);
+    if !groups.attackers.is_empty() {
+        advance(obs, mem, tanks, groups.attackers, out);
     }
     let stage = pick_ground_combat_target(obs, mem, true, false);
-    drop_settled(obs, &mut mem.last_tank_group_cmd_tick, &mut staging, stage, 11.0);
-    if !staging.is_empty() {
+    drop_settled(obs, &mut mem.last_tank_group_cmd_tick, &mut groups.staging, stage, 11.0);
+    if !groups.staging.is_empty() {
         let quiet = obs.enemy_units.is_empty() && obs.enemy_buildings.is_empty();
-        let order = if staging.len() >= 3 && quiet {
+        let order = if groups.staging.len() >= 3 && quiet {
             let facing = (stage.1 - home.1).atan2(stage.0 - home.0);
-            formation(obs, staging, stage, facing, SPACING)
+            formation(obs, groups.staging, stage, facing, SPACING)
         } else {
-            move_to(obs, staging, stage)
+            move_to(obs, groups.staging, stage)
         };
         mem.issue(obs, out, order);
     }
@@ -272,6 +312,20 @@ fn pick_focus<'a>(
     best(costs, |c| c.0).map(|c| c.1)
 }
 
+/// Where a strung-out column closes up before it reaches the enemy: Tanks that arrive one by one are
+/// shelled one by one. Distant reinforcements are not waited for.
+fn form_up(
+    mem: &TacticalMemory,
+    tanks: &[ObservedUnit],
+    lead: (f32, f32),
+    left: f32,
+) -> Option<(f32, f32)> {
+    let column = || tanks.iter().filter(|t| mem.is_attacker(t.id) && within(*t, lead, 60.0));
+    let center = centroid(column())?;
+    let strung_out = column().filter(|t| !within(*t, center, 17.0)).count() * 4 > column().count();
+    (strung_out && (50.0..130.0).contains(&left)).then_some(center)
+}
+
 /// Moves the attacking group: wait for teammates and the Infantry screen while nothing is near,
 /// spread out at cannon standoff once the enemy is in view.
 fn advance(
@@ -307,6 +361,9 @@ fn advance(
             let inf_left = dist(*s, target);
             left + 6.0 < inf_left && inf_left - left < 70.0
         });
+    }
+    if !contact && regroup.is_none() {
+        regroup = form_up(mem, tanks, lead, left);
     }
 
     let enemy_known =

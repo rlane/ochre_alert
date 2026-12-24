@@ -2,7 +2,6 @@
 
 use rts_sim::types::{FowState, UnitKind};
 
-use super::derricks::enemy_derrick_target;
 use super::geom::*;
 use super::memory::{TacticalMemory, WAVE_REACH};
 use crate::observe::BotObservation;
@@ -62,8 +61,8 @@ fn team_anchor(obs: &BotObservation<'_>, home: (f32, f32)) -> (f32, f32) {
     centroid(production(&obs.my_buildings).chain(production(&obs.ally_buildings))).unwrap_or(home)
 }
 
-/// Main ground objective: defend the base, then (attackers only) visible enemies, Derricks, the
-/// enemy base and exploration. Everyone else stages in front of home. `armor` picks for Tanks.
+/// Main ground objective: defend the base, then (attackers only) visible enemies, the enemy
+/// base and exploration. Everyone else stages in front of home. `armor` picks for Tanks.
 pub fn pick_ground_combat_target(
     obs: &BotObservation<'_>,
     mem: &TacticalMemory,
@@ -79,7 +78,9 @@ pub fn pick_ground_combat_target(
     let threats = targets().filter(|e| {
         within(e, home, reach) || production(&obs.ally_buildings).any(|b| within(e, b, 46.0))
     });
-    if let Some(threat) = nearest(threats, home) {
+    // A marching wave only turns back for a real attack.
+    let serious = !is_attacker || power_sum(threats.clone()) >= 4.0;
+    if let Some(threat) = nearest(threats, home).filter(|_| serious) {
         return threat.pos();
     }
 
@@ -100,7 +101,13 @@ pub fn pick_ground_combat_target(
     }
 
     let wave = mem.wave_center(obs);
-    let in_reach = targets().filter(|e| wave.is_none_or(|c| within(e, c, WAVE_REACH)));
+    // Armor marches on past lone soldiers: chasing every blip leaves it crawling under fire.
+    let divert = !armor
+        || wave.is_none_or(|c| {
+            mem.enemy_power_near(obs.tick, c, WAVE_REACH) >= mem.params.divert_power
+        });
+    let in_reach =
+        targets().filter(|e| divert && wave.is_none_or(|c| within(e, c, WAVE_REACH)));
     if let Some(enemy) = nearest(in_reach, anchor) {
         // Hold at weapon standoff from a building the enemy hugs, outside its splash zone. (Tanks
         // never get here with a production building in view.)
@@ -118,12 +125,8 @@ pub fn pick_ground_combat_target(
     if let Some(eb) = base {
         return siege_arc_point(obs, eb, anchor, INF_FLANK_STANDOFF, true);
     }
-    if let Some(p) = mem.recent_contact(obs) {
+    if let Some(p) = mem.recent_contact(obs).filter(|_| divert) {
         return p;
-    }
-    // Enemy Derricks outside their base are worth a detour, unless we can finish the game.
-    if let Some(d) = enemy_derrick_target(obs, mem).filter(|_| !mem.ahead(obs)) {
-        return siege_arc_point(obs, d, home, 6.0, !armor);
     }
     // Stop short of a remembered building: Tanks see it from there and out-range its defenders.
     let near = if armor { 27.0 } else { 20.0 };

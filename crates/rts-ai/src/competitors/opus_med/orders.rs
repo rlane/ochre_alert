@@ -133,8 +133,6 @@ pub fn command_unit_ids(c: &PlayerCommand) -> Vec<u32> {
 pub fn command_priority(obs: &BotObservation<'_>, c: &PlayerCommand) -> CommandPriority {
     match c {
         PlayerCommand::HelipadReload { .. }
-        | PlayerCommand::ArtilleryCall { .. }
-        | PlayerCommand::SmokeCall { .. }
         | PlayerCommand::RepairAtBuilding { .. }
         | PlayerCommand::Fortify { .. } => CommandPriority::CriticalSurvival,
         PlayerCommand::BuildOrder { .. } | PlayerCommand::QueueUnit { .. } => CommandPriority::MacroProduction,

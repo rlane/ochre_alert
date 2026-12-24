@@ -16,13 +16,11 @@ pub mod tanks;
 pub mod wave;
 
 use rts_sim::PlayerCommand;
-
 use crate::apm::ApmLimiter;
 use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
 use crate::gene::Gene;
 use crate::observe::BotObservation;
 use crate::BotDifficulty;
-
 use genes::Params;
 use memory::TacticalMemory;
 use orders::admit_and_commit_prioritized;
@@ -30,19 +28,12 @@ use placement::TechFocus;
 
 #[derive(Debug, Clone)]
 pub struct Competitor {
-    pub player_id: u8,
-    pub team_id: u8,
-    pub difficulty: BotDifficulty,
-    pub focus: TechFocus,
-    pub params: Params,
-    decision_interval_ticks: u32,
-    last_decision_tick: u32,
-    initialized: bool,
-    memory: TacticalMemory,
-    pub apm: ApmLimiter,
+    pub player_id: u8, pub team_id: u8, pub difficulty: BotDifficulty, pub focus: TechFocus, pub params: Params,
+    decision_interval_ticks: u32, last_decision_tick: u32, initialized: bool, memory: TacticalMemory, pub apm: ApmLimiter,
 }
 
 impl Competitor {
+    /// Creates a new Competitor instance decoded from the shipped evolved genome.
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
         Self::from_genome(player_id, team_id, difficulty, &shipped_genome::<Self>())
     }
@@ -51,19 +42,11 @@ impl Competitor {
 impl EvolvableBot for Competitor {
     fn genes() -> &'static [Gene] { genes::GENES }
     fn genome_json() -> &'static str { include_str!("genome.json") }
-
     fn from_genome(player_id: u8, team_id: u8, difficulty: BotDifficulty, genome_vals: &[f32]) -> Self {
-        let decision_interval_ticks = match difficulty {
-            BotDifficulty::Easy => 30,
-            BotDifficulty::Normal => 14,
-            BotDifficulty::Hard | BotDifficulty::Brutal => 6,
-        };
+        let decision_interval_ticks = match difficulty { BotDifficulty::Easy => 30, BotDifficulty::Normal => 14, BotDifficulty::Hard | BotDifficulty::Brutal => 6 };
         Self {
-            player_id, team_id, difficulty,
-            focus: TechFocus::for_player(player_id),
-            params: Params::decode(genome_vals),
-            decision_interval_ticks, last_decision_tick: 0, initialized: false,
-            memory: TacticalMemory::default(), apm: ApmLimiter::default(),
+            player_id, team_id, difficulty, focus: TechFocus::for_player(player_id), params: Params::decode(genome_vals),
+            decision_interval_ticks, last_decision_tick: 0, initialized: false, memory: TacticalMemory::default(), apm: ApmLimiter::default(),
         }
     }
 }
@@ -90,12 +73,12 @@ impl CompetitorBot for Competitor {
         let rally = recon::pick_exploration_target(obs, hx, hz, &self.memory.remembered_enemy_buildings, self.memory.scout_phase, false);
         let allow_heavy = self.difficulty != BotDifficulty::Easy;
 
-        planner::plan_production(obs, &mut self.memory, self.focus, allow_heavy, &self.params, rally, &mut cmds);
+        let rem_cr = planner::plan_production(obs, &mut self.memory, self.focus, allow_heavy, &self.params, rally, &mut cmds);
         engineers::micro_engineers(obs, &mut self.memory, self.focus, allow_heavy, &mut cmds);
         infantry::micro_infantry(obs, &mut self.memory, &mut cmds);
         tanks::micro_tanks(obs, &mut self.memory, &self.params, &mut cmds);
         air::micro_helicopters(obs, &mut self.memory, &mut cmds);
-        support::micro_support_abilities(obs, &mut self.memory, &mut cmds);
+        support::micro_support_abilities(obs, &mut self.memory, rem_cr, &mut cmds);
 
         admit_and_commit_prioritized(&mut self.apm, &mut self.memory, tick, cmds)
     }

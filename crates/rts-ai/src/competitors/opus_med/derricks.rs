@@ -1,34 +1,10 @@
-//! Oil Derricks: which ones to capture, and which enemy ones a wave may raid.
+//! Oil Derricks: which ones to capture, and how many are still open.
 
-use rts_sim::types::{UnitKind, NEUTRAL_ID};
+use rts_sim::types::UnitKind;
 
 use super::geom::*;
 use super::memory::TacticalMemory;
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
-
-/// Nearest enemy-held Derrick well outside the enemy base (two-team games only). Maps are
-/// point-symmetric, so the never-seen mirror of a Derrick on our half is presumed theirs.
-pub fn enemy_derrick_target(obs: &BotObservation<'_>, mem: &TacticalMemory) -> Option<(f32, f32)> {
-    if obs.team_count != 2 || obs.tick < 3600 {
-        return None;
-    }
-    let home = mem.home(obs);
-    let foe = mirrored_home(obs, home);
-    let (w, h) = (obs.map_width as f32, obs.map_height as f32);
-    let derricks = || obs.oil_derricks.iter();
-    let seen = derricks().filter(|d| d.team != obs.team_id && d.team != NEUTRAL_ID).map(|d| d.pos());
-    let mirrored = derricks()
-        .filter(|d| d2(d, home) < d2(d, foe))
-        .map(|d| (w - d.x, h - d.z))
-        .filter(|m| derricks().all(|d| d2(d, *m) > 8.0 * 8.0));
-    let targets = seen
-        .chain(mirrored)
-        .filter(|d| d2(*d, foe) > 50.0 * 50.0)
-        // Raids stay on our side of the enemy's reach; a far corner strings the wave out.
-        .filter(|d| d2(*d, home) < d2(*d, foe) * 1.2)
-        .filter(|d| production(&obs.enemy_buildings).all(|b| d2(b, *d) > 40.0 * 40.0));
-    nearest(targets, home)
-}
 
 fn on_our_half(obs: &BotObservation<'_>, home: (f32, f32), d: &ObservedBuilding) -> bool {
     obs.team_count != 2 || d2(d, home) <= d2(d, mirrored_home(obs, home)) * 1.1

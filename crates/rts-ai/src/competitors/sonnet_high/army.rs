@@ -223,13 +223,7 @@ impl Army {
         // Break off a losing fight instead of feeding it.
         let main = core(&strikers);
         let (cx, cz) = centroid(&main);
-        let helpers: f32 = obs
-            .ally_units
-            .iter()
-            .filter(|u| u.kind != UnitKind::Engineer && dist(u.x, u.z, cx, cz) <= 30.0)
-            .map(strength)
-            .sum();
-        let local_own = power(&main) + helpers * self.params.ally_weight;
+        let local_own = power(&main);
         let local_enemy = intel.enemy_strength_near(obs, cx, cz, 30.0);
         let (hx, hz) = intel.home();
         if !near_cap

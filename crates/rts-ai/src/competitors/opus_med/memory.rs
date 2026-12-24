@@ -30,6 +30,7 @@ pub struct SeenEnemy {
     pub x: f32,
     pub z: f32,
     pub tick: u32,
+    pub hp: f32,
     pub fortified: bool,
 }
 
@@ -125,11 +126,6 @@ impl TacticalMemory {
     pub fn enemy_army_prior(&self, obs: &BotObservation<'_>) -> f32 {
         let ours = power_sum(friends(obs).filter(|u| u.kind != UnitKind::Engineer));
         (ours + self.my_lost_value + self.ally_lost_value - self.enemy_killed_value).max(0.0)
-    }
-
-    /// Our team's army is clearly larger than what the enemy can have left.
-    pub fn ahead(&self, obs: &BotObservation<'_>) -> bool {
-        self.enemy_army_prior(obs) < power_sum(friends(obs)) * self.params.press_ratio
     }
 
     /// Power of enemies seen within the last ~70 seconds.
@@ -228,21 +224,30 @@ impl TacticalMemory {
                 self.enemy_killed_value -= p;
             }
             let fortified = e.is_fortified() || e.is_garrisoned();
-            self.enemy_seen.insert(e.id, SeenEnemy { kind: e.kind, x: e.x, z: e.z, tick: now, fortified });
+            self.enemy_seen.insert(e.id, SeenEnemy { kind: e.kind, x: e.x, z: e.z, tick: now, hp: e.hp, fortified });
         }
-        // An enemy that vanished next to our forces while its last spot and the surroundings are in
-        // live vision has almost certainly died (otherwise it may have stepped back into the fog).
+        // An enemy that vanished while its last spot and the surroundings are in live vision has
+        // almost certainly died, and so has a vehicle one shell from death. Infantry may just have
+        // slipped into cover, so they only count close to our troops. Mistakes are reversed above.
         let visible = |x: f32, z: f32| obs.fow_at(x, z) == FowState::Visible;
+        let around = |s: &SeenEnemy| {
+            [(3.5, 0.0), (-3.5, 0.0), (0.0, 3.5), (0.0, -3.5)]
+                .iter()
+                .filter(|(dx, dz)| visible(s.x + dx, s.z + dz))
+                .count()
+        };
+        let near_us = |s: &SeenEnemy, r: f32| {
+            friends(obs).any(|u| u.kind != UnitKind::Engineer && within(u, s, r))
+        };
         let killed: Vec<(u32, f32)> = self
             .enemy_seen
             .iter()
-            .filter(|(_, s)| s.tick != now && now.saturating_sub(s.tick) <= 24 && s.kind != UnitKind::Engineer)
-            .filter(|(_, s)| {
-                [(0.0, 0.0), (3.5, 0.0), (-3.5, 0.0), (0.0, 3.5), (0.0, -3.5)]
-                    .iter()
-                    .all(|(dx, dz)| visible(s.x + dx, s.z + dz))
+            .filter(|(_, s)| s.tick != now && now.saturating_sub(s.tick) <= 24)
+            .filter(|(_, s)| match s.kind {
+                UnitKind::Engineer => false,
+                UnitKind::Infantry => visible(s.x, s.z) && around(s) == 4 && near_us(s, 26.0),
+                _ => near_us(s, 56.0) && (s.hp < 110.0 || (visible(s.x, s.z) && around(s) >= 3)),
             })
-            .filter(|(_, s)| friends(obs).any(|u| u.kind != UnitKind::Engineer && within(u, s, 26.0)))
             .map(|(id, s)| (*id, unit_power(s.kind)))
             .collect();
         for (id, power) in killed {

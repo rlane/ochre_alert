@@ -10,18 +10,19 @@ crate::gene::genes! {
         /// Combat power floor for a wave (Infantry = 1, Tank = 4.2).
         launch_power: f32 = 28.0, 16.0..=44.0;
         /// Launch margin demanded over the symmetric-economy estimate; fades by 0.3 in 3 minutes.
-        prior_margin: f32 = 1.3, 0.9..=1.6;
+        prior_margin: f32 = 1.65, 1.1..=2.4;
         /// Multiplier on the launch power floor in team games.
         team_power_scale: f32 = 1.2, 0.8..=2.0;
         /// Break off when local enemy power exceeds ours by this factor.
         retreat_ratio: f32 = 1.2, 0.8..=2.0;
-        /// A wave goes for the enemy base (not a Derrick) once the enemy's estimated army is below
-        /// this share of our team's.
-        press_ratio: f32 = 0.85, 0.5..=1.15;
+        /// Marching Tanks turn aside only for local enemy power of at least this much.
+        divert_power: f32 = 6.0, 1.0..=20.0;
         /// Own Infantry above which spare credits wait for Tanks instead.
-        infantry_cap: usize = 8, 5..=24;
+        infantry_cap: usize = 8, 3..=20;
         /// How far ahead of the home Tank line the two Infantry pickets dig in.
         picket_lead: f32 = 24.0, 12.0..=40.0;
+        /// While no enemy is near, home Tanks below this share of their health dock for repair.
+        dock_hp: f32 = 0.75, 0.5..=0.9375;
     }
 }
 

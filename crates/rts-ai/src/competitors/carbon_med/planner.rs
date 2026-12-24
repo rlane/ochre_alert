@@ -10,29 +10,222 @@ use super::orders::PrioritizedCmd;
 use super::placement::{desired_next_building, team_role_info, BuildingCounts, TechFocus};
 use super::recon::{opp_base, step_clamped};
 
-#[allow(clippy::too_many_arguments)]
-pub fn plan_production(
-    obs: &BotObservation<'_>, mem: &mut TacticalMemory, focus: TechFocus, allow_heavy_production: bool,
-    params: &Params, rally_target: (f32, f32), out_cmds: &mut Vec<PrioritizedCmd>,
-) {
-    let (mut eng_count, mut inf_count, mut tank_count, mut heli_count) = (0usize, 0usize, 0usize, 0usize);
-    for u in &obs.my_units {
-        match u.kind {
-            UnitKind::Engineer => eng_count += 1, UnitKind::Infantry => inf_count += 1,
-            UnitKind::Tank => tank_count += 1, UnitKind::Helicopter => heli_count += 1,
+struct PlanState<'a> {
+    obs: &'a BotObservation<'a>, params: &'a Params, bc: BuildingCounts, focus: TechFocus, allow_heavy: bool,
+    unit_cap: usize, remaining_cap: usize, pending_eng: usize, effective_eng: usize, inf_count: usize, tank_count: usize, heli_count: usize,
+    barracks_queued: usize, factory_queued: usize, helipad_queued: usize, is_2v2: bool, is_big_team: bool, team_slot: usize, small_map: bool,
+    has_factory: bool, has_helipad: bool, has_t2: bool, enemy_air: bool, attackers_near_base: usize, base_bldg_critical: bool, serious_emergency: bool,
+    home_x: f32, home_z: f32, rush_est: usize, pre_t2_inf_goal: usize, budget: f32, avail: f32, saving_for_tech: f32, support_reserve: f32,
+    want_arty_charge: bool, want_smoke_charge: bool, dominant_stalemate_arty: bool, enemy_tanks_vis: usize,
+}
+
+/// Computes credit reserves for the next tech building and off-map Artillery or Smoke charges.
+fn compute_tech_and_support_reserves(st: &mut PlanState<'_>, mem: &TacticalMemory) {
+    let obs = st.obs;
+    st.saving_for_tech = if let Some((next_bldg, _)) = desired_next_building(obs, mem, st.focus, st.allow_heavy, true) {
+        let ncost = next_bldg.credit_cost() as f32;
+        if next_bldg == BuildingKind::Barracks { if st.bc.barracks == 0 && !st.has_t2 { 0.0 } else { ncost } }
+        else if !st.has_t2 {
+            let have_screen = !mem.enemy_rush_advancing && st.effective_eng >= 2 && (st.inf_count + st.barracks_queued.saturating_sub(st.pending_eng)) >= st.pre_t2_inf_goal;
+            let close_lock = st.budget >= 1820.0 && st.effective_eng >= 1 && st.inf_count >= if mem.enemy_rush_detected && st.rush_est >= 9 { 9 } else { 3 } && !mem.enemy_rush_advancing && st.attackers_near_base <= 1;
+            let locked_in = st.budget >= 600.0 && st.effective_eng >= 2 && st.inf_count >= st.pre_t2_inf_goal && !mem.enemy_rush_advancing;
+            let enemies_68 = obs.enemy_units.iter().filter(|e| e.kind != UnitKind::Engineer && (e.x - st.home_x).powi(2) + (e.z - st.home_z).powi(2) < 68.0 * 68.0).count();
+            let rush_stab = st.effective_eng >= 1 && mem.enemy_rush_detected && !mem.enemy_rush_advancing && enemies_68 <= 2 && st.attackers_near_base == 0 && st.inf_count >= 7 && !st.serious_emergency;
+            if (have_screen || close_lock || locked_in || rush_stab) && !st.serious_emergency { ncost } else { 0.0 }
+        } else if next_bldg == BuildingKind::Helipad && st.bc.helipads == 0 && !st.serious_emergency {
+            let big_air = st.is_big_team && st.team_slot == 1 && st.tank_count >= 3 && (st.budget >= 950.0 || (!st.enemy_air && st.tank_count >= 4) || st.inf_count >= 6);
+            let air_cnt = st.enemy_air && (!st.is_2v2 || st.bc.ally_helipads == 0) && (mem.recent_enemy_tanks == 0 || st.budget >= 1150.0 || (st.tank_count >= 4 && st.factory_queued >= 1)) && ((st.budget >= 750.0 && st.inf_count >= 4) || st.inf_count >= 7 || st.tank_count >= 3);
+            if big_air || air_cnt || (st.bc.factories >= 2 && st.tank_count >= 6 && st.factory_queued >= 1 && st.budget >= 1650.0) || st.budget >= 2350.0 { ncost } else { 0.0 }
+        } else if next_bldg == BuildingKind::Factory && st.bc.factories == 1 && !st.serious_emergency && st.factory_queued >= 1 && (mem.saving_second_factory || st.budget >= 2200.0) {
+            ncost
+        } else if next_bldg == BuildingKind::Factory && st.bc.factories == 0 && st.has_helipad && !st.serious_emergency && (st.heli_count >= 3 || st.budget >= 1200.0) {
+            ncost
+        } else { 0.0 }
+    } else { 0.0 };
+
+    st.avail = if st.serious_emergency { st.budget } else { (st.budget - st.saving_for_tech).max(0.0) };
+    st.enemy_tanks_vis = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).count();
+    let enemy_static = obs.enemy_units.iter().filter(|e| !e.is_moving() && (e.kind == UnitKind::Tank || (e.kind == UnitKind::Infantry && e.is_fortified()))).count();
+    let wounded_tank_fire = obs.my_units.iter().any(|u| u.kind == UnitKind::Tank && !u.is_docked() && u.hp < u.max_hp * 0.50 && st.enemy_tanks_vis >= 1);
+    let team_tanks = st.tank_count + obs.ally_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
+    let my_arty_slot = !st.is_2v2 || ((obs.tick / 1200) as usize + st.team_slot).is_multiple_of(2);
+    st.dominant_stalemate_arty = (!obs.enemy_buildings.is_empty() || !mem.remembered_enemy_buildings.is_empty()) && my_arty_slot
+        && ((st.bc.complete_factories >= 2 && st.tank_count >= 5 && st.tank_count >= st.enemy_tanks_vis + 1)
+            || (st.tank_count >= 7 && st.tank_count >= st.enemy_tanks_vis + 3 && obs.tick >= 8400)
+            || (st.is_2v2 && st.tank_count >= 4 && team_tanks >= 8 && team_tanks >= st.enemy_tanks_vis * 2 + 2 && obs.tick >= 7200)
+            || (st.tank_count >= 9 && st.tank_count >= st.enemy_tanks_vis * 2 + 3));
+    let live_arty_target = obs.enemy_buildings.iter().any(|b| b.kind.is_production() && obs.fow_at(b.x, b.z) != FowState::Unexplored)
+        || !mem.remembered_enemy_buildings.is_empty() || enemy_static >= 4 || st.dominant_stalemate_arty;
+    st.want_smoke_charge = st.has_t2 && !st.serious_emergency && st.saving_for_tech <= 0.0
+        && st.budget < 780.0 && obs.economy.smoke_cooldown_sec <= 0.0 && st.tank_count >= 4
+        && (wounded_tank_fire || st.enemy_tanks_vis >= 2 || (st.enemy_tanks_vis >= 1 && enemy_static >= 3));
+    st.want_arty_charge = st.has_t2 && !st.serious_emergency && !st.want_smoke_charge && my_arty_slot && st.saving_for_tech <= 0.0 && st.budget < 1030.0 && obs.economy.artillery_cooldown_sec <= 0.0
+        && ((st.tank_count >= 9 && (st.factory_queued >= 1 || st.budget >= 700.0)) || (st.dominant_stalemate_arty && (st.factory_queued >= 1 || st.budget >= 620.0)))
+        && (st.tank_count >= mem.recent_enemy_tanks || (st.is_2v2 && team_tanks >= mem.recent_enemy_tanks + 1)) && live_arty_target;
+    st.support_reserve = if st.want_smoke_charge { 500.0 } else if st.want_arty_charge { 1000.0 } else { 0.0 };
+}
+
+/// Queues priority Helicopters and Tanks across completed Helipads and Factories.
+fn queue_heavy_vehicles(st: &mut PlanState<'_>, mem: &TacticalMemory, out_cmds: &mut Vec<PrioritizedCmd>) -> (bool, bool) {
+    let obs = st.obs;
+    let aa_rifle_floor = if mem.recent_enemy_tanks >= 1 { 3 } else { (mem.peak_enemy_air_seen * 2 + 4).clamp(7, 10) };
+    let need_urgent_aa_rifles = st.enemy_air && st.heli_count == 0
+        && ((st.inf_count + st.barracks_queued.saturating_sub(st.pending_eng)) < aa_rifle_floor || (mem.recent_enemy_tanks == 0 && st.tank_count + st.factory_queued >= 3));
+    let max_heavy_q = if st.allow_heavy { 2 } else { 1 };
+    let target_helis = if !st.allow_heavy { 1 }
+        else if st.enemy_air || (st.is_big_team && st.team_slot == 1) || !st.has_factory { ((st.unit_cap as f32 * 0.28 / UnitKind::Helicopter.supply_cost() as f32).round() as usize).clamp(3, 14) }
+        else if st.bc.factories >= 2 && st.tank_count >= 7 { 2 } else { 1 };
+    let target_tanks = if st.allow_heavy { ((st.unit_cap as f32 * 0.66 / UnitKind::Tank.supply_cost() as f32).round() as usize).clamp(6, 30) } else { 2 };
+    let (mut need_reserve_heli, mut need_reserve_tank) = (false, false);
+
+    for b in &obs.my_buildings {
+        if st.remaining_cap < UnitKind::Helicopter.supply_cost() as usize || !b.is_complete() || b.kind != BuildingKind::Helipad || b.queue_len >= max_heavy_q { continue; }
+        let eff_helis = st.heli_count + st.helipad_queued;
+        if eff_helis < target_helis {
+            let cost = UnitKind::Helicopter.credit_cost() as f32;
+            let want_prio = st.enemy_air || !st.has_factory || (st.is_big_team && st.team_slot == 1 && eff_helis < 4) || (eff_helis == 0 && st.tank_count >= 5 && st.factory_queued >= 1);
+            if (if b.queue_len >= 1 { (st.avail - st.support_reserve).max(0.0) } else { st.avail }) >= cost && want_prio {
+                out_cmds.push(PrioritizedCmd::queue_unit(obs.player_id, b.id, UnitKind::Helicopter));
+                (st.avail, st.budget) = ((st.avail - cost).max(0.0), st.budget - cost);
+                st.helipad_queued += 1;
+                st.remaining_cap -= UnitKind::Helicopter.supply_cost() as usize;
+            } else if want_prio && st.enemy_air && b.queue_len == 0 && st.saving_for_tech <= 0.0 {
+                need_reserve_heli = true;
+            }
         }
     }
-    let pending_eng = usize::from(mem.has_pending_engineer(obs.tick));
-    let mut effective_eng = eng_count + pending_eng;
 
+    let free_respawn_soon = st.effective_eng == 0 && obs.economy.engineer_respawn_timer > 0.0 && obs.economy.engineer_respawn_timer <= 6.0;
+    let urgent_eng_reserve = if st.has_t2 && st.bc.complete_barracks >= 1 && !free_respawn_soon && (st.effective_eng == 0 || (st.effective_eng == 1 && st.tank_count >= 2)) {
+        UnitKind::Engineer.credit_cost() as f32
+    } else { 0.0 };
+
+    if !need_urgent_aa_rifles {
+        for b in &obs.my_buildings {
+            if st.remaining_cap < UnitKind::Tank.supply_cost() as usize || !b.is_complete() || b.kind != BuildingKind::Factory || b.queue_len >= max_heavy_q { continue; }
+            let eff_tanks = st.tank_count + st.factory_queued;
+            if eff_tanks < target_tanks {
+                let cost = UnitKind::Tank.credit_cost() as f32;
+                let yield_to_heli = need_reserve_heli && st.enemy_air && st.heli_count + st.helipad_queued == 0 && eff_tanks >= 2;
+                let rebuild_barracks = st.bc.barracks == 0 && st.has_t2 && st.effective_eng >= 1 && (st.tank_count >= 2 || st.budget >= 650.0) && !st.serious_emergency;
+                let yield_to_eng = urgent_eng_reserve > 0.0 && st.budget < cost + urgent_eng_reserve && st.tank_count >= 2;
+                let bank_pad = st.enemy_air && st.bc.helipads == 0 && st.saving_for_tech >= 1900.0 && st.tank_count >= 3 && (mem.recent_enemy_tanks == 0 || st.budget >= 1200.0) && !st.serious_emergency;
+                let ability_hold = (st.want_smoke_charge && st.budget >= 460.0 && st.tank_count >= 5)
+                    || (st.want_arty_charge && st.budget >= 700.0 && (st.dominant_stalemate_arty || st.tank_count >= 9));
+                let hold_slot2_for_ability = b.queue_len >= 1 && (st.want_smoke_charge || st.want_arty_charge);
+                let idle_exempt = b.queue_len == 0 && st.budget >= cost && !rebuild_barracks && !yield_to_eng && !bank_pad && !ability_hold
+                    && (st.saving_for_tech <= 0.0 || st.bc.factories == 1 || st.budget >= st.saving_for_tech + cost || st.budget + 380.0 < st.saving_for_tech);
+                if !hold_slot2_for_ability && (((st.avail - st.support_reserve - urgent_eng_reserve).max(0.0) >= cost) || idle_exempt) && !yield_to_heli {
+                    out_cmds.push(PrioritizedCmd::queue_unit(obs.player_id, b.id, UnitKind::Tank));
+                    (st.avail, st.budget) = ((st.avail - cost).max(0.0), st.budget - cost);
+                    st.factory_queued += 1;
+                    st.remaining_cap -= UnitKind::Tank.supply_cost() as usize;
+                } else if b.queue_len <= 1 && (st.saving_for_tech <= 0.0 || b.queue_len == 0) && !yield_to_heli {
+                    need_reserve_tank = true;
+                }
+            }
+        }
+    }
+    (need_reserve_heli, need_reserve_tank)
+}
+
+/// Queues replacement/field Engineers and combined-arms/anti-rush Infantry at completed Barracks.
+fn queue_barracks_units(st: &mut PlanState<'_>, mem: &TacticalMemory, need_reserve_heli: bool, need_reserve_tank: bool, out_cmds: &mut Vec<PrioritizedCmd>) {
+    let obs = st.obs;
+    let opening_armor = mem.seen_own_tank_ids.len() >= 2 || (st.tank_count + st.factory_queued >= 2) || st.heli_count >= 2;
+    let emergency_inf_floor = if st.enemy_air && mem.recent_enemy_tanks == 0 { (mem.peak_enemy_air_seen * 2 + 3).clamp(7, 10) }
+        else if st.enemy_air { 5 } else if st.has_factory && opening_armor { if mem.recent_enemy_inf >= 7 { 6 } else { 5 } } else { 3 };
+    let desired_inf_screen = if st.enemy_air && mem.recent_enemy_tanks == 0 { (mem.peak_enemy_air_seen * 2 + 3).clamp(7, 11) }
+        else if st.enemy_air { (mem.peak_enemy_air_seen + 5).clamp(6, 8) }
+        else if st.has_factory && opening_armor {
+            let smin = 6.min(st.params.infantry_screen_cap);
+            (st.tank_count + 4).clamp(smin, st.params.infantry_screen_cap).max(if mem.recent_enemy_inf >= 7 { 8.min(st.params.infantry_screen_cap) } else { smin })
+        } else { 3 };
+
+    let eff_inf_now = st.inf_count + st.barracks_queued.saturating_sub(st.pending_eng);
+    let empty_fac_prio = st.has_factory && (!st.enemy_air || mem.recent_enemy_tanks >= 1) && st.factory_queued == 0 && need_reserve_tank;
+    let min_inf_heavy = if empty_fac_prio { if (st.serious_emergency && st.tank_count == 0) || st.enemy_air { 3 } else { 2 } } else { emergency_inf_floor };
+    let heavy_reserve = if st.allow_heavy && eff_inf_now >= min_inf_heavy {
+        if need_reserve_heli && (st.heli_count == 0 || st.factory_queued > 0 || (st.is_big_team && st.team_slot == 1)) { UnitKind::Helicopter.credit_cost() as f32 }
+        else if need_reserve_tank { if st.factory_queued == 0 { UnitKind::Tank.credit_cost() as f32 } else if opening_armor && eff_inf_now < if st.tank_count >= 6 { desired_inf_screen } else { 5.min(desired_inf_screen) } { 0.0 } else { 330.0 } }
+        else if need_reserve_heli { UnitKind::Helicopter.credit_cost() as f32 } else { 0.0 }
+    } else { 0.0 };
+
+    let inf_cost = UnitKind::Infantry.credit_cost() as f32;
+    let mut inf_avail = if st.has_factory && opening_armor && st.saving_for_tech > 0.0 && st.budget < 1850.0 && !empty_fac_prio && eff_inf_now < 4 && st.budget >= inf_cost {
+        (st.avail - heavy_reserve).max(inf_cost).min(st.budget)
+    } else {
+        (st.avail - heavy_reserve - if eff_inf_now >= 4 { st.support_reserve } else { 0.0 }).max(0.0)
+    };
+
+    let (opp_x, opp_z) = opp_base(obs, st.home_x, st.home_z);
+    let is_own_half_d = |dx: f32, dz: f32| (dx - st.home_x).powi(2) + (dz - st.home_z).powi(2) <= ((dx - opp_x).powi(2) + (dz - opp_z).powi(2)) * 1.08;
+    let capturable_derricks = obs.oil_derricks.iter().filter(|d| d.team != obs.team_id && is_own_half_d(d.x, d.z)).count();
+    let owned_derricks = obs.oil_derricks.iter().filter(|d| d.team == obs.team_id).count();
+    let own_half_derricks = obs.oil_derricks.iter().filter(|d| is_own_half_d(d.x, d.z)).count();
+
+    let want_pre_t2_third_eng = !st.is_2v2 && !st.has_t2 && !st.serious_emergency && (!mem.enemy_rush_advancing || st.inf_count >= 8) && st.inf_count >= 2 && owned_derricks < 3
+        && (if st.small_map { own_half_derricks >= 2 && capturable_derricks >= 1 } else { capturable_derricks >= 1 || (owned_derricks < 2 && obs.tick < 1800) }) && st.budget < 1800.0;
+    let desired_engs = if !st.allow_heavy || (st.attackers_near_base >= 3 && st.inf_count + st.tank_count * 2 < 4) { 1 }
+        else if st.has_t2 && opening_armor && (capturable_derricks >= 2 || obs.visible_scrap.len() >= 2 || st.bc.factories >= 2) { st.params.max_field_engineers }
+        else if want_pre_t2_third_eng || (st.has_t2 && (capturable_derricks >= 1 || !obs.visible_scrap.is_empty() || st.tank_count >= 9 || st.base_bldg_critical)) { 3 } else { 2 };
+
+    let max_inf = if !st.allow_heavy { 4 }
+        else if st.has_t2 {
+            if st.enemy_air && mem.recent_enemy_tanks == 0 { 16 }
+            else if (st.bc.factories >= 2 && st.budget >= 850.0) || mem.recent_enemy_inf >= 14 { st.params.infantry_screen_cap + 1 }
+            else if st.enemy_air { 9 }
+            else { desired_inf_screen.clamp(6.min(st.params.infantry_screen_cap), st.params.infantry_screen_cap) }
+        } else if st.serious_emergency || mem.enemy_rush_advancing {
+            if st.saving_for_tech > 0.0 && !st.serious_emergency { st.pre_t2_inf_goal } else { st.pre_t2_inf_goal.max(19) }
+        } else { st.pre_t2_inf_goal };
+
+    let max_barracks_q = if st.has_t2 || st.serious_emergency || mem.enemy_rush_detected || st.enemy_air { 2 } else { 1 };
+    let hold_for_aa_batch = obs.enemy_units.iter().filter(|e| {
+        e.kind == UnitKind::Helicopter && obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Barracks && (e.x - b.x).powi(2) + (e.z - b.z).powi(2) < 23.0 * 23.0)
+    }).count() >= 2 && st.inf_count == 0 && inf_avail < 160.0;
+
+    for b in &obs.my_buildings {
+        if st.remaining_cap == 0 || !b.is_complete() || b.kind != BuildingKind::Barracks || b.queue_len >= max_barracks_q { continue; }
+        let eff_inf = st.inf_count + st.barracks_queued.saturating_sub(st.pending_eng);
+        let want_scout_first = !st.has_t2 && !mem.enemy_rush_advancing && !st.serious_emergency && ((st.effective_eng == 1 && eff_inf == 0) || (st.effective_eng == 2 && eff_inf < 2));
+        let free_respawn = st.effective_eng == 0 && obs.economy.engineer_respawn_timer > 0.0 && obs.economy.engineer_respawn_timer <= 6.0;
+        let eng_cost = UnitKind::Engineer.credit_cost() as f32;
+        let can_afford_eng = if free_respawn { false }
+            else if st.effective_eng == 0 || (st.has_t2 && st.effective_eng < 2) { st.budget >= eng_cost }
+            else if st.has_t2 && st.effective_eng < desired_engs && st.support_reserve <= 0.0 && (capturable_derricks >= 1 || !obs.visible_scrap.is_empty() || st.tank_count >= 9 || st.bc.factories >= 2) {
+                st.budget >= eng_cost && ((st.factory_queued >= 1 && (st.effective_eng < 3 || st.budget >= eng_cost + 40.0)) || st.budget >= UnitKind::Tank.credit_cost() as f32 + eng_cost)
+            } else if empty_fac_prio { (st.avail - heavy_reserve - st.support_reserve).max(0.0) >= eng_cost }
+            else if !st.has_t2 && st.effective_eng < desired_engs { st.budget >= eng_cost && (st.saving_for_tech <= 0.0 || st.budget < 1800.0) }
+            else { (st.avail - heavy_reserve - st.support_reserve).max(0.0) >= eng_cost };
+
+        if !want_scout_first && st.effective_eng < desired_engs && st.remaining_cap >= UnitKind::Engineer.supply_cost() as usize && can_afford_eng && b.queue_len == 0 {
+            out_cmds.push(PrioritizedCmd::queue_unit(obs.player_id, b.id, UnitKind::Engineer));
+            (st.budget, st.avail, inf_avail) = (st.budget - eng_cost, (st.avail - eng_cost).max(0.0), (inf_avail - eng_cost).max(0.0));
+            (st.effective_eng, st.barracks_queued) = (st.effective_eng + 1, st.barracks_queued + 1);
+            st.remaining_cap -= UnitKind::Engineer.supply_cost() as usize;
+            continue;
+        }
+        if (st.inf_count + st.barracks_queued.saturating_sub(st.pending_eng)) < max_inf && st.remaining_cap >= UnitKind::Infantry.supply_cost() as usize && inf_avail >= inf_cost && !hold_for_aa_batch {
+            out_cmds.push(PrioritizedCmd::queue_unit(obs.player_id, b.id, UnitKind::Infantry));
+            (st.budget, st.avail, inf_avail) = (st.budget - inf_cost, (st.avail - inf_cost).max(0.0), inf_avail - inf_cost);
+            st.barracks_queued += 1;
+            st.remaining_cap -= UnitKind::Infantry.supply_cost() as usize;
+        }
+    }
+}
+
+/// Schedules unit production, rally points, anti-rush scaling, and tech/support credit reserves; returns unspent credits.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_production(obs: &BotObservation<'_>, mem: &mut TacticalMemory, focus: TechFocus, allow_heavy_production: bool, params: &Params, rally_target: (f32, f32), out_cmds: &mut Vec<PrioritizedCmd>) -> f32 {
+    let (mut eng_count, mut inf_count, mut tank_count, mut heli_count) = (0usize, 0usize, 0usize, 0usize);
+    for u in &obs.my_units {
+        match u.kind { UnitKind::Engineer => eng_count += 1, UnitKind::Infantry => inf_count += 1, UnitKind::Tank => tank_count += 1, UnitKind::Helicopter => heli_count += 1 }
+    }
+    let pending_eng = usize::from(mem.has_pending_engineer(obs.tick));
     let (mut barracks_queued, mut factory_queued, mut helipad_queued) = (0usize, 0usize, 0usize);
     for b in &obs.my_buildings {
-        match b.kind {
-            BuildingKind::Barracks => barracks_queued += b.queue_len,
-            BuildingKind::Factory => factory_queued += b.queue_len,
-            BuildingKind::Helipad => helipad_queued += b.queue_len,
-            _ => {}
-        }
+        match b.kind { BuildingKind::Barracks => barracks_queued += b.queue_len, BuildingKind::Factory => factory_queued += b.queue_len, BuildingKind::Helipad => helipad_queued += b.queue_len, _ => {} }
     }
 
     let (effective_units, unit_cap) = (obs.effective_supply_used(), obs.economy.unit_cap as usize);
@@ -42,17 +235,14 @@ pub fn plan_production(
             out_cmds.push(PrioritizedCmd::set_rally(obs.player_id, b.id, rx, rz));
         }
     }
-    if effective_units >= unit_cap { return; }
+    if effective_units >= unit_cap { return obs.economy.credits; }
 
     let bc = BuildingCounts::from_obs(obs, mem);
     let (distinct_allies, team_slot) = team_role_info(obs);
     let (is_2v2, is_big_team) = (distinct_allies == 1 || distinct_allies == 2, distinct_allies >= 3);
     let (has_factory, has_helipad) = (bc.complete_factories > 0, bc.complete_helipads > 0);
     let (has_t2, enemy_air) = (has_factory || has_helipad, mem.enemy_has_active_air(obs.tick));
-
-    let attackers_near_base = obs.enemy_units.iter().filter(|e| {
-        e.kind != UnitKind::Engineer && obs.my_buildings.iter().any(|b| b.kind.is_production() && (e.x - b.x).powi(2) + (e.z - b.z).powi(2) < 42.0 * 42.0)
-    }).count();
+    let attackers_near_base = obs.enemy_units.iter().filter(|e| e.kind != UnitKind::Engineer && obs.my_buildings.iter().any(|b| b.kind.is_production() && (e.x - b.x).powi(2) + (e.z - b.z).powi(2) < 42.0 * 42.0)).count();
     let base_bldg_critical = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.is_complete() && b.hp < b.max_hp * 0.72);
     let serious_emergency = base_bldg_critical || attackers_near_base >= inf_count + tank_count * 2 + 1
         || (attackers_near_base >= 2 && inf_count + tank_count == 0) || (enemy_air && inf_count + heli_count * 2 < 5 && attackers_near_base >= 1);
@@ -68,189 +258,17 @@ pub fn plan_production(
             if rush_est >= 12 { ((rush_est * 3) / 4 + 2).clamp(if small_map { 10 } else { 9 }, 13) } else if small_map { 7 } else { 6 }
         } else { 3 };
 
-    let mut budget = obs.economy.credits;
-    let saving_for_tech = if let Some((next_bldg, _)) = desired_next_building(obs, mem, focus, allow_heavy_production, true) {
-        let ncost = next_bldg.credit_cost() as f32;
-        if next_bldg == BuildingKind::Barracks { if bc.barracks == 0 && !has_t2 { 0.0 } else { ncost } }
-        else if !has_t2 {
-            let have_screen = !mem.enemy_rush_advancing && effective_eng >= 2 && (inf_count + barracks_queued.saturating_sub(pending_eng)) >= pre_t2_inf_goal;
-            let close_lock = budget >= 1820.0 && effective_eng >= 1 && inf_count >= if mem.enemy_rush_detected && rush_est >= 9 { 9 } else { 3 } && !mem.enemy_rush_advancing && attackers_near_base <= 1;
-            let locked_in = budget >= 600.0 && effective_eng >= 2 && inf_count >= pre_t2_inf_goal && !mem.enemy_rush_advancing;
-            let enemies_68 = obs.enemy_units.iter().filter(|e| e.kind != UnitKind::Engineer && (e.x - home_x).powi(2) + (e.z - home_z).powi(2) < 68.0 * 68.0).count();
-            let rush_stab = effective_eng >= 1 && mem.enemy_rush_detected && !mem.enemy_rush_advancing && enemies_68 <= 2 && attackers_near_base == 0 && inf_count >= 7 && !serious_emergency;
-            if (have_screen || close_lock || locked_in || rush_stab) && !serious_emergency { ncost } else { 0.0 }
-        } else if next_bldg == BuildingKind::Helipad && bc.helipads == 0 && !serious_emergency {
-            let big_air = is_big_team && team_slot == 1 && tank_count >= 3 && (budget >= 950.0 || (!enemy_air && tank_count >= 4) || inf_count >= 6);
-            let air_cnt = enemy_air && (!is_2v2 || bc.ally_helipads == 0) && (mem.recent_enemy_tanks == 0 || budget >= 1150.0 || (tank_count >= 4 && factory_queued >= 1)) && ((budget >= 750.0 && inf_count >= 4) || inf_count >= 7 || tank_count >= 3);
-            if big_air || air_cnt || (bc.factories >= 2 && tank_count >= 6 && factory_queued >= 1 && budget >= 1650.0) || budget >= 2350.0 { ncost } else { 0.0 }
-        } else if next_bldg == BuildingKind::Factory && bc.factories == 1 && !serious_emergency && (mem.saving_second_factory || (factory_queued >= 1 && tank_count >= 4 && budget >= 1150.0) || budget >= 1780.0) {
-            ncost
-        } else if next_bldg == BuildingKind::Factory && bc.factories == 0 && has_helipad && !serious_emergency && (heli_count >= 3 || budget >= 1200.0) {
-            ncost
-        } else { 0.0 }
-    } else { 0.0 };
-
-    let mut remaining_cap = unit_cap.saturating_sub(effective_units);
-    let mut avail = if serious_emergency { budget } else { (budget - saving_for_tech).max(0.0) };
-
-    let aa_rifle_floor = if mem.recent_enemy_tanks >= 1 { 3 } else { (mem.peak_enemy_air_seen * 2 + 4).clamp(7, 10) };
-    let need_urgent_aa_rifles = enemy_air && heli_count == 0
-        && ((inf_count + barracks_queued.saturating_sub(pending_eng)) < aa_rifle_floor || (mem.recent_enemy_tanks == 0 && tank_count + factory_queued >= 3));
-
-    let enemy_tanks_vis = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).count();
-    let enemy_static = obs.enemy_units.iter().filter(|e| !e.is_moving() && (e.kind == UnitKind::Tank || (e.kind == UnitKind::Infantry && e.is_fortified()))).count();
-    let wounded_tank_fire = obs.my_units.iter().any(|u| u.kind == UnitKind::Tank && !u.is_docked() && u.hp < u.max_hp * 0.50 && enemy_tanks_vis >= 1);
-    let team_tanks = tank_count + obs.ally_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
-    let my_arty_slot = !is_2v2 || ((obs.tick / 1200) as usize + team_slot).is_multiple_of(2);
-    let dominant_stalemate_arty = (!obs.enemy_buildings.is_empty() || !mem.remembered_enemy_buildings.is_empty()) && my_arty_slot
-        && ((bc.complete_factories >= 2 && tank_count >= 5 && tank_count >= enemy_tanks_vis + 1)
-            || (tank_count >= 7 && tank_count >= enemy_tanks_vis + 3 && obs.tick >= 8400)
-            || (is_2v2 && tank_count >= 4 && team_tanks >= 8 && team_tanks >= enemy_tanks_vis * 2 + 2 && obs.tick >= 7200)
-            || (tank_count >= 9 && tank_count >= enemy_tanks_vis * 2 + 3));
-    let live_arty_target = obs.enemy_buildings.iter().any(|b| b.kind.is_production() && obs.fow_at(b.x, b.z) == FowState::Visible) || enemy_static >= 4 || dominant_stalemate_arty;
-    let want_arty_charge = has_t2 && !serious_emergency && my_arty_slot && saving_for_tech <= 0.0 && budget < 1030.0 && obs.economy.artillery_cooldown_sec <= 0.0
-        && ((tank_count >= 5 && factory_queued >= 1) || (tank_count >= 4 && budget >= 620.0) || (dominant_stalemate_arty && (budget >= 360.0 || (factory_queued >= 1 && tank_count >= 6))))
-        && (tank_count >= mem.recent_enemy_tanks || (is_2v2 && team_tanks >= mem.recent_enemy_tanks + 2)) && live_arty_target;
-    let want_smoke_charge = has_t2 && !serious_emergency && saving_for_tech <= 0.0 && !want_arty_charge
-        && (410.0..530.0).contains(&budget) && obs.economy.smoke_cooldown_sec <= 0.0 && tank_count >= 3 && tank_count >= enemy_tanks_vis
-        && (wounded_tank_fire || (tank_count >= 4 && (enemy_tanks_vis >= 2 || (enemy_tanks_vis >= 1 && enemy_static >= 3))));
-    let support_reserve = if want_arty_charge { 1000.0 } else if want_smoke_charge { 500.0 } else { 0.0 };
-
-    let max_heavy_q = if allow_heavy_production { 2 } else { 1 };
-    let target_helis = if !allow_heavy_production { 1 }
-        else if enemy_air || (is_big_team && team_slot == 1) || !has_factory { ((unit_cap as f32 * 0.28 / UnitKind::Helicopter.supply_cost() as f32).round() as usize).clamp(3, 14) }
-        else if bc.factories >= 2 && tank_count >= 7 { 2 } else { 1 };
-    let target_tanks = if allow_heavy_production { ((unit_cap as f32 * 0.66 / UnitKind::Tank.supply_cost() as f32).round() as usize).clamp(6, 30) } else { 2 };
-    let (mut need_reserve_heli, mut need_reserve_tank) = (false, false);
-
-    for b in &obs.my_buildings {
-        if remaining_cap < UnitKind::Helicopter.supply_cost() as usize || !b.is_complete() || b.kind != BuildingKind::Helipad || b.queue_len >= max_heavy_q { continue; }
-        let eff_helis = heli_count + helipad_queued;
-        if eff_helis < target_helis {
-            let cost = UnitKind::Helicopter.credit_cost() as f32;
-            let want_prio = enemy_air || !has_factory || (is_big_team && team_slot == 1 && eff_helis < 4) || (eff_helis == 0 && tank_count >= 5 && factory_queued >= 1);
-            if (if b.queue_len >= 1 { (avail - support_reserve).max(0.0) } else { avail }) >= cost && want_prio {
-                out_cmds.push(PrioritizedCmd::queue_unit(obs.player_id, b.id, UnitKind::Helicopter));
-                (avail, budget) = ((avail - cost).max(0.0), budget - cost);
-                helipad_queued += 1;
-                remaining_cap -= UnitKind::Helicopter.supply_cost() as usize;
-            } else if want_prio && enemy_air && b.queue_len == 0 && saving_for_tech <= 0.0 {
-                need_reserve_heli = true;
-            }
-        }
-    }
-
-    let free_respawn_soon = effective_eng == 0 && obs.economy.engineer_respawn_timer > 0.0 && obs.economy.engineer_respawn_timer <= 6.0;
-    let urgent_eng_reserve = if has_t2 && bc.complete_barracks >= 1 && !free_respawn_soon && (effective_eng == 0 || (effective_eng == 1 && tank_count >= 2)) {
-        UnitKind::Engineer.credit_cost() as f32
-    } else { 0.0 };
-
-    if !need_urgent_aa_rifles {
-        for b in &obs.my_buildings {
-            if remaining_cap < UnitKind::Tank.supply_cost() as usize || !b.is_complete() || b.kind != BuildingKind::Factory || b.queue_len >= max_heavy_q { continue; }
-            let eff_tanks = tank_count + factory_queued;
-            if eff_tanks < target_tanks {
-                let cost = UnitKind::Tank.credit_cost() as f32;
-                let yield_to_heli = need_reserve_heli && enemy_air && heli_count + helipad_queued == 0 && eff_tanks >= 2;
-                let rebuild_barracks = bc.barracks == 0 && has_t2 && effective_eng >= 1 && (tank_count >= 2 || budget >= 650.0) && !serious_emergency;
-                let yield_to_eng = urgent_eng_reserve > 0.0 && budget < cost + urgent_eng_reserve && tank_count >= 2;
-                let bank_pad = enemy_air && bc.helipads == 0 && saving_for_tech >= 1900.0 && tank_count >= 3 && (mem.recent_enemy_tanks == 0 || budget >= 1200.0) && !serious_emergency;
-                let bank_2nd_fac = mem.saving_second_factory && bc.factories == 1 && saving_for_tech >= 2100.0 && tank_count >= 3 && (tank_count >= params.second_factory_tanks || budget >= 1050.0) && !serious_emergency;
-                let ability_hold = (want_smoke_charge && budget >= 410.0 && tank_count >= enemy_tanks_vis + 1)
-                    || (want_arty_charge && (dominant_stalemate_arty || (bc.complete_factories >= 2 && budget >= 700.0 && tank_count >= 5) || (budget >= 860.0 && tank_count >= 6 && tank_count >= enemy_tanks_vis + 2)));
-                let idle_exempt = b.queue_len == 0 && budget >= cost && !rebuild_barracks && !yield_to_eng && !bank_pad && !bank_2nd_fac && !ability_hold
-                    && (saving_for_tech <= 0.0 || budget >= saving_for_tech + cost || budget + 380.0 < saving_for_tech);
-                if ((avail - support_reserve - urgent_eng_reserve).max(0.0) >= cost || idle_exempt) && !yield_to_heli {
-                    out_cmds.push(PrioritizedCmd::queue_unit(obs.player_id, b.id, UnitKind::Tank));
-                    (avail, budget) = ((avail - cost).max(0.0), budget - cost);
-                    factory_queued += 1;
-                    remaining_cap -= UnitKind::Tank.supply_cost() as usize;
-                } else if b.queue_len <= 1 && (saving_for_tech <= 0.0 || b.queue_len == 0) && !yield_to_heli {
-                    need_reserve_tank = true;
-                }
-            }
-        }
-    }
-
-    let opening_armor = mem.seen_own_tank_ids.len() >= 2 || (tank_count + factory_queued >= 2) || heli_count >= 2;
-    let emergency_inf_floor = if enemy_air && mem.recent_enemy_tanks == 0 { (mem.peak_enemy_air_seen * 2 + 3).clamp(7, 10) }
-        else if enemy_air { 5 } else if has_factory && opening_armor { if mem.recent_enemy_inf >= 7 { 6 } else { 5 } } else { 3 };
-    let desired_inf_screen = if enemy_air && mem.recent_enemy_tanks == 0 { (mem.peak_enemy_air_seen * 2 + 3).clamp(7, 11) }
-        else if enemy_air { (mem.peak_enemy_air_seen + 5).clamp(6, 8) }
-        else if has_factory && opening_armor {
-            let smin = 6.min(params.infantry_screen_cap);
-            (tank_count + 4).clamp(smin, params.infantry_screen_cap).max(if mem.recent_enemy_inf >= 7 { 8.min(params.infantry_screen_cap) } else { smin })
-        } else { 3 };
-
-    let eff_inf_now = inf_count + barracks_queued.saturating_sub(pending_eng);
-    let empty_fac_prio = has_factory && (!enemy_air || mem.recent_enemy_tanks >= 1) && factory_queued == 0 && need_reserve_tank;
-    let min_inf_heavy = if empty_fac_prio { if (serious_emergency && tank_count == 0) || enemy_air { 3 } else { 2 } } else { emergency_inf_floor };
-    let heavy_reserve = if allow_heavy_production && eff_inf_now >= min_inf_heavy {
-        if need_reserve_heli && (heli_count == 0 || factory_queued > 0 || (is_big_team && team_slot == 1)) { UnitKind::Helicopter.credit_cost() as f32 }
-        else if need_reserve_tank { if factory_queued == 0 { UnitKind::Tank.credit_cost() as f32 } else if opening_armor && eff_inf_now < desired_inf_screen { 0.0 } else { 260.0 } }
-        else if need_reserve_heli { UnitKind::Helicopter.credit_cost() as f32 } else { 0.0 }
-    } else { 0.0 };
-
-    let inf_cost = UnitKind::Infantry.credit_cost() as f32;
-    let mut inf_avail = if has_factory && opening_armor && saving_for_tech > 0.0 && budget < 1850.0 && !empty_fac_prio && eff_inf_now < 4 && budget >= inf_cost {
-        (avail - heavy_reserve).max(inf_cost).min(budget)
-    } else {
-        (avail - heavy_reserve - if eff_inf_now >= 4 { support_reserve } else { 0.0 }).max(0.0)
+    let mut st = PlanState {
+        obs, params, bc, focus, allow_heavy: allow_heavy_production, unit_cap,
+        remaining_cap: unit_cap.saturating_sub(effective_units), pending_eng, effective_eng: eng_count + pending_eng,
+        inf_count, tank_count, heli_count, barracks_queued, factory_queued, helipad_queued,
+        is_2v2, is_big_team, team_slot, small_map, has_factory, has_helipad, has_t2, enemy_air,
+        attackers_near_base, base_bldg_critical, serious_emergency, home_x, home_z, rush_est, pre_t2_inf_goal,
+        budget: obs.economy.credits, avail: 0.0, saving_for_tech: 0.0, support_reserve: 0.0,
+        want_arty_charge: false, want_smoke_charge: false, dominant_stalemate_arty: false, enemy_tanks_vis: 0,
     };
-
-    let (opp_x, opp_z) = opp_base(obs, home_x, home_z);
-    let is_own_half_d = |dx: f32, dz: f32| (dx - home_x).powi(2) + (dz - home_z).powi(2) <= ((dx - opp_x).powi(2) + (dz - opp_z).powi(2)) * 1.08;
-    let capturable_derricks = obs.oil_derricks.iter().filter(|d| d.team != obs.team_id && is_own_half_d(d.x, d.z)).count();
-    let owned_derricks = obs.oil_derricks.iter().filter(|d| d.team == obs.team_id).count();
-    let own_half_derricks = obs.oil_derricks.iter().filter(|d| is_own_half_d(d.x, d.z)).count();
-
-    let want_pre_t2_third_eng = !is_2v2 && !has_t2 && !serious_emergency && (!mem.enemy_rush_advancing || inf_count >= 8) && inf_count >= 2 && owned_derricks < 3
-        && (if small_map { own_half_derricks >= 2 && capturable_derricks >= 1 } else { capturable_derricks >= 1 || (owned_derricks < 2 && obs.tick < 1800) }) && budget < 1800.0;
-    let desired_engs = if !allow_heavy_production || (attackers_near_base >= 3 && inf_count + tank_count * 2 < 4) { 1 }
-        else if has_t2 && opening_armor && (capturable_derricks >= 1 || !obs.visible_scrap.is_empty() || owned_derricks >= 3 || bc.factories >= 2) { params.max_field_engineers }
-        else if want_pre_t2_third_eng || (has_t2 && (opening_armor || base_bldg_critical)) { 3 } else { 2 };
-
-    let max_inf = if !allow_heavy_production { 4 }
-        else if has_t2 {
-            if enemy_air && mem.recent_enemy_tanks == 0 { 16 }
-            else if (bc.factories >= 2 && budget >= 850.0) || mem.recent_enemy_inf >= 14 { params.infantry_screen_cap + 1 }
-            else if enemy_air { 9 }
-            else { desired_inf_screen.clamp(6.min(params.infantry_screen_cap), params.infantry_screen_cap) }
-        } else if serious_emergency || mem.enemy_rush_advancing {
-            if saving_for_tech > 0.0 && !serious_emergency { pre_t2_inf_goal } else { pre_t2_inf_goal.max(19) }
-        } else { pre_t2_inf_goal };
-
-    let max_barracks_q = if has_t2 || serious_emergency || mem.enemy_rush_detected || enemy_air { 2 } else { 1 };
-    let hold_for_aa_batch = obs.enemy_units.iter().filter(|e| {
-        e.kind == UnitKind::Helicopter && obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Barracks && (e.x - b.x).powi(2) + (e.z - b.z).powi(2) < 23.0 * 23.0)
-    }).count() >= 2 && inf_count == 0 && inf_avail < 160.0;
-
-    for b in &obs.my_buildings {
-        if remaining_cap == 0 || !b.is_complete() || b.kind != BuildingKind::Barracks || b.queue_len >= max_barracks_q { continue; }
-        let eff_inf = inf_count + barracks_queued.saturating_sub(pending_eng);
-        let want_scout_first = !has_t2 && !mem.enemy_rush_advancing && !serious_emergency && ((effective_eng == 1 && eff_inf == 0) || (effective_eng == 2 && eff_inf < 2));
-        let free_respawn = effective_eng == 0 && obs.economy.engineer_respawn_timer > 0.0 && obs.economy.engineer_respawn_timer <= 6.0;
-        let eng_cost = UnitKind::Engineer.credit_cost() as f32;
-        let can_afford_eng = if free_respawn { false }
-            else if effective_eng == 0 || (has_t2 && effective_eng < 2) { budget >= eng_cost }
-            else if has_t2 && effective_eng < desired_engs && support_reserve <= 0.0 && (capturable_derricks >= 1 || !obs.visible_scrap.is_empty() || tank_count >= 2) {
-                budget >= eng_cost && ((factory_queued >= 1 && (effective_eng < 3 || budget >= eng_cost + 40.0)) || budget >= UnitKind::Tank.credit_cost() as f32 + eng_cost)
-            } else if empty_fac_prio { (avail - heavy_reserve - support_reserve).max(0.0) >= eng_cost }
-            else if !has_t2 && effective_eng < desired_engs { budget >= eng_cost && (saving_for_tech <= 0.0 || budget < 1800.0) }
-            else { (avail - heavy_reserve - support_reserve).max(0.0) >= eng_cost };
-
-        if !want_scout_first && effective_eng < desired_engs && remaining_cap >= UnitKind::Engineer.supply_cost() as usize && can_afford_eng && b.queue_len == 0 {
-            out_cmds.push(PrioritizedCmd::queue_unit(obs.player_id, b.id, UnitKind::Engineer));
-            (budget, avail, inf_avail) = (budget - eng_cost, (avail - eng_cost).max(0.0), (inf_avail - eng_cost).max(0.0));
-            (effective_eng, barracks_queued) = (effective_eng + 1, barracks_queued + 1);
-            remaining_cap -= UnitKind::Engineer.supply_cost() as usize;
-            continue;
-        }
-        if (inf_count + barracks_queued.saturating_sub(pending_eng)) < max_inf && remaining_cap >= UnitKind::Infantry.supply_cost() as usize && inf_avail >= inf_cost && !hold_for_aa_batch {
-            out_cmds.push(PrioritizedCmd::queue_unit(obs.player_id, b.id, UnitKind::Infantry));
-            (budget, avail, inf_avail) = (budget - inf_cost, (avail - inf_cost).max(0.0), inf_avail - inf_cost);
-            barracks_queued += 1;
-            remaining_cap -= UnitKind::Infantry.supply_cost() as usize;
-        }
-    }
+    compute_tech_and_support_reserves(&mut st, mem);
+    let (need_reserve_heli, need_reserve_tank) = queue_heavy_vehicles(&mut st, mem, out_cmds);
+    queue_barracks_units(&mut st, mem, need_reserve_heli, need_reserve_tank, out_cmds);
+    st.budget.max(0.0)
 }

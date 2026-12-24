@@ -9,6 +9,29 @@ use super::memory::TacticalMemory;
 use super::orders::{PrioritizedCmd, ORDER_DOCK, ORDER_RELOAD};
 use super::recon::{civ_extra_r, clamp_map, dist_sq, pick_exploration_target, step_clamped, vanguard_tank_centroid};
 
+/// Sends low-ammo or damaged Helicopters to reload or dock at the best friendly Helipad.
+fn try_reload_or_dock_heli(obs: &BotObservation<'_>, mem: &mut TacticalMemory, heli: &ObservedUnit, friendly_pads: &[&ObservedBuilding], close_aa_cnt: usize, out_cmds: &mut Vec<PrioritizedCmd>) -> bool {
+    if friendly_pads.is_empty() { return false; }
+    let max_r = defaults().helicopter.max_rockets;
+    let low_hp = heli.rocket_count < max_r && (heli.hp < heli.max_hp * 0.54 || (heli.hp < heli.max_hp * 0.78 && (heli.rocket_count <= 3 || close_aa_cnt >= 2)));
+    let topoff = obs.enemy_units.is_empty() && heli.rocket_count <= 5 && friendly_pads.iter().any(|p| dist_sq(heli.x, heli.z, p.x, p.z) < 70.0 * 70.0);
+    if !(heli.rocket_count <= 1 || heli.is_low_ammo() || low_hp || topoff || mem.reloading_helis.contains(&heli.id)) { return false; }
+    if heli.rocket_count >= max_r && heli.hp >= heli.max_hp * 0.95 { mem.reloading_helis.remove(&heli.id); return false; }
+    let at_pad = friendly_pads.iter().any(|p| dist_sq(heli.x, heli.z, p.x, p.z) <= 4.6 * 4.6);
+    let heading_pad = mem.reloading_helis.contains(&heli.id) && (at_pad || (heli.is_busy && mem.last_unit_order.get(&heli.id).is_some_and(|o| (o.kind_tag == ORDER_RELOAD || o.kind_tag == ORDER_DOCK) && obs.tick.saturating_sub(o.tick) < 160)));
+    if !heading_pad {
+        if heli.hp < heli.max_hp * 0.94 {
+            if let Some(op) = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad && b.is_complete() && !b.is_repairing_unit()).min_by(|a, b| dist_sq(heli.x, heli.z, a.x, a.z).total_cmp(&dist_sq(heli.x, heli.z, b.x, b.z))) {
+                out_cmds.push(PrioritizedCmd::reload_heli(obs.player_id, heli.id, op.id, op.x, op.z, true)); return true;
+            }
+        }
+        let pad = friendly_pads.iter().copied().min_by(|a, b| ((if a.is_reloading_heli() || a.is_repairing_unit() { 950.0 } else { 0.0 }) + dist_sq(heli.x, heli.z, a.x, a.z)).total_cmp(&((if b.is_reloading_heli() || b.is_repairing_unit() { 950.0 } else { 0.0 }) + dist_sq(heli.x, heli.z, b.x, b.z)))).unwrap();
+        out_cmds.push(PrioritizedCmd::reload_heli(obs.player_id, heli.id, pad.id, pad.x, pad.z, false));
+    }
+    true
+}
+
+/// Coordinates Helipad safety ejects, rocket reload/repair cycling, AA-safe standoff hovers, and AWACS spotting.
 pub fn micro_helicopters(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out_cmds: &mut Vec<PrioritizedCmd>) {
     for pad in &obs.my_buildings {
         if pad.kind == BuildingKind::Helipad && pad.is_complete() && pad.is_repairing_unit() {
@@ -30,33 +53,7 @@ pub fn micro_helicopters(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out
                 || (e.kind == UnitKind::Helicopter && e.rocket_count > 0 && dist_sq(e.x, e.z, heli.x, heli.z) < 22.5 * 22.5)
         }).count() + mem.contested_civ_buildings.keys().filter(|&&cid| obs.civilian_buildings.iter().any(|c| c.id == cid && dist_sq(c.x, c.z, heli.x, heli.z) < (29.2 + civ_extra_r(c)).powi(2))).count();
 
-        if !friendly_pads.is_empty() {
-            let max_r = defaults().helicopter.max_rockets;
-            let low_hp = heli.rocket_count < max_r && (heli.hp < heli.max_hp * 0.54 || (heli.hp < heli.max_hp * 0.78 && (heli.rocket_count <= 3 || close_aa_cnt >= 2)));
-            let topoff = obs.enemy_units.is_empty() && heli.rocket_count <= 5 && friendly_pads.iter().any(|p| dist_sq(heli.x, heli.z, p.x, p.z) < 70.0 * 70.0);
-            if heli.rocket_count <= 1 || heli.is_low_ammo() || low_hp || topoff || mem.reloading_helis.contains(&heli.id) {
-                if heli.rocket_count >= max_r && heli.hp >= heli.max_hp * 0.95 {
-                    mem.reloading_helis.remove(&heli.id);
-                } else {
-                    let at_pad = friendly_pads.iter().any(|p| dist_sq(heli.x, heli.z, p.x, p.z) <= 4.6 * 4.6);
-                    let heading_pad = mem.reloading_helis.contains(&heli.id) && (at_pad || (heli.is_busy && mem.last_unit_order.get(&heli.id).is_some_and(|o| (o.kind_tag == ORDER_RELOAD || o.kind_tag == ORDER_DOCK) && obs.tick.saturating_sub(o.tick) < 160)));
-                    if !heading_pad {
-                        if heli.hp < heli.max_hp * 0.94 {
-                            if let Some(op) = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad && b.is_complete() && !b.is_repairing_unit()).min_by(|a, b| dist_sq(heli.x, heli.z, a.x, a.z).total_cmp(&dist_sq(heli.x, heli.z, b.x, b.z))) {
-                                out_cmds.push(PrioritizedCmd::reload_heli(obs.player_id, heli.id, op.id, op.x, op.z, true));
-                                continue;
-                            }
-                        }
-                        let pad = friendly_pads.iter().copied().min_by(|a, b| {
-                            let p = |b: &ObservedBuilding| (if b.is_reloading_heli() || b.is_repairing_unit() { 950.0 } else { 0.0 }) + dist_sq(heli.x, heli.z, b.x, b.z);
-                            p(a).total_cmp(&p(b))
-                        }).unwrap();
-                        out_cmds.push(PrioritizedCmd::reload_heli(obs.player_id, heli.id, pad.id, pad.x, pad.z, false));
-                    }
-                    continue;
-                }
-            }
-        }
+        if try_reload_or_dock_heli(obs, mem, heli, &friendly_pads, close_aa_cnt, out_cmds) { continue; }
 
         let aa_danger = close_aa_cnt >= 1;
         let best_unit = obs.enemy_units.iter().filter(|e| {
@@ -127,11 +124,13 @@ pub fn micro_helicopters(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out
     }
 }
 
+/// Counts stationary/fortified enemy Infantry and suspected garrisoned bunkers threatening `(x, z)`.
 fn count_enemy_aa_at(obs: &BotObservation<'_>, mem: &TacticalMemory, x: f32, z: f32, radius: f32) -> usize {
     obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && !e.is_garrisoned() && (e.is_fortified() || (!e.is_moving() && !e.is_fortifying())) && dist_sq(x, z, e.x, e.z) < radius * radius).count()
         + mem.contested_civ_buildings.keys().filter(|&&cid| obs.civilian_buildings.iter().any(|c| c.id == cid && dist_sq(x, z, c.x, c.z) < (radius + civ_extra_r(c)).powi(2))).count()
 }
 
+/// Scores a 16-angle ring around `(tx, tz)` to find the safest Helicopter hover point.
 #[allow(clippy::too_many_arguments)]
 fn pick_safe_heli_hover(obs: &BotObservation<'_>, mem: &TacticalMemory, heli: &ObservedUnit, tx: f32, tz: f32, standoff: f32, home_x: f32, home_z: f32, claimed: &[(f32, f32)]) -> (f32, f32) {
     let base_ang = (heli.z - tz).atan2(heli.x - tx);

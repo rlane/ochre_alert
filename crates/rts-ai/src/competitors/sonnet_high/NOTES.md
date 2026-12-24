@@ -1,48 +1,40 @@
 # sonnet_high — Persistent Engineering Notes
 
-## Module Map (file: purpose; key fns; LOC)
-- `mod.rs`: entrypoint and think order; `Competitor`, `from_genome`, `think_observation`; 117
-- `genes.rs`: 12 tunable constants (`genome.json` holds values); `Params`; 34
-- `intel.rs`: FoW memory, rush alarm; `update`, `detect_rush`, `enemy_anchor`, `strength`; 219
-- `orders.rs`: APM-aware command queue and order memory; `stale`, `flush`, `dist`; 337
-- `scout.rs`: frontier sweep and base observers; `run`, `observe`, `pick`; 296
-- `economy.rs`: building plan and savings; `wanted_building`, `reserve`, `base_pressure`; 128
-- `siting.rs`: build placement; `find_site`, `find_any_site`, `site_is_clear`; 96
-- `production.rs`: Factory/Barracks training budget; `production`; 147
-- `engineers.rs`: Engineer jobs in priority order; `engineers`, `derrick_targets`; 208
-- `army.rs`: reserve, strike, retreat; `run`, `decide`, `objective`; 277
-- `micro.rs`: per-unit combat; `control`, `tank`, `nearest`, `step`; 229
-- `support.rs`: Tank dock repair and artillery; `docking`, `artillery`; 115
+## Module Map
+- `mod.rs` — entrypoint and think order; `Competitor`, `from_genome`, `think_observation`
+- `genes.rs` — 12 tunable constants (`genome.json` holds values); `Params`
+- `intel.rs` — FoW memory, rush alarm; `update`, `detect_rush`, `enemy_anchor`, `strength`
+- `orders.rs` — APM-aware command queue and order memory; `stale`, `flush`, `dist`
+- `scout.rs` — frontier sweep and base observers; `run`, `observe`, `pick`
+- `economy.rs` — building plan and savings; `wanted_building`, `reserve`, `base_pressure`
+- `siting.rs` — build placement; `find_site`, `find_any_site`, `site_is_clear`
+- `production.rs` — training budget; `production`, `muster`, `train_tanks`, `train_at_barracks`
+- `engineers.rs` — Engineer jobs; `engineers`, `assign_job`, `drive_builder`, `derrick_targets`
+- `army.rs` — reserve, strike, retreat; `run`, `decide`, `objective`
+- `micro.rs` — per-unit combat; `control`, `tank`, `sidestep`, `nearest`, `step`
+- `support.rs` — Tank dock repair and artillery; `docking`, `artillery`
 
-## State (End of Round 11 work, 80 APM; 8/8 evals used)
-- Three seeded maps. Farmland is only in `val`/`mini`/`trace`. `eval --suite val` = 24 games in ~2s.
-- A 1v1 mirror vs `hof:prev1` is exactly 50% with identical telemetry: a free-signal baseline.
+## Round 12 (8/8 evals used; mini = 8 games, deterministic)
+- Split `engineers`/`production` into helpers; 4 traces identical before and after.
+- KEY FIX: Tanks in a clump hold fire (`is_lof_blocked`); a blocked Tank now sidesteps.
+  1v1 mini vs hof:prev1 (R11 opus): 17.3% -> 41.3%. vs hof:prev2 (R10 sonnet): 87.5%.
+- 2v2 mini vs hof:prev1: 25.8% before, 21.2% after (8 games, noise-level; still the weak side).
+- Genes: `ally_weight` -> `sidestep`; `strike_min_tanks` 3..=14; `infantry_cap` 3..=40.
 
-## Round 11 Changes (all evals `--suite val`)
-1. Crop build sites accepted (`is_buildable()`, was `== Open`). 1v1 games on val were unchanged.
-2. 2v2 joint strikes: the attacker sends MapPing Attack every 10s; the teammate joins with
-   `join_discount` fewer Tanks; the higher player id follows the lower id's target.
-3. 2v2 vs carbon_med: 71.9% (14-4-6) with the call, 62.6% without (R10 old maps: 32.2%).
-4. Counting nearby ally strength before retreating: 71.9% with, 74.2% without (noise).
-   Now gene `ally_weight`, default 0 (the measured 74.2% build).
-5. Genes: removed regroup_ticks, dock_hp (never moved). Added engage_range, hedge_infantry,
-   reinforce_power, second_factory_bank, join_discount, ally_weight. infantry_cap range 8..40.
-- Other: 1v1 vs hof:prev2 (neon R9) 93.5% (21-1-2). 2v2 mirror vs prev1 with items 1-4: 52.1%.
-
-## Tried and rejected
-- Tank focus priority by distance (8 HP per tile): 1v1 45.9% vs 50% baseline (farmland 30.8%).
+## Tried and rejected (R12, 1v1 mini, baseline 17.3%)
+- Tank-only strikes (Infantry stays home): 19.1%, no real gain.
+- Tank-only plus 5 more Tanks before striking: 21.6% (evolution can now tune strike_min_tanks).
+- Marching Tanks with `FormationMove` abreast, on top of the sidestep: 18.9% vs 41.3%.
 
 ## Next Hypotheses
-- We never garrison civilian buildings (carbon does); try it for the rally screen on urban_desert.
-- 2v2 losses: enemy builds a 5th-6th production building and out-produces us after 600s; allow a
-  third Factory when the bank stays high.
-- Defend pings, so the teammate's reserve reinforces a threatened base.
+- Lost games: 8-Tank waves meet a bigger army mid-map and die one by one. After a failed strike,
+  require more Tanks for the next.
+- 2v2 trains more Infantry than the enemy (77 vs 56) and fewer Tanks (50 vs 56): cap the screen.
+- Strikes see only the front enemy Tanks (vision 30, cannon 54); test a forward spotter.
+- We never use smoke or garrisons.
 
-## History (R6-R10, kept findings)
-- R6: rush hedge (Infantry before Factory) beat mass-Infantry openers (19% -> 67%).
-- R7: Factory builder held at site; early 2nd scout; Tanks dock in an idle Factory; artillery only as
-  a cash sink (>=1800cr) since ungated it delayed the Factory to 425s.
-- R8: tightening `rush` for a faster Factory with fewer Infantry LOST (60% -> 36%). `hedge_infantry`
-  is now a gene, so evolution can test this.
-- R10: removing rifleman Tank kiting and attacking later with more Tanks gave the largest gains
-  (37% -> 73% vs neon). Skip fortified Infantry when a production building is in reach.
+## Older findings (R6-R11)
+- Rush hedge (Infantry before Factory) beat mass-Infantry openers; cutting it lost (60% -> 36%).
+- 2v2 joint strikes by MapPing helped (62.6% -> 71.9% vs carbon).
+- Tank focus by distance lost. Removing rifleman kiting and striking later won (R10).
+- Ungated artillery delayed the Factory badly. A 1v1 mirror vs an identical bot is exactly 50%.

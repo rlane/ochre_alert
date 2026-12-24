@@ -12,6 +12,13 @@ use super::economy::{Economy, Job};
 use super::intel::Intel;
 use super::orders::{dist, Orders};
 
+/// Sorts `free` by distance to a point and takes the nearest `max` of them.
+fn take_nearest<'a>(free: &mut Vec<&'a ObservedUnit>, x: f32, z: f32, max: usize) -> Vec<&'a ObservedUnit> {
+    free.sort_by(|a, b| dist(a.x, a.z, x, z).total_cmp(&dist(b.x, b.z, x, z)));
+    let n = free.len().min(max);
+    free.drain(..n).collect()
+}
+
 /// Derricks worth sending Engineers to, nearest first.
 pub(super) fn derrick_targets<'a>(obs: &'a BotObservation<'_>, intel: &Intel) -> Vec<&'a ObservedBuilding> {
     if intel.hot {
@@ -44,6 +51,7 @@ pub(super) fn derrick_targets<'a>(obs: &'a BotObservation<'_>, intel: &Intel) ->
 }
 
 impl Economy {
+    /// Gives every Engineer one job, most urgent first.
     pub(super) fn engineers(
         &mut self,
         obs: &BotObservation<'_>,
@@ -68,6 +76,33 @@ impl Economy {
         });
 
         // 2. Construction job.
+        self.drop_stale_job(obs, orders, wanted, &free);
+        self.assign_job(obs, intel, wanted, &free);
+        self.drive_builder(obs, orders, &mut free);
+
+        speed_foundations(obs, orders, &mut free); // 3.
+        repair_production(obs, orders, &mut free); // 4.
+
+        // 5. Oil Derricks: two Engineers each.
+        for d in derrick_targets(obs, intel) {
+            if free.is_empty() {
+                break;
+            }
+            let crew = take_nearest(&mut free, d.x, d.z, 2);
+            orders.work(obs, &crew, d.id);
+        }
+
+        salvage_or_wait(obs, intel, orders, free, (rx, rz)); // 6.
+    }
+
+    /// Cancels a construction job that is done, lost, rejected, blocked or no longer wanted.
+    fn drop_stale_job(
+        &mut self,
+        obs: &BotObservation<'_>,
+        orders: &mut Orders,
+        wanted: Option<BuildingKind>,
+        free: &[&ObservedUnit],
+    ) {
         if let Some(job) = self.job {
             let started = obs
                 .my_buildings
@@ -96,113 +131,129 @@ impl Economy {
                 self.job = None;
             }
         }
-        if self.job.is_none() {
-            if let Some(kind) = wanted {
-                let builder_at = free.first().map_or(intel.home(), |e| (e.x, e.z));
-                let site = self
-                    .find_site(obs, intel, kind)
-                    .or_else(|| Self::find_any_site(obs, builder_at, kind));
-                if let Some((x, z)) = site {
-                    if let Some(b) = free.iter().min_by(|a, b| {
-                        let cost = |e: &&&ObservedUnit| {
-                            dist(e.x, e.z, x, z) + if e.is_working() { 40.0 } else { 0.0 }
-                        };
-                        cost(a).total_cmp(&cost(b))
-                    })
-                    {
-                        self.job = Some(Job {
-                            kind,
-                            x,
-                            z,
-                            builder: b.id,
-                        });
-                    }
-                }
-            }
-        }
-        if let Some(job) = self.job {
-            if let Some(i) = free.iter().position(|u| u.id == job.builder) {
-                let cost = f32::from(job.kind.credit_cost());
-                let away = cost - obs.economy.credits;
-                // Walk over shortly before the money is there.
-                if orders.build_sent_at(job.builder).is_some() {
-                    // Never overwrite a BuildOrder in flight.
-                    free.remove(i);
-                } else if away <= 0.0 {
-                    let b = free.remove(i);
-                    orders.build(obs, b, job.kind, job.x, job.z);
-                } else if away <= 450.0 {
-                    // Hold the builder at the site well before the money arrives.
-                    let b = free.remove(i);
-                    let (sx, sz) =
-                        obs.find_nearest_fair_passable(UnitKind::Engineer, job.x, job.z + 4.0, 5);
-                    orders.move_to(obs, CommandPriority::TacticalMicro, &[b], sx, sz);
-                }
-            }
-        }
+    }
 
-        // 3. Speed up foundations (two extra hands at most).
-        if let Some(f) = obs.my_buildings.iter().find(|b| !b.is_complete()) {
-            free.sort_by(|a, b| dist(a.x, a.z, f.x, f.z).total_cmp(&dist(b.x, b.z, f.x, f.z)));
-            let n = free
-                .iter()
-                .take(2)
-                .filter(|u| dist(u.x, u.z, f.x, f.z) < 45.0)
-                .count();
-            let crew: Vec<&ObservedUnit> = free.drain(..n).collect();
-            orders.work(obs, &crew, f.id);
+    /// Picks a site and the nearest idle builder for the wanted building.
+    fn assign_job(
+        &mut self,
+        obs: &BotObservation<'_>,
+        intel: &Intel,
+        wanted: Option<BuildingKind>,
+        free: &[&ObservedUnit],
+    ) {
+        let (None, Some(kind)) = (self.job, wanted) else {
+            return;
+        };
+        let builder_at = free.first().map_or(intel.home(), |e| (e.x, e.z));
+        let site = self
+            .find_site(obs, intel, kind)
+            .or_else(|| Self::find_any_site(obs, builder_at, kind));
+        let Some((x, z)) = site else {
+            return;
+        };
+        let cost = |e: &ObservedUnit| {
+            dist(e.x, e.z, x, z) + if e.is_working() { 40.0 } else { 0.0 }
+        };
+        if let Some(b) = free.iter().min_by(|a, b| cost(a).total_cmp(&cost(b))) {
+            self.job = Some(Job {
+                kind,
+                x,
+                z,
+                builder: b.id,
+            });
         }
+    }
 
-        // 4. Stacked repair of damaged production, worst first.
-        let damaged = obs
-            .my_buildings
+    /// Sends the builder to its site and places the order once the money is there.
+    fn drive_builder(
+        &self,
+        obs: &BotObservation<'_>,
+        orders: &mut Orders,
+        free: &mut Vec<&ObservedUnit>,
+    ) {
+        let Some(job) = self.job else {
+            return;
+        };
+        let Some(i) = free.iter().position(|u| u.id == job.builder) else {
+            return;
+        };
+        let away = f32::from(job.kind.credit_cost()) - obs.economy.credits;
+        // Walk over shortly before the money is there.
+        if orders.build_sent_at(job.builder).is_some() {
+            // Never overwrite a BuildOrder in flight.
+            free.remove(i);
+        } else if away <= 0.0 {
+            let b = free.remove(i);
+            orders.build(obs, b, job.kind, job.x, job.z);
+        } else if away <= 450.0 {
+            // Hold the builder at the site well before the money arrives.
+            let b = free.remove(i);
+            let (sx, sz) =
+                obs.find_nearest_fair_passable(UnitKind::Engineer, job.x, job.z + 4.0, 5);
+            orders.move_to(obs, CommandPriority::TacticalMicro, &[b], sx, sz);
+        }
+    }
+}
+
+/// Speeds up a foundation with up to two nearby extra hands.
+fn speed_foundations(obs: &BotObservation<'_>, orders: &mut Orders, free: &mut Vec<&ObservedUnit>) {
+    if let Some(f) = obs.my_buildings.iter().find(|b| !b.is_complete()) {
+        free.sort_by(|a, b| dist(a.x, a.z, f.x, f.z).total_cmp(&dist(b.x, b.z, f.x, f.z)));
+        let n = free
             .iter()
-            .filter(|b| b.is_complete() && b.hp < b.max_hp * 0.92)
-            .min_by(|a, b| a.hp.total_cmp(&b.hp));
-        if let Some(d) = damaged {
-            free.sort_by(|a, b| dist(a.x, a.z, d.x, d.z).total_cmp(&dist(b.x, b.z, d.x, d.z)));
-            let n = free.len().min(3);
-            let crew: Vec<&ObservedUnit> = free.drain(..n).collect();
-            orders.work(obs, &crew, d.id);
-        }
+            .take(2)
+            .filter(|u| dist(u.x, u.z, f.x, f.z) < 45.0)
+            .count();
+        let crew: Vec<&ObservedUnit> = free.drain(..n).collect();
+        orders.work(obs, &crew, f.id);
+    }
+}
 
-        // 5. Oil Derricks: two Engineers each.
-        for d in derrick_targets(obs, intel) {
-            if free.is_empty() {
-                break;
-            }
-            free.sort_by(|a, b| dist(a.x, a.z, d.x, d.z).total_cmp(&dist(b.x, b.z, d.x, d.z)));
-            let n = free.len().min(2);
-            let crew: Vec<&ObservedUnit> = free.drain(..n).collect();
-            orders.work(obs, &crew, d.id);
-        }
+/// Stacks up to three Engineers on the most damaged building.
+fn repair_production(obs: &BotObservation<'_>, orders: &mut Orders, free: &mut Vec<&ObservedUnit>) {
+    let damaged = obs
+        .my_buildings
+        .iter()
+        .filter(|b| b.is_complete() && b.hp < b.max_hp * 0.92)
+        .min_by(|a, b| a.hp.total_cmp(&b.hp));
+    if let Some(d) = damaged {
+        let crew = take_nearest(free, d.x, d.z, 3);
+        orders.work(obs, &crew, d.id);
+    }
+}
 
-        // 6. Salvage, then wait at the rear.
-        let (hx, hz) = intel.home();
-        let (ex, ez) = intel.enemy_anchor(obs);
-        let mut claimed = BTreeSet::new();
-        for e in free {
-            let pile = obs
-                .visible_scrap
-                .iter()
-                .filter(|s| {
-                    !claimed.contains(&s.id)
-                        && intel.enemy_strength_near(obs, s.x, s.z, 24.0) == 0.0
-                        && (dist(hx, hz, s.x, s.z) < dist(ex, ez, s.x, s.z) * 0.8
-                            || obs.my_units.iter().any(|u| {
-                                u.kind == UnitKind::Tank && dist(u.x, u.z, s.x, s.z) < 24.0
-                            }))
-                })
-                .max_by(|a, b| {
-                    let worth = |x: f32, z: f32, v: u16| f32::from(v) / (dist(e.x, e.z, x, z) + 25.0);
-                    worth(a.x, a.z, a.credit_value).total_cmp(&worth(b.x, b.z, b.credit_value))
-                });
-            if let Some(s) = pile {
-                claimed.insert(s.id);
-                orders.salvage(obs, e, s.id, s.x, s.z);
-            } else if dist(e.x, e.z, rx, rz) > 16.0 && !e.is_busy {
-                orders.move_to(obs, CommandPriority::Housekeeping, &[e], rx, rz);
-            }
+/// Sends the remaining Engineers to safe scrap piles, or back to the rear.
+fn salvage_or_wait(
+    obs: &BotObservation<'_>,
+    intel: &Intel,
+    orders: &mut Orders,
+    free: Vec<&ObservedUnit>,
+    (rx, rz): (f32, f32),
+) {
+    let (hx, hz) = intel.home();
+    let (ex, ez) = intel.enemy_anchor(obs);
+    let mut claimed = BTreeSet::new();
+    for e in free {
+        let pile = obs
+            .visible_scrap
+            .iter()
+            .filter(|s| {
+                !claimed.contains(&s.id)
+                    && intel.enemy_strength_near(obs, s.x, s.z, 24.0) == 0.0
+                    && (dist(hx, hz, s.x, s.z) < dist(ex, ez, s.x, s.z) * 0.8
+                        || obs.my_units.iter().any(|u| {
+                            u.kind == UnitKind::Tank && dist(u.x, u.z, s.x, s.z) < 24.0
+                        }))
+            })
+            .max_by(|a, b| {
+                let worth = |x: f32, z: f32, v: u16| f32::from(v) / (dist(e.x, e.z, x, z) + 25.0);
+                worth(a.x, a.z, a.credit_value).total_cmp(&worth(b.x, b.z, b.credit_value))
+            });
+        if let Some(s) = pile {
+            claimed.insert(s.id);
+            orders.salvage(obs, e, s.id, s.x, s.z);
+        } else if dist(e.x, e.z, rx, rz) > 16.0 && !e.is_busy {
+            orders.move_to(obs, CommandPriority::Housekeeping, &[e], rx, rz);
         }
     }
 }

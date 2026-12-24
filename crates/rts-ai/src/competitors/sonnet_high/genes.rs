@@ -7,7 +7,7 @@ crate::gene::genes! {
     pub struct Params {
         /// Tanks (plus enough power) before a strike. One fewer if no armor was seen; two more
         /// strike regardless of power.
-        strike_min_tanks: usize = 6, 3..=9;
+        strike_min_tanks: usize = 6, 3..=14;
         /// Strike power wanted per unit of known enemy strength.
         strike_power_ratio: f32 = 1.2, 0.8..=2.0;
         /// Break off when local enemy strength exceeds ours by this factor.
@@ -15,7 +15,7 @@ crate::gene::genes! {
         /// Infantry screen kept once the Factory is up.
         screen_infantry: usize = 6, 3..=12;
         /// Own Infantry above which spare credits stop buying more.
-        infantry_cap: usize = 18, 8..=40;
+        infantry_cap: usize = 18, 3..=40;
         /// Screen size multiplier in team games.
         team_screen_scale: f32 = 1.5, 1.0..=2.0;
         /// Tanks open fire on units within this distance (cannon range is the upper limit).
@@ -28,7 +28,7 @@ crate::gene::genes! {
         second_factory_bank: f32 = 1600.0, 1000.0..=2500.0;
         /// Tanks fewer than usual that still join a teammate's strike.
         join_discount: usize = 2, 0..=4;
-        /// Share of nearby teammate strength counted before breaking off a fight.
-        ally_weight: f32 = 0.0, 0.0..=1.0;
+        /// How far a Tank steps sideways when a friend blocks its shot.
+        sidestep: f32 = 6.0, 3.0..=10.0;
     }
 }

@@ -103,6 +103,12 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &
     }
 }
 
+/// Friendly Tanks within `r` tiles of `p`.
+fn tanks_near(obs: &BotObservation<'_>, p: impl Pos, r: f32) -> usize {
+    let p = p.pos();
+    friends(obs).filter(|a| a.kind == UnitKind::Tank && within(a, p, r)).count()
+}
+
 /// Decides what each soldier does. Rules are ordered by urgency; the first match wins.
 fn assign(
     obs: &BotObservation<'_>,
@@ -111,8 +117,6 @@ fn assign(
     out: &mut Vec<PlayerCommand>,
 ) -> Groups {
     let mut groups = Groups::default();
-    let home = mem.home(obs);
-    let team = has_team(obs);
     let mut free_slots: BTreeMap<u32, u8> = obs
         .civilian_buildings
         .iter()
@@ -120,55 +124,19 @@ fn assign(
         .map(|c| (c.id, c.kind.garrison_capacity().saturating_sub(c.garrison_count).min(3)))
         .collect();
     // Teams keep a mobile reserve; a lone player digs most of the reserve in.
-    let (fort_ratio, fort_cap) = if team { (0.5, 8) } else { (0.65, 16) };
+    let (fort_ratio, fort_cap) = if has_team(obs) { (0.5, 8) } else { (0.65, 16) };
     let max_fortified = ((infantry.len() as f32 * fort_ratio).round() as usize).clamp(1, fort_cap);
     let mut fortified = infantry.iter().filter(|u| u.is_fortified() || u.is_fortifying()).count();
-    let tanks_near = |p: (f32, f32), r: f32| {
-        friends(obs).filter(|a| a.kind == UnitKind::Tank && within(a, p, r)).count()
-    };
 
     for inf in infantry {
-        let is_attacker = mem.is_attacker(inf.id);
-        let nearest_enemy_d2 = nearest(obs.enemy_units.iter(), inf).map(|e| d2(inf, e));
-
-        // Dug-in units only leave to follow a wave or when stranded far from home; the next move
-        // order packs them up by itself.
-        if inf.is_fortified() || inf.is_fortifying() {
-            let enemy_nearby = nearest_enemy_d2.is_some_and(|d| d < 30.0 * 30.0);
-            let leaves = is_attacker || d2(inf, home) > 50.0 * 50.0;
-            if enemy_nearby || inf.is_fortifying() || !leaves {
-                continue;
-            }
+        if stays_dug_in(obs, mem, inf) {
+            continue;
         }
-
-        // Only fortified Infantry fire Bazookas. An advancing screen must keep up with its Tanks,
-        // so it digs in late.
-        let dig_r = if is_attacker { 15.0 } else { DIG_IN_R };
-        let bazooka_target = obs.enemy_units.iter().any(|e| match e.kind {
-            UnitKind::Tank => within(inf, e, dig_r),
-            UnitKind::Helicopter => d2(inf, e) <= dig_r * dig_r,
-            _ => false,
-        });
-        // Once the wave meets resistance with cannons in support, the screen digs in and spots
-        // while the Tanks shell from outside return fire.
-        let screen_hold = is_attacker
-            && !team
-            && enemy_fighters(obs).any(|e| within(inf, e, 23.0))
-            && tanks_near(inf.pos(), 42.0) >= 2;
-        let frontline_hold = !is_attacker
-            && nearest_enemy_d2.is_some_and(|d| (9.0 * 9.0..=21.0 * 21.0).contains(&d))
-            && enemy_fighters(obs).count() >= 3;
-        let guard = !is_attacker
-            && (!team || (fortified < 2 && inf.id % 4 == 0))
-            && d2(inf, home) > 12.0 * 12.0
-            && within(inf, home, 42.0)
-            && !inf.is_moving();
-        if bazooka_target || screen_hold || ((frontline_hold || guard) && fortified < max_fortified) {
+        if wants_to_dig(obs, mem, inf, fortified, max_fortified) {
             groups.fortify.push(inf.id);
             fortified += 1;
             continue;
         }
-
         // Plant and shoot: rifles are far more accurate standing still at close range.
         let in_close = obs.enemy_units.iter().any(|e| match e.kind {
             UnitKind::Infantry => !e.is_garrisoned() && within(inf, e, 8.5),
@@ -181,63 +149,125 @@ fn assign(
             }
             continue;
         }
-
-        let since = mem.since(obs, inf.id);
-        let idle = !inf.is_busy || !inf.is_moving();
-        if !is_attacker && obs.tick >= mem.no_garrison_until && idle && since >= 160 {
-            let houses = obs.civilian_buildings.iter().filter(|c| {
-                free_slots.get(&c.id).is_some_and(|s| *s > 0)
-                    && within(c, home, 40.0)
-                    && within(inf, c, GARRISON_R)
-            });
-            if let Some(civ) = nearest(houses, inf) {
-                free_slots.entry(civ.id).and_modify(|s| *s -= 1);
-                groups.garrison.entry(civ.id).or_default().push(inf.id);
-                continue;
-            }
-        }
-
-        // Rifles hurt Helicopters: focus the weakest close one.
-        let helis = of_kind(&obs.enemy_units, UnitKind::Helicopter).filter(|e| within(inf, e, 26.0));
-        if let Some(heli) = best(helis, |e| e.hp + dist(inf, e) * 4.0) {
-            if (!inf.is_busy && since >= 25) || since >= 65 {
-                groups.focus.entry(heli.id).or_default().push(inf.id);
-            }
+        if enter_house(obs, mem, inf, &mut free_slots, &mut groups) || pick_shot(obs, mem, inf, &mut groups)
+        {
             continue;
         }
-
-        // Bazookas shell production only while no friendly Tanks do: otherwise they would stand in
-        // the Tanks' splash and line of fire.
-        if is_attacker && nearest_enemy_d2.is_none_or(|d| d > 18.0 * 18.0) {
-            let unsieged = production(&obs.enemy_buildings)
-                .filter(|b| within(inf, b, 48.0) && tanks_near(b.pos(), 28.0) == 0);
-            if let Some(eb) = nearest(unsieged, inf) {
-                if (!inf.is_busy && since >= 40) || since >= 85 {
-                    groups.focus.entry(eb.id).or_default().push(inf.id);
-                }
-                continue;
-            }
-        }
-        // Step out of the blast zone of a building our Tanks or Helicopters are shelling.
-        let blast_zone = production(&obs.enemy_buildings).find(|b| {
-            within(inf, b, 6.5)
-                && friends(obs).any(|a| {
-                    matches!(a.kind, UnitKind::Tank | UnitKind::Helicopter) && within(a, b, 28.0)
-                })
-        });
-        if let Some(eb) = blast_zone {
+        let since = mem.since(obs, inf.id);
+        if let Some(eb) = blast_zone(obs, inf, 6.5) {
             if since >= 25 {
-                let p = siege_arc_point(obs, eb, home, 11.5, true);
+                let p = siege_arc_point(obs, eb, mem.home(obs), 11.5, true);
                 mem.issue(obs, out, move_to(obs, vec![inf.id], p));
             }
             continue;
         }
-
         if (!inf.is_busy && since >= 45) || since >= 130 {
-            if is_attacker { &mut groups.attack } else { &mut groups.staging }.push(inf.id);
+            let attacks = mem.is_attacker(inf.id);
+            if attacks { &mut groups.attack } else { &mut groups.staging }.push(inf.id);
         }
     }
     groups
+}
+
+/// Dug-in units only leave to follow a wave or when stranded far from home; the next move order
+/// packs them up by itself.
+fn stays_dug_in(obs: &BotObservation<'_>, mem: &TacticalMemory, inf: &ObservedUnit) -> bool {
+    let leaves = || mem.is_attacker(inf.id) || d2(inf, mem.home(obs)) > 50.0 * 50.0;
+    let enemy_nearby = || obs.enemy_units.iter().any(|e| d2(inf, e) < 30.0 * 30.0);
+    inf.is_fortifying() || (inf.is_fortified() && (enemy_nearby() || !leaves()))
+}
+
+/// Whether a soldier should dig in here: against armor or air in Bazooka reach, to screen Tanks,
+/// or to guard the base.
+fn wants_to_dig(
+    obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
+    inf: &ObservedUnit,
+    fortified: usize,
+    max_fortified: usize,
+) -> bool {
+    let is_attacker = mem.is_attacker(inf.id);
+    let team = has_team(obs);
+    let home = mem.home(obs);
+    // Only fortified Infantry fire Bazookas. An advancing screen must keep up with its Tanks, so it
+    // digs in late.
+    let dig_r = if is_attacker { 15.0 } else { DIG_IN_R };
+    let bazooka_target = obs.enemy_units.iter().any(|e| match e.kind {
+        UnitKind::Tank => within(inf, e, dig_r),
+        UnitKind::Helicopter => d2(inf, e) <= dig_r * dig_r,
+        _ => false,
+    });
+    // Once the wave meets resistance with cannons in support, the screen digs in and spots while
+    // the Tanks shell from outside return fire.
+    let screen_hold = is_attacker
+        && !team
+        && enemy_fighters(obs).any(|e| within(inf, e, 23.0))
+        && tanks_near(obs, inf, 42.0) >= 2;
+    if bazooka_target || screen_hold {
+        return true;
+    }
+    if is_attacker || fortified >= max_fortified {
+        return false;
+    }
+    let nearest_enemy_d2 = nearest(obs.enemy_units.iter(), inf).map(|e| d2(inf, e));
+    let frontline_hold = nearest_enemy_d2.is_some_and(|d| (9.0 * 9.0..=21.0 * 21.0).contains(&d))
+        && enemy_fighters(obs).count() >= 3;
+    let guard = (!team || (fortified < 2 && inf.id % 4 == 0))
+        && d2(inf, home) > 12.0 * 12.0
+        && within(inf, home, 42.0)
+        && !inf.is_moving();
+    frontline_hold || guard
+}
+
+/// Sends an idle reserve soldier into a free house near home. Returns whether it goes.
+fn enter_house(
+    obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
+    inf: &ObservedUnit,
+    free_slots: &mut BTreeMap<u32, u8>,
+    groups: &mut Groups,
+) -> bool {
+    let idle = !inf.is_busy || !inf.is_moving();
+    let may_enter = !mem.is_attacker(inf.id) && obs.tick >= mem.no_garrison_until;
+    if !may_enter || !idle || mem.since(obs, inf.id) < 160 {
+        return false;
+    }
+    let home = mem.home(obs);
+    let houses = obs.civilian_buildings.iter().filter(|c| {
+        free_slots.get(&c.id).is_some_and(|s| *s > 0) && within(c, home, 40.0) && within(inf, c, GARRISON_R)
+    });
+    let Some(civ) = nearest(houses, inf) else { return false };
+    free_slots.entry(civ.id).and_modify(|s| *s -= 1);
+    groups.garrison.entry(civ.id).or_default().push(inf.id);
+    true
+}
+
+/// Picks a target worth an explicit attack order: the weakest close Helicopter, or (attackers)
+/// production that no friendly Tank shells, since we would stand in its splash and line of fire.
+fn pick_shot(
+    obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
+    inf: &ObservedUnit,
+    groups: &mut Groups,
+) -> bool {
+    let since = mem.since(obs, inf.id);
+    let helis = of_kind(&obs.enemy_units, UnitKind::Helicopter).filter(|e| within(inf, e, 26.0));
+    if let Some(heli) = best(helis, |e| e.hp + dist(inf, e) * 4.0) {
+        if (!inf.is_busy && since >= 25) || since >= 65 {
+            groups.focus.entry(heli.id).or_default().push(inf.id);
+        }
+        return true;
+    }
+    if !mem.is_attacker(inf.id) || obs.enemy_units.iter().any(|e| d2(inf, e) <= 18.0 * 18.0) {
+        return false;
+    }
+    let unsieged = production(&obs.enemy_buildings)
+        .filter(|b| within(inf, b, 48.0) && tanks_near(obs, *b, 28.0) == 0);
+    let Some(eb) = nearest(unsieged, inf) else { return false };
+    if (!inf.is_busy && since >= 40) || since >= 85 {
+        groups.focus.entry(eb.id).or_default().push(inf.id);
+    }
+    true
 }
 
 /// With armor in the wave, Infantry hold a short way in front of the Tanks and let the cannons

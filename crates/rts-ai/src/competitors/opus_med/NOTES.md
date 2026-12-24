@@ -1,60 +1,54 @@
 # opus_med — Persistent Engineering Notes (Claude Opus Medium)
 
-## Module Map (2,975 LOC)
-- `mod.rs` (227): entrypoint: `Competitor`, `think_observation` (call order of everything), APM-drop `roll_back`, `OPUS_DEBUG` line
-- `genes.rs` (32): the 8 evolvable constants (`Params`); `genome.json` is tool-written
-- `memory.rs` (304): `TacticalMemory`: `refresh`, enemy sightings/kills, `enemy_army_prior`, `since`, `issue` (emit + stamp)
-- `waves.rs` (159): `update_wave`: launch / reinforce / retreat; `ping_wave`
-- `targets.rs` (161): `pick_ground_combat_target` (group objective), `pick_exploration_target`, `drop_settled`
-- `planner.rs` (311): `desired_next_building`, `find_build_site`, `plan_production` (queues, savings, unit caps)
-- `engineers.rs` (248): `micro_engineers`, `construct`, `flee`, `scrap_is_safe`
-- `derricks.rs` (75): `pick_derrick`, `open_derricks`, `enemy_derrick_target`
-- `infantry.rs` (266): `assign` (per-unit rules by urgency), `screen_armor`, group orders
-- `tanks.rs` (335): `micro_tanks` rules, `rotate_out`, `crush_victim`, `kite`, `pick_focus`, `advance` (group move)
-- `helicopters.rs` (99): `micro_helicopters`: reload, strike, recon
-- `pickets.rs` (79): `micro_pickets`: two dug-in spotters ahead of the home Tank line
-- `scout.rs` (87): `scout_home_half`: early Derrick scouting
-- `support.rs` (270): `SupportState`: Artillery, Smoke, Factory docking
-- `orders.rs` (154): command constructors, `OrderDedupe`, `command_priority`
-- `geom.rs` (168): `Pos`, `d2`, `within`, `nearest`, `best`, `siege_arc_point`, unit/building filters
+## Module Map
+- `mod.rs` — entrypoint and call order; `think_observation`, APM-drop `roll_back`
+- `genes.rs` — the 9 evolvable constants; `Params` (`genome.json` is tool-written)
+- `memory.rs` — sightings, kill/loss booking; `refresh`, `track_enemies`, `enemy_army_prior`, `issue`
+- `waves.rs` — attack timing; `update_wave`, `launch_need`, `break_off`, `should_launch`, `ping_wave`
+- `targets.rs` — group objectives; `pick_ground_combat_target`, `pick_exploration_target`, `drop_settled`
+- `planner.rs` — buildings and queues; `desired_next_building`, `find_build_site`, `plan_production`, `queue_heavy`, `queue_barracks`
+- `engineers.rs` — Engineer jobs; `micro_engineers`, `construct`, `flee`, `capture_derrick`, `salvage`
+- `derricks.rs` — Derrick choice; `pick_derrick`, `open_derricks`
+- `infantry.rs` — per-soldier rules; `assign`, `wants_to_dig`, `enter_house`, `pick_shot`, `screen_armor`
+- `tanks.rs` — per-Tank rules; `micro_tanks`, `evade`, `duel`, `shell_buildings`, `advance`, `form_up`
+- `helicopters.rs` — reload, strike, recon; `micro_helicopters`
+- `pickets.rs` — two dug-in spotters ahead of the home Tanks; `micro_pickets`
+- `scout.rs` — early Derrick scouting; `scout_home_half`
+- `support.rs` — Factory repairs; `dock_tanks`, `shield_docking`
+- `orders.rs` — command constructors, `OrderDedupe`, `command_priority`
+- `geom.rs` — distances, filters, `siege_arc_point`, `blast_zone`
 
-## Current State (Round 11, tag `opus-med-r11`)
-- **Identity:** Factory ~205s, small Infantry screen, Tanks that defend with forward spotters, win the
-  first fight at home, then counter-attack the base together with the ally.
-- The Infantry rush (OFF since it lost its value) and the shared `BotGenome` were removed after R11;
-  fixed numbers are constants next to their use. The rush code is in git at `436f0ea` (`rush.rs`).
+## Current State (Round 12)
+- **Identity:** Factory ~190-205s, small Infantry screen, Tanks that win the first fight at home behind
+  spotters, then one superior wave straight at the base.
+- Split of the long functions was verified with 4 identical traces (1v1 + 2v2) in its own commit.
+- Removed: Artillery (0 uses in 4 traces), Smoke, debug output, Derrick raids (Derricks are indestructible).
 
-## Round 11 (new seeded maps, genes; hof:prev1 = sonnet_high R10, so both `check` halves are identical)
-- **genes.rs (8):** launch_tanks, launch_power, prior_margin, team_power_scale, retreat_ratio, press_ratio,
-  infantry_cap, picket_lead. Ported first with identical traces, then defaults changed by hand.
-- Evals vs hof:prev1, `mini` (8 games each, noisy):
-  | step | 1v1 | 2v2 |
-  | :-- | :--: | :--: |
-  | Derricks + team loss accounting + Infantry cap 12 | 35.4% | 26.1% |
-  | safer Engineers, 2-Tank packets, cap 8, team march | - | 40.7% |
-  | stable wave objective (base when ahead) | 36.6% | 36.2% |
-  | launch only at even trades or better | - | 54.9% |
-  | pickets, no ruin shelling, no kiting in Tank duels | **85.6% (6-0-2)** | **83.7% (5-0-3)** |
-- Root causes found in traces (one combined step each, so single effects are not isolated):
-  - Home Tanks (vision 30) were shelled from the fog at 54t. Two dug-in pickets ahead of them spot.
-  - Any house below 92% HP counted as contested: 14 Tanks shelled one neutral house for minutes.
-  - 2v2 prior booked team kills but only our own losses, so waves left while behind.
-  - `waited >= 2400` was always true once Tanks existed: waves left with 3-5 Tanks at parity.
-  - Wave objective flipped between far enemy Derricks and any unit blinking into view.
-  - Derrick scouting stopped at 2 known; the new maps have 2-5 per half. Mirrors of seen ones count.
-  - Barracks / Helipad sites used half-tile centres (needs 5x5 clear); far BuildOrders timed out at 11s.
+## Round 12 evals (`mini`, 8 games per opponent, noisy; prev1 = own R11 version, so 50% = no change)
+  | step | mode | prev1 | carbon_med |
+  | :-- | :--: | :--: | :--: |
+  | long-range kill booking + docking, old launch margins | 2v2 | 29.6% | - |
+  | docking (`dock_hp`) alone | 2v2 | 48.9% | - |
+  | kill booking + higher `prior_margin`, stricter launch | 2v2 / 1v1 | 63.1% / 59.0% | - |
+  | + `form_up` | 1v1 | 57.9% | - |
+  | + no Derrick detours, `divert_power` (**shipped**) | 1v1 / 2v2 | **64.8% / 58.4%** | - / **65.8%** |
+  | + no regrouping while known enemies are near (REVERTED) | 2v2 | 51.7% | 68.2% |
+- Kills were booked only within 26 tiles, but cannons reach 54: half were missed, so `prior` stayed ~150
+  when the enemy had ~25. Accurate counts need higher margins: attacking near parity loses badly.
+- Waves crawled (100 tiles in 150s) because every lone soldier in view changed their target.
 
 ## Older rounds (condensed)
+- R11: pickets, no ruin shelling, no kiting in Tank duels, launch only at good odds: 36% -> 85% vs prev1.
 - R10: real ranges are Tank 54 / Bazooka 28. 1v1-only whole-reserve dig-in and `screen_hold`
   (the same rules in 2v2 scored 13% vs 38%), so they are gated by `team`.
 - R9: `OrderDedupe` drops orders still being executed. Late game the prior is bounded by sightings.
-- R7-8: Factory docking (<40% HP), Artillery (>=330s), Smoke on live targets; all fire rarely.
 - REJECTED: standing $500 smoke fund, idle reserve raiding Derricks (R6), post-Factory Infantry cap
   `8 + tanks` (R8, old maps), rush all-in ending at 150s, looser rush wall rule.
 
 ## Ideas for Next Round
-- Only tested vs sonnet_high's R10 genome this round: check carbon_med and neon_high first.
-- APM is still 43-45 of 80: per-Tank facing, field repair, a smoke screen for the counter-attack.
-- Timeouts while far ahead (farmland 2v2): search for the last building faster.
-- 2v2 still trains ~14 Engineers per player: they die salvaging near the front.
-- Factory slips to ~215s+ when an Engineer dies before 180s.
+- Timeouts remain (7 of 8 vs prev1 in both modes, 6 of 8 vs carbon_med in 2v2). In a farmland 2v2, 29
+  Tanks lost 22 against 6: they stall 50-70 tiles from the base, shelled by guns they cannot see. Give the
+  wave its own spotters.
+- Small `UrbanDesert` (seed 11219): Factory still 209s. One Engineer builds it alone while the other
+  captures a Derrick; two would save ~16s. Not fixed. sonnet_high and neon_high were not evaluated.
+- Hull facing is fixed while a Tank has a target, so front armor can only be arranged before a fight.

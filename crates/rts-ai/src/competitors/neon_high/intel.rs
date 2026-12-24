@@ -143,9 +143,9 @@ impl TacticalMemory {
             && (inf_on_our_half >= half_thresh || inf_near >= 3 * ts);
         if !self.intel.enemy_has_armor
             && obs.tick < 4800
-            && ((obs.tick < 2400 && recent_inf >= 5 * ts && recent_eng <= ts)
-                || (obs.tick < 2400 && recent_inf >= 8 * ts)
-                || recent_inf >= 9 * ts
+            && ((obs.tick < 2400 && recent_inf >= 7 * ts && recent_eng <= ts)
+                || (obs.tick < 2400 && recent_inf >= 9 * ts)
+                || recent_inf >= 10 * ts
                 || inf_near >= 4 * ts
                 || inf_on_our_half >= half_thresh)
         {
@@ -223,9 +223,9 @@ impl TacticalMemory {
                         };
                     }
                     let in_ebase = obs.enemy_buildings.iter().any(|b| b.kind.is_production() && in_r(b.x, b.z, cx, cz, 58.0));
-                    if in_ebase && en_heavy > 0 { en_pwr += 1.8; }
-                    let thresh = if in_ebase { (params.wave_retreat_ratio - 0.10).max(0.75) } else { params.wave_retreat_ratio };
-                    if (en_heavy > 0 && en_pwr > my_pwr * thresh) || (at == 1 && ah == 0 && an <= 2 && en_heavy >= 2 && fwd_d2 > 58.0 * 58.0) {
+                    if in_ebase && en_heavy > at { en_pwr += 1.8; }
+                    let thresh = if in_ebase && en_heavy > at { (params.wave_retreat_ratio - 0.10).max(0.75) } else { params.wave_retreat_ratio };
+                    if (en_heavy >= at.max(1) && en_pwr > my_pwr * thresh) || (at == 1 && ah == 0 && an <= 2 && en_heavy >= 2 && fwd_d2 > 58.0 * 58.0) {
                         self.committed_attackers.clear();
                         self.regroup_until_tick = obs.tick + params.regroup_ticks;
                         self.wave_state_tick = obs.tick;
@@ -267,19 +267,19 @@ impl TacticalMemory {
         } else {
             let safe = self.intel.enemy_tanks_near_base == 0 && self.intel.enemy_inf_near_base < 4;
             let air_only = self.intel.enemy_has_air && !self.intel.enemy_has_armor;
-            let min_tanks = params.strike_min_tanks + usize::from(obs.map_width.max(obs.map_height) >= 300);
-            let sync_2v2 = ally_push && (res_tanks >= 3 || (res_tanks >= 2 && res_inf >= 4) || res_helis >= 2);
+            let small_map = obs.map_width.min(obs.map_height) <= 210;
+            let min_tanks = (params.strike_min_tanks + usize::from(obs.map_width.max(obs.map_height) >= 300)).saturating_sub(usize::from(small_map)).max(4);
+            let sync_2v2 = ally_push && (res_tanks >= 4 || (res_tanks >= 3 && res_inf >= 4) || res_helis >= 2);
             let ready = if air_only {
                 (res_inf >= 7 && res_tanks >= 1) || (res_inf >= 6 && res_tanks >= 2) || res_inf >= 10 || (res_helis >= 2 && res_inf >= 4)
             } else {
                 sync_2v2
                     || (res_tanks >= min_tanks && (res_inf >= 3 || res_helis >= 1))
-                    || res_tanks >= (min_tanks + 1)
+                    || res_tanks >= (min_tanks + 2)
                     || (self.intel.enemy_inf_rush && !self.intel.enemy_has_armor && obs.tick < 6000 && res_tanks >= 3 && res_inf >= 8)
             };
             ally_def
                 || (safe && ready)
-                || (safe && res_pwr >= 20 && (res_tanks >= min_tanks || res_helis >= 2))
                 || (safe && ((committed_tanks >= 5 && (res_tanks >= 1 || res_inf >= 2 || res_helis >= 1)) || (committed_tanks >= 4 && res_tanks >= 2)))
                 || (near_cap && res_pwr >= 4)
                 || (safe && waited_long && (res_tanks >= min_tanks || res_helis >= 2))

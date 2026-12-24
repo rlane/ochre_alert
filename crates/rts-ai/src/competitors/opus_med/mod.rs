@@ -23,7 +23,6 @@ pub mod waves;
 
 use std::collections::BTreeSet;
 
-use rts_sim::types::UnitKind;
 use rts_sim::PlayerCommand;
 
 use crate::apm::{ApmLimiter, CommandPriority};
@@ -33,9 +32,6 @@ use crate::observe::BotObservation;
 use crate::BotDifficulty;
 use memory::TacticalMemory;
 use orders::{command_priority, command_unit_ids, OrderDedupe};
-
-/// Build tag (printed only in `OPUS_DEBUG` traces).
-pub const OPUS_BUILD_TAG: &str = "opus-med-r11";
 
 #[derive(Debug, Clone)]
 pub struct Competitor {
@@ -100,33 +96,6 @@ impl Competitor {
             _ => {}
         }
     }
-
-    fn debug_state(&mut self, obs: &BotObservation<'_>, cmds: usize) {
-        let budget = self.apm.available_budget(obs.tick);
-        let mem = &self.memory;
-        let count = |k| geom::of_kind(&obs.my_units, k).count();
-        eprintln!(
-            "[{} p{} t={}] cr={:.0} E/I/T/H={}/{}/{}/{} bld={:?} enemy={:.1} pend={:?} wave={} retreat_until={} cmds={} budget={} prior={:.1} lost={:.0} killed={:.0}",
-            OPUS_BUILD_TAG,
-            obs.player_id,
-            obs.tick,
-            obs.economy.credits,
-            count(UnitKind::Engineer),
-            count(UnitKind::Infantry),
-            count(UnitKind::Tank),
-            count(UnitKind::Helicopter),
-            obs.my_buildings.iter().map(|b| (b.kind, b.is_complete(), b.queue_len)).collect::<Vec<_>>(),
-            mem.enemy_power_est(obs.tick),
-            mem.pending_build.map(|p| (p.kind, p.x as i32, p.z as i32, p.issued_tick)),
-            mem.committed_attackers.len(),
-            mem.retreat_until,
-            cmds,
-            budget,
-            mem.enemy_army_prior(obs),
-            mem.my_lost_value,
-            mem.enemy_killed_value,
-        );
-    }
 }
 
 impl EvolvableBot for Competitor {
@@ -184,7 +153,7 @@ impl CompetitorBot for Competitor {
 
         let mut cmds = Vec::new();
         let full_tech = self.difficulty != BotDifficulty::Easy;
-        let credits = (obs.economy.credits - self.support.plan(obs)).max(0.0);
+        let credits = obs.economy.credits.max(0.0);
         planner::plan_production(obs, mem, credits, full_tech, &mut cmds);
         engineers::micro_engineers(obs, mem, credits, full_tech, &mut cmds);
         scout::scout_home_half(obs, mem, &mut cmds);
@@ -194,11 +163,7 @@ impl CompetitorBot for Competitor {
         helicopters::micro_helicopters(obs, mem, &mut cmds);
         waves::ping_wave(obs, mem, &mut cmds);
         self.support.shield_docking(&mut cmds);
-        self.support.act(obs, &mut cmds);
-
-        if std::env::var("OPUS_DEBUG").is_ok() && tick % 200 < self.decision_interval_ticks {
-            self.debug_state(obs, cmds.len());
-        }
+        self.support.dock_tanks(obs, mem, &mut cmds);
 
         // 80 APM: drop orders that merely repeat one still in effect for every unit addressed.
         let cmds = self.dedupe.filter(obs, cmds);
@@ -217,11 +182,6 @@ impl CompetitorBot for Competitor {
         }
         let admitted = self.apm.admit_prioritized(tick, prioritized);
         self.dedupe.record(tick, &admitted);
-        if std::env::var("OPUS_CMDS").is_ok() {
-            for c in &admitted {
-                eprintln!("[cmd p{} t={}] {:?}", obs.player_id, tick / 20, c);
-            }
-        }
         admitted
     }
 }

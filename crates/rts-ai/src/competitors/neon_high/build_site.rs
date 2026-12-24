@@ -35,9 +35,9 @@ pub fn desired_next_building(obs: &BotObservation<'_>, mem: &TacticalMemory, foc
     let cr = obs.economy.credits;
 
     let want_fac2 = factories == 1
-        && ((!is_2v2 && rich && my_tanks >= 5 && cr >= 1650.0)
-            || (is_2v2 && rich && my_tanks >= 5 && cr >= 1750.0)
-            || (my_tanks >= 6 && cr >= 2000.0));
+        && ((mem.intel.owned_derricks >= 3 && my_tanks >= 5 && cr >= 1250.0)
+            || (rich && my_tanks >= 5 && cr >= 1500.0)
+            || (my_tanks >= 6 && cr >= 1750.0));
     let allow_t2_2 = if mem.saving_helipad_latch || (mem.intel.enemy_has_air && my_tanks >= 2) {
         true
     } else if is_2v2 && !mem.is_lead_2v2_slot(obs) {

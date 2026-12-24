@@ -78,7 +78,7 @@ pub fn micro_support_abilities(obs: &BotObservation<'_>, mem: &mut TacticalMemor
     }
 
     // 4. Team-only Map Pings
-    if (!obs.ally_buildings.is_empty() || !obs.ally_units.is_empty()) && obs.tick.saturating_sub(mem.last_ping_tick) >= 180 {
+    if (!obs.ally_buildings.is_empty() || !obs.ally_units.is_empty()) && obs.tick.saturating_sub(mem.last_ping_tick) >= 100 {
         if mem.intel.own_bldg_taking_heavy_dmg || mem.intel.enemy_tanks_near_base >= 2 {
             push_ping(out_cmds, obs.player_id, MapPingKind::Defend, hx, hz);
         } else if obs.tick.saturating_sub(mem.wave_state_tick) <= 24 && !mem.committed_attackers.is_empty() {

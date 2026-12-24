@@ -15,7 +15,7 @@ use crate::observe::{BotObservation, ObservedBuilding, ObservedScrap, ObservedUn
 const REPAIR_SEARCH_R: f32 = 76.0;
 const SCRAP_SEARCH_R: f32 = 155.0;
 
-/// `credits` is what production may spend (support strikes keep a reserve).
+/// Gives every Engineer one job: build, flee, repair, capture, salvage, or wait at home.
 pub fn micro_engineers(
     obs: &BotObservation<'_>,
     mem: &mut TacticalMemory,
@@ -37,42 +37,26 @@ pub fn micro_engineers(
         }
     }
 
-    // Own building sites first, then damaged own buildings, then the teammate's.
-    let mut repair_targets: Vec<&ObservedBuilding> = obs
-        .my_buildings
-        .iter()
-        .chain(obs.ally_buildings.iter())
-        .filter(|b| !b.is_complete() || b.is_damaged())
-        .collect();
-    let urgency = |b: &ObservedBuilding| {
-        let own = if b.owner == obs.player_id { 0.0 } else { 18.0 };
-        own + if !b.is_complete() { 0.0 } else { 10.0 } + hp_frac(b) * 20.0
-    };
-    repair_targets.sort_by(|a, b| urgency(a).total_cmp(&urgency(b)));
-
+    let repairs = repair_queue(obs);
     let mut claimed_scrap: BTreeSet<u32> = BTreeSet::new();
     for eng in &engineers {
         if assigned.contains(&eng.id) || eng.is_working() {
             continue;
         }
         let since = mem.since(obs, eng.id);
-        let home_spot = || passable(obs, UnitKind::Engineer, home, 8);
-
+        let go_home = || move_to(obs, vec![eng.id], passable(obs, UnitKind::Engineer, home, 8));
         if d2(eng, home) > 20.0 * 20.0 && enemy_fighters(obs).any(|e| within(e, eng, 17.5)) {
             if since >= 15 {
-                mem.issue(obs, out, move_to(obs, vec![eng.id], home_spot()));
+                mem.issue(obs, out, go_home());
             }
             continue;
         }
-
-        let in_reach = |b: &&&ObservedBuilding| d2(eng, **b) <= REPAIR_SEARCH_R * REPAIR_SEARCH_R;
-        if let Some(target) = repair_targets.iter().find(in_reach) {
+        if let Some(target) = repairs.iter().find(|b| d2(eng, **b) <= REPAIR_SEARCH_R * REPAIR_SEARCH_R) {
             if (!eng.is_busy && since >= 35) || since >= 70 {
                 mem.issue(obs, out, assist(obs, eng.id, target.id));
             }
             continue;
         }
-
         // Wait beside an in-flight BuildOrder: two Engineers build 1.7x as fast.
         if let Some(pb) = mem.pending_build {
             if d2(eng, (pb.x, pb.z)) > 7.5 * 7.5 && (!eng.is_busy || since >= 40) {
@@ -81,72 +65,113 @@ pub fn micro_engineers(
                 continue;
             }
         }
-
-        // Oil Derricks: +1 cr/s each, permanently. Jobs persist until captured.
-        if let Some(&did) = mem.derrick_jobs.get(&eng.id) {
-            let open = obs.oil_derricks.iter().any(|d| d.id == did && d.team != obs.team_id);
-            if open && (eng.is_busy || since < 30) {
-                continue;
-            }
-            mem.derrick_jobs.remove(&eng.id);
-        }
-        let big_scrap_near =
-            obs.visible_scrap.iter().any(|s| s.credit_value >= 150 && within(s, eng, 40.0));
-        // The last free Engineer stays home once the Factory is nearly affordable.
-        let needed_for_factory = credits >= 1700.0
-            && has_complete(obs, BuildingKind::Barracks)
-            && !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory)
-            && engineers.iter().all(|o| o.id == eng.id || mem.derrick_jobs.contains_key(&o.id));
-        if !big_scrap_near && mem.pending_build.is_none() && !needed_for_factory {
-            if let Some(d) = pick_derrick(obs, mem, eng) {
-                mem.derrick_jobs.insert(eng.id, d);
-                mem.issue(obs, out, assist(obs, eng.id, d));
-                continue;
-            }
-        }
-
-        let piles = obs
-            .visible_scrap
-            .iter()
-            .filter(|s| !claimed_scrap.contains(&s.id))
-            .filter(|s| d2(eng, s) <= SCRAP_SEARCH_R * SCRAP_SEARCH_R && scrap_is_safe(obs, mem, s));
-        if let Some(scrap) = best(piles, |s| d2(eng, s) / (s.credit_value.max(20) as f32)) {
-            claimed_scrap.insert(scrap.id);
-            if (!eng.is_busy && since >= 35) || since >= 65 {
-                let order = PlayerCommand::CollectScrap {
-                    player_id: obs.player_id,
-                    engineer_ids: vec![eng.id],
-                    scrap_id: scrap.id,
-                    x: scrap.x,
-                    z: scrap.z,
-                    radius: 44.0,
-                    shift_queue: false,
-                };
-                mem.issue(obs, out, order);
-            }
+        if capture_derrick(obs, mem, eng, &engineers, credits, out)
+            || salvage(obs, mem, eng, &mut claimed_scrap, out)
+        {
             continue;
         }
-
         // Nothing to do: automatic repair and salvage near our own base, and wait at home.
         if !eng.auto_mode_enabled {
-            let center = (
-                home.0 * 0.80 + (obs.map_width as f32 * 0.5) * 0.20,
-                home.1 * 0.80 + (obs.map_height as f32 * 0.5) * 0.20,
-            );
-            let (reclaim_center_x, reclaim_center_z) = clamp_map(obs, center, 8.0);
-            let order = PlayerCommand::EngineerAutoMode {
-                player_id: obs.player_id,
-                engineer_ids: vec![eng.id],
-                auto_repair: true,
-                auto_reclaim: true,
-                reclaim_center_x,
-                reclaim_center_z,
-                reclaim_radius: 42.0,
-            };
-            mem.issue(obs, out, order);
+            mem.issue(obs, out, auto_mode(obs, eng.id, home));
         } else if !eng.is_busy && since >= 90 && d2(eng, home) > 24.0 * 24.0 {
-            mem.issue(obs, out, move_to(obs, vec![eng.id], home_spot()));
+            mem.issue(obs, out, go_home());
         }
+    }
+}
+
+/// Buildings that need work: own sites first, then damaged own buildings, then the teammate's.
+fn repair_queue<'a>(obs: &'a BotObservation<'_>) -> Vec<&'a ObservedBuilding> {
+    let all = obs.my_buildings.iter().chain(obs.ally_buildings.iter());
+    let mut queue: Vec<_> = all.filter(|b| !b.is_complete() || b.is_damaged()).collect();
+    let urgency = |b: &ObservedBuilding| {
+        let own = if b.owner == obs.player_id { 0.0 } else { 18.0 };
+        own + if !b.is_complete() { 0.0 } else { 10.0 } + hp_frac(b) * 20.0
+    };
+    queue.sort_by(|a, b| urgency(a).total_cmp(&urgency(b)));
+    queue
+}
+
+/// Oil Derricks: +1 cr/s each, permanently. Jobs persist until captured. Returns whether the
+/// Engineer has one.
+fn capture_derrick(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    eng: &ObservedUnit,
+    engineers: &[ObservedUnit],
+    credits: f32,
+    out: &mut Vec<PlayerCommand>,
+) -> bool {
+    if let Some(&did) = mem.derrick_jobs.get(&eng.id) {
+        let open = obs.oil_derricks.iter().any(|d| d.id == did && d.team != obs.team_id);
+        if open && (eng.is_busy || mem.since(obs, eng.id) < 30) {
+            return true;
+        }
+        mem.derrick_jobs.remove(&eng.id);
+    }
+    let big_scrap_near =
+        obs.visible_scrap.iter().any(|s| s.credit_value >= 150 && within(s, eng, 40.0));
+    // The last free Engineer stays home once the Factory is nearly affordable.
+    let needed_for_factory = credits >= 1700.0
+        && has_complete(obs, BuildingKind::Barracks)
+        && !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory)
+        && engineers.iter().all(|o| o.id == eng.id || mem.derrick_jobs.contains_key(&o.id));
+    if big_scrap_near || mem.pending_build.is_some() || needed_for_factory {
+        return false;
+    }
+    let Some(d) = pick_derrick(obs, mem, eng) else { return false };
+    mem.derrick_jobs.insert(eng.id, d);
+    mem.issue(obs, out, assist(obs, eng.id, d));
+    true
+}
+
+/// Collects the best safe scrap pile that no other Engineer claimed. Returns whether there is one.
+fn salvage(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    eng: &ObservedUnit,
+    claimed: &mut BTreeSet<u32>,
+    out: &mut Vec<PlayerCommand>,
+) -> bool {
+    let piles = obs
+        .visible_scrap
+        .iter()
+        .filter(|s| !claimed.contains(&s.id))
+        .filter(|s| d2(eng, s) <= SCRAP_SEARCH_R * SCRAP_SEARCH_R && scrap_is_safe(obs, mem, s));
+    let Some(scrap) = best(piles, |s| d2(eng, s) / (s.credit_value.max(20) as f32)) else {
+        return false;
+    };
+    claimed.insert(scrap.id);
+    let since = mem.since(obs, eng.id);
+    if (!eng.is_busy && since >= 35) || since >= 65 {
+        let order = PlayerCommand::CollectScrap {
+            player_id: obs.player_id,
+            engineer_ids: vec![eng.id],
+            scrap_id: scrap.id,
+            x: scrap.x,
+            z: scrap.z,
+            radius: 44.0,
+            shift_queue: false,
+        };
+        mem.issue(obs, out, order);
+    }
+    true
+}
+
+/// Automatic repair and salvage on the inner side of our base.
+fn auto_mode(obs: &BotObservation<'_>, engineer_id: u32, home: (f32, f32)) -> PlayerCommand {
+    let center = (
+        home.0 * 0.80 + (obs.map_width as f32 * 0.5) * 0.20,
+        home.1 * 0.80 + (obs.map_height as f32 * 0.5) * 0.20,
+    );
+    let (reclaim_center_x, reclaim_center_z) = clamp_map(obs, center, 8.0);
+    PlayerCommand::EngineerAutoMode {
+        player_id: obs.player_id,
+        engineer_ids: vec![engineer_id],
+        auto_repair: true,
+        auto_reclaim: true,
+        reclaim_center_x,
+        reclaim_center_z,
+        reclaim_radius: 42.0,
     }
 }
 

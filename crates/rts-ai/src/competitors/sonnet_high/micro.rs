@@ -50,6 +50,25 @@ fn forest_near(obs: &BotObservation<'_>, x: f32, z: f32) -> Option<(f32, f32)> {
     None
 }
 
+/// Moves a Tank out from behind its neighbors, to the flank of the group it is already on.
+fn sidestep(
+    obs: &BotObservation<'_>,
+    orders: &mut Orders,
+    u: &ObservedUnit,
+    group: &[&ObservedUnit],
+    (tx, tz): (f32, f32),
+    reach: f32,
+) {
+    let n = group.len().max(1) as f32;
+    let cx = group.iter().map(|o| o.x).sum::<f32>() / n;
+    let cz = group.iter().map(|o| o.z).sum::<f32>() / n;
+    let len = dist(u.x, u.z, tx, tz).max(0.1);
+    let (px, pz) = (-(tz - u.z) / len, (tx - u.x) / len);
+    let side = if (u.x - cx) * px + (u.z - cz) * pz >= 0.0 { reach } else { -reach };
+    let (x, z) = obs.find_nearest_fair_passable(UnitKind::Tank, u.x + px * side, u.z + pz * side, 6);
+    orders.move_to(obs, CommandPriority::TacticalMicro, &[u], x, z);
+}
+
 impl Army {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn control(
@@ -210,6 +229,10 @@ impl Army {
                 rank(a).total_cmp(&rank(b))
             });
         if let Some(t) = target {
+            if u.is_lof_blocked() {
+                sidestep(obs, orders, u, group, (t.x, t.z), self.params.sidestep);
+                return;
+            }
             attacks.entry(t.id).or_default().push(u);
             return;
         }

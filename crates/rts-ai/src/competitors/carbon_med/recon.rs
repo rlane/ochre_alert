@@ -14,13 +14,11 @@ use super::orders::RememberedBuilding;
 #[inline] pub fn opp_base(obs: &BotObservation<'_>, hx: f32, hz: f32) -> (f32, f32) { clamp_map(obs, obs.map_width as f32 - hx, obs.map_height as f32 - hz, 16.0) }
 #[inline] pub fn civ_extra_r(c: &ObservedBuilding) -> f32 { ((c.footprint_x.max(c.footprint_z) as f32) - 3.0).max(0.0) * 0.5 }
 
-#[inline]
-#[allow(clippy::too_many_arguments)]
+#[inline] #[allow(clippy::too_many_arguments)]
 pub fn step_clamped(obs: &BotObservation<'_>, ox: f32, oz: f32, dx: f32, dz: f32, min_d: f32, dist: f32, margin: f32) -> (f32, f32) {
     let d = (dx * dx + dz * dz).sqrt().max(min_d);
     clamp_map(obs, ox + (dx / d) * dist, oz + (dz / d) * dist, margin)
 }
-
 #[inline]
 pub fn point_to_segment_dist_sq(px: f32, pz: f32, ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
     let (vx, vz) = (bx - ax, bz - az);
@@ -29,13 +27,11 @@ pub fn point_to_segment_dist_sq(px: f32, pz: f32, ax: f32, az: f32, bx: f32, bz:
     let t = (((px - ax) * vx + (pz - az) * vz) / len2).clamp(0.0, 1.0);
     dist_sq(px, pz, ax + t * vx, az + t * vz)
 }
-
 pub fn unit_group_centroid(units: &[ObservedUnit], ids: &[u32], fx: f32, fz: f32) -> (f32, f32) {
     let (mut sx, mut sz, mut cnt) = (0.0_f32, 0.0_f32, 0usize);
     for u in units { if ids.contains(&u.id) { sx += u.x; sz += u.z; cnt += 1; } }
     if cnt > 0 { (sx / cnt as f32, sz / cnt as f32) } else { (fx, fz) }
 }
-
 pub fn vanguard_tank_centroid(units: &[ObservedUnit], ids: &[u32], obj_x: f32, obj_z: f32, fx: f32, fz: f32) -> (f32, f32) {
     let Some(lead) = units.iter().filter(|u| ids.contains(&u.id)).min_by(|a, b| dist_sq(a.x, a.z, obj_x, obj_z).total_cmp(&dist_sq(b.x, b.z, obj_x, obj_z))) else { return (fx, fz); };
     let (mut sx, mut sz, mut cnt) = (0.0_f32, 0.0_f32, 0usize);
@@ -51,9 +47,7 @@ pub fn pick_exploration_target(obs: &BotObservation<'_>, home_x: f32, home_z: f3
         let kw = |k: BuildingKind| match k { BuildingKind::Helipad => 0.0, BuildingKind::Factory => 4.0, BuildingKind::Barracks => 12.0, _ => 25.0 };
         let sc = |r: &RememberedBuilding| ((r.x - home_x).powi(2) + (r.z - home_z).powi(2)).sqrt() * 0.45 + r.last_hp_ratio * 28.0 + kw(r.kind);
         sc(a).total_cmp(&sc(b))
-    }) {
-        return (best.x, best.z);
-    }
+    }) { return (best.x, best.z); }
 
     let (w, h) = (obs.map_width as f32, obs.map_height as f32);
     let (opp_x, opp_z) = opp_base(obs, home_x, home_z);
@@ -100,12 +94,10 @@ pub fn pick_own_half_fow_frontier(obs: &BotObservation<'_>, (hx, hz): (f32, f32)
     let (ox, oz) = opp_base(obs, hx, hz);
     let max_sweep_r = ((w * w + h * h).sqrt() * 0.43).clamp(124.0, 198.0);
     let mut best: Option<(f32, f32, f32)> = None;
-    for kz in -12..=12 {
-        let z = hz + (kz as f32) * 16.0;
-        if z < 12.0 || z > h - 12.0 { continue; }
-        for kx in -12..=12 {
-            let x = hx + (kx as f32) * 16.0;
-            if x < 12.0 || x > w - 12.0 { continue; }
+    for kz in -16..=16 {
+        let z = (hz + (kz as f32) * 11.5).clamp(8.0, h - 8.0);
+        for kx in -16..=16 {
+            let x = (hx + (kx as f32) * 11.5).clamp(8.0, w - 8.0);
             let (dh2, do2) = (dist_sq(x, z, hx, hz), dist_sq(x, z, ox, oz));
             if dh2 >= 26.0 * 26.0 && dh2 <= max_sweep_r * max_sweep_r && dh2 <= do2 * 1.02 && obs.fow_at(x, z) == FowState::Unexplored {
                 let cross = (x - hx) * (oz - hz) - (z - hz) * (ox - hx);
@@ -217,6 +209,12 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
             }).min_by(|a, b| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))) {
                 return (raider.x, raider.z);
             }
+            let (ox, oz) = opp_base(obs, home_x, home_z);
+            if has_complete_t2(obs) {
+                if let Some(lost_d) = obs.oil_derricks.iter().filter(|d| d.team != obs.team_id && d.team != NEUTRAL_ID && obs.fow_at(d.x, d.z) != FowState::Visible && dist_sq(d.x, d.z, home_x, home_z) <= 112.0 * 112.0 && dist_sq(d.x, d.z, home_x, home_z) <= dist_sq(d.x, d.z, ox, oz) * 0.85).min_by(|a, b| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))) {
+                    return obs.find_nearest_fair_passable(UnitKind::Infantry, lost_d.x, lost_d.z, 6);
+                }
+            }
         }
         let stage_d = if mem.enemy_has_active_air(obs.tick) { if prefer_buildings { 11.5 } else { 17.5 } }
             else if has_complete_t2(obs) {
@@ -226,16 +224,16 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
     }
 
     if prefer_buildings {
-        if let Some(eb) = obs.enemy_buildings.iter().filter(|b| b.kind.is_production()).min_by(|a, b| {
-            (dist_sq(a.x, a.z, home_x, home_z).sqrt() + (a.hp / a.max_hp.max(1.0)) * 45.0).total_cmp(&(dist_sq(b.x, b.z, home_x, home_z).sqrt() + (b.hp / b.max_hp.max(1.0)) * 45.0))
-        }) {
+        if let Some(eb) = obs.enemy_buildings.iter().filter(|b| b.kind.is_production()).min_by(|a, b| (dist_sq(a.x, a.z, home_x, home_z).sqrt() + (a.hp / a.max_hp.max(1.0)) * 45.0).total_cmp(&(dist_sq(b.x, b.z, home_x, home_z).sqrt() + (b.hp / b.max_hp.max(1.0)) * 45.0))) {
             return siege_arc_point(obs, eb.x, eb.z, home_x, home_z, optimal_tank_siege_standoff(obs, eb), false);
         }
     }
-    if let Some(enemy) = obs.enemy_units.iter().filter(|e| !prefer_buildings || !e.kind.is_air()).min_by(|a, b| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))) {
+    let att_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && mem.is_attacker(u.id)).count();
+    let vis_et = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).count();
+    let closeout_bldg_focus = prefer_buildings && !mem.remembered_enemy_buildings.is_empty() && att_tanks >= 7 && att_tanks >= vis_et * 2 + 2;
+    if let Some(enemy) = obs.enemy_units.iter().filter(|e| (!prefer_buildings || (!e.kind.is_air() && e.kind != UnitKind::Engineer)) && (!closeout_bldg_focus || e.kind == UnitKind::Tank)).min_by(|a, b| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))) {
         if let Some(eb) = obs.enemy_buildings.iter().find(|b| b.kind.is_production() && dist_sq(enemy.x, enemy.z, b.x, b.z) < 9.5 * 9.5) {
-            return if prefer_buildings { siege_arc_point(obs, eb.x, eb.z, home_x, home_z, optimal_tank_siege_standoff(obs, eb), false) }
-                else { siege_arc_point(obs, eb.x, eb.z, home_x, home_z, 11.5, true) };
+            return if prefer_buildings { siege_arc_point(obs, eb.x, eb.z, home_x, home_z, optimal_tank_siege_standoff(obs, eb), false) } else { siege_arc_point(obs, eb.x, eb.z, home_x, home_z, 11.5, true) };
         }
         return (enemy.x, enemy.z);
     }
