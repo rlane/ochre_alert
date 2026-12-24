@@ -78,8 +78,49 @@ body,
   flex-wrap: nowrap;
 }
 
+.hud-second-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.bot-thoughts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 460px;
+}
+
+.bot-thoughts.hidden {
+  display: none;
+}
+
+.bot-thought {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 4px 8px;
+  background: rgba(14, 19, 27, 0.78);
+  border-left: 3px solid var(--border-steel);
+  border-radius: 2px;
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  transition: opacity 1s;
+}
+
+.bot-thought b {
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.bot-thought-old {
+  opacity: 0;
+}
+
 .hud-abilities {
-  align-self: flex-end;
+  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 8px;

@@ -70,6 +70,8 @@ export interface WasmSim {
 
   map_features_json(): string;
   active_bot_profiles_json(): string;
+  /** `BotThought[]`, or an empty string if there are none since the last call. */
+  take_bot_thoughts_json(): string;
   player_income_per_sec(playerId: number): number;
   pathing_telemetry_json(): string;
   reset_motion_metrics(): void;

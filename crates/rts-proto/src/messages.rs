@@ -9,7 +9,7 @@ use crate::command::NetCommand;
 use crate::fow::FowPatchRun;
 
 /// Wire protocol version negotiated on handshake.
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 
 /// Authoritative server simulation tick rate shared with `rts-sim`.
 pub const DEFAULT_TICK_HZ: u16 = rts_sim::SIM_TICK_HZ as u16;
@@ -66,6 +66,7 @@ pub const OP_S_MATCH_ENDED: u8 = 0x87;
 pub const OP_S_PONG: u8 = 0x88;
 pub const OP_S_PING: u8 = 0x89;
 pub const OP_S_LOBBY_JSON: u8 = 0x8A;
+pub const OP_S_BOT_THOUGHT: u8 = 0x8B;
 pub const OP_S_ERROR: u8 = 0x8F;
 
 // ---------------------------------------------------------------------------
@@ -1781,6 +1782,12 @@ pub enum ServerMessage {
     LobbyJson {
         json: String,
     },
+    /// What a bot thinks, in a few words. Goes to everybody in the match.
+    BotThought {
+        player_id: u8,
+        tick: u32,
+        text: String,
+    },
     Error {
         code: ErrorCode,
         message: String,
@@ -1908,6 +1915,16 @@ impl ServerMessage {
                 w.write_u8(OP_S_LOBBY_JSON);
                 w.write_blob(json.as_bytes());
             }
+            Self::BotThought {
+                player_id,
+                tick,
+                text,
+            } => {
+                w.write_u8(OP_S_BOT_THOUGHT);
+                w.write_u8(*player_id);
+                w.write_u32(*tick);
+                w.write_msg_str(text);
+            }
             Self::Error { code, message } => {
                 w.write_u8(OP_S_ERROR);
                 w.write_u8(*code as u8);
@@ -2018,6 +2035,11 @@ impl ServerMessage {
                 let json = String::from_utf8(bytes).map_err(|_| ProtoError::InvalidUtf8)?;
                 Self::LobbyJson { json }
             }
+            OP_S_BOT_THOUGHT => Self::BotThought {
+                player_id: r.read_u8()?,
+                tick: r.read_u32()?,
+                text: r.read_msg_str()?,
+            },
             OP_S_ERROR => Self::Error {
                 code: ErrorCode::from_u8(r.read_u8()?)?,
                 message: r.read_msg_str()?,

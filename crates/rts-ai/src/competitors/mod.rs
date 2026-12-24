@@ -44,6 +44,13 @@ pub trait CompetitorBot: Send {
     fn player_id(&self) -> u8;
     fn team_id(&self) -> u8;
     fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand>;
+
+    /// What the bot has on its mind, in plain words for human players, such as "Their base looks
+    /// weak, sending 6 tanks". Asked after every [`Self::think_observation`]. Everybody sees it,
+    /// enemies too, and it has no effect on the match. See [`crate::thoughts`] for the limits.
+    fn take_thought(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// A bot built from a genome: one value in `[0, 1]` per entry of [`EvolvableBot::genes`].

@@ -15,6 +15,7 @@ pub mod hof_prev1;
 pub mod hof_prev2;
 pub mod observe;
 pub mod planner;
+pub mod thoughts;
 
 pub use apm::{ApmLimiter, CommandPriority, APM_WINDOW_TICKS, MAX_APM, MAX_BURST_PER_SEC};
 pub use competitors::{CompetitorBot, CompetitorId, EvolvableBot};
@@ -23,6 +24,7 @@ pub use observe::{
     BotObservation, ObservedBuilding, ObservedEconomy, ObservedMapPing, ObservedScrap,
     ObservedUnit,
 };
+pub use thoughts::{BotThought, ThoughtFilter};
 
 use rts_sim::{PlayerCommand, World};
 
@@ -180,14 +182,15 @@ impl BotProfile {
         serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_string())
     }
 
+    /// Name of a player with this bot, which tells apart several with the same one.
+    pub fn player_name(self, player_id: u8) -> String {
+        format!("{} ({})", self.display_name(), player_id + 1)
+    }
+
     /// Panics if the bot is not compiled into this build.
     pub fn instantiate(self, player_id: u8, team_id: u8, difficulty: BotDifficulty) -> ManagedBot {
-        ManagedBot {
-            player_id,
-            team_id,
-            profile: self,
-            bot: self.competitor_id().create(player_id, team_id, difficulty),
-        }
+        let bot = self.competitor_id().create(player_id, team_id, difficulty);
+        ManagedBot::with_bot(self, bot)
     }
 }
 
@@ -197,6 +200,8 @@ pub struct ManagedBot {
     pub team_id: u8,
     pub profile: BotProfile,
     bot: Box<dyn CompetitorBot>,
+    thought_filter: ThoughtFilter,
+    thought: Option<BotThought>,
 }
 
 impl std::fmt::Debug for ManagedBot {
@@ -210,6 +215,18 @@ impl std::fmt::Debug for ManagedBot {
 }
 
 impl ManagedBot {
+    /// Runs a bot of any kind under the name of `profile`, for example one made for a test.
+    pub fn with_bot(profile: BotProfile, bot: Box<dyn CompetitorBot>) -> Self {
+        Self {
+            player_id: bot.player_id(),
+            team_id: bot.team_id(),
+            profile,
+            bot,
+            thought_filter: ThoughtFilter::default(),
+            thought: None,
+        }
+    }
+
     pub fn player_id(&self) -> u8 {
         self.player_id
     }
@@ -236,7 +253,24 @@ impl ManagedBot {
 
     /// For clients that have no [`World`], only what the server sent them.
     pub fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {
-        self.bot.think_observation(obs)
+        let commands = self.bot.think_observation(obs);
+        if let Some(raw) = self.bot.take_thought() {
+            if let Some(text) = self.thought_filter.admit(obs.tick, &raw) {
+                self.thought = Some(BotThought {
+                    player_id: self.player_id,
+                    team_id: self.team_id,
+                    name: self.profile.player_name(self.player_id),
+                    tick: obs.tick,
+                    text,
+                });
+            }
+        }
+        commands
+    }
+
+    /// The bot's latest thought, unless it was taken already.
+    pub fn take_thought(&mut self) -> Option<BotThought> {
+        self.thought.take()
     }
 }
 
@@ -311,6 +345,14 @@ impl BotManager {
         serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_string())
     }
 
+    /// The latest thought of each bot, except those that were taken already.
+    pub fn take_thoughts(&mut self) -> Vec<BotThought> {
+        self.bots
+            .iter_mut()
+            .filter_map(ManagedBot::take_thought)
+            .collect()
+    }
+
     /// Steps all managed bots and applies their validated `PlayerCommand`s to `world`.
     pub fn step_world(&mut self, world: &mut World) -> usize {
         let mut all_cmds = Vec::new();
@@ -331,6 +373,45 @@ mod tests {
     use rts_sim::types::{
         BuildingKind, MatchConfig, UnitKind, MAP_SIZE_HUGE,
     };
+
+    /// Says something new at every tick, and does nothing.
+    struct Chatterbox;
+
+    impl CompetitorBot for Chatterbox {
+        fn id(&self) -> &'static str {
+            "chatterbox"
+        }
+        fn display_name(&self) -> &'static str {
+            "Chatterbox"
+        }
+        fn player_id(&self) -> u8 {
+            1
+        }
+        fn team_id(&self) -> u8 {
+            1
+        }
+        fn think_observation(&mut self, _: &BotObservation<'_>) -> Vec<PlayerCommand> {
+            Vec::new()
+        }
+        fn take_thought(&mut self) -> Option<String> {
+            Some("x".repeat(500))
+        }
+    }
+
+    #[test]
+    fn thoughts_reach_whoever_runs_the_bots() {
+        let mut world = World::new_match(MatchConfig::skirmish_1v1(42));
+        let mut manager = BotManager {
+            bots: vec![ManagedBot::with_bot(BotProfile::OpusMed, Box::new(Chatterbox))],
+        };
+        manager.step_world(&mut world);
+        let thoughts = manager.take_thoughts();
+        assert_eq!(thoughts.len(), 1);
+        assert_eq!((thoughts[0].player_id, thoughts[0].team_id), (1, 1));
+        assert_eq!(thoughts[0].name, "Opus Med (2)");
+        assert_eq!(thoughts[0].text.chars().count(), 79);
+        assert!(manager.take_thoughts().is_empty(), "each is taken once");
+    }
 
     fn default_bot(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> ManagedBot {
         BotProfile::default().instantiate(player_id, team_id, difficulty)

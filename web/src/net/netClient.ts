@@ -33,6 +33,7 @@ import {
   packU8x4,
   type SnapshotViews,
 } from '../bridge/abi';
+import type { BotThought } from '../bridge/aiCatalog';
 import type { CommandSink, GameCommand } from '../bridge/gameCommand';
 import type { ProductionQueueItem } from '../bridge/production';
 import type { PlayerHudTelemetry } from '../bridge/simBridge';
@@ -115,6 +116,7 @@ export interface NetClientCallbacks {
   onArtilleryFlare?: (flare: NetArtilleryFlareEvent) => void;
   onTeamPing?: (ping: NetTeamPingEvent) => void;
   onTeamDraw?: (draw: NetTeamDrawEvent) => void;
+  onBotThought?: (thought: BotThought) => void;
   onMatchEnded?: (winnerTeam: number) => void;
   onEconomy?: (telemetry: Partial<PlayerHudTelemetry>) => void;
   onProductionQueues?: (queues: Map<number, ProductionQueueItem[]>) => void;
@@ -999,6 +1001,21 @@ export class NetClient implements CommandSink {
           coords.push(dequantizeWorldXZ(r.readU16()), dequantizeWorldXZ(r.readU16()));
         }
         this.callbacks.onTeamDraw?.({ playerId, teamId, strokeId, tick, coords });
+        break;
+      }
+      case ServerOpcode.BotThought: {
+        const playerId = r.readU8();
+        const tick = r.readU32();
+        const text = r.readMessageString();
+        const player = this.lastMatchPlayers.find((p) => p.playerId === playerId);
+        if (!player) break;
+        this.callbacks.onBotThought?.({
+          playerId,
+          teamId: player.teamId,
+          name: player.name,
+          tick,
+          text,
+        });
         break;
       }
       case ServerOpcode.MatchEnded: {

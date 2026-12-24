@@ -70,6 +70,7 @@ export class Game {
     this.sceneRenderer.getControlGroupForEntity = (id) => this.input.getControlGroupForEntity(id);
     this.sceneRenderer.effects.onAlert = (x, z) => this.input.recordTacticalAlert(x, z);
     this.replay.onSeek = () => this.sceneRenderer.forgetTrackedBuildings();
+    sim.onBotThought = (thought) => this.hud.botThoughts.add(thought);
     sim.onWorkerCrash = () => {
       this.hud.showToast('The simulation crashed. Start a new match to continue.', 'warn');
       this.lobby.open();

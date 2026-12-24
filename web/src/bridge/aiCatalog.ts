@@ -13,6 +13,15 @@ export interface AiProfileInfo {
   elo: number;
 }
 
+/** One line of what an AI player thinks. Mirrors `BotThought` in `rts-ai`. */
+export interface BotThought {
+  playerId: number;
+  teamId: number;
+  name: string;
+  tick: number;
+  text: string;
+}
+
 export interface ActiveBotProfileInfo {
   player_id: number;
   team_id: number;

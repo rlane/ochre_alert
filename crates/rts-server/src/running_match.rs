@@ -4,7 +4,7 @@
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
-use rts_ai::{BotDifficulty, BotProfile, ManagedBot};
+use rts_ai::{BotDifficulty, ManagedBot};
 use rts_proto::{
     map_type_to_map_id, CameraViewport, LobbySummary, MatchEndReason, NetCommand, PingKind,
     PlayerMatchStats, PlayerRosterEntry, ServerLobbyMsg, ServerMessage, DEFAULT_TICK_HZ,
@@ -44,6 +44,8 @@ pub(crate) struct TickOutput {
     pub snapshots: Vec<(usize, Vec<u8>)>,
     /// Map pings by bots, with the team that may see them.
     pub bot_pings: Vec<(u8, ServerMessage)>,
+    /// For everybody in the match.
+    pub bot_thoughts: Vec<ServerMessage>,
     pub end: Option<MatchEnd>,
 }
 
@@ -91,7 +93,7 @@ impl RunningMatch {
                 }
                 Occupant::Bot { profile } => {
                     bots.push(profile.instantiate(player_id, team_id, difficulty));
-                    (true, bot_name(profile, player_id))
+                    (true, profile.player_name(player_id))
                 }
                 Occupant::Unoccupied => unreachable!("a starting slot is occupied"),
             };
@@ -336,6 +338,7 @@ impl RunningMatch {
         let mut guard = world.write().expect("world rwlock");
         let world = guard.as_mut().expect("the match has started");
         self.run_commands(world);
+        let bot_thoughts = self.take_bot_thoughts();
         world.step();
         let bot_pings = self.take_bot_pings(world);
         let tick = self.fow.advance(teams, |teams, grids| {
@@ -358,6 +361,7 @@ impl RunningMatch {
         TickOutput {
             snapshots,
             bot_pings,
+            bot_thoughts,
             end: end.map(|(team, reason, stats)| self.finish(tick.tick, team, reason, stats)),
         }
     }
@@ -379,6 +383,21 @@ impl RunningMatch {
                 world.apply_player_command(command);
             }
         }
+    }
+
+    fn take_bot_thoughts(&mut self) -> Vec<ServerMessage> {
+        let mut messages = Vec::new();
+        for thought in self.bots.iter_mut().filter_map(ManagedBot::take_thought) {
+            if let Some(replay) = &mut self.replay {
+                replay.record_bot_thought(thought.tick, thought.player_id, &thought.text);
+            }
+            messages.push(ServerMessage::BotThought {
+                player_id: thought.player_id,
+                tick: thought.tick,
+                text: thought.text,
+            });
+        }
+        messages
     }
 
     /// Pings by humans are left out, because those were sent on as soon as they arrived.
@@ -447,6 +466,71 @@ fn distinct_teams(viewers: impl Iterator<Item = Viewer>) -> Vec<u8> {
     teams
 }
 
-fn bot_name(profile: BotProfile, player_id: u8) -> String {
-    format!("{} ({})", profile.display_name(), player_id + 1)
+#[cfg(test)]
+mod tests {
+    use rts_ai::{BotObservation, BotProfile, CompetitorBot};
+    use rts_sim::PlayerCommand;
+
+    use super::*;
+    use crate::config::MatchSettings;
+    use crate::replay::ReplayReader;
+
+    /// Thinks aloud at every tick.
+    struct Chatterbox;
+
+    impl CompetitorBot for Chatterbox {
+        fn id(&self) -> &'static str {
+            "chatterbox"
+        }
+        fn display_name(&self) -> &'static str {
+            "Chatterbox"
+        }
+        fn player_id(&self) -> u8 {
+            1
+        }
+        fn team_id(&self) -> u8 {
+            1
+        }
+        fn think_observation(&mut self, _: &BotObservation<'_>) -> Vec<PlayerCommand> {
+            Vec::new()
+        }
+        fn take_thought(&mut self) -> Option<String> {
+            Some("Where is everybody?".to_string())
+        }
+    }
+
+    #[test]
+    fn thoughts_go_to_everybody_and_into_the_replay() {
+        let settings = MatchSettings {
+            map_seed: 1,
+            map_width: 192,
+            map_height: 192,
+            team_count: 2,
+            max_players: 2,
+            unit_cap_per_player: 60,
+            ai_difficulty: 1,
+        };
+        let mut lobby = Lobby::unhosted(7, settings, &[], 0);
+        lobby.join(1, "a").unwrap();
+        lobby.join(2, "b").unwrap();
+        let config = ServerConfig::default();
+        let mut running =
+            RunningMatch::start(&lobby, SharedWorld::default(), &config, || 1).unwrap();
+        let bot = ManagedBot::with_bot(BotProfile::default(), Box::new(Chatterbox));
+        running.bots.push(bot);
+
+        let texts: Vec<ServerMessage> = (0..3).flat_map(|_| running.step().bot_thoughts).collect();
+        let [ServerMessage::BotThought {
+            player_id: 1,
+            tick,
+            text,
+        }] = &texts[..]
+        else {
+            panic!("expected one thought, got {texts:?}");
+        };
+        let replay = running.replay.unwrap().encode_zstd().unwrap();
+        let recorded = ReplayReader::from_zstd_bytes(&replay).unwrap().bot_thoughts;
+        assert_eq!(recorded.len(), 1);
+        assert_eq!((recorded[0].tick, &recorded[0].text), (*tick, text));
+    }
 }

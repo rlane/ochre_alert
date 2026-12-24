@@ -10,6 +10,7 @@
 //!   - `0x03`: Executed command (`tick: u32, player_id: u8, flags: u8, NetCommand`)
 //!   - `0x04`: `MatchEnded` payload
 //!   - `0x05`: `WorldCheckpoint` (`.oastate`) forkable full simulation snapshot (`tick: u32, blob`)
+//!   - `0x06`: Bot thought (`tick: u32, player_id: u8, text: MessageString`)
 
 use std::fmt;
 use std::fs;
@@ -34,6 +35,7 @@ const REC_DELTA: u8 = 0x02;
 const REC_COMMAND: u8 = 0x03;
 const REC_MATCH_ENDED: u8 = 0x04;
 const REC_CHECKPOINT: u8 = 0x05;
+const REC_BOT_THOUGHT: u8 = 0x06;
 
 /// Replay encode/decode/verification errors.
 #[derive(Debug)]
@@ -153,6 +155,14 @@ pub struct ReplayCommandEntry {
     pub command: NetCommand,
 }
 
+/// What a bot thought during the match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayBotThought {
+    pub tick: u32,
+    pub player_id: u8,
+    pub text: String,
+}
+
 /// Logged match-ended record inside a replay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayMatchEnded {
@@ -216,6 +226,14 @@ impl ReplayRecorder {
         payload.write_u8(flags);
         command.encode(&mut payload);
         self.write_record(REC_COMMAND, payload.as_slice());
+    }
+
+    pub fn record_bot_thought(&mut self, tick: u32, player_id: u8, text: &str) {
+        let mut payload = WireWriter::with_capacity(96);
+        payload.write_u32(tick);
+        payload.write_u8(player_id);
+        payload.write_msg_str(text);
+        self.write_record(REC_BOT_THOUGHT, payload.as_slice());
     }
 
     /// Records the omniscient tick state as either a keyframe or incremental delta.
@@ -289,6 +307,7 @@ pub struct ReplayReader {
     pub checkpoints: Vec<ReplayCheckpointEntry>,
     pub deltas: Vec<DeltaSnapshot>,
     pub commands: Vec<ReplayCommandEntry>,
+    pub bot_thoughts: Vec<ReplayBotThought>,
     pub match_ended: Option<ReplayMatchEnded>,
 }
 
@@ -311,6 +330,7 @@ impl ReplayReader {
         let mut checkpoints = Vec::new();
         let mut deltas = Vec::new();
         let mut commands = Vec::new();
+        let mut bot_thoughts = Vec::new();
         let mut match_ended = None;
 
         while r.remaining() > 0 {
@@ -366,6 +386,15 @@ impl ReplayReader {
                     pr.ensure_eof()?;
                     checkpoints.push(ReplayCheckpointEntry { tick, bytes });
                 }
+                REC_BOT_THOUGHT => {
+                    let thought = ReplayBotThought {
+                        tick: pr.read_u32()?,
+                        player_id: pr.read_u8()?,
+                        text: pr.read_msg_str()?,
+                    };
+                    pr.ensure_eof()?;
+                    bot_thoughts.push(thought);
+                }
                 other => return Err(ReplayError::UnknownRecordType(other)),
             }
         }
@@ -376,6 +405,7 @@ impl ReplayReader {
             checkpoints,
             deltas,
             commands,
+            bot_thoughts,
             match_ended,
         })
     }
@@ -908,6 +938,7 @@ mod tests {
             view.tick = t;
             view.units[0].pos_x = quantize_coord(10.0 + (t as f32) * 0.5);
             if t == 3 {
+                rec.record_bot_thought(t, 0, "Their base looks weak");
                 rec.record_command(
                     t,
                     0,
@@ -934,6 +965,13 @@ mod tests {
         let mid = reader.scrub_to_tick(7).expect("scrub tick 7");
         assert_eq!(mid.tick, 7);
         assert_eq!(mid.units[&1].pos_x, quantize_coord(13.5));
+
+        let thought = ReplayBotThought {
+            tick: 3,
+            player_id: 0,
+            text: "Their base looks weak".into(),
+        };
+        assert_eq!(reader.bot_thoughts, [thought]);
 
         // Backwards compatibility: replay without checkpoints verifies cleanly and reports err on extract
         assert_eq!(summary.checkpoint_count, 0);

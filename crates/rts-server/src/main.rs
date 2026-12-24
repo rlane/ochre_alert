@@ -119,6 +119,11 @@ enum ReplayAction {
         #[arg(long, value_name = "T")]
         tick: u32,
     },
+    /// Print what the bots thought during a recorded match
+    Thoughts {
+        /// Path to the `.oareplay` file
+        file: PathBuf,
+    },
     /// Extract a forkable `WorldCheckpoint` (`.oastate`) from a `.oareplay` at a specific tick
     ExtractCheckpoint {
         /// Path to the `.oareplay` file
@@ -305,6 +310,22 @@ fn run_replay(action: ReplayAction) {
     match action {
         ReplayAction::Verify { file } => run_replay_verify(&file, None),
         ReplayAction::Scrub { file, tick } => run_replay_verify(&file, Some(tick)),
+        ReplayAction::Thoughts { file } => {
+            let reader = ReplayReader::from_file(&file).unwrap_or_else(|err| {
+                eprintln!("Failed to load replay {file:?}: {err}");
+                std::process::exit(1);
+            });
+            let roster = &reader.header.roster;
+            for thought in &reader.bot_thoughts {
+                let player = roster.iter().find(|p| p.player_id == thought.player_id);
+                println!(
+                    "t={:4}s | {}: {}",
+                    thought.tick / u32::from(reader.header.tick_hz.max(1)),
+                    player.map_or("?", |p| &p.name),
+                    thought.text
+                );
+            }
+        }
         ReplayAction::ExtractCheckpoint { file, tick, out } => {
             let reader = match ReplayReader::from_file(&file) {
                 Ok(r) => r,

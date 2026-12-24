@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { HudWord, UNIT_STRIDE_WORDS, UnitFlags, UnitWord, type BuildingKind } from '../bridge/abi';
-import { DEFAULT_AI_DIFFICULTY } from '../bridge/aiCatalog';
+import { DEFAULT_AI_DIFFICULTY, type BotThought } from '../bridge/aiCatalog';
 import { tileHash } from '../bridge/mapLayouts';
 import { pingKindToCode } from '../net/netProtocol';
 import type { PingKind } from '../renderer/vfx/teamMarks';
@@ -143,6 +143,7 @@ export function createTestHooks(game: Game) {
       sim.views.hudU32[HudWord.WinningTeam] = winnerTeam;
     },
     getSmokeCloudCount: () => sim.getSmokeCloudCount(),
+    showBotThought: (thought: BotThought) => hud.botThoughts.add(thought),
     getActiveRocketCount: () => sceneRenderer.projectiles.counts.rockets,
     getFowGhostCount: () => sceneRenderer.fowGhosts.count,
     getFowGhosts: () =>

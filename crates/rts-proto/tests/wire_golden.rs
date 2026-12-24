@@ -631,6 +631,19 @@ fn server_frames() -> Vec<Value> {
             None,
         ),
         frame(
+            "BotThought",
+            &ServerMessage::BotThought {
+                player_id: 1,
+                tick: 70_000,
+                text: "Zu viele Panzer für mich".into(),
+            },
+            json!([["onBotThought", {
+                "playerId": 1, "teamId": 1, "name": names[1], "tick": 70_000,
+                "text": "Zu viele Panzer für mich",
+            }]]),
+            None,
+        ),
+        frame(
             "LobbyJson",
             &ServerMessage::LobbyJson {
                 json: lobby_json.to_string(),

@@ -22,6 +22,7 @@ import type { InputController, ToastLevel } from '../input/inputController';
 import type { ConnectionPhase } from '../net/netClient';
 import type { ReplayPlayer } from '../net/replayPlayer';
 import type { PingKind } from '../renderer/vfx/teamMarks';
+import { BotThoughtFeed } from './botThoughts';
 import { spectatorViewOptions } from './matchInfo';
 
 export interface HudCallbacks {
@@ -101,6 +102,7 @@ export class HudOverlay {
   private readonly smokeLabel: HTMLElement;
   private readonly smokeCdOverlay: HTMLElement;
   private readonly pingButtons: NodeListOf<HTMLButtonElement>;
+  public readonly botThoughts: BotThoughtFeed;
 
   private lastHudUpdate = 0;
   private fpsWindowStartMs = 0;
@@ -164,6 +166,8 @@ export class HudOverlay {
           </div>
         </div>
 
+        <div class="hud-second-row">
+        <div class="bot-thoughts" id="bot-thoughts"></div>
         <div class="hud-abilities" id="hud-abilities">
           <button class="ability-btn ability-artillery" id="btn-artillery">
             <div class="ability-content">
@@ -189,6 +193,7 @@ export class HudOverlay {
             </div>
             <div class="ability-cd-overlay hidden" id="btn-smoke-cd"></div>
           </button>
+        </div>
         </div>
       </div>
 
@@ -245,6 +250,7 @@ export class HudOverlay {
 
         <div class="hud-corner-tools">
           <button class="hud-help-btn hud-lobby-btn" id="btn-lobby" title="Open Lobby &amp; Match Menu"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h12"/></svg>Lobby</button>
+          <button class="hud-help-btn" id="btn-thoughts"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M2.5 3h11v7.5H8L4.8 13.5v-3H2.5z"/><path d="M5.2 6.8h.1M8 6.8h.1M10.8 6.8h.1"/></svg></button>
           <button class="hud-help-btn" id="btn-mute" title="Toggle Audio Mute" aria-label="Toggle Audio Mute"><svg class="hud-ico" viewBox="0 0 16 16"><polygon points="2.5,6 5.8,6 9.5,3 9.5,13 5.8,10 2.5,10"/><path d="M11.8 5.2a3.8 3.8 0 0 1 0 5.6"/><path d="M13.6 3.5a6.2 6.2 0 0 1 0 9"/></svg></button>
           <button class="hud-help-btn" id="btn-help" title="Controls & Keybindings (?)" aria-label="Controls Help">?</button>
         </div>
@@ -283,6 +289,10 @@ export class HudOverlay {
     this.smokeLabel = root.querySelector('#btn-smoke-label')!;
     this.smokeCdOverlay = root.querySelector('#btn-smoke-cd')!;
     this.pingButtons = root.querySelectorAll<HTMLButtonElement>('.ping-btn');
+    this.botThoughts = new BotThoughtFeed(
+      root.querySelector('#bot-thoughts')!,
+      root.querySelector('#btn-thoughts')!
+    );
 
     this.bindStaticButtons(root);
   }
@@ -441,6 +451,7 @@ export class HudOverlay {
 
     if (nowMs - this.lastHudUpdate < 95) return;
     this.lastHudUpdate = nowMs;
+    this.botThoughts.update(nowMs, this.sim.isPaused);
 
     const src = this.sim.dataSource;
 

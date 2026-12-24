@@ -16,6 +16,7 @@ import {
   parseAiCatalogJson,
   type ActiveBotProfileInfo,
   type AiProfileInfo,
+  type BotThought,
 } from './aiCatalog';
 import { pushRingCommand, toRingCommand, type RingCommand } from './commandRing';
 import { Commands } from './commands';
@@ -137,6 +138,9 @@ export class SimBridge extends SnapshotReader {
 
   /** Called if the simulation worker dies mid-match; the sim is frozen until the next `init`. */
   public onWorkerCrash: (() => void) | null = null;
+
+  /** Called for each thought of a bot in the local simulation. */
+  public onBotThought: ((thought: BotThought) => void) | null = null;
 
   /** At most one of these is set. */
   private host: SimHost | null = null;
@@ -274,7 +278,8 @@ export class SimBridge extends SnapshotReader {
     this.buildingRallyPoints.clear();
   }
 
-  private show({ memoryBuffer, frontIndex, ptrs, playerIncomes, world }: SimUpdate): void {
+  private show(update: SimUpdate): void {
+    const { memoryBuffer, frontIndex, ptrs, playerIncomes, botThoughts, world } = update;
     const slot = frontIndex & 1;
     let views = this.viewCache[slot];
     if (
@@ -298,6 +303,7 @@ export class SimBridge extends SnapshotReader {
       this.cachedCheatsAllowed = world.cheatsAllowed;
       setGameVars(JSON.parse(world.gameVarsJson) as GameVars);
     }
+    for (const thought of botThoughts) this.onBotThought?.(thought);
   }
 
   /** Whether scenarios and checkpoints can be loaded without calling `init` first. */

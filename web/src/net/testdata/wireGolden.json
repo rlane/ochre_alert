@@ -1925,6 +1925,23 @@
     {
       "events": [
         [
+          "onBotThought",
+          {
+            "name": "Bot Ünit",
+            "playerId": 1,
+            "teamId": 1,
+            "text": "Zu viele Panzer für mich",
+            "tick": 70000
+          }
+        ]
+      ],
+      "hex": "8b017011010019005a75207669656c652050616e7a65722066c3bc72206d696368",
+      "name": "BotThought",
+      "view": null
+    },
+    {
+      "events": [
+        [
           "onLobbyList",
           {
             "active_matches": 0,

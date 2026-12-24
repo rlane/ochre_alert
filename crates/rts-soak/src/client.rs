@@ -564,7 +564,9 @@ pub async fn run_simulated_player_client(
                             }
                         }
                     }
-                    ServerMessage::TeamDrawBroadcast { .. } | ServerMessage::Pong { .. } => {}
+                    ServerMessage::TeamDrawBroadcast { .. }
+                    | ServerMessage::BotThought { .. }
+                    | ServerMessage::Pong { .. } => {}
                 }
             }
 

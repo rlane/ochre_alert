@@ -54,6 +54,14 @@ After all bots are integrated, the coordinator runs `scripts/evolve-round.sh <N>
 - Never edit `genome.json`. To override an evolved value, change the default in `genes.rs`; the new default wins.
 - Read `ai_arena/evolution/round_<N-1>/<bot_id>.txt` (at most 8 lines). If a gene is "at range limit", consider widening its range.
 
+## 2c. Thinking Aloud (`take_thought`)
+Implement `CompetitorBot::take_thought` to tell people what the bot is up to: `Some("Their left flank is open, sending 6 tanks")`. It is called after every `think_observation`; return `None` when there is nothing new.
+
+- Players see it live, **enemies included**, and `trace` prints it as a `[THINK  ]` event. Use it to debug, and to make the bot fun to watch.
+- Write for a player who doesn't know the code: no variable names, coordinates or scores. Say why, not only what.
+- The runner cuts a line after 79 characters and drops it if it comes within a second of the last one or repeats it (`crates/rts-ai/src/thoughts.rs`). So report changes of plan, not every order.
+- It has no effect on play and costs no APM.
+
 ## 3. Fresh Sessions, `NOTES.md`, & Eval Budget Discipline
 - **Fresh session per round:** Each round starts in a fresh agent session to keep context lean and costs low. At the start of every round, read:
   1. Your own `crates/rts-ai/src/competitors/<bot_id>/NOTES.md` (your distilled history & architecture notes).

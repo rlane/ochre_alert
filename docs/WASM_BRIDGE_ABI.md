@@ -229,6 +229,7 @@ map_generator_version(): number;           // `GENERATOR_VERSION`, part of map c
 ai_catalog_json(): string;                 // Also static SimBridge.ai_catalog_json(): 8-bot JSON catalog [{id, display_name, tagline, elo, round5_elo, tournament_round}] ordered by Round 6 standings (default "neon_high")
 build_git_commit(): string;                // Also static SimBridge.build_git_commit(): embedded `OA_GIT_COMMIT` build hash (empty string if unset)
 sim.active_bot_profiles_json(): string;    // Active AI roster JSON [{player_id, team_id, profile_id, display_name}]
+sim.take_bot_thoughts_json(): string;      // What the bots thought since the last call: JSON [{playerId, teamId, name, tick, text}], or "" if nothing
 
 // Stepped playtest, scenario, checkpoint (.oastate), bug report (.oabug.json), selection, and pathing/motion telemetry exports
 sim.load_scenario(name: string): void;     // opening_build | bridge_pathing | infantry_bridge | forest_garrison_ambush | heli_reload_micro | strategic_zoom_32p | combat_ui_stress | oil_derrick_capture

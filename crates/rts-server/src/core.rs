@@ -407,6 +407,11 @@ impl ServerCore {
         for (team, ping) in &output.bot_pings {
             self.broadcast_to_team(match_id, *team, ping);
         }
+        for thought in &output.bot_thoughts {
+            for conn_id in self.matches[&match_id].connections() {
+                self.send(conn_id, thought);
+            }
+        }
 
         let mut metrics = self.shared.metrics();
         metrics.ticks_executed = metrics.ticks_executed.saturating_add(1);

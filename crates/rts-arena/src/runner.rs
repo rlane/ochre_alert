@@ -1,7 +1,7 @@
 //! Parallel mirrored self-play match runner with independent 80 APM enforcement.
 
 use rayon::prelude::*;
-use rts_ai::{ApmLimiter, BotDifficulty, BotObservation, CompetitorBot};
+use rts_ai::{ApmLimiter, BotDifficulty, BotObservation, CompetitorBot, ThoughtFilter};
 use rts_sim::types::{
     BuildingKind, MapId, MatchConfig, UnitKind, BLDG_FLAG_ALIVE, BLDG_FLAG_UNDER_CONSTRUCTION,
     NEUTRAL_ID, SIM_TICK_DT, SIM_TICK_HZ, UNIT_FLAG_ALIVE,
@@ -717,6 +717,7 @@ pub fn run_trace_match(
         })
         .collect();
     let mut apm_enforcers: Vec<ApmLimiter> = vec![ApmLimiter::default(); cfg.players.len()];
+    let mut thought_filters = vec![ThoughtFilter::default(); cfg.players.len()];
     let mut cmds_team: [CommandBreakdown; 2] = Default::default();
 
     let mut derrick_prev: std::collections::BTreeMap<u32, u8> = (0..world.buildings.len())
@@ -776,6 +777,17 @@ pub fn run_trace_match(
                     }
                     all_admitted.push(cmd);
                 }
+            }
+            let thought = bot.take_thought();
+            if let Some(text) = thought.and_then(|t| thought_filters[slot_idx].admit(tick, &t)) {
+                events.push(format!(
+                    "  t={:4}s | [THINK  ] {} ({}) player {}: {}",
+                    tick / SIM_TICK_HZ,
+                    side_tag(bot.team_id()),
+                    side_name(bot.team_id()),
+                    bot.player_id(),
+                    text
+                ));
             }
         }
         for cmd in all_admitted {

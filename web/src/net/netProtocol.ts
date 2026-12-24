@@ -10,7 +10,7 @@ import {
 import { buildingMaxHp, unitVars } from '../bridge/gameVars';
 import type { PingKind } from '../renderer/vfx/teamMarks';
 
-export const NET_PROTOCOL_VERSION = 3;
+export const NET_PROTOCOL_VERSION = 4;
 export const DEFAULT_TICK_HZ = 20;
 export const MAX_PLAYERS = 32;
 export const OMNISCIENT_TEAM = 255;
@@ -70,6 +70,7 @@ export const enum ServerOpcode {
   Pong = 0x88,
   Ping = 0x89,
   LobbyJson = 0x8a,
+  BotThought = 0x8b,
   Error = 0x8f,
 }
 

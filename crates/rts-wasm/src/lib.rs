@@ -607,6 +607,16 @@ impl SimBridge {
         self.bots.active_profiles_json()
     }
 
+    /// Returns what the bots thought since the last call as a JSON array of `BotThought`s, or an
+    /// empty string if there is nothing new.
+    pub fn take_bot_thoughts_json(&mut self) -> String {
+        let thoughts = self.bots.take_thoughts();
+        if thoughts.is_empty() {
+            return String::new();
+        }
+        serde_json::to_string(&thoughts).unwrap_or_default()
+    }
+
     /// Loads one of the deterministic playtest scenarios (`opening_build`, `bridge_pathing`,
     /// `forest_garrison_ambush`, `heli_reload_micro`, `strategic_zoom_32p`, `combat_ui_stress`,
     /// `oil_derrick_capture`).
@@ -932,6 +942,8 @@ impl SimBridge {
                 break;
             }
         }
+
+        self.bots.take_thoughts(); // They are old news.
 
         // Apply any trailing cheats and selection events captured at bundle.tick
         for cheat in cheats {

@@ -266,6 +266,7 @@ export class MatchSession {
       hud.showToast('Reconnected to match', 'info');
       return;
     }
+    hud.botThoughts.clear();
     void this.loadingCover.during(() =>
       this.showServerMatch(
         start,
@@ -393,6 +394,7 @@ export class MatchSession {
     this.game.sim.telemetry.winnerTeam = null;
     this.pausedForGameOver = false;
     this.game.input.clearControlGroups();
+    this.game.hud.botThoughts.clear();
   }
 
   private setOmniscient(omniscient: boolean): void {

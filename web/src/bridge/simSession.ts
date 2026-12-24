@@ -7,6 +7,7 @@
  */
 
 import type { WasmBufferPointers } from './abi';
+import type { BotThought } from './aiCatalog';
 import {
   createWasmSim,
   readBufferPointers,
@@ -72,6 +73,8 @@ export interface SimUpdate {
   frontIndex: number;
   ptrs: WasmBufferPointers;
   playerIncomes: number[];
+  /** What the bots thought since the last update. */
+  botThoughts: BotThought[];
   /** Set when the match or map was replaced. */
   world?: {
     mapFeaturesJson: string;
@@ -196,12 +199,14 @@ export class SimSession {
           cheatsAllowed: this.sim.cheats_allowed(),
         }
       : undefined;
+    const thoughtsJson = this.sim.take_bot_thoughts_json();
     const buffer = this.memory.buffer;
     return {
       memoryBuffer: buffer,
       frontIndex: this.sim.front_buffer_index(),
       ptrs: readBufferPointers(this.sim, buffer),
       playerIncomes: Array.from({ length: 32 }, (_, p) => this.sim.player_income_per_sec(p)),
+      botThoughts: thoughtsJson ? (JSON.parse(thoughtsJson) as BotThought[]) : [],
       world,
     };
   }

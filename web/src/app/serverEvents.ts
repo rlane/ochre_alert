@@ -62,6 +62,7 @@ function matchEvents(game: Game): NetClientCallbacks {
       sim.buildingQueues.clear();
       for (const [buildingId, items] of queues) sim.buildingQueues.set(buildingId, items);
     },
+    onBotThought: (thought) => game.hud.botThoughts.add(thought),
     onMatchEnded: (winnerTeam) => game.session.endServerMatch(winnerTeam),
   };
 }

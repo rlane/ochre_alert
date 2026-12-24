@@ -16,7 +16,7 @@ All multi-byte integers and floats are **little-endian** (matching x86_64, ARM64
     - `0x81 ..= 0xFF`: Server → Client (`ServerMessage`)
   - Bytes `1 .. N`: Opcode-specific payload.
 - **Constants:**
-  - `PROTOCOL_VERSION: u16 = 3`
+  - `PROTOCOL_VERSION: u16 = 4`
   - `DEFAULT_TICK_HZ: u16 = 20` (`50 ms` per tick)
   - `MAX_PLAYERS: u8 = 32`
   - `OMNISCIENT_TEAM: u8 = 255`
@@ -296,6 +296,14 @@ Supported `"type"` values:
 - `"match_session"`: `{ "match_id", "match_name", "player_id", "team_id", "is_spectator", "map_seed", "map_type", "map_size", "map_width", "map_height", "reconnect_token" }` — sent immediately before binary `0x82 MatchStart` on both initial match start and successful `rejoin_match`. `reconnect_token` is encoded as a decimal string to avoid JavaScript `2^53` integer precision loss.
 - `"lobby_error"`: `{ "code", "message" }` — structured lobby error (`"server_full"`, `"not_found"`, `"already_started"`, `"not_host"`, `"slot_taken"`, `"invalid_slot"`, `"invalid_request"`, `"cannot_start"`, `"rejoin_failed"`).
 
+### `0x8B BotThought`
+What a bot thinks, in plain words. Goes to every player and spectator, enemies of the bot included.
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `player_id` | `u8` | The bot |
+| `tick` | `u32` | When it thought this |
+| `text` | `MessageString` | One line of at most 79 characters. A bot sends less than one per second |
+
 ### `0x8F Error`
 | Field | Type | Description |
 | :--- | :---: | :--- |
@@ -417,6 +425,7 @@ Recorded by `rts-server` as a Zstd-compressed binary stream:
      - `0x03 Command`: `(tick: u32, player_id: u8, flags: u8, NetCommand)` audit log of all executed commands.
      - `0x04 MatchEnded`: final `MatchEnded` payload.
      - `0x05 Checkpoint`: `(tick: u32, blob: ByteBlob)` embedded forkable `WorldCheckpoint` (`.oastate`) snapshot enabling exact extraction and live play resumption at any tick `T` (optional; readers remain backwards-compatible with `.oareplay` files without `0x05` records).
+     - `0x06 BotThought`: `(tick: u32, player_id: u8, text: MessageString)`. `rts-server replay thoughts <FILE>` prints them.
 
 ---
 
