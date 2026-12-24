@@ -4,12 +4,7 @@
 - `scripts/arena-worker.sh` and `scripts/run-claude-worker.sh` may contain machine/conversation-specific `MAIN_REPO`, `SHARED_TARGET`, or Claude `WORKTREE` paths from an earlier session.
 - **Before launching a round in a fresh repo or conversation:**
   1. Check `MAIN_REPO` and `SHARED_TARGET` in `scripts/arena-worker.sh` — they should point to the current repository root and its `target/` directory.
-  2. Check `WORKTREE` for `opus_med` and `sonnet_high` in `scripts/run-claude-worker.sh`. If those directories do not exist, create clean detached/branch worktrees:
-     ```bash
-     git worktree add ../wt-opus-med -b r<N>-opus-med HEAD
-     git worktree add ../wt-sonnet-high -b r<N>-sonnet-high HEAD
-     ```
-     and update `WORKTREE` in `scripts/run-claude-worker.sh` (or pass `--add-dir "$PWD"` when invoking `claude` directly inside each worktree).
+  2. `scripts/run-claude-worker.sh` derives worktrees as `<repo>-wt-opus-med` / `<repo>-wt-sonnet-high` (override with `OPUS_WORKTREE` / `SONNET_WORKTREE`) and creates them automatically on first use. Nothing to edit.
   3. Always `git -C <wt> reset --hard <prep_head>` before launching a new round.
 
 ## Bash Backtick Expansion in Claude Prompts
