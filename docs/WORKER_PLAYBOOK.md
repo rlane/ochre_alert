@@ -14,7 +14,7 @@ Follow these operational rules to maximize AI strength per wall-minute and per t
 Always run builds, tests, traces, checks, and evals from your worktree root via `scripts/arena-worker.sh`:
 
 ```bash
-WRAPPER="/home/rlane/src/ochre-alert/scripts/arena-worker.sh"
+WRAPPER="$(git rev-parse --show-toplevel)/scripts/arena-worker.sh"  # or <repo>/scripts/arena-worker.sh
 
 # 1. FREE single-game chronological debugger (does NOT consume eval budget!):
 #    Prints Oil Derrick captures, building completions/deaths, unit bursts & periodic snapshots.

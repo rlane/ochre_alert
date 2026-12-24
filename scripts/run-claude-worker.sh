@@ -45,18 +45,23 @@ case "$BOT_ID" in
   opus_med)
     DEFAULT_MODEL="opus"
     DEFAULT_EFFORT="medium"
-    WORKTREE="/home/rlane/src/ochre-alert-wt-opus-med"
+    WORKTREE="${OPUS_WORKTREE:-${MAIN_REPO}-wt-opus-med}"; BRANCH="r-opus-med"
     ;;
   sonnet_high)
     DEFAULT_MODEL="sonnet"
     DEFAULT_EFFORT="high"
-    WORKTREE="/home/rlane/src/ochre-alert-wt-sonnet-high"
+    WORKTREE="${SONNET_WORKTREE:-${MAIN_REPO}-wt-sonnet-high}"; BRANCH="r-sonnet-high"
     ;;
   *)
     echo "Error: unsupported Claude competitor '$BOT_ID' (expected opus_med or sonnet_high)" >&2
     exit 1
     ;;
 esac
+
+# Create the isolated worktree on first use (sibling of the repo; override via OPUS_WORKTREE / SONNET_WORKTREE).
+if [ ! -d "$WORKTREE" ]; then
+  git -C "$MAIN_REPO" worktree add -B "$BRANCH" "$WORKTREE" HEAD
+fi
 
 if [ ! -d "$WORKTREE" ]; then
   echo "Error: worktree does not exist: $WORKTREE" >&2
