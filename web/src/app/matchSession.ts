@@ -21,6 +21,7 @@ export interface SkirmishSetup {
   mapId?: string;
   /** Encoded map layout of this seed, if it has been made already. */
   layout?: Uint8Array;
+  allowCheats?: boolean;
 }
 
 /** Starts the match that stands still behind the lobby: a 1v1 skirmish against an AI. */
@@ -86,7 +87,8 @@ export class MatchSession {
       setup.mapHeight,
       setup.aiDifficulty ?? DEFAULT_AI_DIFFICULTY,
       setup.mapId,
-      layout
+      layout,
+      setup.allowCheats
     );
     await this.game.pause.set(true);
     lobby.setAiCatalog(sim.getAiCatalog());

@@ -8,8 +8,8 @@ use std::f32::consts::FRAC_PI_4;
 
 use crate::sim::World;
 use crate::types::{
-    BuildingKind, MatchConfig, PlayerCommand, UnitKind, BLDG_FLAG_PRODUCING, HELI_MAX_ROCKETS,
-    UNIT_FLAG_FORTIFIED, UNIT_FLAG_LOW_AMMO,
+    BuildingKind, MatchConfig, PlayerCommand, UnitKind, BLDG_FLAG_PRODUCING, UNIT_FLAG_FORTIFIED,
+    UNIT_FLAG_LOW_AMMO,
 };
 
 /// Canonical names of all built-in curated playtest scenarios.
@@ -289,7 +289,7 @@ fn build_heli_reload_micro() -> World {
                 world.units.rocket_count[ui] = 0;
                 world.units.flags[ui] |= UNIT_FLAG_LOW_AMMO;
             } else {
-                world.units.rocket_count[ui] = HELI_MAX_ROCKETS;
+                world.units.rocket_count[ui] = world.vars.helicopter.max_rockets;
             }
         }
     }
@@ -517,7 +517,10 @@ fn build_combat_ui_stress() -> World {
         } else {
             UnitKind::Helicopter
         };
-        world.scrap.spawn(sid, sx, sy, sz, (k as f32) * 0.9, src);
+        let value = world.vars.unit(src).scrap_value();
+        world
+            .scrap
+            .spawn(sid, sx, sy, sz, (k as f32) * 0.9, src, value);
     }
     world.apply_player_command(PlayerCommand::EngineerAutoMode {
         player_id: 0,

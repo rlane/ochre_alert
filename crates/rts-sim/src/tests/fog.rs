@@ -10,8 +10,6 @@ use crate::*;
 
 #[test]
 fn sight_radii_hierarchy_and_tank_sight_shorter_than_cannon_range() {
-    use crate::combat::TANK_CANNON_RANGE;
-
     let eng = UnitKind::Engineer.vision_radius();
     let inf = UnitKind::Infantry.vision_radius();
     let tank = UnitKind::Tank.vision_radius();
@@ -34,8 +32,8 @@ fn sight_radii_hierarchy_and_tank_sight_shorter_than_cannon_range() {
         "Engineer sight ({eng}) must be exactly 80% of Infantry ({inf})"
     );
     assert!(
-        tank < TANK_CANNON_RANGE,
-        "Tank sight ({tank}) must be strictly shorter than Tank cannon range ({TANK_CANNON_RANGE})"
+        tank < defaults().weapons.tank_cannon.range,
+        "Tank sight ({tank}) must be strictly shorter than Tank cannon range"
     );
 }
 
@@ -59,9 +57,9 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     w.smoke_clouds.push(SmokeCloud {
         x: 100.0,
         z: 128.0,
-        radius: SMOKE_CLOUD_RADIUS,
-        remaining_sec: SMOKE_CLOUD_DURATION_SEC,
-        max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+        radius: defaults().smoke.cloud_radius,
+        remaining_sec: defaults().smoke.cloud_time,
+        max_duration_sec: defaults().smoke.cloud_time,
     });
     w.refresh_spatial_and_fow();
     assert_ne!(
@@ -82,6 +80,7 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     let oi = w.units.index_of(obs).unwrap();
     assert!(
         acquire_and_plan_fire_detailed(
+            defaults(),
             oi,
             w.tick,
             &w.units,
@@ -102,9 +101,9 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     wb.smoke_clouds.push(SmokeCloud {
         x: 120.0,
         z: 120.0,
-        radius: SMOKE_CLOUD_RADIUS,
-        remaining_sec: SMOKE_CLOUD_DURATION_SEC,
-        max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+        radius: defaults().smoke.cloud_radius,
+        remaining_sec: defaults().smoke.cloud_time,
+        max_duration_sec: defaults().smoke.cloud_time,
     });
     wb.refresh_spatial_and_fow();
     assert_eq!(wb.fow.state_at(0, 120.0, 120.0), FowState::Visible);
@@ -129,9 +128,9 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     wc.smoke_clouds.push(SmokeCloud {
         x: 120.0,
         z: 120.0,
-        radius: SMOKE_CLOUD_RADIUS,
-        remaining_sec: SMOKE_CLOUD_DURATION_SEC,
-        max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+        radius: defaults().smoke.cloud_radius,
+        remaining_sec: defaults().smoke.cloud_time,
+        max_duration_sec: defaults().smoke.cloud_time,
     });
     wc.refresh_spatial_and_fow();
     let eisi = wc.units.index_of(enemy_in_smoke).unwrap();
@@ -142,6 +141,7 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     );
     assert!(
         acquire_and_plan_fire_detailed(
+            defaults(),
             tfi,
             wc.tick,
             &wc.units,
@@ -168,6 +168,7 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     );
     assert!(
         acquire_and_plan_fire_detailed(
+            defaults(),
             csi,
             wc.tick,
             &wc.units,
@@ -183,6 +184,7 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     );
     assert!(
         acquire_and_plan_fire_detailed(
+            defaults(),
             tfi,
             wc.tick,
             &wc.units,
@@ -206,9 +208,9 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     wd.smoke_clouds.push(SmokeCloud {
         x: 120.0,
         z: 120.0,
-        radius: SMOKE_CLOUD_RADIUS,
-        remaining_sec: SMOKE_CLOUD_DURATION_SEC,
-        max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+        radius: defaults().smoke.cloud_radius,
+        remaining_sec: defaults().smoke.cloud_time,
+        max_duration_sec: defaults().smoke.cloud_time,
     });
     wd.refresh_spatial_and_fow();
     let dei = wd.units.index_of(distant_enemy).unwrap();
@@ -219,6 +221,7 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     );
     assert!(
         acquire_and_plan_fire_detailed(
+defaults(),
             sti,
             wd.tick,
             &wd.units,
@@ -234,6 +237,7 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     );
     assert!(
         acquire_and_plan_fire_detailed(
+            defaults(),
             sti,
             wd.tick,
             &wd.units,
@@ -259,6 +263,7 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     let cei = wd.units.index_of(close_enemy).unwrap();
     assert!(
         acquire_and_plan_fire_detailed(
+            defaults(),
             sti,
             wd.tick,
             &wd.units,
@@ -274,6 +279,7 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     );
     assert!(
         acquire_and_plan_fire_detailed(
+            defaults(),
             cei,
             wd.tick,
             &wd.units,
@@ -299,9 +305,9 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     wf.smoke_clouds.push(SmokeCloud {
         x: 99.0,
         z: 128.0,
-        radius: SMOKE_CLOUD_RADIUS,
-        remaining_sec: SMOKE_CLOUD_DURATION_SEC,
-        max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+        radius: defaults().smoke.cloud_radius,
+        remaining_sec: defaults().smoke.cloud_time,
+        max_duration_sec: defaults().smoke.cloud_time,
     });
     wf.refresh_spatial_and_fow();
     assert!(!wf.is_unit_visible_to_team(wf.units.index_of(tgt_f).unwrap(), 0));

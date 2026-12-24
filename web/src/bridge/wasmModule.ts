@@ -63,6 +63,11 @@ export interface WasmSim {
     layout?: Uint8Array
   ): void;
 
+  allow_cheats(): void;
+  cheats_allowed(): boolean;
+  run_console_command(input: string): string;
+  game_vars_json(): string;
+
   map_features_json(): string;
   active_bot_profiles_json(): string;
   player_income_per_sec(playerId: number): number;
@@ -125,6 +130,7 @@ export interface SimSetup {
   mapId?: string;
   /** Encoded map layout. Without one, the simulation generates it from the seed. */
   layout?: Uint8Array;
+  allowCheats?: boolean;
 }
 
 export async function loadWasmModule(
@@ -152,6 +158,7 @@ export function createWasmSim(mod: WasmModule, setup: SimSetup): WasmSim {
         )
       : new mod.SimBridge(setup.seed, setup.unitCount);
   checkAbiVersion(sim.abi_version());
+  if (setup.allowCheats) sim.allow_cheats();
   return sim;
 }
 

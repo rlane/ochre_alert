@@ -216,8 +216,15 @@ fn run_economy_match() -> String {
             for i in 0..3 {
                 let id = w.alloc_entity_id();
                 let (x, z) = (dx + 7.0, dz - 3.0 + 3.0 * i as f32);
-                w.scrap
-                    .spawn(id, x, w.terrain.sample_height(x, z), z, 0.0, UnitKind::Tank);
+                w.scrap.spawn(
+                    id,
+                    x,
+                    w.terrain.sample_height(x, z),
+                    z,
+                    0.0,
+                    UnitKind::Tank,
+                    200,
+                );
             }
             w.apply_player_command(PlayerCommand::CollectScrap {
                 player_id: 0,

@@ -609,6 +609,58 @@ body,
   font-size: 14px;
 }
 
+/* Above the game over screen, below the dialogs. */
+.game-console {
+  position: fixed;
+  left: 50%;
+  top: 64px;
+  transform: translateX(-50%);
+  z-index: 48;
+  width: min(720px, 94vw);
+  padding: 8px 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-steel);
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  pointer-events: auto;
+}
+
+.game-console-log {
+  /* Leaves the buttons of the game over screen free. */
+  max-height: 30vh;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.game-console-command {
+  margin-top: 6px;
+  color: var(--text-muted);
+}
+
+.game-console-error {
+  color: #ff9b9b;
+}
+
+.game-console-line {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+  color: var(--border-gold);
+}
+
+.game-console-line input {
+  flex: 1;
+  background: none;
+  border: none;
+  outline: none;
+  color: var(--text-main);
+  font: inherit;
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -854,6 +906,28 @@ body,
 .modal-actions-split {
   justify-content: space-between;
   align-items: center;
+}
+
+/* Stays in view when the pane above it scrolls. */
+#pane-skirmish > .modal-actions {
+  position: sticky;
+  bottom: 0;
+  margin-top: 0;
+  padding-top: 10px;
+  background: var(--bg-panel-solid);
+}
+
+.sk-launch-row,
+.sk-cheats {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.sk-cheats {
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
 }
 
 .lobby-file-btn {

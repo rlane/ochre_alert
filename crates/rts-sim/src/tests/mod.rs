@@ -1,6 +1,7 @@
 //! Tests of the game rules, one file per mechanic.
 
 mod combat;
+mod console;
 mod economy;
 mod engineers;
 mod fog;

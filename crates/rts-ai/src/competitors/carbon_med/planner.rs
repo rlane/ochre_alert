@@ -3,6 +3,7 @@
 //!
 //! Strictly consumes [`BotObservation`] and static terrain queries (zero FoW/maphack violations).
 
+use rts_sim::vars::{DefaultStats};
 use rts_sim::terrain::footprint_tile_bounds;
 use rts_sim::types::{BuildingKind, FowState, MapPingKind, PlayerCommand, TerrainCell, UnitKind};
 

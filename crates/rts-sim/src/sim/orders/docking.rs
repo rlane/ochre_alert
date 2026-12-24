@@ -7,9 +7,8 @@ use super::Goal;
 use crate::sim::World;
 use crate::types::{
     BuildingKind, UnitKind, UnitOrder, BLDG_FLAG_ALIVE, BLDG_FLAG_RELOADING_HELI,
-    BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_UNDER_CONSTRUCTION, FACTORY_REPAIR_HP_PER_SEC,
-    HELIPAD_RELOAD_SEC, HELIPAD_REPAIR_HP_PER_SEC, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS,
-    UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING,
+    BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_UNDER_CONSTRUCTION, HELI_HOVER_ALTITUDE, UNIT_FLAG_ALIVE,
+    UNIT_FLAG_DOCKED, UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING,
     UNIT_FLAG_SHOOTING, UNIT_FLAG_WORKING,
 };
 
@@ -76,8 +75,8 @@ impl World {
                 if self.units.kind[ui] != UnitKind::Helicopter as u8 {
                     return false;
                 }
-                let needs_service =
-                    self.units.rocket_count[ui] < HELI_MAX_ROCKETS || self.unit_needs_hp_repair(ui);
+                let needs_service = self.units.rocket_count[ui] < self.vars.helicopter.max_rockets
+                    || self.unit_needs_hp_repair(ui);
                 if !needs_service {
                     return false;
                 }
@@ -362,7 +361,7 @@ impl World {
             return;
         }
 
-        let needs_rockets = self.units.rocket_count[i] < HELI_MAX_ROCKETS;
+        let needs_rockets = self.units.rocket_count[i] < self.vars.helicopter.max_rockets;
         let needs_hp = self.unit_needs_hp_repair(i);
         if !needs_rockets && !needs_hp {
             if !docked {
@@ -379,17 +378,24 @@ impl World {
         self.buildings.flags[bi] |= BLDG_FLAG_RELOADING_HELI;
         if needs_rockets {
             self.units.reload_progress[i] += dt;
-            if self.units.reload_progress[i] >= HELIPAD_RELOAD_SEC {
-                self.units.rocket_count[i] = HELI_MAX_ROCKETS;
+            if self.units.reload_progress[i] >= self.vars.helicopter.rearm_time {
+                self.units.rocket_count[i] = self.vars.helicopter.max_rockets;
                 self.units.flags[i] &= !UNIT_FLAG_LOW_AMMO;
                 self.units.reload_progress[i] = 0.0;
                 self.counters.heli_reloads_completed += 1;
             }
         }
         if needs_hp {
-            self.repair_in_bay(i, bi, UnitKind::Helicopter, HELIPAD_REPAIR_HP_PER_SEC * dt);
+            self.repair_in_bay(
+                i,
+                bi,
+                UnitKind::Helicopter,
+                self.vars.repair.helipad_per_sec * dt,
+            );
         }
-        if self.units.rocket_count[i] >= HELI_MAX_ROCKETS && !self.unit_needs_hp_repair(i) {
+        if self.units.rocket_count[i] >= self.vars.helicopter.max_rockets
+            && !self.unit_needs_hp_repair(i)
+        {
             self.finish_service(i, bi, true);
         }
     }
@@ -416,7 +422,7 @@ impl World {
         if !self.unit_needs_hp_repair(i) {
             self.finish_service(i, bi, docked);
         } else if self.enter_service_bay(i, bi) {
-            self.repair_in_bay(i, bi, UnitKind::Tank, FACTORY_REPAIR_HP_PER_SEC * dt);
+            self.repair_in_bay(i, bi, UnitKind::Tank, self.vars.repair.factory_per_sec * dt);
             if !self.unit_needs_hp_repair(i) {
                 self.finish_service(i, bi, true);
             }
@@ -468,9 +474,10 @@ impl World {
         self.buildings.flags[bi] |= BLDG_FLAG_REPAIRING_UNIT;
         let max_hp = self.units.max_hp[i];
         let gain = paid_repair_hp(
+            &self.vars.repair,
             &mut self.players,
             self.units.owner[i],
-            kind.credit_cost(),
+            self.vars.unit(kind).cost,
             max_hp,
             nominal_hp,
             (max_hp - self.units.hp[i]).max(0.0),

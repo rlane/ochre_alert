@@ -1,10 +1,10 @@
 //! Which unit beats which.
 
 use super::support::*;
-use crate::combat::{acquire_and_plan_fire_detailed, execute_fire_actions, RIFLE, TANK_CANNON};
+use crate::combat::{acquire_and_plan_fire_detailed, execute_fire_actions};
 use crate::types::{
-    COLLAPSE_EJECT_HP_RATIO, UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO,
-    UNIT_FLAG_MOVING, UNIT_FLAG_STEALTH,
+    UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_MOVING,
+    UNIT_FLAG_STEALTH,
 };
 use crate::*;
 
@@ -250,7 +250,7 @@ fn rps_5_air_to_air_loaded_heli_beats_empty_heli_and_empty_fires_zero() {
         "Loaded Helicopter should take 0 dmg from empty Helicopter"
     );
     assert!(
-        w.units.rocket_count[li] < HELI_MAX_ROCKETS,
+        w.units.rocket_count[li] < defaults().helicopter.max_rockets,
         "Loaded Helicopter should consume air-to-air rockets"
     );
 }
@@ -311,7 +311,7 @@ fn rps_6_tank_siege_demolishes_garrisoned_civilian_building_and_ejects_low_hp() 
     assert_eq!(w.counters.civilian_collapses, 1);
     assert_eq!(w.counters.ejected_infantry, 4);
 
-    let expected_eject_hp = UnitKind::Infantry.max_hp() * COLLAPSE_EJECT_HP_RATIO;
+    let expected_eject_hp = UnitKind::Infantry.max_hp() * defaults().cover.collapse_hp;
     let mut surviving_ejected = 0usize;
     for uid in inf_ids {
         if let Some(ui) = w.units.index_of(uid) {
@@ -337,14 +337,14 @@ fn rps_6_tank_siege_demolishes_garrisoned_civilian_building_and_ejects_low_hp() 
 #[test]
 fn rps_7_distance_based_accuracy_and_moving_spread_ordering() {
     // 1. Direct formula verification across Infantry Rifle & Tank Cannon
-    let inf_close_stat = RIFLE.spread_angle(4.0, false);
-    let inf_far_stat = RIFLE.spread_angle(15.0, false);
-    let inf_far_mov = RIFLE.spread_angle(15.0, true);
+    let inf_close_stat = defaults().weapons.rifle.spread_angle(4.0, false);
+    let inf_far_stat = defaults().weapons.rifle.spread_angle(15.0, false);
+    let inf_far_mov = defaults().weapons.rifle.spread_angle(15.0, true);
     assert!(inf_close_stat < inf_far_stat && inf_far_stat < inf_far_mov);
 
-    let tank_close_stat = TANK_CANNON.spread_angle(6.0, false);
-    let tank_far_stat = TANK_CANNON.spread_angle(22.0, false);
-    let tank_far_mov = TANK_CANNON.spread_angle(22.0, true);
+    let tank_close_stat = defaults().weapons.tank_cannon.spread_angle(6.0, false);
+    let tank_far_stat = defaults().weapons.tank_cannon.spread_angle(22.0, false);
+    let tank_far_mov = defaults().weapons.tank_cannon.spread_angle(22.0, true);
     assert!(tank_close_stat < tank_far_stat && tank_far_stat < tank_far_mov);
 
     // 2. Statistical hit-rate verification over N = 200 live swept-ray shots
@@ -372,6 +372,7 @@ fn rps_7_distance_based_accuracy_and_moving_spread_ordering() {
             w.units.hp[ti] = UnitKind::Infantry.max_hp();
             w.fx.clear();
             let plan = acquire_and_plan_fire_detailed(
+                defaults(),
                 si,
                 tick,
                 &w.units,
@@ -385,6 +386,7 @@ fn rps_7_distance_based_accuracy_and_moving_spread_ordering() {
             .expect("target should be in range");
             if let Some(fire) = plan.action {
                 execute_fire_actions(
+                    defaults(),
                     &[fire],
                     &mut w.units,
                     &mut w.buildings,
@@ -431,7 +433,7 @@ fn balance_production_hp_halved_tank_turret_1_2_and_geometric_building_repair() 
     assert!((BuildingKind::OilDerrick.max_hp() - 10_000.0).abs() < 1e-3);
 
     // 2. Tank turret traversal speed = 1.2 rad/s (~2.62s = ~53 ticks for 180°)
-    assert!((UnitKind::Tank.turret_turn_rate() - 1.2).abs() < 1e-4);
+    assert!((defaults().tank.turret_turn_rate - 1.2).abs() < 1e-4);
     let mut wt = new_open_arena();
     let tank = wt.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
     let _enemy = wt.spawn_match_unit(UnitKind::Tank, 1, 1, 80.0, 128.0, 0.0);
@@ -513,7 +515,7 @@ fn balance_production_hp_halved_tank_turret_1_2_and_geometric_building_repair() 
             }
             let gained = w.buildings.hp[w.buildings.index_of(bid).unwrap()] - start_hp;
             let expected =
-                ENGINEER_BUILDING_REPAIR_HP_PER_SEC * engineer_building_repair_mult(n_eng);
+                defaults().repair.building_per_sec * engineer_building_repair_mult(n_eng);
             assert!(
                 (gained - expected).abs() < 1.2,
                 "bkind={bkind:?} n={n_eng}: expected {expected:.2} HP/s, got {gained:.2}"

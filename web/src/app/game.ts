@@ -5,6 +5,7 @@ import { loadSavedMpSession } from '../net/mpSessionStorage';
 import { NetClient } from '../net/netClient';
 import { ReplayPlayer } from '../net/replayPlayer';
 import { SceneRenderer } from '../renderer/sceneRenderer';
+import { GameConsole } from '../ui/console';
 import { HudOverlay } from '../ui/hud';
 import { LobbyModal } from '../ui/lobbyModal';
 import { BugReports } from './bugReports';
@@ -38,6 +39,7 @@ export class Game {
   public readonly input: InputController;
   public readonly lobby: LobbyModal;
   public readonly hud: HudOverlay;
+  public readonly console: GameConsole;
   public readonly perf: PerfStats;
   public readonly bugReports: BugReports;
 
@@ -61,6 +63,7 @@ export class Game {
     );
     this.lobby = new LobbyModal(dom.appRoot, lobbyHandlers(this));
     this.hud = new HudOverlay(dom.hudRoot, sim, this.input, this.replay, hudHandlers(this));
+    this.console = new GameConsole(dom.appRoot, sim, () => this.frames.drawSoon());
     this.perf = new PerfStats(this);
     this.bugReports = new BugReports(this);
 

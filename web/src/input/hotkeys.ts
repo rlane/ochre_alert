@@ -1,14 +1,11 @@
 import {
-  ARTILLERY_COST,
-  BUILDING_COSTS,
   BuildingFlags,
   BuildingKind,
-  SMOKE_COST,
-  UNIT_COSTS,
   UnitFlags,
   UnitKind,
   isCivilian,
 } from '../bridge/abi';
+import { buildingCost, unitVars, vars } from '../bridge/gameVars';
 import { UNIT_NAMES } from '../bridge/names';
 import { getMultiBuildingProductionOptions } from '../bridge/production';
 import type { SimBridge } from '../bridge/simBridge';
@@ -52,7 +49,7 @@ export interface Action {
   id: string;
   hotkey?: Hotkey;
   /** What the help screen says. */
-  help?: string;
+  help?: string | (() => string);
   button?: ActionButton;
   /** If this returns false, the key goes to the next action with the same key. */
   applies?: (ctx: ActionContext) => boolean;
@@ -78,7 +75,7 @@ function unitInSlot({ sim }: ActionContext, slot: number): UnitKind | undefined 
 }
 
 function canAfford({ sim }: ActionContext, unit: UnitKind): boolean {
-  return sim.getCredits() >= UNIT_COSTS[unit];
+  return sim.getCredits() >= unitVars(unit).cost;
 }
 
 const TRAIN_ACTIONS: Action[] = PRODUCTION_KEYS.map((key, slot) => ({
@@ -87,7 +84,7 @@ const TRAIN_ACTIONS: Action[] = PRODUCTION_KEYS.map((key, slot) => ({
   button: {
     label: (ctx) => {
       const unit = unitInSlot(ctx, slot)!;
-      return `${UNIT_NAMES[unit]} ($${UNIT_COSTS[unit]})`;
+      return `${UNIT_NAMES[unit]} ($${unitVars(unit).cost})`;
     },
     isShown: (ctx) => unitInSlot(ctx, slot) !== undefined,
     isEnabled: (ctx) => canAfford(ctx, unitInSlot(ctx, slot)!),
@@ -107,7 +104,7 @@ function buildAction(id: string, key: string, kind: BuildingKind, name: string):
     hotkey: { code: `Key${key}`, label: key },
     help: `Build ${name}`,
     button: {
-      label: `${name} $${BUILDING_COSTS[kind]}`,
+      label: () => `${name} $${buildingCost(kind)}`,
       isShown: (ctx) => hasSelected(ctx, UnitKind.Engineer),
       isActive: ({ input }) => input.buildGhost.active && input.buildGhost.kind === kind,
     },
@@ -293,13 +290,13 @@ export const ACTIONS: readonly Action[] = [
   {
     id: 'artillery',
     hotkey: { code: 'KeyK', label: 'K' },
-    help: `Artillery Barrage ($${ARTILLERY_COST})`,
+    help: () => `Artillery Barrage ($${vars.artillery.cost})`,
     run: ({ input }) => input.toggleArtilleryMode(),
   },
   {
     id: 'smoke',
     hotkey: { code: 'KeyM', label: 'M' },
-    help: `Smoke Barrage ($${SMOKE_COST})`,
+    help: () => `Smoke Barrage ($${vars.smoke.cost})`,
     run: ({ input }) => input.toggleSmokeMode(),
   },
 
@@ -346,6 +343,12 @@ export const ACTIONS: readonly Action[] = [
     hotkey: { code: 'Slash', label: '?', shift: true, character: '?', preventDefault: true },
     help: 'Toggle this help screen',
     run: ({ callbacks }) => callbacks.onToggleHelp?.(),
+  },
+  {
+    id: 'console',
+    hotkey: { code: 'Slash', label: '/', shift: false, character: '/', preventDefault: true },
+    help: 'Console',
+    run: ({ callbacks }) => callbacks.onOpenConsole?.(),
   },
   {
     id: 'cancel',
@@ -440,6 +443,7 @@ export const HELP_SECTIONS: readonly { title: string; rows: readonly HelpRow[] }
       { actions: ['bugReport'] },
       { actions: ['perfStats'] },
       { actions: ['help'] },
+      { actions: ['console'] },
       { actions: ['cancel'] },
     ],
   },
@@ -450,6 +454,6 @@ export function describeHelpRow(row: HelpRow): { keys: string; text: string } {
   const actions = row.actions.map(getAction);
   return {
     keys: actions[0].hotkey!.label,
-    text: actions.map((a) => a.help).join(' / '),
+    text: actions.map((a) => (typeof a.help === 'function' ? a.help() : a.help)).join(' / '),
   };
 }

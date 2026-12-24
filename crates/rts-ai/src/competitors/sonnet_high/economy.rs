@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use rts_sim::vars::{DefaultStats};
 use rts_sim::types::{BuildingKind, TerrainCell, UnitKind};
 
 use crate::apm::CommandPriority;

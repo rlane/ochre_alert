@@ -26,6 +26,7 @@ use crate::soa::{BuildingStore, UnitStore};
 use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::*;
+use crate::vars::{GameVars, UnitVars};
 
 /// Whether other units can bump into this one.
 #[inline]
@@ -41,6 +42,9 @@ fn is_dug_in(flags: u32) -> bool {
 /// What is known about the unit and its goal at the start of the tick.
 #[derive(Clone, Copy)]
 struct Ctx<'a> {
+    vars: &'a GameVars,
+    /// What this kind of unit is like.
+    stats: &'a UnitVars,
     i: usize,
     units: &'a UnitStore,
     buildings: &'a BuildingStore,
@@ -148,7 +152,7 @@ impl Ctx<'_> {
             return 1.0;
         }
         let suppression = self.units.suppression.get(self.i).copied().unwrap_or(0.0);
-        1.0 - SUPPRESSION_MOVE_SLOW_MAX * suppression.clamp(0.0, 1.0)
+        1.0 - self.vars.suppression.move_slow * suppression.clamp(0.0, 1.0)
     }
 }
 
@@ -187,6 +191,7 @@ struct Steering<'a> {
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn step_single_match_unit(
+    vars: &GameVars,
     i: usize,
     units: &UnitStore,
     buildings: &BuildingStore,
@@ -234,6 +239,8 @@ pub(super) fn step_single_match_unit(
         _ => None,
     };
     let ctx = Ctx {
+        vars,
+        stats: vars.unit(kind),
         i,
         units,
         buildings,

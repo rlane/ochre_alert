@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ARTILLERY_IMPACT_DELAY_SEC } from '../../bridge/abi';
+import { vars } from '../../bridge/gameVars';
 import { InstancedPool } from '../instancing';
 import { placed, placedTilted } from '../transforms';
 import { jitter, random } from './random';
@@ -101,7 +101,7 @@ export class ArtilleryFlares {
   }
 
   public spawn(x: number, y: number, z: number, seconds: number, isSmoke: boolean): void {
-    const maxAge = Math.max(1.0, seconds || ARTILLERY_IMPACT_DELAY_SEC);
+    const maxAge = Math.max(1.0, seconds || vars.artillery.delay);
     // The player's own barrage shows at once, and again when the simulation reports it.
     for (const flare of this.slots.all) {
       if (!flare.active || flare.age > 1.2 || flare.isSmoke !== isSmoke) continue;

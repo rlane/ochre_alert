@@ -48,7 +48,10 @@ fn helicopter_air_to_air_rockets_and_manual_helipad_reload() {
     }
     assert!(world.counters.heli_reloads_completed >= 1);
     let hi2 = world.units.index_of(heli0).unwrap();
-    assert_eq!(world.units.rocket_count[hi2], HELI_MAX_ROCKETS);
+    assert_eq!(
+        world.units.rocket_count[hi2],
+        defaults().helicopter.max_rockets
+    );
     assert_eq!(world.units.flags[hi2] & UNIT_FLAG_LOW_AMMO, 0);
 }
 
@@ -86,18 +89,16 @@ fn heli_reload_micro_prevents_air_stacking() {
 
 #[test]
 fn helicopter_rotates_to_target_enforces_rocket_5pct_and_gun_25pct_cones_and_strafes_slower() {
-    use crate::combat::{
-        helicopter_strafe_speed_mult, HELI_GUN_MAX_AIM_RAD, HELI_ROCKET_MAX_AIM_RAD,
-    };
+    use crate::combat::helicopter_strafe_speed_mult;
     use std::f32::consts::{FRAC_PI_2, PI};
 
     // Verify off-axis speed scaling curve: 100% forward, ~55% sideways, ~45% reverse
     assert!((helicopter_strafe_speed_mult(0.0, 0.0) - 1.0).abs() < 1e-4);
     assert!((helicopter_strafe_speed_mult(FRAC_PI_2, 0.0) - 0.55).abs() < 0.02);
     assert!((helicopter_strafe_speed_mult(PI, 0.0) - 0.45).abs() < 0.02);
-    const {
-        assert!(HELI_ROCKET_MAX_AIM_RAD <= 0.16);
-        assert!(HELI_GUN_MAX_AIM_RAD <= 0.40);
+    {
+        assert!(defaults().helicopter.rocket_aim_degrees <= 9.0);
+        assert!(defaults().helicopter.gun_aim_degrees <= 22.5);
     }
 
     // 1. Helicopter facing away (PI) from an enemy Tank to the East (0 rad):
@@ -109,7 +110,8 @@ fn helicopter_rotates_to_target_enforces_rocket_5pct_and_gun_25pct_cones_and_str
     w.step();
     let hi1 = w.units.index_of(heli_id).unwrap();
     assert_eq!(
-        w.units.rocket_count[hi1], HELI_MAX_ROCKETS,
+        w.units.rocket_count[hi1],
+        defaults().helicopter.max_rockets,
         "Helicopter facing 180° away must NOT launch rockets before aligning nose"
     );
 
@@ -117,7 +119,7 @@ fn helicopter_rotates_to_target_enforces_rocket_5pct_and_gun_25pct_cones_and_str
     for _ in 0..80 {
         w.step();
         let hi = w.units.index_of(heli_id).unwrap();
-        if w.units.rocket_count[hi] < HELI_MAX_ROCKETS {
+        if w.units.rocket_count[hi] < defaults().helicopter.max_rockets {
             let mut err = w.units.hull_heading[hi] - 0.0_f32;
             while err > PI {
                 err -= std::f32::consts::TAU;
@@ -131,7 +133,7 @@ fn helicopter_rotates_to_target_enforces_rocket_5pct_and_gun_25pct_cones_and_str
     }
     let err = fired_at_err.expect("Helicopter should rotate onto enemy Tank and launch rockets");
     assert!(
-        err <= HELI_ROCKET_MAX_AIM_RAD + 0.05,
+        err <= defaults().helicopter.rocket_aim_degrees.to_radians() + 0.05,
         "Rockets should only launch once nose aligned within ±9° (err={err:.3} rad)"
     );
 
@@ -248,7 +250,8 @@ fn helipad_reclaims_leaked_slot_when_occupant_moves_away_cancels_or_dies() {
     }
     let bi_after = w.units.index_of(heli_b).unwrap();
     assert_eq!(
-        w.units.rocket_count[bi_after], HELI_MAX_ROCKETS,
+        w.units.rocket_count[bi_after],
+        defaults().helicopter.max_rockets,
         "heli_b must reload cleanly on unoccupied pad1 after heli_a moved away"
     );
     assert_eq!(w.units.flags[bi_after] & UNIT_FLAG_LOW_AMMO, 0);
@@ -263,7 +266,7 @@ fn helipad_reclaims_leaked_slot_when_occupant_moves_away_cancels_or_dies() {
     let fi = w.units.index_of(heli_full).unwrap();
     w.units.pos_x[fi] = 102.0;
     w.units.pos_z[fi] = 89.0;
-    w.units.rocket_count[fi] = HELI_MAX_ROCKETS;
+    w.units.rocket_count[fi] = defaults().helicopter.max_rockets;
     w.units.reload_progress[fi] = 1.60;
     w.units.order_queue[fi].clear();
     w.buildings.reloading_heli_id[p1_idx] = heli_full;
@@ -283,7 +286,7 @@ fn helipad_reclaims_leaked_slot_when_occupant_moves_away_cancels_or_dies() {
     );
     assert_eq!(
         w.units.rocket_count[w.units.index_of(heli_b).unwrap()],
-        HELI_MAX_ROCKETS,
+        defaults().helicopter.max_rockets,
         "empty heli on pad with leaked slot must reclaim slot and reload to 8/8 rockets"
     );
 
@@ -322,11 +325,11 @@ fn helipad_reclaims_leaked_slot_when_occupant_moves_away_cancels_or_dies() {
     }
     assert_eq!(
         w.units.rocket_count[w.units.index_of(heli_a).unwrap()],
-        HELI_MAX_ROCKETS
+        defaults().helicopter.max_rockets
     );
     assert_eq!(
         w.units.rocket_count[w.units.index_of(heli_b).unwrap()],
-        HELI_MAX_ROCKETS
+        defaults().helicopter.max_rockets
     );
 }
 
@@ -346,7 +349,7 @@ fn helicopter_smart_rocket_discipline_retreat_nose_unlock_ballistic_lead_and_pro
     }
     assert_eq!(
         w.units.rocket_count[w.units.index_of(heli).unwrap()],
-        HELI_MAX_ROCKETS,
+        defaults().helicopter.max_rockets,
         "Helicopter must NOT auto-fire rockets at Infantry (chin gun only)"
     );
     assert!(
@@ -365,7 +368,7 @@ fn helicopter_smart_rocket_discipline_retreat_nose_unlock_ballistic_lead_and_pro
         w.step();
     }
     assert!(
-        w.units.rocket_count[w.units.index_of(heli).unwrap()] < HELI_MAX_ROCKETS,
+        w.units.rocket_count[w.units.index_of(heli).unwrap()] < defaults().helicopter.max_rockets,
         "Explicit AttackEntity on Infantry should allow Helicopter rockets"
     );
 
@@ -418,6 +421,7 @@ fn helicopter_smart_rocket_discipline_retreat_nose_unlock_ballistic_lead_and_pro
     wl.refresh_spatial_and_fow();
     let ti = wl.units.index_of(tank).unwrap();
     let lead_aim = acquire_and_plan_fire_detailed(
+        defaults(),
         ti,
         wl.tick,
         &wl.units,
@@ -453,7 +457,7 @@ fn helicopter_smart_rocket_discipline_retreat_nose_unlock_ballistic_lead_and_pro
         owner: 0,
         source_id: 99999,
         damage: 90.0,
-        splash_radius: crate::combat::HELI_ROCKET.splash_radius,
+        splash_radius: defaults().weapons.heli_rocket.splash_radius.unwrap(),
         siege_mult: 1.15,
         hits_air: true,
         max_age_sec: 1.0,
@@ -477,7 +481,7 @@ fn helipad_damaged_heli_dock_repair_even_with_full_rockets_reload_and_destroy_ej
     let heli = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 122.0, 120.0, 0.0);
     let hi = w.units.index_of(heli).unwrap();
     // Full 8/8 rockets, but damaged HP (110 / 260)!
-    assert_eq!(w.units.rocket_count[hi], HELI_MAX_ROCKETS);
+    assert_eq!(w.units.rocket_count[hi], defaults().helicopter.max_rockets);
     w.units.hp[hi] = 110.0;
 
     // Hotkey R (`helipad_id == 0`) MUST dock damaged Helicopter even when rockets are 8/8!

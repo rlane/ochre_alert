@@ -671,7 +671,7 @@ pub mod benchmark {
             };
             assigned_slots.push(slot);
             let d = ((slot.0 - start_pos[k].0).powi(2) + (slot.1 - start_pos[k].1).powi(2)).sqrt();
-            t_ideal_sec = t_ideal_sec.max(d / kind.move_speed());
+            t_ideal_sec = t_ideal_sec.max(d / world.vars.unit(kind).speed);
         }
 
         // Count slot-slot overlaps (assigned slots closer than 1.25 * (ri + rj) on same layer)

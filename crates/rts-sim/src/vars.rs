@@ -1,0 +1,656 @@
+//! Game variables: the numbers that balance the game, which cheats can change during a match.
+//!
+//! `game_vars.toml` holds the defaults and explains each variable. The simulation only ever reads
+//! `World::vars`. Bots and other code that plans for a normal match use [`defaults`], or the
+//! [`DefaultStats`] of a unit or building.
+
+use std::sync::LazyLock;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Number, Value};
+use toml_edit::DocumentMut;
+
+use crate::combat::{Flight, Spread, WeaponStats};
+use crate::types::{
+    BuildingKind, UnitKind, SIM_TICK_HZ, UNIT_FLAG_GARRISONED, UNIT_FLAG_LIGHT_COVER,
+    UNIT_FLAG_STEALTH,
+};
+
+const DEFAULTS_TOML: &str = include_str!("game_vars.toml");
+
+static DEFAULTS: LazyLock<GameVars> =
+    LazyLock::new(|| toml_edit::de::from_str(DEFAULTS_TOML).expect("game_vars.toml is valid"));
+
+/// The values of a match in which nobody cheats.
+#[inline]
+pub fn defaults() -> &'static GameVars {
+    &DEFAULTS
+}
+
+/// Declares the structs of variables, which must match `game_vars.toml` exactly.
+macro_rules! var_structs {
+    ($($(#[$meta:meta])* $name:ident { $($field:ident: $type:ty),* $(,)? })*) => { $(
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name { $(pub $field: $type),* }
+    )* };
+}
+
+var_structs! {
+    GameVars {
+        economy: EconomyVars,
+        oil_derrick: OilDerrickVars,
+        units: UnitsVars,
+        buildings: BuildingsVars,
+        weapons: WeaponsVars,
+        infantry: InfantryVars,
+        engineer: EngineerVars,
+        tank: TankVars,
+        helicopter: HelicopterVars,
+        cover: CoverVars,
+        stealth: StealthVars,
+        suppression: SuppressionVars,
+        repair: RepairVars,
+        artillery: ArtilleryVars,
+        smoke: SmokeVars,
+        fog: FogVars,
+    }
+    EconomyVars { passive_income: f32, unit_cap: u16, cancel_refund: f32 }
+    OilDerrickVars {
+        income_solo: f32,
+        income_small_team: f32,
+        income_large_team: f32,
+        capture_time: f32,
+        capture_bounty: f32,
+        capture_hold_time: f32,
+        capture_decay_time: f32,
+    }
+    UnitsVars { engineer: UnitVars, infantry: UnitVars, tank: UnitVars, helicopter: UnitVars }
+    UnitVars {
+        max_hp: f32,
+        cost: u16,
+        supply: u32,
+        build_time: f32,
+        speed: f32,
+        turn_rate: f32,
+        vision: f32,
+        scrap: f32,
+    }
+    BuildingsVars {
+        barracks: ProductionVars,
+        factory: ProductionVars,
+        helipad: ProductionVars,
+        civilian_small: CivilianVars,
+        civilian_large: CivilianVars,
+        civilian_block: CivilianVars,
+        civilian_tower: CivilianVars,
+        oil_derrick: DerrickVars,
+    }
+    ProductionVars { max_hp: f32, cost: u16, build_time: f32, vision: f32 }
+    CivilianVars { max_hp: f32, garrison: u8, vision: f32 }
+    DerrickVars { max_hp: f32, vision: f32 }
+    WeaponsVars {
+        rifle: WeaponStats,
+        bazooka: WeaponStats,
+        bazooka_anti_air: AntiAirVars,
+        tank_cannon: WeaponStats,
+        heli_rocket: WeaponStats,
+        heli_gun: WeaponStats,
+        splash: SplashVars,
+    }
+    AntiAirVars { spread_base: f32, spread_at_range: f32, flight: Flight }
+    SplashVars { edge_mult: f32 }
+    InfantryVars {
+        fortify_time: f32,
+        unfortify_time: f32,
+        bazooka_wait: f32,
+        regen_per_sec: f32,
+        regen_delay: f32,
+        regen_max: f32,
+    }
+    EngineerVars {
+        auto_repair_radius: f32,
+        salvage_time: f32,
+        respawn_time: f32,
+        fallback_respawn_time: f32,
+    }
+    TankVars {
+        turret_turn_rate: f32,
+        ready_rack: u8,
+        ready_rack_refill_time: f32,
+        empty_rack_reload_mult: f32,
+        armor_front: f32,
+        armor_side: f32,
+        armor_rear: f32,
+    }
+    HelicopterVars {
+        max_rockets: u8,
+        rearm_time: f32,
+        rocket_aim_degrees: f32,
+        gun_aim_degrees: f32,
+        fuze_radius: f32,
+    }
+    CoverVars {
+        fortified_mult: f32,
+        building_mult: f32,
+        forest_mult: f32,
+        crops_mult: f32,
+        min_mult: f32,
+        tank_shell_fortified_mult: f32,
+        artillery_fortified_mult: f32,
+        collapse_hp: f32,
+    }
+    StealthVars { detect_radius: f32, crops_detect_radius: f32, fire_reveal_time: f32 }
+    SuppressionVars {
+        threshold: f32,
+        radius: f32,
+        hold_time: f32,
+        recovery_time: f32,
+        bullet: f32,
+        rocket: f32,
+        tank_shell: f32,
+        in_cover_mult: f32,
+        move_slow: f32,
+        spread_increase: f32,
+        tank_reload_increase: f32,
+    }
+    RepairVars {
+        building_per_sec: f32,
+        tank_per_sec: f32,
+        tank_max: f32,
+        garrison_max: f32,
+        factory_per_sec: f32,
+        helipad_per_sec: f32,
+        cost: f32,
+        broke_credits: f32,
+        broke_mult: f32,
+    }
+    ArtilleryVars {
+        cost: f32,
+        cooldown: f32,
+        delay: f32,
+        shells: u8,
+        shell_interval: f32,
+        scatter_visible: f32,
+        scatter_shroud: f32,
+        damage: f32,
+        splash_radius: f32,
+        suppression: f32,
+        suppression_radius: f32,
+    }
+    SmokeVars {
+        cost: f32,
+        cooldown: f32,
+        delay: f32,
+        shells: u8,
+        shell_interval: f32,
+        scatter_visible: f32,
+        scatter_shroud: f32,
+        cloud_radius: f32,
+        cloud_time: f32,
+        vision: f32,
+    }
+    FogVars { high_ground_vision: f32 }
+}
+
+/// Whole ticks in `sec` seconds.
+#[inline]
+pub(crate) fn ticks(sec: f32) -> u16 {
+    (sec * SIM_TICK_HZ as f32).round() as u16
+}
+
+impl GameVars {
+    #[inline]
+    pub fn unit(&self, kind: UnitKind) -> &UnitVars {
+        match kind {
+            UnitKind::Engineer => &self.units.engineer,
+            UnitKind::Infantry => &self.units.infantry,
+            UnitKind::Tank => &self.units.tank,
+            UnitKind::Helicopter => &self.units.helicopter,
+        }
+    }
+
+    /// What `kind` is like. `cost`, `build_time` and `garrison` are 0 where they don't apply.
+    pub fn building(&self, kind: BuildingKind) -> BuildingStats {
+        let all = &self.buildings;
+        let production = |b: &ProductionVars| BuildingStats {
+            max_hp: b.max_hp,
+            cost: b.cost,
+            build_time: b.build_time,
+            vision: b.vision,
+            garrison: 0,
+        };
+        let civilian = |b: &CivilianVars| BuildingStats {
+            max_hp: b.max_hp,
+            cost: 0,
+            build_time: 0.0,
+            vision: b.vision,
+            garrison: b.garrison,
+        };
+        match kind {
+            BuildingKind::Barracks => production(&all.barracks),
+            BuildingKind::Factory => production(&all.factory),
+            BuildingKind::Helipad => production(&all.helipad),
+            BuildingKind::CivilianSmall => civilian(&all.civilian_small),
+            BuildingKind::CivilianLarge => civilian(&all.civilian_large),
+            BuildingKind::CivilianBlock => civilian(&all.civilian_block),
+            BuildingKind::CivilianTower => civilian(&all.civilian_tower),
+            BuildingKind::OilDerrick => BuildingStats {
+                max_hp: all.oil_derrick.max_hp,
+                cost: 0,
+                build_time: 0.0,
+                vision: all.oil_derrick.vision,
+                garrison: 0,
+            },
+        }
+    }
+
+    /// Credits per second that each derrick of a team gives each of its `players_per_team`.
+    #[inline]
+    pub fn derrick_income_per_player(&self, players_per_team: usize) -> f32 {
+        match players_per_team {
+            0..=1 => self.oil_derrick.income_solo,
+            2..=4 => self.oil_derrick.income_small_team,
+            _ => self.oil_derrick.income_large_team,
+        }
+    }
+
+    /// Damage multiplier from the terrain or building that a unit with these `flags` is in.
+    #[inline]
+    pub(crate) fn cover_damage_mult(&self, flags: u32) -> f32 {
+        if flags & UNIT_FLAG_GARRISONED != 0 {
+            self.cover.building_mult
+        } else if flags & UNIT_FLAG_LIGHT_COVER != 0 {
+            self.cover.crops_mult
+        } else if flags & UNIT_FLAG_STEALTH != 0 {
+            self.cover.forest_mult
+        } else {
+            1.0
+        }
+    }
+
+    /// How close an enemy must come to reveal a hidden unit with these `flags`.
+    #[inline]
+    pub(crate) fn stealth_detect_radius(&self, flags: u32) -> f32 {
+        if flags & UNIT_FLAG_LIGHT_COVER != 0 && flags & UNIT_FLAG_GARRISONED == 0 {
+            self.stealth.crops_detect_radius
+        } else {
+            self.stealth.detect_radius
+        }
+    }
+
+    /// Every variable and its value, in the order of the file.
+    pub fn list(&self) -> Vec<(String, String)> {
+        let values = self.to_json();
+        default_paths()
+            .into_iter()
+            .map(|path| {
+                let Some(Value::Number(number)) = values.pointer(&pointer(&path)) else {
+                    unreachable!("the file and the structs match");
+                };
+                let value = format_number(number);
+                (path, value)
+            })
+            .collect()
+    }
+
+    pub fn get(&self, path: &str) -> Option<String> {
+        match self.to_json().pointer(&pointer(path))? {
+            Value::Number(number) => Some(format_number(number)),
+            _ => None,
+        }
+    }
+
+    /// Like [`Self::get`], but says which variables have similar names if there is none.
+    pub(crate) fn value_of(&self, path: &str) -> Result<String, String> {
+        self.get(path).ok_or_else(|| unknown_variable(path))
+    }
+
+    /// Changes the variable called `path`, like `units.tank.speed`.
+    pub fn set(&mut self, path: &str, value: &str) -> Result<(), String> {
+        let mut all = self.to_json();
+        let Some(Value::Number(number)) = all.pointer_mut(&pointer(path)) else {
+            return Err(unknown_variable(path));
+        };
+        *number = parse_number(path, value, number.is_u64())?;
+        *self = serde_json::from_value(all).map_err(|e| format!("{path}: {e}"))?;
+        Ok(())
+    }
+
+    /// The file of defaults, with its comments, but the values of `self`.
+    pub fn to_toml(&self) -> String {
+        let mut doc: DocumentMut = DEFAULTS_TOML.parse().expect("game_vars.toml is valid");
+        let before = defaults().list();
+        for ((path, value), (_, default)) in self.list().into_iter().zip(before) {
+            if value == default {
+                continue;
+            }
+            let item = path
+                .split('.')
+                .fold(doc.as_item_mut(), |item, key| &mut item[key]);
+            let old = item.as_value_mut().expect("every variable is a value");
+            let decor = old.decor().clone();
+            *old = value.parse().expect("numbers are valid TOML");
+            *old.decor_mut() = decor;
+        }
+        doc.to_string()
+    }
+
+    /// Takes over the variables in a file like that of [`Self::to_toml`], which may leave some
+    /// out. Changes nothing if anything is wrong with it. Returns how many had other values.
+    pub fn import_toml(&mut self, text: &str) -> Result<usize, String> {
+        fn visit(
+            prefix: &str,
+            table: &dyn toml_edit::TableLike,
+            vars: &mut GameVars,
+        ) -> Result<(), String> {
+            for (key, item) in table.iter() {
+                let path = match prefix {
+                    "" => key.to_string(),
+                    _ => format!("{prefix}.{key}"),
+                };
+                if let Some(table) = item.as_table_like() {
+                    visit(&path, table, vars)?;
+                    continue;
+                }
+                let value = item
+                    .as_float()
+                    .or(item.as_integer().map(|v| v as f64))
+                    .ok_or_else(|| format!("{path} must be a number"))?;
+                vars.set(&path, &value.to_string())?;
+            }
+            Ok(())
+        }
+        let doc: DocumentMut = text.parse().map_err(|e| format!("not a TOML file: {e}"))?;
+        let mut vars = self.clone();
+        visit("", doc.as_table(), &mut vars)?;
+        let changed = vars
+            .list()
+            .iter()
+            .zip(self.list())
+            .filter(|(new, old)| **new != *old)
+            .count();
+        *self = vars;
+        Ok(changed)
+    }
+
+    pub fn to_json(&self) -> Value {
+        serde_json::to_value(self).expect("variables are finite numbers")
+    }
+}
+
+/// The names of all variables, in the order of the file.
+pub(crate) fn default_paths() -> Vec<String> {
+    fn visit(prefix: &str, table: &dyn toml_edit::TableLike, out: &mut Vec<String>) {
+        for (key, item) in table.iter() {
+            let path = match prefix {
+                "" => key.to_string(),
+                _ => format!("{prefix}.{key}"),
+            };
+            match item.as_table_like() {
+                Some(table) => visit(&path, table, out),
+                None => out.push(path),
+            }
+        }
+    }
+    let doc: DocumentMut = DEFAULTS_TOML.parse().expect("game_vars.toml is valid");
+    let mut out = Vec::new();
+    visit("", doc.as_table(), &mut out);
+    out
+}
+
+fn pointer(path: &str) -> String {
+    format!("/{}", path.replace('.', "/"))
+}
+
+/// The shortest text that gives the same number.
+fn format_number(number: &Number) -> String {
+    match number.as_u64() {
+        Some(whole) => whole.to_string(),
+        None => format!("{:?}", number.as_f64().unwrap_or(0.0) as f32),
+    }
+}
+
+fn parse_number(path: &str, text: &str, is_whole: bool) -> Result<Number, String> {
+    let value: f64 = text
+        .parse()
+        .map_err(|_| format!("{path}: \"{text}\" is not a number"))?;
+    let (min, max) = limits(path);
+    if !(min..=max).contains(&value) {
+        return Err(format!("{path} must be from {min} to {max}"));
+    }
+    if !is_whole {
+        // The variables are `f32`, and must read the same after a round trip.
+        return Ok(Number::from_f64(f64::from(value as f32)).expect("checked to be finite"));
+    }
+    if value.fract() != 0.0 {
+        return Err(format!("{path} must be a whole number"));
+    }
+    Ok(Number::from(value as u64))
+}
+
+/// What the simulation can cope with.
+pub(crate) fn limits(path: &str) -> (f64, f64) {
+    let (group, name) = path.rsplit_once('.').unwrap_or(("", path));
+    let is_unit = group.starts_with("units.");
+    match name {
+        "max_hp" => (1.0, 1e6),
+        "unit_cap" => (1.0, 1000.0),
+        "supply" => (0.0, 1000.0),
+        "cost" if is_unit || group.starts_with("buildings.") => (0.0, 50_000.0),
+        "garrison" => (0.0, 100.0),
+        "ready_rack" | "max_rockets" => (0.0, 200.0),
+        "shells" => (1.0, 200.0),
+        "shell_interval" => (0.05, 60.0),
+        "delay" => (0.75, 600.0),
+        "speed" if is_unit => (0.1, 40.0),
+        "turn_rate" | "turret_turn_rate" => (0.05, 100.0),
+        "speed" => (1.0, 400.0),
+        "range" => (1.0, 400.0),
+        "min_time" | "max_time" => (0.03, 60.0),
+        "vision" | "auto_repair_radius" => (0.5, 400.0),
+        "cloud_radius" | "suppression_radius" | "radius" => (0.5, 100.0),
+        "splash_radius"
+        | "fuze_radius"
+        | "detect_radius"
+        | "crops_detect_radius"
+        | "high_ground_vision" => (0.0, 100.0),
+        "scatter_visible" | "scatter_shroud" => (0.0, 400.0),
+        "rocket_aim_degrees" | "gun_aim_degrees" => (0.0, 180.0),
+        "base" | "at_range" | "moving" | "spread_base" | "spread_at_range" => (0.0, 3.0),
+        "curve" => (0.0, 20.0),
+        "capture_time"
+        | "capture_decay_time"
+        | "recovery_time"
+        | "fortify_time"
+        | "unfortify_time"
+        | "rearm_time"
+        | "ready_rack_refill_time" => (0.05, 3000.0),
+        "capture_hold_time" => (0.0, 3000.0),
+        // The simulation stops counting at 60 seconds.
+        "regen_delay" => (0.0, 60.0),
+        "empty_rack_reload_mult" => (0.01, 100.0),
+        "tank_max" | "garrison_max" | "regen_max" | "collapse_hp" => (0.0, 1.0),
+        "move_slow" => (0.0, 0.95),
+        _ => (0.0, 1e6),
+    }
+}
+
+fn unknown_variable(path: &str) -> String {
+    let last = path.rsplit('.').next().unwrap_or(path);
+    let similar: Vec<_> = default_paths()
+        .into_iter()
+        .filter(|p| !last.is_empty() && p.contains(last))
+        .take(5)
+        .collect();
+    if similar.is_empty() {
+        format!("there is no variable \"{path}\"")
+    } else {
+        format!(
+            "there is no variable \"{path}\". Similar: {}",
+            similar.join(", ")
+        )
+    }
+}
+
+/// See [`GameVars::building`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BuildingStats {
+    pub max_hp: f32,
+    pub cost: u16,
+    pub build_time: f32,
+    pub vision: f32,
+    pub garrison: u8,
+}
+
+impl UnitVars {
+    /// Credits in the wreck.
+    #[inline]
+    pub fn scrap_value(&self) -> u16 {
+        (f32::from(self.cost) * self.scrap) as u16
+    }
+}
+
+/// What units and buildings are like by default, for bots, which plan with that. The simulation
+/// must use `World::vars` instead.
+pub trait DefaultStats: Copy {
+    fn max_hp(self) -> f32;
+    fn credit_cost(self) -> u16;
+    fn build_time_sec(self) -> f32;
+    /// In tiles.
+    fn vision_radius(self) -> f32;
+    /// How much of the unit cap the unit uses. 0 for buildings.
+    fn supply_cost(self) -> u32 {
+        0
+    }
+    /// How many infantry fit inside. 0 for units.
+    fn garrison_capacity(self) -> u8 {
+        0
+    }
+}
+
+impl DefaultStats for UnitKind {
+    fn max_hp(self) -> f32 {
+        defaults().unit(self).max_hp
+    }
+    fn credit_cost(self) -> u16 {
+        defaults().unit(self).cost
+    }
+    fn build_time_sec(self) -> f32 {
+        defaults().unit(self).build_time
+    }
+    fn vision_radius(self) -> f32 {
+        defaults().unit(self).vision
+    }
+    fn supply_cost(self) -> u32 {
+        defaults().unit(self).supply
+    }
+}
+
+impl DefaultStats for BuildingKind {
+    fn max_hp(self) -> f32 {
+        defaults().building(self).max_hp
+    }
+    fn credit_cost(self) -> u16 {
+        defaults().building(self).cost
+    }
+    fn build_time_sec(self) -> f32 {
+        defaults().building(self).build_time
+    }
+    fn vision_radius(self) -> f32 {
+        defaults().building(self).vision
+    }
+    fn garrison_capacity(self) -> u8 {
+        defaults().building(self).garrison
+    }
+}
+
+/// The spread and flight of a bazooka aimed at a helicopter. The rest is as for `bazooka`.
+impl WeaponsVars {
+    pub(crate) fn bazooka_against_air(&self) -> WeaponStats {
+        let anti_air = &self.bazooka_anti_air;
+        WeaponStats {
+            spread: Spread {
+                base: anti_air.spread_base,
+                at_range: anti_air.spread_at_range,
+                ..self.bazooka.spread
+            },
+            flight: Some(anti_air.flight),
+            ..self.bazooka
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exporting_the_defaults_gives_the_file_itself() {
+        assert_eq!(defaults().to_toml(), DEFAULTS_TOML);
+    }
+
+    #[test]
+    fn list_has_every_variable_in_the_file_and_accepts_its_own_values() {
+        let list = defaults().list();
+        assert_eq!(list.len(), default_paths().len());
+        assert!(list.len() > 150);
+        for (path, value) in list {
+            let mut vars = defaults().clone();
+            vars.set(&path, &value)
+                .unwrap_or_else(|e| panic!("the default is out of range: {e}"));
+            assert_eq!(&vars, defaults(), "{path}");
+            assert_eq!(vars.get(&path).as_deref(), Some(value.as_str()));
+        }
+    }
+
+    #[test]
+    fn export_and_import_keep_changes_and_comments() {
+        let mut vars = defaults().clone();
+        vars.set("units.tank.speed", "7.1").unwrap();
+        vars.set("units.tank.cost", "300").unwrap();
+        vars.set("weapons.rifle.spread.base", "0").unwrap();
+        let text = vars.to_toml();
+        assert!(text.contains("speed = 7.1"), "{text}");
+        assert!(text.contains("spread.base = 0.0\n"));
+        assert!(text.contains("cost = 300\n"));
+        assert_eq!(text.lines().count(), DEFAULTS_TOML.lines().count());
+
+        let mut imported = defaults().clone();
+        assert_eq!(imported.import_toml(&text), Ok(3));
+        assert_eq!(imported, vars);
+        // A file with only some of the variables leaves the others alone.
+        assert_eq!(imported.import_toml("[units.tank]\ncost = 5"), Ok(1));
+        assert_eq!(imported.units.tank.speed, 7.1);
+    }
+
+    #[test]
+    fn bad_input_changes_nothing() {
+        let mut vars = defaults().clone();
+        for (path, value) in [
+            ("units.tank", "5"),
+            ("units.tank.wings", "5"),
+            ("", "5"),
+            ("units.tank.speed", "fast"),
+            ("units.tank.speed", "NaN"),
+            ("units.tank.speed", "inf"),
+            ("units.tank.speed", "-1"),
+            ("units.tank.max_hp", "0"),
+            ("units.tank.cost", "1.5"),
+            ("tank.ready_rack", "300"),
+        ] {
+            assert!(vars.set(path, value).is_err(), "{path} = {value}");
+        }
+        for text in [
+            "[units.tank]\ncost = 5\nwings = 2",
+            "[units.tank]\ncost = \"5\"",
+            "cost",
+        ] {
+            assert!(vars.import_toml(text).is_err(), "{text}");
+        }
+        assert_eq!(&vars, defaults());
+        let error = vars.set("tank.speed", "8").unwrap_err();
+        assert!(error.contains("units.tank.speed"), "{error}");
+    }
+}

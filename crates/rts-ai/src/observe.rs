@@ -5,6 +5,7 @@
 //! from an in-process `&rts_sim::World` (server AI backfill / WASM offline skirmish)
 //! or from a remote client's `ClientViewState` + `TerrainGrid` (`rts-soak`).
 
+use rts_sim::vars::{DefaultStats};
 use rts_sim::types::{
     BuildingKind, FowState, MapPingKind, SmokeCloud, UnitKind, BLDG_FLAG_ALIVE,
     BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_REPAIRING_UNIT,

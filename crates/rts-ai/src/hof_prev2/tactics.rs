@@ -6,10 +6,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rts_sim::vars::{defaults, DefaultStats};
 use rts_sim::types::{
     is_pos_in_smoke, BuildingKind, FowState, MapPingKind, PlayerCommand, TerrainCell, UnitKind,
-    ARTILLERY_COST, HELI_MAX_ROCKETS, NEUTRAL_ID, SMOKE_COST,
-};
+    NEUTRAL_ID, };
 
 use crate::apm::CommandPriority;
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
@@ -67,7 +67,7 @@ pub fn micro_support_abilities(
     //    Shatters entrenched Fortified Infantry walls (0.75x vs Tank's 0.095x!) & clustered bases!
     if has_factory
         && obs.economy.artillery_cooldown_sec <= 0.0
-        && obs.economy.credits >= ARTILLERY_COST
+        && obs.economy.credits >= defaults().artillery.cost
         && obs.tick.saturating_sub(mem.last_artillery_tick) >= 40
     {
         if let Some((ax, az, _score)) = mem.pending_artillery_target {
@@ -89,7 +89,7 @@ pub fn micro_support_abilities(
     //    Case B: Blind an overwhelming enemy Tank/Fortified battery during retreat or stalemate!
     if has_factory
         && obs.economy.smoke_cooldown_sec <= 0.0
-        && obs.economy.credits >= SMOKE_COST
+        && obs.economy.credits >= defaults().smoke.cost
         && obs.tick.saturating_sub(mem.last_smoke_tick) >= 40
     {
         let already_smoked = |sx: f32, sz: f32| {
@@ -2880,12 +2880,12 @@ pub fn micro_helicopters(
         let needs_reload = heli.rocket_count == 0
             || heli.is_low_ammo()
             || (heli.rocket_count <= 1 && !near_kill)
-            || (heli.rocket_count < HELI_MAX_ROCKETS && heli.hp < heli.max_hp * 0.52)
+            || (heli.rocket_count < defaults().helicopter.max_rockets && heli.hp < heli.max_hp * 0.52)
             || heli.hp < heli.max_hp * 0.45;
         let prefer_dock_repair = heli.hp < heli.max_hp * 0.80;
 
         if needs_reload || mem.reloading_helis.contains(&heli.id) || mem.docking_units.contains(&heli.id) {
-            let done_service = heli.rocket_count >= HELI_MAX_ROCKETS && heli.hp >= heli.max_hp * 0.92;
+            let done_service = heli.rocket_count >= defaults().helicopter.max_rockets && heli.hp >= heli.max_hp * 0.92;
             if done_service {
                 mem.reloading_helis.remove(&heli.id);
                 mem.docking_units.remove(&heli.id);

@@ -2,11 +2,11 @@
 
 use crate::sim::World;
 use crate::types::{
-    oil_derrick_income_per_player, BuildingKind, MatchStatus, TacticalAlertEvent, UnitKind,
-    UnitOrder, ALERT_KIND_ENGINEER_RESPAWNED, BLDG_FLAG_ALIVE, BLDG_FLAG_PRODUCING,
-    BLDG_FLAG_UNDER_CONSTRUCTION, ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC,
-    ENGINEER_RESPAWN_COOLDOWN_SEC, MAX_TEAMS, UNIT_FLAG_ALIVE,
+    BuildingKind, MatchStatus, TacticalAlertEvent, UnitKind, UnitOrder,
+    ALERT_KIND_ENGINEER_RESPAWNED, BLDG_FLAG_ALIVE, BLDG_FLAG_PRODUCING,
+    BLDG_FLAG_UNDER_CONSTRUCTION, MAX_TEAMS, UNIT_FLAG_ALIVE,
 };
+use crate::vars::defaults;
 
 impl World {
     /// Weighted supply currently used by live units owned by `player_id` (Engineer=1, Infantry=1, Tank=3, Heli=4).
@@ -15,7 +15,7 @@ impl World {
         for i in 0..self.units.len() {
             if (self.units.flags[i] & UNIT_FLAG_ALIVE) != 0 && self.units.owner[i] == player_id {
                 let k = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
-                total += k.supply_cost();
+                total += self.vars.unit(k).supply;
             }
         }
         total
@@ -29,7 +29,7 @@ impl World {
                 && self.buildings.owner[bi] == player_id
             {
                 for &k in &self.buildings.queue[bi].items {
-                    total += k.supply_cost();
+                    total += self.vars.unit(k).supply;
                 }
             }
         }
@@ -62,7 +62,7 @@ impl World {
                 let o = self.units.owner[i] as usize;
                 if o < p_len {
                     let k = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
-                    totals[o] += k.supply_cost();
+                    totals[o] += self.vars.unit(k).supply;
                 }
             }
         }
@@ -71,7 +71,7 @@ impl World {
                 let o = self.buildings.owner[bi] as usize;
                 if o < p_len {
                     for &k in &self.buildings.queue[bi].items {
-                        totals[o] += k.supply_cost();
+                        totals[o] += self.vars.unit(k).supply;
                     }
                 }
             }
@@ -105,6 +105,8 @@ impl World {
                 }
             }
         }
+        // What players get differs by AI difficulty, so scale it. Exactly 1 without cheats.
+        let scale = self.vars.economy.passive_income / defaults().economy.passive_income;
         for p in &mut self.players {
             if p.passive_income_per_sec <= 0.0 || p.base_passive_income_per_sec <= 0.0 {
                 p.derrick_income_bonus = 0.0;
@@ -112,13 +114,15 @@ impl World {
             }
             let t = p.team_id as usize;
             let bonus = if t < MAX_TEAMS {
-                let per_derrick = oil_derrick_income_per_player(team_sizes[t].max(1));
+                let per_derrick = self.vars.derrick_income_per_player(team_sizes[t].max(1));
                 (derricks_by_team[t] as f32) * per_derrick
             } else {
                 0.0
             };
             p.derrick_income_bonus = bonus;
-            p.passive_income_per_sec = p.base_passive_income_per_sec + bonus;
+            // An income of 0 stands for a player who has left.
+            p.passive_income_per_sec =
+                (p.base_passive_income_per_sec * scale + bonus).max(f32::MIN_POSITIVE);
         }
     }
 
@@ -151,7 +155,7 @@ impl World {
                 let o = self.units.owner[ui] as usize;
                 if o < live_supply_by_player.len() {
                     let k = UnitKind::from_u8(self.units.kind[ui]).unwrap_or(UnitKind::Infantry);
-                    live_supply_by_player[o] += k.supply_cost();
+                    live_supply_by_player[o] += self.vars.unit(k).supply;
                 }
             }
         }
@@ -171,8 +175,8 @@ impl World {
             let owner = self.buildings.owner[bi];
 
             self.buildings.queue[bi].progress_sec += dt;
-            if self.buildings.queue[bi].progress_sec >= unit_kind.build_time_sec() {
-                let unit_supply = unit_kind.supply_cost();
+            if self.buildings.queue[bi].progress_sec >= self.vars.unit(unit_kind).build_time {
+                let unit_supply = self.vars.unit(unit_kind).supply;
                 let under_cap = self.players.get(owner as usize).is_some_and(|p| {
                     live_supply_by_player[owner as usize] + unit_supply <= p.unit_cap as u32
                 });
@@ -189,7 +193,7 @@ impl World {
                     }
                     trained.push((bi, unit_kind));
                 } else {
-                    self.buildings.queue[bi].progress_sec = unit_kind.build_time_sec();
+                    self.buildings.queue[bi].progress_sec = self.vars.unit(unit_kind).build_time;
                 }
             }
         }
@@ -290,11 +294,11 @@ impl World {
             let tid = self.players[pid].team_id as usize;
             if eng_counts[pid] == 0 && own_barracks[pid] == 0 {
                 let candidate = if tid < team_barracks.len() && !team_barracks[tid].is_empty() {
-                    Some((&team_barracks[tid], ENGINEER_RESPAWN_COOLDOWN_SEC))
+                    Some((&team_barracks[tid], self.vars.engineer.respawn_time))
                 } else if tid < team_fallback_prod.len() && !team_fallback_prod[tid].is_empty() {
                     Some((
                         &team_fallback_prod[tid],
-                        ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC,
+                        self.vars.engineer.fallback_respawn_time,
                     ))
                 } else {
                     None

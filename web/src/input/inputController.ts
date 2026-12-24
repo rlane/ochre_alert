@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import {
-  BUILDING_COSTS,
   BUILDING_STRIDE_WORDS,
   BuildingFlags,
   BuildingKind,
@@ -14,6 +13,7 @@ import {
   UnitWord,
   isCivilian,
 } from '../bridge/abi';
+import { buildingCost } from '../bridge/gameVars';
 import type { SimBridge } from '../bridge/simBridge';
 import type { StrategicIsoCamera } from '../renderer/camera';
 import type { FormationPreviewState } from '../renderer/world/formationLine';
@@ -33,6 +33,7 @@ export interface InputCallbacks {
   onToast?: (message: string, level?: ToastLevel) => void;
   onTogglePause?: () => void;
   onToggleHelp?: () => void;
+  onOpenConsole?: () => void;
   onCloseHelp?: () => void;
   isHelpOpen?: () => boolean;
   isModalOpen?: () => boolean;
@@ -427,7 +428,8 @@ export class InputController {
   private readonly onKeyDown = (e: KeyboardEvent): void => {
     if (this.callbacks.isModalOpen?.() || this.isTypingInInput(e)) return;
     this.keysDown.add(e.code);
-    const digit = /^Digit([1-9])$/.exec(e.code)?.[1];
+    // Some keyboards have the slash on a digit.
+    const digit = e.key === '/' ? undefined : /^Digit([1-9])$/.exec(e.code)?.[1];
     if (digit !== undefined) {
       if (e.repeat) return;
       if (e.ctrlKey || e.metaKey) {
@@ -774,7 +776,7 @@ export class InputController {
 
   /** What the player lacks for the building, or an empty string. */
   private missingCredits(kind: BuildingKind): string {
-    const cost = BUILDING_COSTS[kind];
+    const cost = buildingCost(kind);
     if (this.sim.getCredits() >= cost) return '';
     return `Insufficient credits ($${cost.toLocaleString()} required)`;
   }

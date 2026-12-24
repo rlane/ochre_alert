@@ -5,9 +5,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rts_sim::vars::{defaults};
 use rts_sim::types::{
     is_pos_in_smoke, BuildingKind, FowState, MapPingKind, PlayerCommand, TerrainCell, UnitKind,
-    HELI_MAX_ROCKETS, NEUTRAL_ID,
+    NEUTRAL_ID,
 };
 
 use crate::observe::BotObservation;
@@ -199,7 +200,7 @@ impl TacticalMemory {
             obs.my_units
                 .iter()
                 .find(|u| u.id == hid)
-                .is_some_and(|u| u.rocket_count < HELI_MAX_ROCKETS)
+                .is_some_and(|u| u.rocket_count < defaults().helicopter.max_rockets)
         });
         self.docking_units.retain(|&uid| {
             obs.my_units.iter().find(|u| u.id == uid).is_some_and(|u| {
@@ -209,7 +210,7 @@ impl TacticalMemory {
                     match u.kind {
                         UnitKind::Tank => u.hp < u.max_hp * 0.94,
                         UnitKind::Helicopter => {
-                            u.hp < u.max_hp * 0.94 || u.rocket_count < HELI_MAX_ROCKETS
+                            u.hp < u.max_hp * 0.94 || u.rocket_count < defaults().helicopter.max_rockets
                         }
                         _ => false,
                     }

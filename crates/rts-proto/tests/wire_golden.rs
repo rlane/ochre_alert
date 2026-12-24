@@ -6,6 +6,7 @@
 //! `UPDATE_GOLDEN=1 cargo test -p rts-proto --test wire_golden`, then `npm test` in `web/`.
 
 use rts_proto::*;
+use rts_sim::vars::DefaultStats;
 use rts_sim::{BuildingKind, MapId, UnitKind};
 use rts_testkit::{assert_all_golden, check_golden};
 use serde_json::{json, Value};

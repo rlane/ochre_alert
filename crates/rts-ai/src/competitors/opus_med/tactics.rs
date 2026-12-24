@@ -4,7 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind, HELI_MAX_ROCKETS, NEUTRAL_ID};
+use rts_sim::vars::{defaults, DefaultStats};
+use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind, NEUTRAL_ID};
 
 use crate::genome::BotGenome;
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
@@ -195,7 +196,7 @@ impl TacticalMemory {
             obs.my_units
                 .iter()
                 .find(|u| u.id == hid)
-                .is_some_and(|u| u.rocket_count < HELI_MAX_ROCKETS)
+                .is_some_and(|u| u.rocket_count < defaults().helicopter.max_rockets)
         });
 
         // 3b. Drop Derrick jobs of dead Engineers.
@@ -2070,9 +2071,9 @@ pub fn micro_helicopters(
         //    or taking anti-air fire after firing rockets so Helis survive the return trip!
         let needs_reload = heli.rocket_count <= genome.heli_reload_rockets
             || heli.is_low_ammo()
-            || (heli.rocket_count < HELI_MAX_ROCKETS && heli.hp < heli.max_hp * genome.heli_retreat_hp_ratio);
+            || (heli.rocket_count < defaults().helicopter.max_rockets && heli.hp < heli.max_hp * genome.heli_retreat_hp_ratio);
         if needs_reload || mem.reloading_helis.contains(&heli.id) {
-            if heli.rocket_count >= HELI_MAX_ROCKETS {
+            if heli.rocket_count >= defaults().helicopter.max_rockets {
                 mem.reloading_helis.remove(&heli.id);
             } else if !friendly_pads.is_empty() {
                 let already_ordered = mem.reloading_helis.contains(&heli.id);

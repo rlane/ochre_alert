@@ -3,11 +3,11 @@
 use super::Battlefield;
 use crate::soa::{BuildingStore, UnitStore};
 use crate::types::{
-    cover_damage_mult, ProjectileKind, TacticalAlertEvent, UnitKind, WorldFxQueue,
-    ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_UNIT_UNDER_ATTACK,
-    ARTILLERY_VS_FORTIFIED_INF_MULT, FORTIFY_DAMAGE_MULT, MIN_COVER_FORTIFY_DAMAGE_MULT,
-    NEUTRAL_ID, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED, UNIT_FLAG_HOLD_FIRE,
+    ProjectileKind, TacticalAlertEvent, UnitKind, WorldFxQueue, ALERT_KIND_BUILDING_UNDER_ATTACK,
+    ALERT_KIND_UNIT_UNDER_ATTACK, NEUTRAL_ID, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED,
+    UNIT_FLAG_HOLD_FIRE,
 };
+use crate::vars::{GameVars, TankVars};
 
 /// Returns `true` if building `bi` belongs to `team` OR is a neutral Civilian Building
 /// currently garrisoned by at least one alive unit of `team`.
@@ -31,47 +31,42 @@ pub fn is_friendly_building(
     false
 }
 
-/// Additional anti-fortified resistance applied to Tank shells hitting fortified Infantry
-/// on top of base `FORTIFY_DAMAGE_MULT` (`0.34 * 0.28 ~= 0.095x` raw tank shell damage).
-pub const TANK_SHELL_VS_FORTIFIED_INF_MULT: f32 = 0.28;
-
-/// Directional Tank armor damage multipliers relative to hull facing:
-/// - Front (`|angle| <= 45°`): `0.65x` (strong front glacis)
-/// - Sides (`45° < |angle| <= 135°`): `1.15x`
-/// - Rear (`|angle| > 135°`): `1.65x` (vulnerable engine deck)
-pub const TANK_ARMOR_FRONT_MULT: f32 = 0.65;
-pub const TANK_ARMOR_SIDE_MULT: f32 = 1.15;
-pub const TANK_ARMOR_REAR_MULT: f32 = 1.65;
-
-/// Computes directional armor damage multiplier for an incoming hit vector `(incoming_dx, incoming_dz)`
+/// The strong front (within 45°), the sides and the weak rear (beyond 135°) take different damage.
+///
+/// Computes the damage multiplier for an incoming hit vector `(incoming_dx, incoming_dz)`
 /// pointing from target Tank center toward the projectile's incoming direction, relative to `hull_heading`.
 #[inline]
-pub fn tank_directional_armor_mult(hull_heading: f32, incoming_dx: f32, incoming_dz: f32) -> f32 {
+pub fn tank_directional_armor_mult(
+    armor: &TankVars,
+    hull_heading: f32,
+    incoming_dx: f32,
+    incoming_dz: f32,
+) -> f32 {
     if incoming_dx * incoming_dx + incoming_dz * incoming_dz < 1e-6 {
         return 1.0;
     }
     let incoming_ang = incoming_dz.atan2(incoming_dx);
     let abs_ang = crate::types::wrap_angle(incoming_ang - hull_heading).abs();
     if abs_ang <= std::f32::consts::FRAC_PI_4 {
-        TANK_ARMOR_FRONT_MULT
+        armor.armor_front
     } else if abs_ang <= 3.0 * std::f32::consts::FRAC_PI_4 {
-        TANK_ARMOR_SIDE_MULT
+        armor.armor_side
     } else {
-        TANK_ARMOR_REAR_MULT
+        armor.armor_rear
     }
 }
 
-/// Applies damage to a unit respecting Fortified (`0.34`) and Forest/Garrison cover (`0.60`),
-/// floored at `MIN_COVER_FORTIFY_DAMAGE_MULT` (`0.28`) when stacked.
+/// Applies damage to a unit, reduced by fortification and cover, but to no less than
+/// `cover.min_mult`.
 /// Immediately disables `UNIT_FLAG_HOLD_FIRE` whenever any damage is done.
 #[inline]
-pub fn apply_unit_damage(units: &mut UnitStore, ui: usize, raw_damage: f32) {
+pub fn apply_unit_damage(vars: &GameVars, units: &mut UnitStore, ui: usize, raw_damage: f32) {
     let flags = units.flags[ui];
     if (flags & UNIT_FLAG_ALIVE) != 0 {
         lose_hp(
             units,
             ui,
-            raw_damage * cover_mult(flags, FORTIFY_DAMAGE_MULT),
+            raw_damage * cover_mult(vars, flags, vars.cover.fortified_mult),
         );
     }
 }
@@ -82,6 +77,7 @@ pub fn apply_unit_damage(units: &mut UnitStore, ui: usize, raw_damage: f32) {
 /// - Directional Tank armor (`0.65x` front <= 45°, `1.15x` side, `1.65x` rear > 135°) for TankShell, Bazooka, and HeliRocket.
 #[inline]
 pub fn apply_ordnance_unit_damage(
+    vars: &GameVars,
     units: &mut UnitStore,
     ui: usize,
     raw_damage: f32,
@@ -95,16 +91,16 @@ pub fn apply_ordnance_unit_damage(
     }
     let mut mult = if proj_kind == ProjectileKind::ArtilleryShell {
         // Artillery punishes entrenched blobs (0.75x vs fortified Infantry instead of 0.34x * 0.28x!)
-        cover_mult(flags, ARTILLERY_VS_FORTIFIED_INF_MULT)
+        cover_mult(vars, flags, vars.cover.artillery_fortified_mult)
     } else {
-        cover_mult(flags, FORTIFY_DAMAGE_MULT)
+        cover_mult(vars, flags, vars.cover.fortified_mult)
     };
 
     if proj_kind == ProjectileKind::TankShell
         && units.kind[ui] == UnitKind::Infantry as u8
         && (flags & UNIT_FLAG_FORTIFIED) != 0
     {
-        mult *= TANK_SHELL_VS_FORTIFIED_INF_MULT;
+        mult *= vars.cover.tank_shell_fortified_mult;
     }
 
     if units.kind[ui] == UnitKind::Tank as u8
@@ -113,19 +109,24 @@ pub fn apply_ordnance_unit_damage(
             ProjectileKind::TankShell | ProjectileKind::Bazooka | ProjectileKind::HeliRocket
         )
     {
-        mult *= tank_directional_armor_mult(units.hull_heading[ui], incoming_dx, incoming_dz);
+        mult *= tank_directional_armor_mult(
+            &vars.tank,
+            units.hull_heading[ui],
+            incoming_dx,
+            incoming_dz,
+        );
     }
 
     lose_hp(units, ui, raw_damage * mult);
 }
 
-fn cover_mult(flags: u32, fortified_mult: f32) -> f32 {
+fn cover_mult(vars: &GameVars, flags: u32, fortified_mult: f32) -> f32 {
     let mut mult = 1.0_f32;
     if (flags & UNIT_FLAG_FORTIFIED) != 0 {
         mult *= fortified_mult;
     }
-    mult *= cover_damage_mult(flags);
-    mult.max(MIN_COVER_FORTIFY_DAMAGE_MULT)
+    mult *= vars.cover_damage_mult(flags);
+    mult.max(vars.cover.min_mult)
 }
 
 fn lose_hp(units: &mut UnitStore, ui: usize, amount: f32) {

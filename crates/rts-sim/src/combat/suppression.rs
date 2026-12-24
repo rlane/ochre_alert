@@ -4,15 +4,16 @@ use super::geometry::{longest_side, point_to_segment_dist_sq_2d};
 use super::Battlefield;
 use crate::soa::UnitStore;
 use crate::types::{
-    UnitKind, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT, SUPPRESSION_FLAG_THRESHOLD,
-    SUPPRESSION_HOLD_SEC, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_SUPPRESSED,
+    UnitKind, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
+    UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_SUPPRESSED,
 };
+use crate::vars::SuppressionVars;
 
 /// Applies a single proximity-weighted suppression pulse to enemy unit `ui`.
-/// Fortified and Garrisoned Infantry receive `50%` less suppression buildup.
+/// Fortified and Garrisoned Infantry receive less (`suppression.in_cover_mult`).
 #[inline]
 pub fn apply_suppression_pulse(
+    vars: &SuppressionVars,
     units: &mut UnitStore,
     ui: usize,
     shooter_team: u8,
@@ -31,7 +32,7 @@ pub fn apply_suppression_pulse(
     let cover_mult = if units.kind[ui] == UnitKind::Infantry as u8
         && (flags & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_GARRISONED)) != 0
     {
-        0.50
+        vars.in_cover_mult
     } else {
         1.0
     };
@@ -39,8 +40,8 @@ pub fn apply_suppression_pulse(
     if delta > 0.0 {
         let next = (units.suppression[ui] + delta).min(1.0);
         units.suppression[ui] = next;
-        units.suppression_hold_sec[ui] = SUPPRESSION_HOLD_SEC;
-        if next >= SUPPRESSION_FLAG_THRESHOLD {
+        units.suppression_hold_sec[ui] = vars.hold_time;
+        if next >= vars.threshold {
             units.flags[ui] |= UNIT_FLAG_SUPPRESSED;
         }
     }
@@ -58,6 +59,7 @@ impl Battlefield<'_> {
         base_amount: f32,
         radius: f32,
     ) {
+        let vars = &self.vars.suppression;
         let units = &mut *self.units;
         let buildings = &*self.buildings;
         let pad = radius + 0.5;
@@ -70,7 +72,15 @@ impl Battlefield<'_> {
             let d_sq =
                 point_to_segment_dist_sq_2d(units.pos_x[ui], units.pos_z[ui], ax, az, bx, bz);
             if d_sq <= radius * radius {
-                apply_suppression_pulse(units, ui, shooter_team, base_amount, d_sq.sqrt(), radius);
+                apply_suppression_pulse(
+                    vars,
+                    units,
+                    ui,
+                    shooter_team,
+                    base_amount,
+                    d_sq.sqrt(),
+                    radius,
+                );
             }
         };
         if hits_air {
@@ -101,7 +111,15 @@ impl Battlefield<'_> {
                 let d = (d_sq.sqrt() - building_r).max(0.0);
                 for &uid in &buildings.garrison_units[bi] {
                     if let Some(ui) = units.index_of(uid) {
-                        apply_suppression_pulse(units, ui, shooter_team, base_amount, d, radius);
+                        apply_suppression_pulse(
+                            vars,
+                            units,
+                            ui,
+                            shooter_team,
+                            base_amount,
+                            d,
+                            radius,
+                        );
                     }
                 }
             });

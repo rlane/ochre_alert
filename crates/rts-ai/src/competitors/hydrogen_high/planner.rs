@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use rts_sim::vars::{DefaultStats};
 use rts_sim::types::{BuildingKind, FowState, PlayerCommand, UnitKind};
 
 use crate::apm::CommandPriority;

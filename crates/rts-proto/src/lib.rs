@@ -13,8 +13,9 @@ pub mod quant;
 pub mod sight;
 
 pub use bug_report::{
-    decode_base64, encode_base64, BugReportBundle, BugReportCommand, BugReportInitialSetup,
-    BugReportSelectionEvent, BugReportSimCommand, BUG_REPORT_FORMAT_ID, BUG_REPORT_FORMAT_VERSION,
+    decode_base64, encode_base64, BugReportBundle, BugReportCheat, BugReportCommand,
+    BugReportInitialSetup, BugReportSelectionEvent, BugReportSimCommand, BUG_REPORT_FORMAT_ID,
+    BUG_REPORT_FORMAT_VERSION,
 };
 
 pub use client_view::ClientViewState;
@@ -79,7 +80,7 @@ mod tests {
             vel_z: quantize_vel(-1.0),
             hull_heading: quantize_angle(0.75),
             turret_heading: quantize_angle(1.25),
-            hp: quantize_hp(kind.max_hp()),
+            hp: quantize_hp(rts_sim::vars::DefaultStats::max_hp(kind)),
             flags: pack_unit_wire_flags(flags),
             rocket_count: if kind == UnitKind::Helicopter { 8 } else { 0 },
         }
@@ -1218,6 +1219,7 @@ mod tests {
                 bot_profiles: vec!["opus_med".to_string()],
                 ai_difficulty: 3,
                 map: MapId::Farmland,
+                allow_cheats: false,
             },
             vec![BugReportCommand {
                 tick: 12,

@@ -2,18 +2,17 @@
 
 use super::damage::{apply_ordnance_unit_damage, damage_building};
 use super::geometry::{longest_side, ray_circle_2d, seg_building_hit_2d, seg_circle_hit_2d};
-use super::weapons::{HELI_AIR_PROXIMITY_FUZE_RADIUS, SPLASH_DAMAGE_MULT, TANK_SHELL_GRAVITY};
+use super::weapons::TANK_SHELL_GRAVITY;
 use super::Battlefield;
 use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitStore};
 use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::{
     BuildingKind, ImpactEvent, MechanicsCounters, ProjectileKind, SmokeCloud, UnitKind,
-    WorldFxQueue, ARTILLERY_SUPPRESSION_AMOUNT, ARTILLERY_SUPPRESSION_RADIUS, BLDG_FLAG_ALIVE,
-    MAX_BUILDING_HALF_EXTENT, MAX_SMOKE_CLOUDS, SCRAP_FLAG_ACTIVE, SIM_TICK_DT,
-    SMOKE_CLOUD_DURATION_SEC, SMOKE_CLOUD_RADIUS, SUPPRESSION_BULLET_AMOUNT, SUPPRESSION_RADIUS,
-    SUPPRESSION_ROCKET_AMOUNT, SUPPRESSION_TANK_SHELL_AMOUNT, UNIT_FLAG_ALIVE,
+    WorldFxQueue, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT, MAX_SMOKE_CLOUDS, SCRAP_FLAG_ACTIVE,
+    SIM_TICK_DT, UNIT_FLAG_ALIVE,
 };
+use crate::vars::{GameVars, SmokeVars};
 
 /// What a shot hit directly.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,25 +23,28 @@ pub(super) enum Struck {
 
 impl ProjectileKind {
     /// How much a round pins enemies down, and how many tiles from where it goes off.
-    fn suppression(self) -> (f32, f32) {
+    fn suppression(self, vars: &GameVars) -> (f32, f32) {
         match self {
-            Self::ArtilleryShell => (ARTILLERY_SUPPRESSION_AMOUNT, ARTILLERY_SUPPRESSION_RADIUS),
-            Self::TankShell => (SUPPRESSION_TANK_SHELL_AMOUNT, SUPPRESSION_RADIUS),
-            Self::Bazooka | Self::HeliRocket => (SUPPRESSION_ROCKET_AMOUNT, SUPPRESSION_RADIUS),
+            Self::ArtilleryShell => (
+                vars.artillery.suppression,
+                vars.artillery.suppression_radius,
+            ),
+            Self::TankShell => (vars.suppression.tank_shell, vars.suppression.radius),
+            Self::Bazooka | Self::HeliRocket => (vars.suppression.rocket, vars.suppression.radius),
             Self::RifleTracer | Self::HeliGunTracer | Self::SmokeShell => {
-                (SUPPRESSION_BULLET_AMOUNT, SUPPRESSION_RADIUS)
+                (vars.suppression.bullet, vars.suppression.radius)
             }
         }
     }
 
     /// The share of the damage that a target takes at `ratio` of the splash radius, which loses
     /// `slope` from the center to the edge.
-    fn splash_falloff(self, ratio: f32, slope: f32) -> f32 {
+    fn splash_falloff(self, vars: &GameVars, ratio: f32, slope: f32) -> f32 {
         if self == Self::ArtilleryShell {
             // 100% at the center, down to 30% at the 5.5-tile edge
             (1.0 - ratio * 0.70).max(0.30)
         } else {
-            SPLASH_DAMAGE_MULT * (1.0 - ratio * slope).max(0.25)
+            vars.weapons.splash.edge_mult * (1.0 - ratio * slope).max(0.25)
         }
     }
 
@@ -88,6 +90,7 @@ struct Round {
 /// Returns whether any smoke cloud appeared.
 #[allow(clippy::too_many_arguments)]
 pub fn step_ordnance_and_splash(
+    vars: &GameVars,
     projectiles: &mut ProjectileStore,
     units: &mut UnitStore,
     buildings: &mut BuildingStore,
@@ -99,6 +102,7 @@ pub fn step_ordnance_and_splash(
     smoke_clouds: &mut Vec<SmokeCloud>,
 ) -> bool {
     let mut field = Battlefield {
+        vars,
         units,
         buildings,
         terrain,
@@ -150,8 +154,8 @@ pub fn step_ordnance_and_splash(
             ];
             if round.kind == ProjectileKind::SmokeShell {
                 let at = [at[0].clamp(0.0, max_x), at[1], at[2].clamp(0.0, max_z)];
-                add_smoke_cloud(smoke_clouds, at);
-                field.show_impact(at, SMOKE_CLOUD_RADIUS, &round);
+                add_smoke_cloud(&vars.smoke, smoke_clouds, at);
+                field.show_impact(at, vars.smoke.cloud_radius, &round);
                 spawned_smoke = true;
             } else if round.is_live() {
                 field.detonate(&round, at, struck, scrap);
@@ -250,7 +254,7 @@ fn find_ground_hit(round: &Round, terrain: &TerrainGrid) -> Option<GroundHit> {
 }
 
 /// Adds a cloud, in place of the one closest to its end if there are too many.
-fn add_smoke_cloud(smoke_clouds: &mut Vec<SmokeCloud>, at: [f32; 3]) {
+fn add_smoke_cloud(vars: &SmokeVars, smoke_clouds: &mut Vec<SmokeCloud>, at: [f32; 3]) {
     if smoke_clouds.len() >= MAX_SMOKE_CLOUDS {
         let mut oldest_idx = 0usize;
         let mut min_rem = f32::INFINITY;
@@ -265,9 +269,9 @@ fn add_smoke_cloud(smoke_clouds: &mut Vec<SmokeCloud>, at: [f32; 3]) {
     smoke_clouds.push(SmokeCloud {
         x: at[0],
         z: at[2],
-        radius: SMOKE_CLOUD_RADIUS,
-        remaining_sec: SMOKE_CLOUD_DURATION_SEC,
-        max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+        radius: vars.cloud_radius,
+        remaining_sec: vars.cloud_time,
+        max_duration_sec: vars.cloud_time,
     });
 }
 
@@ -323,14 +327,14 @@ impl Battlefield<'_> {
         let mut nearest = Nearest(None);
 
         if round.hits_air {
-            let query_r = query_r.max(HELI_AIR_PROXIMITY_FUZE_RADIUS + 1.5);
+            let query_r = query_r.max(self.vars.helicopter.fuze_radius + 1.5);
             self.spatial.for_each_air_unit(mid_x, mid_z, query_r, |ui| {
                 if !can_hit(ui) || (units.pos_y[ui] - round.to[1]).abs() > 2.2 {
                     return;
                 }
                 let is_enemy = units.team[ui] != round.team;
                 let r = if is_enemy && round.kind.has_proximity_fuze() {
-                    HELI_AIR_PROXIMITY_FUZE_RADIUS
+                    self.vars.helicopter.fuze_radius
                 } else {
                     1.35
                 };
@@ -380,15 +384,15 @@ impl Battlefield<'_> {
         if round.kind == ProjectileKind::ArtilleryShell && round.to[1] > ground_y + 12.0 {
             return;
         }
-        let scale = (round.horiz_len / (SUPPRESSION_RADIUS * 2.0)).clamp(0.10, 0.50);
-        let (amount, _) = round.kind.suppression();
+        let scale = (round.horiz_len / (self.vars.suppression.radius * 2.0)).clamp(0.10, 0.50);
+        let (amount, _) = round.kind.suppression(self.vars);
         self.suppress_along(
             [round.from[0], round.from[2]],
             [round.to[0], round.to[2]],
             round.team,
             round.hits_air,
             amount * scale,
-            SUPPRESSION_RADIUS,
+            self.vars.suppression.radius,
         );
     }
 
@@ -408,7 +412,7 @@ impl Battlefield<'_> {
                 self.splash_scrap(round, at, scrap);
             }
         }
-        let (amount, radius) = round.kind.suppression();
+        let (amount, radius) = round.kind.suppression(self.vars);
         let point = [at[0], at[2]];
         self.suppress_along(point, point, round.team, round.hits_air, amount, radius);
         self.show_impact(at, round.splash_radius, round);
@@ -428,12 +432,12 @@ impl Battlefield<'_> {
                 if d > splash {
                     return;
                 }
-                round.kind.splash_falloff(d / splash, 0.70)
+                round.kind.splash_falloff(self.vars, d / splash, 0.70)
             };
             self.report_unit_hit(ui, round.team, round.source_id);
             let (dx, dz) = round.incoming_direction(self.units, ui, at, is_direct);
             let damage = round.damage * falloff;
-            apply_ordnance_unit_damage(self.units, ui, damage, round.kind, dx, dz);
+            apply_ordnance_unit_damage(self.vars, self.units, ui, damage, round.kind, dx, dz);
         };
         if round.hits_air {
             spatial.for_each_air_unit(at[0], at[2], splash + 1.5, hit_unit);
@@ -459,7 +463,7 @@ impl Battlefield<'_> {
                 if d > splash {
                     return;
                 }
-                round.kind.splash_falloff(d / splash, 0.65)
+                round.kind.splash_falloff(self.vars, d / splash, 0.65)
             };
             self.report_building_hit(bi, round.team);
             let damage = round.damage * round.siege_mult * falloff;

@@ -34,7 +34,7 @@ An isometric, *Red Alert 2*-inspired real-time strategy game built for massive t
 ## 2. Match Flow, Victory & Team Cooperation
 
 ### Match Modes & Lobbies
-- **Offline Skirmish:** In-browser single-player skirmishes (`1v1`, `1v1v1v1` FFA, `2v2`, `4v4`, and a 2,000-unit performance benchmark) running locally in the WASM worker pool with per-slot AI profile, AI difficulty and map size selection.
+- **Offline Skirmish:** In-browser single-player skirmishes (`1v1`, `1v1v1v1` FFA, `2v2`, `4v4`, and a 2,000-unit performance benchmark) running locally in the WASM worker pool with per-slot AI profile, AI difficulty and map size selection. With **Allow cheats** on, the console takes commands that change credits, fog and game variables (see [Shared Rust Simulation](#shared-rust-simulation-rts-sim)).
 - **Host & Join Multiplayer:** Concurrent multi-match `rts-server` (`--max-matches`, default `8`) with auto-connecting Host and Join lobby tabs:
   - Flexible team configurations from `1v1` up to `16v16` and multi-team layouts (e.g., `4v4v4v4`, `8v8v8v8`) across up to 32 player slots.
   - Persistent 2-word petname Commander Names, live open-lobby directory, Host match settings (map type, map size, seed, team count), slot swapping, per-slot AI profile assignment, `Unoccupied` slots, and dedicated `Spectate` slots.
@@ -215,7 +215,7 @@ A match's map comes from `(map, seed, size, team_count)` as a `MapLayout`, from 
   - **Selection:** LMB / drag box, double-click same type, `Shift+Click` add/remove, `Ctrl+1..9` / `1..9` control groups, `E` cycle Engineer.
   - **Unit Orders:** `RMB` Move/Context, `RMB Drag` reversed-axis formation, `Shift+RMB` waypoint queue, `F` Fortify, `C` Infantry Hold-Fire, `U` Unfortify / Ungarrison / Eject, `R` Return Helicopter to Helipad / Tank to Factory, `X` Stop.
   - **Engineer & Production:** `B` Barracks, `V` Factory, `N` Helipad, `Q` Auto-Repair, `G` Area-Scrap, `K` Artillery, `M` Smoke; Production buildings: `Z` / `X` (`Barracks: Z=Infantry, X=Engineer`), `RMB` rally point.
-  - **Team & System:** `Alt+Drag` freehand draw, `P` pause offline skirmish, `F9` Bug Report dialog, `Shift+F9` GPU/perf stats JSON, `?` Controls help modal, `Esc` cancel.
+  - **Team & System:** `Alt+Drag` freehand draw, `P` pause offline skirmish, `F9` Bug Report dialog, `Shift+F9` GPU/perf stats JSON, `?` Controls help modal, `/` console, `Esc` cancel.
 
 ---
 
@@ -273,6 +273,7 @@ flowchart TB
   5. Parallel read-only target acquisition & LOF safety checks → deterministic batched swept-ray / ballistic ordnance execution
   6. Multi-tick projectile stepping, directional armor, tank crush, suppression buildup/decay, 50% scrap spawn/obliteration, and building collapse ejection
   7. Economy (passive income + Oil Derricks), Engineer build/repair/salvage/capture, Factory/Helipad docking repair & reload, ready-rack refill, passive Infantry regen, fallback Engineer respawn, and victory checks.
+- **Game Variables:** The numbers that balance the game are not constants, but read every tick from `World::vars` (`GameVars` in `vars.rs`). `game_vars.toml` holds the defaults and explains each one. In a skirmish with cheats on, the console's `list`, `get`, `set`, `import` and `export` work with them. A change applies to existing units too, lasts until the end of the match, and is part of checkpoints and bug reports. Bots plan with the defaults. The rest stays constant: movement and pathfinding internals, map generation, sizes and limits, and the bots' own tuning.
 
 ### Networking (`rts-proto` & `rts-server`)
 - **Transport:** Binary WebSockets carrying quantized delta snapshots, one-shot `ShotFX` / `FireBallistic` / `ImpactEvent` / `CreditPopup` / `TacticalAlert` FX streams, and framed Host/Join lobby JSON (`0x0B ClientLobbyJson` / `0x8A ServerLobbyJson`).

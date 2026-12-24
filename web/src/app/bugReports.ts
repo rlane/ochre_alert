@@ -1,7 +1,7 @@
 import { getRecentClientErrors } from '../bridge/clientDiagnostics';
 import { NET_PROTOCOL_VERSION } from '../net/netProtocol';
 import { BugReportModal } from '../ui/bugReportModal';
-import { downloadJson } from './downloadFile';
+import { downloadJson } from './files';
 import type { Game } from './game';
 import { getSelectedSummary } from './selectedSummary';
 

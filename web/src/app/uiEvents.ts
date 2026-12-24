@@ -1,7 +1,4 @@
-import {
-  ARTILLERY_IMPACT_DELAY_SEC,
-  SMOKE_IMPACT_DELAY_SEC,
-} from '../bridge/abi';
+import { vars } from '../bridge/gameVars';
 import type { InputCallbacks } from '../input/inputController';
 import { defaultMapSizeForPlayers, pingKindToCode } from '../net/netProtocol';
 import { resolveGameServerUrl } from '../net/serverUrl';
@@ -34,18 +31,19 @@ export function inputHandlers(game: Game): InputCallbacks {
       sfx.playUi('orderConfirm');
     },
     onArtilleryCalled: (x, z) => {
-      vfx.flares.spawn(x, sim.sampleHeight(x, z), z, ARTILLERY_IMPACT_DELAY_SEC, false);
+      vfx.flares.spawn(x, sim.sampleHeight(x, z), z, vars.artillery.delay, false);
       sfx.playWorld('artilleryFlare', x, z, 1.15);
       game.input.recordTacticalAlert(x, z);
     },
     onSmokeCalled: (x, z) => {
-      vfx.flares.spawn(x, sim.sampleHeight(x, z), z, SMOKE_IMPACT_DELAY_SEC, true);
+      vfx.flares.spawn(x, sim.sampleHeight(x, z), z, vars.smoke.delay, true);
       sfx.playWorld('smokeFlare', x, z, 1.1);
       game.input.recordTacticalAlert(x, z);
     },
     onToast: (message, level) => game.hud.showToast(message, level),
     onTogglePause: () => void pause.set(!sim.isPaused),
     onToggleHelp: () => game.hud.toggleHelp(),
+    onOpenConsole: () => game.console.open(),
     onCloseHelp: () => game.hud.closeHelp(),
     isHelpOpen: () => game.hud.isHelpOpen(),
     isModalOpen: () => game.bugReports.isOpen || game.lobby.visible,
@@ -71,6 +69,7 @@ export function lobbyHandlers(game: Game): LobbyModalCallbacks {
           aiDifficulty: config.aiDifficulty,
           mapId: config.mapId,
           layout: config.layout,
+          allowCheats: config.allowCheats,
         });
       }
     },

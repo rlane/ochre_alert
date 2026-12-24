@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { UNIT_STRIDE_WORDS, UnitFlags, UnitWord, type BuildingKind } from '../bridge/abi';
+import { HudWord, UNIT_STRIDE_WORDS, UnitFlags, UnitWord, type BuildingKind } from '../bridge/abi';
 import { DEFAULT_AI_DIFFICULTY } from '../bridge/aiCatalog';
 import { tileHash } from '../bridge/mapLayouts';
 import { pingKindToCode } from '../net/netProtocol';
@@ -72,7 +72,8 @@ export function createTestHooks(game: Game) {
       mapWidth?: number,
       mapHeight?: number,
       aiDifficulty = DEFAULT_AI_DIFFICULTY,
-      mapId?: string
+      mapId?: string,
+      allowCheats = false
     ) =>
       session.startSkirmish({
         seed,
@@ -83,6 +84,7 @@ export function createTestHooks(game: Game) {
         mapHeight,
         aiDifficulty,
         mapId,
+        allowCheats,
       }),
     startBenchmark: (seed = 1337, unitCount = 2000) => session.startBenchmark(seed, unitCount),
     // FNV-1a over the tile grid, comparable with `crates/rts-sim/maps/cell-hashes.json`
@@ -130,6 +132,16 @@ export function createTestHooks(game: Game) {
     getActiveTankShellCount: () => sceneRenderer.projectiles.counts.tankShells,
     getActiveArtilleryShellCount: () => sceneRenderer.projectiles.counts.artilleryShells,
     getActiveSmokeShellCount: () => sceneRenderer.projectiles.counts.smokeShells,
+    /** Number of tiles that are unexplored, in the shroud and visible. */
+    getFowCounts: () => {
+      const counts = [0, 0, 0];
+      for (const state of sim.views.fowGrid) counts[state]++;
+      return counts;
+    },
+    /** Shows the game over screen. The simulation goes on when it is resumed. */
+    showGameOver: (winnerTeam: number) => {
+      sim.views.hudU32[HudWord.WinningTeam] = winnerTeam;
+    },
     getSmokeCloudCount: () => sim.getSmokeCloudCount(),
     getActiveRocketCount: () => sceneRenderer.projectiles.counts.rockets,
     getFowGhostCount: () => sceneRenderer.fowGhosts.count,

@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::{
     BuildingKind, ProductionQueue, ProjectileKind, UnitKind, UnitOrder, BLDG_FLAG_ALIVE,
-    BLDG_FLAG_UNDER_CONSTRUCTION, PROJ_FLAG_ACTIVE, SCRAP_FLAG_ACTIVE, TANK_READY_RACK_MAX,
-    UNIT_FLAG_ALIVE,
+    BLDG_FLAG_UNDER_CONSTRUCTION, PROJ_FLAG_ACTIVE, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE,
 };
+use crate::vars::GameVars;
 
 /// Declares a Structure-of-Arrays store: one `Vec` per column, all the same length.
 ///
@@ -171,9 +171,9 @@ soa_store! {
         /// Brief hold timer (seconds) after enemy fire before `suppression` decays.
         #[serde(default)]
         pub suppression_hold_sec: f32 = 0.0, missing = 0.0;
-        /// Internal Tank 4-shell ready rack count (`0..=4`, initialized to `4`).
+        /// Shells in the Tank ready rack.
         #[serde(default)]
-        pub ready_rack: u8 = TANK_READY_RACK_MAX, missing = TANK_READY_RACK_MAX;
+        pub ready_rack: u8 = vars.tank.ready_rack, missing = 4;
         /// Idle non-firing accumulator (seconds) replenishing Tank `ready_rack` every `3.5 s`.
         #[serde(default)]
         pub ready_rack_refill_sec: f32 = 0.0, missing = 0.0;
@@ -269,8 +269,8 @@ soa_store! {
         pub osc_settle_ticks: u8 = 0, missing = 0;
     }
 
-    pub fn spawn(spec: UnitSpawn) {
-        let max_hp = spec.kind.max_hp();
+    pub fn spawn(vars: &GameVars, spec: UnitSpawn) {
+        let max_hp = vars.unit(spec.kind).max_hp;
     }
 }
 
@@ -295,16 +295,16 @@ pub struct UnitSpawn {
 impl UnitStore {
     /// Kind-specific byte shown to clients: fortify progress (`0..=255`) for Infantry, rockets
     /// left for Helicopters.
-    pub fn aux_byte(&self, i: usize) -> u8 {
+    pub fn aux_byte(&self, vars: &GameVars, i: usize) -> u8 {
         if self.kind[i] != crate::types::UnitKind::Infantry as u8 {
             return self.rocket_count[i];
         }
         let flags = self.flags[i];
         let progress = if (flags & crate::types::UNIT_FLAG_FORTIFYING) != 0 {
             if self.fortify_target[i] == 1 {
-                1.0 - self.fortify_timer[i] / crate::types::FORTIFY_DIG_IN_SEC
+                1.0 - self.fortify_timer[i] / vars.infantry.fortify_time
             } else {
-                self.fortify_timer[i] / crate::types::FORTIFY_PACK_UP_SEC
+                self.fortify_timer[i] / vars.infantry.unfortify_time
             }
         } else if (flags & crate::types::UNIT_FLAG_FORTIFIED) != 0 {
             1.0
@@ -354,6 +354,7 @@ soa_store! {
 
     #[allow(clippy::too_many_arguments)]
     pub fn spawn(
+        vars: &GameVars,
         id: u32,
         kind: BuildingKind,
         team: u8,
@@ -364,7 +365,7 @@ soa_store! {
         build_progress: f32,
         extra_flags: u16,
     ) {
-        let max_hp = kind.max_hp();
+        let max_hp = vars.building(kind).max_hp;
         let (fx, fz) = kind.footprint();
         let clamped_progress = build_progress.clamp(0.0, 1.0);
         let mut flags = BLDG_FLAG_ALIVE | extra_flags;
@@ -381,18 +382,19 @@ soa_store! {
 }
 
 soa_store! {
-    /// Contiguous SoA storage for salvageable battlefield scrap piles (50% unit wreckage).
+    /// Contiguous SoA storage for salvageable battlefield scrap piles (unit wreckage).
     pub struct ScrapStore by_id: id_to_index {
         pub ids: u32 = id;
         pub pos_x: f32 = pos_x;
         pub pos_y: f32 = pos_y;
         pub pos_z: f32 = pos_z;
         pub rotation: f32 = rotation;
-        pub credit_value: u16 = source_kind.scrap_value();
+        pub credit_value: u16 = credit_value;
         pub source_kind: u8 = source_kind as u8;
         pub flags: u8 = SCRAP_FLAG_ACTIVE;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         id: u32,
         pos_x: f32,
@@ -400,6 +402,7 @@ soa_store! {
         pos_z: f32,
         rotation: f32,
         source_kind: UnitKind,
+        credit_value: u16,
     ) {}
 }
 
@@ -471,25 +474,29 @@ impl ProjectileStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vars::defaults;
 
     fn units() -> UnitStore {
         let mut store = UnitStore::default();
         for id in [10, 11, 12] {
-            store.spawn(UnitSpawn {
-                id,
-                kind: UnitKind::Tank,
-                team: 0,
-                owner: 0,
-                pos_x: id as f32,
-                pos_y: 0.0,
-                pos_z: -(id as f32),
-                heading: 0.5,
-                target_x: 0.0,
-                target_z: 0.0,
-                rocket_count: 0,
-                extra_flags: 0,
-                phase: 0.0,
-            });
+            store.spawn(
+                defaults(),
+                UnitSpawn {
+                    id,
+                    kind: UnitKind::Tank,
+                    team: 0,
+                    owner: 0,
+                    pos_x: id as f32,
+                    pos_y: 0.0,
+                    pos_z: -(id as f32),
+                    heading: 0.5,
+                    target_x: 0.0,
+                    target_z: 0.0,
+                    rocket_count: 0,
+                    extra_flags: 0,
+                    phase: 0.0,
+                },
+            );
         }
         store
     }
@@ -497,7 +504,18 @@ mod tests {
     fn buildings() -> BuildingStore {
         let mut store = BuildingStore::default();
         for id in [10, 11, 12] {
-            store.spawn(id, BuildingKind::Factory, 0, 0, id as f32, 0.0, 0.0, 1.0, 0);
+            store.spawn(
+                defaults(),
+                id,
+                BuildingKind::Factory,
+                0,
+                0,
+                id as f32,
+                0.0,
+                0.0,
+                1.0,
+                0,
+            );
         }
         store
     }
@@ -505,7 +523,7 @@ mod tests {
     fn scrap() -> ScrapStore {
         let mut store = ScrapStore::default();
         for id in [10, 11, 12] {
-            store.spawn(id, id as f32, 0.0, 0.0, 0.0, UnitKind::Tank);
+            store.spawn(id, id as f32, 0.0, 0.0, 0.0, UnitKind::Tank, 200);
         }
         store
     }

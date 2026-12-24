@@ -50,6 +50,7 @@ export interface SkirmishLaunchConfig {
   aiDifficulty: number;
   /** Encoded map layout, if the menu has made it already. */
   layout?: Uint8Array;
+  allowCheats: boolean;
 }
 
 export interface LobbyModalCallbacks {
@@ -159,6 +160,7 @@ export class LobbyModal {
   private skMapSizeSelect!: HTMLSelectElement;
   private skMapPanel!: MapPanel;
   private skLaunchBtn!: HTMLButtonElement;
+  private skAllowCheats!: HTMLInputElement;
   private skMapSizeOverridden = false;
   private skMapSizeManualValue: MapSizeId = 'small';
   private singleAiWrap!: HTMLElement;
@@ -337,7 +339,13 @@ export class LobbyModal {
               <span>Load Bug Report (.oabug.json)</span>
               <input type="file" id="lobby-bugreport-file" accept=".oabug.json,.json" style="display:none;" />
             </label>
-            <button class="cmd-btn cmd-primary" id="sk-launch">Launch Match</button>
+            <div class="sk-launch-row">
+              <label class="sk-cheats" id="sk-cheats-field" title="Press / in the match and type help">
+                <input type="checkbox" id="sk-allow-cheats" />
+                <span>Allow cheats</span>
+              </label>
+              <button class="cmd-btn cmd-primary" id="sk-launch">Launch Match</button>
+            </div>
           </div>
         </div>
 
@@ -564,6 +572,7 @@ export class LobbyModal {
     this.skMapSelect = this.root.querySelector('#sk-map') as HTMLSelectElement;
     this.skMapSizeSelect = this.root.querySelector('#sk-map-size') as HTMLSelectElement;
     this.skLaunchBtn = this.root.querySelector('#sk-launch') as HTMLButtonElement;
+    this.skAllowCheats = this.root.querySelector('#sk-allow-cheats') as HTMLInputElement;
     this.skMapPanel = new MapPanel(this.root.querySelector('#sk-map-panel') as HTMLElement, {
       id: 'sk',
       layouts: this.layouts,
@@ -889,10 +898,12 @@ export class LobbyModal {
         benchmarkUnits: 2000,
         botProfiles: [],
         aiDifficulty: DEFAULT_AI_DIFFICULTY,
+        allowCheats: false,
       };
     }
     const spec = getMapSizeSpec(this.skMapSizeSelect.value);
     const aiDifficulty = clampAiDifficulty(Number(this.skAiDifficultySelect.value));
+    const allowCheats = this.skAllowCheats.checked;
     if (preset === '1v1') {
       return {
         preset,
@@ -909,6 +920,7 @@ export class LobbyModal {
           this.singleAiSelect.value || this.singleOpponentProfile || DEFAULT_AI_PROFILE_ID,
         ],
         aiDifficulty,
+        allowCheats,
       };
     }
 
@@ -935,6 +947,7 @@ export class LobbyModal {
       benchmarkUnits: 0,
       botProfiles: profiles,
       aiDifficulty,
+      allowCheats,
     };
   }
 
@@ -954,6 +967,7 @@ export class LobbyModal {
     }
     // The benchmark has its own map
     this.root.querySelector('#sk-map-panel')!.classList.toggle('hidden', preset === 'benchmark');
+    this.root.querySelector('#sk-cheats-field')!.classList.toggle('hidden', preset === 'benchmark');
     this.skMapPanel.show({
       mapId: this.skMapSelect.value,
       teams: preset === '1v1v1v1' ? 4 : 2,
@@ -1173,10 +1187,9 @@ export class LobbyModal {
 
     this.bugReportInput.addEventListener('change', () => {
       const f = this.bugReportInput.files?.[0];
-      if (!f) {
-        this.bugReportInput.value = '';
-        return;
-      }
+      // Lets the user pick the same file again, whenever the first load is done.
+      this.bugReportInput.value = '';
+      if (!f) return;
       this.clearAllErrors();
       void this.callbacks
         .onLoadBugReportFile(f)
@@ -1191,9 +1204,6 @@ export class LobbyModal {
           this.showBugReportError(
             err instanceof Error ? err.message : 'Failed to load bug report.'
           );
-        })
-        .finally(() => {
-          this.bugReportInput.value = '';
         });
     });
 

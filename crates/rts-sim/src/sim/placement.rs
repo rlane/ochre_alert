@@ -5,8 +5,8 @@ use crate::sim::footprint::is_clear_of_building_aabbs_scan;
 use crate::sim::World;
 use crate::soa::UnitSpawn;
 use crate::types::{
-    BuildingKind, UnitKind, BLDG_FLAG_ALIVE, HELI_HOVER_ALTITUDE, HELI_MAX_ROCKETS,
-    UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED,
+    BuildingKind, UnitKind, BLDG_FLAG_ALIVE, HELI_HOVER_ALTITUDE, UNIT_FLAG_ALIVE,
+    UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED,
 };
 use std::f32::consts::TAU;
 
@@ -294,28 +294,33 @@ impl World {
         };
         let id = self.alloc_entity_id();
         let rockets = if kind == UnitKind::Helicopter {
-            HELI_MAX_ROCKETS
+            self.vars.helicopter.max_rockets
         } else {
             0
         };
         let extra_flags = self.terrain.cell_at_world(px, pz).cover_flags(kind);
-        self.units.spawn(UnitSpawn {
-            id,
-            kind,
-            team,
-            owner,
-            pos_x: px,
-            pos_y: py,
-            pos_z: pz,
-            heading,
-            target_x: px,
-            target_z: pz,
-            rocket_count: rockets,
-            extra_flags,
-            phase: ((id % 64) as f32) * 0.1,
-        });
+        self.units.spawn(
+            &self.vars,
+            UnitSpawn {
+                id,
+                kind,
+                team,
+                owner,
+                pos_x: px,
+                pos_y: py,
+                pos_z: pz,
+                heading,
+                target_x: px,
+                target_z: pz,
+                rocket_count: rockets,
+                extra_flags,
+                phase: ((id % 64) as f32) * 0.1,
+            },
+        );
         if let Some(ps) = self.players.get_mut(owner as usize) {
-            ps.unit_count = ps.unit_count.saturating_add(kind.supply_cost() as u16);
+            ps.unit_count = ps
+                .unit_count
+                .saturating_add(self.vars.unit(kind).supply as u16);
         }
         id
     }
@@ -333,8 +338,18 @@ impl World {
         let y = self.terrain.sample_height(x, z);
         let id = self.alloc_entity_id();
         let (fx, fz) = kind.footprint();
-        self.buildings
-            .spawn(id, kind, team, owner, x, y, z, build_progress, 0);
+        self.buildings.spawn(
+            &self.vars,
+            id,
+            kind,
+            team,
+            owner,
+            x,
+            y,
+            z,
+            build_progress,
+            0,
+        );
         self.terrain.set_building_footprint(id, x, z, fx, fz, true);
         // Push any non-garrisoned ground units standing inside the newly claimed footprint clear
         for ui in 0..self.units.len() {

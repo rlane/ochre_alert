@@ -7,12 +7,10 @@ use crate::sim::World;
 use crate::types::{
     engineer_building_repair_mult, BuildingKind, CreditPopupEvent, PlayerState, UnitKind,
     UnitOrder, BLDG_FLAG_ALIVE, BLDG_FLAG_RUINED, BLDG_FLAG_UNDER_CONSTRUCTION,
-    CREDIT_SOURCE_SCRAP, ENGINEER_AUTO_REPAIR_RADIUS, ENGINEER_BUILDING_REPAIR_HP_PER_SEC,
-    ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO, ENGINEER_SALVAGE_SEC, ENGINEER_TANK_REPAIR_HP_CAP_RATIO,
-    ENGINEER_TANK_REPAIR_HP_PER_SEC, REPAIR_BROKE_CREDITS_THRESHOLD, REPAIR_BROKE_SPEED_MULT,
-    REPAIR_COST_RATIO, SCRAP_FLAG_ACTIVE, SCRAP_FLAG_SALVAGING, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
-    UNIT_FLAG_MOVING, UNIT_FLAG_WORKING,
+    CREDIT_SOURCE_SCRAP, SCRAP_FLAG_ACTIVE, SCRAP_FLAG_SALVAGING, UNIT_FLAG_ALIVE,
+    UNIT_FLAG_DOCKED, UNIT_FLAG_MOVING, UNIT_FLAG_WORKING,
 };
+use crate::vars::RepairVars;
 
 const TANK_REPAIR_REACH: f32 = 3.9;
 const SCRAP_REACH: f32 = 3.5;
@@ -59,7 +57,7 @@ impl World {
             }
             let (occ_team, _) = self.building_garrison_occupant(bldg_idx)?;
             if occ_team == team {
-                Some(self.buildings.max_hp[bldg_idx] * ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO)
+                Some(self.buildings.max_hp[bldg_idx] * self.vars.repair.garrison_max)
             } else {
                 None
             }
@@ -76,8 +74,7 @@ impl World {
             && (tf & UNIT_FLAG_DOCKED) == 0
             && self.units.kind[ti] == UnitKind::Tank as u8
             && self.units.team[ti] == team
-            && self.units.hp[ti]
-                < self.units.max_hp[ti] * ENGINEER_TANK_REPAIR_HP_CAP_RATIO - tolerance
+            && self.units.hp[ti] < self.units.max_hp[ti] * self.vars.repair.tank_max - tolerance
     }
 
     // Automatic orders
@@ -112,7 +109,7 @@ impl World {
         let mut best_own: Option<(f32, u32)> = None;
         let mut best_civilian: Option<(f32, u32)> = None;
         self.spatial
-            .for_each_building(px, pz, ENGINEER_AUTO_REPAIR_RADIUS, |bi| {
+            .for_each_building(px, pz, self.vars.engineer.auto_repair_radius, |bi| {
                 let Some(cap_hp) = self.building_repair_cap_for_team(bi, team) else {
                     return;
                 };
@@ -148,7 +145,7 @@ impl World {
         let (px, pz) = (self.units.pos_x[i], self.units.pos_z[i]);
         let mut best: Option<(f32, u32)> = None;
         self.spatial
-            .for_each_ground_unit(px, pz, ENGINEER_AUTO_REPAIR_RADIUS, |ti| {
+            .for_each_ground_unit(px, pz, self.vars.engineer.auto_repair_radius, |ti| {
                 if ti == i || !self.is_tank_in_need_of_field_repair(ti, team, 0.5) {
                     return;
                 }
@@ -246,7 +243,7 @@ impl World {
 
         let owner = self.units.owner[i];
         let team = self.units.team[i];
-        let cost = bkind.credit_cost() as f32;
+        let cost = self.vars.building(bkind).cost as f32;
         let can_afford = self
             .players
             .get(owner as usize)
@@ -372,7 +369,7 @@ impl World {
         self.units.flags[i] |= UNIT_FLAG_WORKING;
         self.scrap.flags[si] |= SCRAP_FLAG_SALVAGING;
         self.units.salvage_progress[i] += dt;
-        if self.units.salvage_progress[i] < ENGINEER_SALVAGE_SEC {
+        if self.units.salvage_progress[i] < self.vars.engineer.salvage_time {
             return;
         }
 
@@ -419,7 +416,8 @@ impl World {
         let bkind =
             BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
         let prev = self.buildings.build_progress[bi];
-        let delta = (dt * crew_speed_mult(engineers as usize)) / bkind.build_time_sec().max(1.0);
+        let delta = (dt * crew_speed_mult(engineers as usize))
+            / self.vars.building(bkind).build_time.max(1.0);
         let next = (prev + delta).min(1.0);
         self.buildings.build_progress[bi] = next;
         let hp_gain = (next - prev) * self.buildings.max_hp[bi];
@@ -440,17 +438,18 @@ impl World {
             {
                 return;
             }
-            max_hp * ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO
+            max_hp * self.vars.repair.garrison_max
         } else {
             max_hp
         };
         if self.buildings.hp[bi] < cap_hp {
-            let hp_per_sec = ENGINEER_BUILDING_REPAIR_HP_PER_SEC
+            let hp_per_sec = self.vars.repair.building_per_sec
                 * engineer_building_repair_mult(engineers as usize);
             let gain = crew_repair_hp(
+                &self.vars.repair,
                 &mut self.players,
                 owners,
-                bkind.credit_cost(),
+                self.vars.building(bkind).cost,
                 max_hp,
                 hp_per_sec * dt,
                 (cap_hp - self.buildings.hp[bi]).max(0.0),
@@ -468,16 +467,17 @@ impl World {
                 continue;
             }
             let max_hp = self.units.max_hp[ti];
-            let cap_hp = max_hp * ENGINEER_TANK_REPAIR_HP_CAP_RATIO;
+            let cap_hp = max_hp * self.vars.repair.tank_max;
             let missing = (cap_hp - self.units.hp[ti]).max(0.0);
             if missing <= 0.0 {
                 continue;
             }
-            let hp_per_sec = ENGINEER_TANK_REPAIR_HP_PER_SEC * crew_speed_mult(owners.len());
+            let hp_per_sec = self.vars.repair.tank_per_sec * crew_speed_mult(owners.len());
             let gain = crew_repair_hp(
+                &self.vars.repair,
                 &mut self.players,
                 owners,
-                UnitKind::Tank.credit_cost(),
+                self.vars.unit(UnitKind::Tank).cost,
                 max_hp,
                 hp_per_sec * dt,
                 missing,
@@ -495,6 +495,7 @@ fn crew_speed_mult(engineers: usize) -> f32 {
 /// Splits `nominal_hp` of repair equally among the owners of the engineers, who each pay for their
 /// part. Returns the HP gained.
 fn crew_repair_hp(
+    vars: &RepairVars,
     players: &mut [PlayerState],
     owners: &[u8],
     credit_cost: u16,
@@ -509,7 +510,15 @@ fn crew_repair_hp(
         if remaining <= 0.0 {
             break;
         }
-        let gain = paid_repair_hp(players, owner, credit_cost, max_hp, nominal_each, remaining);
+        let gain = paid_repair_hp(
+            vars,
+            players,
+            owner,
+            credit_cost,
+            max_hp,
+            nominal_each,
+            remaining,
+        );
         total += gain;
         remaining = (remaining - gain).max(0.0);
     }
@@ -519,6 +528,7 @@ fn crew_repair_hp(
 /// Charges `owner` for up to `nominal_hp` of repair and returns the HP gained. Repair is slower,
 /// but free, for players who can't pay.
 pub(super) fn paid_repair_hp(
+    vars: &RepairVars,
     players: &mut [PlayerState],
     owner: u8,
     credit_cost: u16,
@@ -533,13 +543,13 @@ pub(super) fn paid_repair_hp(
     if credit_cost == 0 {
         return full_gain;
     }
-    let cost_per_hp = REPAIR_COST_RATIO * (credit_cost as f32) / max_hp.max(1.0);
+    let cost_per_hp = vars.cost * (credit_cost as f32) / max_hp.max(1.0);
     let tick_cost = full_gain * cost_per_hp;
     if let Some(ps) = players.get_mut(owner as usize) {
-        if ps.credits >= REPAIR_BROKE_CREDITS_THRESHOLD && ps.credits >= tick_cost {
+        if ps.credits >= vars.broke_credits && ps.credits >= tick_cost {
             ps.credits -= tick_cost;
             return full_gain;
         }
     }
-    (nominal_hp * REPAIR_BROKE_SPEED_MULT).min(missing_hp)
+    (nominal_hp * vars.broke_mult).min(missing_hp)
 }

@@ -9,9 +9,10 @@ use crate::soa::{BuildingStore, ScrapStore, UnitStore};
 use crate::terrain::TerrainGrid;
 use crate::types::{
     BuildingKind, FowState, SmokeCloud, TerrainCell, UnitKind, BLDG_FLAG_ALIVE, MAX_SMOKE_CLOUDS,
-    MAX_TEAMS, NEUTRAL_ID, SCRAP_FLAG_ACTIVE, SMOKE_CLOSE_VISION_RADIUS, UNIT_FLAG_ALIVE,
-    UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED, UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
+    MAX_TEAMS, NEUTRAL_ID, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
+    UNIT_FLAG_GARRISONED, UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
 };
+use crate::vars::GameVars;
 
 /// FoW grid cell shift (`1 << 1` = 2 world tiles per FoW cell -> `128x128` per team).
 const FOW_SHIFT: u32 = 1;
@@ -37,6 +38,9 @@ pub struct FowSystem {
     pub fow_h: usize,
     /// Per-team combined `FowState as u8` grid (`0=Unexplored`, `1=Shroud`, `2=Visible`).
     teams: Vec<Vec<u8>>,
+    /// The team that a cheat lets see the whole map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revealed_team: Option<u8>,
     /// Kept from earlier updates to save time; never affects results.
     #[serde(skip)]
     cache: VisionCache,
@@ -97,6 +101,7 @@ impl FowSystem {
             fow_w,
             fow_h,
             teams: vec![vec![FowState::Unexplored as u8; len]; tc],
+            revealed_team: None,
             cache: VisionCache::default(),
         }
     }
@@ -109,8 +114,14 @@ impl FowSystem {
     }
 
     /// Recomputes live vision and updates explored shroud across all teams in parallel (no smoke).
-    pub fn update(&mut self, terrain: &TerrainGrid, units: &UnitStore, buildings: &BuildingStore) {
-        self.update_with_smoke(terrain, units, buildings, &[]);
+    pub fn update(
+        &mut self,
+        vars: &GameVars,
+        terrain: &TerrainGrid,
+        units: &UnitStore,
+        buildings: &BuildingStore,
+    ) {
+        self.update_with_smoke(vars, terrain, units, buildings, &[]);
     }
 
     /// Recomputes live vision and updates explored shroud across all teams in parallel,
@@ -118,6 +129,7 @@ impl FowSystem {
     /// contains active clouds (`remaining_sec > 0.0`). Zero overhead when `smoke_clouds` is empty.
     pub fn update_with_smoke(
         &mut self,
+        vars: &GameVars,
         terrain: &TerrainGrid,
         units: &UnitStore,
         buildings: &BuildingStore,
@@ -143,13 +155,13 @@ impl FowSystem {
             let elev_bonus = if kind.is_air() {
                 0.0
             } else {
-                (units.pos_y[i] - 1.0).max(0.0) * 1.2
+                (units.pos_y[i] - 1.0).max(0.0) * vars.fog.high_ground_vision
             };
             teams[team].emitters.push(VisionEmitter {
                 x: units.pos_x[i],
                 z: units.pos_z[i],
                 y: units.pos_y[i],
-                radius: kind.vision_radius() + elev_bonus,
+                radius: vars.unit(kind).vision + elev_bonus,
                 is_air: kind.is_air(),
             });
         }
@@ -167,7 +179,7 @@ impl FowSystem {
                 x: buildings.pos_x[i],
                 z: buildings.pos_z[i],
                 y: buildings.pos_y[i] + 1.5,
-                radius: kind.vision_radius(),
+                radius: vars.building(kind).vision,
                 is_air: false,
             });
         }
@@ -181,6 +193,7 @@ impl FowSystem {
                 active_smoke_len += 1;
             }
         }
+        let close_vision = vars.smoke.vision;
         let smoke_slice = &active_smoke[..active_smoke_len];
 
         let fow_w = self.fow_w;
@@ -204,7 +217,7 @@ impl FowSystem {
                 .zip(cache.teams.par_iter_mut())
                 .for_each(|(grid, cache)| {
                     let live = LiveVision::new(fow_w, fow_h, std::mem::take(&mut cache.spare_bits));
-                    stamp_team_vision(grid, live, cache, ground, smoke_slice);
+                    stamp_team_vision(grid, live, cache, ground, close_vision, smoke_slice);
                 });
         }
 
@@ -213,9 +226,32 @@ impl FowSystem {
             let teams = self.teams.iter_mut().zip(&mut cache.teams);
             for (grid, cache) in teams {
                 let live = LiveVision::new(fow_w, fow_h, std::mem::take(&mut cache.spare_bits));
-                stamp_team_vision(grid, live, cache, ground, smoke_slice);
+                stamp_team_vision(grid, live, cache, ground, close_vision, smoke_slice);
             }
         }
+
+        if let Some(team) = self.revealed_team {
+            self.teams[team as usize].fill(FowState::Visible as u8);
+            self.cache.synced_team = None;
+        }
+    }
+
+    /// Cheat: marks the whole map as explored by `team`. Shows at the next update.
+    pub fn explore_all(&mut self, team: u8) {
+        if let Some(grid) = self.teams.get_mut(team as usize) {
+            for cell in grid {
+                *cell = (*cell).max(FowState::Shroud as u8);
+            }
+            self.cache.synced_team = None;
+        }
+    }
+
+    /// Cheat: from the next update on, `team` sees the whole map, or nobody does. What a team saw
+    /// this way stays explored.
+    pub fn reveal_to(&mut self, team: Option<u8>) {
+        self.revealed_team = team.filter(|&t| (t as usize) < self.teams.len());
+        // The vision of the last update no longer says what is in the grid.
+        self.forget_cache();
     }
 
     /// Forgets what is kept from earlier updates. Needed after editing terrain cells or heights.
@@ -555,6 +591,7 @@ fn stamp_team_vision(
     mut live: LiveVision,
     cache: &mut TeamVisionCache,
     ground: Ground,
+    close_vision: f32,
     active_smoke: &[(f32, f32, f32, f32)],
 ) {
     let emitters = &cache.emitters;
@@ -566,7 +603,7 @@ fn stamp_team_vision(
     // Start with the vision that is known. The rest is faster where the team sees already.
     let mut unknown: Vec<usize> = Vec::new();
     for (i, (e, still)) in emitters.iter().zip(&cache.still).enumerate() {
-        let (radius, near_count) = vision_in_smoke(e, active_smoke, &mut near_smoke);
+        let (radius, near_count) = vision_in_smoke(e, close_vision, active_smoke, &mut near_smoke);
         if near_count == 0 && !still.words.is_empty() && still.is_for(e, radius) {
             for &(i, word) in &still.words {
                 live.bits[i as usize] |= word;
@@ -578,7 +615,7 @@ fn stamp_team_vision(
 
     for i in unknown {
         let (e, still) = (&emitters[i], &mut cache.still[i]);
-        let (radius, near_count) = vision_in_smoke(e, active_smoke, &mut near_smoke);
+        let (radius, near_count) = vision_in_smoke(e, close_vision, active_smoke, &mut near_smoke);
         let near_smoke = &near_smoke[..near_count];
         let record = if near_count > 0 {
             None
@@ -590,7 +627,15 @@ fn stamp_team_vision(
             still.words.clear();
             None
         };
-        stamp_emitter(&mut live, ground, e, radius, near_smoke, record);
+        stamp_emitter(
+            &mut live,
+            ground,
+            e,
+            radius,
+            close_vision,
+            near_smoke,
+            record,
+        );
     }
     live.write_states(grid, &cache.last_live, &mut cache.unsynced_rows);
     cache.spare_bits = std::mem::replace(&mut cache.last_live, live.bits);
@@ -602,6 +647,7 @@ fn stamp_team_vision(
 #[inline]
 fn vision_in_smoke(
     e: &VisionEmitter,
+    close_vision: f32,
     active_smoke: &[(f32, f32, f32, f32)],
     near_smoke: &mut [(f32, f32, f32); MAX_SMOKE_CLOUDS],
 ) -> (f32, usize) {
@@ -618,8 +664,8 @@ fn vision_in_smoke(
         if d_sq <= sum_r * sum_r {
             if d_sq <= cr_sq {
                 // Observer INSIDE smoke: effective vision strictly clamped to
-                // SMOKE_CLOSE_VISION_RADIUS (3.5 tiles), which no smoke blocks.
-                return (e.radius.min(SMOKE_CLOSE_VISION_RADIUS), 0);
+                // `smoke.vision`, which no smoke blocks.
+                return (e.radius.min(close_vision), 0);
             }
             near_smoke[near_count] = (cx, cz, cr_sq);
             near_count += 1;
@@ -629,18 +675,19 @@ fn vision_in_smoke(
 }
 
 /// Marks what `e` sees within `radius`. Smoke in `near_smoke` blocks any tile inside it
-/// (> 3.5 tiles away) or whose 2D sight-line segment intersects it. Adds all of the emitter's
+/// (further than `close_vision`) or whose 2D sight-line segment intersects it. Adds all of the emitter's
 /// vision to `record`, if given.
 fn stamp_emitter(
     live: &mut LiveVision,
     ground: Ground,
     e: &VisionEmitter,
     radius: f32,
+    close_vision: f32,
     near_smoke: &[(f32, f32, f32)],
     mut record: Option<&mut Vec<(u32, u64)>>,
 ) {
     let cell_scale = (1u32 << FOW_SHIFT) as f32;
-    let close_r_sq = SMOKE_CLOSE_VISION_RADIUS * SMOKE_CLOSE_VISION_RADIUS;
+    let close_r_sq = close_vision * close_vision;
     let r_cells = (radius / cell_scale).ceil() as i32;
     let r_sq = radius * radius;
     let ecx = (e.x / cell_scale).floor() as i32;
@@ -846,7 +893,7 @@ mod tests {
             let mut afresh = world.fow.clone();
             afresh.forget_cache();
             for fow in [&mut world.fow, &mut afresh] {
-                fow.update(&world.terrain, &world.units, &world.buildings);
+                fow.update(&world.vars, &world.terrain, &world.units, &world.buildings);
             }
             assert!(world.fow.teams == afresh.teams, "tick {tick}");
         }
@@ -879,7 +926,7 @@ mod tests {
                 is_air: false,
             };
             let mut live = LiveVision::new(75, 45, Vec::new());
-            stamp_emitter(&mut live, ground, &e, radius, &[], None);
+            stamp_emitter(&mut live, ground, &e, radius, 3.5, &[], None);
             for fz in 0..45 {
                 for fx in 0..75 {
                     let dx = (fx as f32 + 0.5) * 2.0 - x;

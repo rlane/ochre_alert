@@ -9,13 +9,15 @@ use wasm_bindgen::prelude::*;
 
 use rts_ai::{BotDifficulty, BotManager, BotProfile};
 use rts_proto::{
-    BugReportBundle, BugReportInitialSetup, BugReportSelectionEvent, BugReportSimCommand,
+    BugReportBundle, BugReportCheat, BugReportInitialSetup, BugReportSelectionEvent,
+    BugReportSimCommand,
 };
 use rts_sim::abi::{
     CommandRingBuffer, CommandType, DoubleBufferedSnapshots, SimCommand, ABI_VERSION,
     DEFAULT_COMMAND_RING_CAPACITY,
 };
 use rts_sim::map_layout::{self, MapLayout};
+use rts_sim::vars::defaults;
 use rts_sim::{
     BuildingKind, MapId, MatchConfig, World, DEFAULT_BATTLE_UNITS, NEUTRAL_ID, PARALLEL_ENABLED,
     SIM_TICK_DT,
@@ -32,6 +34,7 @@ struct RecordingState {
     initial_setup: BugReportInitialSetup,
     initial_state_bytes: Option<Vec<u8>>,
     sim_commands: Vec<BugReportSimCommand>,
+    cheats: Vec<BugReportCheat>,
     selections: Vec<BugReportSelectionEvent>,
 }
 
@@ -273,6 +276,7 @@ impl SimBridge {
                 },
                 initial_state_bytes,
                 sim_commands: Vec::new(),
+                cheats: Vec::new(),
                 selections: Vec::new(),
             },
         }
@@ -331,7 +335,7 @@ impl SimBridge {
             team_count: teams,
             unit_cap_per_player: 120,
             starting_credits: rts_sim::STARTING_CREDITS,
-            passive_income_per_sec: rts_sim::PASSIVE_INCOME_PER_SEC,
+            passive_income_per_sec: defaults().economy.passive_income,
             ai_income_multiplier: 1.0,
             players: Vec::new(),
         };
@@ -355,6 +359,7 @@ impl SimBridge {
             },
             initial_state_bytes: None,
             sim_commands: Vec::new(),
+            cheats: Vec::new(),
             selections: Vec::new(),
         };
         self.snapshots.publish(&self.world, 0.0);
@@ -392,6 +397,7 @@ impl SimBridge {
                 },
                 initial_state_bytes: None,
                 sim_commands: Vec::new(),
+                cheats: Vec::new(),
                 selections: Vec::new(),
             },
         }
@@ -497,9 +503,11 @@ impl SimBridge {
                     bot_profiles: profiles,
                     ai_difficulty,
                     map,
+                    allow_cheats: false,
                 },
                 initial_state_bytes: None,
                 sim_commands: Vec::new(),
+                cheats: Vec::new(),
                 selections: Vec::new(),
             },
         }
@@ -646,6 +654,7 @@ impl SimBridge {
             },
             initial_state_bytes: None,
             sim_commands: Vec::new(),
+            cheats: Vec::new(),
             selections: Vec::new(),
         };
         self.snapshots.publish(&self.world, 0.0);
@@ -692,10 +701,12 @@ impl SimBridge {
                 team_count,
                 bot_profiles: profiles,
                 map: world_map(&self.world),
+                allow_cheats: self.world.cheats_allowed,
                 ..BugReportInitialSetup::default()
             },
             initial_state_bytes: Some(bytes.to_vec()),
             sim_commands: Vec::new(),
+            cheats: Vec::new(),
             selections: Vec::new(),
         };
         self.snapshots.publish(&self.world, 0.0);
@@ -764,6 +775,7 @@ impl SimBridge {
         .with_details(description.trim(), screenshot_opt, git_commit);
         bundle.replay_sim_commands = self.recording.sim_commands.clone();
         bundle.selection_events = self.recording.selections.clone();
+        bundle.cheats = self.recording.cheats.clone();
         bundle.to_json_pretty().map_err(|e| JsValue::from_str(&e))
     }
 
@@ -785,6 +797,7 @@ impl SimBridge {
             initial_setup: bundle.initial_setup,
             initial_state_bytes: Some(state_bytes),
             sim_commands: Vec::new(),
+            cheats: Vec::new(),
             selections: Vec::new(),
         };
         self.snapshots.publish(&self.world, 0.0);
@@ -861,11 +874,20 @@ impl SimBridge {
             }
         }
 
+        if bundle.initial_setup.allow_cheats {
+            self.world.cheats_allowed = true;
+        }
         self.world.paused = false;
+        let mut cheats = bundle.cheats.iter().peekable();
         let mut sel_idx = 0usize;
         let mut cmd_idx = 0usize;
         while self.world.tick < bundle.tick {
             let t = self.world.tick;
+            while let Some(cheat) = cheats.next_if(|c| c.tick <= t) {
+                self.world
+                    .run_console_command(&cheat.input)
+                    .map_err(|e| JsValue::from_str(&e))?;
+            }
             while sel_idx < bundle.selection_events.len()
                 && bundle.selection_events[sel_idx].tick <= t
             {
@@ -911,7 +933,12 @@ impl SimBridge {
             }
         }
 
-        // Apply any trailing selection events captured at bundle.tick
+        // Apply any trailing cheats and selection events captured at bundle.tick
+        for cheat in cheats {
+            self.world
+                .run_console_command(&cheat.input)
+                .map_err(|e| JsValue::from_str(&e))?;
+        }
         while sel_idx < bundle.selection_events.len()
             && bundle.selection_events[sel_idx].tick <= bundle.tick
         {
@@ -933,10 +960,42 @@ impl SimBridge {
             initial_setup: bundle.initial_setup,
             initial_state_bytes: init_state,
             sim_commands: bundle.replay_sim_commands,
+            cheats: bundle.cheats,
             selections: bundle.selection_events,
         };
         self.snapshots.publish(&self.world, 0.0);
         Ok(self.world.tick)
+    }
+
+    /// Lets [`Self::run_console_command`] work until another match replaces this one.
+    pub fn allow_cheats(&mut self) {
+        self.world.cheats_allowed = true;
+        self.recording.initial_setup.allow_cheats = true;
+    }
+
+    pub fn cheats_allowed(&self) -> bool {
+        self.world.cheats_allowed
+    }
+
+    /// Runs a console command that cheats, and returns what to print. Also works while paused.
+    pub fn run_console_command(&mut self, input: &str) -> Result<String, JsValue> {
+        let reply = self
+            .world
+            .run_console_command(input)
+            .map_err(|e| JsValue::from_str(&e))?;
+        if reply.is_cheat {
+            self.recording.cheats.push(BugReportCheat {
+                tick: self.world.tick,
+                input: input.to_string(),
+            });
+            self.snapshots.publish(&self.world, 0.0);
+        }
+        Ok(reply.text)
+    }
+
+    /// The values of all game variables, nested as in `game_vars.toml`.
+    pub fn game_vars_json(&self) -> String {
+        self.world.vars.to_json().to_string()
     }
 
     /// Pauses or resumes simulation stepping (publishes updated `SIM_FLAG_PAUSED` immediately).
@@ -1290,9 +1349,11 @@ impl SimBridge {
                 bot_profiles: bot_profile_ids(&bots),
                 ai_difficulty,
                 map: config.map,
+                allow_cheats: false,
             },
             initial_state_bytes: None,
             sim_commands: Vec::new(),
+            cheats: Vec::new(),
             selections: Vec::new(),
         };
         self.bots = bots;
@@ -1440,7 +1501,7 @@ mod tests {
 
     #[test]
     fn skirmish_1v1_gives_human_exclusive_control_of_team0_while_ai_runs_team1() {
-        use rts_sim::{BuildingKind, PASSIVE_INCOME_PER_SEC, SIM_TICK_DT, STARTING_CREDITS};
+        use rts_sim::{BuildingKind, SIM_TICK_DT, STARTING_CREDITS};
 
         // 1v1: Player 0 (Team 0) is Human; Player 1 (Team 1) is AI
         let mut bridge = SimBridge::new_skirmish(42, 2, 2);
@@ -1489,7 +1550,8 @@ mod tests {
             .count();
         assert_eq!(team0_bldgs, 0, "Team 0 must have 0 autonomous AI buildings");
 
-        let expected_p0_credits = STARTING_CREDITS + 200.0 * SIM_TICK_DT * PASSIVE_INCOME_PER_SEC;
+        let expected_p0_credits =
+            STARTING_CREDITS + 200.0 * SIM_TICK_DT * defaults().economy.passive_income;
         let p0_credits = bridge.world.player_state(0).unwrap().credits;
         assert!(
             (p0_credits - expected_p0_credits).abs() < 0.5,
@@ -1865,7 +1927,7 @@ mod tests {
 
     #[test]
     fn bridge_load_bug_report_state_recovers_stuck_helipad_reload_cleanly() {
-        use rts_sim::{BuildingKind, PlayerCommand, UnitKind, HELI_MAX_ROCKETS};
+        use rts_sim::{BuildingKind, PlayerCommand, UnitKind};
 
         let mut src = SimBridge::new_skirmish(1337, 2, 2);
         let pad_id = src
@@ -1897,7 +1959,8 @@ mod tests {
         restored.step_ticks(120);
         let ei2 = restored.world.units.index_of(heli_empty).unwrap();
         assert_eq!(
-            restored.world.units.rocket_count[ei2], HELI_MAX_ROCKETS,
+            restored.world.units.rocket_count[ei2],
+            defaults().helicopter.max_rockets,
             "loaded bug report with leaked helipad slot must reclaim slot and reload empty heli"
         );
     }
@@ -2375,10 +2438,7 @@ mod tests {
             HUD_ARTILLERY_COST, HUD_CREDITS, HUD_FX_EVENT_COUNT, HUD_SMOKE_CLOUD_COUNT,
             HUD_SMOKE_COOLDOWN_SEC, PLAYER_HUD_WORDS, PROJECTILE_STRIDE_WORDS, PROJ_META_PACKED,
         };
-        use rts_sim::{
-            ProjectileKind, ARTILLERY_COOLDOWN_SEC, ARTILLERY_COST,
-            ARTILLERY_VISIBLE_SCATTER_RADIUS, ARTILLERY_WARNING_SEC,
-        };
+        use rts_sim::ProjectileKind;
 
         let mut bridge = SimBridge::new_skirmish(42, 2, 2);
         bridge.world.players[0].credits = 3500.0;
@@ -2403,10 +2463,10 @@ mod tests {
         let front = bridge.snapshots.front();
         assert_eq!(front.hud.len(), PLAYER_HUD_WORDS);
         assert_eq!(PLAYER_HUD_WORDS, 20);
-        assert!(f32::from_bits(front.hud[HUD_CREDITS]) < 3500.0 - ARTILLERY_COST + 10.0);
+        assert!(f32::from_bits(front.hud[HUD_CREDITS]) < 3500.0 - defaults().artillery.cost + 10.0);
         let cd = f32::from_bits(front.hud[HUD_ARTILLERY_COOLDOWN_SEC]);
         assert!(
-            (cd - (ARTILLERY_COOLDOWN_SEC - SIM_TICK_DT)).abs() < 0.1,
+            (cd - (defaults().artillery.cooldown - SIM_TICK_DT)).abs() < 0.1,
             "HUD[16] artillery_cooldown_sec expected ~59.95, got {cd}"
         );
         assert_eq!(front.hud[HUD_ARTILLERY_COST], 1000);
@@ -2427,19 +2487,19 @@ mod tests {
                 );
                 assert!(
                     (f32::from_bits(front.fx_events[base + FX_END_X])
-                        - ARTILLERY_VISIBLE_SCATTER_RADIUS)
+                        - defaults().artillery.scatter_visible)
                         .abs()
                         < 1e-3
                 );
                 assert!(
-                    (f32::from_bits(front.fx_events[base + FX_END_Y]) - ARTILLERY_WARNING_SEC)
+                    (f32::from_bits(front.fx_events[base + FX_END_Y]) - defaults().artillery.delay)
                         .abs()
                         < 1e-3
                 );
                 assert!((f32::from_bits(front.fx_events[base + FX_END_Z]) - 1.0).abs() < 1e-3);
                 assert!(
                     (f32::from_bits(front.fx_events[base + FX_SCALE_OR_AGE])
-                        - ARTILLERY_WARNING_SEC)
+                        - defaults().artillery.delay)
                         .abs()
                         < 1e-3
                 );
@@ -2479,11 +2539,7 @@ mod tests {
             PROJECTILE_STRIDE_WORDS, PROJ_META_PACKED, SMOKE_CLOUD_STRIDE_WORDS, SMOKE_POS_X,
             SMOKE_POS_Z, SMOKE_RADIUS, SMOKE_REMAINING_SEC,
         };
-        use rts_sim::{
-            ProjectileKind, ARTILLERY_VISIBLE_SCATTER_RADIUS, SMOKE_CLOUD_DURATION_SEC,
-            SMOKE_CLOUD_RADIUS, SMOKE_COOLDOWN_SEC, SMOKE_COST, SMOKE_IMPACT_DELAY_SEC,
-            SMOKE_SHELL_COUNT,
-        };
+        use rts_sim::ProjectileKind;
 
         let mut bridge = SimBridge::new_skirmish(42, 2, 2);
         bridge.world.players[0].credits = 2000.0;
@@ -2505,10 +2561,10 @@ mod tests {
         bridge.tick();
 
         let front = bridge.snapshots.front();
-        assert!(f32::from_bits(front.hud[HUD_CREDITS]) < 2000.0 - SMOKE_COST + 10.0);
+        assert!(f32::from_bits(front.hud[HUD_CREDITS]) < 2000.0 - defaults().smoke.cost + 10.0);
         let cd = f32::from_bits(front.hud[HUD_SMOKE_COOLDOWN_SEC]);
         assert!(
-            (cd - (SMOKE_COOLDOWN_SEC - SIM_TICK_DT)).abs() < 0.1,
+            (cd - (defaults().smoke.cooldown - SIM_TICK_DT)).abs() < 0.1,
             "HUD[18] smoke_cooldown_sec expected ~29.95, got {cd}"
         );
         assert_eq!(front.hud[HUD_SMOKE_CLOUD_COUNT], 0);
@@ -2527,19 +2583,19 @@ mod tests {
                 );
                 assert!(
                     (f32::from_bits(front.fx_events[base + FX_END_X])
-                        - ARTILLERY_VISIBLE_SCATTER_RADIUS)
+                        - defaults().artillery.scatter_visible)
                         .abs()
                         < 1e-3
                 );
                 assert!(
-                    (f32::from_bits(front.fx_events[base + FX_END_Y]) - SMOKE_IMPACT_DELAY_SEC)
+                    (f32::from_bits(front.fx_events[base + FX_END_Y]) - defaults().smoke.delay)
                         .abs()
                         < 1e-3
                 );
                 assert!((f32::from_bits(front.fx_events[base + FX_END_Z]) - 1.0).abs() < 1e-3);
                 assert!(
                     (f32::from_bits(front.fx_events[base + FX_SCALE_OR_AGE])
-                        - SMOKE_IMPACT_DELAY_SEC)
+                        - defaults().smoke.delay)
                         .abs()
                         < 1e-3
                 );
@@ -2573,7 +2629,9 @@ mod tests {
                 {
                     saw_smoke_impact = true;
                     assert!(
-                        (f32::from_bits(f.fx_events[base + FX_END_X]) - SMOKE_CLOUD_RADIUS).abs()
+                        (f32::from_bits(f.fx_events[base + FX_END_X])
+                            - defaults().smoke.cloud_radius)
+                            .abs()
                             < 1e-3
                     );
                 }
@@ -2589,16 +2647,16 @@ mod tests {
         );
 
         let f = bridge.snapshots.front();
-        assert_eq!(f.hud[HUD_SMOKE_CLOUD_COUNT], SMOKE_SHELL_COUNT as u32);
-        for c in 0..(SMOKE_SHELL_COUNT as usize) {
+        assert_eq!(f.hud[HUD_SMOKE_CLOUD_COUNT], defaults().smoke.shells as u32);
+        for c in 0..(defaults().smoke.shells as usize) {
             let base = c * SMOKE_CLOUD_STRIDE_WORDS;
             let cx = f32::from_bits(f.smoke_clouds[base + SMOKE_POS_X]);
             let cz = f32::from_bits(f.smoke_clouds[base + SMOKE_POS_Z]);
             let r = f32::from_bits(f.smoke_clouds[base + SMOKE_RADIUS]);
             let rem = f32::from_bits(f.smoke_clouds[base + SMOKE_REMAINING_SEC]);
             assert!(cx.is_finite() && cz.is_finite());
-            assert!((r - SMOKE_CLOUD_RADIUS).abs() < 1e-3);
-            assert!(rem > 0.0 && rem <= SMOKE_CLOUD_DURATION_SEC);
+            assert!((r - defaults().smoke.cloud_radius).abs() < 1e-3);
+            assert!(rem > 0.0 && rem <= defaults().smoke.cloud_time);
         }
     }
 
@@ -2724,6 +2782,46 @@ mod tests {
             replayed.world.to_checkpoint_bytes().unwrap(),
             bridge.world.to_checkpoint_bytes().unwrap()
         );
+    }
+
+    #[test]
+    fn bug_report_replay_repeats_cheats() {
+        let mut bridge =
+            SimBridge::new_skirmish_with_bots_configured(9, 2, 2, 192, 192, "[]", 1, None, None);
+        assert!(!bridge.world.cheats_allowed);
+        bridge.allow_cheats();
+        bridge.step_ticks(20);
+        bridge.run_console_command("credits 5000").unwrap();
+        bridge
+            .run_console_command("set economy.passive_income 40")
+            .unwrap();
+        bridge.step_ticks(100);
+        bridge.run_console_command("fow visible").unwrap();
+        bridge
+            .run_console_command("import [units.engineer]\nspeed = 9\nmax_hp = 500")
+            .unwrap();
+        bridge.run_console_command("list").unwrap();
+        bridge.step_ticks(80);
+        bridge.run_console_command("credits 7").unwrap();
+        assert_eq!(bridge.recording.cheats.len(), 5);
+
+        let json = bridge.export_bug_report_json("{}").unwrap();
+        let mut replayed = SimBridge::new(1, 16);
+        replayed.replay_bug_report_json(&json).unwrap();
+        let mut loaded = SimBridge::new(1, 16);
+        loaded.load_bug_report_state(&json).unwrap();
+        assert_eq!(replayed.world.state_digest(), bridge.world.state_digest());
+        for other in [&replayed, &loaded] {
+            assert_eq!(other.world.vars, bridge.world.vars);
+            assert!(other.world.cheats_allowed);
+            assert_eq!(
+                other.world.fow.state_at(0, 1.0, 1.0),
+                rts_sim::FowState::Visible
+            );
+        }
+        replayed.start_skirmish(5, 2, 2);
+        assert_eq!(&replayed.world.vars, defaults());
+        assert!(!replayed.world.cheats_allowed);
     }
 
     #[test]

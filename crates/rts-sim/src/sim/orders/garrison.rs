@@ -31,7 +31,7 @@ impl World {
         let footprint = self.buildings.footprint_x[bi].max(self.buildings.footprint_z[bi]);
         let mut occupancy = Occupancy {
             usable: (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 && bkind.is_civilian(),
-            full: garrison.len() >= bkind.garrison_capacity() as usize,
+            full: garrison.len() >= self.vars.building(bkind).garrison as usize,
             friendly: false,
             enemy: false,
             enemy_revealed: false,

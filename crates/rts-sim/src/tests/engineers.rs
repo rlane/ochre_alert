@@ -189,7 +189,7 @@ fn building_repair_rate_35hps_coop_scaling_credit_cost_and_broke_half_speed() {
         (gained - 35.0).abs() < 0.5,
         "solo building repair should be 35 HP/s, got {gained:.2}"
     );
-    let expected_cost = REPAIR_COST_RATIO
+    let expected_cost = defaults().repair.cost
         * (BuildingKind::Barracks.credit_cost() as f32)
         * (gained / BuildingKind::Barracks.max_hp());
     let spent = 500.0 - w.players[0].credits;
@@ -657,7 +657,7 @@ fn engineer_repairs_garrisoned_civilian_building_up_to_two_thirds_and_stops_when
     for _ in 0..220 {
         w.step();
     }
-    let cap_s = BuildingKind::CivilianSmall.max_hp() * ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO;
+    let cap_s = BuildingKind::CivilianSmall.max_hp() * defaults().repair.garrison_max;
     let final_hp_s = w.buildings.hp[w.buildings.index_of(civ_s).unwrap()];
     assert!(
         (final_hp_s - cap_s).abs() < 0.1,

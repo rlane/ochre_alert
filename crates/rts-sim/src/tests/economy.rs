@@ -68,10 +68,10 @@ fn barracks_spawns_trained_units_at_front_door_both_teams() {
 
 #[test]
 fn only_tanks_and_helicopters_drop_scrap_zero_for_infantry_and_engineers() {
-    assert_eq!(UnitKind::Engineer.scrap_value(), 0);
-    assert_eq!(UnitKind::Infantry.scrap_value(), 0);
-    assert_eq!(UnitKind::Tank.scrap_value(), 200);
-    assert_eq!(UnitKind::Helicopter.scrap_value(), 325);
+    assert_eq!(defaults().unit(UnitKind::Engineer).scrap_value(), 0);
+    assert_eq!(defaults().unit(UnitKind::Infantry).scrap_value(), 0);
+    assert_eq!(defaults().unit(UnitKind::Tank).scrap_value(), 200);
+    assert_eq!(defaults().unit(UnitKind::Helicopter).scrap_value(), 325);
 
     let mut w = new_open_arena();
     let eng = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 120.0, 128.0, 0.0);
@@ -197,7 +197,7 @@ fn oil_derrick_is_strictly_indestructible_and_never_auto_targeted() {
     // Enemy units must never auto-fire at the indestructible Oil Derrick
     assert_eq!(
         w.units.rocket_count[w.units.index_of(t1_heli).unwrap()],
-        HELI_MAX_ROCKETS,
+        defaults().helicopter.max_rockets,
         "Helicopter should not waste rockets on indestructible OilDerrick"
     );
 }
@@ -369,8 +369,8 @@ fn oil_derrick_team_income_bonus_transfers_to_all_teammates_and_grants_vision() 
     assert_eq!(w.players[2].team_id, 0);
     assert_eq!(w.players[1].team_id, 1);
     assert_eq!(w.players[3].team_id, 1);
-    assert!((w.players[0].passive_income_per_sec - PASSIVE_INCOME_PER_SEC).abs() < 1e-4);
-    assert!((w.players[2].passive_income_per_sec - PASSIVE_INCOME_PER_SEC).abs() < 1e-4);
+    assert!((w.players[0].passive_income_per_sec - defaults().economy.passive_income).abs() < 1e-4);
+    assert!((w.players[2].passive_income_per_sec - defaults().economy.passive_income).abs() < 1e-4);
 
     // Pick the off-road flank Oil Derrick (no nearby combat tanks) and capture it for Team 0 with 3 Engineers
     let did = (0..w.buildings.len())
@@ -590,11 +590,11 @@ fn oil_derrick_sublinear_scaling_bounty_split_and_scrap_credit_popup_events() {
     use crate::abi::{FX_END_X, FX_EVENT_STRIDE_WORDS, FX_META_PACKED, HUD_FX_EVENT_COUNT};
 
     // 1. Sub-linear team-size scaling constants
-    assert_eq!(oil_derrick_income_per_player(1), 3.0);
-    assert_eq!(oil_derrick_income_per_player(2), 2.0);
-    assert_eq!(oil_derrick_income_per_player(4), 2.0);
-    assert_eq!(oil_derrick_income_per_player(5), 1.0);
-    assert_eq!(oil_derrick_income_per_player(16), 1.0);
+    assert_eq!(defaults().derrick_income_per_player(1), 3.0);
+    assert_eq!(defaults().derrick_income_per_player(2), 2.0);
+    assert_eq!(defaults().derrick_income_per_player(4), 2.0);
+    assert_eq!(defaults().derrick_income_per_player(5), 1.0);
+    assert_eq!(defaults().derrick_income_per_player(16), 1.0);
 
     // 2. 1v1 Derrick income is +3 cr/s & 2v2 split bounty (+$125 each to Player 0 & Player 2)
     let mut w = World::new_match(MatchConfig::on_proving_ground(4)); // 2v2: p0 & p2 on team 0
@@ -673,7 +673,8 @@ fn oil_derrick_sublinear_scaling_bounty_split_and_scrap_credit_popup_events() {
     // 3. Scrap salvage emits FX_KIND_CREDIT_POPUP in RenderSnapshotBuffer!
     let mut ws = new_open_arena();
     let sid = ws.alloc_entity_id();
-    ws.scrap.spawn(sid, 122.0, 1.0, 120.0, 0.0, UnitKind::Tank); // $200 scrap
+    ws.scrap
+        .spawn(sid, 122.0, 1.0, 120.0, 0.0, UnitKind::Tank, 200);
     let eng = ws.spawn_match_unit(UnitKind::Engineer, 0, 0, 120.0, 120.0, 0.0);
     ws.apply_player_command(PlayerCommand::CollectScrap {
         player_id: 0,

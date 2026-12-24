@@ -1,11 +1,8 @@
 import * as THREE from 'three';
 import {
-  ARTILLERY_SHROUD_RADIUS,
-  ARTILLERY_VISIBLE_RADIUS,
   FowState,
-  SMOKE_SHROUD_RADIUS,
-  SMOKE_VISIBLE_RADIUS,
 } from '../../bridge/abi';
+import { vars } from '../../bridge/gameVars';
 import { LineBuffer } from '../instancing';
 import { createCanvasTexture } from './canvasTexture';
 
@@ -19,7 +16,6 @@ export interface ArtilleryTargetState {
 
 /** How the reticle looks over ground that the player sees, has seen, or doesn't know. */
 interface ReticleStyle {
-  radius: number;
   color: number;
   discOpacity: number;
   label: THREE.Texture;
@@ -64,33 +60,29 @@ export class ArtilleryReticle {
     this.styles = {
       artillery: {
         [FowState.Visible]: {
-          radius: ARTILLERY_VISIBLE_RADIUS,
           color: 0xffc83d,
           discOpacity: 0.11,
           label: createLabel('HIGH ACCURACY', '#ffd43b', '#1b1406'),
         },
         [FowState.Shroud]: {
-          radius: ARTILLERY_SHROUD_RADIUS,
           color: 0xff8c24,
           discOpacity: 0.07,
           label: createLabel('LOW ACCURACY — SHROUD', '#ff922b', '#221105'),
         },
-        [FowState.Unexplored]: { ...unexplored, radius: ARTILLERY_VISIBLE_RADIUS },
+        [FowState.Unexplored]: unexplored,
       },
       smoke: {
         [FowState.Visible]: {
-          radius: SMOKE_VISIBLE_RADIUS,
           color: 0x9be2ff,
           discOpacity: 0.11,
           label: createLabel('SMOKE — HIGH ACCURACY', '#9be2ff', '#091824'),
         },
         [FowState.Shroud]: {
-          radius: SMOKE_SHROUD_RADIUS,
           color: 0x7cb3d9,
           discOpacity: 0.07,
           label: createLabel('SMOKE — LOW ACCURACY', '#7cb3d9', '#0b1622'),
         },
-        [FowState.Unexplored]: { ...unexplored, radius: SMOKE_VISIBLE_RADIUS },
+        [FowState.Unexplored]: unexplored,
       },
     };
 
@@ -117,14 +109,17 @@ export class ArtilleryReticle {
     if (!target?.active) return;
     const { x, z, fowState } = target;
     const style = this.styles[target.mode][fowState];
+    const { scatter_visible, scatter_shroud } = vars[target.mode];
+    // Nothing without area can be drawn
+    const radius = Math.max(0.5, fowState === FowState.Shroud ? scatter_shroud : scatter_visible);
 
     this.lineMaterial.color.setHex(style.color);
     this.discMaterial.color.setHex(style.color);
     this.discMaterial.opacity = style.discOpacity;
     const y = Math.max(0.35, sampleHeight(x, z)) + 0.55;
     this.disc.position.set(x, y - 0.04, z);
-    this.disc.scale.set(style.radius, 1, style.radius);
-    this.drawLines(x, z, style.radius, fowState, sampleHeight);
+    this.disc.scale.set(radius, 1, radius);
+    this.drawLines(x, z, radius, fowState, sampleHeight);
 
     const height = Math.max(1.6, Math.min(8.5, frustumHalfH * 0.068));
     this.label.material.map = style.label;

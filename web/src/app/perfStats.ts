@@ -1,5 +1,5 @@
 import type { GpuPerfStats } from '../renderer/gpuTimer';
-import { downloadJson } from './downloadFile';
+import { downloadJson } from './files';
 import type { Game } from './game';
 
 interface Percentiles {

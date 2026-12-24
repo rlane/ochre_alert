@@ -313,7 +313,7 @@ impl World {
                 let gx = self.units.target_x[i] - cur_x;
                 let gz = self.units.target_z[i] - cur_z;
                 if gx * gx + gz * gz > 20.25 {
-                    let expected_step = kind.move_speed() * SIM_TICK_DT;
+                    let expected_step = self.vars.unit(kind).speed * SIM_TICK_DT;
                     if step_dist < expected_step * 0.10 {
                         self.motion_stutter_ticks = self.motion_stutter_ticks.saturating_add(1);
                     }

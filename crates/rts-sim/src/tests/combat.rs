@@ -53,11 +53,15 @@ fn full_friendly_fire_applies_to_splash_and_small_arms() {
 
 #[test]
 fn unified_move_fires_while_moving_with_accuracy_penalty() {
-    use crate::combat::{RIFLE, TANK_CANNON};
-
     // 1. Moving spread penalty is strictly larger than stationary spread
-    assert!(RIFLE.spread_angle(10.0, true) > RIFLE.spread_angle(10.0, false));
-    assert!(TANK_CANNON.spread_angle(14.0, true) > TANK_CANNON.spread_angle(14.0, false));
+    assert!(
+        defaults().weapons.rifle.spread_angle(10.0, true)
+            > defaults().weapons.rifle.spread_angle(10.0, false)
+    );
+    assert!(
+        defaults().weapons.tank_cannon.spread_angle(14.0, true)
+            > defaults().weapons.tank_cannon.spread_angle(14.0, false)
+    );
 
     // 2. Tanks & Infantry under a normal Move order fire while continuing to advance
     let mut w = World::new_match(MatchConfig::on_proving_ground(2));
@@ -291,12 +295,11 @@ fn infantry_rifle_and_bazooka_originate_at_exact_weapon_tip() {
 
 #[test]
 fn explosive_splash_radius_and_aoe_damage_reduced_while_direct_hits_stay_strong() {
-    use crate::combat::{BAZOOKA, HELI_ROCKET, SPLASH_DAMAGE_MULT, TANK_CANNON};
-    const {
-        assert!(BAZOOKA.splash_radius <= 1.40);
-        assert!(TANK_CANNON.splash_radius <= 2.05);
-        assert!(HELI_ROCKET.splash_radius <= 2.10);
-        assert!(SPLASH_DAMAGE_MULT <= 0.80);
+    {
+        assert!(defaults().weapons.bazooka.splash_radius <= Some(1.40));
+        assert!(defaults().weapons.tank_cannon.splash_radius <= Some(2.05));
+        assert!(defaults().weapons.heli_rocket.splash_radius <= Some(2.10));
+        assert!(defaults().weapons.splash.edge_mult <= 0.80);
     }
 
     let mut w = World::new_match(MatchConfig::on_proving_ground(2));
@@ -319,7 +322,7 @@ fn explosive_splash_radius_and_aoe_damage_reduced_while_direct_hits_stay_strong(
         vy: 0.0,
         vz: 0.0,
         damage: 135.0,
-        splash_radius: TANK_CANNON.splash_radius,
+        splash_radius: defaults().weapons.tank_cannon.splash_radius.unwrap(),
         siege_mult: 1.0,
         hits_air: false,
         max_age_sec: 1.0,
@@ -352,15 +355,13 @@ fn explosive_splash_radius_and_aoe_damage_reduced_while_direct_hits_stay_strong(
 
 #[test]
 fn unit_visibility_and_tank_cannon_range_increased_by_50_percent_with_full_flight_reach() {
-    use crate::combat::TANK_CANNON_RANGE;
-
     assert!((UnitKind::Engineer.vision_radius() - 21.6).abs() < 1e-3);
     assert!((UnitKind::Infantry.vision_radius() - 27.0).abs() < 1e-3);
     assert!((UnitKind::Tank.vision_radius() - 30.0).abs() < 1e-3);
     assert!((UnitKind::Helicopter.vision_radius() - 39.0).abs() < 1e-3);
-    assert!((TANK_CANNON_RANGE - 54.0).abs() < 1e-3);
+    assert!((defaults().weapons.tank_cannon.range - 54.0).abs() < 1e-3);
     assert!(
-        UnitKind::Tank.vision_radius() < TANK_CANNON_RANGE,
+        UnitKind::Tank.vision_radius() < defaults().weapons.tank_cannon.range,
         "Tank sight must stay shorter than Tank cannon range"
     );
 
@@ -453,7 +454,7 @@ fn tank_shells_detonate_and_terminate_on_every_building_kind() {
                 owner: 0,
                 source_id: 99999,
                 damage: 98.0,
-                splash_radius: crate::combat::TANK_CANNON.splash_radius,
+                splash_radius: defaults().weapons.tank_cannon.splash_radius.unwrap(),
                 siege_mult: 1.45,
                 hits_air: false,
                 max_age_sec: 1.5,
@@ -511,6 +512,7 @@ fn tank_shells_very_ineffective_against_fortified_infantry() {
 
     let ui = w.units.index_of(unfort).unwrap();
     crate::combat::apply_ordnance_unit_damage(
+        defaults(),
         &mut w.units,
         ui,
         98.0,
@@ -519,6 +521,7 @@ fn tank_shells_very_ineffective_against_fortified_infantry() {
         0.0,
     );
     crate::combat::apply_ordnance_unit_damage(
+        defaults(),
         &mut w.units,
         fi,
         98.0,
@@ -539,6 +542,7 @@ fn tank_shells_very_ineffective_against_fortified_infantry() {
     // Fortified Infantry survives 7 direct Tank shells in a row!
     for _ in 0..6 {
         crate::combat::apply_ordnance_unit_damage(
+            defaults(),
             &mut w.units,
             fi,
             98.0,
@@ -576,9 +580,33 @@ fn directional_tank_armor_front_side_rear_all_ordnance() {
         let i_s = w.units.index_of(t_side).unwrap();
         let i_r = w.units.index_of(t_rear).unwrap();
 
-        crate::combat::apply_ordnance_unit_damage(&mut w.units, i_f, raw_dmg, pkind, -1.0, 0.0);
-        crate::combat::apply_ordnance_unit_damage(&mut w.units, i_s, raw_dmg, pkind, -1.0, 0.0);
-        crate::combat::apply_ordnance_unit_damage(&mut w.units, i_r, raw_dmg, pkind, -1.0, 0.0);
+        crate::combat::apply_ordnance_unit_damage(
+            defaults(),
+            &mut w.units,
+            i_f,
+            raw_dmg,
+            pkind,
+            -1.0,
+            0.0,
+        );
+        crate::combat::apply_ordnance_unit_damage(
+            defaults(),
+            &mut w.units,
+            i_s,
+            raw_dmg,
+            pkind,
+            -1.0,
+            0.0,
+        );
+        crate::combat::apply_ordnance_unit_damage(
+            defaults(),
+            &mut w.units,
+            i_r,
+            raw_dmg,
+            pkind,
+            -1.0,
+            0.0,
+        );
 
         let d_front = 550.0 - w.units.hp[i_f];
         let d_side = 550.0 - w.units.hp[i_s];
@@ -723,9 +751,7 @@ fn formation_tank_turret_recenters_forward_on_arrival_while_regular_stopped_tank
 
 #[test]
 fn tank_shell_2x_speed_overhead_infantry_immunity_and_ff_garrisoned_civilian_tick11000() {
-    use crate::combat::TANK_CANNON;
-
-    assert!((TANK_CANNON.flight.speed - 88.0).abs() < 1e-4);
+    assert!((defaults().weapons.tank_cannon.flight.unwrap().speed - 88.0).abs() < 1e-4);
 
     // 1. Overhead Infantry immunity: friendly Infantry mid-flight does NOT block Tank LOF
     //    and does NOT take direct-hit damage; shell flies overhead and hits enemy Tank at 22 tiles!
@@ -938,7 +964,7 @@ fn tank_4_shell_ready_rack_reload_and_idle_refill() {
     let mut w = new_open_arena();
     let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
     let ti = w.units.index_of(tank).unwrap();
-    assert_eq!(w.units.ready_rack[ti], TANK_READY_RACK_MAX);
+    assert_eq!(w.units.ready_rack[ti], defaults().tank.ready_rack);
 
     let make_shell = |shooter_idx: usize| FireAction::SpawnOrdnance {
         shooter_idx,
@@ -967,6 +993,7 @@ fn tank_4_shell_ready_rack_reload_and_idle_refill() {
         let idx = w.units.index_of(tank).unwrap();
         w.units.weapon_cd[idx] = 0.0;
         execute_fire_actions(
+            defaults(),
             &[make_shell(idx)],
             &mut w.units,
             &mut w.buildings,
@@ -978,7 +1005,7 @@ fn tank_4_shell_ready_rack_reload_and_idle_refill() {
         );
         assert_eq!(w.units.ready_rack[idx], expected_rem);
         assert!(
-            (w.units.weapon_cd[idx] - TANK_BASE_RELOAD_SEC).abs() < 1e-4,
+            (w.units.weapon_cd[idx] - defaults().weapons.tank_cannon.cooldown).abs() < 1e-4,
             "Ready-rack shot must use 2.4 s reload, got {}",
             w.units.weapon_cd[idx]
         );
@@ -988,6 +1015,7 @@ fn tank_4_shell_ready_rack_reload_and_idle_refill() {
     let idx = w.units.index_of(tank).unwrap();
     w.units.weapon_cd[idx] = 0.0;
     execute_fire_actions(
+        defaults(),
         &[make_shell(idx)],
         &mut w.units,
         &mut w.buildings,
@@ -1008,6 +1036,7 @@ fn tank_4_shell_ready_rack_reload_and_idle_refill() {
     w.units.weapon_cd[idx] = 0.0;
     w.units.suppression[idx] = 1.0;
     execute_fire_actions(
+        defaults(),
         &[make_shell(idx)],
         &mut w.units,
         &mut w.buildings,
@@ -1037,7 +1066,7 @@ fn tank_4_shell_ready_rack_reload_and_idle_refill() {
     }
     assert_eq!(
         w.units.ready_rack[w.units.index_of(tank).unwrap()],
-        TANK_READY_RACK_MAX,
+        defaults().tank.ready_rack,
         "Idle Tank ready rack must refill smoothly up to max 4"
     );
 }
@@ -1054,11 +1083,11 @@ fn disable_hold_fire_on_taking_damage() {
     assert_ne!(w.units.flags[i2] & UNIT_FLAG_HOLD_FIRE, 0);
 
     // 0 damage keeps Hold-Fire set
-    crate::combat::apply_unit_damage(&mut w.units, i1, 0.0);
+    crate::combat::apply_unit_damage(defaults(), &mut w.units, i1, 0.0);
     assert_ne!(w.units.flags[i1] & UNIT_FLAG_HOLD_FIRE, 0);
 
     // Positive damage via apply_unit_damage clears Hold-Fire immediately
-    crate::combat::apply_unit_damage(&mut w.units, i1, 5.0);
+    crate::combat::apply_unit_damage(defaults(), &mut w.units, i1, 5.0);
     assert_eq!(
         w.units.flags[i1] & UNIT_FLAG_HOLD_FIRE,
         0,
@@ -1067,6 +1096,7 @@ fn disable_hold_fire_on_taking_damage() {
 
     // Positive damage via apply_ordnance_unit_damage also clears Hold-Fire immediately
     crate::combat::apply_ordnance_unit_damage(
+        defaults(),
         &mut w.units,
         i2,
         10.0,

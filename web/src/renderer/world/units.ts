@@ -2,13 +2,11 @@ import * as THREE from 'three';
 import {
   AREA_SCRAP_RADIUS,
   BuildingFlags,
-  ENGINEER_AUTO_REPAIR_RADIUS,
-  HELI_MAX_ROCKETS,
   TerrainKind,
-  UNIT_WEAPON_RANGE,
   UnitFlags,
   UnitKind,
 } from '../../bridge/abi';
+import { vars, weaponRange } from '../../bridge/gameVars';
 import { BuildingRecord, NOBODY, UnitRecord } from '../../bridge/records';
 import type { SimBridge } from '../../bridge/simBridge';
 import type { LowPolyGeometrySet } from '../geometries';
@@ -246,8 +244,8 @@ export class UnitRenderer {
     if (frame.zoom < MAX_ZOOM.statusBars) {
       const barY = y - 0.95;
       if (rockets > 0) {
-        const ratio = rockets / HELI_MAX_ROCKETS;
-        vfx.bars.addBar(x, barY, z, ratio, 2.2, 0.32, HELI_MAX_ROCKETS, AMMO_COLOR);
+        const { max_rockets } = vars.helicopter;
+        vfx.bars.addBar(x, barY, z, rockets / max_rockets, 2.2, 0.32, max_rockets, AMMO_COLOR);
       } else {
         vfx.bars.addBar(x, barY, z, 1, 2.2, 0.36, BarStyle.EmptyAmmo, AMMO_COLOR);
       }
@@ -256,7 +254,7 @@ export class UnitRenderer {
 
   private drawWeaponRange(unit: UnitRecord): void {
     const { sim, frame, rings } = this.context;
-    const range = UNIT_WEAPON_RANGE[unit.kind];
+    const range = weaponRange(unit.kind);
     if (range <= 0 || !unit.has(UnitFlags.Selected) || unit.owner !== sim.localPlayerId) return;
     const y = Math.max(MIN_RING_Y, sim.sampleHeight(unit.x, unit.z)) + 0.24;
     const border = Math.max(0.28, Math.min(0.85, frame.zoom * 0.0115));
@@ -282,7 +280,7 @@ export class UnitRenderer {
     if (unit.kind === UnitKind.Engineer) {
       const areaY = Math.max(MIN_RING_Y, y) + 0.22;
       if (unit.has(UnitFlags.AutoRepair)) {
-        rings.addWorkArea(x, areaY, z, ENGINEER_AUTO_REPAIR_RADIUS, AUTO_REPAIR_COLOR);
+        rings.addWorkArea(x, areaY, z, vars.engineer.auto_repair_radius, AUTO_REPAIR_COLOR);
       }
       if (unit.has(UnitFlags.AutoScrap)) {
         rings.addWorkArea(x, areaY + 0.02, z, AREA_SCRAP_RADIUS, AUTO_SCRAP_COLOR);

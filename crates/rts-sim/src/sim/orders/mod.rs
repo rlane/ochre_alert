@@ -11,10 +11,9 @@ mod garrison;
 use crate::pathfind::{FlowRequest, NavLayer};
 use crate::sim::World;
 use crate::types::{
-    wrap_angle, UnitKind, UnitOrder, BLDG_FLAG_ALIVE, FORTIFY_DIG_IN_SEC, FORTIFY_PACK_UP_SEC,
-    INFANTRY_REGEN_DELAY_SEC, INFANTRY_REGEN_HP_PER_SEC, INFANTRY_REGEN_MAX_HP_RATIO,
-    SCRAP_FLAG_SALVAGING, SIM_TICK_DT, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED,
-    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_WORKING,
+    wrap_angle, UnitKind, UnitOrder, BLDG_FLAG_ALIVE, SCRAP_FLAG_SALVAGING, SIM_TICK_DT,
+    UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
+    UNIT_FLAG_GARRISONED, UNIT_FLAG_WORKING,
 };
 use engineers::Crews;
 use std::f32::consts::FRAC_PI_2;
@@ -116,15 +115,15 @@ impl World {
         let progress = if !transitioning {
             f32::from(u8::from(fortified))
         } else if heading_to_fortified {
-            (1.0 - self.units.fortify_timer[ui] / FORTIFY_DIG_IN_SEC).clamp(0.0, 1.0)
+            (1.0 - self.units.fortify_timer[ui] / self.vars.infantry.fortify_time).clamp(0.0, 1.0)
         } else {
-            (self.units.fortify_timer[ui] / FORTIFY_PACK_UP_SEC).clamp(0.0, 1.0)
+            (self.units.fortify_timer[ui] / self.vars.infantry.unfortify_time).clamp(0.0, 1.0)
         };
         self.units.fortify_target[ui] = u8::from(enable);
         self.units.fortify_timer[ui] = if enable {
-            ((1.0 - progress) * FORTIFY_DIG_IN_SEC).max(SIM_TICK_DT)
+            ((1.0 - progress) * self.vars.infantry.fortify_time).max(SIM_TICK_DT)
         } else {
-            (progress * FORTIFY_PACK_UP_SEC).max(SIM_TICK_DT)
+            (progress * self.vars.infantry.unfortify_time).max(SIM_TICK_DT)
         };
         self.units.flags[ui] |= UNIT_FLAG_FORTIFYING;
     }
@@ -309,12 +308,13 @@ impl World {
     /// Infantry slowly recover some of their health once they have been out of combat for a while.
     fn regenerate_infantry(&mut self, i: usize, dt: f32) {
         self.units.time_since_damaged[i] = (self.units.time_since_damaged[i] + dt).min(60.0);
-        let regen_cap = self.units.max_hp[i] * INFANTRY_REGEN_MAX_HP_RATIO;
-        if self.units.time_since_damaged[i] >= INFANTRY_REGEN_DELAY_SEC
+        let regen_cap = self.units.max_hp[i] * self.vars.infantry.regen_max;
+        if self.units.time_since_damaged[i] >= self.vars.infantry.regen_delay
             && self.units.hp[i] > 0.0
             && self.units.hp[i] < regen_cap
         {
-            self.units.hp[i] = (self.units.hp[i] + INFANTRY_REGEN_HP_PER_SEC * dt).min(regen_cap);
+            self.units.hp[i] =
+                (self.units.hp[i] + self.vars.infantry.regen_per_sec * dt).min(regen_cap);
         }
     }
 

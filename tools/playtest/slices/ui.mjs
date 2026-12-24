@@ -17,6 +17,14 @@ function expectThat(result, ok, code, message, details) {
   }
 }
 
+/** Call before opening a multiplayer tab, which connects at once to the address it has. */
+export const setServerAddress = (page, server) =>
+  page.evaluate((address) => {
+    const el = document.querySelector('#host-server-input');
+    el.value = address;
+    el.dispatchEvent(new Event('input'));
+  }, `ws://127.0.0.1:${server.port}`);
+
 async function capture(session, result, outDir, name) {
   const file = path.join(outDir, name);
   saveScreenshot(await session.page.screenshot({ type: 'png', timeout: 60000 }), file);
@@ -151,9 +159,10 @@ export async function runLobbyBugReport({ session, outDir, result }) {
     await page.evaluate(() => window.__RTS__.stepTicks(20));
     await page.evaluate(() => window.__RTS__.openLobby('skirmish'));
     await input.setInputFiles(good);
-    // The lobby closes before the report's state is there.
+    // The lobby closes before the report's state is there, and the map is drawn after that.
     const isLoaded = (tick) => {
       const s = window.__RTS__.getStatus();
+      if (!document.querySelector('#match-loading.hidden')) return false;
       return s.tick === tick && s.isPaused && !document.querySelector('.modal-backdrop:not(.hidden) #lobby-close');
     };
     await page.waitForFunction(isLoaded, report.tick, POLL).catch(() => {});
@@ -269,13 +278,7 @@ export async function runMpRejoin({ session: joiner, browser, previewUrl, outDir
   const server = await startRtsServer();
   let host = null;
   try {
-    // Set before opening a multiplayer tab, which connects at once to the address it has.
-    const useServer = (page) =>
-      page.evaluate((address) => {
-        const el = document.querySelector('#host-server-input');
-        el.value = address;
-        el.dispatchEvent(new Event('input'));
-      }, `ws://127.0.0.1:${server.port}`);
+    const useServer = (page) => setServerAddress(page, server);
     const inMatch = (page, afterTick) =>
       page.waitForFunction(
         (minTick) => {

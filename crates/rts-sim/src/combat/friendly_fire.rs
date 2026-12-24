@@ -51,7 +51,7 @@ impl<'a> Shot<'a> {
             dist,
             ..
         } = *candidate;
-        let spread = shooter.spread(weapon, dist, shooter.is_moving);
+        let spread = shooter.spread(&weapon, dist, shooter.is_moving);
         Self {
             shooter,
             tx: target.x,
@@ -62,7 +62,7 @@ impl<'a> Shot<'a> {
             target_air: target.is_air,
             widening: spread * 0.75,
             spread,
-            splash_radius: weapon.splash_radius,
+            splash_radius: weapon.splash_radius.unwrap_or(0.0),
             max_t: dist + if weapon.is_ray() { 1.5 } else { 0.4 },
         }
     }

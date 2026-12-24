@@ -13,7 +13,8 @@ use std::time::Instant;
 
 use clap::{ArgAction, Args, Parser, Subcommand};
 use rts_ai::{BotDifficulty, CompetitorId};
-use rts_sim::types::{MapId, PASSIVE_INCOME_PER_SEC, SIM_TICK_HZ};
+use rts_sim::types::{MapId, SIM_TICK_HZ};
+use rts_sim::vars::defaults;
 
 use crate::elo::run_league;
 use crate::evolve::bench::BenchConfig;
@@ -48,7 +49,7 @@ struct CommonRunArgs {
     suite: EvalSuite,
 
     /// Passive credits per second per player
-    #[arg(long, default_value_t = PASSIVE_INCOME_PER_SEC)]
+    #[arg(long, default_value_t = defaults().economy.passive_income)]
     income: f32,
 
     /// Match time limit in minutes
@@ -125,7 +126,7 @@ enum ArenaCommand {
         mode: MatchMode,
 
         /// Passive credits per second per player
-        #[arg(long, default_value_t = PASSIVE_INCOME_PER_SEC)]
+        #[arg(long, default_value_t = defaults().economy.passive_income)]
         income: f32,
 
         /// Match time limit in minutes

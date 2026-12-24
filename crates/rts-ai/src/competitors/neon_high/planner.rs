@@ -1,6 +1,7 @@
 //! Adaptive macro economy planner, safe building placement, and FoW-only exploration selector
 //! for Gemini Neon High (`neon-high`).
 
+use rts_sim::vars::{defaults, DefaultStats};
 use rts_sim::types::{BuildingKind, FowState, PlayerCommand, UnitKind};
 
 use crate::apm::CommandPriority;
@@ -576,7 +577,7 @@ pub fn plan_production(
         && obs.economy.artillery_cooldown_sec <= 0.0
         && !mem.intel.own_under_attack
     {
-        rts_sim::types::ARTILLERY_COST
+        defaults().artillery.cost
     } else {
         0.0
     };

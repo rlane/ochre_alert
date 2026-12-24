@@ -4,15 +4,16 @@ use crate::soa::{BuildingStore, ScrapStore, UnitStore};
 use crate::terrain::TerrainGrid;
 use crate::types::{
     BuildingKind, ImpactEvent, MechanicsCounters, PlayerState, ProjectileKind, UnitDeathEvent,
-    UnitKind, UnitOrder, WorldFxQueue, BLDG_FLAG_ALIVE, COLLAPSE_EJECT_HP_RATIO,
-    HELI_HOVER_ALTITUDE, SCRAP_FLAG_ACTIVE, UNIT_COVER_FLAGS, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE,
+    UnitKind, UnitOrder, WorldFxQueue, BLDG_FLAG_ALIVE, HELI_HOVER_ALTITUDE, SCRAP_FLAG_ACTIVE,
+    UNIT_COVER_FLAGS, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE,
 };
+use crate::vars::GameVars;
 
 /// Removes dead buildings (which sets free whoever is inside), dead units (which may leave
 /// scrap), and scrap piles that are used up, and credits players for the buildings they destroyed.
 #[allow(clippy::too_many_arguments)]
 pub fn cleanup_destroyed_entities(
+    vars: &GameVars,
     units: &mut UnitStore,
     buildings: &mut BuildingStore,
     scrap: &mut ScrapStore,
@@ -45,11 +46,11 @@ pub fn cleanup_destroyed_entities(
             false,
         );
         counters.buildings_destroyed += 1;
-        release_queued_supply(buildings, bi, players);
+        release_queued_supply(vars, buildings, bi, players);
         eject_docked_units(units, buildings, bi, terrain);
         if kind.is_civilian() {
             counters.civilian_collapses += 1;
-            counters.ejected_infantry += eject_garrison(units, buildings, bi, terrain);
+            counters.ejected_infantry += eject_garrison(vars, units, buildings, bi, terrain);
         }
         fx.impacts.push(collapse_event(buildings, bi, kind));
         buildings.swap_remove(bi);
@@ -70,12 +71,13 @@ pub fn cleanup_destroyed_entities(
         });
         vacate_buildings(units, ui, buildings);
         if let Some(ps) = players.get_mut(units.owner[ui] as usize) {
-            ps.unit_count = ps.unit_count.saturating_sub(kind.supply_cost() as u16);
+            ps.unit_count = ps.unit_count.saturating_sub(vars.unit(kind).supply as u16);
             ps.units_lost += 1;
         }
-        // Only tanks and helicopters leave scrap.
-        if kind.scrap_value() > 0 {
-            leave_scrap(units, ui, kind, scrap, terrain, next_entity_id);
+        // By default, only tanks and helicopters leave scrap.
+        let scrap_value = vars.unit(kind).scrap_value();
+        if scrap_value > 0 {
+            leave_scrap(units, ui, kind, scrap_value, scrap, terrain, next_entity_id);
             counters.scrap_spawned += 1;
         }
         units.swap_remove(ui);
@@ -92,9 +94,14 @@ pub fn cleanup_destroyed_entities(
 }
 
 /// Gives back the supply reserved for units that the building was yet to produce.
-fn release_queued_supply(buildings: &mut BuildingStore, bi: usize, players: &mut [PlayerState]) {
+fn release_queued_supply(
+    vars: &GameVars,
+    buildings: &mut BuildingStore,
+    bi: usize,
+    players: &mut [PlayerState],
+) {
     let items = &mut buildings.queue[bi].items;
-    let queued_supply: u32 = items.iter().map(|k| k.supply_cost()).sum();
+    let queued_supply: u32 = items.iter().map(|k| vars.unit(*k).supply).sum();
     items.clear();
     if let Some(ps) = players.get_mut(buildings.owner[bi] as usize) {
         ps.unit_count = ps.unit_count.saturating_sub(queued_supply as u16);
@@ -169,6 +176,7 @@ fn eject_docked_units(
 
 /// Puts the infantry inside a collapsed civilian building around it, badly hurt. Returns how many.
 fn eject_garrison(
+    vars: &GameVars,
     units: &mut UnitStore,
     buildings: &mut BuildingStore,
     bi: usize,
@@ -208,7 +216,7 @@ fn eject_garrison(
         units.pos_y[ui] = terrain.sample_height(ex, ez);
         units.garrison_building_id[ui] = 0;
         units.flags[ui] &= !(UNIT_FLAG_GARRISONED | UNIT_COVER_FLAGS | UNIT_FLAG_HOLD_FIRE);
-        let eject_hp = (units.max_hp[ui] * COLLAPSE_EJECT_HP_RATIO).max(10.0);
+        let eject_hp = (units.max_hp[ui] * vars.cover.collapse_hp).max(10.0);
         units.hp[ui] = units.hp[ui].min(eject_hp);
         units.time_since_damaged[ui] = 0.0;
         ejected += 1;
@@ -253,11 +261,12 @@ fn vacate_buildings(units: &UnitStore, ui: usize, buildings: &mut BuildingStore)
     }
 }
 
-/// Leaves a wreck worth 50% of the unit's cost, where infantry and engineers can reach it.
+/// Leaves a wreck worth `value` credits, where infantry and engineers can reach it.
 fn leave_scrap(
     units: &UnitStore,
     ui: usize,
     kind: UnitKind,
+    value: u16,
     scrap: &mut ScrapStore,
     terrain: &TerrainGrid,
     next_entity_id: &mut u32,
@@ -271,5 +280,5 @@ fn leave_scrap(
     let id = *next_entity_id;
     *next_entity_id = next_entity_id.wrapping_add(1).max(1);
     let y = terrain.sample_height(x, z);
-    scrap.spawn(id, x, y, z, units.hull_heading[ui], kind);
+    scrap.spawn(id, x, y, z, units.hull_heading[ui], kind, value);
 }

@@ -6,20 +6,18 @@
 
 use super::friendly_fire::is_shot_safe_from_friendly_fire;
 use super::geometry::longest_side;
-use super::weapons::{
-    WeaponSlot, WeaponSpec, BAZOOKA, HELI_GUN, HELI_ROCKET, INF_BAZOOKA_UNFORTIFIED_WAIT_SEC,
-    RIFLE, TANK_CANNON,
-};
+use super::weapons::{Weapon, WeaponSlot, WeaponStats};
 use crate::fow::FowSystem;
 use crate::soa::{BuildingStore, UnitStore};
 use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::{
     is_pos_in_smoke, BuildingKind, SmokeCloud, UnitKind, BLDG_FLAG_ALIVE, NEUTRAL_ID,
-    SMOKE_CLOSE_VISION_RADIUS, SUPPRESSION_SPREAD_INCREASE_MAX, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
-    UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE,
-    UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
+    UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
+    UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED,
+    UNIT_FLAG_STEALTH,
 };
+use crate::vars::GameVars;
 
 /// How many targets of one group are checked for allies in the way before the unit gives up and
 /// holds fire. Without a limit, large packed armies check hundreds.
@@ -27,6 +25,7 @@ const MAX_FRIENDLY_FIRE_CHECKS: usize = 14;
 
 /// The unit that is looking for something to shoot at, and what it can know about the world.
 pub(super) struct Shooter<'a> {
+    pub vars: &'a GameVars,
     pub i: usize,
     pub tick: u32,
     pub units: &'a UnitStore,
@@ -67,24 +66,25 @@ pub(super) struct Target {
 
 /// A target in range, with the weapon to use on it.
 #[derive(Clone, Copy)]
-pub(super) struct Candidate {
+pub(super) struct Candidate<'a> {
     pub target: Target,
-    pub weapon: &'static WeaponSpec,
+    pub weapon: Weapon<'a>,
     pub dist: f32,
     /// Lower is better.
     score: f32,
 }
 
-pub(super) enum Choice {
-    Safe(Candidate),
+pub(super) enum Choice<'a> {
+    Safe(Candidate<'a>),
     /// There are targets, but allies are in the way of all of them. This is the best one.
-    Blocked(Candidate),
+    Blocked(Candidate<'a>),
 }
 
 impl<'a> Shooter<'a> {
     /// `None` if the unit cannot shoot at all at the moment.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
+        vars: &'a GameVars,
         i: usize,
         tick: u32,
         units: &'a UnitStore,
@@ -114,6 +114,7 @@ impl<'a> Shooter<'a> {
         let stationary_sec = units.stationary_sec.get(i).copied().unwrap_or(0.0);
         let suppression = units.suppression.get(i).copied().unwrap_or(0.0);
         Some(Self {
+            vars,
             i,
             tick,
             units,
@@ -133,16 +134,16 @@ impl<'a> Shooter<'a> {
             hold_fire: (flags & UNIT_FLAG_HOLD_FIRE) != 0,
             can_use_bazooka: is_fortified
                 || is_garrisoned
-                || (!is_moving && stationary_sec >= INF_BAZOOKA_UNFORTIFIED_WAIT_SEC - 1e-3),
+                || (!is_moving && stationary_sec >= vars.infantry.bazooka_wait - 1e-3),
             in_smoke: is_pos_in_smoke(smoke_clouds, px, pz),
             suppression_spread_mult: 1.0
-                + SUPPRESSION_SPREAD_INCREASE_MAX * suppression.clamp(0.0, 1.0),
+                + vars.suppression.spread_increase * suppression.clamp(0.0, 1.0),
         })
     }
 
     /// Whether the weapon has cooled down.
     #[inline]
-    pub fn is_ready(&self, weapon: &WeaponSpec) -> bool {
+    pub fn is_ready(&self, weapon: Weapon) -> bool {
         let cooldown = match weapon.slot {
             WeaponSlot::Primary => self.units.weapon_cd[self.i],
             WeaponSlot::Secondary => self.units.secondary_cd[self.i],
@@ -152,7 +153,7 @@ impl<'a> Shooter<'a> {
 
     /// How far, in radians, a shot at a target `dist` away may stray to each side.
     #[inline]
-    pub fn spread(&self, weapon: &WeaponSpec, dist: f32, moving: bool) -> f32 {
+    pub fn spread(&self, weapon: &WeaponStats, dist: f32, moving: bool) -> f32 {
         let fortified_mult = if self.is_fortified {
             weapon.spread.fortified_mult
         } else {
@@ -167,36 +168,38 @@ impl<'a> Shooter<'a> {
 
     /// The longest range of the weapons that the unit can use now.
     fn max_range(&self) -> f32 {
+        let weapons = &self.vars.weapons;
         match self.kind {
-            UnitKind::Infantry if self.can_use_bazooka => BAZOOKA.range,
-            UnitKind::Infantry => RIFLE.range,
-            UnitKind::Tank => TANK_CANNON.range,
-            UnitKind::Helicopter if self.has_rockets() => HELI_ROCKET.range,
-            UnitKind::Helicopter => HELI_GUN.range,
+            UnitKind::Infantry if self.can_use_bazooka => weapons.bazooka.range,
+            UnitKind::Infantry => weapons.rifle.range,
+            UnitKind::Tank => weapons.tank_cannon.range,
+            UnitKind::Helicopter if self.has_rockets() => weapons.heli_rocket.range,
+            UnitKind::Helicopter => weapons.heli_gun.range,
             UnitKind::Engineer => 0.0,
         }
     }
 
     /// The weapon that the unit uses against `target`, at any distance.
-    fn weapon_against(&self, target: &Target) -> Option<&'static WeaponSpec> {
+    fn weapon_against(&self, target: &Target) -> Option<Weapon<'a>> {
+        let weapons = &self.vars.weapons;
         match self.kind {
-            UnitKind::Infantry if !(target.is_air || target.is_armored) => Some(&RIFLE),
-            UnitKind::Infantry => self.can_use_bazooka.then_some(&BAZOOKA),
-            UnitKind::Tank => (!target.is_air).then_some(&TANK_CANNON),
+            UnitKind::Infantry if !(target.is_air || target.is_armored) => Some(weapons.rifle()),
+            UnitKind::Infantry => self.can_use_bazooka.then_some(weapons.bazooka()),
+            UnitKind::Tank => (!target.is_air).then_some(weapons.tank_cannon()),
             // Rockets are too scarce to spend on infantry and engineers unasked.
             UnitKind::Helicopter
                 if self.has_rockets()
                     && (target.is_air || target.is_armored || target.is_ordered) =>
             {
-                Some(&HELI_ROCKET)
+                Some(weapons.heli_rocket())
             }
-            UnitKind::Helicopter => (!target.is_air).then_some(&HELI_GUN),
+            UnitKind::Helicopter => (!target.is_air).then_some(weapons.heli_gun()),
             UnitKind::Engineer => None,
         }
     }
 
     /// Finds the best target for the unit. `ordered_target_id` is 0 without an attack order.
-    pub fn choose_target(&self, ordered_target_id: u32) -> Option<Choice> {
+    pub fn choose_target(&self, ordered_target_id: u32) -> Option<Choice<'a>> {
         let mut search = Search {
             shooter: self,
             // Most units have no enemy in range, and then this never allocates.
@@ -243,8 +246,7 @@ impl<'a> Shooter<'a> {
         if self.smoke_between(tx, tz) {
             let dx = tx - self.px;
             let dz = tz - self.pz;
-            let is_close =
-                dx * dx + dz * dz <= SMOKE_CLOSE_VISION_RADIUS * SMOKE_CLOSE_VISION_RADIUS;
+            let is_close = dx * dx + dz * dz <= self.vars.smoke.vision * self.vars.smoke.vision;
             let is_hidden = (flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0
                 && (flags & UNIT_FLAG_REVEALED) == 0;
             return is_close && !is_hidden;
@@ -266,7 +268,7 @@ impl<'a> Shooter<'a> {
             let dx = bx - self.px;
             let dz = bz - self.pz;
             let edge_dist = (dx * dx + dz * dz).sqrt() - longest_side(buildings, bi) * 0.5;
-            return edge_dist <= SMOKE_CLOSE_VISION_RADIUS;
+            return edge_dist <= self.vars.smoke.vision;
         }
         self.fow.is_live_visible(self.team, bx, bz)
     }
@@ -309,13 +311,13 @@ impl<'a> Shooter<'a> {
     }
 }
 
-struct Search<'a> {
-    shooter: &'a Shooter<'a>,
-    group: Vec<Candidate>,
-    blocked: Option<Candidate>,
+struct Search<'s, 'a> {
+    shooter: &'s Shooter<'a>,
+    group: Vec<Candidate<'a>>,
+    blocked: Option<Candidate<'a>>,
 }
 
-impl Search<'_> {
+impl<'a> Search<'_, 'a> {
     fn add_ordered_target(&mut self, id: u32) {
         let s = self.shooter;
         if let Some(ti) = s.units.index_of(id) {
@@ -370,7 +372,7 @@ impl Search<'_> {
             return;
         }
         let scan_range = if s.in_smoke {
-            s.max_range().min(SMOKE_CLOSE_VISION_RADIUS + 3.0)
+            s.max_range().min(s.vars.smoke.vision + 3.0)
         } else {
             s.max_range()
         };
@@ -389,7 +391,7 @@ impl Search<'_> {
     fn unit_scan_range(&self) -> f32 {
         let max_range = self.shooter.max_range();
         if self.shooter.in_smoke {
-            max_range.min(SMOKE_CLOSE_VISION_RADIUS)
+            max_range.min(self.shooter.vars.smoke.vision)
         } else {
             max_range
         }
@@ -419,7 +421,7 @@ impl Search<'_> {
     ///
     /// The friendly-fire check is far slower than the rest, so it runs from the best target down
     /// and stops at the first safe one.
-    fn finish_group(&mut self) -> Option<Candidate> {
+    fn finish_group(&mut self) -> Option<Candidate<'a>> {
         self.group
             .sort_unstable_by(|a, b| a.score.total_cmp(&b.score));
         let safe = self

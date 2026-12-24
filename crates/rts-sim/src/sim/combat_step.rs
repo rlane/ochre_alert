@@ -22,6 +22,7 @@ impl World {
         let alerts_before_combat = self.fx.alerts.len();
 
         execute_fire_actions(
+            &self.vars,
             &actions,
             &mut self.units,
             &mut self.buildings,
@@ -35,6 +36,7 @@ impl World {
         self.step_pending_artillery();
 
         let spawned_smoke = step_ordnance_and_splash(
+            &self.vars,
             &mut self.projectiles,
             &mut self.units,
             &mut self.buildings,
@@ -47,6 +49,7 @@ impl World {
         );
         if spawned_smoke {
             self.fow.update_with_smoke(
+                &self.vars,
                 &self.terrain,
                 &self.units,
                 &self.buildings,
@@ -58,6 +61,7 @@ impl World {
         self.throttle_under_attack_alerts(alerts_before_combat);
 
         cleanup_destroyed_entities(
+            &self.vars,
             &mut self.units,
             &mut self.buildings,
             &mut self.scrap,
@@ -76,6 +80,7 @@ impl World {
             self.combat_aim_scratch.resize(n, None);
         }
 
+        let vars = &self.vars;
         let units = &self.units;
         let buildings = &self.buildings;
         let spatial = &self.spatial;
@@ -89,6 +94,7 @@ impl World {
                 _ => 0,
             };
             *slot = acquire_and_plan_fire_detailed(
+                vars,
                 i,
                 tick,
                 units,
@@ -142,7 +148,7 @@ impl World {
             self.units.turret_heading[i] = turn_toward(
                 self.units.turret_heading[i],
                 aim_angle,
-                kind.turret_turn_rate() * SIM_TICK_DT,
+                self.vars.tank.turret_turn_rate * SIM_TICK_DT,
             );
         } else if kind == UnitKind::Infantry {
             self.units.no_target_ticks[i] = 0;
@@ -160,7 +166,7 @@ impl World {
                 let new_h = turn_toward(
                     self.units.hull_heading[i],
                     aim_angle,
-                    kind.hull_turn_rate() * SIM_TICK_DT,
+                    self.vars.unit(kind).turn_rate * SIM_TICK_DT,
                 );
                 self.units.hull_heading[i] = new_h;
                 self.units.turret_heading[i] = new_h;
@@ -224,7 +230,7 @@ impl World {
             self.units.turret_heading[i] = turn_toward(
                 self.units.turret_heading[i],
                 self.units.hull_heading[i],
-                kind.turret_turn_rate() * SIM_TICK_DT,
+                self.vars.tank.turret_turn_rate * SIM_TICK_DT,
             );
         }
     }

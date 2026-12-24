@@ -4,11 +4,10 @@
  */
 
 import {
-  BUILDING_MAX_HP,
   BuildingKind,
-  UNIT_MAX_HP,
   UnitKind,
 } from '../bridge/abi';
+import { buildingMaxHp, unitVars } from '../bridge/gameVars';
 import type { PingKind } from '../renderer/vfx/teamMarks';
 
 export const NET_PROTOCOL_VERSION = 2;
@@ -756,7 +755,7 @@ export function readQuantizedUnit(r: BinaryReader): NetUnitState {
   const hp = r.readU16();
   const flags = r.readU16();
   const rockets = r.readU8();
-  const maxHp = Math.max(UNIT_MAX_HP[kind], hp, 1);
+  const maxHp = Math.max(unitVars(kind).max_hp, hp, 1);
   return {
     entityId,
     kind,
@@ -791,7 +790,7 @@ export function readQuantizedBuilding(r: BinaryReader): NetBuildingState {
   const flags = r.readU16();
   const fpX = r.readU8();
   const fpZ = r.readU8();
-  const maxHp = Math.max(BUILDING_MAX_HP[kind], hp, 1);
+  const maxHp = Math.max(buildingMaxHp(kind), hp, 1);
   return {
     entityId,
     kind,

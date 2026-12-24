@@ -8,6 +8,7 @@ use crate::soa::{BuildingStore, UnitStore};
 use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::*;
+use crate::vars::GameVars;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
@@ -25,6 +26,7 @@ impl World {
                 .push((self.units.pos_x[i], self.units.pos_z[i]));
         }
         compute_match_unit_steps(
+            &self.vars,
             &self.units,
             &self.buildings,
             &self.terrain,
@@ -79,10 +81,11 @@ impl World {
         if self.units.suppression_hold_sec[i] > 0.0 {
             self.units.suppression_hold_sec[i] = (self.units.suppression_hold_sec[i] - dt).max(0.0);
         } else if self.units.suppression[i] > 0.0 {
-            self.units.suppression[i] =
-                (self.units.suppression[i] - SUPPRESSION_DECAY_PER_SEC * dt).max(0.0);
+            self.units.suppression[i] = (self.units.suppression[i]
+                - (1.0 / self.vars.suppression.recovery_time) * dt)
+                .max(0.0);
         }
-        if self.units.suppression[i] >= SUPPRESSION_FLAG_THRESHOLD {
+        if self.units.suppression[i] >= self.vars.suppression.threshold {
             self.units.flags[i] |= UNIT_FLAG_SUPPRESSED;
         } else {
             self.units.flags[i] &= !UNIT_FLAG_SUPPRESSED;
@@ -320,6 +323,7 @@ impl World {
 
 #[allow(clippy::too_many_arguments)]
 fn compute_match_unit_steps(
+    vars: &GameVars,
     units: &UnitStore,
     buildings: &BuildingStore,
     terrain: &TerrainGrid,
@@ -333,6 +337,7 @@ fn compute_match_unit_steps(
     {
         out_slice.par_iter_mut().enumerate().for_each(|(i, out)| {
             *out = step_single_match_unit(
+                vars,
                 i,
                 units,
                 buildings,
@@ -349,6 +354,7 @@ fn compute_match_unit_steps(
     {
         for (i, out) in out_slice.iter_mut().enumerate() {
             *out = step_single_match_unit(
+                vars,
                 i,
                 units,
                 buildings,

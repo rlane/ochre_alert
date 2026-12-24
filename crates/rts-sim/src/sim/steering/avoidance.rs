@@ -270,7 +270,7 @@ impl Steering<'_> {
             ..
         } = self.ctx;
         let of = units.flags[oi];
-        let my_nominal_speed = kind.move_speed();
+        let my_nominal_speed = self.ctx.stats.speed;
         // Rolling FormationSlot Tanks let allied foot soldiers sidestep instead of swerving wide
         if is_formation_slot
             && kind == UnitKind::Tank

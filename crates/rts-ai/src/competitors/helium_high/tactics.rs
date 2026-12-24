@@ -5,7 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rts_sim::types::{BuildingKind, PlayerCommand, TerrainCell, UnitKind, HELI_MAX_ROCKETS, NEUTRAL_ID};
+use rts_sim::vars::{defaults, DefaultStats};
+use rts_sim::types::{BuildingKind, PlayerCommand, TerrainCell, UnitKind, NEUTRAL_ID};
 
 use crate::apm::CommandPriority;
 use crate::genome::BotGenome;
@@ -197,7 +198,7 @@ impl TacticalMemory {
             obs.my_units
                 .iter()
                 .find(|u| u.id == hid)
-                .is_some_and(|u| u.rocket_count < HELI_MAX_ROCKETS)
+                .is_some_and(|u| u.rocket_count < defaults().helicopter.max_rockets)
         });
 
         // 5. Prune dead units periodically
@@ -2489,9 +2490,9 @@ pub fn micro_helicopters(
         // 1. MANDATORY MANUAL HELIPAD RELOAD (use 7/8 rockets when healthy, retreat early if damaged!)
         let needs_reload = heli.rocket_count <= 1
             || heli.is_low_ammo()
-            || (heli.rocket_count < HELI_MAX_ROCKETS && heli.hp < heli.max_hp * 0.72);
+            || (heli.rocket_count < defaults().helicopter.max_rockets && heli.hp < heli.max_hp * 0.72);
         if needs_reload || mem.reloading_helis.contains(&heli.id) {
-            if heli.rocket_count >= HELI_MAX_ROCKETS {
+            if heli.rocket_count >= defaults().helicopter.max_rockets {
                 mem.reloading_helis.remove(&heli.id);
             } else if !friendly_pads.is_empty() {
                 let already_ordered = mem.reloading_helis.contains(&heli.id);

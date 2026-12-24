@@ -5,9 +5,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use rts_sim::vars::{defaults, DefaultStats};
 use rts_sim::types::{
-    BuildingKind, FowState, MapPingKind, PlayerCommand, TerrainCell, UnitKind, HELI_MAX_ROCKETS,
-    NEUTRAL_ID,
+    BuildingKind, FowState, MapPingKind, PlayerCommand, TerrainCell, UnitKind, NEUTRAL_ID,
 };
 
 use crate::apm::{ApmLimiter, CommandPriority, APM_WINDOW_TICKS, MAX_APM};
@@ -496,7 +496,7 @@ impl TacticalMemory {
                 .iter()
                 .find(|u| u.id == hid)
                 .is_some_and(|u| {
-                    u.is_docked() || u.rocket_count < HELI_MAX_ROCKETS || u.hp < u.max_hp * 0.96
+                    u.is_docked() || u.rocket_count < defaults().helicopter.max_rockets || u.hp < u.max_hp * 0.96
                 })
         });
         self.docking_vehicles.retain(|&uid, &mut (bid, issued_t)| {
@@ -5190,7 +5190,7 @@ pub fn micro_helicopters(
         // 1. Smart Helipad Reload & Damaged Preservation Retreat
         //    (If no friendly Helipad survives, keep fighting with infinite 17.0-range autocannon!)
         if !friendly_pads.is_empty() {
-            let low_hp_danger = heli.rocket_count < HELI_MAX_ROCKETS
+            let low_hp_danger = heli.rocket_count < defaults().helicopter.max_rockets
                 && (heli.hp < heli.max_hp * 0.54
                     || (heli.hp < heli.max_hp * 0.78 && heli.rocket_count <= 3)
                     || (close_aa_cnt >= 2 && heli.hp < heli.max_hp * 0.78));
@@ -5203,7 +5203,7 @@ pub fn micro_helicopters(
 
             if out_of_rockets || low_hp_danger || between_waves_topoff || mem.reloading_helis.contains(&heli.id)
             {
-                if heli.rocket_count >= HELI_MAX_ROCKETS && heli.hp >= heli.max_hp * 0.95 {
+                if heli.rocket_count >= defaults().helicopter.max_rockets && heli.hp >= heli.max_hp * 0.95 {
                     mem.reloading_helis.remove(&heli.id);
                 } else {
                     let at_helipad = friendly_pads

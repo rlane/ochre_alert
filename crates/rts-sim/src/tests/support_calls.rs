@@ -2,6 +2,7 @@
 
 use super::support::*;
 use crate::types::UNIT_FLAG_FORTIFIED;
+use crate::vars::ticks;
 use crate::*;
 
 #[test]
@@ -42,7 +43,7 @@ fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint
     let call_tick = w.tick;
     assert!(w.call_artillery(0, 112.0, 128.0));
     assert!((w.players[0].credits - 3500.0).abs() < 1e-3);
-    assert!((w.players[0].artillery_cooldown_sec - ARTILLERY_COOLDOWN_SEC).abs() < 1e-3);
+    assert!((w.players[0].artillery_cooldown_sec - defaults().artillery.cooldown).abs() < 1e-3);
     // Rejects second call while on cooldown
     assert!(!w.call_artillery(0, 112.0, 128.0));
 
@@ -66,11 +67,14 @@ fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint
     assert!((f32::from_bits(snap.fx_events[FX_POS_X]) - 112.0).abs() < 1e-3);
     assert!((f32::from_bits(snap.fx_events[FX_POS_Z]) - 128.0).abs() < 1e-3);
     assert!(
-        (f32::from_bits(snap.fx_events[FX_END_X]) - ARTILLERY_VISIBLE_SCATTER_RADIUS).abs() < 1e-3
+        (f32::from_bits(snap.fx_events[FX_END_X]) - defaults().artillery.scatter_visible).abs()
+            < 1e-3
     );
-    assert!((f32::from_bits(snap.fx_events[FX_END_Y]) - ARTILLERY_WARNING_SEC).abs() < 1e-3);
+    assert!((f32::from_bits(snap.fx_events[FX_END_Y]) - defaults().artillery.delay).abs() < 1e-3);
     assert!((f32::from_bits(snap.fx_events[FX_END_Z]) - 1.0).abs() < 1e-3);
-    assert!((f32::from_bits(snap.fx_events[FX_SCALE_OR_AGE]) - ARTILLERY_WARNING_SEC).abs() < 1e-3);
+    assert!(
+        (f32::from_bits(snap.fx_events[FX_SCALE_OR_AGE]) - defaults().artillery.delay).abs() < 1e-3
+    );
 
     // Team 1 also has live vision at (112, 128) -> MUST see the warning flare too!
     w.local_player_id = 1;
@@ -124,16 +128,16 @@ fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint
         for imp in &w2.fx.impacts {
             if imp.kind == ProjectileKind::ArtilleryShell {
                 impact_ticks.push(w2.tick);
-                assert!((imp.radius - ARTILLERY_SPLASH_RADIUS).abs() < 1e-3);
+                assert!((imp.radius - defaults().artillery.splash_radius).abs() < 1e-3);
                 let d = (imp.pos[0] - 112.0).hypot(imp.pos[2] - 128.0);
                 max_dist_from_target = max_dist_from_target.max(d);
             }
         }
     }
-    assert_eq!(ARTILLERY_SHELL_COUNT, 6);
+    assert_eq!(defaults().artillery.shells, 6);
     assert_eq!(
         impact_ticks.len(),
-        ARTILLERY_SHELL_COUNT as usize,
+        defaults().artillery.shells as usize,
         "All 6 Artillery shells must land and emit ImpactExplosion"
     );
     assert_eq!(
@@ -149,12 +153,12 @@ fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint
     for pair in impact_ticks.windows(2) {
         assert_eq!(
             pair[1] - pair[0],
-            ARTILLERY_SHELL_INTERVAL_TICKS as u32,
+            ticks(defaults().artillery.shell_interval) as u32,
             "Consecutive Artillery impacts must be spaced by 10 ticks (0.5s)"
         );
     }
     assert!(
-        max_dist_from_target <= ARTILLERY_VISIBLE_SCATTER_RADIUS + 2.25 + 0.05,
+        max_dist_from_target <= defaults().artillery.scatter_visible + 2.25 + 0.05,
         "Visible artillery shells must stay within bias(2.25)+scatter(11.25), max={max_dist_from_target:.2}"
     );
     assert!(
@@ -213,7 +217,8 @@ fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint
     ws.local_team_id = 0;
     snap.write_from_world(&ws, 1.0);
     assert!(
-        (f32::from_bits(snap.fx_events[FX_END_X]) - ARTILLERY_SHROUD_SCATTER_RADIUS).abs() < 1e-3
+        (f32::from_bits(snap.fx_events[FX_END_X]) - defaults().artillery.scatter_shroud).abs()
+            < 1e-3
     );
     assert!((f32::from_bits(snap.fx_events[FX_END_Z]) - 0.0).abs() < 1e-3);
 
@@ -237,8 +242,8 @@ fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint
         team: 0,
         owner: 0,
         source_id: 0,
-        damage: ARTILLERY_CORE_DAMAGE,
-        splash_radius: ARTILLERY_SPLASH_RADIUS,
+        damage: defaults().artillery.damage,
+        splash_radius: defaults().artillery.splash_radius,
         siege_mult: 1.0,
         hits_air: false,
         max_age_sec: 1.0,
@@ -295,7 +300,7 @@ fn smoke_barrage_cost_cooldown_fow_scatter_timing_zero_damage_duration_and_cap()
     let call_tick = w.tick;
     assert!(w.call_smoke(0, 112.0, 128.0));
     assert!((w.players[0].credits - 1000.0).abs() < 1e-3);
-    assert!((w.players[0].smoke_cooldown_sec - SMOKE_COOLDOWN_SEC).abs() < 1e-3);
+    assert!((w.players[0].smoke_cooldown_sec - defaults().smoke.cooldown).abs() < 1e-3);
     // Rejects second smoke call while on cooldown
     assert!(!w.call_smoke(0, 112.0, 128.0));
 
@@ -311,12 +316,13 @@ fn smoke_barrage_cost_cooldown_fow_scatter_timing_zero_damage_duration_and_cap()
     assert_eq!((meta & 0xFF) as u8, FX_KIND_ARTILLERY_FLARE);
     assert_eq!(((meta >> 8) & 0xFF) as u8, 1); // sub_kind = 1 (Smoke)
     assert!(
-        (f32::from_bits(snap.fx_events[FX_END_X]) - ARTILLERY_VISIBLE_SCATTER_RADIUS).abs() < 1e-3
+        (f32::from_bits(snap.fx_events[FX_END_X]) - defaults().artillery.scatter_visible).abs()
+            < 1e-3
     );
-    assert!((f32::from_bits(snap.fx_events[FX_END_Y]) - SMOKE_IMPACT_DELAY_SEC).abs() < 1e-3);
+    assert!((f32::from_bits(snap.fx_events[FX_END_Y]) - defaults().smoke.delay).abs() < 1e-3);
     assert!((f32::from_bits(snap.fx_events[FX_END_Z]) - 1.0).abs() < 1e-3);
     assert!(
-        (f32::from_bits(snap.fx_events[FX_SCALE_OR_AGE]) - SMOKE_IMPACT_DELAY_SEC).abs() < 1e-3
+        (f32::from_bits(snap.fx_events[FX_SCALE_OR_AGE]) - defaults().smoke.delay).abs() < 1e-3
     );
 
     // 4. Step through 6.0s first impact + 4 smoke shells every 0.5s
@@ -335,13 +341,13 @@ fn smoke_barrage_cost_cooldown_fow_scatter_timing_zero_damage_duration_and_cap()
         for imp in &w.fx.impacts {
             if imp.kind == ProjectileKind::SmokeShell {
                 impact_ticks.push(w.tick);
-                assert!((imp.radius - SMOKE_CLOUD_RADIUS).abs() < 1e-3);
+                assert!((imp.radius - defaults().smoke.cloud_radius).abs() < 1e-3);
                 assert!(!imp.is_building_collapse);
                 max_dist = max_dist.max((imp.pos[0] - 112.0).hypot(imp.pos[2] - 128.0));
             }
         }
     }
-    assert_eq!(impact_ticks.len(), SMOKE_SHELL_COUNT as usize);
+    assert_eq!(impact_ticks.len(), defaults().smoke.shells as usize);
     assert_eq!(
         first_spawn_tick,
         Some(call_tick + 106),
@@ -353,10 +359,13 @@ fn smoke_barrage_cost_cooldown_fow_scatter_timing_zero_damage_duration_and_cap()
         "1st smoke shell impacts at EXACT 6.0s (120 ticks)"
     );
     for pair in impact_ticks.windows(2) {
-        assert_eq!(pair[1] - pair[0], ARTILLERY_SHELL_INTERVAL_TICKS as u32);
+        assert_eq!(
+            pair[1] - pair[0],
+            ticks(defaults().artillery.shell_interval) as u32
+        );
     }
     assert!(
-        max_dist <= ARTILLERY_VISIBLE_SCATTER_RADIUS + 2.25 + 0.05,
+        max_dist <= defaults().artillery.scatter_visible + 2.25 + 0.05,
         "Visible smoke scatter must match artillery bounds (<= 13.5), got {max_dist:.2}"
     );
     assert_eq!(w.active_smoke_clouds().len(), 4);
@@ -376,7 +385,9 @@ fn smoke_barrage_cost_cooldown_fow_scatter_timing_zero_damage_duration_and_cap()
         assert!((f32::from_bits(snap.smoke_clouds[base + SMOKE_POS_X]) - cloud.x).abs() < 1e-4);
         assert!((f32::from_bits(snap.smoke_clouds[base + SMOKE_POS_Z]) - cloud.z).abs() < 1e-4);
         assert!(
-            (f32::from_bits(snap.smoke_clouds[base + SMOKE_RADIUS]) - SMOKE_CLOUD_RADIUS).abs()
+            (f32::from_bits(snap.smoke_clouds[base + SMOKE_RADIUS])
+                - defaults().smoke.cloud_radius)
+                .abs()
                 < 1e-4
         );
         assert!(
@@ -425,9 +436,9 @@ fn smoke_barrage_cost_cooldown_fow_scatter_timing_zero_damage_duration_and_cap()
         wc.smoke_clouds.push(SmokeCloud {
             x: 80.0 + (k as f32),
             z: 120.0,
-            radius: SMOKE_CLOUD_RADIUS,
+            radius: defaults().smoke.cloud_radius,
             remaining_sec: 5.0 + (k as f32) * 0.2,
-            max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+            max_duration_sec: defaults().smoke.cloud_time,
         });
     }
     wc.projectiles.spawn_ordnance(ProjectileSpawn {
@@ -442,7 +453,7 @@ fn smoke_barrage_cost_cooldown_fow_scatter_timing_zero_damage_duration_and_cap()
         owner: 0,
         source_id: 0,
         damage: 0.0,
-        splash_radius: SMOKE_CLOUD_RADIUS,
+        splash_radius: defaults().smoke.cloud_radius,
         siege_mult: 1.0,
         hits_air: false,
         max_age_sec: 1.0,

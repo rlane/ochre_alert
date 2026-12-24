@@ -36,6 +36,8 @@ pub struct BugReportInitialSetup {
     #[serde(default = "normal_ai_difficulty")]
     pub ai_difficulty: u8,
     pub map: MapId,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_cheats: bool,
 }
 
 fn normal_ai_difficulty() -> u8 {
@@ -52,6 +54,7 @@ impl Default for BugReportInitialSetup {
             bot_profiles: Vec::new(),
             ai_difficulty: normal_ai_difficulty(),
             map: MapId::default(),
+            allow_cheats: false,
         }
     }
 }
@@ -77,6 +80,13 @@ pub struct BugReportSimCommand {
     pub target_entity_id: u32,
     pub param0: u32,
     pub args: [f32; 4],
+}
+
+/// A console command that changed the match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BugReportCheat {
+    pub tick: u32,
+    pub input: String,
 }
 
 /// Atomic entity-ID selection event recorded by `SimBridge` (`select_entity_ids` / `select_building_ids`).
@@ -122,6 +132,9 @@ pub struct BugReportBundle {
     /// Chronological atomic selection events recorded by `SimBridge`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub selection_events: Vec<BugReportSelectionEvent>,
+    /// Chronological console commands, each entered before the commands of the same tick.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cheats: Vec<BugReportCheat>,
     /// Optional base64-encoded `.oastate` checkpoint captured at tick 0 (guarantees exact replay
     /// even for custom scenarios or forked checkpoints).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -172,6 +185,7 @@ impl BugReportBundle {
             replay_commands,
             replay_sim_commands: Vec::new(),
             selection_events: Vec::new(),
+            cheats: Vec::new(),
             initial_state_b64: initial_state_bytes.map(encode_base64),
             current_state_b64: encode_base64(current_state_bytes),
             server_replay_b64: server_replay_bytes.map(encode_base64),

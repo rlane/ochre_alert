@@ -73,7 +73,10 @@ fn fortify_crush_immunity_tank_crush_scrap_and_salvage() {
         "destroyed Tank should drop 50% scrap"
     );
     assert!(!world.scrap.is_empty());
-    assert_eq!(world.scrap.credit_value[0], UnitKind::Tank.scrap_value());
+    assert_eq!(
+        world.scrap.credit_value[0],
+        defaults().unit(UnitKind::Tank).scrap_value()
+    );
 
     let scrap_id = world.scrap.ids[0];
     let sx = world.scrap.pos_x[0];
@@ -317,7 +320,7 @@ fn infantry_cover_fortify_floor_hold_fire_ambush_and_unchanged_forest_speed() {
     let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 120.0, 0.0);
     let ii = w.units.index_of(inf).unwrap();
     w.units.flags[ii] |= UNIT_FLAG_FORTIFIED | UNIT_FLAG_STEALTH;
-    crate::combat::apply_unit_damage(&mut w.units, ii, 100.0);
+    crate::combat::apply_unit_damage(defaults(), &mut w.units, ii, 100.0);
     let taken = 80.0 - w.units.hp[ii];
     assert!(
         (taken - 28.0).abs() < 1e-4,
@@ -401,19 +404,19 @@ fn infantry_slow_passive_healing_ground_and_garrisoned() {
     // Damage ground & garrisoned Infantry well below 65% cap (52.0 HP), keep `high_inf` at 70.0 (> 65%)
     {
         let gi = w.units.index_of(gnd_inf).unwrap();
-        crate::combat::apply_unit_damage(&mut w.units, gi, 55.0); // 80 -> 25 HP
+        crate::combat::apply_unit_damage(defaults(), &mut w.units, gi, 55.0); // 80 -> 25 HP
         let hi = w.units.index_of(high_inf).unwrap();
-        crate::combat::apply_unit_damage(&mut w.units, hi, 10.0); // 80 -> 70 HP (>= 65%)
+        crate::combat::apply_unit_damage(defaults(), &mut w.units, hi, 10.0); // 80 -> 70 HP (>= 65%)
         let gai = w.units.index_of(gar_inf).unwrap();
-        crate::combat::apply_unit_damage(&mut w.units, gai, 90.0); // 90 * 0.60 = 54 -> 26 HP
+        crate::combat::apply_unit_damage(defaults(), &mut w.units, gai, 90.0); // 90 * 0.60 = 54 -> 26 HP
         let ti = w.units.index_of(tank).unwrap();
-        crate::combat::apply_unit_damage(&mut w.units, ti, 100.0);
+        crate::combat::apply_unit_damage(defaults(), &mut w.units, ti, 100.0);
     }
     let gnd_after_dmg = w.units.hp[w.units.index_of(gnd_inf).unwrap()];
     let high_after_dmg = w.units.hp[w.units.index_of(high_inf).unwrap()];
     let gar_after_dmg = w.units.hp[w.units.index_of(gar_inf).unwrap()];
     let tank_after_dmg = w.units.hp[w.units.index_of(tank).unwrap()];
-    let cap_hp = UnitKind::Infantry.max_hp() * INFANTRY_REGEN_MAX_HP_RATIO; // 52.0
+    let cap_hp = UnitKind::Infantry.max_hp() * defaults().infantry.regen_max; // 52.0
     assert!(gnd_after_dmg < cap_hp - 10.0 && gar_after_dmg < cap_hp - 10.0);
     assert!(high_after_dmg > cap_hp + 10.0);
 
@@ -845,14 +848,12 @@ fn unfortified_infantry_attack_entity_walks_into_bazooka_range_of_building_tank_
 
 #[test]
 fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
-    use crate::combat::{HELI_ROCKET_RANGE, INF_BAZOOKA_RANGE, TANK_CANNON_RANGE};
-
-    const {
-        assert!(INF_BAZOOKA_RANGE > HELI_ROCKET_RANGE);
-        assert!(INF_BAZOOKA_RANGE < TANK_CANNON_RANGE);
-        assert!(INF_BAZOOKA_RANGE > UnitKind::Infantry.vision_radius());
+    {
+        assert!(defaults().weapons.bazooka.range > defaults().weapons.heli_rocket.range);
+        assert!(defaults().weapons.bazooka.range < defaults().weapons.tank_cannon.range);
+        assert!(defaults().weapons.bazooka.range > UnitKind::Infantry.vision_radius());
     }
-    assert!((INF_BAZOOKA_RANGE - 28.0).abs() < 1e-4);
+    assert!((defaults().weapons.bazooka.range - 28.0).abs() < 1e-4);
 
     // 1. Unfortified ground Infantry at 25 tiles: 0 Bazookas during < 3.0s (first 58 ticks),
     //    then automatically fires Bazookas at >= 3.0s and hits the Tank at 25 tiles!
@@ -990,12 +991,14 @@ fn suppression_buildup_cover_decay_penalties_and_abi_flag() {
         origin: [124.0, 1.5, 126.0],
         end: [104.0, 1.5, 126.0],
         damage: 13.0,
+        siege_mult: 0.5,
         kind: ProjectileKind::RifleTracer,
         team: 1,
         owner: 1,
         hits_air: false,
     };
     execute_fire_actions(
+        defaults(),
         &[miss_shot],
         &mut w.units,
         &mut w.buildings,
@@ -1032,28 +1035,31 @@ fn suppression_buildup_cover_decay_penalties_and_abi_flag() {
     wc.units.flags[u_fort_i] |= UNIT_FLAG_FORTIFIED;
     wc.units.flags[u_gar_i] |= UNIT_FLAG_GARRISONED;
     apply_suppression_pulse(
+        &defaults().suppression,
         &mut wc.units,
         u_open_i,
         1,
-        SUPPRESSION_TANK_SHELL_AMOUNT,
+        defaults().suppression.tank_shell,
         1.0,
-        SUPPRESSION_RADIUS,
+        defaults().suppression.radius,
     );
     apply_suppression_pulse(
+        &defaults().suppression,
         &mut wc.units,
         u_fort_i,
         1,
-        SUPPRESSION_TANK_SHELL_AMOUNT,
+        defaults().suppression.tank_shell,
         1.0,
-        SUPPRESSION_RADIUS,
+        defaults().suppression.radius,
     );
     apply_suppression_pulse(
+        &defaults().suppression,
         &mut wc.units,
         u_gar_i,
         1,
-        SUPPRESSION_TANK_SHELL_AMOUNT,
+        defaults().suppression.tank_shell,
         1.0,
-        SUPPRESSION_RADIUS,
+        defaults().suppression.radius,
     );
     let so = wc.units.suppression[wc.units.index_of(u_open).unwrap()];
     let sf = wc.units.suppression[wc.units.index_of(u_fort).unwrap()];
@@ -1070,7 +1076,7 @@ fn suppression_buildup_cover_decay_penalties_and_abi_flag() {
     // 2. UNIT_FLAG_SUPPRESSED threshold (0.45), ABI exposure, hold (0.5s), and decay (4.5s)
     let u_flag_idx = wc.units.index_of(u_open).unwrap();
     wc.units.suppression[u_flag_idx] = 1.0;
-    wc.units.suppression_hold_sec[u_flag_idx] = SUPPRESSION_HOLD_SEC;
+    wc.units.suppression_hold_sec[u_flag_idx] = defaults().suppression.hold_time;
     wc.units.flags[u_flag_idx] |= UNIT_FLAG_SUPPRESSED;
     wc.refresh_spatial_and_fow();
     let mut snap = RenderSnapshotBuffer::new(64, 32, 32, 64);
@@ -1100,7 +1106,7 @@ fn suppression_buildup_cover_decay_penalties_and_abi_flag() {
         wc.step();
     }
     let ui_mid = wc.units.index_of(u_open).unwrap();
-    assert!(wc.units.suppression[ui_mid] < SUPPRESSION_FLAG_THRESHOLD);
+    assert!(wc.units.suppression[ui_mid] < defaults().suppression.threshold);
     assert_eq!(wc.units.flags[ui_mid] & UNIT_FLAG_SUPPRESSED, 0);
     // After 2.0s more (40 ticks), suppression reaches 0.0 cleanly
     for _ in 0..40 {
@@ -1291,7 +1297,7 @@ fn crops_leave_vehicles_alone_and_give_infantry_light_cover() {
     let inf = w.units.index_of(ids[0]).unwrap();
     let taken = |w: &mut World| {
         let before = w.units.hp[inf];
-        crate::combat::apply_unit_damage(&mut w.units, inf, 10.0);
+        crate::combat::apply_unit_damage(defaults(), &mut w.units, inf, 10.0);
         before - w.units.hp[inf]
     };
     assert!(

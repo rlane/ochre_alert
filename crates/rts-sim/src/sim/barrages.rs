@@ -4,11 +4,9 @@ use crate::sim::World;
 use crate::soa::ProjectileSpawn;
 use crate::types::{
     ArtilleryFlareEvent, FowState, PendingArtilleryStrike, ProjectileKind, Rng,
-    ARTILLERY_COOLDOWN_SEC, ARTILLERY_CORE_DAMAGE, ARTILLERY_COST, ARTILLERY_FLIGHT_SEC,
-    ARTILLERY_SHELL_COUNT, ARTILLERY_SHELL_INTERVAL_TICKS, ARTILLERY_SHROUD_SCATTER_RADIUS,
-    ARTILLERY_SPLASH_RADIUS, ARTILLERY_VISIBLE_SCATTER_RADIUS, ARTILLERY_WARNING_SEC, SIM_TICK_HZ,
-    SMOKE_CLOUD_RADIUS, SMOKE_COOLDOWN_SEC, SMOKE_COST, SMOKE_IMPACT_DELAY_SEC, SMOKE_SHELL_COUNT,
+    ARTILLERY_FLIGHT_SEC, SIM_TICK_HZ,
 };
+use crate::vars::ticks;
 use std::f32::consts::TAU;
 
 impl World {
@@ -51,18 +49,15 @@ impl World {
         let tz = target_z.clamp(1.0, (map_h - 1.0).max(1.0));
 
         let (cost, cooldown_sec, total_delay_sec, shell_count) = if is_smoke {
-            (
-                SMOKE_COST,
-                SMOKE_COOLDOWN_SEC,
-                SMOKE_IMPACT_DELAY_SEC,
-                SMOKE_SHELL_COUNT,
-            )
+            let smoke = &self.vars.smoke;
+            (smoke.cost, smoke.cooldown, smoke.delay, smoke.shells)
         } else {
+            let artillery = &self.vars.artillery;
             (
-                ARTILLERY_COST,
-                ARTILLERY_COOLDOWN_SEC,
-                ARTILLERY_WARNING_SEC,
-                ARTILLERY_SHELL_COUNT,
+                artillery.cost,
+                artillery.cooldown,
+                artillery.delay,
+                artillery.shells,
             )
         };
 
@@ -136,11 +131,7 @@ impl World {
         let ground_y = self.terrain.sample_height(tx, tz);
         self.fx.artillery_flares.push(ArtilleryFlareEvent {
             pos: [tx, ground_y, tz],
-            scatter_radius: if was_visible {
-                ARTILLERY_VISIBLE_SCATTER_RADIUS
-            } else {
-                ARTILLERY_SHROUD_SCATTER_RADIUS
-            },
+            scatter_radius: self.scatter_radius(is_smoke, was_visible),
             warning_sec: total_delay_sec,
             was_visible,
             team: team_id,
@@ -148,6 +139,17 @@ impl World {
             is_smoke,
         });
         true
+    }
+
+    /// How far from the target the shells may land.
+    fn scatter_radius(&self, is_smoke: bool, was_visible: bool) -> f32 {
+        let (artillery, smoke) = (&self.vars.artillery, &self.vars.smoke);
+        match (is_smoke, was_visible) {
+            (false, true) => artillery.scatter_visible,
+            (false, false) => artillery.scatter_shroud,
+            (true, true) => smoke.scatter_visible,
+            (true, false) => smoke.scatter_shroud,
+        }
     }
 
     /// Advances active `PendingArtilleryStrike` warning timers and spawns descending
@@ -170,15 +172,11 @@ impl World {
                 let ground_y = self.terrain.sample_height(s.target_x, s.target_z);
                 self.fx.artillery_flares.push(ArtilleryFlareEvent {
                     pos: [s.target_x, ground_y, s.target_z],
-                    scatter_radius: if s.was_visible {
-                        ARTILLERY_VISIBLE_SCATTER_RADIUS
-                    } else {
-                        ARTILLERY_SHROUD_SCATTER_RADIUS
-                    },
+                    scatter_radius: self.scatter_radius(s.is_smoke, s.was_visible),
                     warning_sec: if s.is_smoke {
-                        SMOKE_IMPACT_DELAY_SEC
+                        self.vars.smoke.delay
                     } else {
-                        ARTILLERY_WARNING_SEC
+                        self.vars.artillery.delay
                     },
                     was_visible: s.was_visible,
                     team: s.team_id,
@@ -186,6 +184,8 @@ impl World {
                     is_smoke: s.is_smoke,
                 });
             }
+            let strike = &self.pending_artillery[idx];
+            let max_r = self.scatter_radius(strike.is_smoke, strike.was_visible);
             let strike = &mut self.pending_artillery[idx];
             if strike.warning_ticks_remaining > 0 {
                 strike.warning_ticks_remaining -= 1;
@@ -201,14 +201,9 @@ impl World {
                 let mut rng = Rng::new(strike.rng_seed);
                 // Deterministic Box-Muller 2D Gaussian radial scatter clamped to max scatter radius
                 let sigma = if strike.was_visible {
-                    4.8_f32
+                    4.8 * (max_r / 11.25)
                 } else {
-                    15.75_f32
-                };
-                let max_r = if strike.was_visible {
-                    ARTILLERY_VISIBLE_SCATTER_RADIUS
-                } else {
-                    ARTILLERY_SHROUD_SCATTER_RADIUS
+                    15.75 * (max_r / 27.0)
                 };
                 let u1 = rng.next_f32().clamp(1e-6, 1.0);
                 let u2 = rng.next_f32();
@@ -232,12 +227,16 @@ impl World {
                 let flight_t = ARTILLERY_FLIGHT_SEC;
 
                 let (kind, damage, splash_radius) = if strike.is_smoke {
-                    (ProjectileKind::SmokeShell, 0.0, SMOKE_CLOUD_RADIUS)
+                    (
+                        ProjectileKind::SmokeShell,
+                        0.0,
+                        self.vars.smoke.cloud_radius,
+                    )
                 } else {
                     (
                         ProjectileKind::ArtilleryShell,
-                        ARTILLERY_CORE_DAMAGE,
-                        ARTILLERY_SPLASH_RADIUS,
+                        self.vars.artillery.damage,
+                        self.vars.artillery.splash_radius,
                     )
                 };
 
@@ -262,7 +261,12 @@ impl World {
                 strike.rng_seed = rng.next_u64();
                 strike.shells_remaining -= 1;
                 if strike.shells_remaining > 0 {
-                    strike.next_shell_ticks = ARTILLERY_SHELL_INTERVAL_TICKS.saturating_sub(1);
+                    let interval = if strike.is_smoke {
+                        self.vars.smoke.shell_interval
+                    } else {
+                        self.vars.artillery.shell_interval
+                    };
+                    strike.next_shell_ticks = ticks(interval).saturating_sub(1);
                 }
             }
 

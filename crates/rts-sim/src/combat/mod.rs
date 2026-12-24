@@ -3,7 +3,7 @@
 //!
 //! In the order a shot happens:
 //!
-//! - [`weapons`]: what every weapon does, in one table. Start here to change balance.
+//! - [`weapons`]: which weapons there are. Their numbers are in `game_vars.toml`.
 //! - [`targeting`]: which enemy a unit shoots at, and with which weapon.
 //! - [`friendly_fire`]: whether that shot would endanger an ally.
 //! - [`fire_plan`]: where the unit aims, and the shot it fires.
@@ -28,6 +28,7 @@ use crate::soa::{BuildingStore, UnitStore};
 use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::{MechanicsCounters, WorldFxQueue};
+use crate::vars::GameVars;
 
 pub use cleanup::cleanup_destroyed_entities;
 pub use crush::resolve_tank_crush;
@@ -40,6 +41,7 @@ pub use weapons::*;
 
 /// The parts of the world that a shot can change, and what is needed to find what it hits.
 struct Battlefield<'a> {
+    vars: &'a GameVars,
     units: &'a mut UnitStore,
     buildings: &'a mut BuildingStore,
     terrain: &'a TerrainGrid,

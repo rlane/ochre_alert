@@ -246,6 +246,10 @@ sim.select_building_ids(ids: Uint32Array): number; // Atomic entity-ID multi-bui
 sim.preview_formation_slots(x0: number, z0: number, x1: number, z1: number): Float32Array; // Exact reversed-axis multi-row, radius-aware, terrain-snapped `[x, z, ...]` preview slots for currently selected units (short drag -> 8 abreast at 2.70x, long drag -> single-file column, facing `start -> end`)
 sim.placement_problem(gx: number, gz: number, kind: number, teamId: number, knownBuildings?: Float32Array): string | undefined; // Why a building cannot stand there, or undefined if it can. The rule is in crates/rts-sim/src/placement_rule.rs. knownBuildings ([kind, team, x, z] each) replaces the buildings of this simulation; multiplayer uses that
 sim.selected_order_chains_json(): string;  // JSON Array<{ unit_id, x, z, waypoints: Array<{ kind, x, z }> }> of full queued Shift+RMB order chains for all selected local-player units (resolving entity-target orders to current `(x, z)`)
+sim.allow_cheats(): void;                  // Until another match replaces this one
+sim.cheats_allowed(): boolean;
+sim.run_console_command(input: string): string; // Runs a cheat (crates/rts-sim/src/console.rs) and returns what to print. Throws the reason if it is refused
+sim.game_vars_json(): string;              // All game variables, nested as in crates/rts-sim/src/game_vars.toml
 sim.pathing_telemetry_json(): string;      // JSON PathingTelemetry metrics (incl. footprint_* & motion metrics)
 
 sim.tick(): void;

@@ -265,6 +265,7 @@ export async function startSimHost(
       return await MainThreadHost.start(build, setup, onUpdate);
     } catch (err) {
       error = errorText(err);
+      console.warn(`The ${build} simulation did not start:`, err);
     }
   }
   throw new Error(error);

@@ -19,9 +19,10 @@ use rts_sim::map_layout::MapLayout;
 use rts_sim::sim::LastSeenCivState;
 use rts_sim::types::{
     BuildingKind, MatchConfig, MatchStatus, PlayerSlotConfig, PlayerState, ProjectileKind,
-    BLDG_FLAG_ALIVE, MAX_SMOKE_CLOUDS, PASSIVE_INCOME_PER_SEC, SCRAP_FLAG_ACTIVE, SIM_TICK_DT,
-    STARTING_CREDITS, UNIT_FLAG_ALIVE,
+    BLDG_FLAG_ALIVE, MAX_SMOKE_CLOUDS, SCRAP_FLAG_ACTIVE, SIM_TICK_DT, STARTING_CREDITS,
+    UNIT_FLAG_ALIVE,
 };
+use rts_sim::vars::defaults;
 use rts_sim::World;
 
 use crate::config::MatchSettings;
@@ -65,7 +66,7 @@ pub fn create_match_world(
         team_count: layout.teams,
         unit_cap_per_player: settings.unit_cap(players.len()),
         starting_credits: STARTING_CREDITS,
-        passive_income_per_sec: PASSIVE_INCOME_PER_SEC,
+        passive_income_per_sec: defaults().economy.passive_income,
         ai_income_multiplier: rts_sim::ai_income_multiplier_for_difficulty(settings.ai_difficulty),
         players,
         layout: Some(layout),
@@ -212,7 +213,7 @@ fn extract_units(world: &World, team_ids: &[u8]) -> (Vec<QuantizedUnit>, Vec<u32
                 turret_heading: quantize_angle(u.turret_heading[i]),
                 hp: quantize_hp(u.hp[i]),
                 flags: pack_unit_wire_flags(u.flags[i]),
-                rocket_count: u.aux_byte(i),
+                rocket_count: u.aux_byte(&world.vars, i),
             };
             let mask = team_mask(team_ids, |t| world.is_unit_visible_to_team(i, t));
             (unit, mask)
@@ -276,7 +277,7 @@ fn extract_buildings(world: &World) -> (Vec<QuantizedBuilding>, Vec<BuildingQueu
 
         let q = &b.queue[i];
         if !q.items.is_empty() {
-            let first_time = q.items[0].build_time_sec().max(0.1);
+            let first_time = world.vars.unit(q.items[0]).build_time.max(0.1);
             let prog = (q.progress_sec / first_time).clamp(0.0, 1.0);
             production_queues.push(BuildingQueueState {
                 building_id: b.ids[i],
@@ -953,10 +954,6 @@ mod tests {
     #[test]
     fn artillery_call_end_to_end_replicates_flare_shells_impacts_and_cooldown() {
         use rts_proto::{dequantize_scatter_radius, ServerMessage};
-        use rts_sim::types::{
-            ARTILLERY_COOLDOWN_SEC, ARTILLERY_COST, ARTILLERY_SHELL_COUNT,
-            ARTILLERY_VISIBLE_SCATTER_RADIUS,
-        };
 
         let mut world = World::new_match(MatchConfig::skirmish_1v1(77));
         world.players[0].credits = 5000.0;
@@ -996,8 +993,10 @@ mod tests {
                 z: target_z,
             },
         );
-        assert!((world.players[0].credits - (5000.0 - ARTILLERY_COST)).abs() < 1.0);
-        assert!((world.players[0].artillery_cooldown_sec - ARTILLERY_COOLDOWN_SEC).abs() < 0.05);
+        assert!((world.players[0].credits - (5000.0 - defaults().artillery.cost)).abs() < 1.0);
+        assert!(
+            (world.players[0].artillery_cooldown_sec - defaults().artillery.cooldown).abs() < 0.05
+        );
 
         let mut saw_flare_p0 = false;
         let mut saw_flare_p1 = false;
@@ -1034,7 +1033,7 @@ mod tests {
                 assert_eq!(fl.is_visible, 1);
                 assert!(
                     (dequantize_scatter_radius(fl.scatter_radius_q4)
-                        - ARTILLERY_VISIBLE_SCATTER_RADIUS)
+                        - defaults().artillery.scatter_visible)
                         .abs()
                         < 0.3
                 );
@@ -1082,11 +1081,13 @@ mod tests {
             "calling player MUST receive live artillery_cooldown_sec"
         );
         assert_eq!(
-            arty_ballistics_p0, ARTILLERY_SHELL_COUNT as usize,
+            arty_ballistics_p0,
+            defaults().artillery.shells as usize,
             "all ArtilleryShell projectiles must replicate as FireBallisticEvent"
         );
         assert_eq!(
-            arty_impacts_p0, ARTILLERY_SHELL_COUNT as usize,
+            arty_impacts_p0,
+            defaults().artillery.shells as usize,
             "all ArtilleryShell impacts must replicate with kind=5"
         );
         assert!(
@@ -1098,10 +1099,6 @@ mod tests {
     #[test]
     fn smoke_call_end_to_end_replicates_flare_shells_impacts_clouds_and_cooldown() {
         use rts_proto::{dequantize_scatter_radius, dequantize_smoke_remaining, ServerMessage};
-        use rts_sim::types::{
-            ARTILLERY_VISIBLE_SCATTER_RADIUS, SMOKE_CLOUD_RADIUS, SMOKE_COOLDOWN_SEC, SMOKE_COST,
-            SMOKE_SHELL_COUNT,
-        };
 
         let mut world = World::new_match(MatchConfig::skirmish_1v1(88));
         world.players[0].credits = 5000.0;
@@ -1141,8 +1138,8 @@ mod tests {
                 z: target_z,
             },
         );
-        assert!((world.players[0].credits - (5000.0 - SMOKE_COST)).abs() < 1.0);
-        assert!((world.players[0].smoke_cooldown_sec - SMOKE_COOLDOWN_SEC).abs() < 0.05);
+        assert!((world.players[0].credits - (5000.0 - defaults().smoke.cost)).abs() < 1.0);
+        assert!((world.players[0].smoke_cooldown_sec - defaults().smoke.cooldown).abs() < 0.05);
 
         let mut saw_flare_p0 = false;
         let mut saw_flare_p1 = false;
@@ -1181,7 +1178,7 @@ mod tests {
                 );
                 assert!(
                     (dequantize_scatter_radius(fl.scatter_radius_q4)
-                        - ARTILLERY_VISIBLE_SCATTER_RADIUS)
+                        - defaults().artillery.scatter_visible)
                         .abs()
                         < 0.3
                 );
@@ -1223,23 +1220,30 @@ mod tests {
             "calling player MUST receive live smoke_cooldown_sec"
         );
         assert_eq!(
-            smoke_ballistics_p0, SMOKE_SHELL_COUNT as usize,
+            smoke_ballistics_p0,
+            defaults().smoke.shells as usize,
             "all 4 descending SmokeShell canisters must replicate as FireBallisticEvent (kind=6)"
         );
         assert_eq!(
-            smoke_impacts_p0, SMOKE_SHELL_COUNT as usize,
+            smoke_impacts_p0,
+            defaults().smoke.shells as usize,
             "all 4 SmokeShell impacts must replicate with kind=6, flags=0"
         );
         assert_eq!(
-            max_clouds_p0, SMOKE_SHELL_COUNT as usize,
+            max_clouds_p0,
+            defaults().smoke.shells as usize,
             "all 4 active smoke clouds must replicate to Team 0"
         );
         assert_eq!(
-            max_clouds_p1, SMOKE_SHELL_COUNT as usize,
+            max_clouds_p1,
+            defaults().smoke.shells as usize,
             "all 4 active smoke clouds in explored area must replicate to Team 1"
         );
         for c in &view0.smoke_clouds {
-            assert!((dequantize_scatter_radius(c.radius_q4) - SMOKE_CLOUD_RADIUS).abs() < 0.26);
+            assert!(
+                (dequantize_scatter_radius(c.radius_q4) - defaults().smoke.cloud_radius).abs()
+                    < 0.26
+            );
             assert!(dequantize_smoke_remaining(c.remaining_ds) > 15.0);
         }
 

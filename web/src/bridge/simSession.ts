@@ -48,6 +48,7 @@ export interface SimRequests {
     result: Float32Array;
   };
   get_selected_order_chains: { args: Record<string, never>; result: string };
+  run_console_command: { args: { input: string }; result: { text: string; gameVarsJson: string } };
   /** What keeps a building from standing somewhere, if anything. See `BuildingPlacement`. */
   placement_problem: {
     args: { gx: number; gz: number; kind: number; teamId: number; knownBuildings?: Float32Array };
@@ -72,7 +73,12 @@ export interface SimUpdate {
   ptrs: WasmBufferPointers;
   playerIncomes: number[];
   /** Set when the match or map was replaced. */
-  world?: { mapFeaturesJson: string; activeBotProfilesJson: string };
+  world?: {
+    mapFeaturesJson: string;
+    activeBotProfilesJson: string;
+    gameVarsJson: string;
+    cheatsAllowed: boolean;
+  };
 }
 
 /** What stays the same for as long as the simulation runs. */
@@ -119,6 +125,10 @@ const HANDLERS: Handlers = {
   preview_formation_slots: ({ sim }, { x0, z0, x1, z1 }) =>
     sim.preview_formation_slots(x0, z0, x1, z1),
   get_selected_order_chains: ({ sim }) => sim.selected_order_chains_json(),
+  run_console_command: ({ sim }, { input }) => {
+    const text = sim.run_console_command(input);
+    return { text, gameVarsJson: sim.game_vars_json() };
+  },
   placement_problem: ({ sim }, { gx, gz, kind, teamId, knownBuildings }) =>
     sim.placement_problem(gx, gz, kind, teamId, knownBuildings),
 };
@@ -135,6 +145,7 @@ const REPLACES_WORLD: ReadonlySet<SimRequestKind> = new Set<SimRequestKind>([
 const CHANGES_SNAPSHOT: ReadonlySet<SimRequestKind> = new Set<SimRequestKind>([
   'step_ticks',
   'select_entity_ids',
+  'run_console_command',
 ]);
 
 export class SimSession {
@@ -176,18 +187,22 @@ export class SimSession {
 
   /** Where the latest snapshot is. Any call into the simulation can move it. */
   public describe(includeWorld: boolean): SimUpdate {
+    // Texts take memory, which can make it grow, and that replaces the buffer. So read them first.
+    const world = includeWorld
+      ? {
+          mapFeaturesJson: this.sim.map_features_json(),
+          activeBotProfilesJson: this.sim.active_bot_profiles_json(),
+          gameVarsJson: this.sim.game_vars_json(),
+          cheatsAllowed: this.sim.cheats_allowed(),
+        }
+      : undefined;
     const buffer = this.memory.buffer;
     return {
       memoryBuffer: buffer,
       frontIndex: this.sim.front_buffer_index(),
       ptrs: readBufferPointers(this.sim, buffer),
       playerIncomes: Array.from({ length: 32 }, (_, p) => this.sim.player_income_per_sec(p)),
-      world: includeWorld
-        ? {
-            mapFeaturesJson: this.sim.map_features_json(),
-            activeBotProfilesJson: this.sim.active_bot_profiles_json(),
-          }
-        : undefined,
+      world,
     };
   }
 

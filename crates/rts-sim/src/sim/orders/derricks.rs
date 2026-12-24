@@ -5,9 +5,9 @@ use crate::sim::World;
 use crate::types::{
     BuildingKind, CreditPopupEvent, TacticalAlertEvent, ALERT_KIND_DERRICK_CAPTURED,
     BLDG_FLAG_ALIVE, BLDG_FLAG_CAPTURING, CREDIT_SOURCE_DERRICK_BOUNTY, MAX_PLAYERS, MAX_TEAMS,
-    NEUTRAL_ID, OIL_DERRICK_CAPTURE_BOUNTY, OIL_DERRICK_CAPTURE_DECAY_PER_SEC,
-    OIL_DERRICK_CAPTURE_HOLD_TICKS, OIL_DERRICK_CAPTURE_SEC,
+    NEUTRAL_ID,
 };
+use crate::vars::ticks;
 
 /// The engineers capturing one derrick, by team.
 #[derive(Clone, Default)]
@@ -68,7 +68,7 @@ impl World {
             let (team, engineers, rivals) = crew.strongest(self.buildings.team[bi]);
 
             if engineers > rivals {
-                let delta = ((engineers - rivals) as f32 * dt) / OIL_DERRICK_CAPTURE_SEC;
+                let delta = ((engineers - rivals) as f32 * dt) / self.vars.oil_derrick.capture_time;
                 self.advance_capture(bi, team, delta);
                 if self.buildings.capture_team[bi] == team
                     && self.buildings.capture_progress[bi] >= 1.0 - 1e-6
@@ -77,7 +77,8 @@ impl World {
                     any_captured = true;
                 }
             } else if engineers > 0 {
-                self.buildings.capture_hold_ticks[bi] = OIL_DERRICK_CAPTURE_HOLD_TICKS;
+                self.buildings.capture_hold_ticks[bi] =
+                    ticks(self.vars.oil_derrick.capture_hold_time);
             } else {
                 self.decay_capture(bi, dt);
             }
@@ -112,7 +113,7 @@ impl World {
             self.buildings.capture_team[bi] = team;
             self.buildings.capture_progress[bi] = (progress + delta).min(1.0);
         }
-        self.buildings.capture_hold_ticks[bi] = OIL_DERRICK_CAPTURE_HOLD_TICKS;
+        self.buildings.capture_hold_ticks[bi] = ticks(self.vars.oil_derrick.capture_hold_time);
     }
 
     fn decay_capture(&mut self, bi: usize, dt: f32) {
@@ -122,7 +123,7 @@ impl World {
             self.buildings.capture_hold_ticks[bi] -= 1;
         } else {
             let decayed = (self.buildings.capture_progress[bi]
-                - OIL_DERRICK_CAPTURE_DECAY_PER_SEC * dt)
+                - (1.0 / self.vars.oil_derrick.capture_decay_time) * dt)
                 .max(0.0);
             self.buildings.capture_progress[bi] = decayed;
             if decayed <= 0.0 {
@@ -145,9 +146,9 @@ impl World {
         // The contributing players share the bounty equally.
         let mask = crew.owners[team as usize];
         if mask == 0 {
-            self.pay_derrick_bounty(bi, last_owner, OIL_DERRICK_CAPTURE_BOUNTY);
+            self.pay_derrick_bounty(bi, last_owner, self.vars.oil_derrick.capture_bounty);
         } else {
-            let share = OIL_DERRICK_CAPTURE_BOUNTY / (mask.count_ones() as f32);
+            let share = self.vars.oil_derrick.capture_bounty / (mask.count_ones() as f32);
             for pid in (0..MAX_PLAYERS as u8).filter(|pid| (mask & (1u32 << pid)) != 0) {
                 self.pay_derrick_bounty(bi, pid, share);
             }

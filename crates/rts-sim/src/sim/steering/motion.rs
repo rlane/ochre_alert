@@ -45,7 +45,7 @@ impl Steering<'_> {
         let desired_heading = self.steer_z.atan2(self.steer_x);
         let cell = terrain.cell_at_world(self.pos_x, self.pos_z);
         let base_speed =
-            kind.move_speed() * cell.speed_multiplier(kind) * cx.suppressed_speed_mult();
+            self.ctx.stats.speed * cell.speed_multiplier(kind) * cx.suppressed_speed_mult();
 
         // Infantry keep facing their active/recent combat target (even while walking
         // backwards or strafing!) and smoothly turn back to movement velocity after
@@ -76,9 +76,9 @@ impl Steering<'_> {
                 && !heli_combat_facing
                 && pre_heading_err > 0.85);
         let turn_rate = if (pivoting_in_place && is_formation_slot) || self.wall_side != 0 {
-            kind.hull_turn_rate() * 1.35
+            self.ctx.stats.turn_rate * 1.35
         } else {
-            kind.hull_turn_rate()
+            self.ctx.stats.turn_rate
         };
         // Foot soldiers stepping sideways for an allied Tank strafe smoothly without
         // spinning their torso 180° back and forth (0 angular thrash).
@@ -113,7 +113,7 @@ impl Steering<'_> {
             self.pos_z = target_z;
             if let Some(slot_facing) = formation_facing {
                 if !inf_combat_facing && !heli_combat_facing {
-                    self.hull = turn_toward(self.hull, slot_facing, kind.hull_turn_rate() * dt);
+                    self.hull = turn_toward(self.hull, slot_facing, self.ctx.stats.turn_rate * dt);
                 }
             }
             // Hold slot quietly for 1+ ticks until nearby teammates finish passing
@@ -289,7 +289,7 @@ impl Steering<'_> {
                             self.hull = turn_toward(
                                 self.hull,
                                 (tz * sign).atan2(tx * sign),
-                                kind.hull_turn_rate() * 1.35 * dt,
+                                self.ctx.stats.turn_rate * 1.35 * dt,
                             );
                         }
                         break;
@@ -452,7 +452,7 @@ impl Steering<'_> {
                 self.vel_z = pvz;
                 let ang = pvz.atan2(pvx);
                 if !drive.inf_combat_facing {
-                    self.hull = turn_toward(self.hull, ang, kind.hull_turn_rate() * dt);
+                    self.hull = turn_toward(self.hull, ang, self.ctx.stats.turn_rate * dt);
                 }
                 self.flags |= UNIT_FLAG_MOVING;
                 return true;
@@ -472,7 +472,6 @@ impl Steering<'_> {
             min_b,
             max_x,
             max_z,
-            kind,
             ..
         } = cx;
         let Drive {
@@ -507,7 +506,7 @@ impl Steering<'_> {
                     self.vel_x = svx;
                     self.vel_z = svz;
                     if !drive.inf_combat_facing {
-                        self.hull = turn_toward(self.hull, ang, kind.hull_turn_rate() * dt);
+                        self.hull = turn_toward(self.hull, ang, self.ctx.stats.turn_rate * dt);
                     }
                     self.flags |= UNIT_FLAG_MOVING;
                     return true;

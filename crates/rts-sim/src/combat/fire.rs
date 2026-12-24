@@ -3,18 +3,17 @@
 use super::damage::{apply_unit_damage, damage_building};
 use super::geometry::{ray_circle_2d, seg_building_hit_2d};
 use super::ordnance::Struck;
-use super::weapons::{BAZOOKA, HELI_GUN, HELI_ROCKET, RIFLE, SMALL_ARMS_SIEGE_MULT, TANK_CANNON};
 use super::Battlefield;
 use crate::soa::{BuildingStore, ProjectileSpawn, ProjectileStore, UnitStore};
 use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::{
     BuildingKind, FireBallisticEvent, MechanicsCounters, ProjectileKind, ShotFxEvent, TerrainCell,
-    UnitKind, WorldFxQueue, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT, STEALTH_FIRE_REVEAL_SEC,
-    SUPPRESSION_BULLET_AMOUNT, SUPPRESSION_RADIUS, SUPPRESSION_TANK_RELOAD_INCREASE_MAX,
-    TANK_EMPTY_RACK_RELOAD_SPEED, UNIT_FLAG_ALIVE, UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO,
-    UNIT_FLAG_REVEALED, UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
+    UnitKind, WorldFxQueue, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT, UNIT_FLAG_ALIVE,
+    UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_REVEALED, UNIT_FLAG_SHOOTING,
+    UNIT_FLAG_STEALTH,
 };
+use crate::vars::GameVars;
 
 /// Action emitted by parallel target acquisition for deterministic batched application.
 #[derive(Debug, Clone, Copy)]
@@ -24,6 +23,7 @@ pub enum FireAction {
         origin: [f32; 3],
         end: [f32; 3],
         damage: f32,
+        siege_mult: f32,
         kind: ProjectileKind,
         team: u8,
         owner: u8,
@@ -39,6 +39,7 @@ pub enum FireAction {
 /// Applies a batch of planned fire actions deterministically (swept-ray hits + ordnance spawn).
 #[allow(clippy::too_many_arguments)]
 pub fn execute_fire_actions(
+    vars: &GameVars,
     actions: &[FireAction],
     units: &mut UnitStore,
     buildings: &mut BuildingStore,
@@ -49,6 +50,7 @@ pub fn execute_fire_actions(
     counters: &mut MechanicsCounters,
 ) {
     let mut field = Battlefield {
+        vars,
         units,
         buildings,
         terrain,
@@ -70,13 +72,14 @@ pub fn execute_fire_actions(
                 origin,
                 end,
                 damage,
+                siege_mult,
                 kind,
                 team,
                 owner,
                 hits_air,
             } => {
-                start_small_arms_cooldown(field.units, shooter_idx);
-                show_firing(field.units, shooter_idx);
+                start_small_arms_cooldown(vars, field.units, shooter_idx);
+                show_firing(vars, field.units, shooter_idx);
                 let ray = Ray {
                     shooter_id: field.units.ids[shooter_idx],
                     team,
@@ -84,6 +87,7 @@ pub fn execute_fire_actions(
                     origin,
                     delta: [end[0] - origin[0], end[1] - origin[1], end[2] - origin[2]],
                     damage,
+                    siege_mult,
                     hits_air,
                 };
                 let end = field.resolve_ray(&ray).unwrap_or(end);
@@ -99,12 +103,17 @@ pub fn execute_fire_actions(
                 spawn,
                 consume_rocket,
             } => {
-                let is_loaded =
-                    use_ordnance(field.units, shooter_idx, consume_rocket, field.counters);
+                let is_loaded = use_ordnance(
+                    vars,
+                    field.units,
+                    shooter_idx,
+                    consume_rocket,
+                    field.counters,
+                );
                 if !is_loaded {
                     continue;
                 }
-                show_firing(field.units, shooter_idx);
+                show_firing(vars, field.units, shooter_idx);
                 field.fx.ballistics.push(launch_event(&spawn));
                 projectiles.spawn_ordnance(spawn);
             }
@@ -121,15 +130,16 @@ fn launch_event(spawn: &ProjectileSpawn) -> FireBallisticEvent {
     }
 }
 
-fn start_small_arms_cooldown(units: &mut UnitStore, i: usize) {
+fn start_small_arms_cooldown(vars: &GameVars, units: &mut UnitStore, i: usize) {
     units.weapon_cd[i] = match UnitKind::from_u8(units.kind[i]) {
-        Some(UnitKind::Helicopter) => HELI_GUN.cooldown_sec,
-        _ => RIFLE.cooldown_sec,
+        Some(UnitKind::Helicopter) => vars.weapons.heli_gun.cooldown,
+        _ => vars.weapons.rifle.cooldown,
     };
 }
 
 /// Starts the cooldown and takes the round from the unit's stock. Returns `false` if it has none.
 fn use_ordnance(
+    vars: &GameVars,
     units: &mut UnitStore,
     i: usize,
     consume_rocket: bool,
@@ -139,16 +149,16 @@ fn use_ordnance(
         UnitKind::Tank => {
             let reload_sec = if units.ready_rack[i] > 0 {
                 units.ready_rack[i] -= 1;
-                TANK_CANNON.cooldown_sec
+                vars.weapons.tank_cannon.cooldown
             } else {
-                TANK_CANNON.cooldown_sec / TANK_EMPTY_RACK_RELOAD_SPEED
+                vars.weapons.tank_cannon.cooldown / vars.tank.empty_rack_reload_mult
             };
             units.ready_rack_refill_sec[i] = 0.0;
             let suppression = units.suppression[i].clamp(0.0, 1.0);
             units.weapon_cd[i] =
-                reload_sec * (1.0 + SUPPRESSION_TANK_RELOAD_INCREASE_MAX * suppression);
+                reload_sec * (1.0 + vars.suppression.tank_reload_increase * suppression);
         }
-        UnitKind::Infantry => units.secondary_cd[i] = BAZOOKA.cooldown_sec,
+        UnitKind::Infantry => units.secondary_cd[i] = vars.weapons.bazooka.cooldown,
         UnitKind::Helicopter => {
             if consume_rocket {
                 if units.rocket_count[i] == 0 {
@@ -160,7 +170,7 @@ fn use_ordnance(
                     units.flags[i] |= UNIT_FLAG_LOW_AMMO;
                 }
             }
-            units.secondary_cd[i] = HELI_ROCKET.cooldown_sec;
+            units.secondary_cd[i] = vars.weapons.heli_rocket.cooldown;
         }
         UnitKind::Engineer => {}
     }
@@ -168,11 +178,11 @@ fn use_ordnance(
 }
 
 /// Firing gives away hidden infantry for a while (DESIGN.md Section 5).
-fn show_firing(units: &mut UnitStore, i: usize) {
+fn show_firing(vars: &GameVars, units: &mut UnitStore, i: usize) {
     units.flags[i] |= UNIT_FLAG_SHOOTING;
     if (units.flags[i] & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0 {
         units.flags[i] |= UNIT_FLAG_REVEALED;
-        units.reveal_timer[i] = STEALTH_FIRE_REVEAL_SEC;
+        units.reveal_timer[i] = vars.stealth.fire_reveal_time;
     }
 }
 
@@ -184,6 +194,7 @@ struct Ray {
     origin: [f32; 3],
     delta: [f32; 3],
     damage: f32,
+    siege_mult: f32,
     hits_air: bool,
 }
 
@@ -223,14 +234,14 @@ impl Battlefield<'_> {
         match struck {
             Some(Struck::Unit(ui)) => {
                 self.report_unit_hit(ui, ray.team, ray.shooter_id);
-                apply_unit_damage(self.units, ui, ray.damage);
+                apply_unit_damage(self.vars, self.units, ui, ray.damage);
             }
             Some(Struck::Building(bi)) => {
                 let kind = BuildingKind::from_u8(self.buildings.kind[bi])
                     .unwrap_or(BuildingKind::Barracks);
                 if !kind.is_indestructible() {
                     self.report_building_hit(bi, ray.team);
-                    let damage = ray.damage * SMALL_ARMS_SIEGE_MULT;
+                    let damage = ray.damage * ray.siege_mult;
                     damage_building(self.buildings, bi, damage, ray.team, ray.owner, self.fx);
                 }
             }
@@ -243,8 +254,8 @@ impl Battlefield<'_> {
             [end[0], end[2]],
             ray.team,
             ray.hits_air,
-            SUPPRESSION_BULLET_AMOUNT,
-            SUPPRESSION_RADIUS,
+            self.vars.suppression.bullet,
+            self.vars.suppression.radius,
         );
         Some(end)
     }

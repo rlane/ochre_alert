@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import {
-  BUILDING_GARRISON_CAPACITY,
   BuildingFlags,
   BuildingKind,
   isCivilian,
 } from '../../bridge/abi';
+import { garrisonCapacity } from '../../bridge/gameVars';
 import { BuildingRecord, NOBODY } from '../../bridge/records';
 import type { BiomePalette } from '../biomes';
 import { createCivilianModels, type CivilianModels } from '../civilianModels';
@@ -367,7 +367,7 @@ export class BuildingRenderer {
       }
     }
 
-    const capacity = BUILDING_GARRISON_CAPACITY[kind];
+    const capacity = garrisonCapacity(kind);
     if (capacity > 0 && garrison > 0) {
       this.color.setHex(getTeamPrimaryHex(team));
       if (!isVisible) this.color.multiplyScalar(0.62);

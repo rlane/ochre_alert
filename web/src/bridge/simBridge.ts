@@ -1,16 +1,13 @@
 import {
-  ARTILLERY_COST,
-  DEFAULT_UNIT_CAP,
   HudWord,
   MAX_SMOKE_CLOUDS,
-  PASSIVE_INCOME_PER_SEC,
   SIM_TICK_DT,
-  SMOKE_COST,
   STARTING_CREDITS,
   attachSnapshotViews,
   type SnapshotViews,
   type UnitKind,
 } from './abi';
+import { setGameVars, vars, type GameVars } from './gameVars';
 import {
   DEFAULT_AI_CATALOG,
   DEFAULT_AI_DIFFICULTY,
@@ -86,9 +83,7 @@ export interface PlayerHudTelemetry {
   engineerRespawnSec: number;
   winnerTeam: number | null; // null = match in progress
   artilleryCooldownSec: number;
-  artilleryCost: number;
   smokeCooldownSec: number;
-  smokeCost: number;
   smokeCloudCount: number;
 }
 
@@ -130,15 +125,13 @@ export class SimBridge extends SnapshotReader {
   public readonly buildingQueues = new Map<number, ProductionQueueItem[]>();
   public telemetry: PlayerHudTelemetry = {
     credits: STARTING_CREDITS,
-    incomePerSec: PASSIVE_INCOME_PER_SEC,
+    incomePerSec: vars.economy.passive_income,
     unitCapUsed: 0,
-    unitCapMax: DEFAULT_UNIT_CAP,
+    unitCapMax: vars.economy.unit_cap,
     engineerRespawnSec: 0,
     winnerTeam: null,
     artilleryCooldownSec: 0,
-    artilleryCost: ARTILLERY_COST,
     smokeCooldownSec: 0,
-    smokeCost: SMOKE_COST,
     smokeCloudCount: 0,
   };
 
@@ -160,6 +153,7 @@ export class SimBridge extends SnapshotReader {
   private cachedMapFeatures: MapFeatures = emptyMapFeatures();
   private cachedAiCatalog: AiProfileInfo[] = [...DEFAULT_AI_CATALOG];
   private cachedActiveBotProfiles: ActiveBotProfileInfo[] = [];
+  private cachedCheatsAllowed = false;
   private cachedPlayerIncomes: number[] | null = null;
   private cachedGitCommit: string | null =
     typeof __GIT_COMMIT__ === 'string' && __GIT_COMMIT__.trim().length > 0
@@ -179,7 +173,8 @@ export class SimBridge extends SnapshotReader {
     mapHeight?: number,
     aiDifficulty = DEFAULT_AI_DIFFICULTY,
     mapId?: string,
-    layout?: Uint8Array
+    layout?: Uint8Array,
+    allowCheats = false
   ): Promise<void> {
     this.multiplayerTeams = null;
     this.detachSource();
@@ -196,6 +191,7 @@ export class SimBridge extends SnapshotReader {
       aiDifficulty: clampAiDifficulty(aiDifficulty),
       mapId,
       layout,
+      allowCheats,
     };
 
     // If coi-serviceworker.js is about to reload the page once to enable crossOriginIsolated,
@@ -258,6 +254,8 @@ export class SimBridge extends SnapshotReader {
     this.multiplayerMapHost = null;
     this.external = null;
     this.pausedState = false;
+    this.cachedCheatsAllowed = false;
+    setGameVars();
     this.viewCache = [null, null];
     this.cachedPlayerIncomes = null;
     this.telemetry.artilleryCooldownSec = 0;
@@ -297,6 +295,8 @@ export class SimBridge extends SnapshotReader {
     if (world) {
       this.cachedMapFeatures = parseMapFeaturesJson(world.mapFeaturesJson) ?? emptyMapFeatures();
       this.cachedActiveBotProfiles = parseActiveBotProfilesJson(world.activeBotProfilesJson);
+      this.cachedCheatsAllowed = world.cheatsAllowed;
+      setGameVars(JSON.parse(world.gameVarsJson) as GameVars);
     }
   }
 
@@ -444,6 +444,22 @@ export class SimBridge extends SnapshotReader {
     }
   }
 
+  /** Whether `runConsoleCommand` works in this match. */
+  public get cheatsAllowed(): boolean {
+    return this.cachedCheatsAllowed;
+  }
+
+  /** Runs a command that cheats, and returns what it says. Rejects if something is wrong with it. */
+  public async runConsoleCommand(input: string): Promise<string> {
+    const version = this.sourceVersion;
+    const { text, gameVarsJson } = await this.request('run_console_command', { input });
+    if (version === this.sourceVersion) {
+      setGameVars(JSON.parse(gameVarsJson) as GameVars);
+      this.syncHud();
+    }
+    return text;
+  }
+
   public async resetMotionMetrics(): Promise<void> {
     await this.host?.request('reset_motion_metrics', {});
   }
@@ -525,19 +541,15 @@ export class SimBridge extends SnapshotReader {
     this.telemetry.credits = Math.floor(hf[HudWord.Credits]);
     this.telemetry.incomePerSec = hf[HudWord.IncomePerSec];
     this.telemetry.unitCapUsed = hu[HudWord.UnitCount];
-    this.telemetry.unitCapMax = hu[HudWord.UnitCap] || 120;
+    this.telemetry.unitCapMax = hu[HudWord.UnitCap] || vars.economy.unit_cap;
     this.telemetry.engineerRespawnSec = hf[HudWord.EngineerRespawnSec];
 
     const rawArtyCd = hf[HudWord.ArtilleryCooldownSec];
     this.telemetry.artilleryCooldownSec =
-      Number.isFinite(rawArtyCd) && rawArtyCd > 0 && rawArtyCd <= 600 ? rawArtyCd : 0;
-    const rawArtyCost = hu[HudWord.ArtilleryCost];
-    this.telemetry.artilleryCost =
-      rawArtyCost >= 100 && rawArtyCost <= 100000 ? rawArtyCost : ARTILLERY_COST;
+      Number.isFinite(rawArtyCd) && rawArtyCd > 0 ? rawArtyCd : 0;
     const rawSmokeCd = hf[HudWord.SmokeCooldownSec];
     this.telemetry.smokeCooldownSec =
-      Number.isFinite(rawSmokeCd) && rawSmokeCd > 0 && rawSmokeCd <= 600 ? rawSmokeCd : 0;
-    this.telemetry.smokeCost = SMOKE_COST;
+      Number.isFinite(rawSmokeCd) && rawSmokeCd > 0 ? rawSmokeCd : 0;
     this.telemetry.smokeCloudCount = Math.min(MAX_SMOKE_CLOUDS, hu[HudWord.SmokeCloudCount] | 0);
 
     const winTeam = hu[HudWord.WinningTeam];
@@ -607,7 +619,7 @@ export class SimBridge extends SnapshotReader {
   }
 
   public getArtilleryCost(): number {
-    return this.telemetry.artilleryCost || ARTILLERY_COST;
+    return vars.artillery.cost;
   }
 
   public getSmokeCooldownSec(): number {
@@ -615,7 +627,7 @@ export class SimBridge extends SnapshotReader {
   }
 
   public getSmokeCost(): number {
-    return this.telemetry.smokeCost || SMOKE_COST;
+    return vars.smoke.cost;
   }
 
   public getSmokeCloudCount(): number {

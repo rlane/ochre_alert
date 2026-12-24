@@ -7,10 +7,10 @@ use crate::formation::{compute_formation_assignments, FormationUnitInput};
 use crate::sim::World;
 use crate::types::{
     ActiveMapPing, BuildingKind, MapPingFxEvent, MapPingKind, PlayerCommand, UnitKind, UnitOrder,
-    BLDG_FLAG_ALIVE, BLDG_FLAG_UNDER_CONSTRUCTION, HELI_MAX_ROCKETS, MAP_PING_DURATION_TICKS,
-    MAP_PING_MAX_PER_TEAM, MAP_PING_RATE_LIMIT_TICKS, MAX_PLAYERS, UNIT_FLAG_ALIVE,
-    UNIT_FLAG_AUTO_REPAIR, UNIT_FLAG_AUTO_SCRAP, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED,
-    UNIT_FLAG_FORTIFYING, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_MOVING, UNIT_FLAG_WORKING,
+    BLDG_FLAG_ALIVE, BLDG_FLAG_UNDER_CONSTRUCTION, MAP_PING_DURATION_TICKS, MAP_PING_MAX_PER_TEAM,
+    MAP_PING_RATE_LIMIT_TICKS, MAX_PLAYERS, UNIT_FLAG_ALIVE, UNIT_FLAG_AUTO_REPAIR,
+    UNIT_FLAG_AUTO_SCRAP, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
+    UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_MOVING, UNIT_FLAG_WORKING,
 };
 
 impl World {
@@ -471,7 +471,8 @@ impl World {
             let (service_kind, needs_service) = match UnitKind::from_u8(self.units.kind[ui]) {
                 Some(UnitKind::Helicopter) => (
                     BuildingKind::Helipad,
-                    self.units.rocket_count[ui] < HELI_MAX_ROCKETS || self.unit_needs_hp_repair(ui),
+                    self.units.rocket_count[ui] < self.vars.helicopter.max_rockets
+                        || self.unit_needs_hp_repair(ui),
                 ),
                 Some(UnitKind::Tank) => (BuildingKind::Factory, self.unit_needs_hp_repair(ui)),
                 _ => continue,

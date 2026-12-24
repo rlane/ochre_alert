@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::map_layout::MapLayout;
+use crate::vars::defaults;
 
 /// Fixed simulation tick rate (20 Hz -> 50 ms budget per tick).
 pub const SIM_TICK_HZ: u32 = 20;
@@ -35,9 +36,6 @@ pub const MAX_TEAMS: usize = 8;
 /// Neutral team/owner sentinel ID.
 pub const NEUTRAL_ID: u8 = 255;
 
-/// Fixed passive credit income per player (credits/sec, docs/SIM_MECHANICS.md).
-pub const PASSIVE_INCOME_PER_SEC: f32 = 10.0;
-
 /// Canonical AI difficulty base-income multiplier (`0=Easy: 0.70x`, `1=Normal: 1.00x`,
 /// `2=Hard: 1.30x`, `3=Brutal: 1.60x`). Human players always receive `1.00x`.
 #[inline]
@@ -60,42 +58,8 @@ pub const MAP_PING_MAX_PER_TEAM: usize = 32;
 /// Minimum per-player cooldown between map pings (`40` ticks = `2.0 s` at 20 Hz).
 pub const MAP_PING_RATE_LIMIT_TICKS: u32 = 40;
 
-/// One-time credit bounty awarded on Oil Derrick capture completion (split across distinct contributing owners).
-pub const OIL_DERRICK_CAPTURE_BOUNTY: f32 = 250.0;
-
-/// Per-player Oil Derrick passive income bonus (credits/sec per owned Derrick) scaled sub-linearly
-/// by team size (`players_per_team`): `+3 cr/s` (1v1), `+2 cr/s` (2v2–4v4), `+1 cr/s` (5v5+).
-#[inline]
-pub const fn oil_derrick_income_per_player(players_per_team: usize) -> f32 {
-    if players_per_team <= 1 {
-        3.0
-    } else if players_per_team <= 4 {
-        2.0
-    } else {
-        1.0
-    }
-}
-
-/// Cooperative Engineer capture duration for an Oil Derrick (40.0 engineer-seconds = 800 ticks solo).
-pub const OIL_DERRICK_CAPTURE_SEC: f32 = 40.0;
-
-/// Ticks (5 s at 20 Hz) that Oil Derrick capture progress holds after all capturing Engineers leave.
-pub const OIL_DERRICK_CAPTURE_HOLD_TICKS: u16 = 100;
-
-/// Rate at which abandoned Oil Derrick capture progress decays back toward 0.0 (1/30 per sec).
-pub const OIL_DERRICK_CAPTURE_DECAY_PER_SEC: f32 = 1.0 / 30.0;
-
 /// Starting credits per player (enough to immediately order a Barracks).
 pub const STARTING_CREDITS: f32 = 1500.0;
-
-/// Default per-player weighted supply cap (small lobbies `<= 4` players/team).
-pub const DEFAULT_UNIT_CAP: u16 = 120;
-
-/// Distance (tiles) within which an idle Engineer with Auto-Repair on looks for work.
-pub const ENGINEER_AUTO_REPAIR_RADIUS: f32 = 26.0;
-
-/// Solo Engineer building repair rate (HP/s; geometric diminishing returns `2 - 0.5^(n-1)`).
-pub const ENGINEER_BUILDING_REPAIR_HP_PER_SEC: f32 = 35.0;
 
 /// Geometric diminishing-returns multiplier for `n` cooperative Engineers repairing a building:
 /// 1st = `1.0`, 2nd = `+0.5` (`1.5`), 3rd = `+0.25` (`1.75`), 4th = `+0.125` (`1.875`).
@@ -112,191 +76,14 @@ pub fn engineer_building_repair_mult(n: usize) -> f32 {
 // Artillery Call ($1,000 Off-Map Barrage) & Smoke Barrage ($500) Constants
 // ---------------------------------------------------------------------------
 
-/// Credit cost to call an off-map Artillery Strike.
-pub const ARTILLERY_COST: f32 = 1000.0;
-
-/// Per-player cooldown between Artillery Calls (seconds).
-pub const ARTILLERY_COOLDOWN_SEC: f32 = 60.0;
-
-/// Total warning duration from Artillery Call to first shell impact (seconds = 300 ticks at 20 Hz).
-pub const ARTILLERY_WARNING_SEC: f32 = 15.0;
-
 /// Steep descent flight duration of Artillery and Smoke shells (seconds = 15 ticks at 20 Hz).
 pub const ARTILLERY_FLIGHT_SEC: f32 = 0.75;
-
-/// Total number of heavy shells dropped per Artillery Call.
-pub const ARTILLERY_SHELL_COUNT: u8 = 6;
-
-/// Simulation ticks between consecutive Artillery/Smoke shells (`10` ticks = `0.5 s` at 20 Hz).
-pub const ARTILLERY_SHELL_INTERVAL_TICKS: u16 = 10;
-
-/// Maximum scatter radius (tiles) around aimed center when target was in live vision (`FowState::Visible`).
-pub const ARTILLERY_VISIBLE_SCATTER_RADIUS: f32 = 11.25;
-
-/// Maximum scatter radius (tiles) around aimed center when target was in explored shroud (`FowState::Shroud`).
-pub const ARTILLERY_SHROUD_SCATTER_RADIUS: f32 = 27.0;
-
-/// Core explosive damage of each Artillery shell (full `1.0x` vs buildings, `0.75x` vs fortified infantry).
-pub const ARTILLERY_CORE_DAMAGE: f32 = 260.0;
-
-/// Splash radius (tiles) of each Artillery shell (falls off linearly to `30%` at edge).
-pub const ARTILLERY_SPLASH_RADIUS: f32 = 5.5;
-
-/// Heavy suppression pulse applied on each Artillery shell impact.
-pub const ARTILLERY_SUPPRESSION_AMOUNT: f32 = 0.65;
-
-/// Suppression radius (tiles) of each Artillery shell impact.
-pub const ARTILLERY_SUPPRESSION_RADIUS: f32 = 8.0;
-
-/// Strong damage multiplier for Artillery shells against fortified Infantry (punishes entrenched blobs).
-pub const ARTILLERY_VS_FORTIFIED_INF_MULT: f32 = 0.75;
-
-/// Credit cost to call an off-map Smoke Barrage.
-pub const SMOKE_COST: f32 = 500.0;
-
-/// Per-player cooldown between Smoke Barrage calls (seconds).
-pub const SMOKE_COOLDOWN_SEC: f32 = 30.0;
-
-/// Number of descending smoke canisters dropped per Smoke Barrage (`4` shells spaced every `0.5 s`).
-pub const SMOKE_SHELL_COUNT: u8 = 4;
-
-/// Total duration from Smoke Barrage call to first smoke canister impact (seconds = 120 ticks at 20 Hz).
-pub const SMOKE_IMPACT_DELAY_SEC: f32 = 6.0;
-
-/// Radius (tiles) of each smoke cloud spawned by an impacting `SmokeShell`.
-pub const SMOKE_CLOUD_RADIUS: f32 = 7.0;
-
-/// Lifetime (seconds) of each active smoke cloud (`500` ticks at 20 Hz).
-pub const SMOKE_CLOUD_DURATION_SEC: f32 = 25.0;
-
-/// Close-range-only visibility & engagement radius (tiles) whenever shooter or target is inside smoke.
-pub const SMOKE_CLOSE_VISION_RADIUS: f32 = 3.5;
 
 /// Maximum simultaneously active battlefield smoke clouds (oldest evicted if exceeded).
 pub const MAX_SMOKE_CLOUDS: usize = 64;
 
-/// Maximum HP ratio an Engineer can repair a friendly-garrisoned Civilian Building up to (`2/3` of `max_hp`).
-pub const ENGINEER_GARRISON_REPAIR_HP_CAP_RATIO: f32 = 2.0 / 3.0;
-
-/// Solo Engineer field repair rate for friendly Tanks (HP/s; capped at 50% max HP).
-pub const ENGINEER_TANK_REPAIR_HP_PER_SEC: f32 = 28.0;
-
-/// Maximum HP ratio an Engineer can field-repair a Tank up to (`50%` of `max_hp`).
-pub const ENGINEER_TANK_REPAIR_HP_CAP_RATIO: f32 = 0.50;
-
-/// Factory interior vehicle repair rate for docked Tanks (HP/s, up to 100% HP).
-pub const FACTORY_REPAIR_HP_PER_SEC: f32 = 70.0;
-
-/// Helipad interior aircraft repair rate for docked Helicopters (HP/s, up to 100% HP).
-pub const HELIPAD_REPAIR_HP_PER_SEC: f32 = 50.0;
-
-/// Proportional credit cost for repairing a full HP bar (`18%` of structure/vehicle credit cost).
-pub const REPAIR_COST_RATIO: f32 = 0.18;
-
-/// Minimum credit balance required to pay full-speed repair cost; below this, repair continues at 50% speed for free.
-pub const REPAIR_BROKE_CREDITS_THRESHOLD: f32 = 50.0;
-
-/// Speed multiplier for free repair when the repairing player has `< 50` credits or cannot afford the tick cost.
-pub const REPAIR_BROKE_SPEED_MULT: f32 = 0.50;
-
-/// Refund ratio for canceling an incomplete construction site (75% of unbuilt value).
-pub const BUILD_CANCEL_REFUND_RATIO: f32 = 0.75;
-
-/// Helicopter maximum rocket salvo capacity per Helipad reload.
-pub const HELI_MAX_ROCKETS: u8 = 8;
-
-/// Helipad full reload time in seconds.
-pub const HELIPAD_RELOAD_SEC: f32 = 4.0;
-
 /// Base hover altitude above ground/water for Helicopters (world Y units).
 pub const HELI_HOVER_ALTITUDE: f32 = 4.2;
-
-/// Infantry fortify dig-in duration (seconds).
-pub const FORTIFY_DIG_IN_SEC: f32 = 3.5;
-
-/// Infantry fortify pack-up duration (seconds).
-pub const FORTIFY_PACK_UP_SEC: f32 = 2.0;
-
-/// Infantry slow passive HP regeneration rate between skirmishes (HP/s).
-pub const INFANTRY_REGEN_HP_PER_SEC: f32 = 1.0;
-
-/// Delay (seconds) after taking damage before Infantry passive regeneration resumes.
-pub const INFANTRY_REGEN_DELAY_SEC: f32 = 10.0;
-
-/// Maximum HP ratio Infantry passive regeneration can restore up to (`65%` of `max_hp`).
-pub const INFANTRY_REGEN_MAX_HP_RATIO: f32 = 0.65;
-
-/// Suppression threshold (`0.0..=1.0`) above which `UNIT_FLAG_SUPPRESSED` is set.
-pub const SUPPRESSION_FLAG_THRESHOLD: f32 = 0.45;
-
-/// Radius (tiles) around nearby enemy shots / ordnance impacts that inflicts suppression.
-pub const SUPPRESSION_RADIUS: f32 = 5.5;
-
-/// Brief hold duration (seconds) after enemy fire before suppression starts decaying.
-pub const SUPPRESSION_HOLD_SEC: f32 = 0.5;
-
-/// Suppression decay rate per second (`1.0 -> 0.0` in `4.5 s`).
-pub const SUPPRESSION_DECAY_PER_SEC: f32 = 1.0 / 4.5;
-
-/// Close-range suppression buildup per weapon class.
-pub const SUPPRESSION_BULLET_AMOUNT: f32 = 0.10;
-pub const SUPPRESSION_ROCKET_AMOUNT: f32 = 0.24;
-pub const SUPPRESSION_TANK_SHELL_AMOUNT: f32 = 0.32;
-
-/// Maximum movement speed penalty on Infantry & Engineers at full suppression (`-20%`).
-pub const SUPPRESSION_MOVE_SLOW_MAX: f32 = 0.20;
-
-/// Maximum weapon angular dispersion increase at full suppression (`+30%`).
-pub const SUPPRESSION_SPREAD_INCREASE_MAX: f32 = 0.30;
-
-/// Maximum Tank reload cooldown increase at full suppression (`+25%` cooldown = `20%` slower fire rate).
-pub const SUPPRESSION_TANK_RELOAD_INCREASE_MAX: f32 = 0.25;
-
-/// Tank internal ready-rack shell capacity (no UI).
-pub const TANK_READY_RACK_MAX: u8 = 4;
-
-/// Tank baseline cannon reload duration (seconds) while ready rack has shells.
-pub const TANK_BASE_RELOAD_SEC: f32 = 2.4;
-
-/// Tank reload speed multiplier when ready rack is empty (`80%` speed -> `3.0 s` reload).
-pub const TANK_EMPTY_RACK_RELOAD_SPEED: f32 = 0.80;
-
-/// Seconds of idle non-firing time (`weapon_cd <= 0.0`) required to replenish 1 ready-rack shell.
-pub const TANK_READY_RACK_REFILL_SEC: f32 = 3.5;
-
-/// Damage multiplier while Infantry is fortified (~3x effective HP).
-pub const FORTIFY_DAMAGE_MULT: f32 = 0.34;
-
-/// Damage multiplier while Infantry is in Forest or Civilian Building cover.
-pub const COVER_DAMAGE_MULT: f32 = 0.60;
-
-/// Damage multiplier while Infantry is among Crops.
-pub const CROP_DAMAGE_MULT: f32 = 0.80;
-
-/// Minimum combined damage multiplier floor when stacking Fortify + Forest/Garrison cover.
-pub const MIN_COVER_FORTIFY_DAMAGE_MULT: f32 = 0.28;
-
-/// Duration (seconds) a stealthed Infantry stays revealed after firing.
-pub const STEALTH_FIRE_REVEAL_SEC: f32 = 2.5;
-
-/// Close proximity detection radius (tiles) revealing stealthed Infantry.
-pub const STEALTH_DETECT_RADIUS: f32 = 3.2;
-
-/// Detection radius (tiles) for Infantry among Crops: inside their own weapon range, so they get
-/// the first shot but cannot sit unseen beside a Tank.
-pub const CROP_DETECT_RADIUS: f32 = 12.0;
-
-/// Cooldown (seconds) before an eliminated player auto-respawns an Engineer at a teammate Barracks.
-pub const ENGINEER_RESPAWN_COOLDOWN_SEC: f32 = 12.0;
-
-/// Fallback cooldown (seconds) when auto-respawning an Engineer at a surviving friendly Factory or Helipad.
-pub const ENGINEER_FALLBACK_RESPAWN_COOLDOWN_SEC: f32 = 18.0;
-
-/// Engineer channel duration to salvage a scrap pile (seconds).
-pub const ENGINEER_SALVAGE_SEC: f32 = 1.5;
-
-/// HP ratio of ejected Infantry when a garrisoned Civilian Building collapses.
-pub const COLLAPSE_EJECT_HP_RATIO: f32 = 0.25;
 
 /// True when `rts-sim` is compiled with `rayon` multi-threading enabled.
 #[cfg(feature = "parallel")]
@@ -336,30 +123,6 @@ pub const UNIT_FLAG_SUPPRESSED: u32 = 0x0001_0000;
 pub const UNIT_FLAG_LIGHT_COVER: u32 = 0x0002_0000;
 /// Every flag that terrain cover sets.
 pub const UNIT_COVER_FLAGS: u32 = UNIT_FLAG_STEALTH | UNIT_FLAG_LIGHT_COVER;
-
-/// Damage multiplier from the cover (terrain or garrison) described by unit `flags`.
-#[inline]
-pub const fn cover_damage_mult(flags: u32) -> f32 {
-    if flags & UNIT_FLAG_GARRISONED != 0 {
-        COVER_DAMAGE_MULT
-    } else if flags & UNIT_FLAG_LIGHT_COVER != 0 {
-        CROP_DAMAGE_MULT
-    } else if flags & UNIT_FLAG_STEALTH != 0 {
-        COVER_DAMAGE_MULT
-    } else {
-        1.0
-    }
-}
-
-/// How close an enemy must come to reveal a hidden unit with these `flags`.
-#[inline]
-pub const fn stealth_detect_radius(flags: u32) -> f32 {
-    if flags & UNIT_FLAG_LIGHT_COVER != 0 && flags & UNIT_FLAG_GARRISONED == 0 {
-        CROP_DETECT_RADIUS
-    } else {
-        STEALTH_DETECT_RADIUS
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Building Status Bitflags (ABI v1 / v2, low 16 bits)
@@ -417,105 +180,6 @@ impl UnitKind {
             2 => Some(Self::Tank),
             3 => Some(Self::Helicopter),
             _ => None,
-        }
-    }
-
-    /// Baseline max HP from docs/SIM_MECHANICS.md.
-    #[inline]
-    pub const fn max_hp(self) -> f32 {
-        match self {
-            Self::Engineer => 60.0,
-            Self::Infantry => 80.0,
-            Self::Tank => 550.0,
-            Self::Helicopter => 260.0,
-        }
-    }
-
-    /// Baseline credit cost from docs/SIM_MECHANICS.md.
-    #[inline]
-    pub const fn credit_cost(self) -> u16 {
-        match self {
-            Self::Engineer => 100,
-            Self::Infantry => 80,
-            Self::Tank => 400,
-            Self::Helicopter => 650,
-        }
-    }
-
-    /// Weighted supply cost toward per-player `unit_cap` (Engineer=1, Infantry=1, Tank=3, Helicopter=4).
-    #[inline]
-    pub const fn supply_cost(self) -> u32 {
-        match self {
-            Self::Engineer => 1,
-            Self::Infantry => 1,
-            Self::Tank => 3,
-            Self::Helicopter => 4,
-        }
-    }
-
-    /// Baseline training/build time in seconds.
-    #[inline]
-    pub const fn build_time_sec(self) -> f32 {
-        match self {
-            Self::Engineer => 6.0,
-            Self::Infantry => 4.0,
-            Self::Tank => 12.0,
-            Self::Helicopter => 16.0,
-        }
-    }
-
-    /// 50% scrap wreckage value dropped on death (vehicles & aircraft only: Tanks & Helicopters;
-    /// Infantry & Engineers drop 0 scrap).
-    #[inline]
-    pub const fn scrap_value(self) -> u16 {
-        match self {
-            Self::Tank | Self::Helicopter => self.credit_cost() / 2,
-            Self::Engineer | Self::Infantry => 0,
-        }
-    }
-
-    /// Movement speed in tiles per second on open ground.
-    #[inline]
-    pub const fn move_speed(self) -> f32 {
-        match self {
-            Self::Engineer => 3.6,
-            Self::Infantry => 4.0,
-            Self::Tank => 5.4,
-            Self::Helicopter => 10.5,
-        }
-    }
-
-    /// Hull turn rate in radians per second.
-    #[inline]
-    pub const fn hull_turn_rate(self) -> f32 {
-        match self {
-            Self::Engineer => 8.0,
-            Self::Infantry => 9.0,
-            Self::Tank => 2.4,
-            Self::Helicopter => 3.8,
-        }
-    }
-
-    /// Independent turret turn rate in radians per second (Tanks only: `1.2` rad/s ≈ 69°/s).
-    #[inline]
-    pub const fn turret_turn_rate(self) -> f32 {
-        match self {
-            Self::Tank => 1.2,
-            _ => self.hull_turn_rate(),
-        }
-    }
-
-    /// Vision radius in tile units (+50% global visibility upgrade).
-    /// Strict hierarchy: Helicopter (39.0) > Tank (30.0) > Infantry (27.0) > Engineer (21.6).
-    /// Engineer is exactly 80% of Infantry (`0.8 * 27.0 = 21.6`), and Tank vision (`30.0`) is
-    /// strictly shorter than `TANK_CANNON_RANGE` (`54.0`) to reward forward scouting.
-    #[inline]
-    pub const fn vision_radius(self) -> f32 {
-        match self {
-            Self::Engineer => 21.6,
-            Self::Infantry => 27.0,
-            Self::Tank => 30.0,
-            Self::Helicopter => 39.0,
         }
     }
 
@@ -611,49 +275,6 @@ impl BuildingKind {
     }
 
     #[inline]
-    pub const fn max_hp(self) -> f32 {
-        match self {
-            Self::Barracks => 2000.0,
-            Self::Factory => 3000.0,
-            Self::Helipad => 2500.0,
-            Self::CivilianSmall => 900.0,
-            Self::CivilianLarge => 1800.0,
-            Self::CivilianBlock => 2800.0,
-            Self::CivilianTower => 4500.0,
-            Self::OilDerrick => 10_000.0,
-        }
-    }
-
-    #[inline]
-    pub const fn credit_cost(self) -> u16 {
-        match self {
-            Self::Barracks => 1200,
-            Self::Factory => 2200,
-            Self::Helipad => 2000,
-            Self::CivilianSmall
-            | Self::CivilianLarge
-            | Self::CivilianBlock
-            | Self::CivilianTower
-            | Self::OilDerrick => 0,
-        }
-    }
-
-    /// Solo Engineer build time in seconds (docs/SIM_MECHANICS.md).
-    #[inline]
-    pub const fn build_time_sec(self) -> f32 {
-        match self {
-            Self::Barracks => 25.0,
-            Self::Factory => 40.0,
-            Self::Helipad => 35.0,
-            Self::CivilianSmall
-            | Self::CivilianLarge
-            | Self::CivilianBlock
-            | Self::CivilianTower
-            | Self::OilDerrick => 1.0,
-        }
-    }
-
-    #[inline]
     pub const fn footprint(self) -> (u8, u8) {
         match self {
             Self::Barracks => (4, 4),
@@ -664,31 +285,6 @@ impl BuildingKind {
             Self::CivilianBlock => (6, 6),
             Self::CivilianTower => (8, 8),
             Self::OilDerrick => (4, 4),
-        }
-    }
-
-    #[inline]
-    pub const fn vision_radius(self) -> f32 {
-        match self {
-            Self::Barracks => 18.0,
-            Self::Factory => 18.0,
-            Self::Helipad => 20.0,
-            Self::CivilianSmall
-            | Self::CivilianLarge
-            | Self::CivilianBlock
-            | Self::CivilianTower => 14.0,
-            Self::OilDerrick => 10.0,
-        }
-    }
-
-    #[inline]
-    pub const fn garrison_capacity(self) -> u8 {
-        match self {
-            Self::CivilianSmall => 6,
-            Self::CivilianLarge => 12,
-            Self::CivilianBlock => 16,
-            Self::CivilianTower => 20,
-            _ => 0,
         }
     }
 
@@ -890,7 +486,7 @@ fn default_ai_income_multiplier() -> f32 {
 }
 
 fn default_base_passive_income() -> f32 {
-    PASSIVE_INCOME_PER_SEC
+    defaults().economy.passive_income
 }
 
 // ---------------------------------------------------------------------------
@@ -1040,7 +636,7 @@ impl MatchConfig {
             team_count: teams,
             unit_cap_per_player: unit_cap,
             starting_credits: STARTING_CREDITS,
-            passive_income_per_sec: PASSIVE_INCOME_PER_SEC,
+            passive_income_per_sec: defaults().economy.passive_income,
             ai_income_multiplier: 1.0,
             players,
             layout: None,
@@ -1086,7 +682,7 @@ pub struct PlayerState {
     pub derrick_income_bonus: f32,
     pub unit_count: u16,
     pub unit_cap: u16,
-    /// Counts up to `ENGINEER_RESPAWN_COOLDOWN_SEC` while the player has 0 Engineers & 0 Barracks.
+    /// Counts up to `engineer.respawn_time` while the player has 0 Engineers & 0 Barracks.
     pub engineer_respawn_timer: f32,
     /// True once this player has owned at least one production building (for win-condition grace).
     pub has_built_production: bool,
@@ -1124,7 +720,7 @@ pub struct PendingArtilleryStrike {
 }
 
 /// Active battlefield smoke cloud blocking Fog-of-War sight lines and limiting visibility
-/// to close range (`SMOKE_CLOSE_VISION_RADIUS = 3.5` tiles).
+/// to close range (`smoke.vision`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SmokeCloud {
     pub x: f32,

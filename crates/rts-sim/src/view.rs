@@ -7,8 +7,7 @@
 use crate::sim::{LastSeenCivState, World};
 use crate::types::{
     BuildingKind, BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
-    BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_RUINED, BLDG_FLAG_UNDER_CONSTRUCTION, HELIPAD_RELOAD_SEC,
-    HELI_MAX_ROCKETS, NEUTRAL_ID,
+    BLDG_FLAG_REPAIRING_UNIT, BLDG_FLAG_RUINED, BLDG_FLAG_UNDER_CONSTRUCTION, NEUTRAL_ID,
 };
 
 /// The state of a building that can change, apart from its health.
@@ -116,7 +115,8 @@ impl World {
             .first()
             .filter(|_| (was & BLDG_FLAG_PRODUCING) != 0)
         {
-            let ratio = (queue.progress_sec / unit.build_time_sec().max(0.1)).clamp(0.0, 1.0);
+            let ratio =
+                (queue.progress_sec / self.vars.unit(*unit).build_time.max(0.1)).clamp(0.0, 1.0);
             view.detail = (ratio * 255.0).round() as u8;
             view.flags |= BLDG_FLAG_PRODUCING;
         }
@@ -141,9 +141,10 @@ impl World {
                 if needs_repair {
                     view.flags |= BLDG_FLAG_REPAIRING_UNIT;
                 }
-                let needs_rockets = self.units.rocket_count[docked] < HELI_MAX_ROCKETS;
-                let reload =
-                    (self.units.reload_progress[docked] / HELIPAD_RELOAD_SEC).clamp(0.0, 1.0);
+                let needs_rockets =
+                    self.units.rocket_count[docked] < self.vars.helicopter.max_rockets;
+                let reload = (self.units.reload_progress[docked] / self.vars.helicopter.rearm_time)
+                    .clamp(0.0, 1.0);
                 view.progress = match (needs_repair, needs_rockets) {
                     (true, true) => health.min(reload),
                     (true, false) => health,

@@ -1,5 +1,6 @@
 //! Settings of the server process and of a single match.
 
+use rts_sim::vars::defaults;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -60,7 +61,7 @@ impl Default for ServerConfig {
             max_matches: DEFAULT_MAX_MATCHES,
             empty_match_grace: Duration::from_secs(DEFAULT_EMPTY_MATCH_GRACE_SECS),
             allow_any_version: false,
-            unit_cap_per_player: rts_sim::DEFAULT_UNIT_CAP,
+            unit_cap_per_player: defaults().economy.unit_cap,
             max_spectators: 16,
             record_replay: true,
             replay_keyframe_interval: 100,

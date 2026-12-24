@@ -181,16 +181,21 @@ fn fow_update_with_16_smoke_clouds_is_fast() {
         wp.smoke_clouds.push(SmokeCloud {
             x: 80.0 + ((s % 4) as f32) * 28.0,
             z: 90.0 + ((s / 4) as f32) * 24.0,
-            radius: SMOKE_CLOUD_RADIUS,
-            remaining_sec: SMOKE_CLOUD_DURATION_SEC,
-            max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+            radius: defaults().smoke.cloud_radius,
+            remaining_sec: defaults().smoke.cloud_time,
+            max_duration_sec: defaults().smoke.cloud_time,
         });
     }
     wp.spatial.rebuild(&wp.units, &wp.buildings, &wp.scrap);
     let t0 = std::time::Instant::now();
     for _ in 0..20 {
-        wp.fow
-            .update_with_smoke(&wp.terrain, &wp.units, &wp.buildings, &wp.smoke_clouds);
+        wp.fow.update_with_smoke(
+            &wp.vars,
+            &wp.terrain,
+            &wp.units,
+            &wp.buildings,
+            &wp.smoke_clouds,
+        );
     }
     let avg_ms = t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
     assert!(

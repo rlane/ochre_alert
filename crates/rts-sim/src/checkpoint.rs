@@ -24,6 +24,7 @@ use crate::terrain::{MapMetadata, TerrainGrid};
 use crate::types::{
     ActiveMapPing, MatchStatus, MechanicsCounters, PendingArtilleryStrike, PlayerState, SmokeCloud,
 };
+use crate::vars::{defaults, GameVars};
 
 pub const CHECKPOINT_MAGIC: &[u8; 4] = b"OAST";
 pub const CHECKPOINT_VERSION: u16 = 1;
@@ -35,6 +36,11 @@ pub const CODEC_DEFLATE: u16 = 2;
 /// Complete serializable snapshot of an active simulation [`World`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorldCheckpoint {
+    /// Only in matches where cheats changed some.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vars: Option<GameVars>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cheats_allowed: bool,
     pub tick: u32,
     pub paused: bool,
     pub match_status: MatchStatus,
@@ -69,6 +75,8 @@ impl World {
     /// Serializes the full authoritative [`World`] into versioned compressed `.oastate` bytes.
     pub fn to_checkpoint_bytes(&self) -> Result<Vec<u8>, String> {
         let cp = WorldCheckpoint {
+            vars: (&self.vars != defaults()).then(|| self.vars.clone()),
+            cheats_allowed: self.cheats_allowed,
             tick: self.tick,
             paused: self.paused,
             match_status: self.match_status,

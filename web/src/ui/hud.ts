@@ -1,17 +1,13 @@
 import {
-  ARTILLERY_COST,
-  BUILDING_GARRISON_CAPACITY,
   BuildingFlags,
   BuildingKind,
-  DERRICK_INCOME_PER_PLAYER,
-  SMOKE_COOLDOWN_SEC,
-  SMOKE_COST,
   UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitKind,
   UnitWord,
   isCivilian,
 } from '../bridge/abi';
+import { derrickIncome, garrisonCapacity, vars } from '../bridge/gameVars';
 import { BUILDING_NAMES, UNIT_NAMES } from '../bridge/names';
 import type { SimBridge } from '../bridge/simBridge';
 import {
@@ -168,18 +164,18 @@ export class HudOverlay {
         </div>
 
         <div class="hud-abilities" id="hud-abilities">
-          <button class="ability-btn ability-artillery" id="btn-artillery" title="Artillery Barrage ($1,000 · 60s cooldown) [${ARTILLERY_KEY}]">
+          <button class="ability-btn ability-artillery" id="btn-artillery">
             <div class="ability-content">
               <svg class="ability-ico" viewBox="0 0 32 32" aria-hidden="true">
                 <circle cx="16" cy="16" r="10.5" stroke-width="1.8" opacity="0.72"/>
                 <path d="M16 2.5v5.5M16 24v5.5M2.5 16H8M24 16h5.5" stroke-width="2"/>
                 <path d="M12.5 19.5l7.2-7.2c1.2-1.2 2.9-1.7 3.8-1.4.3.9-.2 2.6-1.4 3.8l-7.2 7.2-3.4 1 1-3.4z" fill="currentColor" stroke="currentColor" stroke-width="1"/>
               </svg>
-              <span class="ability-label" id="btn-artillery-label">(${ARTILLERY_KEY}) ARTILLERY - $${ARTILLERY_COST}</span>
+              <span class="ability-label" id="btn-artillery-label"></span>
             </div>
             <div class="ability-cd-overlay hidden" id="btn-artillery-cd"></div>
           </button>
-          <button class="ability-btn ability-smoke" id="btn-smoke" title="Smoke Barrage ($${SMOKE_COST} · ${SMOKE_COOLDOWN_SEC}s cooldown) [${SMOKE_KEY}]">
+          <button class="ability-btn ability-smoke" id="btn-smoke">
             <div class="ability-content">
               <svg class="ability-ico" viewBox="0 0 32 32" aria-hidden="true">
                 <path d="M9.5 21.5h13a4.5 4.5 0 0 0 .6-8.95A6.2 6.2 0 0 0 11.2 10a4.8 4.8 0 0 0-1.7 9.3" fill="currentColor" fill-opacity="0.24" stroke-width="1.9"/>
@@ -188,7 +184,7 @@ export class HudOverlay {
                 <rect x="13" y="23" width="6" height="5.5" rx="1.2" fill="currentColor" fill-opacity="0.72" stroke-width="1.4"/>
                 <path d="M16 21.5v1.5" stroke-width="1.6"/>
               </svg>
-              <span class="ability-label" id="btn-smoke-label">(${SMOKE_KEY}) SMOKE - $${SMOKE_COST}</span>
+              <span class="ability-label" id="btn-smoke-label"></span>
             </div>
             <div class="ability-cd-overlay hidden" id="btn-smoke-cd"></div>
           </button>
@@ -233,9 +229,7 @@ export class HudOverlay {
             </div>
             <button class="cmd-btn" id="help-close">Close</button>
           </div>
-          <div class="help-grid">
-            ${renderHelp()}
-          </div>
+          <div class="help-grid"></div>
         </div>
       </div>
 
@@ -367,6 +361,7 @@ export class HudOverlay {
 
   public toggleHelp(): void {
     this.helpOpen = !this.helpOpen;
+    if (this.helpOpen) this.helpModal.querySelector('.help-grid')!.innerHTML = renderHelp();
     this.helpModal.classList.toggle('hidden', !this.helpOpen);
   }
 
@@ -506,7 +501,7 @@ export class HudOverlay {
       t.winnerTeam !== null;
 
     const artyCd = Math.max(0, t.artilleryCooldownSec);
-    const artyCost = t.artilleryCost || ARTILLERY_COST;
+    const artyCost = vars.artillery.cost;
     const artyReady = !isUnavailableMode && artyCd <= 0 && t.credits >= artyCost;
     const artyActive =
       this.input.artilleryTarget.active &&
@@ -515,6 +510,7 @@ export class HudOverlay {
     const artyLabelText = `(${ARTILLERY_KEY}) ARTILLERY - $${artyCost}`;
     if (this.artilleryLabel.textContent !== artyLabelText) {
       this.artilleryLabel.textContent = artyLabelText;
+      this.artilleryBtn.title = `Artillery Barrage [${ARTILLERY_KEY}]`;
     }
     this.artilleryBtn.disabled = !artyReady;
     this.artilleryBtn.classList.toggle('active', artyActive);
@@ -530,7 +526,7 @@ export class HudOverlay {
     }
 
     const smokeCd = Math.max(0, t.smokeCooldownSec);
-    const smokeCost = t.smokeCost || SMOKE_COST;
+    const smokeCost = vars.smoke.cost;
     const smokeReady = !isUnavailableMode && smokeCd <= 0 && t.credits >= smokeCost;
     const smokeActive =
       this.input.artilleryTarget.active &&
@@ -539,6 +535,7 @@ export class HudOverlay {
     const smokeLabelText = `(${SMOKE_KEY}) SMOKE - $${smokeCost}`;
     if (this.smokeLabel.textContent !== smokeLabelText) {
       this.smokeLabel.textContent = smokeLabelText;
+      this.smokeBtn.title = `Smoke Barrage [${SMOKE_KEY}]`;
     }
     this.smokeBtn.disabled = !smokeReady;
     this.smokeBtn.classList.toggle('active', smokeActive);
@@ -635,7 +632,7 @@ export class HudOverlay {
         } else {
           const teamTag = first.team === this.sim.localTeamId ? ' (Allied)' : '';
           pills.push(
-            `<span class="unit-pill" style="border-color:#4ef28e;">Team ${first.team + 1}${teamTag} (+${DERRICK_INCOME_PER_PLAYER[this.sim.getTeamSizes().get(first.team) ?? 1]}/s per player)</span>`
+            `<span class="unit-pill" style="border-color:#4ef28e;">Team ${first.team + 1}${teamTag} (+${derrickIncome(this.sim.getTeamSizes().get(first.team) ?? 1)}/s per player)</span>`
           );
         }
         if ((first.flags & BuildingFlags.Capturing) !== 0) {
@@ -655,7 +652,7 @@ export class HudOverlay {
         );
       }
       if (selectedBldgs.length === 1 && isCivilian(first.kind)) {
-        const cap = BUILDING_GARRISON_CAPACITY[first.kind];
+        const cap = garrisonCapacity(first.kind);
         pills.push(
           `<span class="unit-pill" style="border-color:#52c4ff;">Garrison: ${first.garrison} / ${cap}</span>`
         );

@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::sim::World;
 use crate::types::{
-    MatchStatus, ARTILLERY_COST, MAX_SMOKE_CLOUDS as TYPES_MAX_SMOKE_CLOUDS, NEUTRAL_ID,
-    PARALLEL_ENABLED, SIM_FLAG_MATCH_OVER, SIM_FLAG_PARALLEL, SIM_FLAG_PAUSED, SIM_TICK_DT,
+    MatchStatus, MAX_SMOKE_CLOUDS as TYPES_MAX_SMOKE_CLOUDS, NEUTRAL_ID, PARALLEL_ENABLED,
+    SIM_FLAG_MATCH_OVER, SIM_FLAG_PARALLEL, SIM_FLAG_PAUSED, SIM_TICK_DT,
 };
 
 // ---------------------------------------------------------------------------
@@ -436,7 +436,7 @@ impl RenderSnapshotBuffer {
             let hp_u16 = (hp.round() as u32).min(u16::MAX as u32);
             let max_hp_u16 = (max_hp.round() as u32).min(u16::MAX as u32);
 
-            let aux_byte = u.aux_byte(i);
+            let aux_byte = u.aux_byte(&world.vars, i);
 
             let meta_packed = (u.kind[i] as u32)
                 | ((u.team[i] as u32) << 8)
@@ -794,7 +794,8 @@ impl RenderSnapshotBuffer {
             let q = &world.buildings.queue[bi];
             q_len = q.items.len() as u32;
             if let Some(&first_kind) = q.items.first() {
-                q_prog = (q.progress_sec / first_kind.build_time_sec().max(0.1)).clamp(0.0, 1.0);
+                q_prog = (q.progress_sec / world.vars.unit(first_kind).build_time.max(0.1))
+                    .clamp(0.0, 1.0);
             }
             for (slot, &k) in q.items.iter().take(4).enumerate() {
                 q_p0 |= (k as u32) << (slot * 8);
@@ -821,7 +822,7 @@ impl RenderSnapshotBuffer {
         self.hud[HUD_FX_EVENT_COUNT] = fx_out as u32;
         self.hud[HUD_MAX_FX_EVENTS] = self.max_fx_events as u32;
         self.hud[HUD_ARTILLERY_COOLDOWN_SEC] = arty_cd.max(0.0).to_bits();
-        self.hud[HUD_ARTILLERY_COST] = ARTILLERY_COST as u32;
+        self.hud[HUD_ARTILLERY_COST] = world.vars.artillery.cost as u32;
         self.hud[HUD_SMOKE_COOLDOWN_SEC] = smoke_cd.max(0.0).to_bits();
         self.hud[HUD_SMOKE_CLOUD_COUNT] = smoke_out as u32;
 

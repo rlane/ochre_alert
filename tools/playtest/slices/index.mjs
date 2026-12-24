@@ -20,6 +20,8 @@ import {
 } from '../lib/checks.mjs';
 import { renderBurstStrip, renderFilmstrip, saveScreenshot } from '../lib/filmstrip.mjs';
 import { runModeSwitching, runModeSwitchingMainThread } from './modes.mjs';
+import { runConsole } from './console.mjs';
+import { runLeaveMatch } from './leaveMatch.mjs';
 import { runBugReportDialog, runLobbyAiPicker, runLobbyBugReport, runLoadFailure, runMpRejoin } from './ui.mjs';
 
 function fmtTelemetrySubtitle(t) {
@@ -1015,6 +1017,8 @@ export const SLICE_REGISTRY = {
   bug_report_dialog: runBugReportDialog,
   mp_rejoin: runMpRejoin,
   load_failure: runLoadFailure,
+  console: runConsole,
+  leave_match: runLeaveMatch,
   mode_switching: runModeSwitching,
   mode_switching_main_thread: runModeSwitchingMainThread,
 };

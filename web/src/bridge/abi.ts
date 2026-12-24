@@ -28,15 +28,8 @@ import {
   SNAPSHOT_HEADER_WORDS,
   UNIT_STRIDE_WORDS,
 } from './generated/abi';
-import {
-  ARTILLERY_COST,
-  BUILDING_GARRISON_CAPACITY,
-  DEFAULT_MAP_HEIGHT,
-  DEFAULT_MAP_WIDTH,
-  DEFAULT_UNIT_CAP,
-  PASSIVE_INCOME_PER_SEC,
-  STARTING_CREDITS,
-} from './generated/balance';
+import { DEFAULT_MAP_HEIGHT, DEFAULT_MAP_WIDTH, STARTING_CREDITS } from './generated/balance';
+import { DEFAULT_GAME_VARS } from './generated/gameVars';
 
 export * from './generated/abi';
 export * from './generated/balance';
@@ -46,7 +39,12 @@ export const AREA_SCRAP_RADIUS = 28;
 
 /** Whether units can garrison it. */
 export function isCivilian(kind: BuildingKind): boolean {
-  return BUILDING_GARRISON_CAPACITY[kind] > 0;
+  return (
+    kind === BuildingKind.CivilianSmall ||
+    kind === BuildingKind.CivilianLarge ||
+    kind === BuildingKind.CivilianBlock ||
+    kind === BuildingKind.CivilianTower
+  );
 }
 
 const BYTES_PER_WORD = 4;
@@ -249,12 +247,12 @@ export function createLocalSnapshotViews(
 
   // Default local HUD values
   views.hudF32[HudWord.Credits] = STARTING_CREDITS;
-  views.hudF32[HudWord.IncomePerSec] = PASSIVE_INCOME_PER_SEC;
-  views.hudU32[HudWord.UnitCap] = DEFAULT_UNIT_CAP;
+  views.hudF32[HudWord.IncomePerSec] = DEFAULT_GAME_VARS.economy.passive_income;
+  views.hudU32[HudWord.UnitCap] = DEFAULT_GAME_VARS.economy.unit_cap;
   views.hudU32[HudWord.WinningTeam] = 255;
   views.hudU32[HudWord.MaxFxEvents] = MAX_FX_EVENTS;
   views.hudF32[HudWord.ArtilleryCooldownSec] = 0;
-  views.hudU32[HudWord.ArtilleryCost] = ARTILLERY_COST;
+  views.hudU32[HudWord.ArtilleryCost] = DEFAULT_GAME_VARS.artillery.cost;
   views.hudF32[HudWord.SmokeCooldownSec] = 0;
   views.hudU32[HudWord.SmokeCloudCount] = 0;
   return views;

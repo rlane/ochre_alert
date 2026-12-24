@@ -1,0 +1,336 @@
+# Ochre Alert game variables
+#
+# The balance of the game: what things cost, how strong and fast they are, and how the rules
+# around them work. The simulation reads all of these while it runs.
+#
+# To try out other values, start a skirmish with "Allow cheats" on, press / and type for example
+#   set units.tank.speed 8
+# "list" shows all variables, "export" downloads this file with your changes, and "import" loads
+# such a file. Changes last until the match ends.
+#
+# Units: distances are in tiles, times in seconds, speeds in tiles per second and turn rates in
+# radians per second. A "mult" is multiplied with: 0.5 halves, 1 changes nothing, 2 doubles.
+#
+# Bots pay the same prices as you do, but they plan with the defaults.
+
+
+[economy]
+passive_income = 10.0        # credits per second for every player. AI difficulty multiplies this
+unit_cap = 120               # supply that each player's units may use; teams of 5 or more start with less
+cancel_refund = 0.75         # share of the price of the unbuilt part, for a cancelled building
+
+[oil_derrick]
+income_solo = 3.0            # credits per second per player and derrick, in teams of 1
+income_small_team = 2.0      # ... in teams of 2 to 4
+income_large_team = 1.0      # ... in teams of 5 or more
+capture_time = 40.0          # for one engineer. Two are twice as fast
+capture_bounty = 250.0       # credits for a capture, shared by the players who took part
+capture_hold_time = 5.0      # how long an abandoned capture keeps its progress
+capture_decay_time = 30.0    # then, how long a full capture would take to decay to nothing
+
+
+# --- Units ---
+# supply: how much of the unit cap the unit uses.
+# vision: how far it sees from low ground.
+# scrap: share of the cost that its wreck is worth.
+
+[units.engineer]
+max_hp = 60.0
+cost = 100
+supply = 1
+build_time = 6.0
+speed = 3.6
+turn_rate = 8.0
+vision = 21.6
+scrap = 0.0
+
+[units.infantry]
+max_hp = 80.0
+cost = 80
+supply = 1
+build_time = 4.0
+speed = 4.0
+turn_rate = 9.0
+vision = 27.0
+scrap = 0.0
+
+[units.tank]
+max_hp = 550.0
+cost = 400
+supply = 3
+build_time = 12.0
+speed = 5.4
+turn_rate = 2.4
+vision = 30.0                # less than the range of the cannon, so tanks need scouts
+scrap = 0.5
+
+[units.helicopter]
+max_hp = 260.0
+cost = 650
+supply = 4
+build_time = 16.0
+speed = 10.5
+turn_rate = 3.8
+vision = 39.0
+scrap = 0.5
+
+
+# --- Buildings ---
+# build_time: for one engineer.
+# garrison: how many infantry fit inside.
+
+[buildings.barracks]
+max_hp = 2000.0
+cost = 1200
+build_time = 25.0
+vision = 18.0
+
+[buildings.factory]
+max_hp = 3000.0
+cost = 2200
+build_time = 40.0
+vision = 18.0
+
+[buildings.helipad]
+max_hp = 2500.0
+cost = 2000
+build_time = 35.0
+vision = 20.0
+
+[buildings.civilian_small]
+max_hp = 900.0
+garrison = 6
+vision = 14.0
+
+[buildings.civilian_large]
+max_hp = 1800.0
+garrison = 12
+vision = 14.0
+
+[buildings.civilian_block]
+max_hp = 2800.0
+garrison = 16
+vision = 14.0
+
+[buildings.civilian_tower]
+max_hp = 4500.0
+garrison = 20
+vision = 14.0
+
+[buildings.oil_derrick]
+max_hp = 10000.0             # only for show: nothing damages derricks
+vision = 10.0
+
+
+# --- Weapons ---
+# cooldown: from one shot to the next.
+# siege_mult: damage to buildings.
+# splash_radius: size of the explosion.
+#
+# spread is how far a shot may stray to each side, in radians:
+#   base: at no distance
+#   at_range: added at full range
+#   curve: how late in the range that sets in. 1 is linear, more is later
+#   moving: added while the shooter moves
+#   fortified_mult: for fortified shooters
+#
+# flight is how a shell or rocket travels. Bullets hit at once and have none.
+#   max_lead: how far ahead of a moving target the shooter aims at most
+#   min_time, max_time: limits on the expected time to the target
+#   extra_time: how long it flies on after it should have hit
+
+[weapons.rifle]              # infantry against infantry and engineers
+range = 16.0
+damage = 13.0
+cooldown = 0.45
+siege_mult = 0.5
+spread.base = 0.02
+spread.at_range = 0.08
+spread.curve = 1.4
+spread.moving = 0.06
+spread.fortified_mult = 0.72
+
+[weapons.bazooka]            # infantry against tanks, buildings and helicopters
+range = 28.0
+damage = 68.0
+cooldown = 2.2
+siege_mult = 0.7
+splash_radius = 1.35
+spread.base = 0.025
+spread.at_range = 0.09
+spread.curve = 1.5
+spread.moving = 0.05         # only widens the lane that must be clear of allies
+spread.fortified_mult = 0.75
+flight.speed = 26.0
+flight.max_lead = 0.0
+flight.min_time = 0.08
+flight.max_time = 1.8
+flight.extra_time = 0.45
+
+[weapons.bazooka_anti_air]   # what is different when a bazooka fires at a helicopter
+spread_base = 0.015
+spread_at_range = 0.055
+flight.speed = 34.0
+flight.max_lead = 10.0
+flight.min_time = 0.08
+flight.max_time = 1.6
+flight.extra_time = 0.45
+
+[weapons.tank_cannon]        # tanks against everything on the ground
+range = 54.0
+damage = 98.0
+cooldown = 2.4               # longer with an empty ready rack, and under suppression
+siege_mult = 1.45
+splash_radius = 2.0
+spread.base = 0.015
+spread.at_range = 0.1
+spread.curve = 1.8
+spread.moving = 0.09
+spread.fortified_mult = 1.0
+flight.speed = 88.0
+flight.max_lead = 8.0
+flight.min_time = 0.04
+flight.max_time = 1.1
+flight.extra_time = 0.3
+
+[weapons.heli_rocket]        # helicopters against tanks, buildings and helicopters
+range = 21.0
+damage = 90.0
+cooldown = 1.05
+siege_mult = 1.15
+splash_radius = 2.05
+spread.base = 0.02
+spread.at_range = 0.07
+spread.curve = 1.5
+spread.moving = 0.035
+spread.fortified_mult = 1.0
+flight.speed = 34.0
+flight.max_lead = 10.0
+flight.min_time = 0.08
+flight.max_time = 1.0
+flight.extra_time = 0.3
+
+[weapons.heli_gun]           # helicopters against infantry and engineers
+range = 17.0
+damage = 15.0
+cooldown = 0.35
+siege_mult = 0.5
+spread.base = 0.025
+spread.at_range = 0.08
+spread.curve = 1.4
+spread.moving = 0.04
+spread.fortified_mult = 1.0
+
+[weapons.splash]
+edge_mult = 0.75             # damage to what an explosion catches without a direct hit
+
+
+# --- What only some units do ---
+
+[infantry]
+fortify_time = 3.5           # to dig in
+unfortify_time = 2.0         # to pack up again
+bazooka_wait = 3.0           # how long infantry in the open must stand still to use bazookas
+regen_per_sec = 1.0          # health regained out of combat
+regen_delay = 10.0           # how long after the last damage that starts
+regen_max = 0.65             # share of full health that it stops at
+
+[engineer]
+auto_repair_radius = 26.0    # how far idle engineers look for something to repair
+salvage_time = 1.5           # to pick up scrap
+respawn_time = 12.0          # for a player with no engineer or barracks, at a teammate's barracks
+fallback_respawn_time = 18.0 # ... at a teammate's factory or helipad
+
+[tank]
+turret_turn_rate = 1.2
+ready_rack = 4               # shells that can be fired at the normal cooldown
+ready_rack_refill_time = 3.5 # to replace one of those, while not firing
+empty_rack_reload_mult = 0.8 # reload speed without them
+armor_front = 0.65           # damage taken from the front
+armor_side = 1.15
+armor_rear = 1.65
+
+[helicopter]
+max_rockets = 8
+rearm_time = 4.0             # on a helipad
+rocket_aim_degrees = 9.0     # how well the nose must point at the target to fire rockets
+gun_aim_degrees = 22.5       # ... and the gun
+fuze_radius = 1.8            # rockets go off this close to an enemy helicopter
+
+
+# --- Protection ---
+
+[cover]
+fortified_mult = 0.34        # damage taken by fortified infantry
+building_mult = 0.6          # ... by infantry in a building
+forest_mult = 0.6            # ... in a forest
+crops_mult = 0.8             # ... among crops
+min_mult = 0.28              # the least that the above can multiply to
+tank_shell_fortified_mult = 0.28 # further reduction of tank shells against fortified infantry
+artillery_fortified_mult = 0.75  # artillery against fortified infantry, in place of fortified_mult
+collapse_hp = 0.25           # share of full health left to infantry whose building collapses
+
+[stealth]
+detect_radius = 3.2          # how close enemies notice infantry hidden in forests and buildings
+crops_detect_radius = 12.0   # ... among crops
+fire_reveal_time = 2.5       # how long firing gives them away
+
+[suppression]                # 0 is calm, 1 is pinned down
+threshold = 0.45             # from here a unit shows as suppressed
+radius = 5.5                 # how close enemy fire must pass
+hold_time = 0.5              # how long suppression lasts before it fades
+recovery_time = 4.5          # to fade from 1 to 0
+bullet = 0.1                 # added by a bullet passing close by
+rocket = 0.24
+tank_shell = 0.32
+in_cover_mult = 0.5          # for fortified infantry and infantry in buildings
+move_slow = 0.2              # share of speed that infantry and engineers lose when pinned down
+spread_increase = 0.3        # added share of spread
+tank_reload_increase = 0.25  # added share of the tank's cooldown
+
+
+# --- Repair ---
+
+[repair]
+building_per_sec = 35.0      # health per second, by one engineer
+tank_per_sec = 28.0          # ... for a tank in the field
+tank_max = 0.5               # share of full health that field repair stops at
+garrison_max = 0.6666667     # ... that repair of a civilian building stops at
+factory_per_sec = 70.0       # for a tank in a factory
+helipad_per_sec = 50.0       # for a helicopter on a helipad
+cost = 0.18                  # price of repairing all health, as a share of what the thing costs
+broke_credits = 50.0         # players with less than this repair for free, but slower
+broke_mult = 0.5             # how much slower
+
+
+# --- Support calls ---
+# delay: from the call to the first impact, at least 0.75.
+# scatter_visible, scatter_shroud: how far off shells may land, for a target in sight or not.
+
+[artillery]
+cost = 1000.0
+cooldown = 60.0
+delay = 15.0
+shells = 6
+shell_interval = 0.5
+scatter_visible = 11.25
+scatter_shroud = 27.0
+damage = 260.0
+splash_radius = 5.5
+suppression = 0.65
+suppression_radius = 8.0
+
+[smoke]
+cost = 500.0
+cooldown = 30.0
+delay = 6.0
+shells = 4
+shell_interval = 0.5
+scatter_visible = 11.25
+scatter_shroud = 27.0
+cloud_radius = 7.0
+cloud_time = 25.0
+vision = 3.5                 # how far units see into, out of and through smoke
+
+[fog]
+high_ground_vision = 1.2     # vision added for each tile of height

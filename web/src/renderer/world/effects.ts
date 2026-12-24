@@ -1,13 +1,11 @@
 import type { SfxEngine } from '../../audio/sfxEngine';
 import {
-  ARTILLERY_IMPACT_DELAY_SEC,
   FxEventKind,
   HudWord,
   ProjectileKind,
-  SMOKE_CLOUD_RADIUS,
-  SMOKE_IMPACT_DELAY_SEC,
   UnitKind,
 } from '../../bridge/abi';
+import { vars } from '../../bridge/gameVars';
 import { FxEventRecord, NOBODY } from '../../bridge/records';
 import type { SimBridge } from '../../bridge/simBridge';
 import { pingCodeToKind } from '../../net/netProtocol';
@@ -145,7 +143,7 @@ export class BattleEffects {
       vfx.spawnArtilleryExplosion(x, y, z, large, surface.placeCrater(x, z, large));
       sfx.playWorld('artilleryBoom', x, z, 1.45);
     } else if (kind === ProjectileKind.SmokeShell) {
-      vfx.spawnSmokeShellImpact(x, y, z, Math.max(4, radius || SMOKE_CLOUD_RADIUS));
+      vfx.spawnSmokeShellImpact(x, y, z, Math.max(4, radius || vars.smoke.cloud_radius));
       sfx.playWorld('smokePop', x, z, 1.0);
     } else {
       vfx.spawnExplosion(x, y, z, size, 0xff922b, surface.placeCrater(x, z, size));
@@ -185,7 +183,7 @@ export class BattleEffects {
 
   /** Marks where artillery or smoke will come down. `seconds` until then can be left out. */
   public playArtilleryFlare(x: number, y: number, z: number, isSmoke: boolean, seconds = 0): void {
-    const usual = isSmoke ? SMOKE_IMPACT_DELAY_SEC : ARTILLERY_IMPACT_DELAY_SEC;
+    const usual = isSmoke ? vars.smoke.delay : vars.artillery.delay;
     this.vfx.flares.spawn(x, y, z, seconds || usual, isSmoke);
     this.sfx.playWorld(isSmoke ? 'smokeFlare' : 'artilleryFlare', x, z, 1.15);
   }

@@ -18,8 +18,9 @@ use rts_proto::{
 use rts_sim::map_layout::{self, MapLayout};
 use rts_sim::types::{
     BuildingKind, MapPingKind, SmokeCloud, UnitKind, MAP_PING_DURATION_TICKS,
-    MAP_PING_MAX_PER_TEAM, NEUTRAL_ID, SMOKE_CLOUD_DURATION_SEC, UNIT_FLAG_WORKING,
+    MAP_PING_MAX_PER_TEAM, NEUTRAL_ID, UNIT_FLAG_WORKING,
 };
+use rts_sim::vars::{defaults, DefaultStats};
 use rts_sim::TerrainGrid;
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
@@ -175,7 +176,7 @@ pub fn client_view_to_observation_with_pings<'a>(
             z: dequantize_coord(c.pos_z),
             radius: (c.radius_q4 as f32) * 0.25,
             remaining_sec: (c.remaining_ds as f32) * 0.1,
-            max_duration_sec: SMOKE_CLOUD_DURATION_SEC,
+            max_duration_sec: defaults().smoke.cloud_time,
         })
         .collect();
 

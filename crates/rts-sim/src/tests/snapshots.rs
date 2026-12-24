@@ -19,7 +19,7 @@ fn snapshot_abi_packing_and_double_buffer_swap() {
     world.local_team_id = NEUTRAL_ID; // Sees everything.
     world
         .scrap
-        .spawn(9_999, 128.0, 1.0, 128.0, 0.5, UnitKind::Tank);
+        .spawn(9_999, 128.0, 1.0, 128.0, 0.5, UnitKind::Tank, 200);
     world.step();
 
     let mut snaps = DoubleBufferedSnapshots::with_default_capacities(200);

@@ -2,9 +2,9 @@
 
 use crate::sim::World;
 use crate::types::{
-    is_pos_in_smoke, stealth_detect_radius, BuildingKind, SmokeCloud, BLDG_FLAG_ALIVE,
-    BLDG_FLAG_RUINED, MAX_TEAMS, NEUTRAL_ID, SMOKE_CLOSE_VISION_RADIUS, UNIT_FLAG_ALIVE,
-    UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED, UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
+    is_pos_in_smoke, BuildingKind, SmokeCloud, BLDG_FLAG_ALIVE, BLDG_FLAG_RUINED, MAX_TEAMS,
+    NEUTRAL_ID, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED, UNIT_FLAG_REVEALED,
+    UNIT_FLAG_STEALTH,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -26,6 +26,7 @@ impl World {
         // Scenarios edit the terrain before they call this.
         self.fow.forget_cache();
         self.fow.update_with_smoke(
+            &self.vars,
             &self.terrain,
             &self.units,
             &self.buildings,
@@ -72,7 +73,7 @@ impl World {
             let ux = self.units.pos_x[unit_idx];
             let uz = self.units.pos_z[unit_idx];
             if is_pos_in_smoke(&self.smoke_clouds, ux, uz) {
-                let close_r = SMOKE_CLOSE_VISION_RADIUS;
+                let close_r = self.vars.smoke.vision;
                 let close_r_sq = close_r * close_r;
                 let mut has_close_observer = false;
                 self.spatial
@@ -226,7 +227,7 @@ impl World {
                 let px = self.units.pos_x[i];
                 let pz = self.units.pos_z[i];
                 let my_team = self.units.team[i];
-                let detect_r = stealth_detect_radius(flags);
+                let detect_r = self.vars.stealth_detect_radius(flags);
                 let det_sq = detect_r * detect_r;
                 let mut enemy_close = false;
 
@@ -275,6 +276,7 @@ impl World {
 
         // Parallel per-team FoW update (with smoke LoS blocking) + sticky last-seen Civilian Buildings (#27)
         self.fow.update_with_smoke(
+            &self.vars,
             &self.terrain,
             &self.units,
             &self.buildings,

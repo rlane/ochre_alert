@@ -154,7 +154,7 @@ impl Steering<'_> {
         {
             // Halt cleanly with vel = 0 and face the structure or Tank being worked on
             let face_target = dz.atan2(dx);
-            self.hull = turn_toward(self.hull, face_target, kind.hull_turn_rate() * dt);
+            self.hull = turn_toward(self.hull, face_target, self.ctx.stats.turn_rate * dt);
             self.reached_goal = true;
             self.flags &= !UNIT_FLAG_MOVING;
         } else if let Some(slot_facing) = formation_facing {
@@ -164,7 +164,7 @@ impl Steering<'_> {
             // (so unfortified Infantry are already facing a Building/Tank/Helicopter ready to fortify!)
             if dist_sq > 1e-4 && kind != UnitKind::Tank {
                 let face_target = dz.atan2(dx);
-                self.hull = turn_toward(self.hull, face_target, kind.hull_turn_rate() * dt);
+                self.hull = turn_toward(self.hull, face_target, self.ctx.stats.turn_rate * dt);
             }
             self.reached_goal = true;
             self.flags &= !UNIT_FLAG_MOVING;
@@ -199,7 +199,7 @@ impl Steering<'_> {
         let inf_combat_facing =
             matches!(kind, UnitKind::Infantry | UnitKind::Tank) && units.no_target_ticks[i] < 12;
         if !inf_combat_facing {
-            self.hull = turn_toward(self.hull, slot_facing, kind.hull_turn_rate() * dt);
+            self.hull = turn_toward(self.hull, slot_facing, self.ctx.stats.turn_rate * dt);
         }
         // Keep FormationSlot active (quietly parked) while any nearby same-team unit
         // is still moving/settling, so if a passing teammate nudges us aside we step
@@ -250,7 +250,7 @@ impl Steering<'_> {
             let perp_z = ovx / olen;
             // Step perpendicular to the oncoming ally's path (away from its centerline)
             let side = if (units.ids[i] & 1) == 0 { 1.0 } else { -1.0 };
-            let step_spd = kind.move_speed() * 0.85 * cx.suppressed_speed_mult();
+            let step_spd = self.ctx.stats.speed * 0.85 * cx.suppressed_speed_mult();
             let try_step = |s: f32| -> Option<(f32, f32, f32, f32)> {
                 let vx = perp_x * s * step_spd;
                 let vz = perp_z * s * step_spd;

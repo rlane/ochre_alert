@@ -15,8 +15,8 @@ node tools/playtest/run-playtest.mjs --slices=bridge_pathing,opening_build,fores
 # Include a forked 32-player mid-battle .oastate checkpoint
 node tools/playtest/run-playtest.mjs --slices=all --checkpoint=/path/to/slice.oastate --out-dir=/path/to/artifacts
 
-# Lobby, F9 dialog and rejoin (mp_rejoin needs `cargo build -p rts-server`)
-node tools/playtest/run-playtest.mjs --slices=lobby_ai_picker,lobby_bug_report,bug_report_dialog,mp_rejoin,load_failure,mode_switching,mode_switching_main_thread
+# Lobby, F9 dialog and rejoin (mp_rejoin and leave_match need `cargo build -p rts-server`)
+node tools/playtest/run-playtest.mjs --slices=lobby_ai_picker,lobby_bug_report,bug_report_dialog,mp_rejoin,load_failure,mode_switching,mode_switching_main_thread,console,leave_match
 
 # Quick boot + HUD baseline audit (1280x720 and 1920x1080)
 node tools/playtest/run-playtest.mjs --baseline-only
@@ -42,6 +42,8 @@ node tools/playtest/biome-verify.mjs target/shots alpine_village/4              
 9. `lobby_bug_report` — Loads a bug report from the lobby, twice, and shows an error for a bad file.
 10. `bug_report_dialog` — `F9` freezes the game, hotkeys stay in the text box, the saved report is complete, pause state is restored.
 11. `mp_rejoin` — Two browsers host and join through the lobby; the joiner rejoins after a page reload and after a dropped connection.
+12. `console` — `/` opens the console; cheats, game variables, export and import work with "Allow cheats" on, and are refused without.
+13. `leave_match` — The new map is all that shows when a match starts; leaving a skirmish and a server match, and rejoining the latter.
 
 ## Other scripts
 - `mp-playtest.mjs` — 32-player match through `ws-proxy.mjs`, which adds latency and jitter and drops the connection. Its burst-span check fails on machines without a GPU.

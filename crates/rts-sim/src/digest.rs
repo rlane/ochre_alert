@@ -10,6 +10,7 @@ use std::io;
 use serde::Serialize;
 
 use crate::sim::World;
+use crate::vars::defaults;
 
 /// Named digests, one per part of the world, so a mismatch says what diverged.
 pub type StateDigest = Vec<(&'static str, u64)>;
@@ -53,7 +54,7 @@ impl World {
             .iter()
             .map(|team| team.iter().collect())
             .collect();
-        vec![
+        let mut digest = vec![
             ("units", digest_of(&self.units)),
             ("buildings", digest_of(&self.buildings)),
             ("projectiles", digest_of(&self.projectiles)),
@@ -71,7 +72,11 @@ impl World {
                 )),
             ),
             ("telemetry", digest_of(&self.compute_pathing_telemetry())),
-        ]
+        ];
+        if &self.vars != defaults() {
+            digest.push(("vars", digest_of(&self.vars)));
+        }
+        digest
     }
 
     /// Digests the effects emitted by the latest [`World::step`].

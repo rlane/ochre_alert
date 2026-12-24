@@ -11,9 +11,10 @@ use std::fmt::{Debug, Display, Write};
 use std::path::Path;
 
 use rts_sim::abi::{self, CommandType};
-use rts_sim::combat::{HELI_ROCKET_RANGE, INF_RIFLE_RANGE, TANK_CANNON_RANGE, TANK_SHELL_GRAVITY};
+use rts_sim::combat::TANK_SHELL_GRAVITY;
 use rts_sim::terrain::SAME_TEAM_BUILDING_KEEPOUT_TILES;
 use rts_sim::types::*;
+use rts_sim::vars::defaults;
 use rts_testkit::{assert_all_golden, check_golden};
 
 const ABI_RS: &str = include_str!("../src/abi.rs");
@@ -254,98 +255,15 @@ fn balance_ts() -> String {
         DEFAULT_MAP_WIDTH = DEFAULT_MAP_WIDTH,
         DEFAULT_MAP_HEIGHT = DEFAULT_MAP_HEIGHT,
         STARTING_CREDITS = STARTING_CREDITS,
-        PASSIVE_INCOME_PER_SEC = PASSIVE_INCOME_PER_SEC,
-        DEFAULT_UNIT_CAP = DEFAULT_UNIT_CAP,
-        ENGINEER_AUTO_REPAIR_RADIUS = ENGINEER_AUTO_REPAIR_RADIUS,
-        HELI_MAX_ROCKETS = HELI_MAX_ROCKETS,
         TANK_SHELL_GRAVITY = TANK_SHELL_GRAVITY,
         SAME_TEAM_BUILDING_KEEPOUT_TILES = SAME_TEAM_BUILDING_KEEPOUT_TILES,
     );
-    out.push('\n');
-    // Smoke shells scatter over the same area as artillery shells.
-    write_constants!(
-        out,
-        ARTILLERY_COST = ARTILLERY_COST,
-        ARTILLERY_COOLDOWN_SEC = ARTILLERY_COOLDOWN_SEC,
-        ARTILLERY_IMPACT_DELAY_SEC = ARTILLERY_WARNING_SEC,
-        ARTILLERY_VISIBLE_RADIUS = ARTILLERY_VISIBLE_SCATTER_RADIUS,
-        ARTILLERY_SHROUD_RADIUS = ARTILLERY_SHROUD_SCATTER_RADIUS,
-        SMOKE_COST = SMOKE_COST,
-        SMOKE_COOLDOWN_SEC = SMOKE_COOLDOWN_SEC,
-        SMOKE_IMPACT_DELAY_SEC = SMOKE_IMPACT_DELAY_SEC,
-        SMOKE_VISIBLE_RADIUS = ARTILLERY_VISIBLE_SCATTER_RADIUS,
-        SMOKE_SHROUD_RADIUS = ARTILLERY_SHROUD_SCATTER_RADIUS,
-        SMOKE_CLOUD_RADIUS = SMOKE_CLOUD_RADIUS,
-        SMOKE_CLOUD_DURATION_SEC = SMOKE_CLOUD_DURATION_SEC,
-    );
 
     let by_difficulty: Vec<_> = (0..4).map(ai_income_multiplier_for_difficulty).collect();
-    let by_team_size: Vec<_> = (0..=MAX_PLAYERS)
-        .map(oil_derrick_income_per_player)
-        .collect();
     out.push_str("\n/** Indexed by AI difficulty. */\n");
     write_constants!(out, AI_INCOME_MULTIPLIERS = format!("{by_difficulty:?}"));
-    out.push_str("\n/** Extra credits per second per player per Oil Derrick, by team size. */\n");
-    write_constants!(out, DERRICK_INCOME_PER_PLAYER = format!("{by_team_size:?}"));
-
-    let number = "number";
-    write_table(
-        &mut out,
-        "UNIT_COSTS",
-        "UnitKind",
-        number,
-        unit_kinds(),
-        |k| k.credit_cost(),
-    );
-    write_table(
-        &mut out,
-        "UNIT_SUPPLY",
-        "UnitKind",
-        number,
-        unit_kinds(),
-        |k| k.supply_cost(),
-    );
-    write_table(
-        &mut out,
-        "UNIT_MAX_HP",
-        "UnitKind",
-        number,
-        unit_kinds(),
-        |k| k.max_hp(),
-    );
-    out.push_str("\n/** Range of the main weapon (rifle, cannon, rockets); 0 if unarmed. */");
-    write_table(
-        &mut out,
-        "UNIT_WEAPON_RANGE",
-        "UnitKind",
-        number,
-        unit_kinds(),
-        |k| match k {
-            UnitKind::Engineer => 0.0,
-            UnitKind::Infantry => INF_RIFLE_RANGE,
-            UnitKind::Tank => TANK_CANNON_RANGE,
-            UnitKind::Helicopter => HELI_ROCKET_RANGE,
-        },
-    );
 
     let kind = "BuildingKind";
-    out.push_str("\n/** 0 for buildings that players cannot build. */");
-    write_table(
-        &mut out,
-        "BUILDING_COSTS",
-        kind,
-        number,
-        building_kinds(),
-        |k| k.credit_cost(),
-    );
-    write_table(
-        &mut out,
-        "BUILDING_MAX_HP",
-        kind,
-        number,
-        building_kinds(),
-        |k| k.max_hp(),
-    );
     out.push_str("\n/** Size in tiles along X and Z. */");
     let pair = "readonly [number, number]";
     write_table(
@@ -358,14 +276,6 @@ fn balance_ts() -> String {
             let (x, z) = k.footprint();
             format!("[{x}, {z}]")
         },
-    );
-    write_table(
-        &mut out,
-        "BUILDING_GARRISON_CAPACITY",
-        kind,
-        number,
-        building_kinds(),
-        |k| k.garrison_capacity(),
     );
     let units = "readonly UnitKind[]";
     write_table(
@@ -382,6 +292,31 @@ fn balance_ts() -> String {
             format!("[{}]", produced.join(", "))
         },
     );
+    out
+}
+
+/// The defaults of all game variables, nested as in `game_vars.toml`.
+fn game_vars_ts() -> String {
+    let mut out = format!("{HEADER}\nexport const DEFAULT_GAME_VARS = {{\n");
+    let mut open: Vec<String> = Vec::new();
+    for (path, value) in defaults().list() {
+        let mut groups: Vec<String> = path.split('.').map(String::from).collect();
+        let name = groups.pop().expect("paths aren't empty");
+        let shared = open.iter().zip(&groups).take_while(|(a, b)| a == b).count();
+        while open.len() > shared {
+            open.pop();
+            writeln!(out, "{}}},", "  ".repeat(open.len() + 1)).unwrap();
+        }
+        for group in &groups[shared..] {
+            open.push(group.clone());
+            writeln!(out, "{}{group}: {{", "  ".repeat(open.len())).unwrap();
+        }
+        writeln!(out, "{}{name}: {value},", "  ".repeat(open.len() + 1)).unwrap();
+    }
+    while open.pop().is_some() {
+        writeln!(out, "{}}},", "  ".repeat(open.len() + 1)).unwrap();
+    }
+    out.push_str("};\n");
     out
 }
 
@@ -405,6 +340,7 @@ fn golden_client_constants() {
     assert_all_golden([
         check_golden(generated.join("abi.ts"), &abi_ts()),
         check_golden(generated.join("balance.ts"), &balance_ts()),
+        check_golden(generated.join("gameVars.ts"), &game_vars_ts()),
         check_golden(
             root.join("tools/playtest/lib/generated/enums.mjs"),
             &playtest_enums_mjs(),

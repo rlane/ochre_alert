@@ -35,8 +35,9 @@ use crate::types::{
     clamp_team_count, nearest_map_size, ActiveMapPing, MapPingFxEvent, MatchConfig, MatchStatus,
     MechanicsCounters, PendingArtilleryStrike, PlayerState, SmokeCloud, UnitKind, WorldFxQueue,
     BLDG_FLAG_ALIVE, MAP_PING_DURATION_TICKS, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID, SIM_TICK_DT,
-    TANK_READY_RACK_MAX, TANK_READY_RACK_REFILL_SEC, UNIT_FLAG_ALIVE,
+    UNIT_FLAG_ALIVE,
 };
+use crate::vars::{defaults, GameVars};
 use std::collections::HashMap;
 
 /// Parallel per-unit movement & turret step output.
@@ -62,6 +63,10 @@ struct UnitStepOut {
 /// Complete authoritative/client simulation world state.
 #[derive(Debug, Clone)]
 pub struct World {
+    /// Game variables. Change them with [`World::set_vars`].
+    pub vars: GameVars,
+    /// Whether [`World::run_console_command`] works.
+    pub cheats_allowed: bool,
     pub tick: u32,
     pub paused: bool,
     pub match_status: MatchStatus,
@@ -125,6 +130,8 @@ impl World {
         let w = terrain.width;
         let h = terrain.height;
         Self {
+            vars: defaults().clone(),
+            cheats_allowed: false,
             tick: 0,
             paused: false,
             match_status: MatchStatus::InProgress,
@@ -192,7 +199,16 @@ impl World {
             let id = world.alloc_entity_id();
             let (fx, fz) = civ.kind.footprint();
             world.buildings.spawn(
-                id, civ.kind, NEUTRAL_ID, NEUTRAL_ID, civ.x, y, civ.z, 1.0, 0,
+                &world.vars,
+                id,
+                civ.kind,
+                NEUTRAL_ID,
+                NEUTRAL_ID,
+                civ.x,
+                y,
+                civ.z,
+                1.0,
+                0,
             );
             world
                 .terrain
@@ -285,21 +301,24 @@ impl World {
                 .atan2(world.terrain.width as f32 * 0.5 - px);
             let id = world.alloc_entity_id();
 
-            world.units.spawn(UnitSpawn {
-                id,
-                kind: UnitKind::Engineer,
-                team: tid as u8,
-                owner: p.player_id,
-                pos_x: px,
-                pos_y: py,
-                pos_z: pz,
-                heading,
-                target_x: px,
-                target_z: pz,
-                rocket_count: 0,
-                extra_flags: 0,
-                phase: (pid as f32) * 0.7,
-            });
+            world.units.spawn(
+                &world.vars,
+                UnitSpawn {
+                    id,
+                    kind: UnitKind::Engineer,
+                    team: tid as u8,
+                    owner: p.player_id,
+                    pos_x: px,
+                    pos_y: py,
+                    pos_z: pz,
+                    heading,
+                    target_x: px,
+                    target_z: pz,
+                    rocket_count: 0,
+                    extra_flags: 0,
+                    phase: (pid as f32) * 0.7,
+                },
+            );
         }
 
         if let Some(first) = config.players.first() {
@@ -313,7 +332,7 @@ impl World {
             .rebuild(&world.units, &world.buildings, &world.scrap);
         world
             .fow
-            .update(&world.terrain, &world.units, &world.buildings);
+            .update(&world.vars, &world.terrain, &world.units, &world.buildings);
         world.update_last_seen_civilian_buildings();
         world
             .fow
@@ -380,6 +399,8 @@ impl World {
         }
         let cap = cp.units.len().max(128);
         let mut world = Self {
+            vars: cp.vars.unwrap_or_else(|| defaults().clone()),
+            cheats_allowed: cp.cheats_allowed,
             tick: cp.tick,
             paused: cp.paused,
             match_status: cp.match_status,
@@ -529,17 +550,19 @@ impl World {
             if (self.units.flags[i] & UNIT_FLAG_ALIVE) != 0
                 && self.units.kind[i] == UnitKind::Tank as u8
                 && self.units.weapon_cd[i] <= 0.0
-                && self.units.ready_rack[i] < TANK_READY_RACK_MAX
+                && self.units.ready_rack[i] < self.vars.tank.ready_rack
             {
                 self.units.ready_rack_refill_sec[i] += dt;
-                while self.units.ready_rack_refill_sec[i] + 1e-4 >= TANK_READY_RACK_REFILL_SEC
-                    && self.units.ready_rack[i] < TANK_READY_RACK_MAX
+                while self.units.ready_rack_refill_sec[i] + 1e-4
+                    >= self.vars.tank.ready_rack_refill_time
+                    && self.units.ready_rack[i] < self.vars.tank.ready_rack
                 {
-                    self.units.ready_rack_refill_sec[i] =
-                        (self.units.ready_rack_refill_sec[i] - TANK_READY_RACK_REFILL_SEC).max(0.0);
+                    self.units.ready_rack_refill_sec[i] = (self.units.ready_rack_refill_sec[i]
+                        - self.vars.tank.ready_rack_refill_time)
+                        .max(0.0);
                     self.units.ready_rack[i] += 1;
                 }
-                if self.units.ready_rack[i] >= TANK_READY_RACK_MAX {
+                if self.units.ready_rack[i] >= self.vars.tank.ready_rack {
                     self.units.ready_rack_refill_sec[i] = 0.0;
                 }
             }

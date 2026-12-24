@@ -1,6 +1,6 @@
 # Ochre Alert (`rts-sim`) Mechanics Reference
 
-The numbers behind the rules in [DESIGN.md](../DESIGN.md). They come from `crates/rts-sim/src/{types,combat,sim}.rs`; when a value changes there, update it here.
+The numbers behind the rules in [DESIGN.md](../DESIGN.md). Most are defaults of game variables in `crates/rts-sim/src/game_vars.toml`, which cheats can change during a match; the rest are constants in `crates/rts-sim/src/`. When a value changes there, update it here.
 
 ## 1. Core Simulation, Supply & Economy
 - **Tick rate:** `20 Hz` (`dt = 0.05s`).
@@ -12,7 +12,7 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). They come from `crate
   - `1 = Normal` -> **`1.00×`** (`10.0 cr/s`, default)
   - `2 = Hard` -> **`1.30×`** (`13.0 cr/s`)
   - `3 = Brutal` -> **`1.60×`** (`16.0 cr/s`, uses Hard decision cadence)
-- **Refunds:** canceled building **`75%`** of the unbuilt value (`BUILD_CANCEL_REFUND_RATIO`), canceled queued unit `100%`.
+- **Refunds:** canceled building **`75%`** of the unbuilt value (`economy.cancel_refund`), canceled queued unit `100%`.
 - **Scrap:** dead **Tanks (`200` cr)** and **Helicopters (`325` cr)** drop **50% of their cost**. Infantry and Engineers drop none. Salvage time: **`1.5s`**. Explosive splash destroys scrap.
 - **Oil Derricks (`BuildingKind::OilDerrick`):**
   - **Indestructible** (never auto-targeted, grants **`10.0`** tile vision radius once owned).
@@ -39,7 +39,7 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). They come from `crate
 
 > Tank cannon range (`54.0`) exceeds Tank vision (`30.0`) by `24.0` tiles, so Tanks need Infantry or Helicopter spotters to use it.
 
-## 3. Weapons & Combat (`combat/`; all weapon numbers are in `combat/weapons.rs`)
+## 3. Weapons & Combat (`combat/`; the weapon numbers are under `weapons` in `game_vars.toml`)
 | Unit / Weapon | Targets | Range | Damage | Cooldown | Splash | Siege Mult | Notes |
 |---|---|---:|---:|---:|---:|---:|---|
 | **Infantry Rifle** | Ground Inf/Eng only | 16.0 | 13.0 | 0.45s | 0 | — | |
@@ -50,7 +50,7 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). They come from `crate
 
 - **Directional Tank Armor:** damage taken is **`0.65×`** from the front (`|angle| <= 45°`), **`1.15×`** from the sides (`45° < |angle| <= 135°`) and **`1.65×`** from the rear.
 - **Tank Ready Rack:** Holds **`4` shells** at `2.4s` reload. Once empty, reload slows to `80%` speed (**`3.0s`**). Refills 1 shell per **`3.5s`** of idle non-firing time.
-- **Tank Shells vs Fortified Infantry:** an extra **`0.28×`** on top of `FORTIFY_DAMAGE_MULT` (`0.34 × 0.28 ≈ 0.095×` raw damage).
+- **Tank Shells vs Fortified Infantry:** an extra **`0.28×`** on top of `cover.fortified_mult` (`0.34 × 0.28 ≈ 0.095×` raw damage).
 - **Suppression:** Nearby shots/impacts within `5.5` tiles build suppression (`0.10` bullet, `0.24` rocket, `0.32` tank shell; `UNIT_FLAG_SUPPRESSED` at `>= 0.45`; decays in `4.5s` after `0.5s` hold). Full suppression applies `-20%` Inf/Eng speed, `+30%` spread, and `+25%` Tank reload cooldown.
 - **Fortify:** `0.34×` dmg, crush-immune, instant Bazookas, tighter aim (`0.72×` rifle spread, `0.75×` bazooka), `3.5s` dig-in / `2.0s` pack-up (cannot shoot while doing either). `Move`, `FormationMove`, `AttackMove` and `Garrison` orders pack up automatically, including mid dig-in or queued behind `Fortify`, so a separate unfortify order is wasted.
 - **Forest and garrison cover:** `0.60×` dmg (combined with Fortify, floored at **`0.28×`**) and stealth (`3.2`t detect / `2.5s` fire reveal). Forest blocks Tanks.

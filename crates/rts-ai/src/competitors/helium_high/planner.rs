@@ -1,5 +1,6 @@
 //! Macro economy planner, building placement spiral search, and FoW-only scout selector.
 
+use rts_sim::vars::{DefaultStats};
 use rts_sim::types::{BuildingKind, FowState, PlayerCommand, UnitKind};
 
 use crate::apm::CommandPriority;

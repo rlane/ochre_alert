@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import {
   MAX_SMOKE_CLOUDS,
-  SMOKE_CLOUD_DURATION_SEC,
   SMOKE_CLOUD_STRIDE_WORDS,
   SmokeCloudWord,
 } from '../../bridge/abi';
+import { vars } from '../../bridge/gameVars';
 import { InstancedAttributes } from '../instancing';
 
 const PUFFS_PER_CLOUD = 14;
@@ -194,7 +194,7 @@ export class SmokeClouds {
       const remaining = clouds[word + SmokeCloudWord.RemainingSec];
       if (!(fullRadius > 0.25) || !(remaining > 0) || !isExplored(x, z)) continue;
 
-      const swell = smoothstep((SMOKE_CLOUD_DURATION_SEC - remaining) / SWELL_SEC);
+      const swell = smoothstep((vars.smoke.cloud_time - remaining) / SWELL_SEC);
       const alpha = swell * smoothstep(remaining / FADE_SEC);
       if (alpha <= 0.005) continue;
       const radius = fullRadius * (0.38 + 0.62 * swell);

@@ -3,7 +3,6 @@
 use crate::sim::World;
 use crate::types::{
     BuildingKind, UnitKind, BLDG_FLAG_ALIVE, BLDG_FLAG_PRODUCING, BLDG_FLAG_UNDER_CONSTRUCTION,
-    BUILD_CANCEL_REFUND_RATIO,
 };
 
 impl World {
@@ -22,17 +21,17 @@ impl World {
         if !bkind.can_produce(kind) || self.buildings.queue[bi].items.len() >= 8 {
             return;
         }
-        let cost = kind.credit_cost() as f32;
+        let cost = self.vars.unit(kind).cost as f32;
         let supply_used = self.player_supply_used(player_id);
         let Some(ps) = self.players.get_mut(player_id as usize) else {
             return;
         };
-        if ps.credits < cost || supply_used + kind.supply_cost() > ps.unit_cap as u32 {
+        if ps.credits < cost || supply_used + self.vars.unit(kind).supply > ps.unit_cap as u32 {
             return;
         }
         // Upfront payment + weighted supply reservation (DESIGN.md Section 3)
         ps.credits -= cost;
-        ps.unit_count = (supply_used + kind.supply_cost()).min(u16::MAX as u32) as u16;
+        ps.unit_count = (supply_used + self.vars.unit(kind).supply).min(u16::MAX as u32) as u16;
         self.buildings.queue[bi].items.push(kind);
         self.buildings.flags[bi] |= BLDG_FLAG_PRODUCING;
     }
@@ -58,7 +57,8 @@ impl World {
         let bkind =
             BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
         let unbuilt = (1.0 - self.buildings.build_progress[bi]).clamp(0.0, 1.0);
-        let refund = (bkind.credit_cost() as f32) * unbuilt * BUILD_CANCEL_REFUND_RATIO;
+        let refund =
+            (self.vars.building(bkind).cost as f32) * unbuilt * self.vars.economy.cancel_refund;
         if let Some(ps) = self.players.get_mut(player_id as usize) {
             ps.credits += refund;
         }
@@ -77,8 +77,10 @@ impl World {
             self.buildings.flags[bi] &= !BLDG_FLAG_PRODUCING;
         }
         if let Some(ps) = self.players.get_mut(player_id as usize) {
-            ps.credits += removed.credit_cost() as f32;
-            ps.unit_count = ps.unit_count.saturating_sub(removed.supply_cost() as u16);
+            ps.credits += self.vars.unit(removed).cost as f32;
+            ps.unit_count = ps
+                .unit_count
+                .saturating_sub(self.vars.unit(removed).supply as u16);
         }
     }
 

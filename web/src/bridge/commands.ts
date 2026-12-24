@@ -2,12 +2,12 @@ import {
   BuildingKind,
   CommandType,
   FowState,
-  UNIT_COSTS,
   UnitFlags,
   UnitKind,
   UnitWord,
   isCivilian,
 } from './abi';
+import { unitVars } from './gameVars';
 import { buildingCanProduceUnit, type ProductionQueueItem } from './production';
 import type { SimBridge } from './simBridge';
 
@@ -220,7 +220,7 @@ export class Commands {
 
   /** Shows the unit in the queue at once, if the player can afford it. */
   private showQueued(buildingId: number, unitKind: UnitKind): void {
-    const cost = UNIT_COSTS[unitKind];
+    const cost = unitVars(unitKind).cost;
     if (this.sim.telemetry.credits < cost) return;
     this.sim.telemetry.credits -= cost;
     const queue = this.queueOf(buildingId);
