@@ -3,7 +3,7 @@ name: ai-evolution-round
 description: >-
   End-to-end coordinator runbook for executing a competitive Ochre Alert RTS AI
   evolution round: syncing master, rotating the dual Hall of Fame, briefing and
-  launching the 4 model-owned competitors in parallel (Gemini via swarm, Claude
+  launching the 4 model-owned competitors in parallel (Gemini via headless `agy -p`, Claude
   via headless Claude Code CLI), auditing and integrating submissions, running
   genetic constant evolution (`scripts/evolve-round.sh`), executing the official
   unseen-seed 1v1 and 2v2 tournaments, and updating bot catalog/golden files.
@@ -22,8 +22,6 @@ Execute a complete competitive AI evolution round (`Round N`) for the 4 active m
 >
 > - **Worker edit & context discipline (measured: output tokens + context re-reads drive Gemini quota):** every worker brief must say (a) make SMALL edits: patch only the changed lines via `Edits` hunks — never re-emit whole functions or files, and no single `edit_file` call over ~8 KB; (b) when context reaches ~200k tokens, compact/summarize and continue (Claude: `/compact`; Gemini workers: write progress to `NOTES.md`, then continue from a short self-summary instead of carrying the whole history); (c) read ~100-line slices, never whole files. Behavior-preserving refactors are done once, not every round.
 > - **Quota accounting:** the coordinator runs `scripts/agy-quota.sh snap <N> before` at the start of Phase 1 and `scripts/agy-quota.sh snap <N> after` at the end of Phase 7, then `scripts/agy-quota.sh report <N>` (wraps `agy usage`; the binary is `~/.local/bin/agy`) and includes the Gemini/Claude weekly + 5-hour points used in the final report.
->
-> **Swarm authorization:** This skill explicitly instructs the coordinator to use the `swarm` tool (`title`, `status`, `add`, `kill`, `post_message`, `read_board`) to manage the Gemini competitor workers (`carbon_med`, `neon_high`).
 
 ---
 
@@ -31,7 +29,7 @@ Execute a complete competitive AI evolution round (`Round N`) for the 4 active m
 
 1. **Preflight & Sync** — Check environment/disk, merge latest `master`, determine round `N`.
 2. **Prep & Dual-HoF Rotation (Claude Opus)** — Rotate `hof_prev1`/`hof_prev2`, write `round_<N>_brief.md` + launch prompts, commit.
-3. **Parallel Competitor Execution** — Launch all 4 bots in fresh sessions (`swarm` for Gemini, `claude` CLI for Claude).
+3. **Parallel Competitor Execution** — Launch all 4 bots in fresh sessions (`scripts/run-gemini-worker.sh` / `agy -p` for Gemini, `claude` CLI for Claude).
 4. **Audit & Integrate** — Verify strict per-folder ownership, fair-play/APM/gene tests (0 warnings), commit.
 5. **Genetic Evolution** — Run `scripts/evolve-round.sh <N>` to tune declared `genes.rs` constants and commit accepted genomes.
 6. **Official 1v1 + 2v2 Tournaments** — Run 120 unseen 1v1 games + 120 unseen 2v2 games (`--suite round:<N+1>`), build combined standings.
@@ -101,18 +99,12 @@ rm -f /tmp/rts_arena_budget_r<N>_*.count
 
 Always launch **fresh sessions** each round (relying on `<bot>/NOTES.md` for continuity) to prevent multi-round context/cache cost bloat.
 
-1. **Gemini competitors via headless `agy -p` (preferred, no swarm needed; verified working incl. `resume`, JSON `usage` tokens, `conversation_id`):**
+1. **Gemini competitors via headless `agy -p` (`resume`, JSON `usage` tokens and `conversation_id` supported):**
    ```bash
    setsid nohup scripts/run-gemini-worker.sh fresh carbon_med "$SCRATCH/r<N>_gemini_carbon_prompt.md" > /tmp/r<N>_carbon.log 2>&1 < /dev/null &
    setsid nohup scripts/run-gemini-worker.sh fresh neon_high  "$SCRATCH/r<N>_gemini_neon_prompt.md"  > /tmp/r<N>_neon.log  2>&1 < /dev/null &
    ```
    It creates `<repo>-wt-carbon-med` / `<repo>-wt-neon-high` worktrees (override `CARBON_WORKTREE`/`NEON_WORKTREE`; `GEMINI_MODEL`/`GEMINI_EFFORT`/`GEMINI_TIMEOUT=45m`), logs JSON to `ai_arena/gemini_sessions/`, and prints the final message + worktree HEAD. Always detach with `setsid nohup` or the worker dies with your shell. Reset worktrees to the prep commit first (`git -C <wt> reset --hard <HEAD>`). Use `resume` to nudge. Treat the worktree HEAD as the submission commit.
-   *Fallback — Gemini competitors via `swarm`:*
-   - Check `swarm status`; kill any stale previous-round Gemini workers (`carbon-med-r<N-1>`, `neon-high-r<N-1>`). Never kill parked worktrees still referenced by `run-claude-worker.sh`.
-   - Set swarm title: `swarm title "Ochre Alert RTS AI — 4-Model League (Round <N>)"`.
-   - Spawn fresh shared-workspace workers using the short brief template in [references/brief-and-prompts.md](./references/brief-and-prompts.md#2-gemini-swarm-worker-brief):
-     - `name: "carbon-med-r<N>"`, `model: "gemini-4-carbon-medium"`, `workspace: "share"`
-     - `name: "neon-high-r<N>"`, `model: "gemini-4-neon-high"`, `workspace: "share"`
 2. **Claude competitors via headless Claude Code CLI:**
    - Launch both in parallel as background commands (`WaitMsBeforeAsync: 500`, `NotificationTimeoutSeconds: 1800`):
      ```bash
@@ -120,7 +112,7 @@ Always launch **fresh sessions** each round (relying on `<bot>/NOTES.md` for con
      scripts/run-claude-worker.sh fresh sonnet_high "$SCRATCH/r<N>_sonnet_prompt.md"
      ```
 3. **Wait reactively:** End your turn without polling or `sleep`. As each finishes, track progress (4/4).
-   - If a worker lags past ~35–40 minutes after the other 3 finish, send one wrap-up nudge on the board (`@<worker>`).
+   - If a worker lags past ~35–40 minutes after the other 3 finish, nudge it with `scripts/run-gemini-worker.sh resume <bot> "Run test, commit, and reply with the hash"` (or the Claude equivalent).
    - If a Claude worker exits cleanly with verified uncommitted edits in its worktree, commit them cleanly in Phase 4.
 
 ---
@@ -133,7 +125,7 @@ scripts/finish-round.sh <N> --prep-head "$PREP_HEAD" \
   --carbon "$C_REV" --neon "$N_REV" --opus "$O_REV" --sonnet "$S_REV" \
   --preset standard
 ```
-This script audits strict per-folder ownership & `genome.json` integrity, checks out all 4 folders, runs `competitor` fair-play/APM/gene tests (failing on any compiler warning), commits the integration, runs `scripts/evolve-round.sh <N>`, builds `rts-arena`, runs both 120-game unseen-seed tournaments (`--suite round:<N+1>`), verifies `0` APM drops and `<= 80` peak APM, and writes `ai_arena/tournaments/round_<N>.md` + `ai_arena/current_leaders.env`. Kill finished Gemini swarm workers after integration succeeds.
+This script audits strict per-folder ownership & `genome.json` integrity, checks out all 4 folders, runs `competitor` fair-play/APM/gene tests (failing on any compiler warning), commits the integration, runs `scripts/evolve-round.sh <N>`, builds `rts-arena`, runs both 120-game unseen-seed tournaments (`--suite round:<N+1>`), verifies `0` APM drops and `<= 80` peak APM, and writes `ai_arena/tournaments/round_<N>.md` + `ai_arena/current_leaders.env`.
 
 Manual reference for each phase (for debugging or partial reruns):
 
@@ -227,6 +219,12 @@ Run genetic evolution **after** integrating the 4 submissions and **before** the
      CARGO_INCREMENTAL=0 cargo test -p rts-ai --test client_catalog --test golden
      ```
 3. Commit all Round `N` tournament reports, `current_leaders.env`, catalog/doc updates, and regenerated goldens (`web/src/bridge/generated/aiCatalog.ts`, `crates/rts-ai/tests/golden/*.txt`).
+   **Do not forget the tournament result files** — `finish-round.sh` writes them but does not commit them. Stage them explicitly (never `git add -A`) and verify nothing is left untracked:
+   ```bash
+   git add ai_arena/tournaments/round_<N>.md ai_arena/tournaments/round_<N>_1v1.{md,json} ai_arena/tournaments/round_<N>_2v2.{md,json} \
+     ai_arena/evolution/round_<N> ai_arena/quota/round_<N>_*.txt ai_arena/current_leaders.env
+   git status --short | grep -v -E '^\?\? (TODO.md|old-bugs/|scripts/deploy-server.sh)'   # must show nothing untracked under ai_arena/
+   ```
 4. Sync all 4 active worktrees (`git -C <wt> reset --hard <HEAD>`).
 5. Present a concise report to the user with:
    - Combined + 1v1 + 2v2 standings table (with clickable `file://` links to reports)

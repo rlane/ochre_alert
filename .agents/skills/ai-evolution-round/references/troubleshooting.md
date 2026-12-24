@@ -18,7 +18,7 @@
 ## Compute Lock Contention & Stalled Workers
 - `scripts/arena-worker.sh`, `scripts/evolve-round.sh`, and `scripts/bench-evolve.sh` share `/tmp/rts_arena_compute.lock` so each build/arena run uses all CPU cores cleanly without oversubscription.
 - **Never** run `scripts/evolve-round.sh` while competitor workers are still running — run it strictly after all 4 workers finish and are integrated.
-- If a Gemini swarm worker is `state: waiting` with uncommitted files and no running `cargo`/`rts-arena` process (`ps -eo pid,etime,cmd | grep -E "claude|rts-arena|cargo"`), check the tail of its transcript log: if an earlier background task was killed (e.g., after a disk-full interruption), nudge it via `post_message` (`@<worker>`) to re-run cleanly.
+- If a Gemini `agy -p` worker exited with uncommitted files, inspect its worktree (`git -C <wt> status`), then `scripts/run-gemini-worker.sh resume <bot> "Re-run test cleanly, commit, and reply with the hash"`.
 
 ## Uncommitted Claude Worktrees
 - Occasionally a headless Claude worker finishes its evals and `test` cleanly but forgets `git commit`. Before running the ownership audit, check `git -C "$WORKTREE" status --porcelain` — if all dirty files are inside `crates/rts-ai/src/competitors/<bot_id>/`, commit them in the worker worktree first, then integrate normally.

@@ -49,9 +49,9 @@ Write `$SCRATCH/r<N>_opus_prompt.md` and `$SCRATCH/r<N>_sonnet_prompt.md`:
 
 ---
 
-## 2. Gemini Swarm Worker Brief
+## 2. Gemini Worker Prompt (`agy -p`)
 
-Keep swarm briefs concise so workers save tokens by reading `round_<N>_brief.md` directly:
+Keep worker prompts concise so workers save tokens by reading `round_<N>_brief.md` directly:
 
 ```markdown
 You are **Gemini <Model Display>** (`<bot_id>`), competing in **Round <N>** (4-model field: `neon_high`, `carbon_med`, `sonnet_high`, `opus_med`).
@@ -67,7 +67,7 @@ Use `ARENA_ROUND=<N>` with `<MAIN_REPO>/scripts/arena-worker.sh` (`trace` & `tes
 
 **Context & Turn Efficiency (target <= 25–30 turns):** Use `rg -n` to locate symbols and read only ~100-line slices (never page through multi-thousand-line files). Batch independent reads in parallel and multi-hunk edits into one `edit_file` (`Edits`) call. Use `--interval 120` (or filtered slices) for `trace`. Follow the **Code Structure Rules** at the end of `docs/WORKER_PLAYBOOK.md` (`< 3,000` lines, `< 600`/file, no function over ~120 lines, standard `## Module Map` in `NOTES.md`). **Edit & context discipline:** make SMALL edits — patch only changed lines with `Edits` hunks, never re-emit whole functions/files, keep each `edit_file` call under ~8 KB; when your context nears ~200k tokens, compact (Claude: `/compact`) or write progress into `NOTES.md` and continue from a short summary.
 
-Run `test` (0 warnings), `git commit` inside your worktree, and post your commit hash + concise summary to `@coordinator`.
+Run `test` (0 warnings), `git commit` inside your worktree, and reply with your commit hash + concise summary.
 ```
 
 ---
