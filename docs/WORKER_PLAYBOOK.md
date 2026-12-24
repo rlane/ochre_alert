@@ -21,11 +21,11 @@ WRAPPER="$(git rev-parse --show-toplevel)/scripts/arena-worker.sh"  # or <repo>/
 "$WRAPPER" <bot_id> trace --a bot:<bot_id> --b bot:opus_med --seed 101 --interval 60
 
 # 2. Fast 1-command regression gate (~12s, 1 budget unit):
-#    Runs 4-game `--suite check` vs `hof:prev1` AND vs current league #1 (or #2 if you are #1).
+#    Runs 32-game `--suite check` (8x replicated seeds; `mini`=64, `fast`=128, `full`=256, `val`=192 games) vs `hof:prev1` AND vs current league #1 (or #2 if you are #1).
 "$WRAPPER" <bot_id> check
 
 # 2b. Fast 2v2 regression gate (~12-20s, 1 budget unit):
-#    4-game `--mode 2v2 --suite check` vs `hof:prev1` AND vs league #1 (or #2 if you are #1).
+#    32-game `--mode 2v2 --suite check` vs `hof:prev1` AND vs league #1 (or #2 if you are #1).
 "$WRAPPER" <bot_id> check2v2
 
 # 3. Targeted 8-game scrimmage or frozen Hall-of-Fame benchmark (~10-20s, 1 budget unit):
@@ -33,7 +33,7 @@ WRAPPER="$(git rev-parse --show-toplevel)/scripts/arena-worker.sh"  # or <repo>/
 "$WRAPPER" <bot_id> eval --a bot:<bot_id> --b hof:prev2 --mode 1v1 --suite mini
 "$WRAPPER" <bot_id> eval --a bot:<bot_id> --b bot:carbon_med --mode 2v2 --suite check
 
-# 4. Generalization check on unseen seeds (16 games, ~20-35s, 1 budget unit):
+# 4. Generalization check on unseen seeds (128 games, ~15s on 16 cores, 1 budget unit):
 "$WRAPPER" <bot_id> eval --a bot:<bot_id> --b hof:prev1 --mode 1v1 --suite fast
 
 # 5. Mandatory audit before committing (FREE). Runs the full `competitor` test suite: strict FoW +

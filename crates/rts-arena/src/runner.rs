@@ -51,6 +51,8 @@ impl MatchMode {
 /// First seed of the maps `evolve` searches on, and of those it holds out for its final check.
 /// Each round uses the next 10,000. Official tournament seeds stay far below.
 pub const SEARCH_SEEDS: u64 = 1_000_000;
+/// Multiplier on the number of seeds in the developer suites (`check`, `mini`, `fast`, `full`, `val`).
+pub const DEV_SUITE_SCALE: u64 = 8;
 pub const GATE_SEEDS: u64 = 2_000_000;
 
 /// Map and size of an evolution seed. Twelve seeds in a row cover every pairing.
@@ -61,15 +63,15 @@ pub fn evolution_map(seed: u64) -> (MapId, u32) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalSuite {
-    /// 4 games: 2 diverse seeds x 2 mirrored sides (ultra-fast regression smoke gate)
+    /// 32 games (4 x 8): 2 diverse seeds x 8 replicas x 2 mirrored sides (ultra-fast regression smoke gate)
     Check,
-    /// 8 games: 4 dev seeds x 2 mirrored sides (fast iteration screening)
+    /// 64 games: 4 dev seeds x 8 replicas x 2 mirrored sides (fast iteration screening)
     Mini,
-    /// 16 games: 8 dev seeds x 2 mirrored sides (thorough dev screening)
+    /// 128 games: 8 dev seeds x 8 replicas x 2 mirrored sides (thorough dev screening)
     Fast,
-    /// 32 games: 16 dev seeds x 2 mirrored sides (full promotion gate)
+    /// 256 games: 16 dev seeds x 8 replicas x 2 mirrored sides (full promotion gate)
     Full,
-    /// 24 games: 12 strictly held-out unseen seeds (4 per map) x 2 mirrored sides (overfit check!)
+    /// 192 games: 12 strictly held-out unseen seeds (4 per map) x 8 replicas x 2 mirrored sides (overfit check!)
     Val,
     /// 8 games: 4 round-specific rotating unseen seeds x 2 mirrored sides
     Round(u32),
@@ -187,6 +189,15 @@ impl EvalSuite {
                     (base + 83, 320),
                 ]
             }
+        };
+        // Developer suites (check/mini/fast/full/val) are replicated `DEV_SUITE_SCALE`x with extra
+        // seeds `seed + k * 100_000` (k = 0 keeps the original seeds so `trace --seed 101` still works).
+        // Official `round:N` / `round_fast:N` suites keep their size so results stay comparable.
+        let cases: Vec<(u64, u32)> = match self {
+            Self::Round(_) | Self::RoundFast(_) => cases,
+            _ => (0..DEV_SUITE_SCALE)
+                .flat_map(|k| cases.iter().map(move |&(seed, size)| (seed + k * 100_000, size)))
+                .collect(),
         };
         // Four or eight games do not divide evenly among three maps, so rounds start on different ones.
         let first_map = match self {
