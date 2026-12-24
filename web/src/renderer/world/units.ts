@@ -120,12 +120,23 @@ export class UnitRenderer {
     for (const pool of this.pools) pool.flush();
   }
 
+  /** Whether the unit at this index is in the snapshot, but not shown to the user. */
+  public isHiddenAt(index: number): boolean {
+    return this.isHidden(scratchUnit.read(this.context.sim.views, index));
+  }
+
   /** A server only sends what the player may see, but the local simulation has everything. */
   private isHidden(unit: UnitRecord): boolean {
     const { sim, frame } = this.context;
     if (unit.team === sim.localTeamId || frame.isOmniscient) return false;
     if (!frame.isVisible(unit.x, unit.z)) return true;
     return unit.has(UnitFlags.Stealth) && !unit.has(UnitFlags.Revealed);
+  }
+
+  /** Whether to show what only a unit's own team may know; those who only watch may know it all. */
+  private showsDetails(unit: UnitRecord): boolean {
+    const { sim } = this.context;
+    return unit.team === sim.localTeamId || !sim.isPlaying;
   }
 
   private isOwn(unit: UnitRecord): boolean {
@@ -165,11 +176,11 @@ export class UnitRenderer {
   }
 
   private drawInfantry(unit: UnitRecord, index: number): void {
-    const { sim, frame, vfx } = this.context;
+    const { frame, vfx } = this.context;
     const { x, y, z, team } = unit;
     if (unit.has(UnitFlags.Stealth)) {
       this.color.multiplyScalar(0.76);
-      if (team === sim.localTeamId && frame.zoom < MAX_ZOOM.unselectedUnitBars) {
+      if (this.showsDetails(unit) && frame.zoom < MAX_ZOOM.unselectedUnitBars) {
         // Shows above the trees that hide the unit.
         vfx.bars.addBar(x, y + 3.1, z, 1, 0.62, 0.36, 2, getTeamPrimaryHex(team));
       }
@@ -255,7 +266,7 @@ export class UnitRenderer {
   private drawWeaponRange(unit: UnitRecord): void {
     const { sim, frame, rings } = this.context;
     const range = weaponRange(unit.kind);
-    if (range <= 0 || !unit.has(UnitFlags.Selected) || unit.owner !== sim.localPlayerId) return;
+    if (range <= 0 || !unit.has(UnitFlags.Selected) || !sim.canSelect(unit.owner)) return;
     const y = Math.max(MIN_RING_Y, sim.sampleHeight(unit.x, unit.z)) + 0.24;
     const border = Math.max(0.28, Math.min(0.85, frame.zoom * 0.0115));
     rings.addWeaponRange(unit.x, y, unit.z, range, border);
@@ -290,7 +301,7 @@ export class UnitRenderer {
 
   /** The health bar, and badges around it, or in its place if it isn't shown. */
   private drawStatus(unit: UnitRecord): void {
-    const { sim, frame, controlGroupOf, vfx } = this.context;
+    const { frame, controlGroupOf, vfx } = this.context;
     const { bars } = vfx;
     const { x, z } = unit;
     const { barWidth, barY, badgeSize } = UNIT_LOOKS[unit.kind];
@@ -310,9 +321,9 @@ export class UnitRenderer {
       bars.addBadge(x, y, z, right, BAR_HEIGHT * 0.5 + badgeSize * 0.44, badgeSize, group);
     }
 
-    const isAllied = unit.team === sim.localTeamId;
+    const showsDetails = this.showsDetails(unit);
     const holdsFire =
-      unit.kind === UnitKind.Infantry && isAllied && unit.has(UnitFlags.HoldFire);
+      unit.kind === UnitKind.Infantry && showsDetails && unit.has(UnitFlags.HoldFire);
     const sideUp = hasBar ? 0 : 0.04;
     if (holdsFire) {
       const size = 0.56;
@@ -326,7 +337,7 @@ export class UnitRenderer {
       if (holdsFire) right = hasBar ? -right : -size * 0.62;
       bars.addBadge(x, y, z, right, sideUp, size, BADGE_SUPPRESSED);
     }
-    if (isAllied && unit.has(UnitFlags.LofBlocked)) {
+    if (showsDetails && unit.has(UnitFlags.LofBlocked)) {
       const up = hasBar ? BAR_HEIGHT * 0.5 + badgeSize * 0.58 : 0.46;
       bars.addBadge(x, y, z, 0, up, badgeSize, BADGE_LOF_BLOCKED);
     }

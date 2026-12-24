@@ -107,7 +107,7 @@ Defined in the table of `crates/rts-proto/src/command.rs`. The client writes the
 | `0x0D` | `ToggleAreaCollect` | `engineer_ids: Vec<u32>`, `enabled: bool`, `center_x: f32`, `center_z: f32`, `radius: f32` |
 | `0x0E` | `HelipadReload` | `unit_ids: Vec<u32>`, `helipad_id: u32` (`0`=nearest friendly Helipad) |
 | `0x0F` | `QueueUnit` | `building_id: u32`, `unit_kind: u8`, `count: u8` (`1..=16`) |
-| `0x10` | `CancelQueue` | `building_id: u32`, `slot_index: u8` |
+| `0x10` | `CancelQueue` | `building_id: u32`, `slot_index: u8` (`>= 8`: the building itself, if unfinished) |
 | `0x11` | `CancelBuilding` | `building_id: u32` |
 | `0x12` | `SetRally` | `building_id: u32`, `x: f32`, `z: f32`, `target_entity_id: u32` (`0` if world point) |
 | `0x13` | `HoldFire` | `unit_ids: Vec<u32>`, `mode: u8` (`0=Toggle`, `1=Enable`, `2=Disable`; ABI `CommandType::HoldFire = 24`) |

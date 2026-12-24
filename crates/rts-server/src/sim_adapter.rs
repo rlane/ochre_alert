@@ -962,7 +962,7 @@ mod tests {
         let target_x = (x0 + 8.0).clamp(24.0, world.terrain.width as f32 - 24.0);
         let target_z = z0.clamp(24.0, world.terrain.height as f32 - 24.0);
 
-        // Place unarmed Engineer spotters safely outside the 13.5-tile scatter + 5.5-tile splash
+        // Place unarmed Engineer spotters safely outside the 11.25-tile scatter + 8-tile splash
         // envelope so both teams maintain uninterrupted live FowState::Visible across the full impact zone.
         let _friendly_spotter_w =
             world.spawn_match_unit(UnitKind::Engineer, 0, 0, target_x - 19.5, target_z, 0.0);

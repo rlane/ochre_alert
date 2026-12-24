@@ -101,16 +101,13 @@ export class Selection {
     return { count: bases.length, any: on > 0, all: on > 0 && on === bases.length };
   }
 
-  /** The selected buildings that the player can produce units in. */
+  /** The player's selected buildings that produce units, or will once they are finished. */
   public productionBuildings(): BuildingInfo[] {
     return this.buildingIds
       .map((id) => this.sim.findBuildingById(id))
       .filter(
         (b): b is BuildingInfo =>
-          b !== null &&
-          b.owner === this.sim.localPlayerId &&
-          (b.flags & BuildingFlags.UnderConstruction) === 0 &&
-          isProductionBuilding(b.kind)
+          b !== null && b.owner === this.sim.localPlayerId && isProductionBuilding(b.kind)
       );
   }
 
@@ -211,10 +208,10 @@ export class Selection {
       if (!isAlive || !wanted.has(entityId)) continue;
       const meta = u32[b + BuildingWord.MetaPacked];
       const kind = (meta & 0xff) as BuildingKind;
-      const isOwn = ((meta >>> 16) & 0xff) === this.sim.localPlayerId;
+      const canSelect = this.sim.canSelect((meta >>> 16) & 0xff);
       const isInspectable =
         isCivilian(kind) || kind === BuildingKind.OilDerrick;
-      if (!isOwn && !isInspectable) continue;
+      if (!canSelect && !isInspectable) continue;
 
       this.selectBuilding(entityId, survivingIds.length > 0);
       survivingIds.push(entityId);
@@ -230,23 +227,21 @@ export class Selection {
     const survivingIds: number[] = [];
     let sumX = 0;
     let sumZ = 0;
-    if (this.sim.localPlayerId !== 255) {
-      const wanted = new Set<number>(entityIds);
-      const { unitsF32: f32, unitsU32: u32 } = this.sim.views;
-      for (let i = 0; i < this.sim.getUnitCount(); i++) {
-        const base = i * UNIT_STRIDE_WORDS;
-        const flags = u32[base + UnitWord.Flags];
-        // Docked units count, so that Move or Stop can pull them out.
-        if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
-        const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
-        const entityId = u32[base + UnitWord.EntityId];
-        if (owner !== this.sim.localPlayerId || !wanted.has(entityId)) continue;
+    const wanted = new Set<number>(entityIds);
+    const { unitsF32: f32, unitsU32: u32 } = this.sim.views;
+    for (let i = 0; i < this.sim.getUnitCount(); i++) {
+      const base = i * UNIT_STRIDE_WORDS;
+      const flags = u32[base + UnitWord.Flags];
+      // Docked units count, so that Move or Stop can pull them out.
+      if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
+      const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
+      const entityId = u32[base + UnitWord.EntityId];
+      if (!this.sim.canSelect(owner) || !wanted.has(entityId)) continue;
 
-        u32[base + UnitWord.Flags] |= UnitFlags.Selected;
-        survivingIds.push(entityId);
-        sumX += f32[base + UnitWord.PosX];
-        sumZ += f32[base + UnitWord.PosZ];
-      }
+      u32[base + UnitWord.Flags] |= UnitFlags.Selected;
+      survivingIds.push(entityId);
+      sumX += f32[base + UnitWord.PosX];
+      sumZ += f32[base + UnitWord.PosZ];
     }
     if (this.sim.hasLocalSim) {
       this.sim.request('select_entity_ids', { ids: Uint32Array.from(survivingIds) }).catch(() => {

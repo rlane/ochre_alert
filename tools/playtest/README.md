@@ -44,6 +44,8 @@ node tools/playtest/biome-verify.mjs target/shots alpine_village/4              
 11. `mp_rejoin` — Two browsers host and join through the lobby; the joiner rejoins after a page reload and after a dropped connection.
 12. `console` — `/` opens the console; cheats, game variables, export and import work with "Allow cheats" on, and are refused without.
 13. `leave_match` — The new map is all that shows when a match starts; leaving a skirmish and a server match, and rejoining the latter.
+14. `queue_early` — Units queued and a rally point set while a Barracks is under construction take effect once it is finished.
+15. `watching` — In a replay and as a spectator, any unit or building can be selected to inspect it, but not ordered (needs `rts-server`).
 
 ## Other scripts
 - `mp-playtest.mjs` — 32-player match through `ws-proxy.mjs`, which adds latency and jitter and drops the connection. Its burst-span check fails on machines without a GPU.

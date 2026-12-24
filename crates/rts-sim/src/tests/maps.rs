@@ -222,3 +222,42 @@ fn derricks_stand_on_level_pads_and_every_size_runs() {
         }
     }
 }
+
+#[test]
+fn starting_engineers_of_a_team_are_spread_out() {
+    for size in MAP_SIZES {
+        for map in MapId::ALL {
+            for (players, teams) in [(4, 2), (6, 2), (16, 2), (32, 2), (8, 4), (32, 4)] {
+                let mut config = MatchConfig::symmetric_sized(0, players, teams, size, size);
+                config.map = map;
+                config.layout = standard_layout(map, teams, size).map(Arc::new);
+                let w = World::new_match(config);
+                let name = format!("{}/{size}, {players} players, {teams} teams", map.id());
+                let engineers: Vec<usize> = (0..w.units.len())
+                    .filter(|&i| w.units.kind[i] == UnitKind::Engineer as u8)
+                    .collect();
+                assert_eq!(engineers.len(), players as usize, "{name}");
+                // Up to seven fit at the full distance: one in the middle and a ring around it.
+                let least = if players / teams <= 7 { 10.5 } else { 5.0 };
+                for &a in &engineers {
+                    let nearest = engineers
+                        .iter()
+                        .filter(|&&b| b != a && w.units.team[b] == w.units.team[a])
+                        .map(|&b| {
+                            let dx = w.units.pos_x[a] - w.units.pos_x[b];
+                            let dz = w.units.pos_z[a] - w.units.pos_z[b];
+                            (dx * dx + dz * dz).sqrt()
+                        })
+                        .fold(f32::MAX, f32::min);
+                    assert!(nearest >= least, "{name}: {nearest} tiles apart");
+                    let region =
+                        &w.map_metadata.as_ref().unwrap().spawn_regions[w.units.team[a] as usize];
+                    let dx = w.units.pos_x[a] - region.center_x;
+                    let dz = w.units.pos_z[a] - region.center_z;
+                    let out = (dx * dx + dz * dz).sqrt();
+                    assert!(out <= region.radius + 2.0, "{name}: {out} tiles out");
+                }
+            }
+        }
+    }
+}

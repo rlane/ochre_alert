@@ -47,6 +47,13 @@ pub fn apply_suppression_pulse(
     }
 }
 
+/// Pins a unit down completely, whatever cover it is in.
+pub(super) fn suppress_fully(vars: &SuppressionVars, units: &mut UnitStore, ui: usize) {
+    units.suppression[ui] = 1.0;
+    units.suppression_hold_sec[ui] = vars.hold_time;
+    units.flags[ui] |= UNIT_FLAG_SUPPRESSED;
+}
+
 impl Battlefield<'_> {
     /// Applies proximity-weighted suppression to enemy units near segment `a -> b`, and to
     /// infantry inside buildings near it. For a detonation, `a` and `b` are the same point.

@@ -124,6 +124,45 @@ pub struct World {
     motion_chokepoint_crossings: u32,
 }
 
+/// Tiles between the starting engineers of a team, if there is room.
+const SPAWN_SPACING: f32 = 12.0;
+
+/// Where the `slot`-th of `team_size` players starts, relative to the center of a spawn region.
+///
+/// The places are the points of a triangular grid from the center outwards, so that everyone is
+/// equally far from their nearest teammates. The grid shrinks if the team would not fit in `radius`.
+/// It is turned by `heading`, so that teams on opposite sides of the map start alike.
+fn spawn_offset(slot: usize, team_size: usize, radius: f32, heading: f32) -> (f32, f32) {
+    // In units of the spacing. Three rings have room for 37 players, more than there can be.
+    let mut points: Vec<(f32, f32)> = Vec::with_capacity(37);
+    for row in -3_i32..=3 {
+        for column in -3_i32..=3 {
+            if (row + column).abs() <= 3 {
+                let along = column as f32 + row as f32 * 0.5;
+                points.push((along, row as f32 * 0.75_f32.sqrt()));
+            }
+        }
+    }
+    let dist = |&(x, z): &(f32, f32)| (x * x + z * z).sqrt();
+    // The first ones after the center are beside it, seen from the center of the map. Distances
+    // are rounded so that those of a ring count as equal.
+    let order = |p: &(f32, f32)| {
+        (
+            (dist(p) * 100.0).round() as i32,
+            (-p.0.abs() * 100.0) as i32,
+        )
+    };
+    points.sort_by_key(order);
+    let outermost = dist(&points[team_size.clamp(1, points.len()) - 1]);
+    let spacing = SPAWN_SPACING.min(radius / outermost.max(1e-3));
+    let (side, forward) = points[slot % points.len()];
+    let (sin, cos) = heading.sin_cos();
+    (
+        (forward * cos - side * sin) * spacing,
+        (forward * sin + side * cos) * spacing,
+    )
+}
+
 impl World {
     /// Creates an empty world backed by `terrain`.
     pub fn new(terrain: TerrainGrid, unit_capacity: usize) -> Self {
@@ -249,6 +288,10 @@ impl World {
             } else {
                 1.0
             };
+        let mut team_sizes = [0usize; 8];
+        for p in &config.players {
+            team_sizes[(p.team_id % world.team_count) as usize] += 1;
+        }
         let mut team_slot_counts = [0usize; 8];
         for p in &config.players {
             let pid = p.player_id as usize;
@@ -280,16 +323,12 @@ impl World {
             team_slot_counts[tid] += 1;
 
             let sr = &meta.spawn_regions[tid % meta.spawn_regions.len()];
-            let ang = (slot_in_team as f32) * 1.15;
-            let dist = if slot_in_team == 0 {
-                0.0
-            } else {
-                3.5 + (slot_in_team as f32) * 1.15
-            };
-            let raw_x =
-                (sr.center_x + ang.cos() * dist).clamp(4.0, world.terrain.width as f32 - 4.0);
-            let raw_z =
-                (sr.center_z + ang.sin() * dist).clamp(4.0, world.terrain.height as f32 - 4.0);
+            let team_size = team_sizes[tid];
+            let to_center = (world.terrain.height as f32 * 0.5 - sr.center_z)
+                .atan2(world.terrain.width as f32 * 0.5 - sr.center_x);
+            let (dx, dz) = spawn_offset(slot_in_team, team_size, sr.radius, to_center);
+            let raw_x = (sr.center_x + dx).clamp(4.0, world.terrain.width as f32 - 4.0);
+            let raw_z = (sr.center_z + dz).clamp(4.0, world.terrain.height as f32 - 4.0);
             let (px, pz) = world.terrain.find_nearest_footprint_passable(
                 UnitKind::Engineer,
                 raw_x,

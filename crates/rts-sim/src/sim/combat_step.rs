@@ -23,6 +23,7 @@ impl World {
 
         execute_fire_actions(
             &self.vars,
+            self.tick,
             &actions,
             &mut self.units,
             &mut self.buildings,
@@ -37,6 +38,7 @@ impl World {
 
         let spawned_smoke = step_ordnance_and_splash(
             &self.vars,
+            self.tick,
             &mut self.projectiles,
             &mut self.units,
             &mut self.buildings,

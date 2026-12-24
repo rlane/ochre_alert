@@ -51,6 +51,8 @@ export interface Action {
   /** What the help screen says. */
   help?: string | (() => string);
   button?: ActionButton;
+  /** Not for those who only watch. */
+  isOrder?: boolean;
   /** If this returns false, the key goes to the next action with the same key. */
   applies?: (ctx: ActionContext) => boolean;
   run: (ctx: ActionContext, shift: boolean) => void;
@@ -80,6 +82,7 @@ function canAfford({ sim }: ActionContext, unit: UnitKind): boolean {
 
 const TRAIN_ACTIONS: Action[] = PRODUCTION_KEYS.map((key, slot) => ({
   id: `train${slot + 1}`,
+  isOrder: true,
   hotkey: { code: `Key${key}`, label: key },
   button: {
     label: (ctx) => {
@@ -101,6 +104,7 @@ const TRAIN_ACTIONS: Action[] = PRODUCTION_KEYS.map((key, slot) => ({
 function buildAction(id: string, key: string, kind: BuildingKind, name: string): Action {
   return {
     id,
+    isOrder: true,
     hotkey: { code: `Key${key}`, label: key },
     help: `Build ${name}`,
     button: {
@@ -122,7 +126,8 @@ function isServicing(b: BuildingInfo): boolean {
 function findDock({ sim }: ActionContext): BuildingInfo | undefined {
   const docks = sim.selection
     .productionBuildings()
-    .filter((b) => b.kind === BuildingKind.Factory || b.kind === BuildingKind.Helipad);
+    .filter((b) => b.kind === BuildingKind.Factory || b.kind === BuildingKind.Helipad)
+    .filter((b) => (b.flags & BuildingFlags.UnderConstruction) === 0);
   return docks.find(isServicing) ?? docks[0];
 }
 
@@ -144,6 +149,7 @@ export const ACTIONS: readonly Action[] = [
   ...TRAIN_ACTIONS,
   {
     id: 'cancelTraining',
+    isOrder: true,
     button: {
       label: 'Cancel Last',
       isShown: (ctx) => unitInSlot(ctx, 0) !== undefined,
@@ -161,6 +167,7 @@ export const ACTIONS: readonly Action[] = [
   buildAction('buildHelipad', 'N', BuildingKind.Helipad, 'Helipad'),
   {
     id: 'autoRepair',
+    isOrder: true,
     hotkey: { code: 'KeyQ', label: 'Q' },
     help: 'Toggle Auto-Repair',
     button: {
@@ -174,6 +181,7 @@ export const ACTIONS: readonly Action[] = [
   },
   {
     id: 'areaScrap',
+    isOrder: true,
     hotkey: { code: 'KeyG', label: 'G' },
     help: 'Toggle Area-Scrap',
     button: {
@@ -188,6 +196,7 @@ export const ACTIONS: readonly Action[] = [
   // Infantry
   {
     id: 'fortify',
+    isOrder: true,
     hotkey: { code: 'KeyF', label: 'F' },
     help: 'Fortify Infantry (armor cover & instant Bazooka)',
     button: {
@@ -200,6 +209,7 @@ export const ACTIONS: readonly Action[] = [
   },
   {
     id: 'unfortify',
+    isOrder: true,
     hotkey: { code: 'KeyU', label: 'U' },
     help: 'Unfortify',
     button: {
@@ -213,6 +223,7 @@ export const ACTIONS: readonly Action[] = [
   },
   {
     id: 'ungarrison',
+    isOrder: true,
     hotkey: { code: 'KeyU', label: 'U' },
     help: 'Ungarrison',
     button: { label: 'Ungarrison', isShown: (ctx) => findGarrison(ctx) !== null },
@@ -221,6 +232,7 @@ export const ACTIONS: readonly Action[] = [
   },
   {
     id: 'eject',
+    isOrder: true,
     hotkey: { code: 'KeyU', label: 'U' },
     help: 'Eject',
     button: {
@@ -234,6 +246,7 @@ export const ACTIONS: readonly Action[] = [
   },
   {
     id: 'holdFire',
+    isOrder: true,
     hotkey: { code: 'KeyC', label: 'C' },
     help: 'Toggle Infantry Hold-Fire',
     button: {
@@ -247,6 +260,7 @@ export const ACTIONS: readonly Action[] = [
   // Tanks and helicopters
   {
     id: 'returnToBase',
+    isOrder: true,
     hotkey: { code: 'KeyR', label: 'R' },
     help: 'Return Heli to Helipad / Tank to Factory',
     button: {
@@ -264,6 +278,7 @@ export const ACTIONS: readonly Action[] = [
   // All units
   {
     id: 'stop',
+    isOrder: true,
     hotkey: { code: 'KeyX', label: 'X' },
     help: 'Stop selected units',
     button: { label: 'Stop', isShown: ({ sim }) => sim.selection.count > 0 },
@@ -289,12 +304,14 @@ export const ACTIONS: readonly Action[] = [
   // Support; the HUD has its own buttons for these
   {
     id: 'artillery',
+    isOrder: true,
     hotkey: { code: 'KeyK', label: 'K' },
     help: () => `Artillery Barrage ($${vars.artillery.cost})`,
     run: ({ input }) => input.toggleArtilleryMode(),
   },
   {
     id: 'smoke',
+    isOrder: true,
     hotkey: { code: 'KeyM', label: 'M' },
     help: () => `Smoke Barrage ($${vars.smoke.cost})`,
     run: ({ input }) => input.toggleSmokeMode(),
@@ -364,6 +381,15 @@ export function getAction(id: string): Action {
   return action;
 }
 
+function isAllowed(action: Action, { sim }: ActionContext): boolean {
+  return !action.isOrder || sim.isPlaying;
+}
+
+/** The actions that have a button in the command bar now. */
+export function shownActions(ctx: ActionContext): Action[] {
+  return ACTIONS.filter((a) => isAllowed(a, ctx) && a.button?.isShown(ctx));
+}
+
 export function findActionForKey(
   e: Pick<KeyboardEvent, 'code' | 'key' | 'shiftKey'>,
   ctx: ActionContext
@@ -371,7 +397,9 @@ export function findActionForKey(
   const matches = (key: Hotkey): boolean =>
     (key.character !== undefined && key.character === e.key) ||
     (key.code === e.code && (key.shift === undefined || key.shift === e.shiftKey));
-  return ACTIONS.find((a) => a.hotkey && matches(a.hotkey) && (a.applies?.(ctx) ?? true));
+  return ACTIONS.find(
+    (a) => a.hotkey && matches(a.hotkey) && isAllowed(a, ctx) && (a.applies?.(ctx) ?? true)
+  );
 }
 
 // --- Help screen ---

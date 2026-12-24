@@ -1,7 +1,9 @@
 //! Weapons, damage, line of fire and friendly fire.
 
 use super::support::*;
-use crate::types::{UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_STEALTH};
+use crate::types::{
+    UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_STEALTH, UNIT_FLAG_SUPPRESSED,
+};
 use crate::*;
 
 #[test]
@@ -994,6 +996,7 @@ fn tank_4_shell_ready_rack_reload_and_idle_refill() {
         w.units.weapon_cd[idx] = 0.0;
         execute_fire_actions(
             defaults(),
+            w.tick,
             &[make_shell(idx)],
             &mut w.units,
             &mut w.buildings,
@@ -1016,6 +1019,7 @@ fn tank_4_shell_ready_rack_reload_and_idle_refill() {
     w.units.weapon_cd[idx] = 0.0;
     execute_fire_actions(
         defaults(),
+        w.tick,
         &[make_shell(idx)],
         &mut w.units,
         &mut w.buildings,
@@ -1037,6 +1041,7 @@ fn tank_4_shell_ready_rack_reload_and_idle_refill() {
     w.units.suppression[idx] = 1.0;
     execute_fire_actions(
         defaults(),
+        w.tick,
         &[make_shell(idx)],
         &mut w.units,
         &mut w.buildings,
@@ -1204,4 +1209,62 @@ fn tank_shell_hits_fortified_infantry_at_the_edge_of_a_bridge() {
         final_inf_hp < 60.0,
         "Red fortified infantry on bridge must take reliable damage from Blue Tank (hp still {final_inf_hp:.1}/80.0)"
     );
+}
+
+/// Share of `shots` by a tank at (70, 130) that directly hit a tank `dist` tiles away.
+fn tank_hit_rate(dist: f32, shots: u32) -> f32 {
+    let mut w = new_open_arena();
+    let (sx, tx) = (70.0, 70.0 + dist);
+    let shooter = w.spawn_match_unit(UnitKind::Tank, 0, 0, sx, 130.0, 0.0);
+    let target = w.spawn_match_unit(UnitKind::Tank, 1, 1, tx, 130.0, std::f32::consts::PI);
+    // Tanks can't see as far as they shoot.
+    w.spawn_match_unit(UnitKind::Engineer, 0, 0, tx, 142.0, 0.0);
+    w.refresh_spatial_and_fow();
+    let direct = defaults().weapons.tank_cannon.damage * defaults().tank.armor_front;
+    let mut hits = 0;
+    for _ in 0..shots {
+        let si = w.units.index_of(shooter).unwrap();
+        w.units.weapon_cd[si] = 0.0;
+        for _ in 0..17 {
+            let ti = w.units.index_of(target).unwrap();
+            w.units.weapon_cd[ti] = 10.0;
+            w.units.hp[ti] = 550.0;
+            w.step();
+            let ti = w.units.index_of(target).unwrap();
+            // The splash of a near miss does at most three quarters of this.
+            if 550.0 - w.units.hp[ti] > direct * 0.9 {
+                hits += 1;
+            }
+        }
+        let si = w.units.index_of(shooter).unwrap();
+        assert!(w.units.weapon_cd[si] > 0.0, "the tank did not fire");
+    }
+    hits as f32 / shots as f32
+}
+
+#[test]
+fn tanks_hit_a_standing_tank_half_of_the_time_at_full_range() {
+    let rate = tank_hit_rate(53.9, 800);
+    assert!((rate - 0.5).abs() < 0.05, "hit rate at full range: {rate}");
+    let rate = tank_hit_rate(30.0, 60);
+    assert!(rate > 0.95, "hit rate at 30 tiles: {rate}");
+}
+
+#[test]
+fn a_hit_for_over_a_tenth_of_current_health_suppresses_fully() {
+    let mut w = new_open_arena();
+    let tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 120.0, 120.0, 0.0);
+    let ui = w.units.index_of(tank).unwrap();
+    let hit = |w: &mut World, hp: f32, damage: f32| {
+        w.units.hp[ui] = hp;
+        w.units.suppression[ui] = 0.0;
+        w.units.flags[ui] &= !UNIT_FLAG_SUPPRESSED;
+        crate::combat::apply_unit_damage(defaults(), &mut w.units, ui, damage);
+        let is_flagged = w.units.flags[ui] & UNIT_FLAG_SUPPRESSED != 0;
+        (w.units.suppression[ui], is_flagged)
+    };
+    assert_eq!(hit(&mut w, 550.0, 54.0), (0.0, false));
+    assert_eq!(hit(&mut w, 550.0, 56.0), (1.0, true));
+    // It goes by the health that is left, not that of an undamaged tank.
+    assert_eq!(hit(&mut w, 200.0, 21.0), (1.0, true));
 }

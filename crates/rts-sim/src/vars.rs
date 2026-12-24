@@ -11,6 +11,7 @@ use serde_json::{Number, Value};
 use toml_edit::DocumentMut;
 
 use crate::combat::{Flight, Spread, WeaponStats};
+use crate::soa::{BuildingStore, UnitStore};
 use crate::types::{
     BuildingKind, UnitKind, SIM_TICK_HZ, UNIT_FLAG_GARRISONED, UNIT_FLAG_LIGHT_COVER,
     UNIT_FLAG_STEALTH,
@@ -88,7 +89,7 @@ var_structs! {
         oil_derrick: DerrickVars,
     }
     ProductionVars { max_hp: f32, cost: u16, build_time: f32, vision: f32 }
-    CivilianVars { max_hp: f32, garrison: u8, vision: f32 }
+    CivilianVars { max_hp: f32, garrison: u8, garrison_reach: f32, vision: f32 }
     DerrickVars { max_hp: f32, vision: f32 }
     WeaponsVars {
         rifle: WeaponStats,
@@ -140,6 +141,8 @@ var_structs! {
         tank_shell_fortified_mult: f32,
         artillery_fortified_mult: f32,
         collapse_hp: f32,
+        bullet_garrison_chance: f32,
+        blast_garrison_chance: f32,
     }
     StealthVars { detect_radius: f32, crops_detect_radius: f32, fire_reveal_time: f32 }
     SuppressionVars {
@@ -151,6 +154,7 @@ var_structs! {
         rocket: f32,
         tank_shell: f32,
         in_cover_mult: f32,
+        heavy_hit: f32,
         move_slow: f32,
         spread_increase: f32,
         tank_reload_increase: f32,
@@ -243,6 +247,31 @@ impl GameVars {
                 vision: all.oil_derrick.vision,
                 garrison: 0,
             },
+        }
+    }
+
+    /// Multiplier of the vision and weapon range of unit `ui`: more than 1 inside a building, which
+    /// lets infantry look out from upstairs.
+    #[inline]
+    pub(crate) fn reach_mult(
+        &self,
+        units: &UnitStore,
+        ui: usize,
+        buildings: &BuildingStore,
+    ) -> f32 {
+        if units.flags[ui] & UNIT_FLAG_GARRISONED == 0 {
+            return 1.0;
+        }
+        let kind = buildings
+            .index_of(units.garrison_building_id[ui])
+            .and_then(|bi| BuildingKind::from_u8(buildings.kind[bi]));
+        let all = &self.buildings;
+        1.0 + match kind {
+            Some(BuildingKind::CivilianSmall) => all.civilian_small.garrison_reach,
+            Some(BuildingKind::CivilianLarge) => all.civilian_large.garrison_reach,
+            Some(BuildingKind::CivilianBlock) => all.civilian_block.garrison_reach,
+            Some(BuildingKind::CivilianTower) => all.civilian_tower.garrison_reach,
+            _ => 0.0,
         }
     }
 
@@ -471,7 +500,13 @@ pub(crate) fn limits(path: &str) -> (f64, f64) {
         // The simulation stops counting at 60 seconds.
         "regen_delay" => (0.0, 60.0),
         "empty_rack_reload_mult" => (0.01, 100.0),
-        "tank_max" | "garrison_max" | "regen_max" | "collapse_hp" => (0.0, 1.0),
+        "garrison_reach" => (0.0, 10.0),
+        "tank_max"
+        | "garrison_max"
+        | "regen_max"
+        | "collapse_hp"
+        | "bullet_garrison_chance"
+        | "blast_garrison_chance" => (0.0, 1.0),
         "move_slow" => (0.0, 0.95),
         _ => (0.0, 1e6),
     }

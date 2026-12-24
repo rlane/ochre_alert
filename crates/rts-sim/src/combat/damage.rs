@@ -1,5 +1,6 @@
 //! Hit points: cover, armor, and who gets told about a hit.
 
+use super::suppression::suppress_fully;
 use super::Battlefield;
 use crate::soa::{BuildingStore, UnitStore};
 use crate::types::{
@@ -7,7 +8,7 @@ use crate::types::{
     ALERT_KIND_UNIT_UNDER_ATTACK, NEUTRAL_ID, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED,
     UNIT_FLAG_HOLD_FIRE,
 };
-use crate::vars::{GameVars, TankVars};
+use crate::vars::{GameVars, SuppressionVars, TankVars};
 
 /// Returns `true` if building `bi` belongs to `team` OR is a neutral Civilian Building
 /// currently garrisoned by at least one alive unit of `team`.
@@ -64,6 +65,7 @@ pub fn apply_unit_damage(vars: &GameVars, units: &mut UnitStore, ui: usize, raw_
     let flags = units.flags[ui];
     if (flags & UNIT_FLAG_ALIVE) != 0 {
         lose_hp(
+            &vars.suppression,
             units,
             ui,
             raw_damage * cover_mult(vars, flags, vars.cover.fortified_mult),
@@ -117,7 +119,7 @@ pub fn apply_ordnance_unit_damage(
         );
     }
 
-    lose_hp(units, ui, raw_damage * mult);
+    lose_hp(&vars.suppression, units, ui, raw_damage * mult);
 }
 
 fn cover_mult(vars: &GameVars, flags: u32, fortified_mult: f32) -> f32 {
@@ -129,8 +131,12 @@ fn cover_mult(vars: &GameVars, flags: u32, fortified_mult: f32) -> f32 {
     mult.max(vars.cover.min_mult)
 }
 
-fn lose_hp(units: &mut UnitStore, ui: usize, amount: f32) {
+/// A hit that takes a big share of the health that the unit has left also pins it down.
+fn lose_hp(vars: &SuppressionVars, units: &mut UnitStore, ui: usize, amount: f32) {
     if amount > 0.0 {
+        if amount > units.hp[ui] * vars.heavy_hit {
+            suppress_fully(vars, units, ui);
+        }
         units.hp[ui] = (units.hp[ui] - amount).max(0.0);
         units.time_since_damaged[ui] = 0.0;
         units.flags[ui] &= !UNIT_FLAG_HOLD_FIRE;

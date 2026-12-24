@@ -4,8 +4,9 @@ use crate::soa::{BuildingStore, ScrapStore, UnitStore};
 use crate::terrain::TerrainGrid;
 use crate::types::{
     BuildingKind, ImpactEvent, MechanicsCounters, PlayerState, ProjectileKind, UnitDeathEvent,
-    UnitKind, UnitOrder, WorldFxQueue, BLDG_FLAG_ALIVE, HELI_HOVER_ALTITUDE, SCRAP_FLAG_ACTIVE,
-    UNIT_COVER_FLAGS, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE,
+    UnitKind, UnitOrder, WorldFxQueue, BLDG_FLAG_ALIVE, BLDG_FLAG_UNDER_CONSTRUCTION,
+    HELI_HOVER_ALTITUDE, SCRAP_FLAG_ACTIVE, UNIT_COVER_FLAGS, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
+    UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE,
 };
 use crate::vars::GameVars;
 
@@ -46,7 +47,7 @@ pub fn cleanup_destroyed_entities(
             false,
         );
         counters.buildings_destroyed += 1;
-        release_queued_supply(vars, buildings, bi, players);
+        release_queue(vars, buildings, bi, players);
         eject_docked_units(units, buildings, bi, terrain);
         if kind.is_civilian() {
             counters.civilian_collapses += 1;
@@ -93,8 +94,9 @@ pub fn cleanup_destroyed_entities(
     }
 }
 
-/// Gives back the supply reserved for units that the building was yet to produce.
-fn release_queued_supply(
+/// Gives back the supply reserved for units that the building was yet to produce, and their price
+/// if it was not finished, so could not have begun.
+fn release_queue(
     vars: &GameVars,
     buildings: &mut BuildingStore,
     bi: usize,
@@ -102,8 +104,13 @@ fn release_queued_supply(
 ) {
     let items = &mut buildings.queue[bi].items;
     let queued_supply: u32 = items.iter().map(|k| vars.unit(*k).supply).sum();
+    let price: f32 = items.iter().map(|k| f32::from(vars.unit(*k).cost)).sum();
     items.clear();
+    let is_unfinished = (buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0;
     if let Some(ps) = players.get_mut(buildings.owner[bi] as usize) {
+        if is_unfinished {
+            ps.credits += price;
+        }
         ps.unit_count = ps.unit_count.saturating_sub(queued_supply as u16);
     }
 }

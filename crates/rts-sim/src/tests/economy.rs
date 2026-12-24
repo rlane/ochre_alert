@@ -1,7 +1,7 @@
 //! Income, scrap, supply, production and oil derricks.
 
 use super::support::*;
-use crate::types::UNIT_FLAG_GARRISONED;
+use crate::types::{BLDG_FLAG_PRODUCING, BLDG_FLAG_UNDER_CONSTRUCTION, UNIT_FLAG_GARRISONED};
 use crate::*;
 
 #[test]
@@ -960,4 +960,95 @@ fn destroying_an_enemy_building_credits_the_player_who_did_it() {
         "own building must not count"
     );
     assert_eq!(w.players[1].buildings_destroyed, 0);
+}
+
+/// An open arena with an unfinished factory of player 0, who has 5000 credits.
+fn unfinished_factory() -> (World, u32) {
+    let mut w = new_open_arena();
+    w.players[0].credits = 5000.0;
+    w.players[0].passive_income_per_sec = 0.0;
+    let id = w.spawn_match_building(BuildingKind::Factory, 0, 0, 120.0, 120.0, 0.5);
+    let bi = w.buildings.index_of(id).unwrap();
+    assert_ne!(w.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION, 0);
+    for _ in 0..2 {
+        w.apply_player_command(PlayerCommand::QueueUnit {
+            player_id: 0,
+            building_id: id,
+            kind: UnitKind::Tank,
+        });
+    }
+    assert_eq!(w.buildings.queue[bi].items.len(), 2);
+    assert_eq!(w.players[0].credits, 5000.0 - 800.0);
+    assert_eq!(w.player_supply_used(0), 6);
+    (w, id)
+}
+
+#[test]
+fn units_queued_during_construction_are_trained_once_it_is_finished() {
+    let (mut w, id) = unfinished_factory();
+    w.apply_player_command(PlayerCommand::SetRally {
+        player_id: 0,
+        building_id: id,
+        x: 150.0,
+        z: 130.0,
+    });
+    let train_ticks = (UnitKind::Tank.build_time_sec() * 20.0) as usize;
+    for _ in 0..train_ticks * 2 {
+        w.step();
+    }
+    let bi = w.buildings.index_of(id).unwrap();
+    assert_eq!(alive_count(&w, 0, UnitKind::Tank), 0);
+    assert_eq!(w.buildings.queue[bi].progress_sec, 0.0);
+    assert_eq!(w.buildings.flags[bi] & BLDG_FLAG_PRODUCING, 0);
+
+    w.buildings.build_progress[bi] = 1.0;
+    w.buildings.flags[bi] &= !BLDG_FLAG_UNDER_CONSTRUCTION;
+    for _ in 0..train_ticks + 5 {
+        w.step();
+    }
+    assert_eq!(alive_count(&w, 0, UnitKind::Tank), 1);
+    let ti = (0..w.units.len())
+        .find(|&i| w.units.kind[i] == UnitKind::Tank as u8)
+        .unwrap();
+    let Some(UnitOrder::Move { x, z }) = w.units.order_queue[ti].front().copied() else {
+        panic!("the tank should go to the rally point");
+    };
+    assert!((x - 150.0).abs() < 5.0 && (z - 130.0).abs() < 5.0);
+}
+
+#[test]
+fn losing_an_unfinished_building_refunds_its_queue() {
+    // Cancelled: also three quarters of the unbuilt half of the 2200 that it costs.
+    let (mut w, id) = unfinished_factory();
+    let cancel = |w: &mut World, slot: usize| {
+        w.apply_player_command(PlayerCommand::CancelQueue {
+            player_id: 0,
+            building_id: id,
+            slot,
+        });
+    };
+    cancel(&mut w, usize::MAX);
+    assert!((w.players[0].credits - (5000.0 + 825.0)).abs() < 0.01);
+    w.step();
+    assert!(w.buildings.index_of(id).is_none());
+    assert!((w.players[0].credits - (5000.0 + 825.0)).abs() < 0.01);
+    assert_eq!(w.players[0].unit_count, 0);
+
+    // Destroyed
+    let (mut w, id) = unfinished_factory();
+    let bi = w.buildings.index_of(id).unwrap();
+    w.buildings.hp[bi] = 0.0;
+    w.step();
+    assert!(w.buildings.index_of(id).is_none());
+    assert!((w.players[0].credits - 5000.0).abs() < 0.01);
+    assert_eq!(w.players[0].unit_count, 0);
+
+    // Cancelling one unit too many leaves the building alone.
+    let (mut w, id) = unfinished_factory();
+    for _ in 0..3 {
+        cancel(&mut w, 0);
+    }
+    w.step();
+    assert!(w.buildings.index_of(id).is_some());
+    assert!((w.players[0].credits - 5000.0).abs() < 0.01);
 }

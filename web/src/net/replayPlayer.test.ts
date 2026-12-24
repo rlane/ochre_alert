@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest';
+import { UNIT_STRIDE_WORDS, UnitFlags, UnitWord } from '../bridge/abi';
 import { ReplayPlayer } from './replayPlayer';
 
 const keyframe = (tick: number) => ({
@@ -30,4 +31,28 @@ test('reports jumps but not normal playback', async () => {
 
 test('refuses files that are not JSON replays', async () => {
   expect(await new ReplayPlayer().loadFile(fileOf('OAR1 binary'))).toBe(false);
+});
+
+test('keeps what the viewer selected, not what the player had selected', async () => {
+  const units = (selectedId: number) =>
+    [7, 8].flatMap((id) => {
+      const words = new Array<number>(UNIT_STRIDE_WORDS).fill(0);
+      words[UnitWord.EntityId] = id;
+      words[UnitWord.Flags] = UnitFlags.Alive | (id === selectedId ? UnitFlags.Selected : 0);
+      return words;
+    });
+  const keyframes = [0, 5].map((tick) => ({
+    ...keyframe(tick),
+    unitCount: 2,
+    unitsU32: units(7),
+  }));
+  const replay = new ReplayPlayer();
+  await replay.loadFile(fileOf(JSON.stringify({ keyframes })));
+  const { unitsU32 } = replay.views;
+  const isSelected = (i: number) =>
+    (unitsU32[i * UNIT_STRIDE_WORDS + UnitWord.Flags] & UnitFlags.Selected) !== 0;
+  expect([isSelected(0), isSelected(1)]).toEqual([false, false]);
+  unitsU32[UNIT_STRIDE_WORDS + UnitWord.Flags] |= UnitFlags.Selected;
+  replay.scrubTo(1);
+  expect([isSelected(0), isSelected(1)]).toEqual([false, true]);
 });

@@ -161,7 +161,7 @@ impl FowSystem {
                 x: units.pos_x[i],
                 z: units.pos_z[i],
                 y: units.pos_y[i],
-                radius: vars.unit(kind).vision + elev_bonus,
+                radius: vars.unit(kind).vision * vars.reach_mult(units, i, buildings) + elev_bonus,
                 is_air: kind.is_air(),
             });
         }

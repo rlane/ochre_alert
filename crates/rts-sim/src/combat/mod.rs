@@ -9,6 +9,7 @@
 //! - [`fire_plan`]: where the unit aims, and the shot it fires.
 //! - [`fire`]: carries out planned shots: cooldowns, ammunition, and rays that hit at once.
 //! - [`ordnance`]: moves shells and rockets each tick, and detonates them.
+//! - [`garrison`]: whether a hit on a building also hurts the infantry inside.
 //! - [`damage`] and [`suppression`]: what a hit does to units and buildings.
 //! - [`crush`] and [`cleanup`]: tanks driving over infantry, and removal of the dead.
 
@@ -18,8 +19,10 @@ mod damage;
 mod fire;
 mod fire_plan;
 mod friendly_fire;
+mod garrison;
 mod geometry;
 mod ordnance;
+mod random;
 mod suppression;
 mod targeting;
 mod weapons;
@@ -42,6 +45,7 @@ pub use weapons::*;
 /// The parts of the world that a shot can change, and what is needed to find what it hits.
 struct Battlefield<'a> {
     vars: &'a GameVars,
+    tick: u32,
     units: &'a mut UnitStore,
     buildings: &'a mut BuildingStore,
     terrain: &'a TerrainGrid,

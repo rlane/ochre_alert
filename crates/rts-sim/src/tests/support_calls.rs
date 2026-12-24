@@ -229,7 +229,7 @@ fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint
     wf.units.flags[afi] |= UNIT_FLAG_FORTIFIED;
     wf.units.hp[afi] = 300.0;
     wf.units.max_hp[afi] = 300.0;
-    let edge_tank = wf.spawn_match_unit(UnitKind::Tank, 1, 1, 126.75, 120.0, 0.0); // center dist 6.75 - radius 1.25 = 5.50 edge!
+    let edge_tank = wf.spawn_match_unit(UnitKind::Tank, 1, 1, 129.25, 120.0, 0.0); // center dist 9.25 - radius 1.25 = 8.0 edge!
     wf.refresh_spatial_and_fow();
     wf.projectiles.spawn_ordnance(ProjectileSpawn {
         x: 120.0,
@@ -257,12 +257,12 @@ fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint
         "Artillery core hit vs friendly fortified infantry should deal ~195.0 (0.75x), took {took:.2}"
     );
     assert!(wf.counters.friendly_fire_hits >= 1);
-    // Tank at exact 5.5-tile splash edge took 30% falloff = 260 * 0.30 = 78.0
+    // Tank at exact 8-tile splash edge took 30% falloff = 260 * 0.30 = 78.0
     let eti = wf.units.index_of(edge_tank).unwrap();
     let edge_took = 550.0 - wf.units.hp[eti];
     assert!(
         (edge_took - 78.0).abs() < 3.0,
-        "Artillery 5.5-tile splash edge should deal 30% (~78.0), took {edge_took:.2}"
+        "Artillery 8-tile splash edge should deal 30% (~78.0), took {edge_took:.2}"
     );
 }
 

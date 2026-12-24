@@ -1,5 +1,9 @@
 import {
+  BuildingFlags,
+  BuildingWord,
   HeaderWord,
+  UnitFlags,
+  UnitWord,
   UNIT_STRIDE_WORDS,
   BUILDING_STRIDE_WORDS,
   SCRAP_STRIDE_WORDS,
@@ -151,14 +155,43 @@ export class ReplayPlayer {
     const kf = this.keyframes[this.currentIndex];
     this.views.headerU32[HeaderWord.Tick] = kf.tick;
     this.views.headerF32[HeaderWord.SimTimeSec] = kf.simTimeSec;
-    this.views.headerU32[HeaderWord.UnitCount] = kf.unitCount;
     this.views.headerU32[HeaderWord.BuildingCount] = kf.buildingCount;
     this.views.headerU32[HeaderWord.ScrapCount] = kf.scrapCount;
     this.views.headerU32[HeaderWord.ProjectileCount] = kf.projectileCount;
+    const selectedIds = this.selectedUnitIds();
+    this.views.headerU32[HeaderWord.UnitCount] = kf.unitCount;
     this.views.unitsU32.set(kf.unitsU32, 0);
     this.views.buildingsU32.set(kf.buildingsU32, 0);
+    this.keepSelection(selectedIds);
     this.views.scrapU32.set(kf.scrapU32, 0);
     this.views.projectilesU32.set(kf.projectilesU32, 0);
+  }
+
+  private selectedUnitIds(): Set<number> {
+    const { unitsU32: u32, headerU32 } = this.views;
+    const ids = new Set<number>();
+    for (let i = 0; i < headerU32[HeaderWord.UnitCount]; i++) {
+      const base = i * UNIT_STRIDE_WORDS;
+      if (u32[base + UnitWord.Flags] & UnitFlags.Selected) ids.add(u32[base + UnitWord.EntityId]);
+    }
+    return ids;
+  }
+
+  /** Replaces what the player had selected while recording by what the viewer has. */
+  private keepSelection(unitIds: ReadonlySet<number>): void {
+    const { unitsU32: u32, buildingsU32, headerU32 } = this.views;
+    for (let i = 0; i < headerU32[HeaderWord.UnitCount]; i++) {
+      const base = i * UNIT_STRIDE_WORDS;
+      if (unitIds.has(u32[base + UnitWord.EntityId])) {
+        u32[base + UnitWord.Flags] |= UnitFlags.Selected;
+      } else {
+        u32[base + UnitWord.Flags] &= ~UnitFlags.Selected;
+      }
+    }
+    // `Selection` has the IDs of the buildings.
+    for (let i = 0; i < headerU32[HeaderWord.BuildingCount]; i++) {
+      buildingsU32[i * BUILDING_STRIDE_WORDS + BuildingWord.FlagsSize] &= ~BuildingFlags.Selected;
+    }
   }
 
   public step(dt: number): void {

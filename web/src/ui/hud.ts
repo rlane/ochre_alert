@@ -9,12 +9,13 @@ import {
 } from '../bridge/abi';
 import { derrickIncome, garrisonCapacity, vars } from '../bridge/gameVars';
 import { BUILDING_NAMES, UNIT_NAMES } from '../bridge/names';
+import { isProductionBuilding } from '../bridge/production';
 import type { SimBridge } from '../bridge/simBridge';
 import {
-  ACTIONS,
   HELP_SECTIONS,
   describeHelpRow,
   getAction,
+  shownActions,
   type Action,
 } from '../input/hotkeys';
 import type { InputController, ToastLevel } from '../input/inputController';
@@ -580,7 +581,7 @@ export class HudOverlay {
 
       const first = selectedBldgs[0];
       const allSameKind = selectedBldgs.every((b) => b.kind === first.kind);
-      const isOwned = first.owner === this.sim.localPlayerId;
+      const isOwned = this.sim.isPlaying && first.owner === this.sim.localPlayerId;
       const underConstSingle =
         selectedBldgs.length === 1 && (first.flags & BuildingFlags.UnderConstruction) !== 0;
 
@@ -600,20 +601,15 @@ export class HudOverlay {
         this.selTitleVal.textContent = `Production ×${selectedBldgs.length}`;
       }
 
-      const readyProds = selectedBldgs.filter(
-        (b) =>
-          b.owner === this.sim.localPlayerId &&
-          (b.flags & BuildingFlags.UnderConstruction) === 0 &&
-          (b.kind === BuildingKind.Barracks ||
-            b.kind === BuildingKind.Factory ||
-            b.kind === BuildingKind.Helipad)
+      const producers = selectedBldgs.filter(
+        (b) => this.sim.canSelect(b.owner) && isProductionBuilding(b.kind)
       );
 
       let totalQueueLen = 0;
       let leadUnitKind: UnitKind | null = null;
       let leadQueueProg = 0;
-      let producingBldg: (typeof readyProds)[number] | undefined;
-      for (const b of readyProds) {
+      let producingBldg: (typeof producers)[number] | undefined;
+      for (const b of producers) {
         if (!producingBldg && (b.flags & BuildingFlags.Producing) !== 0) {
           producingBldg = b;
         }
@@ -630,7 +626,8 @@ export class HudOverlay {
         if (first.team === 255) {
           pills.push(`<span class="unit-pill">Neutral — Capturable by Engineer</span>`);
         } else {
-          const teamTag = first.team === this.sim.localTeamId ? ' (Allied)' : '';
+          const teamTag =
+            this.sim.isPlaying && first.team === this.sim.localTeamId ? ' (Allied)' : '';
           pills.push(
             `<span class="unit-pill" style="border-color:#4ef28e;">Team ${first.team + 1}${teamTag} (+${derrickIncome(this.sim.getTeamSizes().get(first.team) ?? 1)}/s per player)</span>`
           );
@@ -658,7 +655,7 @@ export class HudOverlay {
         );
       }
 
-      const servicingBldg = readyProds.find(
+      const servicingBldg = producers.find(
         (b) =>
           (b.kind === BuildingKind.Factory || b.kind === BuildingKind.Helipad) &&
           (b.flags & (BuildingFlags.RepairingUnit | BuildingFlags.ReloadingHeli)) !== 0
@@ -672,7 +669,7 @@ export class HudOverlay {
         pills.push(`<span class="unit-pill" style="border-color:#34d399;">${tag}</span>`);
       }
 
-      if (readyProds.length > 0) {
+      if (producers.length > 0) {
         if (totalQueueLen > 0 && leadUnitKind !== null) {
           const extra = totalQueueLen > 1 ? ` +${totalQueueLen - 1}` : '';
           const rawProg =
@@ -724,6 +721,7 @@ export class HudOverlay {
     let nTank = 0;
     let nHeli = 0;
     let nHeliEmpty = 0;
+    const teams = new Set<number>();
 
     for (let i = 0; i < selCount; i++) {
       const idx = this.sim.selection.indices[i];
@@ -732,6 +730,7 @@ export class HudOverlay {
       const flags = u32[base + UnitWord.Flags];
       const kind = (meta & 0xff) as UnitKind;
       const rockets = (meta >>> 24) & 0xff;
+      teams.add((meta >>> 8) & 0xff);
       if (kind === UnitKind.Engineer) nEng++;
       else if (kind === UnitKind.Infantry) {
         nInf++;
@@ -745,6 +744,10 @@ export class HudOverlay {
     }
 
     const pills: string[] = [];
+    if (!this.sim.isPlaying) {
+      const names = [...teams].sort().map((team) => `Team ${team + 1}`);
+      pills.push(`<span class="unit-pill">${names.join(', ')}</span>`);
+    }
     if (nEng > 0) {
       pills.push(
         `<span class="unit-pill"><span class="unit-dot" style="background:#ffd43b"></span>Engineer ×${nEng}</span>`
@@ -782,7 +785,7 @@ export class HudOverlay {
   /** Shows the buttons in `hotkeys.ts` that fit the selection. */
   private updateCommandBar(): void {
     const ctx = this.input.actionContext;
-    const actions = ACTIONS.filter((a) => a.button?.isShown(ctx));
+    const actions = shownActions(ctx);
     const shownIds = actions.map((a) => a.id).join();
     if (shownIds !== this.shownActionIds) {
       this.shownActionIds = shownIds;

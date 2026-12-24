@@ -195,7 +195,7 @@ export function createTestHooks(game: Game) {
     },
     connectMultiplayer: (url: string) => lobby.openServer(url),
     /** Hosts a match against bots on the connected server and starts it at once. */
-    startMultiplayerMatch: (seed = 1337, teamCount = 2, maxPlayers = 32) => {
+    startMultiplayerMatch: (seed = 1337, teamCount = 2, maxPlayers = 32, spectate = false) => {
       netClient.sendLobbyJson({
         type: 'create_match',
         match_name: 'Test Match',
@@ -205,6 +205,7 @@ export function createTestHooks(game: Game) {
         team_count: teamCount,
         map_size: 'medium',
       });
+      if (spectate) netClient.sendLobbyJson({ type: 'spectate' });
       netClient.sendLobbyJson({ type: 'start_match' });
     },
     simulateDisconnect: () => netClient.simulateNetworkDrop(),

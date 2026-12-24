@@ -999,6 +999,7 @@ fn suppression_buildup_cover_decay_penalties_and_abi_flag() {
     };
     execute_fire_actions(
         defaults(),
+        w.tick,
         &[miss_shot],
         &mut w.units,
         &mut w.buildings,

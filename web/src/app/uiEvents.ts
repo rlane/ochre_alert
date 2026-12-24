@@ -12,6 +12,7 @@ export function inputHandlers(game: Game): InputCallbacks {
   const { sim, sfx, netClient, pause } = game;
   const { vfx } = game.sceneRenderer;
   return {
+    isUnitHidden: (unitIndex) => game.sceneRenderer.isUnitHidden(unitIndex),
     onTeamPing: (x, z, kind) => {
       vfx.marks.addPing(x, z, kind);
       game.input.recordTacticalAlert(x, z);

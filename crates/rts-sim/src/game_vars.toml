@@ -78,6 +78,7 @@ scrap = 0.5
 # --- Buildings ---
 # build_time: for one engineer.
 # garrison: how many infantry fit inside.
+# garrison_reach: added share of vision and weapon range for infantry inside.
 
 [buildings.barracks]
 max_hp = 2000.0
@@ -100,21 +101,25 @@ vision = 20.0
 [buildings.civilian_small]
 max_hp = 900.0
 garrison = 6
+garrison_reach = 0.05
 vision = 14.0
 
 [buildings.civilian_large]
 max_hp = 1800.0
 garrison = 12
+garrison_reach = 0.1
 vision = 14.0
 
 [buildings.civilian_block]
 max_hp = 2800.0
 garrison = 16
+garrison_reach = 0.15
 vision = 14.0
 
 [buildings.civilian_tower]
 max_hp = 4500.0
 garrison = 20
+garrison_reach = 0.2
 vision = 14.0
 
 [buildings.oil_derrick]
@@ -182,10 +187,10 @@ damage = 98.0
 cooldown = 2.4               # longer with an empty ready rack, and under suppression
 siege_mult = 1.45
 splash_radius = 2.0
-spread.base = 0.015
-spread.at_range = 0.1
+spread.base = 0.0082         # with at_range, hits a tank at full range half of the time
+spread.at_range = 0.0548
 spread.curve = 1.8
-spread.moving = 0.09
+spread.moving = 0.0493
 spread.fortified_mult = 1.0
 flight.speed = 88.0
 flight.max_lead = 8.0
@@ -269,6 +274,8 @@ min_mult = 0.28              # the least that the above can multiply to
 tank_shell_fortified_mult = 0.28 # further reduction of tank shells against fortified infantry
 artillery_fortified_mult = 0.75  # artillery against fortified infantry, in place of fortified_mult
 collapse_hp = 0.25           # share of full health left to infantry whose building collapses
+bullet_garrison_chance = 0.15 # that a bullet hitting a building also hits one of the infantry inside
+blast_garrison_chance = 0.15 # ... that an explosion damaging it also hits each of them
 
 [stealth]
 detect_radius = 3.2          # how close enemies notice infantry hidden in forests and buildings
@@ -284,6 +291,7 @@ bullet = 0.1                 # added by a bullet passing close by
 rocket = 0.24
 tank_shell = 0.32
 in_cover_mult = 0.5          # for fortified infantry and infantry in buildings
+heavy_hit = 0.1              # a hit that takes more than this share of a unit's health pins it down at once
 move_slow = 0.2              # share of speed that infantry and engineers lose when pinned down
 spread_increase = 0.3        # added share of spread
 tank_reload_increase = 0.25  # added share of the tank's cooldown
@@ -316,9 +324,9 @@ shell_interval = 0.5
 scatter_visible = 11.25
 scatter_shroud = 27.0
 damage = 260.0
-splash_radius = 5.5
+splash_radius = 8.0
 suppression = 0.65
-suppression_radius = 8.0
+suppression_radius = 11.0
 
 [smoke]
 cost = 500.0

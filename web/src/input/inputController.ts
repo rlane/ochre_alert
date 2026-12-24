@@ -15,6 +15,7 @@ import {
 } from '../bridge/abi';
 import { buildingCost } from '../bridge/gameVars';
 import { footprintOf, roofHeightOf } from '../bridge/looks';
+import { isProductionBuilding } from '../bridge/production';
 import type { SimBridge } from '../bridge/simBridge';
 import type { StrategicIsoCamera } from '../renderer/camera';
 import type { FormationPreviewState } from '../renderer/world/formationLine';
@@ -38,6 +39,8 @@ export interface InputCallbacks {
   onCloseHelp?: () => void;
   isHelpOpen?: () => boolean;
   isModalOpen?: () => boolean;
+  /** Whether the unit at this index is in the snapshot, but isn't drawn. */
+  isUnitHidden?: (unitIndex: number) => boolean;
   onDownloadPerfStats?: () => void;
   onSaveBugReport?: () => void;
 }
@@ -629,6 +632,7 @@ export class InputController {
         this.cancelToolModes();
         return;
       }
+      if (!this.sim.isPlaying) return;
 
       if (!this.isoCamera.screenToGround(e.clientX, e.clientY, rect, this.groundHit)) return;
 
@@ -1245,6 +1249,11 @@ export class InputController {
     }
   }
 
+  private canSelectUnit(unitIndex: number): boolean {
+    const meta = this.sim.views.unitsU32[unitIndex * UNIT_STRIDE_WORDS + UnitWord.MetaPacked];
+    return this.sim.canSelect((meta >>> 16) & 0xff) && !this.callbacks.isUnitHidden?.(unitIndex);
+  }
+
   private performBoxSelect(
     minX: number,
     minY: number,
@@ -1256,18 +1265,12 @@ export class InputController {
     const count = this.sim.getUnitCount();
     const f32 = this.sim.views.unitsF32;
     const u32 = this.sim.views.unitsU32;
-    const localPlayer = this.sim.localPlayerId;
 
     if (!additive) {
       this.sim.selection.clear();
     }
-    if (localPlayer === 255) {
-      this.sim.selection.refresh();
-      return;
-    }
 
     const extrapDt = this.sim.interpolationDeltaSec;
-    // Strictly select only units owned by the human player (`owner === localPlayerId`)
     for (let i = 0; i < count; i++) {
       const base = i * UNIT_STRIDE_WORDS;
       const flags = u32[base + UnitWord.Flags];
@@ -1277,8 +1280,7 @@ export class InputController {
       ) {
         continue;
       }
-      const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
-      if (owner !== localPlayer) continue;
+      if (!this.canSelectUnit(i)) continue;
 
       const kind = (u32[base + UnitWord.MetaPacked] & 0xff) as UnitKind;
       const x = f32[base + UnitWord.PosX] + f32[base + UnitWord.VelX] * extrapDt;
@@ -1313,13 +1315,11 @@ export class InputController {
     const count = this.sim.getUnitCount();
     const f32 = this.sim.views.unitsF32;
     const u32 = this.sim.views.unitsU32;
-    const localPlayer = this.sim.localPlayerId;
     const localTeam = this.sim.localTeamId;
 
-    const bestIdx =
-      localPlayer === 255
-        ? -1
-        : this.pickUnitAt(clientX, clientY, rect, (_b, _k, _t, owner) => owner === localPlayer);
+    const bestIdx = this.pickUnitAt(clientX, clientY, rect, (base) =>
+      this.canSelectUnit(base / UNIT_STRIDE_WORDS)
+    );
 
     if (bestIdx === -1) {
       // Allow selecting own production buildings (single, Shift+Click multi, Double-Click all visible same type),
@@ -1327,16 +1327,12 @@ export class InputController {
       const bHit = this.pickBuildingAt(clientX, clientY, rect);
       if (
         bHit &&
-        (bHit.owner === localPlayer ||
+        (this.sim.canSelect(bHit.owner) ||
           bHit.kind === BuildingKind.OilDerrick ||
           (isCivilian(bHit.kind) &&
             (bHit.team === localTeam || bHit.team === 255)))
       ) {
-        const isOwnedProd =
-          bHit.owner === localPlayer &&
-          (bHit.kind === BuildingKind.Barracks ||
-            bHit.kind === BuildingKind.Factory ||
-            bHit.kind === BuildingKind.Helipad);
+        const isOwnedProd = this.sim.canSelect(bHit.owner) && isProductionBuilding(bHit.kind);
 
         const now = performance.now();
         const isDoubleClickBldg =
@@ -1356,7 +1352,7 @@ export class InputController {
             const flags = bu32[b + BuildingWord.FlagsSize] & 0xffff;
             if ((flags & BuildingFlags.Alive) === 0) continue;
             const meta = bu32[b + BuildingWord.MetaPacked];
-            if ((meta & 0xff) !== bHit.kind || ((meta >>> 16) & 0xff) !== localPlayer) continue;
+            if ((meta & 0xff) !== bHit.kind || ((meta >>> 16) & 0xff) !== bHit.owner) continue;
             this.isoCamera.worldToScreen(
               bf32[b + BuildingWord.PosX],
               bf32[b + BuildingWord.PosY] + 1.2,
@@ -1400,6 +1396,7 @@ export class InputController {
     if (isDoubleClick) {
       const meta = u32[bestIdx * UNIT_STRIDE_WORDS + UnitWord.MetaPacked];
       const targetKind = (meta & 0xff) as UnitKind;
+      const targetOwner = (meta >>> 16) & 0xff;
       for (let i = 0; i < count; i++) {
         const base = i * UNIT_STRIDE_WORDS;
         const f = u32[base + UnitWord.Flags];
@@ -1407,7 +1404,8 @@ export class InputController {
           continue;
         }
         const m = u32[base + UnitWord.MetaPacked];
-        if ((m & 0xff) !== targetKind || ((m >>> 16) & 0xff) !== localPlayer) continue;
+        if ((m & 0xff) !== targetKind || ((m >>> 16) & 0xff) !== targetOwner) continue;
+        if (!this.canSelectUnit(i)) continue;
         const x = f32[base + UnitWord.PosX];
         const z = f32[base + UnitWord.PosZ];
         this.isoCamera.worldToScreen(

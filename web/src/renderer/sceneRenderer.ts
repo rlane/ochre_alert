@@ -152,6 +152,11 @@ export class SceneRenderer {
     );
   }
 
+  /** Whether the unit at this index is in the snapshot, but not shown to the user. */
+  public isUnitHidden(unitIndex: number): boolean {
+    return this.units.isHiddenAt(unitIndex);
+  }
+
   /** Enemy units that were seen, but aren't now. */
   public get fowGhosts(): FowGhostTracker {
     return this.ghosts.tracker;

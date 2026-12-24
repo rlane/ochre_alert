@@ -311,6 +311,11 @@ export class SimBridge extends SnapshotReader {
     return this.localPlayerId !== 255 && mode !== 'SPECTATOR' && mode !== 'REPLAY';
   }
 
+  /** Whether the user can select what `owner` has: players only their own, those who watch all. */
+  public canSelect(owner: number): boolean {
+    return !this.isPlaying || owner === this.localPlayerId;
+  }
+
   /** Where commands go instead of to the local simulation. */
   public get commandSink(): CommandSink | null {
     return this.external?.commandSink ?? null;
@@ -362,8 +367,9 @@ export class SimBridge extends SnapshotReader {
     }
   }
 
-  /** Returns `false` if the queue of the local simulation is full. */
+  /** Returns `false` if the queue of the local simulation is full, or the user only watches. */
   public issue(command: GameCommand): boolean {
+    if (!this.isPlaying) return false;
     if (!this.commandSink) return this.pushLocalCommand(toRingCommand(command));
     this.commandSink.sendCommand(command);
     return true;

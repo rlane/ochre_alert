@@ -80,21 +80,25 @@ export const DEFAULT_GAME_VARS = {
     civilian_small: {
       max_hp: 900.0,
       garrison: 6,
+      garrison_reach: 0.05,
       vision: 14.0,
     },
     civilian_large: {
       max_hp: 1800.0,
       garrison: 12,
+      garrison_reach: 0.1,
       vision: 14.0,
     },
     civilian_block: {
       max_hp: 2800.0,
       garrison: 16,
+      garrison_reach: 0.15,
       vision: 14.0,
     },
     civilian_tower: {
       max_hp: 4500.0,
       garrison: 20,
+      garrison_reach: 0.2,
       vision: 14.0,
     },
     oil_derrick: {
@@ -155,10 +159,10 @@ export const DEFAULT_GAME_VARS = {
       siege_mult: 1.45,
       splash_radius: 2.0,
       spread: {
-        base: 0.015,
-        at_range: 0.1,
+        base: 0.0082,
+        at_range: 0.0548,
         curve: 1.8,
-        moving: 0.09,
+        moving: 0.0493,
         fortified_mult: 1.0,
       },
       flight: {
@@ -246,6 +250,8 @@ export const DEFAULT_GAME_VARS = {
     tank_shell_fortified_mult: 0.28,
     artillery_fortified_mult: 0.75,
     collapse_hp: 0.25,
+    bullet_garrison_chance: 0.15,
+    blast_garrison_chance: 0.15,
   },
   stealth: {
     detect_radius: 3.2,
@@ -261,6 +267,7 @@ export const DEFAULT_GAME_VARS = {
     rocket: 0.24,
     tank_shell: 0.32,
     in_cover_mult: 0.5,
+    heavy_hit: 0.1,
     move_slow: 0.2,
     spread_increase: 0.3,
     tank_reload_increase: 0.25,
@@ -285,9 +292,9 @@ export const DEFAULT_GAME_VARS = {
     scatter_visible: 11.25,
     scatter_shroud: 27.0,
     damage: 260.0,
-    splash_radius: 5.5,
+    splash_radius: 8.0,
     suppression: 0.65,
-    suppression_radius: 8.0,
+    suppression_radius: 11.0,
   },
   smoke: {
     cost: 500.0,

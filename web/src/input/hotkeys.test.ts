@@ -25,7 +25,13 @@ const CivilianSmall = BuildingKind.CivilianSmall;
 
 /** Selects one new unit or building of each kind, and returns the names of the commands issued. */
 function press(
-  selected: { units?: UnitKind[]; buildings?: BuildingKind[]; credits?: number },
+  selected: {
+    units?: UnitKind[];
+    buildings?: BuildingKind[];
+    credits?: number;
+    isUnfinished?: boolean;
+    isWatching?: boolean;
+  },
   code: string,
   init: { shiftKey?: boolean; key?: string } = {}
 ): string[] {
@@ -33,6 +39,7 @@ function press(
   vi.stubGlobal('window', win);
   vi.stubGlobal('document', { activeElement: null });
   const sim = new SimBridge();
+  if (selected.isWatching) sim.attachExternalMode('SPECTATOR', sim.views, null, () => {});
   const { unitsU32, buildingsU32, buildingsF32, headerU32 } = sim.views;
   const units = selected.units ?? [];
   const buildings = selected.buildings ?? [];
@@ -46,7 +53,8 @@ function press(
     const b = i * BUILDING_STRIDE_WORDS;
     buildingsU32[b + BuildingWord.EntityId] = 200 + i;
     buildingsU32[b + BuildingWord.MetaPacked] = kind;
-    buildingsU32[b + BuildingWord.FlagsSize] = BuildingFlags.Alive;
+    buildingsU32[b + BuildingWord.FlagsSize] =
+      BuildingFlags.Alive | (selected.isUnfinished ? BuildingFlags.UnderConstruction : 0);
     buildingsF32[b + BuildingWord.HpRatio] = 1;
     buildingsF32[b + BuildingWord.BuildProgress] = 1;
   });
@@ -124,6 +132,14 @@ test.each([
   [{ buildings: [Helipad] }, 'KeyU', ['ejectDocked 200']],
   [{ buildings: [CivilianSmall] }, 'KeyU', ['ungarrison 200']],
   [{ units: [Tank] }, 'KeyU', []],
+  // Unfinished buildings already take orders for units, but have nothing to eject.
+  [{ buildings: [Factory], isUnfinished: true }, 'KeyZ', [`queueUnitInSelected ${Tank}`]],
+  [{ buildings: [Factory], isUnfinished: true }, 'KeyU', []],
+  // Who watches gives no orders.
+  [{ units: [Infantry], isWatching: true }, 'KeyX', []],
+  [{ units: [Engineer], isWatching: true }, 'KeyB', []],
+  [{ buildings: [Barracks], isWatching: true }, 'KeyZ', []],
+  [{ units: [Infantry], isWatching: true }, 'KeyH', ['home']],
   // Orders for one kind of unit.
   [{ units: [Infantry] }, 'KeyF', ['fortify true']],
   [{ units: [Engineer] }, 'KeyQ', ['toggleEngineerAuto repair']],

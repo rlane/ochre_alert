@@ -5,14 +5,14 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). Most are defaults of 
 ## 1. Core Simulation, Supply & Economy
 - **Tick rate:** `20 Hz` (`dt = 0.05s`).
 - **Weighted supply:** `Engineer = 1`, `Infantry = 1`, `Tank = 3`, `Helicopter = 4`. The per-player cap depends on team size: **`120`** (`<= 4` players per team), **`100`** (`5–8`), **`90`** (`> 8`). Bots use `obs.effective_supply_used()` and `obs.remaining_supply()`.
-- **Starting state:** **`1500`** credits, **`+10.0` credits/s** base passive income per player, 1 starting Engineer.
+- **Starting state:** **`1500`** credits, **`+10.0` credits/s** base passive income per player, 1 starting Engineer. Engineers of a team start **`12`** tiles apart, or closer if the team would not fit in its spawn region.
 - **Engineer respawn:** with 0 Engineers and 0 Barracks, a new Engineer appears after **`12.0s`** at a teammate's Barracks, or **`18.0s`** at a surviving Factory/Helipad.
 - **AI difficulty (`MatchConfig::ai_income_multiplier`):** scales base income of AI slots only (`passive_income = base_passive_income + derrick_bonus`); humans always get `1.00×`.
   - `0 = Easy` -> **`0.70×`** (`7.0 cr/s`)
   - `1 = Normal` -> **`1.00×`** (`10.0 cr/s`, default)
   - `2 = Hard` -> **`1.30×`** (`13.0 cr/s`)
   - `3 = Brutal` -> **`1.60×`** (`16.0 cr/s`, uses Hard decision cadence)
-- **Refunds:** canceled building **`75%`** of the unbuilt value (`economy.cancel_refund`), canceled queued unit `100%`.
+- **Refunds:** canceled building **`75%`** of the unbuilt value (`economy.cancel_refund`), canceled queued unit `100%`. Units queued in a building that is cancelled or destroyed before it is finished: `100%`.
 - **Scrap:** dead **Tanks (`200` cr)** and **Helicopters (`325` cr)** drop **50% of their cost**. Infantry and Engineers drop none. Salvage time: **`1.5s`**. Explosive splash destroys scrap.
 - **Oil Derricks (`BuildingKind::OilDerrick`):**
   - **Indestructible** (never auto-targeted, grants **`10.0`** tile vision radius once owned).
@@ -44,16 +44,18 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). Most are defaults of 
 |---|---|---:|---:|---:|---:|---:|---|
 | **Infantry Rifle** | Ground Inf/Eng only | 16.0 | 13.0 | 0.45s | 0 | — | |
 | **Infantry Bazooka** | Tank, Bldg, Air | 28.0 | 68.0 | 2.20s | 1.35 | 0.70× | Needs Fortified/Garrisoned, or stationary `>= 3.0s`. Rocket speed `26` t/s vs ground, `34` t/s vs air with a `1.8`t proximity fuze |
-| **Tank Cannon** | Ground / Bldg | **54.0** | 98.0 | 2.40s* | 2.00 | 1.45× | Shell speed `88` t/s; turret turns at `1.2 rad/s`; `*`see Ready Rack below |
+| **Tank Cannon** | Ground / Bldg | **54.0** | 98.0 | 2.40s* | 2.00 | 1.45× | Shell speed `88` t/s; turret turns at `1.2 rad/s`; `*`see Ready Rack below. A standing Tank hits another one half of the time at full range, and nearly always within `40` tiles |
 | **Heli Chin Gun** | Ground only | 17.0 | 15.0 | 0.35s | 0 | — | Unlimited ammo; requires nose within `±22.5°` |
 | **Heli Rockets (8 max)** | Air, Armor, Bldg | 21.0 | 90.0 | 1.05s | 2.05 | 1.15× | Auto-fires only at Air/Armor/Bldg (or explicit `AttackEntity`); nose within `±9°`; `1.8`t air prox-fuze; manual `HelipadReload` (4.0s) |
 
 - **Directional Tank Armor:** damage taken is **`0.65×`** from the front (`|angle| <= 45°`), **`1.15×`** from the sides (`45° < |angle| <= 135°`) and **`1.65×`** from the rear.
 - **Tank Ready Rack:** Holds **`4` shells** at `2.4s` reload. Once empty, reload slows to `80%` speed (**`3.0s`**). Refills 1 shell per **`3.5s`** of idle non-firing time.
 - **Tank Shells vs Fortified Infantry:** an extra **`0.28×`** on top of `cover.fortified_mult` (`0.34 × 0.28 ≈ 0.095×` raw damage).
-- **Suppression:** Nearby shots/impacts within `5.5` tiles build suppression (`0.10` bullet, `0.24` rocket, `0.32` tank shell; `UNIT_FLAG_SUPPRESSED` at `>= 0.45`; decays in `4.5s` after `0.5s` hold). Full suppression applies `-20%` Inf/Eng speed, `+30%` spread, and `+25%` Tank reload cooldown.
+- **Suppression:** Nearby shots/impacts within `5.5` tiles build suppression (`0.10` bullet, `0.24` rocket, `0.32` tank shell; `UNIT_FLAG_SUPPRESSED` at `>= 0.45`; decays in `4.5s` after `0.5s` hold). Full suppression applies `-20%` Inf/Eng speed, `+30%` spread, and `+25%` Tank reload cooldown. A hit for more than **`10%`** of the health that the unit had left (after armor and cover) suppresses it fully at once, also when fortified or garrisoned.
 - **Fortify:** `0.34×` dmg, crush-immune, instant Bazookas, tighter aim (`0.72×` rifle spread, `0.75×` bazooka), `3.5s` dig-in / `2.0s` pack-up (cannot shoot while doing either). `Move`, `FormationMove`, `AttackMove` and `Garrison` orders pack up automatically, including mid dig-in or queued behind `Fortify`, so a separate unfortify order is wasted.
 - **Forest and garrison cover:** `0.60×` dmg (combined with Fortify, floored at **`0.28×`**) and stealth (`3.2`t detect / `2.5s` fire reveal). Forest blocks Tanks.
+- **Shots into garrisons:** An explosion that damages a civilian building also has a **`15%`** chance to hit each unit inside; a bullet has a `15%` chance to hit one of them. The garrison cover above applies, and the building takes its normal damage too.
+- **Garrison reach:** Infantry see and shoot **`5%`** further from a CivilianSmall, `10%` from a CivilianLarge, `15%` from a CivilianBlock and `20%` from a CivilianTower.
 - **Crop cover:** `0.80×` dmg for Infantry and stealth that enemies break within **`12`** tiles (or for `2.5s` after firing). No speed change for any unit, buildable. Garrisoning beside a field still gives full garrison cover.
 - **Infantry Passive Healing:** After **`10.0s`** out of combat, Infantry regenerate **`1.0 HP/s`** up to **`65%` max HP**, on the ground and garrisoned.
 - **Full Friendly Fire & Splash:** Non-direct AoE splash deals `0.75×` damage. Units hold fire if an ally is in the firing corridor (`UNIT_FLAG_LOF_BLOCKED`).
@@ -88,10 +90,10 @@ Civilian footprints are those of the plain models. On standard and seeded maps e
 ## 5. `PlayerCommand`, `BotObservation` & Full Player-Ability Parity
 - **Available `PlayerCommand` variants (100% human/AI parity — all 23 commands):**
   - **Movement & Combat:** `Move`, `FormationMove`, `AttackMove`, `AttackEntity`, `Stop`, `Fortify`, `HoldFire { player_id, unit_ids, enable: Option<bool> }` (toggles/sets `UNIT_FLAG_HOLD_FIRE` on owned Infantry, including garrisoned Infantry or owned garrisoned Civilian Building IDs).
-  - **Garrison & Buildings:** `Garrison`, `Ungarrison`, `BuildOrder`, `QueueUnit`, `CancelQueue`, `SetRally`.
+  - **Garrison & Buildings:** `Garrison`, `Ungarrison`, `BuildOrder`, `QueueUnit`, `CancelQueue`, `SetRally`. All but `Garrison` and `Ungarrison` also work on a building under construction: units are paid for when queued and trained once it is finished. `CancelQueue` with a slot of `8` or more cancels the unfinished building itself.
   - **Engineer & Vehicle Service:** `RepairOrAssist` (builds/repairs structures or captures Oil Derricks), `CollectScrap`, `EngineerAutoMode`, `HelipadReload`, `RepairUnit { player_id, engineer_ids, unit_id, shift_queue }` (Engineer field-repairs friendly Tank at `28 HP/s` up to `50%` HP), `RepairAtBuilding { player_id, unit_ids, building_id, shift_queue }` (docks Tank in Factory [`70 HP/s`] or Helicopter in Helipad [`50 HP/s` + reload] to `100%` HP; `building_id = 0` picks nearest free matching building), `EjectDocked { player_id, building_id }` (immediately ejects docked vehicle at current HP).
   - **Off-Map Support & Team Comms:**
-    - `ArtilleryCall { player_id, x, z }`: **`$1,000`**, **`60 s`** cooldown, requires Explored/Visible FoW (`15.0 s` warning, `6` heavy shells at `260` core dmg, `11.25`t Visible / `27.0`t Shroud scatter, `0.75×` vs fortified Infantry).
+    - `ArtilleryCall { player_id, x, z }`: **`$1,000`**, **`60 s`** cooldown, requires Explored/Visible FoW (`15.0 s` warning, `6` heavy shells at `260` core dmg with `8.0`t splash, `11.25`t Visible / `27.0`t Shroud scatter, `0.75×` vs fortified Infantry).
     - `SmokeCall { player_id, x, z }`: **`$500`**, **`30 s`** cooldown, requires Explored/Visible FoW (`6.0 s` impact, `4` smoke shells spawning `7.0`t clouds lasting `25.0 s`, blocking FoW sight lines & clamping combat/vision in smoke to `3.5`t).
     - `MapPing { player_id, kind: MapPingKind, x, z }`: **`Attack (0)` / `Defend (1)` / `Scrap (2)` / `Repair (3)`**, clamped to map bounds, rate-limited **`40` ticks (`2.0 s`)** per player, retained **`300` ticks (`15.0 s`)**, max `32`/team, strictly isolated to own team.
 - **Full `BotObservation` Fields & Helpers (`crates/rts-ai/src/observe.rs`):**

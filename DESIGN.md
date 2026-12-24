@@ -41,11 +41,12 @@ An isometric, *Red Alert 2*-inspired real-time strategy game built for massive t
   - **Seamless Rejoin Without AI Takeover:** Disconnected human players never have their units hijacked by AI—their forces hold position and auto-defend while the server retains an empty-match grace window (`--empty-match-grace-secs 300`, 5 minutes) and restores full control via `match_session` / `rejoin_match` tokens.
 - **Spectator Mode, Replays & Bug Reports:**
   - Live spectator switching between omniscient view and per-team Fog of War views.
+  - Spectators and replay viewers see the health, stealth and suppression of every visible unit as its owner does, and can select anything to inspect it, but not give orders.
   - Zstd-compressed replay recording/playback with keyframe scrubbing and forkable `.oastate` checkpoints.
   - **`F9` Bug Report Pause Dialog:** Freezes offline skirmish (or captures a live multiplayer snapshot), displays a live captured screenshot thumbnail alongside a problem description field, and saves a canonical `.oabug.json` bundle (state snapshot, replay/command log, live PNG screenshot, git commit, camera state, and client diagnostics). Bundles can be inspected via CLI (`rts-server bugreport inspect`) or loaded directly in-browser from the Lobby's **Load Bug Report** button.
 
 ### Starting State
-- Each player spawns in their team's starting zone with one Engineer and enough credits to order a Barracks at once and start producing without downtime.
+- Each player spawns in their team's starting zone, some way from their teammates, with one Engineer and enough credits to order a Barracks at once and start producing without downtime.
 
 ### Victory & Elimination Rules
 - **Win Condition:** A team wins when **all enemy production buildings** (Barracks, Factories, and Helipads) on the map are destroyed. Indestructible Oil Derricks never count toward victory.
@@ -77,7 +78,7 @@ Each player has a supply cap in which heavier units weigh more. The cap shrinks 
 ### Construction, Placement Rules & Production
 - **Upfront Payment on Arrival:**
   - **Buildings:** An Engineer must physically reach the build site before the footprint is claimed and the full credit cost is deducted. Additional friendly or teammate Engineers can then assist on-site. Canceling an incomplete foundation refunds most of the remaining unbuilt value.
-  - **Units:** Enqueuing a unit deducts its full credit cost immediately; canceling a queued unit refunds all of it.
+  - **Units:** Enqueuing a unit deducts its full credit cost immediately; canceling a queued unit refunds all of it. Units can be queued and rally points set while the building is still under construction; training starts when it is finished.
 - **Building Placement & Keep-Out Rules:**
   - Must be placed on clear **`Open`** ground away from water/river shorelines—**no building on roads or bridges**.
   - Production buildings of the same team must keep a gap between them (prevents impassable base-walling and keeps Tank/unit egress lanes open).
@@ -124,7 +125,7 @@ graph LR
   $$\text{SpreadAngle}(d) = \theta_{\text{base}} + k \cdot \left(\frac{d}{R_{\max}}\right)^p + \theta_{\text{move}}$$
   Point-blank engagements are decisive while max-range fire widens naturally; moving adds $\theta_{\text{move}}$ and fortifying tightens Infantry dispersion.
 - **Full Friendly Fire & LOF Discipline:** Stray swept rays and explosive splash damage allied units and buildings equally. Armed units automatically evaluate firing corridors and splash zones and hold fire (`LOF_BLOCKED` indicator) rather than shooting through teammates directly in front of them.
-- **Suppression (All Units):** Nearby enemy shots and impacts build up suppression, more for heavier weapons, which fades after a short hold. Suppressed Infantry and Engineers move slower, all armed units shoot less accurately, and Tanks reload slower.
+- **Suppression (All Units):** Nearby enemy shots and impacts build up suppression, more for heavier weapons, which fades after a short hold. Suppressed Infantry and Engineers move slower, all armed units shoot less accurately, and Tanks reload slower. A single hit that takes a large part of a unit's remaining health suppresses it fully.
 
 ### Unit Mechanics
 - **Sight hierarchy:** Helicopter > Tank > Infantry > Engineer. Tank sight is deliberately much shorter than Tank cannon range, rewarding forward scouting by Infantry or Helicopters.
@@ -157,7 +158,7 @@ graph LR
 | **Barracks** | Trains `[Z]` Infantry, `[X]` Engineer; primary Engineer auto-respawn anchor |
 | **Factory** | Trains `[Z]` Tank; repairs one docked Tank at a time (`[U]` Eject) |
 | **Helipad** | Trains `[Z]` Helicopter; reloads and repairs one docked Helicopter at a time (`[U]` Eject) |
-| **Civilian House** *(Small)*, **Civilian Block** *(Large)*, **Apartment Block** and **Office Tower** | Neutral; garrisonable by Infantry for cover and stealth; ejects survivors when close to collapse. All of them block shots but not sight; Helicopters are drawn rising over the tall ones, but fly at their normal height in the simulation |
+| **Civilian House** *(Small)*, **Civilian Block** *(Large)*, **Apartment Block** and **Office Tower** | Neutral; garrisonable by Infantry for cover, stealth and a slightly longer view and weapon range, more so in larger buildings; some shots and explosions still reach the Infantry inside; ejects survivors when close to collapse. All of them block shots but not sight; Helicopters are drawn rising over the tall ones, but fly at their normal height in the simulation |
 | **Oil Derrick** | Neutral, indestructible; captured by Engineers, faster together. Progress holds briefly before it decays |
 
 *Note: There are intentionally no static turrets, walls, or power plants.*

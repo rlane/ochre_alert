@@ -370,3 +370,152 @@ fn big_civilian_buildings_garrison_from_every_side_eject_and_collapse() {
         );
     }
 }
+
+/// Puts `n` infantry of player 0 into building `id` at once.
+fn fill_building(w: &mut World, id: u32, n: usize) -> Vec<u32> {
+    let bi = w.buildings.index_of(id).unwrap();
+    let (x, z) = (w.buildings.pos_x[bi], w.buildings.pos_z[bi]);
+    let ids: Vec<u32> = (0..n)
+        .map(|_| w.spawn_match_unit(UnitKind::Infantry, 0, 0, x, z, 0.0))
+        .collect();
+    for &uid in &ids {
+        let ui = w.units.index_of(uid).unwrap();
+        w.units.garrison_building_id[ui] = id;
+        w.units.flags[ui] |= UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH;
+        w.units.pos_x[ui] = x;
+        w.units.pos_z[ui] = z;
+    }
+    w.buildings.garrison_units[bi] = ids.clone();
+    w.buildings.garrison_count[bi] = n as u8;
+    w.refresh_spatial_and_fow();
+    ids
+}
+
+fn heal_all(w: &mut World, building: u32) {
+    let bi = w.buildings.index_of(building).unwrap();
+    w.buildings.hp[bi] = w.buildings.max_hp[bi];
+    for ui in 0..w.units.len() {
+        w.units.hp[ui] = w.units.max_hp[ui];
+    }
+}
+
+fn hurt_count(w: &World, ids: &[u32]) -> usize {
+    ids.iter()
+        .filter(|&&id| {
+            let ui = w.units.index_of(id).expect("nobody dies from one hit");
+            w.units.hp[ui] < w.units.max_hp[ui]
+        })
+        .count()
+}
+
+#[test]
+fn explosions_hit_each_infantry_inside_a_building_with_the_set_chance() {
+    let (mut w, id) = big_building_arena(BuildingKind::CivilianTower);
+    let ids = fill_building(&mut w, id, 20);
+    let shells = 300;
+    let mut hurt = 0;
+    for k in 0..shells {
+        heal_all(&mut w, id);
+        w.projectiles.spawn_ordnance(ProjectileSpawn {
+            x: 112.0,
+            y: 2.0,
+            z: 120.0,
+            vx: 88.0,
+            vy: 0.0,
+            vz: 0.0,
+            kind: ProjectileKind::TankShell,
+            team: 1,
+            owner: 1,
+            source_id: 9000 + k % 5,
+            damage: 98.0,
+            splash_radius: 2.0,
+            siege_mult: 1.45,
+            hits_air: false,
+            max_age_sec: 0.5,
+        });
+        w.step();
+        let bi = w.buildings.index_of(id).unwrap();
+        assert!(w.buildings.hp[bi] < w.buildings.max_hp[bi], "a miss");
+        hurt += hurt_count(&w, &ids);
+        let took = |&uid: &u32| 80.0 - w.units.hp[w.units.index_of(uid).unwrap()];
+        for damage in ids.iter().map(took).filter(|&d| d > 0.0) {
+            assert!((damage - 98.0 * 0.6).abs() < 0.1, "took {damage}");
+        }
+    }
+    let rate = hurt as f32 / (shells as f32 * 20.0);
+    assert!((rate - 0.15).abs() < 0.02, "rate {rate}");
+}
+
+#[test]
+fn a_bullet_hits_at_most_one_infantry_inside_a_building() {
+    let (mut w, id) = big_building_arena(BuildingKind::CivilianSmall);
+    let ids = fill_building(&mut w, id, 6);
+    let foe = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 112.0, 120.0, 0.0);
+    w.refresh_spatial_and_fow();
+    let shots = 3000;
+    let mut hurt_by_slot = [0; 6];
+    for tick in 0..shots {
+        heal_all(&mut w, id);
+        let shot = crate::combat::FireAction::SweptRay {
+            shooter_idx: w.units.index_of(foe).unwrap(),
+            origin: [113.0, 1.5, 120.0],
+            end: [120.0, 1.5, 120.0],
+            damage: 13.0,
+            siege_mult: 0.5,
+            kind: ProjectileKind::RifleTracer,
+            team: 1,
+            owner: 1,
+            hits_air: false,
+        };
+        crate::combat::execute_fire_actions(
+            defaults(),
+            tick,
+            &[shot],
+            &mut w.units,
+            &mut w.buildings,
+            &mut w.projectiles,
+            &w.terrain,
+            &w.spatial,
+            &mut w.fx,
+            &mut w.counters,
+        );
+        assert!(hurt_count(&w, &ids) <= 1);
+        for (slot, id) in ids.iter().enumerate() {
+            hurt_by_slot[slot] += hurt_count(&w, &[*id]);
+        }
+    }
+    let rate = hurt_by_slot.iter().sum::<usize>() as f32 / shots as f32;
+    assert!((rate - 0.15).abs() < 0.02, "rate {rate}");
+    assert!(hurt_by_slot.iter().all(|&n| n > 40), "{hurt_by_slot:?}");
+}
+
+#[test]
+fn bigger_buildings_let_infantry_see_and_shoot_further() {
+    let kinds = [
+        (BuildingKind::CivilianSmall, 1.05),
+        (BuildingKind::CivilianLarge, 1.10),
+        (BuildingKind::CivilianBlock, 1.15),
+        (BuildingKind::CivilianTower, 1.20),
+    ];
+    for (kind, mult) in kinds {
+        for (dist, reaches) in [(28.0 * mult - 0.3, true), (28.0 * mult + 0.3, false)] {
+            let (mut w, id) = big_building_arena(kind);
+            fill_building(&mut w, id, 1);
+            let foe = w.spawn_match_unit(UnitKind::Tank, 1, 1, 120.0 + dist, 120.0, 0.0);
+            // Sees the tank for the infantry, but has no weapon.
+            w.spawn_match_unit(UnitKind::Engineer, 0, 0, 120.0 + dist, 132.0, 0.0);
+            w.refresh_spatial_and_fow();
+            let fi = w.units.index_of(foe).unwrap();
+            w.units.weapon_cd[fi] = 100.0;
+            w.step();
+            assert_eq!(!w.projectiles.is_empty(), reaches, "{kind:?} at {dist}");
+        }
+        let (mut w, id) = big_building_arena(kind);
+        fill_building(&mut w, id, 1);
+        w.step();
+        let sees = |d: f32| w.fow.is_live_visible(0, 120.0 + d, 120.0);
+        // Vision has a resolution of 2 tiles.
+        assert!(sees(27.0 * mult - 2.0), "{kind:?}");
+        assert!(!sees(27.0 * mult + 3.0), "{kind:?}");
+    }
+}

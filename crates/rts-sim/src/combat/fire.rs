@@ -40,6 +40,7 @@ pub enum FireAction {
 #[allow(clippy::too_many_arguments)]
 pub fn execute_fire_actions(
     vars: &GameVars,
+    tick: u32,
     actions: &[FireAction],
     units: &mut UnitStore,
     buildings: &mut BuildingStore,
@@ -51,6 +52,7 @@ pub fn execute_fire_actions(
 ) {
     let mut field = Battlefield {
         vars,
+        tick,
         units,
         buildings,
         terrain,
@@ -243,6 +245,7 @@ impl Battlefield<'_> {
                     self.report_building_hit(bi, ray.team);
                     let damage = ray.damage * ray.siege_mult;
                     damage_building(self.buildings, bi, damage, ray.team, ray.owner, self.fx);
+                    self.shoot_garrison(bi, ray.damage, ray.team, ray.shooter_id);
                 }
             }
             None => {}

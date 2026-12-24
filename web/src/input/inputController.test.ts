@@ -27,6 +27,10 @@ function setup() {
   const sim = {
     localPlayerId: 0,
     localTeamId: 0,
+    isPlaying: true,
+    canSelect(owner: number) {
+      return !this.isPlaying || owner === this.localPlayerId;
+    },
     interpolationDeltaSec: 0,
     selection: { buildingIds: [], productionBuildings: () => [] },
     commands: { toggleHoldFire: vi.fn() },
@@ -76,4 +80,14 @@ test('picks the nearest unit in range, not the first', () => {
   expect(idAt(pick(100))).toBe(ENEMY_NEAR);
   expect(idAt(pick(119))).toBe(ENEMY_FAR);
   expect(pick(400)).toBe(-1);
+});
+
+test('players select only their own units, those who watch any that they see', () => {
+  const { input, sim } = setup();
+  expect(input['canSelectUnit'](0)).toBe(false);
+  sim.isPlaying = false;
+  expect(input['canSelectUnit'](0)).toBe(true);
+  input['callbacks'].isUnitHidden = (i) => i === 0;
+  expect(input['canSelectUnit'](0)).toBe(false);
+  expect(input['canSelectUnit'](1)).toBe(true);
 });

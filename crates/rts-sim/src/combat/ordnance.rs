@@ -41,7 +41,7 @@ impl ProjectileKind {
     /// `slope` from the center to the edge.
     fn splash_falloff(self, vars: &GameVars, ratio: f32, slope: f32) -> f32 {
         if self == Self::ArtilleryShell {
-            // 100% at the center, down to 30% at the 5.5-tile edge
+            // 100% at the center, down to 30% at the edge
             (1.0 - ratio * 0.70).max(0.30)
         } else {
             vars.weapons.splash.edge_mult * (1.0 - ratio * slope).max(0.25)
@@ -91,6 +91,7 @@ struct Round {
 #[allow(clippy::too_many_arguments)]
 pub fn step_ordnance_and_splash(
     vars: &GameVars,
+    tick: u32,
     projectiles: &mut ProjectileStore,
     units: &mut UnitStore,
     buildings: &mut BuildingStore,
@@ -103,6 +104,7 @@ pub fn step_ordnance_and_splash(
 ) -> bool {
     let mut field = Battlefield {
         vars,
+        tick,
         units,
         buildings,
         terrain,
@@ -468,6 +470,8 @@ impl Battlefield<'_> {
             self.report_building_hit(bi, round.team);
             let damage = round.damage * round.siege_mult * falloff;
             damage_building(self.buildings, bi, damage, round.team, round.owner, self.fx);
+            let blast = round.damage * falloff;
+            self.blast_garrison(bi, blast, round.kind, round.team, round.source_id);
         });
     }
 

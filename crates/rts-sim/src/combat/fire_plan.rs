@@ -3,6 +3,7 @@
 
 use super::fire::FireAction;
 use super::geometry::longest_side;
+use super::random::det_signed;
 use super::targeting::{Candidate, Choice, Shooter, Target};
 use super::weapons::{infantry_muzzle_world_pos, Flight, Weapon, TANK_SHELL_GRAVITY};
 use crate::fow::FowSystem;
@@ -55,18 +56,6 @@ pub fn helicopter_strafe_speed_mult(move_heading: f32, hull_heading: f32) -> f32
     } else {
         0.55 + 0.10 * c
     }
-}
-
-/// Deterministic symmetric pseudo-random float in `[-1.0, 1.0]`.
-#[inline]
-fn det_signed(seed_a: u32, seed_b: u32) -> f32 {
-    let mut h = (seed_a as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ (seed_b as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    h ^= h >> 30;
-    h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
-    h ^= h >> 31;
-    let u = ((h & 0xFFFF) as f32) / 32767.5;
-    u - 1.0
 }
 
 /// Read-only target acquisition returning aim angle, optional fire action, and LOF-blocked status.
@@ -232,7 +221,7 @@ impl Shooter<'_> {
 
         if weapon.is_ray() {
             let yaw = muzzle_yaw + self.stray(self.spread(&weapon, dist, self.is_moving));
-            let ray_len = (dist + 3.0).clamp(1.5, weapon.range + 2.0);
+            let ray_len = (dist + 3.0).clamp(1.5, self.range(&weapon) + 2.0);
             let end = [
                 mx + yaw.cos() * ray_len,
                 target.y + 0.2,

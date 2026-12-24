@@ -46,6 +46,8 @@ pub(super) struct Shooter<'a> {
     hold_fire: bool,
     can_use_bazooka: bool,
     in_smoke: bool,
+    /// Infantry in buildings can shoot further.
+    reach_mult: f32,
     /// Suppressed units shoot less accurately.
     suppression_spread_mult: f32,
 }
@@ -136,6 +138,7 @@ impl<'a> Shooter<'a> {
                 || is_garrisoned
                 || (!is_moving && stationary_sec >= vars.infantry.bazooka_wait - 1e-3),
             in_smoke: is_pos_in_smoke(smoke_clouds, px, pz),
+            reach_mult: vars.reach_mult(units, i, buildings),
             suppression_spread_mult: 1.0
                 + vars.suppression.spread_increase * suppression.clamp(0.0, 1.0),
         })
@@ -166,17 +169,24 @@ impl<'a> Shooter<'a> {
         self.units.rocket_count[self.i] > 0
     }
 
+    /// How far the unit can shoot with `weapon` from where it is.
+    #[inline]
+    pub fn range(&self, weapon: &WeaponStats) -> f32 {
+        weapon.range * self.reach_mult
+    }
+
     /// The longest range of the weapons that the unit can use now.
     fn max_range(&self) -> f32 {
         let weapons = &self.vars.weapons;
-        match self.kind {
+        let range = match self.kind {
             UnitKind::Infantry if self.can_use_bazooka => weapons.bazooka.range,
             UnitKind::Infantry => weapons.rifle.range,
             UnitKind::Tank => weapons.tank_cannon.range,
             UnitKind::Helicopter if self.has_rockets() => weapons.heli_rocket.range,
             UnitKind::Helicopter => weapons.heli_gun.range,
             UnitKind::Engineer => 0.0,
-        }
+        };
+        range * self.reach_mult
     }
 
     /// The weapon that the unit uses against `target`, at any distance.
@@ -406,7 +416,8 @@ impl<'a> Search<'_, 'a> {
         let dx = target.x - s.px;
         let dz = target.z - s.pz;
         let d_sq = dx * dx + dz * dz;
-        if d_sq > weapon.range * weapon.range || d_sq < 0.01 {
+        let range = s.range(&weapon);
+        if d_sq > range * range || d_sq < 0.01 {
             return;
         }
         self.group.push(Candidate {
