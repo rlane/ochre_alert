@@ -16,6 +16,7 @@
 - `march.rs` — Multi-bridge Tank flanking, Spotter pacing leash, 2v2 wing offsets & `FormationMove` (`march_attack_tanks`, `march_staging_tanks`).
 - `air.rs` — Helipad dock/reload, 16-angle AA-safe standoff hover & AWACS spotting (`micro_helicopters`, `pick_safe_heli_hover`).
 - `support.rs` — Off-map `ArtilleryCall`, `SmokeCall` & 2v2 `MapPing` (`micro_support_abilities`, `try_call_artillery`, `try_call_smoke`).
+- `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
 ## Current State (Round 12 Pre-Evolution — Beats `hof:prev1` `opus_med` in Both 1v1 & 2v2)
 - **Core Identity:** Sub-180s multi-Derrick Factory macro across `AlpineVillage`, `UrbanDesert`, and `Farmland`; 8-gene `EvolvableBot`; strict **80-APM** priority budgeter (`~56–59` mean APM, `0` drops); nose-first `64t` Tank target acquisition + `54t` Fortified Bazooka clearing; `16.5t` forward `8`-Infantry vision/bazooka screen; screened battlefield scrap salvage; `35.5t` Field Medic + `70 HP/s` Factory Dock Repair; and `ArtilleryCall`/`SmokeCall` credit-propagated tactical support.

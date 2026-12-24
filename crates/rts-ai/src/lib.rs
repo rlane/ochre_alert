@@ -13,6 +13,7 @@ pub mod genome;
 pub mod hof_prev1;
 #[cfg(feature = "hof_anchors")]
 pub mod hof_prev2;
+pub mod narrator;
 pub mod observe;
 pub mod planner;
 pub mod thoughts;
@@ -24,7 +25,7 @@ pub use observe::{
     BotObservation, ObservedBuilding, ObservedEconomy, ObservedMapPing, ObservedNoise,
     ObservedScrap, ObservedUnit,
 };
-pub use thoughts::{BotThought, ThoughtFilter};
+pub use thoughts::{BotThought, Thought, ThoughtFilter};
 
 use rts_sim::{PlayerCommand, World};
 
@@ -262,13 +263,13 @@ impl ManagedBot {
     pub fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {
         let commands = self.bot.think_observation(obs);
         if let Some(raw) = self.bot.take_thought() {
-            if let Some(text) = self.thought_filter.admit(obs.tick, &raw) {
+            if let Some(thought) = self.thought_filter.admit(obs.tick, raw) {
                 self.thought = Some(BotThought {
                     player_id: self.player_id,
                     team_id: self.team_id,
                     name: self.profile.player_name(self.player_id),
                     tick: obs.tick,
-                    text,
+                    thought,
                 });
             }
         }
@@ -400,8 +401,9 @@ mod tests {
         fn think_observation(&mut self, _: &BotObservation<'_>) -> Vec<PlayerCommand> {
             Vec::new()
         }
-        fn take_thought(&mut self) -> Option<String> {
-            Some("x".repeat(500))
+        fn take_thought(&mut self) -> Option<Thought> {
+            let text = "x".repeat(500);
+            Some(Thought { text, ..Thought::default() })
         }
     }
 
@@ -416,7 +418,7 @@ mod tests {
         assert_eq!(thoughts.len(), 1);
         assert_eq!((thoughts[0].player_id, thoughts[0].team_id), (1, 1));
         assert_eq!(thoughts[0].name, "Opus Med (2)");
-        assert_eq!(thoughts[0].text.chars().count(), 79);
+        assert_eq!(thoughts[0].thought.text.chars().count(), 79);
         assert!(manager.take_thoughts().is_empty(), "each is taken once");
     }
 
@@ -615,6 +617,50 @@ mod tests {
         assert_eq!(own.flags & activity, activity);
         let enemy = obs.enemy_buildings.iter().find(|b| b.id == theirs).unwrap();
         assert_eq!(enemy.flags & activity, 0);
+    }
+
+    /// Bots that take part in the self-play league must explain themselves (docs/WORKER_PLAYBOOK.md).
+    #[test]
+    fn competitors_voice_paced_readable_thoughts() {
+        use crate::narrator::MIN_GAP_TICKS;
+        use crate::thoughts::MAX_THOUGHT_CHARS;
+
+        const MINUTES: u32 = 4;
+        let talkers = CompetitorId::ENABLED
+            .iter()
+            .filter(|c| !matches!(c, CompetitorId::HeliumHigh | CompetitorId::HydrogenHigh));
+        for &cid in talkers {
+            let mut w = World::new_match(MatchConfig::skirmish_1v1(101));
+            let mut bots = [0, 1].map(|p| cid.create(p, p, BotDifficulty::Hard));
+            let mut said: [Vec<(u32, Thought)>; 2] = Default::default();
+            for _ in 0..MINUTES * 60 * rts_sim::types::SIM_TICK_HZ {
+                let mut cmds = Vec::new();
+                for (bot, log) in bots.iter_mut().zip(&mut said) {
+                    let obs = BotObservation::from_world(&w, bot.player_id(), bot.team_id());
+                    cmds.extend(bot.think_observation(&obs));
+                    log.extend(bot.take_thought().map(|t| (obs.tick, t)));
+                }
+                for cmd in cmds {
+                    w.apply_player_command(cmd);
+                }
+                w.step();
+            }
+            for log in &said {
+                let name = cid.as_str();
+                let per_minute = log.len() as f32 / MINUTES as f32;
+                assert!((2.0..=8.0).contains(&per_minute), "{name}: {per_minute} thoughts/min");
+                assert!(log.iter().any(|(_, t)| t.is_shift), "{name}: no shifts");
+                assert!(log.iter().any(|(_, t)| !t.is_shift), "{name}: no musings");
+                let paced = log.windows(2).all(|w| w[1].0 - w[0].0 >= MIN_GAP_TICKS);
+                assert!(paced, "{name}: too fast");
+                for (_, t) in log {
+                    let chars = t.text.chars().count();
+                    assert!((1..=MAX_THOUGHT_CHARS).contains(&chars), "{name}: length of {t:?}");
+                    assert!(!t.text.contains(['{', '}']), "{name}: unfilled field in {t:?}");
+                    assert!(!t.tag.is_empty() && !t.why.is_empty(), "{name}: unexplained {t:?}");
+                }
+            }
+        }
     }
 
     type BotMaker = Box<dyn Fn() -> Box<dyn CompetitorBot>>;

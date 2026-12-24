@@ -15,6 +15,7 @@
 - `infantry.rs` — Infantry micro; `micro_infantry`, `micro_garrison_evacuation`, `assign_infantry_scouts`, `micro_derrick_scout`, `micro_perimeter_observer`, `micro_infantry_cover_and_aa`, `micro_infantry_support_and_siege`, `flush_infantry_movement`
 - `tanks.rs` — Tank micro; `micro_tanks`, `micro_tank_survival`, `micro_tank_offense`, `micro_tank_secondary`, `flush_tank_movement`
 - `helicopters.rs` — Helicopter micro; `micro_helicopters`, `safe_heli_standoff`
+- `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
 ## Round 12 Refactor & Strategic Changes
 1. **Behavior-Preserving Refactor (separate commit):** Split all 5 functions >120 lines (`micro_infantry`, `micro_engineers`, `micro_tanks`, `plan_production`, `refresh`) into documented helpers; verified bit-for-bit identical traces across `farmland` 1v1, `urban_desert` 1v1, and `alpine_village` 2v2. Standard Module Map without line counts.

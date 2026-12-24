@@ -19,6 +19,8 @@ export interface BotThought {
   teamId: number;
   name: string;
   tick: number;
+  /** Its plan or situation just changed, as opposed to an idle musing. */
+  isShift: boolean;
   text: string;
 }
 

@@ -19,6 +19,7 @@ pub mod scout;
 pub mod support;
 pub mod tanks;
 pub mod targets;
+pub mod thoughts;
 pub mod waves;
 
 use std::collections::BTreeSet;
@@ -29,6 +30,7 @@ use crate::apm::{ApmLimiter, CommandPriority};
 use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
 use crate::gene::Gene;
 use crate::observe::BotObservation;
+use crate::thoughts::Thought;
 use crate::BotDifficulty;
 use memory::TacticalMemory;
 use orders::{command_priority, command_unit_ids, OrderDedupe};
@@ -42,6 +44,7 @@ pub struct Competitor {
     last_decision_tick: u32,
     initialized: bool,
     memory: TacticalMemory,
+    mind: thoughts::Mind,
     support: support::SupportState,
     dedupe: OrderDedupe,
     pub apm: ApmLimiter,
@@ -66,6 +69,7 @@ impl Competitor {
             last_decision_tick: 0,
             initialized: false,
             memory: TacticalMemory { params, ..TacticalMemory::default() },
+            mind: thoughts::Mind::new(player_id),
             support: support::SupportState::default(),
             dedupe: OrderDedupe::default(),
             apm: ApmLimiter::default(),
@@ -182,6 +186,11 @@ impl CompetitorBot for Competitor {
         }
         let admitted = self.apm.admit_prioritized(tick, prioritized);
         self.dedupe.record(tick, &admitted);
+        self.mind.reflect(obs, &self.memory, &admitted);
         admitted
+    }
+
+    fn take_thought(&mut self) -> Option<Thought> {
+        self.mind.take()
     }
 }

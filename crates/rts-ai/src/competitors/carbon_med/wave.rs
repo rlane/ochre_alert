@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use rts_sim::types::UnitKind;
+use crate::narrator::WaveCall;
 use crate::observe::{BotObservation, ObservedUnit};
 
 use super::genes::Params;
@@ -72,6 +73,8 @@ fn check_wave_regroup(mem: &mut TacticalMemory, obs: &BotObservation<'_>, params
     if (!near_cap && !safe_siege && enemy_pwr > fwd_pwr * pull_mult && enemy_pwr >= 6.5) || whittled {
         mem.committed_attackers.clear();
         (mem.regroup_until_tick, mem.wave_state_tick) = (obs.tick + params.regroup_ticks, obs.tick);
+        let reason = if whittled { "too few tanks left" } else { "outgunned at the front" };
+        mem.wave_call = WaveCall { reason, ours: fwd_pwr, against: Some(enemy_pwr) };
     }
 }
 
@@ -145,6 +148,8 @@ pub fn refresh_wave_controller(mem: &mut TacticalMemory, obs: &BotObservation<'_
         };
 
     if launch_wave {
+        let reason = if near_cap { "near supply cap" } else { "wave ready" };
+        mem.wave_call = WaveCall { reason, ours: total_pwr as f32, against: Some(known_enemy_pwr as f32) };
         for id in reserve_ids { mem.committed_attackers.insert(id); }
         let keep_home_aa = if enemy_air && !near_cap {
             2usize.saturating_sub(obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry && !mem.committed_attackers.contains(&u.id) && !inf_reserve_ids.contains(&u.id)).count())

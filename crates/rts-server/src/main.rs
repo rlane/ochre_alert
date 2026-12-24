@@ -318,11 +318,18 @@ fn run_replay(action: ReplayAction) {
             let roster = &reader.header.roster;
             for thought in &reader.bot_thoughts {
                 let player = roster.iter().find(|p| p.player_id == thought.player_id);
+                let kind = if thought.thought.is_shift {
+                    "SHIFT "
+                } else {
+                    "MUSING"
+                };
                 println!(
-                    "t={:4}s | {}: {}",
+                    "t={:4}s | [{kind}] {} {}: {} | \"{}\"",
                     thought.tick / u32::from(reader.header.tick_hz.max(1)),
                     player.map_or("?", |p| &p.name),
-                    thought.text
+                    thought.thought.tag,
+                    thought.thought.why,
+                    thought.thought.text
                 );
             }
         }

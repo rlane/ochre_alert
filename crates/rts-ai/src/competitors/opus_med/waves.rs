@@ -5,6 +5,7 @@ use rts_sim::types::{BuildingKind, MapPingKind, PlayerCommand, UnitKind};
 use super::geom::*;
 use super::memory::TacticalMemory;
 use super::targets::pick_ground_combat_target;
+use crate::narrator::WaveCall;
 use crate::observe::{BotObservation, ObservedUnit};
 
 /// Tanks and Helicopters lose fighting power with their health.
@@ -40,6 +41,9 @@ impl TacticalMemory {
             return;
         }
         if self.should_launch(obs, &f, need) {
+            let total = f.reserve_power + f.wave_power + f.ally_power;
+            let reason = if total >= need { "wave ready" } else { "pressing below target" };
+            self.wave_call = WaveCall { reason, ours: total, against: Some(need) };
             if f.wave_power <= 0.0 {
                 self.no_garrison_until = obs.tick + 600;
             }
@@ -115,13 +119,20 @@ impl TacticalMemory {
             tolerance += 0.1;
         }
         let outgunned = local_enemy > local_mine * tolerance + 1.0;
-        let depleted = f.wave_power + f.reserve_power * 0.5 + f.ally_power < need * 0.55;
+        let remaining = f.wave_power + f.reserve_power * 0.5 + f.ally_power;
+        let depleted = remaining < need * 0.55;
         if !outgunned && !depleted {
             return false;
         }
         for id in std::mem::take(&mut self.committed_attackers) {
             self.last_order_tick.remove(&id);
         }
+        self.wave_call = if outgunned {
+            let reason = "outgunned at the front";
+            WaveCall { reason, ours: local_mine, against: Some(local_enemy) }
+        } else {
+            WaveCall { reason: "wave depleted", ours: remaining, against: Some(need * 0.55) }
+        };
         let routed = outgunned && far_from_home;
         self.retreat_until = obs.tick + if routed { 400 } else { 200 };
         self.retreats = self.retreats.saturating_add(routed as u32);

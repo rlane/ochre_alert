@@ -13,6 +13,7 @@
 - `army.rs` — reserve, strike, retreat; `run`, `decide`, `objective`
 - `micro.rs` — per-unit combat; `control`, `tank`, `sidestep`, `nearest`, `step`
 - `support.rs` — Tank dock repair and artillery; `docking`, `artillery`
+- `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
 ## Round 12 (8/8 evals used; mini = 8 games, deterministic)
 - Split `engineers`/`production` into helpers; 4 traces identical before and after.

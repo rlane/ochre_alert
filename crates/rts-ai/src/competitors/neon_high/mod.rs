@@ -13,6 +13,7 @@ pub mod planner;
 pub mod state;
 pub mod support;
 pub mod tanks;
+pub mod thoughts;
 
 use rts_sim::PlayerCommand;
 
@@ -20,6 +21,7 @@ use crate::apm::ApmLimiter;
 use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
 use crate::gene::Gene;
 use crate::observe::BotObservation;
+use crate::thoughts::Thought;
 use crate::BotDifficulty;
 use build_site::TechFocus;
 use genes::Params;
@@ -37,6 +39,7 @@ pub struct Competitor {
     last_decision_tick: u32,
     initialized: bool,
     memory: TacticalMemory,
+    mind: thoughts::Mind,
     pub apm: ApmLimiter,
 }
 
@@ -66,6 +69,7 @@ impl EvolvableBot for Competitor {
             last_decision_tick: 0,
             initialized: false,
             memory: TacticalMemory::default(),
+            mind: thoughts::Mind::new(player_id),
             apm: ApmLimiter::default(),
         }
     }
@@ -100,6 +104,11 @@ impl CompetitorBot for Competitor {
 
         let admitted = self.apm.admit_prioritized(tick, cmds);
         self.memory.record_admitted_commands(tick, &admitted);
+        self.mind.reflect(obs, &self.memory, self.focus, &admitted);
         admitted
+    }
+
+    fn take_thought(&mut self) -> Option<Thought> {
+        self.mind.take()
     }
 }

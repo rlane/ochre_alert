@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rts_sim::types::{BuildingKind, FowState, MapPingKind, PlayerCommand, UnitKind};
 use rts_sim::vars::defaults;
 
+use crate::narrator::WaveCall;
 use crate::observe::BotObservation;
 use super::genes::Params;
 use super::geo::{find_home_forest_spots, pick_exploration_target};
@@ -70,6 +71,8 @@ pub struct TacticalMemory {
     pub committed_attackers: BTreeSet<u32>,
     pub wave_state_tick: u32,
     pub regroup_until_tick: u32,
+    /// Numbers behind the latest attack or fall-back decision (for `thoughts.rs` only).
+    pub wave_call: WaveCall,
     pub wounded_retreat_until: BTreeMap<u32, u32>,
     pub obs_kite_until: BTreeMap<u32, u32>,
     pub last_order_tick: BTreeMap<u32, u32>,

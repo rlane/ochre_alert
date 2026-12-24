@@ -13,6 +13,7 @@ pub mod planner;
 pub mod recon;
 pub mod support;
 pub mod tanks;
+pub mod thoughts;
 pub mod wave;
 
 use rts_sim::PlayerCommand;
@@ -20,6 +21,7 @@ use crate::apm::ApmLimiter;
 use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
 use crate::gene::Gene;
 use crate::observe::BotObservation;
+use crate::thoughts::Thought;
 use crate::BotDifficulty;
 use genes::Params;
 use memory::TacticalMemory;
@@ -29,7 +31,7 @@ use placement::TechFocus;
 #[derive(Debug, Clone)]
 pub struct Competitor {
     pub player_id: u8, pub team_id: u8, pub difficulty: BotDifficulty, pub focus: TechFocus, pub params: Params,
-    decision_interval_ticks: u32, last_decision_tick: u32, initialized: bool, memory: TacticalMemory, pub apm: ApmLimiter,
+    decision_interval_ticks: u32, last_decision_tick: u32, initialized: bool, memory: TacticalMemory, mind: thoughts::Mind, pub apm: ApmLimiter,
 }
 
 impl Competitor {
@@ -46,7 +48,7 @@ impl EvolvableBot for Competitor {
         let decision_interval_ticks = match difficulty { BotDifficulty::Easy => 30, BotDifficulty::Normal => 14, BotDifficulty::Hard | BotDifficulty::Brutal => 6 };
         Self {
             player_id, team_id, difficulty, focus: TechFocus::for_player(player_id), params: Params::decode(genome_vals),
-            decision_interval_ticks, last_decision_tick: 0, initialized: false, memory: TacticalMemory::default(), apm: ApmLimiter::default(),
+            decision_interval_ticks, last_decision_tick: 0, initialized: false, memory: TacticalMemory::default(), mind: thoughts::Mind::new(player_id), apm: ApmLimiter::default(),
         }
     }
 }
@@ -80,6 +82,12 @@ impl CompetitorBot for Competitor {
         air::micro_helicopters(obs, &mut self.memory, &mut cmds);
         support::micro_support_abilities(obs, &mut self.memory, rem_cr, &mut cmds);
 
-        admit_and_commit_prioritized(&mut self.apm, &mut self.memory, tick, cmds)
+        let admitted = admit_and_commit_prioritized(&mut self.apm, &mut self.memory, tick, cmds);
+        self.mind.reflect(obs, &self.memory, self.focus, &admitted);
+        admitted
+    }
+
+    fn take_thought(&mut self) -> Option<Thought> {
+        self.mind.take()
     }
 }

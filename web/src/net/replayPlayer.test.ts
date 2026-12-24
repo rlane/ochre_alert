@@ -29,6 +29,20 @@ test('reports jumps but not normal playback', async () => {
   expect(replay.onSeek).toHaveBeenCalledTimes(2);
 });
 
+test('repeats thoughts during playback but not when seeking', async () => {
+  const thought = { playerId: 1, teamId: 1, name: 'Bot', tick: 5, isShift: true, text: 'Go.' };
+  const keyframes = [keyframe(0), { ...keyframe(5), thoughts: [thought] }, keyframe(10)];
+  const replay = new ReplayPlayer();
+  await replay.loadFile(fileOf(JSON.stringify({ keyframes })));
+  const onThought = vi.fn();
+  replay.onThought = onThought;
+  replay.scrubTo(2);
+  expect(onThought).not.toHaveBeenCalled();
+  replay.scrubTo(0);
+  replay.scrubTo(1);
+  expect(onThought.mock.calls).toEqual([[thought]]);
+});
+
 test('refuses files that are not JSON replays', async () => {
   expect(await new ReplayPlayer().loadFile(fileOf('OAR1 binary'))).toBe(false);
 });

@@ -7,6 +7,7 @@
 //! - `scout`   : frontier sweep over unexplored map cells.
 //! - `genes`   : tunable constants; `genome.json` holds their evolved values.
 //! - `army`    : gather / strike / retreat controller; with `micro` and `support`.
+//! - `thoughts`: what the bot says about its decisions; reads state only.
 //!
 //! Fair-play rules:
 //! - Only edit files inside `crates/rts-ai/src/competitors/sonnet_high/`.
@@ -24,6 +25,7 @@ mod production;
 mod scout;
 mod siting;
 mod support;
+mod thoughts;
 
 use rts_sim::PlayerCommand;
 
@@ -31,6 +33,7 @@ use crate::apm::ApmLimiter;
 use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
 use crate::gene::Gene;
 use crate::observe::BotObservation;
+use crate::thoughts::Thought;
 use crate::BotDifficulty;
 
 pub struct Competitor {
@@ -43,6 +46,7 @@ pub struct Competitor {
     economy: economy::Economy,
     scouts: scout::Scouts,
     army: army::Army,
+    mind: thoughts::Mind,
     apm: ApmLimiter,
 }
 
@@ -78,6 +82,7 @@ impl EvolvableBot for Competitor {
             economy: economy::Economy::new(params),
             scouts: scout::Scouts::default(),
             army: army::Army::new(params),
+            mind: thoughts::Mind::new(player_id),
             apm: ApmLimiter::default(),
         }
     }
@@ -112,6 +117,12 @@ impl CompetitorBot for Competitor {
         self.economy.run(obs, &self.intel, &mut self.orders);
         self.army
             .run(obs, &self.intel, &self.scouts, &mut self.orders);
-        self.orders.flush(&mut self.apm, obs.tick)
+        let issued = self.orders.flush(&mut self.apm, obs.tick);
+        self.mind.reflect(obs, &self.intel, &self.army, &issued);
+        issued
+    }
+
+    fn take_thought(&mut self) -> Option<Thought> {
+        self.mind.take()
     }
 }

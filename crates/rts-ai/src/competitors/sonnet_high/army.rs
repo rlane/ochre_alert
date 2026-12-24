@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use rts_sim::types::{MapPingKind, UnitKind};
 
 use crate::apm::CommandPriority;
+use crate::narrator::WaveCall;
 use crate::observe::{BotObservation, ObservedUnit};
 
 use super::genes::Params;
@@ -17,6 +18,8 @@ use super::scout::Scouts;
 const POKE: f32 = 4.0;
 /// Ticks to regroup after breaking off a strike.
 const REGROUP_TICKS: u32 = 140;
+/// `WaveCall` reason for calling a strike off to save the base.
+pub const BASE_RECALL: &str = "base cannot hold alone";
 
 pub struct Army {
     pub(super) params: Params,
@@ -26,6 +29,8 @@ pub struct Army {
     pub(super) healing: BTreeSet<u32>,
     pub(super) last_strike_call: u32,
     last_ping: u32,
+    /// Numbers behind the latest attack or fall-back decision (for `thoughts.rs` only).
+    pub wave_call: WaveCall,
 }
 
 fn centroid(units: &[&ObservedUnit]) -> (f32, f32) {
@@ -74,7 +79,21 @@ impl Army {
             healing: BTreeSet::new(),
             last_strike_call: 0,
             last_ping: 0,
+            wave_call: WaveCall::default(),
         }
+    }
+
+    pub fn is_striker(&self, id: u32) -> bool {
+        self.strike.contains(&id)
+    }
+
+    pub fn is_regrouping(&self, tick: u32) -> bool {
+        tick < self.regroup_until
+    }
+
+    /// Tanks on their way to, or inside, a Factory for repair.
+    pub fn tanks_in_repair(&self) -> usize {
+        self.healing.len()
     }
 
     pub fn run(
@@ -189,6 +208,8 @@ impl Army {
             {
                 self.strike.clear();
                 self.regroup_until = obs.tick + 100;
+                let ours = power(&reserve);
+                self.wave_call = WaveCall { reason: BASE_RECALL, ours, against: Some(threat) };
                 return;
             }
         }
@@ -216,6 +237,12 @@ impl Army {
                 && (join || (tanks >= min_tanks && ready >= needed) || tanks >= self.params.strike_min_tanks + 2 || (near_cap && ready >= 8.0))
             {
                 self.strike = reserve.iter().map(|u| u.id).collect();
+                let reason = match (join, near_cap) {
+                    (true, _) => "joining ally push",
+                    (_, true) => "near supply cap",
+                    _ => "wave ready",
+                };
+                self.wave_call = WaveCall { reason, ours: ready, against: Some(needed) };
             }
             return;
         }
@@ -233,6 +260,8 @@ impl Army {
         {
             self.strike.clear();
             self.regroup_until = obs.tick + REGROUP_TICKS;
+            let reason = "outgunned at the front";
+            self.wave_call = WaveCall { reason, ours: local_own, against: Some(local_enemy) };
         } else if power(&strikers) < 5.0 {
             self.strike.clear();
         } else if power(&reserve) >= self.params.reinforce_power && threat < POKE {

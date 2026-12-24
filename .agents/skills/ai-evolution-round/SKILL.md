@@ -73,7 +73,7 @@ Delegate Phase 2 to headless **Claude Opus** (`--model opus --effort medium`) us
    CARGO_INCREMENTAL=0 cargo test -p rts-arena --profile arena
    CARGO_INCREMENTAL=0 cargo test -p rts-arena --profile arena --features hof_anchors
    ```
-3. **Write `ai_arena/reports/round_<N>_brief.md`** (strictly behavioral/telemetry — **never** read or spoil competitor `.rs` strategy internals):
+3. **Write `ai_arena/reports/round_<N>_brief.md`** (strictly behavioral/telemetry — **never** read or spoil competitor `.rs` strategy internals, including the `why` reasons in bot thoughts; the public thought lines and shift counts are fine):
    - **Part 1:** Merged `master` gameplay/sim/AI bugfixes (if any), current `MAX_APM` cap, dual-HoF anchors (`hof:prev1` = `1900.0`, `hof:prev2`), and reminder to declare 6–8 tunable constants in `<bot>/genes.rs` (see `docs/WORKER_PLAYBOOK.md` Section 2b).
    - **Part 2:** Round `N-1` Combined + 1v1 + 2v2 standings, H2H cross-tables, Round `N-1` genetic evolution summaries (`ai_arena/evolution/round_<N-1>/<bot>.txt` when present, highlighting any `"At range limit"` flags), and per-bot behavioral post-mortems.
    - **Part 3:** Round `N` rules (`ARENA_ROUND=<N>`, max 8 evals; `trace`/`test` FREE; `check`/`check2v2` benchmark vs `hof:prev1` + leader; edit only inside `crates/rts-ai/src/competitors/<bot>/`; never hand-edit `genome.json`; update `NOTES.md` `<= 60` lines; **must `git commit`** in worktree).
@@ -132,6 +132,7 @@ Manual reference for each phase (for debugging or partial reruns):
 1. If either Claude worktree has uncommitted verified edits inside its own folder, commit them there first.
 2. Run a strict ownership audit across all 4 commits (`<prep_head>..<rev>`):
    - Every modified file must be inside `crates/rts-ai/src/competitors/<bot_id>/`.
+   - Skim any changed `thoughts.rs`: lines stay in persona, and new or removed strategic modes have matching shift tags (see `docs/WORKER_PLAYBOOK.md`, Thoughts).
    - Verify no competitor manually edited `genome.json` (except initial `{ "round": 0, "genes": {} }` when adding `genes.rs` for the first time).
 3. Checkout all 4 competitor folders into the main repo, run the fair-play + gene test suite, and commit:
    ```bash

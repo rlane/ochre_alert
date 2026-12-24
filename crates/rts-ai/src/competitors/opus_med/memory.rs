@@ -8,6 +8,7 @@ use rts_sim::vars::defaults;
 use super::geom::*;
 use super::orders::command_unit_ids;
 use super::targets::pick_exploration_target;
+use crate::narrator::WaveCall;
 use crate::observe::BotObservation;
 
 /// A wave only turns aside for enemies this close to it.
@@ -65,6 +66,8 @@ pub struct TacticalMemory {
     pub retreat_until: u32,
     /// Retreats so far (raises the next wave's required power margin).
     pub retreats: u32,
+    /// Numbers behind the latest attack or fall-back decision (for `thoughts.rs` only).
+    pub wave_call: WaveCall,
     /// Tick of our last Engineer `QueueUnit` (queued units are invisible until spawned).
     pub last_eng_queue_tick: u32,
     /// Combat power we lost, our teammates lost, and we destroyed (kills are booked for the team).

@@ -55,6 +55,15 @@ async fn recv_msg(ws: &mut WsStream) -> ServerMessage {
     .expect("timed out waiting for non-lobby-json server message")
 }
 
+/// The next tick's snapshot, skipping anything else such as bot thoughts.
+async fn recv_delta(ws: &mut WsStream) -> Box<rts_proto::DeltaSnapshot> {
+    loop {
+        if let ServerMessage::DeltaSnapshot(delta) = recv_msg(ws).await {
+            return delta;
+        }
+    }
+}
+
 async fn send_lobby_json(ws: &mut WsStream, msg: &ClientLobbyMsg) {
     send_msg(ws, &ClientMessage::lobby_json(msg)).await;
 }
@@ -610,9 +619,8 @@ async fn host_selects_a_specific_ai_profile_for_a_slot() {
 
     // Step a few ticks and verify server instantiated BotProfile::SonnetHigh
     for _ in 0..5 {
-        if let ServerMessage::DeltaSnapshot(d) = recv_msg(&mut host).await {
-            view.apply_delta(&d).expect("apply delta");
-        }
+        let d = recv_delta(&mut host).await;
+        view.apply_delta(&d).expect("apply delta");
     }
 
     let report = server.shutdown().await;
@@ -783,12 +791,10 @@ async fn multi_match_concurrent_lobbies_max_matches_and_slot_reclamation() {
     assert_eq!((pid2, tid2), (0, 0));
 
     for _ in 0..6 {
-        if let ServerMessage::DeltaSnapshot(d) = recv_msg(&mut c1).await {
-            view1.apply_delta(&d).expect("apply m1 delta");
-        }
-        if let ServerMessage::DeltaSnapshot(d) = recv_msg(&mut c2).await {
-            view2.apply_delta(&d).expect("apply m2 delta");
-        }
+        let d = recv_delta(&mut c1).await;
+        view1.apply_delta(&d).expect("apply m1 delta");
+        let d = recv_delta(&mut c2).await;
+        view2.apply_delta(&d).expect("apply m2 delta");
     }
     assert!(view1.tick >= 4);
     assert!(view2.tick >= 4);
@@ -1455,9 +1461,8 @@ async fn rejoin_mid_match_units_hold_without_ai_takeover_and_live_commands_work(
 
     // Receive deltas and confirm movement
     for _ in 0..25 {
-        if let ServerMessage::DeltaSnapshot(d) = recv_msg(&mut p1_rejoin).await {
-            rj_view.apply_delta(&d).expect("apply post-rejoin delta");
-        }
+        let d = recv_delta(&mut p1_rejoin).await;
+        rj_view.apply_delta(&d).expect("apply post-rejoin delta");
     }
 
     let moved_dist = server
@@ -1562,9 +1567,8 @@ async fn solo_human_disconnect_survives_grace_window_rejoins_and_supersedes_half
     let (sess2, tok2, mut view2) = recv_match_session_start_and_baseline(&mut ws2).await;
     assert_eq!(sess2.match_id, match_id);
     assert_eq!(tok2, tok);
-    if let ServerMessage::DeltaSnapshot(d) = recv_msg(&mut ws2).await {
-        view2.apply_delta(&d).expect("apply ws2 delta");
-    }
+    let d = recv_delta(&mut ws2).await;
+    view2.apply_delta(&d).expect("apply ws2 delta");
 
     // Now simulate lingering half-open socket: keep ws2 open, connect ws3 with same reconnect_token!
     let (mut ws3, _) = connect_async(&url).await.expect("connect ws3");
@@ -1581,9 +1585,8 @@ async fn solo_human_disconnect_survives_grace_window_rejoins_and_supersedes_half
     let (sess3, tok3, mut view3) = recv_match_session_start_and_baseline(&mut ws3).await;
     assert_eq!(sess3.match_id, match_id);
     assert_eq!(tok3, tok);
-    if let ServerMessage::DeltaSnapshot(d) = recv_msg(&mut ws3).await {
-        view3.apply_delta(&d).expect("apply ws3 delta");
-    }
+    let d = recv_delta(&mut ws3).await;
+    view3.apply_delta(&d).expect("apply ws3 delta");
 
     // Old socket ws2 MUST be cleanly closed by the server!
     let ws2_closed = timeout(Duration::from_secs(2), async {
@@ -2071,12 +2074,10 @@ async fn lobby_map_size_defaults_by_player_count_host_override_and_launch_small_
 
     // Tick several live deltas on both sized matches cleanly
     for _ in 0..5 {
-        if let ServerMessage::DeltaSnapshot(d) = recv_msg(&mut host_streams[0]).await {
-            view_small.apply_delta(&d).expect("apply small delta");
-        }
-        if let ServerMessage::DeltaSnapshot(d) = recv_msg(&mut host_streams[1]).await {
-            view_large.apply_delta(&d).expect("apply large delta");
-        }
+        let d = recv_delta(&mut host_streams[0]).await;
+        view_small.apply_delta(&d).expect("apply small delta");
+        let d = recv_delta(&mut host_streams[1]).await;
+        view_large.apply_delta(&d).expect("apply large delta");
     }
     assert!(view_small.tick >= 4);
     assert!(view_large.tick >= 4);

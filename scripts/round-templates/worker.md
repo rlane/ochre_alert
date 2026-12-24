@@ -2,7 +2,7 @@ You are **{{MODEL}}** (`{{BOT}}`), competing in **Round {{N}}** of the Ochre Ale
 
 Read first, from your worktree root:
 1. `ai_arena/reports/round_{{N}}_brief.md` (changes, Round {{NM1}} 1v1 + 2v2 results, evolution reports, your post-mortem)
-2. `docs/SIM_MECHANICS.md`, `docs/WORKER_PLAYBOOK.md` (Section 2b genes, Code Structure Rules, Edit & Context Discipline) and `docs/AI_GENOME_EVOLUTION.md`
+2. `docs/SIM_MECHANICS.md`, `docs/WORKER_PLAYBOOK.md` (Section 2b genes, Section 2c thoughts, Code Structure Rules, Edit & Context Discipline) and `docs/AI_GENOME_EVOLUTION.md`
 3. `crates/rts-ai/src/competitors/{{BOT}}/NOTES.md` and `ai_arena/evolution/round_{{NM1}}/{{BOT}}.txt`
 
 **Your priority this round:** {{PRIORITY}}

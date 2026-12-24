@@ -9,7 +9,7 @@ use crate::command::NetCommand;
 use crate::fow::FowPatchRun;
 
 /// Wire protocol version negotiated on handshake.
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 
 /// Authoritative server simulation tick rate shared with `rts-sim`.
 pub const DEFAULT_TICK_HZ: u16 = rts_sim::SIM_TICK_HZ as u16;
@@ -1832,6 +1832,8 @@ pub enum ServerMessage {
     /// What a bot thinks, in a few words. Goes to everybody in the match.
     BotThought {
         player_id: u8,
+        /// Its plan or situation just changed, as opposed to an idle musing.
+        is_shift: bool,
         tick: u32,
         text: String,
     },
@@ -1964,11 +1966,13 @@ impl ServerMessage {
             }
             Self::BotThought {
                 player_id,
+                is_shift,
                 tick,
                 text,
             } => {
                 w.write_u8(OP_S_BOT_THOUGHT);
                 w.write_u8(*player_id);
+                w.write_u8(u8::from(*is_shift));
                 w.write_u32(*tick);
                 w.write_msg_str(text);
             }
@@ -2084,6 +2088,7 @@ impl ServerMessage {
             }
             OP_S_BOT_THOUGHT => Self::BotThought {
                 player_id: r.read_u8()?,
+                is_shift: r.read_u8()? != 0,
                 tick: r.read_u32()?,
                 text: r.read_msg_str()?,
             },

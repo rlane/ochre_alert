@@ -56,18 +56,16 @@ After all bots are integrated, the coordinator runs `scripts/evolve-round.sh <N>
 - Read `ai_arena/evolution/round_<N-1>/<bot_id>.txt` (at most 8 lines). If a gene is "at range limit", consider widening its range.
 
 ## 2c. Thinking Aloud (`take_thought`)
-Implement `CompetitorBot::take_thought` to tell people what the bot is up to: `Some("Their left flank is open, sending 6 tanks")`. It is called after every `think_observation`; return `None` when there is nothing new.
+Your bot narrates its strategy. Players see the lines live, **enemies included**. Match logs also get a `tag` and the real reason (`why`), so you can see *when and why* your bot changed its mind. `take_thought` is called after every `think_observation`.
 
-- Players see it live, **enemies included**, and `trace` prints it as a `[THINK  ]` event. Use it to debug, and to make the bot fun to watch.
-- Write for a player who doesn't know the code: no variable names, coordinates or scores. Say why, not only what.
-- The runner cuts a line after 79 characters and drops it if it comes within a second of the last one or repeats it (`crates/rts-ai/src/thoughts.rs`). So report changes of plan, not every order.
-- It has no effect on play and costs no APM.
-
-## 2d. Hearing (`hear`)
-Implement `CompetitorBot::hear` to use gunfire that your team hears but can't see, such as tanks that shell you from the fog. It is called right before every `think_observation` with all noises of the last 1.5 seconds. Keep what you need: positions are exact, but the shooter may move on. Units can't shoot at a noise; artillery can.
-
-## 2e. Helicopter transport
-`LoadTransport` lets Infantry and Engineers board Helicopters (up to 6 each), and `UnloadTransport` lands and lets them out. `ObservedUnit.passengers` says how many are aboard your own ones; the passengers stay in `my_units` with `is_docked()` and take no orders. All die if the Helicopter is shot down, and it is easy to hit on the ground. See "Helicopter transport" in `docs/SIM_MECHANICS.md`.
+- **Read them.** `trace` prints `[SHIFT  ]` and `[MUSING ]` events in order, and `eval` loss dumps list the `[SHIFT]` lines. Attack/retreat pairs a few seconds apart, or a shift that never fires, usually point at a real strategy bug.
+- **Keep them truthful.** The lines live in `<bot_id>/thoughts.rs`. When you add, remove or change a strategic mode, update the shift that reports it: give it a stable `tag`, put the numbers behind the decision in `why`, and write at least two lines for it.
+- **Stay in persona:** `neon_high` is a hype-man sports commentator calling its own match, `carbon_med` an oil-baron accountant, `opus_med` an overthinking philosopher-general, `sonnet_high` a poetic field commander.
+- **Only this match exists.** Never mention titles, rankings, rounds or past results. Standings change every round, and the lines should not have to.
+- Write for a player who doesn't know the code: no variable names, coordinates or scores in `text`. Keep it friendly to players of any age.
+- Aim for about one thought per 15 seconds. `crate::narrator` paces them for you. The runner cuts a line after 79 characters and drops it if it comes within a second of the last one or repeats it (`crates/rts-ai/src/thoughts.rs`).
+- **Thoughts never affect play** and cost no APM. `Mind::reflect` only reads bot state; never branch on thoughts.
+- `scripts/arena-worker.sh <bot_id> test` fails if a bot goes quiet, chatters, or leaves a `{placeholder}` unfilled.
 
 ## 3. Fresh Sessions, `NOTES.md`, & Eval Budget Discipline
 - **Fresh session per round:** Each round starts in a fresh agent session to keep context lean and costs low. At the start of every round, read:
@@ -97,7 +95,7 @@ Players choose bots by the descriptions in `BotProfile` (`crates/rts-ai/src/lib.
 7. Run `UPDATE_GOLDEN=1 cargo test -p rts-ai --test client_catalog` and commit `web/src/bridge/generated/aiCatalog.ts`.
 
 ## Code Structure Rules
-**Code Structure (mandatory):** keep your folder `< 3,000` lines total and `< 600` lines/file; NO function longer than ~120 lines (split big `micro_*`/`plan_*` functions into named helpers, each with a one-line `///` doc comment); prune dead branches. Start `NOTES.md` with a `## Module Map` in this exact format, one line per file and no line counts (they go stale): `- \`file.rs\` — purpose; key fns`.
+**Code Structure (mandatory):** keep your folder `< 3,000` lines total (not counting `thoughts.rs`, which is mostly spoken lines) and `< 600` lines/file; NO function longer than ~120 lines (split big `micro_*`/`plan_*` functions into named helpers, each with a one-line `///` doc comment); prune dead branches. Start `NOTES.md` with a `## Module Map` in this exact format, one line per file and no line counts (they go stale): `- \`file.rs\` — purpose; key fns`.
 
 ## Edit & Context Discipline
 Make SMALL edits: patch only changed lines using `Edits` hunks; never re-emit whole functions or files; keep each `edit_file` call under ~8 KB. Read ~100-line slices. When your context approaches ~200k tokens, compact (Claude: `/compact`) or record progress in `NOTES.md` and continue from a short summary. Output tokens and repeated context reads are what burn quota.

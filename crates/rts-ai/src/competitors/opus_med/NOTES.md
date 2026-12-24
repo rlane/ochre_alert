@@ -17,6 +17,7 @@
 - `support.rs` — Factory repairs; `dock_tanks`, `shield_docking`
 - `orders.rs` — command constructors, `OrderDedupe`, `command_priority`
 - `geom.rs` — distances, filters, `siege_arc_point`, `blast_zone`
+- `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
 ## Current State (Round 12)
 - **Identity:** Factory ~190-205s, small Infantry screen, Tanks that win the first fight at home behind

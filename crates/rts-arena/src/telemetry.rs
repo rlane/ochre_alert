@@ -1,6 +1,9 @@
 //! Rich per-match and aggregate RTS telemetry for self-play diagnostics.
 
-use rts_sim::types::MapId;
+use std::collections::BTreeMap;
+
+use rts_ai::Thought;
+use rts_sim::types::{MapId, SIM_TICK_HZ};
 use rts_sim::PlayerCommand;
 use serde::{Deserialize, Serialize};
 
@@ -127,6 +130,26 @@ pub struct TimelinePoint {
     pub scrap_collected: u32,
 }
 
+/// What a bot thought, and when.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoggedThought {
+    pub player_id: u8,
+    pub tick: u32,
+    #[serde(flatten)]
+    pub thought: Thought,
+}
+
+impl std::fmt::Display for LoggedThought {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let t = &self.thought;
+        write!(
+            f,
+            "p{} {}: {} | \"{}\"",
+            self.player_id, t.tag, t.why, t.text
+        )
+    }
+}
+
 /// Complete telemetry for one team (Side A or Side B) in a single match.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TeamMetrics {
@@ -171,6 +194,34 @@ pub struct TeamMetrics {
     pub arena_apm_dropped: u64,
     pub cmds: CommandBreakdown,
     pub timeline: Vec<TimelinePoint>,
+    /// Everything this team's bots said, with the reasons behind each strategy shift.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thoughts: Vec<LoggedThought>,
+}
+
+impl TeamMetrics {
+    pub fn shifts(&self) -> impl Iterator<Item = &LoggedThought> {
+        self.thoughts.iter().filter(|t| t.thought.is_shift)
+    }
+}
+
+/// Average strategy shifts per match by tag, most frequent first.
+fn shift_frequency<'a>(teams: impl Iterator<Item = &'a TeamMetrics>, games: f32) -> String {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for logged in teams.flat_map(TeamMetrics::shifts) {
+        *counts.entry(&logged.thought.tag).or_default() += 1;
+    }
+    let mut counts: Vec<_> = counts.into_iter().collect();
+    counts.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+    let parts: Vec<String> = counts
+        .into_iter()
+        .map(|(tag, n)| format!("{tag}={:.1}", n as f32 / games))
+        .collect();
+    if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join(" ")
+    }
 }
 
 fn default_map_size() -> u32 {
@@ -462,6 +513,15 @@ impl EvalSummary {
             cmd_b.artillery_call, cmd_b.smoke_call, cmd_b.repair_at_building, cmd_b.repair_unit, cmd_b.hold_fire, cmd_b.map_ping
         );
 
+        println!(
+            "  Strategy shifts A (avg/match): {}",
+            shift_frequency(self.reports.iter().map(|r| &r.team_a), n)
+        );
+        println!(
+            "  Strategy shifts B (avg/match): {}",
+            shift_frequency(self.reports.iter().map(|r| &r.team_b), n)
+        );
+
         // Per-map breakdown
         println!(
             "--------------------------------------------------------------------------------"
@@ -515,6 +575,9 @@ impl EvalSummary {
                             pa.credits, pa.prod_bldgs, pa.prod_hp, pa.eng, pa.inf, pa.tank, pa.heli, pa.derricks, pa.scrap_collected,
                             pb.credits, pb.prod_bldgs, pb.prod_hp, pb.eng, pb.inf, pb.tank, pb.heli, pb.derricks, pb.scrap_collected,
                         );
+                    }
+                    for t in r.team_a.shifts() {
+                        println!("    t={:4}s | [SHIFT] A {t}", t.tick / SIM_TICK_HZ);
                     }
                 }
             }

@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use rts_sim::types::{is_pos_in_smoke, BuildingKind, FowState, UnitKind, NEUTRAL_ID};
 
+use crate::narrator::WaveCall;
 use crate::observe::{BotObservation, ObservedUnit};
 use super::genes::Params;
 use super::helpers::{count_kind, dist, dist_sq, has_complete, hp_frac, in_r, in_r_le, min_score, team_bldgs, team_units};
@@ -228,6 +229,7 @@ impl TacticalMemory {
                     if (en_heavy >= at.max(1) && en_pwr > my_pwr * thresh) || (at == 1 && ah == 0 && an <= 2 && en_heavy >= 2 && fwd_d2 > 58.0 * 58.0) {
                         self.committed_attackers.clear();
                         self.regroup_until_tick = obs.tick + params.regroup_ticks;
+                        self.wave_call = WaveCall { reason: "outgunned at the front", ours: my_pwr, against: Some(en_pwr) };
                         self.wave_state_tick = obs.tick;
                         return;
                     }
@@ -286,6 +288,8 @@ impl TacticalMemory {
         };
 
         if release && !res_ids.is_empty() {
+            let reason = if ally_def { "ally needs help" } else if ally_push { "joining ally push" } else if near_cap { "near supply cap" } else { "wave ready" };
+            self.wave_call = WaveCall { reason, ours: res_pwr as f32, against: None };
             self.committed_attackers.extend(res_ids);
             self.wave_state_tick = obs.tick;
         }

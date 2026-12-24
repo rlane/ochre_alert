@@ -7,6 +7,7 @@ use crate::apm::CommandPriority;
 use crate::observe::{BotObservation, ObservedUnit};
 
 use super::genes::Params;
+use crate::narrator::WaveCall;
 use super::orders::{CommitAction, IssuedOrder, PendingBuild, PrioritizedCmd, RememberedBuilding, ORDER_ATTACK, ORDER_DOCK, ORDER_FORTIFY, ORDER_MOVE, ORDER_RELOAD, ORDER_WORK};
 use super::placement::{find_build_site_with_fallback, is_valid_build_site_relaxed};
 use super::recon::{civ_extra_r, dist_sq, has_complete_t2, has_teammate, opp_base, pick_exploration_target, step_clamped};
@@ -17,6 +18,8 @@ pub struct TacticalMemory {
     pub home_pos: Option<(f32, f32)>, pub pending_build: Option<PendingBuild>, pub build_retry_count: u32, pub failed_build_sites: Vec<(f32, f32)>,
     pub rallied_buildings: BTreeSet<u32>, pub reloading_helis: BTreeSet<u32>, pub remembered_enemy_buildings: Vec<RememberedBuilding>, pub contested_civ_buildings: BTreeMap<u32, u32>,
     pub committed_sector: Option<(f32, f32, u32)>, pub committed_attackers: BTreeSet<u32>, pub wave_state_tick: u32, pub regroup_until_tick: u32,
+    /// Numbers behind the latest attack or fall-back decision (for `thoughts.rs` only).
+    pub wave_call: WaveCall,
     pub last_unit_order: BTreeMap<u32, IssuedOrder>, pub last_hold_fire_order: BTreeMap<u32, (bool, u32)>, pub last_eng_queued_tick: Option<u32>, pub admitted_cmd_ticks: VecDeque<u32>,
     pub spotter_id: Option<u32>, pub sweeper_2_id: Option<u32>, pub observer_id: Option<u32>, pub pre_t2_spotter_attempts: u8, pub pre_t2_observer_attempts: u8, pub scout_phase: u32, pub spotter_flank_sign: i8,
     pub seen_own_tank_ids: BTreeSet<u32>, pub field_medic_id: Option<u32>, pub wounded_tank_until: BTreeMap<u32, u32>, pub lof_sidestep_until: BTreeMap<u32, u32>,

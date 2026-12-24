@@ -1,0 +1,297 @@
+//! What `sonnet_high` says out loud. See `crate::narrator` for the pacing.
+//!
+//! Persona: a poetic field commander. Spare, vivid, a little melancholy; sees weather, dust and
+//! engines where others see units.
+
+use rts_sim::PlayerCommand;
+
+use crate::narrator::{Draft, FieldEvent, FieldWatch, Script, ThoughtStream, WaveWatch};
+use crate::observe::BotObservation;
+use crate::thoughts::Thought;
+
+use super::army::{Army, BASE_RECALL};
+use super::intel::Intel;
+
+#[derive(Debug, Clone)]
+pub struct Mind {
+    stream: ThoughtStream,
+    field: FieldWatch,
+    wave: WaveWatch,
+    opened: bool,
+    rushed: bool,
+    rush_hot: bool,
+}
+
+/// Stores `now` and reports whether it differs from before.
+fn edge(state: &mut bool, now: bool) -> bool {
+    std::mem::replace(state, now) != now
+}
+
+impl Mind {
+    pub fn new(player_id: u8) -> Self {
+        Self {
+            stream: ThoughtStream::new(LINES, player_id),
+            field: FieldWatch::default(),
+            wave: WaveWatch::default(),
+            opened: false,
+            rushed: false,
+            rush_hot: false,
+        }
+    }
+
+    /// Reviews the decision just made. Only reads bot state, so it cannot affect play.
+    pub fn reflect(
+        &mut self,
+        obs: &BotObservation<'_>,
+        intel: &Intel,
+        army: &Army,
+        issued: &[PlayerCommand],
+    ) {
+        let (report, events) = self.field.update(obs, issued);
+        let mut shifts = Vec::new();
+        if !self.opened {
+            self.opened = true;
+            let why = format!("map {}x{}", obs.map_width, obs.map_height);
+            shifts.push(Draft::new("opening", why));
+        }
+
+        let why = || {
+            format!(
+                "enemy infantry {} in 30s, armor seen {}, factory seen {}",
+                intel.rush_size,
+                intel.has_seen_armor(),
+                intel.factory_seen
+            )
+        };
+        if edge(&mut self.rushed, intel.rush) {
+            shifts.push(Draft::new(
+                if self.rushed {
+                    "rush_alert"
+                } else {
+                    "rush_over"
+                },
+                why(),
+            ));
+        }
+        if edge(&mut self.rush_hot, intel.hot) && self.rush_hot {
+            shifts.push(Draft::new("rush_hot", why()));
+        }
+        if let Some(change) =
+            self.wave
+                .update(obs, |id| army.is_striker(id), army.is_regrouping(obs.tick))
+        {
+            let mut draft = change.draft(army.wave_call, &report);
+            if draft.tag == "retreat" && army.wave_call.reason == BASE_RECALL {
+                draft.tag = "recall";
+            }
+            shifts.push(draft);
+        }
+        shifts.extend(events.into_iter().map(|e: FieldEvent| e.draft(&report)));
+
+        let attacking = self.wave.is_active();
+        self.stream.update(&report, shifts, || {
+            let mut topics = report.moods(attacking);
+            if army.tanks_in_repair() > 0 {
+                let why = format!(
+                    "{} tanks in repair, own {}",
+                    army.tanks_in_repair(),
+                    report.mine
+                );
+                topics.insert(0, Draft::new("mending", why));
+            }
+            topics
+        });
+    }
+
+    pub fn take(&mut self) -> Option<Thought> {
+        self.stream.take()
+    }
+}
+
+const LINES: Script = &[
+    ("opening", &[
+            "Morning on the plain. Boots, dust, and a Barracks door swinging open.",
+            "The map is dark and wide. We light one lamp and begin.",
+            "First light. Somewhere across it, they are waking too.",
+    ]),
+    ("factory_up", &[
+            "The Factory breathes. Soon the ground will learn our name.",
+            "Steel doors open. Out rolls the thunder.",
+            "A Factory stands where grass was. The grass will be avenged by tanks.",
+    ]),
+    ("helipad_up", &[
+            "The Helipad is ready. We have borrowed a piece of the sky.",
+            "Rotors turn. The dust stands up to look.",
+            "Now we have wings, loud and brief.",
+    ]),
+    ("derrick_gained", &[
+            "A derrick nods for us now. {derricks} in all, bowing to the dusk.",
+            "Oil rises, dark and patient. It is ours.",
+            "We raised our colors on the derrick. The wind approves.",
+    ]),
+    ("derrick_lost", &[
+            "The derrick bows to another flag tonight.",
+            "They have taken the well. The field sounds emptier.",
+            "One derrick dark. I can hear the silence from here.",
+    ]),
+    ("building_lost", &[
+            "A roof is gone. The stars come in uninvited.",
+            "It fell slowly, then all at once, like most things here.",
+            "Smoke where a wall was. We will build again, or we will not.",
+    ]),
+    ("base_raided", &[
+            "{foes} at the gate, and the kettle still warm.",
+            "They have come to our door. Wake everyone.",
+            "Tracer light on the home walls. Stand fast.",
+    ]),
+    ("base_secured", &[
+            "The yard is quiet. Even the smoke is sitting down.",
+            "They are gone. We count the windows, then ourselves.",
+            "Home holds. The night exhales.",
+    ]),
+    ("armor_sighted", &[
+            "Iron on the horizon. The birds left first.",
+            "Tanks. The ground knew before we did.",
+            "I hear their engines. Low, and not alone.",
+    ]),
+    ("air_sighted", &[
+            "A shadow crossed us with no cloud to cast it. Helicopters.",
+            "The sky has taken a side, and it is not ours.",
+            "Rotors in the haze. Rifles up, eyes up.",
+    ]),
+    ("artillery", &[
+            "I have asked the sky to fall, there, on that one hill.",
+            "Listen. That whistle is ours.",
+            "The far guns speak once. The hill will not reply.",
+    ]),
+    ("smoke", &[
+            "Let there be fog. Let them shoot at ghosts.",
+            "Grey curtains drawn. We move behind them.",
+            "We borrow the weather for a while.",
+    ]),
+    ("attack", &[
+            "{tanks} at dusk, engines low. The hill will not hold them. Go.",
+            "We leave the lamps behind. Forward, all of you.",
+            "The road runs one way tonight. We take it.",
+            "{army}, one road, no more waiting.",
+    ]),
+    ("retreat", &[
+            "Fall back. The field will still be here tomorrow.",
+            "Too much fire on that ridge. Come home, all who can.",
+            "We turn the engines round. There is no shame in the road back.",
+    ]),
+    ("recall", &[
+            "Smoke behind us, over home. Turn the column around.",
+            "The door is open and the wolves know it. Back, all of you.",
+            "What use is their hill, if ours is burning? Return.",
+    ]),
+    ("wave_spent", &[
+            "No one answers from the front. Leave a lamp on.",
+            "They went out like a tide and did not come in.",
+            "The radio is only static now. We begin again.",
+    ]),
+    ("rush_alert", &[
+            "Many boots, moving fast. They mean to end this early.",
+            "Infantry, thick as rain. Close ranks by the Barracks.",
+            "They come on foot, and in number. Dig.",
+    ]),
+    ("rush_hot", &[
+            "They have crossed the middle ground. Here is the storm.",
+            "The rain has reached the door. Hold.",
+            "I can count their faces now. Steady.",
+    ]),
+    ("rush_over", &[
+            "The rain has passed. Look: we are still standing.",
+            "Their charge broke like surf. Now, the long work.",
+            "It is over, the running part. Unclench your hands.",
+    ]),
+    ("mending", &[
+            "Wounded tanks in the Factory bay. Sparks like slow stars.",
+            "We mend what we can. Steel forgives more than people do.",
+            "A tank limps home. The welders are already humming.",
+    ]),
+    ("early", &[
+            "Tents, crates, a flag with creases still in it.",
+            "The first nail goes in. Everything after is echo.",
+            "So small a camp. The wind walks through it unchallenged.",
+    ]),
+    ("saving", &[
+            "{credits} credits under the floorboards, dreaming of steel.",
+            "We save. Winter teaches this better than war does.",
+            "{credits} put by. The furnace is hungry but can wait.",
+    ]),
+    ("unseen_enemy", &[
+            "No one yet. Only grass, moving the way grass does.",
+            "Somewhere past the dark they are saying the same of us.",
+            "The silence out there has a shape. I am learning it.",
+    ]),
+    ("skirmish", &[
+            "A few shots at the edge of things. Then the crickets again.",
+            "Shapes in the scrub. We trade glances and lead.",
+            "Flashes on the far slope. A question, not yet an answer.",
+    ]),
+    ("besieged", &[
+            "{foes} among our walls. Every doorway is a front line.",
+            "They are in the yard. We answer from the windows.",
+            "Home is loud tonight.",
+    ]),
+    ("marching", &[
+            "{army} on the road, and dust enough for twice that.",
+            "We go on. The horizon keeps its distance, for now.",
+            "Their lights are close. Ours are off.",
+            "Treads on stone, on earth, on what was a garden.",
+            "No songs on this road. The engines do the singing.",
+            "Forward still. The smoke ahead is not our own.",
+    ]),
+    ("supply_capped", &[
+            "The camp is full. Every fire has too many around it.",
+            "No more beds. It must be nearly time.",
+            "An army this large casts its own weather.",
+    ]),
+    ("rich", &[
+            "{credits} credits, sleeping in a drawer. Coins never held a hill.",
+            "The coffers are heavy. The trenches would like a word.",
+            "So much gold, so little of it moving.",
+    ]),
+    ("broke", &[
+            "{credits} credits. We patch with string and stubbornness.",
+            "Empty pockets. The wind goes right through.",
+            "Nothing left to spend but nerve.",
+    ]),
+    ("oil_rich", &[
+            "{derricks} nodding in the dark, each one a slow drum for us.",
+            "The oil runs our way. Time does too.",
+            "Our wells work through the night. Theirs are fewer.",
+            "Black rivers under us, all running home.",
+            "The derricks keep time. It is our time they keep.",
+    ]),
+    ("oil_poor", &[
+            "No oil. The lamps burn low.",
+            "Every derrick on this map bows to someone else, or no one.",
+            "We march thirsty.",
+    ]),
+    ("teching", &[
+            "{infantry} on watch, and a Factory still only a word.",
+            "We are small yet. Seeds usually are.",
+            "Saving, waiting, watching the tree line.",
+            "Hammers by day. By night, the sound of planning.",
+            "The foundations are poured. We stand around them like a fire.",
+    ]),
+    ("massing", &[
+            "{tanks} idling behind the ridge. Not yet. Not quite yet.",
+            "We gather. A river takes time to become one.",
+            "The tanks are warm. I am still listening.",
+            "{infantry}, {tanks}. Breath held, engines warm.",
+            "The storm is mostly waiting. Ask any cloud.",
+    ]),
+    ("bloodied", &[
+            "{lost} gone. I will learn the names when it is quiet.",
+            "The road is lined with our own wrecks. Mind them.",
+            "We have paid for this ground, and then paid again.",
+    ]),
+    ("long_game", &[
+            "The battle has grown old, and so have we.",
+            "Late now. Even the shells sound tired.",
+            "So long at this. I forget what the birds were like.",
+    ]),
+];

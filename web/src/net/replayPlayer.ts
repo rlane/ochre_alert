@@ -11,6 +11,7 @@ import {
   createLocalSnapshotViews,
   type SnapshotViews,
 } from '../bridge/abi';
+import type { BotThought } from '../bridge/aiCatalog';
 
 export interface ReplayKeyframe {
   tick: number;
@@ -23,6 +24,8 @@ export interface ReplayKeyframe {
   buildingsU32: Uint32Array;
   scrapU32: Uint32Array;
   projectilesU32: Uint32Array;
+  /** What the bots thought since the previous keyframe. */
+  thoughts?: BotThought[];
 }
 
 /**
@@ -38,6 +41,7 @@ export class ReplayPlayer {
   public speed = 1.0;
 
   private accumSec = 0;
+  private newThoughts: BotThought[] = [];
   private readonly keyframeIntervalSec = 0.25;
 
   constructor() {
@@ -50,6 +54,11 @@ export class ReplayPlayer {
 
   public get currentTick(): number {
     return this.keyframes[this.currentIndex]?.tick ?? 0;
+  }
+
+  /** Stores a thought with the next keyframe captured. */
+  public recordThought(thought: BotThought): void {
+    this.newThoughts.push(thought);
   }
 
   /**
@@ -91,7 +100,9 @@ export class ReplayPlayer {
       buildingsU32: source.buildingsU32.slice(0, buildingCount * BUILDING_STRIDE_WORDS),
       scrapU32: source.scrapU32.slice(0, scrapCount * SCRAP_STRIDE_WORDS),
       projectilesU32: source.projectilesU32.slice(0, projectileCount * PROJECTILE_STRIDE_WORDS),
+      thoughts: this.newThoughts,
     });
+    this.newThoughts = [];
 
     // Keep bounded in-memory ring of last 240 keyframes (~1 minute at 4 Hz)
     if (this.keyframes.length > 240) {
@@ -119,6 +130,7 @@ export class ReplayPlayer {
             buildingsU32: number[];
             scrapU32: number[];
             projectilesU32: number[];
+            thoughts?: BotThought[];
           }>;
         };
         if (parsed.keyframes && parsed.keyframes.length > 0) {
@@ -133,6 +145,7 @@ export class ReplayPlayer {
             buildingsU32: Uint32Array.from(k.buildingsU32),
             scrapU32: Uint32Array.from(k.scrapU32),
             projectilesU32: Uint32Array.from(k.projectilesU32),
+            thoughts: k.thoughts,
           }));
           this.scrubTo(0);
           return true;
@@ -146,13 +159,17 @@ export class ReplayPlayer {
 
   /** Called when playback jumps instead of advancing by one keyframe. */
   public onSeek: (() => void) | null = null;
+  /** Called for each recorded thought as playback passes it. */
+  public onThought: ((thought: BotThought) => void) | null = null;
 
   public scrubTo(index: number): void {
     if (this.keyframes.length === 0) return;
     const next = Math.max(0, Math.min(this.keyframes.length - 1, index | 0));
-    if (next !== this.currentIndex + 1) this.onSeek?.();
+    const advanced = next === this.currentIndex + 1;
+    if (!advanced) this.onSeek?.();
     this.currentIndex = next;
     const kf = this.keyframes[this.currentIndex];
+    if (advanced) for (const thought of kf.thoughts ?? []) this.onThought?.(thought);
     this.views.headerU32[HeaderWord.Tick] = kf.tick;
     this.views.headerF32[HeaderWord.SimTimeSec] = kf.simTimeSec;
     this.views.headerU32[HeaderWord.BuildingCount] = kf.buildingCount;

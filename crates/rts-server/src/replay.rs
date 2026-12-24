@@ -10,13 +10,14 @@
 //!   - `0x03`: Executed command (`tick: u32, player_id: u8, flags: u8, NetCommand`)
 //!   - `0x04`: `MatchEnded` payload
 //!   - `0x05`: `WorldCheckpoint` (`.oastate`) forkable full simulation snapshot (`tick: u32, blob`)
-//!   - `0x06`: Bot thought (`tick: u32, player_id: u8, text: MessageString`)
+//!   - `0x06`: Bot thought (`tick: u32, player_id: u8, is_shift: u8, tag, why, text: MessageString`)
 
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::Path;
 
+use rts_ai::Thought;
 use rts_proto::{
     BugReportBundle, BugReportCommand, BugReportInitialSetup, ClientDeltaEncoder, ClientViewState,
     DeltaSnapshot, FullBaselineSnapshot, MatchEndReason, NetCommand, OmniscientTickView,
@@ -160,7 +161,7 @@ pub struct ReplayCommandEntry {
 pub struct ReplayBotThought {
     pub tick: u32,
     pub player_id: u8,
-    pub text: String,
+    pub thought: Thought,
 }
 
 /// Logged match-ended record inside a replay.
@@ -228,11 +229,14 @@ impl ReplayRecorder {
         self.write_record(REC_COMMAND, payload.as_slice());
     }
 
-    pub fn record_bot_thought(&mut self, tick: u32, player_id: u8, text: &str) {
-        let mut payload = WireWriter::with_capacity(96);
+    pub fn record_bot_thought(&mut self, tick: u32, player_id: u8, thought: &Thought) {
+        let mut payload = WireWriter::with_capacity(192);
         payload.write_u32(tick);
         payload.write_u8(player_id);
-        payload.write_msg_str(text);
+        payload.write_u8(u8::from(thought.is_shift));
+        payload.write_msg_str(&thought.tag);
+        payload.write_msg_str(&thought.why);
+        payload.write_msg_str(&thought.text);
         self.write_record(REC_BOT_THOUGHT, payload.as_slice());
     }
 
@@ -390,7 +394,12 @@ impl ReplayReader {
                     let thought = ReplayBotThought {
                         tick: pr.read_u32()?,
                         player_id: pr.read_u8()?,
-                        text: pr.read_msg_str()?,
+                        thought: Thought {
+                            is_shift: pr.read_u8()? != 0,
+                            tag: pr.read_msg_str()?,
+                            why: pr.read_msg_str()?,
+                            text: pr.read_msg_str()?,
+                        },
                     };
                     pr.ensure_eof()?;
                     bot_thoughts.push(thought);
@@ -934,11 +943,17 @@ mod tests {
             ..Default::default()
         };
 
+        let spoken = Thought {
+            is_shift: true,
+            tag: "attack".into(),
+            why: "power 9.0 vs 4.0".into(),
+            text: "Their base looks weak".into(),
+        };
         for t in 0..=12u32 {
             view.tick = t;
             view.units[0].pos_x = quantize_coord(10.0 + (t as f32) * 0.5);
             if t == 3 {
-                rec.record_bot_thought(t, 0, "Their base looks weak");
+                rec.record_bot_thought(t, 0, &spoken);
                 rec.record_command(
                     t,
                     0,
@@ -969,7 +984,7 @@ mod tests {
         let thought = ReplayBotThought {
             tick: 3,
             player_id: 0,
-            text: "Their base looks weak".into(),
+            thought: spoken,
         };
         assert_eq!(reader.bot_thoughts, [thought]);
 

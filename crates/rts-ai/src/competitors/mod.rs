@@ -35,6 +35,7 @@ use rts_sim::PlayerCommand;
 
 use crate::gene::{default_genome, Gene, GenomeFile};
 use crate::observe::{BotObservation, ObservedNoise};
+use crate::thoughts::Thought;
 use crate::BotDifficulty;
 
 /// Common interface implemented by every competing agent-owned RTS AI.
@@ -53,7 +54,7 @@ pub trait CompetitorBot: Send {
     /// What the bot has on its mind, in plain words for human players, such as "Their base looks
     /// weak, sending 6 tanks". Asked after every [`Self::think_observation`]. Everybody sees it,
     /// enemies too, and it has no effect on the match. See [`crate::thoughts`] for the limits.
-    fn take_thought(&mut self) -> Option<String> {
+    fn take_thought(&mut self) -> Option<Thought> {
         None
     }
 }

@@ -389,12 +389,13 @@ impl RunningMatch {
         let mut messages = Vec::new();
         for thought in self.bots.iter_mut().filter_map(ManagedBot::take_thought) {
             if let Some(replay) = &mut self.replay {
-                replay.record_bot_thought(thought.tick, thought.player_id, &thought.text);
+                replay.record_bot_thought(thought.tick, thought.player_id, &thought.thought);
             }
             messages.push(ServerMessage::BotThought {
                 player_id: thought.player_id,
+                is_shift: thought.thought.is_shift,
                 tick: thought.tick,
-                text: thought.text,
+                text: thought.thought.text,
             });
         }
         messages
@@ -468,7 +469,7 @@ fn distinct_teams(viewers: impl Iterator<Item = Viewer>) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use rts_ai::{BotObservation, BotProfile, CompetitorBot};
+    use rts_ai::{BotObservation, BotProfile, CompetitorBot, Thought};
     use rts_sim::PlayerCommand;
 
     use super::*;
@@ -494,8 +495,13 @@ mod tests {
         fn think_observation(&mut self, _: &BotObservation<'_>) -> Vec<PlayerCommand> {
             Vec::new()
         }
-        fn take_thought(&mut self) -> Option<String> {
-            Some("Where is everybody?".to_string())
+        fn take_thought(&mut self) -> Option<Thought> {
+            Some(Thought {
+                is_shift: true,
+                tag: "lonely".into(),
+                why: "0 enemies seen".into(),
+                text: "Where is everybody?".into(),
+            })
         }
     }
 
@@ -522,6 +528,7 @@ mod tests {
         let texts: Vec<ServerMessage> = (0..3).flat_map(|_| running.step().bot_thoughts).collect();
         let [ServerMessage::BotThought {
             player_id: 1,
+            is_shift: true,
             tick,
             text,
         }] = &texts[..]
@@ -531,6 +538,7 @@ mod tests {
         let replay = running.replay.unwrap().encode_zstd().unwrap();
         let recorded = ReplayReader::from_zstd_bytes(&replay).unwrap().bot_thoughts;
         assert_eq!(recorded.len(), 1);
-        assert_eq!((recorded[0].tick, &recorded[0].text), (*tick, text));
+        assert_eq!((recorded[0].tick, &recorded[0].thought.text), (*tick, text));
+        assert_eq!(recorded[0].thought.why, "0 enemies seen");
     }
 }

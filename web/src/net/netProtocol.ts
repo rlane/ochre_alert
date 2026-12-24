@@ -10,7 +10,7 @@ import {
 import { buildingMaxHp, unitVars } from '../bridge/gameVars';
 import type { PingKind } from '../renderer/vfx/teamMarks';
 
-export const NET_PROTOCOL_VERSION = 4;
+export const NET_PROTOCOL_VERSION = 5;
 export const DEFAULT_TICK_HZ = 20;
 export const MAX_PLAYERS = 32;
 export const OMNISCIENT_TEAM = 255;

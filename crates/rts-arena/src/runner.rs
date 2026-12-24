@@ -12,7 +12,9 @@ use rts_sim::vars::{defaults, DefaultStats};
 use rts_sim::World;
 
 use crate::policy::BotSpec;
-use crate::telemetry::{CommandBreakdown, EvalSummary, MatchReport, TeamMetrics, TimelinePoint};
+use crate::telemetry::{
+    CommandBreakdown, EvalSummary, LoggedThought, MatchReport, TeamMetrics, TimelinePoint,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchMode {
@@ -196,7 +198,11 @@ impl EvalSuite {
         let cases: Vec<(u64, u32)> = match self {
             Self::Round(_) | Self::RoundFast(_) => cases,
             _ => (0..DEV_SUITE_SCALE)
-                .flat_map(|k| cases.iter().map(move |&(seed, size)| (seed + k * 100_000, size)))
+                .flat_map(|k| {
+                    cases
+                        .iter()
+                        .map(move |&(seed, size)| (seed + k * 100_000, size))
+                })
                 .collect(),
         };
         // Four or eight games do not divide evenly among three maps, so rounds start on different ones.
@@ -329,6 +335,8 @@ pub fn run_single_match(
         .map(|bi| (world.buildings.ids[bi], world.buildings.team[bi]))
         .collect();
     let mut timelines: [Vec<TimelinePoint>; 2] = [Vec::new(), Vec::new()];
+    let mut thought_filters = vec![ThoughtFilter::default(); cfg.players.len()];
+    let mut thoughts: [Vec<LoggedThought>; 2] = [Vec::new(), Vec::new()];
     let timeline_marks_sec: &[u32] = &[60, 120, 180, 300, 450, 600, 900];
     let mut next_mark_idx = 0usize;
 
@@ -343,6 +351,14 @@ pub fn run_single_match(
             let obs = BotObservation::from_world(&world, pid, tid);
             bot.hear(&ObservedNoise::all_from_world(&world, tid));
             let raw_cmds = bot.think_observation(&obs);
+            let thought = bot.take_thought();
+            if let Some(thought) = thought.and_then(|t| thought_filters[slot_idx].admit(tick, t)) {
+                thoughts[tid as usize].push(LoggedThought {
+                    player_id: pid,
+                    tick,
+                    thought,
+                });
+            }
             for cmd in raw_cmds {
                 if apm_enforcers[slot_idx].try_consume(tick) {
                     cmds_team[tid as usize].record(&cmd);
@@ -576,6 +592,7 @@ pub fn run_single_match(
             arena_apm_dropped: dropped,
             cmds: cmds_team[t].clone(),
             timeline: timelines[t].clone(),
+            thoughts: thoughts[t].clone(),
         }
     };
 
@@ -794,14 +811,22 @@ pub fn run_trace_match(
                 }
             }
             let thought = bot.take_thought();
-            if let Some(text) = thought.and_then(|t| thought_filters[slot_idx].admit(tick, &t)) {
+            if let Some(thought) = thought.and_then(|t| thought_filters[slot_idx].admit(tick, t)) {
+                let label = if thought.is_shift {
+                    "SHIFT  "
+                } else {
+                    "MUSING "
+                };
                 events.push(format!(
-                    "  t={:4}s | [THINK  ] {} ({}) player {}: {}",
+                    "  t={:4}s | [{label}] {} ({}) {}",
                     tick / SIM_TICK_HZ,
                     side_tag(bot.team_id()),
                     side_name(bot.team_id()),
-                    bot.player_id(),
-                    text
+                    LoggedThought {
+                        player_id: bot.player_id(),
+                        tick,
+                        thought
+                    }
                 ));
             }
         }

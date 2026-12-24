@@ -16,7 +16,7 @@ All multi-byte integers and floats are **little-endian** (matching x86_64, ARM64
     - `0x81 ..= 0xFF`: Server → Client (`ServerMessage`)
   - Bytes `1 .. N`: Opcode-specific payload.
 - **Constants:**
-  - `PROTOCOL_VERSION: u16 = 4`
+  - `PROTOCOL_VERSION: u16 = 5`
   - `DEFAULT_TICK_HZ: u16 = 20` (`50 ms` per tick)
   - `MAX_PLAYERS: u8 = 32`
   - `OMNISCIENT_TEAM: u8 = 255`
@@ -304,6 +304,7 @@ What a bot thinks, in plain words. Goes to every player and spectator, enemies o
 | Field | Type | Description |
 | :--- | :---: | :--- |
 | `player_id` | `u8` | The bot |
+| `is_shift` | `u8` | `1` if its plan or situation just changed, `0` for an idle musing |
 | `tick` | `u32` | When it thought this |
 | `text` | `MessageString` | One line of at most 79 characters. A bot sends less than one per second |
 
@@ -429,7 +430,7 @@ Recorded by `rts-server` as a Zstd-compressed binary stream:
      - `0x03 Command`: `(tick: u32, player_id: u8, flags: u8, NetCommand)` audit log of all executed commands.
      - `0x04 MatchEnded`: final `MatchEnded` payload.
      - `0x05 Checkpoint`: `(tick: u32, blob: ByteBlob)` embedded forkable `WorldCheckpoint` (`.oastate`) snapshot enabling exact extraction and live play resumption at any tick `T` (optional; readers remain backwards-compatible with `.oareplay` files without `0x05` records).
-     - `0x06 BotThought`: `(tick: u32, player_id: u8, text: MessageString)`. `rts-server replay thoughts <FILE>` prints them.
+     - `0x06 BotThought`: `(tick: u32, player_id: u8, is_shift: u8, tag, why, text: MessageString)`. `tag` and `why` are for logs and are never sent to players. `rts-server replay thoughts <FILE>` prints them.
 
 ---
 

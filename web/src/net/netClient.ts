@@ -1008,6 +1008,7 @@ export class NetClient implements CommandSink {
       }
       case ServerOpcode.BotThought: {
         const playerId = r.readU8();
+        const isShift = r.readBool();
         const tick = r.readU32();
         const text = r.readMessageString();
         const player = this.lastMatchPlayers.find((p) => p.playerId === playerId);
@@ -1017,6 +1018,7 @@ export class NetClient implements CommandSink {
           teamId: player.teamId,
           name: player.name,
           tick,
+          isShift,
           text,
         });
         break;
