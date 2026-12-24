@@ -134,15 +134,15 @@ phase_collect() {
   for bot in "${BOTS[@]}"; do
     wt="${WT[$bot]}"; folder="crates/rts-ai/src/competitors/$bot"
     [ -d "$wt" ] || { echo "WARN: no worktree for $bot; keeping old code"; continue; }
+    if [ -n "$(git -C "$wt" status --porcelain -- "$folder")" ]; then
+      echo "AUTOCOMMIT: stray edits for $bot inside $folder"
+      git -C "$wt" add "$folder" && git -C "$wt" commit -qm "rts-ai(${bot}): round ${ROUND} submission (coordinator auto-commit)"
+    fi
     if [ "$(git -C "$wt" rev-parse HEAD)" = "$PREP_HEAD" ]; then
       echo "NUDGE: $bot has no commit; resuming once"
       STUB_WORKTREE="$wt" ARENA_ROUND="$ROUND" timeout 20m scripts/${LAUNCHER[$bot]} resume "$bot" \
         "You have not committed yet. Run test (0 warnings), then git commit your work inside your worktree and reply with the commit hash. Do not start new experiments." \
         > "$RDIR/${bot}.nudge.log" 2>&1 || echo "WARN: nudge for $bot failed"
-    fi
-    if [ -n "$(git -C "$wt" status --porcelain -- "$folder")" ]; then
-      echo "AUTOCOMMIT: stray edits for $bot inside $folder"
-      git -C "$wt" add "$folder" && git -C "$wt" commit -qm "rts-ai(${bot}): round ${ROUND} submission (coordinator auto-commit)"
     fi
     rev="$(git -C "$wt" rev-parse HEAD)"
     [ "$rev" != "$PREP_HEAD" ] || echo "WARN: $bot submitted nothing; it keeps its previous code"
@@ -235,11 +235,11 @@ phase_tournament() {
 echo "=== [tournament] Building rts-arena & Running Official Round ${ROUND} 1v1 + 2v2 (${SUITE}) ==="
 cargo build -p rts-arena --profile arena --no-default-features --features "$FEATURES"
 
-target/arena/rts-arena tournament --round "$ROUND" --mode 1v1 --suite "$SUITE" \
+"${CARGO_TARGET_DIR:-target}/arena/rts-arena" tournament --round "$ROUND" --mode 1v1 --suite "$SUITE" \
   --md-out "ai_arena/tournaments/round_${ROUND}_1v1.md" \
   --json-out "ai_arena/tournaments/round_${ROUND}_1v1.json"
 
-target/arena/rts-arena tournament --round "$ROUND" --mode 2v2 --suite "$SUITE" \
+"${CARGO_TARGET_DIR:-target}/arena/rts-arena" tournament --round "$ROUND" --mode 2v2 --suite "$SUITE" \
   --md-out "ai_arena/tournaments/round_${ROUND}_2v2.md" \
   --json-out "ai_arena/tournaments/round_${ROUND}_2v2.json"
 
