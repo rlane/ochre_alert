@@ -1,0 +1,365 @@
+#!/usr/bin/env bash
+# One-command driver for an Ochre Alert AI evolution round (no orchestrating agent needed).
+#
+#   scripts/run-round.sh <N> [--from <phase>] [--only <phase>] [--preset standard|long|overnight]
+#                        [--skip-evolve] [--no-commit]
+#                        [--prep-head <rev> --carbon <rev> --neon <rev> --opus <rev> --sonnet <rev>]   # manual override
+#
+# Phases (in order):  prep  launch  collect  audit  evolve  tournament  catalog
+#   prep        quota snapshot; headless Claude Opus rotates the dual Hall of Fame, writes round_<N>_brief.md and the
+#               4 worker prompts (templates: scripts/round-templates/prep.md); commit; reset the 4 worker worktrees.
+#   launch      start the 4 competitors detached (Gemini via agy -p, Claude via claude -p), one per worktree.
+#   collect     wait for all 4 (timeouts), nudge a worker that left no commit once (resume), auto-commit stray edits
+#               inside its own folder, record each bot's submission rev (bot with nothing keeps its old code).
+#   audit       ownership + genome.json audit, check out the 4 folders, fair-play/APM/gene tests (0 warnings), commit.
+#   evolve      scripts/evolve-round.sh <N> (genetic constant tuning).
+#   tournament  official unseen-seed 1v1 + 2v2 (round:<N+1>), 0-drop/APM checks, round_<N>.md, current_leaders.env,
+#               and COMMITS the tournament result files.
+#   catalog     headless Opus updates BotProfile/DESIGN.md/aiCatalog.ts/goldens (scripts/round-templates/catalog.md),
+#               tests, commit, sync worktrees, quota report -> ai_arena/rounds/round_<N>/summary.md.
+# State (prep head + the 4 submission revs) lives in ai_arena/rounds/round_<N>/state.env, so `--from <phase>` resumes
+# after a crash. Launch detached for a full round:
+#   setsid nohup scripts/run-round.sh 13 > /tmp/round13.log 2>&1 < /dev/null &
+
+set -euo pipefail
+usage() { sed -n '3,6p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+[ "$#" -ge 1 ] && [[ "$1" =~ ^[0-9]+$ ]] || usage
+ROUND="$1"; shift
+
+PHASES=(prep launch collect audit evolve tournament catalog)
+FROM=prep; ONLY=""; PRESET="standard"; SKIP_EVOLVE=0; COMMIT=1
+PREP_HEAD=""; C_REV=""; N_REV=""; O_REV=""; S_REV=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --from) FROM="${2:?}"; shift 2 ;;  --only) ONLY="${2:?}"; shift 2 ;;
+    --preset) PRESET="${2:?}"; shift 2 ;;
+    --skip-evolve) SKIP_EVOLVE=1; shift ;;  --no-commit) COMMIT=0; shift ;;
+    --prep-head) PREP_HEAD="${2:?}"; shift 2 ;;  --carbon) C_REV="${2:?}"; shift 2 ;;
+    --neon) N_REV="${2:?}"; shift 2 ;;  --opus) O_REV="${2:?}"; shift 2 ;;  --sonnet) S_REV="${2:?}"; shift 2 ;;
+    *) echo "Unknown arg: $1" >&2; usage ;;
+  esac
+done
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+MAIN_REPO="$PWD"
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+export CARGO_INCREMENTAL=0
+FEATURES="bot_neon_high,bot_carbon_med,bot_opus_med,bot_sonnet_high,hof_anchors"
+SUITE="round:$((ROUND + 1))"
+RDIR="ai_arena/rounds/round_${ROUND}"; mkdir -p "$RDIR"
+STATE="$RDIR/state.env"
+CLI_PREP="$PREP_HEAD"; CLI_C="$C_REV"; CLI_N="$N_REV"; CLI_O="$O_REV"; CLI_S="$S_REV"
+[ -f "$STATE" ] && source "$STATE"
+PREP_HEAD="${CLI_PREP:-$PREP_HEAD}"; C_REV="${CLI_C:-$C_REV}"; N_REV="${CLI_N:-$N_REV}"; O_REV="${CLI_O:-$O_REV}"; S_REV="${CLI_S:-$S_REV}"
+save_state() { printf 'PREP_HEAD=%s\nC_REV=%s\nN_REV=%s\nO_REV=%s\nS_REV=%s\n' "$PREP_HEAD" "$C_REV" "$N_REV" "$O_REV" "$S_REV" > "$STATE"; }
+log() { echo "=== [$(date +%H:%M:%S)] $* ==="; }
+
+# bot -> worktree / launcher / prompt
+declare -A WT=( [carbon_med]="${CARBON_WORKTREE:-${MAIN_REPO}-wt-carbon-med}" [neon_high]="${NEON_WORKTREE:-${MAIN_REPO}-wt-neon-high}"
+                [opus_med]="${OPUS_WORKTREE:-${MAIN_REPO}-wt-opus-med}" [sonnet_high]="${SONNET_WORKTREE:-${MAIN_REPO}-wt-sonnet-high}" )
+declare -A LAUNCHER=( [carbon_med]=run-gemini-worker.sh [neon_high]=run-gemini-worker.sh [opus_med]=run-claude-worker.sh [sonnet_high]=run-claude-worker.sh )
+BOTS=(carbon_med neon_high opus_med sonnet_high)
+WORKER_TIMEOUT="${WORKER_TIMEOUT:-55m}"
+
+render() { # render <template> <out>: fill {{PLACEHOLDERS}}
+  sed -e "s|{{N}}|$ROUND|g" -e "s|{{NM2}}|$((ROUND-2))|g" -e "s|{{NM1}}|$((ROUND-1))|g" -e "s|{{NP1}}|$((ROUND+1))|g" \
+      -e "s|{{PREV1_BOT}}|${PREV1_BOT:-}|g" -e "s|{{PREV1_COMMIT}}|${PREV1_COMMIT:-}|g" \
+      -e "s|{{RDIR}}|$MAIN_REPO/$RDIR|g" -e "s|{{REPO}}|$MAIN_REPO|g" "$1" > "$2"
+}
+run_opus() { # run_opus <prompt_file> <out_json>
+  claude -p "$(cat "$1")" --model opus --effort medium --output-format json --permission-mode acceptEdits \
+    --allowedTools "Read,Edit,Write,Glob,Grep,Bash" --add-dir "$MAIN_REPO" > "$2"
+}
+
+phase_prep() {
+  log "[prep] quota snapshot + Opus prep (Hall of Fame rotation, brief, worker prompts)"
+  scripts/agy-quota.sh snap "$ROUND" before > /dev/null || echo "warning: agy usage failed"
+  [ -z "$(git status --short | grep -v -E '^\?\? (TODO.md|old-bugs/|scripts/deploy-server.sh|ai_arena/rounds/)')" ] \
+    || { echo "ERROR: working tree has uncommitted tracked/untracked changes; commit or stash first" >&2; exit 1; }
+  source ai_arena/current_leaders.env
+  PREV1_BOT="${TOP1#bot:}"; PREV1_COMMIT="$(git rev-parse --short HEAD)"
+  render scripts/round-templates/prep.md "$RDIR/prep_prompt.md"
+  run_opus "$RDIR/prep_prompt.md" "$RDIR/prep_out.json"
+  for f in opus sonnet carbon neon; do [ -s "$RDIR/${f}_prompt.md" ] || { echo "ERROR: Opus did not write $RDIR/${f}_prompt.md" >&2; exit 1; }; done
+  git add ai_arena/current_leaders.env "ai_arena/reports/round_${ROUND}_brief.md" crates/rts-ai/src/hof_prev1 crates/rts-ai/src/hof_prev2 \
+    crates/rts-arena/src docs scripts
+  git commit -m "arena: rotate dual HoF and publish Round ${ROUND} brief"
+  PREP_HEAD="$(git rev-parse HEAD)"; save_state
+  rm -f /tmp/rts_arena_budget_r"${ROUND}"_*.count
+  for bot in "${BOTS[@]}"; do
+    if [ -d "${WT[$bot]}" ]; then git -C "${WT[$bot]}" reset -q --hard "$PREP_HEAD"; fi   # missing worktrees are created at HEAD by the launchers
+  done
+}
+
+phase_launch() {
+  [ -n "$PREP_HEAD" ] || { echo "ERROR: no PREP_HEAD (run prep first)" >&2; exit 1; }
+  log "[launch] starting 4 competitors"
+  for bot in "${BOTS[@]}"; do
+    short="${bot%%_*}"
+    ARENA_ROUND="$ROUND" setsid nohup timeout "$WORKER_TIMEOUT" scripts/${LAUNCHER[$bot]} fresh "$bot" "$RDIR/${short}_prompt.md" \
+      > "$RDIR/${bot}.log" 2>&1 < /dev/null &
+    echo $! > "$RDIR/${bot}.pid"
+    # worktrees created by the launcher on first use start at HEAD (== PREP_HEAD)
+  done
+}
+
+wait_pid() { local pid="$1"; while kill -0 "$pid" 2>/dev/null; do sleep 30; done; }
+
+phase_collect() {
+  [ -n "$PREP_HEAD" ] || { echo "ERROR: no PREP_HEAD" >&2; exit 1; }
+  log "[collect] waiting for workers"
+  for bot in "${BOTS[@]}"; do [ -f "$RDIR/${bot}.pid" ] && wait_pid "$(cat "$RDIR/${bot}.pid")"; done
+  for bot in "${BOTS[@]}"; do
+    wt="${WT[$bot]}"; folder="crates/rts-ai/src/competitors/$bot"
+    [ -d "$wt" ] || { echo "WARN: no worktree for $bot; keeping old code"; continue; }
+    if [ "$(git -C "$wt" rev-parse HEAD)" = "$PREP_HEAD" ]; then
+      echo "NUDGE: $bot has no commit; resuming once"
+      ARENA_ROUND="$ROUND" timeout 20m scripts/${LAUNCHER[$bot]} resume "$bot" \
+        "You have not committed yet. Run test (0 warnings), then git commit your work inside your worktree and reply with the commit hash. Do not start new experiments." \
+        > "$RDIR/${bot}.nudge.log" 2>&1 || echo "WARN: nudge for $bot failed"
+    fi
+    if [ -n "$(git -C "$wt" status --porcelain -- "$folder")" ]; then
+      echo "AUTOCOMMIT: stray edits for $bot inside $folder"
+      git -C "$wt" add "$folder" && git -C "$wt" commit -qm "rts-ai(${bot}): round ${ROUND} submission (coordinator auto-commit)"
+    fi
+    rev="$(git -C "$wt" rev-parse HEAD)"
+    [ "$rev" != "$PREP_HEAD" ] || echo "WARN: $bot submitted nothing; it keeps its previous code"
+    case "$bot" in carbon_med) C_REV="$rev";; neon_high) N_REV="$rev";; opus_med) O_REV="$rev";; sonnet_high) S_REV="$rev";; esac
+  done
+  save_state; echo "revs: carbon=$C_REV neon=$N_REV opus=$O_REV sonnet=$S_REV"
+}
+
+phase_audit() {
+  for var in PREP_HEAD C_REV N_REV O_REV S_REV; do [ -n "${!var}" ] || { echo "ERROR: missing $var (run collect or pass flags)" >&2; exit 1; }; done
+  save_state
+echo "=== [audit] Ownership, genome.json & NOTES.md Audit (Round ${ROUND}) ==="
+for pair in "carbon_med:$C_REV" "neon_high:$N_REV" "opus_med:$O_REV" "sonnet_high:$S_REV"; do
+  bot="${pair%%:*}"
+  rev="${pair##*:}"
+  echo "--- Auditing ${bot} @ ${rev} ---"
+  bad="$(git diff --name-only "$PREP_HEAD".."$rev" | grep -v "^crates/rts-ai/src/competitors/${bot}/" || true)"
+  if [ -n "$bad" ]; then
+    echo "ERROR: OWNERSHIP VIOLATION (${bot}):" >&2
+    echo "$bad" >&2
+    exit 1
+  fi
+
+  gpath="crates/rts-ai/src/competitors/${bot}/genome.json"
+  if git diff --name-only "$PREP_HEAD".."$rev" | grep -qx "$gpath"; then
+    if git cat-file -e "${PREP_HEAD}:${gpath}" 2>/dev/null; then
+      echo "ERROR: ${bot} hand-edited existing ${gpath}!" >&2
+      exit 1
+    else
+      # Newly added genome.json must contain empty genes map
+      python3 -c '
+import json, sys
+d = json.loads(sys.stdin.read())
+assert d.get("round", 0) == 0 and d.get("genes") == {}, f"Unexpected initial genome.json: {d}"
+' < <(git show "${rev}:${gpath}")
+    fi
+  fi
+
+  npath="crates/rts-ai/src/competitors/${bot}/NOTES.md"
+  if git cat-file -e "${rev}:${npath}" 2>/dev/null; then
+    nlines="$(git show "${rev}:${npath}" | wc -l)"
+    echo "  NOTES.md: ${nlines} lines"
+    if [ "$nlines" -gt 60 ]; then
+      echo "  WARNING: ${bot}/NOTES.md exceeds 60 lines (${nlines})" >&2
+    fi
+  fi
+  git diff --stat "$PREP_HEAD".."$rev"
+done
+
+echo "=== [audit] Checking out 4 competitor folders ==="
+for pair in "carbon_med:$C_REV" "neon_high:$N_REV" "opus_med:$O_REV" "sonnet_high:$S_REV"; do
+  bot="${pair%%:*}"
+  rev="${pair##*:}"
+  git checkout "$rev" -- "crates/rts-ai/src/competitors/${bot}"
+done
+
+echo "=== [audit] Running fair-play, APM & gene tests (0 warnings check) ==="
+TEST_LOG="$(mktemp)"
+trap 'rm -f "$TEST_LOG"' EXIT
+cargo test -p rts-ai --profile arena --no-default-features --features "$FEATURES" competitor 2>&1 | tee "$TEST_LOG"
+if grep -q '^warning:' "$TEST_LOG"; then
+  echo "ERROR: compiler warnings detected in rts-ai!" >&2
+  exit 1
+fi
+
+if [ "$COMMIT" -eq 1 ]; then
+  git add crates/rts-ai/src/competitors/{carbon_med,neon_high,opus_med,sonnet_high}
+  if ! git diff --cached --quiet; then
+    git commit -m "rts-ai: integrate all 4 model Round ${ROUND} submissions (carbon_med, neon_high, opus_med, sonnet_high)"
+  else
+    echo "Note: no competitor diff to commit."
+  fi
+fi
+
+}
+
+phase_evolve() {
+if [ "$SKIP_EVOLVE" -eq 0 ]; then
+  echo "=== [evolve] Genetic Constant Evolution (Round ${ROUND}, preset=${PRESET}) ==="
+  EVOLVE_ARGS=(--preset "$PRESET")
+  [ "$COMMIT" -eq 0 ] && EVOLVE_ARGS+=(--no-commit)
+  scripts/evolve-round.sh "$ROUND" "${EVOLVE_ARGS[@]}"
+else
+  echo "=== [evolve] Skipped (--skip-evolve) ==="
+fi
+
+}
+
+phase_tournament() {
+echo "=== [tournament] Building rts-arena & Running Official Round ${ROUND} 1v1 + 2v2 (${SUITE}) ==="
+cargo build -p rts-arena --profile arena --no-default-features --features "$FEATURES"
+
+target/arena/rts-arena tournament --round "$ROUND" --mode 1v1 --suite "$SUITE" \
+  --md-out "ai_arena/tournaments/round_${ROUND}_1v1.md" \
+  --json-out "ai_arena/tournaments/round_${ROUND}_1v1.json"
+
+target/arena/rts-arena tournament --round "$ROUND" --mode 2v2 --suite "$SUITE" \
+  --md-out "ai_arena/tournaments/round_${ROUND}_2v2.md" \
+  --json-out "ai_arena/tournaments/round_${ROUND}_2v2.json"
+
+echo "=== [tournament] Verifying 0 drops & Writing round_${ROUND}.md + current_leaders.env ==="
+python3 - "$ROUND" "$SUITE" <<'PYEOF'
+import glob, json, os, re, sys
+
+round_n = int(sys.argv[1])
+suite = sys.argv[2]
+
+with open(f"ai_arena/tournaments/round_{round_n}_1v1.json") as f:
+    r1 = json.load(f)
+with open(f"ai_arena/tournaments/round_{round_n}_2v2.json") as f:
+    r2 = json.load(f)
+
+s1 = {x["name"]: (i + 1, x) for i, x in enumerate(r1["standings"])}
+s2 = {x["name"]: (i + 1, x) for i, x in enumerate(r2["standings"])}
+
+# Detect anchor (highest hof_r<K>_*) and prev2
+hof_names = sorted(
+    [n for n in s1 if n.startswith("hof_r")],
+    key=lambda n: int(re.match(r"hof_r(\d+)_", n).group(1)),
+    reverse=True,
+)
+hof_prev1 = hof_names[0] if len(hof_names) >= 1 else "hof_prev1"
+hof_prev2 = hof_names[1] if len(hof_names) >= 2 else "hof_prev2"
+
+rows = []
+for name in s1:
+    rk1, d1 = s1[name]
+    rk2, d2 = s2[name]
+    mean_score = (d1["avg_score"] + d2["avg_score"]) / 2.0
+    mean_elo = (d1["elo"] + d2["elo"]) / 2.0
+    peak_apm = max(d1["peak_apm"], d2["peak_apm"])
+    drops = d1["arena_drops"] + d2["arena_drops"]
+    assert drops == 0, f"APM drops detected for {name}: {drops}"
+    assert peak_apm <= 80.01, f"Peak APM exceeded 80 for {name}: {peak_apm}"
+    rows.append((mean_score, mean_elo, name, rk1, d1, rk2, d2, peak_apm, drops))
+
+rows.sort(key=lambda x: (-x[0], -x[1]))
+
+active_rows = [r for r in rows if not r[2].startswith("hof_")]
+winner = active_rows[0]
+runner_up = active_rows[1]
+
+# Summarize evolution reports if present
+evo_dir = f"ai_arena/evolution/round_{round_n}"
+evo_bits = []
+if os.path.isdir(evo_dir):
+    for p in sorted(glob.glob(f"{evo_dir}/*.txt")):
+        first = open(p).readline().strip()
+        if first:
+            evo_bits.append(first)
+evo_line = f"- **Genetic Evolution:** `{evo_dir}/`" + (
+    f" ({len([b for b in evo_bits if 'ACCEPTED' in b])}/{len(evo_bits)} accepted)" if evo_bits else ""
+)
+
+lines = [
+    f"# Competitive Model League — Round {round_n} Combined Summary (`80 APM`, `suite={suite}`)",
+    "",
+    f"Official Round {round_n} evaluated all 4 active competitors + dual Hall-of-Fame anchors (`{hof_prev1}` frozen at **`1900.0` Elo**, plus `{hof_prev2}`) after genetic constant evolution across **240 unseen-seed games**:",
+    f"- **1v1 (`120` games):** [round_{round_n}_1v1.md](round_{round_n}_1v1.md) (`--mode 1v1 --suite {suite}`)",
+    f"- **2v2 (`120` games, single bot type per team):** [round_{round_n}_2v2.md](round_{round_n}_2v2.md) (`--mode 2v2 --suite {suite}`)",
+    evo_line,
+    "",
+    "## Combined 1v1 + 2v2 Standings (Sorted by Mean Score%)",
+    "",
+    "| Overall | Competitor | Mean Score% | Mean Elo | 1v1 Rank / Elo / Score% | 2v2 Rank / Elo / Score% | 1v1 W-L-TO | 2v2 W-L-TO | Peak APM | Drops |",
+    "| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+]
+
+for idx, (ms, me, name, rk1, d1, rk2, d2, papm, drops) in enumerate(rows, 1):
+    is_hof = name.startswith("hof_")
+    if name == hof_prev1:
+        disp = f"`{name}` *(R{round_n - 1} #1 anchor)*"
+    elif name == hof_prev2:
+        disp = f"`{name}` *(R{round_n - 2} #1 HoF)*"
+    else:
+        disp = f"**`{name}`**"
+    ov = f"**#{idx}**" if not is_hof else f"#{idx}"
+    ms_s = f"**{ms*100:.1f}%**" if not is_hof else f"{ms*100:.1f}%"
+    me_s = f"**{me:.1f}**" if not is_hof else f"{me:.1f}"
+    r1_s = f"#{rk1} / {d1['elo']:.1f} / {d1['avg_score']*100:.1f}%"
+    r2_s = f"#{rk2} / {d2['elo']:.1f} / {d2['avg_score']*100:.1f}%"
+    w1_s = f"{d1['wins']}-{d1['losses']}-{d1['timeouts']}"
+    w2_s = f"{d2['wins']}-{d2['losses']}-{d2['timeouts']}"
+    lines.append(f"| {ov} | {disp} | {ms_s} | {me_s} | {r1_s} | {r2_s} | {w1_s} | {w2_s} | {papm:.1f} | {drops} |")
+
+prev1_short = hof_prev1.split("_", 2)[-1]
+lines += [
+    "",
+    f"> **Round {round_n} Overall Champion:** **`{winner[2]}`** (`{winner[0]*100:.1f}%` Mean Score, `{winner[1]:.1f}` Mean Elo). For Round {round_n + 1}, the dual Hall-of-Fame rotates to **`hof:prev1` = R{round_n} `{winner[2]}` (`1900.0` Elo anchor)** and **`hof:prev2` = R{round_n - 1} `{prev1_short}`**.",
+    "",
+]
+
+out_md = f"ai_arena/tournaments/round_{round_n}.md"
+with open(out_md, "w") as f:
+    f.write("\n".join(lines))
+
+with open("ai_arena/current_leaders.env", "w") as f:
+    f.write(
+        f"# Updated by scripts/run-round.sh after Official Round {round_n} 1v1 + 2v2 Tournaments (suite={suite}, 80 APM).\n"
+        f"# Used by `scripts/arena-worker.sh <bot_id> check` and `check2v2`.\n"
+        f"CURRENT_ROUND={round_n}\n"
+        f"TOP1=bot:{winner[2]}\n"
+        f"TOP2=bot:{runner_up[2]}\n"
+        f"MAX_EVALS=8\n"
+    )
+
+print("\n".join(lines[7:]))
+PYEOF
+
+  if [ "$COMMIT" -eq 1 ]; then
+    git add ai_arena/tournaments/round_${ROUND}.md ai_arena/tournaments/round_${ROUND}_1v1.md ai_arena/tournaments/round_${ROUND}_1v1.json \
+      ai_arena/tournaments/round_${ROUND}_2v2.md ai_arena/tournaments/round_${ROUND}_2v2.json ai_arena/current_leaders.env
+    git commit -m "rts-arena: record Official Round ${ROUND} 1v1 + 2v2 tournament results" || true
+  fi
+}
+
+phase_catalog() {
+  log "[catalog] Opus catalog/golden update"
+  render scripts/round-templates/catalog.md "$RDIR/catalog_prompt.md"
+  run_opus "$RDIR/catalog_prompt.md" "$RDIR/catalog_out.json"
+  cargo test -p rts-ai --test client_catalog --test golden 2>&1 | tee "$RDIR/catalog_test.log" | grep -E "^test result|FAILED" || true
+  grep -q FAILED "$RDIR/catalog_test.log" && { echo "ERROR: catalog/golden tests failed" >&2; exit 1; }
+  scripts/agy-quota.sh snap "$ROUND" after > /dev/null || echo "warning: agy usage failed"
+  { echo "# Round ${ROUND} run summary"; echo; sed -n '/^## Combined/,$p' "ai_arena/tournaments/round_${ROUND}.md"
+    echo; echo "## Quota used"; scripts/agy-quota.sh report "$ROUND" || true; } > "$RDIR/summary.md"
+  if [ "$COMMIT" -eq 1 ]; then
+    git add DESIGN.md ai_arena/current_leaders.env crates/rts-ai/src/lib.rs crates/rts-ai/tests/golden web/src/bridge/generated/aiCatalog.ts \
+      "ai_arena/evolution/round_${ROUND}" ai_arena/quota/round_${ROUND}_*.txt 2>/dev/null || true
+    git commit -m "rts-arena: update catalog/goldens for Round ${ROUND} results" || true
+    HEADREV="$(git rev-parse HEAD)"
+    for bot in "${BOTS[@]}"; do [ -d "${WT[$bot]}" ] && git -C "${WT[$bot]}" reset -q --hard "$HEADREV" || true; done
+    git status --short | grep -E '^\?\? ai_arena/(tournaments|evolution|quota)' && echo "WARN: untracked round files remain" || true
+  fi
+  log "Round ${ROUND} complete — see $RDIR/summary.md"
+}
+
+# ---- dispatcher ----
+run_phase() { "phase_$1"; }
+if [ -n "$ONLY" ]; then run_phase "$ONLY"; exit 0; fi
+started=0
+for p in "${PHASES[@]}"; do [ "$p" = "$FROM" ] && started=1; [ "$started" -eq 1 ] && run_phase "$p"; done
+[ "$started" -eq 1 ] || { echo "Unknown phase '$FROM'" >&2; usage; }

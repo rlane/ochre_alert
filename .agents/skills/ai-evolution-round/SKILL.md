@@ -18,7 +18,7 @@ Execute a complete competitive AI evolution round (`Round N`) for the 4 active m
 > **Token-efficiency rule:**
 > - Run the coordinator session on a **lightweight or alternate-quota model** (e.g., Claude Sonnet 5.5 Medium or Gemini Carbon Low/Medium — NOT Gemini Neon High) so your Antigravity Gemini quota is preserved for the Gemini competitors.
 > - Delegate heavy analysis, Hall-of-Fame rotation, round briefing prep, prompt drafting, and post-tournament catalog updates to headless **Claude Opus** (`claude --model opus --effort medium`).
-> - Use **`scripts/finish-round.sh <N>`** to execute Phases 4–6 deterministically in a single command (cutting coordinator turns from ~45 to ~10).
+> - **Fully automated path:** `setsid nohup scripts/run-round.sh <N> > /tmp/round<N>.log 2>&1 < /dev/null &` runs the whole round with no orchestrating agent (prep → launch → collect → audit → evolve → tournament → catalog). Resume after a crash with `--from <phase>`; run one phase with `--only <phase>`. Everything below documents what each phase does, for manual runs and debugging.
 >
 > - **Worker edit & context discipline (measured: output tokens + context re-reads drive Gemini quota):** every worker brief must say (a) make SMALL edits: patch only the changed lines via `Edits` hunks — never re-emit whole functions or files, and no single `edit_file` call over ~8 KB; (b) when context reaches ~200k tokens, compact/summarize and continue (Claude: `/compact`; Gemini workers: write progress to `NOTES.md`, then continue from a short self-summary instead of carrying the whole history); (c) read ~100-line slices, never whole files. Behavior-preserving refactors are done once, not every round.
 > - **Quota accounting:** the coordinator runs `scripts/agy-quota.sh snap <N> before` at the start of Phase 1 and `scripts/agy-quota.sh snap <N> after` at the end of Phase 7, then `scripts/agy-quota.sh report <N>` (wraps `agy usage`; the binary is `~/.local/bin/agy`) and includes the Gemini/Claude weekly + 5-hour points used in the final report.
@@ -117,15 +117,13 @@ Always launch **fresh sessions** each round (relying on `<bot>/NOTES.md` for con
 
 ---
 
-## Phases 4–6 Fast Path (`scripts/finish-round.sh`)
+## Automated Driver (`scripts/run-round.sh`)
 
-Once all 4 competitors finish (commit any verified uncommitted Claude worktree edits first), run Phases 4, 5, and 6 in **one deterministic command** (background with `NotificationTimeoutSeconds: 3600`):
+`scripts/run-round.sh <N>` implements Phases 2–7 end to end; state (prep head + the 4 submission revs) is kept in `ai_arena/rounds/round_<N>/state.env` and worker prompts/logs in the same folder (gitignored). Templates for the two Opus jobs live in `scripts/round-templates/{prep,catalog}.md`. It nudges a worker that left no commit once (`resume`), auto-commits stray edits inside the worker's own folder, keeps the old code for a bot that submits nothing, **commits the tournament result files**, and writes `ai_arena/rounds/round_<N>/summary.md` with standings and quota used. Useful partial runs:
 ```bash
-scripts/finish-round.sh <N> --prep-head "$PREP_HEAD" \
-  --carbon "$C_REV" --neon "$N_REV" --opus "$O_REV" --sonnet "$S_REV" \
-  --preset standard
+scripts/run-round.sh <N> --from audit --preset standard      # after workers finished (revs in state.env, or pass --prep-head/--carbon/--neon/--opus/--sonnet)
+scripts/run-round.sh <N> --only tournament                    # rerun just the official tournaments
 ```
-This script audits strict per-folder ownership & `genome.json` integrity, checks out all 4 folders, runs `competitor` fair-play/APM/gene tests (failing on any compiler warning), commits the integration, runs `scripts/evolve-round.sh <N>`, builds `rts-arena`, runs both 120-game unseen-seed tournaments (`--suite round:<N+1>`), verifies `0` APM drops and `<= 80` peak APM, and writes `ai_arena/tournaments/round_<N>.md` + `ai_arena/current_leaders.env`.
 
 Manual reference for each phase (for debugging or partial reruns):
 
@@ -219,7 +217,7 @@ Run genetic evolution **after** integrating the 4 submissions and **before** the
      CARGO_INCREMENTAL=0 cargo test -p rts-ai --test client_catalog --test golden
      ```
 3. Commit all Round `N` tournament reports, `current_leaders.env`, catalog/doc updates, and regenerated goldens (`web/src/bridge/generated/aiCatalog.ts`, `crates/rts-ai/tests/golden/*.txt`).
-   **Do not forget the tournament result files** — `finish-round.sh` writes them but does not commit them. Stage them explicitly (never `git add -A`) and verify nothing is left untracked:
+   **Do not forget the tournament result files** — `run-round.sh` commits them in its `tournament` phase; for manual runs stage them explicitly (never `git add -A`) and verify nothing is left untracked:
    ```bash
    git add ai_arena/tournaments/round_<N>.md ai_arena/tournaments/round_<N>_1v1.{md,json} ai_arena/tournaments/round_<N>_2v2.{md,json} \
      ai_arena/evolution/round_<N> ai_arena/quota/round_<N>_*.txt ai_arena/current_leaders.env

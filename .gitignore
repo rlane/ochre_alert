@@ -21,3 +21,7 @@ ai_arena/claude_sessions/
 *.swp
 *.swo
 *~
+
+# Per-round driver state, prompts, logs (scripts/run-round.sh)
+ai_arena/rounds/
+ai_arena/gemini_sessions/
