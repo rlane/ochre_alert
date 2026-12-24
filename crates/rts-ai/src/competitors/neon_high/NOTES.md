@@ -1,7 +1,22 @@
 # neon_high — Persistent Engineering Notes (Gemini Neon High)
 
-## Current State (End of Round 11)
-- **Files:** `mod.rs`, `genes.rs`, `genome.json`, `planner.rs`, `state.rs`, `tactics.rs`, `NOTES.md`.
+## Module Map (2,846 Rust LOC; every file < 400 LOC)
+- `mod.rs` (105 LOC): Public `Competitor` entrypoint (`EvolvableBot`, `CompetitorBot::think_observation`).
+- `genes.rs` (27 LOC): 8-gene `Params` table (`genes!` macro) for offline evolution.
+- `genome.json` (37 LOC): Shipped Round 11 evolved genome values.
+- `helpers.rs` (163 LOC): Math/range queries (`dist_sq`, `in_r`, `step_along`, `min_score`) and `PlayerCommand` builders (`push_*`).
+- `state.rs` (331 LOC): `TacticalMemory`, `EnemyIntel`, `PendingBuild`, `refresh`, `update_contested_civ_buildings`, `record_admitted_commands`.
+- `intel.rs` (293 LOC): Strategic intel (`update_enemy_intel`), Artillery scoring (`refresh_artillery_target`), Lanchester waves (`update_wave_commitment`).
+- `geo.rs` (265 LOC): Map geometry (`staging_point`, `natural_scout_waypoints`, `perimeter_watch_point`, `pick_exploration_target`, `pick_ground_combat_target`, `siege_arc_point`, `vanguard_tank_centroid`).
+- `build_site.rs` (162 LOC): Tech tree (`TechFocus`, `desired_next_building`) and 5-pass crowded-map placement (`find_build_site_with_fallback`).
+- `planner.rs` (201 LOC): Adaptive macro unit production & reservations (`plan_production`).
+- `support.rs` (89 LOC): Off-map `ArtilleryCall`, `SmokeCall`, emergency `EjectDocked`, and team `MapPing` (`micro_support_abilities`).
+- `engineers.rs` (348 LOC): Engineer evade/retreat, T2 build/pre-stage, repair, scrap, Derricks, field Tank medic (`micro_engineers`).
+- `infantry.rs` (380 LOC): Garrison rescue, dual Derrick scouts, stealthed observer, Fortify/cover ambush, AA, spotter, siege (`micro_infantry`).
+- `tanks.rs` (328 LOC): Factory dock repair, smoke evasion, Bazooka kite, pullback, crush, 54t focus-fire, siege, scrap denial (`micro_tanks`).
+- `helicopters.rs` (154 LOC): Helipad reload/dock, anti-AA evasion, air intercept, standoff strikes & recon (`micro_helicopters`, `safe_heli_standoff`).
+
+## Current State (End of Round 11 + Modular Refactor)
 - **Genetic Evolution Adopted (`genes.rs` + `genome.json` + `EvolvableBot`):**
   8 high-leverage genes (`strike_min_tanks` 5 [3..=8], `wave_retreat_ratio` 1.18 [0.85..=1.55], `regroup_ticks` 140 [60..=260], `combat_dock_hp` 0.46 [0.25..=0.65], `wounded_pullback_hp` 0.38 [0.20..=0.55], `min_inf_screen` 4 [2..=8], `infantry_cap` 14 [6..=26], `scrap_tank_clearance` 38.0 [26.0..=48.0]). Behavior-preserving port verified bit-for-bit deterministic; `test` passes all FoW, 80 APM, gene-table & 0.0/1.0 extreme checks with 0 warnings.
 
