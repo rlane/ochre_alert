@@ -1,0 +1,6 @@
+carbon_med R11: ACCEPTED  58.3% -> 66.3% (+8.1 +/- 2.9, 160 gate games each)
+  wave_min_tanks 6 -> 8 | wave_power_lead 5 -> 9
+  retreat_power_ratio 1.04 -> 0.969 | regroup_ticks 160 -> 191
+  combat_dock_hp 0.46 -> 0.493 | infantry_screen_cap 10 (unchanged)
+  second_factory_tanks 5 -> 4 | max_field_engineers 4 (unchanged)
+  At range limit: none

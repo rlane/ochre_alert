@@ -1,0 +1,8 @@
+sonnet_high R11: ACCEPTED  54.1% -> 64.1% (+10.0 +/- 3.2, 160 gate games each)
+  strike_min_tanks 7 -> 8 | strike_power_ratio 1.345 -> 1.199
+  retreat_ratio 0.975 -> 0.816 | screen_infantry 4 -> 5
+  infantry_cap 26 -> 8 | team_screen_scale 1.223 -> 1.065
+  engage_range 40 (unchanged) | hedge_infantry 5 (unchanged)
+  reinforce_power 9 (unchanged) | second_factory_bank 1600 -> 1817.595
+  join_discount 2 (unchanged) | ally_weight 0 (unchanged)
+  At range limit: infantry_cap, ally_weight

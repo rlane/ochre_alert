@@ -1,1 +1,37 @@
-{ "round": 0, "genes": {} }
+{
+  "round": 11,
+  "genes": {
+    "combat_dock_hp": {
+      "default": 0.46,
+      "value": 0.4983
+    },
+    "infantry_cap": {
+      "default": 14.0,
+      "value": 19.0
+    },
+    "min_inf_screen": {
+      "default": 4.0,
+      "value": 2.0
+    },
+    "regroup_ticks": {
+      "default": 140.0,
+      "value": 165.0
+    },
+    "scrap_tank_clearance": {
+      "default": 38.0,
+      "value": 39.2485
+    },
+    "strike_min_tanks": {
+      "default": 5.0,
+      "value": 6.0
+    },
+    "wave_retreat_ratio": {
+      "default": 1.18,
+      "value": 1.1605
+    },
+    "wounded_pullback_hp": {
+      "default": 0.38,
+      "value": 0.3094
+    }
+  }
+}

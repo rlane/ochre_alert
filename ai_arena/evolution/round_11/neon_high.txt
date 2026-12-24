@@ -1,0 +1,6 @@
+neon_high R11: ACCEPTED  34.8% -> 43.6% (+8.8 +/- 3.5, 160 gate games each)
+  strike_min_tanks 5 -> 6 | wave_retreat_ratio 1.18 -> 1.161
+  regroup_ticks 140 -> 165 | combat_dock_hp 0.46 -> 0.498
+  wounded_pullback_hp 0.38 -> 0.309 | min_inf_screen 4 -> 2
+  infantry_cap 14 -> 19 | scrap_tank_clearance 38 -> 39.249
+  At range limit: min_inf_screen
